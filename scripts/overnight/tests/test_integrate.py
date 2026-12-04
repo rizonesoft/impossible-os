@@ -251,7 +251,7 @@ def test_main_clears_an_inherited_index_and_hides_shadow_commits_from_hooks(fx, 
     before = index.read_bytes()
     monkeypatch.setenv("GIT_INDEX_FILE", str(index))
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-under-test")
-    monkeypatch.setattr(integrate, "sandbox_argv", lambda repo, wt: None)
+    monkeypatch.setattr(integrate, "sandbox_argv", lambda repo, wt, state=None: None)
     monkeypatch.chdir(repo)
     assert integrate.main(["cycle", "--worktree", str(fx["wt"])]) == 0
     assert index.read_bytes() == before
@@ -271,7 +271,7 @@ def test_a_second_instance_exits_busy(fx, monkeypatch):
 
 def _obs(hid, verdict, base="B", solo=True, reason="checks green"):
     return {"handoff": hid, "head_sha": f"h-{hid}", "base": base, "verdict": verdict, "solo": solo,
-            "reason": reason}
+            "reason": reason, "members": [hid]}
 
 
 def _ho(hid, state, base="B", mode="verified", **extra):
@@ -322,15 +322,18 @@ def _bwrap_works() -> bool:
 
 @pytest.mark.skipif(not _bwrap_works(), reason="bwrap is missing or cannot create a namespace on this host")
 def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monkeypatch):
-    repo, wt = fx["repo"], fx["wt"]
+    repo, wt, tmp = fx["repo"], fx["wt"], fx["tmp"]
+    (repo / ".conclave").mkdir()
+    shutil.copy(ROOT / ".conclave" / "lanes.toml", repo / ".conclave" / "lanes.toml")
+    monkeypatch.setattr(integrate, "lane_worktrees", REAL_LANE_WORKTREES)
+    sibling = tmp / "impossible-os-lane-1"                 # where the real map puts lane-1, found by discovery
+    git(repo, "worktree", "add", "-q", "--detach", str(sibling), "main")
+    git(repo, "remote", "add", "mirror", "../origin.git")  # a relative local remote
+    git(repo, "config", "--add", "remote.origin.pushurl", str(fx["origin"]))
     integrate.ensure_worktree(repo, wt, integrate.fetch_base(repo, wt))
     bus = lanes.bus_dir()
-    bus.mkdir(parents=True, exist_ok=True)
     (bus / "handoffs.json").write_text("{}")
-    sibling = fx["tmp"] / "lane-1"
-    git(repo, "worktree", "add", "-q", "--detach", str(sibling), "main")
-    monkeypatch.setattr(integrate, "lane_worktrees", lambda repo: [repo, sibling])
-    home, xdg = fx["tmp"] / "home", fx["tmp"] / "xdg"
+    home, xdg = tmp / "home", tmp / "xdg"
     (home / ".ssh").mkdir(parents=True)
     (home / ".ssh" / "id").write_text("secret\n")
     (xdg / "gh").mkdir(parents=True)
@@ -339,18 +342,38 @@ def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monk
     state = fx["state"]
     state.mkdir(parents=True, exist_ok=True)
     (state / "observations.jsonl").write_text("")
-    argv = integrate.sandbox_argv(repo, wt, home=home)
+    argv = integrate.sandbox_argv(repo, wt, home=home, state=state)
+    helper = tmp / "impossible-os-lane-5"                  # a helper lane started after the sandbox was planned
+    git(repo, "worktree", "add", "-q", "--detach", str(helper), "main")
     script = (f"echo x > {bus / 'handoffs.json'}; echo x > {repo / 'docs/x.md'}; echo x > {sibling / 'docs/x.md'}; "
-              f"echo x >> {state / 'observations.jsonl'}; cat {home / '.ssh/id'} {xdg / 'gh/hosts.yml'} > {wt / 'creds'}; "
-              f"git -C {wt} push -q origin HEAD:refs/heads/from-a-check; echo ok > {wt / 'inside.txt'}; true")
+              f"echo x > {helper / 'docs/x.md'}; echo x >> {state / 'observations.jsonl'}; "
+              f"cat {home / '.ssh/id'} {xdg / 'gh/hosts.yml'} > {wt / 'creds'}; "
+              f"git -C {wt} push -q origin HEAD:refs/heads/from-a-check; "
+              f"git -C {wt} push -q mirror HEAD:refs/heads/from-a-check; "
+              f"git -C {wt} remote > {wt / 'remotes'}; git -C {wt} config user.name > {wt / 'name'}; "
+              f"echo ok > {wt / 'inside.txt'}; true")
     subprocess.run(integrate.check_env() + argv + ["sh", "-c", script], capture_output=True, timeout=60)
     assert (bus / "handoffs.json").read_text() == "{}"
-    assert (repo / "docs/x.md").read_text() == "one\n" and (sibling / "docs/x.md").read_text() == "one\n"
+    for tree in (repo, sibling, helper):
+        assert (tree / "docs/x.md").read_text() == "one\n", tree
     assert (state / "observations.jsonl").read_text() == ""
     assert (wt / "creds").read_text() == ""
     assert subprocess.run(["git", "-C", str(fx["origin"]), "rev-parse", "--verify", "-q", "from-a-check"],
                           capture_output=True, timeout=60).returncode != 0
+    assert (wt / "remotes").read_text() == "" and (wt / "name").read_text() == "Fixture\n"
     assert (wt / "inside.txt").read_text() == "ok\n"
+
+
+def test_the_candidate_config_keeps_settings_and_drops_every_remote(tmp_path):
+    cfg = tmp_path / "config"
+    cfg.write_text('[core]\n\tbare = false\n[remote "origin"]\n\turl = ../o.git\n\tpushurl = /x\n'
+                   '[url "/mirror"]\n\tinsteadOf = gh:\n[http "https://example.invalid"]\n\textraHeader = A: b\n'
+                   '[branch "lane/x.y"]\n\tremote = origin\n[user]\n\tname = "Fix \\"q\\" ture"\n')
+    out = tmp_path / "out"
+    out.write_text(integrate.candidate_config(cfg))
+    got = subprocess.run(["git", "config", "--file", str(out), "--list"], capture_output=True, text=True,
+                         timeout=30, check=True).stdout.splitlines()
+    assert got == ["core.bare=false", "branch.lane/x.y.remote=origin", 'user.name=Fix "q" ture']
 
 
 def test_the_check_environment_drops_inherited_switches_and_credentials():
@@ -462,7 +485,7 @@ def test_an_inherited_url_rewrite_cannot_change_the_base(fx, monkeypatch, capsys
     monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
     monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{other}.insteadOf")
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", str(fx["origin"]))
-    monkeypatch.setattr(integrate, "sandbox_argv", lambda repo, wt: None)
+    monkeypatch.setattr(integrate, "sandbox_argv", lambda repo, wt, state=None: None)
     monkeypatch.chdir(fx["repo"])
     assert integrate.main(["cycle", "--worktree", str(fx["wt"])]) == 0
     assert json.loads(capsys.readouterr().out)["base"] == tip
@@ -485,7 +508,9 @@ def test_a_damaged_ledger_line_blocks_the_pass_and_a_torn_tail_is_recovered(fx):
     assert _cmp(state, hos)["passes"] is False
     ledger.write_text("".join(json.dumps(o) + "\n" for o in obs) + '{"handoff": "torn')
     assert _cmp(state, hos)["passes"] is True
-    integrate.Cycle(fx["repo"], fx["wt"], state, []).record({"id": "r"}, "land", "checks green", [{"id": "r"}])
+    cyc = integrate.Cycle(fx["repo"], fx["wt"], state, [])
+    cyc.base = "B"
+    cyc.record({"id": "r"}, "land", "checks green", [{"id": "r"}])
     got, bad = integrate.read_ledger(state)
     assert bad == 0 and [o["handoff"] for o in got][-1] == "r" and len(got) == 11
 
@@ -497,3 +522,55 @@ def test_an_idle_cycle_resets_an_interrupted_candidate(fx):
     (wt / "stray.txt").write_text("x\n")
     assert Checks(fx).cycle().run([]) == []
     assert (wt / "docs/x.md").read_text() == "one\n" and not (wt / "stray.txt").exists()
+
+
+# ------------------------------------------------------------------------------------- round 2 regressions
+
+def test_a_well_formed_line_missing_its_verdict_is_damaged_evidence(fx):
+    state = fx["state"]
+    state.mkdir(parents=True, exist_ok=True)
+    hos = {}
+    for i in range(10):
+        hos.update(_ho(f"h{i}", "landed"))
+    good = [_obs(f"h{i}", "land") for i in range(10)]
+    lost = {"handoff": "r", "head_sha": "h-r", "base": "B", "members": ["r"], "solo": True, "reason": "x"}
+    (state / "observations.jsonl").write_text("".join(json.dumps(o) + "\n" for o in good + [lost]))
+    hos["r"] = {"head_sha": "h-r", "state": "rejected", "reject_main_sha": "B"}
+    rec = _cmp(state, hos)
+    assert rec["unreadable"] == 1 and rec["passes"] is False
+
+
+def test_an_inherited_global_config_file_cannot_change_the_base(fx, monkeypatch, capsys):
+    other = fx["tmp"] / "other.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(fx["origin"]), str(other)], check=True, timeout=60)
+    tip = advance_main(fx, {"docs/moved.md": "m\n"})
+    rewrite = fx["tmp"] / "rewrite.gitconfig"
+    rewrite.write_text(f'[url "{other}"]\n\tinsteadOf = {fx["origin"]}\n')
+    (lanes.bus_dir() / "handoffs.json").write_text(json.dumps({"version": 1, "handoffs": {}}))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(rewrite))
+    monkeypatch.setattr(integrate, "sandbox_argv", lambda repo, wt, state=None: None)
+    monkeypatch.chdir(fx["repo"])
+    assert integrate.main(["cycle", "--worktree", str(fx["wt"])]) == 0
+    assert json.loads(capsys.readouterr().out)["base"] == tip
+
+
+def test_a_prefix_failing_another_check_does_not_name_a_culprit(fx):
+    a = handoff(fx, "A", {"docs/a.md": "a\n"})
+    b = handoff(fx, "B", {"docs/b.md": "b\n"})
+
+    def rule(wt, label):
+        both = (wt / "docs/a.md").exists() and (wt / "docs/b.md").exists()
+        return (label == "plan" and both) or (label == "lint" and (wt / "docs/a.md").exists() and not both)
+
+    made = Checks(fx, rule=rule).cycle().run([a, b])
+    assert all(v == "inconclusive" for v, _ in verdicts(made).values())
+    assert "not the batch's plan" in verdicts(made)["A"][1]
+
+
+def test_the_escalation_reason_is_read_from_the_suspect_tree_not_the_base(fx):
+    advance_main(fx, {"scripts/overnight/control-plane-manifest.txt": "scripts/overnight/runner.py\n"})
+    h = handoff(fx, "H", {"scripts/overnight/control-plane-manifest.txt": "weird/\n", "weird/x.bin": "x\n"},
+                base=git(fx["repo"], "rev-parse", "main"))
+    rule = lambda wt, label: label == "runner-suite" and (wt / "weird/x.bin").exists()  # noqa: E731
+    made = Checks(fx, rule=rule).cycle().run([h])
+    assert verdicts(made)["H"] == ("fail", "unknown-path")

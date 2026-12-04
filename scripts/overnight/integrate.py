@@ -38,6 +38,7 @@ PASS_COUNT = 10             # counted handoffs the shadow record needs before li
 GIT_SECS = 300              # any one git call
 MARKER = "integrator-owned"  # in the worktree's private git dir: this integrator created it
 CONCLUSIVE = ("land", "reject", "fail")
+VERDICTS = CONCLUSIVE + ("interaction", "inconclusive")
 EXIT_BUSY = 75
 EXIT_REFUSED = 3
 
@@ -68,7 +69,8 @@ class PickError(Exception):
 def scrub_environment(env=os.environ) -> None:
     """Drop another checkout's repository and index, the session identity, and command-scoped git config (an
     inherited url.*.insteadOf would change which origin/main is fetched)."""
-    for name in GIT_ENV + IDENTITY_ENV + ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"):
+    for name in GIT_ENV + IDENTITY_ENV + ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL",
+                                          "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG"):
         env.pop(name, None)
     for name in [k for k in env if k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))]:
         env.pop(name, None)
@@ -202,21 +204,33 @@ def pick(wt: Path, handoff: dict, hooks: Path) -> bool:
 
 # ------------------------------------------------------------------------------------------------------- checks
 
-def sandbox_argv(repo: Path, wt: Path, home: Path | None = None) -> list[str] | None:
+def sandbox_argv(repo: Path, wt: Path, home: Path | None = None, state: Path | None = None) -> list[str] | None:
     """The bwrap prefix for a candidate check, or None when bwrap is missing (the cycle then runs no check).
-    Read-only: the lanes state (bus and records), the primary checkout with its .git, every lane worktree;
-    writable again: the integrator worktree and its private git dir; masked: the credential directories."""
+    Read-only: the lanes state (bus and records), the directory holding the primary checkout (so a lane
+    worktree created after this list was built is covered too), every mapped lane worktree, every local remote;
+    writable again: the integrator worktree and its private git dir; masked: the credential directories and
+    files. The repository config the candidate sees has no remote, URL rewrite or HTTP setting, so a check that
+    pushes by mistake has nowhere to push."""
     bwrap = shutil.which("bwrap")
     if not bwrap:
         return None
-    primary = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()).parent
+    common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()).resolve()
+    primary = common.parent
     private = Path(git(wt, "rev-parse", "--absolute-git-dir").stdout.strip())
-    ro = [lanes.state_dir(), primary, *lane_worktrees(repo), *local_remotes(repo)]
+    trees = lane_worktrees(repo)
+    for t in trees:
+        if not t.exists() and not t.resolve().is_relative_to(primary.parent):
+            raise Refused(f"lane worktree {t} does not exist yet and is outside {primary.parent}")
+    ro = [lanes.state_dir(), primary.parent, primary, *trees, *local_remotes(repo)]
     argv = [bwrap, "--dev-bind", "/", "/"]
     for p in dict.fromkeys(Path(x).resolve() for x in ro):
         if p.exists() and p != wt.resolve():
             argv += ["--ro-bind", str(p), str(p)]
     argv += ["--bind", str(wt.resolve()), str(wt.resolve()), "--bind", str(private), str(private)]
+    cfg = (state or state_dir()) / "candidate-gitconfig"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(candidate_config(common / "config"), encoding="utf-8")
+    argv += ["--ro-bind", str(cfg), str(common / "config")]
     home = home or Path.home()
     xdg = os.environ.get("XDG_CONFIG_HOME", "")
     dirs = [home / d for d in CREDENTIAL_DIRS]
@@ -232,15 +246,45 @@ def sandbox_argv(repo: Path, wt: Path, home: Path | None = None) -> list[str] | 
     return argv + ["--die-with-parent"]
 
 
+DROP_SECTIONS = ("remote", "url", "http", "credential")
+
+
+def candidate_config(path: Path) -> str:
+    """The repository config with every remote, URL rewrite, HTTP and credential section dropped, written with
+    git's own parser (`git config --file ... --list`), so no includeIf or odd spelling survives by accident."""
+    r = subprocess.run(["git", "config", "--file", str(path), "--list", "--no-includes", "-z"], capture_output=True,
+                       text=True, timeout=GIT_SECS)
+    out = []
+    for entry in r.stdout.split("\0"):
+        if not entry:
+            continue
+        key, _, val = entry.partition("\n")
+        section = key.split(".", 1)[0].lower()
+        if section in DROP_SECTIONS or section in ("include", "includeif"):
+            continue
+        sec, _, rest = key.rpartition(".")
+        head, _, sub = sec.partition(".")
+        name = f'[{head} "{sub}"]' if sub else f"[{head}]"
+        out.append((name, rest, val))
+    text, last = [], None
+    for name, k, v in out:
+        if name != last:
+            text.append(name)
+            last = name
+        text.append(f"\t{k} = {json.dumps(v, ensure_ascii=False)}")
+    return "\n".join(text) + "\n"
+
+
 def local_remotes(repo: Path) -> list[Path]:
-    """Every remote URL and push URL of the repository that is a local path: a check that pushes by mistake
-    finds it read-only (a network remote is unreachable without the masked credentials)."""
+    """Every remote URL and push URL of the repository that names a local path (absolute, file://, or
+    relative to the primary checkout), resolved: kept read-only as a second line behind the stripped config."""
+    common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()).resolve()
     out = []
     for line in git(repo, "config", "--get-regexp", r"^remote\..*\.(url|pushurl)$", check=False).stdout.splitlines():
-        url = line.partition(" ")[2].strip()
-        url = url.removeprefix("file://")
-        if os.path.isabs(url):
-            out.append(Path(url))
+        url = line.partition(" ")[2].strip().removeprefix("file://")
+        if not url or ("://" in url) or (":" in url.split("/", 1)[0] and not url.startswith(("/", "."))):
+            continue                                   # a network URL or an scp-style host:path
+        out.append(Path(url) if os.path.isabs(url) else (common.parent / url))
     return out
 
 
@@ -350,10 +394,10 @@ class Cycle:
             return set()
         return {c["label"] for c in self.plan(paths)} - {c["label"] for c in self.plan(known)}
 
-    def check(self, members: list[dict], plan_paths: list[str] | None = None, only: str | None = None) -> dict:
-        """Assemble B plus `members` and run their tier: {status: green|red|inconclusive, label, artifact}.
-        `plan_paths` plans the checks for other paths than the members' (the base run for a suspect), and
-        `only` keeps one check of that plan."""
+    def check(self, members: list[dict], plan_paths: list[str] | None = None, plan: list[dict] | None = None) -> dict:
+        """Assemble B plus `members` and run their tier: {status: green|red|inconclusive, label, artifact, check}.
+        `plan_paths` and `plan` replace the members' paths and the checks planned from them (the base run of a
+        suspect's own failing check)."""
         try:
             applied, conflicts = self.assemble(members)
         except PickError as exc:
@@ -366,11 +410,8 @@ class Cycle:
         head = git(self.wt, "rev-parse", "HEAD").stdout.strip()
         paths_file = self.state / "changed-paths.txt"
         paths_file.write_text("".join(p + "\n" for p in paths), encoding="utf-8")
-        plan = self.plan(paths, str(paths_file))
-        if only is not None:
-            plan = [c for c in plan if c["label"] == only]
-            if not plan:
-                return {"status": "inconclusive", "label": only, "why": f"no {only} check in the plan"}
+        if plan is None:
+            plan = self.plan(paths, str(paths_file))
         prefix = check_env() + self.sandbox
         deadline = time.monotonic() + self.budget
         for c in plan:
@@ -384,14 +425,15 @@ class Cycle:
                 if res.get("envelope") is None:   # a timeout or an unreadable verdict proves nothing
                     return {"status": "inconclusive", "label": c["label"], "why": res.get("problem")}
                 art = (res.get("envelope") or {}).get("artifact") or (res.get("envelope") or {}).get("log")
-                return {"status": "red", "label": c["label"], "artifact": art, "paths": paths}
+                return {"status": "red", "label": c["label"], "artifact": art, "paths": paths, "check": c}
         return {"status": "green", "label": None, "paths": paths}
 
-    def base_run(self, label: str, paths: list[str]) -> dict:
-        """B alone through the one check `label` as the suspect's paths plan it, once per base and inputs."""
-        key = (self.base, label, tuple(paths))
+    def base_run(self, entry: dict, paths: list[str]) -> dict:
+        """B alone through the very check the suspect failed (its entry, not B's own plan), once per base and
+        inputs."""
+        key = (self.base, tuple(entry["argv"]), tuple(paths))
         if key not in self._base_runs:
-            self._base_runs[key] = self.check([], plan_paths=paths, only=label)
+            self._base_runs[key] = self.check([], plan_paths=paths, plan=[entry])
         return self._base_runs[key]
 
     # -- the cycle
@@ -406,7 +448,7 @@ class Cycle:
         self.base = fetch_base(self.repo, self.wt)
         ensure_worktree(self.repo, self.wt, self.base)
         if self.sandbox == "auto":
-            self.sandbox = sandbox_argv(self.repo, self.wt)
+            self.sandbox = sandbox_argv(self.repo, self.wt, state=self.state)
             if self.sandbox is None:
                 log(self.state, "no bwrap: every check is inconclusive")
         self.hooks.mkdir(parents=True, exist_ok=True)
@@ -453,17 +495,19 @@ class Cycle:
         its last member: alone it must fail the same check, and B alone must pass that check as the suspect's
         paths plan it. Records fail (confirmed) or interaction, and returns the member to drop; or a reason to
         stop with nothing recorded."""
+        want = red.get("label")
         lo, hi = 1, len(members)
         while lo < hi:
             mid = (lo + hi) // 2
             r = self.check(members[:mid])
             if r["status"] == "inconclusive":
                 return None, r.get("why") or "inconclusive while isolating"
+            if r["status"] == "red" and r.get("label") != want:
+                return None, f"a prefix fails {r.get('label')}, not the batch's {want}"
             if r["status"] == "red":
-                hi, red = mid, r
+                hi = mid
             else:
                 lo = mid + 1
-        want = red.get("label")
         suspect = members[lo - 1]
         solo = self.check([suspect])
         if solo["status"] == "inconclusive":
@@ -473,10 +517,10 @@ class Cycle:
             return suspect, None
         if solo["label"] != want:
             return None, f"alone it fails {solo['label']}, not the batch's {want}"
-        base = self.base_run(want, solo["paths"])
+        reason = "unknown-path" if want in self.escalation_labels(solo["paths"]) else "check"   # on the solo tree
+        base = self.base_run(solo["check"], solo["paths"])
         if base["status"] != "green":
             return None, f"the base alone is not green on {want} ({base['status']})"
-        reason = "unknown-path" if want in self.escalation_labels(solo["paths"]) else "check"
         self.record(suspect, "fail", reason, [suspect], label=want, artifact=solo.get("artifact"))
         return suspect, None
 
@@ -513,11 +557,19 @@ def read_ledger(state: Path) -> tuple[list[dict], int]:
         except ValueError:
             bad += 1
             continue
-        if isinstance(obs, dict) and obs.get("handoff"):
+        if well_formed(obs):
             out.append(obs)
         else:
             bad += 1
     return out, bad
+
+
+def well_formed(obs) -> bool:
+    """An observation as record() writes it: anything else is damaged evidence."""
+    return (isinstance(obs, dict) and isinstance(obs.get("handoff"), str) and obs["handoff"]
+            and obs.get("verdict") in VERDICTS and isinstance(obs.get("base"), str) and obs["base"]
+            and isinstance(obs.get("members"), list) and isinstance(obs.get("solo"), bool)
+            and isinstance(obs.get("reason"), str) and "head_sha" in obs)
 
 
 def read_observations(state: Path) -> list[dict]:
