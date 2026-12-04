@@ -294,6 +294,28 @@ def test_the_post_commit_smoke_runs_when_git_cannot_list_the_commit(monkeypatch,
     assert ran, "an unlistable commit must reach the smoke (here: its deferral), never a silent skip"
 
 
+def test_the_post_commit_listing_of_a_merge_is_against_its_first_parent(tmp_path):
+    import post_commit_smoketest_boot as hook
+    root = _repo(tmp_path)
+    _write(root, "docs/a.md", "base\n")
+    _commit_all(root, "base")
+    trunk = _git(root, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    _git(root, "checkout", "-q", "-b", "side")
+    _write(root, "src/kernel/k.c", "int k;\n")
+    _write(root, "docs/a.md", "side\n")
+    _commit_all(root, "side")
+    _git(root, "checkout", "-q", trunk)
+    _write(root, "docs/a.md", "trunk\n")
+    _commit_all(root, "trunk")
+    subprocess.run(["git", "-C", str(root), "merge", "-q", "--no-ff", "side"], capture_output=True)  # conflicts
+    _write(root, "docs/a.md", "resolved\n")
+    _git(root, "add", "docs/a.md")
+    _git(root, "commit", "-q", "--no-edit")
+    changed = hook._changed_paths(str(root))
+    assert "src/kernel/k.c" in changed                 # taken unchanged from the second parent
+    assert hook._needs_smoke(changed) is True
+
+
 def test_the_post_commit_listing_keeps_the_boot_side_of_a_rename(tmp_path):
     import post_commit_smoketest_boot as hook
     root = _repo(tmp_path)

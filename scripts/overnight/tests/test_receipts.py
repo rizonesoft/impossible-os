@@ -375,21 +375,58 @@ def test_the_loader_sub_make_flags_are_in_the_build_identity(monkeypatch):
 def test_the_suite_receipt_is_named_for_what_the_guest_ran():
     sys.path.insert(0, str(HERE.parent))
     import receipts
+    sc = receipts.suite_scope
+    assert sc("# utest_filter=<glob>\ntest_suite=\nutest_filter=\n") == "all"
+    assert sc("test_suite=mm\n") == "mm"
+    assert sc("test_suite = ob   # set by hand\n") == "ob"          # blanks around '=' as the lexer reads
+    assert sc("test_suite=mm\ntest_suite=\n") == "mm"              # an empty value leaves the earlier one
+    assert sc("test_suite=nosuch\n") == "all"                      # the loader runs every category for it
+    assert sc("utest_filter = test_loader_*\n") is None            # a filter narrowed the run
+    assert sc("utest_filter=a\nutest_filter=\n") is None
+    assert sc("  # utest_filter=a\nt est_suite=fs\r\n") == "fs"   # comment lines; blanks inside a key drop
     with tempfile.TemporaryDirectory() as d:
-        fx = pathlib.Path(d)
-        conf = fx / "resources/boot/boot.conf"
-        conf.parent.mkdir(parents=True)
-        conf.write_text("# utest_filter=<glob>\ntest_suite=\nutest_filter=\n")
-        assert receipts.suite_scope(fx, "", "") == "all"
-        assert receipts.suite_scope(fx, "mm", "") == "mm"
-        assert receipts.suite_scope(fx, "", "test_harness_*") is None
-        conf.write_text("test_suite=ob   # set by hand\nutest_filter=\n")
-        assert receipts.suite_scope(fx, "", "") == "ob"            # the source boot.conf selected it
-        assert receipts.suite_scope(fx, "mm", "") == "mm"          # SUITE= overrides it
+        conf = pathlib.Path(d) / "boot.conf"
         conf.write_text("utest_filter=test_loader_*\n")
-        assert receipts.suite_scope(fx, "", "") is None            # a configured filter narrowed the run
-        r = _run(fx, "suite-scope", "", "")
+        r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "suite-scope", str(conf)],
+                           capture_output=True, text=True)
         assert r.returncode == 1 and r.stdout == ""
+        conf.write_text("test_suite=ipc\n")
+        r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "suite-scope", str(conf)],
+                           capture_output=True, text=True)
+        assert r.returncode == 0 and r.stdout.strip() == "ipc"
+        r = subprocess.run([sys.executable, str(HERE.parent / "receipts.py"), "suite-scope", d + "/missing"],
+                           capture_output=True, text=True)
+        assert r.returncode == 1 and r.stdout == ""
+
+
+def test_the_loader_objects_follow_the_flags_across_output_dirs():
+    root = HERE.parent.parent.parent
+    with tempfile.TemporaryDirectory() as d:
+        uefi = pathlib.Path(d) / "uefi"
+        uefi.mkdir()
+        mk = (root / "src/boot/uefi/Makefile").read_text()
+        stamp = [ln for ln in mk.splitlines() if ln.startswith("CFLAGS_STAMP")]
+        assert stamp == ["CFLAGS_STAMP := .uefi-cflags.stamp"], stamp   # beside the shared objects
+        body = "\n".join([
+            "CFLAGS := -O2", "CFLAGS += $(EXTRA_CFLAGS)", "OUTDIR ?= out", "OBJS := a.o", stamp[0],
+            "$(CFLAGS_STAMP): .FORCE",
+            "\t@echo '$(CFLAGS)' > $@.tmp",
+            "\t@if ! cmp -s $@.tmp $@ 2>/dev/null; then mv $@.tmp $@; else rm -f $@.tmp; fi",
+            "$(OBJS): $(CFLAGS_STAMP)",
+            ".FORCE:",
+            "a.o: a.c", "\techo '$(CFLAGS)' > $@",
+            "$(OUTDIR)/x: a.o", "\tmkdir -p $(OUTDIR); cp a.o $@", ""])
+        (uefi / "Makefile").write_text(body)
+        (uefi / "a.c").write_text("x\n")
+
+        def build(out, extra):
+            subprocess.run(["make", "-s", "-C", str(uefi), f"OUTDIR={out}", f"{out}/x", f"EXTRA_CFLAGS={extra}"],
+                           check=True, capture_output=True)
+            return (uefi / out / "x").read_text().strip()
+
+        assert build("A", "") == "-O2"
+        assert build("B", "-DOVERRIDE") == "-O2 -DOVERRIDE"
+        assert build("A", "") == "-O2"                                  # A again: no override carried over
 
 
 def _build_sh_fixture(d):

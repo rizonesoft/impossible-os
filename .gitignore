@@ -91,6 +91,7 @@ compile_commands.events.json
 # intermediate with the same policy.
 src/boot/uefi/bootx64.so
 src/boot/uefi/*.o
+src/boot/uefi/.uefi-cflags.stamp
 
 # .claude/overnight/ -- overnight-runner CLI runtime state (never committed).
 .claude/overnight/

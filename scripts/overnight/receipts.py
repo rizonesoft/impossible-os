@@ -407,28 +407,38 @@ def record_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT,
     return 0
 
 
-def _boot_conf_value(project: Path, key: str) -> str:
-    """The value the source boot.conf gives `key` (its last `key=` line, a trailing comment dropped), as
-    scripts/patch-boot-conf.sh carries it into the image when test.sh does not override it."""
-    try:
-        lines = (project / "resources/boot/boot.conf").read_text(errors="replace").splitlines()
-    except OSError:
-        return ""
-    value = ""
-    for line in lines:
-        if line.startswith(key + "="):
-            value = line[len(key) + 1:].split("#", 1)[0].strip()
-    return value
+# The suite names the loader maps to a category (src/boot/uefi/bootx64.c parse_conf_kv); any other
+# test_suite= value runs every category.
+_TEST_SUITES = frozenset(("mm", "fs", "sched", "ob", "security", "ipc", "boot", "abi", "storage", "exec",
+                          "x86", "desktop", "ex", "nls", "knf", "except", "quota"))
 
 
-def suite_scope(project: Path, suite_arg: str, filter_arg: str) -> str | None:
-    """The name a suite receipt for this run carries: the suite the guest was told to run (test.sh's SUITE=,
-    else the source boot.conf's test_suite=), else "all". None when a user-mode filter (test.sh's
-    UTEST_FILTER=, else boot.conf's utest_filter=) narrowed the run, since no receipt name says which part
-    ran."""
-    if filter_arg or _boot_conf_value(project, "utest_filter"):
+def _boot_conf_selectors(text: str) -> dict[str, str]:
+    """Each key's effective value as the loader reads boot.conf (include/boot/boot_conf_lexer.h): one pair
+    per line, blanks inside the key dropped, the value running to a '#' with its blanks trimmed; blank lines,
+    '#' lines and lines without '=' skipped. An empty value is ignored, so an earlier value stands."""
+    values: dict[str, str] = {}
+    for line in text.replace("\r", "\n").split("\n"):
+        body = line.lstrip(" \t")
+        if not body or body.startswith("#") or "=" not in body:
+            continue
+        key, _, val = body.partition("=")
+        key = "".join(key.split())
+        val = val.split("#", 1)[0].strip(" \t")
+        if key and val:
+            values[key] = val
+    return values
+
+
+def suite_scope(conf_text: str) -> str | None:
+    """The name a suite receipt carries for a guest that booted with this boot.conf (the copy in the image,
+    test.sh's overrides already applied): the test_suite= category it ran, else "all". None when a
+    utest_filter= narrowed the user-mode tests, since no receipt name says which part ran."""
+    sel = _boot_conf_selectors(conf_text)
+    if sel.get("utest_filter"):
         return None
-    return suite_arg or _boot_conf_value(project, "test_suite") or "all"
+    suite = sel.get("test_suite", "")
+    return suite if suite in _TEST_SUITES else "all"
 
 
 def snapshot(project: Path) -> tuple[str, str] | None:
@@ -541,7 +551,7 @@ def main(argv: list[str]) -> int:
     if len(argv) < 2 or argv[0] not in verbs:
         print("usage: receipts.py key|begin-build PROJECT_DIR | record-build PROJECT_DIR [--expect KEY] | "
               "check-build PROJECT_DIR | "
-              "snapshot PROJECT_DIR | suite-scope PROJECT_DIR SUITE_ARG FILTER_ARG | "
+              "snapshot PROJECT_DIR | suite-scope BOOT_CONF_FILE | "
               "record-suite PROJECT_DIR SUITE [--booted KEY] | "
               "check-suite PROJECT_DIR SUITE | record-smoke PROJECT_DIR [--booted KEY IMAGE] | "
               "check-smoke PROJECT_DIR | "
@@ -578,10 +588,15 @@ def main(argv: list[str]) -> int:
         print(("VALID: " if ok else "MISS: ") + reason)
         return 0 if ok else 1
     if argv[0] == "suite-scope":
-        if len(argv) != 4:
-            print("usage: receipts.py suite-scope PROJECT_DIR SUITE_ARG FILTER_ARG", file=sys.stderr)
+        if len(argv) != 2:
+            print("usage: receipts.py suite-scope BOOT_CONF_FILE", file=sys.stderr)
             return 2
-        scope = suite_scope(project, argv[2], argv[3])
+        try:
+            conf = project.read_text(errors="replace")
+        except OSError as exc:
+            print(f"receipts: cannot read {project} ({exc})", file=sys.stderr)
+            return 1
+        scope = suite_scope(conf)
         if scope is None:
             return 1
         print(scope)

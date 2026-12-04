@@ -2549,6 +2549,8 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [x] Round 12: suite receipts take the guest's effective selectors (boot.conf too) and land in the booted checkout
 - [x] Round 12: the loader's EXTRA_CFLAGS is in the build identity and a flags stamp rebuilds every loader object
 - [x] Round 12: the post-commit smoke runs when git cannot list the commit's paths
+- [x] Round 13: the suite scope is read from the boot.conf in the booted image, parsed as the loader's lexer does
+- [x] Round 13: the post-commit smoke lists a merge against its first parent; the loader flags stamp sits beside its objects
 
 **Test checkpoint:** a `todo/`-only set is `docs`, a `scripts/` set is `tooling`, `src/apps/` is `product`, `src/kernel/smp/` is `boot`, and a mixed set takes the highest.
 

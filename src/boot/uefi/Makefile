@@ -42,8 +42,10 @@ all: $(OUTDIR)/BOOTX64.EFI
 
 # Every object depends on the flags it was compiled with: the stamp is rewritten
 # only when CFLAGS (EXTRA_CFLAGS included) actually changed, so a flag change
-# recompiles every object and an unchanged one stays incremental.
-CFLAGS_STAMP := $(OUTDIR)/.uefi-cflags.stamp
+# recompiles every object and an unchanged one stays incremental. It lives
+# beside the objects, which every OUTDIR shares, so building another OUTDIR
+# with other flags and then this one again recompiles them.
+CFLAGS_STAMP := .uefi-cflags.stamp
 $(CFLAGS_STAMP): .FORCE
 	@mkdir -p $(dir $@)
 	@echo '$(subst ','\'',$(CFLAGS))' > $@.tmp
@@ -166,7 +168,7 @@ $(OUTDIR)/BOOTX64.EFI: bootx64.so sbat.csv
 	@echo "[EFI] $@ created ($$(wc -c < $@ | tr -d ' ') bytes)"
 
 clean:
-	rm -f *.o *.so $(OUTDIR)/BOOTX64.EFI
+	rm -f *.o *.so $(CFLAGS_STAMP) $(OUTDIR)/BOOTX64.EFI
 
 # Auto-generated header dependencies (-MMD -MP). Hyphen-prefixed so a missing
 # .d on a clean tree is not an error.

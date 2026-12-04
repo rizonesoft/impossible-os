@@ -127,13 +127,19 @@ def main() -> int:
 
 
 def _changed_paths(root: str) -> list[str] | None:
-    """The paths HEAD changed, with both names of a rename (a file moved out of the boot tier still changed
-    it), NUL-delimited. None when git cannot answer."""
+    """The paths HEAD changed against its first parent (for a merge, everything it brought onto the branch,
+    not only what its resolution touched), with both names of a rename (a file moved out of the boot tier
+    still changed it). A root commit lists its own files. None when git cannot answer."""
     try:
-        out = subprocess.check_output(
-            ["git", "show", "--no-renames", "--name-only", "-z", "--format=", "HEAD"],
-            cwd=root, text=True, timeout=5, stderr=subprocess.DEVNULL,
+        parent = subprocess.run(
+            ["git", "rev-parse", "--verify", "-q", "HEAD^1"],
+            cwd=root, text=True, timeout=5, capture_output=True,
         )
+        if parent.returncode == 0:
+            cmd = ["git", "diff", "--no-renames", "--name-only", "-z", "HEAD^1", "HEAD"]
+        else:
+            cmd = ["git", "show", "--no-renames", "--name-only", "-z", "--format=", "HEAD"]
+        out = subprocess.check_output(cmd, cwd=root, text=True, timeout=5, stderr=subprocess.DEVNULL)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
         return None
     return [p for p in out.split("\x00") if p.strip()]
