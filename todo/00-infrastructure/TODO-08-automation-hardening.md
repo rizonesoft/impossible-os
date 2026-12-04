@@ -2546,6 +2546,9 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [x] Round 10: knobs the Makefile reads but never assigns join the build identity; `build.sh` confirms withdrawal
 - [x] Round 11: the rollover verifies the legs' own receipts and writes none; test.sh names a suite receipt by SUITE=
 - [x] Round 11: the kernel flavor stamp carries KERNEL_EXTRA_CFLAGS, so a flag change recompiles every object
+- [x] Round 12: suite receipts take the guest's effective selectors (boot.conf too) and land in the booted checkout
+- [x] Round 12: the loader's EXTRA_CFLAGS is in the build identity and a flags stamp rebuilds every loader object
+- [x] Round 12: the post-commit smoke runs when git cannot list the commit's paths
 
 **Test checkpoint:** a `todo/`-only set is `docs`, a `scripts/` set is `tooling`, `src/apps/` is `product`, `src/kernel/smp/` is `boot`, and a mixed set takes the highest.
 

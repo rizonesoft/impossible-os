@@ -36,9 +36,20 @@ OUTDIR ?= ../../../build/tools
 
 OBJS := bootx64.o reloc.o handoff.o sbat.o elf_bootproto.o boot_history.o boot_entries_parser.o boot_conf_lexer.o boot_policy.o boot_sticky.o boot_entry_kind.o loader_vars.o
 
-.PHONY: all clean
+.PHONY: all clean .FORCE
 
 all: $(OUTDIR)/BOOTX64.EFI
+
+# Every object depends on the flags it was compiled with: the stamp is rewritten
+# only when CFLAGS (EXTRA_CFLAGS included) actually changed, so a flag change
+# recompiles every object and an unchanged one stays incremental.
+CFLAGS_STAMP := $(OUTDIR)/.uefi-cflags.stamp
+$(CFLAGS_STAMP): .FORCE
+	@mkdir -p $(dir $@)
+	@echo '$(subst ','\'',$(CFLAGS))' > $@.tmp
+	@if ! cmp -s $@.tmp $@ 2>/dev/null; then mv $@.tmp $@; else rm -f $@.tmp; fi
+$(OBJS): $(CFLAGS_STAMP)
+.FORCE:
 
 # Compile C source to position-independent object
 # boot_version_constants.h is a UEFI-safe shared header that pins

@@ -5991,10 +5991,12 @@ if [ "$TOTAL_FAIL" = "0" ]; then
     # Content-bound suite receipt so a re-run over unchanged inputs is free
     # (rollover gate + targeted fix-loop verification read this). Records the
     # suite that ran (a filtered SUITE=, else "all"). Best-effort.
-    # Named for what ran: the SUITE= category, else "all"; a user-mode filter ran part of the set, so
-    # it records nothing (an "all" receipt for it would let a partial run stand for the full one).
-    if [ -n "$SUITE_BOOTED" ] && [ -z "$UTEST_FILTER" ]; then
-        python3 "$PROJECT/scripts/overnight/receipts.py" record-suite . "${SUITE_FILTER:-all}" \
+    # Named for what the guest ran: the suite the patched boot.conf selected (SUITE=, else the source
+    # boot.conf's test_suite=), else "all"; a run a user-mode filter narrowed records nothing.
+    SUITE_SCOPE=$(python3 "$PROJECT/scripts/overnight/receipts.py" suite-scope "$PROJECT" \
+        "$SUITE_CATEGORY" "$UTEST_FILTER" 2>/dev/null || true)
+    if [ -n "$SUITE_BOOTED" ] && [ -n "$SUITE_SCOPE" ]; then
+        python3 "$PROJECT/scripts/overnight/receipts.py" record-suite "$PROJECT" "$SUITE_SCOPE" \
             --booted "${SUITE_BOOTED%% *}" >/dev/null 2>&1 || true
     fi
     exit 0

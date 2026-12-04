@@ -105,6 +105,7 @@ _MAKE_REF_RE = re.compile(r"\$\(([A-Z][A-Z0-9_]*)\)")
 _MAKE_ASSIGN_RE = re.compile(r"^[ \t]*(?:override[ \t]+|export[ \t]+)?(?:define[ \t]+)?([A-Z][A-Z0-9_]*)\b"
                              r"(?:[ \t]*(?:::=|:=|\?=|\+=|!=|=)|[ \t]*$)", re.M)
 _MAKE_ANY_REF_RE = re.compile(r"\$[({]([A-Z][A-Z0-9_]*)[)}]")
+_MAKE_SUBDIR_RE = re.compile(r"\$\(MAKE\)[^\n]*?-C[ \t]+([A-Za-z0-9_./-]+)")  # parser-allow: literal sub-make dirs
 # Names the Makefile reads that do not change what is built: make's own variables, the test target's suite
 # and output switches, and SOURCE_DATE_EPOCH, which build.sh derives from the tree for reproducible stamps.
 _MAKE_NOT_CONFIG = frozenset({"CURDIR", "MAKE", "MAKECMDGOALS", "MAKEFLAGS", "MAKELEVEL", "QUIET", "SUITE",
@@ -123,6 +124,12 @@ def _make_knobs(project: Path) -> dict[str, str | None] | None:
         return {}  # fail-direction: no Makefile has no knobs, and nothing builds without one
     except OSError:
         return None
+    # The sub-makes it runs (`$(MAKE) -C dir`) read the same environment: the loader's EXTRA_CFLAGS.
+    for sub in sorted(set(_MAKE_SUBDIR_RE.findall(text))):
+        try:
+            text += "\n" + (project / sub / "Makefile").read_text(errors="replace")
+        except OSError:
+            return None
     seen: dict[str, list[str]] = {}
     for line in text.splitlines():
         m = _MAKE_DEFAULT_RE.match(line)
@@ -400,6 +407,30 @@ def record_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT,
     return 0
 
 
+def _boot_conf_value(project: Path, key: str) -> str:
+    """The value the source boot.conf gives `key` (its last `key=` line, a trailing comment dropped), as
+    scripts/patch-boot-conf.sh carries it into the image when test.sh does not override it."""
+    try:
+        lines = (project / "resources/boot/boot.conf").read_text(errors="replace").splitlines()
+    except OSError:
+        return ""
+    value = ""
+    for line in lines:
+        if line.startswith(key + "="):
+            value = line[len(key) + 1:].split("#", 1)[0].strip()
+    return value
+
+
+def suite_scope(project: Path, suite_arg: str, filter_arg: str) -> str | None:
+    """The name a suite receipt for this run carries: the suite the guest was told to run (test.sh's SUITE=,
+    else the source boot.conf's test_suite=), else "all". None when a user-mode filter (test.sh's
+    UTEST_FILTER=, else boot.conf's utest_filter=) narrowed the run, since no receipt name says which part
+    ran."""
+    if filter_arg or _boot_conf_value(project, "utest_filter"):
+        return None
+    return suite_arg or _boot_conf_value(project, "test_suite") or "all"
+
+
 def snapshot(project: Path) -> tuple[str, str] | None:
     """(build key, image key) of the build in build/ when its receipt still matches the tree, else None.
     A runner takes it when it chooses the image to boot and hands it to record-suite or record-smoke, so the
@@ -504,12 +535,14 @@ def record_rollover(project: Path) -> int:
 
 
 def main(argv: list[str]) -> int:
-    verbs = ("key", "begin-build", "snapshot", "record-build", "check-build", "record-suite", "check-suite",
+    verbs = ("key", "begin-build", "snapshot", "suite-scope", "record-build", "check-build",
+             "record-suite", "check-suite",
              "record-smoke", "check-smoke", "record-rollover")
     if len(argv) < 2 or argv[0] not in verbs:
         print("usage: receipts.py key|begin-build PROJECT_DIR | record-build PROJECT_DIR [--expect KEY] | "
               "check-build PROJECT_DIR | "
-              "snapshot PROJECT_DIR | record-suite PROJECT_DIR SUITE [--booted KEY] | "
+              "snapshot PROJECT_DIR | suite-scope PROJECT_DIR SUITE_ARG FILTER_ARG | "
+              "record-suite PROJECT_DIR SUITE [--booted KEY] | "
               "check-suite PROJECT_DIR SUITE | record-smoke PROJECT_DIR [--booted KEY IMAGE] | "
               "check-smoke PROJECT_DIR | "
               "record-rollover PROJECT_DIR", file=sys.stderr)
@@ -544,6 +577,15 @@ def main(argv: list[str]) -> int:
         ok, reason = check_build(project)
         print(("VALID: " if ok else "MISS: ") + reason)
         return 0 if ok else 1
+    if argv[0] == "suite-scope":
+        if len(argv) != 4:
+            print("usage: receipts.py suite-scope PROJECT_DIR SUITE_ARG FILTER_ARG", file=sys.stderr)
+            return 2
+        scope = suite_scope(project, argv[2], argv[3])
+        if scope is None:
+            return 1
+        print(scope)
+        return 0
     if argv[0] == "snapshot":
         snap = snapshot(project)
         if snap is None:

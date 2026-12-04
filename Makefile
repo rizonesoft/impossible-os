@@ -319,6 +319,15 @@ $(KERNEL_TESTS_STAMP): .FORCE
 		rm -f $@.tmp; \
 	fi
 
+# The loader's EXTRA_CFLAGS (the sub-make's pass-through hook) gets the same
+# guarantee: a change re-enters the sub-make, whose own flags stamp then
+# recompiles every loader object.
+UEFI_EXTRA_CFLAGS_STAMP := $(BUILD_DIR)/.uefi-extra-cflags.stamp
+$(UEFI_EXTRA_CFLAGS_STAMP): .FORCE
+	@mkdir -p $(dir $@)
+	@echo '$(subst ','\'',$(EXTRA_CFLAGS))' > $@.tmp
+	@if ! cmp -s $@.tmp $@ 2>/dev/null; then mv $@.tmp $@; else rm -f $@.tmp; fi
+
 # Same flip-rebuild guarantee for the telemetry flavor: a change to
 # EXCEPT_TELEMETRY moves the stamp mtime, forcing every generic-rule C object
 # (which includes except.o and its "exception_dispatch" string) to recompile so
@@ -560,6 +569,7 @@ UEFI_LOADER_INPUTS := $(wildcard src/boot/uefi/*.c src/boot/uefi/*.h \
                                  src/boot/uefi/*.lds) \
                       $(wildcard include/boot/*.h)
 
+$(UEFI_EFI): $(UEFI_EXTRA_CFLAGS_STAMP)
 $(UEFI_EFI): $(UEFI_LOADER_INPUTS) \
              src/boot/uefi/bootx64.c src/boot/uefi/efi.h src/boot/uefi/uefi.lds \
              src/boot/uefi/sbat.asm src/boot/uefi/sbat.csv \

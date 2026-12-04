@@ -134,7 +134,7 @@ def _changed_paths(root: str) -> list[str] | None:
             ["git", "show", "--no-renames", "--name-only", "-z", "--format=", "HEAD"],
             cwd=root, text=True, timeout=5, stderr=subprocess.DEVNULL,
         )
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
         return None
     return [p for p in out.split("\x00") if p.strip()]
 
@@ -142,9 +142,9 @@ def _changed_paths(root: str) -> list[str] | None:
 def _for_tree(root: str) -> int:
     """Run this hook's suite in one tree whose HEAD this session just committed."""
     changed = _changed_paths(root)
-    if changed is None:
-        return 0
-    if not _needs_smoke(changed, Path(root)):
+    # Skipped only when the paths are known and classify below the boot tier: a commit whose paths git
+    # could not list is smoked, since it may be a boot-path commit.
+    if changed is not None and not _needs_smoke(changed, Path(root)):
         return 0
 
     parent = ""

@@ -353,6 +353,45 @@ def test_every_environment_knob_of_the_real_makefile_is_in_the_build_identity(mo
     assert receipts.build_config(root) == base
 
 
+def test_the_loader_sub_make_flags_are_in_the_build_identity(monkeypatch):
+    sys.path.insert(0, str(HERE.parent))
+    import receipts
+    root = HERE.parent.parent.parent
+    monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
+    base = receipts.build_config(root)
+    monkeypatch.setenv("EXTRA_CFLAGS", "-DBOOT_INFO_VERSION=8")        # read by src/boot/uefi/Makefile
+    assert receipts.build_config(root) != base
+    with tempfile.TemporaryDirectory() as d:                           # read only by a sub-make
+        fx = pathlib.Path(d)
+        (fx / "sub").mkdir()
+        (fx / "Makefile").write_text("all:\n\t$(MAKE) -C sub OUTDIR=$(CURDIR)/out\n")
+        (fx / "sub/Makefile").write_text("CFLAGS := -O2\nCFLAGS += $(LOADER_ONLY_FLAGS)\n")
+        monkeypatch.delenv("LOADER_ONLY_FLAGS", raising=False)
+        plain = receipts.build_config(fx)
+        monkeypatch.setenv("LOADER_ONLY_FLAGS", "-O0")
+        assert receipts.build_config(fx) != plain
+
+
+def test_the_suite_receipt_is_named_for_what_the_guest_ran():
+    sys.path.insert(0, str(HERE.parent))
+    import receipts
+    with tempfile.TemporaryDirectory() as d:
+        fx = pathlib.Path(d)
+        conf = fx / "resources/boot/boot.conf"
+        conf.parent.mkdir(parents=True)
+        conf.write_text("# utest_filter=<glob>\ntest_suite=\nutest_filter=\n")
+        assert receipts.suite_scope(fx, "", "") == "all"
+        assert receipts.suite_scope(fx, "mm", "") == "mm"
+        assert receipts.suite_scope(fx, "", "test_harness_*") is None
+        conf.write_text("test_suite=ob   # set by hand\nutest_filter=\n")
+        assert receipts.suite_scope(fx, "", "") == "ob"            # the source boot.conf selected it
+        assert receipts.suite_scope(fx, "mm", "") == "mm"          # SUITE= overrides it
+        conf.write_text("utest_filter=test_loader_*\n")
+        assert receipts.suite_scope(fx, "", "") is None            # a configured filter narrowed the run
+        r = _run(fx, "suite-scope", "", "")
+        assert r.returncode == 1 and r.stdout == ""
+
+
 def _build_sh_fixture(d):
     fx = _fixture_repo(d)
     (fx / "scripts/overnight").mkdir(parents=True)

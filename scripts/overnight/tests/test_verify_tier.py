@@ -276,6 +276,24 @@ def test_the_post_commit_smoke_hook_reads_the_landed_trees_tiers(tmp_path):
     assert hook._needs_smoke(["todo/x.md"], broken) is True       # never the dispatching tree's rules
 
 
+def test_the_post_commit_smoke_runs_when_git_cannot_list_the_commit(monkeypatch, tmp_path):
+    import post_commit_smoketest_boot as hook
+    ran = []
+    monkeypatch.setattr(hook, "_changed_paths", lambda root: None)
+
+    class _Lock:
+        def __enter__(self):
+            return (False, None)
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(hook.pclock, "try_acquire", lambda: _Lock())
+    monkeypatch.setattr(hook.pclock, "emit_deferred", lambda *a: ran.append(a) or 0)
+    hook._for_tree(str(tmp_path))
+    assert ran, "an unlistable commit must reach the smoke (here: its deferral), never a silent skip"
+
+
 def test_the_post_commit_listing_keeps_the_boot_side_of_a_rename(tmp_path):
     import post_commit_smoketest_boot as hook
     root = _repo(tmp_path)
