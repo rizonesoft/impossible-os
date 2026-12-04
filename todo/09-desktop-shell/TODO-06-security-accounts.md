@@ -93,13 +93,13 @@ Monocypher 4.0.2 is already vendored and built at `src/libs/monocypher/` (BSD-2-
 - [x] Boot log: `klog(LOG_INFO, "auth", "monocypher argon2i ready (m=%u passes=%u)", 4096, 3)` in `auth_init()` (called in `boot_storage.c` before `smp_init()`)
 - [x] Commit: worker slice ready for Orchestrator integration + QEMU tests (OpenSSL 3.x Argon2i KAT + boundary/negative tests in `test_klibs.c`)
 - [x] Main integration (2026-12-02, handoff 8bca688c27): the Argon2 work area is allocated per hash and freed, not reserved at boot
-  - The pinned 4 MiB failed the 96 MiB boot leg; allocation failure returns `AUTH_ERR_NOMEM` (test 9 in `test_klibs.c`); `todo/answers.md` Q82.
+  - The pinned 4 MiB failed the 96 MiB boot leg; allocation failure returns `AUTH_ERR_NOMEM` (test 9 in `test_klibs.c`); `todo/answers.md` Q85.
   - Round 1: a per-hash allocation raced the unlocked PMM; the PMM now locks its bitmap (03-memory-concurrency/TODO-03 section 1). The test checks the hash's own work-area frames.
   - Round 2: the test reads how many frames the hash's own free released (counted under the PMM lock), not frame bits another CPU may reuse.
   - Round 3: no new auth finding; the shared PMM findings are fixed under 03-memory-concurrency/TODO-03 section 1.
-  - Round 4: the shared PMM finding (provisional claims) is fixed under 03-memory-concurrency/TODO-03 section 1; the boot-variable reads it raised are fixed under 01-boot-platform/TODO-03 section 25 (Q84).
+  - Round 4: the shared PMM finding (provisional claims) is fixed under 03-memory-concurrency/TODO-03 section 1; the boot-variable reads it raised are fixed under 01-boot-platform/TODO-03 section 25 (Q87).
   - Round 5: the PMM scan is bounded per lock hold again, without claims; the boot-variable reads it relies on are covered by 01-boot-platform/TODO-03 section 25 round 34.
-  - Round 6: the PMM take is chunked too; the loader skips its optional firmware calls without a watchdog (Q84 extended).
+  - Round 6: the PMM take is chunked too; the loader skips its optional firmware calls without a watchdog (Q87 extended).
   - Round 7: an allocation no longer reports exhaustion while another take may give frames back (pending claims, waited for at PASSIVE with interrupts on).
   - Round 8: no provisional PMM claims remain (Q88), so no caller, at any IRQL, sees a false OOM from a losing take.
   - Completion on f907bf0f8: a failed PMM search that saw a release restarts, so a run freed behind its cursor is not a false AUTH_ERR_NOMEM (tested); test 9 reads a record cleared before its call; parameter upgrade filed in section 3.

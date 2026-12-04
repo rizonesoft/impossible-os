@@ -950,7 +950,7 @@ static inline int boot_fatal_may_persist(int ebs_attempted, int watchdog_bounds)
  * ExitBootServices no watchdog can be armed (only GetMemoryMap and
  * ExitBootServices may be called), and ResetSystem is the platform's defined
  * reset, which UEFI forbids from returning, so it is called, and the x86
- * reset still follows if it returns (Q84). */
+ * reset still follows if it returns (Q87). */
 static inline int boot_fw_reset_allowed(int ebs_attempted, int watchdog_bounds)
 {
     return ebs_attempted || watchdog_bounds;

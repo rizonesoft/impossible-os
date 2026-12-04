@@ -1151,7 +1151,7 @@ static volatile UINT32 g_fatal_deadline;
  * a watchdog would reset the machine if the call never returned. Optional
  * firmware work (console text, key polls, Stall waits, boot-variable reads
  * and publication) runs only while this holds; without it the loader uses
- * serial, the direct framebuffer and the TSC (Q83, Q84). */
+ * serial, the direct framebuffer and the TSC (Q86, Q87). */
 static int fw_call_bounded(void)
 {
     return boot_fatal_may_persist(g_ebs_in_progress,
@@ -2256,7 +2256,7 @@ static void bsod_fill_rect(UINT32 x0, UINT32 y0, UINT32 w, UINT32 h, UINT32 colo
  * same dishonesty S22 removed from the store-reject notice. */
 /* True when the fatal dwell (boot_fatal_dwell) and the store-rejection
  * notice dwell will end on a keypress: a watchdog bounds the firmware calls
- * (Q84), and Stall and console input exist. Otherwise the dwell runs on the
+ * (Q87), and Stall and console input exist. Otherwise the dwell runs on the
  * TSC alone, so a screen must not offer a key it will never read. */
 static int boot_fatal_dwell_takes_key(void)
 {
@@ -3001,7 +3001,7 @@ static void rollback_floor_read_pre_ebs(void)
 }
 
 /* ClearScreen only when Boot Services are intact, a watchdog bounds the call
- * (Q84) and the console has one: a partial ConOut must not fault a recovery
+ * (Q87) and the console has one: a partial ConOut must not fault a recovery
  * screen, and a console that never returns must not hold it. */
 static void efi_clear_screen(void)
 {
@@ -3011,7 +3011,7 @@ static void efi_clear_screen(void)
 }
 
 /* A no-op unless the firmware console is usable: Boot Services intact, a
- * watchdog bounding the call (Q84), a ConOut, and its OutputString (a partial
+ * watchdog bounding the call (Q87), a ConOut, and its OutputString (a partial
  * protocol must not fault a diagnostic on its way to boot_fatal, and a stalled
  * one must not keep it from there). Callers log to serial as well. */
 static void efi_print(CHAR16 *str)
@@ -4807,7 +4807,7 @@ static void chainload_detect(void)
     g_chainload_count = 0;
     /* Foreign-loader discovery opens other volumes and is optional: it is
      * not attempted without a watchdog to end a volume that never answers
-     * (Q84); the local entries stand. */
+     * (Q87); the local entries stand. */
     if (!fw_call_bounded()) {
         serial_early_print("[BOOT] chainload: foreign-loader scan skipped, no watchdog\n");
         return;
@@ -7404,7 +7404,7 @@ static unsigned int boot_menu_edit_run(const boot_entries_parse_result_t *parse,
         }
         if (!fw_call_bounded()) {
             /* The watchdog was lost mid-edit: the unfinished edit is
-             * discarded with no further console or keyboard call (Q84). */
+             * discarded with no further console or keyboard call (Q87). */
             serial_early_print("[BOOT] menu: e -- watchdog lost; edit cancelled\n");
             return BOOT_MENU_NOTICE_EDIT_CANCELLED;
         }
@@ -7541,7 +7541,7 @@ static unsigned int boot_menu_run(const boot_entries_parse_result_t *parse,
         if (!fw_call_bounded()) {
             /* A refresh failed: no timer is known to end a keyboard read or
              * Stall that never returns, so the menu stops making them and
-             * the default boots, as it does when no watchdog armed (Q84). */
+             * the default boots, as it does when no watchdog armed (Q87). */
             serial_early_print("[BOOT] menu: watchdog lost -- auto-selecting default\n");
             return (default_idx < cand_count) ? default_idx : 0;
         }
@@ -7732,7 +7732,7 @@ static unsigned int boot_menu_run(const boot_entries_parse_result_t *parse,
 
 static int boot_menu_probe_f11(void)
 {
-    /* Optional: input and Stall only while a watchdog bounds them (Q84). */
+    /* Optional: input and Stall only while a watchdog bounds them (Q87). */
     if (!fw_call_bounded() || !gST || !gBS || !gBS->Stall) return 0;
 
     /* Prefer Simple Text Input Ex per UEFI 2.10 spec 12.2 + Appendix
@@ -8273,7 +8273,7 @@ static unsigned long long loader_vars_fw_set(void *ctx, const unsigned short *na
 {
     (void)ctx;
     /* Every Boot Loader Interface access goes through these two adapters, so
-     * the no-watchdog rule (Q84) is applied here once: a pending one-shot is
+     * the no-watchdog rule (Q87) is applied here once: a pending one-shot is
      * left in place, the saved timeout and default read as absent, and the
      * interface is reported degraded. */
     if (!fw_call_bounded()) {
@@ -8482,7 +8482,7 @@ static void loader_vars_report(const boot_entries_parse_result_t *parse,
     /* Publication is best-effort: with no watchdog to end a firmware call
      * that never returns (the image-path protocol lookup as much as
      * SetVariable), nothing here calls firmware; it is reported degraded
-     * (Q84). */
+     * (Q87). */
     if (!fw_call_bounded()) {
         g_boot_info_ptr->loader_vars_degraded = 1;
         serial_early_print("[BOOT] loader-vars: skipped, no watchdog bounds it -- degraded\n");
@@ -8797,7 +8797,7 @@ static void boot_policy_invoke(void)
     }
 
     /* Resolve BootCurrent -> internal id via Boot####.OptionalData. With no
-     * watchdog the variables were not read (Q84); the same OptionalData came
+     * watchdog the variables were not read (Q87); the same OptionalData came
      * with this image as its LoadOptions, so the firmware's selection still
      * reaches the policy without a firmware call. */
     if (fw_call_bounded()) {
@@ -9162,7 +9162,7 @@ static void boot_policy_invoke(void)
         if (!fw_call_bounded()) {
             /* The menu polls the keyboard and Stalls between frames; with
              * no watchdog to end a firmware call that never returns, the
-             * selected entry boots without it (Q84). */
+             * selected entry boots without it (Q87). */
             serial_early_print("[BOOT] menu: not shown, no watchdog bounds its input -- auto-boot\n");
             chosen = cand_default_idx;
         } else if (explicit_zero && !force_show) {
@@ -9863,7 +9863,7 @@ static __attribute__((noreturn)) void bpp_render_and_reset(
 {
     static const UINT8 expected_sha[32] = KERNEL_ABI_SHA256;
     /* Serial always; the framebuffer where it can render; console text only
-     * where it cannot, while a watchdog bounds the calls (Q84). */
+     * where it cannot, while a watchdog bounds the calls (Q87). */
     const int fw_ok = fw_call_bounded();
     int use_fb;
     char why[96];
@@ -10261,7 +10261,7 @@ static void measure_manifest_pcr(const UINT8 sha256[32])
 
     post_code16(POST16_BL_MANIFEST_PCR);
     /* A measurement, not a gate: with no watchdog to end a TPM call that
-     * never returns it is skipped, and the capability reads degraded (Q84). */
+     * never returns it is skipped, and the capability reads degraded (Q87). */
     if (!fw_call_bounded()) {
         serial_early_print("[BOOT] manifest PCR 11: not measured, no watchdog bounds the TPM call\n");
         return;
@@ -12866,7 +12866,7 @@ static void retrieve_tpm_event_log(void)
 
     post_code16(POST16_BL_TPM_EVLOG);
 
-    /* Optional like the measurement: no TPM call without a watchdog (Q84). */
+    /* Optional like the measurement: no TPM call without a watchdog (Q87). */
     if (!fw_call_bounded()) {
         serial_early_print("[BOOT] TPM: not queried, no watchdog bounds the calls\n");
         g_boot_info_ptr->tpm_available = 0;
@@ -13601,7 +13601,7 @@ static void collect_boot_entropy(void)
         serial_early_print("[BOOT] RNG: EFI_RNG_PROTOCOL disabled by boot.conf\n");
     } else if (!fw_call_bounded()) {
         /* GetRNG is the call this escape hatch exists for; with no
-         * watchdog to end it, it is skipped (Q84) and the independent
+         * watchdog to end it, it is skipped (Q87) and the independent
          * sources below still run. */
         serial_early_print("[BOOT] RNG: EFI_RNG_PROTOCOL skipped, no watchdog -- degraded\n");
     } else {
@@ -13677,7 +13677,7 @@ static void collect_boot_entropy(void)
     /* --- Source: seed-file carryover (pre-EBS read; kernel verifies) --- */
     prev = pos;
     /* Carryover opens volumes and reads files through firmware: optional,
-     * so skipped without a watchdog (Q84); the sources above stand. */
+     * so skipped without a watchdog (Q87); the sources above stand. */
     if (fw_call_bounded())
         pos = bl_collect_seed_carryover(seed, EFI_PAGE_SIZE, pos);
     else
@@ -13888,7 +13888,7 @@ static void publish_headless_authz_payload(void)
     post_code16(POST16_BL_HL_AUTHZ);
 
     /* Enrollment is optional and its read goes through firmware, so it is
-     * not attempted without a watchdog (Q84); boot goes on without it. */
+     * not attempted without a watchdog (Q87); boot goes on without it. */
     if (!fw_call_bounded()) {
         serial_early_print("[WARN] headless authz: no watchdog -- not loaded, not published\n");
         post_code16(POST16_BL_HL_AUTHZ_OK);
@@ -17530,7 +17530,7 @@ static void media_role_detect_and_record(EFI_HANDLE boot_part_handle)
      * marker-absent boot. A signed UKI role is final, so no disk marker is
      * read at all when one is present. role.txt is optional I/O for either
      * kernel source: a stall on its directory entry or data need not repeat
-     * on the kernel file, so the read runs only under a watchdog (Q84). */
+     * on the kernel file, so the read runs only under a watchdog (Q87). */
     if (uki_role == BOOT_MEDIA_ROLE_UNSET && boot_part_handle && !fw_call_bounded()) {
         serial_early_print("[BOOT] Media role: ESP marker not read "
                            "(no watchdog bounds the read)\n");
@@ -17546,7 +17546,7 @@ static void media_role_detect_and_record(EFI_HANDLE boot_part_handle)
     /* BlackBox read: same-disk binding via parent-BlockIO match. It is an
      * optional cross-check that enumerates every volume, so it runs only when
      * no signed UKI role already decides and a watchdog bounds the firmware
-     * calls (Q84). */
+     * calls (Q87). */
     if (uki_role == BOOT_MEDIA_ROLE_UNSET && fw_call_bounded()) {
         EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *bb_fs =
             media_role_locate_blackbox_fs(boot_part_handle);
@@ -18745,7 +18745,7 @@ static void network_boot_discover(EFI_HANDLE dev_handle,
     for (mi = 0; mi < 6; mi++)
         g_net_discovery.mac[mi] = 0;
 
-    /* Everything below is optional provenance (Q84): without a watchdog the
+    /* Everything below is optional provenance (Q87): without a watchdog the
      * result stays "unavailable" and no firmware call is made. */
     if (!fw_call_bounded()) {
         serial_early_print("[BOOT] network discovery skipped, no watchdog -- untested\n");
@@ -18919,7 +18919,7 @@ static void net_dhcp_capture(EFI_HANDLE dev_handle)
     }
     g_net_dhcp.boot_file[0] = '\0';
     if (!fw_call_bounded())
-        return;   /* optional provenance (Q84): no firmware call without a watchdog */
+        return;   /* optional provenance (Q87): no firmware call without a watchdog */
 
     /* Resolve the boot-NIC PXE protocol (shared with the TFTP client). The boot device
      * handle is authoritative; the sole-handle fallback applies only on a
@@ -19688,7 +19688,7 @@ enum self_measure_status {
     SELF_MEASURE_TRAILING_BYTES,/* data remained after the declared FileSize */
     SELF_MEASURE_INFO_MALFORMED,/* GetInfo succeeded into a buffer too small to hold FileSize */
     SELF_MEASURE_SELFTEST_FAILED, /* the hash itself is wrong; publish nothing */
-    SELF_MEASURE_NO_WATCHDOG,   /* skipped: no watchdog bounds the ESP read (Q84) */
+    SELF_MEASURE_NO_WATCHDOG,   /* skipped: no watchdog bounds the ESP read (Q87) */
 };
 
 /* Distinct from every enum peac_status value (which start at PEAC_OK == 0), so
@@ -19903,7 +19903,7 @@ static void self_measure_run(void)
         goto report;
     }
     /* The measurement is optional and reads the ESP through firmware, so
-     * it is skipped, and reported as skipped, without a watchdog (Q84). */
+     * it is skipped, and reported as skipped, without a watchdog (Q87). */
     if (!fw_call_bounded()) {
         g_self_measure.status = (UINT8)SELF_MEASURE_NO_WATCHDOG;
         goto report;
@@ -20144,7 +20144,7 @@ static void correlate_pcr4_measurement(void)
     }
 
     /* No log, nothing to correlate: decided before any firmware call, so a
-     * boot that skipped the log (no watchdog, Q84) makes none here either. */
+     * boot that skipped the log (no watchdog, Q87) makes none here either. */
     if (!g_boot_info_ptr->tpm_available || !g_boot_info_ptr->tpm_event_log
         || g_boot_info_ptr->tpm_event_log_size == 0u) {
         serial_early_print("result=no-event-log");
@@ -20399,7 +20399,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
 
     /* Clear the UEFI text console immediately -- firmware (BdsDxe, QEMU MMIO
      * warnings) may have left text on screen before our image was launched.
-     * Cosmetic, so only while a watchdog would end a stalled call (Q84). */
+     * Cosmetic, so only while a watchdog would end a stalled call (Q87). */
     if (fw_call_bounded() && SystemTable->ConOut && SystemTable->ConOut->ClearScreen)
         SystemTable->ConOut->ClearScreen(SystemTable->ConOut);
 
@@ -20707,7 +20707,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         dp_s = gBS->HandleProtocol(g_boot_device_handle, &dp_guid, (VOID **)&dp);
         if (!EFI_ERROR(dp_s) && dp) {
             /* The text form is descriptive only, so the conversion runs only
-             * while a watchdog bounds it (Q84); the field stays empty. */
+             * while a watchdog bounds it (Q87); the field stays empty. */
             dp_s = fw_call_bounded()
                 ? gBS->LocateProtocol(&dptt_guid, (VOID *)0, (VOID **)&dptt)
                 : EFI_UNSUPPORTED;
@@ -20797,7 +20797,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                  * (boot_dp_extent, the same extent the parent lookup and the
                  * HardDrive-node read use): the partition identity feeds the
                  * kernel's root lookup, so the measure is a mandatory read
-                 * (Q83). An unmeasurable path leaves the device detail
+                 * (Q86). An unmeasurable path leaves the device detail
                  * unknown. */
                 UINTN dp_extent = boot_dp_extent(dp);
                 UINT8 raw_type = 0;
@@ -21033,7 +21033,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * pure HTTP boot may have no DeviceHandle path at all: a network target
      * there (HTTP, or PXE behind a USB adapter) makes this a network boot.
      * Read inside its own measured extent, whatever the handle lookup did.
-     * The measurement is optional firmware work (Q84): with no bounding
+     * The measurement is optional firmware work (Q87): with no bounding
      * watchdog it is skipped and the handle-derived type stands. */
     if (g_boot_image_file_path && fw_call_bounded() &&
         dpfp_path_device_type((const unsigned char *)g_boot_image_file_path,
@@ -21183,7 +21183,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
 
         /* Every read below is informational with a usable default, so it
          * waits for a watchdog that would end a GetVariable that never
-         * returns (Q84). */
+         * returns (Q87). */
         if (rt && rt->GetVariable && !fw_call_bounded())
             serial_early_print("[BOOT] boot vars: not read, no watchdog bounds the reads\n");
         if (rt && rt->GetVariable && fw_call_bounded()) {
@@ -21434,7 +21434,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     network_boot_discover(g_boot_device_handle, g_boot_image_file_path);
     net_dhcp_capture(g_boot_device_handle);
     /* The two probes only download to show reachability; without a
-     * watchdog to end a transfer that never returns they are skipped (Q84). */
+     * watchdog to end a transfer that never returns they are skipped (Q87). */
     if (fw_call_bounded()) {
         net_tftp_probe(g_boot_device_handle);
         net_http_probe(g_boot_device_handle);
@@ -21472,7 +21472,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * to avoid per-handle Open/Close overhead on firmware with many devices.
      * Runs after parse_boot_conf so the flag is available. */
     /* Diagnostic only: it opens every volume, so it runs only while a
-     * watchdog bounds those calls (Q84). */
+     * watchdog bounds those calls (Q87). */
     if (g_boot_info_ptr->config.verbose && !fw_call_bounded())
         serial_early_print("[BOOT] device enumeration skipped: no watchdog\n");
     if (g_boot_info_ptr->config.verbose && fw_call_bounded()) {
@@ -21656,7 +21656,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
             serial_early_print("[BOOT] --- End Enumeration ---\n");
 
             /* Without a watchdog the buffer is left to Boot Services
-             * reclamation: FreePool is one more unbounded call (Q84). */
+             * reclamation: FreePool is one more unbounded call (Q87). */
             if (fw_call_bounded())
                 gBS->FreePool(enum_handles);
         }
@@ -21808,7 +21808,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
             serial_early_print("[BOOT] TSC calibrated against the ACPI PM timer\n");
         } else if ((stall_hz = boot_tsc_calibrate_stall_run(
                         /* Optional: Stall only while a watchdog would end a
-                         * call that never returns (Q84); else unknown. */
+                         * call that never returns (Q87); else unknown. */
                         (fw_call_bounded() && gBS && gBS->Stall) ? boot_cal_stall : (boot_stall_fn)0,
                         boot_pm_tsc_read, (void *)0)) != 0ULL) {
             g_boot_info_ptr->timing.tsc_freq = stall_hz;
