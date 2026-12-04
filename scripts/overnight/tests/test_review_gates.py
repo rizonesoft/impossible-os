@@ -1198,9 +1198,10 @@ def test_a_redesign_plan_names_what_it_replaces_and_is_admitted_once(tmp_path):
     assert why is None and detail["redesign"]["class"] == "kills panes it did not make"
     write_manifest(m, [receipt("plan", "a" * 40, "p", redesign_of="r2#abc")])
     assert "already redesigned" in g.stop_gate("plan", TODO, 9, m, tmp_path, PIN, prompt=full)[0]
-    rp.append_stop_record(m, {"type": "stop", "todo": TODO, "section": 9, "head": "a" * 40, "trigger": "r3#x",
+    repo, heads = spiral_repo(tmp_path / "r")                   # a stop counts only when its head is on the history
+    rp.append_stop_record(m, {"type": "stop", "todo": TODO, "section": 9, "head": heads[2], "trigger": "r3#x",
                               "stop": "spiral", "follow_up_only": True})
-    assert "not admitted" in g.stop_gate("plan", TODO, 9, m, tmp_path, PIN, prompt=full.replace("r2#abc", "r3#x"))[0]
+    assert "not admitted" in g.stop_gate("plan", TODO, 9, m, repo, PIN, prompt=full.replace("r2#abc", "r3#x"))[0]
     assert g.stop_gate("plan", TODO, 9, m, tmp_path, PIN, prompt="[review-kind: plan] x\nbody") == (None, None)
 
 
@@ -1391,3 +1392,77 @@ def test_the_live_sort_reads_the_section_as_it_stood_at_the_stop(tmp_path, monke
     monkeypatch.setattr(g, "exit_context", lambda root, todo, section, read=None: used.append(read("lock.py")) or [])
     g._with_exit({"todo": TODO, "section": 9, "trigger": "q#plateau", "head": heads[1]}, [], PIN, repo)
     assert used == [g.at_head(repo, heads[1])("lock.py")]
+
+
+def test_inactive_smart_exit_files_nits_even_after_a_redesign():
+    """Round 2 of the spiral detector's threshold: a cleared redesign dropped the nits of an inactive smart exit."""
+    found = [{"title": "m", "verdict": "mechanism"}, {"title": "n", "verdict": "nit"}]
+    stop = {"findings": found, "classified": True, "nit_acts": False}
+    assert [x["title"] for x in rp.stop_required(stop, lifted=True)] == ["n"]
+    assert [x["title"] for x in rp.stop_required(stop, lifted=False, first=True)] == ["n"]
+    assert rp.stop_required(dict(stop, nit_acts=True), lifted=True) == []
+
+
+def test_the_redesigned_class_needs_a_wave_after_the_clearing_plan(tmp_path):
+    """Round 2: the wave that prompted a redesign matched the class just recorded, so the first dispatch after the
+    redesign stopped before the replacement was ever reviewed."""
+    repo, heads = spiral_repo(tmp_path)
+    rows = chain(tmp_path, heads) + [receipt("plan", heads[2], "p", redesign_of="r1#old")]
+    m = write_manifest(tmp_path / "m.jsonl", rows)
+    rp.append_stop_record(m, {"type": "redesign", "todo": TODO, "section": 9, "trigger": "r1#old",
+                              "class": "rollback kills what it did not start", "replaces": "rollback by name",
+                              "regression": "test_rollback"})
+    asked = []
+
+    def judge(u, q, ev, sch, root=None, accept=None, **k):
+        asked.append(any("Class: rollback" in e["text"] for e in ev[1:]))
+        return new_class(u, q, ev, sch, root=root, accept=accept, **k)
+    why, _stop = g.spiral("round", TODO, 9, m, repo, PIN, ask=judge)
+    assert why is None and True not in asked
+
+
+def test_a_stop_on_uncommitted_changes_admits_one_round_on_a_commit(tmp_path):
+    """Round 2: a stop raised by a round that read uncommitted changes refused the round on a commit that the stamp
+    needs as the chain's closing round. It admits that one round, then refuses again."""
+    repo, heads = spiral_repo(tmp_path)
+    rows = plateau_rows(tmp_path, heads)
+    rows[-1]["worktree_sha256"] = "f" * 64
+    m = write_manifest(tmp_path / "m.jsonl", rows)
+    no_judge = lambda *a, **k: None                                               # noqa: E731
+    why, stop = g.stop_gate("round", TODO, 9, m, repo, PIN, ask=no_judge)
+    assert why and stop["trigger"] == "q3#plateau"
+    rp.append_stop_record(m, dict(stop, type="stop"))
+    why, detail = g.stop_gate("round", TODO, 9, m, repo, PIN, ask=no_judge)
+    assert why is None and detail["replacement"]
+    write_manifest(m, rows + [receipt("round", heads[2], "q4", highest="P2",
+                                      log=transcript(tmp_path, "pl9", [("P2", "c", "x.c:3-3")]))])
+    why, detail = g.stop_gate("round", TODO, 9, m, repo, PIN, ask=no_judge)
+    assert why and detail["recorded"]
+    rows[-1]["worktree_sha256"] = rp.CLEAN_WORKTREE                        # a stop on a commit owes nothing
+    write_manifest(m, rows)
+    assert g.stop_gate("round", TODO, 9, m, repo, PIN, ask=no_judge)[1]["recorded"]
+
+
+def test_a_plateau_collects_every_pass_on_the_stopped_candidate(tmp_path, monkeypatch):
+    """Round 2: the plateau sorted only its round, so a performance pass's distinct blocker on the same head was
+    never filed."""
+    repo, heads = spiral_repo(tmp_path)
+    perf = receipt("performance", heads[2], "perf", highest="P2",
+                   log=transcript(tmp_path, "pf", [("P2", "the hot loop allocates per item", "x.c:9-9")]))
+    m = write_manifest(tmp_path / "m.jsonl", plateau_rows(tmp_path, heads) + [perf])
+    _why, stop = g.stop_gate("round", TODO, 9, m, repo, PIN, ask=lambda *a, **k: None)
+    assert "the hot loop allocates per item" in [f["title"] for f in stop["findings"]]
+
+
+def test_a_stop_off_the_history_is_not_in_force(tmp_path):
+    """Round 2: after a rewrite, dispatch kept refusing on a stop whose head the stamp no longer counted."""
+    repo, heads = spiral_repo(tmp_path)
+    m = write_manifest(tmp_path / "m.jsonl", [])
+    gone = {"type": "stop", "todo": TODO, "section": 9, "head": "e" * 40, "trigger": "r#x", "stop": "spiral",
+            "follow_up_only": True}
+    rp.append_stop_record(m, gone)
+    assert rp.active_stop(m, TODO, 9, PIN, keep=rp.on_history(repo)) is None
+    assert rp.stop_obligations(m, TODO, 9, PIN, keep=rp.on_history(repo)) == []
+    rp.append_stop_record(m, dict(gone, head=heads[1], trigger="r#y"))
+    assert rp.active_stop(m, TODO, 9, PIN, keep=rp.on_history(repo))["trigger"] == "r#y"
+    assert rp.active_stop(m, TODO, 9, PIN, keep=rp.on_history(repo, heads.pre)) is None

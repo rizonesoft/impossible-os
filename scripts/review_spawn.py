@@ -115,18 +115,21 @@ def cap_findings(manifest, todo, section):
     return _dedupe(out)
 
 
-def stop_findings(manifest, todo, section, root="."):
+def stop_findings(manifest, todo, section, root=".", at_stop=False):
     """What the spiral detector's stops oblige the section to file (review_pin.stop_required), as finding tuples:
     every recorded stop, a lifted one for its outside findings only. A stop recorded with no findings (a ledger
     written before they were kept, or a wave that could not be read) falls back to the newest round's open
-    P1/P2, as the cap files them."""
+    P1/P2, as the cap files them. Only stops on the checkout's history count. `at_stop` files for the moment the
+    newest stop was raised (review_pin.stop_required `first`): its mechanism findings wait for the writer's exit,
+    so a redesign that discharges them leaves no open item behind."""
     own = pathlib.Path(root) / ".conclave" / "reviewers.toml"
     pin = review_pin.load_pin(own) if own.exists() else review_pin.load_pin()
     out, bare = [], False
-    for stop, lifted in review_pin.stop_obligations(manifest, todo, section, pin):
+    found = review_pin.stop_obligations(manifest, todo, section, pin, keep=review_pin.on_history(root))
+    for i, (stop, lifted) in enumerate(found):
         if not stop.get("findings") and not stop.get("end"):
             bare = True
-        for f in review_pin.stop_required(stop, lifted):
+        for f in review_pin.stop_required(stop, lifted, first=at_stop and i == len(found) - 1):
             out.append((f["title"], f.get("level", ""), f.get("kind", ""), f.get("head", ""), f.get("loc", ""),
                         f.get("rec", "")))
     if bare:
@@ -767,13 +770,16 @@ def main(argv=None):
     ap.add_argument("--transcript", help="with --gaps: the pass's own transcript")
     ap.add_argument("--head", default="", help="with --gaps: the candidate the pass read")
     ap.add_argument("--root", default=".")
+    ap.add_argument("--at-stop", action="store_true",
+                    help="with --stop: the dispatcher files as the stop is raised; the newest stop's mechanism "
+                         "findings wait for the writer's exit")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     if a.gaps and not a.transcript:
         ap.error("--gaps needs --transcript")
     try:
         if a.stop:
-            findings = stop_findings(a.manifest, a.todo, a.section, a.root)
+            findings = stop_findings(a.manifest, a.todo, a.section, a.root, at_stop=a.at_stop)
         elif a.cap:
             findings = cap_findings(a.manifest, a.todo, a.section)
         else:

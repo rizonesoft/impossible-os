@@ -137,7 +137,7 @@ def replay_design_gate():
     design_sha = plan.get("design_sha256") or "d" * 64      # the receipt predates the field: the hook's record names it
     with tempfile.TemporaryDirectory() as d:
         ledger = Path(d) / "design-dispatches.jsonl"
-        ledger.write_text(json.dumps({"at": hhmm(plan["ts"]), "repo": str(ROOT), "todo": T08, "section": 74,
+        ledger.write_text(json.dumps({"at": hhmm(plan["ts"]), "repo": str(ROOT), "todo": S74[0], "section": S74[1],
                                       "design_sha256": design_sha}) + "\n")
         manifest = Path(d) / "m.jsonl"
         history = [r for r in rs if r["ts"] < first_round["ts"]]
@@ -295,11 +295,11 @@ EXIT_REAL = [
     {"todo": T33, "section": 7, "job": "direct:20261204-034910-3998560",
      "finding": "Check 45 skips compiled kernel .inc files",
      "record": "the same 03:53 steer and the distinct page-table types section (.inc fragments)."},
-    {"todo": T11, "section": 19, "job": "direct:20261204-142617-536263",
+    {"todo": T11, "section": 19, "policy": (T08, 92), "job": "direct:20261204-142617-536263",
      "finding": "The standard J1 sequence deletes its own suite evidence",
      "record": "fixed on old section 92 (now the integration-checks section) in the next fix commit; a lost "
                "suite receipt."},
-    {"todo": T11, "section": 19, "job": "direct:20261204-144529-869816",
+    {"todo": T11, "section": 19, "policy": (T08, 92), "job": "direct:20261204-144529-869816",
      "finding": "The CI-parity gate can time out a suite that CI passes",
      "record": "fixed on old section 92 in the next fix commit; a red gate on a candidate CI passes."},
 ]
@@ -308,6 +308,12 @@ EXIT_REAL = [
 # (S92, the operator's stop-by-round-9 ruling, Q106). The spiral detector's threshold passes only if every one of
 # these does.
 HELD_OUT = ["incidents", "section_92"]
+
+
+def stopped_before(times, first, last):
+    """The stop times (wave completions, "YYYY-MM-DD HH:MM:SS") at or after a spiral's first round and before its
+    last round was dispatched, as HH:MM."""
+    return sorted(t[11:16] for t in times if first <= t[:16] and t[:16] < last)
 
 
 def replay_exit(pin):
@@ -321,19 +327,26 @@ def replay_exit(pin):
             out.append({"receipt": job, "error": "not in the manifest"})
             ok = False
             continue
-        context = g.exit_context(ROOT, todo, section, read=g.at_head(ROOT, r["head"]))
+        # The section as it stood at the reviewed head, at its address there (before the split, old section 92).
+        policy = pinned.get("policy", (todo, section))
+        context = g.exit_context(ROOT, *policy, read=g.at_head(ROOT, r["head"]))
+        if not context or not context[0].get("source", "").startswith(policy[0] + ":"):
+            out.append({"receipt": job, "error": "no section text at %s#%s, head %s" % (*policy, r["head"])})
+            ok = False
+            continue
         stop = g._with_exit({"todo": todo, "section": section, "trigger": job + "#replay"}, [r], pin, ROOT,
                             context=context)
         verdicts = {f["title"]: [f.get("verdict"), f.get("reason")] for f in stop["findings"]}
         real = pinned.get("finding")
         if real:
             hit = next((v for t, v in verdicts.items() if t.startswith(real)), None)
-            good = stop["classified"] and not stop["end"] and hit is not None and hit[0] != "nit"
+            good = stop["classified"] and not stop["would_end"] and hit is not None and hit[0] != "nit"
         else:
-            good = stop["classified"] and stop["end"]
+            # The sort's own decision: `end` also needs smart-exit to act already, which this replay decides.
+            good = stop["classified"] and stop["would_end"]
         ok = ok and good
         out.append({"receipt": job, "expected": "real: " + real if real else "end", "record": pinned["record"],
-                    "passed": good, "end": stop["end"], "classified": stop["classified"], "verdicts": verdicts})
+                    "passed": good, "would_end": stop["would_end"], "classified": stop["classified"], "verdicts": verdicts})
     return ok, out
 
 
@@ -375,14 +388,12 @@ def replay_spiral_full():
                           "first": hits[own[0]] if own else None, "hits": hits})
     t92, n92, f92 = _triggers(S92[0], S92[1], pin, upto=S92[2])
     undecided["%s#%d" % S92[:2]] = f92
-    at = {r.get("jobId"): hhmm(r["ts"]) for r in rows() if (r["todo"], r["section"]) == S74}
-    fired = sorted(at.get(t, "?") for t in s74)
-    day = [t[11:16] for t in fired if t.startswith("2026-11-28")]
     # Two consecutive fixes, not one, now stop a chain (the spiral detector's threshold), so each spiral is stopped
-    # one wave later than the one-fix detector did, and must still be stopped before its last round.
-    # A stop at the last round saves nothing, so only a stop before it counts.
-    agy = sorted(t for t in day if "13:07" <= t < "13:47")
-    claude = sorted(t for t in day if "15:50" <= t < "16:58")
+    # one wave later than the one-fix detector did, and must still be stopped before its last round: a stop counts
+    # when the wave that raised it had finished before the spiral's last round was dispatched.
+    fired = [v["at"] for v in s74.values()]
+    agy = stopped_before(fired, "2026-11-28 13:07", "2026-11-28 13:47")
+    claude = stopped_before(fired, "2026-11-28 15:50", "2026-11-28 16:58")
     quiet = not any(v["triggers"] for v in negatives.values()) and all(v["judged"] for v in negatives.values())
     open_waves = {k: v for k, v in undecided.items() if v}
     held_out = {"incidents": all(i["fired"] for i in incidents), "section_92": bool(t92)}

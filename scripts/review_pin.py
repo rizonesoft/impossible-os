@@ -878,6 +878,27 @@ def stops_path(manifest):
     return pathlib.Path(manifest).parent / STOPS_NAME
 
 
+def on_history(root, head="HEAD"):
+    """A predicate over a stop record: True when its head is an ancestor of (or is) `head` in `root`'s repository.
+    A record whose head git cannot place (rewritten away by a rebase, or no head) is off the history. Dispatch,
+    filing and the stamp all filter through this one test, so they agree on which stops still count."""
+    import subprocess
+    seen = {}
+
+    def keep(record):
+        h = str(record.get("head") or "")
+        if not h:
+            return False
+        if h not in seen:
+            try:
+                seen[h] = subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", h, head],
+                                         capture_output=True, timeout=10).returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                seen[h] = False
+        return seen[h]
+    return keep
+
+
 def stop_records(manifest, todo, section):
     """The ledger records of one section, oldest first. A missing ledger has none, and an unreadable line is
     skipped (fail-direction: a lost stop leaves the section on the normal stamp rules, which ask more of it)."""
@@ -935,11 +956,12 @@ def cleared_redesigns(manifest, todo, section, pin):
     return out
 
 
-def active_stop(manifest, todo, section, pin):
+def active_stop(manifest, todo, section, pin, keep=None):
     """The stop in force for a section, or None. A stop that admits only a follow-up stays in force; a first stop
     is lifted by a cleared redesign plan naming its trigger (the round loop then runs as before). The dispatcher
     and the stamp gate both ask this, so they never disagree about whether the chain stopped."""
-    records = [r for r in stop_records(manifest, todo, section) if r.get("type") == "stop"]
+    records = [r for r in stop_records(manifest, todo, section)
+               if r.get("type") == "stop" and (keep is None or keep(r))]
     if not records:
         return None
     for r in reversed(records):
@@ -961,16 +983,18 @@ def stop_required(stop, lifted, first=False):
     if not stop.get("classified"):
         return found
     mechanism = stop.get("follow_up_only") or not (lifted or first)
-    # Nit-picking is dropped only once the smart-exit use acts (`nit_acts`); before that it is filed as a
-    # mechanism finding would be.
-    kinds = ("mechanism",) if stop.get("nit_acts") else ("mechanism", "nit")
-    return [f for f in found if f.get("verdict") == "outside" or (mechanism and f.get("verdict") in kinds)]
+    # Nit-picking is dropped only once the smart-exit use acts (`nit_acts`); before that it is always filed: a
+    # redesign discharges the mechanism it replaces, never a nit.
+    nits = not stop.get("nit_acts")
+    return [f for f in found if f.get("verdict") == "outside" or (mechanism and f.get("verdict") == "mechanism")
+            or (nits and f.get("verdict") == "nit")]
 
 
-def stop_obligations(manifest, todo, section, pin):
-    """[(stop, lifted)] for every stop recorded for a section, oldest first: `lifted` when a cleared redesign plan
-    names its trigger (a follow-up-only stop is never lifted)."""
-    records = [r for r in stop_records(manifest, todo, section) if r.get("type") == "stop"]
+def stop_obligations(manifest, todo, section, pin, keep=None):
+    """[(stop, lifted)] for every stop recorded for a section (on the history, with `keep`), oldest first: `lifted`
+    when a cleared redesign plan names its trigger (a follow-up-only stop is never lifted)."""
+    records = [r for r in stop_records(manifest, todo, section)
+               if r.get("type") == "stop" and (keep is None or keep(r))]
     if not records:
         return []
     cleared = cleared_redesigns(manifest, todo, section, pin)

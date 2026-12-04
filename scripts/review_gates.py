@@ -979,6 +979,18 @@ def _stop_message(stop, lines=""):
             % (stop.get("why", "a repeated class"), lines, trigger, follow))
 
 
+def replacement_owed(rows, stop):
+    """True when a stop rests on a round that read uncommitted changes and no round on a commit has completed since:
+    the stamp takes only a round that read a commit as the chain's closing round, so the stop admits that one
+    replacement round, and refuses again once it has landed."""
+    job = str(stop.get("trigger") or "").split("#", 1)[0]
+    at = next((i for i, r in enumerate(rows) if r.get("jobId") == job), None)
+    if at is None or rows[at].get("worktree_sha256") == review_pin.CLEAN_WORKTREE:
+        return False
+    return not any(r.get("kind") == "round" and r["_complete"] and r.get("worktree_sha256") ==
+                   review_pin.CLEAN_WORKTREE for r in rows[at + 1:])
+
+
 def stop_gate(kind, todo, section, manifest, root, pin, prompt="", ask=None, deadline=None):
     """(refusal or None, detail) for a round or a redesign plan. A round is refused while a stop is in force (the
     ledger, review_pin.active_stop) or when the newest round raises one:
@@ -995,7 +1007,7 @@ def stop_gate(kind, todo, section, manifest, root, pin, prompt="", ask=None, dea
     stop is in force. Any failure to read an input admits, as before this gate existed (the operator rule for
     every smart mechanic)."""
     if kind == "plan":
-        return _redesign_plan(todo, section, manifest, pin, prompt)
+        return _redesign_plan(todo, section, manifest, pin, prompt, root)
     if kind != "round":
         return None, None
     global _GATE_DEADLINE
@@ -1003,8 +1015,10 @@ def stop_gate(kind, todo, section, manifest, root, pin, prompt="", ask=None, dea
     if deadline is not None:
         _GATE_DEADLINE = deadline if outer is None else min(deadline, outer)
     try:
-        active = review_pin.active_stop(manifest, todo, section, pin)
+        active = review_pin.active_stop(manifest, todo, section, pin, keep=review_pin.on_history(root))
         if active:
+            if replacement_owed(section_receipts(manifest, todo, section), active):
+                return None, {"trigger": active.get("trigger"), "replacement": True}
             return _stop_message(active), {"trigger": active.get("trigger"), "recorded": True}
         rows = section_receipts(manifest, todo, section, strict=True)
         done = cleared(rows, pin)
@@ -1016,7 +1030,11 @@ def stop_gate(kind, todo, section, manifest, root, pin, prompt="", ask=None, dea
                     "trigger": "%s#plateau" % top.get("jobId", ""), "follow_up_only": bool(done),
                     "why": "%d rounds without a fall in blocking findings" % PLATEAU_ROUNDS}
             if stop["trigger"] not in done:
-                stop = _with_exit(stop, [top], pin, root, ask, deadline)
+                # Every complete pass on the stopped candidate, not only the round that tipped the count: a
+                # performance or closing pass's distinct blocker is part of what the stop leaves open.
+                stopped = [r for r in rows if r.get("head") == top.get("head") and r.get("kind") in WAVE_KINDS
+                           and r["_complete"]] or [top]
+                stop = _with_exit(stop, stopped, pin, root, ask, deadline)
                 return _stop_message(stop), stop
         found = newest_wave(rows, root)
         if found is None:
@@ -1047,8 +1065,12 @@ def stop_gate(kind, todo, section, manifest, root, pin, prompt="", ask=None, dea
                                 for f in attributable(o, prevprev, root, pin)]
                 loaded.append(out)
             return loaded[0]
+        # The redesigned class can survive only in a wave reviewed after the plan that cleared it: the wave that
+        # prompted the redesign is the evidence it answered, never proof it failed.
+        after = {id(r) for r in rows[since:]}
+        fresh = all(id(r) in after for r in wave)
         for survived, pool in ((True, survivors), (False, earlier)):
-            if survived and not survivors:
+            if survived and not (survivors and fresh):
                 continue
             for r in wave:
                 result = evaluate_receipt(r, prev, pool, root, pin, ask, deadline)
@@ -1082,7 +1104,7 @@ def spiral(kind, todo, section, manifest, root, pin, ask=None, deadline=None):
     return stop_gate(kind, todo, section, manifest, root, pin, ask=ask, deadline=deadline)
 
 
-def _redesign_plan(todo, section, manifest, pin, prompt):
+def _redesign_plan(todo, section, manifest, pin, prompt, root="."):
     """(refusal or None, detail) for a plan pass: only a redesign plan is judged."""
     trigger = redesign_of(prompt)
     if not trigger:
@@ -1093,7 +1115,7 @@ def _redesign_plan(todo, section, manifest, pin, prompt):
         return ("a redesign plan names the mechanism it replaces, the class of findings it kept producing and a "
                 "regression test for the class; this one has no %s line" % ", ".join("`%s:`" % k for k in missing),
                 {"trigger": trigger})
-    active = review_pin.active_stop(manifest, todo, section, pin)
+    active = review_pin.active_stop(manifest, todo, section, pin, keep=review_pin.on_history(root))
     if active and active.get("follow_up_only"):
         return (_stop_message(active), {"trigger": active.get("trigger"), "recorded": True})
     if trigger in review_pin.cleared_redesigns(manifest, todo, section, pin):
@@ -1308,7 +1330,7 @@ def _act_on_stop(manifest, root, stop):
         return
     try:
         out = subprocess.run([sys.executable, str(HERE / "review_spawn.py"), "--manifest", str(manifest), "--root",
-                              str(root), "--stop", stop["todo"], str(stop["section"])],
+                              str(root), "--stop", "--at-stop", stop["todo"], str(stop["section"])],
                              capture_output=True, text=True, timeout=120)
         print((out.stdout or out.stderr).strip(), file=sys.stderr)
     except (OSError, subprocess.TimeoutExpired) as exc:  # fail-direction: the refusal names the command to run

@@ -2025,11 +2025,10 @@ def _stops_on_history(root: Path, todo: str, section: str, head: str) -> list[tu
     try:
         import review_pin
         pin = review_pin.load_pin(root / ".conclave" / "reviewers.toml")
-        found = review_pin.stop_obligations(root / _PASS_MANIFEST, todo, section, pin)
+        return review_pin.stop_obligations(root / _PASS_MANIFEST, todo, section, pin,
+                                           keep=review_pin.on_history(root, head or "HEAD"))
     except Exception:
         return None
-    return [(s, lifted) for s, lifted in found
-            if s.get("head") and head and _git_is_ancestor(root, str(s["head"]), head)]
 
 
 def _stop_filing_issue(root: Path, todo: str, section: str, head: str, active: dict | None) -> list[str]:
@@ -2076,12 +2075,10 @@ def _active_stop(root: Path, todo: str, section: str, head: str) -> dict | None:
     try:
         import review_pin
         pin = review_pin.load_pin(root / ".conclave" / "reviewers.toml")
-        stop = review_pin.active_stop(root / _PASS_MANIFEST, todo, section, pin)
+        return review_pin.active_stop(root / _PASS_MANIFEST, todo, section, pin,
+                                      keep=review_pin.on_history(root, head or "HEAD"))
     except Exception:
         return None
-    if not stop or not stop.get("head"):
-        return None
-    return stop if head and _git_is_ancestor(root, str(stop["head"]), head) else None
 
 
 def _unreadable_line_may_be(root: Path, line: str, todo: str) -> bool:

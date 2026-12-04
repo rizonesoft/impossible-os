@@ -760,3 +760,12 @@ def test_the_replay_window_is_exactly_the_live_tail_before_the_stop(tmp_path, mo
         got = w.read_text().splitlines()
         w.unlink()
         assert at == 3 and got == live, (tail, got, live)
+
+
+def test_a_spiral_stop_counts_only_when_its_wave_finished_before_the_last_round():
+    """Round 2 of the spiral detector's threshold: the replay credited a stop by its wave's dispatch time, so a wave
+    dispatched before a spiral's last round but finished after it counted as a stop in time."""
+    sys.path.insert(0, str(REPO / "scripts" / "overnight" / "replay" / "mechanics"))
+    import replay as rpl
+    times = ["2026-11-28 13:09:36", "2026-11-28 13:47:10", "2026-11-28 13:06:59", "2026-11-28 13:46:59"]
+    assert rpl.stopped_before(times, "2026-11-28 13:07", "2026-11-28 13:47") == ["13:09", "13:46"]

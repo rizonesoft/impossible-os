@@ -74,6 +74,14 @@ def repo(tmp_path, monkeypatch):
     return tmp_path, receipt
 
 
+def _head(root):
+    """A commit in the fixture repository: a stop counts only when its head is on the checkout's history."""
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                    "--allow-empty", "-m", "c"], check=True, timeout=30)
+    return subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True,
+                          check=True, timeout=30).stdout.strip()
+
+
 def _run(root, *args):
     return rs.main([TODO, "4", "--manifest", str(root / "manifest.jsonl"), "--root", str(root), *args])
 
@@ -759,7 +767,7 @@ def test_a_stop_files_what_it_obliges_from_its_ledger(repo):
               "loc": "docs/x.md:3", "rec": "", "verdict": "outside"},
              {"title": "The label says stop", "level": "P2", "kind": "round", "head": "a" * 9, "loc": "", "rec": "",
               "verdict": "nit"}]
-    rp.append_stop_record(root / "manifest.jsonl", {"type": "stop", "todo": TODO, "section": 4, "head": "a" * 40,
+    rp.append_stop_record(root / "manifest.jsonl", {"type": "stop", "todo": TODO, "section": 4, "head": _head(root),
                                                     "trigger": "r#plateau", "classified": True, "nit_acts": True,
                                                     "findings": found})
     assert _run(root, "--stop") == 0
@@ -777,9 +785,37 @@ def test_a_stop_lifted_by_a_redesign_files_only_its_outside_findings(repo):
     plan["redesign_of"], plan["highest"] = "r#plateau", "none"
     (root / "manifest.jsonl").write_text(json.dumps(plan) + "\n")
     rp.append_stop_record(root / "manifest.jsonl", {
-        "type": "stop", "todo": TODO, "section": 4, "head": "a" * 40, "trigger": "r#plateau", "classified": True,
+        "type": "stop", "todo": TODO, "section": 4, "head": _head(root), "trigger": "r#plateau", "classified": True,
         "findings": [{"title": "The pane survives a crash", "verdict": "mechanism"},
                      {"title": "The docs page names the old flag", "verdict": "outside"}]})
     assert _run(root, "--stop") == 0
     text = (root / TODO).read_text()
     assert "- [ ] The docs page names the old flag" in text and "The pane survives a crash" not in text
+
+
+def test_at_the_stop_a_mixed_first_stop_files_only_its_outside_findings(repo):
+    """Round 2 of the spiral detector's threshold: the dispatcher's filing recomputed the stop as stamped and filed
+    the mechanism finding a redesign was still free to discharge; at the stop only the outside one is filed."""
+    root, receipt = repo
+    (root / TODO).write_text(_todo())
+    (root / "manifest.jsonl").write_text(receipt("round", ROUND) + "\n")
+    rp.append_stop_record(root / "manifest.jsonl", {
+        "type": "stop", "todo": TODO, "section": 4, "head": _head(root), "trigger": "r#plateau", "classified": True,
+        "nit_acts": True, "findings": [{"title": "The pane survives a crash", "verdict": "mechanism"},
+                                       {"title": "The docs page names the old flag", "verdict": "outside"}]})
+    assert _run(root, "--stop", "--at-stop") == 0
+    text = (root / TODO).read_text()
+    assert "- [ ] The docs page names the old flag" in text and "The pane survives a crash" not in text
+    assert _run(root, "--stop") == 0 and "- [ ] The pane survives a crash" in (root / TODO).read_text()
+
+
+def test_a_stop_off_the_history_files_nothing(repo):
+    root, receipt = repo
+    (root / TODO).write_text(_todo())
+    (root / "manifest.jsonl").write_text(receipt("round", ROUND) + "\n")
+    _head(root)
+    rp.append_stop_record(root / "manifest.jsonl", {
+        "type": "stop", "todo": TODO, "section": 4, "head": "e" * 40, "trigger": "r#plateau", "classified": True,
+        "findings": [{"title": "The docs page names the old flag", "verdict": "outside"}]})
+    before = (root / TODO).read_text()
+    assert _run(root, "--stop") == 0 and (root / TODO).read_text() == before
