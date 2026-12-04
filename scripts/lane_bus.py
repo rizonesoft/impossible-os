@@ -2218,6 +2218,11 @@ def _handoff(args: argparse.Namespace, repo_root: Path, held: list) -> int:
         git_tree, claim_snapshot["todo_file"], int(claim_snapshot["section"]), base_sha, head_sha, receipts,
         claim_base=expected_base,
     )
+    # Every pass of the section the worker had run when it handed off: integrate-import refuses if the worker
+    # has reviewed it again since, because a newer verdict may undo the chain this record froze. A torn line
+    # already there was judged by the selection above; one more at import may be a newer pass.
+    worker_jobs, worker_torn = _section_jobs(git_tree / ".claude" / "overnight" / "reviews" / "manifest.jsonl",
+                                claim_snapshot["todo_file"], str(claim_snapshot["section"]), _load_review_pin())
 
     if _git_ok(git_tree, "show-ref", "--verify", "--quiet", branch_ref):
         tip_now = _git_output(git_tree, "rev-parse", branch_ref)
@@ -2295,6 +2300,8 @@ def _handoff(args: argparse.Namespace, repo_root: Path, held: list) -> int:
             "astra_receipts": receipts,
             "receipt_lines": receipt_lines,
             "review_carry": review_carry,
+            "worker_jobs": worker_jobs,
+            "worker_torn": worker_torn,
             "checks_passed": args.checks or "",
             "ecosystem_requests": eco_ids,
             "state": "ready",
@@ -2980,6 +2987,33 @@ def cmd_integrate_record(args: argparse.Namespace, repo_root: Path) -> int:
     return 0
 
 
+def _section_jobs(manifest: Path, todo: str, section: str, review_pin) -> tuple[list[str], int]:
+    """(every job id of a review pass of one section in `manifest`, less the attempts the dispatcher refused
+    before their review read anything; the count of unreadable lines that may be such a pass)."""
+    jobs: list[str] = []
+    refused: set[str] = set()
+    torn = 0
+    if not manifest.is_file():
+        return jobs, torn
+    for raw in manifest.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            if raw.strip() and review_pin.unreadable_line_may_be(raw, todo):
+                torn += 1
+            continue
+        if not isinstance(obj, dict) or str(obj.get("todo") or "") != todo \
+                or review_pin.section_key(obj.get("section", "")) != review_pin.section_key(section) \
+                or obj.get("kind") not in PASS_KINDS_ALL:
+            continue
+        jid = str(obj.get("jobId") or "")
+        if obj.get("refused") is True:
+            refused.add(jid)
+        elif jid and jid not in jobs:
+            jobs.append(jid)
+    return [j for j in jobs if j not in refused], torn
+
+
 def _section_review_lock(repo_root: Path, todo: str, section: str):
     """The lock codex-dispatch.sh holds for the whole life of a pass of one section (one pass at a time):
     under git-common-dir/review-locks, named by sha256("<todo>#<section key>")[:24]. An import holding it
@@ -3039,6 +3073,21 @@ def cmd_integrate_import(args: argparse.Namespace, repo_root: Path) -> int:
 
 
 def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, review_pin) -> int:
+    known = handoff.get("worker_jobs")
+    if not isinstance(known, list):
+        raise BusError(f"handoff {hid} does not record the worker's passes (recorded before imports checked "
+                       "them); review the section on main")
+    lane = str(handoff.get("lane") or "")
+    wt = _worktree_path(repo_root, lane_map, lane) if lane in lane_map.get("lanes", {}) else repo_root
+    w_manifest = (wt if wt.is_dir() else repo_root) / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+    now, torn = _section_jobs(w_manifest, str(handoff.get("todo_file") or ""),
+                              str(handoff.get("section") or ""), review_pin)
+    since = [j for j in now if j not in known]
+    if torn > int(handoff.get("worker_torn") or 0):
+        since.append("an unreadable line")
+    if since:
+        raise BusError(f"handoff {hid}: the worker reviewed the section again after handing off ({since}); its "
+                       "frozen chain may be stale, so the worker hands off again")
     lines = [ln for ln in (handoff.get("receipt_lines") or []) if isinstance(ln, dict)]
     if not lines:
         raise BusError(f"handoff {hid} carries no receipt lines (it predates them); run the review "

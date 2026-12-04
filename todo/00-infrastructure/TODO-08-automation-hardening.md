@@ -2472,6 +2472,7 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
   - Plan and chain are read from the worker manifest newest first as the gate orders it, never from the caller's job ids; normal, capped and exhausted rules match the gate.
   - A row past a torn line is needed only when the chain is not found before it; past the pass cap the section hands off on its plan, `review_carry` false, reviewed on main.
   - The handoff holds the dispatcher's section lock while it picks the chain, so a running pass cannot land a verdict behind it; the plan must be complete as main reads it.
+  - The handoff records the worker's passes of the section; the import refuses if the worker reviewed it again since (a new job or a new torn line).
 - [x] A worker may rebase onto `main` and hand off with the new base; a pass keeps counting only on exactly the reviewed change
   - Exact old and new blobs of every touched path, compared from where the pass's range met main, so a second rebase after a fresh review keeps that review.
 - [x] `lane_bus.py integrate-import` puts the chain (and the completion a reconciliation answers) in main's manifest at the last pick

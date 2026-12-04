@@ -4973,6 +4973,42 @@ def test_a_handoff_waits_for_a_running_pass_of_its_section(four_repo):
             "--summary", "after the pass")
 
 
+def test_a_worker_review_after_the_handoff_stops_its_import(four_repo):
+    """The handoff froze a clean chain and released the section lock; a worker pass that lands after it (a
+    fresh adjudication of the same candidate) may undo that chain, so the import refuses until the worker
+    hands off again. An attempt the dispatcher refused before its review read nothing and does not count."""
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    base, head, receipts = _reviewed_worker_commit(primary, wt1, todo, "af")
+    ho = json.loads(bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head, "--astra-receipts",
+                            receipts, "--summary", "frozen").stdout)["handoff"]
+    hid = ho["handoff_id"]
+    bus_cmd(primary, "integrate-begin", hid)
+    git(primary, "-c", "core.hooksPath=/dev/null", "cherry-pick", head)
+    picked = git(primary, "rev-parse", "HEAD").stdout.strip()
+    bus_cmd(primary, "integrate-record", hid, "--shas", picked)
+    w_manifest = wt1 / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+    m_manifest = primary / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+    before_w = w_manifest.read_text()
+    with open(w_manifest, "a") as f:                       # refused before its review: not a verdict
+        for extra in ({}, {"refused": True}):
+            f.write(json.dumps({"kind": "round", "todo": todo, "section": 1, "head": head, "jobId": "af-gone",
+                                "route": "codex-dispatch.sh", **extra}) + "\n")
+    with open(w_manifest, "a") as f:                       # a rerun that read the candidate and found a P2
+        f.write(json.dumps({"kind": "round", "todo": todo, "section": 1, "head": head, "jobId": "af-rerun",
+                            "route": "codex-dispatch.sh", "highest": "P2"}) + "\n")
+    before_m = m_manifest.read_text() if m_manifest.exists() else ""
+    r = bus_cmd(primary, "integrate-import", hid, check=False)
+    assert r.returncode == 2 and "reviewed the section again" in r.stderr and "af-rerun" in r.stderr, r.stderr
+    assert "af-gone" not in r.stderr
+    assert (m_manifest.read_text() if m_manifest.exists() else "") == before_m
+    w_manifest.write_text(before_w + '{"ts": 1, "kind": "round", "todo": "' + todo + '", "sec')   # a torn rerun
+    r = bus_cmd(primary, "integrate-import", hid, check=False)
+    assert r.returncode == 2 and "an unreadable line" in r.stderr, r.stderr
+    w_manifest.write_text(before_w)
+    assert json.loads(bus_cmd(primary, "integrate-import", hid).stdout)["status"] == "imported"
+
+
 def test_an_imported_reconciliation_is_stamped_beside_its_completion(four_repo):
     """The final pass of a chain whose completion found gaps is the reconciliation; main's gate reads it only
     beside that completion, so both travel and the stamp decision on main accepts the picked candidate."""
