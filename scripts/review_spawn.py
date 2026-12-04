@@ -311,11 +311,12 @@ def _worker_tree(root):
     """True when `root` is a worker lane's worktree. The implementation plan is the orchestrator's alone there
     (lanes.ORCHESTRATOR_ONLY_PATHS: a handoff touching it is refused), so a worker's filing leaves it to main,
     which syncs it when it stamps the integrated section (section 91 of the automation-hardening TODO).
-    A checkout with no lane map is no lane's; one whose lane cannot be read (a git call that stalled) is not
-    guessed either way: the filing is refused as a plan-sync failure, which a retry repairs."""
+    A checkout with no lane map is no lane's; one whose map or lane cannot be read (a map that is a directory
+    or a dangling link, a git call that stalled) is not guessed either way: the filing is refused as a
+    plan-sync failure, which a retry repairs."""
     lanes = _lanes()
     root = pathlib.Path(root)
-    if not (root / lanes.MAP).is_file():
+    if not os.path.lexists(root / lanes.MAP):       # absent; anything else there is read (and refused) below
         return False
     try:
         lane_map = lanes.working_map(root)

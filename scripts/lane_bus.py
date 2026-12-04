@@ -3242,8 +3242,9 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
         return str(target)
 
     for line, rec in zip(lines, rows):
-        broker = review_pin.broker_log(line) if line.get("parent") else None
-        rec["logFile"] = _copy(review_pin.resolve_log(line.get("logFile")))
+        # The worker's own checkout, wherever it is now: a recorded path from before it moved resolves there.
+        broker = review_pin.broker_log(line, wt) if line.get("parent") else None
+        rec["logFile"] = _copy(review_pin.resolve_log(line.get("logFile"), wt))
         if broker:
             rec["parent_log"] = _copy(broker)
         if not review_pin.receipt_complete(rec):
@@ -4118,7 +4119,13 @@ def cmd_review_admit(args: argparse.Namespace, repo_root: Path) -> int:
     land a verdict behind the chain main imports and stamps. It comes back to the worker with a fix request.
     codex-dispatch.sh asks this under the section's review lock, so no handoff or import can interleave."""
     lane_map = _load_map(repo_root)
-    lane = _cwd_lane_in_repo(repo_root, lane_map)
+    # Strict: a lookup that fails (a stalled git call) is an error the dispatcher refuses on, never "no lane".
+    cwd = Path.cwd().resolve()
+    common_cwd = lanes._rev_path(cwd, "--path-format=absolute", "--git-common-dir").resolve()
+    common_repo = lanes._rev_path(repo_root, "--path-format=absolute", "--git-common-dir").resolve()
+    if common_cwd != common_repo:
+        return 0                                    # another repository's tree is no lane of this one
+    lane = lanes.committer(lane_map, lanes._rev_path(cwd, "--show-toplevel"))
     if lane in (None, lanes.MAIN):
         return 0
     key = f"{args.todo} {SEC_SIGN}{int(args.section)}"

@@ -730,15 +730,16 @@ def read_transcript(path):
     return "\n".join(_transcript_lines(path))
 
 
-def broker_log(receipt):
+def broker_log(receipt, root=None):
     """The log of the broker job a receipt names as its parent: recorded in the receipt (parent_log), or, for
     a receipt written before that field, named by the broker's unit (detached:codex-rev-<kind>-<stamp>-<pid>
-    logs to <stamp>-<pid>-<kind>.out beside the pass's own log). None when neither says."""
+    logs to <stamp>-<pid>-<kind>.out beside the pass's own log). None when neither says. `root` is the
+    checkout whose reviews directory a moved path resolves in (resolve_log), this one by default."""
     import os
     if isinstance(receipt.get("parent_log"), str) and receipt["parent_log"]:
-        return resolve_log(receipt["parent_log"])
+        return resolve_log(receipt["parent_log"], root)
     m = re.fullmatch(r"detached:codex-rev-([a-z-]+)-([0-9]{8}-[0-9]{6}-[0-9]+)", str(receipt.get("parent")))
-    log = resolve_log(receipt.get("logFile"))
+    log = resolve_log(receipt.get("logFile"), root)
     if m is None or not log:
         return None
     return os.path.join(os.path.dirname(log), f"{m.group(2)}-{m.group(1)}.out")

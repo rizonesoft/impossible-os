@@ -4961,6 +4961,11 @@ def test_a_worker_filing_leaves_the_implementation_plan_to_main(four_repo, monke
     rs._sync(four_repo["lane-1"])                                   # nothing to run, nothing written
     with pytest.raises(rs.FileError, match="planner"):
         rs._sync(four_repo["primary"])
+    # A map that is there but not a readable file (a directory, a dangling link) is not "no lane map".
+    other = four_repo["primary"].parent / "odd-tree"
+    (other / ".conclave" / "lanes.toml").mkdir(parents=True)
+    with pytest.raises(rs.FileError, match="worker lane's tree could not be read"):
+        rs._sync(other)
     # A lane lookup that fails (a stalled git call) is not read as "no lane": the filing is refused, retryably.
     def stalled(*a, **k):
         raise rs._lanes().GitStalled("git rev-parse stalled")
@@ -5083,6 +5088,16 @@ def test_a_worker_no_longer_reviews_a_section_it_handed_off(four_repo):
     r = admit(wt1)
     assert r.returncode == 3 and "handed off" in r.stdout, r.stdout + r.stderr
     assert admit(primary).returncode == 0
+    # A lane lookup that fails (here every git-common-dir read) is an error the dispatcher refuses on, never
+    # "no lane", which would admit the worker's pass.
+    shim = four_repo["primary"].parent / "git-shim"
+    shim.mkdir(exist_ok=True)
+    real_git = shutil.which("git")
+    (shim / "git").write_text(f'#!/bin/sh\ncase "$*" in *--git-common-dir*) exit 128;; esac\nexec {real_git} "$@"\n')
+    (shim / "git").chmod(0o755)
+    r = run([sys.executable, str(wt1 / "scripts" / "lane_bus.py"), "review-admit", todo, "1"], cwd=wt1,
+            env={**os.environ, "PATH": f"{shim}:{os.environ['PATH']}"}, check=False)
+    assert r.returncode not in (0, 3), (r.returncode, r.stdout + r.stderr)
     bus_cmd(primary, "integrate-begin", hid)
     git(primary, "-c", "core.hooksPath=/dev/null", "cherry-pick", head)
     bus_cmd(primary, "integrate-record", hid, "--shas", git(primary, "rev-parse", "HEAD").stdout.strip())
