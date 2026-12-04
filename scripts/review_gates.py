@@ -882,20 +882,26 @@ def exit_context(root, todo, section, read=None):
     out = []
     body = read(str(todo))
     if body is not None:
-        lines = body.splitlines()
-        start = next((i for i, l in enumerate(lines) if re.match(r"^## %s\. " % re.escape(str(section)), l)), None)
+        # The shared heading and boundary rules (todo_fence), with the line numbers kept for the excerpt's label.
+        scan = todo_fence.scan_text(body)
+        lines, heads = scan.lines, [i for i, (l, masked) in enumerate(zip(scan.lines, scan.mask))
+                                    if not masked and todo_fence.is_h2(l)]
+        start = next((i for i in heads if (lambda h: h.kind == "ok" and str(h.n) == str(section))(
+            todo_fence.classify_heading(lines[i]))), None)
         if start is not None:
-            end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+            end = next((i for i in heads if i > start), len(body.splitlines()))
             out.append(mechanics.excerpt("%s:%d-%d" % (todo, start + 1, end), "\n".join(lines[start:end])[:8000]))
     m = re.match(r"^todo/([^/]+/TODO-\d+)", str(todo))
     answers = read("todo/answers.md")
     if answers is None or not m:
         return out
-    lines = answers.splitlines()
-    own = re.compile(r"^## Q\d+ \(%s\b[^)]*\u00a7%s\b" % (re.escape(m[1]), re.escape(str(section))))
-    for i, line in enumerate(lines):
-        if own.match(line) and len(out) < 4:
-            end = next((k for k in range(i + 1, len(lines)) if lines[k].startswith("## ")), len(lines))
+    scan = todo_fence.scan_text(answers)
+    lines = scan.lines
+    heads = [i for i, (l, masked) in enumerate(zip(lines, scan.mask)) if not masked and todo_fence.is_h2(l)]
+    own = re.compile(r"Q\d+ \(%s\b[^)]*\u00a7%s\b" % (re.escape(m[1]), re.escape(str(section))))
+    for i in heads:
+        if own.match(todo_fence.h2_title(lines[i]) or "") and len(out) < 4:
+            end = next((k for k in heads if k > i), len(answers.splitlines()))
             out.append(mechanics.excerpt("todo/answers.md:%d-%d" % (i + 1, end), "\n".join(lines[i:end])[:4000]))
     return out
 
