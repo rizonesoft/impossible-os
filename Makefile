@@ -299,17 +299,19 @@ $(BUILD_INFO_H): .FORCE
 		rm -f $(BUILD_INFO_H).tmp; \
 	fi
 
-# The stamp also carries KERNEL_UBSAN and its check list: either changes every
-# object's code the same way, and without them a flip, or a change to the set,
-# left the old traps in every unchanged object.
+# The stamp also carries KERNEL_UBSAN and its check list, and KERNEL_EXTRA_CFLAGS:
+# each changes every object's code the same way, and without them a flip, or a
+# change to the set or the flags, left the old code in every unchanged object.
 # Generate the KERNEL_TESTS flavor stamp: always run the recipe (.FORCE), but
 # only overwrite when the flavor actually changed (cmp -s), so the stamp's
 # mtime moves ONLY on a real flip. Every C object rule depends on it, so an
 # `on` to `off` (or back) change rebuilds the whole kernel, while a same-flavor
 # rebuild stays fully incremental.
+KERNEL_FLAVOR_LINE = $(KERNEL_TESTS) ubsan=$(KERNEL_UBSAN) \
+    checks=$(if $(filter on,$(KERNEL_UBSAN)),$(KERNEL_UBSAN_CHECKS),none) extra=$(KERNEL_EXTRA_CFLAGS)
 $(KERNEL_TESTS_STAMP): .FORCE
 	@mkdir -p $(dir $@)
-	@echo '$(KERNEL_TESTS) ubsan=$(KERNEL_UBSAN) checks=$(if $(filter on,$(KERNEL_UBSAN)),$(KERNEL_UBSAN_CHECKS),none)' > $@.tmp
+	@echo '$(subst ','\'',$(KERNEL_FLAVOR_LINE))' > $@.tmp
 	@if ! cmp -s $@.tmp $@ 2>/dev/null; then \
 		mv $@.tmp $@; \
 		echo "[GEN] $@ (KERNEL_TESTS=$(KERNEL_TESTS) KERNEL_UBSAN=$(KERNEL_UBSAN))"; \

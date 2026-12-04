@@ -129,8 +129,7 @@ try:
     from pathlib import Path
     import receipts, time
     record = {"state": "complete", "exit": rc, "epoch": int(time.time()),
-              "build_input_key": receipts.build_input_key(Path(".").resolve()),
-              "image_key": receipts.image_key(Path(".").resolve())}
+              "build_input_key": receipts.build_input_key(Path(".").resolve())}
     try:
         with open(path) as fh:
             started = json.load(fh)

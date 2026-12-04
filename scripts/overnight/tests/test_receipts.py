@@ -109,9 +109,18 @@ def test_smoke_receipt_binds_image_and_inputs():
             assert _run(fx, "check-build").returncode == 1, rel   # and the saved image is not reused
 
 
+def _runner_receipts(fx):
+    # What build.sh, test.sh and test-smoke.sh write: each names what it built or booted.
+    assert _run(fx, "record-build").returncode == 0
+    booted = _run(fx, "snapshot").stdout.split()
+    assert _run(fx, "record-suite", "all", "--booted", booted[0]).returncode == 0
+    assert _run(fx, "record-smoke", "--booted", *booted).returncode == 0
+
+
 def test_record_rollover_records_all_three_consistently():
-    # J1: record-rollover records build + suite 'all' + smoke over the SAME tree
-    # in one shot, so all three check-valid together (no order-sensitive cascade).
+    # J1: record-rollover verifies that the legs' own build, suite 'all' and smoke receipts cover the SAME
+    # tree and image (section 92 round 11: it writes none of them, since a receipt written there named
+    # what the tree held at rollover, not what ran).
     with tempfile.TemporaryDirectory() as d:
         fx = pathlib.Path(d) / "fx"
         (fx / "src/kernel").mkdir(parents=True)
@@ -129,6 +138,12 @@ def test_record_rollover_records_all_three_consistently():
         assert _run(fx, "record-rollover").returncode == 1
         assert _run(fx, "check-build").returncode == 1
         _verdicts(fx)
+        r = _run(fx, "record-rollover")
+        assert r.returncode == 1 and "build receipt" in r.stderr        # green verdicts, no receipts
+        _runner_receipts(fx)
+        (fx / "build/suite-receipts.json").unlink()
+        assert _run(fx, "record-rollover").returncode == 1               # a leg's receipt is missing
+        _runner_receipts(fx)
         assert _run(fx, "record-rollover").returncode == 0
         # all three receipts valid over the same final tree/image
         assert _run(fx, "check-build").returncode == 0
@@ -173,7 +188,6 @@ def test_record_rollover_refuses_a_red_or_unfinished_j1():
                      {"j1_smoke": {"state": "running", "exit": None}},
                      {"j1_test": {"build_input_key": "other"}},
                      {"j1_smoke": {"epoch": 1}},
-                     {"j1_smoke": {"image_key": "an image nothing booted"}},
                      {"j1_build": {"start_input_key": "an input saved while the build ran"}},
                      {"j1_smoke": {"start_input_key": None}}):
             _verdicts(fx, **over)
@@ -182,10 +196,12 @@ def test_record_rollover_refuses_a_red_or_unfinished_j1():
             assert "NOT recorded" in r.stderr, (over, r.stderr)
             assert _run(fx, "check-build").returncode == 1, over
         _verdicts(fx)
-        # REFUSAL, review round 6: the image changes after a green chain.
+        _runner_receipts(fx)
+        # REFUSAL, review round 6: the image changes after a green chain (a rebuild after the smoke booted).
         (fx / "build/kernel.exe").write_bytes(b"IMAGEv2")
         r = _run(fx, "record-rollover")
         assert r.returncode == 1 and "image changed" in r.stderr, r.stderr
+        (fx / "build/kernel.exe").write_bytes(b"IMAGEv1")
         _verdicts(fx)
         # REFUSAL, section 92 round 2: a smoke helper changes after a green chain.
         (fx / "scripts").mkdir()
@@ -193,6 +209,7 @@ def test_record_rollover_refuses_a_red_or_unfinished_j1():
         r = _run(fx, "record-rollover")
         assert r.returncode == 1 and "different build inputs" in r.stderr, r.stderr
         _verdicts(fx)
+        _runner_receipts(fx)
         assert _run(fx, "record-rollover").returncode == 0
 
 
@@ -287,38 +304,6 @@ def test_a_refused_build_leaves_no_receipt_for_the_image_it_made():
         assert _run(fx, "check-build").returncode == 1                # nothing names the image
         r = _run(fx, "record-smoke")
         assert r.returncode == 1 and "does not match" in r.stderr
-
-
-def test_rollover_publishes_only_the_key_it_validated(monkeypatch):
-    sys.path.insert(0, str(HERE.parent))
-    import receipts
-    with tempfile.TemporaryDirectory() as d:
-        fx = _fixture_repo(d)
-        (fx / "build").mkdir()
-        (fx / "build/kernel.exe").write_bytes(b"IMAGE")
-        def validated_then_edited(project, key, image):
-            (fx / "src/kernel/a.c").write_text("int a(void){return 5;}\n")   # saved after validation
-            return None
-        monkeypatch.setattr(receipts, "j1_verdict_problem", validated_then_edited)
-        assert receipts.record_rollover(fx) == 1
-        assert _run(fx, "check-build").returncode == 1
-        assert _run(fx, "check-smoke").returncode == 1
-
-
-def test_rollover_publishes_only_the_image_it_validated(monkeypatch):
-    sys.path.insert(0, str(HERE.parent))
-    import receipts
-    with tempfile.TemporaryDirectory() as d:
-        fx = _fixture_repo(d)
-        (fx / "build").mkdir()
-        (fx / "build/kernel.exe").write_bytes(b"IMAGE")
-        def validated_then_rebuilt(project, key, image):
-            (fx / "build/kernel.exe").write_bytes(b"A SAME-SOURCE REBUILD")   # after validation
-            return None
-        monkeypatch.setattr(receipts, "j1_verdict_problem", validated_then_rebuilt)
-        receipts.record_rollover(fx)
-        r = _run(fx, "check-smoke")
-        assert r.returncode == 1 and "image" in r.stdout                # the receipt names what booted
 
 
 def test_a_suite_receipt_names_the_build_that_booted():

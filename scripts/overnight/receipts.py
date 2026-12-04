@@ -441,13 +441,12 @@ def check_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT
 J1_LABELS = ("j1-build", "j1-test", "j1-smoke")
 
 
-def j1_verdict_problem(project: Path, key: str | None = None, image: str | None = None) -> str | None:
+def j1_verdict_problem(project: Path, key: str | None = None) -> str | None:
     """Why the J1 chain does not prove this tree green, or None if it does: every leg finished with exit 0
-    over the build inputs `key` and smoke booted the image `image` (defaults: the current ones), smoke last."""
+    over the build inputs `key` (default: the current ones), smoke last. Which image smoke booted is the
+    smoke receipt's to say, not the verdict's."""
     if key is None:
         key = build_input_key(project)
-    if image is None:
-        image = image_key(project)
     last_epoch = 0
     for label in J1_LABELS:
         try:
@@ -467,10 +466,6 @@ def j1_verdict_problem(project: Path, key: str | None = None, image: str | None 
             return f"an image input changed while {label} ran; re-run the J1 chain"
         if int(v.get("epoch") or 0) < last_epoch:
             return f"{label} finished before the leg it follows; run smoke last"
-        # The inputs alone do not name what booted: a later rebuild or a clobbered
-        # image has the same inputs, and recording here would call it smoke-tested.
-        if label == "j1-smoke" and v.get("image_key") != image:
-            return "the built image changed after j1-smoke; re-run the J1 chain"
         last_epoch = int(v.get("epoch") or 0)
     return None
 
@@ -489,24 +484,23 @@ def record_rollover(project: Path) -> int:
     READS THE VERDICTS FIRST (v22, 2026-11-07). The receipts bind to inputs and
     take no result, so `FAIL: 1 of 35938` was followed by `rollover receipt set
     recorded` and `rollover VERIFIED`, with main carrying the failure."""
-    # One key, sampled once: the legs are validated over it and every receipt is written only while the
-    # tree still has it, so an edit between validation and publication cannot be receipted.
+    # The legs' own receipts are the evidence: build.sh records the build it made, test.sh the suite and
+    # test-smoke.sh the smoke, each naming what it built or booted when it chose the image. The rollover
+    # writes none of them (a receipt written here would name what the tree holds now, not what ran); it
+    # requires each to match the current tree and image, after the verdicts say every leg passed.
     key = build_input_key(project)
-    image = image_key(project)
-    why = "build inputs unreadable" if key is None else j1_verdict_problem(project, key, image)
+    why = "build inputs unreadable" if key is None else j1_verdict_problem(project, key)
     if why:
         print(f"rollover receipt set NOT recorded: {why}", file=sys.stderr)
         return 1
-    rc = 0
-    if record_build(project, expect=key) != 0:
-        rc = 1
-    if record_suite(project, "all", booted=key) != 0:
-        rc = 1
-    if record_smoke(project, booted=(key, image)) != 0:
-        rc = 1
-    print("rollover receipt set recorded (build + suite all + smoke) -- run "
-          "smoke LAST before this so the image binding stays valid")
-    return rc
+    for name, (ok, reason) in (("build", check_build(project)), ("suite all", check_suite(project, "all")),
+                               ("smoke", check_smoke(project))):
+        if not ok:
+            print(f"rollover receipt set NOT recorded: the {name} receipt does not cover this tree ({reason}); "
+                  "re-run the J1 chain", file=sys.stderr)
+            return 1
+    print("rollover receipt set verified (build + suite all + smoke)")
+    return 0
 
 
 def main(argv: list[str]) -> int:

@@ -5991,8 +5991,10 @@ if [ "$TOTAL_FAIL" = "0" ]; then
     # Content-bound suite receipt so a re-run over unchanged inputs is free
     # (rollover gate + targeted fix-loop verification read this). Records the
     # suite that ran (a filtered SUITE=, else "all"). Best-effort.
-    if [ -n "$SUITE_BOOTED" ]; then
-        python3 "$PROJECT/scripts/overnight/receipts.py" record-suite . "${SUITE:-all}" \
+    # Named for what ran: the SUITE= category, else "all"; a user-mode filter ran part of the set, so
+    # it records nothing (an "all" receipt for it would let a partial run stand for the full one).
+    if [ -n "$SUITE_BOOTED" ] && [ -z "$UTEST_FILTER" ]; then
+        python3 "$PROJECT/scripts/overnight/receipts.py" record-suite . "${SUITE_FILTER:-all}" \
             --booted "${SUITE_BOOTED%% *}" >/dev/null 2>&1 || true
     fi
     exit 0
