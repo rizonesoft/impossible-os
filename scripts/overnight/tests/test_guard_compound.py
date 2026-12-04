@@ -372,10 +372,10 @@ def test_a_long_quoted_pattern_scales_linearly():
     """One word holding 220,000 `)` took 6.5 s when each `)` re-sliced the word."""
     import time
     cmd = "case x in '" + ")" * 220000 + "') echo ok;; esac"
-    t0 = time.monotonic()
+    t0 = time.process_time()
     ATTENDED._scan(cmd)
     RUNNER._scan_command(cmd)
-    took = time.monotonic() - t0
+    took = time.process_time() - t0
     assert took < 2.5, f"two guard scans of a 220 KB pattern took {took:.2f} s"
 
 
@@ -396,10 +396,10 @@ def test_nested_cases_scale_linearly():
     case rescanned and copied the rest of the tokens."""
     import time
     cmd = "case x in x) " * 1000 + "echo " + "x " * 200000 + ";; esac" * 1000
-    t0 = time.monotonic()
+    t0 = time.process_time()
     ATTENDED._scan(cmd)
     RUNNER._scan_command(cmd)
-    took = time.monotonic() - t0
+    took = time.process_time() - t0
     assert took < 2.5, f"two guard scans of a 420 KB nested case took {took:.2f} s"
 
 
@@ -545,10 +545,10 @@ def test_a_wide_command_of_conditional_openers_scales_linearly():
     """Each unquoted `[[` argument copied the whole command so far: quadratic."""
     import time
     cmd = "printf " + " ".join(["[["] * 64000)
-    t0 = time.monotonic()
+    t0 = time.process_time()
     ATTENDED._scan(cmd)
     RUNNER._scan_command(cmd)
-    took = time.monotonic() - t0
+    took = time.process_time() - t0
     assert took < 2.5, f"two guard scans of 64,000 `[[` arguments took {took:.2f} s"
 
 
@@ -1064,9 +1064,9 @@ def test_nested_substitutions_lex_each_body_once():
     import time
 
     long_ident_arith = f"echo $(( {'a' * 32000} + offsets[0] ))"
-    t0 = time.monotonic()
+    t0 = time.process_time()
     segs_li, unread_li, exh_li = ATTENDED._cd.guard_commands(long_ident_arith)
-    dt_li = time.monotonic() - t0
+    dt_li = time.process_time() - t0
     assert not unread_li and not exh_li and segs_li
     assert dt_li < 0.25, f"expected linear scan for 32k identifier + subscript, took {dt_li:.3f}s"
 
@@ -1086,17 +1086,17 @@ def test_nested_substitutions_lex_each_body_once():
     for _ in range(20):
         big_def = f"${{a:-{big_def}}}"
     big_def_cmd = f"echo {big_def}"
-    t1 = time.monotonic()
+    t1 = time.process_time()
     segs_bd, unread_bd, exh_bd = ATTENDED._cd.guard_commands(big_def_cmd)
-    dt_bd = time.monotonic() - t1
+    dt_bd = time.process_time() - t1
     assert not unread_bd and not exh_bd and segs_bd
     assert dt_bd < 0.5, f"expected cached param_close on 420 KB nested defaults, took {dt_bd:.3f}s"
 
     # 20,000 literal array reads in arithmetic skip deferred subscript lexing when no `$` or `` ` ``.
     many_reads = "echo $(( " + " + ".join(["a[0]"] * 20000) + " ))"
-    t2 = time.monotonic()
+    t2 = time.process_time()
     segs_mr, unread_mr, exh_mr = ATTENDED._cd.guard_commands(many_reads)
-    dt_mr = time.monotonic() - t2
+    dt_mr = time.process_time() - t2
     assert not unread_mr and not exh_mr and segs_mr
     assert dt_mr < 0.25, f"expected fast scan for 20k literal array reads, took {dt_mr:.3f}s"
 
@@ -1637,9 +1637,9 @@ def test_nested_substitutions_lex_each_body_once():
     # A hash-free run of 2,000 adjacent nullable placeholders must scale linearly (memoized
     # suffix hash lookahead visits each placeholder position at most once, never quadratic).
     adj_run = "bash <<EOF\necho " + ("$v" * 2000) + "\nEOF"
-    t_adj = time.monotonic()
+    t_adj = time.process_time()
     segs_adj, unread_adj, exh_adj = ATTENDED._cd.guard_commands(adj_run)
-    dt_adj = time.monotonic() - t_adj
+    dt_adj = time.process_time() - t_adj
     assert not unread_adj and not exh_adj and segs_adj
     assert dt_adj < 0.25, f"expected linear scan for 2000 adjacent nullable placeholders, took {dt_adj:.3f}s"
     # Direct operation-count check on `_expand_syntax_src_variants` with the fixed production
@@ -1722,9 +1722,11 @@ def test_nested_substitutions_lex_each_body_once():
         + " ".join(f"_n{k}_" for k in range(4000, 7999))
         + " _n7999 $v $((1+1))\nEOF"
     )
-    t_occ = time.monotonic()
+    # This process's CPU time, not wall time: the lexing is all in-process, and under the parallel runner suite
+    # a wall-clock bound measured the machine's load (0.409s on a push, 0.12s alone).
+    t_occ = time.process_time()
     segs_occ, unread_occ, exh_occ = ATTENDED._cd.guard_commands(occupied_phs)
-    dt_occ = time.monotonic() - t_occ
+    dt_occ = time.process_time() - t_occ
     assert not unread_occ and not exh_occ and segs_occ
     assert dt_occ < 0.35, f"expected single-pass _sN_/_nN_ allocation, took {dt_occ:.3f}s"
     lx_occ = bl._BashLexer(occupied_phs, 0)
