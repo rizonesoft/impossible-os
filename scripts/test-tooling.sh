@@ -14112,9 +14112,14 @@ git -C "$PTC_REPO" rm -q --cached include/kernel/link.h; rm -f "$PTC_REPO/includ
 printf 'void *p = (void *)read_cr3();\n' > "$PTC_REPO/src/kernel/a.c"; git -C "$PTC_REPO" add src/kernel/a.c
 PTC_BAD=$(git -C "$PTC_REPO" rev-parse :src/kernel/a.c)
 PTC_GOOD=$(printf 'int a;\n' | git -C "$PTC_REPO" hash-object -w --stdin)
-git -C "$PTC_REPO" replace "$PTC_BAD" "$PTC_GOOD"
-printf 'int a;\n' > "$PTC_REPO/src/kernel/a.c"
-PTC_REPL=$(ptc_gate 1)
+# The setup must hold, or the original cast alone would satisfy the assertion.
+if git -C "$PTC_REPO" replace "$PTC_BAD" "$PTC_GOOD" \
+   && [ "$(git -C "$PTC_REPO" cat-file -p "$PTC_BAD")" = "int a;" ]; then
+    printf 'int a;\n' > "$PTC_REPO/src/kernel/a.c"
+    PTC_REPL=$(ptc_gate 1)
+else
+    PTC_REPL="setup-failed"
+fi
 if [ "$PTC_LINK" = "1" ] && [ "$PTC_REPL" = "1" ]; then
     t_pass "lint_pt_cast_scope: a staged symlink fails the scan and a replacement ref cannot hide a staged cast"
 else
