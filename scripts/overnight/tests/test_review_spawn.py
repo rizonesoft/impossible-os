@@ -778,7 +778,9 @@ def test_a_stop_files_what_it_obliges_from_its_ledger(repo):
     assert _run(root, "--stop") == 0 and (root / TODO).read_text() == text
 
 
-def test_a_stop_lifted_by_a_redesign_files_only_its_outside_findings(repo):
+def test_a_redesign_lifts_the_round_loop_but_every_finding_is_still_filed(repo):
+    """Second redesign plan of the spiral detector's threshold: a redesign names one class and a plateau can hold
+    several, so clearing it discharged an unrelated mechanism finding. It now lifts only the round loop."""
     root, receipt = repo
     (root / TODO).write_text(_todo())
     plan = json.loads(receipt("plan", "HIGHEST: none\n"))
@@ -790,7 +792,9 @@ def test_a_stop_lifted_by_a_redesign_files_only_its_outside_findings(repo):
                      {"title": "The docs page names the old flag", "verdict": "outside"}]})
     assert _run(root, "--stop") == 0
     text = (root / TODO).read_text()
-    assert "- [ ] The docs page names the old flag" in text and "The pane survives a crash" not in text
+    own = text[text.index("## 4."):text.index("## 5.")] if "## 5." in text else text[text.index("## 4."):]
+    assert "- [ ] The docs page names the old flag" in own and "- [ ] The pane survives a crash" in own
+    assert "Spawned-by" not in text                     # a redesign reopened the section: no follow-up is spawned
 
 
 def test_at_the_stop_a_mixed_first_stop_files_only_its_outside_findings(repo):

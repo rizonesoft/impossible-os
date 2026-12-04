@@ -188,6 +188,8 @@ Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 an
 - [x] A recorded stop holds in the endgame too (`test_a_recorded_stop_holds_in_the_endgame`)
 - [x] The recorded stop alone is a stopped chain's round evidence (`test_a_failed_round_after_the_stop_does_not_hold_the_stamp`)
 - [x] The legacy no-findings stop path is removed: every stop carries its findings (Q108)
+- [x] A recorded stop refuses whatever the replay record now says (`test_a_recorded_stop_holds_in_the_endgame`)
+- [x] A cleared redesign lifts only the round loop; its findings are filed in the section itself (`test_a_redesign_lifts_the_round_loop_but_every_finding_is_still_filed`)
 
 ## 6. Section 3's closing review
 

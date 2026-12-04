@@ -115,19 +115,22 @@ def cap_findings(manifest, todo, section):
     return _dedupe(out)
 
 
-def stop_findings(manifest, todo, section, root=".", at_stop=False):
-    """What the spiral detector's stops oblige the section to file (review_pin.stop_required), as finding tuples:
-    every recorded stop, a lifted one for its outside findings only. Every stop carries its findings: the
-    ledger was born with them, and a wave that cannot be read records no stop (review_gates._with_exit raises).
-    `at_stop` files for the moment the newest stop was
-    raised (review_pin.stop_required `first`): its mechanism findings wait for the writer's exit, so a redesign
-    that discharges them leaves no open item behind. The dispatcher's filing and the stamp both read this list."""
+def stop_findings(manifest, todo, section, root=".", at_stop=False, lifted=None):
+    """What the spiral detector's stops oblige the section to file (review_pin.stop_required), as finding tuples,
+    for every recorded stop. Every stop carries its findings: the ledger was born with them, and a wave that
+    cannot be read records no stop (review_gates._with_exit raises). `lifted` keeps only the stops a cleared
+    redesign lifted (True) or only those still holding (False): a lifted stop's findings go into the reopened
+    section itself, a holding stop's into its follow-up. `at_stop` files for the moment the newest stop was
+    raised (review_pin.stop_required `first`): its mechanism findings wait for the writer's exit. The
+    dispatcher's filing and the stamp both read this list."""
     own = pathlib.Path(root) / ".conclave" / "reviewers.toml"
     pin = review_pin.load_pin(own) if own.exists() else review_pin.load_pin()
     out = []
     found = review_pin.stop_obligations(manifest, todo, section, pin)
-    for i, (stop, lifted) in enumerate(found):
-        for f in review_pin.stop_required(stop, lifted, first=at_stop and i == len(found) - 1):
+    for i, (stop, was_lifted) in enumerate(found):
+        if lifted is not None and bool(was_lifted) != lifted:
+            continue
+        for f in review_pin.stop_required(stop, first=at_stop and i == len(found) - 1):
             out.append((f["title"], f.get("level", ""), f.get("kind", ""), f.get("head", ""), f.get("loc", ""),
                         f.get("rec", "")))
     return _dedupe(out)
@@ -761,7 +764,7 @@ def main(argv=None):
     mode.add_argument("--cap", action="store_true", help="the section's review cap is spent: file open P1/P2 in a follow-up")
     mode.add_argument("--stop", action="store_true",
                       help="the spiral detector stopped the chain: file what its stops oblige (outside findings "
-                           "always, mechanism findings unless a cleared redesign lifted the stop, never nit-picking)")
+                           "always, mechanism findings too: a redesign lifts only the round loop)")
     mode.add_argument("--gaps", choices=GAP_KINDS, help="file what this plan/completion/reconciliation pass found")
     ap.add_argument("--transcript", help="with --gaps: the pass's own transcript")
     ap.add_argument("--head", default="", help="with --gaps: the candidate the pass read")
@@ -775,7 +778,18 @@ def main(argv=None):
         ap.error("--gaps needs --transcript")
     try:
         if a.stop:
-            findings = stop_findings(a.manifest, a.todo, a.section, a.root, at_stop=a.at_stop)
+            # A redesign reopened the section, so a lifted stop's findings are items of the section itself, ticked
+            # as the redesign fixes them; a holding stop's go to the follow-up the stamp needs.
+            msgs = []
+            reopened = stop_findings(a.manifest, a.todo, a.section, a.root, at_stop=a.at_stop, lifted=True)
+            if reopened:
+                msgs.append(file_findings(a.root, a.todo, a.section, reopened, "gaps", a.dry_run))
+            findings = stop_findings(a.manifest, a.todo, a.section, a.root, at_stop=a.at_stop, lifted=False)
+            if findings or not msgs:
+                msgs.append(file_findings(a.root, a.todo, a.section, findings, "stop", a.dry_run)
+                            if findings else "no open finding to file")
+            print(f"review_spawn: {'; '.join(msgs)}")
+            return 0
         elif a.cap:
             findings = cap_findings(a.manifest, a.todo, a.section)
         else:

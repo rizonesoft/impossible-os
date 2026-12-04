@@ -2018,28 +2018,46 @@ def _pass_receipts(root: Path, todo: str, section: str | None, kinds=None) -> tu
 
 
 def _stop_filing_issue(root: Path, todo: str, section: str) -> list[str]:
-    """Every finding the spiral detector's stops oblige the section to file must be an item of a section this one
-    spawned. The list is the filer's own (review_spawn.stop_findings: the stops' outside findings always, their
-    mechanism findings unless a cleared redesign lifted the stop, nit-picking until smart-exit acts, and what a
-    round run after a holding stop found), so the stamp asks for exactly what `--stop` files."""
+    """Every finding the spiral detector's stops oblige the section to file must be an item where `--stop` files
+    it: a holding stop's in a section this one spawned, a lifted stop's (a cleared redesign reopened the section)
+    in the section itself, ticked as the redesign fixes it. The lists are the filer's own
+    (review_spawn.stop_findings), so the stamp asks for exactly what `--stop` files."""
     _review_pin_path(root)
     try:
         import review_spawn
-        titles = [f[0] for f in review_spawn.stop_findings(root / _PASS_MANIFEST, todo, section, str(root))]
+        held = [f[0] for f in review_spawn.stop_findings(root / _PASS_MANIFEST, todo, section, str(root),
+                                                          lifted=False)]
+        reopened = [f[0] for f in review_spawn.stop_findings(root / _PASS_MANIFEST, todo, section, str(root),
+                                                              lifted=True)]
     except Exception as exc:
         return [f"the findings the stopped review chain left open could not all be read ({exc})"]
-    if not titles:
+    if not held and not reopened:
         return []
-    lines = _follow_up_items(root, todo, section, prefix="- [")
-    if lines is None:
-        return [f"{todo} could not be read to find the follow-up section that holds the stopped chain's findings"]
-    missing = [t[:80] for t in _unfiled(titles, lines)]
+    follow = _follow_up_items(root, todo, section, prefix="- [") if held else []
+    own = _own_items(root, todo, section) if reopened else []
+    if follow is None or own is None:
+        return [f"{todo} could not be read to find where the stopped chain's findings are filed"]
+    missing = [t[:80] for t in _unfiled(held, follow) + _unfiled(reopened, own)]
     if not missing:
         return []
-    return [f"the spiral detector stopped section {section}'s review chain, and what it left open is filed, not "
-            f"fixed; not yet in a `Spawned-by` section of this one: {'; '.join(missing[:6])}. "
+    return [f"the spiral detector stopped section {section}'s review chain, and what it left open is not yet filed "
+            f"(a holding stop's findings in a `Spawned-by` section of this one, a redesigned one's in this section "
+            f"itself): {'; '.join(missing[:6])}. "
             f"`python3 scripts/review_spawn.py --manifest {_PASS_MANIFEST} --stop {todo} {section}` files them, "
             "then stamp"]
+
+
+def _own_items(root: Path, todo: str, section: str) -> list[str] | None:
+    """The checklist items (`- [ ]`, `- [x]`, `- [/]`) of the staged section itself, None when it cannot be read."""
+    try:
+        text, _conts = _staged_with_continuations(root, todo)
+        import todo_fence
+    except Exception:
+        return None
+    for n, _t, lines in todo_fence.section_blocks(text, unmasked=True):
+        if str(n) == str(int(section)):
+            return [line for line in lines if line.lstrip().startswith("- [")]
+    return []
 
 
 def _unfiled(titles: list[str], lines: list[str]) -> list[str]:

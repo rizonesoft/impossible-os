@@ -1160,7 +1160,7 @@ def test_a_stopped_chain_stamps_like_a_capped_one_once_its_findings_are_filed(tm
 def test_a_stop_binds_the_stamp_to_its_own_findings_and_an_all_nit_end_files_nothing(tmp_path):
     """The spiral detector's threshold (plan pass, 2026-12-04): any open follow-up item does not satisfy a stop; each finding
     the stop obliges the section to file must be there. An end (every open finding nit-picking) stamps with
-    nothing filed. A cleared redesign lifts the round rules back but still owes the stop's outside findings."""
+    nothing filed. A cleared redesign lifts the round rules back and owes every finding in the section itself."""
     root, h = _history(tmp_path)
     stuck = _good(h, round=(h["build"], 2))
     ledger = root / ".claude/overnight/reviews/stops.jsonl"
@@ -1201,7 +1201,14 @@ def test_a_stop_binds_the_stamp_to_its_own_findings_and_an_all_nit_end_files_not
     redesign = json.dumps(_receipt("plan", h["build"], 0, jobId="direct:redesign",
                                    redesign_of="direct:2#plateau")) + "\n"
     ok, why = _judge(root, manifest_head=redesign, **_good(h))
-    assert not ok and "The docs page names the old flag" in why and "The pane survives" not in why, why
+    # A cleared redesign reopens the section: both findings are owed as items of section 7 itself (the follow-up's
+    # copy does not count), ticked as the redesign fixes them.
+    assert not ok and "The docs page names the old flag" in why and "The pane survives" in why, why
+    todo.write_text(todo.read_text().replace("## 8. Eight\n", "- [x] The pane survives a crash\n"
+                                             "- [ ] The docs page names the old flag\n\n## 8. Eight\n", 1))
+    _git(root, "commit", "-qam", "file the redesigned stop's findings in the section itself")
+    ok, why = _judge(root, manifest_head=redesign, **_good(h))
+    assert ok, why
 
 
 def test_one_filed_item_never_satisfies_two_findings_that_share_a_prefix():

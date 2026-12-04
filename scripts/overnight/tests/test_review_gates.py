@@ -1261,19 +1261,19 @@ def test_the_smart_exit_sorts_each_open_finding_and_an_all_nit_stop_is_an_end(tm
     monkeypatch.setattr(g.mechanics, "may_act", lambda use, root=None: False)
     stop = g._with_exit({"todo": TODO, "section": 9, "trigger": "q#plateau"}, [r], PIN, tmp_path,
                         sorter("nit", "nit"), None)
-    assert stop["would_end"] and not stop["end"] and len(rp.stop_required(stop, lifted=False)) == 2
+    assert stop["would_end"] and not stop["end"] and len(rp.stop_required(stop)) == 2
     monkeypatch.setattr(g.mechanics, "may_act", lambda use, root=None: use == "smart-exit")
     stop = g._with_exit({"todo": TODO, "section": 9, "trigger": "q#plateau"}, [r], PIN, tmp_path,
                         sorter("nit", "nit"), None)
     assert stop["classified"] and stop["end"] and [f["verdict"] for f in stop["findings"]] == ["nit", "nit"]
-    assert rp.stop_required(stop, lifted=False) == [] and "ended" in g._stop_message(stop)
+    assert rp.stop_required(stop) == [] and "ended" in g._stop_message(stop)
     stop = g._with_exit({"todo": TODO, "section": 9, "trigger": "q#plateau"}, [r], PIN, tmp_path,
                         sorter("nit", "outside"), None)
     assert not stop["end"] and "filed whatever the exit" in g._stop_message(stop)
     # A judge that gives no valid answer leaves the stop unsorted: every finding is filed, none dropped unjudged.
     stop = g._with_exit({"todo": TODO, "section": 9, "trigger": "q#plateau"}, [r], PIN, tmp_path,
                         sorter("nit"), None)
-    assert not stop["classified"] and not stop["end"] and len(rp.stop_required(stop, lifted=True)) == 2
+    assert not stop["classified"] and not stop["end"] and len(rp.stop_required(stop)) == 2
 
 
 def test_what_a_stop_obliges_the_section_to_file():
@@ -1283,17 +1283,15 @@ def test_what_a_stop_obliges_the_section_to_file():
     first = {"findings": found, "classified": True}
     first_acting = dict(first, nit_acts=True)
     titles = lambda xs: [x["title"] for x in xs]                       # noqa: E731
-    assert titles(rp.stop_required(first_acting, lifted=False, first=True)) == ["o"]   # a redesign may come
-    assert titles(rp.stop_required(first_acting, lifted=False)) == ["m", "o"]          # stamped, no redesign
-    assert titles(rp.stop_required(first_acting, lifted=True)) == ["o"]                # redesign ended the class
-    assert titles(rp.stop_required(dict(first_acting, follow_up_only=True), lifted=False, first=True)) == ["m", "o"]
-    assert rp.stop_required(dict(first, end=True), lifted=False) == []
-    assert titles(rp.stop_required({"findings": found}, lifted=True)) == ["m", "o", "n"]   # never sorted
+    assert titles(rp.stop_required(first_acting, first=True)) == ["o"]   # a redesign may come
+    assert titles(rp.stop_required(first_acting)) == ["m", "o"]          # filed whatever the exit
+    assert titles(rp.stop_required(dict(first_acting, follow_up_only=True), first=True)) == ["m", "o"]
+    assert rp.stop_required(dict(first, end=True)) == []
+    assert titles(rp.stop_required({"findings": found})) == ["m", "o", "n"]   # never sorted
     # Nit-picking is dropped only once the smart-exit use acts; before that it is filed as a mechanism finding.
     acting = dict(first, nit_acts=True)
-    assert titles(rp.stop_required(acting, lifted=False)) == ["m", "o"]
-    assert titles(rp.stop_required(acting, lifted=True)) == ["o"]
-    assert titles(rp.stop_required(first, lifted=False)) == ["m", "o", "n"]
+    assert titles(rp.stop_required(acting)) == ["m", "o"]
+    assert titles(rp.stop_required(first)) == ["m", "o", "n"]
 
 
 def test_an_acted_stop_files_its_outside_findings_at_once(tmp_path, monkeypatch):
@@ -1380,9 +1378,9 @@ def test_inactive_smart_exit_files_nits_even_after_a_redesign():
     """Round 2 of the spiral detector's threshold: a cleared redesign dropped the nits of an inactive smart exit."""
     found = [{"title": "m", "verdict": "mechanism"}, {"title": "n", "verdict": "nit"}]
     stop = {"findings": found, "classified": True, "nit_acts": False}
-    assert [x["title"] for x in rp.stop_required(stop, lifted=True)] == ["n"]
-    assert [x["title"] for x in rp.stop_required(stop, lifted=False, first=True)] == ["n"]
-    assert rp.stop_required(dict(stop, nit_acts=True), lifted=True) == []
+    assert [x["title"] for x in rp.stop_required(stop)] == ["m", "n"]
+    assert [x["title"] for x in rp.stop_required(stop, first=True)] == ["n"]
+    assert [x["title"] for x in rp.stop_required(dict(stop, nit_acts=True))] == ["m"]
 
 
 def test_the_redesigned_class_needs_a_wave_after_the_clearing_plan(tmp_path):
@@ -1450,3 +1448,6 @@ def test_a_recorded_stop_holds_in_the_endgame(tmp_path):
     late = run_check(tmp_path, repo, m, "round", act=("spiral-detector",),
                      extra=("--spent", str(cap - g.ENDGAME_MARGIN), "--cap", str(cap)))
     assert late.returncode == g.REFUSED and "BLOCK (spiral-detector)" in late.stderr, late.stderr
+    # Withdrawing the use's replay record (Q107's rollback) does not reopen a stop already recorded.
+    early = run_check(tmp_path, repo, m, "round", act=())
+    assert early.returncode == g.REFUSED and "BLOCK (spiral-detector)" in early.stderr, early.stderr

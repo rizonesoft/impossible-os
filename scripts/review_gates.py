@@ -1311,7 +1311,7 @@ def _act_on_stop(manifest, root, stop):
     _record(manifest, {k: stop.get(k) for k in ("todo", "section", "head", "trigger", "stop", "follow_up_only",
                                                  "findings", "classified", "end", "would_end", "nit_acts")}
             | {"type": "stop"})
-    if not review_pin.stop_required(stop, lifted=False, first=True):
+    if not review_pin.stop_required(stop, first=True):
         return
     try:
         out = subprocess.run([sys.executable, str(HERE / "review_spawn.py"), "--manifest", str(manifest), "--root",
@@ -1385,7 +1385,10 @@ def check(args, root):
                   "rules decide: %s" % (use, endgame_from if endgame_from is not None
                                         else endgame_at(args.manifest, args.todo, args.section), why), file=sys.stderr)
             continue
-        if mechanics.decide(use, why, detail, root=root, log=_log(root)):
+        # A recorded stop holds whatever the replay record now says: it was decided while the use acted, and the
+        # stamp takes it as the chain's round evidence, so a round admitted after it would find what nothing files.
+        recorded = use == "spiral-detector" and detail.get("recorded")
+        if recorded or mechanics.decide(use, why, detail, root=root, log=_log(root)):
             print("review_gates: BLOCK (%s) -- %s" % (use, why), file=sys.stderr)
             if use == "spiral-detector" and detail.get("stop") and not detail.get("recorded"):
                 _act_on_stop(args.manifest, root, detail)

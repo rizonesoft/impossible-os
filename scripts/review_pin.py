@@ -951,18 +951,19 @@ def active_stop(manifest, todo, section, pin):
     return next((r for r in reversed(records) if r.get("trigger") not in cleared), None)
 
 
-def stop_required(stop, lifted, first=False):
-    """The open findings (dicts, review_gates.stop_findings) a stop obliges the section to file. Nit-picking is
-    never filed, and a stop whose findings are all nit-picking (`end`) files nothing. A finding outside the
-    section's mechanisms is always filed. A mechanism finding is filed unless a cleared redesign lifted the stop:
-    `first` asks at the moment of the stop, when a first stop may still be redesigned. A stop whose findings were
-    never sorted files every one (no finding is dropped unjudged)."""
+def stop_required(stop, first=False):
+    """The findings (dicts, review_gates.stop_findings) a stop obliges the section to file, as items the writer
+    ticks once fixed. A stop whose findings are all nit-picking (`end`) files nothing. A finding outside the
+    section's mechanisms is always filed, and so is a mechanism finding: a cleared redesign lifts only the round
+    loop, never a finding, since a redesign plan names one class and a plateau can hold several (Q108). `first`
+    asks at the moment of the stop, when a first stop may still be redesigned, and defers its mechanism findings
+    to the writer's own filing. A stop whose findings were never sorted files every one."""
     found = [f for f in stop.get("findings") or () if isinstance(f, dict) and f.get("title")]
     if stop.get("end"):
         return []
     if not stop.get("classified"):
         return found
-    mechanism = stop.get("follow_up_only") or not (lifted or first)
+    mechanism = stop.get("follow_up_only") or not first
     # Nit-picking is dropped only once the smart-exit use acts (`nit_acts`); before that it is always filed: a
     # redesign discharges the mechanism it replaces, never a nit.
     nits = not stop.get("nit_acts")
