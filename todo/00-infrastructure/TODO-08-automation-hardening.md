@@ -2470,12 +2470,12 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
   - `section_commit_gate._candidate_head` recomputes `review_pin.same_transition`; head-ancestry rule unchanged; a conflict resolution or whitespace edit is not covered.
 - [x] `handoff` needs the whole chain and carries the receipt lines (`receipt_lines`, each with its `carry_base`)
   - Plan and chain are read from the worker manifest newest first as the gate orders it, never from the caller's job ids; normal, capped and exhausted rules match the gate.
-  - A row past a torn line is needed only when the chain is not found before it; past the cap a waived pass must be complete and placed, and `review_carry` is false.
+  - A row past a torn line is needed only when the chain is not found before it; past the pass cap the section hands off on its plan, `review_carry` false, reviewed on main.
 - [x] A worker may rebase onto `main` and hand off with the new base; a pass keeps counting only on exactly the reviewed change
   - Exact old and new blobs of every touched path, compared from where the pass's range met main, so a second rebase after a fresh review keeps that review.
 - [x] `lane_bus.py integrate-import` puts the chain (and the completion a reconciliation answers) in main's manifest at the last pick
   - Holds the bus lock and the dispatcher's section lock; the picks still on main must be one run; fresh copy directory per publication; a torn tail is repaired.
-  - Refused for a capped handoff (waived passes do not carry), a plan off main, or after main reviewed the integrated code; a job counts once in spend and effort.
+  - Refused unless `review_carry` is true, for a plan off the candidate, a torn line that may be this section's, or after main reviewed the code; a job counts once.
 - [x] A fix-round claim compares the worker's fix with the integrated fix (claim base as carry base, section start as review base)
 - [x] The integrator stamps each section at its own integrated tip (design spec part 3 step 4; built in §93)
 - [x] Commit: `"review: receipts bind to the diff, and workers run the whole chain"`

@@ -4450,10 +4450,10 @@ def _as_closing(tree: Path, receipts: str, kind: str) -> str:
 
 
 def test_a_capped_section_hands_off_on_a_closing_pass(four_repo):
-    """Past the pass cap codex-dispatch.sh runs no round, only closing passes. The handoff then accepts the
-    closing chain (performance and the final pass) at the head in place of the round; before the cap it still
-    requires the round (lane-3, an automation-hardening section, 2026-12-01: a capped section could not hand off
-    at all). Every write here is a plan and one pass (chain=()), so the spend is counted exactly."""
+    """Past the pass cap codex-dispatch.sh runs no round (lane-3, an automation-hardening section, 2026-12-01: a
+    capped section could not hand off at all). A capped section hands off on its plan with review_carry false,
+    because main's gate counts only its own spend and so reviews the section itself; before the cap the whole
+    chain is still required. Every write here is a plan and one pass (chain=()), so the spend is exact."""
     primary = four_repo["primary"]
     wt1 = four_repo["lane-1"]
     todo = "todo/02-kernel-core/TODO-01-sched.md"
@@ -4490,8 +4490,9 @@ def test_a_capped_section_hands_off_on_a_closing_pass(four_repo):
     plan_only = closing.split(",")[0]
     r_open = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head2,
                      "--astra-receipts", plan_only, "--summary", "open", check=False)
-    assert r_open.returncode == 2 and "performance receipt" in r_open.stderr and "expected handoff --head" in r_open.stderr, \
-        r_open.stderr
+    # Past the cap no pass carries anyway, so a fix after the cap hands off on its plan and main reviews it.
+    assert r_open.returncode == 0, r_open.stdout + r_open.stderr
+    assert json.loads(r_open.stdout)["handoff"]["review_carry"] is False
     capy = _as_closing(wt1, write_astra_receipts(wt1, todo, 1, base, head, prefix="capy", absolute_logs=True,
                                                  chain=()), "reconciliation")  # 23 passes: 20 + the closing 3
     plan_only = capy.split(",")[0]              # the section's newest plan, which the handoff must name
@@ -4502,8 +4503,7 @@ def test_a_capped_section_hands_off_on_a_closing_pass(four_repo):
                            if not ln.strip().startswith("closing_cap")))
     r_nocap = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head2,
                       "--astra-receipts", plan_only, "--summary", "no closing cap", check=False)
-    assert r_nocap.returncode == 2 and "performance receipt" in r_nocap.stderr and "expected handoff --head" in r_nocap.stderr, \
-        r_nocap.stderr
+    assert r_nocap.returncode == 0, r_nocap.stdout + r_nocap.stderr
     pin.write_text(full_pin)
     r_done = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head2,
                      "--astra-receipts", plan_only, "--summary", "exhausted", check=False)
@@ -4839,7 +4839,14 @@ def test_import_survives_a_torn_tail_a_rebuild_and_refuses_after_a_main_review(f
     manifest = primary / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
     manifest.parent.mkdir(parents=True, exist_ok=True)
     with open(manifest, "a") as f:
-        f.write('{"kind": "round", "todo": "todo/00-x/TODO-09-other.md", "sec')   # another TODO's write, cut short
+        f.write('{"ts": 1, "kind": "round", "todo": "' + todo + '", "sec')   # this TODO's write, cut short
+    before = manifest.read_text()
+    r = bus_cmd(primary, "integrate-import", hid, check=False)       # it may be main's own verdict: refused
+    assert r.returncode == 2 and "unreadable line" in r.stderr, r.stdout + r.stderr
+    assert manifest.read_text() == before
+    manifest.write_text(before[:before.rindex("\n") + 1] if "\n" in before else "")
+    with open(manifest, "a") as f:
+        f.write('{"ts": 1, "kind": "round", "todo": "todo/00-x/TODO-09-other.md", "sec')   # another TODO's
     bus_cmd(primary, "integrate-import", hid)
     rows = [r for r in _manifest_rows(primary) if r.get("imported_from") == hid]
     assert len(rows) == 4 and all(r.get("moved_to") == first for r in rows if r["kind"] != "plan")
@@ -4860,7 +4867,7 @@ def test_import_survives_a_torn_tail_a_rebuild_and_refuses_after_a_main_review(f
     assert all(found[k][0]["moved_to"] == second for k in found)
     # The torn line is repaired (the gate's own instruction for it), then the effort schedule is read: it counts
     # the round once although the job now has two placements.
-    torn = '{"kind": "round", "todo": "todo/00-x'
+    torn = '{"ts": 1, "kind": "round", "todo": "todo/00-x'
     manifest.write_text("".join(x + "\n" for x in manifest.read_text().splitlines() if not x.startswith(torn)))
     assert review_pin.section_chain(manifest, todo, 1)[1] == 1
     # Back to the first candidate: the newest placement must follow it, not stay on the abandoned one.
@@ -4918,3 +4925,28 @@ def test_an_older_torn_line_does_not_block_a_redispatched_chain(four_repo):
     r2 = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head, "--astra-receipts",
                  f"old-plan-1", "--summary", "older plan", check=False)
     assert r2.returncode == 2, r2.stdout + r2.stderr
+
+
+def test_an_imported_reconciliation_is_stamped_beside_its_completion(four_repo):
+    """The final pass of a chain whose completion found gaps is the reconciliation; main's gate reads it only
+    beside that completion, so both travel and the stamp decision on main accepts the picked candidate."""
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    todo = "todo/02-kernel-core/TODO-01-sched.md"
+    base, head, _ = _reviewed_worker_commit(primary, wt1, todo, "rc")
+    late = _as_closing(wt1, write_astra_receipts(wt1, todo, 1, base, head, prefix="rc2", absolute_logs=True,
+                                                 chain=()), "reconciliation")
+    ho = json.loads(bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head, "--astra-receipts",
+                            late, "--summary", "reconciled").stdout)["handoff"]
+    kinds = [ln["kind"] for ln in ho["receipt_lines"]]
+    assert kinds.index("completion") < kinds.index("reconciliation"), kinds
+    hid = ho["handoff_id"]
+    bus_cmd(primary, "integrate-begin", hid)
+    git(primary, "-c", "core.hooksPath=/dev/null", "cherry-pick", head)
+    picked = git(primary, "rev-parse", "HEAD").stdout.strip()
+    bus_cmd(primary, "integrate-record", hid, "--shas", picked)
+    bus_cmd(primary, "integrate-import", hid)
+    sys.path.insert(0, str(REPO / ".claude" / "hooks"))
+    import section_commit_gate as gate
+    receipts, readable = gate._pass_receipts(primary, todo, "1")
+    assert receipts["reconciliation"][0]["moved_to"] == picked
+    assert gate._three_pass_issues(primary, "1", receipts, readable, picked, todo=todo) == []

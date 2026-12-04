@@ -1850,10 +1850,10 @@ def _validate_astra_receipts(
     main would judge, selected from the worker's manifest (never from the ids the worker chose, which could
     leave out a newer blocking pass): the newest round, the newest performance pass and the newer of the newest
     completion and reconciliation, each checked, clean (none or P3) and at the handoff head. At the pass cap the
-    round's level is waived; past the pass cap plus the closing cap every pass's level is, as the stamp gate
-    reads them; a waived pass must still be complete and placed on the change, and review_carry is then False
-    (main counts its own spend, so it reviews such a section itself). Each line carries `carry_base`, the base
-    whose change to the line's head was reviewed, so `integrate-import` can match it to the integrated range.
+    stamp gate waives levels it reads from main's own spend, which holds none of the worker's, so such a section
+    hands off on its plan alone with review_carry False and no lines: main reviews it on its own budget.
+    Each line carries `carry_base`, the base whose change to the line's head was reviewed, so
+    `integrate-import` can match it to the integrated range.
 
     `claim_base` is the base the claim recorded. A handoff whose `base_sha` is later (the worker rebased onto
     main) keeps a pass whose head is the pre-rebase head when the rebase made exactly the reviewed change
@@ -1926,19 +1926,15 @@ def _validate_astra_receipts(
         except Exception:  # fail-direction: an unreadable pin or manifest keeps the round required
             return 0, 1, 0
 
-    def _place(rec_head: str, prefix_ok: bool) -> str:
-        """The base whose change to `rec_head` stands for (part of) the handoff's change, or "" when none does.
-        At the handoff head it is the handoff base. Inside the handed-off range (`prefix_ok`, for a pass whose
-        level no longer holds the stamp) it is the handoff base too: integrate-import places it on the matching
-        picked commit. A pass from before a rebase is carried when the rebase made exactly the reviewed change,
+    def _place(rec_head: str) -> str:
+        """The base whose change to `rec_head` stands for the handoff's change, or "" when none does. At the
+        handoff head it is the handoff base. A pass from before a rebase is carried when the rebase made exactly
+        the reviewed change,
         compared from where that pass's range met main (the merge base, so a second rebase after a fresh review
         compares the fresh range) or from the claim base (a fix-round claim based on the worker's own head)."""
         if not rec_head:
             return ""
         if rec_head == head_sha:
-            return base_sha
-        if prefix_ok and rec_head != base_sha and _git_ok(git_tree, "merge-base", "--is-ancestor", base_sha, rec_head) \
-                and _git_ok(git_tree, "merge-base", "--is-ancestor", rec_head, head_sha):
             return base_sha
         if _git_ok(git_tree, "merge-base", "--is-ancestor", rec_head, head_sha):
             return ""                            # an earlier head of this range: read before a later fix
@@ -1956,11 +1952,8 @@ def _validate_astra_receipts(
                 raise BusError(f"the rebased change of {rec_head[:12]} could not be compared ({exc})") from exc
         return ""
 
-    def _check(rid: str, rec: dict, waived: bool = False) -> str:
-        """Validate one receipt; return the base whose change to its head was reviewed (its carry base).
-        `waived`: past the pass cap the pass's level no longer holds the stamp (the round at the cap, every
-        pass past the closing cap), exactly as the stamp gate on main reads it; it must still be complete,
-        clean and placed on the handed-off change."""
+    def _check(rid: str, rec: dict) -> str:
+        """Validate one receipt; return the base whose change to its head was reviewed (its carry base)."""
         if rec.get("rc") != 0 or rec.get("pass_checked") is not True:
             raise BusError(f"Astra receipt {rid!r} did not pass cleanly (rc={rec.get('rc')}, pass_checked={rec.get('pass_checked')})")
         if str(rec.get("route") or "").strip() != "codex-dispatch.sh":
@@ -1976,7 +1969,7 @@ def _validate_astra_receipts(
         # every handoff whose plan found a P2 was refused after a clean round). The stamp gate on main reads
         # passes the same way.
         is_plan = str(rec.get("kind") or "").strip() == "plan"
-        allowed = ("none", "P3", "P2", "P1") if (is_plan or waived) else ("none", "P3")
+        allowed = ("none", "P3", "P2", "P1") if is_plan else ("none", "P3")
         if highest not in allowed:
             raise BusError(f"Astra receipt {rid!r} has blocking/missing severity {rec.get('highest')!r}")
         log_raw = str(rec.get("logFile") or "").strip()
@@ -2005,7 +1998,7 @@ def _validate_astra_receipts(
         counted, why = receipt_counted_level(final_resp, parsed_highest, rec, is_plan)
         if not counted:
             raise BusError(f"Astra receipt {rid!r} {why}")
-        if counted in ("P1", "P2") and not (is_plan or waived):
+        if counted in ("P1", "P2") and not is_plan:
             raise BusError(f"Astra receipt {rid!r} transcript counts blocking level {counted}")
         if counted != highest:
             raise BusError(
@@ -2031,7 +2024,7 @@ def _validate_astra_receipts(
             raise BusError(f"Astra {kind} receipt {rid!r} read uncommitted changes (worktree_sha256 != CLEAN_WORKTREE); re-run it on a clean commit")
         if str(rec.get("index_tree") or "").strip() != _clean_index_name(git_tree, rec_head or head_sha):
             raise BusError(f"Astra {kind} receipt {rid!r} index_tree mismatches {rec_head[:12]} tree; re-run it cleanly")
-        carry = _place(rec_head, waived)
+        carry = _place(rec_head)
         if not carry:
             raise BusError(f"Astra {kind} receipt {rid!r} reviewed head {rec_head[:12]!r}, expected handoff --head "
                            f"{head_sha[:12]} (a rebase keeps a pass only when it makes exactly the reviewed change)")
@@ -2063,25 +2056,29 @@ def _validate_astra_receipts(
     final_kind, final = (("reconciliation", reconciliation)
                          if completion is not None and reconciliation is not None and r_age < c_age
                          else ("completion", completion))
-    chain = [("round", found.get("round", (None, 0))[0], capped or exhausted),
-             ("performance", found.get("performance", (None, 0))[0], exhausted),
-             (final_kind, final, exhausted)]
-    if not readable and any(rec is None for _, rec, _ in chain):
+    if capped or exhausted:
+        # Past the pass cap the dispatcher runs no round (and past the closing cap nothing), so the stamp gate
+        # waives levels it reads from main's own spend. Main's manifest holds none of the worker's spend, so a
+        # waived pass cannot carry: such a section hands off on its plan and main reviews it on its own budget.
+        return [plan_id], [], False
+    chain = [("round", found.get("round", (None, 0))[0]),
+             ("performance", found.get("performance", (None, 0))[0]),
+             (final_kind, final)]
+    if not readable and any(rec is None for _, rec in chain):
         raise BusError(f"{manifest} has an unreadable line that may be a pass of this section, and a pass of the "
                        "chain is not found before it; dispatch that pass again")
     carries: dict[str, str] = {}
-    for kind, rec, waived in chain:
+    for kind, rec in chain:
         if rec is None:
             raise BusError(f"handoff needs a passing {kind!r} pass for {head_sha[:12]} in {manifest} "
                            "(the whole chain: round, performance, completion, and reconciliation after gaps)")
         rid = str(rec.get("jobId") or "").strip()
-        carries[rid] = _check(rid, rec, waived)
+        carries[rid] = _check(rid, rec)
 
     # The chain goes with the handoff, oldest first as the worker's manifest holds it: the plan, the round, the
     # performance pass, the final pass, and the completion a reconciliation answers (main's gate reads a
     # reconciliation only beside its completion). integrate-import places every pass after the plan on the
-    # integrated range. A section past its pass cap hands off on waived passes, but those do not carry:
-    # main's gate counts its own spend, so it reviews such a section itself (review_carry False).
+    # integrated range.
     wanted = {plan_id, *carries}
     if final_kind == "reconciliation" and completion is not None:
         wanted.add(str(completion.get("jobId") or "").strip())
@@ -3010,9 +3007,9 @@ def cmd_integrate_import(args: argparse.Namespace, repo_root: Path) -> int:
             raise BusError(f"unknown handoff {args.handoff_id!r}")
         if handoff.get("state") != "integrating":
             raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}, not 'integrating'")
-        if handoff.get("review_carry") is False:
-            raise BusError(f"handoff {args.handoff_id} was handed off past its pass cap: its waived passes do not "
-                           "carry, so review the section on main")
+        if handoff.get("review_carry") is not True:
+            raise BusError(f"handoff {args.handoff_id} carries no review chain (handed off past its pass cap, or "
+                           "recorded before chains carried); review the section on main")
         lock = _section_review_lock(repo_root, str(handoff.get("todo_file") or ""), str(handoff.get("section") or ""))
         try:
             return _import_locked(args.handoff_id, handoff, lane_map, repo_root, review_pin)
@@ -3059,7 +3056,7 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
         rh, src_base = str(line.get("head") or ""), str(line.get("carry_base") or "")
         if line.get("kind") == "plan":
             # The gate reads the plan on the candidate's history: the commit it ran on, not a base it inherited.
-            if not (rh and _git_ok(repo_root, "merge-base", "--is-ancestor", rh, moved_from)):
+            if not (rh and _git_ok(repo_root, "merge-base", "--is-ancestor", rh, moved_to)):
                 raise BusError(f"handoff {hid}: its plan ran on {rh[:12]}, which is not on {main_branch}'s history; "
                                "run a plan on main for its section")
         elif src_base:
@@ -3081,6 +3078,10 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
             try:
                 obj = json.loads(raw)
             except ValueError:
+                if raw.strip() and review_pin.unreadable_line_may_be(raw, todo):
+                    raise BusError(f"handoff {hid}: {manifest} has an unreadable line that may be a pass of this "
+                                   "section on main; repair it (or dispatch that pass again) before importing"
+                                   ) from None
                 continue
             if not isinstance(obj, dict):
                 continue
