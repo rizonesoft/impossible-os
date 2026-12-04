@@ -1150,7 +1150,7 @@ def test_a_stopped_chain_stamps_like_a_capped_one_once_its_findings_are_filed(tm
     ledger.write_text(json.dumps({"type": "stop", "todo": TODO, "section": 7, "head": h["elsewhere"],
                                   "trigger": "x#plateau", "stop": "plateau", "follow_up_only": True}) + "\n")
     ok, why = _judge(root, highest={"round": "P2"}, **stuck)
-    assert not ok and "round" in why, why                              # a stop on another history is none
+    assert ok, why              # every recorded stop counts, whatever its history (round 3 of the threshold)
 
 
 def test_a_stop_binds_the_stamp_to_its_own_findings_and_an_all_nit_end_files_nothing(tmp_path):

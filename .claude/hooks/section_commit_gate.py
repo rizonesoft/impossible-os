@@ -2017,39 +2017,33 @@ def _pass_receipts(root: Path, todo: str, section: str | None, kinds=None) -> tu
         return ({}, False)                             # the manifest cannot be read: nothing may be assumed
 
 
-def _stops_on_history(root: Path, todo: str, section: str, head: str) -> list[tuple[dict, bool]] | None:
-    """[(stop, lifted)] the spiral detector recorded for this section at heads on this history
-    (review_pin.stop_obligations). None when the ledger or pin cannot be read: the section then meets the normal
-    stamp rules, which ask more of it."""
+def _stop_filing_issue(root: Path, todo: str, section: str) -> list[str]:
+    """Every finding the spiral detector's stops oblige the section to file must be an item of a section this one
+    spawned. The list is the filer's own (review_spawn.stop_findings: the stops' outside findings always, their
+    mechanism findings unless a cleared redesign lifted the stop, nit-picking until smart-exit acts, and what a
+    round run after a holding stop found), so the stamp asks for exactly what `--stop` files. A stop recorded with
+    no findings (a ledger line from before they were kept) asks, as it always did, for any open follow-up item."""
     _review_pin_path(root)
     try:
         import review_pin
+        import review_spawn
         pin = review_pin.load_pin(root / ".conclave" / "reviewers.toml")
-        return review_pin.stop_obligations(root / _PASS_MANIFEST, todo, section, pin,
-                                           keep=review_pin.on_history(root, head or "HEAD"))
-    except Exception:
-        return None
-
-
-def _stop_filing_issue(root: Path, todo: str, section: str, head: str, active: dict | None) -> list[str]:
-    """Every finding a stop on this history obliges the section to file (review_pin.stop_required: outside
-    findings always, mechanism findings unless a cleared redesign lifted the stop, never nit-picking) must be an
-    item of a section this one spawned. An older follow-up does not stand in for a newer stop's findings. A stop
-    recorded with no findings asks, as before, for any open follow-up item."""
-    stops = _stops_on_history(root, todo, section, head)
-    if not stops:
+        stops = review_pin.stop_obligations(root / _PASS_MANIFEST, todo, section, pin)
+        if not stops:
+            return []
+        titles = [f[0] for f in review_spawn.stop_findings(root / _PASS_MANIFEST, todo, section, str(root),
+                                                           cap_fallback=False)]
+    except Exception as exc:
+        return [f"the findings the stopped review chain left open could not all be read ({exc})"]
+    bare = [s.get("trigger") for s, _ in stops if not s.get("findings") and not s.get("end")]
+    if not titles and not bare:
         return []
-    import review_pin
     lines = _follow_up_items(root, todo, section, prefix="- [")
     if lines is None:
         return [f"{todo} could not be read to find the follow-up section that holds the stopped chain's findings"]
-    missing = []
-    for stop, lifted in stops:
-        if not stop.get("findings") and not stop.get("end"):
-            if active and stop.get("trigger") == active.get("trigger") and not _follow_up_items(root, todo, section):
-                missing.append(f"the open findings of {stop.get('trigger')}")
-            continue
-        missing += [t[:80] for t in _unfiled([f["title"] for f in review_pin.stop_required(stop, lifted)], lines)]
+    missing = [t[:80] for t in _unfiled(titles, lines)]
+    if bare and not _follow_up_items(root, todo, section):
+        missing.append(f"the open findings of {bare[-1]}")
     if not missing:
         return []
     return [f"the spiral detector stopped section {section}'s review chain, and what it left open is filed, not "
@@ -2067,16 +2061,15 @@ def _unfiled(titles: list[str], lines: list[str]) -> list[str]:
     return [t for t in titles if review_spawn._clip(t, review_spawn.LEAD_CAP).strip().lower() not in leads]
 
 
-def _active_stop(root: Path, todo: str, section: str, head: str) -> dict | None:
+def _active_stop(root: Path, todo: str, section: str) -> dict | None:
     """The stop the spiral detector recorded for this section and still holds (review_pin.active_stop, the
-    dispatcher's own answer), when its head is on this history; None otherwise. A ledger or pin that cannot be
-    read is no stop: the section then meets the normal stamp rules, which ask more of it."""
+    dispatcher's own answer), else None. A ledger or pin that cannot be read is no stop: the section then meets
+    the normal stamp rules, which ask more of it."""
     _review_pin_path(root)
     try:
         import review_pin
         pin = review_pin.load_pin(root / ".conclave" / "reviewers.toml")
-        return review_pin.active_stop(root / _PASS_MANIFEST, todo, section, pin,
-                                      keep=review_pin.on_history(root, head or "HEAD"))
+        return review_pin.active_stop(root / _PASS_MANIFEST, todo, section, pin)
     except Exception:
         return None
 
@@ -2673,13 +2666,13 @@ def _four_dispatch_evidence(
             # can come back clean: each pass must still be complete and on this history, but none must be clean.
             exhausted = caps is not None and caps[1] > 0 and spent >= caps[0] + caps[1]
             # A chain the spiral detector stopped ends its round loop as the cap does; what it left open is filed.
-            stop = _active_stop(root, todo, section, current_head)
+            stop = _active_stop(root, todo, section)
             owed = _three_pass_issues(root, section, receipts, readable, current_head, capped or bool(stop), todo,
                                       exhausted)
             if exhausted and not owed:
                 owed = _follow_up_issue(root, todo, section)
             if not owed:
-                owed = _stop_filing_issue(root, todo, section, current_head, stop)
+                owed = _stop_filing_issue(root, todo, section)
         if owed:
             issues.append(
                 f"{todo}: three-pass review incomplete -- {'; '.join(owed)}. "

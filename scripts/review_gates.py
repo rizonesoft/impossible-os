@@ -979,16 +979,17 @@ def _stop_message(stop, lines=""):
             % (stop.get("why", "a repeated class"), lines, trigger, follow))
 
 
-def replacement_owed(rows, stop):
-    """True when a stop rests on a round that read uncommitted changes and no round on a commit has completed since:
-    the stamp takes only a round that read a commit as the chain's closing round, so the stop admits that one
-    replacement round, and refuses again once it has landed."""
+def replacement_owed(rows, stop, keep=lambda r: True):
+    """True when a stop rests on a round that read uncommitted changes and no round on a commit (on this history,
+    with `keep`) has completed since: the stamp takes only a round that read a commit as the chain's closing
+    round, so the stop admits that one replacement round, and refuses again once it has landed. What the
+    replacement finds is filed with the stop's own findings (review_spawn.stop_findings)."""
     job = str(stop.get("trigger") or "").split("#", 1)[0]
     at = next((i for i, r in enumerate(rows) if r.get("jobId") == job), None)
     if at is None or rows[at].get("worktree_sha256") == review_pin.CLEAN_WORKTREE:
         return False
     return not any(r.get("kind") == "round" and r["_complete"] and r.get("worktree_sha256") ==
-                   review_pin.CLEAN_WORKTREE for r in rows[at + 1:])
+                   review_pin.CLEAN_WORKTREE and keep(r) for r in rows[at + 1:])
 
 
 def stop_gate(kind, todo, section, manifest, root, pin, prompt="", ask=None, deadline=None):
@@ -1015,9 +1016,9 @@ def stop_gate(kind, todo, section, manifest, root, pin, prompt="", ask=None, dea
     if deadline is not None:
         _GATE_DEADLINE = deadline if outer is None else min(deadline, outer)
     try:
-        active = review_pin.active_stop(manifest, todo, section, pin, keep=review_pin.on_history(root))
+        active = review_pin.active_stop(manifest, todo, section, pin)
         if active:
-            if replacement_owed(section_receipts(manifest, todo, section), active):
+            if replacement_owed(section_receipts(manifest, todo, section), active, review_pin.on_history(root)):
                 return None, {"trigger": active.get("trigger"), "replacement": True}
             return _stop_message(active), {"trigger": active.get("trigger"), "recorded": True}
         rows = section_receipts(manifest, todo, section, strict=True)
@@ -1030,9 +1031,9 @@ def stop_gate(kind, todo, section, manifest, root, pin, prompt="", ask=None, dea
                     "trigger": "%s#plateau" % top.get("jobId", ""), "follow_up_only": bool(done),
                     "why": "%d rounds without a fall in blocking findings" % PLATEAU_ROUNDS}
             if stop["trigger"] not in done:
-                # Every complete pass on the stopped candidate, not only the round that tipped the count: a
-                # performance or closing pass's distinct blocker is part of what the stop leaves open.
-                stopped = [r for r in rows if r.get("head") == top.get("head") and r.get("kind") in WAVE_KINDS
+                # Every complete pass on the stopped candidate (its head, index and working tree: an earlier
+                # revision's findings on the same head are superseded), not only the round that tipped the count.
+                stopped = [r for r in rows if candidate_of(r) == candidate_of(top) and r.get("kind") in WAVE_KINDS
                            and r["_complete"]] or [top]
                 stop = _with_exit(stop, stopped, pin, root, ask, deadline)
                 return _stop_message(stop), stop
@@ -1115,7 +1116,7 @@ def _redesign_plan(todo, section, manifest, pin, prompt, root="."):
         return ("a redesign plan names the mechanism it replaces, the class of findings it kept producing and a "
                 "regression test for the class; this one has no %s line" % ", ".join("`%s:`" % k for k in missing),
                 {"trigger": trigger})
-    active = review_pin.active_stop(manifest, todo, section, pin, keep=review_pin.on_history(root))
+    active = review_pin.active_stop(manifest, todo, section, pin)
     if active and active.get("follow_up_only"):
         return (_stop_message(active), {"trigger": active.get("trigger"), "recorded": True})
     if trigger in review_pin.cleared_redesigns(manifest, todo, section, pin):

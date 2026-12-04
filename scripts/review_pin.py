@@ -879,9 +879,8 @@ def stops_path(manifest):
 
 
 def on_history(root, head="HEAD"):
-    """A predicate over a stop record: True when its head is an ancestor of (or is) `head` in `root`'s repository.
-    A record whose head git cannot place (rewritten away by a rebase, or no head) is off the history. Dispatch,
-    filing and the stamp all filter through this one test, so they agree on which stops still count."""
+    """A predicate over a record with a `head`: True when that head is an ancestor of (or is) `head` in `root`'s
+    repository. A head git cannot place (rewritten away by a rebase, or none) is off the history."""
     import subprocess
     seen = {}
 
@@ -956,12 +955,13 @@ def cleared_redesigns(manifest, todo, section, pin):
     return out
 
 
-def active_stop(manifest, todo, section, pin, keep=None):
+def active_stop(manifest, todo, section, pin):
     """The stop in force for a section, or None. A stop that admits only a follow-up stays in force; a first stop
     is lifted by a cleared redesign plan naming its trigger (the round loop then runs as before). The dispatcher
-    and the stamp gate both ask this, so they never disagree about whether the chain stopped."""
-    records = [r for r in stop_records(manifest, todo, section)
-               if r.get("type") == "stop" and (keep is None or keep(r))]
+    and the stamp gate both ask this, so they never disagree about whether the chain stopped. Every recorded stop
+    counts, on whatever history: a stop is never dropped, so no finding it obliges is (review of the spiral
+    detector's threshold, round 3: three filters by history disagreed with one another)."""
+    records = [r for r in stop_records(manifest, todo, section) if r.get("type") == "stop"]
     if not records:
         return None
     for r in reversed(records):
@@ -990,11 +990,10 @@ def stop_required(stop, lifted, first=False):
             or (nits and f.get("verdict") == "nit")]
 
 
-def stop_obligations(manifest, todo, section, pin, keep=None):
-    """[(stop, lifted)] for every stop recorded for a section (on the history, with `keep`), oldest first: `lifted`
-    when a cleared redesign plan names its trigger (a follow-up-only stop is never lifted)."""
-    records = [r for r in stop_records(manifest, todo, section)
-               if r.get("type") == "stop" and (keep is None or keep(r))]
+def stop_obligations(manifest, todo, section, pin):
+    """[(stop, lifted)] for every stop recorded for a section, oldest first: `lifted` when a cleared redesign plan
+    names its trigger (a follow-up-only stop is never lifted)."""
+    records = [r for r in stop_records(manifest, todo, section) if r.get("type") == "stop"]
     if not records:
         return []
     cleared = cleared_redesigns(manifest, todo, section, pin)

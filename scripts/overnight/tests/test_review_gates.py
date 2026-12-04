@@ -1454,15 +1454,39 @@ def test_a_plateau_collects_every_pass_on_the_stopped_candidate(tmp_path, monkey
     assert "the hot loop allocates per item" in [f["title"] for f in stop["findings"]]
 
 
-def test_a_stop_off_the_history_is_not_in_force(tmp_path):
-    """Round 2: after a rewrite, dispatch kept refusing on a stop whose head the stamp no longer counted."""
+def test_every_recorded_stop_counts_whatever_its_history(tmp_path):
+    """Round 3 of the spiral detector's threshold replaced the round 2 history filter: three filters (dispatch,
+    filing, stamp) disagreed about an abandoned stop. Now every recorded stop counts; none is ever dropped."""
     repo, heads = spiral_repo(tmp_path)
     m = write_manifest(tmp_path / "m.jsonl", [])
     gone = {"type": "stop", "todo": TODO, "section": 9, "head": "e" * 40, "trigger": "r#x", "stop": "spiral",
             "follow_up_only": True}
     rp.append_stop_record(m, gone)
-    assert rp.active_stop(m, TODO, 9, PIN, keep=rp.on_history(repo)) is None
-    assert rp.stop_obligations(m, TODO, 9, PIN, keep=rp.on_history(repo)) == []
-    rp.append_stop_record(m, dict(gone, head=heads[1], trigger="r#y"))
-    assert rp.active_stop(m, TODO, 9, PIN, keep=rp.on_history(repo))["trigger"] == "r#y"
-    assert rp.active_stop(m, TODO, 9, PIN, keep=rp.on_history(repo, heads.pre)) is None
+    assert rp.active_stop(m, TODO, 9, PIN)["trigger"] == "r#x"
+    assert [s["trigger"] for s, _ in rp.stop_obligations(m, TODO, 9, PIN)] == ["r#x"]
+    why, detail = g.stop_gate("round", TODO, 9, m, repo, PIN, ask=lambda *a, **k: None)
+    assert why and detail["recorded"]
+
+
+def test_a_replacement_round_counts_only_on_this_history(tmp_path):
+    """Round 3: a replacement round whose commit a rewrite dropped no longer counts, so the stop admits another."""
+    repo, heads = spiral_repo(tmp_path)
+    rows = plateau_rows(tmp_path, heads)
+    rows[-1]["worktree_sha256"] = "f" * 64
+    later = receipt("round", "e" * 40, "q9", highest="P2", log=transcript(tmp_path, "pl8", [("P2", "c", "x.c:3")]))
+    m = write_manifest(tmp_path / "m.jsonl", rows + [later])
+    rows = g.section_receipts(m, TODO, 9)
+    stop = {"trigger": "q3#plateau"}
+    assert g.replacement_owed(rows, stop, rp.on_history(repo))
+    assert not g.replacement_owed(rows, stop)
+
+
+def test_a_plateau_reads_only_the_stopped_revision_of_its_head(tmp_path):
+    """Round 3: the plateau collected every pass on the head, so findings of superseded working trees on that
+    head were filed as open."""
+    repo, heads = spiral_repo(tmp_path)
+    old = receipt("performance", heads[2], "perf0", highest="P2", worktree="d" * 64, dirty_paths=[],
+                  log=transcript(tmp_path, "pf0", [("P2", "a superseded revision's finding", "x.c:7-7")]))
+    m = write_manifest(tmp_path / "m.jsonl", plateau_rows(tmp_path, heads)[:-1] + [old] + plateau_rows(tmp_path, heads)[-1:])
+    _why, stop = g.stop_gate("round", TODO, 9, m, repo, PIN, ask=lambda *a, **k: None)
+    assert "a superseded revision's finding" not in [f["title"] for f in stop["findings"]]
