@@ -14064,6 +14064,48 @@ echo "SURVIVED errors=$ERRORS"
     fi
 fi
 
+# Check 45 (page-table pointer casts) under the commit gate judges the INDEX,
+# not the working tree: a staged cast with a later unstaged fix is refused, an
+# unstaged cast beside a clean index passes. And lint.sh fails the check, never
+# skips it, when a checkout has C source but neither kernel tree.
+[ "$QUIET" = "0" ] && echo "" && echo -e "${DIM}[lint_pt_cast_scope]${NC}"
+PTC_TMP="$(mktemp -d)"
+PTC_REPO="$PTC_TMP/repo"
+mkdir -p "$PTC_REPO/src/kernel" "$PTC_REPO/include/kernel"
+printf 'int a;\n' > "$PTC_REPO/src/kernel/a.c"
+printf '#pragma once\n' > "$PTC_REPO/include/kernel/a.h"
+( cd "$PTC_REPO" && git init -q . && git config user.email x@x && git config user.name x \
+    && git add -A && git commit -q -m x )
+PTC_PY="$REPO_ROOT/scripts/lint/check_pt_cast.py"
+printf 'void *p = (void *)read_cr3();\n' > "$PTC_REPO/src/kernel/a.c"
+git -C "$PTC_REPO" add src/kernel/a.c
+printf 'int a;\n' > "$PTC_REPO/src/kernel/a.c"
+python3 "$PTC_PY" --staged "$PTC_REPO" >/dev/null 2>&1; PTC_S1=$?
+python3 "$PTC_PY" "$PTC_REPO" >/dev/null 2>&1; PTC_W1=$?
+git -C "$PTC_REPO" add src/kernel/a.c
+printf 'void *p = (void *)read_cr3();\n' > "$PTC_REPO/src/kernel/a.c"
+python3 "$PTC_PY" --staged "$PTC_REPO" >/dev/null 2>&1; PTC_S2=$?
+python3 "$PTC_PY" "$PTC_REPO" >/dev/null 2>&1; PTC_W2=$?
+if [ "$PTC_S1/$PTC_W1/$PTC_S2/$PTC_W2" = "1/0/0/1" ]; then
+    t_pass "lint_pt_cast_scope: --staged judges the index in both directions of a staged/unstaged split"
+else
+    t_fail "lint_pt_cast_scope: --staged judges the index" \
+        "staged/tree rc: bad-index $PTC_S1/$PTC_W1 (want 1/0), clean-index $PTC_S2/$PTC_W2 (want 0/1)"
+fi
+PTC_LREPO="$PTC_TMP/lintrepo"
+mkdir -p "$PTC_LREPO/scripts"
+tt_install_lint "$PTC_LREPO"
+rm -rf "$PTC_LREPO/src/kernel" "$PTC_LREPO/include/kernel"
+printf 'int other;\n' > "$PTC_LREPO/src/other.c"
+PTC_LOUT="$(cd "$PTC_LREPO" && bash scripts/lint.sh 2>&1)"; PTC_LRC=$?
+if [ "$PTC_LRC" != "0" ] && <<<"$PTC_LOUT" grep -q 'Check 45 (page-table pointer casts) -- the scan failed'; then
+    t_pass "lint_pt_cast_scope: a checkout with neither kernel tree fails Check 45 instead of skipping it"
+else
+    t_fail "lint_pt_cast_scope: a checkout with neither kernel tree fails Check 45" \
+        "rc=$PTC_LRC, got: $(<<<"$PTC_LOUT" grep -m3 'Check 45')"
+fi
+rm -rf "$PTC_TMP"
+
 # 6r2f. The COMPOSED half of the reason lint (section 44). The five reasons
 #       built at run time were the gap the refusal set left standing: their
 #       fragments lived twice -- once in the size macro, once as a bare

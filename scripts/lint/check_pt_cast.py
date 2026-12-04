@@ -27,7 +27,11 @@ is closed at run time instead: once the identity map is retired (TODO-33
 section 5, with the identity-map-disabled walker test in section 7), every
 dereference of a physical address faults, whatever path it took.
 
-Usage: check_pt_cast.py [--selftest] [ROOT]
+Usage: check_pt_cast.py [--selftest] [--staged] [ROOT]
+--staged reads every source from the index, not the working tree, so the
+commit gate judges exactly what is being committed (the rule Checks 10/11
+follow): a staged cast with a later unstaged fix is refused, and an unstaged
+cast beside a clean index does not block.
 Exit 0 clean, 1 findings (printed as file:line: text), 2 selftest failure,
 3 the scan itself failed (an unreadable file or directory, or a missing
 src/kernel or include/kernel under ROOT).
@@ -35,6 +39,7 @@ src/kernel or include/kernel under ROOT).
 
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -318,17 +323,17 @@ def selftest() -> int:
     return 2 if bad else 0
 
 
-def main(argv) -> int:
-    if "--selftest" in argv:
-        return selftest()
-    args = [a for a in argv if not a.startswith("--")]
-    root = Path(args[0]) if args else Path(__file__).resolve().parents[2]
-    hits = 0
+TOPS = ("src/kernel", "include/kernel")
+GIT_TIMEOUT = 120  # deadline: the commit gate; a hung git fails the scan
+
+
+def worktree_sources(root: Path):
+    """(relpath, text) for every .c and .h under the kernel trees on disk."""
 
     def walk_error(err):
         raise err  # an unreadable directory must fail the scan, not shrink it
 
-    for top in ("src/kernel", "include/kernel"):
+    for top in TOPS:
         base = root / top
         if not base.is_dir():
             raise FileNotFoundError(f"{base} is not a directory; nothing to scan")
@@ -338,10 +343,55 @@ def main(argv) -> int:
         if not paths:
             raise FileNotFoundError(f"{base} holds no .c or .h source; nothing to scan")
         for path in sorted(paths):
-            text = path.read_text(encoding="utf-8", errors="strict")
-            for line, snippet in findings(text):
-                print(f"{path.relative_to(root)}:{line}: {snippet}")
-                hits += 1
+            yield str(path.relative_to(root)), path.read_text(encoding="utf-8", errors="strict")
+
+
+def staged_sources(root: Path):
+    """(relpath, text) for every .c and .h under the kernel trees in the index."""
+    ls = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-s", "-z", "--", *TOPS],
+        capture_output=True, check=True, timeout=GIT_TIMEOUT,
+    ).stdout.decode("utf-8", errors="strict")
+    entries = {}
+    for rec in filter(None, ls.split("\0")):
+        meta, path = rec.split("\t", 1)
+        _mode, sha, stage = meta.split()
+        if stage != "0":
+            raise RuntimeError(f"{path} is unmerged in the index; nothing to judge")
+        if path.endswith((".c", ".h")):
+            entries[path] = sha
+    for top in TOPS:
+        if not any(p.startswith(top + "/") for p in entries):
+            raise FileNotFoundError(f"the index holds no .c or .h source under {top}; nothing to scan")
+    paths = sorted(entries)
+    batch = subprocess.run(
+        ["git", "-C", str(root), "cat-file", "--batch"],
+        input="".join(entries[p] + "\n" for p in paths).encode(),
+        capture_output=True, check=True, timeout=GIT_TIMEOUT,
+    ).stdout
+    pos = 0
+    for path in paths:
+        nl = batch.index(b"\n", pos)
+        sha, kind, size = batch[pos:nl].decode().split()
+        if kind != "blob" or sha != entries[path]:
+            raise RuntimeError(f"cat-file returned {kind} {sha} for {path}")
+        start = nl + 1
+        end = start + int(size)
+        yield path, batch[start:end].decode("utf-8", errors="strict")
+        pos = end + 1
+
+
+def main(argv) -> int:
+    if "--selftest" in argv:
+        return selftest()
+    args = [a for a in argv if not a.startswith("--")]
+    root = Path(args[0]) if args else Path(__file__).resolve().parents[2]
+    sources = staged_sources(root) if "--staged" in argv else worktree_sources(root)
+    hits = 0
+    for rel, text in sources:
+        for line, snippet in findings(text):
+            print(f"{rel}:{line}: {snippet}")
+            hits += 1
     return 1 if hits else 0
 
 

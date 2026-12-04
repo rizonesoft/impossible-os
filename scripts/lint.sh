@@ -3359,9 +3359,9 @@ fi
 # works only while low memory is identity-mapped and faults once the kernel
 # runs from the high half. Reads go through mm_phys_to_hhdm() or pt_walk()
 # (higher-half kernel relocation, the walker conversion's design review). The
-# detector matches across lines and its selftest (three cast forms, one split
-# across lines, legal casts of mm_phys_to_hhdm) must pass before its verdict is
-# trusted. Skip via SKIP_LINT_PT_CAST=1.
+# contract is todo/answers.md Q103; the selftest must pass before the verdict
+# is trusted. Under the commit gate it reads the index (--staged), like Checks
+# 10/11, so it judges what is committed. Skip via SKIP_LINT_PT_CAST=1.
 if [ "${SKIP_LINT_PT_CAST:-0}" = "1" ]; then
     echo -e "${YELLOW}warn${NC}: Check 45 (page-table pointer casts) skipped via SKIP_LINT_PT_CAST=1"
     WARNINGS=$((WARNINGS + 1))
@@ -3371,8 +3371,9 @@ elif ! python3 "$REPO_ROOT/scripts/lint/check_pt_cast.py" --selftest; then
 else
     # The verdict is the scanner's exit status, never its output: a scan that
     # dies before printing anything must fail the check, not pass it.
-    PTC_RC=0
-    PTC_OUT=$(python3 "$REPO_ROOT/scripts/lint/check_pt_cast.py" "$REPO_ROOT" 2>&1) || PTC_RC=$?
+    PTC_RC=0; PTC_SCOPE=()
+    [ "${LINT_GATE_SCOPE_STAGED:-}" = "1" ] && PTC_SCOPE=(--staged)
+    PTC_OUT=$(python3 "$REPO_ROOT/scripts/lint/check_pt_cast.py" "${PTC_SCOPE[@]}" "$REPO_ROOT" 2>&1) || PTC_RC=$?
     if [ "$PTC_RC" -eq 1 ] && [ -n "$PTC_OUT" ]; then
         printf '%s\n' "$PTC_OUT" | head -20 | sed 's/^/  /'
         echo -e "${RED}error${NC}: Check 45 (page-table pointer casts) -- read entries through mm_phys_to_hhdm() or pt_walk()"
