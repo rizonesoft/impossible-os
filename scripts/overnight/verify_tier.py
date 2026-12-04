@@ -219,23 +219,42 @@ def _envelope(stdout: str, label: str) -> tuple[dict | None, str | None]:
     return env, None
 
 
-def _stop_group(proc: subprocess.Popen) -> None:
-    """Stop a check's whole process group, TERM then KILL, and reap its leader."""
-    for sig, grace in ((signal.SIGTERM, 10), (signal.SIGKILL, 10)):
-        try:
-            os.killpg(proc.pid, sig)
-        except ProcessLookupError:
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _stop_group(proc: subprocess.Popen, grace: float = 10) -> None:
+    """Stop a check's whole process group: TERM to every member, then `grace` seconds for the WHOLE group to
+    finish (a supervisor such as run_all.py stops its own workers, which run in sessions of their own, from
+    its TERM handler, and may still be doing so after the leader has exited), then KILL whatever remains.
+    The leader is reaped throughout, so its zombie never keeps the group alive."""
+    pgid = proc.pid
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        proc.poll()
+        return
+    end = time.monotonic() + grace
+    while time.monotonic() < end:
+        proc.poll()
+        if not _group_alive(pgid):
             break
+        time.sleep(0.1)
+    else:
         try:
-            proc.wait(timeout=grace)
-        except subprocess.TimeoutExpired:
-            continue
-        if sig == signal.SIGTERM:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)  # a member that ignored TERM outlives its leader
-            except ProcessLookupError:
-                pass
-        break
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass  # deadline: the group was sent KILL; a leader the kernel has not yet reaped is left to init
 
 
 def _run_group(argv: list[str], cwd: Path, timeout: float) -> subprocess.CompletedProcess:
@@ -293,6 +312,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--run", action="store_true", help="run the checks, stopping at the first failure")
     ap.add_argument("--budget", type=float, default=DEFAULT_BUDGET,
                     help="seconds the whole --run may take; a check still running then is stopped")
+    started = time.monotonic()  # --budget counts from here: discovery and planning spend it too
     args = ap.parse_args(argv)
     paths = []
     for raw in args.paths:
@@ -319,15 +339,14 @@ def main(argv: list[str] | None = None) -> int:
         if problem:
             print(f"verify_tier: {problem}", file=sys.stderr)
             return 2
-    plan = checks(tier, paths, ROOT, paths_file)
-    listing = None
+    listing = ROOT / "build" / "verify-tier" / f"changed-paths-{os.getpid()}.txt"
+    plan = checks(tier, paths, ROOT, str(listing) if args.run else paths_file)
     if args.run and any(c["label"] == "tooling" for c in plan):
         # Only the tooling leg reads the changed-path listing; it is removed once the run ends.
-        out_dir = ROOT / "build" / "verify-tier"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        listing = out_dir / f"changed-paths-{os.getpid()}.txt"
+        listing.parent.mkdir(parents=True, exist_ok=True)
         listing.write_text("".join(p + "\n" for p in paths), encoding="utf-8")
-        plan = checks(tier, paths, ROOT, str(listing))
+    else:
+        listing = None
     if not args.run:
         if args.json:
             print(json.dumps({"tier": tier, "paths": len(paths), "checks": plan}))
@@ -337,7 +356,7 @@ def main(argv: list[str] | None = None) -> int:
                 print("  " + " ".join(c["argv"]))
         return 0
     try:
-        ok, results = run_checks(plan, budget=args.budget)
+        ok, results = run_checks(plan, budget=args.budget - (time.monotonic() - started))
     finally:
         if listing is not None:
             listing.unlink(missing_ok=True)

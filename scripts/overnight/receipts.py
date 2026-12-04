@@ -145,6 +145,22 @@ def _make_knobs(project: Path) -> dict[str, str | None] | None:
     return knobs
 
 
+# parser-allow: a word of MAKEFLAGS that assigns a variable (`NAME=value`, `NAME:=value`)
+_MAKEFLAGS_VAR_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:::=|:=|=)(.*)\Z", re.S)
+
+
+def _makeflags_vars() -> dict[str, str]:
+    """The variable assignments MAKEFLAGS carries (`make VAR=x` passes them to sub-makes, and build.sh passes
+    an inherited MAKEFLAGS to make): make takes them over the environment and every `?=` default. Words are
+    split on unescaped spaces, as make writes them; a flag word (`-j8`, `--jobserver-auth=3,4`) is not one."""
+    out: dict[str, str] = {}
+    for word in re.split(r"(?<!\\) +", os.environ.get("MAKEFLAGS", "")):  # parser-allow: make's escaping
+        m = _MAKEFLAGS_VAR_RE.match(word.replace("\\ ", " "))
+        if m:
+            out[m.group(1)] = m.group(2)
+    return out
+
+
 def build_config(project: Path) -> str | None:
     """The build configuration the file inventory cannot see. Every Makefile knob the environment can set
     (the kernel flavor, UBSAN, exception telemetry, ACPICA, the alternate boot layouts, the shim, the disk
@@ -156,11 +172,12 @@ def build_config(project: Path) -> str | None:
     if knobs is None:
         return None
     resolved: dict[str, str] = {}
+    overrides = _makeflags_vars()
 
     def value(name: str, depth: int = 0) -> str:
         if name in resolved:
             return resolved[name]
-        got = os.environ.get(name)
+        got = overrides.get(name, os.environ.get(name))
         if got is None:
             default = knobs.get(name)
             if default is None or depth > 8:

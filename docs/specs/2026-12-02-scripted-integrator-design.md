@@ -42,11 +42,11 @@ Today a receipt binds to a commit id: main's stamp gate accepts a pass whose hea
 | Tier | Paths | Checks |
 |---|---|---|
 | `docs` | `docs/`, `todo/`, `gh-pages/`, other `*.md` | lint, `scripts/site/build.py --check`, `todo-plan.py --check` |
-| `tooling` | `scripts/`, `.claude/`, `.githooks/`, `.conclave/`, host `tools/` | the above, plus the tooling tests the paths reach (`TEST_TOOLING_CHANGED_PATHS`) and the control-plane suite when its manifest is touched |
-| `product` | `src/`, `include/`, `user/`, the build and linker files | the above, plus `build.sh` and the CI-parity `test.sh` |
+| `tooling` | `scripts/`, `.claude/`, `.githooks/`, `.conclave/` (build-feeding scripts excepted) | the above, plus the tooling tests the paths reach (`TEST_TOOLING_CHANGED_PATHS`) and the control-plane suite when its manifest is touched |
+| `product` | `src/`, `include/`, `user/`, `tools/`, the build and linker files, shipped `resources/` | the above, plus `build.sh` and the CI-parity `test.sh` |
 | `boot` | the boot-path list | the above, plus the smoke matrix |
 
-The boot-path list moves from `post_commit_smoketest_boot.py` into `verify_tier.py`, and the hook imports it, so there is one list. Heavy checks run through `bosun run --` and `run-artifact.sh`. The pre-push gates still run on the push.
+`verify_tier.py` is the authority for the detailed path lists; this table is a summary. The boot-path list moves from `post_commit_smoketest_boot.py` into `verify_tier.py`, and the hook imports it, so there is one list. Heavy checks run through `bosun run --` and `run-artifact.sh`. The pre-push gates still run on the push.
 
 ## 3. The integrator lands batches
 

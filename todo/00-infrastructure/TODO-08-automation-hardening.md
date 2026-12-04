@@ -163,6 +163,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  95   |   §95   | Each judge use names its key and its providers                                                   | §76                        |  [ ]   |
 | ⭐  |  96   |   §96   | A batched round reviews each section's own changes only                                          | §77                        |  [ ]   |
 | ⭐  |  97   |   §97   | Section 91's open findings, and the passes that read its last fixes                              | §91                        |  [ ]   |
+| ⭐  |  98   |   §98   | Section 92's open findings at the review cap                                                     | §92                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -2563,10 +2564,14 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [x] Performance: `verify_tier --run` has a wall-clock budget and stops a late check's whole process group
 - [x] Performance: an exited guest ends the poll; the scope read gets only the time left; test-only knobs leave the key
 - [x] Performance: lint skips the site and plan checks its own legs run; listings only for tooling, removed after
+- [x] Completion: the build key reads variables MAKEFLAGS carries, so a flavor passed there is the key's flavor
+- [x] Completion: a timeout gives the whole check group the grace period; `--budget` counts discovery, one plan
+- [x] Completion: section 98 holds the cap's open findings; the tooling guide and the design describe the tiers
+- [x] Completion: the review spawner aligns the tables it writes, so a filed row passes lint Check 17 as written
 
 **Test checkpoint:** a `todo/`-only set is `docs`, a `scripts/` set is `tooling`, `src/apps/` is `product`, `src/kernel/smp/` is `boot`, and a mixed set takes the highest.
 
-> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_verify_tier.py` (63 tests: the checkpoint sets, cumulative checks, every path `build.sh`, the Makefile and the smoke scripts name, the hook and step 16 on the shared list).
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_verify_tier.py` (66 collected, all run: the checkpoint sets, cumulative checks, every path `build.sh`, the Makefile and the smoke scripts name, the hook and step 16 on the shared list).
 
 > **Notes:**
 > - Shipped: `verify_tier.py` (`tier_of`, `classify`, `checks`, `--range`, `--run` stopping at the first failure); the post-commit smoke hook fires on `product` or `boot`; step 16 and the section manifest read `is_boot`.
@@ -2679,6 +2684,70 @@ Section 91 (Review receipts bind to the diff, and workers run the whole chain) r
 - [ ] The round pass is owed on section 91's last fixes (`0f7eb5c6f` onward); it ends below a blocking level
 - [ ] The performance pass is owed on the final candidate (the last read `6cbefedbb`; its P2 was fixed in `99bacc5c4`)
 - [ ] The completion pass of this section reads every fix above and ends below a blocking level
+
+---
+
+## 98. Section 92's open findings
+
+> **Spawned-by:** section 92 (review)
+
+> **User impact:** the test poll re-reads the whole serial log while it waits for the launcher, step 16 runs git outside the commit gate's deadline, and the post-commit smoke and product verification rebuild what a receipt already covers.
+
+Section 92 (Integration checks follow the paths a batch touches) reached its review cap with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [x] Equivalent repository paths can skip required checks (fixed in `f02464598`, with a red-checked test; the performance pass read it)
+  - P2, round pass at `bff02bc34`, `scripts/overnight/verify_tier.py:80-92`
+  - Recommendation: Normalize repository-relative positional paths once at CLI intake, reject paths that escape the repository, and pass the same names to every check selector and the tooling path file. Assert that both examples produce the same check labels as their canonical paths.
+- [x] An inconclusive scope read can end the poll before the launcher finishes (fixed in `f02464598`, with a red-checked test; the performance pass read it)
+  - P2, round pass at `bff02bc34`, `scripts/test.sh:4819-4825`
+  - Recommendation: Distinguish an unreadable log from a confirmed absence, bound the read by the remaining poll time, and retry an inconclusive result until the deadline. Exercise a poll where the first scope read fails, the next sees the announcement, and the launcher completes within budget.
+- [x] A stalled check can hang standalone verification indefinitely (fixed in `a8f239d56`, with a red-checked test; the completion pass read it)
+  - P1, performance pass at `f02464598`, `scripts/overnight/verify_tier.py:218-229`
+  - Recommendation: Give the standalone run a finite, configurable wall-clock budget. Pass its remaining time to each check and terminate and reap the check's process group on expiry.
+- [x] An exited guest can hold the test locks until the full poll timeout (fixed in `a8f239d56`, with a red-checked test; the completion pass read it)
+  - P2, performance pass at `f02464598`, `scripts/test.sh:4833-4838`
+  - Recommendation: After parsing the available bytes, check QEMU liveness before every retry. If the guest exited with an announced launcher incomplete, fail immediately with that reason.
+- [x] The scope reader gets time already spent by the frame reader (fixed in `a8f239d56`, with a red-checked test; the completion pass read it)
+  - P2, performance pass at `f02464598`, `scripts/test.sh:4829-4836`
+  - Recommendation: Pass the absolute deadline to the scope reader and recalculate the remaining allowance immediately before starting it. Refuse a completion result obtained after expiry.
+- [ ] Waiting for the first launcher frame repeatedly reparses the whole serial log
+  - P2, performance pass at `f02464598`, `scripts/overnight/receipts.py:416-431`
+- [ ] Step 16 starts receipt subprocesses outside the commit gate's deadline controller
+  - P2, performance pass at `f02464598`, `.claude/hooks/section_commit_gate.py:4415-4425`
+  - Recommendation: Let the receipt reader use the gate's bounded process runner and remaining deadline. Share one operation-local inventory across the staged-content, build, and smoke evidence checks.
+- [ ] The expanded post-commit trigger pays for a clean build on a receipt hit
+  - P2, performance pass at `f02464598`, `.claude/hooks/post_commit_smoketest_boot.py:148-154`
+  - Recommendation: Under the post-commit lock, check the current smoke receipt with the same content binding as step 16. Reuse a match and retain the existing smoke run on a miss or unreadable receipt.
+- [ ] Product verification builds the system disk twice before the parity boot
+  - P2, performance pass at `f02464598`, `scripts/overnight/verify_tier.py:155-159`
+  - Recommendation: Hand the first leg's verified, unbooted disk to the parity leg. Use the existing kept-disk path with a receipt check and preserve the boot configuration lock across the handoff where needed.
+- [x] Even the docs tier builds the TODO graph twice (fixed in `a8f239d56`, with a red-checked test; the completion pass read it)
+  - P2, performance pass at `f02464598`, `scripts/overnight/verify_tier.py:141-145`
+  - Recommendation: Keep the dedicated site and plan verdicts and invoke the lint leg with its existing `SKIP_LINT_SITE=1` and `SKIP_LINT_TODO_PLAN=1` switches. Keep the dedicated site's full statistics check.
+- [x] Test-only Make variables invalidate all image receipts (fixed in `a8f239d56`, with a red-checked test; the completion pass read it)
+  - P2, performance pass at `f02464598`, `scripts/overnight/receipts.py:133-142`
+  - Recommendation: Bind the key to settings consumed by image-producing targets. Add regressions showing that test timeouts and graph output paths preserve the key while actual compiler and signing settings change it.
+- [x] · plan-delivery · Make can build a different flavor from the one in the receipt (fixed with the completion findings, red-checked; the reconciliation pass reads it)
+  - P2, completion pass at `a8f239d56`, `scripts/overnight/receipts.py:160-174`
+  - Recommendation: Read effective image configuration from Make under the build's invocation environment. Add a regression that builds the key with the flavor supplied through MAKEFLAGS and verifies that checking under the default flavor misses.
+- [x] · plan-delivery · Timeout escalation can kill the process responsible for cleaning up detached suites (fixed with the completion findings, red-checked; the reconciliation pass reads it)
+  - P2, completion pass at `a8f239d56`, `scripts/overnight/verify_tier.py:229-235`
+  - Recommendation: Give surviving group members the cancellation grace period even after the leader exits. Test with the production supervisor pattern and assert that a worker in a separate session is gone before returning.
+- [x] · plan-delivery · Range discovery and planning run outside the advertised wall-clock budget (fixed with the completion findings, red-checked; the reconciliation pass reads it)
+  - P2, completion pass at `a8f239d56`, `scripts/overnight/verify_tier.py:304-340`
+  - Recommendation: Create one monotonic deadline at CLI entry, pass the remaining time to discovery, planning, and execution, and reuse the first plan when attaching the changed-path listing.
+- [x] · record · Q105 says seven open findings were filed, but the candidate has no follow-up section (this section is that follow-up; Q105 links it)
+  - P2, completion pass at `a8f239d56`, `todo/answers.md:930`
+  - Recommendation: Create the section 92 follow-up with the seven named items and unresolved completion findings, sync the plan, and link Q105 to the actual section.
+- [ ] Rollover computes the same build fingerprint four times
+  - P3, performance pass at `f02464598`, `scripts/overnight/receipts.py:544-551`
+  - Recommendation: compare the receipts against one operation-local build key and toolchain key, evaluate checks lazily.
+- [ ] Suite and fixture boots hash image bytes they discard
+  - P3, performance pass at `f02464598`, `scripts/test.sh:4411-4414`
+  - Recommendation: return the validated build key for suite callers; hash the image only for receipt-eligible boots.
+- [ ] Commit signature detection rereads the index and uses quadratic membership checks
+  - P3, performance pass at `f02464598`, `.claude/hooks/section_commit_gate.py:900-907`
+  - Recommendation: keep the smoke-relevant names from the existing name/status parse and reuse them at step 16; use sets.
 
 ---
 

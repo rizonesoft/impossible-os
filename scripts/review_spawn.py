@@ -289,9 +289,19 @@ class _Locked:
         os.close(self.fd)
 
 
+@functools.lru_cache(maxsize=1)
+def _tables():
+    spec = importlib.util.spec_from_file_location("format_md_tables", HERE / "format-md-tables.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _publish(path, before, lines):
     """Replace the TODO atomically (todo_fence.replace_atomically: temp file, fsync, rename), and only if nobody
-    else edited it since it was read."""
+    else edited it since it was read. Its tables are aligned first (format-md-tables.py), so the row a filing
+    adds passes lint Check 17 as written."""
+    lines = _tables().align_lines(lines)
     try:
         todo_fence.replace_atomically(path, "\n".join(lines) + "\n", before)
     except OSError as exc:

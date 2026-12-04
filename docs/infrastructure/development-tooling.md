@@ -1155,7 +1155,7 @@ The pre-push half was added 2026-08-10 because the gate was the last CI-only gat
 
 Both agent harnesses -- Claude Code via [`.claude/settings.json`](../../.claude/settings.json) and Antigravity CLI via `.agents/hooks.json` and `scripts/agy-hook-bridge.py` -- execute the exact same PostToolUse hooks after a successful `git commit` inside an agent session:
 - Unit-test advisory: `bash scripts/test.sh QUIET=1` when any `.c/.h/.asm/.ld` is touched.
-- Boot-path smoke advisory: `bash scripts/test-smoke.sh` when the commit touches `src/boot/`, `src/kernel/main/boot_*`, `idt.c`, `gdt.c`, `msr.c`, `smp/`, `mm/pmm.c|vmm.c|heap.c`, or selected drivers.
+- Boot-path smoke advisory: `bash scripts/test-smoke.sh` when the commit (against its first parent) touches any product- or boot-tier path, as `scripts/overnight/verify_tier.py` classifies it: kernel, loader, user and app sources, headers, build and linker files, shipped resources, the packers and the smoke scripts, and any path no rule names. `verify_tier.py` holds the one list.
 These are harness-side advisories, not git hooks. They surface test results to the agent (not the human terminal) and are independent of the git-hook system above. Documented here so nobody wastes time grepping `.git/hooks/` for them.
 
 ### Hook-manager decision

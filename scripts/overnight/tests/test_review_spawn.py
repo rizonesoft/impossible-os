@@ -87,7 +87,8 @@ def test_at_the_cap_open_p1_p2_become_a_new_section_with_its_row(repo):
     assert "> **Spawned-by:** section 4 (review)" in text and "> **User impact:** " in text
     assert "- [ ] Cold first touch publishes a subtree" in text and "- [ ] Allocation failure loops" in text
     assert "A comment is stale" not in text                       # a P3 is fixed in the fix commit, not filed
-    assert "| 💎 | 5 | \u00a75 Section 4's open findings -- 2 left at the review cap | \u00a74 | [ ] |" in text
+    rows = [[c.strip() for c in ln.strip().strip("|").split("|")] for ln in text.splitlines() if ln.startswith("|")]
+    assert ["💎", "5", "\u00a75 Section 4's open findings -- 2 left at the review cap", "\u00a74", "[ ]"] in rows
     assert text.index("## 5. Section 4") < text.index("## Verification")   # body after the last numbered section
     assert _run(root, "--cap") == 0 and (root / TODO).read_text() == text  # nothing is filed twice
 
@@ -97,7 +98,12 @@ def test_the_row_takes_the_parent_rows_shape(repo):
     (root / TODO).write_text(_todo(separate_col=True))
     (root / "manifest.jsonl").write_text(receipt("round", ROUND) + "\n")
     assert _run(root, "--cap") == 0
-    assert "| 💎 | 5 | \u00a75 | Section 4's open findings -- 2 left at the review cap | \u00a74 | [ ] |" in (root / TODO).read_text()
+    rows = [[c.strip() for c in ln.strip().strip("|").split("|")] for ln in (root / TODO).read_text().splitlines()
+            if ln.startswith("|")]
+    assert ["💎", "5", "\u00a75", "Section 4's open findings -- 2 left at the review cap", "\u00a74", "[ ]"] in rows
+    fmt = subprocess.run([sys.executable, str(SCRIPTS / "format-md-tables.py"), "--check", str(root / TODO)],
+                         capture_output=True, text=True)
+    assert fmt.returncode == 0, fmt.stdout                              # lint Check 17 takes it as written
 
 
 def test_a_99_section_file_names_a_new_file_instead(repo):

@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1028 of 2879 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1028 of 2880 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -359,12 +359,13 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T08 §89` | The control-plane suites pass when run from inside the run                                                            | none        |     4 |
 | [/]  | `D00 T08 §90` | The guards parse each command once, from a small lexer module                                                         | none        |     3 |
 | [x]  | `D00 T08 §91` | Review receipts bind to the diff, and workers run the whole chain                                                     | none        |     8 |
-| [ ]  | `D00 T08 §92` | Integration checks follow the paths a batch touches                                                                   | none        |    51 |
+| [ ]  | `D00 T08 §92` | Integration checks follow the paths a batch touches                                                                   | none        |    55 |
 | [ ]  | `D00 T08 §93` | The scripted integrator lands ready handoffs in batches                                                               | none        |     8 |
 | [ ]  | `D00 T08 §94` | The runner hands integration to the integrator                                                                        | none        |     4 |
 | [ ]  | `D00 T08 §95` | Each judge use names its key and its providers                                                                        | none        |     5 |
 | [ ]  | `D00 T08 §96` | A batched round reviews each section's own changes only                                                               | none        |     4 |
 | [ ]  | `D00 T08 §97` | Section 91's open findings, and the passes that read its last fixes                                                   | none        |    13 |
+| [ ]  | `D00 T08 §98` | Section 92's open findings                                                                                            | none        |    18 |
 | [x]  | `D00 T09 §1`  | Preflight Inventory and Risk Register                                                                                 | none        |    10 |
 | [/]  | `D00 T09 §2`  | `rizonetech` Organization Readiness and Policy Parity                                                                 | operator    |    11 |
 | [x]  | `D00 T09 §3`  | GitHub Pages Custom-Domain Continuity Plan                                                                            | none        |    11 |

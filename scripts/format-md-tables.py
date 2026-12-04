@@ -342,20 +342,25 @@ def _render_table(lines: list[str], start: int, end: int, max_cell: int,
     return out
 
 
+def align_lines(lines: list[str], max_cell: int = 80, max_pad: int = 0) -> list[str]:
+    """`lines` with every table aligned as `process` aligns a file (the defaults are main's), for a writer
+    that publishes a Markdown file itself and must leave it as lint Check 17 wants it."""
+    out = list(lines)
+    for start, end in reversed(_find_tables(out)):
+        rendered = _render_table(out, start, end, max_cell, max_pad)
+        if rendered is not None:
+            out[start:end] = rendered
+    return out
+
+
 def process(path: Path, max_cell: int, check: bool, max_pad: int = 0) -> bool:
     """Return True if the file has (or would have) changes."""
     text = path.read_text(encoding="utf-8")
     lines = text.split("\n")
     trailing_newline = text.endswith("\n")
-    changed = False
-    for start, end in reversed(_find_tables(lines)):
-        rendered = _render_table(lines, start, end, max_cell, max_pad)
-        if rendered is None:
-            continue
-        if rendered != lines[start:end]:
-            changed = True
-            if not check:
-                lines[start:end] = rendered
+    aligned = align_lines(lines, max_cell, max_pad)
+    changed = aligned != lines
+    lines = aligned
     if changed and not check:
         new_text = "\n".join(lines)
         if trailing_newline and not new_text.endswith("\n"):

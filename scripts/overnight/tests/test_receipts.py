@@ -369,6 +369,25 @@ def test_every_environment_knob_of_the_real_makefile_is_in_the_build_identity(mo
     assert receipts.build_config(root) == base
 
 
+def test_a_flavor_passed_in_makeflags_is_the_flavor_in_the_key(monkeypatch):
+    sys.path.insert(0, str(HERE.parent))
+    import receipts
+    root = HERE.parent.parent.parent
+    for name in ("MAKEFLAGS", "KERNEL_TESTS", "KERNEL_EXTRA_CFLAGS"):
+        monkeypatch.delenv(name, raising=False)
+    base = receipts.build_config(root)
+    assert "KERNEL_TESTS=on" in base.splitlines()
+    monkeypatch.setenv("MAKEFLAGS", "KERNEL_TESTS=off")                # make builds the release flavor
+    assert "KERNEL_TESTS=off" in receipts.build_config(root).splitlines()
+    monkeypatch.setenv("KERNEL_TESTS", "on")                           # MAKEFLAGS beats the environment
+    assert "KERNEL_TESTS=off" in receipts.build_config(root).splitlines()
+    monkeypatch.delenv("KERNEL_TESTS")
+    monkeypatch.setenv("MAKEFLAGS", "rs -j8 --jobserver-auth=3,4 -- KERNEL_EXTRA_CFLAGS=-O1\\ -g")
+    assert "KERNEL_EXTRA_CFLAGS=-O1 -g" in receipts.build_config(root).splitlines()
+    monkeypatch.setenv("MAKEFLAGS", "rs -j8 --jobserver-auth=3,4")      # flags alone change nothing
+    assert receipts.build_config(root) == base
+
+
 def test_the_loader_sub_make_flags_are_in_the_build_identity(monkeypatch):
     sys.path.insert(0, str(HERE.parent))
     import receipts

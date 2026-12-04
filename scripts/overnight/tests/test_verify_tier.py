@@ -252,6 +252,47 @@ def test_a_check_past_the_budget_is_stopped_with_its_whole_group(tmp_path):
     assert ok is False and results[0]["exit"] == 124
 
 
+def test_a_supervisor_gets_the_grace_to_stop_its_own_workers(tmp_path):
+    # run_all.py's shape: the leader exits on TERM at once, while a supervisor in its group stops workers
+    # that run in sessions of their own from its TERM handler, which takes a moment.
+    sup = tmp_path / "sup.py"
+    sup.write_text(
+        "import signal, subprocess, sys, time\n"
+        "w = subprocess.Popen(['sleep', '300'], start_new_session=True)  # LIFECYCLE-WAIVER: test worker\n"
+        "def stop(*_):\n"
+        "    time.sleep(2)\n"
+        "    w.kill(); w.wait(); sys.exit(0)\n"
+        "signal.signal(signal.SIGTERM, stop)\n"
+        "open(sys.argv[1], 'w').write(str(w.pid))\n"
+        "while True:\n"
+        "    time.sleep(1)\n")
+    pidfile = tmp_path / "worker.pid"
+    plan = [{"label": "sup", "argv": ["bash", "-c", f'python3 "{sup}" "{pidfile}" & wait']}]
+    ok, results = vt.run_checks(plan, root=tmp_path, budget=4)
+    assert ok is False and results[0]["exit"] == 124
+    worker = int(pidfile.read_text())
+    try:
+        os.kill(worker, 0)
+        alive = True
+    except ProcessLookupError:
+        alive = False
+    assert not alive, "the supervisor was killed before it stopped its worker"
+
+
+def test_the_budget_counts_discovery_and_the_plan_is_built_once(monkeypatch):
+    calls = []
+    got = []
+
+    def slow(paths, root=vt.ROOT):
+        calls.append(1)
+        time.sleep(1.2)
+        return False
+    monkeypatch.setattr(vt, "touches_control_plane", slow)
+    monkeypatch.setattr(vt, "run_checks", lambda plan, budget=None: (got.append(budget), (True, []))[1])
+    assert vt.main(["--run", "--budget", "100", "scripts/x.py"]) == 0
+    assert len(calls) == 1 and got and got[0] <= 98.9
+
+
 def test_only_a_tooling_run_writes_the_changed_path_listing_and_it_is_removed(monkeypatch):
     seen = []
 
