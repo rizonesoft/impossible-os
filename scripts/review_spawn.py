@@ -316,8 +316,12 @@ def _worker_tree(root):
     plan-sync failure, which a retry repairs."""
     lanes = _lanes()
     root = pathlib.Path(root)
-    if not os.path.lexists(root / lanes.MAP):       # absent; anything else there is read (and refused) below
-        return False
+    try:
+        os.lstat(root / lanes.MAP)
+    except FileNotFoundError:
+        return False                                # absent; anything else there is read (and refused) below
+    except OSError:
+        pass                                        # cannot be looked at (EACCES): working_map says why
     try:
         lane_map = lanes.working_map(root)
         name = lanes.committer(lane_map, root)

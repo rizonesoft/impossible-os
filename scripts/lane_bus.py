@@ -457,6 +457,25 @@ def _git_ok(repo_root: Path, *args: str) -> bool:
     return res.returncode == 0
 
 
+def _is_ancestor(repo_root: Path, ancestor: str, descendant: str) -> bool:
+    """Whether `ancestor` is on `descendant`'s history, read strictly: a commit this repository does not hold
+    is no descendant, and any other failure (git exiting 128, a timeout) raises rather than reading as "no",
+    where "no" lets an import proceed (section 91 of the automation-hardening TODO)."""
+    def _rc(*args: str) -> int:
+        try:
+            return subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, timeout=15).returncode
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise BusError(f"git {args[0]} could not be run ({type(exc).__name__}); try again") from exc
+    held = _rc("rev-parse", "--quiet", "--verify", f"{descendant}^{{commit}}")
+    if held == 1:
+        return False
+    rc = _rc("merge-base", "--is-ancestor", ancestor, descendant) if held == 0 else held
+    if rc not in (0, 1):
+        raise BusError(f"whether {ancestor[:12]} is on {descendant[:12]}'s history could not be read (git exit "
+                       f"{rc}); try again")
+    return rc == 0
+
+
 def _cwd_lane_in_repo(repo_root: Path, lane_map: dict) -> str | None:
     cwd = Path.cwd().resolve()
     try:
@@ -3210,8 +3229,7 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
         native.append(obj)
     for obj in native:
         rh = str(obj.get("head") or "")
-        if str(obj.get("jobId") or "") not in refused and rh \
-                and _git_ok(repo_root, "merge-base", "--is-ancestor", first, rh):
+        if str(obj.get("jobId") or "") not in refused and rh and _is_ancestor(repo_root, first, rh):
             raise BusError(f"handoff {hid}: main already reviewed the integrated code ({obj.get('kind')} "
                            f"{obj.get('jobId')!r} at {rh[:12]}); finish the section on main's own chain")
 

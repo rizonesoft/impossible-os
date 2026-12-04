@@ -4946,6 +4946,20 @@ def test_import_survives_a_torn_tail_a_rebuild_and_refuses_after_a_main_review(f
                             "route": "codex-dispatch.sh", "rc": 0, "pass_checked": True, "highest": "P2"}) + "\n")
     r = bus_cmd(primary, "integrate-import", hid, check=False)
     assert r.returncode == 2 and "main already reviewed the integrated code" in r.stderr, r.stdout + r.stderr
+    # Whether main's pass read the integrated code is read strictly: git failing on that ancestry read (here
+    # every merge-base of a commit against itself, main-r's head being the pick) is never read as "no".
+    shim = primary.parent / "git-shim-ancestry"
+    shim.mkdir()
+    real_git = shutil.which("git")
+    (shim / "git").write_text(f'#!/bin/sh\nif [ "$3" = merge-base ] && [ "$5" = "$6" ]; then exit 128; fi\n'
+                              f'exec {real_git} "$@"\n')
+    (shim / "git").chmod(0o755)
+    before_s = manifest.read_text()
+    r = run([sys.executable, str(primary / "scripts" / "lane_bus.py"), "--repo-root", str(primary),
+             "integrate-import", hid], cwd=primary, env={**os.environ, "PATH": f"{shim}:{os.environ['PATH']}"},
+            check=False)
+    assert r.returncode == 2 and "could not be read" in r.stderr, r.stdout + r.stderr
+    assert manifest.read_text() == before_s
 
 
 def test_a_worker_filing_leaves_the_implementation_plan_to_main(four_repo, monkeypatch):
@@ -4966,6 +4980,15 @@ def test_a_worker_filing_leaves_the_implementation_plan_to_main(four_repo, monke
     (other / ".conclave" / "lanes.toml").mkdir(parents=True)
     with pytest.raises(rs.FileError, match="worker lane's tree could not be read"):
         rs._sync(other)
+    # And one that cannot even be looked at (EACCES on its directory) is not "absent" either.
+    locked = four_repo["primary"].parent / "locked-tree"
+    (locked / ".conclave").mkdir(parents=True)
+    (locked / ".conclave").chmod(0)
+    try:
+        with pytest.raises(rs.FileError, match="worker lane's tree could not be read"):
+            rs._sync(locked)
+    finally:
+        (locked / ".conclave").chmod(0o755)
     # A lane lookup that fails (a stalled git call) is not read as "no lane": the filing is refused, retryably.
     def stalled(*a, **k):
         raise rs._lanes().GitStalled("git rev-parse stalled")

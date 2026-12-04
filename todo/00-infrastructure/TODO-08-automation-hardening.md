@@ -2478,6 +2478,7 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
   - An imported pass starts a repair or a fix range where the import placed it on main (`review_pin.placed_head`), never at the worker's head.
   - A worker's gap filing leaves the implementation plan to main; a main pass on the integrated code (a failed plan, a timed-out registration) refuses the import.
   - Moved checkouts keep their transcripts (`resolve_log` keeps the path under the reviews directory; the import resolves in the worker's tree); a lane lookup or lane map that cannot be read refuses review-admit and a filing.
+  - A failed git or file read is never a negative answer: the dispatcher's git-directory reads, the filing's map lookup and the import's ancestry reads (`_is_ancestor`) refuse instead.
 - [x] A worker may rebase onto `main` and hand off with the new base; a pass keeps counting only on exactly the reviewed change
   - Exact old and new blobs of every touched path, compared from where the pass's range met main, so a second rebase after a fresh review keeps that review.
 - [x] `lane_bus.py integrate-import` puts the chain (and the completion a reconciliation answers) in main's manifest at the last pick

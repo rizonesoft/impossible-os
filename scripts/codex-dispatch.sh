@@ -646,13 +646,19 @@ if [ -n "$LOG_FILE" ]; then
         SECTION_KEY="$(printf '%s' "$SECTION" | sed -E 's/^0+([0-9])/\1/')"
         # Under the repository's git-common-dir, so every worktree of it and both routes (direct and broker, whatever
         # their CODEX_REVIEWS_DIR) take the same lock for a section (review of section 78, round 4).
-        LOCK_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/review-locks"
-        [ "$LOCK_DIR" != "/review-locks" ] || LOCK_DIR="$REVIEWS_DIR/.running"
-        mkdir -p "$LOCK_DIR" 2>/dev/null
+        # Both git directories are read once and must be read: a failed read is never "the primary tree" or a
+        # checkout-local lock, either of which would let a lane review beside its handoff (section 91).
+        COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || COMMON_DIR=""
+        GIT_DIR_ABS="$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)" || GIT_DIR_ABS=""
+        if [ -z "$COMMON_DIR" ] || [ -z "$GIT_DIR_ABS" ]; then
+            say "[$SELF_NAME] BLOCK -- the repository's git directories could not be read, so the review lock of $TODO_PATH section $SECTION cannot be found; dispatch again"; exit 2
+        fi
+        LOCK_DIR="$COMMON_DIR/review-locks"
+        mkdir -p "$LOCK_DIR" 2>/dev/null || {
+            say "[$SELF_NAME] BLOCK -- the review lock directory $LOCK_DIR cannot be made; nothing was reviewed"; exit 2; }
         RUN_LOCK="$LOCK_DIR/$(printf '%s#%s' "$TODO_PATH" "$SECTION_KEY" | sha256sum | cut -c1-24).lock"
         LINKED=0
-        [ "$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)" = \
-          "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ] || LINKED=1
+        [ "$GIT_DIR_ABS" = "$COMMON_DIR" ] || LINKED=1
         # Every pass holds the lock's `.hold` twin SHARED from here to its end, and a handoff or an import takes
         # it EXCLUSIVE before anything else (lane_bus._section_review_lock): neither starts beside the other, on
         # any tree, whatever the one-pass replay allows for two passes (section 91 of the automation-hardening
