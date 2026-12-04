@@ -4948,7 +4948,7 @@ def test_import_survives_a_torn_tail_a_rebuild_and_refuses_after_a_main_review(f
     assert r.returncode == 2 and "main already reviewed the integrated code" in r.stderr, r.stdout + r.stderr
 
 
-def test_a_worker_filing_leaves_the_implementation_plan_to_main(four_repo):
+def test_a_worker_filing_leaves_the_implementation_plan_to_main(four_repo, monkeypatch):
     """A worker's completion files its gaps in the TODO (review_spawn.py --gaps) but never syncs the
     implementation plan, which only main may commit (a handoff touching it is refused): main syncs it at the
     stamp. Elsewhere the sync still runs, here refusing because the fixture has no planner."""
@@ -4961,6 +4961,12 @@ def test_a_worker_filing_leaves_the_implementation_plan_to_main(four_repo):
     rs._sync(four_repo["lane-1"])                                   # nothing to run, nothing written
     with pytest.raises(rs.FileError, match="planner"):
         rs._sync(four_repo["primary"])
+    # A lane lookup that fails (a stalled git call) is not read as "no lane": the filing is refused, retryably.
+    def stalled(*a, **k):
+        raise rs._lanes().GitStalled("git rev-parse stalled")
+    monkeypatch.setattr(rs._lanes(), "committer", stalled)
+    with pytest.raises(rs.FileError, match="worker lane's tree could not be read"):
+        rs._sync(four_repo["lane-1"])
 
 
 def test_a_second_rebase_after_a_fresh_review_keeps_the_fresh_pass(four_repo):

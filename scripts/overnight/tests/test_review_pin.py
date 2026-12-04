@@ -3827,6 +3827,14 @@ def test_a_receipt_from_before_the_checkout_moved_still_counts(tmp_path, monkeyp
     assert rp.resolve_log(old) == str(reviews / "20261120-101010-1-round-direct.out")
     assert rp.receipt_complete(receipt)
     assert rp.resolve_log("/elsewhere/x.out") == "/elsewhere/x.out"            # only a reviews-directory path moves
+    # An imported transcript sits deeper, under imported/<handoff>/<placement>/: its whole path moves with it.
+    nested = reviews / "imported" / "h1" / "abc-1"
+    nested.mkdir(parents=True)
+    (nested / "w-round.out").write_text("x")
+    (nested / "w-round.out.done").write_text("0\n")
+    old_nested = "/home/someone/projects/impossible-os/" + rp.REVIEWS_TAIL + "imported/h1/abc-1/w-round.out"
+    assert rp.resolve_log(old_nested) == str(nested / "w-round.out")
+    assert rp.receipt_complete({**receipt, "logFile": old_nested})
 
 
 # ------------------------------------------------------------------------------------------ convergent review

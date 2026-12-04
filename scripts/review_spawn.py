@@ -299,19 +299,30 @@ def _publish(path, before, lines):
                         "dispatch the filing again") from exc
 
 
+@functools.lru_cache(maxsize=1)
+def _lanes():
+    spec = importlib.util.spec_from_file_location("lanes_for_spawn", HERE / "lanes.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _worker_tree(root):
     """True when `root` is a worker lane's worktree. The implementation plan is the orchestrator's alone there
     (lanes.ORCHESTRATOR_ONLY_PATHS: a handoff touching it is refused), so a worker's filing leaves it to main,
     which syncs it when it stamps the integrated section (section 91 of the automation-hardening TODO).
-    A tree that cannot be judged is not a worker's, so the plan is synced as before."""
-    spec = importlib.util.spec_from_file_location("lanes_for_spawn", HERE / "lanes.py")
-    lanes = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(lanes)
-    try:
-        lane_map = lanes.working_map(pathlib.Path(root))
-        name = lanes.committer(lane_map, pathlib.Path(root))
-    except (lanes.LaneError, OSError):
+    A checkout with no lane map is no lane's; one whose lane cannot be read (a git call that stalled) is not
+    guessed either way: the filing is refused as a plan-sync failure, which a retry repairs."""
+    lanes = _lanes()
+    root = pathlib.Path(root)
+    if not (root / lanes.MAP).is_file():
         return False
+    try:
+        lane_map = lanes.working_map(root)
+        name = lanes.committer(lane_map, root)
+    except (lanes.LaneError, OSError) as exc:
+        raise FileError(f"the TODO holds the findings, but whether {root} is a worker lane's tree could not be "
+                        f"read ({exc}), so the plan was not synced; dispatch the filing again", 3) from exc
     return bool(name) and name != lanes.MAIN and lane_map["lanes"][name].get("role") == "worker"
 
 

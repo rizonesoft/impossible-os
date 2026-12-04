@@ -599,12 +599,16 @@ def resolve_log(path, root=None):
     """A receipt's transcript path as it is now. Receipts record an absolute path, and the checkout moved (from
     ~/projects/impossible-os to ~/impossible/OS by 2026-11-28, with 7,694 receipts behind): a recorded path under
     another checkout's reviews directory that is gone resolves to the same file name in this checkout's, when it
-    is there. Any other path is returned as recorded."""
+    is there. The whole path under the reviews directory is kept, so a transcript an import copied into
+    imported/<handoff>/<placement>/ is found there too (section 91). Any other path is returned as recorded."""
     import os
     text = str(path or "")
     if not text or os.path.lexists(text) or REVIEWS_TAIL not in text:
         return text
-    moved = pathlib.Path(root or REPO) / REVIEWS_TAIL / text.rsplit("/", 1)[-1]
+    tail = text.split(REVIEWS_TAIL, 1)[1]
+    if not tail or tail.startswith("/") or ".." in tail.split("/"):
+        return text
+    moved = pathlib.Path(root or REPO) / REVIEWS_TAIL / tail
     return str(moved) if os.path.lexists(moved) else text
 
 
