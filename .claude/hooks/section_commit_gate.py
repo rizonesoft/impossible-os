@@ -3796,7 +3796,7 @@ def _evaluate(root: Path, mode: str, cmd: str = "") -> int:
     impl_adv_ok, impl_adv_err = _step13_impl_adversarial_check(
         root, staged_src, flipped, flipped_sections
     )
-    smoke_ok, smoke_err = _step16_smoke_check(root, staged_src, cmd)
+    smoke_ok, smoke_err = _step16_smoke_check(root, _staged_paths(root), cmd)
     if (build_ok and review_ok and fourd_ok and re_adv_ok
             and test_wiring_ok and impl_adv_ok and smoke_ok):
         return 0  # full evidence; commit allowed
@@ -4288,22 +4288,50 @@ def _step13_impl_adversarial_check(
     ))
 
 
-_SMOKE_BOOT_PATH_GLOBS = (
-    "src/boot/", "src/kernel/main/boot_",
-    "src/kernel/idt.c", "src/kernel/gdt.c", "src/kernel/msr.c",
-    "src/kernel/smp/",
-    "src/kernel/mm/pmm.c", "src/kernel/mm/vmm.c", "src/kernel/mm/heap.c",
-    "src/kernel/drivers/lapic.c", "src/kernel/drivers/ioapic.c",
-    "src/kernel/drivers/acpi.c", "src/kernel/drivers/timer.c",
-)
+def _smoke_boot_paths(paths: list[str]) -> list[str]:
+    """The paths of `paths` in the boot tier, by the one boot-path list (scripts/overnight/verify_tier.py,
+    which the post-commit smoke hook and the integrator read too). A classifier that cannot be loaded
+    counts a path under src/, include/ or resources/ as boot (fail-direction: a smoke run too many)."""
+    try:
+        own = str(Path(__file__).resolve().parents[2] / "scripts" / "overnight")
+        if own not in sys.path:
+            sys.path.insert(0, own)
+        import verify_tier
+        return [p for p in paths if verify_tier.is_boot(p)]
+    except Exception:
+        return [p for p in paths if p.startswith(("src/", "include/", "resources/"))]
+
+
+# The build inputs a smoke receipt fingerprints (scripts/overnight/receipts.py BUILD_INPUT_PATHS): a receipt
+# proves a boot path's change only when the path lies inside them.
+_SMOKE_RECEIPT_INPUTS = ("src/", "include/", "user/", "resources/", "tools/", "Makefile", "scripts/build.sh",
+                         "boot.conf")
+
+
+def _smoke_receipt_covers(root: Path, boot_paths: list[str]) -> bool:
+    """True when a green smoke receipt matches the working tree's build inputs, toolchain and image and every
+    boot path lies inside those inputs. It binds the content the smoke booted, so a deleted source is
+    covered too, which no file time can show."""
+    if not all(any(p == i or p.startswith(i) for i in _SMOKE_RECEIPT_INPUTS) for p in boot_paths):
+        return False
+    try:
+        own = str(Path(__file__).resolve().parents[2] / "scripts" / "overnight")
+        if own not in sys.path:
+            sys.path.insert(0, own)
+        import receipts
+        ok, _why = receipts.check_smoke(root)
+        return bool(ok)
+    except Exception:
+        return False   # fail-direction: no receipt read means the mtime check decides
 
 
 def _step16_smoke_check(
-    root: Path, staged_src: list[str], cmd: str = ""
+    root: Path, staged_paths: list[str], cmd: str = ""
 ) -> tuple[bool, str]:
-    """TODO-08 §20 step-16: when staged diff touches a boot-path glob,
-    require build/smoke-test.stripped.log to exist, be more recent than
-    the most-recent staged file mtime, AND contain BOTH `Boot complete`
+    """TODO-08 §20 step-16: when the staged diff touches a boot path (verify_tier's boot tier, read from
+    every staged path, not only sources), require build/smoke-test.stripped.log to exist, be more recent
+    than the most-recent staged file mtime (or a green smoke receipt over the current build inputs, which
+    also covers a deleted source), AND contain BOTH `Boot complete`
     AND `C:\\>` markers in the body (Codex design H2: stdout PASS banner
     is NOT in the stripped log; the script validates serial markers).
 
@@ -4311,10 +4339,7 @@ def _step16_smoke_check(
         SKIP_SMOKE_GATE=1 SKIP_SMOKE_GATE_REASON="<text >= 12 chars>"
     Bootstrap-mode honored.
     """
-    boot_paths = [
-        p for p in staged_src
-        if any(p.startswith(g) for g in _SMOKE_BOOT_PATH_GLOBS)
-    ]
+    boot_paths = _smoke_boot_paths(staged_paths)
     if not boot_paths:
         return (True, "")
     # Skill-aware gate: only fire when implement-todo-section is active.
@@ -4374,6 +4399,8 @@ def _step16_smoke_check(
     # most_recent=0, letting any old smoke log pass freshness. Now: any
     # stat failure means we cannot prove freshness and BLOCK.
     most_recent = 0.0
+    if _smoke_receipt_covers(root, boot_paths):
+        boot_paths = []                        # the receipt binds the content booted; no file time needed
     for p in boot_paths:
         full = root / p
         try:

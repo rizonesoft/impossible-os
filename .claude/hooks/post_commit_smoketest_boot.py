@@ -39,33 +39,30 @@ import _postcommit_lock as pclock  # noqa: E402
 # handoff lives in task.c and syscall.c, also unlisted. Both are exactly the
 # "cannot break boot" assumption the list encodes, and both were wrong.
 #
-# So the trigger is now the whole kernel + boot surface. The cost argument for
-# an allowlist does not survive measurement either: a smoke run boots in ~2.7s
-# on KVM against a 30s budget, which is nothing next to the section that
-# produced the commit. Broadening the trigger trades a few seconds for removing
-# a standing judgement call that was already producing false negatives.
-#
-# Still bounded to SOURCE: docs, todo/, and scripts do not boot anything.
-_BOOT_PATHS = (
-    "src/",
-    "include/kernel/",
-    "src/boot/",
-    "src/kernel/main/boot_",
-    "src/kernel/idt.c",
-    "src/kernel/gdt.c",
-    "src/kernel/msr.c",
-    "src/kernel/smp/",
-    "src/kernel/mm/pmm.c",
-    "src/kernel/mm/vmm.c",
-    "src/kernel/mm/heap.c",
-    "src/kernel/drivers/lapic.c",
-    "src/kernel/drivers/ioapic.c",
-    "src/kernel/drivers/acpi.c",
-    "src/kernel/drivers/timer.c",
-    "src/kernel/drivers/rtc.c",
-    "src/kernel/drivers/pic.c",
-    "src/kernel/drivers/pit.c",
-)
+# So the trigger is the whole product surface: any path that verify_tier.py
+# classifies as product or boot (sources, headers, user code, the build and its
+# scripts, shipped resources, and every path no rule names). The cost argument
+# for an allowlist does not survive measurement either: a smoke run boots in
+# ~2.7s on KVM against a 30s budget, which is nothing next to the section that
+# produced the commit. The paths and the boot-path list live in verify_tier.py,
+# the one list the integrator, the commit gate and the section manifest read.
+# Docs, todo/ and the machinery (tooling) do not boot anything.
+_SCRIPTS_OVERNIGHT = Path(__file__).resolve().parents[2] / "scripts" / "overnight"
+
+
+def _needs_smoke(changed: list[str]) -> bool:
+    """Whether a commit's paths can change what boots: verify_tier's product or boot tier. A classifier
+    that cannot be loaded counts every changed path as able to (fail-direction: a smoke run too many)."""
+    paths = [f for f in changed if f]
+    if not paths:
+        return False
+    try:
+        if str(_SCRIPTS_OVERNIGHT) not in sys.path:
+            sys.path.insert(0, str(_SCRIPTS_OVERNIGHT))
+        import verify_tier
+        return verify_tier.classify(paths) in ("product", "boot")
+    except Exception:
+        return True
 
 
 def _read_skip_prefix(root: str, parent: str) -> str:
@@ -138,7 +135,7 @@ def _for_tree(root: str) -> int:
         ).splitlines()
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return 0
-    if not any(f.startswith(_BOOT_PATHS) for f in changed if f):
+    if not _needs_smoke(changed):
         return 0
 
     parent = ""

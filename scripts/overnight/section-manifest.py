@@ -26,13 +26,8 @@ ITEM_RE = re.compile(r"^- \[([ x/])\]\s*(.*)")
 XREF_RE = re.compile(r"XREF:\s*`?([^`\n]+)`?")
 FILE_RE = re.compile(
     r"\b((?:src|include|user|tools|scripts)/[A-Za-z0-9_/.-]+\.(?:c|h|asm|S|sh|py|ld))\b")
-# Boot-path surfaces that make the smoke test mandatory (CLAUDE.md list).
-BOOT_PATHS = ("src/boot/", "src/kernel/main/boot_", "src/kernel/idt.c",
-              "src/kernel/gdt.c", "src/kernel/msr.c", "src/kernel/smp/",
-              "src/kernel/mm/pmm.c", "src/kernel/mm/vmm.c",
-              "src/kernel/mm/heap.c", "src/kernel/drivers/lapic.c",
-              "src/kernel/drivers/ioapic.c", "src/kernel/drivers/acpi.c",
-              "src/kernel/drivers/timer.c")
+# Boot-path surfaces that make the smoke test mandatory: the one list, in verify_tier.py beside this file.
+from verify_tier import is_boot  # noqa: E402  (sibling helper)
 
 
 def _git(root, *args):
@@ -420,9 +415,7 @@ def main(argv) -> int:
 
     kernelish = any(f.startswith(("src/kernel/", "include/kernel/"))
                     for f in likely_files)
-    bootish = any(f.startswith("src/boot/") or
-                  any(f.startswith(bp) for bp in BOOT_PATHS)
-                  for f in likely_files)
+    bootish = any(is_boot(f) for f in likely_files)
     gates = ["codex design review (pre-edit)",
              "codex adversarial-impl + fix loop",
              "build (=== BUILD OK ===) + test.sh green",

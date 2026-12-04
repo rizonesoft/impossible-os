@@ -2511,13 +2511,25 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 > **Spawned-by:** root (operator, 2026-12-02; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))
 > **User impact:** a docs-only handoff waits for a full build and boot matrix it cannot affect.
 
-- [ ] `scripts/overnight/verify_tier.py` classifies a path set as `docs`, `tooling`, `product` or `boot` and prints the checks for the highest tier
-- [ ] The boot-path list moves into `verify_tier.py` and `post_commit_smoketest_boot.py` imports it, so there is one list
-- [ ] An unknown path classifies as `boot`, and build-feeding paths (`tools/`, build scripts, the Makefile, linker scripts, shipped `resources/`) as `product` or higher
-- [ ] Each tier's checks run through `bosun run --` and `run-artifact.sh`, and a tier never skips a check a lower tier runs
-- [ ] Commit: `"overnight: integration checks follow the paths a batch touches"`
+- [x] `scripts/overnight/verify_tier.py` classifies a path set as `docs`, `tooling`, `product` or `boot` and prints the checks for the highest tier
+- [x] The boot-path list moves into `verify_tier.py` and `post_commit_smoketest_boot.py` imports it, so there is one list
+  - The commit gate's step 16 and `section-manifest.py` read it too; it is the whole kernel and boot surface (Q105).
+- [x] An unknown path classifies as `boot`, and build-feeding paths (`tools/`, build scripts, the Makefile, linker scripts, shipped `resources/`) as `product` or higher
+- [x] Each tier's checks run through `bosun run --` and `run-artifact.sh`, and a tier never skips a check a lower tier runs
+- [x] Commit: `"overnight: integration checks follow the paths a batch touches"`
+- [x] The UKI packer and the matrix's verdict helpers are `boot`; every file the smoke scripts run or read is checked
+- [x] Step 16 reads every staged path, so `resources/boot/` beside an app source needs the smoke log
+- [x] A deleted kernel source is covered by a green smoke receipt over the current build inputs
+- [x] The three `tests/` files the Makefile installs into the image are `product`
 
 **Test checkpoint:** a `todo/`-only set is `docs`, a `scripts/` set is `tooling`, `src/apps/` is `product`, `src/kernel/smp/` is `boot`, and a mixed set takes the highest.
+
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_verify_tier.py` (42 tests: the checkpoint sets, cumulative checks, every path `build.sh`, the Makefile and the smoke scripts name, the hook and step 16 on the shared list).
+
+> **Notes:**
+> - Shipped: `verify_tier.py` (`tier_of`, `classify`, `checks`, `--range`, `--run` stopping at the first failure); the post-commit smoke hook fires on `product` or `boot`; step 16 and the section manifest read `is_boot`.
+> - Rule: a path a tier's check runs classifies at that tier or higher, so a change to a checker never skips its own check.
+> - Downstream: [§93](#93-the-scripted-integrator-lands-ready-handoffs-in-batches) runs `verify_tier.py --run` over each batch.
 
 -> XREF: [§62](#62-review-depth-per-path) (item: "The deep set is every tier above `standard` in the pin's `[schedule.effort]`, never a second path list")
 

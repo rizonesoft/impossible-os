@@ -90,7 +90,7 @@ Why four legs. Until 2026-07-28 the smoke gate passed **no `-smp` flag at all**,
 
 **When to run:**
 
-- **After boot-path changes** -- any edit to `src/boot/`, `src/kernel/main/boot_*`, `src/kernel/idt.c|gdt.c|msr.c`, `src/kernel/smp/`, `src/kernel/mm/pmm.c|vmm.c|heap.c`, `src/kernel/drivers/lapic.c|ioapic.c|acpi.c|timer.c`, or any Phase 0/1 init code. Built into `/implement-todo-section` step 16 for exactly these paths.
+- **After boot-path changes** -- any edit to the kernel and boot surface (`src/boot/`, `src/kernel/`, `include/kernel/`, `src/libc/`, `resources/boot/` and the rest of `BOOT_PATHS` in `scripts/overnight/verify_tier.py`, the one boot-path list the commit gate's step 16, the post-commit smoke hook and the integrator read). Built into `/implement-todo-section` step 16 for exactly these paths.
 - **While debugging** a boot crash or init-order bug -- `/debug-session` uses it as the primary reproduction + verification tool. Inspect `build/smoke-test.stripped.log` (ANSI stripped) to grep klog/POST16 output.
 - **Before handing the user a build to test on native Windows / bare metal** -- a green smoke test on KVM catches ~90% of the phase-0/1 regressions that used to be caught only by the user's boot.
 
