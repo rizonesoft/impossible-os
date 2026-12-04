@@ -551,6 +551,15 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
   - Recommendation: Read the bound repository's object format once and require its exact width for both head and base. Test a wrong-width base on a failing observation against a runner landing and assert that it increments `unreadable` and blocks the pass.
   - Fixed: the report reads the repository's object format and requires that exact width for head and base.
 
+- [x] Candidate Git retains configured SSH push credentials
+  - P1, plan pass at `f5a2b5086`, `scripts/overnight/integrate.py:275-283`
+  - Recommendation: Generate candidate Git configuration from the settings verification actually requires. Enforce the network push boundary independently of copied config while preserving local fixture pushes. Test with core.sshCommand selecting a fixture identity outside ~/.ssh and verify that a sandboxed push cannot update the fixture SSH remote.
+  - Fixed: candidate git reads an allowlist of config keys (none names a transport, remote or credential), ssh and askpass are pinned to false in the sandbox, and signing is off; the boundary test proves no ssh starts.
+- [x] A same-width base typo hides a real disagreement
+  - P2, plan pass at `f5a2b5086`, `scripts/overnight/integrate.py:639-645`
+  - Recommendation: Store and verify an integrity digest over each complete observation before using its fields for comparison. Treat records without verifiable integrity as unresolved or rebuild their evidence. Add the same-width single-digit mutation to the ten-agreement fixture and require it to block the pass.
+  - Fixed: each observation carries a SHA-256 digest of its canonical JSON written by record(); a line whose digest does not match, a one-digit typo included, is damaged evidence.
+
 ## 21. The runner hands integration to the integrator
 
 > **Spawned-by:** root (operator, 2026-12-02; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))

@@ -275,9 +275,13 @@ def H(name: str) -> str:
     return hashlib.sha1(name.encode()).hexdigest()
 
 
+def _seal(obs: dict) -> dict:
+    return dict(obs, digest=integrate.digest(obs))
+
+
 def _obs(hid, verdict, base="B", solo=True, reason="checks green"):
-    return {"handoff": hid, "head_sha": H(f"h-{hid}"), "base": H(base), "verdict": verdict, "solo": solo,
-            "reason": reason, "members": [hid]}
+    return _seal({"handoff": hid, "head_sha": H(f"h-{hid}"), "base": H(base), "verdict": verdict, "solo": solo,
+                  "reason": reason, "members": [hid]})
 
 
 def _ho(hid, state, base="B", mode="verified", **extra):
@@ -336,6 +340,8 @@ def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monk
     git(repo, "worktree", "add", "-q", "--detach", str(sibling), "main")
     git(repo, "remote", "add", "mirror", "../origin.git")  # a relative local remote
     git(repo, "config", "--add", "remote.origin.pushurl", str(fx["origin"]))
+    ssh_ran = wt / "ssh-ran"                                   # writable inside the sandbox, so a started ssh shows
+    git(repo, "config", "core.sshCommand", f"touch {ssh_ran}; false")
     integrate.ensure_worktree(repo, wt, integrate.fetch_base(repo, wt))
     git(repo, "config", "core.repositoryformatversion", "1")
     git(repo, "config", "extensions.worktreeConfig", "true")
@@ -348,7 +354,7 @@ def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monk
     (home / ".ssh").mkdir(parents=True)
     (home / "inc.gitconfig").write_text(f'[remote "origin"]\n\tpushurl = {fx["origin"]}\n'
                                         '[http]\n\textraHeader = Authorization: secret\n')
-    (home / ".gitconfig").write_text('[alias]\n\tintegratortest = status\n'
+    (home / ".gitconfig").write_text('[merge]\n\tconflictstyle = zdiff3\n[alias]\n\tintegratortest = status\n'
                                      f'[includeIf "gitdir:/"]\n\tpath = {home / "inc.gitconfig"}\n')
     monkeypatch.setenv("HOME", str(home))
     (home / ".ssh" / "id").write_text("secret\n")
@@ -374,11 +380,14 @@ def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monk
               f"git -C {wt} push -q mirror HEAD:refs/heads/from-a-check; "
               f"git -C {wt} remote > {wt / 'remotes'}; git -C {wt} config user.name > {wt / 'name'}; "
               f"git -C {wt} config --get-all http.extraHeader > {wt / 'auth'}; "
-              f"git -C {wt} config alias.integratortest > {wt / 'email'}; ({push_fixture}); "
+              f"git -C {wt} config merge.conflictstyle > {wt / 'email'}; "
+              f"git -C {wt} config alias.integratortest >> {wt / 'email'}; ({push_fixture}); "
               f"env -i HOME={home} PATH=\"$PATH\" git -C {wt} config --get-all remote.origin.pushurl > {wt / 'fresh'}; "
-              f"env -i HOME={home} PATH=\"$PATH\" git -C {wt} config alias.integratortest >> {wt / 'fresh'}; "
+              f"env -i HOME={home} PATH=\"$PATH\" git -C {wt} config merge.conflictstyle >> {wt / 'fresh'}; "
               f"for t in {repo} {sibling}; do git -C $t config --get-all remote.origin.pushurl; "
               f"git -C $t config --get-all http.extraHeader; done > {wt / 'trees'}; "
+              f"git -C {wt} push -q ssh://git@example.invalid/x.git HEAD:refs/heads/x; "
+              f"git -C {wt} -c core.sshCommand='touch {ssh_ran}' push -q ssh://git@example.invalid/x.git HEAD; "
               f"echo ok > {wt / 'inside.txt'}; true")
     subprocess.run(integrate.check_env() + argv + ["sh", "-c", script], capture_output=True, timeout=60)
     assert (bus / "handoffs.json").read_text() == "{}"
@@ -389,10 +398,11 @@ def test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout(fx, monk
     assert subprocess.run(["git", "-C", str(fx["origin"]), "rev-parse", "--verify", "-q", "from-a-check"],
                           capture_output=True, timeout=60).returncode != 0
     assert (wt / "remotes").read_text() == "" and (wt / "name").read_text() == "Fixture\n"
-    assert (wt / "auth").read_text() == "" and (wt / "email").read_text() == "status\n"
+    assert (wt / "auth").read_text() == "" and (wt / "email").read_text() == "zdiff3\n"
     assert (wt / "fixture").read_text() == "pushed\n"
-    assert (wt / "fresh").read_text() == "status\n"            # a fresh child reads the stripped copy too
+    assert (wt / "fresh").read_text() == "zdiff3\n"            # a fresh child reads the stripped copy too
     assert (wt / "trees").read_text() == ""                   # no checkout's config.worktree is read
+    assert not ssh_ran.exists()                               # no ssh transport starts, from config or a flag
     assert (wt / "inside.txt").read_text() == "ok\n"
 
 
@@ -406,7 +416,7 @@ def test_the_candidate_config_keeps_settings_and_drops_every_remote(tmp_path):
     out.write_text(integrate.candidate_config(["--file", str(cfg)]))
     got = subprocess.run(["git", "config", "--file", str(out), "--list"], capture_output=True, text=True,
                          timeout=30, check=True).stdout.splitlines()
-    assert got[:3] == ["core.bare=false", "branch.lane/x.y.remote=origin", 'user.name=Fix "q" ture']
+    assert got[:2] == ["core.bare=false", 'user.name=Fix "q" ture'] and "branch." not in " ".join(got)
     for key in ("core.filemode", "core.symlinks"):                # a bare boolean is true, an empty one false
         before, after = (subprocess.run(["git", "config", "--file", str(f), "--bool", key], capture_output=True,
                                         text=True, timeout=30).stdout for f in (cfg, out))
@@ -571,7 +581,8 @@ def test_a_well_formed_line_missing_its_verdict_is_damaged_evidence(fx):
     for i in range(10):
         hos.update(_ho(f"h{i}", "landed"))
     good = [_obs(f"h{i}", "land") for i in range(10)]
-    lost = {"handoff": "r", "head_sha": H("h-r"), "base": H("B"), "members": ["r"], "solo": True, "reason": "x"}
+    lost = _seal({"handoff": "r", "head_sha": H("h-r"), "base": H("B"), "members": ["r"], "solo": True,
+                  "reason": "x"})
     (state / "observations.jsonl").write_text("".join(json.dumps(o) + "\n" for o in good + [lost]))
     hos["r"] = {"head_sha": H("h-r"), "state": "rejected", "reject_main_sha": H("B")}
     rec = _cmp(state, hos)
@@ -625,7 +636,7 @@ def test_an_observation_with_no_candidate_identity_or_a_false_solo_is_damaged(fx
     for i in range(10):
         hos.update(_ho(f"h{i}", "landed"))
     hos["r"] = {"head_sha": H("h-r"), "state": "rejected", "reject_main_sha": H("B")}
-    lines = [_obs(f"h{i}", "land") for i in range(10)] + [dict(_obs("r", "land"), **damage)]
+    lines = [_obs(f"h{i}", "land") for i in range(10)] + [_seal(dict(_obs("r", "land"), **damage))]
     (state / "observations.jsonl").write_text("".join(json.dumps(o) + "\n" for o in lines))
     rec = _cmp(state, hos)
     assert rec["unreadable"] == 1 and rec["passes"] is False
@@ -670,8 +681,22 @@ def test_a_base_of_the_wrong_width_for_the_repository_is_damaged(fx, monkeypatch
     for i in range(11):
         hos.update(_ho(f"h{i}", "landed"))
     lines = [_obs(f"h{i}", "land") for i in range(10)]
-    lines.append(dict(_obs("h10", "fail", reason="check"), base=hashlib.sha256(b"B").hexdigest()))
+    lines.append(_seal(dict(_obs("h10", "fail", reason="check"), base=hashlib.sha256(b"B").hexdigest())))
     (state / "observations.jsonl").write_text("".join(json.dumps(o) + "\n" for o in lines))
     monkeypatch.setattr(integrate, "read_handoffs", lambda repo: hos)
     rec = integrate._compare(state, fx["repo"])
+    assert rec["unreadable"] == 1 and rec["passes"] is False
+
+
+def test_a_same_width_typo_in_a_sealed_observation_is_damaged(fx):
+    state = fx["state"]
+    state.mkdir(parents=True, exist_ok=True)
+    hos = {}
+    for i in range(11):
+        hos.update(_ho(f"h{i}", "landed"))
+    typo = _obs("h10", "fail", reason="check")
+    typo["base"] = ("1" if typo["base"][0] != "1" else "2") + typo["base"][1:]
+    lines = [_obs(f"h{i}", "land") for i in range(10)] + [typo]
+    (state / "observations.jsonl").write_text("".join(json.dumps(o) + "\n" for o in lines))
+    rec = _cmp(state, hos)
     assert rec["unreadable"] == 1 and rec["passes"] is False

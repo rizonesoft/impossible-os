@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -243,6 +244,10 @@ def sandbox_argv(repo: Path, wt: Path, home: Path | None = None, state: Path | N
         if f.is_file():
             argv += ["--ro-bind", str(glob), str(f)]
     argv += ["--setenv", "GIT_CONFIG_GLOBAL", str(glob), "--setenv", "GIT_CONFIG_NOSYSTEM", "1"]
+    # No network transport can authenticate, whatever a config a check writes itself says: ssh is never started
+    # and no password is asked for. Local fixture remotes need neither.
+    argv += ["--setenv", "GIT_SSH_COMMAND", "false", "--setenv", "GIT_SSH", "false", "--setenv", "GIT_ASKPASS", "false",
+             "--setenv", "SSH_ASKPASS", "false", "--setenv", "GIT_TERMINAL_PROMPT", "0"]
     home = home or Path.home()
     xdg = os.environ.get("XDG_CONFIG_HOME", "")
     dirs = [home / d for d in CREDENTIAL_DIRS]
@@ -258,7 +263,14 @@ def sandbox_argv(repo: Path, wt: Path, home: Path | None = None, state: Path | N
     return argv + ["--die-with-parent"]
 
 
-DROP_SECTIONS = ("remote", "url", "http", "credential")
+# What a candidate's git may read: settings that shape how a tree is read and committed, never where to push or how
+# to authenticate. An allowlist, so a setting nobody thought of (core.sshCommand, a new transport key) stays out.
+KEEP_KEYS = {"core.repositoryformatversion", "core.bare", "core.filemode", "core.symlinks", "core.ignorecase",
+             "core.precomposeunicode", "core.logallrefupdates", "core.autocrlf", "core.eol", "core.safecrlf",
+             "core.quotepath", "core.whitespace", "core.abbrev", "extensions.objectformat",
+             "extensions.refstorage", "user.name", "user.email", "init.defaultbranch", "commit.gpgsign",
+             "tag.gpgsign", "merge.conflictstyle", "diff.renames", "gc.auto", "safe.directory"}
+KEEP_SECTIONS = ("advice", "color")
 
 
 def candidate_config(source: list[str]) -> str:
@@ -273,10 +285,10 @@ def candidate_config(source: list[str]) -> str:
             continue
         key, sep, val = entry.partition("\n")
         section = key.split(".", 1)[0].lower()
-        if section in DROP_SECTIONS or section in ("include", "includeif"):
-            continue
-        if key.lower() == "extensions.worktreeconfig":
-            continue                                   # no checkout's config.worktree is read through this copy
+        if key.lower() not in KEEP_KEYS and section not in KEEP_SECTIONS:
+            continue                                   # extensions.worktreeConfig included: no config.worktree is read
+        if key.lower() in ("commit.gpgsign", "tag.gpgsign"):
+            val, sep = "false", "\n"                   # a signing key is the operator's authority too
         sec, _, rest = key.rpartition(".")
         head, _, sub = sec.partition(".")
         name = f'[{head} "{sub}"]' if sub else f"[{head}]"
@@ -369,6 +381,7 @@ class Cycle:
                "todo": handoff.get("todo_file"), "section": handoff.get("section"), "base": self.base,
                "members": [m["id"] for m in members], "solo": len(members) == 1, "verdict": verdict,
                "reason": reason, **extra}
+        obs["digest"] = digest(obs)
         self.state.mkdir(parents=True, exist_ok=True)
         recover_tail(self.state / "observations.jsonl")
         with open(self.state / "observations.jsonl", "a", encoding="utf-8") as fh:
@@ -577,8 +590,16 @@ def read_ledger(state: Path, oid_len: int | None = None) -> tuple[list[dict], in
     return out, bad
 
 
+def digest(obs: dict) -> str:
+    """The integrity digest record() stores: SHA-256 over the observation's canonical JSON without it."""
+    body = {k: v for k, v in obs.items() if k != "digest"}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
 def well_formed(obs, oid_len: int | None = None) -> bool:
-    """An observation as record() writes it: anything else is damaged evidence."""
+    """An observation as record() writes it, its digest intact: anything else is damaged evidence."""
+    if not isinstance(obs, dict) or obs.get("digest") != digest(obs):
+        return False
     if not (isinstance(obs, dict) and isinstance(obs.get("handoff"), str) and obs["handoff"]
             and obs.get("verdict") in VERDICTS and isinstance(obs.get("base"), str) and obs["base"]
             and isinstance(obs.get("members"), list) and isinstance(obs.get("solo"), bool)
