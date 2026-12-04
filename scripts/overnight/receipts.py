@@ -98,25 +98,28 @@ def _worktree_blob_map(project: Path, member) -> dict[str, str] | None:
     return blobs
 
 
-def signing_identity(project: Path) -> str:
-    """What the build signs with, as the Makefile and stage-esp-loader.sh decide it: whether the private key
-    exists (never its bytes) and the certificate's hash. The key is git-ignored, so the file inventory alone
-    cannot see a key being provisioned."""
+def build_config(project: Path) -> str:
+    """The build configuration the file inventory cannot see, as the Makefile resolves it from the
+    environment: the kernel flavor (KERNEL_TESTS, default on; KERNEL_UBSAN, default the flavor) and what the
+    build signs with (whether the git-ignored private key exists, never its bytes, and the certificate's
+    hash, as the Makefile and stage-esp-loader.sh decide it)."""
+    tests = os.environ.get("KERNEL_TESTS") or "on"
+    ubsan = os.environ.get("KERNEL_UBSAN") or tests
     key = project / os.environ.get("MOK_KEY", "keys/MOK.key")
     crt = project / os.environ.get("MOK_CRT", "keys/MOK.cer")
     try:
         crt_hash = hashlib.sha256(crt.read_bytes()).hexdigest()
     except OSError:
         crt_hash = "none"
-    return f"key={'present' if key.is_file() else 'absent'} crt={crt_hash}"
+    return f"tests={tests} ubsan={ubsan} key={'present' if key.is_file() else 'absent'} crt={crt_hash}"
 
 
 def build_input_key(project: Path) -> str | None:
     """Content fingerprint of everything building the image reads: the working-tree content of the build
     input paths and of every product- and boot-tier path outside them (verify_tier: the packers, the
-    installed test manifests, the ESP staging and signing scripts, the keys, the shim), and the signing
-    identity. Staging a file does not change it; an edit, an addition or a deletion does. None on git or
-    classifier failure (callers fail toward 'no receipt', never toward a false pass)."""
+    installed test manifests, the ESP staging and signing scripts, the keys, the shim), and the build
+    configuration (build_config). Staging a file does not change it; an edit, an addition or a deletion
+    does. None on git or classifier failure (callers fail toward 'no receipt', never toward a false pass)."""
     vt = _classifier()
     if vt is None:
         return None
@@ -124,7 +127,7 @@ def build_input_key(project: Path) -> str | None:
     if blobs is None:
         return None
     h = hashlib.sha256()
-    h.update(signing_identity(project).encode())
+    h.update(build_config(project).encode())
     for path in sorted(blobs):
         h.update(f"\n{path}\x00{blobs[path]}".encode())
     return h.hexdigest()
@@ -220,13 +223,18 @@ def suite_receipts_path(project: Path) -> Path:
     return project / "build" / "suite-receipts.json"
 
 
-def record_suite(project: Path, suite: str) -> int:
+def record_suite(project: Path, suite: str, expect: str | None = None) -> int:
     """Record a GREEN run of one test suite (e.g. mm, ob, exec) bound to the
     current build-input + toolchain fingerprints. Enables targeted fix-loop
-    verification: re-running an owning suite over unchanged content is free."""
+    verification: re-running an owning suite over unchanged content is free.
+    `expect` is the key the suite was validated over (the rollover passes it)."""
     key = build_input_key(project)
     if key is None:
         print("receipts: git unavailable, suite receipt not recorded",
+              file=sys.stderr)
+        return 1
+    if expect is not None and expect != key:
+        print("receipts: an image input changed after the suite was validated; suite receipt not recorded",
               file=sys.stderr)
         return 1
     p = suite_receipts_path(project)
@@ -293,7 +301,7 @@ def smoke_receipt_path(project: Path) -> Path:
     return project / "build" / "smoke-receipt.json"
 
 
-def record_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT) -> int:
+def record_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT, expect: str | None = None) -> int:
     """Record a GREEN smoke run bound to build inputs + toolchain + the built
     IMAGE bytes + the success markers. Stronger than a suite receipt: it also
     invalidates when the image changes, even if the tracked inputs somehow did
@@ -305,6 +313,10 @@ def record_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT) -> int:
         return 1
     # The build receipt is written when the image is built, before it boots: an input edited since, a
     # save while the guest was running included, means the image that booted is not the tree recorded here.
+    if expect is not None and expect != key:
+        print("receipts: an image input changed after the smoke was validated; smoke receipt not recorded",
+              file=sys.stderr)
+        return 1
     built, why = check_build(project)
     if not built:
         print(f"receipts: the booted image does not match the current tree ({why}); "
@@ -345,10 +357,11 @@ def check_smoke(project: Path, markers: str = SMOKE_MARKERS_DEFAULT
 J1_LABELS = ("j1-build", "j1-test", "j1-smoke")
 
 
-def j1_verdict_problem(project: Path) -> str | None:
+def j1_verdict_problem(project: Path, key: str | None = None) -> str | None:
     """Why the J1 chain does not prove this tree green, or None if it does:
-    every leg finished with exit 0 over the current build inputs, smoke last."""
-    key = build_input_key(project)
+    every leg finished with exit 0 over the build inputs `key` (default: the current ones), smoke last."""
+    if key is None:
+        key = build_input_key(project)
     last_epoch = 0
     for label in J1_LABELS:
         try:
@@ -390,16 +403,19 @@ def record_rollover(project: Path) -> int:
     READS THE VERDICTS FIRST (v22, 2026-11-07). The receipts bind to inputs and
     take no result, so `FAIL: 1 of 35938` was followed by `rollover receipt set
     recorded` and `rollover VERIFIED`, with main carrying the failure."""
-    why = j1_verdict_problem(project)
+    # One key, sampled once: the legs are validated over it and every receipt is written only while the
+    # tree still has it, so an edit between validation and publication cannot be receipted.
+    key = build_input_key(project)
+    why = "build inputs unreadable" if key is None else j1_verdict_problem(project, key)
     if why:
         print(f"rollover receipt set NOT recorded: {why}", file=sys.stderr)
         return 1
     rc = 0
-    if record_build(project) != 0:
+    if record_build(project, expect=key) != 0:
         rc = 1
-    if record_suite(project, "all") != 0:
+    if record_suite(project, "all", expect=key) != 0:
         rc = 1
-    if record_smoke(project) != 0:
+    if record_smoke(project, expect=key) != 0:
         rc = 1
     print("rollover receipt set recorded (build + suite all + smoke) -- run "
           "smoke LAST before this so the image binding stays valid")
@@ -407,10 +423,10 @@ def record_rollover(project: Path) -> int:
 
 
 def main(argv: list[str]) -> int:
-    verbs = ("key", "record-build", "check-build", "record-suite", "check-suite",
+    verbs = ("key", "begin-build", "record-build", "check-build", "record-suite", "check-suite",
              "record-smoke", "check-smoke", "record-rollover")
     if len(argv) < 2 or argv[0] not in verbs:
-        print("usage: receipts.py key PROJECT_DIR | record-build PROJECT_DIR [--expect KEY] | "
+        print("usage: receipts.py key|begin-build PROJECT_DIR | record-build PROJECT_DIR [--expect KEY] | "
               "check-build PROJECT_DIR | "
               "record-suite|check-suite PROJECT_DIR SUITE | "
               "record-smoke|check-smoke PROJECT_DIR | "
@@ -419,7 +435,17 @@ def main(argv: list[str]) -> int:
     project = Path(argv[1])
     if argv[0] == "record-rollover":
         return record_rollover(project)
-    if argv[0] == "key":
+    if argv[0] in ("key", "begin-build"):
+        if argv[0] == "begin-build":
+            # A build is about to change the outputs: the receipt of the previous image goes first, so a
+            # build whose own receipt is refused leaves nothing that names the image it produced.
+            try:
+                receipt_path(project).unlink()
+            except FileNotFoundError:
+                pass  # fail-direction: no receipt to withdraw
+            except OSError as exc:
+                print(f"receipts: cannot withdraw the previous build receipt ({exc})", file=sys.stderr)
+                return 1
         key = build_input_key(project)
         if key is None:
             print("receipts: build inputs unreadable", file=sys.stderr)

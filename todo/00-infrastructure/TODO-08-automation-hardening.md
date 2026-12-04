@@ -2537,6 +2537,8 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 - [x] Round 6: `record-smoke` refuses unless the build receipt still matches, so an edit during boot is not receipted
 - [x] Round 7: the build key hashes working-tree content alike staged or not, plus the signing identity (key present, cert)
 - [x] Round 7: `build.sh` and each J1 leg keep the key they started over; an input saved mid-run records no receipt
+- [x] Round 8: the build identity carries the kernel flavor; `begin-build` withdraws the old receipt before a build
+- [x] Round 8: the rollover samples the key once and writes each receipt only while the tree still has it
 
 **Test checkpoint:** a `todo/`-only set is `docs`, a `scripts/` set is `tooling`, `src/apps/` is `product`, `src/kernel/smp/` is `boot`, and a mixed set takes the highest.
 

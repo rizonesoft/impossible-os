@@ -250,6 +250,52 @@ def test_record_build_refuses_an_input_changed_while_the_build_ran():
         assert r.returncode == 0, r.stderr
 
 
+def test_the_kernel_flavor_is_part_of_the_build_identity():
+    with tempfile.TemporaryDirectory() as d:
+        fx = _fixture_repo(d)
+        env = {k: v for k, v in os.environ.items() if k not in ("KERNEL_TESTS", "KERNEL_UBSAN")}
+        def key(**extra):
+            return subprocess.run([sys.executable, str(RECEIPTS), "key", str(fx)], capture_output=True,
+                                  text=True, env={**env, **extra}).stdout.strip()
+        assert key() == key(KERNEL_TESTS="on")                        # unset is the Makefile default
+        assert key(KERNEL_TESTS="off") != key()                       # a release image is not a test image
+        assert key(KERNEL_UBSAN="off") != key()
+
+
+def test_a_refused_build_leaves_no_receipt_for_the_image_it_made():
+    # Section 92 round 8: A receipted, B built, A restored mid-build: the refused record left A's receipt.
+    with tempfile.TemporaryDirectory() as d:
+        fx = _fixture_repo(d)
+        assert _run(fx, "record-build").returncode == 0                # receipt for A
+        (fx / "src/kernel/a.c").write_text("int a(void){return 2;}\n")   # B
+        started = _run(fx, "begin-build")
+        assert started.returncode == 0 and len(started.stdout.strip()) == 64
+        assert _run(fx, "check-build").returncode == 1                # A's receipt is withdrawn
+        (fx / "src/kernel/a.c").write_text("int a(void){return 1;}\n")   # A again, mid-build
+        r = subprocess.run([sys.executable, str(RECEIPTS), "record-build", str(fx), "--expect",
+                            started.stdout.strip()], capture_output=True, text=True)
+        assert r.returncode == 1
+        assert _run(fx, "check-build").returncode == 1                # nothing names the image
+        r = _run(fx, "record-smoke")
+        assert r.returncode == 1 and "does not match" in r.stderr
+
+
+def test_rollover_publishes_only_the_key_it_validated(monkeypatch):
+    sys.path.insert(0, str(HERE.parent))
+    import receipts
+    with tempfile.TemporaryDirectory() as d:
+        fx = _fixture_repo(d)
+        (fx / "build").mkdir()
+        (fx / "build/kernel.exe").write_bytes(b"IMAGE")
+        def validated_then_edited(project, key):
+            (fx / "src/kernel/a.c").write_text("int a(void){return 5;}\n")   # saved after validation
+            return None
+        monkeypatch.setattr(receipts, "j1_verdict_problem", validated_then_edited)
+        assert receipts.record_rollover(fx) == 1
+        assert _run(fx, "check-build").returncode == 1
+        assert _run(fx, "check-smoke").returncode == 1
+
+
 def test_a_j1_leg_keeps_the_key_it_started_over():
     script = HERE.parent / "run-artifact.sh"
     with tempfile.TemporaryDirectory() as d:

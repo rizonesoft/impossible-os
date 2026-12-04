@@ -358,7 +358,8 @@ print_summary() {
 BUILD_START=$(date +%s.%N)
 # The image-input key before the build reads anything: record-build below refuses if an input changed while
 # the build ran, since the image would then hold other bytes than the tree the receipt names.
-RECEIPT_KEY=$(python3 scripts/overnight/receipts.py key . 2>/dev/null || true)
+# begin-build also withdraws the previous image's receipt, so a refused record leaves none standing.
+RECEIPT_KEY=$(python3 scripts/overnight/receipts.py begin-build . 2>/dev/null || true)
 
 # Header
 echo "" > "$LOG"
