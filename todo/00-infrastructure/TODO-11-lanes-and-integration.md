@@ -49,7 +49,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                 | §20                                       |  [ ]   |
 | ⭐  |  28   |   §28   | The integrator builds stamped live candidates                              | §27                                       |  [ ]   |
 | ⭐  |  29   |   §29   | Section 26's open findings -- 5 left when its review chain stopped         | §26, §27                                  |  [ ]   |
-| ⭐  |  30   |   §30   | Section 27's open findings -- 10 left when its review chain stopped        | §27                                       |  [ ]   |
+| ⭐  |  30   |   §30   | Section 27's open findings -- 13 left when its review chain stopped        | §27                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -1072,6 +1072,7 @@ Implements the bus half of [§24](#24-the-scripted-integrator-lands-live-batches
 
 
 
+
 ## 28. The integrator builds stamped live candidates
 
 > **Spawned-by:** section 24 (split)
@@ -1189,6 +1190,17 @@ Section 27 (The lane bus serves an integrator checkout) stopped its review chain
   - P2, reconciliation pass at `18e68730f`, `scripts/lane_bus.py:4408-4409`
   - Recommendation: Check the supplied ID against the archive before classifying a pending requeue. Extend the interrupted-requeue fixture to deliver the old reject before reaping and assert exit 67 with no writes.
   - Fixed: done, reject and rollback-begin check a named attempt against the archive before a pending requeue is classified (test: `test_an_archived_attempt_is_stale_while_its_requeue_is_pending`).
+- [x] Reject can release a live pick when a later batch commit canceled its path change
+  - P2, reconciliation pass at `76d6c9079`, `scripts/lane_bus.py:3149-3153`
+  - Recommendation: Include non-generated paths touched by recorded picks in the set compared against the R-to-tip changes. Add a regression with a canceled path inside the batch and a mixed reapplication after R. Assert that reject refuses and main retains the claim.
+  - Fixed: the batch-live path set also holds every path a recorded pick touched (test: `test_a_pick_whose_path_the_batch_changed_back_is_still_judged`).
+- [x] An attempt archived during terminal verification still returns retry
+  - P2, reconciliation pass at `76d6c9079`, `scripts/lane_bus.py:4510-4515`
+  - Recommendation: Compare the attempt snapshot immediately after reloading the handoff at each terminal verb's final lock, before checking pending intent or state. Interrupt requeue between the terminal verb's two locks and assert exit 67 with no terminal writes.
+  - Fixed: at the final lock of done, reject and rollback-begin the archive and attempt checks run before a pending requeue is classified (test: `test_an_attempt_archived_between_the_locks_is_stale`).
+- [ ] Reject reads the two batch path lists twice when main moved past R on unrelated paths
+  - P3, performance pass at `76d6c9079`, `scripts/lane_bus.py:4470-4472`
+  - Recommendation: Seed `_unreverted_commits_on_tip`'s liveness cache with the early check's false result; assert `_batch_paths_changed_since` runs once in the unrelated-tail test.
 
 ---
 

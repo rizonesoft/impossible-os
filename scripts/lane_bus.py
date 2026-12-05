@@ -3146,11 +3146,14 @@ def _matching_handoff_commits_on_tip(
     return matches
 
 
-def _batch_paths_changed_since(repo_root: Path, b: str, t: str, since: str, tip: str, generated: set[str]) -> bool:
+def _batch_paths_changed_since(repo_root: Path, b: str, t: str, since: str, tip: str, generated: set[str],
+                               picks: list[str] | tuple[str, ...] = ()) -> bool:
     """After a proven rollback `since`, whether the tip differs from it on any non-generated path the batch `b..t`
     changed (bytes or mode). Any such change may carry the batch back, whole or in part, so it reads as live and
     the claim stays with main: a false refusal costs one manual look, a false release hands live work back."""
-    return bool((_changed_paths_in_range(repo_root, b, t) - generated) & _changed_paths_in_range(repo_root, since, tip))
+    # A path a pick changed and a later batch commit changed back is not in the b..t diff, but the pick is.
+    paths = _changed_paths_in_range(repo_root, b, t).union(*(_touched_paths_for_commit(repo_root, c) for c in picks))
+    return bool((paths - generated) & _changed_paths_in_range(repo_root, since, tip))
 
 
 def _unreverted_commits_on_tip(
@@ -3177,7 +3180,7 @@ def _unreverted_commits_on_tip(
         nonlocal batch_live
         if batch_live is None:
             batch_live = main_tip != reverted_at and _batch_paths_changed_since(
-                repo_root, batch[0], batch[1], reverted_at, main_tip, generated or set())
+                repo_root, batch[0], batch[1], reverted_at, main_tip, generated or set(), sorted(proven))
         return batch_live
 
     live: list[str] = [sha for sha in tracked_shas if sha in proven and batch_is_live()]
@@ -3924,8 +3927,9 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
         if not handoff:
             raise BusError(f"unknown handoff {args.handoff_id!r}")
-        _refuse_pending_requeue(handoff, args.handoff_id)
+        _refuse_archived(handoff, args.handoff_id, getattr(args, "attempt", None))
         _same_attempt(handoff, handoff_snapshot, args.handoff_id)
+        _refuse_pending_requeue(handoff, args.handoff_id)
         if handoff.get("state") not in ("integrating", "rolling-back"):
             raise BusError(f"handoff {args.handoff_id} changed state during rollback scan")
         if handoff.get("head_sha") != handoff_snapshot.get("head_sha"):
@@ -4305,13 +4309,14 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
         if not handoff:
             raise BusError(f"unknown handoff {args.handoff_id!r}")
+        _refuse_archived(handoff, args.handoff_id, getattr(args, "attempt", None))
+        _same_attempt(handoff, handoff_snapshot, args.handoff_id)
         _refuse_pending_requeue(handoff, args.handoff_id)
         retry_notify_now = (handoff.get("state") == "landed" and handoff.get("notified_at") is None)
         if handoff.get("state") != "integrating" and not retry_notify_now:
             raise BusError(f"handoff {args.handoff_id} changed state during verification")
         if handoff.get("head_sha") != handoff_snapshot.get("head_sha"):
             raise BusError(f"handoff {args.handoff_id} head_sha changed during verification")
-        _same_attempt(handoff, handoff_snapshot, args.handoff_id)
         if retry_notify_now:
             # The landing is already on record (this call or another of the same attempt wrote it): only its
             # notification is owed, and it carries the stored receipt, not what this call verified.
@@ -4469,7 +4474,7 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         # A batch path changed after R makes every recorded pick live: refuse before any discovery.
         if reverted_at and int_shas and scanned_tip != reverted_at and _batch_paths_changed_since(
                 repo_root, args.batch_base, args.batch_tip, reverted_at, scanned_tip,
-                set(lane_map.get("generated") or [])):
+                set(lane_map.get("generated") or []), int_shas):
             raise BusError(
                 f"integrated commit(s) {[s[:12] for s in int_shas]} still remain un-reverted on main "
                 f"({scanned_tip[:12]}): a batch path changed after the rollback; run integrate-rollback-begin and "
@@ -4507,12 +4512,13 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
         if not handoff:
             raise BusError(f"unknown handoff {args.handoff_id!r}")
+        _refuse_archived(handoff, args.handoff_id, getattr(args, "attempt", None))
+        _same_attempt(handoff, handoff_snapshot, args.handoff_id)
         _refuse_pending_requeue(handoff, args.handoff_id)
         claims_data = _load_claims()
         claims = claims_data["claims"]
         key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
         claim = claims.get(key)
-        _same_attempt(handoff, handoff_snapshot, args.handoff_id)
         if handoff != handoff_snapshot:
             raise BusError(f"handoff {args.handoff_id} changed during reject check (state {handoff_snapshot.get('state')!r} -> {handoff.get('state')!r}); retry")
         if claim != claim_snapshot:

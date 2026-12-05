@@ -1005,3 +1005,55 @@ def test_a_later_member_inside_the_batch_is_covered_by_the_proof(four_repo, monk
                    "--batch-tip", t, "--attempt", "a1", "--tree", str(wt)])
     assert rc == 0 and keys == [] and replays == [], (keys, replays)
     assert _records(four_repo)[0][hid]["state"] == "rejected"
+
+
+def test_a_pick_whose_path_the_batch_changed_back_is_still_judged(four_repo):
+    primary = four_repo["primary"]
+    hid, _base, head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    b = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", b)
+    p = _pick(wt, head)
+    bus_cmd(primary, "integrate-record", hid, "--shas", p, "--tree", str(wt), "--attempt", "a1")
+    git(wt, "checkout", b, "--", "src/kernel/k.c")          # a later batch commit puts the pick's path back
+    (wt / TODO).write_text("## 1. Sched\n- [x] work `src/kernel/k.c`\n> **Verified:** stamp\n")
+    git(wt, "add", "src/kernel/k.c", TODO)
+    git(wt, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "undo the path, stamp")
+    t = git(wt, "rev-parse", "HEAD").stdout.strip()
+    git(wt, "revert", "--no-commit", f"{b}..{t}")
+    git(wt, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "roll back the batch")
+    r = git(wt, "rev-parse", "HEAD").stdout.strip()
+    git(wt, "-c", "core.hooksPath=/dev/null", "cherry-pick", "--no-commit", p)   # the pick again, mixed in
+    (wt / "docs").mkdir(exist_ok=True)
+    (wt / "docs" / "other.md").write_text("# unrelated\n")
+    git(wt, "add", "docs/other.md", "src/kernel/k.c")
+    git(wt, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "the pick again, with an unrelated edit")
+    git(primary, "update-ref", "refs/remotes/origin/main", git(wt, "rev-parse", "HEAD").stdout.strip())
+    res = _reject(primary, hid, r, b, t)
+    assert res.returncode == 2 and "un-reverted" in res.stderr, res.stderr
+    assert _claim(_records(four_repo)[1], hid)["owner"] == "main"
+
+
+def test_an_attempt_archived_between_the_locks_is_stale(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, _base, head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+    real_tip, fired = bus._main_tip, []
+
+    def tip_then_requeue(*a, **k):
+        if not fired:                                     # between reject's locks: requeue archives a1, stops
+            fired.append(1)
+            real = _fail_after(monkeypatch, 1)
+            with pytest.raises(Killed):
+                bus.main(["--repo-root", str(primary), "integrate-requeue", hid, "--attempt", "a1"])
+            _restore(monkeypatch, real)
+        return real_tip(*a, **k)
+    monkeypatch.setattr(bus, "_main_tip", tip_then_requeue)
+    monkeypatch.chdir(primary)
+    rc = bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "ci", "--reason", "red",
+                   "--tree", str(wt), "--attempt", "a1"])
+    assert fired and rc == 67, rc
+    hos, _claims = _records(four_repo)
+    assert hos[hid].get("requeue_intent") and not hos[hid].get("reject_seq")
