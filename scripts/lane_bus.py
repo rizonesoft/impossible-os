@@ -38,6 +38,7 @@ import os
 import posixpath
 import re
 import signal
+import select
 import shutil
 import subprocess
 import sys
@@ -219,7 +220,7 @@ def _stale_first(hid: str, attempt: str | None, snap: dict | None = None):
         yield
     except BusStaleAttempt:
         raise
-    except (BusError, subprocess.TimeoutExpired):
+    except (BusError, subprocess.TimeoutExpired, OSError):
         _stale_before(hid, attempt, snap)
         raise
 
@@ -2727,6 +2728,49 @@ def _tip_under_lock(repo_root: Path, lane_map: dict, main_ref: str | None = None
         raise BusRetry(f"main could not be read within {LOCKED_TIP_SECS:g}s under the bus lock; retry") from exc
 
 
+@contextlib.contextmanager
+def _hold_tip(repo_root: Path, ref: str, sha: str):
+    """Hold git's lock on `ref` at `sha` while the block runs: a transaction that verifies the ref and is
+    prepared, never committed, so a fetch or commit cannot move the ref until the block has written its
+    records (git refuses that update and its caller retries). BusError when the ref is no longer at `sha`,
+    BusRetry when git cannot take the lock inside LOCKED_TIP_SECS."""
+    deadline = time.monotonic() + LOCKED_TIP_SECS
+    try:
+        proc = subprocess.Popen(["git", "-C", str(repo_root), "update-ref", "--stdin"], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as exc:
+        raise BusRetry(f"git could not be started to hold {ref} ({exc}); retry") from exc
+    try:
+        proc.stdin.write(f"start\nverify {ref} {sha}\nprepare\n".encode())
+        proc.stdin.flush()
+        got = b""
+        while got.count(b"\n") < 2:
+            rest = deadline - time.monotonic()
+            ready = select.select([proc.stdout], [], [], max(rest, 0))[0] if rest > 0 else []
+            if not ready:
+                raise BusRetry(f"git could not lock {ref} within {LOCKED_TIP_SECS:g}s; retry")
+            chunk = os.read(proc.stdout.fileno(), 4096)
+            if not chunk:                       # git refused the transaction and exited
+                err = proc.stderr.read().decode("utf-8", "replace").strip()
+                if "but expected" in err or "unable to resolve" in err:
+                    raise BusError(f"{ref} moved from {sha[:12]} before the decision was written ({err[-200:]})")
+                raise BusRetry(f"git could not lock {ref}: {err[-200:]}; retry")
+            got += chunk
+        yield
+    finally:
+        try:
+            if proc.poll() is None:
+                proc.stdin.write(b"abort\n")
+                proc.stdin.close()
+        except OSError:
+            pass                                # fail-direction: git already ended, its lock went with it
+        try:
+            proc.wait(timeout=5)                # deadline: abort releases the lock at once
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
 def _main_tip(repo_root: Path, lane_map: dict, main_ref: str | None = None) -> tuple[str, str]:
     """(tip, ref) of main as a verb reads it: the pinned `--main-ref` when given, else the local main branch,
     else HEAD."""
@@ -3701,11 +3745,11 @@ def _importable(hid: str, attempt: str | None = None, tree: Path | None = None, 
     handoff = dict(((data or _load_handoffs())["handoffs"].get(hid) or {}))
     if not handoff:
         raise BusError(f"unknown handoff {hid!r}")
+    _refuse_archived(handoff, hid, attempt)      # who is asking first: a call of an ended attempt is stale (67)
+    _bind_attempt(handoff, hid, attempt, tree)
     _refuse_pending_requeue(handoff, hid)
-    _refuse_archived(handoff, hid, attempt)
     if handoff.get("state") != "integrating":
         raise BusError(f"handoff {hid} is {handoff.get('state')!r}, not 'integrating'")
-    _bind_attempt(handoff, hid, attempt, tree)
     if handoff.get("review_carry") is not True:
         raise BusChainRefused(f"handoff {hid} carries no review chain (handed off past its pass cap, or "
                        "recorded before chains carried); review the section on main")
@@ -4094,7 +4138,7 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
             scanned_tip = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
             discovered_shas = _matching_handoff_commits_on_tip(repo_root, handoff_snapshot, scanned_tip,
                                                                lane_map=lane_map)
-    with lanes.bus_lock():
+    with lanes.bus_lock(), contextlib.ExitStack() as held:
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
         if not handoff:
@@ -4118,6 +4162,7 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
             tip_now, ref_to_check = _tip_under_lock(repo_root, lane_map)
             if tip_now != scanned_tip:
                 raise BusError(f"{ref_to_check} moved during rollback scan ({scanned_tip[:12]} -> {tip_now[:12]})")
+            held.enter_context(_hold_tip(repo_root, ref_to_check, scanned_tip))   # until the rollback is written
         if scanned_tip and (repo_root / ".git").exists():
             merged_shas = list(dict.fromkeys([
                 *(str(s) for s in (handoff.get("integrated_shas") or []) if s),
@@ -4667,7 +4712,7 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
                 verify_error = exc
 
     try:
-        with lanes.bus_lock():
+        with lanes.bus_lock(), contextlib.ExitStack() as held:
             handoffs_data = _load_handoffs()
             handoff = handoffs_data["handoffs"].get(args.handoff_id)
             if not handoff:
@@ -4703,6 +4748,7 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
                 if tip_sha != main_sha:
                     raise BusError(f"{tip_ref} moved during landing verification ({main_sha[:12]} -> "
                                    f"{tip_sha[:12]})")
+                held.enter_context(_hold_tip(repo_root, tip_ref, main_sha))   # until the landing is written
             claims_data = _load_claims()
             claims = claims_data["claims"]
             key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
@@ -4893,7 +4939,7 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
     decision_tip = ""
     if handoff_snapshot.get("state") == "ready" and not interrupted_reject and (repo_root / ".git").exists():
         decision_tip = _main_tip(repo_root, lane_map, pinned)[0]
-    with lanes.bus_lock():
+    with lanes.bus_lock(), contextlib.ExitStack() as held:
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
         if not handoff:
@@ -4920,6 +4966,7 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
             if tip_now != scanned_tip:
                 raise BusError(f"{ref_to_check} moved during reject check ({scanned_tip[:12]} -> "
                                f"{tip_now[:12]})")
+            held.enter_context(_hold_tip(repo_root, ref_to_check, scanned_tip))   # until the rejection is written
         worker = handoff["lane"]
         has_other_claim = any(c.get("owner") == worker and c.get("state") != "landed" and k != key
                               for k, c in claims.items())
@@ -4955,7 +5002,7 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         handoff["state"] = "rejected"
         handoff["reject_stage"] = stage
         handoff["reject_reason"] = reason
-        handoff["artifact_path"] = ((handoff.get("artifact_path") or args.artifact) if interrupted_reject
+        handoff["artifact_path"] = (handoff.get("artifact_path") if interrupted_reject   # the stored rejection's own
                                     else (args.artifact or handoff.get("artifact_path"))) or ""
         handoff["notified_at"] = None
         handoff["updated_at"] = _now()

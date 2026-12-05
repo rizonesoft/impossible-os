@@ -1075,10 +1075,10 @@ Implements the bus half of [§24](#24-the-scripted-integrator-lands-live-batches
 
 > **Notes:**
 > - Shipped: begin, record, import, rollback-begin, done and reject serve the integrator's own checkout (`--tree`, `--attempt`, `--base`); every attempt-taking verb is bound to its attempt at its first read and again at its final lock, and a stale call exits 67 having written nothing; requeue and defer write their intent with the archived attempt first and the reaper finishes them; a CI rollback is proven by R sitting directly on T with B's exact bytes and modes, and after R any net change to a path the batch or a recorded pick touched keeps the claim with main; `landing_commits` holds one main-side copy per worker commit in main's order; patch identities are computed once per process, and a proven batch is not hashed again.
-> - Downstream: [§30](#30-section-27s-open-findings) holds the review chain's residue (attempt binding on terminal recovery and the rollback replay, all closed, and one open P3: a duplicate path scan); [§28](#28-the-integrator-builds-stamped-live-candidates) drives these verbs from the integrator.
+> - Downstream: [§30](#30-section-27s-open-findings) holds the review chain's residue (attempt binding on terminal recovery and the rollback replay, all closed, and a P3 duplicate path scan, closed in §30 on 2026-12-05 by reading the batch's liveness once); [§28](#28-the-integrator-builds-stamped-live-candidates) drives these verbs from the integrator.
 
 > **Verified:** 2026-12-05 | commit `44781d8d5` | 21/21 items | `test_lane_bus_integrator.py` 56 cases, `test_four_lanes.py`, `test_lane_landing_bytes.py`, `test_lane_bus_scoped_receipt.py` and `test_integrate.py`: 269 passed together | ruff clean | every fix mutation-checked red
-> **Quality reviewed:** 2026-12-05 | Codex manifest rows: plan 4, round 12, performance 20, completion 2, reconciliation 10 | the round chain was stopped by the spiral detector after round 3; its findings and the later reconciliation findings are in [§30](#30-section-27s-open-findings), every one fixed with a regression except one P3 | the content re-merge was replaced by a path check after two waves (Q110) | performance and reconciliation clean at `44781d8d5`
+> **Quality reviewed:** 2026-12-05 | Codex manifest rows: plan 4, round 12, performance 20, completion 2, reconciliation 10 | the round chain was stopped by the spiral detector after round 3; its findings and the later reconciliation findings are in [§30](#30-section-27s-open-findings), every one fixed with a regression except one P3 (the duplicate path scan, since closed in §30 on 2026-12-05) | the content re-merge was replaced by a path check after two waves (Q110) | performance and reconciliation clean at `44781d8d5`
 
 ## 28. The integrator builds stamped live candidates
 
@@ -1303,6 +1303,32 @@ Section 27 (The lane bus serves an integrator checkout) stopped its review chain
   - P3, performance at `7d5a36cd9`; fixed: an attempt that began at the batch's B or T asks nothing further, and the proof checks its picks with one strict merge-base each (`test_an_unrelated_commit_after_the_rollback_needs_no_merge_work`).
 - [x] A concurrent done still encodes its receipt under the bus lock
   - P3, performance 2 at `3c40acd50`; fixed: the handoff is carried out of the lock and encoded there (`test_a_landing_announced_meanwhile_is_returned_unchanged`).
+
+- [x] [plan-delivery] A fetch can still move main between verification and claim transfer
+  - P2, completion pass at `2ceef61c5`, `scripts/lane_bus.py:4916-4922`
+  - Recommendation: Hold a Git ref transaction that verifies the expected tip through the durable decision, or otherwise serialize ref updates with that decision. Exercise an independent ref update after the final read and before the first handoff write. Apply the same protection to done and rollback-begin.
+  - Fixed: reject, done and rollback-begin hold git's lock on the ref they decided on (a verified, prepared `update-ref --stdin` transaction, never committed) until their records are written (`_hold_tip`; `test_main_cannot_move_while_a_terminal_verb_writes_its_records`, `test_a_held_tip_cannot_move_until_it_is_released`).
+- [x] [plan-delivery] Rejection recovery can replace an empty stored artifact
+  - P2, completion pass at `2ceef61c5`, `scripts/lane_bus.py:4958-4959`
+  - Recommendation: During interrupted rejection, take the artifact exclusively from the stored handoff. Extend the crash-recovery test to assert that both the final handoff and the worker message preserve an empty artifact.
+  - Fixed: an interrupted rejection takes its artifact from its record only (`test_an_interrupted_rejection_keeps_its_own_empty_artifact`).
+- [x] [plan-delivery] A Git launch failure masks an archived attempt
+  - P2, completion pass at `2ceef61c5`, `scripts/lane_bus.py:220-224`
+  - Recommendation: Include `OSError` in `_stale_first`'s reclassification path. Exercise a launch failure after archiving for reject and rollback-begin, and preserve the original error for a current attempt.
+  - Fixed: `_stale_first` reclassifies an `OSError` too (`test_a_verification_refusal_for_an_archived_attempt_reads_stale[launch-*]`).
+- [x] [plan-delivery] Import checks requeue and state before caller identity
+  - P2, completion pass at `2ceef61c5`, `scripts/lane_bus.py:3704-3708`
+  - Recommendation: Check archive membership and caller identity before pending intent or state at both import reads. Extend the interrupted-requeue fixture to import and cover the delayed runner call during rollback.
+  - Fixed: `_importable`, which both import reads use, checks the archive and the caller's attempt before the pending requeue and the state (`test_an_import_from_an_ended_attempt_reads_stale_before_the_pending_requeue`, `test_a_runner_import_during_the_integrator_s_rollback_reads_stale`).
+- [x] [record] Section 27 still points readers to an open performance item that section 30 closed
+  - P3, completion pass at `2ceef61c5`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1078-1081`
+  - Recommendation: Keep the historical review outcome dated and update the downstream reference to identify where section 30 closed the duplicate scan.
+  - Fixed: section 27's downstream and quality notes say where section 30 closed it.
+- [x] [record] The terminal-verb guide promises one receipt entry per worker commit for adapted landings
+  - P3, completion pass at `2ceef61c5`, `docs/infrastructure/parallel-lanes.md:40`
+  - Recommendation: Limit the one-to-one description to ancestor and cherry-pick mappings. Describe the recorded picks or resolution commits used for an adapted landing.
+  - Fixed: the guide limits one-to-one to ancestor and cherry-pick landings, describes the adapted case, and names the tip hold.
+
 ---
 
 ## 31. Section 29's open findings

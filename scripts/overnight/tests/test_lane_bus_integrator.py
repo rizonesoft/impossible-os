@@ -1053,8 +1053,9 @@ def test_a_live_batch_refusal_for_an_archived_attempt_reads_stale(four_repo, mon
     assert after[1] == before[1] and after[0][hid]["state"] == "integrating"     # no reject writes
 
 
+@pytest.mark.parametrize("failure", ["refused", "launch"])
 @pytest.mark.parametrize("verb", ["integrate-done", "integrate-rollback-begin"])
-def test_a_verification_refusal_for_an_archived_attempt_reads_stale(four_repo, monkeypatch, verb):
+def test_a_verification_refusal_for_an_archived_attempt_reads_stale(four_repo, monkeypatch, verb, failure):
     primary = four_repo["primary"]
     hid, _base, _head = _handoff(four_repo)
     wt = _integrator_tree(four_repo)
@@ -1063,6 +1064,8 @@ def test_a_verification_refusal_for_an_archived_attempt_reads_stale(four_repo, m
 
     def refuse(*a, **k):
         _archive_attempt(four_repo, hid)          # a requeue lands while the verb reads main
+        if failure == "launch":
+            raise BlockingIOError(11, "Resource temporarily unavailable")     # git could not be started
         raise bus.BusError("not on main")
     monkeypatch.setattr(bus, "_verify_landing_in_main" if verb == "integrate-done"
                         else "_matching_handoff_commits_on_tip", refuse)
@@ -1410,3 +1413,106 @@ def test_an_attempt_archived_between_the_locks_is_stale(four_repo, monkeypatch):
     assert fired and rc == 67, rc
     hos, _claims = _records(four_repo)
     assert hos[hid].get("requeue_intent") and not hos[hid].get("reject_seq")
+
+
+def test_a_held_tip_cannot_move_until_it_is_released(four_repo):
+    primary = four_repo["primary"]
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    tree = git(primary, "rev-parse", f"{tip}^{{tree}}").stdout.strip()
+    later = git(primary, "commit-tree", tree, "-p", tip, "-m", "later").stdout.strip()
+    with bus._hold_tip(primary, "refs/heads/main", tip):
+        r = subprocess.run(["git", "-C", str(primary), "update-ref", "refs/heads/main", later], capture_output=True)
+        assert r.returncode != 0                  # a fetch or commit is refused while the decision is written
+    assert git(primary, "rev-parse", "main").stdout.strip() == tip
+    with pytest.raises(bus.BusError):             # a ref no longer at the decided tip is refused
+        with bus._hold_tip(primary, "refs/heads/main", later):
+            pass
+    git(primary, "update-ref", "refs/heads/main", later)    # released: git moves it again
+
+
+@pytest.mark.parametrize("verb", ["integrate-done", "integrate-reject", "integrate-rollback-begin"])
+def test_main_cannot_move_while_a_terminal_verb_writes_its_records(four_repo, monkeypatch, verb):
+    primary = four_repo["primary"]
+    if verb == "integrate-rollback-begin":
+        hid, _base, head = _handoff(four_repo)
+        wt = _integrator_tree(four_repo)
+        ref = "refs/heads/main"
+        tip = git(primary, "rev-parse", "main").stdout.strip()
+        bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+        bus_cmd(primary, "integrate-record", hid, "--shas", _pick(wt, head), "--tree", str(wt), "--attempt", "a1")
+        argv = ["--stage", "ci", "--reason", "red"]
+    elif verb == "integrate-reject":
+        hid, wt, b, _p, t, r = _batch(four_repo)
+        ref = "refs/remotes/origin/main"
+        argv = ["--stage", "ci", "--reason", "red", "--main-ref", ref, "--rolled-back", r, "--batch-base", b,
+                "--batch-tip", t]
+    else:
+        hid, _base, _head = _handoff(four_repo)
+        wt = _integrator_tree(four_repo)
+        ref = "refs/heads/main"
+        tip = git(primary, "rev-parse", "main").stdout.strip()
+        bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+        monkeypatch.setattr(bus, "_verify_landing_in_main", lambda *a, **k: "verified")
+        argv = ["--main-sha", tip]
+    real_write, tried = bus._atomic_write_json, []
+
+    def write(path, data):                        # a fetch tries to move main between the verdict and the record
+        if not tried:
+            at = git(primary, "rev-parse", ref).stdout.strip()
+            tree = git(primary, "rev-parse", f"{at}^{{tree}}").stdout.strip()
+            later = git(primary, "commit-tree", tree, "-p", at, "-m", "fetched").stdout.strip()
+            tried.append(subprocess.run(["git", "-C", str(primary), "update-ref", ref, later],
+                                        capture_output=True).returncode)
+        real_write(path, data)
+    monkeypatch.setattr(bus, "_atomic_write_json", write)
+    monkeypatch.chdir(primary)
+    rc = bus.main(["--repo-root", str(primary), verb, hid, *argv, "--tree", str(wt), "--attempt", "a1"])
+    assert rc == 0 and tried and tried[0] != 0, (rc, tried)
+
+
+def test_an_interrupted_rejection_keeps_its_own_empty_artifact(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, wt, b, _p, t, r = _batch(four_repo)
+    argv = ["--repo-root", str(primary), "integrate-reject", hid, "--stage", "ci", "--reason", "red",
+            "--main-ref", "refs/remotes/origin/main", "--rolled-back", r, "--batch-base", b, "--batch-tip", t,
+            "--tree", str(wt), "--attempt", "a1"]
+    real = _fail_after(monkeypatch, 1)            # the rejection is written, its notification is not
+    monkeypatch.chdir(primary)
+    with pytest.raises(Killed):
+        bus.main(argv)
+    _restore(monkeypatch, real)
+    sent = []
+    monkeypatch.setattr(bus, "_post_message_once", lambda *a, **k: sent.append(a))
+    assert bus.main([*argv, "--artifact", "other.log"]) == 0
+    ho = _records(four_repo)[0][hid]
+    assert ho["artifact_path"] == "" and sent and sent[0][3]["artifact_path"] == ""
+
+
+def test_an_import_from_an_ended_attempt_reads_stale_before_the_pending_requeue(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, _base, head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+    real = _fail_after(monkeypatch, 1)            # the requeue archives a1 and stops with its intent on record
+    monkeypatch.chdir(primary)
+    with pytest.raises(Killed):
+        bus.main(["--repo-root", str(primary), "integrate-requeue", hid, "--attempt", "a1", "--solo"])
+    _restore(monkeypatch, real)
+    assert _records(four_repo)[0][hid].get("requeue_intent")
+    rc = bus.main(["--repo-root", str(primary), "integrate-import", hid, "--tree", str(wt), "--attempt", "a1"])
+    assert rc == 67
+
+
+def test_a_runner_import_during_the_integrator_s_rollback_reads_stale(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, _base, _head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+    path = four_repo["state"] / "impossible-os" / "lanes" / "bus" / "handoffs.json"
+    data = json.loads(path.read_text())
+    data["handoffs"][hid]["state"] = "rolling-back"   # the integrator's attempt is rolling back
+    path.write_text(json.dumps(data))
+    monkeypatch.chdir(primary)
+    assert bus.main(["--repo-root", str(primary), "integrate-import", hid]) == 67
