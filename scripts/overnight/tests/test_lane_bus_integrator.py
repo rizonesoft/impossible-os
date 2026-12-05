@@ -1185,6 +1185,13 @@ def test_a_landing_announced_meanwhile_is_returned_unchanged(four_repo, monkeypa
     monkeypatch.setattr(bus.lanes, "bus_lock", lock)
     monkeypatch.setattr(bus, "print", lambda *a, **k: (printed_held.append(bool(held)), print(*a, **k)),
                         raising=False)
+    real_dumps = json.dumps
+
+    def dumps(obj, *a, **k):
+        if isinstance(obj, dict) and obj.get("status") == "landed":
+            printed_held.append(bool(held))       # the receipt is encoded with the lock released too
+        return real_dumps(obj, *a, **k)
+    monkeypatch.setattr(bus.json, "dumps", dumps)
     monkeypatch.chdir(primary)
     stored = None
     rc = bus.main(["--repo-root", str(primary), "integrate-done", hid, "--main-sha", tip, "--tree", str(wt),
@@ -1193,7 +1200,7 @@ def test_a_landing_announced_meanwhile_is_returned_unchanged(four_repo, monkeypa
     out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert rc == 0 and sent == [] and stored["notified_at"] == 123.0 and stored["landed_note"] == "first caller"
     assert out == {"status": "landed", "handoff": stored}             # the exact stored receipt
-    assert printed_held == [False]                                     # written with the bus lock released
+    assert printed_held == [False, False]                              # encoded and written with the lock released
 
 
 def test_a_pending_notification_finished_meanwhile_is_not_sent_again(four_repo, monkeypatch):

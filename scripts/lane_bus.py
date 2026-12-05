@@ -4679,7 +4679,7 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
             # whatever this call verified (another caller of the same attempt wrote it). Announced: returned as it is.
             # Pending: its stored receipt is announced. Only with nothing landed does this call's own result count.
             if handoff.get("state") == "landed" and handoff.get("notified_at") is not None:
-                raise _Announced(json.dumps({"status": "landed", "handoff": handoff}))
+                raise _Announced(handoff)
             retry_notify_now = (handoff.get("state") == "landed" and handoff.get("notified_at") is None)
             if verify_error is not None and not retry_notify_now:
                 raise verify_error
@@ -4739,8 +4739,8 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
             }, event_id=f"landed:{args.handoff_id}")
             handoff["notified_at"] = _now()
             _atomic_write_json(_handoffs_path(), handoffs_data)
-    except _Announced as already:                 # printed with the bus lock released
-        print(already.args[0])
+    except _Announced as already:                 # encoded and printed with the bus lock released
+        print(json.dumps({"status": "landed", "handoff": already.args[0]}))
         return 0
     print(json.dumps({"status": "landed", "handoff": handoff}))
     return 0

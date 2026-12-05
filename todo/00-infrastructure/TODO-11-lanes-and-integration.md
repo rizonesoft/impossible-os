@@ -1301,6 +1301,8 @@ Section 27 (The lane bus serves an integrator checkout) stopped its review chain
   - P2, performance at `7d5a36cd9`; fixed: the announced receipt is printed after the lock is released (`test_a_landing_announced_meanwhile_is_returned_unchanged`).
 - [x] The usual rollback rejection repeats settled ancestry checks
   - P3, performance at `7d5a36cd9`; fixed: an attempt that began at the batch's B or T asks nothing further, and the proof checks its picks with one strict merge-base each (`test_an_unrelated_commit_after_the_rollback_needs_no_merge_work`).
+- [x] A concurrent done still encodes its receipt under the bus lock
+  - P3, performance 2 at `3c40acd50`; fixed: the handoff is carried out of the lock and encoded there (`test_a_landing_announced_meanwhile_is_returned_unchanged`).
 ---
 
 ## 31. Section 29's open findings
