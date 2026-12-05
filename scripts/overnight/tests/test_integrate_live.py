@@ -1210,3 +1210,24 @@ def test_a_rewritten_stamped_todo_is_refused_by_object_id_without_reading_it(liv
     out = lv.build(ready(live))
     assert out["members"] == [] and handoffs(live)[hid]["reject_stage"] == "stamp"
     assert not shown                               # only object ids were compared
+
+
+def test_an_oversized_or_fifo_todo_is_refused_without_reading_it(tmp_path):
+    (tmp_path / "big.md").write_bytes(b"x" * 101)
+    with pytest.raises(OSError, match="larger than"):
+        integrate.read_nofollow(tmp_path, "big.md", limit=100)
+    assert integrate.read_nofollow(tmp_path, "big.md", limit=101) == b"x" * 101
+    os.mkfifo(tmp_path / "pipe.md")
+    t0 = integrate.time.monotonic()
+    with pytest.raises(OSError, match="not a regular file"):
+        integrate.read_nofollow(tmp_path, "pipe.md")
+    assert integrate.time.monotonic() - t0 < 5
+
+
+def test_an_oversized_todo_rejects_its_member_at_stamp(live, monkeypatch):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "c5")
+    monkeypatch.setattr(integrate, "TODO_MAX", 16)
+    monkeypatch.setattr(integrate.read_nofollow, "__defaults__", (16,))
+    out = make(live).build(ready(live))
+    h = handoffs(live)[hid]
+    assert out["members"] == [] and h["reject_stage"] == "stamp" and "larger than" in h["reject_reason"]

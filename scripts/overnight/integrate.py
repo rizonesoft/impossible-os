@@ -1331,17 +1331,24 @@ def _dir_nofollow(root: Path, parts: list[str], create: bool) -> int:
     return fd
 
 
-def read_nofollow(root: Path, rel: str) -> bytes:
-    """The bytes of the regular file `root/rel`, reached without following a link: OSError for a link on the
-    path or at the name, ValueError for a path that leaves the checkout."""
+TODO_MAX = 8 << 20          # the largest TODO is under 1 MiB (2026-12-05); a larger one is not stamped
+
+
+def read_nofollow(root: Path, rel: str, limit: int = TODO_MAX) -> bytes:
+    """The bytes of the regular file `root/rel`, reached without following a link and never blocking (a FIFO at
+    the name is refused, not waited on): OSError for a link on the path or at the name, for anything but a
+    regular file, or for one larger than `limit`; ValueError for a path that leaves the checkout."""
     parts = _rel_parts(rel)
     fd = _dir_nofollow(root, parts[:-1], create=False)
     try:
-        f = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        f = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
         with os.fdopen(f, "rb") as fh:
             if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
                 raise OSError(f"{rel} is not a regular file")
-            return fh.read()
+            data = fh.read(limit + 1)
+            if len(data) > limit:
+                raise OSError(f"{rel} is larger than {limit} bytes")
+            return data
     finally:
         os.close(fd)
 
