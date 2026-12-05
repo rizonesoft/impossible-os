@@ -1139,6 +1139,44 @@ def _order_row_line(text: str, section: str) -> tuple[int, int, int]:
     raise ValueError(f"section {section}'s implementation-order row was not found")
 
 
+# A handoff in one of these states has an outcome no journal has to finish.
+SETTLED_STATES = ("ready", "rejected", "landed", "superseded", "fix-requested")
+
+
+def settled_elsewhere(h: dict, attempt: str) -> bool:
+    """Positive evidence that a journal member needs nothing from this journal: a settled state, or a record
+    another attempt has taken over. A record with no state, or one still on this attempt in a state the journal
+    has no step for, is not evidence."""
+    st = h.get("state")
+    return st in SETTLED_STATES or bool(st and h.get("attempt") and h.get("attempt") != attempt)
+
+
+def write_nofollow(root: Path, rel: str, data: bytes) -> None:
+    """Write `data` as a new file at `root/rel`, opening every directory below `root` without following a link
+    and creating the file exclusively: a link anywhere on the path is OSError, never a write elsewhere."""
+    parts = rel.split("/")
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for part in parts[:-1]:
+            try:
+                os.mkdir(part, 0o755, dir_fd=fd)
+            except FileExistsError:
+                pass
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        try:
+            os.unlink(parts[-1], dir_fd=fd)
+        except FileNotFoundError:
+            pass
+        out = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644,
+                      dir_fd=fd)
+        with os.fdopen(out, "wb") as f:
+            f.write(data)
+    finally:
+        os.close(fd)
+
+
 def stamp_text(text: str, section: str, verified: str, quality: str) -> str:
     """The TODO with section `section` stamped: its implementation-order box flipped to [x] and the two stamp
     lines appended to its body. ValueError when the section, its row or an open box is missing, when the
@@ -1252,6 +1290,8 @@ class Live(Cycle):
                     bus(self.repo, "integrate-reject", h["id"], "--stage", str(h.get("reject_stage") or "stamp"),
                         "--reason", str(h.get("reject_reason") or "rejected"), "--attempt", attempt,
                         "--tree", str(h.get("attempt_tree") or self.wt))   # the tree the attempt is bound to
+                elif not settled_elsewhere(h, attempt):    # positive evidence only, as at begin
+                    unsettled.append(f"{h['id']}: its record shows neither an outcome nor a step to finish")
             except BusRefused as exc:
                 if exc.code != BUS_STALE:              # stale: the member already moved on, which settles it
                     unsettled.append(f"{h['id']}: {exc}")
@@ -1267,6 +1307,7 @@ class Live(Cycle):
     def _undo(self, sha: str) -> None:
         git(self.wt, "cherry-pick", "--abort", check=False)
         git(self.wt, "reset", "--quiet", "--hard", sha)
+        git(self.wt, "clean", "-ffdxq")
 
     def member(self, h: dict) -> bool:
         """Begin, pick, record, import, copy the rows, stamp, sync the plan and commit one handoff on the
@@ -1341,12 +1382,12 @@ class Live(Cycle):
             self._undo(prev)
             self._reject(h, "stamp", f"{todo} section {section} cannot be stamped: {exc}")
             return False
-        manifest = self.wt / REVIEWS / "manifest.jsonl"
-        manifest.parent.mkdir(parents=True, exist_ok=True)
-        with open(manifest, "a", encoding="utf-8") as fh:   # the hook reads the section's receipts at this root
-            fh.writelines(json.dumps(r, sort_keys=True) + "\n" for r in rows)
         msg = f"integrator: stamp {todo} section {section} (handoff {hid})\n"
         try:
+            # The hook reads the section's receipts at this root. Written fresh, never followed through a link
+            # an earlier member's tools may have left (the tree was reset and cleaned after that member).
+            write_nofollow(self.wt, f"{REVIEWS}/manifest.jsonl",
+                           "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows).encode("utf-8"))
             sync = self._sandboxed(self.plan_sync)
             if sync.returncode != 0:
                 self._undo(prev)
@@ -1366,7 +1407,14 @@ class Live(Cycle):
             return False
         # The gates ran above, sandboxed; the commit itself runs no hook (the empty hooks path).
         git(self.wt, "-c", f"core.hooksPath={self.hooks}", "commit", "-q", "--no-verify", "-m", msg.strip())
+        self._scrub()                              # what this member's tools left is not the next member's tree
         return True
+
+    def _scrub(self) -> None:
+        """The candidate exactly at HEAD: tracked paths restored (a link a tool put in place of a directory
+        included) and every untracked or ignored file removed, the receipt copy with it."""
+        git(self.wt, "reset", "--quiet", "--hard", "HEAD")
+        git(self.wt, "clean", "-ffdxq")
 
     def _sandboxed(self, argv: list[str]) -> subprocess.CompletedProcess:
         """Candidate code (the plan sync, a commit hook) in the check sandbox, its whole process group bounded:

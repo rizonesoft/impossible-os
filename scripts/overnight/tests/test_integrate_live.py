@@ -529,6 +529,8 @@ def test_the_lane_check_reads_the_bus_through_a_read_only_lock(live):
 @pytest.mark.skipif(not integrate.shutil.which("bwrap"), reason="needs bwrap")
 def test_a_stamp_through_the_real_sandbox_runs_the_lane_check_and_cannot_write_mains_receipts(live):
     hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "w1")
+    _main_commit(live["primary"], "todo/implementation-plan.md", "plan\n")     # what the real sync rewrites
+    git(live["primary"], "push", "-q", "origin", "main")
     manifest = live["primary"] / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
     hooks = live["tmp"] / "real-hooks"
     hooks.mkdir()
@@ -537,16 +539,21 @@ def test_a_stamp_through_the_real_sandbox_runs_the_lane_check_and_cannot_write_m
     # is masked inside the sandbox).
     pre.write_text(f"#!/bin/sh\nexec {sys.executable} scripts/lanes.py check-staged\n")
     pre.chmod(0o755)
+    cm = hooks / "commit-msg"                      # reads the host-owned message from inside the sandbox
+    cm.write_text("#!/bin/sh\ngrep -q '^integrator: stamp ' \"$1\"\n")
+    cm.chmod(0o755)
     lv = make(live)
     lv.commit_hooks = hooks
     lv.sandbox = "auto"
     # A plan tool that tries to append to main's receipts: the read-only mount refuses it, so it fails the stamp
     # only if the write went through.
-    lv.plan_sync = [sys.executable, "-c", f"import sys\ntry:\n    open({str(manifest)!r}, 'a').write('x')\n"
-                    "except OSError:\n    sys.exit(0)\nsys.exit(3)"]
+    lv.plan_sync = [sys.executable, "-c", f"import sys, pathlib\ntry:\n    open({str(manifest)!r}, 'a').write('x')\n"
+                    "except OSError:\n    pathlib.Path('todo/implementation-plan.md').write_text('synced')\n    sys.exit(0)\nsys.exit(3)"]
     res = lv.build(ready(live))
     assert res["members"] == [hid], handoffs(live)[hid].get("reject_reason")
     assert manifest.read_bytes().endswith(b"\n")                  # the import's rows, and nothing appended after
+    # The plan change the sync made is part of the stamp commit.
+    assert git(live["wt"], "show", f"{res['candidate']}:todo/implementation-plan.md").stdout == "synced"
 
 
 def test_a_begin_whose_record_shows_neither_outcome_keeps_the_journal(live, monkeypatch):
@@ -597,3 +604,62 @@ def test_an_unclosed_fence_is_a_stamp_refusal_of_that_member_and_the_clean_one_b
     assert out["members"] == [clean]
     h = handoffs(live)[bad]
     assert h["state"] == "rejected" and h["reject_stage"] == "stamp" and "structurally" in h["reject_reason"]
+
+
+def test_a_link_the_first_members_tools_leave_cannot_redirect_the_second_receipt_copy(live):
+    first = worker(live, "lane-1", "int k(void) { return 7; }\n", "v1")
+    second = worker(live, "lane-2", "int u(void) { return 2; }\n", "v2")
+    target = live["tmp"] / "precious.jsonl"
+    target.write_text("keep me\n")
+    reviews = live["wt"] / ".claude" / "overnight" / "reviews"
+    lv = make(live)
+    # The plan tool of whichever member runs first swaps the candidate's receipt copy for a link to the target.
+    flag = live["tmp"] / "swapped"
+    elsewhere = live["tmp"] / "elsewhere"
+    elsewhere.mkdir()
+    # Once, after its own gate passed: the receipt directory becomes a link to a directory outside the
+    # candidate, its copy pointing at the target. The next member's copy must neither follow it nor fail on it.
+    swap = live["tmp"] / "swap.py"
+    swap.write_text(f"import os, pathlib, shutil\nr = pathlib.Path({str(reviews)!r})\n"
+                    f"f = pathlib.Path({str(flag)!r})\n"
+                    "if not f.exists():\n    f.write_text('1')\n    shutil.rmtree(r)\n"
+                    f"    os.symlink({str(target)!r}, {str(elsewhere / 'manifest.jsonl')!r})\n"
+                    f"    os.symlink({str(elsewhere)!r}, r)\n")
+    hooks = live["tmp"] / "swap-hooks"
+    hooks.mkdir()
+    (hooks / "pre-commit").write_text(f"#!/bin/sh\nset -e\n{live['stamp_hooks'] / 'pre-commit'}\n"
+                                      f"{sys.executable} {swap}\n")
+    (hooks / "pre-commit").chmod(0o755)
+    lv.commit_hooks = hooks
+    out = lv.build(ready(live))
+    assert sorted(out["members"]) == sorted([first, second])
+    assert target.read_text() == "keep me\n" and sorted(x.name for x in elsewhere.iterdir()) == ["manifest.jsonl"]
+
+
+def test_write_nofollow_refuses_a_link_on_the_path_and_replaces_a_link_at_the_name(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "a").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(OSError):
+        integrate.write_nofollow(root, "a/f", b"x")
+    assert not (outside / "f").exists()
+    (root / "b").mkdir()
+    (root / "b" / "f").symlink_to(outside / "g")
+    integrate.write_nofollow(root, "b/f", b"y")
+    assert (root / "b" / "f").read_bytes() == b"y" and not (outside / "g").exists()
+
+
+def test_a_restart_keeps_the_journal_while_a_member_record_shows_no_outcome(live, monkeypatch):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "z1")
+    integrate.write_journal(live["state_i"], {"attempt": "a-z", "base": "0" * 40, "state": "building",
+                                              "members": [{"id": hid}]})
+    real = integrate.read_handoffs
+    monkeypatch.setattr(integrate, "read_handoffs", lambda repo: {hid: {"id": hid}})   # an id-only record
+    with pytest.raises(integrate.Refused, match="neither an outcome"):
+        make(live).reconcile()
+    assert (live["state_i"] / "batch.json").exists()
+    monkeypatch.setattr(integrate, "read_handoffs", real)
+    make(live).reconcile()                         # the real record is ready: settled, the journal goes
+    assert not (live["state_i"] / "batch.json").exists()
