@@ -1084,3 +1084,81 @@ def test_a_sigterm_unwinds_and_ends_the_running_git_group(tmp_path):
             proc.kill()
             proc.wait()
     assert _gone_soon(int(pidfile.read_text()))
+
+
+# ------------------------------------------------------------------------------- completion pass regressions
+
+def test_a_fifo_in_place_of_the_ledger_is_unreadable_and_frees_the_lock(fx):
+    import signal
+
+    class Hung(Exception):
+        pass
+
+    def hung(*_):
+        raise Hung("the ledger read blocked")
+
+    state = fx["state"]
+    state.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(state / integrate.LEDGER)
+    old = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(10)
+    try:
+        assert integrate.read_ledger(state) == ([], 1)
+        with pytest.raises(integrate.Refused):
+            Checks(fx).cycle().run([handoff(fx, "H", {"docs/n.md": "n\n"})])
+        with integrate.single_instance(state):
+            pass
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def test_a_landing_reverted_on_main_fails_the_record(fx):
+    state = fx["state"]
+    records, hos = _disagreeing_ledger(state)
+    records = records[:-1] + [_obs("h10", "land")]                 # eleven agreements as the bus stands
+    integrate.write_ledger(state, records)
+    assert _cmp(state, hos)["passes"] is True
+    obs, bad = integrate.read_ledger(state)
+    rec = integrate.compare(obs, hos, unreadable=bad, reverted={"h3"})
+    assert rec["passes"] is False and [r["handoff"] for r in rec["disagreements"]] == ["h3"]
+    fail = [_obs(f"h{i}", "land") for i in range(10)] + [_obs("h10", "fail", reason="check")]
+    assert integrate.compare(fail, hos, reverted={"h10"})["rows"][-1]["result"] == "agree"
+
+
+def test_reverts_are_read_from_the_fetched_main(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    landed = commit(repo, {"docs/landed.md": "x\n"}, "integrate H")
+    kept = commit(repo, {"docs/kept.md": "y\n"}, "integrate K")
+    hos = {"H": {"state": "landed", "pre_integration_main_sha": pre, "main_sha": landed},
+           "K": {"state": "landed", "pre_integration_main_sha": landed, "main_sha": kept}}
+    assert integrate.reverted_handoffs(repo, hos) == (set(), 0)     # read from origin/main: nothing reverted
+    git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    assert integrate.reverted_handoffs(repo, hos) == (set(), 1)     # no fetched main: outcome unknown
+    git(repo, "revert", "--no-edit", landed)
+    git(repo, "update-ref", integrate.BASE_REF, git(repo, "rev-parse", "HEAD"))
+    assert integrate.reverted_handoffs(repo, hos) == ({"H"}, 0)
+
+
+def test_the_cli_cycle_reads_the_bus_and_leaves_it_and_the_remote_alone(fx, monkeypatch, capsys):
+    c = handoff(fx, "C", {"docs/x.md": "theirs\n"})
+    f = handoff(fx, "F", {"scripts/BROKEN": "x\n"})
+    ok = handoff(fx, "L", {"docs/new.md": "new\n"})
+    done = dict(handoff(fx, "D", {"docs/d.md": "d\n"}), state="landed")
+    advance_main(fx, {"docs/x.md": "ours\n"})
+    bus = lanes.bus_dir()
+    recs = {h["id"]: {k: v for k, v in h.items() if k != "id"} for h in (c, f, ok, done)}
+    (bus / "handoffs.json").write_text(json.dumps({"version": 1, "handoffs": recs}))
+    lanes_state = lambda: {p.name: p.read_bytes() for p in bus.iterdir() if p.is_file() and p.name != "bus.lock"}
+    before = lanes_state()
+    tip = git(fx["origin"], "rev-parse", "main")
+    checks = Checks(fx, rule=lambda wt, label: (wt / "scripts" / "BROKEN").exists())
+    real = integrate.Cycle
+    monkeypatch.setattr(integrate, "Cycle", lambda repo, wt, state, sandbox: real(repo, wt, state, [], runner=checks))
+    monkeypatch.chdir(fx["repo"])
+    assert integrate.main(["cycle", "--worktree", str(fx["wt"])]) == 0
+    made = json.loads(capsys.readouterr().out)["observations"]
+    assert verdicts(made) == {"C": ("reject", "conflict"), "F": ("fail", "check"), "L": ("land", "checks green")}
+    assert lanes_state() == before                               # bus.lock is the bus's own reader lock
+    assert git(fx["origin"], "rev-parse", "main") == tip

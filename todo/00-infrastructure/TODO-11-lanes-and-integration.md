@@ -463,7 +463,7 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
 
 **Test checkpoint:** on a fixture bus with three ready handoffs (one conflicting, one failing its tier, one clean) one shadow cycle records land, reject and fail for them, touches neither the bus nor the remote, and live mode is refused.
 
-> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_integrate.py` (19 tests; the bwrap boundary test runs where `bwrap` can create a namespace), and `test_four_lanes.py -k straight_from_ready` for the rejection base; both run in `scripts/overnight/tests/run-all.sh`.
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_integrate.py` (the bwrap boundary tests run where `bwrap` can create a namespace), and `test_four_lanes.py -k straight_from_ready` for the rejection base; both run in `scripts/overnight/tests/run-all.sh`.
 
 - [x] A shadow reset can overwrite another checkout’s staged work
   - P1, plan pass at `20b521f1e`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:455-456`
@@ -624,6 +624,23 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
   - The common-dir lookup keeps the lane module's 10-second cap under the clock (`test_the_common_dir_lookup_keeps_its_short_limit`).
 - [x] Closing performance pass at `966186978` (one P1), fixed
   - Ctrl-C or SIGTERM ends and reaps the running git group before the cycle lock is released (`test_an_interrupted_git_call_ends_its_group_before_unwinding`, `test_a_sigterm_unwinds_and_ends_the_running_git_group`).
+
+- [x] [plan-delivery] A FIFO in place of the ledger hangs the integrator
+  - P1, completion pass at `8750e79f9`, `scripts/overnight/integrate.py:693-698`
+  - Recommendation: Open the ledger nonblocking, verify with `fstat` that the opened descriptor is a regular file, and classify other file types as unreadable. Add a bounded FIFO regression that also verifies the cycle lock is released.
+  - Fixed: the ledger is opened non-blocking and must be a regular file, else it is unreadable (`test_a_fifo_in_place_of_the_ledger_is_unreadable_and_frees_the_lock`).
+- [x] [plan-delivery] A post-landing revert still counts toward the ten agreements
+  - P2, completion pass at `8750e79f9`, `scripts/overnight/integrate.py:782-790`
+  - Recommendation: Feed post-landing revert evidence into the report, using the recorded integration commits and a pinned main tip or a durable runner outcome. Test nine agreements plus one landed-then-reverted handoff and require the report to fail.
+  - Fixed: a landing whose integration commits a `git revert` on the fetched main undoes counts as rolled back, and no fetched main makes the record unreadable (`test_a_landing_reverted_on_main_fails_the_record`, `test_reverts_are_read_from_the_fetched_main`).
+- [x] [plan-delivery] The three-handoff checkpoint bypasses the bus it claims to exercise
+  - P3, completion pass at `8750e79f9`, `scripts/overnight/tests/test_integrate.py:128-138`
+  - Recommendation: Store the three ready handoffs and one non-ready control on the fixture bus, invoke the `cycle` entry point, and assert the emitted verdicts, unchanged bus records and unchanged remote tip. Keep the deterministic check runner for this test.
+  - Fixed: the checkpoint runs the `cycle` entry point over three ready handoffs and a landed control on the fixture bus (`test_the_cli_cycle_reads_the_bus_and_leaves_it_and_the_remote_alone`).
+- [x] [record] The section records 19 tests, but the candidate collects 74
+  - P3, completion pass at `8750e79f9`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:466`
+  - Recommendation: Correct the count to 74 for this revision, or omit the count and retain the runnable command and conditional bwrap coverage.
+  - Fixed: the test-runner note names the command and drops the count.
 
 ## 21. The runner hands integration to the integrator
 

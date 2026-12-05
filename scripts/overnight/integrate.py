@@ -20,8 +20,10 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -690,10 +692,17 @@ def read_ledger(state: Path, oid_len: int | None = None) -> tuple[list[dict], in
     its records, or the whole ledger is one unreadable item and no observation is used: a cut, a lost record
     or an edited byte all fail the record (fail closed, todo/answers.md Q109). A whole document then still
     needs each record to be well formed."""
-    try:
-        text = (state / LEDGER).read_text(encoding="utf-8")
+    try:                                       # never blocks: a FIFO in its place must not hold the cycle lock
+        fd = os.open(state / LEDGER, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
     except FileNotFoundError:                  # first use, unless a history was started or an old one exists
         return [], int((state / STARTED).exists() or (state / LEGACY).exists())
+    except OSError:
+        return [], 1
+    try:
+        with open(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return [], 1
+            text = f.read().decode("utf-8")
     except (OSError, UnicodeDecodeError):
         return [], 1
     try:
@@ -749,7 +758,41 @@ def read_handoffs(repo: Path) -> dict[str, dict]:
     return {hid: dict(h, id=hid) for hid, h in (data.get("handoffs") or {}).items()}
 
 
-def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int = 0) -> dict:
+REVERT_RE = re.compile(r"This reverts commit ([0-9a-f]{7,64})")
+
+
+def reverted_handoffs(repo: Path, handoffs: dict[str, dict]) -> tuple[set[str], int]:
+    """The landed handoffs one of whose integration commits (pre_integration_main_sha..main_sha) a later
+    commit on the fetched main reverts, and 1 when there are landings but no fetched main to read (their
+    outcome is then unknown, so the record cannot pass). Read from git revert messages on that main."""
+    landed = {hid: h for hid, h in handoffs.items()
+              if h.get("state") == "landed" and h.get("pre_integration_main_sha") and h.get("main_sha")}
+    if not landed:
+        return set(), 0
+    tip = ""
+    for ref in (BASE_REF, "refs/remotes/origin/main"):
+        tip = git(repo, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}", check=False).stdout.strip()
+        if tip:
+            break
+    if not tip:
+        return set(), 1
+    log = git(repo, "log", "--grep=This reverts commit", "--format=%B", tip).stdout
+    undone = set(REVERT_RE.findall(log))
+    if not undone:
+        return set(), 0
+    out = set()
+    for hid, h in landed.items():
+        r = git(repo, "rev-list", f"{h['pre_integration_main_sha']}..{h['main_sha']}", check=False)
+        if r.returncode != 0:
+            out.add(hid)                       # its landing cannot be read: count it as not standing
+            continue
+        if any(c.startswith(u) for c in r.stdout.split() for u in undone):
+            out.add(hid)
+    return out, 0
+
+
+def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int = 0,
+            reverted: set[str] | frozenset = frozenset()) -> dict:
     """The shadow record against the runner's outcomes. A handoff counts once, through its observation on the
     base the runner decided on; see the rules in the design's Quality bar and todo/answers.md Q109."""
     rows = []
@@ -761,6 +804,9 @@ def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int
         state = h.get("state")
         if state not in ("landed", "rejected"):
             continue
+        if hid in reverted:                    # landed, then rolled back on main: the runner's last word
+            state = "reverted"
+        undone = state in ("rejected", "reverted")
         mine = by_handoff.get(hid, [])
         seen = [o for o in mine if o.get("head_sha") == h.get("head_sha")]
         if len(seen) != len(mine):             # a resubmission gets a new id, so another head is damaged evidence
@@ -775,20 +821,20 @@ def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int
         row = {"handoff": hid, "outcome": state, "landing_mode": mode if state == "landed" else None}
         if not on_base:
             land = any(o["verdict"] == "land" for o in seen)
-            row["result"] = "unresolved" if (state == "rejected" and land) else "uncounted"
+            row["result"] = "unresolved" if (undone and land) else "uncounted"
             row["why"] = "no observation on the base the runner decided on"
             rows.append(row)
             continue
         o = on_base[-1]
         row.update(verdict=o["verdict"], reason=o.get("reason"), solo=o.get("solo"))
         if o["verdict"] == "land":
-            if state == "rejected":
+            if undone:
                 row["result"] = "disagree"
             elif o.get("solo") or mode != "adapted":
                 row["result"] = "agree"
             else:
                 row["result"], row["why"] = "uncounted", "a batch land against an adapted landing"
-        elif state == "rejected":
+        elif undone:
             row["result"] = "agree"
         elif o["verdict"] == "reject" and o.get("reason") == "conflict" and mode == "adapted":
             row["result"] = "stricter"
@@ -877,7 +923,8 @@ def _compare(state: Path, repo: Path) -> dict:
     with single_instance(state):
         obs, bad = read_ledger(state, {"sha1": 40, "sha256": 64}.get(fmt))
         handoffs = read_handoffs(repo)
-    return compare(obs, handoffs, unreadable=bad)
+        reverted, unknown = reverted_handoffs(repo, handoffs)
+    return compare(obs, handoffs, unreadable=bad + unknown, reverted=reverted)
 
 
 if __name__ == "__main__":
