@@ -881,21 +881,26 @@ Section 20 (The scripted integrator's shadow cycle) stopped its review chain (th
   - P2, round pass at `1c2e10d6d`, `scripts/overnight/integrate.py:261-274`
   - Recommendation: Preserve Git's distinction between absent and empty values when emitting retained settings. Round-trip both through git config --bool and assert that their effective values are unchanged.
   - Fixed in bba8df8aa: the rewritten repository config keeps a bare key bare, checked through `git config --bool` (`test_the_candidate_config_keeps_settings_and_drops_every_remote`).
-- [ ] Cancellation during Git startup escapes group cleanup
+- [x] Cancellation during Git startup escapes group cleanup
   - P1, reconciliation pass at `fa8d0f6bb`, `scripts/overnight/integrate.py:117-123`
   - Recommendation: Defer cancellation across child startup until the parent owns the process handle and has installed cleanup. Exercise both SIGINT and SIGTERM at that boundary and verify the group is gone before another cycle acquires the lock.
-- [ ] Report prefers the previous cycle's tip over a fetched rollback
+  - Fixed: SIGINT and SIGTERM are blocked from before the fork until the cleanup owns the process, and git starts with the caller's mask (`test_a_stop_while_git_starts_still_ends_its_group`, both signals).
+- [x] Report prefers the previous cycle's tip over a fetched rollback
   - P2, reconciliation pass at `fa8d0f6bb`, `scripts/overnight/integrate.py:772-779`
   - Recommendation: Pin the authoritative main tip for the report and require it to contain each counted landing. Treat an unavailable or inconsistent tip as unresolved. Test a report after origin/main advances with BASE_REF still at the pre-landing commit.
-- [ ] The repository's own rollback command is invisible to the report
+  - Fixed: the record reads only the fetched main and needs it to contain each landing; otherwise the landing is undecided (`test_a_stale_cycle_base_never_hides_a_rollback_on_the_fetched_main`).
+- [x] The repository's own rollback command is invisible to the report
   - P2, reconciliation pass at `fa8d0f6bb`, `scripts/overnight/integrate.py:779-782`
   - Recommendation: Read durable rollback evidence from the supervisor or verify the tracked integration changes against the pinned tip. Exercise the supervisor's actual batch message in the ten-handoff regression.
-- [ ] An unreadable landing range becomes affirmative rollback evidence
+  - Fixed: the record reads content, not messages: each recorded commit is reverted on the tip with `git merge-tree` (`test_the_supervisors_batch_rollback_counts_as_a_revert`).
+- [x] An unreadable landing range becomes affirmative rollback evidence
   - P2, reconciliation pass at `fa8d0f6bb`, `scripts/overnight/integrate.py:785-788`
   - Recommendation: Propagate the failed range lookup as an unresolved outcome that blocks the gate for every verdict. Cover both shadow fail and shadow land with an unavailable landing object.
-- [ ] Reverting an unrelated commit can reverse a handoff's recorded outcome
+  - Fixed: an unreadable or unpublished landing is undecided and blocks the gate (`test_an_unreadable_or_unpublished_landing_is_undecided`).
+- [x] Reverting an unrelated commit can reverse a handoff's recorded outcome
   - P2, reconciliation pass at `fa8d0f6bb`, `scripts/overnight/integrate.py:784-790`
   - Recommendation: Resolve the commits belonging to the handoff using its recorded integration SHAs and the bus's landing evidence. Test a landing range containing an independent commit that is subsequently reverted.
+  - Fixed: only the handoff's own recorded commits on its landing count (`test_reverting_an_unrelated_commit_in_the_range_leaves_the_landing_standing`, `test_abandoned_picks_of_a_rebuilt_candidate_are_not_the_landing`).
 
 ## 27. The lane bus serves an integrator checkout
 
