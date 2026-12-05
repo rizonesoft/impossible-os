@@ -25,5 +25,17 @@ class LoopAlerts(unittest.TestCase):
         self.assertEqual(record.loop_alerts("main", subjects), [])
 
 
+class InfraShareTest(unittest.TestCase):
+    def test_infra_over_a_third_alerts(self):
+        a = record.infra_share_alerts({"todo/00-infrastructure/TODO-11-x.md#27": 15, "todo/01-boot-platform/TODO-01-y.md#22": 10})
+        self.assertEqual(a, ["ALERT product-first? 15/25 review passes in 24 h on 00-infrastructure"])
+
+    def test_product_majority_is_silent(self):
+        self.assertEqual(record.infra_share_alerts({"todo/00-infrastructure/T.md#1": 5, "todo/08-graphics-ui/T.md#2": 20}), [])
+
+    def test_few_passes_are_silent(self):
+        self.assertEqual(record.infra_share_alerts({"todo/00-infrastructure/T.md#1": 10}), [])
+
+
 if __name__ == "__main__":
     unittest.main()

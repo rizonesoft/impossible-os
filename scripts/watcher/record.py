@@ -89,6 +89,15 @@ def review_passes(since: int) -> dict:
     return dict(c)
 
 
+def infra_share_alerts(passes: dict) -> list[str]:
+    """Product first (CLAUDE.md Operating Mandate): machinery waits while it takes over a third of the passes."""
+    total = sum(passes.values())
+    infra = sum(n for k, n in passes.items() if "/00-infrastructure/" in k)
+    if total >= 20 and infra * 3 > total:
+        return [f"ALERT product-first? {infra}/{total} review passes in 24 h on 00-infrastructure"]
+    return []
+
+
 def main() -> int:
     try:
         start = int((D / "start_epoch").read_text().strip())
@@ -138,6 +147,8 @@ def main() -> int:
     for sec, n in snap["passes_24h"].items():
         if n >= 20:
             print(f"ALERT spiral? {sec} has {n} review passes in 24 h")
+    for a in infra_share_alerts(snap["passes_24h"]):
+        print(a)
     for ln, v in lanes.items():
         base = max(v["last_commit"], start)
         if live.get(ln) == "live" and now - base > 3 * 3600:
