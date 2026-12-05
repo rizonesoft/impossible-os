@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -108,7 +109,19 @@ def git(cwd: Path, *args: str, check: bool = True, timeout: float = GIT_SECS) ->
         if left <= 0:
             raise subprocess.TimeoutExpired(["git", *args], 0)
         timeout = min(timeout, left)
-    r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=timeout)
+    argv = ["git", "-C", str(cwd), *args]
+    # Its own process group, ended whole on timeout: subprocess.run would end only git itself, and a child it
+    # started (cherry-pick --abort runs reset --merge) could keep writing the index the recovery then resets.
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          start_new_session=True) as proc:  # LIFECYCLE-WAIVER: one git call, waited on here
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            raise subprocess.TimeoutExpired(argv, timeout) from None
+    r = subprocess.CompletedProcess(argv, proc.returncode, out, err)
     if check and r.returncode != 0:
         raise RuntimeError(f"git {' '.join(args[:3])} failed ({r.returncode}): {r.stderr.strip()[:300]}")
     return r
@@ -150,7 +163,8 @@ def _worktrees(repo: Path) -> list[dict]:
 def lane_worktrees(repo: Path) -> list[Path]:
     """Every lane's worktree (the primary checkout included), read from the lane map. A map that cannot be read
     refuses the cycle: an unknown set of checkouts cannot be protected."""
-    common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
+    common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir",
+                      timeout=lanes.GIT_SECS).stdout.strip())
     try:                                       # the common dir read through git(), so the candidate clock bounds it
         return list(lanes.lane_trees(lanes.working_map(repo), repo, common=common))
     except (lanes.LaneError, OSError, ValueError, KeyError) as exc:

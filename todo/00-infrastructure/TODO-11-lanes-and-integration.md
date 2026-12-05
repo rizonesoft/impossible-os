@@ -619,6 +619,9 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
 - [x] Fourth performance pass at `bcc9f5945` (one P1, two P2), all fixed
   - The reset clears an `index.lock` or `HEAD.lock` a killed git call left, since the cycle owns the worktree and holds the single-instance lock (`test_a_lock_left_by_a_killed_git_call_does_not_stop_the_next_cycle`).
   - The ownership check reads the common dir through the clocked `git()` (`test_the_ownership_check_reads_the_common_dir_through_the_clock`), and a range diff keeps its 60-second cap (`test_a_range_diff_keeps_its_own_short_limit`).
+- [x] Fifth performance pass at `4958c5f89` (one P1, one P2), both fixed
+  - Every git call runs in its own process group, ended whole on timeout, so no child of a timed-out call is still writing when the reset clears its lock (`test_a_git_timeout_ends_the_children_git_started`).
+  - The common-dir lookup keeps the lane module's 10-second cap under the clock (`test_the_common_dir_lookup_keeps_its_short_limit`).
 
 ## 21. The runner hands integration to the integrator
 

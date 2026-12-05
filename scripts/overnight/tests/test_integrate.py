@@ -932,8 +932,8 @@ def test_a_slow_first_assembly_spends_the_candidate_budget(fx, monkeypatch):
 
 def test_no_git_call_starts_past_the_candidate_clock(fx, monkeypatch):
     calls = []
-    real = subprocess.run
-    monkeypatch.setattr(integrate.subprocess, "run", lambda *a, **k: calls.append(a) or real(*a, **k))
+    real = subprocess.Popen
+    monkeypatch.setattr(integrate.subprocess, "Popen", lambda *a, **k: calls.append(a) or real(*a, **k))
     with integrate.candidate_clock(time.monotonic() - 1), pytest.raises(subprocess.TimeoutExpired):
         integrate.tree_dirty(fx["wt"], H("x"))
     assert calls == []
@@ -997,3 +997,35 @@ def test_a_range_diff_keeps_its_own_short_limit(fx, monkeypatch):
                                                             and seen.append(k.get("timeout"))) or real(*a, **k))
     Checks(fx).cycle().run([h])
     assert seen and all(t == integrate.PATHS_SECS for t in seen)
+
+
+def test_a_git_timeout_ends_the_children_git_started(tmp_path):
+    git(tmp_path, "init", "-q")
+    pidfile = tmp_path / "child.pid"
+    alias = f"alias.slow=!sh -c 'sleep 20 & echo $! > {pidfile}; wait'"
+    began = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        integrate.git(tmp_path, "-c", alias, "slow", timeout=1)
+    assert time.monotonic() - began < 5                          # a surviving child would hold the pipes open
+    pid = int(pidfile.read_text())
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the child git started outlived the timeout")
+
+
+def test_the_common_dir_lookup_keeps_its_short_limit(fx, monkeypatch):
+    seen = []
+    real = integrate.git
+    monkeypatch.setattr(integrate, "git", lambda *a, **k: ("--git-common-dir" in a and seen.append(k.get("timeout")))
+                        or real(*a, **k))
+    monkeypatch.setattr(integrate, "lane_worktrees", REAL_LANE_WORKTREES)
+    (fx["repo"] / ".conclave").mkdir()
+    shutil.copy(ROOT / ".conclave" / "lanes.toml", fx["repo"] / ".conclave" / "lanes.toml")
+    integrate.lane_worktrees(fx["repo"])
+    assert seen == [lanes.GIT_SECS]
