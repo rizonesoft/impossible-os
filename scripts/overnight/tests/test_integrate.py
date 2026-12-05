@@ -1492,6 +1492,42 @@ def test_a_later_pick_refining_the_same_line_composes_with_the_first(fx):
     assert _outcomes(repo, {"H": _landed(pre, second, first, second)}) == (set(), {})
 
 
+def test_a_pick_undoing_main_s_edit_is_not_dropped_by_equal_endpoints(fx):
+    repo = fx["repo"]
+    commit(repo, {"conf/setting": "A\n"}, "base")
+    pre = git(repo, "rev-parse", "main")
+    first = commit(repo, {"conf/setting": "B\n", "src/other.c": "o\n"}, "integrate H part 1")
+    commit(repo, {"conf/setting": "C\n"}, "runner: changes the setting")
+    second = commit(repo, {"conf/setting": "A\n"}, "integrate H part 2")
+    hos = {"H": _landed(pre, second, first, second)}
+    _publish(repo)
+    assert _outcomes(repo, hos) == (set(), {})
+    git(repo, "revert", "--no-edit", second)
+    _publish(repo)
+    undone, undecided = _outcomes(repo, hos)
+    assert not undone and set(undecided) == {"H"}
+
+
+def test_a_landing_read_that_times_out_leaves_the_others_decided(fx, monkeypatch):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    slow = commit(repo, {"src/slow.c": "s\n"}, "integrate S")
+    mid = git(repo, "rev-parse", "main")
+    fast = commit(repo, {"src/fast.c": "f\n"}, "integrate F")
+    git(repo, "revert", "--no-edit", fast)
+    _publish(repo)
+    real = integrate.git
+
+    def timing_out(cwd, *args, **kw):
+        if args[0] == "diff-tree" and slow in args[-1]:
+            raise subprocess.TimeoutExpired(["git", *args], 1)
+        return real(cwd, *args, **kw)
+    monkeypatch.setattr(integrate, "git", timing_out)
+    hos = {"S": _landed(pre, slow, slow), "F": _landed(mid, fast, fast)}
+    undone, undecided = integrate.landing_outcomes(repo, hos, ["S", "F"])
+    assert undone == {"F"} and list(undecided) == ["S"] and "timed out" in undecided["S"]
+
+
 def test_an_undecided_landing_is_its_own_unresolved_row(fx):
     records = [_obs(f"h{i}", "land") for i in range(10)]
     hos = {}

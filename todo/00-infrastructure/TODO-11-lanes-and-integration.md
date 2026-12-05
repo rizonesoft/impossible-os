@@ -921,6 +921,15 @@ Section 20 (The scripted integrator's shadow cycle) stopped its review chain (th
   - Recommendation: Compose consecutive worker changes when one pick’s output entry equals the next pick’s input entry. Preserve boundaries where main changed the entry. Add a regression with two picks refining the same line followed by an unrelated edit elsewhere in the file.
   - Fixed: consecutive modifications that main did not touch between compose into one step (`test_a_later_pick_refining_the_same_line_composes_with_the_first`).
 
+- [x] [plan-delivery, record] Equal endpoints can hide a reverted worker pick
+  - P2, completion pass at `3a4b03aaf`, `scripts/overnight/integrate.py:894-895`
+  - Recommendation: Eliminate cancelling changes only within a continuous sequence of worker edits. Preserve boundaries where main changed the entry, and add a report regression where reverting the second pick leaves the other file standing and the handoff unresolved.
+  - Fixed: a path whose picks change it back is dropped only when nothing touched it between them (`test_a_pick_undoing_main_s_edit_is_not_dropped_by_equal_endpoints`).
+- [x] [plan-delivery, record] A timed-out landing read aborts the whole report
+  - P2, completion pass at `3a4b03aaf`, `scripts/overnight/integrate.py:1017-1018`
+  - Recommendation: Handle `TimeoutExpired` at the per-handoff boundary, record which read timed out, and continue with the pinned tip. Test a report with two observed landings where one Git read times out and the other still receives its verdict.
+  - Fixed: a timed-out read leaves only that landing undecided (`test_a_landing_read_that_times_out_leaves_the_others_decided`).
+
 ## 27. The lane bus serves an integrator checkout
 
 > **Spawned-by:** section 24 (split)

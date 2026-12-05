@@ -877,7 +877,8 @@ def _net_change(repo: Path, picks: list[str]) -> dict[str, list[tuple]]:
     """Each path the picks changed, with each touching pick's own (entry before, entry after) in landing order,
     an entry being (mode, object) or absent. The lane map's generated paths (the COUNT.md and README refresh
     main's hook folds into every commit) are left out, as the bus leaves them out; commits between the picks
-    are not part of it. A path the picks changed and changed back is left out too."""
+    are not part of it. A path the picks changed and changed back, with nothing else touching it between
+    them, is left out too."""
     spec = lane_bus._generated_pathspec(repo)
     net: dict[str, list[tuple]] = {}
     for c in picks:
@@ -892,7 +893,10 @@ def _net_change(repo: Path, picks: list[str]) -> dict[str, list[tuple]]:
             old = _ABSENT if set(old_mode) == {"0"} else (old_mode, old_obj)
             new = _ABSENT if set(new_mode) == {"0"} else (new_mode, new_obj)
             net.setdefault(path, []).append((old, new))
-    return {path: steps for path, steps in net.items() if steps[0][0] != steps[-1][1]}
+    # A path the picks changed and changed back is no change of theirs only when no other commit touched it
+    # between them; with main's edit in between, the endpoints match by chance and each step is judged.
+    return {path: steps for path, steps in net.items()
+            if steps[0][0] != steps[-1][1] or any(a[1] != b[0] for a, b in zip(steps, steps[1:]))}
 
 
 def _blob_id(data: bytes, fmt: str) -> str:
@@ -915,11 +919,11 @@ def _segments(steps: list[tuple]) -> list[tuple]:
 def _path_state(repo: Path, steps: list[tuple], now, fmt: str, added_broken: bool) -> str:
     """One changed path against the tip: "stands", "undone", "partial" (some steps each) or "unknown". An
     exact entry decides it. Otherwise the tip's mode must be the landed one (a mode put back or a different
-    kind of entry is never evidence), and each step (`_segments`) must agree: a creation stands only if nothing deleted the path or changed its
-    kind since the landing (`added_broken`, read for all such paths at once); a modification stands or is
-    undone when reapplying it or its inverse onto the tip is a clean `git merge-file` whose result is the tip's
-    own bytes. An edit main made between two picks is never part of a step. Nothing is written to the
-    repository. Anything else is unknown."""
+    kind of entry is never evidence), and each step (`_segments`) must agree: a creation stands only if
+    nothing deleted the path or changed its kind since the landing (`added_broken`, read for all such paths
+    at once); a modification stands or is undone when reapplying it or its inverse onto the tip is a clean
+    `git merge-file` whose result is the tip's own bytes. An edit main made between two picks is never part
+    of a step. Nothing is written to the repository. Anything else is unknown."""
     old, new = steps[0][0], steps[-1][1]
     if now == new:
         return "stands"
@@ -1016,6 +1020,8 @@ def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids,
                                  else "a path it changed cannot be read against main")
         except _Undecided as why:
             undecided[hid] = str(why)
+        except subprocess.TimeoutExpired as late:
+            undecided[hid] = f"reading its landing timed out (git {' '.join(map(str, late.cmd[1:4]))})"
     return undone, undecided
 
 
