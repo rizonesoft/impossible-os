@@ -1285,6 +1285,10 @@ Section 27 (The lane bus serves an integrator checkout) stopped its review chain
   - Fixed: a refused `--tree` is checked for a stale attempt first (`test_a_retired_checkout_of_an_archived_attempt_reads_stale`).
 - [x] The moving-ref regression accepts any refusal
   - P3, round at `fb6338ab8`; fixed: it asserts the liveness check got the proven B and T and the refusal names the changed batch path.
+- [x] A concurrent landing can leave its stored receipt unannounced
+  - P2, round 2 at `84b0340df`; fixed: done recognises a landing already on record before it reads the tip, and replays its receipt (`test_a_concurrent_landing_is_announced_even_after_main_moved`).
+- [x] A git timeout bypasses the archived-attempt check
+  - P2, round 2 at `84b0340df`; fixed: `_stale_first` also checks after a git timeout, and the CLI reports a timeout as exit 2 with a message (`test_a_git_timeout_during_verification_reads_stale_for_an_archived_attempt`).
 ---
 
 ## 31. Section 29's open findings

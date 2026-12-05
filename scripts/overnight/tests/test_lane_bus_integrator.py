@@ -7,6 +7,7 @@ worker through one recoverable transition, decide a rejection on a pinned publis
 rollback, and record the landing's own main-side commits."""
 import importlib
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -1086,6 +1087,55 @@ def test_main_moving_while_done_waits_for_its_final_lock_lands_nothing(four_repo
                    "--attempt", "a1"])
     assert rc == 2 and state == ["verified", "moved"], state
     assert _records(four_repo)[0][hid]["state"] == "integrating"
+
+
+def test_a_concurrent_landing_is_announced_even_after_main_moved(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, _base, _head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+    real_lock, state = bus.lanes.bus_lock, []
+    monkeypatch.setattr(bus, "_verify_landing_in_main", lambda *a, **k: state.append("verified") or "verified")
+
+    def lock(*a, **k):
+        if state == ["verified"]:                 # the other caller lands, then main moves on
+            state.append("landed")
+            _land_unnotified(four_repo, hid, "first caller")
+            tree = git(primary, "rev-parse", f"{tip}^{{tree}}").stdout.strip()
+            git(primary, "update-ref", "refs/heads/main",
+                git(primary, "commit-tree", tree, "-p", tip, "-m", "later").stdout.strip())
+        return real_lock(*a, **k)
+    monkeypatch.setattr(bus.lanes, "bus_lock", lock)
+    monkeypatch.chdir(primary)
+    rc = bus.main(["--repo-root", str(primary), "integrate-done", hid, "--main-sha", tip, "--tree", str(wt),
+                   "--attempt", "a1"])
+    ho = _records(four_repo)[0][hid]
+    assert rc == 0 and state == ["verified", "landed"], (rc, state)
+    assert ho["notified_at"] and ho["landed_note"] == "first caller" and ho["main_sha"] == "b" * 40
+
+
+@pytest.mark.parametrize("archived", [True, False])
+def test_a_git_timeout_during_verification_reads_stale_for_an_archived_attempt(four_repo, monkeypatch, capsys,
+                                                                              archived):
+    primary = four_repo["primary"]
+    hid, _base, _head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+
+    def slow(*a, **k):
+        if archived:
+            _archive_attempt(four_repo, hid)
+        raise subprocess.TimeoutExpired(["git", "log"], 30)
+    monkeypatch.setattr(bus, "_verify_landing_in_main", slow)
+    before = _records(four_repo)
+    monkeypatch.chdir(primary)
+    rc = bus.main(["--repo-root", str(primary), "integrate-done", hid, "--main-sha", tip, "--tree", str(wt),
+                   "--attempt", "a1"])
+    assert rc == (67 if archived else 2)          # a current attempt's timeout is a refusal, not a traceback
+    assert _records(four_repo)[1] == before[1]
+    assert ("timed out" in capsys.readouterr().err) is not archived
 
 
 @pytest.mark.parametrize("archived", [True, False])

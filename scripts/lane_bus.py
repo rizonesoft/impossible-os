@@ -213,12 +213,13 @@ def _stale_before(hid: str, attempt: str | None, snap: dict | None = None) -> No
 
 @contextlib.contextmanager
 def _stale_first(hid: str, attempt: str | None, snap: dict | None = None):
-    """Any BusError inside is reported as stale when the call's attempt has ended meanwhile."""
+    """Any BusError or git timeout inside is reported as stale when the call's attempt has ended meanwhile; for
+    a current attempt it propagates unchanged."""
     try:
         yield
     except BusStaleAttempt:
         raise
-    except BusError:
+    except (BusError, subprocess.TimeoutExpired):
         _stale_before(hid, attempt, snap)
         raise
 
@@ -4641,13 +4642,14 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
         _refuse_archived(handoff, args.handoff_id, getattr(args, "attempt", None))
         _same_attempt(handoff, handoff_snapshot, args.handoff_id)
         _refuse_pending_requeue(handoff, args.handoff_id)
-        if not retry_notify and (repo_root / ".git").exists():
-            # Under the lock the landing is written in: the verification above was for main_sha only.
+        retry_notify_now = (handoff.get("state") == "landed" and handoff.get("notified_at") is None)
+        if not retry_notify and not retry_notify_now and (repo_root / ".git").exists():
+            # Under the lock the landing is written in: the verification above was for main_sha only. A landing
+            # already on record owes only its notification, from its stored receipt, whatever main is now.
             tip_sha, tip_ref = _main_tip(repo_root, lane_map, main_ref)
             if tip_sha != main_sha:
                 raise BusError(f"{tip_ref} moved during landing verification ({main_sha[:12]} -> "
                                f"{tip_sha[:12]})")
-        retry_notify_now = (handoff.get("state") == "landed" and handoff.get("notified_at") is None)
         if handoff.get("state") != "integrating" and not retry_notify_now:
             raise BusError(f"handoff {args.handoff_id} changed state during verification")
         if handoff.get("head_sha") != handoff_snapshot.get("head_sha"):
@@ -5514,6 +5516,10 @@ def main(argv: list[str]) -> int:
     except (BusError, lanes.LaneError, lanes.BusContention, OSError, ValueError) as exc:
         print(json.dumps({"error": str(exc), "class": type(exc).__name__}), file=sys.stderr)
         return int(getattr(exc, "code", 2))
+    except subprocess.TimeoutExpired as exc:      # a git call past the command's deadline: a refusal, not a crash
+        print(json.dumps({"error": f"git timed out ({' '.join(map(str, exc.cmd or []))[:120]}); try again",
+                          "class": "TimeoutExpired"}), file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
