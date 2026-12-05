@@ -1105,3 +1105,27 @@ def test_a_recorded_disposition_for_an_older_head_is_never_sent(live):
     lv._settle(hid, handoffs(live)[hid], "why")
     assert handoffs(live)[hid]["state"] == "ready" and _inbox_fixes(live, "lane-1", hid) == 0
     assert hid not in lv.pending
+
+
+def test_a_replayed_rejection_that_writes_then_times_out_keeps_the_verified_survivor(live, monkeypatch):
+    bad = worker(live, "lane-2", "int u(void) { return 1; } /* REFUSE */\n", "n4")
+    clean = worker(live, "lane-1", "int k(void) { return 7; }\n", "n5")
+    real = integrate.subprocess.run
+    calls = []
+
+    def run(argv, *a, **kw):
+        if "integrate-reject" in argv and bad in argv:
+            calls.append(1)
+            if len(calls) == 1:                    # the first stalls before writing
+                raise integrate.subprocess.TimeoutExpired(argv, kw.get("timeout") or 0)
+            real(argv, *a, **kw)                   # the replay writes and notifies, then its answer is lost
+            raise integrate.subprocess.TimeoutExpired(argv, kw.get("timeout") or 0)
+        return real(argv, *a, **kw)
+    monkeypatch.setattr(integrate.subprocess, "run", run)
+    lv = make(live)
+    lv.plan_sync = [sys.executable, "-c",
+                    "import pathlib, sys; sys.exit(3 if 'REFUSE' in pathlib.Path('user/u.c').read_text() else 0)"]
+    out = lv.build(ready(live))
+    assert len(calls) == 2 and out["members"] == [clean]
+    assert handoffs(live)[bad]["state"] == "rejected" and _inbox_fixes(live, "lane-2", bad) == 1
+    assert not any("dispose" in m for m in integrate.read_journal(live["state_i"])["members"])

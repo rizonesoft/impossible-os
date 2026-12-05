@@ -1522,7 +1522,7 @@ class Live(Cycle):
         replayed. None once it is settled; otherwise why it is not, and the journal stays."""
         if not h:                                  # no record to settle it against: keep the journal for a person
             return f"{mid or '?'}: no such handoff on the bus"
-        attempt, intent = self.attempt, h.get("requeue_intent") or {}
+        attempt = self.attempt
         pend = self.pending.get(mid)
         if pend is not None:
             args = pend.get("args") if isinstance(pend, dict) else None
@@ -1538,10 +1538,15 @@ class Live(Cycle):
                 except subprocess.TimeoutExpired:
                     if clock_spent():
                         raise
-                    return f"{mid}: the bus did not answer the recorded {args[0]} in time"
-                self._pend(mid, None)
-                return None
+                    h = read_handoffs(self.repo).get(mid)   # it may have written before its answer was lost
+                    if not h or self._unwritten(h, args):
+                        return f"{mid}: the bus did not answer the recorded {args[0]} in time"
+                    pend = None                    # it wrote: what is left is read from the record below
+                if pend is not None:
+                    self._pend(mid, None)
+                    return None
             self._pend(mid, None)                  # it wrote (or the handoff moved on): the record says what is left
+        intent = h.get("requeue_intent") or {}
         step = journal_step(h, attempt)
         try:
             if step == "defer":
