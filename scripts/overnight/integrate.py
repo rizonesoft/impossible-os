@@ -822,21 +822,31 @@ def _worker_copies(repo: Path, h: dict, main_sha: str) -> list[str]:
         raise _Undecided("the worker or landing range cannot be read")
     if not worker.stdout.split():
         raise _Undecided("the worker range is empty")
-    by_patch: dict[str, str] | None = None
+    copies: dict[str, list[str]] | None = None
     out = []
-    for w in worker.stdout.split():
+    for w in worker.stdout.split():             # oldest first: each copy on the landing is used once, in order
         if _ancestor(repo, w, main_sha):
             out.append(w)
             continue
-        if by_patch is None:
-            by_patch = {}
+        if copies is None:
+            copies = {}
             for c in landing.stdout.split():
-                by_patch.setdefault(lane_bus._commit_patch_id(repo, c) or f"none:{c}", c)
-        pid = lane_bus._commit_patch_id(repo, w)
-        if not pid or pid not in by_patch:
+                if c not in out:
+                    copies.setdefault(_patch_id(repo, c), []).append(c)
+        mine = copies.get(_patch_id(repo, w)) or []
+        if not mine:
             raise _Undecided(f"worker commit {w[:12]} has no copy on the landing")
-        out.append(by_patch[pid])
+        out.append(mine.pop(0))
     return out
+
+
+def _patch_id(repo: Path, sha: str) -> str:
+    """The bus's own patch id for a commit; a read failure is undecided, an empty change matches nothing."""
+    try:
+        pid = lane_bus._commit_patch_id(repo, sha)
+    except (lane_bus.BusError, subprocess.SubprocessError, OSError) as exc:
+        raise _Undecided(f"cannot read the change of {sha[:12]} ({type(exc).__name__})") from None
+    return pid or f"empty:{sha}"
 
 
 def _landing_picks(repo: Path, h: dict, main_sha: str) -> list[str]:
@@ -869,26 +879,31 @@ def _net_change(repo: Path, picks: list[str]) -> dict[str, tuple]:
     return {path: (old, new) for path, (old, new) in net.items() if old != new}
 
 
-def _path_state(repo: Path, old, new, now) -> str:
-    """One changed path against the tip: "stands", "undone" or "unknown". An exact entry decides it; a path
-    changed since is decided by content: reapplying its change onto the tip changes nothing (stands), or
-    reapplying its inverse changes nothing (undone), each a clean `git merge-file`. An added file that still
-    exists stands; anything else (a deleted file back with other content, a conflict, a binary) is unknown."""
+def _path_state(repo: Path, path: str, old, new, now, main_sha: str, tip: str) -> str:
+    """One changed path against the tip: "stands", "undone" or "unknown". An exact entry decides it. Otherwise
+    the tip's mode must be the landed one (a mode put back or a different kind of entry is never evidence),
+    and then: a path the handoff added stands only if nothing deleted it or changed its kind since the landing;
+    a path it modified is decided by content, reapplying its change (stands) or its inverse (undone) onto the
+    tip being a clean `git merge-file` that changes nothing. Anything else is unknown."""
     if now == new:
         return "stands"
     if now == old:
         return "undone"
-    if now is _ABSENT or new is _ABSENT:
+    if now is _ABSENT or new is _ABSENT or now[0] != new[0]:
         return "unknown"
     if old is _ABSENT:
-        return "stands"
+        r = git(repo, "log", "--format=%H", "--diff-filter=DT", "--no-renames", f"{main_sha}..{tip}", "--", path,
+                check=False)
+        return "stands" if r.returncode == 0 and not r.stdout.strip() else "unknown"
 
     def unchanged(base: str, other: str) -> bool:
         r = git(repo, "merge-file", "--object-id", now[1], base, other, check=False)
         return r.returncode == 0 and r.stdout.strip() == now[1]
 
     fwd, inv = unchanged(old[1], new[1]), unchanged(new[1], old[1])
-    return "stands" if fwd and not inv else "undone" if inv and not fwd else "unknown"
+    if inv and not fwd:
+        return "undone" if old[0] == new[0] else "unknown"   # content undone, landed mode kept: not one answer
+    return "stands" if fwd and not inv else "unknown"
 
 
 def _tip_entries(repo: Path, tip: str) -> dict[str, tuple] | None:
@@ -928,7 +943,8 @@ def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids) -> tuple[set[st
             net = _net_change(repo, _landing_picks(repo, h, main_sha))
             if not net:
                 raise _Undecided("no change of its own on the landing")
-            states = {_path_state(repo, old, new, entries.get(path, _ABSENT)) for path, (old, new) in net.items()}
+            states = {_path_state(repo, path, old, new, entries.get(path, _ABSENT), main_sha, tip)
+                      for path, (old, new) in net.items()}
             if states == {"undone"}:
                 undone.add(hid)
             elif states != {"stands"}:

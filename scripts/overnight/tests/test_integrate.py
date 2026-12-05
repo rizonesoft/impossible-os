@@ -1320,6 +1320,72 @@ def test_a_damaged_fetched_tree_leaves_landings_undecided(fx):
         set(), {"H": "the fetched main's tree cannot be read"})
 
 
+def test_a_dropped_execute_bit_is_not_a_standing_landing(fx):
+    repo = fx["repo"]
+    commit(repo, {"scripts/run.sh": "echo a\n"}, "base")
+    pre = git(repo, "rev-parse", "main")
+    commit(repo, {"scripts/run.sh": "echo b\n"}, "integrate H")
+    git(repo, "update-index", "--chmod=+x", "scripts/run.sh")
+    git(repo, "commit", "-q", "--amend", "--no-edit")
+    landed = git(repo, "rev-parse", "HEAD")
+    git(repo, "update-index", "--chmod=-x", "scripts/run.sh")
+    git(repo, "commit", "-q", "-m", "runner: drop the execute bit only")
+    _publish(repo)
+    undone, undecided = _outcomes(repo, {"H": _landed(pre, landed, landed)})
+    assert not undone and list(undecided) == ["H"]
+
+
+def test_a_reused_pathname_never_stands_for_a_reverted_addition(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    landed = commit(repo, {"docs/helper.md": "helper\n"}, "integrate H")
+    git(repo, "revert", "--no-edit", landed)
+    commit(repo, {"docs/helper.md": "something else\n"}, "runner: an unrelated file of that name")
+    _publish(repo)
+    undone, undecided = _outcomes(repo, {"H": _landed(pre, landed, landed)})
+    assert not undone and list(undecided) == ["H"]
+
+
+def test_repeated_worker_patches_use_distinct_copies(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    git(repo, "checkout", "-q", "-b", "worker")
+    add = commit(repo, {"docs/again.md": "x\n"}, "worker: add")
+    git(repo, "revert", "--no-edit", add)
+    commit(repo, {"docs/again.md": "x\n"}, "worker: add again")
+    head = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    commit(repo, {"docs/main.md": "m\n"}, "runner: its own")
+    git(repo, "cherry-pick", f"{pre}..{head}")
+    h = _landed(pre, git(repo, "rev-parse", "HEAD"), head=head)
+    h["base_sha"] = pre
+    _publish(repo)
+    assert _outcomes(repo, {"W": h}) == (set(), {})
+
+
+def test_an_unreadable_historical_blob_leaves_only_its_landing_undecided(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    git(repo, "checkout", "-q", "-b", "worker")
+    c2 = commit(repo, {"docs/c2.md": "only in history\n"}, "worker 2")
+    git(repo, "checkout", "-q", "main")
+    commit(repo, {"docs/main.md": "m\n"}, "runner: its own")
+    git(repo, "cherry-pick", c2)
+    copied = git(repo, "rev-parse", "HEAD")
+    h = _landed(pre, copied, head=c2)
+    h["base_sha"] = pre
+    kept = commit(repo, {"docs/c2.md": "edited since\n", "docs/k.md": "k\n"}, "integrate K")
+    _publish(repo)
+    blob = git(repo, "rev-parse", f"{c2}:docs/c2.md")
+    obj = Path(git(repo, "rev-parse", "--git-path", "objects")) / blob[:2] / blob[2:]
+    if not obj.is_absolute():
+        obj = repo / obj
+    obj.chmod(0o644)
+    obj.unlink()
+    undone, undecided = _outcomes(repo, {"W": h, "K": _landed(copied, kept, kept)})
+    assert not undone and list(undecided) == ["W"] and "cannot read" in undecided["W"]
+
+
 def test_an_undecided_landing_is_its_own_unresolved_row(fx):
     records = [_obs(f"h{i}", "land") for i in range(10)]
     hos = {}
