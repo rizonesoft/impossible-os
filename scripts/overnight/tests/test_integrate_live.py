@@ -11,6 +11,8 @@ import json
 import os
 import sys
 import textwrap
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -85,6 +87,11 @@ def live(four_repo):
     (hooks / "judge.py").write_text(JUDGE)
     (hooks / "pre-commit").write_text(f"#!/bin/sh\nexec {sys.executable} {hooks / 'judge.py'}\n")
     (hooks / "pre-commit").chmod(0o755)
+    # The count refresh in strict mode: the committed counts back out, so a stamp's tree is unchanged by it.
+    (hooks / "post-commit").write_text("#!/bin/sh\nset -e\ngit show HEAD:COUNT.md > \"$COUNT_OUT\"\n"
+                                       "if git cat-file -e HEAD:README.md 2>/dev/null; then "
+                                       "git show HEAD:README.md > \"$README_OUT\"; fi\n")
+    (hooks / "post-commit").chmod(0o755)
     return dict(four_repo, origin=origin, stamp_hooks=hooks, wt=tmp / "integrator", state_i=tmp / "integrator-state")
 
 
@@ -499,6 +506,7 @@ def test_a_link_a_stamp_tool_leaves_cannot_redirect_the_hosts_commit_message(liv
     target.write_text("keep me\n")
     hooks = live["tmp"] / "msg-hooks"
     hooks.mkdir()
+    integrate.shutil.copy2(live["stamp_hooks"] / "post-commit", hooks / "post-commit")
     for name in ("pre-commit", "commit-msg"):
         (hooks / name).write_text("#!/bin/sh\nexit 0\n")
         (hooks / name).chmod(0o755)
@@ -534,6 +542,7 @@ def test_a_stamp_through_the_real_sandbox_runs_the_lane_check_and_cannot_write_m
     manifest = live["primary"] / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
     hooks = live["tmp"] / "real-hooks"
     hooks.mkdir()
+    integrate.shutil.copy2(live["stamp_hooks"] / "post-commit", hooks / "post-commit")
     pre = hooks / "pre-commit"
     # The candidate's own lane check, as the repository's pre-commit runs it (HOME, and this checkout with it,
     # is masked inside the sandbox).
@@ -627,6 +636,7 @@ def test_a_link_the_first_members_tools_leave_cannot_redirect_the_second_receipt
                     f"    os.symlink({str(elsewhere)!r}, r)\n")
     hooks = live["tmp"] / "swap-hooks"
     hooks.mkdir()
+    integrate.shutil.copy2(live["stamp_hooks"] / "post-commit", hooks / "post-commit")
     (hooks / "pre-commit").write_text(f"#!/bin/sh\nset -e\n{live['stamp_hooks'] / 'pre-commit'}\n"
                                       f"{sys.executable} {swap}\n")
     (hooks / "pre-commit").chmod(0o755)
@@ -944,6 +954,7 @@ def test_a_stamp_helper_in_its_own_session_ends_with_its_tool_in_the_real_sandbo
     lv.sandbox = "auto"
     lv.commit_hooks = live["tmp"] / "no-hooks"     # the fixture's hooks read host paths the sandbox masks
     lv.commit_hooks.mkdir()
+    integrate.shutil.copy2(live["stamp_hooks"] / "post-commit", lv.commit_hooks / "post-commit")
     late = "import time, pathlib; time.sleep(3); pathlib.Path('late-marker').write_text('x')"
     lv.plan_sync = [sys.executable, "-c",
                     "import subprocess, sys\n"
@@ -1177,20 +1188,66 @@ def test_the_count_refresh_amends_the_stamp_with_its_two_files_and_nothing_else(
     hooks = live["tmp"] / "count-hooks"
     hooks.mkdir()
     post = hooks / "post-commit"
-    post.write_text("#!/bin/sh\n[ \"$COUNT_ONLY\" = 1 ] && [ -z \"$GIT_INDEX_FILE\" ] || exit 9\n"
-                    "git rev-parse --short HEAD > COUNT.md\n")
+    post.write_text("#!/bin/sh\n[ \"$COUNT_STRICT\" = 1 ] && [ -z \"$GIT_INDEX_FILE\" ] || exit 9\n"
+                    "git rev-parse --short HEAD > \"$COUNT_OUT\"\n"
+                    "git show HEAD:README.md > \"$README_OUT\"\n"
+                    "mkdir -p .claude/overnight/reviews && echo r > .claude/overnight/reviews/x.json\n"
+                    "git add -f .claude/overnight/reviews/x.json\necho y > stray.txt\n")
     post.chmod(0o755)
     lv = make(live)
     lv.commit_hooks = hooks
     out = lv.build(ready(live))
     assert out["members"] == [hid]
-    head = git(live["wt"], "rev-parse", out["candidate"]).stdout.strip()
-    counted = git(live["wt"], "show", f"{head}:COUNT.md").stdout.strip()
-    assert counted and git(live["wt"], "log", "-1", "--format=%s", head).stdout.startswith("integrator: stamp")
-    post.write_text("#!/bin/sh\necho x > COUNT.md\necho y > stray.txt\n")
+    head = out["candidate"]
+    assert git(live["wt"], "show", f"{head}:COUNT.md").stdout.strip()
+    changed = git(live["wt"], "diff-tree", "-r", "--name-only", f"{head}^", head).stdout.split()
+    assert "COUNT.md" in changed and not {"stray.txt", ".claude/overnight/reviews/x.json"} & set(changed)
+    assert git(live["wt"], "log", "-1", "--format=%s", head).stdout.startswith("integrator: stamp")
+    post.write_text("#!/bin/sh\ngit show HEAD:COUNT.md > \"$COUNT_OUT\"\n"
+                    "git show HEAD:README.md > \"$README_OUT\"\nexit 3\n")
     second = worker(live, "lane-2", "int u(void) { return 2; }\n", "c3")
     out = lv.build([h for h in ready(live) if h["id"] == second])
     assert out["members"] == [] and handoffs(live)[second]["state"] == "rejected"
+
+
+def test_a_count_refresh_that_moves_head_is_refused(live):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "c6")
+    hooks = live["tmp"] / "move-hooks"
+    hooks.mkdir()
+    post = hooks / "post-commit"
+    post.write_text("#!/bin/sh\nset -e\ngit show HEAD:COUNT.md > \"$COUNT_OUT\"\n"
+                    "git show HEAD:README.md > \"$README_OUT\"\ngit update-ref HEAD $(git commit-tree HEAD^{tree} -p HEAD^ -m forged)\n")
+    post.chmod(0o755)
+    lv = make(live)
+    lv.commit_hooks = hooks
+    out = lv.build(ready(live))
+    h = handoffs(live)[hid]
+    assert out["members"] == [] and h["reject_stage"] == "stamp"
+
+
+def test_a_stamp_tool_that_moves_head_rejects_the_stamp(live):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "c7")
+    hooks = live["tmp"] / "forge-hooks"
+    hooks.mkdir()
+    integrate.shutil.copy2(live["stamp_hooks"] / "post-commit", hooks / "post-commit")
+    # After its own judge passes, the gate moves HEAD to another commit with the same tree.
+    (hooks / "pre-commit").write_text(f"#!/bin/sh\nset -e\n{live['stamp_hooks'] / 'pre-commit'}\n"
+                                      "git update-ref HEAD $(git commit-tree HEAD^{tree} -p HEAD^ -m forged)\n")
+    (hooks / "pre-commit").chmod(0o755)
+    lv = make(live)
+    lv.commit_hooks = hooks
+    out = lv.build(ready(live))
+    h = handoffs(live)[hid]
+    assert out["members"] == [] and h["reject_stage"] == "stamp"
+
+
+def test_a_crlf_checkout_keeps_the_host_stamp(live, monkeypatch):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "c8")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.autocrlf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "true")
+    out = make(live).build(ready(live))
+    assert out["members"] == [hid], handoffs(live)[hid].get("reject_reason")
 
 
 def test_a_rewritten_stamped_todo_is_refused_by_object_id_without_reading_it(live, monkeypatch):
@@ -1231,3 +1288,27 @@ def test_an_oversized_todo_rejects_its_member_at_stamp(live, monkeypatch):
     out = make(live).build(ready(live))
     h = handoffs(live)[hid]
     assert out["members"] == [] and h["reject_stage"] == "stamp" and "larger than" in h["reject_reason"]
+
+
+def test_the_repositorys_count_hook_in_strict_mode_reports_a_failed_readme_render(tmp_path):
+    hook = Path(__file__).resolve().parents[3] / ".githooks" / "post-commit"
+    ident = ["-c", "user.email=t@example.com", "-c", "user.name=T", "-c", "core.hooksPath=/dev/null"]
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "a.c").write_text("x\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "a.c"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), *ident, "commit", "-q", "-m", "a"], check=True)
+    env = {k: v for k, v in os.environ.items() if k != "GIT_INDEX_FILE"}
+    env.update(COUNT_STRICT="1", COUNT_OUT=str(tmp_path / "c.out"), README_OUT=str(tmp_path / "r.out"))
+    ok = subprocess.run(["bash", str(hook)], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+    assert ok.returncode == 0 and (tmp_path / "c.out").read_text().strip()
+    empty = tmp_path / "empty"                     # no commit at HEAD: the soft exit is exit 3 when strict
+    subprocess.run(["git", "init", "-q", str(empty)], check=True)
+    none = subprocess.run(["bash", str(hook)], cwd=empty, env=env, capture_output=True, text=True, timeout=120)
+    assert none.returncode == 3
+    (tmp_path / "README.md").write_text("<!-- COUNT-BADGE:START -->\n<!-- COUNT-BADGE:END -->\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "README.md"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), *ident, "commit", "-q", "-m", "b"], check=True)
+    bad = subprocess.run(["bash", str(hook)], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+    assert bad.returncode == 3 and "README.md could not be regenerated" in bad.stderr
+    assert not subprocess.run(["git", "-C", str(tmp_path), "status", "--porcelain", "--", "README.md", "COUNT.md"],
+                              capture_output=True, text=True).stdout

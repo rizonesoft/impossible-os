@@ -1680,6 +1680,9 @@ class Live(Cycle):
             text = read_nofollow(self.wt, todo).decode("utf-8")
             stamped = stamp_text(text, section, verified, quality).encode("utf-8")
             write_nofollow(self.wt, todo, stamped)
+            picked = self._head()                  # pinned: every later check is against what the host made
+            git(self.wt, "add", "--", todo)        # staged by the host, under the checkout's own conversion rules
+            entry = self._entry(todo)
         except (OSError, ValueError) as exc:
             self._undo(prev)
             self._reject(h, "stamp", f"{todo} section {section} cannot be stamped: {exc}")
@@ -1707,7 +1710,7 @@ class Live(Cycle):
             self._reject(h, "stamp", f"the plan check refuses the stamp of {todo} section {section}", art)
             return False
         if refused is None:
-            refused = self._stamp_bound(todo, stamped)
+            refused = self._stamp_bound(picked, todo, entry)
         if refused is not None:
             self._undo(prev)
             art = self._artifact(h, "commit", refused)
@@ -1716,7 +1719,7 @@ class Live(Cycle):
         # The gates ran above, sandboxed; the commit itself runs no hook (the empty hooks path).
         git(self.wt, "-c", f"core.hooksPath={self.hooks}", "commit", "-q", "--no-verify", "-m", msg.strip())
         try:
-            counted = self._count_refresh()
+            counted = self._count_refresh(picked, self._head(), msg.strip())
         except (subprocess.TimeoutExpired, ToolUnsettled, OSError) as exc:
             if isinstance(exc, subprocess.TimeoutExpired) and clock_spent():
                 raise
@@ -1731,42 +1734,79 @@ class Live(Cycle):
         self._scrub()                              # what this member's tools left is not the next member's tree
         return True
 
-    def _stamp_bound(self, todo: str, stamped: bytes) -> str | None:
-        """What the stamp commit would carry, checked after every candidate tool ran: the stamped TODO exactly as
-        the host wrote it and the plan, nothing else. A reason when it carries more, else None."""
-        names = git(self.wt, "diff", "--cached", "--name-only", "-z", "HEAD").stdout.split("\0")
+    def _entry(self, rel: str) -> tuple[str, str] | None:
+        """(mode, object id) of `rel`'s stage-zero index entry, or None: ids only, never the blob."""
+        f = git(self.wt, "ls-files", "--stage", "-z", "--", rel).stdout.split("\0")[0].split()
+        return (f[0], f[1]) if len(f) >= 4 and f[2] == "0" else None
+
+    def _stamp_bound(self, picked: str, todo: str, entry: tuple[str, str] | None) -> str | None:
+        """What the stamp commit would carry, checked against the host's pins after every candidate tool ran:
+        HEAD still the picked commit, and the index differing from it only in the TODO (exactly the entry the
+        host staged) and the plan. A reason when it does not, else None."""
+        if self._head() != picked:
+            return "the stamp tools moved HEAD"
+        names = git(self.wt, "diff", "--cached", "--no-renames", "--name-only", "-z", picked).stdout.split("\0")
         extra = sorted(n for n in names if n and n not in (todo, PLAN))
         if extra:
             return "the stamp tools changed paths beyond the section and the plan: " + ", ".join(extra)
-        # Object ids only: the staged blob is candidate-controlled and is never read into memory.
-        want = subprocess.run(["git", "-C", str(self.wt), "hash-object", "--stdin"], input=stamped,
-                              capture_output=True, timeout=_clock_left(GIT_SECS, ["git", "hash-object"]))
-        have = git(self.wt, "ls-files", "--stage", "-z", "--", todo).stdout.split("\0")[0].split()
-        if want.returncode != 0 or len(have) < 3 or have[2] != "0" or have[1] != want.stdout.decode().strip():
+        if entry is None or self._entry(todo) != entry:
             return f"the stamp tools changed {todo} beyond the stamp the integrator wrote"
         return None
 
-    def _count_refresh(self) -> str | None:
-        """The repository's count refresh (its post-commit, by hand: COUNT.md and the README badge from HEAD),
-        run sandboxed on the stamp commit, which is amended with those two files and nothing else. A reason when
-        it fails or writes anything else, else None."""
+    def _plumb(self, args: list[str], index: Path | None = None, data: bytes | None = None) -> str:
+        """One git plumbing call on the candidate, bounded by the clock; its stdout, stripped. Raises
+        CalledProcessError on failure."""
+        env = dict(os.environ, GIT_INDEX_FILE=str(index)) if index else None
+        r = subprocess.run(["git", "-C", str(self.wt), *args], input=data, capture_output=True, env=env,
+                           timeout=_clock_left(GIT_SECS, ["git", *args]), check=True)
+        return r.stdout.decode("utf-8", "replace").strip()
+
+    def _count_refresh(self, picked: str, stamp: str, msg: str) -> str | None:
+        """The repository's count refresh on the stamp commit: its post-commit in strict mode, run sandboxed,
+        writes COUNT.md and README.md to files the host names, and the host builds the amend itself from the
+        stamp's tree with those two entries replaced, parented on the picked commit. A reason when the refresh
+        fails, moves HEAD or the amend would change anything else, else None."""
         hooks = self.commit_hooks or (self.wt / ".githooks")
         post = hooks / "post-commit"
+        tracked = {n for n in COUNTED if git(self.wt, "ls-tree", "--name-only", stamp, "--", n).stdout.strip()}
         if not (post.is_file() and os.access(post, os.X_OK)):
-            return None
-        r = self._sandboxed(["env", "-u", "GIT_INDEX_FILE", "COUNT_ONLY=1", str(post)])
+            return "the candidate tracks COUNT.md but has no count refresh" if "COUNT.md" in tracked else None
+        out = f".integrator-count-{os.urandom(6).hex()}"
+        write_nofollow(self.wt, f"{out}/.keep", b"")
+        names = {"COUNT.md": f"{out}/COUNT.md", "README.md": f"{out}/README.md"}
+        r = self._sandboxed(["env", "-u", "GIT_INDEX_FILE", "COUNT_STRICT=1",
+                             f"COUNT_OUT={self.wt / names['COUNT.md']}", f"README_OUT={self.wt / names['README.md']}",
+                             str(post)])
         if r.returncode != 0:
             return f"post-commit exited {r.returncode}\n{r.stdout}{r.stderr}"
-        st = git(self.wt, "status", "--porcelain", "-z", "--untracked-files=all").stdout.split("\0")
-        changed = sorted({e[3:] for e in st if len(e) > 3})
-        changed = [c for c in changed if not c.startswith(REVIEWS + "/")]   # the hooks' receipt copy, never committed
-        extra = [c for c in changed if c not in COUNTED]
-        if extra:
-            return "the count refresh wrote paths beyond COUNT.md and README.md: " + ", ".join(extra)
-        if changed:
-            git(self.wt, "add", "--", *changed)
-            git(self.wt, "-c", f"core.hooksPath={self.hooks}", "commit", "-q", "--no-verify", "--amend",
-                "--no-edit")
+        if self._head() != stamp:
+            return "the count refresh moved HEAD"
+        index = Path(self._plumb(["rev-parse", "--absolute-git-dir"])) / f"integrator-count-{os.urandom(6).hex()}"
+        try:
+            self._plumb(["read-tree", stamp], index)
+            for name, rel in names.items():
+                try:
+                    data = read_nofollow(self.wt, rel)
+                except FileNotFoundError:
+                    if name == "COUNT.md" or name in tracked:
+                        return f"the count refresh wrote no {name}"
+                    continue
+                blob = self._plumb(["hash-object", "-w", "--stdin"], data=data)
+                mode = (git(self.wt, "ls-tree", stamp, "--", name).stdout.split() or ["100644"])[0]
+                if mode not in ("100644", "100755"):
+                    return f"{name} is not a regular file in the stamp"
+                self._plumb(["update-index", "--add", "--cacheinfo", f"{mode},{blob},{name}"], index)
+            tree = self._plumb(["write-tree"], index)
+        finally:
+            index.unlink(missing_ok=True)
+        if tree == self._plumb(["rev-parse", f"{stamp}^{{tree}}"]):
+            return None                            # the counts did not change
+        new = self._plumb(["commit-tree", tree, "-p", picked, "-m", msg])
+        changed = self._plumb(["diff-tree", "-r", "--no-renames", "--name-only", stamp, new]).split()
+        if sorted(set(changed) - set(COUNTED)):
+            return "the count amend would change paths beyond COUNT.md and README.md"
+        git(self.wt, "update-ref", "HEAD", new, stamp)
+        git(self.wt, "reset", "--quiet", "--hard", new)
         return None
 
     def _scrub(self) -> None:

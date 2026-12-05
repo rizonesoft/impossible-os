@@ -1213,6 +1213,23 @@ Implements the build half of [§24](#24-the-scripted-integrator-lands-live-batch
   - Recommendation: Update the section record to identify the single-pick design as the revision that shipped and record the state from which a conflicting member is settled.
   - Fixed: the plan's Selection bullet now records the shipped single pick.
 
+- [x] The stamp and refresh trust a HEAD that candidate tools can move
+  - P2, reconciliation pass at `ce33007ed`, `scripts/overnight/integrate.py:1737-1760`
+  - Recommendation: Pin the picked commit before running stamp tools and the stamp commit before running the refresh. Verify HEAD against each pinned ID after the respective tools finish, and verify the final commit's parent and tree against those expectations.
+  - Fixed: the picked commit and the stamp commit are pinned before their tools run; a moved HEAD rejects the member.
+- [x] The count amend can commit a staged review receipt
+  - P2, reconciliation pass at `ce33007ed`, `scripts/overnight/integrate.py:1760-1769`
+  - Recommendation: Construct the amend from the pinned stamp tree and only the generated entries. Verify its complete tree diff with rename detection disabled. Cover a staged receipt alongside a legitimate count update.
+  - Fixed: the host builds the amend from the stamp's tree with only COUNT.md and README.md replaced, parented on the pick.
+- [x] The real count hook reports generation failures with exit zero
+  - P2, reconciliation pass at `ce33007ed`, `scripts/overnight/integrate.py:1755-1761`
+  - Recommendation: Give the integrator a strict refresh mode that reports generation and publication failures for either output, including an unavailable hook. Test a README-render failure through the real hook and verify that the member is not reported built.
+  - Fixed: the hook's strict mode (`COUNT_STRICT`) exits 3 on any failure to generate either output, an absent hook included.
+- [x] A clean CRLF checkout can reject the host's own stamp
+  - P2, reconciliation pass at `ce33007ed`, `scripts/overnight/integrate.py:1742-1746`
+  - Recommendation: Capture the expected canonical Git entry for the host-written TODO before running candidate tools, using the same conversion rules as staging. Compare its mode and object ID after the gates, and cover a CRLF checkout.
+  - Fixed: the host stages its own stamp under the checkout's conversion rules and compares that index entry.
+
 
 ---
 

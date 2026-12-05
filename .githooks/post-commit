@@ -9,6 +9,15 @@
 # (TODO-11 section 2). What the amend carries is always exempt: scripts/lanes.py requires both in `generated`.
 [ -n "${GIT_INDEX_FILE:-}" ] || COUNT_ONLY=1
 
+# Strict mode, for the scripted integrator (TODO-11 section 28): COUNT_STRICT=1 with COUNT_OUT (and README_OUT) names
+# where the generated COUNT.md (and README.md) go; nothing is published or amended, and any failure to generate
+# either is exit 3, never the silent exit 0 a commit's own run takes.
+if [ "${COUNT_STRICT:-}" = "1" ]; then
+    COUNT_ONLY=1
+    [ -n "${COUNT_OUT:-}" ] || { echo "post-commit: COUNT_STRICT needs COUNT_OUT" >&2; exit 3; }
+fi
+soft_exit() { [ "${COUNT_STRICT:-}" = "1" ] && exit 3; exit 0; }
+
 # Which tree this commit landed in, for the harness post-commit hooks
 # (.claude/hooks/section_commit_gate.py commit_landed_roots). The session or
 # conversation id is in the environment of the shell that ran the commit
@@ -81,7 +90,7 @@ fi
 # so untracked files and unstaged edits cannot change COUNT.md or the README badge.
 # All matched paths are classified in one git ls-tree walk, and unique blobs are
 # streamed once through git cat-file --batch while preserving per-path multiplicity.
-[ -n "$BASE" ] || { echo "post-commit: no commit at HEAD, so nothing was refreshed" >&2; exit 0; }
+[ -n "$BASE" ] || { echo "post-commit: no commit at HEAD, so nothing was refreshed" >&2; soft_exit; }
 
 tally_output=""
 if ! tally_output="$(python3 -I - "$ROOT" "$BASE" << 'TALLY'
@@ -305,7 +314,7 @@ for b in BUCKETS:
 TALLY
 )"; then
     echo "post-commit: could not tally commit $BASE, so nothing was refreshed" >&2
-    exit 0
+    soft_exit
 fi
 
 while IFS='=' read -r _k _v; do
@@ -508,7 +517,7 @@ impossibility_table="$(make_table4 "" "Linux" "Windows" "Impossible OS" \
     $'**Developers**\t~1,000 active\t~5,000 peak\t1' \
     $'**Time span**\t33 years\t40 years\t'"${ELAPSED_STR}")"
 
-COUNT_TARGET="$(mktemp)" || { echo "post-commit: no temporary file, so nothing was refreshed" >&2; exit 0; }
+COUNT_TARGET="$(mktemp)" || { echo "post-commit: no temporary file, so nothing was refreshed" >&2; soft_exit; }
 if ! cat > "$COUNT_TARGET" << EOF
 # 📊 Impossible OS — Line Count
 
@@ -568,7 +577,7 @@ EOF
 then
     echo "post-commit: the new COUNT.md could not be generated, so nothing was refreshed" >&2
     rm -f "$COUNT_TARGET"
-    exit 0
+    soft_exit
 fi
 
 # Publish the generated COUNT.md atomically (renamed into place, never written through a link).
@@ -734,6 +743,21 @@ publish_count_only() {
         publish_count
     ) 8>"$lock_file"
 }
+
+if [ "${COUNT_STRICT:-}" = "1" ]; then
+    rc=0
+    if [ -n "$BASE_README" ] && [ -z "$README_TARGET" ]; then
+        echo "post-commit: README.md could not be regenerated" >&2; rc=3
+    elif [ -n "$README_TARGET" ] && [ -z "${README_OUT:-}" ]; then
+        echo "post-commit: COUNT_STRICT needs README_OUT for this tree's README.md" >&2; rc=3
+    fi
+    if [ "$rc" = 0 ]; then
+        cat "$COUNT_TARGET" > "$COUNT_OUT" || rc=3
+        if [ -n "$README_TARGET" ]; then cat "$README_TARGET" > "$README_OUT" || rc=3; fi
+    fi
+    rm -f "$COUNT_TARGET" ${README_TARGET:+"$README_TARGET"}
+    exit "$rc"
+fi
 
 if [ "${COUNT_ONLY:-}" = "1" ]; then
     if publish_count_only; then
