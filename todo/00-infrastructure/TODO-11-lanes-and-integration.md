@@ -1346,6 +1346,15 @@ Section 27 (The lane bus serves an integrator checkout) stopped its review chain
   - Recommendation: Inject a launch failure in reject's Git scan for both an archived and a current attempt. Assert exit 67 for the archived call, the original launch-error classification for the current call, and no rejection or claim writes in either case.
   - Fixed: `test_a_git_launch_failure_in_reject_s_scan_reads_stale_only_for_an_ended_attempt` covers reject, archived (67) and current (2, `BlockingIOError`), with no rejection or claim write.
 
+- [x] A short symbolic ref can move while its target is locked
+  - P2, reconciliation pass at `02300f718`, `scripts/lane_bus.py:2725-2730`
+  - Recommendation: Preserve the named ref when resolving shorthand and protect its symbolic binding as well as the target, or refuse symbolic aliases before recording a decision. Cover `origin/HEAD` being retargeted during the terminal write.
+  - Fixed: a symbolic name (`origin/HEAD`, `refs/remotes/origin/HEAD`) is refused before any decision; only a name git reads as itself is held (`test_a_symbolic_main_ref_is_refused_rather_than_held_by_its_target`).
+- [x] Losing Git metadata after the decision read disables verification
+  - P2, reconciliation pass at `02300f718`, `scripts/lane_bus.py:4969-4976`
+  - Recommendation: Use `if decided:` for the final verification. Once a Git read supplied the decision, let an unavailable repository fail that verification before either record is written. Add a ready-rejection regression that makes `.git` unavailable between reads and checks that the claim and handoff stay intact.
+  - Fixed: reject checks again whenever a git read decided it, and done whenever its verification read git, so an unreadable checkout refuses with nothing written (`test_a_ready_rejection_whose_checkout_vanishes_writes_nothing`, `test_a_landing_whose_checkout_vanishes_after_verification_writes_nothing`).
+
 ---
 
 ## 31. Section 29's open findings

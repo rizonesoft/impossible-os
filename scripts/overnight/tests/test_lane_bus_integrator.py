@@ -1552,3 +1552,58 @@ def test_a_git_launch_failure_in_reject_s_scan_reads_stale_only_for_an_ended_att
     if not archived:
         got = capsys.readouterr()
         assert '"class": "BlockingIOError"' in got.out + got.err
+
+
+def test_a_symbolic_main_ref_is_refused_rather_than_held_by_its_target(four_repo):
+    primary = four_repo["primary"]
+    lane_map = bus._load_map(primary)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    git(primary, "update-ref", "refs/remotes/origin/main", tip)
+    git(primary, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    assert bus._tip_under_lock(primary, lane_map, "origin/main") == (tip, "refs/remotes/origin/main")
+    for name in ("origin/HEAD", "refs/remotes/origin/HEAD"):   # retargeting the name would escape the hold
+        with pytest.raises(bus.ReadError):
+            bus._tip_under_lock(primary, lane_map, name)
+
+
+def test_a_ready_rejection_whose_checkout_vanishes_writes_nothing(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, _base, _head = _handoff(four_repo)
+    real_tip, gone = bus._main_tip, primary / ".git-away"
+
+    def tip_then_vanish(*a, **k):                 # the decision is read, then the repository is unreadable
+        out = real_tip(*a, **k)
+        (primary / ".git").rename(gone)
+        return out
+    monkeypatch.setattr(bus, "_main_tip", tip_then_vanish)
+    before = _records(four_repo)
+    monkeypatch.chdir(primary)
+    try:
+        rc = bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "verify", "--reason", "red"])
+    finally:
+        if gone.exists():
+            gone.rename(primary / ".git")
+    assert rc != 0 and _records(four_repo) == before
+
+
+def test_a_landing_whose_checkout_vanishes_after_verification_writes_nothing(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, _base, _head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+    gone = primary / ".git-away"
+
+    def verify_then_vanish(*a, **k):
+        (primary / ".git").rename(gone)
+        return "verified"
+    monkeypatch.setattr(bus, "_verify_landing_in_main", verify_then_vanish)
+    before = _records(four_repo)
+    monkeypatch.chdir(primary)
+    try:
+        rc = bus.main(["--repo-root", str(primary), "integrate-done", hid, "--main-sha", tip, "--tree", str(wt),
+                       "--attempt", "a1"])
+    finally:
+        if gone.exists():
+            gone.rename(primary / ".git")
+    assert rc != 0 and _records(four_repo) == before

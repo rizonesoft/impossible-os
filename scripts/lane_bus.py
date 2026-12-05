@@ -2720,13 +2720,15 @@ def _tip_under_lock(repo_root: Path, lane_map: dict, main_ref: str | None = None
             res = subprocess.run(["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet",
                                   f"{ref}^{{commit}}"], capture_output=True, text=True, timeout=_git_timeout())
             if res.returncode == 0:
-                if ref.startswith("refs/"):
+                if ref.startswith("refs/") and not ref.endswith("/HEAD"):
                     return res.stdout.strip(), ref
-                # a short name (origin/main): the ref git resolved, so the hold locks the ref that was read
+                # a short or symbolic name: the full ref git read, which must be the name itself, or the hold
+                # would lock a symbolic ref's target while the name could be pointed elsewhere
                 full = subprocess.run(["git", "-C", str(repo_root), "rev-parse", "--symbolic-full-name", ref],
                                       capture_output=True, text=True, timeout=_git_timeout()).stdout.strip()
-                if not full.startswith("refs/"):
-                    raise ReadError(f"{ref} does not name one ref ({full or 'no full name'})")
+                if not full.startswith("refs/") or not (full == ref or full.endswith("/" + ref)):
+                    raise ReadError(f"{ref} is not one direct ref (it reads {full or 'no ref'}): name the branch "
+                                    "itself")
                 return res.stdout.strip(), full
             if main_ref or (res.returncode != 1 or res.stderr.strip()):
                 raise ReadError(f"{ref} could not be read (git exit {res.returncode}: {res.stderr.strip()[-200:]})")
@@ -4697,6 +4699,7 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
     main_ref = getattr(args, "main_ref", None)
     landed: list[str] = []
     verify_error: BaseException | None = None
+    verified_in_git = False
     if retry_notify:
         main_sha = str(handoff_snapshot.get("main_sha") or args.main_sha)
         landing_mode = str(handoff_snapshot.get("landing_mode") or "verified")
@@ -4704,7 +4707,8 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
     else:
         main_sha = args.main_sha
         landing_mode = "verified"
-        if (repo_root / ".git").exists():
+        verified_in_git = (repo_root / ".git").exists()
+        if verified_in_git:
             # A failure here is decided at the final lock, not now: the call may be stale, or another caller of
             # the same attempt may have landed it meanwhile, whose receipt is then announced instead.
             try:
@@ -4748,7 +4752,7 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
             if not retry_notify_now and any(handoff.get(f) != handoff_snapshot.get(f) for f in
                                             ("integrated_shas", "pre_integration_main_sha")):
                 raise BusRetry(f"handoff {args.handoff_id} changed its attempt during verification; retry")
-            if not retry_notify and not retry_notify_now and (repo_root / ".git").exists():
+            if not retry_notify and not retry_notify_now and verified_in_git:   # checked again, whatever .git is now
                 # Under the lock the landing is written in, after the cheap checks: the verification above was for
                 # main_sha only. A landing already on record owes only its notification, whatever main is now.
                 tip_sha, tip_ref = _tip_under_lock(repo_root, lane_map, main_ref)
@@ -4967,7 +4971,7 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         if claim is not None and claim.get("handoff_id") not in (None, args.handoff_id):
             raise BusError(f"handoff {args.handoff_id} is superseded by {claim.get('handoff_id')!r}")
         decided = scanned_tip or decision_tip   # the batch verdict's tip, or the one a ready rejection records
-        if decided and (repo_root / ".git").exists():
+        if decided:                              # a git read decided it: an unreadable repository now refuses
             # Read under the lock the rejection is written in, after the cheap checks: the decision above was for
             # this tip only, and it is held until the rejection is written.
             tip_now, ref_to_check = _tip_under_lock(repo_root, lane_map, pinned)
