@@ -1141,6 +1141,14 @@ def _order_row_line(text: str, section: str) -> tuple[int, int, int]:
 
 # A handoff in one of these states has an outcome no journal has to finish.
 SETTLED_STATES = ("ready", "rejected", "landed", "superseded", "fix-requested")
+KNOWN_STATES = SETTLED_STATES + ("integrating", "rolling-back")
+# An attempt id as an owner writes one (the integrator's are `YYYYmmddTHHMMSS-<hex>`): anything else in the field
+# is damage, never evidence that another attempt took the handoff over.
+ATTEMPT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+
+
+def _attempt_id(value) -> str | None:
+    return value if isinstance(value, str) and ATTEMPT_RE.fullmatch(value) else None
 
 
 def journal_step(h: dict | None, attempt: str) -> str:
@@ -1151,14 +1159,17 @@ def journal_step(h: dict | None, attempt: str) -> str:
     left: a settled state on another attempt or none, an announced rejection, or a record another attempt took
     over), else `unknown`: no record, no state, or this attempt in a state with no step. Only `unknown` keeps a
     journal and refuses the build."""
-    if not h or not h.get("state"):
-        return "unknown"
+    if not isinstance(h, dict) or h.get("state") not in KNOWN_STATES:
+        return "unknown"                           # no record, no state, or one this rule does not know
     intent = h.get("requeue_intent") or {}
     if intent:
-        if intent.get("attempt") == attempt:
+        if isinstance(intent, dict) and intent.get("attempt") == attempt:
             return "defer" if intent.get("route") == "main" else "requeue"
         return "unknown"                           # another attempt's unfinished intent: not this journal's to settle
-    st, at = h.get("state"), h.get("attempt")
+    st, raw = h["state"], h.get("attempt")
+    at = _attempt_id(raw)
+    if raw not in (None, "") and at is None:
+        return "unknown"                           # a damaged attempt field proves nothing
     if at == attempt:
         if st == "integrating":
             return "return"
@@ -1170,20 +1181,56 @@ def journal_step(h: dict | None, attempt: str) -> str:
     return "unknown"
 
 
-def write_nofollow(root: Path, rel: str, data: bytes) -> None:
-    """Write `data` as a new file at `root/rel`, opening every directory below `root` without following a link
-    and creating the file exclusively: a link anywhere on the path is OSError, never a write elsewhere."""
+def _rel_parts(rel: str) -> list[str]:
+    """The components of a path relative to a checkout; ValueError for an absolute path, `..`, `.` or an empty
+    component, which could name something outside it."""
     parts = rel.split("/")
+    if rel.startswith("/") or any(x in ("", ".", "..") for x in parts):
+        raise ValueError(f"{rel!r} is not a plain path inside the checkout")
+    return parts
+
+
+def _dir_nofollow(root: Path, parts: list[str], create: bool) -> int:
+    """A descriptor for `root/<parts>`, every directory below `root` opened without following a link (a link
+    on the path is OSError, never a step elsewhere); `create` makes the missing ones."""
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
-        for part in parts[:-1]:
-            try:
-                os.mkdir(part, 0o755, dir_fd=fd)
-            except FileExistsError:
-                pass
+        for part in parts:
+            if create:
+                try:
+                    os.mkdir(part, 0o755, dir_fd=fd)
+                except FileExistsError:
+                    pass
             nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
             os.close(fd)
             fd = nxt
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def read_nofollow(root: Path, rel: str) -> bytes:
+    """The bytes of the regular file `root/rel`, reached without following a link: OSError for a link on the
+    path or at the name, ValueError for a path that leaves the checkout."""
+    parts = _rel_parts(rel)
+    fd = _dir_nofollow(root, parts[:-1], create=False)
+    try:
+        f = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        with os.fdopen(f, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise OSError(f"{rel} is not a regular file")
+            return fh.read()
+    finally:
+        os.close(fd)
+
+
+def write_nofollow(root: Path, rel: str, data: bytes) -> None:
+    """Write `data` as a new file at `root/rel`, opening every directory below `root` without following a link
+    and creating the file exclusively: a link anywhere on the path is OSError, never a write elsewhere."""
+    parts = _rel_parts(rel)
+    fd = _dir_nofollow(root, parts[:-1], create=True)
+    try:
         try:
             os.unlink(parts[-1], dir_fd=fd)
         except FileNotFoundError:
@@ -1394,10 +1441,10 @@ class Live(Cycle):
         verified = (f"{self.today} | commit `{moved_to[:9]}` | integrated by the scripted integrator from handoff "
                     f"`{hid}` ({h.get('lane') or 'a worker lane'}), the reviewed range "
                     f"`{str(h.get('base_sha'))[:9]}..{str(h.get('head_sha'))[:9]}` carried by integrate-import")
-        path = self.wt / todo
         try:
-            path.write_text(stamp_text(path.read_text(encoding="utf-8"), section, verified, quality),
-                            encoding="utf-8")
+            # Only the candidate's own regular file: a TODO that is a link, or sits under one, could name main's.
+            text = read_nofollow(self.wt, todo).decode("utf-8")
+            write_nofollow(self.wt, todo, stamp_text(text, section, verified, quality).encode("utf-8"))
         except (OSError, ValueError) as exc:
             self._undo(prev)
             self._reject(h, "stamp", f"{todo} section {section} cannot be stamped: {exc}")

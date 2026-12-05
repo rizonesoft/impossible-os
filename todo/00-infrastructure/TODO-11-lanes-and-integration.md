@@ -1173,6 +1173,15 @@ Implements the build half of [§24](#24-the-scripted-integrator-lands-live-batch
   - Recommendation: Give a verified record mismatch a distinct machine-readable outcome and reject only on that outcome. Keep read failures and timeouts recoverable through the journal. Verify that a record timeout sends no fix request while a redundant pick still requests a rebase.
   - Fixed: only a record refusal of class `BusError` rejects; a timeout or launch failure requeues.
 
+- [x] A candidate TODO symlink can redirect the stamp into main
+  - P1, plan pass at `d405dec51`, `scripts/overnight/integrate.py:1397-1400`
+  - Recommendation: Require a candidate-relative TODO path, walk its directories without following links, and read and replace only a regular file in the verified parent directory. Test a linked TODO and a linked parent, asserting that main’s document stays byte-identical.
+  - Fixed: the TODO is read and rewritten only as a regular file reached without following a link (`read_nofollow`, `write_nofollow`); a linked file or parent is that member's stamp refusal and main's copy is untouched.
+- [x] A malformed attempt value can cause recovery to delete the journal
+  - P2, plan pass at `d405dec51`, `scripts/overnight/integrate.py:1161-1169`
+  - Recommendation: Require a recognized handoff state and a valid attempt identifier before accepting a takeover. Classify malformed ownership evidence as unknown. Exercise both failed begin and restart with a malformed attempt and verify that the journal survives.
+  - Fixed: `journal_step` takes only known states and well-formed attempt ids as evidence; anything else is `unknown`, which keeps the journal.
+
 ---
 
 ## 29. Section 26's open findings

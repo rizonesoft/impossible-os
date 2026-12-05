@@ -683,3 +683,50 @@ def test_a_restart_keeps_the_journal_while_a_member_record_shows_no_outcome(live
 ])
 def test_one_rule_says_what_a_record_leaves_for_an_attempt(record, step):
     assert integrate.journal_step(record, "a-1") == step
+
+
+@pytest.mark.parametrize("damaged", [{"x": 1}, ["a"], 7, "has space", "../a"])
+def test_a_damaged_attempt_field_is_no_evidence_of_a_takeover(damaged):
+    assert integrate.journal_step({"id": "h", "state": "integrating", "attempt": damaged}, "a-1") == "unknown"
+    assert integrate.journal_step({"id": "h", "state": "ready", "attempt": damaged}, "a-1") == "unknown"
+    assert integrate.journal_step({"id": "h", "state": "made-up"}, "a-1") == "unknown"
+
+
+@pytest.mark.parametrize("how", ["file", "parent"])
+def test_a_linked_todo_in_the_candidate_never_stamps_mains_copy(live, how):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "t" + how[0])
+    todo = handoffs(live)[hid]["todo_file"]
+    mains = live["primary"] / todo
+    before = mains.read_bytes()
+    lv = make(live)
+    real = integrate.Live.member
+
+    def member(self, h):
+        # Between the pick and the stamp, the candidate's TODO (or its directory) becomes a link to main's copy.
+        orig_import = integrate.bus
+
+        def bus(repo, *args):
+            out = orig_import(repo, *args)
+            if args[0] == "integrate-import":
+                target = self.wt / todo
+                if how == "file":
+                    target.unlink()
+                    target.symlink_to(mains)
+                else:
+                    integrate.shutil.rmtree(target.parent)
+                    target.parent.symlink_to(mains.parent, target_is_directory=True)
+            return out
+        integrate.bus = bus
+        try:
+            return real(self, h)
+        finally:
+            integrate.bus = orig_import
+    integrate.Live.member = member
+    try:
+        out = lv.build(ready(live))
+    finally:
+        integrate.Live.member = real
+    assert out["members"] == []
+    assert mains.read_bytes() == before
+    h = handoffs(live)[hid]
+    assert h["state"] == "rejected" and h["reject_stage"] == "stamp"
