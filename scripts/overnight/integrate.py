@@ -1142,13 +1142,23 @@ def _order_row_line(text: str, section: str) -> tuple[int, int, int]:
 # A handoff in one of these states has an outcome no journal has to finish.
 SETTLED_STATES = ("ready", "rejected", "landed", "superseded", "fix-requested")
 KNOWN_STATES = SETTLED_STATES + ("integrating", "rolling-back")
-# An attempt id as an owner writes one (the integrator's are `YYYYmmddTHHMMSS-<hex>`): anything else in the field
-# is damage, never evidence that another attempt took the handoff over.
-ATTEMPT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+# An attempt id as the bus accepts one at begin (lane_bus.ATTEMPT_RE, the one contract): anything else in the
+# field is damage, never evidence that another attempt took the handoff over.
+ATTEMPT_RE = lane_bus.ATTEMPT_RE
 
 
 def _attempt_id(value) -> str | None:
     return value if isinstance(value, str) and ATTEMPT_RE.fullmatch(value) else None
+
+
+def _delivered(value) -> bool | None:
+    """The bus's notification marker read as evidence: True for the timestamp it writes after posting, False for
+    none yet, None for anything else (damage proves neither)."""
+    if value is None:
+        return False
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        return True
+    return None
 
 
 def journal_step(h: dict | None, attempt: str) -> str:
@@ -1174,7 +1184,7 @@ def journal_step(h: dict | None, attempt: str) -> str:
         if st == "integrating":
             return "return"
         if st == "rejected":
-            return "announce" if h.get("notified_at") is None else "settled"
+            return {False: "announce", True: "settled"}.get(_delivered(h.get("notified_at")), "unknown")
         return "settled" if st in SETTLED_STATES else "unknown"
     if st in SETTLED_STATES or at:
         return "settled"                           # never begun on this attempt, or another attempt owns it now
@@ -1265,14 +1275,18 @@ def _stamp_text(text: str, section: str, verified: str, quality: str) -> str:
     line, col, _ = _order_row_line(text, section)
     body = text[start:end].rstrip("\n") + f"\n\n> **Verified:** {verified}\n> **Quality reviewed:** {quality}\n\n"
     text = text[:start] + body + text[end:]
-    lines = text.split("\n")                     # the row is above the section, so its index did not move
-    parts = lines[line].split("|")
-    cell = parts[col + 1]
+    # The structural reader numbered lines as splitlines() does (CR, CRLF and the rest); the row is above the
+    # section, so its index did not move. Its own line ending is kept.
+    lines = text.splitlines(keepends=True)
+    row = lines[line]
+    content = row.splitlines()[0] if row.splitlines() else ""
+    parts = content.split("|")
+    cell = parts[col + 1] if col + 1 < len(parts) else ""
     if not re.search(r"\[[ /]\]", cell):
         raise ValueError(f"section {section}'s status cell {cell.strip()!r} holds no open box")
     parts[col + 1] = re.sub(r"\[[ /]\]", "[x]", cell, count=1)
-    lines[line] = "|".join(parts)
-    return "\n".join(lines)
+    lines[line] = "|".join(parts) + row[len(content):]
+    return "".join(lines)
 
 
 class Live(Cycle):

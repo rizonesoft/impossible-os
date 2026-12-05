@@ -249,6 +249,11 @@ def _now() -> float:
     return time.time()
 
 
+# An integrator attempt id: what integrate-begin accepts and every recovery reader may take as evidence that
+# an attempt owns a handoff (scripts/overnight/integrate.py reads the same pattern).
+ATTEMPT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+
+
 def _bus_root() -> Path:
     d = lanes.bus_dir()
     d.mkdir(parents=True, exist_ok=True)
@@ -2564,6 +2569,9 @@ def cmd_integrate_begin(args: argparse.Namespace, repo_root: Path) -> int:
     if tree:
         if not attempt or not base:
             raise BusError("integrate-begin --tree needs --attempt and --base")
+        if not ATTEMPT_RE.fullmatch(attempt):
+            raise BusError(f"attempt id {attempt!r} is not one: letters, digits and ._:- up to 128 characters, "
+                           "starting with a letter or digit")
         wt = _candidate_tree(repo_root, tree)
         head = _git_output(wt, "rev-parse", "--verify", "HEAD^{commit}")
         base = _git_output(repo_root, "rev-parse", "--verify", f"{base}^{{commit}}")

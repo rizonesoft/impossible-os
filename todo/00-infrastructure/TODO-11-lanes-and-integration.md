@@ -1182,6 +1182,19 @@ Implements the build half of [§24](#24-the-scripted-integrator-lands-live-batch
   - Recommendation: Require a recognized handoff state and a valid attempt identifier before accepting a takeover. Classify malformed ownership evidence as unknown. Exercise both failed begin and restart with a malformed attempt and verify that the journal survives.
   - Fixed: `journal_step` takes only known states and well-formed attempt ids as evidence; anything else is `unknown`, which keeps the journal.
 
+- [x] A CR-delimited TODO crashes the build after begin
+  - P1, plan pass at `6feb8b1ad`, `scripts/overnight/integrate.py:1265-1270`
+  - Recommendation: Use the structural reader's line boundaries when replacing the status cell and preserve the original line endings. Add a live regression that verifies the intended row is stamped and the batch completes.
+  - Fixed: the row edit uses the structural reader's own line boundaries and keeps each line's ending; a CR-only TODO stamps its own row and the batch completes.
+- [x] A malformed notification marker settles an unfinished rejection
+  - P2, plan pass at `6feb8b1ad`, `scripts/overnight/integrate.py:1175-1178`
+  - Recommendation: Accept only a valid bus timestamp as delivery evidence. Keep malformed markers unknown and retain the journal. Replace the test's `"t"` success fixture with a real timestamp and cover malformed markers through restart.
+  - Fixed: only the bus's positive timestamp counts as delivery (`_delivered`); a damaged marker is `unknown` and keeps the journal.
+- [x] Recovery can block on a successor attempt the bus legally accepted
+  - P2, plan pass at `6feb8b1ad`, `scripts/overnight/integrate.py:1169-1172`
+  - Recommendation: Give the bus writer and recovery reader one attempt-ID contract. For existing records, recognize a completed takeover from the archived journaled attempt after checking for its pending intent. Cover a takeover with a previously accepted ID through the real bus and restart path.
+  - Fixed: one contract, `lane_bus.ATTEMPT_RE`, which integrate-begin now enforces and `journal_step` reads, so no accepted id can read as damage.
+
 ---
 
 ## 29. Section 26's open findings

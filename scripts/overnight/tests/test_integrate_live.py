@@ -674,7 +674,10 @@ def test_a_restart_keeps_the_journal_while_a_member_record_shows_no_outcome(live
     ({"id": "h", "state": "integrating"}, "unknown"),                            # integrating, no attempt
     ({"id": "h", "state": "integrating", "attempt": "a-2"}, "settled"),          # another attempt owns it
     ({"id": "h", "state": "rejected", "attempt": "a-1", "notified_at": None}, "announce"),
-    ({"id": "h", "state": "rejected", "attempt": "a-1", "notified_at": "t"}, "settled"),
+    ({"id": "h", "state": "rejected", "attempt": "a-1", "notified_at": 1796480000.25}, "settled"),
+    ({"id": "h", "state": "rejected", "attempt": "a-1", "notified_at": False}, "unknown"),      # damaged markers
+    ({"id": "h", "state": "rejected", "attempt": "a-1", "notified_at": ""}, "unknown"),
+    ({"id": "h", "state": "rejected", "attempt": "a-1", "notified_at": {"t": 1}}, "unknown"),
     ({"id": "h", "state": "rolling-back", "attempt": "a-1"}, "unknown"),         # no journal step for it
     ({"id": "h", "state": "ready", "requeue_intent": {"attempt": "a-1"}}, "requeue"),
     ({"id": "h", "state": "integrating", "attempt": "a-1",
@@ -730,3 +733,28 @@ def test_a_linked_todo_in_the_candidate_never_stamps_mains_copy(live, how):
     assert mains.read_bytes() == before
     h = handoffs(live)[hid]
     assert h["state"] == "rejected" and h["reject_stage"] == "stamp"
+
+
+def test_a_cr_delimited_todo_stamps_its_own_row_and_the_batch_completes(live):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "cr")
+    todo = handoffs(live)[hid]["todo_file"]
+    text = (live["primary"] / todo).read_text()
+    _main_commit(live["primary"], todo, text.replace("\n", "\r"))
+    git(live["primary"], "push", "-q", "origin", "main")
+    out = make(live).build(ready(live))
+    assert out["members"] == [hid]
+    raw = integrate.subprocess.run(["git", "-C", str(live["wt"]), "show", f"{out['candidate']}:{todo}"],
+                                   capture_output=True, check=True).stdout.decode()     # bytes: no newline translation
+    row = next(x for x in raw.splitlines() if f"{SEC}1" in x and x.startswith("|"))
+    assert "[x]" in row and "\r" in raw and "\n" not in raw.split("## 1.")[0] and "> **Verified:**" in raw
+
+
+def test_the_bus_refuses_an_attempt_id_outside_the_contract(live):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "ai")
+    base = git(live["primary"], "rev-parse", "main").stdout.strip()
+    integrate.ensure_worktree(live["primary"], live["wt"], base)
+    for bad in ("has space", "x" * 129, "-leading"):
+        with pytest.raises(integrate.BusRefused, match="is not one"):
+            integrate.bus(live["primary"], "integrate-begin", hid, "--tree", str(live["wt"]), f"--attempt={bad}",
+                          "--base", base)
+    assert handoffs(live)[hid]["state"] == "ready"
