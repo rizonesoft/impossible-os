@@ -1731,9 +1731,11 @@ class Live(Cycle):
         extra = sorted(n for n in names if n and n not in (todo, PLAN))
         if extra:
             return "the stamp tools changed paths beyond the section and the plan: " + ", ".join(extra)
-        blob = subprocess.run(["git", "-C", str(self.wt), "show", f":{todo}"], capture_output=True,
-                              timeout=_clock_left(GIT_SECS, ["git", "show"]))
-        if blob.returncode != 0 or blob.stdout != stamped:
+        # Object ids only: the staged blob is candidate-controlled and is never read into memory.
+        want = subprocess.run(["git", "-C", str(self.wt), "hash-object", "--stdin"], input=stamped,
+                              capture_output=True, timeout=_clock_left(GIT_SECS, ["git", "hash-object"]))
+        have = git(self.wt, "ls-files", "--stage", "-z", "--", todo).stdout.split("\0")[0].split()
+        if want.returncode != 0 or len(have) < 3 or have[2] != "0" or have[1] != want.stdout.decode().strip():
             return f"the stamp tools changed {todo} beyond the stamp the integrator wrote"
         return None
 

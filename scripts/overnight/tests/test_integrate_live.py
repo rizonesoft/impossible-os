@@ -1191,3 +1191,22 @@ def test_the_count_refresh_amends_the_stamp_with_its_two_files_and_nothing_else(
     second = worker(live, "lane-2", "int u(void) { return 2; }\n", "c3")
     out = lv.build([h for h in ready(live) if h["id"] == second])
     assert out["members"] == [] and handoffs(live)[second]["state"] == "rejected"
+
+
+def test_a_rewritten_stamped_todo_is_refused_by_object_id_without_reading_it(live, monkeypatch):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "c4")
+    todo = handoffs(live)[hid]["todo_file"]
+    real = integrate.subprocess.run
+    shown = []
+
+    def run(argv, *a, **kw):
+        if isinstance(argv, list) and "show" in argv and any(str(x).startswith(":") for x in argv):
+            shown.append(argv)
+        return real(argv, *a, **kw)
+    monkeypatch.setattr(integrate.subprocess, "run", run)
+    lv = make(live)
+    lv.plan_sync = [sys.executable, "-c",
+                    f"import pathlib; p = pathlib.Path({todo!r}); p.write_text(p.read_text() + 'x' * 4096)"]
+    out = lv.build(ready(live))
+    assert out["members"] == [] and handoffs(live)[hid]["reject_stage"] == "stamp"
+    assert not shown                               # only object ids were compared
