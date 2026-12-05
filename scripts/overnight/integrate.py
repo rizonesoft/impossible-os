@@ -86,7 +86,27 @@ def default_worktree(repo: Path) -> Path:
     return repo.resolve().parent / "impossible-os-integrator"
 
 
+_CLOCK: list[float | None] = [None]     # the running candidate's deadline (one cycle runs at a time)
+
+
+@contextlib.contextmanager
+def candidate_clock(deadline: float):
+    """Every git call inside gets only the time left before `deadline` (the tighter one when nested), and one
+    that would start after it raises subprocess.TimeoutExpired: one clock for assembly, planning and the scan."""
+    prev = _CLOCK[0]
+    _CLOCK[0] = deadline if prev is None else min(prev, deadline)
+    try:
+        yield
+    finally:
+        _CLOCK[0] = prev
+
+
 def git(cwd: Path, *args: str, check: bool = True, timeout: float = GIT_SECS) -> subprocess.CompletedProcess:
+    if _CLOCK[0] is not None:
+        left = _CLOCK[0] - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(["git", *args], 0)
+        timeout = min(timeout, left)
     r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=timeout)
     if check and r.returncode != 0:
         raise RuntimeError(f"git {' '.join(args[:3])} failed ({r.returncode}): {r.stderr.strip()[:300]}")
@@ -350,15 +370,11 @@ def escalation_labels(paths: list[str], root: Path) -> set[str]:
     return labels(paths) - labels(known)
 
 
-def tree_dirty(wt: Path, head: str, deadline: float | None = None) -> bool:
+def tree_dirty(wt: Path, head: str) -> bool:
     """A check left the candidate different from the commit it was given: another HEAD, a tracked change, or
-    an untracked file that is not ignored (a build discovers sources with find, so a stray .c file is built).
-    Each git call gets only the time left before `deadline`; running out raises subprocess.TimeoutExpired."""
+    an untracked file that is not ignored (a build discovers sources with find, so a stray .c file is built)."""
     def g(*args, check=True):
-        left = GIT_SECS if deadline is None else min(GIT_SECS, deadline - time.monotonic())
-        if left <= 0:
-            raise subprocess.TimeoutExpired(["git", *args], 0)
-        return git(wt, *args, check=check, timeout=left)
+        return git(wt, *args, check=check)
 
     if g("rev-parse", "HEAD", check=False).stdout.strip() != head:
         return True
@@ -428,7 +444,8 @@ class Cycle:
     def paths(self, members: list[dict]) -> list[str]:
         out: dict[str, None] = {}
         for h in members:
-            for p in verify_tier.range_paths(f"{h['base_sha']}..{h['head_sha']}", root=self.wt):
+            diff = git(self.wt, "diff", "--no-renames", "--name-only", "-z", h["base_sha"], h["head_sha"]).stdout
+            for p in verify_tier._nul_paths(diff):     # through git(), so the candidate clock bounds it
                 out[p] = None
         return list(out)
 
@@ -458,7 +475,8 @@ class Cycle:
         if deadline is None:
             deadline = time.monotonic() + self.budget
         try:
-            r = self._check(members, plan_paths, plan, assembled, deadline)
+            with candidate_clock(deadline):
+                r = self._check(members, plan_paths, plan, assembled, deadline)
         except subprocess.TimeoutExpired:
             r = {"status": "inconclusive", "label": None, "why": "the check budget ran out"}
         self._last = (tuple(m["id"] for m in members), r) if plan is None and plan_paths is None else None
@@ -489,7 +507,7 @@ class Cycle:
             wrapped = dict(c, argv=prefix + c["argv"])
             ok, results = verify_tier.run_checks([wrapped], root=self.wt, runner=self.runner, budget=left)
             res = results[-1] if results else {}
-            if tree_dirty(self.wt, head, deadline):
+            if tree_dirty(self.wt, head):
                 return {"status": "inconclusive", "label": c["label"], "why": "the check changed the candidate"}
             if time.monotonic() > deadline:
                 return dict(expired, label=c["label"])
@@ -532,18 +550,28 @@ class Cycle:
             return []
         start = len(self.observations())
         deadline = time.monotonic() + self.budget      # the first candidate's budget includes its assembly
+        spent = "the check budget ran out"
         try:
-            applied, conflicts = self.assemble(batch)
-            for h in conflicts:                        # conclusive only if it conflicts on B alone
-                if self.assemble([h])[1]:
-                    self.record(h, "reject", "conflict", [h])
-                else:
-                    self.record(h, "interaction", "conflicts only with an earlier pick", batch)
-        except PickError as exc:
+            with candidate_clock(deadline):
+                applied, conflicts = self.assemble(batch)
+        except (PickError, subprocess.TimeoutExpired) as exc:
             for h in batch:
-                self.record(h, "inconclusive", str(exc), batch)
-            reset(self.repo, self.wt, self.base)
+                self.record(h, "inconclusive", spent if isinstance(exc, subprocess.TimeoutExpired) else str(exc),
+                            batch)
+            reset(self.repo, self.wt, self.base)       # bounded recovery: each git call has its own limit
             return self.observations()[start:]
+        for h in conflicts:                            # conclusive only if it conflicts on B alone
+            try:
+                with candidate_clock(time.monotonic() + self.budget):
+                    alone = self.assemble([h])[1]
+            except (PickError, subprocess.TimeoutExpired) as exc:
+                why = spent if isinstance(exc, subprocess.TimeoutExpired) else str(exc)
+                self.record(h, "inconclusive", why, [h])
+                continue
+            if alone:
+                self.record(h, "reject", "conflict", [h])
+            else:
+                self.record(h, "interaction", "conflicts only with an earlier pick", batch)
         remaining, fresh = applied, not conflicts       # no conflict probe replaced the assembled batch
         while remaining:
             r = self.check(remaining, assembled=fresh, deadline=deadline if fresh else None)

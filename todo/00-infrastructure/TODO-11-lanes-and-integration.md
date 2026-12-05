@@ -612,7 +612,10 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
 - [x] Performance re-run at `0d712160d` (three P2 in the fix range), all fixed
   - A failed check's failure ledger is stored under `RUN_ARTIFACT_ROOT` (`test_a_failing_check_keeps_its_failure_ledger_outside_the_candidate`).
   - The payload never inherits the output override, so a nested wrapper writes beside its own tree (`test_a_wrapper_inside_the_check_writes_beside_its_own_tree`).
-  - The first candidate's budget starts before its assembly, and every tree-scan git call gets only the time left (`test_a_slow_first_assembly_spends_the_candidate_budget`, `test_the_tree_scan_starts_no_git_call_past_the_deadline`).
+  - The first candidate's budget starts before its assembly (`test_a_slow_first_assembly_spends_the_candidate_budget`).
+- [x] Third performance pass at `3d05f306a` (one P1, one P2, both the budget class), replaced by one clock
+  - Every git call of a candidate (reset, pick, range diff, manifest read, tree scan) runs under `candidate_clock` and gets only the time left (`test_no_git_call_starts_past_the_candidate_clock`).
+  - A timeout in the first assembly or a solo conflict probe is inconclusive and the checkout is reset (`test_a_git_timeout_in_the_first_assembly_is_inconclusive_and_resets`, `test_a_conflict_probe_that_times_out_is_inconclusive_for_that_handoff`).
 
 ## 21. The runner hands integration to the integrator
 

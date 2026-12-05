@@ -923,14 +923,48 @@ def test_a_slow_first_assembly_spends_the_candidate_budget(fx, monkeypatch):
     cyc = checks.cycle()
     cyc.budget = 0.2
     real = integrate.pick
-    monkeypatch.setattr(integrate, "pick", lambda *a: time.sleep(0.3) or real(*a))
-    assert verdicts(cyc.run([h]))["H"] == ("inconclusive", "the check budget ran out")
-    assert checks._labels == set()
+    picks = []
+    monkeypatch.setattr(integrate, "pick", lambda *a: picks.append(1) or time.sleep(0.3) or real(*a))
+    h2 = handoff(fx, "H2", {"docs/m.md": "m\n"})
+    assert set(verdicts(cyc.run([h, h2])).values()) == {("inconclusive", "the check budget ran out")}
+    assert checks._labels == set() and len(picks) == 1         # expiry starts no further pick, diff or plan
 
 
-def test_the_tree_scan_starts_no_git_call_past_the_deadline(fx, monkeypatch):
+def test_no_git_call_starts_past_the_candidate_clock(fx, monkeypatch):
     calls = []
-    monkeypatch.setattr(integrate, "git", lambda *a, **k: calls.append(a))
-    with pytest.raises(subprocess.TimeoutExpired):
-        integrate.tree_dirty(fx["wt"], H("x"), time.monotonic() - 1)
+    real = subprocess.run
+    monkeypatch.setattr(integrate.subprocess, "run", lambda *a, **k: calls.append(a) or real(*a, **k))
+    with integrate.candidate_clock(time.monotonic() - 1), pytest.raises(subprocess.TimeoutExpired):
+        integrate.tree_dirty(fx["wt"], H("x"))
     assert calls == []
+    with integrate.candidate_clock(time.monotonic() + 5):
+        integrate.git(fx["repo"], "rev-parse", "HEAD")
+    assert len(calls) == 1 and integrate._CLOCK[0] is None
+
+
+def test_a_git_timeout_in_the_first_assembly_is_inconclusive_and_resets(fx, monkeypatch):
+    a, b = handoff(fx, "A", {"docs/a.md": "a\n"}), handoff(fx, "B", {"docs/b.md": "b\n"})
+
+    def slow(*_):
+        raise subprocess.TimeoutExpired(["git", "cherry-pick"], 300)
+
+    monkeypatch.setattr(integrate, "pick", slow)
+    made = Checks(fx).cycle().run([a, b])
+    assert verdicts(made) == {"A": ("inconclusive", "the check budget ran out"),
+                              "B": ("inconclusive", "the check budget ran out")}
+    assert git(fx["wt"], "status", "--porcelain") == ""
+
+
+def test_a_conflict_probe_that_times_out_is_inconclusive_for_that_handoff(fx, monkeypatch):
+    c = handoff(fx, "C", {"docs/x.md": "theirs\n"})
+    advance_main(fx, {"docs/x.md": "ours\n"})
+    real, n = integrate.pick, []
+
+    def pick(wt, h, hooks):
+        n.append(h["id"])
+        if len(n) > 1:                                       # the solo probe after the batch conflict
+            raise subprocess.TimeoutExpired(["git", "cherry-pick"], 300)
+        return real(wt, h, hooks)
+
+    monkeypatch.setattr(integrate, "pick", pick)
+    assert verdicts(Checks(fx).cycle().run([c])) == {"C": ("inconclusive", "the check budget ran out")}
