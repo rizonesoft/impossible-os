@@ -1150,6 +1150,7 @@ def bus(repo: Path, *args: str) -> dict:
         return {}
 
 
+DISPOSE_VERBS = ("integrate-requeue", "integrate-defer", "integrate-reject")
 JOURNAL_MAX = 1 << 20      # a journal names at most BATCH_MAX members; anything larger is damage
 
 
@@ -1411,6 +1412,7 @@ class Live(Cycle):
         self.today = today or time.strftime("%Y-%m-%d")
         self.attempt = ""
         self.settled: dict[str, str] = {}          # member id -> the disposition the bus took
+        self.pending: dict[str, dict] = {}         # member id -> a disposition sent but not yet seen written
         self.conflicted: list[dict] = []           # begun members whose pick conflicted, not yet settled
         self.outcomes: list[dict] = []
 
@@ -1426,23 +1428,41 @@ class Live(Cycle):
         """Every member disposition goes through here. A verb past its own limit may still have written (an
         intent, a rejection whose fix request was not sent), so the member is settled from its record by the
         journal's own routine; only a spent candidate clock propagates, for the batch's expiry recovery."""
-        why = f"the bus did not answer {args[0]} in time"
-        for last in (False, True):
-            try:
-                bus(self.repo, *args)
-            except subprocess.TimeoutExpired:
-                if clock_spent():
-                    raise
-                rec = read_handoffs(self.repo).get(h["id"])
-                if last or not self._unwritten(rec, args):
-                    problem = self._settle(h["id"], rec, why)
-                    if problem:                    # the journal stays for the next start
-                        raise Refused(f"{why}, and {problem}") from None
-                    self.settled[h["id"]] = f"settled: {why}"
-                    return
-                continue                           # nothing written: the disposition itself is still owed, once more
-            self.settled[h["id"]] = disposition
+        mid, why = h["id"], f"the bus did not answer {args[0]} in time"
+        self._pend(mid, {"args": list(args), "head_sha": h.get("head_sha")})
+        try:
+            bus(self.repo, *args)
+        except subprocess.TimeoutExpired:
+            if clock_spent():
+                raise                              # the batch's expiry recovery replays it from the journal
+            problem = self._settle(mid, read_handoffs(self.repo).get(mid), why)   # sent again while unwritten
+            if problem:                            # the journal keeps the disposition for the next start
+                raise Refused(f"{why}, and {problem}") from None
+            self.settled[mid] = f"settled: {why}"
             return
+        self._pend(mid, None)
+        self.settled[mid] = disposition
+
+    def _pend(self, mid: str, entry: dict | None) -> None:
+        """Record (or clear) a member's disposition in the batch journal before (after) the bus is asked, so a
+        verb that never answers is finished by recovery with its own arguments, never turned into a requeue."""
+        if entry is None:
+            self.pending.pop(mid, None)
+        else:
+            self.pending[mid] = entry
+        j = read_journal(self.state)
+        if not j or j.get("attempt") != self.attempt:
+            return                                 # no batch in flight: nothing for a restart to replay
+        rows = [m for m in j["members"] if isinstance(m, dict) and m.get("id") == mid]
+        if not rows:
+            rows = [{"id": mid}]
+            j["members"].append(rows[0])
+        for m in rows:
+            if entry is None:
+                m.pop("dispose", None)
+            else:
+                m["dispose"] = entry
+        write_journal(self.state, j)
 
     def _unwritten(self, rec: dict | None, args: list[str]) -> bool:
         """The record shows a disposition verb wrote nothing: still integrating on this attempt with no intent, or,
@@ -1484,6 +1504,8 @@ class Live(Cycle):
             return
         attempt, hos, unsettled = str(j["attempt"]), read_handoffs(self.repo), []
         self.attempt = attempt
+        self.pending = {str(m.get("id")): m["dispose"] for m in j["members"]
+                        if isinstance(m, dict) and "dispose" in m}
         for m in j["members"]:
             mid = str(m.get("id") or "") if isinstance(m, dict) else ""
             problem = self._settle(mid, hos.get(mid), "the integrator restarted before the batch was pushed")
@@ -1501,6 +1523,25 @@ class Live(Cycle):
         if not h:                                  # no record to settle it against: keep the journal for a person
             return f"{mid or '?'}: no such handoff on the bus"
         attempt, intent = self.attempt, h.get("requeue_intent") or {}
+        pend = self.pending.get(mid)
+        if pend is not None:
+            args = pend.get("args") if isinstance(pend, dict) else None
+            if not (isinstance(args, list) and len(args) > 1 and all(isinstance(a, str) for a in args)
+                    and args[0] in DISPOSE_VERBS and args[1] == mid):
+                return f"{mid}: its recorded disposition is damaged"
+            if pend.get("head_sha") == h.get("head_sha") and self._unwritten(h, args):
+                try:                               # the disposition never wrote: send it, never a requeue
+                    bus(self.repo, *args)
+                except BusRefused as exc:
+                    if exc.code != BUS_STALE:
+                        return f"{mid}: {exc}"
+                except subprocess.TimeoutExpired:
+                    if clock_spent():
+                        raise
+                    return f"{mid}: the bus did not answer the recorded {args[0]} in time"
+                self._pend(mid, None)
+                return None
+            self._pend(mid, None)                  # it wrote (or the handoff moved on): the record says what is left
         step = journal_step(h, attempt)
         try:
             if step == "defer":
@@ -1817,6 +1858,7 @@ class Live(Cycle):
         self.hooks.mkdir(parents=True, exist_ok=True)
         applied = batch                            # the stamped assembly is the first pick; a conflict is judged after
         self.attempt = f"{time.strftime('%Y%m%dT%H%M%S')}-{os.urandom(4).hex()}"
+        self.pending = {}
         write_journal(self.state, {"attempt": self.attempt, "base": self.base, "phase": "building",
                                    "members": [{"id": h["id"], "head_sha": h.get("head_sha"),
                                                 "solo": bool(h.get("solo"))} for h in applied]})

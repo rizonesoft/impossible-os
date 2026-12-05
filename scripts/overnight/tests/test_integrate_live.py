@@ -1061,3 +1061,47 @@ def test_the_settlement_snapshot_waits_for_the_bus_lock_only_while_the_candidate
     monkeypatch.setattr(integrate.lanes, "BUS_LOCK_SECS", 0.2)
     with pytest.raises(integrate.lanes.BusContention):   # off the clock contention stays what it is
         integrate.read_handoffs(live["primary"])
+
+
+def test_a_rejection_that_never_writes_keeps_the_journal_and_the_restart_sends_it(live, monkeypatch):
+    bad = worker(live, "lane-2", "int u(void) { return 1; } /* REFUSE */\n", "n1")
+    real = integrate.subprocess.run
+    hits = []
+
+    def run(argv, *a, **kw):                       # every reject stalls before it writes, until the restart
+        if "integrate-reject" in argv and bad in argv and not hits[-1:] == ["restart"]:
+            hits.append(1)
+            raise integrate.subprocess.TimeoutExpired(argv, kw.get("timeout") or 0)
+        return real(argv, *a, **kw)
+    monkeypatch.setattr(integrate.subprocess, "run", run)
+    lv = make(live)
+    lv.plan_sync = [sys.executable, "-c",
+                    "import pathlib, sys; sys.exit(3 if 'REFUSE' in pathlib.Path('user/u.c').read_text() else 0)"]
+    with pytest.raises(integrate.Refused):
+        lv.build(ready(live))
+    assert len(hits) >= 2 and handoffs(live)[bad]["state"] == "integrating"
+    j = integrate.read_journal(live["state_i"])
+    assert [m["dispose"]["args"][0] for m in j["members"] if "dispose" in m] == ["integrate-reject"]
+    hits.append("restart")
+    make(live).reconcile()                         # the next start finishes the rejection, never a requeue
+    assert handoffs(live)[bad]["state"] == "rejected" and _inbox_fixes(live, "lane-2", bad) == 1
+    assert integrate.read_journal(live["state_i"]) is None
+
+
+def test_a_damaged_recorded_disposition_keeps_the_journal(live):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "n2")
+    lv = make(live)
+    lv.attempt = "a-1"
+    lv.pending = {hid: {"args": ["rm", "-rf"], "head_sha": None}}
+    assert "damaged" in lv._settle(hid, handoffs(live)[hid], "why")
+
+
+def test_a_recorded_disposition_for_an_older_head_is_never_sent(live):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "n3")
+    lv = make(live)
+    lv.attempt = "a-1"
+    lv.pending = {hid: {"args": ["integrate-reject", hid, "--stage", "stamp", "--reason", "old"],
+                        "head_sha": "0" * 40}}
+    lv._settle(hid, handoffs(live)[hid], "why")
+    assert handoffs(live)[hid]["state"] == "ready" and _inbox_fixes(live, "lane-1", hid) == 0
+    assert hid not in lv.pending
