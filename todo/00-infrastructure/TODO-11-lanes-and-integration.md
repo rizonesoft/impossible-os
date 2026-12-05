@@ -46,7 +46,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  24   |   §24   | The scripted integrator lands live batches                                 | §28                                       |  [ ]   |
 | ⭐  |  25   |   §25   | The integrator names a red batch's culprit and starts with the lanes       | §24, TODO-12 §8                           |  [ ]   |
 | ⭐  |  26   |   §26   | Section 20's open findings: the stopped chain and the closing passes       | §20                                       |  [x]   |
-| ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                 | §20                                       |  [ ]   |
+| ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                 | §20                                       |  [x]   |
 | ⭐  |  28   |   §28   | The integrator builds stamped live candidates                              | §27                                       |  [ ]   |
 | ⭐  |  29   |   §29   | Section 26's open findings -- 5 left when its review chain stopped         | §26, §27                                  |  [ ]   |
 | ⭐  |  30   |   §30   | Section 27's open findings -- 13 left when its review chain stopped        | §27                                       |  [ ]   |
@@ -1070,8 +1070,14 @@ Implements the bus half of [§24](#24-the-scripted-integrator-lands-live-batches
   - Recommendation: Change the recorded exit code to 67 and reserve 75 for retryable contention or a transient change.
   - Fixed: the item now says 67.
 
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_lane_bus_integrator.py scripts/overnight/tests/test_four_lanes.py`; the landing-bytes, scoped-receipt and integrate suites run beside them in `scripts/overnight/tests/run-all.sh`.
 
+> **Notes:**
+> - Shipped: begin, record, import, rollback-begin, done and reject serve the integrator's own checkout (`--tree`, `--attempt`, `--base`); every attempt-taking verb is bound to its attempt at its first read and again at its final lock, and a stale call exits 67 having written nothing; requeue and defer write their intent with the archived attempt first and the reaper finishes them; a CI rollback is proven by R sitting directly on T with B's exact bytes and modes, and after R any net change to a path the batch or a recorded pick touched keeps the claim with main; `landing_commits` holds one main-side copy per worker commit in main's order; patch identities are computed once per process, and a proven batch is not hashed again.
+> - Downstream: [§30](#30-section-27s-open-findings) holds the review chain's residue (attempt binding on terminal recovery and the rollback replay, all closed, and one open P3: a duplicate path scan); [§28](#28-the-integrator-builds-stamped-live-candidates) drives these verbs from the integrator.
 
+> **Verified:** 2026-12-05 | commit `44781d8d5` | 21/21 items | `test_lane_bus_integrator.py` 56 cases, `test_four_lanes.py`, `test_lane_landing_bytes.py`, `test_lane_bus_scoped_receipt.py` and `test_integrate.py`: 269 passed together | ruff clean | every fix mutation-checked red
+> **Quality reviewed:** 2026-12-05 | Codex manifest rows: plan 4, round 12, performance 20, completion 2, reconciliation 10 | the round chain was stopped by the spiral detector after round 3; its findings and the later reconciliation findings are in [§30](#30-section-27s-open-findings), every one fixed with a regression except one P3 | the content re-merge was replaced by a path check after two waves (Q110) | performance and reconciliation clean at `44781d8d5`
 
 ## 28. The integrator builds stamped live candidates
 
