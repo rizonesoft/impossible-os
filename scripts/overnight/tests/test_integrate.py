@@ -1877,6 +1877,17 @@ def test_alignment_is_bounded_in_size_and_by_the_deadline():
     with lane_bus.git_deadline(time.monotonic() + lane_bus.ALIGN_START_SECS / 2):
         with pytest.raises(subprocess.TimeoutExpired):              # too little time left to start one
             lane_bus._line_opcodes(["a\n"], ["b\n"])
+
+    class Watched(list):
+        reads = 0
+
+        def __getitem__(self, i):
+            Watched.reads += 1
+            return super().__getitem__(i)
+    with lane_bus.git_deadline(time.monotonic() - 1):
+        with pytest.raises(subprocess.TimeoutExpired):              # past the deadline not one line is read
+            lane_bus._line_opcodes(Watched(["x\n"] * 1000), Watched(["x\n"] * 1000))
+    assert Watched.reads == 0
     wide = [f"{i}\n" for i in range(3000)]                       # two edits 2,998 lines apart
     apart = ["first\n"] + wide[1:-1] + ["last\n"]
     assert lane_bus._line_opcodes(wide, apart)[0] == ("replace", 0, 1, 0, 1)   # no deadline: no cap
@@ -1995,6 +2006,50 @@ def test_a_kept_edit_to_a_created_file_with_a_newline_in_its_name_stands(fx):
     commit(repo, {name: edited.replace("line 1\n", "main edit 1\n")}, "runner: its own edit, the worker's kept")
     _publish(repo)
     assert _outcomes(repo, {"H": _landed(pre, second, first, second, head=steps[1])}) == (set(), {})
+
+
+def test_a_rolled_back_wide_adapted_landing_reads_each_revision_once(fx, monkeypatch):
+    repo = fx["repo"]
+    commit(repo, {f"src/f{i}.c": f"{i}\n" for i in range(80)}, "base")
+    pre = git(repo, "rev-parse", "main")
+    (w,) = _work(repo, pre, {"src/f0.c": "worker\n"})
+    landed = commit(repo, {"src/f0.c": "worker\n", **{f"src/f{i}.c": f"{i} resolved\n" for i in range(1, 80)}},
+                    "integrate H (adapted)")
+    git(repo, "revert", "--no-edit", landed)
+    _publish(repo)
+    calls = []
+    real = lane_bus.subprocess.run
+
+    def counted(argv, *a, **kw):
+        calls.append(argv)
+        return real(argv, *a, **kw)
+    monkeypatch.setattr(lane_bus.subprocess, "run", counted)
+    h = dict(_landed(pre, landed, landed, head=w), landing_mode="cherry-pick+adapted")
+    assert _outcomes(repo, {"H": h}) == ({"H"}, {})
+    assert sum("ls-tree" in a for a in calls) <= 12              # per revision, not per path
+
+
+def test_created_files_main_left_as_the_worker_made_them_are_never_re_merged(fx, monkeypatch):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    steps = _work(repo, pre, {f"docs/f{i}.md": f"{i}\n" for i in range(30)},
+                  {f"docs/f{i}.md": f"{i} edited\n" for i in range(30)})
+    picks = [_pick(repo, c) for c in steps]
+    commit(repo, {"docs/unrelated.md": "u\n"}, "runner: something else")
+    _publish(repo)
+    merges = []
+    real = lane_bus._reapply_worker_change
+    monkeypatch.setattr(lane_bus, "_reapply_worker_change", lambda *a: merges.append(a) or real(*a))
+    calls = []
+    real_run = lane_bus.subprocess.run
+
+    def counted(argv, *a, **kw):
+        calls.append(argv)
+        return real_run(argv, *a, **kw)
+    monkeypatch.setattr(lane_bus.subprocess, "run", counted)
+    assert _outcomes(repo, {"H": _landed(pre, picks[-1], *picks, head=steps[-1])}) == (set(), {})
+    assert not merges and not any("--diff-filter=A" in a for a in calls)
+    assert not any("cat-file" in a for a in calls)
 
 
 def test_an_undecided_landing_is_its_own_unresolved_row(fx):

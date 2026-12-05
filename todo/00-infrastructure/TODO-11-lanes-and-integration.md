@@ -50,7 +50,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  28   |   §28   | The integrator builds stamped live candidates                              | §27                                       |  [ ]   |
 | ⭐  |  29   |   §29   | Section 26's open findings -- 5 left when its review chain stopped         | §26, §27                                  |  [ ]   |
 | ⭐  |  30   |   §30   | Section 27's open findings -- 13 left when its review chain stopped        | §27                                       |  [ ]   |
-| ⭐  |  31   |   §31   | Section 29's open findings -- 1 left when its review chain stopped         | §29                                       |  [ ]   |
+| ⭐  |  31   |   §31   | Section 29's open findings -- 2 left when its review chain stopped         | §29                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -1251,5 +1251,8 @@ Section 29 (Section 26's open findings) stopped its review chain (the spiral det
   - Recommendation: Scope the report budget to deadline-bound calls or align sparse changes with a bounded algorithm that recovery can also use. Exercise integrate-rollback-begin with a hand-resolved pick and two widely separated edits.
   - Fixed in 665f0595e: the cap and the start check bind only under `lane_bus.git_deadline`, which only `integrate.candidate_clock` sets, and no bus call runs under it outside the report's landing scan; `integrate-rollback-begin` and `integrate-done` align without a cap (`test_alignment_is_bounded_in_size_and_by_the_deadline`, two edits 2,998 lines apart).
 
+- [ ] Line alignment uses a bounded diff for both callers, not a size cap
+  - P2, performance pass at `4fa085de5`, `scripts/lane_bus.py:2797-2811`: `integrate-done` aligns with no cap, so a repetitive file with edits near both ends costs quadratic time (3,000 repeated lines took 0.77 s); the report's cap refuses two small edits far apart.
+  - Done when: `_line_opcodes` is replaced by a bounded diff (git's own diff under the deadline, or a linear-space Myers diff with a work limit) that both callers use; the exact-object shortcut stays; a test covers two edits 20,000 lines apart and a repetitive middle.
 ---
 

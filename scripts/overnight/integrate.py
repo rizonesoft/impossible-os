@@ -798,13 +798,6 @@ def _ancestor(repo: Path, a: str, b: str) -> bool:
     return rc == 0
 
 
-def _entry(repo: Path, rev: str, path: str) -> tuple[str, str]:
-    try:
-        return lane_bus._git_tree_entry(repo, rev, path)
-    except lane_bus.BusError as exc:
-        raise _Undecided(str(exc)) from None
-
-
 def _blob(repo: Path, rev: str, path: str) -> bytes:
     try:
         return lane_bus._git_blob(repo, rev, path) or b""
@@ -812,14 +805,15 @@ def _blob(repo: Path, rev: str, path: str) -> bytes:
         raise _Undecided(str(exc)) from None
 
 
-def _path_undone(repo: Path, path: str, before: str, base: str, head: str, tip: str) -> bool:
-    """Whether the tip no longer carries the worker's change to `path`: the entry it had before the landing, or
-    for a file the worker edited, the tip's bytes unchanged by the worker's change re-merged in reverse, with
-    the mode the file had before."""
-    now = _entry(repo, tip, path)
-    if now == _entry(repo, before, path):
+def _path_undone(repo: Path, path: str, before: str, base: str, head: str, tip: str,
+                 entries: dict[str, dict[str, tuple[str, str]]]) -> bool:
+    """Whether the tip no longer carries the change base..head made to `path`: the entry it had before the
+    landing, or for a file the change edited, the tip's bytes unchanged by that change re-merged in reverse,
+    with the mode the file had before. `entries` holds each revision's entries, read once by the caller."""
+    now = entries[tip][path]
+    if now == entries[before][path]:
         return True
-    was, became = _entry(repo, base, path), _entry(repo, head, path)
+    was, became = entries[base][path], entries[head][path]
     if was[0] and became[0] and now[0] and was[1] == became[1] and was[0] != became[0]:
         return now[0] == was[0]                  # the worker changed only the mode: it is undone when that is back
     if not (was[0] and became[0] and now[0]) or now[0] != was[0] or was[1] == became[1]:
@@ -858,7 +852,11 @@ def _judge(repo: Path, h: dict, tip: str) -> str:
         why = str(exc)
     pre = str(h.get("pre_integration_main_sha") or base)
     before = pre if _ancestor(repo, pre, main_sha) else base
-    if all(_entry(repo, main_sha, x) == _entry(repo, before, x) for x in paths):
+    try:
+        landed_at, was = (lane_bus._tree_entries(repo, r, paths) for r in (main_sha, before))
+    except lane_bus.BusError as exc:
+        raise _Undecided(f"cannot read its landing ({exc})") from None
+    if landed_at == was:
         raise _Undecided("its change is not on its recorded landing")
     # An adapted landing's change is the one main confirmed by hand, on every path its picks touched, so its
     # rollback is read from that.
@@ -867,7 +865,11 @@ def _judge(repo: Path, h: dict, tip: str) -> str:
         judged = sorted(lane_bus._landing_paths(repo, before, main_sha)) if adapted else paths
     except lane_bus.BusError as exc:
         raise _Undecided(f"cannot read its landing ({exc})") from None
-    undone = [x for x in judged if _path_undone(repo, x, before, src, dst, tip)]
+    try:
+        entries = {r: lane_bus._tree_entries(repo, r, judged) for r in {before, src, dst, tip}}
+    except lane_bus.BusError as exc:
+        raise _Undecided(f"cannot read its landing ({exc})") from None
+    undone = [x for x in judged if _path_undone(repo, x, before, src, dst, tip, entries)]
     if judged and len(undone) == len(judged):
         return "undone"
     if undone:

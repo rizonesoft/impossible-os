@@ -2794,6 +2794,7 @@ def _line_opcodes(a: list[str], b: list[str]) -> list[tuple[str, int, int, int, 
     """SequenceMatcher opcodes for two line lists. The shared head and tail are equal runs read without the
     matcher; the region between is refused past ALIGN_MAX_LINES, and never started with less than
     ALIGN_START_SECS of the `git_deadline` left, so a started alignment ends before it."""
+    _git_timeout()                               # past the deadline nothing is trimmed either
     head = 0
     while head < len(a) and head < len(b) and a[head] == b[head]:
         head += 1
@@ -4324,6 +4325,11 @@ def _created_files_stand(repo_root: Path, paths: list[str], worker_commits: list
     hit = sorted({x.decode("utf-8", errors="surrogateescape") for x in gone.split(b"\0") if x} & set(paths))
     if hit:
         raise BusError(f"worker-created {hit[0]!r} was deleted or changed kind after {str(landed_at)[:12]}")
+    # The continuity scan above covered every path; one whose tip entry is the worker's final entry carries the
+    # worker's bytes, so only the rest have their creation history read and their later edits re-merged.
+    paths = [p for p in paths if entries[main_sha][p] != entries[worker_head][p]]
+    if not paths:
+        return
     created: dict[str, str] = {}
     if worker_commits:
         out = _git_bytes(repo_root, "--literal-pathspecs", "log", "--reverse", "--no-renames", "--diff-filter=A",
