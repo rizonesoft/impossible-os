@@ -48,7 +48,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  26   |   §26   | Section 20's open findings: the stopped chain and the closing passes       | §20                                       |  [x]   |
 | ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                 | §20                                       |  [x]   |
 | ⭐  |  28   |   §28   | The integrator builds stamped live candidates                              | §27                                       |  [ ]   |
-| ⭐  |  29   |   §29   | Section 26's open findings -- 5 left when its review chain stopped         | §26, §27                                  |  [ ]   |
+| ⭐  |  29   |   §29   | Section 26's open findings -- 5 left when its review chain stopped         | §26, §27                                  |  [x]   |
 | ⭐  |  30   |   §30   | Section 27's open findings -- 13 left when its review chain stopped        | §27                                       |  [ ]   |
 | ⭐  |  31   |   §31   | Section 29's open findings -- 2 left when its review chain stopped         | §29                                       |  [ ]   |
 
@@ -1200,6 +1200,13 @@ Section 26 (Section 20's open findings) stopped its review chain (the spiral det
   - Recommendation: Derive the mode and content changes from A's recorded picks and their parents. Add a same-file regression where A changes mode, B changes bytes, and restoring the mode classifies A as undone while B stands.
   - Fixed: adapted rollback reads each path's change from before the first to after the last of the handoff's own commits touching it (`test_a_same_file_batch_neighbour_does_not_hide_a_mode_rollback`).
 
+
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_integrate.py`, with the bus suites `test_lane_bus_integrator.py`, `test_four_lanes.py`, `test_lane_landing_bytes.py` and `test_lane_bus_scoped_receipt.py` beside it in `scripts/overnight/tests/run-all.sh`.
+> **Notes:**
+> - Shipped: the shadow record judges every observed landing with `lane_bus._landing_stands`, the check `integrate-done` runs, on the snapshot of the fetched main: it stands when the check passes, is undone when every path of its change is back (for an adapted landing, each path its own landing commits touched, read from before the first to after the last of them), and is undecided otherwise with the reason; a failed read (`lane_bus.ReadError`) is never evidence and every evidence blob is read whole; one deadline bounds every bus git call (`lane_bus.git_deadline`); entries are read once per revision and commit path sets once per commit.
+> - Downstream: [§31](#31-section-29s-open-findings) holds the line alignment class the spiral detector stopped on (a bounded diff for both callers, replacing the size cap and the trims).
+> **Verified:** 2026-12-05 | commit `2e1009c4e` | 17/17 items | `test_integrate.py` 144 passed; `test_lane_bus_integrator.py` and `test_lane_bus_scoped_receipt.py` 62, `test_four_lanes.py` and `test_lane_landing_bytes.py` 87 | ruff clean | every fix mutation-checked red (29 mutations)
+> **Quality reviewed:** 2026-12-05 | Codex manifest rows: plan 2, round 6, performance 8, completion 2, reconciliation 2 | the round chain was stopped by the spiral detector after round 3 on the alignment class, filed in [§31](#31-section-29s-open-findings) with the two later performance findings of that class | every other finding fixed with a regression; the completion and reconciliation gaps (all in the adapted-landing evidence class, closed by reading the handoff's own landing commits) were fixed in the same cycle at `fbe5ce35d` and `2e1009c4e` and not re-reviewed, so no pass read `2e1009c4e`
 ---
 
 ## 30. Section 27's open findings
