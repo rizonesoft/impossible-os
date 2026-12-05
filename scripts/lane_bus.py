@@ -4466,6 +4466,15 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         from_base = bool(reverted_at) and bool(pre) and _is_ancestor(repo_root, args.batch_base, pre) \
             and _is_ancestor(repo_root, pre, args.batch_tip)    # a later member begins inside the batch
         exact = from_base and scanned_tip == reverted_at
+        # A batch path changed after R makes every recorded pick live: refuse before any discovery.
+        if reverted_at and int_shas and scanned_tip != reverted_at and _batch_paths_changed_since(
+                repo_root, args.batch_base, args.batch_tip, reverted_at, scanned_tip,
+                set(lane_map.get("generated") or [])):
+            raise BusError(
+                f"integrated commit(s) {[s[:12] for s in int_shas]} still remain un-reverted on main "
+                f"({scanned_tip[:12]}): a batch path changed after the rollback; run integrate-rollback-begin and "
+                "revert integrated_shas before integrate-reject"
+            )
         discovered = [] if exact else _matching_handoff_commits_on_tip(
             repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map, since=reverted_at if from_base else None)
         tracked_shas = list(dict.fromkeys([*int_shas, *discovered]))
