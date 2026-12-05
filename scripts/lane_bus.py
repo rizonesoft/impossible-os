@@ -3146,21 +3146,11 @@ def _matching_handoff_commits_on_tip(
     return matches
 
 
-def _batch_content_on_tip(repo_root: Path, b: str, t: str, tip: str, generated: set[str], since: str) -> bool:
-    """Whether any of the batch `b..t`'s change is on `tip`: for each non-generated path it changed, re-merging
-    the batch's change onto the tip's bytes leaves them unchanged (the change is there) or cannot be done
-    (ambiguous, so read as there). Unrelated edits to those paths since are kept out of the judgement."""
-    # Only a path that changed between the rollback `since` and the tip can carry the change again.
-    paths = (_changed_paths_in_range(repo_root, b, t) - generated) & _changed_paths_in_range(repo_root, since, tip)
-    for path in sorted(paths):
-        tip_bytes = _git_blob(repo_root, tip, path)
-        b_bytes, t_bytes = _git_blob(repo_root, b, path), _git_blob(repo_root, t, path)
-        if (tip_bytes is None) != (b_bytes is None) and (tip_bytes is None) == (t_bytes is None):
-            return True                     # the batch created or deleted the path, and the tip agrees
-        merged = _reapply_worker_change(tip_bytes or b"", b_bytes or b"", t_bytes or b"")
-        if merged is None or (merged == (tip_bytes or b"") and (t_bytes or b"") != (b_bytes or b"")):
-            return True
-    return False
+def _batch_paths_changed_since(repo_root: Path, b: str, t: str, since: str, tip: str, generated: set[str]) -> bool:
+    """After a proven rollback `since`, whether the tip differs from it on any non-generated path the batch `b..t`
+    changed (bytes or mode). Any such change may carry the batch back, whole or in part, so it reads as live and
+    the claim stays with main: a false refusal costs one manual look, a false release hands live work back."""
+    return bool((_changed_paths_in_range(repo_root, b, t) - generated) & _changed_paths_in_range(repo_root, since, tip))
 
 
 def _unreverted_commits_on_tip(
@@ -3206,8 +3196,8 @@ def _unreverted_commits_on_tip(
             # A pick of the proven batch is live exactly when the batch's change is back on the tip, whatever
             # commits brought it back (a revert of R, a nearby edit, a re-pick): judged once, by content.
             if batch_live is None:
-                batch_live = main_tip != reverted_at and _batch_content_on_tip(
-                    repo_root, batch[0], batch[1], main_tip, generated or set(), reverted_at)
+                batch_live = main_tip != reverted_at and _batch_paths_changed_since(
+                    repo_root, batch[0], batch[1], reverted_at, main_tip, generated or set())
             if batch_live:
                 live.append(sha)
             continue
@@ -3893,6 +3883,7 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
         if not handoff:
             raise BusError(f"unknown handoff {args.handoff_id!r}")
+        _refuse_archived(handoff, args.handoff_id, getattr(args, "attempt", None))
         _refuse_pending_requeue(handoff, args.handoff_id)
         _bind_terminal(handoff, args.handoff_id, getattr(args, "attempt", None), wt)
         if handoff.get("state") not in ("integrating", "rolling-back"):
@@ -4272,6 +4263,7 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
         if not handoff:
             raise BusError(f"unknown handoff {args.handoff_id!r}")
+        _refuse_archived(handoff, args.handoff_id, getattr(args, "attempt", None))
         _refuse_pending_requeue(handoff, args.handoff_id)
         _bind_terminal(handoff, args.handoff_id, getattr(args, "attempt", None), wt)
         retry_notify = (handoff.get("state") == "landed" and handoff.get("notified_at") is None)
@@ -4405,6 +4397,7 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
         if not handoff:
             raise BusError(f"unknown handoff {args.handoff_id!r}")
+        _refuse_archived(handoff, args.handoff_id, getattr(args, "attempt", None))
         _refuse_pending_requeue(handoff, args.handoff_id)
         _bind_terminal(handoff, args.handoff_id, getattr(args, "attempt", None), wt)
         claims_data = _load_claims()

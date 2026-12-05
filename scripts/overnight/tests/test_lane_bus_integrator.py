@@ -931,3 +931,45 @@ def test_an_unrelated_commit_after_the_rollback_needs_no_merge_work(four_repo, m
                    "--batch-tip", t, "--attempt", "a1", "--tree", str(wt)])
     assert rc == 0 and merges == [], merges
     assert not {k[1] for k in keys} & batch_commits, keys     # the proven batch is not hashed again
+
+
+@pytest.mark.parametrize("change", ["mode", "edit"])
+def test_any_change_to_a_batch_path_after_the_rollback_keeps_the_claim(four_repo, change):
+    primary = four_repo["primary"]
+    hid, wt, b, _p, t, r = _batch(four_repo)
+    k = wt / "src/kernel/k.c"
+    if change == "mode":                                 # a mode bit alone, with an out-of-lease edit beside it
+        k.chmod(0o755)
+        (wt / "docs").mkdir(exist_ok=True)
+        (wt / "docs" / "other.md").write_text("# unrelated\n")
+        git(wt, "add", "src/kernel/k.c", "docs/other.md")
+    else:                                                # an edit far from anything the batch changed
+        k.write_text(k.read_text() + "/* trailing note */\n")
+        git(wt, "add", "src/kernel/k.c")
+    git(wt, "-c", "core.hooksPath=/dev/null", "commit", "-qm", f"a later {change}")
+    git(primary, "update-ref", "refs/remotes/origin/main", git(wt, "rev-parse", "HEAD").stdout.strip())
+    res = _reject(primary, hid, r, b, t)
+    assert res.returncode == 2 and "un-reverted" in res.stderr, res.stderr
+    hos, claims = _records(four_repo)
+    assert hos[hid]["state"] == "integrating" and _claim(claims, hid)["owner"] == "main"
+
+
+@pytest.mark.parametrize("verb", ["integrate-done", "integrate-reject", "integrate-rollback-begin"])
+def test_an_archived_attempt_is_stale_while_its_requeue_is_pending(four_repo, monkeypatch, verb):
+    primary = four_repo["primary"]
+    hid, _base, head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+    real = _fail_after(monkeypatch, 1)                     # the intent and the archive are written, nothing else
+    monkeypatch.chdir(primary)
+    with pytest.raises(Killed):
+        bus.main(["--repo-root", str(primary), "integrate-requeue", hid, "--attempt", "a1"])
+    _restore(monkeypatch, real)
+    before = _records(four_repo)
+    args = {"integrate-done": ["--main-sha", tip],
+            "integrate-reject": ["--stage", "ci", "--reason", "red"],
+            "integrate-rollback-begin": ["--stage", "ci", "--reason", "red"]}[verb]
+    r = bus_cmd(primary, verb, hid, *args, "--tree", str(wt), "--attempt", "a1", check=False)
+    assert r.returncode == 67, r.stderr
+    assert _records(four_repo) == before

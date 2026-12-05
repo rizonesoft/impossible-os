@@ -49,7 +49,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                 | §20                                       |  [ ]   |
 | ⭐  |  28   |   §28   | The integrator builds stamped live candidates                              | §27                                       |  [ ]   |
 | ⭐  |  29   |   §29   | Section 26's open findings -- 5 left when its review chain stopped         | §26, §27                                  |  [ ]   |
-| ⭐  |  30   |   §30   | Section 27's open findings -- 7 left when its review chain stopped         | §27                                       |  [ ]   |
+| ⭐  |  30   |   §30   | Section 27's open findings -- 10 left when its review chain stopped        | §27                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -1071,6 +1071,7 @@ Implements the bus half of [§24](#24-the-scripted-integrator-lands-live-batches
   - Fixed: the item now says 67.
 
 
+
 ## 28. The integrator builds stamped live candidates
 
 > **Spawned-by:** section 24 (split)
@@ -1176,6 +1177,18 @@ Section 27 (The lane bus serves an integrator checkout) stopped its review chain
   - P2, reconciliation pass at `535ae13c0`, `scripts/lane_bus.py:4384-4388`
   - Recommendation: Check the named attempt immediately after loading the handoff, before state or claim classification. Extend the delayed-reject test through B’s completed landing and assert exit 67 with no writes.
   - Fixed: reject binds the named attempt right after loading the handoff, before any state check (same test).
+- [x] Restoring one complete pick can pass the rollback check
+  - P2, reconciliation pass at `18e68730f`, `scripts/lane_bus.py:3160-3163`
+  - Recommendation: Require evidence that every recorded change remains absent before releasing the claim. Add a regression with two picks in one file and a mixed commit restoring only the first. Assert that reject refuses and main retains ownership.
+  - Fixed: the content re-merge is replaced: after a proven rollback any net change (bytes or mode) to a non-generated batch path between R and the tip reads as live and the claim stays with main (test: `test_any_change_to_a_batch_path_after_the_rollback_keeps_the_claim`).
+- [x] A restored executable bit is invisible to the batch check
+  - P2, reconciliation pass at `18e68730f`, `scripts/lane_bus.py:3154-3162`
+  - Recommendation: Compare Git tree entry modes alongside blob contents, as the rollback proof already does. Cover a 100644-to-100755 pick restored in a mixed commit after R.
+  - Fixed: the same path check sees mode changes, since `git diff --name-only` lists them (same test, `mode` case).
+- [x] An archived reject still returns retry during requeue recovery
+  - P2, reconciliation pass at `18e68730f`, `scripts/lane_bus.py:4408-4409`
+  - Recommendation: Check the supplied ID against the archive before classifying a pending requeue. Extend the interrupted-requeue fixture to deliver the old reject before reaping and assert exit 67 with no writes.
+  - Fixed: done, reject and rollback-begin check a named attempt against the archive before a pending requeue is classified (test: `test_an_archived_attempt_is_stale_while_its_requeue_is_pending`).
 
 ---
 
