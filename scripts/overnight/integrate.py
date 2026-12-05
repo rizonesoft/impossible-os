@@ -1073,16 +1073,72 @@ def write_journal(state: Path, data: dict) -> None:
     os.replace(tmp, state / JOURNAL)
 
 
+def _todo_readers():
+    """The repository's own TODO readers: the fence-aware section slicer the stamp-region lint uses, and the
+    todo-graph walker of the Implementation Order table (both layouts, Section or Order)."""
+    for d in (ROOT / "scripts" / "overnight", ROOT / "scripts" / "todo-graph"):
+        if str(d) not in sys.path:
+            sys.path.insert(0, str(d))
+    import build as todo_graph_build   # scripts/todo-graph/build.py
+    import section_slice
+    return section_slice, todo_graph_build
+
+
 def section_bounds(text: str, section: str) -> tuple[int, int] | None:
-    """The [start, end) offsets of `## <section>.` in a TODO, its trailing `---` separator excluded."""
-    m = re.search(rf"^## {re.escape(str(section))}\. .*$", text, re.M)
-    if not m:
+    """The [start, end) offsets of section `section` in a TODO, as the section slicer reads it (up to the next
+    level-two heading, fences and comments masked), its trailing `---` separator excluded."""
+    slicer, _ = _todo_readers()
+    block = slicer.section_block(text, int(section))
+    if not block:
         return None
-    nxt = re.search(r"^## \d+\. ", text[m.end():], re.M)
-    end = m.end() + nxt.start() if nxt else len(text)
-    body = text[m.start():end]
-    sep = re.search(r"\n---\s*\n\s*$", body)
-    return m.start(), (m.start() + sep.start() + 1) if sep else end
+    heading = block.splitlines()[0]
+    starts = [m.start() for m in re.finditer(rf"^{re.escape(heading)}$", text, re.M)]
+    start = next((i for i in starts if text.startswith(block, i)), None)
+    if start is None:
+        return None
+    end = start + len(block)
+    sep = re.search(r"\n---[ \t]*\s*$", block)
+    return start, (start + sep.start() + 1) if sep else end
+
+
+def _order_row_line(text: str, section: str) -> tuple[int, int, int]:
+    """(line index, status column, row count) of section `section`'s Implementation Order row, read through the
+    todo-graph walker; ValueError unless exactly one row names it and that row is open."""
+    _, tg = _todo_readers()
+    rows = tg.extract_implementation_order(text)
+    hits = [i for i, r in enumerate(rows) if r.get("n") == int(section)]
+    if len(hits) != 1:
+        raise ValueError(f"section {section} has {len(hits)} implementation-order rows, not one")
+    if rows[hits[0]].get("status") not in (" ", "/"):
+        raise ValueError(f"section {section}'s implementation-order row is not open")
+    lines = text.splitlines()
+    scan = tg.scan_body(text)
+    in_io, header, data = False, None, -1
+    for i, (ln, fenced) in enumerate(zip(scan.views, scan.mask)):
+        if fenced or scan.in_blockquote(i):
+            continue
+        title = tg._cs.h2_title(scan.leaf_views[i])
+        if title is not None and title.startswith("Implementation Order"):
+            in_io = True
+            continue
+        if in_io and tg._cs.is_h2(scan.leaf_views[i]):
+            break
+        if not in_io or not ln.startswith("|"):
+            continue
+        cells = [c.strip() for c in ln.strip("|").split("|")]
+        if all(re.match(r"^[:\-]+$", c) for c in cells if c):
+            continue
+        if header is None:
+            header = [c.lower() for c in cells]
+            continue
+        data += 1
+        if data == hits[0]:
+            col = next((k for k, h in enumerate(header) if any(key == h or key in h
+                                                                for key in tg.IO_HEADER_KEYS_STATUS)), None)
+            if col is None or i >= len(lines):
+                raise ValueError("the implementation-order table has no status column")
+            return i, col, len(rows)
+    raise ValueError(f"section {section}'s implementation-order row was not found")
 
 
 def stamp_text(text: str, section: str, verified: str, quality: str) -> str:
@@ -1095,14 +1151,17 @@ def stamp_text(text: str, section: str, verified: str, quality: str) -> str:
     start, end = bounds
     if STAMP_LINE.search(text[start:end]):
         raise ValueError(f"section {section} already carries a stamp")
-    row = re.compile(rf"^(\|[^\n]*\|\s*§{re.escape(str(section))}\s*\|[^\n]*\|\s*)\[[ /]\](\s*\|\s*)$", re.M)
-    rows = list(row.finditer(text[:start]))
-    if len(rows) != 1:
-        raise ValueError(f"section {section} has {len(rows)} open implementation-order rows, not one")
-    r = rows[0]
+    line, col, _ = _order_row_line(text, section)
     body = text[start:end].rstrip("\n") + f"\n\n> **Verified:** {verified}\n> **Quality reviewed:** {quality}\n\n"
     text = text[:start] + body + text[end:]
-    return text[:r.start()] + r.group(1) + "[x]" + r.group(2) + text[r.end():]
+    lines = text.split("\n")                     # the row is above the section, so its index did not move
+    parts = lines[line].split("|")
+    cell = parts[col + 1]
+    if not re.search(r"\[[ /]\]", cell):
+        raise ValueError(f"section {section}'s status cell {cell.strip()!r} holds no open box")
+    parts[col + 1] = re.sub(r"\[[ /]\]", "[x]", cell, count=1)
+    lines[line] = "|".join(parts)
+    return "\n".join(lines)
 
 
 class Live(Cycle):
@@ -1165,8 +1224,10 @@ class Live(Cycle):
         attempt, hos, unsettled = str(j["attempt"]), read_handoffs(self.repo), []
         self.attempt = attempt
         for m in j["members"]:
-            h = hos.get(str(m.get("id")))
-            if not h:
+            mid = str(m.get("id") or "") if isinstance(m, dict) else ""
+            h = hos.get(mid)
+            if not h:                              # no record to settle it against: keep the journal for a person
+                unsettled.append(f"{mid or m!r}: no such handoff on the bus")
                 continue
             intent = h.get("requeue_intent") or {}
             try:
@@ -1183,7 +1244,7 @@ class Live(Cycle):
                 elif h.get("state") == "rejected" and h.get("attempt") == attempt and h.get("notified_at") is None:
                     bus(self.repo, "integrate-reject", h["id"], "--stage", str(h.get("reject_stage") or "stamp"),
                         "--reason", str(h.get("reject_reason") or "rejected"), "--attempt", attempt,
-                        "--tree", str(self.wt))
+                        "--tree", str(h.get("attempt_tree") or self.wt))   # the tree the attempt is bound to
             except BusRefused as exc:
                 if exc.code != BUS_STALE:              # stale: the member already moved on, which settles it
                     unsettled.append(f"{h['id']}: {exc}")
@@ -1209,8 +1270,12 @@ class Live(Cycle):
             bus(self.repo, "integrate-begin", hid, "--tree", str(self.wt), "--attempt", self.attempt,
                 "--base", self.base)
         except BusRefused as exc:
-            self.settled[hid] = f"not begun: {exc}"
-            log(self.state, f"live {hid} not begun: {exc}")
+            now = read_handoffs(self.repo).get(hid) or {}
+            if now.get("state") == "integrating" and now.get("attempt") == self.attempt:
+                self._requeue(h, f"integrate-begin failed part way: {exc}")   # it began: return it whole
+            else:
+                self.settled[hid] = f"not begun: {exc}"
+                log(self.state, f"live {hid} not begun: {exc}")
             return False
         try:
             if not pick(self.wt, h, self.hooks):
@@ -1243,11 +1308,16 @@ class Live(Cycle):
             else:
                 self._defer(h, "manifest-damage" if exc.code == BUS_DAMAGE else "chain", exc)
             return False
-        return self._stamp(h, prev, str(imp.get("moved_to") or shas[-1]))
+        try:
+            rows = self._imported_rows(hid, [str(j) for j in imp.get("imported") or []])
+        except OSError as exc:                     # the evidence could not be read: nothing against the worker
+            self._undo(prev)
+            self._requeue(h, f"main's manifest could not be read for the stamp: {exc}")
+            return False
+        return self._stamp(h, prev, str(imp.get("moved_to") or shas[-1]), rows)
 
-    def _stamp(self, h: dict, prev: str, moved_to: str) -> bool:
+    def _stamp(self, h: dict, prev: str, moved_to: str, rows: list[dict]) -> bool:
         hid, todo, section = h["id"], str(h.get("todo_file") or ""), str(h.get("section") or "")
-        rows = self._imported_rows(hid)
         counts = {k: len({r.get("jobId") for r in rows if r.get("kind") == k}) for k in KINDS}
         quality = (f"{self.today} | Codex manifest rows imported from handoff `{hid}`: "
                    + ", ".join(f"{k} {counts[k]}" for k in KINDS if counts[k]))
@@ -1266,42 +1336,72 @@ class Live(Cycle):
         manifest.parent.mkdir(parents=True, exist_ok=True)
         with open(manifest, "a", encoding="utf-8") as fh:   # the hook reads the section's receipts at this root
             fh.writelines(json.dumps(r, sort_keys=True) + "\n" for r in rows)
-        sync = subprocess.run(self.plan_sync, cwd=self.wt, capture_output=True, text=True, timeout=GIT_SECS)
-        if sync.returncode != 0:
+        msg = f"integrator: stamp {todo} section {section} (handoff {hid})\n"
+        try:
+            sync = self._sandboxed(self.plan_sync)
+            if sync.returncode != 0:
+                self._undo(prev)
+                art = self._artifact(h, "plan", sync.stdout + sync.stderr)
+                self._reject(h, "stamp", f"the plan check refuses the stamp of {todo} section {section}", art)
+                return False
+            git(self.wt, "add", "-u")
+            refused = self._commit_hooks(msg)
+        except (subprocess.TimeoutExpired, OSError) as exc:   # the tool did not finish: nothing was decided
             self._undo(prev)
-            art = self._artifact(h, "plan", sync.stdout + sync.stderr)
-            self._reject(h, "stamp", f"the plan check refuses the stamp of {todo} section {section}", art)
+            self._requeue(h, f"a stamp tool did not finish ({type(exc).__name__}: {exc})")
             return False
-        git(self.wt, "add", "-u")
-        hooks = self.commit_hooks or (self.wt / ".githooks")
-        env = {k: v for k, v in os.environ.items() if not k.startswith("SKIP_")}   # no inherited opt-out
-        c = subprocess.run(["git", "-c", f"core.hooksPath={hooks}", "commit", "-q", "-m",
-                            f"integrator: stamp {todo} section {section} (handoff {hid})"],
-                           cwd=self.wt, capture_output=True, text=True, timeout=GIT_SECS, env=env)
-        if c.returncode != 0:
+        if refused is not None:
             self._undo(prev)
-            art = self._artifact(h, "commit", c.stdout + c.stderr)
+            art = self._artifact(h, "commit", refused)
             self._reject(h, "stamp", f"the commit gates refuse the stamp of {todo} section {section}", art)
             return False
-        git(self.wt, "reset", "--quiet", "--hard", "HEAD")   # a post-commit hook's tracked edits are not the candidate
+        # The gates ran above, sandboxed; the commit itself runs no hook (the empty hooks path).
+        git(self.wt, "-c", f"core.hooksPath={self.hooks}", "commit", "-q", "--no-verify", "-m", msg.strip())
         return True
 
-    def _imported_rows(self, hid: str) -> list[dict]:
-        """Every row main's manifest holds as imported from `hid`, in manifest order (the plan, a completion its
-        reconciliation answers, and the passes at the integrated tip)."""
-        out = []
-        try:
-            lines = (self.repo / REVIEWS / "manifest.jsonl").read_text(encoding="utf-8").splitlines()
-        except OSError:
-            return out
-        for line in lines:
+    def _sandboxed(self, argv: list[str]) -> subprocess.CompletedProcess:
+        """Candidate code (the plan sync, a commit hook) in the check sandbox, its whole process group bounded:
+        it can write the candidate and its private git dir, never main's receipts, the bus or a credential."""
+        return verify_tier._run_group(check_env() + list(self.sandbox) + argv, self.wt, GIT_SECS)
+
+    def _commit_hooks(self, msg: str) -> str | None:
+        """The candidate's commit gates (`pre-commit`, then `commit-msg` on the message), run sandboxed: their
+        output when one refuses, else None."""
+        hooks = self.commit_hooks or (self.wt / ".githooks")
+        pre = hooks / "pre-commit"
+        if pre.is_file() and os.access(pre, os.X_OK):
+            r = self._sandboxed([str(pre)])
+            if r.returncode != 0:
+                return f"pre-commit exited {r.returncode}\n{r.stdout}{r.stderr}"
+        cm = hooks / "commit-msg"
+        if cm.is_file() and os.access(cm, os.X_OK):
+            out = self.state / "check-output"
+            out.mkdir(parents=True, exist_ok=True)
+            f = out / "stamp-commit-msg"
+            f.write_text(msg, encoding="utf-8")
+            r = self._sandboxed([str(cm), str(f)])
+            if r.returncode != 0:
+                return f"commit-msg exited {r.returncode}\n{r.stdout}{r.stderr}"
+        return None
+
+    def _imported_rows(self, hid: str, jobs: list[str]) -> list[dict]:
+        """The rows main's manifest holds for the import's own jobs (`jobs`, as the import reported them: the
+        plan, a completion its reconciliation answers, the passes at the integrated tip), the newest row of each
+        job, in manifest order. OSError when the manifest cannot be read or a job's row is not in it: the stamp
+        then waits, since a partial copy would be judged as a worker's missing review."""
+        newest: dict[str, tuple[int, dict]] = {}
+        lines = (self.repo / REVIEWS / "manifest.jsonl").read_text(encoding="utf-8").splitlines()
+        for n, line in enumerate(lines):
             try:
                 row = json.loads(line)
             except ValueError:
                 continue                       # an unreadable line: the import already judged whether it is this one
-            if isinstance(row, dict) and row.get("imported_from") == hid:
-                out.append(row)
-        return out
+            if isinstance(row, dict) and row.get("imported_from") == hid and row.get("jobId") in jobs:
+                newest[row["jobId"]] = (n, row)
+        missing = [j for j in jobs if j not in newest]
+        if missing or not jobs:
+            raise OSError(f"main's manifest holds no imported row for {missing or 'any job'} of handoff {hid}")
+        return [row for _n, row in sorted(newest.values(), key=lambda t: t[0])]
 
     # -- assembling: the full stamped chain, for the first candidate and every isolated subset
     def assemble(self, members: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -1314,6 +1414,20 @@ class Live(Cycle):
         """The candidate's whole change from the base: the picks and their stamps."""
         diff = git(self.wt, "diff", "--no-renames", "--name-only", "-z", self.base, "HEAD", timeout=PATHS_SECS).stdout
         return list(dict.fromkeys(verify_tier._nul_paths(diff)))
+
+    def _plain(self, members: list[dict]) -> tuple[list[dict], list[dict]]:
+        """Pick `members` on the base with no bus verb: (picked, conflicting). A pick that fails for another
+        reason (no conflicted path, a git call past its limit) is undone and that member left ready."""
+        reset(self.repo, self.wt, self.base)
+        applied, conflicts = [], []
+        for h in members:
+            prev = self._head()
+            try:
+                (applied if pick(self.wt, h, self.hooks) else conflicts).append(h)
+            except (PickError, subprocess.TimeoutExpired) as exc:
+                self._undo(prev)
+                self.record(h, "inconclusive", f"the pick could not be made: {exc}", members)
+        return applied, conflicts
 
     # -- the build
     def select(self, ready: list[dict]) -> list[dict]:
@@ -1328,17 +1442,20 @@ class Live(Cycle):
         ensure_worktree(self.repo, self.wt, self.base)
         if self.sandbox == "auto":
             self.sandbox = sandbox_argv(self.repo, self.wt, state=self.state)
+        if self.sandbox is None:
+            raise Refused("no bwrap: a stamp runs candidate code, which never runs unsandboxed")
         self.hooks.mkdir(parents=True, exist_ok=True)
         batch = self.select(ready)
         if not batch:
             reset(self.repo, self.wt, self.base)
             return {"base": self.base, "candidate": None, "members": [], "outcomes": []}
-        applied, conflicts = Cycle.assemble(self, batch)      # plain picks: only to find the conflicts
+        applied, conflicts = self._plain(batch)               # plain picks: only to find the conflicts
         for h in conflicts:
-            if Cycle.assemble(self, [h])[1]:
+            alone = self._plain([h])
+            if alone[1]:
                 self._reject(h, "conflict", f"conflicts with main at {self.base}: rebase onto {self.base} and "
                              "hand off again", begun=False)
-            else:
+            elif alone[0]:
                 self.record(h, "interaction", "conflicts only with an earlier pick", batch)
         if not applied:
             reset(self.repo, self.wt, self.base)
@@ -1423,7 +1540,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _main(args, state: Path, repo: Path) -> int:
-    if args.cmd in ("report", "build") or getattr(args, "live", False):
+    if args.cmd == "build":
+        return _build(args, state, repo)
+    if args.cmd == "report" or getattr(args, "live", False):
         try:
             rec = _compare(state, repo)
         except BlockingIOError:
@@ -1441,9 +1560,7 @@ def _main(args, state: Path, repo: Path) -> int:
                 why = f": {r['why']}" if r.get("why") else ""
                 print(f"  {r['handoff']}: {r['result']} ({r.get('verdict')} against {r['outcome']}){why}")
         return 0 if rec["passes"] else 1
-    if args.cmd == "build" or args.live:
-        if args.cmd == "build" and rec["passes"]:
-            return _build(args, state, repo)
+    if args.live:
         print(f"integrate: live mode is refused until the shadow record passes "
               f"({rec['counted']}/{rec['needed']} counted, {len(rec['disagreements'])} disagreement(s))",
               file=sys.stderr)
@@ -1465,20 +1582,27 @@ def _build(args, state: Path, repo: Path) -> int:
     wt = (args.worktree or default_worktree(repo)).absolute()
     try:
         with single_instance(state):
-            ready = [h for h in read_handoffs(repo).values() if h.get("state") == "ready"]
-            print(json.dumps(Live(repo, wt, state, "auto").build(ready), sort_keys=True))
+            live = Live(repo, wt, state, "auto")
+            live.reconcile()                       # an earlier attempt is settled whatever the record says
+            rec = _compare(state, repo, locked=True)
+            if not rec["passes"]:
+                print(f"integrate: a new build is refused until the shadow record passes ({rec['counted']}/"
+                      f"{rec['needed']} counted, {len(rec['disagreements'])} disagreement(s))", file=sys.stderr)
+                return EXIT_REFUSED
+            ready = [h for h in read_handoffs(repo).values() if h.get("state") == "ready"]   # after recovery
+            print(json.dumps(live.build(ready), sort_keys=True))
             return 0
     except BlockingIOError:
         print("integrate: another integrator holds the lock", file=sys.stderr)
         return EXIT_BUSY
 
 
-def _compare(state: Path, repo: Path) -> dict:
+def _compare(state: Path, repo: Path, locked: bool = False) -> dict:
     """The record from one ledger snapshot, one bus snapshot and the fetched main's commit, taken together
     under the cycle lock so no observation is appended between them; the git reads of the landings run after
     it is released, over those snapshots and immutable objects. BlockingIOError while a cycle runs."""
     fmt = git(repo, "rev-parse", "--show-object-format").stdout.strip()
-    with single_instance(state):
+    with (contextlib.nullcontext() if locked else single_instance(state)):   # `locked`: the caller holds it
         obs, bad = read_ledger(state, {"sha1": 40, "sha256": 64}.get(fmt))
         handoffs = read_handoffs(repo)
         deadline = time.monotonic() + LANDING_SCAN_SECS    # the scan's one clock starts at the tip read

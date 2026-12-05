@@ -32,8 +32,8 @@ class Killed(BaseException):
 
 def _todo(title: str, path: str) -> str:
     row = f"| x   |   1   |   {SEC}1    | {title:<23} | --         |  [ ]     |"
-    return (f"# {title}\n\n"
-            "| x   |   #   |    S    | Title                   | Depends On |  Status  |\n"
+    return (f"# {title}\n\n## Implementation Order\n\n"
+            "| x   | Order | Section | Deliverable             | Depends On |  Status  |\n"
             "|-----|-------|---------|-------------------------|------------|----------|\n"
             f"{row}\n\n"
             f"## 1. {title}\n\n- [x] work `{path}`\n\n**Test checkpoint:** it works.\n\n---\n")
@@ -333,3 +333,161 @@ def test_a_rejection_left_unannounced_is_replayed_once_on_restart(live, monkeypa
     fixes = [m for m in msgs if "fix_request" in m.read_text(errors="replace")]
     assert fixes, "the fix request was sent"
     assert not (live["state_i"] / "batch.json").exists()
+
+
+def _inbox_fixes(fx, lane: str, hid: str) -> int:
+    path = fx["state"] / "impossible-os" / "lanes" / "bus" / "messages" / f"{lane}.jsonl"
+    rows = [json.loads(x) for x in path.read_text().splitlines() if x.strip()] if path.exists() else []
+    return sum(1 for r in rows if r.get("kind") == "fix_request" and (r.get("payload") or {}).get("handoff_id") == hid)
+
+
+def test_a_pending_rejection_is_replayed_on_the_tree_its_attempt_recorded_and_sent_once(live, monkeypatch):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "q1")
+    real = integrate.bus
+    real_post = integrate.lane_bus._post_message_once
+
+    def bus(repo, *args):
+        if args[0] == "integrate-import":
+            raise integrate.BusRefused(2, "BusError", "boom")
+        return real(repo, *args)
+
+    def reject_then_die(self, h, kind, exc):
+        integrate.lane_bus._post_message_once = lambda *a, **k: (_ for _ in ()).throw(Killed())
+        try:
+            integrate.lane_bus.main(["--repo-root", str(live["primary"]), "integrate-reject", h["id"], "--stage",
+                                     "stamp", "--reason", "x", "--attempt", self.attempt, "--tree", str(self.wt)])
+        finally:
+            integrate.lane_bus._post_message_once = real_post
+    monkeypatch.chdir(live["primary"])
+    monkeypatch.setattr(integrate, "bus", bus)
+    monkeypatch.setattr(integrate.Live, "_defer", reject_then_die)
+    with pytest.raises(Killed):
+        make(live).build(ready(live))
+    monkeypatch.setattr(integrate, "bus", real)
+    other = integrate.Live(live["primary"], live["tmp"] / "elsewhere", live["state_i"], [])   # another --worktree
+    other.reconcile()
+    assert handoffs(live)[hid].get("notified_at") is not None
+    assert _inbox_fixes(live, "lane-1", hid) == 1
+    other.reconcile()                                      # nothing left to replay: still exactly one
+    assert _inbox_fixes(live, "lane-1", hid) == 1
+
+
+def test_a_begin_that_fails_after_its_write_is_returned_whole(live, monkeypatch):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "b2")
+    real = integrate.bus
+
+    def bus(repo, *args):
+        out = real(repo, *args)
+        if args[0] == "integrate-begin":
+            raise integrate.BusRefused(2, "OSError", "the worker record could not be written")
+        return out
+    monkeypatch.setattr(integrate, "bus", bus)
+    out = make(live).build(ready(live))
+    assert out["candidate"] is None
+    h = handoffs(live)[hid]
+    assert h["state"] == "ready" and not (live["state_i"] / "batch.json").exists()
+
+
+def test_an_operational_pick_failure_in_the_plain_pass_leaves_only_that_member_ready(live, monkeypatch):
+    bad = worker(live, "lane-1", "int k(void) { return 7; }\n", "o1")
+    good = worker(live, "lane-2", "int u(void) { return 2; }\n", "o2")
+    real = integrate.pick
+    seen = []
+
+    def pick(wt, h, hooks):
+        if h["id"] == bad and not seen:
+            seen.append(1)
+            raise integrate.PickError("cherry-pick failed with no conflict")
+        return real(wt, h, hooks)
+    monkeypatch.setattr(integrate, "pick", pick)
+    out = make(live).build(ready(live))
+    assert out["members"] == [good]
+    assert handoffs(live)[bad]["state"] == "ready"
+
+
+def test_a_stamp_tool_past_its_limit_requeues_its_member_and_the_clean_one_still_builds(live, monkeypatch):
+    slow = worker(live, "lane-2", "int u(void) { return 1; } /* SLOW */\n", "s1")
+    clean = worker(live, "lane-1", "int k(void) { return 7; }\n", "s2")
+    monkeypatch.setattr(integrate, "GIT_SECS", 2)
+    lv = make(live)
+    lv.plan_sync = [sys.executable, "-c",
+                    "import pathlib, time; time.sleep(30 if 'SLOW' in pathlib.Path('user/u.c').read_text() else 0)"]
+    out = lv.build(ready(live))
+    assert out["members"] == [clean]
+    h = handoffs(live)[slow]
+    assert h["state"] == "ready" and _inbox_fixes(live, "lane-2", slow) == 0
+
+
+def test_a_missing_imported_row_waits_instead_of_rejecting_the_worker(live, monkeypatch):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "m1")
+    real = integrate.bus
+
+    def bus(repo, *args):
+        out = real(repo, *args)
+        if args[0] == "integrate-import":
+            out = dict(out, imported=[*out.get("imported", []), "a-job-main-never-saw"])
+        return out
+    monkeypatch.setattr(integrate, "bus", bus)
+    out = make(live).build(ready(live))
+    assert out["candidate"] is None
+    assert handoffs(live)[hid]["state"] == "ready" and _inbox_fixes(live, "lane-1", hid) == 0
+
+
+def test_the_build_refuses_without_the_sandbox(live):
+    worker(live, "lane-1", "int k(void) { return 7; }\n", "n1")
+    lv = make(live)
+    lv.sandbox = None
+    with pytest.raises(integrate.Refused, match="no bwrap"):
+        lv.build(ready(live))
+
+
+def test_a_journal_is_settled_before_the_record_gates_a_new_build(live, monkeypatch):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "g2")
+    real = integrate.bus
+
+    def bus(repo, *args):
+        out = real(repo, *args)
+        if args[0] == "integrate-begin":
+            raise Killed()
+        return out
+    monkeypatch.setattr(integrate, "bus", bus)
+    with pytest.raises(Killed):
+        make(live).build(ready(live))
+    monkeypatch.setattr(integrate, "bus", real)
+    monkeypatch.setattr(integrate, "state_dir", lambda: live["state_i"])
+    monkeypatch.setattr(integrate, "_compare", lambda state, repo, locked=False: {
+        "passes": False, "counted": 0, "needed": 10, "disagreements": []})
+    args = integrate.argparse.Namespace(cmd="build", worktree=live["wt"])
+    assert integrate._build(args, live["state_i"], live["primary"]) == integrate.EXIT_REFUSED
+    assert handoffs(live)[hid]["state"] == "ready" and not (live["state_i"] / "batch.json").exists()
+
+
+def test_stamp_text_reads_an_order_table_and_a_section_column_that_differs_from_the_order():
+    five = (f"# T\n\n## Implementation Order\n\n| x | Order | Deliverable | Depends On | Status |\n"
+            f"|---|---|---|---|---|\n| x | 1 | One | -- | [x] |\n| x | 2 | Two | {SEC}1 | [ ] |\n\n"
+            "## 1. One\n\nbody\n\n---\n\n## 2. Two\n\nbody two\n\n---\n")
+    out = integrate.stamp_text(five, "2", "V", "Q")
+    assert "| x | 2 | Two | " + SEC + "1 | [x] |" in out and "| x | 1 | One | -- | [x] |" in out
+    six = (f"# T\n\n## Implementation Order\n\n| x | Order | Section | Deliverable | Depends On | Status |\n"
+           f"|---|---|---|---|---|---|\n| x | 1 | {SEC}7 | Seven | -- | [ ] |\n| x | 2 | {SEC}1 | One | -- | [ ] |\n\n"
+           "## 1. One\n\nbody\n\n---\n\n## 7. Seven\n\nbody seven\n")
+    out = integrate.stamp_text(six, "1", "V", "Q")
+    assert f"| x | 2 | {SEC}1 | One | -- | [x] |" in out and f"| x | 1 | {SEC}7 | Seven | -- | [ ] |" in out
+
+
+def test_the_last_section_is_stamped_inside_its_body_before_the_closing_matter():
+    text = (f"# T\n\n## Implementation Order\n\n| x | Order | Deliverable | Depends On | Status |\n"
+            "|---|---|---|---|---|\n| x | 9 | Nine | -- | [ ] |\n\n"
+            "## 9. Nine\n\nbody\n\n---\n\n## OS Comparison\n\ntable\n\n## Verification\n\n- [ ] check\n")
+    out = integrate.stamp_text(text, "9", "V", "Q")
+    assert out.index("> **Verified:** V") < out.index("## OS Comparison")
+    assert "body\n\n> **Verified:** V\n> **Quality reviewed:** Q\n\n---\n\n## OS Comparison" in out
+
+
+def test_a_journal_member_the_bus_does_not_hold_keeps_the_journal(live):
+    worker(live, "lane-1", "int k(void) { return 7; }\n", "j1")      # binds the bus
+    integrate.write_journal(live["state_i"], {"attempt": "a-gone", "base": "0" * 40, "state": "building",
+                                              "members": [{"id": "no-such-handoff"}, {"not": "an id"}]})
+    with pytest.raises(integrate.Refused, match="no such handoff"):
+        make(live).reconcile()
+    assert (live["state_i"] / "batch.json").exists()
