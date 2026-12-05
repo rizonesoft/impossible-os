@@ -43,9 +43,11 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  21   |   §21   | The runner hands integration to the integrator                             | §24                                       |  [ ]   |
 | ⭐  |  22   |   §22   | Section 18's open findings, and the passes that read its last fixes        | §18                                       |  [ ]   |
 | ⭐  |  23   |   §23   | Section 19's open findings                                                 | §19                                       |  [ ]   |
-| ⭐  |  24   |   §24   | The scripted integrator lands live batches                                 | §20                                       |  [ ]   |
+| ⭐  |  24   |   §24   | The scripted integrator lands live batches                                 | §28                                       |  [ ]   |
 | ⭐  |  25   |   §25   | The integrator names a red batch's culprit and starts with the lanes       | §24, TODO-12 §8                           |  [ ]   |
 | ⭐  |  26   |   §26   | Section 20's open findings: the stopped chain and the closing passes       | §20                                       |  [ ]   |
+| ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                 | §20                                       |  [ ]   |
+| ⭐  |  28   |   §28   | The integrator builds stamped live candidates                              | §27                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -656,12 +658,13 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
 > **Spawned-by:** root (operator, 2026-12-02; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))
 > **User impact:** with the integrator live, the runner must neither integrate the same handoffs nor push into the integrator's pre-push window.
 
-- [ ] The sequencer skill's worker-lanes step runs only when no integrator is live; handoffs already `integrating` on the runner stay with it
+- [ ] The sequencer skill's worker-lanes step runs only when no integrator is live, except for `route: main` handoffs
+  - The integrator routes to main a handoff whose chain does not transfer; the runner integrates and reviews it on main even while the integrator is live. Handoffs already `integrating` on the runner stay with it.
 - [ ] The runner's ship step takes the push lock
 - [ ] `CLAUDE.md`, the parallel-lanes guide and `todo/answers.md` Q83 say the runner pushes once per section and the integrator once per batch, each watched to green
 - [ ] Commit: `"run: the runner hands integration to the integrator"`
 
-**Test checkpoint:** with a fake live integrator the sequencer's integration step reports nothing to do, and a runner push waits while the integrator holds the lock.
+**Test checkpoint:** with a fake live integrator and two ready handoffs, one ordinary and one routed to main, the sequencer's integration step takes only the routed one and leaves the other for the integrator, and a runner push waits while the integrator holds the lock.
 
 ## 22. Section 18's open findings, and the passes that read its last fixes
 
@@ -782,13 +785,70 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 > **Spawned-by:** section 20 (split)
 > **User impact:** until the integrator lands handoffs itself, the runner still integrates them one at a time at its own section boundary.
 
-- [ ] Per handoff, before the next pick: `integrate-begin`, `integrate-record`, `integrate-import`, stamps at its own integrated tip, plan sync, commit
-  - A conflicting pick is rejected with a `fix_request` naming the `origin/main` tip to rebase onto; a pick that lands but whose chain the import refuses stays on main, which reviews the section itself (design spec part 3 step 2).
 - [ ] The batch pushes once under a push lock in the lane bus directory; a non-fast-forward rejection rebuilds the candidate, at most three times
 - [ ] Green CI marks every handoff in the batch landed; red CI reverts the batch in one commit and returns its handoffs to `ready`, landed one at a time next
 - [ ] Commit: `"overnight: the scripted integrator lands live batches"`
 
 **Test checkpoint:** on a fixture bus and a fixture remote, a live cycle lands a clean handoff with its stamp, rejects a conflict with a fix request, and a red CI result reverts the batch and requeues its handoffs.
+
+> **Plan (2026-12-05, fourth revision):**
+> - `integrate.py land` takes the instance lock, then resumes any existing journal through its CI decision and bus transitions; only then does a new batch need `report` to pass. One candidate clock per batch, as `cycle`.
+> - Main's manifest (the primary checkout's) owns main's review history, as today. The bus verbs keep their authorization in the primary checkout and gain `--tree <checkout>`, read only for HEAD: `integrate-begin`, `integrate-record` and `integrate-import` check the candidate's history, and the import publishes into main's manifest under the section lock exactly as today. Before each stamp commit the integrator copies the section's placed rows and transcripts into the candidate's ignored review directory, a disposable copy that the commit gate reads and the next reset removes; the cleanliness check exempts exactly that path.
+> - An attempt journal (`state/batch.json`, atomic) is written before the first begin with the attempt id, base, members and their worker heads, then before every remote step with the candidate and revert commits. A start reconciles it before any reset or pick: members of an unfinished attempt that never reached a push are requeued; a push or revert is decided from fetched main's history; a member landed with its notification pending has `integrate-done` replayed; a member already landed and notified is skipped. Runner-owned integrations are never touched.
+> - Per member, in the design's order: `integrate-begin --tree --attempt <id>` (a new attempt moves the previous attempt's base and picks into `attempts` and starts clean), cherry-pick, `integrate-record --shas --tree`, `integrate-import --tree`, copy the rows, stamp, `todo-plan.py --sync`, commit through the candidate's own `.githooks`. A rebuilt subset re-records and re-imports its new picks.
+> - Import refusals: a held review lock requeues the member; a damaged main manifest line or a chain that does not transfer is `integrate-defer --reason`, which requeues the handoff with `route: main`. The integrator never picks a `route: main` handoff, and the runner's worker-lanes step integrates them even while the integrator is live, from the worker's head through its existing path (filed in [§21](#21-the-runner-hands-integration-to-the-integrator)).
+> - The batch tier runs over the stamped candidate; the shadow cycle's halving rebuilds stamped subsets. A conflict on B alone is rejected with a fix request naming the B tip; a confirmed failure is rejected with its artifact; everything else left out is requeued.
+> - `integrate-requeue` is a recoverable bus transition: an intent written on the handoff first (with the solo flag and the lease to restore), then the claim, the lease and the state; the reaper finishes an intent it finds.
+> - Push: `flock` on `push.lock` in the bus directory, `git push origin <candidate>:main` through the candidate's pre-push gates; a non-fast-forward requeues, refetches and rebuilds the same handoffs, at most three times.
+> - CI is polled by the journal's commit; still running keeps the journal. Green: per member, on the pinned fetched tip, its recorded picks are classed all live, all reverted or mixed, and its stamp is intact only when the section's box, `Verified:` and `Quality reviewed:` lines equal the journaled stamp text. All live and intact: `integrate-done --main-ref refs/remotes/origin/main`. All reverted and the stamp gone: rejected with stage `reverted` and a fix request. Anything else keeps its claim, is held in the journal with the surviving and reverted commits, and is reported to the watcher, since the runner's intent is not knowable; a held member never blocks a new batch, and the other members finish; a fetch or read failure keeps the journal for the next cycle. Red, batch or solo: one revert of the batch on the fresh tip under the push lock, journaled and pushed; then a batch is requeued solo and a solo handoff is `integrate-reject --stage ci --main-ref --rolled-back <revert>`, which checks that the revert undoes the recorded range on the pinned tip. A revert that conflicts holds the journal, tells the watcher, and refuses new batches.
+
+- [ ] A crash after push leaves no resumable batch decision
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:799-800`
+  - Recommendation: Persist the integrator-owned batch, base, candidate SHA and intended push or revert SHA before the remote operation. On restart, reconcile remote history and resume CI or outstanding member transitions idempotently before selecting ready work. Leave runner-owned integrations alone.
+- [ ] A runner push during CI defeats exact-tip completion and rollback
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:799-800`
+  - Recommendation: Poll CI by the recorded batch SHA and persist pending or unknown results for retry. On green, verify that the tested landing remains effective on refreshed main. On red, revert only the recorded batch on the latest tip under the push lock, and preserve a recoverable state if that revert conflicts.
+- [ ] A red solo handoff is published repeatedly
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:800`
+  - Recommendation: Define a terminal outcome for confirmed red CI on a singleton. After verifying the revert, issue a fix request with the tested SHA and CI artifact. Test a handoff that passes the local tier and fails CI both in the batch and alone.
+
+- [ ] A journal phase does not resolve a partially completed operation
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:798-801`
+  - Recommendation: On resume, fetch main and reconcile the intended push or revert SHA against its history. Reconcile each journaled member against its bus state and expected placement before applying its next transition. Test a kill immediately after remote acceptance and another between two members' completions.
+- [ ] A red singleton is rejected before its published change is reverted
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:801`
+  - Recommendation: Use the same journaled, verified remote revert for every confirmed red landing. After rollback, requeue a multi-member batch for solo runs or reject a singleton with its tested SHA and CI artifact. Keep a conflicting singleton revert in the recoverable reverting state.
+- [ ] A later tip can contain the tested commit after reverting its work
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:801`
+  - Recommendation: Refresh the published ref, pin its tip, and run the existing change-survival verification against that tip for each member. Cover both an unrelated runner commit and a runner revert during CI.
+
+- [ ] Deferred imports have no runner path under the referenced section
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:797`
+  - Recommendation: Specify a durable candidate ref and main-owned deferred state. Update section 21 and its checkpoint so a live runner consumes exactly those handoffs, repairs or reviews the verified placement, and completes the stamp.
+- [ ] Skipping a landed member skips the bus's interrupted-completion recovery
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:800`
+  - Recommendation: Replay `integrate-done` for landed members with pending notification, or run and verify equivalent bus recovery before clearing the journal. Inject the kill between the handoff and claim writes.
+- [ ] A green CI result has no continuation when the survival check correctly refuses
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:800-802`
+  - Recommendation: Define a per-member outcome for a confirmed external revert, distinguish it from a transient verification failure, and complete surviving members independently. Test green CI after a runner reverts one member of a two-member batch.
+
+- [ ] Completion verifies the worker picks but can miss a reverted stamp
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:802`
+  - Recommendation: Journal each member's stamp alongside its pick range. On the pinned published tip, verify both the worker change and the section's stamped state. Define how a partial revert is reconciled before releasing the claim or returning the section to its worker.
+- [ ] A failed shadow report can block recovery of an accepted push
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:794-796`
+  - Recommendation: Under the instance lock, resume any existing journal through its CI decision and bus transitions first. Apply the shadow-report gate when admitting a new batch.
+- [x] Section 21 still directs the live runner to skip deferred handoffs
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:798`
+  - Recommendation: Update section 21's item and checkpoint to cover a live integrator with one ordinary ready handoff and one routed to main. Require the runner to consume the deferred handoff and leave the ordinary one for the integrator.
+  - Fixed in the plan: section 21's worker-lanes item and checkpoint take `route: main` handoffs while the integrator is live.
+
+- [ ] A checked box can outlive the receipt evidence it certifies
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:802`
+  - Recommendation: Verify the section's `Verified:` and `Quality reviewed:` evidence against the journaled stamp on the same pinned tip as the box. Exercise a later edit that replaces one receipt citation while leaving the box checked.
+- [ ] A partly reverted pick range has no completion outcome
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:802`
+  - Recommendation: Classify the recorded picks as all live, all reverted, or mixed. Reject only when all picks and the stamp are reverted. Send a mixed range to the existing watcher path with the surviving and reverted SHAs, retain the claim, and finish unaffected members.
 
 ## 25. The integrator names a red batch's culprit and starts with the lanes
 
@@ -836,6 +896,69 @@ Section 20 (The scripted integrator's shadow cycle) stopped its review chain (th
 - [ ] Reverting an unrelated commit can reverse a handoff's recorded outcome
   - P2, reconciliation pass at `fa8d0f6bb`, `scripts/overnight/integrate.py:784-790`
   - Recommendation: Resolve the commits belonging to the handoff using its recorded integration SHAs and the bus's landing evidence. Test a landing range containing an independent commit that is subsequently reverted.
+
+## 27. The lane bus serves an integrator checkout
+
+> **Spawned-by:** section 24 (split)
+> **User impact:** the integrate verbs read the runner's own checkout, so the integrator cannot land from its worktree and a requeue or a CI rollback cannot be recorded safely.
+
+Implements the bus half of [§24](#24-the-scripted-integrator-lands-live-batches)'s plan: `--tree` and `--attempt` on begin, record and import, `--main-ref` on done and reject, `--rolled-back` on reject, a recoverable `integrate-requeue` and `integrate-defer` with `route: main`.
+
+- [ ] The pre-push verbs inspect a ref that cannot contain the candidate
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:796-797`
+  - Recommendation: Keep orchestrator authorization in the primary checkout. Give begin, record and import the integrator candidate's base, tip and receipt destination. Use the published ref for post-push verification. Exercise the actual stamp hook in a fixture with two worktrees whose HEADs differ.
+- [ ] An interrupted requeue can supersede valid work or undo the ownership transfer
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:798-800`
+  - Recommendation: Make requeue a recoverable bus transition. Persist its intent before changing either record, and let recovery finish the matching claim, ready handoff, solo flag and waiting-integration lane lease. Test termination between the writes using the real reaper.
+- [ ] Begin records the finished candidate as the pre-integration base
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:795-799`
+  - Recommendation: Give begin an explicit pre-pick base and give record and import the candidate tip and member range separately. Verify that record accepts the member's picks and still rejects commits already present at its base.
+- [ ] Import refusals can leave a handoff waiting indefinitely
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:796`
+  - Recommendation: Keep lock contention retryable. Route manifest damage to an identified repair owner with the manifest path and affected handoff. Specify how the runner consumes deferred handoffs while the integrator is live, takes review ownership, and resumes from a verified candidate.
+- [ ] A reverted batch's old picks remain eligible during the solo retry
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:796-802`
+  - Recommendation: Give each attempt its own pre-pick base and recorded range while retaining earlier attempts for audit. Make requeue recovery restore the solo flag and waiting-integration lease together with the claim. Test a two-member red batch through successful re-import and landing of its good member alone.
+- [ ] The bus can refuse rejection after a successful singleton rollback
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:802`
+  - Recommendation: Give CI rejection a pinned published tip and verify the journaled batch inverse against its recorded range on that tip. Exercise a singleton with a distinct stamp and a runner checkout already advanced to the candidate.
+- [ ] Commit: `"lanes: the bus serves an integrator checkout"`
+
+**Test checkpoint:** on a fixture bus with two worktrees whose HEADs differ, begin, record and import succeed against the candidate tree and publish into main's manifest; a requeue killed between its writes ends ready and worker-owned after the real reaper; a second attempt starts with a clean range.
+
+## 28. The integrator builds stamped live candidates
+
+> **Spawned-by:** section 24 (split)
+> **User impact:** until a candidate carries its members' stamps and passes its tier, nothing the integrator builds can be pushed.
+
+Implements the build half of [§24](#24-the-scripted-integrator-lands-live-batches)'s plan: the attempt journal before the first begin, the per-member chain, the disposable receipt copy for the stamp hook, and isolation on stamped subsets.
+
+- [ ] Per handoff, before the next pick: `integrate-begin`, `integrate-record`, `integrate-import`, stamps at its own integrated tip, plan sync, commit
+  - A conflicting pick is rejected with a `fix_request` naming the `origin/main` tip to rebase onto; a pick that lands but whose chain the import refuses stays on main, which reviews the section itself (design spec part 3 step 2).
+- [ ] A legitimate import refusal has no review owner or continuation
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:797`
+  - Recommendation: Specify distinct outcomes for lock contention, manifest damage and a non-transferable chain. Preserve a reachable candidate and main-owned claim, route the required repair or review, and resume stamping from the verified placement.
+- [ ] A failure introduced by stamping repeats without isolating the failing member
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:795-798`
+  - Recommendation: On a conclusive final-tier failure, isolate using the full pick, record, import, stamp and sync sequence for each subset. Confirm the failing member, retain its artifact, and verify the remaining stamped candidate before push.
+- [ ] The first stamp needs receipts that the dry run never installs
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:796-797`
+  - Recommendation: Pass the explicit picked range to import validation and materialize its verified rows, transcripts, and statuses in a candidate-local manifest before each stamp commit. Exercise the unmodified stamp hook on a fresh two-worktree fixture and on a rebuilt subset.
+- [ ] The next worktree reset deletes the published receipt placement
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:795-799`
+  - Recommendation: Separate disposable candidate evidence from the durable published placement. Persist the verified import where main's receipt readers can resolve it, and test that the landed stamp's evidence remains readable after the next worktree reset.
+- [ ] The first stamped candidate can fail the cleanliness check on its own receipts
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:795-798`
+  - Recommendation: Make the verified review placement a read-only input to candidate checks and teach the cleanliness check to distinguish that exact path from unexpected ignored files. Exercise the real cleanliness check after import and again after reset.
+- [ ] A kill after begin can strand a handoff before the first push journal exists
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:796-800`
+  - Recommendation: Persist the selected IDs, worker heads, base and integrator attempt before the first begin. Reconcile that attempt before resetting the worktree or selecting ready work. Test termination immediately after begin and before any candidate SHA exists.
+- [ ] A private manifest splits the evidence used by the integrator and main
+  - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:795-797`
+  - Recommendation: Define which manifest owns main's review history. Check its native and damaged rows under the section lock, install the verified placement for the candidate hook, and publish the landed placement where main's existing readers resolve it. Verify both checkouts after reset.
+- [ ] Commit: `"overnight: the integrator builds stamped live candidates"`
+
+**Test checkpoint:** on a fixture bus and remote, a batch of three (one conflicting, one whose stamp breaks the plan check, one clean) builds one stamped candidate holding only the clean member, rejects the conflict with a fix request naming the base, and a kill right after the first begin is requeued by the next start.
 
 ---
 
