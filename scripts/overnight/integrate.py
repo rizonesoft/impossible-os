@@ -862,17 +862,23 @@ def read_handoffs(repo: Path) -> dict[str, dict]:
     """The bus's handoffs, once the bus is shown to belong to this clone (its repo.json names this git common
     directory): two clones sharing a state home must not judge each other's handoffs."""
     common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()).resolve()
-    with lanes.bus_lock():
-        try:                                   # a small regular file only: a FIFO must not hold the bus lock
-            meta = json.loads(lanes._read_record(lanes.bus_dir() / "repo.json").decode("utf-8"))
-        except FileNotFoundError:
-            raise Refused(f"the lane bus under {lanes.bus_dir()} is bound to no repository") from None
-        except (OSError, ValueError, UnicodeDecodeError) as exc:
-            raise Refused(f"the lane bus owner file is unreadable ({exc})") from None
-        owner = str((meta or {}).get("common_dir") or "").strip() if isinstance(meta, dict) else ""
-        if not owner or Path(owner).resolve() != common:
-            raise Refused(f"the lane bus belongs to {owner or 'no repository'}, not {common}")
-        data = lane_bus._load_handoffs()
+    wait = ["lane bus lock"]
+    try:                                       # the lock wait is on the candidate's clock too
+        with lanes.bus_lock(timeout=_clock_left(lanes.BUS_LOCK_SECS, wait)):
+            try:                               # a small regular file only: a FIFO must not hold the bus lock
+                meta = json.loads(lanes._read_record(lanes.bus_dir() / "repo.json").decode("utf-8"))
+            except FileNotFoundError:
+                raise Refused(f"the lane bus under {lanes.bus_dir()} is bound to no repository") from None
+            except (OSError, ValueError, UnicodeDecodeError) as exc:
+                raise Refused(f"the lane bus owner file is unreadable ({exc})") from None
+            owner = str((meta or {}).get("common_dir") or "").strip() if isinstance(meta, dict) else ""
+            if not owner or Path(owner).resolve() != common:
+                raise Refused(f"the lane bus belongs to {owner or 'no repository'}, not {common}")
+            data = lane_bus._load_handoffs()
+    except lanes.BusContention:
+        if clock_spent():                      # the wait ran into the candidate's deadline: the batch expires
+            raise subprocess.TimeoutExpired(wait, 0) from None
+        raise
     return {hid: dict(h, id=hid) for hid, h in (data.get("handoffs") or {}).items()}
 
 
@@ -1420,14 +1426,30 @@ class Live(Cycle):
         """Every member disposition goes through here. A verb past its own limit may still have written (an
         intent, a rejection whose fix request was not sent), so the member is settled from its record by the
         journal's own routine; only a spent candidate clock propagates, for the batch's expiry recovery."""
-        try:
-            bus(self.repo, *args)
-        except subprocess.TimeoutExpired:
-            if clock_spent():
-                raise
-            self._settle_or_refuse(h, f"the bus did not answer {args[0]} in time")
+        why = f"the bus did not answer {args[0]} in time"
+        for last in (False, True):
+            try:
+                bus(self.repo, *args)
+            except subprocess.TimeoutExpired:
+                if clock_spent():
+                    raise
+                rec = read_handoffs(self.repo).get(h["id"])
+                if last or not self._unwritten(rec, args):
+                    problem = self._settle(h["id"], rec, why)
+                    if problem:                    # the journal stays for the next start
+                        raise Refused(f"{why}, and {problem}") from None
+                    self.settled[h["id"]] = f"settled: {why}"
+                    return
+                continue                           # nothing written: the disposition itself is still owed, once more
+            self.settled[h["id"]] = disposition
             return
-        self.settled[h["id"]] = disposition
+
+    def _unwritten(self, rec: dict | None, args: list[str]) -> bool:
+        """The record shows a disposition verb wrote nothing: still integrating on this attempt with no intent, or,
+        for a member never begun, still ready."""
+        if "--attempt" in args:
+            return journal_step(rec, self.attempt) == "return"
+        return isinstance(rec, dict) and rec.get("state") == "ready" and not rec.get("requeue_intent")
 
     def _requeue(self, h: dict, reason: str) -> None:
         args = ["integrate-requeue", h["id"], "--attempt", self.attempt, "--reason", reason]

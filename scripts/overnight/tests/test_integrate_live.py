@@ -1021,3 +1021,43 @@ def test_settlement_past_the_candidate_clock_is_the_batch_expiry_not_a_refusal(l
         with pytest.raises(integrate.subprocess.TimeoutExpired):
             lv._settle("h1", rec, "why")
     assert "did not answer" in lv._settle("h1", rec, "why")   # off the clock: the member's own problem
+
+
+def test_a_rejection_that_times_out_before_writing_is_sent_again_with_its_fix_request(live, monkeypatch):
+    bad = worker(live, "lane-2", "int u(void) { return 1; } /* REFUSE */\n", "w1")
+    clean = worker(live, "lane-1", "int k(void) { return 7; }\n", "w2")
+    real = integrate.subprocess.run
+    hit = []
+
+    def run(argv, *a, **kw):                       # the first reject stalls before it writes anything
+        if "integrate-reject" in argv and bad in argv and not hit:
+            hit.append(1)
+            raise integrate.subprocess.TimeoutExpired(argv, kw.get("timeout") or 0)
+        return real(argv, *a, **kw)
+    monkeypatch.setattr(integrate.subprocess, "run", run)
+    lv = make(live)
+    lv.plan_sync = [sys.executable, "-c",
+                    "import pathlib, sys; sys.exit(3 if 'REFUSE' in pathlib.Path('user/u.c').read_text() else 0)"]
+    out = lv.build(ready(live))
+    assert hit and out["members"] == [clean]
+    assert handoffs(live)[bad]["state"] == "rejected" and _inbox_fixes(live, "lane-2", bad) == 1
+
+
+def test_the_settlement_snapshot_waits_for_the_bus_lock_only_while_the_candidate_has_time(live, monkeypatch):
+    seen = []
+
+    @integrate.contextlib.contextmanager
+    def held(timeout=10.0, shared=False):          # another command holds the bus through the wait
+        seen.append(timeout)
+        integrate.time.sleep(timeout)
+        raise integrate.lanes.BusContention("held")
+        yield
+    monkeypatch.setattr(integrate.lanes, "bus_lock", held)
+    t0 = integrate.time.monotonic()
+    with integrate.candidate_clock(t0 + 0.5):
+        with pytest.raises(integrate.subprocess.TimeoutExpired):
+            integrate.read_handoffs(live["primary"])
+    assert seen and seen[0] <= 0.5 and integrate.time.monotonic() - t0 < 3
+    monkeypatch.setattr(integrate.lanes, "BUS_LOCK_SECS", 0.2)
+    with pytest.raises(integrate.lanes.BusContention):   # off the clock contention stays what it is
+        integrate.read_handoffs(live["primary"])
