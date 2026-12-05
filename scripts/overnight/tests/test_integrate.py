@@ -1409,6 +1409,7 @@ def test_many_picks_are_ordered_by_one_walk_and_nothing_is_written(fx, monkeypat
     h = _landed(pre, picks[-1], *reversed(picks))                    # recorded out of order
     assert integrate.landing_outcomes(repo, {"H": h}, ["H"]) == (set(), {})
     assert calls.count("merge-base") == 2 and calls.count("rev-list") == 1   # landing check + octopus, one walk
+    assert calls.count("rev-parse") == 3                     # object format, fetched tip, all picks at once
     assert set(Path(git(repo, "rev-parse", "--absolute-git-dir"), "objects").rglob("*")) == objects
 
 

@@ -857,12 +857,14 @@ def _landing_picks(repo: Path, h: dict, main_sha: str) -> list[str]:
     without them (a direct merge of the worker's commits) the worker's commits the landing brought in. A
     rebuilt candidate's abandoned picks are off the landing and dropped; anything unreadable is undecided."""
     recorded = [str(x) for x in h.get("integrated_shas") or []] or _worker_copies(repo, h, main_sha)
-    full = []
-    for c in recorded:                         # unreadable is undecided; readable but off the landing is dropped
-        r = git(repo, "rev-parse", "--verify", "-q", f"{c}^{{commit}}", check=False)
-        if r.returncode != 0:
-            raise _Undecided(f"cannot read the recorded commit {c[:12]}")
-        full.append(r.stdout.strip())
+    # One process for every pick: unreadable (or not an object id at all) is undecided; a readable pick that is
+    # off the landing is dropped by the walk below.
+    if not recorded or not all(re.fullmatch(r"[0-9a-f]{7,64}", c) for c in recorded):
+        raise _Undecided("cannot read a recorded commit (not an object id)")
+    r = git(repo, "rev-parse", *(f"{c}^{{commit}}" for c in recorded), check=False)
+    full = r.stdout.split()
+    if r.returncode != 0 or len(full) != len(recorded):
+        raise _Undecided("cannot read a recorded commit")
     start = git(repo, "merge-base", "--octopus", *(f"{c}^" for c in full), check=False)
     walk = git(repo, "rev-list", "--reverse", "--topo-order", main_sha, f"^{start.stdout.strip()}", check=False)
     if start.returncode != 0 or not start.stdout.strip() or walk.returncode != 0:
