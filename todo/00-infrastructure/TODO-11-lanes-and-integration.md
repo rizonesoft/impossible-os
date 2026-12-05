@@ -616,6 +616,9 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
 - [x] Third performance pass at `3d05f306a` (one P1, one P2, both the budget class), replaced by one clock
   - Every git call of a candidate (reset, pick, range diff, manifest read, tree scan) runs under `candidate_clock` and gets only the time left (`test_no_git_call_starts_past_the_candidate_clock`).
   - A timeout in the first assembly or a solo conflict probe is inconclusive and the checkout is reset (`test_a_git_timeout_in_the_first_assembly_is_inconclusive_and_resets`, `test_a_conflict_probe_that_times_out_is_inconclusive_for_that_handoff`).
+- [x] Fourth performance pass at `bcc9f5945` (one P1, two P2), all fixed
+  - The reset clears an `index.lock` or `HEAD.lock` a killed git call left, since the cycle owns the worktree and holds the single-instance lock (`test_a_lock_left_by_a_killed_git_call_does_not_stop_the_next_cycle`).
+  - The ownership check reads the common dir through the clocked `git()` (`test_the_ownership_check_reads_the_common_dir_through_the_clock`), and a range diff keeps its 60-second cap (`test_a_range_diff_keeps_its_own_short_limit`).
 
 ## 21. The runner hands integration to the integrator
 

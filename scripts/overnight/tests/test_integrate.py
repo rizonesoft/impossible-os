@@ -968,3 +968,32 @@ def test_a_conflict_probe_that_times_out_is_inconclusive_for_that_handoff(fx, mo
 
     monkeypatch.setattr(integrate, "pick", pick)
     assert verdicts(Checks(fx).cycle().run([c])) == {"C": ("inconclusive", "the check budget ran out")}
+
+
+def test_a_lock_left_by_a_killed_git_call_does_not_stop_the_next_cycle(fx):
+    h = handoff(fx, "H", {"docs/n.md": "n\n"})
+    Checks(fx).cycle().run([])                                   # creates the integrator worktree
+    gitdir = Path(git(fx["wt"], "rev-parse", "--absolute-git-dir"))
+    (gitdir / "index.lock").write_text("")
+    (gitdir / "HEAD.lock").write_text("")
+    assert verdicts(Checks(fx).cycle().run([h]))["H"] == ("land", "checks green")
+
+
+def test_the_ownership_check_reads_the_common_dir_through_the_clock(fx, monkeypatch):
+    (fx["repo"] / ".conclave").mkdir()
+    shutil.copy(ROOT / ".conclave" / "lanes.toml", fx["repo"] / ".conclave" / "lanes.toml")
+    monkeypatch.setattr(integrate, "lane_worktrees", REAL_LANE_WORKTREES)
+    monkeypatch.setattr(lanes, "_rev_path", lambda *a, **k: pytest.fail("lane_trees read git itself"))
+    with integrate.candidate_clock(time.monotonic() - 1), pytest.raises(subprocess.TimeoutExpired):
+        integrate.lane_worktrees(fx["repo"])
+    assert fx["repo"].resolve() in [p.resolve() for p in integrate.lane_worktrees(fx["repo"])]
+
+
+def test_a_range_diff_keeps_its_own_short_limit(fx, monkeypatch):
+    h = handoff(fx, "H", {"docs/n.md": "n\n"})
+    seen = []
+    real = integrate.git
+    monkeypatch.setattr(integrate, "git", lambda *a, **k: (a[1] == "diff" and a[2] == "--no-renames"
+                                                            and seen.append(k.get("timeout"))) or real(*a, **k))
+    Checks(fx).cycle().run([h])
+    assert seen and all(t == integrate.PATHS_SECS for t in seen)

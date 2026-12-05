@@ -37,6 +37,7 @@ import verify_tier  # noqa: E402
 BATCH_MAX = 6               # handoffs per cycle (design part 3 step 2)
 PASS_COUNT = 10             # counted handoffs the shadow record needs before live mode
 GIT_SECS = 300              # any one git call
+PATHS_SECS = 60             # one handoff's range diff
 MARKER = "integrator-owned"  # in the worktree's private git dir: this integrator created it
 CONCLUSIVE = ("land", "reject", "fail")
 VERDICTS = CONCLUSIVE + ("interaction", "inconclusive")
@@ -149,8 +150,9 @@ def _worktrees(repo: Path) -> list[dict]:
 def lane_worktrees(repo: Path) -> list[Path]:
     """Every lane's worktree (the primary checkout included), read from the lane map. A map that cannot be read
     refuses the cycle: an unknown set of checkouts cannot be protected."""
-    try:
-        return list(lanes.lane_trees(lanes.working_map(repo), repo))
+    common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
+    try:                                       # the common dir read through git(), so the candidate clock bounds it
+        return list(lanes.lane_trees(lanes.working_map(repo), repo, common=common))
     except (lanes.LaneError, OSError, ValueError, KeyError) as exc:
         raise Refused(f"the lane worktrees cannot be read from the lane map ({exc})") from None
 
@@ -201,6 +203,9 @@ def reset(repo: Path, wt: Path, sha: str) -> None:
     problem = ownership_problem(repo, wt)
     if problem:
         raise Refused(problem)
+    gitdir = Path(git(wt, "rev-parse", "--absolute-git-dir").stdout.strip())
+    for name in ("index.lock", "HEAD.lock"):   # left by a git call killed at its timeout; this cycle holds the
+        (gitdir / name).unlink(missing_ok=True)   # single-instance lock and owns the worktree, so none is live
     git(wt, "cherry-pick", "--abort", check=False)
     git(wt, "reset", "--quiet", "--hard", sha)
     git(wt, "clean", "-ffdxq")                 # ignored files too: a build compiles whatever .c it finds
@@ -444,7 +449,8 @@ class Cycle:
     def paths(self, members: list[dict]) -> list[str]:
         out: dict[str, None] = {}
         for h in members:
-            diff = git(self.wt, "diff", "--no-renames", "--name-only", "-z", h["base_sha"], h["head_sha"]).stdout
+            diff = git(self.wt, "diff", "--no-renames", "--name-only", "-z", h["base_sha"], h["head_sha"],
+                       timeout=PATHS_SECS).stdout
             for p in verify_tier._nul_paths(diff):     # through git(), so the candidate clock bounds it
                 out[p] = None
         return list(out)
