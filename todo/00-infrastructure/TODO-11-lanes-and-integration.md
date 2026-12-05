@@ -1289,6 +1289,8 @@ Section 27 (The lane bus serves an integrator checkout) stopped its review chain
   - P2, round 2 at `84b0340df`; fixed: done recognises a landing already on record before it reads the tip, and replays its receipt (`test_a_concurrent_landing_is_announced_even_after_main_moved`).
 - [x] A git timeout bypasses the archived-attempt check
   - P2, round 2 at `84b0340df`; fixed: `_stale_first` also checks after a git timeout, and the CLI reports a timeout as exit 2 with a message (`test_a_git_timeout_during_verification_reads_stale_for_an_archived_attempt`).
+- [x] A tip change during verification still prevents receipt replay
+  - P2, round 3 at `58dec4d2e`, the second time the receipt-replay class reopened; fixed by replacing the mechanism, not the case: done carries any verification failure (refusal or git timeout) to its final lock, which checks the attempt, then announces a landing already on record, and raises the failure only when nothing landed (`test_a_landing_recorded_while_verification_fails_is_still_announced`).
 ---
 
 ## 31. Section 29's open findings

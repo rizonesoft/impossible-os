@@ -4619,6 +4619,7 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
 
     main_ref = getattr(args, "main_ref", None)
     landed: list[str] = []
+    verify_error: BaseException | None = None
     if retry_notify:
         main_sha = str(handoff_snapshot.get("main_sha") or args.main_sha)
         landing_mode = str(handoff_snapshot.get("landing_mode") or "verified")
@@ -4627,12 +4628,18 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
         main_sha = args.main_sha
         landing_mode = "verified"
         if (repo_root / ".git").exists():
-            with _stale_first(args.handoff_id, getattr(args, "attempt", None), handoff_snapshot):
+            # A failure here is decided at the final lock, not now: the call may be stale, or another caller of
+            # the same attempt may have landed it meanwhile, whose receipt is then announced instead.
+            try:
                 main_sha = _git_output(repo_root, "rev-parse", "--verify", f"{args.main_sha}^{{commit}}")
                 landing_mode = _verify_landing_in_main(
                     repo_root, lane_map, handoff_snapshot, main_sha, adapted=bool(getattr(args, "adapted", False)),
                     main_ref=main_ref, landed=landed,
                 )
+            except BusStaleAttempt:
+                raise
+            except (BusError, subprocess.TimeoutExpired) as exc:
+                verify_error = exc
 
     with lanes.bus_lock():
         handoffs_data = _load_handoffs()
@@ -4643,6 +4650,8 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
         _same_attempt(handoff, handoff_snapshot, args.handoff_id)
         _refuse_pending_requeue(handoff, args.handoff_id)
         retry_notify_now = (handoff.get("state") == "landed" and handoff.get("notified_at") is None)
+        if verify_error is not None and not retry_notify_now:
+            raise verify_error
         if not retry_notify and not retry_notify_now and (repo_root / ".git").exists():
             # Under the lock the landing is written in: the verification above was for main_sha only. A landing
             # already on record owes only its notification, from its stored receipt, whatever main is now.

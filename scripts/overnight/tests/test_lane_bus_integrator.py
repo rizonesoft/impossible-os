@@ -1115,6 +1115,27 @@ def test_a_concurrent_landing_is_announced_even_after_main_moved(four_repo, monk
     assert ho["notified_at"] and ho["landed_note"] == "first caller" and ho["main_sha"] == "b" * 40
 
 
+@pytest.mark.parametrize("failure", ["refused", "timeout"])
+def test_a_landing_recorded_while_verification_fails_is_still_announced(four_repo, monkeypatch, failure):
+    primary = four_repo["primary"]
+    hid, _base, _head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+
+    def verify(*a, **k):                          # the other caller lands and main moves before this one reads
+        _land_unnotified(four_repo, hid, "first caller")
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(["git", "rev-list"], 30)
+        raise bus.BusError("main moved during verification")
+    monkeypatch.setattr(bus, "_verify_landing_in_main", verify)
+    monkeypatch.chdir(primary)
+    rc = bus.main(["--repo-root", str(primary), "integrate-done", hid, "--main-sha", tip, "--tree", str(wt),
+                   "--attempt", "a1"])
+    ho = _records(four_repo)[0][hid]
+    assert rc == 0 and ho["notified_at"] and ho["landed_note"] == "first caller" and ho["main_sha"] == "b" * 40
+
+
 @pytest.mark.parametrize("archived", [True, False])
 def test_a_git_timeout_during_verification_reads_stale_for_an_archived_attempt(four_repo, monkeypatch, capsys,
                                                                               archived):
