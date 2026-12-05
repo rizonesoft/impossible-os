@@ -17,6 +17,7 @@ sys.path.insert(0, str(SCRIPTS))
 import review_pin as rp  # noqa: E402  the scripts directory is put on the path just above
 import review_spawn as rs  # noqa: E402
 rs._sync_real = rs._sync
+rs._owed_real = rs.owed_passes
 
 TODO = "todo/09-test/TODO-01-fixture.md"
 
@@ -71,6 +72,7 @@ def repo(tmp_path, monkeypatch):
     monkeypatch.setattr(rp, "receipt_complete", lambda e: True)
     monkeypatch.setattr(rs, "_sync", lambda root: None)       # the planner is tested on its own
     monkeypatch.setattr(rs.review_gates, "classify", lambda *a, **k: None)   # no judge: every finding is filed
+    monkeypatch.setattr(rs, "owed_passes", lambda *a: [])     # owed passes are tested on their own
     receipt.transcript = transcript
     return tmp_path, receipt
 
@@ -1046,6 +1048,8 @@ def test_most_findings_in_a_follow_ups_own_fix_lines_call_a_redesign(repo, monke
     root, receipt = repo
     (root / TODO).write_text(_lineage_todo([3]))
     monkeypatch.setattr(rs, "in_fix_lines", lambda *a: {0, 1})
+    monkeypatch.setattr(rs.review_gates, "classify",
+                        lambda found, *a, **k: [dict(f, verdict="mechanism", reason="x") for f in found])
     monkeypatch.setattr(rs.mechanics, "may_act", lambda use, root=None: use == "smart-exit")
     found = [_f("one"), _f("two"), _f("three")]
     out, note = rs.cap_sort(str(root), root / "m.jsonl", TODO, "2", found, parent=1)
@@ -1080,3 +1084,87 @@ def test_the_dispatcher_counts_settled_code_by_the_narrowing_verdict_and_notes_f
     assert text.count('$([ "$COUNT_DEEP" = "1" ] && echo --deep)') == 3
     assert 'review_gates.py" narrow' in text and '[ "$NARROW" = "narrow" ] || COUNT_DEEP=1' in text
     assert '--follow-up "$TODO_PATH" "$SECTION"' in text
+
+
+
+# ------------------------------------------------------------------ round pass of the lineage rule, 2026-12-06
+
+def test_a_performance_finding_followed_only_by_rounds_stays_open(repo):
+    root, receipt = repo
+    (root / TODO).write_text(_todo())
+    perf = "Findings:\n- [high] P1: The log is copied on every call (src/a.c:3)\nHIGHEST: P1\n"
+    rows = [receipt("performance", perf, head="a" * 40), receipt("round", "HIGHEST: none\n", head="b" * 40)]
+    (root / "manifest.jsonl").write_text("\n".join(rows) + "\n")
+    assert [f[0] for f in rs.cap_findings(root / "manifest.jsonl", TODO, "4")] == ["The log is copied on every call"]
+    plan = "Findings:\n- [high] P2: The plan misses a case (todo/x.md:1)\nHIGHEST: P2\n"
+    (root / "manifest.jsonl").write_text(receipt("plan", plan) + "\n")
+    assert rs.cap_findings(root / "manifest.jsonl", TODO, "4") == []    # plan findings file through --gaps
+
+
+def test_a_finding_raised_to_p1_is_kept_as_a_p1():
+    p2 = ("Same finding", "P2", "round", "a", "", "")
+    p1 = ("Same finding", "P1", "round", "b", "", "")
+    assert rs._dedupe([p2, p1]) == [p1] and rs._dedupe([p1, p2]) == [p1]
+
+
+def test_an_unanswered_cap_sort_files_every_finding_with_no_redesign(repo, monkeypatch):
+    root, _receipt = repo
+    monkeypatch.setattr(rs, "in_fix_lines", lambda *a: {0, 1, 2})
+    monkeypatch.setattr(rs.mechanics, "may_act", lambda use, root=None: True)
+    found = [_f("one"), _f("two"), _f("three")]
+    assert rs.cap_sort(str(root), root / "m.jsonl", TODO, "2", found, parent=1) == (found, None)
+    assert rs.CAP_SORT_SECS < 150                             # the dispatcher gives the whole filer 150 s
+
+
+def test_a_finding_is_blamed_at_the_candidate_its_pass_read(repo, monkeypatch):
+    root, receipt = repo
+    rows = [receipt("round", "HIGHEST: none\n", head="a" * 40), receipt("round", "HIGHEST: none\n", head="b" * 40),
+            receipt("round", "HIGHEST: none\n", head="c" * 40)]
+    (root / "manifest.jsonl").write_text("\n".join(rows) + "\n")
+    seen = []
+    monkeypatch.setattr(rs.review_gates, "last_fix_lines", lambda root, a, b, *r: seen.append(b) or True)
+    hits = rs.in_fix_lines(str(root), root / "manifest.jsonl", TODO, "4",
+                           [("x", "P2", "round", "bbbbbbbbb", "src/a.c:3", ""),
+                            ("y", "P2", "round", "aaaaaaaaa", "src/a.c:4", "")])
+    assert hits == {0} and seen == ["b" * 40]                 # the base itself wrote no fix line
+
+
+def test_a_terminal_follow_up_takes_no_dropped_finding_on_a_retry(repo):
+    root, receipt = repo
+    text = _lineage_todo([10, 9, 9]).replace("## 4. Thing 4\n\n", "## 4. Thing 4\n\n" + rs.ENDED + " x\n\n", 1)
+    text = text.replace("## Verification", "## 5. Thing 5\n\n> **Spawned-by:** section 4 (review)\n\n"
+                        "- [ ] The P1 that must file\n  - P1, round pass at `abc`\n\n---\n\n## Verification", 1)
+    text = text.replace("| 💎 | 4 |", "| 💎 | 5 | \u00a75 Thing 5 | -- | [ ] |\n| 💎 | 4 |", 1)
+    (root / TODO).write_text(text)
+    mixed = ("Findings:\n- [critical] P1: Another P1 (src/a.c:1)\n- [high] P2: A dropped P2 (src/a.c:2)\n"
+             "HIGHEST: P1\n")
+    (root / "manifest.jsonl").write_text(receipt("round", mixed) + "\n")
+    assert _run(root, "--cap") == 0
+    out = (root / TODO).read_text()
+    assert "- [ ] Another P1" in out and "A dropped P2" not in out
+
+
+def test_the_lineage_walk_follows_a_follow_up_into_its_parents_file(repo):
+    root, _receipt = repo
+    parent = _lineage_todo([10, 9])
+    (root / TODO).write_text(parent)
+    child = ("# Next\n\n## 1. Three\n\n> **Spawned-by:** section 3 (review) of "
+             "[TODO-01-fixture section 3](TODO-01-fixture.md#3-thing-3)\n\n"
+             + "".join(f"- [ ] f{k}\n  - P2, round pass at `a`\n" for k in range(9)) + "\n")
+    lines = child.splitlines()
+    assert rs.generations(lines, 1) == [(1, 9)]               # no loader: the walk stops at the file edge
+    load = rs.sibling_loader(str(root), "todo/09-test/TODO-02-next.md")
+    assert rs.generations(lines, 1, load) == [(2, 10), (3, 9), (1, 9)]
+    assert rs.lineage_verdict(lines, 1, [_f(f"n{i}") for i in range(9)], load=load)[1] is not None
+
+
+def test_a_pass_the_section_never_had_is_filed_as_owed(repo, monkeypatch):
+    root, receipt = repo
+    monkeypatch.setattr(rs, "owed_passes", rs._owed_real)
+    (root / "manifest.jsonl").write_text(receipt("plan", "HIGHEST: none\n") + "\n" + receipt("round", ROUND) + "\n")
+    owed = rs.owed_passes(root / "manifest.jsonl", TODO, "4")
+    assert [f[0] for f in owed] == ["The performance pass section 4 never had",
+                                    "The completion pass section 4 never had"]
+    assert all(f[1] == rs.OWED for f in owed)
+    ended = _lineage_todo([10, 9, 9]).splitlines()
+    assert rs.lineage_verdict(ended, 4, owed + [_f(f"n{i}") for i in range(8)])[0] == owed   # never dropped

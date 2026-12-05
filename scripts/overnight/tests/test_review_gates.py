@@ -1695,3 +1695,37 @@ def test_narrowing_is_judged_only_once_its_use_acts_and_a_failure_keeps_the_full
     assert not g.narrow("round", TODO, 9, tmp_path, "a" * 40, "b" * 40, ask=ask({"narrow": False, "reason": "x"}))
     assert not g.narrow("round", TODO, 9, tmp_path, "a" * 40, "b" * 40, ask=ask(None))
     assert asked == ["narrow-scope"] * 3
+
+
+
+def test_an_ended_lineage_admits_no_redesign(tmp_path):
+    todo = tmp_path / TODO
+    todo.parent.mkdir(parents=True, exist_ok=True)
+    todo.write_text("# x\n\n## 9. Nine\n\n**Lineage ended:** generations 10 > 9 > 9 > 9\n\n## 10. Ten\n")
+    prompt = ("[review-kind: plan] %s 9\nRedesign of: q#plateau\nReplaces: x\nClass: y\nRegression: z\n" % TODO)
+    why, _detail = g._redesign_plan(TODO, 9, tmp_path / "m.jsonl", PIN, prompt, root=tmp_path)
+    assert why and "lineage has ended" in why
+    assert g.lineage_ended(tmp_path, TODO, 9) and not g.lineage_ended(tmp_path, TODO, 10)
+
+
+def test_the_narrowing_judge_sees_every_layer_and_too_much_keeps_the_full_scope(tmp_path, monkeypatch):
+    shown = []
+
+    def ask(use, question, evidence, schema, **kw):
+        shown.append(evidence[1])
+        return {"narrow": True, "reason": "x"}
+    monkeypatch.setattr(g, "section_text", lambda root, todo, section: g.mechanics.excerpt("s", "## 9. Nine"))
+    monkeypatch.setattr(g.mechanics, "may_act", lambda use, root=None: True)
+    layers = {"a..b": " src/a.c | 2 +-\n", "--cached": " src/b.h | 1 +\n", "plain": " src/c.c | 1 +\n",
+              "ls-files": "src/new.c\n"}
+
+    def git(root, *args, **k):
+        key = "a..b" if "a..b" in args else "--cached" if "--cached" in args else \
+            "ls-files" if "ls-files" in args else "plain"
+        return layers[key]
+    monkeypatch.setattr(g, "git", git)
+    assert g.narrow("round", TODO, 9, tmp_path, "a", "b", ask=ask)
+    text = str(shown[0])
+    assert all(x in text for x in ("src/a.c", "src/b.h", "src/c.c", "src/new.c"))
+    layers["plain"] = " src/c.c | 1 +\n" * 5000
+    assert not g.narrow("round", TODO, 9, tmp_path, "a", "b", ask=ask) and len(shown) == 1

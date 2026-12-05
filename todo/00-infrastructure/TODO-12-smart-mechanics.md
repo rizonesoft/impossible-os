@@ -321,6 +321,7 @@ Section 5 built the sort and its `smart-exit` use (`scripts/review_gates.py` `cl
   - A judge failure keeps today's behaviour (the findings are filed).
 - [x] A follow-up section's review covers its listed findings plus its fix range from its first round; anything new outside counts only as a P1 (`scripts/review_scope.py`)
 - [x] Narrowing is judged: never on `DEEP_PATHS`; elsewhere the judge decides from what the fix range touches (risk, shared state, ABI), and a judge failure keeps the full scope
+- [ ] `replay.py narrow-scope` replays labelled fix ranges (safe to narrow or not) and records its pass in `.conclave/mechanics.json`, so judged narrowing can act
 - [ ] Commit: `"mechanics: the smart exit acts"`
 
 > **Plan (2026-12-05, revised after the first plan pass):**

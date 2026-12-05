@@ -2036,8 +2036,8 @@ def _stop_filing_issue(root: Path, todo: str, section: str) -> list[str]:
     if follow is None or own is None:
         return [f"{todo} could not be read to find where the stopped chain's findings are filed"]
     missing = [t[:80] for t in _unfiled(titles, follow + own)]
-    if missing and not _follow_up_items(root, todo, section):
-        # No open follow-up holds this generation: when the lineage has ended, only a P1 is still owed.
+    if missing:
+        # When the lineage has ended, only a P1 is still owed (a recorded end binds its terminal follow-up too).
         kept = _lineage_kept(root, todo, section, review_spawn.stop_findings(root / _PASS_MANIFEST, todo, section,
                                                                               str(root)))
         if kept is not None:
@@ -2483,13 +2483,21 @@ def _read_follow_up_items(root: Path, todo: str, section: str, prefix: str = "- 
 
 
 def _lineage_kept(root: Path, todo: str, section: str, findings) -> list | None:
-    """The findings a new follow-up generation of the section must still file when its lineage has ended (only
-    P1s, review_spawn.lineage_verdict on the staged TODO), or None while the lineage may grow."""
+    """The findings the section must still file when its lineage has ended (only P1s and owed passes), or None
+    while the lineage may grow. An end recorded in the section (its `Lineage ended` line) binds even after its
+    terminal follow-up exists; otherwise, with an open follow-up the filing joins it and is no new generation,
+    and without one review_spawn.lineage_verdict decides on the staged TODO."""
     try:
         import review_spawn
+        own = _own_section_lines(root, todo, section)
+        if own is not None and any(line.startswith(review_spawn.ENDED) for line in own):
+            return [f for f in findings if f[1] in ("P1", review_spawn.OWED)]
+        if _follow_up_items(root, todo, section):
+            return None
         text, _conts = _staged_with_continuations(root, todo)
         deep = review_spawn.section_deep(str(root), root / _PASS_MANIFEST, todo, section)
-        kept, ended = review_spawn.lineage_verdict(text.splitlines(), int(section), list(findings), deep)
+        kept, ended = review_spawn.lineage_verdict(text.splitlines(), int(section), list(findings), deep,
+                                                   review_spawn.sibling_loader(str(root), todo))
     except Exception:
         return None                                    # unread: the stricter rule (file everything) holds
     return kept if ended is not None else None
@@ -2519,8 +2527,6 @@ def _follow_up_issue(root: Path, todo: str, section: str) -> list[str]:
     items = _follow_up_items(root, todo, section)
     if items is None:
         return [f"{todo} could not be read to find the follow-up section that holds what the last passes found"]
-    if items:
-        return []
     try:
         _review_pin_path(root)
         import review_spawn
@@ -2529,8 +2535,23 @@ def _follow_up_issue(root: Path, todo: str, section: str) -> list[str]:
         open_ = None                                   # unread: a follow-up is still demanded
     if open_ is not None:
         kept = _lineage_kept(root, todo, section, open_)
-        if not (open_ if kept is None else kept) or _smart_exit_recorded(root, todo, section, open_):
+        owed = open_ if kept is None else kept
+        if _smart_exit_recorded(root, todo, section, open_):
             return []
+        if items:
+            # Each open finding is an item of the follow-up (or of the section): one unrelated item is no filing.
+            listed = (_follow_up_items(root, todo, section, prefix="- [") or []) + (_own_items(root, todo, section)
+                                                                                    or [])
+            missing = [t[:80] for t in _unfiled([f[0] for f in owed if f[1] != review_spawn.OWED], listed)]
+            if not missing:
+                return []
+            return [f"section {section}'s follow-up does not yet list every finding its last passes left open: "
+                    f"{'; '.join(missing[:6])}. `python3 scripts/review_spawn.py --manifest {_PASS_MANIFEST} --cap "
+                    f"{todo} {section}` files them, then stamp"]
+        if not owed:
+            return []
+    elif items:
+        return []
     return [f"section {section} has spent pass_cap + closing_cap, so its last passes' findings are filed, not "
             f"fixed: add an open section with `> **Spawned-by:** section {section} (review)` and one `- [ ]` "
             "item per open finding (with its Implementation Order row), then stamp"]

@@ -1126,6 +1126,9 @@ def _redesign_plan(todo, section, manifest, pin, prompt, root="."):
         return ("a redesign plan names the mechanism it replaces, the class of findings it kept producing and a "
                 "regression test for the class; this one has no %s line" % ", ".join("`%s:`" % k for k in missing),
                 {"trigger": trigger})
+    if lineage_ended(root, todo, section):
+        return ("section %s's follow-up lineage has ended (its `Lineage ended` line): a repeat of the class is filed "
+                "as a follow-up, never redesigned" % section, {"trigger": trigger})
     active = review_pin.active_stop(manifest, todo, section, pin)
     if active and active.get("follow_up_only"):
         return (_stop_message(active), {"trigger": active.get("trigger"), "recorded": True})
@@ -1162,11 +1165,19 @@ def narrow(kind, todo, section, root, fix_from, head, ask=None, deadline=None):
     if not mechanics.may_act("narrow-scope", root=root):
         return True
     text = section_text(root, todo, section)
-    stat = git(root, "diff", "--stat=200", "%s..%s" % (fix_from, head)) if fix_from and head else None
-    if text is None or not stat:
+    if text is None or not fix_from or not head:
         return False
+    # Every layer the dispatcher shows the reviewer: the commits, the index, the working files and new files.
+    parts = [git(root, "diff", "--stat=200", "%s..%s" % (fix_from, head)),
+             git(root, "diff", "--stat=200", "--cached", head), git(root, "diff", "--stat=200"),
+             git(root, "ls-files", "--others", "--exclude-standard")]
+    if any(p is None for p in parts):
+        return False
+    stat = "\n".join(("untracked:\n" + p if k == 3 else p) for k, p in enumerate(parts) if p.strip())
+    if not stat or len(stat) > mechanics.EXCERPT_CHARS:
+        return False                           # nothing to judge, or more than the judge can be shown
     answer = (ask or mechanics.ask)("narrow-scope", NARROW_QUESTION,
-                                    [text, mechanics.excerpt("fix-range", stat[:mechanics.EXCERPT_CHARS])],
+                                    [text, mechanics.excerpt("fix-range", stat)],
                                     NARROW_SCHEMA, root=root, deadline=deadline,
                                     accept=lambda a: isinstance(a["narrow"], bool) and bool(a["reason"].strip()))
     ok = bool(answer and answer["narrow"])
@@ -1174,6 +1185,20 @@ def narrow(kind, todo, section, root, fix_from, head, ask=None, deadline=None):
                      {"todo": todo, "section": section, "kind": kind, "fix_from": fix_from, "head": head,
                       "reason": (answer or {}).get("reason", "no answer")}, root=root, log=_log(root))
     return ok
+
+
+def lineage_ended(root, todo, section):
+    """Whether the section records that its follow-up lineage ended (review_spawn writes the line): no redesign
+    may then restart its review chain (operator, 2026-12-05). An unreadable TODO is no recorded end."""
+    try:
+        lines = (Path(root) / todo).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    start = next((i for i, l in enumerate(lines) if re.match(r"^## %s\. " % re.escape(str(section)), l)), None)
+    if start is None:
+        return False
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^## ", lines[i])), len(lines))
+    return any(l.startswith("**Lineage ended:**") for l in lines[start + 1:end])
 
 
 def section_text(root, todo, section):
