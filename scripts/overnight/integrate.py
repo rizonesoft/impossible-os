@@ -850,7 +850,7 @@ def _judge(repo: Path, h: dict, tip: str) -> str:
         raise _Undecided("no change of its own")
     try:
         lane_bus._landing_stands(repo, h, tip, adapted=adapted, mode=mode.split("+")[0], worker_commits=worker,
-                                 landed_at=main_sha)
+                                 landed_at=main_sha, paths=set(paths))
         return "stands"
     except lane_bus.BusError as exc:
         why = str(exc)
