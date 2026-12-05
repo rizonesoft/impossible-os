@@ -1638,6 +1638,50 @@ def test_the_landing_scan_has_one_deadline(fx, monkeypatch):
     assert all("ran out" in why for why in undecided.values())
 
 
+def test_a_slow_tip_read_spends_the_scan_s_time(fx, monkeypatch):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    sha = commit(repo, {"src/a.c": "a\n"}, "integrate A")
+    _publish(repo)
+    real, skew, clock, landings = integrate.git, [0.0], time.monotonic, []
+
+    def slow(cwd, *args, **kw):
+        if args[0] == "ls-tree":
+            skew[0] += integrate.LANDING_SCAN_SECS              # the tree read used the whole scan's time
+        elif args[0] == "merge-base":
+            landings.append(args)
+        return real(cwd, *args, **kw)
+    monkeypatch.setattr(integrate, "git", slow)
+    monkeypatch.setattr(integrate.time, "monotonic", lambda: clock() + skew[0])
+    undone, undecided = integrate.landing_outcomes(repo, {"A": _landed(pre, sha, sha)}, ["A"])
+    assert not undone and set(undecided) == {"A"} and not landings
+
+    def stalled(cwd, *args, **kw):
+        if args[0] == "ls-tree":
+            raise subprocess.TimeoutExpired(["git", *args], 1)
+        return real(cwd, *args, **kw)
+    monkeypatch.setattr(integrate, "git", stalled)
+    assert integrate.landing_outcomes(repo, {"A": _landed(pre, sha, sha)}, ["A"]) == \
+        (set(), {"A": "reading the fetched main timed out"})
+
+
+def test_the_patch_id_fallback_starts_no_git_after_the_deadline(fx, monkeypatch):
+    repo = fx["repo"]
+    sha = commit(repo, {"src/a.c": "a\n"}, "integrate A")
+    calls = []
+    real_run = lane_bus.subprocess.run
+
+    def run(argv, *a, **kw):
+        calls.append(argv)
+        return real_run(argv, *a, **kw)
+    monkeypatch.setattr(lane_bus.subprocess, "run", run)
+    with integrate.candidate_clock(time.monotonic() - 1):
+        with pytest.raises(subprocess.TimeoutExpired):
+            integrate._patch_id(repo, sha)
+    assert not [c for c in calls if "diff-tree" in c or "patch-id" in c]
+    assert not integrate._patch_id(repo, sha).startswith("empty:") and len(calls) == 2   # no clock: it runs
+
+
 def test_an_undecided_landing_is_its_own_unresolved_row(fx):
     records = [_obs(f"h{i}", "land") for i in range(10)]
     hos = {}

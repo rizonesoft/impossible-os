@@ -438,10 +438,10 @@ def _clean_index_name(repo_root: Path, commit: str) -> str:
     return "staged-" + h.hexdigest()
 
 
-def _git_bytes(repo_root: Path, *args: str) -> bytes:
+def _git_bytes(repo_root: Path, *args: str, timeout: float = 15) -> bytes:
     res = subprocess.run(
         ["git", "-C", str(repo_root), *args],
-        capture_output=True, timeout=15,
+        capture_output=True, timeout=timeout,
     )
     if res.returncode != 0:
         err = res.stderr.decode(errors="replace").strip() or res.stdout.decode(errors="replace").strip()
@@ -2472,18 +2472,28 @@ def _generated_pathspec_uncached(repo_root: Path) -> list[str]:
     return ["--", "."] + [f":(exclude,literal){p}" for p in generated] if generated else []
 
 
-def _commit_patch_id(repo_root: Path, sha: str, *, reverse: bool = False) -> str:
+def _commit_patch_id(repo_root: Path, sha: str, *, reverse: bool = False, deadline: float | None = None) -> str:
+    """The commit's stable patch id over its non-generated paths ("" for an empty change). With `deadline` (a
+    time.monotonic() value), each git process gets only the time left, and none starts after it: the
+    integrator's report bounds its whole scan this way (subprocess.TimeoutExpired)."""
+    def left() -> float:
+        if deadline is None:
+            return 15
+        rest = deadline - time.monotonic()
+        if rest <= 0:
+            raise subprocess.TimeoutExpired(["git", "patch-id"], 0)
+        return min(15, rest)
     spec = _generated_pathspec(repo_root)
     if reverse:
         parent = f"{sha}^" if _git_ok(repo_root, "rev-parse", "--verify", "--quiet", f"{sha}^") else "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-        diff_bytes = _git_bytes(repo_root, "diff", "--no-renames", sha, parent, *spec)
+        diff_bytes = _git_bytes(repo_root, "diff", "--no-renames", sha, parent, *spec, timeout=left())
     else:
-        diff_bytes = _git_bytes(repo_root, "diff-tree", "--no-commit-id", "--root", "-p", sha, *spec)
+        diff_bytes = _git_bytes(repo_root, "diff-tree", "--no-commit-id", "--root", "-p", sha, *spec, timeout=left())
     if not diff_bytes.strip():
         return ""
     res = subprocess.run(
         ["git", "-C", str(repo_root), "patch-id", "--stable"],
-        input=diff_bytes, capture_output=True, timeout=15,
+        input=diff_bytes, capture_output=True, timeout=left(),
     )
     if res.returncode != 0:
         return ""

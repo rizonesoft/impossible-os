@@ -847,7 +847,9 @@ def _worker_copies(repo: Path, h: dict, main_sha: str) -> list[str]:
 def _patch_id(repo: Path, sha: str) -> str:
     """The bus's own patch id for a commit; a read failure is undecided, an empty change matches nothing."""
     try:
-        pid = lane_bus._commit_patch_id(repo, sha)
+        pid = lane_bus._commit_patch_id(repo, sha, deadline=_CLOCK[0])
+    except subprocess.TimeoutExpired:
+        raise                                   # the scan's clock: the caller names it
     except (lane_bus.BusError, subprocess.SubprocessError, OSError) as exc:
         raise _Undecided(f"cannot read the change of {sha[:12]} ({type(exc).__name__})") from None
     return pid or f"empty:{sha}"
@@ -1014,16 +1016,20 @@ def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids,
     landed = {hid: handoffs[hid] for hid in ids if handoffs.get(hid, {}).get("state") == "landed"}
     if not landed:
         return set(), {}
-    if tip is None:
-        tip = published_tip(repo)
-    if not tip:
-        return set(), {hid: "no fetched main" for hid in landed}
-    fmt = git(repo, "rev-parse", "--show-object-format").stdout.strip()
-    entries = _tip_entries(repo, tip)
+    deadline = time.monotonic() + LANDING_SCAN_SECS      # one clock for the shared reads and every landing
+    try:
+        with candidate_clock(deadline):
+            if tip is None:
+                tip = published_tip(repo)
+            if not tip:
+                return set(), {hid: "no fetched main" for hid in landed}
+            fmt = git(repo, "rev-parse", "--show-object-format").stdout.strip()
+            entries = _tip_entries(repo, tip)
+    except subprocess.TimeoutExpired:
+        return set(), {hid: "reading the fetched main timed out" for hid in landed}
     if entries is None:
         return set(), {hid: "the fetched main's tree cannot be read" for hid in landed}
     undone, undecided = set(), {}
-    deadline = time.monotonic() + LANDING_SCAN_SECS
     for hid, h in landed.items():
         if time.monotonic() >= deadline:
             undecided[hid] = "the report's time for reading landings ran out"
