@@ -3052,7 +3052,10 @@ def _matching_handoff_commits_on_tip(
     main_tip: str,
     *,
     lane_map: dict | None = None,
+    since: str | None = None,
 ) -> list[str]:
+    """`since`, when given, is a commit on the range whose history is already settled (a proven rollback):
+    only the commits after it are scanned."""
     pre_sha = str(handoff.get("pre_integration_main_sha") or "")
     if not pre_sha or not _git_ok(repo_root, "merge-base", "--is-ancestor", pre_sha, main_tip):
         return []
@@ -3074,7 +3077,7 @@ def _matching_handoff_commits_on_tip(
     window_entries: list[tuple[str, str, str]] = []
     path_cache: dict[str, set[str]] = {}
     matches: list[str] = []
-    for sha in _git_output(repo_root, "rev-list", "--reverse", f"{pre_sha}..{main_tip}").splitlines():
+    for sha in _git_output(repo_root, "rev-list", "--reverse", f"{since or pre_sha}..{main_tip}").splitlines():
         if not sha:
             continue
         pid = _commit_patch_id(repo_root, sha, reverse=False)
@@ -4455,14 +4458,15 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         scanned_tip, ref_to_check = _main_tip(repo_root, lane_map, pinned)
         reverted_at = (_rollback_proof(repo_root, handoff_snapshot, scanned_tip, rolled_back,
                                        args.batch_base, args.batch_tip) if rolled_back else None)
-        # The attempt's range is exactly the proven batch and its rollback: nothing outside it to discover.
-        exact = bool(reverted_at) and scanned_tip == reverted_at and str(
-            handoff_snapshot.get("pre_integration_main_sha") or "") == _git_output(
-                repo_root, "rev-parse", "--verify", f"{args.batch_base}^{{commit}}")
+        # The attempt began at B and the proof settles B..R: only commits after R are left to discover, and
+        # with R at the tip there is nothing to discover or replay.
+        from_base = bool(reverted_at) and str(handoff_snapshot.get("pre_integration_main_sha") or "") == _git_output(
+            repo_root, "rev-parse", "--verify", f"{args.batch_base}^{{commit}}")
+        exact = from_base and scanned_tip == reverted_at
         discovered = [] if exact else _matching_handoff_commits_on_tip(
-            repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map)
+            repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map, since=reverted_at if from_base else None)
         tracked_shas = list(dict.fromkeys([*int_shas, *discovered]))
-        if tracked_shas:
+        if tracked_shas and not exact:
             live_shas = _unreverted_commits_on_tip(
                 repo_root, tracked_shas, scanned_tip,
                 range_start=str(handoff_snapshot.get("pre_integration_main_sha") or tracked_shas[0]),

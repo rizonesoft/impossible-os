@@ -732,12 +732,14 @@ def test_a_proven_rollback_at_the_tip_walks_nothing_after_it(four_repo, monkeypa
             walks.append(args)
         return real(root, *args)
     monkeypatch.setattr(bus, "_git_output", git_out)
+    replays = []
+    monkeypatch.setattr(bus, "_unreverted_commits_on_tip", lambda *a, **k: replays.append(1) or [])
     monkeypatch.chdir(primary)
     rc = bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "ci", "--reason", "red",
                    "--main-ref", "refs/remotes/origin/main", "--rolled-back", r, "--batch-base", b,
                    "--batch-tip", t, "--attempt", "a1", "--tree", str(_wt)])
     assert rc == 0
-    assert walks == [] and keys == [], (walks, keys)        # the proof settles B..R: nothing is hashed
+    assert walks == [] and keys == [] and replays == [], (walks, keys)   # the proof settles B..R
     assert _records(four_repo)[0][hid]["state"] == "rejected"
 
 
@@ -919,8 +921,13 @@ def test_an_unrelated_commit_after_the_rollback_needs_no_merge_work(four_repo, m
         merges.append(1)
         return real(*a)
     monkeypatch.setattr(bus, "_reapply_worker_change", counted)
+    ho = _records(four_repo)[0][hid]
+    worker = set(git(primary, "rev-list", f"{ho['base_sha']}..{ho['head_sha']}").stdout.split())
+    batch_commits = set(git(wt, "rev-list", f"{b}..{r}").stdout.split()) - worker   # a worker commit is hashed
+    keys = _count_patch_ids(monkeypatch)
     monkeypatch.chdir(primary)
     rc = bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "ci", "--reason", "red",
                    "--main-ref", "refs/remotes/origin/main", "--rolled-back", r, "--batch-base", b,
                    "--batch-tip", t, "--attempt", "a1", "--tree", str(wt)])
     assert rc == 0 and merges == [], merges
+    assert not {k[1] for k in keys} & batch_commits, keys     # the proven batch is not hashed again
