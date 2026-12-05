@@ -1559,6 +1559,24 @@ def test_main_recreating_identical_bytes_between_picks_is_still_between_them(fx)
     assert not undone and set(undecided) == {"H"}
 
 
+def test_main_s_edit_of_one_path_leaves_another_path_s_cancellation_alone(fx):
+    repo = fx["repo"]
+    lines = [f"line {i}\n" for i in range(1, 10)]
+    commit(repo, {"src/one.c": "".join(lines)}, "base")
+    pre = git(repo, "rev-parse", "main")
+    base_text = "".join(lines)
+    lines[1] = "worker edit 2\n"
+    first = commit(repo, {"src/tmp.c": "t\n", "src/one.c": "".join(lines)}, "integrate H part 1")
+    lines[4] = "runner edit 5\n"
+    commit(repo, {"src/one.c": "".join(lines)}, "runner: edits the source")
+    lines[7] = "worker edit 8\n"
+    git(repo, "rm", "-q", "src/tmp.c")
+    second = commit(repo, {"src/one.c": "".join(lines)}, "integrate H part 2")
+    commit(repo, {"src/one.c": base_text}, "supervisor: restores the source")
+    _publish(repo)
+    assert _outcomes(repo, {"H": _landed(pre, second, first, second)}) == ({"H"}, {})
+
+
 def test_an_undecided_landing_is_its_own_unresolved_row(fx):
     records = [_obs(f"h{i}", "land") for i in range(10)]
     hos = {}

@@ -895,17 +895,22 @@ def _net_change(repo: Path, picks: list[str]) -> dict[str, list[tuple]]:
     return net
 
 
-def _touched_between(repo: Path, picks: list[str], paths: list[str]) -> bool:
-    """Whether any commit other than the picks changed one of these paths between the first pick and the
-    last: one history query for the landing, read from git's own history rather than inferred from matching
-    entries (main can delete and recreate identical bytes). Unreadable history is undecided."""
+def _touched_between(repo: Path, picks: list[str], paths: list[str]) -> set[str]:
+    """Which of these paths a commit other than the picks changed between the first pick and the last: one
+    history query for the landing, read from git's own history rather than inferred from matching entries
+    (main can delete and recreate identical bytes). Unreadable history is undecided."""
     if not paths or len(picks) < 2:
-        return False
-    r = git(repo, "--literal-pathspecs", "rev-list", "--full-history", f"{picks[0]}^..{picks[-1]}", "--",
-            *paths, check=False)
+        return set()
+    r = git(repo, "--literal-pathspecs", "log", "--full-history", "-m", "--no-renames", "--format=%x01%H",
+            "--name-only", "-z", f"{picks[0]}^..{picks[-1]}", "--", *paths, check=False)
     if r.returncode != 0:
         raise _Undecided("cannot read the history between its commits")
-    return not set(r.stdout.split()) <= set(picks)
+    mine, touched = set(picks), set()
+    for entry in r.stdout.split("\x01")[1:]:          # \x01<sha>\0\n<path>\0<path>\0...
+        sha, _, names = entry.partition("\0")
+        if sha not in mine:
+            touched.update(x for x in names.lstrip("\n").split("\0") if x)
+    return touched
 
 
 def _blob_id(data: bytes, fmt: str) -> str:
@@ -1018,15 +1023,15 @@ def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids,
             net = _net_change(repo, picks)
             # A path the picks changed more than once is judged pick by pick when anything else changed it
             # between them; a path changed back with nothing between is no change of theirs.
-            interrupted = _touched_between(repo, picks, [path for path, steps in net.items() if len(steps) > 1])
-            net = {path: steps for path, steps in net.items() if interrupted or steps[0][0] != steps[-1][1]}
+            between = _touched_between(repo, picks, [path for path, steps in net.items() if len(steps) > 1])
+            net = {path: steps for path, steps in net.items() if path in between or steps[0][0] != steps[-1][1]}
             if not net:
                 raise _Undecided("no change of its own on the landing")
             now = {path: entries.get(path, _ABSENT) for path in net}
             added = [path for path, steps in net.items() if steps[0][0] is _ABSENT and steps[-1][1] is not _ABSENT
                      and now[path] not in (steps[-1][1], _ABSENT) and now[path][0] == steps[-1][1][0]]
             broken = _broken_since(repo, main_sha, tip, added)
-            states = {_path_state(repo, steps, now[path], fmt, broken is None or path in broken, interrupted)
+            states = {_path_state(repo, steps, now[path], fmt, broken is None or path in broken, path in between)
                       for path, steps in net.items()}
             if states == {"undone"}:
                 undone.add(hid)
