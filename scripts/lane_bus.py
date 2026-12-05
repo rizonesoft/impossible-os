@@ -2474,7 +2474,8 @@ def cmd_integrate_begin(args: argparse.Namespace, repo_root: Path) -> int:
     if tree:
         if not attempt or not base:
             raise BusError("integrate-begin --tree needs --attempt and --base")
-        wt, head = _candidate_tree(repo_root, tree)
+        wt = _candidate_tree(repo_root, tree)
+        head = _git_output(wt, "rev-parse", "--verify", "HEAD^{commit}")
         base = _git_output(repo_root, "rev-parse", "--verify", f"{base}^{{commit}}")
         if not _is_ancestor(repo_root, base, head):
             raise BusError(f"--base {base[:12]} is not an ancestor of {wt}'s HEAD {head[:12]}")
@@ -2602,13 +2603,13 @@ def integrator_tree_problem(repo_root: Path, wt: Path, *, git_out=None, lane_tre
     return None
 
 
-def _candidate_tree(repo_root: Path, tree: str) -> tuple[Path, str]:
-    """The integrator's checkout named by `--tree` and its HEAD, or BusError when it is not the integrator's."""
+def _candidate_tree(repo_root: Path, tree: str) -> Path:
+    """The integrator's checkout named by `--tree`, or BusError when it is not the integrator's."""
     wt = Path(tree).resolve()
     problem = integrator_tree_problem(repo_root, wt)
     if problem:
         raise BusError(f"--tree refused: {problem}")
-    return wt, _git_output(wt, "rev-parse", "--verify", "HEAD^{commit}")
+    return wt
 
 
 def _main_tip(repo_root: Path, lane_map: dict, main_ref: str | None = None) -> tuple[str, str]:
@@ -2622,11 +2623,12 @@ def _main_tip(repo_root: Path, lane_map: dict, main_ref: str | None = None) -> t
     return _git_output(repo_root, "rev-parse", "--verify", f"{ref}^{{commit}}"), ref
 
 
-def _archive_attempt(handoff: dict, reason: str) -> None:
-    """Move the handoff's current attempt (id, checkout, base, picks) into `attempts` and clear its range."""
+def _archive_attempt(handoff: dict, reason: str) -> bool:
+    """Move the handoff's current attempt (id, checkout, base, picks) into `attempts` and clear its range;
+    False when there was none to move."""
     shas = [str(x) for x in (handoff.get("integrated_shas") or []) if x]
     if not (handoff.get("attempt") or shas or handoff.get("pre_integration_main_sha")):
-        return
+        return False
     handoff.setdefault("attempts", []).append({
         "attempt": handoff.get("attempt"),
         "tree": handoff.get("attempt_tree") or "",
@@ -2639,6 +2641,7 @@ def _archive_attempt(handoff: dict, reason: str) -> None:
     handoff["attempt_tree"] = ""
     handoff["integrated_shas"] = []
     handoff["pre_integration_main_sha"] = None
+    return True
 
 
 def _bind_attempt(handoff: dict, hid: str, attempt: str | None, tree: Path | None) -> None:
@@ -2665,10 +2668,29 @@ def _generated_pathspec_uncached(repo_root: Path) -> list[str]:
     return ["--", "."] + [f":(exclude,literal){p}" for p in generated] if generated else []
 
 
+_PATCH_IDS: dict[tuple[str, str, bool, tuple[str, ...]], str] = {}
+_PATCH_IDS_CAP = 50000
+_FULL_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")  # parser-allow: a git object name, not markup
+
+
 def _commit_patch_id(repo_root: Path, sha: str, *, reverse: bool = False, deadline: float | None = None) -> str:
     """The commit's stable patch id over its non-generated paths ("" for an empty change). With `deadline` (a
     time.monotonic() value), each git process gets only the time left, and none starts after it: the
-    integrator's report bounds its whole scan this way (subprocess.TimeoutExpired)."""
+    integrator's report bounds its whole scan this way (subprocess.TimeoutExpired). A full object name's id
+    is computed once per process: landing, mapping, revert and rollback checks all ask for the same ones."""
+    key = (str(repo_root), sha, reverse, tuple(_generated_pathspec(repo_root)))
+    if key in _PATCH_IDS:
+        return _PATCH_IDS[key]
+    pid = _commit_patch_id_uncached(repo_root, sha, reverse=reverse, deadline=deadline)
+    if pid is not None and _FULL_SHA.fullmatch(sha):
+        if len(_PATCH_IDS) >= _PATCH_IDS_CAP:
+            _PATCH_IDS.clear()
+        _PATCH_IDS[key] = pid
+    return pid or ""
+
+
+def _commit_patch_id_uncached(repo_root: Path, sha: str, *, reverse: bool, deadline: float | None) -> str | None:
+    """`_commit_patch_id` without the cache; None when `git patch-id` failed (not cached)."""
     def left() -> float:
         if deadline is None:
             return 15
@@ -2689,7 +2711,7 @@ def _commit_patch_id(repo_root: Path, sha: str, *, reverse: bool = False, deadli
         input=diff_bytes, capture_output=True, timeout=left(),
     )
     if res.returncode != 0:
-        return ""
+        return None
     parts = res.stdout.decode("utf-8", errors="replace").strip().split()
     return parts[0] if parts else ""
 
@@ -3119,30 +3141,30 @@ def _unreverted_commits_on_tip(
         ]
     else:
         history = []
-    hist_pids = [(_commit_patch_id(repo_root, m, reverse=False), m) for m in history]
-    pid_by_sha = {m: p for p, m in hist_pids}
+    position = {c: i for i, c in enumerate(history)}
     path_cache: dict[str, set[str]] = {}
+    after: dict[str, list[str]] = {}
     live: list[str] = []
     for sha in tracked_shas:
         if not _git_ok(repo_root, "merge-base", "--is-ancestor", sha, main_tip):
-            continue
-        fwd = _commit_patch_id(repo_root, sha, reverse=False)
-        rev = _commit_patch_id(repo_root, sha, reverse=True)
-        if not fwd or not rev:
-            live.append(sha)
             continue
         reverted = False
         walk_from = sha
         if reverted_at and batch and _is_ancestor(repo_root, sha, batch[1]) \
                 and not _is_ancestor(repo_root, sha, batch[0]):
             reverted, walk_from = True, reverted_at
-        after_sha = [
-            c for c in _git_output(repo_root, "rev-list", "--reverse", f"{walk_from}..{main_tip}").splitlines() if c
-        ]
+        if walk_from not in after:          # one walk per start: every proven pick starts at the rollback
+            after[walk_from] = (history[position[walk_from] + 1:] if walk_from in position else [
+                c for c in _git_output(repo_root, "rev-list", "--reverse", f"{walk_from}..{main_tip}").splitlines()
+                if c])
+        after_sha = after[walk_from]
+        fwd = _commit_patch_id(repo_root, sha, reverse=False)
+        rev = _commit_patch_id(repo_root, sha, reverse=True)
+        if not fwd or not rev:
+            live.append(sha)
+            continue
         for m in after_sha:
-            mpid = pid_by_sha.get(m)
-            if mpid is None:
-                mpid = _commit_patch_id(repo_root, m, reverse=False)
+            mpid = _commit_patch_id(repo_root, m, reverse=False)
             if mpid == rev and _is_true_revert_commit(
                 repo_root, sha, m, orig_fwd=fwd, orig_rev=rev, cand_pid=mpid, path_cache=path_cache,
             ):
@@ -3171,7 +3193,7 @@ def cmd_integrate_record(args: argparse.Namespace, repo_root: Path) -> int:
     if tree:
         if not attempt:
             raise BusError("integrate-record --tree needs --attempt")
-        wt = _candidate_tree(repo_root, tree)[0]
+        wt = _candidate_tree(repo_root, tree)
     with lanes.bus_lock():
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
@@ -3422,7 +3444,7 @@ def _integrate_import(args: argparse.Namespace, repo_root: Path) -> int:
     if tree:
         if not attempt:
             raise BusError("integrate-import --tree needs --attempt")
-        wt = _candidate_tree(repo_root, tree)[0]
+        wt = _candidate_tree(repo_root, tree)
     try:
         with lanes.bus_lock():
             handoff = _importable(args.handoff_id, attempt, wt)
@@ -3441,11 +3463,11 @@ def _integrate_import(args: argparse.Namespace, repo_root: Path) -> int:
         lock.close()
 
 
-def _importable(hid: str, attempt: str | None = None, tree: Path | None = None) -> dict:
+def _importable(hid: str, attempt: str | None = None, tree: Path | None = None, data: dict | None = None) -> dict:
     """The handoff as integrate-import reads it, under the bus lock, or BusError when it cannot be imported.
     The caller is bound to the handoff's attempt before the chain is classified, so a stale caller is told it
     is stale (67), never that the chain needs a review on main (66)."""
-    handoff = dict((_load_handoffs()["handoffs"].get(hid) or {}))
+    handoff = dict(((data or _load_handoffs())["handoffs"].get(hid) or {}))
     if not handoff:
         raise BusError(f"unknown handoff {hid!r}")
     _refuse_pending_requeue(handoff, hid)
@@ -3608,8 +3630,9 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
         attempt since stops it), append `payload` when there is one, and clear a deferral's damage note, since
         the chain is now in place."""
         with lanes.bus_lock():
+            hdata = _load_handoffs()
             now_handoff = _importable(hid, handoff.get("attempt"),
-                                      Path(handoff["attempt_tree"]) if handoff.get("attempt_tree") else None)
+                                      Path(handoff["attempt_tree"]) if handoff.get("attempt_tree") else None, hdata)
             _same_attempt(now_handoff, handoff, hid)
             if any(now_handoff.get(f) != handoff.get(f) for f in ("integrated_shas", "pre_integration_main_sha")):
                 raise BusRetry(f"handoff {hid} changed while it was imported (a new record or a rollback); "
@@ -3625,7 +3648,6 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
                 with open(manifest, "a", encoding="utf-8") as f:
                     appending = True                   # from the first write on, a row may name the copies
                     f.write(prefix + payload)
-            hdata = _load_handoffs()
             live = hdata["handoffs"].get(hid) or {}
             if live.get("defer_reason") or live.get("defer_detail"):
                 live.pop("defer_reason", None)
@@ -3701,6 +3723,10 @@ def _requeue_claim(handoff: dict, claims: dict, hid: str) -> tuple[str, dict]:
     return key, claim
 
 
+def _requeue_archive_reason(intent: dict) -> str:
+    return "requeued" if not intent.get("route") else f"deferred: {intent.get('defer_reason')}"
+
+
 def _requeue_steps(lane_map: dict, hid: str, handoff: dict, claims: dict, write=None) -> None:
     """Finish a requeue whose intent is on the handoff, step by step, each idempotent: archive the attempt,
     give the claim back to the worker as ready, restore the worker's lease, then mark the handoff ready and
@@ -3709,8 +3735,7 @@ def _requeue_steps(lane_map: dict, hid: str, handoff: dict, claims: dict, write=
     intent = handoff["requeue_intent"]
     lease = list(intent.get("lease") or handoff.get("leased_paths") or [])
     worker = handoff["lane"]
-    _archive_attempt(handoff, "requeued" if not intent.get("route") else f"deferred: {intent.get('defer_reason')}")
-    if write:
+    if _archive_attempt(handoff, _requeue_archive_reason(intent)) and write:
         write("handoffs")
     key, claim = _requeue_claim(handoff, claims, hid)
     claim.update(owner=worker, state="ready", head_sha=handoff.get("head_sha"), handoff_id=hid,
@@ -3774,6 +3799,8 @@ def _requeue(args: argparse.Namespace, repo_root: Path, *, route: str | None) ->
                 "attempt": handoff.get("attempt"),
                 "at": _now(),
             }
+            # The archive rides in the same write: the intent keeps the attempt id the replay is checked against.
+            _archive_attempt(handoff, _requeue_archive_reason(handoff["requeue_intent"]))
             handoff["updated_at"] = _now()
             _atomic_write_json(_handoffs_path(), handoffs_data)
 
@@ -4109,8 +4136,16 @@ def _recorded_landing(repo_root: Path, handoff: dict, main_sha: str) -> list[str
     if not shas:
         return []
     pre = str(handoff.get("pre_integration_main_sha") or "")
-    span = [f"{pre}..{main_sha}"] if pre and _is_ancestor(repo_root, pre, main_sha) else [main_sha]
-    order = _git_output(repo_root, "rev-list", "--reverse", "--topo-order", *span).splitlines()
+    if not (pre and _is_ancestor(repo_root, pre, main_sha)):
+        # No base to bound the walk: keep the picks on main, and walk only the span between them.
+        shas = [c for c in dict.fromkeys(shas) if _is_ancestor(repo_root, c, main_sha)]
+        if len(shas) <= 1:
+            return shas
+        pre = _git_output(repo_root, "merge-base", "--octopus", *shas)
+        first = [pre] if pre in shas else []
+        return first + [c for c in _git_output(repo_root, "rev-list", "--reverse", "--topo-order",
+                                                f"{pre}..{main_sha}").splitlines() if c in set(shas)]
+    order = _git_output(repo_root, "rev-list", "--reverse", "--topo-order", f"{pre}..{main_sha}").splitlines()
     wanted = set(shas)
     return [c for c in order if c in wanted]
 
@@ -4124,7 +4159,7 @@ def _copies_on_main(repo_root: Path, handoff: dict, worker_commits: list[str], m
     main_range = ([c for c in _git_output(repo_root, "rev-list", "--reverse", f"{pre}..{main_sha}").splitlines() if c]
                   if pre and _is_ancestor(repo_root, pre, main_sha) else [])
     position = {c: i for i, c in enumerate(main_range)}
-    pids: dict[str, str] = {}
+    candidates = list(dict.fromkeys([*(x for x in prefer or [] if x in position), *main_range]))
     used: set[str] = set()
     out: list[str] = []
     for c in worker_commits:
@@ -4133,15 +4168,8 @@ def _copies_on_main(repo_root: Path, handoff: dict, worker_commits: list[str], m
             used.add(c)
             continue
         want = _commit_patch_id(repo_root, c)
-        match = ""
-        for m in [*(x for x in prefer or [] if x in position), *main_range]:
-            if m in used:
-                continue
-            if m not in pids:
-                pids[m] = _commit_patch_id(repo_root, m)
-            if want and pids[m] == want:
-                match = m
-                break
+        match = next((m for m in candidates
+                      if m not in used and want and _commit_patch_id(repo_root, m) == want), "")
         if not match:
             raise BusError(f"worker commit {c[:12]} has no copy of its own on {main_sha[:12]}; its landing "
                            "commits cannot be recorded")
@@ -4153,10 +4181,14 @@ def _copies_on_main(repo_root: Path, handoff: dict, worker_commits: list[str], m
 def _resolution_commits(repo_root: Path, pre: str, main_sha: str, worker_paths: set[str]) -> list[str]:
     """An adapted landing's main-side commits: those after the pre-integration base that change a path the
     worker changed (the conflict resolution), in order."""
+    raw = _git_bytes(repo_root, "log", "--reverse", "--format=%x01%H", "--name-only", "-z", "--no-renames",
+                     "--diff-merges=first-parent", f"{pre}..{main_sha}")
     out = []
-    for c in _git_output(repo_root, "rev-list", "--reverse", f"{pre}..{main_sha}").splitlines():
-        if c and _changed_paths_in_range(repo_root, f"{c}^", c) & worker_paths:
-            out.append(c)
+    for rec in raw.split(b"\x01")[1:]:              # one record per commit: its id, then the paths it changed
+        sha, _, rest = rec.partition(b"\0")
+        paths = {x.decode("utf-8", errors="surrogateescape").strip("\n") for x in rest.split(b"\0")}
+        if paths & worker_paths:
+            out.append(sha.decode().strip())
     return out
 
 

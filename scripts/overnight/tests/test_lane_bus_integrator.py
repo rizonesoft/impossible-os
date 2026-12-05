@@ -161,7 +161,7 @@ def _restore(monkeypatch, real) -> None:
     monkeypatch.setattr(bus, "_sync_worker_record", real[1])
 
 
-@pytest.mark.parametrize("after", [1, 2, 3, 4])
+@pytest.mark.parametrize("after", [1, 2, 3])       # intent with the archive, claim, worker record (then done)
 @pytest.mark.parametrize("verb", ["integrate-requeue", "integrate-defer"])
 def test_a_requeue_stopped_after_any_write_is_finished_by_the_reaper(four_repo, monkeypatch, verb, after):
     primary = four_repo["primary"]
@@ -238,7 +238,7 @@ def test_a_record_validated_under_one_attempt_writes_nothing_into_the_next(four_
         out = real(root, *args)
         if args == ("rev-parse", "--verify", "HEAD^{commit}") and Path(root) == wt:
             calls.append(args)
-            if len(calls) == 3:                    # the re-read after validation, outside the bus lock
+            if len(calls) == 2:                    # the re-read after validation, outside the bus lock
                 bus_cmd(primary, "integrate-requeue", hid, "--attempt", "a1")
                 bus_cmd(primary, "integrate-begin", hid)        # the runner takes it meanwhile
         return out
@@ -246,7 +246,7 @@ def test_a_record_validated_under_one_attempt_writes_nothing_into_the_next(four_
     monkeypatch.chdir(primary)
     rc = bus.main(["--repo-root", str(primary), "integrate-record", hid, "--shas", picked, "--tree", str(wt),
                    "--attempt", "a1"])
-    assert rc == 67 and len(calls) == 3
+    assert rc == 67 and len(calls) == 2
     hos, _claims = _records(four_repo)
     assert hos[hid]["attempt"].startswith("runner-") and hos[hid]["integrated_shas"] == []
 
@@ -688,3 +688,127 @@ def test_an_old_proof_does_not_rewrite_the_next_attempt_s_rejection(four_repo, m
     ho = _records(four_repo)[0][hid]
     assert ho["state"] == "rejected" and ho["reject_reason"] == "a2 broke the build"
     assert ho["reject_stage"] == "verify"
+
+
+def _count_patch_ids(monkeypatch):
+    """Every uncached patch-id computation, as (sha, reverse) keys."""
+    real, keys = bus._commit_patch_id_uncached, []
+
+    def counted(repo_root, sha, **kw):
+        keys.append((str(repo_root), sha, kw.get("reverse")))
+        return real(repo_root, sha, **kw)
+    monkeypatch.setattr(bus, "_commit_patch_id_uncached", counted)
+    bus._PATCH_IDS.clear()
+    return keys
+
+
+def test_a_landing_hashes_each_commit_once(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, shas = _two_commit_handoff(four_repo, "once")
+    _main_commit(primary, "docs/other.md", "# main moved on\n")
+    bus_cmd(primary, "integrate-begin", hid)
+    first = _pick(primary, shas[0])
+    bus_cmd(primary, "integrate-record", hid, "--shas", first)
+    second = _pick(primary, shas[1])
+    keys = _count_patch_ids(monkeypatch)
+    monkeypatch.chdir(primary)
+    assert bus.main(["--repo-root", str(primary), "integrate-done", hid, "--main-sha", second]) == 0
+    assert keys and len(keys) == len(set(keys)), keys      # verification, mapping and revert share one hash each
+    assert _records(four_repo)[0][hid]["landing_commits"] == [first, second]
+
+
+def test_a_proven_rollback_at_the_tip_walks_nothing_after_it(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, _wt, b, _p, t, r = _batch(four_repo)
+    keys = _count_patch_ids(monkeypatch)
+    real, walks = bus._git_output, []
+
+    def git_out(root, *args):
+        if args[:2] == ("rev-list", "--reverse") and str(args[-1]).startswith(f"{r}.."):
+            walks.append(args)
+        return real(root, *args)
+    monkeypatch.setattr(bus, "_git_output", git_out)
+    monkeypatch.chdir(primary)
+    rc = bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "ci", "--reason", "red",
+                   "--main-ref", "refs/remotes/origin/main", "--rolled-back", r, "--batch-base", b,
+                   "--batch-tip", t, "--attempt", "a1"])
+    assert rc == 0
+    assert walks == [] and len(keys) == len(set(keys)), (walks, keys)
+    assert _records(four_repo)[0][hid]["state"] == "rejected"
+
+
+def test_a_requeue_writes_the_ledger_twice(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, _base, head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+    real, paths = bus._atomic_write_json, []
+
+    def counted(path, data):
+        paths.append(Path(path).name)
+        return real(path, data)
+    monkeypatch.setattr(bus, "_atomic_write_json", counted)
+    monkeypatch.chdir(primary)
+    assert bus.main(["--repo-root", str(primary), "integrate-requeue", hid, "--attempt", "a1"]) == 0
+    assert paths.count("handoffs.json") == 2 and paths.count("claims.json") == 1, paths
+    ho = _records(four_repo)[0][hid]
+    assert ho["state"] == "ready" and ho["attempts"][-1]["attempt"] == "a1"
+
+
+def test_an_import_reads_the_ledger_once_when_it_publishes(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, _base, head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+    picked = _pick(wt, head)
+    bus_cmd(primary, "integrate-record", hid, "--shas", picked, "--tree", str(wt), "--attempt", "a1")
+    real, loads = bus._load_handoffs, []
+
+    def counted():
+        loads.append(1)
+        return real()
+    monkeypatch.setattr(bus, "_load_handoffs", counted)
+    monkeypatch.chdir(primary)
+    assert bus.main(["--repo-root", str(primary), "integrate-import", hid, "--tree", str(wt),
+                     "--attempt", "a1"]) == 0
+    assert len(loads) == 2, loads                              # the first read and the publication
+
+
+def test_recorded_picks_off_the_base_are_ordered_without_walking_main(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, shas = _two_commit_handoff(four_repo, "nobase")
+    _main_commit(primary, "docs/other.md", "# main moved on\n")     # so a pick cannot reproduce the worker SHA
+    bus_cmd(primary, "integrate-begin", hid)
+    first, second = _pick(primary, shas[0]), _pick(primary, shas[1])
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    real, walks = bus._git_output, []
+
+    def git_out(root, *args):
+        if args[:1] == ("rev-list",) and args[-1] == tip:
+            walks.append(args)
+        return real(root, *args)
+    monkeypatch.setattr(bus, "_git_output", git_out)
+    ho = {"integrated_shas": [second, first], "pre_integration_main_sha": shas[1]}   # a base main never had
+    assert bus._recorded_landing(primary, ho, tip) == [first, second]
+    assert bus._recorded_landing(primary, {"integrated_shas": [first]}, tip) == [first]
+    assert walks == [], walks
+
+
+def test_an_adapted_landing_reads_its_commits_in_one_walk(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    pre = git(primary, "rev-parse", "main").stdout.strip()
+    _main_commit(primary, "docs/other.md", "# other\n")
+    _main_commit(primary, "src/kernel/k.c", "int k(void) { return 9; }\n")
+    _main_commit(primary, "docs/more.md", "# more\n")
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    calls = []
+    real = bus._git_bytes
+
+    def git_bytes(root, *args, **kw):
+        calls.append(args[0])
+        return real(root, *args, **kw)
+    monkeypatch.setattr(bus, "_git_bytes", git_bytes)
+    got = bus._resolution_commits(primary, pre, tip, {"src/kernel/k.c"})
+    assert got == [git(primary, "rev-parse", "main~1").stdout.strip()] and calls == ["log"], (got, calls)
