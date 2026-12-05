@@ -544,13 +544,20 @@ This section was built while the reviewer was unavailable."
     # Whether a scoped pass counts a finding in settled code at its own level (COUNT_DEEP=1) or only as a P1: always
     # at its own level on DEEP_PATHS (SECTION_DEEP); elsewhere narrowed unless the narrow-scope judge, once it acts,
     # says the fix range is not safe to narrow, and an unanswered judgment keeps the full scope (operator, 2026-12-05).
+    # Decided only where the pass is known to be scoped (judge_scope, called as its prompt is built), and only for a
+    # pass the receipts admit: a pass the cap refuses, or a reconciliation that reviews the whole section, never
+    # waits on a judgment no reviewer would use (performance pass of the lineage rule, 2026-12-06). The cap's
+    # authoritative check still runs under the section lock.
     COUNT_DEEP="$SECTION_DEEP"
-    if [ "$SECTION_DEEP" != "1" ] && [ -n "$FIX_FROM" ]; then
+    judge_scope() {
+        [ "$SECTION_DEEP" != "1" ] || return 0
+        python3 "$PIN_TOOL" --pass-allowed "$KIND" "$TODO_PATH" "$SECTION" --manifest "$REVIEWS_DIR/manifest.jsonl" \
+            --deep "$SECTION_DEEP" >/dev/null 2>&1 || { COUNT_DEEP=1; return 0; }
         NARROW="$(timeout -k 5 330 python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/review_gates.py" narrow \
-            "$KIND" "$TODO_PATH" "$SECTION" --fix-from "$FIX_FROM" --head "${REPAIR_HEAD:-${CAND_HEAD:-HEAD}}" \
-            --state-dir "$REVIEWS_DIR" 2>/dev/null)" || NARROW=""
+            "$KIND" "$TODO_PATH" "$SECTION" --fix-from "$1" --head "$2" --state-dir "$REVIEWS_DIR" 2>/dev/null)" \
+            || NARROW=""
         [ "$NARROW" = "narrow" ] || COUNT_DEEP=1
-    fi
+    }
     # A review follow-up exists to fix the findings it lists: every pass of one rechecks them (operator, 2026-12-05).
     FOLLOW_UP_NOTE="$(python3 "$SCOPE_TOOL" --follow-up "$TODO_PATH" "$SECTION" 2>/dev/null)" || FOLLOW_UP_NOTE=""
     if [ -n "$FOLLOW_UP_NOTE" ]; then
@@ -567,6 +574,7 @@ This pass reviews the whole section: git diff $BASE_OID $CAND_HEAD, the candidat
     if [ "$KIND" = "round" ] || [ "$KIND" = "performance" ]; then
         if [ -n "$FIX_FROM" ]; then
             SCOPED=1
+            judge_scope "$FIX_FROM" "$CAND_HEAD"
             PROMPT="$PROMPT
 
 $(python3 "$SCOPE_TOOL" --fix-from "$FIX_FROM" --head "$CAND_HEAD" --previous "$PREV_LOG" $([ "$COUNT_DEEP" = "1" ] && echo --deep)) The whole section is named above for context only."
@@ -619,6 +627,7 @@ $(wc -l < "$UNTRACKED_FILE") untracked entries are part of the candidate and app
         # candidate); otherwise the reconciliation reviews the whole section and every finding counts.
         if [ -n "$FIX_FROM" ] && [ "$FIX_FROM" = "$REPAIR_OID" ]; then
             SCOPED=1
+            judge_scope "$REPAIR_OID" "$REPAIR_HEAD"
             PROMPT="$PROMPT
 
 The newest repair runs from the last reviewed candidate, $REPAIR_OID, to the repaired candidate, HEAD $REPAIR_HEAD: the committed repair (git diff $REPAIR_OID $REPAIR_HEAD), the index against it (git diff --cached $REPAIR_HEAD) and the working files against the index (git diff), each shown, since a staged change can undo a committed one. The whole section, for context: git diff $BASE_OID HEAD.

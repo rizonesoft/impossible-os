@@ -175,19 +175,26 @@ def in_fix_lines(root, manifest, todo, section, findings):
     # A pass that read staged or working changes gave line numbers of bytes no commit holds: those are left
     # unattributed (counted as no hit), never blamed at the commit.
     dirty = {str(r.get("head", "")) for r in rows if not _clean_candidate(root, r)}
-    hits = set()
+    # One blame per (candidate, path) for every range asked of it, under the cap's one deadline
+    # (review_gates._GATE_DEADLINE, set by cap_sort): a blame that cannot finish in time ends attribution, and
+    # every finding is then filed as a finding.
+    wanted = {}
     for i, f in enumerate(findings):
         # A finding's line numbers are those of the candidate its pass read (its receipt head), not the newest.
         at = next((h for h in heads if f[3] and h.startswith(f[3])), None)
         if at is None or at == heads[0] or at in dirty:
             continue
         for path, a, b in _loc_ranges(f[4]):
-            try:
-                if review_gates.last_fix_lines(root, heads[0], at, path, a, b):
-                    hits.add(i)
-                    break
-            except Exception:  # noqa: BLE001  fail-direction: an unread blame files the finding as a finding
-                continue
+            wanted.setdefault((at, path), []).append((i, a, b))
+    hits = set()
+    for (at, path), asks in wanted.items():
+        try:
+            lines = review_gates.last_fix_lines_many(root, heads[0], at, path, [(a, b) for _i, a, b in asks])
+        except review_gates.Indeterminate:  # fail-direction: out of time, no redesign is called on part of a set
+            return set()
+        except Exception:  # noqa: BLE001  fail-direction: an unread blame files the finding as a finding
+            continue
+        hits.update(i for i, a, b in asks if any(a <= n <= b for n in lines))
     return hits
 
 
@@ -211,10 +218,19 @@ def cap_sort(root, manifest, todo, section, findings, ask=None, parent=None):
     finding (today's rule)."""
     if not findings:
         return findings, None
+    outer = review_gates._GATE_DEADLINE
+    review_gates._GATE_DEADLINE = time.monotonic() + CAP_SORT_SECS     # the judge and every blame share it
+    try:
+        return _cap_sort(root, manifest, todo, section, findings, ask, parent)
+    finally:
+        review_gates._GATE_DEADLINE = outer
+
+
+def _cap_sort(root, manifest, todo, section, findings, ask, parent):
     dicts = [{"level": f[1], "title": f[0], "body": f"{f[4]} {f[5]}".strip()} for f in findings]
     try:
         context = review_gates.exit_context(root, todo, section)
-        sorted_ = review_gates.classify(dicts, root, ask, deadline=time.monotonic() + CAP_SORT_SECS, context=context)
+        sorted_ = review_gates.classify(dicts, root, ask, deadline=review_gates._GATE_DEADLINE, context=context)
     except Exception:  # noqa: BLE001  fail-direction: an unsorted set is filed whole
         sorted_ = None
     if not sorted_:
@@ -304,11 +320,11 @@ CAP_SORT_SECS = 90  # the judge's sort budget: inside the dispatcher's 150 s, so
 REDESIGN = "redesign"
 
 
-def _parent(lines, s, e):
+def _parent(lines, s, e, mask=None):
     """(section number, file or None) a section's `Spawned-by: section M (review)` line names, the file being the
     parent's sibling file when the follow-up was filed past the file's cap (`... (review) of [..](file.md#..)`);
     None for a root section."""
-    mask = todo_fence.scan_text("\n".join(lines)).mask
+    mask = mask if mask is not None else todo_fence.scan_text("\n".join(lines)).mask
     for i in range(s, e):
         m = re.match(r"^>\s*\*\*Spawned-by:\*\*\s*(?:\u00a7|section\s*)0*(\d+)\s*\(review\)", lines[i])
         if not m or mask[i]:
@@ -320,10 +336,10 @@ def _parent(lines, s, e):
     return None
 
 
-def _blocking_items(lines, s, e):
+def _blocking_items(lines, s, e, mask=None):
     """The blocking items of a follow-up section: those whose level sub-bullet is P1 or P2, and those with none
     (filed by hand, an owed pass), which count as blocking so the lineage is never ended on an undercount."""
-    mask = todo_fence.scan_text("\n".join(lines)).mask
+    mask = mask if mask is not None else todo_fence.scan_text("\n".join(lines)).mask
     count = 0
     for i in range(s, e):
         if mask[i] or not re.match(r"^- \[[ x/]\] ", lines[i]):
@@ -339,15 +355,18 @@ def generations(lines, n, load=None):
     gives a sibling file's lines, so a follow-up filed in the file its parent continues in keeps its ancestry;
     without it, or when the file cannot be read, the walk stops there (the lineage then files more, never less)."""
     chain, k, seen, cur = [], n, set(), None
+    scanned = None
     while (cur, k) not in seen:
         seen.add((cur, k))
-        bounds = {j: (s, e) for j, s, e in _bounds(lines)}
+        if scanned is None:                    # once per file visited, not per ancestor
+            scanned = ({j: (s, e) for j, s, e in _bounds(lines)}, todo_fence.scan_text("\n".join(lines)).mask)
+        bounds, mask = scanned
         if k not in bounds:
             break
-        parent = _parent(lines, *bounds[k])
+        parent = _parent(lines, *bounds[k], mask=mask)
         if parent is None:
             break
-        chain.append((k, _blocking_items(lines, *bounds[k])))
+        chain.append((k, _blocking_items(lines, *bounds[k], mask=mask)))
         k, name = parent
         if name is not None:
             try:
@@ -356,7 +375,7 @@ def generations(lines, n, load=None):
                 lines = None
             if lines is None:
                 break
-            cur = name
+            cur, scanned = name, None
     return chain[::-1]
 
 
@@ -1097,8 +1116,15 @@ def main(argv=None):
             return 0
         elif a.cap:
             findings = cap_findings(a.manifest, a.todo, a.section)
-            findings, sorted_note = cap_sort(a.root, a.manifest, a.todo, a.section, findings,
-                                             parent=section_parent(a.root, a.todo, a.section))
+            sorted_note = None
+            deep = section_deep(a.root, a.manifest, a.todo, a.section) if findings else False
+            # A retry over a set already filed, or one the filer would not take, asks the judge nothing: its
+            # answer cannot change the filing (performance pass of section 9).
+            idle = findings and file_findings(a.root, a.todo, a.section, findings, "cap", True, deep).startswith(
+                "nothing")
+            if findings and not idle:
+                findings, sorted_note = cap_sort(a.root, a.manifest, a.todo, a.section, findings,
+                                                 parent=section_parent(a.root, a.todo, a.section))
             if sorted_note:
                 note_section(a.root, a.todo, a.section, sorted_note, a.dry_run)
                 print(f"review_spawn: {sorted_note}")

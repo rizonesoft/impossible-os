@@ -2449,7 +2449,25 @@ def _follow_up_items(root: Path, todo: str, section: str, prefix: str = "- [ ]")
 
 def _staged_with_continuations(root: Path, todo: str) -> tuple[str, list[tuple[str, str]]]:
     """The staged text of `todo` and of each file it continues in (`> **Continued in:**`, a TODO file at its
-    99-section cap): (text, [(file name, text)]). Raises like _staged_texts when a read fails."""
+    99-section cap): (text, [(file name, text)]). Raises like _staged_texts when a read fails. Read once per hook
+    run (performance pass of the lineage rule, 2026-12-06: the follow-up items, the section's own lines and the lineage walk
+    each fetched it again, six git reads against the harness's eight-second budget)."""
+    key = (str(root), todo)
+    if key not in _STAGED_CACHE:
+        try:
+            _STAGED_CACHE[key] = _read_staged_with_continuations(root, todo)
+        except Exception as exc:
+            _STAGED_CACHE[key] = exc
+    got = _STAGED_CACHE[key]
+    if isinstance(got, Exception):
+        raise got
+    return got
+
+
+_STAGED_CACHE: dict = {}
+
+
+def _read_staged_with_continuations(root: Path, todo: str) -> tuple[str, list[tuple[str, str]]]:
     _review_pin_path(root)
     import todo_fence
     text = _staged_texts(root, [todo]).get(todo) or ""
@@ -2509,8 +2527,9 @@ def _staged_sibling_loader(root: Path, todo: str):
     folder = Path(todo).parent
 
     def load(name):
-        out = subprocess.run(["git", "show", f":{(folder / Path(name).name).as_posix()}"], cwd=str(root),
-                             capture_output=True, text=True, timeout=10)
+        # Through the hook's runner: its deadline and process-group cleanup, like every other git read here.
+        out = _proc.run(["git", "show", f":{(folder / Path(name).name).as_posix()}"], cwd=str(root),
+                        capture_output=True, text=True, timeout=4)
         if out.returncode != 0:
             raise OSError(out.stderr.strip() or "not in the index")
         return out.stdout.splitlines()
@@ -2549,6 +2568,8 @@ def _follow_up_issue(root: Path, todo: str, section: str) -> list[str]:
         # The open set cannot be read: no item, however many, shows it is filed.
         return [f"the findings section {section}'s last passes left open could not be read ({exc}), so whether "
                 "its follow-up holds them is unknown"]
+    if not open_:
+        return []                                      # every finding was rechecked: nothing to look for
     kept = _lineage_kept(root, todo, section, open_)
     owed = open_ if kept is None else kept
     if _smart_exit_recorded(root, todo, section, open_):
@@ -2731,6 +2752,7 @@ def _four_dispatch_evidence(
     (_legacy_dispatch_evidence), exactly as before the reviewer pin.
     """
     _FOLLOW_UP_CACHE.clear()                         # one judgment's reads never serve the next
+    _STAGED_CACHE.clear()
     if not stamped_todos:
         return (True, "")
     current_head = ""

@@ -1003,7 +1003,7 @@ def test_an_exhausted_stamp_reads_its_follow_up_once(tmp_path, monkeypatch):
     calls = []
     real = gate._staged_texts
     monkeypatch.setattr(gate, "_staged_texts", lambda *a, **k: (calls.append(1), real(*a, **k))[1])
-    gate._FOLLOW_UP_CACHE.clear()
+    gate._FOLLOW_UP_CACHE.clear(); gate._STAGED_CACHE.clear()
     root, _h = _history(tmp_path)
     for _ in range(4):
         gate._follow_up_items(root, TODO, "7")
@@ -1113,7 +1113,7 @@ def test_a_follow_up_in_the_continuation_file_satisfies_the_stamp(tmp_path):
     root, _h = _history(tmp_path)
     todo = root / TODO
     cont = todo.parent / "TODO-99-continued.md"
-    gate._FOLLOW_UP_CACHE.clear()
+    gate._FOLLOW_UP_CACHE.clear(); gate._STAGED_CACHE.clear()
     assert gate._follow_up_items(root, TODO, "7") == []
     first = todo.read_text().index("\n## ") + 1
     text = todo.read_text()
@@ -1123,9 +1123,9 @@ def test_a_follow_up_in_the_continuation_file_satisfies_the_stamp(tmp_path):
                     "- [ ] the open finding\n")
     _git(root, "add", str(cont))
     _git(root, "commit", "-qam", "continue")
-    gate._FOLLOW_UP_CACHE.clear()
+    gate._FOLLOW_UP_CACHE.clear(); gate._STAGED_CACHE.clear()
     assert gate._follow_up_items(root, TODO, "7") == ["- [ ] the open finding"]
-    gate._FOLLOW_UP_CACHE.clear()
+    gate._FOLLOW_UP_CACHE.clear(); gate._STAGED_CACHE.clear()
     rel = str(cont.relative_to(root))
     assert gate._follow_up_items(root, rel, "7") == []        # not the continuation's own section 7's follow-up
 
@@ -1308,7 +1308,7 @@ def test_an_exhausted_stamp_owes_no_follow_up_once_nothing_is_open_or_the_lineag
     import review_spawn
     import mechanics
     root, _h = _history(tmp_path)
-    gate._FOLLOW_UP_CACHE.clear()
+    gate._FOLLOW_UP_CACHE.clear(); gate._STAGED_CACHE.clear()
     p2 = ("an open P2", "P2", "round", "abc", "", "")
     monkeypatch.setattr(review_spawn, "cap_findings", lambda *a: [])
     assert gate._follow_up_issue(root, TODO, "7") == []
@@ -1326,6 +1326,7 @@ def test_an_exhausted_stamp_owes_no_follow_up_once_nothing_is_open_or_the_lineag
     note = f"{review_spawn.SORTED} all nit (digest {review_spawn.sort_digest([p2])}), so none is filed."
     todo.write_text(todo.read_text().replace("- [x] item\n", "- [x] item\n\n" + note + "\n", 1))
     _git(root, "add", "-A")
+    gate._STAGED_CACHE.clear()
     monkeypatch.setattr(mechanics, "may_act", lambda use, root=None: False)
     assert gate._follow_up_issue(root, TODO, "7")                 # the smart exit is report-only
     monkeypatch.setattr(mechanics, "may_act", lambda use, root=None: use == "smart-exit")
@@ -1339,7 +1340,7 @@ def test_a_stop_whose_lineage_ended_owes_only_its_p1(tmp_path, monkeypatch):
     generation: an ended lineage owes only its P1 findings."""
     import review_spawn
     root, _h = _history(tmp_path)
-    gate._FOLLOW_UP_CACHE.clear()
+    gate._FOLLOW_UP_CACHE.clear(); gate._STAGED_CACHE.clear()
     p2 = ("an open P2", "P2", "round", "abc", "", "")
     p1 = ("an open P1", "P1", "round", "abc", "", "")
     monkeypatch.setattr(review_spawn, "stop_findings", lambda *a, **k: [p2])
@@ -1358,7 +1359,7 @@ def test_an_unrelated_follow_up_item_does_not_stand_for_an_open_cap_finding(tmp_
     filed for something else is no filing."""
     import review_spawn
     root, _h = _history(tmp_path)
-    gate._FOLLOW_UP_CACHE.clear()
+    gate._FOLLOW_UP_CACHE.clear(); gate._STAGED_CACHE.clear()
     todo = root / TODO
     todo.write_text(todo.read_text().replace("## 8. Eight\n\n", "## 8. Eight\n\n> **Spawned-by:** section 7 (review)"
                                              "\n\n- [ ] An earlier P2\n", 1))
@@ -1367,19 +1368,19 @@ def test_an_unrelated_follow_up_item_does_not_stand_for_an_open_cap_finding(tmp_
     why = gate._follow_up_issue(root, TODO, "7")
     assert why and "A new P1" in why[0]
     monkeypatch.setattr(review_spawn, "cap_findings", lambda *a: [("An earlier P2", "P2", "round", "abc", "", "")])
-    gate._FOLLOW_UP_CACHE.clear()
+    gate._FOLLOW_UP_CACHE.clear(); gate._STAGED_CACHE.clear()
     assert gate._follow_up_issue(root, TODO, "7") == []
     # A parent item of the same title is no filing in the follow-up.
     todo.write_text(todo.read_text().replace("- [x] item\n", "- [x] item\n- [x] Only in the parent\n", 1))
     _git(root, "add", "-A")
     monkeypatch.setattr(review_spawn, "cap_findings", lambda *a: [("Only in the parent", "P2", "round", "abc", "", "")])
-    gate._FOLLOW_UP_CACHE.clear()
+    gate._FOLLOW_UP_CACHE.clear(); gate._STAGED_CACHE.clear()
     assert gate._follow_up_issue(root, TODO, "7")
 
     def unreadable(*a):
         raise review_spawn.review_gates.Indeterminate("a transcript is gone")
     monkeypatch.setattr(review_spawn, "cap_findings", unreadable)
-    gate._FOLLOW_UP_CACHE.clear()
+    gate._FOLLOW_UP_CACHE.clear(); gate._STAGED_CACHE.clear()
     why = gate._follow_up_issue(root, TODO, "7")
     assert why and "could not be read" in why[0]
 
@@ -1388,7 +1389,7 @@ def test_a_recorded_lineage_end_binds_its_terminal_follow_up(tmp_path, monkeypat
     """Round pass of the lineage rule: once the terminal P1 child exists, the stamp still owes only the P1."""
     import review_spawn
     root, _h = _history(tmp_path)
-    gate._FOLLOW_UP_CACHE.clear()
+    gate._FOLLOW_UP_CACHE.clear(); gate._STAGED_CACHE.clear()
     todo = root / TODO
     todo.write_text(todo.read_text().replace("- [x] item\n", "- [x] item\n\n" + review_spawn.ENDED + " x\n", 1)
                     .replace("## 8. Eight\n\n", "## 8. Eight\n\n> **Spawned-by:** section 7 (review)\n\n"
@@ -1398,7 +1399,7 @@ def test_a_recorded_lineage_end_binds_its_terminal_follow_up(tmp_path, monkeypat
     monkeypatch.setattr(review_spawn, "stop_findings", lambda *a, **k: found)
     assert gate._stop_filing_issue(root, TODO, "7") == []
     monkeypatch.setattr(review_spawn, "cap_findings", lambda *a: found)
-    gate._FOLLOW_UP_CACHE.clear()
+    gate._FOLLOW_UP_CACHE.clear(); gate._STAGED_CACHE.clear()
     assert gate._follow_up_issue(root, TODO, "7") == []
 
 
@@ -1417,7 +1418,7 @@ def test_the_stamp_walks_ancestor_files_as_the_index_holds_them(tmp_path):
 def test_a_ticked_follow_up_item_does_not_stand_for_a_reopened_cap_finding(tmp_path, monkeypatch):
     import review_spawn
     root, _h = _history(tmp_path)
-    gate._FOLLOW_UP_CACHE.clear()
+    gate._FOLLOW_UP_CACHE.clear(); gate._STAGED_CACHE.clear()
     todo = root / TODO
     todo.write_text(todo.read_text().replace("## 8. Eight\n\n", "## 8. Eight\n\n> **Spawned-by:** section 7 (review)"
                                              "\n\n- [x] The reopened P1\n", 1))
@@ -1425,3 +1426,25 @@ def test_a_ticked_follow_up_item_does_not_stand_for_a_reopened_cap_finding(tmp_p
     monkeypatch.setattr(review_spawn, "cap_findings", lambda *a: [("The reopened P1", "P1", "round", "abc", "", "")])
     why = gate._follow_up_issue(root, TODO, "7")
     assert why and "The reopened P1" in why[0]
+
+
+
+def test_the_staged_todo_is_read_once_per_judgment(tmp_path, monkeypatch):
+    root, _h = _history(tmp_path)
+    gate._FOLLOW_UP_CACHE.clear(); gate._STAGED_CACHE.clear()
+    reads = []
+    real = gate._staged_texts
+    monkeypatch.setattr(gate, "_staged_texts", lambda r, paths: reads.append(tuple(paths)) or real(r, paths))
+    gate._follow_up_items(root, TODO, "7")
+    gate._own_section_lines(root, TODO, "7")
+    gate._lineage_kept(root, TODO, "7", [("a", "P2", "round", "abc", "", "")])
+    assert reads.count((TODO,)) == 1
+
+
+def test_no_open_finding_reads_no_lineage(tmp_path, monkeypatch):
+    import review_spawn
+    root, _h = _history(tmp_path)
+    gate._FOLLOW_UP_CACHE.clear(); gate._STAGED_CACHE.clear()
+    monkeypatch.setattr(review_spawn, "cap_findings", lambda *a: [])
+    monkeypatch.setattr(gate, "_lineage_kept", lambda *a: (_ for _ in ()).throw(AssertionError("read")))
+    assert gate._follow_up_issue(root, TODO, "7") == []

@@ -1082,6 +1082,11 @@ def test_the_dispatcher_counts_settled_code_by_the_narrowing_verdict_and_notes_f
     assert text.count('$([ "$COUNT_DEEP" = "1" ] && echo --deep)') == 3
     assert 'review_gates.py" narrow' in text and '[ "$NARROW" = "narrow" ] || COUNT_DEEP=1' in text
     assert '--follow-up "$TODO_PATH" "$SECTION"' in text
+    # The judge is asked only where the pass is scoped, and only once the receipts admit the pass.
+    body = text[text.index("judge_scope() {"):text.index("\n    }\n", text.index("judge_scope() {"))]
+    assert body.index("--pass-allowed") < body.index('review_gates.py" narrow')
+    assert text.count('judge_scope "') == 2
+    assert text.index('judge_scope "$FIX_FROM"') > text.index("judge_scope() {")
 
 
 
@@ -1121,7 +1126,8 @@ def test_a_finding_is_blamed_at_the_candidate_its_pass_read(repo, monkeypatch):
         r["worktree_sha256"] = rp.CLEAN_WORKTREE
     (root / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
     seen = []
-    monkeypatch.setattr(rs.review_gates, "last_fix_lines", lambda root, a, b, *r: seen.append(b) or True)
+    monkeypatch.setattr(rs.review_gates, "last_fix_lines_many",
+                        lambda root, a, b, path, ranges: seen.append(b) or {n for x, y in ranges for n in range(x, y + 1)})
     hits = rs.in_fix_lines(str(root), root / "manifest.jsonl", TODO, "4",
                            [("x", "P2", "round", "bbbbbbbbb", "src/a.c:3", ""),
                             ("y", "P2", "round", "aaaaaaaaa", "src/a.c:4", "")])
@@ -1188,7 +1194,8 @@ def test_a_finding_from_a_dirty_candidate_is_left_unattributed(repo, monkeypatch
         r["worktree_sha256"] = rp.CLEAN_WORKTREE
     rows[1]["worktree_sha256"] = "9" * 64
     (root / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
-    monkeypatch.setattr(rs.review_gates, "last_fix_lines", lambda *a: True)
+    monkeypatch.setattr(rs.review_gates, "last_fix_lines_many",
+                        lambda root, a, b, path, ranges: {n for x, y in ranges for n in range(x, y + 1)})
     hits = rs.in_fix_lines(str(root), root / "manifest.jsonl", TODO, "4",
                            [("x", "P2", "round", "bbbbbbbbb", "src/a.c:3", ""),
                             ("y", "P2", "round", "ccccccccc", "src/a.c:4", "")])
@@ -1217,3 +1224,60 @@ def test_gaps_of_a_stamped_section_whose_lineage_ended_file_only_a_p1(repo):
     assert _run(root, "--gaps", "completion", "--transcript", str(log), "--head", "a" * 40) == 0
     out = (root / TODO).read_text()
     assert "A gap P1" in out and "A gap P2" not in out
+
+
+
+def test_attribution_blames_each_candidate_path_once_and_stops_when_out_of_time(repo, monkeypatch):
+    root, receipt = repo
+    rows = [json.loads(receipt("round", "HIGHEST: none\n", head=h * 40)) for h in "ab"]
+    for r in rows:
+        r["worktree_sha256"] = rp.CLEAN_WORKTREE
+    (root / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    calls = []
+
+    def many(root_, prev, head, path, ranges):
+        calls.append((head, path, sorted(ranges)))
+        return {4}
+    monkeypatch.setattr(rs.review_gates, "last_fix_lines_many", many)
+    found = [("x", "P2", "round", "bbbbbbbbb", "src/a.c:3", ""), ("y", "P2", "round", "bbbbbbbbb", "src/a.c:4-5", "")]
+    assert rs.in_fix_lines(str(root), root / "manifest.jsonl", TODO, "4", found) == {1}
+    assert calls == [("b" * 40, "src/a.c", [(3, 3), (4, 5)])]
+
+    def spent(root_, prev, head, path, ranges):     # the first blame answers, the second runs out of time
+        if path == "src/b.c":
+            raise rs.review_gates.Indeterminate("the gate budget is spent")
+        return {3}
+    monkeypatch.setattr(rs.review_gates, "last_fix_lines_many", spent)
+    both = found + [("z", "P2", "round", "bbbbbbbbb", "src/b.c:9", "")]
+    assert rs.in_fix_lines(str(root), root / "manifest.jsonl", TODO, "4", both) == set()
+
+
+def test_the_cap_sort_runs_under_one_deadline_and_restores_it(monkeypatch):
+    seen = []
+    monkeypatch.setattr(rs.review_gates, "exit_context", lambda *a: "")
+    monkeypatch.setattr(rs.review_gates, "classify", lambda d, r, a, deadline, context: seen.append(
+        (deadline, rs.review_gates._GATE_DEADLINE)) or None)
+    rs.review_gates._GATE_DEADLINE = None
+    f = [("x", "P2", "round", "abc", "", "")]
+    assert rs.cap_sort(".", "m", TODO, "4", f) == (f, None)
+    assert seen and seen[0][0] == seen[0][1] is not None and rs.review_gates._GATE_DEADLINE is None
+
+
+def test_a_cap_retry_over_a_filed_set_asks_the_judge_nothing(repo, monkeypatch):
+    root, receipt = repo
+    (root / TODO).write_text(_todo())
+    perf = "Findings:\n- [high] P2: The log is copied on every call (src/a.c:3)\nHIGHEST: P2\n"
+    (root / "manifest.jsonl").write_text(receipt("performance", perf) + "\n")
+    assert _run(root, "--cap") == 0
+    asked = []
+    monkeypatch.setattr(rs, "cap_sort", lambda *a, **k: asked.append(1) or (a[4], None))
+    assert _run(root, "--cap") == 0
+    assert asked == []
+
+
+def test_the_lineage_walk_scans_each_file_once(monkeypatch):
+    lines = _lineage_todo([10, 9, 9, 9]).splitlines()
+    real, scans = rs.todo_fence.scan_text, []
+    monkeypatch.setattr(rs.todo_fence, "scan_text", lambda t: scans.append(1) or real(t))
+    assert len(rs.generations(lines, 5)) == 4
+    assert len(scans) == 1
