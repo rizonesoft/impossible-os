@@ -9,7 +9,10 @@ Operator, 2026-12-02, two rules:
    which the plan then schedules. Each file holds 99 sections, so there is room. Until this script the stamp gate
    demanded that section but a writer had to write it by hand, so a writer at the cap kept patching instead
    (the PE loader core section: 53 passes, the last 11 rounds all P1). The dispatcher calls this when it refuses a round
-   at the cap; it reads the newest complete round and every complete pass after it.
+   at the cap; it reads the newest complete round and every complete pass after it, and files a pass's findings
+   only when no later pass of the lens that re-checks them (the same lens, or the reconciliation after a
+   completion) read a newer candidate: what that pass did not repeat is closed, and filing it again duplicated
+   37 fixed findings into one follow-up on 2026-12-05.
 
 2. Gaps (`--gaps KIND --transcript FILE --head SHA`): no plan foresees everything a complete section needs, and
    the plan, completion and reconciliation passes exist to find it. Every finding (P1 to P3) such a pass reports
@@ -104,13 +107,26 @@ def _findings(receipt, levels):
     return out
 
 
+# The later pass that re-checks a pass's findings: the same lens, or the reconciliation that follows a completion.
+ANSWERED_BY = {"plan": {"plan"}, "round": {"round"}, "performance": {"performance"},
+               "completion": {"reconciliation"}, "reconciliation": {"reconciliation"}}
+
+
 def cap_findings(manifest, todo, section):
+    """The P1/P2 findings still open at the cap: those of the passes since the last round that no later pass of
+    the answering lens re-checked on a newer candidate. A later pass reviews the fix range and reports what is
+    still open, so what it does not repeat is closed (convergent review); filing it again would duplicate work
+    the section already finished."""
     rows = _receipts(manifest, todo, section)
     last_round = max((i for i, e in enumerate(rows) if e.get("kind") == "round"), default=None)
     if last_round is None:
         return []
     out = []
-    for e in rows[last_round:]:
+    for i in range(last_round, len(rows)):
+        e = rows[i]
+        answers = ANSWERED_BY.get(e.get("kind"), set())
+        if any(r.get("kind") in answers and r.get("head") != e.get("head") for r in rows[i + 1:]):
+            continue
         out += _findings(e, ("P1", "P2"))
     return _dedupe(out)
 

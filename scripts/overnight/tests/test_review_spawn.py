@@ -102,6 +102,26 @@ def test_at_the_cap_open_p1_p2_become_a_new_section_with_its_row(repo):
     assert _run(root, "--cap") == 0 and (root / TODO).read_text() == text  # nothing is filed twice
 
 
+def test_at_the_cap_a_finding_a_later_pass_rechecked_is_not_filed_again(repo):
+    root, receipt = repo
+    (root / TODO).write_text(_todo())
+    perf1 = ROUND.replace("Cold first touch publishes a subtree", "A copy of the whole log on every call")
+    rows = [receipt("round", "HIGHEST: none\n", head="a" * 40),
+            receipt("performance", perf1, head="b" * 40),              # answered by the next performance pass
+            receipt("completion", COMPLETION, head="b" * 40),          # answered by the reconciliation
+            receipt("performance", "HIGHEST: none\n", head="c" * 40),
+            receipt("reconciliation", ROUND, head="c" * 40)]           # the last pass: nothing re-checked it
+    (root / "manifest.jsonl").write_text("\n".join(rows) + "\n")
+    assert _run(root, "--cap") == 0
+    text = (root / TODO).read_text()
+    assert "- [ ] Cold first touch publishes a subtree" in text
+    assert "A copy of the whole log" not in text and "The unload path has no test" not in text
+    same = [receipt("round", "HIGHEST: none\n"), receipt("performance", perf1, head="b" * 40),
+            receipt("performance", "HIGHEST: none\n", head="b" * 40)]  # a re-run on the same candidate answers nothing
+    (root / "manifest.jsonl").write_text("\n".join(same) + "\n")
+    assert _run(root, "--cap") == 0 and "- [ ] A copy of the whole log on every call" in (root / TODO).read_text()
+
+
 def test_the_row_takes_the_parent_rows_shape(repo):
     root, receipt = repo
     (root / TODO).write_text(_todo(separate_col=True))
