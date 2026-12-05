@@ -42,7 +42,7 @@ PASS_COUNT = 10             # counted handoffs the shadow record needs before li
 GIT_SECS = 300              # any one git call
 LANDING_SCAN_SECS = 600     # the report's whole read of the observed landings
 PATHS_SECS = 60             # one handoff's range diff
-MARKER = "integrator-owned"  # in the worktree's private git dir: this integrator created it
+MARKER = lane_bus.INTEGRATOR_MARKER  # in the worktree's private git dir: this integrator created it
 CONCLUSIVE = ("land", "reject", "fail")
 VERDICTS = CONCLUSIVE + ("interaction", "inconclusive")
 EXIT_BUSY = 75
@@ -214,24 +214,10 @@ def lane_worktrees(repo: Path) -> list[Path]:
 
 
 def ownership_problem(repo: Path, wt: Path) -> str | None:
-    """Why `wt` is not the integrator's own worktree, or None. Checked before every reset: the resolved path
-    is a root git lists for this repository, not its first (primary) entry, with a detached HEAD, and the
-    marker this integrator wrote when it created the worktree is in its private git dir."""
-    wt = wt.resolve()
-    entries = _worktrees(repo)
-    match = [e for e in entries if Path(str(e.get("worktree", ""))).resolve() == wt]
-    if not match:
-        return f"{wt} is not a worktree registered with this repository"
-    if entries and Path(str(entries[0].get("worktree", ""))).resolve() == wt:
-        return f"{wt} is the primary checkout"
-    if "detached" not in match[0]:
-        return f"{wt} has a branch checked out, not a detached HEAD"
-    if wt in [p.resolve() for p in lane_worktrees(repo)]:
-        return f"{wt} is a lane worktree"
-    gitdir = Path(git(wt, "rev-parse", "--absolute-git-dir").stdout.strip())
-    if not (gitdir / MARKER).is_file():
-        return f"{wt} was not created by the integrator (no {MARKER} marker)"
-    return None
+    """Why `wt` is not the integrator's own worktree, or None. Checked before every reset, by the one rule the
+    bus applies to `--tree` (lane_bus.integrator_tree_problem), with this cycle's clock on every read."""
+    return lane_bus.integrator_tree_problem(repo, wt, git_out=lambda r, *a: git(r, *a).stdout.strip(),
+                                            lane_trees=lane_worktrees)
 
 
 def fetch_base(repo: Path, wt: Path) -> str:

@@ -138,6 +138,25 @@ class BusError(RuntimeError):
     """Refusal from the lane bus with a concrete repair hint."""
 
 
+class BusRetry(BusError):
+    """Nothing was written and the same call can succeed later: a held review lock, bus contention, a pass
+    of main still running, or the handoff changing under the call."""
+    code = 75
+
+
+class BusManifestDamage(BusError):
+    """Main's manifest has a damaged line that may be this section's; the runner repairs it in the primary."""
+    code = 65
+
+
+class BusChainRefused(BusError):
+    """The handoff's review chain does not transfer to the integrated code; main reviews the section."""
+    code = 66
+
+
+INTEGRATOR_MARKER = "integrator-owned"   # in the integrator worktree's private git dir (integrate.py writes it)
+
+
 def _now() -> float:
     return time.time()
 
@@ -925,6 +944,16 @@ def _reap_stale_locked(
     mutated_claims = False
     mutated_handoffs = False
     mutated_eco = False
+
+    # An interrupted requeue is finished first, so the repairs below read its records whole.
+    for hid, ho in handoffs.items():
+        if not ho.get("requeue_intent"):
+            continue
+        k = f"{ho.get('todo_file')} {SEC_SIGN}{ho.get('section')}"
+        stale.append({"handoff": hid, "claim": k, "owner": ho.get("lane"), "state": "interrupted-requeue"})
+        if apply:
+            _requeue_steps(lane_map, hid, ho, claims)
+            mutated_claims = mutated_handoffs = True
 
     ready_ordered = sorted(
         [(hid, ho) for hid, ho in handoffs.items() if ho.get("state") == "ready"],
@@ -2400,14 +2429,32 @@ def _handoff(args: argparse.Namespace, repo_root: Path, held: list) -> int:
 
 
 def cmd_integrate_begin(args: argparse.Namespace, repo_root: Path) -> int:
+    """Hand a ready handoff to main for integration, as an attempt.
+
+    The runner calls it with no `--tree`: its range is started from main's tip (kept across retries of the
+    same runner attempt). The integrator names its checkout (`--tree`, its own worktree only), the attempt
+    id and the pre-pick base (`--base`, an ancestor of that checkout's HEAD). A new attempt id archives the
+    previous attempt and starts an empty range (a requeue or deferral archives the integrator's attempt before
+    the runner can begin), and the same id again keeps its base and picks. Every call writes the handoff, the
+    claim (integrating, owner main) and the worker's record, so a call that returns has all three agreeing."""
     lane_map = _load_map(repo_root)
     _assert_orchestrator_caller(repo_root, lane_map)
-    main_tip = ""
-    if (repo_root / ".git").exists():
-        main_branch = lane_map["lanes"][lanes.MAIN].get("branch", "main")
-        main_ref = f"refs/heads/{main_branch}"
-        ref_to_read = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
-        main_tip = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_read}^{{commit}}")
+    tree = getattr(args, "tree", None)
+    attempt = getattr(args, "attempt", None)
+    base = getattr(args, "base", None)
+    wt: Path | None = None
+    if tree:
+        if not attempt or not base:
+            raise BusError("integrate-begin --tree needs --attempt and --base")
+        wt, head = _candidate_tree(repo_root, tree)
+        base = _git_output(repo_root, "rev-parse", "--verify", f"{base}^{{commit}}")
+        if not _is_ancestor(repo_root, base, head):
+            raise BusError(f"--base {base[:12]} is not an ancestor of {wt}'s HEAD {head[:12]}")
+        main_tip = base
+    elif attempt or base:
+        raise BusError("--attempt and --base belong to the integrator's --tree begin")
+    else:
+        main_tip = _main_tip(repo_root, lane_map)[0] if (repo_root / ".git").exists() else ""
     with lanes.bus_lock():
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
@@ -2420,13 +2467,36 @@ def cmd_integrate_begin(args: argparse.Namespace, repo_root: Path) -> int:
             raise BusError(f"missing claim for handoff {args.handoff_id} ({key})")
         if claim.get("handoff_id") != args.handoff_id:
             raise BusError(f"handoff {args.handoff_id} is obsolete; active claim references {claim.get('handoff_id')!r}")
-        interrupted_recovery = (handoff.get("state") == "integrating"
-                                and (claim.get("state") != "integrating" or claim.get("owner") != lanes.MAIN))
-        if handoff.get("state") != "ready" and not interrupted_recovery:
-            raise BusError(f"handoff {args.handoff_id} is in state {handoff.get('state')!r}, not 'ready'")
+        if handoff.get("requeue_intent"):
+            raise BusRetry(f"handoff {args.handoff_id} is being requeued; run reap-stale --apply first")
+        state = handoff.get("state")
+        cur_tree = str(handoff.get("attempt_tree") or "")
+        if wt is not None:
+            if handoff.get("route") == "main":
+                raise BusError(f"handoff {args.handoff_id} was deferred to the runner (route main: "
+                               f"{handoff.get('defer_reason')!r}); the integrator does not take it")
+            if state == "integrating" and cur_tree and cur_tree != str(wt):
+                raise BusError(f"handoff {args.handoff_id} is integrating in {cur_tree}, not {wt}")
+            if state not in ("ready", "integrating") or (state == "integrating" and not cur_tree):
+                raise BusError(f"handoff {args.handoff_id} is in state {state!r}, not 'ready'")
+            if handoff.get("attempt") != attempt:
+                _archive_attempt(handoff, "new integrator attempt")
+                handoff["attempt"] = attempt
+                handoff["attempt_tree"] = str(wt)
+                handoff["pre_integration_main_sha"] = base
+        else:
+            interrupted_recovery = (state == "integrating" and not cur_tree
+                                    and (claim.get("state") != "integrating" or claim.get("owner") != lanes.MAIN))
+            if state != "ready" and not interrupted_recovery:
+                raise BusError(f"handoff {args.handoff_id} is in state {state!r}, not 'ready'")
+            # A handoff the integrator held reaches the runner only through a requeue or a deferral, which
+            # archived the integrator's attempt: none of its picks are in the runner's range.
+            if not handoff.get("attempt"):
+                handoff["attempt"] = f"runner-{len(handoff.get('attempts') or []) + 1}"
+                handoff["attempt_tree"] = ""
+            if main_tip and not handoff.get("pre_integration_main_sha"):
+                handoff["pre_integration_main_sha"] = main_tip
         worker = handoff["lane"]
-        if main_tip and not handoff.get("pre_integration_main_sha"):
-            handoff["pre_integration_main_sha"] = main_tip
         handoff["state"] = "integrating"
         handoff["updated_at"] = _now()
         claim["state"] = "integrating"
@@ -2459,6 +2529,101 @@ def _generated_pathspec_cached(root: str) -> tuple[str, ...]:
 def _generated_pathspec(repo_root: Path) -> list[str]:
     # One read of the lane map per process: this runs for every patch identity and path list.
     return list(_generated_pathspec_cached(str(repo_root)))
+
+
+def _worktree_entries(repo_root: Path, git_out=None) -> list[dict]:
+    out_text = (git_out or _git_output)(repo_root, "worktree", "list", "--porcelain")
+    out, cur = [], {}
+    for line in out_text.splitlines() + [""]:
+        if not line:
+            if cur:
+                out.append(cur)
+            cur = {}
+            continue
+        key, _, val = line.partition(" ")
+        cur[key] = val or True
+    return out
+
+
+def integrator_tree_problem(repo_root: Path, wt: Path, *, git_out=None, lane_trees=None) -> str | None:
+    """Why `wt` is not the integrator's own worktree, or None: one rule for the integrator's resets and the
+    bus's `--tree`. The resolved path is a root git lists for this repository, not its first (primary) entry,
+    with a detached HEAD, not a lane's, and carries the marker the integrator wrote when it created it.
+    `git_out(repo, *args) -> stdout` and `lane_trees(repo) -> paths` let the integrator run the reads under
+    its own clock."""
+    run = git_out or _git_output
+    wt = Path(wt).resolve()
+    entries = _worktree_entries(repo_root, run)
+    match = [e for e in entries if Path(str(e.get("worktree", ""))).resolve() == wt]
+    if not match:
+        return f"{wt} is not a worktree registered with this repository"
+    if entries and Path(str(entries[0].get("worktree", ""))).resolve() == wt:
+        return f"{wt} is the primary checkout"
+    if "detached" not in match[0]:
+        return f"{wt} has a branch checked out, not a detached HEAD"
+    if lane_trees is None:
+        common = Path(run(repo_root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        trees = list(lanes.lane_trees(lanes.working_map(repo_root), repo_root, common=common))
+    else:
+        trees = list(lane_trees(repo_root))
+    if wt in [Path(t).resolve() for t in trees]:
+        return f"{wt} is a lane worktree"
+    gitdir = Path(run(wt, "rev-parse", "--absolute-git-dir"))
+    if not (gitdir / INTEGRATOR_MARKER).is_file():
+        return f"{wt} was not created by the integrator (no {INTEGRATOR_MARKER} marker)"
+    return None
+
+
+def _candidate_tree(repo_root: Path, tree: str) -> tuple[Path, str]:
+    """The integrator's checkout named by `--tree` and its HEAD, or BusError when it is not the integrator's."""
+    wt = Path(tree).resolve()
+    problem = integrator_tree_problem(repo_root, wt)
+    if problem:
+        raise BusError(f"--tree refused: {problem}")
+    return wt, _git_output(wt, "rev-parse", "--verify", "HEAD^{commit}")
+
+
+def _main_tip(repo_root: Path, lane_map: dict, main_ref: str | None = None) -> tuple[str, str]:
+    """(tip, ref) of main as a verb reads it: the pinned `--main-ref` when given, else the local main branch,
+    else HEAD."""
+    if main_ref:
+        return _git_output(repo_root, "rev-parse", "--verify", f"{main_ref}^{{commit}}"), main_ref
+    branch = lane_map["lanes"][lanes.MAIN].get("branch", "main")
+    ref = f"refs/heads/{branch}"
+    ref = ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", ref) else "HEAD"
+    return _git_output(repo_root, "rev-parse", "--verify", f"{ref}^{{commit}}"), ref
+
+
+def _archive_attempt(handoff: dict, reason: str) -> None:
+    """Move the handoff's current attempt (id, checkout, base, picks) into `attempts` and clear its range."""
+    shas = [str(x) for x in (handoff.get("integrated_shas") or []) if x]
+    if not (handoff.get("attempt") or shas or handoff.get("pre_integration_main_sha")):
+        return
+    handoff.setdefault("attempts", []).append({
+        "attempt": handoff.get("attempt"),
+        "tree": handoff.get("attempt_tree") or "",
+        "base": handoff.get("pre_integration_main_sha"),
+        "integrated_shas": shas,
+        "archived_at": _now(),
+        "reason": reason,
+    })
+    handoff["attempt"] = None
+    handoff["attempt_tree"] = ""
+    handoff["integrated_shas"] = []
+    handoff["pre_integration_main_sha"] = None
+
+
+def _bind_attempt(handoff: dict, hid: str, attempt: str | None, tree: Path | None) -> None:
+    """A record or import names the attempt it was started for: the integrator's id and checkout, or (no
+    `--attempt`) a runner attempt. BusError when the handoff's current attempt is another one."""
+    cur_tree = str(handoff.get("attempt_tree") or "")
+    if attempt:
+        if handoff.get("attempt") != attempt or cur_tree != str(tree or ""):
+            raise BusError(f"handoff {hid} is on attempt {handoff.get('attempt')!r} ({cur_tree or 'runner'}), "
+                           f"not {attempt!r}; begin that attempt first")
+    elif cur_tree:
+        raise BusError(f"handoff {hid} is held by the integrator's attempt {handoff.get('attempt')!r}; the "
+                       "runner begins its own attempt first")
 
 
 def _generated_pathspec_uncached(repo_root: Path) -> list[str]:
@@ -2911,8 +3076,12 @@ def _unreverted_commits_on_tip(
     main_tip: str,
     *,
     range_start: str | None = None,
+    reverted_at: str | None = None,
+    batch: tuple[str, str] | None = None,
 ) -> list[str]:
-    """Return subset of tracked_shas that remain un-reverted on main_tip."""
+    """Return subset of tracked_shas that remain un-reverted on main_tip. With `reverted_at` (a proven
+    rollback of the batch `b..t`), the tracked commits inside that batch start reverted there and only the
+    commits after it can make one live again."""
     if not tracked_shas:
         return []
     start = range_start or tracked_shas[0]
@@ -2935,8 +3104,12 @@ def _unreverted_commits_on_tip(
             live.append(sha)
             continue
         reverted = False
+        walk_from = sha
+        if reverted_at and batch and _is_ancestor(repo_root, sha, batch[1]) \
+                and not _is_ancestor(repo_root, sha, batch[0]):
+            reverted, walk_from = True, reverted_at
         after_sha = [
-            c for c in _git_output(repo_root, "rev-list", "--reverse", f"{sha}..{main_tip}").splitlines() if c
+            c for c in _git_output(repo_root, "rev-list", "--reverse", f"{walk_from}..{main_tip}").splitlines() if c
         ]
         for m in after_sha:
             mpid = pid_by_sha.get(m)
@@ -2964,6 +3137,13 @@ def cmd_integrate_record(args: argparse.Namespace, repo_root: Path) -> int:
     main_branch = lane_map["lanes"][lanes.MAIN].get("branch", "main")
     main_ref = f"refs/heads/{main_branch}"
     adapted = bool(getattr(args, "adapted", False))
+    attempt = getattr(args, "attempt", None)
+    tree = getattr(args, "tree", None)
+    wt: Path | None = None
+    if tree:
+        if not attempt:
+            raise BusError("integrate-record --tree needs --attempt")
+        wt = _candidate_tree(repo_root, tree)[0]
     with lanes.bus_lock():
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
@@ -2971,13 +3151,18 @@ def cmd_integrate_record(args: argparse.Namespace, repo_root: Path) -> int:
             raise BusError(f"unknown handoff {args.handoff_id!r}")
         if handoff.get("state") != "integrating":
             raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}, not 'integrating'")
+        _bind_attempt(handoff, args.handoff_id, attempt, wt)
         handoff_snapshot = dict(handoff)
 
     pre_sha = str(handoff_snapshot.get("pre_integration_main_sha") or "")
     leased = list(handoff_snapshot.get("leased_paths") or [])
     generated = set(lane_map["generated"])
-    has_main_ref = _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref)
-    scanned_tip = _git_output(repo_root, "rev-parse", "--verify", f"{main_ref}^{{commit}}") if has_main_ref else ""
+    if wt is not None:                         # the integrator's candidate: its own HEAD, not main's
+        has_main_ref, main_ref = True, f"{wt}'s HEAD"
+        scanned_tip = _git_output(wt, "rev-parse", "--verify", "HEAD^{commit}")
+    else:
+        has_main_ref = _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref)
+        scanned_tip = _git_output(repo_root, "rev-parse", "--verify", f"{main_ref}^{{commit}}") if has_main_ref else ""
 
     worker_base = str(handoff_snapshot.get("base_sha") or "")
     worker_head = str(handoff_snapshot.get("head_sha") or "")
@@ -3041,7 +3226,8 @@ def cmd_integrate_record(args: argparse.Namespace, repo_root: Path) -> int:
             validated_shas.append(sha)
 
     if has_main_ref:
-        tip_now = _git_output(repo_root, "rev-parse", "--verify", f"{main_ref}^{{commit}}")
+        tip_now = (_git_output(wt, "rev-parse", "--verify", "HEAD^{commit}") if wt is not None
+                   else _git_output(repo_root, "rev-parse", "--verify", f"{main_ref}^{{commit}}"))
         if tip_now != scanned_tip:
             raise BusError(f"{main_ref} moved during integrate-record ({scanned_tip[:12]} -> {tip_now[:12]})")
     with lanes.bus_lock():
@@ -3053,6 +3239,11 @@ def cmd_integrate_record(args: argparse.Namespace, repo_root: Path) -> int:
             raise BusError(f"handoff {args.handoff_id} changed state during integrate-record")
         if handoff.get("head_sha") != handoff_snapshot.get("head_sha"):
             raise BusError(f"handoff {args.handoff_id} head_sha changed during integrate-record")
+        if (handoff.get("attempt"), handoff.get("attempt_tree"), handoff.get("pre_integration_main_sha")) != (
+                handoff_snapshot.get("attempt"), handoff_snapshot.get("attempt_tree"),
+                handoff_snapshot.get("pre_integration_main_sha")):
+            raise BusRetry(f"handoff {args.handoff_id} began another attempt during integrate-record; its picks "
+                           "were not recorded")
         recorded = list(handoff.get("integrated_shas") or [])
         for sha in validated_shas:
             if sha not in recorded:
@@ -3184,12 +3375,28 @@ def cmd_integrate_import(args: argparse.Namespace, repo_root: Path) -> int:
     # The bus lock is held only to read the handoff and, at the end, to publish: the checks and the copies run
     # under the section's review lock alone, so a slow import never keeps another lane off the bus (performance
     # pass of section 91). The publication reads the handoff again and publishes only if it is unchanged.
-    with lanes.bus_lock():
-        handoff = _importable(args.handoff_id)
-    # Off the bus: finding the lock reads git, which must never hold another lane's bus deadline.
-    lock = _section_review_lock(repo_root, str(handoff.get("todo_file") or ""), str(handoff.get("section") or ""))
+    attempt = getattr(args, "attempt", None)
+    tree = getattr(args, "tree", None)
+    wt: Path | None = None
+    if tree:
+        if not attempt:
+            raise BusError("integrate-import --tree needs --attempt")
+        wt = _candidate_tree(repo_root, tree)[0]
     try:
-        return _import_locked(args.handoff_id, handoff, lane_map, repo_root, review_pin)
+        with lanes.bus_lock():
+            handoff = _importable(args.handoff_id)
+            _bind_attempt(handoff, args.handoff_id, attempt, wt)
+    except lanes.BusContention as exc:
+        raise BusRetry(str(exc)) from None
+    # Off the bus: finding the lock reads git, which must never hold another lane's bus deadline.
+    try:
+        lock = _section_review_lock(repo_root, str(handoff.get("todo_file") or ""), str(handoff.get("section") or ""))
+    except BusError as exc:
+        raise BusRetry(str(exc)) from None
+    try:
+        return _import_locked(args.handoff_id, handoff, lane_map, repo_root, review_pin, tree=wt)
+    except lanes.BusContention as exc:
+        raise BusRetry(str(exc)) from None
     finally:
         lock.close()
 
@@ -3202,15 +3409,16 @@ def _importable(hid: str) -> dict:
     if handoff.get("state") != "integrating":
         raise BusError(f"handoff {hid} is {handoff.get('state')!r}, not 'integrating'")
     if handoff.get("review_carry") is not True:
-        raise BusError(f"handoff {hid} carries no review chain (handed off past its pass cap, or "
+        raise BusChainRefused(f"handoff {hid} carries no review chain (handed off past its pass cap, or "
                        "recorded before chains carried); review the section on main")
     return handoff
 
 
-def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, review_pin) -> int:
+def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, review_pin,
+                   tree: Path | None = None) -> int:
     known = handoff.get("worker_jobs")
     if not isinstance(known, list):
-        raise BusError(f"handoff {hid} does not record the worker's passes (recorded before imports checked "
+        raise BusChainRefused(f"handoff {hid} does not record the worker's passes (recorded before imports checked "
                        "them); review the section on main")
     lane = str(handoff.get("lane") or "")
     wt = _worktree_path(repo_root, lane_map, lane) if lane in lane_map.get("lanes", {}) else repo_root
@@ -3222,17 +3430,21 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
     if torn > int(handoff.get("worker_torn") or 0):
         since.append("an unreadable line")
     if since:
-        raise BusError(f"handoff {hid}: the worker reviewed the section again after handing off ({since}), so "
+        raise BusChainRefused(f"handoff {hid}: the worker reviewed the section again after handing off ({since}), so "
                        "its frozen chain may be stale; keep the picks and review the section on main")
     lines = [ln for ln in (handoff.get("receipt_lines") or []) if isinstance(ln, dict)]
     if not lines:
-        raise BusError(f"handoff {hid} carries no receipt lines (it predates them); run the review "
+        raise BusChainRefused(f"handoff {hid} carries no receipt lines (it predates them); run the review "
                        "chain on main for its section")
     shas = [str(x) for x in (handoff.get("integrated_shas") or []) if x]
     if not shas:
         raise BusError(f"handoff {hid} has no integrated commits; run integrate-record first")
     main_branch = lane_map["lanes"][lanes.MAIN].get("branch", "main")
-    tip = _git_output(repo_root, "rev-parse", "--verify", f"refs/heads/{main_branch}^{{commit}}")
+    if tree is not None:                       # the integrator's candidate carries the picks, not main yet
+        tip = _git_output(tree, "rev-parse", "--verify", "HEAD^{commit}")
+        main_branch = f"{tree}'s HEAD"
+    else:
+        tip = _git_output(repo_root, "rev-parse", "--verify", f"refs/heads/{main_branch}^{{commit}}")
     pre = str(handoff.get("pre_integration_main_sha") or "").strip()
     span = f"{pre}..{tip}" if pre else tip
     order = [c for c in _git_output(repo_root, "rev-list", "--first-parent", "--reverse", span).splitlines() if c]
@@ -3241,7 +3453,7 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
     recorded = set(shas)
     where = [i for i, c in enumerate(order) if c in recorded]       # one walk, already in order
     if not where or where != list(range(where[0], where[0] + len(where))):
-        raise BusError(f"handoff {hid}: its integrated commits are not one contiguous run on "
+        raise BusChainRefused(f"handoff {hid}: its integrated commits are not one contiguous run on "
                        f"{main_branch}'s first-parent history, so no single range stands for its change")
     first, moved_to = order[where[0]], order[where[-1]]
     moved_from = _git_output(repo_root, "rev-parse", "--verify", f"{first}^")
@@ -3255,11 +3467,11 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
             try:
                 same_memo[(a, b)] = bool(review_pin.same_transition(repo_root, a, b, moved_from, moved_to))
             except Exception as exc:  # fail-direction: an unanswered comparison imports nothing
-                raise BusError(f"handoff {hid}: the integrated change could not be compared ({exc})") from exc
+                raise BusChainRefused(f"handoff {hid}: the integrated change could not be compared ({exc})") from exc
         return same_memo[(a, b)]
 
     if not _same(base, head):
-        raise BusError(f"handoff {hid}: {moved_from[:12]}..{moved_to[:12]} does not make the change "
+        raise BusChainRefused(f"handoff {hid}: {moved_from[:12]}..{moved_to[:12]} does not make the change "
                        f"{base[:12]}..{head[:12]} made (a conflict resolution or an intervening edit to a touched "
                        "file): run the review chain on main for its section")
     rows: list[dict] = []
@@ -3269,11 +3481,11 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
         if line.get("kind") == "plan":
             # The gate reads the plan on the candidate's history: the commit it ran on, not a base it inherited.
             if not (rh and _git_ok(repo_root, "merge-base", "--is-ancestor", rh, moved_to)):
-                raise BusError(f"handoff {hid}: its plan ran on {rh[:12]}, which is not on {main_branch}'s history; "
+                raise BusChainRefused(f"handoff {hid}: its plan ran on {rh[:12]}, which is not on {main_branch}'s history; "
                                "run a plan on main for its section")
         elif src_base:
             if not _same(src_base, rh):
-                raise BusError(f"handoff {hid}: {line.get('kind')} {line.get('jobId')!r} reviewed another change "
+                raise BusChainRefused(f"handoff {hid}: {line.get('kind')} {line.get('jobId')!r} reviewed another change "
                                "than the integrated one; run the review chain on main for its section")
             rec.update(moved_from=moved_from, moved_to=moved_to, moved_src_base=src_base)
         rec["imported_from"] = hid
@@ -3290,12 +3502,12 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
     key = review_pin.section_key(section)
     with contextlib.ExitStack() as stack:
         stream = stack.enter_context(open(manifest, encoding="utf-8", errors="replace")) if manifest.is_file() else ()
-        for raw in stream:
+        for lineno, raw in enumerate(stream, 1):
             try:
                 obj = json.loads(raw)
             except ValueError:
                 if raw.strip() and review_pin.unreadable_line_may_be(raw, todo):
-                    raise BusError(f"handoff {hid}: {manifest} has an unreadable line that may be a pass of this "
+                    raise BusManifestDamage(f"handoff {hid}: {manifest} line {lineno} has an unreadable line that may be a pass of this "
                                    "section on main; repair that line in main's manifest before importing "
                                    "(a new pass appends after it and does not clear it)"
                                    ) from None
@@ -3326,7 +3538,7 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
         except review_pin.Refused as exc:
             raise BusError(f"handoff {hid}: {exc}") from None
         if status is None:
-            raise BusError(f"handoff {hid}: main has a {obj.get('kind')} pass of this section queued or running "
+            raise BusRetry(f"handoff {hid}: main has a {obj.get('kind')} pass of this section queued or running "
                            f"({jid!r}, no status published yet); import after it ends")
         # Settled with no receipt of its own (a deadline, a crash): the registration is the row the stamp gate
         # reads for that pass, so it counts as main's pass of the code it names.
@@ -3339,7 +3551,7 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
         if rh not in reviewed:
             reviewed[rh] = _is_ancestor(repo_root, first, rh)
         if reviewed[rh]:
-            raise BusError(f"handoff {hid}: main already reviewed the integrated code ({obj.get('kind')} "
+            raise BusChainRefused(f"handoff {hid}: main already reviewed the integrated code ({obj.get('kind')} "
                            f"{obj.get('jobId')!r} at {rh[:12]}); finish the section on main's own chain")
 
     def _in_place(rec: dict) -> bool:
@@ -3360,7 +3572,7 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
             return ""
         source = Path(src)
         if not source.is_file():
-            raise BusError(f"handoff {hid}: transcript {source} is missing; it cannot be imported")
+            raise BusChainRefused(f"handoff {hid}: transcript {source} is missing; it cannot be imported")
         target = dest / source.name
         shutil.copyfile(source, target)
         done = Path(str(source) + ".done")
@@ -3379,14 +3591,14 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
             if broker:
                 rec["parent_log"] = _copy(broker)
             if not review_pin.receipt_complete(rec):
-                raise BusError(f"handoff {hid}: the copy of {rec.get('jobId')!r} is not a complete receipt (its "
+                raise BusChainRefused(f"handoff {hid}: the copy of {rec.get('jobId')!r} is not a complete receipt (its "
                                "published status or its broker's is not 0); it was not imported")
         with lanes.bus_lock():
             # Published only for the handoff as it was read: a rollback or a new record since stops it.
             now_handoff = _importable(hid)
-            if now_handoff.get("integrated_shas") != handoff.get("integrated_shas") \
-                    or now_handoff.get("pre_integration_main_sha") != handoff.get("pre_integration_main_sha"):
-                raise BusError(f"handoff {hid} changed while it was imported (a new record or a rollback); "
+            if any(now_handoff.get(f) != handoff.get(f) for f in
+                   ("integrated_shas", "pre_integration_main_sha", "attempt", "attempt_tree")):
+                raise BusRetry(f"handoff {hid} changed while it was imported (a new record or a rollback); "
                                "import it again")
             prefix = ""
             if manifest.is_file() and manifest.stat().st_size:
@@ -3398,6 +3610,13 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
             with open(manifest, "a", encoding="utf-8") as f:
                 appending = True                       # from the first write on, a row may name the copies
                 f.write(payload)
+            # A deferral's repair is done once its import lands: the handoff stops listing the damage.
+            hdata = _load_handoffs()
+            live = hdata["handoffs"].get(hid) or {}
+            if live.get("defer_reason") or live.get("defer_detail"):
+                live.pop("defer_reason", None)
+                live.pop("defer_detail", None)
+                _atomic_write_json(_handoffs_path(), hdata)
     except BaseException:
         # Before the append nothing of this attempt was published: its copies go, so a retried failure does
         # not leave another directory each time. A failed append may have published a row naming them: kept.
@@ -3407,6 +3626,118 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
     print(json.dumps({"status": "imported", "handoff": hid, "imported": [r.get("jobId") for r in rows],
                       "moved_from": moved_from, "moved_to": moved_to}))
     return 0
+
+
+DEFER_REASONS = ("manifest-damage", "chain")
+
+
+def _requeue_claim(handoff: dict, claims: dict, hid: str) -> tuple[str, dict]:
+    key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
+    claim = claims.get(key)
+    if claim is None:
+        claim = {
+            "claim_id": uuid.uuid4().hex[:10],
+            "todo_file": handoff["todo_file"],
+            "section": handoff["section"],
+            "title": key,
+            "branch": handoff.get("branch"),
+            "base_sha": handoff.get("base_sha"),
+            "claimed_at": _now(),
+            "notes": "",
+        }
+        claims[key] = claim
+    return key, claim
+
+
+def _requeue_steps(lane_map: dict, hid: str, handoff: dict, claims: dict, write=None) -> None:
+    """Finish a requeue whose intent is on the handoff, step by step, each idempotent: archive the attempt,
+    give the claim back to the worker as ready, restore the worker's lease, then mark the handoff ready and
+    clear the intent. `write(which)` persists "handoffs" or "claims" after each step (the reaper passes none
+    and writes once)."""
+    intent = handoff["requeue_intent"]
+    lease = list(intent.get("lease") or handoff.get("leased_paths") or [])
+    worker = handoff["lane"]
+    _archive_attempt(handoff, "requeued" if not intent.get("route") else f"deferred: {intent.get('defer_reason')}")
+    if write:
+        write("handoffs")
+    key, claim = _requeue_claim(handoff, claims, hid)
+    claim.update(owner=worker, state="ready", head_sha=handoff.get("head_sha"), handoff_id=hid,
+                 leased_paths=lease, updated_at=_now())
+    if write:
+        write("claims")
+    if worker in lane_map.get("lanes", {}) and worker != lanes.MAIN:
+        st, _ = lanes.read_lane_record(lane_map, worker)
+        if st != lanes.OFF:
+            _sync_worker_record(lane_map, worker, leased_paths=lease, section=key,
+                                todo_file=handoff["todo_file"], status="waiting-integration")
+    handoff["state"] = "ready"
+    handoff["solo"] = bool(intent.get("solo"))
+    if intent.get("route"):
+        handoff["route"] = intent["route"]
+        handoff["defer_reason"] = intent.get("defer_reason")
+        handoff["defer_detail"] = intent.get("detail") or ""
+    handoff["requeue_reason"] = intent.get("reason") or ""
+    handoff.pop("requeue_intent", None)
+    handoff["updated_at"] = _now()
+    if write:
+        write("handoffs")
+
+
+def _requeue(args: argparse.Namespace, repo_root: Path, *, route: str | None) -> int:
+    lane_map = _load_map(repo_root)
+    _assert_orchestrator_caller(repo_root, lane_map)
+    defer_reason = getattr(args, "kind", None) if route else None
+    with lanes.bus_lock():
+        handoffs_data = _load_handoffs()
+        handoff = handoffs_data["handoffs"].get(args.handoff_id)
+        if not handoff:
+            raise BusError(f"unknown handoff {args.handoff_id!r}")
+        claims_data = _load_claims()
+        claims = claims_data["claims"]
+        key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
+        claim = claims.get(key)
+        if claim is not None and claim.get("handoff_id") not in (None, args.handoff_id):
+            raise BusError(f"handoff {args.handoff_id} is superseded by {claim.get('handoff_id')!r}")
+        if not handoff.get("requeue_intent"):
+            if handoff.get("state") != "integrating":
+                raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}; only an integrating "
+                               "handoff is requeued")
+            # The intent goes first, alone: from here on the reaper finishes the transition, whatever stops it.
+            handoff["requeue_intent"] = {
+                "route": route,
+                "defer_reason": defer_reason,
+                "detail": getattr(args, "detail", "") or "",
+                "reason": args.reason or "",
+                "solo": bool(getattr(args, "solo", False)),
+                "lease": list(handoff.get("leased_paths") or []),
+                "at": _now(),
+            }
+            handoff["updated_at"] = _now()
+            _atomic_write_json(_handoffs_path(), handoffs_data)
+
+        def write(which: str) -> None:
+            _atomic_write_json(_handoffs_path() if which == "handoffs" else _claims_path(),
+                               handoffs_data if which == "handoffs" else claims_data)
+        _requeue_steps(lane_map, args.handoff_id, handoff, claims, write)
+    print(json.dumps({"status": "ready", "handoff": handoff}))
+    return 0
+
+
+def cmd_integrate_requeue(args: argparse.Namespace, repo_root: Path) -> int:
+    """Return an integrating handoff to its worker as ready (its attempt archived), to be landed again later;
+    `--solo` asks that it land alone next. Recoverable: the reaper finishes an interrupted one."""
+    return _requeue(args, repo_root, route=None)
+
+
+def cmd_integrate_defer(args: argparse.Namespace, repo_root: Path) -> int:
+    """Requeue a handoff the integrator cannot import for the runner (`route: main`), with why: a damaged
+    line in main's manifest (`--detail` names it; the runner repairs it and imports) or a chain that does not
+    transfer (the runner reviews the section on main)."""
+    if args.kind not in DEFER_REASONS:
+        raise BusError(f"integrate-defer --kind must be one of {DEFER_REASONS}")
+    if not (args.reason or "").strip():
+        raise BusError("integrate-defer needs --reason")
+    return _requeue(args, repo_root, route="main")
 
 
 def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> int:
@@ -3527,11 +3858,13 @@ def _verify_landing_in_main(
     main_sha: str,
     *,
     adapted: bool,
+    main_ref: str | None = None,
+    landed: list[str] | None = None,
 ) -> str:
-    main_branch = lane_map["lanes"][lanes.MAIN].get("branch", "main")
-    main_ref = f"refs/heads/{main_branch}"
-    tip_ref = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
-    main_tip = _git_output(repo_root, "rev-parse", "--verify", f"{tip_ref}^{{commit}}")
+    """The landing mode, after checking the handoff's change reached `main_sha` (the tip of `main_ref`, or of
+    the local main) and was not reverted. `landed`, when given, receives the landing's main-side commits."""
+    main_tip, tip_ref = _main_tip(repo_root, lane_map, main_ref)
+    out = landed if landed is not None else []
     if main_sha != main_tip:
         raise BusError(
             f"--main-sha {main_sha[:12]} must match current {tip_ref} tip {main_tip[:12]}"
@@ -3653,7 +3986,10 @@ def _verify_landing_in_main(
         if worker_base and worker_head else []
     )
     worker_commits = range_commits or [str(c) for c in (handoff.get("commits") or []) if c]
+    out[:] = _recorded_landing(repo_root, handoff, main_sha)
     if worker_head and _git_ok(repo_root, "merge-base", "--is-ancestor", worker_head, main_sha):
+        if not out:
+            out[:] = list(worker_commits)
         return _assert_not_reverted("ancestor", worker_commits)
     if worker_base and worker_head:
         cherry_out = _git_output(repo_root, "cherry", main_sha, worker_head, worker_base)
@@ -3679,6 +4015,8 @@ def _verify_landing_in_main(
             c in applied or _git_ok(repo_root, "merge-base", "--is-ancestor", c, main_sha)
             for c in worker_commits
         ):
+            if not out:
+                out[:] = _copies_on_main(repo_root, handoff, worker_commits, main_sha)
             return _assert_not_reverted("cherry-pick", worker_commits)
         if adapted:
             pre_sha = str(handoff.get("pre_integration_main_sha") or worker_base)
@@ -3688,6 +4026,8 @@ def _verify_landing_in_main(
             main_paths = _changed_paths_in_range(repo_root, pre_sha, main_sha)
             uncovered = sorted(worker_paths - main_paths)
             if worker_paths and not uncovered:
+                if not out:
+                    out[:] = _resolution_commits(repo_root, pre_sha, main_sha, worker_paths)
                 return _assert_not_reverted("adapted", worker_commits)
             raise BusError(
                 f"--adapted refused: worker path(s) {uncovered} missing in {pre_sha[:12]}..{main_sha[:12]}"
@@ -3696,6 +4036,58 @@ def _verify_landing_in_main(
         f"cannot confirm worker commits {worker_base[:12]}..{worker_head[:12]} reached {main_sha[:12]}; "
         "cherry-pick/merge worker commits first or pass --adapted if conflict-resolved"
     )
+
+
+def _recorded_landing(repo_root: Path, handoff: dict, main_sha: str) -> list[str]:
+    """The current attempt's recorded picks that are on `main_sha`, in landing order: a pick of an abandoned
+    rebuild is not on it and is left out."""
+    shas = [str(x) for x in (handoff.get("integrated_shas") or []) if x]
+    if not shas:
+        return []
+    pre = str(handoff.get("pre_integration_main_sha") or "")
+    span = [f"{pre}..{main_sha}"] if pre and _is_ancestor(repo_root, pre, main_sha) else [main_sha]
+    order = _git_output(repo_root, "rev-list", "--reverse", "--topo-order", *span).splitlines()
+    wanted = set(shas)
+    return [c for c in order if c in wanted]
+
+
+def _copies_on_main(repo_root: Path, handoff: dict, worker_commits: list[str], main_sha: str) -> list[str]:
+    """Each worker commit's own landing on main: the commit itself when it is an ancestor, else the first
+    unused commit after the pre-integration base with its patch identity, matched in order."""
+    pre = str(handoff.get("pre_integration_main_sha") or handoff.get("base_sha") or "")
+    main_range = ([c for c in _git_output(repo_root, "rev-list", "--reverse", f"{pre}..{main_sha}").splitlines() if c]
+                  if pre and _is_ancestor(repo_root, pre, main_sha) else [])
+    pids: dict[str, str] = {}
+    used: set[str] = set()
+    out: list[str] = []
+    cursor = 0
+    for c in worker_commits:
+        if _is_ancestor(repo_root, c, main_sha):
+            out.append(c)
+            continue
+        want = _commit_patch_id(repo_root, c)
+        for i in range(cursor, len(main_range)):
+            m = main_range[i]
+            if m in used:
+                continue
+            if m not in pids:
+                pids[m] = _commit_patch_id(repo_root, m)
+            if want and pids[m] == want:
+                out.append(m)
+                used.add(m)
+                cursor = i + 1
+                break
+    return out
+
+
+def _resolution_commits(repo_root: Path, pre: str, main_sha: str, worker_paths: set[str]) -> list[str]:
+    """An adapted landing's main-side commits: those after the pre-integration base that change a path the
+    worker changed (the conflict resolution), in order."""
+    out = []
+    for c in _git_output(repo_root, "rev-list", "--reverse", f"{pre}..{main_sha}").splitlines():
+        if c and _changed_paths_in_range(repo_root, f"{c}^", c) & worker_paths:
+            out.append(c)
+    return out
 
 
 def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
@@ -3711,9 +4103,12 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
             raise BusError(f"handoff {args.handoff_id} must be 'integrating' before integrate-done")
         handoff_snapshot = dict(handoff)
 
+    main_ref = getattr(args, "main_ref", None)
+    landed: list[str] = []
     if retry_notify:
         main_sha = str(handoff_snapshot.get("main_sha") or args.main_sha)
         landing_mode = str(handoff_snapshot.get("landing_mode") or "verified")
+        landed = list(handoff_snapshot.get("landing_commits") or [])
     else:
         main_sha = args.main_sha
         landing_mode = "verified"
@@ -3721,13 +4116,11 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
             main_sha = _git_output(repo_root, "rev-parse", "--verify", f"{args.main_sha}^{{commit}}")
             landing_mode = _verify_landing_in_main(
                 repo_root, lane_map, handoff_snapshot, main_sha, adapted=bool(getattr(args, "adapted", False)),
+                main_ref=main_ref, landed=landed,
             )
 
     if not retry_notify and (repo_root / ".git").exists():
-        main_branch = lane_map["lanes"][lanes.MAIN].get("branch", "main")
-        main_ref = f"refs/heads/{main_branch}"
-        tip_ref = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
-        tip_sha = _git_output(repo_root, "rev-parse", "--verify", f"{tip_ref}^{{commit}}")
+        tip_sha, tip_ref = _main_tip(repo_root, lane_map, main_ref)
         if tip_sha != main_sha:
             raise BusError(f"{tip_ref} moved during landing verification ({main_sha[:12]} -> {tip_sha[:12]})")
     with lanes.bus_lock():
@@ -3740,6 +4133,9 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
             raise BusError(f"handoff {args.handoff_id} changed state during verification")
         if handoff.get("head_sha") != handoff_snapshot.get("head_sha"):
             raise BusError(f"handoff {args.handoff_id} head_sha changed during verification")
+        if not retry_notify_now and any(handoff.get(f) != handoff_snapshot.get(f) for f in
+                                        ("integrated_shas", "pre_integration_main_sha", "attempt")):
+            raise BusRetry(f"handoff {args.handoff_id} changed its attempt during verification; retry")
         claims_data = _load_claims()
         claims = claims_data["claims"]
         key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
@@ -3750,6 +4146,7 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
         handoff["state"] = "landed"
         handoff["main_sha"] = main_sha
         handoff["landing_mode"] = landing_mode
+        handoff["landing_commits"] = landed
         handoff["landing_verified"] = True
         handoff["landed_note"] = args.note or handoff.get("landed_note") or ""
         handoff["notified_at"] = None
@@ -3778,11 +4175,47 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
     return 0
 
 
+def _range_patch_id(repo_root: Path, a: str, b: str) -> str:
+    """The stable patch identity of the change from `a` to `b` over non-generated paths ("" for none)."""
+    diff = _git_bytes(repo_root, "diff", "--no-renames", a, b, *_generated_pathspec(repo_root))
+    if not diff.strip():
+        return ""
+    res = subprocess.run(["git", "-C", str(repo_root), "patch-id", "--stable"],
+                         input=diff, capture_output=True, timeout=15)
+    return res.stdout.decode().split(" ", 1)[0] if res.returncode == 0 else ""
+
+
+def _rollback_proof(repo_root: Path, handoff: dict, tip: str, revert: str, b: str, t: str) -> str:
+    """The rollback commit when `revert` undoes the whole batch `b..t` on `tip`, else BusError: it is on the
+    tip after `t`, the current attempt's picks are in `b..t`, and its change over every non-generated path
+    (the stamp too) is exactly the batch's, inverted."""
+    revert = _git_output(repo_root, "rev-parse", "--verify", f"{revert}^{{commit}}")
+    b = _git_output(repo_root, "rev-parse", "--verify", f"{b}^{{commit}}")
+    t = _git_output(repo_root, "rev-parse", "--verify", f"{t}^{{commit}}")
+    if not _is_ancestor(repo_root, revert, tip):
+        raise BusError(f"--rolled-back {revert[:12]} is not on the tip {tip[:12]}")
+    if revert == t or not _is_ancestor(repo_root, t, revert):
+        raise BusError(f"--rolled-back {revert[:12]} does not follow the batch tip {t[:12]}")
+    if not _is_ancestor(repo_root, b, t):
+        raise BusError(f"--batch-base {b[:12]} is not an ancestor of --batch-tip {t[:12]}")
+    for sha in (str(x) for x in (handoff.get("integrated_shas") or []) if x):
+        if not _is_ancestor(repo_root, sha, t) or _is_ancestor(repo_root, sha, b):
+            raise BusError(f"recorded pick {sha[:12]} is not in the batch {b[:12]}..{t[:12]}")
+    batch_inverse = _range_patch_id(repo_root, t, b)
+    if not batch_inverse or _range_patch_id(repo_root, f"{revert}^", revert) != batch_inverse:
+        raise BusError(f"--rolled-back {revert[:12]} is not the whole batch {b[:12]}..{t[:12]} inverted")
+    return revert
+
+
 def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
     lane_map = _load_map(repo_root)
     _assert_orchestrator_caller(repo_root, lane_map)
     main_branch = lane_map["lanes"][lanes.MAIN].get("branch", "main")
-    main_ref = f"refs/heads/{main_branch}"
+    pinned = getattr(args, "main_ref", None)
+    main_ref = pinned or f"refs/heads/{main_branch}"
+    rolled_back = getattr(args, "rolled_back", None)
+    if rolled_back and not (getattr(args, "batch_base", None) and getattr(args, "batch_tip", None)):
+        raise BusError("--rolled-back needs --batch-base and --batch-tip")
     with lanes.bus_lock():
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
@@ -3822,14 +4255,17 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
     scanned_tip = ""
     if need_git_check:
         int_shas = [str(s) for s in (handoff_snapshot.get("integrated_shas") or []) if s]
-        ref_to_check = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
-        scanned_tip = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
+        scanned_tip, ref_to_check = _main_tip(repo_root, lane_map, pinned)
         discovered = _matching_handoff_commits_on_tip(repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map)
         tracked_shas = list(dict.fromkeys([*int_shas, *discovered]))
+        reverted_at = (_rollback_proof(repo_root, handoff_snapshot, scanned_tip, rolled_back,
+                                       args.batch_base, args.batch_tip) if rolled_back else None)
         if tracked_shas:
             live_shas = _unreverted_commits_on_tip(
                 repo_root, tracked_shas, scanned_tip,
                 range_start=str(handoff_snapshot.get("pre_integration_main_sha") or tracked_shas[0]),
+                reverted_at=reverted_at,
+                batch=(args.batch_base, args.batch_tip) if reverted_at else None,
             )
             if live_shas:
                 raise BusError(
@@ -3838,16 +4274,14 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
                 )
 
     if scanned_tip and (repo_root / ".git").exists():
-        ref_to_check = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
-        tip_now = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
+        tip_now, ref_to_check = _main_tip(repo_root, lane_map, pinned)
         if tip_now != scanned_tip:
             raise BusError(f"{ref_to_check} moved during reject check ({scanned_tip[:12]} -> {tip_now[:12]})")
     # A rejection straight from `ready` never ran integrate-begin, so it has no pre_integration_main_sha: record
     # the main it was decided on, which the integrator's shadow record compares its observations against.
     decision_tip = ""
     if handoff_snapshot.get("state") == "ready" and not interrupted_reject and (repo_root / ".git").exists():
-        ref_to_check = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
-        decision_tip = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
+        decision_tip = _main_tip(repo_root, lane_map, pinned)[0]
     with lanes.bus_lock():
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
@@ -4264,6 +4698,11 @@ def cmd_status(args: argparse.Namespace, repo_root: Path) -> int:
             print(f"{name} ({info['branch']}): {info['state']} status={info['status']} section={info['section'] or '-'} unread={info['unread']}")
         ready = [h for h in handoffs_data["handoffs"].values() if h.get("state") == "ready"]
         print(f"claims={len(claims_data['claims'])} ready_handoffs={len(ready)} open_eco={len(payload['open_ecosystem_requests'])}")
+        for hid, h in handoffs_data["handoffs"].items():
+            if h.get("defer_reason") and h.get("state") not in ("landed", "superseded"):
+                where = f" at {h['defer_detail']}" if h.get("defer_detail") else ""
+                print(f"deferred to main: {hid} {h.get('todo_file')} {SEC_SIGN}{h.get('section')} "
+                      f"({h['defer_reason']}{where})")
     return 0
 
 
@@ -4368,14 +4807,32 @@ def build_parser() -> argparse.ArgumentParser:
 
     ib = sub.add_parser("integrate-begin", parents=[common])
     ib.add_argument("handoff_id")
+    ib.add_argument("--tree", default=None)
+    ib.add_argument("--attempt", default=None)
+    ib.add_argument("--base", default=None)
 
     iim = sub.add_parser("integrate-import", parents=[common])
     iim.add_argument("handoff_id")
+    iim.add_argument("--tree", default=None)
+    iim.add_argument("--attempt", default=None)
 
     irc = sub.add_parser("integrate-record", parents=[common])
     irc.add_argument("handoff_id")
     irc.add_argument("--shas", required=True)
     irc.add_argument("--adapted", action="store_true")
+    irc.add_argument("--tree", default=None)
+    irc.add_argument("--attempt", default=None)
+
+    irq = sub.add_parser("integrate-requeue", parents=[common])
+    irq.add_argument("handoff_id")
+    irq.add_argument("--solo", action="store_true")
+    irq.add_argument("--reason", default="")
+
+    idf = sub.add_parser("integrate-defer", parents=[common])
+    idf.add_argument("handoff_id")
+    idf.add_argument("--kind", required=True, choices=list(DEFER_REASONS))
+    idf.add_argument("--reason", required=True)
+    idf.add_argument("--detail", default="")
 
     irb = sub.add_parser("integrate-rollback-begin", parents=[common])
     irb.add_argument("handoff_id")
@@ -4388,12 +4845,17 @@ def build_parser() -> argparse.ArgumentParser:
     idn.add_argument("--main-sha", required=True)
     idn.add_argument("--note", default="")
     idn.add_argument("--adapted", action="store_true")
+    idn.add_argument("--main-ref", dest="main_ref", default=None)
 
     ir = sub.add_parser("integrate-reject", parents=[common])
     ir.add_argument("handoff_id")
     ir.add_argument("--stage", default="")
     ir.add_argument("--reason", default="")
     ir.add_argument("--artifact", default="")
+    ir.add_argument("--main-ref", dest="main_ref", default=None)
+    ir.add_argument("--rolled-back", dest="rolled_back", default=None)
+    ir.add_argument("--batch-base", dest="batch_base", default=None)
+    ir.add_argument("--batch-tip", dest="batch_tip", default=None)
 
     el = sub.add_parser("ecosystem-list", parents=[common])
     el.add_argument("--json", action="store_true")
@@ -4454,6 +4916,8 @@ def main(argv: list[str]) -> int:
         "integrate-rollback-begin": cmd_integrate_rollback_begin,
         "integrate-done": cmd_integrate_done,
         "integrate-reject": cmd_integrate_reject,
+        "integrate-requeue": cmd_integrate_requeue,
+        "integrate-defer": cmd_integrate_defer,
         "ecosystem-list": cmd_ecosystem_list,
         "ecosystem-request": cmd_ecosystem_request,
         "ecosystem-resolve": cmd_ecosystem_resolve,
@@ -4466,8 +4930,8 @@ def main(argv: list[str]) -> int:
     try:
         return dispatch[args.cmd](args, repo_root)
     except (BusError, lanes.LaneError, lanes.BusContention, OSError, ValueError) as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 2
+        print(json.dumps({"error": str(exc), "class": type(exc).__name__}), file=sys.stderr)
+        return int(getattr(exc, "code", 2))
 
 
 if __name__ == "__main__":

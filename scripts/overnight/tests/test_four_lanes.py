@@ -3678,7 +3678,7 @@ def test_wave2_review_regressions(four_repo, monkeypatch, fake_tmux):
     bus_mod = _load("lane_bus_w2", BUS_PY)
     orig_verify = bus_mod._verify_landing_in_main
 
-    def _advancing_verify(repo_root, lane_map, handoff, main_sha, *, adapted):
+    def _advancing_verify(repo_root, lane_map, handoff, main_sha, *, adapted, **kw):
         (repo_root / "docs" / "other.md").write_text("# moved during verify\n")
         git(repo_root, "add", "docs/other.md")
         git(repo_root, "commit", "-qm", "advance main during verify")
@@ -4848,7 +4848,7 @@ def test_refusal_import_of_a_changed_or_split_integration_writes_nothing(four_re
             "--adapted")
     before = _manifest_rows(primary)
     r = bus_cmd(primary, "integrate-import", hid, check=False)
-    assert r.returncode == 2 and "does not make the change" in r.stderr, r.stdout + r.stderr
+    assert r.returncode == 66 and "does not make the change" in r.stderr, r.stdout + r.stderr
     assert _manifest_rows(primary) == before
 
 
@@ -4877,7 +4877,7 @@ def test_refusal_import_of_a_non_contiguous_run(four_repo):
     bus_cmd(primary, "integrate-record", hid, "--shas", two)
     before = _manifest_rows(primary)
     r = bus_cmd(primary, "integrate-import", hid, check=False)
-    assert r.returncode == 2 and "not one contiguous run" in r.stderr, r.stdout + r.stderr
+    assert r.returncode == 66 and "not one contiguous run" in r.stderr, r.stdout + r.stderr
     assert _manifest_rows(primary) == before
 
 
@@ -4895,7 +4895,7 @@ def test_import_survives_a_torn_tail_a_rebuild_and_refuses_after_a_main_review(f
         f.write('{"ts": 1, "kind": "round", "todo": "' + todo + '", "sec')   # this TODO's write, cut short
     before = manifest.read_text()
     r = bus_cmd(primary, "integrate-import", hid, check=False)       # it may be main's own verdict: refused
-    assert r.returncode == 2 and "unreadable line" in r.stderr, r.stdout + r.stderr
+    assert r.returncode == 65 and "unreadable line" in r.stderr, r.stdout + r.stderr
     assert manifest.read_text() == before
     manifest.write_text(before[:before.rindex("\n") + 1] if "\n" in before else "")
     with open(manifest, "a") as f:
@@ -4944,7 +4944,7 @@ def test_import_survives_a_torn_tail_a_rebuild_and_refuses_after_a_main_review(f
         f.write(json.dumps({"kind": "plan", "todo": todo, "section": 1, "head": first, "jobId": "main-p",
                             "route": "codex-dispatch.sh", "rc": 1}) + "\n")
     r = bus_cmd(primary, "integrate-import", hid, check=False)
-    assert r.returncode == 2 and "main already reviewed the integrated code" in r.stderr, r.stdout + r.stderr
+    assert r.returncode == 66 and "main already reviewed the integrated code" in r.stderr, r.stdout + r.stderr
     manifest.write_text(before_p)
     # A main receipt whose head this repository does not hold (an old candidate, since pruned) is no pass of the
     # integrated code; but an object store that cannot be read is not "not held", and refuses.
@@ -4971,14 +4971,14 @@ def test_import_survives_a_torn_tail_a_rebuild_and_refuses_after_a_main_review(f
                             "jobId": "detached:main-queued", "logFile": str(queued_log)}) + "\n")
     before_q = manifest.read_text()
     r = bus_cmd(primary, "integrate-import", hid, check=False)
-    assert r.returncode == 2 and "queued or running" in r.stderr, r.stdout + r.stderr
+    assert r.returncode == 75 and "queued or running" in r.stderr, r.stdout + r.stderr
     assert manifest.read_text() == before_q
     # A registration that settled with no receipt of its own (the broker's deadline, status 124) is the row the
     # stamp gate reads for that pass, so it stops the import like a pass main ran.
     queued_log.write_text("timed out\n")
     Path(str(queued_log) + ".done").write_text("124\n")
     r = bus_cmd(primary, "integrate-import", hid, check=False)
-    assert r.returncode == 2 and "main already reviewed the integrated code" in r.stderr, r.stdout + r.stderr
+    assert r.returncode == 66 and "main already reviewed the integrated code" in r.stderr, r.stdout + r.stderr
     assert manifest.read_text() == before_q
     # Its dispatcher's refusal (a pass that never ran) answers for it, and then it does not count.
     with open(manifest, "a") as f:
@@ -4990,7 +4990,7 @@ def test_import_survives_a_torn_tail_a_rebuild_and_refuses_after_a_main_review(f
         f.write(json.dumps({"kind": "round", "todo": todo, "section": 1, "head": first, "jobId": "main-r",
                             "route": "codex-dispatch.sh", "rc": 0, "pass_checked": True, "highest": "P2"}) + "\n")
     r = bus_cmd(primary, "integrate-import", hid, check=False)
-    assert r.returncode == 2 and "main already reviewed the integrated code" in r.stderr, r.stdout + r.stderr
+    assert r.returncode == 66 and "main already reviewed the integrated code" in r.stderr, r.stdout + r.stderr
     # Whether main's pass read the integrated code is read strictly: git failing on that ancestry read (here
     # every merge-base of a commit against itself, main-r's head being the pick) is never read as "no".
     shim = primary.parent / "git-shim-ancestry"
@@ -5073,7 +5073,7 @@ def test_a_worker_checkout_that_moved_before_its_handoff_still_hands_off_and_imp
     victim.unlink()
     for _ in range(2):
         r = bus_cmd(primary, "integrate-import", hid, check=False)
-        assert r.returncode == 2 and "is missing" in r.stderr, r.stdout + r.stderr
+        assert r.returncode == 66 and "is missing" in r.stderr, r.stdout + r.stderr
     assert not imported.exists() or not any(imported.iterdir()), list(imported.iterdir())
     victim.write_bytes(kept)
     # Nor does one whose manifest cannot be opened for the append: no row could name its copies.
@@ -5189,13 +5189,13 @@ def test_a_worker_review_after_the_handoff_stops_its_import(four_repo):
                             "route": "codex-dispatch.sh", "highest": "P2"}) + "\n")
     before_m = m_manifest.read_text() if m_manifest.exists() else ""
     r = bus_cmd(primary, "integrate-import", hid, check=False)
-    assert r.returncode == 2 and "reviewed the section again" in r.stderr and "af-rerun" in r.stderr, r.stderr
+    assert r.returncode == 66 and "reviewed the section again" in r.stderr and "af-rerun" in r.stderr, r.stderr
     assert "af-gone" not in r.stderr and "af-pending" not in r.stderr
     assert "review the section on main" in r.stderr         # the pick is recorded: main owns the recovery
     assert (m_manifest.read_text() if m_manifest.exists() else "") == before_m
     w_manifest.write_text(before_w + '{"ts": 1, "kind": "round", "todo": "' + todo + '", "sec')   # a torn rerun
     r = bus_cmd(primary, "integrate-import", hid, check=False)
-    assert r.returncode == 2 and "an unreadable line" in r.stderr, r.stderr
+    assert r.returncode == 66 and "an unreadable line" in r.stderr, r.stderr
     w_manifest.write_text(before_w)
     assert json.loads(bus_cmd(primary, "integrate-import", hid).stdout)["status"] == "imported"
 

@@ -985,60 +985,76 @@ Implements the bus half of [§24](#24-the-scripted-integrator-lands-live-batches
 > - `integrate-done` writes `landing_commits` on the handoff: the main-side commits of the landing. With recorded picks those are the picks reachable from the verified main SHA, in landing order (an abandoned rebuild's pick is left out); an `adapted` landing stores the commits in `pre..main` that change the worker's paths (the resolution commit); otherwise, verification maps each worker commit to its copy on main in order (the ordered patch-id match `_worker_copies` uses, moved into the bus) and stores the copy's SHA, never the worker commit's, unless the worker commit itself is an ancestor of main.
 > - Tests on the `four_repo` fixture plus an integrator worktree whose HEAD differs from the primary's: begin, record and import against the candidate; the primary passed as `--tree` refused before any write; a same-id begin replayed after each of its writes; a requeue and a defer killed after each of their writes, then the real `reap-stale --apply`; a defer after record followed by the runner's own begin and record; a second attempt starting clean while the first stays in `attempts`; a singleton with a separate stamp rejected after its rollback, with R as the pinned tip and with a later reapplication that must refuse; done recording a runner cherry-pick's main-side SHA.
 
-- [ ] The pre-push verbs inspect a ref that cannot contain the candidate
+- [x] The pre-push verbs inspect a ref that cannot contain the candidate
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:796-797`
   - Recommendation: Keep orchestrator authorization in the primary checkout. Give begin, record and import the integrator candidate's base, tip and receipt destination. Use the published ref for post-push verification. Exercise the actual stamp hook in a fixture with two worktrees whose HEADs differ.
-- [ ] An interrupted requeue can supersede valid work or undo the ownership transfer
+  - Fixed: authorization stays in the primary; `--tree` makes begin, record and import read the integrator's candidate, done and reject take `--main-ref`, and the stamp gate credits the imported chain at the candidate (`test_lane_bus_integrator.py`).
+- [x] An interrupted requeue can supersede valid work or undo the ownership transfer
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:798-800`
   - Recommendation: Make requeue a recoverable bus transition. Persist its intent before changing either record, and let recovery finish the matching claim, ready handoff, solo flag and waiting-integration lane lease. Test termination between the writes using the real reaper.
-- [ ] Begin records the finished candidate as the pre-integration base
+  - Fixed: requeue and defer write their intent first; `reap-stale --apply` finishes claim, lease, solo and route from it, tested with the process ended after each write.
+- [x] Begin records the finished candidate as the pre-integration base
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:795-799`
   - Recommendation: Give begin an explicit pre-pick base and give record and import the candidate tip and member range separately. Verify that record accepts the member's picks and still rejects commits already present at its base.
-- [ ] Import refusals can leave a handoff waiting indefinitely
+  - Fixed: `integrate-begin --base` takes the pre-pick base, checked as an ancestor of the candidate's HEAD; record reads the candidate's HEAD as the tip.
+- [x] Import refusals can leave a handoff waiting indefinitely
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:796`
   - Recommendation: Keep lock contention retryable. Route manifest damage to an identified repair owner with the manifest path and affected handoff. Specify how the runner consumes deferred handoffs while the integrator is live, takes review ownership, and resumes from a verified candidate.
-- [ ] A reverted batch's old picks remain eligible during the solo retry
+  - Fixed: import exits 75 to retry, 65 for a damaged manifest line (path, line, handoff) and 66 for a chain that does not transfer; `integrate-defer --kind` routes the last two to main and `status` lists them.
+- [x] A reverted batch's old picks remain eligible during the solo retry
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:796-802`
   - Recommendation: Give each attempt its own pre-pick base and recorded range while retaining earlier attempts for audit. Make requeue recovery restore the solo flag and waiting-integration lease together with the claim. Test a two-member red batch through successful re-import and landing of its good member alone.
-- [ ] The bus can refuse rejection after a successful singleton rollback
+  - Fixed: each attempt keeps its own base and picks; a new attempt id, a requeue or a deferral archives the previous one in `attempts`.
+- [x] The bus can refuse rejection after a successful singleton rollback
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:802`
   - Recommendation: Give CI rejection a pinned published tip and verify the journaled batch inverse against its recorded range on that tip. Exercise a singleton with a distinct stamp and a runner checkout already advanced to the candidate.
-- [ ] `integrate-done` records the landing's own commits on the handoff (its picks, or the worker commits and the copies its verification matched)
+  - Fixed: `integrate-reject --main-ref --rolled-back R --batch-base B --batch-tip T` proves R inverts the whole batch on the pinned tip and starts the picks reverted at R.
+- [x] `integrate-done` records the landing's own commits on the handoff (its picks, or the worker commits and the copies its verification matched)
   - Today the record re-derives them by patch id for a landing made without `integrate-record` (section 26 round 2, `_worker_copies` in `scripts/overnight/integrate.py`).
-- [ ] A deferred handoff carries the integrator’s picks into the runner’s attempt
+  - Fixed: done writes `landing_commits`: the recorded picks on main, else each worker commit or its ordered patch-id copy, else for an adapted landing the resolution commits.
+- [x] A deferred handoff carries the integrator’s picks into the runner’s attempt
   - P2, plan pass at `367574a0f`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:979-982`
   - Recommendation: Archive and clear the integrator attempt as part of the recoverable defer transition, or explicitly start a fresh runner attempt on the first no-tree begin of a deferred handoff. Exercise defer after record, then use the ordinary runner verbs and verify that only the runner’s base and picks reach rollback or landing.
-- [ ] Replaying begin with the same ID can acknowledge an incomplete transfer
+  - Fixed: the deferral archives the integrator's attempt, so the runner's begin starts `runner-<n>` with no picks (tested after a record).
+- [x] Replaying begin with the same ID can acknowledge an incomplete transfer
   - P2, plan pass at `367574a0f`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:979`
   - Recommendation: Make same-ID begin preserve the attempt’s base and picks while reconciling the claim and worker lease under the bus lock. Return success only after all three records agree. Test replay directly after each begin write, before any reaper runs.
-- [ ] The checkout predicate accepts the primary checkout
+  - Fixed: a same-id begin keeps base and picks and rewrites the claim and the worker record under the bus lock before it returns.
+- [x] The checkout predicate accepts the primary checkout
   - P2, plan pass at `367574a0f`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:978-980`
   - Recommendation: Use the existing integrator ownership predicate for each explicit --tree. Test passing the primary while both HEADs still agree and require refusal before begin changes the handoff. Keep calls that omit --tree on the existing runner path.
-- [ ] Starting the rollback scan at R does not mark the picks reverted
+  - Fixed: `--tree` uses `integrator_tree_problem`, the predicate `integrate.py` now calls too; the primary and a lane checkout are refused before any write.
+- [x] Starting the rollback scan at R does not mark the picks reverted
   - P2, plan pass at `367574a0f`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:983-985`
   - Recommendation: After verifying the batch inverse and membership of the recorded picks in B..T, initialize those picks as reverted at R. Replay subsequent commits from that state. Test both R as the pinned tip and a later reapplication that must prevent rejection. Preserve the ordinary runner rejection check when no rollback proof is supplied.
-- [ ] Routing manifest damage to main does not give the runner a repair step
+  - Fixed: after the proof the picks start reverted at R; a pick applied again after R keeps the rejection refused (tested).
+- [x] Routing manifest damage to main does not give the runner a repair step
   - P2, plan pass at `367574a0f`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:981-982`
   - Recommendation: Persist a distinct manifest-repair reason on the deferred handoff. Specify who repairs the named line and how the runner retries import after repair. Exercise that continuation separately from a non-transferable chain, for which a fresh main-owned review is appropriate.
-- [ ] Landing verification does not retain the landed cherry-pick SHAs
+  - Fixed: `manifest-damage` carries the line in `defer_detail`; the runner repairs it in the primary and imports again, while `chain` takes a fresh main review.
+- [x] Landing verification does not retain the landed cherry-pick SHAs
   - P2, plan pass at `367574a0f`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:984-985`
   - Recommendation: Specify how verification maps each worker commit to its actual commit on the landing, using the ordered matching already present in _worker_copies where applicable. Add a no-record runner test with distinct worker and cherry-pick SHAs and assert the exact main-side SHA stored by done.
-- [ ] Commit: `"lanes: the bus serves an integrator checkout"`
-
-**Test checkpoint:** on a fixture bus with two worktrees whose HEADs differ, begin, record and import succeed against the candidate tree and publish into main's manifest; a requeue killed between its writes ends ready and worker-owned after the real reaper; a second attempt starts with a clean range.
-
-- [ ] A record started under one attempt can write picks into the next
+  - Fixed: a no-record runner landing stores its cherry-pick's main-side SHA (tested with distinct SHAs).
+- [x] A record started under one attempt can write picks into the next
   - P2, plan pass at `de97a5b8b`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:979-980`
   - Recommendation: Bind record and import to the active attempt ID and checkout, and compare that identity again under the bus lock before publishing. Test a record paused after validation, followed by a fresh runner begin, then resume the old record and assert the runner range stays empty.
-- [ ] A partial rollback can pass the singleton rejection proof
+  - Fixed: record and import bind to the attempt id and checkout and compare them again under the bus lock; a stale record exits 75 and writes nothing (tested).
+- [x] A partial rollback can pass the singleton rejection proof
   - P2, plan pass at `de97a5b8b`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:984`
   - Recommendation: Verify R against the complete journaled batch delta, including stamp and generated paths, before initializing replay. Add a negative case in which R undoes the worker pick but leaves the stamp intact.
-- [ ] A supported adapted landing has no patch-ID copy to store
+  - Fixed: the proof compares R's change over every non-generated path, the stamp included, with the batch's (generated files are rewritten by main's post-commit hook); a rollback that keeps the stamp is refused (tested).
+- [x] A supported adapted landing has no patch-ID copy to store
   - P2, plan pass at `de97a5b8b`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:985-986`
   - Recommendation: Specify how adapted verification obtains the actual resolution SHA when there is no patch-ID match. Preserve the existing single-commit case and extend its test to assert that `landing_commits` contains `adapted_main`.
-- [ ] Copying recorded picks also copies abandoned candidate SHAs
+  - Fixed: an adapted landing stores its resolution commits; the test asserts `landing_commits` is the resolution.
+- [x] Copying recorded picks also copies abandoned candidate SHAs
   - P2, plan pass at `de97a5b8b`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:985`
   - Recommendation: Derive the recorded-pick result in landing order from picks reachable on the verified main SHA, as `_landing_picks` already does. Complete the rebuilt-candidate fixture and assert that only the surviving SHA is stored.
+  - Fixed: recorded picks are filtered to those reachable on the verified main SHA, in landing order; the rebuilt-candidate test stores only the surviving commit.
+- [x] Commit: `"lanes: the bus serves an integrator checkout"`
+
+**Test checkpoint:** on a fixture bus with two worktrees whose HEADs differ, begin, record and import succeed against the candidate tree and publish into main's manifest; a requeue killed between its writes ends ready and worker-owned after the real reaper; a second attempt starts with a clean range.
 
 ## 28. The integrator builds stamped live candidates
 
