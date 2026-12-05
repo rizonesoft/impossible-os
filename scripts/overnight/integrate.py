@@ -116,11 +116,13 @@ def git(cwd: Path, *args: str, check: bool = True, timeout: float = GIT_SECS) ->
                           start_new_session=True) as proc:  # LIFECYCLE-WAIVER: one git call, waited on here
         try:
             out, err = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except BaseException as exc:           # a timeout, Ctrl-C or SIGTERM: git never outlives the cycle lock
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate()
-            raise subprocess.TimeoutExpired(argv, timeout) from None
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise subprocess.TimeoutExpired(argv, timeout) from None
+            raise
     r = subprocess.CompletedProcess(argv, proc.returncode, out, err)
     if check and r.returncode != 0:
         raise RuntimeError(f"git {' '.join(args[:3])} failed ({r.returncode}): {r.stderr.strip()[:300]}")
@@ -803,7 +805,16 @@ def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int
 
 # --------------------------------------------------------------------------------------------------------- main
 
+def unwind_on_sigterm() -> None:
+    """SIGTERM raises SystemExit, so a stopped cycle unwinds like Ctrl-C: the running git group is ended and
+    reaped before the cycle lock is released, instead of the process dying with git still writing."""
+    def stop(signum, _frame):
+        raise SystemExit(128 + signum)
+    signal.signal(signal.SIGTERM, stop)
+
+
 def main(argv: list[str] | None = None) -> int:
+    unwind_on_sigterm()
     ap = argparse.ArgumentParser(description="The scripted integrator (shadow cycle and record).")
     sub = ap.add_subparsers(dest="cmd", required=True)
     cy = sub.add_parser("cycle")

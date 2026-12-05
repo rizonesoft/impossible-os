@@ -1029,3 +1029,58 @@ def test_the_common_dir_lookup_keeps_its_short_limit(fx, monkeypatch):
     shutil.copy(ROOT / ".conclave" / "lanes.toml", fx["repo"] / ".conclave" / "lanes.toml")
     integrate.lane_worktrees(fx["repo"])
     assert seen == [lanes.GIT_SECS]
+
+
+def _slow_git_alias(tmp_path):
+    git(tmp_path, "init", "-q")
+    pidfile = tmp_path / "child.pid"
+    return pidfile, f"alias.slow=!sh -c 'sleep 20 & echo $! > {pidfile}; wait'"
+
+
+def _gone_soon(pid: int) -> bool:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_an_interrupted_git_call_ends_its_group_before_unwinding(tmp_path):
+    import signal
+    pidfile, alias = _slow_git_alias(tmp_path)
+
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    old = signal.signal(signal.SIGALRM, interrupt)
+    signal.alarm(1)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            integrate.git(tmp_path, "-c", alias, "slow", timeout=60)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+    assert _gone_soon(int(pidfile.read_text()))
+
+
+def test_a_sigterm_unwinds_and_ends_the_running_git_group(tmp_path):
+    import signal
+    pidfile, alias = _slow_git_alias(tmp_path)
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import integrate; integrate.unwind_on_sigterm(); "
+            "integrate.git(__import__('pathlib').Path(sys.argv[2]), '-c', sys.argv[3], 'slow', timeout=60)")
+    proc = subprocess.Popen([sys.executable, "-c", code, str(ROOT / "scripts/overnight"), str(tmp_path), alias])
+    try:
+        deadline = time.monotonic() + 10
+        while not pidfile.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert pidfile.exists()
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=10) == 128 + signal.SIGTERM
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert _gone_soon(int(pidfile.read_text()))

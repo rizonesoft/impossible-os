@@ -622,6 +622,8 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
 - [x] Fifth performance pass at `4958c5f89` (one P1, one P2), both fixed
   - Every git call runs in its own process group, ended whole on timeout, so no child of a timed-out call is still writing when the reset clears its lock (`test_a_git_timeout_ends_the_children_git_started`).
   - The common-dir lookup keeps the lane module's 10-second cap under the clock (`test_the_common_dir_lookup_keeps_its_short_limit`).
+- [x] Closing performance pass at `966186978` (one P1), fixed
+  - Ctrl-C or SIGTERM ends and reaps the running git group before the cycle lock is released (`test_an_interrupted_git_call_ends_its_group_before_unwinding`, `test_a_sigterm_unwinds_and_ends_the_running_git_group`).
 
 ## 21. The runner hands integration to the integrator
 
