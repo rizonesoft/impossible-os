@@ -147,8 +147,16 @@ def clock_off():
 TOOL_OUTPUT_CAP = 4 << 20
 
 
-class ToolFlood(subprocess.SubprocessError):
-    """A candidate tool wrote more than TOOL_OUTPUT_CAP: stopped, its outcome inconclusive."""
+class ToolUnsettled(subprocess.SubprocessError):
+    """A candidate tool that cannot be judged: stopped, its outcome inconclusive."""
+
+
+class ToolFlood(ToolUnsettled):
+    """A candidate tool wrote more than TOOL_OUTPUT_CAP."""
+
+
+class ToolLingered(ToolUnsettled):
+    """A candidate tool exited and left a process of its group running."""
 
 
 def run_capped(argv: list[str], cwd: Path, timeout: float, cap: int = TOOL_OUTPUT_CAP) -> subprocess.CompletedProcess:
@@ -176,6 +184,12 @@ def run_capped(argv: list[str], cwd: Path, timeout: float, cap: int = TOOL_OUTPU
                 if len(out) > cap:
                     raise ToolFlood(f"{argv[-1]} wrote more than {cap} bytes")
         proc.wait(timeout=max(0.0, end - time.monotonic()))
+        try:
+            os.killpg(proc.pid, 0)                 # a member of its group outlived it
+        except ProcessLookupError:
+            pass                                   # fail-direction: none left, the normal case
+        else:
+            raise ToolLingered(f"{argv[-1]} left a process running in its group")
     except BaseException:
         verify_tier._stop_group(proc)
         with contextlib.suppress(subprocess.TimeoutExpired):
@@ -1419,36 +1433,49 @@ class Live(Cycle):
         self.attempt = attempt
         for m in j["members"]:
             mid = str(m.get("id") or "") if isinstance(m, dict) else ""
-            h = hos.get(mid)
-            if not h:                              # no record to settle it against: keep the journal for a person
-                unsettled.append(f"{mid or m!r}: no such handoff on the bus")
-                continue
-            intent = h.get("requeue_intent") or {}
-            step = journal_step(h, attempt)
-            try:
-                if step == "defer":
-                    bus(self.repo, "integrate-defer", h["id"], "--attempt", attempt, "--kind",
-                        str(intent.get("defer_reason")), "--reason", str(intent.get("reason") or "deferred"),
-                        "--detail", str(intent.get("detail") or ""))
-                elif step == "requeue":
-                    bus(self.repo, "integrate-requeue", h["id"], "--attempt", attempt, "--reason",
-                        str(intent.get("reason") or ""), *(["--solo"] if intent.get("solo") else []))
-                elif step == "return":
-                    bus(self.repo, "integrate-requeue", h["id"], "--attempt", attempt, "--reason",
-                        "the integrator restarted before the batch was pushed", *(["--solo"] if h.get("solo") else []))
-                elif step == "announce":
-                    bus(self.repo, "integrate-reject", h["id"], "--stage", str(h.get("reject_stage") or "stamp"),
-                        "--reason", str(h.get("reject_reason") or "rejected"), "--attempt", attempt,
-                        "--tree", str(h.get("attempt_tree") or self.wt))   # the tree the attempt is bound to
-                elif step == "unknown":
-                    unsettled.append(f"{h['id']}: its record shows neither an outcome nor a step to finish")
-            except BusRefused as exc:
-                if exc.code != BUS_STALE:              # stale: the member already moved on, which settles it
-                    unsettled.append(f"{h['id']}: {exc}")
+            problem = self._settle(mid, hos.get(mid), "the integrator restarted before the batch was pushed")
+            if problem:
+                unsettled.append(problem)
         if unsettled:
             raise Refused(f"the journal of attempt {attempt} could not be settled: {'; '.join(unsettled)}")
         (self.state / JOURNAL).unlink()
         log(self.state, f"reconciled attempt {attempt}: {len(j['members'])} member(s) returned")
+
+    def _settle(self, mid: str, h: dict | None, why: str) -> str | None:
+        """Finish what a member's record says is left for this attempt (journal_step): a pending deferral or
+        requeue with its own parameters, a member still integrating returned (`why`), an unannounced rejection
+        replayed. None once it is settled; otherwise why it is not, and the journal stays."""
+        if not h:                                  # no record to settle it against: keep the journal for a person
+            return f"{mid or '?'}: no such handoff on the bus"
+        attempt, intent = self.attempt, h.get("requeue_intent") or {}
+        step = journal_step(h, attempt)
+        try:
+            if step == "defer":
+                bus(self.repo, "integrate-defer", h["id"], "--attempt", attempt, "--kind",
+                    str(intent.get("defer_reason")), "--reason", str(intent.get("reason") or "deferred"),
+                    "--detail", str(intent.get("detail") or ""))
+            elif step == "requeue":
+                bus(self.repo, "integrate-requeue", h["id"], "--attempt", attempt, "--reason",
+                    str(intent.get("reason") or ""), *(["--solo"] if intent.get("solo") else []))
+            elif step == "return":
+                bus(self.repo, "integrate-requeue", h["id"], "--attempt", attempt, "--reason", why,
+                    *(["--solo"] if h.get("solo") else []))
+            elif step == "announce":
+                bus(self.repo, "integrate-reject", h["id"], "--stage", str(h.get("reject_stage") or "stamp"),
+                    "--reason", str(h.get("reject_reason") or "rejected"), "--attempt", attempt,
+                    "--tree", str(h.get("attempt_tree") or self.wt))   # the tree the attempt is bound to
+            elif step == "unknown":
+                return f"{h['id']}: its record shows neither an outcome nor a step to finish"
+        except BusRefused as exc:
+            if exc.code != BUS_STALE:              # stale: the member already moved on, which settles it
+                return f"{h['id']}: {exc}"
+        return None
+
+    def _settle_or_refuse(self, h: dict, why: str) -> None:
+        problem = self._settle(h["id"], read_handoffs(self.repo).get(h["id"]), why)
+        if problem:                                # the journal stays for the next start
+            raise Refused(f"{why}, and {problem}")
+        self.settled[h["id"]] = f"settled: {why}"
 
     # -- one member through the stamped chain
     def _head(self) -> str:
@@ -1546,7 +1573,7 @@ class Live(Cycle):
                 return False
             git(self.wt, "add", "-u")
             refused = self._commit_hooks(msg)
-        except (subprocess.TimeoutExpired, ToolFlood, OSError) as exc:   # the tool did not finish: nothing decided
+        except (subprocess.TimeoutExpired, ToolUnsettled, OSError) as exc:   # not finished: nothing decided
             if isinstance(exc, subprocess.TimeoutExpired) and clock_spent():
                 raise                              # the candidate's clock: the build settles every member
             self._undo(prev)
@@ -1623,7 +1650,22 @@ class Live(Cycle):
     def assemble(self, members: list[dict]) -> tuple[list[dict], list[dict]]:
         reset(self.repo, self.wt, self.base)
         # Every member leaves the tree exactly at HEAD (scrubbed after its stamp, undone otherwise): no clean here.
-        kept = [h for h in members if h["id"] not in self.settled and self.member(h)]
+        kept = []
+        for h in members:
+            if h["id"] in self.settled:
+                continue
+            prev = self._head()
+            try:
+                ok = self.member(h)
+            except subprocess.TimeoutExpired:
+                if clock_spent():
+                    raise                          # the candidate's clock: _assemble_by settles the batch
+                self._undo(prev)                   # one call's own limit: this member alone goes back
+                self._settle_or_refuse(h, "a git or bus call for it passed its own limit")
+                self.record(h, "inconclusive", "a call passed its own limit", members)
+                ok = False
+            if ok:
+                kept.append(h)
         return kept, [h for h in members if h not in kept]
 
     def _assemble_by(self, members: list[dict], deadline: float) -> list[dict] | None:
@@ -1639,20 +1681,23 @@ class Live(Cycle):
             return None
 
     def _expire(self, members: list[dict]) -> None:
+        """Every member of an expired candidate settled as the journal's recovery would (one routine): problems
+        are gathered, so one member's failure does not leave the rest for the next build."""
         why = "the candidate budget ran out while it was assembled"
         now = read_handoffs(self.repo)
         self.conflicted = [h for h in self.conflicted if h not in members]
+        problems = []
         for h in members:
             if h["id"] in self.settled:
                 continue
-            step = journal_step(now.get(h["id"]), self.attempt)
-            if step == "return":
-                self._requeue(h, why)
-            elif step == "settled":
-                self.settled[h["id"]] = f"not begun: {why}"
-            else:                                  # the journal stays for the next start
-                raise Refused(f"{h['id']}: {why}, and its record shows neither outcome")
-            self.record(h, "inconclusive", why, members)
+            problem = self._settle(h["id"], now.get(h["id"]), why)
+            if problem:
+                problems.append(problem)
+            else:
+                self.settled[h["id"]] = f"settled: {why}"
+                self.record(h, "inconclusive", why, members)
+        if problems:                               # the journal stays for the next start
+            raise Refused(f"{why}, and {'; '.join(problems)}")
 
     def _judge_conflicts(self, batch: list[dict]) -> None:
         """Each begun member whose pick conflicted, picked alone on the base: a conflict there is with main (a

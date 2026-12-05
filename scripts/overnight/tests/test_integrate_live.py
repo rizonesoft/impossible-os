@@ -851,3 +851,44 @@ def test_the_shared_bus_lock_refuses_a_fifo_at_once(tmp_path, monkeypatch):
     with pytest.raises(lanes.LaneError):
         with lanes.bus_lock(timeout=1, shared=True):
             pass
+
+
+def test_one_members_own_git_timeout_returns_it_alone_and_the_batch_still_builds(live, monkeypatch):
+    slow = worker(live, "lane-1", "int k(void) { return 7; }\n", "g1")
+    fine = worker(live, "lane-2", "int u(void) { return 2; }\n", "g2")
+    real = integrate.pick
+
+    def pick(wt, h, hooks):
+        if h["id"] == slow:
+            raise integrate.subprocess.TimeoutExpired(["git", "cherry-pick"], 300)   # its own limit, clock left
+        return real(wt, h, hooks)
+    monkeypatch.setattr(integrate, "pick", pick)
+    out = make(live).build(ready(live))
+    assert out["members"] == [fine]
+    assert handoffs(live)[slow]["state"] == "ready" and _inbox_fixes(live, "lane-1", slow) == 0
+
+
+def test_an_expired_candidate_finishes_a_pending_deferral_and_returns_the_rest(live, monkeypatch):
+    lv = make(live)
+    lv.attempt = "a-x"
+    one, two = {"id": "h1"}, {"id": "h2"}
+    records = {"h1": {"id": "h1", "state": "integrating", "attempt": "a-x",
+                      "requeue_intent": {"attempt": "a-x", "route": "main", "defer_reason": "chain"}},
+               "h2": {"id": "h2", "state": "integrating", "attempt": "a-x"}}
+    calls = []
+    monkeypatch.setattr(integrate, "read_handoffs", lambda repo: records)
+    monkeypatch.setattr(integrate, "bus", lambda repo, *args: calls.append(args[:2]) or {})
+    lv._expire([one, two])
+    assert ("integrate-defer", "h1") in calls and ("integrate-requeue", "h2") in calls
+    assert set(lv.settled) == {"h1", "h2"}
+
+
+def test_a_stamp_tool_that_leaves_a_process_running_is_stopped_and_inconclusive(tmp_path):
+    marker = tmp_path / "late"
+    late = f"import time, pathlib; time.sleep(3); pathlib.Path({str(marker)!r}).write_text('x')"
+    helper = (f"import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', {late!r}], "
+              "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n")
+    with pytest.raises(integrate.ToolLingered):
+        integrate.run_capped([sys.executable, "-c", helper], tmp_path, 30)
+    integrate.time.sleep(4)
+    assert not marker.exists()                     # the helper was stopped with its group
