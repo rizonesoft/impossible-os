@@ -681,7 +681,7 @@ def test_a_base_of_the_wrong_width_for_the_repository_is_damaged(fx, monkeypatch
     lines.append((dict(_obs("h10", "fail", reason="check"), base=hashlib.sha256(b"B").hexdigest())))
     integrate.write_ledger(state, lines)
     monkeypatch.setattr(integrate, "read_handoffs", lambda repo: hos)
-    monkeypatch.setattr(integrate, "landing_outcomes", lambda repo, hos, ids: (set(), {}))   # the ledger only
+    monkeypatch.setattr(integrate, "landing_outcomes", lambda repo, hos, ids, tip=None: (set(), {}))   # ledger
     rec = integrate._compare(state, fx["repo"])
     assert rec["unreadable"] == 1 and rec["passes"] is False
 
@@ -696,9 +696,13 @@ def test_the_record_reads_the_ledger_and_the_bus_under_the_cycle_lock(fx, monkey
         except BlockingIOError:
             held.append(True)                                  # no cycle can append between the two reads
         return {}
+    def outcomes(repo, handoffs, ids, tip=None):
+        bus(repo)                                              # the landings are read with the lock free
+        return set(), {}
     monkeypatch.setattr(integrate, "read_handoffs", bus)
+    monkeypatch.setattr(integrate, "landing_outcomes", outcomes)
     integrate._compare(fx["state"], fx["repo"])
-    assert held == [True]
+    assert held == [True, False]
     with integrate.single_instance(fx["state"]):
         for args in (argparse.Namespace(cmd="report", json=True), argparse.Namespace(cmd="cycle", live=True)):
             assert integrate._main(args, fx["state"], fx["repo"]) == integrate.EXIT_BUSY
@@ -1386,6 +1390,45 @@ def test_an_unreadable_historical_blob_leaves_only_its_landing_undecided(fx):
     assert not undone and list(undecided) == ["W"] and "cannot read" in undecided["W"]
 
 
+def test_many_picks_are_ordered_by_one_walk_and_nothing_is_written(fx, monkeypatch):
+    repo = fx["repo"]
+    commit(repo, {"docs/m.md": "a\nb\nc\nd\ne\nf\ng\n"}, "base")
+    pre = git(repo, "rev-parse", "main")
+    picks = [commit(repo, {f"docs/p{i}.md": f"{i}\n"}, f"integrate H part {i}") for i in range(12)]
+    picks.append(commit(repo, {"docs/m.md": "a\nB\nc\nd\ne\nf\ng\n"}, "integrate H edit"))
+    commit(repo, {"docs/m.md": "a\nB\nc\nd\ne\nf\nG\n"}, "runner: edits it since")
+    _publish(repo)
+    calls = []
+    real = integrate.git
+
+    def counted(cwd, *args, **kw):
+        calls.append(args[0] if args[0] != "--literal-pathspecs" else args[1])
+        return real(cwd, *args, **kw)
+    objects = set(Path(git(repo, "rev-parse", "--absolute-git-dir"), "objects").rglob("*"))
+    monkeypatch.setattr(integrate, "git", counted)
+    h = _landed(pre, picks[-1], *reversed(picks))                    # recorded out of order
+    assert integrate.landing_outcomes(repo, {"H": h}, ["H"]) == (set(), {})
+    assert calls.count("merge-base") == 2 and calls.count("rev-list") == 1   # landing check + octopus, one walk
+    assert set(Path(git(repo, "rev-parse", "--absolute-git-dir"), "objects").rglob("*")) == objects
+
+
+def test_added_paths_are_judged_by_one_history_query(fx, monkeypatch):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    landed = commit(repo, {f"docs/a{i}.md": f"{i}\n" for i in range(20)}, "integrate H")
+    commit(repo, {f"docs/a{i}.md": f"{i} edited\n" for i in range(20)}, "runner: reformat")
+    _publish(repo)
+    calls = []
+    real = integrate.git
+
+    def counted(cwd, *args, **kw):
+        calls.append(args[1] if args[0] == "--literal-pathspecs" else args[0])
+        return real(cwd, *args, **kw)
+    monkeypatch.setattr(integrate, "git", counted)
+    assert integrate.landing_outcomes(repo, {"H": _landed(pre, landed, landed)}, ["H"]) == (set(), {})
+    assert calls.count("log") == 1
+
+
 def test_an_undecided_landing_is_its_own_unresolved_row(fx):
     records = [_obs(f"h{i}", "land") for i in range(10)]
     hos = {}
@@ -1406,7 +1449,7 @@ def test_only_observed_handoffs_are_read_from_main(fx, monkeypatch):
     integrate.write_ledger(state, [_obs(f"h{i}", "land") for i in range(10)])
     asked = []
 
-    def outcomes(repo, handoffs, ids):
+    def outcomes(repo, handoffs, ids, tip=None):
         asked.append(set(ids))
         return set(), {}
 

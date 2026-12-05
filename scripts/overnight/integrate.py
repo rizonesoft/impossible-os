@@ -113,7 +113,8 @@ class _Stopped(Exception):
     """A stop signal is pending: end the git group, then let the signal be delivered."""
 
 
-def git(cwd: Path, *args: str, check: bool = True, timeout: float = GIT_SECS) -> subprocess.CompletedProcess:
+def git(cwd: Path, *args: str, check: bool = True, timeout: float = GIT_SECS,
+        raw: bool = False) -> subprocess.CompletedProcess:
     if _CLOCK[0] is not None:
         left = _CLOCK[0] - time.monotonic()
         if left <= 0:
@@ -125,7 +126,7 @@ def git(cwd: Path, *args: str, check: bool = True, timeout: float = GIT_SECS) ->
     # between the fork and the cleanup or inside the cleanup, so git never outlives the cycle lock.
     mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
     try:
-        return _git_held(argv, args, check, timeout, mask)
+        return _git_held(argv, args, check, timeout, mask, raw)
     except _Stopped:
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)    # its handler runs here and normally raises
         raise RuntimeError(f"git {' '.join(args[:3])} stopped by a signal") from None
@@ -133,12 +134,13 @@ def git(cwd: Path, *args: str, check: bool = True, timeout: float = GIT_SECS) ->
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 
-def _git_held(argv: list[str], args: tuple, check: bool, timeout: float, mask) -> subprocess.CompletedProcess:
+def _git_held(argv: list[str], args: tuple, check: bool, timeout: float, mask,
+              raw: bool) -> subprocess.CompletedProcess:
     def unmask():                              # git itself starts with the caller's own mask
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
     # Its own process group, ended whole: subprocess.run would end only git itself, and a child it started
     # (cherry-pick --abort runs reset --merge) could keep writing the index the recovery then resets.
-    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=not raw,
                           start_new_session=True,  # LIFECYCLE-WAIVER: one git call, waited on here
                           preexec_fn=unmask) as proc:  # LIFECYCLE-WAIVER: restores the mask, detaches nothing
         try:
@@ -161,7 +163,8 @@ def _git_held(argv: list[str], args: tuple, check: bool, timeout: float, mask) -
             raise
     r = subprocess.CompletedProcess(argv, proc.returncode, out, err)
     if check and r.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args[:3])} failed ({r.returncode}): {r.stderr.strip()[:300]}")
+        err = r.stderr.decode(errors="replace") if raw else r.stderr
+        raise RuntimeError(f"git {' '.join(args[:3])} failed ({r.returncode}): {err.strip()[:300]}")
     return r
 
 
@@ -853,11 +856,19 @@ def _landing_picks(repo: Path, h: dict, main_sha: str) -> list[str]:
     """The handoff's own commits on its landing, oldest first: its recorded picks, or for a landing recorded
     without them (a direct merge of the worker's commits) the worker's commits the landing brought in. A
     rebuilt candidate's abandoned picks are off the landing and dropped; anything unreadable is undecided."""
-    recorded = [str(x) for x in h.get("integrated_shas") or []]
-    if not recorded:
-        recorded = _worker_copies(repo, h, main_sha)
-    mine = [c for c in recorded if _ancestor(repo, c, main_sha)]
-    return sorted(mine, key=lambda c: sum(1 for o in mine if o != c and _ancestor(repo, o, c)))
+    recorded = [str(x) for x in h.get("integrated_shas") or []] or _worker_copies(repo, h, main_sha)
+    full = []
+    for c in recorded:                         # unreadable is undecided; readable but off the landing is dropped
+        r = git(repo, "rev-parse", "--verify", "-q", f"{c}^{{commit}}", check=False)
+        if r.returncode != 0:
+            raise _Undecided(f"cannot read the recorded commit {c[:12]}")
+        full.append(r.stdout.strip())
+    start = git(repo, "merge-base", "--octopus", *(f"{c}^" for c in full), check=False)
+    walk = git(repo, "rev-list", "--reverse", "--topo-order", main_sha, f"^{start.stdout.strip()}", check=False)
+    if start.returncode != 0 or not start.stdout.strip() or walk.returncode != 0:
+        raise _Undecided("cannot read where its commits sit on the landing")
+    keep = set(full)
+    return [c for c in walk.stdout.split() if c in keep]     # one walk: landing order, abandoned picks absent
 
 
 def _net_change(repo: Path, picks: list[str]) -> dict[str, tuple]:
@@ -879,12 +890,17 @@ def _net_change(repo: Path, picks: list[str]) -> dict[str, tuple]:
     return {path: (old, new) for path, (old, new) in net.items() if old != new}
 
 
-def _path_state(repo: Path, path: str, old, new, now, main_sha: str, tip: str) -> str:
+def _blob_id(data: bytes, fmt: str) -> str:
+    return hashlib.new(fmt, b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _path_state(repo: Path, old, new, now, fmt: str, added_broken: bool) -> str:
     """One changed path against the tip: "stands", "undone" or "unknown". An exact entry decides it. Otherwise
     the tip's mode must be the landed one (a mode put back or a different kind of entry is never evidence),
-    and then: a path the handoff added stands only if nothing deleted it or changed its kind since the landing;
-    a path it modified is decided by content, reapplying its change (stands) or its inverse (undone) onto the
-    tip being a clean `git merge-file` that changes nothing. Anything else is unknown."""
+    and then: a path the handoff added stands only if nothing deleted it or changed its kind since the landing
+    (`added_broken`, read for all such paths at once); a path it modified is decided by content, reapplying
+    its change (stands) or its inverse (undone) onto the tip being a clean `git merge-file` whose result is
+    the tip's own bytes. Nothing is written to the repository. Anything else is unknown."""
     if now == new:
         return "stands"
     if now == old:
@@ -892,18 +908,33 @@ def _path_state(repo: Path, path: str, old, new, now, main_sha: str, tip: str) -
     if now is _ABSENT or new is _ABSENT or now[0] != new[0]:
         return "unknown"
     if old is _ABSENT:
-        r = git(repo, "log", "--format=%H", "--diff-filter=DT", "--no-renames", f"{main_sha}..{tip}", "--", path,
-                check=False)
-        return "stands" if r.returncode == 0 and not r.stdout.strip() else "unknown"
+        return "unknown" if added_broken else "stands"
 
     def unchanged(base: str, other: str) -> bool:
-        r = git(repo, "merge-file", "--object-id", now[1], base, other, check=False)
-        return r.returncode == 0 and r.stdout.strip() == now[1]
+        r = git(repo, "merge-file", "--stdout", "--object-id", now[1], base, other, check=False, raw=True)
+        return r.returncode == 0 and _blob_id(r.stdout, fmt) == now[1]
 
     fwd, inv = unchanged(old[1], new[1]), unchanged(new[1], old[1])
     if inv and not fwd:
         return "undone" if old[0] == new[0] else "unknown"   # content undone, landed mode kept: not one answer
     return "stands" if fwd and not inv else "unknown"
+
+
+def _broken_since(repo: Path, main_sha: str, tip: str, paths: list[str]) -> set[str] | None:
+    """Which of these paths a commit since the landing deleted or changed the kind of: one history query for
+    the landing. None when it cannot be read."""
+    if not paths:
+        return set()
+    r = git(repo, "--literal-pathspecs", "log", "-m", "--format=", "--name-only", "-z", "--diff-filter=DT",
+            "--no-renames", f"{main_sha}..{tip}", "--", *paths, check=False)
+    if r.returncode != 0:
+        return None
+    return {x.strip("\n") for x in r.stdout.split("\0")} - {""}
+
+
+def published_tip(repo: Path) -> str:
+    """The fetched main's commit, or "" when there is none."""
+    return git(repo, "rev-parse", "--verify", "-q", f"{PUBLISHED_REF}^{{commit}}", check=False).stdout.strip()
 
 
 def _tip_entries(repo: Path, tip: str) -> dict[str, tuple] | None:
@@ -920,7 +951,8 @@ def _tip_entries(repo: Path, tip: str) -> dict[str, tuple] | None:
     return out
 
 
-def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids) -> tuple[set[str], dict[str, str]]:
+def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids,
+                     tip: str | None = None) -> tuple[set[str], dict[str, str]]:
     """For the landed handoffs in `ids`: those undone on the fetched main, and those that cannot be decided
     (with why). Read per path from the handoff's own net change (`_path_state`): every path undone is a
     rollback, however it was done (a `git revert`, the supervisor's batch rollback, a hand edit); every path
@@ -928,9 +960,11 @@ def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids) -> tuple[set[st
     landed = {hid: handoffs[hid] for hid in ids if handoffs.get(hid, {}).get("state") == "landed"}
     if not landed:
         return set(), {}
-    tip = git(repo, "rev-parse", "--verify", "-q", f"{PUBLISHED_REF}^{{commit}}", check=False).stdout.strip()
+    if tip is None:
+        tip = published_tip(repo)
     if not tip:
         return set(), {hid: "no fetched main" for hid in landed}
+    fmt = git(repo, "rev-parse", "--show-object-format").stdout.strip()
     entries = _tip_entries(repo, tip)
     if entries is None:
         return set(), {hid: "the fetched main's tree cannot be read" for hid in landed}
@@ -943,7 +977,11 @@ def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids) -> tuple[set[st
             net = _net_change(repo, _landing_picks(repo, h, main_sha))
             if not net:
                 raise _Undecided("no change of its own on the landing")
-            states = {_path_state(repo, path, old, new, entries.get(path, _ABSENT), main_sha, tip)
+            now = {path: entries.get(path, _ABSENT) for path in net}
+            added = [path for path, (old, new) in net.items()
+                     if old is _ABSENT and now[path] not in (new, _ABSENT) and now[path][0] == new[0]]
+            broken = _broken_since(repo, main_sha, tip, added)
+            states = {_path_state(repo, old, new, now[path], fmt, broken is None or path in broken)
                       for path, (old, new) in net.items()}
             if states == {"undone"}:
                 undone.add(hid)
@@ -1086,14 +1124,16 @@ def _main(args, state: Path, repo: Path) -> int:
 
 
 def _compare(state: Path, repo: Path) -> dict:
-    """The record from one ledger snapshot and one bus snapshot taken together: under the cycle lock, so no
-    observation is appended between them. BlockingIOError while a cycle runs."""
+    """The record from one ledger snapshot, one bus snapshot and the fetched main's commit, taken together
+    under the cycle lock so no observation is appended between them; the git reads of the landings run after
+    it is released, over those snapshots and immutable objects. BlockingIOError while a cycle runs."""
     fmt = git(repo, "rev-parse", "--show-object-format").stdout.strip()
     with single_instance(state):
         obs, bad = read_ledger(state, {"sha1": 40, "sha256": 64}.get(fmt))
         handoffs = read_handoffs(repo)
-        observed = {o["handoff"] for o in obs if o.get("verdict") in CONCLUSIVE}
-        reverted, undecided = landing_outcomes(repo, handoffs, observed)
+        tip = published_tip(repo)
+    observed = {o["handoff"] for o in obs if o.get("verdict") in CONCLUSIVE}
+    reverted, undecided = landing_outcomes(repo, handoffs, observed, tip=tip)
     return compare(obs, handoffs, unreadable=bad, reverted=reverted, undecided=undecided)
 
 
