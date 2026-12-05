@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "overnight"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import integrate  # noqa: E402
+import lane_bus  # noqa: E402
 import lanes  # noqa: E402
 
 REAL_LANE_WORKTREES = integrate.lane_worktrees
@@ -1428,6 +1429,67 @@ def test_added_paths_are_judged_by_one_history_query(fx, monkeypatch):
     monkeypatch.setattr(integrate, "git", counted)
     assert integrate.landing_outcomes(repo, {"H": _landed(pre, landed, landed)}, ["H"]) == (set(), {})
     assert calls.count("log") == 1
+
+
+def test_generated_files_folded_into_a_pick_are_not_its_change(fx, monkeypatch):
+    repo = fx["repo"]
+    monkeypatch.setattr(lane_bus, "_generated_pathspec",
+                        lambda root: ["--", ".", ":(exclude,literal)COUNT.md", ":(exclude,literal)README.md"])
+    commit(repo, {"COUNT.md": "1\n", "README.md": "r1\n"}, "base")
+    pre = git(repo, "rev-parse", "main")
+    landed = commit(repo, {"src/h.py": "h\n", "COUNT.md": "2\n", "README.md": "r2\n"}, "integrate H (hook refresh)")
+    hos = {"H": _landed(pre, landed, landed)}
+    commit(repo, {"COUNT.md": "3\n", "README.md": "r3\n"}, "runner: hook refresh")
+    _publish(repo)
+    assert _outcomes(repo, hos) == (set(), {})
+    git(repo, "rm", "-q", "src/h.py")
+    commit(repo, {"COUNT.md": "4\n", "README.md": "r4\n"}, "supervisor: roll back H, hook refresh")
+    _publish(repo)
+    assert _outcomes(repo, hos) == ({"H"}, {})
+
+
+def test_reverting_main_s_edit_between_two_picks_leaves_the_landing_standing(fx):
+    repo = fx["repo"]
+    lines = [f"line {i}\n" for i in range(1, 10)]
+    commit(repo, {"src/one.c": "".join(lines)}, "base")
+    pre = git(repo, "rev-parse", "main")
+    lines[1] = "worker edit 2\n"
+    first = commit(repo, {"src/one.c": "".join(lines)}, "integrate H part 1")
+    lines[4] = "runner edit 5\n"
+    middle = commit(repo, {"src/one.c": "".join(lines)}, "runner: its own edit")
+    lines[7] = "worker edit 8\n"
+    second = commit(repo, {"src/one.c": "".join(lines)}, "integrate H part 2")
+    git(repo, "revert", "--no-edit", middle)
+    _publish(repo)
+    assert _outcomes(repo, {"H": _landed(pre, second, first, second)}) == (set(), {})
+
+
+def test_reverting_only_the_edit_of_a_created_file_is_undecided(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    body = [f"line {i}\n" for i in range(1, 8)]
+    first = commit(repo, {"src/new.c": "".join(body)}, "integrate H part 1: create")
+    body[3] = "worker edit 4\n"
+    second = commit(repo, {"src/new.c": "".join(body)}, "integrate H part 2: edit")
+    git(repo, "revert", "--no-edit", second)
+    _publish(repo)
+    undone, undecided = _outcomes(repo, {"H": _landed(pre, second, first, second)})
+    assert not undone and undecided == {"H": "part of its change is undone"}
+
+
+def test_a_later_pick_refining_the_same_line_composes_with_the_first(fx):
+    repo = fx["repo"]
+    body = [f"line {i}\n" for i in range(1, 10)]
+    commit(repo, {"src/one.c": "".join(body)}, "base")
+    pre = git(repo, "rev-parse", "main")
+    body[1] = "B\n"
+    first = commit(repo, {"src/one.c": "".join(body)}, "integrate H part 1")
+    body[1] = "C\n"
+    second = commit(repo, {"src/one.c": "".join(body)}, "integrate H part 2")
+    body[7] = "runner edit 8\n"
+    commit(repo, {"src/one.c": "".join(body)}, "runner: elsewhere in the file")
+    _publish(repo)
+    assert _outcomes(repo, {"H": _landed(pre, second, first, second)}) == (set(), {})
 
 
 def test_an_undecided_landing_is_its_own_unresolved_row(fx):

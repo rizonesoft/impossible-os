@@ -903,6 +903,24 @@ Section 20 (The scripted integrator's shadow cycle) stopped its review chain (th
   - Recommendation: Resolve the commits belonging to the handoff using its recorded integration SHAs and the bus's landing evidence. Test a landing range containing an independent commit that is subsequently reverted.
   - Fixed: only the handoff's own recorded commits on its landing count (`test_reverting_an_unrelated_commit_in_the_range_leaves_the_landing_standing`, `test_abandoned_picks_of_a_rebuilt_candidate_are_not_the_landing`).
 
+- [x] [plan-delivery, record] Generated metadata can block a standing landing
+  - P2, completion pass at `3445468eb`, `scripts/overnight/integrate.py:879-883`
+  - Recommendation: Use the lane bus's generated-path exclusions when deriving the handoff's net change. Exercise a hook-refreshed pick followed by another refresh through the report, for both a standing landing and a supervisor rollback.
+  - Fixed: the net change leaves out the lane map's generated paths, as the bus does (`test_generated_files_folded_into_a_pick_are_not_its_change`).
+- [x] [plan-delivery, record] Reverting an intervening edit to the same file still changes the verdict
+  - P2, completion pass at `3445468eb`, `scripts/overnight/integrate.py:888-892`
+  - Recommendation: Derive the change from the individual worker patches so an intervening commit cannot enter their combined delta. Add a regression with three separated edits in one file and verify that reverting only the middle, runner-owned edit leaves the handoff standing.
+  - Fixed: a path changed since the landing is judged pick by pick, so main's edit between two picks is never part of a pair (`test_reverting_main_s_edit_between_two_picks_leaves_the_landing_standing`).
+
+- [x] Reverting the second pick on a newly added file counts as agreement
+  - P2, reconciliation pass at `3445468eb`, `scripts/overnight/integrate.py:910-918`
+  - Recommendation: Use continuous existence as evidence for the creation step only. Account for subsequent worker modifications before declaring the whole path standing. Add a report regression that reverts only the second pick and expects an unresolved row.
+  - Fixed: a creation is its own step, judged by unbroken existence, and later edits are judged by content (`test_reverting_only_the_edit_of_a_created_file_is_undecided`).
+- [x] A later worker pick can supersede an earlier one and block a standing landing
+  - P2, reconciliation pass at `3445468eb`, `scripts/overnight/integrate.py:924-932`
+  - Recommendation: Compose consecutive worker changes when one pick’s output entry equals the next pick’s input entry. Preserve boundaries where main changed the entry. Add a regression with two picks refining the same line followed by an unrelated edit elsewhere in the file.
+  - Fixed: consecutive modifications that main did not touch between compose into one step (`test_a_later_pick_refining_the_same_line_composes_with_the_first`).
+
 ## 27. The lane bus serves an integrator checkout
 
 > **Spawned-by:** section 24 (split)

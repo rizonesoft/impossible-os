@@ -873,12 +873,15 @@ def _landing_picks(repo: Path, h: dict, main_sha: str) -> list[str]:
     return [c for c in walk.stdout.split() if c in keep]     # one walk: landing order, abandoned picks absent
 
 
-def _net_change(repo: Path, picks: list[str]) -> dict[str, tuple]:
-    """Each path the picks changed, as (entry before the first pick that touched it, entry after the last),
-    an entry being (mode, object) or absent. Unrelated commits between the picks are not part of it."""
-    net: dict[str, list] = {}
+def _net_change(repo: Path, picks: list[str]) -> dict[str, list[tuple]]:
+    """Each path the picks changed, with each touching pick's own (entry before, entry after) in landing order,
+    an entry being (mode, object) or absent. The lane map's generated paths (the COUNT.md and README refresh
+    main's hook folds into every commit) are left out, as the bus leaves them out; commits between the picks
+    are not part of it. A path the picks changed and changed back is left out too."""
+    spec = lane_bus._generated_pathspec(repo)
+    net: dict[str, list[tuple]] = {}
     for c in picks:
-        r = git(repo, "diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", f"{c}^", c, check=False)
+        r = git(repo, "diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", f"{c}^", c, *spec, check=False)
         if r.returncode != 0:
             raise _Undecided(f"cannot read the change of {c[:12]}")
         parts = r.stdout.split("\0")
@@ -888,38 +891,59 @@ def _net_change(repo: Path, picks: list[str]) -> dict[str, tuple]:
             old_mode, new_mode, old_obj, new_obj = meta[1:].split()[:4]
             old = _ABSENT if set(old_mode) == {"0"} else (old_mode, old_obj)
             new = _ABSENT if set(new_mode) == {"0"} else (new_mode, new_obj)
-            net.setdefault(path, [old, new])[1] = new
-    return {path: (old, new) for path, (old, new) in net.items() if old != new}
+            net.setdefault(path, []).append((old, new))
+    return {path: steps for path, steps in net.items() if steps[0][0] != steps[-1][1]}
 
 
 def _blob_id(data: bytes, fmt: str) -> str:
     return hashlib.new(fmt, b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def _path_state(repo: Path, old, new, now, fmt: str, added_broken: bool) -> str:
-    """One changed path against the tip: "stands", "undone" or "unknown". An exact entry decides it. Otherwise
-    the tip's mode must be the landed one (a mode put back or a different kind of entry is never evidence),
-    and then: a path the handoff added stands only if nothing deleted it or changed its kind since the landing
-    (`added_broken`, read for all such paths at once); a path it modified is decided by content, reapplying
-    its change (stands) or its inverse (undone) onto the tip being a clean `git merge-file` whose result is
-    the tip's own bytes. Nothing is written to the repository. Anything else is unknown."""
+def _segments(steps: list[tuple]) -> list[tuple]:
+    """The picks' changes to one path as steps to judge: consecutive modifications compose into one when a
+    pick starts from the entry the previous one left (main did not touch it between them); a creation is
+    always a step of its own, judged by the file's unbroken existence, never composed with later edits."""
+    out: list[list] = []
+    for before, after in steps:
+        if out and out[-1][0] is not _ABSENT and before is not _ABSENT and out[-1][1] == before:
+            out[-1][1] = after
+        else:
+            out.append([before, after])
+    return [(b, a) for b, a in out]
+
+
+def _path_state(repo: Path, steps: list[tuple], now, fmt: str, added_broken: bool) -> str:
+    """One changed path against the tip: "stands", "undone", "partial" (some steps each) or "unknown". An
+    exact entry decides it. Otherwise the tip's mode must be the landed one (a mode put back or a different
+    kind of entry is never evidence), and each step (`_segments`) must agree: a creation stands only if nothing deleted the path or changed its
+    kind since the landing (`added_broken`, read for all such paths at once); a modification stands or is
+    undone when reapplying it or its inverse onto the tip is a clean `git merge-file` whose result is the tip's
+    own bytes. An edit main made between two picks is never part of a step. Nothing is written to the
+    repository. Anything else is unknown."""
+    old, new = steps[0][0], steps[-1][1]
     if now == new:
         return "stands"
     if now == old:
         return "undone"
     if now is _ABSENT or new is _ABSENT or now[0] != new[0]:
         return "unknown"
-    if old is _ABSENT:
-        return "unknown" if added_broken else "stands"
 
     def unchanged(base: str, other: str) -> bool:
         r = git(repo, "merge-file", "--stdout", "--object-id", now[1], base, other, check=False, raw=True)
         return r.returncode == 0 and _blob_id(r.stdout, fmt) == now[1]
 
-    fwd, inv = unchanged(old[1], new[1]), unchanged(new[1], old[1])
-    if inv and not fwd:
+    each = set()
+    for before, after in _segments(steps):
+        if before is _ABSENT:
+            each.add("unknown" if added_broken or after is _ABSENT else "stands")
+        elif after is _ABSENT:
+            return "unknown"                   # a pick deleted it on the way
+        else:
+            fwd, inv = unchanged(before[1], after[1]), unchanged(after[1], before[1])
+            each.add("stands" if fwd and not inv else "undone" if inv and not fwd else "unknown")
+    if each == {"undone"}:
         return "undone" if old[0] == new[0] else "unknown"   # content undone, landed mode kept: not one answer
-    return "stands" if fwd and not inv else "unknown"
+    return "stands" if each == {"stands"} else "partial" if each == {"stands", "undone"} else "unknown"
 
 
 def _broken_since(repo: Path, main_sha: str, tip: str, paths: list[str]) -> set[str] | None:
@@ -980,16 +1004,16 @@ def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids,
             if not net:
                 raise _Undecided("no change of its own on the landing")
             now = {path: entries.get(path, _ABSENT) for path in net}
-            added = [path for path, (old, new) in net.items()
-                     if old is _ABSENT and now[path] not in (new, _ABSENT) and now[path][0] == new[0]]
+            added = [path for path, steps in net.items() if steps[0][0] is _ABSENT and
+                     now[path] not in (steps[-1][1], _ABSENT) and now[path][0] == steps[-1][1][0]]
             broken = _broken_since(repo, main_sha, tip, added)
-            states = {_path_state(repo, old, new, now[path], fmt, broken is None or path in broken)
-                      for path, (old, new) in net.items()}
+            states = {_path_state(repo, steps, now[path], fmt, broken is None or path in broken)
+                      for path, steps in net.items()}
             if states == {"undone"}:
                 undone.add(hid)
             elif states != {"stands"}:
-                raise _Undecided("part of its change is undone" if states == {"stands", "undone"} else
-                                 "a path it changed cannot be read against main")
+                raise _Undecided("part of its change is undone" if "partial" in states or "unknown" not in states
+                                 else "a path it changed cannot be read against main")
         except _Undecided as why:
             undecided[hid] = str(why)
     return undone, undecided
