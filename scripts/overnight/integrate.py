@@ -1571,7 +1571,9 @@ class Live(Cycle):
         except subprocess.TimeoutExpired:
             if clock_spent():
                 raise                              # the batch's expiry recovery settles every member
-            return f"{h['id']}: the bus did not answer the {step} in time"
+            # The verb may have finished before its answer was lost: the record, read once more, decides.
+            if journal_step(read_handoffs(self.repo).get(mid), attempt) != "settled":
+                return f"{h['id']}: the bus did not answer the {step} in time"
         return None
 
     def _settle_or_refuse(self, h: dict, why: str) -> None:

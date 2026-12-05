@@ -1017,6 +1017,7 @@ def test_settlement_past_the_candidate_clock_is_the_batch_expiry_not_a_refusal(l
     def bus(repo, *args):
         raise integrate.subprocess.TimeoutExpired(["lane_bus.py", *args], 1)
     monkeypatch.setattr(integrate, "bus", bus)
+    monkeypatch.setattr(integrate, "read_handoffs", lambda repo: {"h1": rec})
     with integrate.candidate_clock(integrate.time.monotonic() - 1):
         with pytest.raises(integrate.subprocess.TimeoutExpired):
             lv._settle("h1", rec, "why")
@@ -1129,3 +1130,19 @@ def test_a_replayed_rejection_that_writes_then_times_out_keeps_the_verified_surv
     assert len(calls) == 2 and out["members"] == [clean]
     assert handoffs(live)[bad]["state"] == "rejected" and _inbox_fixes(live, "lane-2", bad) == 1
     assert not any("dispose" in m for m in integrate.read_journal(live["state_i"])["members"])
+
+
+
+def test_a_settlement_step_that_finishes_then_loses_its_reply_is_settled_by_the_record(live, monkeypatch):
+    lv = make(live)
+    lv.attempt = "a-x"
+    rec = {"id": "h1", "state": "rejected", "attempt": "a-x", "reject_stage": "verify"}   # announce is left
+    done = dict(rec, notified_at=1.0)               # the verb finished; only its answer was lost
+
+    def bus(repo, *args):
+        raise integrate.subprocess.TimeoutExpired(["lane_bus.py", *args], 1)
+    monkeypatch.setattr(integrate, "bus", bus)
+    monkeypatch.setattr(integrate, "read_handoffs", lambda repo: {"h1": done})
+    assert lv._settle("h1", rec, "why") is None
+    monkeypatch.setattr(integrate, "read_handoffs", lambda repo: {"h1": rec})
+    assert "did not answer" in lv._settle("h1", rec, "why")   # still owed: the journal stays
