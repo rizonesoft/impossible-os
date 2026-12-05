@@ -45,6 +45,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  23   |   §23   | Section 19's open findings                                                 | §19                                       |  [ ]   |
 | ⭐  |  24   |   §24   | The scripted integrator lands live batches                                 | §20                                       |  [ ]   |
 | ⭐  |  25   |   §25   | The integrator names a red batch's culprit and starts with the lanes       | §24, TODO-12 §8                           |  [ ]   |
+| ⭐  |  26   |   §26   | Section 20's open findings -- 3 left when its review chain stopped         | §20                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -752,3 +753,26 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 - [ ] Commit: `"overnight: the integrator names a red batch's culprit and starts with the lanes"`
 
 **Test checkpoint:** with a fixture judge naming the failing handoff, a red batch of three is isolated in one verify run; a fixture lane start with a live runner starts one integrator in shadow, and a second start does not start another.
+## 26. Section 20's open findings
+
+> **Spawned-by:** section 20 (review)
+
+> **User impact:** The candidate still reads push destinations and authorization from global Git config, and the other findings below, stay in the shipped code until this section lands.
+
+Section 20 (The scripted integrator's shadow cycle) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [x] The candidate still reads push destinations and authorization from global Git config
+  - P1, round pass at `1c2e10d6d`, `scripts/overnight/integrate.py:229-235`
+  - Recommendation: Give candidate Git processes isolated global and system configuration, and account for worktree-specific configuration. Test effective remote and authorization visibility with a synthetic conditional include while preserving pushes between disposable fixture repositories.
+  - Fixed in bba8df8aa, then replaced whole in c2f341e7f and 80b07f667: HOME is an empty tmpfs in the sandbox and git reads no global or system config (`test_a_sandboxed_check_cannot_write_the_bus_or_the_primary_checkout`, `test_a_checkout_directly_under_home_leaves_home_masked`).
+- [x] A null candidate identity still hides a disagreement
+  - P2, round pass at `1c2e10d6d`, `scripts/overnight/integrate.py:569-572`
+  - Recommendation: Require a valid candidate identity for conclusive observations. Validate that members contains the handoff and that solo agrees with the member count. Count violations as unreadable and cover both cases in the ten-handoff report regression.
+  - Fixed in bba8df8aa: a record needs full object ids, its handoff among its members and a solo flag matching the count (`test_an_observation_with_no_candidate_identity_or_a_false_solo_is_damaged`).
+- [x] Rewriting Git config reverses implicit boolean settings
+  - P2, round pass at `1c2e10d6d`, `scripts/overnight/integrate.py:261-274`
+  - Recommendation: Preserve Git's distinction between absent and empty values when emitting retained settings. Round-trip both through git config --bool and assert that their effective values are unchanged.
+  - Fixed in bba8df8aa: the rewritten repository config keeps a bare key bare, checked through `git config --bool` (`test_the_candidate_config_keeps_settings_and_drops_every_remote`).
+
+---
+
