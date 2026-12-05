@@ -682,7 +682,7 @@ def test_a_base_of_the_wrong_width_for_the_repository_is_damaged(fx, monkeypatch
     lines.append((dict(_obs("h10", "fail", reason="check"), base=hashlib.sha256(b"B").hexdigest())))
     integrate.write_ledger(state, lines)
     monkeypatch.setattr(integrate, "read_handoffs", lambda repo: hos)
-    monkeypatch.setattr(integrate, "landing_outcomes", lambda repo, hos, ids, tip=None: (set(), {}))   # ledger
+    monkeypatch.setattr(integrate, "landing_outcomes", lambda repo, hos, ids, **kw: (set(), {}))   # ledger
     rec = integrate._compare(state, fx["repo"])
     assert rec["unreadable"] == 1 and rec["passes"] is False
 
@@ -697,7 +697,7 @@ def test_the_record_reads_the_ledger_and_the_bus_under_the_cycle_lock(fx, monkey
         except BlockingIOError:
             held.append(True)                                  # no cycle can append between the two reads
         return {}
-    def outcomes(repo, handoffs, ids, tip=None):
+    def outcomes(repo, handoffs, ids, tip=None, deadline=None):
         bus(repo)                                              # the landings are read with the lock free
         return set(), {}
     monkeypatch.setattr(integrate, "read_handoffs", bus)
@@ -1682,6 +1682,39 @@ def test_the_patch_id_fallback_starts_no_git_after_the_deadline(fx, monkeypatch)
     assert not integrate._patch_id(repo, sha).startswith("empty:") and len(calls) == 2   # no clock: it runs
 
 
+def test_the_report_s_tip_read_starts_the_scan_clock(fx, monkeypatch):
+    seen = {}
+
+    def outcomes(repo, handoffs, ids, tip=None, deadline=None):
+        seen.update(tip=tip, deadline=deadline)
+        return set(), {}
+    monkeypatch.setattr(integrate, "landing_outcomes", outcomes)
+    real, skew, clock = integrate.git, [0.0], time.monotonic
+
+    def slow(cwd, *args, **kw):
+        if args[0] == "rev-parse" and integrate.PUBLISHED_REF in args[-1]:
+            skew[0] += 290                                       # a slow tip read that still succeeds
+        return real(cwd, *args, **kw)
+    monkeypatch.setattr(integrate, "git", slow)
+    monkeypatch.setattr(integrate.time, "monotonic", lambda: clock() + skew[0])
+    integrate._compare(fx["state"], fx["repo"])
+    assert seen["deadline"] - integrate.time.monotonic() <= integrate.LANDING_SCAN_SECS - 290 + 5
+
+    def stalled(cwd, *args, **kw):
+        if args[0] == "rev-parse" and integrate.PUBLISHED_REF in args[-1]:
+            raise subprocess.TimeoutExpired(["git", *args], 1)
+        return real(cwd, *args, **kw)
+    monkeypatch.setattr(integrate, "git", stalled)
+    integrate._compare(fx["state"], fx["repo"])
+    assert seen["tip"] == integrate.TIP_TIMED_OUT
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    sha = commit(repo, {"src/a.c": "a\n"}, "integrate A")
+    monkeypatch.undo()
+    assert integrate.landing_outcomes(repo, {"A": _landed(pre, sha, sha)}, ["A"], tip=integrate.TIP_TIMED_OUT) \
+        == (set(), {"A": integrate.TIP_TIMED_OUT})
+
+
 def test_an_undecided_landing_is_its_own_unresolved_row(fx):
     records = [_obs(f"h{i}", "land") for i in range(10)]
     hos = {}
@@ -1702,7 +1735,7 @@ def test_only_observed_handoffs_are_read_from_main(fx, monkeypatch):
     integrate.write_ledger(state, [_obs(f"h{i}", "land") for i in range(10)])
     asked = []
 
-    def outcomes(repo, handoffs, ids, tip=None):
+    def outcomes(repo, handoffs, ids, tip=None, deadline=None):
         asked.append(set(ids))
         return set(), {}
 

@@ -1007,16 +1007,24 @@ def _tip_entries(repo: Path, tip: str) -> dict[str, tuple] | None:
     return out
 
 
-def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids,
-                     tip: str | None = None) -> tuple[set[str], dict[str, str]]:
+TIP_TIMED_OUT = "reading the fetched main timed out"
+
+
+def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids, tip: str | None = None,
+                     deadline: float | None = None) -> tuple[set[str], dict[str, str]]:
     """For the landed handoffs in `ids`: those undone on the fetched main, and those that cannot be decided
     (with why). Read per path from the handoff's own net change (`_path_state`): every path undone is a
     rollback, however it was done (a `git revert`, the supervisor's batch rollback, a hand edit); every path
-    standing is a landing that stands; anything else is undecided."""
+    standing is a landing that stands; anything else is undecided. `deadline` (time.monotonic()) bounds every
+    read, the caller's tip read included when it started the clock; TIP_TIMED_OUT as `tip` says that read timed
+    out."""
     landed = {hid: handoffs[hid] for hid in ids if handoffs.get(hid, {}).get("state") == "landed"}
     if not landed:
         return set(), {}
-    deadline = time.monotonic() + LANDING_SCAN_SECS      # one clock for the shared reads and every landing
+    if deadline is None:
+        deadline = time.monotonic() + LANDING_SCAN_SECS  # one clock for the shared reads and every landing
+    if tip == TIP_TIMED_OUT:
+        return set(), {hid: TIP_TIMED_OUT for hid in landed}
     try:
         with candidate_clock(deadline):
             if tip is None:
@@ -1026,7 +1034,7 @@ def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids,
             fmt = git(repo, "rev-parse", "--show-object-format").stdout.strip()
             entries = _tip_entries(repo, tip)
     except subprocess.TimeoutExpired:
-        return set(), {hid: "reading the fetched main timed out" for hid in landed}
+        return set(), {hid: TIP_TIMED_OUT for hid in landed}
     if entries is None:
         return set(), {hid: "the fetched main's tree cannot be read" for hid in landed}
     undone, undecided = set(), {}
@@ -1208,9 +1216,14 @@ def _compare(state: Path, repo: Path) -> dict:
     with single_instance(state):
         obs, bad = read_ledger(state, {"sha1": 40, "sha256": 64}.get(fmt))
         handoffs = read_handoffs(repo)
-        tip = published_tip(repo)
+        deadline = time.monotonic() + LANDING_SCAN_SECS    # the scan's one clock starts at the tip read
+        try:
+            with candidate_clock(deadline):
+                tip = published_tip(repo)
+        except subprocess.TimeoutExpired:
+            tip = TIP_TIMED_OUT
     observed = {o["handoff"] for o in obs if o.get("verdict") in CONCLUSIVE}
-    reverted, undecided = landing_outcomes(repo, handoffs, observed, tip=tip)
+    reverted, undecided = landing_outcomes(repo, handoffs, observed, tip=tip, deadline=deadline)
     return compare(obs, handoffs, unreadable=bad, reverted=reverted, undecided=undecided)
 
 
