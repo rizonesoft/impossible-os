@@ -52,6 +52,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  30   |   §30   | Section 27's open findings -- 13 left when its review chain stopped        | §27                                       |  [x]   |
 | ⭐  |  31   |   §31   | Section 29's open findings -- 2 left when its review chain stopped         | §29                                       |  [ ]   |
 | ⭐  |  32   |   §32   | Section 30's open findings -- 3 left when its tip-hold class reopened      | §30                                       |  [ ]   |
+| ⭐  |  33   |   §33   | Section 28's open findings -- 3 left when its review chain stopped         | §28                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -1195,6 +1196,7 @@ Implements the build half of [§24](#24-the-scripted-integrator-lands-live-batch
   - Recommendation: Give the bus writer and recovery reader one attempt-ID contract. For existing records, recognize a completed takeover from the archived journaled attempt after checking for its pending intent. Cover a takeover with a previously accepted ID through the real bus and restart path.
   - Fixed: one contract, `lane_bus.ATTEMPT_RE`, which integrate-begin now enforces and `journal_step` reads, so no accepted id can read as damage.
 
+
 ---
 
 ## 29. Section 26's open findings
@@ -1486,3 +1488,23 @@ Section 30 (Section 27's open findings) reopened its tip-hold class a third time
 - [ ] The final Git read can silently switch to an enclosing checkout
   - P2, reconciliation pass at `3ece4ea5b`, `scripts/lane_bus.py:2720-2724`
   - Recommendation: Bind the final tip read and hold to the intended checkout's Git directory so missing metadata fails closed. Add a nested-clone regression with equal main tips and verify that disappearance leaves both records intact.
+## 33. Section 28's open findings
+
+> **Spawned-by:** section 28 (review)
+
+> **User impact:** A pending rejection whose record lost its attempt id, a takeover recorded before the attempt-id contract, or a delivery marker that overflows can still read as settled and let a restart delete the batch journal while a worker waits for its fix request.
+
+Section 28 (The integrator builds stamped live candidates) stopped its review chain (the spiral detector) on the class "an ambiguous handoff record read as settled"; its redesign (`journal_step`, one rule for recovery and a failed begin) went through three plan passes, and the third, at `5ae9631ad`, returned these three in the same class. Under the watcher's steer they are filed here instead of a fourth pass. Fix them as one change in `journal_step`: a record is settled only on a complete, well-formed disposition, never on a state alone.
+
+- [ ] A missing attempt ID settles an unfinished rejection
+  - P2, plan pass at `5ae9631ad`, `scripts/overnight/integrate.py:1179-1190`
+  - Recommendation: For a pending rejection with ambiguous ownership, retain the journal unless the record positively identifies a different owner or a completed disposition. Cover a restart after the first rejection write with the attempt field removed and with it set to an empty string.
+- [ ] A legal pre-upgrade takeover can block every build
+  - P2, plan pass at `5ae9631ad`, `scripts/overnight/integrate.py:1179-1182`
+  - Recommendation: After checking for a pending intent, recognize a valid archive entry proving that the journaled attempt was superseded. Add a restart fixture containing the record the previous bus wrote for such a takeover.
+- [ ] Numeric overflow counts as proof that a fix request was delivered
+  - P2, plan pass at `5ae9631ad`, `scripts/overnight/integrate.py:1157-1161`
+  - Recommendation: Require a finite positive bus timestamp. Exercise an overflowing numeric literal through JSON decoding and restart, and assert that the journal survives.
+
+---
+
