@@ -957,11 +957,14 @@ def test_any_change_to_a_batch_path_after_the_rollback_keeps_the_claim(four_repo
     git(wt, "-c", "core.hooksPath=/dev/null", "commit", "-qm", f"a later {change}")
     git(primary, "update-ref", "refs/remotes/origin/main", git(wt, "rev-parse", "HEAD").stdout.strip())
     keys = _count_patch_ids(monkeypatch)
+    real_touched = bus._touched_paths_for_commit
+    monkeypatch.setattr(bus, "_touched_paths_for_commit", lambda *a: pytest.fail("read a pick's paths alone"))
     monkeypatch.chdir(primary)
     rc = bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "ci", "--reason", "red",
                    "--main-ref", "refs/remotes/origin/main", "--rolled-back", r, "--batch-base", b,
                    "--batch-tip", t, "--attempt", "a1", "--tree", str(wt)])
     assert rc == 2 and keys == [], (rc, keys)            # refused from the two path lists, nothing hashed
+    monkeypatch.setattr(bus, "_touched_paths_for_commit", real_touched)
     res = _reject(primary, hid, r, b, t)
     assert res.returncode == 2 and "un-reverted" in res.stderr, res.stderr
     hos, claims = _records(four_repo)

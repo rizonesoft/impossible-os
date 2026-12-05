@@ -508,10 +508,10 @@ def _clean_index_name(repo_root: Path, commit: str) -> str:
     return "staged-" + h.hexdigest()
 
 
-def _git_bytes(repo_root: Path, *args: str, timeout: float = 15) -> bytes:
+def _git_bytes(repo_root: Path, *args: str, timeout: float = 15, input: bytes | None = None) -> bytes:
     res = subprocess.run(
         ["git", "-C", str(repo_root), *args],
-        capture_output=True, timeout=timeout,
+        capture_output=True, timeout=timeout, input=input,
     )
     if res.returncode != 0:
         err = res.stderr.decode(errors="replace").strip() or res.stdout.decode(errors="replace").strip()
@@ -3151,9 +3151,19 @@ def _batch_paths_changed_since(repo_root: Path, b: str, t: str, since: str, tip:
     """After a proven rollback `since`, whether the tip differs from it on any non-generated path the batch `b..t`
     changed (bytes or mode). Any such change may carry the batch back, whole or in part, so it reads as live and
     the claim stays with main: a false refusal costs one manual look, a false release hands live work back."""
-    # A path a pick changed and a later batch commit changed back is not in the b..t diff, but the pick is.
-    paths = _changed_paths_in_range(repo_root, b, t).union(*(_touched_paths_for_commit(repo_root, c) for c in picks))
-    return bool((paths - generated) & _changed_paths_in_range(repo_root, since, tip))
+    after = _changed_paths_in_range(repo_root, since, tip) - generated
+    if not after:
+        return False
+    if after & _changed_paths_in_range(repo_root, b, t):
+        return True
+    if not picks:
+        return False
+    # A path a pick changed and a later batch commit changed back is not in the b..t diff, but the pick is:
+    # every pick's paths in one diff-tree read.
+    raw = _git_bytes(repo_root, "diff-tree", "--stdin", "--no-commit-id", "--root", "--no-renames", "-r",
+                     "--name-only", "-z", *_generated_pathspec(repo_root), input=("\n".join(picks) + "\n").encode())
+    touched = {x.decode("utf-8", errors="surrogateescape") for x in raw.split(b"\0") if x}
+    return bool(after & touched)
 
 
 def _unreverted_commits_on_tip(
