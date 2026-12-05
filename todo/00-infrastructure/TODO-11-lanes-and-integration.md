@@ -50,6 +50,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  28   |   §28   | The integrator builds stamped live candidates                              | §27                                       |  [ ]   |
 | ⭐  |  29   |   §29   | Section 26's open findings -- 5 left when its review chain stopped         | §26, §27                                  |  [ ]   |
 | ⭐  |  30   |   §30   | Section 27's open findings -- 13 left when its review chain stopped        | §27                                       |  [ ]   |
+| ⭐  |  31   |   §31   | Section 29's open findings -- 1 left when its review chain stopped         | §29                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -1234,6 +1235,21 @@ Section 27 (The lane bus serves an integrator checkout) stopped its review chain
 - [ ] Reject reads the two batch path lists twice when main moved past R on unrelated paths
   - P3, performance pass at `76d6c9079`, `scripts/lane_bus.py:4470-4472`
   - Recommendation: Seed `_unreverted_commits_on_tip`'s liveness cache with the early check's false result; assert `_batch_paths_changed_since` runs once in the unrelated-tail test.
+
+---
+
+## 31. Section 29's open findings
+
+> **Spawned-by:** section 29 (review)
+
+> **User impact:** The report's alignment cap blocks rollback recovery, and the other findings below, stay in the shipped code until this section lands.
+
+Section 29 (Section 26's open findings) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [x] The report's alignment cap blocks rollback recovery
+  - P2, round pass at `0ee375d70`, `scripts/lane_bus.py:2798-2802`
+  - Recommendation: Scope the report budget to deadline-bound calls or align sparse changes with a bounded algorithm that recovery can also use. Exercise integrate-rollback-begin with a hand-resolved pick and two widely separated edits.
+  - Fixed in 665f0595e: the cap and the start check bind only under `lane_bus.git_deadline`, which only `integrate.candidate_clock` sets, and no bus call runs under it outside the report's landing scan; `integrate-rollback-begin` and `integrate-done` align without a cap (`test_alignment_is_bounded_in_size_and_by_the_deadline`, two edits 2,998 lines apart).
 
 ---
 
