@@ -4649,12 +4649,14 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
         _refuse_archived(handoff, args.handoff_id, getattr(args, "attempt", None))
         _same_attempt(handoff, handoff_snapshot, args.handoff_id)
         _refuse_pending_requeue(handoff, args.handoff_id)
+        # Decided from the locked record first: a landing of this attempt already on record is the answer,
+        # whatever this call verified (another caller of the same attempt wrote it). Announced: returned as it is.
+        # Pending: its stored receipt is announced. Only with nothing landed does this call's own result count.
+        if handoff.get("state") == "landed" and handoff.get("notified_at") is not None:
+            print(json.dumps({"status": "landed", "handoff": handoff}))
+            return 0
         retry_notify_now = (handoff.get("state") == "landed" and handoff.get("notified_at") is None)
         if verify_error is not None and not retry_notify_now:
-            if handoff.get("state") == "landed":
-                # Another caller of this attempt landed and announced it: its receipt is the answer, unchanged.
-                print(json.dumps({"status": "landed", "handoff": handoff}))
-                return 0
             raise verify_error
         if not retry_notify and not retry_notify_now and (repo_root / ".git").exists():
             # Under the lock the landing is written in: the verification above was for main_sha only. A landing

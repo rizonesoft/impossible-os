@@ -1138,7 +1138,17 @@ def test_a_landing_recorded_while_verification_fails_is_still_announced(four_rep
     assert rc == 0 and ho["notified_at"] and ho["landed_note"] == "first caller" and ho["main_sha"] == "b" * 40
 
 
-def test_a_landing_announced_while_verification_fails_is_returned_unchanged(four_repo, monkeypatch):
+def _announce(fx, hid, note="first caller"):
+    """Another caller of the same attempt landed and announced it."""
+    _land_unnotified(fx, hid, note)
+    path = fx["state"] / "impossible-os" / "lanes" / "bus" / "handoffs.json"
+    data = json.loads(path.read_text())
+    data["handoffs"][hid]["notified_at"] = 123.0
+    path.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_a_landing_announced_meanwhile_is_returned_unchanged(four_repo, monkeypatch, capsys, verified):
     primary = four_repo["primary"]
     hid, _base, _head = _handoff(four_repo)
     wt = _integrator_tree(four_repo)
@@ -1146,20 +1156,43 @@ def test_a_landing_announced_while_verification_fails_is_returned_unchanged(four
     bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
     sent = []
 
-    def verify(*a, **k):                          # the other caller lands and announces it meanwhile
-        _land_unnotified(four_repo, hid, "first caller")
-        path = four_repo["state"] / "impossible-os" / "lanes" / "bus" / "handoffs.json"
-        data = json.loads(path.read_text())
-        data["handoffs"][hid]["notified_at"] = 123.0
-        path.write_text(json.dumps(data))
-        raise bus.BusError("main moved during verification")
+    def verify(*a, **k):
+        _announce(four_repo, hid)
+        if not verified:
+            raise bus.BusError("main moved during verification")
+        return "verified"
     monkeypatch.setattr(bus, "_verify_landing_in_main", verify)
+    monkeypatch.setattr(bus, "_post_message_once", lambda *a, **k: sent.append(a))
+    monkeypatch.chdir(primary)
+    stored = None
+    rc = bus.main(["--repo-root", str(primary), "integrate-done", hid, "--main-sha", tip, "--tree", str(wt),
+                   "--attempt", "a1"])
+    stored = _records(four_repo)[0][hid]
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert rc == 0 and sent == [] and stored["notified_at"] == 123.0 and stored["landed_note"] == "first caller"
+    assert out == {"status": "landed", "handoff": stored}             # the exact stored receipt
+
+
+def test_a_pending_notification_finished_meanwhile_is_not_sent_again(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, _base, _head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+    _land_unnotified(four_repo, hid, "first caller")                  # this call starts as a notification retry
+    real_load, sent, reads = bus._load_handoffs, [], []
+
+    def load(*a, **k):
+        reads.append(1)
+        if len(reads) == 2:                       # the final read: the other caller finished the notification
+            _announce(four_repo, hid)
+        return real_load(*a, **k)
+    monkeypatch.setattr(bus, "_load_handoffs", load)
     monkeypatch.setattr(bus, "_post_message_once", lambda *a, **k: sent.append(a))
     monkeypatch.chdir(primary)
     rc = bus.main(["--repo-root", str(primary), "integrate-done", hid, "--main-sha", tip, "--tree", str(wt),
                    "--attempt", "a1"])
-    ho = _records(four_repo)[0][hid]
-    assert rc == 0 and sent == [] and ho["notified_at"] == 123.0 and ho["landed_note"] == "first caller"
+    assert rc == 0 and sent == [] and len(reads) == 2 and _records(four_repo)[0][hid]["notified_at"] == 123.0
 
 
 @pytest.mark.parametrize("archived", [True, False])

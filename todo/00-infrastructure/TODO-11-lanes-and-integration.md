@@ -1294,7 +1294,7 @@ Section 27 (The lane bus serves an integrator checkout) stopped its review chain
 - [x] A git launch failure bypasses receipt recovery
   - P2, round 4 at `beb2fa78d`; fixed: an `OSError` from the verification is carried to the final lock with the rest (`test_a_landing_recorded_while_verification_fails_is_still_announced[launch]`).
 - [x] A completed notification makes a concurrent caller report failure
-  - P2, round 4 at `beb2fa78d`; fixed: a landing of the same attempt already announced is returned unchanged, with no second message (`test_a_landing_announced_while_verification_fails_is_returned_unchanged`).
+  - P2, round 4 at `beb2fa78d`, and round 5 at `b0139c35c` (a successful verification, and a pending notification finished meanwhile); fixed by deciding done's final lock from the locked record first: a landing of this attempt already announced is returned as it is, a pending one is announced from its receipt, and only with nothing landed does the call's own verification count (`test_a_landing_announced_meanwhile_is_returned_unchanged`, `test_a_pending_notification_finished_meanwhile_is_not_sent_again`).
 ---
 
 ## 31. Section 29's open findings
