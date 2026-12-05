@@ -925,12 +925,20 @@ def test_an_unrelated_commit_after_the_rollback_needs_no_merge_work(four_repo, m
     worker = set(git(primary, "rev-list", f"{ho['base_sha']}..{ho['head_sha']}").stdout.split())
     batch_commits = set(git(wt, "rev-list", f"{b}..{r}").stdout.split()) - worker   # a worker commit is hashed
     keys = _count_patch_ids(monkeypatch)
+    real_ok, own_checks = bus._git_ok, []
+
+    def git_ok(root, *args):
+        if args[:2] == ("merge-base", "--is-ancestor") and args[2] == _p:
+            own_checks.append(args)
+        return real_ok(root, *args)
+    monkeypatch.setattr(bus, "_git_ok", git_ok)
     monkeypatch.chdir(primary)
     rc = bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "ci", "--reason", "red",
                    "--main-ref", "refs/remotes/origin/main", "--rolled-back", r, "--batch-base", b,
                    "--batch-tip", t, "--attempt", "a1", "--tree", str(wt)])
     assert rc == 0 and merges == [], merges
     assert not {k[1] for k in keys} & batch_commits, keys     # the proven batch is not hashed again
+    assert own_checks == [], own_checks                       # the proof placed the recorded pick already
 
 
 @pytest.mark.parametrize("change", ["mode", "edit"])
@@ -973,3 +981,21 @@ def test_an_archived_attempt_is_stale_while_its_requeue_is_pending(four_repo, mo
     r = bus_cmd(primary, verb, hid, *args, "--tree", str(wt), "--attempt", "a1", check=False)
     assert r.returncode == 67, r.stderr
     assert _records(four_repo) == before
+
+
+def test_a_later_member_inside_the_batch_is_covered_by_the_proof(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, wt, b, p, t, r = _batch(four_repo)
+    path = four_repo["state"] / "impossible-os" / "lanes" / "bus" / "handoffs.json"
+    data = json.loads(path.read_text())
+    data["handoffs"][hid]["pre_integration_main_sha"] = p       # began on the candidate an earlier member left
+    path.write_text(json.dumps(data))
+    keys = _count_patch_ids(monkeypatch)
+    replays = []
+    monkeypatch.setattr(bus, "_unreverted_commits_on_tip", lambda *a, **k: replays.append(1) or [])
+    monkeypatch.chdir(primary)
+    rc = bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "ci", "--reason", "red",
+                   "--main-ref", "refs/remotes/origin/main", "--rolled-back", r, "--batch-base", b,
+                   "--batch-tip", t, "--attempt", "a1", "--tree", str(wt)])
+    assert rc == 0 and keys == [] and replays == [], (keys, replays)
+    assert _records(four_repo)[0][hid]["state"] == "rejected"

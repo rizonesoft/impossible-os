@@ -3162,12 +3162,28 @@ def _unreverted_commits_on_tip(
     reverted_at: str | None = None,
     batch: tuple[str, str] | None = None,
     generated: set[str] | None = None,
+    proven: set[str] | None = None,
 ) -> list[str]:
     """Return subset of tracked_shas that remain un-reverted on main_tip. With `reverted_at` (a proven
     rollback of the batch `b..t`), the tracked commits inside that batch start reverted there and only the
-    commits after it can make one live again."""
+    commits after it can make one live again. `proven` are the picks the rollback proof already placed in the
+    batch, under R on the tip: they are judged with the batch at once, with no check of their own."""
     if not tracked_shas:
         return []
+    proven = proven if reverted_at and batch else set()
+    batch_live: bool | None = None          # after a proven rollback: is any of the batch's change on the tip?
+
+    def batch_is_live() -> bool:
+        nonlocal batch_live
+        if batch_live is None:
+            batch_live = main_tip != reverted_at and _batch_paths_changed_since(
+                repo_root, batch[0], batch[1], reverted_at, main_tip, generated or set())
+        return batch_live
+
+    live: list[str] = [sha for sha in tracked_shas if sha in proven and batch_is_live()]
+    tracked_shas = [sha for sha in tracked_shas if sha not in proven]
+    if not tracked_shas:
+        return live
     start = range_start or tracked_shas[0]
     if _git_ok(repo_root, "merge-base", "--is-ancestor", start, main_tip):
         history = [
@@ -3176,9 +3192,7 @@ def _unreverted_commits_on_tip(
     else:
         history = []
     position = {c: i for i, c in enumerate(history)}
-    batch_live: bool | None = None          # after a proven rollback: is any of the batch's change on the tip?
     path_cache: dict[str, set[str]] = {}
-    live: list[str] = []
     for sha in tracked_shas:
         if not _git_ok(repo_root, "merge-base", "--is-ancestor", sha, main_tip):
             continue
@@ -3193,12 +3207,7 @@ def _unreverted_commits_on_tip(
             after_sha = iter([c for c in _git_output(
                 repo_root, "rev-list", "--reverse", f"{walk_from}..{main_tip}").splitlines() if c])
         if reverted_at and walk_from == reverted_at:
-            # A pick of the proven batch is live exactly when the batch's change is back on the tip, whatever
-            # commits brought it back (a revert of R, a nearby edit, a re-pick): judged once, by content.
-            if batch_live is None:
-                batch_live = main_tip != reverted_at and _batch_paths_changed_since(
-                    repo_root, batch[0], batch[1], reverted_at, main_tip, generated or set())
-            if batch_live:
+            if batch_is_live():             # a commit inside the batch shares the batch's judgement
                 live.append(sha)
             continue
         fwd = _commit_patch_id(repo_root, sha, reverse=False)
@@ -4453,8 +4462,9 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
                                        args.batch_base, args.batch_tip) if rolled_back else None)
         # The attempt began at B and the proof settles B..R: only commits after R are left to discover, and
         # with R at the tip there is nothing to discover or replay.
-        from_base = bool(reverted_at) and str(handoff_snapshot.get("pre_integration_main_sha") or "") == _git_output(
-            repo_root, "rev-parse", "--verify", f"{args.batch_base}^{{commit}}")
+        pre = str(handoff_snapshot.get("pre_integration_main_sha") or "")
+        from_base = bool(reverted_at) and bool(pre) and _is_ancestor(repo_root, args.batch_base, pre) \
+            and _is_ancestor(repo_root, pre, args.batch_tip)    # a later member begins inside the batch
         exact = from_base and scanned_tip == reverted_at
         discovered = [] if exact else _matching_handoff_commits_on_tip(
             repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map, since=reverted_at if from_base else None)
@@ -4466,6 +4476,7 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
                 reverted_at=reverted_at,
                 batch=(args.batch_base, args.batch_tip) if reverted_at else None,
                 generated=set(lane_map.get("generated") or []),
+                proven=set(int_shas) if reverted_at else None,
             )
             if live_shas:
                 raise BusError(
