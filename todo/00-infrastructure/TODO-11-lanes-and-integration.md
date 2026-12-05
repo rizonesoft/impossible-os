@@ -1088,32 +1088,90 @@ Implements the bus half of [§24](#24-the-scripted-integrator-lands-live-batches
 
 Implements the build half of [§24](#24-the-scripted-integrator-lands-live-batches)'s plan: the attempt journal before the first begin, the per-member chain, the disposable receipt copy for the stamp hook, and isolation on stamped subsets.
 
-- [ ] Per handoff, before the next pick: `integrate-begin`, `integrate-record`, `integrate-import`, stamps at its own integrated tip, plan sync, commit
+- [x] Per handoff, before the next pick: `integrate-begin`, `integrate-record`, `integrate-import`, stamps at its own integrated tip, plan sync, commit
   - A conflicting pick is rejected with a `fix_request` naming the `origin/main` tip to rebase onto; a pick that lands but whose chain the import refuses stays on main, which reviews the section itself (design spec part 3 step 2).
-- [ ] A legitimate import refusal has no review owner or continuation
+- [x] A legitimate import refusal has no review owner or continuation
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:797`
   - Recommendation: Specify distinct outcomes for lock contention, manifest damage and a non-transferable chain. Preserve a reachable candidate and main-owned claim, route the required repair or review, and resume stamping from the verified placement.
-- [ ] A failure introduced by stamping repeats without isolating the failing member
+  - Fixed: 75 requeues, 65 and every other import refusal defer to main with the bus error as detail (`Live.member`).
+- [x] A failure introduced by stamping repeats without isolating the failing member
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:795-798`
   - Recommendation: On a conclusive final-tier failure, isolate using the full pick, record, import, stamp and sync sequence for each subset. Confirm the failing member, retain its artifact, and verify the remaining stamped candidate before push.
-- [ ] The first stamp needs receipts that the dry run never installs
+  - Fixed: a red candidate is isolated on subsets rebuilt through the whole stamped chain (`Live.assemble`).
+- [x] The first stamp needs receipts that the dry run never installs
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:796-797`
   - Recommendation: Pass the explicit picked range to import validation and materialize its verified rows, transcripts, and statuses in a candidate-local manifest before each stamp commit. Exercise the unmodified stamp hook on a fresh two-worktree fixture and on a rebuilt subset.
-- [ ] The next worktree reset deletes the published receipt placement
+  - Fixed: every row imported from the handoff is copied into the candidate's review manifest; the real gate judges the stamp there.
+- [x] The next worktree reset deletes the published receipt placement
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:795-799`
   - Recommendation: Separate disposable candidate evidence from the durable published placement. Persist the verified import where main's receipt readers can resolve it, and test that the landed stamp's evidence remains readable after the next worktree reset.
-- [ ] The first stamped candidate can fail the cleanliness check on its own receipts
+  - Fixed: the import publishes into main's manifest; the candidate copy is disposable.
+- [x] The first stamped candidate can fail the cleanliness check on its own receipts
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:795-798`
   - Recommendation: Make the verified review placement a read-only input to candidate checks and teach the cleanliness check to distinguish that exact path from unexpected ignored files. Exercise the real cleanliness check after import and again after reset.
-- [ ] A kill after begin can strand a handoff before the first push journal exists
+  - Fixed: the copy and any hook output are removed before the checks run.
+- [x] A kill after begin can strand a handoff before the first push journal exists
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:796-800`
   - Recommendation: Persist the selected IDs, worker heads, base and integrator attempt before the first begin. Reconcile that attempt before resetting the worktree or selecting ready work. Test termination immediately after begin and before any candidate SHA exists.
-- [ ] A private manifest splits the evidence used by the integrator and main
+  - Fixed: `batch.json` is written before the first begin and settled first on the next start.
+- [x] A private manifest splits the evidence used by the integrator and main
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:795-797`
   - Recommendation: Define which manifest owns main's review history. Check its native and damaged rows under the section lock, install the verified placement for the candidate hook, and publish the landed placement where main's existing readers resolve it. Verify both checkouts after reset.
-- [ ] Commit: `"overnight: the integrator builds stamped live candidates"`
+  - Fixed: main's manifest owns the history; the candidate holds a copy only while it commits.
+- [x] Commit: `"overnight: the integrator builds stamped live candidates"`
+
+> **Plan (2026-12-05, fourth revision):**
+> - `integrate.py build` (the live half, still refused until the shadow record passes, and never pushing: pushing is [§24](#24-the-scripted-integrator-lands-live-batches)) takes the instance lock, reconciles any journal, then builds one stamped candidate.
+> - Reconcile first: `state/batch.json` (atomic write) names an attempt, its base and its members with their worker heads. A member with a pending requeue intent on that attempt has the same verb re-issued with the intent's own route, kind, reason, detail and solo flag, which finishes it; a member still `integrating` on that attempt is returned with `integrate-requeue --attempt`, keeping its `solo` flag (67 means it already moved on and counts as settled); a member left `rejected` on that attempt with its notification pending has `integrate-reject --tree --attempt` replayed, which reuses the stored stage, reason and artifact and sends one fix request. The journal is removed only when every member is settled. Nothing was pushed in this section, so every journaled member is requeued.
+> - Selection: ready handoffs without `route: main`, oldest first, at most six; a `solo` handoff is never built beside another (when the oldest is solo it is built alone, otherwise solo ones wait). A plain pass assembles them on the base (as the shadow cycle does) only to find conflicts: a member that conflicts alone on the base is rejected from ready with stage `conflict` and a reason naming the base tip to rebase onto; one that conflicts only with an earlier pick is left ready for the next cycle.
+> - The journal is written before the first begin. Per member, in order: `integrate-begin --tree --attempt --base`, cherry-pick, `integrate-record --shas` (the commits the pick made) `--tree --attempt`, `integrate-import --tree --attempt` (begin, record, import and a rejection of an integrating member pass `--tree --attempt`; requeue and defer pass `--attempt`, requeue adding `--solo` for a solo member); then every row main's manifest holds as imported from this handoff (plan, the completion a reconciliation answers, and the passes at `moved_to`, in manifest order) is copied into the candidate's ignored review manifest, the section is stamped (implementation-order box, `Verified:` and `Quality reviewed:` lines counting the imported passes by kind), `todo-plan.py --sync` runs from the candidate, and the stamp is committed through the candidate's own `.githooks`.
+> - A member whose step fails is undone to the commit before its pick: import 75 (a held review lock) requeues it, 65 defers it `--kind manifest-damage` and any other import refusal defers it `--kind chain` (both route it to main, with a non-empty `--reason` and the bus's own error text, which names a damaged line, as `--detail`); a stamp that cannot be written, a plan sync that reports a problem, or a refused stamp commit rejects it with stage `stamp` and the output as the artifact; a pick that conflicts in the chain requeues it; a record refusal the bus reports as its own decision (class `BusError`: a pick it cannot match to the worker's commits, such as an empty commit left by a change the base already holds) rejects it with stage `record` and a reason naming the base to rebase onto, so the same base is never retried; a record that failed on a read (a timeout, a launch failure) requeues it with no fix request.
+> - After the last stamp the candidate is restored to its HEAD and cleaned (the disposable review copy and any hook output go), so the tier sees exactly the committed candidate and the cleanliness check needs no exemption.
+> - The tier runs over the whole candidate diff from the base. On red, the shadow halving runs with assembly replaced by the full stamped chain for each subset (same attempt: begin keeps it, record adds the new picks, import places the same jobs on them). A confirmed failure is rejected with stage `verify` and its artifact; members left out for any other reason are requeued.
+> - The members that pass stay `integrating` with the journal marked `built` and the candidate commit, which [§24](#24-the-scripted-integrator-lands-live-batches) pushes; until then the next start requeues them.
 
 **Test checkpoint:** on a fixture bus and remote, a batch of three (one conflicting, one whose stamp breaks the plan check, one clean) builds one stamped candidate holding only the clean member, rejects the conflict with a fix request naming the base, and a kill right after the first begin is requeued by the next start.
+
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_integrate_live.py`, with `test_integrate.py` beside it in `scripts/overnight/tests/run-all.sh`.
+
+- [x] The first clean pick cannot be recorded
+  - P1, plan pass at `cba399547`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1120`
+  - Recommendation: Pass the journaled attempt ID and checkout to record, import, and rejection of an integrating member, including during subset rebuilds. Run the clean-member checkpoint through the real bus CLI.
+  - Fixed: the plan names `--tree --attempt` on record, import and every rejection of an integrating member.
+- [x] The receipt filter drops the completion that a reconciliation answers
+  - P2, plan pass at `cba399547`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1120-1121`
+  - Recommendation: Materialize the complete ordered set of jobs reported by the successful import, preserving the companion completion and its transcript and status references. Exercise the real stamp hook with reconciliation as the final pass.
+  - Fixed: every row imported from the handoff is copied in manifest order, so the companion completion stays beside its reconciliation.
+- [x] Restart can discard the journal during an unfinished deferral
+  - P2, plan pass at `cba399547`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1118`
+  - Recommendation: Finish pending bus intents with the existing reaper before matching active attempts. Remove the journal only after each member has a settled disposition. Test a kill after the first durable defer write and verify that restart restores the intended route and lease.
+  - Fixed: reconcile re-issues the pending intent with its own parameters and removes the journal only when every member is settled.
+- [x] Selection and recovery ignore the handoff’s solo flag
+  - P2, plan pass at `cba399547`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1118-1119`
+  - Recommendation: Keep solo members out of multi-member candidates and preserve their solo flag across unfinished-build recovery and retryable requeues. Verify that a solo handoff still builds alone after a restart with another handoff ready.
+  - Fixed: a solo handoff is built alone, and every requeue the integrator issues keeps its solo flag.
+
+- [x] Requeue and defer reject the planned checkout argument
+  - P2, plan pass at `cba399547`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1120-1121`
+  - Recommendation: Specify arguments per verb. Use `--tree --attempt` for begin, record, import and integrating reject. Use `--attempt` for requeue and defer, with `--solo` only on requeue. Exercise the three import refusal outcomes through the real CLI.
+  - Fixed: the plan names the arguments per verb; requeue and defer take `--attempt` only.
+- [x] Restart misses a partially written rejection
+  - P2, plan pass at `cba399547`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1118`
+  - Recommendation: Replay `integrate-reject` with the matching attempt and checkout when a journaled rejection has a pending notification. The verb already reuses the stored stage, reason and artifact. Verify recovery after the first durable rejection write, including delivery of exactly one fix request.
+  - Fixed: reconcile replays a journaled rejection whose notification is pending.
+- [x] A redundant pick can retry forever at record
+  - P2, plan pass at `cba399547`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1120-1121`
+  - Recommendation: Give a deterministic record mismatch a terminal disposition for this attempt. Undo the member and return it to the worker with the base and a rebase request, or defer it to main for reconciliation. Cover a two-commit handoff whose first change is already on the base.
+  - Fixed: a record refusal rejects the member with a rebase request naming the base.
+
+- [x] Both import deferrals omit the required --reason
+  - P2, plan pass at `cba399547`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1120-1121`
+  - Recommendation: Specify a nonempty `--reason` for both calls. For exit 65, pass the reported manifest path and line in `--detail`. Exercise both commands through the real parser and verify the persisted `route: main` and damage location.
+  - Fixed: both deferrals pass a non-empty `--reason` and the bus error text as `--detail`.
+- [x] A record timeout can trigger a false rebase request
+  - P2, plan pass at `cba399547`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1121`
+  - Recommendation: Give a verified record mismatch a distinct machine-readable outcome and reject only on that outcome. Keep read failures and timeouts recoverable through the journal. Verify that a record timeout sends no fix request while a redundant pick still requests a rebase.
+  - Fixed: only a record refusal of class `BusError` rejects; a timeout or launch failure requeues.
 
 ---
 

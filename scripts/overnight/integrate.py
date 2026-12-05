@@ -6,6 +6,7 @@ Design: docs/specs/2026-12-02-scripted-integrator-design.md. This file holds the
 
     integrate.py cycle            one shadow cycle: pick, check, record a verdict per handoff; nothing shared moves
     integrate.py cycle --live     refused (exit 3) until the shadow record passes
+    integrate.py build            once the record passes: one stamped candidate from the ready handoffs (no push)
     integrate.py report [--json]  the shadow record compared with the runner's outcomes, and whether it passes
 
 A shadow cycle reads the lane bus and never writes it, never pushes, and runs candidate checks in a bwrap
@@ -1007,6 +1008,389 @@ def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int
 
 # --------------------------------------------------------------------------------------------------------- main
 
+# --------------------------------------------------------------------------------------------- the live build
+JOURNAL = "batch.json"
+REVIEWS = ".claude/overnight/reviews"     # the candidate's ignored review directory: a disposable copy for the hook
+BUS_SECS = 600                            # one bus verb (an import copies transcripts under the section lock)
+BUS_RETRY, BUS_DAMAGE, BUS_CHAIN, BUS_STALE = 75, 65, 66, 67
+STAMP_LINE = re.compile(r"^\s{0,3}>\s*\*\*(Verified|Quality reviewed):\*\*", re.M)
+KINDS = ("plan", "round", "performance", "completion", "reconciliation")
+
+
+class BusRefused(Exception):
+    """A bus verb exited non-zero: `code` its exit status, `cls` the error class it printed, `text` its error."""
+
+    def __init__(self, code: int, cls: str, text: str):
+        super().__init__(f"{cls or 'error'} ({code}): {text}")
+        self.code, self.cls, self.text = code, cls, text
+
+
+def bus(repo: Path, *args: str) -> dict:
+    """One lane bus verb, run as the primary checkout's own script from the primary checkout (the bus authorizes
+    the orchestrator by its working directory). Its JSON on success; BusRefused otherwise."""
+    try:
+        r = subprocess.run([sys.executable, str(repo / "scripts" / "lane_bus.py"), "--repo-root", str(repo), *args],
+                           cwd=repo, capture_output=True, text=True, timeout=BUS_SECS)
+    except subprocess.TimeoutExpired as exc:
+        raise BusRefused(2, "TimeoutExpired", f"the bus did not answer in {BUS_SECS}s") from exc
+    except OSError as exc:
+        raise BusRefused(2, type(exc).__name__, str(exc)) from exc
+    if r.returncode != 0:
+        cls, text = "", (r.stderr or r.stdout).strip()
+        try:
+            err = json.loads(r.stderr.strip().splitlines()[-1])
+            cls, text = str(err.get("class") or ""), str(err.get("error") or text)
+        except (ValueError, IndexError, AttributeError):
+            pass                                # fail-direction: an unreadable error is no BusError, so never a fix request
+        raise BusRefused(r.returncode, cls, text[:2000])
+    try:
+        return json.loads(r.stdout or "{}")
+    except ValueError:
+        return {}
+
+
+def read_journal(state: Path) -> dict | None:
+    path = state / JOURNAL
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise Refused(f"the batch journal {path} is unreadable ({exc}); it needs a person") from None
+    if not isinstance(data, dict) or not data.get("attempt") or not isinstance(data.get("members"), list):
+        raise Refused(f"the batch journal {path} is malformed; it needs a person")
+    return data
+
+
+def write_journal(state: Path, data: dict) -> None:
+    """Atomic: the journal is either the old one or the new one, never a torn write."""
+    state.mkdir(parents=True, exist_ok=True)
+    tmp = state / (JOURNAL + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=1, sort_keys=True)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, state / JOURNAL)
+
+
+def section_bounds(text: str, section: str) -> tuple[int, int] | None:
+    """The [start, end) offsets of `## <section>.` in a TODO, its trailing `---` separator excluded."""
+    m = re.search(rf"^## {re.escape(str(section))}\. .*$", text, re.M)
+    if not m:
+        return None
+    nxt = re.search(r"^## \d+\. ", text[m.end():], re.M)
+    end = m.end() + nxt.start() if nxt else len(text)
+    body = text[m.start():end]
+    sep = re.search(r"\n---\s*\n\s*$", body)
+    return m.start(), (m.start() + sep.start() + 1) if sep else end
+
+
+def stamp_text(text: str, section: str, verified: str, quality: str) -> str:
+    """The TODO with section `section` stamped: its implementation-order box flipped to [x] and the two stamp
+    lines appended to its body. ValueError when the section, its row or an open box is missing, or when the
+    section already carries a stamp (a handoff stamps a section once)."""
+    bounds = section_bounds(text, section)
+    if bounds is None:
+        raise ValueError(f"no section {section} in the TODO")
+    start, end = bounds
+    if STAMP_LINE.search(text[start:end]):
+        raise ValueError(f"section {section} already carries a stamp")
+    row = re.compile(rf"^(\|[^\n]*\|\s*§{re.escape(str(section))}\s*\|[^\n]*\|\s*)\[[ /]\](\s*\|\s*)$", re.M)
+    rows = list(row.finditer(text[:start]))
+    if len(rows) != 1:
+        raise ValueError(f"section {section} has {len(rows)} open implementation-order rows, not one")
+    r = rows[0]
+    body = text[start:end].rstrip("\n") + f"\n\n> **Verified:** {verified}\n> **Quality reviewed:** {quality}\n\n"
+    text = text[:start] + body + text[end:]
+    return text[:r.start()] + r.group(1) + "[x]" + r.group(2) + text[r.end():]
+
+
+class Live(Cycle):
+    """The live build (section 28 of the lanes roadmap): one stamped candidate from the ready handoffs, built in
+    the integrator's own worktree through the bus verbs. It never pushes; the journal hands the built candidate
+    to the push (section 24), and until that exists the next start returns every journaled member."""
+
+    def __init__(self, repo: Path, wt: Path, state: Path, sandbox, runner=None,
+                 budget: float = verify_tier.DEFAULT_BUDGET, commit_hooks: Path | None = None,
+                 plan_sync: list[str] | None = None, today: str | None = None):
+        super().__init__(repo, wt, state, sandbox, runner=runner, budget=budget)
+        self.commit_hooks = commit_hooks           # None: the candidate's own .githooks
+        self.plan_sync = plan_sync or [sys.executable, "scripts/todo-plan.py", "--sync", "--quiet"]
+        self.today = today or time.strftime("%Y-%m-%d")
+        self.attempt = ""
+        self.settled: dict[str, str] = {}          # member id -> the disposition the bus took
+        self.outcomes: list[dict] = []
+
+    # -- the record: live outcomes go to the run log, never the shadow ledger
+    def record(self, handoff: dict, verdict: str, reason: str, members: list[dict], **extra) -> None:
+        obs = {"handoff": handoff["id"], "verdict": verdict, "reason": reason,
+               "members": [m["id"] for m in members], **extra}
+        self.outcomes.append(obs)
+        log(self.state, f"live {handoff['id']} {verdict} ({reason}) on {self.base[:12]} with {obs['members']}")
+
+    # -- bus dispositions
+    def _requeue(self, h: dict, reason: str) -> None:
+        args = ["integrate-requeue", h["id"], "--attempt", self.attempt, "--reason", reason]
+        if h.get("solo"):
+            args.append("--solo")
+        bus(self.repo, *args)
+        self.settled[h["id"]] = "requeued"
+
+    def _defer(self, h: dict, kind: str, exc: BusRefused) -> None:
+        bus(self.repo, "integrate-defer", h["id"], "--attempt", self.attempt, "--kind", kind,
+            "--reason", f"integrate-import refused ({exc.code}): main reviews the section", "--detail", exc.text)
+        self.settled[h["id"]] = f"deferred:{kind}"
+
+    def _reject(self, h: dict, stage: str, reason: str, artifact: str | None = None, begun: bool = True) -> None:
+        args = ["integrate-reject", h["id"], "--stage", stage, "--reason", reason]
+        if artifact:
+            args += ["--artifact", artifact]
+        if begun:
+            args += ["--attempt", self.attempt, "--tree", str(self.wt)]
+        bus(self.repo, *args)
+        self.settled[h["id"]] = f"rejected:{stage}"
+
+    def _artifact(self, h: dict, stage: str, text: str) -> str:
+        d = self.state / "artifacts"
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / f"{h['id']}-{stage}-{time.strftime('%Y%m%dT%H%M%S')}.log"
+        path.write_text(text, encoding="utf-8")
+        return str(path)
+
+    # -- reconciling a journal a killed build left
+    def reconcile(self) -> None:
+        j = read_journal(self.state)
+        if j is None:
+            return
+        attempt, hos, unsettled = str(j["attempt"]), read_handoffs(self.repo), []
+        self.attempt = attempt
+        for m in j["members"]:
+            h = hos.get(str(m.get("id")))
+            if not h:
+                continue
+            intent = h.get("requeue_intent") or {}
+            try:
+                if intent.get("attempt") == attempt and intent.get("route") == "main":
+                    bus(self.repo, "integrate-defer", h["id"], "--attempt", attempt, "--kind",
+                        str(intent.get("defer_reason")), "--reason", str(intent.get("reason") or "deferred"),
+                        "--detail", str(intent.get("detail") or ""))
+                elif intent.get("attempt") == attempt:
+                    bus(self.repo, "integrate-requeue", h["id"], "--attempt", attempt, "--reason",
+                        str(intent.get("reason") or ""), *(["--solo"] if intent.get("solo") else []))
+                elif h.get("state") == "integrating" and h.get("attempt") == attempt:
+                    bus(self.repo, "integrate-requeue", h["id"], "--attempt", attempt, "--reason",
+                        "the integrator restarted before the batch was pushed", *(["--solo"] if h.get("solo") else []))
+                elif h.get("state") == "rejected" and h.get("attempt") == attempt and h.get("notified_at") is None:
+                    bus(self.repo, "integrate-reject", h["id"], "--stage", str(h.get("reject_stage") or "stamp"),
+                        "--reason", str(h.get("reject_reason") or "rejected"), "--attempt", attempt,
+                        "--tree", str(self.wt))
+            except BusRefused as exc:
+                if exc.code != BUS_STALE:              # stale: the member already moved on, which settles it
+                    unsettled.append(f"{h['id']}: {exc}")
+        if unsettled:
+            raise Refused(f"the journal of attempt {attempt} could not be settled: {'; '.join(unsettled)}")
+        (self.state / JOURNAL).unlink()
+        log(self.state, f"reconciled attempt {attempt}: {len(j['members'])} member(s) returned")
+
+    # -- one member through the stamped chain
+    def _head(self) -> str:
+        return git(self.wt, "rev-parse", "HEAD").stdout.strip()
+
+    def _undo(self, sha: str) -> None:
+        git(self.wt, "cherry-pick", "--abort", check=False)
+        git(self.wt, "reset", "--quiet", "--hard", sha)
+
+    def member(self, h: dict) -> bool:
+        """Begin, pick, record, import, copy the rows, stamp, sync the plan and commit one handoff on the
+        candidate's tip. True when its stamp commit is on HEAD; otherwise the candidate is back where it was and
+        the bus holds the member's disposition."""
+        hid, prev = h["id"], self._head()
+        try:
+            bus(self.repo, "integrate-begin", hid, "--tree", str(self.wt), "--attempt", self.attempt,
+                "--base", self.base)
+        except BusRefused as exc:
+            self.settled[hid] = f"not begun: {exc}"
+            log(self.state, f"live {hid} not begun: {exc}")
+            return False
+        try:
+            if not pick(self.wt, h, self.hooks):
+                self._requeue(h, "conflicts with an earlier pick in the batch")
+                return False
+        except PickError as exc:
+            self._undo(prev)
+            self._requeue(h, str(exc))
+            return False
+        shas = git(self.wt, "rev-list", "--reverse", f"{prev}..HEAD").stdout.split()
+        try:
+            if not shas:
+                raise BusRefused(2, "BusError", "the pick made no commit")
+            bus(self.repo, "integrate-record", hid, "--shas", ",".join(shas), "--tree", str(self.wt),
+                "--attempt", self.attempt)
+        except BusRefused as exc:
+            self._undo(prev)
+            if exc.cls == "BusError":                  # the bus's own decision: these picks are not the change
+                self._reject(h, "record", f"the picks on {self.base[:12]} are not the reviewed change ({exc.text}); "
+                             f"rebase onto {self.base} and hand off again")
+            else:                                      # a read failed: nothing was decided against the worker
+                self._requeue(h, f"integrate-record failed on a read: {exc}")
+            return False
+        try:
+            imp = bus(self.repo, "integrate-import", hid, "--tree", str(self.wt), "--attempt", self.attempt)
+        except BusRefused as exc:
+            self._undo(prev)
+            if exc.code == BUS_RETRY:
+                self._requeue(h, f"integrate-import must wait: {exc.text}")
+            else:
+                self._defer(h, "manifest-damage" if exc.code == BUS_DAMAGE else "chain", exc)
+            return False
+        return self._stamp(h, prev, str(imp.get("moved_to") or shas[-1]))
+
+    def _stamp(self, h: dict, prev: str, moved_to: str) -> bool:
+        hid, todo, section = h["id"], str(h.get("todo_file") or ""), str(h.get("section") or "")
+        rows = self._imported_rows(hid)
+        counts = {k: len({r.get("jobId") for r in rows if r.get("kind") == k}) for k in KINDS}
+        quality = (f"{self.today} | Codex manifest rows imported from handoff `{hid}`: "
+                   + ", ".join(f"{k} {counts[k]}" for k in KINDS if counts[k]))
+        verified = (f"{self.today} | commit `{moved_to[:9]}` | integrated by the scripted integrator from handoff "
+                    f"`{hid}` ({h.get('lane') or 'a worker lane'}), the reviewed range "
+                    f"`{str(h.get('base_sha'))[:9]}..{str(h.get('head_sha'))[:9]}` carried by integrate-import")
+        path = self.wt / todo
+        try:
+            path.write_text(stamp_text(path.read_text(encoding="utf-8"), section, verified, quality),
+                            encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            self._undo(prev)
+            self._reject(h, "stamp", f"{todo} section {section} cannot be stamped: {exc}")
+            return False
+        manifest = self.wt / REVIEWS / "manifest.jsonl"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        with open(manifest, "a", encoding="utf-8") as fh:   # the hook reads the section's receipts at this root
+            fh.writelines(json.dumps(r, sort_keys=True) + "\n" for r in rows)
+        sync = subprocess.run(self.plan_sync, cwd=self.wt, capture_output=True, text=True, timeout=GIT_SECS)
+        if sync.returncode != 0:
+            self._undo(prev)
+            art = self._artifact(h, "plan", sync.stdout + sync.stderr)
+            self._reject(h, "stamp", f"the plan check refuses the stamp of {todo} section {section}", art)
+            return False
+        git(self.wt, "add", "-u")
+        hooks = self.commit_hooks or (self.wt / ".githooks")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SKIP_")}   # no inherited opt-out
+        c = subprocess.run(["git", "-c", f"core.hooksPath={hooks}", "commit", "-q", "-m",
+                            f"integrator: stamp {todo} section {section} (handoff {hid})"],
+                           cwd=self.wt, capture_output=True, text=True, timeout=GIT_SECS, env=env)
+        if c.returncode != 0:
+            self._undo(prev)
+            art = self._artifact(h, "commit", c.stdout + c.stderr)
+            self._reject(h, "stamp", f"the commit gates refuse the stamp of {todo} section {section}", art)
+            return False
+        git(self.wt, "reset", "--quiet", "--hard", "HEAD")   # a post-commit hook's tracked edits are not the candidate
+        return True
+
+    def _imported_rows(self, hid: str) -> list[dict]:
+        """Every row main's manifest holds as imported from `hid`, in manifest order (the plan, a completion its
+        reconciliation answers, and the passes at the integrated tip)."""
+        out = []
+        try:
+            lines = (self.repo / REVIEWS / "manifest.jsonl").read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return out
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue                       # an unreadable line: the import already judged whether it is this one
+            if isinstance(row, dict) and row.get("imported_from") == hid:
+                out.append(row)
+        return out
+
+    # -- assembling: the full stamped chain, for the first candidate and every isolated subset
+    def assemble(self, members: list[dict]) -> tuple[list[dict], list[dict]]:
+        reset(self.repo, self.wt, self.base)
+        kept = [h for h in members if h["id"] not in self.settled and self.member(h)]
+        git(self.wt, "clean", "-ffdxq")      # the disposable review copy and any hook output go before a check
+        return kept, [h for h in members if h not in kept]
+
+    def paths(self, members: list[dict]) -> list[str]:
+        """The candidate's whole change from the base: the picks and their stamps."""
+        diff = git(self.wt, "diff", "--no-renames", "--name-only", "-z", self.base, "HEAD", timeout=PATHS_SECS).stdout
+        return list(dict.fromkeys(verify_tier._nul_paths(diff)))
+
+    # -- the build
+    def select(self, ready: list[dict]) -> list[dict]:
+        fresh = sorted((h for h in ready if h.get("route") != "main"), key=lambda h: float(h.get("created_at") or 0))
+        if fresh and fresh[0].get("solo"):
+            return fresh[:1]                   # a solo handoff is built alone
+        return [h for h in fresh if not h.get("solo")][:BATCH_MAX]
+
+    def build(self, ready: list[dict]) -> dict:
+        self.reconcile()
+        self.base = fetch_base(self.repo, self.wt)
+        ensure_worktree(self.repo, self.wt, self.base)
+        if self.sandbox == "auto":
+            self.sandbox = sandbox_argv(self.repo, self.wt, state=self.state)
+        self.hooks.mkdir(parents=True, exist_ok=True)
+        batch = self.select(ready)
+        if not batch:
+            reset(self.repo, self.wt, self.base)
+            return {"base": self.base, "candidate": None, "members": [], "outcomes": []}
+        applied, conflicts = Cycle.assemble(self, batch)      # plain picks: only to find the conflicts
+        for h in conflicts:
+            if Cycle.assemble(self, [h])[1]:
+                self._reject(h, "conflict", f"conflicts with main at {self.base}: rebase onto {self.base} and "
+                             "hand off again", begun=False)
+            else:
+                self.record(h, "interaction", "conflicts only with an earlier pick", batch)
+        if not applied:
+            reset(self.repo, self.wt, self.base)
+            return {"base": self.base, "candidate": None, "members": [], "outcomes": self.outcomes}
+        self.attempt = f"{time.strftime('%Y%m%dT%H%M%S')}-{os.urandom(4).hex()}"
+        write_journal(self.state, {"attempt": self.attempt, "base": self.base, "phase": "building",
+                                   "members": [{"id": h["id"], "head_sha": h.get("head_sha"),
+                                                "solo": bool(h.get("solo"))} for h in applied]})
+        remaining, _ = self.assemble(applied)
+        while remaining:
+            r = self.check(remaining, assembled=True)
+            if r["status"] == "green":
+                for h in remaining:
+                    self.record(h, "land", "checks green", remaining)
+                break
+            if r["status"] == "inconclusive":
+                for h in remaining:
+                    self.record(h, "inconclusive", r.get("why") or "", remaining)
+                remaining = []
+                break
+            suspect, stop = self._first_failing(remaining, r)
+            if stop:
+                for h in remaining:
+                    self.record(h, "inconclusive", stop, remaining)
+                remaining = []
+                break
+            remaining = [h for h in remaining if h["id"] != suspect["id"]]
+            if remaining:
+                remaining, _ = self.assemble(remaining)   # the next round checks exactly the kept stamped chain
+        verdicts = {o["handoff"]: o for o in self.outcomes}
+        for h in applied:
+            if h["id"] in self.settled or (remaining and h in remaining):
+                continue
+            o = verdicts.get(h["id"]) or {}
+            if o.get("verdict") == "fail":
+                self._reject(h, "verify", f"fails {o.get('label')} on {self.base[:12]}", o.get("artifact"))
+            else:
+                self._requeue(h, f"left out of the candidate: {o.get('reason') or 'not built'}")
+        if not remaining:
+            reset(self.repo, self.wt, self.base)
+            (self.state / JOURNAL).unlink(missing_ok=True)
+            return {"base": self.base, "candidate": None, "members": [], "outcomes": self.outcomes}
+        candidate = self._head()
+        write_journal(self.state, {"attempt": self.attempt, "base": self.base, "phase": "built",
+                                   "candidate": candidate,
+                                   "members": [{"id": h["id"], "head_sha": h.get("head_sha"),
+                                                "solo": bool(h.get("solo"))} for h in applied],
+                                   "landing": [h["id"] for h in remaining]})
+        return {"base": self.base, "candidate": candidate, "members": [h["id"] for h in remaining],
+                "outcomes": self.outcomes}
+
+
 def unwind_on_sigterm() -> None:
     """SIGTERM raises SystemExit, so a stopped cycle unwinds like Ctrl-C: the running git group is ended and
     reaped before the cycle lock is released, instead of the process dying with git still writing."""
@@ -1022,6 +1406,8 @@ def main(argv: list[str] | None = None) -> int:
     cy = sub.add_parser("cycle")
     cy.add_argument("--live", action="store_true")
     cy.add_argument("--worktree", type=Path)
+    bd = sub.add_parser("build")
+    bd.add_argument("--worktree", type=Path)
     rp = sub.add_parser("report")
     rp.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
@@ -1037,7 +1423,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _main(args, state: Path, repo: Path) -> int:
-    if args.cmd == "report" or getattr(args, "live", False):
+    if args.cmd in ("report", "build") or getattr(args, "live", False):
         try:
             rec = _compare(state, repo)
         except BlockingIOError:
@@ -1055,7 +1441,9 @@ def _main(args, state: Path, repo: Path) -> int:
                 why = f": {r['why']}" if r.get("why") else ""
                 print(f"  {r['handoff']}: {r['result']} ({r.get('verdict')} against {r['outcome']}){why}")
         return 0 if rec["passes"] else 1
-    if args.live:
+    if args.cmd == "build" or args.live:
+        if args.cmd == "build" and rec["passes"]:
+            return _build(args, state, repo)
         print(f"integrate: live mode is refused until the shadow record passes "
               f"({rec['counted']}/{rec['needed']} counted, {len(rec['disagreements'])} disagreement(s))",
               file=sys.stderr)
@@ -1067,6 +1455,18 @@ def _main(args, state: Path, repo: Path) -> int:
             cycle = Cycle(repo, wt, state, "auto")
             made = cycle.run(ready)
             print(json.dumps({"base": cycle.base, "observations": made}, sort_keys=True))
+            return 0
+    except BlockingIOError:
+        print("integrate: another integrator holds the lock", file=sys.stderr)
+        return EXIT_BUSY
+
+
+def _build(args, state: Path, repo: Path) -> int:
+    wt = (args.worktree or default_worktree(repo)).absolute()
+    try:
+        with single_instance(state):
+            ready = [h for h in read_handoffs(repo).values() if h.get("state") == "ready"]
+            print(json.dumps(Live(repo, wt, state, "auto").build(ready), sort_keys=True))
             return 0
     except BlockingIOError:
         print("integrate: another integrator holds the lock", file=sys.stderr)
