@@ -948,7 +948,7 @@ def test_an_unrelated_commit_after_the_rollback_needs_no_merge_work(four_repo, m
     assert own_checks == [], own_checks                       # the proof placed the recorded pick already
 
 
-def test_a_batch_ref_that_moves_after_the_proof_does_not_release_the_claim(four_repo, monkeypatch):
+def test_a_batch_ref_that_moves_after_the_proof_does_not_release_the_claim(four_repo, monkeypatch, capsys):
     primary = four_repo["primary"]
     hid, wt, b, _p, t, r = _batch(four_repo)
     (wt / TODO).write_text("## 1. Sched\n- [x] work `src/kernel/k.c`\n> **Verified:** stamp again\n")
@@ -963,13 +963,141 @@ def test_a_batch_ref_that_moves_after_the_proof_does_not_release_the_claim(four_
         git(primary, "update-ref", "refs/heads/batch-base", t)   # the named base now reads as an empty batch
         return out
     monkeypatch.setattr(bus, "_rollback_proof", proof_then_move)
+    real_live, asked = bus._batch_paths_changed_since, []
+
+    def live(*a, **k):
+        asked.append(a[1:3])
+        return real_live(*a, **k)
+    monkeypatch.setattr(bus, "_batch_paths_changed_since", live)
     monkeypatch.chdir(primary)
     rc = bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "ci", "--reason", "red",
                    "--main-ref", "refs/remotes/origin/main", "--rolled-back", r, "--batch-base",
                    "refs/heads/batch-base", "--batch-tip", t, "--attempt", "a1", "--tree", str(wt)])
-    assert rc == 2
+    assert rc == 2 and asked == [(b, t)], asked                 # the proven batch, by its commit IDs
+    assert "a batch path changed after the rollback" in capsys.readouterr().err
     hos, claims = _records(four_repo)
     assert hos[hid]["state"] == "integrating" and _claim(claims, hid)["owner"] == "main"
+
+
+def _archive_attempt(fx, hid, attempt="a1", successor="a2"):
+    """What a requeue between the reads leaves: the attempt archived and a successor on the handoff."""
+    path = fx["state"] / "impossible-os" / "lanes" / "bus" / "handoffs.json"
+    data = json.loads(path.read_text())
+    ho = data["handoffs"][hid]
+    ho["attempts"] = [*(ho.get("attempts") or []), {"attempt": attempt}]
+    ho["attempt"] = successor
+    path.write_text(json.dumps(data))
+
+
+def _restore_batch_path(wt, primary):
+    k = wt / "src/kernel/k.c"
+    k.write_text(k.read_text() + "/* back again */\n")
+    git(wt, "add", "src/kernel/k.c")
+    git(wt, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "a batch path again")
+    git(primary, "update-ref", "refs/remotes/origin/main", git(wt, "rev-parse", "HEAD").stdout.strip())
+
+
+def test_main_moving_while_reject_waits_for_its_final_lock_keeps_the_claim(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, wt, b, _p, t, r = _batch(four_repo)
+    real_lock, real_proof, entries = bus.lanes.bus_lock, bus._rollback_proof, []
+
+    def proof(*a):
+        out = real_proof(*a)
+        entries.append("proved")
+        return out
+
+    def lock(*a, **k):
+        if entries == ["proved"]:                 # the final lock: the published main moves while it is awaited
+            entries.append("moved")
+            _restore_batch_path(wt, primary)
+        return real_lock(*a, **k)
+    monkeypatch.setattr(bus, "_rollback_proof", proof)
+    monkeypatch.setattr(bus.lanes, "bus_lock", lock)
+    monkeypatch.chdir(primary)
+    rc = bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "ci", "--reason", "red",
+                   "--main-ref", "refs/remotes/origin/main", "--rolled-back", r, "--batch-base", b,
+                   "--batch-tip", t, "--attempt", "a1", "--tree", str(wt)])
+    assert rc == 2 and entries == ["proved", "moved"], entries
+    hos, claims = _records(four_repo)
+    assert hos[hid]["state"] == "integrating" and _claim(claims, hid)["owner"] == "main"
+
+
+def test_a_live_batch_refusal_for_an_archived_attempt_reads_stale(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, wt, b, _p, t, r = _batch(four_repo)
+    _restore_batch_path(wt, primary)
+    real_live = bus._batch_paths_changed_since
+
+    def live(*a, **k):
+        _archive_attempt(four_repo, hid)          # a requeue lands while the liveness is read
+        return real_live(*a, **k)
+    monkeypatch.setattr(bus, "_batch_paths_changed_since", live)
+    before = _records(four_repo)
+    monkeypatch.chdir(primary)
+    rc = bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "ci", "--reason", "red",
+                   "--main-ref", "refs/remotes/origin/main", "--rolled-back", r, "--batch-base", b,
+                   "--batch-tip", t, "--attempt", "a1", "--tree", str(wt)])
+    assert rc == 67
+    after = _records(four_repo)
+    assert after[1] == before[1] and after[0][hid]["state"] == "integrating"     # no reject writes
+
+
+@pytest.mark.parametrize("verb", ["integrate-done", "integrate-rollback-begin"])
+def test_a_verification_refusal_for_an_archived_attempt_reads_stale(four_repo, monkeypatch, verb):
+    primary = four_repo["primary"]
+    hid, _base, _head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+
+    def refuse(*a, **k):
+        _archive_attempt(four_repo, hid)          # a requeue lands while the verb reads main
+        raise bus.BusError("not on main")
+    monkeypatch.setattr(bus, "_verify_landing_in_main" if verb == "integrate-done"
+                        else "_matching_handoff_commits_on_tip", refuse)
+    before = _records(four_repo)
+    monkeypatch.chdir(primary)
+    extra = ["--main-sha", tip] if verb == "integrate-done" else ["--stage", "ci", "--reason", "red"]
+    rc = bus.main(["--repo-root", str(primary), verb, hid, *extra, "--tree", str(wt), "--attempt", "a1"])
+    assert rc == 67
+    assert _records(four_repo)[1] == before[1]
+
+
+def test_main_moving_while_done_waits_for_its_final_lock_lands_nothing(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, _base, _head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+    real_lock, state = bus.lanes.bus_lock, []
+    monkeypatch.setattr(bus, "_verify_landing_in_main", lambda *a, **k: state.append("verified") or "verified")
+
+    def lock(*a, **k):
+        if state == ["verified"]:                 # main moves while done awaits its final lock
+            state.append("moved")
+            tree = git(primary, "rev-parse", f"{tip}^{{tree}}").stdout.strip()
+            moved = git(primary, "commit-tree", tree, "-p", tip, "-m", "later").stdout.strip()
+            git(primary, "update-ref", "refs/heads/main", moved)
+        return real_lock(*a, **k)
+    monkeypatch.setattr(bus.lanes, "bus_lock", lock)
+    monkeypatch.chdir(primary)
+    rc = bus.main(["--repo-root", str(primary), "integrate-done", hid, "--main-sha", tip, "--tree", str(wt),
+                   "--attempt", "a1"])
+    assert rc == 2 and state == ["verified", "moved"], state
+    assert _records(four_repo)[0][hid]["state"] == "integrating"
+
+
+@pytest.mark.parametrize("archived", [True, False])
+def test_a_retired_checkout_of_an_archived_attempt_reads_stale(four_repo, archived):
+    primary = four_repo["primary"]
+    hid, _wt, _b, _p, _t, _r = _batch(four_repo)
+    if archived:
+        _archive_attempt(four_repo, hid)
+    gone = primary.parent / "integrator-removed"
+    res = bus_cmd(primary, "integrate-reject", hid, "--stage", "ci", "--reason", "red", "--tree", str(gone),
+                  "--attempt", "a1", check=False)
+    assert res.returncode == (67 if archived else 2), res.stderr   # a live attempt still names a bad tree
 
 
 @pytest.mark.parametrize("change", ["mode", "edit"])

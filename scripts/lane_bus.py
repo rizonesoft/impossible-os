@@ -196,11 +196,41 @@ def _bind_terminal(handoff: dict, hid: str, attempt: str | None, tree: Path | No
         raise BusStaleAttempt(f"handoff {hid} is on attempt {handoff.get('attempt')!r}, not {attempt!r}")
 
 
+def _stale_before(hid: str, attempt: str | None, snap: dict | None = None) -> None:
+    """Under the bus lock, BusStaleAttempt when the call's attempt was archived or the handoff is on another
+    attempt (than `snap`'s, or than `attempt`): a verb runs this before reporting any other refusal, so a call
+    delivered after its attempt ended always reads stale (67), whatever else went wrong for it."""
+    with lanes.bus_lock():
+        handoff = _load_handoffs()["handoffs"].get(hid)
+    if not handoff:
+        return
+    _refuse_archived(handoff, hid, attempt)
+    if snap is not None:
+        _same_attempt(handoff, snap, hid)
+    elif attempt and handoff.get("attempt") != attempt:
+        raise BusStaleAttempt(f"handoff {hid} is on attempt {handoff.get('attempt')!r}, not {attempt!r}")
+
+
+@contextlib.contextmanager
+def _stale_first(hid: str, attempt: str | None, snap: dict | None = None):
+    """Any BusError inside is reported as stale when the call's attempt has ended meanwhile."""
+    try:
+        yield
+    except BusStaleAttempt:
+        raise
+    except BusError:
+        _stale_before(hid, attempt, snap)
+        raise
+
+
 def _terminal_tree(repo_root: Path, args: argparse.Namespace) -> Path | None:
     tree = getattr(args, "tree", None)
     if tree and not getattr(args, "attempt", None):
         raise BusError("--tree needs --attempt")
-    return _candidate_tree(repo_root, tree) if tree else None
+    if not tree:
+        return None
+    with _stale_first(args.handoff_id, args.attempt):   # a retired checkout of an ended attempt is stale
+        return _candidate_tree(repo_root, tree)
 
 
 def _refuse_pending_requeue(handoff: dict, hid: str) -> None:
@@ -4032,15 +4062,11 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
     discovered_shas: list[str] = []
     scanned_tip = ""
     if (repo_root / ".git").exists():
-        ref_to_check = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
-        scanned_tip = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
-        discovered_shas = _matching_handoff_commits_on_tip(repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map)
-
-    if scanned_tip and (repo_root / ".git").exists():
-        ref_to_check = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
-        tip_now = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
-        if tip_now != scanned_tip:
-            raise BusError(f"{ref_to_check} moved during rollback scan ({scanned_tip[:12]} -> {tip_now[:12]})")
+        with _stale_first(args.handoff_id, getattr(args, "attempt", None), handoff_snapshot):
+            ref_to_check = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
+            scanned_tip = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
+            discovered_shas = _matching_handoff_commits_on_tip(repo_root, handoff_snapshot, scanned_tip,
+                                                               lane_map=lane_map)
     with lanes.bus_lock():
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
@@ -4048,6 +4074,11 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
             raise BusError(f"unknown handoff {args.handoff_id!r}")
         _refuse_archived(handoff, args.handoff_id, getattr(args, "attempt", None))
         _same_attempt(handoff, handoff_snapshot, args.handoff_id)
+        if scanned_tip:                          # under the lock the rollback is written in
+            ref_to_check = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
+            tip_now = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
+            if tip_now != scanned_tip:
+                raise BusError(f"{ref_to_check} moved during rollback scan ({scanned_tip[:12]} -> {tip_now[:12]})")
         _refuse_pending_requeue(handoff, args.handoff_id)
         if handoff.get("state") not in ("integrating", "rolling-back"):
             raise BusError(f"handoff {args.handoff_id} changed state during rollback scan")
@@ -4595,16 +4626,13 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
         main_sha = args.main_sha
         landing_mode = "verified"
         if (repo_root / ".git").exists():
-            main_sha = _git_output(repo_root, "rev-parse", "--verify", f"{args.main_sha}^{{commit}}")
-            landing_mode = _verify_landing_in_main(
-                repo_root, lane_map, handoff_snapshot, main_sha, adapted=bool(getattr(args, "adapted", False)),
-                main_ref=main_ref, landed=landed,
-            )
+            with _stale_first(args.handoff_id, getattr(args, "attempt", None), handoff_snapshot):
+                main_sha = _git_output(repo_root, "rev-parse", "--verify", f"{args.main_sha}^{{commit}}")
+                landing_mode = _verify_landing_in_main(
+                    repo_root, lane_map, handoff_snapshot, main_sha, adapted=bool(getattr(args, "adapted", False)),
+                    main_ref=main_ref, landed=landed,
+                )
 
-    if not retry_notify and (repo_root / ".git").exists():
-        tip_sha, tip_ref = _main_tip(repo_root, lane_map, main_ref)
-        if tip_sha != main_sha:
-            raise BusError(f"{tip_ref} moved during landing verification ({main_sha[:12]} -> {tip_sha[:12]})")
     with lanes.bus_lock():
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
@@ -4613,6 +4641,12 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
         _refuse_archived(handoff, args.handoff_id, getattr(args, "attempt", None))
         _same_attempt(handoff, handoff_snapshot, args.handoff_id)
         _refuse_pending_requeue(handoff, args.handoff_id)
+        if not retry_notify and (repo_root / ".git").exists():
+            # Under the lock the landing is written in: the verification above was for main_sha only.
+            tip_sha, tip_ref = _main_tip(repo_root, lane_map, main_ref)
+            if tip_sha != main_sha:
+                raise BusError(f"{tip_ref} moved during landing verification ({main_sha[:12]} -> "
+                               f"{tip_sha[:12]})")
         retry_notify_now = (handoff.get("state") == "landed" and handoff.get("notified_at") is None)
         if handoff.get("state") != "integrating" and not retry_notify_now:
             raise BusError(f"handoff {args.handoff_id} changed state during verification")
@@ -4763,51 +4797,49 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         )
 
     scanned_tip = ""
-    if need_git_check:
-        int_shas = [str(s) for s in (handoff_snapshot.get("integrated_shas") or []) if s]
-        scanned_tip, ref_to_check = _main_tip(repo_root, lane_map, pinned)
-        reverted_at, batch_base, batch_tip = (
-            _rollback_proof(repo_root, handoff_snapshot, scanned_tip, rolled_back, args.batch_base, args.batch_tip)
-            if rolled_back else (None, "", ""))
-        # The attempt began at B and the proof settles B..R: only commits after R are left to discover, and
-        # with R at the tip there is nothing to discover or replay.
-        pre = str(handoff_snapshot.get("pre_integration_main_sha") or "")
-        from_base = bool(reverted_at) and bool(pre) and _is_ancestor(repo_root, batch_base, pre) \
-            and _is_ancestor(repo_root, pre, batch_tip)    # a later member begins inside the batch
-        exact = from_base and scanned_tip == reverted_at
-        # A batch path changed after R makes every recorded pick live: refuse before any discovery.
-        # (checked here once; the per-pick scan below reuses the answer)
-        if reverted_at and int_shas and scanned_tip != reverted_at and _batch_paths_changed_since(
-                repo_root, batch_base, batch_tip, reverted_at, scanned_tip,
-                set(lane_map.get("generated") or []), int_shas):
-            raise BusError(
-                f"integrated commit(s) {[s[:12] for s in int_shas]} still remain un-reverted on main "
-                f"({scanned_tip[:12]}): a batch path changed after the rollback; run integrate-rollback-begin and "
-                "revert integrated_shas before integrate-reject"
-            )
-        discovered = [] if exact else _matching_handoff_commits_on_tip(
-            repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map, since=reverted_at if from_base else None)
-        tracked_shas = list(dict.fromkeys([*int_shas, *discovered]))
-        if tracked_shas and not exact:
-            live_shas = _unreverted_commits_on_tip(
-                repo_root, tracked_shas, scanned_tip,
-                range_start=str(handoff_snapshot.get("pre_integration_main_sha") or tracked_shas[0]),
-                reverted_at=reverted_at,
-                batch=(batch_base, batch_tip) if reverted_at else None,
-                generated=set(lane_map.get("generated") or []),
-                proven=set(int_shas) if reverted_at else None,
-                batch_live=False if reverted_at and int_shas else None,
-            )
-            if live_shas:
+    with _stale_first(args.handoff_id, getattr(args, "attempt", None), handoff_snapshot):
+        if need_git_check:
+            int_shas = [str(s) for s in (handoff_snapshot.get("integrated_shas") or []) if s]
+            scanned_tip, ref_to_check = _main_tip(repo_root, lane_map, pinned)
+            reverted_at, batch_base, batch_tip = (
+                _rollback_proof(repo_root, handoff_snapshot, scanned_tip, rolled_back, args.batch_base, args.batch_tip)
+                if rolled_back else (None, "", ""))
+            # The attempt began at B and the proof settles B..R: only commits after R are left to discover, and
+            # with R at the tip there is nothing to discover or replay.
+            pre = str(handoff_snapshot.get("pre_integration_main_sha") or "")
+            from_base = bool(reverted_at) and bool(pre) and _is_ancestor(repo_root, batch_base, pre) \
+                and _is_ancestor(repo_root, pre, batch_tip)    # a later member begins inside the batch
+            exact = from_base and scanned_tip == reverted_at
+            # A batch path changed after R makes every recorded pick live: refuse before any discovery.
+            # (checked here once; the per-pick scan below reuses the answer)
+            if reverted_at and int_shas and scanned_tip != reverted_at and _batch_paths_changed_since(
+                    repo_root, batch_base, batch_tip, reverted_at, scanned_tip,
+                    set(lane_map.get("generated") or []), int_shas):
                 raise BusError(
-                    f"integrated commit(s) {[s[:12] for s in live_shas]} still remain un-reverted on main ({scanned_tip[:12]}); "
-                    "run integrate-rollback-begin and revert integrated_shas before integrate-reject"
+                    f"integrated commit(s) {[s[:12] for s in int_shas]} still remain un-reverted on main "
+                    f"({scanned_tip[:12]}): a batch path changed after the rollback; run integrate-rollback-begin and "
+                    "revert integrated_shas before integrate-reject"
                 )
+            discovered = [] if exact else _matching_handoff_commits_on_tip(
+                repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map, since=reverted_at if from_base else None)
+            tracked_shas = list(dict.fromkeys([*int_shas, *discovered]))
+            if tracked_shas and not exact:
+                live_shas = _unreverted_commits_on_tip(
+                    repo_root, tracked_shas, scanned_tip,
+                    range_start=str(handoff_snapshot.get("pre_integration_main_sha") or tracked_shas[0]),
+                    reverted_at=reverted_at,
+                    batch=(batch_base, batch_tip) if reverted_at else None,
+                    generated=set(lane_map.get("generated") or []),
+                    proven=set(int_shas) if reverted_at else None,
+                    batch_live=False if reverted_at and int_shas else None,
+                )
+                if live_shas:
+                    raise BusError(
+                        f"integrated commit(s) {[s[:12] for s in live_shas]} still remain un-reverted on main "
+                        f"({scanned_tip[:12]}); "
+                        "run integrate-rollback-begin and revert integrated_shas before integrate-reject"
+                    )
 
-    if scanned_tip and (repo_root / ".git").exists():
-        tip_now, ref_to_check = _main_tip(repo_root, lane_map, pinned)
-        if tip_now != scanned_tip:
-            raise BusError(f"{ref_to_check} moved during reject check ({scanned_tip[:12]} -> {tip_now[:12]})")
     # A rejection straight from `ready` never ran integrate-begin, so it has no pre_integration_main_sha: record
     # the main it was decided on, which the integrator's shadow record compares its observations against.
     decision_tip = ""
@@ -4821,6 +4853,13 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         _refuse_archived(handoff, args.handoff_id, getattr(args, "attempt", None))
         _same_attempt(handoff, handoff_snapshot, args.handoff_id)
         _refuse_pending_requeue(handoff, args.handoff_id)
+        if scanned_tip and (repo_root / ".git").exists():
+            # Read under the lock the rejection is written in: the verdict above was for scanned_tip only.
+            # (A fetch moves the published ref outside every bus lock, so this is the latest point to read it.)
+            tip_now, ref_to_check = _main_tip(repo_root, lane_map, pinned)
+            if tip_now != scanned_tip:
+                raise BusError(f"{ref_to_check} moved during reject check ({scanned_tip[:12]} -> "
+                               f"{tip_now[:12]})")
         claims_data = _load_claims()
         claims = claims_data["claims"]
         key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"

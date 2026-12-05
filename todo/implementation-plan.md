@@ -414,7 +414,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                                                        | none        |     4 |
 | [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                                                  | none        |     3 |
 | [x]  | `D00 T11 §29` | Section 26's open findings                                                                                            | none        |    17 |
-| [ ]  | `D00 T11 §30` | Section 27's open findings                                                                                            | none        |    14 |
+| [ ]  | `D00 T11 §30` | Section 27's open findings                                                                                            | none        |    18 |
 | [ ]  | `D00 T11 §31` | Section 29's open findings                                                                                            | none        |     2 |
 | [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                                                   | none        |     4 |
 | [ ]  | `D00 T12 §10` | Section 5's open findings                                                                                             | none        |     9 |

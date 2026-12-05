@@ -1274,6 +1274,17 @@ Section 27 (The lane bus serves an integrator checkout) stopped its review chain
   - P2, plan pass at `2f4636260`, `scripts/lane_bus.py:4774-4776`
   - Fixed: `_rollback_proof` returns R, B and T as commit IDs and every later batch comparison uses them (`test_a_batch_ref_that_moves_after_the_proof_does_not_release_the_claim`).
 
+- [x] Main can advance after the final tip check and before the claim moves
+  - P2, round at `fb6338ab8`, `scripts/lane_bus.py` integrate-reject
+  - Fixed: reject, done and rollback-begin re-read the tip under the lock their write is made in (`test_main_moving_while_reject_waits_for_its_final_lock_keeps_the_claim`, `test_main_moving_while_done_waits_for_its_final_lock_lands_nothing`).
+- [x] A verification refusal masks an attempt archived meanwhile
+  - P2, round at `fb6338ab8`, `scripts/lane_bus.py` integrate-reject
+  - Fixed: reject, done and rollback-begin report a refusal from their git checks as stale first when the attempt ended (`lane_bus._stale_first`; `test_a_live_batch_refusal_for_an_archived_attempt_reads_stale`, `test_a_verification_refusal_for_an_archived_attempt_reads_stale`).
+- [x] A retired checkout hides the archived-attempt result
+  - P2, round at `fb6338ab8`, `scripts/lane_bus.py` `_terminal_tree`
+  - Fixed: a refused `--tree` is checked for a stale attempt first (`test_a_retired_checkout_of_an_archived_attempt_reads_stale`).
+- [x] The moving-ref regression accepts any refusal
+  - P3, round at `fb6338ab8`; fixed: it asserts the liveness check got the proven B and T and the refusal names the changed batch path.
 ---
 
 ## 31. Section 29's open findings
