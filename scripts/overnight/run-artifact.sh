@@ -17,7 +17,11 @@ shift
 [ "${1:-}" = "--" ] && shift
 [ $# -gt 0 ] || { echo "usage: run-artifact.sh <label> -- <command...>" >&2; exit 2; }
 
-ART_DIR=".claude/overnight/artifacts"
+# Where the transcript and the state files go: the working directory unless RUN_ARTIFACT_ROOT names another,
+# which a sandboxed check uses so its outputs land outside the candidate tree it must leave unchanged.
+OUT_ROOT="${RUN_ARTIFACT_ROOT:-.}"
+export RUN_ARTIFACT_OUT="$OUT_ROOT"
+ART_DIR="$OUT_ROOT/.claude/overnight/artifacts"
 mkdir -p "$ART_DIR"
 ART="$ART_DIR/$(date +%Y%m%d-%H%M%S)-${LABEL//[^a-zA-Z0-9_-]/_}.log"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -37,8 +41,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUN_ARTIFACT_DIR="$SCRIPT_DIR" python3 - "$LABEL" "$ART" <<'PY'
 import json, os, sys, time
 try:
-    os.makedirs(".claude/state", exist_ok=True)
-    with open(".claude/state/last-artifact.json", "w") as fh:
+    os.makedirs(os.path.join(os.environ["RUN_ARTIFACT_OUT"], ".claude/state"), exist_ok=True)
+    with open(os.path.join(os.environ["RUN_ARTIFACT_OUT"], ".claude/state/last-artifact.json"), "w") as fh:
         fh.write(json.dumps({
             "label": sys.argv[1], "artifact": sys.argv[2],
             "state": "running", "exit": None,
@@ -51,7 +55,7 @@ except Exception:
 # wrapper can never read and rewrite another label's result. Marked running first, so
 # an unfinished or killed step can never read as its previous green; if that mark
 # cannot be written, the old verdict goes rather than stands.
-path = os.path.join(".claude/state/artifact-verdicts",
+path = os.path.join(os.environ["RUN_ARTIFACT_OUT"], ".claude/state/artifact-verdicts",
                     "".join(c if c.isalnum() or c in "-_" else "_" for c in sys.argv[1]) + ".json")
 # A J1 leg also keeps the image-input key it started over: the rollover refuses a leg whose inputs changed
 # while it ran (a file saved during the build or the boot), since its result describes the earlier bytes.
@@ -117,12 +121,12 @@ print(json.dumps(env, indent=1))
 # receipt / verification step reads THIS file's `exit` field instead of trusting
 # the pipeline's last-stage status.
 try:
-    os.makedirs(".claude/state", exist_ok=True)
-    with open(".claude/state/last-artifact.json", "w") as fh:
+    os.makedirs(os.path.join(os.environ["RUN_ARTIFACT_OUT"], ".claude/state"), exist_ok=True)
+    with open(os.path.join(os.environ["RUN_ARTIFACT_OUT"], ".claude/state/last-artifact.json"), "w") as fh:
         fh.write(json.dumps(env))
 except Exception:
     pass
-path = os.path.join(".claude/state/artifact-verdicts",
+path = os.path.join(os.environ["RUN_ARTIFACT_OUT"], ".claude/state/artifact-verdicts",
                     "".join(c if c.isalnum() or c in "-_" else "_" for c in label) + ".json")
 try:
     sys.path.insert(0, os.environ["RUN_ARTIFACT_DIR"])

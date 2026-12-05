@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import time
+import os
 import shutil
 import subprocess
 import sys
@@ -498,15 +500,15 @@ def test_a_failure_the_base_already_has_is_never_the_handoffs(fx):
 
 
 def test_a_solo_run_failing_another_check_does_not_confirm_the_batch_failure(fx):
-    h = handoff(fx, "H", {"docs/n.md": "n\n"})
-    seen = []
+    a = handoff(fx, "A", {"docs/a.md": "a\n"})
+    b = handoff(fx, "B", {"docs/b.md": "b\n"})
 
     def rule(wt, label):
-        seen.append(label)
-        return (label == "lint" and seen.count("lint") == 1) or (label == "plan" and seen.count("lint") > 1)
+        both, only_b = (wt / "docs/a.md").exists() and (wt / "docs/b.md").exists(), not (wt / "docs/a.md").exists()
+        return (label == "lint" and both) or (label == "plan" and only_b and (wt / "docs/b.md").exists())
 
-    made = Checks(fx, rule=rule).cycle().run([h])
-    v, why = verdicts(made)["H"]
+    made = Checks(fx, rule=rule).cycle().run([a, b])
+    v, why = verdicts(made)["B"]
     assert v == "inconclusive" and "not the batch's lint" in why
 
 
@@ -784,3 +786,106 @@ def test_a_ledger_that_goes_missing_after_its_first_record_is_not_a_new_history(
     cyc.base = H("B")
     with pytest.raises(integrate.Refused):
         cyc.record({"id": "z", "head_sha": H("h-z")}, "land", "checks green", [{"id": "z"}])
+
+
+# ------------------------------------------------------------------------------- performance pass regressions
+
+def test_a_singleton_failure_reuses_its_own_run_and_checks_only_the_base_again(fx):
+    h = handoff(fx, "H", {"docs/n.md": "n\n"})
+    lints = []
+
+    def rule(wt, label):
+        if label == "lint":
+            lints.append(wt)
+        return label == "lint" and (wt / "docs/n.md").exists()
+
+    made = Checks(fx, rule=rule).cycle().run([h])
+    assert verdicts(made)["H"] == ("fail", "check") and len(lints) == 2       # the candidate once, the base once
+
+
+def test_a_clean_batch_is_picked_once(fx, monkeypatch):
+    a, b = handoff(fx, "A", {"docs/a.md": "a\n"}), handoff(fx, "B", {"docs/b.md": "b\n"})
+    picked = []
+    real = integrate.pick
+    monkeypatch.setattr(integrate, "pick", lambda wt, h, hooks: picked.append(h["id"]) or real(wt, h, hooks))
+    made = Checks(fx).cycle().run([a, b])
+    assert {v for v, _ in verdicts(made).values()} == {"land"} and picked == ["A", "B"]
+
+
+def test_a_spent_budget_starts_no_check(fx):
+    h = handoff(fx, "H", {"docs/n.md": "n\n"})
+    checks = Checks(fx)
+    cyc = checks.cycle()
+    cyc.budget = 0
+    assert verdicts(cyc.run([h]))["H"] == ("inconclusive", "the check budget ran out")
+    assert checks._labels == set()
+
+
+def test_a_budget_spent_in_the_final_tree_inspection_is_not_green(fx, monkeypatch):
+    h = handoff(fx, "H", {"docs/n.md": "n\n"})
+    cyc = Checks(fx).cycle()
+    cyc.budget = 0.2
+    real_plan, real_dirty = cyc.plan, integrate.tree_dirty
+    cyc.plan = lambda *a: real_plan(*a)[:1]                      # one leg: only the final inspection can expire
+    monkeypatch.setattr(integrate, "tree_dirty", lambda *a: time.sleep(0.3) or real_dirty(*a))
+    assert verdicts(cyc.run([h]))["H"] == ("inconclusive", "the check budget ran out")
+
+
+def test_a_damaged_ledger_refuses_the_cycle_before_any_check(fx):
+    h = handoff(fx, "H", {"docs/n.md": "n\n"})
+    fx["state"].mkdir(parents=True, exist_ok=True)
+    (fx["state"] / integrate.LEDGER).write_text("{")
+    checks = Checks(fx)
+    with pytest.raises(integrate.Refused):
+        checks.cycle().run([h])
+    assert checks._labels == set()
+
+
+def test_base_runs_are_shared_unless_the_check_reads_the_paths(fx):
+    cyc = Checks(fx).cycle()
+    cyc.base = H("B")
+    calls = []
+    cyc.check = lambda *a, **k: calls.append(1) or {"status": "green"}
+    wide = {"argv": ["bash", "build"]}
+    cyc.base_run(wide, ["a"])
+    cyc.base_run(wide, ["b"])
+    assert len(calls) == 1
+    reads = {"argv": ["bash", "tooling", str(cyc.state / "changed-paths.txt")]}
+    cyc.base_run(reads, ["a"])
+    cyc.base_run(reads, ["b"])
+    assert len(calls) == 3
+
+
+def test_a_fifo_owner_file_is_refused_without_holding_the_bus_lock(fx):
+    import signal
+    owner = lanes.bus_dir() / "repo.json"
+    owner.unlink()
+    os.mkfifo(owner)
+    class Hung(Exception):                                       # not an OSError, so no handler converts it
+        pass
+
+    def hung(*_):
+        raise Hung("the owner read blocked")
+    old = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(20)                                             # a blocked open would hang the test
+    try:
+        with pytest.raises(integrate.Refused):
+            integrate.read_handoffs(fx["repo"])
+        with lanes.bus_lock():
+            pass
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def test_the_real_check_wrapper_leaves_the_candidate_tree_clean(tmp_path):
+    tree, out = tmp_path / "tree", tmp_path / "out"
+    tree.mkdir()
+    out.mkdir()
+    git(tree, "init", "-q")
+    env = dict(os.environ, RUN_ARTIFACT_ROOT=str(out))
+    r = subprocess.run(["bash", str(ROOT / "scripts/overnight/run-artifact.sh"), "verify-lint", "--", "true"],
+                       cwd=tree, env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert git(tree, "status", "--porcelain", "--ignored") == ""
+    assert (out / ".claude/state/artifact-verdicts/verify-lint.json").exists()

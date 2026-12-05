@@ -248,11 +248,15 @@ def sandbox_argv(repo: Path, wt: Path, home: Path | None = None, state: Path | N
             argv += ["--bind" if writable else "--ro-bind", str(p), str(p)]
     for p in inside:
         argv += ["--ro-bind", str(p), str(p)]
-    argv += ["--bind", str(wt.resolve()), str(wt.resolve()), "--bind", str(private), str(private)]
+    out = where / "check-output"              # run-artifact transcripts and verdicts, outside the candidate tree
+    out.mkdir(parents=True, exist_ok=True)
+    argv += ["--bind", str(wt.resolve()), str(wt.resolve()), "--bind", str(private), str(private),
+             "--bind", str(out.resolve()), str(out.resolve())]
     argv += ["--ro-bind", str(cfg), str(common / "config")]
     if Path("/etc/gitconfig").is_file():
         argv += ["--ro-bind", "/dev/null", "/etc/gitconfig"]
     env = {"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "PYTHONDONTWRITEBYTECODE": "1",
+           "RUN_ARTIFACT_ROOT": str(out.resolve()),
            "GIT_CONFIG_GLOBAL": "/dev/null",
            "GIT_CONFIG_NOSYSTEM": "1", "GIT_SSH_COMMAND": "false", "GIT_SSH": "false", "GIT_ASKPASS": "false",
            "SSH_ASKPASS": "false", "GIT_TERMINAL_PROMPT": "0"}
@@ -379,20 +383,31 @@ class Cycle:
         self.hooks = state / "hooks"
         self.base = ""
         self._base_runs: dict[tuple, dict] = {}
+        self._records: list[dict] | None = None
+        self._last: tuple[tuple, dict] | None = None     # the member ids of the last check and its result
 
     # -- the record
+    def _ledger(self) -> list[dict]:
+        """The ledger, read and validated once per cycle under the lock (this process is its only writer); a
+        damaged one refuses the cycle before any candidate work."""
+        if self._records is None:
+            records, bad = read_ledger(self.state)
+            if bad:
+                raise Refused(f"the shadow ledger {self.state / LEDGER} is damaged; it needs a person, not a cycle")
+            self._records = records
+        return self._records
+
     def observations(self) -> list[dict]:
-        return read_observations(self.state)
+        return list(self._ledger())
 
     def record(self, handoff: dict, verdict: str, reason: str, members: list[dict], **extra) -> None:
         obs = {"at": time.time(), "handoff": handoff["id"], "head_sha": handoff.get("head_sha"),
                "todo": handoff.get("todo_file"), "section": handoff.get("section"), "base": self.base,
                "members": [m["id"] for m in members], "solo": len(members) == 1, "verdict": verdict,
                "reason": reason, **extra}
-        records, bad = read_ledger(self.state)
-        if bad:                                # appending would reseal damaged evidence as if it were whole
-            raise Refused(f"the shadow ledger {self.state / LEDGER} is damaged; it needs a person, not an append")
+        records = self._ledger()               # a damaged ledger refuses here: an append would reseal it
         write_ledger(self.state, records + [obs])
+        records.append(obs)
         log(self.state, f"{handoff['id']} {verdict} ({reason}) on {self.base[:12]} with {obs['members']}")
 
     # -- assembling and checking a candidate
@@ -427,16 +442,25 @@ class Cycle:
             return set()
         return {c["label"] for c in self.plan(paths)} - {c["label"] for c in self.plan(known)}
 
-    def check(self, members: list[dict], plan_paths: list[str] | None = None, plan: list[dict] | None = None) -> dict:
+    def check(self, members: list[dict], plan_paths: list[str] | None = None, plan: list[dict] | None = None,
+              assembled: bool = False) -> dict:
         """Assemble B plus `members` and run their tier: {status: green|red|inconclusive, label, artifact, check}.
         `plan_paths` and `plan` replace the members' paths and the checks planned from them (the base run of a
-        suspect's own failing check)."""
-        try:
-            applied, conflicts = self.assemble(members)
-        except PickError as exc:
-            return {"status": "inconclusive", "label": None, "why": str(exc)}
-        if conflicts:
-            return {"status": "inconclusive", "label": None, "why": "a member no longer picks cleanly"}
+        suspect's own failing check); `assembled` says the worktree already holds exactly B plus `members`. One
+        budget covers the whole candidate, assembly and the final tree inspection included."""
+        r = self._check(members, plan_paths, plan, assembled, time.monotonic() + self.budget)
+        self._last = (tuple(m["id"] for m in members), r) if plan is None and plan_paths is None else None
+        return r
+
+    def _check(self, members, plan_paths, plan, assembled, deadline) -> dict:
+        expired = {"status": "inconclusive", "label": None, "why": "the check budget ran out"}
+        if not assembled:
+            try:
+                applied, conflicts = self.assemble(members)
+            except PickError as exc:
+                return {"status": "inconclusive", "label": None, "why": str(exc)}
+            if conflicts:
+                return {"status": "inconclusive", "label": None, "why": "a member no longer picks cleanly"}
         if self.sandbox is None:
             return {"status": "inconclusive", "label": None, "why": "no bwrap: checks never run unsandboxed"}
         paths = self.paths(members) if plan_paths is None else list(plan_paths)
@@ -446,14 +470,17 @@ class Cycle:
         if plan is None:
             plan = self.plan(paths, str(paths_file))
         prefix = check_env() + self.sandbox
-        deadline = time.monotonic() + self.budget
         for c in plan:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return dict(expired, label=c["label"])
             wrapped = dict(c, argv=prefix + c["argv"])
-            ok, results = verify_tier.run_checks([wrapped], root=self.wt, runner=self.runner,
-                                                 budget=max(1.0, deadline - time.monotonic()))
+            ok, results = verify_tier.run_checks([wrapped], root=self.wt, runner=self.runner, budget=left)
             res = results[-1] if results else {}
             if tree_dirty(self.wt, head):
                 return {"status": "inconclusive", "label": c["label"], "why": "the check changed the candidate"}
+            if time.monotonic() > deadline:
+                return dict(expired, label=c["label"])
             if not ok:
                 if res.get("envelope") is None:   # a timeout or an unreadable verdict proves nothing
                     return {"status": "inconclusive", "label": c["label"], "why": res.get("problem")}
@@ -464,7 +491,8 @@ class Cycle:
     def base_run(self, entry: dict, paths: list[str]) -> dict:
         """B alone through the very check the suspect failed (its entry, not B's own plan), once per base and
         inputs."""
-        key = (self.base, tuple(entry["argv"]), tuple(paths))
+        reads_paths = any(str(self.state / "changed-paths.txt") in str(a) for a in entry["argv"])
+        key = (self.base, tuple(entry["argv"]), tuple(paths) if reads_paths else ())
         if key not in self._base_runs:
             self._base_runs[key] = self.check([], plan_paths=paths, plan=[entry])
         return self._base_runs[key]
@@ -503,9 +531,10 @@ class Cycle:
                 self.record(h, "inconclusive", str(exc), batch)
             reset(self.repo, self.wt, self.base)
             return self.observations()[start:]
-        remaining = applied
+        remaining, fresh = applied, not conflicts       # no conflict probe replaced the assembled batch
         while remaining:
-            r = self.check(remaining)
+            r = self.check(remaining, assembled=fresh)
+            fresh = False
             if r["status"] == "green":
                 for h in remaining:
                     self.record(h, "land", "checks green", remaining, tier=verify_tier.classify(r["paths"]))
@@ -542,7 +571,8 @@ class Cycle:
             else:
                 lo = mid + 1
         suspect = members[lo - 1]
-        solo = self.check([suspect])
+        last = self._last                      # the worktree still holds the last check's candidate
+        solo = last[1] if last and last[0] == (suspect["id"],) else self.check([suspect])
         if solo["status"] == "inconclusive":
             return None, solo.get("why") or "inconclusive solo check"
         if solo["status"] == "green":
@@ -643,11 +673,11 @@ def read_handoffs(repo: Path) -> dict[str, dict]:
     directory): two clones sharing a state home must not judge each other's handoffs."""
     common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()).resolve()
     with lanes.bus_lock():
-        try:
-            meta = json.loads((lanes.bus_dir() / "repo.json").read_text(encoding="utf-8"))
+        try:                                   # a small regular file only: a FIFO must not hold the bus lock
+            meta = json.loads(lanes._read_record(lanes.bus_dir() / "repo.json").decode("utf-8"))
         except FileNotFoundError:
             raise Refused(f"the lane bus under {lanes.bus_dir()} is bound to no repository") from None
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
             raise Refused(f"the lane bus owner file is unreadable ({exc})") from None
         owner = str((meta or {}).get("common_dir") or "").strip() if isinstance(meta, dict) else ""
         if not owner or Path(owner).resolve() != common:
@@ -660,11 +690,15 @@ def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int
     """The shadow record against the runner's outcomes. A handoff counts once, through its observation on the
     base the runner decided on; see the rules in the design's Quality bar and todo/answers.md Q109."""
     rows = []
+    by_handoff: dict[str, list[dict]] = {}
+    for o in observations:                     # one pass, ledger order kept within each handoff
+        if o.get("verdict") in CONCLUSIVE:
+            by_handoff.setdefault(o["handoff"], []).append(o)
     for hid, h in handoffs.items():
         state = h.get("state")
         if state not in ("landed", "rejected"):
             continue
-        mine = [o for o in observations if o["handoff"] == hid and o.get("verdict") in CONCLUSIVE]
+        mine = by_handoff.get(hid, [])
         seen = [o for o in mine if o.get("head_sha") == h.get("head_sha")]
         if len(seen) != len(mine):             # a resubmission gets a new id, so another head is damaged evidence
             rows.append({"handoff": hid, "outcome": state, "result": "unresolved",

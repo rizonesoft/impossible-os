@@ -602,6 +602,13 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
   - P2, plan pass at `c2f341e7f`, `scripts/overnight/integrate.py:357-365`
   - Recommendation: Check build-discovered source inputs against the candidate tree regardless of cache-directory names. Extend the ignored-source regression with a C file under `src/kernel/__pycache__/` and require an inconclusive verdict.
   - Fixed: only the top-level `build/` and tool caches are expected outputs, and Python writes no bytecode in the sandbox (`test_a_check_that_changes_the_candidate_makes_it_inconclusive[cache-source]`).
+- [x] Performance pass at `959ad7585` (one P1, seven P2), all fixed
+  - P1: the bus owner file is read through `lanes._read_record`, so a FIFO cannot hold the bus lock (`test_a_fifo_owner_file_is_refused_without_holding_the_bus_lock`).
+  - Check outputs go to the sandbox's `check-output` through `RUN_ARTIFACT_ROOT`, so lint no longer dirties the candidate (`test_the_real_check_wrapper_leaves_the_candidate_tree_clean`).
+  - One budget covers assembly, every leg and the last tree inspection (`test_a_spent_budget_starts_no_check`, `test_a_budget_spent_in_the_final_tree_inspection_is_not_green`).
+  - A singleton failure reuses its own run and the first check uses the assembled batch (`test_a_singleton_failure_reuses_its_own_run_and_checks_only_the_base_again`, `test_a_clean_batch_is_picked_once`).
+  - Base runs are keyed by the inputs the check reads (`test_base_runs_are_shared_unless_the_check_reads_the_paths`).
+  - The ledger is read once per cycle and a damaged one refuses before any check (`test_a_damaged_ledger_refuses_the_cycle_before_any_check`); the report groups observations by handoff in one pass.
 
 ## 21. The runner hands integration to the integrator
 
