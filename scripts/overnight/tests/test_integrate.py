@@ -1587,6 +1587,57 @@ def test_every_adapted_mode_the_bus_writes_is_an_adapted_landing(mode):
     assert rows["A"]["result"] == "uncounted" and rows["B"]["result"] == "stricter"
 
 
+def test_picks_compose_up_to_main_s_edit_and_again_after_it(fx, monkeypatch):
+    repo = fx["repo"]
+    lines = [f"line {i}\n" for i in range(1, 30)]
+    commit(repo, {"src/one.c": "".join(lines)}, "base")
+    pre = git(repo, "rev-parse", "main")
+    picks = []
+    for i in range(0, 12, 2):
+        lines[i] = f"worker {i}\n"
+        picks.append(commit(repo, {"src/one.c": "".join(lines)}, f"integrate H part {i}"))
+    lines[13] = "runner 13\n"
+    commit(repo, {"src/one.c": "".join(lines)}, "runner: between the picks")
+    for i in range(16, 28, 2):
+        lines[i] = f"worker {i}\n"
+        picks.append(commit(repo, {"src/one.c": "".join(lines)}, f"integrate H part {i}"))
+    lines[28] = "runner later\n"
+    commit(repo, {"src/one.c": "".join(lines)}, "runner: after the landing")
+    _publish(repo)
+    calls = []
+    real = integrate.git
+
+    def counted(cwd, *args, **kw):
+        calls.append(args[1] if args[0] == "--literal-pathspecs" else args[0])
+        return real(cwd, *args, **kw)
+    monkeypatch.setattr(integrate, "git", counted)
+    assert integrate.landing_outcomes(repo, {"H": _landed(pre, picks[-1], *picks)}, ["H"]) == (set(), {})
+    assert calls.count("merge-file") == 4                     # two composed runs, each judged both ways
+
+
+def test_the_landing_scan_has_one_deadline(fx, monkeypatch):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    hos, mid = {}, pre
+    for name in ("A", "B", "C"):
+        sha = commit(repo, {f"src/{name}.c": "x\n"}, f"integrate {name}")
+        hos[name], mid = _landed(mid, sha, sha), sha
+    _publish(repo)
+    real, started, skew, clock = integrate.git, [], [0.0], time.monotonic
+
+    def stalling(cwd, *args, **kw):
+        if args[0] == "merge-base" and integrate._CLOCK[0] is not None:
+            started.append(args)
+            skew[0] += integrate.LANDING_SCAN_SECS              # this read used the whole scan's time
+            raise subprocess.TimeoutExpired(["git", *args], 1)
+        return real(cwd, *args, **kw)
+    monkeypatch.setattr(integrate, "git", stalling)
+    monkeypatch.setattr(integrate.time, "monotonic", lambda: clock() + skew[0])
+    undone, undecided = integrate.landing_outcomes(repo, hos, ["A", "B", "C"])
+    assert not undone and len(started) == 1 and set(undecided) == {"A", "B", "C"}
+    assert all("ran out" in why for why in undecided.values())
+
+
 def test_an_undecided_landing_is_its_own_unresolved_row(fx):
     records = [_obs(f"h{i}", "land") for i in range(10)]
     hos = {}

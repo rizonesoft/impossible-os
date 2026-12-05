@@ -40,6 +40,7 @@ import verify_tier  # noqa: E402
 BATCH_MAX = 6               # handoffs per cycle (design part 3 step 2)
 PASS_COUNT = 10             # counted handoffs the shadow record needs before live mode
 GIT_SECS = 300              # any one git call
+LANDING_SCAN_SECS = 600     # the report's whole read of the observed landings
 PATHS_SECS = 60             # one handoff's range diff
 MARKER = "integrator-owned"  # in the worktree's private git dir: this integrator created it
 CONCLUSIVE = ("land", "reject", "fail")
@@ -874,7 +875,8 @@ def _landing_picks(repo: Path, h: dict, main_sha: str) -> list[str]:
 
 
 def _net_change(repo: Path, picks: list[str]) -> dict[str, list[tuple]]:
-    """Each path the picks changed, with each touching pick's own (entry before, entry after) in landing order,
+    """Each path the picks changed, with each touching pick's own (entry before, entry after, pick) in landing
+    order,
     an entry being (mode, object) or absent. The lane map's generated paths (the COUNT.md and README refresh
     main's hook folds into every commit) are left out, as the bus leaves them out; commits between the picks
     are not part of it."""
@@ -891,39 +893,46 @@ def _net_change(repo: Path, picks: list[str]) -> dict[str, list[tuple]]:
             old_mode, new_mode, old_obj, new_obj = meta[1:].split()[:4]
             old = _ABSENT if set(old_mode) == {"0"} else (old_mode, old_obj)
             new = _ABSENT if set(new_mode) == {"0"} else (new_mode, new_obj)
-            net.setdefault(path, []).append((old, new))
+            net.setdefault(path, []).append((old, new, c))
     return net
 
 
-def _touched_between(repo: Path, picks: list[str], paths: list[str]) -> set[str]:
-    """Which of these paths a commit other than the picks changed between the first pick and the last: one
-    history query for the landing, read from git's own history rather than inferred from matching entries
-    (main can delete and recreate identical bytes). Unreadable history is undecided."""
+def _touched_between(repo: Path, picks: list[str], paths: list[str]) -> dict[str, set[str]]:
+    """For each of these paths another commit changed between the first pick and the last, the picks that
+    follow such a change of it (where its steps break): one history query for the landing, oldest first, read
+    from git's own history rather than inferred from matching entries (main can delete and recreate identical
+    bytes). Unreadable history is undecided."""
     if not paths or len(picks) < 2:
-        return set()
-    r = git(repo, "--literal-pathspecs", "log", "--full-history", "-m", "--no-renames", "--format=%x01%H",
-            "--name-only", "-z", f"{picks[0]}^..{picks[-1]}", "--", *paths, check=False)
+        return {}
+    r = git(repo, "--literal-pathspecs", "log", "--full-history", "-m", "--no-renames", "--topo-order",
+            "--reverse", "--format=%x01%H", "--name-only", "-z", f"{picks[0]}^..{picks[-1]}", "--", *paths,
+            check=False)
     if r.returncode != 0:
         raise _Undecided("cannot read the history between its commits")
-    mine, touched = set(picks), set()
+    mine, pending, breaks = set(picks), set(), {}
     for entry in r.stdout.split("\x01")[1:]:          # \x01<sha>\0\n<path>\0<path>\0...
         sha, _, names = entry.partition("\0")
-        if sha not in mine:
-            touched.update(x for x in names.lstrip("\n").split("\0") if x)
-    return touched
+        for name in (x for x in names.lstrip("\n").split("\0") if x):
+            if sha not in mine:
+                pending.add(name)
+                breaks.setdefault(name, set())
+            elif name in pending:
+                pending.discard(name)
+                breaks[name].add(sha)
+    return breaks
 
 
 def _blob_id(data: bytes, fmt: str) -> str:
     return hashlib.new(fmt, b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def _segments(steps: list[tuple], interrupted: bool) -> list[tuple]:
-    """The picks' changes to one path as steps to judge: consecutive modifications compose into one when no
-    other commit touched the path between the picks (`interrupted` false); a creation is always a step of its
-    own, judged by the file's unbroken existence, never composed with later edits."""
+def _segments(steps: list[tuple], breaks: set[str] | frozenset = frozenset()) -> list[tuple]:
+    """The picks' changes to one path as steps to judge: consecutive modifications compose into one unless
+    another commit changed the path between them (the pick follows a break, `breaks`); a creation is always
+    a step of its own, judged by the file's unbroken existence, never composed with later edits."""
     out: list[list] = []
-    for before, after in steps:
-        if out and not interrupted and out[-1][0] is not _ABSENT and before is not _ABSENT:
+    for before, after, pick in steps:
+        if out and pick not in breaks and out[-1][0] is not _ABSENT and before is not _ABSENT:
             out[-1][1] = after
         else:
             out.append([before, after])
@@ -931,7 +940,7 @@ def _segments(steps: list[tuple], interrupted: bool) -> list[tuple]:
 
 
 def _path_state(repo: Path, steps: list[tuple], now, fmt: str, added_broken: bool,
-                interrupted: bool = False) -> str:
+                breaks: set[str] | frozenset = frozenset()) -> str:
     """One changed path against the tip: "stands", "undone", "partial" (some steps each) or "unknown". An
     exact entry decides it. Otherwise the tip's mode must be the landed one (a mode put back or a different
     kind of entry is never evidence), and each step (`_segments`) must agree: a creation stands only if
@@ -952,7 +961,7 @@ def _path_state(repo: Path, steps: list[tuple], now, fmt: str, added_broken: boo
         return r.returncode == 0 and _blob_id(r.stdout, fmt) == now[1]
 
     each = set()
-    for before, after in _segments(steps, interrupted):
+    for before, after in _segments(steps, breaks):
         if before is _ABSENT:
             each.add("unknown" if added_broken or after is _ABSENT else "stands")
         elif after is _ABSENT:
@@ -1014,25 +1023,31 @@ def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids,
     if entries is None:
         return set(), {hid: "the fetched main's tree cannot be read" for hid in landed}
     undone, undecided = set(), {}
+    deadline = time.monotonic() + LANDING_SCAN_SECS
     for hid, h in landed.items():
+        if time.monotonic() >= deadline:
+            undecided[hid] = "the report's time for reading landings ran out"
+            continue
         try:
-            main_sha = str(h.get("main_sha") or "")
-            if not main_sha or not _ancestor(repo, main_sha, tip):
-                raise _Undecided("the fetched main does not contain its landing")
-            picks = _landing_picks(repo, h, main_sha)
-            net = _net_change(repo, picks)
-            # A path the picks changed more than once is judged pick by pick when anything else changed it
-            # between them; a path changed back with nothing between is no change of theirs.
-            between = _touched_between(repo, picks, [path for path, steps in net.items() if len(steps) > 1])
-            net = {path: steps for path, steps in net.items() if path in between or steps[0][0] != steps[-1][1]}
-            if not net:
-                raise _Undecided("no change of its own on the landing")
-            now = {path: entries.get(path, _ABSENT) for path in net}
-            added = [path for path, steps in net.items() if steps[0][0] is _ABSENT and steps[-1][1] is not _ABSENT
-                     and now[path] not in (steps[-1][1], _ABSENT) and now[path][0] == steps[-1][1][0]]
-            broken = _broken_since(repo, main_sha, tip, added)
-            states = {_path_state(repo, steps, now[path], fmt, broken is None or path in broken, path in between)
-                      for path, steps in net.items()}
+            with candidate_clock(deadline):
+                main_sha = str(h.get("main_sha") or "")
+                if not main_sha or not _ancestor(repo, main_sha, tip):
+                    raise _Undecided("the fetched main does not contain its landing")
+                picks = _landing_picks(repo, h, main_sha)
+                net = _net_change(repo, picks)
+                # A path the picks changed more than once is judged pick by pick when anything else changed it
+                # between them; a path changed back with nothing between is no change of theirs.
+                between = _touched_between(repo, picks, [path for path, st in net.items() if len(st) > 1])
+                net = {path: st for path, st in net.items() if path in between or st[0][0] != st[-1][1]}
+                if not net:
+                    raise _Undecided("no change of its own on the landing")
+                now = {path: entries.get(path, _ABSENT) for path in net}
+                added = [path for path, st in net.items() if st[0][0] is _ABSENT and st[-1][1] is not _ABSENT
+                         and now[path] not in (st[-1][1], _ABSENT) and now[path][0] == st[-1][1][0]]
+                broken = _broken_since(repo, main_sha, tip, added)
+                states = {_path_state(repo, steps, now[path], fmt, broken is None or path in broken,
+                                      between.get(path, frozenset()))
+                          for path, steps in net.items()}
             if states == {"undone"}:
                 undone.add(hid)
             elif states != {"stands"}:
@@ -1041,7 +1056,8 @@ def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids,
         except _Undecided as why:
             undecided[hid] = str(why)
         except subprocess.TimeoutExpired as late:
-            undecided[hid] = f"reading its landing timed out (git {' '.join(map(str, late.cmd[1:4]))})"
+            undecided[hid] = ("the report's time for reading landings ran out" if time.monotonic() >= deadline
+                              else f"reading its landing timed out (git {' '.join(map(str, late.cmd[1:4]))})")
     return undone, undecided
 
 
