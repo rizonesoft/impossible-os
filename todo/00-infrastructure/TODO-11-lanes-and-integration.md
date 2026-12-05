@@ -1295,6 +1295,12 @@ Section 27 (The lane bus serves an integrator checkout) stopped its review chain
   - P2, round 4 at `beb2fa78d`; fixed: an `OSError` from the verification is carried to the final lock with the rest (`test_a_landing_recorded_while_verification_fails_is_still_announced[launch]`).
 - [x] A completed notification makes a concurrent caller report failure
   - P2, round 4 at `beb2fa78d`, and round 5 at `b0139c35c` (a successful verification, and a pending notification finished meanwhile); fixed by deciding done's final lock from the locked record first: a landing of this attempt already announced is returned as it is, a pending one is announced from its receipt, and only with nothing landed does the call's own verification count (`test_a_landing_announced_meanwhile_is_returned_unchanged`, `test_a_pending_notification_finished_meanwhile_is_not_sent_again`).
+- [x] A slow tip read under the bus lock can exhaust another lane's lock wait
+  - P2, performance at `7d5a36cd9`; fixed: reject, done and rollback-begin read the tip under the lock with one git process inside `LOCKED_TIP_SECS` (2 s), after their cheap checks, and a read past it is a retryable refusal (`lane_bus._tip_under_lock`; `test_the_tip_read_under_the_lock_is_bounded`, `test_a_superseded_reject_reads_no_tip_under_the_lock`).
+- [x] A concurrent done prints its receipt while holding the bus lock
+  - P2, performance at `7d5a36cd9`; fixed: the announced receipt is printed after the lock is released (`test_a_landing_announced_meanwhile_is_returned_unchanged`).
+- [x] The usual rollback rejection repeats settled ancestry checks
+  - P3, performance at `7d5a36cd9`; fixed: an attempt that began at the batch's B or T asks nothing further, and the proof checks its picks with one strict merge-base each (`test_an_unrelated_commit_after_the_rollback_needs_no_merge_work`).
 ---
 
 ## 31. Section 29's open findings

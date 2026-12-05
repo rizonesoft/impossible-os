@@ -2701,6 +2701,32 @@ def _candidate_tree(repo_root: Path, tree: str) -> Path:
     return wt
 
 
+LOCKED_TIP_SECS = 2.0   # a tip read while the bus lock is held: well inside other lanes' lock wait
+
+
+class _Announced(Exception):
+    """A landing already announced by another caller of the same attempt: its receipt, printed once the bus lock
+    is released."""
+
+
+def _tip_under_lock(repo_root: Path, lane_map: dict, main_ref: str | None = None) -> tuple[str, str]:
+    """`_main_tip`, read while the bus lock is held: one git process for the usual ref, everything inside
+    LOCKED_TIP_SECS, so a stalled read cannot hold the lock past another lane's wait. A read that does not
+    finish in time is a retryable refusal, never an answer."""
+    ref = main_ref or f"refs/heads/{lane_map['lanes'][lanes.MAIN].get('branch', 'main')}"
+    try:
+        with git_deadline(time.monotonic() + LOCKED_TIP_SECS):
+            res = subprocess.run(["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet",
+                                  f"{ref}^{{commit}}"], capture_output=True, text=True, timeout=_git_timeout())
+            if res.returncode == 0:
+                return res.stdout.strip(), ref
+            if main_ref or (res.returncode != 1 or res.stderr.strip()):
+                raise ReadError(f"{ref} could not be read (git exit {res.returncode}: {res.stderr.strip()[-200:]})")
+            return _git_output(repo_root, "rev-parse", "--verify", "HEAD^{commit}"), "HEAD"
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise BusRetry(f"main could not be read within {LOCKED_TIP_SECS:g}s under the bus lock; retry") from exc
+
+
 def _main_tip(repo_root: Path, lane_map: dict, main_ref: str | None = None) -> tuple[str, str]:
     """(tip, ref) of main as a verb reads it: the pinned `--main-ref` when given, else the local main branch,
     else HEAD."""
@@ -4075,11 +4101,6 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
             raise BusError(f"unknown handoff {args.handoff_id!r}")
         _refuse_archived(handoff, args.handoff_id, getattr(args, "attempt", None))
         _same_attempt(handoff, handoff_snapshot, args.handoff_id)
-        if scanned_tip:                          # under the lock the rollback is written in
-            ref_to_check = main_ref if _git_ok(repo_root, "show-ref", "--verify", "--quiet", main_ref) else "HEAD"
-            tip_now = _git_output(repo_root, "rev-parse", "--verify", f"{ref_to_check}^{{commit}}")
-            if tip_now != scanned_tip:
-                raise BusError(f"{ref_to_check} moved during rollback scan ({scanned_tip[:12]} -> {tip_now[:12]})")
         _refuse_pending_requeue(handoff, args.handoff_id)
         if handoff.get("state") not in ("integrating", "rolling-back"):
             raise BusError(f"handoff {args.handoff_id} changed state during rollback scan")
@@ -4093,6 +4114,10 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
             raise BusError(f"missing claim for handoff {args.handoff_id} ({key})")
         if claim.get("handoff_id") != args.handoff_id:
             raise BusError(f"handoff {args.handoff_id} is superseded by {claim.get('handoff_id')!r}")
+        if scanned_tip:                          # under the lock the rollback is written in, after the cheap checks
+            tip_now, ref_to_check = _tip_under_lock(repo_root, lane_map)
+            if tip_now != scanned_tip:
+                raise BusError(f"{ref_to_check} moved during rollback scan ({scanned_tip[:12]} -> {tip_now[:12]})")
         if scanned_tip and (repo_root / ".git").exists():
             merged_shas = list(dict.fromkeys([
                 *(str(s) for s in (handoff.get("integrated_shas") or []) if s),
@@ -4641,79 +4666,82 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
             except (BusError, subprocess.TimeoutExpired, OSError) as exc:   # every failure a git read can raise
                 verify_error = exc
 
-    with lanes.bus_lock():
-        handoffs_data = _load_handoffs()
-        handoff = handoffs_data["handoffs"].get(args.handoff_id)
-        if not handoff:
-            raise BusError(f"unknown handoff {args.handoff_id!r}")
-        _refuse_archived(handoff, args.handoff_id, getattr(args, "attempt", None))
-        _same_attempt(handoff, handoff_snapshot, args.handoff_id)
-        _refuse_pending_requeue(handoff, args.handoff_id)
-        # Decided from the locked record first: a landing of this attempt already on record is the answer,
-        # whatever this call verified (another caller of the same attempt wrote it). Announced: returned as it is.
-        # Pending: its stored receipt is announced. Only with nothing landed does this call's own result count.
-        if handoff.get("state") == "landed" and handoff.get("notified_at") is not None:
-            print(json.dumps({"status": "landed", "handoff": handoff}))
-            return 0
-        retry_notify_now = (handoff.get("state") == "landed" and handoff.get("notified_at") is None)
-        if verify_error is not None and not retry_notify_now:
-            raise verify_error
-        if not retry_notify and not retry_notify_now and (repo_root / ".git").exists():
-            # Under the lock the landing is written in: the verification above was for main_sha only. A landing
-            # already on record owes only its notification, from its stored receipt, whatever main is now.
-            tip_sha, tip_ref = _main_tip(repo_root, lane_map, main_ref)
-            if tip_sha != main_sha:
-                raise BusError(f"{tip_ref} moved during landing verification ({main_sha[:12]} -> "
-                               f"{tip_sha[:12]})")
-        if handoff.get("state") != "integrating" and not retry_notify_now:
-            raise BusError(f"handoff {args.handoff_id} changed state during verification")
-        if handoff.get("head_sha") != handoff_snapshot.get("head_sha"):
-            raise BusError(f"handoff {args.handoff_id} head_sha changed during verification")
-        if retry_notify_now:
-            # The landing is already on record (this call or another of the same attempt wrote it): only its
-            # notification is owed, and it carries the stored receipt, not what this call verified.
-            main_sha = str(handoff.get("main_sha") or main_sha)
-            landing_mode = str(handoff.get("landing_mode") or landing_mode)
-            landed = list(handoff.get("landing_commits") or landed)
-        if not retry_notify_now and any(handoff.get(f) != handoff_snapshot.get(f) for f in
-                                        ("integrated_shas", "pre_integration_main_sha")):
-            raise BusRetry(f"handoff {args.handoff_id} changed its attempt during verification; retry")
-        claims_data = _load_claims()
-        claims = claims_data["claims"]
-        key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
-        claim = claims.get(key)
-        worker = handoff["lane"]
-        if claim and claim.get("handoff_id") == args.handoff_id:
-            claims.pop(key, None)
-        handoff["state"] = "landed"
-        handoff["main_sha"] = main_sha
-        handoff["landing_mode"] = landing_mode
-        handoff["landing_commits"] = landed
-        handoff["landing_verified"] = True
-        handoff["landed_note"] = ((handoff.get("landed_note") or "") if retry_notify_now
-                                  else (args.note or handoff.get("landed_note") or ""))
-        handoff["notified_at"] = None
-        handoff["updated_at"] = _now()
-        _atomic_write_json(_handoffs_path(), handoffs_data)
-        _atomic_write_json(_claims_path(), claims_data)
-        has_other_claim = any(c.get("owner") == worker and c.get("state") != "landed" for c in claims.values())
-        st, _rec = lanes.read_lane_record(lane_map, worker)
-        if st != lanes.OFF and not has_other_claim:
-            _sync_worker_record(
-                lane_map, worker,
-                leased_paths=[], section="", todo_file="", status="idle",
-            )
-        _post_message_once(worker, lanes.MAIN, "landed", {
-            "handoff_id": args.handoff_id,
-            "todo_file": handoff["todo_file"],
-            "section": handoff["section"],
-            "main_sha": main_sha,
-            "expected_worker_head": handoff["head_sha"],
-            "landing_mode": landing_mode,
-            "note": handoff["landed_note"],
-        }, event_id=f"landed:{args.handoff_id}")
-        handoff["notified_at"] = _now()
-        _atomic_write_json(_handoffs_path(), handoffs_data)
+    try:
+        with lanes.bus_lock():
+            handoffs_data = _load_handoffs()
+            handoff = handoffs_data["handoffs"].get(args.handoff_id)
+            if not handoff:
+                raise BusError(f"unknown handoff {args.handoff_id!r}")
+            _refuse_archived(handoff, args.handoff_id, getattr(args, "attempt", None))
+            _same_attempt(handoff, handoff_snapshot, args.handoff_id)
+            _refuse_pending_requeue(handoff, args.handoff_id)
+            # Decided from the locked record first: a landing of this attempt already on record is the answer,
+            # whatever this call verified (another caller of the same attempt wrote it). Announced: returned as it is.
+            # Pending: its stored receipt is announced. Only with nothing landed does this call's own result count.
+            if handoff.get("state") == "landed" and handoff.get("notified_at") is not None:
+                raise _Announced(json.dumps({"status": "landed", "handoff": handoff}))
+            retry_notify_now = (handoff.get("state") == "landed" and handoff.get("notified_at") is None)
+            if verify_error is not None and not retry_notify_now:
+                raise verify_error
+            if handoff.get("state") != "integrating" and not retry_notify_now:
+                raise BusError(f"handoff {args.handoff_id} changed state during verification")
+            if handoff.get("head_sha") != handoff_snapshot.get("head_sha"):
+                raise BusError(f"handoff {args.handoff_id} head_sha changed during verification")
+            if retry_notify_now:
+                # The landing is already on record (this call or another of the same attempt wrote it): only its
+                # notification is owed, and it carries the stored receipt, not what this call verified.
+                main_sha = str(handoff.get("main_sha") or main_sha)
+                landing_mode = str(handoff.get("landing_mode") or landing_mode)
+                landed = list(handoff.get("landing_commits") or landed)
+            if not retry_notify_now and any(handoff.get(f) != handoff_snapshot.get(f) for f in
+                                            ("integrated_shas", "pre_integration_main_sha")):
+                raise BusRetry(f"handoff {args.handoff_id} changed its attempt during verification; retry")
+            if not retry_notify and not retry_notify_now and (repo_root / ".git").exists():
+                # Under the lock the landing is written in, after the cheap checks: the verification above was for
+                # main_sha only. A landing already on record owes only its notification, whatever main is now.
+                tip_sha, tip_ref = _tip_under_lock(repo_root, lane_map, main_ref)
+                if tip_sha != main_sha:
+                    raise BusError(f"{tip_ref} moved during landing verification ({main_sha[:12]} -> "
+                                   f"{tip_sha[:12]})")
+            claims_data = _load_claims()
+            claims = claims_data["claims"]
+            key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
+            claim = claims.get(key)
+            worker = handoff["lane"]
+            if claim and claim.get("handoff_id") == args.handoff_id:
+                claims.pop(key, None)
+            handoff["state"] = "landed"
+            handoff["main_sha"] = main_sha
+            handoff["landing_mode"] = landing_mode
+            handoff["landing_commits"] = landed
+            handoff["landing_verified"] = True
+            handoff["landed_note"] = ((handoff.get("landed_note") or "") if retry_notify_now
+                                      else (args.note or handoff.get("landed_note") or ""))
+            handoff["notified_at"] = None
+            handoff["updated_at"] = _now()
+            _atomic_write_json(_handoffs_path(), handoffs_data)
+            _atomic_write_json(_claims_path(), claims_data)
+            has_other_claim = any(c.get("owner") == worker and c.get("state") != "landed" for c in claims.values())
+            st, _rec = lanes.read_lane_record(lane_map, worker)
+            if st != lanes.OFF and not has_other_claim:
+                _sync_worker_record(
+                    lane_map, worker,
+                    leased_paths=[], section="", todo_file="", status="idle",
+                )
+            _post_message_once(worker, lanes.MAIN, "landed", {
+                "handoff_id": args.handoff_id,
+                "todo_file": handoff["todo_file"],
+                "section": handoff["section"],
+                "main_sha": main_sha,
+                "expected_worker_head": handoff["head_sha"],
+                "landing_mode": landing_mode,
+                "note": handoff["landed_note"],
+            }, event_id=f"landed:{args.handoff_id}")
+            handoff["notified_at"] = _now()
+            _atomic_write_json(_handoffs_path(), handoffs_data)
+    except _Announced as already:                 # printed with the bus lock released
+        print(already.args[0])
+        return 0
     print(json.dumps({"status": "landed", "handoff": handoff}))
     return 0
 
@@ -4736,7 +4764,8 @@ def _rollback_proof(repo_root: Path, handoff: dict, tip: str, revert: str, b: st
     if not _is_ancestor(repo_root, b, t):
         raise BusError(f"--batch-base {b[:12]} is not an ancestor of --batch-tip {t[:12]}")
     for sha in (str(x) for x in (handoff.get("integrated_shas") or []) if x):
-        if not _is_ancestor(repo_root, sha, t) or _is_ancestor(repo_root, sha, b):
+        # B and T are resolved commits here, so one strict merge-base each (a failed read raises)
+        if not _commit_on(repo_root, sha, t) or _commit_on(repo_root, sha, b):
             raise BusError(f"recorded pick {sha[:12]} is not in the batch {b[:12]}..{t[:12]}")
     if b == t:
         raise BusError(f"the batch {b[:12]}..{t[:12]} is empty")
@@ -4824,8 +4853,10 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
             # The attempt began at B and the proof settles B..R: only commits after R are left to discover, and
             # with R at the tip there is nothing to discover or replay.
             pre = str(handoff_snapshot.get("pre_integration_main_sha") or "")
-            from_base = bool(reverted_at) and bool(pre) and _is_ancestor(repo_root, batch_base, pre) \
-                and _is_ancestor(repo_root, pre, batch_tip)    # a later member begins inside the batch
+            from_base = bool(reverted_at) and bool(pre) and (
+                pre in (batch_base, batch_tip)                # the proof already placed B under T
+                or (_is_ancestor(repo_root, batch_base, pre)
+                    and _is_ancestor(repo_root, pre, batch_tip)))   # a later member begins inside the batch
             exact = from_base and scanned_tip == reverted_at
             # A batch path changed after R makes every recorded pick live: refuse before any discovery.
             # (checked here once; the per-pick scan below reuses the answer)
@@ -4870,13 +4901,6 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         _refuse_archived(handoff, args.handoff_id, getattr(args, "attempt", None))
         _same_attempt(handoff, handoff_snapshot, args.handoff_id)
         _refuse_pending_requeue(handoff, args.handoff_id)
-        if scanned_tip and (repo_root / ".git").exists():
-            # Read under the lock the rejection is written in: the verdict above was for scanned_tip only.
-            # (A fetch moves the published ref outside every bus lock, so this is the latest point to read it.)
-            tip_now, ref_to_check = _main_tip(repo_root, lane_map, pinned)
-            if tip_now != scanned_tip:
-                raise BusError(f"{ref_to_check} moved during reject check ({scanned_tip[:12]} -> "
-                               f"{tip_now[:12]})")
         claims_data = _load_claims()
         claims = claims_data["claims"]
         key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
@@ -4889,6 +4913,13 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
             raise BusError(f"handoff {args.handoff_id} head_sha changed during reject check")
         if claim is not None and claim.get("handoff_id") not in (None, args.handoff_id):
             raise BusError(f"handoff {args.handoff_id} is superseded by {claim.get('handoff_id')!r}")
+        if scanned_tip and (repo_root / ".git").exists():
+            # Read under the lock the rejection is written in, after the cheap checks: the verdict above was for
+            # scanned_tip only. (A fetch moves the published ref outside every bus lock: this is the latest read.)
+            tip_now, ref_to_check = _tip_under_lock(repo_root, lane_map, pinned)
+            if tip_now != scanned_tip:
+                raise BusError(f"{ref_to_check} moved during reject check ({scanned_tip[:12]} -> "
+                               f"{tip_now[:12]})")
         worker = handoff["lane"]
         has_other_claim = any(c.get("owner") == worker and c.get("state") != "landed" and k != key
                               for k, c in claims.items())

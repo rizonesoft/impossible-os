@@ -5,6 +5,7 @@ The integrator builds a candidate in its own detached worktree, whose HEAD is no
 that checkout's HEAD when told (`--tree`), keep each attempt's base and picks apart, return a handoff to its
 worker through one recoverable transition, decide a rejection on a pinned published tip after a verified
 rollback, and record the landing's own main-side commits."""
+import contextlib
 import importlib
 import json
 import subprocess
@@ -933,6 +934,12 @@ def test_an_unrelated_commit_after_the_rollback_needs_no_merge_work(four_repo, m
             own_checks.append(args)
         return real_ok(root, *args)
     monkeypatch.setattr(bus, "_git_ok", git_ok)
+    real_anc, ancestry = bus._is_ancestor, []
+
+    def anc(root, a_, d_):
+        ancestry.append((a_, d_))
+        return real_anc(root, a_, d_)
+    monkeypatch.setattr(bus, "_is_ancestor", anc)
     real_live, live_checks = bus._batch_paths_changed_since, []
 
     def live(*a, **k):
@@ -945,6 +952,8 @@ def test_an_unrelated_commit_after_the_rollback_needs_no_merge_work(four_repo, m
                    "--batch-tip", t, "--attempt", "a1", "--tree", str(wt)])
     assert rc == 0 and merges == [], merges
     assert len(live_checks) == 1, live_checks                 # the batch's liveness is asked once
+    settled = [c for c in ancestry if (c[1] in (b, t) and c != (b, t)) or c[0] == c[1]]   # B under T: the proof
+    assert settled == [], settled                             # nothing the proof already settled is asked again
     assert not {k[1] for k in keys} & batch_commits, keys     # the proven batch is not hashed again
     assert own_checks == [], own_checks                       # the proof placed the recorded pick already
 
@@ -1163,6 +1172,19 @@ def test_a_landing_announced_meanwhile_is_returned_unchanged(four_repo, monkeypa
         return "verified"
     monkeypatch.setattr(bus, "_verify_landing_in_main", verify)
     monkeypatch.setattr(bus, "_post_message_once", lambda *a, **k: sent.append(a))
+    real_lock, held, printed_held = bus.lanes.bus_lock, [], []
+
+    @contextlib.contextmanager
+    def lock(*a, **k):
+        with real_lock(*a, **k):
+            held.append(1)
+            try:
+                yield
+            finally:
+                held.pop()
+    monkeypatch.setattr(bus.lanes, "bus_lock", lock)
+    monkeypatch.setattr(bus, "print", lambda *a, **k: (printed_held.append(bool(held)), print(*a, **k)),
+                        raising=False)
     monkeypatch.chdir(primary)
     stored = None
     rc = bus.main(["--repo-root", str(primary), "integrate-done", hid, "--main-sha", tip, "--tree", str(wt),
@@ -1171,6 +1193,7 @@ def test_a_landing_announced_meanwhile_is_returned_unchanged(four_repo, monkeypa
     out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert rc == 0 and sent == [] and stored["notified_at"] == 123.0 and stored["landed_note"] == "first caller"
     assert out == {"status": "landed", "handoff": stored}             # the exact stored receipt
+    assert printed_held == [False]                                     # written with the bus lock released
 
 
 def test_a_pending_notification_finished_meanwhile_is_not_sent_again(four_repo, monkeypatch):
@@ -1216,6 +1239,37 @@ def test_a_git_timeout_during_verification_reads_stale_for_an_archived_attempt(f
     assert rc == (67 if archived else 2)          # a current attempt's timeout is a refusal, not a traceback
     assert _records(four_repo)[1] == before[1]
     assert ("timed out" in capsys.readouterr().err) is not archived
+
+
+def test_the_tip_read_under_the_lock_is_bounded(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    lane_map = bus._load_map(primary)
+    assert bus._tip_under_lock(primary, lane_map)[0] == git(primary, "rev-parse", "main").stdout.strip()
+    monkeypatch.setattr(bus, "LOCKED_TIP_SECS", 0.0)       # a read that cannot finish in time
+    with pytest.raises(bus.BusRetry):
+        bus._tip_under_lock(primary, lane_map)
+
+
+def test_a_superseded_reject_reads_no_tip_under_the_lock(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, wt, b, _p, t, r = _batch(four_repo)
+    real_load = bus._load_claims
+    reads = []
+
+    def load():                                   # the claim is handed to a successor before the final lock
+        data = real_load()
+        reads.append(1)
+        if len(reads) == 2:
+            for c in data["claims"].values():
+                c["handoff_id"] = "successor"
+        return data
+    monkeypatch.setattr(bus, "_load_claims", load)
+    monkeypatch.setattr(bus, "_tip_under_lock", lambda *a, **k: pytest.fail("read the tip before cheap checks"))
+    monkeypatch.chdir(primary)
+    rc = bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "ci", "--reason", "red",
+                   "--main-ref", "refs/remotes/origin/main", "--rolled-back", r, "--batch-base", b,
+                   "--batch-tip", t, "--attempt", "a1", "--tree", str(wt)])
+    assert rc == 2 and len(reads) == 2
 
 
 @pytest.mark.parametrize("archived", [True, False])
