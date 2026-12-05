@@ -407,13 +407,13 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T12 §6`  | Section 3's closing review                                                                                            | none        |     3 |
 | [ ]  | `D00 T12 §7`  | Section 6's owed round                                                                                                | none        |     3 |
 | [ ]  | `D00 T12 §8`  | Each judge use names its key and its providers                                                                        | none        |     5 |
-| [ ]  | `D00 T11 §26` | Section 20's open findings                                                                                            | none        |    17 |
+| [ ]  | `D00 T11 §26` | Section 20's open findings                                                                                            | none        |    18 |
 | [ ]  | `D00 T11 §27` | The lane bus serves an integrator checkout                                                                            | none        |     8 |
 | [ ]  | `D00 T11 §28` | The integrator builds stamped live candidates                                                                         | none        |     9 |
 | [ ]  | `D00 T11 §24` | The scripted integrator lands live batches                                                                            | none        |    17 |
 | [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                                                        | none        |     4 |
 | [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                                                  | none        |     3 |
-| [ ]  | `D00 T11 §29` | Section 26's open findings                                                                                            | none        |     5 |
+| [ ]  | `D00 T11 §29` | Section 26's open findings                                                                                            | none        |     6 |
 | [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                                                   | none        |     4 |
 | [ ]  | `D00 T12 §10` | Section 5's open findings                                                                                             | none        |     9 |
 

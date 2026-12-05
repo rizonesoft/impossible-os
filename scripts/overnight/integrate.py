@@ -1074,6 +1074,9 @@ def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int
                          "why": f"its landing on main cannot be decided: {undecided[hid]}"})
             continue
         mode = h.get("landing_mode") or "verified"
+        # The bus writes `adapted`, or `<how>+adapted` when a hand resolution rode on another mode
+        # (lane_bus._verify_landing_in_main): every one is an adapted landing.
+        adapted = mode == "adapted" or mode.endswith("+adapted")
         base = h.get("pre_integration_main_sha") or (h.get("reject_main_sha") if state == "rejected" else None)
         on_base = [o for o in seen if base and o.get("base") == base]
         row = {"handoff": hid, "outcome": state, "landing_mode": mode if state == "landed" else None}
@@ -1088,13 +1091,13 @@ def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int
         if o["verdict"] == "land":
             if undone:
                 row["result"] = "disagree"
-            elif o.get("solo") or mode != "adapted":
+            elif o.get("solo") or not adapted:
                 row["result"] = "agree"
             else:
                 row["result"], row["why"] = "uncounted", "a batch land against an adapted landing"
         elif undone:
             row["result"] = "agree"
-        elif o["verdict"] == "reject" and o.get("reason") == "conflict" and mode == "adapted":
+        elif o["verdict"] == "reject" and o.get("reason") == "conflict" and adapted:
             row["result"] = "stricter"
         elif o["verdict"] == "fail" and o.get("reason") == "unknown-path":
             row["result"] = "stricter"

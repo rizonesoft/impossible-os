@@ -1577,6 +1577,16 @@ def test_main_s_edit_of_one_path_leaves_another_path_s_cancellation_alone(fx):
     assert _outcomes(repo, {"H": _landed(pre, second, first, second)}) == ({"H"}, {})
 
 
+@pytest.mark.parametrize("mode", ["adapted", "ancestor+adapted", "cherry-pick+adapted"])
+def test_every_adapted_mode_the_bus_writes_is_an_adapted_landing(mode):
+    land = {"handoff": "A", "base": "b0", "verdict": "land", "solo": False}
+    conflict = {"handoff": "B", "base": "b0", "verdict": "reject", "reason": "conflict"}
+    hos = {"A": {"state": "landed", "pre_integration_main_sha": "b0", "landing_mode": mode},
+           "B": {"state": "landed", "pre_integration_main_sha": "b0", "landing_mode": mode}}
+    rows = {r["handoff"]: r for r in integrate.compare([land, conflict], hos)["rows"]}
+    assert rows["A"]["result"] == "uncounted" and rows["B"]["result"] == "stricter"
+
+
 def test_an_undecided_landing_is_its_own_unresolved_row(fx):
     records = [_obs(f"h{i}", "land") for i in range(10)]
     hos = {}

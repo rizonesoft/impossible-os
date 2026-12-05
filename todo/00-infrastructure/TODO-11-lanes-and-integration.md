@@ -48,7 +48,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  26   |   §26   | Section 20's open findings: the stopped chain and the closing passes       | §20                                       |  [ ]   |
 | ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                 | §20                                       |  [ ]   |
 | ⭐  |  28   |   §28   | The integrator builds stamped live candidates                              | §27                                       |  [ ]   |
-| ⭐  |  29   |   §29   | Section 26's open findings -- 4 left when its review chain stopped         | §26, §27                                  |  [ ]   |
+| ⭐  |  29   |   §29   | Section 26's open findings -- 5 left when its review chain stopped         | §26, §27                                  |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -944,6 +944,11 @@ Section 20 (The scripted integrator's shadow cycle) stopped its review chain (th
   - Recommendation: Keep the batched history read, but retain which path changed and between which consecutive picks that touched it. Use those boundaries for cancellation and composition. Add the two-file regression and assert that `landing_outcomes` returns the handoff in `undone`.
   - Fixed in `b7cf6a2c0`: the history query names which paths another commit touched between the picks, and only those are judged pick by pick (`test_main_s_edit_of_one_path_leaves_another_path_s_cancellation_alone`).
 
+- [x] A batch landing marked `ancestor+adapted` can supply the tenth agreement
+  - P2, plan pass at `1ab7cf451`, `scripts/overnight/integrate.py:1088-1098`
+  - Recommendation: Add the bus-to-report mode contract to section 26. Recognize `adapted`, `ancestor+adapted`, and `cherry-pick+adapted` in both comparison branches. Exercise a bus-produced adapted mode at the ten-handoff threshold.
+  - Fixed: every mode the bus writes ending in `adapted` is an adapted landing in both comparison branches (`test_every_adapted_mode_the_bus_writes_is_an_adapted_landing`).
+
 ## 27. The lane bus serves an integrator checkout
 
 > **Spawned-by:** section 24 (split)
@@ -1022,6 +1027,9 @@ Section 26 (Section 20's open findings) stopped its review chain (the spiral det
 - [ ] The record judges each observed landing with the bus's own survival check against the pinned fetched tip (section 27's `--main-ref`), replacing `_path_state` and `_worker_copies`
   - One rule for whether a landing stands, shared by `integrate-done` and the record; its undecided outcomes stay per-handoff unresolved rows. The four items below are its regressions.
 
+- [ ] The proposed shared survival check can approve an adapted edit that was later removed
+  - P2, plan pass at `1ab7cf451`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1022-1023`
+  - Moved from section 26's late plan pass: it is a rule for the survival check this section builds.
 - [ ] Removing a landed script's execute bit still counts as agreement
   - P2, round pass at `2d61df2ad`, `scripts/overnight/integrate.py:886-891`
   - Recommendation: Evaluate each component the handoff changed, including mode and object type. A surviving content change paired with a reverted mode change must be unresolved. Add a regression that removes only the execute bit after landing.
