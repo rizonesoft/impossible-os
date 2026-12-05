@@ -1146,3 +1146,48 @@ def test_a_settlement_step_that_finishes_then_loses_its_reply_is_settled_by_the_
     assert lv._settle("h1", rec, "why") is None
     monkeypatch.setattr(integrate, "read_handoffs", lambda repo: {"h1": rec})
     assert "did not answer" in lv._settle("h1", rec, "why")   # still owed: the journal stays
+
+
+def test_a_fenced_stamp_example_is_kept_and_the_section_is_stamped_once():
+    example = "```markdown\n> **Verified:** Example only\n```\n"
+    text = ("# T\n\n## Implementation Order\n\n"
+            "| x | Order | Deliverable | Depends On | Status |\n|---|---|---|---|---|\n| x | 1 | One | -- | [ ] |\n\n"
+            "## 1. One\n\nbody\n\n" + example + "\n---\n")
+    out = integrate.stamp_text(text, "1", "V", "Q")
+    assert example in out and out.count("> **Verified:** V") == 1
+    with pytest.raises(ValueError, match="already carries a stamp"):
+        integrate._stamp_text(out.replace("| [x] |", "| [ ] |"), "1", "V2", "Q2")
+
+
+def test_a_plan_sync_that_edits_another_todo_rejects_the_stamp(live):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "c1")
+    other = next(p for p in (live["primary"] / "todo").rglob("TODO-*.md")
+                 if str(p.relative_to(live["primary"])) != handoffs(live)[hid]["todo_file"])
+    rel = str(other.relative_to(live["primary"]))
+    lv = make(live)
+    lv.plan_sync = [sys.executable, "-c", f"import pathlib; p = pathlib.Path({rel!r}); p.write_text(p.read_text() + 'x')"]
+    out = lv.build(ready(live))
+    assert out["members"] == []
+    h = handoffs(live)[hid]
+    assert h["state"] == "rejected" and h["reject_stage"] == "stamp"
+
+
+def test_the_count_refresh_amends_the_stamp_with_its_two_files_and_nothing_else(live):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "c2")
+    hooks = live["tmp"] / "count-hooks"
+    hooks.mkdir()
+    post = hooks / "post-commit"
+    post.write_text("#!/bin/sh\n[ \"$COUNT_ONLY\" = 1 ] && [ -z \"$GIT_INDEX_FILE\" ] || exit 9\n"
+                    "git rev-parse --short HEAD > COUNT.md\n")
+    post.chmod(0o755)
+    lv = make(live)
+    lv.commit_hooks = hooks
+    out = lv.build(ready(live))
+    assert out["members"] == [hid]
+    head = git(live["wt"], "rev-parse", out["candidate"]).stdout.strip()
+    counted = git(live["wt"], "show", f"{head}:COUNT.md").stdout.strip()
+    assert counted and git(live["wt"], "log", "-1", "--format=%s", head).stdout.startswith("integrator: stamp")
+    post.write_text("#!/bin/sh\necho x > COUNT.md\necho y > stray.txt\n")
+    second = worker(live, "lane-2", "int u(void) { return 2; }\n", "c3")
+    out = lv.build([h for h in ready(live) if h["id"] == second])
+    assert out["members"] == [] and handoffs(live)[second]["state"] == "rejected"

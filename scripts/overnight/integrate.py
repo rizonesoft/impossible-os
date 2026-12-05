@@ -1108,6 +1108,8 @@ def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int
 
 # --------------------------------------------------------------------------------------------- the live build
 JOURNAL = "batch.json"
+PLAN = "todo/implementation-plan.md"       # the one file the plan sync may change besides the stamped TODO
+COUNTED = ("COUNT.md", "README.md")        # the files the repository's count refresh writes
 REVIEWS = ".claude/overnight/reviews"     # the candidate's ignored review directory: a disposable copy for the hook
 BUS_SECS = 600                            # one bus verb (an import copies transcripts under the section lock)
 BUS_RETRY, BUS_DAMAGE, BUS_CHAIN, BUS_STALE = 75, 65, 66, 67
@@ -1374,12 +1376,22 @@ def stamp_text(text: str, section: str, verified: str, quality: str) -> str:
         raise ValueError(f"the TODO cannot be read structurally: {exc}") from None
 
 
+def _stamped(text: str, start: int, end: int) -> bool:
+    """A stamp line on a structural line of text[start:end] (a section): a fenced or commented example is not one."""
+    slicer, _ = _todo_readers()
+    lines = text.splitlines()
+    mask = slicer._fence().fence_scan(lines).mask
+    first = len(text[:start].splitlines())
+    span = range(first, min(len(lines), first + len(text[start:end].splitlines())))
+    return any(not mask[i] and STAMP_LINE.match(lines[i]) for i in span)
+
+
 def _stamp_text(text: str, section: str, verified: str, quality: str) -> str:
     bounds = section_bounds(text, section)
     if bounds is None:
         raise ValueError(f"no section {section} in the TODO")
     start, end = bounds
-    if STAMP_LINE.search(text[start:end]):
+    if _stamped(text, start, end):
         raise ValueError(f"section {section} already carries a stamp")
     line, col, _ = _order_row_line(text, section)
     body = text[start:end].rstrip("\n") + f"\n\n> **Verified:** {verified}\n> **Quality reviewed:** {quality}\n\n"
@@ -1659,7 +1671,8 @@ class Live(Cycle):
         try:
             # Only the candidate's own regular file: a TODO that is a link, or sits under one, could name main's.
             text = read_nofollow(self.wt, todo).decode("utf-8")
-            write_nofollow(self.wt, todo, stamp_text(text, section, verified, quality).encode("utf-8"))
+            stamped = stamp_text(text, section, verified, quality).encode("utf-8")
+            write_nofollow(self.wt, todo, stamped)
         except (OSError, ValueError) as exc:
             self._undo(prev)
             self._reject(h, "stamp", f"{todo} section {section} cannot be stamped: {exc}")
@@ -1686,6 +1699,8 @@ class Live(Cycle):
             art = self._artifact(h, "plan", sync.stdout + sync.stderr)
             self._reject(h, "stamp", f"the plan check refuses the stamp of {todo} section {section}", art)
             return False
+        if refused is None:
+            refused = self._stamp_bound(todo, stamped)
         if refused is not None:
             self._undo(prev)
             art = self._artifact(h, "commit", refused)
@@ -1693,8 +1708,57 @@ class Live(Cycle):
             return False
         # The gates ran above, sandboxed; the commit itself runs no hook (the empty hooks path).
         git(self.wt, "-c", f"core.hooksPath={self.hooks}", "commit", "-q", "--no-verify", "-m", msg.strip())
+        try:
+            counted = self._count_refresh()
+        except (subprocess.TimeoutExpired, ToolUnsettled, OSError) as exc:
+            if isinstance(exc, subprocess.TimeoutExpired) and clock_spent():
+                raise
+            self._undo(prev)
+            self._requeue(h, f"the count refresh did not finish ({type(exc).__name__}: {exc})")
+            return False
+        if counted is not None:
+            self._undo(prev)
+            art = self._artifact(h, "commit", counted)
+            self._reject(h, "stamp", f"the count refresh refuses the stamp of {todo} section {section}", art)
+            return False
         self._scrub()                              # what this member's tools left is not the next member's tree
         return True
+
+    def _stamp_bound(self, todo: str, stamped: bytes) -> str | None:
+        """What the stamp commit would carry, checked after every candidate tool ran: the stamped TODO exactly as
+        the host wrote it and the plan, nothing else. A reason when it carries more, else None."""
+        names = git(self.wt, "diff", "--cached", "--name-only", "-z", "HEAD").stdout.split("\0")
+        extra = sorted(n for n in names if n and n not in (todo, PLAN))
+        if extra:
+            return "the stamp tools changed paths beyond the section and the plan: " + ", ".join(extra)
+        blob = subprocess.run(["git", "-C", str(self.wt), "show", f":{todo}"], capture_output=True,
+                              timeout=_clock_left(GIT_SECS, ["git", "show"]))
+        if blob.returncode != 0 or blob.stdout != stamped:
+            return f"the stamp tools changed {todo} beyond the stamp the integrator wrote"
+        return None
+
+    def _count_refresh(self) -> str | None:
+        """The repository's count refresh (its post-commit, by hand: COUNT.md and the README badge from HEAD),
+        run sandboxed on the stamp commit, which is amended with those two files and nothing else. A reason when
+        it fails or writes anything else, else None."""
+        hooks = self.commit_hooks or (self.wt / ".githooks")
+        post = hooks / "post-commit"
+        if not (post.is_file() and os.access(post, os.X_OK)):
+            return None
+        r = self._sandboxed(["env", "-u", "GIT_INDEX_FILE", "COUNT_ONLY=1", str(post)])
+        if r.returncode != 0:
+            return f"post-commit exited {r.returncode}\n{r.stdout}{r.stderr}"
+        st = git(self.wt, "status", "--porcelain", "-z", "--untracked-files=all").stdout.split("\0")
+        changed = sorted({e[3:] for e in st if len(e) > 3})
+        changed = [c for c in changed if not c.startswith(REVIEWS + "/")]   # the hooks' receipt copy, never committed
+        extra = [c for c in changed if c not in COUNTED]
+        if extra:
+            return "the count refresh wrote paths beyond COUNT.md and README.md: " + ", ".join(extra)
+        if changed:
+            git(self.wt, "add", "--", *changed)
+            git(self.wt, "-c", f"core.hooksPath={self.hooks}", "commit", "-q", "--no-verify", "--amend",
+                "--no-edit")
+        return None
 
     def _scrub(self) -> None:
         """The candidate exactly at HEAD: tracked paths restored (a link a tool put in place of a directory
