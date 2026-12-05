@@ -89,7 +89,9 @@ if [ $? -eq 3 ]; then
   exit 3
 fi
 
-"$@" > "$ART" 2>&1
+# The payload never sees the output override: a nested wrapper inside it (the runner suite's fixtures) keeps
+# writing beside its own working directory.
+env -u RUN_ARTIFACT_ROOT -u RUN_ARTIFACT_OUT "$@" > "$ART" 2>&1
 RC=$?
 
 ls -1t "$ART_DIR"/*.log 2>/dev/null | tail -n +41 | while IFS= read -r old; do

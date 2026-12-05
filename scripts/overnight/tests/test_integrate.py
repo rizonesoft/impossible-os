@@ -889,3 +889,48 @@ def test_the_real_check_wrapper_leaves_the_candidate_tree_clean(tmp_path):
     assert r.returncode == 0, r.stderr
     assert git(tree, "status", "--porcelain", "--ignored") == ""
     assert (out / ".claude/state/artifact-verdicts/verify-lint.json").exists()
+
+
+def test_a_failing_check_keeps_its_failure_ledger_outside_the_candidate(tmp_path):
+    tree, out = tmp_path / "tree", tmp_path / "out"
+    tree.mkdir()
+    out.mkdir()
+    git(tree, "init", "-q")
+    env = dict(os.environ, RUN_ARTIFACT_ROOT=str(out))
+    r = subprocess.run(["bash", str(ROOT / "scripts/overnight/run-artifact.sh"), "verify-lint", "--", "false"],
+                       cwd=tree, env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 1 and json.loads(r.stdout)["exit"] == 1
+    assert git(tree, "status", "--porcelain", "--ignored") == ""
+    assert (out / ".claude/state/failure-ledger.jsonl").exists()
+
+
+def test_a_wrapper_inside_the_check_writes_beside_its_own_tree(tmp_path):
+    outer, inner, out = tmp_path / "outer", tmp_path / "inner", tmp_path / "out"
+    for d in (outer, inner, out):
+        d.mkdir()
+    wrapper = ROOT / "scripts/overnight/run-artifact.sh"
+    env = dict(os.environ, RUN_ARTIFACT_ROOT=str(out))
+    nested = f"cd {inner} && bash {wrapper} nested -- true >/dev/null"
+    r = subprocess.run(["bash", str(wrapper), "outer", "--", "bash", "-c", nested],
+                       cwd=outer, env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert json.loads((inner / ".claude/state/last-artifact.json").read_text())["label"] == "nested"
+
+
+def test_a_slow_first_assembly_spends_the_candidate_budget(fx, monkeypatch):
+    h = handoff(fx, "H", {"docs/n.md": "n\n"})
+    checks = Checks(fx)
+    cyc = checks.cycle()
+    cyc.budget = 0.2
+    real = integrate.pick
+    monkeypatch.setattr(integrate, "pick", lambda *a: time.sleep(0.3) or real(*a))
+    assert verdicts(cyc.run([h]))["H"] == ("inconclusive", "the check budget ran out")
+    assert checks._labels == set()
+
+
+def test_the_tree_scan_starts_no_git_call_past_the_deadline(fx, monkeypatch):
+    calls = []
+    monkeypatch.setattr(integrate, "git", lambda *a, **k: calls.append(a))
+    with pytest.raises(subprocess.TimeoutExpired):
+        integrate.tree_dirty(fx["wt"], H("x"), time.monotonic() - 1)
+    assert calls == []

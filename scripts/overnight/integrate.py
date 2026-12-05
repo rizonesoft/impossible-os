@@ -350,16 +350,23 @@ def escalation_labels(paths: list[str], root: Path) -> set[str]:
     return labels(paths) - labels(known)
 
 
-def tree_dirty(wt: Path, head: str) -> bool:
+def tree_dirty(wt: Path, head: str, deadline: float | None = None) -> bool:
     """A check left the candidate different from the commit it was given: another HEAD, a tracked change, or
-    an untracked file that is not ignored (a build discovers sources with find, so a stray .c file is built)."""
-    if git(wt, "rev-parse", "HEAD", check=False).stdout.strip() != head:
+    an untracked file that is not ignored (a build discovers sources with find, so a stray .c file is built).
+    Each git call gets only the time left before `deadline`; running out raises subprocess.TimeoutExpired."""
+    def g(*args, check=True):
+        left = GIT_SECS if deadline is None else min(GIT_SECS, deadline - time.monotonic())
+        if left <= 0:
+            raise subprocess.TimeoutExpired(["git", *args], 0)
+        return git(wt, *args, check=check, timeout=left)
+
+    if g("rev-parse", "HEAD", check=False).stdout.strip() != head:
         return True
-    if git(wt, "diff", "--quiet", "HEAD", "--", check=False).returncode != 0:
+    if g("diff", "--quiet", "HEAD", "--", check=False).returncode != 0:
         return True
-    if git(wt, "status", "--porcelain", "--untracked-files=all").stdout.strip():
+    if g("status", "--porcelain", "--untracked-files=all").stdout.strip():
         return True
-    ignored = git(wt, "status", "--porcelain", "--ignored=matching", "--untracked-files=normal").stdout
+    ignored = g("status", "--porcelain", "--ignored=matching", "--untracked-files=normal").stdout
     return any(line.startswith("!! ") and not check_output(line[3:]) for line in ignored.splitlines())
 
 
@@ -443,12 +450,17 @@ class Cycle:
         return {c["label"] for c in self.plan(paths)} - {c["label"] for c in self.plan(known)}
 
     def check(self, members: list[dict], plan_paths: list[str] | None = None, plan: list[dict] | None = None,
-              assembled: bool = False) -> dict:
+              assembled: bool = False, deadline: float | None = None) -> dict:
         """Assemble B plus `members` and run their tier: {status: green|red|inconclusive, label, artifact, check}.
         `plan_paths` and `plan` replace the members' paths and the checks planned from them (the base run of a
-        suspect's own failing check); `assembled` says the worktree already holds exactly B plus `members`. One
-        budget covers the whole candidate, assembly and the final tree inspection included."""
-        r = self._check(members, plan_paths, plan, assembled, time.monotonic() + self.budget)
+        suspect's own failing check); `assembled` says the worktree already holds exactly B plus `members`, built
+        under `deadline`. One budget covers the whole candidate, assembly and the final tree inspection included."""
+        if deadline is None:
+            deadline = time.monotonic() + self.budget
+        try:
+            r = self._check(members, plan_paths, plan, assembled, deadline)
+        except subprocess.TimeoutExpired:
+            r = {"status": "inconclusive", "label": None, "why": "the check budget ran out"}
         self._last = (tuple(m["id"] for m in members), r) if plan is None and plan_paths is None else None
         return r
 
@@ -477,7 +489,7 @@ class Cycle:
             wrapped = dict(c, argv=prefix + c["argv"])
             ok, results = verify_tier.run_checks([wrapped], root=self.wt, runner=self.runner, budget=left)
             res = results[-1] if results else {}
-            if tree_dirty(self.wt, head):
+            if tree_dirty(self.wt, head, deadline):
                 return {"status": "inconclusive", "label": c["label"], "why": "the check changed the candidate"}
             if time.monotonic() > deadline:
                 return dict(expired, label=c["label"])
@@ -519,6 +531,7 @@ class Cycle:
             log(self.state, f"nothing to do on {self.base[:12]}")
             return []
         start = len(self.observations())
+        deadline = time.monotonic() + self.budget      # the first candidate's budget includes its assembly
         try:
             applied, conflicts = self.assemble(batch)
             for h in conflicts:                        # conclusive only if it conflicts on B alone
@@ -533,7 +546,7 @@ class Cycle:
             return self.observations()[start:]
         remaining, fresh = applied, not conflicts       # no conflict probe replaced the assembled batch
         while remaining:
-            r = self.check(remaining, assembled=fresh)
+            r = self.check(remaining, assembled=fresh, deadline=deadline if fresh else None)
             fresh = False
             if r["status"] == "green":
                 for h in remaining:

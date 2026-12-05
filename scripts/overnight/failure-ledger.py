@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -89,10 +90,11 @@ def main(argv) -> int:
               "[--diagnosis TEXT] < log", file=sys.stderr)
         return 2
     verb, kind = argv[0], argv[1]
-    root = Path(".").resolve()
+    root = Path(".").resolve()                  # the tree the failure is fingerprinted against
+    store = Path(os.environ.get("RUN_ARTIFACT_ROOT") or ".").resolve()   # where the ledger lives
     log = sys.stdin.read()
     fp = fingerprint(root, kind, log)
-    entries = load(root)
+    entries = load(store)
     hit = next((e for e in reversed(entries) if e.get("fp") == fp), None)
 
     if verb == "record":
@@ -108,14 +110,14 @@ def main(argv) -> int:
                             "last_epoch": int(time.time()),
                             "diagnosis": diag[:2000],
                             "sample": normalize(log)[:600]})
-        save(root, entries)
+        save(store, entries)
         print(json.dumps({"fp": fp[:16], "recorded": True}))
         return 0
 
     if hit:
         hit["count"] = hit.get("count", 1) + 1
         hit["last_epoch"] = int(time.time())
-        save(root, entries)
+        save(store, entries)
         print(json.dumps({
             "hit": True, "fp": fp[:16], "count": hit["count"],
             "kind": hit.get("kind"),

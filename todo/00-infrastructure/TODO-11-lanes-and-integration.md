@@ -609,6 +609,10 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
   - A singleton failure reuses its own run and the first check uses the assembled batch (`test_a_singleton_failure_reuses_its_own_run_and_checks_only_the_base_again`, `test_a_clean_batch_is_picked_once`).
   - Base runs are keyed by the inputs the check reads (`test_base_runs_are_shared_unless_the_check_reads_the_paths`).
   - The ledger is read once per cycle and a damaged one refuses before any check (`test_a_damaged_ledger_refuses_the_cycle_before_any_check`); the report groups observations by handoff in one pass.
+- [x] Performance re-run at `0d712160d` (three P2 in the fix range), all fixed
+  - A failed check's failure ledger is stored under `RUN_ARTIFACT_ROOT` (`test_a_failing_check_keeps_its_failure_ledger_outside_the_candidate`).
+  - The payload never inherits the output override, so a nested wrapper writes beside its own tree (`test_a_wrapper_inside_the_check_writes_beside_its_own_tree`).
+  - The first candidate's budget starts before its assembly, and every tree-scan git call gets only the time left (`test_a_slow_first_assembly_spends_the_candidate_budget`, `test_the_tree_scan_starts_no_git_call_past_the_deadline`).
 
 ## 21. The runner hands integration to the integrator
 
