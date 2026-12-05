@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1031 of 2888 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1032 of 2888 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -407,7 +407,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T12 §6`  | Section 3's closing review                                                                                            | none        |     3 |
 | [ ]  | `D00 T12 §7`  | Section 6's owed round                                                                                                | none        |     3 |
 | [ ]  | `D00 T12 §8`  | Each judge use names its key and its providers                                                                        | none        |     5 |
-| [ ]  | `D00 T11 §26` | Section 20's open findings                                                                                            | none        |    20 |
+| [x]  | `D00 T11 §26` | Section 20's open findings                                                                                            | none        |    20 |
 | [ ]  | `D00 T11 §27` | The lane bus serves an integrator checkout                                                                            | none        |     8 |
 | [ ]  | `D00 T11 §28` | The integrator builds stamped live candidates                                                                         | none        |     9 |
 | [ ]  | `D00 T11 §24` | The scripted integrator lands live batches                                                                            | none        |    17 |

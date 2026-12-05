@@ -45,7 +45,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  23   |   §23   | Section 19's open findings                                                 | §19                                       |  [ ]   |
 | ⭐  |  24   |   §24   | The scripted integrator lands live batches                                 | §28                                       |  [ ]   |
 | ⭐  |  25   |   §25   | The integrator names a red batch's culprit and starts with the lanes       | §24, TODO-12 §8                           |  [ ]   |
-| ⭐  |  26   |   §26   | Section 20's open findings: the stopped chain and the closing passes       | §20                                       |  [ ]   |
+| ⭐  |  26   |   §26   | Section 20's open findings: the stopped chain and the closing passes       | §20                                       |  [x]   |
 | ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                 | §20                                       |  [ ]   |
 | ⭐  |  28   |   §28   | The integrator builds stamped live candidates                              | §27                                       |  [ ]   |
 | ⭐  |  29   |   §29   | Section 26's open findings -- 5 left when its review chain stopped         | §26, §27                                  |  [ ]   |
@@ -957,6 +957,15 @@ Section 20 (The scripted integrator's shadow cycle) stopped its review chain (th
   - P3, reconciliation pass at `8e14dd79b`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1025-1032`
   - Recommendation: Attribute `bb501aed4` and its named regressions to the four stopped-round findings. Identify the fifth item separately as the late plan requirement.
   - Fixed: section 29's introduction attributes `bb501aed4` to the four stopped-round findings and names the fifth as the late plan pass's requirement.
+
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_integrate.py`; the tier and artifact suites run beside it in `scripts/overnight/tests/run-all.sh`.
+
+> **Notes:**
+> - Shipped: a cancelled cycle ends its git process group before releasing the lock; the report pins one fetched tip, reads landings off the cycle lock under one 600 s clock that starts at the tip read, and judges each landing per path: pick by pick, generated files left out, composed between the outside changes git history places between two picks of the path; an unreadable or timed-out landing is its own unresolved row, and every `adapted` landing mode the bus writes counts as adapted.
+> - Downstream: [§29](#29-section-26s-open-findings) replaces the record's own landing inference with the bus's survival check once [§27](#27-the-lane-bus-serves-an-integrator-checkout) gives it `--main-ref`.
+
+> **Verified:** 2026-12-05 | commit `d5b7e0e9e` | 20/20 items | `test_integrate.py`, `test_verify_tier.py` and `test_artifact_robustness.py` 196 passed; `test_four_lanes.py` 72, `test_lane_landing_bytes.py` and `test_lane_bus_scoped_receipt.py` 21 passed after the `lane_bus._commit_patch_id` deadline | ruff clean | every fix mutation-checked red
+> **Quality reviewed:** 2026-12-05 | Codex manifest receipts: plan 2, round 10, performance 18, completion 4, reconciliation 12 | the round chain was stopped by the spiral detector after round 3 and its four findings are in [§29](#29-section-26s-open-findings) | a late plan pass (its survival-check requirement moved to §29), performance clean and reconciliation clean at `d5b7e0e9e`; every completion, reconciliation, performance and plan P1/P2 fixed with a regression
 
 ## 27. The lane bus serves an integrator checkout
 
