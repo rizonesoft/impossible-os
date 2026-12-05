@@ -20,7 +20,10 @@ _OPT_OUT_RE = re.compile(r"^(SKIP_|ATTENDED_REPAIR_OVERRIDE$|CODEX_FLAG_OVERRIDE
 # The live run's own identity. A suite started from inside the run (a commit or push hook, the runner checking
 # its own work) inherits these, and lanes.py then refuses "a running lane session cannot stop lanes" in every
 # lane test (79 failures on 2026-11-30); TMUX also points a test at the operator's real tmux server.
-SESSION_ENV_KEYS = frozenset("OVERNIGHT_SEQUENCER_RUN IMPOSSIBLE_OS_LANE_SESSION TMUX TMUX_PANE RUN_ENGINE".split())
+# RUN_MAIN_LOCK names the live runner lock: inherited, a fixture's run.sh takes the real lock instead of its
+# own, so a test that holds its own lock never makes it wait (the autostart test failed so on 2026-12-05).
+SESSION_ENV_KEYS = frozenset(
+    "OVERNIGHT_SEQUENCER_RUN IMPOSSIBLE_OS_LANE_SESSION TMUX TMUX_PANE RUN_ENGINE RUN_MAIN_LOCK".split())
 _PYTEST_SUMMARY_RE = re.compile(r"^\d+ (?:passed|skipped)")
 _MAX_OUT_BYTES = 262144
 

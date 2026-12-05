@@ -11,7 +11,8 @@ sys.path.insert(0, str(HERE))
 import run_all  # noqa: E402
 
 RUN_ENV = {"OVERNIGHT_SEQUENCER_RUN": "1", "IMPOSSIBLE_OS_LANE_SESSION": "1",
-           "TMUX": "/tmp/tmux-0/default,1,0", "TMUX_PANE": "%1", "RUN_ENGINE": "claude"}
+           "TMUX": "/tmp/tmux-0/default,1,0", "TMUX_PANE": "%1", "RUN_ENGINE": "claude",
+           "RUN_MAIN_LOCK": "/home/user/.local/state/impossible-os/main-runner.lock"}
 
 
 def test_run_all_drops_the_run_identity():
