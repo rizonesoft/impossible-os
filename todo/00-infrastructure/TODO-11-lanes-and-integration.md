@@ -48,6 +48,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  26   |   §26   | Section 20's open findings: the stopped chain and the closing passes       | §20                                       |  [ ]   |
 | ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                 | §20                                       |  [ ]   |
 | ⭐  |  28   |   §28   | The integrator builds stamped live candidates                              | §27                                       |  [ ]   |
+| ⭐  |  29   |   §29   | Section 26's open findings -- 4 left when its review chain stopped         | §26, §27                                  |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -966,6 +967,36 @@ Implements the build half of [§24](#24-the-scripted-integrator-lands-live-batch
 - [ ] Commit: `"overnight: the integrator builds stamped live candidates"`
 
 **Test checkpoint:** on a fixture bus and remote, a batch of three (one conflicting, one whose stamp breaks the plan check, one clean) builds one stamped candidate holding only the clean member, rejects the conflict with a fix request naming the base, and a kill right after the first begin is requeued by the next start.
+
+---
+
+## 29. Section 26's open findings
+
+> **Spawned-by:** section 26 (review)
+
+> **User impact:** the shadow record infers each landing's outcome from content with its own rules, narrowed in `bb501aed4` without a round reading them; until the bus's survival check replaces them, a landing they misjudge can still pass or block the trial.
+
+Section 26 (Section 20's open findings) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case. Each was answered in `bb501aed4` (tests named below), but two rounds in a row found the class again in the record's own inference (`_path_state`, `_worker_copies` in `scripts/overnight/integrate.py`), so the fix here replaces that inference rather than adding cases.
+
+- [ ] The record judges each observed landing with the bus's own survival check against the pinned fetched tip (section 27's `--main-ref`), replacing `_path_state` and `_worker_copies`
+  - One rule for whether a landing stands, shared by `integrate-done` and the record; its undecided outcomes stay per-handoff unresolved rows. The four items below are its regressions.
+
+- [ ] Removing a landed script's execute bit still counts as agreement
+  - P2, round pass at `2d61df2ad`, `scripts/overnight/integrate.py:886-891`
+  - Recommendation: Evaluate each component the handoff changed, including mode and object type. A surviving content change paired with a reverted mode change must be unresolved. Add a regression that removes only the execute bit after landing.
+  - Answered in `bb501aed4`, not yet read by a round (`test_a_dropped_execute_bit_is_not_a_standing_landing`).
+- [ ] Reusing an added pathname can hide a full rollback
+  - P2, round pass at `2d61df2ad`, `scripts/overnight/integrate.py:881-884`
+  - Recommendation: Require evidence that the addition survives before counting a changed entry at that path. Return unresolved when the available evidence cannot distinguish a continuing edit from a replacement. Cover revert followed by pathname reuse.
+  - Answered in `bb501aed4`, not yet read by a round (`test_a_reused_pathname_never_stands_for_a_reverted_addition`).
+- [ ] Repeated worker patches map to the same landed commit
+  - P2, round pass at `2d61df2ad`, `scripts/overnight/integrate.py:831-838`
+  - Recommendation: Preserve all matching landing commits and resolve the worker sequence in order, consuming distinct copies. Persist the verified mapping where available. Test a no-picks add, revert and reapply sequence whose three commits were cherry-picked.
+  - Answered in `bb501aed4`, not yet read by a round (`test_repeated_worker_patches_use_distinct_copies`).
+- [ ] An unreadable historical blob still aborts the report
+  - P2, round pass at `2d61df2ad`, `scripts/overnight/integrate.py:833-835`
+  - Recommendation: Translate patch-ID read failures and timeouts into an unresolved reason for the affected handoff. Test a readable fetched tree with an unavailable historical blob and assert that the JSON report still includes an independent row.
+  - Answered in `bb501aed4`, not yet read by a round (`test_an_unreadable_historical_blob_leaves_only_its_landing_undecided`).
 
 ---
 
