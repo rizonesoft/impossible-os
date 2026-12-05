@@ -1254,5 +1254,6 @@ Section 29 (Section 26's open findings) stopped its review chain (the spiral det
 - [ ] Line alignment uses a bounded diff for both callers, not a size cap
   - P2, performance pass at `4fa085de5`, `scripts/lane_bus.py:2797-2811`: `integrate-done` aligns with no cap, so a repetitive file with edits near both ends costs quadratic time (3,000 repeated lines took 0.77 s); the report's cap refuses two small edits far apart.
   - Done when: `_line_opcodes` is replaced by a bounded diff (git's own diff under the deadline, or a linear-space Myers diff with a work limit) that both callers use; the exact-object shortcut stays; a test covers two edits 20,000 lines apart and a repetitive middle.
+  - P2, performance pass at `4cfb98494`, `scripts/lane_bus.py:2797-2804`: the shared head and tail trims run to the end with time left at entry (1.5 million equal lines took 68.5 ms past a 1 ms deadline); the replacement checks the deadline as it scans.
 ---
 
