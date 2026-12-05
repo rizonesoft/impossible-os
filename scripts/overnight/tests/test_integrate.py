@@ -681,7 +681,7 @@ def test_a_base_of_the_wrong_width_for_the_repository_is_damaged(fx, monkeypatch
     lines.append((dict(_obs("h10", "fail", reason="check"), base=hashlib.sha256(b"B").hexdigest())))
     integrate.write_ledger(state, lines)
     monkeypatch.setattr(integrate, "read_handoffs", lambda repo: hos)
-    monkeypatch.setattr(integrate, "reverted_handoffs", lambda repo, hos: (set(), 0))   # only the ledger here
+    monkeypatch.setattr(integrate, "landing_outcomes", lambda repo, hos, ids: (set(), {}))   # the ledger only
     rec = integrate._compare(state, fx["repo"])
     assert rec["unreadable"] == 1 and rec["passes"] is False
 
@@ -1127,12 +1127,19 @@ def test_a_landing_reverted_on_main_fails_the_record(fx):
     assert integrate.compare(fail, hos, reverted={"h10"})["rows"][-1]["result"] == "agree"
 
 
-def _landed(pre, main_sha, *shas):
-    return {"state": "landed", "pre_integration_main_sha": pre, "main_sha": main_sha, "integrated_shas": list(shas)}
+def _landed(pre, main_sha, *shas, head=None):
+    h = {"state": "landed", "pre_integration_main_sha": pre, "main_sha": main_sha, "integrated_shas": list(shas)}
+    if head:
+        h["head_sha"] = head
+    return h
 
 
 def _publish(repo):
     git(repo, "update-ref", integrate.PUBLISHED_REF, git(repo, "rev-parse", "HEAD"))
+
+
+def _outcomes(repo, hos):
+    return integrate.landing_outcomes(repo, hos, hos.keys())
 
 
 def test_reverts_are_read_from_the_fetched_main(fx):
@@ -1142,12 +1149,12 @@ def test_reverts_are_read_from_the_fetched_main(fx):
     kept = commit(repo, {"docs/kept.md": "y\n"}, "integrate K")
     hos = {"H": _landed(pre, landed, landed), "K": _landed(landed, kept, kept)}
     _publish(repo)
-    assert integrate.reverted_handoffs(repo, hos) == (set(), 0)
+    assert _outcomes(repo, hos) == (set(), {})
     git(repo, "update-ref", "-d", integrate.PUBLISHED_REF)
-    assert integrate.reverted_handoffs(repo, hos) == (set(), 2)     # no fetched main: both undecided
+    assert _outcomes(repo, hos) == (set(), {"H": "no fetched main", "K": "no fetched main"})
     git(repo, "revert", "--no-edit", landed)
     _publish(repo)
-    assert integrate.reverted_handoffs(repo, hos) == ({"H"}, 0)
+    assert _outcomes(repo, hos) == ({"H"}, {})
 
 
 def test_the_supervisors_batch_rollback_counts_as_a_revert(fx):
@@ -1159,7 +1166,7 @@ def test_the_supervisors_batch_rollback_counts_as_a_revert(fx):
     git(repo, "revert", "--no-commit", b, a)
     git(repo, "commit", "-q", "-m", "supervisor: roll back machinery commits " + a[:9] + " " + b[:9])
     _publish(repo)
-    assert integrate.reverted_handoffs(repo, hos) == ({"H"}, 0)
+    assert _outcomes(repo, hos) == ({"H"}, {})
 
 
 def test_a_stale_cycle_base_never_hides_a_rollback_on_the_fetched_main(fx):
@@ -1169,7 +1176,7 @@ def test_a_stale_cycle_base_never_hides_a_rollback_on_the_fetched_main(fx):
     git(repo, "update-ref", integrate.BASE_REF, pre)                 # the last cycle pinned the base before it
     git(repo, "revert", "--no-edit", landed)
     _publish(repo)
-    assert integrate.reverted_handoffs(repo, {"H": _landed(pre, landed, landed)}) == ({"H"}, 0)
+    assert _outcomes(repo, {"H": _landed(pre, landed, landed)}) == ({"H"}, {})
 
 
 def test_an_unreadable_or_unpublished_landing_is_undecided(fx):
@@ -1178,14 +1185,18 @@ def test_an_unreadable_or_unpublished_landing_is_undecided(fx):
     landed = commit(repo, {"docs/l.md": "l\n"}, "integrate H")
     _publish(repo)
     bogus = "1" * 40
-    assert integrate.reverted_handoffs(repo, {"H": _landed(pre, bogus, bogus)}) == (set(), 1)
+    assert list(_outcomes(repo, {"H": _landed(pre, bogus, bogus)})[1]) == ["H"]
     later = commit(repo, {"docs/m.md": "m\n"}, "integrate J")              # not on the published tip yet
-    assert integrate.reverted_handoffs(repo, {"J": _landed(landed, later, later)}) == (set(), 1)
-    state = fx["state"]
-    records = [_obs(f"h{i}", "land") for i in range(9)] + [_obs("h9", "fail", reason="check")]
-    hos = {f"h{i}": {"state": "landed"} for i in range(10)}
-    assert integrate.compare(records, hos, unreadable=1)["passes"] is False
-    del state
+    assert list(_outcomes(repo, {"J": _landed(landed, later, later)})[1]) == ["J"]
+
+
+def test_an_unreadable_pick_beside_a_readable_one_is_undecided(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    landed = commit(repo, {"docs/l.md": "l\n"}, "integrate H")
+    _publish(repo)
+    undone, undecided = _outcomes(repo, {"H": _landed(pre, landed, landed, "2" * 40)})
+    assert not undone and "cannot read" in undecided["H"]
 
 
 def test_reverting_an_unrelated_commit_in_the_range_leaves_the_landing_standing(fx):
@@ -1195,18 +1206,86 @@ def test_reverting_an_unrelated_commit_in_the_range_leaves_the_landing_standing(
     mine = commit(repo, {"docs/mine.md": "m\n"}, "integrate H")
     git(repo, "revert", "--no-edit", other)
     _publish(repo)
-    assert integrate.reverted_handoffs(repo, {"H": _landed(pre, mine, mine)}) == (set(), 0)
+    assert _outcomes(repo, {"H": _landed(pre, mine, mine)}) == (set(), {})
 
 
 def test_abandoned_picks_of_a_rebuilt_candidate_are_not_the_landing(fx):
     repo = fx["repo"]
     pre = git(repo, "rev-parse", "main")
     git(repo, "checkout", "-q", "-b", "abandoned")
-    dropped = commit(repo, {"docs/h.md": "first try\n"}, "integrate H (abandoned)")
+    dropped = commit(repo, {"docs/first-try.md": "first try\n"}, "integrate H (abandoned)")
     git(repo, "checkout", "-q", "main")
     landed = commit(repo, {"docs/h.md": "h\n"}, "integrate H")
     _publish(repo)
-    assert integrate.reverted_handoffs(repo, {"H": _landed(pre, landed, dropped, landed)}) == (set(), 0)
+    assert _outcomes(repo, {"H": _landed(pre, landed, dropped, landed)}) == (set(), {})
+
+
+def test_half_of_one_commit_undone_is_undecided(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    landed = commit(repo, {"docs/a.md": "a\n", "docs/b.md": "b\n"}, "integrate H")
+    git(repo, "rm", "-q", "docs/b.md")
+    git(repo, "commit", "-q", "-m", "runner: drop one file")
+    _publish(repo)
+    undone, undecided = _outcomes(repo, {"H": _landed(pre, landed, landed)})
+    assert not undone and undecided == {"H": "part of its change is undone"}
+
+
+def test_dependent_picks_stand_and_roll_back_as_one_change(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    first = commit(repo, {"docs/d.md": "one\n"}, "integrate H part 1")
+    second = commit(repo, {"docs/d.md": "two\n"}, "integrate H part 2")
+    hos = {"H": _landed(pre, second, first, second)}
+    _publish(repo)
+    assert _outcomes(repo, hos) == (set(), {})                  # the exact tree that landed
+    git(repo, "revert", "--no-commit", second, first)
+    git(repo, "commit", "-q", "-m", "supervisor: roll back")
+    _publish(repo)
+    assert _outcomes(repo, hos) == ({"H"}, {})
+
+
+def test_a_landing_recorded_without_picks_is_read_from_the_worker(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    worker = commit(repo, {"docs/w.md": "w\n"}, "worker: its section")     # merged fast-forward, no picks
+    stamp = commit(repo, {"docs/stamp.md": "s\n"}, "runner: stamp")
+    h = _landed(pre, stamp, head=worker)
+    _publish(repo)
+    assert _outcomes(repo, {"W": h}) == (set(), {})
+    git(repo, "revert", "--no-edit", worker)
+    _publish(repo)
+    assert _outcomes(repo, {"W": h}) == ({"W"}, {})
+
+
+def test_an_undecided_landing_is_its_own_unresolved_row(fx):
+    records = [_obs(f"h{i}", "land") for i in range(10)]
+    hos = {}
+    for i in range(10):
+        hos.update(_ho(f"h{i}", "landed"))
+    rec = integrate.compare(records, hos, undecided={"h3": "part of its change is undone"})
+    assert rec["passes"] is False and rec["unreadable"] == 0
+    assert [(r["handoff"], r["result"]) for r in rec["disagreements"]] == [("h3", "unresolved")]
+    assert "part of its change is undone" in rec["disagreements"][0]["why"]
+
+
+def test_only_observed_handoffs_are_read_from_main(fx, monkeypatch):
+    state = fx["state"]
+    state.mkdir(parents=True, exist_ok=True)
+    hos = {"old": {"state": "landed", "main_sha": "3" * 40}}               # landed long before the trial
+    for i in range(10):
+        hos.update(_ho(f"h{i}", "landed"))
+    integrate.write_ledger(state, [_obs(f"h{i}", "land") for i in range(10)])
+    asked = []
+
+    def outcomes(repo, handoffs, ids):
+        asked.append(set(ids))
+        return set(), {}
+
+    monkeypatch.setattr(integrate, "read_handoffs", lambda repo: hos)
+    monkeypatch.setattr(integrate, "landing_outcomes", outcomes)
+    rec = integrate._compare(state, fx["repo"])
+    assert asked == [{f"h{i}" for i in range(10)}] and rec["passes"] is True
 
 
 def test_the_cli_cycle_reads_the_bus_and_leaves_it_and_the_remote_alone(fx, monkeypatch, capsys):
@@ -1259,3 +1338,35 @@ def test_a_stop_while_git_starts_still_ends_its_group(tmp_path, monkeypatch, sig
         signal.signal(signal.SIGINT, old[1])
     assert pidfile.exists() and _gone_soon(int(pidfile.read_text()))
     assert signal.pthread_sigmask(signal.SIG_BLOCK, set()) == set()      # the caller's mask is restored
+
+
+def test_a_second_stop_during_cleanup_still_ends_the_group(tmp_path, monkeypatch):
+    import signal
+    pidfile, alias = _slow_git_alias(tmp_path)
+    real_popen, real_group_end = subprocess.Popen, os.killpg
+
+    class StoppedOnceRunning(real_popen):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            deadline = time.monotonic() + 10
+            while not pidfile.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    def stopped_again(pid, sig):
+        os.kill(os.getpid(), signal.SIGTERM)     # a second stop as the cleanup starts
+        real_group_end(pid, sig)
+
+    old = signal.getsignal(signal.SIGTERM)
+    integrate.unwind_on_sigterm()
+    monkeypatch.setattr(subprocess, "Popen", StoppedOnceRunning)
+    monkeypatch.setattr(os, "killpg", stopped_again)
+    started = time.monotonic()
+    try:
+        with pytest.raises(SystemExit):
+            integrate.git(tmp_path, "-c", alias, "slow", timeout=60)
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    assert time.monotonic() - started < 15                              # not left waiting on the slow child
+    assert pidfile.exists() and _gone_soon(int(pidfile.read_text()))
+    assert signal.pthread_sigmask(signal.SIG_BLOCK, set()) == set()

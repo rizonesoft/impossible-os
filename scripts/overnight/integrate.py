@@ -106,6 +106,11 @@ def candidate_clock(deadline: float):
 
 
 STOP_SIGNALS = {signal.SIGINT, signal.SIGTERM}
+STOP_POLL = 0.1             # how soon a held-off stop is acted on while git runs
+
+
+class _Stopped(Exception):
+    """A stop signal is pending: end the git group, then let the signal be delivered."""
 
 
 def git(cwd: Path, *args: str, check: bool = True, timeout: float = GIT_SECS) -> subprocess.CompletedProcess:
@@ -115,25 +120,39 @@ def git(cwd: Path, *args: str, check: bool = True, timeout: float = GIT_SECS) ->
             raise subprocess.TimeoutExpired(["git", *args], 0)
         timeout = min(timeout, left)
     argv = ["git", "-C", str(cwd), *args]
-    # Its own process group, ended whole on timeout: subprocess.run would end only git itself, and a child it
-    # started (cherry-pick --abort runs reset --merge) could keep writing the index the recovery then resets.
-    # A stop is held off while git starts and arrives inside the cleanup below, so it can never land between
-    # the fork and the handler that ends the group (git itself starts with the caller's own mask).
+    # SIGINT and SIGTERM are held pending for the whole call, from before the fork until the git group is ended
+    # and reaped, and delivered only when the mask is restored below: no stop, first or second, can land
+    # between the fork and the cleanup or inside the cleanup, so git never outlives the cycle lock.
     mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
-    def unmask():                              # git starts with the caller's own mask
-        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
     try:
-        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                start_new_session=True,  # LIFECYCLE-WAIVER: one git call, waited on here
-                                preexec_fn=unmask)  # LIFECYCLE-WAIVER: restores the mask, detaches nothing
-    except BaseException:
+        return _git_held(argv, args, check, timeout, mask)
+    except _Stopped:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)    # its handler runs here and normally raises
+        raise RuntimeError(f"git {' '.join(args[:3])} stopped by a signal") from None
+    finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-        raise
-    with proc:
+
+
+def _git_held(argv: list[str], args: tuple, check: bool, timeout: float, mask) -> subprocess.CompletedProcess:
+    def unmask():                              # git itself starts with the caller's own mask
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+    # Its own process group, ended whole: subprocess.run would end only git itself, and a child it started
+    # (cherry-pick --abort runs reset --merge) could keep writing the index the recovery then resets.
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          start_new_session=True,  # LIFECYCLE-WAIVER: one git call, waited on here
+                          preexec_fn=unmask) as proc:  # LIFECYCLE-WAIVER: restores the mask, detaches nothing
         try:
-            signal.pthread_sigmask(signal.SIG_SETMASK, mask)   # a stop that came while git started lands here
-            out, err = proc.communicate(timeout=timeout)
-        except BaseException as exc:           # a timeout, Ctrl-C or SIGTERM: git never outlives the cycle lock
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    out, err = proc.communicate(timeout=min(STOP_POLL, max(0.0, deadline - time.monotonic())))
+                    break
+                except subprocess.TimeoutExpired:
+                    if signal.sigpending() & STOP_SIGNALS:
+                        raise _Stopped from None
+                    if time.monotonic() >= deadline:
+                        raise
+        except BaseException as exc:           # a timeout, a stop or an error: the group goes first
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate()
@@ -774,54 +793,104 @@ def read_handoffs(repo: Path) -> dict[str, dict]:
 
 
 PUBLISHED_REF = "refs/remotes/origin/main"
+_ABSENT = None
 
 
-def _standing(repo: Path, sha: str, tip: str, tip_tree: str) -> str:
-    """Whether one integration commit's change still stands on `tip`: "stands", "undone" or "unknown". Read from
-    the content, not from commit messages: reverting it on the tip (a three-way merge of its parent onto the tip,
-    based at the commit) would change nothing when its change is gone, however it was undone (a `git revert`,
-    the supervisor's batch rollback, a hand edit). A commit that changes nothing proves nothing either way."""
-    if git(repo, "diff-tree", "--quiet", f"{sha}^", sha, check=False).returncode == 0:
-        return "empty"
-    r = git(repo, "merge-tree", "--write-tree", "--no-messages", f"--merge-base={sha}", tip, f"{sha}^",
-            check=False)
-    if r.returncode != 0 or not r.stdout.split():
-        return "unknown"                       # a conflict (main changed it since) or an object git cannot read
-    return "undone" if r.stdout.split()[0] == tip_tree else "stands"
+class _Undecided(Exception):
+    """A landing whose outcome on the fetched main cannot be read; the message says why."""
 
 
-def reverted_handoffs(repo: Path, handoffs: dict[str, dict]) -> tuple[set[str], int]:
-    """The landed handoffs whose recorded integration commits no longer stand on the fetched main, and how many
-    landings could not be decided (no fetched main, a landing the tip does not contain, a commit git cannot
-    read, or some commits standing and others not); an undecided landing keeps the record from passing. Only
-    the handoff's own recorded commits on its landing count: a rebuilt candidate's abandoned picks are off that
-    history, and another commit in the same range is not the handoff's."""
-    landed = {hid: h for hid, h in handoffs.items() if h.get("state") == "landed"}
+def _ancestor(repo: Path, a: str, b: str) -> bool:
+    """Whether a is an ancestor of b; an error (a missing or damaged object) is undecided, never a no."""
+    rc = git(repo, "merge-base", "--is-ancestor", a, b, check=False).returncode
+    if rc not in (0, 1):
+        raise _Undecided(f"cannot read {a[:12]} against {b[:12]}")
+    return rc == 0
+
+
+def _landing_picks(repo: Path, h: dict, main_sha: str) -> list[str]:
+    """The handoff's own commits on its landing, oldest first: its recorded picks, or for a landing recorded
+    without them (a direct merge of the worker's commits) the worker's commits the landing brought in. A
+    rebuilt candidate's abandoned picks are off the landing and dropped; anything unreadable is undecided."""
+    recorded = [str(x) for x in h.get("integrated_shas") or []]
+    if not recorded:
+        pre, head = str(h.get("pre_integration_main_sha") or ""), str(h.get("head_sha") or "")
+        if not pre or not head:
+            raise _Undecided("no recorded commits and no worker range")
+        r = git(repo, "rev-list", "--reverse", main_sha, f"^{pre}", check=False)
+        if r.returncode != 0:
+            raise _Undecided("the landing range cannot be read")
+        recorded = [c for c in r.stdout.split() if _ancestor(repo, c, head)]
+    mine = [c for c in recorded if _ancestor(repo, c, main_sha)]
+    return sorted(mine, key=lambda c: sum(1 for o in mine if o != c and _ancestor(repo, o, c)))
+
+
+def _net_change(repo: Path, picks: list[str]) -> dict[str, tuple]:
+    """Each path the picks changed, as (entry before the first pick that touched it, entry after the last),
+    an entry being (mode, object) or absent. Unrelated commits between the picks are not part of it."""
+    net: dict[str, list] = {}
+    for c in picks:
+        r = git(repo, "diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", f"{c}^", c, check=False)
+        if r.returncode != 0:
+            raise _Undecided(f"cannot read the change of {c[:12]}")
+        parts = r.stdout.split("\0")
+        for meta, path in zip(parts[0::2], parts[1::2]):
+            if not meta.startswith(":"):
+                continue
+            old_mode, new_mode, old_obj, new_obj = meta[1:].split()[:4]
+            old = _ABSENT if set(old_mode) == {"0"} else (old_mode, old_obj)
+            new = _ABSENT if set(new_mode) == {"0"} else (new_mode, new_obj)
+            net.setdefault(path, [old, new])[1] = new
+    return {path: (old, new) for path, (old, new) in net.items() if old != new}
+
+
+def _tip_entries(repo: Path, tip: str) -> dict[str, tuple]:
+    r = git(repo, "ls-tree", "-r", "-z", "--full-tree", tip)
+    out = {}
+    for rec in r.stdout.split("\0"):
+        if rec:
+            meta, path = rec.split("\t", 1)
+            mode, _kind, obj = meta.split()
+            out[path] = (mode, obj)
+    return out
+
+
+def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids) -> tuple[set[str], dict[str, str]]:
+    """For the landed handoffs in `ids`: those undone on the fetched main, and those that cannot be decided
+    (with why). Read per path from the handoff's own net change: a path whose entry on the tip is the one
+    after the change stands, the one before it is undone, anything else was changed since. Every changed path
+    undone is a rollback, however it was done (a `git revert`, the supervisor's batch rollback, a hand edit);
+    at least one standing and none undone is a landing that stands; anything else is undecided."""
+    landed = {hid: handoffs[hid] for hid in ids if handoffs.get(hid, {}).get("state") == "landed"}
     if not landed:
-        return set(), 0
+        return set(), {}
     tip = git(repo, "rev-parse", "--verify", "-q", f"{PUBLISHED_REF}^{{commit}}", check=False).stdout.strip()
     if not tip:
-        return set(), len(landed)
-    tip_tree = git(repo, "rev-parse", f"{tip}^{{tree}}").stdout.strip()
-    out, unknown = set(), 0
+        return set(), {hid: "no fetched main" for hid in landed}
+    entries = _tip_entries(repo, tip)
+    undone, undecided = set(), {}
     for hid, h in landed.items():
-        main_sha = str(h.get("main_sha") or "")
-        shas = [str(x) for x in h.get("integrated_shas") or []]
-        if not main_sha or not shas or \
-                git(repo, "merge-base", "--is-ancestor", main_sha, tip, check=False).returncode != 0:
-            unknown += 1
-            continue
-        mine = [x for x in shas if git(repo, "merge-base", "--is-ancestor", x, main_sha, check=False).returncode == 0]
-        states = {_standing(repo, x, tip, tip_tree) for x in mine} - {"empty"}
-        if states == {"undone"}:
-            out.add(hid)
-        elif states != {"stands"}:
-            unknown += 1                       # nothing readable, or part of it standing and part undone
-    return out, unknown
+        try:
+            main_sha = str(h.get("main_sha") or "")
+            if not main_sha or not _ancestor(repo, main_sha, tip):
+                raise _Undecided("the fetched main does not contain its landing")
+            net = _net_change(repo, _landing_picks(repo, h, main_sha))
+            if not net:
+                raise _Undecided("no change of its own on the landing")
+            states = ["stands" if entries.get(p, _ABSENT) == new else
+                      "undone" if entries.get(p, _ABSENT) == old else "changed" for p, (old, new) in net.items()]
+            if all(x == "undone" for x in states):
+                undone.add(hid)
+            elif "undone" in states or "stands" not in states:
+                raise _Undecided("part of its change is undone" if "undone" in states else
+                                 "every path it changed was changed since")
+        except _Undecided as why:
+            undecided[hid] = str(why)
+    return undone, undecided
 
 
 def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int = 0,
-            reverted: set[str] | frozenset = frozenset()) -> dict:
+            reverted: set[str] | frozenset = frozenset(), undecided: dict[str, str] | None = None) -> dict:
     """The shadow record against the runner's outcomes. A handoff counts once, through its observation on the
     base the runner decided on; see the rules in the design's Quality bar and todo/answers.md Q109."""
     rows = []
@@ -843,6 +912,10 @@ def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int
                          "why": "the recorded head differs from the bus head"})
             continue
         if not seen:
+            continue
+        if undecided and hid in undecided:     # the runner's last word on it cannot be read from main
+            rows.append({"handoff": hid, "outcome": state, "result": "unresolved",
+                         "why": f"its landing on main cannot be decided: {undecided[hid]}"})
             continue
         mode = h.get("landing_mode") or "verified"
         base = h.get("pre_integration_main_sha") or (h.get("reject_main_sha") if state == "rejected" else None)
@@ -925,7 +998,8 @@ def _main(args, state: Path, repo: Path) -> int:
             if rec["unreadable"]:
                 print(f"  {rec['unreadable']} damaged ledger line(s): the record cannot pass")
             for r in rec["disagreements"]:
-                print(f"  {r['handoff']}: {r['result']} ({r.get('verdict')} against {r['outcome']})")
+                why = f": {r['why']}" if r.get("why") else ""
+                print(f"  {r['handoff']}: {r['result']} ({r.get('verdict')} against {r['outcome']}){why}")
         return 0 if rec["passes"] else 1
     if args.live:
         print(f"integrate: live mode is refused until the shadow record passes "
@@ -952,8 +1026,9 @@ def _compare(state: Path, repo: Path) -> dict:
     with single_instance(state):
         obs, bad = read_ledger(state, {"sha1": 40, "sha256": 64}.get(fmt))
         handoffs = read_handoffs(repo)
-        reverted, unknown = reverted_handoffs(repo, handoffs)
-    return compare(obs, handoffs, unreadable=bad + unknown, reverted=reverted)
+        observed = {o["handoff"] for o in obs if o.get("verdict") in CONCLUSIVE}
+        reverted, undecided = landing_outcomes(repo, handoffs, observed)
+    return compare(obs, handoffs, unreadable=bad, reverted=reverted, undecided=undecided)
 
 
 if __name__ == "__main__":
