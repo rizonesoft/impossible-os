@@ -455,7 +455,7 @@ def test_a_journal_is_settled_before_the_record_gates_a_new_build(live, monkeypa
         make(live).build(ready(live))
     monkeypatch.setattr(integrate, "bus", real)
     monkeypatch.setattr(integrate, "state_dir", lambda: live["state_i"])
-    monkeypatch.setattr(integrate, "_compare", lambda state, repo, locked=False: {
+    monkeypatch.setattr(integrate, "_compare", lambda state, repo, locked=False, handoffs=None: {
         "passes": False, "counted": 0, "needed": 10, "disagreements": []})
     args = integrate.argparse.Namespace(cmd="build", worktree=live["wt"])
     assert integrate._build(args, live["state_i"], live["primary"]) == integrate.EXIT_REFUSED
@@ -758,3 +758,96 @@ def test_the_bus_refuses_an_attempt_id_outside_the_contract(live):
             integrate.bus(live["primary"], "integrate-begin", hid, "--tree", str(live["wt"]), f"--attempt={bad}",
                           "--base", base)
     assert handoffs(live)[hid]["state"] == "ready"
+
+
+def test_a_flooding_stamp_tool_is_stopped_and_its_member_returns_while_the_clean_one_builds(live, monkeypatch):
+    noisy = worker(live, "lane-2", "int u(void) { return 1; } /* LOUD */\n", "f1")
+    clean = worker(live, "lane-1", "int k(void) { return 7; }\n", "f2")
+    monkeypatch.setattr(integrate, "TOOL_OUTPUT_CAP", 1 << 16)
+    lv = make(live)
+    lv.plan_sync = [sys.executable, "-c",
+                    "import pathlib, sys\nif 'LOUD' in pathlib.Path('user/u.c').read_text():\n"
+                    "    while True: sys.stdout.write('x' * 4096)\n"]
+    out = lv.build(ready(live))
+    assert out["members"] == [clean]
+    h = handoffs(live)[noisy]
+    assert h["state"] == "ready" and _inbox_fixes(live, "lane-2", noisy) == 0
+
+
+def test_run_capped_bounds_time_and_output(tmp_path):
+    with pytest.raises(integrate.ToolFlood):
+        integrate.run_capped([sys.executable, "-c", "import sys\nwhile True: sys.stdout.write('y' * 8192)"],
+                             tmp_path, 30, cap=1 << 15)
+    with pytest.raises(integrate.subprocess.TimeoutExpired):
+        integrate.run_capped([sys.executable, "-c", "import time; time.sleep(30)"], tmp_path, 0.5)
+    r = integrate.run_capped([sys.executable, "-c", "import sys; print('a'); print('b', file=sys.stderr)"],
+                             tmp_path, 30)
+    assert r.returncode == 0 and "a" in r.stdout and "b" in r.stdout
+
+
+def test_one_clock_covers_assembly_and_check_and_its_expiry_settles_every_member(live):
+    first = worker(live, "lane-1", "int k(void) { return 7; }\n", "d1")
+    second = worker(live, "lane-2", "int u(void) { return 2; }\n", "d2")
+    lv = make(live)
+    lv.budget = 1.5
+    lv.plan_sync = [sys.executable, "-c", "import time; time.sleep(30)"]    # assembly alone outlives the budget
+    t0 = integrate.time.monotonic()
+    out = lv.build(ready(live))
+    assert integrate.time.monotonic() - t0 < 20     # the tool was stopped at the candidate's clock, not its own
+    assert out["members"] == [] and out["candidate"] is None
+    hos = handoffs(live)
+    for hid, lane in ((first, "lane-1"), (second, "lane-2")):
+        assert hos[hid]["state"] == "ready" and _inbox_fixes(live, lane, hid) == 0
+    assert not (live["state_i"] / "batch.json").exists()
+
+
+def test_a_clean_batch_is_picked_once_per_member(live, monkeypatch):
+    a = worker(live, "lane-1", "int k(void) { return 7; }\n", "o1")
+    b = worker(live, "lane-2", "int u(void) { return 2; }\n", "o2")
+    calls = []
+    real = integrate.pick
+    monkeypatch.setattr(integrate, "pick", lambda wt, h, hooks: calls.append(h["id"]) or real(wt, h, hooks))
+    out = make(live).build(ready(live))
+    assert sorted(out["members"]) == sorted([a, b]) and sorted(calls) == sorted([a, b])
+
+
+def test_a_conflict_only_with_an_earlier_pick_returns_the_member_to_ready(live, monkeypatch):
+    a = worker(live, "lane-1", "int k(void) { return 7; }\n", "i1")
+    b = worker(live, "lane-2", "int u(void) { return 2; }\n", "i2")
+    real = integrate.pick
+    seen = []
+
+    def pick(wt, h, hooks):
+        if h["id"] == b and not seen:              # in the batch it conflicts; alone on the base it picks
+            seen.append(1)
+            return False
+        return real(wt, h, hooks)
+    monkeypatch.setattr(integrate, "pick", pick)
+    out = make(live).build(ready(live))
+    assert out["members"] == [a]
+    assert handoffs(live)[b]["state"] == "ready" and _inbox_fixes(live, "lane-2", b) == 0
+    assert git(live["wt"], "rev-parse", "HEAD").stdout.strip() == out["candidate"]
+
+
+def test_an_empty_build_fetches_nothing_and_makes_no_worktree(live, monkeypatch):
+    monkeypatch.setattr(integrate, "fetch_base", lambda *a: pytest.fail("fetched for an empty build"))
+    lv = make(live)
+    lv.wt = live["tmp"] / "never-made"
+    assert lv.build([])["candidate"] is None and not lv.wt.exists()
+
+
+def test_the_shared_bus_lock_refuses_a_fifo_at_once(tmp_path, monkeypatch):
+    import lanes
+    monkeypatch.setattr(lanes, "bus_dir", lambda: tmp_path)
+    os.mkfifo(tmp_path / "bus.lock")
+    t0 = integrate.time.monotonic()
+    for shared in (True, False):
+        with pytest.raises(lanes.LaneError, match="not a regular file"):
+            with lanes.bus_lock(timeout=1, shared=shared):
+                pass
+    assert integrate.time.monotonic() - t0 < 5
+    (tmp_path / "bus.lock").unlink()
+    (tmp_path / "bus.lock").symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(lanes.LaneError):
+        with lanes.bus_lock(timeout=1, shared=True):
+            pass

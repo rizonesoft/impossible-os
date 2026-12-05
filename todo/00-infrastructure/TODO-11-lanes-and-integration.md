@@ -52,7 +52,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  30   |   §30   | Section 27's open findings -- 13 left when its review chain stopped        | §27                                       |  [x]   |
 | ⭐  |  31   |   §31   | Section 29's open findings -- 2 left when its review chain stopped         | §29                                       |  [ ]   |
 | ⭐  |  32   |   §32   | Section 30's open findings -- 3 left when its tip-hold class reopened      | §30                                       |  [ ]   |
-| ⭐  |  33   |   §33   | Section 28's open findings -- 3 left when its review chain stopped         | §28                                       |  [ ]   |
+| ⭐  |  33   |   §33   | Section 28's open findings -- 5 left when its review chain stopped         | §28                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -1505,6 +1505,12 @@ Section 28 (The integrator builds stamped live candidates) stopped its review ch
 - [ ] Numeric overflow counts as proof that a fix request was delivered
   - P2, plan pass at `5ae9631ad`, `scripts/overnight/integrate.py:1157-1161`
   - Recommendation: Require a finite positive bus timestamp. Exercise an overflowing numeric literal through JSON decoding and restart, and assert that the journal survives.
+- [ ] Each stamp reparses main's whole receipt manifest to find rows the importer just published
+  - P3, performance pass at `30a39e4e2`, `scripts/overnight/integrate.py` `_imported_rows`
+  - Fix: `lane_bus.py integrate-import` returns the rows it published (and the placed rows on its unchanged path); the stamp builds the review copy from that result, keeping the order and completeness checks.
+- [ ] A stamp scans the TODO three times to find one checkbox
+  - P3, performance pass at `30a39e4e2`, `section_bounds`, `extract_implementation_order`, `_order_row_line`
+  - Fix: the structural reader (`scripts/todo-graph/build.py`) returns the chosen row's source line and status column from its one scan, and the stamp reuses it.
 
 ---
 

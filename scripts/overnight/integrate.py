@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import selectors
 import signal
 import stat
 import subprocess
@@ -117,13 +118,77 @@ class _Stopped(Exception):
     """A stop signal is pending: end the git group, then let the signal be delivered."""
 
 
+def _clock_left(limit: float, argv: list[str]) -> float:
+    """`limit`, or the time the running candidate has left when that is less; TimeoutExpired once it is spent."""
+    if _CLOCK[0] is None:
+        return limit
+    left = _CLOCK[0] - time.monotonic()
+    if left <= 0:
+        raise subprocess.TimeoutExpired(argv, 0)
+    return min(limit, left)
+
+
+def clock_spent() -> bool:
+    """The running candidate's clock has run out (a call's own limit expiring is not that)."""
+    return _CLOCK[0] is not None and time.monotonic() >= _CLOCK[0]
+
+
+@contextlib.contextmanager
+def clock_off():
+    """Recovery after the candidate's clock ran out: its own calls are bounded by their own limits only."""
+    prev, _CLOCK[0] = _CLOCK[0], None
+    try:
+        yield
+    finally:
+        _CLOCK[0] = prev
+
+
+# A stamp tool's output kept for its diagnostic artifact; past it the tool is stopped and nothing is decided.
+TOOL_OUTPUT_CAP = 4 << 20
+
+
+class ToolFlood(subprocess.SubprocessError):
+    """A candidate tool wrote more than TOOL_OUTPUT_CAP: stopped, its outcome inconclusive."""
+
+
+def run_capped(argv: list[str], cwd: Path, timeout: float, cap: int = TOOL_OUTPUT_CAP) -> subprocess.CompletedProcess:
+    """Run `argv` in its own process group, its stdout and stderr read as they come and kept to `cap` bytes:
+    past `timeout` (TimeoutExpired) or `cap` (ToolFlood) the whole group is stopped. stdout holds both streams."""
+    proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            start_new_session=True)  # LIFECYCLE-WAIVER: stopped with its group on any exit
+    out = bytearray()
+    end = time.monotonic() + timeout
+    fd = proc.stdout.fileno()
+    os.set_blocking(fd, False)
+    try:
+        with selectors.DefaultSelector() as sel:
+            sel.register(fd, selectors.EVENT_READ)
+            while True:
+                left = end - time.monotonic()
+                if left <= 0:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                if not sel.select(min(left, STOP_POLL * 5)):
+                    continue
+                chunk = os.read(fd, 1 << 16)
+                if not chunk:
+                    break
+                out += chunk
+                if len(out) > cap:
+                    raise ToolFlood(f"{argv[-1]} wrote more than {cap} bytes")
+        proc.wait(timeout=max(0.0, end - time.monotonic()))
+    except BaseException:
+        verify_tier._stop_group(proc)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=10)
+        raise
+    finally:
+        proc.stdout.close()
+    return subprocess.CompletedProcess(argv, proc.returncode, out.decode("utf-8", "replace"), "")
+
+
 def git(cwd: Path, *args: str, check: bool = True, timeout: float = GIT_SECS,
         raw: bool = False) -> subprocess.CompletedProcess:
-    if _CLOCK[0] is not None:
-        left = _CLOCK[0] - time.monotonic()
-        if left <= 0:
-            raise subprocess.TimeoutExpired(["git", *args], 0)
-        timeout = min(timeout, left)
+    timeout = _clock_left(timeout, ["git", *args])
     argv = ["git", "-C", str(cwd), *args]
     # SIGINT and SIGTERM are held pending for the whole call, from before the fork until the git group is ended
     # and reaped, and delivered only when the mask is restored below: no stop, first or second, can land
@@ -1029,10 +1094,13 @@ class BusRefused(Exception):
 def bus(repo: Path, *args: str) -> dict:
     """One lane bus verb, run as the primary checkout's own script from the primary checkout (the bus authorizes
     the orchestrator by its working directory). Its JSON on success; BusRefused otherwise."""
+    timeout = _clock_left(BUS_SECS, ["lane_bus.py", *args])
     try:
         r = subprocess.run([sys.executable, str(repo / "scripts" / "lane_bus.py"), "--repo-root", str(repo), *args],
-                           cwd=repo, capture_output=True, text=True, timeout=BUS_SECS)
+                           cwd=repo, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
+        if clock_spent():                      # the candidate's clock ran out, not the bus: the build decides
+            raise
         raise BusRefused(2, "TimeoutExpired", f"the bus did not answer in {BUS_SECS}s") from exc
     except OSError as exc:
         raise BusRefused(2, type(exc).__name__, str(exc)) from exc
@@ -1303,6 +1371,7 @@ class Live(Cycle):
         self.today = today or time.strftime("%Y-%m-%d")
         self.attempt = ""
         self.settled: dict[str, str] = {}          # member id -> the disposition the bus took
+        self.conflicted: list[dict] = []           # begun members whose pick conflicted, not yet settled
         self.outcomes: list[dict] = []
 
     # -- the record: live outcomes go to the run log, never the shadow ledger
@@ -1410,7 +1479,7 @@ class Live(Cycle):
             return False
         try:
             if not pick(self.wt, h, self.hooks):
-                self._requeue(h, "conflicts with an earlier pick in the batch")
+                self.conflicted.append(h)          # judged alone on the base once the candidate is built
                 return False
         except PickError as exc:
             self._undo(prev)
@@ -1477,7 +1546,9 @@ class Live(Cycle):
                 return False
             git(self.wt, "add", "-u")
             refused = self._commit_hooks(msg)
-        except (subprocess.TimeoutExpired, OSError) as exc:   # the tool did not finish: nothing was decided
+        except (subprocess.TimeoutExpired, ToolFlood, OSError) as exc:   # the tool did not finish: nothing decided
+            if isinstance(exc, subprocess.TimeoutExpired) and clock_spent():
+                raise                              # the candidate's clock: the build settles every member
             self._undo(prev)
             self._requeue(h, f"a stamp tool did not finish ({type(exc).__name__}: {exc})")
             return False
@@ -1498,9 +1569,11 @@ class Live(Cycle):
         git(self.wt, "clean", "-ffdxq")
 
     def _sandboxed(self, argv: list[str]) -> subprocess.CompletedProcess:
-        """Candidate code (the plan sync, a commit hook) in the check sandbox, its whole process group bounded:
-        it can write the candidate and its private git dir, never main's receipts, the bus or a credential."""
-        return verify_tier._run_group(check_env() + list(self.sandbox) + argv, self.wt, GIT_SECS)
+        """Candidate code (the plan sync, a commit hook) in the check sandbox, its whole process group bounded in
+        time (the candidate's clock) and in output: it can write the candidate and its private git dir, never
+        main's receipts, the bus or a credential."""
+        full = check_env() + list(self.sandbox) + argv
+        return run_capped(full, self.wt, _clock_left(GIT_SECS, full))
 
     def _commit_hooks(self, msg: str) -> str | None:
         """The candidate's commit gates (`pre-commit`, then `commit-msg` on the message), run sandboxed: their
@@ -1549,9 +1622,53 @@ class Live(Cycle):
     # -- assembling: the full stamped chain, for the first candidate and every isolated subset
     def assemble(self, members: list[dict]) -> tuple[list[dict], list[dict]]:
         reset(self.repo, self.wt, self.base)
+        # Every member leaves the tree exactly at HEAD (scrubbed after its stamp, undone otherwise): no clean here.
         kept = [h for h in members if h["id"] not in self.settled and self.member(h)]
-        git(self.wt, "clean", "-ffdxq")      # the disposable review copy and any hook output go before a check
         return kept, [h for h in members if h not in kept]
+
+    def _assemble_by(self, members: list[dict], deadline: float) -> list[dict] | None:
+        """The stamped chain of `members`, built on the candidate's clock; None when the clock ran out, every
+        member then settled (one begun is returned, one never begun stays ready) outside the clock."""
+        try:
+            with candidate_clock(deadline):
+                return self.assemble(members)[0]
+        except subprocess.TimeoutExpired:
+            with clock_off():
+                reset(self.repo, self.wt, self.base)
+                self._expire(members)
+            return None
+
+    def _expire(self, members: list[dict]) -> None:
+        why = "the candidate budget ran out while it was assembled"
+        now = read_handoffs(self.repo)
+        self.conflicted = [h for h in self.conflicted if h not in members]
+        for h in members:
+            if h["id"] in self.settled:
+                continue
+            step = journal_step(now.get(h["id"]), self.attempt)
+            if step == "return":
+                self._requeue(h, why)
+            elif step == "settled":
+                self.settled[h["id"]] = f"not begun: {why}"
+            else:                                  # the journal stays for the next start
+                raise Refused(f"{h['id']}: {why}, and its record shows neither outcome")
+            self.record(h, "inconclusive", why, members)
+
+    def _judge_conflicts(self, batch: list[dict]) -> None:
+        """Each begun member whose pick conflicted, picked alone on the base: a conflict there is with main (a
+        fix request to rebase), else only with an earlier pick (returned to ready)."""
+        for h in self.conflicted:
+            if h["id"] in self.settled:
+                continue
+            alone = self._plain([h])
+            if alone[1]:
+                self._reject(h, "conflict", f"conflicts with main at {self.base}: rebase onto {self.base} and "
+                             "hand off again")
+            else:
+                if alone[0]:
+                    self.record(h, "interaction", "conflicts only with an earlier pick", batch)
+                self._requeue(h, "conflicts with an earlier pick in the batch")
+        self.conflicted = []
 
     def paths(self, members: list[dict]) -> list[str]:
         """The candidate's whole change from the base: the picks and their stamps."""
@@ -1581,6 +1698,9 @@ class Live(Cycle):
 
     def build(self, ready: list[dict]) -> dict:
         self.reconcile()
+        batch = self.select(ready)
+        if not batch:                              # nothing to build: no fetch, no worktree, no sandbox
+            return {"base": None, "candidate": None, "members": [], "outcomes": []}
         self.base = fetch_base(self.repo, self.wt)
         ensure_worktree(self.repo, self.wt, self.base)
         if self.sandbox == "auto":
@@ -1588,28 +1708,15 @@ class Live(Cycle):
         if self.sandbox is None:
             raise Refused("no bwrap: a stamp runs candidate code, which never runs unsandboxed")
         self.hooks.mkdir(parents=True, exist_ok=True)
-        batch = self.select(ready)
-        if not batch:
-            reset(self.repo, self.wt, self.base)
-            return {"base": self.base, "candidate": None, "members": [], "outcomes": []}
-        applied, conflicts = self._plain(batch)               # plain picks: only to find the conflicts
-        for h in conflicts:
-            alone = self._plain([h])
-            if alone[1]:
-                self._reject(h, "conflict", f"conflicts with main at {self.base}: rebase onto {self.base} and "
-                             "hand off again", begun=False)
-            elif alone[0]:
-                self.record(h, "interaction", "conflicts only with an earlier pick", batch)
-        if not applied:
-            reset(self.repo, self.wt, self.base)
-            return {"base": self.base, "candidate": None, "members": [], "outcomes": self.outcomes}
+        applied = batch                            # the stamped assembly is the first pick; a conflict is judged after
         self.attempt = f"{time.strftime('%Y%m%dT%H%M%S')}-{os.urandom(4).hex()}"
         write_journal(self.state, {"attempt": self.attempt, "base": self.base, "phase": "building",
                                    "members": [{"id": h["id"], "head_sha": h.get("head_sha"),
                                                 "solo": bool(h.get("solo"))} for h in applied]})
-        remaining, _ = self.assemble(applied)
+        deadline = time.monotonic() + self.budget   # one clock per candidate: its assembly and its check
+        remaining = self._assemble_by(applied, deadline) or []
         while remaining:
-            r = self.check(remaining, assembled=True)
+            r = self.check(remaining, assembled=True, deadline=deadline)
             if r["status"] == "green":
                 for h in remaining:
                     self.record(h, "land", "checks green", remaining)
@@ -1626,8 +1733,13 @@ class Live(Cycle):
                 remaining = []
                 break
             remaining = [h for h in remaining if h["id"] != suspect["id"]]
-            if remaining:
-                remaining, _ = self.assemble(remaining)   # the next round checks exactly the kept stamped chain
+            if remaining:                         # the next round checks exactly the kept stamped chain
+                deadline = time.monotonic() + self.budget
+                remaining = self._assemble_by(remaining, deadline) or []
+        candidate = self._head() if remaining else None
+        if self.conflicted:
+            self._judge_conflicts(batch)
+            reset(self.repo, self.wt, candidate or self.base)   # the probes used the worktree
         verdicts = {o["handoff"]: o for o in self.outcomes}
         for h in applied:
             if h["id"] in self.settled or (remaining and h in remaining):
@@ -1641,7 +1753,6 @@ class Live(Cycle):
             reset(self.repo, self.wt, self.base)
             (self.state / JOURNAL).unlink(missing_ok=True)
             return {"base": self.base, "candidate": None, "members": [], "outcomes": self.outcomes}
-        candidate = self._head()
         write_journal(self.state, {"attempt": self.attempt, "base": self.base, "phase": "built",
                                    "candidate": candidate,
                                    "members": [{"id": h["id"], "head_sha": h.get("head_sha"),
@@ -1727,12 +1838,13 @@ def _build(args, state: Path, repo: Path) -> int:
         with single_instance(state):
             live = Live(repo, wt, state, "auto")
             live.reconcile()                       # an earlier attempt is settled whatever the record says
-            rec = _compare(state, repo, locked=True)
+            handoffs = read_handoffs(repo)         # after recovery: the record and the selection read it
+            rec = _compare(state, repo, locked=True, handoffs=handoffs)
             if not rec["passes"]:
                 print(f"integrate: a new build is refused until the shadow record passes ({rec['counted']}/"
                       f"{rec['needed']} counted, {len(rec['disagreements'])} disagreement(s))", file=sys.stderr)
                 return EXIT_REFUSED
-            ready = [h for h in read_handoffs(repo).values() if h.get("state") == "ready"]   # after recovery
+            ready = [h for h in handoffs.values() if h.get("state") == "ready"]   # integrate-begin revalidates
             print(json.dumps(live.build(ready), sort_keys=True))
             return 0
     except BlockingIOError:
@@ -1740,14 +1852,15 @@ def _build(args, state: Path, repo: Path) -> int:
         return EXIT_BUSY
 
 
-def _compare(state: Path, repo: Path, locked: bool = False) -> dict:
+def _compare(state: Path, repo: Path, locked: bool = False, handoffs: dict | None = None) -> dict:
     """The record from one ledger snapshot, one bus snapshot and the fetched main's commit, taken together
     under the cycle lock so no observation is appended between them; the git reads of the landings run after
     it is released, over those snapshots and immutable objects. BlockingIOError while a cycle runs."""
     fmt = git(repo, "rev-parse", "--show-object-format").stdout.strip()
     with (contextlib.nullcontext() if locked else single_instance(state)):   # `locked`: the caller holds it
         obs, bad = read_ledger(state, {"sha1": 40, "sha256": 64}.get(fmt))
-        handoffs = read_handoffs(repo)
+        if handoffs is None:
+            handoffs = read_handoffs(repo)
         deadline = time.monotonic() + LANDING_SCAN_SECS    # the scan's one clock starts at the tip read
         try:
             with candidate_clock(deadline):

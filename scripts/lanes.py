@@ -286,18 +286,29 @@ def bus_lock(timeout: float = BUS_LOCK_SECS, shared: bool = False):
     every writer. With no lock file yet no writer has ever held the bus, and the read goes on without one."""
     b = bus_dir()
     lock_path = b / "bus.lock"
-    if shared:
-        try:
-            fd = os.open(lock_path, os.O_RDONLY | os.O_CLOEXEC)
-        except FileNotFoundError:
-            fd = -1
-    else:
-        b.mkdir(parents=True, exist_ok=True)
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    # Never blocking and never through a link: a FIFO or a link left at the name would otherwise hang the open
+    # before the timed loop below starts, or lock a file elsewhere.
+    flags = os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        if shared:
+            fd = os.open(lock_path, os.O_RDONLY | flags)
+        else:
+            b.mkdir(parents=True, exist_ok=True)
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | flags, 0o600)
+    except FileNotFoundError:
+        if not shared:
+            raise
+        fd = -1
+    except OSError as exc:
+        if exc.errno not in (errno.ELOOP, errno.ENXIO):
+            raise
+        raise LaneError(f"the lane bus lock ({lock_path}) is not a regular file; repair it") from None
     if fd < 0:
         yield
         return
     try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise LaneError(f"the lane bus lock ({lock_path}) is not a regular file; repair it")
         end = time.monotonic() + _left(timeout)
         while True:
             try:
