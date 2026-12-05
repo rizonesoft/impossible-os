@@ -892,3 +892,64 @@ def test_a_stamp_tool_that_leaves_a_process_running_is_stopped_and_inconclusive(
         integrate.run_capped([sys.executable, "-c", helper], tmp_path, 30)
     integrate.time.sleep(4)
     assert not marker.exists()                     # the helper was stopped with its group
+
+
+def test_a_fifo_in_place_of_the_journal_refuses_at_once(tmp_path):
+    os.mkfifo(tmp_path / integrate.JOURNAL)
+    t0 = integrate.time.monotonic()
+    with pytest.raises(integrate.Refused, match="unreadable"):
+        integrate.read_journal(tmp_path)
+    assert integrate.time.monotonic() - t0 < 5
+
+
+def test_a_pick_timeout_that_leaves_an_index_lock_returns_its_member_and_keeps_the_first_stamp(live, monkeypatch):
+    first = worker(live, "lane-1", "int k(void) { return 7; }\n", "l1")
+    second = worker(live, "lane-2", "int u(void) { return 2; }\n", "l2")
+    real = integrate.pick
+
+    def pick(wt, h, hooks):
+        if h["id"] == second:                      # a git killed at its own limit, its lock left behind
+            gitdir = integrate.Path(git(wt, "rev-parse", "--absolute-git-dir").stdout.strip())
+            (gitdir / "index.lock").write_text("")
+            raise integrate.subprocess.TimeoutExpired(["git", "cherry-pick"], 300)
+        return real(wt, h, hooks)
+    monkeypatch.setattr(integrate, "pick", pick)
+    out = make(live).build(ready(live))
+    assert out["members"] == [first]
+    assert handoffs(live)[second]["state"] == "ready" and _inbox_fixes(live, "lane-2", second) == 0
+
+
+def test_a_bus_verb_past_its_own_limit_settles_its_member_from_the_record(live, monkeypatch):
+    slow = worker(live, "lane-1", "int k(void) { return 7; }\n", "b1")
+    fine = worker(live, "lane-2", "int u(void) { return 2; }\n", "b2")
+    real = integrate.subprocess.run
+
+    def run(argv, *a, **kw):
+        out = real(argv, *a, **kw)                 # the verb wrote, then its answer never came back in time
+        if "integrate-import" in argv and slow in argv:
+            raise integrate.subprocess.TimeoutExpired(argv, kw.get("timeout") or 0)
+        return out
+    monkeypatch.setattr(integrate.subprocess, "run", run)
+    out = make(live).build(ready(live))
+    assert out["members"] == [fine]
+    h = handoffs(live)[slow]
+    assert h["state"] == "ready" and _inbox_fixes(live, "lane-1", slow) == 0
+    assert h.get("route") != "main"                # returned to its lane, never deferred to main as damage
+
+
+@pytest.mark.skipif(not integrate.shutil.which("bwrap"), reason="needs bwrap")
+def test_a_stamp_helper_in_its_own_session_ends_with_its_tool_in_the_real_sandbox(live):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "p1")
+    lv = make(live)
+    lv.sandbox = "auto"
+    lv.commit_hooks = live["tmp"] / "no-hooks"     # the fixture's hooks read host paths the sandbox masks
+    lv.commit_hooks.mkdir()
+    late = "import time, pathlib; time.sleep(3); pathlib.Path('late-marker').write_text('x')"
+    lv.plan_sync = [sys.executable, "-c",
+                    "import subprocess, sys\n"
+                    f"subprocess.Popen([sys.executable, '-c', {late!r}], start_new_session=True, "
+                    "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"]
+    out = lv.build(ready(live))
+    assert out["members"] == [hid]
+    integrate.time.sleep(4)
+    assert not (live["wt"] / "late-marker").exists()   # the helper ended with its PID namespace

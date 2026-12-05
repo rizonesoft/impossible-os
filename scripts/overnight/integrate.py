@@ -159,6 +159,22 @@ class ToolLingered(ToolUnsettled):
     """A candidate tool exited and left a process of its group running."""
 
 
+GROUP_GRACE = 2.0          # seconds a finished tool's group has to empty (a sandbox's own teardown included)
+
+
+def _group_gone(pgid: int, grace: float) -> bool:
+    """True once no process of group `pgid` is left, waiting up to `grace` seconds for the exiting ones."""
+    end = time.monotonic() + grace
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.02)
+
+
 def run_capped(argv: list[str], cwd: Path, timeout: float, cap: int = TOOL_OUTPUT_CAP) -> subprocess.CompletedProcess:
     """Run `argv` in its own process group, its stdout and stderr read as they come and kept to `cap` bytes:
     past `timeout` (TimeoutExpired) or `cap` (ToolFlood) the whole group is stopped. stdout holds both streams."""
@@ -184,11 +200,7 @@ def run_capped(argv: list[str], cwd: Path, timeout: float, cap: int = TOOL_OUTPU
                 if len(out) > cap:
                     raise ToolFlood(f"{argv[-1]} wrote more than {cap} bytes")
         proc.wait(timeout=max(0.0, end - time.monotonic()))
-        try:
-            os.killpg(proc.pid, 0)                 # a member of its group outlived it
-        except ProcessLookupError:
-            pass                                   # fail-direction: none left, the normal case
-        else:
+        if not _group_gone(proc.pid, min(GROUP_GRACE, max(0.0, end - time.monotonic()))):
             raise ToolLingered(f"{argv[-1]} left a process running in its group")
     except BaseException:
         verify_tier._stop_group(proc)
@@ -1108,14 +1120,14 @@ class BusRefused(Exception):
 def bus(repo: Path, *args: str) -> dict:
     """One lane bus verb, run as the primary checkout's own script from the primary checkout (the bus authorizes
     the orchestrator by its working directory). Its JSON on success; BusRefused otherwise."""
+    # A timeout (the candidate's clock or the verb's own limit) is never a refusal: the verb may have written,
+    # so the caller settles the member from its record (Live.assemble, Live._settle), never from the verb.
     timeout = _clock_left(BUS_SECS, ["lane_bus.py", *args])
     try:
         r = subprocess.run([sys.executable, str(repo / "scripts" / "lane_bus.py"), "--repo-root", str(repo), *args],
                            cwd=repo, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired as exc:
-        if clock_spent():                      # the candidate's clock ran out, not the bus: the build decides
-            raise
-        raise BusRefused(2, "TimeoutExpired", f"the bus did not answer in {BUS_SECS}s") from exc
+    except subprocess.TimeoutExpired:
+        raise
     except OSError as exc:
         raise BusRefused(2, type(exc).__name__, str(exc)) from exc
     if r.returncode != 0:
@@ -1132,10 +1144,13 @@ def bus(repo: Path, *args: str) -> dict:
         return {}
 
 
+JOURNAL_MAX = 1 << 20      # a journal names at most BATCH_MAX members; anything larger is damage
+
+
 def read_journal(state: Path) -> dict | None:
     path = state / JOURNAL
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(lanes._read_record(path, JOURNAL_MAX).decode("utf-8"))
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
@@ -1469,6 +1484,8 @@ class Live(Cycle):
         except BusRefused as exc:
             if exc.code != BUS_STALE:              # stale: the member already moved on, which settles it
                 return f"{h['id']}: {exc}"
+        except subprocess.TimeoutExpired:
+            return f"{h['id']}: the bus did not answer the {step} in time"
         return None
 
     def _settle_or_refuse(self, h: dict, why: str) -> None:
@@ -1482,9 +1499,9 @@ class Live(Cycle):
         return git(self.wt, "rev-parse", "HEAD").stdout.strip()
 
     def _undo(self, sha: str) -> None:
-        git(self.wt, "cherry-pick", "--abort", check=False)
-        git(self.wt, "reset", "--quiet", "--hard", sha)
-        git(self.wt, "clean", "-ffdxq")
+        """Back to `sha` through reset(): ownership checked, a killed git's index or HEAD lock removed, any pick
+        aborted, the tree reset and cleaned."""
+        reset(self.repo, self.wt, sha)
 
     def member(self, h: dict) -> bool:
         """Begin, pick, record, import, copy the rows, stamp, sync the plan and commit one handoff on the
@@ -1599,7 +1616,10 @@ class Live(Cycle):
         """Candidate code (the plan sync, a commit hook) in the check sandbox, its whole process group bounded in
         time (the candidate's clock) and in output: it can write the candidate and its private git dir, never
         main's receipts, the bus or a credential."""
-        full = check_env() + list(self.sandbox) + argv
+        box = list(self.sandbox)
+        if box:                                    # its own PID namespace: every descendant ends with it
+            box.insert(1, "--unshare-pid")
+        full = check_env() + box + argv
         return run_capped(full, self.wt, _clock_left(GIT_SECS, full))
 
     def _commit_hooks(self, msg: str) -> str | None:
