@@ -101,7 +101,8 @@ def candidate_clock(deadline: float):
     prev = _CLOCK[0]
     _CLOCK[0] = deadline if prev is None else min(prev, deadline)
     try:
-        yield
+        with lane_bus.git_deadline(deadline):     # the bus's own git calls keep the same clock
+            yield
     finally:
         _CLOCK[0] = prev
 
@@ -783,7 +784,6 @@ def read_handoffs(repo: Path) -> dict[str, dict]:
 
 
 PUBLISHED_REF = "refs/remotes/origin/main"
-_ABSENT = None
 
 
 class _Undecided(Exception):
@@ -798,201 +798,75 @@ def _ancestor(repo: Path, a: str, b: str) -> bool:
     return rc == 0
 
 
-def _worker_copies(repo: Path, h: dict, main_sha: str) -> list[str]:
-    """For a landing recorded without picks: each worker commit, or the copy of it on the landing found by the
-    bus's own patch id (a merged commit is itself, a cherry-picked one is its copy). A worker commit with no
-    copy, or a range that cannot be read, leaves the landing undecided."""
-    pre, head = str(h.get("pre_integration_main_sha") or ""), str(h.get("head_sha") or "")
-    base = str(h.get("base_sha") or "") or pre
-    if not pre or not head:
-        raise _Undecided("no recorded commits and no worker range")
-    worker = git(repo, "rev-list", "--reverse", head, f"^{base}", check=False)
-    landing = git(repo, "rev-list", "--reverse", main_sha, f"^{pre}", check=False)
-    if worker.returncode != 0 or landing.returncode != 0:
-        raise _Undecided("the worker or landing range cannot be read")
-    if not worker.stdout.split():
-        raise _Undecided("the worker range is empty")
-    copies: dict[str, list[str]] | None = None
-    out = []
-    for w in worker.stdout.split():             # oldest first: each copy on the landing is used once, in order
-        if _ancestor(repo, w, main_sha):
-            out.append(w)
-            continue
-        if copies is None:
-            copies = {}
-            for c in landing.stdout.split():
-                if c not in out:
-                    copies.setdefault(_patch_id(repo, c), []).append(c)
-        mine = copies.get(_patch_id(repo, w)) or []
-        if not mine:
-            raise _Undecided(f"worker commit {w[:12]} has no copy on the landing")
-        out.append(mine.pop(0))
-    return out
-
-
-def _patch_id(repo: Path, sha: str) -> str:
-    """The bus's own patch id for a commit; a read failure is undecided, an empty change matches nothing."""
+def _entry(repo: Path, rev: str, path: str) -> tuple[str, str]:
     try:
-        pid = lane_bus._commit_patch_id(repo, sha, deadline=_CLOCK[0])
-    except subprocess.TimeoutExpired:
-        raise                                   # the scan's clock: the caller names it
-    except (lane_bus.BusError, subprocess.SubprocessError, OSError) as exc:
-        raise _Undecided(f"cannot read the change of {sha[:12]} ({type(exc).__name__})") from None
-    return pid or f"empty:{sha}"
+        return lane_bus._git_tree_entry(repo, rev, path)
+    except lane_bus.BusError as exc:
+        raise _Undecided(str(exc)) from None
 
 
-def _landing_picks(repo: Path, h: dict, main_sha: str) -> list[str]:
-    """The handoff's own commits on its landing, oldest first: its recorded picks, or for a landing recorded
-    without them (a direct merge of the worker's commits) the worker's commits the landing brought in. A
-    rebuilt candidate's abandoned picks are off the landing and dropped; anything unreadable is undecided."""
-    recorded = [str(x) for x in h.get("integrated_shas") or []] or _worker_copies(repo, h, main_sha)
-    # One process for every pick: unreadable (or not an object id at all) is undecided; a readable pick that is
-    # off the landing is dropped by the walk below.
-    if not recorded or not all(re.fullmatch(r"[0-9a-f]{7,64}", c) for c in recorded):
-        raise _Undecided("cannot read a recorded commit (not an object id)")
-    r = git(repo, "rev-parse", *(f"{c}^{{commit}}" for c in recorded), check=False)
-    full = r.stdout.split()
-    if r.returncode != 0 or len(full) != len(recorded):
-        raise _Undecided("cannot read a recorded commit")
-    start = git(repo, "merge-base", "--octopus", *(f"{c}^" for c in full), check=False)
-    walk = git(repo, "rev-list", "--reverse", "--topo-order", main_sha, f"^{start.stdout.strip()}", check=False)
-    if start.returncode != 0 or not start.stdout.strip() or walk.returncode != 0:
-        raise _Undecided("cannot read where its commits sit on the landing")
-    keep = set(full)
-    return [c for c in walk.stdout.split() if c in keep]     # one walk: landing order, abandoned picks absent
+def _blob(repo: Path, rev: str, path: str) -> bytes:
+    try:
+        return lane_bus._git_blob(repo, rev, path) or b""
+    except lane_bus.BusError as exc:
+        raise _Undecided(str(exc)) from None
 
 
-def _net_change(repo: Path, picks: list[str]) -> dict[str, list[tuple]]:
-    """Each path the picks changed, with each touching pick's own (entry before, entry after, pick) in landing
-    order,
-    an entry being (mode, object) or absent. The lane map's generated paths (the COUNT.md and README refresh
-    main's hook folds into every commit) are left out, as the bus leaves them out; commits between the picks
-    are not part of it."""
-    spec = lane_bus._generated_pathspec(repo)
-    net: dict[str, list[tuple]] = {}
-    for c in picks:
-        r = git(repo, "diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", f"{c}^", c, *spec, check=False)
-        if r.returncode != 0:
-            raise _Undecided(f"cannot read the change of {c[:12]}")
-        parts = r.stdout.split("\0")
-        for meta, path in zip(parts[0::2], parts[1::2]):
-            if not meta.startswith(":"):
-                continue
-            old_mode, new_mode, old_obj, new_obj = meta[1:].split()[:4]
-            old = _ABSENT if set(old_mode) == {"0"} else (old_mode, old_obj)
-            new = _ABSENT if set(new_mode) == {"0"} else (new_mode, new_obj)
-            net.setdefault(path, []).append((old, new, c))
-    return net
+def _path_undone(repo: Path, path: str, before: str, base: str, head: str, tip: str) -> bool:
+    """Whether the tip no longer carries the worker's change to `path`: the entry it had before the landing, or
+    for a file the worker edited, the tip's bytes unchanged by the worker's change re-merged in reverse, with
+    the mode the file had before."""
+    now = _entry(repo, tip, path)
+    if now == _entry(repo, before, path):
+        return True
+    was, became = _entry(repo, base, path), _entry(repo, head, path)
+    if not (was[0] and became[0] and now[0]) or now[0] != was[0] or was[1] == became[1]:
+        return False
+    tip_bytes = _blob(repo, tip, path)
+    inverse = lane_bus._reapply_worker_change(tip_bytes, _blob(repo, head, path), _blob(repo, base, path))
+    return inverse == tip_bytes
 
 
-def _touched_between(repo: Path, picks: list[str], paths: list[str]) -> dict[str, set[str]]:
-    """For each of these paths another commit changed between two picks that touch it, the picks that follow
-    such a change of it (where its steps break): one history query for the landing, oldest first, read
-    from git's own history rather than inferred from matching entries (main can delete and recreate identical
-    bytes). Unreadable history is undecided."""
-    if not paths or len(picks) < 2:
-        return {}
-    r = git(repo, "--literal-pathspecs", "log", "--full-history", "-m", "--no-renames", "--topo-order",
-            "--reverse", "--format=%x01%H", "--name-only", "-z", f"{picks[0]}^..{picks[-1]}", "--", *paths,
-            check=False)
-    if r.returncode != 0:
-        raise _Undecided("cannot read the history between its commits")
-    mine, picked, pending, breaks = set(picks), set(), set(), {}
-    for entry in r.stdout.split("\x01")[1:]:          # \x01<sha>\0\n<path>\0<path>\0...
-        sha, _, names = entry.partition("\0")
-        for name in (x for x in names.lstrip("\n").split("\0") if x):
-            if sha not in mine:
-                if name in picked:                     # only a change after a pick of it can sit between two
-                    pending.add(name)
-            else:
-                picked.add(name)
-                if name in pending:
-                    pending.discard(name)
-                    breaks.setdefault(name, set()).add(sha)
-    return breaks
-
-
-def _blob_id(data: bytes, fmt: str) -> str:
-    return hashlib.new(fmt, b"blob %d\0" % len(data) + data).hexdigest()
-
-
-def _segments(steps: list[tuple], breaks: set[str] | frozenset = frozenset()) -> list[tuple]:
-    """The picks' changes to one path as steps to judge: consecutive modifications compose into one unless
-    another commit changed the path between them (the pick follows a break, `breaks`); a creation is always
-    a step of its own, judged by the file's unbroken existence, never composed with later edits."""
-    out: list[list] = []
-    for before, after, pick in steps:
-        if out and pick not in breaks and out[-1][0] is not _ABSENT and before is not _ABSENT:
-            out[-1][1] = after
-        else:
-            out.append([before, after])
-    return [(b, a) for b, a in out]
-
-
-def _path_state(repo: Path, steps: list[tuple], now, fmt: str, added_broken: bool,
-                breaks: set[str] | frozenset = frozenset()) -> str:
-    """One changed path against the tip: "stands", "undone", "partial" (some steps each) or "unknown". An
-    exact entry decides it. Otherwise the tip's mode must be the landed one (a mode put back or a different
-    kind of entry is never evidence), and each step (`_segments`) must agree: a creation stands only if
-    nothing deleted the path or changed its kind since the landing (`added_broken`, read for all such paths
-    at once); a modification stands or is undone when reapplying it or its inverse onto the tip is a clean
-    `git merge-file` whose result is the tip's own bytes. An edit main made between two picks is never part
-    of a step. Nothing is written to the repository. Anything else is unknown."""
-    old, new = steps[0][0], steps[-1][1]
-    if now == new:
-        return "stands"
-    if now == old:
-        return "undone"
-    if now is _ABSENT or new is _ABSENT or now[0] != new[0]:
-        return "unknown"
-
-    def unchanged(base: str, other: str) -> bool:
-        r = git(repo, "merge-file", "--stdout", "--object-id", now[1], base, other, check=False, raw=True)
-        return r.returncode == 0 and _blob_id(r.stdout, fmt) == now[1]
-
-    each = set()
-    for before, after in _segments(steps, breaks):
-        if before is _ABSENT:
-            each.add("unknown" if added_broken or after is _ABSENT else "stands")
-        elif after is _ABSENT:
-            return "unknown"                   # a pick deleted it on the way
-        else:
-            fwd, inv = unchanged(before[1], after[1]), unchanged(after[1], before[1])
-            each.add("stands" if fwd and not inv else "undone" if inv and not fwd else "unknown")
-    if each == {"undone"}:
-        return "undone" if old[0] == new[0] else "unknown"   # content undone, landed mode kept: not one answer
-    return "stands" if each == {"stands"} else "partial" if each == {"stands", "undone"} else "unknown"
-
-
-def _broken_since(repo: Path, main_sha: str, tip: str, paths: list[str]) -> set[str] | None:
-    """Which of these paths a commit since the landing deleted or changed the kind of: one history query for
-    the landing. None when it cannot be read."""
+def _judge(repo: Path, h: dict, tip: str) -> str:
+    """"stands" or "undone" for one landed handoff on the fetched tip, or _Undecided with why. It stands when the
+    bus's survival check (the one `integrate-done` ran when it landed) passes on the tip; it is undone when every
+    path of its change is back as it was; anything between is undecided."""
+    main_sha = str(h.get("main_sha") or "")
+    if not main_sha or not _ancestor(repo, main_sha, tip):
+        raise _Undecided("the fetched main does not contain its landing")
+    base, head = str(h.get("base_sha") or ""), str(h.get("head_sha") or "")
+    if not base or not head:
+        raise _Undecided("no worker range recorded")
+    mode = str(h.get("landing_mode") or "verified")
+    adapted = mode == "adapted" or mode.endswith("+adapted")
+    try:
+        paths = sorted(lane_bus._landing_paths(repo, base, head))
+        worker = [c for c in lane_bus._git_output(repo, "rev-list", "--reverse", f"{base}..{head}").splitlines() if c]
+    except lane_bus.BusError as exc:
+        raise _Undecided(f"cannot read its worker range ({exc})") from None
     if not paths:
-        return set()
-    r = git(repo, "--literal-pathspecs", "log", "-m", "--format=", "--name-only", "-z", "--diff-filter=DT",
-            "--no-renames", f"{main_sha}..{tip}", "--", *paths, check=False)
-    if r.returncode != 0:
-        return None
-    return {x.strip("\n") for x in r.stdout.split("\0")} - {""}
+        raise _Undecided("no change of its own")
+    try:
+        lane_bus._landing_stands(repo, h, tip, adapted=adapted, mode=mode.split("+")[0], worker_commits=worker,
+                                 landed_at=main_sha)
+        return "stands"
+    except lane_bus.BusError as exc:
+        why = str(exc)
+    pre = str(h.get("pre_integration_main_sha") or base)
+    before = pre if _ancestor(repo, pre, main_sha) else base
+    if all(_entry(repo, main_sha, x) == _entry(repo, before, x) for x in paths):
+        raise _Undecided("its change is not on its recorded landing")
+    undone = [x for x in paths if _path_undone(repo, x, before, base, head, tip)]
+    if len(undone) == len(paths):
+        return "undone"
+    if undone:
+        raise _Undecided("part of its change is undone")
+    raise _Undecided(f"its change does not stand on the fetched main: {why}")
 
 
 def published_tip(repo: Path) -> str:
     """The fetched main's commit, or "" when there is none."""
     return git(repo, "rev-parse", "--verify", "-q", f"{PUBLISHED_REF}^{{commit}}", check=False).stdout.strip()
-
-
-def _tip_entries(repo: Path, tip: str) -> dict[str, tuple] | None:
-    """Every entry of the tip's tree, or None when the tree cannot be read (a missing or damaged object)."""
-    r = git(repo, "ls-tree", "-r", "-z", "--full-tree", tip, check=False)
-    if r.returncode != 0:
-        return None
-    out = {}
-    for rec in r.stdout.split("\0"):
-        if rec:
-            meta, path = rec.split("\t", 1)
-            mode, _kind, obj = meta.split()
-            out[path] = (mode, obj)
-    return out
 
 
 TIP_TIMED_OUT = "reading the fetched main timed out"
@@ -1001,11 +875,11 @@ TIP_TIMED_OUT = "reading the fetched main timed out"
 def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids, tip: str | None = None,
                      deadline: float | None = None) -> tuple[set[str], dict[str, str]]:
     """For the landed handoffs in `ids`: those undone on the fetched main, and those that cannot be decided
-    (with why). Read per path from the handoff's own net change (`_path_state`): every path undone is a
-    rollback, however it was done (a `git revert`, the supervisor's batch rollback, a hand edit); every path
-    standing is a landing that stands; anything else is undecided. `deadline` (time.monotonic()) bounds every
-    read, the caller's tip read included when it started the clock; TIP_TIMED_OUT as `tip` says that read timed
-    out."""
+    (with why), each judged by `_judge` (the bus's own survival check on the fetched tip): every path back is a
+    rollback, however it was done (a `git revert`, the supervisor's batch rollback, a hand edit); a landing the
+    check passes stands; anything else is undecided. `deadline` (time.monotonic()) bounds every read, the
+    bus's included and the caller's tip read when it started the clock; TIP_TIMED_OUT as `tip` says that read
+    timed out."""
     landed = {hid: handoffs[hid] for hid in ids if handoffs.get(hid, {}).get("state") == "landed"}
     if not landed:
         return set(), {}
@@ -1017,14 +891,10 @@ def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids, tip: str | None
         with candidate_clock(deadline):
             if tip is None:
                 tip = published_tip(repo)
-            if not tip:
-                return set(), {hid: "no fetched main" for hid in landed}
-            fmt = git(repo, "rev-parse", "--show-object-format").stdout.strip()
-            entries = _tip_entries(repo, tip)
     except subprocess.TimeoutExpired:
         return set(), {hid: TIP_TIMED_OUT for hid in landed}
-    if entries is None:
-        return set(), {hid: "the fetched main's tree cannot be read" for hid in landed}
+    if not tip:
+        return set(), {hid: "no fetched main" for hid in landed}
     undone, undecided = set(), {}
     for hid, h in landed.items():
         if time.monotonic() >= deadline:
@@ -1032,29 +902,8 @@ def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids, tip: str | None
             continue
         try:
             with candidate_clock(deadline):
-                main_sha = str(h.get("main_sha") or "")
-                if not main_sha or not _ancestor(repo, main_sha, tip):
-                    raise _Undecided("the fetched main does not contain its landing")
-                picks = _landing_picks(repo, h, main_sha)
-                net = _net_change(repo, picks)
-                # A path the picks changed more than once is judged pick by pick when anything else changed it
-                # between them; a path changed back with nothing between is no change of theirs.
-                between = _touched_between(repo, picks, [path for path, st in net.items() if len(st) > 1])
-                net = {path: st for path, st in net.items() if path in between or st[0][0] != st[-1][1]}
-                if not net:
-                    raise _Undecided("no change of its own on the landing")
-                now = {path: entries.get(path, _ABSENT) for path in net}
-                added = [path for path, st in net.items() if st[0][0] is _ABSENT and st[-1][1] is not _ABSENT
-                         and now[path] not in (st[-1][1], _ABSENT) and now[path][0] == st[-1][1][0]]
-                broken = _broken_since(repo, main_sha, tip, added)
-                states = {_path_state(repo, steps, now[path], fmt, broken is None or path in broken,
-                                      between.get(path, frozenset()))
-                          for path, steps in net.items()}
-            if states == {"undone"}:
-                undone.add(hid)
-            elif states != {"stands"}:
-                raise _Undecided("part of its change is undone" if "partial" in states or "unknown" not in states
-                                 else "a path it changed cannot be read against main")
+                if _judge(repo, h, tip) == "undone":
+                    undone.add(hid)
         except _Undecided as why:
             undecided[hid] = str(why)
         except subprocess.TimeoutExpired as late:

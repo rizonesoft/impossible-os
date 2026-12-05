@@ -1123,28 +1123,55 @@ Implements the build half of [§24](#24-the-scripted-integrator-lands-live-batch
 
 Section 26 (Section 20's open findings) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case. The four stopped-round findings (execute bit, reused pathname, repeated patches, unreadable blob) were answered in `bb501aed4` (tests named on each), but two rounds in a row found the class again in the record's own inference (`_path_state`, `_worker_copies` in `scripts/overnight/integrate.py`), so the fix here replaces that inference rather than adding cases.
 
-- [ ] The record judges each observed landing with the bus's own survival check against the pinned fetched tip (section 27's `--main-ref`), replacing `_path_state` and `_worker_copies`
+- [x] The record judges each observed landing with the bus's own survival check against the pinned fetched tip (section 27's `--main-ref`), replacing `_path_state` and `_worker_copies`
   - One rule for whether a landing stands, shared by `integrate-done` and the record; its undecided outcomes stay per-handoff unresolved rows. The four stopped-round items below are its regressions; the item after this one is a requirement the late plan pass at `1ab7cf451` set for the check itself, with no implementation yet.
+  - Done: `integrate._judge` calls `lane_bus._landing_stands` on the snapshot tip; `_path_state`, `_segments`, `_net_change`, `_touched_between`, `_broken_since`, `_worker_copies` and `_tip_entries` are deleted.
 
-- [ ] The proposed shared survival check can approve an adapted edit that was later removed
+- [x] The proposed shared survival check can approve an adapted edit that was later removed
   - P2, plan pass at `1ab7cf451`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1022-1023`
   - Moved from section 26's late plan pass: it is a rule for the survival check this section builds.
-- [ ] Removing a landed script's execute bit still counts as agreement
+  - Fixed: an adapted landing stands only while each path holds the entry it had at its landing (`test_an_adapted_landing_stands_only_as_it_was_confirmed`).
+- [x] Removing a landed script's execute bit still counts as agreement
   - P2, round pass at `2d61df2ad`, `scripts/overnight/integrate.py:886-891`
   - Recommendation: Evaluate each component the handoff changed, including mode and object type. A surviving content change paired with a reverted mode change must be unresolved. Add a regression that removes only the execute bit after landing.
   - Answered in `bb501aed4`, not yet read by a round (`test_a_dropped_execute_bit_is_not_a_standing_landing`).
-- [ ] Reusing an added pathname can hide a full rollback
+  - Fixed by the shared rule: a mode the worker set must survive (`test_a_dropped_execute_bit_is_not_a_standing_landing`).
+- [x] Reusing an added pathname can hide a full rollback
   - P2, round pass at `2d61df2ad`, `scripts/overnight/integrate.py:881-884`
   - Recommendation: Require evidence that the addition survives before counting a changed entry at that path. Return unresolved when the available evidence cannot distinguish a continuing edit from a replacement. Cover revert followed by pathname reuse.
   - Answered in `bb501aed4`, not yet read by a round (`test_a_reused_pathname_never_stands_for_a_reverted_addition`).
-- [ ] Repeated worker patches map to the same landed commit
+  - Fixed by the shared rule: a revert of its commit, or a deletion of a created path since the landing, never stands (`test_a_reused_pathname_never_stands_for_a_reverted_addition`, `test_created_files_edited_since_stand_and_a_recreated_one_does_not`).
+- [x] Repeated worker patches map to the same landed commit
   - P2, round pass at `2d61df2ad`, `scripts/overnight/integrate.py:831-838`
   - Recommendation: Preserve all matching landing commits and resolve the worker sequence in order, consuming distinct copies. Persist the verified mapping where available. Test a no-picks add, revert and reapply sequence whose three commits were cherry-picked.
   - Answered in `bb501aed4`, not yet read by a round (`test_repeated_worker_patches_use_distinct_copies`).
-- [ ] An unreadable historical blob still aborts the report
+  - Fixed: no copy mapping is needed; the worker's net change is judged (`test_repeated_worker_patches_use_distinct_copies`).
+- [x] An unreadable historical blob still aborts the report
   - P2, round pass at `2d61df2ad`, `scripts/overnight/integrate.py:833-835`
   - Recommendation: Translate patch-ID read failures and timeouts into an unresolved reason for the affected handoff. Test a readable fetched tree with an unavailable historical blob and assert that the JSON report still includes an independent row.
   - Answered in `bb501aed4`, not yet read by a round (`test_an_unreadable_historical_blob_leaves_only_its_landing_undecided`).
+  - Fixed: an unreadable tree or blob raises in the bus and is that landing's undecided row (`test_an_unreadable_historical_blob_leaves_only_its_landing_undecided`, `test_a_damaged_tree_on_the_tip_alone_is_never_read_as_a_rollback`).
+
+- [x] An unpublished landing can count as a confirmed rollback
+  - P2, plan pass at `3c5133369`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1126-1127`
+  - Recommendation: Require the recorded main_sha to be readable and an ancestor of the pinned tip before classifying survival or rollback. Keep missing ancestry and read failures undecided. Retain test_an_unreadable_or_unpublished_landing_is_undecided with a complete worker receipt.
+  - Fixed: the landing must be on the snapshot tip before anything is judged, and undone needs its change on the recorded landing (`test_an_unreadable_or_unpublished_landing_is_undecided`).
+- [x] A fetch during the report invalidates the pinned snapshot
+  - P2, plan pass at `3c5133369`, `scripts/lane_bus.py:4027-4032`
+  - Recommendation: Separate the terminal command's live-ref guard from the survival check over an immutable SHA. Have the record use the latter and test advancing origin/main after the snapshot.
+  - Fixed: `_landing_stands` reads a commit, never a ref; only `integrate-done` keeps the live-ref guard (`test_a_fetch_during_the_report_never_moves_the_snapshot_it_reads`).
+- [x] A generated-file refresh can invalidate a standing landing
+  - P2, plan pass at `3c5133369`, `scripts/lane_bus.py:4074-4085`
+  - Recommendation: Derive the non-generated worker path set once and use it for survival, adapted-entry equality, and rollback. Preserve the generated-refresh regression with populated base_sha and head_sha.
+  - Fixed: `_landing_paths` leaves the generated paths out for survival, adaptation and rollback alike (`test_generated_files_folded_into_a_pick_are_not_its_change`).
+- [x] An unreadable blob can invalidate independent handoffs
+  - P2, plan pass at `3c5133369`, `scripts/lane_bus.py:4045-4051`
+  - Recommendation: Restrict historical blob reads to commits relevant to the handoff's paths or landing evidence. Extend the unreadable-blob regression with a good handoff that landed before the damaged commit and assert that it still stands.
+  - Fixed: the revert scan reads only commits touching the paths the handoff's commits touched, and hashes a commit only when a later one could revert it (`test_only_commits_touching_the_landing_s_paths_are_read_and_nothing_is_written`).
+- [x] The verifier can run past the report's 600-second deadline
+  - P2, plan pass at `3c5133369`, `scripts/lane_bus.py:4047-4056`
+  - Recommendation: Pass the report deadline through the shared verifier and bound every Git subprocess by the remaining time. Exercise the existing one-deadline regression through the bus Git calls.
+  - Fixed: `lane_bus.git_deadline` bounds every bus git call and `integrate.candidate_clock` sets it (`test_the_bus_starts_no_git_after_the_report_s_deadline`, `test_a_slow_bus_read_spends_the_scan_s_time`).
 
 ---
 

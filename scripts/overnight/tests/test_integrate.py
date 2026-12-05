@@ -1132,11 +1132,25 @@ def test_a_landing_reverted_on_main_fails_the_record(fx):
     assert integrate.compare(fail, hos, reverted={"h10"})["rows"][-1]["result"] == "agree"
 
 
-def _landed(pre, main_sha, *shas, head=None):
-    h = {"state": "landed", "pre_integration_main_sha": pre, "main_sha": main_sha, "integrated_shas": list(shas)}
-    if head:
-        h["head_sha"] = head
-    return h
+def _landed(pre, main_sha, *shas, head=None, base=None):
+    """A landed handoff as the bus records it: the worker range base..head (by default the picks themselves,
+    made straight on main from `pre`) and the picks that landed it."""
+    return {"state": "landed", "pre_integration_main_sha": pre, "main_sha": main_sha, "integrated_shas": list(shas),
+            "base_sha": base or pre, "head_sha": head or (shas[-1] if shas else main_sha)}
+
+
+def _work(repo, pre, *changes):
+    """Commits on a worker branch from `pre`, one per change (path: text, None deletes it); main is checked out
+    again after. A real handoff's range holds only the worker's own commits."""
+    git(repo, "checkout", "-q", "--detach", pre)
+    out = [commit(repo, files, f"worker step {i}") for i, files in enumerate(changes, 1)]
+    git(repo, "checkout", "-q", "main")
+    return out
+
+
+def _pick(repo, sha):
+    git(repo, "cherry-pick", sha)
+    return git(repo, "rev-parse", "HEAD")
 
 
 def _publish(repo):
@@ -1211,7 +1225,7 @@ def test_reverting_an_unrelated_commit_in_the_range_leaves_the_landing_standing(
     mine = commit(repo, {"docs/mine.md": "m\n"}, "integrate H")
     git(repo, "revert", "--no-edit", other)
     _publish(repo)
-    assert _outcomes(repo, {"H": _landed(pre, mine, mine)}) == (set(), {})
+    assert _outcomes(repo, {"H": _landed(pre, mine, mine, base=other)}) == (set(), {})
 
 
 def test_abandoned_picks_of_a_rebuilt_candidate_are_not_the_landing(fx):
@@ -1307,7 +1321,7 @@ def test_cherry_picked_copies_of_a_handoff_without_picks_are_its_landing(fx):
     lost = commit(repo, {"docs/lost.md": "l\n"}, "worker 3, never landed")
     h2 = dict(h, head_sha=lost)
     git(repo, "checkout", "-q", "main")
-    assert "no copy on the landing" in _outcomes(repo, {"W": h2})[1]["W"]
+    assert "not on its recorded landing" in _outcomes(repo, {"W": h2})[1]["W"]
 
 
 def test_a_damaged_fetched_tree_leaves_landings_undecided(fx):
@@ -1321,8 +1335,24 @@ def test_a_damaged_fetched_tree_leaves_landings_undecided(fx):
         obj = repo / obj
     obj.chmod(0o644)
     obj.unlink()                                             # the commit reads, one subtree does not
-    assert _outcomes(repo, {"H": _landed(pre, landed, landed)}) == (
-        set(), {"H": "the fetched main's tree cannot be read"})
+    undone, undecided = _outcomes(repo, {"H": _landed(pre, landed, landed)})
+    assert not undone and list(undecided) == ["H"] and "cannot read" in undecided["H"]
+
+
+def test_a_damaged_tree_on_the_tip_alone_is_never_read_as_a_rollback(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    landed = commit(repo, {"deep/dir/f.md": "f\n"}, "integrate H")
+    commit(repo, {"deep/dir/g.md": "g\n"}, "runner: a neighbour")    # the tip's deep/dir is a new tree
+    _publish(repo)
+    sub = git(repo, "rev-parse", "HEAD:deep/dir")
+    obj = Path(git(repo, "rev-parse", "--git-path", "objects")) / sub[:2] / sub[2:]
+    if not obj.is_absolute():
+        obj = repo / obj
+    obj.chmod(0o644)
+    obj.unlink()                                             # the landing reads; the tip's subtree does not
+    undone, undecided = _outcomes(repo, {"H": _landed(pre, landed, landed)})
+    assert not undone and list(undecided) == ["H"] and "cannot read" in undecided["H"]
 
 
 def test_a_dropped_execute_bit_is_not_a_standing_landing(fx):
@@ -1370,16 +1400,17 @@ def test_repeated_worker_patches_use_distinct_copies(fx):
 
 def test_an_unreadable_historical_blob_leaves_only_its_landing_undecided(fx):
     repo = fx["repo"]
+    lines = [f"line {i}\n" for i in range(1, 10)]
+    commit(repo, {"docs/c2.md": "".join(lines)}, "base")
     pre = git(repo, "rev-parse", "main")
-    git(repo, "checkout", "-q", "-b", "worker")
-    c2 = commit(repo, {"docs/c2.md": "only in history\n"}, "worker 2")
-    git(repo, "checkout", "-q", "main")
+    mine = list(lines)
+    mine[1] = "only in history\n"
+    (c2,) = _work(repo, pre, {"docs/c2.md": "".join(mine)})
     commit(repo, {"docs/main.md": "m\n"}, "runner: its own")
-    git(repo, "cherry-pick", c2)
-    copied = git(repo, "rev-parse", "HEAD")
-    h = _landed(pre, copied, head=c2)
-    h["base_sha"] = pre
-    kept = commit(repo, {"docs/c2.md": "edited since\n", "docs/k.md": "k\n"}, "integrate K")
+    copied = _pick(repo, c2)
+    h = _landed(pre, copied, copied, head=c2)
+    mine[7] = "edited since\n"
+    kept = commit(repo, {"docs/c2.md": "".join(mine), "docs/k.md": "k\n"}, "integrate K")
     _publish(repo)
     blob = git(repo, "rev-parse", f"{c2}:docs/c2.md")
     obj = Path(git(repo, "rev-parse", "--git-path", "objects")) / blob[:2] / blob[2:]
@@ -1391,44 +1422,40 @@ def test_an_unreadable_historical_blob_leaves_only_its_landing_undecided(fx):
     assert not undone and list(undecided) == ["W"] and "cannot read" in undecided["W"]
 
 
-def test_many_picks_are_ordered_by_one_walk_and_nothing_is_written(fx, monkeypatch):
+def test_only_commits_touching_the_landing_s_paths_are_read_and_nothing_is_written(fx, monkeypatch):
     repo = fx["repo"]
     commit(repo, {"docs/m.md": "a\nb\nc\nd\ne\nf\ng\n"}, "base")
     pre = git(repo, "rev-parse", "main")
-    picks = [commit(repo, {f"docs/p{i}.md": f"{i}\n"}, f"integrate H part {i}") for i in range(12)]
+    picks = [commit(repo, {f"docs/p{i}.md": f"{i}\n"}, f"integrate H part {i}") for i in range(6)]
     picks.append(commit(repo, {"docs/m.md": "a\nB\nc\nd\ne\nf\ng\n"}, "integrate H edit"))
+    unrelated = [commit(repo, {f"src/u{i}.c": f"{i}\n"}, f"runner: unrelated {i}") for i in range(8)]
     commit(repo, {"docs/m.md": "a\nB\nc\nd\ne\nf\nG\n"}, "runner: edits it since")
     _publish(repo)
-    calls = []
-    real = integrate.git
+    read = []
+    real = lane_bus._commit_patch_id
 
-    def counted(cwd, *args, **kw):
-        calls.append(args[0] if args[0] != "--literal-pathspecs" else args[1])
-        return real(cwd, *args, **kw)
+    def counted(root, sha, **kw):
+        read.append(sha)
+        return real(root, sha, **kw)
     objects = set(Path(git(repo, "rev-parse", "--absolute-git-dir"), "objects").rglob("*"))
-    monkeypatch.setattr(integrate, "git", counted)
-    h = _landed(pre, picks[-1], *reversed(picks))                    # recorded out of order
-    assert integrate.landing_outcomes(repo, {"H": h}, ["H"]) == (set(), {})
-    assert calls.count("merge-base") == 2 and calls.count("rev-list") == 1   # landing check + octopus, one walk
-    assert calls.count("rev-parse") == 3                     # object format, fetched tip, all picks at once
+    monkeypatch.setattr(lane_bus, "_commit_patch_id", counted)
+    assert integrate.landing_outcomes(repo, {"H": _landed(pre, picks[-1], *picks)}, ["H"]) == (set(), {})
+    assert not set(read) & set(unrelated)                    # a commit off the landing's paths is never hashed
     assert set(Path(git(repo, "rev-parse", "--absolute-git-dir"), "objects").rglob("*")) == objects
 
 
-def test_added_paths_are_judged_by_one_history_query(fx, monkeypatch):
+def test_created_files_edited_since_stand_and_a_recreated_one_does_not(fx):
     repo = fx["repo"]
     pre = git(repo, "rev-parse", "main")
-    landed = commit(repo, {f"docs/a{i}.md": f"{i}\n" for i in range(20)}, "integrate H")
-    commit(repo, {f"docs/a{i}.md": f"{i} edited\n" for i in range(20)}, "runner: reformat")
+    landed = commit(repo, {f"docs/a{i}.md": f"{i}\n" for i in range(5)}, "integrate H")
+    commit(repo, {f"docs/a{i}.md": f"{i} edited\n" for i in range(5)}, "runner: reformat")
     _publish(repo)
-    calls = []
-    real = integrate.git
-
-    def counted(cwd, *args, **kw):
-        calls.append(args[1] if args[0] == "--literal-pathspecs" else args[0])
-        return real(cwd, *args, **kw)
-    monkeypatch.setattr(integrate, "git", counted)
     assert integrate.landing_outcomes(repo, {"H": _landed(pre, landed, landed)}, ["H"]) == (set(), {})
-    assert calls.count("log") == 1
+    commit(repo, {"docs/a0.md": None}, "runner: deletes one")
+    commit(repo, {"docs/a0.md": "another file of that name\n"}, "runner: a new file there")
+    _publish(repo)
+    undone, undecided = integrate.landing_outcomes(repo, {"H": _landed(pre, landed, landed)}, ["H"])
+    assert not undone and list(undecided) == ["H"]
 
 
 def test_generated_files_folded_into_a_pick_are_not_its_change(fx, monkeypatch):
@@ -1453,15 +1480,18 @@ def test_reverting_main_s_edit_between_two_picks_leaves_the_landing_standing(fx)
     lines = [f"line {i}\n" for i in range(1, 10)]
     commit(repo, {"src/one.c": "".join(lines)}, "base")
     pre = git(repo, "rev-parse", "main")
+    w2, w8 = list(lines), list(lines)
+    w2[1] = w8[1] = "worker edit 2\n"
+    w8[7] = "worker edit 8\n"
+    first_w, second_w = _work(repo, pre, {"src/one.c": "".join(w2)}, {"src/one.c": "".join(w8)})
+    first = _pick(repo, first_w)
     lines[1] = "worker edit 2\n"
-    first = commit(repo, {"src/one.c": "".join(lines)}, "integrate H part 1")
     lines[4] = "runner edit 5\n"
     middle = commit(repo, {"src/one.c": "".join(lines)}, "runner: its own edit")
-    lines[7] = "worker edit 8\n"
-    second = commit(repo, {"src/one.c": "".join(lines)}, "integrate H part 2")
+    second = _pick(repo, second_w)
     git(repo, "revert", "--no-edit", middle)
     _publish(repo)
-    assert _outcomes(repo, {"H": _landed(pre, second, first, second)}) == (set(), {})
+    assert _outcomes(repo, {"H": _landed(pre, second, first, second, head=second_w)}) == (set(), {})
 
 
 def test_reverting_only_the_edit_of_a_created_file_is_undecided(fx):
@@ -1474,7 +1504,7 @@ def test_reverting_only_the_edit_of_a_created_file_is_undecided(fx):
     git(repo, "revert", "--no-edit", second)
     _publish(repo)
     undone, undecided = _outcomes(repo, {"H": _landed(pre, second, first, second)})
-    assert not undone and undecided == {"H": "part of its change is undone"}
+    assert not undone and list(undecided) == ["H"]          # the creation stands, its edit does not
 
 
 def test_a_later_pick_refining_the_same_line_composes_with_the_first(fx):
@@ -1516,13 +1546,13 @@ def test_a_landing_read_that_times_out_leaves_the_others_decided(fx, monkeypatch
     fast = commit(repo, {"src/fast.c": "f\n"}, "integrate F")
     git(repo, "revert", "--no-edit", fast)
     _publish(repo)
-    real = integrate.git
+    real = lane_bus.subprocess.run
 
-    def timing_out(cwd, *args, **kw):
-        if args[0] == "diff-tree" and slow in args[-1]:
-            raise subprocess.TimeoutExpired(["git", *args], 1)
-        return real(cwd, *args, **kw)
-    monkeypatch.setattr(integrate, "git", timing_out)
+    def timing_out(argv, *a, **kw):                     # the bus's read of S's worker range stalls
+        if "diff" in argv and pre in argv and slow in argv:
+            raise subprocess.TimeoutExpired(argv, 1)
+        return real(argv, *a, **kw)
+    monkeypatch.setattr(lane_bus.subprocess, "run", timing_out)
     hos = {"S": _landed(pre, slow, slow), "F": _landed(mid, fast, fast)}
     undone, undecided = integrate.landing_outcomes(repo, hos, ["S", "F"])
     assert undone == {"F"} and list(undecided) == ["S"] and "timed out" in undecided["S"]
@@ -1587,34 +1617,6 @@ def test_every_adapted_mode_the_bus_writes_is_an_adapted_landing(mode):
     assert rows["A"]["result"] == "uncounted" and rows["B"]["result"] == "stricter"
 
 
-def test_picks_compose_up_to_main_s_edit_and_again_after_it(fx, monkeypatch):
-    repo = fx["repo"]
-    lines = [f"line {i}\n" for i in range(1, 30)]
-    commit(repo, {"src/one.c": "".join(lines)}, "base")
-    pre = git(repo, "rev-parse", "main")
-    picks = []
-    for i in range(0, 12, 2):
-        lines[i] = f"worker {i}\n"
-        picks.append(commit(repo, {"src/one.c": "".join(lines)}, f"integrate H part {i}"))
-    lines[13] = "runner 13\n"
-    commit(repo, {"src/one.c": "".join(lines)}, "runner: between the picks")
-    for i in range(16, 28, 2):
-        lines[i] = f"worker {i}\n"
-        picks.append(commit(repo, {"src/one.c": "".join(lines)}, f"integrate H part {i}"))
-    lines[28] = "runner later\n"
-    commit(repo, {"src/one.c": "".join(lines)}, "runner: after the landing")
-    _publish(repo)
-    calls = []
-    real = integrate.git
-
-    def counted(cwd, *args, **kw):
-        calls.append(args[1] if args[0] == "--literal-pathspecs" else args[0])
-        return real(cwd, *args, **kw)
-    monkeypatch.setattr(integrate, "git", counted)
-    assert integrate.landing_outcomes(repo, {"H": _landed(pre, picks[-1], *picks)}, ["H"]) == (set(), {})
-    assert calls.count("merge-file") == 4                     # two composed runs, each judged both ways
-
-
 def test_the_landing_scan_has_one_deadline(fx, monkeypatch):
     repo = fx["repo"]
     pre = git(repo, "rev-parse", "main")
@@ -1638,34 +1640,31 @@ def test_the_landing_scan_has_one_deadline(fx, monkeypatch):
     assert all("ran out" in why for why in undecided.values())
 
 
-def test_a_slow_tip_read_spends_the_scan_s_time(fx, monkeypatch):
+def test_a_slow_bus_read_spends_the_scan_s_time(fx, monkeypatch):
     repo = fx["repo"]
     pre = git(repo, "rev-parse", "main")
-    sha = commit(repo, {"src/a.c": "a\n"}, "integrate A")
+    hos, mid = {}, pre
+    for name in ("A", "B"):
+        sha = commit(repo, {f"src/{name}.c": "x\n"}, f"integrate {name}")
+        hos[name], mid = _landed(mid, sha, sha), sha
     _publish(repo)
-    real, skew, clock, landings = integrate.git, [0.0], time.monotonic, []
+    real, skew, clock, started = lane_bus.subprocess.run, [0.0], time.monotonic, []
 
-    def slow(cwd, *args, **kw):
-        if args[0] == "ls-tree":
-            skew[0] += integrate.LANDING_SCAN_SECS              # the tree read used the whole scan's time
-        elif args[0] == "merge-base":
-            landings.append(args)
-        return real(cwd, *args, **kw)
-    monkeypatch.setattr(integrate, "git", slow)
+    def slow(argv, *a, **kw):
+        started.append(argv)
+        if "ls-tree" in argv and not skew[0]:
+            skew[0] += integrate.LANDING_SCAN_SECS              # one bus read used the whole scan's time
+        return real(argv, *a, **kw)
+    monkeypatch.setattr(lane_bus.subprocess, "run", slow)
     monkeypatch.setattr(integrate.time, "monotonic", lambda: clock() + skew[0])
-    undone, undecided = integrate.landing_outcomes(repo, {"A": _landed(pre, sha, sha)}, ["A"])
-    assert not undone and set(undecided) == {"A"} and not landings
-
-    def stalled(cwd, *args, **kw):
-        if args[0] == "ls-tree":
-            raise subprocess.TimeoutExpired(["git", *args], 1)
-        return real(cwd, *args, **kw)
-    monkeypatch.setattr(integrate, "git", stalled)
-    assert integrate.landing_outcomes(repo, {"A": _landed(pre, sha, sha)}, ["A"]) == \
-        (set(), {"A": "reading the fetched main timed out"})
+    monkeypatch.setattr(lane_bus.time, "monotonic", lambda: clock() + skew[0])
+    undone, undecided = integrate.landing_outcomes(repo, hos, ["A", "B"])
+    assert not undone and set(undecided) == {"A", "B"} and all("ran out" in w for w in undecided.values())
+    late = started[[i for i, a in enumerate(started) if "ls-tree" in a][0] + 1:]
+    assert not late                                           # no bus read starts after the deadline
 
 
-def test_the_patch_id_fallback_starts_no_git_after_the_deadline(fx, monkeypatch):
+def test_the_bus_starts_no_git_after_the_report_s_deadline(fx, monkeypatch):
     repo = fx["repo"]
     sha = commit(repo, {"src/a.c": "a\n"}, "integrate A")
     calls = []
@@ -1677,9 +1676,11 @@ def test_the_patch_id_fallback_starts_no_git_after_the_deadline(fx, monkeypatch)
     monkeypatch.setattr(lane_bus.subprocess, "run", run)
     with integrate.candidate_clock(time.monotonic() - 1):
         with pytest.raises(subprocess.TimeoutExpired):
-            integrate._patch_id(repo, sha)
-    assert not [c for c in calls if "diff-tree" in c or "patch-id" in c]
-    assert not integrate._patch_id(repo, sha).startswith("empty:") and len(calls) == 2   # no clock: it runs
+            lane_bus._commit_patch_id(repo, sha)
+        with pytest.raises(subprocess.TimeoutExpired):
+            lane_bus._git_tree_entry(repo, sha, "src/a.c")
+    assert not calls
+    assert lane_bus._commit_patch_id(repo, sha) and calls               # no clock: it runs
 
 
 def test_the_report_s_tip_read_starts_the_scan_clock(fx, monkeypatch):
@@ -1721,15 +1722,50 @@ def test_main_s_change_after_a_path_s_last_pick_is_not_between_its_picks(fx):
     commit(repo, {"src/one.c": "".join(lines)}, "base")
     pre = git(repo, "rev-parse", "main")
     base_text = "".join(lines)
-    first = commit(repo, {"src/tmp.c": "t\n"}, "integrate H part 1: add")
-    git(repo, "rm", "-q", "src/tmp.c")
-    second = commit(repo, {}, "integrate H part 2: remove")
-    commit(repo, {"src/tmp.c": "runner's own\n"}, "runner: its own file at that path")
     lines[3] = "worker edit 4\n"
-    third = commit(repo, {"src/one.c": "".join(lines)}, "integrate H part 3")
+    steps = _work(repo, pre, {"src/tmp.c": "t\n"}, {"src/tmp.c": None}, {"src/one.c": "".join(lines)})
+    first, second = _pick(repo, steps[0]), _pick(repo, steps[1])
+    commit(repo, {"src/tmp.c": "runner's own\n"}, "runner: its own file at that path")
+    third = _pick(repo, steps[2])
     commit(repo, {"src/one.c": base_text}, "supervisor: restores the source")
     _publish(repo)
-    assert _outcomes(repo, {"H": _landed(pre, third, first, second, third)}) == ({"H"}, {})
+    assert _outcomes(repo, {"H": _landed(pre, third, first, second, third, head=steps[2])}) == ({"H"}, {})
+
+
+def test_a_fetch_during_the_report_never_moves_the_snapshot_it_reads(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    landed = commit(repo, {"docs/l.md": "l\n"}, "integrate H")
+    _publish(repo)
+    snapshot = integrate.published_tip(repo)
+    commit(repo, {"docs/next.md": "n\n"}, "runner: the next section")
+    _publish(repo)                                          # a fetch lands while the report runs
+    assert integrate.landing_outcomes(repo, {"H": _landed(pre, landed, landed)}, ["H"], tip=snapshot) == (set(), {})
+
+
+def test_an_adapted_landing_stands_only_as_it_was_confirmed(fx):
+    repo = fx["repo"]
+    lines = [f"line {i}\n" for i in range(1, 10)]
+    commit(repo, {"src/one.c": "".join(lines)}, "base")
+    pre = git(repo, "rev-parse", "main")
+    worker = list(lines)
+    worker[1] = "worker edit 2\n"
+    (w,) = _work(repo, pre, {"src/one.c": "".join(worker)})
+    resolved = list(worker)
+    resolved[2] = "resolved by hand\n"
+    landed = commit(repo, {"src/one.c": "".join(resolved)}, "integrate H (adapted)")
+    h = dict(_landed(pre, landed, landed, head=w), landing_mode="cherry-pick+adapted")
+    _publish(repo)
+    assert _outcomes(repo, {"H": h}) == (set(), {})
+    later = list(resolved)
+    later[1] = "line 2\n"                                  # the worker's edit removed, the hand resolution kept
+    commit(repo, {"src/one.c": "".join(later)}, "runner: drops the worker's line")
+    _publish(repo)
+    undone, undecided = _outcomes(repo, {"H": h})
+    assert not undone and list(undecided) == ["H"]
+    commit(repo, {"src/one.c": "".join(lines)}, "supervisor: restores the source")
+    _publish(repo)
+    assert _outcomes(repo, {"H": h}) == ({"H"}, {})
 
 
 def test_an_undecided_landing_is_its_own_unresolved_row(fx):

@@ -480,10 +480,38 @@ def _read_messages(lane: str, *, ack: bool = False) -> list[dict]:
     return unread
 
 
+_GIT_DEADLINE: list[float | None] = [None]   # a caller's time.monotonic() deadline for every git call (or None)
+
+
+@contextlib.contextmanager
+def git_deadline(deadline: float | None):
+    """Every bus git call inside gets only the time left before `deadline` (the tighter one when nested), and
+    one that would start after it raises subprocess.TimeoutExpired: the integrator's report bounds its whole
+    landing scan with one clock this way."""
+    prev = _GIT_DEADLINE[0]
+    if deadline is not None:
+        _GIT_DEADLINE[0] = deadline if prev is None else min(prev, deadline)
+    try:
+        yield
+    finally:
+        _GIT_DEADLINE[0] = prev
+
+
+def _git_timeout(limit: float = 15) -> float:
+    """The timeout for one git process: `limit`, cut to what `git_deadline` leaves; none starts after it."""
+    deadline = _GIT_DEADLINE[0]
+    if deadline is None:
+        return limit
+    rest = deadline - time.monotonic()
+    if rest <= 0:
+        raise subprocess.TimeoutExpired(["git"], 0)
+    return min(limit, rest)
+
+
 def _git_output(repo_root: Path, *args: str) -> str:
     res = subprocess.run(
         ["git", "-C", str(repo_root), *args],
-        capture_output=True, text=True, timeout=15,
+        capture_output=True, text=True, timeout=_git_timeout(),
     )
     if res.returncode != 0:
         raise BusError(f"git {' '.join(args)} failed: {res.stderr.strip() or res.stdout.strip()}")
@@ -511,7 +539,7 @@ def _clean_index_name(repo_root: Path, commit: str) -> str:
 def _git_bytes(repo_root: Path, *args: str, timeout: float = 15, input: bytes | None = None) -> bytes:
     res = subprocess.run(
         ["git", "-C", str(repo_root), *args],
-        capture_output=True, timeout=timeout, input=input,
+        capture_output=True, timeout=_git_timeout(timeout), input=input,
     )
     if res.returncode != 0:
         err = res.stderr.decode(errors="replace").strip() or res.stdout.decode(errors="replace").strip()
@@ -522,7 +550,7 @@ def _git_bytes(repo_root: Path, *args: str, timeout: float = 15, input: bytes | 
 def _git_ok(repo_root: Path, *args: str) -> bool:
     res = subprocess.run(
         ["git", "-C", str(repo_root), *args],
-        capture_output=True, timeout=15,
+        capture_output=True, timeout=_git_timeout(),
     )
     return res.returncode == 0
 
@@ -549,8 +577,9 @@ def _worker_paths(receipt: dict, git_tree: Path, review_pin) -> dict:
 def _git_try(repo_root: Path, *args: str) -> str | None:
     """A git query with a yes-or-no exit: its output on exit 0, None on exit 1 (git's "no", as merge-base with
     no common ancestor gives), and BusError on any other exit or a timeout, which is never a negative answer."""
+    timeout = _git_timeout()               # past the caller's deadline: its TimeoutExpired, not a retry hint
     try:
-        res = subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, text=True, timeout=15)
+        res = subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise BusError(f"git {args[0]} could not be run ({type(exc).__name__}); try again") from exc
     if res.returncode == 0:
@@ -566,8 +595,9 @@ def _is_ancestor(repo_root: Path, ancestor: str, descendant: str) -> bool:
     is no descendant, and any other failure (git exiting 128, a timeout) raises rather than reading as "no",
     where "no" lets an import proceed (section 18 of the lanes-and-integration TODO)."""
     def _run(*args: str) -> tuple[int, str]:
+        timeout = _git_timeout()
         try:
-            r = subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, timeout=15)
+            r = subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise BusError(f"git {args[0]} could not be run ({type(exc).__name__}); try again") from exc
         return r.returncode, r.stderr.decode("utf-8", "replace").strip()
@@ -2715,12 +2745,13 @@ def _commit_patch_id(repo_root: Path, sha: str, *, reverse: bool = False, deadli
 def _commit_patch_id_uncached(repo_root: Path, sha: str, *, reverse: bool, deadline: float | None) -> str | None:
     """`_commit_patch_id` without the cache; None when `git patch-id` failed (not cached)."""
     def left() -> float:
+        limit = _git_timeout()
         if deadline is None:
-            return 15
+            return limit
         rest = deadline - time.monotonic()
         if rest <= 0:
             raise subprocess.TimeoutExpired(["git", "patch-id"], 0)
-        return min(15, rest)
+        return min(limit, rest)
     spec = _generated_pathspec(repo_root)
     if reverse:
         parent = f"{sha}^" if _git_ok(repo_root, "rev-parse", "--verify", "--quiet", f"{sha}^") else "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -2750,11 +2781,15 @@ def _git_blob_lines(repo_root: Path, rev: str, path: str, *, keepends: bool = Fa
 
 
 def _git_tree_entry(repo_root: Path, rev: str, path: str) -> tuple[str, str]:
+    """(mode, object) of `path` at `rev`, ("", "") when the path is absent there; a tree that cannot be read
+    raises, since reading it as absent turns damage into a deletion."""
     res = subprocess.run(
         ["git", "-C", str(repo_root), "ls-tree", rev, "--", path],
-        capture_output=True, text=True, timeout=15,
+        capture_output=True, text=True, timeout=_git_timeout(),
     )
-    if res.returncode != 0 or not res.stdout.strip():
+    if res.returncode != 0:
+        raise BusError(f"cannot read {path!r} at {rev[:12]}: {res.stderr.strip()[-200:]}")
+    if not res.stdout.strip():
         return "", ""
     line = res.stdout.strip().splitlines()[0]
     meta = line.split("\t", 1)[0].split()
@@ -3985,10 +4020,14 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
 
 
 def _git_blob(repo_root: Path, rev: str, path: str) -> bytes | None:
-    """The exact bytes of `path` at `rev` (`git cat-file blob`), or None when the path is absent there."""
-    if not rev or not _git_ok(repo_root, "cat-file", "-e", f"{rev}:{path}"):
+    """The exact bytes of `path` at `rev` (`git cat-file blob`), or None when the path is absent there; an
+    object that cannot be read raises."""
+    if not rev or not _git_tree_entry(repo_root, rev, path)[0]:
         return None
-    return _git_bytes(repo_root, "cat-file", "blob", f"{rev}:{path}")
+    try:
+        return _git_bytes(repo_root, "cat-file", "blob", f"{rev}:{path}")
+    except BusError as exc:
+        raise BusError(f"cannot read {path!r} at {rev[:12]}: {exc}") from None
 
 
 def _entry_kind(mode: str) -> str:
@@ -4008,8 +4047,171 @@ def _reapply_worker_change(main: bytes, base: bytes, head: bytes) -> bytes | Non
             f = Path(td) / name
             f.write_bytes(data)
             files.append(str(f))
-        res = subprocess.run(["git", "merge-file", "-p", *files], capture_output=True, timeout=15)
+        res = subprocess.run(["git", "merge-file", "-p", *files], capture_output=True, timeout=_git_timeout())
     return res.stdout if res.returncode == 0 else None
+
+
+def _landing_paths(repo_root: Path, worker_base: str, worker_head: str) -> set[str]:
+    """The paths the worker's change touches, the lane map's generated ones (the hook refresh main folds into
+    every commit) left out, as every patch identity leaves them out."""
+    raw = _git_bytes(repo_root, "diff", "--no-renames", "--name-only", "-z", worker_base, worker_head,
+                     *_generated_pathspec(repo_root))
+    return {x.decode("utf-8", errors="surrogateescape") for x in raw.split(b"\0") if x}
+
+
+def _landing_stands(
+    repo_root: Path,
+    handoff: dict,
+    main_sha: str,
+    *,
+    adapted: bool,
+    mode: str,
+    worker_commits: list[str],
+    landed_at: str | None = None,
+) -> str:
+    """The landing mode when the handoff's change stands on the commit `main_sha` (any commit: no ref is read),
+    else BusError naming the first path or commit that says otherwise. A commit of the handoff's is reverted
+    when a later commit touching its paths carries its inverse; each path must keep the worker's entry kind,
+    a mode the worker set, and its bytes, re-merged onto main's. An adapted landing skips the re-merge, so with
+    `landed_at` (the commit it was confirmed on) each path must still hold the entry it had there."""
+    worker_base = str(handoff.get("base_sha") or "")
+    worker_head = str(handoff.get("head_sha") or "")
+    pre_sha = str(handoff.get("pre_integration_main_sha") or worker_base)
+    if not (worker_base and worker_head):
+        return mode
+    pre_is_anc = bool(pre_sha and _git_ok(repo_root, "merge-base", "--is-ancestor", pre_sha, main_sha))
+    base_is_anc = _git_ok(repo_root, "merge-base", "--is-ancestor", worker_base, main_sha)
+    compare_base = pre_sha if pre_is_anc else (worker_base if base_is_anc else "")
+    worker_paths = _landing_paths(repo_root, worker_base, worker_head)
+    if compare_base and worker_paths:
+        tracked = list(dict.fromkeys([*worker_commits, *(str(s) for s in (handoff.get("integrated_shas") or []) if s)]))
+        # Only a commit touching the paths the handoff's commits touched (its picks may carry the integrator's
+        # resolution elsewhere) can revert one of them: the rest are never read.
+        on_main = [c for c in tracked if _git_ok(repo_root, "merge-base", "--is-ancestor", c, main_sha)]
+        scope = set(worker_paths)
+        if on_main:
+            raw = _git_bytes(repo_root, "diff-tree", "--stdin", "--no-commit-id", "--root", "--no-renames", "-r",
+                             "--name-only", "-z", *_generated_pathspec(repo_root),
+                             input=("\n".join(on_main) + "\n").encode())
+            scope |= {x.decode("utf-8", errors="surrogateescape") for x in raw.split(b"\0") if x}
+        range_shas = [c for c in _git_output(
+            repo_root, "--literal-pathspecs", "rev-list", "--reverse", "--full-history",
+            f"{compare_base}..{main_sha}", "--", *sorted(scope)).splitlines() if c]
+        at = {c: i for i, c in enumerate(range_shas)}
+        range_pids: dict[str, str] = {}
+        path_cache: dict[str, set[str]] = {}
+        for sha in on_main:
+            later = range_shas[at[sha] + 1:] if sha in at else range_shas
+            if not later:
+                continue                         # nothing after it touches its paths: nothing can revert it
+            fwd = _commit_patch_id(repo_root, sha, reverse=False)
+            rev = _commit_patch_id(repo_root, sha, reverse=True)
+            if not fwd or not rev:
+                continue
+            reverted = False
+            saw_apply = sha in at
+            for r_sha in later:
+                if r_sha not in range_pids:
+                    range_pids[r_sha] = _commit_patch_id(repo_root, r_sha, reverse=False)
+                r_pid = range_pids[r_sha]
+                if _is_true_forward_commit(
+                    repo_root, sha, r_sha, orig_fwd=fwd, orig_rev=rev, cand_pid=r_pid, path_cache=path_cache,
+                ):
+                    reverted = False
+                    saw_apply = True
+                elif saw_apply and _is_true_revert_commit(
+                    repo_root, sha, r_sha, orig_fwd=fwd, orig_rev=rev, cand_pid=r_pid, path_cache=path_cache,
+                ):
+                    reverted = True
+            if reverted:
+                raise BusError(f"integrated commit {sha[:12]} was reverted on main between {compare_base[:12]}..{main_sha[:12]}")
+
+    if worker_paths:
+        if compare_base:
+            net_main_paths = _changed_paths_in_range(repo_root, compare_base, main_sha)
+            uncovered_net = sorted(worker_paths - net_main_paths)
+            if uncovered_net:
+                raise BusError(
+                    f"worker path(s) {uncovered_net} have no net change between {compare_base[:12]}..{main_sha[:12]} "
+                    "(integration may have been reverted on main)"
+                )
+        for p in sorted(worker_paths):
+            main_mode, main_blob = _git_tree_entry(repo_root, main_sha, p)
+            if compare_base and _git_tree_entry(repo_root, compare_base, p) == (main_mode, main_blob):
+                raise BusError(
+                    f"worker path {p!r} has identical content and mode at {compare_base[:12]} and {main_sha[:12]} "
+                    "(integration was reverted on main)"
+                )
+            w_head_mode, w_head_blob = _git_tree_entry(repo_root, worker_head, p)
+            if w_head_mode and not main_mode:
+                raise BusError(
+                    f"worker path {p!r} exists at {worker_head[:12]} (mode={w_head_mode}) "
+                    f"but was deleted on {main_sha[:12]}"
+                )
+            if not w_head_mode and main_mode:
+                raise BusError(
+                    f"worker deletion of {p!r} does not survive on {main_sha[:12]} (mode={main_mode})"
+                )
+            # A mode the worker changed must survive exactly; otherwise main may change the
+            # executable bit independently, but never the kind of entry (file, link, submodule).
+            w_base_mode = _git_tree_entry(repo_root, worker_base, p)[0]
+            if w_head_mode and w_base_mode != w_head_mode and main_mode != w_head_mode:
+                raise BusError(
+                    f"worker mode on {p!r} ({w_head_mode}) does not match {main_sha[:12]} (mode={main_mode})"
+                )
+            if w_head_mode and _entry_kind(main_mode) != _entry_kind(w_head_mode):
+                raise BusError(
+                    f"worker mode on {p!r} ({w_head_mode}) does not match {main_sha[:12]} (mode={main_mode}): "
+                    "the entry type changed"
+                )
+            if (not (adapted or mode == "adapted") and not w_base_mode and w_head_mode and landed_at
+                    and landed_at != main_sha and main_blob != w_head_blob
+                    and _git_tree_entry(repo_root, landed_at, p)[0]):
+                # A path the worker created that main has edited since: no three-way merge from an empty base can
+                # confirm it, so it stands while nothing since the landing deleted it or changed its kind (a
+                # deleted and re-created path is someone else's file; a revert of its commit was caught above).
+                if _git_output(repo_root, "--literal-pathspecs", "log", "-m", "--format=%H", "--diff-filter=DT",
+                               "--no-renames", f"{landed_at}..{main_sha}", "--", p):
+                    raise BusError(f"worker-created {p!r} was deleted or changed kind after {landed_at[:12]}")
+                continue
+            if (adapted or mode == "adapted") and landed_at and landed_at != main_sha:
+                # Confirmed by hand, so no re-merge can say it survives: it stands only as it was confirmed.
+                if _git_tree_entry(repo_root, landed_at, p) != (main_mode, main_blob):
+                    raise BusError(
+                        f"adapted landing's {p!r} changed after {landed_at[:12]}; its survival cannot be read"
+                    )
+                continue
+            # Byte-exact landing check for every worker file, todo/ included (no line splitting,
+            # no newline normalisation): the landed blob must equal the worker's change re-merged
+            # onto it, so main's own edits elsewhere in the file pass and a lost worker edit does
+            # not. --adapted means main resolved the change by hand.
+            if adapted or mode == "adapted" or not w_head_mode or w_head_mode == "040000":
+                continue                     # a directory's own leaf paths are checked themselves
+            if w_head_mode == "160000":      # a submodule: the recorded commit is the content
+                if main_blob != w_head_blob:
+                    raise BusError(
+                        f"worker submodule commit for {p!r} ({w_head_blob[:12]}) does not survive on "
+                        f"{main_sha[:12]} ({main_blob[:12]})"
+                    )
+                continue
+            if main_blob and main_blob == w_head_blob:
+                continue                     # the same object ID: byte-identical, nothing to read
+            main_bytes = _git_blob(repo_root, main_sha, p) or b""
+            head_bytes = _git_blob(repo_root, worker_head, p) or b""
+            if main_bytes == head_bytes:
+                continue
+            expected = _reapply_worker_change(main_bytes, _git_blob(repo_root, worker_base, p) or b"", head_bytes)
+            if expected is None:
+                raise BusError(
+                    f"worker changes to {p!r} cannot be re-merged onto {main_sha[:12]} to confirm they landed "
+                    "(conflict or binary content); pass --adapted if main resolved them by hand"
+                )
+            if expected != main_bytes:
+                raise BusError(
+                    f"worker changes to {p!r} do not survive on {main_sha[:12]} (integration may have been reverted)"
+                )
+    # A landing the orchestrator confirmed by hand says so, in the record and the landed notice.
+    return f"{mode}+adapted" if adapted and mode != "adapted" else mode
 
 
 def _verify_landing_in_main(
@@ -4036,111 +4238,8 @@ def _verify_landing_in_main(
         raise BusError(f"--main-sha {main_sha[:12]} matches unintegrated worker base_sha; integrate commits onto main first")
 
     def _assert_not_reverted(mode: str, worker_commits: list[str]) -> str:
-        pre_sha = str(handoff.get("pre_integration_main_sha") or worker_base)
-        if not (worker_base and worker_head):
-            return mode
-        pre_is_anc = bool(pre_sha and _git_ok(repo_root, "merge-base", "--is-ancestor", pre_sha, main_sha))
-        base_is_anc = _git_ok(repo_root, "merge-base", "--is-ancestor", worker_base, main_sha)
-        compare_base = pre_sha if pre_is_anc else (worker_base if base_is_anc else "")
-        if compare_base:
-            tracked = list(dict.fromkeys([*worker_commits, *(str(s) for s in (handoff.get("integrated_shas") or []) if s)]))
-            range_shas = [
-                c for c in _git_output(repo_root, "rev-list", "--reverse", f"{compare_base}..{main_sha}").splitlines() if c
-            ]
-            range_pids = [_commit_patch_id(repo_root, c, reverse=False) for c in range_shas]
-            path_cache: dict[str, set[str]] = {}
-            for sha in tracked:
-                if not _git_ok(repo_root, "merge-base", "--is-ancestor", sha, main_sha):
-                    continue
-                fwd = _commit_patch_id(repo_root, sha, reverse=False)
-                rev = _commit_patch_id(repo_root, sha, reverse=True)
-                if not fwd or not rev:
-                    continue
-                reverted = False
-                saw_apply = False
-                for r_sha, r_pid in zip(range_shas, range_pids):
-                    if _is_true_forward_commit(
-                        repo_root, sha, r_sha, orig_fwd=fwd, orig_rev=rev, cand_pid=r_pid, path_cache=path_cache,
-                    ):
-                        reverted = False
-                        saw_apply = True
-                    elif saw_apply and _is_true_revert_commit(
-                        repo_root, sha, r_sha, orig_fwd=fwd, orig_rev=rev, cand_pid=r_pid, path_cache=path_cache,
-                    ):
-                        reverted = True
-                if reverted:
-                    raise BusError(f"integrated commit {sha[:12]} was reverted on main between {compare_base[:12]}..{main_sha[:12]}")
-
-        worker_paths = _changed_paths_in_range(repo_root, worker_base, worker_head)
-        if worker_paths:
-            if compare_base:
-                net_main_paths = _changed_paths_in_range(repo_root, compare_base, main_sha)
-                uncovered_net = sorted(worker_paths - net_main_paths)
-                if uncovered_net:
-                    raise BusError(
-                        f"worker path(s) {uncovered_net} have no net change between {compare_base[:12]}..{main_sha[:12]} "
-                        "(integration may have been reverted on main)"
-                    )
-            for p in sorted(worker_paths):
-                if compare_base and _git_tree_entry(repo_root, compare_base, p) == _git_tree_entry(repo_root, main_sha, p):
-                    raise BusError(
-                        f"worker path {p!r} has identical content and mode at {compare_base[:12]} and {main_sha[:12]} "
-                        "(integration was reverted on main)"
-                    )
-                w_head_mode, w_head_blob = _git_tree_entry(repo_root, worker_head, p)
-                main_mode, main_blob = _git_tree_entry(repo_root, main_sha, p)
-                if w_head_mode and not main_mode:
-                    raise BusError(
-                        f"worker path {p!r} exists at {worker_head[:12]} (mode={w_head_mode}) "
-                        f"but was deleted on {main_sha[:12]}"
-                    )
-                if not w_head_mode and main_mode:
-                    raise BusError(
-                        f"worker deletion of {p!r} does not survive on {main_sha[:12]} (mode={main_mode})"
-                    )
-                # A mode the worker changed must survive exactly; otherwise main may change the
-                # executable bit independently, but never the kind of entry (file, link, submodule).
-                w_base_mode = _git_tree_entry(repo_root, worker_base, p)[0] if worker_base else ""
-                if w_head_mode and w_base_mode != w_head_mode and main_mode != w_head_mode:
-                    raise BusError(
-                        f"worker mode on {p!r} ({w_head_mode}) does not match {main_sha[:12]} (mode={main_mode})"
-                    )
-                if w_head_mode and _entry_kind(main_mode) != _entry_kind(w_head_mode):
-                    raise BusError(
-                        f"worker mode on {p!r} ({w_head_mode}) does not match {main_sha[:12]} (mode={main_mode}): "
-                        "the entry type changed"
-                    )
-                # Byte-exact landing check for every worker file, todo/ included (no line splitting,
-                # no newline normalisation): the landed blob must equal the worker's change re-merged
-                # onto it, so main's own edits elsewhere in the file pass and a lost worker edit does
-                # not. --adapted means main resolved the change by hand.
-                if adapted or mode == "adapted" or not w_head_mode or w_head_mode == "040000":
-                    continue                     # a directory's own leaf paths are checked themselves
-                if w_head_mode == "160000":      # a submodule: the recorded commit is the content
-                    if main_blob != w_head_blob:
-                        raise BusError(
-                            f"worker submodule commit for {p!r} ({w_head_blob[:12]}) does not survive on "
-                            f"{main_sha[:12]} ({main_blob[:12]})"
-                        )
-                    continue
-                if main_blob and main_blob == w_head_blob:
-                    continue                     # the same object ID: byte-identical, nothing to read
-                main_bytes = _git_blob(repo_root, main_sha, p) or b""
-                head_bytes = _git_blob(repo_root, worker_head, p) or b""
-                if main_bytes == head_bytes:
-                    continue
-                expected = _reapply_worker_change(main_bytes, _git_blob(repo_root, worker_base, p) or b"", head_bytes)
-                if expected is None:
-                    raise BusError(
-                        f"worker changes to {p!r} cannot be re-merged onto {main_sha[:12]} to confirm they landed "
-                        "(conflict or binary content); pass --adapted if main resolved them by hand"
-                    )
-                if expected != main_bytes:
-                    raise BusError(
-                        f"worker changes to {p!r} do not survive on {main_sha[:12]} (integration may have been reverted)"
-                    )
-        # A landing the orchestrator confirmed by hand says so, in the record and the landed notice.
-        return f"{mode}+adapted" if adapted and mode != "adapted" else mode
+        return _landing_stands(repo_root, handoff, main_sha, adapted=adapted, mode=mode,
+                               worker_commits=worker_commits)
 
     range_commits = (
         [c for c in _git_output(repo_root, "rev-list", "--reverse", f"{worker_base}..{worker_head}").splitlines() if c]
