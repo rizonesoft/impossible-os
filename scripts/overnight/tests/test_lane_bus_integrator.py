@@ -737,7 +737,7 @@ def test_a_proven_rollback_at_the_tip_walks_nothing_after_it(four_repo, monkeypa
                    "--main-ref", "refs/remotes/origin/main", "--rolled-back", r, "--batch-base", b,
                    "--batch-tip", t, "--attempt", "a1", "--tree", str(_wt)])
     assert rc == 0
-    assert walks == [] and len(keys) == len(set(keys)), (walks, keys)
+    assert walks == [] and keys == [], (walks, keys)        # the proof settles B..R: nothing is hashed
     assert _records(four_repo)[0][hid]["state"] == "rejected"
 
 
@@ -903,3 +903,24 @@ def test_landing_recovery_is_bound_to_the_attempt_that_landed(four_repo):
             "--attempt", "a2")
     ho = _records(four_repo)[0][hid]
     assert ho["notified_at"] and ho["landed_note"] == "a2 landed" and ho["main_sha"] == "b" * 40
+
+
+def test_an_unrelated_commit_after_the_rollback_needs_no_merge_work(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, wt, b, _p, t, r = _batch(four_repo)
+    (wt / "docs").mkdir(exist_ok=True)
+    (wt / "docs" / "other.md").write_text("# unrelated\n")
+    git(wt, "add", "docs/other.md")
+    git(wt, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "unrelated")
+    git(primary, "update-ref", "refs/remotes/origin/main", git(wt, "rev-parse", "HEAD").stdout.strip())
+    real, merges = bus._reapply_worker_change, []
+
+    def counted(*a):
+        merges.append(1)
+        return real(*a)
+    monkeypatch.setattr(bus, "_reapply_worker_change", counted)
+    monkeypatch.chdir(primary)
+    rc = bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "ci", "--reason", "red",
+                   "--main-ref", "refs/remotes/origin/main", "--rolled-back", r, "--batch-base", b,
+                   "--batch-tip", t, "--attempt", "a1", "--tree", str(wt)])
+    assert rc == 0 and merges == [], merges

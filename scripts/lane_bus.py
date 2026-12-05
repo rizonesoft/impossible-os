@@ -25,11 +25,13 @@ from __future__ import annotations
 
 import argparse
 from difflib import SequenceMatcher
+import collections
 import contextlib
 import fcntl
 import hashlib
 import importlib.util
 import functools
+import itertools
 import json
 import math
 import os
@@ -3141,11 +3143,13 @@ def _matching_handoff_commits_on_tip(
     return matches
 
 
-def _batch_content_on_tip(repo_root: Path, b: str, t: str, tip: str, generated: set[str]) -> bool:
+def _batch_content_on_tip(repo_root: Path, b: str, t: str, tip: str, generated: set[str], since: str) -> bool:
     """Whether any of the batch `b..t`'s change is on `tip`: for each non-generated path it changed, re-merging
     the batch's change onto the tip's bytes leaves them unchanged (the change is there) or cannot be done
     (ambiguous, so read as there). Unrelated edits to those paths since are kept out of the judgement."""
-    for path in sorted(_changed_paths_in_range(repo_root, b, t) - generated):
+    # Only a path that changed between the rollback `since` and the tip can carry the change again.
+    paths = (_changed_paths_in_range(repo_root, b, t) - generated) & _changed_paths_in_range(repo_root, since, tip)
+    for path in sorted(paths):
         tip_bytes = _git_blob(repo_root, tip, path)
         b_bytes, t_bytes = _git_blob(repo_root, b, path), _git_blob(repo_root, t, path)
         if (tip_bytes is None) != (b_bytes is None) and (tip_bytes is None) == (t_bytes is None):
@@ -3181,7 +3185,6 @@ def _unreverted_commits_on_tip(
     position = {c: i for i, c in enumerate(history)}
     batch_live: bool | None = None          # after a proven rollback: is any of the batch's change on the tip?
     path_cache: dict[str, set[str]] = {}
-    after: dict[str, list[str]] = {}
     live: list[str] = []
     for sha in tracked_shas:
         if not _git_ok(repo_root, "merge-base", "--is-ancestor", sha, main_tip):
@@ -3191,17 +3194,17 @@ def _unreverted_commits_on_tip(
         if reverted_at and batch and _is_ancestor(repo_root, sha, batch[1]) \
                 and not _is_ancestor(repo_root, sha, batch[0]):
             reverted, walk_from = True, reverted_at
-        if walk_from not in after:          # one walk per start: every proven pick starts at the rollback
-            after[walk_from] = (history[position[walk_from] + 1:] if walk_from in position else [
-                c for c in _git_output(repo_root, "rev-list", "--reverse", f"{walk_from}..{main_tip}").splitlines()
-                if c])
-        after_sha = after[walk_from]
+        if walk_from in position:           # a view into the one history list, never a kept copy
+            after_sha = itertools.islice(history, position[walk_from] + 1, None)
+        else:
+            after_sha = iter([c for c in _git_output(
+                repo_root, "rev-list", "--reverse", f"{walk_from}..{main_tip}").splitlines() if c])
         if reverted_at and walk_from == reverted_at:
             # A pick of the proven batch is live exactly when the batch's change is back on the tip, whatever
             # commits brought it back (a revert of R, a nearby edit, a re-pick): judged once, by content.
             if batch_live is None:
-                batch_live = bool(after_sha) and _batch_content_on_tip(
-                    repo_root, batch[0], batch[1], main_tip, generated or set())
+                batch_live = main_tip != reverted_at and _batch_content_on_tip(
+                    repo_root, batch[0], batch[1], main_tip, generated or set(), reverted_at)
             if batch_live:
                 live.append(sha)
             continue
@@ -4191,9 +4194,10 @@ def _recorded_landing(repo_root: Path, handoff: dict, main_sha: str) -> list[str
         if len(shas) <= 1:
             return shas
         pre = _git_output(repo_root, "merge-base", "--octopus", *shas)
-        first = [pre] if pre in shas else []
-        return first + [c for c in _git_output(repo_root, "rev-list", "--reverse", "--topo-order",
-                                                f"{pre}..{main_sha}").splitlines() if c in set(shas)]
+        wanted = set(shas)
+        first = [pre] if pre in wanted else []
+        return first + [c for c in _git_output(repo_root, "rev-list", "--reverse", "--topo-order", *shas,
+                                                f"^{pre}").splitlines() if c in wanted]
     order = _git_output(repo_root, "rev-list", "--reverse", "--topo-order", f"{pre}..{main_sha}").splitlines()
     wanted = set(shas)
     return [c for c in order if c in wanted]
@@ -4208,17 +4212,32 @@ def _copies_on_main(repo_root: Path, handoff: dict, worker_commits: list[str], m
     main_range = ([c for c in _git_output(repo_root, "rev-list", "--reverse", f"{pre}..{main_sha}").splitlines() if c]
                   if pre and _is_ancestor(repo_root, pre, main_sha) else [])
     position = {c: i for i, c in enumerate(main_range)}
-    candidates = list(dict.fromkeys([*(x for x in prefer or [] if x in position), *main_range]))
+    candidates = iter(dict.fromkeys([*(x for x in prefer or [] if x in position), *main_range]))
+    by_pid: dict[str, collections.deque[str]] = {}    # candidates read so far, by identity, preference order
     used: set[str] = set()
     out: list[str] = []
+
+    def take(want: str) -> str:
+        while by_pid.get(want):
+            m = by_pid[want].popleft()
+            if m not in used:
+                return m
+        for m in candidates:                           # read on only as far as the next match
+            pid = _commit_patch_id(repo_root, m)
+            if m in used:
+                continue
+            if pid == want:
+                return m
+            by_pid.setdefault(pid, collections.deque()).append(m)
+        return ""
+
     for c in worker_commits:
         if _is_ancestor(repo_root, c, main_sha):
             out.append(c)
             used.add(c)
             continue
         want = _commit_patch_id(repo_root, c)
-        match = next((m for m in candidates
-                      if m not in used and want and _commit_patch_id(repo_root, m) == want), "")
+        match = take(want) if want else ""
         if not match:
             raise BusError(f"worker commit {c[:12]} has no copy of its own on {main_sha[:12]}; its landing "
                            "commits cannot be recorded")
@@ -4434,10 +4453,15 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
     if need_git_check:
         int_shas = [str(s) for s in (handoff_snapshot.get("integrated_shas") or []) if s]
         scanned_tip, ref_to_check = _main_tip(repo_root, lane_map, pinned)
-        discovered = _matching_handoff_commits_on_tip(repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map)
-        tracked_shas = list(dict.fromkeys([*int_shas, *discovered]))
         reverted_at = (_rollback_proof(repo_root, handoff_snapshot, scanned_tip, rolled_back,
                                        args.batch_base, args.batch_tip) if rolled_back else None)
+        # The attempt's range is exactly the proven batch and its rollback: nothing outside it to discover.
+        exact = bool(reverted_at) and scanned_tip == reverted_at and str(
+            handoff_snapshot.get("pre_integration_main_sha") or "") == _git_output(
+                repo_root, "rev-parse", "--verify", f"{args.batch_base}^{{commit}}")
+        discovered = [] if exact else _matching_handoff_commits_on_tip(
+            repo_root, handoff_snapshot, scanned_tip, lane_map=lane_map)
+        tracked_shas = list(dict.fromkeys([*int_shas, *discovered]))
         if tracked_shas:
             live_shas = _unreverted_commits_on_tip(
                 repo_root, tracked_shas, scanned_tip,
