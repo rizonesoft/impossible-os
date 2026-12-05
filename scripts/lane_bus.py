@@ -140,6 +140,11 @@ class BusError(RuntimeError):
     """Refusal from the lane bus with a concrete repair hint."""
 
 
+class ReadError(BusError):
+    """Git could not read what a check needed (a missing object, a damaged tree, a failed read). It is no
+    evidence about the change: a caller judging survival or rollback treats it as undecided."""
+
+
 class BusRetry(BusError):
     """Nothing was written and the same call can succeed later: a held review lock, bus contention, a pass
     of main still running, or the handoff changing under the call."""
@@ -514,7 +519,7 @@ def _git_output(repo_root: Path, *args: str) -> str:
         capture_output=True, text=True, timeout=_git_timeout(),
     )
     if res.returncode != 0:
-        raise BusError(f"git {' '.join(args)} failed: {res.stderr.strip() or res.stdout.strip()}")
+        raise ReadError(f"git {' '.join(args)} failed: {res.stderr.strip() or res.stdout.strip()}")
     return res.stdout.strip()
 
 
@@ -543,7 +548,7 @@ def _git_bytes(repo_root: Path, *args: str, timeout: float = 15, input: bytes | 
     )
     if res.returncode != 0:
         err = res.stderr.decode(errors="replace").strip() or res.stdout.decode(errors="replace").strip()
-        raise BusError(f"git {' '.join(args)} failed: {err}")
+        raise ReadError(f"git {' '.join(args)} failed: {err}")
     return res.stdout
 
 
@@ -2796,9 +2801,9 @@ def _line_opcodes(a: list[str], b: list[str]) -> list[tuple[str, int, int, int, 
     while tail < len(a) - head and tail < len(b) - head and a[-1 - tail] == b[-1 - tail]:
         tail += 1
     mid_a, mid_b = a[head:len(a) - tail], b[head:len(b) - tail]
-    if len(mid_a) + len(mid_b) > ALIGN_MAX_LINES:
-        raise BusError(f"{len(mid_a) + len(mid_b)} changed lines are too many to align (limit {ALIGN_MAX_LINES})")
-    if _git_timeout(ALIGN_START_SECS) < ALIGN_START_SECS:
+    if _GIT_DEADLINE[0] is not None and len(mid_a) + len(mid_b) > ALIGN_MAX_LINES:
+        raise ReadError(f"{len(mid_a) + len(mid_b)} changed lines are too many to align (limit {ALIGN_MAX_LINES})")
+    if _GIT_DEADLINE[0] is not None and _git_timeout(ALIGN_START_SECS) < ALIGN_START_SECS:
         raise subprocess.TimeoutExpired(["align"], 0)
     ops: list[tuple[str, int, int, int, int]] = [("equal", 0, head, 0, head)] if head else []
     if mid_a or mid_b:
@@ -2820,7 +2825,7 @@ def _tree_entries(repo_root: Path, rev: str, paths) -> dict[str, tuple[str, str]
             capture_output=True, timeout=_git_timeout(),
         )
         if res.returncode != 0:
-            raise BusError(f"cannot read {len(want[i:i + 400])} path(s) at {rev[:12]}: "
+            raise ReadError(f"cannot read {len(want[i:i + 400])} path(s) at {rev[:12]}: "
                            f"{res.stderr.decode('utf-8', 'replace').strip()[-200:]}")
         for rec in res.stdout.split(b"\0"):
             if b"\t" not in rec:
@@ -2841,7 +2846,7 @@ def _git_tree_entry(repo_root: Path, rev: str, path: str) -> tuple[str, str]:
         capture_output=True, text=True, timeout=_git_timeout(),
     )
     if res.returncode != 0:
-        raise BusError(f"cannot read {path!r} at {rev[:12]}: {res.stderr.strip()[-200:]}")
+        raise ReadError(f"cannot read {path!r} at {rev[:12]}: {res.stderr.strip()[-200:]}")
     if not res.stdout.strip():
         return "", ""
     line = res.stdout.strip().splitlines()[0]
@@ -4093,7 +4098,7 @@ def _git_blob(repo_root: Path, rev: str, path: str) -> bytes | None:
     try:
         return _git_bytes(repo_root, "cat-file", "blob", f"{rev}:{path}")
     except BusError as exc:
-        raise BusError(f"cannot read {path!r} at {rev[:12]}: {exc}") from None
+        raise ReadError(f"cannot read {path!r} at {rev[:12]}: {exc}") from None
 
 
 def _entry_kind(mode: str) -> str:
@@ -4135,7 +4140,7 @@ def _commit_on(repo_root: Path, sha: str, main_sha: str) -> bool:
         raise BusError(f"git merge-base could not be run ({exc})") from exc
     if r.returncode in (0, 1):
         return r.returncode == 0
-    raise BusError(f"cannot read recorded commit {sha[:12]}: {r.stderr.decode('utf-8', 'replace').strip()[-200:]}")
+    raise ReadError(f"cannot read recorded commit {sha[:12]}: {r.stderr.decode('utf-8', 'replace').strip()[-200:]}")
 
 
 def _landing_stands(
@@ -4259,8 +4264,7 @@ def _landing_stands(
                     "the entry type changed"
                 )
             if (not (adapted or mode == "adapted") and not w_base_mode and w_head_mode in ("100644", "100755")
-                    and landed_at and landed_at != main_sha and main_blob != w_head_blob
-                    and _at(landed_at, p)[0]):
+                    and landed_at and landed_at != main_sha and _at(landed_at, p)[0]):
                 # A regular file the worker created that main has edited since: no three-way merge from an empty
                 # base can confirm the creation, so it stands while nothing since the landing deleted it or
                 # changed its kind (a deleted and re-created path is someone else's file; a revert of its commit
@@ -4317,8 +4321,7 @@ def _created_files_stand(repo_root: Path, paths: list[str], worker_commits: list
     worker's own later edits are re-merged from. BusError names the first that does not stand."""
     gone = _git_bytes(repo_root, "--literal-pathspecs", "log", "-m", "--format=", "--name-only", "-z",
                       "--diff-filter=DT", "--no-renames", f"{landed_at}..{main_sha}", "--", *paths)
-    hit = sorted({x.decode("utf-8", errors="surrogateescape").strip("\n") for x in gone.split(b"\0")}
-                 & set(paths))
+    hit = sorted({x.decode("utf-8", errors="surrogateescape") for x in gone.split(b"\0") if x} & set(paths))
     if hit:
         raise BusError(f"worker-created {hit[0]!r} was deleted or changed kind after {str(landed_at)[:12]}")
     created: dict[str, str] = {}
@@ -4326,18 +4329,22 @@ def _created_files_stand(repo_root: Path, paths: list[str], worker_commits: list
         out = _git_bytes(repo_root, "--literal-pathspecs", "log", "--reverse", "--no-renames", "--diff-filter=A",
                          "--format=%x01%H", "--name-only", "-z", f"{worker_commits[0]}^..{worker_commits[-1]}",
                          "--", *paths)
-        for chunk in out.split(b"\x01")[1:]:      # -z ends the commit line with NUL, not a newline
-            fields = [f for f in chunk.replace(b"\n", b"\0").split(b"\0") if f]
-            for name in fields[1:]:
+        for chunk in out.split(b"\x01")[1:]:      # "<sha>\0\n" then NUL-ended names, newlines kept
+            sha, sep, names = chunk.partition(b"\0\n")
+            if not sep:
+                raise ReadError(f"cannot parse the creation history of {len(paths)} path(s)")
+            for name in names.split(b"\0"):
                 key = name.decode("utf-8", errors="surrogateescape")
                 if key in paths:
-                    created[key] = fields[0].decode()   # the last creation in the range wins
+                    created[key] = sha.decode()   # the last creation in the range wins
     by_commit: dict[str, list[str]] = {}
     for p, sha in created.items():
         by_commit.setdefault(sha, []).append(p)
     at_creation = {p: e for sha, ps in by_commit.items() for p, e in _tree_entries(repo_root, sha, ps).items()}
     for p in paths:
         sha = created.get(p)
+        if not sha and worker_commits:
+            raise ReadError(f"no commit in the worker range creates {p!r}")
         if not sha or at_creation[p][1] == entries[worker_head][p][1]:
             continue                             # never edited by the worker after it was created
         main_bytes = _git_blob(repo_root, main_sha, p) or b""

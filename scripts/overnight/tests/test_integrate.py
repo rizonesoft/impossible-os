@@ -1216,6 +1216,10 @@ def test_an_unreadable_pick_beside_a_readable_one_is_undecided(fx):
     _publish(repo)
     undone, undecided = _outcomes(repo, {"H": _landed(pre, landed, landed, "2" * 40, head=landed)})
     assert not undone and list(undecided) == ["H"] and "cannot read recorded commit" in undecided["H"]
+    git(repo, "revert", "--no-edit", landed)                 # the readable part is back: still no evidence
+    _publish(repo)
+    undone, undecided = _outcomes(repo, {"H": _landed(pre, landed, landed, "2" * 40, head=landed)})
+    assert not undone and list(undecided) == ["H"] and "cannot read recorded commit" in undecided["H"]
 
 
 def test_reverting_an_unrelated_commit_in_the_range_leaves_the_landing_standing(fx):
@@ -1867,11 +1871,18 @@ def test_alignment_is_bounded_in_size_and_by_the_deadline():
     edited = big[:100] + ["changed\n"] + big[101:]
     assert lane_bus._line_opcodes(big, edited) == [                 # only the changed line is aligned
         ("equal", 0, 100, 0, 100), ("replace", 100, 101, 100, 101), ("equal", 101, 30000, 101, 30000)]
-    with pytest.raises(lane_bus.BusError, match="too many to align"):
-        lane_bus._line_opcodes(["}\n"] * lane_bus.ALIGN_MAX_LINES + ["a\n"], ["b\n"] + ["{\n"] * 5)
+    with lane_bus.git_deadline(time.monotonic() + 600):
+        with pytest.raises(lane_bus.BusError, match="too many to align"):
+            lane_bus._line_opcodes(["}\n"] * lane_bus.ALIGN_MAX_LINES + ["a\n"], ["b\n"] + ["{\n"] * 5)
     with lane_bus.git_deadline(time.monotonic() + lane_bus.ALIGN_START_SECS / 2):
         with pytest.raises(subprocess.TimeoutExpired):              # too little time left to start one
             lane_bus._line_opcodes(["a\n"], ["b\n"])
+    wide = [f"{i}\n" for i in range(3000)]                       # two edits 2,998 lines apart
+    apart = ["first\n"] + wide[1:-1] + ["last\n"]
+    assert lane_bus._line_opcodes(wide, apart)[0] == ("replace", 0, 1, 0, 1)   # no deadline: no cap
+    with lane_bus.git_deadline(time.monotonic() + 600):
+        with pytest.raises(lane_bus.ReadError, match="too many to align"):
+            lane_bus._line_opcodes(wide, apart)
     assert lane_bus._line_opcodes(["a\n"], ["b\n"]) == [("replace", 0, 1, 0, 1)]
 
 
@@ -1930,6 +1941,60 @@ def test_a_wide_landing_reads_each_revision_once_and_each_commit_s_paths_once(fx
     assert len(paths_reads) <= 12, len(paths_reads)          # one per distinct commit, not one per pair
     assert len(logs) <= 2, len(logs)
     assert sum("diff" in a and "--name-only" in a and "-z" in a and steps[-1] in a for a in calls) == 1
+
+
+def test_a_created_file_deleted_in_a_bundle_and_recreated_identically_does_not_stand(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    landed = commit(repo, {"docs/new.md": "n\n"}, "integrate H")
+    commit(repo, {"docs/new.md": None, "docs/other.md": "o\n"}, "runner: deletes it beside its own")
+    commit(repo, {"docs/new.md": "n\n"}, "runner: a file of that name again")
+    _publish(repo)
+    undone, undecided = _outcomes(repo, {"H": _landed(pre, landed, landed)})
+    assert not undone and list(undecided) == ["H"]
+
+
+def test_an_adapted_landing_split_across_files_is_not_undone_by_restoring_one(fx):
+    repo = fx["repo"]
+    commit(repo, {"src/a.c": "a1\na2\na3\n", "src/b.c": "b1\nb2\nb3\n"}, "base")
+    pre = git(repo, "rev-parse", "main")
+    (w,) = _work(repo, pre, {"src/a.c": "a1\nWORK\na3\n"})
+    landed = commit(repo, {"src/a.c": "a1\nWORK\na3\n", "src/b.c": "b1\nSPLIT\nb3\n"}, "integrate H (adapted)")
+    commit(repo, {"src/a.c": "a1\na2\na3\n"}, "runner: restores a.c only")
+    _publish(repo)
+    h = dict(_landed(pre, landed, landed, head=w), landing_mode="cherry-pick+adapted")
+    undone, undecided = _outcomes(repo, {"H": h})
+    assert not undone and list(undecided) == ["H"]
+    commit(repo, {"src/b.c": "b1\nb2\nb3\n"}, "runner: and b.c")
+    _publish(repo)
+    assert _outcomes(repo, {"H": h}) == ({"H"}, {})
+
+
+def test_a_bundled_rollback_of_an_edit_to_a_created_file_with_a_newline_in_its_name_does_not_stand(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    name = "docs/odd\nname.md"
+    made = "".join(f"line {i}\n" for i in range(1, 10))
+    steps = _work(repo, pre, {name: made}, {name: made.replace("line 5\n", "worker edit 5\n")})
+    first, second = _pick(repo, steps[0]), _pick(repo, steps[1])
+    commit(repo, {name: made.replace("line 1\n", "main edit 1\n"), "docs/other.md": "o\n"},
+           "runner: drops the worker's edit beside its own")
+    _publish(repo)
+    undone, undecided = _outcomes(repo, {"H": _landed(pre, second, first, second, head=steps[1])})
+    assert not undone and list(undecided) == ["H"]
+
+
+def test_a_kept_edit_to_a_created_file_with_a_newline_in_its_name_stands(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    name = "docs/odd\nname.md"
+    made = "".join(f"line {i}\n" for i in range(1, 10))
+    edited = made.replace("line 5\n", "worker edit 5\n")
+    steps = _work(repo, pre, {name: made}, {name: edited})
+    first, second = _pick(repo, steps[0]), _pick(repo, steps[1])
+    commit(repo, {name: edited.replace("line 1\n", "main edit 1\n")}, "runner: its own edit, the worker's kept")
+    _publish(repo)
+    assert _outcomes(repo, {"H": _landed(pre, second, first, second, head=steps[1])}) == (set(), {})
 
 
 def test_an_undecided_landing_is_its_own_unresolved_row(fx):

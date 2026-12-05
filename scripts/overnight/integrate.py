@@ -852,16 +852,23 @@ def _judge(repo: Path, h: dict, tip: str) -> str:
         lane_bus._landing_stands(repo, h, tip, adapted=adapted, mode=mode.split("+")[0], worker_commits=worker,
                                  landed_at=main_sha, paths=set(paths))
         return "stands"
+    except lane_bus.ReadError as exc:          # no evidence either way: never read as a rollback
+        raise _Undecided(f"cannot read its landing ({exc})") from None
     except lane_bus.BusError as exc:
         why = str(exc)
     pre = str(h.get("pre_integration_main_sha") or base)
     before = pre if _ancestor(repo, pre, main_sha) else base
     if all(_entry(repo, main_sha, x) == _entry(repo, before, x) for x in paths):
         raise _Undecided("its change is not on its recorded landing")
-    # An adapted landing's change is the one main confirmed by hand, so its rollback is read from that.
+    # An adapted landing's change is the one main confirmed by hand, on every path its picks touched, so its
+    # rollback is read from that.
     src, dst = (before, main_sha) if adapted else (base, head)
-    undone = [x for x in paths if _path_undone(repo, x, before, src, dst, tip)]
-    if len(undone) == len(paths):
+    try:
+        judged = sorted(lane_bus._landing_paths(repo, before, main_sha)) if adapted else paths
+    except lane_bus.BusError as exc:
+        raise _Undecided(f"cannot read its landing ({exc})") from None
+    undone = [x for x in judged if _path_undone(repo, x, before, src, dst, tip)]
+    if judged and len(undone) == len(judged):
         return "undone"
     if undone:
         raise _Undecided("part of its change is undone")
