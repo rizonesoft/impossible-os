@@ -17,6 +17,9 @@ Scheduled work is not kept here. On 2026-11-11 nine items moved to `00-infrastru
 - [ ] `SEQ-TEARDOWN` is a text match, so the guard CLI's `clear` has no enforcement of its own
   - `python3 .claude/hooks/run_phase_guard.py $(printf cl; printf ear)` is not refused. The owner is the CLI verb, which only `run.sh stop` and a person should reach. Do not narrow the text match: three review rounds broke every narrowing.
 
+- [ ] The heartbeat's ownership check and liveness probe have six open review findings
+  - Listed in `00-infrastructure/TODO-12-smart-mechanics.md` section 7 (P1: unbounded first probe, `mktemp` before the deadline). Done when an attended session fixes them in `heartbeat.sh` and `run-common.sh` with regressions and section 7's round and performance pass are clean.
+
 ### Operator only: repository settings on GitHub, which the run never changes
 
 - [ ] `docs-release.yml` cannot publish: a repository ruleset forbids creating refs, so its first push of `docs-releases` and tag `docs-releases-root` is refused (GH013, "creations being restricted", runs 44516180310, 44728573543, 44896771652)

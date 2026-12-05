@@ -405,7 +405,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T12 §5`  | The spiral detector's threshold                                                                                       | none        |    34 |
 | [x]  | `D00 T11 §20` | The scripted integrator's shadow cycle                                                                                | none        |    46 |
 | [x]  | `D00 T12 §6`  | Section 3's closing review                                                                                            | none        |     3 |
-| [ ]  | `D00 T12 §7`  | Section 6's owed round                                                                                                | none        |     5 |
+| [ ]  | `D00 T12 §7`  | Section 6's owed round                                                                                                | attended    |    13 |
 | [ ]  | `D00 T12 §8`  | Each judge use names its key and its providers                                                                        | none        |     5 |
 | [x]  | `D00 T11 §26` | Section 20's open findings                                                                                            | none        |    20 |
 | [x]  | `D00 T11 §27` | The lane bus serves an integrator checkout                                                                            | none        |    21 |

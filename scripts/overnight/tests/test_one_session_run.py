@@ -1533,29 +1533,46 @@ def test_the_tick_clock_is_the_boot_clock():
         assert abs(int(got) - up) < 5, (got, up)
 
 
+TAG_VAR = "ONE_SESSION_TEST_TAG"
+
+
+def _reap(sid, tag):
+    """End every process in session `sid` and every process carrying `tag` in its environment. The session scan
+    covers GNU timeout's own group; the tag covers the heartbeat's ownership check, which `setsid` puts in a
+    session of its own, with its tmux clients and watchdog."""
+    needle = ("%s=%s" % (TAG_VAR, tag)).encode()
+    for entry in pathlib.Path("/proc").iterdir():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        hit = False
+        try:   # bytes: a process name cut mid-character is not text, and only the numbers after it are read
+            fields = (entry / "stat").read_bytes().rsplit(b")", 1)[1].split()
+            hit = len(fields) > 3 and fields[3] == str(sid).encode()   # field 6 of stat: the session id
+        except (OSError, IndexError):
+            pass
+        if not hit:
+            try:
+                hit = needle in (entry / "environ").read_bytes().split(b"\0")
+            except OSError:
+                pass
+        if hit:
+            try:
+                os.kill(int(entry.name), signal.SIGKILL)
+            except OSError:
+                pass
+
+
 def _run_tree(argv, cwd, env, timeout):
-    """Run argv in its own session and, on timeout or any failure, kill its whole process group (the heartbeat and
-    every shim, sleep or probe under it) before returning, so nothing outlives the test or its fixture."""
-    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            start_new_session=True)
+    """Run argv in its own session and, on timeout or any failure, end everything it started (_reap) before
+    returning, so nothing outlives the test or its fixture."""
+    tag = "%d-%d" % (os.getpid(), time.monotonic_ns())
+    proc = subprocess.Popen(argv, cwd=cwd, env={**env, TAG_VAR: tag}, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
         out, err = proc.communicate(timeout=timeout)
         return subprocess.CompletedProcess(argv, proc.returncode, out, err)
     finally:
-        # Every process in the run's session, not only its first group: GNU timeout puts itself and its command in
-        # a group of their own within the same session.
-        for entry in pathlib.Path("/proc").iterdir():
-            if not entry.name.isdigit():
-                continue
-            try:   # bytes: a process name cut mid-character is not text, and only the numbers after it are read
-                fields = (entry / "stat").read_bytes().rsplit(b")", 1)[1].split()
-            except (OSError, IndexError):
-                continue
-            if len(fields) > 3 and fields[3] == str(proc.pid).encode():  # field 6 of stat: the session id
-                try:
-                    os.kill(int(entry.name), signal.SIGKILL)
-                except OSError:
-                    pass
+        _reap(proc.pid, tag)
         proc.wait()
 
 
@@ -1632,9 +1649,10 @@ def test_a_stalled_ownership_check_during_delivery_never_holds_the_tick():
     with tempfile.TemporaryDirectory() as d:  # a per-call tmux limit longer than the check: the check still ends it
         root, log, env = _loop_fixture(d)
         subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=60)
+        tag = "%d-%d" % (os.getpid(), time.monotonic_ns())
         proc = subprocess.Popen(["bash", "scripts/overnight/heartbeat.sh", "--once"], cwd=root,
                                 env={**env, "STALL_OWNER_AFTER": "1", "HEARTBEAT_TMUX_SECS": "60",
-                                     "HEARTBEAT_OWNER_CHECK_SECS": "5", "SESSION_PATH": str(root)},
+                                     "HEARTBEAT_OWNER_CHECK_SECS": "5", "SESSION_PATH": str(root), TAG_VAR: tag},
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         try:
             proc.wait(timeout=120)
@@ -1651,13 +1669,7 @@ def test_a_stalled_ownership_check_during_delivery_never_holds_the_tick():
                     continue                                              # gone
                 assert state == b"Z", "the stalled tmux client %d outlived the ownership check" % pid
         finally:
-            for entry in pathlib.Path("/proc").iterdir():                # then the whole session goes, as always
-                if entry.name.isdigit():
-                    try:
-                        if entry.joinpath("stat").read_bytes().rsplit(b")", 1)[1].split()[3] == str(proc.pid).encode():
-                            os.kill(int(entry.name), signal.SIGKILL)
-                    except (OSError, IndexError):
-                        pass
+            _reap(proc.pid, tag)                                       # then everything it started goes, as always
             proc.wait()
 
 
@@ -1882,14 +1894,15 @@ def test_tmuxq_in_the_last_second_of_the_tick_ends_by_the_deadline():
     """A query started with one second left, on a client that ignores TERM, still ends by the tick's deadline."""
     with tempfile.TemporaryDirectory() as d:
         bindir = pathlib.Path(d)
-        (bindir / "tmux").write_text("#!/bin/bash\ntrap '' TERM\nsleep 30 & wait; sleep 30\n")
+        pids = bindir / "client.pids"
+        (bindir / "tmux").write_text("#!/bin/bash\ntrap '' TERM\necho $$ >> %s\nsleep 30 & wait; sleep 30\n" % pids)
         (bindir / "tmux").chmod(0o755)
         hb = str(REPO / "scripts/overnight/heartbeat.sh")
         # The query starts late in the tick's last second (the whole-second deadline is under a second away, and
         # tick_left still says 1): it must end by the absolute deadline, read on the same uptime clock.
         script = ('eval "$(sed -n "/^tmuxq() {/,/^}/p;/^tick_left_cs() {/,/^}/p;/^mono_now() {/,/^}/p;/^tick_left() {/,/^}/p" "$1")"; '
                   'HEARTBEAT_TMUX_SECS=10; '
-                  'while :; do read -r up _ < /proc/uptime; f=${up#*.}; [ "${f:0:1}" -ge 6 ] && break; sleep 0.05; done; '
+                  'while :; do read -r up _ < /proc/uptime; f=${up#*.}; case "${f:0:1}" in 6|7) break ;; esac; sleep 0.01; done; '
                   'TICK_DEADLINE=$(( ${up%%.*} + 1 )); '
                   'rc=0; tmuxq display -p x || rc=$?; read -r end _ < /proc/uptime; '
                   'echo "rc=$rc deadline=$TICK_DEADLINE end=$end"')
@@ -1899,6 +1912,14 @@ def test_tmuxq_in_the_last_second_of_the_tick_ends_by_the_deadline():
         assert "rc=124" in r.stdout, r
         fields = dict(x.split("=") for x in r.stdout.split())
         assert float(fields["end"]) <= int(fields["deadline"]) + 0.15, r.stdout   # by the deadline, plus exit slack
+        started = [int(x) for x in pids.read_text().split()] if pids.exists() else []
+        assert started, "the query never launched the client: the test proved nothing"   # .6 to .8: 20 cs or more left
+        for pid in started:                                                 # and the TERM-ignoring client was ended
+            try:
+                state = pathlib.Path("/proc/%d/stat" % pid).read_bytes().rsplit(b")", 1)[1].split()[0]
+            except (OSError, IndexError):
+                continue
+            assert state == b"Z", "the client %d outlived its query" % pid
 
 
 # --- section 82: crash-safe start, stop and boot recovery ---------------------------------------------

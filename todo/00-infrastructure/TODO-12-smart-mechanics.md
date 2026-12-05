@@ -240,14 +240,18 @@ Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 an
 
 ## 7. Section 6's owed round
 
+**Needs:** attended
+
 > **Spawned-by:** section 6 (review)
 > **User impact:** the heartbeat's ownership check and its tmux queries changed after section 6's last round; until a round reads them, a defect there can hold a heartbeat tick or leave the check running after a stop.
 
 [§6](#6-section-3s-closing-review) closed at its cap (20 passes plus 3 closing). Its last round's findings and the closing passes' findings were fixed after that round, in the commits from `3c341dd48` to `59633fb3f`: the ownership check killing its child before its session, the cap setting `HEARTBEAT_OWNER_CHECK_SECS`, and `tmuxq`'s hard kill and last-second bound. This section is that round, reviewed convergently with the fix range starting at the last round's candidate, and the plan pass §6 never had.
 
-- [ ] The round pass on today's `scripts/overnight/heartbeat.sh` (`owner_ok`, `owner_end`, `tmuxq`) and `scripts/overnight/tests/test_one_session_run.py`, fix range `670eac47f..HEAD` on those two files
-- [ ] The plan pass owed by §6, on §6's whole plan and checklist (the judge runner, gate budgets, signal handling, `review_gates.py check --spent/--cap`, the heartbeat)
-- [ ] The performance pass owed by §6, on today's two files (its last one read a tree with uncommitted changes)
+- [/] The round pass on today's `scripts/overnight/heartbeat.sh` (`owner_ok`, `owner_end`, `tmuxq`) and `scripts/overnight/tests/test_one_session_run.py`, fix range `670eac47f..HEAD` on those two files
+  - Round 2 at `efdbd759d`: two test findings fixed here; four findings in the frozen `heartbeat.sh` wait for an attended session (items below), then the round runs again on the fix.
+- [x] The plan pass owed by §6, on §6's whole plan and checklist (the judge runner, gate budgets, signal handling, `review_gates.py check --spent/--cap`, the heartbeat)
+- [/] The performance pass owed by §6, on today's two files (its last one read a tree with uncommitted changes)
+  - Waits on the frozen-file fixes below, so it reads the heartbeat that ships.
 
 **Test checkpoint:** `test_one_session_run.py` passes in both modes; the round ends below blocking under convergent review.
 
@@ -259,6 +263,25 @@ Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 an
   - P2, plan pass at `0c09fb8b1`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:248-249`
   - Recommendation: Make section 6's plan and checklist the explicit subject of the owed plan pass. Keep the historical heartbeat fix range for the round, and credit the plan item only when its review addresses section 6's full scope.
   - Fixed: the plan item now names §6's whole plan and checklist, and the plan pass is dispatched on it.
+
+- [/] A stalled liveness probe can stop heartbeat recovery indefinitely (attended: `heartbeat.sh` is frozen)
+  - P1, plan pass at `efdbd759d`, `scripts/overnight/heartbeat.sh:346`
+  - Recommendation: Extend the section 7 round to cover the first liveness and ownership probes. Bound both by the tick, preserve the distinction between a confirmed absent session and an unanswered probe, and test a stall on the first lookup. Verify that the tick returns without relaunching a live writer.
+- [/] The delivery child skips the verifier's session-state decision (attended: `heartbeat.sh` is frozen)
+  - P2, plan pass at `efdbd759d`, `scripts/overnight/heartbeat.sh:215-226`
+  - Recommendation: Make `run_session_state` available in the bounded child and make the verifier refuse unexpected statuses. Add a delivery regression where the initial liveness check succeeds, the delivery-time session probe is indeterminate, and subsequent marker reads would succeed. Assert that nothing is pasted.
+- [/] Temporary-directory I/O can hold the tick before either deadline exists (attended: `heartbeat.sh` is frozen)
+  - P1, round 2 at `efdbd759d`, `scripts/overnight/heartbeat.sh:209-217`: `mktemp` and the watchdog's `rm` run before the deadline and the kill.
+- [/] A failed timeout-marker write turns an inconclusive lookup into approval (attended: `heartbeat.sh` is frozen)
+  - P2, round 2, `scripts/overnight/heartbeat.sh:219-225`: the verifier must return inconclusive itself, not through a file.
+- [/] Under job control the checked PID is the `setsid` launcher, not the verifier (attended: `heartbeat.sh` is frozen)
+  - P2, round 2, `scripts/overnight/heartbeat.sh:215-229`: disable monitor mode for the launch or hand back the real session id.
+- [/] A one-second ownership cap can expire almost at once (attended: `heartbeat.sh` is frozen)
+  - P2, round 2, `scripts/overnight/heartbeat.sh:228-234`: one fractional deadline, the earlier of tick and start plus cap.
+- [x] Test teardown missed the detached ownership session
+  - P2, round 2, `test_one_session_run.py:1544-1559`. Fixed: `_reap` also ends every process carrying the run's tag, which the `setsid` session inherits.
+- [x] The last-second hard-kill test could pass without launching tmux
+  - P3, round 2, `test_one_session_run.py:1889-1901`. Fixed: the fake client records its PID; the test requires it and that it ended.
 
 ## 8. Each judge use names its key and its providers
 
