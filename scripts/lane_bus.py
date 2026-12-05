@@ -2720,7 +2720,14 @@ def _tip_under_lock(repo_root: Path, lane_map: dict, main_ref: str | None = None
             res = subprocess.run(["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet",
                                   f"{ref}^{{commit}}"], capture_output=True, text=True, timeout=_git_timeout())
             if res.returncode == 0:
-                return res.stdout.strip(), ref
+                if ref.startswith("refs/"):
+                    return res.stdout.strip(), ref
+                # a short name (origin/main): the ref git resolved, so the hold locks the ref that was read
+                full = subprocess.run(["git", "-C", str(repo_root), "rev-parse", "--symbolic-full-name", ref],
+                                      capture_output=True, text=True, timeout=_git_timeout()).stdout.strip()
+                if not full.startswith("refs/"):
+                    raise ReadError(f"{ref} does not name one ref ({full or 'no full name'})")
+                return res.stdout.strip(), full
             if main_ref or (res.returncode != 1 or res.stderr.strip()):
                 raise ReadError(f"{ref} could not be read (git exit {res.returncode}: {res.stderr.strip()[-200:]})")
             return _git_output(repo_root, "rev-parse", "--verify", "HEAD^{commit}"), "HEAD"
@@ -4959,14 +4966,14 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
             raise BusError(f"handoff {args.handoff_id} head_sha changed during reject check")
         if claim is not None and claim.get("handoff_id") not in (None, args.handoff_id):
             raise BusError(f"handoff {args.handoff_id} is superseded by {claim.get('handoff_id')!r}")
-        if scanned_tip and (repo_root / ".git").exists():
-            # Read under the lock the rejection is written in, after the cheap checks: the verdict above was for
-            # scanned_tip only. (A fetch moves the published ref outside every bus lock: this is the latest read.)
+        decided = scanned_tip or decision_tip   # the batch verdict's tip, or the one a ready rejection records
+        if decided and (repo_root / ".git").exists():
+            # Read under the lock the rejection is written in, after the cheap checks: the decision above was for
+            # this tip only, and it is held until the rejection is written.
             tip_now, ref_to_check = _tip_under_lock(repo_root, lane_map, pinned)
-            if tip_now != scanned_tip:
-                raise BusError(f"{ref_to_check} moved during reject check ({scanned_tip[:12]} -> "
-                               f"{tip_now[:12]})")
-            held.enter_context(_hold_tip(repo_root, ref_to_check, scanned_tip))   # until the rejection is written
+            if tip_now != decided:
+                raise BusError(f"{ref_to_check} moved during reject check ({decided[:12]} -> {tip_now[:12]})")
+            held.enter_context(_hold_tip(repo_root, ref_to_check, decided))   # until the rejection is written
         worker = handoff["lane"]
         has_other_claim = any(c.get("owner") == worker and c.get("state") != "landed" and k != key
                               for k, c in claims.items())

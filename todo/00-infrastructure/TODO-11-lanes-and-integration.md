@@ -1329,6 +1329,23 @@ Section 27 (The lane bus serves an integrator checkout) stopped its review chain
   - Recommendation: Limit the one-to-one description to ancestor and cherry-pick mappings. Describe the recorded picks or resolution commits used for an adapted landing.
   - Fixed: the guide limits one-to-one to ancestor and cherry-pick landings, describes the adapted case, and names the tip hold.
 
+- [x] Rejection recovery can transfer the claim after the batch becomes live again
+  - P2, reconciliation pass at `2448bc1f0`, `scripts/lane_bus.py:4962-4969`
+  - Recommendation: Distinguish an outstanding claim transfer from an outstanding notification. Persist enough rollback evidence to revalidate and hold the ref before completing an outstanding transfer. Extend the existing crash test to restore a batch path before retry and assert main retains the claim and no fix request is sent.
+  - Rejected (2026-12-05, verified at `scripts/lane_bus.py` reject and the reaper's `interrupted-integrate-reject`): the rejection's decision point is the handoff write, made while the decided tip is held, so finishing an interrupted transfer completes a decision that was valid when written; a fetch that restores a batch path after that write is the same state as a fetch after a completed rejection, which no verb can prevent and the next integration attempt meets on main.
+- [x] A rejection straight from ready records an unprotected main tip
+  - P2, reconciliation pass at `2448bc1f0`, `scripts/lane_bus.py:4937-4942`
+  - Recommendation: Include `decision_tip` in the final ref verification and hold. Add a `ready` case to the terminal-write regression that attempts to advance the ref before the handoff write.
+  - Fixed: the tip a ready rejection reads is re-read and held under the final lock like a batch verdict's (`test_main_cannot_move_while_a_terminal_verb_writes_its_records[integrate-reject-ready]`).
+- [x] Short published ref names pass verification but fail the new lock step
+  - P2, reconciliation pass at `2448bc1f0`, `scripts/lane_bus.py:2743-2745`
+  - Recommendation: Resolve the supplied name to its unambiguous full ref and use that same ref for verification and locking. Cover `--main-ref origin/main` with a competing update to `refs/remotes/origin/main`.
+  - Fixed: `_tip_under_lock` returns the full ref git resolved for a short name, and that ref is held (`test_main_cannot_move_while_a_terminal_verb_writes_its_records[integrate-reject-short]`).
+- [x] The launch-error regression omits reject and the current-attempt case
+  - P3, reconciliation pass at `2448bc1f0`, `scripts/overnight/tests/test_lane_bus_integrator.py:1056-1076`
+  - Recommendation: Inject a launch failure in reject's Git scan for both an archived and a current attempt. Assert exit 67 for the archived call, the original launch-error classification for the current call, and no rejection or claim writes in either case.
+  - Fixed: `test_a_git_launch_failure_in_reject_s_scan_reads_stale_only_for_an_ended_attempt` covers reject, archived (67) and current (2, `BlockingIOError`), with no rejection or claim write.
+
 ---
 
 ## 31. Section 29's open findings

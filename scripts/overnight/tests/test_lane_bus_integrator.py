@@ -1430,10 +1430,17 @@ def test_a_held_tip_cannot_move_until_it_is_released(four_repo):
     git(primary, "update-ref", "refs/heads/main", later)    # released: git moves it again
 
 
-@pytest.mark.parametrize("verb", ["integrate-done", "integrate-reject", "integrate-rollback-begin"])
+@pytest.mark.parametrize("verb", ["integrate-done", "integrate-reject", "integrate-reject-short",
+                                  "integrate-reject-ready", "integrate-rollback-begin"])
 def test_main_cannot_move_while_a_terminal_verb_writes_its_records(four_repo, monkeypatch, verb):
     primary = four_repo["primary"]
-    if verb == "integrate-rollback-begin":
+    who = None
+    if verb == "integrate-reject-ready":          # a rejection straight from ready records the tip it read
+        hid, _base, _head = _handoff(four_repo)
+        ref = "refs/heads/main"
+        argv, who = ["--stage", "verify", "--reason", "red"], []
+        decided = git(primary, "rev-parse", "main").stdout.strip()
+    elif verb == "integrate-rollback-begin":
         hid, _base, head = _handoff(four_repo)
         wt = _integrator_tree(four_repo)
         ref = "refs/heads/main"
@@ -1441,10 +1448,11 @@ def test_main_cannot_move_while_a_terminal_verb_writes_its_records(four_repo, mo
         bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
         bus_cmd(primary, "integrate-record", hid, "--shas", _pick(wt, head), "--tree", str(wt), "--attempt", "a1")
         argv = ["--stage", "ci", "--reason", "red"]
-    elif verb == "integrate-reject":
+    elif verb in ("integrate-reject", "integrate-reject-short"):
         hid, wt, b, _p, t, r = _batch(four_repo)
         ref = "refs/remotes/origin/main"
-        argv = ["--stage", "ci", "--reason", "red", "--main-ref", ref, "--rolled-back", r, "--batch-base", b,
+        named = "origin/main" if verb == "integrate-reject-short" else ref   # the short name locks the same ref
+        argv = ["--stage", "ci", "--reason", "red", "--main-ref", named, "--rolled-back", r, "--batch-base", b,
                 "--batch-tip", t]
     else:
         hid, _base, _head = _handoff(four_repo)
@@ -1466,8 +1474,12 @@ def test_main_cannot_move_while_a_terminal_verb_writes_its_records(four_repo, mo
         real_write(path, data)
     monkeypatch.setattr(bus, "_atomic_write_json", write)
     monkeypatch.chdir(primary)
-    rc = bus.main(["--repo-root", str(primary), verb, hid, *argv, "--tree", str(wt), "--attempt", "a1"])
+    if who is None:
+        who = ["--tree", str(wt), "--attempt", "a1"]
+    rc = bus.main(["--repo-root", str(primary), verb.replace("-short", "").replace("-ready", ""), hid, *argv, *who])
     assert rc == 0 and tried and tried[0] != 0, (rc, tried)
+    if verb == "integrate-reject-ready":
+        assert _records(four_repo)[0][hid]["reject_main_sha"] == decided
 
 
 def test_an_interrupted_rejection_keeps_its_own_empty_artifact(four_repo, monkeypatch):
@@ -1516,3 +1528,27 @@ def test_a_runner_import_during_the_integrator_s_rollback_reads_stale(four_repo,
     path.write_text(json.dumps(data))
     monkeypatch.chdir(primary)
     assert bus.main(["--repo-root", str(primary), "integrate-import", hid]) == 67
+
+
+@pytest.mark.parametrize("archived", [True, False])
+def test_a_git_launch_failure_in_reject_s_scan_reads_stale_only_for_an_ended_attempt(four_repo, monkeypatch, capsys,
+                                                                                     archived):
+    primary = four_repo["primary"]
+    hid, wt, b, _p, t, r = _batch(four_repo)
+
+    def launch(*a, **k):
+        if archived:
+            _archive_attempt(four_repo, hid)
+        raise BlockingIOError(11, "Resource temporarily unavailable")     # git could not be started
+    monkeypatch.setattr(bus, "_rollback_proof", launch)          # reject's first git read of the batch
+    before = _records(four_repo)
+    monkeypatch.chdir(primary)
+    rc = bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "ci", "--reason", "red",
+                   "--main-ref", "refs/remotes/origin/main", "--rolled-back", r, "--batch-base", b, "--batch-tip", t,
+                   "--tree", str(wt), "--attempt", "a1"])
+    after = _records(four_repo)
+    assert rc == (67 if archived else 2)
+    assert after[1] == before[1] and after[0][hid].get("state") != "rejected"     # no rejection, no claim move
+    if not archived:
+        got = capsys.readouterr()
+        assert '"class": "BlockingIOError"' in got.out + got.err
