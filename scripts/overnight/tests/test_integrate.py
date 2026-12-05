@@ -1528,6 +1528,37 @@ def test_a_landing_read_that_times_out_leaves_the_others_decided(fx, monkeypatch
     assert undone == {"F"} and list(undecided) == ["S"] and "timed out" in undecided["S"]
 
 
+def test_reverting_a_deletion_after_main_s_edit_is_undecided_and_the_rest_reported(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    first = commit(repo, {"src/tmp.c": "worker\n"}, "integrate H part 1: add")
+    commit(repo, {"src/tmp.c": "runner\n"}, "runner: edits it")
+    git(repo, "rm", "-q", "src/tmp.c")
+    second = commit(repo, {}, "integrate H part 2: delete")
+    mid = git(repo, "rev-parse", "main")
+    other = commit(repo, {"src/g.c": "g\n"}, "integrate G")
+    git(repo, "revert", "--no-edit", second)
+    _publish(repo)
+    hos = {"H": _landed(pre, second, first, second), "G": _landed(mid, other, other)}
+    undone, undecided = integrate.landing_outcomes(repo, hos, ["H", "G"])
+    assert not undone and list(undecided) == ["H"]
+
+
+def test_main_recreating_identical_bytes_between_picks_is_still_between_them(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    first = commit(repo, {"src/a.c": "same\n", "src/other.c": "o\n"}, "integrate H part 1")
+    git(repo, "rm", "-q", "src/a.c")
+    commit(repo, {}, "runner: deletes it")
+    commit(repo, {"src/a.c": "same\n"}, "runner: recreates it")
+    git(repo, "rm", "-q", "src/a.c")
+    second = commit(repo, {}, "integrate H part 2: delete")
+    git(repo, "revert", "--no-edit", second)
+    _publish(repo)
+    undone, undecided = _outcomes(repo, {"H": _landed(pre, second, first, second)})
+    assert not undone and set(undecided) == {"H"}
+
+
 def test_an_undecided_landing_is_its_own_unresolved_row(fx):
     records = [_obs(f"h{i}", "land") for i in range(10)]
     hos = {}

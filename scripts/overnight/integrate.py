@@ -877,8 +877,7 @@ def _net_change(repo: Path, picks: list[str]) -> dict[str, list[tuple]]:
     """Each path the picks changed, with each touching pick's own (entry before, entry after) in landing order,
     an entry being (mode, object) or absent. The lane map's generated paths (the COUNT.md and README refresh
     main's hook folds into every commit) are left out, as the bus leaves them out; commits between the picks
-    are not part of it. A path the picks changed and changed back, with nothing else touching it between
-    them, is left out too."""
+    are not part of it."""
     spec = lane_bus._generated_pathspec(repo)
     net: dict[str, list[tuple]] = {}
     for c in picks:
@@ -893,30 +892,41 @@ def _net_change(repo: Path, picks: list[str]) -> dict[str, list[tuple]]:
             old = _ABSENT if set(old_mode) == {"0"} else (old_mode, old_obj)
             new = _ABSENT if set(new_mode) == {"0"} else (new_mode, new_obj)
             net.setdefault(path, []).append((old, new))
-    # A path the picks changed and changed back is no change of theirs only when no other commit touched it
-    # between them; with main's edit in between, the endpoints match by chance and each step is judged.
-    return {path: steps for path, steps in net.items()
-            if steps[0][0] != steps[-1][1] or any(a[1] != b[0] for a, b in zip(steps, steps[1:]))}
+    return net
+
+
+def _touched_between(repo: Path, picks: list[str], paths: list[str]) -> bool:
+    """Whether any commit other than the picks changed one of these paths between the first pick and the
+    last: one history query for the landing, read from git's own history rather than inferred from matching
+    entries (main can delete and recreate identical bytes). Unreadable history is undecided."""
+    if not paths or len(picks) < 2:
+        return False
+    r = git(repo, "--literal-pathspecs", "rev-list", "--full-history", f"{picks[0]}^..{picks[-1]}", "--",
+            *paths, check=False)
+    if r.returncode != 0:
+        raise _Undecided("cannot read the history between its commits")
+    return not set(r.stdout.split()) <= set(picks)
 
 
 def _blob_id(data: bytes, fmt: str) -> str:
     return hashlib.new(fmt, b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def _segments(steps: list[tuple]) -> list[tuple]:
-    """The picks' changes to one path as steps to judge: consecutive modifications compose into one when a
-    pick starts from the entry the previous one left (main did not touch it between them); a creation is
-    always a step of its own, judged by the file's unbroken existence, never composed with later edits."""
+def _segments(steps: list[tuple], interrupted: bool) -> list[tuple]:
+    """The picks' changes to one path as steps to judge: consecutive modifications compose into one when no
+    other commit touched the path between the picks (`interrupted` false); a creation is always a step of its
+    own, judged by the file's unbroken existence, never composed with later edits."""
     out: list[list] = []
     for before, after in steps:
-        if out and out[-1][0] is not _ABSENT and before is not _ABSENT and out[-1][1] == before:
+        if out and not interrupted and out[-1][0] is not _ABSENT and before is not _ABSENT:
             out[-1][1] = after
         else:
             out.append([before, after])
     return [(b, a) for b, a in out]
 
 
-def _path_state(repo: Path, steps: list[tuple], now, fmt: str, added_broken: bool) -> str:
+def _path_state(repo: Path, steps: list[tuple], now, fmt: str, added_broken: bool,
+                interrupted: bool = False) -> str:
     """One changed path against the tip: "stands", "undone", "partial" (some steps each) or "unknown". An
     exact entry decides it. Otherwise the tip's mode must be the landed one (a mode put back or a different
     kind of entry is never evidence), and each step (`_segments`) must agree: a creation stands only if
@@ -937,7 +947,7 @@ def _path_state(repo: Path, steps: list[tuple], now, fmt: str, added_broken: boo
         return r.returncode == 0 and _blob_id(r.stdout, fmt) == now[1]
 
     each = set()
-    for before, after in _segments(steps):
+    for before, after in _segments(steps, interrupted):
         if before is _ABSENT:
             each.add("unknown" if added_broken or after is _ABSENT else "stands")
         elif after is _ABSENT:
@@ -1004,14 +1014,19 @@ def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids,
             main_sha = str(h.get("main_sha") or "")
             if not main_sha or not _ancestor(repo, main_sha, tip):
                 raise _Undecided("the fetched main does not contain its landing")
-            net = _net_change(repo, _landing_picks(repo, h, main_sha))
+            picks = _landing_picks(repo, h, main_sha)
+            net = _net_change(repo, picks)
+            # A path the picks changed more than once is judged pick by pick when anything else changed it
+            # between them; a path changed back with nothing between is no change of theirs.
+            interrupted = _touched_between(repo, picks, [path for path, steps in net.items() if len(steps) > 1])
+            net = {path: steps for path, steps in net.items() if interrupted or steps[0][0] != steps[-1][1]}
             if not net:
                 raise _Undecided("no change of its own on the landing")
             now = {path: entries.get(path, _ABSENT) for path in net}
-            added = [path for path, steps in net.items() if steps[0][0] is _ABSENT and
-                     now[path] not in (steps[-1][1], _ABSENT) and now[path][0] == steps[-1][1][0]]
+            added = [path for path, steps in net.items() if steps[0][0] is _ABSENT and steps[-1][1] is not _ABSENT
+                     and now[path] not in (steps[-1][1], _ABSENT) and now[path][0] == steps[-1][1][0]]
             broken = _broken_since(repo, main_sha, tip, added)
-            states = {_path_state(repo, steps, now[path], fmt, broken is None or path in broken)
+            states = {_path_state(repo, steps, now[path], fmt, broken is None or path in broken, interrupted)
                       for path, steps in net.items()}
             if states == {"undone"}:
                 undone.add(hid)

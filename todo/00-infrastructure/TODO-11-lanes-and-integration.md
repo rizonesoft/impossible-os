@@ -930,6 +930,15 @@ Section 20 (The scripted integrator's shadow cycle) stopped its review chain (th
   - Recommendation: Handle `TimeoutExpired` at the per-handoff boundary, record which read timed out, and continue with the pinned tip. Test a report with two observed landings where one Git read times out and the other still receives its verdict.
   - Fixed: a timed-out read leaves only that landing undecided (`test_a_landing_read_that_times_out_leaves_the_others_decided`).
 
+- [x] Reverting a deletion can crash the entire report
+  - P1, reconciliation pass at `57e333abe`, `scripts/overnight/integrate.py:1011-1012`
+  - Recommendation: Handle an absent final entry explicitly before comparing modes. Add a two-handoff regression with this add, edit, delete, revert history and verify that the affected landing is undecided and the independent row is emitted.
+  - Fixed: a path the picks end absent is never judged as an addition (`test_reverting_a_deletion_after_main_s_edit_is_undecided_and_the_rest_reported`).
+- [x] An intervening same-content replacement still hides a reverted pick
+  - P2, reconciliation pass at `57e333abe`, `scripts/overnight/integrate.py:896-899`
+  - Recommendation: Use intervening path history to establish continuity before discarding a changed-back path. Cover a same-content deletion and recreation between picks, and assert that reversing the second pick leaves the handoff unresolved.
+  - Fixed: whether anything touched a path between the picks is read from git history (`_touched_between`), not from matching entries (`test_main_recreating_identical_bytes_between_picks_is_still_between_them`).
+
 ## 27. The lane bus serves an integrator checkout
 
 > **Spawned-by:** section 24 (split)
