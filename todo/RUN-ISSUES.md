@@ -17,6 +17,9 @@ Scheduled work is not kept here. On 2026-11-11 nine items moved to `00-infrastru
 - [ ] `SEQ-TEARDOWN` is a text match, so the guard CLI's `clear` has no enforcement of its own
   - `python3 .claude/hooks/run_phase_guard.py $(printf cl; printf ear)` is not refused. The owner is the CLI verb, which only `run.sh stop` and a person should reach. Do not narrow the text match: three review rounds broke every narrowing.
 
+- [ ] `run.sh autostart` launches a run whose stop finished while it waited for the runner lock
+  - `test_a_stop_that_finished_while_autostart_waited_leaves_the_run_down` (`scripts/overnight/tests/test_one_session_run.py:2108`) fails every time on 2026-12-05: autostart prints `started (claude)` after the records were cleared and the marker removed under it. Done when autostart re-reads the records after taking the lock and the test passes.
+
 ### Operator only: repository settings on GitHub, which the run never changes
 
 - [ ] `docs-release.yml` cannot publish: a repository ruleset forbids creating refs, so its first push of `docs-releases` and tag `docs-releases-root` is refused (GH013, "creations being restricted", runs 44516180310, 44728573543, 44896771652)

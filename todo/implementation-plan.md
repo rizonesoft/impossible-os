@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1030 of 2885 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1031 of 2885 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -403,14 +403,14 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T12 §3`  | The stateless spiral detector and section 2's missing passes                                                          | none        |     7 |
 | [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                                  | none        |     4 |
 | [x]  | `D00 T12 §5`  | The spiral detector's threshold                                                                                       | none        |    34 |
-| [ ]  | `D00 T11 §20` | The scripted integrator's shadow cycle                                                                                | none        |    46 |
+| [x]  | `D00 T11 §20` | The scripted integrator's shadow cycle                                                                                | none        |    46 |
 | [ ]  | `D00 T11 §24` | The scripted integrator lands live batches                                                                            | none        |     4 |
 | [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                                                        | none        |     4 |
 | [x]  | `D00 T12 §6`  | Section 3's closing review                                                                                            | none        |     3 |
 | [ ]  | `D00 T12 §7`  | Section 6's owed round                                                                                                | none        |     3 |
 | [ ]  | `D00 T12 §8`  | Each judge use names its key and its providers                                                                        | none        |     5 |
 | [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                                                  | none        |     3 |
-| [ ]  | `D00 T11 §26` | Section 20's open findings                                                                                            | none        |     3 |
+| [ ]  | `D00 T11 §26` | Section 20's open findings                                                                                            | none        |     8 |
 | [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                                                   | none        |     4 |
 | [ ]  | `D00 T12 §10` | Section 5's open findings                                                                                             | none        |     9 |
 

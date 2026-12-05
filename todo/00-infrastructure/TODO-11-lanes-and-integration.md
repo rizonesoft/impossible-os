@@ -39,13 +39,13 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  17   |   §17   | The lane lifecycle's recurring costs                                       | §15                                       |  [ ]   |
 | ⭐  |  18   |   §18   | Review receipts bind to the diff, and workers run the whole chain          | §16                                       |  [x]   |
 | ⭐  |  19   |   §19   | Integration checks follow the paths a batch touches                        | --                                        |  [x]   |
-| ⭐  |  20   |   §20   | The scripted integrator's shadow cycle                                     | §18, §19, TODO-12 §5                      |  [ ]   |
+| ⭐  |  20   |   §20   | The scripted integrator's shadow cycle                                     | §18, §19, TODO-12 §5                      |  [x]   |
 | ⭐  |  21   |   §21   | The runner hands integration to the integrator                             | §24                                       |  [ ]   |
 | ⭐  |  22   |   §22   | Section 18's open findings, and the passes that read its last fixes        | §18                                       |  [ ]   |
 | ⭐  |  23   |   §23   | Section 19's open findings                                                 | §19                                       |  [ ]   |
 | ⭐  |  24   |   §24   | The scripted integrator lands live batches                                 | §20                                       |  [ ]   |
 | ⭐  |  25   |   §25   | The integrator names a red batch's culprit and starts with the lanes       | §24, TODO-12 §8                           |  [ ]   |
-| ⭐  |  26   |   §26   | Section 20's open findings -- 3 left when its review chain stopped         | §20                                       |  [ ]   |
+| ⭐  |  26   |   §26   | Section 20's open findings: the stopped chain and the closing passes       | §20                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -622,8 +622,9 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
 - [x] Fifth performance pass at `4958c5f89` (one P1, one P2), both fixed
   - Every git call runs in its own process group, ended whole on timeout, so no child of a timed-out call is still writing when the reset clears its lock (`test_a_git_timeout_ends_the_children_git_started`).
   - The common-dir lookup keeps the lane module's 10-second cap under the clock (`test_the_common_dir_lookup_keeps_its_short_limit`).
-- [x] Closing performance pass at `966186978` (one P1), fixed
+- [x] Closing performance pass at `966186978` (one P1), fixed for an interrupt after git starts
   - Ctrl-C or SIGTERM ends and reaps the running git group before the cycle lock is released (`test_an_interrupted_git_call_ends_its_group_before_unwinding`, `test_a_sigterm_unwinds_and_ends_the_running_git_group`).
+  - The reconciliation at `fa8d0f6bb` found a cancellation during git startup still escapes; it is open in [§26](#26-section-20s-open-findings).
 
 - [x] [plan-delivery] A FIFO in place of the ledger hangs the integrator
   - P1, completion pass at `8750e79f9`, `scripts/overnight/integrate.py:693-698`
@@ -632,7 +633,7 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
 - [x] [plan-delivery] A post-landing revert still counts toward the ten agreements
   - P2, completion pass at `8750e79f9`, `scripts/overnight/integrate.py:782-790`
   - Recommendation: Feed post-landing revert evidence into the report, using the recorded integration commits and a pinned main tip or a durable runner outcome. Test nine agreements plus one landed-then-reverted handoff and require the report to fail.
-  - Fixed: a landing whose integration commits a `git revert` on the fetched main undoes counts as rolled back, and no fetched main makes the record unreadable (`test_a_landing_reverted_on_main_fails_the_record`, `test_reverts_are_read_from_the_fetched_main`).
+  - Fixed in part: a landing whose integration commits a `git revert` on the fetched main undoes counts as rolled back (the reconciliation's open rollback findings are in [§26](#26-section-20s-open-findings)), and no fetched main makes the record unreadable (`test_a_landing_reverted_on_main_fails_the_record`, `test_reverts_are_read_from_the_fetched_main`).
 - [x] [plan-delivery] The three-handoff checkpoint bypasses the bus it claims to exercise
   - P3, completion pass at `8750e79f9`, `scripts/overnight/tests/test_integrate.py:128-138`
   - Recommendation: Store the three ready handoffs and one non-ready control on the fixture bus, invoke the `cycle` entry point, and assert the emitted verdicts, unchanged bus records and unchanged remote tip. Keep the deterministic check runner for this test.
@@ -641,6 +642,14 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
   - P3, completion pass at `8750e79f9`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:466`
   - Recommendation: Correct the count to 74 for this revision, or omit the count and retain the runnable command and conditional bwrap coverage.
   - Fixed: the test-runner note names the command and drops the count.
+
+> **Notes:**
+> - Shipped: `scripts/overnight/integrate.py` runs a shadow cycle over ready handoffs in a sandboxed worktree, records land, reject and fail verdicts in an all-or-nothing ledger, and compares them with what the runner did; it never writes the bus or pushes.
+> - Rule: one candidate clock bounds every git call and check of a candidate; a git call runs in its own process group, which is ended on a timeout, an interrupt or SIGTERM.
+> - Downstream: [§24](#24-the-scripted-integrator-lands-live-batches) lands live batches once the record passes; [§26](#26-section-20s-open-findings) holds the closing passes' open findings.
+
+> **Verified:** 2026-12-05 | commit `fa8d0f6bb` | 46/46 items | `test_integrate.py`, `test_verify_tier.py` and `test_artifact_robustness.py` 154 passed | `scripts/overnight/tests/run-all.sh` 119 of 122 files ok: two failed on a TODO cache the run itself staled and pass on a rebuilt one, and `test_one_session_run.py` fails in the frozen `run.sh autostart`, which this section does not touch (filed in `todo/RUN-ISSUES.md`) | ruff clean | every fix mutation-checked red
+> **Quality reviewed:** 2026-12-05 | Codex manifest receipts: plan 26, round 8, performance 12, completion 4, reconciliation 2; round cap 20 reached, closing passes: performance at `966186978`, completion at `8750e79f9`, reconciliation at `fa8d0f6bb` | every round, performance and completion P1/P2 fixed with a regression | the reconciliation at `fa8d0f6bb` ended P1 and its five findings (git-startup cancellation, four rollback-record gaps) are open in [§26](#26-section-20s-open-findings)
 
 ## 21. The runner hands integration to the integrator
 
@@ -796,9 +805,9 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 
 > **Spawned-by:** section 20 (review)
 
-> **User impact:** The candidate still reads push destinations and authorization from global Git config, and the other findings below, stay in the shipped code until this section lands.
+> **User impact:** A cycle cancelled while git starts can release its lock with git still writing, and the record can misread a rollback on main, until this section lands.
 
-Section 20 (The scripted integrator's shadow cycle) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+Section 20 (The scripted integrator's shadow cycle) stopped its review chain (the spiral detector) with these findings open. Its closing passes at the cap (reconciliation at `fa8d0f6bb`) left the five open items below the ticked ones. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
 - [x] The candidate still reads push destinations and authorization from global Git config
   - P1, round pass at `1c2e10d6d`, `scripts/overnight/integrate.py:229-235`
@@ -812,6 +821,21 @@ Section 20 (The scripted integrator's shadow cycle) stopped its review chain (th
   - P2, round pass at `1c2e10d6d`, `scripts/overnight/integrate.py:261-274`
   - Recommendation: Preserve Git's distinction between absent and empty values when emitting retained settings. Round-trip both through git config --bool and assert that their effective values are unchanged.
   - Fixed in bba8df8aa: the rewritten repository config keeps a bare key bare, checked through `git config --bool` (`test_the_candidate_config_keeps_settings_and_drops_every_remote`).
+- [ ] Cancellation during Git startup escapes group cleanup
+  - P1, reconciliation pass at `fa8d0f6bb`, `scripts/overnight/integrate.py:117-123`
+  - Recommendation: Defer cancellation across child startup until the parent owns the process handle and has installed cleanup. Exercise both SIGINT and SIGTERM at that boundary and verify the group is gone before another cycle acquires the lock.
+- [ ] Report prefers the previous cycle's tip over a fetched rollback
+  - P2, reconciliation pass at `fa8d0f6bb`, `scripts/overnight/integrate.py:772-779`
+  - Recommendation: Pin the authoritative main tip for the report and require it to contain each counted landing. Treat an unavailable or inconsistent tip as unresolved. Test a report after origin/main advances with BASE_REF still at the pre-landing commit.
+- [ ] The repository's own rollback command is invisible to the report
+  - P2, reconciliation pass at `fa8d0f6bb`, `scripts/overnight/integrate.py:779-782`
+  - Recommendation: Read durable rollback evidence from the supervisor or verify the tracked integration changes against the pinned tip. Exercise the supervisor's actual batch message in the ten-handoff regression.
+- [ ] An unreadable landing range becomes affirmative rollback evidence
+  - P2, reconciliation pass at `fa8d0f6bb`, `scripts/overnight/integrate.py:785-788`
+  - Recommendation: Propagate the failed range lookup as an unresolved outcome that blocks the gate for every verdict. Cover both shadow fail and shadow land with an unavailable landing object.
+- [ ] Reverting an unrelated commit can reverse a handoff's recorded outcome
+  - P2, reconciliation pass at `fa8d0f6bb`, `scripts/overnight/integrate.py:784-790`
+  - Recommendation: Resolve the commits belonging to the handoff using its recorded integration SHAs and the bus's landing evidence. Test a landing range containing an independent commit that is subsequently reverted.
 
 ---
 
