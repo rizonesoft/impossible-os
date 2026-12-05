@@ -820,6 +820,8 @@ def _path_undone(repo: Path, path: str, before: str, base: str, head: str, tip: 
     if now == _entry(repo, before, path):
         return True
     was, became = _entry(repo, base, path), _entry(repo, head, path)
+    if was[0] and became[0] and now[0] and was[1] == became[1] and was[0] != became[0]:
+        return now[0] == was[0]                  # the worker changed only the mode: it is undone when that is back
     if not (was[0] and became[0] and now[0]) or now[0] != was[0] or was[1] == became[1]:
         return False
     tip_bytes = _blob(repo, tip, path)
@@ -856,7 +858,9 @@ def _judge(repo: Path, h: dict, tip: str) -> str:
     before = pre if _ancestor(repo, pre, main_sha) else base
     if all(_entry(repo, main_sha, x) == _entry(repo, before, x) for x in paths):
         raise _Undecided("its change is not on its recorded landing")
-    undone = [x for x in paths if _path_undone(repo, x, before, base, head, tip)]
+    # An adapted landing's change is the one main confirmed by hand, so its rollback is read from that.
+    src, dst = (before, main_sha) if adapted else (base, head)
+    undone = [x for x in paths if _path_undone(repo, x, before, src, dst, tip)]
     if len(undone) == len(paths):
         return "undone"
     if undone:
@@ -906,6 +910,10 @@ def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids, tip: str | None
                     undone.add(hid)
         except _Undecided as why:
             undecided[hid] = str(why)
+        except lane_bus.BusError as exc:
+            undecided[hid] = f"cannot read its landing ({exc})"
+        except OSError as exc:                     # a temporary file or a process the re-merge needs
+            undecided[hid] = f"cannot judge its landing ({type(exc).__name__}: {exc})"
         except subprocess.TimeoutExpired as late:
             undecided[hid] = ("the report's time for reading landings ran out" if time.monotonic() >= deadline
                               else f"reading its landing timed out (git {' '.join(map(str, late.cmd[1:4]))})")

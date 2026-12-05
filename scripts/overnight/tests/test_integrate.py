@@ -1214,8 +1214,8 @@ def test_an_unreadable_pick_beside_a_readable_one_is_undecided(fx):
     pre = git(repo, "rev-parse", "main")
     landed = commit(repo, {"docs/l.md": "l\n"}, "integrate H")
     _publish(repo)
-    undone, undecided = _outcomes(repo, {"H": _landed(pre, landed, landed, "2" * 40)})
-    assert not undone and "cannot read" in undecided["H"]
+    undone, undecided = _outcomes(repo, {"H": _landed(pre, landed, landed, "2" * 40, head=landed)})
+    assert not undone and list(undecided) == ["H"] and "cannot read recorded commit" in undecided["H"]
 
 
 def test_reverting_an_unrelated_commit_in_the_range_leaves_the_landing_standing(fx):
@@ -1738,9 +1738,11 @@ def test_a_fetch_during_the_report_never_moves_the_snapshot_it_reads(fx):
     landed = commit(repo, {"docs/l.md": "l\n"}, "integrate H")
     _publish(repo)
     snapshot = integrate.published_tip(repo)
-    commit(repo, {"docs/next.md": "n\n"}, "runner: the next section")
-    _publish(repo)                                          # a fetch lands while the report runs
-    assert integrate.landing_outcomes(repo, {"H": _landed(pre, landed, landed)}, ["H"], tip=snapshot) == (set(), {})
+    git(repo, "revert", "--no-edit", landed)
+    _publish(repo)                                          # a fetch lands a rollback while the report runs
+    h = _landed(pre, landed, landed)
+    assert integrate.landing_outcomes(repo, {"H": h}, ["H"], tip=snapshot) == (set(), {})
+    assert integrate.landing_outcomes(repo, {"H": h}, ["H"]) == ({"H"}, {})       # a fresh read sees it
 
 
 def test_an_adapted_landing_stands_only_as_it_was_confirmed(fx):
@@ -1766,6 +1768,126 @@ def test_an_adapted_landing_stands_only_as_it_was_confirmed(fx):
     commit(repo, {"src/one.c": "".join(lines)}, "supervisor: restores the source")
     _publish(repo)
     assert _outcomes(repo, {"H": h}) == ({"H"}, {})
+
+
+def test_a_bundled_rollback_of_an_edit_to_a_created_file_does_not_stand(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    made = "".join(f"line {i}\n" for i in range(1, 10))
+    edited = made.replace("line 5\n", "worker edit 5\n")
+    steps = _work(repo, pre, {"docs/new.md": made}, {"docs/new.md": edited})
+    first, second = _pick(repo, steps[0]), _pick(repo, steps[1])
+    commit(repo, {"docs/new.md": made.replace("line 1\n", "main edit 1\n"), "docs/other.md": "o\n"},
+           "runner: drops the worker's edit beside its own")
+    _publish(repo)
+    undone, undecided = _outcomes(repo, {"H": _landed(pre, second, first, second, head=steps[1])})
+    assert not undone and list(undecided) == ["H"]
+
+
+def test_an_adapted_landing_relocated_by_hand_is_not_undone_by_a_disjoint_edit(fx):
+    repo = fx["repo"]
+    lines = [f"line {i}\n" for i in range(1, 10)]
+    commit(repo, {"src/one.c": "".join(lines)}, "base")
+    pre = git(repo, "rev-parse", "main")
+    worker = list(lines)
+    worker[1] = "the change\n"
+    (w,) = _work(repo, pre, {"src/one.c": "".join(worker)})
+    resolved = list(lines)
+    resolved[6] = "the change\n"                           # the hand resolution put it elsewhere
+    landed = commit(repo, {"src/one.c": "".join(resolved)}, "integrate H (adapted)")
+    resolved[8] = "runner edit 9\n"
+    commit(repo, {"src/one.c": "".join(resolved)}, "runner: a disjoint edit")
+    _publish(repo)
+    h = dict(_landed(pre, landed, landed, head=w), landing_mode="cherry-pick+adapted")
+    undone, undecided = _outcomes(repo, {"H": h})
+    assert not undone and list(undecided) == ["H"]
+
+
+def test_a_mixed_commit_with_an_unreadable_blob_elsewhere_leaves_an_earlier_landing_standing(fx):
+    repo = fx["repo"]
+    commit(repo, {"docs/m.md": "a\nb\nc\nd\ne\nf\n", "docs/x.md": "x1\n"}, "base")
+    pre = git(repo, "rev-parse", "main")
+    landed = commit(repo, {"docs/m.md": "a\nB\nc\nd\ne\nf\n"}, "integrate H")
+    commit(repo, {"docs/m.md": "a\nB\nc\nd\ne\nF\n", "docs/x.md": "x2\n"}, "runner: edits both")
+    commit(repo, {"docs/x.md": "x3\n"}, "runner: x again")
+    _publish(repo)
+    blob = git(repo, "rev-parse", "HEAD~1:docs/x.md")
+    obj = Path(git(repo, "rev-parse", "--git-path", "objects")) / blob[:2] / blob[2:]
+    if not obj.is_absolute():
+        obj = repo / obj
+    obj.chmod(0o644)
+    obj.unlink()
+    assert _outcomes(repo, {"H": _landed(pre, landed, landed)}) == (set(), {})
+
+
+def test_a_mode_only_change_is_undone_when_the_mode_is_back(fx):
+    repo = fx["repo"]
+    commit(repo, {"scripts/run.sh": "echo a\n"}, "base")
+    pre = git(repo, "rev-parse", "main")
+    (repo / "scripts/run.sh").chmod(0o755)
+    git(repo, "add", "scripts/run.sh")
+    git(repo, "commit", "-qm", "integrate H: executable")
+    landed = git(repo, "rev-parse", "HEAD")
+    commit(repo, {"scripts/run.sh": "echo b\n"}, "runner: its own text")       # the bit stays on disk
+    (repo / "scripts/run.sh").chmod(0o644)
+    git(repo, "add", "scripts/run.sh")
+    git(repo, "commit", "-qm", "supervisor: drops the bit")
+    _publish(repo)
+    assert _outcomes(repo, {"H": _landed(pre, landed, landed)}) == ({"H"}, {})
+
+
+def test_a_created_symlink_redirected_since_does_not_stand(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    (repo / "docs").mkdir(exist_ok=True)
+    (repo / "docs/link").symlink_to("target-a")
+    git(repo, "add", "docs/link")
+    git(repo, "commit", "-qm", "integrate H: a link")
+    landed = git(repo, "rev-parse", "HEAD")
+    (repo / "docs/link").unlink()
+    (repo / "docs/link").symlink_to("target-b")
+    git(repo, "add", "docs/link")
+    git(repo, "commit", "-qm", "runner: points it elsewhere")
+    _publish(repo)
+    undone, undecided = _outcomes(repo, {"H": _landed(pre, landed, landed)})
+    assert not undone and list(undecided) == ["H"]
+
+
+def test_a_recorded_add_delete_and_re_add_stands(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    steps = _work(repo, pre, {"docs/f.md": "f\n"}, {"docs/f.md": None}, {"docs/f.md": "f\n"})
+    picks = [_pick(repo, c) for c in steps]
+    _publish(repo)
+    assert _outcomes(repo, {"H": _landed(pre, picks[-1], *picks, head=steps[2])}) == (set(), {})
+
+
+def test_alignment_is_bounded_in_size_and_by_the_deadline():
+    with pytest.raises(lane_bus.BusError, match="too many to align"):
+        lane_bus._line_opcodes(["x\n"] * lane_bus.ALIGN_MAX_LINES, ["x\n"])
+    with lane_bus.git_deadline(time.monotonic() - 1):
+        with pytest.raises(subprocess.TimeoutExpired):
+            lane_bus._line_opcodes(["a\n"], ["b\n"])
+    assert lane_bus._line_opcodes(["a\n"], ["b\n"]) == [("replace", 0, 1, 0, 1)]
+
+
+def test_a_failing_re_merge_leaves_the_other_rows_decided(fx, monkeypatch):
+    repo = fx["repo"]
+    lines = [f"line {i}\n" for i in range(1, 10)]
+    commit(repo, {"src/one.c": "".join(lines)}, "base")
+    pre = git(repo, "rev-parse", "main")
+    lines[1] = "worker edit 2\n"
+    a = commit(repo, {"src/one.c": "".join(lines)}, "integrate A")
+    b = commit(repo, {"docs/b.md": "b\n"}, "integrate B")
+    lines[7] = "runner edit 8\n"
+    commit(repo, {"src/one.c": "".join(lines)}, "runner: edits A's file since")
+    _publish(repo)
+
+    def full_disk(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(lane_bus, "_reapply_worker_change", full_disk)
+    undone, undecided = _outcomes(repo, {"A": _landed(pre, a, a), "B": _landed(a, b, b)})
+    assert not undone and list(undecided) == ["A"] and "OSError" in undecided["A"]
 
 
 def test_an_undecided_landing_is_its_own_unresolved_row(fx):
