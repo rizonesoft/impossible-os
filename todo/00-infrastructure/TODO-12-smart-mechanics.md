@@ -323,7 +323,31 @@ Section 5 built the sort and its `smart-exit` use (`scripts/review_gates.py` `cl
 - [ ] Narrowing is judged: never on `DEEP_PATHS`; elsewhere the judge decides from what the fix range touches (risk, shared state, ABI), and a judge failure keeps the full scope
 - [ ] Commit: `"mechanics: the smart exit acts"`
 
+> **Plan (2026-12-05, revised after the first plan pass):**
+> - `DEEP_PATHS` and `is_deep()` in `verify_tier.py`; `review_pin.section_is_deep` and the effort tier named deep read it, so `--section-deep`, `review_scope --deep` and `section_cap` follow. Machinery never matches.
+> - One lineage decision in `review_spawn.file_findings`, so the cap and the stop routes both pass through it; a stop and a cap filing into the same open child count as one generation. A generation's count is the P1 and P2 items of that follow-up (their `P1,` or `P2,` sub-bullet).
+> - Declared P1s are kept first, on every route: the streak stop, an all-nit verdict and `review_gates._with_exit` / `review_pin.stop_required` never drop one, and filing and the stamp read the same retained set.
+> - Owed passes are computed apart from findings: a stop that keeps no finding still files the owed-pass item, and a section stamps with no successor only when both are empty.
+> - A redesign called at the cap (most findings in lines the previous follow-up's fixes added) is not requested where no pass is admissible: the findings are filed and the successor carries a `Redesign of:` plan item; below the cap the current section's redesign pass is asked for while its budget admits it.
+> - Follow-up scoping keeps the convergent rules: its first round and first performance pass review the follow-up's own changes exhaustively, completion is never scoped, later passes keep `fix_base`'s per-lens baselines, and the follow-up's listed findings are added to what each reviewer rechecks. Narrowing is never applied on `DEEP_PATHS` and elsewhere only on a judge yes.
+
 **Test checkpoint:** `python3 scripts/overnight/replay/mechanics/replay.py smart-exit` passes, held-out wave included.
+
+- [ ] Enabling smart exit can discard a declared P1
+  - P2, plan pass at `d987aa111`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:318-321`
+  - Recommendation: Preserve declared P1s before applying all-nit, majority-redesign or streak decisions. Make filing and stamp verification consume the same retained obligations. Exercise a P1 labelled nit both alone and alongside a P2 on the cap and spiral-stop routes.
+- [ ] Below-cap spiral stops bypass the lineage limit
+  - P2, plan pass at `d987aa111`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:316-319`
+  - Recommendation: Apply the lineage decision wherever a new review follow-up is filed, including --stop, and have the stop stamp check recognize that decision. Count one generation when stop and cap filing contribute to the same child.
+- [ ] The cap can request a redesign with no admissible pass
+  - P2, plan pass at `d987aa111`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:320-321`
+  - Recommendation: Specify which section owns the redesign. Request it in the current section only while its trigger and budget admit it. Otherwise file the surviving findings and carry the redesign requirement into the successor's plan.
+- [ ] An empty filing can erase an owed closing pass
+  - P2, plan pass at `d987aa111`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:317-321`
+  - Recommendation: Compute owed passes independently of retained findings. Allow a no-successor stamp only when both sets are empty. Preserve an owed-pass item when the finding filter retains nothing.
+- [ ] A first-round baseline can hide a defect from the first performance pass
+  - P2, plan pass at `d987aa111`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:322-323`
+  - Recommendation: Keep the first round and first performance pass exhaustive and completion unscoped. On eligible later passes, retain review_pin.fix_base's per-lens baseline, previous transcript and fallback rules. Add the follow-up's listed findings to the obligations the reviewer rechecks.
 ## 10. Section 5's open findings
 
 > **Spawned-by:** section 5 (review)
