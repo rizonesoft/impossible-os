@@ -1265,9 +1265,14 @@ Section 27 (The lane bus serves an integrator checkout) stopped its review chain
   - P2, reconciliation pass at `76d6c9079`, `scripts/lane_bus.py:4510-4515`
   - Recommendation: Compare the attempt snapshot immediately after reloading the handoff at each terminal verb's final lock, before checking pending intent or state. Interrupt requeue between the terminal verb's two locks and assert exit 67 with no terminal writes.
   - Fixed: at the final lock of done, reject and rollback-begin the archive and attempt checks run before a pending requeue is classified (test: `test_an_attempt_archived_between_the_locks_is_stale`).
-- [ ] Reject reads the two batch path lists twice when main moved past R on unrelated paths
+- [x] Reject reads the two batch path lists twice when main moved past R on unrelated paths
   - P3, performance pass at `76d6c9079`, `scripts/lane_bus.py:4470-4472`
   - Recommendation: Seed `_unreverted_commits_on_tip`'s liveness cache with the early check's false result; assert `_batch_paths_changed_since` runs once in the unrelated-tail test.
+  - Fixed: reject passes its early answer to `_unreverted_commits_on_tip` (`batch_live`), so the batch's liveness is read once (`test_an_unrelated_commit_after_the_rollback_needs_no_merge_work`).
+
+- [x] The cached result can describe a different batch from the one proved
+  - P2, plan pass at `2f4636260`, `scripts/lane_bus.py:4774-4776`
+  - Fixed: `_rollback_proof` returns R, B and T as commit IDs and every later batch comparison uses them (`test_a_batch_ref_that_moves_after_the_proof_does_not_release_the_claim`).
 
 ---
 

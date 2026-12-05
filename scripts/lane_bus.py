@@ -3283,15 +3283,17 @@ def _unreverted_commits_on_tip(
     batch: tuple[str, str] | None = None,
     generated: set[str] | None = None,
     proven: set[str] | None = None,
+    batch_live: bool | None = None,
 ) -> list[str]:
     """Return subset of tracked_shas that remain un-reverted on main_tip. With `reverted_at` (a proven
     rollback of the batch `b..t`), the tracked commits inside that batch start reverted there and only the
     commits after it can make one live again. `proven` are the picks the rollback proof already placed in the
-    batch, under R on the tip: they are judged with the batch at once, with no check of their own."""
+    batch, under R on the tip: they are judged with the batch at once, with no check of their own. A caller
+    that has already asked whether the batch is live on this tip passes the answer as `batch_live`."""
     if not tracked_shas:
         return []
     proven = proven if reverted_at and batch else set()
-    batch_live: bool | None = None          # after a proven rollback: is any of the batch's change on the tip?
+    # after a proven rollback: is any of the batch's change on the tip? (None until asked)
 
     def batch_is_live() -> bool:
         nonlocal batch_live
@@ -4665,10 +4667,12 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
     return 0
 
 
-def _rollback_proof(repo_root: Path, handoff: dict, tip: str, revert: str, b: str, t: str) -> str:
-    """The rollback commit when `revert` undoes the whole batch `b..t` on `tip`, else BusError: it is on the
-    tip with `t` as its parent, the current attempt's picks are in `b..t`, and it restores every non-generated
-    path (the stamp too) to `b`'s exact bytes and mode."""
+def _rollback_proof(repo_root: Path, handoff: dict, tip: str, revert: str, b: str,
+                    t: str) -> tuple[str, str, str]:
+    """The rollback commit R and the batch's B and T as commit IDs when `revert` undoes the whole batch `b..t`
+    on `tip`, else BusError: R is on the tip with T as its parent, the current attempt's picks are in B..T, and
+    R restores every non-generated path (the stamp too) to B's exact bytes and mode. Every later batch
+    comparison uses these IDs, never the names given, which may be refs that move."""
     revert = _git_output(repo_root, "rev-parse", "--verify", f"{revert}^{{commit}}")
     b = _git_output(repo_root, "rev-parse", "--verify", f"{b}^{{commit}}")
     t = _git_output(repo_root, "rev-parse", "--verify", f"{t}^{{commit}}")
@@ -4691,7 +4695,7 @@ def _rollback_proof(repo_root: Path, handoff: dict, tip: str, revert: str, b: st
                            *_generated_pathspec(repo_root)], capture_output=True, timeout=30)
     if same.returncode != 0:
         raise BusError(f"--rolled-back {revert[:12]} is not the whole batch {b[:12]}..{t[:12]} inverted")
-    return revert
+    return revert, b, t
 
 
 def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
@@ -4762,17 +4766,19 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
     if need_git_check:
         int_shas = [str(s) for s in (handoff_snapshot.get("integrated_shas") or []) if s]
         scanned_tip, ref_to_check = _main_tip(repo_root, lane_map, pinned)
-        reverted_at = (_rollback_proof(repo_root, handoff_snapshot, scanned_tip, rolled_back,
-                                       args.batch_base, args.batch_tip) if rolled_back else None)
+        reverted_at, batch_base, batch_tip = (
+            _rollback_proof(repo_root, handoff_snapshot, scanned_tip, rolled_back, args.batch_base, args.batch_tip)
+            if rolled_back else (None, "", ""))
         # The attempt began at B and the proof settles B..R: only commits after R are left to discover, and
         # with R at the tip there is nothing to discover or replay.
         pre = str(handoff_snapshot.get("pre_integration_main_sha") or "")
-        from_base = bool(reverted_at) and bool(pre) and _is_ancestor(repo_root, args.batch_base, pre) \
-            and _is_ancestor(repo_root, pre, args.batch_tip)    # a later member begins inside the batch
+        from_base = bool(reverted_at) and bool(pre) and _is_ancestor(repo_root, batch_base, pre) \
+            and _is_ancestor(repo_root, pre, batch_tip)    # a later member begins inside the batch
         exact = from_base and scanned_tip == reverted_at
         # A batch path changed after R makes every recorded pick live: refuse before any discovery.
+        # (checked here once; the per-pick scan below reuses the answer)
         if reverted_at and int_shas and scanned_tip != reverted_at and _batch_paths_changed_since(
-                repo_root, args.batch_base, args.batch_tip, reverted_at, scanned_tip,
+                repo_root, batch_base, batch_tip, reverted_at, scanned_tip,
                 set(lane_map.get("generated") or []), int_shas):
             raise BusError(
                 f"integrated commit(s) {[s[:12] for s in int_shas]} still remain un-reverted on main "
@@ -4787,9 +4793,10 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
                 repo_root, tracked_shas, scanned_tip,
                 range_start=str(handoff_snapshot.get("pre_integration_main_sha") or tracked_shas[0]),
                 reverted_at=reverted_at,
-                batch=(args.batch_base, args.batch_tip) if reverted_at else None,
+                batch=(batch_base, batch_tip) if reverted_at else None,
                 generated=set(lane_map.get("generated") or []),
                 proven=set(int_shas) if reverted_at else None,
+                batch_live=False if reverted_at and int_shas else None,
             )
             if live_shas:
                 raise BusError(

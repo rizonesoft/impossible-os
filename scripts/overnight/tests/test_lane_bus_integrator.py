@@ -932,13 +932,44 @@ def test_an_unrelated_commit_after_the_rollback_needs_no_merge_work(four_repo, m
             own_checks.append(args)
         return real_ok(root, *args)
     monkeypatch.setattr(bus, "_git_ok", git_ok)
+    real_live, live_checks = bus._batch_paths_changed_since, []
+
+    def live(*a, **k):
+        live_checks.append(a)
+        return real_live(*a, **k)
+    monkeypatch.setattr(bus, "_batch_paths_changed_since", live)
     monkeypatch.chdir(primary)
     rc = bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "ci", "--reason", "red",
                    "--main-ref", "refs/remotes/origin/main", "--rolled-back", r, "--batch-base", b,
                    "--batch-tip", t, "--attempt", "a1", "--tree", str(wt)])
     assert rc == 0 and merges == [], merges
+    assert len(live_checks) == 1, live_checks                 # the batch's liveness is asked once
     assert not {k[1] for k in keys} & batch_commits, keys     # the proven batch is not hashed again
     assert own_checks == [], own_checks                       # the proof placed the recorded pick already
+
+
+def test_a_batch_ref_that_moves_after_the_proof_does_not_release_the_claim(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, wt, b, _p, t, r = _batch(four_repo)
+    (wt / TODO).write_text("## 1. Sched\n- [x] work `src/kernel/k.c`\n> **Verified:** stamp again\n")
+    git(wt, "add", TODO)                                 # a path only the batch's stamp, not a pick, changed
+    git(wt, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "the stamp again after the rollback")
+    git(primary, "update-ref", "refs/remotes/origin/main", git(wt, "rev-parse", "HEAD").stdout.strip())
+    git(primary, "update-ref", "refs/heads/batch-base", b)
+    real = bus._rollback_proof
+
+    def proof_then_move(*a):
+        out = real(*a)
+        git(primary, "update-ref", "refs/heads/batch-base", t)   # the named base now reads as an empty batch
+        return out
+    monkeypatch.setattr(bus, "_rollback_proof", proof_then_move)
+    monkeypatch.chdir(primary)
+    rc = bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "ci", "--reason", "red",
+                   "--main-ref", "refs/remotes/origin/main", "--rolled-back", r, "--batch-base",
+                   "refs/heads/batch-base", "--batch-tip", t, "--attempt", "a1", "--tree", str(wt)])
+    assert rc == 2
+    hos, claims = _records(four_repo)
+    assert hos[hid]["state"] == "integrating" and _claim(claims, hid)["owner"] == "main"
 
 
 @pytest.mark.parametrize("change", ["mode", "edit"])
