@@ -1729,3 +1729,14 @@ def test_the_narrowing_judge_sees_every_layer_and_too_much_keeps_the_full_scope(
     assert all(x in text for x in ("src/a.c", "src/b.h", "src/c.c", "src/new.c"))
     layers["plain"] = " src/c.c | 1 +\n" * 5000
     assert not g.narrow("round", TODO, 9, tmp_path, "a", "b", ask=ask) and len(shown) == 1
+
+
+
+def test_the_stop_ledger_keeps_the_strongest_level_in_either_order(tmp_path):
+    a = transcript(tmp_path, "a", [("P2", "the same finding", "a.py:1-1")])
+    b = transcript(tmp_path, "b", [("P1", "the same finding", "a.py:1-1")])
+    ra = receipt("round", "a" * 40, "qa", highest="P2", log=a)
+    rb = receipt("round", "a" * 40, "qb", highest="P1", log=b)
+    for wave in ([ra, rb], [rb, ra]):
+        out = g.stop_findings(wave, PIN)
+        assert [(f["title"], f["level"]) for f in out] == [("the same finding", "P1")]

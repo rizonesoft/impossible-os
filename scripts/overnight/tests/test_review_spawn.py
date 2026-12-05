@@ -17,7 +17,6 @@ sys.path.insert(0, str(SCRIPTS))
 import review_pin as rp  # noqa: E402  the scripts directory is put on the path just above
 import review_spawn as rs  # noqa: E402
 rs._sync_real = rs._sync
-rs._owed_real = rs.owed_passes
 
 TODO = "todo/09-test/TODO-01-fixture.md"
 
@@ -72,7 +71,6 @@ def repo(tmp_path, monkeypatch):
     monkeypatch.setattr(rp, "receipt_complete", lambda e: True)
     monkeypatch.setattr(rs, "_sync", lambda root: None)       # the planner is tested on its own
     monkeypatch.setattr(rs.review_gates, "classify", lambda *a, **k: None)   # no judge: every finding is filed
-    monkeypatch.setattr(rs, "owed_passes", lambda *a: [])     # owed passes are tested on their own
     receipt.transcript = transcript
     return tmp_path, receipt
 
@@ -1118,9 +1116,10 @@ def test_an_unanswered_cap_sort_files_every_finding_with_no_redesign(repo, monke
 
 def test_a_finding_is_blamed_at_the_candidate_its_pass_read(repo, monkeypatch):
     root, receipt = repo
-    rows = [receipt("round", "HIGHEST: none\n", head="a" * 40), receipt("round", "HIGHEST: none\n", head="b" * 40),
-            receipt("round", "HIGHEST: none\n", head="c" * 40)]
-    (root / "manifest.jsonl").write_text("\n".join(rows) + "\n")
+    rows = [json.loads(receipt("round", "HIGHEST: none\n", head=h * 40)) for h in "abc"]
+    for r in rows:
+        r["worktree_sha256"] = rp.CLEAN_WORKTREE
+    (root / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
     seen = []
     monkeypatch.setattr(rs.review_gates, "last_fix_lines", lambda root, a, b, *r: seen.append(b) or True)
     hits = rs.in_fix_lines(str(root), root / "manifest.jsonl", TODO, "4",
@@ -1158,13 +1157,39 @@ def test_the_lineage_walk_follows_a_follow_up_into_its_parents_file(repo):
     assert rs.lineage_verdict(lines, 1, [_f(f"n{i}") for i in range(9)], load=load)[1] is not None
 
 
-def test_a_pass_the_section_never_had_is_filed_as_owed(repo, monkeypatch):
+def test_a_recorded_end_binds_a_later_smaller_filing_with_no_child(repo):
     root, receipt = repo
-    monkeypatch.setattr(rs, "owed_passes", rs._owed_real)
-    (root / "manifest.jsonl").write_text(receipt("plan", "HIGHEST: none\n") + "\n" + receipt("round", ROUND) + "\n")
-    owed = rs.owed_passes(root / "manifest.jsonl", TODO, "4")
-    assert [f[0] for f in owed] == ["The performance pass section 4 never had",
-                                    "The completion pass section 4 never had"]
-    assert all(f[1] == rs.OWED for f in owed)
-    ended = _lineage_todo([10, 9, 9]).splitlines()
-    assert rs.lineage_verdict(ended, 4, owed + [_f(f"n{i}") for i in range(8)])[0] == owed   # never dropped
+    text = _lineage_todo([10, 9, 9]).replace("## 4. Thing 4\n\n", "## 4. Thing 4\n\n" + rs.ENDED + " x\n\n", 1)
+    (root / TODO).write_text(text)
+    few = "Findings:\n- [high] P2: A small P2 (src/a.c:1)\nHIGHEST: P2\n"     # 1 < 0.8 * 9: it would shrink
+    (root / "manifest.jsonl").write_text(receipt("round", few) + "\n")
+    assert _run(root, "--cap") == 0
+    assert "A small P2" not in (root / TODO).read_text() and "## 5." not in (root / TODO).read_text()
+
+
+def test_a_finding_rechecked_on_another_candidate_at_the_same_head_is_answered(repo):
+    root, receipt = repo
+    perf = "Findings:\n- [high] P2: The log is copied on every call (src/a.c:3)\nHIGHEST: P2\n"
+    first = json.loads(receipt("performance", perf, head="a" * 40))
+    first["worktree_sha256"] = "1" * 64
+    again = json.loads(receipt("performance", "HIGHEST: none\n", head="a" * 40))
+    again["worktree_sha256"] = "2" * 64
+    (root / "manifest.jsonl").write_text(json.dumps(first) + "\n" + json.dumps(again) + "\n")
+    assert rs.cap_findings(root / "manifest.jsonl", TODO, "4") == []
+    again["worktree_sha256"] = "1" * 64                       # the very same candidate answers nothing
+    (root / "manifest.jsonl").write_text(json.dumps(first) + "\n" + json.dumps(again) + "\n")
+    assert len(rs.cap_findings(root / "manifest.jsonl", TODO, "4")) == 1
+
+
+def test_a_finding_from_a_dirty_candidate_is_left_unattributed(repo, monkeypatch):
+    root, receipt = repo
+    rows = [json.loads(receipt("round", "HIGHEST: none\n", head=h * 40)) for h in "abc"]
+    for r in rows:
+        r["worktree_sha256"] = rp.CLEAN_WORKTREE
+    rows[1]["worktree_sha256"] = "9" * 64
+    (root / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    monkeypatch.setattr(rs.review_gates, "last_fix_lines", lambda *a: True)
+    hits = rs.in_fix_lines(str(root), root / "manifest.jsonl", TODO, "4",
+                           [("x", "P2", "round", "bbbbbbbbb", "src/a.c:3", ""),
+                            ("y", "P2", "round", "ccccccccc", "src/a.c:4", "")])
+    assert hits == {1}

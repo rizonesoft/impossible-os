@@ -126,7 +126,8 @@ def cap_findings(manifest, todo, section):
         if e.get("kind") == "plan":
             continue
         answers = ANSWERED_BY.get(e.get("kind"), set())
-        if any(r.get("kind") in answers and r.get("head") != e.get("head") for r in rows[i + 1:]):
+        if any(r.get("kind") in answers and review_gates.candidate_of(r) != review_gates.candidate_of(e)
+               for r in rows[i + 1:]):
             continue
         out += _findings(e, ("P1", "P2"))
     return _dedupe(out)
@@ -167,14 +168,18 @@ def in_fix_lines(root, manifest, todo, section, findings):
     """The indices of the findings with a location in lines the section's own commits wrote (its oldest complete
     pass's head to its newest): for a follow-up, the lines its fixes added. A blame that cannot run counts as no
     hit (the findings are filed as findings)."""
-    heads = [str(r.get("head", "")) for r in _receipts(manifest, todo, section) if r.get("head")]
+    rows = _receipts(manifest, todo, section)
+    heads = [str(r.get("head", "")) for r in rows if r.get("head")]
     if len(heads) < 2 or heads[0] == heads[-1]:
         return set()
+    # A pass that read staged or working changes gave line numbers of bytes no commit holds: those are left
+    # unattributed (counted as no hit), never blamed at the commit.
+    dirty = {str(r.get("head", "")) for r in rows if not _clean_candidate(root, r)}
     hits = set()
     for i, f in enumerate(findings):
         # A finding's line numbers are those of the candidate its pass read (its receipt head), not the newest.
         at = next((h for h in heads if f[3] and h.startswith(f[3])), None)
-        if at is None or at == heads[0]:
+        if at is None or at == heads[0] or at in dirty:
             continue
         for path, a, b in _loc_ranges(f[4]):
             try:
@@ -184,6 +189,17 @@ def in_fix_lines(root, manifest, todo, section, findings):
             except Exception:  # noqa: BLE001  fail-direction: an unread blame files the finding as a finding
                 continue
     return hits
+
+
+def _clean_candidate(root, receipt):
+    """Whether a pass read exactly its head commit: a clean working tree and an index equal to the head's tree."""
+    if receipt.get("worktree_sha256") != review_pin.CLEAN_WORKTREE:
+        return False
+    index = receipt.get("index_tree")
+    if not index:
+        return True
+    tree = review_gates.git(root, "rev-parse", "%s^{tree}" % receipt.get("head"))
+    return tree is not None and tree.strip() == index
 
 
 def sort_digest(findings):
@@ -223,16 +239,6 @@ def cap_sort(root, manifest, todo, section, findings, ask=None, parent=None):
                         "Run a plan pass naming the mechanism on a `Redesign of:` line before fixing any finding")
             return [redesign] + list(findings), None
     return findings, None
-
-
-def owed_passes(manifest, todo, section):
-    """Items for each pass kind the section never completed (plan, round, performance, and completion or
-    reconciliation): past the ceiling no pass can run, so each is moved to the follow-up, the item the stamp asks
-    for. A pass that ran but does not cover the candidate is still named by the stamp gate itself."""
-    kinds = {e.get("kind") for e in _receipts(manifest, todo, section)}
-    want = [("plan",), ("round",), ("performance",), ("completion", "reconciliation")]
-    return [(f"The {k[0]} pass section {section} never had", OWED, "cap", "", "",
-             f"Run the {k[0]} pass on this follow-up's candidate") for k in want if not kinds & set(k)]
 
 
 def section_deep(root, manifest, todo, section):
@@ -300,7 +306,6 @@ ENDED = "**Lineage ended:**"
 SORTED = "**Smart exit:**"
 CAP_SORT_SECS = 90  # the judge's sort budget: inside the dispatcher's 150 s, so the unsorted fallback still files
 REDESIGN = "redesign"
-OWED = "owed"                   # an owed pass: moved to the follow-up, never a finding and never dropped
 
 
 def _parent(lines, s, e):
@@ -367,17 +372,17 @@ def sibling_loader(root, todo):
 
 def lineage_verdict(lines, n, findings, deep=False, load=None):
     """(findings to file, note) for a new follow-up generation of section n. The note is None while the lineage
-    may grow; otherwise it records why it ended, and only the P1 findings and the owed passes are kept (a P1
-    always files; an owed pass is moved, never dropped)."""
+    may grow; otherwise it records why it ended, and only the P1 findings are kept (a P1 always files). Owed
+    passes are the stamp gate's own items, apart from findings."""
     counts = [c for _k, c in generations(lines, n, load)]
-    counts.append(sum(1 for f in findings if f[1] in ("P1", "P2", "")))       # redesign and owed are no findings
+    counts.append(sum(1 for f in findings if f[1] in ("P1", "P2", "")))       # a redesign item is no finding
     streak = 0
     for prev, cur in zip(counts, counts[1:]):
         streak = streak + 1 if cur > SHRINK * prev else 0
     allowance = DEEP_ALLOWANCE if deep else ALLOWANCE
     if streak <= allowance:
         return findings, None
-    kept = [f for f in findings if f[1] in ("P1", OWED)]
+    kept = [f for f in findings if f[1] == "P1"]
     note = (f"{ENDED} generations {' > '.join(str(c) for c in counts)} blocking findings; {streak} in a row did not "
             f"shrink by {round((1 - SHRINK) * 100)}% (allowance {allowance}), so only P1 findings file "
             f"({len(kept)} of {len(findings)}).")
@@ -1003,12 +1008,12 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run, deep=False)
         return "nothing to file: every finding is already an open item"
     noted = False
     recorded = any(b.startswith(ENDED) for b in lines[own[0]:own[1]])
-    if mode in ("cap", "stop") and not into_section and follow and recorded:
-        # The lineage already ended here and its terminal follow-up exists: a retry or a later filing adds only
-        # what the end keeps, never the findings it dropped.
-        new = [f for f in new if f[1] in ("P1", OWED)]
+    if mode in ("cap", "stop") and not into_section and recorded:
+        # The lineage already ended here: a retry or a later filing adds only what the end keeps (a P1), wherever
+        # its terminal follow-up is or whether there is one, and never recounts the streak.
+        new = [f for f in new if f[1] == "P1"]
         if not new:
-            return f"nothing filed: the lineage of section {n} ended and its terminal follow-up holds what it keeps"
+            return f"nothing filed: the lineage of section {n} ended, so only a P1 is still filed"
     elif mode in ("cap", "stop") and not follow and not into_section:
         # A new follow-up is a new generation of the lineage; joining an open one is not (a stop and a cap filing
         # into the same child are one generation).
@@ -1100,7 +1105,8 @@ def main(argv=None):
             if sorted_note:
                 note_section(a.root, a.todo, a.section, sorted_note, a.dry_run)
                 print(f"review_spawn: {sorted_note}")
-            findings = list(findings) + owed_passes(a.manifest, a.todo, a.section)
+            if sorted_note:
+                return 0
         else:
             findings = gap_findings(a.transcript, a.gaps, a.head)
         deep = section_deep(a.root, a.manifest, a.todo, a.section) if findings and a.cap else False

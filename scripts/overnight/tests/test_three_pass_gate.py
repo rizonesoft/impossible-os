@@ -216,9 +216,12 @@ def test_a_section_that_spent_the_pass_cap_needs_no_clean_round(tmp_path):
     assert not ok and "performance ended at P2" in why, why
 
 
-def test_a_section_that_spent_pass_cap_and_closing_cap_needs_no_clean_pass(tmp_path):
+def test_a_section_that_spent_pass_cap_and_closing_cap_needs_no_clean_pass(tmp_path, monkeypatch):
     """Operator, 2026-11-29: past pass_cap + closing_cap the dispatcher refuses every pass, so the stamp no
     longer needs any pass to be clean; each must still be complete and on this history."""
+    import review_spawn
+    # These receipts carry no transcript: the open finding is section 8's own `item`, once 8 is the follow-up.
+    monkeypatch.setattr(review_spawn, "cap_findings", lambda *a: [("item", "P2", "round", "abc", "", "")])
     root, h = _history(tmp_path)
     cap, closing = gate._caps(root)
     assert closing > 0
@@ -240,10 +243,12 @@ def test_a_section_that_spent_pass_cap_and_closing_cap_needs_no_clean_pass(tmp_p
     assert not ok and "no checked, complete receipt" in why, why  # a pass with no verdict still holds it
 
 
-def test_past_the_ceiling_a_pass_that_never_ran_is_owed_to_the_follow_up(tmp_path):
+def test_past_the_ceiling_a_pass_that_never_ran_is_owed_to_the_follow_up(tmp_path, monkeypatch):
     """2026-11-29: the cap fell from 55 to 20 under a section that had spent 30 passes on rounds read on
     uncommitted changes and never reached performance or completion. Past the ceiling no pass can run, so each
     such pass is moved to the follow-up section, which must name it; it is never dropped."""
+    import review_spawn
+    monkeypatch.setattr(review_spawn, "cap_findings", lambda *a: [])   # these receipts carry no transcript
     root, h = _history(tmp_path)
     cap, closing = gate._caps(root)
     spent = "".join(json.dumps(_receipt("round", h["build"], 0, highest="P2", jobId=f"spent:{i}")) + "\n" for i in range(cap + closing))
@@ -1005,10 +1010,12 @@ def test_an_exhausted_stamp_reads_its_follow_up_once(tmp_path, monkeypatch):
     assert len(calls) == 1
 
 
-def test_past_the_ceiling_an_off_history_plan_is_owed_to_the_follow_up(tmp_path):
+def test_past_the_ceiling_an_off_history_plan_is_owed_to_the_follow_up(tmp_path, monkeypatch):
     """Completion pass of section 77: a rebase that left the checked plan's head off history after the last slot
     was spent made the stamp impossible: the plan was rejected as cross-branch, and the dispatcher refuses a
     replacement past the ceiling. A plan confirmed off history is owed to the follow-up like any other pass."""
+    import review_spawn
+    monkeypatch.setattr(review_spawn, "cap_findings", lambda *a: [])   # these receipts carry no transcript
     root, h = _history(tmp_path)
     cap, closing = gate._caps(root)
     spent = "".join(json.dumps(_receipt("round", h["build"], 0, highest="P2", jobId=f"spent:{i}")) + "\n" for i in range(cap + closing))
@@ -1362,6 +1369,19 @@ def test_an_unrelated_follow_up_item_does_not_stand_for_an_open_cap_finding(tmp_
     monkeypatch.setattr(review_spawn, "cap_findings", lambda *a: [("An earlier P2", "P2", "round", "abc", "", "")])
     gate._FOLLOW_UP_CACHE.clear()
     assert gate._follow_up_issue(root, TODO, "7") == []
+    # A parent item of the same title is no filing in the follow-up.
+    todo.write_text(todo.read_text().replace("- [x] item\n", "- [x] item\n- [x] Only in the parent\n", 1))
+    _git(root, "add", "-A")
+    monkeypatch.setattr(review_spawn, "cap_findings", lambda *a: [("Only in the parent", "P2", "round", "abc", "", "")])
+    gate._FOLLOW_UP_CACHE.clear()
+    assert gate._follow_up_issue(root, TODO, "7")
+
+    def unreadable(*a):
+        raise review_spawn.review_gates.Indeterminate("a transcript is gone")
+    monkeypatch.setattr(review_spawn, "cap_findings", unreadable)
+    gate._FOLLOW_UP_CACHE.clear()
+    why = gate._follow_up_issue(root, TODO, "7")
+    assert why and "could not be read" in why[0]
 
 
 def test_a_recorded_lineage_end_binds_its_terminal_follow_up(tmp_path, monkeypatch):
@@ -1380,3 +1400,14 @@ def test_a_recorded_lineage_end_binds_its_terminal_follow_up(tmp_path, monkeypat
     monkeypatch.setattr(review_spawn, "cap_findings", lambda *a: found)
     gate._FOLLOW_UP_CACHE.clear()
     assert gate._follow_up_issue(root, TODO, "7") == []
+
+
+
+def test_the_stamp_walks_ancestor_files_as_the_index_holds_them(tmp_path):
+    root, _h = _history(tmp_path)
+    other = root / "todo/00-x/TODO-02-y.md"
+    other.write_text("# y\n\n## 3. Three\n\n- [ ] staged\n")
+    _git(root, "add", "-A")
+    other.write_text("# y\n\n## 3. Three\n\n- [ ] unstaged edit\n")
+    load = gate._staged_sibling_loader(root, TODO)
+    assert "- [ ] staged" in load("TODO-02-y.md")

@@ -840,20 +840,27 @@ def stop_findings(receipts, pin):
     """The open blocking findings a stop leaves, one per title across `receipts` (the wave that stopped), each a
     dict with the fields review_spawn files: title, level, kind, head, loc, rec. Raises Indeterminate when a
     receipt cannot be read."""
-    out, seen = [], set()
+    out, at = [], {}
+    rank = {"P1": 0, "P2": 1, "P3": 2}
     for r in receipts:
         for f in findings_strict(r):
             title = SCOPE_TAG_RE.sub("", f["title"]).rstrip(".").strip()
-            if not review_pin.blocks(pin, f["level"]) or title.lower() in seen:
+            if not review_pin.blocks(pin, f["level"]):
                 continue
-            seen.add(title.lower())
+            # One entry per title, at the strongest level any pass of the wave declared it.
+            if title.lower() in at and rank.get(f["level"], 9) >= rank.get(out[at[title.lower()]]["level"], 9):
+                continue
             body = f["body"]
             rec = body[body.index("Recommendation:") + len("Recommendation:"):].strip() \
                 if "Recommendation:" in body else ""
             loc = ", ".join("%s:%d" % (p, a) + ("-%d" % b if b != a else "") for p, a, b in f["locs"])
-            out.append({"title": title, "level": f["level"], "kind": r.get("kind", ""),
-                        "head": str(r.get("head", ""))[:9], "loc": loc, "rec": rec[:600],
-                        "body": body[:BODY_CHARS * 3]})
+            entry = {"title": title, "level": f["level"], "kind": r.get("kind", ""),
+                     "head": str(r.get("head", ""))[:9], "loc": loc, "rec": rec[:600], "body": body[:BODY_CHARS * 3]}
+            if title.lower() in at:
+                out[at[title.lower()]] = entry
+            else:
+                at[title.lower()] = len(out)
+                out.append(entry)
     return out
 
 
