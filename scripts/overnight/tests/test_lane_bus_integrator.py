@@ -511,8 +511,9 @@ def test_an_old_rollback_proof_rejects_neither_a_ready_handoff_nor_its_next_atte
     assert _claim(claims, hid)["owner"] == "main" and not hos[hid].get("reject_seq")
 
 
-def test_done_records_independent_copies_landed_in_the_other_order(four_repo):
-    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+def _two_commit_handoff(fx, prefix: str) -> tuple[str, list[str]]:
+    """A reviewed handoff of two independent worker commits (k.c, then u.c): (handoff id, [first, second])."""
+    primary, wt1 = fx["primary"], fx["lane-1"]
     bus_cmd(primary, "beat", "lane-1", "--pid", str(fl.os.getpid()), "--task", "w1")
     bus_cmd(primary, "assign", "lane-1", "--todo", TODO, "--section", "1", "--paths", "src/kernel/k.c,user/u.c")
     base = git(wt1, "rev-parse", "HEAD").stdout.strip()
@@ -522,11 +523,16 @@ def test_done_records_independent_copies_landed_in_the_other_order(four_repo):
         git(wt1, "add", rel)
         git(wt1, "-c", "core.hooksPath=/dev/null", "commit", "-qm", f"change {rel}")
         shas.append(git(wt1, "rev-parse", "HEAD").stdout.strip())
-    rec = fl.write_astra_receipts(wt1, TODO, 1, base, shas[-1], prefix="ord", absolute_logs=True)
+    rec = fl.write_astra_receipts(wt1, TODO, 1, base, shas[-1], prefix=prefix, absolute_logs=True)
     r = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", shas[-1], "--astra-receipts", rec,
                 "--summary", "two commits", check=False)
     assert r.returncode == 0, r.stderr
-    hid = json.loads(r.stdout)["handoff"]["handoff_id"]
+    return json.loads(r.stdout)["handoff"]["handoff_id"], shas
+
+
+def test_done_records_independent_copies_landed_in_the_other_order(four_repo):
+    primary = four_repo["primary"]
+    hid, shas = _two_commit_handoff(four_repo, "ord")
     _main_commit(primary, "docs/other.md", "# main moved on\n")
     bus_cmd(primary, "integrate-begin", hid)
     second = _pick(primary, shas[1])
@@ -598,21 +604,8 @@ def test_an_archived_attempt_is_stale_before_any_state_check(four_repo):
 
 
 def test_done_records_every_copy_when_only_some_picks_were_recorded(four_repo):
-    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
-    bus_cmd(primary, "beat", "lane-1", "--pid", str(fl.os.getpid()), "--task", "w1")
-    bus_cmd(primary, "assign", "lane-1", "--todo", TODO, "--section", "1", "--paths", "src/kernel/k.c,user/u.c")
-    base = git(wt1, "rev-parse", "HEAD").stdout.strip()
-    shas = []
-    for rel, text in (("src/kernel/k.c", "int k(void) { return 7; }\n"), ("user/u.c", "int u(void) { return 7; }\n")):
-        (wt1 / rel).write_text(text)
-        git(wt1, "add", rel)
-        git(wt1, "-c", "core.hooksPath=/dev/null", "commit", "-qm", f"change {rel}")
-        shas.append(git(wt1, "rev-parse", "HEAD").stdout.strip())
-    rec = fl.write_astra_receipts(wt1, TODO, 1, base, shas[-1], prefix="part", absolute_logs=True)
-    r = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", shas[-1], "--astra-receipts", rec,
-                "--summary", "two commits", check=False)
-    assert r.returncode == 0, r.stderr
-    hid = json.loads(r.stdout)["handoff"]["handoff_id"]
+    primary = four_repo["primary"]
+    hid, shas = _two_commit_handoff(four_repo, "part")
     _main_commit(primary, "docs/other.md", "# main moved on\n")
     bus_cmd(primary, "integrate-begin", hid)
     first = _pick(primary, shas[0])
@@ -621,3 +614,77 @@ def test_done_records_every_copy_when_only_some_picks_were_recorded(four_repo):
     bus_cmd(primary, "integrate-done", hid, "--main-sha", second)
     hos, _claims = _records(four_repo)
     assert hos[hid]["landing_commits"] == [first, second]
+
+
+def test_a_fast_forward_landing_records_every_worker_commit(four_repo):
+    primary = four_repo["primary"]
+    hid, shas = _two_commit_handoff(four_repo, "ff")
+    bus_cmd(primary, "integrate-begin", hid)
+    git(primary, "-c", "core.hooksPath=/dev/null", "merge", "-q", "--ff-only", shas[1])
+    bus_cmd(primary, "integrate-record", hid, "--shas", shas[0])           # only the first was recorded
+    bus_cmd(primary, "integrate-done", hid, "--main-sha", shas[1])
+    assert _records(four_repo)[0][hid]["landing_commits"] == shas
+
+
+def test_a_stale_runner_import_is_told_it_is_stale_before_the_chain_is_judged(four_repo):
+    primary = four_repo["primary"]
+    hid, _base, head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+    path = four_repo["state"] / "impossible-os" / "lanes" / "bus" / "handoffs.json"
+    data = json.loads(path.read_text())
+    data["handoffs"][hid]["review_carry"] = False              # a chain that would not transfer
+    path.write_text(json.dumps(data))
+    r = bus_cmd(primary, "integrate-import", hid, check=False)
+    assert r.returncode == 67 and "held by the integrator" in r.stderr, r.stderr
+    r = bus_cmd(primary, "integrate-import", hid, "--tree", str(wt), "--attempt", "a1", check=False)
+    assert r.returncode == 66, r.stderr                         # the integrator itself is told the chain is out
+
+
+def test_an_old_done_does_not_rewrite_the_next_attempt_s_landing(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, _base, head = _handoff(four_repo)
+    bus_cmd(primary, "integrate-begin", hid)                      # runner-1
+    first = _pick(primary, head)
+    path = four_repo["state"] / "impossible-os" / "lanes" / "bus" / "handoffs.json"
+    real_lock, entries = bus.lanes.bus_lock, [0]
+
+    def racing_lock():
+        if sys._getframe(1).f_code.co_name == "cmd_integrate_done":
+            entries[0] += 1
+            if entries[0] == 2:                    # between done's verification and its final write
+                bus_cmd(primary, "integrate-requeue", hid, "--attempt", "runner-1")
+                bus_cmd(primary, "integrate-begin", hid)                  # runner-2 lands at another commit
+                data = json.loads(path.read_text())
+                data["handoffs"][hid].update(state="landed", main_sha="b" * 40, landing_commits=["b" * 40],
+                                             landing_mode="verified", notified_at=None)
+                path.write_text(json.dumps(data))  # and stops after its first durable write
+        return real_lock()
+    monkeypatch.setattr(bus.lanes, "bus_lock", racing_lock)
+    monkeypatch.chdir(primary)
+    rc = bus.main(["--repo-root", str(primary), "integrate-done", hid, "--main-sha", first])
+    monkeypatch.setattr(bus.lanes, "bus_lock", real_lock)
+    assert rc == 67 and entries[0] == 2
+    ho = _records(four_repo)[0][hid]
+    assert ho["main_sha"] == "b" * 40 and ho["landing_commits"] == ["b" * 40] and ho["attempt"] == "runner-2"
+
+
+def test_an_old_proof_does_not_rewrite_the_next_attempt_s_rejection(four_repo, monkeypatch):
+    primary = four_repo["primary"]
+    hid, wt, b, _p, t, r = _batch(four_repo)
+    bus_cmd(primary, "integrate-requeue", hid, "--attempt", "a1")
+    git(wt, "reset", "-q", "--hard", r)
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a2", "--base", r)
+    real = _fail_after(monkeypatch, 1)                     # reject of a2 stops after its first write
+    monkeypatch.chdir(primary)
+    with pytest.raises(Killed):
+        bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "verify", "--reason",
+                  "a2 broke the build"])
+    _restore(monkeypatch, real)
+    res = _reject(primary, hid, r, b, t)                         # the delayed rejection of a1
+    assert res.returncode == 67, res.stderr
+    bus_cmd(primary, "integrate-reject", hid, "--stage", "ci", "--reason", "something else")   # finishing a2's
+    ho = _records(four_repo)[0][hid]
+    assert ho["state"] == "rejected" and ho["reject_reason"] == "a2 broke the build"
+    assert ho["reject_stage"] == "verify"
