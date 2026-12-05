@@ -1715,6 +1715,23 @@ def test_the_report_s_tip_read_starts_the_scan_clock(fx, monkeypatch):
         == (set(), {"A": integrate.TIP_TIMED_OUT})
 
 
+def test_main_s_change_after_a_path_s_last_pick_is_not_between_its_picks(fx):
+    repo = fx["repo"]
+    lines = [f"line {i}\n" for i in range(1, 10)]
+    commit(repo, {"src/one.c": "".join(lines)}, "base")
+    pre = git(repo, "rev-parse", "main")
+    base_text = "".join(lines)
+    first = commit(repo, {"src/tmp.c": "t\n"}, "integrate H part 1: add")
+    git(repo, "rm", "-q", "src/tmp.c")
+    second = commit(repo, {}, "integrate H part 2: remove")
+    commit(repo, {"src/tmp.c": "runner's own\n"}, "runner: its own file at that path")
+    lines[3] = "worker edit 4\n"
+    third = commit(repo, {"src/one.c": "".join(lines)}, "integrate H part 3")
+    commit(repo, {"src/one.c": base_text}, "supervisor: restores the source")
+    _publish(repo)
+    assert _outcomes(repo, {"H": _landed(pre, third, first, second, third)}) == ({"H"}, {})
+
+
 def test_an_undecided_landing_is_its_own_unresolved_row(fx):
     records = [_obs(f"h{i}", "land") for i in range(10)]
     hos = {}

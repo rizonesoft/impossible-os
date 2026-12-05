@@ -949,6 +949,15 @@ Section 20 (The scripted integrator's shadow cycle) stopped its review chain (th
   - Recommendation: Add the bus-to-report mode contract to section 26. Recognize `adapted`, `ancestor+adapted`, and `cherry-pick+adapted` in both comparison branches. Exercise a bus-produced adapted mode at the ten-handoff threshold.
   - Fixed: every mode the bus writes ending in `adapted` is an adapted landing in both comparison branches (`test_every_adapted_mode_the_bus_writes_is_an_adapted_landing`).
 
+- [x] An outside edit after a path’s last pick can hide a full rollback
+  - P2, reconciliation pass at `8e14dd79b`, `scripts/overnight/integrate.py:918-923`
+  - Recommendation: Record a break only when an outside change falls between two picks that both touch that path. Track the preceding touching pick and emit the break when the next one arrives. Cover the three-pick history in `landing_outcomes` and assert that the handoff is `undone`.
+  - Fixed: a break is recorded only for an outside change between two picks that touch the path (`test_main_s_change_after_a_path_s_last_pick_is_not_between_its_picks`).
+- [x] Section 29 attributes the late plan finding to an earlier repair
+  - P3, reconciliation pass at `8e14dd79b`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1025-1032`
+  - Recommendation: Attribute `bb501aed4` and its named regressions to the four stopped-round findings. Identify the fifth item separately as the late plan requirement.
+  - Fixed: section 29's introduction attributes `bb501aed4` to the four stopped-round findings and names the fifth as the late plan pass's requirement.
+
 ## 27. The lane bus serves an integrator checkout
 
 > **Spawned-by:** section 24 (split)
@@ -1022,10 +1031,10 @@ Implements the build half of [§24](#24-the-scripted-integrator-lands-live-batch
 
 > **User impact:** the shadow record infers each landing's outcome from content with its own rules, narrowed in `bb501aed4` without a round reading them; until the bus's survival check replaces them, a landing they misjudge can still pass or block the trial.
 
-Section 26 (Section 20's open findings) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case. Each was answered in `bb501aed4` (tests named below), but two rounds in a row found the class again in the record's own inference (`_path_state`, `_worker_copies` in `scripts/overnight/integrate.py`), so the fix here replaces that inference rather than adding cases.
+Section 26 (Section 20's open findings) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case. The four stopped-round findings (execute bit, reused pathname, repeated patches, unreadable blob) were answered in `bb501aed4` (tests named on each), but two rounds in a row found the class again in the record's own inference (`_path_state`, `_worker_copies` in `scripts/overnight/integrate.py`), so the fix here replaces that inference rather than adding cases.
 
 - [ ] The record judges each observed landing with the bus's own survival check against the pinned fetched tip (section 27's `--main-ref`), replacing `_path_state` and `_worker_copies`
-  - One rule for whether a landing stands, shared by `integrate-done` and the record; its undecided outcomes stay per-handoff unresolved rows. The four items below are its regressions.
+  - One rule for whether a landing stands, shared by `integrate-done` and the record; its undecided outcomes stay per-handoff unresolved rows. The four stopped-round items below are its regressions; the item after this one is a requirement the late plan pass at `1ab7cf451` set for the check itself, with no implementation yet.
 
 - [ ] The proposed shared survival check can approve an adapted edit that was later removed
   - P2, plan pass at `1ab7cf451`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1022-1023`

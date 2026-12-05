@@ -900,8 +900,8 @@ def _net_change(repo: Path, picks: list[str]) -> dict[str, list[tuple]]:
 
 
 def _touched_between(repo: Path, picks: list[str], paths: list[str]) -> dict[str, set[str]]:
-    """For each of these paths another commit changed between the first pick and the last, the picks that
-    follow such a change of it (where its steps break): one history query for the landing, oldest first, read
+    """For each of these paths another commit changed between two picks that touch it, the picks that follow
+    such a change of it (where its steps break): one history query for the landing, oldest first, read
     from git's own history rather than inferred from matching entries (main can delete and recreate identical
     bytes). Unreadable history is undecided."""
     if not paths or len(picks) < 2:
@@ -911,16 +911,18 @@ def _touched_between(repo: Path, picks: list[str], paths: list[str]) -> dict[str
             check=False)
     if r.returncode != 0:
         raise _Undecided("cannot read the history between its commits")
-    mine, pending, breaks = set(picks), set(), {}
+    mine, picked, pending, breaks = set(picks), set(), set(), {}
     for entry in r.stdout.split("\x01")[1:]:          # \x01<sha>\0\n<path>\0<path>\0...
         sha, _, names = entry.partition("\0")
         for name in (x for x in names.lstrip("\n").split("\0") if x):
             if sha not in mine:
-                pending.add(name)
-                breaks.setdefault(name, set())
-            elif name in pending:
-                pending.discard(name)
-                breaks[name].add(sha)
+                if name in picked:                     # only a change after a pick of it can sit between two
+                    pending.add(name)
+            else:
+                picked.add(name)
+                if name in pending:
+                    pending.discard(name)
+                    breaks.setdefault(name, set()).add(sha)
     return breaks
 
 
