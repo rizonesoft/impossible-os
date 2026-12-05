@@ -1040,7 +1040,7 @@ Implements the bus half of [§24](#24-the-scripted-integrator-lands-live-batches
 - [x] A record started under one attempt can write picks into the next
   - P2, plan pass at `de97a5b8b`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:979-980`
   - Recommendation: Bind record and import to the active attempt ID and checkout, and compare that identity again under the bus lock before publishing. Test a record paused after validation, followed by a fresh runner begin, then resume the old record and assert the runner range stays empty.
-  - Fixed: record and import bind to the attempt id and checkout and compare them again under the bus lock; a stale record exits 75 and writes nothing (tested).
+  - Fixed: record and import bind to the attempt id and checkout and compare them again under the bus lock; a stale record exits 67 and writes nothing (tested).
 - [x] A partial rollback can pass the singleton rejection proof
   - P2, plan pass at `de97a5b8b`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:984`
   - Recommendation: Verify R against the complete journaled batch delta, including stamp and generated paths, before initializing replay. Add a negative case in which R undoes the worker pick but leaves the stamp intact.
@@ -1056,6 +1056,19 @@ Implements the bus half of [§24](#24-the-scripted-integrator-lands-live-batches
 - [x] Commit: `"lanes: the bus serves an integrator checkout"`
 
 **Test checkpoint:** on a fixture bus with two worktrees whose HEADs differ, begin, record and import succeed against the candidate tree and publish into main's manifest; a requeue killed between its writes ends ready and worker-owned after the real reaper; a second attempt starts with a clean range.
+
+- [x] [plan-delivery] Reverting the rollback can still leave the handoff marked rejected
+  - P2, completion pass at `22cca643a`, `scripts/lane_bus.py:3166-3175`
+  - Recommendation: Track reapplication of the proven whole-batch delta during replay. Extend the singleton fixture by reverting R in one commit, pinning main to that commit, and asserting rejection fails without changing the claim.
+  - Fixed: the replay after a proven rollback treats R's reverse patch as the batch made live again and R's own patch as undone again (test: `test_a_commit_that_reverts_the_rollback_makes_the_batch_live_again`).
+- [x] [plan-delivery] A delayed terminal call can bind to its successor's attempt
+  - P2, completion pass at `22cca643a`, `scripts/lane_bus.py:4352-4356`
+  - Recommendation: Bind integrator terminal calls to the caller's expected attempt and checkout at entry, then retain the final-lock comparison. Preserve the legacy runner form for runner-owned attempts. Test delivery of A's terminal command after B has already begun.
+  - Fixed: rollback-begin, done and reject take `--tree`/`--attempt` and bind at their first read (`_bind_terminal`); the runner form stays for runner attempts (test: `test_a_terminal_call_delivered_after_the_next_attempt_began_is_stale`).
+- [x] [record] The checked-off record gives the wrong stale-attempt exit code
+  - P3, completion pass at `22cca643a`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1043`
+  - Recommendation: Change the recorded exit code to 67 and reserve 75 for retryable contention or a transient change.
+  - Fixed: the item now says 67.
 
 ## 28. The integrator builds stamped live candidates
 

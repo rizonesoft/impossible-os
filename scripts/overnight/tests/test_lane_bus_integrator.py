@@ -275,7 +275,7 @@ def _batch(fx, *, partial: bool = False):
 def _reject(primary, hid, r, b, t, attempt="a1"):
     return bus_cmd(primary, "integrate-reject", hid, "--stage", "ci", "--reason", "red", "--main-ref",
                    "refs/remotes/origin/main", "--rolled-back", r, "--batch-base", b, "--batch-tip", t,
-                   "--attempt", attempt, check=False)
+                   "--attempt", attempt, "--tree", str(primary.parent / "integrator"), check=False)
 
 
 def test_a_singleton_rolled_back_on_the_published_tip_is_rejected(four_repo):
@@ -283,7 +283,7 @@ def test_a_singleton_rolled_back_on_the_published_tip_is_rejected(four_repo):
     hid, _wt, b, _p, t, r = _batch(four_repo)
     # Without the proof the pick reads live: the aggregate rollback is not the pick's own inverse.
     plain = bus_cmd(primary, "integrate-reject", hid, "--stage", "ci", "--reason", "red", "--main-ref",
-                    "refs/remotes/origin/main", check=False)
+                    "refs/remotes/origin/main", "--tree", str(_wt), "--attempt", "a1", check=False)
     assert plain.returncode == 2 and "un-reverted" in plain.stderr, plain.stderr
     res = _reject(primary, hid, r, b, t)
     assert res.returncode == 0, res.stderr
@@ -559,7 +559,8 @@ def test_rollback_begin_does_not_roll_back_the_attempt_that_replaced_the_scanned
         return out
     monkeypatch.setattr(bus, "_matching_handoff_commits_on_tip", scan)
     monkeypatch.chdir(primary)
-    rc = bus.main(["--repo-root", str(primary), "integrate-rollback-begin", hid, "--stage", "ci", "--reason", "red"])
+    rc = bus.main(["--repo-root", str(primary), "integrate-rollback-begin", hid, "--stage", "ci", "--reason", "red",
+                   "--tree", str(wt), "--attempt", "a1"])
     assert rc == 67
     hos, _claims = _records(four_repo)
     assert hos[hid]["state"] == "integrating" and hos[hid]["attempt"] == "a2" and hos[hid]["integrated_shas"] == []
@@ -680,7 +681,7 @@ def test_an_old_proof_does_not_rewrite_the_next_attempt_s_rejection(four_repo, m
     monkeypatch.chdir(primary)
     with pytest.raises(Killed):
         bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "verify", "--reason",
-                  "a2 broke the build"])
+                  "a2 broke the build", "--tree", str(wt), "--attempt", "a2"])
     _restore(monkeypatch, real)
     res = _reject(primary, hid, r, b, t)                         # the delayed rejection of a1
     assert res.returncode == 67, res.stderr
@@ -731,7 +732,7 @@ def test_a_proven_rollback_at_the_tip_walks_nothing_after_it(four_repo, monkeypa
     monkeypatch.chdir(primary)
     rc = bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "ci", "--reason", "red",
                    "--main-ref", "refs/remotes/origin/main", "--rolled-back", r, "--batch-base", b,
-                   "--batch-tip", t, "--attempt", "a1"])
+                   "--batch-tip", t, "--attempt", "a1", "--tree", str(_wt)])
     assert rc == 0
     assert walks == [] and len(keys) == len(set(keys)), (walks, keys)
     assert _records(four_repo)[0][hid]["state"] == "rejected"
@@ -812,3 +813,45 @@ def test_an_adapted_landing_reads_its_commits_in_one_walk(four_repo, monkeypatch
     monkeypatch.setattr(bus, "_git_bytes", git_bytes)
     got = bus._resolution_commits(primary, pre, tip, {"src/kernel/k.c"})
     assert got == [git(primary, "rev-parse", "main~1").stdout.strip()] and calls == ["log"], (got, calls)
+
+
+def test_a_commit_that_reverts_the_rollback_makes_the_batch_live_again(four_repo):
+    primary = four_repo["primary"]
+    hid, wt, b, _p, t, r = _batch(four_repo)
+    git(wt, "-c", "core.hooksPath=/dev/null", "revert", "--no-edit", r)     # pick and stamp back, in one commit
+    x = git(wt, "rev-parse", "HEAD").stdout.strip()
+    git(primary, "update-ref", "refs/remotes/origin/main", x)
+    res = _reject(primary, hid, r, b, t)
+    assert res.returncode == 2 and "un-reverted" in res.stderr, res.stderr
+    hos, claims = _records(four_repo)
+    assert hos[hid]["state"] == "integrating" and _claim(claims, hid)["owner"] == "main"
+    git(wt, "-c", "core.hooksPath=/dev/null", "revert", "--no-edit", x)     # and undone once more
+    git(primary, "update-ref", "refs/remotes/origin/main", git(wt, "rev-parse", "HEAD").stdout.strip())
+    assert _reject(primary, hid, r, b, t).returncode == 0
+    assert _records(four_repo)[0][hid]["state"] == "rejected"
+
+
+def test_a_terminal_call_delivered_after_the_next_attempt_began_is_stale(four_repo):
+    primary = four_repo["primary"]
+    hid, _base, head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+    bus_cmd(primary, "integrate-requeue", hid, "--attempt", "a1")
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a2", "--base", tip)
+    a1 = ["--tree", str(wt), "--attempt", "a1"]
+    for verb, extra in (("integrate-reject", ["--stage", "verify", "--reason", "late"]),
+                        ("integrate-done", ["--main-sha", tip]),
+                        ("integrate-rollback-begin", ["--stage", "ci", "--reason", "late"])):
+        for who in (a1, []):                       # the integrator's delayed call, and the runner's
+            r = bus_cmd(primary, verb, hid, *extra, *who, check=False)
+            assert r.returncode == 67, (verb, who, r.stderr)
+    r = bus_cmd(primary, "integrate-reject", hid, "--stage", "verify", "--reason", "x", "--attempt", "a2",
+                check=False)
+    assert r.returncode == 2 and "name its --tree" in r.stderr, r.stderr
+    hos, claims = _records(four_repo)
+    assert hos[hid]["state"] == "integrating" and hos[hid]["attempt"] == "a2"
+    assert _claim(claims, hid)["owner"] == "main" and not hos[hid].get("reject_reason")
+    bus_cmd(primary, "integrate-reject", hid, "--stage", "verify", "--reason", "a2 failed", "--tree", str(wt),
+            "--attempt", "a2")
+    assert _records(four_repo)[0][hid]["reject_reason"] == "a2 failed"

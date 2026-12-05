@@ -175,6 +175,26 @@ def _same_attempt(now: dict, snap: dict, hid: str) -> None:
                               f"{now.get('attempt')!r}) during the call; nothing was written")
 
 
+def _bind_terminal(handoff: dict, hid: str, attempt: str | None, tree: Path | None) -> None:
+    """At the first read of rollback-begin, done or reject: the call names the attempt it was decided for, so a
+    call delivered after a successor began is stale (67), whatever it would find. The runner's own attempts
+    keep the form without `--attempt`; the integrator's need `--attempt` and `--tree`."""
+    _refuse_archived(handoff, hid, attempt)
+    if handoff.get("state") in ("integrating", "rolling-back"):
+        if attempt and handoff.get("attempt") == attempt and handoff.get("attempt_tree") and tree is None:
+            raise BusError(f"attempt {attempt!r} of handoff {hid} is the integrator's: name its --tree")
+        _bind_attempt(handoff, hid, attempt, tree)
+    elif attempt and handoff.get("attempt") != attempt:
+        raise BusStaleAttempt(f"handoff {hid} is on attempt {handoff.get('attempt')!r}, not {attempt!r}")
+
+
+def _terminal_tree(repo_root: Path, args: argparse.Namespace) -> Path | None:
+    tree = getattr(args, "tree", None)
+    if tree and not getattr(args, "attempt", None):
+        raise BusError("--tree needs --attempt")
+    return _candidate_tree(repo_root, tree) if tree else None
+
+
 def _refuse_pending_requeue(handoff: dict, hid: str) -> None:
     """A requeue or deferral whose intent is on the handoff owns it until it finishes: no other verb writes
     the handoff meanwhile, so the reaper can always finish the intent without undoing anything."""
@@ -3142,6 +3162,10 @@ def _unreverted_commits_on_tip(
     else:
         history = []
     position = {c: i for i, c in enumerate(history)}
+    # The proven rollback inverts the whole batch, so a later commit with its reverse patch re-applies the
+    # batch (every pick in it live again), and one with its own patch undoes that again.
+    batch_redo = _commit_patch_id(repo_root, reverted_at, reverse=True) if reverted_at else ""
+    batch_undo = _commit_patch_id(repo_root, reverted_at) if reverted_at else ""
     path_cache: dict[str, set[str]] = {}
     after: dict[str, list[str]] = {}
     live: list[str] = []
@@ -3163,8 +3187,15 @@ def _unreverted_commits_on_tip(
         if not fwd or not rev:
             live.append(sha)
             continue
+        in_batch = walk_from == reverted_at
         for m in after_sha:
             mpid = _commit_patch_id(repo_root, m, reverse=False)
+            if in_batch and mpid and mpid == batch_redo:
+                reverted = False
+                continue
+            if in_batch and mpid and mpid == batch_undo:
+                reverted = True
+                continue
             if mpid == rev and _is_true_revert_commit(
                 repo_root, sha, m, orig_fwd=fwd, orig_rev=rev, cand_pid=mpid, path_cache=path_cache,
             ):
@@ -3834,12 +3865,14 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
     _assert_orchestrator_caller(repo_root, lane_map)
     main_branch = lane_map["lanes"][lanes.MAIN].get("branch", "main")
     main_ref = f"refs/heads/{main_branch}"
+    wt = _terminal_tree(repo_root, args)
     with lanes.bus_lock():
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
         if not handoff:
             raise BusError(f"unknown handoff {args.handoff_id!r}")
         _refuse_pending_requeue(handoff, args.handoff_id)
+        _bind_terminal(handoff, args.handoff_id, getattr(args, "attempt", None), wt)
         if handoff.get("state") not in ("integrating", "rolling-back"):
             raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}, cannot start rollback")
         claims_data = _load_claims()
@@ -4195,12 +4228,14 @@ def _resolution_commits(repo_root: Path, pre: str, main_sha: str, worker_paths: 
 def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
     lane_map = _load_map(repo_root)
     _assert_orchestrator_caller(repo_root, lane_map)
+    wt = _terminal_tree(repo_root, args)
     with lanes.bus_lock():
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
         if not handoff:
             raise BusError(f"unknown handoff {args.handoff_id!r}")
         _refuse_pending_requeue(handoff, args.handoff_id)
+        _bind_terminal(handoff, args.handoff_id, getattr(args, "attempt", None), wt)
         retry_notify = (handoff.get("state") == "landed" and handoff.get("notified_at") is None)
         if handoff.get("state") != "integrating" and not retry_notify:
             raise BusError(f"handoff {args.handoff_id} must be 'integrating' before integrate-done")
@@ -4325,6 +4360,7 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
     if rolled_back and not (getattr(args, "batch_base", None) and getattr(args, "batch_tip", None)
                             and getattr(args, "attempt", None)):
         raise BusError("--rolled-back needs --batch-base, --batch-tip and --attempt")
+    wt = _terminal_tree(repo_root, args)
     with lanes.bus_lock():
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
@@ -4349,11 +4385,7 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
             raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}, cannot reject")
         if claim is not None and claim.get("handoff_id") not in (None, args.handoff_id):
             raise BusError(f"handoff {args.handoff_id} is superseded by {claim.get('handoff_id')!r}")
-        if getattr(args, "attempt", None):
-            _refuse_archived(handoff, args.handoff_id, args.attempt)
-            if handoff.get("attempt") != args.attempt:
-                raise BusStaleAttempt(f"handoff {args.handoff_id} is on attempt {handoff.get('attempt')!r}, not "
-                                      f"{args.attempt!r}")
+        _bind_terminal(handoff, args.handoff_id, getattr(args, "attempt", None), wt)
         if rolled_back and not interrupted_reject:
             if handoff.get("state") not in ("integrating", "rolling-back"):
                 raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}: a rollback proof belongs "
@@ -4973,6 +5005,8 @@ def build_parser() -> argparse.ArgumentParser:
     irb.add_argument("--stage", required=True)
     irb.add_argument("--reason", required=True)
     irb.add_argument("--artifact", default="")
+    irb.add_argument("--tree", default=None, help="the integrator's checkout (with --attempt)")
+    irb.add_argument("--attempt", default=None, help="the attempt the rollback undoes")
 
     idn = sub.add_parser("integrate-done", parents=[common])
     idn.add_argument("handoff_id")
@@ -4980,6 +5014,8 @@ def build_parser() -> argparse.ArgumentParser:
     idn.add_argument("--note", default="")
     idn.add_argument("--adapted", action="store_true")
     idn.add_argument("--main-ref", dest="main_ref", default=None)
+    idn.add_argument("--tree", default=None, help="the integrator's checkout (with --attempt)")
+    idn.add_argument("--attempt", default=None, help="the attempt that landed")
 
     ir = sub.add_parser("integrate-reject", parents=[common])
     ir.add_argument("handoff_id")
@@ -4988,7 +5024,8 @@ def build_parser() -> argparse.ArgumentParser:
     ir.add_argument("--artifact", default="")
     ir.add_argument("--main-ref", dest="main_ref", default=None)
     ir.add_argument("--rolled-back", dest="rolled_back", default=None)
-    ir.add_argument("--attempt", default=None, help="with --rolled-back: the attempt the rollback undid")
+    ir.add_argument("--attempt", default=None, help="the attempt rejected (needed with --rolled-back)")
+    ir.add_argument("--tree", default=None, help="the integrator's checkout (with --attempt)")
     ir.add_argument("--batch-base", dest="batch_base", default=None)
     ir.add_argument("--batch-tip", dest="batch_tip", default=None)
 
