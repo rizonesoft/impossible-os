@@ -939,6 +939,11 @@ Section 20 (The scripted integrator's shadow cycle) stopped its review chain (th
   - Recommendation: Use intervening path history to establish continuity before discarding a changed-back path. Cover a same-content deletion and recreation between picks, and assert that reversing the second pick leaves the handoff unresolved.
   - Fixed: whether anything touched a path between the picks is read from git history (`_touched_between`), not from matching entries (`test_main_recreating_identical_bytes_between_picks_is_still_between_them`).
 
+- [x] An edit to one file can hide a full rollback
+  - P2, reconciliation pass at `97d371c4c`, `scripts/overnight/integrate.py:1021-1022`
+  - Recommendation: Keep the batched history read, but retain which path changed and between which consecutive picks that touched it. Use those boundaries for cancellation and composition. Add the two-file regression and assert that `landing_outcomes` returns the handoff in `undone`.
+  - Fixed in `b7cf6a2c0`: the history query names which paths another commit touched between the picks, and only those are judged pick by pick (`test_main_s_edit_of_one_path_leaves_another_path_s_cancellation_alone`).
+
 ## 27. The lane bus serves an integrator checkout
 
 > **Spawned-by:** section 24 (split)
