@@ -862,7 +862,9 @@ def _judge(repo: Path, h: dict, tip: str) -> str:
     # rollback is read from that.
     src, dst = (before, main_sha) if adapted else (base, head)
     try:
-        judged = sorted(lane_bus._landing_paths(repo, before, main_sha)) if adapted else paths
+        # its own recorded commits only: another handoff landed in the same batch is not its change
+        judged = (sorted(lane_bus._own_paths(repo, h) or lane_bus._landing_paths(repo, before, main_sha))
+                  if adapted else paths)
     except lane_bus.BusError as exc:
         raise _Undecided(f"cannot read its landing ({exc})") from None
     try:

@@ -2049,7 +2049,51 @@ def test_created_files_main_left_as_the_worker_made_them_are_never_re_merged(fx,
     monkeypatch.setattr(lane_bus.subprocess, "run", counted)
     assert _outcomes(repo, {"H": _landed(pre, picks[-1], *picks, head=steps[-1])}) == (set(), {})
     assert not merges and not any("--diff-filter=A" in a for a in calls)
-    assert not any("cat-file" in a for a in calls)
+    assert not any("cat-file" in a and "blob" in a for a in calls)              # one existence check, no reads
+    assert sum("--batch-check" in a for a in calls) == 1
+
+
+def test_restoring_only_the_hand_resolved_file_of_an_adapted_landing_does_not_stand(fx):
+    repo = fx["repo"]
+    commit(repo, {"src/a.c": "a1\na2\na3\n", "src/b.c": "b1\nb2\nb3\n"}, "base")
+    pre = git(repo, "rev-parse", "main")
+    (w,) = _work(repo, pre, {"src/a.c": "a1\nWORK\na3\n"})
+    landed = commit(repo, {"src/a.c": "a1\nWORK\na3\n", "src/b.c": "b1\nSPLIT\nb3\n"}, "integrate H (adapted)")
+    commit(repo, {"src/b.c": "b1\nb2\nb3\n"}, "runner: restores b.c only")
+    _publish(repo)
+    h = dict(_landed(pre, landed, landed, head=w), landing_mode="cherry-pick+adapted", landing_commits=[landed])
+    undone, undecided = _outcomes(repo, {"H": h})
+    assert not undone and list(undecided) == ["H"]
+
+
+def test_an_adapted_landing_rolled_back_beside_a_batch_neighbour_is_undone(fx):
+    repo = fx["repo"]
+    commit(repo, {"src/a.c": "a1\na2\na3\n", "src/b.c": "b1\nb2\nb3\n"}, "base")
+    pre = git(repo, "rev-parse", "main")
+    (w,) = _work(repo, pre, {"src/a.c": "a1\nWORK\na3\n"})
+    a = commit(repo, {"src/a.c": "a1\nWORK\na3\n", "src/b.c": "b1\nSPLIT\nb3\n"}, "integrate A (adapted)")
+    b = commit(repo, {"docs/other.md": "o\n"}, "integrate B")
+    commit(repo, {"src/a.c": "a1\na2\na3\n", "src/b.c": "b1\nb2\nb3\n"}, "supervisor: rolls back A")
+    _publish(repo)
+    ha = dict(_landed(pre, b, a, head=w), landing_mode="cherry-pick+adapted", landing_commits=[a])
+    hb = dict(_landed(pre, b, b, base=a), landing_commits=[b])
+    assert _outcomes(repo, {"A": ha, "B": hb}) == ({"A"}, {})
+
+
+def test_a_missing_blob_both_trees_still_name_is_undecided(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    landed = commit(repo, {"docs/l.md": "landed bytes\n"}, "integrate H")
+    kept = commit(repo, {"docs/k.md": "k\n"}, "integrate K")
+    _publish(repo)
+    blob = git(repo, "rev-parse", f"{landed}:docs/l.md")
+    obj = Path(git(repo, "rev-parse", "--git-path", "objects")) / blob[:2] / blob[2:]
+    if not obj.is_absolute():
+        obj = repo / obj
+    obj.chmod(0o644)
+    obj.unlink()
+    undone, undecided = _outcomes(repo, {"H": _landed(pre, landed, landed), "K": _landed(landed, kept, kept)})
+    assert not undone and list(undecided) == ["H"] and "cannot read" in undecided["H"]
 
 
 def test_an_undecided_landing_is_its_own_unresolved_row(fx):

@@ -1174,6 +1174,19 @@ Section 26 (Section 20's open findings) stopped its review chain (the spiral det
   - Recommendation: Pass the report deadline through the shared verifier and bound every Git subprocess by the remaining time. Exercise the existing one-deadline regression through the bus Git calls.
   - Fixed: `lane_bus.git_deadline` bounds every bus git call and `integrate.candidate_clock` sets it (`test_the_bus_starts_no_git_after_the_report_s_deadline`, `test_a_slow_bus_read_spends_the_scan_s_time`).
 
+- [x] [plan-delivery, record] Reverting only the hand-resolved file can still count as agreement
+  - P2, completion pass at `3034be03a`, `scripts/lane_bus.py:4275-4281`
+  - Recommendation: Compare the non-generated paths changed by the handoff's confirmed main-side picks against their landed entries. Run the split-file regression in both restoration orders and assert that either partial restoration leaves the row unresolved.
+  - Fixed: an adapted landing also holds every path its own landing commits touched to its confirmed entry (`lane_bus._own_paths`; `test_restoring_only_the_hand_resolved_file_of_an_adapted_landing_does_not_stand`).
+- [x] [plan-delivery] An unrelated batch member can prevent recognition of a full rollback
+  - P2, completion pass at `3034be03a`, `scripts/overnight/integrate.py:861-872`
+  - Recommendation: Derive the adapted handoff's rollback evidence from its recorded landing commits. Cover two handoffs sharing a batch tip, then restore only the adapted handoff and assert that it is undone while the other stands.
+  - Fixed: adapted rollback is judged over the handoff's own recorded landing commits, not the whole batch (`test_an_adapted_landing_rolled_back_beside_a_batch_neighbour_is_undone`).
+- [x] [plan-delivery, record] A missing landed blob can still produce agreement
+  - P2, completion pass at `3034be03a`, `scripts/lane_bus.py:4295-4298`
+  - Recommendation: Verify readability of the distinct blobs used as positive landing evidence under the existing deadline. Add a regression with a missing blob still referenced by both trees and an independent readable handoff that continues to stand.
+  - Fixed: the tip blobs a landing stands on are checked readable in one `cat-file --batch-check` (`lane_bus._blobs_readable`; `test_a_missing_blob_both_trees_still_name_is_undecided`).
+
 ---
 
 ## 30. Section 27's open findings

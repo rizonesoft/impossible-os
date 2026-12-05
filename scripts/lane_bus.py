@@ -4131,6 +4131,31 @@ def _landing_paths(repo_root: Path, worker_base: str, worker_head: str) -> set[s
     return {x.decode("utf-8", errors="surrogateescape") for x in raw.split(b"\0") if x}
 
 
+def _own_paths(repo_root: Path, handoff: dict) -> set[str]:
+    """The non-generated paths the handoff's own main-side commits changed (its recorded landing commits, else
+    its picks), in one diff-tree; an unreadable commit raises ReadError."""
+    own = [str(c) for c in (handoff.get("landing_commits") or handoff.get("integrated_shas") or []) if c]
+    if not own:
+        return set()
+    raw = _git_bytes(repo_root, "diff-tree", "--stdin", "--no-commit-id", "--root", "--no-renames", "-r",
+                     "--name-only", "-z", *_generated_pathspec(repo_root), input=("\n".join(own) + "\n").encode())
+    return {x.decode("utf-8", errors="surrogateescape") for x in raw.split(b"\0") if x}
+
+
+def _blobs_readable(repo_root: Path, oids: set[str]) -> None:
+    """ReadError unless every object in `oids` is present, checked in one cat-file --batch-check: a tree entry
+    names an object, it does not prove the object can be read."""
+    if not oids:
+        return
+    res = subprocess.run(["git", "-C", str(repo_root), "cat-file", "--batch-check"], capture_output=True,
+                         input=("\n".join(sorted(oids)) + "\n").encode(), timeout=_git_timeout())
+    if res.returncode != 0:
+        raise ReadError(f"cannot check {len(oids)} object(s): {res.stderr.decode('utf-8', 'replace').strip()[-200:]}")
+    missing = [ln.split()[0] for ln in res.stdout.decode("utf-8", "replace").splitlines() if ln.endswith(" missing")]
+    if missing:
+        raise ReadError(f"cannot read object {missing[0][:12]} the landing's tip names")
+
+
 def _commit_on(repo_root: Path, sha: str, main_sha: str) -> bool:
     """Whether the commit `sha` is on `main_sha`'s history: git's yes or no, and BusError for anything else (a
     recorded commit this repository cannot read is not a commit that is absent from main)."""
@@ -4311,6 +4336,19 @@ def _landing_stands(
         if created_edited:
             _created_files_stand(repo_root, created_edited, worker_commits, worker_head, main_sha, landed_at,
                                  entries)
+        if (adapted or mode == "adapted") and landed_at and landed_at != main_sha:
+            # A hand resolution may carry part of the change in files the worker never touched: each of those
+            # must still hold the entry it was confirmed with too.
+            extra = sorted(_own_paths(repo_root, handoff) - worker_paths)
+            if extra:
+                was, now = _tree_entries(repo_root, landed_at, extra), _tree_entries(repo_root, main_sha, extra)
+                moved = [x for x in extra if was[x] != now[x]]
+                if moved:
+                    raise BusError(f"adapted landing's {moved[0]!r} changed after {landed_at[:12]}; "
+                                   "its survival cannot be read")
+        # The tip's blobs are the evidence the change stands: each must be readable, not only named.
+        _blobs_readable(repo_root, {e[1] for e in entries[main_sha].values()
+                                    if e[0] and e[0] not in ("160000", "040000")})
     # A landing the orchestrator confirmed by hand says so, in the record and the landed notice.
     return f"{mode}+adapted" if adapted and mode != "adapted" else mode
 
