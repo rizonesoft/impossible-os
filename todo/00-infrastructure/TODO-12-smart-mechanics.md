@@ -332,6 +332,19 @@ Section 5 built the sort and its `smart-exit` use (`scripts/review_gates.py` `cl
 > - The lineage decision comes first and says whether a successor exists. A redesign call (most findings in lines the previous follow-up's fixes added) then goes to the current section only when the stop admits a plan and the pass budget remains; otherwise it rides on the successor as a `Redesign of:` plan item. A terminal generation (allowance spent, P2 and lower only, no owed pass) records its decision and stamps with no successor, redesign call included.
 > - Follow-up scoping keeps the convergent rules: its first round and first performance pass review the follow-up's own changes exhaustively, completion is never scoped, later passes keep `fix_base`'s per-lens baselines, and the follow-up's listed findings are added to what each reviewer rechecks. Narrowing is never applied on `DEEP_PATHS` and elsewhere only on a judge yes.
 
+- [x] A checked child item can satisfy a reopened cap finding
+  - P2, round pass at `a5d2dc4cb`, `.claude/hooks/section_commit_gate.py:2556-2561`
+  - Recommendation: Match the cap findings against the unchecked `items` already loaded. Add the checked-P1 plus unrelated-open-item case to the stamp regression.
+  - Fixed at `0dc89a90f`: past the cap each open finding must be an open item of the follow-up.
+- [x] The clean-candidate check rejects the dispatcher's actual index fingerprint
+  - P2, round pass at `a5d2dc4cb`, `scripts/review_spawn.py:194-202`
+  - Recommendation: Use the candidate producer's cleanliness contract and retain the originating candidate identity per finding, so a dirty receipt cannot disqualify a clean receipt at the same HEAD. Test with actual `launch()` fingerprints for both receipts.
+  - Fixed at `0dc89a90f`: a clean candidate is a CLEAN_WORKTREE status digest, which covers the index.
+- [x] Gap filing can restart a recorded terminal lineage
+  - P2, round pass at `a5d2dc4cb`, `scripts/review_spawn.py:1010-1017`
+  - Recommendation: Apply the recorded end whenever a filing targets a successor, including gaps redirected from a stamped parent. Extend the stamped-gap test with a terminal parent and verify that a P2 creates no child while a P1 still files.
+  - Fixed at `0dc89a90f`: a recorded lineage end binds every filing past the section, gaps included.
+
 **Test checkpoint:** `python3 scripts/overnight/replay/mechanics/replay.py smart-exit` passes, held-out wave included.
 
 - [x] Enabling smart exit can discard a declared P1
