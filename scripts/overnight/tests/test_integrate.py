@@ -1258,6 +1258,68 @@ def test_a_landing_recorded_without_picks_is_read_from_the_worker(fx):
     assert _outcomes(repo, {"W": h}) == ({"W"}, {})
 
 
+def test_a_surviving_file_never_hides_a_rollback_in_another(fx):
+    repo = fx["repo"]
+    commit(repo, {"src/code.c": "a\nb\nc\nd\ne\nf\ng\n"}, "base")
+    pre = git(repo, "rev-parse", "main")
+    landed = commit(repo, {"src/code.c": "a\nB\nc\nd\ne\nf\ng\n", "docs/code.md": "doc\n"}, "integrate H")
+    hos = {"H": _landed(pre, landed, landed)}
+    commit(repo, {"src/code.c": "a\nb\nc\nd\ne\nf\nG\n"}, "runner: undo H in code, own edit kept")
+    _publish(repo)
+    undone, undecided = _outcomes(repo, hos)
+    assert not undone and undecided == {"H": "part of its change is undone"}
+
+
+def test_a_landed_file_edited_since_still_stands(fx):
+    repo = fx["repo"]
+    commit(repo, {"src/code.c": "a\nb\nc\nd\ne\nf\ng\n"}, "base")
+    pre = git(repo, "rev-parse", "main")
+    landed = commit(repo, {"src/code.c": "a\nB\nc\nd\ne\nf\ng\n", "docs/new.md": "new\n"}, "integrate H")
+    commit(repo, {"src/code.c": "a\nB\nc\nd\ne\nf\nG\n", "docs/new.md": "new, edited\n"}, "runner: edits")
+    _publish(repo)
+    assert _outcomes(repo, {"H": _landed(pre, landed, landed)}) == (set(), {})
+
+
+def test_cherry_picked_copies_of_a_handoff_without_picks_are_its_landing(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    git(repo, "checkout", "-q", "-b", "worker")
+    c1 = commit(repo, {"docs/c1.md": "1\n"}, "worker 1")
+    c2 = commit(repo, {"docs/c2.md": "2\n"}, "worker 2")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--ff-only", c1)
+    commit(repo, {"docs/main.md": "m\n"}, "runner: its own")
+    git(repo, "cherry-pick", c2)
+    h = _landed(pre, git(repo, "rev-parse", "HEAD"), head=c2)
+    h["base_sha"] = pre
+    _publish(repo)
+    assert _outcomes(repo, {"W": h}) == (set(), {})
+    git(repo, "revert", "--no-edit", "HEAD")                 # the copied commit only
+    _publish(repo)
+    undone, undecided = _outcomes(repo, {"W": h})
+    assert not undone and undecided == {"W": "part of its change is undone"}
+    git(repo, "checkout", "-q", "-b", "lost", pre)
+    lost = commit(repo, {"docs/lost.md": "l\n"}, "worker 3, never landed")
+    h2 = dict(h, head_sha=lost)
+    git(repo, "checkout", "-q", "main")
+    assert "no copy on the landing" in _outcomes(repo, {"W": h2})[1]["W"]
+
+
+def test_a_damaged_fetched_tree_leaves_landings_undecided(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    landed = commit(repo, {"deep/dir/f.md": "f\n"}, "integrate H")
+    _publish(repo)
+    sub = git(repo, "rev-parse", f"{landed}:deep/dir")
+    obj = Path(git(repo, "rev-parse", "--git-path", "objects")) / sub[:2] / sub[2:]
+    if not obj.is_absolute():
+        obj = repo / obj
+    obj.chmod(0o644)
+    obj.unlink()                                             # the commit reads, one subtree does not
+    assert _outcomes(repo, {"H": _landed(pre, landed, landed)}) == (
+        set(), {"H": "the fetched main's tree cannot be read"})
+
+
 def test_an_undecided_landing_is_its_own_unresolved_row(fx):
     records = [_obs(f"h{i}", "land") for i in range(10)]
     hos = {}

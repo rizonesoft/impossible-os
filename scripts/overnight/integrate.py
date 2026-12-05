@@ -808,19 +808,44 @@ def _ancestor(repo: Path, a: str, b: str) -> bool:
     return rc == 0
 
 
+def _worker_copies(repo: Path, h: dict, main_sha: str) -> list[str]:
+    """For a landing recorded without picks: each worker commit, or the copy of it on the landing found by the
+    bus's own patch id (a merged commit is itself, a cherry-picked one is its copy). A worker commit with no
+    copy, or a range that cannot be read, leaves the landing undecided."""
+    pre, head = str(h.get("pre_integration_main_sha") or ""), str(h.get("head_sha") or "")
+    base = str(h.get("base_sha") or "") or pre
+    if not pre or not head:
+        raise _Undecided("no recorded commits and no worker range")
+    worker = git(repo, "rev-list", "--reverse", head, f"^{base}", check=False)
+    landing = git(repo, "rev-list", "--reverse", main_sha, f"^{pre}", check=False)
+    if worker.returncode != 0 or landing.returncode != 0:
+        raise _Undecided("the worker or landing range cannot be read")
+    if not worker.stdout.split():
+        raise _Undecided("the worker range is empty")
+    by_patch: dict[str, str] | None = None
+    out = []
+    for w in worker.stdout.split():
+        if _ancestor(repo, w, main_sha):
+            out.append(w)
+            continue
+        if by_patch is None:
+            by_patch = {}
+            for c in landing.stdout.split():
+                by_patch.setdefault(lane_bus._commit_patch_id(repo, c) or f"none:{c}", c)
+        pid = lane_bus._commit_patch_id(repo, w)
+        if not pid or pid not in by_patch:
+            raise _Undecided(f"worker commit {w[:12]} has no copy on the landing")
+        out.append(by_patch[pid])
+    return out
+
+
 def _landing_picks(repo: Path, h: dict, main_sha: str) -> list[str]:
     """The handoff's own commits on its landing, oldest first: its recorded picks, or for a landing recorded
     without them (a direct merge of the worker's commits) the worker's commits the landing brought in. A
     rebuilt candidate's abandoned picks are off the landing and dropped; anything unreadable is undecided."""
     recorded = [str(x) for x in h.get("integrated_shas") or []]
     if not recorded:
-        pre, head = str(h.get("pre_integration_main_sha") or ""), str(h.get("head_sha") or "")
-        if not pre or not head:
-            raise _Undecided("no recorded commits and no worker range")
-        r = git(repo, "rev-list", "--reverse", main_sha, f"^{pre}", check=False)
-        if r.returncode != 0:
-            raise _Undecided("the landing range cannot be read")
-        recorded = [c for c in r.stdout.split() if _ancestor(repo, c, head)]
+        recorded = _worker_copies(repo, h, main_sha)
     mine = [c for c in recorded if _ancestor(repo, c, main_sha)]
     return sorted(mine, key=lambda c: sum(1 for o in mine if o != c and _ancestor(repo, o, c)))
 
@@ -844,8 +869,33 @@ def _net_change(repo: Path, picks: list[str]) -> dict[str, tuple]:
     return {path: (old, new) for path, (old, new) in net.items() if old != new}
 
 
-def _tip_entries(repo: Path, tip: str) -> dict[str, tuple]:
-    r = git(repo, "ls-tree", "-r", "-z", "--full-tree", tip)
+def _path_state(repo: Path, old, new, now) -> str:
+    """One changed path against the tip: "stands", "undone" or "unknown". An exact entry decides it; a path
+    changed since is decided by content: reapplying its change onto the tip changes nothing (stands), or
+    reapplying its inverse changes nothing (undone), each a clean `git merge-file`. An added file that still
+    exists stands; anything else (a deleted file back with other content, a conflict, a binary) is unknown."""
+    if now == new:
+        return "stands"
+    if now == old:
+        return "undone"
+    if now is _ABSENT or new is _ABSENT:
+        return "unknown"
+    if old is _ABSENT:
+        return "stands"
+
+    def unchanged(base: str, other: str) -> bool:
+        r = git(repo, "merge-file", "--object-id", now[1], base, other, check=False)
+        return r.returncode == 0 and r.stdout.strip() == now[1]
+
+    fwd, inv = unchanged(old[1], new[1]), unchanged(new[1], old[1])
+    return "stands" if fwd and not inv else "undone" if inv and not fwd else "unknown"
+
+
+def _tip_entries(repo: Path, tip: str) -> dict[str, tuple] | None:
+    """Every entry of the tip's tree, or None when the tree cannot be read (a missing or damaged object)."""
+    r = git(repo, "ls-tree", "-r", "-z", "--full-tree", tip, check=False)
+    if r.returncode != 0:
+        return None
     out = {}
     for rec in r.stdout.split("\0"):
         if rec:
@@ -857,10 +907,9 @@ def _tip_entries(repo: Path, tip: str) -> dict[str, tuple]:
 
 def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids) -> tuple[set[str], dict[str, str]]:
     """For the landed handoffs in `ids`: those undone on the fetched main, and those that cannot be decided
-    (with why). Read per path from the handoff's own net change: a path whose entry on the tip is the one
-    after the change stands, the one before it is undone, anything else was changed since. Every changed path
-    undone is a rollback, however it was done (a `git revert`, the supervisor's batch rollback, a hand edit);
-    at least one standing and none undone is a landing that stands; anything else is undecided."""
+    (with why). Read per path from the handoff's own net change (`_path_state`): every path undone is a
+    rollback, however it was done (a `git revert`, the supervisor's batch rollback, a hand edit); every path
+    standing is a landing that stands; anything else is undecided."""
     landed = {hid: handoffs[hid] for hid in ids if handoffs.get(hid, {}).get("state") == "landed"}
     if not landed:
         return set(), {}
@@ -868,6 +917,8 @@ def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids) -> tuple[set[st
     if not tip:
         return set(), {hid: "no fetched main" for hid in landed}
     entries = _tip_entries(repo, tip)
+    if entries is None:
+        return set(), {hid: "the fetched main's tree cannot be read" for hid in landed}
     undone, undecided = set(), {}
     for hid, h in landed.items():
         try:
@@ -877,13 +928,12 @@ def landing_outcomes(repo: Path, handoffs: dict[str, dict], ids) -> tuple[set[st
             net = _net_change(repo, _landing_picks(repo, h, main_sha))
             if not net:
                 raise _Undecided("no change of its own on the landing")
-            states = ["stands" if entries.get(p, _ABSENT) == new else
-                      "undone" if entries.get(p, _ABSENT) == old else "changed" for p, (old, new) in net.items()]
-            if all(x == "undone" for x in states):
+            states = {_path_state(repo, old, new, entries.get(path, _ABSENT)) for path, (old, new) in net.items()}
+            if states == {"undone"}:
                 undone.add(hid)
-            elif "undone" in states or "stands" not in states:
-                raise _Undecided("part of its change is undone" if "undone" in states else
-                                 "every path it changed was changed since")
+            elif states != {"stands"}:
+                raise _Undecided("part of its change is undone" if states == {"stands", "undone"} else
+                                 "a path it changed cannot be read against main")
         except _Undecided as why:
             undecided[hid] = str(why)
     return undone, undecided

@@ -892,7 +892,7 @@ Section 20 (The scripted integrator's shadow cycle) stopped its review chain (th
 - [x] The repository's own rollback command is invisible to the report
   - P2, reconciliation pass at `fa8d0f6bb`, `scripts/overnight/integrate.py:779-782`
   - Recommendation: Read durable rollback evidence from the supervisor or verify the tracked integration changes against the pinned tip. Exercise the supervisor's actual batch message in the ten-handoff regression.
-  - Fixed: the record reads content, not messages: the handoff's net change, path by path, against the fetched tip (`test_the_supervisors_batch_rollback_counts_as_a_revert`, `test_dependent_picks_stand_and_roll_back_as_one_change`, `test_half_of_one_commit_undone_is_undecided`).
+  - Fixed: the record reads content, not messages: the handoff's net change, path by path, against the fetched tip (`test_the_supervisors_batch_rollback_counts_as_a_revert`, `test_dependent_picks_stand_and_roll_back_as_one_change`, `test_half_of_one_commit_undone_is_undecided`, `test_a_surviving_file_never_hides_a_rollback_in_another`, `test_cherry_picked_copies_of_a_handoff_without_picks_are_its_landing`).
 - [x] An unreadable landing range becomes affirmative rollback evidence
   - P2, reconciliation pass at `fa8d0f6bb`, `scripts/overnight/integrate.py:785-788`
   - Recommendation: Propagate the failed range lookup as an unresolved outcome that blocks the gate for every verdict. Cover both shadow fail and shadow land with an unavailable landing object.
@@ -927,6 +927,8 @@ Implements the bus half of [§24](#24-the-scripted-integrator-lands-live-batches
 - [ ] The bus can refuse rejection after a successful singleton rollback
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:802`
   - Recommendation: Give CI rejection a pinned published tip and verify the journaled batch inverse against its recorded range on that tip. Exercise a singleton with a distinct stamp and a runner checkout already advanced to the candidate.
+- [ ] `integrate-done` records the landing's own commits on the handoff (its picks, or the worker commits and the copies its verification matched)
+  - Today the record re-derives them by patch id for a landing made without `integrate-record` (section 26 round 2, `_worker_copies` in `scripts/overnight/integrate.py`).
 - [ ] Commit: `"lanes: the bus serves an integrator checkout"`
 
 **Test checkpoint:** on a fixture bus with two worktrees whose HEADs differ, begin, record and import succeed against the candidate tree and publish into main's manifest; a requeue killed between its writes ends ready and worker-owned after the real reaper; a second attempt starts with a clean range.
