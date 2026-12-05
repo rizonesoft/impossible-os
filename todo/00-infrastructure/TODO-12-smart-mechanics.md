@@ -328,7 +328,7 @@ Section 5 built the sort and its `smart-exit` use (`scripts/review_gates.py` `cl
 > - One lineage decision in `review_spawn.file_findings`, so the cap and the stop routes both pass through it; a stop and a cap filing into the same open child count as one generation. A generation's count is the P1 and P2 items of that follow-up (their `P1,` or `P2,` sub-bullet).
 > - Declared P1s are kept first, on every route: the streak stop, an all-nit verdict and `review_gates._with_exit` / `review_pin.stop_required` never drop one, and filing and the stamp read the same retained set.
 > - Owed passes are computed apart from findings: a stop that keeps no finding still files the owed-pass item, and a section stamps with no successor only when both are empty.
-> - A redesign called at the cap (most findings in lines the previous follow-up's fixes added) is not requested where no pass is admissible: the findings are filed and the successor carries a `Redesign of:` plan item; below the cap the current section's redesign pass is asked for while its budget admits it.
+> - The lineage decision comes first and says whether a successor exists. A redesign call (most findings in lines the previous follow-up's fixes added) then goes to the current section only when the stop admits a plan and the pass budget remains; otherwise it rides on the successor as a `Redesign of:` plan item. A terminal generation (allowance spent, P2 and lower only, no owed pass) records its decision and stamps with no successor, redesign call included.
 > - Follow-up scoping keeps the convergent rules: its first round and first performance pass review the follow-up's own changes exhaustively, completion is never scoped, later passes keep `fix_base`'s per-lens baselines, and the follow-up's listed findings are added to what each reviewer rechecks. Narrowing is never applied on `DEEP_PATHS` and elsewhere only on a judge yes.
 
 **Test checkpoint:** `python3 scripts/overnight/replay/mechanics/replay.py smart-exit` passes, held-out wave included.
@@ -348,6 +348,13 @@ Section 5 built the sort and its `smart-exit` use (`scripts/review_gates.py` `cl
 - [ ] A first-round baseline can hide a defect from the first performance pass
   - P2, plan pass at `d987aa111`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:322-323`
   - Recommendation: Keep the first round and first performance pass exhaustive and completion unscoped. On eligible later passes, retain review_pin.fix_base's per-lens baseline, previous transcript and fallback rules. Add the follow-up's listed findings to the obligations the reviewer rechecks.
+
+- [ ] A below-cap stop can forbid the redesign the plan requests
+  - P2, plan pass at `bb529bd58`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:331`
+  - Recommendation: Route on the stop's admission decision as well as the remaining budget. When a below-cap stop admits only a follow-up, carry the redesign item into that follow-up.
+- [ ] A redesign at the terminal generation can restart the lineage
+  - P2, plan pass at `bb529bd58`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:328-331`
+  - Recommendation: Make the lineage decision determine whether a successor exists before assigning the redesign. Attach the item when a successor is required. For a terminal P2-only wave with no owed pass, record the terminal decision and stamp without spawning.
 ## 10. Section 5's open findings
 
 > **Spawned-by:** section 5 (review)
