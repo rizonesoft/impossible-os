@@ -1143,12 +1143,31 @@ def _order_row_line(text: str, section: str) -> tuple[int, int, int]:
 SETTLED_STATES = ("ready", "rejected", "landed", "superseded", "fix-requested")
 
 
-def settled_elsewhere(h: dict, attempt: str) -> bool:
-    """Positive evidence that a journal member needs nothing from this journal: a settled state, or a record
-    another attempt has taken over. A record with no state, or one still on this attempt in a state the journal
-    has no step for, is not evidence."""
-    st = h.get("state")
-    return st in SETTLED_STATES or bool(st and h.get("attempt") and h.get("attempt") != attempt)
+def journal_step(h: dict | None, attempt: str) -> str:
+    """What a handoff's bus record says is left for attempt `attempt`, the one rule the journal's recovery and a
+    failed begin both read (each used its own until 2026-12-05, and an ambiguous record read as settled twice):
+    `defer` or `requeue` (an intent of this attempt to finish), `return` (still integrating on this attempt),
+    `announce` (rejected on this attempt, its fix request not sent), `settled` (positive evidence that nothing is
+    left: a settled state on another attempt or none, an announced rejection, or a record another attempt took
+    over), else `unknown`: no record, no state, or this attempt in a state with no step. Only `unknown` keeps a
+    journal and refuses the build."""
+    if not h or not h.get("state"):
+        return "unknown"
+    intent = h.get("requeue_intent") or {}
+    if intent:
+        if intent.get("attempt") == attempt:
+            return "defer" if intent.get("route") == "main" else "requeue"
+        return "unknown"                           # another attempt's unfinished intent: not this journal's to settle
+    st, at = h.get("state"), h.get("attempt")
+    if at == attempt:
+        if st == "integrating":
+            return "return"
+        if st == "rejected":
+            return "announce" if h.get("notified_at") is None else "settled"
+        return "settled" if st in SETTLED_STATES else "unknown"
+    if st in SETTLED_STATES or at:
+        return "settled"                           # never begun on this attempt, or another attempt owns it now
+    return "unknown"
 
 
 def write_nofollow(root: Path, rel: str, data: bytes) -> None:
@@ -1275,22 +1294,23 @@ class Live(Cycle):
                 unsettled.append(f"{mid or m!r}: no such handoff on the bus")
                 continue
             intent = h.get("requeue_intent") or {}
+            step = journal_step(h, attempt)
             try:
-                if intent.get("attempt") == attempt and intent.get("route") == "main":
+                if step == "defer":
                     bus(self.repo, "integrate-defer", h["id"], "--attempt", attempt, "--kind",
                         str(intent.get("defer_reason")), "--reason", str(intent.get("reason") or "deferred"),
                         "--detail", str(intent.get("detail") or ""))
-                elif intent.get("attempt") == attempt:
+                elif step == "requeue":
                     bus(self.repo, "integrate-requeue", h["id"], "--attempt", attempt, "--reason",
                         str(intent.get("reason") or ""), *(["--solo"] if intent.get("solo") else []))
-                elif h.get("state") == "integrating" and h.get("attempt") == attempt:
+                elif step == "return":
                     bus(self.repo, "integrate-requeue", h["id"], "--attempt", attempt, "--reason",
                         "the integrator restarted before the batch was pushed", *(["--solo"] if h.get("solo") else []))
-                elif h.get("state") == "rejected" and h.get("attempt") == attempt and h.get("notified_at") is None:
+                elif step == "announce":
                     bus(self.repo, "integrate-reject", h["id"], "--stage", str(h.get("reject_stage") or "stamp"),
                         "--reason", str(h.get("reject_reason") or "rejected"), "--attempt", attempt,
                         "--tree", str(h.get("attempt_tree") or self.wt))   # the tree the attempt is bound to
-                elif not settled_elsewhere(h, attempt):    # positive evidence only, as at begin
+                elif step == "unknown":
                     unsettled.append(f"{h['id']}: its record shows neither an outcome nor a step to finish")
             except BusRefused as exc:
                 if exc.code != BUS_STALE:              # stale: the member already moved on, which settles it
@@ -1318,13 +1338,13 @@ class Live(Cycle):
             bus(self.repo, "integrate-begin", hid, "--tree", str(self.wt), "--attempt", self.attempt,
                 "--base", self.base)
         except BusRefused as exc:
-            now = read_handoffs(self.repo).get(hid)
-            if now and now.get("state") == "integrating" and now.get("attempt") == self.attempt:
+            step = journal_step(read_handoffs(self.repo).get(hid), self.attempt)   # the journal's own rule
+            if step == "return":
                 self._requeue(h, f"integrate-begin failed part way: {exc}")   # it began: return it whole
-            elif now and now.get("state") == "ready" and now.get("attempt") != self.attempt:
-                self.settled[hid] = f"not begun: {exc}"                         # positive evidence it did not
+            elif step == "settled":
+                self.settled[hid] = f"not begun: {exc}"
                 log(self.state, f"live {hid} not begun: {exc}")
-            else:                                  # no evidence either way: the journal stays for the next start
+            else:                                  # anything else: the journal stays for the next start
                 raise Refused(f"integrate-begin of {hid} failed ({exc}) and its record shows neither outcome")
             return False
         try:

@@ -663,3 +663,23 @@ def test_a_restart_keeps_the_journal_while_a_member_record_shows_no_outcome(live
     monkeypatch.setattr(integrate, "read_handoffs", real)
     make(live).reconcile()                         # the real record is ready: settled, the journal goes
     assert not (live["state_i"] / "batch.json").exists()
+
+
+@pytest.mark.parametrize("record,step", [
+    (None, "unknown"),
+    ({"id": "h"}, "unknown"),                                                    # an id-only record
+    ({"id": "h", "state": "ready"}, "settled"),                                  # never begun
+    ({"id": "h", "state": "ready", "attempt": "a-old"}, "settled"),
+    ({"id": "h", "state": "integrating", "attempt": "a-1"}, "return"),
+    ({"id": "h", "state": "integrating"}, "unknown"),                            # integrating, no attempt
+    ({"id": "h", "state": "integrating", "attempt": "a-2"}, "settled"),          # another attempt owns it
+    ({"id": "h", "state": "rejected", "attempt": "a-1", "notified_at": None}, "announce"),
+    ({"id": "h", "state": "rejected", "attempt": "a-1", "notified_at": "t"}, "settled"),
+    ({"id": "h", "state": "rolling-back", "attempt": "a-1"}, "unknown"),         # no journal step for it
+    ({"id": "h", "state": "ready", "requeue_intent": {"attempt": "a-1"}}, "requeue"),
+    ({"id": "h", "state": "integrating", "attempt": "a-1",
+      "requeue_intent": {"attempt": "a-1", "route": "main"}}, "defer"),
+    ({"id": "h", "state": "integrating", "attempt": "a-2", "requeue_intent": {"attempt": "a-2"}}, "unknown"),
+])
+def test_one_rule_says_what_a_record_leaves_for_an_attempt(record, step):
+    assert integrate.journal_step(record, "a-1") == step
