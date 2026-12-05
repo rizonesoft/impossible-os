@@ -311,6 +311,16 @@ Section 5 built the sort and its `smart-exit` use (`scripts/review_gates.py` `cl
   - Candidates: one judge question per finding; the reviewer's reproduction in the evidence; the section's recorded threat model as the first excerpt.
 - [ ] The replay adds a held-out all-nit wave labelled from a record before the judge sees it, and passes on it
 - [ ] The smart-exit replay is recorded in `.conclave/mechanics.json`
+- [ ] One never-narrow path list, `DEEP_PATHS`, sits beside `BOOT_PATHS` in `scripts/overnight/verify_tier.py`; the deep pass cap, `review_scope --deep`, the effort tier and the lineage allowance all read it
+  - Product source paths only: kernel and boot as today, the graphics drivers and the compositor, user-mode storage and filesystem, security and crypto. `scripts/`, `.claude/` and other machinery never qualify.
+- [ ] `review_spawn --cap` walks a follow-up's Spawned-by (review) lineage and records each generation's blocking (P1 and P2) count
+- [ ] A generation whose blocking count does not shrink by about 20% against its parent gets at most two final follow-ups, then the last is stamped with nothing parked
+  - A P1 always files, in any generation; the stop drops only P2, P3 and nits. A `DEEP_PATHS` lineage gets a longer allowance. Thresholds are recorded in `todo/answers.md`.
+  - Live lineages on 2026-12-05: TODO-11 s20>s26>s29>s31 (28, 25, 5, 2), s27>s30>s32, s28>s33; TODO-12 s5>s10.
+- [ ] The smart-exit judge rates each follow-up finding's necessity: an all-nit set files no section, and a set mostly in lines the previous follow-up's fixes added calls a redesign of that mechanism instead
+  - A judge failure keeps today's behaviour (the findings are filed).
+- [ ] A follow-up section's review covers its listed findings plus its fix range from its first round; anything new outside counts only as a P1 (`scripts/review_scope.py`)
+- [ ] Narrowing is judged: never on `DEEP_PATHS`; elsewhere the judge decides from what the fix range touches (risk, shared state, ABI), and a judge failure keeps the full scope
 - [ ] Commit: `"mechanics: the smart exit acts"`
 
 **Test checkpoint:** `python3 scripts/overnight/replay/mechanics/replay.py smart-exit` passes, held-out wave included.
