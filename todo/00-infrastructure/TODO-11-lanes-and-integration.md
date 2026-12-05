@@ -47,12 +47,12 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  25   |   §25   | The integrator names a red batch's culprit and starts with the lanes       | §24, TODO-12 §8                           |  [ ]   |
 | ⭐  |  26   |   §26   | Section 20's open findings: the stopped chain and the closing passes       | §20                                       |  [x]   |
 | ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                 | §20                                       |  [x]   |
-| ⭐  |  28   |   §28   | The integrator builds stamped live candidates                              | §27                                       |  [ ]   |
+| ⭐  |  28   |   §28   | The integrator builds stamped live candidates                              | §27                                       |  [x]   |
 | ⭐  |  29   |   §29   | Section 26's open findings -- 5 left when its review chain stopped         | §26, §27                                  |  [x]   |
 | ⭐  |  30   |   §30   | Section 27's open findings -- 13 left when its review chain stopped        | §27                                       |  [x]   |
 | ⭐  |  31   |   §31   | Section 29's open findings -- 2 left when its review chain stopped         | §29                                       |  [ ]   |
 | ⭐  |  32   |   §32   | Section 30's open findings -- 3 left when its tip-hold class reopened      | §30                                       |  [ ]   |
-| ⭐  |  33   |   §33   | Section 28's open findings -- 5 left when its review chain stopped         | §28                                       |  [ ]   |
+| ⭐  |  33   |   §33   | Section 28's open findings -- 11 left at the review cap                    | §28                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -1230,6 +1230,16 @@ Implements the build half of [§24](#24-the-scripted-integrator-lands-live-batch
   - Recommendation: Capture the expected canonical Git entry for the host-written TODO before running candidate tools, using the same conversion rules as staging. Compare its mode and object ID after the gates, and cover a CRLF checkout.
   - Fixed: the host stages its own stamp under the checkout's conversion rules and compares that index entry.
 
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_integrate.py scripts/overnight/tests/test_integrate_live.py scripts/overnight/tests/test_lane_bus_integrator.py` (327 passed); the count hook's own suites are `test_post_commit_*.py` beside them (47 passed)
+
+> **Notes:**
+> - Shipped: `integrate.py build` assembles each member once on a stamped candidate (begin, pick, record, import, stamp, plan sync and the candidate's own commit gates in the check sandbox, then the count refresh), journals every disposition before the bus is asked, and settles any member from its record after a timeout.
+> - Redesigned twice: recovery reads one rule (`journal_step`) after the spiral stop, and the disposition-timeout class (performance passes 2 to 8) was replaced by journaled dispositions that a restart replays.
+> - Bounded: the TODO read (8 MiB), the journal (1 MiB), tool output (4 MiB) and every git, bus and tool call by the candidate clock; the staged TODO is compared by index entry, never read back.
+> - Downstream: [§33](#33-section-28s-open-findings) holds the eleven findings whose fixes no pass re-read, and [§24](#24-the-scripted-integrator-lands-live-batches) pushes what this section builds.
+
+> **Verified:** 2026-12-05 | commit `3127225b6` | 31/31 items here, 11 filed in §33 | `test_integrate.py`, `test_integrate_live.py` and `test_lane_bus_integrator.py` 327 passed; post-commit hook suites 47 | ruff clean | every fix mutation-checked red
+> **Quality reviewed:** 2026-12-05 | Codex manifest rows: plan 6, round 3, performance 12, completion 1, reconciliation 1 (23, the cap and its 3 closing passes) | the round chain was stopped by the spiral detector on the ambiguous-record class and redesigned once (`journal_step`); performance passes 2 to 8 reopened the disposition-timeout class until it was replaced by journaled dispositions (pass 6), and pass 12 approved `ce33007ed`; the completion findings were fixed and the reconciliation pass at `ce33007ed` returned four P2s, fixed at `3127225b6` with no pass left to re-read them, so they and the two last-round findings fixed at `d9616a136` without a later round are filed in [§33](#33-section-28s-open-findings) as owed reviews
 
 ---
 
@@ -1545,6 +1555,31 @@ Section 28 (The integrator builds stamped live candidates) stopped its review ch
 - [ ] A stamp scans the TODO three times to find one checkbox
   - P3, performance pass at `30a39e4e2`, `section_bounds`, `extract_implementation_order`, `_order_row_line`
   - Fix: the structural reader (`scripts/todo-graph/build.py`) returns the chosen row's source line and status column from its one scan, and the stamp reuses it.
+
+- [ ] [adversarial] The host appends receipts through a candidate-controlled path
+  - P1, round pass at `5b717a175`, `scripts/overnight/integrate.py:1344-1347`
+  - Recommendation: Build the disposable receipt manifest in host-owned state and expose it read-only at the candidate hook’s expected path. Add a two-member regression that verifies candidate-side changes between stamps cannot redirect the second receipt copy.
+  - Fixed in `d9616a136` (receipt copy written fresh through directories opened without following links); its review is owed.
+- [ ] [source-defect] Restart drops the journal on the same ambiguous evidence that stopped begin
+  - P2, round pass at `5b717a175`, `scripts/overnight/integrate.py:1280-1287`
+  - Recommendation: Apply the positive-evidence rule in reconcile as well. Retain the journal when the record establishes neither a recoverable action nor a known disposition. Extend the failed-begin regression through a restart with the same incomplete record.
+  - Fixed in `d9616a136` (reconcile settles only on positive evidence); its review is owed.
+- [ ] The stamp and refresh trust a HEAD that candidate tools can move
+  - P2, reconciliation pass at `ce33007ed`, `scripts/overnight/integrate.py:1737-1760`
+  - Recommendation: Pin the picked commit before running stamp tools and the stamp commit before running the refresh. Verify HEAD against each pinned ID after the respective tools finish, and verify the final commit's parent and tree against those expectations.
+  - Fixed in `3127225b6` (picked and stamp commits pinned); its review is owed.
+- [ ] The count amend can commit a staged review receipt
+  - P2, reconciliation pass at `ce33007ed`, `scripts/overnight/integrate.py:1760-1769`
+  - Recommendation: Construct the amend from the pinned stamp tree and only the generated entries. Verify its complete tree diff with rename detection disabled. Cover a staged receipt alongside a legitimate count update.
+  - Fixed in `3127225b6` (the host builds the amend from the stamp tree); its review is owed.
+- [ ] The real count hook reports generation failures with exit zero
+  - P2, reconciliation pass at `ce33007ed`, `scripts/overnight/integrate.py:1755-1761`
+  - Recommendation: Give the integrator a strict refresh mode that reports generation and publication failures for either output, including an unavailable hook. Test a README-render failure through the real hook and verify that the member is not reported built.
+  - Fixed in `3127225b6` (`COUNT_STRICT` exits 3); its review is owed.
+- [ ] A clean CRLF checkout can reject the host's own stamp
+  - P2, reconciliation pass at `ce33007ed`, `scripts/overnight/integrate.py:1742-1746`
+  - Recommendation: Capture the expected canonical Git entry for the host-written TODO before running candidate tools, using the same conversion rules as staging. Compare its mode and object ID after the gates, and cover a CRLF checkout.
+  - Fixed in `3127225b6` (the host stages its stamp and compares the index entry); its review is owed.
 
 ---
 
