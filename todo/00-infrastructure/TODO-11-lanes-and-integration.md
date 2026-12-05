@@ -49,6 +49,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                 | §20                                       |  [ ]   |
 | ⭐  |  28   |   §28   | The integrator builds stamped live candidates                              | §27                                       |  [ ]   |
 | ⭐  |  29   |   §29   | Section 26's open findings -- 5 left when its review chain stopped         | §26, §27                                  |  [ ]   |
+| ⭐  |  30   |   §30   | Section 27's open findings -- 4 left when its review chain stopped         | §27                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -1122,6 +1123,33 @@ Section 26 (Section 20's open findings) stopped its review chain (the spiral det
   - P2, round pass at `2d61df2ad`, `scripts/overnight/integrate.py:833-835`
   - Recommendation: Translate patch-ID read failures and timeouts into an unresolved reason for the affected handoff. Test a readable fetched tree with an unavailable historical blob and assert that the JSON report still includes an independent row.
   - Answered in `bb501aed4`, not yet read by a round (`test_an_unreadable_historical_blob_leaves_only_its_landing_undecided`).
+
+---
+
+## 30. Section 27's open findings
+
+> **Spawned-by:** section 27 (review)
+
+> **User impact:** A stale runner import can still receive the instruction to review on main, and the other findings below, stay in the shipped code until this section lands.
+
+Section 27 (The lane bus serves an integrator checkout) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [x] A stale runner import can still receive the instruction to review on main
+  - P2, round pass at `cf6775dd7`, `scripts/lane_bus.py:3427-3429`
+  - Recommendation: Bind the caller to the handoff under the initial lock before classifying review eligibility. Add a no-carry handoff held by the integrator to the runner-import tests and require exit 67.
+  - Fixed in 813da7bb6: `_importable` binds the caller before it judges the chain (test: `test_a_stale_runner_import_is_told_it_is_stale_before_the_chain_is_judged`); unreviewed until this section's round.
+- [x] An old done call can overwrite a newer attempt’s durable landing receipt
+  - P2, round pass at `cf6775dd7`, `scripts/lane_bus.py:4201-4209`
+  - Recommendation: Check attempt identity unconditionally at the final lock. When completing an interrupted notification, use the receipt already persisted under that lock. Test a replacement attempt with a distinct main SHA and a crash after its first durable write.
+  - Fixed in 813da7bb6: `_same_attempt` on every path, the stored receipt replayed (test: `test_an_old_done_does_not_rewrite_the_next_attempt_s_landing`).
+- [x] An archived rollback rejection can rewrite a newer attempt’s fix request
+  - P2, round pass at `cf6775dd7`, `scripts/lane_bus.py:4313-4325`
+  - Recommendation: Validate the supplied attempt even during interrupted rejection. Replay the persisted rejection payload when finishing notification. Cover a delayed reject(A) after the first durable write of reject(B), asserting exit 67 and preservation of B’s reason.
+  - Fixed in 813da7bb6: a named attempt is checked when finishing, the stored rejection replayed (test: `test_an_old_proof_does_not_rewrite_the_next_attempt_s_rejection`).
+- [x] A partial record still truncates a fast-forward landing receipt
+  - P2, round pass at `cf6775dd7`, `scripts/lane_bus.py:4051-4055`
+  - Recommendation: Build the complete receipt on the ancestor path as well. Extend the partial-record regression with a fast-forward and assert that both main-side SHAs are persisted in order.
+  - Fixed in 813da7bb6: the ancestor path maps every worker commit (test: `test_a_fast_forward_landing_records_every_worker_commit`).
 
 ---
 
