@@ -49,8 +49,9 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                 | §20                                       |  [x]   |
 | ⭐  |  28   |   §28   | The integrator builds stamped live candidates                              | §27                                       |  [ ]   |
 | ⭐  |  29   |   §29   | Section 26's open findings -- 5 left when its review chain stopped         | §26, §27                                  |  [x]   |
-| ⭐  |  30   |   §30   | Section 27's open findings -- 13 left when its review chain stopped        | §27                                       |  [ ]   |
+| ⭐  |  30   |   §30   | Section 27's open findings -- 13 left when its review chain stopped        | §27                                       |  [x]   |
 | ⭐  |  31   |   §31   | Section 29's open findings -- 2 left when its review chain stopped         | §29                                       |  [ ]   |
+| ⭐  |  32   |   §32   | Section 30's open findings -- 3 left when its tip-hold class reopened      | §30                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -1355,6 +1356,16 @@ Section 27 (The lane bus serves an integrator checkout) stopped its review chain
   - Recommendation: Use `if decided:` for the final verification. Once a Git read supplied the decision, let an unavailable repository fail that verification before either record is written. Add a ready-rejection regression that makes `.git` unavailable between reads and checks that the claim and handoff stay intact.
   - Fixed: reject checks again whenever a git read decided it, and done whenever its verification read git, so an unreadable checkout refuses with nothing written (`test_a_ready_rejection_whose_checkout_vanishes_writes_nothing`, `test_a_landing_whose_checkout_vanishes_after_verification_writes_nothing`).
 
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_lane_bus_integrator.py scripts/overnight/tests/test_lane_bus_scoped_receipt.py`, with `test_four_lanes.py`, `test_lane_landing_bytes.py` and `test_integrate.py` beside them in `scripts/overnight/tests/run-all.sh`.
+
+> **Notes:**
+> - Shipped: every attempt-taking terminal verb reads stale (67) when its attempt ended, whatever else failed for it (a refusal, a git timeout, a git launch failure); done decides its final lock from the locked record first, so a landing another caller of the same attempt recorded is announced from its receipt or returned unchanged; reject proves a rolled-back batch once with pinned commit IDs; reject, done and rollback-begin read main's tip again under their final lock within 2 s and hold git's lock on that ref until their records are written; an interrupted rejection keeps its own stage, reason and artifact; import checks the caller's attempt before the pending requeue and the state.
+> - Rejected: finishing an interrupted claim transfer does not re-check main, because the rejection's decision point is its handoff write, made under the held tip (the reason is on the item).
+> - Downstream: [§32](#32-section-30s-open-findings) holds the tip-hold class the reconciliation chain kept reopening (a symbolic target that passes the suffix check, a checkout that returns between reads, an enclosing checkout).
+
+> **Verified:** 2026-12-05 | commit `3ece4ea5b` | 39/39 items here, 3 moved to §32 | `test_lane_bus_integrator.py` and `test_lane_bus_scoped_receipt.py` 97 passed, `test_four_lanes.py` and `test_lane_landing_bytes.py` 87, `test_integrate.py` 144 | ruff clean | every fix mutation-checked red
+> **Quality reviewed:** 2026-12-05 | Codex manifest rows: plan 2, round 12, performance 4, completion 2, reconciliation 6 | the round chain was stopped by the spiral detector after round 5 on the same-attempt done class, which was then redesigned once (done decides its final lock from the record); performance pass 2 approved `3c40acd50` with one P3, fixed; the completion pass and two reconciliation passes were fixed in the same cycle; the third reconciliation pass, at `3ece4ea5b`, reopened the tip-hold class a third time, so its three P2s are filed in [§32](#32-section-30s-open-findings) under the watcher's steer and not fixed here
+
 ---
 
 ## 31. Section 29's open findings
@@ -1376,3 +1387,22 @@ Section 29 (Section 26's open findings) stopped its review chain (the spiral det
   - P2, performance pass at `4cfb98494`, `scripts/lane_bus.py:2797-2804`: the shared head and tail trims run to the end with time left at entry (1.5 million equal lines took 68.5 ms past a 1 ms deadline); the replacement checks the deadline as it scans.
 ---
 
+---
+
+## 32. Section 30's open findings
+
+> **Spawned-by:** section 30 (review)
+
+> **User impact:** A symbolic main ref can still be retargeted while a terminal verb writes its decision, and the other findings below, stay in the shipped code until this section lands.
+
+Section 30 (Section 27's open findings) reopened its tip-hold class a third time in its last reconciliation pass at `3ece4ea5b`; under the watcher's steer the findings are filed here rather than given another redesign pass. Fix them as one change: bind every final tip read and hold to the checkout's own git directory and to the exact ref the caller named, not case by case.
+
+- [ ] A symbolic target can pass the suffix check
+  - P2, reconciliation pass at `3ece4ea5b`, `scripts/lane_bus.py:2727-2732`
+  - Recommendation: Resolve the exact named ref and check its symbolic binding directly. Add a regression with a target ending in the supplied shorthand and assert refusal before either record changes.
+- [ ] Restoring Git metadata can now publish an unverified landing
+  - P2, reconciliation pass at `3ece4ea5b`, `scripts/lane_bus.py:4755-4759`
+  - Recommendation: When initial verification was skipped and the checkout is present at the final lock, refuse and retry full verification. Cover restoration with a non-tip SHA and assert that the handoff and claim remain intact.
+- [ ] The final Git read can silently switch to an enclosing checkout
+  - P2, reconciliation pass at `3ece4ea5b`, `scripts/lane_bus.py:2720-2724`
+  - Recommendation: Bind the final tip read and hold to the intended checkout's Git directory so missing metadata fails closed. Add a nested-clone regression with equal main tips and verify that disappearance leaves both records intact.
