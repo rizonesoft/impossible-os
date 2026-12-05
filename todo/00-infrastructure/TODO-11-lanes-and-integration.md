@@ -1291,6 +1291,10 @@ Section 27 (The lane bus serves an integrator checkout) stopped its review chain
   - P2, round 2 at `84b0340df`; fixed: `_stale_first` also checks after a git timeout, and the CLI reports a timeout as exit 2 with a message (`test_a_git_timeout_during_verification_reads_stale_for_an_archived_attempt`).
 - [x] A tip change during verification still prevents receipt replay
   - P2, round 3 at `58dec4d2e`, the second time the receipt-replay class reopened; fixed by replacing the mechanism, not the case: done carries any verification failure (refusal or git timeout) to its final lock, which checks the attempt, then announces a landing already on record, and raises the failure only when nothing landed (`test_a_landing_recorded_while_verification_fails_is_still_announced`).
+- [x] A git launch failure bypasses receipt recovery
+  - P2, round 4 at `beb2fa78d`; fixed: an `OSError` from the verification is carried to the final lock with the rest (`test_a_landing_recorded_while_verification_fails_is_still_announced[launch]`).
+- [x] A completed notification makes a concurrent caller report failure
+  - P2, round 4 at `beb2fa78d`; fixed: a landing of the same attempt already announced is returned unchanged, with no second message (`test_a_landing_announced_while_verification_fails_is_returned_unchanged`).
 ---
 
 ## 31. Section 29's open findings

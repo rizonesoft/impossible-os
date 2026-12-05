@@ -4638,7 +4638,7 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
                 )
             except BusStaleAttempt:
                 raise
-            except (BusError, subprocess.TimeoutExpired) as exc:
+            except (BusError, subprocess.TimeoutExpired, OSError) as exc:   # every failure a git read can raise
                 verify_error = exc
 
     with lanes.bus_lock():
@@ -4651,6 +4651,10 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
         _refuse_pending_requeue(handoff, args.handoff_id)
         retry_notify_now = (handoff.get("state") == "landed" and handoff.get("notified_at") is None)
         if verify_error is not None and not retry_notify_now:
+            if handoff.get("state") == "landed":
+                # Another caller of this attempt landed and announced it: its receipt is the answer, unchanged.
+                print(json.dumps({"status": "landed", "handoff": handoff}))
+                return 0
             raise verify_error
         if not retry_notify and not retry_notify_now and (repo_root / ".git").exists():
             # Under the lock the landing is written in: the verification above was for main_sha only. A landing
