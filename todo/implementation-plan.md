@@ -408,7 +408,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T12 §7`  | Section 6's owed round                                                                                                | none        |     3 |
 | [ ]  | `D00 T12 §8`  | Each judge use names its key and its providers                                                                        | none        |     5 |
 | [x]  | `D00 T11 §26` | Section 20's open findings                                                                                            | none        |    20 |
-| [ ]  | `D00 T11 §27` | The lane bus serves an integrator checkout                                                                            | none        |    14 |
+| [ ]  | `D00 T11 §27` | The lane bus serves an integrator checkout                                                                            | none        |    18 |
 | [ ]  | `D00 T11 §28` | The integrator builds stamped live candidates                                                                         | none        |     9 |
 | [ ]  | `D00 T11 §24` | The scripted integrator lands live batches                                                                            | none        |    17 |
 | [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                                                        | none        |     4 |
