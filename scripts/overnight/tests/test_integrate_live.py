@@ -953,3 +953,71 @@ def test_a_stamp_helper_in_its_own_session_ends_with_its_tool_in_the_real_sandbo
     assert out["members"] == [hid]
     integrate.time.sleep(4)
     assert not (live["wt"] / "late-marker").exists()   # the helper ended with its PID namespace
+
+
+def test_the_journal_writer_never_opens_an_old_staging_name(tmp_path):
+    os.mkfifo(tmp_path / (integrate.JOURNAL + ".tmp"))
+    t0 = integrate.time.monotonic()
+    integrate.write_journal(tmp_path, {"attempt": "a-1", "members": []})
+    assert integrate.time.monotonic() - t0 < 5
+    assert integrate.read_journal(tmp_path)["attempt"] == "a-1"
+
+
+def _late(monkeypatch, verb: str, hid: str):
+    """The real verb runs and writes; its answer then never comes back in time (once)."""
+    real = integrate.subprocess.run
+    hit = []
+
+    def run(argv, *a, **kw):
+        out = real(argv, *a, **kw)
+        if verb in argv and hid in argv and not hit:
+            hit.append(1)
+            raise integrate.subprocess.TimeoutExpired(argv, kw.get("timeout") or 0)
+        return out
+    monkeypatch.setattr(integrate.subprocess, "run", run)
+    return hit
+
+
+def test_a_plan_rejection_past_its_bus_limit_sends_one_fix_request_and_assembly_goes_on(live, monkeypatch):
+    bad = worker(live, "lane-2", "int u(void) { return 1; } /* REFUSE */\n", "r1")
+    clean = worker(live, "lane-1", "int k(void) { return 7; }\n", "r2")
+    hit = _late(monkeypatch, "integrate-reject", bad)
+    lv = make(live)
+    lv.plan_sync = [sys.executable, "-c",
+                    "import pathlib, sys; sys.exit(3 if 'REFUSE' in pathlib.Path('user/u.c').read_text() else 0)"]
+    out = lv.build(ready(live))
+    assert hit and out["members"] == [clean]
+    assert handoffs(live)[bad]["state"] == "rejected" and _inbox_fixes(live, "lane-2", bad) == 1
+
+
+def test_a_conflict_requeue_past_its_bus_limit_keeps_the_checked_candidate(live, monkeypatch):
+    a = worker(live, "lane-1", "int k(void) { return 7; }\n", "q1")
+    b = worker(live, "lane-2", "int u(void) { return 2; }\n", "q2")
+    real = integrate.pick
+    seen = []
+
+    def pick(wt, h, hooks):
+        if h["id"] == b and not seen:
+            seen.append(1)
+            return False
+        return real(wt, h, hooks)
+    monkeypatch.setattr(integrate, "pick", pick)
+    hit = _late(monkeypatch, "integrate-requeue", b)
+    out = make(live).build(ready(live))
+    assert hit and out["members"] == [a] and out["candidate"]
+    assert handoffs(live)[b]["state"] == "ready"
+    assert integrate.read_journal(live["state_i"])["phase"] == "built"
+
+
+def test_settlement_past_the_candidate_clock_is_the_batch_expiry_not_a_refusal(live, monkeypatch):
+    lv = make(live)
+    lv.attempt = "a-x"
+    rec = {"id": "h1", "state": "integrating", "attempt": "a-x"}
+
+    def bus(repo, *args):
+        raise integrate.subprocess.TimeoutExpired(["lane_bus.py", *args], 1)
+    monkeypatch.setattr(integrate, "bus", bus)
+    with integrate.candidate_clock(integrate.time.monotonic() - 1):
+        with pytest.raises(integrate.subprocess.TimeoutExpired):
+            lv._settle("h1", rec, "why")
+    assert "did not answer" in lv._settle("h1", rec, "why")   # off the clock: the member's own problem

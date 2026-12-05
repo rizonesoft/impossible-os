@@ -1163,12 +1163,17 @@ def read_journal(state: Path) -> dict | None:
 def write_journal(state: Path, data: dict) -> None:
     """Atomic: the journal is either the old one or the new one, never a torn write."""
     state.mkdir(parents=True, exist_ok=True)
-    tmp = state / (JOURNAL + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=1, sort_keys=True)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, state / JOURNAL)
+    # A fresh name created exclusively: whatever sits at an old staging name (a FIFO included) is never opened.
+    fd, tmp = tempfile.mkstemp(prefix=JOURNAL + ".", suffix=".tmp", dir=state)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=1, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, state / JOURNAL)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def _todo_readers():
@@ -1411,17 +1416,29 @@ class Live(Cycle):
         log(self.state, f"live {handoff['id']} {verdict} ({reason}) on {self.base[:12]} with {obs['members']}")
 
     # -- bus dispositions
+    def _dispose(self, h: dict, args: list[str], disposition: str) -> None:
+        """Every member disposition goes through here. A verb past its own limit may still have written (an
+        intent, a rejection whose fix request was not sent), so the member is settled from its record by the
+        journal's own routine; only a spent candidate clock propagates, for the batch's expiry recovery."""
+        try:
+            bus(self.repo, *args)
+        except subprocess.TimeoutExpired:
+            if clock_spent():
+                raise
+            self._settle_or_refuse(h, f"the bus did not answer {args[0]} in time")
+            return
+        self.settled[h["id"]] = disposition
+
     def _requeue(self, h: dict, reason: str) -> None:
         args = ["integrate-requeue", h["id"], "--attempt", self.attempt, "--reason", reason]
         if h.get("solo"):
             args.append("--solo")
-        bus(self.repo, *args)
-        self.settled[h["id"]] = "requeued"
+        self._dispose(h, args, "requeued")
 
     def _defer(self, h: dict, kind: str, exc: BusRefused) -> None:
-        bus(self.repo, "integrate-defer", h["id"], "--attempt", self.attempt, "--kind", kind,
-            "--reason", f"integrate-import refused ({exc.code}): main reviews the section", "--detail", exc.text)
-        self.settled[h["id"]] = f"deferred:{kind}"
+        self._dispose(h, ["integrate-defer", h["id"], "--attempt", self.attempt, "--kind", kind, "--reason",
+                          f"integrate-import refused ({exc.code}): main reviews the section", "--detail", exc.text],
+                      f"deferred:{kind}")
 
     def _reject(self, h: dict, stage: str, reason: str, artifact: str | None = None, begun: bool = True) -> None:
         args = ["integrate-reject", h["id"], "--stage", stage, "--reason", reason]
@@ -1429,8 +1446,7 @@ class Live(Cycle):
             args += ["--artifact", artifact]
         if begun:
             args += ["--attempt", self.attempt, "--tree", str(self.wt)]
-        bus(self.repo, *args)
-        self.settled[h["id"]] = f"rejected:{stage}"
+        self._dispose(h, args, f"rejected:{stage}")
 
     def _artifact(self, h: dict, stage: str, text: str) -> str:
         d = self.state / "artifacts"
@@ -1485,6 +1501,8 @@ class Live(Cycle):
             if exc.code != BUS_STALE:              # stale: the member already moved on, which settles it
                 return f"{h['id']}: {exc}"
         except subprocess.TimeoutExpired:
+            if clock_spent():
+                raise                              # the batch's expiry recovery settles every member
             return f"{h['id']}: the bus did not answer the {step} in time"
         return None
 
@@ -1583,18 +1601,20 @@ class Live(Cycle):
             write_nofollow(self.wt, f"{REVIEWS}/manifest.jsonl",
                            "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows).encode("utf-8"))
             sync = self._sandboxed(self.plan_sync)
-            if sync.returncode != 0:
-                self._undo(prev)
-                art = self._artifact(h, "plan", sync.stdout + sync.stderr)
-                self._reject(h, "stamp", f"the plan check refuses the stamp of {todo} section {section}", art)
-                return False
-            git(self.wt, "add", "-u")
-            refused = self._commit_hooks(msg)
+            refused = None
+            if sync.returncode == 0:
+                git(self.wt, "add", "-u")
+                refused = self._commit_hooks(msg)
         except (subprocess.TimeoutExpired, ToolUnsettled, OSError) as exc:   # not finished: nothing decided
             if isinstance(exc, subprocess.TimeoutExpired) and clock_spent():
                 raise                              # the candidate's clock: the build settles every member
             self._undo(prev)
             self._requeue(h, f"a stamp tool did not finish ({type(exc).__name__}: {exc})")
+            return False
+        if sync.returncode != 0:
+            self._undo(prev)
+            art = self._artifact(h, "plan", sync.stdout + sync.stderr)
+            self._reject(h, "stamp", f"the plan check refuses the stamp of {todo} section {section}", art)
             return False
         if refused is not None:
             self._undo(prev)
