@@ -245,11 +245,20 @@ Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 an
 
 [§6](#6-section-3s-closing-review) closed at its cap (20 passes plus 3 closing). Its last round's findings and the closing passes' findings were fixed after that round, in the commits from `3c341dd48` to `59633fb3f`: the ownership check killing its child before its session, the cap setting `HEARTBEAT_OWNER_CHECK_SECS`, and `tmuxq`'s hard kill and last-second bound. This section is that round, reviewed convergently with the fix range starting at the last round's candidate, and the plan pass §6 never had.
 
-- [ ] The round pass on `scripts/overnight/heartbeat.sh` (`owner_ok`, `owner_end`, `tmuxq`) and `scripts/overnight/tests/test_one_session_run.py`, fix range from `670eac47f` (the last round's candidate)
-- [ ] The plan pass owed by §6 (its rounds ran with an explicit review base, and the cap closed it before one)
-- [ ] The performance pass owed by §6 on the final candidate (its last one read a tree with uncommitted changes)
+- [ ] The round pass on today's `scripts/overnight/heartbeat.sh` (`owner_ok`, `owner_end`, `tmuxq`) and `scripts/overnight/tests/test_one_session_run.py`, fix range `670eac47f..HEAD` on those two files
+- [ ] The plan pass owed by §6, on §6's whole plan and checklist (the judge runner, gate budgets, signal handling, `review_gates.py check --spent/--cap`, the heartbeat)
+- [ ] The performance pass owed by §6, on today's two files (its last one read a tree with uncommitted changes)
 
 **Test checkpoint:** `test_one_session_run.py` passes in both modes; the round ends below blocking under convergent review.
+
+- [x] The round and performance passes can review a different candidate
+  - P2, plan pass at `0c09fb8b1`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:246-250`
+  - Recommendation: Specify a clean checkout at `59633fb3f` for the owed performance pass and use `670eac47f..59633fb3f` for the round. Verify the candidate recorded on each receipt before checking the item. If review produces a fix, identify the successor commit explicitly.
+  - Decided: the passes read today's two files (about 1,235 lines changed since `59633fb3f`), the code that ships; a review of the historical checkout would clear debt on code that no longer exists. The round's fix range is `670eac47f..HEAD` on those files; each receipt's candidate is checked before its item is ticked.
+- [x] The plan pass can close without assessing section 6's plan
+  - P2, plan pass at `0c09fb8b1`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:248-249`
+  - Recommendation: Make section 6's plan and checklist the explicit subject of the owed plan pass. Keep the historical heartbeat fix range for the round, and credit the plan item only when its review addresses section 6's full scope.
+  - Fixed: the plan item now names §6's whole plan and checklist, and the plan pass is dispatched on it.
 
 ## 8. Each judge use names its key and its providers
 
