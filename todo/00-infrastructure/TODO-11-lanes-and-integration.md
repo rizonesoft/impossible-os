@@ -49,7 +49,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                 | §20                                       |  [ ]   |
 | ⭐  |  28   |   §28   | The integrator builds stamped live candidates                              | §27                                       |  [ ]   |
 | ⭐  |  29   |   §29   | Section 26's open findings -- 5 left when its review chain stopped         | §26, §27                                  |  [ ]   |
-| ⭐  |  30   |   §30   | Section 27's open findings -- 4 left when its review chain stopped         | §27                                       |  [ ]   |
+| ⭐  |  30   |   §30   | Section 27's open findings -- 7 left when its review chain stopped         | §27                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -1070,6 +1070,7 @@ Implements the bus half of [§24](#24-the-scripted-integrator-lands-live-batches
   - Recommendation: Change the recorded exit code to 67 and reserve 75 for retryable contention or a transient change.
   - Fixed: the item now says 67.
 
+
 ## 28. The integrator builds stamped live candidates
 
 > **Spawned-by:** section 24 (split)
@@ -1163,6 +1164,18 @@ Section 27 (The lane bus serves an integrator checkout) stopped its review chain
   - P2, round pass at `cf6775dd7`, `scripts/lane_bus.py:4051-4055`
   - Recommendation: Build the complete receipt on the ancestor path as well. Extend the partial-record regression with a fast-forward and assert that both main-side SHAs are persisted in order.
   - Fixed in 813da7bb6: the ancestor path maps every worker commit (test: `test_a_fast_forward_landing_records_every_worker_commit`).
+- [x] A nearby edit can hide a real reapplication of the batch
+  - P2, reconciliation pass at `535ae13c0`, `scripts/lane_bus.py:3192-3198`
+  - Recommendation: Verify whether the batch’s changed content was restored, preserving unrelated edits. Treat an ambiguous replay as a refusal. Extend the singleton fixture with a nearby stamp-context edit between R and its revert and assert that rejection leaves the claim with main.
+  - Fixed: after a proven rollback the batch's picks are judged by content at the tip (`_batch_content_on_tip`: the batch's change re-merged onto each path it changed; ambiguous reads as live), not by patch identities (test: `test_a_batch_brought_back_with_a_nearby_edit_is_live`).
+- [x] A delayed runner call can overwrite the integrator’s landing note during recovery
+  - P2, reconciliation pass at `535ae13c0`, `scripts/lane_bus.py:182-188`
+  - Recommendation: Bind terminal recovery to the stored attempt and checkout whenever the handoff retains an attempt. Build a retried notification entirely from the stored receipt. Test a crash after B’s first landing write followed by delivery of A’s runner command with a distinct note.
+  - Fixed: a handoff that keeps an integrator attempt binds every terminal call to it, landed or rejected included, and a finished landing replays its stored note (test: `test_landing_recovery_is_bound_to_the_attempt_that_landed`).
+- [x] A stale reject returns exit 2 once its successor has finished
+  - P2, reconciliation pass at `535ae13c0`, `scripts/lane_bus.py:4384-4388`
+  - Recommendation: Check the named attempt immediately after loading the handoff, before state or claim classification. Extend the delayed-reject test through B’s completed landing and assert exit 67 with no writes.
+  - Fixed: reject binds the named attempt right after loading the handoff, before any state check (same test).
 
 ---
 

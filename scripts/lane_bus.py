@@ -180,7 +180,8 @@ def _bind_terminal(handoff: dict, hid: str, attempt: str | None, tree: Path | No
     call delivered after a successor began is stale (67), whatever it would find. The runner's own attempts
     keep the form without `--attempt`; the integrator's need `--attempt` and `--tree`."""
     _refuse_archived(handoff, hid, attempt)
-    if handoff.get("state") in ("integrating", "rolling-back"):
+    if handoff.get("state") in ("integrating", "rolling-back") or handoff.get("attempt_tree"):
+        # An attempt in flight, or one the integrator ended whose landing or rejection is still being finished.
         if attempt and handoff.get("attempt") == attempt and handoff.get("attempt_tree") and tree is None:
             raise BusError(f"attempt {attempt!r} of handoff {hid} is the integrator's: name its --tree")
         _bind_attempt(handoff, hid, attempt, tree)
@@ -3140,6 +3141,21 @@ def _matching_handoff_commits_on_tip(
     return matches
 
 
+def _batch_content_on_tip(repo_root: Path, b: str, t: str, tip: str, generated: set[str]) -> bool:
+    """Whether any of the batch `b..t`'s change is on `tip`: for each non-generated path it changed, re-merging
+    the batch's change onto the tip's bytes leaves them unchanged (the change is there) or cannot be done
+    (ambiguous, so read as there). Unrelated edits to those paths since are kept out of the judgement."""
+    for path in sorted(_changed_paths_in_range(repo_root, b, t) - generated):
+        tip_bytes = _git_blob(repo_root, tip, path)
+        b_bytes, t_bytes = _git_blob(repo_root, b, path), _git_blob(repo_root, t, path)
+        if (tip_bytes is None) != (b_bytes is None) and (tip_bytes is None) == (t_bytes is None):
+            return True                     # the batch created or deleted the path, and the tip agrees
+        merged = _reapply_worker_change(tip_bytes or b"", b_bytes or b"", t_bytes or b"")
+        if merged is None or (merged == (tip_bytes or b"") and (t_bytes or b"") != (b_bytes or b"")):
+            return True
+    return False
+
+
 def _unreverted_commits_on_tip(
     repo_root: Path,
     tracked_shas: list[str],
@@ -3148,6 +3164,7 @@ def _unreverted_commits_on_tip(
     range_start: str | None = None,
     reverted_at: str | None = None,
     batch: tuple[str, str] | None = None,
+    generated: set[str] | None = None,
 ) -> list[str]:
     """Return subset of tracked_shas that remain un-reverted on main_tip. With `reverted_at` (a proven
     rollback of the batch `b..t`), the tracked commits inside that batch start reverted there and only the
@@ -3162,10 +3179,7 @@ def _unreverted_commits_on_tip(
     else:
         history = []
     position = {c: i for i, c in enumerate(history)}
-    # The proven rollback inverts the whole batch, so a later commit with its reverse patch re-applies the
-    # batch (every pick in it live again), and one with its own patch undoes that again.
-    batch_redo = _commit_patch_id(repo_root, reverted_at, reverse=True) if reverted_at else ""
-    batch_undo = _commit_patch_id(repo_root, reverted_at) if reverted_at else ""
+    batch_live: bool | None = None          # after a proven rollback: is any of the batch's change on the tip?
     path_cache: dict[str, set[str]] = {}
     after: dict[str, list[str]] = {}
     live: list[str] = []
@@ -3182,20 +3196,22 @@ def _unreverted_commits_on_tip(
                 c for c in _git_output(repo_root, "rev-list", "--reverse", f"{walk_from}..{main_tip}").splitlines()
                 if c])
         after_sha = after[walk_from]
+        if reverted_at and walk_from == reverted_at:
+            # A pick of the proven batch is live exactly when the batch's change is back on the tip, whatever
+            # commits brought it back (a revert of R, a nearby edit, a re-pick): judged once, by content.
+            if batch_live is None:
+                batch_live = bool(after_sha) and _batch_content_on_tip(
+                    repo_root, batch[0], batch[1], main_tip, generated or set())
+            if batch_live:
+                live.append(sha)
+            continue
         fwd = _commit_patch_id(repo_root, sha, reverse=False)
         rev = _commit_patch_id(repo_root, sha, reverse=True)
         if not fwd or not rev:
             live.append(sha)
             continue
-        in_batch = walk_from == reverted_at
         for m in after_sha:
             mpid = _commit_patch_id(repo_root, m, reverse=False)
-            if in_batch and mpid and mpid == batch_redo:
-                reverted = False
-                continue
-            if in_batch and mpid and mpid == batch_undo:
-                reverted = True
-                continue
             if mpid == rev and _is_true_revert_commit(
                 repo_root, sha, m, orig_fwd=fwd, orig_rev=rev, cand_pid=mpid, path_cache=path_cache,
             ):
@@ -4294,7 +4310,8 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
         handoff["landing_mode"] = landing_mode
         handoff["landing_commits"] = landed
         handoff["landing_verified"] = True
-        handoff["landed_note"] = args.note or handoff.get("landed_note") or ""
+        handoff["landed_note"] = ((handoff.get("landed_note") or "") if retry_notify_now
+                                  else (args.note or handoff.get("landed_note") or ""))
         handoff["notified_at"] = None
         handoff["updated_at"] = _now()
         _atomic_write_json(_handoffs_path(), handoffs_data)
@@ -4367,6 +4384,7 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         if not handoff:
             raise BusError(f"unknown handoff {args.handoff_id!r}")
         _refuse_pending_requeue(handoff, args.handoff_id)
+        _bind_terminal(handoff, args.handoff_id, getattr(args, "attempt", None), wt)
         claims_data = _load_claims()
         claims = claims_data["claims"]
         key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
@@ -4385,7 +4403,6 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
             raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}, cannot reject")
         if claim is not None and claim.get("handoff_id") not in (None, args.handoff_id):
             raise BusError(f"handoff {args.handoff_id} is superseded by {claim.get('handoff_id')!r}")
-        _bind_terminal(handoff, args.handoff_id, getattr(args, "attempt", None), wt)
         if rolled_back and not interrupted_reject:
             if handoff.get("state") not in ("integrating", "rolling-back"):
                 raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}: a rollback proof belongs "
@@ -4427,6 +4444,7 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
                 range_start=str(handoff_snapshot.get("pre_integration_main_sha") or tracked_shas[0]),
                 reverted_at=reverted_at,
                 batch=(args.batch_base, args.batch_tip) if reverted_at else None,
+                generated=set(lane_map.get("generated") or []),
             )
             if live_shas:
                 raise BusError(

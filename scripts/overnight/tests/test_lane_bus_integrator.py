@@ -685,7 +685,10 @@ def test_an_old_proof_does_not_rewrite_the_next_attempt_s_rejection(four_repo, m
     _restore(monkeypatch, real)
     res = _reject(primary, hid, r, b, t)                         # the delayed rejection of a1
     assert res.returncode == 67, res.stderr
-    bus_cmd(primary, "integrate-reject", hid, "--stage", "ci", "--reason", "something else")   # finishing a2's
+    assert bus_cmd(primary, "integrate-reject", hid, "--stage", "ci", "--reason", "x",
+                   check=False).returncode == 67                  # only a2 finishes a2's rejection
+    bus_cmd(primary, "integrate-reject", hid, "--stage", "ci", "--reason", "something else", "--tree", str(wt),
+            "--attempt", "a2")                                      # finishing a2's
     ho = _records(four_repo)[0][hid]
     assert ho["state"] == "rejected" and ho["reject_reason"] == "a2 broke the build"
     assert ho["reject_stage"] == "verify"
@@ -855,3 +858,48 @@ def test_a_terminal_call_delivered_after_the_next_attempt_began_is_stale(four_re
     bus_cmd(primary, "integrate-reject", hid, "--stage", "verify", "--reason", "a2 failed", "--tree", str(wt),
             "--attempt", "a2")
     assert _records(four_repo)[0][hid]["reject_reason"] == "a2 failed"
+
+
+def test_a_batch_brought_back_with_a_nearby_edit_is_live(four_repo):
+    primary = four_repo["primary"]
+    hid, wt, b, _p, t, r = _batch(four_repo)
+    for rel in ("src/kernel/k.c", TODO):                 # T's content back, the stamp's heading edited beside it
+        (wt / rel).write_bytes(git(wt, "show", f"{t}:{rel}").stdout.encode())
+    (wt / TODO).write_text((wt / TODO).read_text().replace("## 1. Sched", "## 1. Scheduler"))
+    git(wt, "add", "src/kernel/k.c", TODO)
+    git(wt, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "bring the batch back, edited")
+    git(primary, "update-ref", "refs/remotes/origin/main", git(wt, "rev-parse", "HEAD").stdout.strip())
+    res = _reject(primary, hid, r, b, t)
+    assert res.returncode == 2 and "un-reverted" in res.stderr, res.stderr
+    assert _claim(_records(four_repo)[1], hid)["owner"] == "main"
+
+
+def _land_unnotified(fx, hid, note):
+    """The integrator's attempt stopped after its landing write, before its notification."""
+    path = fx["state"] / "impossible-os" / "lanes" / "bus" / "handoffs.json"
+    data = json.loads(path.read_text())
+    data["handoffs"][hid].update(state="landed", main_sha="b" * 40, landing_commits=["b" * 40],
+                                 landing_mode="verified", landed_note=note, notified_at=None)
+    path.write_text(json.dumps(data))
+
+
+def test_landing_recovery_is_bound_to_the_attempt_that_landed(four_repo):
+    primary = four_repo["primary"]
+    hid, _base, head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+    bus_cmd(primary, "integrate-requeue", hid, "--attempt", "a1")
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a2", "--base", tip)
+    _land_unnotified(four_repo, hid, "a2 landed")
+    for who in ([], ["--tree", str(wt), "--attempt", "a1"]):   # a delayed runner call, and the old attempt's
+        r = bus_cmd(primary, "integrate-done", hid, "--main-sha", tip, "--note", "stale note", *who, check=False)
+        assert r.returncode == 67, (who, r.stderr)
+        r = bus_cmd(primary, "integrate-reject", hid, "--stage", "ci", "--reason", "late", *who, check=False)
+        assert r.returncode == 67, (who, r.stderr)
+    ho = _records(four_repo)[0][hid]
+    assert ho["state"] == "landed" and ho["landed_note"] == "a2 landed" and ho["notified_at"] is None
+    bus_cmd(primary, "integrate-done", hid, "--main-sha", tip, "--note", "other", "--tree", str(wt),
+            "--attempt", "a2")
+    ho = _records(four_repo)[0][hid]
+    assert ho["notified_at"] and ho["landed_note"] == "a2 landed" and ho["main_sha"] == "b" * 40
