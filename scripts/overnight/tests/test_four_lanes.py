@@ -3893,7 +3893,7 @@ def test_bus_lock_is_free_during_git_and_reject_never_overwrites_a_newer_integra
     monkeypatch.chdir(primary)
     monkeypatch.setattr(bus.lanes, "bus_lock", racing_lock)
     rc = bus.main(["--repo-root", str(primary), "integrate-reject", hid, "--stage", "verify", "--reason", "late"])
-    assert rc == 2 and entries[0] == 2
+    assert rc == 67 and entries[0] == 2                   # the begin started an attempt: the rejection is stale
     monkeypatch.setattr(bus.lanes, "bus_lock", real_lock)
     handoffs = json.loads((four_repo["state"] / "impossible-os" / "lanes" / "bus" / "handoffs.json").read_text())
     assert handoffs["handoffs"][hid]["state"] == "integrating", handoffs["handoffs"][hid]

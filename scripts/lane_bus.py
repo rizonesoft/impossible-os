@@ -160,6 +160,21 @@ class BusStaleAttempt(BusError):
     code = 67
 
 
+def _refuse_archived(handoff: dict, hid: str, attempt: str | None) -> None:
+    """A call naming an attempt the handoff archived (requeued, deferred or replaced) is stale, whatever
+    state the handoff is in now: checked before any state check, so the class never depends on timing."""
+    if attempt and attempt != handoff.get("attempt") and attempt in {
+            str(a.get("attempt")) for a in handoff.get("attempts") or []}:
+        raise BusStaleAttempt(f"attempt {attempt!r} of handoff {hid} was archived; begin a new attempt id")
+
+
+def _same_attempt(now: dict, snap: dict, hid: str) -> None:
+    """At a verb's final lock: the handoff is still on the attempt it was read on, else the call is stale."""
+    if (now.get("attempt"), now.get("attempt_tree")) != (snap.get("attempt"), snap.get("attempt_tree")):
+        raise BusStaleAttempt(f"handoff {hid} began another attempt ({snap.get('attempt')!r} -> "
+                              f"{now.get('attempt')!r}) during the call; nothing was written")
+
+
 def _refuse_pending_requeue(handoff: dict, hid: str) -> None:
     """A requeue or deferral whose intent is on the handoff owns it until it finishes: no other verb writes
     the handoff meanwhile, so the reaper can always finish the intent without undoing anything."""
@@ -2481,6 +2496,7 @@ def cmd_integrate_begin(args: argparse.Namespace, repo_root: Path) -> int:
         if claim.get("handoff_id") != args.handoff_id:
             raise BusError(f"handoff {args.handoff_id} is obsolete; active claim references {claim.get('handoff_id')!r}")
         _refuse_pending_requeue(handoff, args.handoff_id)
+        _refuse_archived(handoff, args.handoff_id, attempt)
         state = handoff.get("state")
         cur_tree = str(handoff.get("attempt_tree") or "")
         if wt is not None:
@@ -2492,9 +2508,6 @@ def cmd_integrate_begin(args: argparse.Namespace, repo_root: Path) -> int:
             if state not in ("ready", "integrating") or (state == "integrating" and not cur_tree):
                 raise BusError(f"handoff {args.handoff_id} is in state {state!r}, not 'ready'")
             if handoff.get("attempt") != attempt:
-                if attempt in {str(a.get("attempt")) for a in handoff.get("attempts") or []}:
-                    raise BusStaleAttempt(f"attempt {attempt!r} of handoff {args.handoff_id} was archived; "
-                                          "begin a new attempt id")
                 _archive_attempt(handoff, "new integrator attempt")
                 handoff["attempt"] = attempt
                 handoff["attempt_tree"] = str(wt)
@@ -3165,6 +3178,7 @@ def cmd_integrate_record(args: argparse.Namespace, repo_root: Path) -> int:
         if not handoff:
             raise BusError(f"unknown handoff {args.handoff_id!r}")
         _refuse_pending_requeue(handoff, args.handoff_id)
+        _refuse_archived(handoff, args.handoff_id, attempt)
         if handoff.get("state") != "integrating":
             raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}, not 'integrating'")
         _bind_attempt(handoff, args.handoff_id, attempt, wt)
@@ -3252,6 +3266,7 @@ def cmd_integrate_record(args: argparse.Namespace, repo_root: Path) -> int:
         if not handoff:
             raise BusError(f"unknown handoff {args.handoff_id!r}")
         _refuse_pending_requeue(handoff, args.handoff_id)
+        _same_attempt(handoff, handoff_snapshot, args.handoff_id)
         if handoff.get("state") != "integrating":
             raise BusError(f"handoff {args.handoff_id} changed state during integrate-record")
         if handoff.get("head_sha") != handoff_snapshot.get("head_sha"):
@@ -3410,7 +3425,7 @@ def _integrate_import(args: argparse.Namespace, repo_root: Path) -> int:
         wt = _candidate_tree(repo_root, tree)[0]
     try:
         with lanes.bus_lock():
-            handoff = _importable(args.handoff_id)
+            handoff = _importable(args.handoff_id, attempt)
             _bind_attempt(handoff, args.handoff_id, attempt, wt)
     except lanes.BusContention as exc:
         raise BusRetry(str(exc)) from None
@@ -3427,12 +3442,13 @@ def _integrate_import(args: argparse.Namespace, repo_root: Path) -> int:
         lock.close()
 
 
-def _importable(hid: str) -> dict:
+def _importable(hid: str, attempt: str | None = None) -> dict:
     """The handoff as integrate-import reads it, under the bus lock, or BusError when it cannot be imported."""
     handoff = dict((_load_handoffs()["handoffs"].get(hid) or {}))
     if not handoff:
         raise BusError(f"unknown handoff {hid!r}")
     _refuse_pending_requeue(handoff, hid)
+    _refuse_archived(handoff, hid, attempt)
     if handoff.get("state") != "integrating":
         raise BusError(f"handoff {hid} is {handoff.get('state')!r}, not 'integrating'")
     if handoff.get("review_carry") is not True:
@@ -3590,9 +3606,8 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
         attempt since stops it), append `payload` when there is one, and clear a deferral's damage note, since
         the chain is now in place."""
         with lanes.bus_lock():
-            now_handoff = _importable(hid)
-            if any(now_handoff.get(f) != handoff.get(f) for f in ("attempt", "attempt_tree")):
-                raise BusStaleAttempt(f"handoff {hid} began another attempt while it was imported")
+            now_handoff = _importable(hid, handoff.get("attempt"))
+            _same_attempt(now_handoff, handoff, hid)
             if any(now_handoff.get(f) != handoff.get(f) for f in ("integrated_shas", "pre_integration_main_sha")):
                 raise BusRetry(f"handoff {hid} changed while it was imported (a new record or a rollback); "
                                "import it again")
@@ -3736,6 +3751,11 @@ def _requeue(args: argparse.Namespace, repo_root: Path, *, route: str | None) ->
         if (intent.get("attempt") if intent else handoff.get("attempt")) != args.attempt:
             raise BusStaleAttempt(f"handoff {args.handoff_id} is on attempt "
                                   f"{(intent or handoff).get('attempt')!r}, not {args.attempt!r}")
+        wanted = {"route": route, "defer_reason": defer_reason, "solo": bool(getattr(args, "solo", False)),
+                  "detail": getattr(args, "detail", "") or ""}
+        if intent and any(intent.get(k) != v for k, v in wanted.items()):
+            raise BusError(f"handoff {args.handoff_id} has another requeue pending ({intent.get('route') or 'worker'}, "
+                           f"{intent.get('defer_reason')!r}); finish it with reap-stale --apply first")
         if not intent:
             if handoff.get("state") != "integrating":
                 raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}; only an integrating "
@@ -3820,6 +3840,7 @@ def cmd_integrate_rollback_begin(args: argparse.Namespace, repo_root: Path) -> i
         if not handoff:
             raise BusError(f"unknown handoff {args.handoff_id!r}")
         _refuse_pending_requeue(handoff, args.handoff_id)
+        _same_attempt(handoff, handoff_snapshot, args.handoff_id)
         if handoff.get("state") not in ("integrating", "rolling-back"):
             raise BusError(f"handoff {args.handoff_id} changed state during rollback scan")
         if handoff.get("head_sha") != handoff_snapshot.get("head_sha"):
@@ -4056,8 +4077,8 @@ def _verify_landing_in_main(
             c in applied or _git_ok(repo_root, "merge-base", "--is-ancestor", c, main_sha)
             for c in worker_commits
         ):
-            if not out:
-                out[:] = _copies_on_main(repo_root, handoff, worker_commits, main_sha)
+            # One copy per worker commit, the recorded picks first: a partial record leaves none out.
+            out[:] = _copies_on_main(repo_root, handoff, worker_commits, main_sha, prefer=list(out))
             return _assert_not_reverted("cherry-pick", worker_commits)
         if adapted:
             pre_sha = str(handoff.get("pre_integration_main_sha") or worker_base)
@@ -4092,7 +4113,8 @@ def _recorded_landing(repo_root: Path, handoff: dict, main_sha: str) -> list[str
     return [c for c in order if c in wanted]
 
 
-def _copies_on_main(repo_root: Path, handoff: dict, worker_commits: list[str], main_sha: str) -> list[str]:
+def _copies_on_main(repo_root: Path, handoff: dict, worker_commits: list[str], main_sha: str,
+                    prefer: list[str] | None = None) -> list[str]:
     """Each worker commit's own landing on main, in main's order: the commit itself when it is an ancestor,
     else an unused commit after the pre-integration base with its patch identity, whatever order the copies
     landed in. BusError when a worker commit has no copy of its own (the mapping must be one to one)."""
@@ -4110,7 +4132,7 @@ def _copies_on_main(repo_root: Path, handoff: dict, worker_commits: list[str], m
             continue
         want = _commit_patch_id(repo_root, c)
         match = ""
-        for m in main_range:
+        for m in [*(x for x in prefer or [] if x in position), *main_range]:
             if m in used:
                 continue
             if m not in pids:
@@ -4181,8 +4203,10 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
             raise BusError(f"handoff {args.handoff_id} changed state during verification")
         if handoff.get("head_sha") != handoff_snapshot.get("head_sha"):
             raise BusError(f"handoff {args.handoff_id} head_sha changed during verification")
+        if not retry_notify_now:
+            _same_attempt(handoff, handoff_snapshot, args.handoff_id)
         if not retry_notify_now and any(handoff.get(f) != handoff_snapshot.get(f) for f in
-                                        ("integrated_shas", "pre_integration_main_sha", "attempt")):
+                                        ("integrated_shas", "pre_integration_main_sha")):
             raise BusRetry(f"handoff {args.handoff_id} changed its attempt during verification; retry")
         claims_data = _load_claims()
         claims = claims_data["claims"]
@@ -4259,8 +4283,9 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
     pinned = getattr(args, "main_ref", None)
     main_ref = pinned or f"refs/heads/{main_branch}"
     rolled_back = getattr(args, "rolled_back", None)
-    if rolled_back and not (getattr(args, "batch_base", None) and getattr(args, "batch_tip", None)):
-        raise BusError("--rolled-back needs --batch-base and --batch-tip")
+    if rolled_back and not (getattr(args, "batch_base", None) and getattr(args, "batch_tip", None)
+                            and getattr(args, "attempt", None)):
+        raise BusError("--rolled-back needs --batch-base, --batch-tip and --attempt")
     with lanes.bus_lock():
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
@@ -4285,9 +4310,17 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
             raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}, cannot reject")
         if claim is not None and claim.get("handoff_id") not in (None, args.handoff_id):
             raise BusError(f"handoff {args.handoff_id} is superseded by {claim.get('handoff_id')!r}")
-        if rolled_back and not interrupted_reject and handoff.get("state") not in ("integrating", "rolling-back"):
-            raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}: a rollback proof belongs to "
-                           "the integrating attempt it rolled back")
+        if rolled_back and not interrupted_reject:
+            _refuse_archived(handoff, args.handoff_id, args.attempt)
+            if handoff.get("state") not in ("integrating", "rolling-back"):
+                raise BusError(f"handoff {args.handoff_id} is {handoff.get('state')!r}: a rollback proof belongs "
+                               "to the integrating attempt it rolled back")
+            if handoff.get("attempt") != args.attempt:
+                raise BusStaleAttempt(f"handoff {args.handoff_id} is on attempt {handoff.get('attempt')!r}, not "
+                                      f"{args.attempt!r}")
+            if not handoff.get("integrated_shas"):
+                raise BusError(f"attempt {args.attempt!r} of handoff {args.handoff_id} recorded no picks: there "
+                               "is no batch of it to prove rolled back")
         stage = (args.stage or handoff.get("reject_stage") or "").strip()
         reason = (args.reason or handoff.get("reject_reason") or "").strip()
         if not stage or not reason:
@@ -4341,6 +4374,7 @@ def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
         claims = claims_data["claims"]
         key = f"{handoff['todo_file']} {SEC_SIGN}{handoff['section']}"
         claim = claims.get(key)
+        _same_attempt(handoff, handoff_snapshot, args.handoff_id)
         if handoff != handoff_snapshot:
             raise BusError(f"handoff {args.handoff_id} changed during reject check (state {handoff_snapshot.get('state')!r} -> {handoff.get('state')!r}); retry")
         if claim != claim_snapshot:
@@ -4906,6 +4940,7 @@ def build_parser() -> argparse.ArgumentParser:
     ir.add_argument("--artifact", default="")
     ir.add_argument("--main-ref", dest="main_ref", default=None)
     ir.add_argument("--rolled-back", dest="rolled_back", default=None)
+    ir.add_argument("--attempt", default=None, help="with --rolled-back: the attempt the rollback undid")
     ir.add_argument("--batch-base", dest="batch_base", default=None)
     ir.add_argument("--batch-tip", dest="batch_tip", default=None)
 
