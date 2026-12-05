@@ -1187,6 +1187,19 @@ Section 26 (Section 20's open findings) stopped its review chain (the spiral det
   - Recommendation: Verify readability of the distinct blobs used as positive landing evidence under the existing deadline. Add a regression with a missing blob still referenced by both trees and an independent readable handoff that continues to stand.
   - Fixed: the tip blobs a landing stands on are checked readable in one `cat-file --batch-check` (`lane_bus._blobs_readable`; `test_a_missing_blob_both_trees_still_name_is_undecided`).
 
+- [x] A missing hand-resolved blob still counts as agreement
+  - P2, reconciliation pass at `fbe5ce35d`, `scripts/lane_bus.py:4339-4351`
+  - Recommendation: Include the current entries for every non-generated path used as adapted landing evidence in the blob check, including when the fetched tip equals the landing. Test a missing b.c blob at both tips and assert that an independent handoff still stands.
+  - Fixed: the adapted landing's extra paths are evidence at every tip, its own landing included (`test_a_missing_hand_resolved_blob_is_undecided_at_the_landing_and_after`).
+- [x] The blob check accepts a readable header with a damaged payload
+  - P2, reconciliation pass at `fbe5ce35d`, `scripts/lane_bus.py:4150-4155`
+  - Recommendation: Consume each distinct evidence blob's payload under the existing deadline and turn a failed or incomplete read into ReadError. Add a regression that preserves the object header, damages the payload, and verifies that only the affected row becomes unresolved.
+  - Fixed: `_blobs_readable` reads every evidence blob whole in one `cat-file --batch` (`test_a_blob_with_a_damaged_payload_is_undecided`).
+- [x] Same-file batch neighbours still contaminate rollback evidence
+  - P2, reconciliation pass at `fbe5ce35d`, `scripts/overnight/integrate.py:863-874`
+  - Recommendation: Derive the mode and content changes from A's recorded picks and their parents. Add a same-file regression where A changes mode, B changes bytes, and restoring the mode classifies A as undone while B stands.
+  - Fixed: adapted rollback reads each path's change from before the first to after the last of the handoff's own commits touching it (`test_a_same_file_batch_neighbour_does_not_hide_a_mode_rollback`).
+
 ---
 
 ## 30. Section 27's open findings

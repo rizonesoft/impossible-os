@@ -4143,17 +4143,22 @@ def _own_paths(repo_root: Path, handoff: dict) -> set[str]:
 
 
 def _blobs_readable(repo_root: Path, oids: set[str]) -> None:
-    """ReadError unless every object in `oids` is present, checked in one cat-file --batch-check: a tree entry
-    names an object, it does not prove the object can be read."""
+    """ReadError unless every object in `oids` reads whole, in one cat-file --batch: a tree entry names an
+    object and a header says its size, neither proves its bytes can be read."""
     if not oids:
         return
-    res = subprocess.run(["git", "-C", str(repo_root), "cat-file", "--batch-check"], capture_output=True,
-                         input=("\n".join(sorted(oids)) + "\n").encode(), timeout=_git_timeout())
+    want = sorted(oids)
+    res = subprocess.run(["git", "-C", str(repo_root), "cat-file", "--batch"], capture_output=True,
+                         input=("\n".join(want) + "\n").encode(), timeout=_git_timeout(60))
     if res.returncode != 0:
-        raise ReadError(f"cannot check {len(oids)} object(s): {res.stderr.decode('utf-8', 'replace').strip()[-200:]}")
-    missing = [ln.split()[0] for ln in res.stdout.decode("utf-8", "replace").splitlines() if ln.endswith(" missing")]
-    if missing:
-        raise ReadError(f"cannot read object {missing[0][:12]} the landing's tip names")
+        raise ReadError(f"cannot read {len(want)} object(s): {res.stderr.decode('utf-8', 'replace').strip()[-200:]}")
+    out, at = res.stdout, 0
+    for oid in want:                             # "<oid> <type> <size>\n<payload>\n", or "<oid> missing\n"
+        end = out.find(b"\n", at)
+        head = out[at:end].split() if end >= 0 else []
+        if len(head) != 3 or not head[2].isdigit() or len(out) < end + 2 + int(head[2]):
+            raise ReadError(f"cannot read object {oid[:12]} the landing's tip names")
+        at = end + 1 + int(head[2]) + 1
 
 
 def _commit_on(repo_root: Path, sha: str, main_sha: str) -> bool:
@@ -4336,19 +4341,21 @@ def _landing_stands(
         if created_edited:
             _created_files_stand(repo_root, created_edited, worker_commits, worker_head, main_sha, landed_at,
                                  entries)
-        if (adapted or mode == "adapted") and landed_at and landed_at != main_sha:
+        evidence = list(entries[main_sha].values())
+        if (adapted or mode == "adapted") and landed_at:
             # A hand resolution may carry part of the change in files the worker never touched: each of those
-            # must still hold the entry it was confirmed with too.
+            # must still hold the entry it was confirmed with too, and its bytes are evidence like the rest.
             extra = sorted(_own_paths(repo_root, handoff) - worker_paths)
             if extra:
-                was, now = _tree_entries(repo_root, landed_at, extra), _tree_entries(repo_root, main_sha, extra)
+                now = _tree_entries(repo_root, main_sha, extra)
+                evidence += now.values()
+                was = now if landed_at == main_sha else _tree_entries(repo_root, landed_at, extra)
                 moved = [x for x in extra if was[x] != now[x]]
                 if moved:
                     raise BusError(f"adapted landing's {moved[0]!r} changed after {landed_at[:12]}; "
                                    "its survival cannot be read")
-        # The tip's blobs are the evidence the change stands: each must be readable, not only named.
-        _blobs_readable(repo_root, {e[1] for e in entries[main_sha].values()
-                                    if e[0] and e[0] not in ("160000", "040000")})
+        # The tip's blobs are the evidence the change stands: each must read whole, not only be named.
+        _blobs_readable(repo_root, {e[1] for e in evidence if e[0] and e[0] not in ("160000", "040000")})
     # A landing the orchestrator confirmed by hand says so, in the record and the landed notice.
     return f"{mode}+adapted" if adapted and mode != "adapted" else mode
 

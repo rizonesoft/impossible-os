@@ -8,6 +8,7 @@ import time
 import os
 import shutil
 import subprocess
+import zlib
 import sys
 from pathlib import Path
 
@@ -2050,7 +2051,7 @@ def test_created_files_main_left_as_the_worker_made_them_are_never_re_merged(fx,
     assert _outcomes(repo, {"H": _landed(pre, picks[-1], *picks, head=steps[-1])}) == (set(), {})
     assert not merges and not any("--diff-filter=A" in a for a in calls)
     assert not any("cat-file" in a and "blob" in a for a in calls)              # one existence check, no reads
-    assert sum("--batch-check" in a for a in calls) == 1
+    assert sum("--batch" in a for a in calls) == 1
 
 
 def test_restoring_only_the_hand_resolved_file_of_an_adapted_landing_does_not_stand(fx):
@@ -2094,6 +2095,68 @@ def test_a_missing_blob_both_trees_still_name_is_undecided(fx):
     obj.unlink()
     undone, undecided = _outcomes(repo, {"H": _landed(pre, landed, landed), "K": _landed(landed, kept, kept)})
     assert not undone and list(undecided) == ["H"] and "cannot read" in undecided["H"]
+
+
+def _object_file(repo, oid):
+    obj = Path(git(repo, "rev-parse", "--git-path", "objects")) / oid[:2] / oid[2:]
+    return obj if obj.is_absolute() else repo / obj
+
+
+def test_a_missing_hand_resolved_blob_is_undecided_at_the_landing_and_after(fx):
+    repo = fx["repo"]
+    commit(repo, {"src/a.c": "a1\na2\na3\n", "src/b.c": "b1\nb2\nb3\n"}, "base")
+    pre = git(repo, "rev-parse", "main")
+    (w,) = _work(repo, pre, {"src/a.c": "a1\nWORK\na3\n"})
+    landed = commit(repo, {"src/a.c": "a1\nWORK\na3\n", "src/b.c": "b1\nSPLIT\nb3\n"}, "integrate H (adapted)")
+    kept = commit(repo, {"docs/k.md": "k\n"}, "integrate K")
+    h = dict(_landed(pre, landed, landed, head=w), landing_mode="cherry-pick+adapted", landing_commits=[landed])
+    k = _landed(landed, kept, kept)
+    obj = _object_file(repo, git(repo, "rev-parse", f"{landed}:src/b.c"))
+    obj.chmod(0o644)
+    obj.unlink()
+    for tip in (landed, kept):                               # at the landing itself, and at a later tip
+        undone, undecided = integrate.landing_outcomes(repo, {"H": h, "K": k}, ["H", "K"], tip=tip)
+        assert not undone and "H" in undecided and "cannot read" in undecided["H"]
+    _publish(repo)
+    assert _outcomes(repo, {"K": k}) == (set(), {})
+
+
+def test_a_blob_with_a_damaged_payload_is_undecided(fx):
+    repo = fx["repo"]
+    pre = git(repo, "rev-parse", "main")
+    landed = commit(repo, {"docs/l.md": "x" * 5000 + "\n"}, "integrate H")
+    kept = commit(repo, {"docs/k.md": "k\n"}, "integrate K")
+    _publish(repo)
+    obj = _object_file(repo, git(repo, "rev-parse", f"{landed}:docs/l.md"))
+    data = bytearray(zlib.compress(zlib.decompress(obj.read_bytes())))
+    data[-6] ^= 0xFF                                         # the header still reads; the bytes do not
+    obj.chmod(0o644)
+    obj.write_bytes(bytes(data))
+    assert subprocess.run(["git", "-C", str(repo), "cat-file", "-s", git(repo, "rev-parse", f"{landed}:docs/l.md")],
+                          capture_output=True, timeout=60).returncode == 0
+    undone, undecided = _outcomes(repo, {"H": _landed(pre, landed, landed), "K": _landed(landed, kept, kept)})
+    assert not undone and list(undecided) == ["H"] and "cannot read" in undecided["H"]
+
+
+def test_a_same_file_batch_neighbour_does_not_hide_a_mode_rollback(fx):
+    repo = fx["repo"]
+    commit(repo, {"scripts/x.sh": "echo a\n"}, "base")
+    pre = git(repo, "rev-parse", "main")
+    git(repo, "checkout", "-q", "--detach", pre)
+    (repo / "scripts/x.sh").chmod(0o755)
+    git(repo, "add", "scripts/x.sh")
+    git(repo, "commit", "-qm", "worker: executable")
+    w = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "main")
+    a = _pick(repo, w)
+    b = commit(repo, {"scripts/x.sh": "echo b\n"}, "integrate B")      # the bit stays on disk
+    (repo / "scripts/x.sh").chmod(0o644)
+    git(repo, "add", "scripts/x.sh")
+    git(repo, "commit", "-qm", "supervisor: rolls back A's bit")
+    _publish(repo)
+    ha = dict(_landed(pre, b, a, head=w), landing_mode="cherry-pick+adapted", landing_commits=[a])
+    hb = dict(_landed(a, b, b), landing_commits=[b])
+    assert _outcomes(repo, {"A": ha, "B": hb}) == ({"A"}, {})
 
 
 def test_an_undecided_landing_is_its_own_unresolved_row(fx):

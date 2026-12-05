@@ -858,20 +858,29 @@ def _judge(repo: Path, h: dict, tip: str) -> str:
         raise _Undecided(f"cannot read its landing ({exc})") from None
     if landed_at == was:
         raise _Undecided("its change is not on its recorded landing")
-    # An adapted landing's change is the one main confirmed by hand, on every path its picks touched, so its
-    # rollback is read from that.
-    src, dst = (before, main_sha) if adapted else (base, head)
+    # An adapted landing's change is the one main confirmed by hand: each path its own recorded commits touched,
+    # from the entry before the first of them to the entry after the last, so a batch neighbour's change to the
+    # same file is not read as its own.
+    span: dict[str, tuple[str, str]] = {}
     try:
-        # its own recorded commits only: another handoff landed in the same batch is not its change
-        judged = (sorted(lane_bus._own_paths(repo, h) or lane_bus._landing_paths(repo, before, main_sha))
-                  if adapted else paths)
+        own = [str(c) for c in (h.get("landing_commits") or h.get("integrated_shas") or []) if c] if adapted else []
+        cache: dict[str, set[str]] = {}
+        for c in own:
+            for x in lane_bus._commit_paths(repo, c, cache):
+                span[x] = (span[x][0] if x in span else f"{c}^", c)
+        if adapted and not own:
+            span = {x: (before, main_sha) for x in lane_bus._landing_paths(repo, before, main_sha)}
+        if not adapted:
+            span = {x: (base, head) for x in paths}
+        judged = sorted(span)
+        wanted: dict[str, set[str]] = {before: set(judged), tip: set(judged)}
+        for x, (src, dst) in span.items():
+            wanted.setdefault(src, set()).add(x)
+            wanted.setdefault(dst, set()).add(x)
+        entries = {r: lane_bus._tree_entries(repo, r, xs) for r, xs in wanted.items()}
     except lane_bus.BusError as exc:
         raise _Undecided(f"cannot read its landing ({exc})") from None
-    try:
-        entries = {r: lane_bus._tree_entries(repo, r, judged) for r in {before, src, dst, tip}}
-    except lane_bus.BusError as exc:
-        raise _Undecided(f"cannot read its landing ({exc})") from None
-    undone = [x for x in judged if _path_undone(repo, x, before, src, dst, tip, entries)]
+    undone = [x for x in judged if _path_undone(repo, x, before, *span[x], tip, entries)]
     if judged and len(undone) == len(judged):
         return "undone"
     if undone:
