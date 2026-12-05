@@ -27,6 +27,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -1088,16 +1089,13 @@ def section_bounds(text: str, section: str) -> tuple[int, int] | None:
     """The [start, end) offsets of section `section` in a TODO, as the section slicer reads it (up to the next
     level-two heading, fences and comments masked), its trailing `---` separator excluded."""
     slicer, _ = _todo_readers()
-    block = slicer.section_block(text, int(section))
-    if not block:
+    span = slicer.section_span(text, int(section))
+    if span is None:
         return None
-    heading = block.splitlines()[0]
-    starts = [m.start() for m in re.finditer(rf"^{re.escape(heading)}$", text, re.M)]
-    start = next((i for i in starts if text.startswith(block, i)), None)
-    if start is None:
-        return None
-    end = start + len(block)
-    sep = re.search(r"\n---[ \t]*\s*$", block)
+    lines = text.splitlines(keepends=True)        # the same line numbering the slicer used
+    start = sum(len(x) for x in lines[:span[0]])
+    end = start + sum(len(x) for x in lines[span[0]:span[1]])
+    sep = re.search(r"\n---[ \t]*\s*$", text[start:end])
     return start, (start + sep.start() + 1) if sep else end
 
 
@@ -1143,8 +1141,17 @@ def _order_row_line(text: str, section: str) -> tuple[int, int, int]:
 
 def stamp_text(text: str, section: str, verified: str, quality: str) -> str:
     """The TODO with section `section` stamped: its implementation-order box flipped to [x] and the two stamp
-    lines appended to its body. ValueError when the section, its row or an open box is missing, or when the
-    section already carries a stamp (a handoff stamps a section once)."""
+    lines appended to its body. ValueError when the section, its row or an open box is missing, when the
+    section already carries a stamp (a handoff stamps a section once), or when the document has an unclosed
+    fence or comment, so no boundary in it can be trusted."""
+    _, tg = _todo_readers()
+    try:
+        return _stamp_text(text, section, verified, quality)
+    except tg._cs.UnclosedDocument as exc:
+        raise ValueError(f"the TODO cannot be read structurally: {exc}") from None
+
+
+def _stamp_text(text: str, section: str, verified: str, quality: str) -> str:
     bounds = section_bounds(text, section)
     if bounds is None:
         raise ValueError(f"no section {section} in the TODO")
@@ -1270,12 +1277,14 @@ class Live(Cycle):
             bus(self.repo, "integrate-begin", hid, "--tree", str(self.wt), "--attempt", self.attempt,
                 "--base", self.base)
         except BusRefused as exc:
-            now = read_handoffs(self.repo).get(hid) or {}
-            if now.get("state") == "integrating" and now.get("attempt") == self.attempt:
+            now = read_handoffs(self.repo).get(hid)
+            if now and now.get("state") == "integrating" and now.get("attempt") == self.attempt:
                 self._requeue(h, f"integrate-begin failed part way: {exc}")   # it began: return it whole
-            else:
-                self.settled[hid] = f"not begun: {exc}"
+            elif now and now.get("state") == "ready" and now.get("attempt") != self.attempt:
+                self.settled[hid] = f"not begun: {exc}"                         # positive evidence it did not
                 log(self.state, f"live {hid} not begun: {exc}")
+            else:                                  # no evidence either way: the journal stays for the next start
+                raise Refused(f"integrate-begin of {hid} failed ({exc}) and its record shows neither outcome")
             return False
         try:
             if not pick(self.wt, h, self.hooks):
@@ -1375,11 +1384,15 @@ class Live(Cycle):
                 return f"pre-commit exited {r.returncode}\n{r.stdout}{r.stderr}"
         cm = hooks / "commit-msg"
         if cm.is_file() and os.access(cm, os.X_OK):
-            out = self.state / "check-output"
-            out.mkdir(parents=True, exist_ok=True)
-            f = out / "stamp-commit-msg"
-            f.write_text(msg, encoding="utf-8")
-            r = self._sandboxed([str(cm), str(f)])
+            # A file the host creates exclusively under a name no candidate tool could know beforehand, outside
+            # every path the sandbox writes: nothing a tool left behind can redirect this write.
+            fd, name = tempfile.mkstemp(prefix="stamp-commit-msg-", dir=self.state)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(msg)
+                r = self._sandboxed([str(cm), name])
+            finally:
+                Path(name).unlink(missing_ok=True)
             if r.returncode != 0:
                 return f"commit-msg exited {r.returncode}\n{r.stdout}{r.stderr}"
         return None
@@ -1390,7 +1403,8 @@ class Live(Cycle):
         job, in manifest order. OSError when the manifest cannot be read or a job's row is not in it: the stamp
         then waits, since a partial copy would be judged as a worker's missing review."""
         newest: dict[str, tuple[int, dict]] = {}
-        lines = (self.repo / REVIEWS / "manifest.jsonl").read_text(encoding="utf-8").splitlines()
+        # The importer's decoding: a damaged byte elsewhere in the file is not this handoff's evidence.
+        lines = (self.repo / REVIEWS / "manifest.jsonl").read_bytes().decode("utf-8", "replace").splitlines()
         for n, line in enumerate(lines):
             try:
                 row = json.loads(line)

@@ -491,3 +491,109 @@ def test_a_journal_member_the_bus_does_not_hold_keeps_the_journal(live):
     with pytest.raises(integrate.Refused, match="no such handoff"):
         make(live).reconcile()
     assert (live["state_i"] / "batch.json").exists()
+
+
+def test_a_link_a_stamp_tool_leaves_cannot_redirect_the_hosts_commit_message(live):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "l1")
+    target = live["tmp"] / "precious.txt"
+    target.write_text("keep me\n")
+    hooks = live["tmp"] / "msg-hooks"
+    hooks.mkdir()
+    for name in ("pre-commit", "commit-msg"):
+        (hooks / name).write_text("#!/bin/sh\nexit 0\n")
+        (hooks / name).chmod(0o755)
+    lv = make(live)
+    lv.commit_hooks = hooks
+    out = live["state_i"] / "check-output"
+    lv.plan_sync = [sys.executable, "-c", f"import os; os.makedirs({str(out)!r}, exist_ok=True); "
+                    f"[os.symlink({str(target)!r}, os.path.join({str(out)!r}, n)) for n in ('stamp-commit-msg',) "
+                    f"if not os.path.lexists(os.path.join({str(out)!r}, n))]"]
+    res = lv.build(ready(live))
+    assert res["members"] == [hid]
+    assert target.read_text() == "keep me\n"
+
+
+def test_the_lane_check_reads_the_bus_through_a_read_only_lock(live):
+    worker(live, "lane-1", "int k(void) { return 7; }\n", "r1")    # the bus and its lock file exist
+    lock = integrate.lanes.bus_dir() / "bus.lock"
+    assert lock.exists()
+    lock.chmod(0o444)                                               # what the sandbox's read-only mount makes it
+    try:
+        with integrate.lanes.bus_lock(shared=True):
+            pass
+        assert integrate.lanes.check_staged(live["primary"]) == 0
+    finally:
+        lock.chmod(0o600)
+
+
+@pytest.mark.skipif(not integrate.shutil.which("bwrap"), reason="needs bwrap")
+def test_a_stamp_through_the_real_sandbox_runs_the_lane_check_and_cannot_write_mains_receipts(live):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "w1")
+    manifest = live["primary"] / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+    hooks = live["tmp"] / "real-hooks"
+    hooks.mkdir()
+    pre = hooks / "pre-commit"
+    # The candidate's own lane check, as the repository's pre-commit runs it (HOME, and this checkout with it,
+    # is masked inside the sandbox).
+    pre.write_text(f"#!/bin/sh\nexec {sys.executable} scripts/lanes.py check-staged\n")
+    pre.chmod(0o755)
+    lv = make(live)
+    lv.commit_hooks = hooks
+    lv.sandbox = "auto"
+    # A plan tool that tries to append to main's receipts: the read-only mount refuses it, so it fails the stamp
+    # only if the write went through.
+    lv.plan_sync = [sys.executable, "-c", f"import sys\ntry:\n    open({str(manifest)!r}, 'a').write('x')\n"
+                    "except OSError:\n    sys.exit(0)\nsys.exit(3)"]
+    res = lv.build(ready(live))
+    assert res["members"] == [hid], handoffs(live)[hid].get("reject_reason")
+    assert manifest.read_bytes().endswith(b"\n")                  # the import's rows, and nothing appended after
+
+
+def test_a_begin_whose_record_shows_neither_outcome_keeps_the_journal(live, monkeypatch):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "e1")
+    real = integrate.bus
+    real_read = integrate.read_handoffs
+
+    def bus(repo, *args):
+        out = real(repo, *args)
+        if args[0] == "integrate-begin":
+            monkeypatch.setattr(integrate, "read_handoffs", lambda repo: {})   # the record cannot be found
+            raise integrate.BusRefused(2, "OSError", "the response was lost")
+        return out
+    monkeypatch.setattr(integrate, "bus", bus)
+    with pytest.raises(integrate.Refused, match="neither outcome"):
+        make(live).build(ready(live))
+    monkeypatch.setattr(integrate, "read_handoffs", real_read)
+    assert (live["state_i"] / "batch.json").exists()
+    assert handoffs(live)[hid]["state"] == "integrating"
+
+
+def test_a_damaged_byte_elsewhere_in_mains_manifest_does_not_stop_a_stamp(live):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "u1")
+    manifest = live["primary"] / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    with manifest.open("ab") as f:
+        f.write(b'{"jobId": "other", "note": "\xff\xfe"}\n')
+    assert make(live).build(ready(live))["members"] == [hid]
+
+
+def test_a_fenced_copy_of_the_section_stays_byte_for_byte_and_the_real_one_is_stamped():
+    example = "## 2. Two\n\nbody two\n\n---\n"
+    text = (f"# T\n\n```markdown\n{example}```\n\n## Implementation Order\n\n"
+            "| x | Order | Deliverable | Depends On | Status |\n|---|---|---|---|---|\n| x | 2 | Two | -- | [ ] |\n\n"
+            "## 1. One\n\nbody\n\n---\n\n" + example)
+    out = integrate.stamp_text(text, "2", "V", "Q")
+    assert out.startswith(f"# T\n\n```markdown\n{example}```\n")
+    assert out.endswith("body two\n\n> **Verified:** V\n> **Quality reviewed:** Q\n\n---\n")
+
+
+def test_an_unclosed_fence_is_a_stamp_refusal_of_that_member_and_the_clean_one_builds(live):
+    bad = worker(live, "lane-2", "int u(void) { return 2; }\n", "f1")
+    clean = worker(live, "lane-1", "int k(void) { return 7; }\n", "f2")
+    todo = live["primary"] / handoffs(live)[bad]["todo_file"]
+    _main_commit(live["primary"], str(todo.relative_to(live["primary"])), todo.read_text() + "\n```\nunclosed\n")
+    git(live["primary"], "push", "-q", "origin", "main")
+    out = make(live).build(ready(live))
+    assert out["members"] == [clean]
+    h = handoffs(live)[bad]
+    assert h["state"] == "rejected" and h["reject_stage"] == "stamp" and "structurally" in h["reject_reason"]

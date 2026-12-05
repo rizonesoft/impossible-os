@@ -278,18 +278,30 @@ class BusContention(Exception):
 
 
 @contextlib.contextmanager
-def bus_lock(timeout: float = BUS_LOCK_SECS):
+def bus_lock(timeout: float = BUS_LOCK_SECS, shared: bool = False):
     """Exclusive flock over all lane records and direct bus metadata, taken within TIMEOUT and the command's
-    deadline (the single-transaction lane lifecycle: a suspended `lane_bus.py status` holding it hung `stop all` forever)."""
+    deadline (the single-transaction lane lifecycle: a suspended `lane_bus.py status` holding it hung `stop all` forever).
+    `shared`: a reader's lock (LOCK_SH) through a read-only descriptor, for a reader that writes nothing and may run
+    where the state directory is mounted read-only (the integrator's sandboxed commit gates); it still excludes
+    every writer. With no lock file yet no writer has ever held the bus, and the read goes on without one."""
     b = bus_dir()
-    b.mkdir(parents=True, exist_ok=True)
     lock_path = b / "bus.lock"
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    if shared:
+        try:
+            fd = os.open(lock_path, os.O_RDONLY | os.O_CLOEXEC)
+        except FileNotFoundError:
+            fd = -1
+    else:
+        b.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    if fd < 0:
+        yield
+        return
     try:
         end = time.monotonic() + _left(timeout)
         while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
                 if time.monotonic() >= end:
@@ -1117,7 +1129,7 @@ def check_staged(cwd: Path, replay: bool = False) -> int:
             me = trees.get(toplevel.resolve())
             is_worker_checkout = is_worker_checkout or (me not in (None, MAIN) and lane_map["lanes"].get(me, {}).get("role") == "worker")
         if bus_dir().exists():
-            with bus_lock():
+            with bus_lock(shared=True):            # a read: the gate may run with the state mounted read-only
                 lane_states = states(lane_map)
                 leases = dynamic_leases(lane_map, lane_states)
                 c_leases, claims_bad = active_claim_leases()
@@ -1126,7 +1138,7 @@ def check_staged(cwd: Path, replay: bool = False) -> int:
             leases = dynamic_leases(lane_map, lane_states)
             c_leases, claims_bad = active_claim_leases()
             if bus_dir().exists():
-                with bus_lock():
+                with bus_lock(shared=True):
                     lane_states = states(lane_map)
                     leases = dynamic_leases(lane_map, lane_states)
                     c_leases, claims_bad = active_claim_leases()

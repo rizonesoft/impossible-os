@@ -77,23 +77,13 @@ def _fence():
     return todo_fence
 
 
-def section_block(text: str, n: int) -> str:
-    """Body of section `n`, from its `## n.` heading up to (not including)
-    the next level-2 heading, or EOF when it is genuinely the last block in
-    the file.
-
-    Returns "" when the section is absent. The heading line itself is
-    included, matching the behavior both callers already relied on. Raises
-    `UnclosedDocument` (a RuntimeError) when the document has an unclosed fence
-    or HTML comment, since no section boundary after it can be trusted."""
+def section_span(text: str, n: int) -> tuple[int, int] | None:
+    """[start, end) line indices (as `text.splitlines()` numbers them) of section `n`, from its `## n.` heading
+    up to the next level-two heading or EOF; None when the section is absent. The same structural rule as
+    `section_block`, which slices this span: a caller that edits the section edits these lines, never the
+    first text that happens to equal them (a fenced example can). Raises `UnclosedDocument` likewise."""
     lines = text.splitlines()
-    # A heading inside a fence or an HTML comment is an example, not a
-    # boundary: the shared tracker's STRUCTURAL mask says which lines count.
-    # Until 2026-11-13 a fenced `## N.` example ended the real section early.
     scan = _fence().fence_scan(lines)
-    # An unclosed fence or comment masks to EOF, so every boundary after it
-    # would vanish and a slice would silently swallow later sections. Refuse
-    # instead (raises UnclosedDocument), as the producer and the gates do.
     scan.require_closed()
     mask = scan.mask
     start = None
@@ -106,10 +96,29 @@ def section_block(text: str, n: int) -> str:
                 start = i
             continue
         if SECTION_END_RE.match(ln):
-            return "\n".join(lines[start:i])
-    if start is None:
+            return start, i
+    return None if start is None else (start, len(lines))
+
+
+def section_block(text: str, n: int) -> str:
+    """Body of section `n`, from its `## n.` heading up to (not including)
+    the next level-2 heading, or EOF when it is genuinely the last block in
+    the file.
+
+    Returns "" when the section is absent. The heading line itself is
+    included, matching the behavior both callers already relied on. Raises
+    `UnclosedDocument` (a RuntimeError) when the document has an unclosed fence
+    or HTML comment, since no section boundary after it can be trusted."""
+    # A heading inside a fence or an HTML comment is an example, not a
+    # boundary: the shared tracker's STRUCTURAL mask says which lines count.
+    # Until 2026-11-13 a fenced `## N.` example ended the real section early.
+    # An unclosed fence or comment masks to EOF, so every boundary after it
+    # would vanish and a slice would silently swallow later sections. Refuse
+    # instead (raises UnclosedDocument), as the producer and the gates do.
+    span = section_span(text, n)
+    if span is None:
         return ""
-    return "\n".join(lines[start:])
+    return "\n".join(text.splitlines()[span[0]:span[1]])
 
 
 def _selftest() -> int:
