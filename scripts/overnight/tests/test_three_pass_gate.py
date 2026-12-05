@@ -1292,3 +1292,54 @@ def test_a_follow_up_spelled_with_the_section_sign_counts(tmp_path):
     _git(root, "commit", "-qam", "file the finding under a section-sign provenance")
     ok, why = _judge(root, **_good(h))
     assert ok, why
+
+
+def test_an_exhausted_stamp_owes_no_follow_up_once_nothing_is_open_or_the_lineage_ended(tmp_path, monkeypatch):
+    """The follow-up lineage rule: past the cap a follow-up holds what the last passes left open. With nothing open (each
+    finding re-checked by a later pass) none is owed; when the lineage ended only a P1 is; a recorded smart exit
+    over exactly this open set (no P1) settles it once the use acts."""
+    import review_spawn
+    import mechanics
+    root, _h = _history(tmp_path)
+    gate._FOLLOW_UP_CACHE.clear()
+    p2 = ("an open P2", "P2", "round", "abc", "", "")
+    monkeypatch.setattr(review_spawn, "cap_findings", lambda *a: [])
+    assert gate._follow_up_issue(root, TODO, "7") == []
+    monkeypatch.setattr(review_spawn, "cap_findings", lambda *a: [p2])
+    assert gate._follow_up_issue(root, TODO, "7")
+    monkeypatch.setattr(review_spawn, "lineage_verdict", lambda lines, n, f, deep=False: ([], "**Lineage ended:** x"))
+    assert gate._follow_up_issue(root, TODO, "7") == []
+    monkeypatch.setattr(review_spawn, "lineage_verdict",
+                        lambda lines, n, f, deep=False: ([x for x in f if x[1] == "P1"], "**Lineage ended:** x"))
+    monkeypatch.setattr(review_spawn, "cap_findings", lambda *a: [p2, ("a P1", "P1", "round", "abc", "", "")])
+    assert gate._follow_up_issue(root, TODO, "7")                 # a P1 always files
+    monkeypatch.setattr(review_spawn, "lineage_verdict", lambda lines, n, f, deep=False: (f, None))
+    monkeypatch.setattr(review_spawn, "cap_findings", lambda *a: [p2])
+    todo = root / TODO
+    note = f"{review_spawn.SORTED} all nit (digest {review_spawn.sort_digest([p2])}), so none is filed."
+    todo.write_text(todo.read_text().replace("- [x] item\n", "- [x] item\n\n" + note + "\n", 1))
+    _git(root, "add", "-A")
+    monkeypatch.setattr(mechanics, "may_act", lambda use, root=None: False)
+    assert gate._follow_up_issue(root, TODO, "7")                 # the smart exit is report-only
+    monkeypatch.setattr(mechanics, "may_act", lambda use, root=None: use == "smart-exit")
+    assert gate._follow_up_issue(root, TODO, "7") == []
+    monkeypatch.setattr(review_spawn, "cap_findings", lambda *a: [p2, ("another", "P2", "round", "abc", "", "")])
+    assert gate._follow_up_issue(root, TODO, "7")                 # the record names another set
+
+
+def test_a_stop_whose_lineage_ended_owes_only_its_p1(tmp_path, monkeypatch):
+    """The follow-up lineage rule: the stop route reads the same lineage verdict when no open follow-up holds the
+    generation: an ended lineage owes only its P1 findings."""
+    import review_spawn
+    root, _h = _history(tmp_path)
+    gate._FOLLOW_UP_CACHE.clear()
+    p2 = ("an open P2", "P2", "round", "abc", "", "")
+    p1 = ("an open P1", "P1", "round", "abc", "", "")
+    monkeypatch.setattr(review_spawn, "stop_findings", lambda *a, **k: [p2])
+    assert gate._stop_filing_issue(root, TODO, "7")
+    monkeypatch.setattr(review_spawn, "lineage_verdict",
+                        lambda lines, n, f, deep=False: ([x for x in f if x[1] == "P1"], "**Lineage ended:** x"))
+    assert gate._stop_filing_issue(root, TODO, "7") == []
+    monkeypatch.setattr(review_spawn, "stop_findings", lambda *a, **k: [p2, p1])
+    why = gate._stop_filing_issue(root, TODO, "7")
+    assert why and "an open P1" in why[0] and "an open P2" not in why[0]

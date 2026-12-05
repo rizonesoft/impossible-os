@@ -241,6 +241,15 @@ def load_pin(path=PIN, data=None):
             "effort": effort}
 
 
+def _deep_paths():
+    """verify_tier.DEEP_PATHS, the one never-narrow list (scripts/overnight/verify_tier.py)."""
+    here = str(pathlib.Path(__file__).resolve().parent / "overnight")
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import verify_tier
+    return tuple(verify_tier.DEEP_PATHS)
+
+
 def _effort_table(table):
     """The validated [schedule.effort] table, or None when the pin has none (every pass then runs at the Codex
     config's effort, as before 2026-11-23)."""
@@ -261,6 +270,14 @@ def _effort_table(table):
               f"[[schedule.effort.tiers]] needs exactly a new name, paths, and rounds, later and after_p1 from "
               f"{', '.join(EFFORTS)}")
         paths = tier["paths"]
+        if tier["name"] == DEEP_TIER:
+            # One never-narrow list (operator, 2026-12-05): the deep tier's paths are verify_tier.DEEP_PATHS, so the
+            # pin names none of its own and cannot drift from the cap, the scope and the lineage allowance.
+            _need(paths == [] and not last, "[[schedule.effort.tiers]] the deep tier names no paths (it reads "
+                  "DEEP_PATHS in scripts/overnight/verify_tier.py) and is not the last tier")
+            names.add(tier["name"])
+            out.append((tier["name"], _deep_paths(), tier["rounds"], tier["later"], tier["after_p1"]))
+            continue
         _need(isinstance(paths, list) and all(
               isinstance(p, str) and p and not p.startswith(("/", ".")) and ".." not in p.split("/") for p in paths)
               and len(set(paths)) == len(paths) and (paths == [] if last else paths != []),
@@ -960,15 +977,16 @@ def stop_required(stop, first=False):
     to the writer's own filing. A stop whose findings were never sorted files every one."""
     found = [f for f in stop.get("findings") or () if isinstance(f, dict) and f.get("title")]
     if stop.get("end"):
-        return []
+        return [f for f in found if f.get("level") == "P1"]
     if not stop.get("classified"):
         return found
     mechanism = stop.get("follow_up_only") or not first
     # Nit-picking is dropped only once the smart-exit use acts (`nit_acts`); before that it is always filed: a
     # redesign discharges the mechanism it replaces, never a nit.
     nits = not stop.get("nit_acts")
-    return [f for f in found if f.get("verdict") == "outside" or (mechanism and f.get("verdict") == "mechanism")
-            or (nits and f.get("verdict") == "nit")]
+    # A declared P1 always files, whatever its verdict (operator, 2026-12-05): no sort drops a blocking defect.
+    return [f for f in found if f.get("level") == "P1" or f.get("verdict") == "outside"
+            or (mechanism and f.get("verdict") == "mechanism") or (nits and f.get("verdict") == "nit")]
 
 
 def stop_obligations(manifest, todo, section, pin):

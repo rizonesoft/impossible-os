@@ -126,9 +126,11 @@ paths = ["src/desktop/", "src/shell/", "src/apps/", "user/", "gh-pages/"]
 passes = "medium"
 held_rounds = 3
 
+# The deep tier names no paths: it reads DEEP_PATHS in scripts/overnight/verify_tier.py, the one never-narrow list
+# the deep pass cap, review_scope --deep and the follow-up lineage allowance also read (operator, 2026-12-05).
 [[schedule.effort.tiers]]
 name = "deep"
-paths = ["src/kernel/", "include/kernel/", "src/boot/"]
+paths = []
 rounds = "high"
 later = "medium"
 after_p1 = "high"

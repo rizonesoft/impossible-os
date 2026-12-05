@@ -52,6 +52,17 @@ BOOT_PATHS = (
     "scripts/sign-efi.sh", "scripts/secure-boot/", "scripts/extract-shim-ca.sh",
     "tools/BOOTX64", "tools/uefi-varstore/", "tools/boot-header-tests/",
 )
+# The never-narrow set (operator, 2026-12-05, todo/answers.md Q113): product code where a missed defect costs most
+# (kernel and boot, memory management, storage and filesystems, security and crypto, SMP, the graphics drivers under
+# src/kernel/gfx/, the compositor, the installer's disk writes). It is the deep review tier: the deep pass cap (55),
+# `review_scope --deep` (a finding in settled code counts at its own level), the deep effort tier and the longer
+# follow-up lineage allowance all read it. Product source only: machinery (scripts/, .claude/) never qualifies.
+# An entry ending in "/" is a directory, any other names one file.
+DEEP_PATHS = (
+    "src/kernel/", "include/kernel/", "src/boot/", "include/boot/", "src/libc/",
+    "src/desktop/wm.c", "src/desktop/desktop.c", "include/desktop/wm.h", "include/desktop/desktop.h",
+    "src/installer/", "src/libs/mbedtls/", "src/libs/monocypher/",
+)
 PRODUCT_PATHS = (
     "src/", "include/", "user/", "tools/", "abi/", "resources/", "Makefile", "shim-review/",
     # The files the Makefile installs into the image.
@@ -107,6 +118,13 @@ def tier_of(path: str) -> str:
     if _under(p, DOCS_PATHS):
         return "docs"
     return "boot"
+
+
+def is_deep(path: str) -> bool:
+    """True for a path in the never-narrow set (DEEP_PATHS): a directory entry covers what is under it, a file entry
+    only that file. A path outside the repository is not deep (it is no product source)."""
+    p = canonical(path)
+    return p is not None and any(p == d or (d.endswith("/") and p.startswith(d)) for d in DEEP_PATHS)
 
 
 def is_boot(path: str) -> bool:

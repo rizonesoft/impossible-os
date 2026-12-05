@@ -57,6 +57,22 @@ def prompt_paragraph(fix_from, head, previous, deep=False):
             "settled." % (fix_from, head, head, previous, settled, SCOPED, SCOPED, SCOPED, SCOPED))
 
 
+def follow_up_paragraph(todo, section, root="."):
+    """The note for every pass of a review follow-up (a section with a `Spawned-by: section M (review)` line): it
+    exists to fix the findings it lists, so each pass rechecks them wherever they sit. "" for any other section, or
+    when the TODO cannot be read (the pass is then reviewed as an ordinary section)."""
+    try:
+        import review_spawn
+        parent = review_spawn.section_parent(root, todo, section)
+    except Exception:  # noqa: BLE001  fail-direction: no note is the ordinary section prompt
+        return ""
+    if parent is None:
+        return ""
+    return ("This section is a review follow-up of section %d: it exists to fix the findings listed as its items. "
+            "Verify that each listed finding is fixed in this candidate; one that is not is in scope wherever it sits "
+            "and counts at its own level." % parent)
+
+
 def scoped_declaration(text):
     """The level a response declares on its SCOPED-HIGHEST line (review_pin.scoped_highest, the one reader)."""
     return review_pin.scoped_highest(text)
@@ -86,6 +102,7 @@ def counted_level(text, declared, deep=False, scoped=None):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--first", action="store_true")
+    p.add_argument("--follow-up", nargs=2, metavar=("TODO", "SECTION"), help="the review follow-up note, or nothing")
     p.add_argument("--recheck", metavar="TRANSCRIPT", help="the whole-section fallback's note")
     p.add_argument("--fix-from")
     p.add_argument("--previous", default="")
@@ -98,6 +115,11 @@ def main(argv=None):
     args = p.parse_args(argv)
     if args.first:
         print(FIRST_PARAGRAPH)
+        return 0
+    if args.follow_up:
+        note = follow_up_paragraph(*args.follow_up)
+        if note:
+            print(note)
         return 0
     if args.recheck:
         print(recheck_paragraph(args.recheck))

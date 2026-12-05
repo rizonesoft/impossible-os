@@ -4320,3 +4320,19 @@ def test_diff_id_is_the_exact_change_and_survives_only_an_unchanged_move(tmp_pat
     assert not rp.same_transition(tmp_path, base, work, f"{head}^", head)
     with pytest.raises(rp.Refused):
         rp.transition(tmp_path, base, "0" * 40)
+
+
+def test_the_deep_tier_reads_the_one_never_narrow_list():
+    """The follow-up lineage rule (operator, 2026-12-05): DEEP_PATHS beside BOOT_PATHS is the deep tier: the pin names no
+    deep paths, product source only qualifies, and the compositor, crypto and installer are on it."""
+    sys.path.insert(0, str(pathlib.Path(rp.__file__).parent / "overnight"))
+    import verify_tier
+    pin = _pin()
+    assert pin["effort"]["tiers"][0][:2] == ("deep", tuple(verify_tier.DEEP_PATHS))
+    for path in ("src/kernel/mm/vmm.c", "src/desktop/wm.c", "src/libs/mbedtls/x.c", "src/installer/a.c"):
+        assert verify_tier.is_deep(path) and rp.tier_for(pin, [path]) == "deep", path
+    for path in ("scripts/review_pin.py", ".claude/hooks/x.py", "src/desktop/controls.c", "src/desktop/wm.c.bak"):
+        assert not verify_tier.is_deep(path), path
+    assert not any(d.startswith(("scripts/", ".claude/", ".githooks/")) for d in verify_tier.DEEP_PATHS)
+    with pytest.raises(rp.Refused):
+        _pin(GOOD.replace('name = "deep"\npaths = []', 'name = "deep"\npaths = ["src/kernel/"]', 1))

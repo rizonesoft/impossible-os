@@ -2036,6 +2036,12 @@ def _stop_filing_issue(root: Path, todo: str, section: str) -> list[str]:
     if follow is None or own is None:
         return [f"{todo} could not be read to find where the stopped chain's findings are filed"]
     missing = [t[:80] for t in _unfiled(titles, follow + own)]
+    if missing and not _follow_up_items(root, todo, section):
+        # No open follow-up holds this generation: when the lineage has ended, only a P1 is still owed.
+        kept = _lineage_kept(root, todo, section, review_spawn.stop_findings(root / _PASS_MANIFEST, todo, section,
+                                                                              str(root)))
+        if kept is not None:
+            missing = [t[:80] for t in _unfiled([f[0] for f in kept], follow + own)]
     if not missing:
         return []
     return [f"the spiral detector stopped section {section}'s review chain, and what it left open is not yet filed "
@@ -2054,6 +2060,19 @@ def _own_items(root: Path, todo: str, section: str) -> list[str] | None:
     for n, _t, lines in todo_fence.section_blocks(text, unmasked=True):
         if str(n) == str(int(section)):
             return [line for line in lines if line.lstrip().startswith("- [")]
+    return []
+
+
+def _own_section_lines(root: Path, todo: str, section: str) -> list[str] | None:
+    """Every line of the staged section itself (code fences left in), None when it cannot be read."""
+    try:
+        text, _conts = _staged_with_continuations(root, todo)
+        import todo_fence
+    except Exception:
+        return None
+    for n, _t, lines in todo_fence.section_blocks(text, unmasked=True):
+        if str(n) == str(int(section)):
+            return list(lines)
     return []
 
 
@@ -2463,15 +2482,55 @@ def _read_follow_up_items(root: Path, todo: str, section: str, prefix: str = "- 
     return found
 
 
+def _lineage_kept(root: Path, todo: str, section: str, findings) -> list | None:
+    """The findings a new follow-up generation of the section must still file when its lineage has ended (only
+    P1s, review_spawn.lineage_verdict on the staged TODO), or None while the lineage may grow."""
+    try:
+        import review_spawn
+        text, _conts = _staged_with_continuations(root, todo)
+        deep = review_spawn.section_deep(str(root), root / _PASS_MANIFEST, todo, section)
+        kept, ended = review_spawn.lineage_verdict(text.splitlines(), int(section), list(findings), deep)
+    except Exception:
+        return None                                    # unread: the stricter rule (file everything) holds
+    return kept if ended is not None else None
+
+
+def _smart_exit_recorded(root: Path, todo: str, section: str, open_) -> bool:
+    """The section records (review_spawn.cap_sort) that the judge rated exactly this open set nit-picking, none a
+    P1, and the smart-exit use acts: the cap then files nothing."""
+    try:
+        import mechanics
+        import review_spawn
+        if any(f[1] == "P1" for f in open_) or not mechanics.may_act("smart-exit", root=root):
+            return False
+        own = _own_section_lines(root, todo, section)
+        want = f"(digest {review_spawn.sort_digest(open_)})"
+        return own is not None and any(line.startswith(review_spawn.SORTED) and want in line for line in own)
+    except Exception:
+        return False
+
+
 def _follow_up_issue(root: Path, todo: str, section: str) -> list[str]:
     """A stamp past pass_cap + closing_cap carries whatever its last passes found, so nothing may be lost:
     the staged TODO must hold an open section spawned by this one (`**Spawned-by:** section N`, with an
-    unchecked item), which the plan then schedules (operator, 2026-11-29)."""
+    unchecked item), which the plan then schedules (operator, 2026-11-29). Nothing is owed when no finding is
+    still open (each was re-checked by a later pass, review_spawn.cap_findings), or when the follow-up lineage
+    has ended and no P1 is open (todo/answers.md Q113). Owed passes are judged apart (_three_pass_issues)."""
     items = _follow_up_items(root, todo, section)
     if items is None:
         return [f"{todo} could not be read to find the follow-up section that holds what the last passes found"]
     if items:
         return []
+    try:
+        _review_pin_path(root)
+        import review_spawn
+        open_ = review_spawn.cap_findings(root / _PASS_MANIFEST, todo, section)
+    except Exception:
+        open_ = None                                   # unread: a follow-up is still demanded
+    if open_ is not None:
+        kept = _lineage_kept(root, todo, section, open_)
+        if not (open_ if kept is None else kept) or _smart_exit_recorded(root, todo, section, open_):
+            return []
     return [f"section {section} has spent pass_cap + closing_cap, so its last passes' findings are filed, not "
             f"fixed: add an open section with `> **Spawned-by:** section {section} (review)` and one `- [ ]` "
             "item per open finding (with its Implementation Order row), then stamp"]

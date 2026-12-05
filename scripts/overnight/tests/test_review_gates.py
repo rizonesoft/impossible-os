@@ -1654,3 +1654,44 @@ def test_an_endgame_round_judges_nothing_new_under_the_lock(tmp_path):
     never = lambda *a, **k: pytest.fail("the judge was asked in the endgame")    # noqa: E731
     assert g.stop_gate("round", TODO, 9, m, repo, PIN, ask=never, late=True) == (None, None)
     assert g.stop_gate("round", TODO, 9, m, repo, PIN, ask=repeats_first)[0]     # before the endgame it judges
+
+
+def test_a_declared_p1_survives_the_smart_exit_on_the_stop_route(tmp_path, monkeypatch):
+    """The follow-up lineage rule (operator, 2026-12-05): a P1 always files. A judge that rates a P1 nit-picking neither
+    ends the chain nor drops the P1, alone or beside a P2, whether or not a redesign may still come."""
+    monkeypatch.setattr(g, "classify", REAL_CLASSIFY)
+    monkeypatch.setattr(g.mechanics, "may_act", lambda use, root=None: use == "smart-exit")
+    log = transcript(tmp_path, "p1", [("P1", "the lock is dropped before the write", "a.py:1-1"),
+                                      ("P2", "the label reads stop, not halt", "a.py:2-2")])
+    r = receipt("round", "a" * 40, "q", highest="P1", log=log)
+    stop = g._with_exit({"todo": TODO, "section": 9, "trigger": "q#plateau"}, [r], PIN, tmp_path,
+                        sorter("nit", "nit"), None)
+    assert not stop["would_end"] and not stop["end"]
+    assert [f["title"] for f in rp.stop_required(stop)] == ["the lock is dropped before the write"]
+    assert [f["title"] for f in rp.stop_required(stop, first=True)] == ["the lock is dropped before the write"]
+    alone = transcript(tmp_path, "p1b", [("P1", "the lock is dropped before the write", "a.py:1-1")])
+    stop = g._with_exit({"todo": TODO, "section": 9, "trigger": "q#plateau"},
+                        [receipt("round", "a" * 40, "q", highest="P1", log=alone)], PIN, tmp_path, sorter("nit"), None)
+    assert not stop["end"] and len(rp.stop_required(stop)) == 1
+    # Even a stop recorded as ended (an older ledger) keeps a P1 it holds.
+    assert [f["title"] for f in rp.stop_required({"end": True, "findings": [
+        {"title": "x", "level": "P1", "verdict": "nit"}, {"title": "y", "level": "P2", "verdict": "nit"}]})] == ["x"]
+
+
+def test_narrowing_is_judged_only_once_its_use_acts_and_a_failure_keeps_the_full_scope(tmp_path, monkeypatch):
+    asked = []
+
+    def ask(answer):
+        def _ask(use, question, evidence, schema, **kw):
+            asked.append(use)
+            return answer if answer is None or kw["accept"](answer) else None
+        return _ask
+    monkeypatch.setattr(g, "section_text", lambda root, todo, section: g.mechanics.excerpt("s", "## 9. Nine"))
+    monkeypatch.setattr(g, "git", lambda root, *a, **k: " src/a.c | 2 +-\n")
+    monkeypatch.setattr(g.mechanics, "may_act", lambda use, root=None: False)
+    assert g.narrow("round", TODO, 9, tmp_path, "a" * 40, "b" * 40, ask=ask(None)) is True and asked == []
+    monkeypatch.setattr(g.mechanics, "may_act", lambda use, root=None: use == "narrow-scope")
+    assert g.narrow("round", TODO, 9, tmp_path, "a" * 40, "b" * 40, ask=ask({"narrow": True, "reason": "x"}))
+    assert not g.narrow("round", TODO, 9, tmp_path, "a" * 40, "b" * 40, ask=ask({"narrow": False, "reason": "x"}))
+    assert not g.narrow("round", TODO, 9, tmp_path, "a" * 40, "b" * 40, ask=ask(None))
+    assert asked == ["narrow-scope"] * 3

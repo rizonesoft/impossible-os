@@ -308,7 +308,7 @@ run_companion() {
     end_companion_pass
 }
 PIN_KIND=0; PIN_TOOL=""; PATHS_FILE=""; REPAIR_HEAD=""; REPAIR_FROM=""; CAND_HEAD=""; CAND_WORK=""
-FIX_FROM=""; SECTION_DEEP=0; SCOPED=0; REPAIR_OID=""; UNTRACKED_FILE=""; DECLARED_HIGHEST=""; PREV_LOG=""; RECEIPT_WRITTEN=0
+FIX_FROM=""; SECTION_DEEP=0; COUNT_DEEP=0; SCOPED=0; REPAIR_OID=""; UNTRACKED_FILE=""; DECLARED_HIGHEST=""; PREV_LOG=""; RECEIPT_WRITTEN=0
 RECHECK_LOG=""
 EMPTY_TREE_OID="4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 # The candidate's fingerprint and the files a pass covers come from one reader (scripts/review_candidate.py),
@@ -541,6 +541,23 @@ if [ "$PIN_KIND" = "1" ]; then
 
 This section was built while the reviewer was unavailable."
     fi
+    # Whether a scoped pass counts a finding in settled code at its own level (COUNT_DEEP=1) or only as a P1: always
+    # at its own level on DEEP_PATHS (SECTION_DEEP); elsewhere narrowed unless the narrow-scope judge, once it acts,
+    # says the fix range is not safe to narrow, and an unanswered judgment keeps the full scope (operator, 2026-12-05).
+    COUNT_DEEP="$SECTION_DEEP"
+    if [ "$SECTION_DEEP" != "1" ] && [ -n "$FIX_FROM" ]; then
+        NARROW="$(timeout -k 5 330 python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/review_gates.py" narrow \
+            "$KIND" "$TODO_PATH" "$SECTION" --fix-from "$FIX_FROM" --head "${REPAIR_HEAD:-${CAND_HEAD:-HEAD}}" \
+            --state-dir "$REVIEWS_DIR" 2>/dev/null)" || NARROW=""
+        [ "$NARROW" = "narrow" ] || COUNT_DEEP=1
+    fi
+    # A review follow-up exists to fix the findings it lists: every pass of one rechecks them (operator, 2026-12-05).
+    FOLLOW_UP_NOTE="$(python3 "$SCOPE_TOOL" --follow-up "$TODO_PATH" "$SECTION" 2>/dev/null)" || FOLLOW_UP_NOTE=""
+    if [ -n "$FOLLOW_UP_NOTE" ]; then
+        PROMPT="$PROMPT
+
+$FOLLOW_UP_NOTE"
+    fi
     if [ -n "$OWED_BASE" ] || [ "$KIND" = "round" ] || [ "$KIND" = "performance" ] || [ "$KIND" = "completion" ]; then
         # The receipt names this range and fingerprints the working tree, so the reviewer is shown both.
         PROMPT="$PROMPT
@@ -552,7 +569,7 @@ This pass reviews the whole section: git diff $BASE_OID $CAND_HEAD, the candidat
             SCOPED=1
             PROMPT="$PROMPT
 
-$(python3 "$SCOPE_TOOL" --fix-from "$FIX_FROM" --head "$CAND_HEAD" --previous "$PREV_LOG" $([ "$SECTION_DEEP" = "1" ] && echo --deep)) The whole section is named above for context only."
+$(python3 "$SCOPE_TOOL" --fix-from "$FIX_FROM" --head "$CAND_HEAD" --previous "$PREV_LOG" $([ "$COUNT_DEEP" = "1" ] && echo --deep)) The whole section is named above for context only."
         elif [ -n "${RECHECK_LOG:-}" ]; then
             PROMPT="$PROMPT
 
@@ -606,7 +623,7 @@ $(wc -l < "$UNTRACKED_FILE") untracked entries are part of the candidate and app
 
 The newest repair runs from the last reviewed candidate, $REPAIR_OID, to the repaired candidate, HEAD $REPAIR_HEAD: the committed repair (git diff $REPAIR_OID $REPAIR_HEAD), the index against it (git diff --cached $REPAIR_HEAD) and the working files against the index (git diff), each shown, since a staged change can undo a committed one. The whole section, for context: git diff $BASE_OID HEAD.
 
-$(python3 "$SCOPE_TOOL" --fix-from "$REPAIR_OID" --head "$REPAIR_HEAD" --previous "$PREV_LOG" $([ "$SECTION_DEEP" = "1" ] && echo --deep))"
+$(python3 "$SCOPE_TOOL" --fix-from "$REPAIR_OID" --head "$REPAIR_HEAD" --previous "$PREV_LOG" $([ "$COUNT_DEEP" = "1" ] && echo --deep))"
         else
             FIX_FROM=""
             PROMPT="$PROMPT
@@ -849,7 +866,7 @@ $SCOPE_TEXT" ;;
     # counts); the reviewer's own HIGHEST is kept beside it. A scoped pass that gives no such line is incomplete.
     if [ "$PIN_KIND" = "1" ] && [ "$rc" = "0" ] && [ "$SCOPED" = "1" ]; then
         # The scoped level comes from the same one read of the transcript as the lens verdicts and HIGHEST.
-        if COUNTED="$(python3 "$SCOPE_TOOL" --scoped "$(cat "$PATHS_FILE.scoped" 2>/dev/null)" --declared "$PASS_HIGHEST" $([ "$SECTION_DEEP" = "1" ] && echo --deep))" && [ -n "$COUNTED" ]; then
+        if COUNTED="$(python3 "$SCOPE_TOOL" --scoped "$(cat "$PATHS_FILE.scoped" 2>/dev/null)" --declared "$PASS_HIGHEST" $([ "$COUNT_DEEP" = "1" ] && echo --deep))" && [ -n "$COUNTED" ]; then
             DECLARED_HIGHEST="$PASS_HIGHEST"; PASS_HIGHEST="$COUNTED"
             [ "$COUNTED" = "$DECLARED_HIGHEST" ] || say "[$SELF_NAME] counted $COUNTED (declared $DECLARED_HIGHEST): the rest the reviewer placed in settled code"
         else

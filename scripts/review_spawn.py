@@ -49,6 +49,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 for _p in (HERE, HERE / "todo-graph"):
@@ -56,7 +57,8 @@ for _p in (HERE, HERE / "todo-graph"):
         sys.path.insert(0, str(_p))
 review_pin = __import__("review_pin")
 review_gates = __import__("review_gates")
-todo_fence = __import__("todo_fence")          # the one heading and boundary rule (section 43 of the tooling pack)
+todo_fence = __import__("todo_fence")
+mechanics = __import__("mechanics")          # the one heading and boundary rule (section 43 of the tooling pack)
 graph_build = __import__("build")
 
 HARD_CAP = 99
@@ -152,6 +154,83 @@ def stop_findings(manifest, todo, section, root=".", at_stop=False, lifted=None)
     return _dedupe(out)
 
 
+def _loc_ranges(loc):
+    """[(path, first, last)] of a finding's `path:a-b, path:c` location."""
+    out = []
+    for part in loc.split(", "):
+        m = re.match(r"^(.+):(\d+)(?:-(\d+))?$", part.strip())
+        if m:
+            out.append((m[1], int(m[2]), int(m[3] or m[2])))
+    return out
+
+
+def in_fix_lines(root, manifest, todo, section, findings):
+    """The indices of the findings with a location in lines the section's own commits wrote (its oldest complete
+    pass's head to its newest): for a follow-up, the lines its fixes added. A blame that cannot run counts as no
+    hit (the findings are filed as findings)."""
+    heads = [str(r.get("head", "")) for r in _receipts(manifest, todo, section) if r.get("head")]
+    if len(heads) < 2 or heads[0] == heads[-1]:
+        return set()
+    hits = set()
+    for i, f in enumerate(findings):
+        for path, a, b in _loc_ranges(f[4]):
+            try:
+                if review_gates.last_fix_lines(root, heads[0], heads[-1], path, a, b):
+                    hits.add(i)
+                    break
+            except Exception:  # noqa: BLE001  fail-direction: an unread blame files the finding as a finding
+                continue
+    return hits
+
+
+def sort_digest(findings):
+    """A short digest of a finding set's titles: binds a recorded smart exit to exactly the set it judged."""
+    return hashlib.sha1("\n".join(sorted(f[0].lower() for f in findings)).encode("utf-8")).hexdigest()[:12]
+
+
+def cap_sort(root, manifest, todo, section, findings, ask=None, parent=None):
+    """(findings to file, note) at the cap, after the smart exit's sort (review_gates.classify, the stop route's
+    judge question). Every open finding rated nit-picking, none a declared P1, files nothing once the smart-exit
+    use acts, and the note records it for the stamp. Most findings in the lines a follow-up's own fixes wrote add
+    a `Redesign of:` item to its successor (the cap admits no pass of its own). A judge failure files every
+    finding (today's rule)."""
+    if not findings:
+        return findings, None
+    dicts = [{"level": f[1], "title": f[0], "body": f"{f[4]} {f[5]}".strip()} for f in findings]
+    try:
+        context = review_gates.exit_context(root, todo, section)
+        sorted_ = review_gates.classify(dicts, root, ask, deadline=time.monotonic() + CAP_SORT_SECS, context=context)
+    except Exception:  # noqa: BLE001  fail-direction: an unsorted set is filed whole
+        sorted_ = None
+    if sorted_ and all(d["verdict"] == "nit" and d["level"] != "P1" for d in sorted_):
+        detail = {"todo": todo, "section": section, "findings": [d["title"] for d in sorted_]}
+        if mechanics.decide("smart-exit", "cap files nothing: every open finding is nit-picking", detail, root=root):
+            return [], (f"{SORTED} the judge rated all {len(findings)} findings open at the cap nit-picking "
+                        f"(digest {sort_digest(findings)}), so none is filed.")
+    if parent is not None:
+        fixed = in_fix_lines(root, manifest, todo, section, findings)
+        if 2 * len(fixed) > len(findings) and mechanics.decide(
+                "smart-exit", "cap calls a redesign", {"todo": todo, "section": section, "in_fix_lines": len(fixed)},
+                root=root):
+            heads = [str(r.get("head", ""))[:9] for r in _receipts(manifest, todo, section)]
+            redesign = (f"Redesign of: what section {section} added; {len(fixed)} of {len(findings)} findings open at "
+                        "its cap sit in its own fix lines", REDESIGN, "cap", heads[-1] if heads else "", "",
+                        "Run a plan pass naming the mechanism on a `Redesign of:` line before fixing any finding")
+            return [redesign] + list(findings), None
+    return findings, None
+
+
+def section_deep(root, manifest, todo, section):
+    """Whether the section is on the deep tier (DEEP_PATHS, read through the review pin's own rule): its lineage
+    then has the longer allowance. A pin that cannot be read gives the longer allowance (it files more)."""
+    own = pathlib.Path(root) / ".conclave" / "reviewers.toml"
+    try:
+        pin = review_pin.load_pin(own) if own.exists() else review_pin.load_pin()
+        return bool(review_pin.section_is_deep(pin, manifest, todo, section))
+    except Exception:
+        return True
+
+
 def gap_findings(transcript, kind, head):
     receipt = {"logFile": transcript, "kind": kind, "head": head, "jobId": pathlib.Path(transcript).name}
     return _dedupe(_findings(receipt, ("P1", "P2", "P3")))
@@ -184,6 +263,77 @@ def _item(f):
 
 
 # ------------------------------------------------------------------------------------------------ the TODO
+
+# Follow-up lineages (operator, 2026-12-05, todo/answers.md Q113). A follow-up spawned by a follow-up is the next
+# generation of one piece of work. A generation shrinks when its blocking (P1 and P2) count is at most SHRINK of its
+# parent's; after ALLOWANCE generations in a row that did not (DEEP_ALLOWANCE on DEEP_PATHS) the lineage ends: only
+# a P1 is still filed, and with none the section stamps with no successor.
+SHRINK = 0.8
+ALLOWANCE = 2
+DEEP_ALLOWANCE = 4
+LEVEL_LINE = re.compile(r"^\s+- (P[0-3]|redesign),")  # parser-allow: the level sub-bullet this script writes
+ENDED = "**Lineage ended:**"
+SORTED = "**Smart exit:**"
+CAP_SORT_SECS = 240          # the judge's budget for sorting the cap's findings; past it every finding is filed
+REDESIGN = "redesign"
+
+
+def _parent(lines, s, e):
+    """The section number a section's `Spawned-by: section M (review)` line names in this file, else None (a
+    root section, or one spawned from another file, where the walk stops)."""
+    mask = todo_fence.scan_text("\n".join(lines)).mask
+    for i in range(s, e):
+        m = re.match(r"^>\s*\*\*Spawned-by:\*\*\s*(?:\u00a7|section\s*)0*(\d+)\s*\(review\)", lines[i])
+        if m and not mask[i] and not todo_fence.spawned_from_elsewhere(lines[i]):
+            return int(m.group(1))
+    return None
+
+
+def _blocking_items(lines, s, e):
+    """The blocking items of a follow-up section: those whose level sub-bullet is P1 or P2, and those with none
+    (filed by hand, an owed pass), which count as blocking so the lineage is never ended on an undercount."""
+    mask = todo_fence.scan_text("\n".join(lines)).mask
+    count = 0
+    for i in range(s, e):
+        if mask[i] or not re.match(r"^- \[[ x/]\] ", lines[i]):
+            continue
+        level = LEVEL_LINE.match(lines[i + 1]) if i + 1 < e else None
+        count += level is None or level.group(1) in ("P1", "P2")      # a redesign item is no finding
+    return count
+
+
+def generations(lines, n):
+    """[(section, blocking count)] of the follow-up generations that lead to section n, oldest first (the root,
+    which no review spawned, is not a generation: its findings are the first generation's items)."""
+    bounds = {k: (s, e) for k, s, e in _bounds(lines)}
+    chain, k, seen = [], n, set()
+    while k in bounds and k not in seen:
+        seen.add(k)
+        parent = _parent(lines, *bounds[k])
+        if parent is None:
+            break
+        chain.append((k, _blocking_items(lines, *bounds[k])))
+        k = parent
+    return chain[::-1]
+
+
+def lineage_verdict(lines, n, findings, deep=False):
+    """(findings to file, note) for a new follow-up generation of section n. The note is None while the lineage
+    may grow; otherwise it records why it ended, and only the P1 findings are kept (a P1 always files)."""
+    counts = [c for _k, c in generations(lines, n)]
+    counts.append(sum(1 for f in findings if f[1] in ("P1", "P2", "")))       # a redesign item is no finding
+    streak = 0
+    for prev, cur in zip(counts, counts[1:]):
+        streak = streak + 1 if cur > SHRINK * prev else 0
+    allowance = DEEP_ALLOWANCE if deep else ALLOWANCE
+    if streak <= allowance:
+        return findings, None
+    kept = [f for f in findings if f[1] == "P1"]
+    note = (f"{ENDED} generations {' > '.join(str(c) for c in counts)} blocking findings; {streak} in a row did not "
+            f"shrink by {round((1 - SHRINK) * 100)}% (allowance {allowance}), so only P1 findings file "
+            f"({len(kept)} of {len(findings)}).")
+    return kept, note
+
 
 def _heads(lines):
     """[(index, classified heading or None)] for every `## ` boundary line outside a code fence or comment, by the
@@ -733,17 +883,43 @@ def _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry
     return f"filed {len(new)} finding(s) in {where}"
 
 
-def file_findings(root, todo, section, findings, mode, dry_run=False):
+def section_parent(root, todo, section):
+    """The section that spawned `section` by review (its Spawned-by line), None for a root section."""
+    lines = (pathlib.Path(root) / todo).read_text(encoding="utf-8").splitlines()
+    own = next(((s, e) for k, s, e in _bounds(lines) if k == int(section)), None)
+    return _parent(lines, *own) if own else None
+
+
+def note_section(root, todo, section, note, dry_run=False):
+    """Record `note` (a decision line) in the section once, under the filer's lock."""
     path = pathlib.Path(root) / todo
     with _Locked(path):
-        msg = _file_locked(root, path, todo, section, findings, mode, dry_run)
+        before = path.read_text(encoding="utf-8")
+        lines = before.splitlines()
+        _whole_fences(lines, todo)
+        own = next(((s, e) for k, s, e in _bounds(lines) if k == int(section)), None)
+        if own is None:
+            raise FileError(f"section {section} is not in {todo}")
+        if any(b == note for b in lines[own[0]:own[1]]):
+            return
+        _insert_items(lines, own[0], own[1], [note])
+        if not dry_run:
+            _publish(path, before, lines)
+
+
+def file_findings(root, todo, section, findings, mode, dry_run=False, deep=False):
+    """File `findings` for section `section` of `todo`; `deep` is the section's tier (DEEP_PATHS), which gives a
+    follow-up lineage its longer allowance."""
+    path = pathlib.Path(root) / todo
+    with _Locked(path):
+        msg = _file_locked(root, path, todo, section, findings, mode, dry_run, deep)
     if not dry_run:
         _wire(root, todo, path, dry_run)      # after the filer's lock: _wire takes the parent's and the page's own
         _sync(root)
     return msg
 
 
-def _file_locked(root, path, todo, section, findings, mode, dry_run):
+def _file_locked(root, path, todo, section, findings, mode, dry_run, deep=False):
     before = path.read_text(encoding="utf-8")
     lines = before.splitlines()
     _whole_fences(lines, todo)
@@ -774,6 +950,21 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run):
     new = [f for f in findings if _lead(f).lower() not in have]
     if not new:
         return "nothing to file: every finding is already an open item"
+    noted = False
+    if mode in ("cap", "stop") and not follow and not into_section:
+        # A new follow-up is a new generation of the lineage; joining an open one is not (a stop and a cap filing
+        # into the same child are one generation).
+        new, ended = lineage_verdict(lines, n, new, deep)
+        if ended is not None:
+            if not any(b.startswith(ENDED) for b in lines[own[0]:own[1]]):
+                _insert_items(lines, own[0], own[1], [ended])
+                noted = True
+                bounds = _bounds(lines)            # the note moved every later section down
+                own = next((s, e) for k, s, e in bounds if k == n)
+            if not new:
+                if not dry_run:
+                    _publish(path, before, lines)
+                return f"nothing filed: the lineage of section {n} ended ({ended[len(ENDED):].strip()})"
     items = [x for f in new for x in _item(f)]
     parent_title = lines[own[0]][len(f"## {n}. "):].strip()
     design = next((b for b in lines[own[0]:own[1]] if b.startswith("**Design:**")), "")
@@ -783,7 +974,10 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run):
     elif not follow and (max([k for k, _, _ in bounds] + list(todo_fence.reserved_numbers(before))) + 1 > HARD_CAP
                          or _continued_follow_up(path, todo, before, n)):
         # The file is full, or a follow-up of this section already waits in the file it continues in.
-        return _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry_run, mode)
+        msg = _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry_run, mode)
+        if noted and not dry_run:
+            _publish(path, before, lines)          # the lineage note stays with the section that ended it
+        return msg
     elif follow:
         k, s, e = follow[-1]
         _insert_items(lines, s, e, items)
@@ -836,16 +1030,24 @@ def main(argv=None):
                 msgs.append(file_findings(a.root, a.todo, a.section, reopened, "reopen", a.dry_run))
             findings = stop_findings(a.manifest, a.todo, a.section, a.root, at_stop=a.at_stop, lifted=False)
             if findings or not msgs:
-                msgs.append(file_findings(a.root, a.todo, a.section, findings, "stop", a.dry_run)
+                deep = section_deep(a.root, a.manifest, a.todo, a.section) if findings else False
+                msgs.append(file_findings(a.root, a.todo, a.section, findings, "stop", a.dry_run, deep)
                             if findings else "no open finding to file")
             print(f"review_spawn: {'; '.join(msgs)}")
             return 0
         elif a.cap:
             findings = cap_findings(a.manifest, a.todo, a.section)
+            findings, sorted_note = cap_sort(a.root, a.manifest, a.todo, a.section, findings,
+                                             parent=section_parent(a.root, a.todo, a.section))
+            if sorted_note:
+                note_section(a.root, a.todo, a.section, sorted_note, a.dry_run)
+                print(f"review_spawn: {sorted_note}")
+                return 0
         else:
             findings = gap_findings(a.transcript, a.gaps, a.head)
+        deep = section_deep(a.root, a.manifest, a.todo, a.section) if findings and a.cap else False
         msg = file_findings(a.root, a.todo, a.section, findings,
-                            "cap" if a.cap else "stop" if a.stop else "gaps", a.dry_run) \
+                            "cap" if a.cap else "stop" if a.stop else "gaps", a.dry_run, deep) \
             if findings else "no open finding to file"
         rc = 0
     except review_gates.Indeterminate as exc:

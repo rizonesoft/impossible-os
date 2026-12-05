@@ -311,16 +311,16 @@ Section 5 built the sort and its `smart-exit` use (`scripts/review_gates.py` `cl
   - Candidates: one judge question per finding; the reviewer's reproduction in the evidence; the section's recorded threat model as the first excerpt.
 - [ ] The replay adds a held-out all-nit wave labelled from a record before the judge sees it, and passes on it
 - [ ] The smart-exit replay is recorded in `.conclave/mechanics.json`
-- [ ] One never-narrow path list, `DEEP_PATHS`, sits beside `BOOT_PATHS` in `scripts/overnight/verify_tier.py`; the deep pass cap, `review_scope --deep`, the effort tier and the lineage allowance all read it
+- [x] One never-narrow path list, `DEEP_PATHS`, sits beside `BOOT_PATHS` in `scripts/overnight/verify_tier.py`; the deep pass cap, `review_scope --deep`, the effort tier and the lineage allowance all read it
   - Product source paths only: kernel and boot as today, the graphics drivers and the compositor, user-mode storage and filesystem, security and crypto. `scripts/`, `.claude/` and other machinery never qualify.
-- [ ] `review_spawn --cap` walks a follow-up's Spawned-by (review) lineage and records each generation's blocking (P1 and P2) count
-- [ ] A generation whose blocking count does not shrink by about 20% against its parent gets at most two final follow-ups, then the last is stamped with nothing parked
+- [x] `review_spawn --cap` walks a follow-up's Spawned-by (review) lineage and records each generation's blocking (P1 and P2) count
+- [x] A generation whose blocking count does not shrink by about 20% against its parent gets at most two final follow-ups, then the last is stamped with nothing parked
   - A P1 always files, in any generation; the stop drops only P2, P3 and nits. A `DEEP_PATHS` lineage gets a longer allowance. Thresholds are recorded in `todo/answers.md`.
   - Live lineages on 2026-12-05: TODO-11 s20>s26>s29>s31 (28, 25, 5, 2), s27>s30>s32, s28>s33; TODO-12 s5>s10.
-- [ ] The smart-exit judge rates each follow-up finding's necessity: an all-nit set files no section, and a set mostly in lines the previous follow-up's fixes added calls a redesign of that mechanism instead
+- [x] The smart-exit judge rates each follow-up finding's necessity: an all-nit set files no section, and a set mostly in lines the previous follow-up's fixes added calls a redesign of that mechanism instead
   - A judge failure keeps today's behaviour (the findings are filed).
-- [ ] A follow-up section's review covers its listed findings plus its fix range from its first round; anything new outside counts only as a P1 (`scripts/review_scope.py`)
-- [ ] Narrowing is judged: never on `DEEP_PATHS`; elsewhere the judge decides from what the fix range touches (risk, shared state, ABI), and a judge failure keeps the full scope
+- [x] A follow-up section's review covers its listed findings plus its fix range from its first round; anything new outside counts only as a P1 (`scripts/review_scope.py`)
+- [x] Narrowing is judged: never on `DEEP_PATHS`; elsewhere the judge decides from what the fix range touches (risk, shared state, ABI), and a judge failure keeps the full scope
 - [ ] Commit: `"mechanics: the smart exit acts"`
 
 > **Plan (2026-12-05, revised after the first plan pass):**
@@ -333,28 +333,35 @@ Section 5 built the sort and its `smart-exit` use (`scripts/review_gates.py` `cl
 
 **Test checkpoint:** `python3 scripts/overnight/replay/mechanics/replay.py smart-exit` passes, held-out wave included.
 
-- [ ] Enabling smart exit can discard a declared P1
+- [x] Enabling smart exit can discard a declared P1
   - P2, plan pass at `d987aa111`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:318-321`
   - Recommendation: Preserve declared P1s before applying all-nit, majority-redesign or streak decisions. Make filing and stamp verification consume the same retained obligations. Exercise a P1 labelled nit both alone and alongside a P2 on the cap and spiral-stop routes.
-- [ ] Below-cap spiral stops bypass the lineage limit
+  - Fixed: a P1 is kept on every route (cap sort, `_with_exit`, `stop_required`, an ended lineage); tests cover a P1 rated nit alone and beside a P2.
+- [x] Below-cap spiral stops bypass the lineage limit
   - P2, plan pass at `d987aa111`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:316-319`
   - Recommendation: Apply the lineage decision wherever a new review follow-up is filed, including --stop, and have the stop stamp check recognize that decision. Count one generation when stop and cap filing contribute to the same child.
-- [ ] The cap can request a redesign with no admissible pass
+  - Fixed: `file_findings` applies one lineage decision on the stop and cap routes, joining an open follow-up is not a generation, and the stop stamp check reads it (`_lineage_kept`).
+- [x] The cap can request a redesign with no admissible pass
   - P2, plan pass at `d987aa111`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:320-321`
   - Recommendation: Specify which section owns the redesign. Request it in the current section only while its trigger and budget admit it. Otherwise file the surviving findings and carry the redesign requirement into the successor's plan.
-- [ ] An empty filing can erase an owed closing pass
+  - Fixed: the redesign item rides on the successor the cap files, first in its list; a root section or an ended lineage carries none.
+- [x] An empty filing can erase an owed closing pass
   - P2, plan pass at `d987aa111`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:317-321`
   - Recommendation: Compute owed passes independently of retained findings. Allow a no-successor stamp only when both sets are empty. Preserve an owed-pass item when the finding filter retains nothing.
-- [ ] A first-round baseline can hide a defect from the first performance pass
+  - Fixed: owed passes are judged apart (`_three_pass_issues` in the stamp gate); the stamp drops only the finding obligation, so an owed pass still needs its item.
+- [x] A first-round baseline can hide a defect from the first performance pass
   - P2, plan pass at `d987aa111`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:322-323`
   - Recommendation: Keep the first round and first performance pass exhaustive and completion unscoped. On eligible later passes, retain review_pin.fix_base's per-lens baseline, previous transcript and fallback rules. Add the follow-up's listed findings to the obligations the reviewer rechecks.
+  - Fixed: first round and first performance stay exhaustive and completion unscoped; a follow-up only adds the recheck note (`review_scope --follow-up`).
 
-- [ ] A below-cap stop can forbid the redesign the plan requests
+- [x] A below-cap stop can forbid the redesign the plan requests
   - P2, plan pass at `bb529bd58`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:331`
   - Recommendation: Route on the stop's admission decision as well as the remaining budget. When a below-cap stop admits only a follow-up, carry the redesign item into that follow-up.
-- [ ] A redesign at the terminal generation can restart the lineage
+  - Fixed: at a stop the redesign stays the stop's own exit; the cap's call goes into the follow-up it files, never as a pass on the stopped section.
+- [x] A redesign at the terminal generation can restart the lineage
   - P2, plan pass at `bb529bd58`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:328-331`
   - Recommendation: Make the lineage decision determine whether a successor exists before assigning the redesign. Attach the item when a successor is required. For a terminal P2-only wave with no owed pass, record the terminal decision and stamp without spawning.
+  - Fixed: the lineage verdict runs on the redesign item too, so an ended lineage files no redesign and stamps with no successor.
 ## 10. Section 5's open findings
 
 > **Spawned-by:** section 5 (review)

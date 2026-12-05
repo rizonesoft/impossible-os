@@ -70,6 +70,7 @@ def repo(tmp_path, monkeypatch):
 
     monkeypatch.setattr(rp, "receipt_complete", lambda e: True)
     monkeypatch.setattr(rs, "_sync", lambda root: None)       # the planner is tested on its own
+    monkeypatch.setattr(rs.review_gates, "classify", lambda *a, **k: None)   # no judge: every finding is filed
     receipt.transcript = transcript
     return tmp_path, receipt
 
@@ -932,3 +933,150 @@ def test_a_successor_whose_next_number_is_reserved_is_skipped(repo):
     assert (root / "todo/09-test/TODO-03-second.md").exists()
     assert "## 1. Section 4's open findings" in (root / "todo/09-test/TODO-03-second.md").read_text()
     assert (root / SUCC).read_text() == first
+
+
+# ------------------------------------------------------------------ follow-up lineages (the follow-up lineage rule, Q113)
+
+def _lineage_todo(counts, extra=""):
+    """A file whose section 1 is the root and sections 2.. are its follow-up generations, each spawned by the one
+    before with `counts[i]` P2 items (an item with no level sub-bullet counts as blocking, a P3 does not)."""
+    head = "| ⭐ | Order | Deliverable | Depends On | Status |\n| --- | :---: | --- | --- | :---: |\n"
+    n = len(counts) + 1
+    rows = "".join(f"| 💎 | {i} | \u00a7{i} Thing {i} | -- | [ ] |\n" for i in range(1, n + 1))
+    body = "## 1. Thing 1\n\n- [x] done\n\n---\n\n"
+    for g, c in enumerate(counts, start=2):
+        items = "".join(f"- [ ] gen {g} finding {k}\n  - P2, round pass at `abc`\n" for k in range(c))
+        items += "- [ ] gen %d nit\n  - P3, round pass at `abc`\n" % g
+        body += f"## {g}. Thing {g}\n\n> **Spawned-by:** section {g - 1} (review)\n\n{items}{extra}\n---\n\n"
+    return f"# Fixture\n\n## Implementation Order\n\n{head}{rows}\n{body}## Verification\n\n- [ ] run it\n"
+
+
+def _f(title, level="P2"):
+    return (title, level, "round", "abc", "", "")
+
+
+def test_the_lineage_walk_counts_each_generations_blocking_items():
+    lines = _lineage_todo([10, 9, 3]).splitlines()
+    assert rs.generations(lines, 4) == [(2, 10), (3, 9), (4, 3)]
+    assert rs.generations(lines, 1) == []                     # the root is no generation
+    hand = _lineage_todo([2], extra="- [ ] the performance pass is owed\n").splitlines()
+    assert rs.generations(hand, 2) == [(2, 3)]                # an item with no level counts as blocking
+
+
+def test_a_lineage_that_stops_shrinking_ends_and_keeps_only_p1():
+    # 10 > 9 > 8: two generations in a row that did not shrink by 20%, the allowance, so it still files.
+    lines = _lineage_todo([10, 9]).splitlines()
+    kept, note = rs.lineage_verdict(lines, 3, [_f(f"n{i}") for i in range(8)])
+    assert note is None and len(kept) == 8
+    kept, note = rs.lineage_verdict(_lineage_todo([10, 9, 9]).splitlines(), 4, [_f(f"n{i}") for i in range(8)])
+    assert note and kept == []                                # a third in a row: the lineage ends
+    lines = _lineage_todo([10, 9, 9, 8]).splitlines()
+    kept, note = rs.lineage_verdict(lines, 5, [_f("a"), _f("b", "P1"), _f("c")])
+    assert note is None                                       # 8 > 3: the generation shrank
+    kept, note = rs.lineage_verdict(lines, 5, [_f(f"n{i}") for i in range(7)] + [_f("keep", "P1")])
+    assert note and note.startswith(rs.ENDED) and kept == [_f("keep", "P1")]
+    kept, deep_note = rs.lineage_verdict(lines, 5, [_f(f"n{i}") for i in range(8)], deep=True)
+    assert deep_note is None and len(kept) == 8               # DEEP_PATHS: four final generations
+
+
+def test_a_capped_follow_up_whose_lineage_ended_files_no_new_section(repo):
+    root, receipt = repo
+    (root / TODO).write_text(_lineage_todo([10, 9, 9]))       # section 4 is the third non-shrinking generation
+    many = "Findings:\n" + "".join(f"- [high] P2: Finding number {i} (src/a.c:{i + 1})\n" for i in range(8)) + "HIGHEST: P2\n"
+    (root / "manifest.jsonl").write_text(receipt("round", many) + "\n")
+    assert _run(root, "--cap") == 0
+    text = (root / TODO).read_text()
+    assert "## 5." not in text and "Finding number" not in text
+    assert text.count(rs.ENDED) == 1 and "10 > 9 > 9 > 8" in text
+    assert _run(root, "--cap") == 0 and (root / TODO).read_text() == text    # recorded once
+
+
+def test_an_ended_lineage_still_files_a_p1(repo):
+    root, receipt = repo
+    (root / TODO).write_text(_lineage_todo([10, 9, 9]))
+    mixed = ("Findings:\n- [critical] P1: The P1 that must file (src/a.c:1)\n"
+             + "".join(f"- [high] P2: Finding number {i} (src/a.c:{i + 2})\n" for i in range(8)) + "HIGHEST: P1\n")
+    (root / "manifest.jsonl").write_text(receipt("round", mixed) + "\n")
+    assert _run(root, "--cap") == 0
+    text = (root / TODO).read_text()
+    assert "## 5. Section 4's open findings" in text and "- [ ] The P1 that must file" in text
+    assert "Finding number" not in text and rs.ENDED in text
+
+
+def test_joining_an_open_follow_up_is_not_a_new_generation(repo):
+    root, receipt = repo
+    text = _lineage_todo([10, 9, 9, 1])                        # section 5 is section 4's open follow-up
+    (root / TODO).write_text(text)
+    many = "Findings:\n" + "".join(f"- [high] P2: Finding number {i} (src/a.c:{i + 1})\n" for i in range(8)) + "HIGHEST: P2\n"
+    (root / "manifest.jsonl").write_text(receipt("round", many) + "\n")
+    assert _run(root, "--cap") == 0
+    assert "- [ ] Finding number 7" in (root / TODO).read_text() and rs.ENDED not in (root / TODO).read_text()
+
+
+def test_an_all_nit_cap_files_nothing_only_once_the_smart_exit_acts(repo, monkeypatch):
+    root, receipt = repo
+    (root / TODO).write_text(_todo())
+    (root / "manifest.jsonl").write_text(receipt("round", COMPLETION.replace("P3:", "P2:")) + "\n")
+    nit = lambda found, *a, **k: [dict(f, verdict="nit", reason="taste") for f in found]   # noqa: E731
+    monkeypatch.setattr(rs.review_gates, "classify", nit)
+    monkeypatch.setattr(rs.mechanics, "may_act", lambda use, root=None: False)
+    assert _run(root, "--cap") == 0 and "The unload path has no test" in (root / TODO).read_text()
+    (root / TODO).write_text(_todo())
+    monkeypatch.setattr(rs.mechanics, "may_act", lambda use, root=None: use == "smart-exit")
+    assert _run(root, "--cap") == 0
+    text = (root / TODO).read_text()
+    assert "## 5." not in text and rs.SORTED in text
+    digest = rs.sort_digest(rs.cap_findings(root / "manifest.jsonl", TODO, "4"))
+    assert f"(digest {digest})" in text
+
+
+def test_a_p1_rated_nit_is_never_dropped_at_the_cap(repo, monkeypatch):
+    root, receipt = repo
+    (root / TODO).write_text(_todo())
+    (root / "manifest.jsonl").write_text(receipt("round", ROUND) + "\n")
+    monkeypatch.setattr(rs.review_gates, "classify",
+                        lambda found, *a, **k: [dict(f, verdict="nit", reason="x") for f in found])
+    monkeypatch.setattr(rs.mechanics, "may_act", lambda use, root=None: True)
+    assert _run(root, "--cap") == 0
+    text = (root / TODO).read_text()
+    assert "- [ ] Cold first touch publishes a subtree" in text and rs.SORTED not in text
+
+
+def test_most_findings_in_a_follow_ups_own_fix_lines_call_a_redesign(repo, monkeypatch):
+    root, receipt = repo
+    (root / TODO).write_text(_lineage_todo([3]))
+    monkeypatch.setattr(rs, "in_fix_lines", lambda *a: {0, 1})
+    monkeypatch.setattr(rs.mechanics, "may_act", lambda use, root=None: use == "smart-exit")
+    found = [_f("one"), _f("two"), _f("three")]
+    out, note = rs.cap_sort(str(root), root / "m.jsonl", TODO, "2", found, parent=1)
+    assert note is None and out[0][1] == rs.REDESIGN and out[0][0].startswith("Redesign of:") and out[1:] == found
+    out, _ = rs.cap_sort(str(root), root / "m.jsonl", TODO, "2", found, parent=None)
+    assert out == found                                        # a root section is no follow-up: nothing to redesign
+    monkeypatch.setattr(rs.mechanics, "may_act", lambda use, root=None: False)
+    out, _ = rs.cap_sort(str(root), root / "m.jsonl", TODO, "2", found, parent=1)
+    assert out == found                                        # report-only until the smart exit acts
+    lines = _lineage_todo([3]).splitlines()
+    redesign = ("Redesign of: x", rs.REDESIGN, "cap", "", "", "")
+    assert rs.lineage_verdict(lines, 2, [redesign] + found)[0][0] == redesign
+    ended = _lineage_todo([10, 9, 9]).splitlines()
+    assert rs.lineage_verdict(ended, 4, [redesign] + [_f(f"n{i}") for i in range(8)])[0] == []
+
+
+def test_a_review_follow_up_names_its_parent_for_the_recheck_note(repo):
+    root, _receipt = repo
+    (root / TODO).write_text(_lineage_todo([3]))
+    sys.path.insert(0, str(SCRIPTS))
+    import review_scope
+    assert rs.section_parent(str(root), TODO, "2") == 1 and rs.section_parent(str(root), TODO, "1") is None
+    assert "follow-up of section 1" in review_scope.follow_up_paragraph(TODO, "2", root=str(root))
+    assert review_scope.follow_up_paragraph(TODO, "1", root=str(root)) == ""
+
+
+def test_the_dispatcher_counts_settled_code_by_the_narrowing_verdict_and_notes_follow_ups():
+    """The scope paragraph and the counted level take COUNT_DEEP (DEEP_PATHS, or a judged full scope), never the
+    raw tier, and every pass of a review follow-up carries its recheck note."""
+    text = (SCRIPTS / "codex-dispatch.sh").read_text()
+    assert '$([ "$SECTION_DEEP" = "1" ] && echo --deep)' not in text
+    assert text.count('$([ "$COUNT_DEEP" = "1" ] && echo --deep)') == 3
+    assert 'review_gates.py" narrow' in text and '[ "$NARROW" = "narrow" ] || COUNT_DEEP=1' in text
+    assert '--follow-up "$TODO_PATH" "$SECTION"' in text

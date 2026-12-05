@@ -960,7 +960,8 @@ def _with_exit(stop, receipts, pin, root, ask=None, deadline=None, context=None)
     stop["classified"] = sorted_ is not None
     # Dropping nit-picking (filing nothing for it) is its own use: until the smart-exit replay passes, a nit
     # finding is filed like any other and an all-nit stop is logged as `would_end` (the spiral detector's threshold).
-    stop["would_end"] = bool(sorted_) and all(f["verdict"] == "nit" for f in sorted_)
+    # A declared P1 is never nit-picking, whatever the judge says (operator, 2026-12-05): it keeps the chain open.
+    stop["would_end"] = bool(sorted_) and all(f["verdict"] == "nit" and f.get("level") != "P1" for f in sorted_)
     stop["nit_acts"] = bool(sorted_) and mechanics.may_act("smart-exit", root=root)
     stop["end"] = stop["would_end"] and stop["nit_acts"]
     return stop
@@ -1144,6 +1145,37 @@ SCOPE_SCHEMA = {
                    "rejected_classes": {"type": "array", "items": {"type": "string"}}}}
 
 
+NARROW_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["narrow", "reason"],
+    "properties": {"narrow": {"type": "boolean"}, "reason": {"type": "string"}}}
+NARROW_QUESTION = ("A convergent code review pass of this roadmap section reviews only its fix range (the diff stat "
+                   "below); outside the deep kernel, boot, storage, security and compositor paths a finding in code "
+                   "outside the fix range then counts only when it is a P1. narrow: true only when that is safe here, "
+                   "because the fix range shares no state, contract, ABI or format with the code it leaves settled; "
+                   "false when a P2 in the settled code could follow from these fixes. reason: one sentence.")
+
+
+def narrow(kind, todo, section, root, fix_from, head, ask=None, deadline=None):
+    """Whether a scoped pass outside DEEP_PATHS (the caller never asks for a deep section) may count a finding in
+    settled code only as a P1 (operator, 2026-12-05). While the narrow-scope use is report-only, today's rule holds
+    (narrow) and no judge is asked; once it acts, only a judge yes narrows, and any failure keeps the full scope."""
+    if not mechanics.may_act("narrow-scope", root=root):
+        return True
+    text = section_text(root, todo, section)
+    stat = git(root, "diff", "--stat=200", "%s..%s" % (fix_from, head)) if fix_from and head else None
+    if text is None or not stat:
+        return False
+    answer = (ask or mechanics.ask)("narrow-scope", NARROW_QUESTION,
+                                    [text, mechanics.excerpt("fix-range", stat[:mechanics.EXCERPT_CHARS])],
+                                    NARROW_SCHEMA, root=root, deadline=deadline,
+                                    accept=lambda a: isinstance(a["narrow"], bool) and bool(a["reason"].strip()))
+    ok = bool(answer and answer["narrow"])
+    mechanics.decide("narrow-scope", "narrow" if ok else "full scope",
+                     {"todo": todo, "section": section, "kind": kind, "fix_from": fix_from, "head": head,
+                      "reason": (answer or {}).get("reason", "no answer")}, root=root, log=_log(root))
+    return ok
+
+
 def section_text(root, todo, section):
     """The section's own lines (heading to the next section heading), as one excerpt."""
     try:
@@ -1273,16 +1305,19 @@ def main(argv=None):
     s = sub.add_parser("scope")
     s.add_argument("kind"); s.add_argument("todo"); s.add_argument("section")
     s.add_argument("--manifest", required=True); s.add_argument("--paths-file0", required=True)
+    n = sub.add_parser("narrow")
+    n.add_argument("kind"); n.add_argument("todo"); n.add_argument("section")
+    n.add_argument("--fix-from", required=True); n.add_argument("--head", required=True)
     b = sub.add_parser("busy")
     b.add_argument("todo"); b.add_argument("section"); b.add_argument("--manifest", required=True)
     d = sub.add_parser("dirty")
     d.add_argument("--exclude", default="")
-    for sp in (c, s, b):
+    for sp in (c, s, b, n):
         sp.add_argument("--state-dir", default="")
     args = p.parse_args(argv)
     global STATE_DIR
     STATE_DIR = getattr(args, "state_dir", "") or None
-    if args.cmd in ("check", "scope"):
+    if args.cmd in ("check", "scope", "narrow"):
         # One budget from here, repository discovery included, for everything the subcommand does.
         _GATE_DEADLINE = time.monotonic() + GATE_BUDGET_SECS
     top = git(".", "rev-parse", "--show-toplevel")
@@ -1317,6 +1352,14 @@ def main(argv=None):
                                    deadline=_GATE_DEADLINE))
         except Exception as exc:  # noqa: BLE001  fail-direction: no scope is today's prompt
             print("review_gates: scope skipped (%s)" % exc, file=sys.stderr)
+        return 0
+    if args.cmd == "narrow":
+        try:
+            ok = narrow(args.kind, args.todo, args.section, root, args.fix_from, args.head, deadline=_GATE_DEADLINE)
+        except Exception as exc:  # noqa: BLE001  fail-direction: an unanswered judgment keeps the full scope
+            print("review_gates: narrowing not judged (%s); full scope" % exc, file=sys.stderr)
+            ok = not mechanics.may_act("narrow-scope", root=root)
+        print("narrow" if ok else "full")
         return 0
     return check(args, root)
 
