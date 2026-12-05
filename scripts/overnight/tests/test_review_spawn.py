@@ -1193,3 +1193,27 @@ def test_a_finding_from_a_dirty_candidate_is_left_unattributed(repo, monkeypatch
                            [("x", "P2", "round", "bbbbbbbbb", "src/a.c:3", ""),
                             ("y", "P2", "round", "ccccccccc", "src/a.c:4", "")])
     assert hits == {1}
+
+
+
+def test_a_dispatcher_clean_receipt_is_a_clean_candidate():
+    clean = {"head": "a" * 40, "index_tree": "staged-" + "f" * 64, "worktree_sha256": rp.CLEAN_WORKTREE}
+    assert rs._clean_candidate(".", clean)
+    assert not rs._clean_candidate(".", dict(clean, worktree_sha256="1" * 64))
+
+
+def test_gaps_of_a_stamped_section_whose_lineage_ended_file_only_a_p1(repo):
+    root, _receipt = repo
+    text = _lineage_todo([10, 9, 9]).replace("## 4. Thing 4\n\n", "## 4. Thing 4\n\n" + rs.ENDED + " x\n\n", 1)
+    text = text.replace("| 💎 | 4 | \u00a74 Thing 4 | -- | [ ] |", "| 💎 | 4 | \u00a74 Thing 4 | -- | [x] |")
+    text = text.replace("- [ ] gen 4 nit\n  - P3, round pass at `abc`\n",
+                        "- [x] gen 4 nit\n  - P3, round pass at `abc`\n\n> **Verified:** 2026-12-06 | x\n"
+                        "> **Quality reviewed:** 2026-12-06 | Codex\n")
+    text = text.replace("- [ ] gen 4 finding", "- [x] gen 4 finding")
+    (root / TODO).write_text(text)
+    log = root / "gap.out"
+    log.write_text("[codex] noise\n" + rp.REVIEW_HEADER + "\n\nFindings:\n- [high] P2: A gap P2 (src/a.c:1)\n"
+                   "- [critical] P1: A gap P1 (src/a.c:2)\nHIGHEST: P1\n")
+    assert _run(root, "--gaps", "completion", "--transcript", str(log), "--head", "a" * 40) == 0
+    out = (root / TODO).read_text()
+    assert "A gap P1" in out and "A gap P2" not in out

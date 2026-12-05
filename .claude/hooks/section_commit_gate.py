@@ -2554,9 +2554,9 @@ def _follow_up_issue(root: Path, todo: str, section: str) -> list[str]:
     if _smart_exit_recorded(root, todo, section, open_):
         return []
     if items:
-        # Each open finding is an item of the follow-up itself: one unrelated item, or a parent item, is no filing.
-        listed = _follow_up_items(root, todo, section, prefix="- [") or []
-        missing = [t[:80] for t in _unfiled([f[0] for f in owed], listed)]
+        # Each open finding is an open item of the follow-up itself: an unrelated item, a parent item or a ticked
+        # item (the finding reopened after it) schedules no work for it.
+        missing = [t[:80] for t in _unfiled([f[0] for f in owed], items)]
         if not missing:
             return []
         return [f"section {section}'s follow-up does not yet list every finding its last passes left open: "

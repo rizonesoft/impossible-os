@@ -192,14 +192,10 @@ def in_fix_lines(root, manifest, todo, section, findings):
 
 
 def _clean_candidate(root, receipt):
-    """Whether a pass read exactly its head commit: a clean working tree and an index equal to the head's tree."""
-    if receipt.get("worktree_sha256") != review_pin.CLEAN_WORKTREE:
-        return False
-    index = receipt.get("index_tree")
-    if not index:
-        return True
-    tree = review_gates.git(root, "rev-parse", "%s^{tree}" % receipt.get("head"))
-    return tree is not None and tree.strip() == index
+    """Whether a pass read exactly its head commit. The dispatcher's digest is of `git status --porcelain`, which
+    lists staged and unstaged changes alike, so CLEAN_WORKTREE means the index and the working tree both equal
+    HEAD (review_candidate.launch)."""
+    return receipt.get("worktree_sha256") == review_pin.CLEAN_WORKTREE
 
 
 def sort_digest(findings):
@@ -1008,9 +1004,10 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run, deep=False)
         return "nothing to file: every finding is already an open item"
     noted = False
     recorded = any(b.startswith(ENDED) for b in lines[own[0]:own[1]])
-    if mode in ("cap", "stop") and not into_section and recorded:
-        # The lineage already ended here: a retry or a later filing adds only what the end keeps (a P1), wherever
-        # its terminal follow-up is or whether there is one, and never recounts the streak.
+    if not into_section and recorded:
+        # The lineage already ended here: any filing past the section (a cap, a stop, or gaps of a stamped
+        # section) adds only what the end keeps (a P1), wherever its terminal follow-up is or whether there is
+        # one, and never recounts the streak.
         new = [f for f in new if f[1] == "P1"]
         if not new:
             return f"nothing filed: the lineage of section {n} ended, so only a P1 is still filed"

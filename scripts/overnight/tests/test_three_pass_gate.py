@@ -1411,3 +1411,17 @@ def test_the_stamp_walks_ancestor_files_as_the_index_holds_them(tmp_path):
     other.write_text("# y\n\n## 3. Three\n\n- [ ] unstaged edit\n")
     load = gate._staged_sibling_loader(root, TODO)
     assert "- [ ] staged" in load("TODO-02-y.md")
+
+
+
+def test_a_ticked_follow_up_item_does_not_stand_for_a_reopened_cap_finding(tmp_path, monkeypatch):
+    import review_spawn
+    root, _h = _history(tmp_path)
+    gate._FOLLOW_UP_CACHE.clear()
+    todo = root / TODO
+    todo.write_text(todo.read_text().replace("## 8. Eight\n\n", "## 8. Eight\n\n> **Spawned-by:** section 7 (review)"
+                                             "\n\n- [x] The reopened P1\n", 1))
+    _git(root, "add", "-A")
+    monkeypatch.setattr(review_spawn, "cap_findings", lambda *a: [("The reopened P1", "P1", "round", "abc", "", "")])
+    why = gate._follow_up_issue(root, TODO, "7")
+    assert why and "The reopened P1" in why[0]
