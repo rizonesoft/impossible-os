@@ -1698,10 +1698,7 @@ def test_narrowing_is_judged_only_once_its_use_acts_and_a_failure_keeps_the_full
 
 
 
-def test_narrowing_shows_only_in_place_edits_and_never_a_whole_file(tmp_path):
-    """Reconciliation passes of the lineage rule: in a real repository, only an in-place edit of a tracked text
-    file is shown (its changed lines, no context); an added, deleted or binary file, an untracked file, a staged
-    or committed addition, and an edit that rewrites every line keep the full scope."""
+def _evidence_repo(tmp_path):
     def run(*a):
         subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, timeout=60)
 
@@ -1713,11 +1710,22 @@ def test_narrowing_shows_only_in_place_edits_and_never_a_whole_file(tmp_path):
     run("init", "-q")
     (tmp_path / "big.c").write_text("".join("line %d\n" % i for i in range(40)))
     (tmp_path / "small.c").write_text("one\ntwo\n")
-    base = commit("base")
-    (tmp_path / "big.c").write_text((tmp_path / "big.c").read_text().replace("line 20\n", "line twenty\n"))
+    return run, commit, commit("base")
+
+
+def test_narrowing_shows_only_in_place_edits_and_never_a_whole_file(tmp_path):
+    """Reconciliation passes of the lineage rule: in a real repository, only an in-place edit of a tracked text
+    file with its mode unchanged is shown, as +/- records with no context and no function text, whatever the
+    diff settings; an added, deleted, binary, retyped or untracked file, and an edit that rewrites every line,
+    keep the full scope."""
+    run, commit, base = _evidence_repo(tmp_path)
+    run("config", "diff.interHunkContext", "250")               # would merge the hunks over unchanged lines
+    text = (tmp_path / "big.c").read_text()
+    (tmp_path / "big.c").write_text(text.replace("line 0\n", "line zero\n").replace("line 39\n", "line end\n"))
     head = commit("edit")
     shown = g._narrow_evidence(tmp_path, base, head)
-    assert shown and "+line twenty" in shown and "\n line 19" not in shown  # changed lines only, no context
+    assert shown and "+line zero" in shown and "+line end" in shown
+    assert set(re.findall(r"line (\d+)", shown)) == {"0", "39"}       # no unchanged line, context or function text
     (tmp_path / "new.c").write_text("int fresh;\n")
     assert g._narrow_evidence(tmp_path, base, head) is None                 # untracked
     run("add", "new.c")
@@ -1728,10 +1736,41 @@ def test_narrowing_shows_only_in_place_edits_and_never_a_whole_file(tmp_path):
     gone = commit("delete")
     assert g._narrow_evidence(tmp_path, added, gone) is None                # deletion
     (tmp_path / "small.c").write_text("uno\ndos\n")
-    assert g._narrow_evidence(tmp_path, base, head) is None                 # every line rewritten
+    assert g._narrow_evidence(tmp_path, gone, gone) is None                 # every line rewritten
     run("checkout", "-q", "--", "small.c")
-    (tmp_path / "big.c").write_bytes(b"\x00\x01binary\n")
-    assert g._narrow_evidence(tmp_path, base, head) is None                 # binary
+    os.chmod(tmp_path / "big.c", 0o755)
+    assert g._narrow_evidence(tmp_path, gone, gone) is None                 # a mode change alone
+    (tmp_path / "big.c").write_text((tmp_path / "big.c").read_text().replace("line 5\n", "line five\n"))
+    assert g._narrow_evidence(tmp_path, gone, gone) is None                 # a mode change with its own edit
+    os.chmod(tmp_path / "big.c", 0o644)
+    assert g._narrow_evidence(tmp_path, gone, gone)                         # the edit alone is shown
+    (tmp_path / "big.c").write_bytes(b"\x00\x01binary\n" * 50)
+    assert g._narrow_evidence(tmp_path, gone, gone) is None                 # binary
+
+
+def test_narrowing_evidence_comes_from_one_frozen_snapshot(tmp_path, monkeypatch):
+    """Reconciliation pass of the lineage rule: a file staged while the evidence is read never reaches it, and
+    the real index is only read (the snapshot is built in a private copy)."""
+    run, commit, base = _evidence_repo(tmp_path)
+    (tmp_path / "big.c").write_text((tmp_path / "big.c").read_text().replace("line 7\n", "line seven\n"))
+    head = commit("edit")
+    (tmp_path / "big.c").write_text((tmp_path / "big.c").read_text().replace("line 9\n", "line nine\n"))
+    real, done = g.git, []
+
+    def git(root, *args, **k):
+        out = real(root, *args, **k)
+        if "write-tree" in args and not done:                       # another writer stages a new file now
+            done.append(1)
+            (tmp_path / "late.c").write_text("int late_secret;\n")
+            subprocess.run(["git", "add", "late.c"], cwd=tmp_path, check=True, capture_output=True, timeout=60)
+        return out
+    monkeypatch.setattr(g, "git", git)
+    index = (tmp_path / ".git" / "index").read_bytes()
+    shown = g._narrow_evidence(tmp_path, base, head)
+    assert done and shown and "late_secret" not in shown and "+line seven" in shown and "+line nine" in shown
+    unstaged = subprocess.run(["git", "diff", "--quiet", "--", "big.c"], cwd=tmp_path, timeout=60).returncode
+    assert unstaged == 1                                            # the working edit is still unstaged
+    assert b"late.c" not in index and b"late.c" in (tmp_path / ".git" / "index").read_bytes()  # only theirs
 
 
 def test_an_ended_lineage_admits_no_redesign(tmp_path):

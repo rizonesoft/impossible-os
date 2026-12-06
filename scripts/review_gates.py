@@ -37,9 +37,11 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -65,14 +67,15 @@ MAX_EARLIER = 120        # earlier finding titles the judge sees, newest first
 DESIGN_LEDGER = Path(os.environ.get("CONCLAVE_DESIGN_LEDGER") or Path.home() / ".conclave" / "design-dispatches.jsonl")
 
 
-def git(root, *args, timeout=60):
+def git(root, *args, timeout=60, env=None):
     if _GATE_DEADLINE is not None:
         left = _GATE_DEADLINE - time.monotonic()
         if left <= 0:
             return None                   # the gate budget is spent: an unread answer, as for a failed git
         timeout = min(timeout, left)
     try:
-        out = subprocess.run(["git", *args], cwd=str(root), capture_output=True, text=True, timeout=timeout)
+        out = subprocess.run(["git", *args], cwd=str(root), capture_output=True, text=True, timeout=timeout,
+                             env=env)
     except subprocess.TimeoutExpired:
         return None
     return out.stdout if out.returncode == 0 else None
@@ -1181,44 +1184,95 @@ def _numstat(root, *args):
     return found
 
 
+# Patch headers that mean a file is not an in-place text edit (added, deleted, retyped, renamed, copied, binary).
+_NOT_IN_PLACE = ("new file mode", "deleted file mode", "old mode", "new mode", "similarity index", "rename ",
+                 "copy ", "dissimilarity index", "Binary files", "GIT binary patch")
+
+
+def _frozen_tree(root, head):
+    """An immutable tree id of the tracked files as the dispatcher shows them to the reviewer (the commits, the
+    index and the working files), or None. The index and the working files can change while the evidence is
+    read, a tree cannot. Built in a private copy of the index (GIT_INDEX_FILE), so the real index is only read
+    and never locked; only unreferenced objects are written."""
+    real = git(root, "rev-parse", "--git-path", "index")
+    if real is None:
+        return None
+    src = Path(real.strip()) if os.path.isabs(real.strip()) else Path(root) / real.strip()
+    with tempfile.TemporaryDirectory(prefix="narrow-index-") as tmp:
+        copy = Path(tmp) / "index"
+        try:
+            shutil.copyfile(src, copy)
+        except OSError:
+            return None
+        env = dict(os.environ, GIT_INDEX_FILE=str(copy))
+        if git(root, "add", "-u", env=env) is None:
+            return None
+        tree = git(root, "write-tree", env=env)
+    return tree.strip() if tree else None
+
+
 def _narrow_evidence(root, fix_from, head):
-    """The changed lines of the fix range in every layer the dispatcher shows the reviewer (the commits, the index,
-    the working files), with no context lines, or None when they cannot be shown without a whole file (the judge
-    never receives one, mechanics.check_request) or cannot be read; None keeps the full scope without asking.
-    Only an in-place edit of a tracked text file can be shown: a new or deleted file (renames count as both), a
-    binary change, an untracked file, and an edit whose changed lines are every line of the file before or after
-    it (a rewrite, or a whole small file) all keep the full scope. Reconciliation passes of the lineage rule,
-    2026-12-06: each narrower rule before this one leaked some file whole."""
+    """The changed lines of the fix range, from one diff between two immutable snapshots (the fix base and
+    _frozen_tree), rendered from its added and deleted records only (path, hunk range, the +/- lines: no
+    context, no function text, whatever the diff settings), or None when they cannot be shown without a whole
+    file or cannot be read; None keeps the full scope without asking. Only an in-place edit of a tracked text
+    file with its mode unchanged is shown: an untracked file, any file whose patch headers say it was added,
+    deleted, renamed, copied, retyped or is binary, and an edit whose changed lines are every line of the file
+    before or after it keep the full scope. Reconciliation passes of the lineage rule, 2026-12-06: each
+    narrower rule before this one leaked a file whole."""
     if git(root, "ls-files", "--others", "--exclude-standard", "-z") != "":
         return None
-    layers = [(("%s..%s" % (fix_from, head),), fix_from, head), (("--cached", head), head, "--cached"),
-              ((), "--cached", "")]
-
-    def lines_at(spec, paths):
-        # Each changed file's whole line count at one side: the diff of the empty tree to that revision, the
-        # index or the working tree, limited to the changed paths.
-        args = ("--cached", EMPTY_TREE) if spec == "--cached" else (EMPTY_TREE,) if spec == "" else (EMPTY_TREE, spec)
-        return _numstat(root, *args, "--", *paths)
-    shown = []
-    for args, old, new in layers:
-        changed = _numstat(root, *args)
-        if changed is None:
+    final = _frozen_tree(root, head)
+    if not final:
+        return None
+    patch = git(root, "-c", "diff.interHunkContext=0", "-c", "diff.noprefix=false", "diff", "-U0", "--no-renames",
+                "--no-ext-diff", "--no-textconv", "--no-color", fix_from, final)
+    if patch is None:
+        return None
+    files, cur, in_hunk = {}, None, False
+    for line in patch.splitlines():
+        if line.startswith("diff --git "):
+            cur, in_hunk = {"path": None, "out": [], "added": 0, "deleted": 0}, False
+            files[len(files)] = cur
+        elif cur is None:
             return None
-        paths = sorted(changed)
-        before, after = (lines_at(old, paths), lines_at(new, paths)) if paths else ({}, {})
-        if before is None or after is None:
-            return None
-        for path, (added, deleted) in changed.items():
-            # A file missing on one side was added or deleted, shown only whole.
-            if added is None or path not in before or path not in after:
+        elif not in_hunk:
+            if line.startswith(_NOT_IN_PLACE):
                 return None
-            if added >= after[path][0] or deleted >= before[path][0]:
-                return None                     # every line of one side is in the diff: a whole file
-        diff = git(root, "diff", "-U0", "--no-renames", "--no-ext-diff", *args)
-        if diff is None:
+            if line.startswith("+++ "):
+                cur["path"] = line[6:] if line.startswith("+++ b/") else None
+            elif line.startswith("@@ "):
+                in_hunk = True
+        if in_hunk and cur is not None:
+            if line.startswith("@@ "):
+                rng = line.split(" @@", 1)[0]                 # the ranges only, never git's function text
+                cur["out"].append(rng + " @@")
+            elif line.startswith("+"):
+                cur["added"] += 1
+                cur["out"].append(line)
+            elif line.startswith("-"):
+                cur["deleted"] += 1
+                cur["out"].append(line)
+            elif not line.startswith("\\"):
+                return None                                  # an unchanged line: never sent
+    if any(f["path"] is None for f in files.values()):
+        return None
+    paths = sorted(f["path"] for f in files.values())
+    if not paths:
+        return ""
+    before = _numstat(root, EMPTY_TREE, fix_from, "--", *paths)
+    after = _numstat(root, EMPTY_TREE, final, "--", *paths)
+    if before is None or after is None:
+        return None
+    shown = []
+    for f in files.values():
+        b, a = before.get(f["path"]), after.get(f["path"])
+        if not b or not a or b[0] is None or a[0] is None:
             return None
-        shown.append(diff)
-    return "\n".join(p for p in shown if p.strip())
+        if f["added"] >= a[0] or f["deleted"] >= b[0]:
+            return None                                      # every line of one side is in the diff: a whole file
+        shown.append("\n".join([f["path"]] + f["out"]))
+    return "\n".join(shown)
 
 
 def narrow(kind, todo, section, root, fix_from, head, ask=None, deadline=None):

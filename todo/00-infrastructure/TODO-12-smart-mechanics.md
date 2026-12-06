@@ -426,7 +426,24 @@ Section 5 built the sort and its `smart-exit` use (`scripts/review_gates.py` `cl
 - [x] An unreadable continuation now blocks local gap filing
   - P2, reconciliation pass at `06b0ad8e5`, `scripts/review_spawn.py:1078-1081`
   - Recommendation: Skip the continuation lookup when `into_section` is true. Add a regression that files a gap into an open parent with an unreadable declared successor and verifies the item in the parent.
-  - Fixed: a filing into the section itself reads no continuation.
+  - Fixed: a gap filing into the section itself reads no continuation; a reopened stop keeps its cross-file duplicate check (section 5), which reads the successor.
+
+- [x] A concurrent stage can send an unchecked whole file to the judge
+  - P2, reconciliation pass at `9514f999a`, `scripts/review_gates.py:1204-1217`
+  - Recommendation: Validate and render evidence from the same immutable before-and-after contents. Add a regression that stages an addition between observation and patch collection and asserts zero judge calls.
+  - Fixed: the evidence comes from one diff between the fix base and a frozen tree of the tracked files (built in a private copy of the index), so a later stage never reaches it and the real index is never written.
+- [x] Git can include unchanged lines despite `-U0`
+  - P2, reconciliation pass at `9514f999a`, `scripts/review_gates.py:1215-1220`
+  - Recommendation: Construct the excerpt from actual added and deleted hunk records, with path and range metadata. Test first- and last-line edits under nonzero `diff.interHunkContext` and assert that no unchanged source reaches the judge.
+  - Fixed: the excerpt is rendered from the +/- records only, with `diff.interHunkContext=0` forced, hunk ranges without git's function text, and any unchanged line refusing the evidence.
+- [x] A mode-only change qualifies for judged narrowing
+  - P2, reconciliation pass at `9514f999a`, `scripts/review_gates.py:1211-1217`
+  - Recommendation: Require the same regular-file mode on both sides before admitting a text edit. Cover both a chmod alone and a chmod accompanying a content edit, with zero judge calls in both cases.
+  - Fixed: a mode change, alone or with an edit to the same file, keeps the full scope.
+- [x] The filing record promises more than the repair delivers
+  - P3, reconciliation pass at `9514f999a`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:426-429`
+  - Recommendation: Describe the verified guarantee precisely: local gap filing skips continuation lookup, and reopened-stop filing retains its cross-file duplicate check.
+  - Fixed: the record now says a gap filing skips the continuation and a reopened stop keeps its cross-file duplicate check.
 
 ## 10. Section 5's open findings
 
