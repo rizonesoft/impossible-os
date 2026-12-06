@@ -1090,6 +1090,10 @@ def test_the_dispatcher_counts_settled_code_by_the_narrowing_verdict_and_notes_f
     assert text.index('review_gates.py" narrow') > text.index("the candidate changed while the $KIND pass was prepared")
     assert text.index('review_gates.py" narrow') > text.index('GATE_FIELDS="$(python3 "$GATES" check')
     assert text.index('review_gates.py" narrow') < text.index('LAUNCH_TS="$(date +%s)"')
+    recheck = text.index("the candidate changed while the scope of this $KIND pass was judged")
+    assert text.index('review_gates.py" narrow') < recheck < text.index('LAUNCH_TS="$(date +%s)"')
+    compare = text.index('[ "$(candidate_id 2>/dev/null)" != "$LAUNCH_ID" ]; then', text.index('review_gates.py" narrow'))
+    assert compare < recheck
     assert text.index('PROMPT="${PROMPT/"$SCOPE_MARK"/"$SCOPE_PARA"}"') > admitted
     assert text.count("$SCOPE_MARK") == 3
 
@@ -1324,6 +1328,13 @@ def test_the_recorded_exit_binds_evidence_and_decisions_not_titles_alone(repo):
     noted = text[:i + 1] + "\n" + rs.SORTED + " the judge rated all 1 findings nit-picking (digest x).\n" + text[i + 1:]
     (root / TODO).write_text(noted)
     assert rs.exit_digest(str(root), TODO, "4", f) == base               # the verdict line itself is left out
+    stamped = noted.replace(rs.SORTED, "> **Verified:** 2026-12-06 | x\n> **Quality reviewed:** 2026-12-06 | Codex\n"
+                            + rs.SORTED, 1)
+    (root / TODO).write_text(stamped)
+    assert rs.exit_digest(str(root), TODO, "4", f) == base               # and so are the stamps added after it
+    (root / TODO).write_text(stamped.replace(rs.SORTED, "The writer adds a requirement here.\n" + rs.SORTED, 1))
+    assert rs.exit_digest(str(root), TODO, "4", f) != base               # the section's own text still counts
+    (root / TODO).write_text(noted)
     assert rs.exit_digest(str(root), TODO, "4", [f[0][:4] + ("src/a.c:9", "on every call")]) != base
     assert rs.exit_digest(str(root), TODO, "4", [f[0][:1] + ("P3",) + f[0][2:]]) != base
     (root / "todo/answers.md").write_text("# Answers\n\n## Q1 (09-test/TODO-01 \u00a74): threat model\n\nIn scope now.\n")

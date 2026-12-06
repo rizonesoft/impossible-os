@@ -825,6 +825,12 @@ $SCOPE_TEXT" ;;
         SCOPE_PARA="$(python3 "$SCOPE_TOOL" --fix-from "$SCOPE_FROM" --head "$SCOPE_HEAD" --previous "$PREV_LOG" \
             $([ "$COUNT_DEEP" = "1" ] && echo --deep))"
         PROMPT="${PROMPT/"$SCOPE_MARK"/"$SCOPE_PARA"}"
+        # The judge may have taken a while: a candidate that moved meanwhile is refused before the reviewer starts,
+        # not after a whole pass (performance passes of the lineage rule, 2026-12-06).
+        if [ "$SECTION_DEEP" != "1" ] && [ "$(candidate_id 2>/dev/null)" != "$LAUNCH_ID" ]; then
+            say "[$SELF_NAME] BLOCK -- the candidate changed while the scope of this $KIND pass was judged (HEAD, the index or the working tree moved); dispatch it again"
+            exit 2
+        fi
     fi
     # The receipt's ts is the LAUNCH time, as the broker's row is: the outage
     # check selects attempts by when they started.

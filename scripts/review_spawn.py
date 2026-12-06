@@ -211,9 +211,9 @@ def sort_digest(findings, context=()):
     the recorded verdict line itself left out. A change to any of them asks the judge again."""
     parts = sorted("\x1f".join((f[0].lower(), f[1], f[4], f[5])) for f in findings)
     for item in context or ():
-        # Blank lines do not count either: the filer writes the verdict with a blank line before it.
-        text = "\n".join(line.rstrip() for line in str(item.get("text", "")).splitlines()
-                         if line.strip() and not line.startswith(SORTED))
+        # exit_context leaves the stamps and the verdict out; blank lines do not count either (the filer writes
+        # the verdict with a blank line before it).
+        text = "\n".join(line.rstrip() for line in str(item.get("text", "")).splitlines() if line.strip())
         parts.append("\x1e".join((str(item.get("source", "")).split(":")[0], text)))
     return hashlib.sha1("\n".join(parts).encode("utf-8")).hexdigest()[:12]
 
