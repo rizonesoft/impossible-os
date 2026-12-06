@@ -1687,7 +1687,7 @@ def test_narrowing_is_judged_only_once_its_use_acts_and_a_failure_keeps_the_full
             return answer if answer is None or kw["accept"](answer) else None
         return _ask
     monkeypatch.setattr(g, "section_text", lambda root, todo, section: g.mechanics.excerpt("s", "## 9. Nine"))
-    monkeypatch.setattr(g, "git", lambda root, *a, **k: " src/a.c | 2 +-\n")
+    monkeypatch.setattr(g, "git", lambda root, *a, **k: "" if "ls-files" in a else "+++ b/src/a.c\n+x\n")
     monkeypatch.setattr(g.mechanics, "may_act", lambda use, root=None: False)
     assert g.narrow("round", TODO, 9, tmp_path, "a" * 40, "b" * 40, ask=ask(None)) is True and asked == []
     monkeypatch.setattr(g.mechanics, "may_act", lambda use, root=None: use == "narrow-scope")
@@ -1716,17 +1716,25 @@ def test_the_narrowing_judge_sees_every_layer_and_too_much_keeps_the_full_scope(
         return {"narrow": True, "reason": "x"}
     monkeypatch.setattr(g, "section_text", lambda root, todo, section: g.mechanics.excerpt("s", "## 9. Nine"))
     monkeypatch.setattr(g.mechanics, "may_act", lambda use, root=None: True)
-    layers = {"a..b": " src/a.c | 2 +-\n", "--cached": " src/b.h | 1 +\n", "plain": " src/c.c | 1 +\n",
-              "ls-files": "src/new.c\n"}
+    layers = {"a..b": "--- a/src/a.c\n-    return 0;\n+    return 1;\n", "--cached": "+++ b/src/b.h\n+int shared;\n",
+              "plain": "+++ b/src/c.c\n+    x++;\n", "ls-files": "src/new.c\0"}
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/new.c").write_text("int fresh_contract(void);\n")
 
     def git(root, *args, **k):
+        if "diff" in args and "-U3" not in args:
+            return None                                  # only changed lines are evidence, never a diffstat
         key = "a..b" if "a..b" in args else "--cached" if "--cached" in args else \
             "ls-files" if "ls-files" in args else "plain"
         return layers[key]
     monkeypatch.setattr(g, "git", git)
     assert g.narrow("round", TODO, 9, tmp_path, "a", "b", ask=ask)
     text = str(shown[0])
-    assert all(x in text for x in ("src/a.c", "src/b.h", "src/c.c", "src/new.c"))
+    # The changed lines themselves, not a diffstat: a local edit and a contract change look alike in a stat.
+    assert all(x in text for x in ("return 1;", "int shared;", "x++;", "src/new.c", "int fresh_contract(void);"))
+    layers["ls-files"] = "src/gone.c\0"                     # a new file that cannot be shown: full scope
+    assert not g.narrow("round", TODO, 9, tmp_path, "a", "b", ask=ask) and len(shown) == 1
+    layers["ls-files"] = "src/new.c\0"
     layers["plain"] = " src/c.c | 1 +\n" * 5000
     assert not g.narrow("round", TODO, 9, tmp_path, "a", "b", ask=ask) and len(shown) == 1
 

@@ -1212,6 +1212,55 @@ def test_a_finding_from_a_dirty_candidate_is_left_unattributed(repo, monkeypatch
 
 
 
+def test_a_clean_pass_is_attributed_beside_a_dirty_pass_at_the_same_head(repo, monkeypatch):
+    """Completion pass of the lineage rule: cleanliness belongs to the finding's own pass, not to its commit."""
+    root, receipt = repo
+    rows = [json.loads(receipt("round", "HIGHEST: none\n", head=h * 40)) for h in "abb"]
+    for r in rows:
+        r["worktree_sha256"] = rp.CLEAN_WORKTREE
+    rows[2]["worktree_sha256"] = "9" * 64                               # a dirty pass at the same commit b
+    (root / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    monkeypatch.setattr(rs.review_gates, "last_fix_lines_many",
+                        lambda root, a, b, path, ranges: {n for x, y in ranges for n in range(x, y + 1)})
+    hits = rs.in_fix_lines(str(root), root / "manifest.jsonl", TODO, "4",
+                           [("x", "P2", "round", "bbbbbbbbb", "src/a.c:3", "", True),
+                            ("y", "P2", "round", "bbbbbbbbb", "src/a.c:4", "", False)])
+    assert hits == {0}
+
+
+def test_a_filing_into_an_open_child_in_a_continuation_is_no_new_generation(repo, monkeypatch):
+    """Completion pass of the lineage rule: a cap that joins an open follow-up in the declared successor adds no
+    generation, so a lineage at its allowance still files the new P2 there instead of recording its end."""
+    root, receipt = repo
+    _full(root, receipt)
+    assert _run(root, "--cap") == 0
+    assert rs._continued_open(root / TODO, TODO, (root / TODO).read_text(), 4)
+    monkeypatch.setattr(rs, "lineage_verdict", lambda *a, **k: ([], rs.ENDED + " at its allowance"))
+    (root / "manifest.jsonl").write_text(receipt("round", ROUND.replace("Allocation failure loops", "A new leak")) + "\n")
+    assert _run(root, "--cap") == 0
+    assert "- [ ] A new leak" in (root / SUCC).read_text() and rs.ENDED not in (root / TODO).read_text()
+
+
+def test_gaps_of_a_stamped_section_end_a_lineage_that_stopped_shrinking(repo):
+    """Completion pass of the lineage rule: gaps of a stamped section create a follow-up, a generation like any
+    other, so a lineage of 10, 9, 9 records its end and files only the P1 (no end was recorded before)."""
+    root, _receipt = repo
+    text = _lineage_todo([10, 9, 9])
+    text = text.replace("| 💎 | 4 | \u00a74 Thing 4 | -- | [ ] |", "| 💎 | 4 | \u00a74 Thing 4 | -- | [x] |")
+    text = text.replace("- [ ] gen 4 nit\n  - P3, round pass at `abc`\n",
+                        "- [x] gen 4 nit\n  - P3, round pass at `abc`\n\n> **Verified:** 2026-12-06 | x\n"
+                        "> **Quality reviewed:** 2026-12-06 | Codex\n")
+    text = text.replace("- [ ] gen 4 finding", "- [x] gen 4 finding")
+    (root / TODO).write_text(text)
+    log = root / "gap.out"
+    p2 = "".join(f"- [high] P2: A gap P2 number {k} (src/a.c:{k + 10})\n" for k in range(7))
+    log.write_text("[codex] noise\n" + rp.REVIEW_HEADER + "\n\nFindings:\n- [critical] P1: A gap P1 (src/a.c:2)\n"
+                   + p2 + "HIGHEST: P1\n")                             # 8 blocking after 10, 9, 9: no shrink
+    assert _run(root, "--gaps", "completion", "--transcript", str(log), "--head", "a" * 40) == 0
+    out = (root / TODO).read_text()
+    assert "A gap P1" in out and "A gap P2 number" not in out and rs.ENDED in out
+
+
 def test_a_dispatcher_clean_receipt_is_a_clean_candidate():
     clean = {"head": "a" * 40, "index_tree": "staged-" + "f" * 64, "worktree_sha256": rp.CLEAN_WORKTREE}
     assert rs._clean_candidate(".", clean)

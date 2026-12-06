@@ -129,7 +129,10 @@ def cap_findings(manifest, todo, section):
         if any(r.get("kind") in answers and review_gates.candidate_of(r) != review_gates.candidate_of(e)
                for r in rows[i + 1:]):
             continue
-        out += _findings(e, ("P1", "P2"))
+        # Each finding carries whether its own pass read exactly its head (a seventh field, for attribution only):
+        # a clean and a dirty pass can share one commit.
+        clean = _clean_candidate(None, e)
+        out += [f + (clean,) for f in _findings(e, ("P1", "P2"))]
     return _dedupe(out)
 
 
@@ -182,7 +185,8 @@ def in_fix_lines(root, manifest, todo, section, findings):
     for i, f in enumerate(findings):
         # A finding's line numbers are those of the candidate its pass read (its receipt head), not the newest.
         at = next((h for h in heads if f[3] and h.startswith(f[3])), None)
-        if at is None or at == heads[0] or at in dirty:
+        clean = f[6] if len(f) > 6 else at not in dirty      # the finding's own pass, where it is known
+        if at is None or at == heads[0] or not clean:
             continue
         for path, a, b in _loc_ranges(f[4]):
             wanted.setdefault((at, path), []).append((i, a, b))
@@ -325,7 +329,7 @@ def _lead(f):
 
 
 def _item(f):
-    title, p, kind, head, loc, rec = f
+    title, p, kind, head, loc, rec = f[:6]
     where = f", `{loc}`" if loc else ""
     at = f" at `{head}`" if head else ""
     out = [f"- [ ] {_lead(f)}", f"  - {p}, {kind} pass{at}{where}"]
@@ -706,6 +710,14 @@ def _spawned_here(lines, n, todo, open_only=True):
             and not (open_only and _stamped(lines, k, s, e))]
 
 
+def _continued_open(path, todo, text, n):
+    """Whether a continuation file of `todo` holds an open section its section n spawned (a filing joins it)."""
+    for cp, _t, _l, ok in _successors(path, todo, text):
+        if ok and _spawned_here(cp.read_text(encoding="utf-8").splitlines(), n, todo):
+            return True
+    return False
+
+
 def _continued_items(path, todo, text, n):
     """The leads of every item, in any state, of the sections of `todo`'s continuation files that its section n
     spawned: where the stamp also looks for a filed stop finding."""
@@ -1062,9 +1074,10 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run, deep=False)
         new = [f for f in new if f[1] == "P1"]
         if not new:
             return f"nothing filed: the lineage of section {n} ended, so only a P1 is still filed"
-    elif mode in ("cap", "stop") and not follow and not into_section:
-        # A new follow-up is a new generation of the lineage; joining an open one is not (a stop and a cap filing
-        # into the same child are one generation).
+    elif not follow and not into_section and not _continued_open(path, todo, before, n):
+        # A new follow-up is a new generation of the lineage, whichever filing creates it (a cap, a stop, or gaps
+        # of a stamped section); joining an open one is not, in this file or a continuation (a stop and a cap
+        # filing into the same child are one generation).
         new, ended = lineage_verdict(lines, n, new, deep, sibling_loader(root, todo))
         if ended is not None:
             if not any(b.startswith(ENDED) for b in lines[own[0]:own[1]]):
@@ -1167,7 +1180,7 @@ def main(argv=None):
                 return 0
         else:
             findings = gap_findings(a.transcript, a.gaps, a.head)
-        deep = section_deep(a.root, a.manifest, a.todo, a.section) if findings and a.cap else False
+        deep = section_deep(a.root, a.manifest, a.todo, a.section) if findings and not a.stop else False
         msg = file_findings(a.root, a.todo, a.section, findings,
                             "cap" if a.cap else "stop" if a.stop else "gaps", a.dry_run, deep) \
             if findings else "no open finding to file"

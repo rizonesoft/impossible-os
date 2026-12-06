@@ -1174,13 +1174,18 @@ def narrow(kind, todo, section, root, fix_from, head, ask=None, deadline=None):
     text = section_text(root, todo, section)
     if text is None or not fix_from or not head:
         return False
-    # Every layer the dispatcher shows the reviewer: the commits, the index, the working files and new files.
-    parts = [git(root, "diff", "--stat=200", "%s..%s" % (fix_from, head)),
-             git(root, "diff", "--stat=200", "--cached", head), git(root, "diff", "--stat=200"),
-             git(root, "ls-files", "--others", "--exclude-standard")]
+    # Every layer the dispatcher shows the reviewer, as changed lines (a diffstat cannot tell a local edit from a
+    # contract change): the commits, the index, the working files, and each new file's content.
+    parts = [git(root, "diff", "-U3", "%s..%s" % (fix_from, head)), git(root, "diff", "-U3", "--cached", head),
+             git(root, "diff", "-U3"), git(root, "ls-files", "--others", "--exclude-standard", "-z")]
     if any(p is None for p in parts):
         return False
-    stat = "\n".join(("untracked:\n" + p if k == 3 else p) for k, p in enumerate(parts) if p.strip())
+    for rel in [r for r in parts.pop().split("\0") if r]:
+        try:
+            parts.append("new file %s:\n%s" % (rel, (Path(root) / rel).read_text(encoding="utf-8", errors="replace")))
+        except OSError:
+            return False                       # a new file that cannot be shown keeps the full scope
+    stat = "\n".join(p for p in parts if p.strip())
     if not stat or len(stat) > mechanics.EXCERPT_CHARS:
         return False                           # nothing to judge, or more than the judge can be shown
     answer = (ask or mechanics.ask)("narrow-scope", NARROW_QUESTION,

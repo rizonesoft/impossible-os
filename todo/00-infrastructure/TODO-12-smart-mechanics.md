@@ -376,6 +376,28 @@ Section 5 built the sort and its `smart-exit` use (`scripts/review_gates.py` `cl
   - P2, plan pass at `bb529bd58`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:328-331`
   - Recommendation: Make the lineage decision determine whether a successor exists before assigning the redesign. Attach the item when a successor is required. For a terminal P2-only wave with no owed pass, record the terminal decision and stamp without spawning.
   - Fixed: the lineage verdict runs on the redesign item too, so an ended lineage files no redesign and stamps with no successor.
+
+- [x] [plan-delivery] A gap pass can create a third nonshrinking follow-up
+  - P2, completion pass at `2ac7476be`, `scripts/review_spawn.py:1057-1068`
+  - Recommendation: Apply the lineage decision whenever filing would create a review child, regardless of mode. Resolve the deep allowance for redirected gaps and test the stamped 10, 9, 9 case without a preexisting marker.
+  - Fixed: every filing that creates a follow-up (a cap, a stop, or gaps of a stamped section) is a generation and takes the lineage verdict, with the deep allowance resolved for gaps too.
+- [x] [plan-delivery] Joining a child in a continuation file can discard new P2s
+  - P2, completion pass at `2ac7476be`, `scripts/review_spawn.py:1065-1078`
+  - Recommendation: Resolve the open child across the parent and its continuations before deciding whether this filing adds a generation. Test a stop and a later cap contributing distinct findings to the same continuation child at the allowance limit.
+  - Fixed: an open follow-up in a declared continuation counts as joined (`_continued_open`), so the filing adds no generation and the P2 reaches that child.
+- [x] [plan-delivery, record] A dirty receipt disqualifies clean findings at the same HEAD
+  - P2, completion pass at `2ac7476be`, `scripts/review_spawn.py:175-186`
+  - Recommendation: Carry the originating receipt's candidate identity with each finding and use that receipt to decide blame eligibility. Add the same-HEAD, mixed-cleanliness case before retaining the checked record.
+  - Fixed: each cap finding carries whether its own pass read exactly its head, so a dirty pass at the same commit no longer disqualifies a clean one.
+- [x] [plan-delivery] The narrowing judge cannot see what a fix changed
+  - P2, completion pass at `2ac7476be`, `scripts/review_gates.py:1177-1189`
+  - Recommendation: Supply the changed hunks and relevant untracked content within the judge's evidence budget. Keep full scope when the changes cannot be shown. Test two same-stat edits with different contract effects.
+  - Fixed: the judge is shown the changed lines of every layer and each new file's content; a new file that cannot be read keeps the full scope.
+- [x] [record] Q113 describes the wrong cross-file lineage behavior
+  - P3, completion pass at `2ac7476be`, `todo/answers.md:967`
+  - Recommendation: Correct the implementation note to say the walk follows a readable sibling and stops when the parent cannot be resolved. Keep the decided thresholds.
+  - Fixed: Q113 now says the walk follows a parent into a sibling TODO and stops only where it cannot be resolved or read.
+
 ## 10. Section 5's open findings
 
 > **Spawned-by:** section 5 (review)
