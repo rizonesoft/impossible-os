@@ -8,6 +8,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import record  # noqa: E402
 
 
+class IntegratorAlerts(unittest.TestCase):
+    def test_a_hold_and_each_held_member_alert_and_an_empty_state_is_silent(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            state = Path(d)
+            self.assertEqual(record.integrator_alerts(state), [])
+            (state / "hold.json").write_text(json.dumps({"attempt": "A1", "why": "the rollback conflicts"}))
+            (state / "held").mkdir()
+            (state / "held" / "h1.json").write_text(json.dumps({"handoff": "h1", "owed": "complete",
+                                                                "why": "picks mixed"}))
+            (state / "held" / "h2.json").write_text("{")
+            alerts = record.integrator_alerts(state)
+        self.assertEqual(alerts, ["ALERT integrator holds attempt A1: the rollback conflicts",
+                                  "ALERT integrator holds h1 (complete): picks mixed",
+                                  "ALERT integrator held record h2.json damaged"])
+
+
 class LoopAlerts(unittest.TestCase):
     def test_ordinal_chain_on_main_alerts(self):
         subjects = [f"overnight: integrator shadow cycle {o} redesign pass fixes"

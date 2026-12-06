@@ -72,6 +72,10 @@ class Refused(Exception):
     """The cycle must not run: the worktree is not the integrator's own, or what protects others is unknown."""
 
 
+class PushRejected(Exception):
+    """A push the remote refused as not a fast-forward."""
+
+
 class PickError(Exception):
     """A cherry-pick failed with no conflicted path: an operational failure, never a verdict on the handoff."""
 
@@ -1419,8 +1423,8 @@ def _stamp_text(text: str, section: str, verified: str, quality: str) -> str:
 
 class Live(Cycle):
     """The live build (section 28 of the lanes roadmap): one stamped candidate from the ready handoffs, built in
-    the integrator's own worktree through the bus verbs. It never pushes; the journal hands the built candidate
-    to the push (section 24), and until that exists the next start returns every journaled member."""
+    the integrator's own worktree through the bus verbs. It never pushes; the journal marked `built` hands the
+    candidate to Lander (section 24), and a `build` run alone returns every journaled member at its next start."""
 
     def __init__(self, repo: Path, wt: Path, state: Path, sandbox, runner=None,
                  budget: float = verify_tier.DEFAULT_BUDGET, commit_hooks: Path | None = None,
@@ -1966,6 +1970,8 @@ class Live(Cycle):
 
     def build(self, ready: list[dict]) -> dict:
         self.reconcile()
+        # A new attempt starts with nothing settled: a rebuild after a rejected push reuses this object.
+        self.settled, self.pending, self.conflicted, self.outcomes = {}, {}, [], []
         batch = self.select(ready)
         if not batch:                              # nothing to build: no fetch, no worktree, no sandbox
             return {"base": None, "candidate": None, "members": [], "outcomes": []}
@@ -2031,6 +2037,576 @@ class Live(Cycle):
                 "outcomes": self.outcomes}
 
 
+# -- landing a built batch (section 24 of the lanes roadmap): push, CI, completion or rollback
+PUSH_LOCK = "push.lock"     # in the bus directory: one push to main at a time
+PUSH_SECS = 3600            # the candidate's pre-push gates (the CI-parity suite among them) run before the push
+PUSH_TRIES = 3              # rebuilds of one batch after a non-fast-forward rejection
+RERUN_MAX = 3               # re-runs of a cancelled CI run on one commit
+ROLLBACK_TRIES = 3          # rollback pushes rebuilt on a newer tip
+CI_GRACE = 180              # seconds a workflow may take to show a run on the pushed commit (ci-wait's default)
+HELD = "held"               # held/<handoff>.json: a member whose outcome on main is not decided yet
+HOLD = "hold.json"          # a journal held for a person: no new batch starts until it is decided
+LOCK_POLL = 1.0
+LANDED_PHASES = ("pushing", "pushed", "rolling-back", "rolled-back")
+NON_FF = ("(non-fast-forward)", "(fetch first)", "(stale info)")
+
+
+@contextlib.contextmanager
+def push_lock(timeout: float | None = None):
+    """The bus directory's push lock, waited for up to `timeout` seconds (PUSH_SECS): one push to main at a
+    time. Never taken twice by one process: a second open file would wait on the first."""
+    timeout = PUSH_SECS if timeout is None else timeout
+    path = lanes.bus_dir() / PUSH_LOCK
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        end = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    raise Refused("another push held the push lock past its limit") from None
+                time.sleep(LOCK_POLL)
+        yield
+    finally:
+        os.close(fd)
+
+
+def fetch_published(repo: Path) -> str:
+    """origin/main fetched now into the published ref: the pinned tip every landing decision reads."""
+    git(repo, "fetch", "--quiet", "--no-write-fetch-head", "origin", f"+refs/heads/main:{PUBLISHED_REF}")
+    tip = published_tip(repo)
+    if not tip:
+        raise Refused("origin has no main")
+    return tip
+
+
+def stamp_marks(text: str, section: str) -> tuple | None:
+    """What the stamp of section `section` changes, read from a TODO: its implementation-order box and its
+    `Verified:` and `Quality reviewed:` lines. None when the document cannot be read structurally."""
+    _, tg = _todo_readers()
+    try:
+        rows = [r for r in tg.extract_implementation_order(text) if r.get("n") == int(section)]
+        bounds = section_bounds(text, section)
+    except (tg._cs.UnclosedDocument, ValueError):
+        return None
+    if len(rows) != 1 or bounds is None:
+        return None
+    body = text[bounds[0]:bounds[1]]
+    return rows[0].get("status"), tuple(ln.strip() for ln in body.splitlines() if STAMP_LINE.match(ln))
+
+
+def class_picks(repo: Path, picks: list[str], tip: str) -> str:
+    """"live", "reverted" or "mixed": what the fetched tip holds of a member's recorded picks, each pick's own
+    change judged path by path (a path is undone when the tip holds what it held before the pick, or the pick's
+    edit re-merged in reverse). _Undecided when a pick is not on the tip or cannot be read."""
+    seen: set[str] = set()
+    for c in picks:
+        if not _ancestor(repo, c, tip):
+            raise _Undecided(f"pick {c[:12]} is not on the fetched main")
+        parent = git(repo, "rev-parse", f"{c}^").stdout.strip()
+        try:
+            paths = sorted(lane_bus._landing_paths(repo, parent, c))
+            if not paths:
+                continue
+            entries = {r: lane_bus._tree_entries(repo, r, paths) for r in (parent, c, tip)}
+        except lane_bus.BusError as exc:
+            raise _Undecided(f"cannot read pick {c[:12]} ({exc})") from None
+        undone = [x for x in paths if _path_undone(repo, x, parent, parent, c, tip, entries)]
+        seen.add("reverted" if len(undone) == len(paths) else "live" if not undone else "mixed")
+    if not seen:
+        raise _Undecided("no recorded pick carries a change")
+    return seen.pop() if len(seen) == 1 else "mixed"
+
+
+class GitHubCI:
+    """CI on a commit, read with ci-wait's own verdict, and a cancelled run's re-run."""
+
+    def __init__(self, repo: Path):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ci_wait", Path(__file__).with_name("ci-wait.py"))
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        self.repo = repo
+
+    def status(self, sha: str, since: float) -> tuple[str, dict, dict]:
+        """(state, detail, runs by workflow): state is ci-wait's green, red, running or unknown."""
+        runs = self.mod._runs(self.repo, sha, lambda: self.mod.GH_TIMEOUT_S)
+        state, detail = self.mod.verdict(runs, time.time() - since, CI_GRACE)
+        return state, detail, runs
+
+    def _attempt(self, run_id: int) -> int | None:
+        r = self.mod._run(["gh", "run", "view", str(run_id), "--json", "attempt"], self.repo)
+        try:
+            return int(json.loads(r.stdout or "{}").get("attempt")) if r.returncode == 0 else None
+        except (ValueError, TypeError):
+            return None
+
+    def rerun(self, run_id: int) -> bool:
+        """Whether GitHub took a re-run of `run_id`; an answer that was lost is read from the run's attempt."""
+        before = self._attempt(run_id)
+        r = self.mod._run(["gh", "run", "rerun", str(run_id)], self.repo)
+        if r.returncode == 0:
+            return True
+        after = self._attempt(run_id)
+        return before is not None and after is not None and after > before
+
+
+class Lander(Live):
+    """The live landing of a built batch: one push under the push lock, CI on the pushed commit, then every
+    member landed, rejected or held on a freshly fetched tip; red CI rolls the batch back in one commit."""
+
+    def __init__(self, *args, ci=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.ci = ci or GitHubCI(self.repo)
+
+    # -- held records and the hold
+    def _held_dir(self) -> Path:
+        return self.state / HELD
+
+    def _hold(self, why: str, j: dict) -> dict:
+        """The journal held for a person: written beside it, no new batch until it is decided."""
+        write_journal(self.state, dict(j, held=why))
+        (self.state / HOLD).write_text(json.dumps({"attempt": j.get("attempt"), "why": why,
+                                                   "at": time.strftime("%Y-%m-%dT%H:%M:%S")}) + "\n")
+        log(self.state, f"held attempt {j.get('attempt')}: {why}")
+        return {"held": why, "attempt": j.get("attempt")}
+
+    def _hold_member(self, h: dict, j: dict, owed: str, why: str, **extra) -> None:
+        d = self._held_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        rec = {"handoff": h["id"], "attempt": j.get("attempt"), "owed": owed, "why": why,
+               "base": j.get("base"), "candidate": j.get("candidate"), "rollback": j.get("rollback"),
+               "solo": bool(j.get("solo_batch")), "picks": list(h.get("integrated_shas") or []),
+               "at": time.strftime("%Y-%m-%dT%H:%M:%S"), **extra}
+        tmp = d / f".{h['id']}.{os.getpid()}"
+        tmp.write_text(json.dumps(rec, sort_keys=True) + "\n")
+        os.replace(tmp, d / f"{h['id']}.json")
+        log(self.state, f"held {h['id']} ({owed}): {why}")
+
+    def held(self) -> list[dict]:
+        d = self._held_dir()
+        out = []
+        for p in sorted(d.glob("*.json")) if d.is_dir() else []:
+            try:
+                out.append(json.loads(p.read_text()))
+            except (OSError, ValueError):
+                out.append({"handoff": p.stem, "damaged": True})
+        return out
+
+    # -- one member's outcome on a fetched tip
+    def outcome(self, h: dict, j: dict, tip: str) -> tuple[str, str]:
+        """(picks, stamp) of a member on `tip`: picks "live", "reverted" or "mixed"; stamp "intact" (the tip holds
+        the candidate's stamp), "gone" (the base's marks) or "changed". _Undecided when it cannot be read."""
+        picks = [str(x) for x in (h.get("integrated_shas") or []) if x]
+        if not picks:
+            raise _Undecided("no recorded picks")
+        cls = class_picks(self.repo, picks, tip)
+        todo, section = str(h.get("todo_file") or ""), str(h.get("section") or "")
+        marks = {r: stamp_marks(_blob(self.repo, r, todo).decode("utf-8", "replace"), section)
+                 for r in (j["candidate"], j["base"], tip)}
+        if marks[tip] is None or marks[j["candidate"]] is None:
+            raise _Undecided(f"{todo} cannot be read structurally")
+        stamp = ("intact" if marks[tip] == marks[j["candidate"]] else
+                 "gone" if marks[tip] == marks[j["base"]] else "changed")
+        return cls, stamp
+
+    # -- the step a journal is at
+    def land(self, ready=None) -> dict:
+        """Advance the journal one step, or build and push a new batch when there is none: `ready` is the ready
+        handoffs, or a callable that returns them (asked only then; it raises Refused to start none)."""
+        out: dict = {"rechecked": self.recheck()}
+        j = read_journal(self.state)
+        if j is not None and j.get("held"):
+            return dict(out, held=j["held"], attempt=j.get("attempt"))
+        if j is not None and j.get("phase") not in ("built",) + LANDED_PHASES:
+            self.reconcile()                       # a build that never finished: its members go back
+            j = None
+        if j is None:
+            if (self.state / HOLD).exists():
+                return dict(out, held="a held journal waits for a person")
+            if callable(ready):
+                ready = ready()
+            if ready is None:
+                return out
+            built = self.build(ready)
+            if not built["candidate"]:
+                return dict(out, built=built)
+            j = read_journal(self.state)
+        return dict(out, **self.advance(j))
+
+    def advance(self, j: dict) -> dict:
+        self.attempt, self.base = str(j["attempt"]), str(j["base"])
+        self.pending = {str(m.get("id")): m["dispose"] for m in j["members"]
+                        if isinstance(m, dict) and "dispose" in m}
+        phase = j.get("phase")
+        if phase in ("built", "pushing"):
+            return self.push(j)
+        if phase == "pushed":
+            return self.wait_ci(j)
+        if phase in ("rolling-back",):
+            return self.rollback(j)
+        if phase == "rolled-back":
+            return self.after_rollback(j)
+        raise Refused(f"the journal of attempt {j.get('attempt')} is at an unknown phase {phase!r}")
+
+    def _members(self, j: dict) -> list[dict]:
+        hos = read_handoffs(self.repo)
+        return [dict(hos[i], id=i) for i in j.get("landing") or [] if i in hos]
+
+    def _retire(self, j: dict, what: str) -> None:
+        (self.state / JOURNAL).unlink(missing_ok=True)
+        log(self.state, f"attempt {j.get('attempt')} {what}")
+
+    # -- push
+    def _pre_push(self, sha: str, remote: str) -> str | None:
+        """The candidate's pre-push gates on the push of `sha` over `remote`, run sandboxed like its commit
+        gates: their output when one refuses, else None."""
+        hooks = self.commit_hooks or (self.wt / ".githooks")
+        pre = hooks / "pre-push"
+        if not (pre.is_file() and os.access(pre, os.X_OK)):
+            return None
+        url = git(self.repo, "remote", "get-url", "origin").stdout.strip()
+        zero = "0" * len(sha)
+        fd, name = tempfile.mkstemp(prefix="pre-push-", dir=self.state)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(f"{sha} {sha} refs/heads/main {remote or zero}\n")
+            box = list(self.sandbox)
+            if box:
+                box.insert(1, "--unshare-pid")
+            argv = check_env() + box + ["sh", "-c", 'exec "$1" origin "$2" < "$3"', "sh", str(pre), url, name]
+            r = run_capped(argv, self.wt, PUSH_SECS)
+        finally:
+            Path(name).unlink(missing_ok=True)
+        return None if r.returncode == 0 else f"pre-push exited {r.returncode}\n{r.stdout}{r.stderr}"
+
+    def _push(self, sha: str) -> None:
+        """`sha` to origin's main, without hooks (the gates ran first): PushRejected when it is not a fast-forward,
+        Refused for any other failure."""
+        # The candidate's pre-push gates ran sandboxed in _pre_push, as its commit gates do for a stamp: run by
+        # git here they would execute candidate code on the host.
+        r = git(self.wt, "push", "--porcelain", "--no-verify", "origin", f"{sha}:refs/heads/main", check=False,
+                timeout=PUSH_SECS)
+        if r.returncode == 0:
+            return
+        text = r.stdout + r.stderr
+        if any(x in text for x in NON_FF):
+            raise PushRejected(text.strip())
+        raise Refused(f"the push of {sha[:12]} failed: {text.strip()[-400:]}")
+
+    def push(self, j: dict) -> dict:
+        cand = str(j["candidate"])
+        if self.sandbox == "auto":
+            self.sandbox = sandbox_argv(self.repo, self.wt, state=self.state)
+        if self.sandbox is None:
+            raise Refused("no bwrap: the pre-push gates run candidate code, which never runs unsandboxed")
+        moved = refused = None
+        with push_lock():
+            tip = fetch_published(self.repo)
+            if _ancestor(self.repo, cand, tip):    # pushed before a restart lost the answer
+                return self._pushed(j, tip)
+            if tip != self.base:
+                moved = f"main moved to {tip[:12]} before the push"
+            else:
+                refused = self._pre_push(cand, tip)
+            if moved is None and refused is None:
+                write_journal(self.state, dict(j, phase="pushing"))
+                try:
+                    self._push(cand)
+                except PushRejected as exc:
+                    moved = f"the push was not a fast-forward ({exc})"
+        # Outside the lock: a rebuild pushes again and takes it itself.
+        if refused is not None:
+            return self._gate_refused(j, refused)
+        if moved is not None:
+            return self._rebuild(j, moved)
+        return self._pushed(j, cand)
+
+    def _pushed(self, j: dict, tip: str) -> dict:
+        j = dict(j, phase="pushed", pushed_at=j.get("pushed_at") or time.time())
+        write_journal(self.state, j)
+        log(self.state, f"attempt {j['attempt']} pushed {str(j['candidate'])[:12]}")
+        return {"pushed": j["candidate"], "attempt": j["attempt"]}
+
+    def _gate_refused(self, j: dict, text: str) -> dict:
+        """The pre-push gates refused the batch: nothing was published. A batch goes back to be built one at a
+        time; a solo member is rejected with the gates' output."""
+        members = self._members(j)
+        for h in members:
+            if len(members) == 1 and h.get("solo"):
+                self._reject(h, "push", "the pre-push gates refuse the candidate",
+                             self._artifact(h, "push", text), begun=True)
+            else:
+                self._requeue(dict(h, solo=True), "the pre-push gates refused the batch: built alone next")
+        reset(self.repo, self.wt, self.base)
+        self._retire(j, "refused by the pre-push gates")
+        return {"refused": "pre-push", "attempt": j["attempt"]}
+
+    def _rebuild(self, j: dict, why: str) -> dict:
+        """Main moved under the batch: its members go back and the same handoffs are built on the new tip, at most
+        PUSH_TRIES times."""
+        tries = int(j.get("pushes") or 0) + 1
+        members = self._members(j)
+        for h in members:
+            self._requeue(h, f"{why}: rebuilt on the new main")
+        self._retire(j, f"returned for a rebuild ({why})")
+        if tries > PUSH_TRIES:
+            return {"gave_up": why, "attempt": j["attempt"]}
+        ids = {h["id"] for h in members}
+        again = [dict(h, id=i) for i, h in read_handoffs(self.repo).items()
+                 if i in ids and h.get("state") == "ready"]
+        built = self.build(again)
+        if not built["candidate"]:
+            return {"rebuilt": None, "built": built}
+        nj = dict(read_journal(self.state), pushes=tries)
+        write_journal(self.state, nj)
+        return self.push(nj)
+
+    # -- CI
+    def wait_ci(self, j: dict) -> dict:
+        cand = str(j["candidate"])
+        try:
+            state, detail, runs = self.ci.status(cand, float(j.get("pushed_at") or time.time()))
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as exc:
+            return {"ci": "unreadable", "why": str(exc)}      # the journal stays for the next cycle
+        if state == "running":
+            return {"ci": "running", "detail": detail}
+        if state == "unknown" and detail.get("cancelled"):
+            return self._rerun(j, detail, runs)
+        if state == "unknown":
+            return {"ci": "unknown", "detail": detail}
+        if state == "green":
+            return self.complete(j)
+        return self.rollback(dict(j, phase="rolling-back", ci=detail))
+
+    def _rerun(self, j: dict, detail: dict, runs: dict) -> dict:
+        count = int(j.get("reruns") or 0)
+        if count >= RERUN_MAX:
+            return self._hold(f"CI on {str(j['candidate'])[:12]} was cancelled {count + 1} times", j)
+        ids = []
+        for wf in detail["cancelled"]:
+            newest = max(runs.get(wf) or [{}], key=lambda r: (r.get("createdAt") or "", r.get("databaseId") or 0))
+            if newest.get("databaseId"):
+                ids.append(int(newest["databaseId"]))
+        j = dict(j, reruns=count + 1)
+        write_journal(self.state, j)               # counted before the request: a lost answer never runs a fourth
+        for rid in ids:
+            if not self.ci.rerun(rid):
+                return self._hold(f"GitHub refused the re-run of cancelled run {rid}", j)
+        return {"ci": "rerun", "runs": ids, "reruns": count + 1}
+
+    # -- green
+    def complete(self, j: dict) -> dict:
+        """Green: every member classed on a freshly fetched tip. All live with its stamp intact lands; all
+        reverted with its stamp gone is rejected; anything else is held for the watcher."""
+        tip = fetch_published(self.repo)
+        done: dict[str, str] = {}
+        for h in self._members(j):
+            done[h["id"]] = self._complete_one(h, j, tip)
+        self._retire(j, f"landed on CI green: {done}")
+        return {"landed": done, "attempt": j["attempt"], "tip": tip}
+
+    def _complete_one(self, h: dict, j: dict, tip: str) -> str:
+        if h.get("state") == "landed":
+            if h.get("notified_at") is None:   # landed, its notification not sent: the same call announces it
+                try:
+                    self._done(h, tip)
+                except BusRefused as exc:
+                    self._hold_member(h, j, "complete", f"the landing's notification was refused: {exc}")
+                    return "held"
+            return "landed"
+        if h.get("state") != "integrating" or h.get("attempt") != self.attempt:
+            return f"settled:{h.get('state')}"
+        try:
+            cls, stamp = self.outcome(h, j, tip)
+        except _Undecided as exc:
+            self._hold_member(h, j, "complete", str(exc))
+            return "held"
+        if cls == "live" and stamp == "intact":
+            try:
+                self._done(h, tip)
+                return "landed"
+            except BusRefused as exc:
+                self._hold_member(h, j, "complete", f"integrate-done refused: {exc}")
+                return "held"
+        if cls == "reverted" and stamp == "gone":
+            self._reject(h, "reverted", f"reverted on main ({tip[:12]}) after CI passed on {self.base[:12]}")
+            return "rejected"
+        self._hold_member(h, j, "complete", f"picks {cls}, stamp {stamp} on {tip[:12]}")
+        return "held"
+
+    def _done(self, h: dict, tip: str) -> None:
+        bus(self.repo, "integrate-done", h["id"], "--main-sha", tip, "--main-ref", PUBLISHED_REF,
+            "--attempt", self.attempt, "--tree", str(self.wt))
+
+    # -- red
+    def _inverse(self, j: dict, tip: str) -> str | None:
+        """One commit on `tip` that reverses the batch base..candidate on the non-generated paths, or None when the
+        reverse does not apply cleanly (a runner changed the same lines)."""
+        base, cand = str(j["base"]), str(j["candidate"])
+        diff = subprocess.run(["git", "-C", str(self.repo), "diff", "--binary", "--full-index", "--no-renames",
+                               cand, base, *lane_bus._generated_pathspec(self.repo)],
+                              capture_output=True, timeout=GIT_SECS, check=True).stdout
+        reset(self.repo, self.wt, tip)
+        applied = subprocess.run(["git", "-C", str(self.wt), "apply", "--3way", "--index"], input=diff,
+                                 capture_output=True, timeout=GIT_SECS)
+        if applied.returncode != 0:
+            reset(self.repo, self.wt, tip)
+            return None
+        msg = (f"integrator: roll back attempt {self.attempt} ({base[:9]}..{cand[:9]}), CI red on {cand[:9]}\n\n"
+               f"Red: {json.dumps(j.get('ci') or {}, sort_keys=True)}\n")
+        # The rollback restores bytes main already reviewed and published; holding main red behind the commit and
+        # push gates is the larger harm (todo/answers.md Q116).
+        git(self.wt, "-c", f"core.hooksPath={self.hooks}", "commit", "-q", "--no-verify", "-m", msg)
+        return self._head()
+
+    def rollback(self, j: dict) -> dict:
+        """Red: one revert of the batch on the freshly fetched tip, journaled, pushed under the push lock; a
+        non-fast-forward rebuilds it on the newer tip, at most ROLLBACK_TRIES times."""
+        self.hooks.mkdir(parents=True, exist_ok=True)
+        write_journal(self.state, j)
+        with push_lock():
+            while True:
+                tip = fetch_published(self.repo)
+                if j.get("rollback") and _ancestor(self.repo, str(j["rollback"]), tip):
+                    break                          # the journaled revert was accepted before a restart
+                tries = int(j.get("rollback_tries") or 0)
+                if tries >= ROLLBACK_TRIES:
+                    return self._hold(f"the rollback was rejected {tries} times as main kept moving", j)
+                revert = self._inverse(j, tip)
+                if revert is None:
+                    return self._hold(f"the rollback of {str(j['candidate'])[:12]} conflicts on {tip[:12]}", j)
+                j = dict(j, rollback=revert, rollback_tries=tries + 1)
+                write_journal(self.state, j)
+                try:
+                    self._push(revert)
+                    break
+                except PushRejected:
+                    continue
+        j = dict(j, phase="rolled-back")
+        write_journal(self.state, j)
+        log(self.state, f"attempt {j['attempt']} rolled back by {str(j['rollback'])[:12]}")
+        return self.after_rollback(j)
+
+    def after_rollback(self, j: dict) -> dict:
+        """Every member classed on a freshly fetched tip: fully undone, a batch member is requeued to be built
+        alone and a solo one is rejected with the CI result; a revived or mixed member is held."""
+        tip = fetch_published(self.repo)
+        members = self._members(j)
+        solo = len(j.get("landing") or []) == 1
+        done: dict[str, str] = {}
+        for h in members:
+            done[h["id"]] = self._after_rollback_one(h, dict(j, solo_batch=solo), tip, solo)
+        self._retire(j, f"rolled back: {done}")
+        return {"rolled_back": j["rollback"], "members": done, "attempt": j["attempt"]}
+
+    def _after_rollback_one(self, h: dict, j: dict, tip: str, solo: bool) -> str:
+        owed = "reject" if solo else "requeue"
+        if h.get("state") != "integrating" or (h.get("attempt") != self.attempt and not h.get("requeue_intent")):
+            return f"settled:{h.get('state')}"
+        try:
+            cls, stamp = self.outcome(h, j, tip)
+        except _Undecided as exc:
+            self._hold_member(h, j, owed, str(exc))
+            return "held"
+        if cls != "reverted" or stamp != "gone":
+            self._hold_member(h, j, owed, f"picks {cls}, stamp {stamp} on {tip[:12]} after the rollback")
+            return "held"
+        self._owed(h, j, owed)
+        return {"reject": "rejected", "requeue": "requeued"}[owed]
+
+    def _owed(self, h: dict, j: dict, owed: str) -> None:
+        red = json.dumps(j.get("ci") or {}, sort_keys=True)
+        if owed == "reject":
+            self._dispose(h, ["integrate-reject", h["id"], "--stage", "ci", "--reason",
+                              f"CI red on {str(j['candidate'])[:12]}: {red}", "--main-ref", PUBLISHED_REF,
+                              "--rolled-back", str(j["rollback"]), "--batch-base", str(j["base"]),
+                              "--batch-tip", str(j["candidate"]), "--attempt", self.attempt,
+                              "--tree", str(self.wt)], "rejected:ci")
+        else:
+            self._dispose(h, ["integrate-requeue", h["id"], "--attempt", self.attempt, "--solo", "--rollback",
+                              str(j["rollback"]), "--reason",
+                              f"CI red on the batch {str(j['candidate'])[:12]}: built alone next"], "requeued")
+
+    # -- every cycle: held members and post-rollback requeues rechecked on a fresh tip
+    def recheck(self) -> dict:
+        held = self.held()
+        hos = read_handoffs(self.repo)
+        pending = [(i, h) for i, h in hos.items() if isinstance(h.get("requeue_intent"), dict)
+                   and h["requeue_intent"].get("rollback")]
+        if not held and not pending:
+            return {}
+        tip = fetch_published(self.repo)
+        out: dict[str, str] = {}
+        for hid, h in pending:
+            out[hid] = self._finish_intent(dict(h, id=hid), tip)
+        for rec in held:
+            hid = str(rec.get("handoff"))
+            if hid not in out:
+                out[hid] = self._recheck_held(rec, hos, tip)
+        return out
+
+    def _recheck_held(self, rec: dict, hos: dict, tip: str) -> str:
+        hid = str(rec.get("handoff"))
+        path = self._held_dir() / f"{hid}.json"
+        h = hos.get(hid)
+        if rec.get("damaged") or not h:
+            return "damaged" if rec.get("damaged") else "no such handoff"
+        if rec.get("kind") == "intent":           # the bus's post-rollback intent: the intent scan owns it
+            if not (h.get("requeue_intent") or {}).get("rollback"):
+                path.unlink(missing_ok=True)
+                return f"settled:{h.get('state')}"
+            return "held: post-rollback requeue"
+        if h.get("state") != "integrating" or h.get("attempt") != rec.get("attempt"):
+            path.unlink(missing_ok=True)          # someone settled it (the runner, a person)
+            return f"settled:{h.get('state')}"
+        j = {"attempt": rec["attempt"], "base": rec["base"], "candidate": rec["candidate"],
+             "rollback": rec.get("rollback")}
+        self.attempt, self.base = str(rec["attempt"]), str(rec["base"])
+        try:
+            cls, stamp = self.outcome(dict(h, id=hid), j, tip)
+        except _Undecided as exc:
+            return f"held: {exc}"
+        owed = rec.get("owed")
+        try:
+            if owed == "complete" and cls == "live" and stamp == "intact":
+                self._done(dict(h, id=hid), tip)
+            elif owed in ("requeue", "reject") and cls == "reverted" and stamp == "gone":
+                self._owed(dict(h, id=hid), j, owed)
+            elif owed == "complete" and cls == "reverted" and stamp == "gone":
+                self._reject(dict(h, id=hid), "reverted", f"reverted on main ({tip[:12]}) after CI passed")
+            else:
+                return f"held: picks {cls}, stamp {stamp}"
+        except (BusRefused, Refused) as exc:
+            return f"held: {exc}"
+        path.unlink(missing_ok=True)
+        return f"settled:{owed}"
+
+    def _finish_intent(self, h: dict, tip: str) -> str:
+        """A post-rollback requeue a stop left unfinished: finished only when the member is still undone on the
+        fresh tip; a revived member is held instead."""
+        intent = h["requeue_intent"]
+        rec_j = {"attempt": intent.get("attempt"), "rollback": intent.get("rollback")}
+        try:
+            picks_cls = class_picks(self.repo, [str(x) for x in (h.get("integrated_shas") or []) if x], tip)
+        except _Undecided as exc:
+            return f"waiting: {exc}"
+        if picks_cls != "reverted":
+            self._hold_member(h, rec_j, "requeue", f"picks {picks_cls} on {tip[:12]} after the rollback",
+                              kind="intent")
+            return "held"
+        try:
+            bus(self.repo, "integrate-requeue", h["id"], "--attempt", str(intent.get("attempt")), "--solo",
+                "--rollback", str(intent.get("rollback")), "--reason", str(intent.get("reason") or ""))
+        except BusRefused as exc:
+            return f"waiting: {exc}"
+        (self._held_dir() / f"{h['id']}.json").unlink(missing_ok=True)
+        return "requeued"
+
+
 def unwind_on_sigterm() -> None:
     """SIGTERM raises SystemExit, so a stopped cycle unwinds like Ctrl-C: the running git group is ended and
     reaped before the cycle lock is released, instead of the process dying with git still writing."""
@@ -2048,6 +2624,8 @@ def main(argv: list[str] | None = None) -> int:
     cy.add_argument("--worktree", type=Path)
     bd = sub.add_parser("build")
     bd.add_argument("--worktree", type=Path)
+    ld = sub.add_parser("land")
+    ld.add_argument("--worktree", type=Path)
     rp = sub.add_parser("report")
     rp.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
@@ -2065,6 +2643,8 @@ def main(argv: list[str] | None = None) -> int:
 def _main(args, state: Path, repo: Path) -> int:
     if args.cmd == "build":
         return _build(args, state, repo)
+    if args.cmd == "land":
+        return _land(args, state, repo)
     if args.cmd == "report" or getattr(args, "live", False):
         try:
             rec = _compare(state, repo)
@@ -2115,6 +2695,27 @@ def _build(args, state: Path, repo: Path) -> int:
                 return EXIT_REFUSED
             ready = [h for h in handoffs.values() if h.get("state") == "ready"]   # integrate-begin revalidates
             print(json.dumps(live.build(ready), sort_keys=True))
+            return 0
+    except BlockingIOError:
+        print("integrate: another integrator holds the lock", file=sys.stderr)
+        return EXIT_BUSY
+
+
+def _land(args, state: Path, repo: Path) -> int:
+    """One landing step: a journal is advanced (push, CI, completion, rollback) whatever the record says; a new
+    batch starts only when no journal is held and the shadow record passes."""
+    wt = (args.worktree or default_worktree(repo)).absolute()
+
+    def ready() -> list[dict]:
+        handoffs = read_handoffs(repo)
+        rec = _compare(state, repo, locked=True, handoffs=handoffs)
+        if not rec["passes"]:
+            raise Refused(f"a new batch is refused until the shadow record passes ({rec['counted']}/"
+                          f"{rec['needed']} counted, {len(rec['disagreements'])} disagreement(s))")
+        return [h for h in handoffs.values() if h.get("state") == "ready"]
+    try:
+        with single_instance(state):
+            print(json.dumps(Lander(repo, wt, state, "auto").land(ready), sort_keys=True, default=str))
             return 0
     except BlockingIOError:
         print("integrate: another integrator holds the lock", file=sys.stderr)

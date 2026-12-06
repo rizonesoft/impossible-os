@@ -89,6 +89,38 @@ def review_passes(since: int) -> dict:
     return dict(c)
 
 
+def integrator_alerts(state: Path) -> list[str]:
+    """ALERT lines for what the scripted integrator holds for a person: a held journal (a conflicting rollback,
+    CI cancelled past its re-runs) and each member whose outcome on main it could not decide."""
+    out = []
+    try:
+        hold = json.loads((state / "hold.json").read_text())
+        out.append(f"ALERT integrator holds attempt {hold.get('attempt')}: {hold.get('why')}")
+    except FileNotFoundError:
+        pass  # fail-direction: no hold file is the normal state, nothing held
+    except (OSError, ValueError):
+        out.append("ALERT integrator hold record damaged")
+    held = state / "held"
+    for p in sorted(held.glob("*.json")) if held.is_dir() else []:
+        try:
+            rec = json.loads(p.read_text())
+            out.append(f"ALERT integrator holds {rec.get('handoff')} ({rec.get('owed')}): {rec.get('why')}")
+        except (OSError, ValueError):
+            out.append(f"ALERT integrator held record {p.name} damaged")
+    return out
+
+
+def integrator_state() -> Path | None:
+    """The integrator's state directory (the lane bus directory's integrator/), or None when lanes.py cannot
+    load."""
+    try:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import lanes
+        return lanes.bus_dir() / "integrator"
+    except Exception:  # noqa: BLE001  fail-direction: no state directory means no integrator alert
+        return None
+
+
 def infra_share_alerts(passes: dict) -> list[str]:
     """Product first (CLAUDE.md Operating Mandate): machinery waits while it takes over a third of the passes."""
     total = sum(passes.values())
@@ -158,6 +190,9 @@ def main() -> int:
         for a in loop_alerts(ln, v["recent"]):
             print(a)
     for a in loop_alerts("main", main_recent):
+        print(a)
+    istate = integrator_state()
+    for a in integrator_alerts(istate) if istate else []:
         print(a)
     if any(r.get("conclusion") == "failure" for r in ci):
         print(f"ALERT CI red on origin/main {origin[:9]}: {snap['ci_head']}")

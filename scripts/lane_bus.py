@@ -1073,6 +1073,11 @@ def _reap_stale_locked(
         if not ho.get("requeue_intent"):
             continue
         k = f"{ho.get('todo_file')} {SEC_SIGN}{ho.get('section')}"
+        if ho["requeue_intent"].get("rollback"):
+            # Finished only by the integrator, after it checks on a fresh tip that the member is still undone:
+            # a runner may have reverted the rollback since, and a revived member must not go back to ready.
+            stale.append({"handoff": hid, "claim": k, "owner": ho.get("lane"), "state": "post-rollback-requeue"})
+            continue
         stale.append({"handoff": hid, "claim": k, "owner": ho.get("lane"), "state": "interrupted-requeue"})
         if apply:
             _requeue_steps(lane_map, hid, ho, claims)
@@ -2456,6 +2461,11 @@ def _handoff(args: argparse.Namespace, repo_root: Path, held: list) -> int:
         if claim.get("claim_id") != claim_snapshot.get("claim_id") or list(claim.get("leased_paths") or []) != leased:
             raise BusError(f"claim {key} lease changed during handoff validation")
         handoffs_data = _load_handoffs()
+        prior = handoffs_data["handoffs"].get(str(claim.get("handoff_id") or ""))
+        if prior is not None:
+            # The claim is back with its worker before the requeue's last step: the integrator still owns the
+            # outcome (a rollback can be reverted before it finishes), so no replacement is published yet.
+            _refuse_pending_requeue(prior, str(claim.get("handoff_id")))
         hid = uuid.uuid4().hex[:10]
 
         # Mark superseded older handoffs explicitly before storing replacements.
@@ -4073,6 +4083,10 @@ def _requeue(args: argparse.Namespace, repo_root: Path, *, route: str | None) ->
                                   f"{(intent or handoff).get('attempt')!r}, not {args.attempt!r}")
         wanted = {"route": route, "defer_reason": defer_reason, "solo": bool(getattr(args, "solo", False)),
                   "detail": getattr(args, "detail", "") or ""}
+        rollback = getattr(args, "rollback", None) or None
+        if rollback and intent and intent.get("rollback") != rollback:
+            raise BusError(f"handoff {args.handoff_id} has a requeue pending after rollback "
+                           f"{str(intent.get('rollback'))[:12]!r}, not {rollback[:12]!r}")
         if intent and any(intent.get(k) != v for k, v in wanted.items()):
             raise BusError(f"handoff {args.handoff_id} has another requeue pending ({intent.get('route') or 'worker'}, "
                            f"{intent.get('defer_reason')!r}); finish it with reap-stale --apply first")
@@ -4091,6 +4105,10 @@ def _requeue(args: argparse.Namespace, repo_root: Path, *, route: str | None) ->
                 "attempt": handoff.get("attempt"),
                 "at": _now(),
             }
+            if rollback:
+                # A requeue after a published rollback: only the integrator, which checks on a fresh tip that
+                # the member is still undone, finishes it (the reaper leaves it, reap_stale).
+                handoff["requeue_intent"]["rollback"] = rollback
             # The archive rides in the same write: the intent keeps the attempt id the replay is checked against.
             _archive_attempt(handoff, _requeue_archive_reason(handoff["requeue_intent"]))
             handoff["updated_at"] = _now()
@@ -4814,8 +4832,9 @@ def cmd_integrate_done(args: argparse.Namespace, repo_root: Path) -> int:
 def _rollback_proof(repo_root: Path, handoff: dict, tip: str, revert: str, b: str,
                     t: str) -> tuple[str, str, str]:
     """The rollback commit R and the batch's B and T as commit IDs when `revert` undoes the whole batch `b..t`
-    on `tip`, else BusError: R is on the tip with T as its parent, the current attempt's picks are in B..T, and
-    R restores every non-generated path (the stamp too) to B's exact bytes and mode. Every later batch
+    on `tip`, else BusError: R is on the tip after T, the current attempt's picks are in B..T, and R restores
+    every non-generated path (the stamp too) to B's exact bytes and mode when its parent is T, or makes exactly
+    the batch's change reversed when it was built on a newer tip. Every later batch
     comparison uses these IDs, never the names given, which may be refs that move."""
     revert = _git_output(repo_root, "rev-parse", "--verify", f"{revert}^{{commit}}")
     b = _git_output(repo_root, "rev-parse", "--verify", f"{b}^{{commit}}")
@@ -4823,8 +4842,8 @@ def _rollback_proof(repo_root: Path, handoff: dict, tip: str, revert: str, b: st
     if not _is_ancestor(repo_root, revert, tip):
         raise BusError(f"--rolled-back {revert[:12]} is not on the tip {tip[:12]}")
     parent = _git_output(repo_root, "rev-parse", "--verify", f"{revert}^1")
-    if parent != t:
-        raise BusError(f"--rolled-back {revert[:12]} does not directly follow the batch tip {t[:12]} (its parent is "
+    if parent != t and not _is_ancestor(repo_root, t, parent):
+        raise BusError(f"--rolled-back {revert[:12]} does not follow the batch tip {t[:12]} (its parent is "
                        f"{parent[:12]})")
     if not _is_ancestor(repo_root, b, t):
         raise BusError(f"--batch-base {b[:12]} is not an ancestor of --batch-tip {t[:12]}")
@@ -4834,13 +4853,42 @@ def _rollback_proof(repo_root: Path, handoff: dict, tip: str, revert: str, b: st
             raise BusError(f"recorded pick {sha[:12]} is not in the batch {b[:12]}..{t[:12]}")
     if b == t:
         raise BusError(f"the batch {b[:12]}..{t[:12]} is empty")
-    # R's parent is T, so R inverts the batch exactly when R and B hold the same bytes and modes on every
-    # non-generated path (main's post-commit hook rewrites the generated ones in every commit).
-    same = subprocess.run(["git", "-C", str(repo_root), "diff", "--quiet", "--no-renames", b, revert,
-                           *_generated_pathspec(repo_root)], capture_output=True, timeout=30)
-    if same.returncode != 0:
-        raise BusError(f"--rolled-back {revert[:12]} is not the whole batch {b[:12]}..{t[:12]} inverted")
+    if parent == t:
+        # R's parent is T, so R inverts the batch exactly when R and B hold the same bytes and modes on every
+        # non-generated path (main's post-commit hook rewrites the generated ones in every commit).
+        same = subprocess.run(["git", "-C", str(repo_root), "diff", "--quiet", "--no-renames", b, revert,
+                               *_generated_pathspec(repo_root)], capture_output=True, timeout=30)
+        if same.returncode != 0:
+            raise BusError(f"--rolled-back {revert[:12]} is not the whole batch {b[:12]}..{t[:12]} inverted")
+        return revert, b, t
+    # A rollback built on a newer tip (a runner pushed after the batch): R inverts the batch when its own change
+    # is the batch's change reversed, patch for patch and mode for mode, on the non-generated paths. A runner
+    # edit to the same lines would have made the revert conflict, so it never reaches here. An integrator commit
+    # between T and R means the batch really ended later, so a T given earlier than that is refused.
+    between = _git_output(repo_root, "log", "--format=%s", f"{t}..{parent}").splitlines()
+    if any(s.startswith("integrator: ") for s in between):
+        raise BusError(f"--rolled-back {revert[:12]} does not directly follow the batch tip {t[:12]}: an "
+                       "integrator commit sits between them, so the batch ends later")
+    if _range_change_id(repo_root, t, b) != _range_change_id(repo_root, parent, revert):
+        raise BusError(f"--rolled-back {revert[:12]} is not the whole batch {b[:12]}..{t[:12]} inverted on "
+                       f"{parent[:12]}")
     return revert, b, t
+
+
+def _range_change_id(repo_root: Path, old: str, new: str) -> tuple[str, str]:
+    """(stable patch id, mode and creation summary) of the change old..new on the non-generated paths: equal for
+    two changes that make the same edits, whatever lines they sit at. BusError when git cannot answer."""
+    spec = _generated_pathspec(repo_root)
+    try:
+        diff = subprocess.run(["git", "-C", str(repo_root), "diff", "--no-renames", "--binary", old, new, *spec],
+                              capture_output=True, timeout=_git_timeout(), check=True).stdout
+        pid = subprocess.run(["git", "-C", str(repo_root), "patch-id", "--stable"], input=diff,
+                             capture_output=True, timeout=_git_timeout(), check=True).stdout.split()
+        summary = subprocess.run(["git", "-C", str(repo_root), "diff", "--no-renames", "--summary", old, new, *spec],
+                                 capture_output=True, timeout=_git_timeout(), check=True).stdout
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise BusError(f"cannot read the change {old[:12]}..{new[:12]}: {exc}") from None
+    return (pid[0].decode() if pid else ""), summary.decode("utf-8", "replace")
 
 
 def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
@@ -5516,6 +5564,7 @@ def build_parser() -> argparse.ArgumentParser:
     irq.add_argument("--attempt", required=True, help="the attempt this call was made for")
     irq.add_argument("--solo", action="store_true")
     irq.add_argument("--reason", default="")
+    irq.add_argument("--rollback", default=None, help="the published rollback this requeue follows")
 
     idf = sub.add_parser("integrate-defer", parents=[common])
     idf.add_argument("handoff_id")

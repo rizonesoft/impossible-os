@@ -790,9 +790,9 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 > **Spawned-by:** section 20 (split)
 > **User impact:** until the integrator lands handoffs itself, the runner still integrates them one at a time at its own section boundary.
 
-- [ ] The batch pushes once under a push lock in the lane bus directory; a non-fast-forward rejection rebuilds the candidate, at most three times
-- [ ] Green CI marks every handoff in the batch landed; red CI reverts the batch in one commit and returns its handoffs to `ready`, landed one at a time next
-- [ ] Commit: `"overnight: the scripted integrator lands live batches"`
+- [x] The batch pushes once under a push lock in the lane bus directory; a non-fast-forward rejection rebuilds the candidate, at most three times
+- [x] Green CI marks every handoff in the batch landed; red CI reverts the batch in one commit and returns its handoffs to `ready`, landed one at a time next
+- [x] Commit: `"overnight: the scripted integrator lands live batches"`
 
 **Test checkpoint:** on a fixture bus and a fixture remote, a live cycle lands a clean handoff with its stamp, rejects a conflict with a fix request, and a red CI result reverts the batch and requeues its handoffs.
 
