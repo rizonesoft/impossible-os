@@ -393,10 +393,10 @@ Section 5 built the sort and its `smart-exit` use (`scripts/review_gates.py` `cl
   - P2, completion pass at `2ac7476be`, `scripts/review_gates.py:1177-1189`
   - Recommendation: Supply the changed hunks and relevant untracked content within the judge's evidence budget. Keep full scope when the changes cannot be shown. Test two same-stat edits with different contract effects.
   - Fixed: the judge is shown the changed lines of every layer and each new file's content; a new file that cannot be read keeps the full scope.
-- [x] [record] Q113 describes the wrong cross-file lineage behavior
+- [x] [record] Q115 describes the wrong cross-file lineage behavior
   - P3, completion pass at `2ac7476be`, `todo/answers.md:967`
   - Recommendation: Correct the implementation note to say the walk follows a readable sibling and stops when the parent cannot be resolved. Keep the decided thresholds.
-  - Fixed: Q113 now says the walk follows a parent into a sibling TODO and stops only where it cannot be resolved or read.
+  - Fixed: Q115 now says the walk follows a parent into a sibling TODO and stops only where it cannot be resolved or read.
 
 - [x] Narrowing can send an untracked symlink’s target to the judge
   - P1, reconciliation pass at `65b78aa0f`, `scripts/review_gates.py:1183-1187`

@@ -213,7 +213,7 @@ def sort_digest(findings, context=()):
     """A short digest that binds a recorded smart exit to exactly what it decided: each finding's title, level,
     location and body, and the todo/answers.md decisions recorded against the section (the context excerpts
     from that file). The section's own text is left out: the filer and the stamps write into it, and a digest
-    over it broke on each of their edits (performance passes of the lineage rule, 2026-12-06; Q113)."""
+    over it broke on each of their edits (performance passes of the lineage rule, 2026-12-06; Q115)."""
     parts = sorted("\x1f".join((f[0].lower(), f[1], f[4], f[5])) for f in findings)
     # Whitespace around a decision is no decision: an answer appended after it adds a separator to its excerpt.
     parts += ["\n".join(line.rstrip() for line in str(item.get("text", "")).strip().splitlines())
@@ -340,7 +340,7 @@ def _item(f):
 
 # ------------------------------------------------------------------------------------------------ the TODO
 
-# Follow-up lineages (operator, 2026-12-05, todo/answers.md Q113). A follow-up spawned by a follow-up is the next
+# Follow-up lineages (operator, 2026-12-05, todo/answers.md Q115). A follow-up spawned by a follow-up is the next
 # generation of one piece of work. A generation shrinks when its blocking (P1 and P2) count is at most SHRINK of its
 # parent's; after ALLOWANCE generations in a row that did not (DEEP_ALLOWANCE on DEEP_PATHS) the lineage ends: only
 # a P1 is still filed, and with none the section stamps with no successor.

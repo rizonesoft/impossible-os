@@ -935,7 +935,7 @@ def test_a_successor_whose_next_number_is_reserved_is_skipped(repo):
     assert (root / SUCC).read_text() == first
 
 
-# ------------------------------------------------------------------ follow-up lineages (the follow-up lineage rule, Q113)
+# ------------------------------------------------------------------ follow-up lineages (the follow-up lineage rule, Q115)
 
 def _lineage_todo(counts, extra=""):
     """A file whose section 1 is the root and sections 2.. are its follow-up generations, each spawned by the one

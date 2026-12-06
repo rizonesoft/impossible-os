@@ -480,3 +480,62 @@ if __name__ == "__main__":
     for t in tests:
         t()
     print(f"PASS: todo-plan ({len(tests)} tests)")
+
+
+def pin_line(root, refs=None):
+    plan = root / PLAN
+    refs = refs or [f"`D02 T33 {S}{n}`" for n in range(2, 8)]
+    plan.write_text(plan.read_text().replace("\n### Phase 0", "\n> **Pinned first:** " + ", ".join(refs) + "\n\n### Phase 0", 1))
+
+
+def test_a_pinned_ref_that_names_no_section_fails_the_check():
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d)
+        assert run(root, "--seed").returncode == 0
+        pin_line(root, [f"`D09 T09 {S}9`"])
+        r = run(root, "--check")
+        assert r.returncode == 1 and f"names D09 T09 {S}9, which is no section" in r.stderr, r.stderr
+
+
+def test_the_pinned_relocation_rows_lead_the_product_phases_until_done():
+    """TODO-33 sections 2 to 7 come before every other open product row (operator, 2026-12-06)."""
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d)
+        (root / "todo" / "02-kernel").mkdir()
+        hh = root / "todo" / "02-kernel" / "TODO-33-higher-half.md"
+        rows_ = [(n, f"Step {n}", "--", " ") for n in range(1, 8)]
+        hh.write_text(todo("higher-half", "02-kernel", "TODO-33 -- Higher Half", rows_,
+                           {n: (f"Step {n} Thing", "") for n in range(1, 8)}))
+        assert run(root, "--seed").returncode == 0
+        pin_line(root)
+        # Seeded by domain, the open Beta rows (Phase 1) sit before the pinned rows (Phase 2): refused.
+        r = run(root, "--check")
+        assert r.returncode == 1 and "lead the product phases" in r.stderr and f"D01 T01 {S}1" in r.stderr, r.stderr
+        # Moved to the top of the first product phase, the plan passes.
+        plan = root / PLAN
+        lines = plan.read_text().split("\n")
+        pins = [ln for ln in lines if any(f"`D02 T33 {S}{n}`" in ln for n in range(2, 8))]
+        lines = [ln for ln in lines if ln not in pins]
+        first_beta = index_of(lines, f"D01 T01 {S}1")
+        lines[first_beta:first_beta] = pins
+        plan.write_text("\n".join(lines))
+        run(root, "--sync")  # re-pads the table the rows moved into; it never reorders
+        r = run(root, "--check")
+        assert r.returncode == 0, r.stderr
+        assert run(root, "--next").stdout.splitlines()[0].split("`")[1] in (f"D00 T01 {S}3", f"D02 T33 {S}2")
+        # Phase 0 (machinery) rows are not product rows and may sit anywhere above them.
+        assert index_of(rows(root), f"D00 T01 {S}3") < index_of(rows(root), f"D02 T33 {S}2")
+
+
+def test_finished_pinned_rows_constrain_nothing():
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d)
+        (root / "todo" / "02-kernel").mkdir()
+        rows_ = [(n, f"Step {n}", "--", "x") for n in range(1, 8)]
+        (root / "todo" / "02-kernel" / "TODO-33-higher-half.md").write_text(todo(
+            "higher-half", "02-kernel", "TODO-33 -- Higher Half", rows_,
+            {n: (f"Step {n} Thing", STAMPS) for n in range(1, 8)}))
+        assert run(root, "--seed").returncode == 0
+        pin_line(root)
+        r = run(root, "--check")
+        assert r.returncode == 0, r.stderr

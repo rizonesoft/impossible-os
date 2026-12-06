@@ -2567,7 +2567,7 @@ def _follow_up_issue(root: Path, todo: str, section: str) -> list[str]:
     the staged TODO must hold an open section spawned by this one (`**Spawned-by:** section N`, with an
     unchecked item), which the plan then schedules (operator, 2026-11-29). Nothing is owed when no finding is
     still open (each was re-checked by a later pass, review_spawn.cap_findings), or when the follow-up lineage
-    has ended and no P1 is open (todo/answers.md Q113). Owed passes are judged apart (_three_pass_issues)."""
+    has ended and no P1 is open (todo/answers.md Q115). Owed passes are judged apart (_three_pass_issues)."""
     items = _follow_up_items(root, todo, section)
     if items is None:
         return [f"{todo} could not be read to find the follow-up section that holds what the last passes found"]

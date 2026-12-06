@@ -52,7 +52,7 @@ BOOT_PATHS = (
     "scripts/sign-efi.sh", "scripts/secure-boot/", "scripts/extract-shim-ca.sh",
     "tools/BOOTX64", "tools/uefi-varstore/", "tools/boot-header-tests/",
 )
-# The never-narrow set (operator, 2026-12-05, todo/answers.md Q113): product code where a missed defect costs most
+# The never-narrow set (operator, 2026-12-05, todo/answers.md Q115): product code where a missed defect costs most
 # (kernel and boot, memory management, storage and filesystems, security and crypto, SMP, the graphics drivers under
 # src/kernel/gfx/, the compositor, the installer's disk writes). It is the deep review tier: the deep pass cap (55),
 # `review_scope --deep` (a finding in settled code counts at its own level), the deep effort tier and the longer

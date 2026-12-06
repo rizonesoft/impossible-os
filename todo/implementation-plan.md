@@ -423,10 +423,18 @@ Everything later is proven by these gates, so they come first: the build and ana
 
 ### Phase 1 -- Boot platform: firmware handoff, loader, measured boot and recovery
 
-Nothing runs until the machine boots, and a boot defect hides every defect behind it. This phase carries the loader, the boot_info handoff, boot entries and the menu, Secure Boot and TPM measurement, diagnostics, network boot, resume and recovery. Rows that wait on later work (the installer, storage repair) sit in the phase of what they wait on.
+Nothing runs until the machine boots, and a boot defect hides every defect behind it. This phase carries the loader, the boot_info handoff, boot entries and the menu, Secure Boot and TPM measurement, diagnostics, network boot, resume and recovery. Rows that wait on later work (the installer, storage repair) sit in the phase of what they wait on. The phase opens with the higher-half kernel relocation (D02 T33 sections 2 to 7): the kernel image ends within 10 KB of the 0x800000 user base, and those six rows lead every other product row until they are done (operator, 2026-12-06; `todo-plan.py --check` refuses a plan that moves them).
+
+> **Pinned first:** `D02 T33 §2`, `D02 T33 §3`, `D02 T33 §4`, `D02 T33 §5`, `D02 T33 §6`, `D02 T33 §7`
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
+| [ ]  | `D02 T33 §2`  | Direct Map Construction (kernel still low)                                                        | none       |    11 |
+| [/]  | `D02 T33 §3`  | Linker VMA/LMA Split + Higher-Half Jump                                                           | none       |    19 |
+| [/]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path                                           | none       |     7 |
+| [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                                               | none       |     8 |
+| [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |     7 |
+| [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                               | none       |    35 |
 | [x]  | `D01 T01 §1`  | Canonical boot_info Field Ownership Table                                                         | none       |     5 |
 | [x]  | `D01 T01 §2`  | Generated ABI Manifest and Offset Fingerprint                                                     | none       |     5 |
 | [x]  | `D01 T01 §3`  | Full Bootloader/Kernel Mirror Drift Checker                                                       | none       |     7 |
@@ -1383,12 +1391,6 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [ ]  | `D02 T32 §9`  | Boot-Survival Ring Snapshot + Recovery                                                            | none       |     7 |
 | [ ]  | `D02 T32 §10` | v1 -> v2 Migration Switch + Benchmarks + Retire v1                                                | none       |     8 |
 | [x]  | `D02 T33 §1`  | Memory-Map Design + Canonical Layout Decision                                                     | none       |     9 |
-| [ ]  | `D02 T33 §2`  | Direct Map Construction (kernel still low)                                                        | none       |    11 |
-| [/]  | `D02 T33 §3`  | Linker VMA/LMA Split + Higher-Half Jump                                                           | none       |    19 |
-| [/]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path                                           | none       |     7 |
-| [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                                               | none       |     8 |
-| [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |     7 |
-| [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                               | none       |    35 |
 | [ ]  | `D01 T14 §13` | klog Format-Width Contract, Compiler-Checked                                                      | none       |     4 |
 | [ ]  | `D01 T14 §15` | Anti-Rollback Terminal Give-Up: Durable Record                                                    | none       |     4 |
 | [ ]  | `D01 T14 §17` | Restore Panic Evidence Before Phase 0 Can Overwrite It                                            | none       |     4 |
