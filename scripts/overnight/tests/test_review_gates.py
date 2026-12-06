@@ -1748,6 +1748,18 @@ def test_narrowing_shows_only_in_place_edits_and_never_a_whole_file(tmp_path):
     assert g._narrow_evidence(tmp_path, gone, gone) is None                 # binary
 
 
+def test_a_staged_change_reversed_in_the_working_tree_keeps_the_full_scope(tmp_path):
+    """Reconciliation pass of the lineage rule: the index and the working files are separate layers, so a staged
+    mode change whose working copy is reverted still keeps the full scope."""
+    run, commit, base = _evidence_repo(tmp_path)
+    head = base
+    os.chmod(tmp_path / "small.c", 0o755)
+    run("add", "small.c")                                           # staged: an executable-bit change
+    os.chmod(tmp_path / "small.c", 0o644)                           # reverted in the working tree, unstaged
+    (tmp_path / "big.c").write_text((tmp_path / "big.c").read_text().replace("line 3\n", "line three\n"))
+    assert g._narrow_evidence(tmp_path, base, head) is None
+
+
 def test_narrowing_evidence_comes_from_one_frozen_snapshot(tmp_path, monkeypatch):
     """Reconciliation pass of the lineage rule: a file staged while the evidence is read never reaches it, and
     the real index is only read (the snapshot is built in a private copy)."""

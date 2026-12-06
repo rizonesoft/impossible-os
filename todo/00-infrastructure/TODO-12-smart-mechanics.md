@@ -445,6 +445,9 @@ Section 5 built the sort and its `smart-exit` use (`scripts/review_gates.py` `cl
   - Recommendation: Describe the verified guarantee precisely: local gap filing skips continuation lookup, and reopened-stop filing retains its cross-file duplicate check.
   - Fixed: the record now says a gap filing skips the continuation and a reopened stop keeps its cross-file duplicate check.
 
+- [x] A working-tree reversal hides a staged change from the narrowing judge
+  - P2, reconciliation pass at `5a2244ab1`, `scripts/review_gates.py:1204-1210`
+
 ## 10. Section 5's open findings
 
 > **Spawned-by:** section 5 (review)
@@ -464,6 +467,7 @@ Section 5 (The spiral detector's threshold) stopped its review chain (the spiral
 - [ ] A worker stopped below its pass cap cannot hand off
   - P2, plan pass at `aa1d8eb9a`, `scripts/lane_bus.py:2142-2159`
   - Recommendation: Have handoff and import carry the recorded stop and its finding obligations as round evidence. Exercise a below-cap worker plateau through filing, handoff, import, and stamp on main.
+  - Fixed: the copied index is frozen as a tree before the working files are added, and each layer (base to HEAD, HEAD to index, index to working files) is judged on its own; any layer that cannot be shown keeps the full scope.
 - [ ] A ticked finding can discharge a new occurrence after redesign
   - P2, plan pass at `aa1d8eb9a`, `scripts/review_spawn.py:744-753`
   - Recommendation: Persist the stop trigger and source finding identity on each filed item and use them for both filing and stamp coverage. Verify that retrying one stop preserves its ticked item and that a second stop with the same title creates a new open item.

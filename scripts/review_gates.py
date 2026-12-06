@@ -1189,11 +1189,12 @@ _NOT_IN_PLACE = ("new file mode", "deleted file mode", "old mode", "new mode", "
                  "copy ", "dissimilarity index", "Binary files", "GIT binary patch")
 
 
-def _frozen_tree(root, head):
-    """An immutable tree id of the tracked files as the dispatcher shows them to the reviewer (the commits, the
-    index and the working files), or None. The index and the working files can change while the evidence is
-    read, a tree cannot. Built in a private copy of the index (GIT_INDEX_FILE), so the real index is only read
-    and never locked; only unreferenced objects are written."""
+def _frozen_trees(root):
+    """Immutable tree ids of the index and of the tracked working files, or None. The index and the working
+    files can change while the evidence is read, a tree cannot. Built in a private copy of the index
+    (GIT_INDEX_FILE): the copy is frozen as a tree first, then the working files are added to it and frozen
+    again, so a staged change and its unstaged reversal are two layers, as the dispatcher shows them. The real
+    index is only read and never locked; only unreferenced objects are written."""
     real = git(root, "rev-parse", "--git-path", "index")
     if real is None:
         return None
@@ -1205,28 +1206,18 @@ def _frozen_tree(root, head):
         except OSError:
             return None
         env = dict(os.environ, GIT_INDEX_FILE=str(copy))
-        if git(root, "add", "-u", env=env) is None:
+        index = git(root, "write-tree", env=env)
+        if index is None or git(root, "add", "-u", env=env) is None:
             return None
-        tree = git(root, "write-tree", env=env)
-    return tree.strip() if tree else None
+        work = git(root, "write-tree", env=env)
+    return (index.strip(), work.strip()) if work else None
 
 
-def _narrow_evidence(root, fix_from, head):
-    """The changed lines of the fix range, from one diff between two immutable snapshots (the fix base and
-    _frozen_tree), rendered from its added and deleted records only (path, hunk range, the +/- lines: no
-    context, no function text, whatever the diff settings), or None when they cannot be shown without a whole
-    file or cannot be read; None keeps the full scope without asking. Only an in-place edit of a tracked text
-    file with its mode unchanged is shown: an untracked file, any file whose patch headers say it was added,
-    deleted, renamed, copied, retyped or is binary, and an edit whose changed lines are every line of the file
-    before or after it keep the full scope. Reconciliation passes of the lineage rule, 2026-12-06: each
-    narrower rule before this one leaked a file whole."""
-    if git(root, "ls-files", "--others", "--exclude-standard", "-z") != "":
-        return None
-    final = _frozen_tree(root, head)
-    if not final:
-        return None
+def _layer_evidence(root, old, new):
+    """The +/- records of one layer (old and new are immutable revisions or trees), or None when that layer
+    cannot be shown without a whole file or cannot be read (see _narrow_evidence)."""
     patch = git(root, "-c", "diff.interHunkContext=0", "-c", "diff.noprefix=false", "diff", "-U0", "--no-renames",
-                "--no-ext-diff", "--no-textconv", "--no-color", fix_from, final)
+                "--no-ext-diff", "--no-textconv", "--no-color", old, new)
     if patch is None:
         return None
     files, cur, in_hunk = {}, None, False
@@ -1260,8 +1251,8 @@ def _narrow_evidence(root, fix_from, head):
     paths = sorted(f["path"] for f in files.values())
     if not paths:
         return ""
-    before = _numstat(root, EMPTY_TREE, fix_from, "--", *paths)
-    after = _numstat(root, EMPTY_TREE, final, "--", *paths)
+    before = _numstat(root, EMPTY_TREE, old, "--", *paths)
+    after = _numstat(root, EMPTY_TREE, new, "--", *paths)
     if before is None or after is None:
         return None
     shown = []
@@ -1273,6 +1264,31 @@ def _narrow_evidence(root, fix_from, head):
             return None                                      # every line of one side is in the diff: a whole file
         shown.append("\n".join([f["path"]] + f["out"]))
     return "\n".join(shown)
+
+
+def _narrow_evidence(root, fix_from, head):
+    """The changed lines of the fix range, layer by layer as the dispatcher shows them to the reviewer (the fix
+    base to HEAD, HEAD to the frozen index, the frozen index to the frozen working files, _frozen_trees), each
+    rendered from its added and deleted records only (path, hunk range, the +/- lines: no context, no function
+    text, whatever the diff settings), or None when any layer cannot be shown without a whole file or cannot
+    be read; None keeps the full scope without asking. Only an in-place edit of a tracked text file with its
+    mode unchanged is shown: an untracked file, any file whose patch headers say it was added, deleted,
+    renamed, copied, retyped or is binary, and an edit whose changed lines are every line of the file before or
+    after it keep the full scope. Reconciliation passes of the lineage rule, 2026-12-06: each narrower rule
+    before this one leaked a file whole or hid a layer."""
+    if git(root, "ls-files", "--others", "--exclude-standard", "-z") != "":
+        return None
+    frozen = _frozen_trees(root)
+    if not frozen:
+        return None
+    index, work = frozen
+    shown = []
+    for old, new in ((fix_from, head), (head, index), (index, work)):
+        layer = _layer_evidence(root, old, new)
+        if layer is None:
+            return None                                      # any layer that cannot be shown keeps the full scope
+        shown.append(layer)
+    return "\n".join(x for x in shown if x)
 
 
 def narrow(kind, todo, section, root, fix_from, head, ask=None, deadline=None):

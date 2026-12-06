@@ -418,7 +418,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T11 §31` | Section 29's open findings                                                                                            | none        |     2 |
 | [ ]  | `D00 T11 §32` | Section 30's open findings                                                                                            | none        |     3 |
 | [ ]  | `D00 T11 §33` | Section 28's open findings                                                                                            | none        |    11 |
-| [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                                                   | none        |    37 |
+| [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                                                   | none        |    38 |
 | [ ]  | `D00 T12 §10` | Section 5's open findings                                                                                             | none        |     9 |
 
 ### Phase 1 -- Boot platform: firmware handoff, loader, measured boot and recovery
