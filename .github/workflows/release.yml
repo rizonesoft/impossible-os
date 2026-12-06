@@ -326,7 +326,11 @@ jobs:
       # every machine with two or more CPUs (issue 6). This boots the image that
       # is in the archive, on the machine the QEMU guide describes, at 1, 2 and 4
       # CPUs: a composited desktop with its icons, a C:\> prompt and no fatal line, or no release.
+      # In the flavor the image was built in: the build receipt fingerprints the kernel flavor, and the
+      # pristine-image boot refuses a receipt from another configuration (the 2026-12-06 weekly release).
       - name: Boot the packaged image
+        env:
+          KERNEL_TESTS: "off"
         run: |
           cp build/build-receipt.json build/release/system-disk.img.receipt
           for cpus in 1 2 4; do

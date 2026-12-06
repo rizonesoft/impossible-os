@@ -247,6 +247,17 @@ class Workflow(unittest.TestCase):
         self.assertIsNone(re.search(r"grep[^\n]*EFI_OFFSET[^\n]*Makefile", text))
         self.assertNotIn("echo 1048576", text)
 
+    def test_the_packaged_boot_runs_in_the_flavor_the_image_was_built_in(self):
+        """The build receipt fingerprints the Makefile knobs the environment sets (receipts.build_config), the
+        kernel flavor among them, and the pristine-image boot refuses a receipt from another configuration: the
+        weekly release of 2026-12-06 built with KERNEL_TESTS=off and booted without it, and failed."""
+        import yaml
+        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["release"]["steps"]
+        build = next(s for s in steps if s.get("name", "").startswith("Rebuild release flavor"))
+        boot = next(s for s in steps if s.get("name") == "Boot the packaged image")
+        flavor = re.search(r"KERNEL_TESTS=(\w+) bash scripts/build.sh", build["run"]).group(1)
+        self.assertEqual(str((boot.get("env") or {}).get("KERNEL_TESTS")), flavor)
+
 
 if __name__ == "__main__":
     unittest.main()
