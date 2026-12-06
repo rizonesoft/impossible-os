@@ -1328,12 +1328,10 @@ def test_the_recorded_exit_binds_evidence_and_decisions_not_titles_alone(repo):
     noted = text[:i + 1] + "\n" + rs.SORTED + " the judge rated all 1 findings nit-picking (digest x).\n" + text[i + 1:]
     (root / TODO).write_text(noted)
     assert rs.exit_digest(str(root), TODO, "4", f) == base               # the verdict line itself is left out
-    stamped = noted.replace(rs.SORTED, "> **Verified:** 2026-12-06 | x\n> **Quality reviewed:** 2026-12-06 | Codex\n"
-                            + rs.SORTED, 1)
+    stamped = noted.replace(rs.SORTED, "  > **Verified:** 2026-12-06 | x\n>> **Quality reviewed:** 2026-12-06 | Codex\n"
+                            + "x" * 7000 + "\n\n---\n" + rs.SORTED, 1)
     (root / TODO).write_text(stamped)
-    assert rs.exit_digest(str(root), TODO, "4", f) == base               # and so are the stamps added after it
-    (root / TODO).write_text(stamped.replace(rs.SORTED, "The writer adds a requirement here.\n" + rs.SORTED, 1))
-    assert rs.exit_digest(str(root), TODO, "4", f) != base               # the section's own text still counts
+    assert rs.exit_digest(str(root), TODO, "4", f) == base   # stamps in any form, a long section: the text is no input
     (root / TODO).write_text(noted)
     assert rs.exit_digest(str(root), TODO, "4", [f[0][:4] + ("src/a.c:9", "on every call")]) != base
     assert rs.exit_digest(str(root), TODO, "4", [f[0][:1] + ("P3",) + f[0][2:]]) != base

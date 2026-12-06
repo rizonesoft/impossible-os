@@ -206,15 +206,13 @@ def _clean_candidate(root, receipt):
 
 
 def sort_digest(findings, context=()):
-    """A short digest that binds a recorded smart exit to exactly what the judge saw: each finding's title, level,
-    location and body, and the decision context (review_gates.exit_context: the section's text and its answers),
-    the recorded verdict line itself left out. A change to any of them asks the judge again."""
+    """A short digest that binds a recorded smart exit to exactly what it decided: each finding's title, level,
+    location and body, and the todo/answers.md decisions recorded against the section (the context excerpts
+    from that file). The section's own text is left out: the filer and the stamps write into it, and a digest
+    over it broke on each of their edits (performance passes of the lineage rule, 2026-12-06; Q113)."""
     parts = sorted("\x1f".join((f[0].lower(), f[1], f[4], f[5])) for f in findings)
-    for item in context or ():
-        # exit_context leaves the stamps and the verdict out; blank lines do not count either (the filer writes
-        # the verdict with a blank line before it).
-        text = "\n".join(line.rstrip() for line in str(item.get("text", "")).splitlines() if line.strip())
-        parts.append("\x1e".join((str(item.get("source", "")).split(":")[0], text)))
+    parts += [str(item.get("text", "")) for item in context or ()
+              if str(item.get("source", "")).startswith("todo/answers.md:")]
     return hashlib.sha1("\n".join(parts).encode("utf-8")).hexdigest()[:12]
 
 

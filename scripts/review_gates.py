@@ -881,10 +881,6 @@ def at_head(root, head):
     return read
 
 
-# The lines a section carries as records of its review (the stamps and the smart exit's verdict), not as decisions.
-RECORD_LINE = re.compile(r"^(?:>\s*)?\*\*(?:Verified|Quality reviewed|Smart exit):\*\*")
-
-
 def exit_context(root, todo, section, read=None):
     """The excerpts that set a section's threat model for the sort: its own text and the todo/answers.md
     decisions recorded against it (a `## Qn (<domain>/<TODO-NN> \u00a7<section>...)` heading). `read(path)` gives a
@@ -901,10 +897,7 @@ def exit_context(root, todo, section, read=None):
             todo_fence.classify_heading(lines[i]))), None)
         if start is not None:
             end = next((i for i in heads if i > start), len(body.splitlines()))
-            # Bookkeeping is no decision: the stamps and the recorded verdict itself are left out (before the cut),
-            # so recording the exit and then stamping the section never changes what the judge saw.
-            kept = [l for l in lines[start:end] if not RECORD_LINE.match(l)]
-            out.append(mechanics.excerpt("%s:%d-%d" % (todo, start + 1, end), "\n".join(kept)[:8000]))
+            out.append(mechanics.excerpt("%s:%d-%d" % (todo, start + 1, end), "\n".join(lines[start:end])[:8000]))
     m = re.match(r"^todo/([^/]+/TODO-\d+)", str(todo))
     answers = read("todo/answers.md")
     if answers is None or not m:
