@@ -12,7 +12,7 @@
 #   They coordinate directly via scripts/lane_bus.py and enforce dynamic path leases via
 #   `$XDG_STATE_HOME/impossible-os/lanes/<lane>.json`.
 # - lane-4 to lane-8 are optional helper lanes (helper = true; docs/specs/2026-12-02-helper-lanes-design.md, operator
-#   2026-12-02): same engine and model (lanes 7 and 8 at low effort, operator 2026-12-05, todo/answers.md Q113), each started by hand (`lane.sh start lane-N`; `start all` starts only main and
+#   2026-12-02): same engine and model, each started by hand (`lane.sh start lane-N`; `start all` starts only main and
 #   lanes 1 to 3). A helper never takes a plan row: it works its pile (the sections its rules name, which lanes 1 to 3
 #   stop claiming while it is live), then any other helper's pile. It claims only while [helpers] admits it.
 # - paths: static reservations (empty for dynamic workers, whose active `leased_paths`
@@ -177,7 +177,7 @@ limits = { memory = "6G", cpu = "200%" }
 [lane.lane-7]
 engine = "agy"
 model = "gemini-4-neon-medium"
-effort = "low"
+effort = "medium"
 worktree = "../impossible-os-lane-7"
 paths = []
 output = "commits"
@@ -191,7 +191,7 @@ limits = { memory = "6G", cpu = "200%" }
 [lane.lane-8]
 engine = "agy"
 model = "gemini-4-neon-medium"
-effort = "low"
+effort = "medium"
 worktree = "../impossible-os-lane-8"
 paths = []
 output = "commits"

@@ -369,8 +369,7 @@ def test_repo_lanes_toml_validates_claude_main_and_three_agy_workers():
     for n in range(4, 9):                           # the optional helper lanes (operator 2026-12-02)
         cfg = lane_map["lanes"][f"lane-{n}"]
         assert cfg["helper"] is True and cfg["pile"] and cfg["role"] == "worker"
-        low = n in (7, 8)                           # docs and inventory helpers at low effort (Q113, 2026-12-05)
-        assert cfg["model"] == "gemini-4-neon-medium" and cfg["effort"] == ("low" if low else "medium")
+        assert cfg["model"] == "gemini-4-neon-medium" and cfg["effort"] == "medium"
     assert lanes.CORE_LANES == ("main", "lane-1", "lane-2", "lane-3")   # `start all` never starts a helper
     assert lane_map["lanes"]["main"]["role"] == "orchestrator"
     assert lane_map["lanes"]["main"]["branch"] == "main"
