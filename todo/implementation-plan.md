@@ -410,7 +410,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T11 §26` | Section 20's open findings                                                                                            | none        |    20 |
 | [x]  | `D00 T11 §27` | The lane bus serves an integrator checkout                                                                            | none        |    21 |
 | [x]  | `D00 T11 §28` | The integrator builds stamped live candidates                                                                         | none        |    31 |
-| [ ]  | `D00 T11 §24` | The scripted integrator lands live batches                                                                            | none        |    21 |
+| [ ]  | `D00 T11 §24` | The scripted integrator lands live batches                                                                            | none        |    24 |
 | [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                                                        | none        |     4 |
 | [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                                                  | none        |     3 |
 | [x]  | `D00 T11 §29` | Section 26's open findings                                                                                            | none        |    17 |
