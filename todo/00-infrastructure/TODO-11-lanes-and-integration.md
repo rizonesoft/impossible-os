@@ -796,7 +796,7 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 
 **Test checkpoint:** on a fixture bus and a fixture remote, a live cycle lands a clean handoff with its stamp, rejects a conflict with a fix request, and a red CI result reverts the batch and requeues its handoffs.
 
-> **Plan (2026-12-05, fourth revision):**
+> **Plan (2026-12-05, fifth revision 2026-12-06):**
 > - `integrate.py land` takes the instance lock, then resumes any existing journal through its CI decision and bus transitions; only then does a new batch need `report` to pass. One candidate clock per batch, as `cycle`.
 > - Main's manifest (the primary checkout's) owns main's review history, as today. The bus verbs keep their authorization in the primary checkout and gain `--tree <checkout>`, read only for HEAD: `integrate-begin`, `integrate-record` and `integrate-import` check the candidate's history, and the import publishes into main's manifest under the section lock exactly as today. Before each stamp commit the integrator copies the section's placed rows and transcripts into the candidate's ignored review directory, a disposable copy that the commit gate reads and the next reset removes; the cleanliness check exempts exactly that path.
 > - An attempt journal (`state/batch.json`, atomic) is written before the first begin with the attempt id, base, members and their worker heads, then before every remote step with the candidate and revert commits. A start reconciles it before any reset or pick: members of an unfinished attempt that never reached a push are requeued; a push or revert is decided from fetched main's history; a member landed with its notification pending has `integrate-done` replayed; a member already landed and notified is skipped. Runner-owned integrations are never touched.
@@ -806,6 +806,10 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 > - `integrate-requeue` is a recoverable bus transition: an intent written on the handoff first (with the solo flag and the lease to restore), then the claim, the lease and the state; the reaper finishes an intent it finds.
 > - Push: `flock` on `push.lock` in the bus directory, `git push origin <candidate>:main` through the candidate's pre-push gates; a non-fast-forward requeues, refetches and rebuilds the same handoffs, at most three times.
 > - CI is polled by the journal's commit; still running keeps the journal. Green: per member, on the pinned fetched tip, its recorded picks are classed all live, all reverted or mixed, and its stamp is intact only when the section's box, `Verified:` and `Quality reviewed:` lines equal the journaled stamp text. All live and intact: `integrate-done --main-ref refs/remotes/origin/main`. All reverted and the stamp gone: rejected with stage `reverted` and a fix request. Anything else keeps its claim, is held in the journal with the surviving and reverted commits, and is reported to the watcher, since the runner's intent is not knowable; a held member never blocks a new batch, and the other members finish; a fetch or read failure keeps the journal for the next cycle. Red, batch or solo: one revert of the batch on the fresh tip under the push lock, journaled and pushed; then a batch is requeued solo and a solo handoff is `integrate-reject --stage ci --main-ref --rolled-back <revert>`, which checks that the revert undoes the recorded range on the pinned tip. A revert that conflicts holds the journal, tells the watcher, and refuses new batches.
+> - A held member is written to its own record, `state/held/<handoff>.json` (attempt id, picks, stamp text, surviving and reverted commits), before the active journal is retired; every cycle rechecks each held record on a fresh tip, so a new batch never overwrites one and a kill after the new batch's first journal write leaves both recoverable.
+> - CI that cannot be read keeps the journal for the next cycle. A run that concluded cancelled is re-run on the journaled commit (the same run id), at most three times as the run's own rule allows; a fourth cancellation holds the journal and tells the watcher, and refuses new batches until it is decided.
+> - A rollback push rejected as non-fast-forward stays in the rollback phase: refetch; if the journaled revert is in main's history it was accepted; otherwise a new inverse of the recorded batch range is built on the new tip, journaled, then pushed, at most three times, then the journal is held as a conflicting revert is.
+> - Every requeue or reject after a rollback first classes the member's picks and stamp on the pinned fetched tip: only a member fully undone is requeued or rejected; a revived or mixed member is held and reported to the watcher.
 
 - [x] A crash after push leaves no resumable batch decision
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:799-800`
@@ -867,6 +871,23 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:802`
   - Recommendation: Classify the recorded picks as all live, all reverted, or mixed. Reject only when all picks and the stamp are reverted. Send a mixed range to the existing watcher path with the surviving and reverted SHAs, retain the claim, and finish unaffected members.
   - Fixed in the plan (fourth revision): picks are classed all live, all reverted or mixed; mixed keeps its claim, is held in the journal and reported to the watcher, and never blocks a new batch.
+
+- [x] A new batch can overwrite the only record of a partly reverted member
+  - P2, plan pass at `5df350b9e`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:808`
+  - Recommendation: Persist the held member under its attempt and handoff IDs before retiring the active journal. Test starting a second batch and killing it after its first journal write. Both attempts must remain independently recoverable.
+  - Fixed in the plan (fifth revision): a held member has its own record under `state/held/`, written before the active journal is retired and rechecked every cycle.
+- [x] A cancelled CI run has no decision that releases the active attempt
+  - P2, plan pass at `5df350b9e`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:808`
+  - Recommendation: Distinguish a transient CI read failure from terminal cancellation. Specify how to obtain a replacement run on the journaled SHA, and persist an actionable watcher handoff if that cannot be done.
+  - Fixed in the plan (fifth revision): a cancelled run is re-run on the journaled commit at most three times; a fourth cancellation holds the journal and tells the watcher; an unreadable result only waits.
+- [x] A non-fast-forward rollback push has no safe retry transition
+  - P2, plan pass at `5df350b9e`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:807-808`
+  - Recommendation: Keep the attempt in the rollback phase. Refetch, check whether the previous rollback was accepted, and if absent rebuild the inverse of the original batch on the new tip. Journal its new SHA before retrying. Exercise a runner push immediately before the rollback push.
+  - Fixed in the plan (fifth revision): the attempt stays in the rollback phase, checks whether the revert landed, else rebuilds the inverse on the new tip and journals it before each retry, at most three times.
+- [x] Recovery can requeue a red batch whose rollback was itself reverted
+  - P2, plan pass at `5df350b9e`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:802-808`
+  - Recommendation: Before each outstanding post-rollback requeue, verify on the fetched tip that the member's picks and stamp are undone. Preserve the claim and report any revived or mixed member to the watcher. Test a revert of the rollback between remote acceptance and restart.
+  - Fixed in the plan (fifth revision): every post-rollback requeue or reject first classes the member on the pinned tip; a revived or mixed member is held for the watcher.
 
 ## 25. The integrator names a red batch's culprit and starts with the lanes
 
