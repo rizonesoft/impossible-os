@@ -211,8 +211,9 @@ def sort_digest(findings, context=()):
     from that file). The section's own text is left out: the filer and the stamps write into it, and a digest
     over it broke on each of their edits (performance passes of the lineage rule, 2026-12-06; Q113)."""
     parts = sorted("\x1f".join((f[0].lower(), f[1], f[4], f[5])) for f in findings)
-    parts += [str(item.get("text", "")) for item in context or ()
-              if str(item.get("source", "")).startswith("todo/answers.md:")]
+    # Whitespace around a decision is no decision: an answer appended after it adds a separator to its excerpt.
+    parts += ["\n".join(line.rstrip() for line in str(item.get("text", "")).strip().splitlines())
+              for item in context or () if str(item.get("source", "")).startswith("todo/answers.md:")]
     return hashlib.sha1("\n".join(parts).encode("utf-8")).hexdigest()[:12]
 
 

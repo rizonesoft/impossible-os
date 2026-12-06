@@ -1337,3 +1337,10 @@ def test_the_recorded_exit_binds_evidence_and_decisions_not_titles_alone(repo):
     assert rs.exit_digest(str(root), TODO, "4", [f[0][:1] + ("P3",) + f[0][2:]]) != base
     (root / "todo/answers.md").write_text("# Answers\n\n## Q1 (09-test/TODO-01 \u00a74): threat model\n\nIn scope now.\n")
     assert rs.exit_digest(str(root), TODO, "4", f) != base               # a new decision asks the judge again
+    decided = rs.exit_digest(str(root), TODO, "4", f)
+    with open(root / "todo/answers.md", "a") as fh:                      # another section's answer after it
+        fh.write("\n## Q2 (09-test/TODO-01 \u00a71): other\n\nUnrelated.\n")
+    assert rs.exit_digest(str(root), TODO, "4", f) == decided
+    text = (root / "todo/answers.md").read_text().replace("In scope now.", "Out of scope now.")
+    (root / "todo/answers.md").write_text(text)
+    assert rs.exit_digest(str(root), TODO, "4", f) != decided
