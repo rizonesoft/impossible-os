@@ -1214,8 +1214,8 @@ def _frozen_trees(root):
 
 
 def _layer_evidence(root, old, new):
-    """The +/- records of one layer (old and new are immutable revisions or trees), or None when that layer
-    cannot be shown without a whole file or cannot be read (see _narrow_evidence)."""
+    """(the +/- records of one layer, the paths they cover); old and new are immutable revisions or trees. None
+    when that layer cannot be shown without a whole file or cannot be read (see _narrow_evidence)."""
     patch = git(root, "-c", "diff.interHunkContext=0", "-c", "diff.noprefix=false", "diff", "-U0", "--no-renames",
                 "--no-ext-diff", "--no-textconv", "--no-color", old, new)
     if patch is None:
@@ -1250,7 +1250,7 @@ def _layer_evidence(root, old, new):
         return None
     paths = sorted(f["path"] for f in files.values())
     if not paths:
-        return ""
+        return "", set()
     before = _numstat(root, EMPTY_TREE, old, "--", *paths)
     after = _numstat(root, EMPTY_TREE, new, "--", *paths)
     if before is None or after is None:
@@ -1263,7 +1263,7 @@ def _layer_evidence(root, old, new):
         if f["added"] >= a[0] or f["deleted"] >= b[0]:
             return None                                      # every line of one side is in the diff: a whole file
         shown.append("\n".join([f["path"]] + f["out"]))
-    return "\n".join(shown)
+    return "\n".join(shown), set(paths)
 
 
 def _narrow_evidence(root, fix_from, head):
@@ -1282,12 +1282,15 @@ def _narrow_evidence(root, fix_from, head):
     if not frozen:
         return None
     index, work = frozen
-    shown = []
+    shown, seen = [], set()
     for old, new in ((fix_from, head), (head, index), (index, work)):
         layer = _layer_evidence(root, old, new)
-        if layer is None:
-            return None                                      # any layer that cannot be shown keeps the full scope
-        shown.append(layer)
+        if layer is None or layer[1] & seen:
+            # Any layer that cannot be shown keeps the full scope, and so does a file edited in two layers:
+            # each partial edit passes alone, but together they can be every line of it.
+            return None
+        shown.append(layer[0])
+        seen |= layer[1]
     return "\n".join(x for x in shown if x)
 
 

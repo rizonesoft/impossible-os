@@ -1760,13 +1760,28 @@ def test_a_staged_change_reversed_in_the_working_tree_keeps_the_full_scope(tmp_p
     assert g._narrow_evidence(tmp_path, base, head) is None
 
 
+def test_a_file_edited_in_two_layers_keeps_the_full_scope_without_a_judge(tmp_path, monkeypatch):
+    """Reconciliation pass of the lineage rule: a staged edit to line 1 and an unstaged edit to line 2 of a
+    two-line file each pass alone, but together are the whole file; no judge is asked."""
+    run, commit, base = _evidence_repo(tmp_path)
+    (tmp_path / "small.c").write_text("uno\ntwo\n")
+    run("add", "small.c")
+    (tmp_path / "small.c").write_text("uno\ndos\n")
+    asked = []
+    monkeypatch.setattr(g, "section_text", lambda root, todo, section: g.mechanics.excerpt("s", "## 9. Nine"))
+    monkeypatch.setattr(g.mechanics, "may_act", lambda use, root=None: True)
+    assert not g.narrow("round", TODO, 9, tmp_path, base, base,
+                        ask=lambda *a, **k: asked.append(1) or {"narrow": True, "reason": "x"})
+    assert asked == []
+
+
 def test_narrowing_evidence_comes_from_one_frozen_snapshot(tmp_path, monkeypatch):
     """Reconciliation pass of the lineage rule: a file staged while the evidence is read never reaches it, and
     the real index is only read (the snapshot is built in a private copy)."""
     run, commit, base = _evidence_repo(tmp_path)
     (tmp_path / "big.c").write_text((tmp_path / "big.c").read_text().replace("line 7\n", "line seven\n"))
     head = commit("edit")
-    (tmp_path / "big.c").write_text((tmp_path / "big.c").read_text().replace("line 9\n", "line nine\n"))
+    (tmp_path / "small.c").write_text("uno\ntwo\n")
     real, done = g.git, []
 
     def git(root, *args, **k):
@@ -1779,8 +1794,8 @@ def test_narrowing_evidence_comes_from_one_frozen_snapshot(tmp_path, monkeypatch
     monkeypatch.setattr(g, "git", git)
     index = (tmp_path / ".git" / "index").read_bytes()
     shown = g._narrow_evidence(tmp_path, base, head)
-    assert done and shown and "late_secret" not in shown and "+line seven" in shown and "+line nine" in shown
-    unstaged = subprocess.run(["git", "diff", "--quiet", "--", "big.c"], cwd=tmp_path, timeout=60).returncode
+    assert done and shown and "late_secret" not in shown and "+line seven" in shown and "+uno" in shown
+    unstaged = subprocess.run(["git", "diff", "--quiet", "--", "small.c"], cwd=tmp_path, timeout=60).returncode
     assert unstaged == 1                                            # the working edit is still unstaged
     assert b"late.c" not in index and b"late.c" in (tmp_path / ".git" / "index").read_bytes()  # only theirs
 
