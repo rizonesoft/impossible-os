@@ -2536,6 +2536,16 @@ def _staged_sibling_loader(root: Path, todo: str):
     return load
 
 
+def _staged_reader(root: Path):
+    """`read(path)` for review_gates.exit_context: a file as the index holds it, None when it is not there."""
+    def read(path):
+        try:
+            return _staged_texts(root, [path]).get(path)
+        except Exception:
+            return None
+    return read
+
+
 def _smart_exit_recorded(root: Path, todo: str, section: str, open_) -> bool:
     """The section records (review_spawn.cap_sort) that the judge rated exactly this open set nit-picking, none a
     P1, and the smart-exit use acts: the cap then files nothing."""
@@ -2545,7 +2555,8 @@ def _smart_exit_recorded(root: Path, todo: str, section: str, open_) -> bool:
         if any(f[1] == "P1" for f in open_) or not mechanics.may_act("smart-exit", root=root):
             return False
         own = _own_section_lines(root, todo, section)
-        want = f"(digest {review_spawn.sort_digest(open_)})"
+        # The digest the filer recorded, over the decision context as the commit carries it (the index).
+        want = f"(digest {review_spawn.exit_digest(root, todo, section, open_, _staged_reader(root))})"
         return own is not None and any(line.startswith(review_spawn.SORTED) and want in line for line in own)
     except Exception:
         return False

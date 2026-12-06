@@ -1026,7 +1026,7 @@ def test_an_all_nit_cap_files_nothing_only_once_the_smart_exit_acts(repo, monkey
     assert _run(root, "--cap") == 0
     text = (root / TODO).read_text()
     assert "## 5." not in text and rs.SORTED in text
-    digest = rs.sort_digest(rs.cap_findings(root / "manifest.jsonl", TODO, "4"))
+    digest = rs.exit_digest(str(root), TODO, "4", rs.cap_findings(root / "manifest.jsonl", TODO, "4"))
     assert f"(digest {digest})" in text
 
 
@@ -1086,6 +1086,10 @@ def test_the_dispatcher_counts_settled_code_by_the_narrowing_verdict_and_notes_f
     # whose paragraph waits as a mark in the prompt until then.
     admitted = text.index("the section's pass spend could not be read from the reviews manifest (reason above)\"; exit 2")
     assert text.index('review_gates.py" narrow') > admitted
+    # and after the candidate is pinned and the smart gates have spoken: a stale or refused pass never waits on it
+    assert text.index('review_gates.py" narrow') > text.index("the candidate changed while the $KIND pass was prepared")
+    assert text.index('review_gates.py" narrow') > text.index('GATE_FIELDS="$(python3 "$GATES" check')
+    assert text.index('review_gates.py" narrow') < text.index('LAUNCH_TS="$(date +%s)"')
     assert text.index('PROMPT="${PROMPT/"$SCOPE_MARK"/"$SCOPE_PARA"}"') > admitted
     assert text.count("$SCOPE_MARK") == 3
 
@@ -1292,8 +1296,9 @@ def test_a_cap_retry_after_an_acting_smart_exit_asks_the_judge_nothing(repo, mon
     perf = "Findings:\n- [high] P2: The log is copied on every call (src/a.c:3)\nHIGHEST: P2\n"
     (root / "manifest.jsonl").write_text(receipt("performance", perf) + "\n")
     found = rs.cap_findings(root / "manifest.jsonl", TODO, "4")
-    note = f"{rs.SORTED} the judge rated all 1 findings nit-picking (digest {rs.sort_digest(found)}), so none is filed."
-    (root / TODO).write_text(_todo().replace("## 4. ", "## 4. ", 1))
+    (root / TODO).write_text(_todo())
+    note = (f"{rs.SORTED} the judge rated all 1 findings nit-picking (digest "
+            f"{rs.exit_digest(str(root), TODO, '4', found)}), so none is filed.")
     text = (root / TODO).read_text()
     i = text.index("## 4.")
     j = text.index("\n", i)
@@ -1306,3 +1311,20 @@ def test_a_cap_retry_after_an_acting_smart_exit_asks_the_judge_nothing(repo, mon
     monkeypatch.setattr(rs.mechanics, "may_act", lambda use, root=None: False)     # report-only: judged as before
     with pytest.raises(AssertionError):
         _run(root, "--cap")
+
+
+
+def test_the_recorded_exit_binds_evidence_and_decisions_not_titles_alone(repo):
+    root, _receipt = repo
+    (root / TODO).write_text(_todo())
+    f = [("The log is copied", "P2", "performance", "abc", "src/a.c:3", "on every call")]
+    base = rs.exit_digest(str(root), TODO, "4", f)
+    text = (root / TODO).read_text()
+    i = text.index("\n", text.index("## 4."))
+    noted = text[:i + 1] + "\n" + rs.SORTED + " the judge rated all 1 findings nit-picking (digest x).\n" + text[i + 1:]
+    (root / TODO).write_text(noted)
+    assert rs.exit_digest(str(root), TODO, "4", f) == base               # the verdict line itself is left out
+    assert rs.exit_digest(str(root), TODO, "4", [f[0][:4] + ("src/a.c:9", "on every call")]) != base
+    assert rs.exit_digest(str(root), TODO, "4", [f[0][:1] + ("P3",) + f[0][2:]]) != base
+    (root / "todo/answers.md").write_text("# Answers\n\n## Q1 (09-test/TODO-01 \u00a74): threat model\n\nIn scope now.\n")
+    assert rs.exit_digest(str(root), TODO, "4", f) != base               # a new decision asks the judge again

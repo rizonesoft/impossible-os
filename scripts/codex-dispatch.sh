@@ -308,7 +308,7 @@ run_companion() {
     end_companion_pass
 }
 PIN_KIND=0; PIN_TOOL=""; PATHS_FILE=""; REPAIR_HEAD=""; REPAIR_FROM=""; CAND_HEAD=""; CAND_WORK=""
-FIX_FROM=""; SECTION_DEEP=0; COUNT_DEEP=0; SCOPED=0; REPAIR_OID=""; UNTRACKED_FILE=""; DECLARED_HIGHEST=""; PREV_LOG=""; RECEIPT_WRITTEN=0
+FIX_FROM=""; SCOPE_FROM=""; SCOPE_HEAD=""; SECTION_DEEP=0; COUNT_DEEP=0; SCOPED=0; REPAIR_OID=""; UNTRACKED_FILE=""; DECLARED_HIGHEST=""; PREV_LOG=""; RECEIPT_WRITTEN=0
 RECHECK_LOG=""
 EMPTY_TREE_OID="4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 # The candidate's fingerprint and the files a pass covers come from one reader (scripts/review_candidate.py),
@@ -739,20 +739,6 @@ if [ -n "$LOG_FILE" ]; then
             say "[$SELF_NAME] BLOCK -- the section's pass spend could not be read from the reviews manifest (reason above)"; exit 2
         fi
     fi
-    # The pass is admitted: a scoped one now learns whether settled code counts at its own level. Always on
-    # DEEP_PATHS; elsewhere narrowed unless the narrow-scope judge, once it acts, says the range is not safe to
-    # narrow, and an unanswered judgment keeps the full scope (operator, 2026-12-05).
-    if [ -n "$SCOPE_FROM" ]; then
-        if [ "$SECTION_DEEP" != "1" ]; then
-            NARROW="$(timeout -k 5 330 python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/review_gates.py" narrow \
-                "$KIND" "$TODO_PATH" "$SECTION" --fix-from "$SCOPE_FROM" --head "$SCOPE_HEAD" \
-                --state-dir "$REVIEWS_DIR" 2>/dev/null)" || NARROW=""
-            [ "$NARROW" = "narrow" ] || COUNT_DEEP=1
-        fi
-        SCOPE_PARA="$(python3 "$SCOPE_TOOL" --fix-from "$SCOPE_FROM" --head "$SCOPE_HEAD" --previous "$PREV_LOG" \
-            $([ "$COUNT_DEEP" = "1" ] && echo --deep))"
-        PROMPT="${PROMPT/"$SCOPE_MARK"/"$SCOPE_PARA"}"
-    fi
     # The candidate is identified BEFORE the reviewer runs. Read afterwards, a
     # commit made by another caller during the review would be named as the
     # one reviewed, and the commit gate would bind the pass to it.
@@ -824,6 +810,21 @@ $SCOPE_TEXT" ;;
         REL_REVIEWS="$(realpath --relative-to="$(git rev-parse --show-toplevel)" "$REVIEWS_DIR" 2>/dev/null)"
         { read -r DIRTY_JSON; read -r DIRTY_OVERFLOW; } < <(python3 "$GATES" dirty --exclude "${REL_REVIEWS:-}")
         [ -n "$DIRTY_JSON" ] || { DIRTY_JSON="[]"; DIRTY_OVERFLOW="true"; }
+    fi
+    # The pass is admitted and its candidate and smart gates checked: a scoped one now learns whether settled
+    # code counts at its own level. Always on DEEP_PATHS; elsewhere narrowed unless the narrow-scope judge, once
+    # it acts, says the range is not safe to narrow, and an unanswered judgment keeps the full scope (operator,
+    # 2026-12-05).
+    if [ -n "$SCOPE_FROM" ]; then
+        if [ "$SECTION_DEEP" != "1" ]; then
+            NARROW="$(timeout -k 5 330 python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/review_gates.py" narrow \
+                "$KIND" "$TODO_PATH" "$SECTION" --fix-from "$SCOPE_FROM" --head "$SCOPE_HEAD" \
+                --state-dir "$REVIEWS_DIR" 2>/dev/null)" || NARROW=""
+            [ "$NARROW" = "narrow" ] || COUNT_DEEP=1
+        fi
+        SCOPE_PARA="$(python3 "$SCOPE_TOOL" --fix-from "$SCOPE_FROM" --head "$SCOPE_HEAD" --previous "$PREV_LOG" \
+            $([ "$COUNT_DEEP" = "1" ] && echo --deep))"
+        PROMPT="${PROMPT/"$SCOPE_MARK"/"$SCOPE_PARA"}"
     fi
     # The receipt's ts is the LAUNCH time, as the broker's row is: the outage
     # check selects attempts by when they started.

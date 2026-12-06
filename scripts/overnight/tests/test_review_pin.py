@@ -4336,3 +4336,19 @@ def test_the_deep_tier_reads_the_one_never_narrow_list():
     assert not any(d.startswith(("scripts/", ".claude/", ".githooks/")) for d in verify_tier.DEEP_PATHS)
     with pytest.raises(rp.Refused):
         _pin(GOOD.replace('name = "deep"\npaths = []', 'name = "deep"\npaths = ["src/kernel/"]', 1))
+
+
+def test_an_unmarked_review_with_a_writable_reviews_directory_launches(tmp_path):
+    """Performance pass of the lineage rule (2026-12-06): a scope variable set only for pinned kinds aborted every
+    unmarked or older-kind dispatch under `set -u` after its transcript was opened and before the reviewer ran."""
+    import os
+    import subprocess
+    fake = tmp_path / "companion.js"
+    fake.write_text("process.stdout.write('fine');\n")
+    reviews = tmp_path / "reviews"
+    env = {**os.environ, "CODEX_COMPANION_PATH": str(fake), "CODEX_REVIEWS_DIR": str(reviews),
+           "CODEX_OUTAGE_OVERRIDE": "1", "TMPDIR": str(tmp_path)}
+    done = subprocess.run(["bash", str(REPO / "scripts/codex-dispatch.sh"), "plain review, no marker"],
+                          capture_output=True, text=True, timeout=60, cwd=str(_fixture_repo(tmp_path)), env=env)
+    assert done.returncode == 0, done.stderr[-800:]
+    assert "unbound variable" not in done.stderr and list(reviews.glob("*.done")), done.stderr[-800:]

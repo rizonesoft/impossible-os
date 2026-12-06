@@ -205,9 +205,23 @@ def _clean_candidate(root, receipt):
     return receipt.get("worktree_sha256") == review_pin.CLEAN_WORKTREE
 
 
-def sort_digest(findings):
-    """A short digest of a finding set's titles: binds a recorded smart exit to exactly the set it judged."""
-    return hashlib.sha1("\n".join(sorted(f[0].lower() for f in findings)).encode("utf-8")).hexdigest()[:12]
+def sort_digest(findings, context=()):
+    """A short digest that binds a recorded smart exit to exactly what the judge saw: each finding's title, level,
+    location and body, and the decision context (review_gates.exit_context: the section's text and its answers),
+    the recorded verdict line itself left out. A change to any of them asks the judge again."""
+    parts = sorted("\x1f".join((f[0].lower(), f[1], f[4], f[5])) for f in findings)
+    for item in context or ():
+        # Blank lines do not count either: the filer writes the verdict with a blank line before it.
+        text = "\n".join(line.rstrip() for line in str(item.get("text", "")).splitlines()
+                         if line.strip() and not line.startswith(SORTED))
+        parts.append("\x1e".join((str(item.get("source", "")).split(":")[0], text)))
+    return hashlib.sha1("\n".join(parts).encode("utf-8")).hexdigest()[:12]
+
+
+def exit_digest(root, todo, section, findings, read=None):
+    """sort_digest under the section's decision context as `read` gives the files (default: the working tree;
+    the stamp gate reads the index)."""
+    return sort_digest(findings, review_gates.exit_context(root, todo, section, read))
 
 
 def cap_sort(root, manifest, todo, section, findings, ask=None, parent=None):
@@ -239,7 +253,7 @@ def _cap_sort(root, manifest, todo, section, findings, ask, parent):
         detail = {"todo": todo, "section": section, "findings": [d["title"] for d in sorted_]}
         if mechanics.decide("smart-exit", "cap files nothing: every open finding is nit-picking", detail, root=root):
             return [], (f"{SORTED} the judge rated all {len(findings)} findings open at the cap nit-picking "
-                        f"(digest {sort_digest(findings)}), so none is filed.")
+                        f"(digest {sort_digest(findings, context)}), so none is filed.")
     if parent is not None:
         fixed = in_fix_lines(root, manifest, todo, section, findings)
         if 2 * len(fixed) > len(findings) and mechanics.decide(
@@ -263,7 +277,10 @@ def smart_exit_recorded(root, todo, section, findings):
     except OSError:
         return False
     own = next(((s, e) for k, s, e in _bounds(lines) if str(k) == str(int(section))), None)
-    want = f"(digest {sort_digest(findings)})"
+    try:
+        want = f"(digest {exit_digest(root, todo, section, findings)})"
+    except Exception:  # noqa: BLE001  fail-direction: an unread context is no recorded exit, the judge is asked
+        return False
     return own is not None and any(b.startswith(SORTED) and want in b for b in lines[own[0]:own[1]])
 
 

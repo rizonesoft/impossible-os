@@ -1323,7 +1323,7 @@ def test_an_exhausted_stamp_owes_no_follow_up_once_nothing_is_open_or_the_lineag
     monkeypatch.setattr(review_spawn, "lineage_verdict", lambda lines, n, f, deep=False, load=None: (f, None))
     monkeypatch.setattr(review_spawn, "cap_findings", lambda *a: [p2])
     todo = root / TODO
-    note = f"{review_spawn.SORTED} all nit (digest {review_spawn.sort_digest([p2])}), so none is filed."
+    note = f"{review_spawn.SORTED} all nit (digest {review_spawn.exit_digest(root, TODO, '7', [p2])}), so none is filed."
     todo.write_text(todo.read_text().replace("- [x] item\n", "- [x] item\n\n" + note + "\n", 1))
     _git(root, "add", "-A")
     gate._STAGED_CACHE.clear()
