@@ -180,6 +180,8 @@ def four_repo(tmp_path, monkeypatch):
         (REPO / "scripts" / "bounded_run.py", "scripts/bounded_run.py"),
         # review_pin's receipt predicate reads it (the handoff's section-start lookup).
         (REPO / "scripts" / "overnight" / "review_result.py", "scripts/overnight/review_result.py"),
+        # review_pin reads the never-narrow path list (DEEP_PATHS) from it.
+        (REPO / "scripts" / "overnight" / "verify_tier.py", "scripts/overnight/verify_tier.py"),
     ):
         (primary / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(src, primary / rel)
