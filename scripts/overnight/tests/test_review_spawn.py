@@ -1079,14 +1079,15 @@ def test_the_dispatcher_counts_settled_code_by_the_narrowing_verdict_and_notes_f
     raw tier, and every pass of a review follow-up carries its recheck note."""
     text = (SCRIPTS / "codex-dispatch.sh").read_text()
     assert '$([ "$SECTION_DEEP" = "1" ] && echo --deep)' not in text
-    assert text.count('$([ "$COUNT_DEEP" = "1" ] && echo --deep)') == 3
+    assert text.count('$([ "$COUNT_DEEP" = "1" ] && echo --deep)') == 2
     assert 'review_gates.py" narrow' in text and '[ "$NARROW" = "narrow" ] || COUNT_DEEP=1' in text
     assert '--follow-up "$TODO_PATH" "$SECTION"' in text
-    # The judge is asked only where the pass is scoped, and only once the receipts admit the pass.
-    body = text[text.index("judge_scope() {"):text.index("\n    }\n", text.index("judge_scope() {"))]
-    assert body.index("--pass-allowed") < body.index('review_gates.py" narrow')
-    assert text.count('judge_scope "') == 2
-    assert text.index('judge_scope "$FIX_FROM"') > text.index("judge_scope() {")
+    # The judge is asked only once the locked admission (lane, tier, cap) has passed, and only for a scoped pass,
+    # whose paragraph waits as a mark in the prompt until then.
+    admitted = text.index("the section's pass spend could not be read from the reviews manifest (reason above)\"; exit 2")
+    assert text.index('review_gates.py" narrow') > admitted
+    assert text.index('PROMPT="${PROMPT/"$SCOPE_MARK"/"$SCOPE_PARA"}"') > admitted
+    assert text.count("$SCOPE_MARK") == 3
 
 
 
@@ -1277,7 +1278,31 @@ def test_a_cap_retry_over_a_filed_set_asks_the_judge_nothing(repo, monkeypatch):
 
 def test_the_lineage_walk_scans_each_file_once(monkeypatch):
     lines = _lineage_todo([10, 9, 9, 9]).splitlines()
-    real, scans = rs.todo_fence.scan_text, []
-    monkeypatch.setattr(rs.todo_fence, "scan_text", lambda t: scans.append(1) or real(t))
+    scans = []
+    for name in ("scan_text", "fence_scan"):                 # every entry point to the fence scanner
+        real = getattr(rs.todo_fence, name)
+        monkeypatch.setattr(rs.todo_fence, name, lambda t, real=real: scans.append(1) or real(t))
     assert len(rs.generations(lines, 5)) == 4
     assert len(scans) == 1
+
+
+
+def test_a_cap_retry_after_an_acting_smart_exit_asks_the_judge_nothing(repo, monkeypatch):
+    root, receipt = repo
+    perf = "Findings:\n- [high] P2: The log is copied on every call (src/a.c:3)\nHIGHEST: P2\n"
+    (root / "manifest.jsonl").write_text(receipt("performance", perf) + "\n")
+    found = rs.cap_findings(root / "manifest.jsonl", TODO, "4")
+    note = f"{rs.SORTED} the judge rated all 1 findings nit-picking (digest {rs.sort_digest(found)}), so none is filed."
+    (root / TODO).write_text(_todo().replace("## 4. ", "## 4. ", 1))
+    text = (root / TODO).read_text()
+    i = text.index("## 4.")
+    j = text.index("\n", i)
+    (root / TODO).write_text(text[:j + 1] + "\n" + note + "\n" + text[j + 1:])
+    monkeypatch.setattr(rs.mechanics, "may_act", lambda use, root=None: use == "smart-exit")
+    monkeypatch.setattr(rs, "cap_sort", lambda *a, **k: (_ for _ in ()).throw(AssertionError("judged again")))
+    before = (root / TODO).read_text()
+    assert _run(root, "--cap") == 0
+    assert (root / TODO).read_text() == before
+    monkeypatch.setattr(rs.mechanics, "may_act", lambda use, root=None: False)     # report-only: judged as before
+    with pytest.raises(AssertionError):
+        _run(root, "--cap")

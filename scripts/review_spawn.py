@@ -253,6 +253,20 @@ def _cap_sort(root, manifest, todo, section, findings, ask, parent):
     return findings, None
 
 
+def smart_exit_recorded(root, todo, section, findings):
+    """Whether the section records the judge's all-nit verdict on exactly this open set (its digest), none a P1,
+    while the smart-exit use acts: a retry then asks the judge nothing (the stamp gate reads the same note)."""
+    if any(f[1] == "P1" for f in findings) or not mechanics.may_act("smart-exit", root=root):
+        return False
+    try:
+        lines = (pathlib.Path(root) / todo).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    own = next(((s, e) for k, s, e in _bounds(lines) if str(k) == str(int(section))), None)
+    want = f"(digest {sort_digest(findings)})"
+    return own is not None and any(b.startswith(SORTED) and want in b for b in lines[own[0]:own[1]])
+
+
 def section_deep(root, manifest, todo, section):
     """Whether the section is on the deep tier (DEEP_PATHS, read through the review pin's own rule): its lineage
     then has the longer allowance. A pin that cannot be read gives the longer allowance (it files more)."""
@@ -359,7 +373,8 @@ def generations(lines, n, load=None):
     while (cur, k) not in seen:
         seen.add((cur, k))
         if scanned is None:                    # once per file visited, not per ancestor
-            scanned = ({j: (s, e) for j, s, e in _bounds(lines)}, todo_fence.scan_text("\n".join(lines)).mask)
+            mask = todo_fence.fence_scan(lines).mask
+            scanned = ({j: (s, e) for j, s, e in _bounds(lines, mask)}, mask)
         bounds, mask = scanned
         if k not in bounds:
             break
@@ -404,17 +419,18 @@ def lineage_verdict(lines, n, findings, deep=False, load=None):
     return kept, note
 
 
-def _heads(lines):
+def _heads(lines, mask=None):
     """[(index, classified heading or None)] for every `## ` boundary line outside a code fence or comment, by the
-    shared rule (todo_fence.is_h2 / classify_heading), which a fenced `## 3.` never satisfies."""
-    scan = todo_fence.fence_scan(lines)
-    return [(i, todo_fence.classify_heading(line)) for i, (line, masked) in enumerate(zip(lines, scan.mask))
+    shared rule (todo_fence.is_h2 / classify_heading), which a fenced `## 3.` never satisfies. `mask` is the
+    file's fence mask when the caller already has it."""
+    mask = mask if mask is not None else todo_fence.fence_scan(lines).mask
+    return [(i, todo_fence.classify_heading(line)) for i, (line, masked) in enumerate(zip(lines, mask))
             if not masked and todo_fence.is_h2(line)]
 
 
-def _bounds(lines):
+def _bounds(lines, mask=None):
     """[(number, start, end)] of every numbered section, end exclusive at the next boundary heading."""
-    heads = _heads(lines)
+    heads = _heads(lines, mask)
     out = []
     for k, (i, head) in enumerate(heads):
         if head.kind == "ok":
@@ -1117,6 +1133,9 @@ def main(argv=None):
         elif a.cap:
             findings = cap_findings(a.manifest, a.todo, a.section)
             sorted_note = None
+            if findings and smart_exit_recorded(a.root, a.todo, a.section, findings):
+                print("review_spawn: the smart exit recorded for exactly this open set stands; nothing to file")
+                return 0
             deep = section_deep(a.root, a.manifest, a.todo, a.section) if findings else False
             # A retry over a set already filed, or one the filer would not take, asks the judge nothing: its
             # answer cannot change the filing (performance pass of section 9).
