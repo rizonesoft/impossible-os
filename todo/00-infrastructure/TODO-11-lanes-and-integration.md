@@ -807,53 +807,66 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 > - Push: `flock` on `push.lock` in the bus directory, `git push origin <candidate>:main` through the candidate's pre-push gates; a non-fast-forward requeues, refetches and rebuilds the same handoffs, at most three times.
 > - CI is polled by the journal's commit; still running keeps the journal. Green: per member, on the pinned fetched tip, its recorded picks are classed all live, all reverted or mixed, and its stamp is intact only when the section's box, `Verified:` and `Quality reviewed:` lines equal the journaled stamp text. All live and intact: `integrate-done --main-ref refs/remotes/origin/main`. All reverted and the stamp gone: rejected with stage `reverted` and a fix request. Anything else keeps its claim, is held in the journal with the surviving and reverted commits, and is reported to the watcher, since the runner's intent is not knowable; a held member never blocks a new batch, and the other members finish; a fetch or read failure keeps the journal for the next cycle. Red, batch or solo: one revert of the batch on the fresh tip under the push lock, journaled and pushed; then a batch is requeued solo and a solo handoff is `integrate-reject --stage ci --main-ref --rolled-back <revert>`, which checks that the revert undoes the recorded range on the pinned tip. A revert that conflicts holds the journal, tells the watcher, and refuses new batches.
 
-- [ ] A crash after push leaves no resumable batch decision
+- [x] A crash after push leaves no resumable batch decision
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:799-800`
   - Recommendation: Persist the integrator-owned batch, base, candidate SHA and intended push or revert SHA before the remote operation. On restart, reconcile remote history and resume CI or outstanding member transitions idempotently before selecting ready work. Leave runner-owned integrations alone.
-- [ ] A runner push during CI defeats exact-tip completion and rollback
+  - Fixed in the plan (fourth revision): the attempt journal is written before every remote step, and a start reconciles it from fetched main before any reset or pick.
+- [x] A runner push during CI defeats exact-tip completion and rollback
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:799-800`
   - Recommendation: Poll CI by the recorded batch SHA and persist pending or unknown results for retry. On green, verify that the tested landing remains effective on refreshed main. On red, revert only the recorded batch on the latest tip under the push lock, and preserve a recoverable state if that revert conflicts.
-- [ ] A red solo handoff is published repeatedly
+  - Fixed in the plan (fourth revision): CI is polled by the journal's commit; green classes each member on the pinned fetched tip; red reverts the recorded batch on the fresh tip under the push lock.
+- [x] A red solo handoff is published repeatedly
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:800`
   - Recommendation: Define a terminal outcome for confirmed red CI on a singleton. After verifying the revert, issue a fix request with the tested SHA and CI artifact. Test a handoff that passes the local tier and fails CI both in the batch and alone.
+  - Fixed in the plan (fourth revision): a red solo handoff is reverted, then `integrate-reject --stage ci --rolled-back`, which is terminal.
 
-- [ ] A journal phase does not resolve a partially completed operation
+- [x] A journal phase does not resolve a partially completed operation
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:798-801`
   - Recommendation: On resume, fetch main and reconcile the intended push or revert SHA against its history. Reconcile each journaled member against its bus state and expected placement before applying its next transition. Test a kill immediately after remote acceptance and another between two members' completions.
-- [ ] A red singleton is rejected before its published change is reverted
+  - Fixed in the plan (fourth revision): a push or revert is decided from fetched main's history, and each journaled member is reconciled against its bus state before its next transition.
+- [x] A red singleton is rejected before its published change is reverted
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:801`
   - Recommendation: Use the same journaled, verified remote revert for every confirmed red landing. After rollback, requeue a multi-member batch for solo runs or reject a singleton with its tested SHA and CI artifact. Keep a conflicting singleton revert in the recoverable reverting state.
-- [ ] A later tip can contain the tested commit after reverting its work
+  - Fixed in the plan (fourth revision): every red landing is reverted first, journaled and pushed; the reject checks that the revert undoes the recorded range; a conflicting revert holds the journal.
+- [x] A later tip can contain the tested commit after reverting its work
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:801`
   - Recommendation: Refresh the published ref, pin its tip, and run the existing change-survival verification against that tip for each member. Cover both an unrelated runner commit and a runner revert during CI.
+  - Fixed in the plan (fourth revision): completion classes each member's recorded picks on the pinned fetched tip, not by ancestry of the tested commit.
 
-- [ ] Deferred imports have no runner path under the referenced section
+- [x] Deferred imports have no runner path under the referenced section
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:797`
   - Recommendation: Specify a durable candidate ref and main-owned deferred state. Update section 21 and its checkpoint so a live runner consumes exactly those handoffs, repairs or reviews the verified placement, and completes the stamp.
-- [ ] Skipping a landed member skips the bus's interrupted-completion recovery
+  - Fixed in the plan (fourth revision): a deferral requeues with `route: main`, which the runner's worker-lanes step integrates while the integrator is live (section 21).
+- [x] Skipping a landed member skips the bus's interrupted-completion recovery
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:800`
   - Recommendation: Replay `integrate-done` for landed members with pending notification, or run and verify equivalent bus recovery before clearing the journal. Inject the kill between the handoff and claim writes.
-- [ ] A green CI result has no continuation when the survival check correctly refuses
+  - Fixed in the plan (fourth revision): a member landed with its notification pending has `integrate-done` replayed; only a landed and notified member is skipped.
+- [x] A green CI result has no continuation when the survival check correctly refuses
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:800-802`
   - Recommendation: Define a per-member outcome for a confirmed external revert, distinguish it from a transient verification failure, and complete surviving members independently. Test green CI after a runner reverts one member of a two-member batch.
+  - Fixed in the plan (fourth revision): all reverted is rejected with stage `reverted`; mixed is held with its surviving and reverted commits and reported to the watcher; the other members finish.
 
-- [ ] Completion verifies the worker picks but can miss a reverted stamp
+- [x] Completion verifies the worker picks but can miss a reverted stamp
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:802`
   - Recommendation: Journal each member's stamp alongside its pick range. On the pinned published tip, verify both the worker change and the section's stamped state. Define how a partial revert is reconciled before releasing the claim or returning the section to its worker.
-- [ ] A failed shadow report can block recovery of an accepted push
+  - Fixed in the plan (fourth revision): the journal keeps each member's stamp text, and completion requires the box, `Verified:` and `Quality reviewed:` lines to equal it on the pinned tip.
+- [x] A failed shadow report can block recovery of an accepted push
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:794-796`
   - Recommendation: Under the instance lock, resume any existing journal through its CI decision and bus transitions first. Apply the shadow-report gate when admitting a new batch.
+  - Fixed in the plan (fourth revision): `land` resumes any journal through its CI decision and bus transitions first; `report` gates only a new batch.
 - [x] Section 21 still directs the live runner to skip deferred handoffs
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:798`
   - Recommendation: Update section 21's item and checkpoint to cover a live integrator with one ordinary ready handoff and one routed to main. Require the runner to consume the deferred handoff and leave the ordinary one for the integrator.
   - Fixed in the plan: section 21's worker-lanes item and checkpoint take `route: main` handoffs while the integrator is live.
 
-- [ ] A checked box can outlive the receipt evidence it certifies
+- [x] A checked box can outlive the receipt evidence it certifies
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:802`
   - Recommendation: Verify the section's `Verified:` and `Quality reviewed:` evidence against the journaled stamp on the same pinned tip as the box. Exercise a later edit that replaces one receipt citation while leaving the box checked.
-- [ ] A partly reverted pick range has no completion outcome
+  - Fixed in the plan (fourth revision): the stamp is intact only when the box and both stamp lines equal the journaled stamp text on the pinned tip.
+- [x] A partly reverted pick range has no completion outcome
   - P2, plan pass at `2d3e00b85`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:802`
   - Recommendation: Classify the recorded picks as all live, all reverted, or mixed. Reject only when all picks and the stamp are reverted. Send a mixed range to the existing watcher path with the surviving and reverted SHAs, retain the claim, and finish unaffected members.
+  - Fixed in the plan (fourth revision): picks are classed all live, all reverted or mixed; mixed keeps its claim, is held in the journal and reported to the watcher, and never blocks a new batch.
 
 ## 25. The integrator names a red batch's culprit and starts with the lanes
 
