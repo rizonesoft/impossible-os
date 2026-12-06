@@ -27,6 +27,10 @@ dependency cycle fails --check outright, because none of its members can ever
 be built; --cycles lists the edges, and the fix is in the Depends On cells of
 the Implementation Order tables.
 
+Pin rule, enforced by --check: the rows on the plan's `> **Pinned first:**`
+line come before every other open row of Phase 1 and later until each is
+done.
+
 Needs: what a section cannot finish without, from a closed list (NEEDS below).
 It is a label and never holds a section back: the run builds every section,
 proves what the emulators can prove, and parks only the one check that needs
@@ -602,6 +606,39 @@ def order_problems(plan: Plan, sections: dict) -> list:
     return out
 
 
+# A plan line naming rows that lead the product phases until they are done (operator, 2026-12-06):
+#     > **Pinned first:** `Dnn Tnn <sign>n`, `Dnn Tnn <sign>m`
+# The refs live in the plan, not here, so a renumbering is one edit to the file that owns the order.
+PINNED_RE = re.compile(r"^> \*\*Pinned first:\*\*(?P<refs>.*)$")
+
+
+def pinned_refs(plan: Plan) -> list:
+    out = []
+    for line in plan.lines:
+        m = PINNED_RE.match(line)
+        if m:
+            out += re.findall(REF_PATTERN, m.group("refs"))
+    return out
+
+
+def pinned_problems(plan: Plan, sections: dict) -> list:
+    """A pinned ref that names no section, or an open product row (Phase 1 or later) before an open pinned row."""
+    pinned = pinned_refs(plan)
+    out = [f"the Pinned first line names {r}, which is no section: correct the line" for r in pinned if r not in sections]
+    open_pins = [r for r in pinned if r in sections and sections[r].box != "x" and r in plan.rows]
+    if not open_pins:
+        return out
+    last = max(plan.rows[r] for r in open_pins)
+    ahead = [r for r, i in plan.rows.items() if i < last and r not in pinned and plan.phase_of[r] >= 1
+             and r in sections and sections[r].box != "x"]
+    if ahead:
+        shown = ", ".join(sorted(ahead, key=plan.rows.get)[:5]) + (" and more" if len(ahead) > 5 else "")
+        out.append(f"{', '.join(open_pins)} lead the product phases until done (the plan's Pinned first line), "
+                   f"but {len(ahead)} open product row(s) sit before them: {shown}. Move the pinned rows to the "
+                   "top of the first product phase")
+    return out
+
+
 LABEL_RE = re.compile(SIGN + r"\s?(\d+)\b")
 
 
@@ -817,7 +854,7 @@ def main(argv=None) -> int:
         if args.sync or args.check:
             new, notes = synced_text(text, sections)
             new = aligned(new)
-            problems = needs_problems(sections) + label_problems(sections) + self_problems(sections) + dead_problems(sections) + cycle_problems(sections) + order_problems(Plan(new), sections)
+            problems = needs_problems(sections) + label_problems(sections) + self_problems(sections) + dead_problems(sections) + cycle_problems(sections) + order_problems(Plan(new), sections) + pinned_problems(Plan(new), sections)
             if args.sync:
                 if new != text:
                     write_atomic(path, new, text)
