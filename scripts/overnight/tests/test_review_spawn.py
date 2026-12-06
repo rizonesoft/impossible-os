@@ -1262,6 +1262,37 @@ def test_a_joined_child_that_closed_before_the_lock_decides_the_lineage_again(re
     assert locked and "ended" in msg and rs.ENDED in (root / TODO).read_text() and not (root / SUCC).exists()
 
 
+def test_a_joined_child_gone_from_a_full_successor_decides_the_lineage_again(repo, monkeypatch):
+    """Reconciliation pass of the lineage rule: the sole successor is full and the joined child closed before the
+    capacity search; the filer decides again and records the end instead of asking for another successor."""
+    root, receipt = repo
+    _full(root, receipt)
+    monkeypatch.setattr(rs, "_next_in", lambda text: rs.HARD_CAP + 1)    # the successor has no room
+    (root / SUCC).write_text("# full\n")
+    real_follow, seen = rs._continued_follow_up, []
+
+    def stale(*a):
+        seen.append(1)
+        return len(seen) == 1 or real_follow(*a)
+    monkeypatch.setattr(rs, "_continued_follow_up", stale)
+    monkeypatch.setattr(rs, "lineage_verdict", lambda *a, **k: ([], rs.ENDED + " at its allowance"))
+    msg = rs.file_findings(str(root), TODO, "4", [_f("A new leak")], "cap")
+    assert "ended" in msg and rs.ENDED in (root / TODO).read_text()
+
+
+def test_a_gap_into_its_own_open_section_reads_no_continuation(repo):
+    """Reconciliation pass of the lineage rule: gaps of an unstamped section go into it; an unreadable declared
+    successor does not stop them."""
+    root, receipt = repo
+    _full(root, receipt)
+    (root / SUCC).write_bytes(b"\xff\xfe not utf-8\n")
+    log = root / "gap.out"
+    log.write_text("[codex] noise\n" + rp.REVIEW_HEADER + "\n\nFindings:\n- [high] P2: A local gap (src/a.c:1)\n"
+                   "HIGHEST: P2\n")
+    assert _run(root, "--gaps", "completion", "--transcript", str(log), "--head", "a" * 40) == 0
+    assert "- [ ] A local gap" in (root / TODO).read_text()
+
+
 def test_gaps_of_a_stamped_section_end_a_lineage_that_stopped_shrinking(repo):
     """Completion pass of the lineage rule: gaps of a stamped section create a follow-up, a generation like any
     other, so a lineage of 10, 9, 9 records its end and files only the P1 (no end was recorded before)."""

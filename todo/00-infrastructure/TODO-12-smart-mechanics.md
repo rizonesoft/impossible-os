@@ -415,6 +415,19 @@ Section 5 built the sort and its `smart-exit` use (`scripts/review_gates.py` `cl
   - Recommendation: Preserve each excerpt’s actual source and line range. If showing enough evidence would require sending a whole file, keep full scope. Exercise the real request validator in the regression.
   - Fixed: new files are no longer shown at all, so no whole file reaches the judge; their presence keeps the full scope.
 
+- [x] Staging a new file bypasses the whole-file restriction
+  - P2, reconciliation pass at `06b0ad8e5`, `scripts/review_gates.py:1181-1191`
+  - Recommendation: Detect additions in each Git layer before submitting evidence. Also withhold patches that reproduce an entire source file, including deletions. Test a real staged addition and a committed addition, asserting that neither calls the judge.
+  - Fixed: the evidence is replaced rather than patched: only in-place edits of tracked text files are shown, as changed lines with no context, and a file missing on one side or whose every line is in the diff (in any layer) keeps the full scope; tested on a real repository.
+- [x] A full successor can prevent the promised lineage retry
+  - P2, reconciliation pass at `06b0ad8e5`, `scripts/review_spawn.py:914-928`
+  - Recommendation: Carry the observed successor path into `_overflow()` and recheck that child under its lock before searching for capacity. Test a sole, full successor whose last child closes between observation and filing, and assert that the parent records the lineage end.
+  - Fixed: a joined filing that finds no open child in the continuation re-decides (`_Rejoin`) before the capacity search, so a full sole successor records the lineage end instead of refusing.
+- [x] An unreadable continuation now blocks local gap filing
+  - P2, reconciliation pass at `06b0ad8e5`, `scripts/review_spawn.py:1078-1081`
+  - Recommendation: Skip the continuation lookup when `into_section` is true. Add a regression that files a gap into an open parent with an unreadable declared successor and verifies the item in the parent.
+  - Fixed: a filing into the section itself reads no continuation.
+
 ## 10. Section 5's open findings
 
 > **Spawned-by:** section 5 (review)

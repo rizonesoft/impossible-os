@@ -1687,7 +1687,7 @@ def test_narrowing_is_judged_only_once_its_use_acts_and_a_failure_keeps_the_full
             return answer if answer is None or kw["accept"](answer) else None
         return _ask
     monkeypatch.setattr(g, "section_text", lambda root, todo, section: g.mechanics.excerpt("s", "## 9. Nine"))
-    monkeypatch.setattr(g, "git", lambda root, *a, **k: "" if "ls-files" in a else "+++ b/src/a.c\n+x\n")
+    monkeypatch.setattr(g, "_narrow_evidence", lambda root, a, b: "+++ b/src/a.c\n+x\n")
     monkeypatch.setattr(g.mechanics, "may_act", lambda use, root=None: False)
     assert g.narrow("round", TODO, 9, tmp_path, "a" * 40, "b" * 40, ask=ask(None)) is True and asked == []
     monkeypatch.setattr(g.mechanics, "may_act", lambda use, root=None: use == "narrow-scope")
@@ -1696,6 +1696,42 @@ def test_narrowing_is_judged_only_once_its_use_acts_and_a_failure_keeps_the_full
     assert not g.narrow("round", TODO, 9, tmp_path, "a" * 40, "b" * 40, ask=ask(None))
     assert asked == ["narrow-scope"] * 3
 
+
+
+def test_narrowing_shows_only_in_place_edits_and_never_a_whole_file(tmp_path):
+    """Reconciliation passes of the lineage rule: in a real repository, only an in-place edit of a tracked text
+    file is shown (its changed lines, no context); an added, deleted or binary file, an untracked file, a staged
+    or committed addition, and an edit that rewrites every line keep the full scope."""
+    def run(*a):
+        subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, timeout=60)
+
+    def commit(msg):
+        run("add", "-A")
+        run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", msg)
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True,
+                              timeout=60).stdout.strip()
+    run("init", "-q")
+    (tmp_path / "big.c").write_text("".join("line %d\n" % i for i in range(40)))
+    (tmp_path / "small.c").write_text("one\ntwo\n")
+    base = commit("base")
+    (tmp_path / "big.c").write_text((tmp_path / "big.c").read_text().replace("line 20\n", "line twenty\n"))
+    head = commit("edit")
+    shown = g._narrow_evidence(tmp_path, base, head)
+    assert shown and "+line twenty" in shown and "\n line 19" not in shown  # changed lines only, no context
+    (tmp_path / "new.c").write_text("int fresh;\n")
+    assert g._narrow_evidence(tmp_path, base, head) is None                 # untracked
+    run("add", "new.c")
+    assert g._narrow_evidence(tmp_path, base, head) is None                 # staged addition
+    added = commit("add")
+    assert g._narrow_evidence(tmp_path, base, added) is None                # committed addition
+    run("rm", "-q", "new.c")
+    gone = commit("delete")
+    assert g._narrow_evidence(tmp_path, added, gone) is None                # deletion
+    (tmp_path / "small.c").write_text("uno\ndos\n")
+    assert g._narrow_evidence(tmp_path, base, head) is None                 # every line rewritten
+    run("checkout", "-q", "--", "small.c")
+    (tmp_path / "big.c").write_bytes(b"\x00\x01binary\n")
+    assert g._narrow_evidence(tmp_path, base, head) is None                 # binary
 
 
 def test_an_ended_lineage_admits_no_redesign(tmp_path):
@@ -1708,7 +1744,7 @@ def test_an_ended_lineage_admits_no_redesign(tmp_path):
     assert g.lineage_ended(tmp_path, TODO, 9) and not g.lineage_ended(tmp_path, TODO, 10)
 
 
-def test_the_narrowing_judge_sees_every_layer_and_too_much_keeps_the_full_scope(tmp_path, monkeypatch):
+def test_unshowable_or_oversized_evidence_keeps_the_full_scope_without_a_judge(tmp_path, monkeypatch):
     shown = []
 
     def ask(use, question, evidence, schema, **kw):
@@ -1716,32 +1752,12 @@ def test_the_narrowing_judge_sees_every_layer_and_too_much_keeps_the_full_scope(
         return {"narrow": True, "reason": "x"}
     monkeypatch.setattr(g, "section_text", lambda root, todo, section: g.mechanics.excerpt("s", "## 9. Nine"))
     monkeypatch.setattr(g.mechanics, "may_act", lambda use, root=None: True)
-    layers = {"a..b": "--- a/src/a.c\n-    return 0;\n+    return 1;\n", "--cached": "+++ b/src/b.h\n+int shared;\n",
-              "plain": "+++ b/src/c.c\n+    x++;\n", "ls-files": ""}
-
-    def git(root, *args, **k):
-        if "diff" in args and "-U3" not in args:
-            return None                                  # only changed lines are evidence, never a diffstat
-        key = "a..b" if "a..b" in args else "--cached" if "--cached" in args else \
-            "ls-files" if "ls-files" in args else "plain"
-        return layers[key]
-    monkeypatch.setattr(g, "git", git)
-    assert g.narrow("round", TODO, 9, tmp_path, "a", "b", ask=ask)
-    text = str(shown[0])
-    # The changed lines themselves, not a diffstat: a local edit and a contract change look alike in a stat.
-    assert all(x in text for x in ("return 1;", "int shared;", "x++;"))
-    # What cannot be shown as changed lines keeps the full scope and asks no judge: a new file (its whole
-    # content, which never goes to the judge; a link could even point outside the checkout) and a binary change.
-    (tmp_path / "secret").write_text("private\n")
-    (tmp_path / "link.c").symlink_to(tmp_path / "secret")
-    layers["ls-files"] = "link.c\0"
-    assert not g.narrow("round", TODO, 9, tmp_path, "a", "b", ask=ask) and len(shown) == 1
-    layers["ls-files"] = ""
-    layers["plain"] = "diff --git a/f.ttf b/f.ttf\nBinary files a/f.ttf and b/f.ttf differ\n"
-    assert not g.narrow("round", TODO, 9, tmp_path, "a", "b", ask=ask) and len(shown) == 1
-    layers["plain"] = " src/c.c | 1 +\n" * 5000
-    assert not g.narrow("round", TODO, 9, tmp_path, "a", "b", ask=ask) and len(shown) == 1
-
+    evidence = {"v": "@@ -3 +3 @@\n-    return 0;\n+    return 1;\n"}
+    monkeypatch.setattr(g, "_narrow_evidence", lambda root, a, b: evidence["v"])
+    assert g.narrow("round", TODO, 9, tmp_path, "a", "b", ask=ask) and "return 1;" in str(shown[0])
+    for v in (None, "", "+x\n" * 5000):                 # unshowable, nothing changed, more than fits
+        evidence["v"] = v
+        assert not g.narrow("round", TODO, 9, tmp_path, "a", "b", ask=ask) and len(shown) == 1
 
 
 def test_the_stop_ledger_keeps_the_strongest_level_in_either_order(tmp_path):

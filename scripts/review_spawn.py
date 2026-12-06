@@ -915,6 +915,8 @@ def _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry
     target = next((cp for cp, _t, _l, ok in succ
                    if ok and _spawned_here(cp.read_text(encoding="utf-8").splitlines(), n, todo)), None)
     title = ""
+    if target is None and joined:
+        raise _Rejoin()                              # the child this filing counted as joined closed meanwhile
     if target is None:
         for cp, declared, _l, ok in succ:
             # The same next number the locked allocation computes: headings and moved (reserved) numbers alike.
@@ -1077,8 +1079,8 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run, deep=False)
     recorded = any(b.startswith(ENDED) for b in lines[own[0]:own[1]])
     # One read of the continuation decides both whether this filing joins an open follow-up there (no new
     # generation) and where it goes; the successor's lock rechecks it (_overflow raises _Rejoin).
-    continued = not follow and _continued_follow_up(path, todo, before, n)
-    joined = continued and not into_section
+    continued = not follow and not into_section and _continued_follow_up(path, todo, before, n)
+    joined = continued
     if not into_section and recorded:
         # The lineage already ended here: any filing past the section (a cap, a stop, or gaps of a stamped
         # section) adds only what the end keeps (a P1), wherever its terminal follow-up is or whether there is

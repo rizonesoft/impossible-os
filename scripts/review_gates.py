@@ -1165,6 +1165,62 @@ NARROW_QUESTION = ("A convergent code review pass of this roadmap section review
                    "false when a P2 in the settled code could follow from these fixes. reason: one sentence.")
 
 
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
+def _numstat(root, *args):
+    """{path: (added, deleted)} of one `git diff --numstat -z`, a binary file as (None, None); None when git fails."""
+    out = git(root, "diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", *args)
+    if out is None:
+        return None
+    found = {}
+    for rec in out.split("\0"):
+        if rec.count("\t") >= 2:
+            a, d, path = rec.split("\t", 2)
+            found[path] = (None, None) if a == "-" or d == "-" else (int(a), int(d))
+    return found
+
+
+def _narrow_evidence(root, fix_from, head):
+    """The changed lines of the fix range in every layer the dispatcher shows the reviewer (the commits, the index,
+    the working files), with no context lines, or None when they cannot be shown without a whole file (the judge
+    never receives one, mechanics.check_request) or cannot be read; None keeps the full scope without asking.
+    Only an in-place edit of a tracked text file can be shown: a new or deleted file (renames count as both), a
+    binary change, an untracked file, and an edit whose changed lines are every line of the file before or after
+    it (a rewrite, or a whole small file) all keep the full scope. Reconciliation passes of the lineage rule,
+    2026-12-06: each narrower rule before this one leaked some file whole."""
+    if git(root, "ls-files", "--others", "--exclude-standard", "-z") != "":
+        return None
+    layers = [(("%s..%s" % (fix_from, head),), fix_from, head), (("--cached", head), head, "--cached"),
+              ((), "--cached", "")]
+
+    def lines_at(spec, paths):
+        # Each changed file's whole line count at one side: the diff of the empty tree to that revision, the
+        # index or the working tree, limited to the changed paths.
+        args = ("--cached", EMPTY_TREE) if spec == "--cached" else (EMPTY_TREE,) if spec == "" else (EMPTY_TREE, spec)
+        return _numstat(root, *args, "--", *paths)
+    shown = []
+    for args, old, new in layers:
+        changed = _numstat(root, *args)
+        if changed is None:
+            return None
+        paths = sorted(changed)
+        before, after = (lines_at(old, paths), lines_at(new, paths)) if paths else ({}, {})
+        if before is None or after is None:
+            return None
+        for path, (added, deleted) in changed.items():
+            # A file missing on one side was added or deleted, shown only whole.
+            if added is None or path not in before or path not in after:
+                return None
+            if added >= after[path][0] or deleted >= before[path][0]:
+                return None                     # every line of one side is in the diff: a whole file
+        diff = git(root, "diff", "-U0", "--no-renames", "--no-ext-diff", *args)
+        if diff is None:
+            return None
+        shown.append(diff)
+    return "\n".join(p for p in shown if p.strip())
+
+
 def narrow(kind, todo, section, root, fix_from, head, ask=None, deadline=None):
     """Whether a scoped pass outside DEEP_PATHS (the caller never asks for a deep section) may count a finding in
     settled code only as a P1 (operator, 2026-12-05). While the narrow-scope use is report-only, today's rule holds
@@ -1174,16 +1230,8 @@ def narrow(kind, todo, section, root, fix_from, head, ask=None, deadline=None):
     text = section_text(root, todo, section)
     if text is None or not fix_from or not head:
         return False
-    # Every layer the dispatcher shows the reviewer, as changed lines (a diffstat cannot tell a local edit from a
-    # contract change): the commits, the index and the working files. What cannot be shown as changed lines keeps
-    # the full scope without asking: a new file (only its whole content would show it, and no whole file goes to
-    # the judge) and a binary change (git prints only that it differs). Reconciliation pass of the lineage rule.
-    parts = [git(root, "diff", "-U3", "%s..%s" % (fix_from, head)), git(root, "diff", "-U3", "--cached", head),
-             git(root, "diff", "-U3"), git(root, "ls-files", "--others", "--exclude-standard", "-z")]
-    if any(p is None for p in parts) or parts.pop():
-        return False
-    stat = "\n".join(p for p in parts if p.strip())
-    if any(line.startswith(("Binary files ", "GIT binary patch")) for line in stat.splitlines()):
+    stat = _narrow_evidence(root, fix_from, head)
+    if stat is None:
         return False
     if not stat or len(stat) > mechanics.EXCERPT_CHARS:
         return False                           # nothing to judge, or more than the judge can be shown
