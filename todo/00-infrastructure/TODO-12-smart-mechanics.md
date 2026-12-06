@@ -398,6 +398,23 @@ Section 5 built the sort and its `smart-exit` use (`scripts/review_gates.py` `cl
   - Recommendation: Correct the implementation note to say the walk follows a readable sibling and stops when the parent cannot be resolved. Keep the decided thresholds.
   - Fixed: Q113 now says the walk follows a parent into a sibling TODO and stops only where it cannot be resolved or read.
 
+- [x] Narrowing can send an untracked symlink’s target to the judge
+  - P1, reconciliation pass at `65b78aa0f`, `scripts/review_gates.py:1183-1187`
+  - Recommendation: Read entries through the no-follow traversal used by review_candidate. Keep full scope for links and special files, bound regular-file reads before allocation, and test that a link to an external fixture causes no judge call.
+  - Fixed: no file content goes to the judge: any untracked file keeps the full scope without a judge call (the content evidence added in the completion fix is removed).
+- [x] A continuation child can close between the lineage decision and filing
+  - P2, reconciliation pass at `65b78aa0f`, `scripts/review_spawn.py:1077-1081`
+  - Recommendation: Decide whether to join or create using the successor state that will be published. If the locked reread finds the child closed, retry the lineage decision before creating a section. Test a stamp between the initial lookup and the locked reread.
+  - Fixed: one read of the continuation decides joining and routing; when the successor's lock finds the joined child closed, the filer decides again (`_Rejoin`), so the lineage verdict runs.
+- [x] A binary diff marker can authorize narrowing without showing the change
+  - P2, reconciliation pass at `65b78aa0f`, `scripts/review_gates.py:1179-1182`
+  - Recommendation: Detect binary changes in every tracked layer and keep full scope without calling the judge when their content cannot be reviewed. Add a regression with a real tracked binary modification.
+  - Fixed: a binary change in any layer keeps the full scope without a judge call.
+- [x] New-file evidence bypasses the judge’s whole-file restriction
+  - P2, reconciliation pass at `65b78aa0f`, `scripts/review_gates.py:1185-1193`
+  - Recommendation: Preserve each excerpt’s actual source and line range. If showing enough evidence would require sending a whole file, keep full scope. Exercise the real request validator in the regression.
+  - Fixed: new files are no longer shown at all, so no whole file reaches the judge; their presence keeps the full scope.
+
 ## 10. Section 5's open findings
 
 > **Spawned-by:** section 5 (review)

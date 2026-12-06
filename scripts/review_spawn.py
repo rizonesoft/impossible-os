@@ -584,6 +584,11 @@ def _unchecked(lines, ranges):
             for m in [OPEN_ITEM.match(lines[i])] if m}
 
 
+class _Rejoin(Exception):
+    """The open continuation follow-up a filing joined was closed under the successor's lock (file_findings
+    decides again)."""
+
+
 class _Locked:
     """One filer at a time per TODO file: the read, the section number it allocates and the write happen under
     an exclusive lock keyed by the file's real path, so two dispatchers filing for different sections of one TODO
@@ -708,14 +713,6 @@ def _spawned_here(lines, n, todo, open_only=True):
     return [(k, s, e) for k, s, e in _bounds(lines)
             if any(spawn.match(lines[i]) and link in lines[i] and not mask[i] for i in range(s, e))
             and not (open_only and _stamped(lines, k, s, e))]
-
-
-def _continued_open(path, todo, text, n):
-    """Whether a continuation file of `todo` holds an open section its section n spawned (a filing joins it)."""
-    for cp, _t, _l, ok in _successors(path, todo, text):
-        if ok and _spawned_here(cp.read_text(encoding="utf-8").splitlines(), n, todo):
-            return True
-    return False
 
 
 def _continued_items(path, todo, text, n):
@@ -909,7 +906,7 @@ def _next_number(domain):
         next((k for k in range(1, HARD_CAP + 1) if k not in taken), None)
 
 
-def _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry_run, mode="cap"):
+def _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry_run, mode="cap", joined=False):
     """File section n's findings in the file `todo` continues in: the one holding an open follow-up of section n,
     else the first declared successor with room (created at its declared name when it does not exist yet). A full
     file with no declared successor is refused (exit 4): the successor is named by a person or writer with a
@@ -959,6 +956,8 @@ def _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry
             k, s, e = wait[-1]
             _insert_items(clines, s, e, items)
             where = f"section {k} of {rel} (section {n}'s open follow-up)"
+        elif joined:
+            raise _Rejoin()                          # the child this filing counted as joined closed meanwhile
         else:
             bounds = _bounds(clines)
             number = _next_in("\n".join(clines))
@@ -1026,8 +1025,17 @@ def file_findings(root, todo, section, findings, mode, dry_run=False, deep=False
     """File `findings` for section `section` of `todo`; `deep` is the section's tier (DEEP_PATHS), which gives a
     follow-up lineage its longer allowance."""
     path = pathlib.Path(root) / todo
-    with _Locked(path):
-        msg = _file_locked(root, path, todo, section, findings, mode, dry_run, deep)
+    for attempt in range(3):
+        try:
+            with _Locked(path):
+                msg = _file_locked(root, path, todo, section, findings, mode, dry_run, deep)
+            break
+        except _Rejoin:
+            # The open follow-up this filing joined in a continuation closed before the successor's lock was
+            # taken: decide again from the files as they are now (the lineage verdict then runs).
+            if attempt == 2:
+                raise FileError(f"section {section}'s follow-up in the continuation kept changing while this "
+                                "filing waited; file again")
     if not dry_run:
         _wire(root, todo, path, dry_run)      # after the filer's lock: _wire takes the parent's and the page's own
         _sync(root)
@@ -1067,6 +1075,10 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run, deep=False)
         return "nothing to file: every finding is already an open item"
     noted = False
     recorded = any(b.startswith(ENDED) for b in lines[own[0]:own[1]])
+    # One read of the continuation decides both whether this filing joins an open follow-up there (no new
+    # generation) and where it goes; the successor's lock rechecks it (_overflow raises _Rejoin).
+    continued = not follow and _continued_follow_up(path, todo, before, n)
+    joined = continued and not into_section
     if not into_section and recorded:
         # The lineage already ended here: any filing past the section (a cap, a stop, or gaps of a stamped
         # section) adds only what the end keeps (a P1), wherever its terminal follow-up is or whether there is
@@ -1074,7 +1086,7 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run, deep=False)
         new = [f for f in new if f[1] == "P1"]
         if not new:
             return f"nothing filed: the lineage of section {n} ended, so only a P1 is still filed"
-    elif not follow and not into_section and not _continued_open(path, todo, before, n):
+    elif not follow and not into_section and not joined:
         # A new follow-up is a new generation of the lineage, whichever filing creates it (a cap, a stop, or gaps
         # of a stamped section); joining an open one is not, in this file or a continuation (a stop and a cap
         # filing into the same child are one generation).
@@ -1096,9 +1108,9 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run, deep=False)
         _insert_items(lines, own[0], own[1], items)
         where = f"section {n}"
     elif not follow and (max([k for k, _, _ in bounds] + list(todo_fence.reserved_numbers(before))) + 1 > HARD_CAP
-                         or _continued_follow_up(path, todo, before, n)):
+                         or continued):
         # The file is full, or a follow-up of this section already waits in the file it continues in.
-        msg = _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry_run, mode)
+        msg = _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry_run, mode, joined)
         if noted and not dry_run:
             _publish(path, before, lines)          # the lineage note stays with the section that ended it
         return msg

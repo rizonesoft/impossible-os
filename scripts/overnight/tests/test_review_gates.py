@@ -1717,9 +1717,7 @@ def test_the_narrowing_judge_sees_every_layer_and_too_much_keeps_the_full_scope(
     monkeypatch.setattr(g, "section_text", lambda root, todo, section: g.mechanics.excerpt("s", "## 9. Nine"))
     monkeypatch.setattr(g.mechanics, "may_act", lambda use, root=None: True)
     layers = {"a..b": "--- a/src/a.c\n-    return 0;\n+    return 1;\n", "--cached": "+++ b/src/b.h\n+int shared;\n",
-              "plain": "+++ b/src/c.c\n+    x++;\n", "ls-files": "src/new.c\0"}
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src/new.c").write_text("int fresh_contract(void);\n")
+              "plain": "+++ b/src/c.c\n+    x++;\n", "ls-files": ""}
 
     def git(root, *args, **k):
         if "diff" in args and "-U3" not in args:
@@ -1731,10 +1729,16 @@ def test_the_narrowing_judge_sees_every_layer_and_too_much_keeps_the_full_scope(
     assert g.narrow("round", TODO, 9, tmp_path, "a", "b", ask=ask)
     text = str(shown[0])
     # The changed lines themselves, not a diffstat: a local edit and a contract change look alike in a stat.
-    assert all(x in text for x in ("return 1;", "int shared;", "x++;", "src/new.c", "int fresh_contract(void);"))
-    layers["ls-files"] = "src/gone.c\0"                     # a new file that cannot be shown: full scope
+    assert all(x in text for x in ("return 1;", "int shared;", "x++;"))
+    # What cannot be shown as changed lines keeps the full scope and asks no judge: a new file (its whole
+    # content, which never goes to the judge; a link could even point outside the checkout) and a binary change.
+    (tmp_path / "secret").write_text("private\n")
+    (tmp_path / "link.c").symlink_to(tmp_path / "secret")
+    layers["ls-files"] = "link.c\0"
     assert not g.narrow("round", TODO, 9, tmp_path, "a", "b", ask=ask) and len(shown) == 1
-    layers["ls-files"] = "src/new.c\0"
+    layers["ls-files"] = ""
+    layers["plain"] = "diff --git a/f.ttf b/f.ttf\nBinary files a/f.ttf and b/f.ttf differ\n"
+    assert not g.narrow("round", TODO, 9, tmp_path, "a", "b", ask=ask) and len(shown) == 1
     layers["plain"] = " src/c.c | 1 +\n" * 5000
     assert not g.narrow("round", TODO, 9, tmp_path, "a", "b", ask=ask) and len(shown) == 1
 

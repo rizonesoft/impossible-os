@@ -1234,11 +1234,32 @@ def test_a_filing_into_an_open_child_in_a_continuation_is_no_new_generation(repo
     root, receipt = repo
     _full(root, receipt)
     assert _run(root, "--cap") == 0
-    assert rs._continued_open(root / TODO, TODO, (root / TODO).read_text(), 4)
+    assert rs._continued_follow_up(root / TODO, TODO, (root / TODO).read_text(), 4)
     monkeypatch.setattr(rs, "lineage_verdict", lambda *a, **k: ([], rs.ENDED + " at its allowance"))
     (root / "manifest.jsonl").write_text(receipt("round", ROUND.replace("Allocation failure loops", "A new leak")) + "\n")
     assert _run(root, "--cap") == 0
     assert "- [ ] A new leak" in (root / SUCC).read_text() and rs.ENDED not in (root / TODO).read_text()
+
+
+def test_a_joined_child_that_closed_before_the_lock_decides_the_lineage_again(repo, monkeypatch):
+    """Reconciliation pass of the lineage rule: the continuation was read as holding an open follow-up, which was
+    closed before the successor's lock; the filer decides again (the lineage verdict runs) rather than creating
+    a new follow-up as a joined one."""
+    root, receipt = repo
+    _full(root, receipt)
+    real_follow, real_overflow, locked = rs._continued_follow_up, rs._overflow, []
+
+    def stale(*a):                                   # the open child is seen until the successor's lock is taken
+        return True if not locked else real_follow(*a)
+
+    def overflow(*a, **k):
+        locked.append(1)
+        return real_overflow(*a, **k)
+    monkeypatch.setattr(rs, "_continued_follow_up", stale)
+    monkeypatch.setattr(rs, "_overflow", overflow)
+    monkeypatch.setattr(rs, "lineage_verdict", lambda *a, **k: ([], rs.ENDED + " at its allowance"))
+    msg = rs.file_findings(str(root), TODO, "4", [_f("A new leak")], "cap")
+    assert locked and "ended" in msg and rs.ENDED in (root / TODO).read_text() and not (root / SUCC).exists()
 
 
 def test_gaps_of_a_stamped_section_end_a_lineage_that_stopped_shrinking(repo):
