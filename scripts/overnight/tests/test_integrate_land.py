@@ -6,6 +6,7 @@ the pushed commit, and every member is then landed, rejected or held on a freshl
 batch back in one commit and returns a batch's members to be built alone, or rejects a solo member."""
 import importlib
 import json
+import subprocess
 import sys
 
 import pytest
@@ -21,6 +22,7 @@ class FakeCI:
 
     def __init__(self, *answers, take_rerun=True):
         self.answers, self.seen, self.reruns, self.take_rerun = list(answers), [], [], take_rerun
+        self.befores = []                           # the attempt each re-run request was sent with
 
     def status(self, sha, since):
         self.seen.append(sha)
@@ -34,8 +36,9 @@ class FakeCI:
             return "unknown", {"cancelled": ["build.yml"]}, {"build.yml": [dict(run, conclusion="cancelled")]}
         return "running", {"waiting_on": ["build.yml"]}, {}
 
-    def rerun(self, run_id):
+    def rerun(self, run_id, before=None):
         self.reruns.append(run_id)
+        self.befores.append(before)
         return self.take_rerun
 
     def attempt(self, run_id):
@@ -269,7 +272,8 @@ def test_a_lost_rerun_request_is_sent_again_without_a_new_count(landing):
     ci = FakeCI("cancelled", "cancelled")
     lander(landing, ci).land(ready(landing))
     real = ci.rerun
-    ci.rerun = lambda rid: (_ for _ in ()).throw(lv.Killed())   # the stop lands after the count, before the send
+    # the stop lands after the count, before the send
+    ci.rerun = lambda rid, before=None: (_ for _ in ()).throw(lv.Killed())
     with pytest.raises(lv.Killed):
         lander(landing, ci).land(ready(landing))
     assert journal(landing)["reruns"] == 1 and ci.reruns == []
@@ -658,3 +662,51 @@ def test_an_unreadable_run_attempt_never_resends_a_rerun_outside_the_count(landi
     out = lander(landing, ci).land(ready(landing))
     # every request sent was counted (an ambiguous accepted request is section 34's open item)
     assert out["ci"] == "rerun" and journal(landing)["reruns"] == 2 and len(ci.reruns) <= 2
+
+
+def test_a_rerun_with_the_attempt_already_read_sends_without_reading_it_again(tmp_path):
+    ci = integrate.GitHubCI(tmp_path)
+    calls = []
+
+    def fake_run(argv, repo):
+        calls.append(argv[:3])
+        return subprocess.CompletedProcess(argv, 1, "", "")       # the answer is lost: the attempt decides
+    ci.mod._run = fake_run
+    ci._attempt = lambda rid: (calls.append(["attempt"]), 3)[1]
+    assert ci.rerun(41, 2) is True
+    assert calls == [["gh", "run", "rerun"], ["attempt"]]
+
+
+def test_a_gate_that_never_settles_returns_the_batch_instead_of_crashing_every_cycle(landing, monkeypatch):
+    (landing["stamp_hooks"] / "pre-push").write_text("#!/bin/sh\nsleep 30\n")
+    (landing["stamp_hooks"] / "pre-push").chmod(0o755)
+    monkeypatch.setattr(integrate, "PUSH_SECS", 2)
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "gt1")
+    before = origin_main(landing)
+    out = lander(landing, FakeCI()).land(ready(landing))
+    assert "pushed" not in out and origin_main(landing) == before
+    assert all(h["state"] != "integrating" for h in handoffs(landing).values())
+    assert "did not settle" in "".join(p.read_text() for p in landing["state_i"].glob("pre-push-refused-*.log")) \
+        or "did not settle" in json.dumps(out)
+
+
+def test_completion_reads_a_todo_once_per_commit_for_every_member_section(landing, monkeypatch):
+    lan = lander(landing, FakeCI())
+    reads, real = [], integrate._blob
+
+    def counted(repo, rev, path):
+        reads.append((rev, path))
+        return real(repo, rev, path)
+    monkeypatch.setattr(integrate, "_blob", counted)
+    tip = origin_main(landing)
+    first = [lan._marks(tip, SCHED, s) for s in ("1", "2", "1")]
+    expected = integrate.stamp_marks(real(landing["primary"], tip, SCHED).decode(), "1")
+    assert reads == [(tip, SCHED)] and first[0] == first[2] == expected
+
+
+def test_a_rerun_request_carries_the_attempt_read_before_it(landing):
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "rb1")
+    ci = FakeCI("cancelled")
+    lander(landing, ci).land(ready(landing))
+    lander(landing, ci).land(ready(landing))
+    assert ci.reruns == [41] and ci.befores == [1]

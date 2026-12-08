@@ -2180,9 +2180,11 @@ class GitHubCI:
         except (ValueError, TypeError):
             return None
 
-    def rerun(self, run_id: int) -> bool:
-        """Whether GitHub took a re-run of `run_id`; an answer that was lost is read from the run's attempt."""
-        before = self._attempt(run_id)
+    def rerun(self, run_id: int, before: int | None = None) -> bool:
+        """Whether GitHub took a re-run of `run_id`; an answer that was lost is read from the run's attempt,
+        compared with `before`, the attempt the caller read before the request (read here when not given)."""
+        if before is None:
+            before = self._attempt(run_id)
         r = self.mod._run(["gh", "run", "rerun", str(run_id)], self.repo)
         if r.returncode == 0:
             return True
@@ -2240,6 +2242,17 @@ class Lander(Live):
         return out
 
     # -- one member's outcome on a fetched tip
+    def _marks(self, rev: str, todo: str, section: str) -> tuple | None:
+        """stamp_marks of `section` in `todo` at the commit `rev`, read once per commit and TODO for this
+        cycle's members (a commit's bytes never change)."""
+        cache = self.__dict__.setdefault("_marks_cache", {})
+        if (rev, todo) not in cache:
+            cache[(rev, todo)] = (_blob(self.repo, rev, todo).decode("utf-8", "replace"), {})
+        text, by_section = cache[(rev, todo)]
+        if section not in by_section:
+            by_section[section] = stamp_marks(text, section)
+        return by_section[section]
+
     def outcome(self, h: dict, j: dict, tip: str) -> tuple[str, str]:
         """(picks, stamp) of a member on `tip`: picks "live", "reverted" or "mixed"; stamp "intact" (the tip holds
         the candidate's stamp), "gone" (the base's marks) or "changed". _Undecided when it cannot be read."""
@@ -2251,8 +2264,7 @@ class Lander(Live):
         cand, base = j.get("candidate"), j.get("base")
         if not base:
             raise _Undecided("no recorded batch base")
-        marks = {r: stamp_marks(_blob(self.repo, r, todo).decode("utf-8", "replace"), section)
-                 for r in {str(base), tip, *([str(cand)] if cand else [])}}
+        marks = {r: self._marks(r, todo, section) for r in {str(base), tip, *([str(cand)] if cand else [])}}
         if marks[tip] is None or (cand and marks[str(cand)] is None):
             raise _Undecided(f"{todo} cannot be read structurally")
         # Without a candidate (a post-rollback intent the bus archived) only "gone" or "changed" can be told.
@@ -2389,9 +2401,9 @@ class Lander(Live):
             tip = fetch_published(self.repo)
             if _ancestor(self.repo, cand, tip):    # pushed before a restart lost the answer
                 return self._pushed(j, tip)
-            gone = [h["id"] for h in self._members(j)
-                    if h.get("state") != "integrating" or h.get("attempt") != self.attempt]
-            if gone or len(self._members(j)) != len(j.get("landing") or []):
+            members = self._members(j)
+            gone = [h["id"] for h in members if h.get("state") != "integrating" or h.get("attempt") != self.attempt]
+            if gone or len(members) != len(j.get("landing") or []):
                 # A member already went back (a stop inside a disposition): this candidate is never pushed.
                 left = f"member(s) {gone or 'missing'} left the batch before the push"
             elif tip != self.base:
@@ -2401,7 +2413,12 @@ class Lander(Live):
                 reset(self.repo, self.wt, cand)
                 if self._head() != cand:
                     raise Refused(f"the integrator worktree is not at the candidate {cand[:12]}")
-                refused = self._pre_push(cand, tip)
+                try:
+                    refused = self._pre_push(cand, tip)
+                except (subprocess.TimeoutExpired, ToolUnsettled) as exc:
+                    # A gate that never settles is the candidate's refusal, not a crash: run again it would hold
+                    # every later batch for the same hour, every cycle.
+                    refused = f"pre-push did not settle: {exc}"
             if moved is None and refused is None and left is None:
                 write_journal(self.state, dict(j, phase="pushing"))
                 try:
@@ -2531,8 +2548,8 @@ class Lander(Live):
         return self._send_reruns(j, want, count + 1)
 
     def _send_reruns(self, j: dict, want: dict, count: int) -> dict:
-        for rid in want:
-            if not self.ci.rerun(rid):
+        for rid, before in want.items():
+            if not self.ci.rerun(rid, before):
                 return self._hold(f"GitHub refused the re-run of cancelled run {rid}", j)
         return {"ci": "rerun", "runs": sorted(want), "reruns": count}
 

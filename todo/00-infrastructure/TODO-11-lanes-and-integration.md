@@ -54,6 +54,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  32   |   §32   | Section 30's open findings -- 3 left when its tip-hold class reopened      | §30                                       |  [ ]   |
 | ⭐  |  33   |   §33   | Section 28's open findings -- 11 left at the review cap                    | §28                                       |  [ ]   |
 | ⭐  |  34   |   §34   | Section 24's open findings -- 8 left when its landing classes reopened     | §24                                       |  [ ]   |
+| ⭐  |  35   |   §35   | Section 24's performance findings -- 8 left at the review cap              | §24                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -790,7 +791,7 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 
 > **Spawned-by:** section 20 (split)
 > **User impact:** until the integrator lands handoffs itself, the runner still integrates them one at a time at its own section boundary.
-> **Follow-up:** the second round pass's open findings are filed in [section 34](#34-section-24s-open-findings) (-> XREF: §34).
+> **Follow-up:** the round passes' open findings are filed in [section 34](#34-section-24s-open-findings) (-> XREF: §34) and the performance pass's in [section 35](#35-section-24s-performance-findings) (-> XREF: §35).
 
 - [x] The batch pushes once under a push lock in the lane bus directory; a non-fast-forward rejection rebuilds the candidate, at most three times
 - [x] Green CI marks every handoff in the batch landed; red CI reverts the batch in one commit and returns its handoffs to `ready`, landed one at a time next
@@ -1668,6 +1669,40 @@ Section 24 (The scripted integrator lands live batches) ran its second round pas
 - [ ] No end-to-end test interrupts a post-rollback requeue and resumes it
   - P3, round pass at `79f7ae9b4`, `scripts/overnight/tests/test_integrate_land.py`
   - Fix: stop the real requeue after its intent and claim writes, resume with unchanged, revived-pick and revived-stamp tips, and assert the handoff, claim, lease and held record.
+
+
+## 35. Section 24's performance findings
+
+> **Spawned-by:** section 24 (review)
+
+> **User impact:** Each landing cycle does more git and bus work than its decision needs, so a large batch, a held member or a transport retry delays every other lane's landing and holds main's push lock longer.
+
+Section 24 (The scripted integrator lands live batches) ran its performance pass at `79b68b26c` after its review cap was spent. Its P1 (a gate that never settles crash-replayed every cycle) and its three P3s were fixed in section 24; the P2s are filed here, one item each.
+
+- [ ] A green edit spends seven git processes per path to prove what the object IDs already show
+  - `scripts/overnight/integrate.py` `_path_undone`, `class_picks`, `_member_undone`
+  - Fix: classify an exact after-entry match directly; build each pick's parent and path map once for both classification passes; merge blobs only for divergent entries.
+- [ ] An idle cycle runs the full shadow comparison before finding no ready work
+  - `scripts/overnight/integrate.py` `ready`, `_compare`
+  - Fix: select eligible handoffs from the snapshot first and return the empty result before the scan.
+- [ ] An unchanged held member is classed again on every poll
+  - `scripts/overnight/integrate.py` `land`, `_recheck_held`
+  - Fix: track rollback intents directly, fetch once per cycle, reuse a mixed classification keyed by tip and member evidence, and rewrite the held record only when it changes.
+- [ ] Resuming an unpublished rollback rebuilds the commit it already pinned
+  - `scripts/overnight/integrate.py` `rollback`
+  - Fix: when the journaled rollback's parent is the fetched tip, push that commit again instead of rebuilding.
+- [ ] The rollback and its proof hold the whole binary patch in memory
+  - `scripts/overnight/integrate.py` `_inverse`, `scripts/lane_bus.py` `_inverse_applies_as`
+  - Fix: stream the diff through a bounded temporary file in both, check both exit statuses, share one deadline.
+- [ ] A rollback requeue rewrites every handoff twice per member under both locks
+  - `scripts/lane_bus.py` `_requeue`
+  - Fix: make the intent and completion writes proportional to the affected records, or batch same-tip members into shared durable phases.
+- [ ] A transport retry runs the whole passed pre-push gate again
+  - `scripts/overnight/integrate.py` `push`, `_pre_push`
+  - Fix: keep the passed gate's content-bound evidence with the pushing phase and reuse it for the same base and candidate.
+- [ ] A solo rollback proof runs two ancestry checks per recorded pick
+  - `scripts/lane_bus.py` `_rollback_proof`
+  - Fix: read the pinned range once with one revision walk and check the recorded IDs against it.
 
 ---
 
