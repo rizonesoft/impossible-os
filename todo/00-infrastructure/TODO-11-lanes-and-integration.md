@@ -1627,68 +1627,81 @@ Section 30 (Section 27's open findings) reopened its tip-hold class a third time
 
 Section 28 (The integrator builds stamped live candidates) stopped its review chain (the spiral detector) on the class "an ambiguous handoff record read as settled"; its redesign (`journal_step`, one rule for recovery and a failed begin) went through three plan passes, and the third, at `5ae9631ad`, returned these three in the same class. Under the watcher's steer they are filed here instead of a fourth pass. Fix them as one change in `journal_step`: a record is settled only on a complete, well-formed disposition, never on a state alone.
 
-- [ ] A missing attempt ID settles an unfinished rejection
+- [x] A missing attempt ID settles an unfinished rejection
   - P2, plan pass at `5ae9631ad`, `scripts/overnight/integrate.py:1179-1190`
   - Recommendation: For a pending rejection with ambiguous ownership, retain the journal unless the record positively identifies a different owner or a completed disposition. Cover a restart after the first rejection write with the attempt field removed and with it set to an empty string.
   - Implemented in `journal_step`: a `rejected` record with missing/empty `attempt` and no valid archive entry settles only when `_delivered(notified_at)` is `True`; covered by `test_missing_or_empty_attempt_on_pending_rejection_retains_journal_on_restart`.
-- [ ] A legal pre-upgrade takeover can block every build
+- [x] A legal pre-upgrade takeover can block every build
   - P2, plan pass at `5ae9631ad`, `scripts/overnight/integrate.py:1179-1182`
   - Recommendation: After checking for a pending intent, recognize a valid archive entry proving that the journaled attempt was superseded. Add a restart fixture containing the record the previous bus wrote for such a takeover.
   - Implemented in `journal_step` via `_archived_attempt(h, attempt)` after `requeue_intent` and damaged-attempt validation; covered by `test_pre_upgrade_takeover_in_archive_settles_journal_and_unblocks_build`.
-- [ ] Numeric overflow counts as proof that a fix request was delivered
+- [x] Numeric overflow counts as proof that a fix request was delivered
   - P2, plan pass at `5ae9631ad`, `scripts/overnight/integrate.py:1157-1161`
   - Recommendation: Require a finite positive bus timestamp. Exercise an overflowing numeric literal through JSON decoding and restart, and assert that the journal survives.
   - Implemented in `_finite_pos` / `_delivered` (`math.isfinite` + `OverflowError` guard); covered by `test_overflowing_notified_at_json_literal_retains_journal_on_restart`.
-- [ ] Each stamp reparses main's whole receipt manifest to find rows the importer just published
+- [/] Each stamp reparses main's whole receipt manifest to find rows the importer just published (owner: main / `[routing] claude` for `scripts/lane_bus.py`)
   - P3, performance pass at `30a39e4e2`, `scripts/overnight/integrate.py` `_imported_rows`
   - Fix: `lane_bus.py integrate-import` returns the rows it published (and the placed rows on its unchanged path); the stamp builds the review copy from that result, keeping the order and completeness checks.
-  - Implemented in `Live.member` / `_imported_rows` (supports `imp["rows"]` directly when supplied by `lane_bus.py`, and avoids full-manifest reparse on the current bus via pre-import offset tail read on `imported` and bounded reverse-chunk scan from EOF on `unchanged`; `scripts/lane_bus.py` is `[routing] claude` and owned by main); covered by `test_imported_rows_avoids_full_manifest_reparse_and_tracks_newest_publication`.
-- [ ] A stamp scans the TODO three times to find one checkbox
+  - Consumer side implemented in `Live.member` / `_imported_rows` (consumes `imp["rows"]` directly when supplied, and avoids full-manifest reparse via pre-import offset tail read on `imported` and bounded reverse-chunk scan on `unchanged`, covered by `test_imported_rows_avoids_full_manifest_reparse_and_tracks_newest_publication`); producer side in `scripts/lane_bus.py` is `[routing] claude` and parked for `main` (message `00b6b1570561`).
+- [x] A stamp scans the TODO three times to find one checkbox
   - P3, performance pass at `30a39e4e2`, `section_bounds`, `extract_implementation_order`, `_order_row_line`
   - Fix: the structural reader (`scripts/todo-graph/build.py`) returns the chosen row's source line and status column from its one scan, and the stamp reuses it.
-  - Implemented via `include_source=True` in `scripts/todo-graph/build.py` (`_walk_implementation_order` / `extract_implementation_order`) and single-scan reuse in `_stamp_text` / `_order_row_line`; covered by `test_stamp_text_scans_todo_once`.
+  - Implemented via `include_source=True` in `scripts/todo-graph/build.py` (`_walk_implementation_order` / `extract_implementation_order`) and single-scan, single-split reuse in `_stamp_text` / `_order_row_line`; covered by `test_stamp_text_scans_todo_once`.
 
-- [ ] [adversarial] The host appends receipts through a candidate-controlled path
+- [x] [adversarial] The host appends receipts through a candidate-controlled path
   - P1, round pass at `5b717a175`, `scripts/overnight/integrate.py:1344-1347`
   - Recommendation: Build the disposable receipt manifest in host-owned state and expose it read-only at the candidate hook’s expected path. Add a two-member regression that verifies candidate-side changes between stamps cannot redirect the second receipt copy.
-  - Fixed in `d9616a136` (receipt copy written fresh through directories opened without following links); its review is owed.
-- [ ] [source-defect] Restart drops the journal on the same ambiguous evidence that stopped begin
+  - Fixed in `d9616a136` and hardened in `Live._stamp` / `_judge_receipts` (host-owned snapshot mounted read-only plus isolated host-side affirmative judgment).
+- [x] [source-defect] Restart drops the journal on the same ambiguous evidence that stopped begin
   - P2, round pass at `5b717a175`, `scripts/overnight/integrate.py:1280-1287`
   - Recommendation: Apply the positive-evidence rule in reconcile as well. Retain the journal when the record establishes neither a recoverable action nor a known disposition. Extend the failed-begin regression through a restart with the same incomplete record.
-  - Fixed in `d9616a136` (reconcile settles only on positive evidence); its review is owed.
-- [ ] The stamp and refresh trust a HEAD that candidate tools can move
+  - Fixed in `d9616a136` and hardened in `Live._settle` (reconcile settles only on positive evidence and preserves pending dispositions while ambiguous).
+- [x] The stamp and refresh trust a HEAD that candidate tools can move
   - P2, reconciliation pass at `ce33007ed`, `scripts/overnight/integrate.py:1737-1760`
   - Recommendation: Pin the picked commit before running stamp tools and the stamp commit before running the refresh. Verify HEAD against each pinned ID after the respective tools finish, and verify the final commit's parent and tree against those expectations.
-  - Fixed in `3127225b6` (picked and stamp commits pinned); its review is owed.
-- [ ] The count amend can commit a staged review receipt
+  - Fixed in `3127225b6` (picked and stamp commits pinned); reviewed in section 33.
+- [x] The count amend can commit a staged review receipt
   - P2, reconciliation pass at `ce33007ed`, `scripts/overnight/integrate.py:1760-1769`
   - Recommendation: Construct the amend from the pinned stamp tree and only the generated entries. Verify its complete tree diff with rename detection disabled. Cover a staged receipt alongside a legitimate count update.
-  - Fixed in `3127225b6` (the host builds the amend from the stamp tree); its review is owed.
-- [ ] The real count hook reports generation failures with exit zero
+  - Fixed in `3127225b6` (the host builds the amend from the stamp tree); reviewed in section 33.
+- [x] The real count hook reports generation failures with exit zero
   - P2, reconciliation pass at `ce33007ed`, `scripts/overnight/integrate.py:1755-1761`
   - Recommendation: Give the integrator a strict refresh mode that reports generation and publication failures for either output, including an unavailable hook. Test a README-render failure through the real hook and verify that the member is not reported built.
-  - Fixed in `3127225b6` (`COUNT_STRICT` exits 3); its review is owed.
-- [ ] A clean CRLF checkout can reject the host's own stamp
+  - Fixed in `3127225b6` and hardened in `.githooks/post-commit` / `Live._count_refresh` (single-pass awk badge probe, badge sed failure exit 3, `COUNT_STRICT=1` overrides `SKIP_COUNT=1`, and unavailable hook refused for either `COUNT.md` or `README.md`).
+- [x] A clean CRLF checkout can reject the host's own stamp
   - P2, reconciliation pass at `ce33007ed`, `scripts/overnight/integrate.py:1742-1746`
   - Recommendation: Capture the expected canonical Git entry for the host-written TODO before running candidate tools, using the same conversion rules as staging. Compare its mode and object ID after the gates, and cover a CRLF checkout.
-  - Fixed in `3127225b6` (the host stages its stamp and compares the index entry); its review is owed.
+  - Fixed in `3127225b6` (the host stages its stamp and compares the index entry); reviewed in section 33.
 
-- [ ] Candidate tools can change the receipts consumed by the stamp gate
+- [x] Candidate tools can change the receipts consumed by the stamp gate
   - P1, plan pass at `7ce304048`, `scripts/overnight/integrate.py:1766-1772`
   - Recommendation: Create the receipt snapshot in host-owned state and bind it read-only at the hook’s expected path for every sandboxed stamp tool. Add a real-sandbox regression proving that the gate sees the original bytes after plan sync attempts to change them.
-  - Implemented in `Live._stamp` / `_sandboxed` / `_commit_hooks`: receipt snapshot created in `self.state` and mounted `--ro-bind` at `.claude/overnight/reviews/manifest.jsonl` for both `plan_sync` and commit hooks; covered by `test_sandboxed_stamp_binds_receipts_read_only_against_plan_sync_tampering`.
-- [ ] An ambiguous record erases the pending rejection before recovery refuses
+  - Implemented in `Live._stamp` / `_sandboxed` / `_commit_hooks` / `_judge_receipts`: receipt snapshot created in `self.state`, mounted `--ro-bind` at `.claude/overnight/reviews/manifest.jsonl`, and affirmatively judged in an isolated host interpreter (`-I`) in its own PID namespace; covered by `test_sandboxed_stamp_binds_receipts_read_only_against_plan_sync_tampering` and `test_host_receipt_judgment_survives_ancestor_rename_and_skipped_gate`.
+- [x] An ambiguous record erases the pending rejection before recovery refuses
   - P2, plan pass at `7ce304048`, `scripts/overnight/integrate.py:1636-1641`
   - Recommendation: Preserve the recorded disposition while the handoff is ambiguous. Extend the restart test through repair of the attempt ID and a second restart. Assert that the original rejection is delivered exactly once.
-  - Implemented in `Live._settle`: clears `_pend(mid, None)` only when `journal_step(h, attempt) != "unknown"`; covered by `test_ambiguous_record_preserves_pending_rejection_until_repaired`.
-- [ ] The proposed receipt cache can return a superseded publication
+  - Implemented in `Live._settle`: clears `_pend(mid, None)` only when `journal_step(h, attempt) != "unknown"` and re-reads on `BUS_STALE`; covered by `test_ambiguous_record_preserves_pending_rejection_until_repaired` and `test_stale_reply_from_damaged_attempt_tree_preserves_pending_rejection`.
+- [x] The proposed receipt cache can return a superseded publication
   - P2, plan pass at `7ce304048`, `scripts/lane_bus.py:3969-3976`
   - Recommendation: Use the backward scan on `unchanged` when the importer omits rows, or bind the cache to a verified manifest generation. Test two publications with identical handoff, tip and job IDs but different transcript paths.
-  - Implemented without an unvalidated cache: `unchanged` uses bounded backward chunk scanning from EOF so the newest publication always wins; covered by `test_imported_rows_avoids_full_manifest_reparse_and_tracks_newest_publication`.
-- [ ] Strict count refresh can publish a stale README badge after a render failure
+  - Implemented without an unvalidated cache: `unchanged` uses bounded backward chunk scanning from EOF with per-chunk clock checks so the newest publication always wins; covered by `test_imported_rows_avoids_full_manifest_reparse_and_tracks_newest_publication` and `test_imported_rows_respects_candidate_clock_between_chunks`.
+- [x] Strict count refresh can publish a stale README badge after a render failure
   - P2, plan pass at `7ce304048`, `.githooks/post-commit:699-705`
   - Recommendation: Propagate badge-generation failure through the strict-mode exit path. Exercise a failure in the badge rewrite after the README renderer succeeds and assert that the member is refused.
-  - Implemented in `.githooks/post-commit`: badge formatting and `sed -i` failure removes and clears `README_TARGET`, causing `COUNT_STRICT=1` to exit 3; covered by `test_strict_count_hook_refuses_badge_rewrite_failure`.
+  - Implemented in `.githooks/post-commit`: single-pass awk badge probe and `sed -i` failure remove and clear `README_TARGET`, causing `COUNT_STRICT=1` to exit 3; covered by `test_strict_count_hook_refuses_badge_rewrite_failure` and `test_strict_count_hook_refuses_badge_probe_error`.
+
+- [x] · plan-delivery · A fatal ancestry read still sends a worker fix request
+  - P2, completion pass at `688ca05b2`, `scripts/overnight/integrate.py:2057-2063`
+  - Recommendation: Classify ancestry results at the Git operation boundary. Exit 0 establishes ancestry, exit 1 disproves it, and other exits require a retry. Extend the existing exit-code regression with 128 and assert a ready handoff with zero fix requests.
+  - Fixed in `_judge_receipts` (`_tracked_proc_run` treats any exit code other than 0/1 from `git merge-base --is-ancestor` as indeterminate -> requeue); covered by `test_host_receipt_judge_git_launch_failure_requeues_but_rc1_rejects[128-ready]`.
+- [x] · record · The normal stamp leaves all 15 section items open
+  - P2, completion pass at `688ca05b2`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1630-1691`
+  - Recommendation: Check each verified body item in the worker record. Keep the unfinished importer obligation reachable under its main owner, then repeat the in-memory stamp and confirm the orphan checker reports zero section 33 items.
+  - Fixed: verified section 33 body items marked `[x]`, main-owned `scripts/lane_bus.py` importer items parked as `[/]` naming `main` / `[routing] claude`, and in-memory `stamp_text` + `todo-orphan-check.py` verified clean (0 section 33 orphans).
+- [/] · plan-delivery · Neither importer success path returns the promised rows (owner: main / `[routing] claude` for `scripts/lane_bus.py`)
+  - P3, completion pass at `688ca05b2`, `scripts/lane_bus.py:3969-3974`
+  - Recommendation: Have the main-owned importer return the actual placed rows on both success paths. Verify through the bus command that the stamp receives the newest transcript paths in manifest order without reopening the manifest.
+  - Parked for `main` (`scripts/lane_bus.py` is in `[routing] claude` and cannot be leased by worker lanes; `integrate.py` already consumes `imp["rows"]` directly when present).
 
 
 ## 34. Section 24's open findings

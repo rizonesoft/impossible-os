@@ -1664,7 +1664,7 @@ def test_host_receipt_judge_git_timeout_requeues_without_fix_request(live, monke
     assert h["state"] == "ready" and _inbox_fixes(live, "lane-1", hid) == 0
 
 
-@pytest.mark.parametrize("rc,expected_state", [(126, "ready"), (127, "ready"), (1, "rejected")])
+@pytest.mark.parametrize("rc,expected_state", [(126, "ready"), (127, "ready"), (128, "ready"), (1, "rejected")])
 def test_host_receipt_judge_git_launch_failure_requeues_but_rc1_rejects(live, monkeypatch, rc, expected_state):
     hid = worker(live, "lane-1", "int k(void) { return 7; }\n", f"jl{rc}")
     shim_dir = live["tmp"] / f"git-launch-shim-{rc}"
