@@ -46,6 +46,17 @@ Main, the run, integration, full builds, QEMU boots and pushes stay on the main 
 - Tests: the existing lane suites run with a fake remote host (an `ssh` shim that runs locally under a separate `HOME`), covering claim, expand-lease, handoff and the landed reset across the boundary.
 - Done when one lane runs on bosun-srv, hands off a section, and main lands it, with that lane's CPU gone from the main host.
 
+## Where each lane runs (operator, 2026-12-08)
+
+| Host | Lanes | Why it fits |
+|---|---|---|
+| `bosun-srv` (12 GB, zram) | 1, 2, 3, 4 | four ordinary lanes at 2 to 2.5 GB peak each, about 9 to 10 GB of the 11 GB free |
+| `conclave-srv` (7 GB, zram) | 5, 6, 7 (helpers) | helpers claim only while the host has `min_free_gib` (3) free, so a third one waits instead of starving Conclave's services; lane-7 (docs) is light |
+| Azure, beside the Windows 11 VM | 8 (Windows 11 parity inventory) | the inventory lane works against the Windows reference; the lane itself needs Linux (a small Azure Linux VM, or WSL2 inside the Windows VM on a nested-virtualization size) |
+| main host | main | builds, tests and the boot matrix get the whole CPU |
+
+Lane 4's own pile is kernel follow-ups; it ran inventory captures on 2026-12-08 only because lane 8 was off and helpers borrow other piles. The `host` key in `.conclave/lanes.toml` records this table once phase 3 lands, and `conclave-srv`'s Conclave services are watched after its lanes start (a judge timeout there means its lanes are starving it).
+
 ## Phase 4: measure and settle
 
 - Re-measure the main host per cgroup with the same 20 s sample and record the before and after here.
