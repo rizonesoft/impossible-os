@@ -10,6 +10,7 @@ Writes docs/design/inventory/settings/devices.json:
 """
 import time
 
+import capture_core as core
 import settings_page as sp
 
 SURFACE = "settings"
@@ -80,17 +81,36 @@ def _open_add_device_dialog(ctx):
     _dlg["win"] = dlg
 
 
-def _open_add_device_kind(ctx, button_aid):
-    """Open a fresh Add a device chooser and advance into one device-kind destination page."""
+ADD_DEVICE_DEST_IDS = ("SelectDeviceHeading", "DeviceDiscoveryCantConnectHeading")
+
+
+def _open_add_device_kind(ctx, button_aid, *, timeout=15):
+    """Open a fresh Add a device chooser and advance into one device-kind destination page.
+
+    Waits for a destination-specific heading (SelectDeviceHeading or
+    DeviceDiscoveryCantConnectHeading) and ensures ChooseDeviceTypeHeading is
+    no longer visible; raises core.Incomplete on timeout instead of publishing
+    the chooser as a destination.
+    """
     _open_add_device_dialog(ctx)
-    btn = ctx.find(within=_dlg["win"], automationId=button_aid, depth=10, timeout=15)
+    btn = ctx.find(within=_dlg["win"], automationId=button_aid, depth=10, timeout=timeout)
     x, y, bw, bh = btn.bounds
     ctx.click_at(x + bw // 2, y + bh // 2)
-    time.sleep(sp.SETTLE + 1.0)
-    w = sp.window(ctx)
-    dlg = ctx.find(within=w, className="ApplicationFrameWindow", name="Add a device", depth=4, timeout=15)
-    ctx.find(within=dlg, automationId="DevicesFlowFrame", depth=6, timeout=10)
-    _dlg["win"] = dlg
+    deadline = time.monotonic() + timeout
+    com_err = getattr(getattr(ctx, "live", None), "COMError", None)
+    while time.monotonic() < deadline:
+        time.sleep(0.3)
+        w = sp.window(ctx)
+        dlg = ctx.find(within=w, className="ApplicationFrameWindow", name="Add a device", depth=4, timeout=5)
+        aids = {
+            el.automation_id
+            for el in sp._walk_descendants(dlg, com_error=com_err, max_depth=8)
+            if not el.offscreen and el.automation_id
+        }
+        if any(dest in aids for dest in ADD_DEVICE_DEST_IDS) and "ChooseDeviceTypeHeading" not in aids:
+            _dlg["win"] = dlg
+            return dlg
+    raise core.Incomplete(f"Add a device chooser did not transition after clicking {button_aid}")
 
 
 ADD_DEVICE_KIND_ENV = list(ENVIRONMENT_LISTS) + [

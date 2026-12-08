@@ -549,6 +549,126 @@ class TestSettingsPageHelpers(unittest.TestCase):
             )
             self.assertNotIn("vlc", json.dumps(autoplay_choices).lower())
             self.assertNotIn("media player", json.dumps(autoplay_choices).lower())
+
+            # 14. Add a device destination transition must fail with core.Incomplete if the chooser stays visible.
+            chooser_only = FakeEl(
+                name="Add a device",
+                cls="ApplicationFrameWindow",
+                kids=[
+                    FakeEl(
+                        aid="DevicesFlowFrame",
+                        kids=[
+                            FakeEl(name="Add a device", aid="ChooseDeviceTypeHeading", ct="Text"),
+                            FakeEl(name="Bluetooth", aid="BluetoothDevicesButton", ct="Button"),
+                        ],
+                    )
+                ],
+            )
+            stuck_win = FakeEl(name="Settings", kids=[chooser_only])
+
+            class StuckChooserCtx(SceneCtx):
+                def find_window(self, **_kw):
+                    return stuck_win
+
+                def find(self, within=None, **kw):
+                    if kw.get("className") == "ApplicationFrameWindow":
+                        return chooser_only
+                    if kw.get("automationId") == "BluetoothDevicesButton":
+                        return FakeEl(name="Bluetooth", aid="BluetoothDevicesButton", ct="Button")
+                    return chooser_only
+
+            orig_open_dlg = dev_mod._open_add_device_dialog
+            orig_dev_sleep = dev_mod.time.sleep
+            dev_mod._open_add_device_dialog = lambda _ctx: dev_mod._dlg.__setitem__("win", chooser_only)
+            dev_mod.time.sleep = lambda _s: None
+            try:
+                with self.assertRaises(dev_mod.core.Incomplete):
+                    dev_mod._open_add_device_kind(StuckChooserCtx([stuck_win]), "BluetoothDevicesButton", timeout=0.05)
+            finally:
+                dev_mod._open_add_device_dialog = orig_open_dlg
+                dev_mod.time.sleep = orig_dev_sleep
+
+            # 15. Personalization > Fonts page frame produces identical IDs across different installed-font sets.
+            pers_mod = _load("test_pers_fonts", INVENTORY_DIR / "surfaces" / "settings-personalization.py")
+
+            def _fonts_tree(count_text, font_cards):
+                return {
+                    "name": "Fonts",
+                    "controlType": "Pane",
+                    "bounds": [0, 0, 1200, 800],
+                    "children": [
+                        {
+                            "name": "Available fonts",
+                            "controlType": "Group",
+                            "className": "NamedContainerAutomationPeer",
+                            "bounds": [20, 20, 900, 400],
+                            "children": [
+                                {
+                                    "name": "Type here to search",
+                                    "controlType": "Edit",
+                                    "automationId": "SystemSettings_Personalize_Font_Family_List_Searcher_DisplayStringValue",
+                                    "className": "TextBox",
+                                    "bounds": [20, 40, 280, 32],
+                                },
+                                {
+                                    "name": "Filter by:",
+                                    "controlType": "ComboBox",
+                                    "className": "ComboBox",
+                                    "bounds": [320, 40, 200, 32],
+                                },
+                                {
+                                    "name": count_text,
+                                    "controlType": "Text",
+                                    "className": "TextBlock",
+                                    "bounds": [540, 46, 100, 20],
+                                },
+                                *[
+                                    {"name": fc, "controlType": "Button", "className": "Button", "bounds": [20, 90 + i * 60, 200, 50]}
+                                    for i, fc in enumerate(font_cards)
+                                ],
+                            ],
+                        },
+                    ],
+                }
+
+            fonts_a = core_mod.walk(
+                core_mod.FixtureElement(_fonts_tree("74 fonts found", ["Arial, 5 font faces", "Bahnschrift, 15 font faces"])),
+                surface="settings",
+                build="26300.9974",
+                profile="fhd-100",
+                session="console",
+                root_slug="personalization-fonts",
+                root_label="Fonts",
+                root_kind="page",
+                identity=pers_mod.IDENTITY,
+                values=pers_mod.VALUES,
+                labels=pers_mod.LABELS,
+                omit=pers_mod.FONTS_PAGE_OMIT,
+                expand=False,
+            )
+            fonts_b = core_mod.walk(
+                core_mod.FixtureElement(_fonts_tree("120 fonts found", ["Inter, 9 font faces", "MonoOne, 1 font face"])),
+                surface="settings",
+                build="26300.9974",
+                profile="fhd-100",
+                session="console",
+                root_slug="personalization-fonts",
+                root_label="Fonts",
+                root_kind="page",
+                identity=pers_mod.IDENTITY,
+                values=pers_mod.VALUES,
+                labels=pers_mod.LABELS,
+                omit=pers_mod.FONTS_PAGE_OMIT,
+                expand=False,
+            )
+            self.assertEqual([r["id"] for r in fonts_a.records], [r["id"] for r in fonts_b.records])
+            self.assertEqual([r["label"] for r in fonts_a.records], [r["label"] for r in fonts_b.records])
+            self.assertIn(
+                "win11.settings.personalization-fonts.available-fonts.available-fonts-count",
+                [r["id"] for r in fonts_a.records],
+            )
+            self.assertNotIn("arial", json.dumps(fonts_a.records).lower())
+            self.assertNotIn("inter", json.dumps(fonts_b.records).lower())
         finally:
             settings_page.user32 = orig_user32
             settings_page.time.sleep = orig_sleep

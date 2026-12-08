@@ -646,7 +646,7 @@ def page_scene(slug, label, uri, *, rect=None, marker=None, dest_marker=None, ex
                expand_combos=False, kind="page", settle_extra=0, root_id=CONTENT_ID, allow_home=False,
                scroll_pct=None, count=False, combos_out=None, skip_combo_ids=(), skip_subtrees=(),
                option_filter=None, mask_out=None, after_open=None, before_close=None, root_fn=None,
-               identity=None, values=None, labels=None):
+               identity=None, values=None, labels=None, omit=None):
     """Build a capture_core scene dict for one Settings page."""
     state = {}
 
@@ -731,4 +731,6 @@ def page_scene(slug, label, uri, *, rect=None, marker=None, dest_marker=None, ex
         scene["values"] = values
     if labels is not None:
         scene["labels"] = labels
+    if omit is not None:
+        scene["omit"] = omit
     return scene

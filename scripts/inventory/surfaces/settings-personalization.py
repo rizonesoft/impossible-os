@@ -22,12 +22,20 @@ SURFACE = "settings"
 HOSTS = sp.HOSTS
 LABELS = list(sp.LABELS) + [
     ({"controlType": "List", "className": "ListView", "automationId": "", "name": ""}, "Other system tray icons list"),
+    ({"controlType": "Text", "nameSuffix": " fonts found"}, "Available fonts count"),
 ]
-VALUES = list(sp.VALUES)
+VALUES = list(sp.VALUES) + [
+    {"controlType": "Text", "nameSuffix": " fonts found"},
+]
 IDENTITY = list(sp.IDENTITY) + [
     ({"automationIdPrefix": "SystemSettings_DesktopTaskbar_SystemTrayAppListItem"}, "tray-app"),
     ({"automationIdPrefix": "SystemSettings_Notifications_SystemIconList_TouchKeyboard_En"}, "touch-kb-item"),
     ({"automationIdPrefix": "SystemSettings_Notifications_SystemIconList_TouchKeyboard_Co"}, "touch-kb-combo"),
+    ({"controlType": "Text", "nameSuffix": " fonts found"}, "available-fonts-count"),
+]
+FONTS_PAGE_OMIT = [
+    {"controlType": "Button", "className": "Button", "automationId": "", "nameSuffix": " font faces"},
+    {"controlType": "Button", "className": "Button", "automationId": "", "nameSuffix": " font face"},
 ]
 ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_Fonts_ListView"},
@@ -110,7 +118,7 @@ SCENES = [
                   combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("personalization-taskbar-behaviors", "Taskbar behaviors", "ms-settings:taskbar",
                   marker="Taskbar behaviors", scroll_pct=100, combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
-    sp.page_scene("personalization-fonts", "Fonts", "ms-settings:fonts", root_id=None),
+    sp.page_scene("personalization-fonts", "Fonts", "ms-settings:fonts", root_id=None, omit=FONTS_PAGE_OMIT),
 ]
 
 

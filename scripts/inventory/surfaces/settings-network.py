@@ -18,14 +18,23 @@ import settings_page as sp
 
 SURFACE = "settings"
 HOSTS = sp.HOSTS
-LABELS = list(sp.LABELS)
+LABELS = list(sp.LABELS) + [
+    ({"namePrefix": "Sample VPN"}, "VPN profile name"),
+    ({"nameSuffix": ".example.invalid"}, "VPN server address"),
+]
 VALUES = list(sp.VALUES) + [
     {"automationIdPrefix": "SystemSettings_Connections_IP"},
     {"automationIdPrefix": "SystemSettings_Connections_MAC"},
+    {"namePrefix": "Sample VPN"},
+    {"nameSuffix": ".example.invalid"},
 ]
-IDENTITY = list(sp.IDENTITY)
+IDENTITY = list(sp.IDENTITY) + [
+    ({"namePrefix": "Sample VPN"}, "vpn-profile-name"),
+    ({"nameSuffix": ".example.invalid"}, "vpn-server-address"),
+]
 ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_Connections_VPN_Collection_ListView"},
+    {"automationId": "SystemSettings_Vpn_Connections_ListView"},
     {"automationId": "SystemSettings_Network_Adapters_ListView"},
 ]
 
@@ -91,6 +100,18 @@ def _open_proxy_manual_dialog(ctx):
     _dlg["root"] = _find_dialog_container(ctx, sp.window(ctx), "Save")
 
 
+def _open_vpn_profile(ctx, win, content):
+    """Open the per-connection VPN profile page for a synthetic Sample VPN entry (lists:populated fixture)."""
+    row = ctx.find(within=content, name="Sample VPN 01", depth=12, timeout=15)
+    x, y, w, h = row.bounds
+    ctx.click_at(x + w // 2, y + h // 2)
+    time.sleep(sp.EXPAND_SETTLE)
+    adv = ctx.find(within=sp.content(ctx), controlType="Button", name="Advanced options", depth=12, timeout=15)
+    ax, ay, aw, ah = adv.bounds
+    ctx.click_at(ax + aw // 2, ay + ah // 2)
+    time.sleep(sp.SETTLE)
+
+
 def _open_advanced_sharing(ctx, win, content):
     el = ctx.find(within=content, name="Advanced sharing settings", depth=12, timeout=15)
     x, y, w, h = el.bounds
@@ -118,6 +139,9 @@ SCENES = [
          open=_open_vpn_add_dialog, root=_root_dlg, close=_close_dlg, expand=False),
     dict(slug="network-vpn-add-psk-dialog", label="Add a VPN connection (Pre-shared key)", kind="dialog",
          open=_open_vpn_add_psk_dialog, root=_root_dlg, close=_close_dlg, expand=False),
+    sp.page_scene("network-vpn-profile", "VPN profile", "ms-settings:network-vpn", marker="Add VPN",
+                  dest_marker="Connection properties", after_open=_open_vpn_profile,
+                  root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("network-proxy", "Proxy", "ms-settings:network-proxy", marker="Automatic proxy setup"),
     dict(slug="network-proxy-script-dialog", label="Edit setup script dialog", kind="dialog",
          open=_open_proxy_script_dialog, root=_root_dlg, close=_close_dlg, expand=False),
