@@ -9,7 +9,7 @@ adapter-backed states are owned by the Network Switch fixture section.
 Owner: todo/08-graphics-ui/TODO-17-win11-parity-inventory.md section 10.
 Writes docs/design/inventory/settings/network.json:
 
-    python3 scripts/inventory/capture.py --surface settings --file network --module settings-network
+    python3 scripts/inventory/capture.py --prepare lists:populated --surface settings --file network --module settings-network --merge
 """
 import time
 
@@ -21,6 +21,7 @@ HOSTS = sp.HOSTS
 LABELS = list(sp.LABELS) + [
     ({"namePrefix": "Sample VPN"}, "VPN profile name"),
     ({"nameSuffix": ".example.invalid"}, "VPN server address"),
+    ({"automationId": "SystemSettings_Users_ConnectedLocal_ValueTextBlock"}, "Network property value"),
 ]
 VALUES = list(sp.VALUES) + [
     {"automationIdPrefix": "SystemSettings_Connections_IP"},
@@ -31,6 +32,8 @@ VALUES = list(sp.VALUES) + [
 IDENTITY = list(sp.IDENTITY) + [
     ({"namePrefix": "Sample VPN"}, "vpn-profile-name"),
     ({"nameSuffix": ".example.invalid"}, "vpn-server-address"),
+    ({"automationId": "SystemSettings_Users_ConnectedLocal_ValueTextBlock", "nth": 1}, "network-property-value-a"),
+    ({"automationId": "SystemSettings_Users_ConnectedLocal_ValueTextBlock", "nth": 2}, "network-property-value-b"),
 ]
 ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_Connections_VPN_Collection_ListView"},
@@ -120,6 +123,20 @@ def _open_advanced_sharing(ctx, win, content):
     sp.scroll_to_end(ctx, sp.content(ctx, win=sp.window(ctx)), expand=True)
 
 
+def _open_hardware_properties(ctx, win, content):
+    el = ctx.find(within=content, controlType="Button", name="Hardware and connection properties", depth=12, timeout=15)
+    x, y, w, h = el.bounds
+    ctx.click_at(x + w // 2, y + h // 2)
+    time.sleep(sp.SETTLE)
+
+
+def _open_network_reset(ctx, win, content):
+    el = ctx.find(within=content, controlType="Button", name="Network reset", depth=12, timeout=15)
+    x, y, w, h = el.bounds
+    ctx.click_at(x + w // 2, y + h // 2)
+    time.sleep(sp.SETTLE)
+
+
 def _root_dlg(ctx):
     return _dlg["root"]
 
@@ -154,6 +171,13 @@ SCENES = [
                   marker="Advanced sharing settings", dest_marker="Private networks",
                   after_open=_open_advanced_sharing, root_fn=lambda ctx, _s: sp.content(ctx),
                   combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+    sp.page_scene("network-hardware-properties", "Hardware and connection properties",
+                  "ms-settings:network-advancedsettings", marker="Hardware and connection properties",
+                  dest_marker="Copy", after_open=_open_hardware_properties,
+                  root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+    sp.page_scene("network-reset", "Network reset", "ms-settings:network-advancedsettings",
+                  marker="Network reset", dest_marker="Reset now", after_open=_open_network_reset,
+                  root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
 ]
 
 

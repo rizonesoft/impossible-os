@@ -8,6 +8,9 @@ Writes docs/design/inventory/settings/system-2.json:
 
     python3 scripts/inventory/capture.py --surface settings --file system-2 --module settings-system-2
 """
+import time
+
+import capture_core as core
 import settings_page as sp
 
 SURFACE = "settings"
@@ -24,6 +27,57 @@ ENVIRONMENT_LISTS = [
 
 _combos = {}
 _masks = {}
+_dlg = {}
+
+
+DIALOG_CLASSES = ("ContentDialog", "Popup", "Dialog", "PopupRoot", "FlyoutPresenter", "MessageDialog",
+                  "Xaml_WindowedPopupClass")
+
+
+def _find_dialog_container(ctx, win, marker_name):
+    """Find the innermost modal dialog/popup container holding marker_name."""
+    ctx.find(within=win, name=marker_name, depth=14, timeout=15)
+    com_err = getattr(getattr(ctx, "live", None), "COMError", None)
+    found = None
+    for el in sp._walk_descendants(win, com_error=com_err, max_depth=10):
+        if el.offscreen:
+            continue
+        if el.control_type == "Window" or el.class_name in DIALOG_CLASSES:
+            for sub in sp._walk_descendants(el, com_error=com_err, max_depth=10):
+                if sub.name == marker_name:
+                    found = el
+                    break
+    if found is not None:
+        return found
+    raise core.Incomplete(f"modal dialog container holding {marker_name!r} not found")
+
+
+def _open_rdp_confirm_dialog(ctx):
+    """Toggle Remote Desktop to open its confirmation dialog without confirming."""
+    w, c = sp.open_uri(ctx, "ms-settings:remotedesktop", marker="Remote Desktop")
+    toggle = ctx.find(
+        within=c,
+        automationId="SystemSettings_RemoteDesktop_ToggleRemoteDesktop_ToggleSwitch",
+        depth=12,
+        timeout=15,
+    )
+    x, y, bw, bh = toggle.bounds
+    ctx.click_at(x + bw // 2, y + bh // 2)
+    time.sleep(sp.SETTLE)
+    _dlg["root"] = _find_dialog_container(ctx, sp.window(ctx), "Confirm")
+
+
+def _root_rdp_dialog(ctx):
+    return _dlg["root"]
+
+
+def _close_rdp_dialog(ctx):
+    try:
+        dlg = _dlg.pop("root", None)
+        if dlg is not None:
+            sp.dismiss_dialog(ctx, root=dlg)
+    finally:
+        sp.close(ctx)
 
 
 def MASK_BOXES(state, x0, y0):
@@ -42,6 +96,8 @@ SCENES = [
                   skip_subtrees=ENVIRONMENT_LISTS, mask_out=_masks),
     sp.page_scene("system-2-remote-desktop", "Remote Desktop", "ms-settings:remotedesktop", marker="Remote Desktop",
                   combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+    dict(slug="system-2-remote-desktop-confirm-dialog", label="Enable Remote Desktop confirmation", kind="dialog",
+         open=_open_rdp_confirm_dialog, root=_root_rdp_dialog, close=_close_rdp_dialog, expand=False),
     sp.page_scene("system-2-clipboard", "Clipboard", "ms-settings:clipboard", marker="Clipboard history",
                   combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-2-optional-features", "Optional features", "ms-settings:optionalfeatures",
