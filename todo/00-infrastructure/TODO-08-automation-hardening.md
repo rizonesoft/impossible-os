@@ -2010,6 +2010,26 @@ The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-wi
 
 -> XREF: section 47 (item: "Every shape above has a refusal case for both guards, a `gh` case and a harmless twin in `test_guard_compound.py`")
 
+- [/] Restart the quoted loop before reading the next character
+  - P2, plan pass at `7ce304048`, `.claude/hooks/_bash_lexer.py:1938-1952`
+  - Recommendation: Add `continue` immediately after `k = m.end()`, or put the existing character dispatch in an `else`. Test both a complete quoted word and a slice ending after its plain text but before the closing quote. Assert the token value in the first case and `False` in the second.
+  - Addressed: implemented an adaptive chunk/scalar double-quote scanner with bounded `s.find` delimiter caching; a special-free quoted span appends `s[k:close]`, sets `k = close`, and exits the inner loop via `break` (or returns `False` immediately when unclosed). `test_chunk_scanned_words_and_quotes_preserve_boundaries_and_speed` asserts exact token values on complete quoted words and `False` on short, long, trailing-backslash, and mid-run truncated slices.
+
+- [/] The quoted fast path regresses escape-heavy arguments
+  - P2, plan pass at `7ce304048`, `.claude/hooks/_bash_lexer.py:1938-1949`
+  - Recommendation: Keep scalar dispatch for escapes and short plain runs, and reserve chunk matching for longer runs. Verify the long-literal speedup and the escape-heavy case through `guard_commands`, retaining the `k < n` boundary tests.
+  - Addressed: implemented an adaptive chunk/scalar double-quote scanner that caches `close`, `bs`, `bt`, and `sub` delimiter positions; a successful substitution (`$(`, `${`, `$[`, `` ` ``) resumes chunk mode immediately via `continue` regardless of the preceding run length, while runs of `< 6` plain characters before an escape (or literal trailing char) enter the scalar loop (`plain_run` increments until `plain_run >= 6` with a non-`\`/`"`/`\`` next char promotes back to chunk mode), runs of `>= 6` stay in chunk mode, and unquoted words chunk-scan via `_PLAIN_WORD_RE`. `test_chunk_scanned_words_and_quotes_preserve_boundaries_and_speed` verifies exact tokens, slice boundaries (`last_end == cut`), `_DQUOTE_SUBST_RE.search` and `_PLAIN_WORD_RE.match` call counts, and CPU-time limits across 2 MB plain/var/repeated-var/prefix/suffix/promotion-boundary payloads, 420 KB escape-heavy runs (`1, 2, 3, 8, 9, 10, 63, 64, 65` chars plus `xxxxxx\\`), and 200 KB unquoted words.
+
+- [/] [record] Section 90 describes a superseded quote scanner
+  - P3, completion pass at `aec540621`, `todo/00-infrastructure/TODO-08-automation-hardening.md:2016-2021`
+  - Recommendation: Update both Addressed entries to describe the final adaptive scanner. Cite the checks the regression actually makes: token values, slice boundaries, substitution-regex call counts and CPU-time limits.
+  - Addressed: updated both Addressed notes above to describe the final adaptive chunk/scalar scanner and exact regression assertions.
+
+- [/] [record] Short runs before substitutions stay in chunk mode
+  - P3, reconciliation pass at `d99b97d21`, `todo/00-infrastructure/TODO-08-automation-hardening.md:2021`
+  - Recommendation: Describe the six-character fallback as applying after an escape. State that a successful substitution resumes chunk scanning regardless of the preceding run length.
+  - Addressed: clarified in the note above that a successful substitution resumes chunk mode via `continue` regardless of preceding run length, while the `< 6` scalar fallback applies after an escape (or literal trailing char).
+
 ## 96. A batched round reviews each section's own changes only
 
 > **Spawned-by:** root (watcher, 2026-12-03)
