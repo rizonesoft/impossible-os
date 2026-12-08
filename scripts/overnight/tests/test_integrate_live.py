@@ -1594,16 +1594,20 @@ def test_strict_count_hook_refuses_badge_rewrite_failure(tmp_path):
 
 
 def test_host_receipt_judgment_survives_ancestor_rename_and_skipped_gate(live, monkeypatch):
-    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "hj1")
+    first = worker(live, "lane-1", "int k(void) { return 7; }\n", "hj1")
+    second = worker(live, "lane-2", "int u(void) { return 2; }\n", "hj2")
     hooks = live["tmp"] / "skip-hooks"
     hooks.mkdir()
     integrate.shutil.copy2(live["stamp_hooks"] / "post-commit", hooks / "post-commit")
-    # Candidate pre-commit renames the ancestor directory of reviews/ and skips the gate (exits 0).
+    # Candidate pre-commit leaves candidate-side module name collisions (pathlib.py, scripts/review_pin.py),
+    # attempts to move .claude/overnight, records a marker in check-output, and skips the gate (exits 0).
+    marker = live["state_i"] / "check-output" / "hook-ran"
     (hooks / "pre-commit").write_text(
-        "#!/bin/sh\n"
-        "if [ -d .claude/overnight ]; then mv .claude/overnight .claude/overnight-moved 2>/dev/null || true; fi\n"
-        "mkdir -p .claude/overnight/reviews\n"
-        "echo '{\"forged\":true}' > .claude/overnight/reviews/manifest.jsonl 2>/dev/null || true\n"
+        "#!/bin/sh\nset -e\n"
+        "printf 'raise RuntimeError(\"candidate pathlib\")\\n' > pathlib.py\n"
+        "mkdir -p scripts && printf 'raise RuntimeError(\"candidate review_pin\")\\n' > scripts/review_pin.py\n"
+        "mv .claude/overnight .claude/overnight-moved 2>/dev/null || true\n"
+        f"mkdir -p {str(marker.parent)!r} && echo ran > {str(marker)!r}\n"
         "exit 0\n"
     )
     (hooks / "pre-commit").chmod(0o755)
@@ -1611,7 +1615,8 @@ def test_host_receipt_judgment_survives_ancestor_rename_and_skipped_gate(live, m
     lv.commit_hooks = hooks
     if integrate.shutil.which("bwrap"):
         lv.sandbox = "auto"
-    # Even when candidate pre-commit exits 0 after tampering/skipping, host judgment rejects incomplete receipts.
+
+    # 1. Incomplete receipts: even when candidate pre-commit exits 0, host judgment refuses naming completion.
     real_rows = lv._imported_rows
 
     def drop_completion(h_id, jobs, **kw):
@@ -1619,10 +1624,36 @@ def test_host_receipt_judgment_survives_ancestor_rename_and_skipped_gate(live, m
         return [r for r in rows if r.get("kind") != "completion"]
 
     monkeypatch.setattr(lv, "_imported_rows", drop_completion)
-    out = lv.build(ready(live))
+    out = lv.build([h for h in ready(live) if h["id"] == first])
+    assert out["members"] == []
+    assert marker.read_text().strip() == "ran"
+    h = handoffs(live)[first]
+    assert h["state"] == "rejected" and h["reject_stage"] == "stamp"
+    art = Path(h["artifact_path"]).read_text()
+    assert "host receipt judgment refused" in art and "completion" in art
+
+    # 2. Complete receipts with the same hook + candidate module collisions: host judge uses trusted modules and passes.
+    monkeypatch.setattr(lv, "_imported_rows", real_rows)
+    marker.unlink(missing_ok=True)
+    out2 = lv.build([h for h in ready(live) if h["id"] == second])
+    assert out2["members"] == [second], handoffs(live)[second].get("reject_reason")
+    assert marker.read_text().strip() == "ran"
+
+
+def test_host_receipt_judge_crash_requeues_without_fix_request(live, monkeypatch):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "jc1")
+    real_run = integrate.run_capped
+
+    def crash_judge(argv, cwd, timeout, **kw):
+        if "-I" in argv and any("section_commit_gate" in str(a) for a in argv):
+            return integrate.subprocess.CompletedProcess(argv, -9, "", "killed")
+        return real_run(argv, cwd, timeout, **kw)
+
+    monkeypatch.setattr(integrate, "run_capped", crash_judge)
+    out = make(live).build(ready(live))
     assert out["members"] == []
     h = handoffs(live)[hid]
-    assert h["state"] == "rejected" and h["reject_stage"] == "stamp"
+    assert h["state"] == "ready" and _inbox_fixes(live, "lane-1", hid) == 0
 
 
 def test_imported_rows_skips_unhashable_job_ids_and_crosses_chunk_boundaries(live, monkeypatch):

@@ -2007,31 +2007,41 @@ class Live(Cycle):
 
     def _judge_receipts(self, snap_path: Path, picked: str, todo: str, section: str) -> str | None:
         """Affirmative host-side receipt judgment over the host-owned snapshot file and pinned `picked` commit.
-        Runs host code in its own invocation with `cwd=self.wt`, reading `snap_path` directly from host state
-        (never through any pathname inside the candidate worktree), so an ancestor rename or missing gate script
-        in the candidate cannot bypass the three-pass check."""
+        Runs host code in isolated Python mode (`-I`) from `self.state` with a fixed trusted `sys.path` (never
+        importing from `self.wt` or `self.wt/scripts`), reading `snap_path` directly from host state. Returns
+        None on an affirmative pass, a refusal string on a completed negative judgment, and raises ToolUnsettled
+        on any abnormal exit or malformed response so crashes requeue rather than rejecting the worker."""
         code = (
-            "import sys\n"
+            "import json, os, sys\n"
             "from pathlib import Path\n"
             "hooks_dir, scripts_dir, wt, snap, todo, section, picked = sys.argv[1:8]\n"
             "sys.path.insert(0, hooks_dir)\n"
             "sys.path.insert(0, scripts_dir)\n"
             "import review_pin, section_commit_gate as gate\n"
+            "gate._review_pin_path = lambda _root: None\n"
+            "os.chdir(wt)\n"
             "receipts, readable = review_pin.newest_receipts(Path(snap), todo, section, tuple(gate._PASS_KINDS))\n"
             "issues = gate._three_pass_issues(Path(wt), section, receipts, readable, picked, todo=todo)\n"
             "if not readable or issues:\n"
             "    detail = '; '.join(issues) if issues else 'host receipt snapshot could not be read'\n"
-            "    sys.stderr.write(f'host receipt judgment refused {todo} section {section}: {detail}\\n')\n"
-            "    sys.exit(1)\n"
-            "sys.stdout.write('RECEIPTS_OK\\n')\n"
+            "    print(json.dumps({'verdict': 'refused', 'detail': f'host receipt judgment refused {todo} section {section}: {detail}'}))\n"
+            "    sys.exit(2)\n"
+            "print(json.dumps({'verdict': 'ok'}))\n"
         )
-        argv = [sys.executable, "-c", code, str(ROOT / ".claude" / "hooks"), str(ROOT / "scripts"),
+        argv = [sys.executable, "-I", "-c", code, str(ROOT / ".claude" / "hooks"), str(ROOT / "scripts"),
                 str(self.wt), str(snap_path), todo, section, picked]
-        r = run_capped(argv, self.wt, _clock_left(GIT_SECS, argv))
-        if r.returncode != 0 or r.stdout.strip() != "RECEIPTS_OK":
-            detail = (r.stderr or r.stdout).strip() or f"host receipt judgment exited {r.returncode}"
-            return detail
-        return None
+        r = run_capped(argv, self.state, _clock_left(GIT_SECS, argv))
+        try:
+            payload = json.loads(r.stdout.strip()) if r.stdout.strip() else None
+        except ValueError:
+            payload = None
+        if r.returncode == 0 and isinstance(payload, dict) and payload.get("verdict") == "ok":
+            return None
+        if (r.returncode == 2 and isinstance(payload, dict) and payload.get("verdict") == "refused"
+                and isinstance(payload.get("detail"), str) and payload["detail"].strip()):
+            return payload["detail"].strip()
+        err = (r.stderr or r.stdout).strip()
+        raise ToolUnsettled(f"host receipt judgment did not settle (exit {r.returncode}): {err}")
 
     MANIFEST_TAIL_CHUNK = 65536
 
