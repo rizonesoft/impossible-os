@@ -43,7 +43,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  21   |   §21   | The runner hands integration to the integrator                             | §24                                       |  [ ]   |
 | ⭐  |  22   |   §22   | Section 18's open findings, and the passes that read its last fixes        | §18                                       |  [ ]   |
 | ⭐  |  23   |   §23   | Section 19's open findings                                                 | §19                                       |  [ ]   |
-| ⭐  |  24   |   §24   | The scripted integrator lands live batches                                 | §28                                       |  [ ]   |
+| ⭐  |  24   |   §24   | The scripted integrator lands live batches                                 | §28                                       |  [x]   |
 | ⭐  |  25   |   §25   | The integrator names a red batch's culprit and starts with the lanes       | §24, TODO-12 §8                           |  [ ]   |
 | ⭐  |  26   |   §26   | Section 20's open findings: the stopped chain and the closing passes       | §20                                       |  [x]   |
 | ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                 | §20                                       |  [x]   |
@@ -928,6 +928,16 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 - [x] One table parse per TODO revision, no second attempt read for a rerun, gate transcripts only when they overflow and kept to 20 (performance pass)
 - [x] A gate launcher that closes its output unstarted is stopped at once; a clear with nothing to remove reads no bus (performance pass)
 
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_integrate_land.py scripts/overnight/tests/test_integrate_live.py scripts/overnight/tests/test_integrate.py scripts/overnight/tests/test_lane_bus_integrator.py`; all four run in `scripts/overnight/tests/run-all.sh`.
+
+> **Notes:**
+> - The rebuild budget is a per-handoff record beside the journal (`rebuilds.json`, `todo/answers.md` Q117), replacing the journal carry the completion, reconciliation and round passes reopened three times; it is read bounded, validated, and holds only handoffs still ready or integrating.
+> - The pre-push gate's sandboxed shell prints a start marker before it becomes the hook: a launcher that stalls or closes its output first is stopped after 60 seconds and leaves the batch built; only the hook's own run can refuse a candidate.
+> - A rollback tool that never settles holds the rollback for the watcher; a host git timeout crashes the cycle and the next one retries it.
+
+> **Verified:** 2026-12-08 | commit `b787dd0c5` | 42/42 items | the four integrator suites 399 passed; `test_lane_lifecycle.py` 81 passed under the harness environment; the control-plane gate 125 of 125 files ok on each commit | ruff clean | every fix mutation-checked red
+> **Quality reviewed:** 2026-12-08 | Codex manifest receipts: plan 18, round 16, performance 10, completion 2, reconciliation 2; round cap 20 reached, closing passes: performance at `ff88baa1f` (P2, fixed in `8763e8d71`), performance at `8763e8d71` (P2, fixed in `b787dd0c5`), performance at `b787dd0c5` approved with no findings | the last round at `aaf2b9dc7` ended P1; its four findings and the reconciliation pass's three were fixed with regressions, and since no later pass reread them they are filed open in [section 35](#35-section-24s-performance-findings) with their fix commits, beside the earlier ones there and in [section 34](#34-section-24s-open-findings)
+
 ## 25. The integrator names a red batch's culprit and starts with the lanes
 
 > **Spawned-by:** section 20 (split)
@@ -1721,6 +1731,35 @@ Section 24 (The scripted integrator lands live batches) ran its performance pass
 - [ ] A solo rollback proof runs two ancestry checks per recorded pick
   - `scripts/lane_bus.py` `_rollback_proof`
   - Fix: read the pinned range once with one revision walk and check the recorded IDs against it.
+
+- [ ] Restarting during the third rebuild resets its budget
+  - P2, reconciliation pass at `87dab27e1`, `scripts/overnight/integrate.py:1999-2004`
+  - Recommendation: Preserve the rebuild count and member identities across recovery of an interrupted `building` attempt. Interrupt the third rebuild before `built`, resume through `land`, advance main again, and assert that no fourth rebuild starts.
+  - Fixed in `c46637855` (the per-handoff rebuild record, Q117), regression `test_a_stop_before_a_rebuilds_first_journal_keeps_its_count`; open until a review pass reads the fix
+- [ ] A transient Git timeout permanently holds rollback
+  - P2, reconciliation pass at `87dab27e1`, `scripts/overnight/integrate.py:2697-2703`
+  - Recommendation: Translate timeout and unsettled errors into a tool-specific hold at the sandboxed plan-sync and count-refresh calls. Preserve retryable rollback state for a host Git timeout. Test one Git timeout followed by a successful rollback on the next cycle.
+  - Fixed in `f6be74169`, regression `test_a_host_git_timeout_in_the_rollback_is_retried_not_held`; open until a review pass reads the fix
+- [ ] A fresh mixed verdict never updates the held record
+  - P2, reconciliation pass at `87dab27e1`, `scripts/overnight/integrate.py:2273-2275`
+  - Recommendation: When a successful recheck leaves a member held, atomically update its record if the classified tip or outcomes changed. Test an initially unreadable pick followed by a mixed result and inspect the persisted file after the cycle exits.
+  - Fixed in `f6be74169`, regression `test_a_held_record_follows_a_recheck_on_a_new_tip`; open until a review pass reads the fix
+- [ ] A FIFO at rebuilds.json hangs live integration
+  - P1, round pass at `aaf2b9dc7`, `scripts/overnight/integrate.py:1564-1571`
+  - Recommendation: Use the nonblocking regular-file reader already used by read_journal, with an appropriate ledger size bound. Test that a FIFO produces Refused promptly and a subsequent cycle can acquire the lock.
+  - Fixed in `ff88baa1f`, regression `test_a_fifo_at_the_rebuild_record_is_refused_without_waiting`; open until a review pass reads the fix
+- [ ] An excluded handoff can exhaust the surviving candidate’s retries
+  - P2, round pass at `aaf2b9dc7`, `scripts/overnight/integrate.py:2585-2591`
+  - Recommendation: Derive the built candidate’s retry count from the surviving landing IDs after assembly. Cover A and B selected together, A excluded, and main advancing before B pushes. Assert that B rebuilds and A retains its count.
+  - Fixed in `ff88baa1f`, regression `test_a_member_left_out_of_the_candidate_takes_its_spent_rebuilds_with_it`; open until a review pass reads the fix
+- [ ] A launcher timeout bypasses the gate start marker
+  - P2, round pass at `aaf2b9dc7`, `scripts/overnight/integrate.py:2447-2458`
+  - Recommendation: Preserve whether run_capped observed the complete first-line marker on exceptional exits. Leave the journal built on a pre-marker timeout or flood. Test both sides of the marker with a solo handoff.
+  - Fixed in `ff88baa1f` and `b787dd0c5` (start deadline, output closed unstarted), regressions `test_a_gate_launcher_that_stalls_before_the_hook_leaves_the_batch_built` and `test_a_gate_launcher_that_closes_its_output_unstarted_is_stopped_at_once`; open until a review pass reads the fix
+- [ ] Malformed ledger values are silently converted into retry decisions
+  - P2, round pass at `aaf2b9dc7`, `scripts/overnight/integrate.py:1566-1567`
+  - Recommendation: Validate the complete mapping before using it. Require integer counts in the writer’s valid range, exclude booleans, and preserve the original file on refusal. Add a valid-JSON, invalid-count regression.
+  - Fixed in `ff88baa1f`, regression `test_a_rebuild_count_the_writer_never_emits_is_refused`; open until a review pass reads the fix
 
 ---
 
