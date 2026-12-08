@@ -4664,10 +4664,10 @@ def _verify_landing_in_main(
         # reads as applied; match the rest by the patch identity that leaves those paths out.
         missing = [c for c in worker_commits if c not in applied]
         if missing:
-            pre_sha = str(handoff.get("pre_integration_main_sha") or worker_base)
+            pre_sha = _landing_base(repo_root, handoff, main_sha)
             main_range = [
                 c for c in _git_output(repo_root, "rev-list", f"{pre_sha}..{main_sha}").splitlines() if c
-            ] if _git_ok(repo_root, "merge-base", "--is-ancestor", pre_sha, main_sha) else []
+            ] if pre_sha else []
             main_pids = {p for p in (_commit_patch_id(repo_root, c) for c in main_range) if p}
             for c in missing:
                 pid = _commit_patch_id(repo_root, c)
@@ -4681,9 +4681,12 @@ def _verify_landing_in_main(
             out[:] = _copies_on_main(repo_root, handoff, worker_commits, main_sha, prefer=list(out))
             return _assert_not_reverted("cherry-pick", worker_commits)
         if adapted:
-            pre_sha = str(handoff.get("pre_integration_main_sha") or worker_base)
-            if pre_sha == main_sha or not _git_ok(repo_root, "merge-base", "--is-ancestor", pre_sha, main_sha):
-                raise BusError(f"--main-sha {main_sha[:12]} is not strictly ahead of pre-integration main {pre_sha[:12]}")
+            recorded = str(handoff.get("pre_integration_main_sha") or worker_base)
+            pre_sha = _landing_base(repo_root, handoff, main_sha)
+            if not pre_sha or pre_sha == main_sha:
+                raise BusError(f"--main-sha {main_sha[:12]} is not strictly ahead of pre-integration main {recorded[:12]}")
+            if pre_sha != recorded and not out:
+                out[:] = _rebased_picks(repo_root, handoff, pre_sha, main_sha)
             worker_paths = _changed_paths_in_range(repo_root, worker_base, worker_head)
             main_paths = _changed_paths_in_range(repo_root, pre_sha, main_sha)
             uncovered = sorted(worker_paths - main_paths)
@@ -4698,6 +4701,45 @@ def _verify_landing_in_main(
         f"cannot confirm worker commits {worker_base[:12]}..{worker_head[:12]} reached {main_sha[:12]}; "
         "cherry-pick/merge worker commits first or pass --adapted if conflict-resolved"
     )
+
+
+def _rebased_picks(repo_root: Path, handoff: dict, base: str, main_sha: str) -> list[str]:
+    """Each recorded pick's copy in `base..main_sha`, matched by patch identity, in the picks' order; [] when
+    any pick has none (or none was recorded)."""
+    picks = [str(x) for x in (handoff.get("integrated_shas") or []) if x]
+    if not picks:
+        return []
+    by_pid: dict[str, list[str]] = {}
+    for c in _git_output(repo_root, "rev-list", "--reverse", f"{base}..{main_sha}").splitlines():
+        pid = _commit_patch_id(repo_root, c) if c else ""
+        if pid:
+            by_pid.setdefault(pid, []).append(c)
+    out: list[str] = []
+    for c in picks:
+        copies = [m for m in by_pid.get(_commit_patch_id(repo_root, c), []) if m not in out]
+        if not copies:
+            return []
+        out.append(copies[0])
+    return out
+
+
+def _landing_base(repo_root: Path, handoff: dict, main_sha: str) -> str:
+    """Where the integration's own commits on `main_sha` begin: the recorded pre-integration main when it is an
+    ancestor. When main was rebased before its push (the recorded tip was local and the rebase rewrote it), the
+    divergence point stands in, but only when every recorded pick has its copy after it, which proves the rebase
+    carried the landing; else ""."""
+    pre = str(handoff.get("pre_integration_main_sha") or handoff.get("base_sha") or "")
+    if not pre:
+        return ""
+    if _git_ok(repo_root, "merge-base", "--is-ancestor", pre, main_sha):
+        return pre
+    if not _git_ok(repo_root, "cat-file", "-e", f"{pre}^{{commit}}"):
+        return ""
+    try:
+        base = _git_output(repo_root, "merge-base", pre, main_sha)
+    except ReadError:  # fail-direction: unrelated histories leave no base, so the landing is refused
+        return ""
+    return base if base and _rebased_picks(repo_root, handoff, base, main_sha) else ""
 
 
 def _recorded_landing(repo_root: Path, handoff: dict, main_sha: str) -> list[str]:

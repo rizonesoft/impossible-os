@@ -1677,3 +1677,44 @@ def test_a_chain_the_spiral_detector_stopped_hands_off_and_main_reads_the_stop(f
     assert gate._active_stop(primary, TODO, "1")
     receipts, readable = gate._pass_receipts(primary, TODO, "1")
     assert fl._judge(gate)(primary, "1", receipts, readable, picked, True, todo=TODO, stopped=True) == []
+
+
+@pytest.mark.parametrize("carried", [True, False])
+def test_an_adapted_landing_survives_a_rebase_of_main_before_its_push(four_repo, carried):
+    """integrate-begin records main's local tip; a push that first rebases main onto a moved origin rewrites
+    that tip and the recorded pick, so the recorded base is no longer on the pushed head. The landing stands
+    when every recorded pick has its copy after the divergence point, and is refused when the rebase lost one."""
+    primary = four_repo["primary"]
+    hid, _base, _head = _handoff(four_repo)
+    (primary / "notes.txt").write_text("local\n")
+    git(primary, "add", "notes.txt")
+    git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "local, unpushed")
+    local = git(primary, "rev-parse", "HEAD").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid)
+    (primary / "src/kernel/k.c").write_text("int k(void) { return 8; }\n")
+    git(primary, "add", "src/kernel/k.c")
+    git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "resolve by hand")
+    resolution = git(primary, "rev-parse", "HEAD").stdout.strip()
+    bus_cmd(primary, "integrate-record", hid, "--shas", resolution, "--adapted")
+    # origin moved under the local commits; main rebases onto it, rewriting both.
+    git(primary, "checkout", "-q", "-B", "rebased", f"{local}^")
+    (primary / "upstream.txt").write_text("someone else\n")
+    git(primary, "add", "upstream.txt")
+    git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "upstream")
+    git(primary, "-c", "core.hooksPath=/dev/null", "cherry-pick", local)
+    if carried:
+        git(primary, "-c", "core.hooksPath=/dev/null", "cherry-pick", resolution)
+    else:
+        (primary / "src/kernel/k.c").write_text("int k(void) { return 9; }\n")
+        git(primary, "add", "src/kernel/k.c")
+        git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "a different change")
+    tip = git(primary, "rev-parse", "HEAD").stdout.strip()
+    git(primary, "checkout", "-q", "-B", "main", tip)
+    assert git(primary, "merge-base", "--is-ancestor", local, tip, check=False).returncode != 0
+    if carried:
+        bus_cmd(primary, "integrate-done", hid, "--main-sha", tip, "--adapted")
+        hos, _claims = _records(four_repo)
+        assert hos[hid]["landing_commits"] == [tip]
+    else:
+        r = bus_cmd(primary, "integrate-done", hid, "--main-sha", tip, "--adapted", check=False)
+        assert r.returncode != 0 and "not strictly ahead" in r.stdout + r.stderr
