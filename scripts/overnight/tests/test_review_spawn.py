@@ -93,13 +93,13 @@ def test_at_the_cap_open_p1_p2_become_a_new_section_with_its_row(repo):
     (root / "manifest.jsonl").write_text(receipt("round", "HIGHEST: none\n") + "\n" + receipt("round", ROUND) + "\n")
     assert _run(root, "--cap") == 0
     text = (root / TODO).read_text()
-    assert "## 5. Section 4's open findings" in text
+    assert "## 5. Review follow-up: Thing 4" in text
     assert "> **Spawned-by:** section 4 (review)" in text and "> **User impact:** " in text
     assert "- [ ] Cold first touch publishes a subtree" in text and "- [ ] Allocation failure loops" in text
     assert "A comment is stale" not in text                       # a P3 is fixed in the fix commit, not filed
     rows = [[c.strip() for c in ln.strip().strip("|").split("|")] for ln in text.splitlines() if ln.startswith("|")]
-    assert ["💎", "5", "\u00a75 Section 4's open findings -- 2 left at the review cap", "\u00a74", "[ ]"] in rows
-    assert text.index("## 5. Section 4") < text.index("## Verification")   # body after the last numbered section
+    assert ["💎", "5", "\u00a75 Review follow-up: Thing 4 -- 2 left at the review cap", "\u00a74", "[ ]"] in rows
+    assert text.index("## 5. Review follow-up: Thing 4") < text.index("## Verification")   # body after the last numbered section
     assert _run(root, "--cap") == 0 and (root / TODO).read_text() == text  # nothing is filed twice
 
 
@@ -130,7 +130,7 @@ def test_the_row_takes_the_parent_rows_shape(repo):
     assert _run(root, "--cap") == 0
     rows = [[c.strip() for c in ln.strip().strip("|").split("|")] for ln in (root / TODO).read_text().splitlines()
             if ln.startswith("|")]
-    assert ["💎", "5", "\u00a75", "Section 4's open findings -- 2 left at the review cap", "\u00a74", "[ ]"] in rows
+    assert ["💎", "5", "\u00a75", "Review follow-up: Thing 4 -- 2 left at the review cap", "\u00a74", "[ ]"] in rows
     fmt = subprocess.run([sys.executable, str(SCRIPTS / "format-md-tables.py"), "--check", str(root / TODO)],
                          capture_output=True, text=True)
     assert fmt.returncode == 0, fmt.stdout                              # lint Check 17 takes it as written
@@ -175,10 +175,10 @@ def test_a_full_file_continues_in_its_declared_successor(repo):
     assert "> **Continued in:** [TODO-02 -- Review Pipeline](TODO-02-review-pipeline.md)" in parent
     assert "## 100." not in parent                                       # the full file gains no section
     assert 'title: "TODO-02 -- Review Pipeline"' in succ and "id: review-pipeline" in succ
-    assert "## 1. Section 4's open findings" in succ
+    assert "## 1. Review follow-up: Thing 4" in succ
     assert "> **Spawned-by:** section 4 (review) of [TODO-01-fixture section 4](TODO-01-fixture.md#4-thing-4)" in succ
     assert "- [ ] Cold first touch publishes a subtree" in succ and "- [ ] Allocation failure loops" in succ
-    assert "| 💎 | 1 | \u00a71 Section 4's open findings -- 2 left at the review cap | TODO-01 \u00a74 | [ ] |" in _flat(succ)
+    assert "| 💎 | 1 | \u00a71 Review follow-up: Thing 4 -- 2 left at the review cap | TODO-01 \u00a74 | [ ] |" in _flat(succ)
     assert f"covers={TODO},{SUCC} " in (root / "docs/fixture.md").read_text()
     sys.path.insert(0, str(SCRIPTS / "todo-graph"))
     import build as graph_build
@@ -201,7 +201,7 @@ def test_a_second_parent_section_files_after_the_tables_were_aligned(repo):
     (root / "manifest.jsonl").write_text(json.dumps(r3) + "\n")
     assert rs.main([TODO, "3", "--manifest", str(root / "manifest.jsonl"), "--root", str(root), "--cap"]) == 0
     succ = (root / SUCC).read_text()
-    assert "## 2. Section 3's open findings" in succ and "- [ ] Section three defect" in succ
+    assert "## 2. Review follow-up: Thing 3" in succ and "- [ ] Section three defect" in succ
     assert [r["n"] for r in __import__("build").extract_implementation_order(succ)] == [1, 2]
 
 
@@ -226,7 +226,7 @@ def test_a_successor_section_is_not_its_parents_follow_up(repo):
     (root / "manifest.jsonl").write_text(receipt("round", ROUND) + "\n")
     assert _run(root, "--cap") == 0
     out = (root / TODO).read_text()
-    assert "## 5. Section 4's open findings" in out and "> **Spawned-by:** section 4 (review)\n" in out
+    assert "## 5. Review follow-up: Thing 4" in out and "> **Spawned-by:** section 4 (review)\n" in out
 
 
 def test_the_provenance_anchor_keeps_underscores():
@@ -242,7 +242,7 @@ def test_a_provenance_line_is_read_only_against_its_own_file():
     line = "> **Spawned-by:** section 4 (review) of [TODO-01-fixture section 4](TODO-01-fixture.md#4-thing-4)"
     assert todo_fence.spawned_from_elsewhere(line) and not todo_fence.spawned_from_elsewhere(
         "> **Spawned-by:** section 4 (review)")
-    cont = f"## 1. Section 4's open findings\n\n{line}\n\n- [ ] fix design {'a' * 12}\n"
+    cont = f"## 1. Review follow-up: Thing 4\n\n{line}\n\n- [ ] fix design {'a' * 12}\n"
     assert review_gates.follow_up_names_design("", 4, "a" * 64, [("TODO-02-x.md", cont)], "TODO-01-fixture.md")
     assert not review_gates.follow_up_names_design("", 4, "a" * 64, [("TODO-02-x.md", cont)], "TODO-09-other.md")
     assert not review_gates.follow_up_names_design(cont, 4, "a" * 64)
@@ -265,7 +265,7 @@ def test_gaps_of_a_stamped_section_go_to_its_follow_up(repo):
     (root / "manifest.jsonl").write_text("")
     assert _run(root, "--gaps", "completion", "--transcript", receipt.transcript(COMPLETION)) == 0
     text = (root / TODO).read_text()
-    assert "## 5. Section 4's open findings" in text
+    assert "## 5. Review follow-up: Thing 4" in text
     sec4 = text[text.index("## 4. Thing 4"):text.index("## 5.")]
     assert "unload path" not in sec4
     # A second gap pass adds to that follow-up rather than opening another.
@@ -325,7 +325,7 @@ def test_a_finding_noted_in_the_parent_still_reaches_the_follow_up(repo):
     (root / "manifest.jsonl").write_text(receipt("round", ROUND) + "\n")
     assert _run(root, "--cap") == 0
     text = (root / TODO).read_text()
-    follow = text[text.index("## 5. Section 4"):]
+    follow = text[text.index("## 5. Review follow-up: Thing 4"):]
     assert "- [ ] Cold first touch publishes a subtree" in follow and "- [ ] Allocation failure loops" in follow
     assert _run(root, "--cap") == 0 and (root / TODO).read_text() == text
     assert follow.count("Allocation failure loops") == 1
@@ -393,7 +393,7 @@ def test_a_stamped_row_without_a_sign_is_read_as_stamped(repo, tmp_path):
     text = todo.read_text()
     sec2 = text[text.index("## 2. Filesystem"):text.index("## 3. Fallback")]
     assert "unload path" not in sec2                               # no orphan behind the stamps
-    assert "## 4. Section 2's open findings" in text and "> **Spawned-by:** section 2 (review)" in text
+    assert "## 4. Review follow-up: Filesystem access scoped" in text and "> **Spawned-by:** section 2 (review)" in text
     rows = {r["n"]: r for r in rs.graph_build.extract_implementation_order(text)}
     assert 4 in rows and rows[4]["status"].strip() == ""
 
@@ -565,7 +565,7 @@ def test_the_first_successor_row_is_judged_in_the_successor(repo):
     t = (root / TODO).read_text()
     (root / TODO).write_text(t.replace("| 💎 | 1 | \u00a71 Thing 1 | -- | [ ] |", "| 💎 | 1 | \u00a71 Thing 1 | -- | [x] |", 1))
     assert _run(root, "--cap") == 0
-    assert "## 1. Section 4's open findings" in (root / SUCC).read_text()
+    assert "## 1. Review follow-up: Thing 4" in (root / SUCC).read_text()
 
 
 def test_a_successor_with_its_own_layout_gets_a_row_in_that_layout(repo):
@@ -581,7 +581,7 @@ def test_a_successor_with_its_own_layout_gets_a_row_in_that_layout(repo):
     rows = graph_build.extract_implementation_order((root / SUCC).read_text())
     assert [(r["n"], str(r.get("status")).strip()) for r in rows] == [(1, "")] or \
         [(r["n"], str(r.get("status")).strip()) for r in rows] == [(1, "[ ]")], rows
-    assert "Section 4's open findings" in str(rows[0].get("deliverable"))
+    assert "Review follow-up: Thing 4" in str(rows[0].get("deliverable"))
 
 
 def test_an_interrupted_first_write_leaves_no_successor_and_the_retry_files(repo, monkeypatch):
@@ -598,7 +598,7 @@ def test_an_interrupted_first_write_leaves_no_successor_and_the_retry_files(repo
     monkeypatch.undo()
     monkeypatch.setattr(rp, "receipt_complete", lambda e: True)
     monkeypatch.setattr(rs, "_sync", lambda root: None)
-    assert _run(root, "--cap") == 0 and "## 1. Section 4's open findings" in (root / SUCC).read_text()
+    assert _run(root, "--cap") == 0 and "## 1. Review follow-up: Thing 4" in (root / SUCC).read_text()
 
 
 def test_a_full_successor_is_not_filled_past_its_cap(repo):
@@ -627,7 +627,7 @@ def test_the_spawn_depth_crosses_into_the_parent_file(repo):
     parent.write_text("## 1. One\n\n## 2. Two\n\n> **Spawned-by:** section 1 (review)\n\n"
                       "## 3. Three\n\n> **Spawned-by:** section 2 (review)\n")
     succ = root / SUCC
-    succ.write_text("## 1. Section 3's open findings\n\n> **Spawned-by:** section 3 (review) of "
+    succ.write_text("## 1. Review follow-up: Thing 3\n\n> **Spawned-by:** section 3 (review) of "
                     "[TODO-01-fixture section 3](TODO-01-fixture.md#3-three)\n\n"
                     "## 3. Local three\n\n")
     chains = sm.spawn_chains(succ.read_text().split("\n"), succ)
@@ -658,7 +658,7 @@ def test_rows_follow_the_parsers_column_roles_across_real_layouts(repo):
     got = graph_build.extract_implementation_order((root / SUCC).read_text())
     assert len(got) == 1 and got[0]["n"] == 1, got
     assert got[0]["depends_on"] == [{"target": "TODO-01", "sections": [4]}], got
-    assert "Section 4's open findings" in got[0]["deliverable"] and str(got[0]["status"]).strip() == "", got
+    assert "Review follow-up: Thing 4" in got[0]["deliverable"] and str(got[0]["status"]).strip() == "", got
 
 
 def test_a_fenced_example_is_not_a_filed_follow_up():
@@ -704,7 +704,7 @@ def test_a_display_section_column_shows_the_successors_number(repo):
     _full(root, receipt)
     (root / SUCC).write_text("# TODO-02 -- Review Pipeline\n\n## Implementation Order\n\n" + DEP_HEAD + "\n")
     assert _run(root, "--cap") == 0
-    row = next(ln for ln in (root / SUCC).read_text().splitlines() if "open findings" in ln and ln.startswith("|"))
+    row = next(ln for ln in (root / SUCC).read_text().splitlines() if "Review follow-up" in ln and ln.startswith("|"))
     cells = [c.strip() for c in row.strip("|").split("|")]
     assert cells[1] == "1" and cells[2] == "\u00a71" and cells[4] == "TODO-01 \u00a74", cells
 
@@ -915,7 +915,7 @@ def test_a_new_section_never_reuses_a_moved_number(repo):
     (root / "manifest.jsonl").write_text(receipt("round", ROUND) + "\n")
     assert _run(root, "--cap") == 0
     out = (root / TODO).read_text()
-    assert "## 10. Section 4's open findings" in out and "## 5. Section 4" not in out
+    assert "## 10. Review follow-up: Thing 4" in out and "## 5. Review follow-up: Thing 4" not in out
 
 
 def test_a_successor_whose_next_number_is_reserved_is_skipped(repo):
@@ -931,7 +931,7 @@ def test_a_successor_whose_next_number_is_reserved_is_skipped(repo):
     (root / SUCC).write_text(first)
     assert _run(root, "--cap") == 0
     assert (root / "todo/09-test/TODO-03-second.md").exists()
-    assert "## 1. Section 4's open findings" in (root / "todo/09-test/TODO-03-second.md").read_text()
+    assert "## 1. Review follow-up: Thing 4" in (root / "todo/09-test/TODO-03-second.md").read_text()
     assert (root / SUCC).read_text() == first
 
 
@@ -999,7 +999,7 @@ def test_an_ended_lineage_still_files_a_p1(repo):
     (root / "manifest.jsonl").write_text(receipt("round", mixed) + "\n")
     assert _run(root, "--cap") == 0
     text = (root / TODO).read_text()
-    assert "## 5. Section 4's open findings" in text and "- [ ] The P1 that must file" in text
+    assert "## 5. Review follow-up: Thing 4" in text and "- [ ] The P1 that must file" in text
     assert "Finding number" not in text and rs.ENDED in text
 
 
@@ -1445,3 +1445,12 @@ def test_the_recorded_exit_binds_evidence_and_decisions_not_titles_alone(repo):
     text = (root / "todo/answers.md").read_text().replace("In scope now.", "Out of scope now.")
     (root / "todo/answers.md").write_text(text)
     assert rs.exit_digest(str(root), TODO, "4", f) != decided
+
+
+def test_a_follow_up_is_named_after_the_work_it_continues():
+    """The plan shows a follow-up by what it fixes, never by a bare section number (operator, 2026-12-08)."""
+    assert rs.follow_up_title("The scripted integrator lands live batches") == \
+        "Review follow-up: The scripted integrator lands live batches"
+    assert rs.follow_up_title("Review follow-up: Lane bus") == "Review follow-up 2: Lane bus"
+    assert rs.follow_up_title("Review follow-up 2: Lane bus") == "Review follow-up 3: Lane bus"
+    assert not re.search(r"Section \d+'s", rs.follow_up_title("Thing 4"))

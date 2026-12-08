@@ -18,18 +18,18 @@ title: "TODO-12 -- Smart Mechanics"
 
 ## Implementation Order
 
-| ⭐  | Order | Section | Deliverable                                                                          | Depends On      | Status |
-| --- | :---: | :-----: | ------------------------------------------------------------------------------------ | --------------- | :----: |
-| ⭐  |   1   |   §1    | A repeated finding dispatches a redesign pass                                        | TODO-08 §70     |  [ ]   |
-| ⭐  |   2   |   §2    | Smart mechanics: dispatcher gates and the judge uses                                 | §1, TODO-11 §14 |  [/]   |
-| ⭐  |   3   |   §3    | The stateless spiral detector and section 2's missing passes                         | §2, TODO-08 §77 |  [/]   |
-| ⭐  |   4   |   §4    | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated | TODO-11 §16     |  [ ]   |
-| ⭐  |   5   |   §5    | The spiral detector's threshold                                                      | §3              |  [x]   |
-| ⭐  |   6   |   §6    | Section 3's closing review                                                           | §3              |  [/]   |
-| ⭐  |   7   |   §7    | Section 6's owed round                                                               | §6              |  [ ]   |
-| ⭐  |   8   |   §8    | Each judge use names its key and its providers                                       | §2              |  [ ]   |
-| ⭐  |   9   |   §9    | The smart exit sorts nit-picking well enough to act                                  | §5              |  [ ]   |
-| ⭐  |  10   |   §10   | Section 5's open findings -- 5 left when its review chain stopped                    | §5              |  [ ]   |
+| ⭐  | Order | Section | Deliverable                                                                                                  | Depends On      | Status |
+| --- | :---: | :-----: | ------------------------------------------------------------------------------------------------------------ | --------------- | :----: |
+| ⭐  |   1   |   §1    | A repeated finding dispatches a redesign pass                                                                | TODO-08 §70     |  [ ]   |
+| ⭐  |   2   |   §2    | Smart mechanics: dispatcher gates and the judge uses                                                         | §1, TODO-11 §14 |  [/]   |
+| ⭐  |   3   |   §3    | The stateless spiral detector and section 2's missing passes                                                 | §2, TODO-08 §77 |  [/]   |
+| ⭐  |   4   |   §4    | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                         | TODO-11 §16     |  [ ]   |
+| ⭐  |   5   |   §5    | The spiral detector's threshold                                                                              | §3              |  [x]   |
+| ⭐  |   6   |   §6    | Spiral detector: closing review passes                                                                       | §3              |  [/]   |
+| ⭐  |   7   |   §7    | Spiral detector: heartbeat round and plan passes still owed                                                  | §6              |  [ ]   |
+| ⭐  |   8   |   §8    | Each judge use names its key and its providers                                                               | §2              |  [ ]   |
+| ⭐  |   9   |   §9    | The smart exit sorts nit-picking well enough to act                                                          | §5              |  [ ]   |
+| ⭐  |  10   |   §10   | Spiral detector threshold: rebase, redesign and legacy stop handling -- 5 left when its review chain stopped | §5              |  [ ]   |
 
 Old TODO-08 numbers: §1 was §63, §2 was §76, §3 was §78, §4 was §80, §5 was §81, §6 was §84, §7 was §86, §8 was §95.
 
@@ -95,7 +95,7 @@ Part 2 of the operator's handover `2026-11-28-smart-mechanics.md`. The Conclave 
 - [x] The stateless spiral detector (`review_gates.spiral`, `evaluate_receipt`, `newest_wave`, `cleared`): plan and round passed, round clean at round 9 (`bd34a9fb3`)
 - [x] §2's code got the round pass on commits: 9 rounds from `01a905d56`, clean at `bd34a9fb3`
 - [x] §2's dispatcher gates, judge caller and uses got 11 performance passes, every finding fixed with a regression
-- [x] The completion pass and a clean final performance pass moved to [§6](#6-section-3s-closing-review) as open items (the cap closed §3)
+- [x] The completion pass and a clean final performance pass moved to [§6](#6-spiral-detector-closing-review-passes) as open items (the cap closed §3)
 - [x] The spiral detector is report-only (no record in `.conclave/mechanics.json`) until its threshold work in [§5](#5-the-spiral-detectors-threshold) passes its replay
 - [x] Every decision a use reaches is logged with `acted` (`mechanics.decide`), and `mechanics.py --status` says per use whether it acts and what it did
 - [x] Landed as the series ending `035573c46` (one commit per review pass's fixes)
@@ -105,9 +105,9 @@ Part 2 of the operator's handover `2026-11-28-smart-mechanics.md`. The Conclave 
 > **Notes:**
 > - What shipped: the review fixes to §2's mechanics (bounded judge output and shared deadlines, a judge runner that records signals instead of raising them, the heartbeat's monotonic tick and server-side tmux send guard, one manifest read per dispatch, batched spiral attribution), the pre-commit record's per-PID start identity and atomic publication, the duplicate check on the index snapshot, and `review_gates.py check --spent/--cap`.
 > - How it integrates: the gates and uses keep their callers; `codex-dispatch.sh` wires `--spent/--cap` in [TODO-08 §83](TODO-08-automation-hardening.md#83-a-later-commit-stales-only-the-passes-whose-files-it-changes); the lane lifecycle's interrupt test moved to its own file so neither stays over the runner's 600 s per-file limit.
-> - Scope boundary: the round, performance and completion passes on the final candidate are [§6](#6-section-3s-closing-review); the spiral threshold is [§5](#5-the-spiral-detectors-threshold).
+> - Scope boundary: the round, performance and completion passes on the final candidate are [§6](#6-spiral-detector-closing-review-passes); the spiral threshold is [§5](#5-the-spiral-detectors-threshold).
 > **Verified:** 2026-11-30 | commit `035573c46` | 7/7 items (the completion pass and a clean final performance pass moved to §6) | mechanics, review-gate, heartbeat and hook suites pass; the runner suite passed at every commit | one-pass, design-gate, review-scope, duplicate-section and loop-detect replays re-recorded and pass
-> **Quality reviewed:** 2026-11-30 | Codex: plan 3, round 9, performance 11 (23 passes: pass_cap 20 plus closing_cap 3) | round clean at round 9; every performance finding was fixed with a regression; the judge runner's raising signal handlers drew four passes and were replaced by handlers that only record | open, filed in [§6](#6-section-3s-closing-review): the round, performance and completion passes on the final candidate
+> **Quality reviewed:** 2026-11-30 | Codex: plan 3, round 9, performance 11 (23 passes: pass_cap 20 plus closing_cap 3) | round clean at round 9; every performance finding was fixed with a regression; the judge runner's raising signal handlers drew four passes and were replaced by handlers that only record | open, filed in [§6](#6-spiral-detector-closing-review-passes): the round, performance and completion passes on the final candidate
 
 ## 4. Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated
 
@@ -175,10 +175,10 @@ Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 an
 > **Notes:**
 > - What shipped: the stop gate in `scripts/review_gates.py` (a plateau of three rounds, two consecutive fixes landing one class, the redesigned class matched wherever it survives, the newest candidate per head), the stop ledger in `review_pin.py` the stamp reads, the three-way sort of a stop's findings and the filer in `review_spawn.py`, and the replay with its held-out set, which now applies the live cap and endgame before crediting the detector.
 > - How it integrates: `codex-dispatch.sh` runs the gate under the section lock with one 90-second budget; in the endgame it enforces a recorded stop and judges nothing new; the stop's filing runs in what is left of that budget.
-> - Scope boundary (watcher steer, Q108): interactions with filing, continuation files and the stamp, and worker handoff of a stopped round, are [§10](#10-section-5s-open-findings).
+> - Scope boundary (watcher steer, Q108): interactions with filing, continuation files and the stamp, and worker handoff of a stopped round, are [§10](#10-spiral-detector-threshold-rebase-redesign-and-legacy-stop-handling).
 
 > **Verified:** 2026-12-04 | commit `c1b75a7b2` | 34/34 items | mechanics, review-gate, review-spawn and three-pass gate suites 308 passed | the spiral-detector replay passes and is recorded in `.conclave/mechanics.json`: the held-out set (the five watcher-steered spirals, old section 92 by round 9) and section 74's agy spiral (13:09) are stopped by the detector, Claude's section-74 spiral by the pass cap at 16:08 (it ran in the endgame), recorded as the cap's
-> **Quality reviewed:** 2026-12-04 | Codex: plan 8, round 4, performance 7, completion 1, reconciliation 2 (22 passes: pass_cap 20 plus 2 closing) | the round chain was stopped by this section's own detector and took the follow-up exit; the last performance and reconciliation passes on `c1b75a7b2` are clean; every other finding was fixed with a regression, except two rejected under Q39 and Q108 (a FIFO in place of the stop ledger; an 18 ms replay scan difference) | open, filed in [§10](#10-section-5s-open-findings): 5 items (stamp re-reads, plateau rescans, double plan sync, worker handoff of a stopped round, recurrence identity of a ticked finding)
+> **Quality reviewed:** 2026-12-04 | Codex: plan 8, round 4, performance 7, completion 1, reconciliation 2 (22 passes: pass_cap 20 plus 2 closing) | the round chain was stopped by this section's own detector and took the follow-up exit; the last performance and reconciliation passes on `c1b75a7b2` are clean; every other finding was fixed with a regression, except two rejected under Q39 and Q108 (a FIFO in place of the stop ledger; an 18 ms replay scan difference) | open, filed in [§10](#10-spiral-detector-threshold-rebase-redesign-and-legacy-stop-handling): 5 items (stamp re-reads, plateau rescans, double plan sync, worker handoff of a stopped round, recurrence identity of a ticked finding)
 
 - [x] A clean round makes every later blocking count look like a plateau
   - P2, plan pass at `ebd7e7b6a`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:132-134`
@@ -219,14 +219,14 @@ Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 an
 
 - [x] [fix-range] The redesigned class is matched on a rewritten head with no reviewed ancestor
 
-## 6. Section 3's closing review
+## 6. Spiral detector: closing review passes
 
 > **Spawned-by:** section 3 (review)
 > **User impact:** the judge runner, the review gates' budgets and the heartbeat's tick changed after section 3's last clean round; until they get a round, a clean performance pass and the completion pass, a defect there can stall a review dispatch or leave a judge running past the run's heartbeat.
 
 [§3](#3-the-stateless-spiral-detector-and-section-2s-missing-passes) closed at 23 passes (pass_cap 20 plus closing_cap 3): its round was clean at round 9 (`bd34a9fb3`), and the eleven performance passes after it each found narrow edge cases that were fixed with a regression, the last ones in the closing commit. These passes review that final candidate convergently: the round's fix range starts at `bd34a9fb3`. What they cover: bounded judge output and the shared deadlines (`mechanics._run_judge`, `GATE_BUDGET_SECS`, `DUPLICATE_BUDGET_SECS`, `loop_detect.JUDGE_SECS`), the judge runner recording signals instead of raising them, the heartbeat's monotonic tick and tmux send guard, and `review_gates.py check --spent/--cap`. XREF: [TODO-08 §83](TODO-08-automation-hardening.md#83-a-later-commit-stales-only-the-passes-whose-files-it-changes) wires `--spent/--cap` in the dispatcher.
 
-- [x] The round pass on the final candidate: 13 rounds from `bd34a9fb3`, every finding fixed with a regression; the round on the last fixes moved to [§7](#7-section-6s-owed-round) (the cap closed §6)
+- [x] The round pass on the final candidate: 13 rounds from `bd34a9fb3`, every finding fixed with a regression; the round on the last fixes moved to [§7](#7-spiral-detector-heartbeat-round-and-plan-passes-still-owed) (the cap closed §6)
 - [x] The performance pass on the final candidate: 8 passes, every finding fixed; the last read the final candidate (the 23rd pass, closing the section at its cap)
 - [x] The completion pass against §3's checklist, then a reconciliation: both findings fixed (a tmux client that ignores TERM, a query in the tick's last second); a session rename within one send rejected as outside the threat model
 
@@ -234,18 +234,18 @@ Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 an
 
 > **Notes:**
 > - What shipped: the review fixes to §3's final candidate: the heartbeat's delivery-time ownership check redesigned (stop handlers armed first and only recording, one exit path that kills the check's child then its session and re-delivers a recorded stop, an in-session watchdog that also removes its directory, a cap that `HEARTBEAT_OWNER_CHECK_SECS` can only shorten), `tmuxq` hard-killing a client that ignores TERM and fitting each query in the fraction of the tick that is left, and the launch-evidence teardown test's start-up slack.
-> - Scope boundary: the round on the commits after the last round (`3c341dd48` onward) is [§7](#7-section-6s-owed-round).
+> - Scope boundary: the round on the commits after the last round (`3c341dd48` onward) is [§7](#7-spiral-detector-heartbeat-round-and-plan-passes-still-owed).
 > **Verified:** 2026-11-30 | commit `59633fb3f` | 3/3 items | `test_one_session_run.py` 73 pass in both modes; mechanics, review-gate and hook suites pass; the runner suite passed at every commit
-> **Quality reviewed:** 2026-11-30 | Codex: round 13, performance 8, completion 1, reconciliation 1 (23 passes: pass_cap 20 plus closing_cap 3) | every finding fixed with a regression except a tmux session renamed within one send (rejected: outside the threat model); the ownership check's signal handling drew five rounds and was redesigned to one recorded-stop exit path | open, filed in [§7](#7-section-6s-owed-round): the round on the last fixes, the plan pass §6 never had, and the performance pass its last one owed (it read uncommitted changes)
+> **Quality reviewed:** 2026-11-30 | Codex: round 13, performance 8, completion 1, reconciliation 1 (23 passes: pass_cap 20 plus closing_cap 3) | every finding fixed with a regression except a tmux session renamed within one send (rejected: outside the threat model); the ownership check's signal handling drew five rounds and was redesigned to one recorded-stop exit path | open, filed in [§7](#7-spiral-detector-heartbeat-round-and-plan-passes-still-owed): the round on the last fixes, the plan pass §6 never had, and the performance pass its last one owed (it read uncommitted changes)
 
-## 7. Section 6's owed round
+## 7. Spiral detector: heartbeat round and plan passes still owed
 
 **Needs:** attended
 
 > **Spawned-by:** section 6 (review)
 > **User impact:** the heartbeat's ownership check and its tmux queries changed after section 6's last round; until a round reads them, a defect there can hold a heartbeat tick or leave the check running after a stop.
 
-[§6](#6-section-3s-closing-review) closed at its cap (20 passes plus 3 closing). Its last round's findings and the closing passes' findings were fixed after that round, in the commits from `3c341dd48` to `59633fb3f`: the ownership check killing its child before its session, the cap setting `HEARTBEAT_OWNER_CHECK_SECS`, and `tmuxq`'s hard kill and last-second bound. This section is that round, reviewed convergently with the fix range starting at the last round's candidate, and the plan pass §6 never had.
+[§6](#6-spiral-detector-closing-review-passes) closed at its cap (20 passes plus 3 closing). Its last round's findings and the closing passes' findings were fixed after that round, in the commits from `3c341dd48` to `59633fb3f`: the ownership check killing its child before its session, the cap setting `HEARTBEAT_OWNER_CHECK_SECS`, and `tmuxq`'s hard kill and last-second bound. This section is that round, reviewed convergently with the fix range starting at the last round's candidate, and the plan pass §6 never had.
 
 - [/] The round pass on today's `scripts/overnight/heartbeat.sh` (`owner_ok`, `owner_end`, `tmuxq`) and `scripts/overnight/tests/test_one_session_run.py`, fix range `670eac47f..HEAD` on those two files
   - Round 2 at `efdbd759d`: two test findings fixed here; four findings in the frozen `heartbeat.sh` wait for an attended session (items below), then the round runs again on the fix.
@@ -458,7 +458,7 @@ Section 5 built the sort and its `smart-exit` use (`scripts/review_gates.py` `cl
   - Recommendation: Move line 470 directly beneath line 449 so the repair evidence belongs to the checked reversal finding.
   - Fixed: the note is moved under the reversal finding it belongs to.
 
-## 10. Section 5's open findings
+## 10. Spiral detector threshold: rebase, redesign and legacy stop handling
 
 > **Spawned-by:** section 5 (review)
 

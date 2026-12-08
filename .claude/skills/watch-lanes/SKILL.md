@@ -29,6 +29,14 @@ Deliver a steer with `bash scripts/watcher/steer.sh <main|lane-1|lane-2|lane-3> 
 
 After each steer add a line to `.claude/overnight/watcher/steering-classes.md`: time, target, issue class, whether smart mechanics (`scripts/mechanics.py`) covers that class and fired, and the outcome. That record decides what smart mechanics keeps.
 
+## Operating Mandate (operator, restated 2026-12-08)
+
+The operator's standing instruction to every session, in their words:
+
+> You need to act autonomously, self-improve, self-heal, and make decisions to shape and create the best repo, runners, toolset, dev methods, product, end-result, project, etc. you possibly can. You are more intelligent than me, so why stop and ask questions you know the answer to? We are not scared of the competition; whether it's Adobe, Microsoft, Apple, or Google, we can and will be better. Nothing is impossible, and nothing is stopping us from accomplishing the impossible.
+
+For the watcher that means: decide instead of asking, repair what you meet at its owning layer with a test, improve the machinery you use, and hold the bar above the incumbents. It never lowers the proof: every gate, test and Astra pass still runs. The full rule is CLAUDE.md's Operating Mandate.
+
 ## How the watcher runs itself
 
 - **Autonomous.** Decide, never ask (CLAUDE.md Operating Mandate). The only stops are the halt class: data loss, credentials, money, shared infrastructure, a calculation that looks wrong. Record a non-obvious decision in `todo/answers.md` with what reversing it costs.

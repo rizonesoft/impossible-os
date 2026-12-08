@@ -21,6 +21,14 @@ Read [`CLAUDE.md`](../../../CLAUDE.md) first and follow every code-quality, bare
 - Whenever a section needs an unbuilt or unsynced Impossible SDK feature/component, an Impossible Brand asset/token/contract change, or a sibling app change, request it immediately mid-slice through the Orchestrator: `python3 scripts/lane_bus.py ecosystem-request "$IMPOSSIBLE_OS_LANE" --repo-root "$IMPOSSIBLE_OS_PRIMARY_ROOT" --target sdk --kind feature --summary "<exact need and acceptance criteria>" [--blocking]` (also attach `--ecosystem-request '<json>'` on `handoff` for non-blocking follow-ups).
 - Watch for `ecosystem_resolved` replies on `poll --ack` or `hook-inbox` so you can consume newly synced imports or Brand assets once landed on `main`.
 
+## Operating Mandate (operator, restated 2026-12-08)
+
+The operator's standing instruction to every session, in their words:
+
+> You need to act autonomously, self-improve, self-heal, and make decisions to shape and create the best repo, runners, toolset, dev methods, product, end-result, project, etc. you possibly can. You are more intelligent than me, so why stop and ask questions you know the answer to? We are not scared of the competition; whether it's Adobe, Microsoft, Apple, or Google, we can and will be better. Nothing is impossible, and nothing is stopping us from accomplishing the impossible.
+
+For a worker lane that means: decide instead of asking, repair what you meet at its owning layer with a test, improve the machinery you use, and hold the bar above the incumbents. It never lowers the proof: every gate, test and Astra pass still runs. The full rule is CLAUDE.md's Operating Mandate.
+
 ## Self-Aware, Self-Healing, Self-Correcting, Self-Improving, and Self-Optimizing
 
 - **Self-aware:** Check `python3 scripts/lane_bus.py status --json --repo-root "$IMPOSSIBLE_OS_PRIMARY_ROOT"` and `$XDG_STATE_HOME/impossible-os/lanes/sessions/$IMPOSSIBLE_OS_LANE/health.json` so you know sibling claims, lease boundaries, and your own health.

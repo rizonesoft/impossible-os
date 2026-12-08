@@ -404,8 +404,8 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                                  | none        |     4 |
 | [x]  | `D00 T12 §5`  | The spiral detector's threshold                                                                                       | none        |    34 |
 | [x]  | `D00 T11 §20` | The scripted integrator's shadow cycle                                                                                | none        |    46 |
-| [x]  | `D00 T12 §6`  | Section 3's closing review                                                                                            | none        |     3 |
-| [ ]  | `D00 T12 §7`  | Section 6's owed round                                                                                                | attended    |    13 |
+| [x]  | `D00 T12 §6`  | Spiral detector: closing review passes                                                                                | none        |     3 |
+| [ ]  | `D00 T12 §7`  | Spiral detector: heartbeat round and plan passes still owed                                                           | attended    |    13 |
 | [ ]  | `D00 T12 §8`  | Each judge use names its key and its providers                                                                        | none        |     5 |
 | [x]  | `D00 T11 §26` | Section 20's open findings                                                                                            | none        |    20 |
 | [x]  | `D00 T11 §27` | The lane bus serves an integrator checkout                                                                            | none        |    21 |
@@ -421,7 +421,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T11 §34` | Section 24's open findings                                                                                            | none        |     8 |
 | [ ]  | `D00 T11 §35` | Section 24's performance findings                                                                                     | none        |    15 |
 | [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                                                   | none        |    40 |
-| [ ]  | `D00 T12 §10` | Section 5's open findings                                                                                             | none        |     9 |
+| [ ]  | `D00 T12 §10` | Spiral detector threshold: rebase, redesign and legacy stop handling                                                  | none        |     9 |
 
 ### Phase 1 -- Boot platform: firmware handoff, loader, measured boot and recovery
 

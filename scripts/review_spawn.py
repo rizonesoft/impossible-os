@@ -489,7 +489,20 @@ WHY = {"cap": ("left at the review cap", "reached its review cap"),
 WHY["reopen"] = WHY["stop"]
 
 
-def _new_row(lines, table, n, number, count, mode="cap"):
+# A follow-up is named after the work it continues, never after a bare section number (operator, 2026-12-08:
+# "Section 24's open findings" said nothing in the plan). A follow-up of a follow-up counts up.
+FOLLOW_RE = re.compile(r"^Review follow-up(?: (?P<gen>\d+))?: (?P<base>.+)$")  # parser-allow: our own heading text
+
+
+def follow_up_title(parent_title):
+    """The heading text of a follow-up of the section titled `parent_title`."""
+    m = FOLLOW_RE.match(parent_title.strip())
+    if m:
+        return f"Review follow-up {int(m.group('gen') or 1) + 1}: {m.group('base')}"
+    return f"Review follow-up: {parent_title.strip()}"
+
+
+def _new_row(lines, table, n, number, count, mode="cap", parent_title=""):
     """The follow-up's row in the parent row's shape, by the header's column names; checked by re-parsing."""
     header, body, parsed = table
     names = [c.lower() for c in _cells(lines[header])]
@@ -497,7 +510,7 @@ def _new_row(lines, table, n, number, count, mode="cap"):
     cells = _cells(lines[body[pos]])
     if len(cells) != len(names):
         raise FileError("the Implementation Order row of section %d does not match its header" % n)
-    title = f"Section {n}'s open findings -- {count} {WHY.get(mode, WHY['cap'])[0]}"
+    title = f"{follow_up_title(parent_title or f'Section {n}')} -- {count} {WHY.get(mode, WHY['cap'])[0]}"
     orders = [int(c) for i in body for c in [_cells(lines[i])[k] for k, nm in enumerate(names)
                                              if nm in ("order", "step")][:1] if c.isdigit()]
     for k, nm in enumerate(names):
@@ -681,8 +694,8 @@ def _sync(root):
         raise FileError(f"the TODO holds the findings but the plan sync failed (run todo-plan.py --sync): {tail}", 3)
 
 
-def _follow_up_body(number, n, provenance, parent_name, design, new, items, mode="cap"):
-    body = [f"## {number}. Section {n}'s open findings", "", f"> **Spawned-by:** {provenance}", ""]
+def _follow_up_body(number, n, provenance, parent_name, design, new, items, mode="cap", parent_title=""):
+    body = [f"## {number}. {follow_up_title(parent_title or f'Section {n}')}", "", f"> **Spawned-by:** {provenance}", ""]
     if design:
         body += [design, ""]
     body += [f"> **User impact:** {_clip(new[0][0], 300)}, and the other findings below, stay in the shipped "
@@ -843,7 +856,7 @@ def _role(name, dnames):
     return None
 
 
-def _template_row(lines, table, n, number, count, dest, todo, mode="cap"):
+def _template_row(lines, table, n, number, count, dest, todo, mode="cap", parent_title=""):
     """Section `number`'s row in the successor `dest`, written column by column in `dest`'s own layout by the graph
     parser's roles: its order, an open status, a dependency on section n of `todo` across the file boundary
     (`TODO-NN section`), and its title (with `section number` where the layout carries the number in the title
@@ -861,7 +874,7 @@ def _template_row(lines, table, n, number, count, dest, todo, mode="cap"):
     if "deps" not in roles or "status" not in roles:
         raise FileError("the successor's Implementation Order table has no Depends or Status column, so it cannot "
                         f"hold a follow-up that waits on {os.path.basename(todo)} section {n}", 4)
-    title = f"Section {n}'s open findings -- {count} {WHY.get(mode, WHY['cap'])[0]}"
+    title = f"{follow_up_title(parent_title or f'Section {n}')} -- {count} {WHY.get(mode, WHY['cap'])[0]}"
     short = re.match(r"(TODO-\d+)-", os.path.basename(todo)).group(1)
     cells = []
     for name, role in zip(dnames, roles):
@@ -969,11 +982,11 @@ def _overflow(root, path, todo, before, lines, n, parent_title, design, new, dry
             ptable = _table(lines)
             if ptable is None:
                 raise FileError(f"{todo}'s Implementation Order table could not be read, so the follow-up has no row")
-            at, row = _template_row(lines, ptable, n, number, len(new), clines, todo, mode)
+            at, row = _template_row(lines, ptable, n, number, len(new), clines, todo, mode, parent_title)
             clines.insert(at, row)
             body = _follow_up_body(number, n, _provenance(n, todo, parent_title),
                                    f"Section {n} of [{os.path.basename(todo)[:-3]}]({os.path.basename(todo)}) "
-                                   f"({parent_title})", design, new, items, mode)
+                                   f"({parent_title})", design, new, items, mode, parent_title)
             bounds = _bounds(clines)
             end = bounds[-1][2] if bounds else len(clines)
             clines[end:end] = ([""] if end and clines[end - 1].strip() else []) + body
@@ -1125,9 +1138,9 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run, deep=False)
         table = _table(lines)
         if table is None:
             raise FileError(f"{todo}'s Implementation Order table could not be read, so the follow-up would have no row")
-        row_at, row = _new_row(lines, table, n, number, len(new), mode)
+        row_at, row = _new_row(lines, table, n, number, len(new), mode, parent_title)
         body = _follow_up_body(number, n, f"section {n} (review)", f"Section {n} ({parent_title})", design, new, items,
-                               mode)
+                               mode, parent_title)
         last_end = bounds[-1][2]
         lines[last_end:last_end] = body
         lines.insert(row_at, row)                 # the table is above every section body, so row_at is unmoved

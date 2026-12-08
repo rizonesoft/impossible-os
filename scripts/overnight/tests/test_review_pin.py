@@ -2188,8 +2188,10 @@ def _late_unit_broker(tmp_path, start_at_once):
             subprocess.run(["bash", str(job)], cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=60, check=False)
         threading.Thread(target=unit, daemon=True).start()
-    stall = 15 if start_at_once else 10
-    max_secs = "8" if start_at_once else "3"
+    # The running unit is a real dispatch job; its startup took over 8 s at host load 24 (seven lanes live,
+    # 2026-12-08), so its budget leaves room for a loaded host and the stall still outlasts it.
+    stall = 40 if start_at_once else 10
+    max_secs = "30" if start_at_once else "3"
     (bindir / "systemd-run").write_text(f'#!/bin/bash\nprintf "%s" "${{@: -1}}" > "{job}"\n{start}sleep {stall}\n')
     (bindir / "systemctl").write_text(f"#!/bin/sh\nsleep {stall}\n")
     for tool in ("systemd-run", "systemctl"):
