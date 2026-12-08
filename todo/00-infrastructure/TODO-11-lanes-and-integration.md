@@ -55,6 +55,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  33   |   §33   | Section 28's open findings -- 11 left at the review cap                    | §28                                       |  [ ]   |
 | ⭐  |  34   |   §34   | Section 24's open findings -- 8 left when its landing classes reopened     | §24                                       |  [ ]   |
 | ⭐  |  35   |   §35   | Section 24's performance findings -- 8 left at the review cap              | §24                                       |  [ ]   |
+| ⭐  |  36   |   §36   | Section 33's open findings -- 2 left when its review chain stopped         | §33                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -1785,6 +1786,25 @@ Section 24 (The scripted integrator lands live batches) ran its performance pass
   - P2, round pass at `aaf2b9dc7`, `scripts/overnight/integrate.py:1566-1567`
   - Recommendation: Validate the complete mapping before using it. Require integer counts in the writer’s valid range, exclude booleans, and preserve the original file on refusal. Add a valid-JSON, invalid-count regression.
   - Fixed in `ff88baa1f`, regression `test_a_rebuild_count_the_writer_never_emits_is_refused`; open until a review pass reads the fix
+
+---
+
+## 36. Section 33's open findings
+
+> **Spawned-by:** section 33 (review)
+
+> **User impact:** A failed Git read can reject a valid cherry-picked handoff, and the other findings below, stay in the shipped code until this section lands.
+
+Section 33 (Section 28's open findings) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] A failed Git read can reject a valid cherry-picked handoff
+  - P2, round pass at `0d27b9371`, `scripts/overnight/integrate.py:2037-2045`
+  - Recommendation: Propagate a distinct read-failure outcome from the transition reader through the judge. Add a relocated-receipt regression that fails only diff-tree and asserts requeue with zero fix requests. Retain rejection for two successfully read transitions that differ.
+  - Fixed in `2fadac9c0` (`_tracked_transition` and `_tracked_sub_run` in `_judge_receipts`, regression `test_host_receipt_judge_diff_tree_failure_requeues_while_mismatch_rejects`); its review is owed.
+- [ ] The deadline wrapper can misclassify both skipped and completed comparisons
+  - P2, round pass at `0d27b9371`, `scripts/overnight/integrate.py:2045-2057`
+  - Recommendation: Record exhaustion inside the actual budget-skip branches of _commit_diff and _git_is_ancestor. Add deterministic assertions for crossing the deadline on an uncached comparison and for equal SHAs after expiry.
+  - Fixed in `2fadac9c0` (`_proc_calls` skip detection in `_tracked_is_anc` and `_tracked_commit_diff`, regression `test_host_receipt_judge_deadline_skip_and_equal_sha_after_expiry`); its review is owed.
 
 ---
 
