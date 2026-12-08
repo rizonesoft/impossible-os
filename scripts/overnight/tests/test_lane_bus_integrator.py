@@ -1634,3 +1634,46 @@ def test_a_rollback_built_on_a_newer_tip_whose_neighbour_moved_the_context_still
     f.write_text(f.read_text().replace("line 9\n", "line nine\n"))     # an inverse that also changes more
     git(repo, "commit", "-qa", "--amend", "--no-edit")
     assert not bus._inverse_applies_as(repo, b, t, u, git(repo, "rev-parse", "HEAD").stdout.strip())
+
+
+def test_a_chain_the_spiral_detector_stopped_hands_off_and_main_reads_the_stop(four_repo):
+    """After a spiral stop the dispatcher runs no round and the stamp gate needs none, but the handoff asked for
+    a clean newest round, so a finished section could not hand off (lanes 3 and 6, 2026-12-08). The stopped chain
+    now carries without its round, with the stop records, and integrate-import puts the stop in main's ledger so
+    main's gate reads the same stop."""
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    base, head, rec = _reviewed_worker_commit(primary, wt1, TODO, "sp")
+    reviews = wt1 / ".claude" / "overnight" / "reviews"
+    manifest = reviews / "manifest.jsonl"
+    rows = [json.loads(x) for x in manifest.read_text().splitlines() if x.strip()]
+    rnd = next(r for r in rows if r["kind"] == "round")
+    rnd["highest"] = "P2"                              # the round the stop ended on still blocks
+    Path(rnd["logFile"]).write_text("# Codex Adversarial Review\n- HIGHEST: P2\nTurn completed (rc=0)\n")
+    manifest.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    r = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head, "--astra-receipts", rec,
+                "--summary", "stopped", check=False)
+    assert r.returncode == 2 and "blocking" in r.stderr, r.stderr       # no stop: the round is required
+
+    stop = {"type": "stop", "todo": TODO, "section": "1", "trigger": "spiral", "follow_up_only": True,
+            "findings": [], "ts": "2026-12-08T20:00:00"}
+    (reviews / "stops.jsonl").write_text(json.dumps(stop, sort_keys=True) + "\n")
+    r = bus_cmd(primary, "handoff", "lane-1", "--base", base, "--head", head, "--astra-receipts", rec,
+                "--summary", "stopped", check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    ho = json.loads(r.stdout)["handoff"]
+    assert ho["review_carry"] is True and ho["stop_lines"] == [stop]
+    assert "round" not in {ln["kind"] for ln in ho["receipt_lines"]}
+
+    hid = ho["handoff_id"]
+    bus_cmd(primary, "integrate-begin", hid)
+    picked = _pick(primary, head)
+    bus_cmd(primary, "integrate-record", hid, "--shas", picked)
+    for _ in range(2):                                 # a retried import writes the stop once
+        bus_cmd(primary, "integrate-import", hid)
+    ledger = primary / ".claude" / "overnight" / "reviews" / "stops.jsonl"
+    assert [json.loads(x) for x in ledger.read_text().splitlines() if x.strip()] == [stop]
+    sys.path.insert(0, str(REPO / ".claude" / "hooks"))
+    import section_commit_gate as gate
+    assert gate._active_stop(primary, TODO, "1")
+    receipts, readable = gate._pass_receipts(primary, TODO, "1")
+    assert fl._judge(gate)(primary, "1", receipts, readable, picked, True, todo=TODO, stopped=True) == []

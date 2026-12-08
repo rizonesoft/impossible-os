@@ -2085,7 +2085,7 @@ def _validate_astra_receipts(
     head_sha: str,
     receipts: list[str],
     claim_base: str = "",
-) -> tuple[list[str], list[dict], bool, tuple[list[str], int]]:
+) -> tuple[list[str], list[dict], bool, tuple[list[str], int], list[dict]]:
     """Validate a worker's review chain against codex-dispatch.sh manifest, log, and .done artifacts.
 
     Returns (job ids, receipt lines, review_carry, (section jobs, torn lines) as _section_jobs reads them from the
@@ -2096,7 +2096,9 @@ def _validate_astra_receipts(
     stamp gate waives levels it reads from main's own spend, which holds none of the worker's, so such a section
     hands off on its plan alone with review_carry False and no lines: main reviews it on its own budget.
     Each line carries `carry_base`, the base whose change to the line's head was reviewed, so
-    `integrate-import` can match it to the integrated range.
+    `integrate-import` can match it to the integrated range. A chain the spiral detector stopped carries no round
+    (the stamp gate needs none after a stop); its stop records are returned last, for the import to append to
+    main's stop ledger.
 
     `claim_base` is the base the claim recorded. A handoff whose `base_sha` is later (the worker rebased onto
     main) keeps a pass whose head is the pre-rebase head when the rebase made exactly the reviewed change
@@ -2326,10 +2328,19 @@ def _validate_astra_receipts(
         # Past the pass cap the dispatcher runs no round (and past the closing cap nothing), so the stamp gate
         # waives levels it reads from main's own spend. Main's manifest holds none of the worker's spend, so a
         # waived pass cannot carry: such a section hands off on its plan and main reviews it on its own budget.
-        return [plan_id], [], False, ([], 0)
-    chain = [("round", found.get("round", (None, 0))[0]),
-             ("performance", found.get("performance", (None, 0))[0]),
-             (final_kind, final)]
+        return [plan_id], [], False, ([], 0), []
+    # A chain the spiral detector stopped runs no further round, and the stamp gate then needs no round
+    # (section_commit_gate, `stopped`). Asking the same question here, of the worker's ledger, is what lets such
+    # a section hand off at all (lanes 3 and 6, 2026-12-08: both sat finished and refused). The stop records go
+    # with the chain, so main's gate reads the same stop and still requires what it left open to be filed.
+    try:
+        stop = review_pin.active_stop(manifest, todo_file, section, review_pin.load_pin())
+    except Exception:  # fail-direction: an unread stop keeps the round required
+        stop = None
+    stops = [r for r in review_pin.stop_records(manifest, todo_file, section)] if stop else []
+    chain = ([] if stop else [("round", found.get("round", (None, 0))[0])]) + [
+        ("performance", found.get("performance", (None, 0))[0]),
+        (final_kind, final)]
     if not readable and any(rec is None for _, rec in chain):
         raise BusError(f"{manifest} has an unreadable line that may be a pass of this section, and a pass of the "
                        "chain is not found before it; dispatch that pass again")
@@ -2364,7 +2375,7 @@ def _validate_astra_receipts(
         raise BusError(f"Astra receipts {missing} are not rows of {todo_file} section {section} in {manifest}")
     # Every pass of the section the worker had run when it hands off, from the same read: integrate-import
     # refuses if the worker has reviewed it again since.
-    return [plan_id], lines, True, section_jobs.result()
+    return [plan_id], lines, True, section_jobs.result(), stops
 
 
 def cmd_handoff(args: argparse.Namespace, repo_root: Path) -> int:
@@ -2469,7 +2480,7 @@ def _handoff(args: argparse.Namespace, repo_root: Path, held: list) -> int:
     # carry, which no import reads): integrate-import refuses if the worker has reviewed it again since, because
     # a newer verdict may undo the chain this record froze. A torn line already there was judged by the
     # selection; one more at import may be a newer pass.
-    receipts, receipt_lines, review_carry, (worker_jobs, worker_torn) = _validate_astra_receipts(
+    receipts, receipt_lines, review_carry, (worker_jobs, worker_torn), stop_lines = _validate_astra_receipts(
         git_tree, claim_snapshot["todo_file"], int(claim_snapshot["section"]), base_sha, head_sha, receipts,
         claim_base=expected_base,
     )
@@ -2554,6 +2565,7 @@ def _handoff(args: argparse.Namespace, repo_root: Path, held: list) -> int:
             "summary": args.summary,
             "astra_receipts": receipts,
             "receipt_lines": receipt_lines,
+            "stop_lines": stop_lines,
             "review_carry": review_carry,
             "worker_jobs": worker_jobs,
             "worker_torn": worker_torn,
@@ -3976,6 +3988,7 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
                 with open(manifest, "a", encoding="utf-8") as f:
                     appending = True                   # from the first write on, a row may name the copies
                     f.write(prefix + payload)
+            _import_stops(review_pin, manifest, handoff.get("stop_lines"))
             live = hdata["handoffs"].get(hid) or {}
             if live.get("defer_reason") or live.get("defer_detail"):
                 live.pop("defer_reason", None)
@@ -4028,6 +4041,30 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
     print(json.dumps({"status": "imported", "handoff": hid, "imported": [r.get("jobId") for r in rows],
                       "moved_from": moved_from, "moved_to": moved_to}))
     return 0
+
+
+def _import_stops(review_pin, manifest: Path, stop_lines) -> None:
+    """Append the spiral stops a handoff carried to main's stop ledger, each once: main's stamp gate reads its
+    own ledger, so without them it would ask a stopped chain for the round the worker could no longer run, and
+    would not ask for the findings the stop left open to be filed. A record already there (a retried import, or
+    the same stop carried twice) is not written again."""
+    records = [r for r in (stop_lines or []) if isinstance(r, dict)]
+    if not records:
+        return
+    have: set[str] = set()
+    try:
+        text = review_pin.stops_path(manifest).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        text = ""
+    for ln in text.splitlines():
+        try:
+            have.add(json.dumps(json.loads(ln), sort_keys=True))
+        except ValueError:
+            continue
+    for rec in records:
+        if json.dumps(rec, sort_keys=True) not in have:
+            review_pin.append_stop_record(manifest, rec)
+            have.add(json.dumps(rec, sort_keys=True))
 
 
 DEFER_REASONS = ("manifest-damage", "chain")
