@@ -520,7 +520,6 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D01 T03 §24` | A Rejected Store Leaves No Trace the User Can Act On Afterwards                                   | none       |     9 |
 | [x]  | `D01 T03 §25` | Cross-Section Defects Found When the File Closed                                                  | none       |     3 |
 | [ ]  | `D01 T03 §26` | Runtime Services on Their Own Page Table                                                          | none       |     8 |
-| [ ]  | `D01 T03 §27` | Storage Findings of the Section 25 Review, Carried to Their Owners                                | none       |     4 |
 | [x]  | `D01 T04 §1`  | Firmware Table Catalog API                                                                        | none       |     5 |
 | [x]  | `D01 T04 §2`  | Physical Range and Checksum Validation                                                            | none       |     5 |
 | [x]  | `D01 T04 §3`  | ACPI/SMBIOS/DTB Table Arbitration                                                                 | none       |     5 |
@@ -1936,6 +1935,7 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 | [ ]  | `D05 T03 §5`  | Manual `mount` / `umount` Shell Commands                                        | none  |     5 |
 | [ ]  | `D05 T03 §8`  | Volume Control Ioctls                                                           | none  |     8 |
 | [ ]  | `D05 T03 §9`  | Boot-Disk Volume Identity                                                       | none  |     3 |
+| [ ]  | `D01 T03 §27` | Storage Findings of the Section 25 Review, Carried to Their Owners              | none  |     4 |
 | [ ]  | `D05 T05 §13` | `GetDiskFreeSpaceEx` / `GetVolumeInformation`                                   | none  |     5 |
 | [ ]  | `D05 T09 §9`  | Directory Write                                                                 | none  |     5 |
 | [ ]  | `D05 T09 §10` | File Create / Delete / Rename                                                   | none  |     7 |

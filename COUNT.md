@@ -79,13 +79,13 @@
 | --------------------- | ------------: | ----------: | -------------------: |
 | **All lines in tree** |   ~28,000,000 | ~50,000,000 |            1,600,695 |
 | **Developers**        | ~1,000 active | ~5,000 peak |                    1 |
-| **Time span**         |      33 years |    40 years | 9 month(s), 6 day(s) |
+| **Time span**         |      33 years |    40 years | 9 month(s), 7 day(s) |
 
 > At industry rates (10,000 LOC/developer/year -- COCOMO II), the 900,485 lines
-> written here imply **119 developers** working for **9 month(s), 6 day(s)**.
+> written here imply **118 developers** working for **9 month(s), 7 day(s)**.
 >
 > *The "impossible" in Impossible OS was supposed to be the name, not the development method.*
 
 ---
 
-*Last updated: 2026-12-08 17:07 · commit `2d15ad1db`*
+*Last updated: 2026-12-08 19:04 · commit `b2962ddd7`*
