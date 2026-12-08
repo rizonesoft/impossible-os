@@ -1841,11 +1841,11 @@ class Live(Cycle):
             sync = self._sandboxed(self.plan_sync, extra_box=receipt_box)
             refused = None
             if sync.returncode == 0:
-                git(self.wt, "add", "-u")
-                if not self.sandbox:
-                    write_nofollow(self.wt, f"{REVIEWS}/manifest.jsonl", snap_bytes)
                 refused = self._check_policy_files()
                 if refused is None:
+                    git(self.wt, "add", "-u")
+                    if not self.sandbox:
+                        write_nofollow(self.wt, f"{REVIEWS}/manifest.jsonl", snap_bytes)
                     refused = self._commit_hooks(msg, extra_box=receipt_box)
                 if refused is None:
                     # Host-controlled affirmative receipt judgment against the host-owned snapshot path and

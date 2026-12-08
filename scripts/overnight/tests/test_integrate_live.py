@@ -1858,6 +1858,33 @@ def test_fifo_policy_file_in_candidate_is_refused_promptly_without_blocking_batc
     assert "not a regular file" in Path(h["artifact_path"]).read_text()
 
 
+def test_oversized_tracked_reviewers_toml_is_refused_before_git_add_u(live, monkeypatch):
+    bad = worker(live, "lane-1", "int k(void) { return 7; } /* BIGPIN */\n", "bp1")
+    good = worker(live, "lane-2", "int u(void) { return 2; }\n", "bp2")
+    add_u_calls = []
+    real_git = integrate.git
+
+    def track_git(wt, *args, **kw):
+        if args == ("add", "-u"):
+            add_u_calls.append(wt)
+        return real_git(wt, *args, **kw)
+
+    monkeypatch.setattr(integrate, "git", track_git)
+    lv = make(live)
+    lv.plan_sync = [sys.executable, "-c", textwrap.dedent("""\
+        import pathlib
+        if pathlib.Path("src/kernel/k.c").exists() and "BIGPIN" in pathlib.Path("src/kernel/k.c").read_text():
+            pathlib.Path(".conclave/reviewers.toml").write_bytes(b"#" * ((1 << 20) + 16))
+    """)]
+    out = lv.build(ready(live))
+    assert out["members"] == [good]
+    # Only the clean member ran `git add -u`; the oversized policy file was refused before staging.
+    assert len(add_u_calls) == 1
+    h = handoffs(live)[bad]
+    assert h["state"] == "rejected" and h["reject_stage"] == "stamp"
+    assert "larger than" in Path(h["artifact_path"]).read_text()
+
+
 def test_imported_rows_respects_candidate_clock_between_chunks(live, monkeypatch):
     lv = make(live)
     manifest = live["primary"] / integrate.REVIEWS / "manifest.jsonl"
