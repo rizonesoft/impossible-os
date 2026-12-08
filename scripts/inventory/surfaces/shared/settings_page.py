@@ -432,8 +432,10 @@ def scroll_to_percent(ctx, scroll_el, vertical_pct, *, expand=True):
 def read_enabled_combo_choices(ctx, root, *, skip_ids=()):
     """Expand each enabled onscreen ComboBox under root, record its ListItem labels, and collapse it.
 
-    Returns a list of (combo_automation_id_or_name, [option_label, ...]).
-    Disabled or offscreen ComboBoxes are skipped without failing.
+    Returns a list of (combo_automation_id_or_name, label, [option_label, ...]).
+    Disabled or offscreen ComboBoxes are skipped. Any UIA failure or empty
+    option list on an enabled ComboBox dismisses the popup in cleanup and
+    propagates core.Incomplete rather than silently dropping choices.
     """
     com_error = getattr(getattr(ctx, "live", None), "COMError", None)
     out = []
@@ -445,21 +447,23 @@ def read_enabled_combo_choices(ctx, root, *, skip_ids=()):
         if aid in skip_ids or (aid, el.name) in seen:
             continue
         seen.add((aid, el.name))
+        opened = False
         try:
             ctx.expand_only(el)
+            opened = True
             time.sleep(EXPAND_SETTLE)
             opts = []
             for item in _walk_descendants(el, com_error=com_error, max_depth=4):
                 if item.control_type == "ListItem" and item.name:
                     if item.name not in opts:
                         opts.append(item.name)
-            ctx.keys("esc")
-            time.sleep(0.3)
-            if opts:
-                out.append((aid or el.name, el.name or aid, opts))
-        except core.Incomplete:
-            ctx.keys("esc")
-            time.sleep(0.2)
+            if not opts:
+                raise core.Incomplete(f"enabled ComboBox {aid or el.name!r} yielded no ListItem options")
+            out.append((aid or el.name, el.name or aid, opts))
+        finally:
+            if opened:
+                ctx.keys("esc")
+                time.sleep(0.25)
     return out
 
 
@@ -547,7 +551,7 @@ def combo_choice_records(records, combos_by_scene, *, surface=SURFACE):
 
 def page_scene(slug, label, uri, *, rect=None, marker=None, expand_expanders=True, expand_combos=False,
                kind="page", settle_extra=0, root_id=CONTENT_ID, allow_home=False, scroll_pct=None,
-               count=False, after_open=None, before_close=None, root_fn=None):
+               count=False, combos_out=None, skip_combo_ids=(), after_open=None, before_close=None, root_fn=None):
     """Build a capture_core scene dict for one Settings page."""
     state = {}
 
@@ -566,6 +570,9 @@ def page_scene(slug, label, uri, *, rect=None, marker=None, expand_expanders=Tru
         state["content"] = c
         if after_open is not None:
             after_open(ctx, w, c)
+        if combos_out is not None:
+            target = root_fn(ctx, state) if root_fn is not None else c
+            combos_out[slug] = read_enabled_combo_choices(ctx, target, skip_ids=skip_combo_ids)
 
     def _root(ctx):
         if root_fn is not None:

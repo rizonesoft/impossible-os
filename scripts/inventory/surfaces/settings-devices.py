@@ -38,16 +38,9 @@ def _open_add_device_dialog(ctx):
     ctx.click_at(x + bw // 2, y + bh // 2)
     time.sleep(sp.SETTLE)
     w = sp.window(ctx)
-    # Locate the modal dialog container itself rather than walking the background Settings chrome.
-    com_err = getattr(getattr(ctx, "live", None), "COMError", None)
-    dlg = next(
-        (el for el in sp._walk_descendants(w, com_error=com_err, max_depth=8)
-         if el.class_name in ("ContentDialog", "Popup") and not el.offscreen),
-        None,
-    )
-    if dlg is None:
-        ctx.find(within=w, name="Add a device", depth=12, timeout=15)
-        dlg = w
+    # Isolate the nested "Add a device" ApplicationFrameWindow strictly (never fall back to the background Settings window).
+    dlg = ctx.find(within=w, className="ApplicationFrameWindow", name="Add a device", depth=4, timeout=15)
+    ctx.find(within=dlg, automationId="DevicesFlowFrame", depth=6, timeout=10)
     _dlg["win"] = dlg
 
 

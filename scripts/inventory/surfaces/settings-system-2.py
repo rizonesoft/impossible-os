@@ -25,20 +25,19 @@ ENVIRONMENT_LISTS = [
 _combos = {}
 
 
-def _record_dev_combos(ctx, win, content):
-    _combos["system-2-developers"] = sp.read_enabled_combo_choices(ctx, content)
-
-
 SCENES = [
-    sp.page_scene("system-2", "Activation", "ms-settings:activation", marker="Activation state"),
-    sp.page_scene("system-2-troubleshoot", "Troubleshoot", "ms-settings:troubleshoot"),
-    sp.page_scene("system-2-recovery", "Recovery", "ms-settings:recovery", marker="Reset PC"),
-    sp.page_scene("system-2-projecting", "Projecting to this PC", "ms-settings:project"),
-    sp.page_scene("system-2-remote-desktop", "Remote Desktop", "ms-settings:remotedesktop", marker="Remote Desktop"),
-    sp.page_scene("system-2-clipboard", "Clipboard", "ms-settings:clipboard", marker="Clipboard history"),
-    sp.page_scene("system-2-optional-features", "Optional features", "ms-settings:optionalfeatures"),
-    sp.page_scene("system-2-about", "About", "ms-settings:about", marker="Device specifications"),
-    sp.page_scene("system-2-developers", "For developers", "ms-settings:developers", after_open=_record_dev_combos),
+    sp.page_scene("system-2", "Activation", "ms-settings:activation", marker="Activation state", combos_out=_combos),
+    sp.page_scene("system-2-troubleshoot", "Troubleshoot", "ms-settings:troubleshoot", combos_out=_combos),
+    sp.page_scene("system-2-recovery", "Recovery", "ms-settings:recovery", marker="Reset PC", combos_out=_combos),
+    sp.page_scene("system-2-projecting", "Projecting to this PC", "ms-settings:project", combos_out=_combos),
+    sp.page_scene("system-2-remote-desktop", "Remote Desktop", "ms-settings:remotedesktop", marker="Remote Desktop",
+                  combos_out=_combos),
+    sp.page_scene("system-2-clipboard", "Clipboard", "ms-settings:clipboard", marker="Clipboard history",
+                  combos_out=_combos),
+    sp.page_scene("system-2-optional-features", "Optional features", "ms-settings:optionalfeatures",
+                  combos_out=_combos),
+    sp.page_scene("system-2-about", "About", "ms-settings:about", marker="Device specifications", combos_out=_combos),
+    sp.page_scene("system-2-developers", "For developers", "ms-settings:developers", combos_out=_combos),
 ]
 
 

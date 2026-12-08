@@ -135,30 +135,6 @@ def _root_search_suggestions(ctx):
     return _m["suggest_root"]
 
 
-def _open_search_results(ctx):
-    """Open Settings search results by clicking 'Show all results' in the suggestion popup."""
-    w, _ = sp.open_uri(ctx, "ms-settings:home", root_id=None, allow_home=True)
-    _type_search(ctx, w, "display")
-    sugg = ctx.find(within=w, automationId="SuggestionsList", depth=12, timeout=10)
-    com_err = getattr(getattr(ctx, "live", None), "COMError", None)
-    show_all = next(
-        (el for el in sp._walk_descendants(sugg, com_error=com_err, max_depth=6)
-         if el.name and "show all results" in el.name.lower()),
-        None,
-    )
-    if show_all is not None:
-        x, y, bw, bh = show_all.bounds
-        ctx.click_at(x + bw // 2, y + bh // 2)
-    else:
-        ctx.keys("enter")
-    time.sleep(sp.SETTLE)
-    _m["results_root"] = sp.content(ctx, win=sp.window(ctx))
-
-
-def _root_search_results(ctx):
-    return sp.content(ctx)
-
-
 def _open_search_empty(ctx):
     w, _ = sp.open_uri(ctx, "ms-settings:home", root_id=None, allow_home=True)
     _type_search(ctx, w, "zxqvnonexistent")
@@ -192,8 +168,6 @@ SCENES = [
          root=_root_display, close=_close_any, expand=False),
     dict(slug="search-suggestions", label="Settings search suggestions", kind="state", open=_open_search_suggestions,
          root=_root_search_suggestions, close=_close_any, expand=False),
-    dict(slug="search-results", label="Settings search results", kind="state", open=_open_search_results,
-         root=_root_search_results, close=_close_any, expand=False),
     dict(slug="search-no-results", label="Settings search no results", kind="state", open=_open_search_empty,
          root=_root_search_empty, close=_close_any, expand=False),
     dict(slug="narrow", label="Settings narrow layout", kind="state", open=_open_narrow,
@@ -363,5 +337,13 @@ HAND = [
         "label": "Deep-link navigation and back history",
         "order": 912,
         "behaviour": "Launching an ms-settings:<page> URI opens Settings directly on that page with its category highlighted in the navigation pane and full breadcrumb trail; the Back button and Alt+Left walk back through visited pages in session history and disable at the initial entry.",
+    },
+    {
+        "id": "frame.search-enter",
+        "parent": "frame",
+        "kind": "gesture",
+        "label": "Settings search Enter navigation",
+        "order": 913,
+        "behaviour": "On build 26300.9974, typing a query in CommandSearchTextBox opens SuggestionsList with no separate Show all results page; pressing Enter navigates directly to the top matching destination page.",
     },
 ]

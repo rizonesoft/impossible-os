@@ -24,6 +24,8 @@ LABELS = list(sp.LABELS)
 VALUES = list(sp.VALUES)
 IDENTITY = list(sp.IDENTITY) + [
     ({"automationIdPrefix": "SystemSettings_DesktopTaskbar_SystemTrayAppListItem"}, "tray-app"),
+    ({"automationIdPrefix": "SystemSettings_Notifications_SystemIconList_TouchKeyboard_En"}, "touch-kb-item"),
+    ({"automationIdPrefix": "SystemSettings_Notifications_SystemIconList_TouchKeyboard_Co"}, "touch-kb-combo"),
 ]
 ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_Fonts_ListView"},
@@ -58,27 +60,51 @@ def _open_text_input(ctx, win, content):
     sp.scroll_to_end(ctx, sp.content(ctx, win=sp.window(ctx)), expand=True)
 
 
-def _record_taskbar_behaviors_combos(ctx, win, content):
-    _combos["personalization-taskbar-behaviors"] = sp.read_enabled_combo_choices(ctx, content)
+def _open_classic_dialog(ctx, cpl_arg, dialog_title):
+    """Open the classic Control Panel dialog linked from Themes/Lock screen via rundll32."""
+    ctx.powershell(f"Start-Process rundll32.exe -ArgumentList 'shell32.dll,Control_RunDLL {cpl_arg}'")
+    time.sleep(sp.SETTLE)
+    _m["classic_dlg"] = ctx.find_window(timeout=15, foreground=False, name=dialog_title)
+
+
+def _root_classic_dialog(ctx):
+    return _m["classic_dlg"]
+
+
+def _close_classic_dialog(ctx):
+    try:
+        dlg = _m.pop("classic_dlg", None)
+        if dlg is not None:
+            sp.dismiss_dialog(ctx, root=dlg)
+    finally:
+        sp.close(ctx)
 
 
 SCENES = [
     sp.page_scene("personalization", "Personalization", "ms-settings:personalization", root_id=None,
                   marker="Background"),
     sp.page_scene("personalization-background", "Background", "ms-settings:personalization-background",
-                  marker="Personalize your background"),
+                  marker="Personalize your background", combos_out=_combos),
     sp.page_scene("personalization-colors", "Colors", "ms-settings:colors", marker="Choose your mode",
-                  after_open=_measure_accent_grid),
+                  after_open=_measure_accent_grid, combos_out=_combos),
     sp.page_scene("personalization-themes", "Themes", "ms-settings:themes", root_id=None, marker="Current theme"),
+    dict(slug="personalization-desktop-icons-dialog", label="Desktop Icon Settings", kind="dialog",
+         open=lambda ctx: _open_classic_dialog(ctx, "desk.cpl,,0", "Desktop Icon Settings"),
+         root=_root_classic_dialog, close=_close_classic_dialog, expand=False),
     sp.page_scene("personalization-lockscreen", "Lock screen", "ms-settings:lockscreen",
-                  marker="Personalize your lock screen"),
+                  marker="Personalize your lock screen", combos_out=_combos),
+    dict(slug="personalization-screen-saver-dialog", label="Screen Saver Settings", kind="dialog",
+         open=lambda ctx: _open_classic_dialog(ctx, "desk.cpl,,1", "Screen Saver Settings"),
+         root=_root_classic_dialog, close=_close_classic_dialog, expand=False),
     sp.page_scene("personalization-text-input", "Text input", "ms-settings:personalization", root_id=None,
-                  marker="Text input", after_open=_open_text_input, root_fn=lambda ctx, _s: sp.content(ctx)),
-    sp.page_scene("personalization-start", "Start", "ms-settings:personalization-start"),
+                  marker="Text input", after_open=_open_text_input, root_fn=lambda ctx, _s: sp.content(ctx),
+                  combos_out=_combos),
+    sp.page_scene("personalization-start", "Start", "ms-settings:personalization-start", combos_out=_combos),
     sp.page_scene("personalization-start-folders", "Start folders", "ms-settings:personalization-start-places"),
-    sp.page_scene("personalization-taskbar", "Taskbar", "ms-settings:taskbar", marker="Taskbar items"),
+    sp.page_scene("personalization-taskbar", "Taskbar", "ms-settings:taskbar", marker="Taskbar items",
+                  combos_out=_combos),
     sp.page_scene("personalization-taskbar-behaviors", "Taskbar behaviors", "ms-settings:taskbar",
-                  marker="Taskbar behaviors", scroll_pct=100, after_open=_record_taskbar_behaviors_combos),
+                  marker="Taskbar behaviors", scroll_pct=100, combos_out=_combos),
     sp.page_scene("personalization-fonts", "Fonts", "ms-settings:fonts", root_id=None),
 ]
 

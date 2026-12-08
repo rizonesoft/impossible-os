@@ -248,6 +248,8 @@ A row of a completeness baseline that the reference build lists but no surface s
 | `settings` | `AAA_BatterySaver_UsagePage_AppsBreakdown` | 26300.9974 | Search-index feature-flag variant (SettingsKeywordsCleanup) not distinct in the captured UIA tree on the clean reference VM. |
 | `settings` | `AAA_BatterySaver_UsagePage_AppsBreakdown-2` | 26300.9974 | Search-index feature-flag variant (SettingsKeywordsCleanup) not distinct in the captured UIA tree on the clean reference VM. |
 | `settings` | `AAA_SettingsCorpDeviceWorkplaceJoinGroup` | 26300.9974 | Workplace network settings require an enterprise domain/MDM join not present on the clean reference VM. |
+| `settings` | `AAA_SettingsGroupAltTabBlowout` | 26300.9974 | Settings search-index entry under SettingsPageMultiTasking not exposed as a separate UIA element on the unactivated offline reference VM. |
+| `settings` | `AAA_SettingsGroupAutoplayDefaults` | 26300.9974 | Settings search-index entry under SettingsPagePCSystemAutoPlay not exposed as a separate UIA element on the unactivated offline reference VM. |
 | `settings` | `AAA_SettingsGroupCameraAdd` | 26300.9974 | Settings search-index entry under SettingsPageDevicesCameras not exposed as a separate UIA element on the unactivated offline reference VM. |
 | `settings` | `AAA_SettingsGroupCameraDeviceList` | 26300.9974 | Search-index feature-flag variant (RemoveActionWords) not distinct in the captured UIA tree on the clean reference VM. |
 | `settings` | `AAA_SettingsGroupCameraDeviceList-2` | 26300.9974 | Search-index feature-flag variant (RemoveActionWords) not distinct in the captured UIA tree on the clean reference VM. |
@@ -309,7 +311,6 @@ A row of a completeness baseline that the reference build lists but no surface s
 | `settings` | `AAA_SettingsPageDevicesTouchpad` | 26300.9974 | No emulated precision touchpad exists for QEMU or Hyper-V; Touchpad is an equivalent page designed from settings/devices. |
 | `settings` | `AAA_SettingsPageDevicesTouchpad-2` | 26300.9974 | No emulated precision touchpad exists for QEMU or Hyper-V; Touchpad is an equivalent page designed from settings/devices. |
 | `settings` | `AAA_SettingsPageGpuPreferenceView` | 26300.9974 | Hardware- or stand-in-gated setting (battery, lid, HDR, backlight or multi-display) not exposed on the Hyper-V reference VM. |
-| `settings` | `AAA_SettingsPageMultiTasking` | 26300.9974 | Settings search-index entry under SettingsPageMultiTasking not exposed as a separate UIA element on the unactivated offline reference VM. |
 | `settings` | `AAA_SettingsPageNetworkAirplaneMode` | 26300.9974 | The clean reference VM has no radio hardware, so ms-settings:network-airplanemode redirects to Home. |
 | `settings` | `AAA_SettingsPageNetworkDirectAccess` | 26300.9974 | DirectAccess requires an enterprise domain join; the clean reference VM uses a local account. |
 | `settings` | `AAA_SettingsPageNetworkEthernet` | 26300.9974 | The clean reference VM has no network adapter, so ms-settings:network-ethernet redirects to Home (live adapter-backed states are owned by the Network Switch fixture section). |
@@ -319,7 +320,6 @@ A row of a completeness baseline that the reference build lists but no surface s
 | `settings` | `AAA_SettingsPageNetworkVPN-2` | 26300.9974 | Search-index feature-flag variant (SettingsKeywordsCleanup) not distinct in the captured UIA tree on the clean reference VM. |
 | `settings` | `AAA_SettingsPageNetworkWiFi-2` | 26300.9974 | Search-index feature-flag variant (ShouldDisplayWlan) not distinct in the captured UIA tree on the clean reference VM. |
 | `settings` | `AAA_SettingsPageNetworkWorkplace` | 26300.9974 | Workplace network settings require an enterprise domain/MDM join not present on the clean reference VM. |
-| `settings` | `AAA_SettingsPagePCSystemAutoPlay` | 26300.9974 | Settings search-index entry under SettingsPagePCSystemAutoPlay not exposed as a separate UIA element on the unactivated offline reference VM. |
 | `settings` | `AAA_SettingsPagePCSystemDeviceSettings` | 26300.9974 | Settings search-index entry under SettingsPagePCSystemDeviceSettings not exposed as a separate UIA element on the unactivated offline reference VM. |
 | `settings` | `AAA_SettingsPagePersonalization60813048` | 26300.9974 | Feature-gated personalization entry not exposed on the clean reference VM. |
 | `settings` | `AAA_SettingsPagePersonalizeCopilot` | 26300.9974 | Copilot personalization is cloud-tied and absent on the offline reference VM. |

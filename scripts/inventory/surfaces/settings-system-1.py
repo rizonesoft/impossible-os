@@ -69,43 +69,42 @@ def _open_storage_spaces(ctx, win, content):
     sp.scroll_to_end(ctx, sp.content(ctx, win=sp.window(ctx)), expand=True)
 
 
-def _record_combos(scene_slug):
-    def _after(ctx, win, content):
-        _combos[scene_slug] = sp.read_enabled_combo_choices(ctx, content)
-    return _after
-
-
 SCENES = [
     sp.page_scene("system-1", "Display", "ms-settings:display", marker="Brightness & color", count=True,
-                  after_open=_record_combos("system-1")),
-    sp.page_scene("system-1-night-light", "Night light", "ms-settings:nightlight", marker="Turn on now", count=True),
+                  combos_out=_combos),
+    sp.page_scene("system-1-night-light", "Night light", "ms-settings:nightlight", marker="Turn on now", count=True,
+                  combos_out=_combos),
     sp.page_scene("system-1-display-advanced", "Advanced display", "ms-settings:display", marker="Brightness & color",
-                  count=True, after_open=_open_advanced_display, root_fn=lambda ctx, _s: sp.content(ctx)),
+                  count=True, after_open=_open_advanced_display, root_fn=lambda ctx, _s: sp.content(ctx),
+                  combos_out=_combos),
     sp.page_scene("system-1-graphics", "Graphics", "ms-settings:display-advancedgraphics", marker="Default settings",
-                  count=True),
-    sp.page_scene("system-1-sound", "Sound", "ms-settings:sound", marker="Output", count=True),
-    sp.page_scene("system-1-volume-mixer", "Volume mixer", "ms-settings:apps-volume", marker="Volume", count=True),
+                  count=True, combos_out=_combos),
+    sp.page_scene("system-1-sound", "Sound", "ms-settings:sound", marker="Output", count=True, combos_out=_combos),
+    sp.page_scene("system-1-volume-mixer", "Volume mixer", "ms-settings:apps-volume", marker="Volume", count=True,
+                  combos_out=_combos),
     sp.page_scene("system-1-notifications", "Notifications", "ms-settings:notifications", marker="Notifications",
-                  count=True),
+                  count=True, combos_out=_combos),
     sp.page_scene("system-1-priority-notifications", "Priority notifications", "ms-settings:notifications",
                   marker="Notifications", count=True, after_open=_open_priority_notifications,
-                  root_fn=lambda ctx, _s: sp.content(ctx)),
-    sp.page_scene("system-1-focus", "Focus", "ms-settings:quiethours", marker="Start focus session", count=True),
-    sp.page_scene("system-1-power", "Power & battery", "ms-settings:powersleep", count=True,
-                  after_open=_record_combos("system-1-power")),
-    sp.page_scene("system-1-storage", "Storage", "ms-settings:storagesense", settle_extra=8, count=True),
+                  root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos),
+    sp.page_scene("system-1-focus", "Focus", "ms-settings:quiethours", marker="Start focus session", count=True,
+                  combos_out=_combos),
+    sp.page_scene("system-1-power", "Power & battery", "ms-settings:powersleep", count=True, combos_out=_combos),
+    sp.page_scene("system-1-storage", "Storage", "ms-settings:storagesense", settle_extra=8, count=True,
+                  combos_out=_combos),
     sp.page_scene("system-1-storage-sense", "Storage Sense", "ms-settings:storagepolicies", count=True,
-                  after_open=_record_combos("system-1-storage-sense")),
+                  combos_out=_combos),
     sp.page_scene("system-1-cleanup", "Cleanup recommendations", "ms-settings:storagesense", settle_extra=8,
-                  count=True, after_open=_open_cleanup, root_fn=lambda ctx, _s: sp.content(ctx)),
+                  count=True, after_open=_open_cleanup, root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos),
     sp.page_scene("system-1-disks-volumes", "Disks & volumes", "ms-settings:disksandvolumes", settle_extra=4,
-                  count=True),
+                  count=True, combos_out=_combos),
     sp.page_scene("system-1-storage-spaces", "Storage Spaces", "ms-settings:storagesense", settle_extra=8,
-                  count=True, after_open=_open_storage_spaces, root_fn=lambda ctx, _s: sp.content(ctx)),
+                  count=True, after_open=_open_storage_spaces, root_fn=lambda ctx, _s: sp.content(ctx),
+                  combos_out=_combos),
     sp.page_scene("system-1-nearby-sharing", "Nearby sharing", "ms-settings:crossdevice", marker="Nearby sharing",
-                  count=True),
+                  count=True, combos_out=_combos),
     sp.page_scene("system-1-multitasking", "Multitasking", "ms-settings:multitasking", marker="Snap windows",
-                  count=True, after_open=_record_combos("system-1-multitasking")),
+                  count=True, combos_out=_combos),
 ]
 
 

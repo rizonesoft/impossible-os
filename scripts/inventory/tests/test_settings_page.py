@@ -148,7 +148,8 @@ class TestSettingsPageHelpers(unittest.TestCase):
                 "U32", (),
                 {"ShowWindow": staticmethod(lambda *a: True),
                  "SetWindowPos": staticmethod(lambda *a: True),
-                 "SetForegroundWindow": staticmethod(lambda *a: True)},
+                 "SetForegroundWindow": staticmethod(lambda *a: True),
+                 "PostMessageW": staticmethod(lambda *a: True)},
             )()
             settings_page.time.sleep = lambda _s: None
 
@@ -163,6 +164,46 @@ class TestSettingsPageHelpers(unittest.TestCase):
             ctx_ok = FakeCtx([stale, resized, resized])
             w_out, _ = settings_page.open_uri(ctx_ok, "ms-settings:display", rect=(240, 100, 720, 820), root_id=None)
             self.assertEqual(w_out.bounds, (240, 100, 720, 820))
+
+            # 5. Full page_scene lifecycle: open -> combo collection -> root -> close;
+            #    plus failing ComboBox read propagates core.Incomplete and still presses esc.
+            keys_sent = []
+            closed_windows = []
+
+            class SceneCtx(FakeCtx):
+                def expand_only(self, _el):
+                    pass
+
+                def keys(self, k):
+                    keys_sent.append(k)
+
+                def gone(self, **_kw):
+                    closed_windows.append(True)
+
+            good_combo = FakeEl(
+                name="Repeat style",
+                aid="RepeatCombo",
+                ct="ComboBox",
+                kids=[FakeEl(name="Daily", ct="ListItem"), FakeEl(name="Weekly", ct="ListItem")],
+            )
+            page_win = FakeEl(name="Settings", bounds=(0, 0, 1920, 1032), kids=[good_combo])
+            combos = {}
+            sc = settings_page.page_scene("notif", "Notifications", "notifications", root_id=None, combos_out=combos)
+            ctx_sc = SceneCtx([page_win])
+            sc["open"](ctx_sc)
+            self.assertEqual(combos["notif"], [("RepeatCombo", "Repeat style", ["Daily", "Weekly"])])
+            self.assertEqual(sc["root"](ctx_sc).bounds, (0, 0, 1920, 1032))
+            self.assertIn("esc", keys_sent)
+            sc["close"](ctx_sc)
+            self.assertTrue(closed_windows)
+
+            # Failing ComboBox read raises core.Incomplete AND cleans up with esc.
+            keys_sent.clear()
+            bad_combo = FakeEl(name="Broken combo", aid="BrokenCombo", ct="ComboBox", fail_children=True)
+            bad_win = FakeEl(name="Settings", kids=[bad_combo])
+            with self.assertRaises(core.Incomplete):
+                settings_page.read_enabled_combo_choices(SceneCtx([bad_win]), bad_win)
+            self.assertIn("esc", keys_sent)
         finally:
             settings_page.user32 = orig_user32
             settings_page.time.sleep = orig_sleep
