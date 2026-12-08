@@ -6,6 +6,7 @@ the pushed commit, and every member is then landed, rejected or held on a freshl
 batch back in one commit and returns a batch's members to be built alone, or rejects a solo member."""
 import importlib
 import json
+import os
 import subprocess
 import sys
 
@@ -959,3 +960,52 @@ def test_an_undecided_recheck_records_its_reason_for_the_watcher(landing, monkey
     lander(landing, FakeCI()).land(None)
     held = json.loads((landing["state_i"] / "held" / f"{hid}.json").read_text())
     assert "cannot be read" in held["why"] and held["pick_classes"]["picks"] == {pick: "live"}
+
+
+def test_a_fifo_at_the_rebuild_record_is_refused_without_waiting(landing):
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "ff1")
+    landing["state_i"].mkdir(parents=True, exist_ok=True)
+    os.mkfifo(landing["state_i"] / integrate.REBUILDS)
+    with pytest.raises(integrate.Refused, match="rebuild record"):
+        lander(landing, FakeCI()).land(ready(landing))
+
+
+@pytest.mark.parametrize("value", [False, 2.9, 0, 4, "2"])
+def test_a_rebuild_count_the_writer_never_emits_is_refused(landing, value):
+    landing["state_i"].mkdir(parents=True, exist_ok=True)
+    (landing["state_i"] / integrate.REBUILDS).write_text(json.dumps({"h": value}))
+    with pytest.raises(integrate.Refused, match="malformed"):
+        lander(landing, FakeCI())._spent(["h"])
+
+
+def test_a_member_left_out_of_the_candidate_takes_its_spent_rebuilds_with_it(landing):
+    good = worker(landing, "lane-1", "int k(void) { return 7; }\n", "lo1")
+    bad = worker(landing, "lane-2", "int u(void) { return 1; } /* RED */\n", "lo2")
+    (landing["state_i"]).mkdir(parents=True, exist_ok=True)
+    (landing["state_i"] / integrate.REBUILDS).write_text(json.dumps({bad: 3}))
+
+    def runner(argv, cwd, timeout):
+        label = argv[argv.index("scripts/overnight/run-artifact.sh") + 1]
+        red = "RED" in (integrate.Path(cwd) / "user/u.c").read_text()
+        env = {"label": label, "exit": 1 if red else 0, "state": "complete", "log": f"/x/{label}.log"}
+        return integrate.subprocess.CompletedProcess(argv, 0, json.dumps(env), "")
+    lan = lander(landing, FakeCI())
+    lan.runner = runner
+    assert lan.build(ready(landing))["members"] == [good]
+    assert journal(landing).get("pushes", 0) == 0 and journal(landing)["landing"] == [good]
+
+
+def test_a_gate_launcher_that_stalls_before_the_hook_leaves_the_batch_built(landing, monkeypatch):
+    (landing["stamp_hooks"] / "pre-push").write_text("#!/bin/sh\nexit 0\n")
+    (landing["stamp_hooks"] / "pre-push").chmod(0o755)
+    monkeypatch.setattr(integrate, "PUSH_SECS", 2)
+    hid = worker(landing, "lane-1", "int k(void) { return 7; }\n", "st1")
+    lander(landing, FakeCI()).build(ready(landing))
+    stalled = lander(landing, FakeCI())
+    stall = landing["state_i"].parent / "stall"
+    stall.write_text("#!/bin/sh\nexec sleep 30\n")
+    stall.chmod(0o755)
+    stalled.sandbox = [str(stall)]                    # the launcher never reaches the shell that prints the marker
+    with pytest.raises(integrate.Refused, match="did not start"):
+        stalled.land(ready(landing))
+    assert journal(landing)["phase"] == "built" and handoffs(landing)[hid]["state"] == "integrating"

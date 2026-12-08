@@ -210,10 +210,11 @@ def run_capped(argv: list[str], cwd: Path, timeout: float, cap: int = TOOL_OUTPU
         proc.wait(timeout=max(0.0, end - time.monotonic()))
         if not _group_gone(proc.pid, min(GROUP_GRACE, max(0.0, end - time.monotonic()))):
             raise ToolLingered(f"{argv[-1]} left a process running in its group")
-    except BaseException:
+    except BaseException as exc:
         verify_tier._stop_group(proc)
         with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=10)
+        exc.partial = bytes(out)                   # what the tool wrote before it was stopped
         raise
     finally:
         proc.stdout.close()
@@ -1562,13 +1563,17 @@ class Live(Cycle):
         """The per-handoff rebuild record, {} when there is none. Unreadable, it is refused like a damaged journal:
         no handoff's count can be known, and guessing would reset or cap the wrong ones."""
         path = self.state / REBUILDS
-        try:
-            d = json.loads(path.read_text())
-            return {str(k): int(v) for k, v in d.items()}
+        try:                                       # nonblocking and bounded, like the journal: a FIFO never waits
+            d = json.loads(lanes._read_record(path, JOURNAL_MAX).decode("utf-8"))
         except FileNotFoundError:
             return {}
-        except (OSError, ValueError, TypeError, AttributeError) as exc:
+        except (OSError, ValueError) as exc:
             raise Refused(f"the rebuild record {path} is unreadable ({exc}); it needs a person") from None
+        # Only what the writer emits: a count of 1 to PUSH_TRIES per handoff (never a bool, a float or text).
+        if not isinstance(d, dict) or not all(isinstance(k, str) and type(v) is int and 1 <= v <= PUSH_TRIES
+                                              for k, v in d.items()):
+            raise Refused(f"the rebuild record {path} is malformed; it needs a person")
+        return d
 
     def _spent(self, ids) -> int:
         """The most rebuilds any of these handoffs' batches spent."""
@@ -2036,7 +2041,7 @@ class Live(Cycle):
         batch = self.select(ready)
         if not batch:                              # nothing to build: no fetch, no worktree, no sandbox
             return {"base": None, "candidate": None, "members": [], "outcomes": []}
-        pushes = max(pushes, self._spent(h["id"] for h in batch))
+        given, pushes = pushes, max(pushes, self._spent(h["id"] for h in batch))
         self.base = fetch_base(self.repo, self.wt)
         ensure_worktree(self.repo, self.wt, self.base)
         if self.sandbox == "auto":
@@ -2091,6 +2096,8 @@ class Live(Cycle):
             reset(self.repo, self.wt, self.base)
             (self.state / JOURNAL).unlink(missing_ok=True)
             return {"base": self.base, "candidate": None, "members": [], "outcomes": self.outcomes}
+        # The candidate's budget is its own handoffs': one left out of it took its spent rebuilds with it.
+        pushes = max(given, self._spent(h["id"] for h in remaining))
         write_journal(self.state, {**({"pushes": pushes} if pushes else {}), "attempt": self.attempt,
                                    "base": self.base, "phase": "built",
                                    "candidate": candidate,
@@ -2448,8 +2455,10 @@ class Lander(Live):
                 r = run_capped(argv, self.wt, PUSH_SECS)
             except (subprocess.TimeoutExpired, ToolUnsettled) as exc:
                 # A gate that never settles is the candidate's refusal, not a crash: run again it would hold
-                # every later batch for the same hour, every cycle. Only the hook's own run: a host git timeout
-                # before it (the destination check) leaves the batch built, to push again next cycle.
+                # every later batch for the same hour, every cycle. Only once the hook started (the marker): a
+                # launcher that stalls, like a host git timeout before it, leaves the batch built.
+                if not getattr(exc, "partial", b"").startswith(f"{GATE_STARTED}\n".encode()):
+                    raise Refused(f"the pre-push gate did not start: {exc}") from None
                 return f"pre-push did not settle: {exc}"
         finally:
             Path(name).unlink(missing_ok=True)

@@ -87,12 +87,14 @@ def lane_env(tmp_path):
     ctx = {"primary": primary, "env": env, "fake": fake, "state": tmp_path / "state"}
     ctx["operator"] = _operator_snapshot(ctx)
     yield ctx
-    for d in Path("/proc").glob("[0-9]*"):          # this test's stop finishers, each in its own session
+    beat = str(primary / "scripts/overnight/lane-heartbeat.sh").encode()
+    for d in Path("/proc").glob("[0-9]*"):          # this test's stop finishers and lane heartbeats
         try:
             argv = d.joinpath("cmdline").read_bytes().split(b"\0")
         except OSError:
             continue
-        if str(primary / "scripts/lanes.py").encode() in argv and b"finish-stop" in argv:
+        # A heartbeat loops forever by design; a test that ends before its lane's stop must not leave one.
+        if (str(primary / "scripts/lanes.py").encode() in argv and b"finish-stop" in argv) or beat in argv:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(int(d.name), signal.SIGKILL)
     pids = (fake / "pids").read_text().split() if (fake / "pids").exists() else []
