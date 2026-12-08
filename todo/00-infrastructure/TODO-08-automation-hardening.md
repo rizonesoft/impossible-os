@@ -27,6 +27,8 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 
 > **Moved numbers:** 48-59, 63, 71, 74-76, 78-81, 84-86, 91-95, 97-98 (moved to [TODO-11](TODO-11-lanes-and-integration.md) and [TODO-12](TODO-12-smart-mechanics.md) on 2026-12-04; never reused, because their review receipts still name these numbers)
 
+> **Continued in:** TODO-13-run-supervisor-and-gates.md (Run supervisor and gates)
+
 ## Inputs
 
 - [`.claude/settings.json`](../../.claude/settings.json) -- canonical hook + permissions config; this TODO edits `hooks.PreToolUse` / `hooks.PostToolUse` blocks
