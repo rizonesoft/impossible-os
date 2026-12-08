@@ -567,18 +567,35 @@ def combo_choice_records(records, combos_by_scene, *, surface=SURFACE):
     return out
 
 
+# ValueTextBlock elements whose on-screen pixels hold machine identifiers.
+MASK_VALUE_SPECS = [
+    {"automationId": "SystemSettings_PCSystem_GetPCName_ValueTextBlock"},
+    {"automationId": "SystemSettings_Continuum_GetPCName_ValueTextBlock"},
+    {"automationId": "SystemSettings_PCSystem_SQMID_ValueTextBlock"},
+    {"automationId": "SystemSettings_PCSystem_ProductIdStatus_ValueTextBlock"},
+]
+# RenamePC_EntityItem is a 1000 px card with the PC name on the left and the
+# "Rename this PC" button on the right; mask only the left text strip so the
+# button stays intact in the About screenshot.
+RENAME_CARD_ID = "SystemSettings_PCSystem_RenamePC_EntityItem"
+RENAME_CARD_MASK_WIDTH = 360
+
+
 def find_mask_boxes(ctx, root, specs=None):
     """Return screen-space (x, y, w, h) bounding boxes of redacted value elements under root."""
     com_error = getattr(getattr(ctx, "live", None), "COMError", None)
-    want = specs if specs is not None else [s for s, _ in MACHINE_VALUE_SPECS]
+    want = specs if specs is not None else MASK_VALUE_SPECS
     boxes = []
     for el in _walk_descendants(root, com_error=com_error, max_depth=12):
         if el.offscreen:
             continue
-        if any(core.matches(el, s) for s in want):
-            bx, by, bw, bh = el.bounds
-            if bw > 0 and bh > 0:
-                boxes.append((bx, by, bw, bh))
+        bx, by, bw, bh = el.bounds
+        if bw <= 0 or bh <= 0:
+            continue
+        if el.automation_id == RENAME_CARD_ID:
+            boxes.append((bx, by, min(bw, RENAME_CARD_MASK_WIDTH), bh))
+        elif any(core.matches(el, s) for s in want):
+            boxes.append((bx, by, bw, bh))
     return boxes
 
 

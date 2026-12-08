@@ -36,6 +36,9 @@ ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_Notifications_AppList_ListView"},
     {"automationId": "SystemSettings_StorageSense_Breakdown_ListView"},
     {"automationId": "SystemSettings_DisksAndVolumes_ListView"},
+    {"automationId": "SystemSettings_Display_AdvancedDisplaySettingsTargetSelectionAllTargets_ComboBox"},
+    {"automationId": "SystemSettings_Audio_OutputList_ComboBox"},
+    {"automationId": "SystemSettings_Audio_InputList_ComboBox"},
 ]
 
 # Hardware/environment device selectors whose choices are machine-specific rather than fixed enums.

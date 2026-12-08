@@ -5386,8 +5386,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 926,
-  "size": 41435,
-  "sha256": "d3f8b608c104e230306292562d64b166c0903f6ec9bdedfb53c86d3cfa4668b3"
+  "size": 41432,
+  "sha256": "0fd88c11a074003d26710e564f95f293f97b3ef21e58d73fbcf65da54b983b27"
  },
  {
   "surface": "settings",
@@ -5436,8 +5436,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 925,
-  "size": 50735,
-  "sha256": "69e6c22f150470b96fbc809e5cfe2dbfa597cc2988c8afa38179c37379615233"
+  "size": 50729,
+  "sha256": "e99bbff669095771a9162a969aa085ea16b413a53286ff95eb5711b5c229ae05"
  },
  {
   "surface": "settings",
@@ -5476,8 +5476,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 926,
-  "size": 40796,
-  "sha256": "9f9ef9cc26b2d112bb80f076b5450f06f723985b9f76ec1f707e38369507b81b"
+  "size": 40795,
+  "sha256": "d01a5dcc21b422b5f5f0fe8584c455b1ebd323a7f2bb4617d890cfc0b2c0215c"
  },
  {
   "surface": "settings",
@@ -5486,8 +5486,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 691,
-  "size": 32876,
-  "sha256": "5eb8aa6e418090296d3b967528568ba8d64f0772f9f4f639f5950a1da7d014c6"
+  "size": 32875,
+  "sha256": "50a6cd4352acf6318c835799be08d71cde2d459b33ed4dabac34227acae4b51b"
  },
  {
   "surface": "settings",
@@ -5566,8 +5566,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 926,
-  "size": 42577,
-  "sha256": "a5debde3791e2b6f152db5aad9d1cc3985439af87ebe189b1244c6dede0d650d"
+  "size": 49896,
+  "sha256": "28c0e29d22553b1061e799dc7f32c37f2c755f8f56fbd75b6a3f7b5250a25e1f"
  },
  {
   "surface": "settings",
@@ -5587,7 +5587,7 @@
   "width": 1594,
   "height": 926,
   "size": 49962,
-  "sha256": "219f0349eef3358e9f91589a864732e2e2d5c87e1337f7c8481db20151f9950e"
+  "sha256": "73a42b6793bb8d4937b3e54de217e11c9db64e0731f70b5c2eca1e00be180157"
  },
  {
   "surface": "settings",
@@ -5597,7 +5597,7 @@
   "width": 1594,
   "height": 363,
   "size": 11799,
-  "sha256": "2868541296664697e542153c2ba9deb1e90b8c3cd03d8a579d90c975e4bf18b8"
+  "sha256": "93878c5f2b9f51f536a460dbd0a6446e601e5bab67e50c17f3624209e0aa3c03"
  },
  {
   "surface": "settings",

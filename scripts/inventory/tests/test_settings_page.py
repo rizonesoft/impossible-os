@@ -247,6 +247,16 @@ class TestSettingsPageHelpers(unittest.TestCase):
             self.assertEqual(masked[(1 * 4 + 1) * 3:(1 * 4 + 1) * 3 + 3], bytes([243, 243, 243]))
             self.assertEqual(masked[(2 * 4 + 2) * 3:(2 * 4 + 2) * 3 + 3], bytes([243, 243, 243]))
             self.assertEqual(masked[(3 * 4 + 3) * 3:(3 * 4 + 3) * 3 + 3], bytes([10, 20, 30]))
+
+            # 8. find_mask_boxes masks only the left text strip of RenamePC_EntityItem, leaving Rename button intact.
+            rename_card = FakeEl(
+                aid="SystemSettings_PCSystem_RenamePC_EntityItem",
+                bounds=(285, 213, 1000, 69),
+            )
+            sqmid = FakeEl(aid="SystemSettings_PCSystem_SQMID_ValueTextBlock", bounds=(400, 350, 260, 19))
+            about_root = FakeEl(name="About", kids=[rename_card, sqmid])
+            boxes = settings_page.find_mask_boxes(SceneCtx([about_root]), about_root)
+            self.assertEqual(boxes, [(285, 213, 360, 69), (400, 350, 260, 19)])
         finally:
             settings_page.user32 = orig_user32
             settings_page.time.sleep = orig_sleep
