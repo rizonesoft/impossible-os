@@ -1730,6 +1730,79 @@ def test_host_receipt_judge_slow_final_index_read_preserves_verdict(live, monkey
     assert out["members"] == [hid], (handoffs(live)[hid].get("reject_reason"), out["outcomes"])
 
 
+def test_host_receipt_judge_diff_tree_failure_requeues_while_mismatch_rejects(live, monkeypatch):
+    # Advance main with an unrelated commit so the worker's cherry-pick is relocated (moved_from/moved_to).
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "dt1")
+    _main_commit(live["primary"], "docs/other.md", "# Unrelated main advance\n")
+    git(live["primary"], "push", "-q", "origin", "main")
+    shim_dir = live["tmp"] / "git-difftree-shim"
+    shim_dir.mkdir()
+    real_git = integrate.shutil.which("git")
+    shim = shim_dir / "git"
+    shim.write_text(f"#!/bin/sh\ncase \"$*\" in *diff-tree*) exit 128;; esac\nexec {real_git} \"$@\"\n")
+    shim.chmod(0o755)
+    real_run = integrate.run_capped
+
+    def fail_diff_tree(argv, cwd, timeout, **kw):
+        if "-I" in argv and any("section_commit_gate" in str(a) for a in argv):
+            old_path = os.environ.get("PATH", "")
+            os.environ["PATH"] = f"{shim_dir}:{old_path}"
+            try:
+                return real_run(argv, cwd, timeout, **kw)
+            finally:
+                os.environ["PATH"] = old_path
+        return real_run(argv, cwd, timeout, **kw)
+
+    monkeypatch.setattr(integrate, "run_capped", fail_diff_tree)
+    out = make(live).build(ready(live))
+    assert out["members"] == []
+    h = handoffs(live)[hid]
+    assert h["state"] == "ready" and _inbox_fixes(live, "lane-1", hid) == 0
+
+    # With real git and a genuinely differing transition (moved_from == moved_to), the judge still rejects.
+    monkeypatch.setattr(integrate, "run_capped", real_run)
+    lv = make(live)
+    real_rows = lv._imported_rows
+
+    def mismatch_rows(h_id, jobs, **kw):
+        rows = [dict(r) for r in real_rows(h_id, jobs, **kw)]
+        for r in rows:
+            if r.get("moved_to"):
+                r["moved_from"] = r["moved_to"]
+        return rows
+
+    monkeypatch.setattr(lv, "_imported_rows", mismatch_rows)
+    out2 = lv.build(ready(live))
+    assert out2["members"] == []
+    h2 = handoffs(live)[hid]
+    assert h2["state"] == "rejected" and h2["reject_stage"] == "stamp" and _inbox_fixes(live, "lane-1", hid) == 1
+
+
+def test_host_receipt_judge_deadline_skip_and_equal_sha_after_expiry():
+    # Extract the judge wrapper code directly and exercise its exact _tracked_is_anc / _tracked_commit_diff logic
+    # deterministically against a controlled clock: equal SHAs after expiry stay valid, uncached skip records exhaustion.
+    src = next(c for c in integrate.Live._judge_receipts.__code__.co_consts
+               if isinstance(c, str) and "section_commit_gate" in c)
+    # Build the wrapper setup without executing the final os.chdir/main block.
+    setup = src.split("os.chdir(wt)\n")[0]
+    probe = setup + textwrap.dedent("""\
+        gate._commit_diff_deadline[:] = [100.0]
+        gate._clock = lambda: 101.0
+        assert gate._git_is_ancestor(Path("."), "abc", "abc") is True
+        assert _indeterminate == []
+        assert gate._git_is_ancestor(Path("."), "aaa", "bbb") is False
+        assert "commit-diff budget exhausted" in _indeterminate
+        _indeterminate.clear()
+        assert gate._commit_diff(Path("."), "--name-only", "aaa", "bbb") is None
+        assert "commit-diff budget exhausted" in _indeterminate
+        print("OK")
+    """)
+    r = subprocess.run([sys.executable, "-I", "-c", probe, str(REPO / ".claude" / "hooks"),
+                        str(REPO / "scripts"), str(REPO), "/dev/null", "todo/x.md", "1", "HEAD"],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 0 and r.stdout.strip() == "OK", r.stdout + r.stderr
+
+
 def test_host_receipt_judge_crash_requeues_without_fix_request(live, monkeypatch):
     hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "jc1")
     real_run = integrate.run_capped
