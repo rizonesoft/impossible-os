@@ -910,6 +910,10 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
   - Recommendation: Make a claim with a pending requeue intent ineligible for worker handoff under the bus lock until recovery commits the disposition. Test a kill after lease restoration, a worker handoff retry, and a revert of the rollback before replay. The revived member must retain the sole claim with no replacement published.
   - Fixed in the plan (fifth revision, amended): the bus refuses a worker handoff on a claim whose handoff carries an unfinished requeue intent, under the bus lock, until the disposition is committed.
 
+- [x] An unsettled rollback tool holds the rollback instead of crash-replaying every cycle (completion pass)
+- [x] A stop inside a rebuild keeps the rebuilds the batch already spent (completion pass)
+- [x] A held member's record keeps each pick's outcome and the tip it was classed on (completion pass)
+
 ## 25. The integrator names a red batch's culprit and starts with the lanes
 
 > **Spawned-by:** section 20 (split)

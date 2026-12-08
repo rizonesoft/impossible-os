@@ -1977,7 +1977,9 @@ class Live(Cycle):
             return fresh[:1]                   # a solo handoff is built alone
         return [h for h in fresh if not h.get("solo")][:BATCH_MAX]
 
-    def build(self, ready: list[dict]) -> dict:
+    def build(self, ready: list[dict], pushes: int = 0) -> dict:
+        """`pushes`: the rebuilds this batch already spent, journaled with every record the build writes, so a
+        stop inside a rebuild never grants it a fresh budget."""
         self.reconcile()
         # A new attempt starts with nothing settled: a rebuild after a rejected push reuses this object.
         self.settled, self.pending, self.conflicted, self.outcomes = {}, {}, [], []
@@ -1994,7 +1996,8 @@ class Live(Cycle):
         applied = batch                            # the stamped assembly is the first pick; a conflict is judged after
         self.attempt = f"{time.strftime('%Y%m%dT%H%M%S')}-{os.urandom(4).hex()}"
         self.pending = {}
-        write_journal(self.state, {"attempt": self.attempt, "base": self.base, "phase": "building",
+        write_journal(self.state, {**({"pushes": pushes} if pushes else {}), "attempt": self.attempt,
+                                   "base": self.base, "phase": "building",
                                    "members": [{"id": h["id"], "head_sha": h.get("head_sha"),
                                                 "solo": bool(h.get("solo"))} for h in applied]})
         deadline = time.monotonic() + self.budget   # one clock per candidate: its assembly and its check
@@ -2037,7 +2040,8 @@ class Live(Cycle):
             reset(self.repo, self.wt, self.base)
             (self.state / JOURNAL).unlink(missing_ok=True)
             return {"base": self.base, "candidate": None, "members": [], "outcomes": self.outcomes}
-        write_journal(self.state, {"attempt": self.attempt, "base": self.base, "phase": "built",
+        write_journal(self.state, {**({"pushes": pushes} if pushes else {}), "attempt": self.attempt,
+                                   "base": self.base, "phase": "built",
                                    "candidate": candidate,
                                    "members": [{"id": h["id"], "head_sha": h.get("head_sha"),
                                                 "solo": bool(h.get("solo"))} for h in applied],
@@ -2110,7 +2114,7 @@ def stamp_marks(text: str, section: str) -> tuple | None:
         return None
 
 
-def class_picks(repo: Path, picks: list[str], tip: str) -> str:
+def class_picks(repo: Path, picks: list[str], tip: str, detail: dict | None = None) -> str:
     """"live", "reverted" or "mixed": what the fetched tip holds of a member's recorded picks, each pick's own
     change judged path by path (a path is undone when the tip holds what it held before the pick, or the pick's
     edit re-merged in reverse). _Undecided when a pick is not on the tip or cannot be read."""
@@ -2119,6 +2123,8 @@ def class_picks(repo: Path, picks: list[str], tip: str) -> str:
         if not _ancestor(repo, c, tip):
             raise _Undecided(f"pick {c[:12]} is not on the fetched main")
     if _member_undone(repo, picks, tip):           # the whole member inverted at once (A to B to C back to A)
+        if detail is not None:
+            detail.update({c: "reverted" for c in picks})
         return "reverted"
     for c in picks:
         parent = git(repo, "rev-parse", f"{c}^").stdout.strip()
@@ -2130,7 +2136,10 @@ def class_picks(repo: Path, picks: list[str], tip: str) -> str:
         except lane_bus.BusError as exc:
             raise _Undecided(f"cannot read pick {c[:12]} ({exc})") from None
         undone = [x for x in paths if _path_undone(repo, x, parent, parent, c, tip, entries)]
-        seen.add("reverted" if len(undone) == len(paths) else "live" if not undone else "mixed")
+        one = "reverted" if len(undone) == len(paths) else "live" if not undone else "mixed"
+        seen.add(one)
+        if detail is not None:                     # each pick's own outcome, for a held member's record
+            detail[c] = one
     if not seen:
         raise _Undecided("no recorded pick carries a change")
     return seen.pop() if len(seen) == 1 else "mixed"
@@ -2225,7 +2234,9 @@ class Lander(Live):
         rec = {"handoff": h["id"], "attempt": j.get("attempt"), "owed": owed, "why": why,
                "base": j.get("base"), "candidate": j.get("candidate"), "rollback": j.get("rollback"),
                "solo": bool(j.get("solo_batch")), "picks": self._picks(h, j.get("attempt")),
-               "ci": j.get("ci"), "at": time.strftime("%Y-%m-%dT%H:%M:%S"), **extra}
+               "ci": j.get("ci"), "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+               # what each pick's change came to on the tip it was classed on, so the watcher need not redo it
+               "pick_classes": self.__dict__.get("_pick_classes", {}).get(str(h["id"])), **extra}
         tmp = d / f".{h['id']}.{os.getpid()}"
         tmp.write_text(json.dumps(rec, sort_keys=True) + "\n")
         os.replace(tmp, d / f"{h['id']}.json")
@@ -2259,7 +2270,9 @@ class Lander(Live):
         picks = self._picks(h, j.get("attempt"))
         if not picks:
             raise _Undecided("no recorded picks")
-        cls = class_picks(self.repo, picks, tip)
+        detail: dict[str, str] = {}
+        cls = class_picks(self.repo, picks, tip, detail)
+        self.__dict__.setdefault("_pick_classes", {})[str(h.get("id"))] = {"tip": tip, "picks": detail}
         todo, section = str(h.get("todo_file") or ""), str(h.get("section") or "")
         cand, base = j.get("candidate"), j.get("base")
         if not base:
@@ -2496,12 +2509,10 @@ class Lander(Live):
         ids = {h["id"] for h in members}
         again = [dict(h, id=i) for i, h in read_handoffs(self.repo).items()
                  if i in ids and h.get("state") == "ready"]
-        built = self.build(again)
+        built = self.build(again, pushes=tries)
         if not built["candidate"]:
             return {"rebuilt": None, "built": built}
-        nj = dict(read_journal(self.state), pushes=tries)
-        write_journal(self.state, nj)
-        return self.push(nj)
+        return self.push(read_journal(self.state))
 
     # -- CI
     def wait_ci(self, j: dict) -> dict:
@@ -2686,6 +2697,10 @@ class Lander(Live):
                     revert = self._inverse(j, tip)
                 except Refused as exc:             # a refusal would recur every cycle: a person decides
                     return self._hold(f"the rollback of {str(j['candidate'])[:12]} cannot be built: {exc}", j)
+                except (subprocess.TimeoutExpired, ToolUnsettled) as exc:
+                    # A derived-file tool that never settles would crash every cycle with main red: hold it.
+                    return self._hold(f"the rollback of {str(j['candidate'])[:12]} cannot be built: a "
+                                      f"derived-file tool did not settle ({exc})", j)
                 if revert is None:
                     return self._hold(f"the rollback of {str(j['candidate'])[:12]} conflicts on {tip[:12]}", j)
                 if not revert:

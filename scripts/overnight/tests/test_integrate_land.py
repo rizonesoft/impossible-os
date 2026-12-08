@@ -142,6 +142,7 @@ def test_a_runner_revert_during_ci_holds_the_member_for_the_watcher(landing):
     assert out["landed"] == {hid: "held"}
     held = json.loads((landing["state_i"] / "held" / f"{hid}.json").read_text())
     assert held["owed"] == "complete" and "picks reverted, stamp intact" in held["why"]
+    assert held["pick_classes"] == {"tip": origin_main(landing), "picks": {pick: "reverted"}}
     assert handoffs(landing)[hid]["state"] == "integrating"
     # A later cycle rechecks it: still mixed, so it stays held and nothing new waits on it.
     again = lander(landing, FakeCI()).land(None)
@@ -710,3 +711,52 @@ def test_a_rerun_request_carries_the_attempt_read_before_it(landing):
     lander(landing, ci).land(ready(landing))
     lander(landing, ci).land(ready(landing))
     assert ci.reruns == [41] and ci.befores == [1]
+
+
+def test_a_rollback_tool_that_never_settles_holds_instead_of_crashing_every_cycle(landing, monkeypatch):
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "us1")
+    sync = ("import pathlib, time\n"
+            "if pathlib.Path('" + SCHED + "').read_text().count('|  [x]     |') == 0:\n"
+            "    time.sleep(30)\n")
+    ci = FakeCI("red")
+
+    def mk():
+        return integrate.Lander(landing["primary"], landing["wt"], landing["state_i"], [], runner=lv.green,
+                                commit_hooks=landing["stamp_hooks"], plan_sync=[sys.executable, "-c", sync],
+                                today="2026-12-06", ci=ci)
+    pushed = mk().land(ready(landing))["pushed"]
+    real = integrate._clock_left
+    monkeypatch.setattr(integrate, "_clock_left", lambda t, argv: min(real(t, argv), 2))
+    out = mk().land(ready(landing))
+    assert "did not settle" in out["held"] and origin_main(landing) == pushed
+    assert "did not settle" in journal(landing)["held"]
+
+
+def test_a_stop_inside_a_rebuild_keeps_the_rebuilds_already_spent(landing, monkeypatch):
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "rs1")
+    lander(landing, FakeCI()).build(ready(landing))
+    _main_commit(landing["primary"], "docs/runner.md", "# runner\n")
+    git(landing["primary"], "push", "-q", "origin", "main")
+    real, built = integrate.write_journal, []
+
+    def stop_after_the_rebuilt_record(state, j):
+        real(state, j)
+        if j.get("phase") == "built":
+            raise lv.Killed()                         # the stop lands right after the rebuild is resumable
+    monkeypatch.setattr(integrate, "write_journal", stop_after_the_rebuilt_record)
+    with pytest.raises(lv.Killed):
+        lander(landing, FakeCI()).land(ready(landing))
+    assert journal(landing)["phase"] == "built" and journal(landing)["pushes"] == 1
+
+
+def test_class_picks_reports_each_pick_of_a_mixed_member(tmp_path):
+    repo = tmp_path / "r"
+    git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    _main_commit(repo, "base.txt", "base\n")
+    c1 = _main_commit(repo, "a.txt", "a\n")
+    c2 = _main_commit(repo, "b.txt", "b\n")
+    git(repo, "-c", "core.hooksPath=/dev/null", "revert", "--no-edit", c2)
+    tip = git(repo, "rev-parse", "HEAD").stdout.strip()
+    detail = {}
+    assert integrate.class_picks(repo, [c1, c2], tip, detail) == "mixed"
+    assert detail == {c1: "live", c2: "reverted"}
