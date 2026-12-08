@@ -1641,18 +1641,19 @@ def test_host_receipt_judgment_survives_ancestor_rename_and_skipped_gate(live, m
     assert marker.read_text().strip() == "ran"
 
 
-def test_host_receipt_judge_git_timeout_requeues_without_fix_request(live, monkeypatch):
-    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "jt1")
-    shim_dir = live["tmp"] / "git-timeout-shim"
+@pytest.mark.parametrize("pattern", ["info/grafts", "merge-base"])
+def test_host_receipt_judge_git_timeout_requeues_without_fix_request(live, monkeypatch, pattern):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "jt" + ("g" if "grafts" in pattern else "a"))
+    shim_dir = live["tmp"] / ("git-timeout-shim-" + ("g" if "grafts" in pattern else "a"))
     shim_dir.mkdir()
     real_git = integrate.shutil.which("git")
     shim = shim_dir / "git"
-    # Sleep past section_commit_gate._GRAFT_LOOKUP_TIMEOUT (2s) only on the graft-path probe.
-    shim.write_text(f"#!/bin/sh\ncase \"$*\" in *info/grafts*) sleep 5; exit 1;; esac\nexec {real_git} \"$@\"\n")
+    # Sleep past section_commit_gate's timeout (2s graft / 3s merge-base) on the chosen git read.
+    shim.write_text(f"#!/bin/sh\ncase \"$*\" in *{pattern}*) sleep 5; exit 1;; esac\nexec {real_git} \"$@\"\n")
     shim.chmod(0o755)
     real_run = integrate.run_capped
 
-    def slow_graft_judge(argv, cwd, timeout, **kw):
+    def slow_git_judge(argv, cwd, timeout, **kw):
         if "-I" in argv and any("section_commit_gate" in str(a) for a in argv):
             old_path = os.environ.get("PATH", "")
             os.environ["PATH"] = f"{shim_dir}:{old_path}"
@@ -1662,7 +1663,7 @@ def test_host_receipt_judge_git_timeout_requeues_without_fix_request(live, monke
                 os.environ["PATH"] = old_path
         return real_run(argv, cwd, timeout, **kw)
 
-    monkeypatch.setattr(integrate, "run_capped", slow_graft_judge)
+    monkeypatch.setattr(integrate, "run_capped", slow_git_judge)
     out = make(live).build(ready(live))
     assert out["members"] == []
     h = handoffs(live)[hid]
