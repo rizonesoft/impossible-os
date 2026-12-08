@@ -138,7 +138,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  89   |   §89   | The control-plane suites pass when run from inside the run                                       | --                         |  [ ]   |
 | ⭐  |  90   |   §90   | The guards parse each command once, from a small lexer module                                    | §47                        |  [x]   |
 | ⭐  |  96   |   §96   | A batched round reviews each section's own changes only                                          | §77                        |  [ ]   |
-| ⭐  |  99   |   §99   | The commit runs only the runner suites a change can reach                                        | §89                        |  [ ]   |
+| ⭐  |  99   |   §99   | The push runs only the runner suites a change can reach                                          | §89                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -2055,23 +2055,20 @@ The runner batches several sections' fixes into one commit per round, so every s
 **Test checkpoint:** a fix range holding two sections' commits is refused; split into one commit per section, each section's round reads only its own.
 
 
-## 99. The commit runs only the runner suites a change can reach
+## 99. The push runs only the runner suites a change can reach
 
 > **Spawned-by:** root
+> **User impact:** with the worker lanes live, the whole runner suite runs past its 2400 s deadline (four of four main commits on 2026-12-08, no test failing); since `b7e7ea94d` (Q119) it runs at push instead of commit, so every control-plane push still waits about 40 minutes for suites the change cannot reach.
 
-> **User impact:** with the worker lanes live, every commit that touches the control plane runs the whole runner suite past its 2400 s deadline and is refused, so a two-line fix costs about 45 minutes and an opt-out (measured 2026-12-08: four of four main commits, with no test failing).
+`.githooks/pre-push` runs all of `scripts/overnight/tests/run-all.sh` for any change in `scripts/overnight/control-plane-manifest.txt` (`RUNNER_SUITE_AT_COMMIT=1` also runs it at commit). The tooling pack already runs only the nested suites a changed path can reach (`TEST_TOOLING_CHANGED_PATHS`); the runner suite has no such scope.
 
-The pre-commit gate (`.githooks/pre-commit`, through `.githooks/lib/staged-tree.sh`) runs all of `scripts/overnight/tests/run-all.sh` for any change in `scripts/overnight/control-plane-manifest.txt`. The tooling pack already runs only the nested suites a changed path can reach (`TEST_TOOLING_CHANGED_PATHS`); the runner suite has no such scope.
-
-- [ ] `run-all.sh` takes the staged paths and runs only the suites whose imports or named files reach one of them, naming every skipped suite in its summary
+- [ ] `run-all.sh` takes the pushed paths and runs only the suites whose imports or named files reach one of them, naming every skipped suite in its summary
   - With the path list absent, empty or unreadable every suite runs, as now; CI passes none and keeps full coverage
 - [ ] A change to `run-all.sh`, `run_all.py`, `conftest.py` or the reach map itself runs every suite
-- [ ] Regression: a commit touching only `scripts/mechanics.py` runs the mechanics, review-gate and review-spawn suites and skips the lane lifecycle suites; a commit touching the reach map runs all
-- [ ] Commit: `"hooks: the commit runs only the runner suites a change can reach"`
+- [ ] Regression: a push touching only `scripts/mechanics.py` runs the mechanics, review-gate and review-spawn suites and skips the lane lifecycle suites; a push touching the reach map runs all
+- [ ] Commit: `"hooks: the push runs only the runner suites a change can reach"`
 
-**Test checkpoint:** the regression passes, and a mechanics-only commit with the lanes live finishes its runner gate inside the deadline.
-
-
+**Test checkpoint:** the regression passes, and a mechanics-only push with the lanes live finishes its runner gate inside the deadline.
 ## Format Quick Reference
 
 | Concern                      | Where it lives                                                                                    | Owner                                           |
