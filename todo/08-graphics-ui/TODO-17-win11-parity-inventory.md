@@ -719,6 +719,13 @@ One item is one surface: write its capture module, run it in the reference VM, h
   - P2, plan pass at `1780299d6`, `scripts/inventory/surfaces/shared/settings_page.py:94-100`
   - Recommendation: Add a shared value rule and neutral label for the UserName child scoped to the account button. Refresh the affected records and verify that two different account names produce the same ID and label.
 
+- [ ] Free-space changes alter parity IDs
+  - P2, plan pass at `ad8683c53`, `docs/design/inventory/settings/system-1.json:434-438`
+  - Recommendation: Treat the ListView under Local storage as an environment list in the capture module. Retain its frame, regenerate the inventory, and verify that different volume labels and free-space readings produce the same parity IDs.
+- [ ] The parent Storage page satisfies the destination check
+  - P2, plan pass at `ad8683c53`, `scripts/inventory/surfaces/settings-system-1.py:293-296`
+  - Recommendation: Require the destination’s `Local storage` group and its volume ListView before collecting records. Add a regression where the click leaves the parent visible with `Get help` present and verify that the scene reports an incomplete capture.
+
 ---
 
 ## 11. Settings Inventory: Apps, Accounts, Language, Gaming, Accessibility, Privacy and Update
