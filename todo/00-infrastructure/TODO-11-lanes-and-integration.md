@@ -331,6 +331,9 @@ Found by [§15](#15-single-transaction-lane-lifecycle-redesign)'s first performa
 - [ ] A stop's result reports the teardown it actually completed, never a request kept for a later one
   - Overlapping publications (generation 2 published before the first stop locks main) with the map unreadable must not exit 0; a claude main prints "stopped" only after its runner stop succeeded.
 - [ ] `run_load_identity` validates the file it reads: one no-follow, nonblocking open, `fstat` of that descriptor, at most 4097 bytes from it
+- [ ] Under host load the lane commands still finish: `test_lane_lifecycle_interrupts.py` passes with the host at twice its core count
+  - 2026-12-08, load 11.8 on 6 cores: the suite failed twice (a writer left with no recorded pid after an interrupted start; a stop refused as "git rev-parse: this command's deadline passed before it could run"), then passed 3 of 3 with no change.
+  - The fix sizes the commands' git deadlines for a loaded host, never the test's waits. A run of the suite beside a CPU-bound load is the regression.
 
 **Test checkpoint:** each item has a regression that fails before it; `test_lane_lifecycle.py`, `test_lane_stop_recovery.py` and `test_four_lanes.py` pass.
 

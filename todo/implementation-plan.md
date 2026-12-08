@@ -393,7 +393,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T11 §14` | Four-lane Antigravity workflow and parallel test runner                                                               | none        |    10 |
 | [x]  | `D00 T11 §15` | Single-transaction lane lifecycle redesign                                                                            | none        |     8 |
 | [ ]  | `D00 T11 §16` | The Claude Orchestrator switch: the runner on main, three agy worker lanes                                            | none        |     5 |
-| [ ]  | `D00 T11 §17` | The lane lifecycle's recurring costs                                                                                  | none        |    11 |
+| [ ]  | `D00 T11 §17` | The lane lifecycle's recurring costs                                                                                  | none        |    12 |
 | [x]  | `D00 T11 §18` | Review receipts bind to the diff, and workers run the whole chain                                                     | none        |     8 |
 | [x]  | `D00 T11 §19` | Integration checks follow the paths a batch touches                                                                   | none        |    55 |
 | [ ]  | `D00 T11 §22` | Section 18's open findings, and the passes that read its last fixes                                                   | none        |    13 |
