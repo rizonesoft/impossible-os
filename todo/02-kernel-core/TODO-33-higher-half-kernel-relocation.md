@@ -103,7 +103,7 @@ Pin the target virtual layout BEFORE touching code. This section produces a desi
 > - §2/§3 were resequenced 2026-07-16: the original §2 (linker split) could not ship alone -- it links high with nothing mapped there, so it does not boot, and the runner ships+pushes per section. The additive direct-map work was pulled ahead of the flip instead, which `vmm.c:1417-1419` already anticipated ("moves to `mm_phys_to_hhdm()` when the direct map lands"). Each section is now independently bootable, per this TODO's own sequencing rule.
 
 > **Verified:** 2026-07-15 | commit `99d70510` | 8/8 items | build OK | smoke PASS (KVM 3.23s) | tests 21408/21408 PASS | host gate 52/52
-> **Deferred:** [M] the in-kernel `test_highhalf.c` suite cannot ship -- it tripped the BSS guard with zero headroom (reason: the ceiling this TODO exists to retire) -> XREF: 02-kernel-core/TODO-33-higher-half-kernel-relocation.md §7 (item: "Re-add `src/kernel/test/test_highhalf.c`" at line 311)
+> **Deferred:** [M] the in-kernel `test_highhalf.c` suite cannot ship -- it tripped the BSS guard with zero headroom (reason: the ceiling this TODO exists to retire) -> XREF: 02-kernel-core/TODO-33-higher-half-kernel-relocation.md §7 (item: "Re-add `src/kernel/test/test_highhalf.c`" at line 315)
 > **Quality reviewed:** 2026-07-15 | Codex 7x (design, adversarial, consistency, perf, re-adversarial) | 5H+8M+2L fixed, 0 open | scope: kernel-code-quality
 
 ---
@@ -121,7 +121,7 @@ Build the HHDM direct map and install it in an unused PML4 slot while the kernel
 - [x] INSTALL-SITE = (a) bootloader: `bl_hhdm_reserve_arena()` sizes+allocates the arena PRE-EBS; `setup_page_tables()` installs leaves POST-EBS (memory writes only); it owns PML4 slot 0, 273-400 free
 - [x] [F2] `bl_hhdm_collect_usable`: page-aligned, coalesced usable-RAM intervals (the types `pmm_init` frees), clamped to the 64 TiB window; adds the retained fixed PT frames `0x70000-0x75fff`; kernel-image envelope excluded at emit
 - [x] [Q1/F2] `bl_hhdm_worstcase_pages()`: occupancy-based PDPT/PD (holes cost nothing) + envelope-aware PT budget; `AllocatePages(AllocateMaxAddress, <4 GiB)`; every arena frame bounds-checked (fail-closed)
-- [x] [F1] `bl_hhdm_retag_arena_reserved()`: POST-EBS splits the covering mmap entry, retags the exact arena interval `UEFI_MMAP_RESERVED` (capacity-checked) so `pmm_init` keeps it used; arena re-added to the plan for §9
+- [x] [F1] `bl_hhdm_retag_arena_reserved()`: POST-EBS splits the mmap and tags every live arena frame `UEFI_MMAP_RESERVED` (capacity-checked; used-prefix/fallback below) so `pmm_init` keeps them used; arena in §9 plan
 - [x] [Q1/H1/F3] `bl_hhdm_install_leaves()`: PML4 slots 273+(phys>>39) (273-400, bound-checked); 2 MiB whole-bucket PS=1 PDEs + 4 KiB partial PTs; leaves NX+Writable+supervisor, tables P|RW, never User
 - [x] [Q2/Q3] `bl_enable_nxe()`: CPUID.NX-gated EFER.NXE RMW + read-back + FATAL, before any NX leaf is WALKED; NXE persists BSP->kernel, APs enable it in the trampoline
 - [x] [H3] kernel-image PT_LOAD envelope `[g_kernel_img_lo,g_kernel_img_hi)` excluded from the writable HHDM alias AND from the arena location (disjointness assert) so the HHDM cannot defeat W^X -- §1 Decision 6
@@ -159,6 +159,10 @@ Build the HHDM direct map and install it in an unused PML4 slot while the kernel
 - [/] The diagnostic can report reclaimed pages that PMM never receives
   - P2, plan pass at `7ce304048`, `src/boot/uefi/bootx64.c:12642-12650`
   - Resolved via `boot_hhdm_count_pmm_freeable_pages()` in `include/boot/boot_hhdm_retag.h`: logs `used/total`, `unused`, and `map_freeable` counted strictly from PMM-freeable descriptors in the final handed-off map (prior to `pmm_init()`'s own fixed reservations such as KUSD and the user-PT window); covered by the truncated-map and partial-coverage tests in `tools/memmap-check/test-memmap-layout.c`.
+
+- [/] The checked F1 item still requires reserving the entire arena
+  - P3, completion pass at `5c4678b6d`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:124`
+  - Resolved: updated F1 (line 124) to state that every live arena frame stays reserved and to point to the reclamation item for the used-prefix and whole-arena fallback rules, preserving the historical verification stamp.
 
 ---
 
