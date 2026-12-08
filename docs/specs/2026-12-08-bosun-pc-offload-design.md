@@ -1,0 +1,68 @@
+# Bosun-PC: an Ubuntu Desktop Worker Host for the Lanes (plan, 2026-12-08)
+
+Operator direction, 2026-12-08: reinstall the Bosun-PC laptop with Ubuntu Desktop (graphical), keep the name Bosun-PC, and move lane work there so the main host stops running out of CPU.
+
+## Why
+
+On 2026-12-08 the main host (an i5-11600K with WSL given 6 of its 12 threads) ran at 100% CPU with six lanes and main: load 28 to 38, swap full, runner-suite timing tests failing and suites hitting their 600 s caps, and one lane section landed in six hours. Measured per cgroup over 20 s: the lanes and main used about 340% of the 600% available, almost all of it in Python test suites; the other site projects (ddev containers, headless Chromium) used about 200%. `conclave-srv` was idle but has 7 GB of RAM. The operator chose to keep WSL at 6 threads and to keep six lanes, so the capacity has to come from a second machine.
+
+## What moves, in order
+
+1. **The runner and pre-push suites** (first, biggest win, smallest change). They are the heaviest Impossible OS load, they need no shared state beyond the commit under test, and a remote failure is still a failure.
+2. **Whole worker lanes** (second). A lane is an agy session, a linked worktree and its own test runs; moving one moves all of its CPU. It needs the lane bus reachable from Bosun-PC, which today is local files on the main host.
+3. **The other site projects** are out of scope here; they belong to their own repositories.
+
+Main, the run, integration, full builds, QEMU boots and pushes stay on the main host. Bosun-PC never pushes to origin.
+
+## Phase 0: the laptop (operator, at the machine)
+
+1. Copy anything worth keeping off the Windows install. Reinstalling erases it. The laptop's Windows served the Windows 11 parity inventory captures and WHPX runs; both move to an Azure Windows 11 virtual machine (operator, 2026-12-08), and WHPX also keeps running on the main PC's Windows (`scripts/machines/run-qemu.ps1 -Accel whpx`) meanwhile. See "The Windows roles move to Azure" below.
+2. In the firmware setup, enable Intel VT-x (or AMD-V) so `/dev/kvm` exists; set the laptop to power on after AC loss if the option exists.
+3. Install **Ubuntu 24.04 LTS Desktop**, hostname `bosun-pc`, user `bosun`, full-disk install. Choose "Install third-party software" for Wi-Fi and graphics drivers.
+4. After first boot: `sudo apt update && sudo apt full-upgrade`, then `sudo apt install openssh-server`.
+5. Install Tailscale (`curl -fsSL https://tailscale.com/install.sh | sh`, then `sudo tailscale up`) and, in the Tailscale admin console, remove the old Windows `bosun-pc` device first so the new one takes the name `bosun-pc` and the existing `bosun-pc.tail24b926.ts.net` address in `~/.ssh/config` keeps working.
+6. Keep it awake on AC: Settings, Power: Automatic Suspend off when plugged in; lid close action "do nothing" (`HandleLidSwitchExternalPower=ignore` in `/etc/systemd/logind.conf`).
+7. From the main host: `ssh-copy-id bosun@bosun-pc.tail24b926.ts.net`, then tell the session it is ready.
+
+## Phase 1: provision (session, over ssh)
+
+- Record the hardware (cores, threads, RAM, disk) in this document; it sets how many lanes Bosun-PC takes (about one lane per 2 cores and 3 GB of RAM, leaving one core for the desktop).
+- Clone the repository to `~/impossible/OS` and run `bash scripts/setup.sh` then `bash scripts/setup.sh --verify`; the bootstrap contract in `docs/infrastructure/development-tooling.md` is the checklist.
+- Install `agy` and sign it in (operator: the sign-in is interactive), plus Codex for the lanes' Astra passes, with the same `~/.codex/config.toml` model pin as the main host. Credentials come from the 1Password Conclave vault, never typed into chat.
+- Done when `scripts/setup.sh --verify` passes and `python3 scripts/overnight/tests/run_all.py` runs green on Bosun-PC.
+
+## Phase 2: remote test runs
+
+- A new `scripts/remote_run.sh <host> -- <command>` sends the commit under test to Bosun-PC (`git push` of a temporary ref to a bare repository there, so only the delta travels), checks it out in a scratch worktree, runs the command, streams its output back and returns its exit status. It honours the repository's deadlines and stops the remote process group on timeout (the "a child process never outlives its test" rule applies across ssh: the remote side runs under `setsid` and is killed as a group).
+- `.githooks/pre-push` runs the control-plane suite through it when `IMPOSSIBLE_OS_REMOTE_RUN` names a host and that host answers within 5 s; otherwise it runs locally exactly as today. A remote failure blocks the push like a local one; only an unreachable host falls back.
+- Tests: a fake remote (a local bare repository and `ssh` shim) proves the pass, fail, timeout-kills-the-group and unreachable-falls-back paths.
+- Done when a control-plane push gates on Bosun-PC and the main host's load during that push drops by the suite's share.
+
+## Phase 3: remote worker lanes
+
+- The lane bus stays on the main host and stays the single source of truth. A lane on Bosun-PC calls it through `ssh main-host python3 scripts/lane_bus.py ...` (a thin wrapper selected by `IMPOSSIBLE_OS_PRIMARY_HOST`), so claims, leases, locks and handoffs keep their existing atomic, file-locked implementation instead of gaining a network protocol.
+- The lane's worktree lives on Bosun-PC; its branch is pushed to the main host's repository (a git remote over ssh), where `handoff` and integration read it exactly as they read a local lane branch today.
+- `.conclave/lanes.toml` gains a `host` key per lane (absent means local); `lane.sh start lane-N` starts the session on that host over ssh, and the watcher's `check.sh` reads remote panes the same way.
+- Tests: the existing lane suites run with a fake remote host (an `ssh` shim that runs locally under a separate `HOME`), covering claim, expand-lease, handoff and the landed reset across the boundary.
+- Done when one lane runs on Bosun-PC, hands off a section, and main lands it, with that lane's CPU gone from the main host.
+
+## Phase 4: measure and settle
+
+- Re-measure the main host per cgroup with the same 20 s sample and record the before and after here.
+- Decide from that measurement how many lanes run on each host, and record it in `todo/answers.md`.
+
+## The Windows roles move to Azure
+
+The operator will create an Azure Windows 11 virtual machine for the jobs the laptop's Windows did, the inventory first:
+
+- **Inventory reference.** The Windows 11 parity inventory ([TODO-17](../../todo/08-graphics-ui/TODO-17-win11-parity-inventory.md)) captures every shell element from a pinned Windows 11 build; the Azure VM becomes that pinned reference machine. Pin its image version and record it in the inventory, so captures stay comparable.
+- **WHPX.** Running QEMU with WHPX inside the VM needs nested virtualization, which Azure offers only on some sizes (the Dv3/Ev3 generations and later); pick one of those if WHPX runs there.
+- **Licensing and cost** are the operator's: Windows 11 images on Azure need eligible licensing (multitenant hosting rights through a Microsoft 365 or Windows Enterprise subscription), and the VM bills while it runs, so it is stopped between capture sessions.
+
+## What it does not change
+
+The gates. Every lane commit still passes the same hooks, every section the same Astra passes, and main still runs the full build, tests and boot matrix before it pushes. Bosun-PC adds capacity; it does not add a second integrator or a second push path.
+
+## Reversal
+
+Phase 2 is one environment variable: unset `IMPOSSIBLE_OS_REMOTE_RUN` and every suite runs locally. Phase 3 is one `host` key per lane: remove it and the lane starts locally again. The laptop itself can be reinstalled with Windows from Microsoft's media; that is the only step that is not reversible in software.
