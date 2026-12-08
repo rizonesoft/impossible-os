@@ -14707,7 +14707,7 @@ static void bl_hhdm_retag_arena_reserved(UINT64 used_pages,
             (unsigned long long)g_hhdm_arena_base,
             (unsigned long long)g_hhdm_arena_pages,
             (unsigned long long)used_pages,
-            &fallback, &tail_pages) != 0) {
+            &fallback, out_pmm_tail_pages ? &tail_pages : (unsigned long long *)0) != 0) {
         boot_fatal(BOOT_ERR_MMAP_OVERFLOW, "HHDM retag overflow",
                    "no room to split the mmap for the arena reservation.");
     }
