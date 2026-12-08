@@ -238,6 +238,16 @@ class TestSettingsPageHelpers(unittest.TestCase):
                 settings_page._try_scroll_percent = orig_scroll
             self.assertEqual(scroll_pct["v"], 0.0)
             self.assertEqual(collected, [("MidCombo", "Mid-page option", ["Alpha", "Beta"])])
+            # Verify record production retains MidCombo and attaches Alpha & Beta even when MidCombo is absent from top viewport.
+            top_only_records = [{"id": "win11.settings.tall-page", "kind": "page", "label": "Tall", "itemCount": 0}]
+            emitted = settings_page.combo_choice_records(top_only_records, {"tall-page": collected})
+            self.assertEqual([r["id"] for r in emitted], [
+                "tall-page.midcombo",
+                "tall-page.midcombo.choice-alpha",
+                "tall-page.midcombo.choice-beta",
+            ])
+            self.assertEqual(emitted[0]["controlType"], "combobox")
+            self.assertEqual(top_only_records[0]["itemCount"], 1)
 
             # 7. capture-ui.mask_rgb redacts the target rectangle and leaves outside pixels untouched.
             cap_ui = _load("capture_ui_test", INVENTORY_DIR / "capture-ui.py")
@@ -256,7 +266,7 @@ class TestSettingsPageHelpers(unittest.TestCase):
             sqmid = FakeEl(aid="SystemSettings_PCSystem_SQMID_ValueTextBlock", bounds=(400, 350, 260, 19))
             about_root = FakeEl(name="About", kids=[rename_card, sqmid])
             boxes = settings_page.find_mask_boxes(SceneCtx([about_root]), about_root)
-            self.assertEqual(boxes, [(285, 213, 360, 69), (400, 350, 260, 19)])
+            self.assertEqual(boxes, [(285, 213, 360, 34), (400, 350, 260, 19)])
         finally:
             settings_page.user32 = orig_user32
             settings_page.time.sleep = orig_sleep

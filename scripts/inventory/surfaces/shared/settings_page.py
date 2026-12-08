@@ -531,8 +531,15 @@ def dismiss_dialog(ctx, root=None):
 
 
 def combo_choice_records(records, combos_by_scene, *, surface=SURFACE):
-    """Build menuItem METRICS records for captured ComboBox options without colliding with existing child IDs."""
+    """Build menuItem METRICS records for captured ComboBox options without colliding with existing child IDs.
+
+    If a ComboBox was discovered only at an intermediate scroll viewport (so its
+    parent record is absent from the final top-viewport walk), emit the ComboBox
+    control record under its scene root and attach its menuItem choices to it.
+    """
     existing_ids = {r["id"] for r in records}
+    by_id = {r["id"]: r for r in records}
+    scene_roots = {r["id"].split(".")[2] for r in records if len(r["id"].split(".")) >= 3}
     by_uia = {}
     for r in records:
         if r.get("controlType") == "combobox":
@@ -543,12 +550,31 @@ def combo_choice_records(records, combos_by_scene, *, surface=SURFACE):
             by_uia[(prefix, r["label"])] = r["id"]
     out = []
     seen_ids = set()
+    next_fallback_order = 800
     for scene_slug, combos in combos_by_scene.items():
         for key, label, opts in combos:
             parent_full = by_uia.get((scene_slug, key)) or by_uia.get((scene_slug, label))
-            if not parent_full:
+            if parent_full:
+                parent_rel = parent_full[len(f"win11.{surface}."):]
+            elif scene_slug in scene_roots:
+                cseg = core.slug(key) or core.slug(label) or f"combo-{next_fallback_order}"
+                parent_rel = f"{scene_slug}.{cseg}"
+                if parent_rel not in seen_ids and f"win11.{surface}.{parent_rel}" not in existing_ids:
+                    seen_ids.add(parent_rel)
+                    out.append({
+                        "id": parent_rel,
+                        "parent": scene_slug,
+                        "kind": "control",
+                        "label": (label or key)[:80],
+                        "order": next_fallback_order,
+                        "controlType": "combobox",
+                    })
+                    next_fallback_order += 1
+                    root_rec = by_id.get(f"win11.{surface}.{scene_slug}")
+                    if root_rec is not None and "itemCount" in root_rec:
+                        root_rec["itemCount"] += 1
+            else:
                 continue
-            parent_rel = parent_full[len(f"win11.{surface}."):]
             for idx, opt in enumerate(opts):
                 seg = core.slug(opt) or f"option-{idx}"
                 rid = f"{parent_rel}.choice-{seg}"
@@ -574,11 +600,13 @@ MASK_VALUE_SPECS = [
     {"automationId": "SystemSettings_PCSystem_SQMID_ValueTextBlock"},
     {"automationId": "SystemSettings_PCSystem_ProductIdStatus_ValueTextBlock"},
 ]
-# RenamePC_EntityItem is a 1000 px card with the PC name on the left and the
-# "Rename this PC" button on the right; mask only the left text strip so the
-# button stays intact in the About screenshot.
+# RenamePC_EntityItem is a 1000x69 px card with the PC name on the top-left row,
+# the device-model subtitle below it (y+36), and the "Rename this PC" button on
+# the right; mask only the top-left 360x34 px name strip so both the subtitle
+# and the button stay intact in the About screenshot.
 RENAME_CARD_ID = "SystemSettings_PCSystem_RenamePC_EntityItem"
 RENAME_CARD_MASK_WIDTH = 360
+RENAME_CARD_MASK_HEIGHT = 34
 
 
 def find_mask_boxes(ctx, root, specs=None):
@@ -593,7 +621,7 @@ def find_mask_boxes(ctx, root, specs=None):
         if bw <= 0 or bh <= 0:
             continue
         if el.automation_id == RENAME_CARD_ID:
-            boxes.append((bx, by, min(bw, RENAME_CARD_MASK_WIDTH), bh))
+            boxes.append((bx, by, min(bw, RENAME_CARD_MASK_WIDTH), min(bh, RENAME_CARD_MASK_HEIGHT)))
         elif any(core.matches(el, s) for s in want):
             boxes.append((bx, by, bw, bh))
     return boxes
