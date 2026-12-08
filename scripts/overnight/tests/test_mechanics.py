@@ -122,6 +122,50 @@ def test_no_judge_path_means_off(tmp_path, monkeypatch):
     assert m.judge_path(tmp_path, environ={"CONCLAVE_JUDGE": "/x/judge.py"}) == "/x/judge.py"
 
 
+def test_a_configured_judge_that_is_missing_is_reported_not_read_as_off(tmp_path, monkeypatch, capsys):
+    """2026-12-06: the judge moved and the configured path pointed at nothing; every use fell back unseen."""
+    told = []
+    monkeypatch.setattr(m, "_tell_operator", lambda line, timeout=20: told.append(line))
+    gone = str(tmp_path / "moved" / "judge.py")
+    monkeypatch.setenv("CONCLAVE_JUDGE", gone)
+    for _ in range(2):
+        assert ask(tmp_path) is None
+    assert capsys.readouterr().err.count(gone) == 2          # every call says so
+    assert len(told) == 1 and gone in told[0]                  # the operator is told once a day per path
+    other = str(tmp_path / "elsewhere.py")
+    monkeypatch.setenv("CONCLAVE_JUDGE", other)
+    assert ask(tmp_path) is None
+    assert len(told) == 2 and other in told[1]
+
+
+def test_the_missing_judge_note_stays_inside_the_callers_deadline(tmp_path, monkeypatch):
+    """A gate with under a second left must not wait the note's 20 s: the note gets what is left of the caller's
+    budget, and with none left it is not sent and not stamped, so a later call still sends it."""
+    told = []
+    monkeypatch.setattr(m, "_tell_operator", lambda line, timeout=20: told.append(timeout))
+    monkeypatch.setenv("CONCLAVE_JUDGE", str(tmp_path / "moved" / "judge.py"))
+    assert ask(tmp_path, deadline=time.monotonic() - 1) is None
+    assert told == [] and not (tmp_path / m.MISSING_STAMP).exists()
+    assert ask(tmp_path, deadline=time.monotonic() + 2) is None
+    assert len(told) == 1 and 0 < told[0] <= 2
+
+
+def test_the_operator_note_uses_a_verb_heliograph_has(tmp_path, monkeypatch):
+    """`helio send` never existed, so every note vanished. The real CLI's help must list the verb the note uses,
+    and the call carries the subject as an argument, a dedupe key and the same text as its body."""
+    import shutil
+    calls, real_run = [], subprocess.run
+    monkeypatch.setattr(m.subprocess, "run", lambda argv, **kw: calls.append((argv, kw)))
+    m._tell_operator("judge moved\x00 to the fallback")
+    argv, kw = calls[0]
+    assert argv[:3] == ["helio", "tell", "impossible/main"] and argv[3] == "judge moved  to the fallback"
+    assert argv[4:6] == ["--key", "mechanics:judge moved  to the fallback"] and argv[-1] == "--"
+    assert kw["input"] == b"judge moved  to the fallback"           # helio refuses an empty body
+    if shutil.which("helio"):
+        helps = real_run(["helio", "help"], capture_output=True, text=True, timeout=20).stdout
+        assert f"helio {m.TELL_ARGV[1]} <to> <subject>" in helps
+
+
 def test_neither_key_variable_reaches_the_judge(tmp_path, monkeypatch):
     root = setup(tmp_path, """\
         print(json.dumps({"verdict": "yes" if not (os.environ.get("ANTHROPIC_API_KEY")

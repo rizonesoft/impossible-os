@@ -12,7 +12,12 @@ import run_all  # noqa: E402
 
 RUN_ENV = {"OVERNIGHT_SEQUENCER_RUN": "1", "IMPOSSIBLE_OS_LANE_SESSION": "1",
            "TMUX": "/tmp/tmux-0/default,1,0", "TMUX_PANE": "%1", "RUN_ENGINE": "claude",
-           "RUN_MAIN_LOCK": "/home/user/.local/state/impossible-os/main-runner.lock"}
+           "RUN_MAIN_LOCK": "/home/user/.local/state/impossible-os/main-runner.lock",
+           # a worker lane's own identity: left set, every lane check in the suites ran as that lane
+           # (2026-12-08, 15 false failures and a 32-minute commit on lane-5 and lane-6)
+           "IMPOSSIBLE_OS_LANE": "lane-6", "IMPOSSIBLE_OS_LANE_ROLE": "worker",
+           "IMPOSSIBLE_OS_LANE_BRANCH": "lane/lane-6", "IMPOSSIBLE_OS_LANE_PROC": "1234:5678",
+           "IMPOSSIBLE_OS_LANE_SESSION_NAME": "lane-6", "IMPOSSIBLE_OS_LANE_SESSION_DIR": "/tmp/lane-6"}
 
 
 def test_run_all_drops_the_run_identity():

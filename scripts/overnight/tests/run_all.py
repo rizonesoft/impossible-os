@@ -24,6 +24,14 @@ _OPT_OUT_RE = re.compile(r"^(SKIP_|ATTENDED_REPAIR_OVERRIDE$|CODEX_FLAG_OVERRIDE
 # own, so a test that holds its own lock never makes it wait (the autostart test failed so on 2026-12-05).
 SESSION_ENV_KEYS = frozenset(
     "OVERNIGHT_SEQUENCER_RUN IMPOSSIBLE_OS_LANE_SESSION TMUX TMUX_PANE RUN_ENGINE RUN_MAIN_LOCK".split())
+# Every variable a lane session sets names that lane (scripts/lanes.py reads them as the caller's identity), so
+# the whole prefix is session identity: a worker's commit ran the gate suites as the worker otherwise.
+SESSION_ENV_PREFIX = "IMPOSSIBLE_OS_LANE"
+
+
+def is_session_key(key: str) -> bool:
+    """True for a variable that carries the live run's or a lane's identity into a suite."""
+    return key in SESSION_ENV_KEYS or key.startswith(SESSION_ENV_PREFIX)
 _PYTEST_SUMMARY_RE = re.compile(r"^\d+ (?:passed|skipped)")
 _MAX_OUT_BYTES = 262144
 
@@ -55,7 +63,7 @@ def lane_boundary_env() -> dict[str, str]:
 
 
 def _scrub_env() -> dict[str, str]:
-    cleared = sorted(k for k in os.environ if k not in _GIT_ENV_KEYS and (_OPT_OUT_RE.match(k) or k in SESSION_ENV_KEYS))
+    cleared = sorted(k for k in os.environ if k not in _GIT_ENV_KEYS and (_OPT_OUT_RE.match(k) or is_session_key(k)))
     env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_KEYS and k not in cleared}
     if cleared:
         print(f"run-all: cleared inherited opt-out env before gate tests: {' '.join(cleared)}", file=sys.stderr)

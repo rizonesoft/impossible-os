@@ -138,12 +138,48 @@ def _schema_ok(value, schema) -> bool:
     return True
 
 
+MISSING_STAMP = ".claude/state/mechanics-judge-missing.json"
+MISSING_EVERY = 24 * 3600     # seconds between two notes about the same missing judge
+
+
+def _judge_missing(judge: str, root=None, deadline: float | None = None) -> None:
+    """A judge that is configured but not there is a broken setting, not "off": every use silently falls back
+    (2026-12-06 to 2026-12-08, after Conclave-SDK moved the judge into its private overlay). Say so on stderr
+    each call, and tell the operator once a day per path. The note shares the caller's budget: with none left it
+    is neither sent nor stamped, so a later call sends it."""
+    print(f"mechanics: the configured judge {judge} does not exist; every use keeps its plain behaviour until "
+          f"{LOCAL_TOML} (or CONCLAVE_JUDGE) names the judge again", file=sys.stderr)
+    stamp = _root(root) / MISSING_STAMP
+    now = time.time()
+    try:
+        last = json.loads(stamp.read_text(encoding="utf-8"))
+        if last.get("judge") == judge and 0 <= now - float(last.get("at", 0)) < MISSING_EVERY:
+            return
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass                       # fail-direction: no readable stamp means the note is sent, never suppressed
+    left = 20.0 if deadline is None else min(20.0, deadline - time.monotonic())
+    if left <= 0:
+        return
+    _tell_operator(f"mechanics judge: the configured judge {judge} does not exist; every use is falling back",
+                   timeout=left)
+    try:
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(json.dumps({"judge": judge, "at": now}), encoding="utf-8")
+    except OSError:
+        pass                       # fail-direction: an unwritten stamp sends the note again, which loses nothing
+
+
+TELL_ARGV = ["helio", "tell", "impossible/main"]   # `helio tell <to> <subject> < body`: a heads-up
+
+
 def _tell_operator(line: str, timeout: float = 20) -> None:
-    """One Heliograph note that the judge moved to the subscription fallback. Best effort: the line is made safe
-    for an argument (no NUL, no control characters, at most 300 characters), and no failure reaches the caller."""
+    """One Heliograph heads-up to the operator's session. Best effort: the line is made safe for an argument (no
+    NUL, no control characters, at most 300 characters), it is both subject and body (helio refuses an empty
+    body), it is keyed so a repeat sends nothing new, and no failure reaches the caller. (Until 2026-12-08 this
+    called `helio send`, a verb Heliograph never had, so no note was ever delivered and nothing said so.)"""
     line = "".join(c if c.isprintable() else " " for c in line)[:300]
     try:
-        subprocess.run(["helio", "send", "impossible/main", "headsup", line], stdin=subprocess.DEVNULL,
+        subprocess.run([*TELL_ARGV, line, "--key", "mechanics:" + line, "--"], input=line.encode("utf-8"),
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout, check=False)
     except (OSError, subprocess.SubprocessError, ValueError):  # fail-direction: an unsent note loses nothing
         pass
@@ -321,7 +357,10 @@ def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeou
     if why:
         raise ValueError("mechanics request refused: " + why)
     judge = judge_path(root, environ)
-    if not judge or not os.path.isfile(judge):
+    if not judge:
+        return None
+    if not os.path.isfile(judge):
+        _judge_missing(judge, root, deadline)
         return None
     request = {"use": use, "question": question, "evidence": evidence, "schema": schema,
                "repository": "impossible-os"}
