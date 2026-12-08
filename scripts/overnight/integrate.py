@@ -2351,12 +2351,14 @@ class Lander(Live):
         return None if r.returncode == 0 else f"pre-push exited {r.returncode}\n{r.stdout}{r.stderr}"
 
     def _one_destination(self) -> None:
-        """Refused unless the integrator worktree's origin pushes to exactly the one URL it fetches from. Every
-        landing decision reads the tip fetched from that URL (the gates' old main, a rollback's base), and git
-        pushes to every push URL a remote names, so anything else could publish where nothing was judged."""
-        fetch = git(self.repo, "remote", "get-url", "origin").stdout              # where fetch_published reads
-        pushes = git(self.wt, "remote", "get-url", "--push", "--all", "origin").stdout  # where _push writes
-        if fetch.count("\n") != 1 or pushes != fetch:
+        """Refused unless origin pushes to exactly the one URL it fetches from. Every landing decision reads the
+        tip fetched from that URL (the gates' old main, a rollback's base), and git pushes to every push URL a
+        remote names, so anything else could publish where nothing was judged. Fetch and push both run in the
+        primary checkout, so one spelling (a relative path included) names one repository; the listings are
+        compared as bytes."""
+        fetch = git(self.repo, "remote", "get-url", "origin", raw=True).stdout
+        pushes = git(self.repo, "remote", "get-url", "--push", "--all", "origin", raw=True).stdout
+        if fetch.count(b"\n") != 1 or pushes != fetch:
             raise Refused("origin pushes to another URL than, or more URLs than, the one it fetches from; the "
                           "integrator lands only where its published tip is read")
 
@@ -2366,7 +2368,8 @@ class Lander(Live):
         self._one_destination()                    # a candidate and a rollback alike
         # The candidate's pre-push gates ran sandboxed in _pre_push, as its commit gates do for a stamp: run by
         # git here they would execute candidate code on the host.
-        r = git(self.wt, "push", "--porcelain", "--no-verify", "origin", f"{sha}:refs/heads/main", check=False,
+        # From the primary checkout, as fetch_published reads: the worktree shares its objects.
+        r = git(self.repo, "push", "--porcelain", "--no-verify", "origin", f"{sha}:refs/heads/main", check=False,
                 timeout=PUSH_SECS)
         if r.returncode == 0:
             return
@@ -2671,12 +2674,16 @@ class Lander(Live):
                 if not revert:
                     return self._hold(f"the rollback of {str(j['candidate'])[:12]} changes nothing on "
                                       f"{tip[:12]}: main already undid the batch, so a person decides", j)
-                j = dict(j, rollback=revert, rollback_tries=tries + 1)
+                # The revert is journaled before transport (a restart finds it accepted); only a push main
+                # rejected as moved spends the budget, never a refusal before anything was sent.
+                j = dict(j, rollback=revert)
                 write_journal(self.state, j)
                 try:
                     self._push(revert)
                     break
                 except PushRejected:
+                    j = dict(j, rollback_tries=tries + 1)
+                    write_journal(self.state, j)
                     continue
         j = dict(j, phase="rolled-back")
         write_journal(self.state, j)

@@ -592,11 +592,32 @@ def test_a_rollback_never_pushes_once_origin_names_another_destination(landing):
     ci = FakeCI("red")
     pushed = lander(landing, ci).land(ready(landing))["pushed"]
     other = _second_destination(landing)
-    with pytest.raises(integrate.Refused, match="more URLs"):
-        lander(landing, ci).land(ready(landing))
+    for _ in range(integrate.ROLLBACK_TRIES + 1):    # refusals before any transport spend no rollback try
+        with pytest.raises(integrate.Refused, match="more URLs"):
+            lander(landing, ci).land(ready(landing))
     assert origin_main(landing) == pushed and "rolled_back" not in journal(landing)
     assert git(landing["primary"], "--git-dir", str(other), "rev-parse", "--verify", "-q", "refs/heads/main",
                check=False).returncode != 0
+    git(landing["primary"], "config", "--unset-all", "remote.origin.pushurl")
+    out = lander(landing, ci).land(ready(landing))
+    assert origin_main(landing) == out["rolled_back"] != pushed
+
+
+def test_a_push_url_differing_only_by_a_trailing_carriage_return_is_refused(landing):
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "pu5")
+    git(landing["primary"], "config", "remote.origin.pushurl", str(landing["origin"]) + "\r")
+    before = origin_main(landing)
+    with pytest.raises(integrate.Refused, match="pushes to another URL"):
+        lander(landing, FakeCI()).land(ready(landing))
+    assert origin_main(landing) == before
+
+
+def test_a_relative_origin_names_the_repository_the_tip_was_fetched_from(landing):
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "pu6")
+    (landing["primary"] / "origin-link.git").symlink_to(landing["origin"])
+    git(landing["primary"], "config", "remote.origin.url", "origin-link.git")
+    out = lander(landing, FakeCI()).land(ready(landing))
+    assert origin_main(landing) == out["pushed"]
 
 
 @pytest.mark.parametrize("act", [
