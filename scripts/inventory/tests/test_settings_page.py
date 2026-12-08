@@ -773,10 +773,10 @@ class TestSettingsPageHelpers(unittest.TestCase):
                 ],
             )
 
-            # 18. About summary cards produce identical IDs and labels across different hardware and disk usage.
+            # 18. About summary cards and RenamePC device-model subtitle produce identical IDs and labels across VM and bare-metal fixtures.
             sys2_mod = _load("test_sys2_about", INVENTORY_DIR / "surfaces" / "settings-system-2.py")
 
-            def _about_tree(storage_sz, storage_used, gpu_vram, gpu_name, ram_sz, cpu_name, cpu_ghz):
+            def _about_tree(storage_sz, storage_used, gpu_vram, gpu_name, ram_sz, cpu_name, cpu_ghz, model_subtitle):
                 return {
                     "name": "About",
                     "controlType": "Pane",
@@ -835,13 +835,24 @@ class TestSettingsPageHelpers(unittest.TestCase):
                                 },
                             ],
                         },
+                        {
+                            "name": "IOS-REF",
+                            "controlType": "Group",
+                            "automationId": "SystemSettings_PCSystem_RenamePC_EntityItem",
+                            "className": "NamedContainerAutomationPeer",
+                            "bounds": [20, 210, 900, 70],
+                            "children": [
+                                {"name": model_subtitle, "controlType": "Text", "className": "TextBlock", "bounds": [30, 245, 200, 16]},
+                                {"name": "Rename this PC", "controlType": "Button", "automationId": "SystemSettings_PCSystem_RenamePC_Button", "className": "Button", "bounds": [760, 225, 130, 32]},
+                            ],
+                        },
                     ],
                 }
 
             about_a = core_mod.walk(
                 core_mod.FixtureElement(_about_tree(
                     "80 GB", "18 GB of 80 GB used", "No dedicated VRAM", "No GPU installed",
-                    "4.00 GB", "11th Gen Intel(R) Core(TM) i5-11600K @ 3.90GHz", "3.91 GHz",
+                    "4.00 GB", "11th Gen Intel(R) Core(TM) i5-11600K @ 3.90GHz", "3.91 GHz", "Virtual Machine",
                 )),
                 surface="settings",
                 build="26300.9974",
@@ -858,7 +869,7 @@ class TestSettingsPageHelpers(unittest.TestCase):
             about_b = core_mod.walk(
                 core_mod.FixtureElement(_about_tree(
                     "2 TB", "742 GB of 2 TB used", "24 GB", "NVIDIA GeForce RTX 4090",
-                    "64.0 GB", "AMD Ryzen 9 9950X 16-Core Processor", "4.30 GHz",
+                    "64.0 GB", "AMD Ryzen 9 9950X 16-Core Processor", "4.30 GHz", "ThinkPad X1 Carbon Gen 12",
                 )),
                 surface="settings",
                 build="26300.9974",
@@ -876,7 +887,10 @@ class TestSettingsPageHelpers(unittest.TestCase):
             self.assertEqual([r["label"] for r in about_a.records], [r["label"] for r in about_b.records])
             self.assertNotIn("intel", json.dumps(about_a.records).lower())
             self.assertNotIn("ryzen", json.dumps(about_b.records).lower())
-            self.assertNotIn("18-gb", json.dumps(about_a.records).lower())
+            self.assertNotIn("virtual-machine", json.dumps(about_a.records).lower())
+            self.assertNotIn("thinkpad", json.dumps(about_b.records).lower())
+            model_rec = next(r for r in about_a.records if r["id"].endswith(".device-model"))
+            self.assertEqual(model_rec["label"], "Device model")
         finally:
             settings_page.user32 = orig_user32
             settings_page.time.sleep = orig_sleep

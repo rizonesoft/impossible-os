@@ -40,17 +40,28 @@ ABOUT_CARD_VALUE_SPEC = {
     "controlType": "Text",
     "className": "TextBlock",
     "automationId": "",
-    "notName": "Virtual Machine",
+    "parentClassName": "GridViewItem",
+}
+ABOUT_MODEL_SPEC = {
+    "controlType": "Text",
+    "className": "TextBlock",
+    "automationId": "",
+    "parentAutomationId": "SystemSettings_PCSystem_RenamePC_EntityItem",
 }
 ABOUT_IDENTITY = list(IDENTITY) + [
     (spec, seg) for spec, seg, _ in ABOUT_CARD_SPECS
 ] + [
+    (ABOUT_MODEL_SPEC, "device-model"),
     ({**ABOUT_CARD_VALUE_SPEC, "nth": 1}, "card-primary-value"),
     ({**ABOUT_CARD_VALUE_SPEC, "nth": 2}, "card-secondary-value"),
 ]
-ABOUT_VALUES = list(VALUES) + [spec for spec, _, _ in ABOUT_CARD_SPECS] + [ABOUT_CARD_VALUE_SPEC]
+ABOUT_VALUES = list(VALUES) + [spec for spec, _, _ in ABOUT_CARD_SPECS] + [
+    ABOUT_CARD_VALUE_SPEC,
+    ABOUT_MODEL_SPEC,
+]
 ABOUT_LABELS = list(LABELS) + [(spec, lab) for spec, _, lab in ABOUT_CARD_SPECS] + [
     (ABOUT_CARD_VALUE_SPEC, "Summary value"),
+    (ABOUT_MODEL_SPEC, "Device model"),
 ]
 
 _combos = {}

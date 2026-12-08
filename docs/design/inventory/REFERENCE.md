@@ -258,7 +258,6 @@ A row of a completeness baseline that the reference build lists but no surface s
 | `settings` | `AAA_SettingsGroupDisplayBrightnessSliders-3` | 26300.9974 | Search-index feature-flag variant (KeywordsCleanupOffRemoveActionWordsOff) not distinct in the captured UIA tree on the clean reference VM. |
 | `settings` | `AAA_SettingsGroupDisplayBrightnessSliders-4` | 26300.9974 | Search-index feature-flag variant (KeywordsCleanupOffRemoveActionWordsOn) not distinct in the captured UIA tree on the clean reference VM. |
 | `settings` | `AAA_SettingsGroupDisplayBrightnessSliders-5` | 26300.9974 | Hardware- or stand-in-gated setting (battery, lid, HDR, backlight or multi-display) not exposed on the Hyper-V reference VM. |
-| `settings` | `AAA_SettingsGroupDisplayColorProfileSettings` | 26300.9974 | Hardware- or stand-in-gated setting (battery, lid, HDR, backlight or multi-display) not exposed on the Hyper-V reference VM. |
 | `settings` | `AAA_SettingsGroupExpanderPenEnhancedSupport_Rejuv` | 26300.9974 | No emulated pen digitizer has a Windows driver; Pen is an equivalent page designed from settings/devices. |
 | `settings` | `AAA_SettingsGroupInputFourFingerAdvanced_Content` | 26300.9974 | No emulated precision touchpad exists for QEMU or Hyper-V; Touchpad is an equivalent page designed from settings/devices. |
 | `settings` | `AAA_SettingsGroupInputThreeFingerAdvanced_Content` | 26300.9974 | No emulated precision touchpad exists for QEMU or Hyper-V; Touchpad is an equivalent page designed from settings/devices. |

@@ -211,7 +211,7 @@ def standin_variant(name, profile, variants, requested=None):
     return fits[0], None
 
 
-def matches(element, spec):
+def matches(element, spec, parent=None):
     """True when every field the spec names equals the element's. `namePrefix`
     matches the start of the name, for an element whose name is a fixed word
     followed by a live value (the tray's "Volume No audio device is installed").
@@ -223,9 +223,13 @@ def matches(element, spec):
     "expanded-view-list-Emoji-Most%20frequently%20used", 2026-11-18).
     `nameSuffix` matches the end of the name, for elements named for a live
     value and then a fixed kind (a snap zone's "Left, 28% width, 100% height":
-    the place and share change with the display, the ending does not)."""
+    the place and share change with the display, the ending does not).
+    `parentAutomationId` and `parentClassName` scope a rule to direct children
+    of a matching parent element."""
     fields = {"controlType": element.control_type, "automationId": element.automation_id,
-              "className": element.class_name, "name": name_of(element)}
+              "className": element.class_name, "name": name_of(element),
+              "parentAutomationId": (parent.automation_id or "") if parent is not None else "",
+              "parentClassName": (parent.class_name or "") if parent is not None else ""}
 
     def one(k, v):
         if k == "namePrefix":
@@ -243,9 +247,9 @@ def matches(element, spec):
     return all(one(k, v) for k, v in spec.items())
 
 
-def _segment(el, identity=(), values=()):
+def _segment(el, identity=(), values=(), parent=None):
     for spec, seg in identity:
-        if "nth" not in spec and matches(el, spec):
+        if "nth" not in spec and matches(el, spec, parent=parent):
             return seg
     aid = (el.automation_id or "").strip()
     # A number-only automation id is a runtime index (Win32 menu commands), not a name.
@@ -415,12 +419,12 @@ def walk(root, *, surface, build, profile, session, root_slug, root_label, root_
     def rel(b):
         return {"x": int(b[0] - origin[0]), "y": int(b[1] - origin[1]), "width": max(0, int(b[2])), "height": max(0, int(b[3]))}
 
-    def emit(el, rid, parent, order, kind, label=None):
+    def emit(el, rid, parent, order, kind, label=None, parent_el=None):
         if len(cap.records) >= MAX_RECORDS:
             raise Incomplete(f"more than {MAX_RECORDS} elements; the surface module must name a smaller root")
         name = name_of(el)
-        live = any(matches(el, spec) for spec in values)
-        given = next((lab for spec, lab in labels if matches(el, spec)), None)
+        live = any(matches(el, spec, parent=parent_el) for spec in values)
+        given = next((lab for spec, lab in labels if matches(el, spec, parent=parent_el)), None)
         if label is None and given is not None and not (name and len(name) <= LABEL_MAX and not live):
             label = given
         if label is None:
@@ -489,14 +493,14 @@ def walk(root, *, surface, build, profile, session, root_slug, root_label, root_
                 out.append(k)
         return out
 
-    def ids_for(parent_id, kids):
+    def ids_for(parent_id, kids, parent_el=None):
         """Ids for siblings. Look-alike siblings are told apart by position, and
         every one of them carries its number behind a double hyphen, the first
         included (twin--1, twin--2). slug() folds every run of other characters
         to one hyphen and IDENTITY segments must be slugs, so no name can make
         "--": a positional id is recognisable in any capture, old or new, and a
         note written on one is never carried (see merge)."""
-        segs = [_segment(k, identity, values) for k in kids]
+        segs = [_segment(k, identity, values, parent=parent_el) for k in kids]
         # An IDENTITY spec with "nth" names the nth of the siblings that match the
         # rest of it, counting from 1 in tree order: for twins whose order is what
         # they are (a keyboard's left and right Control keys, 2026-11-18), never
@@ -505,7 +509,7 @@ def walk(root, *, surface, build, profile, session, root_slug, root_label, root_
             if "nth" not in spec:
                 continue
             rest = {k: v for k, v in spec.items() if k != "nth"}
-            hits = [i for i, k in enumerate(kids) if matches(k, rest)]
+            hits = [i for i, k in enumerate(kids) if matches(k, rest, parent=parent_el)]
             # Only twins: a lone match keeps its own name.
             if len(hits) > 1 and len(hits) >= spec["nth"]:
                 segs[hits[spec["nth"] - 1]] = seg
@@ -534,17 +538,17 @@ def walk(root, *, surface, build, profile, session, root_slug, root_label, root_
     def is_environment(el):
         return any(matches(el, spec) for spec in environment_lists)
 
-    def visit(el, rid, parent, order, depth):
+    def visit(el, rid, parent, order, depth, parent_el=None):
         if depth > MAX_DEPTH:
             raise Incomplete(f"{rid}: deeper than {MAX_DEPTH} levels")
         env = is_environment(el)
-        kind = next((k for spec, k in kinds if matches(el, spec)), None) or KIND_BY_TYPE.get(el.control_type, "control")
+        kind = next((k for spec, k in kinds if matches(el, spec, parent=parent_el)), None) or KIND_BY_TYPE.get(el.control_type, "control")
         if env:
-            r = emit(el, rid, parent, order, kind)
+            r = emit(el, rid, parent, order, kind, parent_el=parent_el)
             if el.control_type != "ComboBox":
                 r["controlType"] = "list"       # rows are the machine's own data; never recorded
             return
-        r = emit(el, rid, parent, order, kind)
+        r = emit(el, rid, parent, order, kind, parent_el=parent_el)
         if el.control_type in CONTENT:
             return
         kids = interface_children(el, depth)
@@ -552,8 +556,8 @@ def walk(root, *, surface, build, profile, session, root_slug, root_label, root_
             # The resting surface, named after its root: the root and its entries,
             # which a menu's flyout places outside its own box.
             cap.states.append(shot(root_slug, el, kids, origin))
-        for i, (k, kid) in enumerate(zip(kids, ids_for(rid, kids))):
-            visit(k, kid, rid, i, depth + 1)
+        for i, (k, kid) in enumerate(zip(kids, ids_for(rid, kids, parent_el=el))):
+            visit(k, kid, rid, i, depth + 1, parent_el=el)
         if expand and el.can_expand and el.control_type in EXPANDABLE:
             try:                  # closed again even when the opening itself fails
                 items = [k for k in el.expand(skip=is_environment) if keep(k)]

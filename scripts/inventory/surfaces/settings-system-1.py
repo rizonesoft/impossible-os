@@ -71,6 +71,12 @@ IDENTITY = list(sp.IDENTITY) + [
     ({"automationId": "1110"}, "optimize-intro-text"),
     ({"automationId": "1108"}, "optimize-help-text"),
     ({"automationId": "1101"}, "optimize-status-group"),
+    ({"automationId": "Label", "name": "Filter by:"}, "filter-by-label"),
+    ({"automationId": "Label", "name": "Sort by:"}, "sort-by-label"),
+    ({"automationId": "SystemSettings_Display_AdvancedDisplaySettingsMonitorDetailsInfo_DescriptionTextBlock"},
+     "hdr-capability-label"),
+    ({"automationId": "SystemSettings_Display_AdvancedDisplaySettingsMonitorDetailsInfo_ValueTextBlock"},
+     "hdr-capability-value"),
 ]
 ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_AdvancedGraphics_AppList_ListView"},
@@ -82,6 +88,8 @@ ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_Storage_Disks_Collection_ListView"},
     # Hardware/environment device selectors whose choices and selected items are machine-specific.
     {"automationId": "SystemSettings_Display_AdvancedDisplaySettingsTargetSelectionAllTargets_ComboBox"},
+    {"automationId": "SystemSettings_Display_AdvancedDisplaySettingsTargetSelection_ComboBox"},
+    {"automationId": "SystemSettings_Display_ColorProfileSettingsTargetSelection_ComboBox"},
     {"automationId": "SystemSettings_Audio_OutputList_ComboBox"},
     {"automationId": "SystemSettings_Audio_InputList_ComboBox"},
 ]
@@ -166,6 +174,14 @@ def _open_advanced_display(ctx, win, content):
     _click_card(ctx, content, "Advanced display")
 
 
+def _open_color_profile(ctx, win, content):
+    _click_card(ctx, content, "Color profile")
+
+
+def _open_hdr(ctx, win, content):
+    _click_card(ctx, content, "HDR")
+
+
 def _read_notifications_repeat_style(ctx, win, content):
     """Temporarily enable 'During these times' to read the fixed 'Repeat style' ComboBox options."""
     cb = ctx.find(
@@ -202,6 +218,12 @@ SCENES = [
                   combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-night-light", "Night light", "ms-settings:nightlight", marker="Turn on now", count=True,
                   combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+    sp.page_scene("system-1-color-profile", "Color profile", "ms-settings:display", marker="Brightness & color",
+                  dest_marker="Add profile", count=True, after_open=_open_color_profile,
+                  root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+    sp.page_scene("system-1-hdr", "HDR", "ms-settings:display", marker="Brightness & color",
+                  dest_marker="Display capabilities", count=True, after_open=_open_hdr,
+                  root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-display-advanced", "Advanced display", "ms-settings:display", marker="Brightness & color",
                   dest_marker="Display information", count=True, after_open=_open_advanced_display,
                   root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS,
