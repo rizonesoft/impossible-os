@@ -916,6 +916,9 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 - [x] A stop inside a rebuild's own build carries the spent rebuilds to the members' next build (reconciliation pass)
 - [x] Only a rollback's sandboxed tool that never settles holds it; a host git timeout is retried next cycle (reconciliation pass)
 - [x] A held record is rewritten when a recheck classes it on a new tip or with new pick outcomes (reconciliation pass)
+- [x] The rebuild budget is recorded per handoff before a rebuild retires its journal, replacing the journal carry (round pass)
+- [x] A host git timeout before the pre-push hook runs leaves the batch built; only the hook's own run can refuse (round pass)
+- [x] A held record's reason is rewritten with its evidence, including when the bus refuses the settlement (round pass)
 
 ## 25. The integrator names a red batch's culprit and starts with the lanes
 

@@ -784,7 +784,7 @@ def test_a_stop_inside_a_rebuilds_build_carries_its_count_to_the_next_build(land
     lander(landing, FakeCI()).land(ready(landing))
     building = [j for j in seen if j.get("phase") == "building"]
     assert building and building[0]["pushes"] == 1
-    assert not (landing["state_i"] / integrate.CARRY).exists()
+    assert not (landing["state_i"] / integrate.REBUILDS).exists()    # the push cleared the spent budget
 
 
 def test_a_host_git_timeout_in_the_rollback_is_retried_not_held(landing, monkeypatch):
@@ -822,3 +822,70 @@ def test_a_held_record_follows_a_recheck_on_a_new_tip(landing):
     assert again["rechecked"][hid].startswith("held")
     held = json.loads((landing["state_i"] / "held" / f"{hid}.json").read_text())
     assert held["pick_classes"] == {"tip": origin_main(landing), "picks": {pick: "reverted"}}
+    assert held["why"] == f"picks reverted, stamp intact on {origin_main(landing)[:12]}"
+
+
+def test_a_stop_before_a_rebuilds_first_journal_keeps_its_count(landing, monkeypatch):
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "sb1")
+    lander(landing, FakeCI()).build(ready(landing))
+    _main_commit(landing["primary"], "docs/runner.md", "# runner\n")
+    git(landing["primary"], "push", "-q", "origin", "main")
+    real_build, seen, real = integrate.Lander.build, [], integrate.write_journal
+
+    def stop_in_the_fetch(self, ready, pushes=0):
+        if pushes:
+            raise lv.Killed()                         # the rebuild's own fetch, before any journal is written
+        return real_build(self, ready, pushes)
+    monkeypatch.setattr(integrate.Lander, "build", stop_in_the_fetch)
+    with pytest.raises(lv.Killed):
+        lander(landing, FakeCI()).land(ready(landing))
+    assert integrate.read_journal(landing["state_i"]) is None
+    monkeypatch.setattr(integrate.Lander, "build", real_build)
+    monkeypatch.setattr(integrate, "write_journal", lambda state, j: (seen.append(dict(j)), real(state, j)))
+    lander(landing, FakeCI()).land(ready(landing))
+    assert [j for j in seen if j.get("phase") == "building"][0]["pushes"] == 1
+
+
+def test_another_batch_built_first_keeps_a_handoffs_rebuild_count(landing):
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "ob1")
+    landing["state_i"].mkdir(parents=True, exist_ok=True)
+    (landing["state_i"] / integrate.REBUILDS).write_text(json.dumps({"someone-else": 2}))
+    assert lander(landing, FakeCI()).land(ready(landing))["pushed"]     # built, pushed, its own count cleared
+    assert json.loads((landing["state_i"] / integrate.REBUILDS).read_text()) == {"someone-else": 2}
+
+
+def test_a_host_git_timeout_before_the_gate_leaves_the_batch_to_push_again(landing, monkeypatch):
+    hid = worker(landing, "lane-1", "int k(void) { return 7; }\n", "dt1")
+    lander(landing, FakeCI()).build(ready(landing))
+
+    def times_out(self):
+        raise subprocess.TimeoutExpired(["git", "remote", "get-url"], 1)
+    monkeypatch.setattr(integrate.Lander, "_one_destination", times_out)
+    with pytest.raises(subprocess.TimeoutExpired):
+        lander(landing, FakeCI()).land(ready(landing))
+    assert journal(landing)["phase"] == "built" and handoffs(landing)[hid]["state"] == "integrating"
+
+
+def test_a_refused_settlement_keeps_the_held_record_current(landing, monkeypatch):
+    hid = worker(landing, "lane-1", "int k(void) { return 7; }\n", "rs2")
+    ci = FakeCI("green")
+    lander(landing, ci).land(ready(landing))
+    git(landing["primary"], "fetch", "-q", "origin", "main")
+    git(landing["primary"], "-c", "core.hooksPath=/dev/null", "merge", "-q", "--ff-only", "origin/main")
+    pick = handoffs(landing)[hid]["integrated_shas"][0]
+    git(landing["primary"], "-c", "core.hooksPath=/dev/null", "revert", "--no-edit", pick)
+    git(landing["primary"], "push", "-q", "origin", "main")
+    lander(landing, ci).land(ready(landing))
+
+    def live(self, h, j, tip):
+        self.pick_classes[str(h["id"])] = {"tip": tip, "picks": {pick: "live"}}
+        return "live", "intact"
+
+    def refuse(self, h, tip):
+        raise integrate.BusRefused(1, "busy", "the bus is locked")
+    monkeypatch.setattr(integrate.Lander, "outcome", live)
+    monkeypatch.setattr(integrate.Lander, "_done", refuse)
+    again = lander(landing, FakeCI()).land(None)
+    assert "the bus is locked" in again["rechecked"][hid]
+    held = json.loads((landing["state_i"] / "held" / f"{hid}.json").read_text())
+    assert held["pick_classes"]["picks"] == {pick: "live"} and "the bus is locked" in held["why"]

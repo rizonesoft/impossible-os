@@ -68,7 +68,7 @@ MANIFEST = "scripts/overnight/control-plane-manifest.txt"
 BASE_REF = "refs/integrator/base"
 
 
-CARRY = "rebuild-carry.json"    # the rebuilds a batch spent, kept across a stop inside its next build
+REBUILDS = "rebuilds.json"      # per handoff: the rebuilds its batch spent, until that batch pushes or gives up
 
 
 class Refused(Exception):
@@ -1554,24 +1554,37 @@ class Live(Cycle):
                 unsettled.append(problem)
         if unsettled:
             raise Refused(f"the journal of attempt {attempt} could not be settled: {'; '.join(unsettled)}")
-        spent = int(j.get("pushes") or 0)
-        if spent:                                  # a stop inside a rebuild: its members keep what they spent
-            ids = sorted(str(m.get("id")) for m in j["members"] if isinstance(m, dict) and m.get("id"))
-            tmp = self.state / f".{CARRY}.{os.getpid()}"
-            tmp.write_text(json.dumps({"pushes": spent, "members": ids}) + "\n")
-            os.replace(tmp, self.state / CARRY)
         (self.state / JOURNAL).unlink()
         log(self.state, f"reconciled attempt {attempt}: {len(j['members'])} member(s) returned")
 
-    def _carried(self, ids: set[str]) -> int:
-        """The rebuilds a reconciled batch had spent, when this batch shares one of its members; 0 otherwise."""
+    def _rebuilds(self) -> dict[str, int] | None:
+        """The per-handoff rebuild record: {} when there is none, None when it cannot be read."""
         try:
-            c = json.loads((self.state / CARRY).read_text())
-            return int(c["pushes"]) if ids & {str(i) for i in c["members"]} else 0
+            d = json.loads((self.state / REBUILDS).read_text())
+            return {str(k): int(v) for k, v in d.items()}
         except FileNotFoundError:
-            return 0
-        except (OSError, ValueError, TypeError, KeyError):
-            return PUSH_TRIES                      # fail-direction: an unreadable carry spends the whole budget
+            return {}
+        except (OSError, ValueError, TypeError, AttributeError):
+            return None
+
+    def _spent(self, ids) -> int:
+        """The most rebuilds any of these handoffs' batches spent; the whole budget when the record is unreadable."""
+        d = self._rebuilds()
+        return PUSH_TRIES if d is None else max((d.get(str(i), 0) for i in ids), default=0)
+
+    def _set_rebuilds(self, ids, tries: int | None) -> None:
+        """Record `tries` for these handoffs (None clears them), durably and before anything that could stop."""
+        d = self._rebuilds() or {}                 # an unreadable record is replaced, its handoffs already capped
+        keys = {str(i) for i in ids}
+        new = {k: v for k, v in d.items() if k not in keys} | ({k: tries for k in keys} if tries else {})
+        if new == d and (self.state / REBUILDS).exists() == bool(new):
+            return
+        if not new:
+            (self.state / REBUILDS).unlink(missing_ok=True)
+            return
+        tmp = self.state / f".{REBUILDS}.{os.getpid()}"
+        tmp.write_text(json.dumps(new, sort_keys=True) + "\n")
+        os.replace(tmp, self.state / REBUILDS)
 
     def _settle(self, mid: str, h: dict | None, why: str) -> str | None:
         """Finish what a member's record says is left for this attempt (journal_step): a pending deferral or
@@ -2020,7 +2033,7 @@ class Live(Cycle):
         batch = self.select(ready)
         if not batch:                              # nothing to build: no fetch, no worktree, no sandbox
             return {"base": None, "candidate": None, "members": [], "outcomes": []}
-        pushes = max(pushes, self._carried({str(h["id"]) for h in batch}))
+        pushes = max(pushes, self._spent(h["id"] for h in batch))
         self.base = fetch_base(self.repo, self.wt)
         ensure_worktree(self.repo, self.wt, self.base)
         if self.sandbox == "auto":
@@ -2035,7 +2048,6 @@ class Live(Cycle):
                                    "base": self.base, "phase": "building",
                                    "members": [{"id": h["id"], "head_sha": h.get("head_sha"),
                                                 "solo": bool(h.get("solo"))} for h in applied]})
-        (self.state / CARRY).unlink(missing_ok=True)   # the journal holds the count from here
         deadline = time.monotonic() + self.budget   # one clock per candidate: its assembly and its check
         remaining = self._assemble_by(applied, deadline) or []
         while remaining:
@@ -2276,6 +2288,14 @@ class Lander(Live):
         self._store_held(rec)
         log(self.state, f"held {h['id']} ({owed}): {why}")
 
+    def _still_held(self, rec: dict, hid: str, why: str) -> str:
+        """A classified member stays held: its record carries the reason and the evidence of this classing
+        together, which is what the watcher renders."""
+        fresh = dict(rec, why=why, pick_classes=self.pick_classes.get(hid) or rec.get("pick_classes"))
+        if fresh != rec:
+            self._store_held(fresh)
+        return f"held: {why}"
+
     def _store_held(self, rec: dict) -> None:
         tmp = self._held_dir() / f".{rec['handoff']}.{os.getpid()}"
         tmp.write_text(json.dumps(rec, sort_keys=True) + "\n")
@@ -2374,6 +2394,7 @@ class Lander(Live):
         if phase == "returning":
             return self._return(j)
         if phase == "pushed":
+            self._clear_pushed(j)                  # a stop between the pushed journal and the clear
             return self.wait_ci(j)
         if phase in ("rolling-back",):
             return self.rollback(j)
@@ -2409,7 +2430,13 @@ class Lander(Live):
             # No destination URL reaches candidate code (a URL can carry a credential), and none is needed: with
             # an empty destination the dash check scans exactly remote..sha, the commits this push publishes.
             argv = check_env() + box + ["sh", "-c", 'exec "$1" origin "" < "$2"', "sh", str(pre), name]
-            r = run_capped(argv, self.wt, PUSH_SECS)
+            try:
+                r = run_capped(argv, self.wt, PUSH_SECS)
+            except (subprocess.TimeoutExpired, ToolUnsettled) as exc:
+                # A gate that never settles is the candidate's refusal, not a crash: run again it would hold
+                # every later batch for the same hour, every cycle. Only the hook's own run: a host git timeout
+                # before it (the destination check) leaves the batch built, to push again next cycle.
+                return f"pre-push did not settle: {exc}"
         finally:
             Path(name).unlink(missing_ok=True)
         return None if r.returncode == 0 else f"pre-push exited {r.returncode}\n{r.stdout}{r.stderr}"
@@ -2465,12 +2492,7 @@ class Lander(Live):
                 reset(self.repo, self.wt, cand)
                 if self._head() != cand:
                     raise Refused(f"the integrator worktree is not at the candidate {cand[:12]}")
-                try:
-                    refused = self._pre_push(cand, tip)
-                except (subprocess.TimeoutExpired, ToolUnsettled) as exc:
-                    # A gate that never settles is the candidate's refusal, not a crash: run again it would hold
-                    # every later batch for the same hour, every cycle.
-                    refused = f"pre-push did not settle: {exc}"
+                refused = self._pre_push(cand, tip)
             if moved is None and refused is None and left is None:
                 write_journal(self.state, dict(j, phase="pushing"))
                 try:
@@ -2513,8 +2535,14 @@ class Lander(Live):
     def _pushed(self, j: dict, tip: str) -> dict:
         j = dict(j, phase="pushed", pushed_at=j.get("pushed_at") or time.time())
         write_journal(self.state, j)
+        self._clear_pushed(j)
         log(self.state, f"attempt {j['attempt']} pushed {str(j['candidate'])[:12]}")
         return {"pushed": j["candidate"], "attempt": j["attempt"]}
+
+    def _clear_pushed(self, j: dict) -> None:
+        """A pushed batch's rebuild budget is spent or not: either way it no longer applies to its handoffs."""
+        if (self.state / REBUILDS).exists():
+            self._set_rebuilds([m.get("id") for m in j.get("members") or [] if isinstance(m, dict)], None)
 
     def _gate_refused(self, j: dict, text: str) -> dict:
         """The pre-push gates refused the batch: nothing was published. A batch goes back to be built one at a
@@ -2536,8 +2564,12 @@ class Lander(Live):
     def _rebuild(self, j: dict, why: str) -> dict:
         """Main moved under the batch: its members go back and the same handoffs are built on the new tip, at most
         PUSH_TRIES times."""
-        tries = int(j.get("pushes") or 0) + 1
         members = self._members(j)
+        ids = [str(m.get("id")) for m in j.get("members") or [] if isinstance(m, dict) and m.get("id")]
+        tries = max(int(j.get("pushes") or 0), self._spent(ids)) + 1
+        # Recorded per handoff before the journal goes: a stop anywhere until the next build journals it, or a
+        # different batch built first, leaves the count where the next build of these handoffs reads it.
+        self._set_rebuilds(ids, tries if tries <= PUSH_TRIES else None)
         for h in members:
             if h.get("state") != "integrating" or h.get("attempt") != self.attempt:
                 continue                           # already returned before a stop
@@ -2848,6 +2880,7 @@ class Lander(Live):
         except _Undecided as exc:
             return f"held: {exc}"
         owed = rec.get("owed")
+        held = f"picks {cls}, stamp {stamp} on {tip[:12]}"
         try:
             if owed == "complete" and cls == "live" and stamp == "intact":
                 self._done(dict(h, id=hid), tip)
@@ -2856,12 +2889,9 @@ class Lander(Live):
             elif owed == "complete" and cls == "reverted" and stamp == "gone":
                 self._reject_reverted(dict(h, id=hid), j, tip)
             else:
-                fresh = self.pick_classes.get(hid)
-                if fresh and fresh != rec.get("pick_classes"):   # the watcher reads the latest classing
-                    self._store_held(dict(rec, pick_classes=fresh))
-                return f"held: picks {cls}, stamp {stamp}"
+                return self._still_held(rec, hid, held)
         except (BusRefused, Refused) as exc:
-            return f"held: {exc}"
+            return self._still_held(rec, hid, f"{held}, its settlement refused: {exc}")
         path.unlink(missing_ok=True)
         return f"settled:{owed}"
 
