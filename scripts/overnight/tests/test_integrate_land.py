@@ -855,7 +855,7 @@ def test_another_batch_built_first_keeps_a_handoffs_rebuild_count(landing):
     first = worker(landing, "lane-1", "int k(void) { return 7; }\n", "ob1")
     waiting = worker(landing, "lane-2", "int u(void) { return 2; }\n", "ob2")
     landing["state_i"].mkdir(parents=True, exist_ok=True)
-    (landing["state_i"] / integrate.REBUILDS).write_text(json.dumps({waiting: 2, "landed-long-ago": 1}))
+    (landing["state_i"] / integrate.REBUILDS).write_text(json.dumps({waiting: 2, first: 1, "landed-long-ago": 1}))
     lan = lander(landing, FakeCI())
     lan.select = lambda ready: [h for h in ready if h["id"] == first]   # the other handoff waits its turn
     assert lan.land(ready(landing))["pushed"]     # built, pushed, its own count cleared, a finished one pruned
@@ -1049,3 +1049,31 @@ def test_a_short_gate_refusal_writes_no_transcript_and_old_ones_are_bounded(land
     kept = sorted(p.name for p in landing["state_i"].glob("pre-push-refused-*.log"))
     newest = f"pre-push-refused-a-{integrate.GATE_LOGS_KEPT + 4:03d}.log"
     assert len(kept) == integrate.GATE_LOGS_KEPT and kept[-1] == newest
+
+
+def test_a_gate_launcher_that_closes_its_output_unstarted_is_stopped_at_once(landing, monkeypatch):
+    (landing["stamp_hooks"] / "pre-push").write_text("#!/bin/sh\nexit 0\n")
+    (landing["stamp_hooks"] / "pre-push").chmod(0o755)
+    monkeypatch.setattr(integrate, "PUSH_SECS", 40)
+    hid = worker(landing, "lane-1", "int k(void) { return 7; }\n", "co1")
+    lander(landing, FakeCI()).build(ready(landing))
+    quiet = landing["state_i"].parent / "quiet"
+    quiet.write_text("#!/bin/sh\nexec >&- 2>&-\nexec sleep 60\n")
+    quiet.chmod(0o755)
+    lan = lander(landing, FakeCI())
+    lan.sandbox = [str(quiet)]
+    t0 = time.monotonic()
+    with pytest.raises(integrate.Refused, match="did not start"):
+        lan.land(ready(landing))
+    assert time.monotonic() - t0 < 20 and journal(landing)["phase"] == "built"
+    assert handoffs(landing)[hid]["state"] == "integrating"
+
+
+def test_a_clear_with_nothing_of_its_own_reads_no_bus(landing, monkeypatch):
+    waiting = worker(landing, "lane-1", "int k(void) { return 7; }\n", "nc1")
+    landing["state_i"].mkdir(parents=True, exist_ok=True)
+    (landing["state_i"] / integrate.REBUILDS).write_text(json.dumps({waiting: 2}))
+    reads, real = [], integrate.read_handoffs
+    monkeypatch.setattr(integrate, "read_handoffs", lambda repo: (reads.append(1), real(repo))[1])
+    lander(landing, FakeCI())._clear_pushed({"members": [{"id": "pushed"}], "landing": ["pushed"]})
+    assert reads == [] and json.loads((landing["state_i"] / integrate.REBUILDS).read_text()) == {waiting: 2}

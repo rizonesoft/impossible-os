@@ -209,6 +209,8 @@ def run_capped(argv: list[str], cwd: Path, timeout: float, cap: int = TOOL_OUTPU
                     continue
                 chunk = os.read(fd, 1 << 16)
                 if not chunk:
+                    if ready and not out.startswith(ready):    # closed its output without ever starting
+                        raise ToolUnsettled(f"{argv[-1]} closed its output before it started")
                     break
                 out += chunk
                 if len(out) > cap:
@@ -1590,6 +1592,8 @@ class Live(Cycle):
         """Record `tries` for these handoffs (None clears them), durably and before anything that could stop."""
         d = self._rebuilds()
         keys = {str(i) for i in ids}
+        if not tries and not keys & d.keys():
+            return                                 # nothing of theirs to clear: no bus read, no lock
         # Only handoffs still ready or integrating keep a count: a landed or rejected one never rebuilds again, so
         # the record stays as small as the live queue and can never outgrow its own read bound.
         live = {i for i, h in read_handoffs(self.repo).items() if h.get("state") in ("ready", "integrating")}
