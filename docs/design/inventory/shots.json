@@ -5456,8 +5456,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 926,
-  "size": 41439,
-  "sha256": "728f11adc3080c39f57ce5c044ac31f85dae68b5b6c880ac29671487551545c0"
+  "size": 41428,
+  "sha256": "81055342e4c0ee78456a60c8524a2fd448c00d901267f9b1f06a402f448e1d5a"
  },
  {
   "surface": "settings",
@@ -5476,8 +5476,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 632,
-  "size": 17512,
-  "sha256": "d9891acbec23497c6d28d582bbd81373a9f304e02518a87bfc74266b13a1c5ff"
+  "size": 17516,
+  "sha256": "473c8255621d2ac40234bf927e24d9f0b01378146b782b187d72102ed4f2bba8"
  },
  {
   "surface": "settings",
@@ -5486,8 +5486,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 531,
-  "size": 22816,
-  "sha256": "4e71260c8695ee0d85e415cab1859d744d5fe3a72f71762112eb1c101c8b6254"
+  "size": 22813,
+  "sha256": "8582dc45d8fefd30998f553b4b35bb377ede61e2e2ea0f579c5c433ba0a02b45"
  },
  {
   "surface": "settings",
@@ -5496,8 +5496,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 747,
-  "size": 33999,
-  "sha256": "150a45c799cd3b7fb56d0de2f2941adcd8032f09a501e6d84423a1b0b7255552"
+  "size": 33996,
+  "sha256": "855de8531200c1c65c8ae74afcf26e381df3c7850e694b263a531735100d778c"
  },
  {
   "surface": "settings",
@@ -5536,8 +5536,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 925,
-  "size": 50818,
-  "sha256": "631e32366485f8713293b9ed50bca14bafbe04e7089c18ed11d9b15d07d33f43"
+  "size": 50823,
+  "sha256": "c811108a03acb954ff258e47c44c3b8704c277254400cd4b2c2d72f1d391bbce"
  },
  {
   "surface": "settings",
@@ -5546,8 +5546,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 691,
-  "size": 100051,
-  "sha256": "a1b8e2d6f977eec773c6fe48709d82a445340b7ab95da6684fb491334127c0fb"
+  "size": 100050,
+  "sha256": "5304f7eae055ff12e9f6c81f4c610fbf2dee11b50ed91ca9bfcbe7999a3b13f1"
  },
  {
   "surface": "settings",
@@ -5566,8 +5566,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 668,
-  "size": 28526,
-  "sha256": "b0ce89d8a73c8a8df079c6f7c332f4880a6a04a88865d6937f01e0db06c6ec7b"
+  "size": 28530,
+  "sha256": "05aea7470a7dca0e3f0f1301d941f5182cff12086c258752024d9102c5c32170"
  },
  {
   "surface": "settings",
@@ -5586,8 +5586,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 926,
-  "size": 40811,
-  "sha256": "b447c56195c2a521cd575d9adc6fd726d1b7b97d3d11486daa66be219424b3f1"
+  "size": 40812,
+  "sha256": "58915301a312ba48afb90bbb3531e8278db2a38639e26895915234d259e1b4ea"
  },
  {
   "surface": "settings",
@@ -5598,6 +5598,16 @@
   "height": 809,
   "size": 25724,
   "sha256": "ace13fa0b907ffd14c67396b2a2c45a717add39f1c32c9aa658c123a53aa4456"
+ },
+ {
+  "surface": "settings",
+  "file": "system-1",
+  "state": "system-1-notifications-senders",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 926,
+  "size": 37245,
+  "sha256": "73e84494012815881bbe598ad6c0440f53b8a819bcfda18f41412427a08cc2ed"
  },
  {
   "surface": "settings",
@@ -5636,8 +5646,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 926,
-  "size": 37299,
-  "sha256": "4cc266e73dedfb614da49a6a6d10cb406d2444628ea09e2f378375cd149521e9"
+  "size": 37305,
+  "sha256": "662cee0f54d490890da83a000f6065c0312fae1cd566191ee094af820a1bfe5e"
  },
  {
   "surface": "settings",

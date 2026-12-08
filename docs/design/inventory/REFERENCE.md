@@ -516,8 +516,6 @@ A row of a completeness baseline that the reference build lists but no surface s
 | `settings` | `AAA_SystemSettings_Display_Brightness` | 26300.9974 | Search-index feature-flag variant (RemoveActionWords) not distinct in the captured UIA tree on the clean reference VM. |
 | `settings` | `AAA_SystemSettings_Display_Brightness-2` | 26300.9974 | Search-index feature-flag variant (RemoveActionWords) not distinct in the captured UIA tree on the clean reference VM. |
 | `settings` | `AAA_SystemSettings_Display_CABCOptions` | 26300.9974 | Hardware- or stand-in-gated setting (battery, lid, HDR, backlight or multi-display) not exposed on the Hyper-V reference VM. |
-| `settings` | `AAA_SystemSettings_Display_ColorProfileSettingsAddColorProfile` | 26300.9974 | Search-index feature-flag variant (SettingsL3Search) not distinct in the captured UIA tree on the clean reference VM. |
-| `settings` | `AAA_SystemSettings_Display_ColorProfiles_ListFilterCollection` | 26300.9974 | Search-index feature-flag variant (SettingsL3Search) not distinct in the captured UIA tree on the clean reference VM. |
 | `settings` | `AAA_SystemSettings_Display_ConnectWireless` | 26300.9974 | Hardware- or stand-in-gated setting (battery, lid, HDR, backlight or multi-display) not exposed on the Hyper-V reference VM. |
 | `settings` | `AAA_SystemSettings_Display_Duplicate` | 26300.9974 | Wireless display / Miracast receiver is absent on the offline reference VM with no Wi-Fi Direct radio. |
 | `settings` | `AAA_SystemSettings_Display_IsRotationLocked` | 26300.9974 | Search-index feature-flag variant (RemoveActionWords) not distinct in the captured UIA tree on the clean reference VM. |
