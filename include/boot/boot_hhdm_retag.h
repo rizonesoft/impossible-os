@@ -74,25 +74,30 @@ static inline int boot_hhdm_retag_range(
     if (ahi <= alo)
         return 0;
 
-    /* Phase 1: capacity pre-check (zero mutations on failure). */
-    for (i = 0u; i < count; i++) {
-        unsigned long long ebase = m[i].base_addr;
-        unsigned long long elen  = m[i].length;
-        unsigned long long eend;
-        unsigned long long olo, ohi;
-        unsigned int extra;
+    /* Phase 1: capacity pre-check (zero mutations on failure).
+     * On a sorted, non-overlapping map a contiguous range [alo, ahi) can split
+     * at most its two endpoints (net growth <= 2), so skip the dry run when at
+     * least 2 free slots remain; Phase 2 still bounds-checks defensively. */
+    if (cap - count < 2u) {
+        for (i = 0u; i < count; i++) {
+            unsigned long long ebase = m[i].base_addr;
+            unsigned long long elen  = m[i].length;
+            unsigned long long eend;
+            unsigned long long olo, ohi;
+            unsigned int extra;
 
-        if (elen == 0ULL)
-            continue;
-        eend = (ebase > ~0ULL - elen) ? ~0ULL : (ebase + elen);
-        if (ahi <= ebase || alo >= eend)
-            continue;
-        olo = (alo > ebase) ? alo : ebase;
-        ohi = (ahi < eend)  ? ahi : eend;
-        extra = ((olo > ebase) ? 1u : 0u) + ((ohi < eend) ? 1u : 0u);
-        if (extra > cap - count - total_extra)
-            return -1;
-        total_extra += extra;
+            if (elen == 0ULL)
+                continue;
+            eend = (ebase > ~0ULL - elen) ? ~0ULL : (ebase + elen);
+            if (ahi <= ebase || alo >= eend)
+                continue;
+            olo = (alo > ebase) ? alo : ebase;
+            ohi = (ahi < eend)  ? ahi : eend;
+            extra = ((olo > ebase) ? 1u : 0u) + ((ohi < eend) ? 1u : 0u);
+            if (extra > cap - count - total_extra)
+                return -1;
+            total_extra += extra;
+        }
     }
 
     /* Phase 2: apply splits in place (guaranteed to fit in cap). */
@@ -121,6 +126,8 @@ static inline int boot_hhdm_retag_range(
 
         if (extra != 0u) {
             unsigned int k;
+            if (extra > cap - count)
+                return -1;
             for (k = count; k > i + 1u; k--)
                 m[k + extra - 1u] = m[k - 1u];
         }

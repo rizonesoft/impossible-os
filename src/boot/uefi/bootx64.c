@@ -15195,6 +15195,7 @@ static void setup_page_tables(void)
     post_code16(POST16_BL_HHDM_NXE);
     post_code16(POST16_BL_HHDM_INSTALL);
     int    hhdm_retag_fallback = 0;
+    int    hhdm_verbose = (g_boot_info_ptr && g_boot_info_ptr->config.verbose) ? 1 : 0;
     UINT64 hhdm_pmm_tail_pages = 0;
     if (g_hhdm_arena_pages) {
         s_hhdm_arena_next = 0;
@@ -15214,24 +15215,28 @@ static void setup_page_tables(void)
         bl_hhdm_break_probe_alias();
 #endif
         bl_hhdm_retag_arena_reserved(s_hhdm_arena_next, &hhdm_retag_fallback,
-                                     &hhdm_pmm_tail_pages);
+                                     hhdm_verbose ? &hhdm_pmm_tail_pages : (UINT64 *)0);
     }
     post_code16(POST16_BL_HHDM_OK);
     serial_early_print("[BOOT] HHDM: direct map installed\n");
     if (g_hhdm_arena_pages) {
-        UINT64 unused_pages = (s_hhdm_arena_next <= g_hhdm_arena_pages)
-            ? (g_hhdm_arena_pages - s_hhdm_arena_next) : 0;
-        serial_early_print("[BOOT] HHDM: arena used=");
-        serial_early_print_uint((UINT32)s_hhdm_arena_next);
-        serial_early_print("/");
-        serial_early_print_uint((UINT32)g_hhdm_arena_pages);
-        serial_early_print(" pages (unused=");
-        serial_early_print_uint((UINT32)unused_pages);
-        serial_early_print(", map_freeable=");
-        serial_early_print_uint((UINT32)hhdm_pmm_tail_pages);
-        if (hhdm_retag_fallback)
-            serial_early_print(", whole-arena fallback");
-        serial_early_print(")\n");
+        if (hhdm_verbose) {
+            UINT64 unused_pages = (s_hhdm_arena_next <= g_hhdm_arena_pages)
+                ? (g_hhdm_arena_pages - s_hhdm_arena_next) : 0;
+            serial_early_print("[BOOT] HHDM: arena used=");
+            serial_early_print_uint((UINT32)s_hhdm_arena_next);
+            serial_early_print("/");
+            serial_early_print_uint((UINT32)g_hhdm_arena_pages);
+            serial_early_print(" pages (unused=");
+            serial_early_print_uint((UINT32)unused_pages);
+            serial_early_print(", map_freeable=");
+            serial_early_print_uint((UINT32)hhdm_pmm_tail_pages);
+            if (hhdm_retag_fallback)
+                serial_early_print(", whole-arena fallback");
+            serial_early_print(")\n");
+        } else if (hhdm_retag_fallback) {
+            serial_early_print("[BOOT] HHDM: whole-arena fallback\n");
+        }
     }
 }
 
