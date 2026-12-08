@@ -134,8 +134,9 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  87   |   §87   | Every heartbeat probe is bounded by the tick                                                     | TODO-12 §6                 |  [ ]   |
 | ⭐  |  88   |   §88   | Section 82's open findings                                                                       | §82                        |  [ ]   |
 | ⭐  |  89   |   §89   | The control-plane suites pass when run from inside the run                                       | --                         |  [ ]   |
-| ⭐  |  90   |   §90   | The guards parse each command once, from a small lexer module                                    | §47                        |  [/]   |
+| ⭐  |  90   |   §90   | The guards parse each command once, from a small lexer module                                    | §47                        |  [x]   |
 | ⭐  |  96   |   §96   | A batched round reviews each section's own changes only                                          | §77                        |  [ ]   |
+| ⭐  |  99   |   §99   | The commit runs only the runner suites a change can reach                                        | §89                        |  [ ]   |
 
 > 💎 = parity work -- standard developer-tooling hygiene (audit scripts, drift detection, doc sync). Linux kernel ships `MAINTAINERS` + `get_maintainer.pl`; Windows has the engineering-systems-internal equivalent. We need it because skill / hook / MCP wiring drifts silently.
 > ⭐ = competitive edge -- enforcing reviewer-contract discipline at the Bash / Edit tool boundary, hard-gating skill-pipeline steps, cross-wiring two AI assistants (Claude Code + Codex CLI) into the same MCP server set, and observed-not-claimed step-state telemetry are novel ground. Neither Win11 nor Linux ships AI-tooling automation at this layer; among AI dev tools (Cursor, Aider, Continue, Copilot Workspace) only `nesaminua/claude-code-lsp-enforcement-kit` ships a comparable state-binding pattern as of early 2026.
@@ -2000,35 +2001,42 @@ Found 2026-11-30 while verifying [§82](#82-the-runners-start-and-boot-recovery-
 
 The first performance pass on [§47](#47-the-bash-safety-guards-read-commands-with-a-shell-grammar) (2026-12-01) measured two costs that are refactors of the shared lexer rather than fixes, so they were not folded into its fix commits. Both are P3 under the Q39 threat model.
 
-- [/] A nested substitution body is lexed once: the close-finding walk and the command collection share one parse
+- [x] A nested substitution body is lexed once: the close-finding walk and the command collection share one parse
   - Measured: a 108 KB argv at 0, 1, 2 and 3 levels ran 1, 3, 6 and 10 lexer passes (45, 98, 139, 189 ms); the regression counts passes as nesting grows. Now runs 1, 2, 3, 4 passes (`depth + 1`) via `_BashLexer._close_subst` single-pass collection and `_CollectedSubst` deduplication (`test_nested_substitutions_lex_each_body_once`).
-- [/] The lexer, its token types and `_flock_prefix` move to a small module that the commit gate and both Bash guards import
+- [x] The lexer, its token types and `_flock_prefix` move to a small module that the commit gate and both Bash guards import
   - Measured: loading `section_commit_gate.py` in a fresh guard process costs about 16 ms; the regression times a one-word command in a cold process. Extracted to `.claude/hooks/_bash_lexer.py` (re-exported by `section_commit_gate.py`, imported directly by `_codex_dispatch._load_bash_lexer()`, registered in `.claude/hooks/MANIFEST.md`); cold guard process runs in ~12 ms without loading `section_commit_gate` (`test_cold_guard_process_uses_small_lexer_without_commit_gate`, `test_commit_gate_and_lexer_share_one_reread_budget`).
-- [/] Commit: `"hooks: the guards parse each command once, from a small lexer module"`
+- [x] Commit: `"hooks: the guards parse each command once, from a small lexer module"`
 
 **Test checkpoint:** `test_guard_compound.py` and the commit-gate suites pass; the pass-count and cold-start regressions hold.
 
 -> XREF: section 47 (item: "Every shape above has a refusal case for both guards, a `gh` case and a harmless twin in `test_guard_compound.py`")
 
-- [/] Restart the quoted loop before reading the next character
+- [x] Restart the quoted loop before reading the next character
   - P2, plan pass at `7ce304048`, `.claude/hooks/_bash_lexer.py:1938-1952`
   - Recommendation: Add `continue` immediately after `k = m.end()`, or put the existing character dispatch in an `else`. Test both a complete quoted word and a slice ending after its plain text but before the closing quote. Assert the token value in the first case and `False` in the second.
   - Addressed: implemented an adaptive chunk/scalar double-quote scanner with bounded `s.find` delimiter caching; a special-free quoted span appends `s[k:close]`, sets `k = close`, and exits the inner loop via `break` (or returns `False` immediately when unclosed). `test_chunk_scanned_words_and_quotes_preserve_boundaries_and_speed` asserts exact token values on complete quoted words and `False` on short, long, trailing-backslash, and mid-run truncated slices.
 
-- [/] The quoted fast path regresses escape-heavy arguments
+- [x] The quoted fast path regresses escape-heavy arguments
   - P2, plan pass at `7ce304048`, `.claude/hooks/_bash_lexer.py:1938-1949`
   - Recommendation: Keep scalar dispatch for escapes and short plain runs, and reserve chunk matching for longer runs. Verify the long-literal speedup and the escape-heavy case through `guard_commands`, retaining the `k < n` boundary tests.
   - Addressed: implemented an adaptive chunk/scalar double-quote scanner that caches `close`, `bs`, `bt`, and `sub` delimiter positions; a successful substitution (`$(`, `${`, `$[`, `` ` ``) resumes chunk mode immediately via `continue` regardless of the preceding run length, while runs of `< 6` plain characters before an escape (or literal trailing char) enter the scalar loop (`plain_run` increments until `plain_run >= 6` with a non-`\`/`"`/`\`` next char promotes back to chunk mode), runs of `>= 6` stay in chunk mode, and unquoted words chunk-scan via `_PLAIN_WORD_RE`. `test_chunk_scanned_words_and_quotes_preserve_boundaries_and_speed` verifies exact tokens, slice boundaries (`last_end == cut`), `_DQUOTE_SUBST_RE.search` and `_PLAIN_WORD_RE.match` call counts, and CPU-time limits across 2 MB plain/var/repeated-var/prefix/suffix/promotion-boundary payloads, 420 KB escape-heavy runs (`1, 2, 3, 8, 9, 10, 63, 64, 65` chars plus `xxxxxx\\`), and 200 KB unquoted words.
 
-- [/] [record] Section 90 describes a superseded quote scanner
+- [x] [record] Section 90 describes a superseded quote scanner
   - P3, completion pass at `aec540621`, `todo/00-infrastructure/TODO-08-automation-hardening.md:2016-2021`
   - Recommendation: Update both Addressed entries to describe the final adaptive scanner. Cite the checks the regression actually makes: token values, slice boundaries, substitution-regex call counts and CPU-time limits.
   - Addressed: updated both Addressed notes above to describe the final adaptive chunk/scalar scanner and exact regression assertions.
 
-- [/] [record] Short runs before substitutions stay in chunk mode
+- [x] [record] Short runs before substitutions stay in chunk mode
   - P3, reconciliation pass at `d99b97d21`, `todo/00-infrastructure/TODO-08-automation-hardening.md:2021`
   - Recommendation: Describe the six-character fallback as applying after an escape. State that a successful substitution resumes chunk scanning regardless of the preceding run length.
   - Addressed: clarified in the note above that a successful substitution resumes chunk mode via `continue` regardless of preceding run length, while the `< 6` scalar fallback applies after an escape (or literal trailing char).
+
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_guard_compound.py scripts/overnight/tests/test_commit_gate_script_lines.py scripts/overnight/tests/test_review_gate.py` (107 pass on main)
+
+> **Verified:** 2026-12-08 | commits `edb2cc768` and `26ef38e39` (lane-5 head `c1f208121`, handoff `3ec9ec167b`) | 7/7 items | on main: `test_guard_compound.py`, `test_commit_gate_script_lines.py`, `test_review_gate.py` 107 passed; ruff clean; nested 200 KB eval about 2.0 s to about 0.06 s (lane-5 measurement)
+> **Quality reviewed:** 2026-12-08 | Codex: plan 2, round 10, performance 4, completion 1, reconciliation 2 (19 passes, lane-5) | round, performance and reconciliation clean at `c1f208121`, read from lane-5's manifest; not importable on main because the landing needs a plan row the worker's range lacks; every P2 fixed with a regression in `test_guard_compound.py`; the two P3 records updated the section notes
+
+> **Notes:** built on lane-5 and landed by main from handoff `3ec9ec167b`; the lexer lives in `.claude/hooks/_bash_lexer.py`, which `section_commit_gate.py` re-exports and both Bash guards import.
 
 ## 96. A batched round reviews each section's own changes only
 
@@ -2043,6 +2051,24 @@ The runner batches several sections' fixes into one commit per round, so every s
 - [ ] Commit: `"review: a batched round reviews each section's own changes only"`
 
 **Test checkpoint:** a fix range holding two sections' commits is refused; split into one commit per section, each section's round reads only its own.
+
+
+## 99. The commit runs only the runner suites a change can reach
+
+> **Spawned-by:** root
+
+> **User impact:** with the worker lanes live, every commit that touches the control plane runs the whole runner suite past its 2400 s deadline and is refused, so a two-line fix costs about 45 minutes and an opt-out (measured 2026-12-08: four of four main commits, with no test failing).
+
+The pre-commit gate (`.githooks/pre-commit`, through `.githooks/lib/staged-tree.sh`) runs all of `scripts/overnight/tests/run-all.sh` for any change in `scripts/overnight/control-plane-manifest.txt`. The tooling pack already runs only the nested suites a changed path can reach (`TEST_TOOLING_CHANGED_PATHS`); the runner suite has no such scope.
+
+- [ ] `run-all.sh` takes the staged paths and runs only the suites whose imports or named files reach one of them, naming every skipped suite in its summary
+  - With the path list absent, empty or unreadable every suite runs, as now; CI passes none and keeps full coverage
+- [ ] A change to `run-all.sh`, `run_all.py`, `conftest.py` or the reach map itself runs every suite
+- [ ] Regression: a commit touching only `scripts/mechanics.py` runs the mechanics, review-gate and review-spawn suites and skips the lane lifecycle suites; a commit touching the reach map runs all
+- [ ] Commit: `"hooks: the commit runs only the runner suites a change can reach"`
+
+**Test checkpoint:** the regression passes, and a mechanics-only commit with the lanes live finishes its runner gate inside the deadline.
+
 
 ## Format Quick Reference
 
