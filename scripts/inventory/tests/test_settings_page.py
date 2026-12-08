@@ -70,7 +70,7 @@ class TestSettingsPageHelpers(unittest.TestCase):
         self.assertTrue(callable(scene["open"]))
         self.assertTrue(callable(scene["root"]))
         self.assertTrue(callable(scene["close"]))
-        self.assertTrue(scene["expand"])
+        self.assertFalse(scene["expand"])
 
     def test_all_settings_surface_modules_import_and_author_cleanly(self):
         core = _load("capture_core", INVENTORY_DIR / "capture_core.py")

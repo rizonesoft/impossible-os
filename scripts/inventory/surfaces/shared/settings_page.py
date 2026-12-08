@@ -245,13 +245,13 @@ def content(ctx, win=None, wait=WAIT):
     return ctx.find(within=w, automationId=CONTENT_ID, depth=10, timeout=wait)
 
 
-def open_uri(ctx, uri, *, rect=None, wait=LAUNCH_WAIT, marker=None):
+def open_uri(ctx, uri, *, rect=None, wait=LAUNCH_WAIT, marker=None, root_id=CONTENT_ID):
     """Open a Settings page by its ms-settings: deep link and wait until ready."""
     target = normalize_uri(uri)
     ctx.powershell(f"Start-Process '{target}'")
     w = window(ctx, wait=wait)
     place(ctx, rect=rect, win=w)
-    c = content(ctx, win=w, wait=wait)
+    c = ctx.find(within=w, automationId=root_id, depth=10, timeout=wait) if root_id else w
     if marker:
         ctx.find(within=w, name=marker, depth=12, timeout=wait)
     time.sleep(SETTLE)
@@ -403,13 +403,15 @@ def dismiss_dialog(ctx, root=None):
     return False
 
 
-def page_scene(slug, label, uri, *, rect=None, marker=None, expand_expanders=True, expand_combos=True,
-               kind="page", after_open=None, before_close=None, root_fn=None):
+def page_scene(slug, label, uri, *, rect=None, marker=None, expand_expanders=True, expand_combos=False,
+               kind="page", settle_extra=0, root_id=CONTENT_ID, after_open=None, before_close=None, root_fn=None):
     """Build a capture_core scene dict for one Settings page."""
     state = {}
 
     def _open(ctx):
-        w, c = open_uri(ctx, uri, rect=rect, marker=marker)
+        w, c = open_uri(ctx, uri, rect=rect, marker=marker, root_id=root_id)
+        if settle_extra > 0:
+            time.sleep(settle_extra)
         if expand_expanders:
             scroll_to_end(ctx, c, expand=True)
         state["window"] = w

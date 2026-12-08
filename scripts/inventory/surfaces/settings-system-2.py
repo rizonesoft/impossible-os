@@ -1,0 +1,81 @@
+"""Surface module: Settings > System, Part 2 (Activation, Troubleshoot, Recovery
+with Reset this PC wizard pages, Projecting to this PC, Remote Desktop,
+Clipboard, Optional features, About, For developers / Advanced).
+
+Owner: todo/08-graphics-ui/TODO-17-win11-parity-inventory.md section 10.
+Writes docs/design/inventory/settings/system-2.json:
+
+    python3 scripts/inventory/capture.py --surface settings --file system-2 --module settings-system-2
+"""
+import settings_page as sp
+
+SURFACE = "settings"
+HOSTS = sp.HOSTS
+LABELS = list(sp.LABELS)
+VALUES = list(sp.VALUES) + [
+    {"automationIdPrefix": "SystemSettings_About_"},
+    {"automationIdPrefix": "SystemSettings_Activation_"},
+]
+IDENTITY = list(sp.IDENTITY)
+ENVIRONMENT_LISTS = [
+    {"automationId": "SystemSettings_OptionalFeatures_Installed_ListView"},
+    {"automationId": "SystemSettings_Troubleshoot_Other_ListView"},
+]
+
+SCENES = [
+    sp.page_scene("system-2", "Activation", "ms-settings:activation"),
+    sp.page_scene("system-2-troubleshoot", "Troubleshoot", "ms-settings:troubleshoot"),
+    sp.page_scene("system-2-recovery", "Recovery", "ms-settings:recovery"),
+    sp.page_scene("system-2-projecting", "Projecting to this PC", "ms-settings:project"),
+    sp.page_scene("system-2-remote-desktop", "Remote Desktop", "ms-settings:remotedesktop"),
+    sp.page_scene("system-2-clipboard", "Clipboard", "ms-settings:clipboard"),
+    sp.page_scene("system-2-optional-features", "Optional features", "ms-settings:optionalfeatures"),
+    sp.page_scene("system-2-about", "About", "ms-settings:about"),
+    sp.page_scene("system-2-developers", "For developers", "ms-settings:developers"),
+]
+
+# Reset this PC launches systemreset.exe behind UAC elevation (secure desktop,
+# unreachable by UI Automation; recovery-side first page is captured in
+# session/boot.json and its branches are owned by the Recovery Branches section).
+HAND = [
+    {
+        "id": "system-2-recovery.reset-wizard",
+        "parent": "system-2-recovery",
+        "kind": "dialog",
+        "label": "Reset this PC",
+        "order": 900,
+        "behaviour": "Elevated wizard launched by Reset PC (systemreset.exe); walks through Choose an option, How would you like to reinstall Windows, Additional settings, and Ready to reset this PC.",
+    },
+    {
+        "id": "system-2-recovery.reset-wizard.choose-an-option",
+        "parent": "system-2-recovery.reset-wizard",
+        "kind": "page",
+        "label": "Choose an option",
+        "order": 0,
+        "behaviour": "First wizard step offering Keep my files or Remove everything.",
+    },
+    {
+        "id": "system-2-recovery.reset-wizard.reinstall-method",
+        "parent": "system-2-recovery.reset-wizard",
+        "kind": "page",
+        "label": "How would you like to reinstall Windows?",
+        "order": 1,
+        "behaviour": "Second wizard step offering Cloud download or Local reinstall.",
+    },
+    {
+        "id": "system-2-recovery.reset-wizard.additional-settings",
+        "parent": "system-2-recovery.reset-wizard",
+        "kind": "page",
+        "label": "Additional settings",
+        "order": 2,
+        "behaviour": "Third wizard step summarizing current reset options with Change settings link to toggle data erasure and preinstalled apps.",
+    },
+    {
+        "id": "system-2-recovery.reset-wizard.ready-to-reset",
+        "parent": "system-2-recovery.reset-wizard",
+        "kind": "page",
+        "label": "Ready to reset this PC",
+        "order": 3,
+        "behaviour": "Final confirmation step listing actions taken and offering Reset and Cancel buttons.",
+    },
+]

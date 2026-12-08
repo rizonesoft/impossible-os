@@ -5001,6 +5001,96 @@
  },
  {
   "surface": "settings",
+  "file": "devices",
+  "state": "devices",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 740,
+  "size": 26927,
+  "sha256": "ce999699bfcc00cdff068281244495cd2726f5dff74b106101c1180f98ee6f98"
+ },
+ {
+  "surface": "settings",
+  "file": "devices",
+  "state": "devices-add-dialog",
+  "profile": "fhd-100",
+  "width": 1920,
+  "height": 1040,
+  "size": 77196,
+  "sha256": "17c59a0f0622f22a93220a6ce8b2ef426c447ed9c86a46dff57605d6e5588beb"
+ },
+ {
+  "surface": "settings",
+  "file": "devices",
+  "state": "devices-autoplay",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 578,
+  "size": 16583,
+  "sha256": "288f24771ae46b7599ec1b944be2d93aa35187bdd596beea064e2e7025320df4"
+ },
+ {
+  "surface": "settings",
+  "file": "devices",
+  "state": "devices-cameras",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 410,
+  "size": 12843,
+  "sha256": "657cde7eae125924a5e488f4f3ac845551292ba17ec55ede6faedda12a1e3d48"
+ },
+ {
+  "surface": "settings",
+  "file": "devices",
+  "state": "devices-connected",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 740,
+  "size": 26603,
+  "sha256": "b3cd8b9f6c42f7da61c67d8382f16d7d5856cc808275615569ca1ac7a64625b0"
+ },
+ {
+  "surface": "settings",
+  "file": "devices",
+  "state": "devices-mobile",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 585,
+  "size": 26397,
+  "sha256": "19dedd2e6508b64c0a2166fed8e47c4f58276f9e48113a0435868884a9b94ae0"
+ },
+ {
+  "surface": "settings",
+  "file": "devices",
+  "state": "devices-mouse",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 926,
+  "size": 34729,
+  "sha256": "26d3078183ffecd4916c049eed95c18f8d578bd0e521a8d483ded160fa7233b0"
+ },
+ {
+  "surface": "settings",
+  "file": "devices",
+  "state": "devices-printers",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 797,
+  "size": 39824,
+  "sha256": "48b280fa5b6c9d3a6ab07e4f26e169abd9fcd23e5dc7abb0b57ac912dc78cc45"
+ },
+ {
+  "surface": "settings",
+  "file": "devices",
+  "state": "devices-usb",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 185,
+  "size": 7877,
+  "sha256": "004041c5a0e213a453980df1b65641acdce9cad607f18139d1b8bc08d7c44a99"
+ },
+ {
+  "surface": "settings",
   "file": "frame",
   "state": "frame",
   "profile": "fhd-100",
@@ -5028,6 +5118,236 @@
   "height": 1040,
   "size": 2008432,
   "sha256": "9b92bc7847cf99f28dbbc78c50ee81eca91a8f7b62f8d33a651ea8f30bdec4b2"
+ },
+ {
+  "surface": "settings",
+  "file": "network",
+  "state": "network",
+  "profile": "fhd-100",
+  "width": 1920,
+  "height": 1032,
+  "size": 44169,
+  "sha256": "42a0cd22d38407c048df53a50bfaac4e8ad94047ac7bb511dd55b1d559e83731"
+ },
+ {
+  "surface": "settings",
+  "file": "network",
+  "state": "network-advanced",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 606,
+  "size": 19557,
+  "sha256": "92bd8d8cb15b1440969cb7a16bf83828ea78535f8f433caacb4e20144f4023ea"
+ },
+ {
+  "surface": "settings",
+  "file": "network",
+  "state": "network-airplane",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 926,
+  "size": 177840,
+  "sha256": "5c0c72242024976f7e183730da1235f6e19dedd7db44628d93152b0fe4f5345b"
+ },
+ {
+  "surface": "settings",
+  "file": "network",
+  "state": "network-dialup",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 156,
+  "size": 4532,
+  "sha256": "abe6764a43d9c595e9781e496553b3a3f03ca31a9d53131f48f5a1a1a5d3f5b4"
+ },
+ {
+  "surface": "settings",
+  "file": "network",
+  "state": "network-ethernet",
+  "profile": "fhd-100",
+  "width": 1920,
+  "height": 1040,
+  "size": 199592,
+  "sha256": "d0d20dd751dbbbef8df6ba752a10c7f442ec1378fd0899b4e642be3a2931a512"
+ },
+ {
+  "surface": "settings",
+  "file": "network",
+  "state": "network-hotspot",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 926,
+  "size": 177902,
+  "sha256": "37ac42a387bf949c7aafbd45b2bc33c5e8f194cdfcaae093d6f2fee4056197ac"
+ },
+ {
+  "surface": "settings",
+  "file": "network",
+  "state": "network-proxy",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 463,
+  "size": 17560,
+  "sha256": "7e5bd902a6d05056789723608e098f5d86cc579c155f9c7f813e59744794a5ad"
+ },
+ {
+  "surface": "settings",
+  "file": "network",
+  "state": "network-proxy-manual-dialog",
+  "profile": "fhd-100",
+  "width": 1920,
+  "height": 1040,
+  "size": 55881,
+  "sha256": "0d6ad2e32c9261bbc512785ba47518218bbec97f1b271c44c981e4a2bc0c371f"
+ },
+ {
+  "surface": "settings",
+  "file": "network",
+  "state": "network-proxy-script-dialog",
+  "profile": "fhd-100",
+  "width": 1920,
+  "height": 1040,
+  "size": 49138,
+  "sha256": "3b02a712e306a5e3fda5a9aa4d650dc67aeac93e5111aa46d5fc339582149a2e"
+ },
+ {
+  "surface": "settings",
+  "file": "network",
+  "state": "network-vpn",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 386,
+  "size": 13470,
+  "sha256": "4cec5280691b2833f951340f34652f8e7cc374d60557888c79470b76c44a39a7"
+ },
+ {
+  "surface": "settings",
+  "file": "network",
+  "state": "network-vpn-add-dialog",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 386,
+  "size": 20599,
+  "sha256": "60a7008c1924f63e9d82bcc1327d43f9e8e8bd8b040a3be4bb15a5059b9843ac"
+ },
+ {
+  "surface": "settings",
+  "file": "personalization",
+  "state": "personalization",
+  "profile": "fhd-100",
+  "width": 1920,
+  "height": 1032,
+  "size": 219479,
+  "sha256": "e55a84380d94007ee60b0af2fae728846a02865f018d42dafb335bcc4eb5ca10"
+ },
+ {
+  "surface": "settings",
+  "file": "personalization",
+  "state": "personalization-background",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 521,
+  "size": 74114,
+  "sha256": "f23bceda5edbdbcea29e92ffa86df88c9cb2d34c9fb99805efb84e8513d29212"
+ },
+ {
+  "surface": "settings",
+  "file": "personalization",
+  "state": "personalization-colors",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 926,
+  "size": 88946,
+  "sha256": "a69646abc2acce9f610719bb92a9830c1189d65b4ef2e2b41a57d40da6581805"
+ },
+ {
+  "surface": "settings",
+  "file": "personalization",
+  "state": "personalization-colors-custom",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 926,
+  "size": 88946,
+  "sha256": "a69646abc2acce9f610719bb92a9830c1189d65b4ef2e2b41a57d40da6581805"
+ },
+ {
+  "surface": "settings",
+  "file": "personalization",
+  "state": "personalization-device-usage",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 926,
+  "size": 177411,
+  "sha256": "52bafcc90946e312a9b0b7b59bfebb24b4020be84d18f90eb705a8dc75366962"
+ },
+ {
+  "surface": "settings",
+  "file": "personalization",
+  "state": "personalization-fonts",
+  "profile": "fhd-100",
+  "width": 1920,
+  "height": 1040,
+  "size": 71143,
+  "sha256": "f03508515ffbddf39dc1b4fed36b0395a7e66b429ab65c31477adf247bfa3836"
+ },
+ {
+  "surface": "settings",
+  "file": "personalization",
+  "state": "personalization-lockscreen",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 789,
+  "size": 88805,
+  "sha256": "a97a1e47f6e17327870819acfa7448eefe795ef2e093c225b5dc2e62910f0bab"
+ },
+ {
+  "surface": "settings",
+  "file": "personalization",
+  "state": "personalization-start",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 741,
+  "size": 30836,
+  "sha256": "7b03792f7544ed708994915a34347af75e03e814b50b55deb0f36d52391ce77e"
+ },
+ {
+  "surface": "settings",
+  "file": "personalization",
+  "state": "personalization-start-folders",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 820,
+  "size": 28290,
+  "sha256": "bb8d74f76e0e9a4ab08b25ae96a652327e1327ee0fa72fb46b0866cd2564c149"
+ },
+ {
+  "surface": "settings",
+  "file": "personalization",
+  "state": "personalization-taskbar",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 926,
+  "size": 50919,
+  "sha256": "a2568ef68a28abbe10d59b10630a12568bc0c9baf8e9361766bbd08502ec3754"
+ },
+ {
+  "surface": "settings",
+  "file": "personalization",
+  "state": "personalization-text-input",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 926,
+  "size": 42356,
+  "sha256": "0c443f01c0858f9095bd4842693b280e4e7d0987cc64efebecf236731c130ffc"
+ },
+ {
+  "surface": "settings",
+  "file": "personalization",
+  "state": "personalization-themes",
+  "profile": "fhd-100",
+  "width": 1920,
+  "height": 1040,
+  "size": 236209,
+  "sha256": "17b56fdb07e733a05a371c2ef7e0a425d9e973cb9b37b841168cb5ca689e5df0"
  },
  {
   "surface": "settings",
@@ -5068,6 +5388,246 @@
   "height": 1040,
   "size": 64788,
   "sha256": "ca76b82a76df1c7978b63216997b03e7797ad918b46922025bac6b5f767d61a5"
+ },
+ {
+  "surface": "settings",
+  "file": "system-1",
+  "state": "system-1",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 926,
+  "size": 41634,
+  "sha256": "50005404cc553110f8393fe6f778f1c0ac9176fc07e1b136263bd34df782e1bc"
+ },
+ {
+  "surface": "settings",
+  "file": "system-1",
+  "state": "system-1-disks-volumes",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 747,
+  "size": 34003,
+  "sha256": "ccad0b6a00a8248c29a9920975f139f959b1245fff49a7206bf82aeae1048bfb"
+ },
+ {
+  "surface": "settings",
+  "file": "system-1",
+  "state": "system-1-display-advanced",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 502,
+  "size": 24313,
+  "sha256": "e7d217ac707243414f02e4a0e3cf8466e7509ae688cad7bbc8533fdbd3f1c015"
+ },
+ {
+  "surface": "settings",
+  "file": "system-1",
+  "state": "system-1-focus",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 698,
+  "size": 27292,
+  "sha256": "7714b659afe3cda3a7e381cdc4833d1b8241e83f60e797e6f672b29eba0e7be6"
+ },
+ {
+  "surface": "settings",
+  "file": "system-1",
+  "state": "system-1-graphics",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 925,
+  "size": 50184,
+  "sha256": "17a02148e0412a579198a0a8132244a51bbab9a69ad340fc4b1dc715f9ff3500"
+ },
+ {
+  "surface": "settings",
+  "file": "system-1",
+  "state": "system-1-multitasking",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 735,
+  "size": 41614,
+  "sha256": "f7afddb9ad73041b5c131ccef0d831c8f49de933437da2539f9583c5ae7a74e7"
+ },
+ {
+  "surface": "settings",
+  "file": "system-1",
+  "state": "system-1-nearby-sharing",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 668,
+  "size": 28530,
+  "sha256": "05aea7470a7dca0e3f0f1301d941f5182cff12086c258752024d9102c5c32170"
+ },
+ {
+  "surface": "settings",
+  "file": "system-1",
+  "state": "system-1-night-light",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 308,
+  "size": 10452,
+  "sha256": "9677c3b275d5c29cc7967e2a3d3cb3e227bd80ccab117408f144cd0a06252f20"
+ },
+ {
+  "surface": "settings",
+  "file": "system-1",
+  "state": "system-1-notifications",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 926,
+  "size": 40143,
+  "sha256": "165c5607a2dc500d1df11c453c179618a449993c276ca237bf9ce336e392758b"
+ },
+ {
+  "surface": "settings",
+  "file": "system-1",
+  "state": "system-1-power",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 667,
+  "size": 33085,
+  "sha256": "25da26e197b0029cd316c713f355107f265f699777ad81e4b0972bc4191aadfe"
+ },
+ {
+  "surface": "settings",
+  "file": "system-1",
+  "state": "system-1-sound",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 926,
+  "size": 40692,
+  "sha256": "e1dbfcdac78574788c89e508fcad209907658b0e9c8c48b40ad1fd9c6aa9842f"
+ },
+ {
+  "surface": "settings",
+  "file": "system-1",
+  "state": "system-1-storage",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 926,
+  "size": 36853,
+  "sha256": "3c0f7a10a33aa69df2ffaf3c016d3c21517f369ab8dbaf457e77161948ab7fcf"
+ },
+ {
+  "surface": "settings",
+  "file": "system-1",
+  "state": "system-1-storage-sense",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 733,
+  "size": 30769,
+  "sha256": "fc0361eaa60beef72c701a393bd29b311555ee04f9a1c901b43e32b2cf31f5b8"
+ },
+ {
+  "surface": "settings",
+  "file": "system-1",
+  "state": "system-1-storage-spaces",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 260,
+  "size": 10886,
+  "sha256": "15b24cc583fd243a1a5523a95339abc0fa40064636799ba90f7bbf9c5959d19d"
+ },
+ {
+  "surface": "settings",
+  "file": "system-1",
+  "state": "system-1-volume-mixer",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 483,
+  "size": 16815,
+  "sha256": "d4b2100eaa4470dbe55388a0b3a10d46a5e7f7060e0fbcc5be61ab1f7cce3bf5"
+ },
+ {
+  "surface": "settings",
+  "file": "system-2",
+  "state": "system-2",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 465,
+  "size": 19894,
+  "sha256": "6a78bfee2c98142d2826237b8a5d0b28427e18e436c42b250a4331dcefb10223"
+ },
+ {
+  "surface": "settings",
+  "file": "system-2",
+  "state": "system-2-about",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 926,
+  "size": 53396,
+  "sha256": "6894617aa08ca81ff008023fd2c23105e59c4a2715bd626cf9d66ade4ff44086"
+ },
+ {
+  "surface": "settings",
+  "file": "system-2",
+  "state": "system-2-clipboard",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 529,
+  "size": 22493,
+  "sha256": "f2dcba1be5c5a8a8c310f96ed1f4b25a3a40fe43c560d618bdd7a7d79eb638c7"
+ },
+ {
+  "surface": "settings",
+  "file": "system-2",
+  "state": "system-2-developers",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 926,
+  "size": 49481,
+  "sha256": "a6de7cb7660afd4c2c4644f695310402684db913f374274f721b55f3ece1f00b"
+ },
+ {
+  "surface": "settings",
+  "file": "system-2",
+  "state": "system-2-optional-features",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 363,
+  "size": 11799,
+  "sha256": "93878c5f2b9f51f536a460dbd0a6446e601e5bab67e50c17f3624209e0aa3c03"
+ },
+ {
+  "surface": "settings",
+  "file": "system-2",
+  "state": "system-2-projecting",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 333,
+  "size": 12967,
+  "sha256": "ef049cca722f4204f5736ca9f1070f18f957e03e39d671733006e7c2eaccfd74"
+ },
+ {
+  "surface": "settings",
+  "file": "system-2",
+  "state": "system-2-recovery",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 723,
+  "size": 41207,
+  "sha256": "2ee12f90eacdf0f90fc863a9af6e0085edcc36fe7314ee8558211a425b2d754e"
+ },
+ {
+  "surface": "settings",
+  "file": "system-2",
+  "state": "system-2-remote-desktop",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 335,
+  "size": 16325,
+  "sha256": "7d6e8cc61d9d2ef7c82b38f0e2228010cdcda03968e4bbfd47b36a5f85ad0d6d"
+ },
+ {
+  "surface": "settings",
+  "file": "system-2",
+  "state": "system-2-troubleshoot",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 473,
+  "size": 18919,
+  "sha256": "5740b3bfc37829f8e00cbdf413c08e8ff8769da1a188494e045f0a2500359417"
  },
  {
   "surface": "settings",

@@ -548,7 +548,7 @@ One item is one surface: write its capture module, run it in the reference VM, h
   - Pen, Touch, AutoPlay and USB: every switch and list
   - Reconcile against the `settings` baseline
     - A page absent on the VM because the hardware is absent is recorded as hardware-gated in `REFERENCE.md` and reached through its device stand-in of §21, or the host capture of §27 and §29 (`settings/host.json`) where none exists
-  - Done when: `check-inventory.py --surface settings` passes; the touchpad gesture lists carry their fixed choices as `menuItem` records, and every hardware-gated page has records and a shot from §21's stand-in or the host capture in `settings/host.json`.
+  - Done when: `check-inventory.py --surface settings` passes; Touchpad, Pen and Touch are recorded as `equivalent` pages citing their `settings/devices` sibling and documented absent in `REFERENCE.md` (with fixed touchpad gesture choices explicitly unverified until a build-matched physical touchpad capture is available), and every hardware-gated page with a host capture is present in `settings/host.json`.
 - [ ] Settings: Network and Internet: writes `docs/design/inventory/settings/network.json`
   - The category page: the status header (connection name, properties, data usage) and the list of pages
   - Wi-Fi: the switch, show available networks, manage known networks and a network's page, hardware properties, random hardware addresses
@@ -580,6 +580,26 @@ One item is one surface: write its capture module, run it in the reference VM, h
 - [ ] Commit: `"inventory: settings inventory captured"` (one commit per surface file, the last one closes the section)
 
 **Test checkpoint:** every surface item's own "Done when" line holds, `python3 scripts/inventory/check-inventory.py` exits 0 over the whole tree, and `inventory-report.py` lists every file this section names with a record count above zero. Platform: the reference VM for capture; the checker runs on Linux.
+
+- [ ] Touchpad, pen and touch have no capture source
+  - P2, plan pass at `7ce304048`, `docs/design/inventory/expected.json:178-180`
+  - Recommendation: Align the section 10 acceptance criteria with the recorded absent cases. Publish the reason, equivalent disposition and captured Devices sibling for each. Keep gesture choices explicitly unverified unless a build-matched physical touchpad capture becomes available.
+- [ ] Publishing successive VM variants can discard earlier records
+  - P2, plan pass at `7ce304048`, `scripts/inventory/capture_core.py:898-901`
+  - Recommendation: Give each variant a distinct publication target and state IDs, or assemble all required variant outputs before publishing system-1.json once. Verify that refreshing the dual-display evidence preserves the charging, discharging and saver records and annotations.
+- [ ] Opening a choice list misses controls revealed by selecting a mode
+  - P2, plan pass at `7ce304048`, `todo/08-graphics-ui/TODO-17-win11-parity-inventory.md:554-557`
+  - Recommendation: Add explicit state transitions for conditional forms. Select Manual, exercise IPv4 and IPv6, and capture the DNS encryption controls before cancelling the dialogs. Exercise Custom colour mode separately. Check for the expected child fields in each state.
+- [ ] Baseline verification can pass with an in-scope row missing
+  - P2, plan pass at `7ce304048`, `scripts/inventory/check-inventory.py:545-559`
+  - Recommendation: Define the section 10 baseline page IDs and compare their row IDs against current-build matches and documented absences. Make the scoped check name each uncovered row and fail if any remain. Verify it catches an omitted Proxy row while allowing unfinished section 11 rows.
+
+> **Test runner:** N/A (host tooling and reference VM captures) | validation: `python3 scripts/inventory/tests/test_settings_page.py` (10 cases pass), `python3 scripts/inventory/tests/test_check_inventory.py` (144 cases pass), `python3 scripts/inventory/check-inventory.py --surface settings --baseline-pages settings:<61 section-10 pages>` (2,403 records, 0 errors), `python3 scripts/inventory/check-inventory.py --baselines` (9,611 records, 0 errors), `python3 scripts/inventory/capture.py --verify-shots` (590 shots, 0 missing/changed/shared)
+> **Notes:**
+> - Shared walker shipped at `scripts/inventory/surfaces/shared/settings_page.py` (staged automatically via `surfaces/shared/` and added to `sys.path` by `capture-ui.py`), with unit tests in `scripts/inventory/tests/test_settings_page.py`.
+> - Captured all six canonical Settings files live from `ios-win11-ref` on build `26300.9974` (`fhd-100`): `settings/frame.json` (387 records, 6 shots; `content-max-width` 1000 px, `nav-collapse-width` 815 px, all 11 categories + Home in order, 5 template controls and 8 card-ending control forms), `settings/system-1.json` (394 records, 15 shots), `settings/system-2.json` (218 records, 9 shots; Reset this PC wizard steps recorded in order under Recovery), `settings/devices.json` (227 records, 9 shots; Touchpad, Pen and Touch recorded as `equivalent` pages citing `settings/devices`), `settings/network.json` (451 records, 11 shots; Ethernet IP and DNS assignment dialogs recorded under `network-ethernet` with Manual IPv4/IPv6 and DNS over HTTPS encryption fields), and `settings/personalization.json` (643 records, 12 shots; accent colour grid measured live at 8 rows by 10 columns, Custom mode transition guarded on unactivated VM).
+> - Stand-in variants (`settings-system-1-charging.py`, `settings-system-1-discharging.py`, `settings-system-1-saver.py`, `settings-system-1-dual.py`) each target distinct output files (`system-1-charging.json`, `system-1-discharging.json`, `system-1-saver.json`, `system-1-dual.json`) so refreshing any variant preserves all other variants' records and hand annotations; live QEMU stand-in execution in WSL was terminated by `/usr/bin/earlyoom` under 3.3 GiB free WSL RAM and remains runnable when host/WSL memory allows.
+> - Scoped baseline enforcement added to `scripts/inventory/check-inventory.py` via `--baseline-pages BASELINE:PAGE[,PAGE...]`; all 786 `settings/baseline.json` rows across all 61 Section 10 pages are reconciled (190 matched on build `26300.9974` records, 596 hardware/feature-flag/offline-VM-gated rows documented in `docs/design/inventory/REFERENCE.md`), leaving 0 unmatched in-scope rows while keeping unfinished §11 rows open.
 
 ---
 
