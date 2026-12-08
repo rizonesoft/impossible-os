@@ -18,8 +18,8 @@ A lane holds 0.5 to 1.5 GB between tasks and 2 to 2.5 GB while its suites run (m
 
 The lane bus stays on the main host. A remote lane reaches it over ssh, so claims, leases, locks and handoffs keep their single file-locked implementation, and the lane's branch is pushed to the main host's repository for integration. Every gate is the same on every host; only main pushes to `origin`.
 
-## What is the weekend track?
+## What is the weekend plan?
 
-A track is a hand-ordered list of plan rows in `todo/tracks/`. [The hosts, integrator and mechanics track](../../todo/tracks/2026-12-weekend-hosts-integrator-mechanics.md) orders this file's sections with the integrator's ([TODO-11](../../todo/00-infrastructure/TODO-11-lanes-and-integration.md)) and smart mechanics' ([TODO-12](../../todo/00-infrastructure/TODO-12-smart-mechanics.md)) for the weekend of 2026-12-12. `python3 scripts/todo-plan.py --sync` writes every track row's box, title, Needs and Items from its section, as it does the main plan's, and `--check` (lint Check 37) refuses a track that has drifted or names a section that does not exist. Nothing in a track is ticked by hand.
+A track is a hand-ordered list of plan rows kept beside the plan as `todo/<name>-plan.md`. [The weekend plan](../../todo/weekend-plan.md) orders this file's sections with the integrator's ([TODO-11](../../todo/00-infrastructure/TODO-11-lanes-and-integration.md)) and smart mechanics' ([TODO-12](../../todo/00-infrastructure/TODO-12-smart-mechanics.md)) for the weekend of 2026-12-12. `python3 scripts/todo-plan.py --sync` writes every track row's box, title, Needs and Items from its section, as it does the main plan's, and `--check` (lint Check 37) refuses a track that has drifted or names a section that does not exist. Nothing in a track is ticked by hand.
 
 The full design, the measurements and the reversal steps are in [the worker-host plan](../specs/2026-12-08-bosun-pc-offload-design.md).

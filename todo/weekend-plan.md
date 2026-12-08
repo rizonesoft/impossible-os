@@ -1,10 +1,10 @@
-# Track: hosts, integrator and mechanics (weekend of 2026-12-12)
+# Weekend Plan: hosts, integrator and mechanics (2026-12-12)
 
-The operator's working order for the weekend of 2026-12-12 (direction of 2026-12-08): set up the two worker hosts, move the lanes to them, finish the integrator and run its trial and rollout, then finish smart mechanics. Every row is a section of the main [implementation plan](../implementation-plan.md) and lives in its own TODO file; this file only orders them. The boxes, titles, Needs and Items are written by `python3 scripts/todo-plan.py --sync` from the sections themselves, exactly as the main plan's are, and `--check` (lint Check 37) refuses a track that has drifted, so the two never disagree. Edit the order and the text between tables by hand; never tick a box here.
+The operator's working order for the weekend of 2026-12-12 (direction of 2026-12-08): set up the two worker hosts, move the lanes to them, finish the integrator and run its trial and rollout, then finish smart mechanics. Every row is a section of the main [implementation plan](implementation-plan.md) and lives in its own TODO file; this file only orders them. The boxes, titles, Needs and Items are written by `python3 scripts/todo-plan.py --sync` from the sections themselves, exactly as the main plan's are, and `--check` (lint Check 37) refuses a track that has drifted, so the two never disagree. Edit the order and the text between tables by hand; never tick a box here.
 
 ## 1. The worker hosts
 
-Install and provision `bosun-srv` and `conclave-srv`, with zram on both ([the plan](../../docs/specs/2026-12-08-bosun-pc-offload-design.md)).
+Install and provision `bosun-srv` and `conclave-srv`, with zram on both ([the plan](../docs/specs/2026-12-08-bosun-pc-offload-design.md)).
 
 | Done | Section      | Deliverable                                                      | Needs    | Items |
 | :--: | ------------ | ---------------------------------------------------------------- | -------- | ----: |
@@ -42,7 +42,7 @@ The runner hands integration over and the integrator starts with the lanes, its 
 
 ## 4. Smart mechanics
 
-The judge uses and their open follow-ups ([TODO-12](../00-infrastructure/TODO-12-smart-mechanics.md)).
+The judge uses and their open follow-ups ([TODO-12](00-infrastructure/TODO-12-smart-mechanics.md)).
 
 | Done | Section       | Deliverable                                                                          | Needs    | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------ | -------- | ----: |

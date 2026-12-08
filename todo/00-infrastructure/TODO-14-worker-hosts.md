@@ -8,7 +8,7 @@ title: "TODO-14 -- Worker Hosts"
 
 # TODO-14 -- Worker Hosts
 
-> **Goal:** Lane work runs on two more Ubuntu machines so the main host keeps its CPU for main's builds, tests and boot matrix: `bosun-srv` (the Bosun-PC laptop, 12 GB) takes lanes 1 to 4, `conclave-srv` (7 GB) takes helper lanes 5 to 7, and lane 8 (the Windows 11 parity inventory) runs on Azure beside the Windows 11 reference VM. Design and measurements: [the worker-host plan](../../docs/specs/2026-12-08-bosun-pc-offload-design.md). The weekend order across this file, the integrator and smart mechanics is [the hosts, integrator and mechanics track](../tracks/2026-12-weekend-hosts-integrator-mechanics.md).
+> **Goal:** Lane work runs on two more Ubuntu machines so the main host keeps its CPU for main's builds, tests and boot matrix: `bosun-srv` (the Bosun-PC laptop, 12 GB) takes lanes 1 to 4, `conclave-srv` (7 GB) takes helper lanes 5 to 7, and lane 8 (the Windows 11 parity inventory) runs on Azure beside the Windows 11 reference VM. Design and measurements: [the worker-host plan](../../docs/specs/2026-12-08-bosun-pc-offload-design.md). The weekend order across this file, the integrator and smart mechanics is [the weekend plan](../weekend-plan.md).
 
 ## Inputs
 

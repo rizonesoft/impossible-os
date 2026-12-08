@@ -57,10 +57,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 PLAN_REL = "todo/implementation-plan.md"
-# Tracks: hand-ordered working lists of plan rows (todo/tracks/*.md). Each row is a section of the plan;
+# Tracks: hand-ordered working lists of plan rows (todo/*-plan.md beside the plan, e.g. todo/weekend-plan.md). Each row is a section of the plan;
 # --sync writes its box, title, Needs and Items from the section as it does the plan's, --check refuses a
 # stale track or a row that names no section. The order and the prose between tables are hand-written.
-TRACKS_DIR = "todo/tracks"
+TRACK_GLOB = "*-plan.md"  # in todo/, beside PLAN_REL, which is not a track
 SIGN = "§"
 
 REF_PATTERN = r"D\d{2} T[0-9A-Za-z]+ " + SIGN + r"\d+"
@@ -805,8 +805,8 @@ def synced_track(text: str, sections: dict) -> tuple:
 
 
 def track_paths(root: Path) -> list:
-    d = root / TRACKS_DIR
-    return sorted(d.glob("*.md")) if d.is_dir() else []
+    d = root / "todo"
+    return sorted(p for p in d.glob(TRACK_GLOB) if p.name != Path(PLAN_REL).name) if d.is_dir() else []
 
 
 def main(argv=None) -> int:

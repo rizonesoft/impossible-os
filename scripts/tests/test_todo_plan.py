@@ -541,15 +541,14 @@ def test_finished_pinned_rows_constrain_nothing():
         assert r.returncode == 0, r.stderr
 
 
-TRACK = "todo/tracks/weekend.md"
+TRACK = "todo/weekend-plan.md"
 
 
 def test_a_track_mirrors_its_sections_and_a_stale_one_fails_the_check():
-    """A track (todo/tracks/*.md) orders plan rows by hand; its cells come from the sections, as the plan's do."""
+    """A track (todo/*-plan.md) orders plan rows by hand; its cells come from the sections, as the plan's do."""
     with tempfile.TemporaryDirectory() as d:
         root = make_repo(d)
         assert run(root, "--seed").returncode == 0
-        (root / "todo" / "tracks").mkdir()
         track = root / TRACK
         track.write_text("# Weekend\n\nHand-written order.\n\n| Done | Section | Deliverable | Needs | Items |\n"
                          "| :--: | --- | --- | --- | ---: |\n"
@@ -575,7 +574,6 @@ def test_a_track_row_that_names_no_section_fails_the_check():
     with tempfile.TemporaryDirectory() as d:
         root = make_repo(d)
         assert run(root, "--seed").returncode == 0
-        (root / "todo" / "tracks").mkdir()
         (root / TRACK).write_text("| Done | Section | Deliverable | Needs | Items |\n| :--: | --- | --- | --- | ---: |\n"
                                   f"| [ ] | `D00 T01 {S}9` | Gone | none | 1 |\n")
         r = run(root, "--check")
