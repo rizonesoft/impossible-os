@@ -613,6 +613,47 @@ static void test_hhdm_arena_tail_reclaim(void)
         check(rc == 0 && fb == 0 && tail_pg == 13ULL,
               "partial-coverage tail sums only freeable runs across reserved and absent gaps");
     }
+
+    /* 12. Non-verbose caller (NULL tail-count pointer) succeeds on both prefix
+     *     split and full-512-entry whole-arena fallback while preserving fallback flag. */
+    {
+        struct boot_hhdm_mmap_entry m[4];
+        unsigned int count = 1u;
+        int fb = -1;
+        memset(m, 0, sizeof(m));
+        m[0].base_addr        = 0x8000000ULL;
+        m[0].length           = 64ULL * 0x1000ULL;
+        m[0].type             = 1u;
+        m[0].uefi_memory_type = BOOT_HHDM_UEFI_LOADER_DATA;
+
+        int rc = boot_hhdm_retag_arena_with_fallback(
+            m, &count, 4u, 0x8000000ULL, 64ULL, 12ULL, &fb, NULL);
+        check(rc == 0 && fb == 0 && count == 2u &&
+              m[0].uefi_memory_type == BOOT_HHDM_UEFI_RESERVED &&
+              m[0].length == 12ULL * 0x1000ULL &&
+              m[1].uefi_memory_type == BOOT_HHDM_UEFI_LOADER_DATA &&
+              m[1].length == 52ULL * 0x1000ULL,
+              "NULL tail-count pointer succeeds on prefix split with exact entries");
+    }
+    {
+        struct boot_hhdm_mmap_entry m[512];
+        unsigned int count = 512u;
+        int fb = -1;
+        memset(m, 0, sizeof(m));
+        for (unsigned int i = 0u; i < 512u; i++) {
+            m[i].base_addr        = 0x1000000ULL + (unsigned long long)i * 0x1000000ULL;
+            m[i].length           = (i == 256u) ? (1280ULL * 0x1000ULL) : 0x100000ULL;
+            m[i].type             = 1u;
+            m[i].uefi_memory_type = (i == 256u)
+                ? BOOT_HHDM_UEFI_LOADER_DATA : BOOT_HHDM_UEFI_CONVENTIONAL;
+        }
+        int rc = boot_hhdm_retag_arena_with_fallback(
+            m, &count, 512u, m[256].base_addr, 1280ULL, 24ULL, &fb, NULL);
+        check(rc == 0 && fb == 1 && count == 512u &&
+              m[256].uefi_memory_type == BOOT_HHDM_UEFI_RESERVED &&
+              m[256].length == 1280ULL * 0x1000ULL,
+              "NULL tail-count pointer succeeds on 512-entry whole-arena fallback");
+    }
 }
 
 int main(void)

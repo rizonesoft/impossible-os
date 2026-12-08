@@ -14691,7 +14691,6 @@ static void bl_hhdm_retag_arena_reserved(UINT64 used_pages,
                                          UINT64 *out_pmm_tail_pages)
 {
     unsigned int count = (unsigned int)g_boot_info_ptr->mmap_count;
-    unsigned long long tail_pages = 0ULL;
     int fallback = 0;
 
     if (out_used_fallback)
@@ -14704,10 +14703,8 @@ static void bl_hhdm_retag_arena_reserved(UINT64 used_pages,
 
     if (boot_hhdm_retag_arena_with_fallback(
             g_boot_info_ptr->mmap, &count, BOOT_MMAP_MAX_ENTRIES,
-            (unsigned long long)g_hhdm_arena_base,
-            (unsigned long long)g_hhdm_arena_pages,
-            (unsigned long long)used_pages,
-            &fallback, out_pmm_tail_pages ? &tail_pages : (unsigned long long *)0) != 0) {
+            g_hhdm_arena_base, g_hhdm_arena_pages, used_pages,
+            &fallback, out_pmm_tail_pages) != 0) {
         boot_fatal(BOOT_ERR_MMAP_OVERFLOW, "HHDM retag overflow",
                    "no room to split the mmap for the arena reservation.");
     }
@@ -14715,8 +14712,6 @@ static void bl_hhdm_retag_arena_reserved(UINT64 used_pages,
     g_boot_info_ptr->mmap_count = (UINT32)count;
     if (out_used_fallback)
         *out_used_fallback = fallback;
-    if (out_pmm_tail_pages)
-        *out_pmm_tail_pages = (UINT64)tail_pages;
 }
 
 /* Install HHDM leaves into PT_PML4 slots 273..400. Sweeps the collected
