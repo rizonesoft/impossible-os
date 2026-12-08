@@ -636,10 +636,10 @@ def find_mask_boxes(ctx, root, specs=None):
     return boxes
 
 
-def page_scene(slug, label, uri, *, rect=None, marker=None, expand_expanders=True, expand_combos=False,
-               kind="page", settle_extra=0, root_id=CONTENT_ID, allow_home=False, scroll_pct=None,
-               count=False, combos_out=None, skip_combo_ids=(), skip_subtrees=(), mask_out=None,
-               after_open=None, before_close=None, root_fn=None):
+def page_scene(slug, label, uri, *, rect=None, marker=None, dest_marker=None, expand_expanders=True,
+               expand_combos=False, kind="page", settle_extra=0, root_id=CONTENT_ID, allow_home=False,
+               scroll_pct=None, count=False, combos_out=None, skip_combo_ids=(), skip_subtrees=(),
+               mask_out=None, after_open=None, before_close=None, root_fn=None):
     """Build a capture_core scene dict for one Settings page."""
     state = {}
 
@@ -667,6 +667,15 @@ def page_scene(slug, label, uri, *, rect=None, marker=None, expand_expanders=Tru
         extra_combos = after_open(ctx, w, c) if after_open is not None else None
         if isinstance(extra_combos, list):
             _merge_combos(collected, extra_combos)
+        if dest_marker is not None:
+            # Confirm subpage navigation landed before scanning the destination root;
+            # a timeout raises core.Incomplete instead of silently walking the parent page.
+            dest_win = window(ctx)
+            ctx.find(within=dest_win, name=dest_marker, depth=12, timeout=WAIT)
+            dest_win = window(ctx)
+            c = ctx.find(within=dest_win, automationId=root_id, depth=10, timeout=WAIT) if root_id else dest_win
+            state["window"] = dest_win
+            state["content"] = c
         if combos_out is not None:
             target = root_fn(ctx, state) if root_fn is not None else c
             if after_open is not None and expand_expanders and scroll_pct is None:

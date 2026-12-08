@@ -39,6 +39,7 @@ ENVIRONMENT_LISTS = [
 ]
 
 _dlg = {}
+_combos = {}
 
 
 def _open_add_device_dialog(ctx):
@@ -71,22 +72,30 @@ def _open_printer_detail(ctx, win, content):
     x, y, w, h = el.bounds
     ctx.click_at(x + w // 2, y + h // 2)
     time.sleep(sp.SETTLE)
-    sp.scroll_to_end(ctx, sp.content(ctx, win=sp.window(ctx)), expand=True)
 
 
 SCENES = [
-    sp.page_scene("devices", "Bluetooth & devices", "ms-settings:bluetooth", marker="Add device"),
+    sp.page_scene("devices", "Bluetooth & devices", "ms-settings:bluetooth", marker="Add device",
+                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     dict(slug="devices-add-dialog", label="Add a device dialog", kind="dialog",
          open=_open_add_device_dialog, root=_root_add_device_dialog, close=_close_add_device_dialog, expand=False),
-    sp.page_scene("devices-connected", "Devices", "ms-settings:connecteddevices", marker="Add device"),
-    sp.page_scene("devices-printers", "Printers & scanners", "ms-settings:printers", marker="Printer preferences"),
+    sp.page_scene("devices-connected", "Devices", "ms-settings:connecteddevices", marker="Add device",
+                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+    sp.page_scene("devices-printers", "Printers & scanners", "ms-settings:printers", marker="Printer preferences",
+                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("devices-printer-detail", "Printer detail", "ms-settings:printers", marker="Printer preferences",
-                  after_open=_open_printer_detail, root_fn=lambda ctx, _s: sp.content(ctx)),
-    sp.page_scene("devices-mobile", "Mobile devices", "ms-settings:mobile-devices"),
-    sp.page_scene("devices-cameras", "Cameras", "ms-settings:camera"),
-    sp.page_scene("devices-mouse", "Mouse", "ms-settings:mousetouchpad", marker="Primary mouse button"),
-    sp.page_scene("devices-autoplay", "AutoPlay", "ms-settings:autoplay", marker="AutoPlay"),
-    sp.page_scene("devices-usb", "USB", "ms-settings:usb"),
+                  dest_marker="Printer status:", after_open=_open_printer_detail,
+                  root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+    sp.page_scene("devices-mobile", "Mobile devices", "ms-settings:mobile-devices",
+                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+    sp.page_scene("devices-cameras", "Cameras", "ms-settings:camera",
+                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+    sp.page_scene("devices-mouse", "Mouse", "ms-settings:mousetouchpad", marker="Primary mouse button",
+                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+    sp.page_scene("devices-autoplay", "AutoPlay", "ms-settings:autoplay", marker="AutoPlay",
+                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+    sp.page_scene("devices-usb", "USB", "ms-settings:usb",
+                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
 ]
 
 # Plan review alignment: Touchpad, Pen and Touch are marked absent in
@@ -123,3 +132,8 @@ HAND = [
         "behaviour": "Absent on the reference VM, stand-in and host (QEMU virtio multitouch fails to start under virtio-win 0.1.302 with code 10); Impossible OS designs Touch settings from the captured settings/devices sibling.",
     },
 ]
+
+
+def METRICS(records):
+    """Attach captured fixed-choice ComboBox options (Mouse, AutoPlay, etc.) as menuItem children."""
+    return sp.combo_choice_records(records, _combos)

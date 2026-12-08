@@ -20,7 +20,9 @@ import settings_page as sp
 
 SURFACE = "settings"
 HOSTS = sp.HOSTS
-LABELS = list(sp.LABELS)
+LABELS = list(sp.LABELS) + [
+    ({"controlType": "List", "className": "ListView", "automationId": "", "name": ""}, "Other system tray icons list"),
+]
 VALUES = list(sp.VALUES)
 IDENTITY = list(sp.IDENTITY) + [
     ({"automationIdPrefix": "SystemSettings_DesktopTaskbar_SystemTrayAppListItem"}, "tray-app"),
@@ -31,6 +33,8 @@ ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_Fonts_ListView"},
     {"automationId": "SystemSettings_Personalize_RecentImages_ListView"},
     {"automationId": "SystemSettings_DesktopTaskbar_SystemTrayAppList_ListView"},
+    # Live Other system tray icons ListView has no automationId on build 26300.9974.
+    {"controlType": "List", "className": "ListView", "automationId": "", "name": ""},
 ]
 
 SUGGESTED_GRID_ID = "SystemSettings_Personalize_Color_SuggestedColors_EntityItemColorGrid"
@@ -97,8 +101,8 @@ SCENES = [
          open=lambda ctx: _open_classic_dialog(ctx, "desk.cpl,,1", "Screen Saver Settings"),
          root=_root_classic_dialog, close=_close_classic_dialog, expand=False),
     sp.page_scene("personalization-text-input", "Text input", "ms-settings:personalization", root_id=None,
-                  marker="Text input", after_open=_open_text_input, root_fn=lambda ctx, _s: sp.content(ctx),
-                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+                  marker="Text input", dest_marker="Text input theme preview", after_open=_open_text_input,
+                  root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("personalization-start", "Start", "ms-settings:personalization-start", combos_out=_combos,
                   skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("personalization-start-folders", "Start folders", "ms-settings:personalization-start-places"),

@@ -268,7 +268,8 @@ class TestSettingsPageHelpers(unittest.TestCase):
             boxes = settings_page.find_mask_boxes(SceneCtx([about_root]), about_root)
             self.assertEqual(boxes, [(285, 213, 360, 34), (400, 350, 260, 19)])
 
-            # 9. Two-page navigation via after_open must not bleed parent ComboBoxes onto the destination subpage.
+            # 9. Delayed two-page navigation via after_open must wait for dest_marker before scanning,
+            # never bleed parent ComboBoxes onto the destination subpage, and raise core.Incomplete on timeout.
             parent_combo = FakeEl(
                 name="Scale",
                 aid="SystemSettings_Display_Scaling_ItemSizeOverride_ComboBox",
@@ -282,11 +283,26 @@ class TestSettingsPageHelpers(unittest.TestCase):
                 kids=[FakeEl(name="60 Hz", ct="ListItem")],
             )
             parent_content = FakeEl(name="Display", aid=settings_page.CONTENT_ID, kids=[parent_combo])
-            child_content = FakeEl(name="Advanced display", aid=settings_page.CONTENT_ID, kids=[child_combo])
-            page_state = {"cur": parent_content}
+            child_content = FakeEl(
+                name="Advanced display",
+                aid=settings_page.CONTENT_ID,
+                kids=[FakeEl(name="Display information", ct="Group"), child_combo],
+            )
+            page_state = {"cur": parent_content, "clicked": False, "polls": 0}
 
-            class NavCtx(SceneCtx):
+            class DelayedNavCtx(SceneCtx):
                 def find(self, within=None, **kw):
+                    if kw.get("name") == "Display information":
+                        # Parent stays queryable until the destination marker appears.
+                        if not page_state["clicked"]:
+                            raise core.Incomplete("dest_marker not present before click")
+                        page_state["polls"] += 1
+                        if page_state["polls"] < 2:
+                            # Simulate Settings still transitioning, then landing on the subpage.
+                            page_state["cur"] = child_content
+                        return FakeEl(name="Display information", ct="Group")
+                    if kw.get("name") == "Never appears":
+                        raise core.Incomplete("transition timed out waiting for destination marker")
                     return page_state["cur"]
 
                 def find_window(self, **_kw):
@@ -294,18 +310,21 @@ class TestSettingsPageHelpers(unittest.TestCase):
 
             combos_nav = {}
 
-            def _nav(_ctx, _w, _c):
-                page_state["cur"] = child_content
+            def _delayed_nav(_ctx, _w, _c):
+                # Do NOT switch page_state["cur"] synchronously; parent remains queryable until dest_marker poll.
+                page_state["clicked"] = True
 
             nav_scene = settings_page.page_scene(
                 "system-1-display-advanced",
                 "Advanced display",
                 "ms-settings:display",
-                after_open=_nav,
+                dest_marker="Display information",
+                after_open=_delayed_nav,
                 root_fn=lambda _ctx, _s: page_state["cur"],
                 combos_out=combos_nav,
             )
-            nav_scene["open"](NavCtx([parent_content]))
+            nav_scene["open"](DelayedNavCtx([parent_content]))
+            self.assertGreaterEqual(page_state["polls"], 1)
             self.assertEqual(
                 combos_nav["system-1-display-advanced"],
                 [("SystemSettings_Display_RefreshRate_ComboBox", "Choose a refresh rate", ["60 Hz"])],
@@ -314,6 +333,22 @@ class TestSettingsPageHelpers(unittest.TestCase):
             emitted_dest = settings_page.combo_choice_records(dest_records, combos_nav)
             self.assertFalse(any("scaling" in r["id"] for r in emitted_dest))
             self.assertEqual(dest_records[0]["itemCount"], 1)
+
+            # Transition timeout when dest_marker never appears must raise core.Incomplete.
+            page_state.update({"cur": parent_content, "clicked": False, "polls": 0})
+            timeout_combos = {}
+            timeout_scene = settings_page.page_scene(
+                "system-1-display-advanced",
+                "Advanced display",
+                "ms-settings:display",
+                dest_marker="Never appears",
+                after_open=_delayed_nav,
+                root_fn=lambda _ctx, _s: page_state["cur"],
+                combos_out=timeout_combos,
+            )
+            with self.assertRaises(core.Incomplete):
+                timeout_scene["open"](DelayedNavCtx([parent_content]))
+            self.assertEqual(timeout_combos, {})
 
             # 10. skip_subtrees prunes ENVIRONMENT_LISTS containers so per-app ComboBoxes are never collected.
             env_list = FakeEl(

@@ -107,6 +107,6 @@ SCENES = [
     sp.page_scene("network-advanced", "Advanced network settings", "ms-settings:network-advancedsettings",
                   marker="Advanced sharing settings"),
     sp.page_scene("network-advanced-sharing", "Advanced sharing settings", "ms-settings:network-advancedsettings",
-                  marker="Advanced sharing settings", after_open=_open_advanced_sharing,
-                  root_fn=lambda ctx, _s: sp.content(ctx)),
+                  marker="Advanced sharing settings", dest_marker="Private networks",
+                  after_open=_open_advanced_sharing, root_fn=lambda ctx, _s: sp.content(ctx)),
 ]
