@@ -134,7 +134,7 @@ title: "TODO-08 -- Automation Hardening (Skill / Hook / MCP / Codex Integration)
 | ⭐  |  82   |   §82   | The runner's start and boot recovery are crash-safe                                              | TODO-11 §15                |  [x]   |
 | ⭐  |  83   |   §83   | A later commit stales only the passes whose files it changes                                     | §77                        |  [ ]   |
 | ⭐  |  87   |   §87   | Every heartbeat probe is bounded by the tick                                                     | TODO-12 §6                 |  [ ]   |
-| ⭐  |  88   |   §88   | Section 82's open findings                                                                       | §82                        |  [ ]   |
+| ⭐  |  88   |   §88   | Runner start: agy session binding and deadline propagation                                       | §82                        |  [ ]   |
 | ⭐  |  89   |   §89   | The control-plane suites pass when run from inside the run                                       | --                         |  [ ]   |
 | ⭐  |  90   |   §90   | The guards parse each command once, from a small lexer module                                    | §47                        |  [x]   |
 | ⭐  |  96   |   §96   | A batched round reviews each section's own changes only                                          | §77                        |  [ ]   |
@@ -1916,7 +1916,7 @@ Found by [TODO-11 §15](TODO-11-lanes-and-integration.md#15-single-transaction-l
 > **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_one_session_run.py` (143 pass, also as a script); the lane suites `test_lane_stop_recovery.py` and `test_lane_lifecycle.py` pass
 
 > **Verified:** 2026-12-01 | commit `c9dee99f4` | 4/4 items | under pytest from a shell outside the run, `test_one_session_run.py`, `test_lane_stop_recovery.py` and `test_lane_lifecycle.py` pass with the FIFO probe regression included (and with `test_four_lanes.py`, 339 pass); inside the run the lane refusal fails them by design ([§89](#89-the-control-plane-suites-pass-when-run-from-inside-the-run))
-> **Quality reviewed:** 2026-12-01 | Codex: plan 1, round 19, performance 2, completion 1 (23 passes: pass_cap 20 plus closing_cap 3) | rounds 1 to 19 were fixed with regressions; the second performance pass's P1 (the lane-map probe could hang on a FIFO) fixed in `c9dee99f4` | open, filed in [§88](#88-section-82s-open-findings): round 20's four findings, the second performance pass's six P2s, the completion pass's heartbeat-stop gap (its P1 and other two P2s are already items there), and the round owed on the last fixes
+> **Quality reviewed:** 2026-12-01 | Codex: plan 1, round 19, performance 2, completion 1 (23 passes: pass_cap 20 plus closing_cap 3) | rounds 1 to 19 were fixed with regressions; the second performance pass's P1 (the lane-map probe could hang on a FIFO) fixed in `c9dee99f4` | open, filed in [§88](#88-runner-start-agy-session-binding-and-deadline-propagation): round 20's four findings, the second performance pass's six P2s, the completion pass's heartbeat-stop gap (its P1 and other two P2s are already items there), and the round owed on the last fixes
 
 > **Notes:** the start, the stop and the boot resume journal their intent in `.claude/state/run-op` before acting, so the next command that takes the runner lock finishes or rolls back an interrupted one. The lane-map probe in `run_main_engine_claude` reads the map through `lanes.working_map` within the run's remaining time, so a FIFO or a stalled map cannot hang the runner lock (performance pass 2's P1). The pass cap was reached; the open performance and completion findings are filed in section 88.
 
@@ -1953,7 +1953,7 @@ Found while stamping [§77](#77-convergent-review-the-scope-shrinks-and-p3-no-lo
 
 **Test checkpoint:** with a tmux server that stops answering, and with a supervisor that hangs, a tick ends by its deadline, restarts nothing and logs the probe as unknown; `test_one_session_run.py` passes in both modes.
 
-## 88. Section 82's open findings
+## 88. Runner start: agy session binding and deadline propagation
 
 > **Spawned-by:** section 82 (review)
 > **User impact:** a fresh Antigravity start whose session-start hook writes its conversation after the start commits can lose that conversation to a host crash, so boot opens a new one; and a lane command whose runner call ran out of time inside a session probe reads it as a failure, not a timeout.

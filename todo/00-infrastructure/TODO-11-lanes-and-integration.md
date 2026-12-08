@@ -18,44 +18,44 @@ title: "TODO-11 -- Lanes and Integration"
 
 ## Implementation Order
 
-| ⭐  | Order | Section | Deliverable                                                                | Depends On                                | Status |
-| --- | :---: | :-----: | -------------------------------------------------------------------------- | ----------------------------------------- | :----: |
-| ⭐  |   1   |   §1    | Two engines, one gate set: the lane policy                                 | --                                        |  [x]   |
-| ⭐  |   2   |   §2    | The lane map and the commit check                                          | §1                                        |  [x]   |
-| ⭐  |   3   |   §3    | Section claims on origin                                                   | §2                                        |  [/]   |
-| ⭐  |   4   |   §4    | One push queue for every lane                                              | §2                                        |  [/]   |
-| ⭐  |   5   |   §5    | Extra lanes stay light                                                     | §4                                        |  [/]   |
-| ⭐  |   6   |   §6    | The lane command and the userland lane                                     | §3, §4, §5                                |  [/]   |
-| ⭐  |   7   |   §7    | The run knows its lanes                                                    | §6                                        |  [/]   |
-| ⭐  |   8   |   §8    | The Neon driver and its task queue                                         | §6                                        |  [/]   |
-| ⭐  |   9   |   §9    | No lane fault is silent                                                    | §6, §8                                    |  [/]   |
-| ⭐  |  10   |   §10   | Desktop shortcuts for the lanes                                            | §6                                        |  [/]   |
-| ⭐  |  11   |   §11   | Ready UI surfaces go to Neon                                               | §8                                        |  [/]   |
-| ⭐  |  12   |   §12   | Lanes pilot                                                                | §7, §9, §10                               |  [/]   |
-| ⭐  |  13   |   §13   | A lane's ship is judged by its Astra receipt                               | §2                                        |  [/]   |
-| ⭐  |  14   |   §14   | Four-lane Antigravity workflow and parallel test runner                    | §2                                        |  [x]   |
-| ⭐  |  15   |   §15   | Single-transaction lane lifecycle redesign                                 | §14                                       |  [x]   |
-| ⭐  |  16   |   §16   | The Claude Orchestrator switch: the runner on main, three agy worker lanes | §15, TODO-08 §77, TODO-12 §3, TODO-08 §82 |  [ ]   |
-| ⭐  |  17   |   §17   | The lane lifecycle's recurring costs                                       | §15                                       |  [ ]   |
-| ⭐  |  18   |   §18   | Review receipts bind to the diff, and workers run the whole chain          | §16                                       |  [x]   |
-| ⭐  |  19   |   §19   | Integration checks follow the paths a batch touches                        | --                                        |  [x]   |
-| ⭐  |  20   |   §20   | The scripted integrator's shadow cycle                                     | §18, §19, TODO-12 §5                      |  [x]   |
-| ⭐  |  21   |   §21   | The runner hands integration to the integrator                             | §24                                       |  [ ]   |
-| ⭐  |  22   |   §22   | Section 18's open findings, and the passes that read its last fixes        | §18                                       |  [ ]   |
-| ⭐  |  23   |   §23   | Section 19's open findings                                                 | §19                                       |  [ ]   |
-| ⭐  |  24   |   §24   | The scripted integrator lands live batches                                 | §28                                       |  [x]   |
-| ⭐  |  25   |   §25   | The integrator names a red batch's culprit and starts with the lanes       | §24, TODO-12 §8                           |  [ ]   |
-| ⭐  |  26   |   §26   | Section 20's open findings: the stopped chain and the closing passes       | §20                                       |  [x]   |
-| ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                 | §20                                       |  [x]   |
-| ⭐  |  28   |   §28   | The integrator builds stamped live candidates                              | §27                                       |  [x]   |
-| ⭐  |  29   |   §29   | Section 26's open findings -- 5 left when its review chain stopped         | §26, §27                                  |  [x]   |
-| ⭐  |  30   |   §30   | Section 27's open findings -- 13 left when its review chain stopped        | §27                                       |  [x]   |
-| ⭐  |  31   |   §31   | Section 29's open findings -- 2 left when its review chain stopped         | §29                                       |  [ ]   |
-| ⭐  |  32   |   §32   | Section 30's open findings -- 3 left when its tip-hold class reopened      | §30                                       |  [ ]   |
-| ⭐  |  33   |   §33   | Section 28's open findings -- 11 left at the review cap                    | §28                                       |  [x]   |
-| ⭐  |  34   |   §34   | Section 24's open findings -- 8 left when its landing classes reopened     | §24                                       |  [ ]   |
-| ⭐  |  35   |   §35   | Section 24's performance findings -- 8 left at the review cap              | §24                                       |  [ ]   |
-| ⭐  |  36   |   §36   | Section 33's open findings -- 2 left when its review chain stopped         | §33                                       |  [ ]   |
+| ⭐  | Order | Section | Deliverable                                                                                                             | Depends On                                | Status |
+| --- | :---: | :-----: | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | :----: |
+| ⭐  |   1   |   §1    | Two engines, one gate set: the lane policy                                                                              | --                                        |  [x]   |
+| ⭐  |   2   |   §2    | The lane map and the commit check                                                                                       | §1                                        |  [x]   |
+| ⭐  |   3   |   §3    | Section claims on origin                                                                                                | §2                                        |  [/]   |
+| ⭐  |   4   |   §4    | One push queue for every lane                                                                                           | §2                                        |  [/]   |
+| ⭐  |   5   |   §5    | Extra lanes stay light                                                                                                  | §4                                        |  [/]   |
+| ⭐  |   6   |   §6    | The lane command and the userland lane                                                                                  | §3, §4, §5                                |  [/]   |
+| ⭐  |   7   |   §7    | The run knows its lanes                                                                                                 | §6                                        |  [/]   |
+| ⭐  |   8   |   §8    | The Neon driver and its task queue                                                                                      | §6                                        |  [/]   |
+| ⭐  |   9   |   §9    | No lane fault is silent                                                                                                 | §6, §8                                    |  [/]   |
+| ⭐  |  10   |   §10   | Desktop shortcuts for the lanes                                                                                         | §6                                        |  [/]   |
+| ⭐  |  11   |   §11   | Ready UI surfaces go to Neon                                                                                            | §8                                        |  [/]   |
+| ⭐  |  12   |   §12   | Lanes pilot                                                                                                             | §7, §9, §10                               |  [/]   |
+| ⭐  |  13   |   §13   | A lane's ship is judged by its Astra receipt                                                                            | §2                                        |  [/]   |
+| ⭐  |  14   |   §14   | Four-lane Antigravity workflow and parallel test runner                                                                 | §2                                        |  [x]   |
+| ⭐  |  15   |   §15   | Single-transaction lane lifecycle redesign                                                                              | §14                                       |  [x]   |
+| ⭐  |  16   |   §16   | The Claude Orchestrator switch: the runner on main, three agy worker lanes                                              | §15, TODO-08 §77, TODO-12 §3, TODO-08 §82 |  [ ]   |
+| ⭐  |  17   |   §17   | The lane lifecycle's recurring costs                                                                                    | §15                                       |  [ ]   |
+| ⭐  |  18   |   §18   | Review receipts bind to the diff, and workers run the whole chain                                                       | §16                                       |  [x]   |
+| ⭐  |  19   |   §19   | Integration checks follow the paths a batch touches                                                                     | --                                        |  [x]   |
+| ⭐  |  20   |   §20   | The scripted integrator's shadow cycle                                                                                  | §18, §19, TODO-12 §5                      |  [x]   |
+| ⭐  |  21   |   §21   | The runner hands integration to the integrator                                                                          | §24                                       |  [ ]   |
+| ⭐  |  22   |   §22   | Receipt binding and worker handoff: transcript, lock and manifest fixes                                                 | §18                                       |  [ ]   |
+| ⭐  |  23   |   §23   | Integration check scope: path equivalence, stalled checks and guest locks                                               | §19                                       |  [ ]   |
+| ⭐  |  24   |   §24   | The scripted integrator lands live batches                                                                              | §28                                       |  [x]   |
+| ⭐  |  25   |   §25   | The integrator names a red batch's culprit and starts with the lanes                                                    | §24, TODO-12 §8                           |  [ ]   |
+| ⭐  |  26   |   §26   | Shadow cycle: Git config isolation and rollback reporting                                                               | §20                                       |  [x]   |
+| ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                                                              | §20                                       |  [x]   |
+| ⭐  |  28   |   §28   | The integrator builds stamped live candidates                                                                           | §27                                       |  [x]   |
+| ⭐  |  29   |   §29   | Shadow report: landing survival check and rollback detection -- 5 left when its review chain stopped                    | §26, §27                                  |  [x]   |
+| ⭐  |  30   |   §30   | Lane bus: stale calls must not overwrite newer landing receipts -- 13 left when its review chain stopped                | §27                                       |  [x]   |
+| ⭐  |  31   |   §31   | Shadow report: bounded line alignment -- 2 left when its review chain stopped                                           | §29                                       |  [ ]   |
+| ⭐  |  32   |   §32   | Integrator checkout: symbolic targets and Git metadata trust -- 3 left when its tip-hold class reopened                 | §30                                       |  [ ]   |
+| ⭐  |  33   |   §33   | Live candidates: ambiguous handoff records and stamp cost -- 11 left at the review cap                                  | §28                                       |  [x]   |
+| ⭐  |  34   |   §34   | Scripted integrator: interrupted returns, rollback classing and push target -- 8 left when its landing classes reopened | §24                                       |  [ ]   |
+| ⭐  |  35   |   §35   | Scripted integrator: rollback and polling performance -- 8 left at the review cap                                       | §24                                       |  [ ]   |
+| ⭐  |  36   |   §36   | Live candidates: Git read failures and deadline misclassification -- 2 left when its review chain stopped               | §33                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -380,7 +380,7 @@ Found by [§15](#15-single-transaction-lane-lifecycle-redesign)'s first performa
 > - Canonical doc: [the scripted integrator design](../../docs/specs/2026-12-02-scripted-integrator-design.md) part 1; worker steps in `docs/infrastructure/lane-prompts/worker.md`.
 > - Scope: a moved diff does not prove its interaction with code that landed after the worker's base; the integration build and tests own that.
 > **Verified:** 2026-12-04 | commit `99bacc5c4` | 8/8 items | `test_four_lanes.py` (the seven lane-stop tests refuse inside the run by design), `test_launch_evidence.py` 109, `test_review_pin.py`, `test_three_pass_gate.py`, `test_review_spawn.py`, `test_lanes.py` 251 and `test_commit_gate_script_lines.py` pass; every fix since round 7 red-checked
-> **Quality reviewed:** 2026-12-04 | Codex: plan 1, round 19, performance 2, completion 1 (23 passes: pass_cap 20 plus closing_cap 3) | every round and performance finding fixed with a regression; the failed-read and moved-checkout classes were closed by one mechanism each (strict git reads, `review_pin._located`) | open, filed in [§22](#22-section-18s-open-findings-and-the-passes-that-read-its-last-fixes): the completion pass's four P2, the performance pass on the final candidate, and a round over the unread fixes
+> **Quality reviewed:** 2026-12-04 | Codex: plan 1, round 19, performance 2, completion 1 (23 passes: pass_cap 20 plus closing_cap 3) | every round and performance finding fixed with a regression; the failed-read and moved-checkout classes were closed by one mechanism each (strict git reads, `review_pin._located`) | open, filed in [§22](#22-receipt-binding-and-worker-handoff-transcript-lock-and-manifest-fixes): the completion pass's four P2, the performance pass on the final candidate, and a round over the unread fixes
 
 -> XREF: [§16](#16-the-claude-orchestrator-switch-the-runner-on-main-three-agy-worker-lanes) (item: "At each section boundary (push green, next section not started) the runner integrates finished worker branches from `lane_bus`")
 
@@ -455,7 +455,7 @@ Found by [§15](#15-single-transaction-lane-lifecycle-redesign)'s first performa
 > - Rule: a path a tier's check runs classifies at that tier or higher, so a change to a checker never skips its own check.
 > - Downstream: [§20](#20-the-scripted-integrators-shadow-cycle) runs `verify_tier.py --run` over each batch.
 > **Verified:** 2026-12-04 | commit `3484e487e` | 55/55 items | `test_verify_tier.py` 66, `test_receipts.py`, `test_review_spawn.py`, `test_format_md_tables.py` and the review-gate suites pass (607); a full suite and a smoke are VALID on the candidate's inputs; a docs-tier `verify_tier.py --run` passes lint, site and plan; every fix red-checked
-> **Quality reviewed:** 2026-12-04 | Codex: plan 2, round 18, performance 1, completion 1 (22 passes; the reconciliation was refused, see §23) | every round, performance and completion P1/P2 fixed with a regression; the receipt flavor, the poll's guest liveness and the budgeted check group were each closed by one mechanism | open, filed in [§23](#23-section-19s-open-findings): three performance P2, three P3, the owed reconciliation, and the dirty-generated-files receipt gap
+> **Quality reviewed:** 2026-12-04 | Codex: plan 2, round 18, performance 1, completion 1 (22 passes; the reconciliation was refused, see §23) | every round, performance and completion P1/P2 fixed with a regression; the receipt flavor, the poll's guest liveness and the budgeted check group were each closed by one mechanism | open, filed in [§23](#23-integration-check-scope-path-equivalence-stalled-checks-and-guest-locks): three performance P2, three P3, the owed reconciliation, and the dirty-generated-files receipt gap
 
 -> XREF: [TODO-08 §62](TODO-08-automation-hardening.md#62-review-depth-per-path) (item: "The deep set is every tier above `standard` in the pin's `[schedule.effort]`, never a second path list")
 
@@ -637,7 +637,7 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
   - The common-dir lookup keeps the lane module's 10-second cap under the clock (`test_the_common_dir_lookup_keeps_its_short_limit`).
 - [x] Closing performance pass at `966186978` (one P1), fixed for an interrupt after git starts
   - Ctrl-C or SIGTERM ends and reaps the running git group before the cycle lock is released (`test_an_interrupted_git_call_ends_its_group_before_unwinding`, `test_a_sigterm_unwinds_and_ends_the_running_git_group`).
-  - The reconciliation at `fa8d0f6bb` found a cancellation during git startup still escapes; it is open in [§26](#26-section-20s-open-findings).
+  - The reconciliation at `fa8d0f6bb` found a cancellation during git startup still escapes; it is open in [§26](#26-shadow-cycle-git-config-isolation-and-rollback-reporting).
 
 - [x] [plan-delivery] A FIFO in place of the ledger hangs the integrator
   - P1, completion pass at `8750e79f9`, `scripts/overnight/integrate.py:693-698`
@@ -646,7 +646,7 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
 - [x] [plan-delivery] A post-landing revert still counts toward the ten agreements
   - P2, completion pass at `8750e79f9`, `scripts/overnight/integrate.py:782-790`
   - Recommendation: Feed post-landing revert evidence into the report, using the recorded integration commits and a pinned main tip or a durable runner outcome. Test nine agreements plus one landed-then-reverted handoff and require the report to fail.
-  - Fixed in part: a landing whose integration commits a `git revert` on the fetched main undoes counts as rolled back (the reconciliation's open rollback findings are in [§26](#26-section-20s-open-findings)), and no fetched main makes the record unreadable (`test_a_landing_reverted_on_main_fails_the_record`, `test_reverts_are_read_from_the_fetched_main`).
+  - Fixed in part: a landing whose integration commits a `git revert` on the fetched main undoes counts as rolled back (the reconciliation's open rollback findings are in [§26](#26-shadow-cycle-git-config-isolation-and-rollback-reporting)), and no fetched main makes the record unreadable (`test_a_landing_reverted_on_main_fails_the_record`, `test_reverts_are_read_from_the_fetched_main`).
 - [x] [plan-delivery] The three-handoff checkpoint bypasses the bus it claims to exercise
   - P3, completion pass at `8750e79f9`, `scripts/overnight/tests/test_integrate.py:128-138`
   - Recommendation: Store the three ready handoffs and one non-ready control on the fixture bus, invoke the `cycle` entry point, and assert the emitted verdicts, unchanged bus records and unchanged remote tip. Keep the deterministic check runner for this test.
@@ -659,10 +659,10 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
 > **Notes:**
 > - Shipped: `scripts/overnight/integrate.py` runs a shadow cycle over ready handoffs in a sandboxed worktree, records land, reject and fail verdicts in an all-or-nothing ledger, and compares them with what the runner did; it never writes the bus or pushes.
 > - Rule: one candidate clock bounds every git call and check of a candidate; a git call runs in its own process group, which is ended on a timeout, an interrupt or SIGTERM.
-> - Downstream: [§24](#24-the-scripted-integrator-lands-live-batches) lands live batches once the record passes; [§26](#26-section-20s-open-findings) holds the closing passes' open findings.
+> - Downstream: [§24](#24-the-scripted-integrator-lands-live-batches) lands live batches once the record passes; [§26](#26-shadow-cycle-git-config-isolation-and-rollback-reporting) holds the closing passes' open findings.
 
 > **Verified:** 2026-12-05 | commit `fa8d0f6bb` | 46/46 items | `test_integrate.py`, `test_verify_tier.py` and `test_artifact_robustness.py` 154 passed | `scripts/overnight/tests/run-all.sh` 119 of 122 files ok: two failed on a TODO cache the run itself staled and pass on a rebuilt one, and `test_one_session_run.py` failed because the suite passed the live run's `RUN_MAIN_LOCK` into its fixtures; the suite's env scrub now drops it (`test_session_env_scrub.py`), and the file passes three runs in three | ruff clean | every fix mutation-checked red
-> **Quality reviewed:** 2026-12-05 | Codex manifest receipts: plan 26, round 8, performance 12, completion 4, reconciliation 2; round cap 20 reached, closing passes: performance at `966186978`, completion at `8750e79f9`, reconciliation at `fa8d0f6bb` | every round, performance and completion P1/P2 fixed with a regression | the reconciliation at `fa8d0f6bb` ended P1 and its five findings (git-startup cancellation, four rollback-record gaps) are open in [§26](#26-section-20s-open-findings)
+> **Quality reviewed:** 2026-12-05 | Codex manifest receipts: plan 26, round 8, performance 12, completion 4, reconciliation 2; round cap 20 reached, closing passes: performance at `966186978`, completion at `8750e79f9`, reconciliation at `fa8d0f6bb` | every round, performance and completion P1/P2 fixed with a regression | the reconciliation at `fa8d0f6bb` ended P1 and its five findings (git-startup cancellation, four rollback-record gaps) are open in [§26](#26-shadow-cycle-git-config-isolation-and-rollback-reporting)
 
 ## 21. The runner hands integration to the integrator
 
@@ -677,7 +677,7 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
 
 **Test checkpoint:** with a fake live integrator and two ready handoffs, one ordinary and one routed to main, the sequencer's integration step takes only the routed one and leaves the other for the integrator, and a runner push waits while the integrator holds the lock.
 
-## 22. Section 18's open findings, and the passes that read its last fixes
+## 22. Receipt binding and worker handoff: transcript, lock and manifest fixes
 
 > **Spawned-by:** section 18 (review)
 
@@ -720,7 +720,7 @@ Section 18 (Review receipts bind to the diff, and workers run the whole chain) r
 
 ---
 
-## 23. Section 19's open findings
+## 23. Integration check scope: path equivalence, stalled checks and guest locks
 
 > **Spawned-by:** section 19 (review)
 
@@ -795,7 +795,7 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 
 > **Spawned-by:** section 20 (split)
 > **User impact:** until the integrator lands handoffs itself, the runner still integrates them one at a time at its own section boundary.
-> **Follow-up:** the round passes' open findings are filed in [section 34](#34-section-24s-open-findings) (-> XREF: §34) and the performance pass's in [section 35](#35-section-24s-performance-findings) (-> XREF: §35).
+> **Follow-up:** the round passes' open findings are filed in [section 34](#34-scripted-integrator-interrupted-returns-rollback-classing-and-push-target) (-> XREF: §34) and the performance pass's in [section 35](#35-scripted-integrator-rollback-and-polling-performance) (-> XREF: §35).
 
 - [x] The batch pushes once under a push lock in the lane bus directory; a non-fast-forward rejection rebuilds the candidate, at most three times
 - [x] Green CI marks every handoff in the batch landed; red CI reverts the batch in one commit and returns its handoffs to `ready`, landed one at a time next
@@ -940,7 +940,7 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 > - A rollback tool that never settles holds the rollback for the watcher; a host git timeout crashes the cycle and the next one retries it.
 
 > **Verified:** 2026-12-08 | commit `b787dd0c5` | 42/42 items | the four integrator suites 399 passed; `test_lane_lifecycle.py` 81 passed under the harness environment; the control-plane gate 125 of 125 files ok on each commit | ruff clean | every fix mutation-checked red
-> **Quality reviewed:** 2026-12-08 | Codex manifest receipts: plan 18, round 16, performance 10, completion 2, reconciliation 2; round cap 20 reached, closing passes: performance at `ff88baa1f` (P2, fixed in `8763e8d71`), performance at `8763e8d71` (P2, fixed in `b787dd0c5`), performance at `b787dd0c5` approved with no findings | the last round at `aaf2b9dc7` ended P1; its four findings and the reconciliation pass's three were fixed with regressions, and since no later pass reread them they are filed open in [section 35](#35-section-24s-performance-findings) with their fix commits, beside the earlier ones there and in [section 34](#34-section-24s-open-findings)
+> **Quality reviewed:** 2026-12-08 | Codex manifest receipts: plan 18, round 16, performance 10, completion 2, reconciliation 2; round cap 20 reached, closing passes: performance at `ff88baa1f` (P2, fixed in `8763e8d71`), performance at `8763e8d71` (P2, fixed in `b787dd0c5`), performance at `b787dd0c5` approved with no findings | the last round at `aaf2b9dc7` ended P1; its four findings and the reconciliation pass's three were fixed with regressions, and since no later pass reread them they are filed open in [section 35](#35-scripted-integrator-rollback-and-polling-performance) with their fix commits, beside the earlier ones there and in [section 34](#34-scripted-integrator-interrupted-returns-rollback-classing-and-push-target)
 
 ## 25. The integrator names a red batch's culprit and starts with the lanes
 
@@ -953,7 +953,7 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 - [ ] Commit: `"overnight: the integrator names a red batch's culprit and starts with the lanes"`
 
 **Test checkpoint:** with a fixture judge naming the failing handoff, a red batch of three is isolated in one verify run; a fixture lane start with a live runner starts one integrator in shadow, and a second start does not start another.
-## 26. Section 20's open findings
+## 26. Shadow cycle: Git config isolation and rollback reporting
 
 > **Spawned-by:** section 20 (review)
 
@@ -1053,10 +1053,10 @@ Section 20 (The scripted integrator's shadow cycle) stopped its review chain (th
 
 > **Notes:**
 > - Shipped: a cancelled cycle ends its git process group before releasing the lock; the report pins one fetched tip, reads landings off the cycle lock under one 600 s clock that starts at the tip read, and judges each landing per path: pick by pick, generated files left out, composed between the outside changes git history places between two picks of the path; an unreadable or timed-out landing is its own unresolved row, and every `adapted` landing mode the bus writes counts as adapted.
-> - Downstream: [§29](#29-section-26s-open-findings) replaces the record's own landing inference with the bus's survival check once [§27](#27-the-lane-bus-serves-an-integrator-checkout) gives it `--main-ref`.
+> - Downstream: [§29](#29-shadow-report-landing-survival-check-and-rollback-detection) replaces the record's own landing inference with the bus's survival check once [§27](#27-the-lane-bus-serves-an-integrator-checkout) gives it `--main-ref`.
 
 > **Verified:** 2026-12-05 | commit `d5b7e0e9e` | 20/20 items | `test_integrate.py`, `test_verify_tier.py` and `test_artifact_robustness.py` 196 passed; `test_four_lanes.py` 72, `test_lane_landing_bytes.py` and `test_lane_bus_scoped_receipt.py` 21 passed after the `lane_bus._commit_patch_id` deadline | ruff clean | every fix mutation-checked red
-> **Quality reviewed:** 2026-12-05 | Codex manifest receipts: plan 2, round 10, performance 18, completion 4, reconciliation 12 | the round chain was stopped by the spiral detector after round 3 and its four findings are in [§29](#29-section-26s-open-findings) | a late plan pass (its survival-check requirement moved to §29), performance clean and reconciliation clean at `d5b7e0e9e`; every completion, reconciliation, performance and plan P1/P2 fixed with a regression
+> **Quality reviewed:** 2026-12-05 | Codex manifest receipts: plan 2, round 10, performance 18, completion 4, reconciliation 12 | the round chain was stopped by the spiral detector after round 3 and its four findings are in [§29](#29-shadow-report-landing-survival-check-and-rollback-detection) | a late plan pass (its survival-check requirement moved to §29), performance clean and reconciliation clean at `d5b7e0e9e`; every completion, reconciliation, performance and plan P1/P2 fixed with a regression
 
 ## 27. The lane bus serves an integrator checkout
 
@@ -1164,10 +1164,10 @@ Implements the bus half of [§24](#24-the-scripted-integrator-lands-live-batches
 
 > **Notes:**
 > - Shipped: begin, record, import, rollback-begin, done and reject serve the integrator's own checkout (`--tree`, `--attempt`, `--base`); every attempt-taking verb is bound to its attempt at its first read and again at its final lock, and a stale call exits 67 having written nothing; requeue and defer write their intent with the archived attempt first and the reaper finishes them; a CI rollback is proven by R sitting directly on T with B's exact bytes and modes, and after R any net change to a path the batch or a recorded pick touched keeps the claim with main; `landing_commits` holds one main-side copy per worker commit in main's order; patch identities are computed once per process, and a proven batch is not hashed again.
-> - Downstream: [§30](#30-section-27s-open-findings) holds the review chain's residue (attempt binding on terminal recovery and the rollback replay, all closed, and a P3 duplicate path scan, closed in §30 on 2026-12-05 by reading the batch's liveness once); [§28](#28-the-integrator-builds-stamped-live-candidates) drives these verbs from the integrator.
+> - Downstream: [§30](#30-lane-bus-stale-calls-must-not-overwrite-newer-landing-receipts) holds the review chain's residue (attempt binding on terminal recovery and the rollback replay, all closed, and a P3 duplicate path scan, closed in §30 on 2026-12-05 by reading the batch's liveness once); [§28](#28-the-integrator-builds-stamped-live-candidates) drives these verbs from the integrator.
 
 > **Verified:** 2026-12-05 | commit `44781d8d5` | 21/21 items | `test_lane_bus_integrator.py` 56 cases, `test_four_lanes.py`, `test_lane_landing_bytes.py`, `test_lane_bus_scoped_receipt.py` and `test_integrate.py`: 269 passed together | ruff clean | every fix mutation-checked red
-> **Quality reviewed:** 2026-12-05 | Codex manifest rows: plan 4, round 12, performance 20, completion 2, reconciliation 10 | the round chain was stopped by the spiral detector after round 3; its findings and the later reconciliation findings are in [§30](#30-section-27s-open-findings), every one fixed with a regression except one P3 (the duplicate path scan, since closed in §30 on 2026-12-05) | the content re-merge was replaced by a path check after two waves (Q110) | performance and reconciliation clean at `44781d8d5`
+> **Quality reviewed:** 2026-12-05 | Codex manifest rows: plan 4, round 12, performance 20, completion 2, reconciliation 10 | the round chain was stopped by the spiral detector after round 3; its findings and the later reconciliation findings are in [§30](#30-lane-bus-stale-calls-must-not-overwrite-newer-landing-receipts), every one fixed with a regression except one P3 (the duplicate path scan, since closed in §30 on 2026-12-05) | the content re-merge was replaced by a path check after two waves (Q110) | performance and reconciliation clean at `44781d8d5`
 
 ## 28. The integrator builds stamped live candidates
 
@@ -1323,20 +1323,20 @@ Implements the build half of [§24](#24-the-scripted-integrator-lands-live-batch
 > - Shipped: `integrate.py build` assembles each member once on a stamped candidate (begin, pick, record, import, stamp, plan sync and the candidate's own commit gates in the check sandbox, then the count refresh), journals every disposition before the bus is asked, and settles any member from its record after a timeout.
 > - Redesigned twice: recovery reads one rule (`journal_step`) after the spiral stop, and the disposition-timeout class (performance passes 2 to 8) was replaced by journaled dispositions that a restart replays.
 > - Bounded: the TODO read (8 MiB), the journal (1 MiB), tool output (4 MiB) and every git, bus and tool call by the candidate clock; the staged TODO is compared by index entry, never read back.
-> - Downstream: [§33](#33-section-28s-open-findings) holds the eleven findings whose fixes no pass re-read, and [§24](#24-the-scripted-integrator-lands-live-batches) pushes what this section builds.
+> - Downstream: [§33](#33-live-candidates-ambiguous-handoff-records-and-stamp-cost) holds the eleven findings whose fixes no pass re-read, and [§24](#24-the-scripted-integrator-lands-live-batches) pushes what this section builds.
 
 > **Verified:** 2026-12-05 | commit `3127225b6` | 31/31 items here, 11 filed in §33 | `test_integrate.py`, `test_integrate_live.py` and `test_lane_bus_integrator.py` 327 passed; post-commit hook suites 47 | ruff clean | every fix mutation-checked red
-> **Quality reviewed:** 2026-12-05 | Codex manifest rows: plan 6, round 3, performance 12, completion 1, reconciliation 1 (23, the cap and its 3 closing passes) | the round chain was stopped by the spiral detector on the ambiguous-record class and redesigned once (`journal_step`); performance passes 2 to 8 reopened the disposition-timeout class until it was replaced by journaled dispositions (pass 6), and pass 12 approved `ce33007ed`; the completion findings were fixed and the reconciliation pass at `ce33007ed` returned four P2s, fixed at `3127225b6` with no pass left to re-read them, so they and the two last-round findings fixed at `d9616a136` without a later round are filed in [§33](#33-section-28s-open-findings) as owed reviews
+> **Quality reviewed:** 2026-12-05 | Codex manifest rows: plan 6, round 3, performance 12, completion 1, reconciliation 1 (23, the cap and its 3 closing passes) | the round chain was stopped by the spiral detector on the ambiguous-record class and redesigned once (`journal_step`); performance passes 2 to 8 reopened the disposition-timeout class until it was replaced by journaled dispositions (pass 6), and pass 12 approved `ce33007ed`; the completion findings were fixed and the reconciliation pass at `ce33007ed` returned four P2s, fixed at `3127225b6` with no pass left to re-read them, so they and the two last-round findings fixed at `d9616a136` without a later round are filed in [§33](#33-live-candidates-ambiguous-handoff-records-and-stamp-cost) as owed reviews
 
 ---
 
-## 29. Section 26's open findings
+## 29. Shadow report: landing survival check and rollback detection
 
 > **Spawned-by:** section 26 (review)
 
 > **User impact:** the shadow record infers each landing's outcome from content with its own rules, narrowed in `bb501aed4` without a round reading them; until the bus's survival check replaces them, a landing they misjudge can still pass or block the trial.
 
-Section 26 (Section 20's open findings) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case. The four stopped-round findings (execute bit, reused pathname, repeated patches, unreadable blob) were answered in `bb501aed4` (tests named on each), but two rounds in a row found the class again in the record's own inference (`_path_state`, `_worker_copies` in `scripts/overnight/integrate.py`), so the fix here replaces that inference rather than adding cases.
+Section 26 (Shadow cycle: Git config isolation and rollback reporting) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case. The four stopped-round findings (execute bit, reused pathname, repeated patches, unreadable blob) were answered in `bb501aed4` (tests named on each), but two rounds in a row found the class again in the record's own inference (`_path_state`, `_worker_copies` in `scripts/overnight/integrate.py`), so the fix here replaces that inference rather than adding cases.
 
 - [x] The record judges each observed landing with the bus's own survival check against the pinned fetched tip (section 27's `--main-ref`), replacing `_path_state` and `_worker_copies`
   - One rule for whether a landing stands, shared by `integrate-done` and the record; its undecided outcomes stay per-handoff unresolved rows. The four stopped-round items below are its regressions; the item after this one is a requirement the late plan pass at `1ab7cf451` set for the check itself, with no implementation yet.
@@ -1418,12 +1418,12 @@ Section 26 (Section 20's open findings) stopped its review chain (the spiral det
 > **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_integrate.py`, with the bus suites `test_lane_bus_integrator.py`, `test_four_lanes.py`, `test_lane_landing_bytes.py` and `test_lane_bus_scoped_receipt.py` beside it in `scripts/overnight/tests/run-all.sh`.
 > **Notes:**
 > - Shipped: the shadow record judges every observed landing with `lane_bus._landing_stands`, the check `integrate-done` runs, on the snapshot of the fetched main: it stands when the check passes, is undone when every path of its change is back (for an adapted landing, each path its own landing commits touched, read from before the first to after the last of them), and is undecided otherwise with the reason; a failed read (`lane_bus.ReadError`) is never evidence and every evidence blob is read whole; one deadline bounds every bus git call (`lane_bus.git_deadline`); entries are read once per revision and commit path sets once per commit.
-> - Downstream: [§31](#31-section-29s-open-findings) holds the line alignment class the spiral detector stopped on (a bounded diff for both callers, replacing the size cap and the trims).
+> - Downstream: [§31](#31-shadow-report-bounded-line-alignment) holds the line alignment class the spiral detector stopped on (a bounded diff for both callers, replacing the size cap and the trims).
 > **Verified:** 2026-12-05 | commit `2e1009c4e` | 17/17 items | `test_integrate.py` 144 passed; `test_lane_bus_integrator.py` and `test_lane_bus_scoped_receipt.py` 62, `test_four_lanes.py` and `test_lane_landing_bytes.py` 87 | ruff clean | every fix mutation-checked red (29 mutations)
-> **Quality reviewed:** 2026-12-05 | Codex manifest rows: plan 2, round 6, performance 8, completion 2, reconciliation 2 | the round chain was stopped by the spiral detector after round 3 on the alignment class, filed in [§31](#31-section-29s-open-findings) with the two later performance findings of that class | every other finding fixed with a regression; the completion and reconciliation gaps (all in the adapted-landing evidence class, closed by reading the handoff's own landing commits) were fixed in the same cycle at `fbe5ce35d` and `2e1009c4e` and not re-reviewed, so no pass read `2e1009c4e`
+> **Quality reviewed:** 2026-12-05 | Codex manifest rows: plan 2, round 6, performance 8, completion 2, reconciliation 2 | the round chain was stopped by the spiral detector after round 3 on the alignment class, filed in [§31](#31-shadow-report-bounded-line-alignment) with the two later performance findings of that class | every other finding fixed with a regression; the completion and reconciliation gaps (all in the adapted-landing evidence class, closed by reading the handoff's own landing commits) were fixed in the same cycle at `fbe5ce35d` and `2e1009c4e` and not re-reviewed, so no pass read `2e1009c4e`
 ---
 
-## 30. Section 27's open findings
+## 30. Lane bus: stale calls must not overwrite newer landing receipts
 
 > **Spawned-by:** section 27 (review)
 
@@ -1574,20 +1574,20 @@ Section 27 (The lane bus serves an integrator checkout) stopped its review chain
 > **Notes:**
 > - Shipped: every attempt-taking terminal verb reads stale (67) when its attempt ended, whatever else failed for it (a refusal, a git timeout, a git launch failure); done decides its final lock from the locked record first, so a landing another caller of the same attempt recorded is announced from its receipt or returned unchanged; reject proves a rolled-back batch once with pinned commit IDs; reject, done and rollback-begin read main's tip again under their final lock within 2 s and hold git's lock on that ref until their records are written; an interrupted rejection keeps its own stage, reason and artifact; import checks the caller's attempt before the pending requeue and the state.
 > - Rejected: finishing an interrupted claim transfer does not re-check main, because the rejection's decision point is its handoff write, made under the held tip (the reason is on the item).
-> - Downstream: [§32](#32-section-30s-open-findings) holds the tip-hold class the reconciliation chain kept reopening (a symbolic target that passes the suffix check, a checkout that returns between reads, an enclosing checkout).
+> - Downstream: [§32](#32-integrator-checkout-symbolic-targets-and-git-metadata-trust) holds the tip-hold class the reconciliation chain kept reopening (a symbolic target that passes the suffix check, a checkout that returns between reads, an enclosing checkout).
 
 > **Verified:** 2026-12-05 | commit `3ece4ea5b` | 39/39 items here, 3 moved to §32 | `test_lane_bus_integrator.py` and `test_lane_bus_scoped_receipt.py` 97 passed, `test_four_lanes.py` and `test_lane_landing_bytes.py` 87, `test_integrate.py` 144 | ruff clean | every fix mutation-checked red
-> **Quality reviewed:** 2026-12-05 | Codex manifest rows: plan 2, round 12, performance 4, completion 2, reconciliation 6 | the round chain was stopped by the spiral detector after round 5 on the same-attempt done class, which was then redesigned once (done decides its final lock from the record); performance pass 2 approved `3c40acd50` with one P3, fixed; the completion pass and two reconciliation passes were fixed in the same cycle; the third reconciliation pass, at `3ece4ea5b`, reopened the tip-hold class a third time, so its three P2s are filed in [§32](#32-section-30s-open-findings) under the watcher's steer and not fixed here
+> **Quality reviewed:** 2026-12-05 | Codex manifest rows: plan 2, round 12, performance 4, completion 2, reconciliation 6 | the round chain was stopped by the spiral detector after round 5 on the same-attempt done class, which was then redesigned once (done decides its final lock from the record); performance pass 2 approved `3c40acd50` with one P3, fixed; the completion pass and two reconciliation passes were fixed in the same cycle; the third reconciliation pass, at `3ece4ea5b`, reopened the tip-hold class a third time, so its three P2s are filed in [§32](#32-integrator-checkout-symbolic-targets-and-git-metadata-trust) under the watcher's steer and not fixed here
 
 ---
 
-## 31. Section 29's open findings
+## 31. Shadow report: bounded line alignment
 
 > **Spawned-by:** section 29 (review)
 
 > **User impact:** The report's alignment cap blocks rollback recovery, and the other findings below, stay in the shipped code until this section lands.
 
-Section 29 (Section 26's open findings) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+Section 29 (Shadow report: landing survival check and rollback detection) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
 - [x] The report's alignment cap blocks rollback recovery
   - P2, round pass at `0ee375d70`, `scripts/lane_bus.py:2798-2802`
@@ -1602,13 +1602,13 @@ Section 29 (Section 26's open findings) stopped its review chain (the spiral det
 
 ---
 
-## 32. Section 30's open findings
+## 32. Integrator checkout: symbolic targets and Git metadata trust
 
 > **Spawned-by:** section 30 (review)
 
 > **User impact:** A symbolic main ref can still be retargeted while a terminal verb writes its decision, and the other findings below, stay in the shipped code until this section lands.
 
-Section 30 (Section 27's open findings) reopened its tip-hold class a third time in its last reconciliation pass at `3ece4ea5b`; under the watcher's steer the findings are filed here rather than given another redesign pass. Fix them as one change: bind every final tip read and hold to the checkout's own git directory and to the exact ref the caller named, not case by case.
+Section 30 (Lane bus: stale calls must not overwrite newer landing receipts) reopened its tip-hold class a third time in its last reconciliation pass at `3ece4ea5b`; under the watcher's steer the findings are filed here rather than given another redesign pass. Fix them as one change: bind every final tip read and hold to the checkout's own git directory and to the exact ref the caller named, not case by case.
 
 - [ ] A symbolic target can pass the suffix check
   - P2, reconciliation pass at `3ece4ea5b`, `scripts/lane_bus.py:2727-2732`
@@ -1619,7 +1619,7 @@ Section 30 (Section 27's open findings) reopened its tip-hold class a third time
 - [ ] The final Git read can silently switch to an enclosing checkout
   - P2, reconciliation pass at `3ece4ea5b`, `scripts/lane_bus.py:2720-2724`
   - Recommendation: Bind the final tip read and hold to the intended checkout's Git directory so missing metadata fails closed. Add a nested-clone regression with equal main tips and verify that disappearance leaves both records intact.
-## 33. Section 28's open findings
+## 33. Live candidates: ambiguous handoff records and stamp cost
 
 > **Spawned-by:** section 28 (review)
 
@@ -1707,12 +1707,12 @@ Section 28 (The integrator builds stamped live candidates) stopped its review ch
 
 > **Notes:**
 > - Built on lane-6 (handoff `5f6e2c34a9`, head `e8b91da4c`) and integrated on main as 11 picks ending `295ec1837`; the two importer items parked for main were finished in `bd4d40ced`.
-> - Downstream: [§36](#36-section-33s-open-findings) holds the two findings left when the chain stopped.
+> - Downstream: [§36](#36-live-candidates-git-read-failures-and-deadline-misclassification) holds the two findings left when the chain stopped.
 
 > **Verified:** 2026-12-09 | commits `295ec1837` (lane-6 picks) and `bd4d40ced` (importer rows) | 18/18 items | `test_integrate_live.py` + `test_lane_bus_integrator.py` 226 passed; the importer-rows regression red on the previous `lane_bus.py` | ruff clean
 > **Quality reviewed:** 2026-12-09 | Codex manifest rows imported from lane-6: plan (P1, fixed in the build), performance P3, completion P2 (both findings fixed in `e8b91da4c`), reconciliation P3 | stopped chain: the remaining two findings are §36
 
-## 34. Section 24's open findings
+## 34. Scripted integrator: interrupted returns, rollback classing and push target
 
 > **Spawned-by:** section 24 (review)
 
@@ -1746,7 +1746,7 @@ Section 24 (The scripted integrator lands live batches) ran its second round pas
   - Fix: stop the real requeue after its intent and claim writes, resume with unchanged, revived-pick and revived-stamp tips, and assert the handoff, claim, lease and held record.
 
 
-## 35. Section 24's performance findings
+## 35. Scripted integrator: rollback and polling performance
 
 > **Spawned-by:** section 24 (review)
 
@@ -1810,13 +1810,13 @@ Section 24 (The scripted integrator lands live batches) ran its performance pass
 
 ---
 
-## 36. Section 33's open findings
+## 36. Live candidates: Git read failures and deadline misclassification
 
 > **Spawned-by:** section 33 (review)
 
 > **User impact:** A failed Git read can reject a valid cherry-picked handoff, and the other findings below, stay in the shipped code until this section lands.
 
-Section 33 (Section 28's open findings) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+Section 33 (Live candidates: ambiguous handoff records and stamp cost) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
 - [ ] A failed Git read can reject a valid cherry-picked handoff
   - P2, round pass at `0d27b9371`, `scripts/overnight/integrate.py:2037-2045`

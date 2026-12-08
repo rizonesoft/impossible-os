@@ -43,7 +43,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T08 §77` | Convergent review: the scope shrinks and P3 no longer holds the stamp                                                 | none        |    11 |
 | [x]  | `D00 T08 §82` | The runner's start and boot recovery are crash-safe                                                                   | none        |     5 |
 | [ ]  | `D00 T08 §87` | Every heartbeat probe is bounded by the tick                                                                          | none        |     3 |
-| [ ]  | `D00 T08 §88` | Section 82's open findings                                                                                            | none        |     9 |
+| [ ]  | `D00 T08 §88` | Runner start: agy session binding and deadline propagation                                                            | none        |     9 |
 | [ ]  | `D00 T08 §60` | Review receipts are written atomically                                                                                | none        |     4 |
 | [ ]  | `D00 T08 §61` | A P2 comes with a failing test                                                                                        | none        |     3 |
 | [ ]  | `D00 T08 §62` | Review depth per path                                                                                                 | none        |     4 |
@@ -397,8 +397,8 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T11 §17` | The lane lifecycle's recurring costs                                                                                  | none        |    12 |
 | [x]  | `D00 T11 §18` | Review receipts bind to the diff, and workers run the whole chain                                                     | none        |     8 |
 | [x]  | `D00 T11 §19` | Integration checks follow the paths a batch touches                                                                   | none        |    55 |
-| [ ]  | `D00 T11 §22` | Section 18's open findings, and the passes that read its last fixes                                                   | none        |    13 |
-| [ ]  | `D00 T11 §23` | Section 19's open findings                                                                                            | none        |    22 |
+| [ ]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes                                               | none        |    13 |
+| [ ]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks                                             | none        |    22 |
 | [ ]  | `D00 T12 §1`  | A repeated finding dispatches a redesign pass                                                                         | none        |     2 |
 | [x]  | `D00 T12 §2`  | Smart mechanics: dispatcher gates and the judge uses                                                                  | operator    |    15 |
 | [x]  | `D00 T12 §3`  | The stateless spiral detector and section 2's missing passes                                                          | none        |     7 |
@@ -408,20 +408,20 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T12 §6`  | Spiral detector: closing review passes                                                                                | none        |     3 |
 | [ ]  | `D00 T12 §7`  | Spiral detector: heartbeat round and plan passes still owed                                                           | attended    |    13 |
 | [ ]  | `D00 T12 §8`  | Each judge use names its key and its providers                                                                        | none        |    10 |
-| [x]  | `D00 T11 §26` | Section 20's open findings                                                                                            | none        |    20 |
+| [x]  | `D00 T11 §26` | Shadow cycle: Git config isolation and rollback reporting                                                             | none        |    20 |
 | [x]  | `D00 T11 §27` | The lane bus serves an integrator checkout                                                                            | none        |    21 |
 | [x]  | `D00 T11 §28` | The integrator builds stamped live candidates                                                                         | none        |    31 |
 | [x]  | `D00 T11 §24` | The scripted integrator lands live batches                                                                            | none        |    42 |
 | [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                                                        | none        |     4 |
 | [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                                                  | none        |     3 |
-| [x]  | `D00 T11 §29` | Section 26's open findings                                                                                            | none        |    17 |
-| [x]  | `D00 T11 §30` | Section 27's open findings                                                                                            | none        |    39 |
-| [ ]  | `D00 T11 §31` | Section 29's open findings                                                                                            | none        |     2 |
-| [ ]  | `D00 T11 §32` | Section 30's open findings                                                                                            | none        |     3 |
-| [x]  | `D00 T11 §33` | Section 28's open findings                                                                                            | none        |    18 |
-| [ ]  | `D00 T11 §34` | Section 24's open findings                                                                                            | none        |     8 |
-| [ ]  | `D00 T11 §35` | Section 24's performance findings                                                                                     | none        |    15 |
-| [ ]  | `D00 T11 §36` | Section 33's open findings                                                                                            | none        |     2 |
+| [x]  | `D00 T11 §29` | Shadow report: landing survival check and rollback detection                                                          | none        |    17 |
+| [x]  | `D00 T11 §30` | Lane bus: stale calls must not overwrite newer landing receipts                                                       | none        |    39 |
+| [ ]  | `D00 T11 §31` | Shadow report: bounded line alignment                                                                                 | none        |     2 |
+| [ ]  | `D00 T11 §32` | Integrator checkout: symbolic targets and Git metadata trust                                                          | none        |     3 |
+| [x]  | `D00 T11 §33` | Live candidates: ambiguous handoff records and stamp cost                                                             | none        |    18 |
+| [ ]  | `D00 T11 §34` | Scripted integrator: interrupted returns, rollback classing and push target                                           | none        |     8 |
+| [ ]  | `D00 T11 §35` | Scripted integrator: rollback and polling performance                                                                 | none        |    15 |
+| [ ]  | `D00 T11 §36` | Live candidates: Git read failures and deadline misclassification                                                     | none        |     2 |
 | [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                                                   | none        |    40 |
 | [ ]  | `D00 T12 §10` | Spiral detector threshold: rebase, redesign and legacy stop handling                                                  | none        |     9 |
 | [ ]  | `D00 T14 §1`  | bosun-srv: Ubuntu Server install and tailnet join                                                                     | operator    |     5 |

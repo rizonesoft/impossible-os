@@ -27,18 +27,19 @@ The remote runner and remote lanes, the Azure reference VM for lane 8, then the 
 
 The runner hands integration over and the integrator starts with the lanes, its open review follow-ups are closed, then it runs its shadow trial and goes live.
 
-| Done | Section       | Deliverable                                                          | Needs | Items |
-| :--: | ------------- | -------------------------------------------------------------------- | ----- | ----: |
-| [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                       | none  |     4 |
-| [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes | none  |     3 |
-| [ ]  | `D00 T11 §22` | Section 18's open findings, and the passes that read its last fixes  | none  |    13 |
-| [ ]  | `D00 T11 §23` | Section 19's open findings                                           | none  |    22 |
-| [ ]  | `D00 T11 §31` | Section 29's open findings                                           | none  |     2 |
-| [ ]  | `D00 T11 §32` | Section 30's open findings                                           | none  |     3 |
-| [x]  | `D00 T11 §33` | Section 28's open findings                                           | none  |    18 |
-| [ ]  | `D00 T11 §34` | Section 24's open findings                                           | none  |     8 |
-| [ ]  | `D00 T11 §35` | Section 24's performance findings                                    | none  |    15 |
-| [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                 | none  |     4 |
+| Done | Section       | Deliverable                                                                 | Needs | Items |
+| :--: | ------------- | --------------------------------------------------------------------------- | ----- | ----: |
+| [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                              | none  |     4 |
+| [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes        | none  |     3 |
+| [ ]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes     | none  |    13 |
+| [ ]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks   | none  |    22 |
+| [ ]  | `D00 T11 §31` | Shadow report: bounded line alignment                                       | none  |     2 |
+| [ ]  | `D00 T11 §32` | Integrator checkout: symbolic targets and Git metadata trust                | none  |     3 |
+| [x]  | `D00 T11 §33` | Live candidates: ambiguous handoff records and stamp cost                   | none  |    18 |
+| [ ]  | `D00 T11 §34` | Scripted integrator: interrupted returns, rollback classing and push target | none  |     8 |
+| [ ]  | `D00 T11 §35` | Scripted integrator: rollback and polling performance                       | none  |    15 |
+| [ ]  | `D00 T11 §36` | Live candidates: Git read failures and deadline misclassification           | none  |     2 |
+| [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                        | none  |     4 |
 
 ## 4. Smart mechanics
 
