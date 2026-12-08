@@ -68,6 +68,7 @@ MANIFEST = "scripts/overnight/control-plane-manifest.txt"
 BASE_REF = "refs/integrator/base"
 
 
+GATE_STARTED = "integrator-gate-started"   # the sandboxed shell's first line, just before it becomes the hook
 REBUILDS = "rebuilds.json"      # per handoff: the rebuilds its batch spent, until that batch pushes or gives up
 
 
@@ -1557,24 +1558,26 @@ class Live(Cycle):
         (self.state / JOURNAL).unlink()
         log(self.state, f"reconciled attempt {attempt}: {len(j['members'])} member(s) returned")
 
-    def _rebuilds(self) -> dict[str, int] | None:
-        """The per-handoff rebuild record: {} when there is none, None when it cannot be read."""
+    def _rebuilds(self) -> dict[str, int]:
+        """The per-handoff rebuild record, {} when there is none. Unreadable, it is refused like a damaged journal:
+        no handoff's count can be known, and guessing would reset or cap the wrong ones."""
+        path = self.state / REBUILDS
         try:
-            d = json.loads((self.state / REBUILDS).read_text())
+            d = json.loads(path.read_text())
             return {str(k): int(v) for k, v in d.items()}
         except FileNotFoundError:
             return {}
-        except (OSError, ValueError, TypeError, AttributeError):
-            return None
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            raise Refused(f"the rebuild record {path} is unreadable ({exc}); it needs a person") from None
 
     def _spent(self, ids) -> int:
-        """The most rebuilds any of these handoffs' batches spent; the whole budget when the record is unreadable."""
+        """The most rebuilds any of these handoffs' batches spent."""
         d = self._rebuilds()
-        return PUSH_TRIES if d is None else max((d.get(str(i), 0) for i in ids), default=0)
+        return max((d.get(str(i), 0) for i in ids), default=0)
 
     def _set_rebuilds(self, ids, tries: int | None) -> None:
         """Record `tries` for these handoffs (None clears them), durably and before anything that could stop."""
-        d = self._rebuilds() or {}                 # an unreadable record is replaced, its handoffs already capped
+        d = self._rebuilds()
         keys = {str(i) for i in ids}
         new = {k: v for k, v in d.items() if k not in keys} | ({k: tries for k in keys} if tries else {})
         if new == d and (self.state / REBUILDS).exists() == bool(new):
@@ -2162,6 +2165,14 @@ def stamp_marks(text: str, section: str) -> tuple | None:
         return None
 
 
+def _landing_ids(j: dict) -> list[str]:
+    """The handoffs the journaled candidate carries (`landing`); every member when an older journal has none."""
+    ids = j.get("landing")
+    if not isinstance(ids, list):
+        ids = [m.get("id") for m in j.get("members") or [] if isinstance(m, dict)]
+    return [str(i) for i in ids if i]
+
+
 def class_picks(repo: Path, picks: list[str], tip: str, detail: dict | None = None) -> str:
     """"live", "reverted" or "mixed": what the fetched tip holds of a member's recorded picks, each pick's own
     change judged path by path (a path is undone when the tip holds what it held before the pick, or the pick's
@@ -2429,7 +2440,10 @@ class Lander(Live):
                 box.insert(1, "--unshare-pid")
             # No destination URL reaches candidate code (a URL can carry a credential), and none is needed: with
             # an empty destination the dash check scans exactly remote..sha, the commits this push publishes.
-            argv = check_env() + box + ["sh", "-c", 'exec "$1" origin "" < "$2"', "sh", str(pre), name]
+            # The marker is printed by the shell that then becomes the hook: output without it means the sandbox
+            # never started the hook, a host failure that says nothing about the candidate.
+            argv = check_env() + box + ["sh", "-c", f'echo {GATE_STARTED}; exec "$1" origin "" < "$2"', "sh",
+                                        str(pre), name]
             try:
                 r = run_capped(argv, self.wt, PUSH_SECS)
             except (subprocess.TimeoutExpired, ToolUnsettled) as exc:
@@ -2439,7 +2453,10 @@ class Lander(Live):
                 return f"pre-push did not settle: {exc}"
         finally:
             Path(name).unlink(missing_ok=True)
-        return None if r.returncode == 0 else f"pre-push exited {r.returncode}\n{r.stdout}{r.stderr}"
+        head, _, rest = (r.stdout or "").partition("\n")
+        if head != GATE_STARTED:
+            raise Refused(f"the pre-push gate did not start (exit {r.returncode}): {(r.stdout or '')[-400:]}")
+        return None if r.returncode == 0 else f"pre-push exited {r.returncode}\n{rest}{r.stderr}"
 
     def _one_destination(self) -> None:
         """Refused unless origin pushes to exactly the one URL it fetches from. Every landing decision reads the
@@ -2542,7 +2559,7 @@ class Lander(Live):
     def _clear_pushed(self, j: dict) -> None:
         """A pushed batch's rebuild budget is spent or not: either way it no longer applies to its handoffs."""
         if (self.state / REBUILDS).exists():
-            self._set_rebuilds([m.get("id") for m in j.get("members") or [] if isinstance(m, dict)], None)
+            self._set_rebuilds(_landing_ids(j), None)
 
     def _gate_refused(self, j: dict, text: str) -> dict:
         """The pre-push gates refused the batch: nothing was published. A batch goes back to be built one at a
@@ -2565,8 +2582,13 @@ class Lander(Live):
         """Main moved under the batch: its members go back and the same handoffs are built on the new tip, at most
         PUSH_TRIES times."""
         members = self._members(j)
-        ids = [str(m.get("id")) for m in j.get("members") or [] if isinstance(m, dict) and m.get("id")]
-        tries = max(int(j.get("pushes") or 0), self._spent(ids)) + 1
+        ids = _landing_ids(j)                      # the candidate's handoffs; one left out never spent a push
+        tries = j.get("rebuild_to")
+        if not isinstance(tries, int):
+            # Decided once and journaled first: a replay of this returning journal makes the same decision.
+            tries = max(int(j.get("pushes") or 0), self._spent(ids)) + 1
+            j = dict(j, rebuild_to=tries)
+            write_journal(self.state, j)
         # Recorded per handoff before the journal goes: a stop anywhere until the next build journals it, or a
         # different batch built first, leaves the count where the next build of these handoffs reads it.
         self._set_rebuilds(ids, tries if tries <= PUSH_TRIES else None)
@@ -2878,7 +2900,7 @@ class Lander(Live):
         try:
             cls, stamp = self.outcome(dict(h, id=hid), j, tip)
         except _Undecided as exc:
-            return f"held: {exc}"
+            return self._still_held(rec, hid, f"undecided on {tip[:12]}: {exc}")
         owed = rec.get("owed")
         held = f"picks {cls}, stamp {stamp} on {tip[:12]}"
         try:

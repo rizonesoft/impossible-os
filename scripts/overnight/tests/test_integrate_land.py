@@ -889,3 +889,73 @@ def test_a_refused_settlement_keeps_the_held_record_current(landing, monkeypatch
     assert "the bus is locked" in again["rechecked"][hid]
     held = json.loads((landing["state_i"] / "held" / f"{hid}.json").read_text())
     assert held["pick_classes"]["picks"] == {pick: "live"} and "the bus is locked" in held["why"]
+
+
+def test_a_replayed_return_makes_the_same_rebuild_decision(landing, monkeypatch):
+    hid = worker(landing, "lane-1", "int k(void) { return 7; }\n", "rp1")
+    lander(landing, FakeCI()).build(ready(landing))
+    _main_commit(landing["primary"], "docs/runner.md", "# runner\n")
+    git(landing["primary"], "push", "-q", "origin", "main")
+    (landing["state_i"] / integrate.REBUILDS).write_text(json.dumps({hid: 2}))   # two rebuilds already spent
+    real_retire, seen, real = integrate.Lander._retire, [], integrate.write_journal
+
+    def stop_before_retiring(self, j, why):
+        raise lv.Killed()                             # after the ledger write, before the journal goes
+    monkeypatch.setattr(integrate.Lander, "_retire", stop_before_retiring)
+    with pytest.raises(lv.Killed):
+        lander(landing, FakeCI()).land(ready(landing))
+    monkeypatch.setattr(integrate.Lander, "_retire", real_retire)
+    monkeypatch.setattr(integrate, "write_journal", lambda state, j: (seen.append(dict(j)), real(state, j)))
+    out = lander(landing, FakeCI()).land(ready(landing))
+    assert "gave_up" not in out and [j for j in seen if j.get("phase") == "building"][0]["pushes"] == 3
+
+
+def test_a_push_clears_only_the_candidates_own_rebuild_counts(landing):
+    lan = lander(landing, FakeCI())
+    landing["state_i"].mkdir(parents=True, exist_ok=True)
+    (landing["state_i"] / integrate.REBUILDS).write_text(json.dumps({"a": 2, "b": 1}))
+    lan._clear_pushed({"members": [{"id": "a"}, {"id": "b"}], "landing": ["b"]})   # a was left out of it
+    assert json.loads((landing["state_i"] / integrate.REBUILDS).read_text()) == {"a": 2}
+
+
+def test_an_unreadable_rebuild_record_is_refused_not_reset(landing):
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "ur1")
+    landing["state_i"].mkdir(parents=True, exist_ok=True)
+    (landing["state_i"] / integrate.REBUILDS).write_text("{not json")
+    with pytest.raises(integrate.Refused, match="rebuild record"):
+        lander(landing, FakeCI()).land(ready(landing))
+    assert (landing["state_i"] / integrate.REBUILDS).read_text() == "{not json"
+    with pytest.raises(integrate.Refused, match="rebuild record"):
+        lander(landing, FakeCI())._set_rebuilds(["someone"], None)
+
+
+def test_a_gate_that_never_starts_leaves_a_solo_candidate_to_push_again(landing):
+    (landing["stamp_hooks"] / "pre-push").write_text("#!/bin/sh\nexit 0\n")
+    (landing["stamp_hooks"] / "pre-push").chmod(0o755)
+    hid = worker(landing, "lane-1", "int k(void) { return 7; }\n", "gs1")
+    lander(landing, FakeCI()).build(ready(landing))
+    broken = lander(landing, FakeCI())
+    broken.sandbox = ["false"]                        # the sandbox launcher fails before any hook runs
+    with pytest.raises(integrate.Refused, match="did not start"):
+        broken.land(ready(landing))
+    assert journal(landing)["phase"] == "built" and handoffs(landing)[hid]["state"] == "integrating"
+
+
+def test_an_undecided_recheck_records_its_reason_for_the_watcher(landing, monkeypatch):
+    hid = worker(landing, "lane-1", "int k(void) { return 7; }\n", "ud1")
+    ci = FakeCI("green")
+    lander(landing, ci).land(ready(landing))
+    git(landing["primary"], "fetch", "-q", "origin", "main")
+    git(landing["primary"], "-c", "core.hooksPath=/dev/null", "merge", "-q", "--ff-only", "origin/main")
+    pick = handoffs(landing)[hid]["integrated_shas"][0]
+    git(landing["primary"], "-c", "core.hooksPath=/dev/null", "revert", "--no-edit", pick)
+    git(landing["primary"], "push", "-q", "origin", "main")
+    lander(landing, ci).land(ready(landing))
+
+    def undecided(self, h, j, tip):
+        self.pick_classes[str(h["id"])] = {"tip": tip, "picks": {pick: "live"}}
+        raise integrate._Undecided("the TODO on that tip cannot be read")
+    monkeypatch.setattr(integrate.Lander, "outcome", undecided)
+    lander(landing, FakeCI()).land(None)
+    held = json.loads((landing["state_i"] / "held" / f"{hid}.json").read_text())
+    assert "cannot be read" in held["why"] and held["pick_classes"]["picks"] == {pick: "live"}

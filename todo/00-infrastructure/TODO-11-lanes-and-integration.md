@@ -919,6 +919,9 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 - [x] The rebuild budget is recorded per handoff before a rebuild retires its journal, replacing the journal carry (round pass)
 - [x] A host git timeout before the pre-push hook runs leaves the batch built; only the hook's own run can refuse (round pass)
 - [x] A held record's reason is rewritten with its evidence, including when the bus refuses the settlement (round pass)
+- [x] A replayed return reuses its journaled rebuild decision; the ledger charges and clears only the candidate's handoffs (round pass)
+- [x] An unreadable rebuild record is refused for a person, never reset (round pass)
+- [x] A gate whose sandbox never starts the hook leaves the batch built; an undecided recheck records its reason (round pass)
 
 ## 25. The integrator names a red batch's culprit and starts with the lanes
 
