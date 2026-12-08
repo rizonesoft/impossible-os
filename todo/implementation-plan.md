@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1036 of 2892 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1036 of 2893 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -418,6 +418,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T11 §31` | Section 29's open findings                                                                                            | none        |     2 |
 | [ ]  | `D00 T11 §32` | Section 30's open findings                                                                                            | none        |     3 |
 | [ ]  | `D00 T11 §33` | Section 28's open findings                                                                                            | none        |    11 |
+| [ ]  | `D00 T11 §34` | Section 24's open findings                                                                                            | none        |     6 |
 | [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                                                   | none        |    40 |
 | [ ]  | `D00 T12 §10` | Section 5's open findings                                                                                             | none        |     9 |
 

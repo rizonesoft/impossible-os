@@ -29,7 +29,10 @@ dash_gate() {
 # repository what it holds. stdin is pre-push's own, one line per ref.
 dash_push_gate() {
     local rc=0
-    python3 "$REPO_ROOT/scripts/staged_dash_check.py" --push "${1:-}" || rc=$?
+    # The scripted integrator's host-listed refs of the push destination, for this check alone (pre-push
+    # takes them out of the environment before anything else runs).
+    python3 "$REPO_ROOT/scripts/staged_dash_check.py" --push "${1:-}" \
+        ${DASH_ADVERTISED_REFS:+--advertised "$DASH_ADVERTISED_REFS"} || rc=$?
     if [ "$rc" -eq 1 ]; then
         echo -e "\033[31m[pre-push] an outgoing commit adds a Unicode dash (above); amend it before pushing\033[0m"
         echo "  Opt-out (last resort): SKIP_DASH_CHECK=1 git push ..."

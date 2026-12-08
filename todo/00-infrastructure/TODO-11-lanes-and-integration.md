@@ -53,6 +53,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  31   |   §31   | Section 29's open findings -- 2 left when its review chain stopped         | §29                                       |  [ ]   |
 | ⭐  |  32   |   §32   | Section 30's open findings -- 3 left when its tip-hold class reopened      | §30                                       |  [ ]   |
 | ⭐  |  33   |   §33   | Section 28's open findings -- 11 left at the review cap                    | §28                                       |  [ ]   |
+| ⭐  |  34   |   §34   | Section 24's open findings -- 6 left when its landing classes reopened     | §24                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -789,6 +790,7 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 
 > **Spawned-by:** section 20 (split)
 > **User impact:** until the integrator lands handoffs itself, the runner still integrates them one at a time at its own section boundary.
+> **Follow-up:** the second round pass's open findings are filed in [section 34](#34-section-24s-open-findings) (-> XREF: §34).
 
 - [x] The batch pushes once under a push lock in the lane bus directory; a non-fast-forward rejection rebuilds the candidate, at most three times
 - [x] Green CI marks every handoff in the batch landed; red CI reverts the batch in one commit and returns its handoffs to `ready`, landed one at a time next
@@ -1632,6 +1634,34 @@ Section 28 (The integrator builds stamped live candidates) stopped its review ch
   - P2, reconciliation pass at `ce33007ed`, `scripts/overnight/integrate.py:1742-1746`
   - Recommendation: Capture the expected canonical Git entry for the host-written TODO before running candidate tools, using the same conversion rules as staging. Compare its mode and object ID after the gates, and cover a CRLF checkout.
   - Fixed in `3127225b6` (the host stages its stamp and compares the index entry); its review is owed.
+
+
+## 34. Section 24's open findings
+
+> **Spawned-by:** section 24 (review)
+
+> **User impact:** A worker's change that main already undid, or a batch that stopped while it was being returned, can still be held for a person, rejected on a tip that moved, or left half returned, so a lane waits on a decision the integrator could have made.
+
+Section 24 (The scripted integrator lands live batches) ran its second round pass at `79f7ae9b4` over the fixes for the first round's 19 findings. That pass reopened the landing-classification and return classes, so under the watcher's steer (a reopened class is filed, never re-reviewed) its open P2 and P3 findings are filed here. The P1 and the cheap P2s of that pass were fixed in section 24 itself.
+
+- [ ] A return that stopped between two bus writes is retired as finished
+  - P2, round pass at `79f7ae9b4`, `scripts/overnight/integrate.py` `_gate_refused`, `_rebuild`, `_return`
+  - Fix: judge each member with `journal_step` (archived intent, pending announcement, finished disposition) and retire the journal only once every bus write and notification is done.
+- [ ] A whole-member inverse beside an unrelated edit in the same file classes as mixed
+  - P2, round pass at `79f7ae9b4`, `scripts/overnight/integrate.py` `_member_undone`
+  - Fix: apply the composed member change in reverse to the tip in a private index and compare, as the bus rollback proof does; test A to B to C back to A with a runner edit elsewhere in the file.
+- [ ] A green member reverted by one combined commit is refused by the bus
+  - P2, round pass at `79f7ae9b4`, `scripts/overnight/integrate.py` `_reject_reverted`, `lane_bus.py` `integrate-reject`
+  - Fix: the bus verifies the composed member inverse and the missing stamp for a reverted rejection; test one combined revert with a second member waiting to complete.
+- [ ] A reverted or post-rollback rejection is not bound to the tip it was classed on
+  - P2, round pass at `79f7ae9b4`, `_reject_reverted`, `_owed`
+  - Fix: pass `--expect-tip` on both rejection paths, verify it under the bus ref hold, and class again when main moved; test a stamp-only revival between classing and rejecting.
+- [ ] A resumed land restores the candidate in the default worktree, not the attempt's
+  - P2, round pass at `79f7ae9b4`, `scripts/overnight/integrate.py` `push`, `Lander.__init__`
+  - Fix: record the attempt's worktree in the journal and use it for the reset, the gates and the terminal bus calls; test a build with `--worktree A` then a plain `land`.
+- [ ] No end-to-end test interrupts a post-rollback requeue and resumes it
+  - P3, round pass at `79f7ae9b4`, `scripts/overnight/tests/test_integrate_land.py`
+  - Fix: stop the real requeue after its intent and claim writes, resume with unchanged, revived-pick and revived-stamp tips, and assert the handoff, claim, lease and held record.
 
 ---
 

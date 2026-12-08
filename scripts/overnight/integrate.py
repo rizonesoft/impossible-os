@@ -2054,6 +2054,7 @@ RERUN_MAX = 3               # re-runs of a cancelled CI run on one commit
 ROLLBACK_TRIES = 3          # rollback pushes rebuilt on a newer tip
 CI_GRACE = 180              # seconds a workflow may take to show a run on the pushed commit (ci-wait's default)
 HELD = "held"               # held/<handoff>.json: a member whose outcome on main is not decided yet
+GATE_TAIL = 4000                             # the bytes of a gate refusal the journal keeps
 HOLD = "hold.json"          # a journal held for a person: no new batch starts until it is decided
 LOCK_POLL = 1.0
 LANDED_PHASES = ("pushing", "pushed", "rolling-back", "rolled-back")
@@ -2332,11 +2333,11 @@ class Lander(Live):
         pre = hooks / "pre-push"
         if not (pre.is_file() and os.access(pre, os.X_OK)):
             return None
-        url = git(self.repo, "remote", "get-url", "origin").stdout.strip()
+        url = git(self.repo, "remote", "get-url", "--push", "origin").stdout.strip()   # where _push writes
         zero = "0" * len(sha)
-        # The sandbox has no credential, so the gates cannot ask origin what it holds: the host lists it now and
-        # hands the gates that snapshot (PUSH_ADVERTISED_REFS, read by scripts/staged_dash_check.py).
-        listed = git(self.repo, "ls-remote", "origin", check=False, timeout=GIT_SECS)
+        # The sandbox has no credential, so the gates cannot ask the push destination what it holds: the host
+        # lists it now and hands that snapshot to the dash check alone (PUSH_ADVERTISED_REFS, see pre-push).
+        listed = git(self.repo, "ls-remote", "--end-of-options", url, check=False, timeout=GIT_SECS)
         if listed.returncode != 0:
             raise Refused(f"origin's refs could not be listed for the pre-push gates: {listed.stderr.strip()[-300:]}")
         out = self.state / "check-output"
@@ -2408,10 +2409,17 @@ class Lander(Live):
         if left is not None:
             return self._return(dict(j, phase="returning", returning={"kind": "back", "why": left}))
         if refused is not None:
-            return self._return(dict(j, phase="returning", returning={"kind": "gate", "why": refused}))
+            return self._return(dict(j, phase="returning", returning={"kind": "gate", "why": self._gate_log(refused)}))
         if moved is not None:
             return self._return(dict(j, phase="returning", returning={"kind": "rebuild", "why": moved}))
         return self._pushed(j, cand)
+
+    def _gate_log(self, out: str) -> str:
+        """A gate's refusal for the journal: the full transcript goes to a file beside it, the journal keeps a
+        bounded tail and that file's name (a transcript may exceed the journal's own size limit)."""
+        path = self.state / f"pre-push-refused-{self.attempt}.log"
+        path.write_text(out)
+        return f"{out[-GATE_TAIL:]} (full output: {path.name})" if len(out) > GATE_TAIL else out
 
     def _return(self, j: dict) -> dict:
         """The batch goes back without being published: the gates refused it, or main moved under it. Journaled
@@ -2496,8 +2504,13 @@ class Lander(Live):
         # The last round's requests, each with the run's attempt read before it was sent: one GitHub shows a
         # later attempt of was taken; one it does not was lost to a stop, and is sent again without a new count.
         asked = {int(k): v for k, v in (j.get("rerun_asked") or {}).items()}
-        lost = [rid for rid, before in asked.items()
-                if not (before is not None and (self.ci.attempt(rid) or 0) > before)]
+        # An attempt that cannot be read either side proves nothing, so it is never re-sent on that ground: only
+        # a run GitHub still shows at the attempt read before the request was lost.
+        lost = []
+        for rid, before in asked.items():
+            now = self.ci.attempt(rid) if before is not None else None
+            if now is not None and now <= before:
+                lost.append(rid)
         if lost:
             return self._send_reruns(j, {rid: asked[rid] for rid in lost}, count)
         if count >= RERUN_MAX:
@@ -2509,7 +2522,7 @@ class Lander(Live):
                 rid = int(newest["databaseId"])
                 want[rid] = self.ci.attempt(rid)
         # Counted, with each run and its attempt, before any request: a lost answer never runs a fourth.
-        j = dict(j, reruns=count + 1, rerun_asked={str(k): v for k, v in want.items()})
+        j = dict(j, reruns=count + 1, rerun_asked={str(k): v for k, v in want.items() if v is not None})
         write_journal(self.state, j)
         return self._send_reruns(j, want, count + 1)
 
@@ -2595,7 +2608,17 @@ class Lander(Live):
         if sync.returncode != 0:
             reset(self.repo, self.wt, tip)
             raise Refused(f"the plan sync refuses the rollback tree: {(sync.stdout + sync.stderr)[-400:]}")
-        git(self.wt, "add", "-u")                 # the plan, when the sync changed it
+        # The sync may change the plan and nothing else: any other tracked or new path refuses the rollback, so
+        # a tool on the restored tree can never put an unreviewed change into a commit pushed without gates.
+        # (the inverse itself is staged: only what the sync left in the worktree is judged)
+        rows = [x for x in git(self.wt, "status", "--porcelain=v1", "-z", "--untracked-files=all").stdout
+                .split("\0") if x and (x[1] != " " or x[:2] == "??")]
+        stray = [x[3:] for x in rows if x[3:] != PLAN]
+        if stray:
+            reset(self.repo, self.wt, tip)
+            raise Refused(f"the plan sync changed more than the plan on the rollback tree: {stray[:5]}")
+        if rows:
+            git(self.wt, "add", "--", PLAN)
         # The rollback restores bytes main already reviewed and published; holding main red behind the commit and
         # push gates is the larger harm (todo/answers.md Q116).
         git(self.wt, "-c", f"core.hooksPath={self.hooks}", "commit", "-q", "--no-verify", "-m", msg.strip())

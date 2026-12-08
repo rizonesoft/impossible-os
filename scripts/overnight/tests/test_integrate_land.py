@@ -501,3 +501,66 @@ def test_a_rollback_with_nothing_left_to_undo_holds_instead_of_failing_every_cyc
 
 
 PLAN_FILE = "todo/implementation-plan.md"
+
+
+def test_a_plan_sync_that_touches_another_file_holds_the_rollback_and_publishes_nothing(landing):
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "sp1")
+    sync = ("import pathlib, os\n"
+            "if os.path.exists('" + PLAN_FILE + "') or True:\n"
+            "    pathlib.Path('" + APP + "').write_text('rewritten by a tool\\n') "
+            "if pathlib.Path('" + SCHED + "').read_text().count('|  [x]     |') == 0 else None\n")
+    ci = FakeCI("red")
+
+    def mk():
+        return integrate.Lander(landing["primary"], landing["wt"], landing["state_i"], [], runner=lv.green,
+                                commit_hooks=landing["stamp_hooks"], plan_sync=[sys.executable, "-c", sync],
+                                today="2026-12-06", ci=ci)
+    pushed = mk().land(ready(landing))["pushed"]
+    out = mk().land(ready(landing))
+    assert "more than the plan" in out["held"] and origin_main(landing) == pushed
+
+
+def test_a_huge_gate_refusal_keeps_the_journal_readable_through_a_restart(landing, monkeypatch):
+    hooks = landing["stamp_hooks"]
+    (hooks / "pre-push").write_text("#!/bin/sh\nhead -c 2000000 /dev/zero | tr '\\\\0' x\nexit 1\n")
+    (hooks / "pre-push").chmod(0o755)
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "hg1")
+    worker(landing, "lane-2", "int u(void) { return 2; }\n", "hg2")
+    real = integrate.Lander._requeue
+    monkeypatch.setattr(integrate.Lander, "_requeue", lambda self, h, r: (_ for _ in ()).throw(lv.Killed()))
+    with pytest.raises(lv.Killed):
+        lander(landing, FakeCI()).land(ready(landing))
+    j = integrate.read_journal(landing["state_i"])
+    assert j["phase"] == "returning" and len(j["returning"]["why"]) < 5000
+    assert list(landing["state_i"].glob("pre-push-refused-*.log"))
+    monkeypatch.setattr(integrate.Lander, "_requeue", real)
+    lander(landing, FakeCI()).land(ready(landing))
+    assert all(h["state"] == "ready" for h in handoffs(landing).values())
+
+
+def test_the_gate_snapshot_lists_the_push_destination(landing, monkeypatch):
+    (landing["stamp_hooks"] / "pre-push").write_text("#!/bin/sh\nexit 0\n")
+    (landing["stamp_hooks"] / "pre-push").chmod(0o755)
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "pu1")
+    push_url = str(landing["origin"]) + "/."
+    git(landing["primary"], "config", "remote.origin.pushurl", push_url)
+    listed, real = [], integrate.git
+
+    def spy(cwd, *args, **kw):
+        if args[:1] == ("ls-remote",):
+            listed.append(args[-1])
+        return real(cwd, *args, **kw)
+    monkeypatch.setattr(integrate, "git", spy)
+    assert lander(landing, FakeCI()).land(ready(landing))["pushed"]
+    assert listed == [push_url]
+
+
+def test_an_unreadable_run_attempt_never_resends_a_rerun_outside_the_count(landing):
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "ua1")
+    ci = FakeCI("cancelled", "cancelled")
+    reads = iter([1])
+    ci.attempt = lambda rid: next(reads, None)       # read once before the request, unreadable after it
+    lander(landing, ci).land(ready(landing))
+    lander(landing, ci).land(ready(landing))
+    out = lander(landing, ci).land(ready(landing))
+    assert out["ci"] == "rerun" and journal(landing)["reruns"] == 2 and ci.reruns == [41, 41]
