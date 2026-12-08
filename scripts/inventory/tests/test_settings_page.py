@@ -981,6 +981,58 @@ class TestSettingsPageHelpers(unittest.TestCase):
             )
             self.assertNotIn("onedrive", json.dumps(dual_cap.records).lower())
             self.assertEqual(dual_cap.records[-1]["label"], "Other system tray icons list")
+
+            # 20. Account UserName child produces identical ID and neutral label across signed-in accounts.
+            def _acct_tree(username):
+                return {
+                    "name": "Settings",
+                    "controlType": "Window",
+                    "bounds": [0, 0, 1200, 800],
+                    "children": [
+                        {
+                            "name": f"{username} Local Account",
+                            "controlType": "Button",
+                            "automationId": settings_page.ACCOUNT_ID,
+                            "bounds": [10, 50, 280, 70],
+                            "children": [
+                                {"name": username, "controlType": "Text", "automationId": "UserName", "className": "TextBlock", "bounds": [90, 70, 80, 19]},
+                            ],
+                        },
+                    ],
+                }
+
+            acct_a = core_mod.walk(
+                core_mod.FixtureElement(_acct_tree("ref")),
+                surface="settings",
+                build="26300.9974",
+                profile="fhd-100",
+                session="console",
+                root_slug="frame",
+                root_label="Settings frame",
+                root_kind="surface",
+                identity=settings_page.IDENTITY,
+                values=settings_page.VALUES,
+                labels=settings_page.LABELS,
+                expand=False,
+            )
+            acct_b = core_mod.walk(
+                core_mod.FixtureElement(_acct_tree("alice")),
+                surface="settings",
+                build="26300.9974",
+                profile="fhd-100",
+                session="console",
+                root_slug="frame",
+                root_label="Settings frame",
+                root_kind="surface",
+                identity=settings_page.IDENTITY,
+                values=settings_page.VALUES,
+                labels=settings_page.LABELS,
+                expand=False,
+            )
+            self.assertEqual([r["id"] for r in acct_a.records], [r["id"] for r in acct_b.records])
+            self.assertEqual([r["label"] for r in acct_a.records], [r["label"] for r in acct_b.records])
+            self.assertEqual(acct_a.records[-1]["label"], "Signed-in user name")
+            self.assertNotIn("alice", json.dumps(acct_b.records).lower())
         finally:
             settings_page.user32 = orig_user32
             settings_page.time.sleep = orig_sleep

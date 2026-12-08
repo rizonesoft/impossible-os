@@ -107,6 +107,7 @@ ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_Display_ColorProfileSettingsTargetSelection_ComboBox"},
     {"automationId": "SystemSettings_Audio_OutputList_ComboBox"},
     {"automationId": "SystemSettings_Audio_InputList_ComboBox"},
+    {"automationIdPrefix": "SystemSettings_StorageSense_SaveLocations_", "controlType": "ComboBox"},
 ]
 
 # Hardware-independent roles for the selected monitor group and adapter text on Advanced display.
@@ -234,6 +235,10 @@ def _open_storage_spaces(ctx, win, content):
     _click_card(ctx, content, "Storage Spaces")
 
 
+def _open_storage_other_drives(ctx, win, content):
+    _click_card(ctx, content, "Storage used on other drives")
+
+
 SCENES = [
     sp.page_scene("system-1", "Display", "ms-settings:display", marker="Brightness & color", count=True,
                   combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
@@ -285,6 +290,12 @@ SCENES = [
     sp.page_scene("system-1-storage-spaces", "Storage Spaces", "ms-settings:storagesense", settle_extra=8,
                   dest_marker="Add a new Storage Pool", count=True, after_open=_open_storage_spaces,
                   root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+    sp.page_scene("system-1-storage-other-drives", "Storage used on other drives", "ms-settings:storagesense",
+                  settle_extra=8, dest_marker="Get help", after_open=_open_storage_other_drives,
+                  root_fn=lambda ctx, _s: sp.content(ctx), count=True, combos_out=_combos,
+                  skip_subtrees=ENVIRONMENT_LISTS),
+    sp.page_scene("system-1-save-locations", "Where new content is saved", "ms-settings:savelocations",
+                  count=True, combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-backup", "Backup options", "ms-settings:backup", count=True,
                   after_open=_mask_backup_title, combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS,
                   values=BACKUP_VALUES, labels=BACKUP_LABELS),

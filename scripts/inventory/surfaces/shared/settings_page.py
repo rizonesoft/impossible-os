@@ -85,6 +85,7 @@ MACHINE_VALUE_SPECS = [
 LABELS = [
     ({"automationId": CONTENT_ID}, "Page content"),
     ({"automationId": ACCOUNT_ID}, "Account"),
+    ({"automationId": "UserName", "parentAutomationId": ACCOUNT_ID}, "Signed-in user name"),
     ({"automationId": NAV_BACK_ID}, "Back"),
     ({"automationId": NAV_TOGGLE_ID}, "Open Navigation"),
     ({"className": "ExpanderToggleButton"}, "Show more settings"),
@@ -94,6 +95,7 @@ LABELS = [
 # Live or machine-specific elements whose text must never leak into IDs or labels.
 VALUES = [
     {"automationId": ACCOUNT_ID},
+    {"automationId": "UserName", "parentAutomationId": ACCOUNT_ID},
     {"automationId": "SystemSettings_Device_DiscoverableAs_DiscoverableAsTextBlock"},
     {"automationIdPrefix": "SystemSettings_PCSystem_DeviceName"},
     {"className": "TextBlock", "namePrefix": "\u200e"},

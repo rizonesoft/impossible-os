@@ -5136,8 +5136,8 @@
   "profile": "fhd-100",
   "width": 1920,
   "height": 1040,
-  "size": 201000,
-  "sha256": "0b814dc2356cc63684fd4807eaaad9a5eaf296af6b7a3b971dd58c4e3a579677"
+  "size": 200634,
+  "sha256": "f372d591d92fe3fc3ee3debfd9627247582cdde112b00446b75484e1ee47664c"
  },
  {
   "surface": "settings",
@@ -5157,7 +5157,7 @@
   "width": 720,
   "height": 820,
   "size": 77152,
-  "sha256": "f7a234f137f1285229bca62f2b0ca6a8b8c42a0e04d9457300b0c63569e0a05d"
+  "sha256": "131fd9ffea1b48eaa47e691f788ba7204b5722864090e52d739d5df7e8528255"
  },
  {
   "surface": "settings",
@@ -5426,8 +5426,8 @@
   "profile": "fhd-100",
   "width": 1920,
   "height": 1040,
-  "size": 201501,
-  "sha256": "6d80a0e8d554a4d57c08b15e2d8b71857cbec954149ca6f83001ae47dca03d70"
+  "size": 201563,
+  "sha256": "06f652bcecde2fb07471bfcfd08dde60d73ab103761e6569cce49dddaf4eb0a1"
  },
  {
   "surface": "settings",
@@ -5446,8 +5446,8 @@
   "profile": "fhd-100",
   "width": 1920,
   "height": 1040,
-  "size": 65144,
-  "sha256": "e08793459dc224fb33e89d57137bcb53e856a87203b90a5880cbc3a32fb4cb6a"
+  "size": 64788,
+  "sha256": "ca76b82a76df1c7978b63216997b03e7797ad918b46922025bac6b5f767d61a5"
  },
  {
   "surface": "settings",
@@ -5456,8 +5456,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 926,
-  "size": 41428,
-  "sha256": "81055342e4c0ee78456a60c8524a2fd448c00d901267f9b1f06a402f448e1d5a"
+  "size": 41433,
+  "sha256": "4e613ae9009cef912a4776182a349ce6a6758c035eb121234680fee5afb31ba6"
  },
  {
   "surface": "settings",
@@ -5496,8 +5496,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 747,
-  "size": 33996,
-  "sha256": "855de8531200c1c65c8ae74afcf26e381df3c7850e694b263a531735100d778c"
+  "size": 34004,
+  "sha256": "f5fb4f7f04cafb27b2ada7bec346a1317660c5b41a4754d80d6a2654f45f13a8"
  },
  {
   "surface": "settings",
@@ -5536,8 +5536,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 925,
-  "size": 50823,
-  "sha256": "c811108a03acb954ff258e47c44c3b8704c277254400cd4b2c2d72f1d391bbce"
+  "size": 50829,
+  "sha256": "094e80f43085f7a08cdf6bca63cca413f6b50e1d9c77e3aea972e21b97e5ca89"
  },
  {
   "surface": "settings",
@@ -5556,8 +5556,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 759,
-  "size": 41414,
-  "sha256": "05160d597e504e288917a5cd94ac4d4192312c6ca159e1957416d9c602dd9b01"
+  "size": 41413,
+  "sha256": "d73646e12b0954cf6af82094c7f66f2b0396f0d863156ff69d370c985cf392b9"
  },
  {
   "surface": "settings",
@@ -5586,8 +5586,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 926,
-  "size": 40812,
-  "sha256": "58915301a312ba48afb90bbb3531e8278db2a38639e26895915234d259e1b4ea"
+  "size": 40822,
+  "sha256": "bc5402225417ad327f84aac9687e122716de4e2669941a2592bda4ffe2930b4d"
  },
  {
   "surface": "settings",
@@ -5606,8 +5606,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 926,
-  "size": 37245,
-  "sha256": "73e84494012815881bbe598ad6c0440f53b8a819bcfda18f41412427a08cc2ed"
+  "size": 37820,
+  "sha256": "def4f1a6e3f0a4c23b1f0e640b7544a6bfb1ca3236b276b80a99bae6e9289cd6"
  },
  {
   "surface": "settings",
@@ -5626,8 +5626,18 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 613,
-  "size": 27121,
-  "sha256": "1d698b67bb496c92492c4403e5bdd83ff6030bde2ff50ce50e2f18cb743cce7c"
+  "size": 27090,
+  "sha256": "fa15f926fcf591b1a89b63281a0e4380a5745fd36a9073f719ab4715d42f95a7"
+ },
+ {
+  "surface": "settings",
+  "file": "system-1",
+  "state": "system-1-save-locations",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 702,
+  "size": 25688,
+  "sha256": "cecd835b244946badfb4c86b6c1c5ef382b8201c13fe14a75b9a7592a30f765e"
  },
  {
   "surface": "settings",
@@ -5646,8 +5656,18 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 926,
-  "size": 37305,
-  "sha256": "662cee0f54d490890da83a000f6065c0312fae1cd566191ee094af820a1bfe5e"
+  "size": 37289,
+  "sha256": "6e979d229b6ba4fa472a435b3fced624ef07063e1c0898bdd3c58cb61772f7f6"
+ },
+ {
+  "surface": "settings",
+  "file": "system-1",
+  "state": "system-1-storage-other-drives",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 271,
+  "size": 8181,
+  "sha256": "8acc6efde4afd3eafe6d12db84a0dbdd9831c9e09e96b186fe27385957fd59e7"
  },
  {
   "surface": "settings",
