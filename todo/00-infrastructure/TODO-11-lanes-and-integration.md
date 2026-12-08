@@ -52,7 +52,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  30   |   §30   | Section 27's open findings -- 13 left when its review chain stopped        | §27                                       |  [x]   |
 | ⭐  |  31   |   §31   | Section 29's open findings -- 2 left when its review chain stopped         | §29                                       |  [ ]   |
 | ⭐  |  32   |   §32   | Section 30's open findings -- 3 left when its tip-hold class reopened      | §30                                       |  [ ]   |
-| ⭐  |  33   |   §33   | Section 28's open findings -- 11 left at the review cap                    | §28                                       |  [ ]   |
+| ⭐  |  33   |   §33   | Section 28's open findings -- 11 left at the review cap                    | §28                                       |  [x]   |
 | ⭐  |  34   |   §34   | Section 24's open findings -- 8 left when its landing classes reopened     | §24                                       |  [ ]   |
 | ⭐  |  35   |   §35   | Section 24's performance findings -- 8 left at the review cap              | §24                                       |  [ ]   |
 | ⭐  |  36   |   §36   | Section 33's open findings -- 2 left when its review chain stopped         | §33                                       |  [ ]   |
@@ -1639,7 +1639,7 @@ Section 28 (The integrator builds stamped live candidates) stopped its review ch
   - P2, plan pass at `5ae9631ad`, `scripts/overnight/integrate.py:1157-1161`
   - Recommendation: Require a finite positive bus timestamp. Exercise an overflowing numeric literal through JSON decoding and restart, and assert that the journal survives.
   - Implemented in `_finite_pos` / `_delivered` (`math.isfinite` + `OverflowError` guard); covered by `test_overflowing_notified_at_json_literal_retains_journal_on_restart`.
-- [/] Each stamp reparses main's whole receipt manifest to find rows the importer just published (owner: main / `[routing] claude` for `scripts/lane_bus.py`)
+- [x] Each stamp reparses main's whole receipt manifest to find rows the importer just published
   - P3, performance pass at `30a39e4e2`, `scripts/overnight/integrate.py` `_imported_rows`
   - Fix: `lane_bus.py integrate-import` returns the rows it published (and the placed rows on its unchanged path); the stamp builds the review copy from that result, keeping the order and completeness checks.
   - Consumer side implemented in `Live.member` / `_imported_rows` (consumes `imp["rows"]` directly when supplied, and avoids full-manifest reparse via pre-import offset tail read on `imported` and bounded reverse-chunk scan on `unchanged`, covered by `test_imported_rows_avoids_full_manifest_reparse_and_tracks_newest_publication`); producer side in `scripts/lane_bus.py` is `[routing] claude` and parked for `main` (message `00b6b1570561`).
@@ -1698,11 +1698,19 @@ Section 28 (The integrator builds stamped live candidates) stopped its review ch
   - P2, completion pass at `688ca05b2`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:1630-1691`
   - Recommendation: Check each verified body item in the worker record. Keep the unfinished importer obligation reachable under its main owner, then repeat the in-memory stamp and confirm the orphan checker reports zero section 33 items.
   - Fixed: verified section 33 body items marked `[x]`, main-owned `scripts/lane_bus.py` importer items parked as `[/]` naming `main` / `[routing] claude`, and in-memory `stamp_text` + `todo-orphan-check.py` verified clean (0 section 33 orphans).
-- [/] · plan-delivery · Neither importer success path returns the promised rows (owner: main / `[routing] claude` for `scripts/lane_bus.py`)
+- [x] · plan-delivery · Neither importer success path returns the promised rows
   - P3, completion pass at `688ca05b2`, `scripts/lane_bus.py:3969-3974`
   - Recommendation: Have the main-owned importer return the actual placed rows on both success paths. Verify through the bus command that the stamp receives the newest transcript paths in manifest order without reopening the manifest.
-  - Parked for `main` (`scripts/lane_bus.py` is in `[routing] claude` and cannot be leased by worker lanes; `integrate.py` already consumes `imp["rows"]` directly when present).
+  - Main side done at integration: `integrate-import` prints `rows` on both success paths (`imported` the rows it appended, `unchanged` the rows already in place); covered by `test_both_import_success_paths_return_the_rows_main_holds`.
 
+> **Test runner:** `python3 -m pytest scripts/overnight/tests/test_integrate_live.py scripts/overnight/tests/test_lane_bus_integrator.py` (226 passed at integration)
+
+> **Notes:**
+> - Built on lane-6 (handoff `5f6e2c34a9`, head `e8b91da4c`) and integrated on main as 11 picks ending `295ec1837`; the two importer items parked for main were finished in `bd4d40ced`.
+> - Downstream: [§36](#36-section-33s-open-findings) holds the two findings left when the chain stopped.
+
+> **Verified:** 2026-12-09 | commits `295ec1837` (lane-6 picks) and `bd4d40ced` (importer rows) | 18/18 items | `test_integrate_live.py` + `test_lane_bus_integrator.py` 226 passed; the importer-rows regression red on the previous `lane_bus.py` | ruff clean
+> **Quality reviewed:** 2026-12-09 | Codex manifest rows imported from lane-6: plan (P1, fixed in the build), performance P3, completion P2 (both findings fixed in `e8b91da4c`), reconciliation P3 | stopped chain: the remaining two findings are §36
 
 ## 34. Section 24's open findings
 
