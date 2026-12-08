@@ -14,10 +14,22 @@ HOSTS = sp.HOSTS
 LABELS = list(sp.LABELS)
 VALUES = list(sp.VALUES)
 IDENTITY = list(sp.IDENTITY)
-ENVIRONMENT_LISTS = []
+ENVIRONMENT_LISTS = [
+    {"automationId": "SystemSettings_Display_AdvancedDisplaySettingsTargetSelectionAllTargets_ComboBox"},
+]
+
+_combos = {}
 
 SCENES = [
-    sp.page_scene("brightness", "Display brightness (stand-in)", "ms-settings:display"),
-    sp.page_scene("battery-charging", "Power & battery charging (stand-in)", "ms-settings:batterysaver"),
-    sp.page_scene("lid-and-power-buttons", "Lid & power button controls (stand-in)", "ms-settings:powersleep"),
+    sp.page_scene("brightness", "Display brightness (stand-in)", "ms-settings:display",
+                  count=True, combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+    sp.page_scene("battery-charging", "Power & battery charging (stand-in)", "ms-settings:batterysaver",
+                  count=True, combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+    sp.page_scene("lid-and-power-buttons", "Lid & power button controls (stand-in)", "ms-settings:powersleep",
+                  count=True, combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
 ]
+
+
+def METRICS(records):
+    """Attach captured fixed-choice power/lid/timeout ComboBox options as menuItem children."""
+    return sp.combo_choice_records(records, _combos)

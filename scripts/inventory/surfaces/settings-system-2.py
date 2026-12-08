@@ -23,6 +23,34 @@ IDENTITY = list(sp.IDENTITY)
 ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_OptionalFeatures_Installed_ListView"},
     {"automationId": "SystemSettings_Troubleshoot_Other_ListView"},
+    {"automationIdPrefix": "SystemSettings_Troubleshoot_TroubleshooterCollection"},
+]
+
+ABOUT_CARD_SPECS = [
+    ({"controlType": "ListItem", "className": "GridViewItem", "namePrefix": "Storage "},
+     "about-storage-card", "Storage summary"),
+    ({"controlType": "ListItem", "className": "GridViewItem", "namePrefix": "Graphics Card "},
+     "about-graphics-card", "Graphics card summary"),
+    ({"controlType": "ListItem", "className": "GridViewItem", "namePrefix": "Installed RAM "},
+     "about-ram-card", "Installed RAM summary"),
+    ({"controlType": "ListItem", "className": "GridViewItem", "namePrefix": "Processor "},
+     "about-processor-card", "Processor summary"),
+]
+ABOUT_CARD_VALUE_SPEC = {
+    "controlType": "Text",
+    "className": "TextBlock",
+    "automationId": "",
+    "notName": "Virtual Machine",
+}
+ABOUT_IDENTITY = list(IDENTITY) + [
+    (spec, seg) for spec, seg, _ in ABOUT_CARD_SPECS
+] + [
+    ({**ABOUT_CARD_VALUE_SPEC, "nth": 1}, "card-primary-value"),
+    ({**ABOUT_CARD_VALUE_SPEC, "nth": 2}, "card-secondary-value"),
+]
+ABOUT_VALUES = list(VALUES) + [spec for spec, _, _ in ABOUT_CARD_SPECS] + [ABOUT_CARD_VALUE_SPEC]
+ABOUT_LABELS = list(LABELS) + [(spec, lab) for spec, _, lab in ABOUT_CARD_SPECS] + [
+    (ABOUT_CARD_VALUE_SPEC, "Summary value"),
 ]
 
 _combos = {}
@@ -71,6 +99,13 @@ def _root_rdp_dialog(ctx):
     return _dlg["root"]
 
 
+def _open_other_troubleshooters(ctx, win, content):
+    el = ctx.find(within=content, controlType="Button", name="Other troubleshooters", depth=12, timeout=15)
+    x, y, w, h = el.bounds
+    ctx.click_at(x + w // 2, y + h // 2)
+    time.sleep(sp.SETTLE)
+
+
 def _close_rdp_dialog(ctx):
     try:
         dlg = _dlg.pop("root", None)
@@ -90,6 +125,10 @@ SCENES = [
                   skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-2-troubleshoot", "Troubleshoot", "ms-settings:troubleshoot", combos_out=_combos,
                   skip_subtrees=ENVIRONMENT_LISTS),
+    sp.page_scene("system-2-troubleshoot-other", "Other troubleshooters", "ms-settings:troubleshoot",
+                  marker="Other troubleshooters", dest_marker="Most frequent",
+                  after_open=_open_other_troubleshooters, root_fn=lambda ctx, _s: sp.content(ctx),
+                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-2-recovery", "Recovery", "ms-settings:recovery", marker="Reset PC", combos_out=_combos,
                   skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-2-projecting", "Projecting to this PC", "ms-settings:project", combos_out=_combos,
@@ -103,7 +142,8 @@ SCENES = [
     sp.page_scene("system-2-optional-features", "Optional features", "ms-settings:optionalfeatures",
                   combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-2-about", "About", "ms-settings:about", marker="Device specifications", combos_out=_combos,
-                  skip_subtrees=ENVIRONMENT_LISTS, mask_out=_masks),
+                  skip_subtrees=ENVIRONMENT_LISTS, mask_out=_masks,
+                  identity=ABOUT_IDENTITY, values=ABOUT_VALUES, labels=ABOUT_LABELS),
     sp.page_scene("system-2-developers", "For developers", "ms-settings:developers", combos_out=_combos,
                   skip_subtrees=ENVIRONMENT_LISTS),
 ]
@@ -117,6 +157,14 @@ def METRICS(records):
 # unreachable by UI Automation; recovery-side first page is captured in
 # session/boot.json and its branches are owned by the Recovery Branches section).
 HAND = [
+    {
+        "id": "system-2-optional-features.add-feature",
+        "parent": "system-2-optional-features",
+        "kind": "dialog",
+        "label": "Add an optional feature",
+        "order": 900,
+        "behaviour": "Opening View features triggers UAC elevation on the clean reference VM (build 26300.9974), matching the elevation gate observed on See history; documented as an explicit elevation-gated dialog.",
+    },
     {
         "id": "system-2-recovery.reset-wizard",
         "parent": "system-2-recovery",

@@ -5647,7 +5647,7 @@
   "width": 1594,
   "height": 465,
   "size": 19894,
-  "sha256": "d13b7e04596d181168ac876870d98564fd7d1f723a0d53e88a56023dc4a0acbd"
+  "sha256": "6a78bfee2c98142d2826237b8a5d0b28427e18e436c42b250a4331dcefb10223"
  },
  {
   "surface": "settings",
@@ -5656,8 +5656,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 926,
-  "size": 50426,
-  "sha256": "768e28057f896576cefa651728f199867b9131be7cb84c7a12ba57baa1b53f8e"
+  "size": 50432,
+  "sha256": "6f0d526bacdef15fb4cf4365ac9dccc575047916e489cef12cbbb327e6f3f7ae"
  },
  {
   "surface": "settings",
@@ -5706,8 +5706,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 723,
-  "size": 41215,
-  "sha256": "fcde99959944d827810ff51bad935ee771bf47778c558e5ff8e96db548c09425"
+  "size": 41207,
+  "sha256": "2ee12f90eacdf0f90fc863a9af6e0085edcc36fe7314ee8558211a425b2d754e"
  },
  {
   "surface": "settings",
@@ -5738,6 +5738,16 @@
   "height": 473,
   "size": 18919,
   "sha256": "5740b3bfc37829f8e00cbdf413c08e8ff8769da1a188494e045f0a2500359417"
+ },
+ {
+  "surface": "settings",
+  "file": "system-2",
+  "state": "system-2-troubleshoot-other",
+  "profile": "fhd-100",
+  "width": 1594,
+  "height": 925,
+  "size": 32825,
+  "sha256": "3c9d19f5cecd80ccb2335b30364ed42a7c71890b74de4671c50e6dc2b1ec4b1f"
  },
  {
   "surface": "settings",

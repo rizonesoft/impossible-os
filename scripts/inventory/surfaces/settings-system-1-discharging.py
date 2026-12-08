@@ -17,9 +17,20 @@ IDENTITY = list(sp.IDENTITY)
 ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_Audio_OutputDeviceList_ListView"},
     {"automationId": "SystemSettings_Audio_InputDeviceList_ListView"},
+    {"automationId": "SystemSettings_Audio_OutputList_ComboBox"},
+    {"automationId": "SystemSettings_Audio_InputList_ComboBox"},
 ]
 
+_combos = {}
+
 SCENES = [
-    sp.page_scene("battery-discharging", "Power & battery discharging (stand-in)", "ms-settings:batterysaver"),
-    sp.page_scene("sound-output", "Sound output (stand-in)", "ms-settings:sound"),
+    sp.page_scene("battery-discharging", "Power & battery discharging (stand-in)", "ms-settings:batterysaver",
+                  count=True, combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+    sp.page_scene("sound-output", "Sound output (stand-in)", "ms-settings:sound",
+                  count=True, combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
 ]
+
+
+def METRICS(records):
+    """Attach captured fixed-choice ComboBox options as menuItem children."""
+    return sp.combo_choice_records(records, _combos)

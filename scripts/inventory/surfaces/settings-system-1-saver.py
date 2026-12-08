@@ -15,6 +15,14 @@ VALUES = list(sp.VALUES)
 IDENTITY = list(sp.IDENTITY)
 ENVIRONMENT_LISTS = []
 
+_combos = {}
+
 SCENES = [
-    sp.page_scene("battery-saver", "Power & battery energy saver (stand-in)", "ms-settings:batterysaver"),
+    sp.page_scene("battery-saver", "Power & battery energy saver (stand-in)", "ms-settings:batterysaver",
+                  count=True, combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
 ]
+
+
+def METRICS(records):
+    """Attach captured fixed-choice energy-saver threshold ComboBox options as menuItem children."""
+    return sp.combo_choice_records(records, _combos)

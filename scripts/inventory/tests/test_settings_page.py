@@ -772,6 +772,111 @@ class TestSettingsPageHelpers(unittest.TestCase):
                     "win11.settings.devices-printer-detail.pause-printer",
                 ],
             )
+
+            # 18. About summary cards produce identical IDs and labels across different hardware and disk usage.
+            sys2_mod = _load("test_sys2_about", INVENTORY_DIR / "surfaces" / "settings-system-2.py")
+
+            def _about_tree(storage_sz, storage_used, gpu_vram, gpu_name, ram_sz, cpu_name, cpu_ghz):
+                return {
+                    "name": "About",
+                    "controlType": "Pane",
+                    "automationId": "ItemsControlScrollViewer",
+                    "bounds": [0, 0, 1200, 800],
+                    "children": [
+                        {
+                            "name": "",
+                            "controlType": "List",
+                            "className": "GridView",
+                            "bounds": [20, 20, 900, 180],
+                            "children": [
+                                {
+                                    "name": f"Storage {storage_sz}",
+                                    "controlType": "ListItem",
+                                    "className": "GridViewItem",
+                                    "bounds": [20, 20, 200, 150],
+                                    "children": [
+                                        {"name": "Storage", "controlType": "Text", "automationId": "TopcardTitleText", "className": "TextBlock", "bounds": [30, 30, 100, 20]},
+                                        {"name": storage_sz, "controlType": "Text", "className": "TextBlock", "bounds": [30, 60, 100, 20]},
+                                        {"name": storage_used, "controlType": "Text", "className": "TextBlock", "bounds": [30, 120, 160, 20]},
+                                    ],
+                                },
+                                {
+                                    "name": f"Graphics Card {gpu_vram}",
+                                    "controlType": "ListItem",
+                                    "className": "GridViewItem",
+                                    "bounds": [240, 20, 200, 150],
+                                    "children": [
+                                        {"name": "Graphics Card", "controlType": "Text", "automationId": "TopcardTitleText", "className": "TextBlock", "bounds": [250, 30, 100, 20]},
+                                        {"name": gpu_vram, "controlType": "Text", "className": "TextBlock", "bounds": [250, 60, 100, 20]},
+                                        {"name": gpu_name, "controlType": "Text", "className": "TextBlock", "bounds": [250, 120, 160, 20]},
+                                    ],
+                                },
+                                {
+                                    "name": f"Installed RAM {ram_sz}",
+                                    "controlType": "ListItem",
+                                    "className": "GridViewItem",
+                                    "bounds": [460, 20, 200, 150],
+                                    "children": [
+                                        {"name": "Installed RAM", "controlType": "Text", "automationId": "TopcardTitleText", "className": "TextBlock", "bounds": [470, 30, 100, 20]},
+                                        {"name": ram_sz, "controlType": "Text", "className": "TextBlock", "bounds": [470, 60, 100, 20]},
+                                        {"name": "3.89 GB usable", "controlType": "Text", "className": "TextBlock", "bounds": [470, 120, 160, 20]},
+                                    ],
+                                },
+                                {
+                                    "name": f"Processor {cpu_name}",
+                                    "controlType": "ListItem",
+                                    "className": "GridViewItem",
+                                    "bounds": [680, 20, 200, 150],
+                                    "children": [
+                                        {"name": "Processor", "controlType": "Text", "automationId": "TopcardTitleText", "className": "TextBlock", "bounds": [690, 30, 100, 20]},
+                                        {"name": cpu_name, "controlType": "Text", "className": "TextBlock", "bounds": [690, 60, 160, 40]},
+                                        {"name": cpu_ghz, "controlType": "Text", "className": "TextBlock", "bounds": [690, 120, 100, 20]},
+                                    ],
+                                },
+                            ],
+                        },
+                    ],
+                }
+
+            about_a = core_mod.walk(
+                core_mod.FixtureElement(_about_tree(
+                    "80 GB", "18 GB of 80 GB used", "No dedicated VRAM", "No GPU installed",
+                    "4.00 GB", "11th Gen Intel(R) Core(TM) i5-11600K @ 3.90GHz", "3.91 GHz",
+                )),
+                surface="settings",
+                build="26300.9974",
+                profile="fhd-100",
+                session="console",
+                root_slug="system-2-about",
+                root_label="About",
+                root_kind="page",
+                identity=sys2_mod.ABOUT_IDENTITY,
+                values=sys2_mod.ABOUT_VALUES,
+                labels=sys2_mod.ABOUT_LABELS,
+                expand=False,
+            )
+            about_b = core_mod.walk(
+                core_mod.FixtureElement(_about_tree(
+                    "2 TB", "742 GB of 2 TB used", "24 GB", "NVIDIA GeForce RTX 4090",
+                    "64.0 GB", "AMD Ryzen 9 9950X 16-Core Processor", "4.30 GHz",
+                )),
+                surface="settings",
+                build="26300.9974",
+                profile="fhd-100",
+                session="console",
+                root_slug="system-2-about",
+                root_label="About",
+                root_kind="page",
+                identity=sys2_mod.ABOUT_IDENTITY,
+                values=sys2_mod.ABOUT_VALUES,
+                labels=sys2_mod.ABOUT_LABELS,
+                expand=False,
+            )
+            self.assertEqual([r["id"] for r in about_a.records], [r["id"] for r in about_b.records])
+            self.assertEqual([r["label"] for r in about_a.records], [r["label"] for r in about_b.records])
+            self.assertNotIn("intel", json.dumps(about_a.records).lower())
+            self.assertNotIn("ryzen", json.dumps(about_b.records).lower())
+            self.assertNotIn("18-gb", json.dumps(about_a.records).lower())
         finally:
             settings_page.user32 = orig_user32
             settings_page.time.sleep = orig_sleep
