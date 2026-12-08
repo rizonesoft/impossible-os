@@ -2329,12 +2329,7 @@ class Lander(Live):
     def _pre_push(self, sha: str, remote: str) -> str | None:
         """The candidate's pre-push gates on the push of `sha` over `remote`, run sandboxed like its commit
         gates: their output when one refuses, else None."""
-        # The gates judge the push of `sha` over `remote`, the tip fetched under this push lock. That is the main
-        # the push lands on only while origin fetches and pushes one repository, so a split origin is refused.
-        fetch_url = git(self.repo, "remote", "get-url", "origin").stdout.strip()
-        if git(self.repo, "remote", "get-url", "--push", "origin").stdout.strip() != fetch_url:
-            raise Refused("origin pushes to another URL than it fetches from; the integrator lands only where "
-                          "its published tip is read")
+        self._one_destination()
         hooks = self.commit_hooks or (self.wt / ".githooks")
         pre = hooks / "pre-push"
         if not (pre.is_file() and os.access(pre, os.X_OK)):
@@ -2355,9 +2350,20 @@ class Lander(Live):
             Path(name).unlink(missing_ok=True)
         return None if r.returncode == 0 else f"pre-push exited {r.returncode}\n{r.stdout}{r.stderr}"
 
+    def _one_destination(self) -> None:
+        """Refused unless the integrator worktree's origin pushes to exactly the one URL it fetches from. Every
+        landing decision reads the tip fetched from that URL (the gates' old main, a rollback's base), and git
+        pushes to every push URL a remote names, so anything else could publish where nothing was judged."""
+        fetch = git(self.repo, "remote", "get-url", "origin").stdout              # where fetch_published reads
+        pushes = git(self.wt, "remote", "get-url", "--push", "--all", "origin").stdout  # where _push writes
+        if fetch.count("\n") != 1 or pushes != fetch:
+            raise Refused("origin pushes to another URL than, or more URLs than, the one it fetches from; the "
+                          "integrator lands only where its published tip is read")
+
     def _push(self, sha: str) -> None:
         """`sha` to origin's main, without hooks (the gates ran first): PushRejected when it is not a fast-forward,
         Refused for any other failure."""
+        self._one_destination()                    # a candidate and a rollback alike
         # The candidate's pre-push gates ran sandboxed in _pre_push, as its commit gates do for a stamp: run by
         # git here they would execute candidate code on the host.
         r = git(self.wt, "push", "--porcelain", "--no-verify", "origin", f"{sha}:refs/heads/main", check=False,
@@ -2607,15 +2613,16 @@ class Lander(Live):
         if sync.returncode != 0:
             reset(self.repo, self.wt, tip)
             raise Refused(f"the plan sync refuses the rollback tree: {(sync.stdout + sync.stderr)[-400:]}")
+        # Read through checked directory descriptors, never blocking and bounded: the sync may leave a link, a
+        # FIFO or a huge file anywhere on the path, and this read runs on the host under the push lock.
         try:
-            fd = os.open(self.wt / PLAN, os.O_RDONLY | os.O_NOFOLLOW)
-            with os.fdopen(fd, "rb") as f:
-                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-                    raise OSError("not a regular file")
-                plan = f.read()
+            plan = read_nofollow(self.wt, PLAN)
         except FileNotFoundError:
+            if self._plumb(["ls-tree", "--name-only", pinned, "--", PLAN]):
+                reset(self.repo, self.wt, tip)
+                raise Refused(f"the plan sync removed {PLAN}, which the rollback tree tracks") from None
             plan = None                            # a tree with no plan: the pinned tree stands as it is
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             reset(self.repo, self.wt, tip)
             raise Refused(f"the plan sync left {PLAN} unreadable as a regular file ({exc})") from None
         fd, index = tempfile.mkstemp(prefix="rollback-index-", dir=self.state)

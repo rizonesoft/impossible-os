@@ -568,6 +568,65 @@ def test_an_origin_that_pushes_elsewhere_than_it_fetches_is_refused_before_any_g
     assert origin_main(landing) == before
 
 
+def _second_destination(landing):
+    other = landing["origin"].parent / "other.git"
+    git(landing["primary"], "init", "-q", "--bare", str(other))
+    for url in (str(landing["origin"]), str(other)):
+        git(landing["primary"], "config", "--add", "remote.origin.pushurl", url)
+    return other
+
+
+def test_a_second_push_url_after_the_fetch_url_is_refused_and_neither_repository_moves(landing):
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "pu3")
+    other = _second_destination(landing)
+    before = origin_main(landing)
+    with pytest.raises(integrate.Refused, match="more URLs"):
+        lander(landing, FakeCI()).land(ready(landing))
+    assert origin_main(landing) == before
+    assert git(landing["primary"], "--git-dir", str(other), "rev-parse", "--verify", "-q", "refs/heads/main",
+               check=False).returncode != 0
+
+
+def test_a_rollback_never_pushes_once_origin_names_another_destination(landing):
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "pu4")
+    ci = FakeCI("red")
+    pushed = lander(landing, ci).land(ready(landing))["pushed"]
+    other = _second_destination(landing)
+    with pytest.raises(integrate.Refused, match="more URLs"):
+        lander(landing, ci).land(ready(landing))
+    assert origin_main(landing) == pushed and "rolled_back" not in journal(landing)
+    assert git(landing["primary"], "--git-dir", str(other), "rev-parse", "--verify", "-q", "refs/heads/main",
+               check=False).returncode != 0
+
+
+@pytest.mark.parametrize("act", [
+    "os.remove(P); os.mkfifo(P)",
+    "shutil.move('todo', OUT); os.symlink(OUT, 'todo')",
+    "os.remove(P)",
+])
+def test_a_rollback_whose_plan_sync_leaves_no_readable_plan_holds_and_publishes_nothing(landing, act):
+    _main_commit(landing["primary"], PLAN_FILE, "plan\n")        # main tracks a plan before the batch
+    git(landing["primary"], "push", "-q", "origin", "main")
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "pr1")
+    out_dir = landing["origin"].parent / "elsewhere"
+    # Every sync writes the plan, so the candidate tracks one; on the rollback tree the sync then breaks it.
+    sync = ("import os, pathlib, shutil\n"
+            f"P, OUT = '{PLAN_FILE}', '{out_dir}'\n"
+            "pathlib.Path(P).write_text('plan\\n')\n"
+            "if pathlib.Path('" + SCHED + "').read_text().count('|  [x]     |') == 0:\n"
+            f"    {act}\n")
+    ci = FakeCI("red")
+
+    def mk():
+        return integrate.Lander(landing["primary"], landing["wt"], landing["state_i"], [], runner=lv.green,
+                                commit_hooks=landing["stamp_hooks"], plan_sync=[sys.executable, "-c", sync],
+                                today="2026-12-06", ci=ci)
+    pushed = mk().land(ready(landing))["pushed"]
+    assert git(landing["primary"], "cat-file", "-e", f"{pushed}:{PLAN_FILE}", check=False).returncode == 0
+    out = mk().land(ready(landing))
+    assert "cannot be built" in out["held"] and origin_main(landing) == pushed
+
+
 def test_an_unreadable_run_attempt_never_resends_a_rerun_outside_the_count(landing):
     worker(landing, "lane-1", "int k(void) { return 7; }\n", "ua1")
     ci = FakeCI("cancelled", "cancelled")
