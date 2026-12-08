@@ -23,7 +23,7 @@ GIT = ["git", "-c", "user.email=t@example.com", "-c", "user.name=T"]
 SEC_SIGN = "\u00a7"
 
 FOUR_LANE_MAP = """stale_secs = 180
-generated = ["COUNT.md", "README.md"]
+generated = ["COUNT.md", "README.md", "todo/implementation-plan.md"]
 
 [lane.main]
 engine = "agy"

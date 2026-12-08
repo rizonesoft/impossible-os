@@ -481,6 +481,16 @@ def destination_oids(dest: str) -> set:
     the repository actually written."""
     if dest.startswith("-"):
         raise ValueError("the push destination reads as an option")
+    snapshot = os.environ.get("PUSH_ADVERTISED_REFS", "")
+    if snapshot:
+        # The scripted integrator runs the gates in a sandbox with no credential; it lists the destination on the
+        # host just before and names the file here. An unreadable snapshot is a refusal, never an empty listing.
+        try:
+            with open(snapshot, "rb") as f:
+                out = f.read()
+        except OSError as exc:
+            raise ValueError(f"the destination snapshot {snapshot!r} cannot be read ({exc})") from None
+        return {line.split("\t", 1)[0] for line in out.decode("ascii", "replace").splitlines() if line.strip()}
     # pre-push hands over the URL after git's rewrites; ls-remote applies url.*.insteadOf again, and a second
     # matching rule would list another repository's refs. That is refused, never followed. git ends the URL it
     # prints with one LF; a local path can itself end in LF, so the comparison takes exactly that one.

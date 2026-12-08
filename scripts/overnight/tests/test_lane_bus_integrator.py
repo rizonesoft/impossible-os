@@ -1608,3 +1608,29 @@ def test_a_landing_whose_checkout_vanishes_after_verification_writes_nothing(fou
         if gone.exists():
             gone.rename(primary / ".git")
     assert rc != 0 and _records(four_repo) == before
+
+
+def test_a_rollback_built_on_a_newer_tip_whose_neighbour_moved_the_context_still_proves(tmp_path, monkeypatch):
+    """A runner commit two lines from the batch's change alters a patch identity's context, never the inverse."""
+    repo = tmp_path / "r"
+    git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    git(repo, "config", "user.email", "t@example.invalid")
+    git(repo, "config", "user.name", "t")
+    f = repo / "f.txt"
+    f.write_text("".join(f"line {i}\n" for i in range(12)))
+    git(repo, "add", "f.txt")
+    git(repo, "commit", "-qm", "base")
+    b = git(repo, "rev-parse", "HEAD").stdout.strip()
+    f.write_text(f.read_text().replace("line 6\n", "line six\n"))
+    git(repo, "commit", "-qam", "batch")
+    t = git(repo, "rev-parse", "HEAD").stdout.strip()
+    f.write_text(f.read_text().replace("line 4\n", "line four\n"))
+    git(repo, "commit", "-qam", "runner")
+    u = git(repo, "rev-parse", "HEAD").stdout.strip()
+    git(repo, "revert", "--no-edit", t)
+    r = git(repo, "rev-parse", "HEAD").stdout.strip()
+    monkeypatch.setattr(bus, "_generated_pathspec", lambda root: [])
+    assert bus._inverse_applies_as(repo, b, t, u, r)
+    f.write_text(f.read_text().replace("line 9\n", "line nine\n"))     # an inverse that also changes more
+    git(repo, "commit", "-qa", "--amend", "--no-edit")
+    assert not bus._inverse_applies_as(repo, b, t, u, git(repo, "rev-parse", "HEAD").stdout.strip())

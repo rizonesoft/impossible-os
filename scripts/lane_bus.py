@@ -1149,10 +1149,16 @@ def _reap_stale_locked(
                 ho["updated_at"] = _now()
                 mutated_handoffs = True
 
+    # A post-rollback requeue is the integrator's to finish (above): its claim and its worker's record stay as the
+    # unfinished transition left them, never "repaired" back to integrating or to a lease.
+    rollback_pending = {hid for hid, ho in handoffs.items()
+                        if isinstance(ho.get("requeue_intent"), dict) and ho["requeue_intent"].get("rollback")}
     for key, claim in list(claims.items()):
         owner = claim.get("owner")
         state = claim.get("state")
         hid = claim.get("handoff_id")
+        if hid in rollback_pending:
+            continue
         ho = handoffs.get(hid) if hid else None
         if state == "ready" and hid and ho is None:
             stale.append({"claim": key, "owner": owner, "state": "broken-handoff-ref"})
@@ -1251,6 +1257,10 @@ def _reap_stale_locked(
             continue
         st, rec = lanes.read_lane_record(lane_map, worker_name)
         if st != lanes.LIVE or not isinstance(rec, dict):
+            continue
+        if any(c.get("handoff_id") in rollback_pending for c in claims.values()
+               if c.get("owner") == worker_name or handoffs.get(c.get("handoff_id") or "", {}).get("lane")
+               == worker_name):
             continue
         active_for_worker = [
             (k, c) for k, c in claims.items()
@@ -4066,7 +4076,16 @@ def _requeue(args: argparse.Namespace, repo_root: Path, *, route: str | None) ->
     lane_map = _load_map(repo_root)
     _assert_orchestrator_caller(repo_root, lane_map)
     defer_reason = getattr(args, "kind", None) if route else None
-    with lanes.bus_lock():
+    expect = getattr(args, "expect_tip", None)
+    with lanes.bus_lock(), contextlib.ExitStack() as held:
+        if expect:
+            # The caller classed the member on this tip: main must still be there while the requeue (its intent
+            # included) is written, or the caller classes it again (a runner may have revived the change since).
+            tip_now, ref = _tip_under_lock(repo_root, lane_map, getattr(args, "main_ref", None))
+            if tip_now != expect:
+                raise BusError(f"{ref} moved from the classified tip {expect[:12]} to {tip_now[:12]}: class the "
+                               "member again")
+            held.enter_context(_hold_tip(repo_root, ref, expect))
         handoffs_data = _load_handoffs()
         handoff = handoffs_data["handoffs"].get(args.handoff_id)
         if not handoff:
@@ -4084,9 +4103,11 @@ def _requeue(args: argparse.Namespace, repo_root: Path, *, route: str | None) ->
         wanted = {"route": route, "defer_reason": defer_reason, "solo": bool(getattr(args, "solo", False)),
                   "detail": getattr(args, "detail", "") or ""}
         rollback = getattr(args, "rollback", None) or None
-        if rollback and intent and intent.get("rollback") != rollback:
+        if intent and (intent.get("rollback") or None) != rollback:
+            # Compared whatever the call carries: a replay without --rollback must never finish a post-rollback
+            # intent the integrator has not rechecked on a fresh tip, nor a rollback call a plain one.
             raise BusError(f"handoff {args.handoff_id} has a requeue pending after rollback "
-                           f"{str(intent.get('rollback'))[:12]!r}, not {rollback[:12]!r}")
+                           f"{str(intent.get('rollback'))[:12]!r}, not {str(rollback)[:12]!r}")
         if intent and any(intent.get(k) != v for k, v in wanted.items()):
             raise BusError(f"handoff {args.handoff_id} has another requeue pending ({intent.get('route') or 'worker'}, "
                            f"{intent.get('defer_reason')!r}); finish it with reap-stale --apply first")
@@ -4869,26 +4890,42 @@ def _rollback_proof(repo_root: Path, handoff: dict, tip: str, revert: str, b: st
     if any(s.startswith("integrator: ") for s in between):
         raise BusError(f"--rolled-back {revert[:12]} does not directly follow the batch tip {t[:12]}: an "
                        "integrator commit sits between them, so the batch ends later")
-    if _range_change_id(repo_root, t, b) != _range_change_id(repo_root, parent, revert):
+    if not _inverse_applies_as(repo_root, b, t, parent, revert):
         raise BusError(f"--rolled-back {revert[:12]} is not the whole batch {b[:12]}..{t[:12]} inverted on "
                        f"{parent[:12]}")
     return revert, b, t
 
 
-def _range_change_id(repo_root: Path, old: str, new: str) -> tuple[str, str]:
-    """(stable patch id, mode and creation summary) of the change old..new on the non-generated paths: equal for
-    two changes that make the same edits, whatever lines they sit at. BusError when git cannot answer."""
+def _inverse_applies_as(repo_root: Path, b: str, t: str, parent: str, revert: str) -> bool:
+    """Whether the batch b..t reversed, applied to R's parent in an index of its own, gives R's tree on every
+    non-generated path. A patch identity would also hash the context lines, which a runner commit next to (not
+    on) the batch's lines changes, so an exact inverse built on a newer tip would never prove. BusError when git
+    cannot answer; False when the reverse does not apply or the trees differ."""
     spec = _generated_pathspec(repo_root)
+    fd, index = tempfile.mkstemp(prefix="rollback-proof-index-")
+    os.close(fd)
+    env = dict(os.environ, GIT_INDEX_FILE=index)
     try:
-        diff = subprocess.run(["git", "-C", str(repo_root), "diff", "--no-renames", "--binary", old, new, *spec],
-                              capture_output=True, timeout=_git_timeout(), check=True).stdout
-        pid = subprocess.run(["git", "-C", str(repo_root), "patch-id", "--stable"], input=diff,
-                             capture_output=True, timeout=_git_timeout(), check=True).stdout.split()
-        summary = subprocess.run(["git", "-C", str(repo_root), "diff", "--no-renames", "--summary", old, new, *spec],
-                                 capture_output=True, timeout=_git_timeout(), check=True).stdout
+        diff = subprocess.run(["git", "-C", str(repo_root), "diff", "--binary", "--full-index", "--no-renames",
+                               t, b, *spec], capture_output=True, timeout=_git_timeout(), check=True).stdout
+        subprocess.run(["git", "-C", str(repo_root), "read-tree", parent], env=env, capture_output=True,
+                       timeout=_git_timeout(), check=True)
+        if diff:
+            applied = subprocess.run(["git", "-C", str(repo_root), "apply", "--cached", "--3way"], input=diff,
+                                     env=env, capture_output=True, timeout=_git_timeout())
+            if applied.returncode != 0:
+                return False
+        tree = subprocess.run(["git", "-C", str(repo_root), "write-tree"], env=env, capture_output=True,
+                              timeout=_git_timeout(), check=True).stdout.decode().strip()
+        same = subprocess.run(["git", "-C", str(repo_root), "diff", "--quiet", "--no-renames", tree, revert, *spec],
+                              capture_output=True, timeout=_git_timeout())
+        if same.returncode not in (0, 1):
+            raise BusError(f"cannot compare the rollback {revert[:12]}: {same.stderr.decode()[-200:]}")
+        return same.returncode == 0
     except (subprocess.SubprocessError, OSError) as exc:
-        raise BusError(f"cannot read the change {old[:12]}..{new[:12]}: {exc}") from None
-    return (pid[0].decode() if pid else ""), summary.decode("utf-8", "replace")
+        raise BusError(f"cannot prove the rollback {revert[:12]}: {exc}") from None
+    finally:
+        Path(index).unlink(missing_ok=True)
 
 
 def cmd_integrate_reject(args: argparse.Namespace, repo_root: Path) -> int:
@@ -5565,6 +5602,9 @@ def build_parser() -> argparse.ArgumentParser:
     irq.add_argument("--solo", action="store_true")
     irq.add_argument("--reason", default="")
     irq.add_argument("--rollback", default=None, help="the published rollback this requeue follows")
+    irq.add_argument("--main-ref", dest="main_ref", default=None, help="the main ref the caller classed on")
+    irq.add_argument("--expect-tip", dest="expect_tip", default=None,
+                     help="the tip the caller classed the member on; refused when main moved")
 
     idf = sub.add_parser("integrate-defer", parents=[common])
     idf.add_argument("handoff_id")

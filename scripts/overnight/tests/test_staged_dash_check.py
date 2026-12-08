@@ -1490,3 +1490,14 @@ def test_an_interpreter_that_fails_before_the_merge_probe_refuses_never_reads_as
              text=True, timeout=30, env=env)
     assert r.returncode == 1 and "whether this is a merge could not be read" in r.stdout + r.stderr, r
     assert os.path.exists(merge_head)
+
+
+def test_the_integrator_s_ref_snapshot_answers_without_asking_the_remote(tmp_path, monkeypatch):
+    snap = tmp_path / "refs"
+    snap.write_text(f"{'a' * 40}\trefs/heads/main\n{'b' * 40}\trefs/tags/v1\n")
+    monkeypatch.setenv("PUSH_ADVERTISED_REFS", str(snap))
+    monkeypatch.setattr(m.subprocess, "run", lambda *a, **k: pytest.fail("the remote was asked"))
+    assert m.destination_oids("https://example.invalid/x.git") == {"a" * 40, "b" * 40}
+    monkeypatch.setenv("PUSH_ADVERTISED_REFS", str(tmp_path / "missing"))
+    with pytest.raises(ValueError, match="cannot be read"):
+        m.destination_oids("https://example.invalid/x.git")

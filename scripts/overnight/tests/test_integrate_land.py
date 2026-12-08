@@ -38,6 +38,10 @@ class FakeCI:
         self.reruns.append(run_id)
         return self.take_rerun
 
+    def attempt(self, run_id):
+        """GitHub's attempt number: one more for every re-run it took."""
+        return 1 + (self.reruns.count(run_id) if self.take_rerun else 0)
+
 
 def lander(fx, ci):
     return integrate.Lander(fx["primary"], fx["wt"], fx["state_i"], [], runner=lv.green,
@@ -230,3 +234,270 @@ def test_a_worker_handoff_is_refused_while_the_claim_s_requeue_is_unfinished(lan
     r = bus_cmd(landing["primary"], "handoff", "lane-1", "--base", base, "--head", head, "--astra-receipts", rec,
                 "--summary", "fixed", check=False)
     assert r.returncode != 0 and "requeue" in (r.stdout + r.stderr)
+
+
+# -- the round pass's findings (section 24, fix range after ec9722be8) --------------------------------------------
+
+
+def _pushed(fx, ci, *specs):
+    hids = [worker(fx, lane, text, prefix) for lane, text, prefix in specs]
+    out = lander(fx, ci).land(ready(fx))
+    return hids, out["pushed"]
+
+
+def test_a_build_s_reconcile_refuses_a_journal_the_landing_step_owns(landing):
+    _pushed(landing, FakeCI(), ("lane-1", "int k(void) { return 7; }\n", "o1"))
+    before = journal(landing)
+    lan = lander(landing, FakeCI())
+    with pytest.raises(integrate.Refused, match="landing step"):
+        lan.reconcile()
+    assert journal(landing) == before                 # the pushed candidate is never returned as unbuilt
+
+
+def test_a_missing_hold_alert_is_written_again_on_the_next_land(landing):
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "h1")
+    ci = FakeCI("cancelled", take_rerun=False)
+    lander(landing, ci).land(ready(landing))
+    lander(landing, ci).land(ready(landing))
+    (landing["state_i"] / "hold.json").unlink()
+    assert lander(landing, FakeCI()).land(ready(landing))["held"]
+    assert json.loads((landing["state_i"] / "hold.json").read_text())["why"].startswith("GitHub refused")
+
+
+def test_a_lost_rerun_request_is_sent_again_without_a_new_count(landing):
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "lr1")
+    ci = FakeCI("cancelled", "cancelled")
+    lander(landing, ci).land(ready(landing))
+    real = ci.rerun
+    ci.rerun = lambda rid: (_ for _ in ()).throw(lv.Killed())   # the stop lands after the count, before the send
+    with pytest.raises(lv.Killed):
+        lander(landing, ci).land(ready(landing))
+    assert journal(landing)["reruns"] == 1 and ci.reruns == []
+    ci.rerun = real
+    out = lander(landing, ci).land(ready(landing))
+    assert out["ci"] == "rerun" and journal(landing)["reruns"] == 1 and ci.reruns == [41]
+
+
+def test_the_push_gates_read_the_candidate_even_when_the_worktree_moved(landing, monkeypatch):
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "wt1")
+    lan = lander(landing, FakeCI())
+    built = lan.build(ready(landing))
+    git(landing["wt"], "checkout", "-q", "--detach", lan.base)    # a shadow cycle left the worktree elsewhere
+    seen = []
+    real = integrate.Lander._pre_push
+    monkeypatch.setattr(integrate.Lander, "_pre_push",
+                        lambda self, sha, remote: seen.append(self._head()) or real(self, sha, remote))
+    out = lander(landing, FakeCI()).land(ready(landing))
+    assert out["pushed"] == built["candidate"] and seen == [built["candidate"]]
+
+
+def test_a_member_already_returned_stops_the_push_of_its_candidate(landing, monkeypatch):
+    a = worker(landing, "lane-1", "int k(void) { return 7; }\n", "rt1")
+    b = worker(landing, "lane-2", "int u(void) { return 2; }\n", "rt2")
+    lan = lander(landing, FakeCI())
+    before = origin_main(landing)
+    lan.build(ready(landing))
+    j = journal(landing)
+    bus_cmd(landing["primary"], "integrate-requeue", a, "--attempt", j["attempt"], "--reason", "stopped mid-return")
+    seen = []
+    real = integrate.Lander._pre_push
+    monkeypatch.setattr(integrate.Lander, "_pre_push",
+                        lambda self, sha, remote: seen.append(self.attempt) or real(self, sha, remote))
+    out = lander(landing, FakeCI()).land(ready(landing))
+    # The batch with a member gone is never put to the gates: the rest goes back, and the next cycle builds both.
+    assert "returned" in out and seen == [] and journal(landing) is None and origin_main(landing) == before
+    assert all(h["state"] == "ready" for h in handoffs(landing).values())
+    again = lander(landing, FakeCI()).land(ready(landing))
+    assert again.get("pushed") and seen and j["attempt"] not in seen
+
+
+def test_a_stop_inside_a_gate_refusal_resumes_its_return_and_never_pushes(landing, monkeypatch):
+    hooks = landing["stamp_hooks"]
+    (hooks / "pre-push").write_text("#!/bin/sh\necho refused\nexit 1\n")
+    (hooks / "pre-push").chmod(0o755)
+    a = worker(landing, "lane-1", "int k(void) { return 7; }\n", "gr1")
+    b = worker(landing, "lane-2", "int u(void) { return 2; }\n", "gr2")
+    real, calls = integrate.Lander._requeue, []
+
+    def die_on_second(self, h, reason):
+        calls.append(h["id"])
+        if len(calls) == 2:
+            raise lv.Killed()
+        return real(self, h, reason)
+    monkeypatch.setattr(integrate.Lander, "_requeue", die_on_second)
+    before = origin_main(landing)
+    with pytest.raises(lv.Killed):
+        lander(landing, FakeCI()).land(ready(landing))
+    assert journal(landing)["phase"] == "returning"
+    monkeypatch.setattr(integrate.Lander, "_requeue", real)
+    (hooks / "pre-push").write_text("#!/bin/sh\nexit 0\n")      # a gate that would now pass must not be asked
+    lander(landing, FakeCI()).land(ready(landing))
+    hos = handoffs(landing)
+    assert origin_main(landing) == before and all(hos[x]["state"] == "ready" for x in (a, b))
+
+
+def test_a_landed_member_whose_notification_was_lost_is_notified_from_its_held_record(landing, monkeypatch):
+    hid = worker(landing, "lane-1", "int k(void) { return 7; }\n", "n1")
+    ci = FakeCI("green")
+    lander(landing, ci).land(ready(landing))
+    lan = lander(landing, ci)
+    j = journal(landing)
+    lan.attempt = j["attempt"]
+    lan._hold_member(dict(handoffs(landing)[hid], id=hid), j, "complete", "fixture hold")
+    data = json.loads((integrate.lanes.bus_dir() / "handoffs.json").read_text())
+    rec = data["handoffs"][hid]
+    rec.update(state="landed", main_sha=j["candidate"], notified_at=None)
+    (integrate.lanes.bus_dir() / "handoffs.json").write_text(json.dumps(data))
+    sent = []
+    monkeypatch.setattr(integrate.Lander, "_done", lambda self, h, tip: sent.append(h["id"]))
+    out = lander(landing, FakeCI("running")).land(None)
+    assert sent == [hid] and out["rechecked"][hid] == "settled:landed"
+    assert not (landing["state_i"] / "held" / f"{hid}.json").exists()
+
+
+def test_a_held_member_keeps_its_ci_result_for_the_recheck(landing):
+    hid = worker(landing, "lane-1", "int k(void) { return 7; }\n", "ci1")
+    ci = FakeCI("green")
+    lander(landing, ci).land(ready(landing))
+    git(landing["primary"], "fetch", "-q", "origin", "main")
+    git(landing["primary"], "-c", "core.hooksPath=/dev/null", "merge", "-q", "--ff-only", "origin/main")
+    pick = handoffs(landing)[hid]["integrated_shas"][0]
+    git(landing["primary"], "-c", "core.hooksPath=/dev/null", "revert", "--no-edit", pick)
+    git(landing["primary"], "push", "-q", "origin", "main")
+    lander(landing, ci).land(ready(landing))
+    held = json.loads((landing["state_i"] / "held" / f"{hid}.json").read_text())
+    assert held["ci"] and held["ci"].get("passed") == ["build.yml"]
+
+
+def test_a_reverted_member_is_rejected_against_the_published_main(landing, monkeypatch):
+    hid = worker(landing, "lane-1", "int k(void) { return 7; }\n", "rv1")
+    ci = FakeCI("green")
+    lander(landing, ci).land(ready(landing))
+    git(landing["primary"], "fetch", "-q", "origin", "main")
+    git(landing["primary"], "-c", "core.hooksPath=/dev/null", "merge", "-q", "--ff-only", "origin/main")
+    base = handoffs(landing)[hid]["pre_integration_main_sha"]
+    git(landing["primary"], "-c", "core.hooksPath=/dev/null", "revert", "--no-edit", f"{base}..HEAD")   # all of it
+    git(landing["primary"], "push", "-q", "origin", "main")
+    asked = []
+    real = integrate.bus
+    monkeypatch.setattr(integrate, "bus", lambda repo, *a, **k: asked.append(a) or real(repo, *a, **k))
+    out = lander(landing, ci).land(ready(landing))
+    assert out["landed"] == {hid: "rejected"}
+    rej = [a for a in asked if a[0] == "integrate-reject"][0]
+    assert rej[rej.index("--main-ref") + 1] == integrate.PUBLISHED_REF
+
+
+def test_class_picks_reads_a_whole_member_inverse_as_reverted(tmp_path):
+    repo = tmp_path / "r"
+    git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    git(repo, "config", "user.email", "t@example.invalid")
+    git(repo, "config", "user.name", "t")
+    (repo / "f").write_text("A\n")
+    git(repo, "add", "f")
+    git(repo, "commit", "-qm", "A")
+    picks = []
+    for v in ("B\n", "C\n"):
+        (repo / "f").write_text(v)
+        git(repo, "commit", "-qam", v.strip())
+        picks.append(git(repo, "rev-parse", "HEAD").stdout.strip())
+    (repo / "f").write_text("A\n")
+    git(repo, "commit", "-qam", "back to A")
+    tip = git(repo, "rev-parse", "HEAD").stdout.strip()
+    assert integrate.class_picks(repo, picks, tip) == "reverted"
+
+
+def test_stamp_marks_ignores_a_fenced_example_stamp():
+    lines = ["# T", "", "## Implementation Order", "", "| # | Section | Status |", "|---|---|---|",
+             "| 1 | One | [ ] |", "", "## 1. One", "", "- [ ] item", "",
+             "```", "> **Verified:** example only", "```", ""]
+    text = "\n".join(lines) + "\n"
+    marks = integrate.stamp_marks(text, "1")
+    assert marks is not None and marks[1] == ()
+
+
+def _set_intent(hid, **intent):
+    path = integrate.lanes.bus_dir() / "handoffs.json"
+    data = json.loads(path.read_text())
+    base = {"route": None, "defer_reason": None, "detail": "", "reason": "x", "solo": True, "lease": [],
+            "attempt": data["handoffs"][hid]["attempt"], "at": 0}
+    data["handoffs"][hid]["requeue_intent"] = dict(base, **intent)
+    path.write_text(json.dumps(data))
+
+
+def test_a_requeue_without_the_rollback_never_finishes_a_post_rollback_intent(landing):
+    (hid,), _cand = _pushed(landing, FakeCI(), ("lane-1", "int k(void) { return 7; }\n", "rb1"))
+    _set_intent(hid, rollback="0" * 40)
+    att = handoffs(landing)[hid]["attempt"]
+    r = bus_cmd(landing["primary"], "integrate-requeue", hid, "--attempt", att, "--solo", "--reason", "replay",
+                check=False)
+    assert r.returncode != 0 and "after rollback" in r.stdout + r.stderr
+    assert handoffs(landing)[hid]["requeue_intent"]["rollback"] == "0" * 40
+
+
+def test_a_requeue_classified_on_an_old_tip_is_refused_and_writes_nothing(landing):
+    (hid,), cand = _pushed(landing, FakeCI(), ("lane-1", "int k(void) { return 7; }\n", "et1"))
+    git(landing["primary"], "fetch", "-q", "origin", "main")
+    att = handoffs(landing)[hid]["attempt"]
+    stale = lv.integrate.published_tip(landing["primary"])
+    runner = _main_commit(landing["primary"], "docs/runner.md", "# moved\n")
+    git(landing["primary"], "update-ref", "refs/remotes/origin/main", runner)
+    r = bus_cmd(landing["primary"], "integrate-requeue", hid, "--attempt", att, "--reason", "classed earlier",
+                "--main-ref", "refs/remotes/origin/main", "--expect-tip", stale, check=False)
+    assert r.returncode != 0 and "class the member again" in r.stdout + r.stderr
+    h = handoffs(landing)[hid]
+    assert h["state"] == "integrating" and not h.get("requeue_intent")
+
+
+def test_the_reaper_leaves_a_post_rollback_requeue_s_claim_alone(landing):
+    (hid,), _cand = _pushed(landing, FakeCI(), ("lane-1", "int k(void) { return 7; }\n", "rp1"))
+    _set_intent(hid, rollback="0" * 40)
+    path = integrate.lanes.bus_dir() / "claims.json"
+    data = json.loads(path.read_text())
+    key = next(k for k, c in data["claims"].items() if c.get("handoff_id") == hid)
+    data["claims"][key].update(state="claimed", owner="lane-1")         # the transition stopped half way
+    path.write_text(json.dumps(data))
+    bus_cmd(landing["primary"], "reap-stale", "--apply", check=False)
+    c = json.loads(path.read_text())["claims"][key]
+    assert (c["state"], c["owner"]) == ("claimed", "lane-1")
+
+
+def test_the_post_rollback_recheck_reads_the_attempt_the_intent_archived():
+    h = {"attempt": None, "integrated_shas": [], "pre_integration_main_sha": None,
+         "attempts": [{"attempt": "a0", "integrated_shas": ["x"], "base": "b0"},
+                      {"attempt": "a1", "integrated_shas": ["p1", "p2"], "base": "b1"}]}
+    rec = integrate.Lander._attempt_record(h, "a1")
+    assert rec["integrated_shas"] == ["p1", "p2"] and rec["base"] == "b1"
+
+
+def test_a_rollback_runs_the_plan_sync_on_the_restored_tree(landing):
+    _main_commit(landing["primary"], PLAN_FILE, "open")       # what the sync writes for the open section
+    git(landing["primary"], "push", "-q", "origin", "main")
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "ps1")
+    sync = ("import pathlib\nt = pathlib.Path('" + SCHED + "').read_text()\n"
+            "pathlib.Path('" + PLAN_FILE + "').write_text('stamped' if '|  [x]     |' in t else 'open')\n")
+    ci = FakeCI("red")
+    lan = integrate.Lander(landing["primary"], landing["wt"], landing["state_i"], [], runner=lv.green,
+                           commit_hooks=landing["stamp_hooks"], plan_sync=[sys.executable, "-c", sync],
+                           today="2026-12-06", ci=ci)
+    lan.land(ready(landing))
+    lan2 = integrate.Lander(landing["primary"], landing["wt"], landing["state_i"], [], runner=lv.green,
+                            commit_hooks=landing["stamp_hooks"], plan_sync=[sys.executable, "-c", sync],
+                            today="2026-12-06", ci=ci)
+    revert = lan2.land(ready(landing))["rolled_back"]
+    assert git(landing["primary"], "show", f"{revert}:{PLAN_FILE}").stdout == "open"
+
+
+def test_a_rollback_with_nothing_left_to_undo_holds_instead_of_failing_every_cycle(landing):
+    hid = worker(landing, "lane-1", "int k(void) { return 7; }\n", "eh1")
+    ci = FakeCI("red")
+    lander(landing, ci).land(ready(landing))
+    git(landing["primary"], "fetch", "-q", "origin", "main")
+    git(landing["primary"], "-c", "core.hooksPath=/dev/null", "merge", "-q", "--ff-only", "origin/main")
+    base = handoffs(landing)[hid]["pre_integration_main_sha"]
+    git(landing["primary"], "-c", "core.hooksPath=/dev/null", "revert", "--no-edit", f"{base}..HEAD")
+    git(landing["primary"], "push", "-q", "origin", "main")
+    out = lander(landing, ci).land(ready(landing))
+    assert "changes nothing" in out["held"]
+
+
+PLAN_FILE = "todo/implementation-plan.md"

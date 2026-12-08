@@ -1387,14 +1387,19 @@ def stamp_text(text: str, section: str, verified: str, quality: str) -> str:
         raise ValueError(f"the TODO cannot be read structurally: {exc}") from None
 
 
-def _stamped(text: str, start: int, end: int) -> bool:
-    """A stamp line on a structural line of text[start:end] (a section): a fenced or commented example is not one."""
+def _stamp_lines(text: str, start: int, end: int) -> list[str]:
+    """The stamp lines on structural lines of text[start:end] (a section): a fenced or commented example is not
+    one."""
     slicer, _ = _todo_readers()
     lines = text.splitlines()
     mask = slicer._fence().fence_scan(lines).mask
     first = len(text[:start].splitlines())
     span = range(first, min(len(lines), first + len(text[start:end].splitlines())))
-    return any(not mask[i] and STAMP_LINE.match(lines[i]) for i in span)
+    return [lines[i] for i in span if not mask[i] and STAMP_LINE.match(lines[i])]
+
+
+def _stamped(text: str, start: int, end: int) -> bool:
+    return bool(_stamp_lines(text, start, end))
 
 
 def _stamp_text(text: str, section: str, verified: str, quality: str) -> str:
@@ -1525,6 +1530,10 @@ class Live(Cycle):
         j = read_journal(self.state)
         if j is None:
             return
+        if j.get("phase") in OWNED_PHASES:
+            # A push may have published the candidate: only the landing step (`land`) settles it, with CI.
+            raise Refused(f"the journal of attempt {j.get('attempt')} is at {j.get('phase')!r}: the landing step "
+                          "owns it, so `integrate.py land` advances it")
         attempt, hos, unsettled = str(j["attempt"]), read_handoffs(self.repo), []
         self.attempt = attempt
         self.pending = {str(m.get("id")): m["dispose"] for m in j["members"]
@@ -2048,6 +2057,9 @@ HELD = "held"               # held/<handoff>.json: a member whose outcome on mai
 HOLD = "hold.json"          # a journal held for a person: no new batch starts until it is decided
 LOCK_POLL = 1.0
 LANDED_PHASES = ("pushing", "pushed", "rolling-back", "rolled-back")
+# Phases the landing step owns: a build's reconcile refuses them (a pushed candidate is settled with CI, a batch
+# being returned finishes its own disposition, never a blanket return).
+OWNED_PHASES = ("returning",) + LANDED_PHASES
 NON_FF = ("(non-fast-forward)", "(fetch first)", "(stale info)")
 
 
@@ -2090,12 +2102,11 @@ def stamp_marks(text: str, section: str) -> tuple | None:
     try:
         rows = [r for r in tg.extract_implementation_order(text) if r.get("n") == int(section)]
         bounds = section_bounds(text, section)
+        if len(rows) != 1 or bounds is None:
+            return None
+        return rows[0].get("status"), tuple(ln.strip() for ln in _stamp_lines(text, bounds[0], bounds[1]))
     except (tg._cs.UnclosedDocument, ValueError):
         return None
-    if len(rows) != 1 or bounds is None:
-        return None
-    body = text[bounds[0]:bounds[1]]
-    return rows[0].get("status"), tuple(ln.strip() for ln in body.splitlines() if STAMP_LINE.match(ln))
 
 
 def class_picks(repo: Path, picks: list[str], tip: str) -> str:
@@ -2106,6 +2117,9 @@ def class_picks(repo: Path, picks: list[str], tip: str) -> str:
     for c in picks:
         if not _ancestor(repo, c, tip):
             raise _Undecided(f"pick {c[:12]} is not on the fetched main")
+    if _member_undone(repo, picks, tip):           # the whole member inverted at once (A to B to C back to A)
+        return "reverted"
+    for c in picks:
         parent = git(repo, "rev-parse", f"{c}^").stdout.strip()
         try:
             paths = sorted(lane_bus._landing_paths(repo, parent, c))
@@ -2119,6 +2133,23 @@ def class_picks(repo: Path, picks: list[str], tip: str) -> str:
     if not seen:
         raise _Undecided("no recorded pick carries a change")
     return seen.pop() if len(seen) == 1 else "mixed"
+
+
+def _member_undone(repo: Path, picks: list[str], tip: str) -> bool:
+    """Whether the tip holds, on every path any of the member's picks changed, exactly what it held before the
+    first pick: a proven inverse of the whole member, which the per-pick test cannot see when one pick edits
+    what an earlier pick made."""
+    try:
+        before = git(repo, "rev-parse", f"{picks[0]}^").stdout.strip()
+        paths: set[str] = set()
+        for c in picks:
+            paths |= set(lane_bus._landing_paths(repo, git(repo, "rev-parse", f"{c}^").stdout.strip(), c))
+        if not paths:
+            return False
+        ordered = sorted(paths)
+        return lane_bus._tree_entries(repo, before, ordered) == lane_bus._tree_entries(repo, tip, ordered)
+    except (lane_bus.BusError, subprocess.CalledProcessError):
+        return False
 
 
 class GitHubCI:
@@ -2136,6 +2167,10 @@ class GitHubCI:
         runs = self.mod._runs(self.repo, sha, lambda: self.mod.GH_TIMEOUT_S)
         state, detail = self.mod.verdict(runs, time.time() - since, CI_GRACE)
         return state, detail, runs
+
+    def attempt(self, run_id: int) -> int | None:
+        """The run's current attempt number, None when GitHub cannot be read."""
+        return self._attempt(run_id)
 
     def _attempt(self, run_id: int) -> int | None:
         r = self.mod._run(["gh", "run", "view", str(run_id), "--json", "attempt"], self.repo)
@@ -2169,18 +2204,25 @@ class Lander(Live):
     def _hold(self, why: str, j: dict) -> dict:
         """The journal held for a person: written beside it, no new batch until it is decided."""
         write_journal(self.state, dict(j, held=why))
-        (self.state / HOLD).write_text(json.dumps({"attempt": j.get("attempt"), "why": why,
-                                                   "at": time.strftime("%Y-%m-%dT%H:%M:%S")}) + "\n")
+        self._write_hold(why, j)
         log(self.state, f"held attempt {j.get('attempt')}: {why}")
         return {"held": why, "attempt": j.get("attempt")}
+
+    def _write_hold(self, why: str, j: dict) -> None:
+        """The watcher's alert for a held journal (hold.json), written whole: `land` writes it again when a stop
+        came between the journal and it."""
+        tmp = self.state / f".{HOLD}.{os.getpid()}"
+        tmp.write_text(json.dumps({"attempt": j.get("attempt"), "why": why,
+                                   "at": time.strftime("%Y-%m-%dT%H:%M:%S")}) + "\n")
+        os.replace(tmp, self.state / HOLD)
 
     def _hold_member(self, h: dict, j: dict, owed: str, why: str, **extra) -> None:
         d = self._held_dir()
         d.mkdir(parents=True, exist_ok=True)
         rec = {"handoff": h["id"], "attempt": j.get("attempt"), "owed": owed, "why": why,
                "base": j.get("base"), "candidate": j.get("candidate"), "rollback": j.get("rollback"),
-               "solo": bool(j.get("solo_batch")), "picks": list(h.get("integrated_shas") or []),
-               "at": time.strftime("%Y-%m-%dT%H:%M:%S"), **extra}
+               "solo": bool(j.get("solo_batch")), "picks": self._picks(h, j.get("attempt")),
+               "ci": j.get("ci"), "at": time.strftime("%Y-%m-%dT%H:%M:%S"), **extra}
         tmp = d / f".{h['id']}.{os.getpid()}"
         tmp.write_text(json.dumps(rec, sort_keys=True) + "\n")
         os.replace(tmp, d / f"{h['id']}.json")
@@ -2200,18 +2242,36 @@ class Lander(Live):
     def outcome(self, h: dict, j: dict, tip: str) -> tuple[str, str]:
         """(picks, stamp) of a member on `tip`: picks "live", "reverted" or "mixed"; stamp "intact" (the tip holds
         the candidate's stamp), "gone" (the base's marks) or "changed". _Undecided when it cannot be read."""
-        picks = [str(x) for x in (h.get("integrated_shas") or []) if x]
+        picks = self._picks(h, j.get("attempt"))
         if not picks:
             raise _Undecided("no recorded picks")
         cls = class_picks(self.repo, picks, tip)
         todo, section = str(h.get("todo_file") or ""), str(h.get("section") or "")
+        cand, base = j.get("candidate"), j.get("base")
+        if not base:
+            raise _Undecided("no recorded batch base")
         marks = {r: stamp_marks(_blob(self.repo, r, todo).decode("utf-8", "replace"), section)
-                 for r in (j["candidate"], j["base"], tip)}
-        if marks[tip] is None or marks[j["candidate"]] is None:
+                 for r in {str(base), tip, *([str(cand)] if cand else [])}}
+        if marks[tip] is None or (cand and marks[str(cand)] is None):
             raise _Undecided(f"{todo} cannot be read structurally")
-        stamp = ("intact" if marks[tip] == marks[j["candidate"]] else
-                 "gone" if marks[tip] == marks[j["base"]] else "changed")
+        # Without a candidate (a post-rollback intent the bus archived) only "gone" or "changed" can be told.
+        stamp = ("intact" if cand and marks[tip] == marks[str(cand)] else
+                 "gone" if marks[tip] == marks[str(base)] else "changed")
         return cls, stamp
+
+    @staticmethod
+    def _attempt_record(h: dict, attempt) -> dict:
+        """What the bus recorded of `attempt` for a member: its current attempt, or the archived one a requeue
+        intent moved into `attempts` in the same write (picks and base are cleared from the record then)."""
+        if attempt is not None and h.get("attempt") == attempt and h.get("integrated_shas"):
+            return {"integrated_shas": h.get("integrated_shas"), "base": h.get("pre_integration_main_sha")}
+        for a in reversed(h.get("attempts") or []):
+            if isinstance(a, dict) and a.get("attempt") == attempt:
+                return a
+        return {"integrated_shas": h.get("integrated_shas"), "base": h.get("pre_integration_main_sha")}
+
+    def _picks(self, h: dict, attempt) -> list[str]:
+        return [str(x) for x in (self._attempt_record(h, attempt).get("integrated_shas") or []) if x]
 
     # -- the step a journal is at
     def land(self, ready=None) -> dict:
@@ -2220,8 +2280,10 @@ class Lander(Live):
         out: dict = {"rechecked": self.recheck()}
         j = read_journal(self.state)
         if j is not None and j.get("held"):
+            if not (self.state / HOLD).exists():   # a stop between the journal and the alert: the alert again
+                self._write_hold(str(j["held"]), j)
             return dict(out, held=j["held"], attempt=j.get("attempt"))
-        if j is not None and j.get("phase") not in ("built",) + LANDED_PHASES:
+        if j is not None and j.get("phase") not in ("built",) + OWNED_PHASES:
             self.reconcile()                       # a build that never finished: its members go back
             j = None
         if j is None:
@@ -2244,6 +2306,8 @@ class Lander(Live):
         phase = j.get("phase")
         if phase in ("built", "pushing"):
             return self.push(j)
+        if phase == "returning":
+            return self._return(j)
         if phase == "pushed":
             return self.wait_ci(j)
         if phase in ("rolling-back",):
@@ -2270,17 +2334,29 @@ class Lander(Live):
             return None
         url = git(self.repo, "remote", "get-url", "origin").stdout.strip()
         zero = "0" * len(sha)
+        # The sandbox has no credential, so the gates cannot ask origin what it holds: the host lists it now and
+        # hands the gates that snapshot (PUSH_ADVERTISED_REFS, read by scripts/staged_dash_check.py).
+        listed = git(self.repo, "ls-remote", "origin", check=False, timeout=GIT_SECS)
+        if listed.returncode != 0:
+            raise Refused(f"origin's refs could not be listed for the pre-push gates: {listed.stderr.strip()[-300:]}")
+        out = self.state / "check-output"
+        out.mkdir(parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(prefix="pre-push-", dir=self.state)
+        rfd, refs = tempfile.mkstemp(prefix="advertised-", dir=out)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(f"{sha} {sha} refs/heads/main {remote or zero}\n")
+            with os.fdopen(rfd, "w", encoding="utf-8") as f:
+                f.write(listed.stdout)
             box = list(self.sandbox)
             if box:
                 box.insert(1, "--unshare-pid")
-            argv = check_env() + box + ["sh", "-c", 'exec "$1" origin "$2" < "$3"', "sh", str(pre), url, name]
+            argv = check_env() + box + ["env", f"PUSH_ADVERTISED_REFS={refs}", "sh", "-c",
+                                        'exec "$1" origin "$2" < "$3"', "sh", str(pre), url, name]
             r = run_capped(argv, self.wt, PUSH_SECS)
         finally:
             Path(name).unlink(missing_ok=True)
+            Path(refs).unlink(missing_ok=True)
         return None if r.returncode == 0 else f"pre-push exited {r.returncode}\n{r.stdout}{r.stderr}"
 
     def _push(self, sha: str) -> None:
@@ -2303,27 +2379,55 @@ class Lander(Live):
             self.sandbox = sandbox_argv(self.repo, self.wt, state=self.state)
         if self.sandbox is None:
             raise Refused("no bwrap: the pre-push gates run candidate code, which never runs unsandboxed")
-        moved = refused = None
+        moved = refused = left = None
         with push_lock():
             tip = fetch_published(self.repo)
             if _ancestor(self.repo, cand, tip):    # pushed before a restart lost the answer
                 return self._pushed(j, tip)
-            if tip != self.base:
+            gone = [h["id"] for h in self._members(j)
+                    if h.get("state") != "integrating" or h.get("attempt") != self.attempt]
+            if gone or len(self._members(j)) != len(j.get("landing") or []):
+                # A member already went back (a stop inside a disposition): this candidate is never pushed.
+                left = f"member(s) {gone or 'missing'} left the batch before the push"
+            elif tip != self.base:
                 moved = f"main moved to {tip[:12]} before the push"
             else:
+                # The worktree is shared with the shadow cycle: the gates read exactly the journaled candidate.
+                reset(self.repo, self.wt, cand)
+                if self._head() != cand:
+                    raise Refused(f"the integrator worktree is not at the candidate {cand[:12]}")
                 refused = self._pre_push(cand, tip)
-            if moved is None and refused is None:
+            if moved is None and refused is None and left is None:
                 write_journal(self.state, dict(j, phase="pushing"))
                 try:
                     self._push(cand)
                 except PushRejected as exc:
                     moved = f"the push was not a fast-forward ({exc})"
-        # Outside the lock: a rebuild pushes again and takes it itself.
+        # Outside the lock: a rebuild pushes again and takes it itself. The phase is written before the first
+        # bus call, so a stop inside the dispositions resumes them and never pushes this candidate.
+        if left is not None:
+            return self._return(dict(j, phase="returning", returning={"kind": "back", "why": left}))
         if refused is not None:
-            return self._gate_refused(j, refused)
+            return self._return(dict(j, phase="returning", returning={"kind": "gate", "why": refused}))
         if moved is not None:
-            return self._rebuild(j, moved)
+            return self._return(dict(j, phase="returning", returning={"kind": "rebuild", "why": moved}))
         return self._pushed(j, cand)
+
+    def _return(self, j: dict) -> dict:
+        """The batch goes back without being published: the gates refused it, or main moved under it. Journaled
+        first; every disposition is idempotent against the member's record, so a resume finishes them."""
+        write_journal(self.state, j)
+        ret = j["returning"]
+        why = str(ret.get("why") or "")
+        if ret.get("kind") == "gate":
+            return self._gate_refused(j, why)
+        if ret.get("kind") == "back":                 # the batch broke apart: every member goes back as it was
+            for h in self._members(j):
+                if h.get("state") == "integrating" and h.get("attempt") == self.attempt:
+                    self._requeue(h, f"{why}: built again next cycle")
+            self._retire(j, f"returned ({why})")
+            return {"returned": why, "attempt": j["attempt"]}
+        return self._rebuild(j, why)
 
     def _pushed(self, j: dict, tip: str) -> dict:
         j = dict(j, phase="pushed", pushed_at=j.get("pushed_at") or time.time())
@@ -2335,8 +2439,11 @@ class Lander(Live):
         """The pre-push gates refused the batch: nothing was published. A batch goes back to be built one at a
         time; a solo member is rejected with the gates' output."""
         members = self._members(j)
+        solo = len(j.get("landing") or []) == 1
         for h in members:
-            if len(members) == 1 and h.get("solo"):
+            if h.get("state") != "integrating" or h.get("attempt") != self.attempt:
+                continue                           # already returned before a stop
+            if solo and h.get("solo"):
                 self._reject(h, "push", "the pre-push gates refuse the candidate",
                              self._artifact(h, "push", text), begun=True)
             else:
@@ -2351,6 +2458,8 @@ class Lander(Live):
         tries = int(j.get("pushes") or 0) + 1
         members = self._members(j)
         for h in members:
+            if h.get("state") != "integrating" or h.get("attempt") != self.attempt:
+                continue                           # already returned before a stop
             self._requeue(h, f"{why}: rebuilt on the new main")
         self._retire(j, f"returned for a rebuild ({why})")
         if tries > PUSH_TRIES:
@@ -2379,24 +2488,36 @@ class Lander(Live):
         if state == "unknown":
             return {"ci": "unknown", "detail": detail}
         if state == "green":
-            return self.complete(j)
+            return self.complete(dict(j, ci=detail))     # held members keep what CI said
         return self.rollback(dict(j, phase="rolling-back", ci=detail))
 
     def _rerun(self, j: dict, detail: dict, runs: dict) -> dict:
         count = int(j.get("reruns") or 0)
+        # The last round's requests, each with the run's attempt read before it was sent: one GitHub shows a
+        # later attempt of was taken; one it does not was lost to a stop, and is sent again without a new count.
+        asked = {int(k): v for k, v in (j.get("rerun_asked") or {}).items()}
+        lost = [rid for rid, before in asked.items()
+                if not (before is not None and (self.ci.attempt(rid) or 0) > before)]
+        if lost:
+            return self._send_reruns(j, {rid: asked[rid] for rid in lost}, count)
         if count >= RERUN_MAX:
             return self._hold(f"CI on {str(j['candidate'])[:12]} was cancelled {count + 1} times", j)
-        ids = []
+        want: dict[int, int | None] = {}
         for wf in detail["cancelled"]:
             newest = max(runs.get(wf) or [{}], key=lambda r: (r.get("createdAt") or "", r.get("databaseId") or 0))
             if newest.get("databaseId"):
-                ids.append(int(newest["databaseId"]))
-        j = dict(j, reruns=count + 1)
-        write_journal(self.state, j)               # counted before the request: a lost answer never runs a fourth
-        for rid in ids:
+                rid = int(newest["databaseId"])
+                want[rid] = self.ci.attempt(rid)
+        # Counted, with each run and its attempt, before any request: a lost answer never runs a fourth.
+        j = dict(j, reruns=count + 1, rerun_asked={str(k): v for k, v in want.items()})
+        write_journal(self.state, j)
+        return self._send_reruns(j, want, count + 1)
+
+    def _send_reruns(self, j: dict, want: dict, count: int) -> dict:
+        for rid in want:
             if not self.ci.rerun(rid):
                 return self._hold(f"GitHub refused the re-run of cancelled run {rid}", j)
-        return {"ci": "rerun", "runs": ids, "reruns": count + 1}
+        return {"ci": "rerun", "runs": sorted(want), "reruns": count}
 
     # -- green
     def complete(self, j: dict) -> dict:
@@ -2433,10 +2554,17 @@ class Lander(Live):
                 self._hold_member(h, j, "complete", f"integrate-done refused: {exc}")
                 return "held"
         if cls == "reverted" and stamp == "gone":
-            self._reject(h, "reverted", f"reverted on main ({tip[:12]}) after CI passed on {self.base[:12]}")
+            self._reject_reverted(h, j, tip)
             return "rejected"
         self._hold_member(h, j, "complete", f"picks {cls}, stamp {stamp} on {tip[:12]}")
         return "held"
+
+    def _reject_reverted(self, h: dict, j: dict, tip: str) -> None:
+        """A member CI passed and main then reverted: rejected against the published main it was classed on."""
+        self._dispose(h, ["integrate-reject", h["id"], "--stage", "reverted", "--reason",
+                          f"reverted on main ({tip[:12]}) after CI passed on {str(j['candidate'])[:12]}",
+                          "--main-ref", PUBLISHED_REF, "--attempt", self.attempt, "--tree", str(self.wt)],
+                      "rejected:reverted")
 
     def _done(self, h: dict, tip: str) -> None:
         bus(self.repo, "integrate-done", h["id"], "--main-sha", tip, "--main-ref", PUBLISHED_REF,
@@ -2456,17 +2584,35 @@ class Lander(Live):
         if applied.returncode != 0:
             reset(self.repo, self.wt, tip)
             return None
+        if git(self.wt, "diff", "--cached", "--quiet", check=False).returncode == 0:
+            reset(self.repo, self.wt, tip)
+            return ""                              # main already holds none of the batch: nothing to commit
         msg = (f"integrator: roll back attempt {self.attempt} ({base[:9]}..{cand[:9]}), CI red on {cand[:9]}\n\n"
                f"Red: {json.dumps(j.get('ci') or {}, sort_keys=True)}\n")
+        # The derived files follow the restored sources, as on every commit to main: the plan from the TODOs
+        # (its sync, sandboxed like a stamp's), then COUNT.md and README.md by the count refresh's amend.
+        sync = self._sandboxed(self.plan_sync)
+        if sync.returncode != 0:
+            reset(self.repo, self.wt, tip)
+            raise Refused(f"the plan sync refuses the rollback tree: {(sync.stdout + sync.stderr)[-400:]}")
+        git(self.wt, "add", "-u")                 # the plan, when the sync changed it
         # The rollback restores bytes main already reviewed and published; holding main red behind the commit and
         # push gates is the larger harm (todo/answers.md Q116).
-        git(self.wt, "-c", f"core.hooksPath={self.hooks}", "commit", "-q", "--no-verify", "-m", msg)
+        git(self.wt, "-c", f"core.hooksPath={self.hooks}", "commit", "-q", "--no-verify", "-m", msg.strip())
+        counted = self._count_refresh(tip, self._head(), msg.strip())
+        if counted is not None:
+            reset(self.repo, self.wt, tip)
+            raise Refused(f"the count refresh refuses the rollback: {counted[-400:]}")
         return self._head()
 
     def rollback(self, j: dict) -> dict:
         """Red: one revert of the batch on the freshly fetched tip, journaled, pushed under the push lock; a
         non-fast-forward rebuilds it on the newer tip, at most ROLLBACK_TRIES times."""
         self.hooks.mkdir(parents=True, exist_ok=True)
+        if self.sandbox == "auto":                 # the rollback's plan sync and count refresh run sandboxed
+            self.sandbox = sandbox_argv(self.repo, self.wt, state=self.state)
+        if self.sandbox is None:
+            raise Refused("no bwrap: the rollback's derived-file tools run main's code, never unsandboxed")
         write_journal(self.state, j)
         with push_lock():
             while True:
@@ -2476,9 +2622,15 @@ class Lander(Live):
                 tries = int(j.get("rollback_tries") or 0)
                 if tries >= ROLLBACK_TRIES:
                     return self._hold(f"the rollback was rejected {tries} times as main kept moving", j)
-                revert = self._inverse(j, tip)
+                try:
+                    revert = self._inverse(j, tip)
+                except Refused as exc:             # a refusal would recur every cycle: a person decides
+                    return self._hold(f"the rollback of {str(j['candidate'])[:12]} cannot be built: {exc}", j)
                 if revert is None:
                     return self._hold(f"the rollback of {str(j['candidate'])[:12]} conflicts on {tip[:12]}", j)
+                if not revert:
+                    return self._hold(f"the rollback of {str(j['candidate'])[:12]} changes nothing on "
+                                      f"{tip[:12]}: main already undid the batch, so a person decides", j)
                 j = dict(j, rollback=revert, rollback_tries=tries + 1)
                 write_journal(self.state, j)
                 try:
@@ -2515,10 +2667,10 @@ class Lander(Live):
         if cls != "reverted" or stamp != "gone":
             self._hold_member(h, j, owed, f"picks {cls}, stamp {stamp} on {tip[:12]} after the rollback")
             return "held"
-        self._owed(h, j, owed)
+        self._owed(h, j, owed, tip)
         return {"reject": "rejected", "requeue": "requeued"}[owed]
 
-    def _owed(self, h: dict, j: dict, owed: str) -> None:
+    def _owed(self, h: dict, j: dict, owed: str, tip: str) -> None:
         red = json.dumps(j.get("ci") or {}, sort_keys=True)
         if owed == "reject":
             self._dispose(h, ["integrate-reject", h["id"], "--stage", "ci", "--reason",
@@ -2529,7 +2681,8 @@ class Lander(Live):
         else:
             self._dispose(h, ["integrate-requeue", h["id"], "--attempt", self.attempt, "--solo", "--rollback",
                               str(j["rollback"]), "--reason",
-                              f"CI red on the batch {str(j['candidate'])[:12]}: built alone next"], "requeued")
+                              f"CI red on the batch {str(j['candidate'])[:12]}: built alone next",
+                              "--main-ref", PUBLISHED_REF, "--expect-tip", tip], "requeued")
 
     # -- every cycle: held members and post-rollback requeues rechecked on a fresh tip
     def recheck(self) -> dict:
@@ -2560,11 +2713,19 @@ class Lander(Live):
                 path.unlink(missing_ok=True)
                 return f"settled:{h.get('state')}"
             return "held: post-rollback requeue"
+        if h.get("state") == "landed" and h.get("notified_at") is None and rec.get("owed") == "complete":
+            try:                                  # landed, its notification not sent: the record stays until it is
+                self.attempt = str(rec["attempt"])
+                self._done(dict(h, id=hid), str(h.get("main_sha") or tip))
+            except BusRefused as exc:
+                return f"held: the landing's notification was refused: {exc}"
+            path.unlink(missing_ok=True)
+            return "settled:landed"
         if h.get("state") != "integrating" or h.get("attempt") != rec.get("attempt"):
             path.unlink(missing_ok=True)          # someone settled it (the runner, a person)
             return f"settled:{h.get('state')}"
         j = {"attempt": rec["attempt"], "base": rec["base"], "candidate": rec["candidate"],
-             "rollback": rec.get("rollback")}
+             "rollback": rec.get("rollback"), "ci": rec.get("ci")}
         self.attempt, self.base = str(rec["attempt"]), str(rec["base"])
         try:
             cls, stamp = self.outcome(dict(h, id=hid), j, tip)
@@ -2575,9 +2736,9 @@ class Lander(Live):
             if owed == "complete" and cls == "live" and stamp == "intact":
                 self._done(dict(h, id=hid), tip)
             elif owed in ("requeue", "reject") and cls == "reverted" and stamp == "gone":
-                self._owed(dict(h, id=hid), j, owed)
+                self._owed(dict(h, id=hid), j, owed, tip)
             elif owed == "complete" and cls == "reverted" and stamp == "gone":
-                self._reject(dict(h, id=hid), "reverted", f"reverted on main ({tip[:12]}) after CI passed")
+                self._reject_reverted(dict(h, id=hid), j, tip)
             else:
                 return f"held: picks {cls}, stamp {stamp}"
         except (BusRefused, Refused) as exc:
@@ -2589,18 +2750,20 @@ class Lander(Live):
         """A post-rollback requeue a stop left unfinished: finished only when the member is still undone on the
         fresh tip; a revived member is held instead."""
         intent = h["requeue_intent"]
-        rec_j = {"attempt": intent.get("attempt"), "rollback": intent.get("rollback")}
+        rec = self._attempt_record(h, intent.get("attempt"))
+        rec_j = {"attempt": intent.get("attempt"), "rollback": intent.get("rollback"), "base": rec.get("base")}
         try:
-            picks_cls = class_picks(self.repo, [str(x) for x in (h.get("integrated_shas") or []) if x], tip)
+            cls, stamp = self.outcome(h, rec_j, tip)
         except _Undecided as exc:
             return f"waiting: {exc}"
-        if picks_cls != "reverted":
-            self._hold_member(h, rec_j, "requeue", f"picks {picks_cls} on {tip[:12]} after the rollback",
+        if cls != "reverted" or stamp != "gone":
+            self._hold_member(h, rec_j, "requeue", f"picks {cls}, stamp {stamp} on {tip[:12]} after the rollback",
                               kind="intent")
             return "held"
         try:
             bus(self.repo, "integrate-requeue", h["id"], "--attempt", str(intent.get("attempt")), "--solo",
-                "--rollback", str(intent.get("rollback")), "--reason", str(intent.get("reason") or ""))
+                "--rollback", str(intent.get("rollback")), "--reason", str(intent.get("reason") or ""),
+                "--main-ref", PUBLISHED_REF, "--expect-tip", tip)
         except BusRefused as exc:
             return f"waiting: {exc}"
         (self._held_dir() / f"{h['id']}.json").unlink(missing_ok=True)

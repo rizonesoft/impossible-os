@@ -12,7 +12,7 @@
 # alone reaches its traps (a subshell would leave the suite running, 2026-11-17).
 # Only the suite's process loses the git environment; the hook keeps the commit's
 # index for the gates after it. The export and the suite share one deadline,
-# STAGED_TREE_TIMEOUT seconds (default 1200; the suite takes about 4 minutes).
+# STAGED_TREE_TIMEOUT seconds (default 2400: the suite took 1190 s on 2026-12-08, not the 4 minutes it once did).
 # However the hook ends -- normally, interrupted, or past the deadline -- every
 # process either stage started is stopped, TERM then KILL after
 # STAGED_TREE_GRACE seconds, and the tree is removed. A process belongs to a
@@ -75,7 +75,7 @@ _staged_tree_stage() {
   _STAGED_TREE_LEADER=$!
   while kill -0 "$_STAGED_TREE_LEADER" 2>/dev/null; do
     if [ "$SECONDS" -ge "$end" ]; then
-      echo "staged-tree: $* ran past the ${STAGED_TREE_TIMEOUT:-1200} s deadline; stopped" >&2
+      echo "staged-tree: $* ran past the ${STAGED_TREE_TIMEOUT:-2400} s deadline; stopped" >&2
       _staged_tree_stop "$mark" "$_STAGED_TREE_LEADER"
       _STAGED_TREE_LEADER=""
       return 124
@@ -90,7 +90,7 @@ _staged_tree_stage() {
 run_on_staged_tree() {
   local script="$1" gitdir tree rc=0 end
   shift
-  end=$((SECONDS + ${STAGED_TREE_TIMEOUT:-1200}))
+  end=$((SECONDS + ${STAGED_TREE_TIMEOUT:-2400}))
   gitdir="$(git rev-parse --absolute-git-dir)" || return 1
   tree="$(mktemp -d "${TMPDIR:-/tmp}/staged-tree.XXXXXX")" || return 1
   # shellcheck disable=SC2064  # the tree is fixed now, on purpose
