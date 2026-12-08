@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1039 of 2905 sections complete (35%).** 123 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1039 of 2906 sections complete (35%).** 123 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -418,9 +418,10 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T11 §30` | Section 27's open findings                                                                                            | none        |    39 |
 | [ ]  | `D00 T11 §31` | Section 29's open findings                                                                                            | none        |     2 |
 | [ ]  | `D00 T11 §32` | Section 30's open findings                                                                                            | none        |     3 |
-| [ ]  | `D00 T11 §33` | Section 28's open findings                                                                                            | none        |    11 |
+| [ ]  | `D00 T11 §33` | Section 28's open findings                                                                                            | none        |    18 |
 | [ ]  | `D00 T11 §34` | Section 24's open findings                                                                                            | none        |     8 |
 | [ ]  | `D00 T11 §35` | Section 24's performance findings                                                                                     | none        |    15 |
+| [ ]  | `D00 T11 §36` | Section 33's open findings                                                                                            | none        |     2 |
 | [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                                                   | none        |    40 |
 | [ ]  | `D00 T12 §10` | Spiral detector threshold: rebase, redesign and legacy stop handling                                                  | none        |     9 |
 | [ ]  | `D00 T14 §1`  | bosun-srv: Ubuntu Server install and tailnet join                                                                     | operator    |     5 |

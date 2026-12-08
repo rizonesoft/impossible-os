@@ -1718,3 +1718,26 @@ def test_an_adapted_landing_survives_a_rebase_of_main_before_its_push(four_repo,
     else:
         r = bus_cmd(primary, "integrate-done", hid, "--main-sha", tip, "--adapted", check=False)
         assert r.returncode != 0 and "not strictly ahead" in r.stdout + r.stderr
+
+
+def test_both_import_success_paths_return_the_rows_main_holds(four_repo):
+    """The stamp builds its review copy from the rows the import reports, so both success paths name them:
+    `imported` the rows it appended, `unchanged` the rows already in place, each as main's manifest holds it."""
+    primary = four_repo["primary"]
+    hid, _base, head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    main_tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", main_tip)
+    picked = _pick(wt, head)
+    bus_cmd(primary, "integrate-record", hid, "--shas", picked, "--tree", str(wt), "--attempt", "a1")
+    manifest = primary / ".claude" / "overnight" / "reviews" / "manifest.jsonl"
+
+    def held() -> list[dict]:
+        rows = [json.loads(x) for x in manifest.read_text().splitlines() if x.strip()]
+        return [x for x in rows if x.get("imported_from") == hid]
+
+    first = json.loads(bus_cmd(primary, "integrate-import", hid, "--tree", str(wt), "--attempt", "a1").stdout)
+    assert first["status"] == "imported" and first["rows"] == held() and first["rows"]
+    assert [r["jobId"] for r in first["rows"]] == first["imported"]
+    again = json.loads(bus_cmd(primary, "integrate-import", hid, "--tree", str(wt), "--attempt", "a1").stdout)
+    assert again["status"] == "unchanged" and again["rows"] == held()

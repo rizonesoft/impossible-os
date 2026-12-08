@@ -3998,8 +3998,9 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
     appending = False
     if all(_in_place(r) for r in rows):
         _publish("")
+        placed = [newest[str(r.get("jobId") or "")] for r in rows]
         print(json.dumps({"status": "unchanged", "handoff": hid, "imported": [r.get("jobId") for r in rows],
-                          "moved_from": moved_from, "moved_to": moved_to}))
+                          "moved_from": moved_from, "moved_to": moved_to, "rows": placed}))
         return 0
     # A fresh directory per publication: a path a published row names is never written again.
     dest = reviews / "imported" / hid / f"{moved_to[:12]}-{time.time_ns()}"
@@ -4039,7 +4040,7 @@ def _import_locked(hid: str, handoff: dict, lane_map: dict, repo_root: Path, rev
             shutil.rmtree(dest, ignore_errors=True)
         raise
     print(json.dumps({"status": "imported", "handoff": hid, "imported": [r.get("jobId") for r in rows],
-                      "moved_from": moved_from, "moved_to": moved_to}))
+                      "moved_from": moved_from, "moved_to": moved_to, "rows": rows}))
     return 0
 
 
