@@ -858,13 +858,27 @@ def _has_unacked_kind(lane: str, kind: str) -> bool:
     return any(m.get("kind") == kind for m in _read_messages(lane, ack=False))
 
 
+def _guarded_by_name(lane_map: dict | None) -> dict[str, str]:
+    """The file name of each main-only file (orchestrator-only, or routed to Claude) that no other such file
+    shares, mapped to its path. A section that names one of these files without its directory still touches it
+    (2026-12-08: a section wrote `codex-dispatch.sh` with no directory, a lane claimed it and had to release it)."""
+    files = list(lanes.ORCHESTRATOR_ONLY_PATHS) + [e for e in (lane_map or {}).get("claude_paths", ())
+                                                    if not e.endswith("/")]
+    seen: dict[str, list[str]] = {}
+    for f in files:
+        seen.setdefault(posixpath.basename(f), []).append(f)
+    return {name: paths[0] for name, paths in seen.items() if len(set(paths)) == 1}
+
+
 def _infer_leased_paths(repo_root: Path, todo_file: str, section_text: str,
-                        *, allow_orchestrator: bool = False) -> tuple[list[str], str | None]:
+                        *, allow_orchestrator: bool = False, lane_map: dict | None = None) -> tuple[list[str], str | None]:
     if not allow_orchestrator and lanes.covers_orchestrator_only(todo_file):
         return [], f"touches orchestrator-only path {todo_file}"
     paths: list[str] = [todo_file]
     folder = posixpath.dirname(todo_file)
-    for tok in lanes._paths_named(section_text, folder, bare=False):
+    by_name = _guarded_by_name(lane_map)
+    named = [by_name[w] for w in lanes._paths_named(section_text, folder, bare=True) if "/" not in w and w in by_name]
+    for tok in [*lanes._paths_named(section_text, folder, bare=False), *named]:
         tok = tok.strip()
         if not tok or not lanes._canonical(tok):
             continue
@@ -1633,7 +1647,8 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                         skipped.append({"claim": key, "reason": str(exc)})
                         continue
                 else:
-                    c_paths, why = _infer_leased_paths(repo_root, tf, cand.get("text") or "", allow_orchestrator=is_main)
+                    c_paths, why = _infer_leased_paths(repo_root, tf, cand.get("text") or "", allow_orchestrator=is_main,
+                                                       lane_map=lane_map)
                     if why:
                         skipped.append({"claim": key, "reason": why})
                         continue
@@ -1718,6 +1733,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
     else:
         paths, why = _infer_leased_paths(
             repo_root, todo_file, _infer_section_text(repo_root, todo_file, sec), allow_orchestrator=is_main,
+            lane_map=lane_map,
         )
         if why:
             raise BusError(why)

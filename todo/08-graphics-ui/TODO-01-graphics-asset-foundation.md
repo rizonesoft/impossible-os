@@ -428,6 +428,8 @@ The pinned Impossible Brand pack names which of its assets are the shipped defau
 
 **Design:** [`icons.md#how-are-icons-rendered`](../../docs/design/icons.md#how-are-icons-rendered)
 
+**Files:** `src/kernel/drivers/cursor.c`, `src/kernel/icon_store.c`, `tools/irespack.c`, `tools/fuzz/fuzz_xcursor.c`, and `docs/design/brand-contract.json` in the same commit (the loader and packer functions are `BEHAVIOUR_PINS` in `scripts/brand_contract.py`, so the published rules are re-derived with them; the contract is main-only, so main builds this section).
+
 The plan review of §11 (2026-11-25, eight passes) found that every boundary an asset crosses on its way to the screen trusts its input: the Xcursor parser, the cursor temp-buffer release, the IRES loader, `irespack` and the `sysroot-icons` recipe. Fixing them one case at a time kept reopening the same class, so this section closes it the way the repository closes untrusted-byte parsers: each parser becomes a pure validator with a host fuzz target, and the build steps around them fail loudly.
 
 - [ ] Xcursor parser as a pure validator `xcur_validate` in `src/kernel/drivers/cursor.c`, fuzzed by `tools/fuzz/fuzz_xcursor.c`
