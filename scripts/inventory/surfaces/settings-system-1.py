@@ -28,6 +28,40 @@ VALUES = list(sp.VALUES) + [
 IDENTITY = list(sp.IDENTITY) + [
     ({"namePrefix": "Choose where to play sound"}, "output-devices"),
     ({"namePrefix": "Choose a device for speaking or recording"}, "input-devices"),
+    ({"name": "Desktop mode"}, "desktop-mode-label"),
+    ({"name": "Active signal mode"}, "active-signal-mode-label"),
+    ({"name": "Variable refresh rate"}, "variable-refresh-rate-label"),
+    ({"name": "Bit depth"}, "bit-depth-label"),
+    ({"name": "Color format"}, "color-format-label"),
+    ({"name": "Color space"}, "color-space-label"),
+    ({"automationId": "SystemSettings_Display_AdvancedDisplaySettingsMonitorDetailsInfoAllTargets_ValueTextBlock",
+      "nth": 1}, "desktop-mode-value"),
+    ({"automationId": "SystemSettings_Display_AdvancedDisplaySettingsMonitorDetailsInfoAllTargets_ValueTextBlock",
+      "nth": 2}, "active-signal-mode-value"),
+    ({"automationId": "SystemSettings_Display_AdvancedDisplaySettingsMonitorDetailsInfoAllTargets_ValueTextBlock",
+      "nth": 3}, "variable-refresh-rate-value"),
+    ({"automationId": "SystemSettings_Display_AdvancedDisplaySettingsMonitorDetailsInfoAllTargets_ValueTextBlock",
+      "nth": 4}, "bit-depth-value"),
+    ({"automationId": "SystemSettings_Display_AdvancedDisplaySettingsMonitorDetailsInfoAllTargets_ValueTextBlock",
+      "nth": 5}, "color-format-value"),
+    ({"automationId": "SystemSettings_Display_AdvancedDisplaySettingsMonitorDetailsInfoAllTargets_ValueTextBlock",
+      "nth": 6}, "color-space-value"),
+    ({"automationId": "SystemSettings_QuietMoments_On_Scheduled_Enabled_DescriptionTextBlock", "name": "Turn on"},
+     "scheduled-turn-on-label"),
+    ({"automationId": "SystemSettings_QuietMoments_On_Scheduled_Enabled_DescriptionTextBlock", "name": "Turn off"},
+     "scheduled-turn-off-label"),
+    ({"automationId": "SystemSettings_QuietMoments_On_Scheduled_Enabled_DescriptionTextBlock", "name": "Repeat"},
+     "scheduled-repeat-label"),
+    ({"automationId": "SystemSettings_FocusAssist_FocusTheme_FocusSession_Duration_FocusSessionDecreaseButton"},
+     "focus-duration-decrease"),
+    ({"automationId": "SystemSettings_FocusAssist_FocusTheme_FocusSession_Duration_FocusSessionIncreaseButton"},
+     "focus-duration-increase"),
+    ({"nameSuffix": " GB used"}, "disk-space-used"),
+    ({"nameSuffix": " GB free"}, "disk-space-free"),
+    ({"automationId": "EntityItemButton", "namePrefix": "Temporary files"}, "cleanup-temporary-files"),
+    ({"automationId": "EntityItemButton", "namePrefix": "Large or unused files"}, "cleanup-large-unused-files"),
+    ({"automationId": "EntityItemButton", "namePrefix": "Files synced to the cloud"}, "cleanup-cloud-files"),
+    ({"automationId": "EntityItemButton", "namePrefix": "Unused apps"}, "cleanup-unused-apps"),
 ]
 ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_AdvancedGraphics_AppList_ListView"},
@@ -36,20 +70,11 @@ ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_Notifications_AppList_ListView"},
     {"automationId": "SystemSettings_StorageSense_Breakdown_ListView"},
     {"automationId": "SystemSettings_DisksAndVolumes_ListView"},
+    # Hardware/environment device selectors whose choices and selected items are machine-specific.
+    {"automationId": "SystemSettings_Display_AdvancedDisplaySettingsTargetSelectionAllTargets_ComboBox"},
+    {"automationId": "SystemSettings_Audio_OutputList_ComboBox"},
+    {"automationId": "SystemSettings_Audio_InputList_ComboBox"},
 ]
-# Omit VM-specific selected listitems inside hardware device ComboBoxes while preserving controlType="combobox".
-OMIT = [
-    {"controlType": "ListItem", "namePrefix": "Display 1:"},
-    {"controlType": "ListItem", "name": "No output devices found"},
-    {"controlType": "ListItem", "name": "No input devices found"},
-]
-
-# Hardware/environment device selectors whose choices are machine-specific rather than fixed enums.
-DEVICE_COMBO_IDS = (
-    "SystemSettings_Display_AdvancedDisplaySettingsTargetSelectionAllTargets_ComboBox",
-    "SystemSettings_Audio_OutputList_ComboBox",
-    "SystemSettings_Audio_InputList_ComboBox",
-)
 
 _combos = {}
 
@@ -64,61 +89,79 @@ def _click_card(ctx, win, name):
 
 def _open_advanced_display(ctx, win, content):
     _click_card(ctx, content, "Advanced display")
-    sp.scroll_to_end(ctx, sp.content(ctx, win=sp.window(ctx)), expand=True)
+
+
+def _read_notifications_repeat_style(ctx, win, content):
+    """Temporarily enable 'During these times' to read the fixed 'Repeat style' ComboBox options."""
+    cb = ctx.find(
+        within=content,
+        automationId="SystemSettings_QuietMoments_Scheduled_Checkbox_CheckBox",
+        depth=12,
+        timeout=10,
+    )
+    x, y, w, h = cb.bounds
+    ctx.click_at(x + w // 2, y + h // 2)
+    time.sleep(sp.EXPAND_SETTLE)
+    try:
+        c = sp.content(ctx)
+        return sp.read_enabled_combo_choices(ctx, c, skip_subtrees=ENVIRONMENT_LISTS)
+    finally:
+        ctx.click_at(x + w // 2, y + h // 2)
+        time.sleep(sp.EXPAND_SETTLE)
 
 
 def _open_priority_notifications(ctx, win, content):
     _click_card(ctx, content, "Set priority notifications")
-    sp.scroll_to_end(ctx, sp.content(ctx, win=sp.window(ctx)), expand=True)
 
 
 def _open_cleanup(ctx, win, content):
     _click_card(ctx, content, "Cleanup recommendations")
-    sp.scroll_to_end(ctx, sp.content(ctx, win=sp.window(ctx)), expand=True)
 
 
 def _open_storage_spaces(ctx, win, content):
     _click_card(ctx, content, "Storage Spaces")
-    sp.scroll_to_end(ctx, sp.content(ctx, win=sp.window(ctx)), expand=True)
 
 
 SCENES = [
     sp.page_scene("system-1", "Display", "ms-settings:display", marker="Brightness & color", count=True,
-                  combos_out=_combos),
+                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-night-light", "Night light", "ms-settings:nightlight", marker="Turn on now", count=True,
-                  combos_out=_combos),
+                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-display-advanced", "Advanced display", "ms-settings:display", marker="Brightness & color",
                   count=True, after_open=_open_advanced_display, root_fn=lambda ctx, _s: sp.content(ctx),
-                  combos_out=_combos, skip_combo_ids=DEVICE_COMBO_IDS),
+                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-graphics", "Graphics", "ms-settings:display-advancedgraphics", marker="Default settings",
-                  count=True, combos_out=_combos, skip_combo_ids=DEVICE_COMBO_IDS),
+                  count=True, combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-sound", "Sound", "ms-settings:sound", marker="Output", count=True, combos_out=_combos,
-                  skip_combo_ids=DEVICE_COMBO_IDS),
+                  skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-volume-mixer", "Volume mixer", "ms-settings:apps-volume", marker="Volume", count=True,
-                  combos_out=_combos, skip_combo_ids=DEVICE_COMBO_IDS),
+                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-notifications", "Notifications", "ms-settings:notifications", marker="Notifications",
-                  count=True, combos_out=_combos),
+                  count=True, after_open=_read_notifications_repeat_style, combos_out=_combos,
+                  skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-priority-notifications", "Priority notifications", "ms-settings:notifications",
                   marker="Notifications", count=True, after_open=_open_priority_notifications,
-                  root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos),
+                  root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-focus", "Focus", "ms-settings:quiethours", marker="Start focus session", count=True,
-                  combos_out=_combos),
-    sp.page_scene("system-1-power", "Power & battery", "ms-settings:powersleep", count=True, combos_out=_combos),
+                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+    sp.page_scene("system-1-power", "Power & battery", "ms-settings:powersleep", count=True, combos_out=_combos,
+                  skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-storage", "Storage", "ms-settings:storagesense", settle_extra=8, count=True,
-                  combos_out=_combos),
+                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-storage-sense", "Storage Sense", "ms-settings:storagepolicies", count=True,
-                  combos_out=_combos),
+                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-cleanup", "Cleanup recommendations", "ms-settings:storagesense", settle_extra=8,
-                  count=True, after_open=_open_cleanup, root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos),
+                  count=True, after_open=_open_cleanup, root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos,
+                  skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-disks-volumes", "Disks & volumes", "ms-settings:disksandvolumes", settle_extra=4,
-                  count=True, combos_out=_combos),
+                  count=True, combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-storage-spaces", "Storage Spaces", "ms-settings:storagesense", settle_extra=8,
                   count=True, after_open=_open_storage_spaces, root_fn=lambda ctx, _s: sp.content(ctx),
-                  combos_out=_combos),
+                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-nearby-sharing", "Nearby sharing", "ms-settings:crossdevice", marker="Nearby sharing",
-                  count=True, combos_out=_combos),
+                  count=True, combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-multitasking", "Multitasking", "ms-settings:multitasking", marker="Snap windows",
-                  count=True, combos_out=_combos),
+                  count=True, combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
 ]
 
 

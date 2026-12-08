@@ -312,11 +312,13 @@ def close(ctx):
         ctx.gone(timeout=10, **SPEC)
 
 
-def _walk_descendants(el, com_error=None, max_depth=10):
+def _walk_descendants(el, com_error=None, max_depth=10, skip_subtrees=()):
     """Breadth-first yield of UIA descendants up to max_depth.
 
-    A COM provider failure raises core.Incomplete rather than returning an empty
-    subtree, so a transient read error can never hide controls silently.
+    Elements matching any spec in skip_subtrees are pruned along with their
+    subtrees (for example ENVIRONMENT_LISTS containers). A COM provider failure
+    raises core.Incomplete rather than returning an empty subtree, so a
+    transient read error can never hide controls silently.
     """
     level = [el]
     for _ in range(max_depth):
@@ -330,6 +332,8 @@ def _walk_descendants(el, com_error=None, max_depth=10):
             else:
                 kids = cur.children()
             for k in kids:
+                if skip_subtrees and any(core.matches(k, spec) for spec in skip_subtrees):
+                    continue
                 yield k
                 nxt.append(k)
         level = nxt
@@ -412,7 +416,7 @@ def _merge_combos(dest, items):
 
 
 def scroll_to_end(ctx, scroll_el, *, expand=True, steps=8, return_to_top=True,
-                  collect_combos=False, skip_combo_ids=()):
+                  collect_combos=False, skip_combo_ids=(), skip_subtrees=()):
     """Scroll a Settings page from top to bottom, expanding expanders and optionally
     collecting enabled ComboBox options at every viewport stop so intermediate-only
     controls are never lost when returning to the top."""
@@ -421,7 +425,9 @@ def scroll_to_end(ctx, scroll_el, *, expand=True, steps=8, return_to_top=True,
     if expand:
         expand_all_expanders(ctx, scroll_el)
     if collect_combos:
-        _merge_combos(collected, read_enabled_combo_choices(ctx, scroll_el, skip_ids=skip_combo_ids))
+        _merge_combos(collected, read_enabled_combo_choices(
+            ctx, scroll_el, skip_ids=skip_combo_ids, skip_subtrees=skip_subtrees,
+        ))
     step_count = max(1, min(int(steps), MAX_SCROLL_STEPS))
     for i in range(1, step_count + 1):
         pct = min(100.0, (100.0 * i) / step_count)
@@ -431,7 +437,9 @@ def scroll_to_end(ctx, scroll_el, *, expand=True, steps=8, return_to_top=True,
         if expand:
             expand_all_expanders(ctx, scroll_el)
         if collect_combos:
-            _merge_combos(collected, read_enabled_combo_choices(ctx, scroll_el, skip_ids=skip_combo_ids))
+            _merge_combos(collected, read_enabled_combo_choices(
+                ctx, scroll_el, skip_ids=skip_combo_ids, skip_subtrees=skip_subtrees,
+            ))
     if return_to_top:
         _try_scroll_percent(scroll_el, 0.0, com_error=com_error)
         time.sleep(SCROLL_SETTLE)
@@ -447,18 +455,19 @@ def scroll_to_percent(ctx, scroll_el, vertical_pct, *, expand=True):
         expand_all_expanders(ctx, scroll_el)
 
 
-def read_enabled_combo_choices(ctx, root, *, skip_ids=()):
+def read_enabled_combo_choices(ctx, root, *, skip_ids=(), skip_subtrees=()):
     """Expand each enabled onscreen ComboBox under root, record its ListItem labels, and collapse it.
 
     Returns a list of (combo_automation_id_or_name, label, [option_label, ...]).
-    Disabled or offscreen ComboBoxes are skipped. Any UIA failure or empty
-    option list on an enabled ComboBox dismisses the popup in cleanup and
-    propagates core.Incomplete rather than silently dropping choices.
+    Disabled or offscreen ComboBoxes and subtrees matching skip_subtrees are
+    skipped. Any UIA failure or empty option list on an enabled ComboBox
+    dismisses the popup in cleanup and propagates core.Incomplete rather than
+    silently dropping choices.
     """
     com_error = getattr(getattr(ctx, "live", None), "COMError", None)
     out = []
     seen = set()
-    for el in _walk_descendants(root, com_error=com_error, max_depth=12):
+    for el in _walk_descendants(root, com_error=com_error, max_depth=12, skip_subtrees=skip_subtrees):
         if el.control_type != "ComboBox" or el.offscreen or not getattr(el, "enabled", True):
             continue
         aid = el.automation_id or ""
@@ -629,8 +638,8 @@ def find_mask_boxes(ctx, root, specs=None):
 
 def page_scene(slug, label, uri, *, rect=None, marker=None, expand_expanders=True, expand_combos=False,
                kind="page", settle_extra=0, root_id=CONTENT_ID, allow_home=False, scroll_pct=None,
-               count=False, combos_out=None, skip_combo_ids=(), mask_out=None, after_open=None,
-               before_close=None, root_fn=None):
+               count=False, combos_out=None, skip_combo_ids=(), skip_subtrees=(), mask_out=None,
+               after_open=None, before_close=None, root_fn=None):
     """Build a capture_core scene dict for one Settings page."""
     state = {}
 
@@ -642,18 +651,33 @@ def page_scene(slug, label, uri, *, rect=None, marker=None, expand_expanders=Tru
         if scroll_pct is not None:
             scroll_to_percent(ctx, c, scroll_pct, expand=expand_expanders)
         elif expand_expanders:
-            collected = scroll_to_end(ctx, c, expand=True, collect_combos=(combos_out is not None),
-                                      skip_combo_ids=skip_combo_ids)
+            # When after_open navigates to a subpage, collect ComboBoxes only after
+            # navigation completes so source-page controls never bleed onto the subpage.
+            collected = scroll_to_end(
+                ctx, c, expand=True,
+                collect_combos=(combos_out is not None and after_open is None),
+                skip_combo_ids=skip_combo_ids,
+                skip_subtrees=skip_subtrees,
+            )
         # Reacquire after scrolling/expanding so root bounds are exact.
         w = window(ctx)
         c = ctx.find(within=w, automationId=root_id, depth=10, timeout=WAIT) if root_id else w
         state["window"] = w
         state["content"] = c
-        if after_open is not None:
-            after_open(ctx, w, c)
+        extra_combos = after_open(ctx, w, c) if after_open is not None else None
+        if isinstance(extra_combos, list):
+            _merge_combos(collected, extra_combos)
         if combos_out is not None:
             target = root_fn(ctx, state) if root_fn is not None else c
-            _merge_combos(collected, read_enabled_combo_choices(ctx, target, skip_ids=skip_combo_ids))
+            if after_open is not None and expand_expanders and scroll_pct is None:
+                _merge_combos(collected, scroll_to_end(
+                    ctx, target, expand=True, collect_combos=True,
+                    skip_combo_ids=skip_combo_ids, skip_subtrees=skip_subtrees,
+                ))
+            else:
+                _merge_combos(collected, read_enabled_combo_choices(
+                    ctx, target, skip_ids=skip_combo_ids, skip_subtrees=skip_subtrees,
+                ))
             combos_out[slug] = collected
         if mask_out is not None:
             target = root_fn(ctx, state) if root_fn is not None else c

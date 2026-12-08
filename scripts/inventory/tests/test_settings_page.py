@@ -267,6 +267,136 @@ class TestSettingsPageHelpers(unittest.TestCase):
             about_root = FakeEl(name="About", kids=[rename_card, sqmid])
             boxes = settings_page.find_mask_boxes(SceneCtx([about_root]), about_root)
             self.assertEqual(boxes, [(285, 213, 360, 34), (400, 350, 260, 19)])
+
+            # 9. Two-page navigation via after_open must not bleed parent ComboBoxes onto the destination subpage.
+            parent_combo = FakeEl(
+                name="Scale",
+                aid="SystemSettings_Display_Scaling_ItemSizeOverride_ComboBox",
+                ct="ComboBox",
+                kids=[FakeEl(name="100% (Recommended)", ct="ListItem")],
+            )
+            child_combo = FakeEl(
+                name="Choose a refresh rate",
+                aid="SystemSettings_Display_RefreshRate_ComboBox",
+                ct="ComboBox",
+                kids=[FakeEl(name="60 Hz", ct="ListItem")],
+            )
+            parent_content = FakeEl(name="Display", aid=settings_page.CONTENT_ID, kids=[parent_combo])
+            child_content = FakeEl(name="Advanced display", aid=settings_page.CONTENT_ID, kids=[child_combo])
+            page_state = {"cur": parent_content}
+
+            class NavCtx(SceneCtx):
+                def find(self, within=None, **kw):
+                    return page_state["cur"]
+
+                def find_window(self, **_kw):
+                    return page_state["cur"]
+
+            combos_nav = {}
+
+            def _nav(_ctx, _w, _c):
+                page_state["cur"] = child_content
+
+            nav_scene = settings_page.page_scene(
+                "system-1-display-advanced",
+                "Advanced display",
+                "ms-settings:display",
+                after_open=_nav,
+                root_fn=lambda _ctx, _s: page_state["cur"],
+                combos_out=combos_nav,
+            )
+            nav_scene["open"](NavCtx([parent_content]))
+            self.assertEqual(
+                combos_nav["system-1-display-advanced"],
+                [("SystemSettings_Display_RefreshRate_ComboBox", "Choose a refresh rate", ["60 Hz"])],
+            )
+            dest_records = [{"id": "win11.settings.system-1-display-advanced", "kind": "page", "label": "Advanced display", "itemCount": 0}]
+            emitted_dest = settings_page.combo_choice_records(dest_records, combos_nav)
+            self.assertFalse(any("scaling" in r["id"] for r in emitted_dest))
+            self.assertEqual(dest_records[0]["itemCount"], 1)
+
+            # 10. skip_subtrees prunes ENVIRONMENT_LISTS containers so per-app ComboBoxes are never collected.
+            env_list = FakeEl(
+                name="Custom settings for applications",
+                aid="SystemSettings_AdvancedGraphics_AppList_ListView",
+                ct="List",
+                kids=[
+                    FakeEl(
+                        name="GPU preference",
+                        aid="SystemSettings_AdvancedGraphics_AppList2_Item_GpuPreferenceComboBox",
+                        ct="ComboBox",
+                        kids=[FakeEl(name="Power Saving (Microsoft Basic Render Driver)", ct="ListItem")],
+                    )
+                ],
+            )
+            filter_combo = FakeEl(
+                name="Filter by:",
+                aid="FilterByCombo",
+                ct="ComboBox",
+                kids=[FakeEl(name="All apps", ct="ListItem")],
+            )
+            gfx_root = FakeEl(name="Graphics", kids=[filter_combo, env_list])
+            gfx_combos = settings_page.read_enabled_combo_choices(
+                SceneCtx([gfx_root]),
+                gfx_root,
+                skip_subtrees=[{"automationId": "SystemSettings_AdvancedGraphics_AppList_ListView"}],
+            )
+            self.assertEqual(gfx_combos, [("FilterByCombo", "Filter by:", ["All apps"])])
+
+            # 11. ENVIRONMENT_LISTS on hardware device ComboBoxes suppresses arbitrary device children while keeping controlType='combobox'.
+            core_mod = _load("capture_core_env_combo", INVENTORY_DIR / "capture_core.py")
+            tree = {
+                "name": "Sound",
+                "controlType": "Pane",
+                "automationId": "ItemsControlScrollViewer",
+                "bounds": [0, 0, 800, 600],
+                "children": [
+                    {
+                        "name": "Output device",
+                        "controlType": "ComboBox",
+                        "automationId": "SystemSettings_Audio_OutputList_ComboBox",
+                        "bounds": [10, 10, 240, 32],
+                        "children": [
+                            {"name": "Speakers (Realtek High Definition Audio)", "controlType": "ListItem", "bounds": [10, 10, 200, 24]},
+                        ],
+                    },
+                    {
+                        "name": "Select a display to view or change its settings",
+                        "controlType": "ComboBox",
+                        "automationId": "SystemSettings_Display_AdvancedDisplaySettingsTargetSelectionAllTargets_ComboBox",
+                        "bounds": [10, 60, 240, 32],
+                        "children": [
+                            {"name": "Display 2: Dell U2720Q", "controlType": "ListItem", "bounds": [10, 60, 200, 24]},
+                        ],
+                    },
+                ],
+            }
+            env_specs = [
+                {"automationId": "SystemSettings_Audio_OutputList_ComboBox"},
+                {"automationId": "SystemSettings_Display_AdvancedDisplaySettingsTargetSelectionAllTargets_ComboBox"},
+            ]
+            cap = core_mod.walk(
+                core_mod.FixtureElement(tree),
+                surface="settings",
+                build="26300.9974",
+                profile="fhd-100",
+                session="console",
+                root_slug="system-1-sound",
+                root_label="Sound",
+                root_kind="page",
+                environment_lists=env_specs,
+                expand=False,
+            )
+            self.assertNotIn("realtek", json.dumps(cap.records).lower())
+            self.assertNotIn("dell", json.dumps(cap.records).lower())
+            combos_out = [r for r in cap.records if r.get("uiaId") in {
+                "SystemSettings_Audio_OutputList_ComboBox",
+                "SystemSettings_Display_AdvancedDisplaySettingsTargetSelectionAllTargets_ComboBox",
+            }]
+            self.assertEqual([r["controlType"] for r in combos_out], ["combobox", "combobox"])
+            dumped = core_mod.dump(core_mod.FixtureElement(tree), environment_lists=env_specs, expand=False)
+            self.assertNotIn("realtek", json.dumps(dumped).lower())
+            self.assertNotIn("dell", json.dumps(dumped).lower())
         finally:
             settings_page.user32 = orig_user32
             settings_page.time.sleep = orig_sleep

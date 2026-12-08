@@ -539,7 +539,8 @@ def walk(root, *, surface, build, profile, session, root_slug, root_label, root_
         kind = next((k for spec, k in kinds if matches(el, spec)), None) or KIND_BY_TYPE.get(el.control_type, "control")
         if env:
             r = emit(el, rid, parent, order, kind)
-            r["controlType"] = "list"       # rows are the machine's own data; never recorded
+            if el.control_type != "ComboBox":
+                r["controlType"] = "list"       # rows are the machine's own data; never recorded
             return
         r = emit(el, rid, parent, order, kind)
         if el.control_type in CONTENT:

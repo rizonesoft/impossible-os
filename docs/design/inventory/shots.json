@@ -5076,8 +5076,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 910,
-  "size": 34825,
-  "sha256": "e9f64bfad6d56aae5f40633e98e0ac81934d03b7891be213939e4e6a6f3a3a0e"
+  "size": 34826,
+  "sha256": "fcc20a19b7c9d834deee0b2ee8fbd5a425cb8de11f6020793f3907d3d86709d0"
  },
  {
   "surface": "settings",
@@ -5386,8 +5386,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 926,
-  "size": 41426,
-  "sha256": "18d528e10c1e80c03bdabe1d38f4f018fe2beecfdcb335b5c1bb679ebeb10d16"
+  "size": 41433,
+  "sha256": "312048167cc97d0958cd84a48bc648576fccc60b82d3fe83e2de5ee5a40a419b"
  },
  {
   "surface": "settings",
@@ -5396,8 +5396,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 632,
-  "size": 17512,
-  "sha256": "d9891acbec23497c6d28d582bbd81373a9f304e02518a87bfc74266b13a1c5ff"
+  "size": 17516,
+  "sha256": "473c8255621d2ac40234bf927e24d9f0b01378146b782b187d72102ed4f2bba8"
  },
  {
   "surface": "settings",
@@ -5436,8 +5436,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 925,
-  "size": 50731,
-  "sha256": "2acd88afa31e4385ee7ea2255d66fbe1e750c8237f0052495ef38f4ec69e25db"
+  "size": 50820,
+  "sha256": "0467db00504c69e7aba512366921e8d6ba6fd79241d680ffdb10eb34bd541457"
  },
  {
   "surface": "settings",
@@ -5446,8 +5446,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 759,
-  "size": 41414,
-  "sha256": "05160d597e504e288917a5cd94ac4d4192312c6ca159e1957416d9c602dd9b01"
+  "size": 41411,
+  "sha256": "bd16e4d8ca02ed8ff5fec0c4743877c698988dddb561d859c1424230b5d93c70"
  },
  {
   "surface": "settings",
@@ -5476,8 +5476,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 926,
-  "size": 40795,
-  "sha256": "d01a5dcc21b422b5f5f0fe8584c455b1ebd323a7f2bb4617d890cfc0b2c0215c"
+  "size": 40810,
+  "sha256": "08517b732b745cc8f150a4098b686fc63cdb332f9df4c0582999260cd28cf038"
  },
  {
   "surface": "settings",
@@ -5496,8 +5496,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 613,
-  "size": 27129,
-  "sha256": "916cda3a7f4c7c54f4ed677e2ebd39b1ccbb81debaca8bf81b6854aa016935df"
+  "size": 27106,
+  "sha256": "f684a0981f1e1051d38041bc6c04cb8123dbd617397b956b2b939f4db238d64a"
  },
  {
   "surface": "settings",
@@ -5516,8 +5516,8 @@
   "profile": "fhd-100",
   "width": 1594,
   "height": 926,
-  "size": 37303,
-  "sha256": "14c0897882b36cf92c457739a4f1907de4347eef3bab9598bcf573e6a8123f42"
+  "size": 37299,
+  "sha256": "4cc266e73dedfb614da49a6a6d10cb406d2444628ea09e2f378375cd149521e9"
  },
  {
   "surface": "settings",

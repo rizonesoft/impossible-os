@@ -17,9 +17,19 @@ HOSTS = sp.HOSTS
 LABELS = list(sp.LABELS)
 VALUES = list(sp.VALUES)
 IDENTITY = list(sp.IDENTITY) + [
+    ({"automationId": "ChooseDeviceTypeHeading", "name": "Add a device"}, "choose-device-heading"),
+    ({"automationId": "ChooseDeviceTypeHeading", "namePrefix": "Choose the kind"}, "choose-device-subtitle"),
+    ({"automationId": "SystemSettings_AdvancedPrinters_Banner_Info_DescriptionTextBlock", "name": "Printer status:"},
+     "printer-status-label"),
+    ({"automationId": "SystemSettings_AdvancedPrinters_Banner_Info_DescriptionTextBlock", "nth": 2},
+     "printer-status-value"),
     ({"automationId": "SystemSettings_Printer_Advanced_ComboBox"}, "printer-detail"),
     ({"name": "Microsoft Print to PDF settings"}, "printer-settings"),
-    ({"automationIdPrefix": "SWD"}, "printer-action"),
+    ({"automationIdPrefix": "SWD", "name": "Open print queue"}, "open-print-queue"),
+    ({"automationIdPrefix": "SWD", "name": "Print test page"}, "print-test-page"),
+    ({"automationIdPrefix": "SWD", "name": "Printer properties"}, "printer-properties"),
+    ({"automationIdPrefix": "SWD", "name": "Printing preferences"}, "printing-preferences"),
+    ({"automationIdPrefix": "SWD", "name": "Hardware properties"}, "hardware-properties"),
 ]
 ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_Devices_InputDeviceList_SettingsListItemsRepeater"},
