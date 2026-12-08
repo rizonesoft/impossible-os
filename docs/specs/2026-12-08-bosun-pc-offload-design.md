@@ -26,7 +26,7 @@ Main, the run, integration, full builds, QEMU boots and pushes stay on the main 
 
 ## Phase 1: provision (session, over ssh)
 
-- Record the hardware (cores, threads, RAM, disk) in this document; it sets how many lanes bosun-srv takes (about one lane per 2 cores and 3 GB of RAM, leaving one core for the desktop).
+- Record the hardware (cores, threads, disk) in this document. RAM is 12 GB (operator upgrade, 2026-12-08, the most the laptop takes). Measured on the main host that day, a lane holds 0.5 to 1.5 GB between tasks and peaks at 2 to 2.5 GB while its suites run (the inventory lane peaked at 4.7 GB), so after about 0.7 GB for the server, bosun-srv takes **4 lanes** safely and 5 with zram enabled; the inventory lane stays on the main host. Enable zram (`zram-tools`) during provisioning.
 - Clone the repository to `~/impossible/OS` and run `bash scripts/setup.sh` then `bash scripts/setup.sh --verify`; the bootstrap contract in `docs/infrastructure/development-tooling.md` is the checklist.
 - Install `agy` and Codex for the lanes' Astra passes, with the same `~/.codex/config.toml` model pin as the main host. There is no browser on the server: Codex signs in with `codex login --device-auth` (the operator finishes it on any machine); if agy has no headless sign-in, its token is copied from the main host over ssh. Credentials come from the 1Password Conclave vault or that copy, never typed into chat.
 - Done when `scripts/setup.sh --verify` passes and `python3 scripts/overnight/tests/run_all.py` runs green on bosun-srv.
