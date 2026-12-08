@@ -33,16 +33,17 @@ title: "TODO-17 -- GPU & Display Drivers"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                                        | Depends On                              | Status |
-| --- | :---: | ------------------------------------------------------------------ | --------------------------------------- | :----: |
-| ⭐  |   1   | §1 `display_device_t` vtable + compositor hook                     | `gfx_core.c` interface point            |  [ ]   |
-| 💎  |   2   | §2 VBE/GOP fallback registers as lowest-priority display device    | §1 (vtable defined)                     |  [ ]   |
-| 💎  |   3   | §3 Bochs/BGA module -- extract from `framebuffer.c`, add page-flip | §1, TODO-05 module loader               |  [ ]   |
-| 💎  |   4   | §4 VirtIO-GPU module -- resource pipeline, hardware cursor         | §1, TODO-05, VirtIO core                |  [ ]   |
-| 💎  |   5   | §5 VMSVGA 2D module -- FIFO acceleration, hardware cursor          | §1, TODO-05                             |  [ ]   |
-| 💎  |   6   | §6 Multi-head support -- `display_device_t[]`, compositor span     | §1 (vtable), compositor (§1 integrated) |  [ ]   |
-| 💎  |   7   | §7 Intel HD/UHD iGPU modesetting stub (P3)                         | §1                                      |  [ ]   |
-| 💎  |   8   | §8 AMD APU Vega/RDNA modesetting stub (P4)                         | §1                                      |  [ ]   |
+| ⭐  | Order | Deliverable                                                         | Depends On                              | Status |
+| --- | :---: | ------------------------------------------------------------------- | --------------------------------------- | :----: |
+| ⭐  |   1   | §1 `display_device_t` vtable + compositor hook                      | `gfx_core.c` interface point            |  [ ]   |
+| 💎  |   2   | §2 VBE/GOP fallback registers as lowest-priority display device     | §1 (vtable defined)                     |  [ ]   |
+| 💎  |   3   | §3 Bochs/BGA module -- extract from `framebuffer.c`, add page-flip  | §1, TODO-05 module loader               |  [ ]   |
+| 💎  |   4   | §4 VirtIO-GPU module -- resource pipeline, hardware cursor          | §1, TODO-05, VirtIO core                |  [ ]   |
+| 💎  |   5   | §5 VMSVGA 2D module -- FIFO acceleration, hardware cursor           | §1, TODO-05                             |  [ ]   |
+| 💎  |   6   | §6 Multi-head support -- `display_device_t[]`, compositor span      | §1 (vtable), compositor (§1 integrated) |  [ ]   |
+| 💎  |   7   | §7 Intel HD/UHD iGPU modesetting stub (P3)                          | §1                                      |  [ ]   |
+| 💎  |   8   | §8 AMD APU Vega/RDNA modesetting stub (P4)                          | §1                                      |  [ ]   |
+| 💎  |   9   | §9 QXL display module -- primary surface, dirty-rect update, cursor | §1, TODO-05 module loader               |  [ ]   |
 
 > §1 `display_device_t` is `⭐` exclusive: Windows uses WDDM kernel-mode drivers with a fixed DDI; Linux uses DRM/KMS. Impossible OS defines a lean custom vtable that any module can register against -- simpler than DRM/KMS, more capable than a raw framebuffer pointer.
 
@@ -98,9 +99,9 @@ Extract the existing VBE DISPI register code from `framebuffer.c` into a standal
 **Files:** `src/modules/bochs_display/bochs_display.c` (new), `include/kernel/drivers/bochs_display.h` (new), `src/kernel/drivers/framebuffer.c` (prune VBE DISPI code after extraction)
 
 > [!NOTE]
-> VBE DISPI I/O ports: `VBE_DISPI_IOPORT_INDEX = 0x01CE`, `VBE_DISPI_IOPORT_DATA = 0x01CF`. Registers: `XRES (1)`, `YRES (2)`, `BPP (3)`, `ENABLE (4)`, `BANK (5)`, `VIRT_WIDTH (6)`, `VIRT_HEIGHT (7)`, `X_OFFSET (8)`, `Y_OFFSET (9)`. QEMU device IDs: `{ 0x1234, 0x1111 }` (Bochs), `{ 0x1B36, 0x0100 }` (QEMU stdvga).
+> VBE DISPI I/O ports: `VBE_DISPI_IOPORT_INDEX = 0x01CE`, `VBE_DISPI_IOPORT_DATA = 0x01CF`. Registers: `XRES (1)`, `YRES (2)`, `BPP (3)`, `ENABLE (4)`, `BANK (5)`, `VIRT_WIDTH (6)`, `VIRT_HEIGHT (7)`, `X_OFFSET (8)`, `Y_OFFSET (9)`. QEMU device ID: `{ 0x1234, 0x1111 }` (Bochs/stdvga); `{ 0x1B36, 0x0100 }` is QXL (§9).
 
-- [ ] PCI match: `{ 0x1234, 0x1111 }` (Bochs/QEMU stdvga), `{ 0x1B36, 0x0100 }` (QEMU VGA)
+- [ ] PCI match: `{ 0x1234, 0x1111 }` (Bochs/QEMU stdvga) only; `{ 0x1B36, 0x0100 }` is QXL and belongs to §9
 - [ ] Write `vbe_set_mode(w, h, bpp)` (new; `framebuffer.c` has no mode-set, only the ID probe and page flip): write `XRES`, `YRES`, `BPP`, `ENABLE=1`; map LFB from BAR0
 - [ ] `VIRT_HEIGHT = h * 2`: allocate double-height virtual framebuffer (two page buffers stacked vertically)
 - [ ] `display_page_flip(back_page)`: write `Y_OFFSET = h` (display second half) or `Y_OFFSET = 0` (display first half); compositor alternates pages for tear-free updates
@@ -208,6 +209,21 @@ Detect AMD APU (Vega iGPU on Ryzen 2000–5000, RDNA on Ryzen 6000+) by PCI disp
 - [ ] Boot log: `[amd-display] Vega/RDNA APU PCI %04x, preferred mode %ux%u`
 - [ ] Commit: `"modules: AMD APU display stub -- DCN mode-set, EDID, Vega/RDNA GPUOpen (P4)"`
 
+## 9. QXL Display Module
+
+> **Spawned-by:** root
+
+QEMU's QXL adapter (`-vga qxl`, the SPICE default) is what public testers pick when VirtIO-GPU feels slow, and today it only runs through the GOP fallback: windows move but every frame is a full CPU copy. Drive it natively: a primary surface plus dirty-rect updates and a hardware cursor, registered through the `display_device_t` vtable. Filed 2026-12-08 from public demo-image feedback (QXL usable only for moving windows, VirtIO graphics slow).
+
+**Files:** `src/modules/qxl_display/qxl_display.c` (new), `include/kernel/drivers/qxl_display.h` (new)
+
+- [ ] PCI match `{ 0x1B36, 0x0100 }`; map BAR0 (VRAM), BAR1 (surface RAM), BAR2 (ROM) and the BAR3 I/O ports; validate the ROM magic and the RAM header before use
+- [ ] Create the primary surface at the GOP mode through `QXL_IO_CREATE_PRIMARY`; fail back to the GOP device on any error
+- [ ] `display_flush_rect()`: submit the damaged rect as a `QXL_IO_UPDATE_AREA` (or a `QXL_CMD_DRAW` copy) on the command ring, never a full-frame copy
+- [ ] Hardware cursor through the cursor ring (`QXL_CURSOR_SET`, `QXL_CURSOR_MOVE`)
+- [ ] Register `display_device_t qxl_display`; priority = `DISPLAY_PRIORITY_ACCEL`; boot log `[qxl] Primary %ux%u, VRAM %u MiB`
+- [ ] Commit: `"modules: QXL display -- primary surface, dirty-rect update, cursor ring"`
+
 ## OS Comparison
 
 
@@ -220,9 +236,10 @@ Detect AMD APU (Vega iGPU on Ryzen 2000–5000, RDNA on Ryzen 6000+) by PCI disp
 | 💎  | VBE/GOP bare-metal fallback                            | ✅ UEFI GOP fallback for pre-driver                                 | ✅ `efifb` / `vesafb` framebuffer fallback           | ⚠️ §2 -- `framebuffer.c` works; not yet a backend                                |
 | 💎  | Intel HD/UHD iGPU modesetting                          | ✅ `igdkmd64.sys` WDDM driver; full display                         | ✅ `i915` DRM driver; KMS modesetting;               | ⬜ §7 -- PRM-based clean-room, GMBUS EDID, pipe/transcoder/plane                 |
 | 💎  | AMD APU Vega/RDNA display modesetting                  | ✅ `amdkmpfd.sys` WDDM; DCN display engine                          | ✅ `amdgpu` DRM; DCN modesetting; GPUOpen            | ⬜ §8 -- GPUOpen clean-room, DCN OTG+DPP, EDID                                   |
+| 💎  | QEMU QXL primary surface + dirty-rect + cursor         | ✅ `qxldod.sys` display-only driver                                 | ✅ `qxl` DRM driver                                  | ⬜ §9 -- QXL primary surface, `QXL_IO_UPDATE_AREA` flush, device cursor          |
 | 💎  | Multi-head: compositor spans/mirrors monitors          | ✅ `NtQueryDisplayConfig` / `NtSetDisplayConfig`; multi-monitor DWM | ✅ `xrandr`; DRM connector enumeration; compositor   | ⬜ §6 `display_get_head[]`, compositor per-head buffer, `NtQueryDisplayConfig`   |
 
-> **After §1–8:** Impossible OS has accelerated display across all three development environments (VirtualBox VMSVGA, QEMU VirtIO-GPU, QEMU Bochs) and bare-metal fallback -- the same binary runs everywhere. The `display_device_t` vtable (`⭐`) is Impossible OS's architectural advantage: it is smaller and simpler than Linux DRM/KMS while still supporting runtime backend selection, hardware cursor, page-flip, and multi-head -- all exposed through a 7-function interface any `.kmod` can satisfy in ~200 lines.
+> **After §1–9:** Impossible OS has accelerated display across every development environment (VirtualBox VMSVGA, QEMU VirtIO-GPU, QEMU Bochs, QEMU QXL) and bare-metal fallback -- the same binary runs everywhere. The `display_device_t` vtable (`⭐`) is Impossible OS's architectural advantage: it is smaller and simpler than Linux DRM/KMS while still supporting runtime backend selection, hardware cursor, page-flip, and multi-head -- all exposed through a 7-function interface any `.kmod` can satisfy in ~200 lines.
 
 ## Verification
 
@@ -231,8 +248,9 @@ Detect AMD APU (Vega iGPU on Ryzen 2000–5000, RDNA on Ryzen 6000+) by PCI disp
 - [ ] QEMU VirtIO-GPU (`-device virtio-vga`): boot log `[virtio-gpu] Scanout %ux%u`; hardware cursor moves smoothly; resize QEMU window → `wm_display_resized()` fires
 - [ ] VirtualBox VMSVGA: boot log `[VMSVGA] SVGA II %ux%u FIFO`; hardware cursor visible; resize VM window → display adapts
 - [ ] Bare metal (no GPU module loaded): `[DISPLAY] VBE/GOP fallback registered`; desktop reaches GUI unchanged
-- [ ] `display_get_active()` returns highest-priority registered device; priority order: VMSVGA=ACCEL(100) > VirtIO-GPU=ACCEL(100) > Bochs=STANDARD(50) > VBE/GOP=FALLBACK(1)
+- [ ] `display_get_active()` returns highest-priority registered device; priority order: VMSVGA=ACCEL(100) > VirtIO-GPU=ACCEL(100) > QXL=ACCEL(100) > Bochs=STANDARD(50) > VBE/GOP=FALLBACK(1)
 - [ ] `rg "fb_swap(_rect)?\(" src/kernel/main/compositor.c` → 0 matches (all flushed via vtable after §1)
+- [ ] QEMU QXL (`-vga qxl`): boot log `[qxl] Primary %ux%u`; dragging a window and typing in the terminal stay smooth; cursor drawn by the device
 - [ ] Multi-head: QEMU `-device virtio-vga -device virtio-vga` → `[DISPLAY] 2 head(s) registered`; compositor allocates two back-buffers
 - [ ] `NtQueryDisplayConfig` syscall returns `STATUS_SUCCESS` with correct width/height for each head
 - [ ] Commit: `"drivers: GPU display -- display_device_t vtable, VMSVGA, VirtIO-GPU, Bochs, multi-head"`

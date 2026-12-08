@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1037 of 2894 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1037 of 2896 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -425,9 +425,9 @@ Everything later is proven by these gates, so they come first: the build and ana
 
 ### Phase 1 -- Boot platform: firmware handoff, loader, measured boot and recovery
 
-Nothing runs until the machine boots, and a boot defect hides every defect behind it. This phase carries the loader, the boot_info handoff, boot entries and the menu, Secure Boot and TPM measurement, diagnostics, network boot, resume and recovery. Rows that wait on later work (the installer, storage repair) sit in the phase of what they wait on. The phase opens with the higher-half kernel relocation (D02 T33 sections 2 to 7): the kernel image ends within 10 KB of the 0x800000 user base, and those six rows lead every other product row until they are done (operator, 2026-12-06; `todo-plan.py --check` refuses a plan that moves them).
+Nothing runs until the machine boots, and a boot defect hides every defect behind it. This phase carries the loader, the boot_info handoff, boot entries and the menu, Secure Boot and TPM measurement, diagnostics, network boot, resume and recovery. Rows that wait on later work (the installer, storage repair) sit in the phase of what they wait on. The phase opens with the higher-half kernel relocation (D02 T33 sections 2 to 7): the kernel image ends within 10 KB of the 0x800000 user base, and those six rows lead every other product row until they are done (operator, 2026-12-06; `todo-plan.py --check` refuses a plan that moves them). Behind them come the first-use rows public testers hit on 2026-12-08 (keyboard input and focus, the terminal, working window buttons, and the demo-image gate that proves them; `todo/answers.md` Q118).
 
-> **Pinned first:** `D02 T33 §2`, `D02 T33 §3`, `D02 T33 §4`, `D02 T33 §5`, `D02 T33 §6`, `D02 T33 §7`
+> **Pinned first:** `D02 T33 §2`, `D02 T33 §3`, `D02 T33 §4`, `D02 T33 §5`, `D02 T33 §6`, `D02 T33 §7`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D15 T04 §9`
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
@@ -437,6 +437,13 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                                               | none       |     8 |
 | [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |     7 |
 | [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                               | none       |    35 |
+| [ ]  | `D06 T03 §1`  | Modifier Key Tracking                                                                             | none       |     5 |
+| [ ]  | `D06 T03 §2`  | Key Event Struct + Dispatch Pipeline                                                              | none       |     5 |
+| [ ]  | `D06 T03 §3`  | Focus Model and Tab Navigation                                                                    | none       |     6 |
+| [ ]  | `D06 T03 §5`  | Bare-Metal Input Bugs (Focus + Mouse)                                                             | none       |    11 |
+| [ ]  | `D09 T08 §1`  | Terminal Cell Grid                                                                                | none       |    15 |
+| [ ]  | `D08 T08 §1`  | Minimize / Maximize / Restore                                                                     | none       |    11 |
+| [ ]  | `D15 T04 §9`  | Demo Image Functional Gate (typed input, no placeholder controls)                                 | none       |     5 |
 | [x]  | `D01 T01 §1`  | Canonical boot_info Field Ownership Table                                                         | none       |     5 |
 | [x]  | `D01 T01 §2`  | Generated ABI Manifest and Offset Fingerprint                                                     | none       |     5 |
 | [x]  | `D01 T01 §3`  | Full Bootloader/Kernel Mirror Drift Checker                                                       | none       |     7 |
@@ -1700,6 +1707,7 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T17 §6`  | Multi-Head Support                                             | none  |    10 |
 | [ ]  | `D04 T17 §7`  | Intel HD/UHD iGPU Modesetting Stub (P3)                        | none  |     7 |
 | [ ]  | `D04 T17 §8`  | AMD APU Vega/RDNA Display Stub (P4)                            | none  |     8 |
+| [ ]  | `D04 T17 §9`  | QXL Display Module                                             | none  |     6 |
 | [ ]  | `D04 T18 §1`  | Audio HAL -- `audio_device_t` Vtable                           | none  |     7 |
 | [ ]  | `D04 T18 §2`  | AC97 Sound Driver                                              | none  |    14 |
 | [ ]  | `D04 T18 §3`  | Intel HDA Driver                                               | none  |    14 |
@@ -1999,11 +2007,7 @@ The window manager, the compositor, the input system and the control library are
 | [/]  | `D06 T02 §3` | Per-Window Damage and Compositor Loop     | none  |     3 |
 | [/]  | `D06 T02 §4` | Frame Timing and VSync                    | none  |     2 |
 | [ ]  | `D06 T02 §5` | Terminal Render Clipping (Boot Bleed Fix) | none  |     4 |
-| [ ]  | `D06 T03 §1` | Modifier Key Tracking                     | none  |     5 |
-| [ ]  | `D06 T03 §2` | Key Event Struct + Dispatch Pipeline      | none  |     5 |
-| [ ]  | `D06 T03 §3` | Focus Model and Tab Navigation            | none  |     6 |
 | [ ]  | `D06 T03 §4` | Global Hotkey Dispatch Table              | none  |     6 |
-| [ ]  | `D06 T03 §5` | Bare-Metal Input Bugs (Focus + Mouse)     | none  |    11 |
 | [/]  | `D06 T04 §1` | Checkbox and Radio Button                 | none  |     2 |
 | [/]  | `D06 T04 §2` | Progress Bar                              | none  |     2 |
 | [/]  | `D06 T04 §3` | Listbox with Scrollbar                    | none  |     2 |
@@ -2224,7 +2228,6 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [ ]  | `D08 T17 §30` | Take turns with the SDK's test machine                                  | none     |     7 |
 | [ ]  | `D08 T17 §31` | Build Guards of the Reference Machine                                   | none     |     4 |
 | [ ]  | `D08 T08 §2`  | Window Decorations                                                      | none     |    11 |
-| [ ]  | `D08 T08 §1`  | Minimize / Maximize / Restore                                           | none     |    11 |
 | [ ]  | `D08 T08 §3`  | Snap Layouts                                                            | none     |     6 |
 | [ ]  | `D08 T08 §4`  | Desktop Icons                                                           | none     |     8 |
 | [ ]  | `D08 T08 §5`  | Keyboard Shortcuts & Task Switching                                     | none     |     9 |
@@ -2391,7 +2394,6 @@ The taskbar, Start, the file manager and the settings surfaces are built from th
 | [ ]  | `D09 T07 §6`  | NCrypt API                                    | none  |    11 |
 | [ ]  | `D09 T07 §7`  | Code Signing                                  | none  |     8 |
 | [ ]  | `D09 T07 §8`  | EFS Integration                               | none  |    11 |
-| [ ]  | `D09 T08 §1`  | Terminal Cell Grid                            | none  |    15 |
 | [ ]  | `D09 T08 §2`  | Character Rendering                           | none  |     8 |
 | [ ]  | `D09 T08 §3`  | ANSI Escape Parser                            | none  |    10 |
 | [ ]  | `D09 T08 §4`  | Scrollback & Text Selection                   | none  |    10 |

@@ -58,16 +58,17 @@ Every stable release is gated on: automated regression tests all pass in QEMU he
 
 ## Implementation Order
 
-| Step | Section                                     | 💎/⭐ | Dependency                                                                                 |
-| ---- | ------------------------------------------- | ----- | ------------------------------------------------------------------------------------------ |
-| 1    | §1 Automated regression test suite          | ⭐    | `01-boot-platform/TODO-14` serial marker; `scripts/build.sh`                               |
-| 2    | §2 QEMU validation (`qemu-test.sh`)         | ⭐    | §1 test suite; `build.sh run`                                                              |
-| 3    | §6 Performance benchmarks                   | ⭐    | §2 QEMU; `01-boot-platform/TODO-14` boot stage timing                                      |
-| 4    | §8 Crash analytics review (QA build + soak) | 💎    | `D03T10` KASAN flags; `D02T27` crash dumps                                                 |
-| 5    | §3 Hyper-V certification                    | 💎    | §1; `D10T11 §8` OOBE; `04-drivers-hardware/TODO-09-hypervisor-abstraction.md §1` HV detect |
-| 6    | §4 VirtualBox certification                 | 💎    | §1; §3 (parallel)                                                                          |
-| 7    | §5 Real hardware checklist                  | 💎    | §8 soak pass; §3 §4 VM pass                                                                |
-| 8    | §7 Release readiness checklist              | ⭐    | §1–§6, §8 all done; compat gate (D12T07 §12)                                               |
+| Step | Section                                     | 💎/⭐ | Dependency                                                                                     |
+| ---- | ------------------------------------------- | ----- | ---------------------------------------------------------------------------------------------- |
+| 1    | §1 Automated regression test suite          | ⭐    | `01-boot-platform/TODO-14` serial marker; `scripts/build.sh`                                   |
+| 2    | §2 QEMU validation (`qemu-test.sh`)         | ⭐    | §1 test suite; `build.sh run`                                                                  |
+| 3    | §6 Performance benchmarks                   | ⭐    | §2 QEMU; `01-boot-platform/TODO-14` boot stage timing                                          |
+| 4    | §8 Crash analytics review (QA build + soak) | 💎    | `D03T10` KASAN flags; `D02T27` crash dumps                                                     |
+| 5    | §3 Hyper-V certification                    | 💎    | §1; `D10T11 §8` OOBE; `04-drivers-hardware/TODO-09-hypervisor-abstraction.md §1` HV detect     |
+| 6    | §4 VirtualBox certification                 | 💎    | §1; §3 (parallel)                                                                              |
+| 7    | §5 Real hardware checklist                  | 💎    | §8 soak pass; §3 §4 VM pass                                                                    |
+| 8    | §7 Release readiness checklist              | ⭐    | §1–§6, §8, §9 all done; compat gate (D12T07 §12)                                               |
+| 9    | §9 Demo image functional gate               | ⭐    | `scripts/test-smoke-matrix.sh`; `scripts/qemu-input.sh`; D06T03 §2 §3 §5; D09T08 §1; D08T08 §1 |
 
 ---
 
@@ -316,6 +317,18 @@ Every stable release is gated on: automated regression tests all pass in QEMU he
   - Pass criteria: 0 `[PANIC]` in serial log; PMM free pages stable ±2%; no `[SENTINEL]` or `[KASAN]` events
   - If any event fires: identify, fix, re-run soak from the start
 
+## 9. Demo Image Functional Gate (typed input, no placeholder controls)
+
+> **Spawned-by:** root
+
+Two public testers of the published image (2026-12-08) ran it under KVM at 7 vCPUs and 16 GiB and deleted it: the terminal opened but took no keystrokes, menu entries and window buttons did nothing, VirtIO graphics was unusable and QXL only moved windows. No image is published again until a script proves the basics a user tries first. The fixes live with their owners (keyboard: D06 T03 §2, §3, §5; terminal: D09 T08 §1; window buttons: D08 T08 §1). QXL and VirtIO speed (D04 T17 §9, §3) are tracked separately and do not hold the gate: the QXL and VirtIO legs prove input works on those adapters through the GOP fallback; this section is the gate that holds them together.
+
+- [ ] Typed-command leg: boot to the desktop, open the terminal, type `dir` and `echo demo-ok` through `scripts/qemu-input.sh` sendkey; assert the output on serial and in a screenshot.
+- [ ] Machine matrix: run the leg on KVM at 7 vCPUs and 16 GiB, TCG at 2 vCPUs, `-vga qxl` and `-vga virtio`; a leg that fails on one configuration fails the gate.
+- [ ] No placeholder controls: every visible menu entry, control and window button (minimize, maximize, close) acts, or is hidden in a release build; a scripted click pass over the shell's menus asserts it.
+- [ ] Wire the gate into `.github/workflows/release.yml` so a demo image cannot publish without it.
+- [ ] Commit: "qa: demo image functional gate, typed input and no placeholder controls"
+
 ---
 
 ## OS Comparison
@@ -330,6 +343,7 @@ Every stable release is gated on: automated regression tests all pass in QEMU he
 | ⭐  | Performance benchmark JSON with regression gate | ✅ Internal PerfLab; private; no public      | ✅ `phoronix-test-suite`; public LWN perf reports     | ⬜ §6 -- `benchmark-{version}.json`; 9 metrics; 10%/25% regression |
 | ⭐  | Public release readiness checklist              | ✅ Internal release process; not public      | ✅ Distro RC process (kernel.org rc1–rc8);            | ⬜ §7 -- `release-checklist.md`; PR template; merge blocked        |
 | 💎  | Pre-release crash analytics + KASAN QA soak     | ✅ WER crash analysis; internal crash        | ✅ `kdump` + crash triage; KASAN                      | ⬜ §8 -- KASAN=1 + sentinel pages QA                               |
+| ⭐  | Scripted first-use gate on the shipped image    | ✅ Internal OOBE and shell automation        | ✅ openQA typed-input tests (openSUSE, Fedora)        | ⬜ §9 -- typed command + click pass on 4 machine configs           |
 
 Impossible OS's `⭐` advantage: the benchmark JSON (`build/benchmark-{version}.json`) is committed to the repo and published with every release, giving the community verifiable, reproducible performance data -- something neither Windows nor Linux provides publicly in a machine-readable per-release format. The release checklist is enforced as a PR template so no stable release can be tagged without every item signed off, combining automated CI gates with human sign-off in a single auditable record.
 
@@ -347,4 +361,5 @@ Impossible OS's `⭐` advantage: the benchmark JSON (`build/benchmark-{version}.
 - [ ] **Benchmark + regression gate**: run twice on same config → JSON values within 5% (stability); artificially slow PMM (inject 1 µs sleep per alloc in QA build) → benchmark flags > 25% regression → `promote-release.sh` blocked
 - [ ] **Release checklist**: create release branch PR; verify template auto-populates checklist; merge blocked until all items `[x]` + maintainer approval
 - [ ] **Crash triage**: generate a deliberate kernel panic in QA build; dump appears in `X:\Crash\`; debugger resolves PC to function name; NEW issue created; `KERNEL_ASSERT` added at trigger point; re-run soak → assert fires before panic
+- [ ] **Demo gate**: `scripts/qemu-input.sh` types `echo demo-ok` in the terminal on all four configs → output on serial; break keyboard focus → gate fails, release publish blocked
 - [ ] Commit: `"qa: regression suite, QEMU validation, Hyper-V/VirtualBox cert, hardware checklist, benchmarks, release readiness checklist, crash analytics"`

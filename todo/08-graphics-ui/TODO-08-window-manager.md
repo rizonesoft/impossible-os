@@ -43,7 +43,7 @@ title: "TODO-08 -- Window Manager Enhancements"
 | ⭐  | Order | Deliverable                                                                                              | Depends On                                                                 | Status |
 | --- | :---: | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | :----: |
 | 💎  |   2   | §2 Window decorations -- glass title bar, Fluent chrome buttons, resize handles                           | `gfx_acrylic`, `FONT_UI_BOLD`, `theme_get()` (TODO-03) must be live       |  [ ]   |
-| 💎  |   1   | §1 Min/max/restore -- WM_FLAG_MINIMIZED/MAXIMIZED, saved_rect, `wm_minimize/maximize/restore`           | §2 (chrome buttons trigger these; animation from TODO-04)                  |  [ ]   |
+| 💎  |   1   | §1 Min/max/restore -- WM_FLAG_MINIMIZED/MAXIMIZED, saved_rect, `wm_minimize/maximize/restore`           | none (functional first: the existing title-bar buttons call these; `wm_anim_*` are no-ops until animation lands, and the decorations section restyles the buttons later) |  [ ]   |
 | 💎  |   3   | §3 Snap layouts -- hover-popup (4 zones), Win+←/→/↑/↓ keyboard snap, edge-drag preview                | §1, §2 (maximize button hover is the trigger; snap uses wm_maximize geometry)  |  [ ]   |
 | 💎  |   8   | §8 Compositor performance -- dirty-rect union, frame-skip when idle, frame-time warning                | §1 (min/max/restore are the biggest dirty-rect drivers; optimize after they work) |  [ ]   |
 | 💎  |   4   | §4 Desktop icons -- load from VFS, draw+select+launch, drag reposition, registry persistence           | §2 decorations done (desktop renders behind windows)                       |  [ ]   |
@@ -58,6 +58,8 @@ title: "TODO-08 -- Window Manager Enhancements"
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome)
 
 **Owner of:** the work planned in `06-desktop-foundation/TODO-01 §1`, which is superseded there so the shell has one implementation.
+
+Functional before decorative (2026-12-08, public demo feedback: the window buttons did nothing): this section ships working state changes with no dependency on §2 chrome or the animation engine; `wm_anim_minimize/maximize/restore` are stubs that return at once until the animation work wires them.
 
 Add `WM_FLAG_MINIMIZED=0x40`, `WM_FLAG_MAXIMIZED=0x80`, `WM_FLAG_SNAPPED=0x100` to `wm.h`. Add `saved_x/y/w/h` fields to `struct wm_window`. Implement `wm_minimize/maximize/restore`. Persist window state in Registry. Double-click title bar toggles maximize.
 
