@@ -57,6 +57,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 PLAN_REL = "todo/implementation-plan.md"
+# Tracks: hand-ordered working lists of plan rows (todo/tracks/*.md). Each row is a section of the plan;
+# --sync writes its box, title, Needs and Items from the section as it does the plan's, --check refuses a
+# stale track or a row that names no section. The order and the prose between tables are hand-written.
+TRACKS_DIR = "todo/tracks"
 SIGN = "§"
 
 REF_PATTERN = r"D\d{2} T[0-9A-Za-z]+ " + SIGN + r"\d+"
@@ -784,6 +788,27 @@ def staged_tree(root: Path):
     return tmp
 
 
+def synced_track(text: str, sections: dict) -> tuple:
+    """A track's text with every row rewritten from its section, and the rows that name no section."""
+    lines = text.split("\n")
+    dead = []
+    for i, line in enumerate(lines):
+        mr = ROW_RE.match(line)
+        if not mr:
+            continue
+        ref = mr.group("ref")
+        if ref not in sections:
+            dead.append(ref)
+        elif tuple((mr.group(k) or "").strip() for k in ("box", "title", "needs", "items")) != _row_cells(sections[ref]):
+            lines[i] = row_line(sections[ref])
+    return "\n".join(lines), dead
+
+
+def track_paths(root: Path) -> list:
+    d = root / TRACKS_DIR
+    return sorted(d.glob("*.md")) if d.is_dir() else []
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     mode = ap.add_mutually_exclusive_group(required=True)
@@ -865,6 +890,19 @@ def main(argv=None) -> int:
                 where = " as staged (sync, then git add it)" if args.staged else ""
                 problems.insert(0, f"{PLAN_REL}{where} is stale ({len(notes)} row(s) to place or remove, or a box, a "
                                    "title, a Needs or Items cell or the progress line differs): python3 scripts/todo-plan.py --sync")
+            for tp in track_paths(root):
+                rel = tp.relative_to(root).as_posix()
+                told = tp.read_text(encoding="utf-8")
+                tnew, dead = synced_track(told, sections)
+                tnew = aligned(tnew)
+                problems += [f"{rel} names {r}, which is no section: correct the row" for r in dead]
+                if args.sync:
+                    if tnew != told:
+                        write_atomic(tp, tnew, told)
+                    say(f"todo-plan: {rel} {'updated' if tnew != told else 'already current'}")
+                elif tnew != told:
+                    problems.append(f"{rel} is stale (a box, a title, a Needs or Items cell differs from its section): "
+                                    "python3 scripts/todo-plan.py --sync")
             for p in problems:
                 print(f"todo-plan: {p}", file=sys.stderr)
             return 1 if problems else 0

@@ -539,3 +539,44 @@ def test_finished_pinned_rows_constrain_nothing():
         pin_line(root)
         r = run(root, "--check")
         assert r.returncode == 0, r.stderr
+
+
+TRACK = "todo/tracks/weekend.md"
+
+
+def test_a_track_mirrors_its_sections_and_a_stale_one_fails_the_check():
+    """A track (todo/tracks/*.md) orders plan rows by hand; its cells come from the sections, as the plan's do."""
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d)
+        assert run(root, "--seed").returncode == 0
+        (root / "todo" / "tracks").mkdir()
+        track = root / TRACK
+        track.write_text("# Weekend\n\nHand-written order.\n\n| Done | Section | Deliverable | Needs | Items |\n"
+                         "| :--: | --- | --- | --- | ---: |\n"
+                         f"| [ ] | `D01 T01 {S}2` | x | none | 0 |\n| [ ] | `D00 T01 {S}1` | x | none | 0 |\n")
+        r = run(root, "--check")
+        assert r.returncode == 1 and f"{TRACK} is stale" in r.stderr, r.stderr
+        assert run(root, "--sync").returncode == 0
+        text = track.read_text()
+        assert "Top Layer" in text and "First Thing" in text and "Hand-written order." in text, text
+        assert text.index(f"`D01 T01 {S}2`") < text.index(f"`D00 T01 {S}1`")  # the hand order is kept
+        assert "[x]" in [ln for ln in text.splitlines() if f"`D00 T01 {S}1`" in ln][0]
+        assert run(root, "--check").returncode == 0
+        # A section that ships later flips the track's box on the next sync, as it flips the plan's.
+        beta = root / "todo" / "01-beta" / "TODO-01-beta.md"
+        beta.write_text(beta.read_text().replace("| 2 | Top | " + S + "1 | [ ] |", "| 2 | Top | " + S + "1 | [x] |")
+                        .replace("## 2. Top Layer\n\n- [ ] one item\n", "## 2. Top Layer\n\n- [x] one item\n" + STAMPS))
+        assert run(root, "--check").returncode == 1
+        assert run(root, "--sync").returncode == 0
+        assert "[x]" in [ln for ln in track.read_text().splitlines() if f"`D01 T01 {S}2`" in ln][0]
+
+
+def test_a_track_row_that_names_no_section_fails_the_check():
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d)
+        assert run(root, "--seed").returncode == 0
+        (root / "todo" / "tracks").mkdir()
+        (root / TRACK).write_text("| Done | Section | Deliverable | Needs | Items |\n| :--: | --- | --- | --- | ---: |\n"
+                                  f"| [ ] | `D00 T01 {S}9` | Gone | none | 1 |\n")
+        r = run(root, "--check")
+        assert r.returncode == 1 and f"names D00 T01 {S}9, which is no section" in r.stderr, r.stderr

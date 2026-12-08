@@ -1,0 +1,140 @@
+---
+schema_version: 1
+id: worker-hosts
+domain: 00-infrastructure
+status: active
+title: "TODO-14 -- Worker Hosts"
+---
+
+# TODO-14 -- Worker Hosts
+
+> **Goal:** Lane work runs on two more Ubuntu machines so the main host keeps its CPU for main's builds, tests and boot matrix: `bosun-srv` (the Bosun-PC laptop, 12 GB) takes lanes 1 to 4, `conclave-srv` (7 GB) takes helper lanes 5 to 7, and lane 8 (the Windows 11 parity inventory) runs on Azure beside the Windows 11 reference VM. Design and measurements: [the worker-host plan](../../docs/specs/2026-12-08-bosun-pc-offload-design.md). The weekend order across this file, the integrator and smart mechanics is [the hosts, integrator and mechanics track](../tracks/2026-12-weekend-hosts-integrator-mechanics.md).
+
+## Inputs
+
+- [docs/specs/2026-12-08-bosun-pc-offload-design.md](../../docs/specs/2026-12-08-bosun-pc-offload-design.md) -- the plan, the lane split and the 2026-12-08 load measurements
+- [TODO-11-lanes-and-integration.md](TODO-11-lanes-and-integration.md) -- the lane bus, leases and the integrator these hosts plug into
+- [docs/infrastructure/development-tooling.md](../../docs/infrastructure/development-tooling.md) -- the host bootstrap contract (`scripts/setup.sh`)
+
+## Implementation Order
+
+| ⭐  | Order | Section | Deliverable                                                         | Depends On                   | Status |
+| --- | :---: | :-----: | ------------------------------------------------------------------- | ---------------------------- | :----: |
+| ⭐  |   1   |   §1    | bosun-srv: Ubuntu Server install and tailnet join                   | none                         |  [ ]   |
+| ⭐  |   2   |   §2    | bosun-srv: provisioning, zram and the toolchain                     | §1                           |  [ ]   |
+| ⭐  |   3   |   §3    | conclave-srv: zram, toolchain and a memory fence around Conclave    | none                         |  [ ]   |
+| ⭐  |   4   |   §4    | Suites run on a worker host through a remote runner                 | §2                           |  [ ]   |
+| ⭐  |   5   |   §5    | Lanes run on a worker host, with the lane bus kept on the main host | §2, §3                       |  [ ]   |
+| ⭐  |   6   |   §6    | The Azure Windows 11 reference VM and lane 8's Linux home           | none                         |  [ ]   |
+| ⭐  |   7   |   §7    | The lanes move to their hosts, measured before and after            | §4, §5, §6                   |  [ ]   |
+| ⭐  |   8   |   §8    | The integrator trial and its rollout                                | §7, TODO-11 §21, TODO-11 §25 |  [ ]   |
+
+## 1. bosun-srv: Ubuntu Server install and tailnet join
+
+> **Spawned-by:** root
+
+**Needs:** operator
+
+> **User impact:** with six lanes on one host, the main host ran at 100% CPU on 2026-12-08 and one lane section landed in six hours.
+
+The operator's steps at the laptop (phase 0 of the plan). The session takes over once ssh works.
+
+- [ ] Data worth keeping is copied off the Windows install, and VT-x is enabled in the firmware setup
+- [ ] Ubuntu 24.04 LTS Server is installed: hostname `bosun-srv`, user `bosun`, LVM, OpenSSH server ticked
+- [ ] `sudo apt update && sudo apt full-upgrade` has run, and `bosun` has passwordless sudo for provisioning (`/etc/sudoers.d/bosun`)
+- [ ] Tailscale is installed and joined as `bosun-srv`; the old Windows `bosun-pc` device is removed from the admin console
+- [ ] `ssh-copy-id bosun@bosun-srv.tail24b926.ts.net` from the main host; `ssh bosun-srv true` succeeds with no password
+
+## 2. bosun-srv: provisioning, zram and the toolchain
+
+> **Spawned-by:** root
+> **User impact:** a worker host the session cannot rebuild from the repository drifts from the main host and fails gates the main host passes.
+
+Done by the session over ssh, as a checked-in script (`scripts/hosts/provision.sh <host>`) so `conclave-srv` and any later host get the same steps.
+
+- [ ] The hardware is recorded in the plan (cores, threads, disk; RAM is 12 GB)
+- [ ] The lid switch is ignored (`HandleLidSwitch=ignore`, `HandleLidSwitchExternalPower=ignore` in `/etc/systemd/logind.conf`) and the host never suspends
+- [ ] zram is on: `zram-tools` with `ALGO=zstd` and `PERCENT=50`, and `vm.swappiness=100` so pages go to zram before the disk swap
+- [ ] The repository is cloned to `~/impossible/OS`, and `bash scripts/setup.sh` then `bash scripts/setup.sh --verify` pass
+- [ ] `agy` and Codex are installed with the main host's model pin; Codex signs in with `codex login --device-auth`, and agy's token is copied over ssh if it has no headless sign-in
+- [ ] `python3 scripts/overnight/tests/run_all.py` passes on bosun-srv
+- [ ] `provision.sh` is idempotent: a second run changes nothing and says so
+
+## 3. conclave-srv: zram, toolchain and a memory fence around Conclave
+
+> **Spawned-by:** root
+
+**Needs:** operator
+
+> **User impact:** helper lanes on the Conclave host must never starve the judge and services the runner relies on.
+
+The same provisioning as section 2, plus a limit that keeps lanes off Conclave's memory. The operator grants sudo for the `venom` user (or types the password at the step).
+
+- [ ] `scripts/hosts/provision.sh conclave-srv` runs: zram on, toolchain verified, agy and Codex signed in
+- [ ] Lanes run in a systemd slice (`impossible-lanes.slice`) with `MemoryHigh=4G` and `MemoryMax=4.5G`, so Conclave's services keep their memory
+- [ ] The helpers' admission (`[helpers] min_free_gib`) is read on this host, so a third helper waits instead of claiming
+- [ ] A check reads Conclave's health (its services running and the judge answering) before and after lanes start, and the watcher digest reports it
+
+## 4. Suites run on a worker host through a remote runner
+
+> **Spawned-by:** root
+> **User impact:** the runner and pre-push suites are the heaviest load on the main host; each control-plane push spent about 40 minutes in them on 2026-12-08.
+
+Phase 2 of the plan.
+
+- [ ] `scripts/remote_run.sh <host> -- <command>` pushes the commit under test to a bare repository on the host, runs the command in a scratch worktree, streams its output and returns its exit status
+- [ ] The remote side runs under `setsid` and is stopped as a group on timeout or interrupt; nothing outlives the call
+- [ ] `.githooks/pre-push` runs the control-plane suite through it when `IMPOSSIBLE_OS_REMOTE_RUN` names a host that answers within 5 s; otherwise locally, as today
+- [ ] A remote failure blocks the push like a local one; only an unreachable host falls back
+- [ ] Tests with a fake remote (a local bare repository and an `ssh` shim) cover pass, fail, timeout and unreachable
+
+## 5. Lanes run on a worker host, with the lane bus kept on the main host
+
+> **Spawned-by:** root
+> **User impact:** a lane's CPU and memory leave the main host only when the whole lane moves, and the lanes must still share one bus.
+
+Phase 3 of the plan.
+
+- [ ] `.conclave/lanes.toml` takes a `host` key per lane; absent means local
+- [ ] A remote lane calls the bus through `ssh <main host> python3 scripts/lane_bus.py ...` (`IMPOSSIBLE_OS_PRIMARY_HOST`), so claims, leases and handoffs keep their file-locked implementation
+- [ ] The lane's worktree lives on its host and its branch is pushed to the main host's repository, where handoff and integration read it as they read a local branch
+- [ ] `lane.sh start|stop lane-N` acts on the lane's host over ssh, and the watcher's `check.sh` reads remote panes
+- [ ] The lane suites run with a fake remote host (an `ssh` shim under a separate `HOME`) through claim, expand-lease, handoff and the landed reset
+
+## 6. The Azure Windows 11 reference VM and lane 8's Linux home
+
+> **Spawned-by:** root
+
+**Needs:** operator
+
+> **User impact:** the Windows 11 parity inventory needs a pinned Windows reference, and the laptop that held one is becoming bosun-srv.
+
+The VM bills while it runs and needs eligible Windows 11 licensing, so the operator creates it and stops it between capture sessions.
+
+- [ ] The operator creates the Windows 11 VM on a nested-virtualization size (Dv3 or Ev3 and later); its image version is recorded in the inventory
+- [ ] Lane 8's Linux home is chosen and recorded: a small Azure Linux VM beside it, or WSL2 inside it
+- [ ] The inventory capture scripts reach the VM from lane 8's home, and one capture runs end to end
+
+## 7. The lanes move to their hosts, measured before and after
+
+> **Spawned-by:** root
+> **User impact:** the move is the point of this file: main's host gets its CPU back and lanes stop timing out under load.
+
+- [ ] The main host is measured first (per-cgroup CPU over 20 s, load, swap, as on 2026-12-08)
+- [ ] Lanes 1 to 4 run on bosun-srv, 5 to 7 on conclave-srv, 8 on Azure; `host` keys set in `.conclave/lanes.toml`
+- [ ] Each moved lane claims, hands off and lands one section through main
+- [ ] The main host is measured again; the before and after go in the plan and in `todo/answers.md` with the final lane counts
+
+## 8. The integrator trial and its rollout
+
+> **Spawned-by:** root
+> **User impact:** today main lands every handoff by hand at its own boundaries, so finished lane work waits until main is steered.
+
+The integrator is built ([live batches](TODO-11-lanes-and-integration.md#24-the-scripted-integrator-lands-live-batches)) but has never run: its shadow record reads 0 of 10. This section runs the trial and the switch, once the runner hands it integration ([§21](TODO-11-lanes-and-integration.md#21-the-runner-hands-integration-to-the-integrator)) and it starts with the lanes ([§25](TODO-11-lanes-and-integration.md#25-the-integrator-names-a-red-batchs-culprit-and-starts-with-the-lanes)).
+
+- [ ] The integrator runs in shadow beside the lanes until `integrate.py report` shows the record passing (10 counted cycles, no disagreement)
+- [ ] It goes live and lands its first five batches with main not integrating them; each is checked against what main would have landed
+- [ ] A red batch is caught and its culprit named once, on a real or a staged handoff
+- [ ] The rollout is recorded in `todo/answers.md`, and main's own integration step is left only for `route: main` handoffs
+
+---

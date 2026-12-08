@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1038 of 2896 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1038 of 2904 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -422,6 +422,14 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T11 §35` | Section 24's performance findings                                                                                     | none        |    15 |
 | [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                                                   | none        |    40 |
 | [ ]  | `D00 T12 §10` | Spiral detector threshold: rebase, redesign and legacy stop handling                                                  | none        |     9 |
+| [ ]  | `D00 T14 §1`  | bosun-srv: Ubuntu Server install and tailnet join                                                                     | operator    |     5 |
+| [ ]  | `D00 T14 §2`  | bosun-srv: provisioning, zram and the toolchain                                                                       | none        |     7 |
+| [ ]  | `D00 T14 §3`  | conclave-srv: zram, toolchain and a memory fence around Conclave                                                      | operator    |     4 |
+| [ ]  | `D00 T14 §4`  | Suites run on a worker host through a remote runner                                                                   | none        |     5 |
+| [ ]  | `D00 T14 §5`  | Lanes run on a worker host, with the lane bus kept on the main host                                                   | none        |     5 |
+| [ ]  | `D00 T14 §6`  | The Azure Windows 11 reference VM and lane 8's Linux home                                                             | operator    |     3 |
+| [ ]  | `D00 T14 §7`  | The lanes move to their hosts, measured before and after                                                              | none        |     4 |
+| [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                                                  | none        |     4 |
 
 ### Phase 1 -- Boot platform: firmware handoff, loader, measured boot and recovery
 

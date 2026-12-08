@@ -67,6 +67,7 @@ This domain tracks the tooling and workflow work that supports the whole project
   and cross-driver gates to preserve flow and avoid duplicate work.
 - [TODO-10 Documentation Site and Documentation Corpus](./TODO-10-documentation-site.md) - The generated docs site at impossibleos.co/docs, project facts from `project.json`, the coverage gate and drift check (Check 30), the docs page contract, and documentation for every roadmap file.
 
+- [TODO-14 Worker Hosts](./TODO-14-worker-hosts.md) - bosun-srv and conclave-srv as lane hosts (zram, provisioning, a remote runner and remote lanes), the Azure Windows 11 reference VM for lane 8, the move itself, and the integrator's trial and rollout.
 ## Completed / Doc-converted
 
 - None yet.
