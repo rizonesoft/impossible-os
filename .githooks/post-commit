@@ -62,7 +62,7 @@ if [ "${COUNT_ONLY:-}" != "1" ] && [ "$_is_worker_commit" -eq 0 ]; then
 fi
 
 [ "$_is_worker_commit" -eq 1 ] && exit 0
-[ "${SKIP_COUNT:-}" = "1" ] && exit 0
+[ "${COUNT_STRICT:-}" != "1" ] && [ "${SKIP_COUNT:-}" = "1" ] && exit 0
 
 # Nothing below asks whether a working file changed, so no git call here may wait for a filesystem monitor.
 git() { command git -c core.fsmonitor=false "$@"; }
@@ -699,9 +699,14 @@ fi
 if [ -n "$README_TARGET" ] && grep -q 'COUNT-BADGE:START' "$README_TARGET"; then
     # The EXACT total, comma-grouped (1,324,648), commas URL-encoded for shields.io.
     loc_fmt=$(printf '%s' "$whole_tree_lines" | sed -e ':a' -e 's/\([0-9]\)\([0-9]\{3\}\)\($\|,\)/\1,\2\3/' -e 'ta')
-    badge_url="https://img.shields.io/badge/lines-${loc_fmt//,/%2C}-blueviolet"
-    sed -i -e '/COUNT-BADGE:START/,/COUNT-BADGE:END/{/COUNT-BADGE:/!d}' \
-        -e "/COUNT-BADGE:START/a\\  <img src=\"$badge_url\" alt=\"Lines of Code\" />" "$README_TARGET"
+    if [ $? -ne 0 ] || [ -z "$loc_fmt" ] || ! {
+        badge_url="https://img.shields.io/badge/lines-${loc_fmt//,/%2C}-blueviolet"
+        sed -i -e '/COUNT-BADGE:START/,/COUNT-BADGE:END/{/COUNT-BADGE:/!d}' \
+            -e "/COUNT-BADGE:START/a\\  <img src=\"$badge_url\" alt=\"Lines of Code\" />" "$README_TARGET"
+    }; then
+        echo "post-commit: README.md badge could not be rewritten; it is left as committed" >&2
+        rm -f "$README_TARGET"; README_TARGET=""
+    fi
 fi
 
 # Serialize working COUNT.md publication between manual COUNT_ONLY refreshes and

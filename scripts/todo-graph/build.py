@@ -1437,9 +1437,12 @@ def _parse_dep_cell(depends_cell: Optional[str]) -> list:
     return groups
 
 
-def extract_implementation_order(body: str) -> list:
+def extract_implementation_order(body: str, include_source: bool = False) -> list:
     """Walk under `## Implementation Order` and return list of section dicts:
        {n: int|None, deliverable: str, depends_on: [DepGroup], status: str}.
+       When `include_source` is True, each dict also carries `line` (0-based
+       source line index in `body.splitlines()`) and `status_col` (0-based
+       table column index of the status cell, or None).
 
     Each DepGroup is `{target: "self"|"<compact-form>", sections: [int]}`. A
     plain `§1, §2` cell yields `[{target: "self", sections: [1, 2]}]`. A
@@ -1456,10 +1459,12 @@ def extract_implementation_order(body: str) -> list:
     """
     _scan = scan_body(body)
     return _walk_implementation_order(_scan.views, _scan.leaf_views,
-                                      _scan.mask, _scan.in_blockquote)
+                                      _scan.mask, _scan.in_blockquote,
+                                      include_source=include_source)
 
 
-def _walk_implementation_order(views, leaf_views, masked, in_bq) -> list:
+def _walk_implementation_order(views, leaf_views, masked, in_bq,
+                               include_source: bool = False) -> list:
     """Shared by `extract_implementation_order` and `build_node`.
 
     Fence-aware: a fenced `## Implementation Order` example would otherwise open
@@ -1469,6 +1474,7 @@ def _walk_implementation_order(views, leaf_views, masked, in_bq) -> list:
     out = []
     in_io = False
     header_cols = None
+    status_col = None
     for i, (ln, fenced) in enumerate(zip(views, masked)):
         if fenced or in_bq(i):
             continue
@@ -1497,6 +1503,16 @@ def _walk_implementation_order(views, leaf_views, masked, in_bq) -> list:
             continue
         if header_cols is None:
             header_cols = [c.lower().strip() for c in cells]
+            status_col = None
+            for idx, k in enumerate(header_cols):
+                if any(key == k or key in k for key in IO_HEADER_KEYS_DELIVERABLE):
+                    pass
+                elif any(key == k for key in IO_HEADER_KEYS_SECTION):
+                    pass
+                elif any(key == k or key in k for key in IO_HEADER_KEYS_DEPS):
+                    pass
+                elif any(key == k or key in k for key in IO_HEADER_KEYS_STATUS):
+                    status_col = idx
             continue
         # Data row
         row = dict(zip(header_cols, cells))
@@ -1551,14 +1567,16 @@ def _walk_implementation_order(views, leaf_views, masked, in_bq) -> list:
             m = re.search(r"\[([ x/])\]", status_cell)
             if m:
                 status_norm = m.group(1) if m.group(1) != " " else " "
-        out.append(
-            {
-                "n": n,
-                "deliverable": deliverable_cell or "",
-                "depends_on": deps,
-                "status": status_norm,
-            }
-        )
+        entry = {
+            "n": n,
+            "deliverable": deliverable_cell or "",
+            "depends_on": deps,
+            "status": status_norm,
+        }
+        if include_source:
+            entry["line"] = i
+            entry["status_col"] = status_col
+        out.append(entry)
     return out
 
 

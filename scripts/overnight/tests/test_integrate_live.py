@@ -688,6 +688,19 @@ def test_a_restart_keeps_the_journal_while_a_member_record_shows_no_outcome(live
     ({"id": "h", "state": "rejected", "attempt": "a-1", "notified_at": False}, "unknown"),      # damaged markers
     ({"id": "h", "state": "rejected", "attempt": "a-1", "notified_at": ""}, "unknown"),
     ({"id": "h", "state": "rejected", "attempt": "a-1", "notified_at": {"t": 1}}, "unknown"),
+    ({"id": "h", "state": "rejected", "attempt": "a-1", "notified_at": float("inf")}, "unknown"),
+    ({"id": "h", "state": "rejected", "attempt": "a-1", "notified_at": float("nan")}, "unknown"),
+    ({"id": "h", "state": "rejected", "attempt": "a-1", "notified_at": 10**400}, "unknown"),
+    ({"id": "h", "state": "rejected", "notified_at": None}, "unknown"),                         # missing attempt
+    ({"id": "h", "state": "rejected", "attempt": "", "notified_at": None}, "unknown"),          # empty attempt
+    ({"id": "h", "state": "rejected", "notified_at": 1796480000.25}, "settled"),                # completed disposition
+    ({"id": "h", "state": "rejected", "attempt": "a-2", "notified_at": None}, "settled"),       # another owner
+    ({"id": "h", "state": "integrating", "attempt": None,
+      "attempts": [{"attempt": "a-1", "archived_at": 1796480000.5, "reason": "requeued"}]}, "settled"),
+    ({"id": "h", "state": "integrating", "attempt": None,
+      "attempts": [{"attempt": "a-1", "archived_at": float("inf"), "reason": "requeued"}]}, "unknown"),
+    ({"id": "h", "state": "integrating", "attempt": None,
+      "attempts": [{"attempt": "a-1", "archived_at": 1796480000.5, "reason": ""}]}, "unknown"),
     ({"id": "h", "state": "rolling-back", "attempt": "a-1"}, "unknown"),         # no journal step for it
     ({"id": "h", "state": "ready", "requeue_intent": {"attempt": "a-1"}}, "requeue"),
     ({"id": "h", "state": "integrating", "attempt": "a-1",
@@ -1312,3 +1325,270 @@ def test_the_repositorys_count_hook_in_strict_mode_reports_a_failed_readme_rende
     assert bad.returncode == 3 and "README.md could not be regenerated" in bad.stderr
     assert not subprocess.run(["git", "-C", str(tmp_path), "status", "--porcelain", "--", "README.md", "COUNT.md"],
                               capture_output=True, text=True).stdout
+
+
+@pytest.mark.parametrize("raw_attempt", [None, ""])
+def test_missing_or_empty_attempt_on_pending_rejection_retains_journal_on_restart(live, raw_attempt):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "mr" + ("0" if raw_attempt is None else "1"))
+    base = git(live["primary"], "rev-parse", "main").stdout.strip()
+    attempt = "att-missing-reject"
+    integrate.ensure_worktree(live["primary"], live["wt"], base)
+    integrate.bus(live["primary"], "integrate-begin", hid, "--tree", str(live["wt"]), "--attempt", attempt,
+                  "--base", base)
+    live["state_i"].mkdir(parents=True, exist_ok=True)
+    (live["state_i"] / "batch.json").write_text(json.dumps({
+        "phase": "building", "attempt": attempt, "base": base,
+        "members": [{"id": hid, "head_sha": handoffs(live)[hid]["head_sha"]}], "pending": {},
+    }))
+    hpath = live["state"] / "impossible-os" / "lanes" / "bus" / "handoffs.json"
+    data = json.loads(hpath.read_text())
+    ho = data["handoffs"][hid]
+    ho["state"] = "rejected"
+    ho["notified_at"] = None
+    if raw_attempt is None:
+        ho.pop("attempt", None)
+    else:
+        ho["attempt"] = ""
+    hpath.write_text(json.dumps(data))
+    with pytest.raises(integrate.Refused, match="neither an outcome"):
+        make(live).reconcile()
+    assert (live["state_i"] / "batch.json").exists()
+
+
+def test_pre_upgrade_takeover_in_archive_settles_journal_and_unblocks_build(live):
+    first = worker(live, "lane-1", "int k(void) { return 7; }\n", "pu1")
+    second = worker(live, "lane-2", "int u(void) { return 2; }\n", "pu2")
+    base = git(live["primary"], "rev-parse", "main").stdout.strip()
+    attempt = "att-pre-upgrade"
+    integrate.ensure_worktree(live["primary"], live["wt"], base)
+    integrate.bus(live["primary"], "integrate-begin", first, "--tree", str(live["wt"]), "--attempt", attempt,
+                  "--base", base)
+    live["state_i"].mkdir(parents=True, exist_ok=True)
+    (live["state_i"] / "batch.json").write_text(json.dumps({
+        "phase": "building", "attempt": attempt, "base": base,
+        "members": [{"id": first, "head_sha": handoffs(live)[first]["head_sha"]}], "pending": {},
+    }))
+    # Simulate what the previous bus wrote on a legal takeover: our attempt archived, current attempt cleared,
+    # state integrating under the runner.
+    hpath = live["state"] / "impossible-os" / "lanes" / "bus" / "handoffs.json"
+    data = json.loads(hpath.read_text())
+    ho = data["handoffs"][first]
+    ho["attempts"] = [{
+        "attempt": attempt, "tree": str(live["wt"]), "base": base, "integrated_shas": [],
+        "archived_at": 1796480000.5, "reason": "requeued",
+    }]
+    ho["attempt"] = None
+    ho["attempt_tree"] = ""
+    ho["state"] = "integrating"
+    hpath.write_text(json.dumps(data))
+    make(live).reconcile()
+    assert not (live["state_i"] / "batch.json").exists()
+    out = make(live).build([h for h in ready(live) if h["id"] == second])
+    assert out["members"] == [second]
+
+
+def test_overflowing_notified_at_json_literal_retains_journal_on_restart(live):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "ov1")
+    base = git(live["primary"], "rev-parse", "main").stdout.strip()
+    attempt = "att-overflow"
+    integrate.ensure_worktree(live["primary"], live["wt"], base)
+    integrate.bus(live["primary"], "integrate-begin", hid, "--tree", str(live["wt"]), "--attempt", attempt,
+                  "--base", base)
+    live["state_i"].mkdir(parents=True, exist_ok=True)
+    (live["state_i"] / "batch.json").write_text(json.dumps({
+        "phase": "building", "attempt": attempt, "base": base,
+        "members": [{"id": hid, "head_sha": handoffs(live)[hid]["head_sha"]}], "pending": {},
+    }))
+    hpath = live["state"] / "impossible-os" / "lanes" / "bus" / "handoffs.json"
+    data = json.loads(hpath.read_text())
+    ho = data["handoffs"][hid]
+    ho["state"] = "rejected"
+    ho["notified_at"] = "__OVERFLOW__"
+    # Write a real overflowing JSON numeric literal (1e309 -> float('inf') in Python json.loads).
+    hpath.write_text(json.dumps(data).replace('"__OVERFLOW__"', "1e309"))
+    with pytest.raises(integrate.Refused, match="neither an outcome"):
+        make(live).reconcile()
+    assert (live["state_i"] / "batch.json").exists()
+
+
+def test_ambiguous_record_preserves_pending_rejection_until_repaired(live):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "pr1")
+    base = git(live["primary"], "rev-parse", "main").stdout.strip()
+    attempt = "att-pending-reject"
+    integrate.ensure_worktree(live["primary"], live["wt"], base)
+    integrate.bus(live["primary"], "integrate-begin", hid, "--tree", str(live["wt"]), "--attempt", attempt,
+                  "--base", base)
+    head_sha = handoffs(live)[hid]["head_sha"]
+    reject_args = ["integrate-reject", hid, "--stage", "stamp", "--reason", "stamp failed",
+                   "--tree", str(live["wt"]), "--attempt", attempt]
+    live["state_i"].mkdir(parents=True, exist_ok=True)
+    jpath = live["state_i"] / "batch.json"
+    jpath.write_text(json.dumps({
+        "phase": "building", "attempt": attempt, "base": base,
+        "members": [{"id": hid, "head_sha": head_sha,
+                     "dispose": {"args": reject_args, "head_sha": head_sha}}],
+    }))
+    hpath = live["state"] / "impossible-os" / "lanes" / "bus" / "handoffs.json"
+    data = json.loads(hpath.read_text())
+    data["handoffs"][hid]["attempt"] = ""
+    hpath.write_text(json.dumps(data))
+    with pytest.raises(integrate.Refused, match="neither an outcome"):
+        make(live).reconcile()
+    assert jpath.exists()
+    # Pending rejection must still be recorded in batch.json after the refused recovery.
+    assert json.loads(jpath.read_text())["members"][0].get("dispose") == {"args": reject_args, "head_sha": head_sha}
+    # Repair the attempt ID and run a second recovery: original rejection must be delivered once.
+    data["handoffs"][hid]["attempt"] = attempt
+    hpath.write_text(json.dumps(data))
+    make(live).reconcile()
+    assert not jpath.exists()
+    ho = handoffs(live)[hid]
+    assert ho["state"] == "rejected" and ho["reject_stage"] == "stamp" and ho["notified_at"] is not None
+    assert _inbox_fixes(live, "lane-1", hid) == 1
+
+
+@pytest.mark.skipif(not integrate.shutil.which("bwrap"), reason="needs bwrap")
+def test_sandboxed_stamp_binds_receipts_read_only_against_plan_sync_tampering(live):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "sb1")
+    # plan_sync tries to overwrite or unlink the candidate's receipt manifest before pre-commit reads it.
+    tamper = textwrap.dedent("""\
+        import pathlib, sys
+        p = pathlib.Path(".claude/overnight/reviews/manifest.jsonl")
+        for op in (lambda: p.write_text('{"tampered": true}\\n'), lambda: p.unlink()):
+            try:
+                op()
+                sys.exit(9)
+            except OSError:
+                pass
+    """)
+    hooks = live["tmp"] / "ro-hooks"
+    hooks.mkdir()
+    integrate.shutil.copy2(live["stamp_hooks"] / "post-commit", hooks / "post-commit")
+    # Verify inside the sandbox that pre-commit sees the exact untampered host receipts and cannot modify them.
+    verify_ro = textwrap.dedent(f"""\
+        import json, pathlib, sys
+        p = pathlib.Path(".claude/overnight/reviews/manifest.jsonl")
+        rows = [json.loads(line) for line in p.read_text().splitlines() if line.strip()]
+        kinds = {{r.get("kind") for r in rows if r.get("imported_from") == {hid!r}}}
+        if not ({{"plan", "round", "performance", "completion"}} <= kinds):
+            sys.exit(7)
+        if any(r.get("tampered") for r in rows):
+            sys.exit(8)
+        try:
+            p.write_text("bad\\n")
+            sys.exit(9)
+        except OSError:
+            pass
+    """)
+    (hooks / "verify_ro.py").write_text(verify_ro)
+    (hooks / "pre-commit").write_text(f"#!/bin/sh\nexec {sys.executable} {hooks / 'verify_ro.py'}\n")
+    (hooks / "pre-commit").chmod(0o755)
+    lv = make(live)
+    lv.sandbox = "auto"
+    lv.commit_hooks = hooks
+    lv.plan_sync = [sys.executable, "-c", tamper]
+    out = lv.build(ready(live))
+    assert out["members"] == [hid], handoffs(live)[hid].get("reject_reason")
+
+
+def test_imported_rows_avoids_full_manifest_reparse_and_tracks_newest_publication(live, monkeypatch):
+    lv = make(live)
+    manifest = live["primary"] / integrate.REVIEWS / "manifest.jsonl"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    # Write >128 KiB of older unrelated rows plus an earlier publication for the same handoff/job.
+    filler = json.dumps({"jobId": "old-job", "imported_from": "other", "pad": "x" * 200}) + "\n"
+    old_row = json.dumps({"jobId": "j1", "imported_from": "h1", "kind": "plan", "logFile": "/old/j1.out"}) + "\n"
+    prefix = (filler * 600) + old_row + (filler * 600)
+    new_j1 = {"jobId": "j1", "imported_from": "h1", "kind": "plan", "logFile": "/new/j1.out"}
+    new_j2 = {"jobId": "j2", "imported_from": "h1", "kind": "round", "logFile": "/new/j2.out"}
+    tail = json.dumps(new_j1) + "\n" + json.dumps(new_j2) + "\n"
+    manifest.write_bytes((prefix + tail).encode("utf-8"))
+    pre_size = len(prefix.encode("utf-8"))
+
+    # 1. Direct imp_rows path never opens manifest.jsonl.
+    real_open = open
+    opened = []
+
+    def track_open(path, *a, **kw):
+        opened.append(Path(path))
+        return real_open(path, *a, **kw)
+
+    monkeypatch.setattr("builtins.open", track_open)
+    got_direct = lv._imported_rows("h1", ["j1", "j2"], imp_rows=[new_j1, new_j2])
+    assert got_direct == [new_j1, new_j2]
+    assert manifest not in opened
+
+    # 2. Imported tail path reads only bytes after pre_size.
+    monkeypatch.undo()
+    parsed_lines = []
+    real_loads = integrate.json.loads
+
+    def count_loads(s, *a, **kw):
+        parsed_lines.append(s)
+        return real_loads(s, *a, **kw)
+
+    monkeypatch.setattr(integrate.json, "loads", count_loads)
+    got_tail = lv._imported_rows("h1", ["j1", "j2"], status="imported", offset=pre_size)
+    assert got_tail == [new_j1, new_j2]
+    assert len(parsed_lines) == 2
+
+    # 3. Unchanged backward-chunk path returns the newest publication (/new/j1.out, never /old/j1.out)
+    #    in manifest order without reparsing the whole prefix.
+    parsed_lines.clear()
+    got_back = lv._imported_rows("h1", ["j1", "j2"], status="unchanged", offset=pre_size)
+    assert got_back == [new_j1, new_j2]
+    assert len(parsed_lines) < 500
+
+
+def test_stamp_text_scans_todo_once(monkeypatch):
+    slicer, tg = integrate._todo_readers()
+    tf = slicer._fence()
+    scan_calls = []
+    extra_fence_calls = []
+    real_scan_body = tg.scan_body
+    real_fence = tf.fence_scan
+
+    def counting_scan_body(body):
+        scan_calls.append(len(body))
+        return real_scan_body(body)
+
+    def counting_fence(lines):
+        extra_fence_calls.append(len(lines))
+        return real_fence(lines)
+
+    monkeypatch.setattr(tg, "scan_body", counting_scan_body)
+    monkeypatch.setattr(tf, "fence_scan", counting_fence)
+    out = integrate.stamp_text(_todo("Sched", "src/kernel/k.c"), "1", "2026-12-05 | ok", "2026-12-05 | clean")
+    assert len(scan_calls) == 1 and extra_fence_calls == []
+    assert "[x]" in out and "> **Verified:** 2026-12-05 | ok" in out and "> **Quality reviewed:** 2026-12-05 | clean" in out
+
+
+def test_strict_count_hook_refuses_badge_rewrite_failure(tmp_path):
+    hook = Path(__file__).resolve().parents[3] / ".githooks" / "post-commit"
+    ident = ["-c", "user.email=t@example.com", "-c", "user.name=T", "-c", "core.hooksPath=/dev/null"]
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "a.c").write_text("int main(void) { return 0; }\n")
+    (tmp_path / "README.md").write_text("<!-- COUNT-BADGE:START -->\nold\n<!-- COUNT-BADGE:END -->\n")
+    # Provide a minimal scripts/site/build.py that succeeds, so failure happens specifically in the badge sed -i.
+    (tmp_path / "scripts" / "site").mkdir(parents=True)
+    render = tmp_path / "scripts" / "site" / "build.py"
+    render.write_text("#!/usr/bin/env python3\nprint('<!-- COUNT-BADGE:START -->\\nstale\\n<!-- COUNT-BADGE:END -->')\n")
+    render.chmod(0o755)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "a.c", "README.md", "scripts/site/build.py"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), *ident, "commit", "-q", "-m", "init"], check=True)
+    # Put a sed shim first in PATH that fails only on in-place (-i) badge rewrite.
+    shim_dir = tmp_path / "shim"
+    shim_dir.mkdir()
+    real_sed = integrate.shutil.which("sed")
+    shim = shim_dir / "sed"
+    shim.write_text(f"#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"-i\" ] && exit 1; done\nexec {real_sed} \"$@\"\n")
+    shim.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_INDEX_FILE", "SKIP_COUNT")}
+    readme_out = tmp_path / "r.out"
+    env.update(PATH=f"{shim_dir}:{env.get('PATH', '')}", COUNT_STRICT="1",
+               COUNT_OUT=str(tmp_path / "c.out"), README_OUT=str(readme_out))
+    res = subprocess.run(["bash", str(hook)], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+    assert res.returncode == 3
+    assert "badge could not be rewritten" in res.stderr
+    assert not readme_out.exists()
+

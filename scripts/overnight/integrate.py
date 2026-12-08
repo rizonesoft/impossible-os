@@ -20,6 +20,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -1219,11 +1220,23 @@ def _todo_readers():
     return section_slice, todo_graph_build
 
 
-def section_bounds(text: str, section: str) -> tuple[int, int] | None:
-    """The [start, end) offsets of section `section` in a TODO, as the section slicer reads it (up to the next
-    level-two heading, fences and comments masked), its trailing `---` separator excluded."""
-    slicer, _ = _todo_readers()
-    span = slicer.section_span(text, int(section))
+def _span_from_mask(lines: list[str], mask, n: int, slicer) -> tuple[int, int] | None:
+    """[start, end) line indices of section `n` using an already-computed fence mask."""
+    start = None
+    for i, ln in enumerate(lines):
+        if mask[i]:
+            continue
+        if start is None:
+            m = slicer.SECTION_RE.match(ln)
+            if m and int(m.group(1)) == n:
+                start = i
+            continue
+        if slicer.SECTION_END_RE.match(ln):
+            return start, i
+    return None if start is None else (start, len(lines))
+
+
+def _bounds_from_span(text: str, span: tuple[int, int] | None) -> tuple[int, int] | None:
     if span is None:
         return None
     lines = text.splitlines(keepends=True)        # the same line numbering the slicer used
@@ -1233,44 +1246,34 @@ def section_bounds(text: str, section: str) -> tuple[int, int] | None:
     return start, (start + sep.start() + 1) if sep else end
 
 
-def _order_row_line(text: str, section: str) -> tuple[int, int, int]:
+def section_bounds(text: str, section: str) -> tuple[int, int] | None:
+    """The [start, end) offsets of section `section` in a TODO, as the section slicer reads it (up to the next
+    level-two heading, fences and comments masked), its trailing `---` separator excluded."""
+    slicer, _ = _todo_readers()
+    return _bounds_from_span(text, slicer.section_span(text, int(section)))
+
+
+def _order_row_line(text: str, section: str, scan=None) -> tuple[int, int, int]:
     """(line index, status column, row count) of section `section`'s Implementation Order row, read through the
-    todo-graph walker; ValueError unless exactly one row names it and that row is open."""
+    todo-graph walker in one scan; ValueError unless exactly one row names it and that row is open."""
     _, tg = _todo_readers()
-    rows = tg.extract_implementation_order(text)
-    hits = [i for i, r in enumerate(rows) if r.get("n") == int(section)]
+    if scan is not None:
+        rows = tg._walk_implementation_order(scan.views, scan.leaf_views, scan.mask, scan.in_blockquote,
+                                             include_source=True)
+        n_lines = len(scan.views)
+    else:
+        rows = tg.extract_implementation_order(text, include_source=True)
+        n_lines = len(text.splitlines())
+    hits = [r for r in rows if r.get("n") == int(section)]
     if len(hits) != 1:
         raise ValueError(f"section {section} has {len(hits)} implementation-order rows, not one")
-    if rows[hits[0]].get("status") not in (" ", "/"):
+    chosen = hits[0]
+    if chosen.get("status") not in (" ", "/"):
         raise ValueError(f"section {section}'s implementation-order row is not open")
-    lines = text.splitlines()
-    scan = tg.scan_body(text)
-    in_io, header, data = False, None, -1
-    for i, (ln, fenced) in enumerate(zip(scan.views, scan.mask)):
-        if fenced or scan.in_blockquote(i):
-            continue
-        title = tg._cs.h2_title(scan.leaf_views[i])
-        if title is not None and title.startswith("Implementation Order"):
-            in_io = True
-            continue
-        if in_io and tg._cs.is_h2(scan.leaf_views[i]):
-            break
-        if not in_io or not ln.startswith("|"):
-            continue
-        cells = [c.strip() for c in ln.strip("|").split("|")]
-        if all(re.match(r"^[:\-]+$", c) for c in cells if c):
-            continue
-        if header is None:
-            header = [c.lower() for c in cells]
-            continue
-        data += 1
-        if data == hits[0]:
-            col = next((k for k, h in enumerate(header) if any(key == h or key in h
-                                                                for key in tg.IO_HEADER_KEYS_STATUS)), None)
-            if col is None or i >= len(lines):
-                raise ValueError("the implementation-order table has no status column")
-            return i, col, len(rows)
-    raise ValueError(f"section {section}'s implementation-order row was not found")
+    line, col = chosen.get("line"), chosen.get("status_col")
+    if col is None or line is None or line >= n_lines:
+        raise ValueError("the implementation-order table has no status column")
+    return line, col, len(rows)
 
 
 # A handoff in one of these states has an outcome no journal has to finish.
@@ -1285,14 +1288,37 @@ def _attempt_id(value) -> str | None:
     return value if isinstance(value, str) and ATTEMPT_RE.fullmatch(value) else None
 
 
+def _finite_pos(value) -> bool:
+    """True for a finite positive number (never a bool, NaN, +/-inf, or an integer too large for float)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value) and value > 0
+    except OverflowError:
+        return False
+
+
 def _delivered(value) -> bool | None:
-    """The bus's notification marker read as evidence: True for the timestamp it writes after posting, False for
-    none yet, None for anything else (damage proves neither)."""
+    """The bus's notification marker read as evidence: True for the finite positive timestamp it writes after
+    posting, False for none yet, None for anything else (damage or numeric overflow proves neither)."""
     if value is None:
         return False
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+    if _finite_pos(value):
         return True
     return None
+
+
+def _archived_attempt(h: dict, attempt: str) -> bool:
+    """True when `h['attempts']` holds a valid archive entry proving `attempt` was archived/superseded."""
+    attempts = h.get("attempts")
+    if not isinstance(attempts, list) or not _attempt_id(attempt):
+        return False
+    for entry in attempts:
+        if (isinstance(entry, dict) and entry.get("attempt") == attempt
+                and _finite_pos(entry.get("archived_at"))
+                and isinstance(entry.get("reason"), str) and bool(entry["reason"].strip())):
+            return True
+    return False
 
 
 def journal_step(h: dict | None, attempt: str) -> str:
@@ -1300,9 +1326,9 @@ def journal_step(h: dict | None, attempt: str) -> str:
     failed begin both read (each used its own until 2026-12-05, and an ambiguous record read as settled twice):
     `defer` or `requeue` (an intent of this attempt to finish), `return` (still integrating on this attempt),
     `announce` (rejected on this attempt, its fix request not sent), `settled` (positive evidence that nothing is
-    left: a settled state on another attempt or none, an announced rejection, or a record another attempt took
-    over), else `unknown`: no record, no state, or this attempt in a state with no step. Only `unknown` keeps a
-    journal and refuses the build."""
+    left: an archived attempt, a valid different attempt, a completed disposition, or a non-rejected settled state),
+    else `unknown`: no record, no state, ambiguous ownership on an unfinished rejection, or this attempt in a state
+    with no step. Only `unknown` keeps a journal and refuses the build."""
     if not isinstance(h, dict) or h.get("state") not in KNOWN_STATES:
         return "unknown"                           # no record, no state, or one this rule does not know
     intent = h.get("requeue_intent") or {}
@@ -1320,8 +1346,15 @@ def journal_step(h: dict | None, attempt: str) -> str:
         if st == "rejected":
             return {False: "announce", True: "settled"}.get(_delivered(h.get("notified_at")), "unknown")
         return "settled" if st in SETTLED_STATES else "unknown"
-    if st in SETTLED_STATES or at:
-        return "settled"                           # never begun on this attempt, or another attempt owns it now
+    if _archived_attempt(h, attempt):
+        return "settled"                           # archived before a legal takeover (pre-upgrade or later)
+    if at:
+        return "settled"                           # another valid attempt owns it now
+    if st == "rejected":
+        # Missing/empty attempt on a rejection: settled only when delivery is positively complete.
+        return "settled" if _delivered(h.get("notified_at")) is True else "unknown"
+    if st in SETTLED_STATES:
+        return "settled"                           # never begun on this attempt
     return "unknown"
 
 
@@ -1406,29 +1439,35 @@ def stamp_text(text: str, section: str, verified: str, quality: str) -> str:
         raise ValueError(f"the TODO cannot be read structurally: {exc}") from None
 
 
-def _stamp_lines(text: str, start: int, end: int) -> list[str]:
+def _stamp_lines(text: str, start: int, end: int, mask=None, lines: list[str] | None = None) -> list[str]:
     """The stamp lines on structural lines of text[start:end] (a section): a fenced or commented example is not
     one."""
-    slicer, _ = _todo_readers()
-    lines = text.splitlines()
-    mask = slicer._fence().fence_scan(lines).mask
+    if lines is None:
+        lines = text.splitlines()
+    if mask is None:
+        slicer, _ = _todo_readers()
+        mask = slicer._fence().fence_scan(lines).mask
     first = len(text[:start].splitlines())
     span = range(first, min(len(lines), first + len(text[start:end].splitlines())))
     return [lines[i] for i in span if not mask[i] and STAMP_LINE.match(lines[i])]
 
 
-def _stamped(text: str, start: int, end: int) -> bool:
-    return bool(_stamp_lines(text, start, end))
+def _stamped(text: str, start: int, end: int, mask=None, lines: list[str] | None = None) -> bool:
+    return bool(_stamp_lines(text, start, end, mask=mask, lines=lines))
 
 
 def _stamp_text(text: str, section: str, verified: str, quality: str) -> str:
-    bounds = section_bounds(text, section)
+    slicer, tg = _todo_readers()
+    scan = tg.scan_body(text)
+    scan.require_closed()
+    plain_lines = text.splitlines()
+    bounds = _bounds_from_span(text, _span_from_mask(plain_lines, scan.mask, int(section), slicer))
     if bounds is None:
         raise ValueError(f"no section {section} in the TODO")
     start, end = bounds
-    if _stamped(text, start, end):
+    if _stamped(text, start, end, mask=scan.mask, lines=plain_lines):
         raise ValueError(f"section {section} already carries a stamp")
-    line, col, _ = _order_row_line(text, section)
+    line, col, _ = _order_row_line(text, section, scan=scan)
     body = text[start:end].rstrip("\n") + f"\n\n> **Verified:** {verified}\n> **Quality reviewed:** {quality}\n\n"
     text = text[:start] + body + text[end:]
     # The structural reader numbered lines as splitlines() does (CR, CRLF and the rest); the row is above the
@@ -1636,7 +1675,10 @@ class Live(Cycle):
                 if pend is not None:
                     self._pend(mid, None)
                     return None
-            self._pend(mid, None)                  # it wrote (or the handoff moved on): the record says what is left
+            # Only clear the pending disposition once the record positively shows it wrote or moved on:
+            # an ambiguous ("unknown") record keeps the pending action intact until repaired.
+            if journal_step(h, attempt) != "unknown":
+                self._pend(mid, None)
         intent = h.get("requeue_intent") or {}
         step = journal_step(h, attempt)
         try:
@@ -1722,6 +1764,11 @@ class Live(Cycle):
             else:                                      # a read failed: nothing was decided against the worker
                 self._requeue(h, f"integrate-record failed on a read: {exc}")
             return False
+        manifest = self.repo / REVIEWS / "manifest.jsonl"
+        try:
+            pre_size = manifest.stat().st_size
+        except OSError:
+            pre_size = 0
         try:
             imp = bus(self.repo, "integrate-import", hid, "--tree", str(self.wt), "--attempt", self.attempt)
         except BusRefused as exc:
@@ -1732,7 +1779,9 @@ class Live(Cycle):
                 self._defer(h, "manifest-damage" if exc.code == BUS_DAMAGE else "chain", exc)
             return False
         try:
-            rows = self._imported_rows(hid, [str(j) for j in imp.get("imported") or []])
+            rows = self._imported_rows(hid, [str(j) for j in imp.get("imported") or []],
+                                       imp_rows=imp.get("rows"), status=str(imp.get("status") or ""),
+                                       offset=pre_size)
         except OSError as exc:                     # the evidence could not be read: nothing against the worker
             self._undo(prev)
             self._requeue(h, f"main's manifest could not be read for the stamp: {exc}")
@@ -1760,22 +1809,35 @@ class Live(Cycle):
             self._reject(h, "stamp", f"{todo} section {section} cannot be stamped: {exc}")
             return False
         msg = f"integrator: stamp {todo} section {section} (handoff {hid})\n"
+        snap_bytes = "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows).encode("utf-8")
+        snap_fd, snap_name = tempfile.mkstemp(prefix="stamp-manifest-", dir=self.state)
+        snap_path = Path(snap_name)
         try:
-            # The hook reads the section's receipts at this root. Written fresh, never followed through a link
-            # an earlier member's tools may have left (the tree was reset and cleaned after that member).
-            write_nofollow(self.wt, f"{REVIEWS}/manifest.jsonl",
-                           "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows).encode("utf-8"))
-            sync = self._sandboxed(self.plan_sync)
+            with os.fdopen(snap_fd, "wb") as f:
+                f.write(snap_bytes)
+            receipt_box: list[str] = []
+            if self.sandbox:
+                # Host-owned receipt snapshot bound read-only at the hook's expected path, so neither plan_sync
+                # nor any commit hook can alter or unlink the receipts consumed by the stamp gate.
+                write_nofollow(self.wt, f"{REVIEWS}/manifest.jsonl", b"")
+                receipt_box = ["--ro-bind", str(snap_path), str(self.wt.resolve() / REVIEWS / "manifest.jsonl")]
+            else:
+                write_nofollow(self.wt, f"{REVIEWS}/manifest.jsonl", snap_bytes)
+            sync = self._sandboxed(self.plan_sync, extra_box=receipt_box)
             refused = None
             if sync.returncode == 0:
                 git(self.wt, "add", "-u")
-                refused = self._commit_hooks(msg)
+                if not self.sandbox:
+                    write_nofollow(self.wt, f"{REVIEWS}/manifest.jsonl", snap_bytes)
+                refused = self._commit_hooks(msg, extra_box=receipt_box)
         except (subprocess.TimeoutExpired, ToolUnsettled, OSError) as exc:   # not finished: nothing decided
             if isinstance(exc, subprocess.TimeoutExpired) and clock_spent():
                 raise                              # the candidate's clock: the build settles every member
             self._undo(prev)
             self._requeue(h, f"a stamp tool did not finish ({type(exc).__name__}: {exc})")
             return False
+        finally:
+            snap_path.unlink(missing_ok=True)
         if sync.returncode != 0:
             self._undo(prev)
             art = self._artifact(h, "plan", sync.stdout + sync.stderr)
@@ -1896,23 +1958,25 @@ class Live(Cycle):
         git(self.wt, "reset", "--quiet", "--hard", "HEAD")
         git(self.wt, "clean", "-ffdxq")
 
-    def _sandboxed(self, argv: list[str]) -> subprocess.CompletedProcess:
+    def _sandboxed(self, argv: list[str], extra_box: list[str] = ()) -> subprocess.CompletedProcess:
         """Candidate code (the plan sync, a commit hook) in the check sandbox, its whole process group bounded in
         time (the candidate's clock) and in output: it can write the candidate and its private git dir, never
         main's receipts, the bus or a credential."""
         box = list(self.sandbox)
         if box:                                    # its own PID namespace: every descendant ends with it
             box.insert(1, "--unshare-pid")
+            if extra_box:
+                box.extend(extra_box)
         full = check_env() + box + argv
         return run_capped(full, self.wt, _clock_left(GIT_SECS, full))
 
-    def _commit_hooks(self, msg: str) -> str | None:
+    def _commit_hooks(self, msg: str, extra_box: list[str] = ()) -> str | None:
         """The candidate's commit gates (`pre-commit`, then `commit-msg` on the message), run sandboxed: their
         output when one refuses, else None."""
         hooks = self.commit_hooks or (self.wt / ".githooks")
         pre = hooks / "pre-commit"
         if pre.is_file() and os.access(pre, os.X_OK):
-            r = self._sandboxed([str(pre)])
+            r = self._sandboxed([str(pre)], extra_box=extra_box)
             if r.returncode != 0:
                 return f"pre-commit exited {r.returncode}\n{r.stdout}{r.stderr}"
         cm = hooks / "commit-msg"
@@ -1923,32 +1987,94 @@ class Live(Cycle):
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     f.write(msg)
-                r = self._sandboxed([str(cm), name])
+                r = self._sandboxed([str(cm), name], extra_box=extra_box)
             finally:
                 Path(name).unlink(missing_ok=True)
             if r.returncode != 0:
                 return f"commit-msg exited {r.returncode}\n{r.stdout}{r.stderr}"
         return None
 
-    def _imported_rows(self, hid: str, jobs: list[str]) -> list[dict]:
+    MANIFEST_TAIL_CHUNK = 65536
+
+    def _imported_rows(self, hid: str, jobs: list[str], imp_rows=None, status: str = "",
+                       offset: int | None = None) -> list[dict]:
         """The rows main's manifest holds for the import's own jobs (`jobs`, as the import reported them: the
         plan, a completion its reconciliation answers, the passes at the integrated tip), the newest row of each
-        job, in manifest order. OSError when the manifest cannot be read or a job's row is not in it: the stamp
-        then waits, since a partial copy would be judged as a worker's missing review."""
+        job, in manifest order. Uses `imp_rows` directly when the bus supplies them; otherwise reads only the
+        newly appended tail on `imported` or scans backward in bounded chunks from EOF, avoiding a full-manifest
+        reparse on every stamp. OSError when the manifest cannot be read or a job's row is not in it."""
+        if not jobs:
+            raise OSError(f"main's manifest holds no imported row for any job of handoff {hid}")
+        want = set(jobs)
+        if isinstance(imp_rows, list):
+            direct: dict[str, tuple[int, dict]] = {}
+            for n, row in enumerate(imp_rows):
+                if isinstance(row, dict) and row.get("imported_from") == hid and row.get("jobId") in want:
+                    direct[row["jobId"]] = (n, row)
+            if len(direct) == len(want):
+                return [row for _n, row in sorted(direct.values(), key=lambda t: t[0])]
         newest: dict[str, tuple[int, dict]] = {}
-        # The importer's decoding: a damaged byte elsewhere in the file is not this handoff's evidence.
-        lines = (self.repo / REVIEWS / "manifest.jsonl").read_bytes().decode("utf-8", "replace").splitlines()
-        for n, line in enumerate(lines):
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue                       # an unreadable line: the import already judged whether it is this one
-            if isinstance(row, dict) and row.get("imported_from") == hid and row.get("jobId") in jobs:
-                newest[row["jobId"]] = (n, row)
+        manifest = self.repo / REVIEWS / "manifest.jsonl"
+        with open(manifest, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            # On `imported`, integrate-import just appended the rows after `offset`: read only the tail first.
+            if status == "imported" and offset is not None and 0 < offset < size:
+                f.seek(offset)
+                cur = offset
+                for raw in f.read().splitlines(keepends=True):
+                    try:
+                        row = json.loads(raw.decode("utf-8", "replace"))
+                    except ValueError:
+                        cur += len(raw)
+                        continue
+                    if isinstance(row, dict) and row.get("imported_from") == hid and row.get("jobId") in want:
+                        newest[row["jobId"]] = (cur, row)
+                    cur += len(raw)
+                if len(newest) == len(want):
+                    return [row for _p, row in sorted(newest.values(), key=lambda t: t[0])]
+                newest.clear()
+            # On `unchanged` (or when the tail missed a job), scan backward from EOF in bounded chunks until
+            # every job's newest row is found; never reparse earlier history once all jobs are matched.
+            pos = size
+            carry = b""
+            while pos > 0 and len(newest) < len(want):
+                start = max(0, pos - self.MANIFEST_TAIL_CHUNK)
+                f.seek(start)
+                buf = f.read(pos - start) + carry
+                pos = start
+                if pos > 0:
+                    nl = buf.find(b"\n")
+                    if nl < 0:
+                        carry = buf
+                        continue
+                    carry = buf[:nl]
+                    complete = buf[nl + 1:]
+                    base = pos + nl + 1
+                else:
+                    carry = b""
+                    complete = buf
+                    base = 0
+                items: list[tuple[int, bytes]] = []
+                cur = base
+                for raw in complete.splitlines(keepends=True):
+                    items.append((cur, raw))
+                    cur += len(raw)
+                for line_pos, raw in reversed(items):
+                    try:
+                        row = json.loads(raw.decode("utf-8", "replace"))
+                    except ValueError:
+                        continue
+                    if isinstance(row, dict) and row.get("imported_from") == hid:
+                        jid = row.get("jobId")
+                        if jid in want and jid not in newest:
+                            newest[jid] = (line_pos, row)
+                            if len(newest) == len(want):
+                                break
         missing = [j for j in jobs if j not in newest]
-        if missing or not jobs:
-            raise OSError(f"main's manifest holds no imported row for {missing or 'any job'} of handoff {hid}")
-        return [row for _n, row in sorted(newest.values(), key=lambda t: t[0])]
+        if missing:
+            raise OSError(f"main's manifest holds no imported row for {missing} of handoff {hid}")
+        return [row for _p, row in sorted(newest.values(), key=lambda t: t[0])]
 
     # -- assembling: the full stamped chain, for the first candidate and every isolated subset
     def assemble(self, members: list[dict]) -> tuple[list[dict], list[dict]]:

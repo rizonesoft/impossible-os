@@ -1629,18 +1629,23 @@ Section 28 (The integrator builds stamped live candidates) stopped its review ch
 - [ ] A missing attempt ID settles an unfinished rejection
   - P2, plan pass at `5ae9631ad`, `scripts/overnight/integrate.py:1179-1190`
   - Recommendation: For a pending rejection with ambiguous ownership, retain the journal unless the record positively identifies a different owner or a completed disposition. Cover a restart after the first rejection write with the attempt field removed and with it set to an empty string.
+  - Implemented in `journal_step`: a `rejected` record with missing/empty `attempt` and no valid archive entry settles only when `_delivered(notified_at)` is `True`; covered by `test_missing_or_empty_attempt_on_pending_rejection_retains_journal_on_restart`.
 - [ ] A legal pre-upgrade takeover can block every build
   - P2, plan pass at `5ae9631ad`, `scripts/overnight/integrate.py:1179-1182`
   - Recommendation: After checking for a pending intent, recognize a valid archive entry proving that the journaled attempt was superseded. Add a restart fixture containing the record the previous bus wrote for such a takeover.
+  - Implemented in `journal_step` via `_archived_attempt(h, attempt)` after `requeue_intent` and damaged-attempt validation; covered by `test_pre_upgrade_takeover_in_archive_settles_journal_and_unblocks_build`.
 - [ ] Numeric overflow counts as proof that a fix request was delivered
   - P2, plan pass at `5ae9631ad`, `scripts/overnight/integrate.py:1157-1161`
   - Recommendation: Require a finite positive bus timestamp. Exercise an overflowing numeric literal through JSON decoding and restart, and assert that the journal survives.
+  - Implemented in `_finite_pos` / `_delivered` (`math.isfinite` + `OverflowError` guard); covered by `test_overflowing_notified_at_json_literal_retains_journal_on_restart`.
 - [ ] Each stamp reparses main's whole receipt manifest to find rows the importer just published
   - P3, performance pass at `30a39e4e2`, `scripts/overnight/integrate.py` `_imported_rows`
   - Fix: `lane_bus.py integrate-import` returns the rows it published (and the placed rows on its unchanged path); the stamp builds the review copy from that result, keeping the order and completeness checks.
+  - Implemented in `Live.member` / `_imported_rows` (supports `imp["rows"]` directly when supplied by `lane_bus.py`, and avoids full-manifest reparse on the current bus via pre-import offset tail read on `imported` and bounded reverse-chunk scan from EOF on `unchanged`; `scripts/lane_bus.py` is `[routing] claude` and owned by main); covered by `test_imported_rows_avoids_full_manifest_reparse_and_tracks_newest_publication`.
 - [ ] A stamp scans the TODO three times to find one checkbox
   - P3, performance pass at `30a39e4e2`, `section_bounds`, `extract_implementation_order`, `_order_row_line`
   - Fix: the structural reader (`scripts/todo-graph/build.py`) returns the chosen row's source line and status column from its one scan, and the stamp reuses it.
+  - Implemented via `include_source=True` in `scripts/todo-graph/build.py` (`_walk_implementation_order` / `extract_implementation_order`) and single-scan reuse in `_stamp_text` / `_order_row_line`; covered by `test_stamp_text_scans_todo_once`.
 
 - [ ] [adversarial] The host appends receipts through a candidate-controlled path
   - P1, round pass at `5b717a175`, `scripts/overnight/integrate.py:1344-1347`
@@ -1666,6 +1671,23 @@ Section 28 (The integrator builds stamped live candidates) stopped its review ch
   - P2, reconciliation pass at `ce33007ed`, `scripts/overnight/integrate.py:1742-1746`
   - Recommendation: Capture the expected canonical Git entry for the host-written TODO before running candidate tools, using the same conversion rules as staging. Compare its mode and object ID after the gates, and cover a CRLF checkout.
   - Fixed in `3127225b6` (the host stages its stamp and compares the index entry); its review is owed.
+
+- [ ] Candidate tools can change the receipts consumed by the stamp gate
+  - P1, plan pass at `7ce304048`, `scripts/overnight/integrate.py:1766-1772`
+  - Recommendation: Create the receipt snapshot in host-owned state and bind it read-only at the hook’s expected path for every sandboxed stamp tool. Add a real-sandbox regression proving that the gate sees the original bytes after plan sync attempts to change them.
+  - Implemented in `Live._stamp` / `_sandboxed` / `_commit_hooks`: receipt snapshot created in `self.state` and mounted `--ro-bind` at `.claude/overnight/reviews/manifest.jsonl` for both `plan_sync` and commit hooks; covered by `test_sandboxed_stamp_binds_receipts_read_only_against_plan_sync_tampering`.
+- [ ] An ambiguous record erases the pending rejection before recovery refuses
+  - P2, plan pass at `7ce304048`, `scripts/overnight/integrate.py:1636-1641`
+  - Recommendation: Preserve the recorded disposition while the handoff is ambiguous. Extend the restart test through repair of the attempt ID and a second restart. Assert that the original rejection is delivered exactly once.
+  - Implemented in `Live._settle`: clears `_pend(mid, None)` only when `journal_step(h, attempt) != "unknown"`; covered by `test_ambiguous_record_preserves_pending_rejection_until_repaired`.
+- [ ] The proposed receipt cache can return a superseded publication
+  - P2, plan pass at `7ce304048`, `scripts/lane_bus.py:3969-3976`
+  - Recommendation: Use the backward scan on `unchanged` when the importer omits rows, or bind the cache to a verified manifest generation. Test two publications with identical handoff, tip and job IDs but different transcript paths.
+  - Implemented without an unvalidated cache: `unchanged` uses bounded backward chunk scanning from EOF so the newest publication always wins; covered by `test_imported_rows_avoids_full_manifest_reparse_and_tracks_newest_publication`.
+- [ ] Strict count refresh can publish a stale README badge after a render failure
+  - P2, plan pass at `7ce304048`, `.githooks/post-commit:699-705`
+  - Recommendation: Propagate badge-generation failure through the strict-mode exit path. Exercise a failure in the badge rewrite after the README renderer succeeds and assert that the member is refused.
+  - Implemented in `.githooks/post-commit`: badge formatting and `sed -i` failure removes and clears `README_TARGET`, causing `COUNT_STRICT=1` to exit 3; covered by `test_strict_count_hook_refuses_badge_rewrite_failure`.
 
 
 ## 34. Section 24's open findings
