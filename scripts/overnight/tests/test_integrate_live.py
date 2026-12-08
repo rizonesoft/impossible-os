@@ -1633,11 +1633,40 @@ def test_host_receipt_judgment_survives_ancestor_rename_and_skipped_gate(live, m
     assert "host receipt judgment refused" in art and "completion" in art
 
     # 2. Complete receipts with the same hook + candidate module collisions: host judge uses trusted modules and passes.
+    # Also verify that if _review_pin_path were NOT neutralized, the judge's own sys.path guard detects the leak.
     monkeypatch.setattr(lv, "_imported_rows", real_rows)
     marker.unlink(missing_ok=True)
     out2 = lv.build([h for h in ready(live) if h["id"] == second])
     assert out2["members"] == [second], handoffs(live)[second].get("reject_reason")
     assert marker.read_text().strip() == "ran"
+
+
+def test_host_receipt_judge_git_timeout_requeues_without_fix_request(live, monkeypatch):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "jt1")
+    shim_dir = live["tmp"] / "git-timeout-shim"
+    shim_dir.mkdir()
+    real_git = integrate.shutil.which("git")
+    shim = shim_dir / "git"
+    # Sleep past section_commit_gate._GRAFT_LOOKUP_TIMEOUT (2s) only on the graft-path probe.
+    shim.write_text(f"#!/bin/sh\ncase \"$*\" in *info/grafts*) sleep 5; exit 1;; esac\nexec {real_git} \"$@\"\n")
+    shim.chmod(0o755)
+    real_run = integrate.run_capped
+
+    def slow_graft_judge(argv, cwd, timeout, **kw):
+        if "-I" in argv and any("section_commit_gate" in str(a) for a in argv):
+            old_path = os.environ.get("PATH", "")
+            os.environ["PATH"] = f"{shim_dir}:{old_path}"
+            try:
+                return real_run(argv, cwd, timeout, **kw)
+            finally:
+                os.environ["PATH"] = old_path
+        return real_run(argv, cwd, timeout, **kw)
+
+    monkeypatch.setattr(integrate, "run_capped", slow_graft_judge)
+    out = make(live).build(ready(live))
+    assert out["members"] == []
+    h = handoffs(live)[hid]
+    assert h["state"] == "ready" and _inbox_fixes(live, "lane-1", hid) == 0
 
 
 def test_host_receipt_judge_crash_requeues_without_fix_request(live, monkeypatch):
