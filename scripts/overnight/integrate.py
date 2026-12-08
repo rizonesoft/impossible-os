@@ -1458,29 +1458,37 @@ def _stamped(text: str, start: int, end: int, mask=None, lines: list[str] | None
 
 def _stamp_text(text: str, section: str, verified: str, quality: str) -> str:
     slicer, tg = _todo_readers()
-    scan = tg.scan_body(text)
+    lines = text.splitlines(keepends=True)
+    plain = [ln.rstrip("\r\n") for ln in lines]
+    scan = tg._cs.fence_scan(plain)
     scan.require_closed()
-    plain_lines = text.splitlines()
-    bounds = _bounds_from_span(text, _span_from_mask(plain_lines, scan.mask, int(section), slicer))
-    if bounds is None:
+    span = _span_from_mask(plain, scan.mask, int(section), slicer)
+    if span is None:
         raise ValueError(f"no section {section} in the TODO")
-    start, end = bounds
-    if _stamped(text, start, end, mask=scan.mask, lines=plain_lines):
+    s_start, s_end = span
+    # Exclude trailing `---` separator (and blank lines after it) from the stamp insertion point.
+    ins = s_end
+    while ins > s_start and not plain[ins - 1].strip():
+        ins -= 1
+    if ins > s_start and re.fullmatch(r"---[ \t]*", plain[ins - 1]):
+        ins -= 1
+    if any(not scan.mask[i] and STAMP_LINE.match(plain[i]) for i in range(s_start, ins)):
         raise ValueError(f"section {section} already carries a stamp")
     line, col, _ = _order_row_line(text, section, scan=scan)
-    body = text[start:end].rstrip("\n") + f"\n\n> **Verified:** {verified}\n> **Quality reviewed:** {quality}\n\n"
-    text = text[:start] + body + text[end:]
-    # The structural reader numbered lines as splitlines() does (CR, CRLF and the rest); the row is above the
-    # section, so its index did not move. Its own line ending is kept.
-    lines = text.splitlines(keepends=True)
     row = lines[line]
-    content = row.splitlines()[0] if row.splitlines() else ""
+    content = plain[line]
     parts = content.split("|")
     cell = parts[col + 1] if col + 1 < len(parts) else ""
     if not re.search(r"\[[ /]\]", cell):
         raise ValueError(f"section {section}'s status cell {cell.strip()!r} holds no open box")
     parts[col + 1] = re.sub(r"\[[ /]\]", "[x]", cell, count=1)
     lines[line] = "|".join(parts) + row[len(content):]
+    body_end = ins
+    while body_end > s_start and lines[body_end - 1] == "\n":
+        body_end -= 1
+    if body_end > s_start:
+        lines[body_end - 1] = lines[body_end - 1].rstrip("\n")
+    lines[body_end:ins] = [f"\n\n> **Verified:** {verified}\n> **Quality reviewed:** {quality}\n\n"]
     return "".join(lines)
 
 
@@ -1836,7 +1844,9 @@ class Live(Cycle):
                 git(self.wt, "add", "-u")
                 if not self.sandbox:
                     write_nofollow(self.wt, f"{REVIEWS}/manifest.jsonl", snap_bytes)
-                refused = self._commit_hooks(msg, extra_box=receipt_box)
+                refused = self._check_policy_files()
+                if refused is None:
+                    refused = self._commit_hooks(msg, extra_box=receipt_box)
                 if refused is None:
                     # Host-controlled affirmative receipt judgment against the host-owned snapshot path and
                     # pinned picked commit: immune to any candidate ancestor rename or skipped gate script.
@@ -2005,12 +2015,27 @@ class Live(Cycle):
                 return f"commit-msg exited {r.returncode}\n{r.stdout}{r.stderr}"
         return None
 
+    def _check_policy_files(self) -> str | None:
+        """Nonblocking regular-file check on candidate policy files read by the stamp gate and host judge, so a
+        FIFO, link or oversized file left by candidate tools is refused promptly without spending the batch clock."""
+        for rel in (".conclave/reviewers.toml", ".claude/state/review-owed.json"):
+            try:
+                read_nofollow(self.wt, rel, limit=1 << 20)
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError) as exc:
+                return f"candidate policy file {rel} is unreadable or not a regular file: {exc}"
+        return None
+
     def _judge_receipts(self, snap_path: Path, picked: str, todo: str, section: str) -> str | None:
         """Affirmative host-side receipt judgment over the host-owned snapshot file and pinned `picked` commit.
-        Runs host code in isolated Python mode (`-I`) from `self.state` with a fixed trusted `sys.path` (never
-        importing from `self.wt` or `self.wt/scripts`), reading `snap_path` directly from host state. Returns
-        None on an affirmative pass, a refusal string on a completed negative judgment, and raises ToolUnsettled
-        on any abnormal exit or malformed response so crashes requeue rather than rejecting the worker."""
+        Validates candidate policy files nonblocking before launch, runs host code in isolated Python mode (`-I`)
+        from `self.state` with a fixed trusted `sys.path` and PR_SET_PDEATHSIG on child processes so no Git read
+        can outlive the judge if the candidate clock expires. Returns None on an affirmative pass, a refusal
+        string on a completed negative judgment, and raises ToolUnsettled on any abnormal/indeterminate outcome."""
+        policy_err = self._check_policy_files()
+        if policy_err is not None:
+            return policy_err
         code = (
             "import json, os, subprocess, sys\n"
             "from pathlib import Path\n"
@@ -2109,6 +2134,10 @@ class Live(Cycle):
         )
         argv = [sys.executable, "-I", "-c", code, str(ROOT / ".claude" / "hooks"), str(ROOT / "scripts"),
                 str(self.wt), str(snap_path), todo, section, picked]
+        bwrap = shutil.which("bwrap")
+        if bwrap:
+            # Own PID namespace: killing the judge on deadline expiry reaps every start_new_session Git child.
+            argv = [bwrap, "--dev-bind", "/", "/", "--unshare-pid", "--die-with-parent", *argv]
         r = run_capped(argv, self.state, _clock_left(GIT_SECS, argv))
         try:
             payload = json.loads(r.stdout.strip()) if r.stdout.strip() else None
@@ -2171,6 +2200,7 @@ class Live(Cycle):
             pos = size
             carry_parts: list[bytes] = []
             while pos > 0 and len(newest) < len(want):
+                _clock_left(GIT_SECS, ["_imported_rows", hid])
                 start = max(0, pos - self.MANIFEST_TAIL_CHUNK)
                 f.seek(start)
                 chunk = f.read(pos - start)

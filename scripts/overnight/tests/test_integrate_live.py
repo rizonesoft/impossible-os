@@ -1544,22 +1544,16 @@ def test_stamp_text_scans_todo_once(monkeypatch):
     slicer, tg = integrate._todo_readers()
     tf = slicer._fence()
     scan_calls = []
-    extra_fence_calls = []
-    real_scan_body = tg.scan_body
-    real_fence = tf.fence_scan
+    real_cs_scan = tg._cs.fence_scan
 
-    def counting_scan_body(body):
-        scan_calls.append(len(body))
-        return real_scan_body(body)
+    def counting_cs_scan(lines):
+        scan_calls.append(len(lines))
+        return real_cs_scan(lines)
 
-    def counting_fence(lines):
-        extra_fence_calls.append(len(lines))
-        return real_fence(lines)
-
-    monkeypatch.setattr(tg, "scan_body", counting_scan_body)
-    monkeypatch.setattr(tf, "fence_scan", counting_fence)
+    monkeypatch.setattr(tg._cs, "fence_scan", counting_cs_scan)
+    monkeypatch.setattr(tf, "fence_scan", counting_cs_scan)
     out = integrate.stamp_text(_todo("Sched", "src/kernel/k.c"), "1", "2026-12-05 | ok", "2026-12-05 | clean")
-    assert len(scan_calls) == 1 and extra_fence_calls == []
+    assert len(scan_calls) == 1
     assert "[x]" in out and "> **Verified:** 2026-12-05 | ok" in out and "> **Quality reviewed:** 2026-12-05 | clean" in out
 
 
@@ -1801,6 +1795,81 @@ def test_host_receipt_judge_deadline_skip_and_equal_sha_after_expiry():
                         str(REPO / "scripts"), str(REPO), "/dev/null", "todo/x.md", "1", "HEAD"],
                        capture_output=True, text=True, check=False)
     assert r.returncode == 0 and r.stdout.strip() == "OK", r.stdout + r.stderr
+
+
+@pytest.mark.skipif(not integrate.shutil.which("bwrap"), reason="needs bwrap")
+def test_host_receipt_judge_kills_git_child_when_candidate_deadline_expires(live, monkeypatch):
+    import fcntl
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "kc1")
+    lockfile = live["tmp"] / "git-child.lock"
+    started = live["tmp"] / "git-child.started"
+    shim_dir = live["tmp"] / "git-kill-shim"
+    shim_dir.mkdir()
+    real_git = integrate.shutil.which("git")
+    shim = shim_dir / "git"
+    # Hold an exclusive flock in the stalled Git child; if the child outlives the judge, the lock stays held.
+    hold = (f"import fcntl, pathlib, time; f = open({str(lockfile)!r}, 'w'); "
+            f"fcntl.flock(f, fcntl.LOCK_EX); pathlib.Path({str(started)!r}).write_text('1'); time.sleep(30)")
+    shim.write_text(f"#!/bin/sh\ncase \"$*\" in *info/grafts*) exec {sys.executable} -c {hold!r};; esac\n"
+                    f"exec {real_git} \"$@\"\n")
+    shim.chmod(0o755)
+    real_run = integrate.run_capped
+
+    def short_budget_judge(argv, cwd, timeout, **kw):
+        if "-I" in argv and any("section_commit_gate" in str(a) for a in argv):
+            old_path = os.environ.get("PATH", "")
+            os.environ["PATH"] = f"{shim_dir}:{old_path}"
+            try:
+                # Candidate deadline (1.2s) is shorter than the gate's 2s inner graft timeout.
+                return real_run(argv, cwd, 1.2, **kw)
+            finally:
+                os.environ["PATH"] = old_path
+        return real_run(argv, cwd, timeout, **kw)
+
+    monkeypatch.setattr(integrate, "run_capped", short_budget_judge)
+    out = make(live).build(ready(live))
+    assert out["members"] == []
+    assert started.exists()
+    integrate.time.sleep(0.2)
+    with open(lockfile, "a+") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    assert handoffs(live)[hid]["state"] == "ready"
+
+
+def test_fifo_policy_file_in_candidate_is_refused_promptly_without_blocking_batch(live):
+    bad = worker(live, "lane-1", "int k(void) { return 7; } /* FIFO */\n", "fp1")
+    good = worker(live, "lane-2", "int u(void) { return 2; }\n", "fp2")
+    lv = make(live)
+    lv.plan_sync = [sys.executable, "-c", textwrap.dedent("""\
+        import os, pathlib
+        if pathlib.Path("src/kernel/k.c").exists() and "FIFO" in pathlib.Path("src/kernel/k.c").read_text():
+            p = pathlib.Path(".claude/state/review-owed.json")
+            p.parent.mkdir(parents=True, exist_ok=True)
+            if p.exists():
+                p.unlink()
+            os.mkfifo(p)
+    """)]
+    t0 = integrate.time.monotonic()
+    out = lv.build(ready(live))
+    assert integrate.time.monotonic() - t0 < 20
+    assert out["members"] == [good], (handoffs(live)[good], out["outcomes"])
+    h = handoffs(live)[bad]
+    assert h["state"] == "rejected" and h["reject_stage"] == "stamp"
+    assert "not a regular file" in Path(h["artifact_path"]).read_text()
+
+
+def test_imported_rows_respects_candidate_clock_between_chunks(live, monkeypatch):
+    lv = make(live)
+    manifest = live["primary"] / integrate.REVIEWS / "manifest.jsonl"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    j1 = {"jobId": "j1", "imported_from": "h1", "kind": "plan"}
+    filler = json.dumps({"jobId": "other", "imported_from": "x", "pad": "a" * 200}) + "\n"
+    manifest.write_bytes((json.dumps(j1) + "\n" + filler * 20).encode("utf-8"))
+    monkeypatch.setattr(lv, "MANIFEST_TAIL_CHUNK", 128)
+    with integrate.candidate_clock(integrate.time.monotonic() - 1.0):
+        with pytest.raises(subprocess.TimeoutExpired):
+            lv._imported_rows("h1", ["j1"], status="unchanged")
+
 
 
 def test_host_receipt_judge_crash_requeues_without_fix_request(live, monkeypatch):
