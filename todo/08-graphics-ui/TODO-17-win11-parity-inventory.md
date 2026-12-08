@@ -97,6 +97,7 @@ title: "TODO-17 -- Windows 11 Parity Inventory"
 | 💎  |  29   | §29 Host Captures: GPU Preferences and the Radio Flyouts                                    | §8, §27                     |  [ ]   |
 | ⭐  |  30   | §30 Take turns with the SDK's test machine                                                  | §2, §24                     |  [ ]   |
 | 💎  |  31   | §31 Build Guards of the Reference Machine                                                   | §2, §30                     |  [ ]   |
+| 💎  |  32   | §32 Section 10's open findings -- 3 environment/fixture-gated captures left                 | §10                         |  [ ]   |
 
 > 💎 = parity work: it measures what Windows 11 already does.
 > ⭐ = exclusive work: the consistency ledger, the 1:1 ownership proof and the built-OS check have no Windows or Linux counterpart.
@@ -1370,6 +1371,28 @@ The place is the one `bosun run --ns Bosun.VM --slots 1 --max-wait 360 -- <comma
 - [ ] Commit: `"inventory: ref-vm builds only over its own machine"`
 
 **Test checkpoint:** over stubbed Hyper-V cmdlets and real files: a mistyped `-Name` with the reference's folder exits 2 with the credential byte for byte as it was; the same with the VM moved away and the credential still there; a rebuild given a folder inside another VM's folder exits 2 with the sentinel disk intact; a resume with the other machine's folder exits 2 with no log line and no VM stop. Each fails on the commit before.
+
+---
+
+## 32. Section 10's open findings
+
+> **Spawned-by:** section 10 (review)
+
+**Design:** n/a -- records the reference, draws nothing
+
+> **User impact:** The three environment- or fixture-gated Settings captures below (QEMU stand-in power/dual-display states, adapter-backed Ethernet IP/DNS dialogs, and activated-VM Text input custom theme editor) stay pending until captured on eligible fixtures.
+
+Section 10 (Settings Inventory: Frame, System, Devices, Network and Personalization) fixed all four code-level round-6 findings in `acb77b6e3` and tracks the remaining three environment/fixture-gated captures here so Section 10 can land cleanly without blocking on worker-unavailable QEMU, §26 network-switch, or activated-VM fixtures.
+
+- [ ] Required stand-in captures are still missing (`charging`, `discharging`, `saver`, `dual`)
+  - P2, round pass at `7151a15ec`, `todo/08-graphics-ui/TODO-17-win11-parity-inventory.md:601`
+  - Recommendation: Complete the four stand-in captures on a host/orchestrator run with sufficient RAM (outside WSL `earlyoom` and worker no-QEMU limits) and check each required state against its published records and matching screenshot.
+- [ ] An adapter-backed run still cannot capture either Ethernet assignment dialog
+  - P2, round pass at `7151a15ec`, `scripts/inventory/surfaces/settings-network.py:96-112`
+  - Recommendation: Once the §26 live network-switch fixture is available, register both Ethernet Edit actions, capture the manual address-family and DNS encryption controls on an adapter-backed fixture, then cancel each dialog.
+- [ ] Text input still has no custom theme editor scene
+  - P2, round pass at `7151a15ec`, `scripts/inventory/surfaces/settings-personalization.py:99-101`
+  - Recommendation: Open the editor on an activated build-matched fixture (disabled on the unactivated clean reference VM), capture each tab and its controls, then cancel.
 
 ---
 
