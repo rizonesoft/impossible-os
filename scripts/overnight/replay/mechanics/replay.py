@@ -751,7 +751,15 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("use", choices=sorted(REPLAYS))
     p.add_argument("--record", action="store_true")
+    p.add_argument("--provider", metavar="PROVIDER/MODEL",
+                   help="replay on this one pair of the use's route (mechanics.ROUTES) and settle only that pair")
     args = p.parse_args(argv)
+    pair = args.provider
+    if pair is not None:
+        order = mechanics.route(args.use)[1] or ()
+        if pair not in [mechanics.pair_name(*pm) for pm in order]:
+            p.error("%s is not a pair of %s's route (%s)" % (
+                pair, args.use, ", ".join(mechanics.pair_name(*pm) for pm in order) or "it has none"))
     if args.record:
         # A recorded run holds its use's lock from reading the history to publishing the result, so two records of
         # one use are serial and the later one always judged the newer inputs.
@@ -760,24 +768,50 @@ def main(argv=None):
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         lock = open(lock_path, "a")
         fcntl.flock(lock, fcntl.LOCK_EX)
-    passed, detail = REPLAYS[args.use]()
+    served = []
+    if pair is not None:
+        # Every judge call of the replay is pinned to the one pair, and the pass counts only if the pair itself
+        # answered: a replay that never reached it (a rule decided without the judge, every call failed) proves
+        # nothing about it.
+        real_ask = mechanics.ask
+        provider, model = pair.split("/", 1)
+
+        def pinned(*a, **kw):
+            kw["providers"] = [{"provider": provider, "model": model}]
+            answer = real_ask(*a, **kw)
+            served.append(getattr(answer, "served", "") if answer is not None else None)
+            return answer
+        mechanics.ask = pinned
+        try:
+            passed, detail = REPLAYS[args.use]()
+        finally:
+            mechanics.ask = real_ask
+        answered = [s for s in served if s is not None]
+        exercised = bool(answered) and all(s == pair for s in answered)
+        detail = {**detail, "pair": pair, "judge_calls": len(served), "served": sorted(set(answered))}
+        if passed and not exercised:
+            passed, detail["criterion_pair"] = False, "every answer must come from %s, and at least one must" % pair
+    else:
+        passed, detail = REPLAYS[args.use]()
     result = {"use": args.use, "replay": "passed" if passed else "failed",
               "at": datetime.date.today().isoformat(), **detail}
     # A diagnostic run writes <use>.last.json and never touches the evidence an activation points at. A --record
     # run writes <use>.json: on a pass it records the use; on a failure it removes the use's activation, so the
     # record never says passed beside evidence that says failed.
-    path = HERE / (("%s.json" if args.record else "%s.last.json") % args.use)
+    stem = args.use if pair is None else "%s@%s" % (args.use, pair.replace("/", "-"))
+    path = HERE / (("%s.json" if args.record else "%s.last.json") % stem)
     text = json.dumps(result, indent=1, sort_keys=True, default=str) + "\n"
     if args.record:
         # The evidence and the activation are settled under the record's one lock, so of two --record runs of a
         # use the later one decides both: the record never points at evidence a concurrent failure replaced.
-        mechanics.settle_replay(args.use, passed, path, text, result["at"], root=ROOT)
+        mechanics.settle_replay(args.use, passed, path, text, result["at"], root=ROOT, pair=pair)
     else:
         path.write_text(text, encoding="utf-8")
     print("%s: %s (%s)" % (args.use, result["replay"], path.relative_to(ROOT)))
     if args.record:
+        what = args.use if pair is None else "%s on %s" % (args.use, pair)
         print(("recorded in .conclave/mechanics.json: %s acts" if passed else
-               "removed from .conclave/mechanics.json: %s is report-only") % args.use)
+               "removed from .conclave/mechanics.json: %s does not act") % what)
     return 0 if passed else 1
 
 

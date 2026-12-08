@@ -290,15 +290,34 @@ Measured 2026-11-29 on receipts that read commits: TODO-06 sections 29 and 41 an
 
 The judge stays in Conclave-SDK, shared by every repository (operator, 2026-12-02, reversing the same day's decision to move it here). The judge-side work (a daily cap of $8 over all uses, a key chosen per request, and routing each use to its own provider and model with fallback across Anthropic, OpenAI and Google) is asked of Conclave-SDK over Heliograph; this section is this repository's side.
 
-- [ ] A mechanics request names its key (`mechanics` by default, `integrator` for the integrator's two uses) and the use's provider order, each provider with its model
+- [x] A mechanics request names its key (`mechanics` by default, `integrator` for the integrator's two uses) and the use's provider order, each provider with its model
+  - `mechanics.ROUTES` holds the integrator routes; a use with no route asks in the judge's default shape, the one its replay ran in
   - The integrator key is installed (`~/.conclave/secrets/anthropic-integrator.env`, its own Console workspace at $120 a month).
-- [ ] Each use's provider order is set from its replay: a provider acts for a use only once that use's replay passes on it
+- [x] Each use's provider order is set from its replay: a provider acts for a use only once that use's replay passes on it
+  - `replay.py <use> --record --provider P/M` settles one pair under `pairs`; `ask()` sends only approved pairs, `decide(answer=)` rechecks the served pair
   - Starting orders: the pre-read prefers Google, then OpenAI, then Sonnet 5.5; the culprit prefers Opus 5.5, then OpenAI. Effort medium wherever a provider has one.
-- [ ] A judge answer that names the provider that served it and a call refused by the daily cap both keep the plain behaviour, and the decision log records the provider
-- [ ] `docs/infrastructure/smart-mechanics.md` names the providers, the keys, the daily cap and the integrator's two uses
-- [ ] Commit: `"mechanics: each judge use names its key and its providers"`
+- [x] A judge answer that names the provider that served it is read as an answer, a call refused by the daily cap keeps the plain behaviour, and the decision log records the provider
+  - One log line per call: served, capped, failed or unapproved, with the pair; `--status` counts them under `judge`
+- [x] `docs/infrastructure/smart-mechanics.md` names the providers, the keys, the daily cap and the integrator's two uses
+- [x] Commit: `"mechanics: each judge use names its key and its providers"`
 
 **Test checkpoint:** with a fake judge, a request carries the use's key and provider order, a cap refusal keeps the plain behaviour, and a use without a passing replay on a provider never acts on that provider's answer.
+
+- [x] Carry the serving pair through to the action
+  - P2, plan pass at `34c9137bc`, `scripts/mechanics.py:515-521`
+  - Fixed: `ask()` returns an `Answer` with `served` and `shape`; it drops an approved-shape answer whose pair was withdrawn, and `acts_on()` rechecks at `decide()`; tested for an empty intersection and a mid-call withdrawal
+- [x] Define the plain result for a provider-tagged success
+  - P2, plan pass at `34c9137bc`, `todo/00-infrastructure/TODO-12-smart-mechanics.md:295-301`
+  - Fixed: a tagged answer from an approved pair acts (API and cache tested); the item now says so, and only failures and cap refusals keep the plain behaviour
+- [x] A legacy pass does not establish which model answered
+  - P2, plan pass at `34c9137bc`, `scripts/overnight/replay/mechanics/replay.py:763-774`
+  - Fixed: existing records keep their default-shape activation and gain no pair; a pinned replay passes only if its pair answered at least once and every answer came from it
+- [x] Preserve evidence for each independently approved pair
+  - P2, plan pass at `34c9137bc`, `scripts/overnight/replay/mechanics/replay.py:764-774`
+  - Fixed: a pinned replay writes `<use>@<provider>-<model>.json` and settles only its pair; tested that one pair's evidence survives another's pass and failure
+- [x] The missing-judge notification can exceed a caller's deadline
+  - P2, plan pass at `34c9137bc`, `scripts/mechanics.py:354-359`
+  - Fixed: the note gets what is left of the caller's budget and is neither sent nor stamped when none is left (in the machinery commit beside this section)
 
 ## 9. The smart exit sorts nit-picking well enough to act
 

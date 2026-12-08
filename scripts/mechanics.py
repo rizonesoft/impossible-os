@@ -16,6 +16,12 @@ A use acts only once `.conclave/mechanics.json` records its replay as passed
 (`{"uses": {"<use>": {"replay": "passed", "evidence": "...", "at": "YYYY-MM-DD"}}}`); until then the caller
 logs what it would have done with `report_only()` and changes nothing.
 
+Every request names its key (`mechanics`, or `integrator` for the integrator's uses). A use with a route in
+ROUTES also names its provider order, and acts only on an answer from a provider/model pair its own replay passed
+on (`"pairs": {"<provider>/<model>": {"evidence": ..., "at": ...}}` beside the record): `ask()` returns an
+Answer that says which pair served it and how it was asked, and `decide(..., answer=)` checks that pair is still
+approved. A use with no route asks in the judge's default shape, the one its replay ran in.
+
 Evidence is excerpts only. `lines_excerpt()` takes a line range and `excerpt()` a short text; both cap what they
 carry, and `ask()` refuses a request whose excerpt is a whole file of the repository.
 """
@@ -23,6 +29,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -39,6 +46,18 @@ MAX_EXCERPTS = 40
 USES = ("one-pass", "design-gate", "spiral-detector", "smart-exit", "review-scope", "duplicate-section",
         "park-matcher", "loop-detect", "narrow-scope")
 EXIT_OK, EXIT_SWITCHED = 0, 3
+KEYS = ("mechanics", "integrator")
+# A use's key and provider order, most preferred first (the judge falls over to the next pair when one fails).
+# Effort is medium on every provider (the judge's own setting). A use listed here acts only on pairs its replay
+# passed on, so the order is a preference and the replays are the permission; a use not listed asks in the
+# judge's default shape (no provider list, the mechanics key), exactly as its replay ran.
+ROUTES = {
+    "pre-read": ("integrator", (("google", "gemini-4-neon"), ("openai", "gpt-6.2-astra"),
+                                ("anthropic", "claude-sonnet-5-5"))),
+    "culprit": ("integrator", (("anthropic", "claude-opus-5-5"), ("openai", "gpt-6.2-astra"))),
+}
+SERVED_RE = re.compile(r"^judge: served by ([a-z]+/[A-Za-z0-9._-]+) \((?:api|cache)\)$", re.M)
+CAPPED_RE = re.compile(r"^judge: daily spend cap reached", re.M)
 OUTPUT_LIMIT = 1 << 20
 JUDGE_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "TZ", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
              "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "SYSTEMROOT", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
@@ -46,6 +65,26 @@ JUDGE_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "TZ", "XDG_CON
 
 def _root(root=None) -> Path:
     return Path(root) if root is not None else ROOT
+
+
+def route(use: str) -> tuple[str, tuple | None]:
+    """(key, provider order or None) for a use: None means the judge's default shape."""
+    return ROUTES.get(use, ("mechanics", None))
+
+
+def pair_name(provider: str, model: str) -> str:
+    return "%s/%s" % (provider, model)
+
+
+class Answer(dict):
+    """A judge answer, with where it came from. `served` is the provider/model the judge said answered ("" when
+    it said nothing); `shape` is how it was asked: "default" (no provider list, the shape a use without a route
+    replayed in), "approved" (only pairs the use's replay passed on), "report" (the route's whole order, for a use
+    that may not act on any of it) or "pinned" (a list the caller fixed: the replay harness)."""
+
+    def __init__(self, data, served: str = "", shape: str = "default"):
+        super().__init__(data)
+        self.served, self.shape = served, shape
 
 
 def judge_path(root=None, environ=None) -> str:
@@ -346,13 +385,49 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadli
     return result
 
 
+def _read_answer(rc, data: bytes, schema: dict, accept):
+    """The answer dict of a judge run, or None when the run did not give a whole, valid answer."""
+    if len(data) > OUTPUT_LIMIT or rc not in (EXIT_OK, EXIT_SWITCHED):
+        return None                       # more than any answer: never read a prefix as the answer
+    try:
+        answer = json.loads(data.decode("utf-8"))  # strict: a byte that is not UTF-8 is a broken answer
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(answer, dict) or not _schema_ok(answer, schema):
+        return None
+    if accept is not None:
+        try:
+            if not accept(answer):
+                return None
+        except (KeyError, TypeError, ValueError, IndexError):
+            return None
+    return answer
+
+
+def _log_judge(use: str, outcome: str, served: str, shape: str, root=None) -> None:
+    """One decision-log line per judge call: what came of it and which pair answered. Best effort."""
+    line = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "use": use, "judge": outcome,
+            "served_by": served, "shape": shape}
+    path = _root(root) / REPORT_LOG
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(line, sort_keys=True) + "\n")
+    except OSError:  # fail-direction: the record is advisory; the call's result already stands
+        pass
+
+
 def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeout: int = DEFAULT_TIMEOUT,
-        environ=None, model: str | None = None, accept=None, deadline: float | None = None):
-    """The judge's answer as a dict, or None on any failure (the caller falls back). `accept(answer)` is the use's
-    check of the WHOLE answer against what it asked (indices inside the request, one entry per item, names that
-    are not blank); False makes the answer a failure exactly like a failed call, so no caller ever acts on part of
-    an answer. `deadline` (time.monotonic()) is a budget the caller shares across several calls: the call never runs
-    past it."""
+        environ=None, model: str | None = None, accept=None, deadline: float | None = None,
+        providers: list | None = None):
+    """The judge's answer as an Answer (a dict), or None on any failure (the caller falls back). `accept(answer)` is
+    the use's check of the WHOLE answer against what it asked (indices inside the request, one entry per item, names
+    that are not blank); False makes the answer a failure exactly like a failed call, so no caller ever acts on part
+    of an answer. `deadline` (time.monotonic()) is a budget the caller shares across several calls: the call never
+    runs past it. `providers` fixes the provider list (the replay harness pins one pair); otherwise a routed use
+    sends only the pairs its replay passed on, or its whole order while it acts on none. Every call that reaches the
+    judge adds one line to the decision log: served (with the pair), capped (the judge's daily spend cap) or
+    failed. An approved-shape answer whose pair is no longer approved when it returns is dropped (unapproved)."""
     why = check_request(use, question, evidence, schema, root)
     if why:
         raise ValueError("mechanics request refused: " + why)
@@ -362,10 +437,20 @@ def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeou
     if not os.path.isfile(judge):
         _judge_missing(judge, root, deadline)
         return None
+    key, order = route(use)
     request = {"use": use, "question": question, "evidence": evidence, "schema": schema,
-               "repository": "impossible-os"}
+               "repository": "impossible-os", "key": key}
     if model:
         request["model"] = model
+    if providers is not None:
+        request["providers"], shape = providers, "pinned"
+    elif order is not None:
+        passed = approved_pairs(use, root)
+        chosen = [pm for pm in order if pair_name(*pm) in passed]
+        shape = "approved" if chosen else "report"
+        request["providers"] = [{"provider": p, "model": m} for p, m in (chosen or order)]
+    else:
+        shape = "default"
     # Only what the judge needs to run: it reads its own key from ~/.conclave/secrets/, so no credential the caller
     # holds (an alert URL the run exported, an API key) reaches it or its subscription fallback.
     source = os.environ if environ is None else environ
@@ -377,28 +462,22 @@ def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeou
     ran = _run_judge([sys.executable, judge, use], json.dumps(request).encode("utf-8"), str(_root(root)), env,
                      timeout, deadline=deadline)
     if ran is None:
+        _log_judge(use, "failed", "", shape, root)
         return None
     rc, data, note = ran
-    if len(data) > OUTPUT_LIMIT:
-        return None                       # more than any answer: never read a prefix as the answer
-    try:
-        raw = data.decode("utf-8")        # strict: a byte that is not UTF-8 is a broken answer, not a character
-    except UnicodeDecodeError:
+    found = SERVED_RE.search(note)
+    served = found.group(1) if found else ""
+    answer = _read_answer(rc, data, schema, accept)
+    if answer is None:
+        _log_judge(use, "capped" if CAPPED_RE.search(note) else "failed", served, shape, root)
         return None
-    if rc not in (EXIT_OK, EXIT_SWITCHED):
+    if shape == "approved" and served not in approved_pairs(use, root):
+        # The pair was withdrawn while the judge answered, or the judge did not say who answered: the use acts
+        # only on a pair its replay passed on, so the answer is dropped and the caller keeps its behaviour.
+        _log_judge(use, "unapproved", served, shape, root)
         return None
-    try:
-        answer = json.loads(raw)
-    except ValueError:
-        return None
-    if not isinstance(answer, dict) or not _schema_ok(answer, schema):
-        return None
-    if accept is not None:
-        try:
-            if not accept(answer):
-                return None
-        except (KeyError, TypeError, ValueError, IndexError):
-            return None
+    _log_judge(use, "served", served, shape, root)
+    answer = Answer(answer, served, shape)
     if rc == EXIT_SWITCHED:
         # The note shares the caller's budget: with no time left it is skipped, and the valid answer still returns.
         left = 20.0 if deadline is None else min(20.0, deadline - time.monotonic())
@@ -417,10 +496,46 @@ def acting_record(root=None) -> dict:
     return uses if isinstance(uses, dict) else {}
 
 
-def may_act(use: str, root=None) -> bool:
-    """True only when the use's replay is recorded as passed."""
+def _entry(use: str, root=None) -> dict:
     entry = acting_record(root).get(use)
-    return isinstance(entry, dict) and entry.get("replay") == "passed" and bool(entry.get("evidence"))
+    return entry if isinstance(entry, dict) else {}
+
+
+def default_approved(use: str, root=None) -> bool:
+    """True when the use's replay in the judge's default shape is recorded as passed."""
+    entry = _entry(use, root)
+    return entry.get("replay") == "passed" and bool(entry.get("evidence"))
+
+
+def approved_pairs(use: str, root=None) -> set:
+    """The provider/model pairs the use's pinned replays passed on, each with its evidence."""
+    pairs = _entry(use, root).get("pairs")
+    if not isinstance(pairs, dict):
+        return set()
+    return {name for name, rec in pairs.items() if isinstance(rec, dict) and rec.get("evidence")}
+
+
+def may_act(use: str, root=None) -> bool:
+    """True only when the use's replay is recorded as passed in the shape it asks in: a routed use on at least one
+    pair of its route, a use without a route in the judge's default shape."""
+    order = route(use)[1]
+    if order is None:
+        return default_approved(use, root)
+    return bool(approved_pairs(use, root) & {pair_name(*pm) for pm in order})
+
+
+def acts_on(use: str, answer, root=None) -> bool:
+    """Whether the use may act on this answer now. A routed use acts only on an approved-shape answer whose pair is
+    still approved; a use without a route acts on a default-shape answer while its default replay stands. An answer
+    asked any other way (the whole order while nothing was approved, a pinned replay) never acts."""
+    routed = route(use)[1] is not None
+    if not isinstance(answer, Answer):
+        return False if routed else may_act(use, root)
+    if answer.shape == "approved":
+        return routed and bool(answer.served) and answer.served in approved_pairs(use, root)
+    if answer.shape == "default":
+        return not routed and default_approved(use, root)
+    return False
 
 
 def _update_record(root, change) -> None:
@@ -446,25 +561,45 @@ def record_replay(use: str, evidence: str, at: str, root=None) -> None:
     """Record a passed replay (atomically), which lets the use act."""
     if use not in USES:
         raise ValueError("unknown use %r" % use)
-    _update_record(root, lambda d: d.setdefault("uses", {}).__setitem__(
-        use, {"replay": "passed", "evidence": evidence, "at": at}))
+    _update_record(root, lambda d: d.setdefault("uses", {}).setdefault(use, {}).update(
+        {"replay": "passed", "evidence": evidence, "at": at}))
+
+
+def _drop(uses: dict, use: str, pair: str | None) -> bool:
+    """Remove one approval of a use (its default-shape replay, or one pair); True when the record changed. The
+    use's entry goes when nothing approves it any more."""
+    entry = uses.get(use)
+    if not isinstance(entry, dict):
+        return False
+    if pair is None:
+        changed = any(k in entry for k in ("replay", "evidence", "at"))
+        for k in ("replay", "evidence", "at"):
+            entry.pop(k, None)
+    else:
+        pairs = entry.get("pairs") if isinstance(entry.get("pairs"), dict) else {}
+        changed = pairs.pop(pair, None) is not None
+        if not pairs:
+            entry.pop("pairs", None)
+    if not entry:
+        del uses[use]
+    return changed
 
 
 def withdraw_replay(use: str, root=None) -> None:
-    """Remove a use's activation (its replay failed), under the record's lock; the use is report-only after."""
-    def change(data):
-        if use not in (data.get("uses") or {}):
-            return False
-        del data["uses"][use]
-    _update_record(root, change)
+    """Remove a use's default-shape activation (its replay failed), under the record's lock; pairs its pinned
+    replays passed on stay."""
+    _update_record(root, lambda data: _drop(data.get("uses") or {}, use, None) or False)
 
 
-def settle_replay(use: str, passed: bool, evidence_path, text: str, at: str, root=None) -> None:
+def settle_replay(use: str, passed: bool, evidence_path, text: str, at: str, root=None,
+                  pair: str | None = None) -> None:
     """A --record replay's outcome, under the record's lock (so of two concurrent records the later decides both),
     with the two writes ordered so an interruption between them leaves only the safe state. A pass writes its
     evidence and then records the use: stopped between, the old activation names evidence that now says passed. A
     failure withdraws the use and then writes its evidence: stopped between, the use is report-only beside the old
-    evidence. Neither order can leave an activation beside evidence that says failed."""
+    evidence. Neither order can leave an activation beside evidence that says failed. `pair` settles one
+    provider/model approval of the use (a pinned replay, with its own evidence file) and leaves every other
+    approval of the use as it is."""
     import fcntl
     if use not in USES:
         raise ValueError("unknown use %r" % use)
@@ -488,11 +623,14 @@ def settle_replay(use: str, passed: bool, evidence_path, text: str, at: str, roo
         uses = data.setdefault("uses", {})
         if passed:
             replace(evidence_path, text)
-            uses[use] = {"replay": "passed", "evidence": rel, "at": at}
+            entry = uses.setdefault(use, {})
+            if pair is None:
+                entry.update({"replay": "passed", "evidence": rel, "at": at})
+            else:
+                entry.setdefault("pairs", {})[pair] = {"evidence": rel, "at": at}
             replace(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
         else:
-            if use in uses:
-                del uses[use]
+            if _drop(uses, use, pair):
                 replace(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
             replace(evidence_path, text)
 
@@ -518,10 +656,15 @@ def report_only(use: str, action: str, detail=None, root=None, log=None) -> None
     _log_decision(use, action, False, detail, root, log)
 
 
-def decide(use: str, action: str, detail=None, root=None, log=None) -> bool:
+def decide(use: str, action: str, detail=None, root=None, log=None, answer=None) -> bool:
     """True when the use may act on `action`. Every decision is logged with `acted`, so whether a use is active,
-    and what it did, can be read back (`mechanics.py --status`)."""
-    acted = may_act(use, root)
+    and what it did, can be read back (`mechanics.py --status`). `answer` is the judge answer the action rests on:
+    a routed use acts only when it is given and its pair is still approved (acts_on); a decision about a routed
+    use with no answer never acts."""
+    acted = acts_on(use, answer, root) if answer is not None or route(use)[1] is not None else may_act(use, root)
+    if isinstance(answer, Answer) and answer.served:
+        detail = {**(detail if isinstance(detail, dict) else {"detail": detail} if detail is not None else {}),
+                  "served_by": answer.served}
     _log_decision(use, action, acted, detail, root, log)
     return acted
 
@@ -541,6 +684,12 @@ def status(root=None, extra_logs=()) -> dict:
                 continue
             u = out.get(e.get("use"))
             if u is None:
+                continue
+            if "judge" in e:
+                # A judge call, not a decision: counted per outcome and pair, never as acted or report-only.
+                tally = u.setdefault("judge", {})
+                name = "%s %s" % (e["judge"], e.get("served_by") or "-")
+                tally[name] = tally.get(name, 0) + 1
                 continue
             u["acted" if e.get("acted") else "report_only"] += 1
             u["last"] = max(filter(None, [u["last"], e.get("at")]), default=None)

@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/00-infrastructure/TODO-12-smart-mechanics.md sources=scripts/mechanics.py,scripts/review_gates.py,scripts/review_spawn.py,scripts/overnight/verify_tier.py,scripts/overnight/loop_detect.py,scripts/overnight/todo_judge.py,scripts/overnight/replay/mechanics/replay.py,.conclave/mechanics.json reviewed=2026-12-06 -->
+<!-- docs: covers=todo/00-infrastructure/TODO-12-smart-mechanics.md sources=scripts/mechanics.py,scripts/review_gates.py,scripts/review_spawn.py,scripts/overnight/verify_tier.py,scripts/overnight/loop_detect.py,scripts/overnight/todo_judge.py,scripts/overnight/replay/mechanics/replay.py,.conclave/mechanics.json reviewed=2026-12-08 -->
 # Smart Mechanics: the Judge Uses
 
 The smart mechanics are the places where the repository's own scripts used to get a judgment wrong with a regex or a fixed rule: matching a repeated finding class, scoping a review, spotting a duplicate section, matching a park to its answer and telling a loop from a wait. Each one is a deterministic script that asks the Conclave judge one narrow question and decides for itself. They were built in [Smart mechanics: dispatcher gates and the judge uses](../../todo/00-infrastructure/TODO-12-smart-mechanics.md#2-smart-mechanics-dispatcher-gates-and-the-judge-uses) from the operator's handover of 2026-11-28.
@@ -7,7 +7,7 @@ The smart mechanics are the places where the repository's own scripts used to ge
 
 Through `scripts/mechanics.py`. `ask(use, question, evidence, schema)` runs the judge by path (`[mechanics] judge` in the untracked `.conclave/local.toml`, else `CONCLAVE_JUDGE`), with the request on standard input, in its own process group under a deadline. It returns the answer when the judge exits 0 or 3 and it matches the schema; anything else returns `None` and the caller keeps its behaviour without the judge. Exit 3 means the judge answered from the subscription fallback for the first time, and the caller posts one Heliograph note.
 
-The judge itself is Conclave-SDK's `global/mechanics/judge.py`: Opus 5.5 at effort medium, a cache keyed by the request, a spend ledger and a subscription fallback at $180 (`todo/answers.md` Q67). Its key lives in `~/.conclave/secrets/anthropic-mechanics.env`; nothing in this repository reads or passes a key, and `ask()` gives the judge only the environment it needs to run (`mechanics.JUDGE_ENV`: path, home, locale, temporary and XDG directories), so no credential the caller holds, such as the run's alert URL, reaches it.
+The judge itself is Conclave-SDK's `global/mechanics/judge.py` (in its private overlay since 2026-12-06: point `[mechanics] judge` there; a configured path that no longer exists is reported on every call and to the operator once a day): Opus 5.5 at effort medium, a cache keyed by the request, a spend ledger and a subscription fallback at $180 (`todo/answers.md` Q67). Its keys live in `~/.conclave/secrets/` (see the key section below); nothing in this repository reads or passes a key, and `ask()` gives the judge only the environment it needs to run (`mechanics.JUDGE_ENV`: path, home, locale, temporary and XDG directories), so no credential the caller holds, such as the run's alert URL, reaches it.
 
 The judge's output is drained through pipes while it runs, never written to disk: past `OUTPUT_LIMIT` (no answer is that long) or the deadline, its whole process group is killed at once. Callers bound their judge time: `deadline=` shares one budget across several calls, the dispatcher's gate subcommands each get `review_gates.GATE_BUDGET_SECS` (90 s, while it holds the section lock), the commit hook's duplicate check `todo_judge.DUPLICATE_BUDGET_SECS` (60 s for every section a commit adds, with one roadmap index built per commit), and the heartbeat's loop question `loop_detect.JUDGE_SECS` (150 s, inside its 300 s tick). A cached answer returns at once; a call cut off by its budget is a failed call, so the caller keeps its behaviour.
 
@@ -32,6 +32,21 @@ Only after its replay passes. `.conclave/mechanics.json` records, per use, `{"re
 | `loop-detect` | `scripts/overnight/heartbeat.sh` | yes | nudges a busy run session that has itself run for 45 minutes with no commit, receipt or roadmap change and that the judge says is repeating, naming the loop; only the session and pane the judge looked at receive it, and tmux types it only if no writable client shows that pane and its input is on |
 
 The worker diff pre-read for the Orchestrator (handover use 4b) waits for the Claude Orchestrator switch.
+
+## Which key and which providers does a use ask?
+
+Every request names its key: `mechanics` for the uses above, `integrator` for the scripted integrator's two uses (its own Anthropic Console workspace at $120 a month, `~/.conclave/secrets/anthropic-integrator.env`). The judge, still Conclave-SDK's and shared by every repository, reads the key it is told and stops every use for the rest of the UTC day once the day's spend reaches $8 (`judge: daily spend cap reached` on its standard error, exit 1); the caller then keeps its behaviour, like any failed call.
+
+A use with a route in `mechanics.ROUTES` also names a provider order, each provider with its model, and the judge falls over to the next pair when one fails. Effort is medium on every provider. The integrator's routes are set for their uses (built in section 4 of the smart-mechanics roadmap):
+
+| Use | Key | Provider order |
+| --- | --- | --- |
+| `pre-read` (the worker diff read before the integrator merges) | `integrator` | Google `gemini-4-neon`, OpenAI `gpt-6.2-astra`, Anthropic `claude-sonnet-5-5` |
+| `culprit` (which handoff in a failed batch broke it) | `integrator` | Anthropic `claude-opus-5-5`, OpenAI `gpt-6.2-astra` |
+
+The order is a preference; the replays are the permission. A routed use acts only on an answer from a provider/model pair its own replay passed on: `replay.py <use> --record --provider <provider>/<model>` replays on that one pair, passes only if that pair itself answered (a replay that never reached it proves nothing), writes its evidence to `<use>@<provider>-<model>.json` and settles only that pair under `"pairs"` in the use's record. A routed use with approved pairs asks only those, in route order; with none it asks the whole order and only reports. `ask()` returns an answer that says which pair served it, and `decide(..., answer=)` checks that pair is still approved when the use acts, so a pair withdrawn while the judge was answering is never acted on; a decision about a routed use with no answer never acts. The uses without a route ask in the judge's default shape (no provider list, Opus 5.5), the shape their replays ran in.
+
+Every call that reaches the judge adds one line to `.claude/state/mechanics-report.jsonl` with its outcome (`served`, `capped`, `failed`, or `unapproved` for an answer from a pair that is no longer approved) and the pair the judge said served it; `mechanics.py --status` counts them per use under `judge`, apart from the acted and report-only decisions. OpenAI and Google keys (`openai-<key>.env`, `google-<key>.env` beside the Anthropic ones) are not installed yet, so those providers fail over to the next pair until they are.
 
 ## What does the dispatcher record?
 

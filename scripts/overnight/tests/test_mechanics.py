@@ -486,3 +486,155 @@ def test_an_answer_is_kept_when_a_worker_holds_both_pipes(tmp_path):
     judge = ["sh", "-c", "sleep 30 & printf '{}'; sleep 0.05"]     # the background sleep keeps both pipes
     got = m._run_judge(judge, b"", str(tmp_path), dict(os.environ), 0.2)
     assert got is not None and got[0] == 0 and got[1] == b"{}"
+
+
+# ------------------------------------------- keys and providers (smart mechanics: each use names its key)
+SONNET, GEMINI = "anthropic/claude-sonnet-5-5", "google/gemini-4-neon"
+
+
+def routed(monkeypatch):
+    """loop-detect stands in for an integrator use: its own key and a two-pair order."""
+    monkeypatch.setitem(m.ROUTES, "loop-detect", ("integrator", (("google", "gemini-4-neon"),
+                                                                 ("anthropic", "claude-sonnet-5-5"))))
+
+
+def serving(pair, verdict="yes", via="api"):
+    return ('sys.stderr.write("judge: served by %s (%s)\\n")\nprint(json.dumps({"verdict": "%s"}))'
+            % (pair, via, verdict))
+
+
+def approve(root, pair):
+    ev = root / ("ev-%s.json" % pair.replace("/", "-"))
+    m.settle_replay("loop-detect", True, ev, '{"replay": "passed"}\n', "2026-12-08", root=root, pair=pair)
+    return ev
+
+
+def judge_lines(root):
+    return [l for l in (json.loads(x) for x in (root / m.REPORT_LOG).read_text().splitlines()) if "judge" in l]
+
+
+def test_a_use_without_a_route_asks_in_the_default_shape_with_the_mechanics_key(tmp_path, monkeypatch):
+    root = setup(tmp_path, serving(SONNET), monkeypatch)
+    answer = ask(root)
+    req = requests(root)[0]
+    assert req["key"] == "mechanics" and "providers" not in req
+    assert answer == {"verdict": "yes"} and answer.shape == "default" and answer.served == SONNET
+
+
+def test_a_routed_use_acts_only_on_a_pair_its_replay_passed_on(tmp_path, monkeypatch):
+    routed(monkeypatch)
+    root = setup(tmp_path, serving(SONNET), monkeypatch)
+    # Nothing approved: the whole order is asked, the answer is returned for the report, and nothing acts.
+    answer = ask(root)
+    assert requests(root)[0]["key"] == "integrator"
+    assert requests(root)[0]["providers"] == [{"provider": "google", "model": "gemini-4-neon"},
+                                              {"provider": "anthropic", "model": "claude-sonnet-5-5"}]
+    assert answer.shape == "report" and not m.decide("loop-detect", "nudge", root=root, answer=answer)
+    # Approved on Sonnet only: only Sonnet is asked, and its answer acts, from the API and from the cache.
+    approve(root, SONNET)
+    for via in ("api", "cache"):
+        setup(tmp_path, serving(SONNET, via=via), monkeypatch)
+        answer = ask(root)
+        assert requests(root)[-1]["providers"] == [{"provider": "anthropic", "model": "claude-sonnet-5-5"}]
+        assert answer.shape == "approved" and m.decide("loop-detect", "nudge", root=root, answer=answer)
+    # A decision about a routed use that names no answer cannot check its pair, so it never acts.
+    assert not m.decide("loop-detect", "nudge", root=root)
+
+
+def test_a_pair_outside_the_route_gives_no_permission(tmp_path, monkeypatch):
+    routed(monkeypatch)
+    root = setup(tmp_path, serving(SONNET), monkeypatch)
+    m.settle_replay("loop-detect", True, root / "ev.json", "{}\n", "2026-12-08", root=root, pair="openai/o3")
+    assert not m.may_act("loop-detect", root=root)
+    answer = ask(root)
+    assert len(requests(root)[0]["providers"]) == 2 and answer.shape == "report"
+    assert not m.decide("loop-detect", "nudge", root=root, answer=answer)
+
+
+def test_a_pair_withdrawn_while_the_judge_answers_is_not_acted_on(tmp_path, monkeypatch):
+    routed(monkeypatch)
+    record = tmp_path / m.MECHANICS_JSON
+    withdraw = 'd = json.load(open(%r)); d["uses"]["loop-detect"]["pairs"].pop(%r); json.dump(d, open(%r, "w"))\n'
+    root = setup(tmp_path, withdraw % (str(record), SONNET, str(record)) + serving(SONNET), monkeypatch)
+    approve(root, SONNET)
+    approve(root, GEMINI)
+    assert ask(root) is None                               # Gemini still approved, but Sonnet answered
+    assert judge_lines(root)[-1]["judge"] == "unapproved" and judge_lines(root)[-1]["served_by"] == SONNET
+
+
+def test_an_approved_answer_that_names_no_pair_is_dropped(tmp_path, monkeypatch):
+    routed(monkeypatch)
+    root = setup(tmp_path, 'print(json.dumps({"verdict": "yes"}))', monkeypatch)
+    approve(root, SONNET)
+    assert ask(root) is None and judge_lines(root)[-1]["judge"] == "unapproved"
+
+
+def test_a_cap_refusal_keeps_the_plain_behaviour_and_is_logged(tmp_path, monkeypatch):
+    root = setup(tmp_path, """\
+        sys.stderr.write("judge: daily spend cap reached ($8.00 / $8.00 UTC); try again tomorrow UTC\\n")
+        sys.exit(1)""", monkeypatch)
+    assert ask(root) is None
+    assert judge_lines(root)[-1]["judge"] == "capped"
+    st = m.status(root)["loop-detect"]
+    assert st["judge"] == {"capped -": 1} and st["acted"] == st["report_only"] == 0
+
+
+def test_every_served_call_is_logged_with_its_pair(tmp_path, monkeypatch):
+    root = setup(tmp_path, serving(SONNET), monkeypatch)
+    m.record_replay("loop-detect", "e.json", "2026-12-08", root=root)
+    answer = ask(root)
+    assert m.decide("loop-detect", "nudge", {"x": 1}, root=root, answer=answer)
+    lines = [json.loads(x) for x in (root / m.REPORT_LOG).read_text().splitlines()]
+    assert lines[0]["judge"] == "served" and lines[0]["served_by"] == SONNET
+    assert lines[1]["acted"] is True and lines[1]["detail"] == {"x": 1, "served_by": SONNET}
+    assert m.status(root)["loop-detect"]["judge"] == {"served " + SONNET: 1}
+
+
+def test_each_pair_keeps_its_own_evidence_and_approval(tmp_path):
+    a = approve(tmp_path, SONNET)
+    b = approve(tmp_path, GEMINI)
+    m.record_replay("loop-detect", "default.json", "2026-12-08", root=tmp_path)
+    m.settle_replay("loop-detect", False, b, '{"replay": "failed"}\n', "2026-12-09", root=tmp_path, pair=GEMINI)
+    assert m.approved_pairs("loop-detect", tmp_path) == {SONNET} and "passed" in a.read_text()
+    assert m.default_approved("loop-detect", tmp_path)       # a pair's failure leaves the default replay alone
+    m.withdraw_replay("loop-detect", root=tmp_path)
+    assert not m.default_approved("loop-detect", tmp_path) and m.approved_pairs("loop-detect", tmp_path)
+    m.settle_replay("loop-detect", False, a, "{}\n", "2026-12-09", root=tmp_path, pair=SONNET)
+    assert "loop-detect" not in m.acting_record(tmp_path)
+
+
+def _replay(tmp_path, monkeypatch, body, replay_fn, *argv):
+    sys.path.insert(0, str(REPO / "scripts" / "overnight" / "replay" / "mechanics"))
+    import replay as rpl
+    routed(monkeypatch)
+    setup(tmp_path, body, monkeypatch)
+    (tmp_path / "ev").mkdir(exist_ok=True)
+    monkeypatch.setattr(rpl, "ROOT", tmp_path)
+    monkeypatch.setattr(rpl, "HERE", tmp_path / "ev")
+    monkeypatch.setitem(rpl.REPLAYS, "loop-detect", replay_fn)
+    return rpl.main(["loop-detect", *argv])
+
+
+def _asks_once():
+    a = m.ask("loop-detect", "q", [m.excerpt("calls", "x")], SCHEMA, root=None)
+    return (a or {}).get("verdict") == "yes", {"answer": a}
+
+
+def test_a_pinned_replay_settles_only_its_pair(tmp_path, monkeypatch):
+    monkeypatch.setattr(m, "ROOT", tmp_path)
+    assert _replay(tmp_path, monkeypatch, serving(SONNET), _asks_once, "--record", "--provider", SONNET) == 0
+    assert requests(tmp_path)[-1]["providers"] == [{"provider": "anthropic", "model": "claude-sonnet-5-5"}]
+    assert m.approved_pairs("loop-detect", tmp_path) == {SONNET}
+    assert (tmp_path / "ev" / "loop-detect@anthropic-claude-sonnet-5-5.json").exists()
+    assert not m.default_approved("loop-detect", tmp_path)
+
+
+def test_a_pinned_replay_that_never_reached_its_pair_does_not_pass(tmp_path, monkeypatch):
+    monkeypatch.setattr(m, "ROOT", tmp_path)
+    rule_only = lambda: (True, {})                                              # noqa: E731 (no judge call)
+    assert _replay(tmp_path, monkeypatch, serving(SONNET), rule_only, "--record", "--provider", SONNET) == 1
+    other = serving(GEMINI)                                                     # a different pair answered
+    assert _replay(tmp_path, monkeypatch, other, _asks_once, "--record", "--provider", SONNET) == 1
+    assert m.approved_pairs("loop-detect", tmp_path) == set()
+    with pytest.raises(SystemExit):
+        _replay(tmp_path, monkeypatch, serving(SONNET), _asks_once, "--provider", "openai/o3")
