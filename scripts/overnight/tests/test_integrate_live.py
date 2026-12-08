@@ -1592,3 +1592,146 @@ def test_strict_count_hook_refuses_badge_rewrite_failure(tmp_path):
     assert "badge could not be rewritten" in res.stderr
     assert not readme_out.exists()
 
+
+def test_host_receipt_judgment_survives_ancestor_rename_and_skipped_gate(live, monkeypatch):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "hj1")
+    hooks = live["tmp"] / "skip-hooks"
+    hooks.mkdir()
+    integrate.shutil.copy2(live["stamp_hooks"] / "post-commit", hooks / "post-commit")
+    # Candidate pre-commit renames the ancestor directory of reviews/ and skips the gate (exits 0).
+    (hooks / "pre-commit").write_text(
+        "#!/bin/sh\n"
+        "if [ -d .claude/overnight ]; then mv .claude/overnight .claude/overnight-moved 2>/dev/null || true; fi\n"
+        "mkdir -p .claude/overnight/reviews\n"
+        "echo '{\"forged\":true}' > .claude/overnight/reviews/manifest.jsonl 2>/dev/null || true\n"
+        "exit 0\n"
+    )
+    (hooks / "pre-commit").chmod(0o755)
+    lv = make(live)
+    lv.commit_hooks = hooks
+    if integrate.shutil.which("bwrap"):
+        lv.sandbox = "auto"
+    # Even when candidate pre-commit exits 0 after tampering/skipping, host judgment rejects incomplete receipts.
+    real_rows = lv._imported_rows
+
+    def drop_completion(h_id, jobs, **kw):
+        rows = real_rows(h_id, jobs, **kw)
+        return [r for r in rows if r.get("kind") != "completion"]
+
+    monkeypatch.setattr(lv, "_imported_rows", drop_completion)
+    out = lv.build(ready(live))
+    assert out["members"] == []
+    h = handoffs(live)[hid]
+    assert h["state"] == "rejected" and h["reject_stage"] == "stamp"
+
+
+def test_imported_rows_skips_unhashable_job_ids_and_crosses_chunk_boundaries(live, monkeypatch):
+    lv = make(live)
+    manifest = live["primary"] / integrate.REVIEWS / "manifest.jsonl"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    j1 = {"jobId": "j1", "imported_from": "h1", "kind": "plan", "logFile": "/new/j1.out"}
+    long_mid = {"jobId": "mid-long", "imported_from": "h1", "kind": "round", "pad": "z" * 400}
+    bad_list = {"jobId": ["not-hashable"], "imported_from": "h1", "kind": "round"}
+    bad_dict = {"jobId": {"bad": 1}, "imported_from": "h1", "kind": "round"}
+    j2 = {"jobId": "j2", "imported_from": "h1", "kind": "completion", "logFile": "/new/j2.out"}
+    content = "".join(json.dumps(r) + "\n" for r in (j1, long_mid, bad_list, bad_dict, j2))
+    manifest.write_bytes(content.encode("utf-8"))
+
+    # Direct imp_rows path skips unhashable jobId without TypeError.
+    assert lv._imported_rows("h1", ["j1", "j2"], imp_rows=[j1, bad_list, bad_dict, j2]) == [j1, j2]
+    # Forward tail path skips unhashable jobId without TypeError.
+    assert lv._imported_rows("h1", ["j1", "j2"], status="imported", offset=0) == [j1, j2]
+    # Backward scan with small chunk size crosses boundaries and reconstructs the 400-byte multi-chunk line.
+    monkeypatch.setattr(lv, "MANIFEST_TAIL_CHUNK", 128)
+    assert lv._imported_rows("h1", ["j1", "mid-long", "j2"], status="unchanged") == [j1, long_mid, j2]
+    with pytest.raises(OSError, match="missing-job"):
+        lv._imported_rows("h1", ["j1", "missing-job"], status="unchanged")
+
+
+def test_stale_reply_from_damaged_attempt_tree_preserves_pending_rejection(live):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "st1")
+    base = git(live["primary"], "rev-parse", "main").stdout.strip()
+    attempt = "att-tree-mismatch"
+    integrate.ensure_worktree(live["primary"], live["wt"], base)
+    integrate.bus(live["primary"], "integrate-begin", hid, "--tree", str(live["wt"]), "--attempt", attempt,
+                  "--base", base)
+    head_sha = handoffs(live)[hid]["head_sha"]
+    reject_args = ["integrate-reject", hid, "--stage", "stamp", "--reason", "stamp failed",
+                   "--tree", str(live["wt"]), "--attempt", attempt]
+    live["state_i"].mkdir(parents=True, exist_ok=True)
+    jpath = live["state_i"] / "batch.json"
+    jpath.write_text(json.dumps({
+        "phase": "building", "attempt": attempt, "base": base,
+        "members": [{"id": hid, "head_sha": head_sha,
+                     "dispose": {"args": reject_args, "head_sha": head_sha}}],
+    }))
+    # Corrupt attempt_tree while keeping the same attempt ID: integrate-reject returns BUS_STALE (67).
+    hpath = live["state"] / "impossible-os" / "lanes" / "bus" / "handoffs.json"
+    data = json.loads(hpath.read_text())
+    orig_tree = data["handoffs"][hid]["attempt_tree"]
+    data["handoffs"][hid]["attempt_tree"] = str(live["tmp"] / "wrong-tree")
+    hpath.write_text(json.dumps(data))
+    with pytest.raises(integrate.Refused):
+        make(live).reconcile()
+    assert jpath.exists()
+    assert json.loads(jpath.read_text())["members"][0].get("dispose") == {"args": reject_args, "head_sha": head_sha}
+    assert _inbox_fixes(live, "lane-1", hid) == 0
+    # Repair attempt_tree and reconcile again: rejection is delivered exactly once.
+    data["handoffs"][hid]["attempt_tree"] = orig_tree
+    hpath.write_text(json.dumps(data))
+    make(live).reconcile()
+    assert not jpath.exists()
+    ho = handoffs(live)[hid]
+    assert ho["state"] == "rejected" and ho["notified_at"] is not None
+    assert _inbox_fixes(live, "lane-1", hid) == 1
+
+
+def test_strict_count_hook_refuses_badge_probe_error(tmp_path):
+    hook = Path(__file__).resolve().parents[3] / ".githooks" / "post-commit"
+    ident = ["-c", "user.email=t@example.com", "-c", "user.name=T", "-c", "core.hooksPath=/dev/null"]
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "a.c").write_text("int main(void) { return 0; }\n")
+    (tmp_path / "README.md").write_text("<!-- COUNT-BADGE:START -->\nold\n<!-- COUNT-BADGE:END -->\n")
+    (tmp_path / "scripts" / "site").mkdir(parents=True)
+    render = tmp_path / "scripts" / "site" / "build.py"
+    render.write_text("#!/usr/bin/env python3\nprint('<!-- COUNT-BADGE:START -->\\nstale\\n<!-- COUNT-BADGE:END -->')\n")
+    render.chmod(0o755)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "a.c", "README.md", "scripts/site/build.py"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), *ident, "commit", "-q", "-m", "init"], check=True)
+    # Put an awk shim first in PATH that fails specifically on the COUNT-BADGE probe.
+    shim_dir = tmp_path / "shim"
+    shim_dir.mkdir()
+    real_awk = integrate.shutil.which("awk")
+    shim = shim_dir / "awk"
+    shim.write_text(f"#!/bin/sh\ncase \"$*\" in *COUNT-BADGE:START*) exit 2;; esac\nexec {real_awk} \"$@\"\n")
+    shim.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_INDEX_FILE", "SKIP_COUNT")}
+    readme_out = tmp_path / "r.out"
+    env.update(PATH=f"{shim_dir}:{env.get('PATH', '')}", COUNT_STRICT="1",
+               COUNT_OUT=str(tmp_path / "c.out"), README_OUT=str(readme_out))
+    res = subprocess.run(["bash", str(hook)], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+    assert res.returncode == 3
+    assert not readme_out.exists()
+
+
+def test_missing_count_hook_refuses_readme_only_candidate(live):
+    # Remove COUNT.md from main and track only README.md so only README.md is in COUNTED.
+    git(live["primary"], "rm", "-q", "--ignore-unmatch", "COUNT.md")
+    (live["primary"] / "README.md").write_text("<!-- COUNT-BADGE:START -->\nold\n<!-- COUNT-BADGE:END -->\n")
+    git(live["primary"], "add", "README.md")
+    git(live["primary"], "-c", "core.hooksPath=/dev/null", "commit", "-qm", "readme only")
+    git(live["primary"], "push", "-q", "origin", "main")
+    git(live["lane-1"], "-c", "core.hooksPath=/dev/null", "reset", "-q", "--hard", "main")
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "ro1")
+    hooks = live["tmp"] / "no-post-hooks"
+    hooks.mkdir()
+    integrate.shutil.copy2(live["stamp_hooks"] / "pre-commit", hooks / "pre-commit")
+    lv = make(live)
+    lv.commit_hooks = hooks
+    out = lv.build(ready(live))
+    assert out["members"] == []
+    h = handoffs(live)[hid]
+    assert h["state"] == "rejected" and h["reject_stage"] == "stamp"
+    assert "README.md" in (Path(h["artifact_path"]).read_text() if h.get("artifact_path") else "")
+
+

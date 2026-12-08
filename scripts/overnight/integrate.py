@@ -1665,6 +1665,10 @@ class Live(Cycle):
                 except BusRefused as exc:
                     if exc.code != BUS_STALE:
                         return f"{mid}: {exc}"
+                    # BUS_STALE can also come from a damaged attempt_tree on the same attempt: re-read to verify.
+                    h = read_handoffs(self.repo).get(mid)
+                    if journal_step(h, attempt) != "settled":
+                        return f"{mid}: {exc}"
                 except subprocess.TimeoutExpired:
                     if clock_spent():
                         raise
@@ -1699,7 +1703,10 @@ class Live(Cycle):
             elif step == "unknown":
                 return f"{h['id']}: its record shows neither an outcome nor a step to finish"
         except BusRefused as exc:
-            if exc.code != BUS_STALE:              # stale: the member already moved on, which settles it
+            if exc.code != BUS_STALE:
+                return f"{h['id']}: {exc}"
+            # Only treat BUS_STALE as settled when the re-read record positively proves completion or takeover.
+            if journal_step(read_handoffs(self.repo).get(mid), attempt) != "settled":
                 return f"{h['id']}: {exc}"
         except subprocess.TimeoutExpired:
             if clock_spent():
@@ -1830,6 +1837,10 @@ class Live(Cycle):
                 if not self.sandbox:
                     write_nofollow(self.wt, f"{REVIEWS}/manifest.jsonl", snap_bytes)
                 refused = self._commit_hooks(msg, extra_box=receipt_box)
+                if refused is None:
+                    # Host-controlled affirmative receipt judgment against the host-owned snapshot path and
+                    # pinned picked commit: immune to any candidate ancestor rename or skipped gate script.
+                    refused = self._judge_receipts(snap_path, picked, todo, section)
         except (subprocess.TimeoutExpired, ToolUnsettled, OSError) as exc:   # not finished: nothing decided
             if isinstance(exc, subprocess.TimeoutExpired) and clock_spent():
                 raise                              # the candidate's clock: the build settles every member
@@ -1912,7 +1923,7 @@ class Live(Cycle):
         post = hooks / "post-commit"
         tracked = {n for n in COUNTED if git(self.wt, "ls-tree", "--name-only", stamp, "--", n).stdout.strip()}
         if not (post.is_file() and os.access(post, os.X_OK)):
-            return "the candidate tracks COUNT.md but has no count refresh" if "COUNT.md" in tracked else None
+            return f"the candidate tracks {', '.join(sorted(tracked))} but has no count refresh" if tracked else None
         out = f".integrator-count-{os.urandom(6).hex()}"
         write_nofollow(self.wt, f"{out}/.keep", b"")
         names = {"COUNT.md": f"{out}/COUNT.md", "README.md": f"{out}/README.md"}
@@ -1994,6 +2005,34 @@ class Live(Cycle):
                 return f"commit-msg exited {r.returncode}\n{r.stdout}{r.stderr}"
         return None
 
+    def _judge_receipts(self, snap_path: Path, picked: str, todo: str, section: str) -> str | None:
+        """Affirmative host-side receipt judgment over the host-owned snapshot file and pinned `picked` commit.
+        Runs host code in its own invocation with `cwd=self.wt`, reading `snap_path` directly from host state
+        (never through any pathname inside the candidate worktree), so an ancestor rename or missing gate script
+        in the candidate cannot bypass the three-pass check."""
+        code = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "hooks_dir, scripts_dir, wt, snap, todo, section, picked = sys.argv[1:8]\n"
+            "sys.path.insert(0, hooks_dir)\n"
+            "sys.path.insert(0, scripts_dir)\n"
+            "import review_pin, section_commit_gate as gate\n"
+            "receipts, readable = review_pin.newest_receipts(Path(snap), todo, section, tuple(gate._PASS_KINDS))\n"
+            "issues = gate._three_pass_issues(Path(wt), section, receipts, readable, picked, todo=todo)\n"
+            "if not readable or issues:\n"
+            "    detail = '; '.join(issues) if issues else 'host receipt snapshot could not be read'\n"
+            "    sys.stderr.write(f'host receipt judgment refused {todo} section {section}: {detail}\\n')\n"
+            "    sys.exit(1)\n"
+            "sys.stdout.write('RECEIPTS_OK\\n')\n"
+        )
+        argv = [sys.executable, "-c", code, str(ROOT / ".claude" / "hooks"), str(ROOT / "scripts"),
+                str(self.wt), str(snap_path), todo, section, picked]
+        r = run_capped(argv, self.wt, _clock_left(GIT_SECS, argv))
+        if r.returncode != 0 or r.stdout.strip() != "RECEIPTS_OK":
+            detail = (r.stderr or r.stdout).strip() or f"host receipt judgment exited {r.returncode}"
+            return detail
+        return None
+
     MANIFEST_TAIL_CHUNK = 65536
 
     def _imported_rows(self, hid: str, jobs: list[str], imp_rows=None, status: str = "",
@@ -2009,8 +2048,10 @@ class Live(Cycle):
         if isinstance(imp_rows, list):
             direct: dict[str, tuple[int, dict]] = {}
             for n, row in enumerate(imp_rows):
-                if isinstance(row, dict) and row.get("imported_from") == hid and row.get("jobId") in want:
-                    direct[row["jobId"]] = (n, row)
+                if isinstance(row, dict) and row.get("imported_from") == hid:
+                    jid = row.get("jobId")
+                    if isinstance(jid, str) and jid in want:
+                        direct[jid] = (n, row)
             if len(direct) == len(want):
                 return [row for _n, row in sorted(direct.values(), key=lambda t: t[0])]
         newest: dict[str, tuple[int, dict]] = {}
@@ -2028,33 +2069,42 @@ class Live(Cycle):
                     except ValueError:
                         cur += len(raw)
                         continue
-                    if isinstance(row, dict) and row.get("imported_from") == hid and row.get("jobId") in want:
-                        newest[row["jobId"]] = (cur, row)
+                    if isinstance(row, dict) and row.get("imported_from") == hid:
+                        jid = row.get("jobId")
+                        if isinstance(jid, str) and jid in want:
+                            newest[jid] = (cur, row)
                     cur += len(raw)
                 if len(newest) == len(want):
                     return [row for _p, row in sorted(newest.values(), key=lambda t: t[0])]
                 newest.clear()
             # On `unchanged` (or when the tail missed a job), scan backward from EOF in bounded chunks until
-            # every job's newest row is found; never reparse earlier history once all jobs are matched.
+            # every job's newest row is found; accumulate multi-chunk fragments and join once per record.
             pos = size
-            carry = b""
+            carry_parts: list[bytes] = []
             while pos > 0 and len(newest) < len(want):
                 start = max(0, pos - self.MANIFEST_TAIL_CHUNK)
                 f.seek(start)
-                buf = f.read(pos - start) + carry
+                chunk = f.read(pos - start)
                 pos = start
                 if pos > 0:
-                    nl = buf.find(b"\n")
+                    nl = chunk.find(b"\n")
                     if nl < 0:
-                        carry = buf
+                        carry_parts.append(chunk)
                         continue
-                    carry = buf[:nl]
-                    complete = buf[nl + 1:]
+                    next_carry = chunk[:nl]
+                    tail = chunk[nl + 1:]
                     base = pos + nl + 1
                 else:
-                    carry = b""
-                    complete = buf
+                    next_carry = b""
+                    tail = chunk
                     base = 0
+                if carry_parts:
+                    complete = tail + b"".join(reversed(carry_parts))
+                    carry_parts.clear()
+                else:
+                    complete = tail
+                if pos > 0 and next_carry:
+                    carry_parts.append(next_carry)
                 items: list[tuple[int, bytes]] = []
                 cur = base
                 for raw in complete.splitlines(keepends=True):
@@ -2067,7 +2117,7 @@ class Live(Cycle):
                         continue
                     if isinstance(row, dict) and row.get("imported_from") == hid:
                         jid = row.get("jobId")
-                        if jid in want and jid not in newest:
+                        if isinstance(jid, str) and jid in want and jid not in newest:
                             newest[jid] = (line_pos, row)
                             if len(newest) == len(want):
                                 break

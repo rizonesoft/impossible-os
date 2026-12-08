@@ -691,20 +691,27 @@ PUBLISH
 # repository; publishing a different one here than the document's own headline
 # is a discrepancy with no visible explanation. The written-here/vendored split
 # is one click away in the Grand Total table.
-if [ -n "$README_TARGET" ] && ! awk '/COUNT-BADGE:START/ { s++; a = NR } /COUNT-BADGE:END/ { e++; b = NR }
-        END { exit !((!s && !e) || (s == 1 && e == 1 && a < b)) }' "$README_TARGET"; then
-    echo "post-commit: README.md needs exactly one COUNT-BADGE:START line before one COUNT-BADGE:END line; it is left as committed" >&2
-    rm -f "$README_TARGET"; README_TARGET=""
-fi
-if [ -n "$README_TARGET" ] && grep -q 'COUNT-BADGE:START' "$README_TARGET"; then
-    # The EXACT total, comma-grouped (1,324,648), commas URL-encoded for shields.io.
-    loc_fmt=$(printf '%s' "$whole_tree_lines" | sed -e ':a' -e 's/\([0-9]\)\([0-9]\{3\}\)\($\|,\)/\1,\2\3/' -e 'ta')
-    if [ $? -ne 0 ] || [ -z "$loc_fmt" ] || ! {
-        badge_url="https://img.shields.io/badge/lines-${loc_fmt//,/%2C}-blueviolet"
-        sed -i -e '/COUNT-BADGE:START/,/COUNT-BADGE:END/{/COUNT-BADGE:/!d}' \
-            -e "/COUNT-BADGE:START/a\\  <img src=\"$badge_url\" alt=\"Lines of Code\" />" "$README_TARGET"
-    }; then
-        echo "post-commit: README.md badge could not be rewritten; it is left as committed" >&2
+if [ -n "$README_TARGET" ]; then
+    awk '/COUNT-BADGE:START/ { s++; a = NR } /COUNT-BADGE:END/ { e++; b = NR }
+        END {
+            if (!s && !e) exit 0
+            if (s == 1 && e == 1 && a < b) exit 10
+            exit 1
+        }' "$README_TARGET"
+    badge_probe=$?
+    if [ "$badge_probe" -eq 10 ]; then
+        # The EXACT total, comma-grouped (1,324,648), commas URL-encoded for shields.io.
+        loc_fmt=$(printf '%s' "$whole_tree_lines" | sed -e ':a' -e 's/\([0-9]\)\([0-9]\{3\}\)\($\|,\)/\1,\2\3/' -e 'ta')
+        if [ $? -ne 0 ] || [ -z "$loc_fmt" ] || ! {
+            badge_url="https://img.shields.io/badge/lines-${loc_fmt//,/%2C}-blueviolet"
+            sed -i -e '/COUNT-BADGE:START/,/COUNT-BADGE:END/{/COUNT-BADGE:/!d}' \
+                -e "/COUNT-BADGE:START/a\\  <img src=\"$badge_url\" alt=\"Lines of Code\" />" "$README_TARGET"
+        }; then
+            echo "post-commit: README.md badge could not be rewritten; it is left as committed" >&2
+            rm -f "$README_TARGET"; README_TARGET=""
+        fi
+    elif [ "$badge_probe" -ne 0 ]; then
+        echo "post-commit: README.md needs exactly one COUNT-BADGE:START line before one COUNT-BADGE:END line; it is left as committed" >&2
         rm -f "$README_TARGET"; README_TARGET=""
     fi
 fi
