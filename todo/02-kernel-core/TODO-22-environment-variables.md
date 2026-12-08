@@ -136,7 +136,7 @@ title: "TODO-22 -- Environment Variables & Process Arguments"
 > - **Canonical doc** -- [`include/kernel/env.h`](../../include/kernel/env.h) header contract (lock + reader-lifetime rules).
 > - **Scope boundary** -- §1 owns kernel storage + the C API only; `%VAR%` expansion is §3, Nt syscalls §5, Win32 wrappers §6, argv/exec handoff §4, sorting/size-block §10.
 > **Verified:** 2026-07-13 | commit `49335ede` | 10/10 items | build OK | tests 1193/1193 PASS
-> **Accepted:** [H] task_cleanup reap barrier lacks all-CPU quiescence for env_free (single-CPU scheduler today) -> XREF: 03-memory-concurrency/TODO-07-smp-phase2.md (item: "task_cleanup reap barrier" at line 128)
+> **Accepted:** [H] task_cleanup reap barrier lacks all-CPU quiescence for env_free (single-CPU scheduler today) -> XREF: 03-memory-concurrency/TODO-07-smp-phase2.md (item: "task_cleanup reap barrier" at line 129)
 > **Accepted:** [M] environ_lock inherits the mutex_t waiter-queue SMP race (unreachable on single-CPU) -> XREF: 03-memory-concurrency/TODO-08-advanced-sync.md §11 (item: "Wait-queue protection" at line 275)
 > **Accepted:** [M] env names case-folded ASCII-only; non-ASCII compared case-sensitively -> XREF: 02-kernel-core/TODO-22-environment-variables.md §10 (item: "Upgrade env name case-folding" at line 141)
 > **Accepted:** [L] env_copy has no live caller yet (§1 is storage+API only) -> XREF: 02-kernel-core/TODO-12-native-api-ssdt.md §7 (item: "wire env_copy() into every child-creation path" at line 383)
@@ -852,7 +852,7 @@ The `env.c` half of the completeness work §20's review deferred, split from the
 > - Canonical doc: `include/kernel/nt/nt_rtlenv.h` (per-entry contracts) + `include/kernel/env.h` (substrate contracts).
 > - Scope boundary: §23 owns block-LIFECYCLE adoption over `env.c`; §24 owns the counted-block boundary probe+copy + expansion completeness; §25 owns the counted (non-`_U`) Rtl read forms.
 > **Verified:** 2026-07-18 | commit `9f43238d` | 12/12 items | build OK | tests 2124/2124 + 16 user PASS, 0 leaked (KVM)
-> **Accepted:** [L] restore-token cap 65536 WCHARs < 1 MiB store cap; a 64K-1M-WCHAR env fails `RtlSetCurrentEnvironment` on the old-store serialize (reason: pre-existing env_create_block format cap, gated) -> XREF: 02-kernel-core/TODO-22 §24 (item: "Restore-token cap parity" at line 876)
+> **Accepted:** [L] restore-token cap 65536 WCHARs < 1 MiB store cap; a 64K-1M-WCHAR env fails `RtlSetCurrentEnvironment` on the old-store serialize (reason: pre-existing env_create_block format cap, gated) -> XREF: 02-kernel-core/TODO-22 §24 (item: "Restore-token cap parity" at line 877)
 > **Quality reviewed:** 2026-07-18 | Codex 7x (design, adversarial x2, re-adversarial x2, consistency, perf) | 1H+6M+1L fixed, 1L accepted-XREF, 1L rejected | scope: kernel-code-quality + kernel-quality-auditor + concurrency-evidence-mapper
 
 ---
@@ -917,7 +917,7 @@ The counted `RtlQueryEnvironmentVariable` / `RtlExpandEnvironmentStrings` (raw p
 > - **Canonical doc:** [`include/kernel/nt/nt_rtlenv.h`](../../include/kernel/nt/nt_rtlenv.h) (counted entry contracts, ReturnLength conventions, source-policy ceiling).
 > - **Scope boundary:** §25 owns the counted (non-`_U`) READ forms over `nt_rtlenv.c`; §23 owns block-lifecycle adoption; §24 owns the foreign-block probe+copy boundary + expansion completeness.
 > **Verified:** 2026-07-18 | commit `c846428f` | 8/8 items | build OK | tests 2162/2162 kernel + 16 user PASS, 0 leaked (KVM)
-> **Accepted:** [M] two-pass agreement misses an equal-length equal-cost concurrent `Source` mutation (reason: pre-existing documented limitation shared by all forms, not user-reachable) -> XREF: 02-kernel-core/TODO-22 §24 (item: "Snapshot `Source` into a private kernel buffer" at line 868)
+> **Accepted:** [M] two-pass agreement misses an equal-length equal-cost concurrent `Source` mutation (reason: pre-existing documented limitation shared by all forms, not user-reachable) -> XREF: 02-kernel-core/TODO-22 §24 (item: "Snapshot `Source` into a private kernel buffer" at line 869)
 > **Quality reviewed:** 2026-07-18 | Codex 7x (design, adversarial x2, re-adversarial x2, consistency, perf) | 1H+4M+1L fixed, 1M accepted-XREF | scope: kernel-code-quality + kernel-quality-auditor
 
 ---

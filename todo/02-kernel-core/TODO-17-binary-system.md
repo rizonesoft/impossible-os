@@ -280,7 +280,7 @@ Every loaded executable and shared library must be registered in the per-process
 > **Verified:** 2026-07-10 | commit `617a12bf` | 5/7 items | build OK | exec 647 kernel + 16 user PASS | 10 PE parser tests
 > **Note:** 2026-11-07, Deferred stamp retired: [M] reduced-directory PE32+ reopened.
 > **Note:** 2026-11-07, Deferred stamp retired: [L] odd-alignment fixtures reopened.
-> **Accepted:** [M] the 3 pe_load section-loader tests transitively call live boot/PMM/VMM infra via pe_load (Gate 8) -> XREF: 02-kernel-core/TODO-17 §8 (item: "Make the 3 pe_load section-loader tests side-effect-free" at line 292)
+> **Accepted:** [M] the 3 pe_load section-loader tests transitively call live boot/PMM/VMM infra via pe_load (Gate 8) -> XREF: 02-kernel-core/TODO-17 §8 (item: "Make the 3 pe_load section-loader tests side-effect-free" at line 294)
 > **Quality reviewed:** 2026-07-10 | Codex 3x (adversarial, consistency, perf) | 2M+2L fixed, 1M+1L deferred, 1M accepted-XREF | scope: kernel-code-quality
 
 ## 8. PE32+ Section Loader + `.pdata` Registration
@@ -351,8 +351,8 @@ This bridges PE executables to the Impossible OS Win32 API -- every `CreateFile`
 
 **Test checkpoint:** Serial log shows `"pe: relocated <N> entries, delta=0x<delta>"`. A PE loaded at non-preferred base calls a function pointer without crash. Test on: QEMU WHPX + TCG; bare metal.
 
-> **Deferred:** [H] §10 base relocation not implemented -- a naive parser page-faults on section-gap reloc RVAs and its failure path exercises the ownership-unsafe pe_load rollback (design review 2 HIGH); functionally dormant until ASLR (§15) supplies a non-preferred base (delta is 0 today) -> XREF: 02-kernel-core/TODO-17 §8 (item: "Ownership-journal rollback in pe_load" at line 294)
-> **Deferred:** [H] safe reloc reads/writes need the loader mapped-aware read + full-image-reservation infrastructure -> XREF: 02-kernel-core/TODO-17 §8 (item: "Mapped-aware loader reads" at line 296)
+> **Deferred:** [H] §10 base relocation not implemented -- a naive parser page-faults on section-gap reloc RVAs and its failure path exercises the ownership-unsafe pe_load rollback (design review 2 HIGH); functionally dormant until ASLR (§15) supplies a non-preferred base (delta is 0 today) -> XREF: 02-kernel-core/TODO-17 §8 (item: "Ownership-journal rollback in pe_load" at line 296)
+> **Deferred:** [H] safe reloc reads/writes need the loader mapped-aware read + full-image-reservation infrastructure -> XREF: 02-kernel-core/TODO-17 §8 (item: "Mapped-aware loader reads" at line 298)
 
 ## 11. PE32+ TLS Directory Processing
 
@@ -368,8 +368,8 @@ PE binaries using `__declspec(thread)` or C11 `_Thread_local` store TLS template
 
 **Test checkpoint:** Serial log shows `"pe: TLS index=<N>, raw data <size> bytes, <M> callbacks"`. TLS callback log: `"pe: TLS callback DLL_PROCESS_ATTACH at 0x<addr>"`. Thread-local variable read returns initialized value. Test on: QEMU WHPX + TCG; bare metal.
 
-> **Deferred:** [H] §11 PE TLS not implemented -- TLS callbacks must run in ring 3 before main() but PE binaries do not execute yet (imports are non-callable) -> XREF: 02-kernel-core/TODO-17 §9 (item: "Make resolved imports CALLABLE" at line 318)
-> **Deferred:** [M] TLS directory read/write + per-thread block need the loader mapped-aware reads (§8) and TEB TlsSlots -> XREF: 02-kernel-core/TODO-17 §8 (item: "Mapped-aware loader reads" at line 296)
+> **Deferred:** [H] §11 PE TLS not implemented -- TLS callbacks must run in ring 3 before main() but PE binaries do not execute yet (imports are non-callable) -> XREF: 02-kernel-core/TODO-17 §9 (item: "Make resolved imports CALLABLE" at line 320)
+> **Deferred:** [M] TLS directory read/write + per-thread block need the loader mapped-aware reads (§8) and TEB TlsSlots -> XREF: 02-kernel-core/TODO-17 §8 (item: "Mapped-aware loader reads" at line 298)
 
 ## 12. PE32+ Load Config and CFG Bitmap
 
@@ -386,8 +386,8 @@ Modern PE binaries carry an `IMAGE_LOAD_CONFIG_DIRECTORY64` (DataDirectory entry
 - [/] Commit: `"kernel: pe -- Load Config directory, CFG bitmap, CET metadata"`
   - Parked: the parse writes into a sparsely-mapped image so it needs §8's mapped-aware reads, and its output (CFG bitmap, CET flags, security cookie) is dead until a PE binary can actually run (item 311).
 
-> **Deferred:** [H] §12 Load Config/CFG/CET metadata not implemented -- parses/writes the sparsely-mapped image (needs §8 mapped-aware reads) and its output (CFG bitmap, CET flags, cookie) is dead until PE binaries execute and TODO-23 enforces CFG/CET -> XREF: 02-kernel-core/TODO-17 §8 (item: "Mapped-aware loader reads" at line 296)
-> **Deferred:** [M] CFG/CET enforcement + security-cookie use require runnable PE + the CET engine -> XREF: 02-kernel-core/TODO-17 §9 (item: "Make resolved imports CALLABLE" at line 318)
+> **Deferred:** [H] §12 Load Config/CFG/CET metadata not implemented -- parses/writes the sparsely-mapped image (needs §8 mapped-aware reads) and its output (CFG bitmap, CET flags, cookie) is dead until PE binaries execute and TODO-23 enforces CFG/CET -> XREF: 02-kernel-core/TODO-17 §8 (item: "Mapped-aware loader reads" at line 298)
+> **Deferred:** [M] CFG/CET enforcement + security-cookie use require runnable PE + the CET engine -> XREF: 02-kernel-core/TODO-17 §9 (item: "Make resolved imports CALLABLE" at line 320)
 
 **Test checkpoint:** Serial log shows `"pe: CFG bitmap: <N> valid targets"` for CFG-instrumented PE. Shows `"pe: security cookie initialized"`. Legacy PE without Load Config shows `"pe: no Load Config -- legacy binary"`. `POST16(0xD814)` on entry, `POST16(0xD815)` after CFG bitmap populated. Test on: QEMU WHPX + TCG; bare metal.
 
@@ -462,7 +462,7 @@ Auto-detect `#!` (shebang) lines in text files and dispatch to the named interpr
 
 **Test checkpoint:** Script with `#!/C:\Impossible\System\shell.exe` dispatches to shell -- serial log shows `"exec: shebang -> /C:\Impossible\System\shell.exe"`. Circular shebang rejected with error. Missing interpreter → error. Test on: QEMU WHPX + TCG; bare metal.
 
-> **Deferred:** [M] §16 shebang not implemented -- the core is re-invoking exec with the interpreter and the SCRIPT as an argument, but exec/task_exec has no caller argv passing (it hard-sets argc=1/argv[0]=name); without it the interpreter cannot learn which script to run -> XREF: 02-kernel-core/TODO-17 §1 (item: "Exec argument passing" at line 111)
+> **Deferred:** [M] §16 shebang not implemented -- the core is re-invoking exec with the interpreter and the SCRIPT as an argument, but exec/task_exec has no caller argv passing (it hard-sets argc=1/argv[0]=name); without it the interpreter cannot learn which script to run -> XREF: 02-kernel-core/TODO-17 §1 (item: "Exec argument passing" at line 113)
 
 ## 17. EIF Code Signing
 
@@ -515,8 +515,8 @@ Modern Windows binaries frequently import `api-ms-win-*` / `ext-ms-*` contract D
 
 **Test checkpoint:** A PE importing `api-ms-win-core-processthreads-l1-1-0.dll!ExitProcess` resolves through the API-set map to a concrete export and executes. A sample delay-load import resolves on first call and logs `"pe: delay import resolved <dll>!<name>"`. Bound-import timestamp mismatch logs fallback and continues. Test on: QEMU WHPX + TCG; bare metal.
 
-> **Deferred:** [H] §19 API-set/delay-load/bound/forwarder not implemented -- it extends the §9 PE import resolver whose imports are non-callable and whose reads need §8 mapped-aware infra; delay-load first-call resolution requires PE binaries to execute -> XREF: 02-kernel-core/TODO-17 §9 (item: "Make resolved imports CALLABLE" at line 318)
-> **Deferred:** [M] all directory parses (API-set/delay/bound/export) need the loader mapped-aware reads -> XREF: 02-kernel-core/TODO-17 §8 (item: "Mapped-aware loader reads" at line 296)
+> **Deferred:** [H] §19 API-set/delay-load/bound/forwarder not implemented -- it extends the §9 PE import resolver whose imports are non-callable and whose reads need §8 mapped-aware infra; delay-load first-call resolution requires PE binaries to execute -> XREF: 02-kernel-core/TODO-17 §9 (item: "Make resolved imports CALLABLE" at line 320)
+> **Deferred:** [M] all directory parses (API-set/delay/bound/export) need the loader mapped-aware reads -> XREF: 02-kernel-core/TODO-17 §8 (item: "Mapped-aware loader reads" at line 298)
 
 ---
 

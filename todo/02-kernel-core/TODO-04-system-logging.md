@@ -188,7 +188,7 @@ Prevent log files growing unbounded on long-running or repeatedly booted systems
 > - A failed stage rename returns the real size and leaves the live log AND every rotated generation untouched -- no truncate, no per-retry generation churn. `MaxSize`/`MaxRotated` from registry with `val_size`-validated REG_DWORD reads.
 > - Rotation unit test deferred (kernel image is at its BSS page budget); covered by 3-round adversarial review + the boot smoke test for now.
 > **Verified:** 2026-06-21 | ship `4879f6a3` + review fixes | 9/10 items | build OK | smoke PASS (TCG 2.58s); 3212 kernel + 16 user PASS
-> **Deferred:** [L] no dedicated rotation unit test (path builder is static + at BSS budget; rotate_log_file does real VFS I/O) -> XREF: 02-kernel-core/TODO-04-system-logging.md Unit Tests (item: "Rotation tests (§4): assert `klog_build_log_path` gen 0/.N/.tmp + cap-overflow" at line 695)
+> **Deferred:** [L] no dedicated rotation unit test (path builder is static + at BSS budget; rotate_log_file does real VFS I/O) -> XREF: 02-kernel-core/TODO-04-system-logging.md Unit Tests (item: "Rotation tests (§4): assert `klog_build_log_path` gen 0/.N/.tmp + cap-overflow" at line 676)
 > **Notes:** Reopened 2026-11-07, was Deferred: [M] no-RTC serial-log rotation deletes by seq, not recency (filed 2026-06-27 from TODO-08 §5 review; cap bounds growth so not a leak). The stamp named this section's own item and no outside blocker.
 > **Quality reviewed:** 2026-06-21 | Codex 5x (adversarial, consistency, perf, re-adversarial x2) + auditor | 1H+3M+1L fixed | scope: kernel-code-quality
 
@@ -427,7 +427,7 @@ Deepen ETW to match Win11's diagnostic surface: per-event call-stack capture (us
 
 **Test checkpoint:** Enable stack capture on a provider; a logged event carries a non-empty frame array with at least one image+offset resolved. A registry-declared autologger session is active at first user-mode entry. A self-describing event decodes its field names without an external manifest. Verify on QEMU WHPX, QEMU TCG, VirtualBox, bare metal.
 
-> **Deferred:** [H] blocked on the §11 ETW provider model (stack-walk flag, autologger session, and self-describing schema all build on provider registration + per-session enablement) -> XREF: 02-kernel-core/TODO-04-system-logging.md §11 (item: "Define `etw_provider_t`" at line 397)
+> **Deferred:** [H] blocked on the §11 ETW provider model (stack-walk flag, autologger session, and self-describing schema all build on provider registration + per-session enablement) -> XREF: 02-kernel-core/TODO-04-system-logging.md §11 (item: "Define `etw_provider_t`" at line 399)
 
 ---
 

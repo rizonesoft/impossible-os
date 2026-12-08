@@ -54,43 +54,43 @@ title: "TODO-10 -- PDF Viewer & Document Reader"
 
 ## 1. PDF Structure Parser
 
-> **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §13 (item: "Build recto-core and recto-pdf as static libraries for the user-mode t" at line 221)
+> **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §13 (item: "Build recto-core and recto-pdf as static libraries for the user-mode t" at line 242)
 
 - [/] Superseded: replaced by Recto, see `11-apps/TODO-05-pdf-viewer.md` §13; do not build this here
 
 ## 2. Object Model
 
-> **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §13 (item: "Build recto-core and recto-pdf as static libraries for the user-mode t" at line 221)
+> **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §13 (item: "Build recto-core and recto-pdf as static libraries for the user-mode t" at line 242)
 
 - [/] Superseded: replaced by Recto, see `11-apps/TODO-05-pdf-viewer.md` §13; do not build this here
 
 ## 3. Page Tree
 
-> **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §13 (item: "Build recto-core and recto-pdf as static libraries for the user-mode t" at line 221)
+> **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §13 (item: "Build recto-core and recto-pdf as static libraries for the user-mode t" at line 242)
 
 - [/] Superseded: replaced by Recto, see `11-apps/TODO-05-pdf-viewer.md` §13; do not build this here
 
 ## 4. Content Stream Interpreter
 
-> **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §13 (item: "Build recto-core and recto-pdf as static libraries for the user-mode t" at line 221)
+> **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §13 (item: "Build recto-core and recto-pdf as static libraries for the user-mode t" at line 242)
 
 - [/] Superseded: replaced by Recto, see `11-apps/TODO-05-pdf-viewer.md` §13; do not build this here
 
 ## 5. Font Handling
 
-> **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §13 (item: "Build recto-core and recto-pdf as static libraries for the user-mode t" at line 221)
+> **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §13 (item: "Build recto-core and recto-pdf as static libraries for the user-mode t" at line 242)
 
 - [/] Superseded: replaced by Recto, see `11-apps/TODO-05-pdf-viewer.md` §13; do not build this here
 
 ## 6. Image Rendering
 
-> **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §13 (item: "Build recto-core and recto-pdf as static libraries for the user-mode t" at line 221)
+> **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §13 (item: "Build recto-core and recto-pdf as static libraries for the user-mode t" at line 242)
 
 - [/] Superseded: replaced by Recto, see `11-apps/TODO-05-pdf-viewer.md` §13; do not build this here
 
 ## 7. Page Renderer
 
-> **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §13 (item: "Build recto-core and recto-pdf as static libraries for the user-mode t" at line 221)
+> **Deferred:** [L] superseded 2026-11-14: the PDF engine and viewer are Recto, bundled from source -> XREF: 11-apps/TODO-05 §13 (item: "Build recto-core and recto-pdf as static libraries for the user-mode t" at line 242)
 
 - [/] Superseded: replaced by Recto, see `11-apps/TODO-05-pdf-viewer.md` §13; do not build this here
 

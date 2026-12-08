@@ -121,7 +121,7 @@ title: "TODO-12 -- Task Manager, Device Manager & Core Utilities"
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
-> **Deferred:** [L] superseded 2026-11-14: this app is owned by `11-apps/TODO-13-calendar-utilities.md` and the section body moved there -> XREF: 11-apps/TODO-13 §8 (item: "void calendar_open" at line 264)
+> **Deferred:** [L] superseded 2026-11-14: this app is owned by `11-apps/TODO-13-calendar-utilities.md` and the section body moved there -> XREF: 11-apps/TODO-13 §8 (item: "void calendar_open" at line 212)
 
 - [/] Superseded: moved to `11-apps/TODO-13-calendar-utilities.md` §8; do not build a second copy here
 

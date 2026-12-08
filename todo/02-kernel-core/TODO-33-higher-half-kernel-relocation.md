@@ -57,7 +57,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 🔥  |  17   | Sixth tactical pass: the shared test boot_info off .bss     | --                     |  [x]   |
 | 🔥  |  18   | Seventh tactical pass: the test suite table off the image   | --                     |  [x]   |
 | 💎  |   1   | Memory-map design + canonical layout decision               | --                     |  [x]   |
-| 💎  |   2   | Direct map construction (install HHDM; kernel still low)    | §1                     |  [ ]   |
+| 💎  |   2   | Direct map construction (install HHDM; kernel still low)    | §1                     |  [x]   |
 | 💎  |   9   | VMM walker conversion -- derefs onto the HHDM helper        | §2                     |  [/]   |
 | 💎  |  19   | Page-table entries and CR3 as distinct types (cast refused) | §9                     |  [ ]   |
 | 💎  |   3   | Linker VMA/LMA split + higher-half jump (one unit)          | §1, §2, §9             |  [/]   |
@@ -127,8 +127,8 @@ Build the HHDM direct map and install it in an unused PML4 slot while the kernel
 - [x] [H3] kernel-image PT_LOAD envelope `[g_kernel_img_lo,g_kernel_img_hi)` excluded from the writable HHDM alias AND from the arena location (disjointness assert) so the HHDM cannot defeat W^X -- §1 Decision 6
 - [x] Bind `PT_PML4` to `MM_PML4_PHYS_LIMIT` via mirrored literal + local `_Static_assert(PT_PML4 < 4 GiB)` in `bootx64.c`. Closes §1 Deferred (AP 32-bit CR3 truncation)
 - [x] `POST16` 0xB061-0xB065 around the HHDM steps (PLAN/ARENA_OK pre-EBS, NXE/INSTALL/OK post-EBS), classified in `tools/post16-manifest`; smoke-verified in order
-- [/] Reclaim the unused worst-case arena tail: retag only the `s_hhdm_arena_next` used frames RESERVED (retag after `bl_hhdm_install_leaves`), leaving the ~4-5 MiB over-allocation for pmm to free (review defer; efficiency, not correctness)
-  - Implemented on `lane/lane-1` (2026-12-08, awaiting Orchestrator build/smoke/stamp): extracted pure two-phase `boot_hhdm_retag_range()`, `boot_hhdm_count_pmm_freeable_pages()`, and `boot_hhdm_retag_arena_with_fallback()` into `include/boot/boot_hhdm_retag.h`; moved `bl_hhdm_retag_arena_reserved()` in `src/boot/uefi/bootx64.c` to run AFTER both `bl_hhdm_install_leaves()` and `bl_hhdm_install_fw_aliases()` so `s_hhdm_arena_next` covers the probe frame plus every live HHDM and firmware-alias page-table frame; added whole-arena fallback on full-map prefix-split overflow and `map_freeable` tail accounting (counting tail pages covered by freeable descriptors in the handed-off map prior to `pmm_init()`'s fixed reservations); added host unit tests in `tools/memmap-check/test-memmap-layout.c`.
+- [x] Reclaim the unused worst-case arena tail: retag only the `s_hhdm_arena_next` used frames RESERVED (retag after `bl_hhdm_install_leaves`), leaving the ~4-5 MiB over-allocation for pmm to free (review defer; efficiency, not correctness)
+  - Built on `lane/lane-1`, integrated on main 2026-12-08 (build, suite, 42-leg boot matrix): extracted pure two-phase `boot_hhdm_retag_range()`, `boot_hhdm_count_pmm_freeable_pages()`, and `boot_hhdm_retag_arena_with_fallback()` into `include/boot/boot_hhdm_retag.h`; moved `bl_hhdm_retag_arena_reserved()` in `src/boot/uefi/bootx64.c` to run AFTER both `bl_hhdm_install_leaves()` and `bl_hhdm_install_fw_aliases()` so `s_hhdm_arena_next` covers the probe frame plus every live HHDM and firmware-alias page-table frame; added whole-arena fallback on full-map prefix-split overflow and `map_freeable` tail accounting (counting tail pages covered by freeable descriptors in the handed-off map prior to `pmm_init()`'s fixed reservations); added host unit tests in `tools/memmap-check/test-memmap-layout.c`.
 - [x] Commit: `"boot: HHDM direct map construction (kernel still walks identity)"`
 
 → XREF: `00-infrastructure/TODO-08-automation-hardening.md` §72 (item: "`jump_to_kernel()` compares a word the HHDM walk does not modify") -- this section's readback check halted a machine with 1 GiB of RAM or less until 2026-11-24.
@@ -149,18 +149,18 @@ Build the HHDM direct map and install it in an unused PML4 slot while the kernel
 > - Canonical doc: [`docs/infrastructure/kernel-address-space.md`](../../docs/infrastructure/kernel-address-space.md).
 > - Scope boundary: §2 owns HHDM CONSTRUCTION only; §9 owns walker conversion + root phys-vs-walk split + identity-map-disabled test; §7 retires the BSS ceiling blocking the in-kernel suite.
 
-> **Verified:** 2026-07-17 | commit `e9c73f8f` | 9/10 items | build OK | smoke PASS (KVM 3.4s) | tests 21408+16 PASS | host gate 52/52
-> **Quality reviewed:** 2026-07-17 | Codex 5x (design, adversarial, consistency, perf, re-adversarial) | 3H+1M fixed, 1M deferred, 1M rejected | scope: boot-code-quality
+> **Verified:** 2026-12-08 | commit `2e182b8a3` | 13/13 items | build OK | suite 40482+17 PASS | smoke matrix 42/42 | host gate PASS (first verified 2026-07-17 at `e9c73f8f`)
+> **Quality reviewed:** 2026-12-08 | Astra plan, round, performance, completion, reconciliation on the tail reclamation (last: none; 1 P1 + 1 P2 + 1 P3 fixed) | 2026-07-17: Codex 5x (design, adversarial, consistency, perf, re-adversarial) | 3H+1M fixed, 1M deferred, 1M rejected | scope: boot-code-quality
 > **Design reviewed:** 2026-07-16 | TWO Codex `[review-kind: design]` rounds. Round 1 NO-SHIP -> SPLIT into §2 (HHDM construction) + §9 (walker conversion). Round 2 (post-split, install-site (a) plan) NO-SHIP -> 3 HIGH adopted into the items above and VERIFIED at file:line: F1 the PMM reclaims an EfiLoaderData arena (pmm.c:203-219 frees Loader/BootServices, reserves only 1 MiB+image) -> retag the arena interval `UEFI_MMAP_RESERVED` in the normalized mmap; F2 sizing must consume the FINAL post-carve plan (W^X carve makes a whole bucket partial) + use the loaded ELF `p_paddr` envelope, not kernel symbols; F3 HHDM spans PML4 slots 273-400 (64 TiB), not one slot -> multi-slot install loop. Q3 NXE safe if CPUID-gated RMW + read-back + FATAL; Q4 no TLB hazard (inactive root, slot 0 untouched). **Design DONE + adopted; §2 items are the implementation-ready spec -- a fresh context implements DIRECTLY (skip re-review, cite this stamp).** Install-site RESOLVED to (a) bootloader.
 
-- [/] Reclaiming the tail can halt a previously bootable machine
+- [x] Reclaiming the tail can halt a previously bootable machine
   - P1, plan pass at `7ce304048`, `src/boot/uefi/bootx64.c:14699-14705`
   - Resolved via `boot_hhdm_retag_arena_with_fallback()` in `include/boot/boot_hhdm_retag.h`: two-phase capacity pre-check leaves the map unchanged on prefix-split overflow and retries whole-arena reservation, reporting `map_freeable=0` and `whole-arena fallback`; covered by the 512-entry full-map test in `tools/memmap-check/test-memmap-layout.c`.
-- [/] The diagnostic can report reclaimed pages that PMM never receives
+- [x] The diagnostic can report reclaimed pages that PMM never receives
   - P2, plan pass at `7ce304048`, `src/boot/uefi/bootx64.c:12642-12650`
   - Resolved via `boot_hhdm_count_pmm_freeable_pages()` in `include/boot/boot_hhdm_retag.h`: logs `used/total`, `unused`, and `map_freeable` counted strictly from PMM-freeable descriptors in the final handed-off map (prior to `pmm_init()`'s own fixed reservations such as KUSD and the user-PT window); covered by the truncated-map and partial-coverage tests in `tools/memmap-check/test-memmap-layout.c`.
 
-- [/] The checked F1 item still requires reserving the entire arena
+- [x] The checked F1 item still requires reserving the entire arena
   - P3, completion pass at `5c4678b6d`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:124`
   - Resolved: updated F1 (line 124) to state that every live arena frame stays reserved and to point to the reclamation item for the used-prefix and whole-arena fallback rules, preserving the historical verification stamp.
 

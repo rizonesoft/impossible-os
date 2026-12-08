@@ -494,7 +494,7 @@ Split 2026-11-10: the analyzer triage, the remaining fuzz targets and the suite 
 > - Canonical doc: [development-tooling.md](../../docs/infrastructure/development-tooling.md#compile-cache).
 > - Scope boundary: `bounds`, `alignment` and `null` are parked on the higher-half relocation for image room.
 > **Verified:** 2026-11-10 | commit `76af1a6a6` | 10/11 items | build OK | kernel 37243 + 17 PASS, smoke PASS, lint 0, test-tooling 1314/1314, check-compile-cache selftest 27/27
-> **Deferred:** [M] kernel UBSan lacks `bounds`, `alignment` and `null` (reason: image room below the user base) -> XREF: 02-kernel-core/TODO-33-higher-half-kernel-relocation.md §7 (item: "Widen `KERNEL_UBSAN_CHECKS` with `bounds`, `alignment` and `null` once the guard is gone" at line 292)
+> **Deferred:** [M] kernel UBSan lacks `bounds`, `alignment` and `null` (reason: image room below the user base) -> XREF: 02-kernel-core/TODO-33-higher-half-kernel-relocation.md §7 (item: "Widen `KERNEL_UBSAN_CHECKS` with `bounds`, `alignment` and `null` once the guard is gone" at line 314)
 > **Quality reviewed:** 2026-11-10 | Codex 14x (design, adversarial, test-coverage, consistency, perf, re-adversarial) | 1H+13M fixed, 0 open | scope: N/A (host tooling, CI workflows, Makefile flags; no kernel source)
 
 ---
@@ -551,7 +551,7 @@ One libFuzzer target and a checked-in seed corpus per parser, built from the ker
 
 > **Test runner:** `bash tools/fuzz/run.sh` (eight targets PASS; `scripts/test-tooling.sh` runs it at 10 s a target) and `make test-exec`, `make test-fs`, `make test-boot` for the unit tests. Controls run 2026-11-11: the old PE member access fails on the misaligned seed, the PE build without the end-of-sections rule fails on the gap seed, and FAT32 binding without the checksum fails four assertions. The post-ship fixes' tests fail on the shipped lexer (3), PE/ELF parsers (5) and FSInfo parser (1).
 > **Verified:** 2026-11-11 | commit `2939b0588` | 8/8 items | build OK | kernel 37380 + 17 PASS, smoke matrix 20/20, fuzz 8/8 targets PASS, static-analysis clean
-> **Accepted:** [M] pe_load allocates every zero-fill page below SizeOfImage up front (reason: needs demand paging) -> XREF: 10-platform-services/TODO-07 §4 (item: "Back zero-fill pages (BSS, alignment padding past a section's data) on first touch instead of at exec" at line 133)
+> **Accepted:** [M] pe_load allocates every zero-fill page below SizeOfImage up front (reason: needs demand paging) -> XREF: 10-platform-services/TODO-07 §4 (item: "Back zero-fill pages (BSS, alignment padding past a section's data) on first touch instead of at exec" at line 147)
 > **Accepted:** [L] hive load marks every loaded key dirty and fires notifications (reason: registry semantics, predates this section) -> XREF: 02-kernel-core/TODO-14 §14 (item: "Loading a hive is not a mutation" at line 711)
 > **Quality reviewed:** 2026-11-11 | Codex 12x (adversarial, consistency, perf, test-coverage, re-adversarial) | 1H+9M+9L fixed, 0 open, 1M+1L accepted-XREF | scope: kernel-quality-auditor + boot-quality-auditor
 
