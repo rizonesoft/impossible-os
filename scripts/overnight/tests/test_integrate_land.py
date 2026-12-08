@@ -760,3 +760,65 @@ def test_class_picks_reports_each_pick_of_a_mixed_member(tmp_path):
     detail = {}
     assert integrate.class_picks(repo, [c1, c2], tip, detail) == "mixed"
     assert detail == {c1: "live", c2: "reverted"}
+
+
+def test_a_stop_inside_a_rebuilds_build_carries_its_count_to_the_next_build(landing, monkeypatch):
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "rc1")
+    lander(landing, FakeCI()).build(ready(landing))
+    _main_commit(landing["primary"], "docs/runner.md", "# runner\n")
+    git(landing["primary"], "push", "-q", "origin", "main")
+    real, seen = integrate.write_journal, []
+
+    def stop_inside_the_rebuild(state, j):
+        real(state, j)
+        if j.get("phase") == "building" and j.get("pushes"):
+            raise lv.Killed()                         # before the rebuilt candidate is resumable
+    monkeypatch.setattr(integrate, "write_journal", stop_inside_the_rebuild)
+    with pytest.raises(lv.Killed):
+        lander(landing, FakeCI()).land(ready(landing))
+
+    def record(state, j):
+        seen.append(dict(j))
+        real(state, j)
+    monkeypatch.setattr(integrate, "write_journal", record)
+    lander(landing, FakeCI()).land(ready(landing))
+    building = [j for j in seen if j.get("phase") == "building"]
+    assert building and building[0]["pushes"] == 1
+    assert not (landing["state_i"] / integrate.CARRY).exists()
+
+
+def test_a_host_git_timeout_in_the_rollback_is_retried_not_held(landing, monkeypatch):
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "gt1")
+    ci = FakeCI("red")
+    pushed = lander(landing, ci).land(ready(landing))["pushed"]
+    real = subprocess.run
+
+    def apply_times_out(argv, *a, **kw):
+        if isinstance(argv, list) and "apply" in argv and "--3way" in argv:
+            raise subprocess.TimeoutExpired(argv, 1)     # the host's own git, under I/O contention once
+        return real(argv, *a, **kw)
+    monkeypatch.setattr(integrate.subprocess, "run", apply_times_out)
+    with pytest.raises(subprocess.TimeoutExpired):
+        lander(landing, ci).land(ready(landing))
+    assert journal(landing)["phase"] == "rolling-back" and not journal(landing).get("held")
+    monkeypatch.setattr(integrate.subprocess, "run", real)
+    out = lander(landing, ci).land(ready(landing))
+    assert out.get("rolled_back") and origin_main(landing) != pushed
+
+
+def test_a_held_record_follows_a_recheck_on_a_new_tip(landing):
+    hid = worker(landing, "lane-1", "int k(void) { return 7; }\n", "hr1")
+    ci = FakeCI("green")
+    lander(landing, ci).land(ready(landing))
+    git(landing["primary"], "fetch", "-q", "origin", "main")
+    git(landing["primary"], "-c", "core.hooksPath=/dev/null", "merge", "-q", "--ff-only", "origin/main")
+    pick = handoffs(landing)[hid]["integrated_shas"][0]
+    git(landing["primary"], "-c", "core.hooksPath=/dev/null", "revert", "--no-edit", pick)
+    git(landing["primary"], "push", "-q", "origin", "main")
+    lander(landing, ci).land(ready(landing))
+    _main_commit(landing["primary"], "docs/runner.md", "# runner\n")
+    git(landing["primary"], "push", "-q", "origin", "main")
+    again = lander(landing, FakeCI()).land(None)
+    assert again["rechecked"][hid].startswith("held")
+    held = json.loads((landing["state_i"] / "held" / f"{hid}.json").read_text())
+    assert held["pick_classes"] == {"tip": origin_main(landing), "picks": {pick: "reverted"}}

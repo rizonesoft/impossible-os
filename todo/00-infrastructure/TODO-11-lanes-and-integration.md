@@ -913,6 +913,9 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 - [x] An unsettled rollback tool holds the rollback instead of crash-replaying every cycle (completion pass)
 - [x] A stop inside a rebuild keeps the rebuilds the batch already spent (completion pass)
 - [x] A held member's record keeps each pick's outcome and the tip it was classed on (completion pass)
+- [x] A stop inside a rebuild's own build carries the spent rebuilds to the members' next build (reconciliation pass)
+- [x] Only a rollback's sandboxed tool that never settles holds it; a host git timeout is retried next cycle (reconciliation pass)
+- [x] A held record is rewritten when a recheck classes it on a new tip or with new pick outcomes (reconciliation pass)
 
 ## 25. The integrator names a red batch's culprit and starts with the lanes
 

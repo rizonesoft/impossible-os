@@ -68,6 +68,9 @@ MANIFEST = "scripts/overnight/control-plane-manifest.txt"
 BASE_REF = "refs/integrator/base"
 
 
+CARRY = "rebuild-carry.json"    # the rebuilds a batch spent, kept across a stop inside its next build
+
+
 class Refused(Exception):
     """The cycle must not run: the worktree is not the integrator's own, or what protects others is unknown."""
 
@@ -547,6 +550,7 @@ class Cycle:
                  budget: float = verify_tier.DEFAULT_BUDGET):
         self.repo, self.wt, self.state = repo.resolve(), wt, state
         self.sandbox, self.budget = sandbox, budget
+        self.pick_classes: dict[str, dict] = {}   # per member: the tip it was last classed on and each pick's outcome
         self.runner = runner or verify_tier._run_group
         self.hooks = state / "hooks"
         self.base = ""
@@ -887,6 +891,11 @@ def read_handoffs(repo: Path) -> dict[str, dict]:
 
 
 PUBLISHED_REF = "refs/remotes/origin/main"
+
+
+class ToolStuck(Exception):
+    """A sandboxed derived-file tool (the plan sync, the count refresh) that timed out, flooded or lingered:
+    main's own code, so it would do the same on every retry. A host git timeout is never one."""
 
 
 class _Undecided(Exception):
@@ -1545,8 +1554,24 @@ class Live(Cycle):
                 unsettled.append(problem)
         if unsettled:
             raise Refused(f"the journal of attempt {attempt} could not be settled: {'; '.join(unsettled)}")
+        spent = int(j.get("pushes") or 0)
+        if spent:                                  # a stop inside a rebuild: its members keep what they spent
+            ids = sorted(str(m.get("id")) for m in j["members"] if isinstance(m, dict) and m.get("id"))
+            tmp = self.state / f".{CARRY}.{os.getpid()}"
+            tmp.write_text(json.dumps({"pushes": spent, "members": ids}) + "\n")
+            os.replace(tmp, self.state / CARRY)
         (self.state / JOURNAL).unlink()
         log(self.state, f"reconciled attempt {attempt}: {len(j['members'])} member(s) returned")
+
+    def _carried(self, ids: set[str]) -> int:
+        """The rebuilds a reconciled batch had spent, when this batch shares one of its members; 0 otherwise."""
+        try:
+            c = json.loads((self.state / CARRY).read_text())
+            return int(c["pushes"]) if ids & {str(i) for i in c["members"]} else 0
+        except FileNotFoundError:
+            return 0
+        except (OSError, ValueError, TypeError, KeyError):
+            return PUSH_TRIES                      # fail-direction: an unreadable carry spends the whole budget
 
     def _settle(self, mid: str, h: dict | None, why: str) -> str | None:
         """Finish what a member's record says is left for this attempt (journal_step): a pending deferral or
@@ -1774,7 +1799,15 @@ class Live(Cycle):
                            timeout=_clock_left(GIT_SECS, ["git", *args]), check=True)
         return r.stdout.decode("utf-8", "replace").strip()
 
-    def _count_refresh(self, picked: str, stamp: str, msg: str) -> str | None:
+    def _stuck_is_held(self, name: str, argv: list[str], tip: str) -> subprocess.CompletedProcess:
+        """A rollback's sandboxed tool: one that never settles is ToolStuck (held), the worktree back at `tip`."""
+        try:
+            return self._sandboxed(argv)
+        except (subprocess.TimeoutExpired, ToolUnsettled) as exc:
+            reset(self.repo, self.wt, tip)
+            raise ToolStuck(f"{name} did not settle ({exc})") from None
+
+    def _count_refresh(self, picked: str, stamp: str, msg: str, stuck_at: str | None = None) -> str | None:
         """The repository's count refresh on the stamp commit: its post-commit in strict mode, run sandboxed,
         writes COUNT.md and README.md to files the host names, and the host builds the amend itself from the
         stamp's tree with those two entries replaced, parented on the picked commit. A reason when the refresh
@@ -1787,9 +1820,10 @@ class Live(Cycle):
         out = f".integrator-count-{os.urandom(6).hex()}"
         write_nofollow(self.wt, f"{out}/.keep", b"")
         names = {"COUNT.md": f"{out}/COUNT.md", "README.md": f"{out}/README.md"}
-        r = self._sandboxed(["env", "-u", "GIT_INDEX_FILE", "COUNT_STRICT=1",
-                             f"COUNT_OUT={self.wt / names['COUNT.md']}", f"README_OUT={self.wt / names['README.md']}",
-                             str(post)])
+        argv = ["env", "-u", "GIT_INDEX_FILE", "COUNT_STRICT=1", f"COUNT_OUT={self.wt / names['COUNT.md']}",
+                f"README_OUT={self.wt / names['README.md']}", str(post)]
+        # `stuck_at`: a rollback's refresh, held when it never settles; a build's stays the build's to judge
+        r = self._sandboxed(argv) if stuck_at is None else self._stuck_is_held("the count refresh", argv, stuck_at)
         if r.returncode != 0:
             return f"post-commit exited {r.returncode}\n{r.stdout}{r.stderr}"
         if self._head() != stamp:
@@ -1986,6 +2020,7 @@ class Live(Cycle):
         batch = self.select(ready)
         if not batch:                              # nothing to build: no fetch, no worktree, no sandbox
             return {"base": None, "candidate": None, "members": [], "outcomes": []}
+        pushes = max(pushes, self._carried({str(h["id"]) for h in batch}))
         self.base = fetch_base(self.repo, self.wt)
         ensure_worktree(self.repo, self.wt, self.base)
         if self.sandbox == "auto":
@@ -2000,6 +2035,7 @@ class Live(Cycle):
                                    "base": self.base, "phase": "building",
                                    "members": [{"id": h["id"], "head_sha": h.get("head_sha"),
                                                 "solo": bool(h.get("solo"))} for h in applied]})
+        (self.state / CARRY).unlink(missing_ok=True)   # the journal holds the count from here
         deadline = time.monotonic() + self.budget   # one clock per candidate: its assembly and its check
         remaining = self._assemble_by(applied, deadline) or []
         while remaining:
@@ -2236,11 +2272,14 @@ class Lander(Live):
                "solo": bool(j.get("solo_batch")), "picks": self._picks(h, j.get("attempt")),
                "ci": j.get("ci"), "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                # what each pick's change came to on the tip it was classed on, so the watcher need not redo it
-               "pick_classes": self.__dict__.get("_pick_classes", {}).get(str(h["id"])), **extra}
-        tmp = d / f".{h['id']}.{os.getpid()}"
-        tmp.write_text(json.dumps(rec, sort_keys=True) + "\n")
-        os.replace(tmp, d / f"{h['id']}.json")
+               "pick_classes": self.pick_classes.get(str(h["id"])), **extra}
+        self._store_held(rec)
         log(self.state, f"held {h['id']} ({owed}): {why}")
+
+    def _store_held(self, rec: dict) -> None:
+        tmp = self._held_dir() / f".{rec['handoff']}.{os.getpid()}"
+        tmp.write_text(json.dumps(rec, sort_keys=True) + "\n")
+        os.replace(tmp, self._held_dir() / f"{rec['handoff']}.json")
 
     def held(self) -> list[dict]:
         d = self._held_dir()
@@ -2272,7 +2311,7 @@ class Lander(Live):
             raise _Undecided("no recorded picks")
         detail: dict[str, str] = {}
         cls = class_picks(self.repo, picks, tip, detail)
-        self.__dict__.setdefault("_pick_classes", {})[str(h.get("id"))] = {"tip": tip, "picks": detail}
+        self.pick_classes[str(h.get("id"))] = {"tip": tip, "picks": detail}
         todo, section = str(h.get("todo_file") or ""), str(h.get("section") or "")
         cand, base = j.get("candidate"), j.get("base")
         if not base:
@@ -2640,7 +2679,7 @@ class Lander(Live):
         pinned = git(self.wt, "write-tree").stdout.strip()
         # The derived files follow the restored sources, as on every commit to main: the plan from the TODOs
         # (its sync, sandboxed like a stamp's), then COUNT.md and README.md by the count refresh's amend.
-        sync = self._sandboxed(self.plan_sync)
+        sync = self._stuck_is_held("the plan sync", self.plan_sync, tip)
         if sync.returncode != 0:
             reset(self.repo, self.wt, tip)
             raise Refused(f"the plan sync refuses the rollback tree: {(sync.stdout + sync.stderr)[-400:]}")
@@ -2670,7 +2709,7 @@ class Lander(Live):
         # push gates is the larger harm (todo/answers.md Q116).
         commit = self._plumb(["commit-tree", tree, "-p", tip], data=msg.strip().encode())
         reset(self.repo, self.wt, commit)
-        counted = self._count_refresh(tip, self._head(), msg.strip())
+        counted = self._count_refresh(tip, self._head(), msg.strip(), stuck_at=tip)
         if counted is not None:
             reset(self.repo, self.wt, tip)
             raise Refused(f"the count refresh refuses the rollback: {counted[-400:]}")
@@ -2697,10 +2736,8 @@ class Lander(Live):
                     revert = self._inverse(j, tip)
                 except Refused as exc:             # a refusal would recur every cycle: a person decides
                     return self._hold(f"the rollback of {str(j['candidate'])[:12]} cannot be built: {exc}", j)
-                except (subprocess.TimeoutExpired, ToolUnsettled) as exc:
-                    # A derived-file tool that never settles would crash every cycle with main red: hold it.
-                    return self._hold(f"the rollback of {str(j['candidate'])[:12]} cannot be built: a "
-                                      f"derived-file tool did not settle ({exc})", j)
+                except ToolStuck as exc:           # main's own tool would do the same every cycle: a person
+                    return self._hold(f"the rollback of {str(j['candidate'])[:12]} cannot be built: {exc}", j)
                 if revert is None:
                     return self._hold(f"the rollback of {str(j['candidate'])[:12]} conflicts on {tip[:12]}", j)
                 if not revert:
@@ -2819,6 +2856,9 @@ class Lander(Live):
             elif owed == "complete" and cls == "reverted" and stamp == "gone":
                 self._reject_reverted(dict(h, id=hid), j, tip)
             else:
+                fresh = self.pick_classes.get(hid)
+                if fresh and fresh != rec.get("pick_classes"):   # the watcher reads the latest classing
+                    self._store_held(dict(rec, pick_classes=fresh))
                 return f"held: picks {cls}, stamp {stamp}"
         except (BusRefused, Refused) as exc:
             return f"held: {exc}"
