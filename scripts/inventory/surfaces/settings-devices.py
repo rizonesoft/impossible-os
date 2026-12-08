@@ -14,11 +14,16 @@ import settings_page as sp
 
 SURFACE = "settings"
 HOSTS = sp.HOSTS
-LABELS = list(sp.LABELS)
+LABELS = list(sp.LABELS) + [
+    ({"automationId": "ListViewDevices"}, "Discovered devices list"),
+]
 VALUES = list(sp.VALUES)
 IDENTITY = list(sp.IDENTITY) + [
     ({"automationId": "ChooseDeviceTypeHeading", "name": "Add a device"}, "choose-device-heading"),
     ({"automationId": "ChooseDeviceTypeHeading", "namePrefix": "Choose the kind"}, "choose-device-subtitle"),
+    ({"automationId": "DeviceDiscoveryCantConnectHeading", "namePrefix": "Couldn"}, "cant-connect-heading"),
+    ({"automationId": "DeviceDiscoveryCantConnectHeading", "namePrefix": "Here are some things"},
+     "cant-connect-tips-heading"),
     ({"automationId": "SystemSettings_AdvancedPrinters_Banner_Info_DescriptionTextBlock", "name": "Printer status:"},
      "printer-status-label"),
     ({"automationId": "SystemSettings_AdvancedPrinters_Banner_Info_DescriptionTextBlock", "nth": 2},
@@ -75,6 +80,27 @@ def _open_add_device_dialog(ctx):
     _dlg["win"] = dlg
 
 
+def _open_add_device_kind(ctx, button_aid):
+    """Open a fresh Add a device chooser and advance into one device-kind destination page."""
+    _open_add_device_dialog(ctx)
+    btn = ctx.find(within=_dlg["win"], automationId=button_aid, depth=10, timeout=15)
+    x, y, bw, bh = btn.bounds
+    ctx.click_at(x + bw // 2, y + bh // 2)
+    time.sleep(sp.SETTLE + 1.0)
+    w = sp.window(ctx)
+    dlg = ctx.find(within=w, className="ApplicationFrameWindow", name="Add a device", depth=4, timeout=15)
+    ctx.find(within=dlg, automationId="DevicesFlowFrame", depth=6, timeout=10)
+    _dlg["win"] = dlg
+
+
+ADD_DEVICE_KIND_ENV = list(ENVIRONMENT_LISTS) + [
+    {"controlType": "List", "className": "ListView"},
+]
+ADD_DEVICE_KIND_OMIT = [
+    {"controlType": "Text", "name": "•"},
+]
+
+
 def _root_add_device_dialog(ctx):
     return _dlg["win"]
 
@@ -99,6 +125,18 @@ SCENES = [
                   combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     dict(slug="devices-add-dialog", label="Add a device dialog", kind="dialog",
          open=_open_add_device_dialog, root=_root_add_device_dialog, close=_close_add_device_dialog, expand=False),
+    dict(slug="devices-add-bluetooth", label="Add a device: Bluetooth", kind="dialog",
+         open=lambda ctx: _open_add_device_kind(ctx, "BluetoothDevicesButton"),
+         root=_root_add_device_dialog, close=_close_add_device_dialog, expand=False,
+         environment_lists=ADD_DEVICE_KIND_ENV, omit=ADD_DEVICE_KIND_OMIT),
+    dict(slug="devices-add-wireless-dock", label="Add a device: Wireless display or dock", kind="dialog",
+         open=lambda ctx: _open_add_device_kind(ctx, "DisplayDevicesButton"),
+         root=_root_add_device_dialog, close=_close_add_device_dialog, expand=False,
+         environment_lists=ADD_DEVICE_KIND_ENV, omit=ADD_DEVICE_KIND_OMIT),
+    dict(slug="devices-add-everything-else", label="Add a device: Everything else", kind="dialog",
+         open=lambda ctx: _open_add_device_kind(ctx, "OtherDevicesButton"),
+         root=_root_add_device_dialog, close=_close_add_device_dialog, expand=False,
+         environment_lists=ADD_DEVICE_KIND_ENV, omit=ADD_DEVICE_KIND_OMIT),
     sp.page_scene("devices-connected", "Devices", "ms-settings:connecteddevices", marker="Add device",
                   combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("devices-printers", "Printers & scanners", "ms-settings:printers", marker="Printer preferences",

@@ -56,6 +56,21 @@ def _open_vpn_add_dialog(ctx):
     _combos["network-vpn-add-dialog"] = sp.read_enabled_combo_choices(ctx, dlg, skip_subtrees=ENVIRONMENT_LISTS)
 
 
+def _open_vpn_add_psk_dialog(ctx):
+    """Open Add VPN and select L2TP/IPsec with pre-shared key to capture the Pre-shared key field."""
+    w, _ = sp.open_uri(ctx, "ms-settings:network-vpn", marker="Add VPN")
+    btn = ctx.find(within=w, controlType="Button", name="Add VPN", depth=12, timeout=15)
+    x, y, bw, bh = btn.bounds
+    ctx.click_at(x + bw // 2, y + bh // 2)
+    time.sleep(sp.SETTLE)
+    dlg = _find_dialog_container(ctx, sp.window(ctx), "Connection name")
+    vpn_type = ctx.find(within=dlg, automationId="SystemSettings_Vpn_Add_Profile_VPNTypeListComboBox",
+                        depth=12, timeout=15)
+    sp.select_combo_option(ctx, vpn_type, "L2TP/IPsec with pre-shared key")
+    ctx.find(within=dlg, name="Pre-shared key", depth=12, timeout=15)
+    _dlg["root"] = dlg
+
+
 def _open_proxy_script_dialog(ctx):
     w, _ = sp.open_uri(ctx, "ms-settings:network-proxy", marker="Automatic proxy setup")
     btn = ctx.find(within=w, automationId="SystemSettings_Proxy_AutomaticConfigScript_EditSetupButton",
@@ -101,6 +116,8 @@ SCENES = [
     sp.page_scene("network-vpn", "VPN", "ms-settings:network-vpn", marker="Add VPN"),
     dict(slug="network-vpn-add-dialog", label="Add a VPN connection", kind="dialog",
          open=_open_vpn_add_dialog, root=_root_dlg, close=_close_dlg, expand=False),
+    dict(slug="network-vpn-add-psk-dialog", label="Add a VPN connection (Pre-shared key)", kind="dialog",
+         open=_open_vpn_add_psk_dialog, root=_root_dlg, close=_close_dlg, expand=False),
     sp.page_scene("network-proxy", "Proxy", "ms-settings:network-proxy", marker="Automatic proxy setup"),
     dict(slug="network-proxy-script-dialog", label="Edit setup script dialog", kind="dialog",
          open=_open_proxy_script_dialog, root=_root_dlg, close=_close_dlg, expand=False),
