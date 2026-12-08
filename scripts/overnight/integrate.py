@@ -2329,35 +2329,30 @@ class Lander(Live):
     def _pre_push(self, sha: str, remote: str) -> str | None:
         """The candidate's pre-push gates on the push of `sha` over `remote`, run sandboxed like its commit
         gates: their output when one refuses, else None."""
+        # The gates judge the push of `sha` over `remote`, the tip fetched under this push lock. That is the main
+        # the push lands on only while origin fetches and pushes one repository, so a split origin is refused.
+        fetch_url = git(self.repo, "remote", "get-url", "origin").stdout.strip()
+        if git(self.repo, "remote", "get-url", "--push", "origin").stdout.strip() != fetch_url:
+            raise Refused("origin pushes to another URL than it fetches from; the integrator lands only where "
+                          "its published tip is read")
         hooks = self.commit_hooks or (self.wt / ".githooks")
         pre = hooks / "pre-push"
         if not (pre.is_file() and os.access(pre, os.X_OK)):
             return None
-        url = git(self.repo, "remote", "get-url", "--push", "origin").stdout.strip()   # where _push writes
         zero = "0" * len(sha)
-        # The sandbox has no credential, so the gates cannot ask the push destination what it holds: the host
-        # lists it now and hands that snapshot to the dash check alone (PUSH_ADVERTISED_REFS, see pre-push).
-        listed = git(self.repo, "ls-remote", "--end-of-options", url, check=False, timeout=GIT_SECS)
-        if listed.returncode != 0:
-            raise Refused(f"origin's refs could not be listed for the pre-push gates: {listed.stderr.strip()[-300:]}")
-        out = self.state / "check-output"
-        out.mkdir(parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(prefix="pre-push-", dir=self.state)
-        rfd, refs = tempfile.mkstemp(prefix="advertised-", dir=out)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(f"{sha} {sha} refs/heads/main {remote or zero}\n")
-            with os.fdopen(rfd, "w", encoding="utf-8") as f:
-                f.write(listed.stdout)
             box = list(self.sandbox)
             if box:
                 box.insert(1, "--unshare-pid")
-            argv = check_env() + box + ["env", f"PUSH_ADVERTISED_REFS={refs}", "sh", "-c",
-                                        'exec "$1" origin "$2" < "$3"', "sh", str(pre), url, name]
+            # No destination URL reaches candidate code (a URL can carry a credential), and none is needed: with
+            # an empty destination the dash check scans exactly remote..sha, the commits this push publishes.
+            argv = check_env() + box + ["sh", "-c", 'exec "$1" origin "" < "$2"', "sh", str(pre), name]
             r = run_capped(argv, self.wt, PUSH_SECS)
         finally:
             Path(name).unlink(missing_ok=True)
-            Path(refs).unlink(missing_ok=True)
         return None if r.returncode == 0 else f"pre-push exited {r.returncode}\n{r.stdout}{r.stderr}"
 
     def _push(self, sha: str) -> None:
@@ -2602,26 +2597,41 @@ class Lander(Live):
             return ""                              # main already holds none of the batch: nothing to commit
         msg = (f"integrator: roll back attempt {self.attempt} ({base[:9]}..{cand[:9]}), CI red on {cand[:9]}\n\n"
                f"Red: {json.dumps(j.get('ci') or {}, sort_keys=True)}\n")
+        # The inverse is pinned before any tool runs. The commit is built from that pin plus the plan's new bytes
+        # and nothing else, in an index of the host's own, so whatever the sandboxed sync writes or stages in the
+        # worktree (its index included) can never reach a commit that is pushed without gates.
+        pinned = git(self.wt, "write-tree").stdout.strip()
         # The derived files follow the restored sources, as on every commit to main: the plan from the TODOs
         # (its sync, sandboxed like a stamp's), then COUNT.md and README.md by the count refresh's amend.
         sync = self._sandboxed(self.plan_sync)
         if sync.returncode != 0:
             reset(self.repo, self.wt, tip)
             raise Refused(f"the plan sync refuses the rollback tree: {(sync.stdout + sync.stderr)[-400:]}")
-        # The sync may change the plan and nothing else: any other tracked or new path refuses the rollback, so
-        # a tool on the restored tree can never put an unreviewed change into a commit pushed without gates.
-        # (the inverse itself is staged: only what the sync left in the worktree is judged)
-        rows = [x for x in git(self.wt, "status", "--porcelain=v1", "-z", "--untracked-files=all").stdout
-                .split("\0") if x and (x[1] != " " or x[:2] == "??")]
-        stray = [x[3:] for x in rows if x[3:] != PLAN]
-        if stray:
+        try:
+            fd = os.open(self.wt / PLAN, os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as f:
+                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                    raise OSError("not a regular file")
+                plan = f.read()
+        except FileNotFoundError:
+            plan = None                            # a tree with no plan: the pinned tree stands as it is
+        except OSError as exc:
             reset(self.repo, self.wt, tip)
-            raise Refused(f"the plan sync changed more than the plan on the rollback tree: {stray[:5]}")
-        if rows:
-            git(self.wt, "add", "--", PLAN)
+            raise Refused(f"the plan sync left {PLAN} unreadable as a regular file ({exc})") from None
+        fd, index = tempfile.mkstemp(prefix="rollback-index-", dir=self.state)
+        os.close(fd)
+        try:
+            self._plumb(["read-tree", pinned], Path(index))
+            if plan is not None:
+                blob = self._plumb(["hash-object", "-w", "--stdin"], data=plan)
+                self._plumb(["update-index", "--add", "--cacheinfo", f"100644,{blob},{PLAN}"], Path(index))
+            tree = self._plumb(["write-tree"], Path(index))
+        finally:
+            Path(index).unlink(missing_ok=True)
         # The rollback restores bytes main already reviewed and published; holding main red behind the commit and
         # push gates is the larger harm (todo/answers.md Q116).
-        git(self.wt, "-c", f"core.hooksPath={self.hooks}", "commit", "-q", "--no-verify", "-m", msg.strip())
+        commit = self._plumb(["commit-tree", tree, "-p", tip], data=msg.strip().encode())
+        reset(self.repo, self.wt, commit)
         counted = self._count_refresh(tip, self._head(), msg.strip())
         if counted is not None:
             reset(self.repo, self.wt, tip)

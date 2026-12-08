@@ -53,7 +53,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  31   |   §31   | Section 29's open findings -- 2 left when its review chain stopped         | §29                                       |  [ ]   |
 | ⭐  |  32   |   §32   | Section 30's open findings -- 3 left when its tip-hold class reopened      | §30                                       |  [ ]   |
 | ⭐  |  33   |   §33   | Section 28's open findings -- 11 left at the review cap                    | §28                                       |  [ ]   |
-| ⭐  |  34   |   §34   | Section 24's open findings -- 6 left when its landing classes reopened     | §24                                       |  [ ]   |
+| ⭐  |  34   |   §34   | Section 24's open findings -- 7 left when its landing classes reopened     | §24                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -1659,6 +1659,9 @@ Section 24 (The scripted integrator lands live batches) ran its second round pas
 - [ ] A resumed land restores the candidate in the default worktree, not the attempt's
   - P2, round pass at `79f7ae9b4`, `scripts/overnight/integrate.py` `push`, `Lander.__init__`
   - Fix: record the attempt's worktree in the journal and use it for the reset, the gates and the terminal bus calls; test a build with `--worktree A` then a plain `land`.
+- [ ] An accepted re-run whose attempt cannot be read is requested again
+  - P2, round pass at `e97d5ec89`, `scripts/overnight/integrate.py` `_rerun`, `_send_reruns`
+  - Fix: keep an ambiguous request pending until the run ID, its attempt and a completed cancellation agree; test an accepted request, a stale listing and an unreadable attempt: one send, no hold.
 - [ ] No end-to-end test interrupts a post-rollback requeue and resumes it
   - P3, round pass at `79f7ae9b4`, `scripts/overnight/tests/test_integrate_land.py`
   - Fix: stop the real requeue after its intent and claim writes, resume with unchanged, revived-pick and revived-stamp tips, and assert the handoff, claim, lease and held record.

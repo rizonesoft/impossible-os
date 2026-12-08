@@ -473,7 +473,7 @@ NO_PROMPT = ("it cannot prompt on the terminal, so authenticate without a prompt
              "helper, or SSH_ASKPASS)")
 
 
-def destination_oids(dest: str, snapshot: str = "") -> set:
+def destination_oids(dest: str) -> set:
     """Every object id the push destination advertises (`git ls-remote`: its
     branches, tags, peeled tags and HEAD). `dest` is the URL git pushes to,
     which pre-push receives as its second argument, so a pushurl, a remote
@@ -481,16 +481,6 @@ def destination_oids(dest: str, snapshot: str = "") -> set:
     the repository actually written."""
     if dest.startswith("-"):
         raise ValueError("the push destination reads as an option")
-    if snapshot:
-        # The scripted integrator runs the gates in a sandbox with no credential; it lists the push destination
-        # on the host just before and names the file (`--push DEST --advertised FILE`, handed only to this check
-        # by pre-push). An unreadable snapshot is a refusal, never an empty listing.
-        try:
-            with open(snapshot, "rb") as f:
-                out = f.read()
-        except OSError as exc:
-            raise ValueError(f"the destination snapshot {snapshot!r} cannot be read ({exc})") from None
-        return {line.split("\t", 1)[0] for line in out.decode("ascii", "replace").splitlines() if line.strip()}
     # pre-push hands over the URL after git's rewrites; ls-remote applies url.*.insteadOf again, and a second
     # matching rule would list another repository's refs. That is refused, never followed. git ends the URL it
     # prints with one LF; a local path can itself end in LF, so the comparison takes exactly that one.
@@ -535,7 +525,7 @@ def _object_types(oids: list) -> dict:
     return types
 
 
-def outgoing(updates: list, dest: str = "", snapshot: str = "") -> tuple:
+def outgoing(updates: list, dest: str = "") -> tuple:
     """(blocks, missing): (label, per-parent changes) for every commit the
     ref updates send, merges included, each commit once, and the number of
     destination commits this clone lacks.
@@ -553,7 +543,7 @@ def outgoing(updates: list, dest: str = "", snapshot: str = "") -> tuple:
         return [], 0
     held = {old for old, _new in updates if old != NULL_OID}
     if dest:
-        held |= destination_oids(dest, snapshot)
+        held |= destination_oids(dest)
     elif any(old == NULL_OID for old, _new in updates):
         # A manual range from nothing: what some remote already tracks stands in for a destination. A range
         # between two named commits is exactly that range.
@@ -676,9 +666,8 @@ def main(argv=None) -> int:
             # Two named commits are exactly that range; only a range from nothing asks the URL what it holds.
             blocks, missing = outgoing([(old, new)], argv[3] if old == NULL_OID and argv[3:] else "")
             found = judge(blocks)
-        elif argv[:1] == ["--push"] and (len(argv) == 2 or (len(argv) == 4 and argv[2] == "--advertised"
-                                                             and argv[3])):
-            blocks, missing = outgoing(push_updates(sys.stdin.read()), argv[1], argv[3] if len(argv) == 4 else "")
+        elif argv[:1] == ["--push"] and len(argv) == 2:
+            blocks, missing = outgoing(push_updates(sys.stdin.read()), argv[1])
             found = judge(blocks)
         elif not argv:
             found = judge(staged())
@@ -689,7 +678,7 @@ def main(argv=None) -> int:
         elif argv[:1] == ["--merge-parents"] and len(argv) >= 2:
             found = judge(staged(parents=argv[1:]))
         else:
-            print("usage: staged_dash_check.py [--no-merge | --merge-head FILE | --merge-parents OID... | --range OLD NEW [URL] | --push URL [--advertised FILE]]", file=sys.stderr)
+            print("usage: staged_dash_check.py [--no-merge | --merge-head FILE | --merge-parents OID... | --range OLD NEW [URL] | --push URL]", file=sys.stderr)
             return 2
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         print(f"[dash-check] the changes could not be read: {exc}", file=sys.stderr)

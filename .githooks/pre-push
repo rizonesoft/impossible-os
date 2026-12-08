@@ -17,11 +17,6 @@
 
 set -uo pipefail
 
-# The scripted integrator's snapshot of the push destination's refs belongs to the dash check alone: a nested
-# suite (run-all.sh, its dash fixtures) must never read the outer repository's refs.
-DASH_ADVERTISED_REFS="${PUSH_ADVERTISED_REFS:-}"
-unset PUSH_ADVERTISED_REFS
-
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Everything below reaches git through -C "$REPO_ROOT" or the working directory and
 # needs no index, so the hook drops git's exported variables before any suite runs.

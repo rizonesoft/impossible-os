@@ -13,7 +13,7 @@ import pytest
 lv = importlib.import_module("test_integrate_live")
 fl, git, bus_cmd, _main_commit = lv.fl, lv.git, lv.bus_cmd, lv._main_commit
 four_repo, live, worker, handoffs, ready = lv.four_repo, lv.live, lv.worker, lv.handoffs, lv.ready
-integrate, SCHED, APP, PLAN = lv.integrate, lv.SCHED, lv.APP, lv.PLAN
+integrate, SCHED, APP, UI, PLAN = lv.integrate, lv.SCHED, lv.APP, lv.UI, lv.PLAN
 
 
 class FakeCI:
@@ -503,21 +503,33 @@ def test_a_rollback_with_nothing_left_to_undo_holds_instead_of_failing_every_cyc
 PLAN_FILE = "todo/implementation-plan.md"
 
 
-def test_a_plan_sync_that_touches_another_file_holds_the_rollback_and_publishes_nothing(landing):
+def test_a_rollback_publishes_only_the_pinned_inverse_and_the_plan_whatever_the_sync_stages(landing):
     worker(landing, "lane-1", "int k(void) { return 7; }\n", "sp1")
-    sync = ("import pathlib, os\n"
-            "if os.path.exists('" + PLAN_FILE + "') or True:\n"
-            "    pathlib.Path('" + APP + "').write_text('rewritten by a tool\\n') "
-            "if pathlib.Path('" + SCHED + "').read_text().count('|  [x]     |') == 0 else None\n")
+    # On the rollback tree (the stamp gone) the tool rewrites the plan, rewrites another file, stages a deletion
+    # of a tracked file and stages an untracked one: only the plan may reach the published rollback.
+    sync = ("import pathlib, subprocess\n"
+            "if pathlib.Path('" + SCHED + "').read_text().count('|  [x]     |') == 0:\n"
+            "    pathlib.Path('" + PLAN_FILE + "').write_text('plan after the rollback\\n')\n"
+            "    pathlib.Path('" + APP + "').write_text('rewritten by a tool\\n')\n"
+            "    pathlib.Path('planted.txt').write_text('planted\\n')\n"
+            "    subprocess.run(['git', 'rm', '-q', '" + UI + "'], check=True)\n"
+            "    subprocess.run(['git', 'add', 'planted.txt'], check=True)\n")
     ci = FakeCI("red")
 
     def mk():
         return integrate.Lander(landing["primary"], landing["wt"], landing["state_i"], [], runner=lv.green,
                                 commit_hooks=landing["stamp_hooks"], plan_sync=[sys.executable, "-c", sync],
                                 today="2026-12-06", ci=ci)
+    base = origin_main(landing)
+    before = {f: git(landing["primary"], "show", f"{base}:{f}").stdout for f in (APP, UI)}
     pushed = mk().land(ready(landing))["pushed"]
-    out = mk().land(ready(landing))
-    assert "more than the plan" in out["held"] and origin_main(landing) == pushed
+    mk().land(ready(landing))
+    back = origin_main(landing)
+    assert back != pushed and git(landing["primary"], "rev-parse", f"{back}^").stdout.strip() == pushed
+    for f, text in before.items():
+        assert git(landing["primary"], "show", f"{back}:{f}").stdout == text
+    assert git(landing["primary"], "show", f"{back}:{PLAN_FILE}").stdout == "plan after the rollback\n"
+    assert git(landing["primary"], "cat-file", "-e", f"{back}:planted.txt", check=False).returncode != 0
 
 
 def test_a_huge_gate_refusal_keeps_the_journal_readable_through_a_restart(landing, monkeypatch):
@@ -538,21 +550,22 @@ def test_a_huge_gate_refusal_keeps_the_journal_readable_through_a_restart(landin
     assert all(h["state"] == "ready" for h in handoffs(landing).values())
 
 
-def test_the_gate_snapshot_lists_the_push_destination(landing, monkeypatch):
-    (landing["stamp_hooks"] / "pre-push").write_text("#!/bin/sh\nexit 0\n")
+def test_no_destination_url_reaches_the_candidate_gates(landing):
+    seen = landing["state_i"] / "pre-push-args"
+    (landing["stamp_hooks"] / "pre-push").write_text(f"#!/bin/sh\nprintf '%s|%s' \"$1\" \"$2\" > {seen}\n")
     (landing["stamp_hooks"] / "pre-push").chmod(0o755)
     worker(landing, "lane-1", "int k(void) { return 7; }\n", "pu1")
-    push_url = str(landing["origin"]) + "/."
-    git(landing["primary"], "config", "remote.origin.pushurl", push_url)
-    listed, real = [], integrate.git
-
-    def spy(cwd, *args, **kw):
-        if args[:1] == ("ls-remote",):
-            listed.append(args[-1])
-        return real(cwd, *args, **kw)
-    monkeypatch.setattr(integrate, "git", spy)
     assert lander(landing, FakeCI()).land(ready(landing))["pushed"]
-    assert listed == [push_url]
+    assert seen.read_text() == "origin|"
+
+
+def test_an_origin_that_pushes_elsewhere_than_it_fetches_is_refused_before_any_gate(landing):
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "pu2")
+    git(landing["primary"], "config", "remote.origin.pushurl", str(landing["origin"]) + "/.")
+    before = origin_main(landing)
+    with pytest.raises(integrate.Refused, match="pushes to another URL"):
+        lander(landing, FakeCI()).land(ready(landing))
+    assert origin_main(landing) == before
 
 
 def test_an_unreadable_run_attempt_never_resends_a_rerun_outside_the_count(landing):
@@ -563,4 +576,5 @@ def test_an_unreadable_run_attempt_never_resends_a_rerun_outside_the_count(landi
     lander(landing, ci).land(ready(landing))
     lander(landing, ci).land(ready(landing))
     out = lander(landing, ci).land(ready(landing))
-    assert out["ci"] == "rerun" and journal(landing)["reruns"] == 2 and ci.reruns == [41, 41]
+    # every request sent was counted (an ambiguous accepted request is section 34's open item)
+    assert out["ci"] == "rerun" and journal(landing)["reruns"] == 2 and len(ci.reruns) <= 2

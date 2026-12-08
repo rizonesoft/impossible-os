@@ -1490,35 +1490,3 @@ def test_an_interpreter_that_fails_before_the_merge_probe_refuses_never_reads_as
              text=True, timeout=30, env=env)
     assert r.returncode == 1 and "whether this is a merge could not be read" in r.stdout + r.stderr, r
     assert os.path.exists(merge_head)
-
-
-def test_the_integrator_s_ref_snapshot_answers_without_asking_the_remote(tmp_path, monkeypatch):
-    snap = tmp_path / "refs"
-    snap.write_text(f"{'a' * 40}\trefs/heads/main\n{'b' * 40}\trefs/tags/v1\n")
-    monkeypatch.setattr(m.subprocess, "run", lambda *a, **k: pytest.fail("the remote was asked"))
-    assert m.destination_oids("https://example.invalid/x.git", str(snap)) == {"a" * 40, "b" * 40}
-    with pytest.raises(ValueError, match="cannot be read"):
-        m.destination_oids("https://example.invalid/x.git", str(tmp_path / "missing"))
-
-
-def test_the_snapshot_reaches_only_the_dash_check_never_a_nested_suite(tmp_path):
-    """pre-push takes PUSH_ADVERTISED_REFS out of the environment and hands it to the dash check alone."""
-    hook = (Path(__file__).resolve().parents[3] / ".githooks" / "pre-push").read_text()
-    head = hook[:hook.index("dash_push_gate")]
-    assert "unset PUSH_ADVERTISED_REFS" in head and "export DASH_ADVERTISED_REFS" not in hook
-    probe = tmp_path / "probe.sh"
-    probe.write_text("set -uo pipefail\n" + head[head.index('DASH_ADVERTISED_REFS="'):head.index("unset")]
-                     + "unset PUSH_ADVERTISED_REFS\nprintf '%s|' \"$DASH_ADVERTISED_REFS\"\n"
-                     + "bash -c 'printf \"%s|%s\" \"${PUSH_ADVERTISED_REFS:-}\" \"${DASH_ADVERTISED_REFS:-}\"'\n")
-    out = subprocess.run(["bash", str(probe)], capture_output=True, text=True, timeout=10,
-                         env=dict(os.environ, PUSH_ADVERTISED_REFS="/x/refs")).stdout
-    assert out == "/x/refs||"
-
-
-def test_the_push_cli_routes_an_advertised_snapshot_to_the_destination_lookup(tmp_path):
-    script = Path(__file__).resolve().parents[3] / "scripts" / "staged_dash_check.py"
-    line = f"refs/heads/main {'1' * 40} refs/heads/main {'2' * 40}\n"
-    r = subprocess.run([sys.executable, str(script), "--push", "https://example.invalid/x.git", "--advertised",
-                        str(tmp_path / "missing")], input=line, capture_output=True, text=True, timeout=30,
-                       cwd=Path(__file__).resolve().parents[3])
-    assert r.returncode == 2 and "cannot be read" in r.stderr
