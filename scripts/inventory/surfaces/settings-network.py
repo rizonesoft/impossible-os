@@ -30,6 +30,7 @@ ENVIRONMENT_LISTS = [
 ]
 
 _dlg = {}
+_combos = {}
 
 
 def _find_dialog_container(ctx, win, marker_name):
@@ -50,7 +51,9 @@ def _open_vpn_add_dialog(ctx):
     x, y, bw, bh = btn.bounds
     ctx.click_at(x + bw // 2, y + bh // 2)
     time.sleep(sp.SETTLE)
-    _dlg["root"] = _find_dialog_container(ctx, sp.window(ctx), "Connection name")
+    dlg = _find_dialog_container(ctx, sp.window(ctx), "Connection name")
+    _dlg["root"] = dlg
+    _combos["network-vpn-add-dialog"] = sp.read_enabled_combo_choices(ctx, dlg, skip_subtrees=ENVIRONMENT_LISTS)
 
 
 def _open_proxy_script_dialog(ctx):
@@ -108,5 +111,11 @@ SCENES = [
                   marker="Advanced sharing settings"),
     sp.page_scene("network-advanced-sharing", "Advanced sharing settings", "ms-settings:network-advancedsettings",
                   marker="Advanced sharing settings", dest_marker="Private networks",
-                  after_open=_open_advanced_sharing, root_fn=lambda ctx, _s: sp.content(ctx)),
+                  after_open=_open_advanced_sharing, root_fn=lambda ctx, _s: sp.content(ctx),
+                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
 ]
+
+
+def METRICS(records):
+    """Attach captured fixed-choice ComboBox options (Add VPN and Advanced sharing) as menuItem children."""
+    return sp.combo_choice_records(records, _combos)

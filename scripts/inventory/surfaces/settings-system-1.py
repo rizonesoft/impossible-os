@@ -76,6 +76,29 @@ ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_Audio_InputList_ComboBox"},
 ]
 
+# Hardware-independent roles for the selected monitor group and adapter text on Advanced display.
+ADV_DISPLAY_MONITOR_SPEC = {
+    "controlType": "Group",
+    "className": "NamedContainerAutomationPeer",
+    "automationId": "",
+    "notName": "Display information",
+}
+ADV_DISPLAY_ADAPTER_SPEC = {
+    "controlType": "Text",
+    "className": "TextBlock",
+    "automationId": "",
+    "notName": "Select a display to view or change its settings",
+}
+ADV_DISPLAY_IDENTITY = list(IDENTITY) + [
+    (ADV_DISPLAY_MONITOR_SPEC, "selected-display"),
+    (ADV_DISPLAY_ADAPTER_SPEC, "display-adapter"),
+]
+ADV_DISPLAY_VALUES = list(VALUES) + [ADV_DISPLAY_MONITOR_SPEC, ADV_DISPLAY_ADAPTER_SPEC]
+ADV_DISPLAY_LABELS = list(LABELS) + [
+    (ADV_DISPLAY_MONITOR_SPEC, "Selected display"),
+    (ADV_DISPLAY_ADAPTER_SPEC, "Display adapter"),
+]
+
 _combos = {}
 
 
@@ -129,7 +152,8 @@ SCENES = [
                   combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-display-advanced", "Advanced display", "ms-settings:display", marker="Brightness & color",
                   dest_marker="Display information", count=True, after_open=_open_advanced_display,
-                  root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+                  root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS,
+                  identity=ADV_DISPLAY_IDENTITY, values=ADV_DISPLAY_VALUES, labels=ADV_DISPLAY_LABELS),
     sp.page_scene("system-1-graphics", "Graphics", "ms-settings:display-advancedgraphics", marker="Default settings",
                   count=True, combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-sound", "Sound", "ms-settings:sound", marker="Output", count=True, combos_out=_combos,

@@ -432,6 +432,123 @@ class TestSettingsPageHelpers(unittest.TestCase):
             dumped = core_mod.dump(core_mod.FixtureElement(tree), environment_lists=env_specs, expand=False)
             self.assertNotIn("realtek", json.dumps(dumped).lower())
             self.assertNotIn("dell", json.dumps(dumped).lower())
+
+            # 12. Advanced display monitor and adapter names must produce identical IDs and labels across different hardware.
+            sys1_mod = _load("test_sys1_adv_display", INVENTORY_DIR / "surfaces" / "settings-system-1.py")
+
+            def _adv_tree(monitor_name, adapter_text):
+                return {
+                    "name": "Advanced display",
+                    "controlType": "Pane",
+                    "automationId": "ItemsControlScrollViewer",
+                    "bounds": [0, 0, 1200, 600],
+                    "children": [
+                        {
+                            "name": "Display information",
+                            "controlType": "Group",
+                            "className": "NamedContainerAutomationPeer",
+                            "bounds": [20, 20, 900, 300],
+                            "children": [
+                                {
+                                    "name": monitor_name,
+                                    "controlType": "Group",
+                                    "className": "NamedContainerAutomationPeer",
+                                    "bounds": [20, 40, 900, 260],
+                                    "children": [
+                                        {
+                                            "name": adapter_text,
+                                            "controlType": "Text",
+                                            "className": "TextBlock",
+                                            "bounds": [40, 50, 300, 20],
+                                        },
+                                        {
+                                            "name": "Desktop mode",
+                                            "controlType": "Text",
+                                            "automationId": "SystemSettings_Display_AdvancedDisplaySettingsMonitorDetailsInfoAllTargets_DescriptionTextBlock",
+                                            "className": "TextBlock",
+                                            "bounds": [40, 80, 120, 20],
+                                        },
+                                        {
+                                            "name": "Bit depth",
+                                            "controlType": "Text",
+                                            "automationId": "SystemSettings_Display_AdvancedDisplaySettingsMonitorDetailsInfoAllTargets_DescriptionTextBlock",
+                                            "className": "TextBlock",
+                                            "bounds": [40, 110, 120, 20],
+                                        },
+                                    ],
+                                },
+                            ],
+                        },
+                    ],
+                }
+
+            cap_a = core_mod.walk(
+                core_mod.FixtureElement(_adv_tree("HyperVMonitor", "Display 1: Connected to Microsoft Hyper-V Video")),
+                surface="settings",
+                build="26300.9974",
+                profile="fhd-100",
+                session="console",
+                root_slug="system-1-display-advanced",
+                root_label="Advanced display",
+                root_kind="page",
+                identity=sys1_mod.ADV_DISPLAY_IDENTITY,
+                values=sys1_mod.ADV_DISPLAY_VALUES,
+                labels=sys1_mod.ADV_DISPLAY_LABELS,
+                expand=False,
+            )
+            cap_b = core_mod.walk(
+                core_mod.FixtureElement(_adv_tree("Dell U2720Q", "Display 2: Connected to NVIDIA GeForce RTX 4090")),
+                surface="settings",
+                build="26300.9974",
+                profile="fhd-100",
+                session="console",
+                root_slug="system-1-display-advanced",
+                root_label="Advanced display",
+                root_kind="page",
+                identity=sys1_mod.ADV_DISPLAY_IDENTITY,
+                values=sys1_mod.ADV_DISPLAY_VALUES,
+                labels=sys1_mod.ADV_DISPLAY_LABELS,
+                expand=False,
+            )
+            self.assertEqual([r["id"] for r in cap_a.records], [r["id"] for r in cap_b.records])
+            self.assertEqual([r["label"] for r in cap_a.records], [r["label"] for r in cap_b.records])
+            self.assertNotIn("hyperv", json.dumps(cap_a.records).lower())
+            self.assertNotIn("nvidia", json.dumps(cap_b.records).lower())
+            self.assertIn(
+                "win11.settings.system-1-display-advanced.display-information.selected-display.desktop-mode-label",
+                [r["id"] for r in cap_a.records],
+            )
+
+            # 13. AutoPlay option_filter keeps invariant OS actions and excludes registered application handlers.
+            dev_mod = _load("test_dev_autoplay", INVENTORY_DIR / "surfaces" / "settings-devices.py")
+            autoplay_combo = FakeEl(
+                name="Memory card",
+                aid="SystemSettings_Autoplay_CameraStorageHandler_ComboBox",
+                ct="ComboBox",
+                kids=[
+                    FakeEl(name="Play (Windows Media Player)", ct="ListItem"),
+                    FakeEl(name="Play (VLC media player)", ct="ListItem"),
+                    FakeEl(name="Take no action", ct="ListItem"),
+                    FakeEl(name="Open folder to view files (File Explorer)", ct="ListItem"),
+                    FakeEl(name="Ask me every time", ct="ListItem"),
+                ],
+            )
+            autoplay_root = FakeEl(name="AutoPlay", kids=[autoplay_combo])
+            autoplay_choices = settings_page.read_enabled_combo_choices(
+                SceneCtx([autoplay_root]),
+                autoplay_root,
+                option_filter=dev_mod.filter_autoplay_option,
+            )
+            self.assertEqual(
+                autoplay_choices,
+                [(
+                    "SystemSettings_Autoplay_CameraStorageHandler_ComboBox",
+                    "Memory card",
+                    ["Take no action", "Open folder to view files (File Explorer)", "Ask me every time"],
+                )],
+            )
+            self.assertNotIn("vlc", json.dumps(autoplay_choices).lower())
+            self.assertNotIn("media player", json.dumps(autoplay_choices).lower())
         finally:
             settings_page.user32 = orig_user32
             settings_page.time.sleep = orig_sleep

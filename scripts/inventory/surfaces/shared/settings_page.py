@@ -416,7 +416,7 @@ def _merge_combos(dest, items):
 
 
 def scroll_to_end(ctx, scroll_el, *, expand=True, steps=8, return_to_top=True,
-                  collect_combos=False, skip_combo_ids=(), skip_subtrees=()):
+                  collect_combos=False, skip_combo_ids=(), skip_subtrees=(), option_filter=None):
     """Scroll a Settings page from top to bottom, expanding expanders and optionally
     collecting enabled ComboBox options at every viewport stop so intermediate-only
     controls are never lost when returning to the top."""
@@ -426,7 +426,7 @@ def scroll_to_end(ctx, scroll_el, *, expand=True, steps=8, return_to_top=True,
         expand_all_expanders(ctx, scroll_el)
     if collect_combos:
         _merge_combos(collected, read_enabled_combo_choices(
-            ctx, scroll_el, skip_ids=skip_combo_ids, skip_subtrees=skip_subtrees,
+            ctx, scroll_el, skip_ids=skip_combo_ids, skip_subtrees=skip_subtrees, option_filter=option_filter,
         ))
     step_count = max(1, min(int(steps), MAX_SCROLL_STEPS))
     for i in range(1, step_count + 1):
@@ -438,7 +438,7 @@ def scroll_to_end(ctx, scroll_el, *, expand=True, steps=8, return_to_top=True,
             expand_all_expanders(ctx, scroll_el)
         if collect_combos:
             _merge_combos(collected, read_enabled_combo_choices(
-                ctx, scroll_el, skip_ids=skip_combo_ids, skip_subtrees=skip_subtrees,
+                ctx, scroll_el, skip_ids=skip_combo_ids, skip_subtrees=skip_subtrees, option_filter=option_filter,
             ))
     if return_to_top:
         _try_scroll_percent(scroll_el, 0.0, com_error=com_error)
@@ -455,14 +455,16 @@ def scroll_to_percent(ctx, scroll_el, vertical_pct, *, expand=True):
         expand_all_expanders(ctx, scroll_el)
 
 
-def read_enabled_combo_choices(ctx, root, *, skip_ids=(), skip_subtrees=()):
+def read_enabled_combo_choices(ctx, root, *, skip_ids=(), skip_subtrees=(), option_filter=None):
     """Expand each enabled onscreen ComboBox under root, record its ListItem labels, and collapse it.
 
     Returns a list of (combo_automation_id_or_name, label, [option_label, ...]).
     Disabled or offscreen ComboBoxes and subtrees matching skip_subtrees are
-    skipped. Any UIA failure or empty option list on an enabled ComboBox
-    dismisses the popup in cleanup and propagates core.Incomplete rather than
-    silently dropping choices.
+    skipped. When option_filter(combo_key, option_label) is supplied, options
+    for which it returns False are excluded at capture time (for example
+    machine-specific registered application handlers in AutoPlay). Any UIA
+    failure or empty raw option list on an enabled ComboBox dismisses the popup
+    in cleanup and propagates core.Incomplete rather than silently dropping choices.
     """
     com_error = getattr(getattr(ctx, "live", None), "COMError", None)
     out = []
@@ -486,7 +488,11 @@ def read_enabled_combo_choices(ctx, root, *, skip_ids=(), skip_subtrees=()):
                         opts.append(item.name)
             if not opts:
                 raise core.Incomplete(f"enabled ComboBox {aid or el.name!r} yielded no ListItem options")
-            out.append((aid or el.name, el.name or aid, opts))
+            key = aid or el.name
+            if option_filter is not None:
+                opts = [o for o in opts if option_filter(key, o)]
+            if opts:
+                out.append((key, el.name or aid, opts))
         finally:
             if opened:
                 ctx.keys("esc")
@@ -639,7 +645,8 @@ def find_mask_boxes(ctx, root, specs=None):
 def page_scene(slug, label, uri, *, rect=None, marker=None, dest_marker=None, expand_expanders=True,
                expand_combos=False, kind="page", settle_extra=0, root_id=CONTENT_ID, allow_home=False,
                scroll_pct=None, count=False, combos_out=None, skip_combo_ids=(), skip_subtrees=(),
-               mask_out=None, after_open=None, before_close=None, root_fn=None):
+               option_filter=None, mask_out=None, after_open=None, before_close=None, root_fn=None,
+               identity=None, values=None, labels=None):
     """Build a capture_core scene dict for one Settings page."""
     state = {}
 
@@ -658,6 +665,7 @@ def page_scene(slug, label, uri, *, rect=None, marker=None, dest_marker=None, ex
                 collect_combos=(combos_out is not None and after_open is None),
                 skip_combo_ids=skip_combo_ids,
                 skip_subtrees=skip_subtrees,
+                option_filter=option_filter,
             )
         # Reacquire after scrolling/expanding so root bounds are exact.
         w = window(ctx)
@@ -681,11 +689,11 @@ def page_scene(slug, label, uri, *, rect=None, marker=None, dest_marker=None, ex
             if after_open is not None and expand_expanders and scroll_pct is None:
                 _merge_combos(collected, scroll_to_end(
                     ctx, target, expand=True, collect_combos=True,
-                    skip_combo_ids=skip_combo_ids, skip_subtrees=skip_subtrees,
+                    skip_combo_ids=skip_combo_ids, skip_subtrees=skip_subtrees, option_filter=option_filter,
                 ))
             else:
                 _merge_combos(collected, read_enabled_combo_choices(
-                    ctx, target, skip_ids=skip_combo_ids, skip_subtrees=skip_subtrees,
+                    ctx, target, skip_ids=skip_combo_ids, skip_subtrees=skip_subtrees, option_filter=option_filter,
                 ))
             combos_out[slug] = collected
         if mask_out is not None:
@@ -717,4 +725,10 @@ def page_scene(slug, label, uri, *, rect=None, marker=None, dest_marker=None, ex
     )
     if count:
         scene["count"] = True
+    if identity is not None:
+        scene["identity"] = identity
+    if values is not None:
+        scene["values"] = values
+    if labels is not None:
+        scene["labels"] = labels
     return scene

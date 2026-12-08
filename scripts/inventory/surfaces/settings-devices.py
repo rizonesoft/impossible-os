@@ -41,6 +41,26 @@ ENVIRONMENT_LISTS = [
 _dlg = {}
 _combos = {}
 
+# Built-in OS AutoPlay actions; registered application handlers (e.g. "Play (Windows Media Player)")
+# depend on installed apps and are excluded at capture time.
+AUTOPLAY_COMBO_IDS = frozenset({
+    "SystemSettings_Autoplay_StorageHandler_ComboBox",
+    "SystemSettings_Autoplay_CameraStorageHandler_ComboBox",
+})
+AUTOPLAY_INVARIANT_ACTIONS = frozenset({
+    "Take no action",
+    "Ask me every time",
+    "Open folder to view files (File Explorer)",
+    "Configure storage settings (Settings)",
+})
+
+
+def filter_autoplay_option(combo_key, option_label):
+    """Keep only invariant OS actions on AutoPlay handler selectors."""
+    if combo_key in AUTOPLAY_COMBO_IDS:
+        return option_label in AUTOPLAY_INVARIANT_ACTIONS
+    return True
+
 
 def _open_add_device_dialog(ctx):
     w, _ = sp.open_uri(ctx, "ms-settings:bluetooth", marker="Add device")
@@ -93,7 +113,7 @@ SCENES = [
     sp.page_scene("devices-mouse", "Mouse", "ms-settings:mousetouchpad", marker="Primary mouse button",
                   combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("devices-autoplay", "AutoPlay", "ms-settings:autoplay", marker="AutoPlay",
-                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS, option_filter=filter_autoplay_option),
     sp.page_scene("devices-usb", "USB", "ms-settings:usb",
                   combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
 ]

@@ -237,6 +237,8 @@ def matches(element, spec):
         if k == "classPrefix":
             words, want = (fields["className"] or "").split(), v.split()
             return words[:len(want)] == want
+        if k == "notName":
+            return fields["name"] != v
         return fields[k] == v
     return all(one(k, v) for k, v in spec.items())
 
