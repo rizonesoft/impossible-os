@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1040 of 2906 sections complete (35%).** 123 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1040 of 2907 sections complete (35%).** 123 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -422,6 +422,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T11 §34` | Scripted integrator: interrupted returns, rollback classing and push target                                           | none        |     8 |
 | [ ]  | `D00 T11 §35` | Scripted integrator: rollback and polling performance                                                                 | none        |    15 |
 | [ ]  | `D00 T11 §36` | Live candidates: Git read failures and deadline misclassification                                                     | none        |     2 |
+| [ ]  | `D00 T11 §37` | A handoff that changes an item count still carries its review chain                                                   | none        |     5 |
 | [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                                                   | none        |    40 |
 | [ ]  | `D00 T12 §10` | Spiral detector threshold: rebase, redesign and legacy stop handling                                                  | none        |     9 |
 | [ ]  | `D00 T14 §1`  | bosun-srv: Ubuntu Server install and tailnet join                                                                     | operator    |     5 |

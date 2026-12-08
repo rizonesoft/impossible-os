@@ -56,6 +56,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  34   |   §34   | Scripted integrator: interrupted returns, rollback classing and push target -- 8 left when its landing classes reopened | §24                                       |  [ ]   |
 | ⭐  |  35   |   §35   | Scripted integrator: rollback and polling performance -- 8 left at the review cap                                       | §24                                       |  [ ]   |
 | ⭐  |  36   |   §36   | Live candidates: Git read failures and deadline misclassification -- 2 left when its review chain stopped               | §33                                       |  [ ]   |
+| ⭐  |  37   |   §37   | A handoff that changes an item count still carries its review chain                                                     | §21, §33                                  |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -1829,3 +1830,20 @@ Section 33 (Live candidates: ambiguous handoff records and stamp cost) stopped i
 
 ---
 
+## 37. A handoff that changes an item count still carries its review chain
+
+> **Spawned-by:** root
+
+> **User impact:** a worker section that adds or ticks a checklist item cannot bring its review chain to main, so main stamps it on an opt-out instead of the imported passes (lane-5, TODO-08 section 90, 2026-12-08: 19 passes, clean, not importable).
+
+`integrate-import` carries a chain only when the integrated range makes exactly the worker's change (`review_pin.transition`, a whole-tree `diff-tree`). A worker never edits `todo/implementation-plan.md` (orchestrator-only), but lint Check 37 refuses a main commit whose TODO item counts differ from the plan, so the landing must add a plan row the worker's range does not have, and the transitions differ.
+
+- [ ] The comparison ignores `todo/implementation-plan.md` on both sides, because the plan is generated from the TODO files the comparison already reads
+  - A difference anywhere else still refuses the import
+- [ ] `integrate-record --adapted` accepts a commit whose only orchestrator-only path is the plan, synced by `todo-plan.py --sync`
+- [ ] Regression: a handoff whose section gains an item is picked, the plan synced in the same commit, and the import carries the chain; a range that also changes another file is refused
+- [ ] The three lane fixes main landed on opt-outs in the 2026-12-08 drain get an Astra round
+  - `e624367c9` a spiral-stopped chain hands off with its stop, `c11fea8a2` an adapted landing survives a rebase of main, `bd4d40ced` `integrate-import` returns its rows on both paths
+- [ ] Commit: `"lanes: a handoff that changes an item count still carries its review chain"`
+
+**Test checkpoint:** the regression passes, and `test_lane_bus_integrator.py` and `test_four_lanes.py` pass from a shell outside the run.
