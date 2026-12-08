@@ -1670,6 +1670,66 @@ def test_host_receipt_judge_git_timeout_requeues_without_fix_request(live, monke
     assert h["state"] == "ready" and _inbox_fixes(live, "lane-1", hid) == 0
 
 
+@pytest.mark.parametrize("rc,expected_state", [(126, "ready"), (127, "ready"), (1, "rejected")])
+def test_host_receipt_judge_git_launch_failure_requeues_but_rc1_rejects(live, monkeypatch, rc, expected_state):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", f"jl{rc}")
+    shim_dir = live["tmp"] / f"git-launch-shim-{rc}"
+    shim_dir.mkdir()
+    real_git = integrate.shutil.which("git")
+    shim = shim_dir / "git"
+    shim.write_text(f"#!/bin/sh\ncase \"$*\" in *merge-base*) exit {rc};; esac\nexec {real_git} \"$@\"\n")
+    shim.chmod(0o755)
+    real_run = integrate.run_capped
+
+    def launch_fail_judge(argv, cwd, timeout, **kw):
+        if "-I" in argv and any("section_commit_gate" in str(a) for a in argv):
+            old_path = os.environ.get("PATH", "")
+            os.environ["PATH"] = f"{shim_dir}:{old_path}"
+            try:
+                return real_run(argv, cwd, timeout, **kw)
+            finally:
+                os.environ["PATH"] = old_path
+        return real_run(argv, cwd, timeout, **kw)
+
+    monkeypatch.setattr(integrate, "run_capped", launch_fail_judge)
+    out = make(live).build(ready(live))
+    assert out["members"] == []
+    h = handoffs(live)[hid]
+    assert h["state"] == expected_state, (h, out["outcomes"])
+    assert _inbox_fixes(live, "lane-1", hid) == (0 if expected_state == "ready" else 1)
+
+
+def test_host_receipt_judge_slow_final_index_read_preserves_verdict(live, monkeypatch):
+    hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "si1")
+    shim_dir = live["tmp"] / "git-slow-index-shim"
+    shim_dir.mkdir()
+    real_git = integrate.shutil.which("git")
+    shim = shim_dir / "git"
+    # Comparisons finish within the 3s/6s comparison budget (2.2s), then the final staged-file listing finishes
+    # within its 5s timeout (4.0s) but after the 6s comparison deadline (6.2s total).
+    shim.write_text(
+        f"#!/bin/sh\n"
+        f"case \"$*\" in *merge-base*) sleep 2.2;; *diff*--cached*) sleep 4.0;; esac\n"
+        f"exec {real_git} \"$@\"\n"
+    )
+    shim.chmod(0o755)
+    real_run = integrate.run_capped
+
+    def slow_index_judge(argv, cwd, timeout, **kw):
+        if "-I" in argv and any("section_commit_gate" in str(a) for a in argv):
+            old_path = os.environ.get("PATH", "")
+            os.environ["PATH"] = f"{shim_dir}:{old_path}"
+            try:
+                return real_run(argv, cwd, timeout, **kw)
+            finally:
+                os.environ["PATH"] = old_path
+        return real_run(argv, cwd, timeout, **kw)
+
+    monkeypatch.setattr(integrate, "run_capped", slow_index_judge)
+    out = make(live).build(ready(live))
+    assert out["members"] == [hid], (handoffs(live)[hid].get("reject_reason"), out["outcomes"])
+
+
 def test_host_receipt_judge_crash_requeues_without_fix_request(live, monkeypatch):
     hid = worker(live, "lane-1", "int k(void) { return 7; }\n", "jc1")
     real_run = integrate.run_capped
