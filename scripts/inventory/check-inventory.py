@@ -379,7 +379,7 @@ def load_baselines(root, surface, build, err):
                 err(path, 1, "baseline-name", f"a baseline file is named {BASELINE_FILE}, not {path.name}")
             continue
         name = path.parent.name
-        header, rows = None, {}
+        header, rows, row_pages = None, {}, {}
         with path.open(encoding="utf-8") as fh:
             for n, line in enumerate(fh, 1):
                 obj, error = parse_line(line)
@@ -403,6 +403,9 @@ def load_baselines(root, surface, build, err):
                         err(path, n, "baseline-duplicate", f"row {rid} is also at line {rows[rid]}")
                     continue
                 rows[rid] = n
+                pages = obj.get("pages")
+                if isinstance(pages, list):
+                    row_pages[rid] = [p for p in pages if isinstance(p, str)]
                 if mine:
                     for at, text in strings(obj):
                         if any(m in text.lower() for m in LINK_MARKS):
@@ -411,7 +414,8 @@ def load_baselines(root, surface, build, err):
             err(path, 1, "baseline-empty", f"{name} has a header and no rows")
         if mine and header is None:
             err(path, 1, "baseline-header", "the file is empty; line 1 is the header")
-        out[name] = {"header": header if isinstance(header, dict) else {}, "rows": rows, "path": path, "mine": mine}
+        out[name] = {"header": header if isinstance(header, dict) else {}, "rows": rows, "row_pages": row_pages,
+                     "path": path, "mine": mine}
     return out
 
 
@@ -486,7 +490,7 @@ def load_absent(root, baselines, err, surface, build):
     return out, old
 
 
-def baseline_summary(root, surface, records, err):
+def baseline_summary(root, surface, records, err, baseline_pages=None):
     """Each baseline's rows, matched, absent, pending, unmatched, stale and removed.
 
     records maps an id to (path, line, record, in scope); err(path, line, rule,
@@ -557,6 +561,29 @@ def baseline_summary(root, surface, records, err):
                          # Old evidence for a row this build no longer has: nothing to count, but
                          # named, so the entry is reconciled instead of forgotten.
                          "removed": sorted(stale[name] - rows)}
+    if baseline_pages:
+        for bname, want_pages in sorted(baseline_pages.items()):
+            b = baselines.get(bname)
+            if b is None:
+                err(root / bname / BASELINE_FILE, 0, "baseline-missing",
+                    f"no {bname} baseline: run scripts/inventory/baselines.py")
+                continue
+            row_pages = b.get("row_pages", {})
+            seen_pages = set()
+            in_scope = []
+            for rid, n in sorted(b["rows"].items(), key=lambda kv: kv[1]):
+                hit = sorted(set(row_pages.get(rid, ())) & want_pages)
+                if hit:
+                    seen_pages.update(hit)
+                    in_scope.append((rid, n, hit))
+            for missing_page in sorted(want_pages - seen_pages):
+                err(b["path"], 1, "baseline-page-unknown", f"{bname}: no baseline row lists page {missing_page}")
+            gone = {r for (bn, r) in absent if bn == bname}
+            for rid, n, hit in in_scope:
+                if rid not in matched[bname] and rid not in gone:
+                    err(b["path"], n, "baseline-unmatched",
+                        f"{bname}:{rid} (page {', '.join(hit)}) is neither matched on build {build} "
+                        "nor documented absent in REFERENCE.md")
     return summary
 
 
@@ -648,7 +675,7 @@ def tiling_errors(records, children, observations, err, complete):
                     err(path, n, "key-table", f"{tid}: no record for Win+{k} from {st}")
 
 
-def check(root, surface=None, allow_undecided=False, design_root=None, complete=False):
+def check(root, surface=None, allow_undecided=False, design_root=None, complete=False, baseline_pages=None):
     schema = json.loads((root / "schema.json").read_text(encoding="utf-8"))
     record_v = Draft202012Validator(schema)
     registry = Registry().with_resource(schema["$id"], Resource.from_contents(schema))
@@ -934,7 +961,7 @@ def check(root, surface=None, allow_undecided=False, design_root=None, complete=
 
     tiling_errors(records, children, observations, err, complete)
 
-    summary = baseline_summary(root, surface, records, err)
+    summary = baseline_summary(root, surface, records, err, baseline_pages=baseline_pages)
 
     errors.sort(key=lambda e: (e["file"], e["line"], e["rule"]))
     return count, len(observations), errors, summary
@@ -950,6 +977,8 @@ def main(argv=None):
                     help="accept a record with no disposition yet (a fresh capture, before its hand fields)")
     ap.add_argument("--complete", action="store_true",
                     help="also require every profile a window arrangement lists (a section's Done when, not a publish)")
+    ap.add_argument("--baseline-pages", action="append", default=[], metavar="BASELINE:PAGE[,PAGE...]",
+                    help="require every baseline row under these page IDs to be matched on the current build or documented absent")
     ap.add_argument("--design-root", help="the folder a ledger design is read from (default: the inventory's parent)")
     ap.add_argument("--root", default=str(DEFAULT_ROOT), help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
@@ -970,8 +999,17 @@ def main(argv=None):
     if args.surface and not (root / args.surface).is_dir():
         print(f"check-inventory: no surface folder {args.surface}", file=sys.stderr)
         return 2
+    baseline_pages = {}
+    for spec in args.baseline_pages:
+        bname, sep, pages_csv = spec.partition(":")
+        pages = [p.strip() for p in pages_csv.split(",") if p.strip()]
+        if not sep or not bname.strip() or not pages:
+            print(f"check-inventory: --baseline-pages takes BASELINE:PAGE[,PAGE...], got {spec!r}", file=sys.stderr)
+            return 2
+        baseline_pages.setdefault(bname.strip(), set()).update(pages)
     design_root = pathlib.Path(args.design_root) if args.design_root else None
-    records, obs, errors, summary = check(root, args.surface, args.allow_undecided, design_root, args.complete)
+    records, obs, errors, summary = check(root, args.surface, args.allow_undecided, design_root, args.complete,
+                                          baseline_pages=baseline_pages or None)
     if args.baselines:
         for name in sorted(set(baseline_core.OWNERS) - set(summary)):
             errors.append({"file": f"{name}/{BASELINE_FILE}", "line": 0, "rule": "baseline-missing",
@@ -1027,6 +1065,8 @@ def from_index(args):
                 argv.append("--allow-undecided")
             if args.complete:
                 argv.append("--complete")
+            for spec in args.baseline_pages:
+                argv += ["--baseline-pages", spec]
             return main(argv)
         finally:
             shutil.rmtree(scratch)

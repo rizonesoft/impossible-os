@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""Host unit tests for settings_page.py and scoped --baseline-pages checking.
+
+Owner: todo/08-graphics-ui/TODO-17-win11-parity-inventory.md section 10.
+Runs on Linux without Windows or the reference VM.
+"""
+import importlib.util
+import json
+import pathlib
+import sys
+import tempfile
+import unittest
+
+REPO = pathlib.Path(__file__).resolve().parents[3]
+INVENTORY_DIR = REPO / "scripts" / "inventory"
+SHARED_DIR = INVENTORY_DIR / "surfaces" / "shared"
+SCHEMA_PATH = REPO / "docs" / "design" / "inventory" / "schema.json"
+SETTINGS_BASELINE = REPO / "docs" / "design" / "inventory" / "settings" / "baseline.json"
+
+sys.path.insert(0, str(INVENTORY_DIR))
+sys.path.insert(0, str(SHARED_DIR))
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+check_inv = _load("check_inventory", INVENTORY_DIR / "check-inventory.py")
+settings_page = _load("settings_page", SHARED_DIR / "settings_page.py")
+
+
+class TestSettingsPageHelpers(unittest.TestCase):
+    def test_normalize_uri_accepts_valid_forms(self):
+        self.assertEqual(settings_page.normalize_uri("display"), "ms-settings:display")
+        self.assertEqual(settings_page.normalize_uri("ms-settings:display"), "ms-settings:display")
+        self.assertEqual(settings_page.normalize_uri("ms-settings:network-proxy"), "ms-settings:network-proxy")
+        self.assertEqual(settings_page.normalize_uri("ms-settings:"), "ms-settings:")
+        self.assertEqual(settings_page.normalize_uri("  ms-settings:home  "), "ms-settings:home")
+
+    def test_normalize_uri_rejects_invalid_and_injection(self):
+        for bad in ("", "   ", "display; calc", "ms-settings:foo'bar", "ms-settings:a/b", "ms-settings:a b"):
+            with self.subTest(uri=bad):
+                with self.assertRaises(ValueError):
+                    settings_page.normalize_uri(bad)
+
+    def test_section10_pages_are_disjoint_and_present_in_baseline(self):
+        all_pages = settings_page.section10_pages()
+        self.assertEqual(len(all_pages), len(set(all_pages)), "duplicate page ID across Section 10 groups")
+        self.assertGreater(len(all_pages), 40)
+
+        baseline_pages = set()
+        with SETTINGS_BASELINE.open(encoding="utf-8") as fh:
+            for idx, line in enumerate(fh):
+                if idx == 0:
+                    continue
+                row = json.loads(line)
+                baseline_pages.update(row.get("pages") or [])
+        missing = sorted(set(all_pages) - baseline_pages)
+        self.assertEqual(missing, [], f"Section 10 pages not in settings/baseline.json: {missing}")
+
+    def test_page_scene_contract(self):
+        scene = settings_page.page_scene("display", "Display", "display")
+        self.assertEqual(scene["slug"], "display")
+        self.assertEqual(scene["label"], "Display")
+        self.assertEqual(scene["kind"], "page")
+        self.assertTrue(callable(scene["open"]))
+        self.assertTrue(callable(scene["root"]))
+        self.assertTrue(callable(scene["close"]))
+        self.assertTrue(scene["expand"])
+
+    def test_all_settings_surface_modules_import_and_author_cleanly(self):
+        core = _load("capture_core", INVENTORY_DIR / "capture_core.py")
+        surfaces_dir = INVENTORY_DIR / "surfaces"
+        mods = sorted(surfaces_dir.glob("settings-*.py"))
+        self.assertGreaterEqual(len(mods), 6)
+        for path in mods:
+            with self.subTest(module=path.name):
+                mod = _load(f"test_mod_{path.stem.replace('-', '_')}", path)
+                self.assertEqual(mod.SURFACE, "settings")
+                self.assertTrue(mod.SCENES)
+                hand = getattr(mod, "HAND", ())
+                if hand:
+                    out = core.authored(hand, surface=mod.SURFACE, build="26300.9974", source="hand",
+                                        profile="fhd-100", session="console")
+                    self.assertEqual(len(out), len(hand))
+
+
+class TestScopedBaselinePages(unittest.TestCase):
+    def _make_tree(self, tmp, *, records, absent_rows=()):
+        root = pathlib.Path(tmp) / "inventory"
+        (root / "settings").mkdir(parents=True)
+        (root / "schema.json").write_text(SCHEMA_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+        (root / "reference.json").write_text(
+            json.dumps({"edition": "Professional", "displayVersion": "26H2", "build": "26300.9974"}),
+            encoding="utf-8",
+        )
+        baseline_lines = [
+            json.dumps({"baseline": "settings", "owner": "settings", "source": "test", "build": "26300.9974"}),
+            json.dumps({"id": "AAA_Proxy_Automatic_Config_Group", "pages": ["SettingsPageNetworkProxy"]}),
+            json.dumps({"id": "AAA_Proxy_Manual_Config_Group", "pages": ["SettingsPageNetworkProxy"]}),
+            json.dumps({"id": "AAA_Section11_Apps_Row", "pages": ["SettingsPageInstalledApps"]}),
+        ]
+        (root / "settings" / "baseline.json").write_text("\n".join(baseline_lines) + "\n", encoding="utf-8")
+        if records:
+            (root / "settings" / "network.json").write_text(
+                "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8"
+            )
+        if absent_rows:
+            rows_md = "\n".join(
+                f"| `settings` | `{row}` | {build} | {reason} |" for row, build, reason in absent_rows
+            )
+            ref_md = (
+                "# Reference\n\n## Which baseline rows are absent?\n\n"
+                "| Baseline | Row | Build | Reason |\n"
+                "| --- | --- | --- | --- |\n"
+                f"{rows_md}\n"
+            )
+            (root / "REFERENCE.md").write_text(ref_md, encoding="utf-8")
+        return root
+
+    def _rec(self, rid, label, order, *, baseline_id=None, captured_from="26300.9974", parent=None, kind="group"):
+        obj = {
+            "id": rid,
+            "surface": "settings",
+            "kind": kind,
+            "label": label,
+            "order": order,
+            "source": f"uia:{captured_from}",
+            "capturedFrom": captured_from,
+            "disposition": "build",
+        }
+        if parent is not None:
+            obj["parent"] = parent
+        if baseline_id is not None:
+            obj["baselineId"] = baseline_id
+        return obj
+
+    def test_catches_omitted_in_scope_row_and_allows_section11_open(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recs = [
+                self._rec("win11.settings.proxy", "Proxy", 0, kind="page"),
+                self._rec(
+                    "win11.settings.proxy.manual",
+                    "Manual proxy setup",
+                    0,
+                    parent="win11.settings.proxy",
+                    baseline_id="settings:AAA_Proxy_Manual_Config_Group",
+                ),
+            ]
+            root = self._make_tree(tmp, records=recs)
+            _, _, errors, _ = check_inv.check(
+                root,
+                surface="settings",
+                baseline_pages={"settings": {"SettingsPageNetworkProxy"}},
+            )
+            rules = [(e["rule"], e["message"]) for e in errors]
+            self.assertEqual(len(rules), 1)
+            self.assertEqual(rules[0][0], "baseline-unmatched")
+            self.assertIn("AAA_Proxy_Automatic_Config_Group", rules[0][1])
+
+    def test_passes_when_in_scope_rows_matched_or_absent_while_section11_open(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recs = [
+                self._rec("win11.settings.proxy", "Proxy", 0, kind="page"),
+                self._rec(
+                    "win11.settings.proxy.auto",
+                    "Automatic proxy setup",
+                    0,
+                    parent="win11.settings.proxy",
+                    baseline_id="settings:AAA_Proxy_Automatic_Config_Group",
+                ),
+            ]
+            root = self._make_tree(
+                tmp,
+                records=recs,
+                absent_rows=[("AAA_Proxy_Manual_Config_Group", "26300.9974", "Absent in fixture")],
+            )
+            _, _, errors, _ = check_inv.check(
+                root,
+                surface="settings",
+                baseline_pages={"settings": {"SettingsPageNetworkProxy"}},
+            )
+            self.assertEqual(errors, [])
+
+    def test_stale_match_from_older_build_still_fails_scoped_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recs = [
+                self._rec("win11.settings.proxy", "Proxy", 0, kind="page"),
+                self._rec(
+                    "win11.settings.proxy.auto",
+                    "Automatic proxy setup",
+                    0,
+                    parent="win11.settings.proxy",
+                    baseline_id="settings:AAA_Proxy_Automatic_Config_Group",
+                    captured_from="26300.9711",
+                ),
+                self._rec(
+                    "win11.settings.proxy.manual",
+                    "Manual proxy setup",
+                    1,
+                    parent="win11.settings.proxy",
+                    baseline_id="settings:AAA_Proxy_Manual_Config_Group",
+                ),
+            ]
+            root = self._make_tree(tmp, records=recs)
+            _, _, errors, _ = check_inv.check(
+                root,
+                surface="settings",
+                baseline_pages={"settings": {"SettingsPageNetworkProxy"}},
+            )
+            self.assertEqual(len(errors), 1)
+            self.assertEqual(errors[0]["rule"], "baseline-unmatched")
+            self.assertIn("AAA_Proxy_Automatic_Config_Group", errors[0]["message"])
+
+    def test_unknown_page_id_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_tree(tmp, records=[])
+            _, _, errors, _ = check_inv.check(
+                root,
+                surface="settings",
+                baseline_pages={"settings": {"SettingsPageDoesNotExist"}},
+            )
+            self.assertEqual(len(errors), 1)
+            self.assertEqual(errors[0]["rule"], "baseline-page-unknown")
+
+    def test_cli_rejects_malformed_baseline_pages_spec(self):
+        rc = check_inv.main(["--surface", "settings", "--baseline-pages", "malformed"])
+        self.assertEqual(rc, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
