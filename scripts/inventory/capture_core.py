@@ -468,7 +468,7 @@ def walk(root, *, surface, build, profile, session, root_slug, root_label, root_
             visits[0] += 1
             if visits[0] > MAX_VISITS:
                 raise Incomplete(f"more than {MAX_VISITS} elements read; the surface module must name a smaller root")
-            if any(matches(k, spec) for spec in omit):
+            if any(matches(k, spec, parent=el) for spec in omit):
                 cap.skipped["elsewhere"] += 1
                 continue
             if any(matches(k, spec) for spec in hosts):
@@ -1010,7 +1010,7 @@ def dump(el, depth=0, entry=False, environment_lists=(), budget=None, expand=Tru
         kids = [dump(k, depth + 1, environment_lists=environment_lists, budget=budget, expand=expand, hosts=hosts,
                      omit=omit)
                 for k in el.children()
-                if not any(matches(k, spec) for spec in omit)
+                if not any(matches(k, spec, parent=el) for spec in omit)
                 and (not excluded(k) or any(matches(k, spec) for spec in hosts))]
         if kids:
             d["children"] = kids

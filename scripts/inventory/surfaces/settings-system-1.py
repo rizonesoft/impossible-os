@@ -4,7 +4,7 @@ Power & battery, Storage, Nearby sharing, Multitasking) on the reference VM.
 Owner: todo/08-graphics-ui/TODO-17-win11-parity-inventory.md section 10.
 Writes docs/design/inventory/settings/system-1.json:
 
-    python3 scripts/inventory/capture.py --surface settings --file system-1 --module settings-system-1
+    python3 scripts/inventory/capture.py --prepare notifications:groups --surface settings --file system-1 --module settings-system-1 --merge
 """
 import time
 
@@ -16,6 +16,7 @@ LABELS = list(sp.LABELS) + [
     ({"nameSuffix": " percent of disk space used"}, "Disk space used percent"),
     ({"nameSuffix": " GB used"}, "Disk space used"),
     ({"nameSuffix": " GB free"}, "Disk space free"),
+    ({"namePrefix": "Sample "}, "Notification sender"),
     ({"automationId": "1110"}, "Optimize Drives description"),
     ({"automationId": "1108"}, "Optimize Drives schedule hint"),
     ({"automationId": "1101"}, "Optimize Drives status frame"),
@@ -27,6 +28,7 @@ VALUES = list(sp.VALUES) + [
     {"nameSuffix": " percent of disk space used"},
     {"nameSuffix": " GB used"},
     {"nameSuffix": " GB free"},
+    {"namePrefix": "Sample "},
 ]
 IDENTITY = list(sp.IDENTITY) + [
     ({"namePrefix": "Choose where to play sound"}, "output-devices"),
@@ -61,6 +63,7 @@ IDENTITY = list(sp.IDENTITY) + [
      "focus-duration-increase"),
     ({"nameSuffix": " GB used"}, "disk-space-used"),
     ({"nameSuffix": " GB free"}, "disk-space-free"),
+    ({"namePrefix": "Sample "}, "notification-sender"),
     ({"automationId": "EntityItemButton", "namePrefix": "Temporary files"}, "cleanup-temporary-files"),
     ({"automationId": "EntityItemButton", "namePrefix": "Large or unused files"}, "cleanup-large-unused-files"),
     ({"automationId": "EntityItemButton", "namePrefix": "Files synced to the cloud"}, "cleanup-cloud-files"),
@@ -77,6 +80,16 @@ IDENTITY = list(sp.IDENTITY) + [
      "hdr-capability-label"),
     ({"automationId": "SystemSettings_Display_AdvancedDisplaySettingsMonitorDetailsInfo_ValueTextBlock"},
      "hdr-capability-value"),
+    ({"automationId": "SystemSettings_Notifications_AppNotificationPrioritizationSetting_RadioButton", "nth": 1},
+     "priority-top"),
+    ({"automationId": "SystemSettings_Notifications_AppNotificationPrioritizationSetting_RadioButton", "nth": 2},
+     "priority-high"),
+    ({"automationId": "SystemSettings_Notifications_AppNotificationPrioritizationSetting_RadioButton", "nth": 3},
+     "priority-normal"),
+    ({"automationId": "SystemSettings_Notifications_AppNotificationPrioritizationSetting_DescriptionTextBlock",
+      "nth": 1}, "priority-label"),
+    ({"automationId": "SystemSettings_Notifications_AppNotificationPrioritizationSetting_DescriptionTextBlock",
+      "nth": 2}, "priority-description"),
 ]
 ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_AdvancedGraphics_AppList_ListView"},
@@ -205,6 +218,12 @@ def _open_priority_notifications(ctx, win, content):
     _click_card(ctx, content, "Set priority notifications")
 
 
+def _open_notification_sender(ctx, win, content):
+    """Open the per-app notification settings page for a synthetic Sample Mail sender (notifications:groups)."""
+    sp.scroll_to_end(ctx, content, expand=False, return_to_top=False)
+    _click_card(ctx, sp.content(ctx), "Sample Mail")
+
+
 def _open_cleanup(ctx, win, content):
     _click_card(ctx, content, "Cleanup recommendations")
 
@@ -240,6 +259,10 @@ SCENES = [
     sp.page_scene("system-1-priority-notifications", "Priority notifications", "ms-settings:notifications",
                   marker="Notifications", dest_marker="Calls and reminders", count=True,
                   after_open=_open_priority_notifications, root_fn=lambda ctx, _s: sp.content(ctx),
+                  combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+    sp.page_scene("system-1-notifications-app", "Per-app notifications", "ms-settings:notifications",
+                  marker="Notifications", dest_marker="Show notification banners", count=True,
+                  after_open=_open_notification_sender, root_fn=lambda ctx, _s: sp.content(ctx),
                   combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-focus", "Focus", "ms-settings:quiethours", marker="Start focus session", count=True,
                   combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),

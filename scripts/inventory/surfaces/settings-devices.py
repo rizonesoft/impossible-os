@@ -135,6 +135,13 @@ def _close_add_device_dialog(ctx):
         sp.close(ctx)
 
 
+PRINTER_DETAIL_OMIT = [
+    # Omit descriptive subtitles beneath printer settings cards while preserving setting and button labels.
+    {"controlType": "Text", "className": "TextBlock", "automationId": "",
+     "parentClassName": "NamedContainerAutomationPeer"},
+]
+
+
 def _open_printer_detail(ctx, win, content):
     el = ctx.find(within=content, name="Microsoft Print to PDF", depth=12, timeout=15)
     x, y, w, h = el.bounds
@@ -165,7 +172,8 @@ SCENES = [
                   combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("devices-printer-detail", "Printer detail", "ms-settings:printers", marker="Printer preferences",
                   dest_marker="Printer status:", after_open=_open_printer_detail,
-                  root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+                  root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS,
+                  omit=PRINTER_DETAIL_OMIT),
     sp.page_scene("devices-mobile", "Mobile devices", "ms-settings:mobile-devices",
                   combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("devices-cameras", "Cameras", "ms-settings:camera",

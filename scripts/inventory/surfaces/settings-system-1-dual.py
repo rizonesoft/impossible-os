@@ -24,9 +24,12 @@ _combos = {}
 SCENES = [
     sp.page_scene("display-dual", "Display arrangement with two displays", "ms-settings:display",
                   marker="Brightness & color", count=True, combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+    sp.page_scene("taskbar-behaviors-dual", "Taskbar behaviors with multiple displays", "ms-settings:taskbar",
+                  marker="Taskbar behaviors", scroll_pct=100, count=True, combos_out=_combos,
+                  skip_subtrees=ENVIRONMENT_LISTS),
 ]
 
 
 def METRICS(records):
-    """Attach fixed display-mode ComboBox choices (Duplicate/Extend/Second screen only) as menuItem children."""
+    """Attach fixed display-mode and multi-display taskbar ComboBox choices as menuItem children."""
     return sp.combo_choice_records(records, _combos)
