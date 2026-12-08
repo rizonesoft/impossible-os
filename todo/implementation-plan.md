@@ -335,7 +335,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T08 §89` | The control-plane suites pass when run from inside the run                                                            | none        |     4 |
 | [x]  | `D00 T08 §90` | The guards parse each command once, from a small lexer module                                                         | none        |     7 |
 | [ ]  | `D00 T08 §96` | A batched round reviews each section's own changes only                                                               | none        |     4 |
-| [ ]  | `D00 T08 §99` | The push runs only the runner suites a change can reach                                                               | none        |     4 |
+| [ ]  | `D00 T08 §99` | The push runs only the runner suites a change can reach                                                               | none        |     5 |
 | [x]  | `D00 T09 §1`  | Preflight Inventory and Risk Register                                                                                 | none        |    10 |
 | [/]  | `D00 T09 §2`  | `rizonetech` Organization Readiness and Policy Parity                                                                 | operator    |    11 |
 | [x]  | `D00 T09 §3`  | GitHub Pages Custom-Domain Continuity Plan                                                                            | none        |    11 |

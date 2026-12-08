@@ -2066,6 +2066,8 @@ The runner batches several sections' fixes into one commit per round, so every s
   - With the path list absent, empty or unreadable every suite runs, as now; CI passes none and keeps full coverage
 - [ ] A change to `run-all.sh`, `run_all.py`, `conftest.py` or the reach map itself runs every suite
 - [ ] Regression: a push touching only `scripts/mechanics.py` runs the mechanics, review-gate and review-spawn suites and skips the lane lifecycle suites; a push touching the reach map runs all
+- [ ] The push suite judges the pushed commit, not the working tree: it runs over an export of the pushed head, as the commit-time copy runs over the staged tree (`.githooks/lib/staged-tree.sh`)
+  - On 2026-12-08 and 12-09 three main pushes failed `test_stub_lint_coverage.py` on a symbol reference in uncommitted TODO text, and the lane lifecycle suites ran uncommitted `lanes.py`; each retry cost about 40 minutes
 - [ ] Commit: `"hooks: the push runs only the runner suites a change can reach"`
 
 **Test checkpoint:** the regression passes, and a mechanics-only push with the lanes live finishes its runner gate inside the deadline.
