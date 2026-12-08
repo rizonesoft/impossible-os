@@ -14,8 +14,19 @@ HOSTS = sp.HOSTS
 LABELS = list(sp.LABELS)
 VALUES = list(sp.VALUES)
 IDENTITY = list(sp.IDENTITY)
-ENVIRONMENT_LISTS = []
+ENVIRONMENT_LISTS = [
+    # Physical monitor selector whose items vary by connected hardware.
+    {"automationId": "SystemSettings_Display_AdvancedDisplaySettingsTargetSelectionAllTargets_ComboBox"},
+]
+
+_combos = {}
 
 SCENES = [
-    sp.page_scene("display-dual", "Display arrangement with two displays", "ms-settings:display"),
+    sp.page_scene("display-dual", "Display arrangement with two displays", "ms-settings:display",
+                  marker="Brightness & color", count=True, combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
 ]
+
+
+def METRICS(records):
+    """Attach fixed display-mode ComboBox choices (Duplicate/Extend/Second screen only) as menuItem children."""
+    return sp.combo_choice_records(records, _combos)

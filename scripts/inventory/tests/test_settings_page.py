@@ -669,6 +669,109 @@ class TestSettingsPageHelpers(unittest.TestCase):
             )
             self.assertNotIn("arial", json.dumps(fonts_a.records).lower())
             self.assertNotIn("inter", json.dumps(fonts_b.records).lower())
+
+            # 16. Disks & volumes excludes SystemSettings_Storage_Disks_Collection_ListView rows across disk models.
+            def _disks_tree(disk_label, model_name):
+                return {
+                    "name": "Disks & volumes",
+                    "controlType": "Pane",
+                    "automationId": "ItemsControlScrollViewer",
+                    "bounds": [0, 0, 1200, 800],
+                    "children": [
+                        {
+                            "name": "Disks",
+                            "controlType": "List",
+                            "automationId": "SystemSettings_Storage_Disks_Collection_ListView",
+                            "bounds": [20, 40, 900, 300],
+                            "children": [
+                                {"name": f"{disk_label} ({model_name})", "controlType": "ListItem", "bounds": [20, 50, 880, 60]},
+                            ],
+                        },
+                    ],
+                }
+
+            disks_a = core_mod.walk(
+                core_mod.FixtureElement(_disks_tree("Disk 0", "Msft Virtual Disk")),
+                surface="settings",
+                build="26300.9974",
+                profile="fhd-100",
+                session="console",
+                root_slug="system-1-disks-volumes",
+                root_label="Disks & volumes",
+                root_kind="page",
+                environment_lists=sys1_mod.ENVIRONMENT_LISTS,
+                expand=False,
+            )
+            disks_b = core_mod.walk(
+                core_mod.FixtureElement(_disks_tree("Disk 3", "Samsung SSD 990 PRO")),
+                surface="settings",
+                build="26300.9974",
+                profile="fhd-100",
+                session="console",
+                root_slug="system-1-disks-volumes",
+                root_label="Disks & volumes",
+                root_kind="page",
+                environment_lists=sys1_mod.ENVIRONMENT_LISTS,
+                expand=False,
+            )
+            self.assertEqual([r["id"] for r in disks_a.records], [r["id"] for r in disks_b.records])
+            self.assertNotIn("msft", json.dumps(disks_a.records).lower())
+            self.assertNotIn("samsung", json.dumps(disks_b.records).lower())
+
+            # 17. Printer Rename and Pause actions produce identical IDs across different PRINTENUM instance GUIDs.
+            def _printer_tree(guid):
+                return {
+                    "name": "Additional printer settings",
+                    "controlType": "Group",
+                    "bounds": [0, 0, 1000, 200],
+                    "children": [
+                        {
+                            "name": "Rename",
+                            "controlType": "Button",
+                            "automationId": f"SWD\\PRINTENUM\\{{{guid}}}_Button",
+                            "bounds": [10, 10, 100, 32],
+                        },
+                        {
+                            "name": "Pause",
+                            "controlType": "Button",
+                            "automationId": f"SWD\\PRINTENUM\\{{{guid}}}_Button",
+                            "bounds": [10, 60, 100, 32],
+                        },
+                    ],
+                }
+
+            prn_a = core_mod.walk(
+                core_mod.FixtureElement(_printer_tree("ECB9A605-C6D6-470C-AE3A-A055EE703245")),
+                surface="settings",
+                build="26300.9974",
+                profile="fhd-100",
+                session="console",
+                root_slug="devices-printer-detail",
+                root_label="Printer detail",
+                root_kind="page",
+                identity=dev_mod.IDENTITY,
+                expand=False,
+            )
+            prn_b = core_mod.walk(
+                core_mod.FixtureElement(_printer_tree("11111111-2222-3333-4444-555555555555")),
+                surface="settings",
+                build="26300.9974",
+                profile="fhd-100",
+                session="console",
+                root_slug="devices-printer-detail",
+                root_label="Printer detail",
+                root_kind="page",
+                identity=dev_mod.IDENTITY,
+                expand=False,
+            )
+            self.assertEqual([r["id"] for r in prn_a.records], [r["id"] for r in prn_b.records])
+            self.assertEqual(
+                [r["id"] for r in prn_a.records[1:]],
+                [
+                    "win11.settings.devices-printer-detail.rename-printer",
+                    "win11.settings.devices-printer-detail.pause-printer",
+                ],
+            )
         finally:
             settings_page.user32 = orig_user32
             settings_page.time.sleep = orig_sleep

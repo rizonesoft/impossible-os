@@ -16,6 +16,9 @@ LABELS = list(sp.LABELS) + [
     ({"nameSuffix": " percent of disk space used"}, "Disk space used percent"),
     ({"nameSuffix": " GB used"}, "Disk space used"),
     ({"nameSuffix": " GB free"}, "Disk space free"),
+    ({"automationId": "1110"}, "Optimize Drives description"),
+    ({"automationId": "1108"}, "Optimize Drives schedule hint"),
+    ({"automationId": "1101"}, "Optimize Drives status frame"),
 ]
 VALUES = list(sp.VALUES) + [
     {"automationIdPrefix": "SystemSettings_StorageSense_Volume"},
@@ -62,6 +65,12 @@ IDENTITY = list(sp.IDENTITY) + [
     ({"automationId": "EntityItemButton", "namePrefix": "Large or unused files"}, "cleanup-large-unused-files"),
     ({"automationId": "EntityItemButton", "namePrefix": "Files synced to the cloud"}, "cleanup-cloud-files"),
     ({"automationId": "EntityItemButton", "namePrefix": "Unused apps"}, "cleanup-unused-apps"),
+    ({"automationId": "CharmInfoGrid", "name": "OneDrive"}, "charm-onedrive"),
+    ({"automationId": "CharmInfoGrid", "name": "App list"}, "charm-app-list"),
+    ({"automationId": "CharmInfoGrid", "name": "Preferences"}, "charm-preferences"),
+    ({"automationId": "1110"}, "optimize-intro-text"),
+    ({"automationId": "1108"}, "optimize-help-text"),
+    ({"automationId": "1101"}, "optimize-status-group"),
 ]
 ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_AdvancedGraphics_AppList_ListView"},
@@ -70,6 +79,7 @@ ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_Notifications_AppList_ListView"},
     {"automationId": "SystemSettings_StorageSense_Breakdown_ListView"},
     {"automationId": "SystemSettings_DisksAndVolumes_ListView"},
+    {"automationId": "SystemSettings_Storage_Disks_Collection_ListView"},
     # Hardware/environment device selectors whose choices and selected items are machine-specific.
     {"automationId": "SystemSettings_Display_AdvancedDisplaySettingsTargetSelectionAllTargets_ComboBox"},
     {"automationId": "SystemSettings_Audio_OutputList_ComboBox"},
@@ -99,7 +109,49 @@ ADV_DISPLAY_LABELS = list(LABELS) + [
     (ADV_DISPLAY_ADAPTER_SPEC, "Display adapter"),
 ]
 
+BACKUP_TITLE_SPEC = {"automationId": "Title", "controlType": "Text"}
+BACKUP_VALUES = list(VALUES) + [BACKUP_TITLE_SPEC]
+BACKUP_LABELS = list(LABELS) + [(BACKUP_TITLE_SPEC, "Device name")]
+
 _combos = {}
+_dlg = {}
+_masks = {}
+
+
+def MASK_BOXES(state, x0, y0):
+    """Return relative (x, y, w, h) rectangles to redact the device name in Backup options screenshot."""
+    return [(bx - x0, by - y0, bw, bh) for bx, by, bw, bh in _masks.get(state, ())]
+
+
+def _mask_backup_title(ctx, win, content):
+    _masks["system-1-backup"] = sp.find_mask_boxes(ctx, content, specs=[BACKUP_TITLE_SPEC])
+
+
+def _open_drive_optimization(ctx):
+    """Click Drive optimization under Storage > Advanced storage settings to capture Optimize Drives."""
+    w, c = sp.open_uri(ctx, "ms-settings:storagesense")
+    time.sleep(8)
+    sp.scroll_to_end(ctx, c, expand=True)
+    _click_card(ctx, sp.content(ctx), "Drive optimization")
+    _dlg["win"] = ctx.find_window(className="#32770", name="Optimize Drives", timeout=15)
+
+
+def _root_drive_optimization(ctx):
+    return _dlg["win"]
+
+
+def _close_drive_optimization(ctx):
+    try:
+        dlg = _dlg.pop("win", None)
+        if dlg is not None:
+            sp.dismiss_dialog(ctx, root=dlg)
+    finally:
+        sp.close(ctx)
+
+
+DRIVE_OPT_ENV = list(ENVIRONMENT_LISTS) + [
+    {"className": "SysListView32"},
+]
 
 
 def _click_card(ctx, win, name):
@@ -183,6 +235,12 @@ SCENES = [
     sp.page_scene("system-1-storage-spaces", "Storage Spaces", "ms-settings:storagesense", settle_extra=8,
                   dest_marker="Add a new Storage Pool", count=True, after_open=_open_storage_spaces,
                   root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
+    sp.page_scene("system-1-backup", "Backup options", "ms-settings:backup", count=True,
+                  after_open=_mask_backup_title, combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS,
+                  values=BACKUP_VALUES, labels=BACKUP_LABELS),
+    dict(slug="system-1-drive-optimization", label="Optimize Drives", kind="dialog", count=True,
+         open=_open_drive_optimization, root=_root_drive_optimization, close=_close_drive_optimization,
+         expand=False, environment_lists=DRIVE_OPT_ENV),
     sp.page_scene("system-1-nearby-sharing", "Nearby sharing", "ms-settings:crossdevice", marker="Nearby sharing",
                   count=True, combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-multitasking", "Multitasking", "ms-settings:multitasking", marker="Snap windows",

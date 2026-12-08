@@ -36,6 +36,8 @@ IDENTITY = list(sp.IDENTITY) + [
     ({"automationIdPrefix": "SWD", "name": "Printer properties"}, "printer-properties"),
     ({"automationIdPrefix": "SWD", "name": "Printing preferences"}, "printing-preferences"),
     ({"automationIdPrefix": "SWD", "name": "Hardware properties"}, "hardware-properties"),
+    ({"automationIdPrefix": "SWD", "name": "Rename"}, "rename-printer"),
+    ({"automationIdPrefix": "SWD", "name": "Pause"}, "pause-printer"),
 ]
 ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_Devices_InputDeviceList_SettingsListItemsRepeater"},
