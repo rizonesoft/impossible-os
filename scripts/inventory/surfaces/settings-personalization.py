@@ -45,6 +45,15 @@ ENVIRONMENT_LISTS = [
     {"controlType": "List", "className": "ListView", "automationId": "", "name": ""},
 ]
 
+DESKTOP_ICON_USER_SPEC = {
+    "controlType": "ListItem",
+    "parentClassName": "SysListView32",
+    "notNames": ("This PC", "Network", "Recycle Bin (full)", "Recycle Bin (empty)"),
+}
+DESKTOP_ICONS_IDENTITY = list(IDENTITY) + [(DESKTOP_ICON_USER_SPEC, "user-files-icon")]
+DESKTOP_ICONS_VALUES = list(VALUES) + [DESKTOP_ICON_USER_SPEC]
+DESKTOP_ICONS_LABELS = list(LABELS) + [(DESKTOP_ICON_USER_SPEC, "User's Files")]
+
 SUGGESTED_GRID_ID = "SystemSettings_Personalize_Color_SuggestedColors_EntityItemColorGrid"
 _m = {}
 _combos = {}
@@ -102,7 +111,8 @@ SCENES = [
     sp.page_scene("personalization-themes", "Themes", "ms-settings:themes", root_id=None, marker="Current theme"),
     dict(slug="personalization-desktop-icons-dialog", label="Desktop Icon Settings", kind="dialog",
          open=lambda ctx: _open_classic_dialog(ctx, "desk.cpl,,0", "Desktop Icon Settings"),
-         root=_root_classic_dialog, close=_close_classic_dialog, expand=False),
+         root=_root_classic_dialog, close=_close_classic_dialog, expand=False,
+         identity=DESKTOP_ICONS_IDENTITY, values=DESKTOP_ICONS_VALUES, labels=DESKTOP_ICONS_LABELS),
     sp.page_scene("personalization-lockscreen", "Lock screen", "ms-settings:lockscreen",
                   marker="Personalize your lock screen", combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     dict(slug="personalization-screen-saver-dialog", label="Screen Saver Settings", kind="dialog",

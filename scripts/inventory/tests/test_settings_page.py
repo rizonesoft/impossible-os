@@ -891,6 +891,96 @@ class TestSettingsPageHelpers(unittest.TestCase):
             self.assertNotIn("thinkpad", json.dumps(about_b.records).lower())
             model_rec = next(r for r in about_a.records if r["id"].endswith(".device-model"))
             self.assertEqual(model_rec["label"], "Device model")
+
+            # 19. Desktop Icon Settings neutralizes the local username across accounts, and dual-display Taskbar excludes tray apps.
+            def _desktop_icons_tree(username):
+                return {
+                    "name": "Desktop Icon Settings",
+                    "controlType": "Window",
+                    "bounds": [0, 0, 400, 450],
+                    "children": [
+                        {
+                            "name": "",
+                            "controlType": "List",
+                            "automationId": "30068",
+                            "className": "SysListView32",
+                            "bounds": [20, 170, 350, 160],
+                            "children": [
+                                {"name": "This PC", "controlType": "ListItem", "bounds": [30, 175, 70, 50]},
+                                {"name": username, "controlType": "ListItem", "bounds": [105, 175, 70, 50]},
+                                {"name": "Network", "controlType": "ListItem", "bounds": [180, 175, 70, 50]},
+                            ],
+                        },
+                    ],
+                }
+
+            icons_a = core_mod.walk(
+                core_mod.FixtureElement(_desktop_icons_tree("ref")),
+                surface="settings",
+                build="26300.9974",
+                profile="fhd-100",
+                session="console",
+                root_slug="personalization-desktop-icons-dialog",
+                root_label="Desktop Icon Settings",
+                root_kind="dialog",
+                identity=pers_mod.DESKTOP_ICONS_IDENTITY,
+                values=pers_mod.DESKTOP_ICONS_VALUES,
+                labels=pers_mod.DESKTOP_ICONS_LABELS,
+                expand=False,
+            )
+            icons_b = core_mod.walk(
+                core_mod.FixtureElement(_desktop_icons_tree("alice")),
+                surface="settings",
+                build="26300.9974",
+                profile="fhd-100",
+                session="console",
+                root_slug="personalization-desktop-icons-dialog",
+                root_label="Desktop Icon Settings",
+                root_kind="dialog",
+                identity=pers_mod.DESKTOP_ICONS_IDENTITY,
+                values=pers_mod.DESKTOP_ICONS_VALUES,
+                labels=pers_mod.DESKTOP_ICONS_LABELS,
+                expand=False,
+            )
+            self.assertEqual([r["id"] for r in icons_a.records], [r["id"] for r in icons_b.records])
+            self.assertEqual([r["label"] for r in icons_a.records], [r["label"] for r in icons_b.records])
+            self.assertNotIn("alice", json.dumps(icons_b.records).lower())
+            self.assertIn(
+                "win11.settings.personalization-desktop-icons-dialog.syslistview32.user-files-icon",
+                [r["id"] for r in icons_a.records],
+            )
+            dual_mod = _load("test_dual_tray", INVENTORY_DIR / "surfaces" / "settings-system-1-dual.py")
+            tray_tree = {
+                "name": "Taskbar",
+                "controlType": "Pane",
+                "bounds": [0, 0, 1200, 800],
+                "children": [
+                    {
+                        "name": "",
+                        "controlType": "List",
+                        "className": "ListView",
+                        "bounds": [20, 200, 800, 120],
+                        "children": [
+                            {"name": "Microsoft OneDrive", "controlType": "ListItem", "bounds": [20, 210, 780, 50]},
+                        ],
+                    },
+                ],
+            }
+            dual_cap = core_mod.walk(
+                core_mod.FixtureElement(tray_tree),
+                surface="settings",
+                build="26300.9974",
+                profile="dual-100-150",
+                session="console",
+                root_slug="taskbar-behaviors-dual",
+                root_label="Taskbar behaviors with multiple displays",
+                root_kind="page",
+                environment_lists=dual_mod.ENVIRONMENT_LISTS,
+                labels=dual_mod.LABELS,
+                expand=False,
+            )
+            self.assertNotIn("onedrive", json.dumps(dual_cap.records).lower())
+            self.assertEqual(dual_cap.records[-1]["label"], "Other system tray icons list")
         finally:
             settings_page.user32 = orig_user32
             settings_page.time.sleep = orig_sleep

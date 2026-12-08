@@ -243,6 +243,8 @@ def matches(element, spec, parent=None):
             return words[:len(want)] == want
         if k == "notName":
             return fields["name"] != v
+        if k == "notNames":
+            return fields["name"] not in v
         return fields[k] == v
     return all(one(k, v) for k, v in spec.items())
 

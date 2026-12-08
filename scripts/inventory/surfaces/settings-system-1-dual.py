@@ -11,12 +11,17 @@ import settings_page as sp
 
 SURFACE = "settings"
 HOSTS = sp.HOSTS
-LABELS = list(sp.LABELS)
+LABELS = list(sp.LABELS) + [
+    ({"controlType": "List", "className": "ListView", "automationId": "", "name": ""}, "Other system tray icons list"),
+]
 VALUES = list(sp.VALUES)
 IDENTITY = list(sp.IDENTITY)
 ENVIRONMENT_LISTS = [
     # Physical monitor selector whose items vary by connected hardware.
     {"automationId": "SystemSettings_Display_AdvancedDisplaySettingsTargetSelectionAllTargets_ComboBox"},
+    # Installed tray-app list on Taskbar behaviors (shared with settings-personalization.py).
+    {"automationId": "SystemSettings_DesktopTaskbar_SystemTrayAppList_ListView"},
+    {"controlType": "List", "className": "ListView", "automationId": "", "name": ""},
 ]
 
 _combos = {}
