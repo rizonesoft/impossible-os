@@ -69,6 +69,7 @@ BASE_REF = "refs/integrator/base"
 
 
 GATE_STARTED = "integrator-gate-started"   # the sandboxed shell's first line, just before it becomes the hook
+GATE_START_SECS = 60                       # for the sandbox to start that shell; the hook then has PUSH_SECS
 REBUILDS = "rebuilds.json"      # per handoff: the rebuilds its batch spent, until that batch pushes or gives up
 
 
@@ -183,22 +184,27 @@ def _group_gone(pgid: int, grace: float) -> bool:
         time.sleep(0.02)
 
 
-def run_capped(argv: list[str], cwd: Path, timeout: float, cap: int = TOOL_OUTPUT_CAP) -> subprocess.CompletedProcess:
+def run_capped(argv: list[str], cwd: Path, timeout: float, cap: int = TOOL_OUTPUT_CAP,
+               ready: bytes = b"", ready_secs: float = 0.0) -> subprocess.CompletedProcess:
     """Run `argv` in its own process group, its stdout and stderr read as they come and kept to `cap` bytes:
-    past `timeout` (TimeoutExpired) or `cap` (ToolFlood) the whole group is stopped. stdout holds both streams."""
+    past `timeout` (TimeoutExpired) or `cap` (ToolFlood) the whole group is stopped. stdout holds both streams.
+    With `ready`, the output must begin with it within `ready_secs` (a launcher that stalls is stopped then);
+    `timeout` still bounds the whole run."""
     proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             start_new_session=True)  # LIFECYCLE-WAIVER: stopped with its group on any exit
     out = bytearray()
     end = time.monotonic() + timeout
+    started = end if not ready else min(end, time.monotonic() + ready_secs)
     fd = proc.stdout.fileno()
     os.set_blocking(fd, False)
     try:
         with selectors.DefaultSelector() as sel:
             sel.register(fd, selectors.EVENT_READ)
             while True:
-                left = end - time.monotonic()
+                limit = end if not ready or out.startswith(ready) else started
+                left = limit - time.monotonic()
                 if left <= 0:
-                    raise subprocess.TimeoutExpired(argv, timeout)
+                    raise subprocess.TimeoutExpired(argv, timeout if limit == end else ready_secs)
                 if not sel.select(min(left, STOP_POLL * 5)):
                     continue
                 chunk = os.read(fd, 1 << 16)
@@ -1584,7 +1590,10 @@ class Live(Cycle):
         """Record `tries` for these handoffs (None clears them), durably and before anything that could stop."""
         d = self._rebuilds()
         keys = {str(i) for i in ids}
-        new = {k: v for k, v in d.items() if k not in keys} | ({k: tries for k in keys} if tries else {})
+        # Only handoffs still ready or integrating keep a count: a landed or rejected one never rebuilds again, so
+        # the record stays as small as the live queue and can never outgrow its own read bound.
+        live = {i for i, h in read_handoffs(self.repo).items() if h.get("state") in ("ready", "integrating")}
+        new = {k: v for k, v in d.items() if k not in keys and k in live} | ({k: tries for k in keys} if tries else {})
         if new == d and (self.state / REBUILDS).exists() == bool(new):
             return
         if not new:
@@ -2117,6 +2126,7 @@ ROLLBACK_TRIES = 3          # rollback pushes rebuilt on a newer tip
 CI_GRACE = 180              # seconds a workflow may take to show a run on the pushed commit (ci-wait's default)
 HELD = "held"               # held/<handoff>.json: a member whose outcome on main is not decided yet
 GATE_TAIL = 4000                             # the bytes of a gate refusal the journal keeps
+GATE_LOGS_KEPT = 20                          # full gate transcripts kept beside the journal
 HOLD = "hold.json"          # a journal held for a person: no new batch starts until it is decided
 LOCK_POLL = 1.0
 LANDED_PHASES = ("pushing", "pushed", "rolling-back", "rolled-back")
@@ -2158,12 +2168,26 @@ def fetch_published(repo: Path) -> str:
     return tip
 
 
-def stamp_marks(text: str, section: str) -> tuple | None:
-    """What the stamp of section `section` changes, read from a TODO: its implementation-order box and its
-    `Verified:` and `Quality reviewed:` lines. None when the document cannot be read structurally."""
+def order_rows(text: str) -> list | None:
+    """The TODO's implementation-order rows, None when the document cannot be read structurally."""
     _, tg = _todo_readers()
     try:
-        rows = [r for r in tg.extract_implementation_order(text) if r.get("n") == int(section)]
+        return tg.extract_implementation_order(text)
+    except (tg._cs.UnclosedDocument, ValueError):
+        return None
+
+
+def stamp_marks(text: str, section: str, rows: list | None | bool = False) -> tuple | None:
+    """What the stamp of section `section` changes, read from a TODO: its implementation-order box and its
+    `Verified:` and `Quality reviewed:` lines. None when the document cannot be read structurally. `rows`:
+    the document's order_rows when the caller already has them (False: read them here)."""
+    _, tg = _todo_readers()
+    if rows is False:
+        rows = order_rows(text)
+    if rows is None:
+        return None
+    try:
+        rows = [r for r in rows if r.get("n") == int(section)]
         bounds = section_bounds(text, section)
         if len(rows) != 1 or bounds is None:
             return None
@@ -2228,6 +2252,9 @@ def _member_undone(repo: Path, picks: list[str], tip: str) -> bool:
         return False
 
 
+_UNREAD = object()         # GitHubCI.rerun's `before` when the caller did not read the attempt
+
+
 class GitHubCI:
     """CI on a commit, read with ci-wait's own verdict, and a cancelled run's re-run."""
 
@@ -2255,10 +2282,11 @@ class GitHubCI:
         except (ValueError, TypeError):
             return None
 
-    def rerun(self, run_id: int, before: int | None = None) -> bool:
+    def rerun(self, run_id: int, before: int | None | object = _UNREAD) -> bool:
         """Whether GitHub took a re-run of `run_id`; an answer that was lost is read from the run's attempt,
-        compared with `before`, the attempt the caller read before the request (read here when not given)."""
-        if before is None:
+        compared with `before`, the attempt the caller read before the request (read here only when not given:
+        a given None is an attempt that could not be read, and asking again would only wait again)."""
+        if before is _UNREAD:
             before = self._attempt(run_id)
         r = self.mod._run(["gh", "run", "rerun", str(run_id)], self.repo)
         if r.returncode == 0:
@@ -2335,10 +2363,11 @@ class Lander(Live):
         cycle's members (a commit's bytes never change)."""
         cache = self.__dict__.setdefault("_marks_cache", {})
         if (rev, todo) not in cache:
-            cache[(rev, todo)] = (_blob(self.repo, rev, todo).decode("utf-8", "replace"), {})
-        text, by_section = cache[(rev, todo)]
+            text = _blob(self.repo, rev, todo).decode("utf-8", "replace")
+            cache[(rev, todo)] = (text, order_rows(text), {})      # the order table parsed once per revision
+        text, rows, by_section = cache[(rev, todo)]
         if section not in by_section:
-            by_section[section] = stamp_marks(text, section)
+            by_section[section] = stamp_marks(text, section, rows)
         return by_section[section]
 
     def outcome(self, h: dict, j: dict, tip: str) -> tuple[str, str]:
@@ -2452,7 +2481,8 @@ class Lander(Live):
             argv = check_env() + box + ["sh", "-c", f'echo {GATE_STARTED}; exec "$1" origin "" < "$2"', "sh",
                                         str(pre), name]
             try:
-                r = run_capped(argv, self.wt, PUSH_SECS)
+                r = run_capped(argv, self.wt, PUSH_SECS, ready=f"{GATE_STARTED}\n".encode(),
+                               ready_secs=GATE_START_SECS)
             except (subprocess.TimeoutExpired, ToolUnsettled) as exc:
                 # A gate that never settles is the candidate's refusal, not a crash: run again it would hold
                 # every later batch for the same hour, every cycle. Only once the hook started (the marker): a
@@ -2538,9 +2568,14 @@ class Lander(Live):
     def _gate_log(self, out: str) -> str:
         """A gate's refusal for the journal: the full transcript goes to a file beside it, the journal keeps a
         bounded tail and that file's name (a transcript may exceed the journal's own size limit)."""
+        if len(out) <= GATE_TAIL:
+            return out                             # fits the journal: no file
         path = self.state / f"pre-push-refused-{self.attempt}.log"
         path.write_text(out)
-        return f"{out[-GATE_TAIL:]} (full output: {path.name})" if len(out) > GATE_TAIL else out
+        old = sorted(self.state.glob("pre-push-refused-*.log"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for stale in old[GATE_LOGS_KEPT:]:         # the newest are kept; a rejection names its own file
+            stale.unlink(missing_ok=True)
+        return f"{out[-GATE_TAIL:]} (full output: {path.name})"
 
     def _return(self, j: dict) -> dict:
         """The batch goes back without being published: the gates refused it, or main moved under it. Journaled

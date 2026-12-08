@@ -924,6 +924,8 @@ Section 19 (Integration checks follow the paths a batch touches) reached its rev
 - [x] A gate whose sandbox never starts the hook leaves the batch built; an undecided recheck records its reason (round pass)
 - [x] The rebuild record is read nonblocking and bounded, and refused unless every count is one the writer emits (round pass)
 - [x] A candidate's budget is its own handoffs'; a gate launcher that stalls before the hook leaves the batch built (round pass)
+- [x] A gate's sandbox has its own start deadline; the rebuild record keeps only ready or integrating handoffs (performance pass)
+- [x] One table parse per TODO revision, no second attempt read for a rerun, gate transcripts only when they overflow and kept to 20 (performance pass)
 
 ## 25. The integrator names a red batch's culprit and starts with the lanes
 

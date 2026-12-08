@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -700,10 +701,13 @@ def test_completion_reads_a_todo_once_per_commit_for_every_member_section(landin
         reads.append((rev, path))
         return real(repo, rev, path)
     monkeypatch.setattr(integrate, "_blob", counted)
+    parses, real_rows = [], integrate.order_rows
+    monkeypatch.setattr(integrate, "order_rows", lambda text: (parses.append(1), real_rows(text))[1])
     tip = origin_main(landing)
     first = [lan._marks(tip, SCHED, s) for s in ("1", "2", "1")]
+    assert reads == [(tip, SCHED)] and len(parses) == 1          # one read and one table parse per revision
     expected = integrate.stamp_marks(real(landing["primary"], tip, SCHED).decode(), "1")
-    assert reads == [(tip, SCHED)] and first[0] == first[2] == expected
+    assert first[0] == first[2] == expected
 
 
 def test_a_rerun_request_carries_the_attempt_read_before_it(landing):
@@ -848,11 +852,14 @@ def test_a_stop_before_a_rebuilds_first_journal_keeps_its_count(landing, monkeyp
 
 
 def test_another_batch_built_first_keeps_a_handoffs_rebuild_count(landing):
-    worker(landing, "lane-1", "int k(void) { return 7; }\n", "ob1")
+    first = worker(landing, "lane-1", "int k(void) { return 7; }\n", "ob1")
+    waiting = worker(landing, "lane-2", "int u(void) { return 2; }\n", "ob2")
     landing["state_i"].mkdir(parents=True, exist_ok=True)
-    (landing["state_i"] / integrate.REBUILDS).write_text(json.dumps({"someone-else": 2}))
-    assert lander(landing, FakeCI()).land(ready(landing))["pushed"]     # built, pushed, its own count cleared
-    assert json.loads((landing["state_i"] / integrate.REBUILDS).read_text()) == {"someone-else": 2}
+    (landing["state_i"] / integrate.REBUILDS).write_text(json.dumps({waiting: 2, "landed-long-ago": 1}))
+    lan = lander(landing, FakeCI())
+    lan.select = lambda ready: [h for h in ready if h["id"] == first]   # the other handoff waits its turn
+    assert lan.land(ready(landing))["pushed"]     # built, pushed, its own count cleared, a finished one pruned
+    assert json.loads((landing["state_i"] / integrate.REBUILDS).read_text()) == {waiting: 2}
 
 
 def test_a_host_git_timeout_before_the_gate_leaves_the_batch_to_push_again(landing, monkeypatch):
@@ -912,11 +919,13 @@ def test_a_replayed_return_makes_the_same_rebuild_decision(landing, monkeypatch)
 
 
 def test_a_push_clears_only_the_candidates_own_rebuild_counts(landing):
+    a = worker(landing, "lane-1", "int k(void) { return 7; }\n", "pc1")
+    b = worker(landing, "lane-2", "int u(void) { return 2; }\n", "pc2")
     lan = lander(landing, FakeCI())
     landing["state_i"].mkdir(parents=True, exist_ok=True)
-    (landing["state_i"] / integrate.REBUILDS).write_text(json.dumps({"a": 2, "b": 1}))
-    lan._clear_pushed({"members": [{"id": "a"}, {"id": "b"}], "landing": ["b"]})   # a was left out of it
-    assert json.loads((landing["state_i"] / integrate.REBUILDS).read_text()) == {"a": 2}
+    (landing["state_i"] / integrate.REBUILDS).write_text(json.dumps({a: 2, b: 1}))
+    lan._clear_pushed({"members": [{"id": a}, {"id": b}], "landing": [b]})   # a was left out of it
+    assert json.loads((landing["state_i"] / integrate.REBUILDS).read_text()) == {a: 2}
 
 
 def test_an_unreadable_rebuild_record_is_refused_not_reset(landing):
@@ -998,7 +1007,7 @@ def test_a_member_left_out_of_the_candidate_takes_its_spent_rebuilds_with_it(lan
 def test_a_gate_launcher_that_stalls_before_the_hook_leaves_the_batch_built(landing, monkeypatch):
     (landing["stamp_hooks"] / "pre-push").write_text("#!/bin/sh\nexit 0\n")
     (landing["stamp_hooks"] / "pre-push").chmod(0o755)
-    monkeypatch.setattr(integrate, "PUSH_SECS", 2)
+    monkeypatch.setattr(integrate, "GATE_START_SECS", 2)    # the hook itself keeps the fixture's minute
     hid = worker(landing, "lane-1", "int k(void) { return 7; }\n", "st1")
     lander(landing, FakeCI()).build(ready(landing))
     stalled = lander(landing, FakeCI())
@@ -1006,6 +1015,37 @@ def test_a_gate_launcher_that_stalls_before_the_hook_leaves_the_batch_built(land
     stall.write_text("#!/bin/sh\nexec sleep 30\n")
     stall.chmod(0o755)
     stalled.sandbox = [str(stall)]                    # the launcher never reaches the shell that prints the marker
+    t0 = time.monotonic()
     with pytest.raises(integrate.Refused, match="did not start"):
         stalled.land(ready(landing))
+    assert time.monotonic() - t0 < 30                 # the push lock is let go at the start deadline
     assert journal(landing)["phase"] == "built" and handoffs(landing)[hid]["state"] == "integrating"
+
+
+def test_a_rerun_with_an_unreadable_attempt_does_not_read_it_again(tmp_path):
+    ci = integrate.GitHubCI(tmp_path)
+    calls = []
+
+    def fake_run(argv, repo):
+        calls.append(argv[:3])
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    ci.mod._run = fake_run
+    ci._attempt = lambda rid: (calls.append(["attempt"]), None)[1]
+    assert ci.rerun(41, None) is True
+    assert calls == [["gh", "run", "rerun"]]
+
+
+def test_a_short_gate_refusal_writes_no_transcript_and_old_ones_are_bounded(landing):
+    lan = lander(landing, FakeCI())
+    landing["state_i"].mkdir(parents=True, exist_ok=True)
+    lan.attempt = "a-short"
+    assert lan._gate_log("refused: one line") == "refused: one line"
+    assert not list(landing["state_i"].glob("pre-push-refused-*.log"))
+    for i in range(integrate.GATE_LOGS_KEPT + 5):
+        lan.attempt = f"a-{i:03d}"
+        lan._gate_log("x" * (integrate.GATE_TAIL + 1))
+        p = landing["state_i"] / f"pre-push-refused-a-{i:03d}.log"
+        os.utime(p, (1_000_000 + i, 1_000_000 + i))
+    kept = sorted(p.name for p in landing["state_i"].glob("pre-push-refused-*.log"))
+    newest = f"pre-push-refused-a-{integrate.GATE_LOGS_KEPT + 4:03d}.log"
+    assert len(kept) == integrate.GATE_LOGS_KEPT and kept[-1] == newest
