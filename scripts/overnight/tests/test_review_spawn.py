@@ -1365,7 +1365,7 @@ def test_attribution_blames_each_candidate_path_once_and_stops_when_out_of_time(
 def test_the_cap_sort_runs_under_one_deadline_and_restores_it(monkeypatch):
     seen = []
     monkeypatch.setattr(rs.review_gates, "exit_context", lambda *a: "")
-    monkeypatch.setattr(rs.review_gates, "classify", lambda d, r, a, deadline, context: seen.append(
+    monkeypatch.setattr(rs.review_gates, "classify", lambda d, r, a, deadline, context, log_as=None: seen.append(
         (deadline, rs.review_gates._GATE_DEADLINE)) or None)
     rs.review_gates._GATE_DEADLINE = None
     f = [("x", "P2", "round", "abc", "", "")]

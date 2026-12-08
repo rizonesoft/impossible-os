@@ -916,9 +916,11 @@ def exit_context(root, todo, section, read=None):
     return out
 
 
-def classify(findings, root, ask=None, deadline=None, context=()):
+def classify(findings, root, ask=None, deadline=None, context=(), log_as=None):
     """Each finding with its `verdict` and `reason` added, or None when the judge gave no valid answer (the stop
-    then has no end: every finding is filed, never dropped unjudged). `context` is exit_context()."""
+    then has no end: every finding is filed, never dropped unjudged). `context` is exit_context(). The request is
+    the spiral detector's (its replay and the judge's cache key); `log_as` names the use the call is counted under
+    when another use is the one deciding (the cap's smart exit)."""
     if not findings:
         return []
     # Each finding is shown whole (title and a bounded body), in batches that fit one excerpt, and each answer is
@@ -945,7 +947,8 @@ def classify(findings, root, ask=None, deadline=None, context=()):
         try:
             answer = (ask or mechanics.ask)("spiral-detector", EXIT_QUESTION,
                                             [mechanics.excerpt("open-findings", text)] + list(context), EXIT_SCHEMA,
-                                            root=root, accept=accept, deadline=deadline)
+                                            root=root, accept=accept, deadline=deadline,
+                                            **({"log_as": log_as} if log_as else {}))
         except Exception as exc:  # noqa: BLE001  fail-direction: no verdict files every finding
             print("review_gates: the stop's findings could not be sorted (%s)" % exc, file=sys.stderr)
             return None

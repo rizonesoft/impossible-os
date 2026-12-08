@@ -44,7 +44,7 @@ DEFAULT_TIMEOUT = 420          # the judge's own API limit is 300 s, its subscri
 EXCERPT_CHARS = 6000           # below the judge's 8000-character excerpt limit
 MAX_EXCERPTS = 40
 USES = ("one-pass", "design-gate", "spiral-detector", "smart-exit", "review-scope", "duplicate-section",
-        "park-matcher", "loop-detect", "narrow-scope")
+        "park-matcher", "loop-detect", "narrow-scope", "pre-read", "culprit")
 EXIT_OK, EXIT_SWITCHED = 0, 3
 KEYS = ("mechanics", "integrator")
 # A use's key and provider order, most preferred first (the judge falls over to the next pair when one fails).
@@ -185,7 +185,8 @@ def _judge_missing(judge: str, root=None, deadline: float | None = None) -> None
     """A judge that is configured but not there is a broken setting, not "off": every use silently falls back
     (2026-12-06 to 2026-12-08, after Conclave-SDK moved the judge into its private overlay). Say so on stderr
     each call, and tell the operator once a day per path. The note shares the caller's budget: with none left it
-    is neither sent nor stamped, so a later call sends it."""
+    is neither sent nor stamped, and a note helio did not take (a timeout, an error) is not stamped either, so a
+    later call sends it."""
     print(f"mechanics: the configured judge {judge} does not exist; every use keeps its plain behaviour until "
           f"{LOCAL_TOML} (or CONCLAVE_JUDGE) names the judge again", file=sys.stderr)
     stamp = _root(root) / MISSING_STAMP
@@ -199,8 +200,9 @@ def _judge_missing(judge: str, root=None, deadline: float | None = None) -> None
     left = 20.0 if deadline is None else min(20.0, deadline - time.monotonic())
     if left <= 0:
         return
-    _tell_operator(f"mechanics judge: the configured judge {judge} does not exist; every use is falling back",
-                   timeout=left)
+    if not _tell_operator(f"mechanics judge: the configured judge {judge} does not exist; every use is falling "
+                          "back", timeout=left):
+        return
     try:
         stamp.parent.mkdir(parents=True, exist_ok=True)
         stamp.write_text(json.dumps({"judge": judge, "at": now}), encoding="utf-8")
@@ -211,17 +213,49 @@ def _judge_missing(judge: str, root=None, deadline: float | None = None) -> None
 TELL_ARGV = ["helio", "tell", "impossible/main"]   # `helio tell <to> <subject> < body`: a heads-up
 
 
-def _tell_operator(line: str, timeout: float = 20) -> None:
+def _tell_operator(line: str, timeout: float = 20) -> bool:
     """One Heliograph heads-up to the operator's session. Best effort: the line is made safe for an argument (no
     NUL, no control characters, at most 300 characters), it is both subject and body (helio refuses an empty
-    body), it is keyed so a repeat sends nothing new, and no failure reaches the caller. (Until 2026-12-08 this
-    called `helio send`, a verb Heliograph never had, so no note was ever delivered and nothing said so.)"""
+    body), it is keyed so a repeat sends nothing new, and no failure reaches the caller. True when helio took the
+    note (exit 0). (Until 2026-12-08 this called `helio send`, a verb Heliograph never had, so no note was ever
+    delivered and nothing said so.)"""
     line = "".join(c if c.isprintable() else " " for c in line)[:300]
     try:
-        subprocess.run([*TELL_ARGV, line, "--key", "mechanics:" + line, "--"], input=line.encode("utf-8"),
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout, check=False)
+        return subprocess.run([*TELL_ARGV, line, "--key", "mechanics:" + line, "--"], input=line.encode("utf-8"),
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout,
+                              check=False).returncode == 0
     except (OSError, subprocess.SubprocessError, ValueError):  # fail-direction: an unsent note loses nothing
-        pass
+        return False
+
+
+class _TagLines:
+    """The judge's protocol lines (`judge: served by ...`, `judge: daily spend cap reached ...`) wherever they fall in
+    its standard error: the 4 KB excerpt keeps only the start, and a tag printed after long diagnostics must still
+    be read. Bounded: a line is kept only when it starts with the tag prefix and fits, and at most TAG_KEEP lines."""
+    PREFIX, LINE_MAX, TAG_KEEP = b"judge: ", 512, 16
+
+    def __init__(self):
+        self.partial, self.lines = bytearray(), []
+        self.skipping = False                    # inside an overlong line: drop it up to its newline
+
+    def feed(self, chunk: bytes) -> None:
+        parts = chunk.split(b"\n")
+        for i, part in enumerate(parts):
+            last = i == len(parts) - 1
+            if not self.skipping:
+                self.partial += part
+                if len(self.partial) > self.LINE_MAX:
+                    self.partial.clear()
+                    self.skipping = True
+            if not last:                         # a newline ends the line
+                if not self.skipping and self.partial.startswith(self.PREFIX):
+                    self.lines = (self.lines + [bytes(self.partial)])[-self.TAG_KEEP:]
+                self.partial.clear()
+                self.skipping = False
+
+    def text(self) -> str:
+        last = [bytes(self.partial)] if not self.skipping and self.partial.startswith(self.PREFIX) else []
+        return "".join("\n" + line.decode("utf-8", "replace") for line in self.lines + last)
 
 
 def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadline: float | None = None):
@@ -274,6 +308,7 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadli
     sel, result, exit_fd = None, None, None
     try:
         out, err, pending = bytearray(), bytearray(), memoryview(request)
+        tags = _TagLines()
         sel = selectors.DefaultSelector()
         # The judge's exit is one of the events waited on (a pidfd, where there is one), so it wakes the wait at
         # once even while a worker it started holds every pipe open and no EOF can come.
@@ -320,8 +355,10 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadli
                     if len(out) > OUTPUT_LIMIT:
                         failed = True        # more than any answer: never read a prefix as the answer
                         break
-                elif len(err) < 4096:
-                    err += chunk[:4096 - len(err)]
+                else:
+                    tags.feed(chunk)
+                    if len(err) < 4096:
+                        err += chunk[:4096 - len(err)]
             if failed:
                 break
             if proc.poll() is not None and any(k.fileobj != exit_fd for k in sel.get_map().values()):
@@ -346,8 +383,10 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadli
                             if len(out) > OUTPUT_LIMIT:
                                 failed = True
                                 break
-                        elif len(err) < 4096:
-                            err += chunk[:4096 - len(err)]
+                        else:
+                            tags.feed(chunk)
+                            if len(err) < 4096:
+                                err += chunk[:4096 - len(err)]
                 break
         if not failed and not got:
             # The pipes are closed; the exit counts only if it is seen inside the budget (each wait is capped at
@@ -357,7 +396,7 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadli
             while not got:
                 if proc.poll() is not None:
                     if time.monotonic() <= end:
-                        result = (proc.returncode, bytes(out), err.decode("utf-8", "replace"))
+                        result = (proc.returncode, bytes(out), err.decode("utf-8", "replace") + tags.text())
                     break
                 left = end - time.monotonic()
                 if left <= 0:
@@ -419,7 +458,7 @@ def _log_judge(use: str, outcome: str, served: str, shape: str, root=None) -> No
 
 def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeout: int = DEFAULT_TIMEOUT,
         environ=None, model: str | None = None, accept=None, deadline: float | None = None,
-        providers: list | None = None):
+        providers: list | None = None, log_as: str | None = None):
     """The judge's answer as an Answer (a dict), or None on any failure (the caller falls back). `accept(answer)` is
     the use's check of the WHOLE answer against what it asked (indices inside the request, one entry per item, names
     that are not blank); False makes the answer a failure exactly like a failed call, so no caller ever acts on part
@@ -427,7 +466,8 @@ def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeou
     runs past it. `providers` fixes the provider list (the replay harness pins one pair); otherwise a routed use
     sends only the pairs its replay passed on, or its whole order while it acts on none. Every call that reaches the
     judge adds one line to the decision log: served (with the pair), capped (the judge's daily spend cap) or
-    failed. An approved-shape answer whose pair is no longer approved when it returns is dropped (unapproved)."""
+    failed. An approved-shape answer whose pair is no longer approved when it returns is dropped (unapproved).
+    `log_as` counts the call under another use than the one asked (a use deciding on another use's request)."""
     why = check_request(use, question, evidence, schema, root)
     if why:
         raise ValueError("mechanics request refused: " + why)
@@ -462,21 +502,21 @@ def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeou
     ran = _run_judge([sys.executable, judge, use], json.dumps(request).encode("utf-8"), str(_root(root)), env,
                      timeout, deadline=deadline)
     if ran is None:
-        _log_judge(use, "failed", "", shape, root)
+        _log_judge(log_as or use, "failed", "", shape, root)
         return None
     rc, data, note = ran
     found = SERVED_RE.search(note)
     served = found.group(1) if found else ""
     answer = _read_answer(rc, data, schema, accept)
     if answer is None:
-        _log_judge(use, "capped" if CAPPED_RE.search(note) else "failed", served, shape, root)
+        _log_judge(log_as or use, "capped" if CAPPED_RE.search(note) else "failed", served, shape, root)
         return None
     if shape == "approved" and served not in approved_pairs(use, root):
         # The pair was withdrawn while the judge answered, or the judge did not say who answered: the use acts
         # only on a pair its replay passed on, so the answer is dropped and the caller keeps its behaviour.
-        _log_judge(use, "unapproved", served, shape, root)
+        _log_judge(log_as or use, "unapproved", served, shape, root)
         return None
-    _log_judge(use, "served", served, shape, root)
+    _log_judge(log_as or use, "served", served, shape, root)
     answer = Answer(answer, served, shape)
     if rc == EXIT_SWITCHED:
         # The note shares the caller's budget: with no time left it is skipped, and the valid answer still returns.

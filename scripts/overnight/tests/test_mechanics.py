@@ -94,7 +94,7 @@ def test_exit_3_is_an_answer_and_tells_the_operator(tmp_path, monkeypatch):
     root = setup(tmp_path, 'print(json.dumps({"verdict": "no"})); print("judge: switched", file=sys.stderr); sys.exit(3)',
                  monkeypatch)
     told = []
-    monkeypatch.setattr(m, "_tell_operator", lambda line, timeout=20: told.append((line, timeout)))
+    monkeypatch.setattr(m, "_tell_operator", lambda line, timeout=20: told.append((line, timeout)) or True)
     assert ask(root) == {"verdict": "no"}
     assert told and "switched" in told[0][0]
 
@@ -103,7 +103,7 @@ def test_the_fallback_note_shares_the_callers_budget(tmp_path, monkeypatch):
     root = setup(tmp_path, 'print(json.dumps({"verdict": "no"})); print("judge: switched", file=sys.stderr); sys.exit(3)',
                  monkeypatch)
     told = []
-    monkeypatch.setattr(m, "_tell_operator", lambda line, timeout=20: told.append(timeout))
+    monkeypatch.setattr(m, "_tell_operator", lambda line, timeout=20: told.append(timeout) or True)
     soon = time.monotonic() + 5
     assert m.ask("loop-detect", "q", [m.excerpt("e", "x")], SCHEMA, root=root, deadline=soon) == {"verdict": "no"}
     assert told and told[0] <= 5
@@ -125,7 +125,7 @@ def test_no_judge_path_means_off(tmp_path, monkeypatch):
 def test_a_configured_judge_that_is_missing_is_reported_not_read_as_off(tmp_path, monkeypatch, capsys):
     """2026-12-06: the judge moved and the configured path pointed at nothing; every use fell back unseen."""
     told = []
-    monkeypatch.setattr(m, "_tell_operator", lambda line, timeout=20: told.append(line))
+    monkeypatch.setattr(m, "_tell_operator", lambda line, timeout=20: told.append(line) or True)
     gone = str(tmp_path / "moved" / "judge.py")
     monkeypatch.setenv("CONCLAVE_JUDGE", gone)
     for _ in range(2):
@@ -142,7 +142,7 @@ def test_the_missing_judge_note_stays_inside_the_callers_deadline(tmp_path, monk
     """A gate with under a second left must not wait the note's 20 s: the note gets what is left of the caller's
     budget, and with none left it is not sent and not stamped, so a later call still sends it."""
     told = []
-    monkeypatch.setattr(m, "_tell_operator", lambda line, timeout=20: told.append(timeout))
+    monkeypatch.setattr(m, "_tell_operator", lambda line, timeout=20: told.append(timeout) or True)
     monkeypatch.setenv("CONCLAVE_JUDGE", str(tmp_path / "moved" / "judge.py"))
     assert ask(tmp_path, deadline=time.monotonic() - 1) is None
     assert told == [] and not (tmp_path / m.MISSING_STAMP).exists()
@@ -150,13 +150,36 @@ def test_the_missing_judge_note_stays_inside_the_callers_deadline(tmp_path, monk
     assert len(told) == 1 and 0 < told[0] <= 2
 
 
+def test_a_missing_judge_note_helio_did_not_take_is_sent_again(tmp_path, monkeypatch):
+    """A note that timed out or that helio refused is not stamped: the next call, with time to spare, sends it."""
+    told, took = [], [False, True]
+    monkeypatch.setattr(m, "_tell_operator", lambda line, timeout=20: told.append(timeout) or took.pop(0))
+    monkeypatch.setenv("CONCLAVE_JUDGE", str(tmp_path / "moved" / "judge.py"))
+    assert ask(tmp_path, deadline=time.monotonic() + 0.5) is None
+    assert len(told) == 1 and not (tmp_path / m.MISSING_STAMP).exists()
+    assert ask(tmp_path) is None
+    assert len(told) == 2 and (tmp_path / m.MISSING_STAMP).exists()
+    assert ask(tmp_path) is None and len(told) == 2           # delivered once: the stamp now holds for the day
+
+
+def test_the_operator_note_reports_whether_helio_took_it(monkeypatch):
+    monkeypatch.setattr(m.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 2))
+    assert m._tell_operator("x") is False
+
+    def late(argv, **kw):
+        raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+    monkeypatch.setattr(m.subprocess, "run", late)
+    assert m._tell_operator("x") is False
+
+
 def test_the_operator_note_uses_a_verb_heliograph_has(tmp_path, monkeypatch):
     """`helio send` never existed, so every note vanished. The real CLI's help must list the verb the note uses,
     and the call carries the subject as an argument, a dedupe key and the same text as its body."""
     import shutil
     calls, real_run = [], subprocess.run
-    monkeypatch.setattr(m.subprocess, "run", lambda argv, **kw: calls.append((argv, kw)))
-    m._tell_operator("judge moved\x00 to the fallback")
+    monkeypatch.setattr(m.subprocess, "run",
+                        lambda argv, **kw: calls.append((argv, kw)) or subprocess.CompletedProcess(argv, 0))
+    assert m._tell_operator("judge moved\x00 to the fallback")
     argv, kw = calls[0]
     assert argv[:3] == ["helio", "tell", "impossible/main"] and argv[3] == "judge moved  to the fallback"
     assert argv[4:6] == ["--key", "mechanics:judge moved  to the fallback"] and argv[-1] == "--"
@@ -638,3 +661,74 @@ def test_a_pinned_replay_that_never_reached_its_pair_does_not_pass(tmp_path, mon
     assert m.approved_pairs("loop-detect", tmp_path) == set()
     with pytest.raises(SystemExit):
         _replay(tmp_path, monkeypatch, serving(SONNET), _asks_once, "--provider", "openai/o3")
+
+
+def test_the_integrator_uses_ask_with_their_own_key_and_order(tmp_path, monkeypatch):
+    """The production routes, not a stand-in: pre-read and culprit are real uses, asked with the integrator key."""
+    root = setup(tmp_path, serving(SONNET), monkeypatch)
+    for use, order in (("pre-read", ["google/gemini-4-neon", "openai/gpt-6.2-astra", SONNET]),
+                       ("culprit", ["anthropic/claude-opus-5-5", "openai/gpt-6.2-astra"])):
+        answer = m.ask(use, "q", [m.excerpt("diff", "x")], SCHEMA, root=root)
+        req = requests(root)[-1]
+        assert req["key"] == "integrator" and req["use"] == use
+        assert ["%s/%s" % (p["provider"], p["model"]) for p in req["providers"]] == order
+        assert answer.shape == "report" and not m.decide(use, "merge", root=root, answer=answer)
+        assert use in m.status(root)
+
+
+def test_a_serving_tag_after_long_diagnostics_is_still_read(tmp_path, monkeypatch):
+    """The stderr excerpt keeps 4 KB; a tag printed after more than that, and split across writes, still counts."""
+    noisy = ('sys.stderr.write("w" * 9000 + "\\n"); sys.stderr.flush()\n'
+             'sys.stderr.write("judge: served by anthr"); sys.stderr.flush(); time.sleep(0.05)\n'
+             'sys.stderr.write("opic/claude-sonnet-5-5 (api)\\n"); sys.stderr.flush()\n'
+             'print(json.dumps({"verdict": "yes"}))\n')
+    root = setup(tmp_path, noisy, monkeypatch)
+    assert ask(root).served == SONNET
+    capped = ('sys.stderr.write("w" * 9000 + "\\n")\n'
+              'sys.stderr.write("judge: daily spend cap reached ($8.00)\\n"); sys.exit(1)\n')
+    setup(tmp_path, capped, monkeypatch)
+    assert ask(root) is None and judge_lines(root)[-1]["judge"] == "capped"
+
+
+def test_tag_lines_are_bounded():
+    t = m._TagLines()
+    t.feed(b"judge: " + b"x" * 2000 + b"\njudge: served by a/b (api)\n" + b"noise\n" * 10)
+    assert t.text() == "\njudge: served by a/b (api)"
+    for _ in range(100):
+        t.feed(b"judge: served by a/b (cache)\n")
+    assert len(t.lines) == m._TagLines.TAG_KEEP
+
+
+def test_a_cap_classification_is_counted_under_smart_exit(tmp_path, monkeypatch):
+    """At the cap the classification decides only the smart exit: its call is counted there, still asked as the
+    spiral detector's request (its replay and the judge's cache key)."""
+    sys.path.insert(0, str(REPO / "scripts"))
+    import review_spawn as rs
+    seen = {}
+
+    def classify(*a, **k):
+        seen.update(k)
+        return None
+    monkeypatch.setattr(rs.review_gates, "classify", classify)
+    monkeypatch.setattr(rs.review_gates, "exit_context", lambda *a, **k: ())
+    rs._cap_sort(tmp_path, None, "todo/x.md", 1, [("t", "P2", "", "", "b", "r")], None, None)
+    assert seen.get("log_as") == "smart-exit"
+    root = setup(tmp_path, serving(SONNET), monkeypatch)
+    m.ask("spiral-detector", "q", [m.excerpt("f", "x")], SCHEMA, root=root, log_as="smart-exit")
+    assert requests(root)[-1]["use"] == "spiral-detector"
+    st = m.status(root)
+    assert st["smart-exit"]["judge"] == {"served " + SONNET: 1} and "judge" not in st["spiral-detector"]
+
+
+def test_a_pair_withdrawn_between_ask_and_decide_does_not_act(tmp_path, monkeypatch):
+    routed(monkeypatch)
+    root = setup(tmp_path, serving(SONNET), monkeypatch)
+    approve(root, SONNET)
+    approve(root, GEMINI)
+    answer = ask(root)
+    assert answer.shape == "approved" and answer.served == SONNET
+    m.settle_replay("loop-detect", False, root / "ev-x.json", "{}\n", "2026-12-08", root=root, pair=SONNET)
+    assert m.approved_pairs("loop-detect", root) == {GEMINI}
+    assert not m.decide("loop-detect", "nudge", root=root, answer=answer)
+    last = [json.loads(x) for x in (root / m.REPORT_LOG).read_text().splitlines()][-1]
+    assert last["acted"] is False and last["detail"]["served_by"] == SONNET

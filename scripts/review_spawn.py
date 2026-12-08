@@ -247,7 +247,8 @@ def _cap_sort(root, manifest, todo, section, findings, ask, parent):
     dicts = [{"level": f[1], "title": f[0], "body": f"{f[4]} {f[5]}".strip()} for f in findings]
     try:
         context = review_gates.exit_context(root, todo, section)
-        sorted_ = review_gates.classify(dicts, root, ask, deadline=review_gates._GATE_DEADLINE, context=context)
+        sorted_ = review_gates.classify(dicts, root, ask, deadline=review_gates._GATE_DEADLINE, context=context,
+                                        log_as="smart-exit")
     except Exception:  # noqa: BLE001  fail-direction: an unsorted set is filed whole
         sorted_ = None
     if not sorted_:
