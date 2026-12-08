@@ -23,20 +23,28 @@ ENVIRONMENT_LISTS = [
 ]
 
 _combos = {}
+_masks = {}
+
+
+def MASK_BOXES(state, x0, y0):
+    """Return relative (x, y, w, h) rectangles to redact machine identifiers in About/Projecting shots."""
+    return [(bx - x0, by - y0, bw, bh) for bx, by, bw, bh in _masks.get(state, ())]
 
 
 SCENES = [
     sp.page_scene("system-2", "Activation", "ms-settings:activation", marker="Activation state", combos_out=_combos),
     sp.page_scene("system-2-troubleshoot", "Troubleshoot", "ms-settings:troubleshoot", combos_out=_combos),
     sp.page_scene("system-2-recovery", "Recovery", "ms-settings:recovery", marker="Reset PC", combos_out=_combos),
-    sp.page_scene("system-2-projecting", "Projecting to this PC", "ms-settings:project", combos_out=_combos),
+    sp.page_scene("system-2-projecting", "Projecting to this PC", "ms-settings:project", combos_out=_combos,
+                  mask_out=_masks),
     sp.page_scene("system-2-remote-desktop", "Remote Desktop", "ms-settings:remotedesktop", marker="Remote Desktop",
                   combos_out=_combos),
     sp.page_scene("system-2-clipboard", "Clipboard", "ms-settings:clipboard", marker="Clipboard history",
                   combos_out=_combos),
     sp.page_scene("system-2-optional-features", "Optional features", "ms-settings:optionalfeatures",
                   combos_out=_combos),
-    sp.page_scene("system-2-about", "About", "ms-settings:about", marker="Device specifications", combos_out=_combos),
+    sp.page_scene("system-2-about", "About", "ms-settings:about", marker="Device specifications", combos_out=_combos,
+                  mask_out=_masks),
     sp.page_scene("system-2-developers", "For developers", "ms-settings:developers", combos_out=_combos),
 ]
 

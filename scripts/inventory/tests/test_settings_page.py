@@ -204,6 +204,49 @@ class TestSettingsPageHelpers(unittest.TestCase):
             with self.assertRaises(core.Incomplete):
                 settings_page.read_enabled_combo_choices(SceneCtx([bad_win]), bad_win)
             self.assertIn("esc", keys_sent)
+
+            # 6. Intermediate scroll viewport: a ComboBox visible ONLY at pct==50 survives scroll_to_end.
+            scroll_pct = {"v": 0.0}
+            mid_combo = FakeEl(
+                name="Mid-page option",
+                aid="MidCombo",
+                ct="ComboBox",
+                kids=[FakeEl(name="Alpha", ct="ListItem"), FakeEl(name="Beta", ct="ListItem")],
+            )
+
+            class ScrollEl(FakeEl):
+                def children(self):
+                    return [mid_combo] if 40.0 <= scroll_pct["v"] <= 60.0 else []
+
+            scroll_root = ScrollEl(name="Content")
+            orig_scroll = settings_page._try_scroll_percent
+            try:
+                def fake_scroll(_el, pct, com_error=None):
+                    scroll_pct["v"] = float(pct)
+                    return True
+
+                settings_page._try_scroll_percent = fake_scroll
+                collected = settings_page.scroll_to_end(
+                    SceneCtx([scroll_root]),
+                    scroll_root,
+                    expand=False,
+                    steps=4,
+                    return_to_top=True,
+                    collect_combos=True,
+                )
+            finally:
+                settings_page._try_scroll_percent = orig_scroll
+            self.assertEqual(scroll_pct["v"], 0.0)
+            self.assertEqual(collected, [("MidCombo", "Mid-page option", ["Alpha", "Beta"])])
+
+            # 7. capture-ui.mask_rgb redacts the target rectangle and leaves outside pixels untouched.
+            cap_ui = _load("capture_ui_test", INVENTORY_DIR / "capture-ui.py")
+            raw_rgb = bytes([10, 20, 30] * (4 * 4))
+            masked = cap_ui.mask_rgb(raw_rgb, 4, 4, [(1, 1, 2, 2)], colour=(243, 243, 243))
+            self.assertEqual(masked[0:3], bytes([10, 20, 30]))
+            self.assertEqual(masked[(1 * 4 + 1) * 3:(1 * 4 + 1) * 3 + 3], bytes([243, 243, 243]))
+            self.assertEqual(masked[(2 * 4 + 2) * 3:(2 * 4 + 2) * 3 + 3], bytes([243, 243, 243]))
+            self.assertEqual(masked[(3 * 4 + 3) * 3:(3 * 4 + 3) * 3 + 3], bytes([10, 20, 30]))
         finally:
             settings_page.user32 = orig_user32
             settings_page.time.sleep = orig_sleep

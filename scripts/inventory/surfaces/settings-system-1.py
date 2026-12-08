@@ -38,6 +38,13 @@ ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_DisksAndVolumes_ListView"},
 ]
 
+# Hardware/environment device selectors whose choices are machine-specific rather than fixed enums.
+DEVICE_COMBO_IDS = (
+    "SystemSettings_Display_AdvancedDisplaySettingsTargetSelectionAllTargets_ComboBox",
+    "SystemSettings_Audio_OutputList_ComboBox",
+    "SystemSettings_Audio_InputList_ComboBox",
+)
+
 _combos = {}
 
 
@@ -76,12 +83,13 @@ SCENES = [
                   combos_out=_combos),
     sp.page_scene("system-1-display-advanced", "Advanced display", "ms-settings:display", marker="Brightness & color",
                   count=True, after_open=_open_advanced_display, root_fn=lambda ctx, _s: sp.content(ctx),
-                  combos_out=_combos),
+                  combos_out=_combos, skip_combo_ids=DEVICE_COMBO_IDS),
     sp.page_scene("system-1-graphics", "Graphics", "ms-settings:display-advancedgraphics", marker="Default settings",
-                  count=True, combos_out=_combos),
-    sp.page_scene("system-1-sound", "Sound", "ms-settings:sound", marker="Output", count=True, combos_out=_combos),
+                  count=True, combos_out=_combos, skip_combo_ids=DEVICE_COMBO_IDS),
+    sp.page_scene("system-1-sound", "Sound", "ms-settings:sound", marker="Output", count=True, combos_out=_combos,
+                  skip_combo_ids=DEVICE_COMBO_IDS),
     sp.page_scene("system-1-volume-mixer", "Volume mixer", "ms-settings:apps-volume", marker="Volume", count=True,
-                  combos_out=_combos),
+                  combos_out=_combos, skip_combo_ids=DEVICE_COMBO_IDS),
     sp.page_scene("system-1-notifications", "Notifications", "ms-settings:notifications", marker="Notifications",
                   count=True, combos_out=_combos),
     sp.page_scene("system-1-priority-notifications", "Priority notifications", "ms-settings:notifications",

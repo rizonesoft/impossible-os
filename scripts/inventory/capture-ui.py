@@ -289,9 +289,32 @@ def screen_rgb(x, y, w, h):
         user32.ReleaseDC(None, screen)
 
 
-def grab(path, x, y, w, h):
-    """Copy a screen rectangle to a PNG."""
-    core.write_png(path, w, h, screen_rgb(x, y, w, h))
+def mask_rgb(rgb, width, height, boxes, colour=(243, 243, 243)):
+    """Fill each relative (x, y, w, h) box in an RGB byte buffer with `colour`."""
+    if not boxes:
+        return rgb
+    buf = bytearray(rgb)
+    fill = bytes(colour)
+    for bx, by, bw, bh in boxes:
+        x0 = max(0, int(bx))
+        y0 = max(0, int(by))
+        x1 = min(width, int(bx + bw))
+        y1 = min(height, int(by + bh))
+        if x1 <= x0 or y1 <= y0:
+            continue
+        row = fill * (x1 - x0)
+        for row_y in range(y0, y1):
+            start = (row_y * width + x0) * 3
+            buf[start:start + len(row)] = row
+    return bytes(buf)
+
+
+def grab(path, x, y, w, h, mask_boxes=()):
+    """Copy a screen rectangle to a PNG, masking any redacted relative boxes."""
+    rgb = screen_rgb(x, y, w, h)
+    if mask_boxes:
+        rgb = mask_rgb(rgb, w, h, mask_boxes)
+    core.write_png(path, w, h, rgb)
 
 
 # ------------------------------------------------------------- the tree --
@@ -768,7 +791,9 @@ def main(argv=None):
         # clipped to the screen, which is all a screenshot can show.
         x0, y0, x1, y1 = core.clip_box(boxes, screen_box())
         name = f"{state}.{args.profile}.png"
-        grab(str(shots / name), x0, y0, x1 - x0, y1 - y0)
+        mask_fn = getattr(mod, "MASK_BOXES", None)
+        masks = mask_fn(state, x0, y0) if callable(mask_fn) else ()
+        grab(str(shots / name), x0, y0, x1 - x0, y1 - y0, mask_boxes=masks)
         written.append(shots / name)
         return {"state": state, "file": name, "width": x1 - x0, "height": y1 - y0}
 

@@ -402,11 +402,26 @@ def expand_all_expanders(ctx, root, *, max_passes=MAX_EXPAND_PASSES, max_expande
     return expanded
 
 
-def scroll_to_end(ctx, scroll_el, *, expand=True, steps=8, return_to_top=True):
-    """Scroll a Settings page from top to bottom to realize cards and optionally expand expanders."""
+def _merge_combos(dest, items):
+    """Merge (key, label, opts) tuples into dest without duplicating a ComboBox key."""
+    seen = {k for k, _, _ in dest}
+    for key, label, opts in items:
+        if key not in seen:
+            seen.add(key)
+            dest.append((key, label, opts))
+
+
+def scroll_to_end(ctx, scroll_el, *, expand=True, steps=8, return_to_top=True,
+                  collect_combos=False, skip_combo_ids=()):
+    """Scroll a Settings page from top to bottom, expanding expanders and optionally
+    collecting enabled ComboBox options at every viewport stop so intermediate-only
+    controls are never lost when returning to the top."""
     com_error = getattr(getattr(ctx, "live", None), "COMError", None)
+    collected = []
     if expand:
         expand_all_expanders(ctx, scroll_el)
+    if collect_combos:
+        _merge_combos(collected, read_enabled_combo_choices(ctx, scroll_el, skip_ids=skip_combo_ids))
     step_count = max(1, min(int(steps), MAX_SCROLL_STEPS))
     for i in range(1, step_count + 1):
         pct = min(100.0, (100.0 * i) / step_count)
@@ -415,9 +430,12 @@ def scroll_to_end(ctx, scroll_el, *, expand=True, steps=8, return_to_top=True):
         time.sleep(SCROLL_SETTLE)
         if expand:
             expand_all_expanders(ctx, scroll_el)
+        if collect_combos:
+            _merge_combos(collected, read_enabled_combo_choices(ctx, scroll_el, skip_ids=skip_combo_ids))
     if return_to_top:
         _try_scroll_percent(scroll_el, 0.0, com_error=com_error)
         time.sleep(SCROLL_SETTLE)
+    return collected
 
 
 def scroll_to_percent(ctx, scroll_el, vertical_pct, *, expand=True):
@@ -549,9 +567,25 @@ def combo_choice_records(records, combos_by_scene, *, surface=SURFACE):
     return out
 
 
+def find_mask_boxes(ctx, root, specs=None):
+    """Return screen-space (x, y, w, h) bounding boxes of redacted value elements under root."""
+    com_error = getattr(getattr(ctx, "live", None), "COMError", None)
+    want = specs if specs is not None else [s for s, _ in MACHINE_VALUE_SPECS]
+    boxes = []
+    for el in _walk_descendants(root, com_error=com_error, max_depth=12):
+        if el.offscreen:
+            continue
+        if any(core.matches(el, s) for s in want):
+            bx, by, bw, bh = el.bounds
+            if bw > 0 and bh > 0:
+                boxes.append((bx, by, bw, bh))
+    return boxes
+
+
 def page_scene(slug, label, uri, *, rect=None, marker=None, expand_expanders=True, expand_combos=False,
                kind="page", settle_extra=0, root_id=CONTENT_ID, allow_home=False, scroll_pct=None,
-               count=False, combos_out=None, skip_combo_ids=(), after_open=None, before_close=None, root_fn=None):
+               count=False, combos_out=None, skip_combo_ids=(), mask_out=None, after_open=None,
+               before_close=None, root_fn=None):
     """Build a capture_core scene dict for one Settings page."""
     state = {}
 
@@ -559,10 +593,12 @@ def page_scene(slug, label, uri, *, rect=None, marker=None, expand_expanders=Tru
         w, c = open_uri(ctx, uri, rect=rect, marker=marker, root_id=root_id, allow_home=allow_home)
         if settle_extra > 0:
             time.sleep(settle_extra)
+        collected = []
         if scroll_pct is not None:
             scroll_to_percent(ctx, c, scroll_pct, expand=expand_expanders)
         elif expand_expanders:
-            scroll_to_end(ctx, c, expand=True)
+            collected = scroll_to_end(ctx, c, expand=True, collect_combos=(combos_out is not None),
+                                      skip_combo_ids=skip_combo_ids)
         # Reacquire after scrolling/expanding so root bounds are exact.
         w = window(ctx)
         c = ctx.find(within=w, automationId=root_id, depth=10, timeout=WAIT) if root_id else w
@@ -572,7 +608,11 @@ def page_scene(slug, label, uri, *, rect=None, marker=None, expand_expanders=Tru
             after_open(ctx, w, c)
         if combos_out is not None:
             target = root_fn(ctx, state) if root_fn is not None else c
-            combos_out[slug] = read_enabled_combo_choices(ctx, target, skip_ids=skip_combo_ids)
+            _merge_combos(collected, read_enabled_combo_choices(ctx, target, skip_ids=skip_combo_ids))
+            combos_out[slug] = collected
+        if mask_out is not None:
+            target = root_fn(ctx, state) if root_fn is not None else c
+            mask_out[slug] = find_mask_boxes(ctx, target)
 
     def _root(ctx):
         if root_fn is not None:
