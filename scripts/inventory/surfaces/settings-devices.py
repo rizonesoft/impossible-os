@@ -1,7 +1,7 @@
 """Surface module: Settings > Bluetooth & devices (category page, Add device
-dialog, Devices, Printers & scanners, Mobile devices, Cameras, Mouse, AutoPlay,
-USB, plus documented equivalent records for hardware-absent Touchpad, Pen and
-Touch).
+dialog, Devices, Printers & scanners + printer detail page, Mobile devices,
+Cameras, Mouse, AutoPlay, USB, plus documented equivalent records for
+hardware-absent Touchpad, Pen and Touch).
 
 Owner: todo/08-graphics-ui/TODO-17-win11-parity-inventory.md section 10.
 Writes docs/design/inventory/settings/devices.json:
@@ -16,25 +16,39 @@ SURFACE = "settings"
 HOSTS = sp.HOSTS
 LABELS = list(sp.LABELS)
 VALUES = list(sp.VALUES)
-IDENTITY = list(sp.IDENTITY)
+IDENTITY = list(sp.IDENTITY) + [
+    ({"automationId": "SystemSettings_Printer_Advanced_ComboBox"}, "printer-detail"),
+    ({"name": "Microsoft Print to PDF settings"}, "printer-settings"),
+    ({"automationIdPrefix": "SWD"}, "printer-action"),
+]
 ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_Devices_InputDeviceList_SettingsListItemsRepeater"},
     {"automationId": "SystemSettings_Devices_AudioDeviceList_SettingsListItemsRepeater"},
     {"automationId": "SystemSettings_Devices_OtherDeviceList_SettingsListItemsRepeater"},
-    {"automationId": "SystemSettings_Printers_ListView"},
+    {"automationId": "SystemSettings_Device_PrinterList_ListView"},
 ]
 
 _dlg = {}
 
 
 def _open_add_device_dialog(ctx):
-    w, _ = sp.open_uri(ctx, "ms-settings:bluetooth")
+    w, _ = sp.open_uri(ctx, "ms-settings:bluetooth", marker="Add device")
     btn = ctx.find(within=w, controlType="Button", name="Add device", depth=12, timeout=15)
     x, y, bw, bh = btn.bounds
     ctx.click_at(x + bw // 2, y + bh // 2)
     time.sleep(sp.SETTLE)
-    ctx.find(within=w, name="Add a device", depth=12, timeout=15)
-    _dlg["win"] = w
+    w = sp.window(ctx)
+    # Locate the modal dialog container itself rather than walking the background Settings chrome.
+    com_err = getattr(getattr(ctx, "live", None), "COMError", None)
+    dlg = next(
+        (el for el in sp._walk_descendants(w, com_error=com_err, max_depth=8)
+         if el.class_name in ("ContentDialog", "Popup") and not el.offscreen),
+        None,
+    )
+    if dlg is None:
+        ctx.find(within=w, name="Add a device", depth=12, timeout=15)
+        dlg = w
+    _dlg["win"] = dlg
 
 
 def _root_add_device_dialog(ctx):
@@ -43,28 +57,37 @@ def _root_add_device_dialog(ctx):
 
 def _close_add_device_dialog(ctx):
     try:
-        win = _dlg.pop("win", None)
-        if win is not None:
-            sp.dismiss_dialog(ctx, root=win)
+        _dlg.pop("win", None)
+        sp.dismiss_dialog(ctx)
     finally:
         sp.close(ctx)
 
 
+def _open_printer_detail(ctx, win, content):
+    el = ctx.find(within=content, name="Microsoft Print to PDF", depth=12, timeout=15)
+    x, y, w, h = el.bounds
+    ctx.click_at(x + w // 2, y + h // 2)
+    time.sleep(sp.SETTLE)
+    sp.scroll_to_end(ctx, sp.content(ctx, win=sp.window(ctx)), expand=True)
+
+
 SCENES = [
-    sp.page_scene("devices", "Bluetooth & devices", "ms-settings:bluetooth"),
+    sp.page_scene("devices", "Bluetooth & devices", "ms-settings:bluetooth", marker="Add device"),
     dict(slug="devices-add-dialog", label="Add a device dialog", kind="dialog",
          open=_open_add_device_dialog, root=_root_add_device_dialog, close=_close_add_device_dialog, expand=False),
-    sp.page_scene("devices-connected", "Devices", "ms-settings:connecteddevices"),
-    sp.page_scene("devices-printers", "Printers & scanners", "ms-settings:printers"),
+    sp.page_scene("devices-connected", "Devices", "ms-settings:connecteddevices", marker="Add device"),
+    sp.page_scene("devices-printers", "Printers & scanners", "ms-settings:printers", marker="Printer preferences"),
+    sp.page_scene("devices-printer-detail", "Printer detail", "ms-settings:printers", marker="Printer preferences",
+                  after_open=_open_printer_detail, root_fn=lambda ctx, _s: sp.content(ctx)),
     sp.page_scene("devices-mobile", "Mobile devices", "ms-settings:mobile-devices"),
     sp.page_scene("devices-cameras", "Cameras", "ms-settings:camera"),
-    sp.page_scene("devices-mouse", "Mouse", "ms-settings:mousetouchpad"),
-    sp.page_scene("devices-autoplay", "AutoPlay", "ms-settings:autoplay"),
+    sp.page_scene("devices-mouse", "Mouse", "ms-settings:mousetouchpad", marker="Primary mouse button"),
+    sp.page_scene("devices-autoplay", "AutoPlay", "ms-settings:autoplay", marker="AutoPlay"),
     sp.page_scene("devices-usb", "USB", "ms-settings:usb"),
 ]
 
-# Plan review alignment (2026-12-08): Touchpad, Pen and Touch are marked absent
-# in docs/design/inventory/expected.json (sibling: settings/devices) because no
+# Plan review alignment: Touchpad, Pen and Touch are marked absent in
+# docs/design/inventory/expected.json (sibling: settings/devices) because no
 # stand-in or build-matched host hardware can expose them. They are recorded as
 # explicit equivalent pages citing their Devices sibling, without fabricating
 # unobserved gesture menuItem records.

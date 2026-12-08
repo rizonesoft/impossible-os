@@ -1,7 +1,11 @@
-"""Surface module: Settings > Personalization (category page, Background +
-conditional Solid colour / Slideshow forms, Colours + Custom mode lists and
-accent grid metrics, Themes, Lock screen, Text input, Start + Folders, Taskbar
-with expanded Behaviours, Fonts, Device usage).
+"""Surface module: Settings > Personalization (category page, Background,
+Colors with exact suggested-colors grid dimensions, Themes, Lock screen,
+Personalization > Text input, Start + Folders, Taskbar top + scrolled Taskbar
+behaviors with fixed ComboBox choices, and Fonts).
+
+Device usage redirects to Settings Home on the offline clean VM, and Custom
+colour mode is disabled on an unactivated VM; both gates are documented rather
+than publishing fallback or Light-mode trees under those names.
 
 Owner: todo/08-graphics-ui/TODO-17-win11-parity-inventory.md section 10.
 Writes docs/design/inventory/settings/personalization.json:
@@ -20,7 +24,6 @@ LABELS = list(sp.LABELS)
 VALUES = list(sp.VALUES)
 IDENTITY = list(sp.IDENTITY) + [
     ({"automationIdPrefix": "SystemSettings_DesktopTaskbar_SystemTrayAppListItem"}, "tray-app"),
-    ({"automationId": "SystemSettings_Personalize_Theme_Gallery_CapAtSix_GridView"}, "theme-gallery"),
 ]
 ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_Fonts_ListView"},
@@ -28,66 +31,55 @@ ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_DesktopTaskbar_SystemTrayAppList_ListView"},
 ]
 
+SUGGESTED_GRID_ID = "SystemSettings_Personalize_Color_SuggestedColors_EntityItemColorGrid"
 _m = {}
+_combos = {}
 
 
-def _open_colours_custom(ctx):
-    """Select Custom mode on Personalization > Colours to expose both default mode lists."""
-    w, c = sp.open_uri(ctx, "ms-settings:colors")
-    _m["switched_custom"] = False
+def _measure_accent_grid(ctx, win, content):
+    """Measure rows and columns strictly from children of the Windows colors swatch grid."""
     com_err = getattr(getattr(ctx, "live", None), "COMError", None)
-    combo = next(
-        (el for el in sp._walk_descendants(c, com_error=com_err, max_depth=12)
-         if el.control_type == "ComboBox" and el.name == "Choose your mode"),
-        None,
-    )
-    if combo is not None and combo.enabled:
-        sp.select_combo_option(ctx, combo, "Custom")
-        _m["switched_custom"] = True
-    sp.scroll_to_end(ctx, c, expand=True)
-    # Count accent colour swatch rows and columns from captured swatch bounds.
-    swatches = [
-        el for el in sp._walk_descendants(c, com_error=com_err, max_depth=12)
-        if el.control_type in ("ListItem", "Button") and 32 <= el.bounds[2] <= 56 and 32 <= el.bounds[3] <= 56
-    ]
-    if swatches:
-        xs = sorted({round(el.bounds[0] / 8) * 8 for el in swatches})
-        ys = sorted({round(el.bounds[1] / 8) * 8 for el in swatches})
-        _m["accent_cols"] = len(xs)
-        _m["accent_rows"] = len(ys)
-    _m["colours_content"] = c
+    grid = ctx.find(within=content, automationId=SUGGESTED_GRID_ID, depth=12, timeout=15)
+    swatches = [el for el in grid.children() if el.bounds[2] > 0 and el.bounds[3] > 0]
+    if not swatches:
+        raise core.Incomplete(f"{SUGGESTED_GRID_ID} exposed no swatch children")
+    xs = sorted({el.bounds[0] for el in swatches})
+    ys = sorted({el.bounds[1] for el in swatches})
+    _m["accent_cols"] = len(xs)
+    _m["accent_rows"] = len(ys)
 
 
-def _root_colours_custom(ctx):
-    return _m.get("colours_content") or sp.content(ctx)
+def _open_text_input(ctx, win, content):
+    """Navigate from Personalization to Personalization > Text input (not Time & language > Typing)."""
+    el = ctx.find(within=win, name="Text input", depth=12, timeout=15)
+    x, y, w, h = el.bounds
+    ctx.click_at(x + w // 2, y + h // 2)
+    time.sleep(sp.SETTLE)
+    sp.scroll_to_end(ctx, sp.content(ctx, win=sp.window(ctx)), expand=True)
 
 
-def _close_colours_custom(ctx):
-    """Restore Light mode before closing when Custom mode was toggled."""
-    try:
-        if _m.pop("switched_custom", False):
-            c = sp.content(ctx)
-            combo = ctx.find(within=c, controlType="ComboBox", name="Choose your mode", depth=12, timeout=8)
-            sp.select_combo_option(ctx, combo, "Light")
-    finally:
-        _m.pop("colours_content", None)
-        sp.close(ctx)
+def _record_taskbar_behaviors_combos(ctx, win, content):
+    _combos["personalization-taskbar-behaviors"] = sp.read_enabled_combo_choices(ctx, content)
 
 
 SCENES = [
-    sp.page_scene("personalization", "Personalization", "ms-settings:personalization", root_id=None),
-    sp.page_scene("personalization-background", "Background", "ms-settings:personalization-background"),
-    sp.page_scene("personalization-colors", "Colors", "ms-settings:colors"),
-    dict(slug="personalization-colors-custom", label="Colors (Custom mode)", kind="state",
-         open=_open_colours_custom, root=_root_colours_custom, close=_close_colours_custom, expand=False),
-    sp.page_scene("personalization-themes", "Themes", "ms-settings:themes", root_id=None),
-    sp.page_scene("personalization-lockscreen", "Lock screen", "ms-settings:lockscreen"),
-    sp.page_scene("personalization-text-input", "Text input", "ms-settings:typing"),
+    sp.page_scene("personalization", "Personalization", "ms-settings:personalization", root_id=None,
+                  marker="Background"),
+    sp.page_scene("personalization-background", "Background", "ms-settings:personalization-background",
+                  marker="Personalize your background"),
+    sp.page_scene("personalization-colors", "Colors", "ms-settings:colors", marker="Choose your mode",
+                  after_open=_measure_accent_grid),
+    sp.page_scene("personalization-themes", "Themes", "ms-settings:themes", root_id=None, marker="Current theme"),
+    sp.page_scene("personalization-lockscreen", "Lock screen", "ms-settings:lockscreen",
+                  marker="Personalize your lock screen"),
+    sp.page_scene("personalization-text-input", "Text input", "ms-settings:personalization", root_id=None,
+                  marker="Text input", after_open=_open_text_input, root_fn=lambda ctx, _s: sp.content(ctx)),
     sp.page_scene("personalization-start", "Start", "ms-settings:personalization-start"),
     sp.page_scene("personalization-start-folders", "Start folders", "ms-settings:personalization-start-places"),
-    sp.page_scene("personalization-taskbar", "Taskbar", "ms-settings:taskbar"),
+    sp.page_scene("personalization-taskbar", "Taskbar", "ms-settings:taskbar", marker="Taskbar items"),
+    sp.page_scene("personalization-taskbar-behaviors", "Taskbar behaviors", "ms-settings:taskbar",
+                  marker="Taskbar behaviors", scroll_pct=100, after_open=_record_taskbar_behaviors_combos),
     sp.page_scene("personalization-fonts", "Fonts", "ms-settings:fonts", root_id=None),
-    sp.page_scene("personalization-device-usage", "Device usage", "ms-settings:personalization-deviceusage"),
 ]
 
 
@@ -101,7 +93,7 @@ def METRICS(records):
             "label": "Accent colour grid rows",
             "order": 900,
             "measure": {"value": int(_m["accent_rows"]), "unit": "count", "scaling": "fixed"},
-            "behaviour": "Number of rows in the manual accent colour swatch grid on Personalization > Colors.",
+            "behaviour": "Number of rows in SystemSettings_Personalize_Color_SuggestedColors_EntityItemColorGrid on Personalization > Colors.",
         })
     if "accent_cols" in _m:
         out.append({
@@ -111,6 +103,7 @@ def METRICS(records):
             "label": "Accent colour grid columns",
             "order": 901,
             "measure": {"value": int(_m["accent_cols"]), "unit": "count", "scaling": "fixed"},
-            "behaviour": "Number of columns in the manual accent colour swatch grid on Personalization > Colors.",
+            "behaviour": "Number of columns in SystemSettings_Personalize_Color_SuggestedColors_EntityItemColorGrid on Personalization > Colors.",
         })
+    out.extend(sp.combo_choice_records(records, _combos))
     return out

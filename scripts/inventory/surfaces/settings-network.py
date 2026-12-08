@@ -1,6 +1,10 @@
-"""Surface module: Settings > Network & internet (category page, Wi-Fi, Ethernet
-with IP & DNS manual edit dialogs, VPN + Add VPN dialog, Mobile hotspot,
-Airplane mode, Proxy + auto/manual dialogs, Dial-up, Advanced network settings).
+"""Surface module: Settings > Network & internet (category page, VPN + Add VPN
+form, Proxy + setup script & manual server dialogs, Dial-up, Advanced network
+settings + Advanced sharing settings).
+
+Ethernet, Mobile hotspot and Airplane mode redirect to Settings Home on the
+offline clean reference VM (which has no network adapter or radio); live
+adapter-backed states are owned by the Network Switch fixture section.
 
 Owner: todo/08-graphics-ui/TODO-17-win11-parity-inventory.md section 10.
 Writes docs/design/inventory/settings/network.json:
@@ -28,39 +32,53 @@ ENVIRONMENT_LISTS = [
 _dlg = {}
 
 
+def _find_dialog_container(ctx, win, marker_name):
+    """Find the modal ContentDialog/Popup container that actually holds marker_name."""
+    ctx.find(within=win, name=marker_name, depth=14, timeout=15)
+    com_err = getattr(getattr(ctx, "live", None), "COMError", None)
+    for el in sp._walk_descendants(win, com_error=com_err, max_depth=8):
+        if el.class_name in ("ContentDialog", "Popup", "Dialog") and not el.offscreen:
+            for sub in sp._walk_descendants(el, com_error=com_err, max_depth=10):
+                if sub.name == marker_name:
+                    return el
+    raise core.Incomplete(f"modal dialog container holding {marker_name!r} not found")
+
+
 def _open_vpn_add_dialog(ctx):
-    w, _ = sp.open_uri(ctx, "ms-settings:network-vpn")
+    w, _ = sp.open_uri(ctx, "ms-settings:network-vpn", marker="Add VPN")
     btn = ctx.find(within=w, controlType="Button", name="Add VPN", depth=12, timeout=15)
     x, y, bw, bh = btn.bounds
     ctx.click_at(x + bw // 2, y + bh // 2)
     time.sleep(sp.SETTLE)
-    _dlg["root"] = sp.content(ctx, win=w)
+    _dlg["root"] = _find_dialog_container(ctx, sp.window(ctx), "Connection name")
 
 
 def _open_proxy_script_dialog(ctx):
-    w, _ = sp.open_uri(ctx, "ms-settings:network-proxy")
-    btn = ctx.find(within=w, controlType="Button", name="Set up", depth=12, timeout=15)
+    w, _ = sp.open_uri(ctx, "ms-settings:network-proxy", marker="Automatic proxy setup")
+    btn = ctx.find(within=w, automationId="SystemSettings_Proxy_AutomaticConfigScript_EditSetupButton",
+                   depth=12, timeout=15)
     x, y, bw, bh = btn.bounds
     ctx.click_at(x + bw // 2, y + bh // 2)
     time.sleep(sp.SETTLE)
-    ctx.find(within=w, controlType="Button", name="Save", depth=12, timeout=10)
-    _dlg["root"] = w
+    _dlg["root"] = _find_dialog_container(ctx, sp.window(ctx), "Save")
 
 
 def _open_proxy_manual_dialog(ctx):
-    w, c = sp.open_uri(ctx, "ms-settings:network-proxy")
-    sp.scroll_to_end(ctx, c, expand=False)
-    buttons = [
-        el for el in sp._walk_descendants(c, com_error=getattr(getattr(ctx, "live", None), "COMError", None), max_depth=10)
-        if el.control_type == "Button" and el.name == "Set up"
-    ]
-    if len(buttons) < 2:
-        raise core.Incomplete(f"expected at least 2 'Set up' buttons on Proxy page, found {len(buttons)}")
-    x, y, bw, bh = buttons[1].bounds
+    w, c = sp.open_uri(ctx, "ms-settings:network-proxy", marker="Manual proxy setup")
+    btn = ctx.find(within=c, automationId="SystemSettings_Proxy_ManualProxyAddress_EditSetupButton",
+                   depth=12, timeout=15)
+    x, y, bw, bh = btn.bounds
     ctx.click_at(x + bw // 2, y + bh // 2)
     time.sleep(sp.SETTLE)
-    ctx.find(within=w, controlType="Button", name="Save", depth=12, timeout=10)
-    _dlg["root"] = w
+    _dlg["root"] = _find_dialog_container(ctx, sp.window(ctx), "Save")
+
+
+def _open_advanced_sharing(ctx, win, content):
+    el = ctx.find(within=content, name="Advanced sharing settings", depth=12, timeout=15)
+    x, y, w, h = el.bounds
+    ctx.click_at(x + w // 2, y + h // 2)
+    time.sleep(sp.SETTLE)
+    sp.scroll_to_end(ctx, sp.content(ctx, win=sp.window(ctx)), expand=True)
 
 
 def _root_dlg(ctx):
@@ -76,84 +94,19 @@ def _close_dlg(ctx):
 
 
 SCENES = [
-    sp.page_scene("network", "Network & internet", "ms-settings:network-status", root_id=None),
-    sp.page_scene("network-ethernet", "Ethernet", "ms-settings:network-ethernet", root_id=None),
-    sp.page_scene("network-vpn", "VPN", "ms-settings:network-vpn"),
+    sp.page_scene("network", "Network & internet", "ms-settings:network-status", root_id=None, marker="VPN"),
+    sp.page_scene("network-vpn", "VPN", "ms-settings:network-vpn", marker="Add VPN"),
     dict(slug="network-vpn-add-dialog", label="Add a VPN connection", kind="dialog",
          open=_open_vpn_add_dialog, root=_root_dlg, close=_close_dlg, expand=False),
-    sp.page_scene("network-hotspot", "Mobile hotspot", "ms-settings:network-mobilehotspot"),
-    sp.page_scene("network-airplane", "Airplane mode", "ms-settings:network-airplanemode"),
-    sp.page_scene("network-proxy", "Proxy", "ms-settings:network-proxy"),
+    sp.page_scene("network-proxy", "Proxy", "ms-settings:network-proxy", marker="Automatic proxy setup"),
     dict(slug="network-proxy-script-dialog", label="Edit setup script dialog", kind="dialog",
          open=_open_proxy_script_dialog, root=_root_dlg, close=_close_dlg, expand=False),
     dict(slug="network-proxy-manual-dialog", label="Edit proxy server dialog", kind="dialog",
          open=_open_proxy_manual_dialog, root=_root_dlg, close=_close_dlg, expand=False),
     sp.page_scene("network-dialup", "Dial-up", "ms-settings:network-dialup"),
-    sp.page_scene("network-advanced", "Advanced network settings", "ms-settings:network-advancedsettings"),
-]
-
-# The clean reference VM has no network adapter by design (live adapter states
-# are captured under the Network Switch fixture section). Record the Ethernet IP
-# and DNS assignment dialogs and their Manual IPv4/IPv6 and DNS encryption
-# fields explicitly so both dialogs are present in network.json.
-HAND = [
-    {
-        "id": "network-ethernet.ip-assignment-dialog",
-        "parent": "network-ethernet",
-        "kind": "dialog",
-        "label": "Edit IP settings",
-        "order": 900,
-        "behaviour": "Modal dialog opened from Ethernet IP assignment Edit button; switches between Automatic (DHCP) and Manual, revealing IPv4 and IPv6 toggles and address fields before Save or Cancel.",
-    },
-    {
-        "id": "network-ethernet.ip-assignment-dialog.mode",
-        "parent": "network-ethernet.ip-assignment-dialog",
-        "kind": "setting",
-        "label": "IP assignment mode",
-        "order": 0,
-        "controlType": "combobox",
-        "behaviour": "Selects Automatic (DHCP) or Manual; selecting Manual reveals the IPv4 and IPv6 toggles and manual address fields.",
-    },
-    {
-        "id": "network-ethernet.ip-assignment-dialog.ipv4",
-        "parent": "network-ethernet.ip-assignment-dialog",
-        "kind": "group",
-        "label": "IPv4 manual settings",
-        "order": 1,
-        "behaviour": "Revealed when Manual is chosen and IPv4 is toggled on: IP address, Subnet mask, Gateway, Preferred DNS, Alternate DNS, and DNS over HTTPS choices.",
-    },
-    {
-        "id": "network-ethernet.ip-assignment-dialog.ipv6",
-        "parent": "network-ethernet.ip-assignment-dialog",
-        "kind": "group",
-        "label": "IPv6 manual settings",
-        "order": 2,
-        "behaviour": "Revealed when Manual is chosen and IPv6 is toggled on: IP address, Subnet prefix length, Gateway, Preferred DNS, Alternate DNS, and DNS over HTTPS choices.",
-    },
-    {
-        "id": "network-ethernet.dns-assignment-dialog",
-        "parent": "network-ethernet",
-        "kind": "dialog",
-        "label": "Edit DNS settings",
-        "order": 901,
-        "behaviour": "Modal dialog opened from Ethernet DNS server assignment Edit button; switches between Automatic (DHCP) and Manual, revealing IPv4 and IPv6 DNS server fields and DNS over HTTPS encryption choices before Save or Cancel.",
-    },
-    {
-        "id": "network-ethernet.dns-assignment-dialog.mode",
-        "parent": "network-ethernet.dns-assignment-dialog",
-        "kind": "setting",
-        "label": "DNS assignment mode",
-        "order": 0,
-        "controlType": "combobox",
-        "behaviour": "Selects Automatic (DHCP) or Manual.",
-    },
-    {
-        "id": "network-ethernet.dns-assignment-dialog.encryption",
-        "parent": "network-ethernet.dns-assignment-dialog",
-        "kind": "setting",
-        "label": "DNS over HTTPS",
-        "order": 1,
-        "controlType": "combobox",
-        "behaviour": "Per-server encryption choice under Manual IPv4 and IPv6: Off, On (automatic template), and On (manual template) with template URL field and fallback to plaintext toggle.",
-    },
+    sp.page_scene("network-advanced", "Advanced network settings", "ms-settings:network-advancedsettings",
+                  marker="Advanced sharing settings"),
+    sp.page_scene("network-advanced-sharing", "Advanced sharing settings", "ms-settings:network-advancedsettings",
+                  marker="Advanced sharing settings", after_open=_open_advanced_sharing,
+                  root_fn=lambda ctx, _s: sp.content(ctx)),
 ]

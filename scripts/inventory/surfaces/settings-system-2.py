@@ -1,6 +1,7 @@
 """Surface module: Settings > System, Part 2 (Activation, Troubleshoot, Recovery
 with Reset this PC wizard pages, Projecting to this PC, Remote Desktop,
-Clipboard, Optional features, About, For developers / Advanced).
+Clipboard, Optional features + history, About with redacted machine IDs, For
+developers / Advanced with fixed-choice ComboBox options).
 
 Owner: todo/08-graphics-ui/TODO-17-win11-parity-inventory.md section 10.
 Writes docs/design/inventory/settings/system-2.json:
@@ -13,7 +14,6 @@ SURFACE = "settings"
 HOSTS = sp.HOSTS
 LABELS = list(sp.LABELS)
 VALUES = list(sp.VALUES) + [
-    {"automationIdPrefix": "SystemSettings_About_"},
     {"automationIdPrefix": "SystemSettings_Activation_"},
 ]
 IDENTITY = list(sp.IDENTITY)
@@ -22,17 +22,29 @@ ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_Troubleshoot_Other_ListView"},
 ]
 
+_combos = {}
+
+
+def _record_dev_combos(ctx, win, content):
+    _combos["system-2-developers"] = sp.read_enabled_combo_choices(ctx, content)
+
+
 SCENES = [
-    sp.page_scene("system-2", "Activation", "ms-settings:activation"),
+    sp.page_scene("system-2", "Activation", "ms-settings:activation", marker="Activation state"),
     sp.page_scene("system-2-troubleshoot", "Troubleshoot", "ms-settings:troubleshoot"),
-    sp.page_scene("system-2-recovery", "Recovery", "ms-settings:recovery"),
+    sp.page_scene("system-2-recovery", "Recovery", "ms-settings:recovery", marker="Reset PC"),
     sp.page_scene("system-2-projecting", "Projecting to this PC", "ms-settings:project"),
-    sp.page_scene("system-2-remote-desktop", "Remote Desktop", "ms-settings:remotedesktop"),
-    sp.page_scene("system-2-clipboard", "Clipboard", "ms-settings:clipboard"),
+    sp.page_scene("system-2-remote-desktop", "Remote Desktop", "ms-settings:remotedesktop", marker="Remote Desktop"),
+    sp.page_scene("system-2-clipboard", "Clipboard", "ms-settings:clipboard", marker="Clipboard history"),
     sp.page_scene("system-2-optional-features", "Optional features", "ms-settings:optionalfeatures"),
-    sp.page_scene("system-2-about", "About", "ms-settings:about"),
-    sp.page_scene("system-2-developers", "For developers", "ms-settings:developers"),
+    sp.page_scene("system-2-about", "About", "ms-settings:about", marker="Device specifications"),
+    sp.page_scene("system-2-developers", "For developers", "ms-settings:developers", after_open=_record_dev_combos),
 ]
+
+
+def METRICS(records):
+    return sp.combo_choice_records(records, _combos)
+
 
 # Reset this PC launches systemreset.exe behind UAC elevation (secure desktop,
 # unreachable by UI Automation; recovery-side first page is captured in

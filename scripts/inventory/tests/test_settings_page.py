@@ -63,14 +63,109 @@ class TestSettingsPageHelpers(unittest.TestCase):
         self.assertEqual(missing, [], f"Section 10 pages not in settings/baseline.json: {missing}")
 
     def test_page_scene_contract(self):
-        scene = settings_page.page_scene("display", "Display", "display")
+        scene = settings_page.page_scene("display", "Display", "display", count=True)
         self.assertEqual(scene["slug"], "display")
         self.assertEqual(scene["label"], "Display")
         self.assertEqual(scene["kind"], "page")
+        self.assertTrue(scene["count"])
         self.assertTrue(callable(scene["open"]))
         self.assertTrue(callable(scene["root"]))
         self.assertTrue(callable(scene["close"]))
         self.assertFalse(scene["expand"])
+
+    def test_stateful_walker_rejects_home_redirect_and_com_failure(self):
+        core = settings_page.core
+
+        class FakeCOMError(RuntimeError):
+            pass
+
+        class FakeEl:
+            def __init__(self, *, name="", aid="", cls="", ct="Group", bounds=(0, 0, 100, 40),
+                         offscreen=False, enabled=True, kids=(), fail_children=False):
+                self.name = name
+                self.automation_id = aid
+                self.class_name = cls
+                self.control_type = ct
+                self.bounds = bounds
+                self.offscreen = offscreen
+                self.enabled = enabled
+                self._kids = list(kids)
+                self._fail = fail_children
+                self.el = type("Raw", (), {"CurrentNativeWindowHandle": 42})()
+
+            def children(self):
+                if self._fail:
+                    raise FakeCOMError("provider disconnected")
+                return list(self._kids)
+
+        # 1. _walk_descendants must raise core.Incomplete on COMError, never return empty.
+        broken = FakeEl(name="Root", fail_children=True)
+        with self.assertRaises(core.Incomplete):
+            list(settings_page._walk_descendants(broken, com_error=FakeCOMError))
+
+        # 2. _has_home_redirect detects Home-exclusive controls (not Personalization's shared theme gallery).
+        home_win = FakeEl(name="Settings", kids=[
+            FakeEl(aid="SystemSettings_Home_RecommendedSettings_EntryList_ItemsControl", bounds=(0, 0, 200, 120)),
+        ])
+        self.assertTrue(settings_page._has_home_redirect(home_win, com_error=FakeCOMError))
+
+        pers_win = FakeEl(name="Settings", kids=[
+            FakeEl(aid="SystemSettings_Personalize_Theme_Gallery_CapAtSix_GridView", bounds=(0, 0, 200, 120)),
+        ])
+        self.assertFalse(settings_page._has_home_redirect(pers_win, com_error=FakeCOMError))
+
+        # 3. select_combo_option refuses a disabled ComboBox instead of silently succeeding.
+        disabled_combo = FakeEl(name="Choose your mode", ct="ComboBox", enabled=False)
+        with self.assertRaises(core.Incomplete):
+            settings_page.select_combo_option(object(), disabled_combo, "Custom")
+
+        # 4. open_uri rejects a Home redirect for a non-Home URI and reacquires post-place window.
+        class FakeCtx:
+            live = type("Live", (), {"COMError": FakeCOMError})()
+
+            def __init__(self, wins):
+                self._wins = list(wins)
+                self.calls = 0
+
+            def powershell(self, _cmd):
+                return ""
+
+            def click_at(self, _x, _y):
+                pass
+
+            def find_window(self, **_kw):
+                idx = min(self.calls, len(self._wins) - 1)
+                self.calls += 1
+                return self._wins[idx]
+
+            def find(self, within=None, **_kw):
+                return within
+
+        orig_user32 = settings_page.user32
+        orig_sleep = settings_page.time.sleep
+        try:
+            settings_page.user32 = type(
+                "U32", (),
+                {"ShowWindow": staticmethod(lambda *a: True),
+                 "SetWindowPos": staticmethod(lambda *a: True),
+                 "SetForegroundWindow": staticmethod(lambda *a: True)},
+            )()
+            settings_page.time.sleep = lambda _s: None
+
+            # Home redirect raises core.Incomplete
+            ctx_redir = FakeCtx([home_win, home_win])
+            with self.assertRaises(core.Incomplete):
+                settings_page.open_uri(ctx_redir, "ms-settings:network-ethernet", root_id=None)
+
+            # Successful navigation reacquires post-place bounds
+            stale = FakeEl(name="Settings", bounds=(0, 0, 1920, 1080), kids=[FakeEl(name="Display")])
+            resized = FakeEl(name="Settings", bounds=(240, 100, 720, 820), kids=[FakeEl(name="Display")])
+            ctx_ok = FakeCtx([stale, resized, resized])
+            w_out, _ = settings_page.open_uri(ctx_ok, "ms-settings:display", rect=(240, 100, 720, 820), root_id=None)
+            self.assertEqual(w_out.bounds, (240, 100, 720, 820))
+        finally:
+            settings_page.user32 = orig_user32
+            settings_page.time.sleep = orig_sleep
 
     def test_all_settings_surface_modules_import_and_author_cleanly(self):
         core = _load("capture_core", INVENTORY_DIR / "capture_core.py")

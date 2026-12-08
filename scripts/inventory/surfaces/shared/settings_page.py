@@ -5,12 +5,12 @@ Staged automatically into the guest alongside every surface module by
 capture.py (surfaces/shared/) and added to sys.path by capture-ui.py.
 
 Opens a Settings page by its ms-settings: deep-link URI, places the window
-deterministically (maximized on fhd-100 by default, or at a caller-supplied
-rectangle for narrow-layout scenes), scrolls ItemsControlScrollViewer to
-realize virtualized cards, expands collapsible settings expanders, and closes
-Settings cleanly between scenes. Pure helpers (URI normalization, baseline
-page classification, expander/combo state-transition helpers) are tested on
-Linux without Windows present.
+deterministically and reacquires the live window so bounds are never stale,
+verifies destination identity (rejecting silent redirects to Home), scrolls
+ItemsControlScrollViewer to realize virtualized cards (failing on COM errors
+rather than treating failed reads as empty subtrees), expands collapsible
+settings expanders, optionally collects enabled fixed-choice ComboBox options
+as menuItem records, and closes Settings cleanly between scenes.
 """
 import ctypes
 import re
@@ -21,10 +21,11 @@ import capture_core as core
 SURFACE = "settings"
 SPEC = {"className": "ApplicationFrameWindow", "name": "Settings"}
 CONTENT_ID = "ItemsControlScrollViewer"
+BREADCRUMB_ID = "PermanentNavigationViewBreadcrumbBar"
 ACCOUNT_ID = "UserProfileControlButton"
 NAV_BACK_ID = "NavigationViewBackButton"
 NAV_TOGGLE_ID = "TogglePaneButton"
-SEARCH_BOX_ID = "SearchBox"
+SEARCH_BOX_ID = "CommandSearchTextBox"
 SW_MAXIMIZE = 3
 SW_RESTORE = 9
 WM_CLOSE = 0x0010
@@ -67,7 +68,20 @@ HOSTS = [
     {"className": "ContentPresenter"},
 ]
 
-# Common unnamed elements in Windows 11 Settings XAML.
+# Machine-specific value elements on About and Home that must never leak into labels or IDs.
+MACHINE_VALUE_SPECS = [
+    ({"automationId": "SystemSettings_PCSystem_GetPCName_ValueTextBlock"}, "Device name value"),
+    ({"automationId": "SystemSettings_PCSystem_RenamePC_EntityItem"}, "Device name card"),
+    ({"automationId": "SystemSettings_Continuum_GetPCName_ValueTextBlock"}, "Device name value"),
+    ({"automationId": "SystemSettings_PCSystem_ProcessorStatus_ValueTextBlock"}, "Processor value"),
+    ({"automationId": "SystemSettings_PCSystem_InstalledRamStatus_ValueTextBlock"}, "Installed RAM value"),
+    ({"automationId": "SystemSettings_PCSystem_SQMID_ValueTextBlock"}, "Device ID value"),
+    ({"automationId": "SystemSettings_PCSystem_ProductIdStatus_ValueTextBlock"}, "Product ID value"),
+    ({"automationId": "SystemSettings_PCSystem_SystemTypeStatus_ValueTextBlock"}, "System type value"),
+    ({"automationId": "SystemSettings_PCSystem_PenAndTouchStatus_ValueTextBlock"}, "Pen and touch value"),
+]
+
+# Common unnamed or value-bearing elements in Windows 11 Settings XAML.
 LABELS = [
     ({"automationId": CONTENT_ID}, "Page content"),
     ({"automationId": ACCOUNT_ID}, "Account"),
@@ -75,22 +89,22 @@ LABELS = [
     ({"automationId": NAV_TOGGLE_ID}, "Open Navigation"),
     ({"className": "ExpanderToggleButton"}, "Show more settings"),
     ({"controlType": "Image", "className": "Image"}, "Icon"),
-]
+] + list(MACHINE_VALUE_SPECS)
 
 # Live or machine-specific elements whose text must never leak into IDs or labels.
 VALUES = [
     {"automationId": ACCOUNT_ID},
     {"automationId": "SystemSettings_Device_DiscoverableAs_DiscoverableAsTextBlock"},
     {"automationIdPrefix": "SystemSettings_PCSystem_DeviceName"},
-    {"automationIdPrefix": "SystemSettings_About_"},
     {"className": "TextBlock", "namePrefix": "\u200e"},
-]
+] + [spec for spec, _ in MACHINE_VALUE_SPECS]
 
 IDENTITY = [
     ({"automationId": ACCOUNT_ID}, "account"),
     ({"automationId": CONTENT_ID}, "content"),
     ({"automationId": NAV_BACK_ID}, "back"),
     ({"automationId": NAV_TOGGLE_ID}, "nav-toggle"),
+    ({"automationId": "SystemSettings_Personalize_Theme_Gallery_CapAtSix_GridView"}, "theme-gallery"),
 ]
 
 # Standard navigation categories in Windows 11 Settings in top-to-bottom order.
@@ -110,8 +124,6 @@ NAV_CATEGORIES = (
 )
 
 # Authoritative mapping of Section 10 files to settings/baseline.json page IDs.
-# Pages owned by Section 11 (Apps, Accounts, Time & language, Gaming, Accessibility,
-# Privacy & security, Windows Update) and classic Control Panel ({GUID}) are excluded.
 SECTION10_BASELINE_PAGES = {
     "system-1": (
         "SettingsPagePCSystemDisplay",
@@ -214,7 +226,7 @@ def section10_pages(group=None):
 
 
 def window(ctx, wait=WAIT):
-    """Return the Settings ApplicationFrameWindow."""
+    """Return a freshly queried Settings ApplicationFrameWindow."""
     return ctx.find_window(timeout=wait, foreground=False, **SPEC)
 
 
@@ -224,7 +236,7 @@ def hwnd(ctx, win=None):
 
 
 def place(ctx, rect=None, win=None):
-    """Maximize Settings (rect is None) or restore and move to (x, y, w, h)."""
+    """Maximize Settings (rect is None) or restore and move to (x, y, w, h), then reacquire live window."""
     h = hwnd(ctx, win)
     if rect is None:
         user32.ShowWindow(h, SW_MAXIMIZE)
@@ -237,6 +249,8 @@ def place(ctx, rect=None, win=None):
     y = (rect[1] if rect else 0) + TITLE_CLICK_OFFSET[1]
     ctx.click_at(x, y)
     time.sleep(0.4)
+    # Reacquire after placement so LiveElement caches the post-move/resize bounds.
+    return window(ctx)
 
 
 def content(ctx, win=None, wait=WAIT):
@@ -245,16 +259,38 @@ def content(ctx, win=None, wait=WAIT):
     return ctx.find(within=w, automationId=CONTENT_ID, depth=10, timeout=wait)
 
 
-def open_uri(ctx, uri, *, rect=None, wait=LAUNCH_WAIT, marker=None, root_id=CONTENT_ID):
-    """Open a Settings page by its ms-settings: deep link and wait until ready."""
+HOME_ONLY_IDS = frozenset({
+    "HomePage_Header_DeviceName",
+    "SystemSettings_Home_RecommendedSettings_EntryList_ItemsControl",
+    "SystemSettings_Home_NetworkStatus_Charm_NetworkCharmButton",
+})
+
+
+def _has_home_redirect(win, com_error=None):
+    """True when the window is displaying Settings Home (only Home-exclusive controls)."""
+    for el in _walk_descendants(win, com_error=com_error, max_depth=10):
+        if el.automation_id in HOME_ONLY_IDS:
+            return True
+    return False
+
+
+def open_uri(ctx, uri, *, rect=None, wait=LAUNCH_WAIT, marker=None, root_id=CONTENT_ID, allow_home=False):
+    """Open a Settings page by its ms-settings: deep link, reacquire live bounds, and verify destination."""
     target = normalize_uri(uri)
     ctx.powershell(f"Start-Process '{target}'")
     w = window(ctx, wait=wait)
-    place(ctx, rect=rect, win=w)
+    w = place(ctx, rect=rect, win=w)
     c = ctx.find(within=w, automationId=root_id, depth=10, timeout=wait) if root_id else w
+    time.sleep(SETTLE)
+    com_err = getattr(getattr(ctx, "live", None), "COMError", None)
+    if not allow_home and target.lower() not in ("ms-settings:", "ms-settings:home"):
+        if _has_home_redirect(w, com_error=com_err):
+            raise core.Incomplete(f"{target} redirected to Settings Home instead of opening its destination")
     if marker:
         ctx.find(within=w, name=marker, depth=12, timeout=wait)
-    time.sleep(SETTLE)
+    # Reacquire window/content once settled so root bounds are fresh.
+    w = window(ctx, wait=wait)
+    c = ctx.find(within=w, automationId=root_id, depth=10, timeout=wait) if root_id else w
     return w, c
 
 
@@ -277,16 +313,22 @@ def close(ctx):
 
 
 def _walk_descendants(el, com_error=None, max_depth=10):
-    """Breadth-first yield of UIA descendants up to max_depth."""
-    catch = (com_error, AttributeError) if com_error is not None else (AttributeError,)
+    """Breadth-first yield of UIA descendants up to max_depth.
+
+    A COM provider failure raises core.Incomplete rather than returning an empty
+    subtree, so a transient read error can never hide controls silently.
+    """
     level = [el]
     for _ in range(max_depth):
         nxt = []
         for cur in level:
-            try:
+            if com_error is not None:
+                try:
+                    kids = cur.children()
+                except com_error as exc:
+                    raise core.Incomplete(f"UIA children read failed during traversal: {exc}") from None
+            else:
                 kids = cur.children()
-            except catch:
-                kids = []
             for k in kids:
                 yield k
                 nxt.append(k)
@@ -296,8 +338,12 @@ def _walk_descendants(el, com_error=None, max_depth=10):
 
 
 def _try_scroll_percent(scroll_el, vertical_pct, com_error=None):
-    """Scroll a ScrollViewer via UIA ScrollPattern if available; return True if scrolled."""
-    catch = (com_error, AttributeError, ImportError) if com_error is not None else (AttributeError, ImportError)
+    """Scroll a ScrollViewer via UIA ScrollPattern.
+
+    Returns True when scrolled, False when verified non-scrollable (no
+    ScrollPattern or CurrentVerticallyScrollable is False), and raises
+    core.Incomplete on a COM failure.
+    """
     try:
         pat = scroll_el.el.GetCurrentPattern(SCROLL_PATTERN)
         if not pat:
@@ -308,14 +354,17 @@ def _try_scroll_percent(scroll_el, vertical_pct, com_error=None):
             return False
         sp.SetScrollPercent(-1.0, float(vertical_pct))
         return True
-    except catch:
+    except (AttributeError, ImportError):
         return False
+    except Exception as exc:
+        if com_error is not None and isinstance(exc, com_error):
+            raise core.Incomplete(f"UIA SetScrollPercent({vertical_pct}) failed: {exc}") from None
+        raise
 
 
 def expand_all_expanders(ctx, root, *, max_passes=MAX_EXPAND_PASSES, max_expanders=MAX_EXPANDERS):
     """Expand every collapsed ExpanderToggleButton inside root, bounded against loops."""
     com_error = getattr(getattr(ctx, "live", None), "COMError", None)
-    catch = (com_error, AttributeError, ImportError) if com_error is not None else (AttributeError, ImportError)
     expanded = 0
     seen = set()
     for _ in range(max_passes):
@@ -329,6 +378,8 @@ def expand_all_expanders(ctx, root, *, max_passes=MAX_EXPAND_PASSES, max_expande
             if key in seen:
                 continue
             seen.add(key)
+            if not getattr(el, "enabled", True):
+                continue
             try:
                 pat = el.el.GetCurrentPattern(EXPAND_COLLAPSE_PATTERN)
                 if pat:
@@ -340,14 +391,18 @@ def expand_all_expanders(ctx, root, *, max_passes=MAX_EXPAND_PASSES, max_expande
                         changed = True
                         time.sleep(EXPAND_SETTLE)
                         continue
-            except catch:
+            except (AttributeError, ImportError):
                 continue
+            except Exception as exc:
+                if com_error is not None and isinstance(exc, com_error):
+                    raise core.Incomplete(f"Expander {el.name or el.automation_id} failed to expand: {exc}") from None
+                raise
         if not changed:
             break
     return expanded
 
 
-def scroll_to_end(ctx, scroll_el, *, expand=True, steps=8):
+def scroll_to_end(ctx, scroll_el, *, expand=True, steps=8, return_to_top=True):
     """Scroll a Settings page from top to bottom to realize cards and optionally expand expanders."""
     com_error = getattr(getattr(ctx, "live", None), "COMError", None)
     if expand:
@@ -360,26 +415,76 @@ def scroll_to_end(ctx, scroll_el, *, expand=True, steps=8):
         time.sleep(SCROLL_SETTLE)
         if expand:
             expand_all_expanders(ctx, scroll_el)
-    _try_scroll_percent(scroll_el, 0.0, com_error=com_error)
+    if return_to_top:
+        _try_scroll_percent(scroll_el, 0.0, com_error=com_error)
+        time.sleep(SCROLL_SETTLE)
+
+
+def scroll_to_percent(ctx, scroll_el, vertical_pct, *, expand=True):
+    """Scroll a Settings page to a specific vertical percentage (0..100) and stay there."""
+    com_error = getattr(getattr(ctx, "live", None), "COMError", None)
+    _try_scroll_percent(scroll_el, vertical_pct, com_error=com_error)
     time.sleep(SCROLL_SETTLE)
+    if expand:
+        expand_all_expanders(ctx, scroll_el)
+
+
+def read_enabled_combo_choices(ctx, root, *, skip_ids=()):
+    """Expand each enabled onscreen ComboBox under root, record its ListItem labels, and collapse it.
+
+    Returns a list of (combo_automation_id_or_name, [option_label, ...]).
+    Disabled or offscreen ComboBoxes are skipped without failing.
+    """
+    com_error = getattr(getattr(ctx, "live", None), "COMError", None)
+    out = []
+    seen = set()
+    for el in _walk_descendants(root, com_error=com_error, max_depth=12):
+        if el.control_type != "ComboBox" or el.offscreen or not getattr(el, "enabled", True):
+            continue
+        aid = el.automation_id or ""
+        if aid in skip_ids or (aid, el.name) in seen:
+            continue
+        seen.add((aid, el.name))
+        try:
+            ctx.expand_only(el)
+            time.sleep(EXPAND_SETTLE)
+            opts = []
+            for item in _walk_descendants(el, com_error=com_error, max_depth=4):
+                if item.control_type == "ListItem" and item.name:
+                    if item.name not in opts:
+                        opts.append(item.name)
+            ctx.keys("esc")
+            time.sleep(0.3)
+            if opts:
+                out.append((aid or el.name, el.name or aid, opts))
+        except core.Incomplete:
+            ctx.keys("esc")
+            time.sleep(0.2)
+    return out
 
 
 def select_combo_option(ctx, combo_el, option_name, *, wait=8):
-    """Open a ComboBox and select the named ListItem (for conditional forms like Manual IP or Custom colour)."""
+    """Open an enabled ComboBox and select the named ListItem."""
+    if not getattr(combo_el, "enabled", True):
+        raise core.Incomplete(f"ComboBox {combo_el.name or combo_el.automation_id} is disabled; cannot select {option_name!r}")
     com_error = getattr(getattr(ctx, "live", None), "COMError", None)
-    catch = (com_error, AttributeError, ImportError) if com_error is not None else (AttributeError, ImportError)
     ctx.expand_only(combo_el)
     time.sleep(EXPAND_SETTLE)
     opt = ctx.find(within=combo_el, controlType="ListItem", name=option_name, depth=6, timeout=wait)
-    try:
-        pat = opt.el.GetCurrentPattern(SELECTION_ITEM_PATTERN)
-        if pat:
-            import comtypes.gen.UIAutomationClient as UIA
-            pat.QueryInterface(UIA.IUIAutomationSelectionItemPattern).Select()
-            time.sleep(SETTLE)
-            return opt
-    except catch:
-        pass
+    raw = getattr(opt, "el", None)
+    if raw is not None and hasattr(raw, "GetCurrentPattern"):
+        try:
+            pat = raw.GetCurrentPattern(SELECTION_ITEM_PATTERN)
+            if pat:
+                import comtypes.gen.UIAutomationClient as UIA
+                pat.QueryInterface(UIA.IUIAutomationSelectionItemPattern).Select()
+                time.sleep(SETTLE)
+                return opt
+        except Exception as exc:
+            if com_error is not None and isinstance(exc, com_error):
+                raise core.Incomplete(f"SelectionItem.Select failed on {option_name!r}: {exc}") from None
+            if not isinstance(exc, ImportError):
+                raise
     x, y, w, h = opt.bounds
     ctx.click_at(x + w // 2, y + h // 2)
     time.sleep(SETTLE)
@@ -403,17 +508,60 @@ def dismiss_dialog(ctx, root=None):
     return False
 
 
+def combo_choice_records(records, combos_by_scene, *, surface=SURFACE):
+    """Build menuItem METRICS records for captured ComboBox options without colliding with existing child IDs."""
+    existing_ids = {r["id"] for r in records}
+    by_uia = {}
+    for r in records:
+        if r.get("controlType") == "combobox":
+            parts = r["id"].split(".")
+            prefix = parts[2] if len(parts) > 2 else ""
+            if r.get("uiaId"):
+                by_uia[(prefix, r["uiaId"])] = r["id"]
+            by_uia[(prefix, r["label"])] = r["id"]
+    out = []
+    seen_ids = set()
+    for scene_slug, combos in combos_by_scene.items():
+        for key, label, opts in combos:
+            parent_full = by_uia.get((scene_slug, key)) or by_uia.get((scene_slug, label))
+            if not parent_full:
+                continue
+            parent_rel = parent_full[len(f"win11.{surface}."):]
+            for idx, opt in enumerate(opts):
+                seg = core.slug(opt) or f"option-{idx}"
+                rid = f"{parent_rel}.choice-{seg}"
+                full_id = f"win11.{surface}.{rid}"
+                if rid in seen_ids or full_id in existing_ids:
+                    rid = f"{rid}-{idx}"
+                seen_ids.add(rid)
+                out.append({
+                    "id": rid,
+                    "parent": parent_rel,
+                    "kind": "menuItem",
+                    "label": opt[:80],
+                    "order": 100 + idx,
+                    "controlType": "listitem",
+                })
+    return out
+
+
 def page_scene(slug, label, uri, *, rect=None, marker=None, expand_expanders=True, expand_combos=False,
-               kind="page", settle_extra=0, root_id=CONTENT_ID, after_open=None, before_close=None, root_fn=None):
+               kind="page", settle_extra=0, root_id=CONTENT_ID, allow_home=False, scroll_pct=None,
+               count=False, after_open=None, before_close=None, root_fn=None):
     """Build a capture_core scene dict for one Settings page."""
     state = {}
 
     def _open(ctx):
-        w, c = open_uri(ctx, uri, rect=rect, marker=marker, root_id=root_id)
+        w, c = open_uri(ctx, uri, rect=rect, marker=marker, root_id=root_id, allow_home=allow_home)
         if settle_extra > 0:
             time.sleep(settle_extra)
-        if expand_expanders:
+        if scroll_pct is not None:
+            scroll_to_percent(ctx, c, scroll_pct, expand=expand_expanders)
+        elif expand_expanders:
             scroll_to_end(ctx, c, expand=True)
+        # Reacquire after scrolling/expanding so root bounds are exact.
+        w = window(ctx)
+        c = ctx.find(within=w, automationId=root_id, depth=10, timeout=WAIT) if root_id else w
         state["window"] = w
         state["content"] = c
         if after_open is not None:
@@ -422,7 +570,8 @@ def page_scene(slug, label, uri, *, rect=None, marker=None, expand_expanders=Tru
     def _root(ctx):
         if root_fn is not None:
             return root_fn(ctx, state)
-        return state.get("content") or content(ctx)
+        w = window(ctx)
+        return ctx.find(within=w, automationId=root_id, depth=10, timeout=WAIT) if root_id else w
 
     def _close(ctx):
         try:
@@ -432,7 +581,7 @@ def page_scene(slug, label, uri, *, rect=None, marker=None, expand_expanders=Tru
             state.clear()
             close(ctx)
 
-    return dict(
+    scene = dict(
         slug=slug,
         label=label,
         kind=kind,
@@ -441,3 +590,6 @@ def page_scene(slug, label, uri, *, rect=None, marker=None, expand_expanders=Tru
         close=_close,
         expand=expand_combos,
     )
+    if count:
+        scene["count"] = True
+    return scene

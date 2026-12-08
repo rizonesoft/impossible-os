@@ -29,14 +29,13 @@ IDENTITY = list(sp.IDENTITY) + [
     ({"automationId": "SystemSettings_Personalize_Theme_Gallery_CapAtSix_GridView"}, "theme-gallery"),
     ({"automationId": "SystemSettings_Home_RecommendedSettings_EntryList_ItemsControl"}, "recommended"),
 ]
-# Dynamic recommendation / recent-settings lists on Home are machine-specific.
 ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_Home_RecommendedSettings_EntryList_ItemsControl"},
     {"automationId": "SystemSettings_Home_RecommendedSettings_ListView"},
 ]
 
 NARROW_RECT = (240, 100, 720, 820)
-COLLAPSE_LO = 600
+COLLAPSE_LO = 640
 COLLAPSE_HI = 1200
 
 _m = {}
@@ -59,51 +58,63 @@ def _type_search(ctx, win, text):
     return box
 
 
-def _pane_is_open(ctx, win):
-    """True when the left navigation pane is expanded inline (not collapsed to a toggle button)."""
-    try:
-        nav = ctx.find(within=win, controlType="ListItem", name="System", depth=12, timeout=1)
-        return not nav.offscreen and nav.bounds[2] > 60
-    except core.Incomplete:
-        return False
+def _pane_state(ctx, win):
+    """Return 'open' when the inline nav pane is visible, 'collapsed' when the toggle button is visible, else raise."""
+    com_err = getattr(getattr(ctx, "live", None), "COMError", None)
+    nav_open = False
+    toggle_shown = False
+    for el in sp._walk_descendants(win, com_error=com_err, max_depth=12):
+        if el.control_type == "ListItem" and el.name == "System" and not el.offscreen and el.bounds[2] > 60:
+            nav_open = True
+        if el.automation_id == sp.NAV_TOGGLE_ID and not el.offscreen and el.bounds[2] > 0:
+            toggle_shown = True
+    if nav_open and not toggle_shown:
+        return "open"
+    if toggle_shown and not nav_open:
+        return "collapsed"
+    if nav_open:
+        return "open"
+    raise core.Incomplete("could not determine whether Settings navigation pane is open or collapsed")
 
 
 def _measure_collapse_width(ctx, win):
-    """Binary-search the exact window width (px) at which the navigation pane collapses."""
-    lo, hi = COLLAPSE_LO, COLLAPSE_HI
-    sp.place(ctx, rect=(100, 80, hi, 820), win=win)
-    if not _pane_is_open(ctx, win):
-        return hi
-    sp.place(ctx, rect=(100, 80, lo, 820), win=win)
-    if _pane_is_open(ctx, win):
-        return lo
-    while hi - lo > 4:
-        mid = (lo + hi) // 2
-        sp.place(ctx, rect=(100, 80, mid, 820), win=win)
-        if _pane_is_open(ctx, win):
-            hi = mid
+    """Binary-search to adjacent pixels the exact actual window width where the nav pane collapses."""
+    w_hi = sp.place(ctx, rect=(100, 80, COLLAPSE_HI, 820), win=win)
+    if _pane_state(ctx, w_hi) != "open":
+        raise core.Incomplete(f"navigation pane was not open at upper bound {w_hi.bounds[2]} px")
+    w_lo = sp.place(ctx, rect=(100, 80, COLLAPSE_LO, 820), win=w_hi)
+    if _pane_state(ctx, w_lo) != "collapsed":
+        raise core.Incomplete(f"navigation pane was not collapsed at lower bound {w_lo.bounds[2]} px")
+
+    lo_req, hi_req = COLLAPSE_LO, COLLAPSE_HI
+    lo_actual = w_lo.bounds[2]
+    cur = w_lo
+    while hi_req - lo_req > 1:
+        mid = (lo_req + hi_req) // 2
+        cur = sp.place(ctx, rect=(100, 80, mid, 820), win=cur)
+        if _pane_state(ctx, cur) == "open":
+            hi_req = mid
         else:
-            lo = mid
-    return lo
+            lo_req = mid
+            lo_actual = cur.bounds[2]
+    return lo_actual
 
 
 def _open_frame(ctx):
-    w, _ = sp.open_uri(ctx, "ms-settings:home")
+    w, _ = sp.open_uri(ctx, "ms-settings:home", root_id=None, allow_home=True)
     _m["frame_window"] = w
 
 
 def _root_frame(ctx):
-    return _m.get("frame_window") or sp.window(ctx)
+    return sp.window(ctx)
 
 
 def _open_subpage_metrics(ctx):
     """Open Display maximized to measure the content area max width and breadcrumb."""
-    w, c = sp.open_uri(ctx, "ms-settings:display")
-    _m["display_window"] = w
-    _m["display_content"] = c
-    # Measure widest settings card inside ItemsControlScrollViewer.
+    w, c = sp.open_uri(ctx, "ms-settings:display", marker="Brightness & color")
     widths = []
-    for el in sp._walk_descendants(c, com_error=getattr(getattr(ctx, "live", None), "COMError", None), max_depth=8):
+    com_err = getattr(getattr(ctx, "live", None), "COMError", None)
+    for el in sp._walk_descendants(c, com_error=com_err, max_depth=8):
         if el.class_name == "NamedContainerAutomationPeer" and 400 <= el.bounds[2] <= 1400:
             widths.append(el.bounds[2])
     if widths:
@@ -111,11 +122,11 @@ def _open_subpage_metrics(ctx):
 
 
 def _root_display(ctx):
-    return _m.get("display_window") or sp.window(ctx)
+    return sp.window(ctx)
 
 
 def _open_search_suggestions(ctx):
-    w, _ = sp.open_uri(ctx, "ms-settings:home")
+    w, _ = sp.open_uri(ctx, "ms-settings:home", root_id=None, allow_home=True)
     _type_search(ctx, w, "display")
     _m["suggest_root"] = ctx.find(within=w, automationId="SuggestionsList", depth=12, timeout=10)
 
@@ -125,36 +136,49 @@ def _root_search_suggestions(ctx):
 
 
 def _open_search_results(ctx):
-    w, _ = sp.open_uri(ctx, "ms-settings:home")
+    """Open Settings search results by clicking 'Show all results' in the suggestion popup."""
+    w, _ = sp.open_uri(ctx, "ms-settings:home", root_id=None, allow_home=True)
     _type_search(ctx, w, "display")
-    ctx.keys("enter")
+    sugg = ctx.find(within=w, automationId="SuggestionsList", depth=12, timeout=10)
+    com_err = getattr(getattr(ctx, "live", None), "COMError", None)
+    show_all = next(
+        (el for el in sp._walk_descendants(sugg, com_error=com_err, max_depth=6)
+         if el.name and "show all results" in el.name.lower()),
+        None,
+    )
+    if show_all is not None:
+        x, y, bw, bh = show_all.bounds
+        ctx.click_at(x + bw // 2, y + bh // 2)
+    else:
+        ctx.keys("enter")
     time.sleep(sp.SETTLE)
-    _m["results_root"] = sp.content(ctx, win=w)
+    _m["results_root"] = sp.content(ctx, win=sp.window(ctx))
 
 
 def _root_search_results(ctx):
-    return _m["results_root"]
+    return sp.content(ctx)
 
 
 def _open_search_empty(ctx):
-    w, _ = sp.open_uri(ctx, "ms-settings:home")
+    w, _ = sp.open_uri(ctx, "ms-settings:home", root_id=None, allow_home=True)
     _type_search(ctx, w, "zxqvnonexistent")
-    _m["empty_root"] = w
 
 
 def _root_search_empty(ctx):
-    return _m["empty_root"]
+    return sp.window(ctx)
 
 
 def _open_narrow(ctx):
-    w, _ = sp.open_uri(ctx, "ms-settings:display")
+    w, _ = sp.open_uri(ctx, "ms-settings:display", marker="Brightness & color")
     _m["collapse_width"] = _measure_collapse_width(ctx, w)
-    sp.place(ctx, rect=NARROW_RECT, win=w)
-    _m["narrow_window"] = w
+    w_narrow = sp.place(ctx, rect=NARROW_RECT, win=w)
+    if _pane_state(ctx, w_narrow) != "collapsed":
+        raise core.Incomplete("narrow scene did not collapse navigation pane")
 
 
 def _root_narrow(ctx):
-    return _m.get("narrow_window") or sp.window(ctx)
+    # Reacquire fresh window bounds after placement so the root and screenshot match NARROW_RECT.
+    return sp.window(ctx)
 
 
 def _close_any(ctx):
@@ -197,7 +221,7 @@ def METRICS(records):
             "label": "Navigation pane collapse width",
             "order": 901,
             "measure": {"value": int(_m["collapse_width"]), "unit": "px", "scaling": "scales"},
-            "behaviour": "Window width threshold at or below which the left navigation pane collapses into the Open Navigation button and content reflows to full window width.",
+            "behaviour": "Exact actual window width (binary-searched to adjacent pixels) at or below which the left navigation pane collapses into the Open Navigation button and content reflows to full window width.",
         })
     return out
 

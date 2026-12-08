@@ -5,11 +5,6 @@ Owner: todo/08-graphics-ui/TODO-17-win11-parity-inventory.md section 10.
 Writes docs/design/inventory/settings/system-1.json:
 
     python3 scripts/inventory/capture.py --surface settings --file system-1 --module settings-system-1
-
-Stand-in variants (battery charging/discharging/saver, brightness, lid & power
-buttons, HD Audio sound output, and two-display arrangement) publish to their
-own files (system-1-charging.json, system-1-discharging.json, system-1-saver.json,
-system-1-dual.json) so refreshing one variant never drops records from another.
 """
 import time
 
@@ -33,7 +28,6 @@ VALUES = list(sp.VALUES) + [
 IDENTITY = list(sp.IDENTITY) + [
     ({"namePrefix": "Choose where to play sound"}, "output-devices"),
     ({"namePrefix": "Choose a device for speaking or recording"}, "input-devices"),
-    ({"automationId": "SystemSettings_Personalize_Theme_Gallery_CapAtSix_GridView"}, "theme-gallery"),
 ]
 ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_AdvancedGraphics_AppList_ListView"},
@@ -43,6 +37,8 @@ ENVIRONMENT_LISTS = [
     {"automationId": "SystemSettings_StorageSense_Breakdown_ListView"},
     {"automationId": "SystemSettings_DisksAndVolumes_ListView"},
 ]
+
+_combos = {}
 
 
 def _click_card(ctx, win, name):
@@ -55,30 +51,64 @@ def _click_card(ctx, win, name):
 
 def _open_advanced_display(ctx, win, content):
     _click_card(ctx, content, "Advanced display")
-    sp.scroll_to_end(ctx, sp.content(ctx, win=win), expand=True)
+    sp.scroll_to_end(ctx, sp.content(ctx, win=sp.window(ctx)), expand=True)
+
+
+def _open_priority_notifications(ctx, win, content):
+    _click_card(ctx, content, "Set priority notifications")
+    sp.scroll_to_end(ctx, sp.content(ctx, win=sp.window(ctx)), expand=True)
+
+
+def _open_cleanup(ctx, win, content):
+    _click_card(ctx, content, "Cleanup recommendations")
+    sp.scroll_to_end(ctx, sp.content(ctx, win=sp.window(ctx)), expand=True)
 
 
 def _open_storage_spaces(ctx, win, content):
     _click_card(ctx, content, "Storage Spaces")
-    sp.scroll_to_end(ctx, sp.content(ctx, win=win), expand=True)
+    sp.scroll_to_end(ctx, sp.content(ctx, win=sp.window(ctx)), expand=True)
+
+
+def _record_combos(scene_slug):
+    def _after(ctx, win, content):
+        _combos[scene_slug] = sp.read_enabled_combo_choices(ctx, content)
+    return _after
 
 
 SCENES = [
-    sp.page_scene("system-1", "Display", "ms-settings:display"),
-    sp.page_scene("system-1-night-light", "Night light", "ms-settings:nightlight"),
-    sp.page_scene("system-1-display-advanced", "Advanced display", "ms-settings:display",
-                  after_open=_open_advanced_display, root_fn=lambda ctx, _s: sp.content(ctx)),
-    sp.page_scene("system-1-graphics", "Graphics", "ms-settings:display-advancedgraphics"),
-    sp.page_scene("system-1-sound", "Sound", "ms-settings:sound"),
-    sp.page_scene("system-1-volume-mixer", "Volume mixer", "ms-settings:apps-volume"),
-    sp.page_scene("system-1-notifications", "Notifications", "ms-settings:notifications"),
-    sp.page_scene("system-1-focus", "Focus", "ms-settings:quiethours"),
-    sp.page_scene("system-1-power", "Power & battery", "ms-settings:powersleep"),
-    sp.page_scene("system-1-storage", "Storage", "ms-settings:storagesense", settle_extra=8),
-    sp.page_scene("system-1-storage-sense", "Storage Sense", "ms-settings:storagepolicies"),
-    sp.page_scene("system-1-disks-volumes", "Disks & volumes", "ms-settings:disksandvolumes", settle_extra=4),
+    sp.page_scene("system-1", "Display", "ms-settings:display", marker="Brightness & color", count=True,
+                  after_open=_record_combos("system-1")),
+    sp.page_scene("system-1-night-light", "Night light", "ms-settings:nightlight", marker="Turn on now", count=True),
+    sp.page_scene("system-1-display-advanced", "Advanced display", "ms-settings:display", marker="Brightness & color",
+                  count=True, after_open=_open_advanced_display, root_fn=lambda ctx, _s: sp.content(ctx)),
+    sp.page_scene("system-1-graphics", "Graphics", "ms-settings:display-advancedgraphics", marker="Default settings",
+                  count=True),
+    sp.page_scene("system-1-sound", "Sound", "ms-settings:sound", marker="Output", count=True),
+    sp.page_scene("system-1-volume-mixer", "Volume mixer", "ms-settings:apps-volume", marker="Volume", count=True),
+    sp.page_scene("system-1-notifications", "Notifications", "ms-settings:notifications", marker="Notifications",
+                  count=True),
+    sp.page_scene("system-1-priority-notifications", "Priority notifications", "ms-settings:notifications",
+                  marker="Notifications", count=True, after_open=_open_priority_notifications,
+                  root_fn=lambda ctx, _s: sp.content(ctx)),
+    sp.page_scene("system-1-focus", "Focus", "ms-settings:quiethours", marker="Start focus session", count=True),
+    sp.page_scene("system-1-power", "Power & battery", "ms-settings:powersleep", count=True,
+                  after_open=_record_combos("system-1-power")),
+    sp.page_scene("system-1-storage", "Storage", "ms-settings:storagesense", settle_extra=8, count=True),
+    sp.page_scene("system-1-storage-sense", "Storage Sense", "ms-settings:storagepolicies", count=True,
+                  after_open=_record_combos("system-1-storage-sense")),
+    sp.page_scene("system-1-cleanup", "Cleanup recommendations", "ms-settings:storagesense", settle_extra=8,
+                  count=True, after_open=_open_cleanup, root_fn=lambda ctx, _s: sp.content(ctx)),
+    sp.page_scene("system-1-disks-volumes", "Disks & volumes", "ms-settings:disksandvolumes", settle_extra=4,
+                  count=True),
     sp.page_scene("system-1-storage-spaces", "Storage Spaces", "ms-settings:storagesense", settle_extra=8,
-                  after_open=_open_storage_spaces, root_fn=lambda ctx, _s: sp.content(ctx)),
-    sp.page_scene("system-1-nearby-sharing", "Nearby sharing", "ms-settings:crossdevice"),
-    sp.page_scene("system-1-multitasking", "Multitasking", "ms-settings:multitasking"),
+                  count=True, after_open=_open_storage_spaces, root_fn=lambda ctx, _s: sp.content(ctx)),
+    sp.page_scene("system-1-nearby-sharing", "Nearby sharing", "ms-settings:crossdevice", marker="Nearby sharing",
+                  count=True),
+    sp.page_scene("system-1-multitasking", "Multitasking", "ms-settings:multitasking", marker="Snap windows",
+                  count=True, after_open=_record_combos("system-1-multitasking")),
 ]
+
+
+def METRICS(records):
+    """Attach captured fixed-choice ComboBox options as menuItem children of their ComboBox records."""
+    return sp.combo_choice_records(records, _combos)
