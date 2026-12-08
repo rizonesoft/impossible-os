@@ -1,6 +1,6 @@
-# Bosun-PC: an Ubuntu Desktop Worker Host for the Lanes (plan, 2026-12-08)
+# Bosun-PC: an Ubuntu Server Worker Host for the Lanes (plan, 2026-12-08)
 
-Operator direction, 2026-12-08: reinstall the Bosun-PC laptop with Ubuntu Desktop (graphical), keep the name Bosun-PC, and move lane work there so the main host stops running out of CPU.
+Operator direction, 2026-12-08: reinstall the Bosun-PC laptop with Ubuntu, keep the name Bosun-PC, and move lane work there so the main host stops running out of CPU. First planned as Ubuntu Desktop; changed the same evening to **Ubuntu Server**, since the laptop's Windows roles move to Azure and nothing needs a screen there: lanes are tmux sessions watched over ssh, and the desktop's RAM and CPU go to lanes instead.
 
 ## Why
 
@@ -18,17 +18,17 @@ Main, the run, integration, full builds, QEMU boots and pushes stay on the main 
 
 1. Copy anything worth keeping off the Windows install. Reinstalling erases it. The laptop's Windows served the Windows 11 parity inventory captures and WHPX runs; both move to an Azure Windows 11 virtual machine (operator, 2026-12-08), and WHPX also keeps running on the main PC's Windows (`scripts/machines/run-qemu.ps1 -Accel whpx`) meanwhile. See "The Windows roles move to Azure" below.
 2. In the firmware setup, enable Intel VT-x (or AMD-V) so `/dev/kvm` exists; set the laptop to power on after AC loss if the option exists.
-3. Install **Ubuntu 24.04 LTS Desktop**, hostname `bosun-pc`, user `bosun`, full-disk install. Choose "Install third-party software" for Wi-Fi and graphics drivers.
-4. After first boot: `sudo apt update && sudo apt full-upgrade`, then `sudo apt install openssh-server`.
+3. Install **Ubuntu 24.04 LTS Server**, hostname `bosun-pc`, user `bosun`, full-disk install with LVM, and tick "Install OpenSSH server". Use Ethernet for the install if possible: the server installer joins Wi-Fi only when the driver is built in, and Wi-Fi is easier to add afterwards (netplan) with a cable connected.
+4. After first boot: `sudo apt update && sudo apt full-upgrade`.
 5. Install Tailscale (`curl -fsSL https://tailscale.com/install.sh | sh`, then `sudo tailscale up`) and, in the Tailscale admin console, remove the old Windows `bosun-pc` device first so the new one takes the name `bosun-pc` and the existing `bosun-pc.tail24b926.ts.net` address in `~/.ssh/config` keeps working.
-6. Keep it awake on AC: Settings, Power: Automatic Suspend off when plugged in; lid close action "do nothing" (`HandleLidSwitchExternalPower=ignore` in `/etc/systemd/logind.conf`).
+6. Keep it awake with the lid closed: `HandleLidSwitch=ignore` and `HandleLidSwitchExternalPower=ignore` in `/etc/systemd/logind.conf` (the session can do this over ssh once step 7 is done); a server install has no desktop suspend to turn off.
 7. From the main host: `ssh-copy-id bosun@bosun-pc.tail24b926.ts.net`, then tell the session it is ready.
 
 ## Phase 1: provision (session, over ssh)
 
 - Record the hardware (cores, threads, RAM, disk) in this document; it sets how many lanes Bosun-PC takes (about one lane per 2 cores and 3 GB of RAM, leaving one core for the desktop).
 - Clone the repository to `~/impossible/OS` and run `bash scripts/setup.sh` then `bash scripts/setup.sh --verify`; the bootstrap contract in `docs/infrastructure/development-tooling.md` is the checklist.
-- Install `agy` and sign it in (operator: the sign-in is interactive), plus Codex for the lanes' Astra passes, with the same `~/.codex/config.toml` model pin as the main host. Credentials come from the 1Password Conclave vault, never typed into chat.
+- Install `agy` and Codex for the lanes' Astra passes, with the same `~/.codex/config.toml` model pin as the main host. There is no browser on the server: Codex signs in with `codex login --device-auth` (the operator finishes it on any machine); if agy has no headless sign-in, its token is copied from the main host over ssh. Credentials come from the 1Password Conclave vault or that copy, never typed into chat.
 - Done when `scripts/setup.sh --verify` passes and `python3 scripts/overnight/tests/run_all.py` runs green on Bosun-PC.
 
 ## Phase 2: remote test runs
