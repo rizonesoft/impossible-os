@@ -1668,9 +1668,9 @@ def test_nested_substitutions_lex_each_body_once():
     distinct_defaults = "bash <<EOF\necho _a0_ foo_a1_bar " + " ".join(
         f"${{u:-v{k}}}" for k in range(2000)
     ) + "\nEOF"
-    t_dist = time.monotonic()
+    t_dist = time.process_time()
     segs_dist, unread_dist, exh_dist = ATTENDED._cd.guard_commands(distinct_defaults)
-    dt_dist = time.monotonic() - t_dist
+    dt_dist = time.process_time() - t_dist
     assert not unread_dist and not exh_dist and segs_dist
     assert ["echo", "_a0_", "foo_a1_bar"] == segs_dist[1][:3], segs_dist[1][:5]
     assert dt_dist < 0.5, f"expected linear scan for 2000 distinct defaults, took {dt_dist:.3f}s"
@@ -2454,6 +2454,223 @@ def test_commit_gate_and_lexer_share_one_reread_budget():
         bl._REREAD_LEFT = saved_budget
 
 
+def test_chunk_scanned_words_and_quotes_preserve_boundaries_and_speed():
+    """Chunk-scanning plain unquoted and double-quoted runs in `_BashLexer.lex()`
+    preserves slice/quote/extglob/comment/descriptor boundaries and keeps both
+    plain-literal and escape-heavy 420 KB arguments fast through `guard_commands`."""
+    import time
+
+    bl = ATTENDED._cd._load_bash_lexer()
+
+    # Complete double-quoted word with plain text, $var, escapes, and substitution.
+    dq_cmd = 'echo "abc" "$var" "a\\"b\\\\c" "x$(echo hi)y"'
+    lx = bl._BashLexer(dq_cmd)
+    assert lx.lex() is True
+    assert lx.toks == ["echo", "abc", "$var", 'a"b\\c', "x$(echo hi)y"]
+    dq_segs, dq_unread, dq_exh = ATTENDED._cd.guard_commands(dq_cmd)
+    assert not dq_unread and not dq_exh
+    assert ["echo", "abc", "$var", 'a"b\\c', "x$(echo hi)y"] in dq_segs
+    assert ["echo", "hi"] in dq_segs
+
+    # Slice ending right after plain quoted text before the closing quote must fail
+    # (both short and long, so the fast-path `s.find('"', k, n)` respects `end=n`).
+    for src_q, cut in (
+        ('echo "abc"', len('echo "abc')),
+        ('echo "abcdefghijkl"', len('echo "abcdefghijkl')),
+    ):
+        lx_q_cut = bl._BashLexer(src_q, end=cut)
+        assert lx_q_cut.lex() is False
+
+    # Slice ending right after a trailing backslash inside double quotes must fail.
+    lx_q_esc = bl._BashLexer('echo "abc\\"', end=len('echo "abc\\'))
+    assert lx_q_esc.lex() is False
+
+    # Slice ending mid-word on an unquoted plain run stops at `end`, never past it.
+    lx_u_cut = bl._BashLexer("echo abcdefghijkl", end=len("echo abcdefghij"))
+    assert lx_u_cut.lex() is True
+    assert lx_u_cut.toks == ["echo", "abcdefghij"]
+
+    # Mid-word `#` stays part of the word; standalone `#` starts a comment.
+    lx_hash = bl._BashLexer("echo a#b # trailing comment")
+    assert lx_hash.lex() is True
+    assert lx_hash.toks == ["echo", "a#b"]
+
+    # Descriptors (`2>`, `{fd}>`) and extglob (`@(...)`) still dispatch identically.
+    lx_desc = bl._BashLexer("echo hi 2>out {fd}>err")
+    assert lx_desc.lex() is True
+    assert lx_desc.toks == ["echo", "hi"]
+    assert ATTENDED._scan("echo @(a|$(git reset --hard))")
+
+    # Deterministic match-count and fast-path checks through guard_commands:
+    # - A plain double-quoted 2 MB literal hits the zero-alloc `str.find` fast path
+    #   (0 `_DQUOTE_SUBST_RE.search` calls, < 50 ms CPU).
+    # - Ordinary `$var` references (`"$v/" + 2 MB` and repeated `"$v/" * 666666`) also
+    #   stay on the fast path via `_DQUOTE_SUBST_RE.search` (1 call, < 50 ms CPU), while
+    #   actual substitution openers (`$(`, `${`, `$[`) still fall through to `_subst`.
+    # - Escape-heavy 420 KB quoted runs across lengths 1, 2, 3, 8, 9, 10, 63, 64, 65
+    #   fall straight into the unmodified scalar loop with 0 regex calls.
+    # - Truncated slices inside long runs respect `end=n` (verified via recorded `last_end`
+    #   on unquoted `_PLAIN_WORD_RE.match` and `False` on unclosed quoted slices).
+    class _CountRegex:
+        def __init__(self, pat):
+            self._pat = pat
+            self.calls = 0
+            self.last_end = None
+
+        def match(self, s, pos=0, endpos=None):
+            self.calls += 1
+            m = self._pat.match(s, pos, len(s) if endpos is None else endpos)
+            self.last_end = m.end() if m is not None else None
+            return m
+
+        def search(self, s, pos=0, endpos=None):
+            self.calls += 1
+            m = self._pat.search(s, pos, len(s) if endpos is None else endpos)
+            self.last_end = m.end() if m is not None else None
+            return m
+
+    orig_subst_re = bl._DQUOTE_SUBST_RE
+    orig_unq_re = bl._PLAIN_WORD_RE
+    try:
+        subst_counter = _CountRegex(orig_subst_re)
+        bl._DQUOTE_SUBST_RE = subst_counter
+
+        plain_2m = 'echo "' + ("x" * 2000000) + '"'
+        t0 = time.process_time()
+        cmds, unread, _ = ATTENDED._cd.guard_commands(plain_2m)
+        plain_dt = time.process_time() - t0
+        assert unread == "" and cmds == [["echo", "x" * 2000000]]
+        assert subst_counter.calls == 0, f"plain quoted literal should not call subst regex, got {subst_counter.calls}"
+        assert plain_dt < 0.05, f"2 MB plain double-quoted arg took {plain_dt:.3f}s"
+
+        mixed_2m = 'echo "$v/' + ("x" * 2000000) + '"'
+        t0 = time.process_time()
+        cmds, unread, _ = ATTENDED._cd.guard_commands(mixed_2m)
+        mixed_dt = time.process_time() - t0
+        assert unread == "" and cmds == [["echo", "$v/" + ("x" * 2000000)]]
+        assert subst_counter.calls == 1, f"expected 1 subst-probe call for $v/ + 2 MB, got {subst_counter.calls}"
+        assert mixed_dt < 0.05, f"2 MB $v/ quoted arg took {mixed_dt:.3f}s"
+
+        subst_counter.calls = 0
+        rep_var_2m = 'echo "' + ("$v/" * 666666) + '"'
+        t0 = time.process_time()
+        cmds, unread, _ = ATTENDED._cd.guard_commands(rep_var_2m)
+        rep_dt = time.process_time() - t0
+        assert unread == "" and cmds == [["echo", "$v/" * 666666]]
+        assert subst_counter.calls == 1, f"expected 1 subst-probe call for repeated $v/, got {subst_counter.calls}"
+        assert rep_dt < 0.05, f"2 MB repeated $v/ quoted arg took {rep_dt:.3f}s"
+
+        # Actual substitution openers alongside ordinary `$v` still fall back to `_subst`,
+        # then chunk mode resumes on the `/$w` tail (2 subst-probe calls total).
+        subst_counter.calls = 0
+        real_subst_cmd = 'echo "$v/$(echo hi)/$w"'
+        cmds, unread, _ = ATTENDED._cd.guard_commands(real_subst_cmd)
+        assert unread == "" and ["echo", "$v/$(echo hi)/$w"] in cmds and ["echo", "hi"] in cmds
+        assert subst_counter.calls == 2
+
+        # 2 MB literal prefix followed by a trailing escape or substitution must preserve
+        # the prefix as one chunk instead of pushing all 2M chars through the scalar loop.
+        prefix_esc_2m = 'echo "' + ("x" * 2000000) + '\\""'
+        t0 = time.process_time()
+        cmds, unread, _ = ATTENDED._cd.guard_commands(prefix_esc_2m)
+        pe_dt = time.process_time() - t0
+        assert unread == "" and cmds == [["echo", ("x" * 2000000) + '"']]
+        assert pe_dt < 0.05, f"2 MB literal prefix + trailing escape took {pe_dt:.3f}s"
+
+        prefix_sub_2m = 'echo "' + ("x" * 2000000) + '$(echo ok)"'
+        t0 = time.process_time()
+        cmds, unread, _ = ATTENDED._cd.guard_commands(prefix_sub_2m)
+        ps_dt = time.process_time() - t0
+        assert unread == "" and ["echo", ("x" * 2000000) + "$(echo ok)"] in cmds and ["echo", "ok"] in cmds
+        assert ps_dt < 0.05, f"2 MB literal prefix + trailing subst took {ps_dt:.3f}s"
+
+        # Leading escape, leading substitution, or dense escapes followed by a 2 MB
+        # literal suffix must resume chunk scanning instead of falling back to scalar.
+        suffix_esc_2m = 'echo "\\"' + ("x" * 2000000) + '"'
+        t0 = time.process_time()
+        cmds, unread, _ = ATTENDED._cd.guard_commands(suffix_esc_2m)
+        se_dt = time.process_time() - t0
+        assert unread == "" and cmds == [["echo", '"' + ("x" * 2000000)]]
+        assert se_dt < 0.05, f"leading escape + 2 MB literal suffix took {se_dt:.3f}s"
+
+        suffix_sub_2m = 'echo "$(echo ok)' + ("x" * 2000000) + '"'
+        t0 = time.process_time()
+        cmds, unread, _ = ATTENDED._cd.guard_commands(suffix_sub_2m)
+        ss_dt = time.process_time() - t0
+        assert unread == "" and ["echo", "$(echo ok)" + ("x" * 2000000)] in cmds and ["echo", "ok"] in cmds
+        assert ss_dt < 0.05, f"leading subst + 2 MB literal suffix took {ss_dt:.3f}s"
+
+        dense_then_2m = 'echo "' + ('x\\"' * 1000) + ("x" * 2000000) + '"'
+        t0 = time.process_time()
+        cmds, unread, _ = ATTENDED._cd.guard_commands(dense_then_2m)
+        dt_dt = time.process_time() - t0
+        assert unread == "" and cmds == [["echo", ('x"' * 1000) + ("x" * 2000000)]]
+        assert dt_dt < 0.05, f"dense escapes + 2 MB literal suffix took {dt_dt:.3f}s"
+
+        # Leading escape + 6 plain chars + ordinary `$var` or consecutive `$$` at the promotion
+        # boundary + 2 MB tail must still promote back to chunk mode instead of stranding in scalar.
+        promo_var_2m = 'echo "\\"xxxxxx$var' + ("x" * 2000000) + '"'
+        t0 = time.process_time()
+        cmds, unread, _ = ATTENDED._cd.guard_commands(promo_var_2m)
+        pv_dt = time.process_time() - t0
+        assert unread == "" and cmds == [["echo", '"xxxxxx$var' + ("x" * 2000000)]]
+        assert pv_dt < 0.05, f"leading escape + 6 chars + $var + 2 MB tail took {pv_dt:.3f}s"
+
+        promo_dol_2m = 'echo "\\"xxxxxx' + ("$$" * 1000000) + '"'
+        t0 = time.process_time()
+        cmds, unread, _ = ATTENDED._cd.guard_commands(promo_dol_2m)
+        pd_dt = time.process_time() - t0
+        assert unread == "" and cmds == [["echo", '"xxxxxx' + ("$$" * 1000000)]]
+        assert pd_dt < 0.05, f"leading escape + 6 chars + 2 MB $$ tail took {pd_dt:.3f}s"
+
+        # Repeated non-quote escapes (`xxxxxx\\`) must scale linearly (cached delimiter positions,
+        # never re-scanning to the final quote on every 8-byte step).
+        bs6_420k = 'echo "' + ("xxxxxx\\\\" * 52500) + '"'
+        t0 = time.process_time()
+        cmds, unread, _ = ATTENDED._cd.guard_commands(bs6_420k)
+        bs6_dt = time.process_time() - t0
+        assert unread == "" and cmds == [["echo", "xxxxxx\\" * 52500]]
+        assert bs6_dt < 0.15, f"420 KB xxxxxx\\\\ scaling took {bs6_dt:.3f}s (expected linear < 0.15s)"
+
+        # Truncated quoted slice ending inside a long run of `x` (before closing `"`) returns False.
+        quoted_mid = 'echo "$v/' + ("x" * 100) + '"'
+        assert bl._BashLexer(quoted_mid, end=len('echo "$v/') + 40).lex() is False
+
+        for run_len in (1, 2, 3, 8, 9, 10, 63, 64, 65):
+            subst_counter.calls = 0
+            reps = 420000 // (run_len + 2)
+            seg = ("x" * run_len) + '\\"'
+            esc_cmd = 'echo "' + (seg * reps) + '"'
+            t0 = time.process_time()
+            cmds, unread, _ = ATTENDED._cd.guard_commands(esc_cmd)
+            esc_dt = time.process_time() - t0
+            assert unread == "" and cmds == [["echo", (("x" * run_len) + '"') * reps]]
+            assert subst_counter.calls == 0, f"{run_len}-char 420 KB escape run called subst regex {subst_counter.calls} times"
+            assert esc_dt < 1.0, f"{run_len}-char 420 KB escape-heavy arg took {esc_dt:.3f}s"
+
+        unq_counter = _CountRegex(orig_unq_re)
+        bl._PLAIN_WORD_RE = unq_counter
+        unq_200k = "echo " + ("x" * 200000)
+        t0 = time.process_time()
+        cmds, unread, _ = ATTENDED._cd.guard_commands(unq_200k)
+        unq_dt = time.process_time() - t0
+        assert unread == "" and cmds == [["echo", "x" * 200000]]
+        assert unq_counter.calls == 2, f"expected 2 matches (echo + 200 KB word), got {unq_counter.calls}"
+        assert unq_dt < 0.5, f"200 KB unquoted arg took {unq_dt:.3f}s"
+
+        # Truncated unquoted slice ending inside a long run of `x` must stop at exact `end`.
+        unq_counter.calls = 0
+        unq_mid = "echo " + ("x" * 100)
+        cut = len("echo ") + 40
+        lx_unq_mid = bl._BashLexer(unq_mid, end=cut)
+        assert lx_unq_mid.lex() is True
+        assert lx_unq_mid.toks == ["echo", "x" * 40]
+        assert unq_counter.calls == 2 and unq_counter.last_end == cut
+    finally:
+        bl._DQUOTE_SUBST_RE = orig_subst_re
+        bl._PLAIN_WORD_RE = orig_unq_re
+
+
 if __name__ == "__main__":
     test_attended_guard_sees_through_shell_grammar()
     test_runner_guard_sees_through_shell_grammar()
@@ -2476,4 +2693,5 @@ if __name__ == "__main__":
     test_nested_substitutions_lex_each_body_once()
     test_cold_guard_process_uses_small_lexer_without_commit_gate()
     test_commit_gate_and_lexer_share_one_reread_budget()
+    test_chunk_scanned_words_and_quotes_preserve_boundaries_and_speed()
     print("PASS: guards see through shell grammar")

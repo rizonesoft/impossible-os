@@ -541,6 +541,11 @@ def _commands(toks: list[str]) -> list[list[str]]:
     return [c for c in out if c]
 
 
+_LEX_SPECIAL = frozenset("\\'\"$`#<>& \t\n();|")
+_PLAIN_WORD_RE = re.compile(r"[^\\'\"$`#<>& \t\n();|]+")
+_DQUOTE_SUBST_RE = re.compile(r"\$[({\[]")
+
+
 class _BashLexer:
     """Words and control operators of a bash script, read as bash reads them.
 
@@ -1904,8 +1909,25 @@ class _BashLexer:
                     return
             self.skip_operand = True
 
+        plain_match = _PLAIN_WORD_RE.match
+        dquote_subst_search = _DQUOTE_SUBST_RE.search
+        lex_special = _LEX_SPECIAL
+
         while self.i < n:
             ch = s[self.i]
+            if ch not in lex_special:
+                if self.i + 1 < n and s[self.i + 1] not in lex_special:
+                    m = plain_match(s, self.i, n)
+                    chunk = m.group(0)
+                    self.i = m.end()
+                else:
+                    chunk = ch
+                    self.i += 1
+                word.append(chunk)
+                if self._heredoc_alts_re is not None:
+                    unquoted_word.append(chunk)
+                inword = True
+                continue
             if ch == "\\":
                 if self.i + 1 < n and s[self.i + 1] == "\n":
                     self.i += 2
@@ -1935,7 +1957,51 @@ class _BashLexer:
                 continue
             if ch == '"':
                 k = self.i + 1
+                s_find = s.find
+                close = -2
+                limit = n
+                bs = -2
+                bt = -2
+                sub = -2
                 while k < n and s[k] != '"':
+                    if close == -2 or (close >= 0 and close < k):
+                        close = s_find('"', k, n)
+                        limit = close if close >= 0 else n
+                        if bs == -1:
+                            bs = -2
+                        if bt == -1:
+                            bt = -2
+                        if sub == -1:
+                            sub = -2
+                    if bs == -2 or (bs >= 0 and bs < k):
+                        bs = s_find("\\", k, limit)
+                    if bt == -2 or (bt >= 0 and bt < k):
+                        bt = s_find("`", k, limit)
+                    if sub == -2 or (sub >= 0 and sub < k):
+                        dol = s_find("$", k, limit)
+                        if dol >= 0:
+                            m_sub = dquote_subst_search(s, dol, limit)
+                            sub = m_sub.start() if m_sub is not None else -1
+                        else:
+                            sub = -1
+                    nxt = limit
+                    if bs >= 0 and bs < nxt:
+                        nxt = bs
+                    if bt >= 0 and bt < nxt:
+                        nxt = bt
+                    if sub >= 0 and sub < nxt:
+                        nxt = sub
+                    if nxt == limit:
+                        if close < 0:
+                            return False
+                        if close > k:
+                            word.append(s[k:close])
+                        k = close
+                        break
+                    run_len = nxt - k
+                    if run_len > 0:
+                        word.append(s[k:nxt])
+                        k = nxt
                     c = s[k]
                     if c == "\\" and k + 1 < n:
                         nx = s[k + 1]
@@ -1945,9 +2011,30 @@ class _BashLexer:
                         k = self._subst(k, word, in_dquote=True)
                         if k < 0:
                             return False
+                        continue
                     else:
                         word.append(c)
                         k += 1
+                    if run_len < 6:
+                        plain_run = 0
+                        while k < n and s[k] != '"':
+                            c = s[k]
+                            if c == "\\" and k + 1 < n:
+                                nx = s[k + 1]
+                                word.append("" if nx == "\n" else nx if nx in '$`"\\' else c + nx)
+                                k += 2
+                                plain_run = 0
+                            elif c == "`" or (c == "$" and k + 1 < n and s[k + 1] in "({["):
+                                k = self._subst(k, word, in_dquote=True)
+                                if k < 0:
+                                    return False
+                                break
+                            else:
+                                word.append(c)
+                                k += 1
+                                plain_run += 1
+                                if plain_run >= 6 and k < n and s[k] not in '\\"`':
+                                    break
                 if k >= n:
                     return False
                 inword = self.word_quoted = True
