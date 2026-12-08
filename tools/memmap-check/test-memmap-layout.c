@@ -21,7 +21,9 @@
  * ============================================================================ */
 
 #include <stdio.h>
+#include <string.h>
 #include "kernel/mm/memmap.h"
+#include "boot/boot_hhdm_retag.h"
 
 static int g_fails;
 
@@ -281,6 +283,338 @@ static void test_hhdm_pml4_slot(void)
     }
 }
 
+/* HHDM arena tail reclamation (section 2): verify boot_hhdm_retag_arena_with_fallback()
+ * retags only the used prefix RESERVED, leaves the unused tail EfiLoaderData
+ * for PMM, falls back to whole-arena on a full 512-entry map without halting,
+ * and reports only tail pages actually covered by PMM-freeable map entries. */
+static void test_hhdm_arena_tail_reclaim(void)
+{
+    printf("HHDM arena tail reclamation:\n");
+
+    /* 1. Interior split: left EfiLoaderData + used RESERVED + right EfiLoaderData. */
+    {
+        struct boot_hhdm_mmap_entry m[8];
+        unsigned int count = 1u;
+        int fb = -1;
+        unsigned long long tail_pg = 999ULL;
+        memset(m, 0, sizeof(m));
+        m[0].base_addr        = 0x1000000ULL;
+        m[0].length           = 0x1000000ULL; /* 16 MiB */
+        m[0].type             = 1u;
+        m[0].uefi_memory_type = BOOT_HHDM_UEFI_LOADER_DATA;
+        m[0].attribute        = 0xFULL;
+
+        int rc = boot_hhdm_retag_arena_with_fallback(
+            m, &count, 8u, 0x1200000ULL, 1280ULL, 32ULL, &fb, &tail_pg);
+        check(rc == 0, "interior prefix retag succeeds");
+        check(fb == 0, "interior prefix retag does not take fallback");
+        check(count == 3u, "interior split produces 3 entries");
+        check(m[0].base_addr == 0x1000000ULL && m[0].length == 0x200000ULL &&
+              m[0].uefi_memory_type == BOOT_HHDM_UEFI_LOADER_DATA && m[0].attribute == 0xFULL,
+              "left remnant stays EfiLoaderData with original attributes");
+        check(m[1].base_addr == 0x1200000ULL && m[1].length == 32ULL * 0x1000ULL &&
+              m[1].type == BOOT_HHDM_MMAP_TYPE_RESERVED &&
+              m[1].uefi_memory_type == BOOT_HHDM_UEFI_RESERVED && m[1].attribute == 0xFULL,
+              "used prefix is tagged RESERVED with exact 32-page length");
+        check(m[2].base_addr == 0x1220000ULL && m[2].length == 0x1000000ULL - 0x220000ULL &&
+              m[2].uefi_memory_type == BOOT_HHDM_UEFI_LOADER_DATA && m[2].attribute == 0xFULL,
+              "right remnant (including unused arena tail) stays EfiLoaderData");
+        check(tail_pg == 1248ULL, "pmm_available counts exact 1248 reclaimed tail pages");
+    }
+
+    /* 2. Exact-fit entry at start: splits into used RESERVED + tail EfiLoaderData. */
+    {
+        struct boot_hhdm_mmap_entry m[8];
+        unsigned int count = 1u;
+        int fb = -1;
+        unsigned long long tail_pg = 0ULL;
+        memset(m, 0, sizeof(m));
+        m[0].base_addr        = 0x2000000ULL;
+        m[0].length           = 1280ULL * 0x1000ULL;
+        m[0].type             = 1u;
+        m[0].uefi_memory_type = BOOT_HHDM_UEFI_LOADER_DATA;
+
+        int rc = boot_hhdm_retag_arena_with_fallback(
+            m, &count, 8u, 0x2000000ULL, 1280ULL, 10ULL, &fb, &tail_pg);
+        check(rc == 0 && fb == 0 && count == 2u,
+              "exact-fit arena splits into 2 entries (used + tail)");
+        check(m[0].base_addr == 0x2000000ULL && m[0].length == 10ULL * 0x1000ULL &&
+              m[0].uefi_memory_type == BOOT_HHDM_UEFI_RESERVED,
+              "exact-fit used prefix reserved");
+        check(m[1].base_addr == 0x200A000ULL && m[1].length == 1270ULL * 0x1000ULL &&
+              m[1].uefi_memory_type == BOOT_HHDM_UEFI_LOADER_DATA && tail_pg == 1270ULL,
+              "exact-fit unused tail left EfiLoaderData (1270 pages)");
+    }
+
+    /* 3. Full usage (used == total): in-place retag, zero tail, no zero-length entry. */
+    {
+        struct boot_hhdm_mmap_entry m[4];
+        unsigned int count = 1u;
+        int fb = -1;
+        unsigned long long tail_pg = 99ULL;
+        memset(m, 0, sizeof(m));
+        m[0].base_addr        = 0x3000000ULL;
+        m[0].length           = 64ULL * 0x1000ULL;
+        m[0].type             = 1u;
+        m[0].uefi_memory_type = BOOT_HHDM_UEFI_LOADER_DATA;
+
+        int rc = boot_hhdm_retag_arena_with_fallback(
+            m, &count, 4u, 0x3000000ULL, 64ULL, 64ULL, &fb, &tail_pg);
+        check(rc == 0 && fb == 0 && count == 1u && tail_pg == 0ULL &&
+              m[0].uefi_memory_type == BOOT_HHDM_UEFI_RESERVED,
+              "used==total retags in place with 0 tail pages");
+    }
+
+    /* 4. Full 512-entry map with an exact-fit arena entry: prefix split needs
+     * 513 entries -> falls back to in-place whole-arena reservation without halting. */
+    {
+        struct boot_hhdm_mmap_entry m[512];
+        unsigned int count = 512u;
+        unsigned int k;
+        int fb = 0;
+        unsigned long long tail_pg = 999ULL;
+        for (k = 0u; k < 512u; k++) {
+            m[k].base_addr        = 0x10000000ULL + (unsigned long long)k * 0x800000ULL;
+            m[k].length           = 1280ULL * 0x1000ULL; /* 5 MiB each, disjoint */
+            m[k].type             = 1u;
+            m[k].uefi_memory_type = (k == 256u) ? BOOT_HHDM_UEFI_LOADER_DATA
+                                                : BOOT_HHDM_UEFI_CONVENTIONAL;
+            m[k].attribute        = 0x1ULL;
+        }
+        unsigned long long arena_base = m[256].base_addr;
+        int rc = boot_hhdm_retag_arena_with_fallback(
+            m, &count, 512u, arena_base, 1280ULL, 25ULL, &fb, &tail_pg);
+        check(rc == 0, "full 512-entry map falls back to whole-arena without halting");
+        check(fb == 1, "full 512-entry map reports whole-arena fallback=1");
+        check(count == 512u, "full 512-entry map preserves entry count");
+        check(m[256].base_addr == arena_base && m[256].length == 1280ULL * 0x1000ULL &&
+              m[256].type == BOOT_HHDM_MMAP_TYPE_RESERVED &&
+              m[256].uefi_memory_type == BOOT_HHDM_UEFI_RESERVED,
+              "fallback reserves every live frame of the exact-fit arena entry");
+        check(tail_pg == 0ULL, "fallback reports 0 pages released to PMM");
+        check(m[255].uefi_memory_type == BOOT_HHDM_UEFI_CONVENTIONAL &&
+              m[257].uefi_memory_type == BOOT_HHDM_UEFI_CONVENTIONAL,
+              "adjacent entries untouched on fallback");
+    }
+
+    /* 5. Full 512-entry map with strictly interior arena: unrecoverable overflow
+     * fails closed (-1) and leaves the map completely unchanged. */
+    {
+        struct boot_hhdm_mmap_entry m[512];
+        struct boot_hhdm_mmap_entry snap[512];
+        unsigned int count = 512u;
+        unsigned int k;
+        int fb = 0;
+        unsigned long long tail_pg = 0ULL;
+        for (k = 0u; k < 512u; k++) {
+            m[k].base_addr        = 0x10000000ULL + (unsigned long long)k * 0x1000000ULL;
+            m[k].length           = 0x1000000ULL;
+            m[k].type             = 1u;
+            m[k].uefi_memory_type = BOOT_HHDM_UEFI_LOADER_DATA;
+            m[k].attribute        = 0x1ULL;
+        }
+        memcpy(snap, m, sizeof(m));
+        int rc = boot_hhdm_retag_arena_with_fallback(
+            m, &count, 512u, m[100].base_addr + 0x100000ULL, 64ULL, 16ULL, &fb, &tail_pg);
+        check(rc == -1 && count == 512u && memcmp(m, snap, sizeof(m)) == 0,
+              "unrecoverable capacity overflow fails closed with map unchanged");
+    }
+
+    /* 6. Truncated map omitting the arena: succeeds and reports 0 PMM-available pages. */
+    {
+        struct boot_hhdm_mmap_entry m[4];
+        unsigned int count = 1u;
+        int fb = -1;
+        unsigned long long tail_pg = 777ULL;
+        memset(m, 0, sizeof(m));
+        m[0].base_addr        = 0x100000ULL;
+        m[0].length           = 0x400000ULL;
+        m[0].type             = 1u;
+        m[0].uefi_memory_type = BOOT_HHDM_UEFI_CONVENTIONAL;
+
+        int rc = boot_hhdm_retag_arena_with_fallback(
+            m, &count, 4u, 0x20000000ULL, 1280ULL, 20ULL, &fb, &tail_pg);
+        check(rc == 0 && fb == 0 && count == 1u && tail_pg == 0ULL,
+              "truncated map omitting arena reports 0 PMM-available tail pages");
+    }
+
+    /* 7. Multi-entry span: arena straddles two adjacent EfiLoaderData entries. */
+    {
+        struct boot_hhdm_mmap_entry m[8];
+        unsigned int count = 2u;
+        int fb = -1;
+        unsigned long long tail_pg = 0ULL;
+        memset(m, 0, sizeof(m));
+        m[0].base_addr        = 0x4000000ULL;
+        m[0].length           = 16ULL * 0x1000ULL;
+        m[0].type             = 1u;
+        m[0].uefi_memory_type = BOOT_HHDM_UEFI_LOADER_DATA;
+        m[1].base_addr        = 0x4010000ULL;
+        m[1].length           = 48ULL * 0x1000ULL;
+        m[1].type             = 1u;
+        m[1].uefi_memory_type = BOOT_HHDM_UEFI_LOADER_DATA;
+
+        int rc = boot_hhdm_retag_arena_with_fallback(
+            m, &count, 8u, 0x4000000ULL, 64ULL, 20ULL, &fb, &tail_pg);
+        check(rc == 0 && fb == 0 && count == 3u && tail_pg == 44ULL,
+              "multi-entry arena span retags 16+4 pages and leaves 44 tail pages");
+        check(m[0].uefi_memory_type == BOOT_HHDM_UEFI_RESERVED && m[0].length == 16ULL * 0x1000ULL &&
+              m[1].uefi_memory_type == BOOT_HHDM_UEFI_RESERVED && m[1].length == 4ULL * 0x1000ULL &&
+              m[2].uefi_memory_type == BOOT_HHDM_UEFI_LOADER_DATA && m[2].length == 44ULL * 0x1000ULL,
+              "multi-entry span boundaries and types are exact");
+    }
+
+    /* 8. Invalid bounds (used > total) refused; used==0 is a clean no-op. */
+    {
+        struct boot_hhdm_mmap_entry m[4];
+        unsigned int count = 1u;
+        int fb = 0;
+        unsigned long long tail_pg = 0ULL;
+        memset(m, 0, sizeof(m));
+        m[0].base_addr        = 0x5000000ULL;
+        m[0].length           = 64ULL * 0x1000ULL;
+        m[0].type             = 1u;
+        m[0].uefi_memory_type = BOOT_HHDM_UEFI_LOADER_DATA;
+
+        check(boot_hhdm_retag_arena_with_fallback(
+                  m, &count, 4u, 0x5000000ULL, 64ULL, 65ULL, &fb, &tail_pg) == -1,
+              "used_pages > total_pages is rejected");
+        check(boot_hhdm_retag_arena_with_fallback(
+                  m, &count, 4u, 0x5000000ULL, 0ULL, 1ULL, &fb, &tail_pg) == -1 &&
+              count == 1u && m[0].uefi_memory_type == BOOT_HHDM_UEFI_LOADER_DATA,
+              "total_pages == 0 with used_pages > 0 is rejected without mutation");
+        check(boot_hhdm_retag_arena_with_fallback(
+                  m, &count, 4u, 0x5000000ULL, 64ULL, 0ULL, &fb, &tail_pg) == 0 &&
+              count == 1u && m[0].uefi_memory_type == BOOT_HHDM_UEFI_LOADER_DATA &&
+              fb == 0 && tail_pg == 64ULL,
+              "used_pages == 0 leaves map untouched and reports full 64-page freeable tail");
+    }
+
+    /* 9. Middle-entry split shifts two distinct trailing descriptors intact. */
+    {
+        struct boot_hhdm_mmap_entry m[8];
+        unsigned int count = 4u;
+        int fb = -1;
+        unsigned long long tail_pg = 0ULL;
+        memset(m, 0, sizeof(m));
+        m[0].base_addr        = 0x100000ULL;
+        m[0].length           = 0x100000ULL;
+        m[0].type             = 1u;
+        m[0].uefi_memory_type = BOOT_HHDM_UEFI_CONVENTIONAL;
+        m[0].attribute        = 0x0FULL;
+        m[1].base_addr        = 0x1000000ULL;
+        m[1].length           = 128ULL * 0x1000ULL;
+        m[1].type             = 1u;
+        m[1].uefi_memory_type = BOOT_HHDM_UEFI_LOADER_DATA;
+        m[1].attribute        = 0x1FULL;
+        m[2].base_addr        = 0x2000000ULL;
+        m[2].length           = 0x20000ULL;
+        m[2].type             = 2u;
+        m[2].uefi_memory_type = 6u; /* EfiRuntimeServicesData */
+        m[2].attribute        = 0x800000000000000FULL;
+        m[3].base_addr        = 0x3000000ULL;
+        m[3].length           = 0x10000ULL;
+        m[3].type             = 3u;
+        m[3].uefi_memory_type = 9u; /* EfiACPIReclaimMemory */
+        m[3].attribute        = 0x0FULL;
+
+        /* Interior split inside m[1]: arena at 0x1010000 (64 pages), 10 used -> +2 entries. */
+        int rc = boot_hhdm_retag_arena_with_fallback(
+            m, &count, 8u, 0x1010000ULL, 64ULL, 10ULL, &fb, &tail_pg);
+        check(rc == 0 && fb == 0 && count == 6u && tail_pg == 54ULL,
+              "middle-entry interior split succeeds with 6 entries and 54 tail pages");
+        check(m[0].base_addr == 0x100000ULL && m[0].length == 0x100000ULL &&
+              m[0].uefi_memory_type == BOOT_HHDM_UEFI_CONVENTIONAL,
+              "preceding descriptor untouched across middle split");
+        check(m[1].base_addr == 0x1000000ULL && m[1].length == 16ULL * 0x1000ULL &&
+              m[1].uefi_memory_type == BOOT_HHDM_UEFI_LOADER_DATA &&
+              m[2].base_addr == 0x1010000ULL && m[2].length == 10ULL * 0x1000ULL &&
+              m[2].uefi_memory_type == BOOT_HHDM_UEFI_RESERVED &&
+              m[3].base_addr == 0x101A000ULL && m[3].length == 102ULL * 0x1000ULL &&
+              m[3].uefi_memory_type == BOOT_HHDM_UEFI_LOADER_DATA,
+              "middle entry split into left/used/right with exact bounds");
+        check(m[4].base_addr == 0x2000000ULL && m[4].length == 0x20000ULL &&
+              m[4].uefi_memory_type == 6u && m[4].attribute == 0x800000000000000FULL &&
+              m[5].base_addr == 0x3000000ULL && m[5].length == 0x10000ULL &&
+              m[5].uefi_memory_type == 9u && m[5].attribute == 0x0FULL,
+              "both trailing descriptors shifted intact without drop or duplication");
+    }
+
+    /* 10. Tight-capacity multi-entry overflow: first overlapping entry fits in place,
+     *     later entry's split overflows cap -> fails closed with full map byte-identical. */
+    {
+        struct boot_hhdm_mmap_entry m[4];
+        struct boot_hhdm_mmap_entry snap[4];
+        unsigned int count = 3u;
+        int fb = -1;
+        unsigned long long tail_pg = 99ULL;
+        memset(m, 0, sizeof(m));
+        /* m[0]: covered completely by used prefix (delta = 0). */
+        m[0].base_addr        = 0x6000000ULL;
+        m[0].length           = 16ULL * 0x1000ULL;
+        m[0].type             = 1u;
+        m[0].uefi_memory_type = BOOT_HHDM_UEFI_LOADER_DATA;
+        /* m[1]: partially covered by used prefix AND by whole arena (delta = +1 for both). */
+        m[1].base_addr        = 0x6010000ULL;
+        m[1].length           = 64ULL * 0x1000ULL;
+        m[1].type             = 1u;
+        m[1].uefi_memory_type = BOOT_HHDM_UEFI_LOADER_DATA;
+        /* m[2]: trailing descriptor filling cap=3 so any +1 split overflows. */
+        m[2].base_addr        = 0x7000000ULL;
+        m[2].length           = 0x10000ULL;
+        m[2].type             = 2u;
+        m[2].uefi_memory_type = BOOT_HHDM_UEFI_RESERVED;
+        memcpy(snap, m, sizeof(m));
+
+        /* Arena covers 0x6000000..0x6030000 (48 pages), used=20 pages ->
+         * m[0] fits in place (delta 0), m[1] needs +1 -> overflows cap=3 on both prefix and fallback. */
+        int rc = boot_hhdm_retag_arena_with_fallback(
+            m, &count, 3u, 0x6000000ULL, 48ULL, 20ULL, &fb, &tail_pg);
+        check(rc == -1 && count == 3u && fb == 0 && tail_pg == 0ULL &&
+              memcmp(m, snap, sizeof(m)) == 0,
+              "late multi-entry capacity overflow fails closed with map byte-identical");
+    }
+
+    /* 11. Partial-coverage tail accounting: freeable runs separated by a reserved
+     *     descriptor and an absent/unrepresented gap, including across 0x7FFE0000. */
+    {
+        struct boot_hhdm_mmap_entry m[8];
+        unsigned int count = 4u;
+        int fb = -1;
+        unsigned long long tail_pg = 0ULL;
+        memset(m, 0, sizeof(m));
+        /* Arena [0x7FFD0000, 0x7FFF0000) = 32 pages; used = 4 pages [0x7FFD0000, 0x7FFD4000).
+         * Tail is 28 pages [0x7FFD4000, 0x7FFF0000):
+         *  - [0x7FFD0000, 0x7FFDC000): EfiLoaderData (12 pages -> 4 used + 8 freeable tail)
+         *  - [0x7FFDC000, 0x7FFE0000): EfiReservedMemoryType (4 pages -> 0 freeable)
+         *  - [0x7FFE0000, 0x7FFE4000): absent gap (4 pages -> 0 freeable)
+         *  - [0x7FFE4000, 0x7FFE9000): EfiConventionalMemory (5 pages -> 5 freeable)
+         *  - [0x7FFE9000, 0x7FFF0000): absent gap (7 pages -> 0 freeable)
+         * Expected map_freeable tail = 8 + 5 = 13 pages (never 28). */
+        m[0].base_addr        = 0x7FFD0000ULL;
+        m[0].length           = 12ULL * 0x1000ULL;
+        m[0].type             = 1u;
+        m[0].uefi_memory_type = BOOT_HHDM_UEFI_LOADER_DATA;
+        m[1].base_addr        = 0x7FFDC000ULL;
+        m[1].length           = 4ULL * 0x1000ULL;
+        m[1].type             = 2u;
+        m[1].uefi_memory_type = BOOT_HHDM_UEFI_RESERVED;
+        m[2].base_addr        = 0x7FFE4000ULL;
+        m[2].length           = 5ULL * 0x1000ULL;
+        m[2].type             = 1u;
+        m[2].uefi_memory_type = BOOT_HHDM_UEFI_CONVENTIONAL;
+        m[3].base_addr        = 0x80000000ULL;
+        m[3].length           = 0x10000ULL;
+        m[3].type             = 1u;
+        m[3].uefi_memory_type = BOOT_HHDM_UEFI_CONVENTIONAL;
+
+        int rc = boot_hhdm_retag_arena_with_fallback(
+            m, &count, 8u, 0x7FFD0000ULL, 32ULL, 4ULL, &fb, &tail_pg);
+        check(rc == 0 && fb == 0 && tail_pg == 13ULL,
+              "partial-coverage tail sums only freeable runs across reserved and absent gaps");
+    }
+}
+
 int main(void)
 {
     printf("memmap layout gate (host)\n\n");
@@ -289,6 +623,7 @@ int main(void)
     test_image_relation();
     test_hhdm_relation();
     test_hhdm_pml4_slot();
+    test_hhdm_arena_tail_reclaim();
     test_zero_sentinel_is_unambiguous();
     test_relations_are_disjoint();
     test_canonical_reconstruction();

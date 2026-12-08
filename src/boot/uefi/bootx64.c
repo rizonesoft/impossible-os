@@ -37,6 +37,8 @@
 #include "../../../include/boot/free_span.h" /* boot_span_pick() shared with kernel test */
 #include "../../../include/boot/boot_recovery_helpers.h" /* dwell deadline, load reason map, history rollover */
 #include "../../../include/boot/boot_handoff_seal.h"     /* v26 body CRC-32C seal + SPCR GAS layout check */
+#define BOOT_HHDM_MMAP_ENTRY_TYPE struct boot_mmap_entry
+#include "../../../include/boot/boot_hhdm_retag.h"       /* HHDM arena prefix retag + tail reclamation */
 #include "../../../include/boot/uki_cmdline_check.h" /* uki_find_disk_override_token() shared with kernel test */
 #include "../../../include/boot/uki_cmdline_media_role.h" /* uki_cmdline_extract_media_role() shared with kernel test */
 #include "../../../include/boot/boot_entries_parser.h"   /* boot entries parser + envelope */
@@ -14673,71 +14675,48 @@ static void bl_hhdm_reserve_arena(EFI_MEMORY_DESCRIPTOR *raw,
     serial_early_print("[BOOT] HHDM: arena reserved\n");
 }
 
-/* Retag the arena interval to EfiReservedMemoryType (UEFI_MMAP_RESERVED) in
- * boot_info.mmap so pmm_init() keeps it USED (it frees Loader/BootServices).
- * POST-EBS memory-only edit: a pre-EBS retag would be clobbered by the
- * EBS-retry loop's fill_memory_map() re-snapshot. Splits the covering entry
- * into up to three; capacity-checked, fail-closed. */
-static void bl_hhdm_retag_arena_reserved(void)
+/* Retag ONLY the used arena prefix [g_hhdm_arena_base, g_hhdm_arena_base +
+ * used_pages * 4 KiB) to EfiReservedMemoryType (UEFI_MMAP_RESERVED) in
+ * boot_info.mmap so pmm_init() keeps the probe frame and every live HHDM and
+ * firmware-alias page-table frame USED, while leaving the unused worst-case
+ * tail in its original EfiLoaderData descriptor for pmm_init() to reclaim.
+ *
+ * Runs POST-EBS AFTER both bl_hhdm_install_leaves() and
+ * bl_hhdm_install_fw_aliases() so `used_pages` (s_hhdm_arena_next) is final.
+ * If splitting off the unused tail would overflow BOOT_MMAP_MAX_ENTRIES, the
+ * helper automatically retries the whole-arena reservation on the unchanged
+ * map so a full-map machine never halts on tail reclamation. */
+static void bl_hhdm_retag_arena_reserved(UINT64 used_pages,
+                                         int *out_used_fallback,
+                                         UINT64 *out_pmm_tail_pages)
 {
-    struct boot_mmap_entry *m = g_boot_info_ptr->mmap;
-    UINT64 alo, ahi;
-    UINT32 i;
-    if (!g_hhdm_arena_pages) return;
-    alo = g_hhdm_arena_base;
-    ahi = g_hhdm_arena_base + g_hhdm_arena_pages * BL_PAGE_4K;
-    for (i = 0; i < g_boot_info_ptr->mmap_count; i++) {
-        UINT64 ebase = m[i].base_addr;
-        UINT64 eend  = ebase + m[i].length;
-        UINT64 olo, ohi;
-        UINT32 want_left, want_right, extra, idx;
-        UINT32 orig_type, orig_utype;
-        UINT64 orig_attr;
-        if (ahi <= ebase || alo >= eend) continue;   /* disjoint */
-        olo = alo > ebase ? alo : ebase;
-        ohi = ahi < eend ? ahi : eend;
-        want_left  = (olo > ebase) ? 1u : 0u;
-        want_right = (ohi < eend) ? 1u : 0u;
-        extra = want_left + want_right;
-        if (g_boot_info_ptr->mmap_count + extra > BOOT_MMAP_MAX_ENTRIES) {
-            boot_fatal(BOOT_ERR_MMAP_OVERFLOW, "HHDM retag overflow",
-                       "no room to split the mmap for the arena reservation.");
-        }
-        orig_type  = m[i].type;
-        orig_utype = m[i].uefi_memory_type;
-        orig_attr  = m[i].attribute;
-        if (extra) {                 /* open a gap of `extra` after entry i */
-            UINT32 k;
-            for (k = g_boot_info_ptr->mmap_count; k > i + 1; k--)
-                m[k + extra - 1] = m[k - 1];
-        }
-        idx = i;
-        if (want_left) {
-            m[idx].base_addr        = ebase;
-            m[idx].length           = olo - ebase;
-            m[idx].type             = orig_type;
-            m[idx].uefi_memory_type = orig_utype;
-            m[idx].attribute        = orig_attr;
-            idx++;
-        }
-        m[idx].base_addr        = olo;                /* reserved middle */
-        m[idx].length           = ohi - olo;
-        m[idx].type             = 2;                  /* simplified: reserved */
-        m[idx].uefi_memory_type = BL_UEFI_MMAP_RESERVED;
-        m[idx].attribute        = orig_attr;
-        idx++;
-        if (want_right) {
-            m[idx].base_addr        = ohi;
-            m[idx].length           = eend - ohi;
-            m[idx].type             = orig_type;
-            m[idx].uefi_memory_type = orig_utype;
-            m[idx].attribute        = orig_attr;
-            idx++;
-        }
-        g_boot_info_ptr->mmap_count += extra;
-        i = idx - 1;   /* resume after the inserted block (defensive: arena
-                        * may span a coalesced boundary) */
+    unsigned int count = (unsigned int)g_boot_info_ptr->mmap_count;
+    unsigned long long tail_pages = 0ULL;
+    int fallback = 0;
+
+    if (out_used_fallback)
+        *out_used_fallback = 0;
+    if (out_pmm_tail_pages)
+        *out_pmm_tail_pages = 0;
+
+    if (!g_hhdm_arena_pages)
+        return;
+
+    if (boot_hhdm_retag_arena_with_fallback(
+            g_boot_info_ptr->mmap, &count, BOOT_MMAP_MAX_ENTRIES,
+            (unsigned long long)g_hhdm_arena_base,
+            (unsigned long long)g_hhdm_arena_pages,
+            (unsigned long long)used_pages,
+            &fallback, &tail_pages) != 0) {
+        boot_fatal(BOOT_ERR_MMAP_OVERFLOW, "HHDM retag overflow",
+                   "no room to split the mmap for the arena reservation.");
     }
+
+    g_boot_info_ptr->mmap_count = (UINT32)count;
+    if (out_used_fallback)
+        *out_used_fallback = fallback;
+    if (out_pmm_tail_pages)
+        *out_pmm_tail_pages = (UINT64)tail_pages;
 }
 
 /* Install HHDM leaves into PT_PML4 slots 273..400. Sweeps the collected
@@ -15209,11 +15188,14 @@ static void setup_page_tables(void)
     /* Higher-half direct map (section 2): additive install into PML4 slots
      * 273-400 while the kernel still runs LOW from the identity map above.
      * POST-EBS: memory writes only (no boot services). Enable EFER.NXE first
-     * (NX leaves), retag the pre-EBS arena RESERVED, then install the leaves. */
+     * (NX leaves), install usable + firmware-alias leaves, then retag ONLY the
+     * used arena prefix (s_hhdm_arena_next frames) RESERVED so pmm_init() can
+     * reclaim the unused worst-case arena tail. */
     bl_enable_nxe();
     post_code16(POST16_BL_HHDM_NXE);
-    bl_hhdm_retag_arena_reserved();
     post_code16(POST16_BL_HHDM_INSTALL);
+    int    hhdm_retag_fallback = 0;
+    UINT64 hhdm_pmm_tail_pages = 0;
     if (g_hhdm_arena_pages) {
         s_hhdm_arena_next = 0;
         (void)bl_hhdm_arena_alloc();             /* the probe frame, ahead of every table */
@@ -15231,9 +15213,26 @@ static void setup_page_tables(void)
 #ifdef BL_TEST_HHDM_WRONG_ALIAS
         bl_hhdm_break_probe_alias();
 #endif
+        bl_hhdm_retag_arena_reserved(s_hhdm_arena_next, &hhdm_retag_fallback,
+                                     &hhdm_pmm_tail_pages);
     }
     post_code16(POST16_BL_HHDM_OK);
     serial_early_print("[BOOT] HHDM: direct map installed\n");
+    if (g_hhdm_arena_pages) {
+        UINT64 unused_pages = (s_hhdm_arena_next <= g_hhdm_arena_pages)
+            ? (g_hhdm_arena_pages - s_hhdm_arena_next) : 0;
+        serial_early_print("[BOOT] HHDM: arena used=");
+        serial_early_print_uint((UINT32)s_hhdm_arena_next);
+        serial_early_print("/");
+        serial_early_print_uint((UINT32)g_hhdm_arena_pages);
+        serial_early_print(" pages (unused=");
+        serial_early_print_uint((UINT32)unused_pages);
+        serial_early_print(", map_freeable=");
+        serial_early_print_uint((UINT32)hhdm_pmm_tail_pages);
+        if (hhdm_retag_fallback)
+            serial_early_print(", whole-arena fallback");
+        serial_early_print(")\n");
+    }
 }
 
 /* ============================================================================
