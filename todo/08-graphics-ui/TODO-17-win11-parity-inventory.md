@@ -97,7 +97,7 @@ title: "TODO-17 -- Windows 11 Parity Inventory"
 | 💎  |  29   | §29 Host Captures: GPU Preferences and the Radio Flyouts                                    | §8, §27                     |  [ ]   |
 | ⭐  |  30   | §30 Take turns with the SDK's test machine                                                  | §2, §24                     |  [ ]   |
 | 💎  |  31   | §31 Build Guards of the Reference Machine                                                   | §2, §30                     |  [ ]   |
-| 💎  |  32   | §32 Section 10's open findings -- 3 environment/fixture-gated captures left                 | §10                         |  [ ]   |
+| 💎  |  32   | §32 Section 10's open findings -- 3 captures and 3 capture-speed items left                 | §10                         |  [ ]   |
 
 > 💎 = parity work: it measures what Windows 11 already does.
 > ⭐ = exclusive work: the consistency ledger, the 1:1 ownership proof and the built-OS check have no Windows or Linux counterpart.
@@ -1518,6 +1518,16 @@ Section 10 (Settings Inventory: Frame, System, Devices, Network and Personalizat
   - P2, plan passes at `7151a15ec`, `332b8d2c7`, and `58afb86ac`, `scripts/inventory/surfaces/settings-personalization.py:88-131`
   - Recommendation: On an activated build-matched fixture (where Background mode selector, Text input custom theme button, Fonts family cards, and Colors Custom mode are enabled), select Picture (fit list), Solid color (picker and custom-colour dialog), and Slideshow (interval and shuffle) and restore the original background; open the Text input custom theme editor and a representative Font family detail page; and capture Custom colour mode, then cancel/restore.
 
+
+- [ ] One ancestor-aware UI Automation walk per viewport collects selectors and controls together
+  - P2, closing performance pass at `0687277c3`, `scripts/inventory/surfaces/shared/settings_page.py:579-582`
+  - `read_enabled_combo_choices` and `collect_viewport_controls` each walk the same root; keep the popup-subtree read per enabled selector.
+- [ ] A selector measured once in a scene is not opened again
+  - P2, closing performance pass at `0687277c3`, `scripts/inventory/surfaces/shared/settings_page.py:612-624`
+  - Keep measured selector identities (with ancestor identity) for the scene, invalidated when a callback changes the page.
+- [ ] Subpage callbacks stop after navigation and leave the one destination sweep to `page_scene`
+  - P2, closing performance pass at `0687277c3`, `scripts/inventory/surfaces/shared/settings_page.py:994-1000`
+  - The Advanced sharing and Text input callbacks verify the destination marker instead of sweeping it themselves.
 ---
 
 ## OS Comparison

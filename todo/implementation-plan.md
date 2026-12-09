@@ -2239,7 +2239,7 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [ ]  | `D08 T17 §29` | Host Captures: GPU Preferences and the Radio Flyouts                    | operator |     6 |
 | [ ]  | `D08 T17 §30` | Take turns with the SDK's test machine                                  | none     |     7 |
 | [ ]  | `D08 T17 §31` | Build Guards of the Reference Machine                                   | none     |     4 |
-| [ ]  | `D08 T17 §32` | Section 10's open findings                                              | none     |     3 |
+| [ ]  | `D08 T17 §32` | Section 10's open findings                                              | none     |     6 |
 | [ ]  | `D08 T08 §2`  | Window Decorations                                                      | none     |    11 |
 | [ ]  | `D08 T08 §3`  | Snap Layouts                                                            | none     |     6 |
 | [ ]  | `D08 T08 §4`  | Desktop Icons                                                           | none     |     8 |
