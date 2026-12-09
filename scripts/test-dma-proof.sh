@@ -41,15 +41,16 @@ for name, seed in (("vblk.img", 0x5A), ("usb.img", 0xC3)):
 PY
 
 # Feeds absolute tablet events over QMP until QEMU closes the socket or the
-# deadline passes. It execs, so the caller's $! is the injector itself, which
+# backstop passes. It execs, so the caller's $! is the injector itself, which
 # the caller ends as soon as the suite returns (a suite refused before QEMU
 # started never opens the socket, so only the wrapper can end that wait).
 inject() {
     exec python3 - "$1" <<'PY'
 import json, socket, sys, time
-# Waiting for the socket spans the suite's build, so it has only the backstop
-# cap (the wrapper ends the injector when the suite returns); the 150 s of
-# injection starts once QEMU answers.
+# The suite's build and its whole run (TIMEOUT may exceed any fixed window)
+# come before the tablet starts, so the injector keeps going until QEMU
+# closes the socket or the wrapper ends it when the suite returns; the hour
+# is only a backstop.
 path, backstop = sys.argv[1], time.monotonic() + 3600
 sock = None
 while time.monotonic() < backstop:
@@ -78,9 +79,8 @@ try:
     handshake_recv()
     sock.sendall(b'{"execute":"qmp_capabilities"}\n')
     handshake_recv()
-    deadline = time.monotonic() + 150
     x = 0
-    while time.monotonic() < deadline:
+    while time.monotonic() < backstop:
         x = (x + 997) % 32767
         ev = {"execute": "input-send-event", "arguments": {"events": [
             {"type": "abs", "data": {"axis": "x", "value": x}},
