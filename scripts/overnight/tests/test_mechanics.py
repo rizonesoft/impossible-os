@@ -241,6 +241,25 @@ def test_a_full_stderr_never_holds_the_missing_judge_fallback(tmp_path):
     assert done.stdout.startswith("returned None"), (done.returncode, done.stdout, done.stderr[-300:])
 
 
+def test_the_missing_judge_stamp_is_touched_only_inside_the_budget(tmp_path, monkeypatch):
+    """With the budget spent, the missing-judge path reads no stamp; a note that uses the rest of the budget is
+    not stamped, so the next call sends it again."""
+    monkeypatch.setenv("CONCLAVE_JUDGE", str(tmp_path / "moved" / "judge.py"))
+    stamp = tmp_path / m.MISSING_STAMP
+    reads = []
+    real_read_text = pathlib.Path.read_text
+    monkeypatch.setattr(pathlib.Path, "read_text",
+                        lambda self, *a, **k: reads.append(self) or real_read_text(self, *a, **k))
+    monkeypatch.setattr(m, "_tell_operator", lambda line, timeout=20: True)
+    assert ask(tmp_path, deadline=time.monotonic() - 1) is None
+    assert stamp not in reads
+    end = time.monotonic() + 0.3
+    monkeypatch.setattr(m, "_tell_operator",
+                        lambda line, timeout=20: time.sleep(max(0, end - time.monotonic())) or True)
+    assert ask(tmp_path, deadline=end) is None
+    assert not stamp.exists()
+
+
 def test_the_missing_judge_note_stays_inside_the_callers_deadline(tmp_path, monkeypatch):
     """A gate with under a second left must not wait the note's 20 s: the note gets what is left of the caller's
     budget, and with none left it is not sent and not stamped, so a later call still sends it."""

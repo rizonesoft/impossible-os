@@ -191,7 +191,10 @@ def _append_now(target: str, data: bytes, create: bool = False) -> None:
     wait. The target is opened as a NEW open file with O_APPEND | O_NONBLOCK, so no flag of a descriptor someone
     else holds (O_SYNC, blocking mode) applies and no offset is shared: a readerless FIFO gives ENXIO, a full pipe
     EAGAIN, and both drop the record. A regular file takes the whole record as one page-cache append; anything else
-    gets one write of at most PIPE_BUF (cut lines keep their newline), so a line is never interleaved."""
+    gets one write of at most PIPE_BUF (cut lines keep their newline), so a line is never interleaved.
+    Boundary: a storage stall that blocks a page-cache append of a few hundred bytes blocks the reads every call
+    already makes on the same filesystem first (the acting record, the approvals), so no deadline here can bound
+    it, and handing records to a worker would lose the rows of short-lived callers, which exit at once."""
     flags = os.O_WRONLY | os.O_APPEND | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC | (os.O_CREAT if create else 0)
     try:
         fd = os.open(target, flags, 0o644)
@@ -227,9 +230,10 @@ def _judge_missing(judge: str, root=None, deadline: float | None = None) -> None
     each call, and tell the operator once a day per path. The note shares the caller's budget: with none left it
     is neither sent nor stamped, and a note helio did not take (a timeout, an error) is not stamped either, so a
     later call sends it."""
-    if deadline is None or deadline > time.monotonic():
-        _say_without_blocking(f"mechanics: the configured judge {judge} does not exist; every use keeps its plain "
-                              f"behaviour until {LOCAL_TOML} (or CONCLAVE_JUDGE) names the judge again\n")
+    if deadline is not None and deadline <= time.monotonic():
+        return                     # no budget left: no line, no stamp read, no note; a later call does all three
+    _say_without_blocking(f"mechanics: the configured judge {judge} does not exist; every use keeps its plain "
+                          f"behaviour until {LOCAL_TOML} (or CONCLAVE_JUDGE) names the judge again\n")
     stamp = _root(root) / MISSING_STAMP
     now = time.time()
     try:
@@ -244,6 +248,8 @@ def _judge_missing(judge: str, root=None, deadline: float | None = None) -> None
     if not _tell_operator(f"mechanics judge: the configured judge {judge} does not exist; every use is falling "
                           "back", timeout=left):
         return
+    if deadline is not None and deadline <= time.monotonic():
+        return                     # the note used the rest: unstamped, a later call sends it again (loses nothing)
     try:
         stamp.parent.mkdir(parents=True, exist_ok=True)
         stamp.write_text(json.dumps({"judge": judge, "at": now}), encoding="utf-8")
