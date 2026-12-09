@@ -684,7 +684,7 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
 - [x] A main `claim-section` counts the paths of a claim an integrator attempt holds (owner `main`, `attempt_tree` set) as another reservation
 - [x] The runner's ship step takes the bus push lock before its final rebase and holds it through the push: `integrate.py push-lock -- sh -c '<rebase, then push>'`
   - `push-lock` runs before the integrator's environment scrub, so the hook sees the runner, and its command inherits the locked descriptor, so a killed wrapper leaves the push locked.
-  - The command runs in its own process group bounded by the push limit (PUSH_SECS): a stalled pull or push is stopped with its group (exit 124), so it never keeps the lock.
+  - The command runs lock-bound (coreutils timeout leads its group, holds the lock with it and stops it at the push limit, exit 124), so a stall never keeps the lock, even with the wrapper killed; the integrator's own push runs the same way.
 - [x] `ci-wait.py` watches HEAD once it is pushed, an ancestor of `origin/main`, so a later integrator push does not hide the runner's CI verdict
   - One clock, started before the first git call, bounds every git and gh call by `--max`; a spent clock reports 124, never "not pushed".
 - [x] `todo-graph.yml`'s validation and identity jobs take per-commit concurrency groups on pushes, as `build.yml` does, so a later push never cancels or replaces an earlier one's run
@@ -765,6 +765,40 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
   - P2, plan pass at `7ce304048`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:679`
   - Recommendation: When evaluating a main claim under the bus lock, include leased paths from active handoffs whose `attempt_tree` belongs to the integrator. Test a main claim for a different section sharing one dynamic path after `integrate-begin --tree` and before landing. Verify that the claim succeeds after the reservation is released.
   - Fixed in the implementation: `_other_reserved_paths` counts them; `test_a_main_claim_counts_the_paths_an_integrator_attempt_holds`.
+
+- [x] The runner-suite entry point crashed on the new ci-wait test
+  - P1, round at `6dde2d8d0`, `scripts/overnight/tests/test_ci_wait.py:123`
+  - Fixed: the file's entry point runs pytest; run-all 126 passed.
+- [x] A killed push-lock wrapper removed the only push deadline
+  - P1, round at `6dde2d8d0`, `scripts/overnight/integrate.py:3387`
+  - Fixed: the command runs lock-bound (coreutils timeout leads its group); `test_a_killed_push_lock_wrapper_still_frees_the_lock_at_the_deadline`.
+- [x] Polling an owned journal renewed the lease forever
+  - P1, round at `6dde2d8d0`, `scripts/overnight/integrate.py:341`
+  - Fixed: a recovery-only call never rewrites the lease; `test_land_advances_an_owned_journal_without_the_shadow_scan`.
+- [x] A killed integrator could leave its push running unlocked
+  - P2, round at `6dde2d8d0`, `scripts/overnight/integrate.py:2499`
+  - Fixed: its git push inherits the lock and runs lock-bound; `test_a_locked_git_keeps_the_lock_after_its_caller_dies_until_its_deadline`.
+- [x] A rebuild reused the admission taken before main moved
+  - P2, round at `6dde2d8d0`, `scripts/overnight/integrate.py:3524`
+  - Fixed: each selection judges afresh; `test_land_judges_admission_afresh_at_each_selection`.
+- [x] A ci-wait poll could exceed --max and return 3
+  - P2, round at `6dde2d8d0`, `scripts/overnight/ci-wait.py:118`
+  - Fixed: no floor above the clock, a spent clock is 124; `test_a_query_that_spends_the_clock_returns_124_on_either_workflow`.
+- [x] An unreadable ancestry was reported as not pushed
+  - P2, round at `6dde2d8d0`, `scripts/overnight/ci-wait.py:89`
+  - Fixed: only a completed merge-base answer is "not pushed"; `test_an_ancestry_that_could_not_be_read_is_not_reported_as_not_pushed`.
+- [x] The orchestrator prompt pushed outside the push lock
+  - P2, round at `6dde2d8d0`, `docs/infrastructure/lane-prompts/orchestrator.md:40`
+  - Fixed: the prompt names the locked rebase-and-push and the two pushers.
+- [x] claim-next main skipped both main-claim checks
+  - P2, round at `6dde2d8d0`, `scripts/lane_bus.py:1622`
+  - Fixed: shared with claim-section; `test_main_claim_next_counts_the_paths_an_integrator_attempt_holds`, `test_main_claim_next_skips_a_section_landed_past_its_checkout`.
+- [x] release main tripped over integrator-held claims
+  - P2, round at `6dde2d8d0`, `scripts/lane_bus.py:5542`
+  - Fixed: they are kept, --force included; `test_releasing_main_keeps_the_claim_an_integrator_attempt_holds`.
+- [x] With no worker running the runner never fast-forwarded main
+  - P2, round at `6dde2d8d0`, `SKILL.md:504`
+  - Fixed: TRIAGE fast-forwards always; the claim rule covers a live integrator.
 
 ## 22. Receipt binding and worker handoff: transcript, lock and manifest fixes
 

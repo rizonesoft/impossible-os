@@ -82,16 +82,24 @@ def _run(cmd, cwd, timeout=GH_TIMEOUT_S):
     return subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=timeout, check=False)
 
 
+class Spent(Exception):
+    """The call's --max ran out: no answer yet, so the caller issues the call again (exit 124)."""
+
+
 def _pushed_under(project, head, tip, cap=lambda t: t):
     """Whether HEAD was pushed and origin/main has moved past it since (another pusher, such as the integrator,
-    landed on top): its own runs are still the verdict to wait for. `cap` bounds each git call by what is left
-    of the caller's clock."""
+    landed on top): its own runs are still the verdict to wait for. True or False only when git answered the
+    ancestry question; None when it could not be asked (the tip could not be fetched, git failed). `cap` bounds
+    each git call by what is left of the caller's clock."""
     try:
         if _run(["git", "cat-file", "-e", f"{tip}^{{commit}}"], project, cap(10)).returncode != 0:
-            _run(["git", "fetch", "--quiet", "--no-tags", "origin", "main"], project, cap(GH_TIMEOUT_S))
-        return _run(["git", "merge-base", "--is-ancestor", head, tip], project, cap(10)).returncode == 0
+            fetched = _run(["git", "fetch", "--quiet", "--no-tags", "origin", "main"], project, cap(GH_TIMEOUT_S))
+            if fetched.returncode != 0:
+                return None
+        rc = _run(["git", "merge-base", "--is-ancestor", head, tip], project, cap(10)).returncode
     except (subprocess.SubprocessError, OSError):
-        return False   # fail-direction: unknown is reported as not pushed (exit 3), never as a verdict
+        return None    # fail-direction: unknown is reported as unknown (exit 3 or 124), never as "not pushed"
+    return {0: True, 1: False}.get(rc)   # merge-base answers 0 or 1; anything else is an error, not an answer
 
 
 def _first_seen(project, sha, cap=lambda t: t):
@@ -115,11 +123,11 @@ def _first_seen(project, sha, cap=lambda t: t):
         return time.time()
 
 
-def _runs(project, sha, budget):
+def _runs(project, sha, cap):
     out = {}
     for wf in WORKFLOWS:
         r = _run(["gh", "run", "list", "--workflow", wf, "--commit", sha, "--limit", "20", "--json", _FIELDS], project,
-                 max(5, min(GH_TIMEOUT_S, budget())))
+                 cap(GH_TIMEOUT_S))
         if r.returncode != 0:
             raise RuntimeError(f"gh run list failed for {wf}: {(r.stderr or '').strip()[:200]}")
         out[wf] = json.loads(r.stdout or "[]")
@@ -129,7 +137,7 @@ def _runs(project, sha, budget):
 def _failed_jobs(project, run_id, cap=lambda t: t):
     try:
         r = _run(["gh", "run", "view", str(run_id), "--json", "jobs"], project, cap(GH_TIMEOUT_S))
-    except (subprocess.SubprocessError, OSError):
+    except (subprocess.SubprocessError, OSError, Spent):
         return []      # fail-direction: the run is red either way; only the job names are missing
     if r.returncode != 0:
         return []
@@ -155,7 +163,11 @@ def main(argv=None) -> int:
         return deadline - time.monotonic()
 
     def cap(limit):
-        return max(0.1, min(limit, budget()))
+        """What a git or gh call may take: its own limit or what is left of --max; nothing once that is spent."""
+        left = budget()
+        if left <= 0:
+            raise Spent
+        return min(limit, left)
 
     def done(code):
         print(json.dumps(out, indent=1))
@@ -165,18 +177,38 @@ def main(argv=None) -> int:
         out["reason"] = "--max ran out before CI was read: issue the call again"
         return done(124)
 
+
     try:
-        head = _run(["git", "rev-parse", "HEAD"], project, cap(10)).stdout.strip()
-        remote = _run(["git", "ls-remote", "origin", "refs/heads/main"], project, cap(GH_TIMEOUT_S)).stdout.split()
+        return _watch(project, args, out, cap, budget, done)
+    except Spent:
+        return spent()
+    except subprocess.TimeoutExpired:
+        if budget() <= 0:
+            return spent()     # a call took what was left of --max: no answer yet
+        raise
+
+
+def _watch(project, args, out, cap, budget, done):
+    try:
+        rev = _run(["git", "rev-parse", "HEAD"], project, cap(10))
+        ls = _run(["git", "ls-remote", "origin", "refs/heads/main"], project, cap(GH_TIMEOUT_S))
     except (subprocess.SubprocessError, OSError) as exc:
         if budget() <= 0:
-            return spent()
+            raise Spent from None
         out["reason"] = f"git unavailable ({str(exc)[:120]})"
         return done(3)
+    head, remote = rev.stdout.strip(), ls.stdout.split()
+    if rev.returncode != 0 or ls.returncode != 0 or not head:
+        out["reason"] = f"origin/main could not be read ({(rev.stderr or ls.stderr or '').strip()[:120]})"
+        return done(3)
     out["sha"] = head
-    if not remote or (remote[0] != head and not _pushed_under(project, head, remote[0], cap)):
+    pushed = True if remote and remote[0] == head else _pushed_under(project, head, remote[0], cap) if remote else False
+    if pushed is None:
         if budget() <= 0:
-            return spent()     # the ancestry check ran out of time: no answer yet, never "not pushed"
+            raise Spent        # the ancestry check ran out of time: no answer yet, never "not pushed"
+        out["reason"] = "whether HEAD is on origin/main could not be read (fetch or git failed): issue the call again"
+        return done(3)
+    if not pushed:
         out["reason"] = "HEAD is not on origin/main: push first (or the remote moved: rebase and push)"
         return done(3)
 
@@ -184,8 +216,10 @@ def main(argv=None) -> int:
 
     while True:
         try:
-            state, detail = verdict(_runs(project, head, budget), time.time() - first_seen, args.grace)
+            state, detail = verdict(_runs(project, head, cap), time.time() - first_seen, args.grace)
         except (subprocess.SubprocessError, OSError, RuntimeError, ValueError) as exc:
+            if budget() <= 0:
+                raise Spent from None
             out["reason"] = f"CI unavailable ({str(exc)[:200]})"
             return done(3)
         for key in ("waiting_on", "passed", "not_triggered", "failed", "cancelled", "reason"):

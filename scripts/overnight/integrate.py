@@ -170,6 +170,18 @@ class ToolLingered(ToolUnsettled):
 
 
 GROUP_GRACE = 2.0          # seconds a finished tool's group has to empty (a sandbox's own teardown included)
+LOCK_BOUND_SLACK = 5.0     # how much longer a caller waits on a lock-bound command than its bound
+
+
+def lock_bound(argv: list[str], secs: float) -> list[str]:
+    """`argv` run under GNU timeout, for a command that holds the push lock: timeout leads the command's process
+    group, holds the inherited lock descriptor with it, and at `secs` stops the whole group (SIGKILL GROUP_GRACE
+    later), so the deadline holds and the lock is freed even when the process that started it is gone. Refused
+    without timeout: a locked push with no surviving deadline could hold every later push off for good."""
+    tool = shutil.which("timeout")
+    if tool is None:
+        raise Refused("coreutils timeout is not installed: a locked push needs a deadline that outlives its caller")
+    return [tool, "-k", f"{GROUP_GRACE:g}", f"{secs:g}", *argv]
 
 
 def _group_gone(pgid: int, grace: float) -> bool:
@@ -231,15 +243,21 @@ def run_capped(argv: list[str], cwd: Path, timeout: float, cap: int = TOOL_OUTPU
 
 
 def git(cwd: Path, *args: str, check: bool = True, timeout: float = GIT_SECS,
-        raw: bool = False) -> subprocess.CompletedProcess:
+        raw: bool = False, lock_fd: int | None = None) -> subprocess.CompletedProcess:
+    """`lock_fd`: the push lock's descriptor, for a git that writes main: git inherits it and runs lock-bound
+    (lock_bound), so the lock lasts while git does and git never outlasts its deadline, whatever happens here."""
     timeout = _clock_left(timeout, ["git", *args])
     argv = ["git", "-C", str(cwd), *args]
+    fds: tuple[int, ...] = ()
+    if lock_fd is not None:
+        argv, fds = lock_bound(argv, timeout), (lock_fd,)
+        timeout += GROUP_GRACE + LOCK_BOUND_SLACK  # the bound fires first; this wait only backs it up
     # SIGINT and SIGTERM are held pending for the whole call, from before the fork until the git group is ended
     # and reaped, and delivered only when the mask is restored below: no stop, first or second, can land
     # between the fork and the cleanup or inside the cleanup, so git never outlives the cycle lock.
     mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
     try:
-        return _git_held(argv, args, check, timeout, mask, raw)
+        return _git_held(argv, args, check, timeout, mask, raw, fds)
     except _Stopped:
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)    # its handler runs here and normally raises
         raise RuntimeError(f"git {' '.join(args[:3])} stopped by a signal") from None
@@ -248,13 +266,14 @@ def git(cwd: Path, *args: str, check: bool = True, timeout: float = GIT_SECS,
 
 
 def _git_held(argv: list[str], args: tuple, check: bool, timeout: float, mask,
-              raw: bool) -> subprocess.CompletedProcess:
+              raw: bool, pass_fds: tuple[int, ...] = ()) -> subprocess.CompletedProcess:
     def unmask():                              # git itself starts with the caller's own mask
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
     # Its own process group, ended whole: subprocess.run would end only git itself, and a child it started
     # (cherry-pick --abort runs reset --merge) could keep writing the index the recovery then resets.
     with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=not raw,
                           start_new_session=True,  # LIFECYCLE-WAIVER: one git call, waited on here
+                          pass_fds=pass_fds,
                           preexec_fn=unmask) as proc:  # LIFECYCLE-WAIVER: restores the mask, detaches nothing
         try:
             deadline = time.monotonic() + timeout
@@ -325,8 +344,9 @@ class Lease:
         (publish_lease if admits else clear_lease)(self.state)
 
     def keep(self) -> None:
-        """Admission is not judged this call (it only advances a journal): the lease keeps the answer the call that
-        built the batch gave, refreshed as the call ends if it is still there."""
+        """Admission is not judged this call (it only advances a journal): the lease is left exactly as the call
+        that last judged admission wrote it, never renewed, so polling a journal (unreadable CI, say) cannot keep
+        the runner off ordinary handoffs past the lease's grace."""
         self.admits = None
 
 
@@ -338,8 +358,9 @@ def lease(state: Path):
         yield held
         ok = True
     finally:
-        kept = held.admits is None and (state / lanes.INTEGRATOR_LEASE).exists()
-        if ok and (held.admits or kept) and not (state / HOLD).exists():
+        if ok and held.admits is None and not (state / HOLD).exists():
+            pass                                   # kept: no admission was judged, so nothing is renewed
+        elif ok and held.admits and not (state / HOLD).exists():
             publish_lease(state)
         else:
             clear_lease(state)
@@ -2508,7 +2529,7 @@ def push_lock(timeout: float | None = None):
                 if time.monotonic() >= end:
                     raise Refused("another push held the push lock past its limit") from None
                 time.sleep(LOCK_POLL)
-        yield
+        yield fd
     finally:
         os.close(fd)
 
@@ -2657,6 +2678,17 @@ class Lander(Live):
     def __init__(self, *args, ci=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.ci = ci or GitHubCI(self.repo)
+        self.push_fd: int | None = None    # the push lock's descriptor while this lander holds it
+
+    @contextlib.contextmanager
+    def _locked(self):
+        """The push lock, its descriptor kept for _push: the push it guards inherits it (lock_bound)."""
+        with push_lock() as fd:
+            self.push_fd = fd
+            try:
+                yield
+            finally:
+                self.push_fd = None
 
     # -- held records and the hold
     def _held_dir(self) -> Path:
@@ -2871,8 +2903,12 @@ class Lander(Live):
         # The candidate's pre-push gates ran sandboxed in _pre_push, as its commit gates do for a stamp: run by
         # git here they would execute candidate code on the host.
         # From the primary checkout, as fetch_published reads: the worktree shares its objects.
+        if self.push_fd is None:
+            raise Refused("a push to main outside the push lock")
+        # Lock-bound: if this process dies mid-transport, git keeps the lock until it ends, and its deadline still
+        # holds, so the runner can never rebase and push while this push may still move main.
         r = git(self.repo, "push", "--porcelain", "--no-verify", "origin", f"{sha}:refs/heads/main", check=False,
-                timeout=PUSH_SECS)
+                timeout=PUSH_SECS, lock_fd=self.push_fd)
         if r.returncode == 0:
             return
         text = r.stdout + r.stderr
@@ -2887,7 +2923,7 @@ class Lander(Live):
         if self.sandbox is None:
             raise Refused("no bwrap: the pre-push gates run candidate code, which never runs unsandboxed")
         moved = refused = left = None
-        with push_lock():
+        with self._locked():
             tip = fetch_published(self.repo)
             if _ancestor(self.repo, cand, tip):    # pushed before a restart lost the answer
                 return self._pushed(j, tip)
@@ -3179,7 +3215,7 @@ class Lander(Live):
         if self.sandbox is None:
             raise Refused("no bwrap: the rollback's derived-file tools run main's code, never unsandboxed")
         write_journal(self.state, j)
-        with push_lock():
+        with self._locked():
             while True:
                 tip = fetch_published(self.repo)
                 if j.get("rollback") and _ancestor(self.repo, str(j["rollback"]), tip):
@@ -3376,23 +3412,32 @@ def push_locked(argv: list[str]) -> int:
         os.close(fd)
 
 
-EXIT_PUSH_TIMEOUT = 124      # the locked command ran past PUSH_SECS and its group was stopped
+EXIT_PUSH_TIMEOUT = 124      # the locked command ran past PUSH_SECS and its group was stopped (timeout's own code)
 
 
 def _run_locked(argv: list[str], fd: int, end: float) -> int:
-    """Run `argv` with the locked descriptor `fd`, in its own process group, until `end` (monotonic): a pull or
-    push that stalls (transport, a credential helper) is stopped with its whole group then, so it never keeps
-    the lock. The group is also stopped when this wrapper exits early (an interrupt, a SIGTERM) and when the
-    command exits leaving a member of its group running, since any member still holds the lock."""
+    """Run `argv` lock-bound with the locked descriptor `fd` until `end` (monotonic): a pull or push that stalls
+    (transport, a credential helper) is stopped with its whole group then, so it never keeps the lock, even when
+    this wrapper is killed outright. The group is also stopped when this wrapper exits early (an interrupt, a
+    SIGTERM) and when the command exits leaving a member of its group running, since any member holds the lock."""
+    try:
+        bound = lock_bound(argv, max(0.0, end - time.monotonic()))
+    except Refused as exc:
+        print(f"integrate: {exc}", file=sys.stderr)
+        return EXIT_REFUSED
     old = signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
-    proc = subprocess.Popen(argv, pass_fds=(fd,), process_group=0)  # LIFECYCLE-WAIVER: stopped with its group below
+    # The bound leads the group and holds the lock descriptor with it: if this wrapper is killed outright, the
+    # bound still stops the command at `end` and the lock is freed then.
+    proc = subprocess.Popen(bound, pass_fds=(fd,), process_group=0)  # LIFECYCLE-WAIVER: stopped with its group below
     try:
         try:
-            return proc.wait(timeout=max(0.0, end - time.monotonic()))
+            rc = proc.wait(timeout=max(0.0, end - time.monotonic()) + GROUP_GRACE + LOCK_BOUND_SLACK)
         except subprocess.TimeoutExpired:
+            rc = EXIT_PUSH_TIMEOUT
+        if rc == EXIT_PUSH_TIMEOUT:
             print(f"integrate: the locked command ran past {PUSH_SECS}s; its process group is stopped",
                   file=sys.stderr)
-            return EXIT_PUSH_TIMEOUT
+        return rc
     finally:
         _stop_group(proc)
         signal.signal(signal.SIGTERM, old)
@@ -3510,22 +3555,18 @@ def _land(args, state: Path, repo: Path) -> int:
 
     try:
         with single_instance(state), lease(state) as held:
-            # Admission is judged at most once per call, and only when the call may select a batch: a journal this
-            # integrator owns (built, pushing, CI, completion, rollback, held) advances first with no shadow scan,
-            # and the lease keeps the answer its batch was built under; a rebuild that reselects asks it then.
+            # Admission is judged only when the call selects a batch, afresh at each selection (a new batch, or a
+            # rebuild's reselection after main moved), and that one answer sets both the lease and the selection.
+            # A journal this integrator owns (built, pushing, CI, completion, rollback, held) advances with no
+            # shadow scan, and leaves the lease as the last judgement wrote it.
             j = read_journal(state)
-            memo: dict = {}
             if j is not None and (j.get("held") or j.get("phase") in ("built",) + OWNED_PHASES):
                 held.keep()
-            else:
-                memo["rec"] = _compare(state, repo, locked=True)
-                held.set(admits_new_batch(state, memo["rec"]))
 
             def admission() -> dict:
-                if "rec" not in memo:
-                    memo["rec"] = _compare(state, repo, locked=True)
-                    held.set(admits_new_batch(state, memo["rec"]))
-                return memo["rec"]
+                rec = _compare(state, repo, locked=True)
+                held.set(admits_new_batch(state, rec))
+                return rec
 
             def ready() -> list[dict]:
                 rec = admission()
@@ -3534,7 +3575,7 @@ def _land(args, state: Path, repo: Path) -> int:
                                   f"{rec['needed']} counted, {len(rec['disagreements'])} disagreement(s))")
                 return [h for h in read_handoffs(repo).values() if h.get("state") == "ready"]
             lander = Lander(repo, wt, state, "auto")
-            lander.admit = lambda: admits_new_batch(state, admission())
+            lander.admit = lambda: admits_new_batch(state, admission())   # a reselection judges afresh
             print(json.dumps(lander.land(ready), sort_keys=True, default=str))
             return 0
     except BlockingIOError:

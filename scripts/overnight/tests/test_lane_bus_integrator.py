@@ -1708,6 +1708,62 @@ def test_a_main_claim_of_a_section_landed_past_its_checkout_is_refused(four_repo
     bus_cmd(primary, "claim-section", "main", "--todo", TODO, "--section", "1", "--paths", "src/kernel/k.c")
 
 
+def _candidates(fx, *sections) -> str:
+    path = fx["primary"].parent / "candidates.json"
+    path.write_text(json.dumps([{"todo_file": TODO, "section": n, "paths": ["src/kernel/k.c"]} for n in sections]))
+    return str(path)
+
+
+def test_main_claim_next_counts_the_paths_an_integrator_attempt_holds(four_repo):
+    """claim-next main follows claim-section's rule: a section on a path an integrator attempt holds is skipped."""
+    primary = four_repo["primary"]
+    hid, _base, _head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+    r = bus_cmd(primary, "claim-next", "main", "--candidates-json", _candidates(four_repo, 2), check=False)
+    out = json.loads(r.stdout)
+    assert out["status"] == "no-disjoint-candidate" and "overlap" in out["skipped"][0]["reason"], out
+
+
+def test_main_claim_next_skips_a_section_landed_past_its_checkout(four_repo):
+    """claim-next main never takes again a section the integrator landed in a commit this checkout lacks."""
+    primary = four_repo["primary"]
+    hid, _base, head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+    picked = _pick(wt, head)
+    bus_cmd(primary, "integrate-record", hid, "--shas", picked, "--tree", str(wt), "--attempt", "a1")
+    git(primary, "update-ref", "refs/remotes/origin/main", picked)
+    bus_cmd(primary, "integrate-done", hid, "--main-sha", picked, "--main-ref", "refs/remotes/origin/main",
+            "--tree", str(wt), "--attempt", "a1")
+    r = bus_cmd(primary, "claim-next", "main", "--candidates-json", _candidates(four_repo, 1), check=False)
+    out = json.loads(r.stdout)
+    assert out["status"] == "no-disjoint-candidate" and "fast-forward main" in out["skipped"][0]["reason"], out
+    git(primary, "merge", "-q", "--ff-only", picked)
+    out = json.loads(bus_cmd(primary, "claim-next", "main", "--candidates-json", _candidates(four_repo, 1)).stdout)
+    assert out["status"] == "claimed", out
+
+
+def test_releasing_main_keeps_the_claim_an_integrator_attempt_holds(four_repo):
+    """release main drops the runner's own reservation and leaves the integrator's in-flight claim (also owner
+    main), even with --force."""
+    primary = four_repo["primary"]
+    hid, _base, _head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+    own = "todo/08-graphics-ui/TODO-01-own.md"
+    for extra in ((), ("--force",)):
+        bus_cmd(primary, "claim-section", "main", "--todo", own, "--section", "2", "--paths", "user/u.c")
+        out = json.loads(bus_cmd(primary, "release", "main", *extra).stdout)
+        _hos, claims = _records(four_repo)
+        assert _claim(claims, hid)["owner"] == lanes.MAIN, (extra, out)     # the integrator's survives
+        assert not [k for k, c in claims.items() if c.get("todo_file") == own], (extra, claims)
+        assert out.get("kept_for_integrator"), out
+
+
 def test_a_chain_the_spiral_detector_stopped_hands_off_and_main_reads_the_stop(four_repo):
     """After a spiral stop the dispatcher runs no round and the stamp gate needs none, but the handoff asked for
     a clean newest round, so a finished section could not hand off (lanes 3 and 6, 2026-12-08). The stopped chain

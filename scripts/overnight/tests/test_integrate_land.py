@@ -1090,6 +1090,12 @@ def _rec(passes):
     return {"passes": passes, "counted": 10 if passes else 0, "needed": 10, "disagreements": []}
 
 
+def _selects(self, ready):
+    """A land with no journal: it selects (judging admission) and builds nothing."""
+    ready()
+    return {"rechecked": []}
+
+
 def test_a_land_that_fails_before_taking_work_leaves_no_lease(landing, monkeypatch):
     """A refusal (no bwrap, say) before any handoff is taken hands them back to the runner at once, call after call,
     and a later poll that succeeds holds the lease again."""
@@ -1104,18 +1110,20 @@ def test_a_land_that_fails_before_taking_work_leaves_no_lease(landing, monkeypat
         with pytest.raises(integrate.Refused):
             integrate._land(_land_args(landing), state, landing["primary"])
         assert not integrate.lanes.integrator_live()
-    monkeypatch.setattr(integrate.Lander, "land", lambda self, ready: {"rechecked": []})
+    monkeypatch.setattr(integrate.Lander, "land", _selects)
     assert integrate._land(_land_args(landing), state, landing["primary"]) == 0
     assert integrate.lanes.integrator_live()
     monkeypatch.setattr(integrate, "_compare", lambda *a, **k: _rec(False))
-    assert integrate._land(_land_args(landing), state, landing["primary"]) == 0
+    with pytest.raises(integrate.Refused, match="shadow record passes"):
+        integrate._land(_land_args(landing), state, landing["primary"])
     assert not integrate.lanes.integrator_live()                   # a failing record hands everything back
 
 
 def test_a_held_journal_closes_admission_and_the_lease(landing, monkeypatch):
     state = integrate.state_dir()
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "hj")
     monkeypatch.setattr(integrate, "_compare", lambda *a, **k: _rec(True))
-    monkeypatch.setattr(integrate.Lander, "land", lambda self, ready: {"rechecked": []})
+    monkeypatch.setattr(integrate.Lander, "land", _selects)
     integrate._land(_land_args(landing), state, landing["primary"])
     assert integrate.lanes.integrator_live()
     (state / integrate.HOLD).write_text("{}")
@@ -1149,12 +1157,14 @@ def test_build_under_a_hold_refuses_even_with_a_passing_record(landing, monkeypa
 
 def test_land_advances_an_owned_journal_without_the_shadow_scan(landing, monkeypatch):
     """Recovery never waits behind admission: a journal the integrator owns advances with no _compare, and the
-    lease the batch was built under is kept (refreshed); a call with no journal still judges admission."""
+    lease the batch was built under is kept, never renewed; a call with no journal still judges admission."""
     state = integrate.state_dir()
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "oj")
     monkeypatch.setattr(integrate, "_compare", lambda *a, **k: _rec(True))
-    monkeypatch.setattr(integrate.Lander, "land", lambda self, ready: {"rechecked": []})
+    monkeypatch.setattr(integrate.Lander, "land", _selects)
     integrate._land(_land_args(landing), state, landing["primary"])
     assert integrate.lanes.integrator_live()                       # the batch's admission published the lease
+    lease = (state / integrate.lanes.INTEGRATOR_LEASE).read_text()
     monkeypatch.setattr(integrate, "_compare", lambda *a, **k: pytest.fail("scanned before the journal advanced"))
     for phase in ("built",) + integrate.OWNED_PHASES:
         monkeypatch.setattr(integrate, "read_journal", lambda st, p=phase: {"phase": p, "attempt": "a1"})
@@ -1162,6 +1172,8 @@ def test_land_advances_an_owned_journal_without_the_shadow_scan(landing, monkeyp
         monkeypatch.setattr(integrate.Lander, "land", lambda self, ready, a=advanced: a.append(1) or {})
         assert integrate._land(_land_args(landing), state, landing["primary"]) == 0
         assert advanced and integrate.lanes.integrator_live(), phase
+        # Never renewed: polling a journal (unreadable CI, say) cannot hold the runner off past the grace.
+        assert (state / integrate.lanes.INTEGRATOR_LEASE).read_text() == lease, phase
 
 
 def test_a_rebuild_the_admission_rule_refuses_returns_its_members_and_builds_nothing(landing):
@@ -1215,6 +1227,109 @@ def test_push_lock_stops_a_stalled_command_and_its_group_at_the_deadline(landing
         assert state in ("gone", "Z"), (pid, state)
     with integrate.push_lock(timeout=1.0):                    # the lock is free again
         pass
+
+
+def _gone(pid):
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0] == "Z"
+    except FileNotFoundError:
+        return True
+
+
+def _wait_for(path, secs=20):
+    end = time.monotonic() + secs
+    while not path.exists() or not path.read_text().strip():
+        assert time.monotonic() < end, f"{path} never written"
+        time.sleep(0.05)
+    return path.read_text()
+
+
+def _child_holding_the_lock(body):
+    """A separate process that imports the integrator and runs `body` (it is stopped outright by the test)."""
+    here = str(Path(integrate.__file__).parent)
+    code = f"import sys\nsys.path.insert(0, {here!r})\nimport integrate\n{body}\n"
+    return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _lock_taken():
+    try:
+        with integrate.push_lock(timeout=0.2):
+            return False
+    except integrate.Refused:
+        return True
+
+
+def test_a_killed_push_lock_wrapper_still_frees_the_lock_at_the_deadline(landing, tmp_path):
+    """The deadline outlives the wrapper: with the wrapper killed outright (no finally, no handler) while its locked
+    command stalls, the command keeps the lock only until PUSH_SECS, then its whole group is stopped and the next
+    pusher takes the lock."""
+    pids = tmp_path / "pids"
+    stall = ("import os,subprocess,sys,time\n"
+             "g=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'],close_fds=False)\n"
+             f"open({str(pids)!r},'w').write(f'{{os.getpid()}} {{g.pid}}')\n"
+             "time.sleep(60)\n")
+    wrapper = _child_holding_the_lock(f"integrate.PUSH_SECS = 2.0\n"
+                                      f"sys.exit(integrate.push_locked([sys.executable, '-c', {stall!r}]))")
+    try:
+        stalled = [int(p) for p in _wait_for(pids).split()]
+        wrapper.kill()
+        wrapper.wait(timeout=10)
+        assert _lock_taken()                                     # the command still holds it: no push can overtake
+        start = time.monotonic()
+        with integrate.push_lock(timeout=2.0 + integrate.GROUP_GRACE + 8):
+            assert time.monotonic() - start < 2.0 + integrate.GROUP_GRACE + 8
+        assert all(_gone(p) for p in stalled), stalled
+    finally:
+        if wrapper.poll() is None:
+            wrapper.kill()
+            wrapper.wait(timeout=10)
+
+
+def test_a_locked_git_keeps_the_lock_after_its_caller_dies_until_its_deadline(landing, tmp_path):
+    """The integrator's own push: git under the lock inherits it and runs lock-bound, so an integrator killed
+    mid-transport cannot free the lock while its push may still move main, and the push still ends at its bound."""
+    marker = tmp_path / "started"
+    body = (f"with integrate.push_lock() as fd:\n"
+            f"    open({str(marker)!r}, 'w').write('1')\n"
+            f"    integrate.git(integrate.Path({str(landing['primary'])!r}), '-c', 'alias.stall=!sleep 60', 'stall',\n"
+            f"                  check=False, timeout=2.0, lock_fd=fd)\n")
+    caller = _child_holding_the_lock(body)
+    try:
+        _wait_for(marker)
+        time.sleep(0.5)                                          # git and its stall are running under the bound
+        caller.kill()
+        caller.wait(timeout=10)
+        assert _lock_taken()                                     # git still holds it
+        start = time.monotonic()
+        with integrate.push_lock(timeout=2.0 + integrate.GROUP_GRACE + 8):
+            assert time.monotonic() - start < 2.0 + integrate.GROUP_GRACE + 8
+    finally:
+        if caller.poll() is None:
+            caller.kill()
+            caller.wait(timeout=10)
+
+
+def test_a_push_to_main_outside_the_push_lock_is_refused(landing):
+    with pytest.raises(integrate.Refused, match="outside the push lock"):
+        lander(landing, FakeCI())._push("0" * 40)
+
+
+def test_land_judges_admission_afresh_at_each_selection(landing, monkeypatch):
+    """A rebuild after main moved asks again: a record that passed for the first selection and fails on the moved
+    tip refuses the reselection, and the lease follows the last judgement."""
+    state, answers = integrate.state_dir(), iter([True, False])
+    hid = worker(landing, "lane-1", "int k(void) { return 7; }\n", "af")
+    monkeypatch.setattr(integrate, "_compare", lambda *a, **k: _rec(next(answers)))
+    seen = {}
+
+    def land(self, ready):
+        seen["selected"] = ready()
+        seen["reselect"] = self.admit()
+        return {}
+    monkeypatch.setattr(integrate.Lander, "land", land)
+    assert integrate._land(_land_args(landing), state, landing["primary"]) == 0
+    assert [h["id"] for h in seen["selected"]] == [hid] and seen["reselect"] is False
+    assert not integrate.lanes.integrator_live()
 
 
 def test_land_gives_its_rebuilds_the_same_admission_answer(landing, monkeypatch):

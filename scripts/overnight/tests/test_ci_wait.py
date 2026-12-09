@@ -2,6 +2,10 @@
 """The verdict rule of scripts/overnight/ci-wait.py: what counts as green, red, still running and unknown."""
 import importlib.util
 import pathlib
+import sys
+import time
+
+_REAL_SLEEP = time.sleep          # main() is run with its poll sleep stubbed out
 
 HERE = pathlib.Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("ci_wait", HERE.parent / "ci-wait.py")
@@ -125,7 +129,7 @@ def test_a_pushed_head_that_main_moved_past_is_still_watched(tmp_path):
     first, second = _repo(tmp_path)
     assert cw._pushed_under(tmp_path, first, second)
     assert not cw._pushed_under(tmp_path, second, first)      # a HEAD ahead of the remote was never pushed
-    assert not cw._pushed_under(tmp_path, first, "0" * 40)    # an unknown tip is not a verdict
+    assert cw._pushed_under(tmp_path, first, "0" * 40) is None  # an unfetchable tip is unknown, not "not pushed"
 
 
 def test_the_push_checks_spend_from_the_same_clock_as_the_polls():
@@ -170,8 +174,82 @@ def test_the_push_checks_spend_from_the_same_clock_as_the_polls():
     assert took < 1.5 and all(t <= 1 for _, t in timeouts), (took, timeouts)
 
 
+def _main_with(fake_run, runs, argv):
+    import io
+    import json
+    from contextlib import redirect_stdout
+    saved = (cw._run, cw._runs, cw._first_seen, cw.time.sleep, cw.WORKFLOWS)
+    cw._run, cw._runs = fake_run, runs
+    cw._first_seen = lambda project, sha, cap=None: cw.time.time()
+    cw.time.sleep = lambda s: None
+    cw.WORKFLOWS = ("build.yml", "pages.yml")
+    try:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cw.main(argv)
+    finally:
+        cw._run, cw._runs, cw._first_seen, cw.time.sleep, cw.WORKFLOWS = saved
+    return rc, json.loads(buf.getvalue())
+
+
+class _Done:
+    def __init__(self, stdout="", rc=0, stderr=""):
+        self.stdout, self.returncode, self.stderr = stdout, rc, stderr
+
+
+def _git_moved_past(fetch_rc):
+    """HEAD a, origin/main b (not here yet); the fetch of b exits `fetch_rc`."""
+    def fake(cmd, cwd, timeout=60):
+        if cmd[1] == "rev-parse":
+            return _Done("a" * 40 + "\n")
+        if cmd[1] == "ls-remote":
+            return _Done("b" * 40 + "\trefs/heads/main\n")
+        if cmd[1] == "cat-file":
+            return _Done(rc=1)
+        if cmd[1] == "fetch":
+            return _Done(rc=fetch_rc, stderr="fatal: unable to access")
+        return _Done(rc=128)                                        # merge-base on an object that is not here
+    return fake
+
+
+def test_an_ancestry_that_could_not_be_read_is_not_reported_as_not_pushed():
+    """A failed fetch of the tip another pusher landed answers nothing about HEAD: the report says it could not
+    read it, never "push first" (which would send the runner to rebase and push a commit already published)."""
+    rc, report = _main_with(_git_moved_past(1), lambda *a: {}, ["."])
+    assert rc == 3 and "could not be read" in report["reason"] and "push first" not in report["reason"], report
+    rc, report = _main_with(_git_moved_past(0), lambda *a: {}, ["."])  # fetched, but merge-base errored (128)
+    assert rc == 3 and "could not be read" in report["reason"], report
+
+
+def test_a_failed_ls_remote_is_not_reported_as_not_pushed():
+    def fake(cmd, cwd, timeout=60):
+        if cmd[1] == "rev-parse":
+            return _Done("a" * 40 + "\n")
+        return _Done("", rc=128, stderr="fatal: could not read from remote")
+    rc, report = _main_with(fake, lambda *a: {}, ["."])
+    assert rc == 3 and "could not be read" in report["reason"], report
+
+
+def test_a_query_that_spends_the_clock_returns_124_on_either_workflow():
+    """No call has a floor above what is left of --max: a gh query that takes the rest of the clock, on the first
+    workflow or the second, ends the call with 124 (issue it again), never 3 (no verdict)."""
+    import subprocess
+
+    def pushed(cmd, cwd, timeout=60):
+        if cmd[0] == "git":
+            return _Done("a" * 40 + "\n" if cmd[1] == "rev-parse" else "a" * 40 + "\trefs/heads/main\n")
+        assert timeout <= 1, timeout                                 # never more than what is left
+        _REAL_SLEEP(timeout)
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    for stall_on in ("build.yml", "pages.yml"):
+        def fake(cmd, cwd, timeout=60, stall_on=stall_on):
+            if cmd[0] == "gh" and cmd[4] != stall_on:
+                return _Done("[]")
+            return pushed(cmd, cwd, timeout)
+        rc, report = _main_with(fake, cw._runs, [".", "--max", "1"])
+        assert rc == 124 and "issue the call again" in report["reason"], (stall_on, report)
+
+
 if __name__ == "__main__":
-    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
-    for t in tests:
-        t()
-    print(f"PASS: ci-wait ({len(tests)} tests)")
+    import pytest
+    sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))

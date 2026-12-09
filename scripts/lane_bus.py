@@ -1619,7 +1619,10 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                     return WAIT_OFFLINE_EXIT
                 raise BusError(f"lane {args.lane} already holds active claim {my_claims[0]['claim_id']}; complete or integrate it first")
 
-            other_paths = _other_reserved_paths(lane_map, claims_data, args.lane)
+            # Main's claims follow claim-section's two rules: paths an integrator attempt holds are another
+            # reservation, and a section landed past this checkout is never taken again.
+            other_paths = _other_reserved_paths(lane_map, claims_data, args.lane,
+                                                handoffs_data.get("handoffs", {}) if is_main else None)
             affinities = list(lcfg.get("affinity") or [])
             live = {n for n, st in lanes.states(lane_map).items() if st == lanes.LIVE}
 
@@ -1656,6 +1659,12 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                 key = f"{tf} {SEC_SIGN}{sec}"
                 if key in claims and claims[key].get("state") != "landed":
                     skipped.append({"claim": key, "reason": "already claimed"})
+                    continue
+                gone = _landed_section_missing(repo_root, handoffs_data.get("handoffs", {}), tf, sec) if is_main \
+                    else None
+                if gone:
+                    skipped.append({"claim": key, "reason": f"landed at {str(gone['main_sha'])[:12]}, which this "
+                                                            "checkout does not hold: fast-forward main"})
                     continue
                 if explicit_paths is not None:
                     try:
@@ -5538,9 +5547,15 @@ def cmd_release(args: argparse.Namespace, repo_root: Path) -> int:
     with lanes.bus_lock():
         claims_data = _load_claims()
         claims = claims_data["claims"]
-        removed = []
+        # Main's claims an integrator attempt holds are the integrator's while it integrates (owner main, its own
+        # worktree): releasing main's reservation never touches them, --force included (the integrator handover).
+        handoffs = _load_handoffs().get("handoffs", {}) if args.lane == lanes.MAIN else {}
+        removed, kept = [], []
         for k, c in list(claims.items()):
             if c.get("owner") == args.lane or k == args.lane:
+                if _integrator_holds(c, handoffs):
+                    kept.append(k)
+                    continue
                 if c.get("state") in ("ready", "integrating", "rolling-back") and not args.force:
                     raise BusError(f"claim {k} is {c.get('state')}; pass --force or complete integration first")
                 removed.append(k)
@@ -5554,7 +5569,7 @@ def cmd_release(args: argparse.Namespace, repo_root: Path) -> int:
                     lane_map, args.lane,
                     leased_paths=[], section="", todo_file="", status="idle",
                 )
-    print(json.dumps({"released": removed}))
+    print(json.dumps({"released": removed, **({"kept_for_integrator": kept} if kept else {})}))
     return 0
 
 

@@ -412,7 +412,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T11 §27` | The lane bus serves an integrator checkout                                                                            | none        |    21 |
 | [x]  | `D00 T11 §28` | The integrator builds stamped live candidates                                                                         | none        |    31 |
 | [x]  | `D00 T11 §24` | The scripted integrator lands live batches                                                                            | none        |    42 |
-| [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                                                        | none        |    28 |
+| [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                                                        | none        |    39 |
 | [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                                                  | none        |     3 |
 | [x]  | `D00 T11 §29` | Shadow report: landing survival check and rollback detection                                                          | none        |    17 |
 | [x]  | `D00 T11 §30` | Lane bus: stale calls must not overwrite newer landing receipts                                                       | none        |    39 |
