@@ -97,13 +97,30 @@ def judge_path(root=None, environ=None) -> str:
     local = _root(root) / LOCAL_TOML
     try:
         import tomllib
-        with open(local, "rb") as fh:
-            value = (tomllib.load(fh).get("mechanics") or {}).get("judge") or ""
+        value = (tomllib.loads(_read_regular(local).decode("utf-8")).get("mechanics") or {}).get("judge") or ""
         if isinstance(value, str) and value.strip():
             return os.path.expanduser(value.strip())
-    except (OSError, ValueError, ImportError):  # fail-direction: no readable setting means the environment, then off
+    except (OSError, ValueError, ImportError, UnicodeDecodeError):  # fail-direction: unreadable: environment, then off
         pass
     return os.path.expanduser(environ.get("CONCLAVE_JUDGE", "").strip())
+
+
+def _read_regular(path) -> bytes:
+    """The bytes of a regular file, opened without blocking. Anything else at the path (a FIFO, a device, a
+    socket) raises OSError instead of waiting for a writer: every file this module reads on a caller's path is a
+    plain file it or the repository wrote, so another kind of object there is treated as unreadable."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"{path}: not a regular file")
+        chunks = []
+        while True:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
 
 
 def excerpt(source: str, text: str, limit: int = EXCERPT_CHARS) -> dict:
@@ -115,8 +132,7 @@ def excerpt(source: str, text: str, limit: int = EXCERPT_CHARS) -> dict:
 def lines_excerpt(path: str, first: int, last: int, root=None, limit: int = EXCERPT_CHARS) -> dict | None:
     """Lines first..last (1-based, inclusive) of a repository file, or None when it cannot be read."""
     try:
-        with open(_root(root) / path, encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().splitlines()
+        lines = _read_regular(_root(root) / path).decode("utf-8", "replace").splitlines()
     except OSError:
         return None
     first, last = max(1, first), min(len(lines), last)
@@ -131,7 +147,7 @@ def _whole_file(item: dict, root: Path) -> bool:
     if not source:
         return False
     try:
-        full = (root / source).read_text(encoding="utf-8", errors="replace")
+        full = _read_regular(root / source).decode("utf-8", "replace")
     except (OSError, ValueError):
         return False
     return bool(full.strip()) and item.get("text", "").strip() == full.strip()
@@ -185,7 +201,7 @@ MISSING_STAMP = ".claude/state/mechanics-judge-missing.json"
 MISSING_EVERY = 24 * 3600     # seconds between two notes about the same missing judge
 
 
-def _append_now(target: str, data: bytes, create: bool = False) -> None:
+def _append_now(target: str, data: bytes, create: bool = False, regular_only: bool = False) -> None:
     """Append one record to `target` only if it can go at once; otherwise drop it. Every diagnostic and advisory
     log this module writes goes through here, because the caller is deadline-bound and a record is never worth a
     wait. The target is opened as a NEW open file with O_APPEND | O_NONBLOCK, so no flag of a descriptor someone
@@ -201,7 +217,10 @@ def _append_now(target: str, data: bytes, create: bool = False) -> None:
     except OSError:  # fail-direction: a destination that cannot be opened at once gets no record, never a wait
         return
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode) and len(data) > select.PIPE_BUF:
+        regular = stat.S_ISREG(os.fstat(fd).st_mode)
+        if regular_only and not regular:
+            return                                    # a log path holding a FIFO or device is not a log
+        if not regular and len(data) > select.PIPE_BUF:
             data = data[:select.PIPE_BUF - 1] + b"\n"   # a pipe: one atomic write, and the line still ends
         os.write(fd, data)
     except OSError:  # fail-direction: a full pipe (EAGAIN) drops the record, never a wait
@@ -237,7 +256,7 @@ def _judge_missing(judge: str, root=None, deadline: float | None = None) -> None
     stamp = _root(root) / MISSING_STAMP
     now = time.time()
     try:
-        last = json.loads(stamp.read_text(encoding="utf-8"))
+        last = json.loads(_read_regular(stamp).decode("utf-8"))
         if last.get("judge") == judge and 0 <= now - float(last.get("at", 0)) < MISSING_EVERY:
             return
     except (OSError, ValueError, TypeError, AttributeError):
@@ -250,11 +269,19 @@ def _judge_missing(judge: str, root=None, deadline: float | None = None) -> None
         return
     if deadline is not None and deadline <= time.monotonic():
         return                     # the note used the rest: unstamped, a later call sends it again (loses nothing)
+    # A new regular file renamed over the path, so whatever is at the path is never opened.
+    part = stamp.with_name(f"{stamp.name}.{os.getpid()}.part")
     try:
         stamp.parent.mkdir(parents=True, exist_ok=True)
-        stamp.write_text(json.dumps({"judge": judge, "at": now}), encoding="utf-8")
+        part.write_text(json.dumps({"judge": judge, "at": now}), encoding="utf-8")
+        os.replace(part, stamp)
     except OSError:
         pass                       # fail-direction: an unwritten stamp sends the note again, which loses nothing
+    finally:
+        try:
+            part.unlink()          # gone after a replace; left only by a failed write
+        except OSError:
+            pass                   # fail-direction: nothing to remove
 
 
 TELL_ARGV = ["helio", "tell", "impossible/main"]   # `helio tell <to> <subject> < body`: a heads-up
@@ -572,7 +599,7 @@ def _log_judge(use: str, outcome: str, served: str, shape: str, root=None) -> No
         path.parent.mkdir(parents=True, exist_ok=True)
     except OSError:  # fail-direction: the record is advisory; the call's result already stands
         return
-    _append_now(str(path), (json.dumps(line, sort_keys=True) + "\n").encode("utf-8"), create=True)
+    _append_now(str(path), (json.dumps(line, sort_keys=True) + "\n").encode("utf-8"), create=True, regular_only=True)
 
 
 def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeout: int = DEFAULT_TIMEOUT,
@@ -654,7 +681,7 @@ def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeou
 
 def acting_record(root=None) -> dict:
     try:
-        data = json.loads((_root(root) / MECHANICS_JSON).read_text(encoding="utf-8"))
+        data = json.loads(_read_regular(_root(root) / MECHANICS_JSON).decode("utf-8"))
     except (OSError, ValueError):  # fail-direction: no record means every use is report-only
         return {}
     uses = data.get("uses") if isinstance(data, dict) else None
@@ -818,7 +845,8 @@ def _log_decision(use: str, action: str, acted: bool, detail=None, root=None, lo
         path.parent.mkdir(parents=True, exist_ok=True)
     except OSError:  # fail-direction: the record is advisory; the decision already stands
         return
-    _append_now(str(path), (json.dumps(line, sort_keys=True, default=str) + "\n").encode("utf-8"), create=True)
+    _append_now(str(path), (json.dumps(line, sort_keys=True, default=str) + "\n").encode("utf-8"),
+                create=True, regular_only=True)
 
 
 def report_only(use: str, action: str, detail=None, root=None, log=None) -> None:
@@ -846,10 +874,13 @@ def status(root=None, extra_logs=()) -> dict:
     out = {u: {"acts": may_act(u, root, record), "acted": 0, "report_only": 0, "last": None} for u in USES}
     for path in [_root(root) / REPORT_LOG, *extra_logs]:
         try:
-            handle = open(path, encoding="utf-8")
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
         except OSError:
             continue
+        handle = os.fdopen(fd, encoding="utf-8", errors="replace")
         with handle:                             # streamed: memory stays one row, however long the log grows
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                continue                         # a FIFO or device at a log path is not a log: never wait on it
             for line in handle:
                 _count(out, line)
     return out

@@ -155,6 +155,34 @@ def test_a_readerless_fifo_at_the_report_log_never_holds_a_fallback(tmp_path, mo
     m.report_only("loop-detect", "noted", root=root)          # a decision record drops the same way
 
 
+def test_no_entry_point_waits_on_a_fifo_at_any_path_it_reads_or_writes(tmp_path, monkeypatch):
+    """The class behind the readerless-log finding: a FIFO (or any non-regular object) at the acting record, the
+    local setting, the missing-judge stamp, the report log or an excerpt source is treated as unreadable, and every
+    entry point (status, the judge path, the acting record, a missing-judge call, an excerpt) returns at once."""
+    paths = [m.MECHANICS_JSON, m.LOCAL_TOML, m.MISSING_STAMP, m.REPORT_LOG, "src.txt"]
+    for rel in paths:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        os.mkfifo(tmp_path / rel)
+    monkeypatch.setattr(m, "_tell_operator", lambda line, timeout=20: True)
+    monkeypatch.setenv("CONCLAVE_JUDGE", str(tmp_path / "moved" / "judge.py"))
+    other = tmp_path / "other.jsonl"
+    other.write_text('{"use": "loop-detect", "acted": true, "at": "t"}\n')
+    results = {}
+    calls = {
+        "status": lambda: m.status(tmp_path, extra_logs=[other])["loop-detect"]["acted"],
+        "judge_path": lambda: m.judge_path(tmp_path, {"CONCLAVE_JUDGE": "/x/j"}),
+        "acting_record": lambda: m.acting_record(tmp_path),
+        "ask": lambda: ask(tmp_path),
+        "excerpt": lambda: m.lines_excerpt("src.txt", 1, 2, root=tmp_path),
+    }
+    for name, call in calls.items():
+        worker = threading.Thread(target=lambda n=name, c=call: results.__setitem__(n, c()), daemon=True)
+        worker.start()
+        worker.join(5)
+        assert name in results, name + " waited on a FIFO"
+    assert results == {"status": 1, "judge_path": "/x/j", "acting_record": {}, "ask": None, "excerpt": None}
+
+
 def test_a_long_record_reaches_a_regular_log_whole(tmp_path):
     """The PIPE_BUF cap is for pipes only: a decision record longer than that stays one whole line in the file."""
     m.report_only("loop-detect", "noted", detail="d" * 10000, root=tmp_path)
