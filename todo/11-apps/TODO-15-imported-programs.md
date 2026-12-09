@@ -69,6 +69,10 @@ Impossible SDK is developed in its own repository and proved on Windows. This se
 - [ ] Copy it with `python3 scripts/imports.py --pull impossible-sdk` into `src/libs/impossible-sdk/`
 - [ ] Build it here and run its tests
 - [ ] Show that no import of a built program is outside `abi/tiers.json`, and that this OS provides each function of the tiers its programs use
+- [ ] The shell takes its UI glyphs from the imported SDK, one glyph source for the whole system (operator, 2026-12-09, `todo/answers.md` Q124)
+  - `src/kernel/icon_store.c` reads the SDK's glyph table; `include/generated/fluent_codepoints.h`, `tools/gen_icon_map.sh` and `resources/icons/FluentSystemIcons-Filled.css` are retired in the same change
+  - `scripts/brand_contract.py` drops the codepoints input and its rules are re-derived; the brand contract's colour icons and cursors are untouched
+  - A test fails if a shell surface names a glyph the SDK table does not hold
 - [ ] Propose what had to change here with `python3 scripts/imports.py --propose impossible-sdk`
 - [ ] Commit: `"libs: Impossible SDK imported"`
 

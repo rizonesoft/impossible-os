@@ -463,7 +463,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D08 T04 §1`  | Core Tween Engine                                                                                 | none       |     7 |
 | [ ]  | `D08 T07 §1`  | Semantic Node Tree, Roles, States, Values, and Action Descriptors                                 | none       |     8 |
 | [ ]  | `D09 T02 §1`  | Extension-to-App Mapping                                                                          | none       |     7 |
-| [ ]  | `D11 T15 §1`  | Import Impossible SDK                                                                             | none       |     5 |
+| [ ]  | `D11 T15 §1`  | Import Impossible SDK                                                                             | none       |     6 |
 | [ ]  | `D08 T18 §1`  | Element Tree and Property System                                                                  | none       |     2 |
 | [ ]  | `D08 T18 §2`  | Layout Engine: Measure and Arrange                                                                | none       |     2 |
 | [ ]  | `D08 T18 §3`  | Layout Panels                                                                                     | none       |     2 |
