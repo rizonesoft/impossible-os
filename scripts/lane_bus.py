@@ -2930,7 +2930,10 @@ def _generated_pathspec_uncached(repo_root: Path) -> list[str]:
         generated = list(_load_map(repo_root).get("generated") or [])
     except Exception:  # noqa: BLE001  fail-direction: no exclusion hashes every path, which only refuses more
         generated = []
-    return ["--", "."] + [f":(exclude,literal){p}" for p in generated] if generated else []
+    # The plan tracks (todo/<name>-plan.md, todo-plan.py TRACK_GLOB) are rewritten by the plan sync with the plan,
+    # so they are generated wherever the plan is (the inverse of a red batch and its proof included).
+    tracks = [":(exclude,glob)todo/*-plan.md"] if "todo/implementation-plan.md" in generated else []
+    return ["--", "."] + [f":(exclude,literal){p}" for p in generated] + tracks if generated else []
 
 
 _PATCH_IDS: dict[tuple[str, str, bool, tuple[str, ...]], str] = {}

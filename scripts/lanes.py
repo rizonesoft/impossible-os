@@ -308,14 +308,16 @@ def integrator_live(now: float | None = None) -> bool:
             or (boot is not None and (not isinstance(boot, str) or type(up) not in (int, float)
                                       or not math.isfinite(up)))):
         raise LaneError(f"the integrator's lease {path} is malformed; remove it once no integrator runs")
+    this_boot, up_now = boot_clock() if boot else (None, None)
+    if boot and boot != this_boot:
+        # A lease from an earlier boot names an owner that cannot still run, whatever process now holds its pid:
+        # a start time counts from boot, so a later boot can repeat both.
+        return False
     if proc_state(pid, start) == ALIVE:
         return True
     if boot:
         # The grace runs on the boot's elapsed clock, so a wall-clock step (backward or forward) never stretches
-        # or cuts it; a lease from an earlier boot names an owner that cannot still run.
-        this_boot, up_now = boot_clock()
-        if boot != this_boot:
-            return False
+        # or cuts it.
         if up > up_now + INTEGRATOR_SKEW:
             raise LaneError(f"the integrator's lease {path} is malformed; remove it once no integrator runs")
         return up_now - up < INTEGRATOR_GRACE

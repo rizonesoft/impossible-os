@@ -542,6 +542,35 @@ def test_a_rollback_restores_a_plan_track_with_the_plan(landing):
     assert git(landing["primary"], "show", f"{revert}:{PLAN_FILE}").stdout == "open"
 
 
+def test_a_rollback_survives_a_track_the_runner_removed_after_the_batch(landing):
+    _main_commit(landing["primary"], PLAN_FILE, "open")
+    _main_commit(landing["primary"], TRACK_FILE, "track open\n")
+    git(landing["primary"], "push", "-q", "origin", "main")
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "tr3")
+    ci = FakeCI("red")
+
+    def mk():
+        return integrate.Lander(landing["primary"], landing["wt"], landing["state_i"], [], runner=lv.green,
+                                commit_hooks=landing["stamp_hooks"],
+                                plan_sync=[sys.executable, "-c", _track_sync("track stamped\n", "track open\n")],
+                                today="2026-12-06", ci=ci)
+    mk().land(ready(landing))
+    git(landing["primary"], "fetch", "-q", "origin", "main")
+    git(landing["primary"], "-c", "core.hooksPath=/dev/null", "merge", "-q", "--ff-only", "origin/main")
+    git(landing["primary"], "-c", "core.hooksPath=/dev/null", "rm", "-q", TRACK_FILE)
+    git(landing["primary"], "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "drop the track")
+    git(landing["primary"], "push", "-q", "origin", "main")
+    sync = _track_sync("track stamped\n", "track open\n").replace(
+        "pathlib.Path('" + TRACK_FILE + "').write_text(", "(lambda *a: None)(")
+    lan = integrate.Lander(landing["primary"], landing["wt"], landing["state_i"], [], runner=lv.green,
+                           commit_hooks=landing["stamp_hooks"], plan_sync=[sys.executable, "-c", sync],
+                           today="2026-12-06", ci=ci)
+    revert = lan.land(ready(landing))["rolled_back"]
+    assert revert and git(landing["primary"], "cat-file", "-e", f"{revert}:{TRACK_FILE}",
+                          check=False).returncode != 0
+    assert git(landing["primary"], "show", f"{revert}:{PLAN_FILE}").stdout == "open"
+
+
 def test_a_rollback_with_nothing_left_to_undo_holds_instead_of_failing_every_cycle(landing):
     hid = worker(landing, "lane-1", "int k(void) { return 7; }\n", "eh1")
     ci = FakeCI("red")

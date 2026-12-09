@@ -3171,6 +3171,8 @@ class Lander(Live):
         """One commit on `tip` that reverses the batch base..candidate on the non-generated paths, or None when the
         reverse does not apply cleanly (a runner changed the same lines)."""
         base, cand = str(j["base"]), str(j["candidate"])
+        # The plan and its tracks are generated paths: the sync below rewrites them on the restored tree, and an
+        # inverse that touched a track a runner has since removed would not apply.
         diff = subprocess.run(["git", "-C", str(self.repo), "diff", "--binary", "--full-index", "--no-renames",
                                cand, base, *lane_bus._generated_pathspec(self.repo)],
                               capture_output=True, timeout=GIT_SECS, check=True).stdout

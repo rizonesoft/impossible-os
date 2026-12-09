@@ -814,6 +814,26 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
 - [x] A backward clock step stretched a dead integrator's lease
   - P2, round at `2c02706c2`, `scripts/lanes.py:293`
   - Fixed: the grace runs on the boot's elapsed clock; `test_the_integrator_grace_runs_on_the_boot_clock_whatever_the_wall_clock_does`.
+- [x] A start time that could not be saved removed the wait's bound
+  - P1, round at `53fce663a`, `scripts/overnight/ci-wait.py:206`
+  - Fixed: an unsaved start is None and the call says so (3); `test_a_wait_whose_start_cannot_be_kept_is_no_verdict`.
+- [x] One failed remote-tip lookup abandoned the verdict
+  - P2, round at `53fce663a`, `scripts/overnight/ci-wait.py:194`
+  - Fixed: tip, fetch and ancestry are asked again together; `test_a_failed_ls_remote_that_recovers_reaches_the_verdict`.
+- [x] A brief ancestry failure ended a watch older than 45 minutes
+  - P2, round at `53fce663a`, `scripts/overnight/ci-wait.py:205`
+  - Fixed: the bound is the whole wait's 3 hours; `test_one_failed_fetch_after_45_minutes_of_watching_is_asked_again`.
+- [x] Stopping the last worker stranded handoffs routed to main
+  - P2, round at `53fce663a`, `SKILL.md:505`
+  - Fixed: the boundary poll runs whether or not a worker is live.
+- [x] A removed plan track blocked the rollback of a red batch
+  - P2, round at `53fce663a`, `scripts/overnight/integrate.py:3174`
+  - Fixed: tracks are generated paths beside the plan; `test_a_rollback_survives_a_track_the_runner_removed_after_the_batch`.
+- [x] A repeated pid and start tick on a later boot kept the lease live
+  - P2, round at `53fce663a`, `scripts/lanes.py:311`
+  - Fixed: another boot's lease is refused first; the boot-clock test repeats both.
+- [ ] Finish the review: a round on the fix range from `53fce663a`, then the performance and completion passes, then stamp
+  - Paused 2026-12-09 for the higher-half relocation (operator, `todo/answers.md` Q121); resumes once TODO-33 section 7 is stamped.
 
 ## 22. Receipt binding and worker handoff: transcript, lock and manifest fixes
 

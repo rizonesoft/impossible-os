@@ -133,7 +133,7 @@ def test_a_pushed_head_that_main_moved_past_is_still_watched(tmp_path):
     assert cw._pushed_under(tmp_path, first, "0" * 40) is None  # an unfetchable tip is unknown, not "not pushed"
 
 
-def test_the_push_checks_spend_from_the_same_clock_as_the_polls():
+def test_the_push_checks_spend_from_the_same_clock_as_the_polls(tmp_path):
     """A HEAD that main moved past, at a tip not yet fetched, over a transport that stalls: the fetch gets only
     what is left of --max, and the call returns 124 (issue it again) inside --max, never 3 (not pushed)."""
     import io
@@ -153,6 +153,8 @@ def test_the_push_checks_spend_from_the_same_clock_as_the_polls():
         timeouts.append((cmd[1], timeout))
         if cmd[1] == "rev-parse" and cmd[2] == "HEAD":
             return Done("a" * 40 + "\n")
+        if cmd[1] == "rev-parse" and "--git-path" in cmd:
+            return Done(str(tmp_path / "ci-wait-first-seen") + "\n")
         if cmd[1] == "ls-remote":
             return Done("b" * 40 + "\trefs/heads/main\n")
         if cmd[1] == "cat-file":
@@ -244,14 +246,63 @@ def test_a_fetch_that_recovers_within_the_call_reaches_the_verdict():
     assert rc == 1 and report["state"] == "red" and len(fetches) == 2, report
 
 
-def test_an_ancestry_unreadable_for_the_queued_limit_is_no_verdict():
+def test_an_ancestry_unreadable_for_the_whole_wait_is_no_verdict():
     saved = cw._first_seen
     try:
-        cw._first_seen = lambda project, sha, cap=None: cw.time.time() - cw.QUEUED_LIMIT_S - 60
+        cw._first_seen = lambda project, sha, cap=None: cw.time.time() - cw.TOTAL_LIMIT_S - 60
         rc, report = _main_with(_git_moved_past(1), lambda *a: {}, [".", "--max", "1"])
     finally:
         cw._first_seen = saved
-    assert rc == 3 and "45 minutes" in report["reason"], report
+    assert rc == 3 and "3 hours" in report["reason"], report
+
+
+def test_one_failed_fetch_after_45_minutes_of_watching_is_asked_again():
+    """A commit watched for 46 minutes (its build still running) whose next call meets one failed fetch is asked
+    again and goes on to its verdict: the unknown-ancestry bound is the whole wait's, not the queued limit."""
+    fetches = []
+
+    def fake(cmd, cwd, timeout=60):
+        if cmd[1] == "fetch":
+            fetches.append(1)
+            return _Done(rc=1 if len(fetches) == 1 else 0)
+        if cmd[1] == "merge-base":
+            return _Done(rc=0 if len(fetches) > 1 else 128)
+        return _git_moved_past(0)(cmd, cwd, timeout)
+    saved = cw._first_seen
+    red = {"build.yml": [run("completed", "failure")], "pages.yml": [run("completed", "success")]}
+    try:
+        cw._first_seen = lambda project, sha, cap=None: cw.time.time() - 46 * 60
+        rc, report = _main_with(fake, lambda *a: red, ["."])
+    finally:
+        cw._first_seen = saved
+    assert rc == 1 and report["state"] == "red", report
+
+
+def test_a_wait_whose_start_cannot_be_kept_is_no_verdict(tmp_path):
+    """The start of the wait is what bounds it across calls: one that cannot be written is said at once (3), never
+    replaced by "now", which would restart the clock on every call and let the wait run forever."""
+    git = tmp_path / "gitdir"
+    git.mkdir()
+    git.chmod(0o500)
+    saved = cw._run
+
+    def fake(cmd, cwd, timeout=60):
+        if cmd[1] == "rev-parse" and "--git-path" in cmd:
+            return _Done(str(git / "ci-wait-first-seen") + "\n")
+        return saved(cmd, cwd, timeout) if cmd[0] == "never" else _Done("a" * 40 + "\n")
+    try:
+        cw._run = fake
+        assert cw._first_seen(tmp_path, "a" * 40) is None
+    finally:
+        cw._run = saved
+        git.chmod(0o700)
+    restore = cw._first_seen
+    try:
+        cw._first_seen = lambda project, sha, cap=None: None
+        rc, report = _main_with(_git_moved_past(1), lambda *a: {}, [".", "--max", "1"])
+    finally:
+        cw._first_seen = restore
+    assert rc == 3 and "could not be kept" in report["reason"], report
 
 
 def test_a_failed_ls_remote_is_not_reported_as_not_pushed():
@@ -259,8 +310,25 @@ def test_a_failed_ls_remote_is_not_reported_as_not_pushed():
         if cmd[1] == "rev-parse":
             return _Done("a" * 40 + "\n")
         return _Done("", rc=128, stderr="fatal: could not read from remote")
-    rc, report = _main_with(fake, lambda *a: {}, ["."])
-    assert rc == 3 and "could not be read" in report["reason"], report
+    rc, report = _main_with(fake, lambda *a: {}, [".", "--max", "1"])
+    assert rc == 124 and "could not be read" in report["reason"], report       # asked again, never abandoned
+
+
+def test_a_failed_ls_remote_that_recovers_reaches_the_verdict():
+    looks = []
+
+    def fake(cmd, cwd, timeout=60):
+        if cmd[1] == "rev-parse":
+            return _Done("a" * 40 + "\n")
+        if cmd[1] == "ls-remote":
+            looks.append(1)
+            if len(looks) == 1:
+                return _Done("", rc=128, stderr="fatal: could not read from remote")
+            return _Done("a" * 40 + "\trefs/heads/main\n")
+        return _Done(rc=128)
+    red = {"build.yml": [run("completed", "failure")], "pages.yml": [run("completed", "success")]}
+    rc, report = _main_with(fake, lambda *a: red, ["."])
+    assert rc == 1 and report["state"] == "red" and len(looks) == 2, report
 
 
 def test_a_query_that_spends_the_clock_returns_124_on_either_workflow():

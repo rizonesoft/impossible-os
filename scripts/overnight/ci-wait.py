@@ -103,11 +103,13 @@ def _pushed_under(project, head, tip, cap=lambda t: t):
 
 
 def _first_seen(project, sha, cap=lambda t: t):
-    """When this commit was first waited for, kept across calls.
+    """When this commit was first waited for, kept across calls; None when it cannot be kept.
 
     The wait for a run to appear is measured from here, not from the commit's
     date (a commit can sit behind the pre-push gates for many minutes) and not
-    from this call's start (the call is issued again after exit 124)."""
+    from this call's start (the call is issued again after exit 124). A start
+    that cannot be kept is None, never "now": every call would otherwise start
+    the clock again, and no limit measured from it would ever be reached."""
     try:
         path = Path(_run(["git", "rev-parse", "--git-path", "ci-wait-first-seen"], project, cap(10)).stdout.strip())
         if not path.is_absolute():
@@ -120,7 +122,22 @@ def _first_seen(project, sha, cap=lambda t: t):
         path.write_text(f"{sha} {now}\n", encoding="utf-8")
         return now
     except (subprocess.SubprocessError, OSError, ValueError):
-        return time.time()
+        return None
+
+
+def _published(project, head, cap):
+    """Whether `head` is on origin/main: True, False (a completed answer that it is not), or None (the remote
+    tip, its fetch or the ancestry check could not be read)."""
+    try:
+        ls = _run(["git", "ls-remote", "origin", "refs/heads/main"], project, cap(GH_TIMEOUT_S))
+    except (subprocess.SubprocessError, OSError):
+        return None
+    remote = ls.stdout.split()
+    if ls.returncode != 0:
+        return None
+    if not remote:
+        return False                       # the remote answered and has no main
+    return True if remote[0] == head else _pushed_under(project, head, remote[0], cap)
 
 
 def _runs(project, sha, cap):
@@ -191,36 +208,37 @@ def main(argv=None) -> int:
 def _watch(project, args, out, cap, budget, done):
     try:
         rev = _run(["git", "rev-parse", "HEAD"], project, cap(10))
-        ls = _run(["git", "ls-remote", "origin", "refs/heads/main"], project, cap(GH_TIMEOUT_S))
     except (subprocess.SubprocessError, OSError) as exc:
         if budget() <= 0:
             raise Spent from None
         out["reason"] = f"git unavailable ({str(exc)[:120]})"
         return done(3)
-    head, remote = rev.stdout.strip(), ls.stdout.split()
-    if rev.returncode != 0 or ls.returncode != 0 or not head:
-        out["reason"] = f"origin/main could not be read ({(rev.stderr or ls.stderr or '').strip()[:120]})"
+    head = rev.stdout.strip()
+    if rev.returncode != 0 or not head:
+        out["reason"] = f"HEAD could not be read ({(rev.stderr or '').strip()[:120]})"
         return done(3)
     out["sha"] = head
-    pushed = True if remote and remote[0] == head else _pushed_under(project, head, remote[0], cap) if remote else False
+    first_seen = _first_seen(project, head, cap)
+    if first_seen is None:
+        out["reason"] = "the start of this wait could not be kept (the git directory could not be written)"
+        return done(3)
+    pushed = _published(project, head, cap)
     while pushed is None:
-        # Unknown is not "not pushed": the commit may be published and its verdict still to come. Ask again
-        # while this call has time, then 124 (issue the call again); 3 only once the commit has waited as long
-        # as a run may sit unstarted, the same bound the verdict itself keeps.
-        if time.time() - _first_seen(project, head, cap) > QUEUED_LIMIT_S:
-            out["reason"] = "whether HEAD is on origin/main could not be read for 45 minutes (fetch or git failed)"
+        # Unknown is not "not pushed": the commit may be published and its verdict still to come. The remote tip,
+        # its fetch and the ancestry are asked again while this call has time, then 124 (issue the call again);
+        # 3 only once the whole wait has run as long as any verdict may take (TOTAL_LIMIT_S).
+        if time.time() - first_seen > TOTAL_LIMIT_S:
+            out["reason"] = "whether HEAD is on origin/main could not be read for 3 hours (git or the remote failed)"
             return done(3)
         if budget() < POLL_S + GH_TIMEOUT_S:
-            out["reason"] = "whether HEAD is on origin/main could not be read yet (fetch or git failed): issue the " \
-                            "call again"
+            out["reason"] = "whether HEAD is on origin/main could not be read yet (git or the remote failed): " \
+                            "issue the call again"
             return done(124)
         time.sleep(POLL_S)
-        pushed = _pushed_under(project, head, remote[0], cap)
+        pushed = _published(project, head, cap)
     if not pushed:
         out["reason"] = "HEAD is not on origin/main: push first (or the remote moved: rebase and push)"
         return done(3)
-
-    first_seen = _first_seen(project, head, cap)
 
     while True:
         try:
