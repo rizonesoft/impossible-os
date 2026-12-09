@@ -173,47 +173,116 @@ Relink the kernel at the high virtual base, map the image there, and make the ex
 > [!IMPORTANT]
 > **Site (a) is pinned by §1: the bootloader.** There is no `entry.asm` in the tree -- `bootx64.c` builds the only early page tables and calls `kernel_main` via ELF-symbol lookup, so `setup_page_tables()` installs the high mapping and the EXISTING call at `bootx64.c:10675` becomes the transition. No far jump, no `lretq`, no CS reload. Consequently §5's `boot_info`/framebuffer translation is CO-DESIGNED with this section rather than following it: `kernel_main` executes high from its first instruction, so there is no "boots low, reinterprets `boot_info` later" phase to defer into.
 
-- [ ] Set the linker VMA to `MM_KERNEL_VIRT_BASE` and keep the LMA at the load address via `AT(...)`, so symbols resolve high but the image still loads low. `linker.ld:25` is `. = 1M` with no `AT()` today
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q3: §3 cannot start until the operator picks the sequencing.
-- [ ] Move the LMA to `MM_KERNEL_PHYS_BASE` (`0x200000`) -- NOT the historical `0x100000`: a `PS=1` PDE needs a 2 MiB-aligned frame, and 1 MiB sets reserved PDE bit 20, faulting before `kernel_main` can report it
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q3: §3 cannot start until the operator picks the sequencing.
-- [ ] No codegen flag change: `-mcmodel=kernel` is already in `Makefile:25` and its `R_X86_64_32S` relocs resolve in the top 2 GiB
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q3: §3 cannot start until the operator picks the sequencing.
-- [ ] Export LMA-derived `__kernel_phys_start`/`__kernel_phys_end` from `linker.ld`, then repoint `pmm.c` kernel_end_phys, bitmap placement, the 1 MiB reservation, and the disjointness checks at PHYSICAL bounds
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q3: §3 cannot start until the operator picks the sequencing.
-- [ ] Teach the `scripts/build.sh` BSS check to read high VMA + low LMA. `load_kernel()` needs NO change -- it already copies by `p_paddr`
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q3: §3 cannot start until the operator picks the sequencing.
-- [ ] Claim loaded kernel-image pages (`AllocatePages(AllocateAddress)`) right after `load_kernel()`, before any post-load alloc, so none lands on the unclaimed image (pre-existing; §2 guards only its arena). ← XREF: §2
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q3: §3 cannot start until the operator picks the sequencing.
-- [ ] Map the kernel image to `MM_KERNEL_IMAGE_BASE` with 4 KiB pages (per-section W^X; a 2 MiB page forces `.text` and `.rodata` to share permissions), plus a TRANSIENT identity map of the bootloader RIP + stack
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q3: §3 cannot start until the operator picks the sequencing.
-- [ ] No far jump / `lretq` / CS reload: the existing call at `bootx64.c:10675` IS the transition once CR3 carries both maps and `kernel_main` high `st_value` is mapped (CS is already a long-mode selector)
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q3: §3 cannot start until the operator picks the sequencing.
-- [ ] Replace the `kernel_base = 0x100000` NX bound (`vmm.c:1452`) with image-window bounds; assert `.text` executable and `.rodata`/`.data`/`.bss` NX at their real high VAs
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q3: §3 cannot start until the operator picks the sequencing.
-- [ ] After the jump switch the stack to a high VA. Do NOT shrink the identity map here: early code still derefs handoff pointers physically (`boot_progress.c:137`), and that translation is §5. Teardown moves to §5
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q3: §3 cannot start until the operator picks the sequencing.
-- [ ] Keep the AP envelope: `ap_trampoline.asm` is `[ORG 0x8000]` with `AP_DATA 0x8E00`, and `smp.c:317` hands each AP the BSP live CR3, so trampoline + data + temp stack stay identity-mapped in EVERY bring-up CR3 until all APs ack (§4)
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q3: §3 cannot start until the operator picks the sequencing.
-- [ ] Confirm `readelf -l build/kernel.exe` shows VirtAddr `MM_KERNEL_VIRT_BASE` with PhysAddr preserved at the LMA
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q3: §3 cannot start until the operator picks the sequencing.
-- [ ] Add `POST16` entry/exit codes around CR3-enable and the high-half jump (teardown codes land with the teardown in §5)
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q3: §3 cannot start until the operator picks the sequencing.
-- [ ] Plan pass 2026-12-02 (four P1s): the build covers each of the four items below before the jump is enabled
-  - `MM_KERNEL_PHYS_BASE` becomes `0xA00000` per `todo/answers.md` Q3 (b), asserted at or above `USER_PT_WINDOW_END`; the `0x200000` above is superseded.
-- [ ] `load_kernel()` validates `kernel_main` against the executable PT_LOAD's VMA span and checks its file offset lands on the copied physical byte (`bootx64.c` entry check)
-- [ ] `boot_stack_init()` checks overlap against `__kernel_phys_start`/`__kernel_phys_end`, and the RSP switch keeps physical stack ownership apart from virtual bounds
-- [ ] No writable or executable low alias of kernel text survives: split or drop the identity leaves over the image, in the BSP root and every user root
-- [ ] Every DMA consumer publishes physical addresses (virtio-blk header, status and indirect table come off the stack today); a block read from the high stack passes, indirect on and off
+- [ ] `memmap.h`: `MM_KERNEL_PHYS_BASE` becomes `0xA00000` (Q3 (b)) with its alignment assert; `MM_KERNEL_IMAGE_BASE` follows from it
+  - The at-or-above-`USER_PT_WINDOW_END` assert goes in `user_range.h`, beside its containment asserts, where both constants are visible
+- [ ] `src/boot/linker.ld`: VMA at `MM_KERNEL_IMAGE_BASE` (not `MM_KERNEL_VIRT_BASE`: `kernel_main` must fall inside the image leaves), LMA at `MM_KERNEL_PHYS_BASE` through `AT()`; `-mcmodel=kernel` stays
+  - Exports `__kernel_phys_start`/`__kernel_phys_end` from the LMA; `readelf -l build/kernel.exe` shows VirtAddr high and PhysAddr at the LMA
+  - `PHDRS` emits one page-aligned PT_LOAD per permission: text RX, rodata R, data and bss RW
+- [ ] Every PHYSICAL consumer of the image bounds reads `__kernel_phys_*`: `pmm.c` (kernel end, the 1 MiB reservation, a bitmap disjoint from the image), `boot_payload.c` overlap, `boot_stack.c` overlap
+- [ ] `bss-headroom.py` (the `build.sh` gate and the advisory `section-manifest.py` reads) checks each physical PT_LOAD interval for overlap with the reserved intervals (user window, firmware floor), not an image end against `USER_BASE`
+  - The map fallback uses physical bounds or answers unknown; tests: an image wholly above `USER_PT_WINDOW_END` passes both interfaces, one that straddles the window is refused
+- [ ] `load_kernel()` requires every PT_LOAD to keep `p_vaddr - p_paddr == MM_KERNEL_IMAGE_BASE - MM_KERNEL_PHYS_BASE` over its whole extent, and `kernel_main` in the executable segment at its copied byte; it still copies by `p_paddr`
+  - Before the handoff the loader walks its new root: `kernel_main` translates to that byte with execute allowed; a refusal test covers a valid low LMA with a stale low VMA and symbol
+- [ ] The loader keeps its verified pre-copy segment claims (disk and UKI boots) and adds no second claim of the image
+- [ ] The common verified PT_LOAD loop (disk and UKI) keeps each segment's VA extent, physical base and flags in loader-owned storage; `setup_page_tables()` maps the image at `MM_KERNEL_IMAGE_BASE` from those records with 4 KiB pages
+  - Its tables (and the identity splits below) come from the arena before the final used-prefix retag, so every table frame is in the direct map and reserved in the map PMM receives
+  - The pre-handoff walk also checks one data page writable and NX
+  - The existing call in `handoff.asm` is the transition (no far jump, no CS reload); POST16 (0xBxxx) inside the copied trampoline around its CR3 write and before its call, and the entry marker from the high kernel
+- [ ] No writable or executable low alias of the image survives: the identity leaves over `[__kernel_phys_start, __kernel_phys_end)` are split or dropped in the loader's root, the kernel's root and every user root (`kern_pd`)
+- [ ] `vmm.c` NX pass bounds the image by the image window, not `0x100000`; a test reads the effective permissions of one `.text` frame through its high VA and any low alias
+- [ ] The BSP starts on a high stack VA: `handoff.asm` loads RSP with the direct-map alias of the loader stack before its call, so no low frame exists to pivot; `boot_stack_init()` validates the physical stack through `mm_hhdm_to_phys()`
+  - The loader puts the stack extent in the direct map whatever the capped memory map keeps (as it does the page tables and arena), and checks every stack page writable at its frame before the handoff
+  - A BSP stack capture taken after Phase 0 reaches `kernel_main`
+- [ ] `struct boot_stack_info` keeps the physical base and the VA base apart; every reader of the BSP stack takes the one it means
+  - Physical: `pmm.c`'s overlap checks and its RSP sample (translated with `mm_hhdm_to_phys()` before a frame index is taken), `boot_stack.c`'s ownership checks
+  - VA: the stack bounds the unwinder and the panic trace use, the guard; a sweep of every `%rsp` sample in `src/kernel` is in the commit message
+  - Its permanent guard goes on the mapping in use: an installer that takes the active VA and its expected frame, verifies the translation and clears that VA (removable guards keep their identity checks)
+- [ ] One translator, `mm_virt_to_dma()` (image VA, direct-map VA or identity VA to physical; anything else refused), is the only way a CPU address reaches a device
+  - It is applied inside the one primitive that writes a descriptor address for each device class (a virtqueue descriptor, an xHCI TRB, an AHCI PRDT entry, an NVMe PRP), so every caller is covered: virtio-blk direct and indirect chains (the outer table pointer too), flush, discard and zoned commands, the tablet's event buffers
+  - A lint check refuses a raw store to a descriptor address field outside those primitives
+  - Proof after the jump: virtio-blk GET_ID returns the known serial, a read into a high-address buffer and a flush from the high stack pass (indirect on and off), a negotiated discard passes, a virtio-tablet event arrives and its buffer requeues, a USB mass-storage read passes
+- [ ] The AP envelope stays: trampoline (`0x8000`), `AP_DATA` (`0x8E00`) and the temporary stacks stay identity-mapped in every bring-up root until every AP has acknowledged (section 4 moves the rest)
+- [ ] Identity map otherwise unchanged here: early code still reads handoff pointers physically, and its teardown is section 5
 - [ ] Commit: `"boot: kernel linker VMA/LMA split + higher-half jump"`
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: commit line for the items above.
 
-**Test checkpoint:** Serial shows the high-half POST16 sequence in order; the kernel reaches its existing Phase-1 banner from a high virtual RIP (`llvm-addr2line` on a logged RIP resolves to a `MM_KERNEL_VIRT_BASE` address). `=== BUILD OK ===` and the smoke test boots to `C:\>`. Test on: QEMU KVM + TCG; **bare metal (deferred human sign-off per the policy above -- NOT an implementation prerequisite)**.
+**Test checkpoint:** The boot matrix passes, and each of KVM and TCG at 1 and 2 CPUs reports the expected online CPU count. Serial shows the high-half POST16 sequence in order; the kernel reaches its existing Phase-1 banner from a high virtual RIP (`llvm-addr2line` on a logged RIP resolves to a `MM_KERNEL_VIRT_BASE` address). `=== BUILD OK ===` and the smoke test boots to `C:\>`. Test on: QEMU KVM + TCG; **bare metal (deferred human sign-off per the policy above -- NOT an implementation prerequisite)**.
 
 > [!WARNING]
 > **Regression risk: HIGHEST in the system.** A wrong transient identity map or a non-canonical base triple-faults at the CR3 load with NO serial output. The split and the jump ship as ONE commit -- an intermediate commit that links high without mapping high does not boot, so it must never be pushed alone. Rollback: revert to the identity-mapped low kernel (this whole section as a unit); §2's direct map is independent and stays. Keep `scripts/test-smoke.sh` green at every step.
 
 > **Notes:** Reopened 2026-11-11: Q3 is answered in `todo/answers.md`, so apply the answer and build this section. Was Deferred: [Critical] 2026-07-17 -- awaiting-operator design decision. `codex-design-review` returned **NO-SHIP** (2 Critical + 2 High, all verified at file:line); §3 cannot ship standalone. **BLOCKER (crit #2): physical collision.** The image is 6.99 MiB (`__kernel_start` 0x100000 .. `__kernel_end` 0x7fe000); at LMA `MM_KERNEL_PHYS_BASE` 0x200000 it ends at phys 0x8fe000, overlapping `USER_PT_WINDOW` [0x800000, 0xa00000]. User exec still writes the launcher ELF + stack to identity-mapped phys 0x800000, overwriting the kernel `.bss` tail + PMM bitmap; PMM reservation cannot stop a direct user write, and the smoke test reaches `cmd.exe` so gating userspace fails the ship checkpoint. A 6.99 MiB image does not fit 2 MiB-aligned below 0x800000 (only 6 MiB free), so the fix is a SEQUENCING decision the runner will not make unattended: (a) relocate user processes to private physical frames BEFORE §3 (pull §6 ahead of the jump), or (b) re-base `MM_KERNEL_PHYS_BASE` above `USER_PT_WINDOW` in `memmap.h` (pinned-SSOT/layout change). Circular dep (§3 <-> §6/§7) the plan did not resolve. Re-attempt corrections captured: crit #1 -- checklist item "Set the linker VMA to `MM_KERNEL_VIRT_BASE`" is WRONG; VMA must be `MM_KERNEL_IMAGE_BASE` (0xffffffff80200000) or `kernel_main`'s `st_value` falls outside the image leaves and triple-faults. high #3 -- `boot_payload.c:152-153` also reads `__kernel_start`/`__kernel_end` as PHYSICAL bounds; after the split they are high VMAs, silently disabling payload-vs-image overlap detection (repoint to `__kernel_phys_start/end`). high #4 -- the post-load reservation must claim the image PLUS the max PMM bitmap extent before ANY post-load Boot Services alloc. Confirmed OK: `AT()` + LMA-derived symbols is valid, and the existing 4 GiB identity map already covers the transition RIP/stack (no second transient map needed). -> XREF: `todo/answers.md` Q3 (higher-half vs user-frame relocation sequencing -- operator decision); implementation owner for option (a) is this file §6 (item: "User mappings go in the lower half only; remove the assumption that user pages live just above the kernel").
+
+- [x] The build gate rejects every image linked at 10 MiB
+  - P1, plan pass at `f64d051c9`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:179`
+  - Recommendation: Change the owning gate to check physical PT_LOAD intervals for overlap with reserved intervals. Cover an image wholly above USER_PT_WINDOW_END and one that straddles the window.
+  - Answered in the plan (second revision): the gate checks physical intervals for overlap.
+- [x] The post-load allocation double-claims the kernel image
+  - P1, plan pass at `f64d051c9`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:181`
+  - Recommendation: Keep the verified pre-copy segment claims for disk and UKI boots. Remove the second claim and verify that the PMM-selected bitmap is disjoint from the relocated image.
+  - Answered in the plan (second revision): the pre-copy claims stay and no second claim is made.
+- [x] Installing the BSP guard at its direct-map VA halts boot
+  - P1, plan pass at `f64d051c9`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:186`
+  - Recommendation: Add an installation path for the permanent BSP guard that accepts the active VA and expected backing frame, verifies the translation, and clears that VA. Preserve the identity and frame-reuse checks for removable guards.
+  - Answered in the plan (second revision): a permanent-guard installer takes the active VA and its frame.
+- [x] The virtio checklist misses the device-writable payload used during initialization
+  - P2, plan pass at `f64d051c9`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:187-188`
+  - Recommendation: Include the data descriptor in the DMA conversion. Exercise GET_ID with a known device serial and verify a read into a high-address payload in both descriptor modes.
+  - Answered in the plan (second revision): data buffers and GET_ID are in the DMA item.
+- [x] The checkpoint can pass without demonstrating AP bring-up
+  - P3, plan pass at `f64d051c9`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:193`
+  - Recommendation: Run KVM and TCG each with SMOKE_SMP=1 and 2. Require the expected online CPU count alongside the high RIP and prompt in each run.
+  - Answered in the plan (second revision): the checkpoint runs 1 and 2 CPUs and requires the online count.
+- [x] The transition markers point to the wrong execution site
+  - P3, plan pass at `f64d051c9`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:182-183`
+  - Recommendation: Place the CR3 and pre-call markers inside the copied trampoline using position-independent code. Emit the successful-entry marker from the high kernel.
+  - Answered in the plan (second revision): the markers sit in the copied trampoline and the high kernel.
+
+- [x] The proposed layout assertion cannot compile in memmap.h
+  - P1, plan pass at `f64d051c9`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:176`
+  - Recommendation: Keep the physical base and alignment assertion in memmap.h. Put the cross-header assertion beside the existing containment assertions in user_range.h, where both constants are visible.
+  - Answered in the plan (third revision): the cross-header assert goes in `user_range.h`.
+- [x] A valid loader stack can be absent from the direct map
+  - P1, plan pass at `f64d051c9`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:188-189`
+  - Recommendation: Include the loader-owned stack extent in HHDM sizing and construction independently of the capped map. Verify that every usable stack page resolves writable to its expected frame before switching RSP. Cover a capped map that omits the stack descriptor.
+  - Answered in the plan (third revision): the loader maps the stack extent itself and every page is checked before RSP moves.
+- [x] The QEMU tablet posts kernel-image addresses for device writes
+  - P2, plan pass at `f64d051c9`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:190-191`
+  - Recommendation: Include the shared virtqueue submission path in the DMA conversion. Exercise a tablet event and its requeued buffer with virtio-tablet-pci after relocation.
+  - Answered in the plan (third revision): one translator at every descriptor builder, `virtq_add_buf()` included; a tablet event is in the proof.
+- [x] USB mass-storage commands publish high BSP stack addresses
+  - P2, plan pass at `f64d051c9`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:188-191`
+  - Recommendation: Cover xHCI bulk transfers explicitly. Use DMA-backed buffers or translate contiguous physical spans before constructing each TRB, then verify USB mass-storage enumeration and a sector read after the stack switch.
+  - Answered in the plan (third revision): xHCI TRB construction uses the translator; a USB mass-storage read is in the proof.
+
+- [x] The entry check can accept an address outside the installed high mapping
+  - P1, plan pass at `f64d051c9`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:183-187`
+  - Recommendation: Require every loaded segment to obey the fixed VMA-to-LMA offset across its full extent. Before handoff, verify that the new root translates kernel_main to the expected physical byte with execute permission. Add a refusal case with a valid low LMA and a stale low VMA and symbol.
+  - Answered in the plan (fourth revision): every segment keeps the fixed VMA-LMA offset and the loader walks its root for `kernel_main` before the handoff.
+- [x] Direct virtio-blk chains bypass both named translation sites
+  - P2, plan pass at `f64d051c9`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:192-194`
+  - Recommendation: Route every CPU-buffer descriptor assignment in those four files through a shared descriptor builder, including the outer pointer to an indirect table. Verify a high-stack flush and a negotiated discard or zoned command as well as ordinary I/O.
+  - Answered in the plan (fourth revision): the translator sits inside the descriptor-write primitive, with a lint check on raw stores.
+- [x] Moving only RSP breaks the live BSP frame chain
+  - P2, plan pass at `f64d051c9`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:189-191`
+  - Recommendation: Specify a stack pivot at an assembly continuation with no live low C frames, or explicitly rebase the live frame chain. Check that a BSP stack capture after the pivot reaches the expected boot caller.
+  - Answered in the plan (fourth revision): the loader hands the kernel a high RSP, so there is no pivot.
+- [x] The headroom advisory still reports a collision for every relocated build
+  - P2, plan pass at `f64d051c9`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:181-182`
+  - Recommendation: Use the physical interval calculation for both gate and advisory results. Make the map fallback use physical bounds or return unknown when it lacks them. Run the above-window fixture through both interfaces.
+  - Answered in the plan (fourth revision): gate, advisory and map fallback share the physical interval check.
+
+- [x] Reserve the new page tables before the loader releases the arena tail
+  - P1, plan pass at `f64d051c9`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:186-188`
+  - Recommendation: Include the image and identity-split tables in the pre-EBS arena budget. Allocate and install them before the final used-prefix retag, then verify that every new table frame is HHDM-accessible and reserved in the map handed to PMM.
+  - Answered in the plan (fifth revision): the image and split tables come from the arena before the retag and are checked reserved.
+- [x] Preserve verified segment permissions across load_kernel() and setup_page_tables()
+  - P1, plan pass at `f64d051c9`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:183-186`
+  - Answered in the plan (fifth revision): the verified loop keeps each segment's extent and flags; the mapper reads those on both paths.
+
+- [x] PMM treats the high BSP stack pointer as a physical address
+  - P1, plan pass at `f64d051c9`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:193-195`
+  - Recommendation: Add pmm_init() to the high-stack checklist. Translate the sampled RSP and RSP minus eight bytes with mm_hhdm_to_phys() before deriving their frame indices. Keep the independent check that both physical frames are reserved.
+  - Answered in the plan (sixth revision): the stack record splits physical and VA bases, and every reader (pmm_init's RSP sample included) takes the one it means.
 
 ---
 
