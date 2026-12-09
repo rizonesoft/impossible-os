@@ -462,6 +462,30 @@ static void test_ahci_retired_port_refuses(void)
     TEST_ASSERT_EQ(regs[AHCI_PxCI / 4], 0u, "without issuing it");
 }
 
+/* An issue drains the previous command's signal and evidence BEFORE it sets
+ * PxCI, so nothing that arrives after the issue is thrown away as stale. */
+static void test_ahci_issue_slot_order(void)
+{
+    static uint32_t regs[0x80 / 4];
+    static struct ahci_port port;
+    int saved = use_events;
+
+    ahci_memset(regs, 0, sizeof regs);
+    ahci_memset(&port, 0, sizeof port);
+    port.regs = (volatile uint8_t *)regs;
+    event_init(&port.completion, "ahci_test", EVENT_AUTO_RESET, 1);   /* the last command's signal */
+    port.tfes_latch = 1;                                               /* and its error */
+    use_events = 1;
+    ahci_issue_slot(&port, 5);
+    use_events = saved;
+    TEST_ASSERT_EQ(event_is_set(&port.completion), 0, "the previous signal is drained");
+    TEST_ASSERT_EQ(port.tfes_latch, 0u, "and its error evidence cleared");
+    TEST_ASSERT_EQ(regs[AHCI_PxCI / 4], 1U << 5, "then the slot is issued");
+    TEST_ASSERT_EQ(regs[AHCI_PxIS / 4], AHCI_PxIS_TFES, "after a write-1-to-clear of PxIS.TFES");
+    regs[AHCI_PxIS / 4] = 0;   /* what that write does on the HBA; RAM keeps the 1 */
+    TEST_ASSERT_EQ(ahci_slot_state(&port, 5), AHCI_POLL_TIMEOUT, "and reads as running, not failed");
+}
+
 /* A legacy command woken while still running (a link-change wakeup) waits
  * out the rest of its deadline; it is not cut short into a poll. */
 static void test_ahci_wakeup_keeps_deadline(void)
@@ -842,6 +866,8 @@ void test_register_storage(void)
                             test_ahci_retired_port_refuses, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: AHCI wakeup keeps the command deadline",
                             test_ahci_wakeup_keeps_deadline, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: AHCI issue drains the old signal first",
+                            test_ahci_issue_slot_order, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: ATAPI 256-sector read fits the PRD table",
                             test_atapi_read_fits_prd_table, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: AHCI unaligned block buffer bounces",

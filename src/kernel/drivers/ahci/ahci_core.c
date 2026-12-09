@@ -234,6 +234,19 @@ void ahci_slot_arm(struct ahci_port *p)
         ahci_tag_unlock(p, flags);
 }
 
+void ahci_issue_slot(struct ahci_port *p, int slot)
+{
+    /* Everything a wait may take for this command is cleared BEFORE the
+     * issue: the TFES evidence (ahci_slot_arm) and a completion signal left
+     * by the previous command. A signal after the PxCI write is then this
+     * command's own wakeup, never drained as stale. Under a panic the event
+     * is not touched (its lock may be held by a parked CPU); that path polls. */
+    ahci_slot_arm(p);
+    if (use_events && !panic_in_progress() && event_is_set(&p->completion))
+        event_wait(&p->completion);
+    port_write(p->regs, AHCI_PxCI, 1U << slot);
+}
+
 int ahci_reclaim_slot(struct ahci_port *p)
 {
     volatile uint8_t *pregs = p->regs;
@@ -756,8 +769,7 @@ retry:
         return -1;   /* the controller was reset under a panic: no new commands */
     }
 
-    ahci_slot_arm(p);   /* TFES from here on belongs to this command */
-    port_write(pregs, AHCI_PxCI, 1U << slot);
+    ahci_issue_slot(p, slot);
 
     /* Under a panic, poll: event_wait_timeout's deadline reads uptime_ns(),
      * which stops once timer interrupts do, and the event lock may be held by
@@ -765,23 +777,17 @@ retry:
     if (use_events && !panic_in_progress()) {
         int signalled;
 
-        /* Clear any stale event signal from a previous command.
-         * Without this, a leftover signal causes event_wait_timeout()
-         * to return immediately for the WRONG command, then the NEXT
-         * command blocks forever waiting for an event that already fired.
-         * This race manifests as intermittent hangs on VirtualBox. */
-        if (event_is_set(&p->completion))
-            event_wait(&p->completion);  /* consume stale signal */
-
-        /* Brief busy-poll: if the command completes before we block,
-         * the IRQ fires but nobody is waiting → signal gets set.
-         * Check CI directly first to avoid unnecessary blocking. */
+        /* Brief busy-poll before blocking, on the slot's own state: a clean
+         * completion or the command's TFES ends it without a wait. */
         {
             uint32_t quick = AHCI_QUICK_POLL_READS;
             while (quick--) {
-                uint32_t ci = port_read(pregs, AHCI_PxCI);
-                if (!(ci & (1U << slot)))
-                    goto done;  /* completed without needing to block */
+                int qs = ahci_slot_state(p, slot);
+
+                if (qs == AHCI_POLL_ERR)
+                    result = -1;
+                if (qs != AHCI_POLL_TIMEOUT)
+                    goto done;
             }
         }
 

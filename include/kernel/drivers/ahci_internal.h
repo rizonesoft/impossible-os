@@ -92,6 +92,11 @@ int port_clo_reset(struct ahci_port *p);
 #define AHCI_POLL_DONE         0
 #define AHCI_POLL_ERR          (-1)
 #define AHCI_POLL_TIMEOUT      (-2)
+/* Issue a prepared slot: arm its TFES evidence, drain the previous
+ * command's completion signal, then set PxCI, in that order, so any signal
+ * after the issue is this command's wakeup. */
+void ahci_issue_slot(struct ahci_port *p, int slot);
+
 /* Wait on the port event for a legacy command: each wakeup rechecks the slot,
  * and a slot still set waits again for what remains of one timeout_ms
  * deadline. AHCI_POLL_DONE, AHCI_POLL_ERR (the slot's TFES, from

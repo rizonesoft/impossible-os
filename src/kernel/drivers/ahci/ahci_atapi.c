@@ -105,8 +105,7 @@ static int port_issue_cmd_atapi(struct ahci_port *p, int slot)
         p->errors.cmd_failures++;
         return ATAPI_ERR_NOT_ISSUED;   /* retired, or reset under a panic */
     }
-    ahci_slot_arm(p);
-    port_write(pregs, AHCI_PxCI, 1U << slot);
+    ahci_issue_slot(p, slot);
     st = atapi_wait_slot(p, slot, ATAPI_TIMEOUT_MS);
     if (!use_events || panic_in_progress())
         port_write(pregs, AHCI_PxIS, port_read(pregs, AHCI_PxIS));

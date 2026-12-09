@@ -41,9 +41,11 @@ for name, seed in (("vblk.img", 0x5A), ("usb.img", 0xC3)):
 PY
 
 # Feeds absolute tablet events over QMP until QEMU closes the socket or the
-# deadline passes; it never outlives the boot it serves.
+# deadline passes. It execs, so the caller's $! is the injector itself, which
+# the caller ends as soon as the suite returns (a suite refused before QEMU
+# started never opens the socket, and the injector would wait out 150 s).
 inject() {
-    python3 - "$1" <<'PY'
+    exec python3 - "$1" <<'PY'
 import json, socket, sys, time
 path, deadline = sys.argv[1], time.monotonic() + 150
 sock = None
@@ -95,11 +97,15 @@ for indirect in on off; do
     rm -f "$raw"
     inject "$qmp" &
     injector=$!
+    trap 'kill "$injector" 2>/dev/null; wait "$injector" 2>/dev/null; exit 130' INT TERM
     TEST_QEMU_EXTRA="$extra" TEST_LOG_COPY="$raw" TEST_LINGER_SECS=40 \
         TEST_LINGER_FOR="virtio-input: a handed-back event buffer completed again" \
         bash "$REPO_ROOT/scripts/test.sh" SUITE=mm QUIET=0 > "$OUT/run-$indirect.txt" 2>&1
     rc=$?
+    # The boot it served is over: end the injector now and reap it.
+    kill "$injector" 2>/dev/null
     wait "$injector" 2>/dev/null
+    trap - INT TERM
     log="$OUT/serial-$indirect.log"
     if [ ! -f "$raw" ]; then
         echo "indirect_desc=$indirect: FAIL, the suite left no log (rc=$rc, see $OUT/run-$indirect.txt)"
