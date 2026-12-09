@@ -300,7 +300,7 @@ Relink the kernel at the high virtual base, map the image there, and make the ex
 
 - [x] [plan-delivery] Both production walkers bound a BSP boot-stack walk by its validated run (`boot_stack_run_of()`), tested past the 64 KiB span and at the top
 - [x] [plan-delivery] The loader's per-PT_LOAD link check is shared (`include/boot/kernel_segment.h`) and refuses a stale low VMA over the valid 32 MiB LMA in `test_uefi_boot.c`
-- [x] [plan-delivery] Phase 1 logs its RIP; every passing smoke leg resolves it to `boot_phase1` at a high address in that build's `kernel.debug`
+- [x] [plan-delivery] Phase 1 logs its RIP; every smoke leg whose kernel runs (healthy and crash legs) resolves it to `boot_phase1` at a high address in that build's `kernel.debug`
 - [x] [record] The DMA item states the per-builder translation and what Check 46 judges
 
 ---

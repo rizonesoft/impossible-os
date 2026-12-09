@@ -462,6 +462,23 @@ phase1_rip_check_log() {  # $1 = stripped serial log, $2 = kernel.debug
     fi
 }
 
+# Every leg whose kernel runs (the healthy boots and the crash legs, which
+# panic after Phase 1) passes both checks above before it reports success.
+kernel_reached_checks() {
+    strip_ansi
+    if ! handoff_order_check_log "$STRIPPED_LOG"; then
+        echo -e "${RED}SMOKE TEST FAILED: $HO_FAIL_MSG${NC}"
+        grep -aE "POST 0xB06" "$STRIPPED_LOG" 2>/dev/null | sed 's/^/    /' | head -6
+        exit 1
+    fi
+    echo -e "  ${GREEN}✓${NC} handoff markers in order (B066, B068, B069, B067)"
+    if ! phase1_rip_check_log "$STRIPPED_LOG" "$BUILD/kernel.debug"; then
+        echo -e "${RED}SMOKE TEST FAILED: $P1_FAIL_MSG${NC}"
+        exit 1
+    fi
+    echo -e "  ${GREEN}✓${NC} Phase 1 runs high: RIP resolves to boot_phase1 in this build's kernel.debug"
+}
+
 # The wrong-map transcript: the control build said so, the check refused it, and
 # neither a passed check nor any kernel output follows.
 HW_FAIL_MSG=""
@@ -1848,6 +1865,7 @@ if [ -n "$CT_MODE" ]; then
     echo -e "  ${GREEN}✓${NC} $(printf '%s\n' "$dp_out" | tail -1)"
     echo -e "  ${GREEN}✓${NC} stop screen on the display: $dp_screen"
     echo ""
+    kernel_reached_checks
     echo -e "${GREEN}  DOUBLE-PANIC $CT_MODE LEG PASSED${NC}"
     echo -e "${DIM}  smoke receipt not recorded (fixture image)${NC}"
     exit 0
@@ -1873,6 +1891,7 @@ if [ -n "$CT_END" ]; then
         || lc_fail "$lc_out"
     echo -e "  ${GREEN}✓${NC} $lc_out"
     echo ""
+    kernel_reached_checks
     echo -e "${GREEN}  CRASH-BOOT $CRASH_TEST LEG PASSED${NC}"
     echo -e "${DIM}  smoke receipt not recorded (fixture image)${NC}"
     exit 0
@@ -1907,6 +1926,7 @@ if [ "$CRASH_TEST" = "bad-strings" ]; then
     echo -e "  ${GREEN}✓${NC} crash dump saved; one stop screen"
     echo -e "  ${GREEN}✓${NC} stop screen on the display: $ct_screen"
     echo ""
+    kernel_reached_checks
     echo -e "${GREEN}  BAD-STRINGS CRASH LEG PASSED${NC}"
     echo -e "${DIM}  smoke receipt not recorded (fixture image)${NC}"
     exit 0
@@ -2693,17 +2713,7 @@ elif [ "$BOOT_PASSED" = true ]; then
         echo -e "  ${GREEN}✓${NC} rejected store announced on screen (channel=$NOTICE_CHANNEL)"
     fi
 
-    if ! handoff_order_check_log "$STRIPPED_LOG"; then
-        echo -e "${RED}SMOKE TEST FAILED: $HO_FAIL_MSG${NC}"
-        grep -aE "POST 0xB06" "$STRIPPED_LOG" 2>/dev/null | sed 's/^/    /' | head -6
-        exit 1
-    fi
-    echo -e "  ${GREEN}✓${NC} handoff markers in order (B066, B068, B069, B067)"
-    if ! phase1_rip_check_log "$STRIPPED_LOG" "$BUILD/kernel.debug"; then
-        echo -e "${RED}SMOKE TEST FAILED: $P1_FAIL_MSG${NC}"
-        exit 1
-    fi
-    echo -e "  ${GREEN}✓${NC} Phase 1 runs high: RIP resolves to boot_phase1 in this build's kernel.debug"
+    kernel_reached_checks
     echo ""
     echo -e "${GREEN}══════════════════════════════════════════════════${NC}"
     echo -e "${GREEN}  SMOKE TEST PASSED${NC}"

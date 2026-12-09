@@ -409,14 +409,17 @@ static void test_hh_walkers_use_boot_stack_run(void)
 
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
     volatile uint64_t *fa = (volatile uint64_t *)(uintptr_t)a, *fb = (volatile uint64_t *)(uintptr_t)b;
+    /* The loader poisoned these words; boot_stack_measure() later finds the
+     * high-water mark as the first non-poison word, so they go back as found. */
+    const uint64_t saved[4] = { fa[0], fa[1], fb[0], fb[1] };
     fa[0] = b; fa[1] = pc0;
     fb[0] = 0; fb[1] = pc1;
     rn = rtl_capture_stack_from_context(&ctx, 0, 4, buf, 0);
     pn = panic_capture_frames(&f, PANIC_CTX_NORMAL, out, 4u);
     fa[0] = top - 8;                       /* the next slot pair crosses the top */
-    rn_top = rtl_capture_stack_from_context(&ctx, 0, 4, buf + 2, 0);
+    rn_top = rtl_capture_stack_from_context(&ctx, 0, 2, buf + 2, 0);
     pn_top = panic_capture_frames(&f, PANIC_CTX_NORMAL, out + 2, 2u);
-    fa[0] = 0; fa[1] = 0; fb[1] = 0;
+    fa[0] = saved[0]; fa[1] = saved[1]; fb[0] = saved[2]; fb[1] = saved[3];
     if (flags & (1u << 9))
         __asm__ volatile ("sti" : : : "memory");
 
@@ -427,6 +430,8 @@ static void test_hh_walkers_use_boot_stack_run(void)
     TEST_ASSERT(out[0] == pc0 && out[1] == pc1, "and records both return addresses");
     TEST_ASSERT_EQ((uint64_t)rn_top, 1ULL, "the RTL walker stops before a frame crossing the stack top");
     TEST_ASSERT_EQ((uint64_t)pn_top, 1ULL, "so does the panic walker");
+    TEST_ASSERT(fa[0] == saved[0] && fa[1] == saved[1] && fb[0] == saved[2] && fb[1] == saved[3],
+                "the boot stack's poison is put back as the loader left it");
 }
 
 static void test_hh_stack_guard_refusals(void)
