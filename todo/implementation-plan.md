@@ -448,7 +448,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [/]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path                                           | none       |     7 |
 | [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                                               | none       |     8 |
 | [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |     7 |
-| [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                               | none       |    35 |
+| [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                               | none       |    37 |
 | [ ]  | `D06 T03 §1`  | Modifier Key Tracking                                                                             | none       |     5 |
 | [ ]  | `D06 T03 §2`  | Key Event Struct + Dispatch Pipeline                                                              | none       |     5 |
 | [ ]  | `D06 T03 §3`  | Focus Model and Tab Navigation                                                                    | none       |     6 |

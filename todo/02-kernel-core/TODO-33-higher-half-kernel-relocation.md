@@ -426,6 +426,16 @@ With user space owning the lower half, drop the hardcoded ceiling and all the bo
   - Its Deferred stamp carries the full design of record (set class shape, the `SeSystemProfilePrivilege` gate, and why neither the registry nor a boot-argument route is available), so the redo starts from a design rather than a blank page.
 - [x] Cover the post-allocation extent-rejection cleanup in the HHDM page allocator
   - A refused extent releases the whole run (`hhdm_view_or_release`, tested on a fixture space; a one-frame release fails it).
+- [ ] A kernel-window budget replaces the retired guard: every build prints image size against the window, warns at 75%, refuses at 100%
+  - Operator, 2026-12-09: the old ceiling must never bite again; growth is seen years before it binds
+  - The window is not a chosen cap: `-mcmodel=kernel` puts all kernel code in the top 2 GiB (`MM_KERNEL_IMAGE_SIZE`), the x86-64 ABI limit Linux and Windows share; the image is about 6 MiB, 0.3% of it, so 75% is roughly 250 times today's kernel
+  - Refusing at 100% only turns an image that could not be mapped into a named build error instead of a boot failure; it never adds a limit of its own
+  - The window size is one constant in `include/kernel/mm/memmap.h`; the budget reads it, never a copy, and CI records the image size per commit so the trend is visible
+  - A test builds a fixture image over the budget and asserts the build refuses with the window named, and one under 75% passes silently
+- [ ] The three handoffs the ceiling parked on 2026-12-09 land, each rebased from its preserved lane branch, rebuilt and integrated
+  - lane-1: `01-boot-platform/TODO-27` §9 (image ended at `0x81e000`), branch `lane/lane-1`
+  - lane-2: `10-platform-services/TODO-07` §5 (image ended at `0x805000`), branch `lane/lane-2`
+  - lane-3: `09-desktop-shell/TODO-08` §1, branch `lane/lane-3`
 - [/] Commit: `"mm: retire 0x800000 user-base ceiling -- user owns the lower half"`
   - BLOCKED: commit line for the items above.
 
