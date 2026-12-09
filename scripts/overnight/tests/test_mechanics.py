@@ -6,6 +6,7 @@ import pathlib
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 
 import pytest
@@ -136,6 +137,48 @@ def test_a_configured_judge_that_is_missing_is_reported_not_read_as_off(tmp_path
     monkeypatch.setenv("CONCLAVE_JUDGE", other)
     assert ask(tmp_path) is None
     assert len(told) == 2 and other in told[1]
+
+
+def test_a_readerless_fifo_at_the_report_log_never_holds_a_fallback(tmp_path, monkeypatch):
+    """Whatever sits at the decision log, recording a call never waits: a FIFO with no reader drops the record
+    and the fallback returns at once (open(path, "a") waited for a reader forever)."""
+    root = setup(tmp_path, 'time.sleep(30)', monkeypatch)
+    log = tmp_path / m.REPORT_LOG
+    log.parent.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(log)
+    done = []
+    worker = threading.Thread(target=lambda: done.append(
+        m.ask("loop-detect", "q", [m.excerpt("e", "x")], SCHEMA, root=root, timeout=0.5)), daemon=True)
+    worker.start()
+    worker.join(5)
+    assert done == [None], "the call returned its fallback"
+    m.report_only("loop-detect", "noted", root=root)          # a decision record drops the same way
+
+
+def test_a_long_record_reaches_a_regular_log_whole(tmp_path):
+    """The PIPE_BUF cap is for pipes only: a decision record longer than that stays one whole line in the file."""
+    m.report_only("loop-detect", "noted", detail="d" * 10000, root=tmp_path)
+    m.report_only("loop-detect", "again", root=tmp_path)
+    rows = [json.loads(x) for x in (tmp_path / m.REPORT_LOG).read_text().splitlines()]
+    assert [r["action"] for r in rows] == ["noted", "again"] and len(rows[0]["detail"]) == 10000
+
+
+def test_the_missing_judge_line_never_writes_through_the_callers_descriptor(tmp_path, monkeypatch):
+    """The caller's own stderr descriptor may carry O_SYNC or blocking flags that stall a write: the note goes
+    through a new open file of its own, never a write on the inherited descriptor."""
+    writes = []
+    real_write = m.os.write
+    monkeypatch.setattr(m.os, "write", lambda fd, data: writes.append(fd) or real_write(fd, data))
+    monkeypatch.setattr(m, "_tell_operator", lambda line, timeout=20: True)
+    monkeypatch.setenv("CONCLAVE_JUDGE", str(tmp_path / "moved" / "judge.py"))
+    log = open(tmp_path / "err.log", "w")
+    inherited = log.fileno()
+    monkeypatch.setattr(sys, "stderr", log)
+    assert ask(tmp_path) is None
+    monkeypatch.undo()
+    log.close()
+    assert writes and inherited not in writes, (inherited, writes)
+    assert "does not exist" in (tmp_path / "err.log").read_text()
 
 
 def test_the_missing_judge_line_reaches_a_pipe_with_room_and_a_file(tmp_path):

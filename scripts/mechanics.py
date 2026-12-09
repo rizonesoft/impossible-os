@@ -185,35 +185,40 @@ MISSING_STAMP = ".claude/state/mechanics-judge-missing.json"
 MISSING_EVERY = 24 * 3600     # seconds between two notes about the same missing judge
 
 
+def _append_now(target: str, data: bytes, create: bool = False) -> None:
+    """Append one record to `target` only if it can go at once; otherwise drop it. Every diagnostic and advisory
+    log this module writes goes through here, because the caller is deadline-bound and a record is never worth a
+    wait. The target is opened as a NEW open file with O_APPEND | O_NONBLOCK, so no flag of a descriptor someone
+    else holds (O_SYNC, blocking mode) applies and no offset is shared: a readerless FIFO gives ENXIO, a full pipe
+    EAGAIN, and both drop the record. A regular file takes the whole record as one page-cache append; anything else
+    gets one write of at most PIPE_BUF (cut lines keep their newline), so a line is never interleaved."""
+    flags = os.O_WRONLY | os.O_APPEND | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC | (os.O_CREAT if create else 0)
+    try:
+        fd = os.open(target, flags, 0o644)
+    except OSError:  # fail-direction: a destination that cannot be opened at once gets no record, never a wait
+        return
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode) and len(data) > select.PIPE_BUF:
+            data = data[:select.PIPE_BUF - 1] + b"\n"   # a pipe: one atomic write, and the line still ends
+        os.write(fd, data)
+    except OSError:  # fail-direction: a full pipe (EAGAIN) drops the record, never a wait
+        pass
+    finally:
+        os.close(fd)
+
+
 def _say_without_blocking(line: str) -> None:
-    """Write one diagnostic line to stderr only if it can go now: a caller whose stderr reader has stalled (a full
-    pipe, whoever filled it) is never held by a note. A regular file is written directly (it has no reader to wait
-    on, and reopening it would start at offset 0). Anything else is reopened through /proc/self/fd as a NEW open
-    file with O_NONBLOCK, so the caller's own descriptor keeps its flags and a pipe filled by another writer at any
-    moment gives EAGAIN, and the note is dropped. Where it cannot be reopened (a socket), the note is dropped too.
-    One write of at most PIPE_BUF, so the line is never interleaved."""
-    data = line.encode("utf-8", "replace")[:select.PIPE_BUF]
+    """Write one diagnostic line to stderr only if it can go now. A descriptor stderr is reopened through
+    /proc/self/fd (see _append_now); an in-memory stream (no descriptor) gets a plain write, which cannot block."""
     try:
         fd = sys.stderr.fileno()                    # no flush: a flush is itself a write that can block
     except (AttributeError, OSError, ValueError):
         try:
-            sys.stderr.write(line)                  # an in-memory stream (no descriptor) never blocks
+            sys.stderr.write(line)
         except (AttributeError, OSError, ValueError):  # fail-direction: no usable stderr means no note
             pass
         return
-    try:
-        if stat.S_ISREG(os.fstat(fd).st_mode):
-            os.write(fd, data)
-            return
-        own = os.open(f"/proc/self/fd/{fd}", os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
-    except OSError:  # fail-direction: a stderr that cannot be reopened gets no note, never a wait
-        return
-    try:
-        os.write(own, data)
-    except OSError:  # fail-direction: a full pipe (EAGAIN) drops the note, never a wait
-        pass
-    finally:
-        os.close(own)
+    _append_now(f"/proc/self/fd/{fd}", line.encode("utf-8", "replace"))
 
 
 def _judge_missing(judge: str, root=None, deadline: float | None = None) -> None:
@@ -559,10 +564,9 @@ def _log_judge(use: str, outcome: str, served: str, shape: str, root=None) -> No
     path = _root(root) / REPORT_LOG
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(line, sort_keys=True) + "\n")
     except OSError:  # fail-direction: the record is advisory; the call's result already stands
-        pass
+        return
+    _append_now(str(path), (json.dumps(line, sort_keys=True) + "\n").encode("utf-8"), create=True)
 
 
 def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeout: int = DEFAULT_TIMEOUT,
@@ -806,10 +810,9 @@ def _log_decision(use: str, action: str, acted: bool, detail=None, root=None, lo
     path = Path(log) if log else _root(root) / REPORT_LOG
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(line, sort_keys=True, default=str) + "\n")
     except OSError:  # fail-direction: the record is advisory; the decision already stands
-        pass
+        return
+    _append_now(str(path), (json.dumps(line, sort_keys=True, default=str) + "\n").encode("utf-8"), create=True)
 
 
 def report_only(use: str, action: str, detail=None, root=None, log=None) -> None:
