@@ -273,11 +273,15 @@ int ahci_rw_direct(struct ahci_port *p, uint64_t lba, uint32_t count,
  * pass buf + an odd offset. Such a request goes through an aligned bounce,
  * AHCI_BOUNCE_BYTES at a time, rather than being refused. */
 /* Whether every byte of the caller's [buf, buf + len) is mapped (and, when
- * the transfer stores there, writable), page by page: the access the aligned
- * path proves through its PRD translation, without its contiguity rule, which
- * the bounce makes unnecessary. */
+ * the transfer stores there, writable): the access the aligned path proves
+ * through its PRD translation, without its contiguity rule, which the bounce
+ * makes unnecessary. One leaf-aware walk covers a contiguous span (the direct
+ * map, the image); only a span that is not contiguous is walked page by
+ * page. */
 static int ahci_caller_span_ok(const uint8_t *buf, uint64_t len, int stores)
 {
+    if (mm_virt_to_dma_span_dir(buf, len, stores) != MM_DMA_INVALID)
+        return 1;
     while (len != 0) {
         uint64_t piece = PMM_FRAME_SIZE - ((uintptr_t)buf & (PMM_FRAME_SIZE - 1u));
 
@@ -327,7 +331,7 @@ int ahci_io_bounced(struct ahci_port *p, ahci_io_fn io, uint64_t lba,
              (uint64_t)p->port_num);
         return -1;
     }
-    per = want / p->sector_size;
+    per = (frames * PMM_FRAME_SIZE) / p->sector_size;   /* all of what was obtained */
     bounce = (uint8_t *)mm_phys_to_hhdm(phys);
     while (count != 0 && rc == 0) {
         uint32_t n = count < per ? count : per;

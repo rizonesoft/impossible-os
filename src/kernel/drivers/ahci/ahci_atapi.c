@@ -21,7 +21,8 @@
 /* ---- ATAPI command timeout for optical devices ---- */
 #define ATAPI_TIMEOUT_MS     30000u     /* 30 seconds for optical spin-up */
 #define ATAPI_WAIT_STEP_MS   100u       /* one sleep between slot checks */
-#define ATAPI_POLL_READS     30000000u  /* the polling budget (no events, or a panic) */
+#define ATAPI_POLL_READS     30000000u  /* the polling bound when the clock does not advance */
+#define ATAPI_CLOCK_CHECK_MASK 1023u    /* read the clock once per 1024 slot polls */
 
 /* ---- Issue command with ATAPI-specific longer timeout ----
  * Completion is the slot's PxCI bit clearing, observed: a port event is only a
@@ -29,6 +30,15 @@
  * pending), so the slot is rechecked after every one against one deadline. A
  * command still running at the deadline has its engine stopped before the
  * caller gets its buffer back. */
+int atapi_poll_expired(uint32_t reads, uint64_t start_ns, uint64_t now_ns, uint64_t budget_ns)
+{
+    /* The budget is time while the clock advances; the read count bounds
+     * only a clock that never moves (a panic, or no timer yet). */
+    if (now_ns != start_ns)
+        return now_ns - start_ns >= budget_ns;
+    return reads >= ATAPI_POLL_READS;
+}
+
 int atapi_wait_slot(struct ahci_port *p, int slot, uint32_t timeout_ms)
 {
     uint32_t n;
@@ -37,22 +47,34 @@ int atapi_wait_slot(struct ahci_port *p, int slot, uint32_t timeout_ms)
     /* Under a panic, poll: event_wait_timeout reads uptime_ns(), which stops
      * with the timer interrupts, and the event lock may be held by a parked
      * CPU. */
-    if (use_events && !panic_in_progress()) {
-        uint64_t deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
+    uint64_t budget = (uint64_t)timeout_ms * 1000000ULL;
+    uint64_t start = uptime_ns();
 
+    if (use_events && !panic_in_progress()) {
         for (;;) {
+            uint64_t now, left_ms;
+
             st = ahci_slot_state(p, slot);
-            if (st != AHCI_POLL_TIMEOUT || uptime_ns() >= deadline)
+            now = uptime_ns();
+            if (st != AHCI_POLL_TIMEOUT || now - start >= budget)
                 return st;
-            event_wait_timeout(&p->completion, ATAPI_WAIT_STEP_MS);
+            left_ms = (budget - (now - start) + 999999ULL) / 1000000ULL;
+            event_wait_timeout(&p->completion,
+                               left_ms < ATAPI_WAIT_STEP_MS ? (uint32_t)left_ms : ATAPI_WAIT_STEP_MS);
         }
     }
-    for (n = 0; n < ATAPI_POLL_READS; n++) {
+    /* Polled (before events, or under a panic): atapi_poll_expired. */
+    for (n = 0;; n++) {
         st = ahci_slot_state(p, slot);
         if (st != AHCI_POLL_TIMEOUT)
             return st;
+        if ((n & ATAPI_CLOCK_CHECK_MASK) == ATAPI_CLOCK_CHECK_MASK) {
+            uint64_t now = uptime_ns();
+
+            if (atapi_poll_expired(n, start, now, budget))
+                return AHCI_POLL_TIMEOUT;
+        }
     }
-    return AHCI_POLL_TIMEOUT;
 }
 
 /* Issue an armed slot and wait for it. Returns only once the slot is done,
@@ -89,14 +111,14 @@ static int port_issue_cmd_atapi(struct ahci_port *p, int slot)
         klog(LOG_WARN, "ahci", "Port %u: ATAPI command timeout (%u ms)",
              (uint64_t)p->port_num, (uint64_t)ATAPI_TIMEOUT_MS);
         ahci_reclaim_slot(p);
-        return -1;
+        return ATAPI_ERR_TIMEOUT;
     }
     klog(LOG_DEBUG, "ahci", "Port %u: ATAPI task-file error, TFD 0x%x",
          (uint64_t)p->port_num, (uint64_t)port_read(pregs, AHCI_PxTFD));
     if (!port_stop_cmd(pregs) ||
         (port_read(pregs, AHCI_PxTFD) & (AHCI_PxTFD_BSY | AHCI_PxTFD_DRQ))) {
         ahci_reclaim_slot(p);
-        return -1;
+        return ATAPI_ERR_TIMEOUT;   /* the reset lost the sense data */
     }
     port_write(pregs, AHCI_PxSERR, port_read(pregs, AHCI_PxSERR));
     port_write(pregs, AHCI_PxIS, port_read(pregs, AHCI_PxIS));
@@ -222,7 +244,7 @@ static int atapi_packet_cmd(struct ahci_port *p, const uint8_t *cdb,
     int rc = atapi_packet_issue(p, cdb, cdb_len, buffer, buf_len, direction);
 
     if (rc != 0)
-        rc = atapi_failure_rc(rc, rc == ATAPI_ERR_NOT_ISSUED ? 0 : atapi_request_sense(p));
+        rc = atapi_failure_rc(rc, atapi_issue_wants_sense(rc) ? atapi_request_sense(p) : 0);
     return rc;
 }
 

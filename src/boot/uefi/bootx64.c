@@ -15141,7 +15141,7 @@ static EFI_STATUS bl_map_reread(EFI_MEMORY_DESCRIPTOR *map, UINTN cap, UINTN *si
 /* The highest len-byte run of conventional memory below 4 GiB that clears the
  * low 1 MiB, the kernel image and the user page-table window, read from the
  * memory map; 0 when the map has none or cannot be read. A run may span
- * several adjacent descriptors (boot_span_run_of). */
+ * several adjacent descriptors (boot_span_coalesce joins them once). */
 static UINT64 bl_low_pick_from_map(UINT64 len)
 {
     EFI_MEMORY_DESCRIPTOR *map = (EFI_MEMORY_DESCRIPTOR *)0;
@@ -15174,8 +15174,9 @@ static UINT64 bl_low_pick_from_map(UINT64 len)
             conv[n++] = boot_span_pages(d->PhysicalStart, d->NumberOfPages);
     }
     (void)gBS->FreePool(map);
+    n = boot_span_coalesce(conv, n);
     for (i = 0; i < n; i++) {
-        struct boot_span room = boot_span_clip(boot_span_run_of(conv, n, i), 0x100000ULL, BOOT_SPAN_4G);
+        struct boot_span room = boot_span_clip(conv[i], 0x100000ULL, BOOT_SPAN_4G);
         UINT64 at = boot_span_pick(room, len, keep, 2);
 
         if (at > best && bl_low_placement_ok(at, len))
@@ -15185,8 +15186,9 @@ static UINT64 bl_low_pick_from_map(UINT64 len)
     return best;
 }
 
-/* Page-by-page claim of a chosen run for boot_span_claim_each, so a run the
- * firmware lists as several descriptors is still taken. ctx: the memory type. */
+/* Claim of a chosen run for boot_span_claim_whole: the whole run in one call
+ * when one descriptor holds it, by halves where the firmware refuses a range
+ * that crosses two of its descriptors. ctx: the memory type. */
 static int bl_low_take(void *ctx, unsigned long long base, unsigned long long pages)
 {
     EFI_PHYSICAL_ADDRESS at = (EFI_PHYSICAL_ADDRESS)base;
@@ -15194,18 +15196,18 @@ static int bl_low_take(void *ctx, unsigned long long base, unsigned long long pa
     return !EFI_ERROR(gBS->AllocatePages(AllocateAddress, *(EFI_MEMORY_TYPE *)ctx, (UINTN)pages, &at));
 }
 
-static void bl_low_give(void *ctx, unsigned long long base, unsigned long long pages)
+static int bl_low_drop(void *ctx, unsigned long long base, unsigned long long pages)
 {
     (void)ctx;
-    (void)gBS->FreePages((EFI_PHYSICAL_ADDRESS)base, (UINTN)pages);
+    return !EFI_ERROR(gBS->FreePages((EFI_PHYSICAL_ADDRESS)base, (UINTN)pages));
 }
 
 /* Claims a len-byte run (a page multiple) below 4 GiB, after the kernel's
  * pages are claimed. AllocateMaxAddress answers almost every boot; firmware
  * may legally hand back any fitting run, so one that lands inside an
  * exclusion is given back and the run is chosen from the memory map instead,
- * the highest conventional run clear of every exclusion, and claimed page by
- * page (a partial claim is given back whole). Only an allocation that races
+ * the highest conventional run clear of every exclusion, and claimed whole
+ * or by halves (a partial claim is given back). Only an allocation that races
  * the map read is asked for again, a bounded number of times; a map with no
  * eligible run halts. */
 static EFI_STATUS bl_alloc_low(UINT64 len, EFI_MEMORY_TYPE type, EFI_PHYSICAL_ADDRESS *out)
@@ -15248,11 +15250,10 @@ static EFI_STATUS bl_alloc_low(UINT64 len, EFI_MEMORY_TYPE type, EFI_PHYSICAL_AD
     st = EFI_NOT_FOUND;
     for (tries = 0; tries < BL_ALLOC_LOW_RACES && st == EFI_NOT_FOUND; tries++) {
         UINT64 pick = bl_low_pick_from_map(len);
-        unsigned long long refused;
 
         if (pick == 0)
             break;
-        if (boot_span_claim_each(pick, pages, bl_low_take, bl_low_give, &type, &refused)) {
+        if (boot_span_claim_whole(pick, pages, bl_low_take, bl_low_drop, &type)) {
             *out = pick;
             st = EFI_SUCCESS;
         }

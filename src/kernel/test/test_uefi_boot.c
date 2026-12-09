@@ -478,18 +478,22 @@ static void test_kernel_segment_order(void)
      * 256 KiB pieces that only fit a 384 KiB request together, joined from
      * either piece, and a piece across a gap stays out. */
     {
-        const struct boot_span conv[4] = {
+        struct boot_span conv[5] = {
             { 0x2040000ULL, 0x40000ULL }, { 0x5000000ULL, 0x1000ULL },
             { 0x2000000ULL, 0x40000ULL }, { 0x3000000ULL, 0x0ULL },
+            { 0x2080000ULL, 0x1000ULL },
         };
-        struct boot_span run = boot_span_run_of(conv, 4, 0);
+        const struct boot_span piece = conv[0];
+        unsigned runs = boot_span_coalesce(conv, 5);
 
-        TEST_ASSERT_EQ(run.base, 0x2000000ULL, "joined back to the lower piece");
-        TEST_ASSERT_EQ(run.bytes, 0x80000ULL, "both pieces, nothing across the gap");
-        TEST_ASSERT_EQ(boot_span_run_of(conv, 4, 2).bytes, 0x80000ULL, "the same run from the other piece");
-        TEST_ASSERT_EQ(boot_span_pick(conv[0], 0x60000ULL, (void *)0, 0), 0ULL, "one piece alone is too small");
-        TEST_ASSERT_EQ(boot_span_pick(run, 0x60000ULL, (void *)0, 0), 0x2020000ULL, "the joined run fits it");
-        TEST_ASSERT_EQ(boot_span_run_of(conv, 4, 1).bytes, 0x1000ULL, "an isolated piece is itself");
+        TEST_ASSERT_EQ(runs, 2u, "three adjacent pieces and an isolated one make two runs");
+        TEST_ASSERT_EQ(conv[0].base, 0x2000000ULL, "the joined run starts at its lowest piece");
+        TEST_ASSERT_EQ(conv[0].bytes, 0x81000ULL, "and holds all three, nothing across the gap");
+        TEST_ASSERT_EQ(conv[1].base, 0x5000000ULL, "the isolated piece is its own run");
+        TEST_ASSERT_EQ(conv[1].bytes, 0x1000ULL, "unchanged");
+        TEST_ASSERT_EQ(boot_span_pick(piece, 0x60000ULL, (void *)0, 0), 0ULL, "one piece alone is too small");
+        TEST_ASSERT_EQ(boot_span_pick(conv[0], 0x60000ULL, (void *)0, 0), 0x2021000ULL, "the joined run fits it");
+        TEST_ASSERT_EQ(boot_span_coalesce(conv, 0), 0u, "an empty map has no runs");
     }
 
     /* The loader's window: up to, never into, KPTI's trampoline page. */

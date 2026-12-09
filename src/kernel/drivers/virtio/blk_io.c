@@ -141,19 +141,19 @@ static int virtio_blk_do_io_held(uint16_t qi, uint32_t type, uint64_t sector, ui
 
     if (!blk_initialized)
         return -1;
+    /* Enforce size_max first: a request the device cannot take is refused
+     * before any page-table walk. */
+    if (topo.size_max > 0 && len > topo.size_max) {
+        klog(LOG_DEBUG, "virtio", "I/O size %u exceeds size_max %u",
+               (uint64_t)len, (uint64_t)topo.size_max);
+        return -1;
+    }
     /* Every piece has one bus address for its whole length, in the direction
      * the descriptor will say; refused before a descriptor is taken. */
     if (!vblk_dma(&req, sizeof(req), 0, &req_bus) ||
         !vblk_dma(&status_byte, 1, 1, &st_bus) ||
         (len != 0u && !vblk_dma(buffer, len, dev_writes, &buf_bus)))
         return -1;
-
-    /* Enforce size_max: reject single-segment I/O exceeding device limit */
-    if (topo.size_max > 0 && len > topo.size_max) {
-        klog(LOG_DEBUG, "virtio", "I/O size %u exceeds size_max %u",
-               (uint64_t)len, (uint64_t)topo.size_max);
-        return -1;
-    }
 
     /* Build request header */
     req.type     = type;

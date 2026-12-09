@@ -3,6 +3,7 @@
  * ============================================================================ */
 
 #include "kernel/drivers/ahci_internal.h"
+#include "kernel/timer.h"   /* uptime_ns */
 #include "registry.h"
 #include "kernel/drivers/pci.h"
 #include "kernel/drivers/ioapic.h"
@@ -783,13 +784,11 @@ retry:
             }
         }
 
-        signalled = event_wait_timeout(&p->completion, 5000);
-        /* An event is a wakeup, not a completion: the ISR signals it for
-         * link changes too. A slot still set is polled to its end. */
-        if (signalled && (port_read(pregs, AHCI_PxCI) & (1U << slot))) {
-            int pr = ahci_poll_slot(pregs, slot, AHCI_POLL_SLOT_READS);
+        {
+            int wr = ahci_wait_wakeups(p, slot, AHCI_CMD_TIMEOUT_MS);
 
-            if (pr != AHCI_POLL_DONE)
+            signalled = wr != AHCI_WAIT_NO_EVENT;
+            if (wr == AHCI_POLL_ERR || wr == AHCI_POLL_TIMEOUT)
                 result = -1;
         }
         if (!signalled) {
@@ -895,6 +894,32 @@ int port_issue_should_retry(int result, int retries, uint32_t tfd, int in_panic)
     return (tfd & (AHCI_PxTFD_BSY | AHCI_PxTFD_DRQ)) != 0;
 }
 
+int ahci_wait_wakeups(struct ahci_port *p, int slot, uint32_t timeout_ms)
+{
+    volatile uint8_t *pregs = p->regs;
+    uint64_t start = uptime_ns();
+    uint64_t budget = (uint64_t)timeout_ms * 1000000ULL;
+    uint32_t left_ms = timeout_ms;
+
+    /* An event is a wakeup, not a completion: the ISR signals it for link
+     * changes too. A slot still set after one is waited on again for what
+     * remains of the one deadline. */
+    for (;;) {
+        uint64_t now;
+
+        if (!event_wait_timeout(&p->completion, left_ms))
+            return AHCI_WAIT_NO_EVENT;
+        if (!(port_read(pregs, AHCI_PxCI) & (1U << slot)))
+            return AHCI_POLL_DONE;
+        if (port_read(pregs, AHCI_PxTFD) & AHCI_PxTFD_ERR)
+            return AHCI_POLL_ERR;
+        now = uptime_ns();
+        if (now - start >= budget)
+            return AHCI_POLL_TIMEOUT;
+        left_ms = (uint32_t)((budget - (now - start) + 999999ULL) / 1000000ULL);
+    }
+}
+
 int ahci_poll_slot(volatile uint8_t *pregs, int slot, uint32_t budget)
 {
     uint32_t n;
@@ -941,10 +966,18 @@ int atapi_capacity_rc_usable(int rc)
     }
 }
 
+int atapi_issue_wants_sense(int issue_rc)
+{
+    /* Only a task-file error leaves the drive holding sense data: a command
+     * never issued has none, and a timeout reset the port and lost it, so a
+     * REQUEST SENSE there would only spend a second full timeout. */
+    return issue_rc == -1;
+}
+
 int atapi_failure_rc(int issue_rc, int sense_rc)
 {
-    if (issue_rc == ATAPI_ERR_NOT_ISSUED)
-        return ATAPI_ERR_NOT_ISSUED;
+    if (!atapi_issue_wants_sense(issue_rc))
+        return issue_rc;
     return sense_rc < 0 ? sense_rc : ATAPI_ERR_IO;
 }
 

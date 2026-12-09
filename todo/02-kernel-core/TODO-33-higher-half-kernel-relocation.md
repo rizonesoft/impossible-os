@@ -1150,6 +1150,9 @@ Section 3 (Linker VMA/LMA Split + Higher-Half Jump) stopped its review chain (th
   - blkdev_read/blkdev_write and the AHCI and VirtIO entry points, so a user address never reaches DMA translation or a bounce copy.
   - P1, round pass at `f37a32a83`, `src/kernel/drivers/ahci/ahci_rw.c:279-289`: the bounce check walks the kernel root, the copy the active root.
   - The other half, handing the filesystem a kernel buffer, is `02-kernel-core/TODO-12-native-api-ssdt.md` section 6 (item: "NtReadFile/NtQueryDirectoryFile output via a kmalloc'd kernel bounce buffer"); this item lands after it, or it would refuse today's NtReadFile.
+- [ ] Fixed DMA metadata is translated once per queue lifetime, not once per request; a test counts no page-table walk for it per I/O
+  - P3, performance pass at `2f91ff961`: virtio-blk header, status and indirect table (`src/kernel/drivers/virtio/blk_io.c:144-148`), virtio-input recycling under the queue lock (`src/kernel/drivers/virtio/input.c:170-175`).
+  - P3, same pass: an NCQ busy retry rebuilds the whole PRD table (`src/kernel/drivers/ahci/ahci_ncq.c:73-75`); prepare the table once per owned tag.
 
 ---
 

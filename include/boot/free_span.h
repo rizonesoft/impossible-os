@@ -181,32 +181,37 @@ boot_span_claim_each(unsigned long long base, unsigned long long pages, boot_spa
     return 1;
 }
 
-/* The contiguous run spans[i] belongs to: spans[i] joined with every span
- * that ends where the run starts or starts where it ends, in any order (the
+/* Rewrites spans[0..n) in place as the free runs they form: empty and
+ * wrapping spans dropped, sorted by base, and adjacent spans joined (the
  * firmware may list one free interval as several descriptors, unsorted).
- * Empty spans join nothing. */
-static inline struct boot_span
-boot_span_run_of(const struct boot_span *spans, unsigned n, unsigned i)
+ * Returns the number of runs. Insertion sort then one merge pass: O(n^2) at
+ * worst on an unsorted map, linear on the sorted one firmware usually
+ * returns, and each run is evaluated once by the caller. */
+static inline unsigned
+boot_span_coalesce(struct boot_span *spans, unsigned n)
 {
-    unsigned long long lo = spans[i].base, hi = spans[i].base + spans[i].bytes;
-    unsigned pass, j;
-    int grew = 1;
+    unsigned i, m = 0, out;
 
-    for (pass = 0; grew && pass < n; pass++) {
-        grew = 0;
-        for (j = 0; j < n; j++) {
-            if (spans[j].bytes == 0 || spans[j].bytes > ~0ULL - spans[j].base)
-                continue;
-            if (spans[j].base == hi && spans[j].bytes <= ~0ULL - hi) {
-                hi += spans[j].bytes;
-                grew = 1;
-            } else if (spans[j].base + spans[j].bytes == lo) {
-                lo = spans[j].base;
-                grew = 1;
-            }
-        }
+    for (i = 0; i < n; i++) {
+        struct boot_span s = spans[i];
+        unsigned k;
+
+        if (s.bytes == 0 || s.bytes > ~0ULL - s.base)
+            continue;
+        for (k = m; k > 0 && spans[k - 1].base > s.base; k--)
+            spans[k] = spans[k - 1];
+        spans[k] = s;
+        m++;
     }
-    return (struct boot_span){ lo, hi - lo };
+    if (m == 0)
+        return 0;
+    for (out = 0, i = 1; i < m; i++) {
+        if (spans[out].base + spans[out].bytes == spans[i].base)
+            spans[out].bytes += spans[i].bytes;
+        else
+            spans[++out] = spans[i];
+    }
+    return out + 1;
 }
 
 /* Where 32-bit DMA, the loader's identity map and the low allocator end. */

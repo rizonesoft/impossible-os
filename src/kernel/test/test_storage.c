@@ -9,6 +9,7 @@
 #include "kernel/test/klog_suppress.h"
 #include "kernel/drivers/ahci.h"
 #include "kernel/sched/event.h"
+#include "kernel/timer.h"
 #include "kernel/mm/kimage.h"   /* MM_DMA_INVALID */
 #include "kernel/drivers/ahci_internal.h"  /* NCQ completion helpers under test */
 #include "kernel/drivers/virtio_blk.h"
@@ -111,6 +112,13 @@ static void test_atapi_capacity_usable(void)
     TEST_ASSERT_EQ(atapi_failure_rc(-1, ATAPI_ERR_NOMEDIUM), ATAPI_ERR_NOMEDIUM, "the sense code is kept");
     TEST_ASSERT_EQ(atapi_failure_rc(ATAPI_ERR_NOT_ISSUED, ATAPI_OK), ATAPI_ERR_NOT_ISSUED,
                    "a refused buffer is reported as not issued");
+    TEST_ASSERT_EQ(atapi_issue_wants_sense(-1), 1, "a task-file error asks the drive for sense");
+    TEST_ASSERT_EQ(atapi_issue_wants_sense(ATAPI_ERR_TIMEOUT), 0,
+                   "a timeout does not: the reset lost the sense, and asking would cost a second timeout");
+    TEST_ASSERT_EQ(atapi_issue_wants_sense(ATAPI_ERR_NOT_ISSUED), 0, "nor does a command never issued");
+    TEST_ASSERT_EQ(atapi_failure_rc(ATAPI_ERR_TIMEOUT, ATAPI_OK), ATAPI_ERR_TIMEOUT,
+                   "a timeout is reported as a timeout");
+    TEST_ASSERT_EQ(atapi_capacity_rc_usable(ATAPI_ERR_TIMEOUT), 0, "a drive that timed out -> unusable");
     TEST_ASSERT_EQ(atapi_capacity_rc_usable(ATAPI_ERR_INVALID), 0,
                    "invalid command -> unusable");
 }
@@ -387,6 +395,26 @@ static void test_atapi_wait_slot_event_is_wakeup(void)
     TEST_ASSERT_EQ(port.tfes_latch, 0u, "the next arm clears the latch");
     TEST_ASSERT_EQ(port.tag_owner, 0u, "and releases the tag lock it took");
     TEST_ASSERT_EQ(ahci_slot_state(&port, 4), AHCI_POLL_TIMEOUT, "so the next command starts clean");
+
+    /* Polled, the budget is time: a fast register does not cut it short. */
+    use_events = 0;
+    regs[AHCI_PxIS / 4] = 0;
+    port.tfes_latch = 0;
+    regs[AHCI_PxCI / 4] = 1U << 4;
+    {
+        uint64_t t0 = uptime_ns();
+
+        TEST_ASSERT_EQ(atapi_wait_slot(&port, 4, 200), AHCI_POLL_TIMEOUT, "a polled slot still set times out");
+        TEST_ASSERT_EQ(atapi_poll_expired(0xFFFFFFFFu, 1000, 2000, 30000000000ULL), 0,
+                       "a fast register does not end a 30 s budget after 1 us, however many reads");
+        TEST_ASSERT_EQ(atapi_poll_expired(5, 1000, 1000 + 30000000000ULL, 30000000000ULL), 1,
+                       "a slow one ends it at 30 s, after only a few reads");
+        TEST_ASSERT_EQ(atapi_poll_expired(5, 1000, 1000, 30000000000ULL), 0, "a stopped clock keeps polling");
+        TEST_ASSERT_EQ(atapi_poll_expired(0xFFFFFFFFu, 1000, 1000, 30000000000ULL), 1,
+                       "until the read bound, its only end");
+        if (t0 != 0)
+            TEST_ASSERT_EQ(uptime_ns() - t0 >= 200000000ULL, 1, "after its 200 ms, not after a read count");
+    }
     use_events = saved;
 }
 
@@ -430,6 +458,33 @@ static void test_ahci_retired_port_refuses(void)
     port.retired = 1;
     TEST_ASSERT_EQ(port_issue_cmd(&port, 3), -1, "a retired port refuses the command");
     TEST_ASSERT_EQ(regs[AHCI_PxCI / 4], 0u, "without issuing it");
+}
+
+/* A legacy command woken while still running (a link-change wakeup) waits
+ * out the rest of its deadline; it is not cut short into a poll. */
+static void test_ahci_wakeup_keeps_deadline(void)
+{
+    static uint32_t regs[0x80 / 4];
+    static struct ahci_port port;
+    uint64_t t0;
+
+    ahci_memset(regs, 0, sizeof regs);
+    ahci_memset(&port, 0, sizeof port);
+    port.regs = (volatile uint8_t *)regs;
+    event_init(&port.completion, "ahci_test", EVENT_MANUAL_RESET, 1);   /* always awake */
+    regs[AHCI_PxCI / 4] = 1U << 2;
+    t0 = uptime_ns();
+    TEST_ASSERT_EQ(ahci_wait_wakeups(&port, 2, 100), AHCI_POLL_TIMEOUT, "woken but still running is a timeout");
+    if (t0 != 0)
+        TEST_ASSERT_EQ(uptime_ns() - t0 >= 100000000ULL, 1, "only once its whole 100 ms has passed");
+    regs[AHCI_PxCI / 4] = 0;
+    TEST_ASSERT_EQ(ahci_wait_wakeups(&port, 2, 100), AHCI_POLL_DONE, "a cleared slot after a wakeup is done");
+    regs[AHCI_PxCI / 4] = 1U << 2;
+    regs[AHCI_PxTFD / 4] = AHCI_PxTFD_ERR;
+    TEST_ASSERT_EQ(ahci_wait_wakeups(&port, 2, 100), AHCI_POLL_ERR, "an error after a wakeup is an error");
+    event_init(&port.completion, "ahci_test", EVENT_MANUAL_RESET, 0);
+    regs[AHCI_PxTFD / 4] = 0;
+    TEST_ASSERT_EQ(ahci_wait_wakeups(&port, 2, 20), AHCI_WAIT_NO_EVENT, "no wakeup at all is reported as such");
 }
 
 /* A stand-in for the device transfer: records each command and fills a
@@ -517,22 +572,24 @@ static void test_ahci_unaligned_read_bounces(void)
     TEST_ASSERT_EQ(g_bounce_io.bad_write, 0u, "the device receives them unchanged");
     TEST_ASSERT_EQ(g_bounce_io.fua_seen, 1, "with FUA on each command");
 
-    /* The preferred 64 KiB run is refused: the same request goes one
-     * sector at a time through a one-frame bounce. */
+    /* The request-sized run (two frames for 12 sectors) is refused: the
+     * same request goes through a one-frame bounce, a frame's worth of
+     * sectors (8) per command. */
     ahci_memset(buf, 0x5A, sizeof buf);
     ahci_memset(&g_bounce_io, 0, sizeof g_bounce_io);
     pmm_alloc_fail_next();
-    TEST_ASSERT_EQ(ahci_io_bounced(&port, bounce_test_io, 100, 4, buf + 1, 0, 0), 0,
-                   "with no 64 KiB run free, the read still succeeds");
+    TEST_ASSERT_EQ(ahci_io_bounced(&port, bounce_test_io, 100, 12, buf + 1, 0, 0), 0,
+                   "with no two-frame run free, the read still succeeds");
     pmm_alloc_fail_countdown_clear();
-    TEST_ASSERT_EQ(g_bounce_io.calls, 4u, "one sector per command");
+    TEST_ASSERT_EQ(g_bounce_io.calls, 2u, "a whole frame per command, not a sector");
+    TEST_ASSERT_EQ(g_bounce_io.sectors, 12u, "covering every sector");
     TEST_ASSERT_EQ(g_bounce_io.lba_gap, 0, "at successive LBAs");
     bad = 0;
-    for (i = 0; i < 4u * 512u; i++)
+    for (i = 0; i < 12u * 512u; i++)
         if (buf[1 + i] != (uint8_t)(100u * 7u + i / 512u * 7u + i))
             bad++;
     TEST_ASSERT_EQ(bad, 0u, "with the device's bytes");
-    TEST_ASSERT_EQ(buf[1 + 4u * 512u], 0x5A, "and nothing past them");
+    TEST_ASSERT_EQ(buf[1 + 12u * 512u], 0x5A, "and nothing past them");
 
     ahci_memset(&g_bounce_io, 0, sizeof g_bounce_io);
     TEST_KLOG_SUPPRESS("ahci");   /* the refusal below logs its reason */
@@ -770,6 +827,8 @@ void test_register_storage(void)
                             test_atapi_wait_slot_event_is_wakeup, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: AHCI retired port refuses commands",
                             test_ahci_retired_port_refuses, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: AHCI wakeup keeps the command deadline",
+                            test_ahci_wakeup_keeps_deadline, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: ATAPI 256-sector read fits the PRD table",
                             test_atapi_read_fits_prd_table, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: AHCI unaligned block buffer bounces",

@@ -181,6 +181,7 @@
 #define ATAPI_ERR_ABORTED     -15   /* Command aborted (retry) */
 #define ATAPI_ERR_SENSE_FAIL  -16   /* REQUEST SENSE itself failed */
 #define ATAPI_ERR_NOT_ISSUED  -17   /* refused before it reached the drive (no slot, bad buffer) */
+#define ATAPI_ERR_TIMEOUT     -18   /* no completion; the port was reset, so no sense data */
 
 /* ---- MMC Profile Codes (GET CONFIGURATION) ---- */
 #define MMC_PROF_NONE         0x0000  /* No current profile */
@@ -407,10 +408,15 @@ void ahci_probe_counts(uint32_t *attempted, uint32_t *usable);
  * command failure. Exposed for tests. */
 int atapi_capacity_rc_usable(int rc);
 
+/* Pure: whether a failed issue leaves sense data to ask for (a task-file
+ * error, -1); ATAPI_ERR_NOT_ISSUED and ATAPI_ERR_TIMEOUT do not. */
+int atapi_issue_wants_sense(int issue_rc);
+
 /* Pure: the result of a failed ATAPI command. A command refused before it
- * reached the drive keeps ATAPI_ERR_NOT_ISSUED (there is no sense to ask
- * for); one the drive failed takes its sense code, and a sense that reports
- * nothing wrong is still ATAPI_ERR_IO, never success. Exposed for tests. */
+ * reached the drive keeps ATAPI_ERR_NOT_ISSUED, and one that timed out keeps
+ * ATAPI_ERR_TIMEOUT (the reset lost the sense); one the drive failed takes
+ * its sense code, and a sense that reports nothing wrong is still
+ * ATAPI_ERR_IO, never success. Exposed for tests. */
 int atapi_failure_rc(int issue_rc, int sense_rc);
 
 /* Pure: 1 when a port's PxSSTS/PxSIG pair is a live link to a device that
