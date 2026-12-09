@@ -25,6 +25,11 @@ agrees on which.
 
     python3 scripts/smoke-double-panic.py check <stripped-serial-log> <race|ap|split>
 
+    python3 scripts/smoke-double-panic.py first-boot <stripped-serial-log>
+
+prints what the first boot said itself (its replayed lines and every later
+boot left out), so a crash leg's kernel checks read the boot that crashed.
+
     python3 scripts/smoke-double-panic.py check-replay <stripped-serial-log> <last line>
 
 judges the lone crash of crash_test=7: the first boot logged the fixture and
@@ -93,6 +98,14 @@ def split_boots(text: str) -> list[Boot]:
         if boots:
             (boots[-1].replayed if replay else boots[-1].live).append(line)
     return boots
+
+
+def first_boot(text: str) -> str:
+    """The live lines of the log's first boot: what the boot that crashed said itself."""
+    boots = split_boots(text)
+    if not boots:
+        raise VerdictError("the log holds no loader entry (%r)" % LOADER_ENTRY)
+    return "\n".join(boots[0].live) + "\n"
 
 
 def crash_and_next(text: str) -> tuple[list[str], Boot]:
@@ -260,8 +273,8 @@ def wait_next_boot(read: Callable[[], str], alive: Callable[[], bool], seconds: 
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != (4 if argv[:1] == ["wait"] else 3) or \
-            argv[0] not in ("check", "check-replay", "check-cut", "wait"):
+    want = {"wait": 4, "first-boot": 2}.get(argv[0] if argv else "", 3)
+    if len(argv) != want or argv[0] not in ("check", "check-replay", "check-cut", "wait", "first-boot"):
         print(__doc__)
         return 2
     try:
@@ -272,6 +285,9 @@ def main(argv: list[str]) -> int:
             wait_next_boot(read, pathlib.Path("/proc", argv[3]).exists, int(argv[2]))
             return 0
         text = read()
+        if argv[0] == "first-boot":
+            sys.stdout.write(first_boot(text))
+            return 0
         if argv[0] == "check-replay":
             print(check_replay(text, argv[2]))
             return 0

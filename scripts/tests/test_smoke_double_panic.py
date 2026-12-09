@@ -263,5 +263,31 @@ for bad in ("inf", "1e309", "nan", "4.5", "soon"):
     print("%s  a wait of %s is refused" % ("PASS" if got == 1 and not waited else "FAIL", bad))
 expect_wait("a QEMU that is gone ends the wait", 99.0, 2.0, True)
 
+# A crash leg's kernel checks read the first boot alone: the boot after the
+# reset (or the crashed boot's log it replays) must not supply the evidence.
+CRASHED = ["noise before the loader", "[BOOT] efi_main entered", "[BOOT] POST 0xB066",
+           "[PANIC] CRASH_TEST"]
+RECOVERY = ["[BOOT] efi_main entered", "[BOOT] POST 0xB069",
+            "[CRASH-PREV] [  0.000] boot: Phase 1: running at RIP 0xffffffff82000000",
+            "[  0.001] boot: Phase 1: running at RIP 0xffffffff82000010"]
+got = dp.first_boot("\n".join(CRASHED + RECOVERY))
+ok = got == "\n".join(CRASHED[1:]) + "\n" and "Phase 1" not in got and "B069" not in got
+if not ok:
+    failures += 1
+print("%s  the first boot leaves out the recovery boot and its replay" % ("PASS" if ok else "FAIL"))
+replay_in_first = dp.first_boot("\n".join(CRASHED + ["[CRASH-PREV] [BOOT] POST 0xB069"]))
+ok = "B069" not in replay_in_first
+if not ok:
+    failures += 1
+print("%s  a replayed line is not the first boot's own" % ("PASS" if ok else "FAIL"))
+try:
+    dp.first_boot("no loader line at all")
+    ok = False
+except dp.VerdictError:
+    ok = True
+if not ok:
+    failures += 1
+print("%s  a log with no loader entry is refused" % ("PASS" if ok else "FAIL"))
+
 print("%d failure(s)" % failures)
 sys.exit(1 if failures else 0)

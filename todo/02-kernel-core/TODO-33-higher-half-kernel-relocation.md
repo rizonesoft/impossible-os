@@ -303,6 +303,8 @@ Relink the kernel at the high virtual base, map the image there, and make the ex
 - [x] [plan-delivery] Phase 1 logs its RIP; every smoke leg whose kernel runs (healthy and crash legs) resolves it to `boot_phase1` at a high address in that build's `kernel.debug`
 - [x] [record] The DMA item states the per-builder translation and what Check 46 judges
 
+- [x] [plan-delivery] Crash legs run the handoff and Phase 1 checks on the crashed boot's own lines (`first-boot`), never the recovery boot's
+
 ---
 
 ## 4. Descriptor Tables + Per-CPU at High Addresses + AP Path

@@ -463,16 +463,26 @@ phase1_rip_check_log() {  # $1 = stripped serial log, $2 = kernel.debug
 }
 
 # Every leg whose kernel runs (the healthy boots and the crash legs, which
-# panic after Phase 1) passes both checks above before it reports success.
+# panic after Phase 1) passes both checks above before it reports success. A
+# crash leg passes "crash": its checks read only the first boot's own lines,
+# so the boot after the reset cannot supply what the crashed boot never said.
 kernel_reached_checks() {
     strip_ansi
-    if ! handoff_order_check_log "$STRIPPED_LOG"; then
+    local log="$STRIPPED_LOG"
+    if [ "${1:-}" = crash ]; then
+        log="$BUILD/smoke-crash-first-boot.log"
+        if ! python3 "$REPO_ROOT/scripts/smoke-double-panic.py" first-boot "$STRIPPED_LOG" > "$log"; then
+            echo -e "${RED}SMOKE TEST FAILED: the crash leg's first boot could not be read: $(head -1 "$log")${NC}"
+            exit 1
+        fi
+    fi
+    if ! handoff_order_check_log "$log"; then
         echo -e "${RED}SMOKE TEST FAILED: $HO_FAIL_MSG${NC}"
-        grep -aE "POST 0xB06" "$STRIPPED_LOG" 2>/dev/null | sed 's/^/    /' | head -6
+        grep -aE "POST 0xB06" "$log" 2>/dev/null | sed 's/^/    /' | head -6
         exit 1
     fi
     echo -e "  ${GREEN}✓${NC} handoff markers in order (B066, B068, B069, B067)"
-    if ! phase1_rip_check_log "$STRIPPED_LOG" "$BUILD/kernel.debug"; then
+    if ! phase1_rip_check_log "$log" "$BUILD/kernel.debug"; then
         echo -e "${RED}SMOKE TEST FAILED: $P1_FAIL_MSG${NC}"
         exit 1
     fi
@@ -1865,7 +1875,7 @@ if [ -n "$CT_MODE" ]; then
     echo -e "  ${GREEN}✓${NC} $(printf '%s\n' "$dp_out" | tail -1)"
     echo -e "  ${GREEN}✓${NC} stop screen on the display: $dp_screen"
     echo ""
-    kernel_reached_checks
+    kernel_reached_checks crash
     echo -e "${GREEN}  DOUBLE-PANIC $CT_MODE LEG PASSED${NC}"
     echo -e "${DIM}  smoke receipt not recorded (fixture image)${NC}"
     exit 0
@@ -1891,7 +1901,7 @@ if [ -n "$CT_END" ]; then
         || lc_fail "$lc_out"
     echo -e "  ${GREEN}✓${NC} $lc_out"
     echo ""
-    kernel_reached_checks
+    kernel_reached_checks crash
     echo -e "${GREEN}  CRASH-BOOT $CRASH_TEST LEG PASSED${NC}"
     echo -e "${DIM}  smoke receipt not recorded (fixture image)${NC}"
     exit 0
@@ -1926,7 +1936,7 @@ if [ "$CRASH_TEST" = "bad-strings" ]; then
     echo -e "  ${GREEN}✓${NC} crash dump saved; one stop screen"
     echo -e "  ${GREEN}✓${NC} stop screen on the display: $ct_screen"
     echo ""
-    kernel_reached_checks
+    kernel_reached_checks crash
     echo -e "${GREEN}  BAD-STRINGS CRASH LEG PASSED${NC}"
     echo -e "${DIM}  smoke receipt not recorded (fixture image)${NC}"
     exit 0
