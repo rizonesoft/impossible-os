@@ -322,15 +322,16 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
 - [ ] One kernel stack allocator (`kstack_alloc`/`kstack_free`): physical pages + guard below, used at the HHDM address; every producer that builds or publishes an RSP takes its stack from it
   - Inventory by RSP publication: BSP entry, BSP and AP IST (DF/NMI/MCE), each AP's kernel stack, `task_create_user` and `task_fork` kernel stacks, `thread_create` (its variable size), uthread and pending exec stacks, each with its rollback and free path
   - TSS `rsp0`/IST slots, `cpu_data[].rsp0` and the trampoline record hold high addresses; `bsp_entry_stack_*` and `idt_df_guard_reason()` compare high addresses and name an IST guard exactly
-- [ ] Guard install publishes nothing until every CPU has dropped the old translation: the HHDM leaf (split from a huge page if needed) and any identity alias are cleared, then an acknowledged TLB shootdown runs before the stack is handed out
-- [ ] Guard release restores exactly the aliases install removed (recorded in the guard entry), verifies each, retires the registration, then frees to PMM; one guard entry holds both aliases, so a stack costs one slot
+- [ ] The guard is the HHDM leaf only, split in the shared upper-half tables every root uses; an acknowledged TLB shootdown runs before the stack is handed out
+  - The identity alias is left alone: no stack is used through it, and section 5 retires it everywhere
+- [ ] Guard release restores the HHDM leaf, retires the registration, then frees to PMM; one slot per stack
   - One `_Static_assert` covers CPU stacks, task, thread, uthread and exec stacks and the fixed guards against `VMM_MAX_GUARD_PAGES`, replacing the task-only one
-- [ ] AP envelope in a private bootstrap root per attempt (high half shared, low trampoline, `AP_DATA`, record and real-mode stack pages identity-mapped, below 4 GiB); the shared kernel root needs no envelope
-  - The AP switches to the kernel root in `ap_entry` and acks from high code; only that ack frees the attempt's root and makes its record reusable
-  - On timeout the slot is quarantined: root, record and pages stay reserved and the slot is not retried this boot, so a late AP never fetches an unmapped page
+- [ ] One bootstrap root for the boot, built in `smp_init`, never freed, below 4 GiB: upper half shared with the kernel root, envelope pages identity-mapped; the kernel root carries no envelope; every AP and CPU online loads it
+  - The AP claims its record by live APIC ID (as today), switches to the kernel root in `ap_entry` and acks from high code; on timeout the record is revoked, so a late AP's claim is refused and it parks in the trampoline
+- [ ] The BSP reaches the envelope only through the HHDM: the loader retains the envelope frames in the HHDM like its other boot structures, and `smp_init` verifies the leaves before its first record clear, single-CPU path included
 - [ ] AP path markers: each AP writes port-0x80 codes (new `0xD2xx` range in `boot_init.h`) at trampoline long mode, high RSP loaded and `ap_entry`; the BSP logs one line per AP with its high RSP, GS_BASE and IST base
 - [ ] Tests: tables, GS_BASE and every stack high on each online CPU; a guard at a high stack VA labelled and refused from a CPU that warmed the translation first; release restores the aliases
-  - `test_ap_bringup.c` reads the envelope pages through the HHDM and asserts the kernel root holds no envelope leaves; a delay injected before CR0.PG past the timeout quarantines the slot and the boot goes on
+  - `test_ap_bringup.c` reads the envelope through the HHDM and asserts the kernel root has no envelope leaves; a late AP (delay before its claim, past the timeout) parks and the boot goes on
   - Smoke legs check every AP line is high
 - [ ] Commit: `"boot: descriptor tables + per-CPU + AP startup in the higher half"`
 
@@ -349,11 +350,11 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
 - [x] Guard installation can leave a writable translation on another CPU
   - P1, plan pass at `ea3843b60`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:322-325`
   - Recommendation: Require acknowledged invalidation of the affected aliases, including a previously cached huge-page translation, before publishing the stack to another CPU. Test by warming the translation on one CPU, installing the guard on another, and probing from the first.
-  - Answered in the plan (second revision): guard install runs an acknowledged shootdown before the stack is published.
+  - Answered in the plan (second revision): guard install runs an acknowledged shootdown before the stack is published. Third revision: the guard is the HHDM leaf only, so a stack costs one slot and release restores one leaf.
 - [x] Restoring only the direct-map leaf can return an unusable frame to PMM
   - P1, plan pass at `ea3843b60`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:322-323`
   - Recommendation: Record which aliases installation actually removed. Before PMM reuse, restore and verify every alias still required by the active mapping policy and retire its guard registration. Test reuse both before and after identity teardown so release cannot recreate a retired low mapping.
-  - Answered in the plan (second revision): release restores exactly the recorded aliases, verifies them, then frees.
+  - Answered in the plan (second revision): release restores exactly the recorded aliases, verifies them, then frees. Third revision: the guard is the HHDM leaf only, so a stack costs one slot and release restores one leaf.
 - [x] Existing post-bring-up tests dereference the removed envelope
   - P1, plan pass at `ea3843b60`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:328-331`
   - Recommendation: Move these assertions to the reserved pages' HHDM addresses or capture the terminal records before teardown. Keep a separate page-table assertion that proves the low leaves are absent. Run the existing AP bring-up suite on both single-CPU and SMP boots.
@@ -361,7 +362,24 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
 - [x] The guard budget omits the second slot for task and thread stacks
   - P2, plan pass at `ea3843b60`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:324`
   - Recommendation: Use one capacity assertion covering CPU stacks, task and thread stacks, pending exec stacks, alias multiplicity, and the remaining fixed guards. Size the table to that bound or represent both aliases in one registration. Exercise the bound with identity mappings still present.
-  - Answered in the plan (second revision): one entry holds both aliases and one assertion covers every stack and fixed guard.
+  - Answered in the plan (second revision): one entry holds both aliases and one assertion covers every stack and fixed guard. Third revision: the guard is the HHDM leaf only, so a stack costs one slot and release restores one leaf.
+
+- [x] A late AP can load a successor’s bootstrap root
+  - P1, plan pass at `6a3809a86`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:328-330`
+  - Recommendation: Specify how the AP selects its immutable root by live APIC ID before loading CR3. Keep that binding and root valid on timeout. Test with two APs by stalling A before the CR3 read and resuming it after B acknowledges and releases its root.
+  - Answered in the plan (third revision): one bootstrap root for the boot, never freed; a late AP loads a valid root and its revoked record parks it.
+- [x] The BSP has no guaranteed mapping for the envelope
+  - P1, plan pass at `6a3809a86`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:328-333`
+  - Recommendation: Specify BSP access for initialization, launch, timeout and tests. Establish and verify a writable high alias for the owned envelope frames before the first record clear. Exercise a boot where those frames lack an ordinary usable-RAM HHDM leaf, including the single-CPU path.
+  - Answered in the plan (third revision): the loader retains the envelope frames in the HHDM and `smp_init` verifies them before the first access.
+- [x] A shootdown can refill a writable guard alias from a process root
+  - P2, plan pass at `6a3809a86`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:325`
+  - Recommendation: Specify how guard installation updates existing private identity mappings and serializes with process-root creation before invalidation. Verify both aliases under a process CR3 created before the huge-page split.
+  - Answered in the plan (third revision): the guard is the HHDM leaf only; the identity alias is not a guard and section 5 retires it.
+- [x] Freeing a stack can recreate a retired identity mapping
+  - P2, plan pass at `6a3809a86`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:325-326`
+  - Recommendation: Serialize release with teardown and restore only recorded aliases still required by the active mapping policy. Test a stack held across teardown, then free and reuse its guard frame. Verify that its HHDM alias works and its low alias stays absent.
+  - Answered in the plan (third revision): release restores only the HHDM leaf; nothing restores an identity alias.
 
 ---
 
