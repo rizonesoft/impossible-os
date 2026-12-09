@@ -174,7 +174,7 @@ Relink the kernel at the high virtual base, map the image there, and make the ex
 > [!IMPORTANT]
 > **Site (a) is pinned by §1: the bootloader.** There is no `entry.asm` in the tree -- `bootx64.c` builds the only early page tables and calls `kernel_main` via ELF-symbol lookup, so `setup_page_tables()` installs the high mapping and the EXISTING call at `bootx64.c:10675` becomes the transition. No far jump, no `lretq`, no CS reload. Consequently §5's `boot_info`/framebuffer translation is CO-DESIGNED with this section rather than following it: `kernel_main` executes high from its first instruction, so there is no "boots low, reinterprets `boot_info` later" phase to defer into.
 
-- [x] `memmap.h`: `MM_KERNEL_PHYS_BASE` becomes `0x2000000` (Q3 (b), above the OVMF MEMFD per Q122) with its alignment assert; `MM_KERNEL_IMAGE_BASE` follows
+- [x] `memmap.h`: `MM_KERNEL_PHYS_BASE` becomes `0x2000000` (Q3 (b), above the OVMF MEMFD per Q125) with its alignment assert; `MM_KERNEL_IMAGE_BASE` follows
   - The at-or-above-`USER_PT_WINDOW_END` assert goes in `user_range.h`, beside its containment asserts, where both constants are visible
 - [x] `src/boot/linker.ld`: VMA at `MM_KERNEL_IMAGE_BASE` (not `MM_KERNEL_VIRT_BASE`: `kernel_main` must fall inside the image leaves), LMA at `MM_KERNEL_PHYS_BASE` through `AT()`; `-mcmodel=kernel` stays
   - Exports `__kernel_phys_start`/`__kernel_phys_end` from the LMA; `readelf -l build/kernel.exe` shows VirtAddr high and PhysAddr at the LMA

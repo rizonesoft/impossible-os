@@ -82,7 +82,7 @@
  * MEMFD (SEC page tables, PEI FV, DXE FV) occupies 0x800000-0x1600000 as
  * ACPI NVS or BootServicesData while the loader runs (permanently ACPI NVS on
  * an SMM build), and the loader only loads into Conventional memory
- * (todo/answers.md Q122). */
+ * (todo/answers.md Q125). */
 #define MM_KERNEL_VIRT_BASE   0xffffffff80000000ULL
 #define MM_KERNEL_PHYS_BASE   0x0000000002000000ULL   /* 32 MiB */
 #define MM_KERNEL_IMAGE_BASE  (MM_KERNEL_VIRT_BASE + MM_KERNEL_PHYS_BASE)

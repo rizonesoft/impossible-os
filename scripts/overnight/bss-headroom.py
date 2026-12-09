@@ -13,7 +13,7 @@ only into Conventional memory. So a built image is good when:
   * no PT_LOAD's physical interval overlaps a reserved range: the low 1 MiB,
     the user page-table window (user processes still identity-map it and exec
     writes there, todo/answers.md Q3), or OVMF's MEMFD, which is ACPI NVS or
-    BootServicesData while the loader runs (todo/answers.md Q122);
+    BootServicesData while the loader runs (todo/answers.md Q125);
   * the image ends inside the 2 GiB kernel window (-mcmodel=kernel).
 
 HISTORY. Until the relocation the image linked at 1 MiB and ended a few KiB
@@ -50,7 +50,7 @@ LOAD_CEILING = WINDOW_BYTES - PAGE
 TIGHT_BYTES = 4096
 
 # OVMF's MEMFD (edk2 2025.11): SEC page tables at 0x800000, PEI FV, DXE FV to
-# about 0x1600000. The loader refuses a PT_LOAD into it (todo/answers.md Q122).
+# about 0x1600000. The loader refuses a PT_LOAD into it (todo/answers.md Q125).
 FW_MEMFD = (0x800000, 0x1600000)
 LOW_1MIB = (0x0, 0x100000)
 
