@@ -11,6 +11,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("ci_wait", HERE.parent / "ci-wait.py")
 cw = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cw)
+_REAL_FIRST_SEEN = cw._first_seen
 
 
 def run(status, conclusion=None, created="2026-11-11T10:00:00Z", rid=1):
@@ -180,7 +181,8 @@ def _main_with(fake_run, runs, argv):
     from contextlib import redirect_stdout
     saved = (cw._run, cw._runs, cw._first_seen, cw.time.sleep, cw.WORKFLOWS)
     cw._run, cw._runs = fake_run, runs
-    cw._first_seen = lambda project, sha, cap=None: cw.time.time()
+    if saved[2] is _REAL_FIRST_SEEN:
+        cw._first_seen = lambda project, sha, cap=None: cw.time.time()
     cw.time.sleep = lambda s: None
     cw.WORKFLOWS = ("build.yml", "pages.yml")
     try:
@@ -213,12 +215,43 @@ def _git_moved_past(fetch_rc):
 
 
 def test_an_ancestry_that_could_not_be_read_is_not_reported_as_not_pushed():
-    """A failed fetch of the tip another pusher landed answers nothing about HEAD: the report says it could not
-    read it, never "push first" (which would send the runner to rebase and push a commit already published)."""
-    rc, report = _main_with(_git_moved_past(1), lambda *a: {}, ["."])
-    assert rc == 3 and "could not be read" in report["reason"] and "push first" not in report["reason"], report
-    rc, report = _main_with(_git_moved_past(0), lambda *a: {}, ["."])  # fetched, but merge-base errored (128)
-    assert rc == 3 and "could not be read" in report["reason"], report
+    """A failed fetch of the tip another pusher landed answers nothing about HEAD: the call says to issue it
+    again (124), never "push first" (which would send the runner to rebase and push a commit already published)
+    nor 3 (which the sequencer reads as no verdict and moves on)."""
+    rc, report = _main_with(_git_moved_past(1), lambda *a: {}, [".", "--max", "1"])
+    assert rc == 124 and "could not be read" in report["reason"] and "push first" not in report["reason"], report
+    rc, report = _main_with(_git_moved_past(0), lambda *a: {}, [".", "--max", "1"])  # merge-base errored (128)
+    assert rc == 124 and "could not be read" in report["reason"], report
+
+
+def test_a_fetch_that_recovers_within_the_call_reaches_the_verdict():
+    """The fetch fails once, then succeeds and the ancestry holds: the same call goes on to the commit's red CI."""
+    fetches = []
+
+    def fake(cmd, cwd, timeout=60):
+        if cmd[1] == "fetch":
+            fetches.append(1)
+            return _Done(rc=1 if len(fetches) == 1 else 0)
+        if cmd[1] == "cat-file":
+            return _Done(rc=1)
+        if cmd[1] == "merge-base":
+            return _Done(rc=0 if len(fetches) > 1 else 128)
+        if cmd[0] == "gh":
+            return _Done("{}")
+        return _git_moved_past(0)(cmd, cwd, timeout)
+    red = {"build.yml": [run("completed", "failure")], "pages.yml": [run("completed", "success")]}
+    rc, report = _main_with(fake, lambda *a: red, ["."])
+    assert rc == 1 and report["state"] == "red" and len(fetches) == 2, report
+
+
+def test_an_ancestry_unreadable_for_the_queued_limit_is_no_verdict():
+    saved = cw._first_seen
+    try:
+        cw._first_seen = lambda project, sha, cap=None: cw.time.time() - cw.QUEUED_LIMIT_S - 60
+        rc, report = _main_with(_git_moved_past(1), lambda *a: {}, [".", "--max", "1"])
+    finally:
+        cw._first_seen = saved
+    assert rc == 3 and "45 minutes" in report["reason"], report
 
 
 def test_a_failed_ls_remote_is_not_reported_as_not_pushed():

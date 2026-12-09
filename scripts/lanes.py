@@ -278,6 +278,16 @@ def integrator_lease_path() -> Path:
     return bus_dir() / "integrator" / INTEGRATOR_LEASE
 
 
+def boot_clock() -> tuple[str, float]:
+    """(this boot's id, seconds since it began): an elapsed clock no wall-clock step moves, and the boot it counts
+    in, so a lease's age is measured on it while the boot matches (the integrator handover)."""
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+    except OSError:
+        boot = ""
+    return boot, time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 def integrator_live(now: float | None = None) -> bool:
     """Whether the scripted integrator takes new batches (the integrator handover): its lease names an owner that still
     runs with the same start time, or one whose last write is under INTEGRATOR_GRACE seconds old. No lease is not
@@ -292,10 +302,26 @@ def integrator_live(now: float | None = None) -> bool:
                         "remove it once no integrator runs") from None
     now = time.time() if now is None else now
     pid, start, at = (rec.get("pid"), rec.get("start"), rec.get("at")) if isinstance(rec, dict) else (None,) * 3
+    boot, up = (rec.get("boot"), rec.get("up")) if isinstance(rec, dict) else (None, None)
     if (type(pid) is not int or pid <= 0 or not isinstance(start, str) or not start
-            or type(at) not in (int, float) or not math.isfinite(at) or at > now + INTEGRATOR_SKEW):
+            or type(at) not in (int, float) or not math.isfinite(at)
+            or (boot is not None and (not isinstance(boot, str) or type(up) not in (int, float)
+                                      or not math.isfinite(up)))):
         raise LaneError(f"the integrator's lease {path} is malformed; remove it once no integrator runs")
-    return proc_state(pid, start) == ALIVE or now - at < INTEGRATOR_GRACE
+    if proc_state(pid, start) == ALIVE:
+        return True
+    if boot:
+        # The grace runs on the boot's elapsed clock, so a wall-clock step (backward or forward) never stretches
+        # or cuts it; a lease from an earlier boot names an owner that cannot still run.
+        this_boot, up_now = boot_clock()
+        if boot != this_boot:
+            return False
+        if up > up_now + INTEGRATOR_SKEW:
+            raise LaneError(f"the integrator's lease {path} is malformed; remove it once no integrator runs")
+        return up_now - up < INTEGRATOR_GRACE
+    if at > now + INTEGRATOR_SKEW:          # a lease written before the boot clock: wall time, as it was
+        raise LaneError(f"the integrator's lease {path} is malformed; remove it once no integrator runs")
+    return now - at < INTEGRATOR_GRACE
 
 
 BUS_LOCK_SECS = 10.0

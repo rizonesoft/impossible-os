@@ -203,11 +203,19 @@ def _watch(project, args, out, cap, budget, done):
         return done(3)
     out["sha"] = head
     pushed = True if remote and remote[0] == head else _pushed_under(project, head, remote[0], cap) if remote else False
-    if pushed is None:
-        if budget() <= 0:
-            raise Spent        # the ancestry check ran out of time: no answer yet, never "not pushed"
-        out["reason"] = "whether HEAD is on origin/main could not be read (fetch or git failed): issue the call again"
-        return done(3)
+    while pushed is None:
+        # Unknown is not "not pushed": the commit may be published and its verdict still to come. Ask again
+        # while this call has time, then 124 (issue the call again); 3 only once the commit has waited as long
+        # as a run may sit unstarted, the same bound the verdict itself keeps.
+        if time.time() - _first_seen(project, head, cap) > QUEUED_LIMIT_S:
+            out["reason"] = "whether HEAD is on origin/main could not be read for 45 minutes (fetch or git failed)"
+            return done(3)
+        if budget() < POLL_S + GH_TIMEOUT_S:
+            out["reason"] = "whether HEAD is on origin/main could not be read yet (fetch or git failed): issue the " \
+                            "call again"
+            return done(124)
+        time.sleep(POLL_S)
+        pushed = _pushed_under(project, head, remote[0], cap)
     if not pushed:
         out["reason"] = "HEAD is not on origin/main: push first (or the remote moved: rebase and push)"
         return done(3)

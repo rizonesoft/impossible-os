@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import fnmatch
 import hashlib
 import json
 import math
@@ -175,13 +176,21 @@ LOCK_BOUND_SLACK = 5.0     # how much longer a caller waits on a lock-bound comm
 
 def lock_bound(argv: list[str], secs: float) -> list[str]:
     """`argv` run under GNU timeout, for a command that holds the push lock: timeout leads the command's process
-    group, holds the inherited lock descriptor with it, and at `secs` stops the whole group (SIGKILL GROUP_GRACE
-    later), so the deadline holds and the lock is freed even when the process that started it is gone. Refused
-    without timeout: a locked push with no surviving deadline could hold every later push off for good."""
+    group and holds the inherited lock descriptor with it, and at `secs` sends SIGKILL to the whole group (itself
+    included), so the deadline holds and the lock is freed even when the process that started it is gone. KILL,
+    not TERM first: timeout stops waiting once its direct child exits, so a descendant that ignored TERM would
+    outlive it holding the lock (measured 2026-12-09). Refused without timeout: a locked push with no surviving
+    deadline could hold every later push off for good."""
     tool = shutil.which("timeout")
     if tool is None:
         raise Refused("coreutils timeout is not installed: a locked push needs a deadline that outlives its caller")
-    return [tool, "-k", f"{GROUP_GRACE:g}", f"{secs:g}", *argv]
+    return [tool, "-s", "KILL", f"{secs:g}", *argv]
+
+
+def lock_bound_expired(rc: int) -> bool:
+    """Whether a lock-bound command's exit status is its deadline: timeout's own 124, or the SIGKILL it sends
+    its group, itself included."""
+    return rc in (EXIT_PUSH_TIMEOUT, -signal.SIGKILL, 128 + signal.SIGKILL)
 
 
 def _group_gone(pgid: int, grace: float) -> bool:
@@ -321,8 +330,10 @@ def single_instance(state: Path):
 def publish_lease(state: Path) -> None:
     """The lease the runner reads (lanes.integrator_live): this process, its start time and now."""
     _, start = lanes.proc_identity(os.getpid())
+    boot, up = lanes.boot_clock()
     lanes._atomic_write(state / lanes.INTEGRATOR_LEASE,
-                        json.dumps({"pid": os.getpid(), "start": start, "at": time.time()}, sort_keys=True))
+                        json.dumps({"pid": os.getpid(), "start": start, "at": time.time(), "boot": boot, "up": up},
+                                   sort_keys=True))
 
 
 def clear_lease(state: Path) -> None:
@@ -1204,7 +1215,8 @@ def compare(observations: list[dict], handoffs: dict[str, dict], unreadable: int
 
 # --------------------------------------------------------------------------------------------- the live build
 JOURNAL = "batch.json"
-PLAN = "todo/implementation-plan.md"       # the one file the plan sync may change besides the stamped TODO
+PLAN = "todo/implementation-plan.md"       # the plan; the sync rewrites it and every track beside it
+TRACK_GLOB = "*-plan.md"                   # a track: todo/<name>-plan.md beside the plan (todo-plan.py TRACK_GLOB)
 COUNTED = ("COUNT.md", "README.md")        # the files the repository's count refresh writes
 REVIEWS = ".claude/overnight/reviews"     # the candidate's ignored review directory: a disposable copy for the hook
 BUS_SECS = 600                            # one bus verb (an import copies transcripts under the section lock)
@@ -1966,14 +1978,23 @@ class Live(Cycle):
         f = git(self.wt, "ls-files", "--stage", "-z", "--", rel).stdout.split("\0")[0].split()
         return (f[0], f[1]) if len(f) >= 4 and f[2] == "0" else None
 
+    def _plan_files(self, treeish: str) -> list[str]:
+        """What `todo-plan.py --sync` rewrites in `treeish`: the plan and every track beside it that the tree
+        already tracks (a file the sandboxed sync creates is never one of them)."""
+        names = self._plumb(["ls-tree", "--name-only", treeish, "--", "todo/"]).splitlines()
+        tracks = sorted(n for n in names if n != PLAN and n.count("/") == 1
+                        and fnmatch.fnmatchcase(n.rsplit("/", 1)[1], TRACK_GLOB))
+        return [PLAN, *tracks]
+
     def _stamp_bound(self, picked: str, todo: str, entry: tuple[str, str] | None) -> str | None:
         """What the stamp commit would carry, checked against the host's pins after every candidate tool ran:
         HEAD still the picked commit, and the index differing from it only in the TODO (exactly the entry the
-        host staged) and the plan. A reason when it does not, else None."""
+        host staged), the plan and the tracks the picked commit holds. A reason when it does not, else None."""
         if self._head() != picked:
             return "the stamp tools moved HEAD"
         names = git(self.wt, "diff", "--cached", "--no-renames", "--name-only", "-z", picked).stdout.split("\0")
-        extra = sorted(n for n in names if n and n not in (todo, PLAN))
+        allowed = {todo, *self._plan_files(picked)}
+        extra = sorted(n for n in names if n and n not in allowed)
         if extra:
             return "the stamp tools changed paths beyond the section and the plan: " + ", ".join(extra)
         if entry is None or self._entry(todo) != entry:
@@ -3175,24 +3196,27 @@ class Lander(Live):
             reset(self.repo, self.wt, tip)
             raise Refused(f"the plan sync refuses the rollback tree: {(sync.stdout + sync.stderr)[-400:]}")
         # Read through checked directory descriptors, never blocking and bounded: the sync may leave a link, a
-        # FIFO or a huge file anywhere on the path, and this read runs on the host under the push lock.
-        try:
-            plan = read_nofollow(self.wt, PLAN)
-        except FileNotFoundError:
-            if self._plumb(["ls-tree", "--name-only", pinned, "--", PLAN]):
+        # FIFO or a huge file anywhere on the path, and this read runs on the host under the push lock. The plan
+        # and every track the pinned tree holds are what the sync rewrites; nothing else it wrote is read.
+        derived: dict[str, bytes] = {}
+        for rel in self._plan_files(pinned):
+            try:
+                derived[rel] = read_nofollow(self.wt, rel)
+            except FileNotFoundError:
+                if self._plumb(["ls-tree", "--name-only", pinned, "--", rel]):
+                    reset(self.repo, self.wt, tip)
+                    raise Refused(f"the plan sync removed {rel}, which the rollback tree tracks") from None
+                # a tree with no plan: the pinned tree stands as it is
+            except (OSError, ValueError) as exc:
                 reset(self.repo, self.wt, tip)
-                raise Refused(f"the plan sync removed {PLAN}, which the rollback tree tracks") from None
-            plan = None                            # a tree with no plan: the pinned tree stands as it is
-        except (OSError, ValueError) as exc:
-            reset(self.repo, self.wt, tip)
-            raise Refused(f"the plan sync left {PLAN} unreadable as a regular file ({exc})") from None
+                raise Refused(f"the plan sync left {rel} unreadable as a regular file ({exc})") from None
         fd, index = tempfile.mkstemp(prefix="rollback-index-", dir=self.state)
         os.close(fd)
         try:
             self._plumb(["read-tree", pinned], Path(index))
-            if plan is not None:
-                blob = self._plumb(["hash-object", "-w", "--stdin"], data=plan)
-                self._plumb(["update-index", "--add", "--cacheinfo", f"100644,{blob},{PLAN}"], Path(index))
+            for rel, data in derived.items():
+                blob = self._plumb(["hash-object", "-w", "--stdin"], data=data)
+                self._plumb(["update-index", "--add", "--cacheinfo", f"100644,{blob},{rel}"], Path(index))
             tree = self._plumb(["write-tree"], Path(index))
         finally:
             Path(index).unlink(missing_ok=True)
@@ -3434,9 +3458,10 @@ def _run_locked(argv: list[str], fd: int, end: float) -> int:
             rc = proc.wait(timeout=max(0.0, end - time.monotonic()) + GROUP_GRACE + LOCK_BOUND_SLACK)
         except subprocess.TimeoutExpired:
             rc = EXIT_PUSH_TIMEOUT
-        if rc == EXIT_PUSH_TIMEOUT:
+        if lock_bound_expired(rc):
             print(f"integrate: the locked command ran past {PUSH_SECS}s; its process group is stopped",
                   file=sys.stderr)
+            return EXIT_PUSH_TIMEOUT
         return rc
     finally:
         _stop_group(proc)

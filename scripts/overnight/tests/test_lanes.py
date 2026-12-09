@@ -2177,3 +2177,25 @@ def test_the_integrator_is_live_while_its_owner_runs_then_for_the_grace(tmp_path
     path.write_text("{")
     with pytest.raises(lanes.LaneError):
         lanes.integrator_live(now)
+
+
+def test_the_integrator_grace_runs_on_the_boot_clock_whatever_the_wall_clock_does(tmp_path, monkeypatch):
+    """A dead owner's grace is measured on the boot's elapsed clock: a wall clock stepped back an hour neither
+    refuses the lease nor stretches the grace, an earlier boot's lease is not live, and a lease ahead of the boot
+    clock is malformed."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    path = lanes.integrator_lease_path()
+    path.parent.mkdir(parents=True)
+    _, start = lanes.proc_identity(os.getpid())
+    now = time.time()
+    path.write_text(json.dumps({"pid": os.getpid(), "start": start + "x", "at": now, "boot": "b1", "up": 1000.0}))
+    stepped_back = now - 3600
+    monkeypatch.setattr(lanes, "boot_clock", lambda: ("b1", 1010.0))
+    assert lanes.integrator_live(stepped_back) is True               # inside the grace, wall clock ignored
+    monkeypatch.setattr(lanes, "boot_clock", lambda: ("b1", 1000.0 + lanes.INTEGRATOR_GRACE + 1))
+    assert lanes.integrator_live(stepped_back) is False              # the grace ended on the boot clock
+    monkeypatch.setattr(lanes, "boot_clock", lambda: ("b2", 5.0))
+    assert lanes.integrator_live(now) is False                       # an earlier boot's owner cannot still run
+    monkeypatch.setattr(lanes, "boot_clock", lambda: ("b1", 1000.0 - 10 * lanes.INTEGRATOR_SKEW))
+    with pytest.raises(lanes.LaneError):
+        lanes.integrator_live(now)                                   # written ahead of this boot's clock

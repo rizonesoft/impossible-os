@@ -29,7 +29,7 @@ The runner hands integration over and the integrator starts with the lanes, its 
 
 | Done | Section       | Deliverable                                                                 | Needs | Items |
 | :--: | ------------- | --------------------------------------------------------------------------- | ----- | ----: |
-| [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                              | none  |    39 |
+| [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                              | none  |    44 |
 | [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes        | none  |     3 |
 | [ ]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes     | none  |    13 |
 | [ ]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks   | none  |    22 |

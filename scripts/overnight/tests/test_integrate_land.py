@@ -495,6 +495,53 @@ def test_a_rollback_runs_the_plan_sync_on_the_restored_tree(landing):
     assert git(landing["primary"], "show", f"{revert}:{PLAN_FILE}").stdout == "open"
 
 
+TRACK_FILE = "todo/weekend-plan.md"
+
+
+def _track_sync(stamped_text, open_text):
+    """A plan sync that rewrites the plan and a track, as todo-plan.py --sync does for a section a track lists."""
+    return ("import pathlib\nt = pathlib.Path('" + SCHED + "').read_text()\n"
+            "s = '|  [x]     |' in t\n"
+            "pathlib.Path('" + PLAN_FILE + "').write_text('stamped' if s else 'open')\n"
+            "pathlib.Path('" + TRACK_FILE + "').write_text(" + repr(stamped_text) + " if s else " + repr(open_text)
+            + ")\n")
+
+
+def test_a_stamp_may_rewrite_a_plan_track_the_tree_holds(landing):
+    """Stamping a section a track lists rewrites the track too: the candidate keeps it, and the track's new bytes
+    are the ones published."""
+    _main_commit(landing["primary"], PLAN_FILE, "open")
+    _main_commit(landing["primary"], TRACK_FILE, "track open\n")
+    git(landing["primary"], "push", "-q", "origin", "main")
+    hid = worker(landing, "lane-1", "int k(void) { return 7; }\n", "tr1")
+    lan = integrate.Lander(landing["primary"], landing["wt"], landing["state_i"], [], runner=lv.green,
+                           commit_hooks=landing["stamp_hooks"],
+                           plan_sync=[sys.executable, "-c", _track_sync("track stamped\n", "track open\n")],
+                           today="2026-12-06", ci=FakeCI())
+    out = lan.land(ready(landing))
+    assert out.get("pushed"), out
+    assert handoffs(landing)[hid]["state"] != "rejected", handoffs(landing)[hid]
+    assert git(landing["primary"], "show", f"{origin_main(landing)}:{TRACK_FILE}").stdout == "track stamped\n"
+
+
+def test_a_rollback_restores_a_plan_track_with_the_plan(landing):
+    _main_commit(landing["primary"], PLAN_FILE, "open")
+    _main_commit(landing["primary"], TRACK_FILE, "track open\n")
+    git(landing["primary"], "push", "-q", "origin", "main")
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "tr2")
+    ci = FakeCI("red")
+
+    def mk():
+        return integrate.Lander(landing["primary"], landing["wt"], landing["state_i"], [], runner=lv.green,
+                                commit_hooks=landing["stamp_hooks"],
+                                plan_sync=[sys.executable, "-c", _track_sync("track stamped\n", "track open\n")],
+                                today="2026-12-06", ci=ci)
+    mk().land(ready(landing))
+    revert = mk().land(ready(landing))["rolled_back"]
+    assert git(landing["primary"], "show", f"{revert}:{TRACK_FILE}").stdout == "track open\n"
+    assert git(landing["primary"], "show", f"{revert}:{PLAN_FILE}").stdout == "open"
+
+
 def test_a_rollback_with_nothing_left_to_undo_holds_instead_of_failing_every_cycle(landing):
     hid = worker(landing, "lane-1", "int k(void) { return 7; }\n", "eh1")
     ci = FakeCI("red")
@@ -1264,8 +1311,11 @@ def test_a_killed_push_lock_wrapper_still_frees_the_lock_at_the_deadline(landing
     command stalls, the command keeps the lock only until PUSH_SECS, then its whole group is stopped and the next
     pusher takes the lock."""
     pids = tmp_path / "pids"
+    # The grandchild ignores TERM and holds the lock descriptor: a deadline that sent TERM first would see the
+    # direct child exit and stop waiting while the grandchild kept the lock (round 2, 2026-12-09).
     stall = ("import os,subprocess,sys,time\n"
-             "g=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'],close_fds=False)\n"
+             "g=subprocess.Popen([sys.executable,'-c','import signal,time; "
+             "signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'],close_fds=False)\n"
              f"open({str(pids)!r},'w').write(f'{{os.getpid()}} {{g.pid}}')\n"
              "time.sleep(60)\n")
     wrapper = _child_holding_the_lock(f"integrate.PUSH_SECS = 2.0\n"

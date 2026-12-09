@@ -799,6 +799,21 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
 - [x] With no worker running the runner never fast-forwarded main
   - P2, round at `6dde2d8d0`, `SKILL.md:504`
   - Fixed: TRIAGE fast-forwards always; the claim rule covers a live integrator.
+- [x] A TERM-ignoring descendant outlived the push deadline holding the lock
+  - P1, round at `2c02706c2`, `scripts/overnight/integrate.py:176`
+  - Fixed: the bound sends KILL to the whole group (measured: TERM left the grandchild alive); the wrapper-death test's grandchild ignores TERM.
+- [x] A recovery push could race a section main did not claim
+  - P2, round at `2c02706c2`, `SKILL.md:322`
+  - Fixed: main claims every section before its first edit, whatever is running.
+- [x] A stamp that rewrote a plan track was rejected
+  - P2, round at `2c02706c2`, `scripts/overnight/integrate.py:1975`
+  - Fixed: stamp and rollback cover the plan and every track the tree holds; `test_a_stamp_may_rewrite_a_plan_track_the_tree_holds`, `test_a_rollback_restores_a_plan_track_with_the_plan`.
+- [x] An unreadable ancestry made the sequencer abandon CI
+  - P2, round at `2c02706c2`, `scripts/overnight/ci-wait.py:205`
+  - Fixed: it retries within the call, then 124; 3 only after 45 minutes; `test_a_fetch_that_recovers_within_the_call_reaches_the_verdict`.
+- [x] A backward clock step stretched a dead integrator's lease
+  - P2, round at `2c02706c2`, `scripts/lanes.py:293`
+  - Fixed: the grace runs on the boot's elapsed clock; `test_the_integrator_grace_runs_on_the_boot_clock_whatever_the_wall_clock_does`.
 
 ## 22. Receipt binding and worker handoff: transcript, lock and manifest fixes
 
