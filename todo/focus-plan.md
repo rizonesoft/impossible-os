@@ -23,16 +23,27 @@ The groundwork the relocation already shipped: the memory-map design, the walker
 
 The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves into the top 2 GiB window, so it can grow without colliding with user space.
 
+<<<<<<< HEAD
 | Done | Section       | Deliverable                                                    | Needs | Items |
 | :--: | ------------- | -------------------------------------------------------------- | ----- | ----: |
 | [x]  | `D02 T33 §2`  | Direct Map Construction (kernel still low)                     | none  |    14 |
 | [x]  | `D02 T33 §3`  | Linker VMA/LMA Split + Higher-Half Jump                        | none  |    42 |
-| [/]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path        | none  |     7 |
+| [/]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path        | none  |     9 |
 | [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff            | none  |     8 |
 | [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private         | none  |     8 |
 | [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile | none  |    15 |
 | [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump      | none  |     3 |
 | [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard            | none  |    37 |
+=======
+| Done | Section      | Deliverable                                             | Needs | Items |
+| :--: | ------------ | ------------------------------------------------------- | ----- | ----: |
+| [x]  | `D02 T33 §2` | Direct Map Construction (kernel still low)              | none  |    14 |
+| [x]  | `D02 T33 §3` | Linker VMA/LMA Split + Higher-Half Jump                 | none  |    42 |
+| [/]  | `D02 T33 §4` | Descriptor Tables + Per-CPU at High Addresses + AP Path | none  |     9 |
+| [/]  | `D02 T33 §5` | Bootloader / `boot_info` / Framebuffer High Handoff     | none  |     8 |
+| [/]  | `D02 T33 §6` | Per-Process PML4: Kernel High Shared, User Low Private  | none  |     8 |
+| [ ]  | `D02 T33 §7` | Retire the `0x800000` USER_BASE Ceiling + BSS Guard     | none  |    37 |
+>>>>>>> ea3843b60 (todo: TODO-33 section 4 plan from the code at 9aab1667f)
 
 ## 2. The parked lane work lands
 

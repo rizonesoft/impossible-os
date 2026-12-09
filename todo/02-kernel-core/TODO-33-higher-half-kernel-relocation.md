@@ -315,20 +315,21 @@ Relink the kernel at the high virtual base, map the image there, and make the ex
 
 Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, and route SMP AP startup through the high-half transition.
 
-- [ ] Relocate GDT/IDT/TSS pointers (`lgdt`/`lidt`/`ltr`) to high-virtual addresses after the §3 switch; verify the GDT user-segment order (SYSRET) constraint still holds (`gdt.h` static asserts).
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: builds on §3's high-half jump, which waits on `todo/answers.md` Q3.
-- [ ] Set `GS_BASE`/`KERNEL_GS_BASE` and per-CPU data to high-virtual addresses before any interrupt fires (bare-metal-gotcha: GS_BASE before first interrupt).
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: builds on §3's high-half jump, which waits on `todo/answers.md` Q3.
-- [ ] AP trampoline: APs start in the low real/protected-mode trampoline, then load the shared kernel page tables and far-jump into the high half (mirror §3 for each AP).
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: builds on §3's high-half jump, which waits on `todo/answers.md` Q3.
-- [ ] Own the AP low envelope: reserve + identity-map the trampoline (0x8000), shared data (0x8E00), temp stack, and every table an AP reads, in each bring-up CR3; retire it only after all APs ack, with a timeout policy + TLB invalidation
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: builds on §3's high-half jump, which waits on `todo/answers.md` Q3.
-- [ ] Re-point the IST stacks (DF/NMI/MCE) and their guard pages to high-virtual addresses.
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: builds on §3's high-half jump, which waits on `todo/answers.md` Q3.
-- [ ] Add `POST16` codes around AP high-half entry.
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: builds on §3's high-half jump, which waits on `todo/answers.md` Q3.
-- [/] Commit: `"boot: descriptor tables + per-CPU + AP startup in the higher half"`
-  - BLOCKED: commit line for the items above.
+> **Plan (2026-12-09, from the code at `9aab1667f`):** the tables and `cpu_data[]` are image statics, so section 3 already made them high; what is still low is every stack on these paths (the BSP entry stack, the IST stacks, each AP's kernel stack, and task and uthread kernel stacks), all used at their physical address through the identity map that section 5 removes. One allocator gives every kernel stack a direct-map address with a guard at that address, and the AP envelope gets its own mapping, mapped for a bring-up and removed after it.
+
+- [ ] Every CPU proves its tables high: BSP and each AP read back GDTR, IDTR and the TSS base (`sgdt`/`sidt`, TR descriptor) and halt naming the CPU if any is below `MM_KERNEL_IMAGE_BASE`; the `gdt.h` SYSRET asserts still hold
+- [ ] `GS_BASE` is `&cpu_data[n]` (image VA) on every CPU before its first interrupt, checked by readback; the item no longer claims `KERNEL_GS_BASE`, which holds the user TEB; stale "allocated from PMM" comments corrected
+- [ ] One kernel stack allocator (`kstack_alloc`/`kstack_free`): physical pages + guard below, returned and used at the HHDM address, guard installed at that address with `vmm_install_stack_guard()` and the identity alias cleared
+  - An HHDM-aware uninstall restores the direct-map leaf, so release and CPU revoke work; a guard at an HHDM address faults and the #PF/#DF path names its label
+  - Guard slot budget asserted: `MAX_CPUS` x 4 stacks x 2 slots fits `VMM_MAX_GUARD_PAGES` with room for task stacks
+- [ ] The BSP entry stack, the BSP and AP IST stacks (DF/NMI/MCE) and each AP's kernel stack come from it; TSS `rsp0`/IST slots, `cpu_data[].rsp0` and the trampoline record hold high addresses
+  - `bsp_entry_stack_*` accessors and `idt_df_guard_reason()` compare high addresses; an IST stack's guard is named exactly, not as "possible"
+- [ ] Task and uthread kernel stacks (`task.c` guard sites) come from the same allocator, so no kernel stack depends on the identity map
+- [ ] AP envelope owned: the pages an AP touches before paging is on (real-mode stack page, trampoline + `AP_DATA` page, record page) are reserved in PMM and mapped explicitly in the bring-up root for each bring-up, CPU online included
+  - Removed with a TLB flush on every online CPU once all started APs acked or timed out; a late AP after removal is reported and its slot stays offline; the 32-bit CR3 load keeps the root below 4 GiB (asserted)
+- [ ] AP path markers: each AP writes port-0x80 codes (new `0xD2xx` range in `boot_init.h`) at trampoline long mode, high RSP loaded and `ap_entry`; the BSP logs one line per AP with its high RSP, GS_BASE and IST base
+- [ ] Tests: tables, GS_BASE and stacks high on every online CPU; guard at a high stack VA labelled; envelope unmapped after bring-up and remapped for an online; smoke legs check every AP line is high
+- [ ] Commit: `"boot: descriptor tables + per-CPU + AP startup in the higher half"`
 
 **Test checkpoint:** All CPUs reach the scheduler from high-virtual RIPs; an intentional #DF still shows the guard-page label. Serial shows per-AP high-half POST16. Test on: QEMU WHPX (2 CPUs) + TCG; **bare metal**.
 
