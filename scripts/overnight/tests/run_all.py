@@ -118,12 +118,34 @@ def _drain_pipe(fd: int, buf: bytearray, truncated: list[bool], limit_secs: floa
     return True
 
 
+def _cache_unusable(repo: pathlib.Path) -> str | None:
+    """Why the tree's TODO-graph cache cannot serve the suites ("absent", "stale", ...), or None when it can: the
+    readers' own validator decides, under its most permissive profile."""
+    cache = repo / "build/todo-cache.json"
+    if not cache.is_file():
+        return "absent"
+    sys.path.insert(0, str(repo / "scripts/todo-graph"))
+    try:
+        import cache_schema
+        cache_schema.load_and_validate(cache, repo / "todo", profile=cache_schema.PROFILE_SECTIONS)
+    except ImportError:
+        return None                                # fail-direction: the readers report their own refusal
+    except cache_schema.CacheSchemaError as exc:
+        return f"unusable ({exc.reason})"
+    finally:
+        sys.path.pop(0)
+    return None
+
+
 def main() -> int:
     here, repo = pathlib.Path(__file__).resolve().parent, pathlib.Path(__file__).resolve().parents[3]
     env = {**_scrub_env(), "CLAUDE_PROJECT_DIR": str(repo)}
     os.chdir(repo)
-    if not (repo / "build/todo-cache.json").is_file():
-        print("run-all: build/todo-cache.json absent -- building it (suite precondition)")
+    why = _cache_unusable(repo)
+    if why:
+        # Absent or stale alike: a rebase or pull that brings TODO edits leaves the cache stale, and the suites
+        # that run the cache readers on this tree would then fail on the tree's state, not on what they test.
+        print(f"run-all: build/todo-cache.json {why} -- building it (suite precondition)")
         rc_c = subprocess.run(["bash", str(repo / "scripts/todo-graph/build-and-validate.sh"), "--keep-cache"],
                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode
         if rc_c != 0:

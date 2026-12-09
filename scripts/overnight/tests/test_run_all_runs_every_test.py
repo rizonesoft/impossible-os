@@ -362,6 +362,26 @@ def test_large_failing_output_is_bounded_and_marked_truncated():
     assert "TAIL_SENTINEL" in done.stdout, done.stdout[-400:]
 
 
+
+def test_a_stale_or_unreadable_cache_is_rebuilt_like_an_absent_one():
+    """The suite's cache precondition asks the readers' own validator: a cache a rebase left stale is rebuilt
+    before the suites run, as an absent one is (2026-12-09: a push gate failed twice on a stale cache)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("run_all_under_test", HERE / "run_all.py")
+    ra = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ra)
+    repo = HERE.parents[2]
+    with tempfile.TemporaryDirectory() as d:
+        root = pathlib.Path(d)
+        (root / "scripts").mkdir()
+        (root / "scripts/todo-graph").symlink_to(repo / "scripts/todo-graph")
+        (root / "todo").mkdir()
+        assert ra._cache_unusable(root) == "absent"
+        (root / "build").mkdir()
+        (root / "build/todo-cache.json").write_text("not json")
+        assert (ra._cache_unusable(root) or "").startswith("unusable"), ra._cache_unusable(root)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
