@@ -243,7 +243,9 @@ class _TagLines:
     - A cap line is the cap phrase followed by a space or nothing (`reached_at` is a diagnostic), when it fits."""
     LINE_MAX = 512
     CLAIM_RE = re.compile(rb"judge: served by(?: |$)")
-    JUDGE_LINE_RE = re.compile(rb"^judge: [^\n]*", re.M)
+    # The lines the bulk scan hands to _end(): a possible claim or cap line, with the same boundary as CLAIM_RE and
+    # CAPPED_RE (a space, or the end of the line allowing its CR), and nothing else.
+    PROTOCOL_LINE_RE = re.compile(rb"^judge: (?:served by|daily spend cap reached)(?: |\r?$)[^\n]*", re.M)
 
     def __init__(self):
         self.kinds = {}                          # "served" -> last claim's payload (b"" unknown); "capped" -> line
@@ -282,7 +284,8 @@ class _TagLines:
     def feed(self, chunk: bytes) -> None:
         """Only the line a read starts inside and the line it ends inside are framed byte by byte. The complete
         lines between them are scanned in C for `judge: ` lines alone: no other line can be a claim or a cap line,
-        so skipping them is the same result at a cost that does not grow with how many diagnostic lines there are."""
+        so skipping them is the same result at a cost that does not grow with how many diagnostic lines there are,
+        prefixed `judge: ` diagnostics included."""
         first = chunk.find(b"\n")
         if first < 0:
             self._take(chunk)
@@ -292,7 +295,7 @@ class _TagLines:
         last = chunk.rfind(b"\n")
         if last > first:
             middle = chunk[first + 1:last + 1]          # complete lines, each ending in LF
-            for found in self.JUDGE_LINE_RE.finditer(middle):
+            for found in self.PROTOCOL_LINE_RE.finditer(middle):
                 start, stop = found.span()              # stop is the LF's index
                 self.head = bytearray(middle[start:min(stop, start + self.LINE_MAX + 1)])
                 self.n, self.last = stop - start, middle[stop - 1:stop]
@@ -426,7 +429,8 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadli
                 for key in list(sel.get_map().values()):
                     if key.fileobj is proc.stdin or key.fileobj == exit_fd:
                         continue
-                    while time.monotonic() <= end:    # past the budget, stop draining: the result is late anyway
+                    # Past the budget, or once a signal is recorded, stop draining: the cleanup path takes over.
+                    while time.monotonic() <= end and not got:
                         try:
                             chunk = os.read(key.fileobj.fileno(), 65536)
                         except (BlockingIOError, OSError):

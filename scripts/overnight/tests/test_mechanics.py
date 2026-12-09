@@ -802,7 +802,12 @@ def test_the_tag_framer_reads_the_same_however_the_stream_is_split():
         (cap + b"\r\n", ("", True)),
         (cap[:-1] + b"$)" + b"\n", ("", False)),                        # 513 bytes: no cap line
         (b"judge: daily spend cap reached_at unavailable\n", ("", False)),
+        (tag + b"\njudge: served by\r\n", ("", False)),                   # a bare claim, CRLF: the pair is unknown
+        (b"judge: daily spend cap reached\r\n", ("", True)),
+        (tag + b"\njudge: diagnostic\njudge: served\n\n", ("openai/gpt-6.2-astra", False)),
     ]
+    # Each case also mid-stream, between other lines, so the bulk scan (not only the edge framing) reads it.
+    cases += [(b"x\n" + stream + b"y\n", want) for stream, want in cases if stream.endswith(b"\n")]
     for stream, want in cases:
         splits = [[stream]] + [[stream[:i], stream[i:]] for i in range(1, len(stream))]
         splits.append([stream[i:i + 1] for i in range(len(stream))])
@@ -819,12 +824,13 @@ def test_the_tag_framer_reads_the_same_however_the_stream_is_split():
 
 
 def test_short_diagnostic_lines_cost_no_more_than_one_long_one(tmp_path):
-    """4 MiB of empty diagnostic lines and then the answer, inside a one-second budget: the framer scans complete
-    lines in bulk, so the answer stands (framing each LF in Python took the whole budget)."""
-    judge = [sys.executable, "-c", "import sys; sys.stdin.read(); sys.stderr.buffer.write(b'\\n' * (4 << 20)); "
-             "sys.stderr.flush(); sys.stdout.write('{}')"]
-    got = m._run_judge(judge, b"", str(tmp_path), dict(os.environ), 1.0)
-    assert got is not None and got[1] == b"{}"
+    """4 MiB of short diagnostic lines, bare and `judge: `-prefixed, then the answer, inside a one-second budget: the
+    framer scans complete lines in bulk and frames only possible protocol lines, so the answer stands."""
+    for line in (b"\\n", b"judge: diagnostic\\n"):
+        judge = [sys.executable, "-c", "import sys; sys.stdin.read(); sys.stderr.buffer.write(b'%s' * ((4 << 20) // %d)); "
+                 "sys.stderr.flush(); sys.stdout.write('{}')" % (line.decode(), len(line) - 1)]
+        got = m._run_judge(judge, b"", str(tmp_path), dict(os.environ), 1.0)
+        assert got is not None and got[1] == b"{}", line
 
 
 def test_a_timeout_only_call_shares_its_budget_with_the_fallback_note(tmp_path, monkeypatch):
@@ -858,6 +864,49 @@ def test_status_reads_the_approvals_once_and_streams_its_logs(tmp_path, monkeypa
     monkeypatch.setattr(m, "acting_record", lambda root=None: reads.append(1) or real(root))
     st = m.status(tmp_path)
     assert len(reads) == 1 and st["loop-detect"]["acted"] == 1
+
+
+def test_the_framer_frames_only_possible_protocol_lines(monkeypatch):
+    """Inside a read, only claim and cap lines reach _end(); `judge: ` diagnostics are skipped by the bulk scan, so
+    their cost does not depend on a Python step per line. The edge lines of each read are always framed."""
+    calls = []
+    real = m._TagLines._end
+    monkeypatch.setattr(m._TagLines, "_end", lambda self, by_lf: calls.append(1) or real(self, by_lf))
+    t = m._TagLines()
+    t.feed(b"x\n" + b"judge: diagnostic\n" * 10000 + b"judge: served by openai/gpt-6.2-astra (api)\n" + b"y\n")
+    t.close()
+    assert len(calls) <= 4 and t.result() == ("openai/gpt-6.2-astra", False), len(calls)
+
+
+def test_a_sigterm_during_the_post_exit_drain_ends_the_call_promptly(tmp_path):
+    """The judge exits while a bounded sleeper in its own session still holds stderr, so the post-exit drain runs; a
+    SIGTERM lands as it starts (at the group kill) and every read from then on returns data, as output that never
+    runs dry would. With most of a 60 s budget left, the drain leaves at once and the caller ends by SIGTERM."""
+    import signal as sig
+    script = tmp_path / "caller.py"
+    script.write_text(textwrap.dedent("""\
+        import os, signal, sys
+        sys.path.insert(0, %r)
+        import mechanics
+        draining = []
+        real_killpg, real_read = mechanics.os.killpg, mechanics.os.read
+        def killpg(pid, signo):
+            if not draining:                  # before the real call: the group may be gone, and that raises
+                draining.append(1)
+                os.kill(os.getpid(), signal.SIGTERM)
+            real_killpg(pid, signo)
+        def read(fd, n):
+            return b"judge: diagnostic\\n" * 64 if draining else real_read(fd, n)
+        mechanics.os.killpg, mechanics.os.read = killpg, read
+        judge = ["sh", "-c", "setsid timeout 8 sleep 8 >&2 & sleep 0.05; printf '{}'"]
+        mechanics._run_judge(judge, b"", %r, dict(os.environ), 60)
+        print("not terminated")
+        """ % (str(REPO / "scripts"), str(tmp_path))))
+    started = time.monotonic()
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=30,
+                          start_new_session=True)
+    assert done.returncode == -sig.SIGTERM and "not terminated" not in done.stdout, (done.returncode, done.stderr)
+    assert time.monotonic() - started < 4, "the recorded signal ended the drain"
 
 
 def test_a_tag_followed_by_many_prefixed_diagnostics_is_still_read(tmp_path, monkeypatch):
