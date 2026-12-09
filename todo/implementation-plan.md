@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1040 of 2909 sections complete (35%).** 123 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1041 of 2909 sections complete (35%).** 123 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -407,7 +407,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T11 §20` | The scripted integrator's shadow cycle                                                                                | none        |    46 |
 | [x]  | `D00 T12 §6`  | Spiral detector: closing review passes                                                                                | none        |     3 |
 | [ ]  | `D00 T12 §7`  | Spiral detector: heartbeat round and plan passes still owed                                                           | attended    |    13 |
-| [ ]  | `D00 T12 §8`  | Each judge use names its key and its providers                                                                        | none        |    16 |
+| [x]  | `D00 T12 §8`  | Each judge use names its key and its providers                                                                        | none        |    16 |
 | [x]  | `D00 T11 §26` | Shadow cycle: Git config isolation and rollback reporting                                                             | none        |    20 |
 | [x]  | `D00 T11 §27` | The lane bus serves an integrator checkout                                                                            | none        |    21 |
 | [x]  | `D00 T11 §28` | The integrator builds stamped live candidates                                                                         | none        |    31 |
@@ -425,7 +425,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [ ]  | `D00 T11 §37` | A handoff that changes an item count still carries its review chain                                                   | none        |     5 |
 | [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                                                   | none        |    40 |
 | [ ]  | `D00 T12 §10` | Spiral detector threshold: rebase, redesign and legacy stop handling                                                  | none        |     9 |
-| [ ]  | `D00 T12 §11` | Review follow-up: Each judge use names its key and its providers                                                      | none        |     2 |
+| [ ]  | `D00 T12 §11` | Review follow-up: Each judge use names its key and its providers                                                      | none        |     4 |
 | [ ]  | `D00 T14 §1`  | bosun-srv: Ubuntu Server install and tailnet join                                                                     | operator    |     5 |
 | [ ]  | `D00 T14 §2`  | bosun-srv: provisioning, zram and the toolchain                                                                       | none        |     7 |
 | [ ]  | `D00 T14 §3`  | conclave-srv: zram, toolchain and a memory fence around Conclave                                                      | operator    |     4 |

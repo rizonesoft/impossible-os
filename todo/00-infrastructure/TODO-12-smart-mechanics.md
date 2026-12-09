@@ -27,10 +27,10 @@ title: "TODO-12 -- Smart Mechanics"
 | ⭐  |   5   |   §5    | The spiral detector's threshold                                                                              | §3              |  [x]   |
 | ⭐  |   6   |   §6    | Spiral detector: closing review passes                                                                       | §3              |  [/]   |
 | ⭐  |   7   |   §7    | Spiral detector: heartbeat round and plan passes still owed                                                  | §6              |  [ ]   |
-| ⭐  |   8   |   §8    | Each judge use names its key and its providers                                                               | §2              |  [ ]   |
+| ⭐  |   8   |   §8    | Each judge use names its key and its providers                                                               | §2              |  [x]   |
 | ⭐  |   9   |   §9    | The smart exit sorts nit-picking well enough to act                                                          | §5              |  [ ]   |
 | ⭐  |  10   |   §10   | Spiral detector threshold: rebase, redesign and legacy stop handling -- 5 left when its review chain stopped | §5              |  [ ]   |
-| ⭐  |  11   |   §11   | Review follow-up: Each judge use names its key and its providers -- 2 left when its review chain stopped     | §8              |  [ ]   |
+| ⭐  |  11   |   §11   | Review follow-up: Each judge use names its key and its providers -- 2 closing-pass P1s, fixed, to review     | §8              |  [ ]   |
 
 Old TODO-08 numbers: §1 was §63, §2 was §76, §3 was §78, §4 was §80, §5 was §81, §6 was §84, §7 was §86, §8 was §95.
 
@@ -306,7 +306,7 @@ The judge stays in Conclave-SDK, shared by every repository (operator, 2026-12-0
 
 **Test checkpoint:** with a fake judge, a request carries the use's key and provider order, a cap refusal keeps the plain behaviour, and a use without a passing replay on a provider never acts on that provider's answer.
 
-**Notes:** Redesign of the judge tag framer (2026-12-09): rounds 3 to 5 each found a framing defect in the line reader the previous fix had added (excerpt order, CRLF, CR at EOF, `served bytes`), so `_TagLines` was replaced by one framer with stated rules (LF ends a line, a CR counts only before LF, the cap applies to the payload, a claim needs a token boundary) and a regression that feeds every case whole, at every split point and byte by byte.
+**Notes:** Redesign of the judge tag framer (2026-12-09): rounds 3 to 5 each found a framing defect in the line reader the previous fix had added (excerpt order, CRLF, CR at EOF, `served bytes`), so `_TagLines` was replaced by one framer with stated rules (LF ends a line, a CR counts only before LF, the cap applies to the payload, a claim needs a token boundary) and a regression that feeds every case whole, at every split point and byte by byte. Second redesign (2026-12-09, performance passes 5 to 9): each pass found another writer or reader that could block on a non-regular file at one of the module's own paths, so the per-writer fixes were replaced by `_append_now` (one non-blocking append, whole record to a regular file, at most PIPE_BUF to anything else) and `_read_regular` (opens without blocking, reads only a regular file), with one regression that puts a FIFO at every path.
 
 - [x] Carry the serving pair through to the action
   - P2, plan pass at `34c9137bc`, `scripts/mechanics.py:515-521`
@@ -338,6 +338,16 @@ The judge stays in Conclave-SDK, shared by every repository (operator, 2026-12-0
 
 - [x] A whole file is refused at every splitlines() boundary, not only CRLF
   - P2, reconciliation pass at `18460c95c`; `_whole_file` compares both sides split by `splitlines()` and joined with LF; form feed, VT, NEL and U+2028 in `test_a_whole_file_is_never_sent`
+
+> **Test runner:** `python3 -m pytest scripts/overnight/tests/test_mechanics.py scripts/overnight/tests/test_mechanics_uses.py scripts/overnight/tests/test_review_gates.py scripts/overnight/tests/test_three_pass_gate.py scripts/overnight/tests/test_review_spawn.py` (383 pass)
+
+> **Notes:**
+> - What shipped: each judge use carries its own key and provider order to the judge (`scripts/mechanics.py`); approvals are per pair, `ask()` sends only approved pairs once one is approved, and `decide(answer=)` rechecks the pair that served; the judge's stderr is framed by one `_TagLines` with stated rules, and the whole call honours one absolute deadline.
+> - How it integrates: replays settle pairs through `replay.py --record --provider`; the decision log names the serving pair on every call; no open in the module blocks on what sits at one of its paths (`_read_regular`, `_append_now`, `_replace_with`, `_record_lock`).
+> - Scope boundary: a storage stall during a small regular-file append is outside the deadline, as `ask()` documents; the judge itself (key storage, routing, daily cap) lives in Conclave-SDK.
+
+> **Verified:** 2026-12-09 | commit `b75fc346e` | 16/16 items | mechanics, mechanics-uses, review-gate, three-pass gate and review-spawn suites 383 passed at `b75fc346e`; every fix red-green checked against its parent commit
+> **Quality reviewed:** 2026-12-09 | Codex: plan 1, round 7, performance 11, completion 2, reconciliation 2 (23 passes: pass_cap 20 plus closing_cap 3) | the round chain was stopped by the spiral detector and its two open findings filed in [§11](#11-review-follow-up-each-judge-use-names-its-key-and-its-providers), both fixed here in `67834846d`; the last reconciliation on `060b29ac6` approves; the closing performance pass on it found the stamp and lock files still opened blocking, fixed for every open in the module in `b75fc346e` and filed at the cap in §11 for its review; every other finding fixed with a regression, except two rejected and documented in `ask()` (a regular-file append stalled by writeback; dropping an answer received in budget whose validation ends late); a `ci-wait.py` finding the performance passes raised about another section's code went to TODO-11 §21 | open, filed in [§11](#11-review-follow-up-each-judge-use-names-its-key-and-its-providers): the two closing-pass P1s, fixed in `b75fc346e` and awaiting that section's review
 
 ## 9. The smart exit sorts nit-picking well enough to act
 
@@ -536,14 +546,19 @@ Section 5 (The spiral detector's threshold) stopped its review chain (the spiral
 
 Section 8 (Each judge use names its key and its providers) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
-- [x] Timeout finalizes an unfinished serving claim
+- [ ] Timeout finalizes an unfinished serving claim
   - P2, round pass at `1bb3703f4`, `scripts/mechanics.py:537-539`
   - Recommendation: Finalize an unterminated line only when the reader observes stderr EOF. On timeout or output overflow, report the last completed claim. Test a partial line at timeout alongside the existing complete-line regression, and preserve genuine EOF handling.
-  - Fixed in `67834846d`: `_TagLines.close()` at stderr EOF, and `result()` finalizes the last line only after it; `test_a_timeout_mid_line_reports_the_last_whole_claim_and_a_near_cap_line_is_a_failure`
-- [x] A cap-tag prefix misclassifies an ordinary failure
+  - Fix in `67834846d`, ticked by this section's review: `_TagLines.close()` at stderr EOF, and `result()` finalizes the last line only after it; `test_a_timeout_mid_line_reports_the_last_whole_claim_and_a_near_cap_line_is_a_failure`
+- [ ] A cap-tag prefix misclassifies an ordinary failure
   - P2, round pass at `1bb3703f4`, `scripts/mechanics.py:60`
   - Recommendation: Require the cap phrase to end at the payload boundary or before the space introducing cap details. Add a negative framing case with `reached_at` and assert that the failed call is counted under `failed`.
-  - Fixed in `67834846d`: `CAPPED_RE` needs a space or the end after `reached`; the framer table has the `reached_at` case
+  - Fix in `67834846d`, ticked by this section's review: `CAPPED_RE` needs a space or the end after `reached`; the framer table has the `reached_at` case
+
+- [ ] Publishing the missing-judge stamp can hang fallback after notification succeeds
+  - P1, performance pass at `060b29ac6`; fix in `b75fc346e` (`_replace_with`); `test_no_writer_waits_on_a_fifo_at_its_lock_or_any_old_temporary_name`; ticked by this section's review
+- [ ] A readerless FIFO at the shared lock path hangs replay settlement
+  - P1, performance pass at `060b29ac6`; fix in `b75fc346e` (`_record_lock`); same regression; ticked by this section's review
 
 ---
 
