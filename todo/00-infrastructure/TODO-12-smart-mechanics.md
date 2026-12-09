@@ -30,6 +30,7 @@ title: "TODO-12 -- Smart Mechanics"
 | ⭐  |   8   |   §8    | Each judge use names its key and its providers                                                               | §2              |  [ ]   |
 | ⭐  |   9   |   §9    | The smart exit sorts nit-picking well enough to act                                                          | §5              |  [ ]   |
 | ⭐  |  10   |   §10   | Spiral detector threshold: rebase, redesign and legacy stop handling -- 5 left when its review chain stopped | §5              |  [ ]   |
+| ⭐  |  11   |   §11   | Review follow-up: Each judge use names its key and its providers -- 2 left when its review chain stopped     | §8              |  [ ]   |
 
 Old TODO-08 numbers: §1 was §63, §2 was §76, §3 was §78, §4 was §80, §5 was §81, §6 was §84, §7 was §86, §8 was §95.
 
@@ -509,6 +510,25 @@ Section 5 (The spiral detector's threshold) stopped its review chain (the spiral
   - P2, performance pass at `f38fb8cef`, `scripts/review_gates.py:767-772`
 - [ ] Stop filing wires and syncs the plan once when a section has both a lifted and a holding stop
   - P2, performance pass at `f38fb8cef`, `scripts/review_spawn.py:811-817`
+
+---
+
+## 11. Review follow-up: Each judge use names its key and its providers
+
+> **Spawned-by:** section 8 (review)
+
+> **User impact:** Timeout finalizes an unfinished serving claim, and the other findings below, stay in the shipped code until this section lands.
+
+Section 8 (Each judge use names its key and its providers) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [x] Timeout finalizes an unfinished serving claim
+  - P2, round pass at `1bb3703f4`, `scripts/mechanics.py:537-539`
+  - Recommendation: Finalize an unterminated line only when the reader observes stderr EOF. On timeout or output overflow, report the last completed claim. Test a partial line at timeout alongside the existing complete-line regression, and preserve genuine EOF handling.
+  - Fixed in `67834846d`: `_TagLines.close()` at stderr EOF, and `result()` finalizes the last line only after it; `test_a_timeout_mid_line_reports_the_last_whole_claim_and_a_near_cap_line_is_a_failure`
+- [x] A cap-tag prefix misclassifies an ordinary failure
+  - P2, round pass at `1bb3703f4`, `scripts/mechanics.py:60`
+  - Recommendation: Require the cap phrase to end at the payload boundary or before the space introducing cap details. Add a negative framing case with `reached_at` and assert that the failed call is counted under `failed`.
+  - Fixed in `67834846d`: `CAPPED_RE` needs a space or the end after `reached`; the framer table has the `reached_at` case
 
 ---
 
