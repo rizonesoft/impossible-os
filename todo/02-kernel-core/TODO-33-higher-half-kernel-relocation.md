@@ -320,18 +320,21 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
 - [ ] Every CPU proves its tables high: BSP and each AP read back GDTR, IDTR and the TSS base (`sgdt`/`sidt`, TR descriptor) and halt naming the CPU if any is below `MM_KERNEL_IMAGE_BASE`; the `gdt.h` SYSRET asserts still hold
 - [ ] `GS_BASE` is `&cpu_data[n]` (image VA) on every CPU before its first interrupt, checked by readback; the item no longer claims `KERNEL_GS_BASE`, which holds the user TEB; stale "allocated from PMM" comments corrected
 - [ ] One kernel stack allocator (`kstack_alloc`/`kstack_free`): physical pages + guard below, used at the HHDM address; every producer that builds or publishes an RSP takes its stack from it
-  - Inventory by RSP publication: BSP entry, BSP and AP IST (DF/NMI/MCE), each AP's kernel stack, `task_create_user` and `task_fork` kernel stacks, `thread_create` (its variable size), uthread and pending exec stacks, each with its rollback and free path
+  - Inventory by RSP publication: BSP entry, BSP and AP IST (DF/NMI/MCE), each AP's kernel stack, `task_create` (its initial interrupt frame and saved RSP), `task_create_user` and `task_fork` kernel stacks, `thread_create` (its variable size), uthread and pending exec stacks, each with its rollback and free path
   - TSS `rsp0`/IST slots, `cpu_data[].rsp0` and the trampoline record hold high addresses; `bsp_entry_stack_*` and `idt_df_guard_reason()` compare high addresses and name an IST guard exactly
 - [ ] The guard is the HHDM leaf only, split in the shared upper-half tables every root uses; an acknowledged TLB shootdown runs before the stack is handed out
   - The identity alias is left alone: no stack is used through it, and section 5 retires it everywhere
 - [ ] Guard release restores the HHDM leaf, retires the registration, then frees to PMM; one slot per stack
   - One `_Static_assert` covers CPU stacks, task, thread, uthread and exec stacks and the fixed guards against `VMM_MAX_GUARD_PAGES`, replacing the task-only one
 - [ ] One bootstrap root for the boot, built in `smp_init`, never freed, below 4 GiB: upper half shared with the kernel root, envelope pages identity-mapped; the kernel root carries no envelope; every AP and CPU online loads it
-  - The AP claims its record by live APIC ID (as today), switches to the kernel root in `ap_entry` and acks from high code; on timeout the record is revoked, so a late AP's claim is refused and it parks in the trampoline
-- [ ] The BSP reaches the envelope only through the HHDM: the loader retains the envelope frames in the HHDM like its other boot structures, and `smp_init` verifies the leaves before its first record clear, single-CPU path included
+  - The AP claims its record by live APIC ID (as today), switches to the kernel root in `ap_entry` and acks from high code
+  - Timeout, revoke won: the AP never claimed, so its stack, TSS and IST are freed and a late claim parks it. Revoke lost (claimed, stalled): they stay allocated and the READY/ABANDONED arbitration parks it unpublished
+- [ ] The loader claims the envelope frames with `AllocateAddress` and retains them in the HHDM; the kernel reaches them only there, after `smp_init` checks the claim flag and the leaves, single-CPU path included
+  - Claim refused (firmware owns a frame): the kernel never touches the envelope, logs why and boots on the BSP alone
 - [ ] AP path markers: each AP writes port-0x80 codes (new `0xD2xx` range in `boot_init.h`) at trampoline long mode, high RSP loaded and `ap_entry`; the BSP logs one line per AP with its high RSP, GS_BASE and IST base
 - [ ] Tests: tables, GS_BASE and every stack high on each online CPU; a guard at a high stack VA labelled and refused from a CPU that warmed the translation first; release restores the aliases
-  - `test_ap_bringup.c` reads the envelope through the HHDM and asserts the kernel root has no envelope leaves; a late AP (delay before its claim, past the timeout) parks and the boot goes on
+  - `test_ap_bringup.c` reads the envelope through the HHDM and asserts the kernel root has no envelope leaves; a kernel task from `task_create` runs on a high stack
+  - Late AP before its claim, and AP stalled right after its claim, each past the timeout: both park unpublished, the second keeps its stack; an occupied-envelope boot runs on the BSP alone
   - Smoke legs check every AP line is high
 - [ ] Commit: `"boot: descriptor tables + per-CPU + AP startup in the higher half"`
 
@@ -342,7 +345,7 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
 - [x] A timed-out AP can still be executing the page scheduled for removal
   - P1, plan pass at `ea3843b60`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:328-329`
   - Recommendation: Define the event that proves a target can no longer fetch low instructions. Keep an outstanding attempt's low mapping in a private bootstrap root until the AP acknowledges from high code or is verifiably quiescent. Specify when its record and root can be reused on a later online attempt. Test a delay across CR0.PG and the BSP timeout.
-  - Answered in the plan (second revision): the envelope lives in a per-attempt bootstrap root freed only by the high-code ack; a timed-out slot is quarantined.
+  - Answered in the plan (second revision): the envelope lives in a per-attempt bootstrap root freed only by the high-code ack; a timed-out slot is quarantined. Superseded in the third revision: one bootstrap root per boot, never freed.
 - [x] Converting the existing guard sites leaves heap-backed kernel stacks low
   - P1, plan pass at `ea3843b60`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:325-327`
   - Recommendation: Inventory stack producers by where they construct or publish RSP. Include all three heap-backed allocations, their rollback and free paths, and kthread_create's variable stack size. Exercise a kernel thread and a newly created user task through scheduling and teardown with their low aliases absent.
@@ -380,6 +383,19 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
   - P2, plan pass at `6a3809a86`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:325-326`
   - Recommendation: Serialize release with teardown and restore only recorded aliases still required by the active mapping policy. Test a stack held across teardown, then free and reuse its guard frame. Verify that its HHDM alias works and its low alias stays absent.
   - Answered in the plan (third revision): release restores only the HHDM leaf; nothing restores an identity alias.
+
+- [x] Claim the physical envelope before mapping or clearing it
+  - P1, plan pass at `bd753e3ab`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:331`
+  - Recommendation: Require the loader to claim both envelope pages before retaining their HHDM mappings. Specify a refusal path that performs no envelope access, and exercise it with an occupied frame.
+  - Answered in the plan (fourth revision): the loader claims the frames with `AllocateAddress`; refused means no envelope access and a BSP-only boot.
+- [x] Preserve a claimed AP's stack and TSS across timeout
+  - P1, plan pass at `bd753e3ab`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:329-330`
+  - Recommendation: Specify both revoke outcomes. On TAKEN, preserve the stack, TSS and IST allocations and use the existing READY/ABANDONED arbitration. Test a pause immediately after the successful claim, resume after timeout, and verify that the AP parks without publishing online. Mark the per-attempt root lifetime at line 345 as superseded.
+  - Answered in the plan (fourth revision): both revoke outcomes specified; a lost revoke keeps the stack, TSS and IST and parks the AP through READY/ABANDONED.
+- [x] Include task_create in the RSP producer inventory
+  - P1, plan pass at `bd753e3ab`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:322-324`
+  - Recommendation: Add task_create explicitly, including its initial interrupt frame, saved RSP, allocation rollback and teardown. Exercise a kernel task created through this entry point with its low stack alias absent.
+  - Answered in the plan (fourth revision): `task_create` is in the inventory with its frame, saved RSP, rollback and teardown.
 
 ---
 
