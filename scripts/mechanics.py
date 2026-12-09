@@ -27,6 +27,7 @@ carry, and `ask()` refuses a request whose excerpt is a whole file of the reposi
 """
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -119,6 +120,39 @@ def _read_regular(path) -> bytes:
             if not chunk:
                 return b"".join(chunks)
             chunks.append(chunk)
+    finally:
+        os.close(fd)
+
+
+def _replace_with(target, data: bytes) -> None:
+    """Write data to target by replacing it: a new file made with O_EXCL in target's directory (mkstemp, so no
+    existing path, FIFO or link, is ever opened), written through its own descriptor, then renamed over target."""
+    import tempfile
+    target = Path(target)
+    fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".part", dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass                   # fail-direction: nothing to remove
+        raise
+
+
+@contextlib.contextmanager
+def _record_lock(path):
+    """The acting record's exclusive lock, on a lock file opened without blocking: anything but a regular file at
+    the lock path (a FIFO, a device) fails at once instead of waiting before the lock is ever taken."""
+    lock = path.with_suffix(".json.lock")
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC, 0o644)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"{lock}: not a regular file")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
     finally:
         os.close(fd)
 
@@ -277,19 +311,11 @@ def _judge_missing(judge: str, root=None, deadline: float | None = None) -> None
         return
     if deadline is not None and deadline <= time.monotonic():
         return                     # the note used the rest: unstamped, a later call sends it again (loses nothing)
-    # A new regular file renamed over the path, so whatever is at the path is never opened.
-    part = stamp.with_name(f"{stamp.name}.{os.getpid()}.part")
     try:
         stamp.parent.mkdir(parents=True, exist_ok=True)
-        part.write_text(json.dumps({"judge": judge, "at": now}), encoding="utf-8")
-        os.replace(part, stamp)
+        _replace_with(stamp, json.dumps({"judge": judge, "at": now}).encode("utf-8"))
     except OSError:
         pass                       # fail-direction: an unwritten stamp sends the note again, which loses nothing
-    finally:
-        try:
-            part.unlink()          # gone after a replace; left only by a failed write
-        except OSError:
-            pass                   # fail-direction: nothing to remove
 
 
 TELL_ARGV = ["helio", "tell", "impossible/main"]   # `helio tell <to> <subject> < body`: a heads-up
@@ -754,20 +780,16 @@ def acts_on(use: str, answer, root=None) -> bool:
 def _update_record(root, change) -> None:
     """Apply change(data) to .conclave/mechanics.json under its lock: the read, the change and the replace happen
     as one step, so concurrent writers never lose each other's entries."""
-    import fcntl
     path = _root(root) / MECHANICS_JSON
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path.with_suffix(".json.lock"), "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with _record_lock(path):
         try:
             data = json.loads(_read_regular(path).decode("utf-8"))   # a non-regular record fails at once
         except FileNotFoundError:
             data = {}
         if change(data) is False:
             return
-        tmp = path.with_suffix(".json.tmp%d" % os.getpid())
-        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
+        _replace_with(path, (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8"))
 
 
 def record_replay(use: str, evidence: str, at: str, root=None) -> None:
@@ -823,12 +845,9 @@ def settle_replay(use: str, passed: bool, evidence_path, text: str, at: str, roo
     path.parent.mkdir(parents=True, exist_ok=True)
 
     def replace(target, body):
-        tmp = target.with_suffix(".tmp%d" % os.getpid())
-        tmp.write_text(body, encoding="utf-8")
-        os.replace(tmp, target)
+        _replace_with(target, body.encode("utf-8"))
 
-    with open(path.with_suffix(".json.lock"), "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with _record_lock(path):
         try:
             data = json.loads(_read_regular(path).decode("utf-8"))   # a non-regular record fails at once
         except FileNotFoundError:

@@ -217,6 +217,41 @@ def test_recording_against_a_fifo_record_fails_at_once_and_releases_the_lock(tmp
     assert outcomes == ["refused", "refused"], outcomes
 
 
+def test_no_writer_waits_on_a_fifo_at_its_lock_or_any_old_temporary_name(tmp_path, monkeypatch):
+    """The class behind the stamp and lock findings: a FIFO at the record's lock path makes both recorders fail at
+    once, and FIFOs at every predictable temporary name (the stamp's and the record's old pid-named parts) are never
+    opened, because replacements are created with O_EXCL; the missing-judge stamp still lands."""
+    record = tmp_path / m.MECHANICS_JSON
+    record.parent.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(record.with_suffix(".json.lock"))
+    stamp = tmp_path / m.MISSING_STAMP
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    for name in (f"{stamp.name}.{os.getpid()}.part", f"{record.stem}.json.tmp{os.getpid()}"):
+        os.mkfifo(stamp.parent / name if name.startswith(stamp.name) else record.parent / name)
+    monkeypatch.setattr(m, "_tell_operator", lambda line, timeout=20: True)
+    monkeypatch.setenv("CONCLAVE_JUDGE", str(tmp_path / "moved" / "judge.py"))
+    outcomes = []
+
+    def run():
+        for call in (lambda: m.record_replay("loop-detect", "e.json", "t", root=tmp_path),
+                     lambda: m.settle_replay("loop-detect", False, tmp_path / "ev.json", "{}", "t", root=tmp_path)):
+            try:
+                call()
+                outcomes.append("returned")
+            except OSError:
+                outcomes.append("refused")
+        outcomes.append(ask(tmp_path))
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(5)
+    assert outcomes == ["refused", "refused", None], outcomes
+    assert json.loads(stamp.read_text())["judge"].endswith("judge.py")
+    os.unlink(record.with_suffix(".json.lock"))
+    m.record_replay("loop-detect", "e.json", "t", root=tmp_path)      # with the lock path clear, recording works
+    assert m.acting_record(tmp_path)["loop-detect"]["replay"] == "passed"
+
+
 def test_a_directory_at_a_log_path_is_skipped_without_a_leak(tmp_path):
     """status() checks the raw descriptor before making a stream of it: a directory log is skipped, another log
     still counts, and no descriptor is left open."""
