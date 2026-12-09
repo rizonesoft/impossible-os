@@ -31,6 +31,7 @@ import fcntl
 import json
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -183,14 +184,38 @@ MISSING_STAMP = ".claude/state/mechanics-judge-missing.json"
 MISSING_EVERY = 24 * 3600     # seconds between two notes about the same missing judge
 
 
+def _say_without_blocking(line: str) -> None:
+    """Write one diagnostic line to stderr only if it can go now: a caller whose stderr reader has stalled (a full
+    pipe) is never held by a note. The descriptor's flags are left as they are (O_NONBLOCK belongs to the open file,
+    which the caller shares), so writability is asked of poll(): on a pipe, POLLOUT means a free buffer page, and a
+    write no longer than PIPE_BUF into it never blocks. Longer lines are cut to fit."""
+    data = line.encode("utf-8", "replace")[:select.PIPE_BUF]
+    try:
+        fd = sys.stderr.fileno()                    # no flush: a flush is itself a write that can block
+    except (AttributeError, OSError, ValueError):
+        try:
+            sys.stderr.write(line)                  # an in-memory stream (no descriptor) never blocks
+        except (AttributeError, OSError, ValueError):  # fail-direction: no usable stderr means no note
+            pass
+        return
+    try:
+        poller = select.poll()
+        poller.register(fd, select.POLLOUT)
+        if poller.poll(0):
+            os.write(fd, data)
+    except (AttributeError, OSError, ValueError):  # fail-direction: no usable stderr means no note, never a wait
+        pass
+
+
 def _judge_missing(judge: str, root=None, deadline: float | None = None) -> None:
     """A judge that is configured but not there is a broken setting, not "off": every use silently falls back
     (2026-12-06 to 2026-12-08, after Conclave-SDK moved the judge into its private overlay). Say so on stderr
     each call, and tell the operator once a day per path. The note shares the caller's budget: with none left it
     is neither sent nor stamped, and a note helio did not take (a timeout, an error) is not stamped either, so a
     later call sends it."""
-    print(f"mechanics: the configured judge {judge} does not exist; every use keeps its plain behaviour until "
-          f"{LOCAL_TOML} (or CONCLAVE_JUDGE) names the judge again", file=sys.stderr)
+    if deadline is None or deadline > time.monotonic():
+        _say_without_blocking(f"mechanics: the configured judge {judge} does not exist; every use keeps its plain "
+                              f"behaviour until {LOCAL_TOML} (or CONCLAVE_JUDGE) names the judge again\n")
     stamp = _root(root) / MISSING_STAMP
     now = time.time()
     try:

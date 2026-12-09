@@ -138,6 +138,36 @@ def test_a_configured_judge_that_is_missing_is_reported_not_read_as_off(tmp_path
     assert len(told) == 2 and other in told[1]
 
 
+def test_a_full_stderr_never_holds_the_missing_judge_fallback(tmp_path):
+    """The caller's stderr is a pipe that is full and never read: the missing-judge line is written only if it can
+    go at once, so ask() returns its plain fallback instead of waiting for a reader that never comes."""
+    script = tmp_path / "caller.py"
+    script.write_text(textwrap.dedent("""\
+        import fcntl, os, sys, time
+        sys.path.insert(0, %r)
+        import mechanics
+        r, w = os.pipe()
+        flags = fcntl.fcntl(w, fcntl.F_GETFL)
+        fcntl.fcntl(w, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+        try:
+            while True:
+                os.write(w, b"x" * 4096)
+        except BlockingIOError:
+            pass
+        fcntl.fcntl(w, fcntl.F_SETFL, flags)          # blocking again, as a caller's stderr normally is
+        os.dup2(w, 2)
+        mechanics._tell_operator = lambda line, timeout=20: True
+        os.environ["CONCLAVE_JUDGE"] = %r
+        started = time.monotonic()
+        got = mechanics.ask("loop-detect", "q", [mechanics.excerpt("e", "x")],
+                            {"type": "object", "properties": {"verdict": {"type": "string"}}}, root=%r, timeout=2)
+        print("returned", got, round(time.monotonic() - started, 2), flush=True)
+        """ % (str(REPO / "scripts"), str(tmp_path / "moved" / "judge.py"), str(tmp_path))))
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=20,
+                          start_new_session=True)
+    assert done.stdout.startswith("returned None"), (done.returncode, done.stdout, done.stderr[-300:])
+
+
 def test_the_missing_judge_note_stays_inside_the_callers_deadline(tmp_path, monkeypatch):
     """A gate with under a second left must not wait the note's 20 s: the note gets what is left of the caller's
     budget, and with none left it is not sent and not stamped, so a later call still sends it."""
