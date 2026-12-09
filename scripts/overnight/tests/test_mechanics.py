@@ -818,6 +818,48 @@ def test_the_tag_framer_reads_the_same_however_the_stream_is_split():
     assert t.result() == ("openai/gpt-6.2-astra", False)
 
 
+def test_short_diagnostic_lines_cost_no_more_than_one_long_one(tmp_path):
+    """4 MiB of empty diagnostic lines and then the answer, inside a one-second budget: the framer scans complete
+    lines in bulk, so the answer stands (framing each LF in Python took the whole budget)."""
+    judge = [sys.executable, "-c", "import sys; sys.stdin.read(); sys.stderr.buffer.write(b'\\n' * (4 << 20)); "
+             "sys.stderr.flush(); sys.stdout.write('{}')"]
+    got = m._run_judge(judge, b"", str(tmp_path), dict(os.environ), 1.0)
+    assert got is not None and got[1] == b"{}"
+
+
+def test_a_timeout_only_call_shares_its_budget_with_the_fallback_note(tmp_path, monkeypatch):
+    """No absolute deadline, a 1.5 s timeout, and a judge that answers on the fallback (exit 3) after about 1.2 s:
+    the note gets only what is left of the 1.5 s, never a fresh 20 s."""
+    root = setup(tmp_path, 'time.sleep(1.2); print(json.dumps({"verdict": "no"})); '
+                           'sys.stderr.write("judge: switched\\n"); sys.exit(3)', monkeypatch)
+    budgets = []
+    monkeypatch.setattr(m, "_tell_operator", lambda line, timeout=20: budgets.append(timeout) or True)
+    assert m.ask("loop-detect", "q", [m.excerpt("e", "x")], SCHEMA, root=root, timeout=1.5) == {"verdict": "no"}
+    assert budgets and all(b < 0.5 for b in budgets)
+
+
+def test_the_drain_after_exit_stops_at_the_deadline(tmp_path):
+    """The judge exits at once while a writer in its own session keeps refilling stderr: the drain stops at the
+    budget instead of reading for as long as the writer runs. The writer is bounded (`timeout 5`) and dies of
+    SIGPIPE once the pipe is closed."""
+    judge = ["sh", "-c", "setsid timeout 5 yes >&2 & sleep 0.05; printf '{}'"]
+    started = time.monotonic()
+    m._run_judge(judge, b"", str(tmp_path), dict(os.environ), 0.5)
+    assert time.monotonic() - started < 2.0
+
+
+def test_status_reads_the_approvals_once_and_streams_its_logs(tmp_path, monkeypatch):
+    """One approval snapshot serves every use's flag, and the log is counted row by row (a row that is not an object
+    is skipped, not fatal)."""
+    (tmp_path / m.REPORT_LOG).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / m.REPORT_LOG).write_text('[1]\n{"use": "loop-detect", "acted": true, "at": "t"}\n')
+    reads = []
+    real = m.acting_record
+    monkeypatch.setattr(m, "acting_record", lambda root=None: reads.append(1) or real(root))
+    st = m.status(tmp_path)
+    assert len(reads) == 1 and st["loop-detect"]["acted"] == 1
+
+
 def test_a_tag_followed_by_many_prefixed_diagnostics_is_still_read(tmp_path, monkeypatch):
     body = ('sys.stderr.write("w" * 5000 + "\\n")\n'
             'sys.stderr.write("judge: served by anthropic/claude-sonnet-5-5 (api)\\n")\n'

@@ -243,6 +243,7 @@ class _TagLines:
     - A cap line is the cap phrase followed by a space or nothing (`reached_at` is a diagnostic), when it fits."""
     LINE_MAX = 512
     CLAIM_RE = re.compile(rb"judge: served by(?: |$)")
+    JUDGE_LINE_RE = re.compile(rb"^judge: [^\n]*", re.M)
 
     def __init__(self):
         self.kinds = {}                          # "served" -> last claim's payload (b"" unknown); "capped" -> line
@@ -269,17 +270,34 @@ class _TagLines:
             self.kinds["capped"] = payload
         self._start()
 
+    def _take(self, part: bytes) -> None:
+        """Add bytes of the current line (no LF in them)."""
+        if part:
+            room = self.LINE_MAX + 1 - len(self.head)
+            if room > 0:
+                self.head += part[:room]
+            self.n += len(part)
+            self.last = part[-1:]
+
     def feed(self, chunk: bytes) -> None:
-        parts = chunk.split(b"\n")
-        for i, part in enumerate(parts):
-            if part:
-                room = self.LINE_MAX + 1 - len(self.head)
-                if room > 0:
-                    self.head += part[:room]
-                self.n += len(part)
-                self.last = part[-1:]
-            if i < len(parts) - 1:               # an LF ends the line
+        """Only the line a read starts inside and the line it ends inside are framed byte by byte. The complete
+        lines between them are scanned in C for `judge: ` lines alone: no other line can be a claim or a cap line,
+        so skipping them is the same result at a cost that does not grow with how many diagnostic lines there are."""
+        first = chunk.find(b"\n")
+        if first < 0:
+            self._take(chunk)
+            return
+        self._take(chunk[:first])
+        self._end(by_lf=True)
+        last = chunk.rfind(b"\n")
+        if last > first:
+            middle = chunk[first + 1:last + 1]          # complete lines, each ending in LF
+            for found in self.JUDGE_LINE_RE.finditer(middle):
+                start, stop = found.span()              # stop is the LF's index
+                self.head = bytearray(middle[start:min(stop, start + self.LINE_MAX + 1)])
+                self.n, self.last = stop - start, middle[stop - 1:stop]
                 self._end(by_lf=True)
+        self._take(chunk[last + 1:])
 
     def result(self) -> tuple[str, bool]:
         """(the pair the last serving claim names or "", whether a cap line came), read only from protocol lines,
@@ -408,7 +426,7 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadli
                 for key in list(sel.get_map().values()):
                     if key.fileobj is proc.stdin or key.fileobj == exit_fd:
                         continue
-                    while True:
+                    while time.monotonic() <= end:    # past the budget, stop draining: the result is late anyway
                         try:
                             chunk = os.read(key.fileobj.fileno(), 65536)
                         except (BlockingIOError, OSError):
@@ -507,6 +525,10 @@ def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeou
     judge adds one line to the decision log: served (with the pair), capped (the judge's daily spend cap) or
     failed. An approved-shape answer whose pair is no longer approved when it returns is dropped (unapproved).
     `log_as` counts the call under another use than the one asked (a use deciding on another use's request)."""
+    # One absolute end for the whole call: the judge, its fallback note and the missing-judge note all share it,
+    # so a caller that passes only a relative timeout is never held past it.
+    end = time.monotonic() + timeout
+    deadline = end if deadline is None else min(deadline, end)
     why = check_request(use, question, evidence, schema, root)
     if why:
         raise ValueError("mechanics request refused: " + why)
@@ -577,39 +599,39 @@ def acting_record(root=None) -> dict:
     return uses if isinstance(uses, dict) else {}
 
 
-def _entry(use: str, root=None) -> dict:
-    entry = acting_record(root).get(use)
+def _entry(use: str, root=None, record=None) -> dict:
+    entry = (acting_record(root) if record is None else record).get(use)
     return entry if isinstance(entry, dict) else {}
 
 
-def default_approved(use: str, root=None) -> bool:
+def default_approved(use: str, root=None, record=None) -> bool:
     """True when the use's replay in the judge's default shape is recorded as passed."""
-    entry = _entry(use, root)
+    entry = _entry(use, root, record)
     return entry.get("replay") == "passed" and bool(entry.get("evidence"))
 
 
-def approved_pairs(use: str, root=None) -> set:
+def approved_pairs(use: str, root=None, record=None) -> set:
     """The provider/model pairs the use's pinned replays passed on, each with its evidence."""
-    pairs = _entry(use, root).get("pairs")
+    pairs = _entry(use, root, record).get("pairs")
     if not isinstance(pairs, dict):
         return set()
     return {name for name, rec in pairs.items() if isinstance(rec, dict) and rec.get("evidence")}
 
 
-def current_pairs(use: str, root=None) -> set:
+def current_pairs(use: str, root=None, record=None) -> set:
     """The approved pairs that are on the use's route now: a pair a replay passed but the route has since dropped
     never serves the use."""
     order = route(use)[1] or ()
-    return approved_pairs(use, root) & {pair_name(*pm) for pm in order}
+    return approved_pairs(use, root, record) & {pair_name(*pm) for pm in order}
 
 
-def may_act(use: str, root=None) -> bool:
+def may_act(use: str, root=None, record=None) -> bool:
     """True only when the use's replay is recorded as passed in the shape it asks in: a routed use on at least one
     pair of its route, a use without a route in the judge's default shape."""
     order = route(use)[1]
     if order is None:
-        return default_approved(use, root)
-    return bool(current_pairs(use, root))
+        return default_approved(use, root, record)
+    return bool(current_pairs(use, root, record))
 
 
 def acts_on(use: str, answer, root=None) -> bool:
@@ -759,29 +781,36 @@ def decide(use: str, action: str, detail=None, root=None, log=None, answer=None)
 
 def status(root=None, extra_logs=()) -> dict:
     """{use: {"acts": bool, "acted": n, "report_only": n, "last": time}} from the acting record and the logs."""
-    out = {u: {"acts": may_act(u, root), "acted": 0, "report_only": 0, "last": None} for u in USES}
+    record = acting_record(root)                 # one snapshot for every use's flag
+    out = {u: {"acts": may_act(u, root, record), "acted": 0, "report_only": 0, "last": None} for u in USES}
     for path in [_root(root) / REPORT_LOG, *extra_logs]:
         try:
-            lines = Path(path).read_text(encoding="utf-8").splitlines()
+            handle = open(path, encoding="utf-8")
         except OSError:
             continue
-        for line in lines:
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            u = out.get(e.get("use"))
-            if u is None:
-                continue
-            if "judge" in e:
-                # A judge call, not a decision: counted per outcome and pair, never as acted or report-only.
-                tally = u.setdefault("judge", {})
-                name = "%s %s" % (e["judge"], e.get("served_by") or "-")
-                tally[name] = tally.get(name, 0) + 1
-                continue
-            u["acted" if e.get("acted") else "report_only"] += 1
-            u["last"] = max(filter(None, [u["last"], e.get("at")]), default=None)
+        with handle:                             # streamed: memory stays one row, however long the log grows
+            for line in handle:
+                _count(out, line)
     return out
+
+
+def _count(out: dict, line: str) -> None:
+    """Count one log row into status()'s table."""
+    try:
+        e = json.loads(line)
+    except ValueError:
+        return
+    u = out.get(e.get("use")) if isinstance(e, dict) else None
+    if u is None:
+        return
+    if "judge" in e:
+        # A judge call, not a decision: counted per outcome and pair, never as acted or report-only.
+        tally = u.setdefault("judge", {})
+        name = "%s %s" % (e["judge"], e.get("served_by") or "-")
+        tally[name] = tally.get(name, 0) + 1
+        return
+    u["acted" if e.get("acted") else "report_only"] += 1
+    u["last"] = max(filter(None, [u["last"], e.get("at")]), default=None)
 
 
 if __name__ == "__main__":
