@@ -4366,7 +4366,11 @@ def test_claim_next_stops_the_planner_and_its_graph_build_at_one_deadline(tmp_pa
         bus._load_ready_candidates(repo, None)
     child = int(build_pid.read_text())
     for _ in range(100):
-        if not Path(f"/proc/{child}").exists() or Path(f"/proc/{child}/stat").read_text().rsplit(") ", 1)[1][0] == "Z":
+        try:   # one read: the child can be reaped between an exists() check and the read, which also means gone
+            gone = Path(f"/proc/{child}/stat").read_text().rsplit(") ", 1)[1][0] == "Z"
+        except FileNotFoundError:
+            gone = True
+        if gone:
             break
         time.sleep(0.02)
     else:
