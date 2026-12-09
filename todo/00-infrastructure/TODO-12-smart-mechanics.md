@@ -324,6 +324,11 @@ The judge stays in Conclave-SDK, shared by every repository (operator, 2026-12-0
   - P2, plan pass at `34c9137bc`, `scripts/mechanics.py:354-359`
   - Fixed: the note gets what is left of the caller's budget and is neither sent nor stamped when none is left (in the machinery commit beside this section)
 
+- [x] A deeply nested judge answer is a failed call, not a crash in the park scan
+  - P1, completion pass at `6f552f68d`; `_read_answer` treats RecursionError as a broken answer; `test_a_deeply_nested_answer_is_a_failed_call_not_a_crash`
+- [x] Section 11's user-impact line says section 8 fixed both framing defects in `67834846d`
+  - P3, completion pass at `6f552f68d`
+
 ## 9. The smart exit sorts nit-picking well enough to act
 
 > **Spawned-by:** section 5 (split)
@@ -517,7 +522,7 @@ Section 5 (The spiral detector's threshold) stopped its review chain (the spiral
 
 > **Spawned-by:** section 8 (review)
 
-> **User impact:** Timeout finalizes an unfinished serving claim, and the other findings below, stay in the shipped code until this section lands.
+> **User impact:** Filed when section 8's chain stopped with two framing defects open (a timeout finalizing an unfinished serving claim, a cap-tag prefix misread as a cap); section 8 fixed both in `67834846d` before it shipped.
 
 Section 8 (Each judge use names its key and its providers) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 

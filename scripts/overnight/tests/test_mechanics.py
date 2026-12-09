@@ -117,6 +117,16 @@ def test_the_fallback_note_shares_the_callers_budget(tmp_path, monkeypatch):
     assert told == []
 
 
+def test_a_deeply_nested_answer_is_a_failed_call_not_a_crash(tmp_path, monkeypatch):
+    """JSON nested past the decoder's limit, still under OUTPUT_LIMIT, is a broken answer: ask() returns None and
+    logs one failed call naming the pair that served it, instead of raising out of every caller (the park scan)."""
+    root = setup(tmp_path, 'sys.stderr.write("judge: served by %s (api)\\n")\nprint("[" * 200000 + "]" * 200000)'
+                 % SONNET, monkeypatch)
+    assert ask(root) is None
+    rows = [json.loads(x) for x in (tmp_path / m.REPORT_LOG).read_text().splitlines()]
+    assert [(r["judge"], r["served_by"]) for r in rows] == [("failed", SONNET)]
+
+
 def test_no_judge_path_means_off(tmp_path, monkeypatch):
     monkeypatch.delenv("CONCLAVE_JUDGE", raising=False)
     assert m.judge_path(tmp_path, environ={}) == ""

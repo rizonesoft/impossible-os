@@ -577,7 +577,7 @@ def _read_answer(rc, data: bytes, schema: dict, accept):
         return None                       # more than any answer: never read a prefix as the answer
     try:
         answer = json.loads(data.decode("utf-8"))  # strict: a byte that is not UTF-8 is a broken answer
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):   # nesting past the decoder's limit is broken too
         return None
     if not isinstance(answer, dict) or not _schema_ok(answer, schema):
         return None
