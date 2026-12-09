@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1040 of 2908 sections complete (35%).** 123 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1040 of 2909 sections complete (35%).** 123 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -67,7 +67,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D08 T17 §27` | Host Captures                                                                                                         | operator    |     3 |
 | [x]  | `D08 T17 §8`  | Shell Surfaces Inventory: Desktop, Taskbar, Start and Flyouts                                                         | operator    |     9 |
 | [x]  | `D08 T17 §9`  | Shell Surfaces Inventory: Windows, Session Screens and Overlays                                                       | bare-metal  |    10 |
-| [ ]  | `D08 T17 §10` | Settings Inventory: Frame, System, Devices, Network and Personalization                                               | none        |     7 |
+| [ ]  | `D08 T17 §10` | Settings Inventory: Frame, System, Devices, Network and Personalization                                               | none        |    48 |
 | [ ]  | `D08 T17 §11` | Settings Inventory: Apps, Accounts, Language, Gaming, Accessibility, Privacy and Update                               | none        |     8 |
 | [ ]  | `D08 T17 §12` | File Explorer and Common Dialogs Inventory                                                                            | none        |     7 |
 | [ ]  | `D08 T17 §13` | Control Panel, System Tools and Inbox Apps Inventory                                                                  | none        |    10 |
@@ -2239,6 +2239,7 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [ ]  | `D08 T17 §29` | Host Captures: GPU Preferences and the Radio Flyouts                    | operator |     6 |
 | [ ]  | `D08 T17 §30` | Take turns with the SDK's test machine                                  | none     |     7 |
 | [ ]  | `D08 T17 §31` | Build Guards of the Reference Machine                                   | none     |     4 |
+| [ ]  | `D08 T17 §32` | Section 10's open findings                                              | none     |     3 |
 | [ ]  | `D08 T08 §2`  | Window Decorations                                                      | none     |    11 |
 | [ ]  | `D08 T08 §3`  | Snap Layouts                                                            | none     |     6 |
 | [ ]  | `D08 T08 §4`  | Desktop Icons                                                           | none     |     8 |

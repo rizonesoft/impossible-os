@@ -328,7 +328,13 @@ class TestSettingsPageHelpers(unittest.TestCase):
             self.assertEqual(len(dup_obs), 1)
 
             # 7. capture-ui.mask_rgb redacts the target rectangle and leaves outside pixels untouched.
-            cap_ui = _load("capture_ui_test", INVENTORY_DIR / "capture-ui.py")
+            # capture-ui registers its own capture_core in sys.modules (what the guest needs); put the
+            # shared one back so modules loaded by later tests raise the classes those tests import.
+            shared_core = sys.modules["capture_core"]
+            try:
+                cap_ui = _load("capture_ui_test", INVENTORY_DIR / "capture-ui.py")
+            finally:
+                sys.modules["capture_core"] = shared_core
             raw_rgb = bytes([10, 20, 30] * (4 * 4))
             masked = cap_ui.mask_rgb(raw_rgb, 4, 4, [(1, 1, 2, 2)], colour=(243, 243, 243))
             self.assertEqual(masked[0:3], bytes([10, 20, 30]))
@@ -1119,7 +1125,9 @@ class TestSettingsPageHelpers(unittest.TestCase):
             settings_page.time.sleep = orig_sleep
 
     def test_all_settings_surface_modules_import_and_author_cleanly(self):
-        core = _load("capture_core", INVENTORY_DIR / "capture_core.py")
+        # The module every surface already imports: re-loading it under the same name would replace
+        # sys.modules["capture_core"], and modules loaded later would raise a second copy of its classes.
+        core = settings_page.core
         surfaces_dir = INVENTORY_DIR / "surfaces"
         mods = sorted(surfaces_dir.glob("settings-*.py"))
         self.assertGreaterEqual(len(mods), 6)
