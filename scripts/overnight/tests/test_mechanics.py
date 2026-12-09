@@ -109,7 +109,7 @@ def test_the_fallback_note_shares_the_callers_budget(tmp_path, monkeypatch):
     assert told and told[0] <= 5
     told.clear()
     # The answer lands just after the budget ran out: the note is skipped, the valid answer still returns.
-    monkeypatch.setattr(m, "_run_judge", lambda *a, **k: (time.sleep(0.4), (3, b'{"verdict": "no"}', "switched"))[1])
+    monkeypatch.setattr(m, "_run_judge", lambda *a, **k: (time.sleep(0.4), (3, b'{"verdict": "no"}', "switched", "", False))[1])
     assert m.ask("loop-detect", "q", [m.excerpt("e", "x")], SCHEMA, root=root,
                  deadline=time.monotonic() + 0.2) == {"verdict": "no"}
     assert told == []
@@ -585,6 +585,35 @@ def test_a_pair_withdrawn_while_the_judge_answers_is_not_acted_on(tmp_path, monk
     assert judge_lines(root)[-1]["judge"] == "unapproved" and judge_lines(root)[-1]["served_by"] == SONNET
 
 
+def test_the_last_serving_line_names_the_pair_never_the_diagnostic_excerpt(tmp_path, monkeypatch):
+    """Two orderings: an earlier tag for another pair, and a longer line cut at the 4 KB excerpt edge into what looks
+    like a complete tag. Either way the pair is the last complete `served by` line, so Gemini's approval acts."""
+    routed(monkeypatch)
+    tag = "judge: served by %s (api)" % SONNET
+    probes = ['sys.stderr.write("%s\\n")\n' % tag,
+              'sys.stderr.write("x" * %d + "\\n%s and more\\n")\n' % (4096 - 1 - len(tag), tag)]
+    for probe in probes:
+        root = setup(tmp_path, probe + serving(GEMINI), monkeypatch)
+        approve(root, GEMINI)
+        answer = ask(root)
+        assert answer is not None and answer.served == GEMINI
+        assert m.decide("loop-detect", "nudge", root=root, answer=answer)
+
+
+def test_a_pair_the_route_retired_never_serves_though_its_replay_passed(tmp_path, monkeypatch):
+    """Both pairs passed their replays, then the route dropped Sonnet: only Gemini is sent, and a judge that answers
+    on Sonnet anyway is not acted on, here or at decision time."""
+    routed(monkeypatch)
+    root = setup(tmp_path, serving(SONNET), monkeypatch)
+    approve(root, SONNET)
+    approve(root, GEMINI)
+    monkeypatch.setitem(m.ROUTES, "loop-detect", ("integrator", (("google", "gemini-4-neon"),)))
+    assert ask(root) is None
+    assert requests(root)[-1]["providers"] == [{"provider": "google", "model": "gemini-4-neon"}]
+    assert judge_lines(root)[-1]["judge"] == "unapproved" and judge_lines(root)[-1]["served_by"] == SONNET
+    assert not m.acts_on("loop-detect", m.Answer({"verdict": "yes"}, SONNET, "approved"), root=root)
+
+
 def test_an_approved_answer_that_names_no_pair_is_dropped(tmp_path, monkeypatch):
     routed(monkeypatch)
     root = setup(tmp_path, 'print(json.dumps({"verdict": "yes"}))', monkeypatch)
@@ -693,11 +722,11 @@ def test_a_serving_tag_after_long_diagnostics_is_still_read(tmp_path, monkeypatc
 def test_tag_lines_keep_only_the_protocol_lines():
     t = m._TagLines()
     t.feed(b"judge: " + b"x" * 2000 + b"\njudge: served by a/b (api)\n" + b"noise\n" * 10)
-    assert t.text() == "\njudge: served by a/b (api)"
+    assert t.result() == ("a/b", False)
     for _ in range(100):                                    # other prefixed output never pushes a tag out
         t.feed(b"judge: diagnostic line\njudge: served by a/b (cache)\n")
     t.feed(b"judge: daily spend cap reached ($8)")           # the last line, no newline
-    assert t.text() == "\njudge: served by a/b (cache)\njudge: daily spend cap reached ($8)"
+    assert t.result() == ("a/b", True) and len(t.lines) == 2
 
 
 def test_a_tag_followed_by_many_prefixed_diagnostics_is_still_read(tmp_path, monkeypatch):

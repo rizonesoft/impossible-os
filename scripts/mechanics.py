@@ -266,11 +266,15 @@ class _TagLines:
                 self.partial.clear()
                 self.skipping = False
 
-    def text(self) -> str:
+    def result(self) -> tuple[str, bool]:
+        """(the pair the last served line names or "", whether a capped line came), read only from protocol lines,
+        never from the diagnostic excerpt, so a tag inside other output (or cut at the excerpt's edge) is ignored."""
         if not self.skipping and self.partial.startswith(self.PREFIX):
             self._keep(bytes(self.partial))      # the last line, written without a newline
             self.partial.clear()
-        return "".join("\n" + line.decode("utf-8", "replace") for line in self.kinds.values())
+        line = self.kinds.get("served")
+        found = SERVED_RE.fullmatch(line.decode("utf-8", "replace")) if line else None
+        return (found.group(1) if found else ""), "capped" in self.kinds
 
 
 def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadline: float | None = None):
@@ -411,7 +415,7 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadli
             while not got:
                 if proc.poll() is not None:
                     if time.monotonic() <= end:
-                        result = (proc.returncode, bytes(out), err.decode("utf-8", "replace") + tags.text())
+                        result = (proc.returncode, bytes(out), err.decode("utf-8", "replace"), *tags.result())
                     break
                 left = end - time.monotonic()
                 if left <= 0:
@@ -497,13 +501,15 @@ def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeou
                "repository": "impossible-os", "key": key}
     if model:
         request["model"] = model
+    sent = set()                          # the pairs an approved-shape request offered the judge
     if providers is not None:
         request["providers"], shape = providers, "pinned"
     elif order is not None:
-        passed = approved_pairs(use, root)
+        passed = current_pairs(use, root)
         chosen = [pm for pm in order if pair_name(*pm) in passed]
         shape = "approved" if chosen else "report"
         request["providers"] = [{"provider": p, "model": m} for p, m in (chosen or order)]
+        sent = {pair_name(*pm) for pm in chosen}
     else:
         shape = "default"
     # Only what the judge needs to run: it reads its own key from ~/.conclave/secrets/, so no credential the caller
@@ -519,16 +525,14 @@ def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeou
     if ran is None:
         _log_judge(log_as or use, "failed", "", shape, root)
         return None
-    rc, data, note = ran
-    found = SERVED_RE.search(note)
-    served = found.group(1) if found else ""
+    rc, data, note, served, capped = ran
     answer = _read_answer(rc, data, schema, accept)
     if answer is None:
-        _log_judge(log_as or use, "capped" if CAPPED_RE.search(note) else "failed", served, shape, root)
+        _log_judge(log_as or use, "capped" if capped else "failed", served, shape, root)
         return None
-    if shape == "approved" and served not in approved_pairs(use, root):
-        # The pair was withdrawn while the judge answered, or the judge did not say who answered: the use acts
-        # only on a pair its replay passed on, so the answer is dropped and the caller keeps its behaviour.
+    if shape == "approved" and (served not in sent or served not in current_pairs(use, root)):
+        # The judge answered on a pair it was not sent, the pair was withdrawn while it answered, or it did not say
+        # who answered: the use acts only on a sent pair its replay passed on, so the caller keeps its behaviour.
         _log_judge(log_as or use, "unapproved", served, shape, root)
         return None
     _log_judge(log_as or use, "served", served, shape, root)
@@ -570,13 +574,20 @@ def approved_pairs(use: str, root=None) -> set:
     return {name for name, rec in pairs.items() if isinstance(rec, dict) and rec.get("evidence")}
 
 
+def current_pairs(use: str, root=None) -> set:
+    """The approved pairs that are on the use's route now: a pair a replay passed but the route has since dropped
+    never serves the use."""
+    order = route(use)[1] or ()
+    return approved_pairs(use, root) & {pair_name(*pm) for pm in order}
+
+
 def may_act(use: str, root=None) -> bool:
     """True only when the use's replay is recorded as passed in the shape it asks in: a routed use on at least one
     pair of its route, a use without a route in the judge's default shape."""
     order = route(use)[1]
     if order is None:
         return default_approved(use, root)
-    return bool(approved_pairs(use, root) & {pair_name(*pm) for pm in order})
+    return bool(current_pairs(use, root))
 
 
 def acts_on(use: str, answer, root=None) -> bool:
@@ -587,7 +598,7 @@ def acts_on(use: str, answer, root=None) -> bool:
     if not isinstance(answer, Answer):
         return False if routed else may_act(use, root)
     if answer.shape == "approved":
-        return routed and bool(answer.served) and answer.served in approved_pairs(use, root)
+        return routed and bool(answer.served) and answer.served in current_pairs(use, root)
     if answer.shape == "default":
         return not routed and default_approved(use, root)
     return False
