@@ -1,0 +1,92 @@
+# Focus Plan: the kernel, the critics' fixes, the desktop and the SDK (2026-12-09)
+
+The operator's progress view of the pinned product order (direction of 2026-12-09): the higher-half kernel relocation, the parked lane work it frees, the first-use fixes the critics asked for, the Windows 11 desktop base, the SDK import and the UI framework engines. It follows the `Pinned first` line of the main [implementation plan](implementation-plan.md), which is what the run builds by. Every row is a section that lives in its own TODO file; this file only orders them. The boxes, titles, Needs and Items are written by `python3 scripts/todo-plan.py --sync`, and `--check` (lint Check 37) refuses a track that has drifted. Edit the order and the text between tables by hand; never tick a box here.
+
+## 1. The kernel leaves the 0x800000 ceiling
+
+The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves into the top 2 GiB window, so it can grow without colliding with user space.
+
+| Done | Section      | Deliverable                                             | Needs | Items |
+| :--: | ------------ | ------------------------------------------------------- | ----- | ----: |
+| [x]  | `D02 T33 §2` | Direct Map Construction (kernel still low)              | none  |    14 |
+| [x]  | `D02 T33 §3` | Linker VMA/LMA Split + Higher-Half Jump                 | none  |    42 |
+| [/]  | `D02 T33 §4` | Descriptor Tables + Per-CPU at High Addresses + AP Path | none  |     7 |
+| [/]  | `D02 T33 §5` | Bootloader / `boot_info` / Framebuffer High Handoff     | none  |     8 |
+| [/]  | `D02 T33 §6` | Per-Process PML4: Kernel High Shared, User Low Private  | none  |     8 |
+| [ ]  | `D02 T33 §7` | Retire the `0x800000` USER_BASE Ceiling + BSS Guard     | none  |    37 |
+
+## 2. The parked lane work lands
+
+Two of the three handoffs parked on the ceiling land here once the relocation is done (TODO-33 section 7); the third, the terminal (`D09 T08 §1`), is a first-use fix and sits in phase 3.
+
+| Done | Section      | Deliverable                          | Needs | Items |
+| :--: | ------------ | ------------------------------------ | ----- | ----: |
+| [ ]  | `D01 T27 §9` | Stable Ids for Discovered OS Entries | none  |     4 |
+| [ ]  | `D10 T07 §5` | Base Relocations                     | none  |     9 |
+
+## 3. What the critics hit first
+
+The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md Q118): keyboard and focus, the terminal, working window buttons and the demo-image gate.
+
+| Done | Section      | Deliverable                                                       | Needs | Items |
+| :--: | ------------ | ----------------------------------------------------------------- | ----- | ----: |
+| [ ]  | `D06 T03 §1` | Modifier Key Tracking                                             | none  |     5 |
+| [ ]  | `D06 T03 §2` | Key Event Struct + Dispatch Pipeline                              | none  |     5 |
+| [ ]  | `D06 T03 §3` | Focus Model and Tab Navigation                                    | none  |     6 |
+| [ ]  | `D06 T03 §5` | Bare-Metal Input Bugs (Focus + Mouse)                             | none  |    11 |
+| [ ]  | `D09 T08 §1` | Terminal Cell Grid                                                | none  |    15 |
+| [ ]  | `D08 T08 §1` | Minimize / Maximize / Restore                                     | none  |    11 |
+| [ ]  | `D15 T04 §9` | Demo Image Functional Gate (typed input, no placeholder controls) | none  |     5 |
+
+## 4. The Windows 11 desktop base
+
+The shell modelled on Windows 11 (Q122).
+
+| Done | Section      | Deliverable                                                       | Needs | Items |
+| :--: | ------------ | ----------------------------------------------------------------- | ----- | ----: |
+| [ ]  | `D08 T03 §1` | `theme_t` Struct                                                  | none  |     5 |
+| [ ]  | `D08 T01 §1` | Render-Target Allocator, Views, and Cached Layers                 | none  |     8 |
+| [ ]  | `D08 T01 §2` | Clip, Transform, and State Stack                                  | none  |     7 |
+| [ ]  | `D08 T03 §2` | `theme_get()` Singleton                                           | none  |     5 |
+| [ ]  | `D08 T04 §1` | Core Tween Engine                                                 | none  |     7 |
+| [ ]  | `D08 T07 §1` | Semantic Node Tree, Roles, States, Values, and Action Descriptors | none  |     8 |
+| [ ]  | `D09 T02 §1` | Extension-to-App Mapping                                          | none  |     7 |
+
+## 5. The SDK comes in
+
+The Impossible SDK imported and wired. Its own engine and glyph work is tracked in the SDK's plan; this row completes when the import lands here.
+
+| Done | Section      | Deliverable           | Needs | Items |
+| :--: | ------------ | --------------------- | ----- | ----: |
+| [ ]  | `D11 T15 §1` | Import Impossible SDK | none  |     6 |
+
+## 6. The UI framework engines
+
+The engines on the SDK. Sections moved to the SDK (Q123) show as such here.
+
+| Done | Section       | Deliverable                                 | Needs | Items |
+| :--: | ------------- | ------------------------------------------- | ----- | ----: |
+| [ ]  | `D08 T18 §1`  | Element Tree and Property System            | none  |     2 |
+| [ ]  | `D08 T18 §2`  | Layout Engine: Measure and Arrange          | none  |     2 |
+| [ ]  | `D08 T18 §3`  | Layout Panels                               | none  |     2 |
+| [ ]  | `D08 T18 §4`  | Scrolling and Virtualization Engine         | none  |     8 |
+| [ ]  | `D08 T18 §5`  | Style, Template and Visual State Engine     | none  |     2 |
+| [ ]  | `D08 T18 §6`  | Theme Resource Resolution                   | none  |     2 |
+| [ ]  | `D08 T18 §7`  | Routed Input, Focus and Keyboard Navigation | none  |     2 |
+| [ ]  | `D08 T18 §8`  | Pointer, Touch and Gesture Recognition      | none  |     8 |
+| [ ]  | `D08 T18 §9`  | Command Engine                              | none  |     8 |
+| [ ]  | `D08 T18 §10` | Data Binding and Observable Collections     | none  |     8 |
+| [ ]  | `D08 T18 §11` | UI Markup Compiler                          | none  |     2 |
+| [ ]  | `D08 T18 §12` | Composition Visual Tree                     | none  |     2 |
+| [ ]  | `D08 T18 §13` | Backdrop Materials Engine                   | none  |     8 |
+| [ ]  | `D08 T18 §14` | Popup, Flyout and Light-Dismiss Layer       | none  |     9 |
+| [ ]  | `D08 T18 §15` | Navigation Framework                        | none  |     8 |
+| [ ]  | `D08 T18 §16` | Settings Platform                           | none  |     9 |
+| [ ]  | `D08 T18 §17` | Shell Namespace Engine                      | none  |     9 |
+| [ ]  | `D08 T18 §18` | Property and Column System                  | none  |     8 |
+| [ ]  | `D08 T18 §19` | Shell Extension Points                      | none  |     9 |
+| [ ]  | `D08 T18 §20` | App Model and Activation                    | none  |     9 |
+| [ ]  | `D08 T18 §21` | Resource and Localization Engine            | none  |     8 |
+| [ ]  | `D08 T18 §22` | Shell Process Model and Crash Recovery      | none  |     8 |
+| [ ]  | `D08 T18 §23` | Shell Data Stores                           | none  |     8 |
+| [ ]  | `D08 T18 §24` | Automation Peers and Inventory Ids          | none  |     8 |
