@@ -879,13 +879,16 @@ def test_a_writer_outside_the_group_never_costs_an_answer_delivered_in_time(tmp_
 
     monkeypatch.setattr(m.os, "killpg", group_signal)
     monkeypatch.setattr(m.os, "read", lambda fd, n: b"x" * n if refilling else real_read(fd, n))
-    judge = ["sh", "-c", "setsid timeout 5 sleep 5 >&2 & sleep 0.05; printf '{}'"]
-    started = time.monotonic()
-    got = m._run_judge(judge, b"", str(tmp_path), dict(os.environ), 3.0)
-    elapsed = time.monotonic() - started
+    # The answer at the exit, and the answer read well before it (nothing written after the exit may join it).
+    for tail in ("sleep 0.05; printf '{}'", "printf '{}'; sleep 0.3"):
+        refilling.clear()
+        judge = ["sh", "-c", "setsid timeout 5 sleep 5 & " + tail]    # the sleeper holds stdout and stderr
+        started = time.monotonic()
+        got = m._run_judge(judge, b"", str(tmp_path), dict(os.environ), 3.0)
+        elapsed = time.monotonic() - started
+        assert refilling, ("the drain path ran", tail)
+        assert got is not None and got[1] == b"{}" and elapsed < 1.5, (tail, got and got[:2], elapsed)
     monkeypatch.undo()
-    assert refilling, "the drain path ran"
-    assert got is not None and got[1] == b"{}" and elapsed < 1.5, (got and got[:2], elapsed)
 
 
 def test_the_framer_frames_only_possible_protocol_lines(monkeypatch):

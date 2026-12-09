@@ -439,10 +439,13 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadli
                                                     sys.byteorder)
                     except OSError:
                         left_bytes = 0
-                    while left_bytes >= 0 and time.monotonic() <= end and not got:
+                    # stderr reads one byte more, so an EOF already there is seen (it finalizes the last tag line);
+                    # stdout reads exactly what was buffered, so nothing written after the exit joins the answer.
+                    if key.fileobj is proc.stderr:
+                        left_bytes += 1
+                    while left_bytes > 0 and time.monotonic() <= end and not got:
                         try:
-                            # One more byte than was buffered, so an EOF that is already there is still seen.
-                            chunk = os.read(key.fileobj.fileno(), min(65536, left_bytes + 1))
+                            chunk = os.read(key.fileobj.fileno(), min(65536, left_bytes))
                         except (BlockingIOError, OSError):
                             break
                         if not chunk:
