@@ -43,13 +43,16 @@ PY
 # Feeds absolute tablet events over QMP until QEMU closes the socket or the
 # deadline passes. It execs, so the caller's $! is the injector itself, which
 # the caller ends as soon as the suite returns (a suite refused before QEMU
-# started never opens the socket, and the injector would wait out 150 s).
+# started never opens the socket, so only the wrapper can end that wait).
 inject() {
     exec python3 - "$1" <<'PY'
 import json, socket, sys, time
-path, deadline = sys.argv[1], time.monotonic() + 150
+# Waiting for the socket spans the suite's build, so it has only the backstop
+# cap (the wrapper ends the injector when the suite returns); the 150 s of
+# injection starts once QEMU answers.
+path, backstop = sys.argv[1], time.monotonic() + 3600
 sock = None
-while time.monotonic() < deadline:
+while time.monotonic() < backstop:
     try:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(2)
@@ -64,6 +67,7 @@ try:
     sock.recv(4096)
     sock.sendall(b'{"execute":"qmp_capabilities"}\n')
     sock.recv(4096)
+    deadline = time.monotonic() + 150
     x = 0
     while time.monotonic() < deadline:
         x = (x + 997) % 32767

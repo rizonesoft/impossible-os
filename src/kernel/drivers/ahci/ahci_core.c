@@ -242,8 +242,8 @@ void ahci_issue_slot(struct ahci_port *p, int slot)
      * command's own wakeup, never drained as stale. Under a panic the event
      * is not touched (its lock may be held by a parked CPU); that path polls. */
     ahci_slot_arm(p);
-    if (use_events && !panic_in_progress() && event_is_set(&p->completion))
-        event_wait(&p->completion);
+    if (use_events && !panic_in_progress())
+        (void)event_try_consume(&p->completion);   /* never blocks: another waiter may take it first */
     port_write(p->regs, AHCI_PxCI, 1U << slot);
 }
 

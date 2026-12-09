@@ -484,6 +484,12 @@ static void test_ahci_issue_slot_order(void)
     TEST_ASSERT_EQ(regs[AHCI_PxIS / 4], AHCI_PxIS_TFES, "after a write-1-to-clear of PxIS.TFES");
     regs[AHCI_PxIS / 4] = 0;   /* what that write does on the HBA; RAM keeps the 1 */
     TEST_ASSERT_EQ(ahci_slot_state(&port, 5), AHCI_POLL_TIMEOUT, "and reads as running, not failed");
+    /* Another waiter took the signal first: the issue does not wait for one. */
+    regs[AHCI_PxCI / 4] = 0;
+    use_events = 1;
+    ahci_issue_slot(&port, 6);
+    use_events = saved;
+    TEST_ASSERT_EQ(regs[AHCI_PxCI / 4], 1U << 6, "with no signal pending the slot is issued at once");
 }
 
 /* A legacy command woken while still running (a link-change wakeup) waits
