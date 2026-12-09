@@ -28,8 +28,8 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | :--: | ------------- | -------------------------------------------------------------- | ----- | ----: |
 | [x]  | `D02 T33 §2`  | Direct Map Construction (kernel still low)                     | none  |    14 |
 | [x]  | `D02 T33 §3`  | Linker VMA/LMA Split + Higher-Half Jump                        | none  |    42 |
-| [/]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path        | none  |     9 |
-| [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff            | none  |     8 |
+| [/]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path        | none  |    15 |
+| [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff            | none  |     9 |
 | [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private         | none  |     8 |
 | [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile | none  |    15 |
 | [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump      | none  |     3 |
@@ -39,8 +39,8 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | :--: | ------------ | ------------------------------------------------------- | ----- | ----: |
 | [x]  | `D02 T33 §2` | Direct Map Construction (kernel still low)              | none  |    14 |
 | [x]  | `D02 T33 §3` | Linker VMA/LMA Split + Higher-Half Jump                 | none  |    42 |
-| [/]  | `D02 T33 §4` | Descriptor Tables + Per-CPU at High Addresses + AP Path | none  |     9 |
-| [/]  | `D02 T33 §5` | Bootloader / `boot_info` / Framebuffer High Handoff     | none  |     8 |
+| [/]  | `D02 T33 §4` | Descriptor Tables + Per-CPU at High Addresses + AP Path | none  |    15 |
+| [/]  | `D02 T33 §5` | Bootloader / `boot_info` / Framebuffer High Handoff     | none  |     9 |
 | [/]  | `D02 T33 §6` | Per-Process PML4: Kernel High Shared, User Low Private  | none  |     8 |
 | [ ]  | `D02 T33 §7` | Retire the `0x800000` USER_BASE Ceiling + BSS Guard     | none  |    37 |
 >>>>>>> ea3843b60 (todo: TODO-33 section 4 plan from the code at 9aab1667f)

@@ -319,21 +319,49 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
 
 - [ ] Every CPU proves its tables high: BSP and each AP read back GDTR, IDTR and the TSS base (`sgdt`/`sidt`, TR descriptor) and halt naming the CPU if any is below `MM_KERNEL_IMAGE_BASE`; the `gdt.h` SYSRET asserts still hold
 - [ ] `GS_BASE` is `&cpu_data[n]` (image VA) on every CPU before its first interrupt, checked by readback; the item no longer claims `KERNEL_GS_BASE`, which holds the user TEB; stale "allocated from PMM" comments corrected
-- [ ] One kernel stack allocator (`kstack_alloc`/`kstack_free`): physical pages + guard below, returned and used at the HHDM address, guard installed at that address with `vmm_install_stack_guard()` and the identity alias cleared
-  - An HHDM-aware uninstall restores the direct-map leaf, so release and CPU revoke work; a guard at an HHDM address faults and the #PF/#DF path names its label
-  - Guard slot budget asserted: `MAX_CPUS` x 4 stacks x 2 slots fits `VMM_MAX_GUARD_PAGES` with room for task stacks
-- [ ] The BSP entry stack, the BSP and AP IST stacks (DF/NMI/MCE) and each AP's kernel stack come from it; TSS `rsp0`/IST slots, `cpu_data[].rsp0` and the trampoline record hold high addresses
-  - `bsp_entry_stack_*` accessors and `idt_df_guard_reason()` compare high addresses; an IST stack's guard is named exactly, not as "possible"
-- [ ] Task and uthread kernel stacks (`task.c` guard sites) come from the same allocator, so no kernel stack depends on the identity map
-- [ ] AP envelope owned: the pages an AP touches before paging is on (real-mode stack page, trampoline + `AP_DATA` page, record page) are reserved in PMM and mapped explicitly in the bring-up root for each bring-up, CPU online included
-  - Removed with a TLB flush on every online CPU once all started APs acked or timed out; a late AP after removal is reported and its slot stays offline; the 32-bit CR3 load keeps the root below 4 GiB (asserted)
+- [ ] One kernel stack allocator (`kstack_alloc`/`kstack_free`): physical pages + guard below, used at the HHDM address; every producer that builds or publishes an RSP takes its stack from it
+  - Inventory by RSP publication: BSP entry, BSP and AP IST (DF/NMI/MCE), each AP's kernel stack, `task_create_user` and `task_fork` kernel stacks, `thread_create` (its variable size), uthread and pending exec stacks, each with its rollback and free path
+  - TSS `rsp0`/IST slots, `cpu_data[].rsp0` and the trampoline record hold high addresses; `bsp_entry_stack_*` and `idt_df_guard_reason()` compare high addresses and name an IST guard exactly
+- [ ] Guard install publishes nothing until every CPU has dropped the old translation: the HHDM leaf (split from a huge page if needed) and any identity alias are cleared, then an acknowledged TLB shootdown runs before the stack is handed out
+- [ ] Guard release restores exactly the aliases install removed (recorded in the guard entry), verifies each, retires the registration, then frees to PMM; one guard entry holds both aliases, so a stack costs one slot
+  - One `_Static_assert` covers CPU stacks, task, thread, uthread and exec stacks and the fixed guards against `VMM_MAX_GUARD_PAGES`, replacing the task-only one
+- [ ] AP envelope in a private bootstrap root per attempt (high half shared, low trampoline, `AP_DATA`, record and real-mode stack pages identity-mapped, below 4 GiB); the shared kernel root needs no envelope
+  - The AP switches to the kernel root in `ap_entry` and acks from high code; only that ack frees the attempt's root and makes its record reusable
+  - On timeout the slot is quarantined: root, record and pages stay reserved and the slot is not retried this boot, so a late AP never fetches an unmapped page
 - [ ] AP path markers: each AP writes port-0x80 codes (new `0xD2xx` range in `boot_init.h`) at trampoline long mode, high RSP loaded and `ap_entry`; the BSP logs one line per AP with its high RSP, GS_BASE and IST base
-- [ ] Tests: tables, GS_BASE and stacks high on every online CPU; guard at a high stack VA labelled; envelope unmapped after bring-up and remapped for an online; smoke legs check every AP line is high
+- [ ] Tests: tables, GS_BASE and every stack high on each online CPU; a guard at a high stack VA labelled and refused from a CPU that warmed the translation first; release restores the aliases
+  - `test_ap_bringup.c` reads the envelope pages through the HHDM and asserts the kernel root holds no envelope leaves; a delay injected before CR0.PG past the timeout quarantines the slot and the boot goes on
+  - Smoke legs check every AP line is high
 - [ ] Commit: `"boot: descriptor tables + per-CPU + AP startup in the higher half"`
 
 **Test checkpoint:** All CPUs reach the scheduler from high-virtual RIPs; an intentional #DF still shows the guard-page label. Serial shows per-AP high-half POST16. Test on: QEMU WHPX (2 CPUs) + TCG; **bare metal**.
 
 > **Notes:** Reopened 2026-11-11: §3 is open work again (Q3 is answered), and the Depends On cell already orders this section after it. Was Deferred: [Critical] 2026-07-17 -- cascade-blocked on §3. This section builds on the higher-half kernel that §3's low->high jump establishes (Depends-On §3), so it cannot start until §3 lands. §3 is itself deferred awaiting an operator sequencing decision (the physical image / user-window collision). -> XREF: this file §3 (item: "Commit: `"boot: kernel linker VMA/LMA split + higher-half jump"`") + `todo/answers.md` Q3.
+
+- [x] A timed-out AP can still be executing the page scheduled for removal
+  - P1, plan pass at `ea3843b60`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:328-329`
+  - Recommendation: Define the event that proves a target can no longer fetch low instructions. Keep an outstanding attempt's low mapping in a private bootstrap root until the AP acknowledges from high code or is verifiably quiescent. Specify when its record and root can be reused on a later online attempt. Test a delay across CR0.PG and the BSP timeout.
+  - Answered in the plan (second revision): the envelope lives in a per-attempt bootstrap root freed only by the high-code ack; a timed-out slot is quarantined.
+- [x] Converting the existing guard sites leaves heap-backed kernel stacks low
+  - P1, plan pass at `ea3843b60`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:325-327`
+  - Recommendation: Inventory stack producers by where they construct or publish RSP. Include all three heap-backed allocations, their rollback and free paths, and kthread_create's variable stack size. Exercise a kernel thread and a newly created user task through scheduling and teardown with their low aliases absent.
+  - Answered in the plan (second revision): the allocator item inventories producers by RSP publication, the three `kmalloc` stacks included.
+- [x] Guard installation can leave a writable translation on another CPU
+  - P1, plan pass at `ea3843b60`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:322-325`
+  - Recommendation: Require acknowledged invalidation of the affected aliases, including a previously cached huge-page translation, before publishing the stack to another CPU. Test by warming the translation on one CPU, installing the guard on another, and probing from the first.
+  - Answered in the plan (second revision): guard install runs an acknowledged shootdown before the stack is published.
+- [x] Restoring only the direct-map leaf can return an unusable frame to PMM
+  - P1, plan pass at `ea3843b60`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:322-323`
+  - Recommendation: Record which aliases installation actually removed. Before PMM reuse, restore and verify every alias still required by the active mapping policy and retire its guard registration. Test reuse both before and after identity teardown so release cannot recreate a retired low mapping.
+  - Answered in the plan (second revision): release restores exactly the recorded aliases, verifies them, then frees.
+- [x] Existing post-bring-up tests dereference the removed envelope
+  - P1, plan pass at `ea3843b60`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:328-331`
+  - Recommendation: Move these assertions to the reserved pages' HHDM addresses or capture the terminal records before teardown. Keep a separate page-table assertion that proves the low leaves are absent. Run the existing AP bring-up suite on both single-CPU and SMP boots.
+  - Answered in the plan (second revision): the tests read the envelope through the HHDM and assert the kernel root has no envelope leaves.
+- [x] The guard budget omits the second slot for task and thread stacks
+  - P2, plan pass at `ea3843b60`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:324`
+  - Recommendation: Use one capacity assertion covering CPU stacks, task and thread stacks, pending exec stacks, alias multiplicity, and the remaining fixed guards. Size the table to that bound or represent both aliases in one registration. Exercise the bound with identity mappings still present.
+  - Answered in the plan (second revision): one entry holds both aliases and one assertion covers every stack and fixed guard.
 
 ---
 
@@ -355,6 +383,7 @@ The bootloader runs identity-mapped and hands the kernel physical/low pointers; 
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: handoff translation needs §3's high-half kernel, which waits on `todo/answers.md` Q3.
 - [ ] Teardown lands HERE, not in §3: `boot_progress.c:137` derefs `g_boot_info.fb.addr` physically, so shrinking the map before this section faults early boot. Add the `POST16` teardown codes with it
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: handoff translation needs §3's high-half kernel, which waits on `todo/answers.md` Q3.
+- [ ] The kernel heap is used at its HHDM address (`heap.c` takes `heap_base` from PMM and uses it as a pointer), so `kmalloc` memory survives the identity teardown; DMA users go through `mm_virt_to_dma()`
 - [ ] Convert the remaining raw phys-as-pointer consumers before the map is retired, starting with `src/kernel/env.c:309`.
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: handoff translation needs §3's high-half kernel, which waits on `todo/answers.md` Q3.
   - That site casts a `pmm_alloc_contiguous` result straight to `struct env_buf_hdr *`, and `include/kernel/env.h:103` documents the identity-mapped assumption as a contract rather than an accident.
