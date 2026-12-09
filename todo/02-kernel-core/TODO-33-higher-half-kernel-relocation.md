@@ -328,13 +328,13 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
   - One `_Static_assert` covers CPU stacks, task, thread, uthread and exec stacks and the fixed guards against `VMM_MAX_GUARD_PAGES`, replacing the task-only one
 - [ ] One bootstrap root for the boot, built in `smp_init`, never freed, below 4 GiB: upper half shared with the kernel root, envelope pages identity-mapped; the kernel root carries no envelope; every AP and CPU online loads it
   - The AP claims its record by live APIC ID (as today), switches to the kernel root in `ap_entry` and acks from high code
-  - Timeout, revoke won: the AP never claimed, so its stack, TSS and IST are freed and a late claim parks it. Revoke lost (claimed, stalled): they stay allocated and the READY/ABANDONED arbitration parks it unpublished
+  - Timeout, revoke won: the AP never claimed, so its stack, TSS and IST are freed and a late claim parks it. Revoke lost (claimed): they stay allocated and the existing READY/ABANDONED arbitration decides: ABANDONED parks it, READY first publishes it online
 - [ ] The loader claims the envelope frames with `AllocateAddress` and retains them in the HHDM; the kernel reaches them only there, after `smp_init` checks the claim flag and the leaves, single-CPU path included
   - Claim refused (firmware owns a frame): the kernel never touches the envelope, logs why and boots on the BSP alone
 - [ ] AP path markers: each AP writes port-0x80 codes (new `0xD2xx` range in `boot_init.h`) at trampoline long mode, high RSP loaded and `ap_entry`; the BSP logs one line per AP with its high RSP, GS_BASE and IST base
 - [ ] Tests: tables, GS_BASE and every stack high on each online CPU; a guard at a high stack VA labelled and refused from a CPU that warmed the translation first; release restores the aliases
-  - `test_ap_bringup.c` reads the envelope through the HHDM and asserts the kernel root has no envelope leaves; a kernel task from `task_create` runs on a high stack
-  - Late AP before its claim, and AP stalled right after its claim, each past the timeout: both park unpublished, the second keeps its stack; an occupied-envelope boot runs on the BSP alone
+  - `test_ap_bringup.c` checks the claim flag before its first envelope load, reads it through the HHDM, and asserts the kernel root has no envelope leaves; with the claim refused it checks BSP-only membership only; a kernel task from `task_create` runs on a high stack
+  - Late AP before its claim, and AP stalled right after its claim, each past the timeout: both park unpublished, the second keeps its stack; READY landing between the last poll and arbitration publishes; an occupied-envelope boot runs on the BSP alone
   - Smoke legs check every AP line is high
 - [ ] Commit: `"boot: descriptor tables + per-CPU + AP startup in the higher half"`
 
@@ -396,6 +396,15 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
   - P1, plan pass at `bd753e3ab`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:322-324`
   - Recommendation: Add task_create explicitly, including its initial interrupt frame, saved RSP, allocation rollback and teardown. Exercise a kernel task created through this entry point with its low stack alias absent.
   - Answered in the plan (fourth revision): `task_create` is in the inventory with its frame, saved RSP, rollback and teardown.
+
+- [x] Check envelope ownership before the live tests read it
+  - P1, plan pass at `8dc046001`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:332-337`
+  - Recommendation: Gate both tests on verified envelope ownership before their first volatile load. On refusal, verify BSP-only membership and the kernel page-table state without dereferencing the envelope. Run both live tests with the claim refused and the HHDM leaf absent.
+  - Answered in the plan (fifth revision): the live tests check the claim flag before any envelope load and check BSP-only membership on refusal.
+- [x] A lost revoke still permits READY to win
+  - P2, plan pass at `8dc046001`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:330-331`
+  - Recommendation: Separate resource lifetime from publication. TAKEN always retains the stack, TSS and IST. A successful STARTING-to-ABANDONED transition parks the AP. If READY wins first, follow the existing online publication path. Exercise READY arriving between the final poll and arbitration alongside the already planned stalled-AP case.
+  - Answered in the plan (fifth revision): resource lifetime is separate from publication: a lost revoke keeps the resources, and the arbitration publishes or parks.
 
 ---
 
