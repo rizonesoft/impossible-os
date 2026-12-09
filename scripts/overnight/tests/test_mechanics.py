@@ -614,6 +614,38 @@ def test_a_pair_the_route_retired_never_serves_though_its_replay_passed(tmp_path
     assert not m.acts_on("loop-detect", m.Answer({"verdict": "yes"}, SONNET, "approved"), root=root)
 
 
+def test_the_last_claim_of_who_served_decides_even_when_it_does_not_parse(tmp_path, monkeypatch):
+    """Sonnet alone is sent and approved; the judge first names Sonnet, then a last line naming someone else: a CRLF
+    Gemini tag names Gemini, and a malformed or overlong last claim names no pair. None of them lets Sonnet stand."""
+    routed(monkeypatch)
+    first = 'sys.stderr.write("judge: served by %s (api)\\n")\n' % SONNET
+    lasts = {GEMINI: 'sys.stderr.write("judge: served by %s (cache)\\r\\n")\n' % GEMINI,
+             "": 'sys.stderr.write("judge: served by ???\\n")\n',
+             " ": 'sys.stderr.write("judge: served by " + "z" * 600 + "\\n")\n'}
+    for named, last in lasts.items():
+        root = setup(tmp_path, first + last + 'print(json.dumps({"verdict": "yes"}))', monkeypatch)
+        approve(root, SONNET)
+        assert ask(root) is None
+        assert requests(root)[-1]["providers"] == [{"provider": "anthropic", "model": "claude-sonnet-5-5"}]
+        assert judge_lines(root)[-1]["judge"] == "unapproved"
+        assert judge_lines(root)[-1]["served_by"] == named.strip()
+
+
+def test_a_pair_approved_while_the_judge_answers_was_never_sent_so_it_does_not_count(tmp_path, monkeypatch):
+    """Only Sonnet is approved when the request goes out; the judge approves on-route Gemini during the call and
+    answers on it. The request offered Sonnet alone, so the answer is dropped and the log names Gemini."""
+    routed(monkeypatch)
+    record = tmp_path / m.MECHANICS_JSON
+    grant = ('d = json.load(open(%r)); p = d["uses"]["loop-detect"]["pairs"]; p[%r] = dict(p[%r]); '
+             'json.dump(d, open(%r, "w"))\n')
+    root = setup(tmp_path, grant % (str(record), GEMINI, SONNET, str(record)) + serving(GEMINI), monkeypatch)
+    approve(root, SONNET)
+    assert ask(root) is None
+    assert requests(root)[-1]["providers"] == [{"provider": "anthropic", "model": "claude-sonnet-5-5"}]
+    assert GEMINI in m.current_pairs("loop-detect", root)            # it really was approved by the time it answered
+    assert judge_lines(root)[-1]["judge"] == "unapproved" and judge_lines(root)[-1]["served_by"] == GEMINI
+
+
 def test_an_approved_answer_that_names_no_pair_is_dropped(tmp_path, monkeypatch):
     routed(monkeypatch)
     root = setup(tmp_path, 'print(json.dumps({"verdict": "yes"}))', monkeypatch)

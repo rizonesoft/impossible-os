@@ -232,8 +232,10 @@ class _TagLines:
     """The judge's protocol lines (`judge: served by ...`, `judge: daily spend cap reached ...`) wherever they fall in
     its standard error: the 4 KB excerpt keeps only the start, and a tag printed after long diagnostics must still
     be read. Only complete lines that ARE a protocol line are kept, the last of each kind, so no amount of other
-    output (prefixed or not) can push one out; a line longer than LINE_MAX is no protocol line and is skipped."""
-    PREFIX, LINE_MAX = b"judge: ", 512
+    output (prefixed or not) can push one out; a line longer than LINE_MAX is no protocol line and is skipped.
+    The LAST line that claims to say who served decides, even when it does not parse (malformed, or too long): then
+    the pair is unknown, never an earlier line's. One CR before the newline is part of the line ending."""
+    PREFIX, SERVED_PREFIX, LINE_MAX = b"judge: ", b"judge: served by", 512
 
     def __init__(self):
         self.partial = bytearray()
@@ -245,9 +247,11 @@ class _TagLines:
         return list(self.kinds.values())
 
     def _keep(self, line: bytes) -> None:
+        if line.endswith(b"\r"):
+            line = line[:-1]
         text = line.decode("utf-8", "replace")
-        if SERVED_RE.fullmatch(text):
-            self.kinds["served"] = line
+        if line.startswith(self.SERVED_PREFIX):
+            self.kinds["served"] = line          # result() reads it; one that does not parse names no pair
         elif CAPPED_RE.match(text):
             self.kinds["capped"] = line
 
@@ -258,6 +262,8 @@ class _TagLines:
             if not self.skipping:
                 self.partial += part
                 if len(self.partial) > self.LINE_MAX:
+                    if self.partial.startswith(self.SERVED_PREFIX):
+                        self.kinds["served"] = b""   # an overlong claim of who served: the pair is unknown
                     self.partial.clear()
                     self.skipping = True
             if not last:                         # a newline ends the line
