@@ -2152,3 +2152,28 @@ def test_triage_sees_the_map_through_a_replacement(repo):
     git(p, "replace", git(p, "rev-parse", "HEAD^{tree}").stdout.strip(), empty)
     assert git(p, "ls-tree", "--name-only", "HEAD", "--", ".conclave/lanes.toml").stdout == "", "the replacement is live"
     assert t._has_lane_map(str(p), time.monotonic() + 20) is True
+
+
+def test_the_integrator_is_live_while_its_owner_runs_then_for_the_grace(tmp_path, monkeypatch):
+    """The integrator handover: no lease is not live; a running owner is; a dead owner only within the grace; a
+    lease that does not hold what the integrator writes is refused, never read as either answer."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    path = lanes.integrator_lease_path()
+    assert lanes.integrator_live() is False
+    path.parent.mkdir(parents=True)
+    _, start = lanes.proc_identity(os.getpid())
+    now = time.time()
+    path.write_text(json.dumps({"pid": os.getpid(), "start": start, "at": now - 10 * lanes.INTEGRATOR_GRACE}))
+    assert lanes.integrator_live(now) is True                       # its owner still runs
+    path.write_text(json.dumps({"pid": os.getpid(), "start": start + "x", "at": now - 10}))
+    assert lanes.integrator_live(now) is True                       # owner gone, inside the grace
+    path.write_text(json.dumps({"pid": os.getpid(), "start": start + "x", "at": now - lanes.INTEGRATOR_GRACE - 1}))
+    assert lanes.integrator_live(now) is False                      # owner gone, grace over
+    for bad in ({"pid": True, "start": start, "at": now}, {"pid": 1, "start": "", "at": now},
+                {"pid": 1, "start": start, "at": now + 10 * lanes.INTEGRATOR_SKEW}, [1]):
+        path.write_text(json.dumps(bad))
+        with pytest.raises(lanes.LaneError):
+            lanes.integrator_live(now)
+    path.write_text("{")
+    with pytest.raises(lanes.LaneError):
+        lanes.integrator_live(now)

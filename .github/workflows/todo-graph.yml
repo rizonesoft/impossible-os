@@ -66,11 +66,14 @@ jobs:
       options: --init --user 1001:1001
     timeout-minutes: 5
 
-    # Cancellable: a newer run's verdict subsumes an older one's, because this
-    # job re-derives everything from the pushed tree rather than from a range.
+    # A pull request's newer run subsumes an older one's (this job re-derives
+    # everything from the tree), so it is cancellable there. A push to main is
+    # not: each pushed commit is watched for its own verdict (ci-wait.py), and
+    # the runner and the scripted integrator push one after the other, so a
+    # later push must never cancel an earlier one's run (the integrator handover).
     concurrency:
-      group: todo-graph-validate-${{ github.ref }}
-      cancel-in-progress: true
+      group: todo-graph-validate-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
     steps:
       - name: Checkout repository
@@ -124,8 +127,8 @@ jobs:
   # GATE instead of as a thing a human remembers to invoke.
   #
   # SEPARATE CONCURRENCY GROUP, AND DELIBERATELY NOT CANCELLABLE. The validate
-  # job above may be superseded freely -- it re-derives everything from the
-  # pushed tree, so the newest run's verdict subsumes an older one's. This job
+  # job above may be superseded on a pull request -- it re-derives everything
+  # from the tree, so the newest run's verdict subsumes an older one's. This job
   # may NOT: its verdict is about a RANGE, so cancelling it drops the only
   # adjudication that range will ever get. Push P1 carrying a resolver
   # regression, then P2 before P1 finishes: with cancel-in-progress, P1 dies
@@ -157,8 +160,13 @@ jobs:
       options: --init --user 1001:1001
     timeout-minutes: 20
 
+    # Per commit on pushes: a per-ref group with cancel-in-progress false still
+    # REPLACES a pending run when a third push arrives, and that cancelled run
+    # was the earlier pusher's verdict (the integrator handover). Parallel runs are
+    # safe: each range starts at the last commit this job PASSED, so two
+    # overlapping runs adjudicate overlapping ranges and none is dropped.
     concurrency:
-      group: todo-graph-identity-${{ github.ref }}
+      group: todo-graph-identity-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
       cancel-in-progress: false
 
     steps:

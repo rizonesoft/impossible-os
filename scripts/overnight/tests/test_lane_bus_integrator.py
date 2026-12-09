@@ -1636,6 +1636,78 @@ def test_a_rollback_built_on_a_newer_tip_whose_neighbour_moved_the_context_still
     assert not bus._inverse_applies_as(repo, b, t, u, git(repo, "rev-parse", "HEAD").stdout.strip())
 
 
+def _lease(fx, live: bool = True) -> None:
+    """The integrator's lease as integrate.py writes it: this process while `live`, else long dead."""
+    path = fx["state"] / "impossible-os" / "lanes" / "bus" / "integrator" / lanes.INTEGRATOR_LEASE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _, start = lanes.proc_identity(__import__("os").getpid())
+    at = __import__("time").time() - (0 if live else 2 * lanes.INTEGRATOR_GRACE)
+    path.write_text(json.dumps({"pid": __import__("os").getpid(), "start": start if live else start + "x", "at": at}))
+
+
+def test_a_live_integrator_keeps_ordinary_handoffs_and_the_runner_keeps_main_routed_ones(four_repo):
+    """The integrator handover: while the integrator's lease is live the runner's integrate-begin refuses an ordinary
+    ready handoff; a handoff routed back to main stays the runner's; a lapsed lease hands everything back."""
+    primary = four_repo["primary"]
+    hid, _base, _head = _handoff(four_repo)
+    _lease(four_repo)
+    r = bus_cmd(primary, "integrate-begin", hid, check=False)
+    assert r.returncode == 2 and "integrator's" in r.stderr, r.stderr
+    assert _records(four_repo)[0][hid]["state"] == "ready"            # refused before any write
+    _lease(four_repo, live=False)
+    bus_cmd(primary, "integrate-begin", hid)                         # the runner takes it once the lease lapsed
+
+
+def test_a_handoff_the_integrator_deferred_stays_the_runner_s_while_it_is_live(four_repo):
+    primary = four_repo["primary"]
+    hid, _base, _head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+    bus_cmd(primary, "integrate-defer", hid, "--attempt", "a1", "--kind", "chain", "--reason", "needs a hand",
+            "--detail", "chain")
+    _lease(four_repo)
+    bus_cmd(primary, "integrate-begin", hid)                         # route main: the runner's
+
+
+def test_a_main_claim_counts_the_paths_an_integrator_attempt_holds(four_repo):
+    """The integrator's claim is owned by main, but its paths are in flight in its own worktree: a main claim of
+    another section on one of them waits until the attempt lets them go."""
+    primary = four_repo["primary"]
+    hid, _base, _head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+    r = bus_cmd(primary, "claim-section", "main", "--todo", TODO, "--section", "2", "--paths", "src/kernel/k.c",
+                check=False)
+    assert r.returncode != 0 and "overlap" in r.stderr, r.stdout + r.stderr
+    bus_cmd(primary, "integrate-defer", hid, "--attempt", "a1", "--kind", "chain", "--reason", "given back",
+            "--detail", "chain")
+    bus_cmd(primary, "integrate-begin", hid)                         # the runner holds it now: its own paths
+    hos, claims = _records(four_repo)
+    assert _claim(claims, hid)["owner"] == lanes.MAIN and not hos[hid].get("attempt_tree")
+
+
+def test_a_main_claim_of_a_section_landed_past_its_checkout_is_refused(four_repo):
+    """The integrator landed the section in a commit main's checkout does not hold yet: claiming it would build
+    it again. Once the checkout holds that commit the claim is judged as usual."""
+    primary = four_repo["primary"]
+    hid, _base, head = _handoff(four_repo)
+    wt = _integrator_tree(four_repo)
+    tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", tip)
+    picked = _pick(wt, head)
+    bus_cmd(primary, "integrate-record", hid, "--shas", picked, "--tree", str(wt), "--attempt", "a1")
+    git(primary, "update-ref", "refs/remotes/origin/main", picked)   # published, as the integrator's push does
+    bus_cmd(primary, "integrate-done", hid, "--main-sha", picked, "--main-ref", "refs/remotes/origin/main",
+            "--tree", str(wt), "--attempt", "a1")
+    r = bus_cmd(primary, "claim-section", "main", "--todo", TODO, "--section", "1", "--paths", "src/kernel/k.c",
+                check=False)
+    assert r.returncode != 0 and "fast-forward main" in r.stderr, r.stdout + r.stderr
+    git(primary, "merge", "-q", "--ff-only", picked)
+    bus_cmd(primary, "claim-section", "main", "--todo", TODO, "--section", "1", "--paths", "src/kernel/k.c")
+
+
 def test_a_chain_the_spiral_detector_stopped_hands_off_and_main_reads_the_stop(four_repo):
     """After a spiral stop the dispatcher runs no round and the stamp gate needs none, but the handoff asked for
     a clean newest round, so a finished section could not hand off (lanes 3 and 6, 2026-12-08). The stopped chain

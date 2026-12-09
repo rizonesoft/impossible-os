@@ -771,7 +771,17 @@ def _worktree_path(repo_root: Path, lane_map: dict, lane: str) -> Path:
     return (repo_root / rel).resolve()
 
 
-def _other_reserved_paths(lane_map: dict, claims_data: dict, exclude_lane: str) -> list[str]:
+def _integrator_holds(claim: dict, handoffs: dict | None) -> bool:
+    """Whether the scripted integrator holds this claim's handoff: owner `main`, but an integrator attempt (one in
+    its own worktree, `attempt_tree`) still has its paths in flight (the integrator handover)."""
+    h = (handoffs or {}).get(str(claim.get("handoff_id") or ""))
+    return bool(isinstance(h, dict) and h.get("attempt_tree") and h.get("state") in HANDOFF_ON_MAIN)
+
+
+def _other_reserved_paths(lane_map: dict, claims_data: dict, exclude_lane: str,
+                          handoffs: dict | None = None) -> list[str]:
+    """Every path another reservation holds. `handoffs`: main's own claims an integrator attempt holds count as
+    another reservation for a main claim."""
     held: list[str] = []
     lane_states = lanes.states(lane_map)
     dyn = lanes.dynamic_leases(lane_map, lane_states)
@@ -785,10 +795,23 @@ def _other_reserved_paths(lane_map: dict, claims_data: dict, exclude_lane: str) 
     for c in claims_data.get("claims", {}).values():
         if not isinstance(c, dict):
             continue
-        if c.get("state") == "landed" or c.get("owner") == exclude_lane:
+        if c.get("state") == "landed" or (c.get("owner") == exclude_lane and not _integrator_holds(c, handoffs)):
             continue
         held.extend(c.get("leased_paths") or [])
     return held
+
+
+def _landed_section_missing(repo_root: Path, handoffs: dict, todo_file: str, sec: int) -> dict | None:
+    """A landed handoff of this section whose main commit the primary checkout's HEAD does not contain: the
+    integrator landed it after this checkout last fast-forwarded (the integrator handover)."""
+    for h in handoffs.values():
+        if (isinstance(h, dict) and h.get("state") == "landed" and h.get("main_sha")
+                and h.get("todo_file") == todo_file and str(h.get("section")) == str(sec)):
+            sha = str(h["main_sha"])
+            if not (_git_ok(repo_root, "cat-file", "-e", f"{sha}^{{commit}}")
+                    and _git_ok(repo_root, "merge-base", "--is-ancestor", sha, "HEAD")):
+                return h
+    return None
 
 
 def _sync_worker_record(lane_map: dict, lane: str, *, leased_paths: list[str], section: str,
@@ -1774,7 +1797,13 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
                     raise BusError(f"lane {args.lane} already holds active claim {my_claims[0]['claim_id']}")
             if key in claims and claims[key].get("state") != "landed":
                 raise BusError(f"{key} is already claimed by {claims[key].get('owner')}")
-            other_paths = _other_reserved_paths(lane_map, claims_data, args.lane)
+            if is_main:
+                gone = _landed_section_missing(repo_root, handoffs_data.get("handoffs", {}), todo_file, sec)
+                if gone:
+                    raise BusError(f"{key} landed at {str(gone['main_sha'])[:12]} (handoff {gone.get('handoff_id')}), "
+                                   "which this checkout does not hold: fast-forward main, then triage again")
+            other_paths = _other_reserved_paths(lane_map, claims_data, args.lane,
+                                                handoffs_data.get("handoffs", {}) if is_main else None)
             if _lists_overlap(paths, other_paths):
                 raise BusError(f"requested paths {paths} overlap another active lane reservation")
             if prep is None:
@@ -2664,6 +2693,9 @@ def cmd_integrate_begin(args: argparse.Namespace, repo_root: Path) -> int:
                                     and (claim.get("state") != "integrating" or claim.get("owner") != lanes.MAIN))
             if state != "ready" and not interrupted_recovery:
                 raise BusError(f"handoff {args.handoff_id} is in state {state!r}, not 'ready'")
+            if state == "ready" and handoff.get("route") != "main" and lanes.integrator_live():
+                raise BusError(f"handoff {args.handoff_id} is the integrator's: it is live and lands ordinary "
+                               "handoffs; the runner takes only those routed to main (the integrator handover)")
             # A handoff the integrator held reaches the runner only through a requeue or a deferral, which
             # archived the integrator's attempt: none of its picks are in the runner's range.
             if not handoff.get("attempt"):

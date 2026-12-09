@@ -8,7 +8,8 @@ reads whatever verdict exists and never waits; this is its waiting half.
     python3 scripts/overnight/ci-wait.py [project] [--max 540] [--grace 180]
 
 It watches the workflows `ci_status.py` names, for the commit at HEAD, which
-must be the commit on the remote (push first). One call waits at most `--max`
+must be on the remote: origin/main itself, or an ancestor of it once another
+push landed after it (push first). One call waits at most `--max`
 seconds, below the 10-minute tool wall; exit 124 means "still running, issue
 the same call again". No model is spent while it waits.
 
@@ -81,14 +82,26 @@ def _run(cmd, cwd, timeout=GH_TIMEOUT_S):
     return subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=timeout, check=False)
 
 
-def _first_seen(project, sha):
+def _pushed_under(project, head, tip, cap=lambda t: t):
+    """Whether HEAD was pushed and origin/main has moved past it since (another pusher, such as the integrator,
+    landed on top): its own runs are still the verdict to wait for. `cap` bounds each git call by what is left
+    of the caller's clock."""
+    try:
+        if _run(["git", "cat-file", "-e", f"{tip}^{{commit}}"], project, cap(10)).returncode != 0:
+            _run(["git", "fetch", "--quiet", "--no-tags", "origin", "main"], project, cap(GH_TIMEOUT_S))
+        return _run(["git", "merge-base", "--is-ancestor", head, tip], project, cap(10)).returncode == 0
+    except (subprocess.SubprocessError, OSError):
+        return False   # fail-direction: unknown is reported as not pushed (exit 3), never as a verdict
+
+
+def _first_seen(project, sha, cap=lambda t: t):
     """When this commit was first waited for, kept across calls.
 
     The wait for a run to appear is measured from here, not from the commit's
     date (a commit can sit behind the pre-push gates for many minutes) and not
     from this call's start (the call is issued again after exit 124)."""
     try:
-        path = Path(_run(["git", "rev-parse", "--git-path", "ci-wait-first-seen"], project, 10).stdout.strip())
+        path = Path(_run(["git", "rev-parse", "--git-path", "ci-wait-first-seen"], project, cap(10)).stdout.strip())
         if not path.is_absolute():
             path = project / path
         if path.exists():
@@ -113,8 +126,11 @@ def _runs(project, sha, budget):
     return out
 
 
-def _failed_jobs(project, run_id):
-    r = _run(["gh", "run", "view", str(run_id), "--json", "jobs"], project)
+def _failed_jobs(project, run_id, cap=lambda t: t):
+    try:
+        r = _run(["gh", "run", "view", str(run_id), "--json", "jobs"], project, cap(GH_TIMEOUT_S))
+    except (subprocess.SubprocessError, OSError):
+        return []      # fail-direction: the run is red either way; only the job names are missing
     if r.returncode != 0:
         return []
     return [{"job": j.get("name"), "steps": [s.get("name") for s in j.get("steps") or []
@@ -131,26 +147,40 @@ def main(argv=None) -> int:
     project = Path(args.project).resolve()
     out = {"schema": "ci-wait-v1", "state": "unknown"}
 
-    def done(code):
-        print(json.dumps(out, indent=1))
-        return code
-
-    try:
-        head = _run(["git", "rev-parse", "HEAD"], project, 10).stdout.strip()
-        remote = _run(["git", "ls-remote", "origin", "refs/heads/main"], project).stdout.split()
-    except (subprocess.SubprocessError, OSError) as exc:
-        out["reason"] = f"git unavailable ({str(exc)[:120]})"
-        return done(3)
-    out["sha"] = head
-    if not remote or remote[0] != head:
-        out["reason"] = "HEAD is not the commit on origin/main: push first (or the remote moved: rebase and push)"
-        return done(3)
-
-    first_seen = _first_seen(project, head)
+    # One clock for the whole call, started before the first git command: the push checks, the polls and the
+    # failure details all spend from it, so no call outlives --max (the caller's tool limit sits just above it).
     deadline = time.monotonic() + args.max
 
     def budget():
         return deadline - time.monotonic()
+
+    def cap(limit):
+        return max(0.1, min(limit, budget()))
+
+    def done(code):
+        print(json.dumps(out, indent=1))
+        return code
+
+    def spent():
+        out["reason"] = "--max ran out before CI was read: issue the call again"
+        return done(124)
+
+    try:
+        head = _run(["git", "rev-parse", "HEAD"], project, cap(10)).stdout.strip()
+        remote = _run(["git", "ls-remote", "origin", "refs/heads/main"], project, cap(GH_TIMEOUT_S)).stdout.split()
+    except (subprocess.SubprocessError, OSError) as exc:
+        if budget() <= 0:
+            return spent()
+        out["reason"] = f"git unavailable ({str(exc)[:120]})"
+        return done(3)
+    out["sha"] = head
+    if not remote or (remote[0] != head and not _pushed_under(project, head, remote[0], cap)):
+        if budget() <= 0:
+            return spent()     # the ancestry check ran out of time: no answer yet, never "not pushed"
+        out["reason"] = "HEAD is not on origin/main: push first (or the remote moved: rebase and push)"
+        return done(3)
+
+    first_seen = _first_seen(project, head, cap)
 
     while True:
         try:
@@ -164,7 +194,7 @@ def main(argv=None) -> int:
         if state == "green":
             return done(0)
         if state == "red":
-            out["failed_jobs"] = {wf: _failed_jobs(project, rid) for wf, rid in detail["failed"].items()}
+            out["failed_jobs"] = {wf: _failed_jobs(project, rid, cap) for wf, rid in detail["failed"].items()}
             return done(1)
         if state == "unknown":
             return done(3)

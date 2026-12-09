@@ -805,6 +805,8 @@ Revised 2026-12-02 (operator): the judge stays in Conclave-SDK, shared by every 
 
 Quality bar (operator, 2026-12-02): the integrator must cause no quality loss against the runner integrating by hand. An unknown path takes the strictest tier, a receipt carries only when no later commit touched the handoff's files, a red batch lands nothing, and the integrator goes live only after a shadow trial of at least ten handoffs in which it lands nothing the runner rejected (TODO-11 §18 to §93, the design's quality-bar table).
 
+Revised 2026-12-08 (TODO-11 section 21, main decided): the runner pushes once per section and the integrator once per batch, each watched to green, both under the lane bus push lock (the runner's rebase and push run inside `integrate.py push-lock`). While the integrator is live (its lease `live.json`, held while `admits_new_batch` passes, live while its owner runs or for 900 seconds after) the bus refuses the runner an ordinary ready handoff; handoffs routed back to main stay the runner's. A time lease with no owner check was rejected: one check can run past any fixed window. Reversal: delete the lease and the refusal in `integrate-begin`, and the runner integrates every ready handoff again, one commit.
+
 ## Q78 (01-boot-platform/TODO-03 §25): how does the kernel read a firmware table that firmware placed above 4 GiB?
 
 Round 10 of the section's main review added a per-table uncached mapping cache for tables above the 4 GiB boot identity map. Round 11 found five defects in that mechanism (64 slots run out, ACPI NVS mapped uncached beside a cacheable alias, the SMBIOS prefix stopped at the first descriptor) and four readers it never reached (ESRT, MAT, conformance table, DTB, runtime properties): the cache was the wrong layer.

@@ -93,7 +93,7 @@ def test_the_report_holds_only_the_last_poll():
 
     cw._runs = lambda project, sha, budget: next(polls)
     cw._run = lambda cmd, cwd, timeout=60: Done("a" * 40 + "\n" if cmd[1] == "rev-parse" else "a" * 40 + "\trefs/heads/main\n")
-    cw._first_seen = lambda project, sha: cw.time.time()
+    cw._first_seen = lambda project, sha, cap=None: cw.time.time()
     cw.time.sleep = lambda s: None
     cw.WORKFLOWS = ("build.yml",)
     try:
@@ -104,6 +104,70 @@ def test_the_report_holds_only_the_last_poll():
         cw._runs, cw._run, cw._first_seen, cw.time.sleep, cw.WORKFLOWS = saved
     report = json.loads(buf.getvalue())
     assert rc == 0 and report["state"] == "green" and "waiting_on" not in report, report
+
+
+
+def _repo(tmp_path):
+    import subprocess
+
+    def g(*a):
+        out = subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True, text=True)
+        return out.stdout.strip()
+    g("init", "-q")
+    g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "a")
+    first = g("rev-parse", "HEAD")
+    g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "b")
+    return first, g("rev-parse", "HEAD")
+
+
+def test_a_pushed_head_that_main_moved_past_is_still_watched(tmp_path):
+    """The integrator handover: the integrator landed on top of the runner's push; the runner's own verdict stands."""
+    first, second = _repo(tmp_path)
+    assert cw._pushed_under(tmp_path, first, second)
+    assert not cw._pushed_under(tmp_path, second, first)      # a HEAD ahead of the remote was never pushed
+    assert not cw._pushed_under(tmp_path, first, "0" * 40)    # an unknown tip is not a verdict
+
+
+def test_the_push_checks_spend_from_the_same_clock_as_the_polls():
+    """A HEAD that main moved past, at a tip not yet fetched, over a transport that stalls: the fetch gets only
+    what is left of --max, and the call returns 124 (issue it again) inside --max, never 3 (not pushed)."""
+    import io
+    import json
+    import subprocess
+    from contextlib import redirect_stdout
+    saved = (cw._run, cw._runs)
+    timeouts = []
+
+    class Done:
+        stderr = ""
+
+        def __init__(self, stdout="", rc=0):
+            self.stdout, self.returncode = stdout, rc
+
+    def fake(cmd, cwd, timeout=60):
+        timeouts.append((cmd[1], timeout))
+        if cmd[1] == "rev-parse" and cmd[2] == "HEAD":
+            return Done("a" * 40 + "\n")
+        if cmd[1] == "ls-remote":
+            return Done("b" * 40 + "\trefs/heads/main\n")
+        if cmd[1] == "cat-file":
+            return Done(rc=1)                                     # the tip is not here yet: fetch it
+        if cmd[1] == "fetch":
+            cw.time.sleep(timeout)
+            raise subprocess.TimeoutExpired(cmd, timeout)          # the transport stalls past what is left
+        return Done(rc=1)
+
+    cw._run, cw._runs = fake, lambda *a: {}
+    try:
+        buf, start = io.StringIO(), cw.time.monotonic()
+        with redirect_stdout(buf):
+            rc = cw.main([".", "--max", "1"])
+        took = cw.time.monotonic() - start
+    finally:
+        cw._run, cw._runs = saved
+    report = json.loads(buf.getvalue())
+    assert rc == 124 and "issue the call again" in report["reason"], report
+    assert took < 1.5 and all(t <= 1 for _, t in timeouts), (took, timeouts)
 
 
 if __name__ == "__main__":

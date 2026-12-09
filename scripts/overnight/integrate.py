@@ -299,6 +299,57 @@ def single_instance(state: Path):
         fh.close()
 
 
+def publish_lease(state: Path) -> None:
+    """The lease the runner reads (lanes.integrator_live): this process, its start time and now."""
+    _, start = lanes.proc_identity(os.getpid())
+    lanes._atomic_write(state / lanes.INTEGRATOR_LEASE,
+                        json.dumps({"pid": os.getpid(), "start": start, "at": time.time()}, sort_keys=True))
+
+
+def clear_lease(state: Path) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        (state / lanes.INTEGRATOR_LEASE).unlink()
+
+
+class Lease:
+    """The integrator's lease for one call, under the single-instance lock: held while admits_new_batch says the
+    integrator takes new batches. As the call ends it is written again (the grace starts then) only when the call
+    succeeded and still admits; a refusal, a failure or a hold this call created removes it, so the runner takes
+    the ordinary handoffs at once (the integrator handover)."""
+
+    def __init__(self, state: Path):
+        self.state, self.admits = state, False
+
+    def set(self, admits: bool) -> None:
+        self.admits = admits
+        (publish_lease if admits else clear_lease)(self.state)
+
+    def keep(self) -> None:
+        """Admission is not judged this call (it only advances a journal): the lease keeps the answer the call that
+        built the batch gave, refreshed as the call ends if it is still there."""
+        self.admits = None
+
+
+@contextlib.contextmanager
+def lease(state: Path):
+    held = Lease(state)
+    ok = False
+    try:
+        yield held
+        ok = True
+    finally:
+        kept = held.admits is None and (state / lanes.INTEGRATOR_LEASE).exists()
+        if ok and (held.admits or kept) and not (state / HOLD).exists():
+            publish_lease(state)
+        else:
+            clear_lease(state)
+
+
+def admits_new_batch(state: Path, rec: dict) -> bool:
+    """The one admission rule: the shadow record passes and no journal waits for a person."""
+    return bool(rec.get("passes")) and not (state / HOLD).exists()
+
+
 # ---------------------------------------------------------------------------------------------------- worktree
 
 def _worktrees(repo: Path) -> list[dict]:
@@ -2599,6 +2650,7 @@ class GitHubCI:
 
 
 class Lander(Live):
+    admit = None          # () -> bool: whether a rebuild may reselect (admits_new_batch); None admits
     """The live landing of a built batch: one push under the push lock, CI on the pushed commit, then every
     member landed, rejected or held on a freshly fetched tip; red CI rolls the batch back in one commit."""
 
@@ -2946,6 +2998,8 @@ class Lander(Live):
         self._retire(j, f"returned for a rebuild ({why})")
         if tries > PUSH_TRIES:
             return {"gave_up": why, "attempt": j["attempt"]}
+        if self.admit is not None and not self.admit():
+            return {"rebuilt": None, "refused": "the integrator takes no new batch now; the runner may take them"}
         ids = {h["id"] for h in members}
         again = [dict(h, id=i) for i, h in read_handoffs(self.repo).items()
                  if i in ids and h.get("state") == "ready"]
@@ -3296,7 +3350,70 @@ def unwind_on_sigterm() -> None:
     signal.signal(signal.SIGTERM, stop)
 
 
+def push_locked(argv: list[str]) -> int:
+    """Run `argv` holding the bus push lock (the integrator handover: the runner's ship step, its final rebase and its
+    push). The command inherits the locked descriptor, so the lock lasts while any of it runs, even if this
+    wrapper is killed; it keeps the caller's environment, so the pre-push hook still sees the run."""
+    if not argv:
+        print("integrate: push-lock needs a command after --", file=sys.stderr)
+        return 2
+    path = lanes.bus_dir() / PUSH_LOCK
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)    # inheritable: the command holds it too
+    try:
+        end = time.monotonic() + PUSH_SECS
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    print("integrate: another push held the push lock past its limit", file=sys.stderr)
+                    return EXIT_REFUSED
+                time.sleep(LOCK_POLL)
+        return _run_locked(argv, fd, time.monotonic() + PUSH_SECS)
+    finally:
+        os.close(fd)
+
+
+EXIT_PUSH_TIMEOUT = 124      # the locked command ran past PUSH_SECS and its group was stopped
+
+
+def _run_locked(argv: list[str], fd: int, end: float) -> int:
+    """Run `argv` with the locked descriptor `fd`, in its own process group, until `end` (monotonic): a pull or
+    push that stalls (transport, a credential helper) is stopped with its whole group then, so it never keeps
+    the lock. The group is also stopped when this wrapper exits early (an interrupt, a SIGTERM) and when the
+    command exits leaving a member of its group running, since any member still holds the lock."""
+    old = signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
+    proc = subprocess.Popen(argv, pass_fds=(fd,), process_group=0)  # LIFECYCLE-WAIVER: stopped with its group below
+    try:
+        try:
+            return proc.wait(timeout=max(0.0, end - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            print(f"integrate: the locked command ran past {PUSH_SECS}s; its process group is stopped",
+                  file=sys.stderr)
+            return EXIT_PUSH_TIMEOUT
+    finally:
+        _stop_group(proc)
+        signal.signal(signal.SIGTERM, old)
+
+
+def _stop_group(proc: subprocess.Popen) -> None:
+    """Stop what is left of `proc`'s process group: SIGTERM, then SIGKILL after GROUP_GRACE, and reap `proc`."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        if _group_gone(proc.pid, 0.0 if sig == signal.SIGTERM else GROUP_GRACE):
+            break
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, sig)
+    proc.wait()
+
+
 def main(argv: list[str] | None = None) -> int:
+    args_in = sys.argv[1:] if argv is None else list(argv)
+    if args_in[:1] == ["push-lock"]:
+        # Before the integrator's own environment scrub and signal handling: the command is the caller's.
+        rest = args_in[1:]
+        return push_locked(rest[1:] if rest[:1] == ["--"] else rest)
     unwind_on_sigterm()
     ap = argparse.ArgumentParser(description="The scripted integrator (shadow cycle and record).")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -3365,14 +3482,18 @@ def _main(args, state: Path, repo: Path) -> int:
 def _build(args, state: Path, repo: Path) -> int:
     wt = (args.worktree or default_worktree(repo)).absolute()
     try:
-        with single_instance(state):
+        with single_instance(state), lease(state) as held:
             live = Live(repo, wt, state, "auto")
             live.reconcile()                       # an earlier attempt is settled whatever the record says
             handoffs = read_handoffs(repo)         # after recovery: the record and the selection read it
             rec = _compare(state, repo, locked=True, handoffs=handoffs)
-            if not rec["passes"]:
-                print(f"integrate: a new build is refused until the shadow record passes ({rec['counted']}/"
-                      f"{rec['needed']} counted, {len(rec['disagreements'])} disagreement(s))", file=sys.stderr)
+            admits = admits_new_batch(state, rec)      # one answer for the lease and for the build
+            held.set(admits)
+            if not admits:
+                why = ("while a held journal waits for a person" if rec["passes"] else
+                       f"until the shadow record passes ({rec['counted']}/{rec['needed']} counted, "
+                       f"{len(rec['disagreements'])} disagreement(s))")
+                print(f"integrate: a new build is refused {why}", file=sys.stderr)
                 return EXIT_REFUSED
             ready = [h for h in handoffs.values() if h.get("state") == "ready"]   # integrate-begin revalidates
             print(json.dumps(live.build(ready), sort_keys=True))
@@ -3387,16 +3508,34 @@ def _land(args, state: Path, repo: Path) -> int:
     batch starts only when no journal is held and the shadow record passes."""
     wt = (args.worktree or default_worktree(repo)).absolute()
 
-    def ready() -> list[dict]:
-        handoffs = read_handoffs(repo)
-        rec = _compare(state, repo, locked=True, handoffs=handoffs)
-        if not rec["passes"]:
-            raise Refused(f"a new batch is refused until the shadow record passes ({rec['counted']}/"
-                          f"{rec['needed']} counted, {len(rec['disagreements'])} disagreement(s))")
-        return [h for h in handoffs.values() if h.get("state") == "ready"]
     try:
-        with single_instance(state):
-            print(json.dumps(Lander(repo, wt, state, "auto").land(ready), sort_keys=True, default=str))
+        with single_instance(state), lease(state) as held:
+            # Admission is judged at most once per call, and only when the call may select a batch: a journal this
+            # integrator owns (built, pushing, CI, completion, rollback, held) advances first with no shadow scan,
+            # and the lease keeps the answer its batch was built under; a rebuild that reselects asks it then.
+            j = read_journal(state)
+            memo: dict = {}
+            if j is not None and (j.get("held") or j.get("phase") in ("built",) + OWNED_PHASES):
+                held.keep()
+            else:
+                memo["rec"] = _compare(state, repo, locked=True)
+                held.set(admits_new_batch(state, memo["rec"]))
+
+            def admission() -> dict:
+                if "rec" not in memo:
+                    memo["rec"] = _compare(state, repo, locked=True)
+                    held.set(admits_new_batch(state, memo["rec"]))
+                return memo["rec"]
+
+            def ready() -> list[dict]:
+                rec = admission()
+                if not rec["passes"]:
+                    raise Refused(f"a new batch is refused until the shadow record passes ({rec['counted']}/"
+                                  f"{rec['needed']} counted, {len(rec['disagreements'])} disagreement(s))")
+                return [h for h in read_handoffs(repo).values() if h.get("state") == "ready"]
+            lander = Lander(repo, wt, state, "auto")
+            lander.admit = lambda: admits_new_batch(state, admission())
+            print(json.dumps(lander.land(ready), sort_keys=True, default=str))
             return 0
     except BlockingIOError:
         print("integrate: another integrator holds the lock", file=sys.stderr)

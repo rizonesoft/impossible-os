@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -1077,3 +1078,149 @@ def test_a_clear_with_nothing_of_its_own_reads_no_bus(landing, monkeypatch):
     monkeypatch.setattr(integrate, "read_handoffs", lambda repo: (reads.append(1), real(repo))[1])
     lander(landing, FakeCI())._clear_pushed({"members": [{"id": "pushed"}], "landing": ["pushed"]})
     assert reads == [] and json.loads((landing["state_i"] / integrate.REBUILDS).read_text()) == {waiting: 2}
+
+
+# -- The integrator handover: the lease the runner reads, the one admission rule, the shared push lock
+
+def _land_args(fx):
+    return type("A", (), {"worktree": fx["wt"]})()
+
+
+def _rec(passes):
+    return {"passes": passes, "counted": 10 if passes else 0, "needed": 10, "disagreements": []}
+
+
+def test_a_land_that_fails_before_taking_work_leaves_no_lease(landing, monkeypatch):
+    """A refusal (no bwrap, say) before any handoff is taken hands them back to the runner at once, call after call,
+    and a later poll that succeeds holds the lease again."""
+    state = integrate.state_dir()
+    worker(landing, "lane-1", "int k(void) { return 7; }\n", "lz")
+    monkeypatch.setattr(integrate, "_compare", lambda *a, **k: _rec(True))
+
+    def refuse(self, ready):
+        raise integrate.Refused("bwrap is not installed")
+    monkeypatch.setattr(integrate.Lander, "land", refuse)
+    for _ in range(2):
+        with pytest.raises(integrate.Refused):
+            integrate._land(_land_args(landing), state, landing["primary"])
+        assert not integrate.lanes.integrator_live()
+    monkeypatch.setattr(integrate.Lander, "land", lambda self, ready: {"rechecked": []})
+    assert integrate._land(_land_args(landing), state, landing["primary"]) == 0
+    assert integrate.lanes.integrator_live()
+    monkeypatch.setattr(integrate, "_compare", lambda *a, **k: _rec(False))
+    assert integrate._land(_land_args(landing), state, landing["primary"]) == 0
+    assert not integrate.lanes.integrator_live()                   # a failing record hands everything back
+
+
+def test_a_held_journal_closes_admission_and_the_lease(landing, monkeypatch):
+    state = integrate.state_dir()
+    monkeypatch.setattr(integrate, "_compare", lambda *a, **k: _rec(True))
+    monkeypatch.setattr(integrate.Lander, "land", lambda self, ready: {"rechecked": []})
+    integrate._land(_land_args(landing), state, landing["primary"])
+    assert integrate.lanes.integrator_live()
+    (state / integrate.HOLD).write_text("{}")
+    assert not integrate.admits_new_batch(state, _rec(True))
+    integrate._land(_land_args(landing), state, landing["primary"])
+    assert not integrate.lanes.integrator_live()
+
+    def hold_now(self, ready):                                   # a hold this very call creates
+        (state / integrate.HOLD).write_text("{}")
+        return {}
+    (state / integrate.HOLD).unlink()
+    monkeypatch.setattr(integrate.Lander, "land", hold_now)
+    integrate._land(_land_args(landing), state, landing["primary"])
+    assert not integrate.lanes.integrator_live()
+
+
+def test_build_under_a_hold_refuses_even_with_a_passing_record(landing, monkeypatch, capsys):
+    """_build takes one admission answer for the lease and the build: a held journal waits for a person, so a
+    passing record with a ready handoff and no journal still builds nothing and holds no lease."""
+    state = integrate.state_dir()
+    hid = worker(landing, "lane-1", "int k(void) { return 7; }\n", "bh")
+    monkeypatch.setattr(integrate, "_compare", lambda *a, **k: _rec(True))
+    monkeypatch.setattr(integrate.Live, "build", lambda self, ready: pytest.fail("built under a hold"))
+    state.mkdir(parents=True, exist_ok=True)
+    (state / integrate.HOLD).write_text("{}")
+    args = integrate.argparse.Namespace(cmd="build", worktree=landing["wt"])
+    assert integrate._build(args, state, landing["primary"]) == integrate.EXIT_REFUSED
+    assert "held journal waits for a person" in capsys.readouterr().err
+    assert not integrate.lanes.integrator_live() and handoffs(landing)[hid]["state"] == "ready"
+
+
+def test_land_advances_an_owned_journal_without_the_shadow_scan(landing, monkeypatch):
+    """Recovery never waits behind admission: a journal the integrator owns advances with no _compare, and the
+    lease the batch was built under is kept (refreshed); a call with no journal still judges admission."""
+    state = integrate.state_dir()
+    monkeypatch.setattr(integrate, "_compare", lambda *a, **k: _rec(True))
+    monkeypatch.setattr(integrate.Lander, "land", lambda self, ready: {"rechecked": []})
+    integrate._land(_land_args(landing), state, landing["primary"])
+    assert integrate.lanes.integrator_live()                       # the batch's admission published the lease
+    monkeypatch.setattr(integrate, "_compare", lambda *a, **k: pytest.fail("scanned before the journal advanced"))
+    for phase in ("built",) + integrate.OWNED_PHASES:
+        monkeypatch.setattr(integrate, "read_journal", lambda st, p=phase: {"phase": p, "attempt": "a1"})
+        advanced = []
+        monkeypatch.setattr(integrate.Lander, "land", lambda self, ready, a=advanced: a.append(1) or {})
+        assert integrate._land(_land_args(landing), state, landing["primary"]) == 0
+        assert advanced and integrate.lanes.integrator_live(), phase
+
+
+def test_a_rebuild_the_admission_rule_refuses_returns_its_members_and_builds_nothing(landing):
+    hid = worker(landing, "lane-1", "int k(void) { return 7; }\n", "ad")
+    lander(landing, FakeCI()).build(ready(landing))
+    _main_commit(landing["primary"], "docs/runner.md", "# runner\n")
+    git(landing["primary"], "push", "-q", "origin", "main")
+    before = origin_main(landing)
+    lan = lander(landing, FakeCI())
+    lan.admit = lambda: False
+    out = lan.land(ready(landing))
+    assert out.get("refused"), out
+    assert journal(landing) is None and origin_main(landing) == before
+    assert handoffs(landing)[hid]["state"] == "ready"              # the runner may take it
+
+
+def test_push_lock_runs_the_command_holding_the_lock_it_inherits(landing, tmp_path):
+    """The runner's ship step: the command holds the integrator's push lock (a second taker is refused while it
+    runs), keeps the caller's environment, and its exit status is the verb's."""
+    probe = ("import fcntl,os,sys;fd=os.open(sys.argv[1],os.O_RDWR)\n"
+             "mine=[f for f in os.listdir('/proc/self/fd') if f!=str(fd) and\n"
+             "      os.path.realpath(f'/proc/self/fd/{f}')==os.path.realpath(sys.argv[1])]\n"
+             "if not mine: sys.exit(7)\n"                       # the locked descriptor was not inherited
+             "try:\n fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);sys.exit(9)\n"
+             "except BlockingIOError:\n sys.exit(int(os.environ.get('PUSH_LOCK_PROBE','0')))\n")
+    lock = integrate.lanes.bus_dir() / integrate.PUSH_LOCK
+    env = dict(os.environ, PUSH_LOCK_PROBE="5")
+    r = subprocess.run([sys.executable, str(integrate.__file__), "push-lock", "--", sys.executable, "-c", probe,
+                        str(lock)], env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 5, r.stdout + r.stderr                 # held while it ran, environment kept
+    assert integrate.push_locked([]) == 2
+
+
+def test_push_lock_stops_a_stalled_command_and_its_group_at_the_deadline(landing, tmp_path, monkeypatch):
+    """A locked pull or push that stalls is stopped with its whole process group at PUSH_SECS (a grandchild holding
+    the inherited lock descriptor included), the verb reports the timeout, and the next taker gets the lock."""
+    monkeypatch.setattr(integrate, "PUSH_SECS", 1.0)
+    pids = tmp_path / "pids"
+    stall = ("import os,subprocess,sys,time\n"
+             "g=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'],close_fds=False)\n"
+             f"open({str(pids)!r},'w').write(f'{{os.getpid()}} {{g.pid}}')\n"
+             "time.sleep(60)\n")
+    start = time.monotonic()
+    assert integrate.push_locked([sys.executable, "-c", stall]) == integrate.EXIT_PUSH_TIMEOUT
+    assert time.monotonic() - start < 1.0 + integrate.GROUP_GRACE + 5
+    for pid in map(int, pids.read_text().split()):
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0]
+        except FileNotFoundError:
+            state = "gone"
+        assert state in ("gone", "Z"), (pid, state)
+    with integrate.push_lock(timeout=1.0):                    # the lock is free again
+        pass
+
+
+def test_land_gives_its_rebuilds_the_same_admission_answer(landing, monkeypatch):
+    state, seen = integrate.state_dir(), []
+    monkeypatch.setattr(integrate.Lander, "land", lambda self, ready: seen.append(self.admit()) or {})
+    for passes in (True, False):
+        monkeypatch.setattr(integrate, "_compare", lambda *a, p=passes, **k: _rec(p))
+        integrate._land(_land_args(landing), state, landing["primary"])
+    assert seen == [True, False]

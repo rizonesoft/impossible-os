@@ -269,6 +269,35 @@ def bus_dir() -> Path:
     return state_dir() / "bus"
 
 
+INTEGRATOR_LEASE = "live.json"     # in the integrator's state directory, bus_dir() / "integrator"
+INTEGRATOR_GRACE = 900.0           # seconds a lease outlives its owner's last write
+INTEGRATOR_SKEW = 60.0             # a lease written later than this past now is malformed, not live for longer
+
+
+def integrator_lease_path() -> Path:
+    return bus_dir() / "integrator" / INTEGRATOR_LEASE
+
+
+def integrator_live(now: float | None = None) -> bool:
+    """Whether the scripted integrator takes new batches (the integrator handover): its lease names an owner that still
+    runs with the same start time, or one whose last write is under INTEGRATOR_GRACE seconds old. No lease is not
+    live; a lease that cannot be read or does not hold what the integrator writes is refused, never guessed."""
+    path = integrator_lease_path()
+    try:
+        rec = json.loads(_read_record(path).decode("utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError) as exc:
+        raise LaneError(f"the integrator's lease {path} cannot be read ({exc}); "
+                        "remove it once no integrator runs") from None
+    now = time.time() if now is None else now
+    pid, start, at = (rec.get("pid"), rec.get("start"), rec.get("at")) if isinstance(rec, dict) else (None,) * 3
+    if (type(pid) is not int or pid <= 0 or not isinstance(start, str) or not start
+            or type(at) not in (int, float) or not math.isfinite(at) or at > now + INTEGRATOR_SKEW):
+        raise LaneError(f"the integrator's lease {path} is malformed; remove it once no integrator runs")
+    return proc_state(pid, start) == ALIVE or now - at < INTEGRATOR_GRACE
+
+
 BUS_LOCK_SECS = 10.0
 
 

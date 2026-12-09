@@ -670,13 +670,101 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
 > **Spawned-by:** root (operator, 2026-12-02; [the design](../../docs/specs/2026-12-02-scripted-integrator-design.md))
 > **User impact:** with the integrator live, the runner must neither integrate the same handoffs nor push into the integrator's pre-push window.
 
-- [ ] The sequencer skill's worker-lanes step runs only when no integrator is live, except for `route: main` handoffs
-  - The integrator routes to main a handoff whose chain does not transfer; the runner integrates and reviews it on main even while the integrator is live. Handoffs already `integrating` on the runner stay with it.
-- [ ] The runner's ship step takes the push lock
-- [ ] `CLAUDE.md`, the parallel-lanes guide and `todo/answers.md` Q83 say the runner pushes once per section and the integrator once per batch, each watched to green
-- [ ] Commit: `"run: the runner hands integration to the integrator"`
+- [x] One admission rule, `admits_new_batch()`: the shadow record passes and no `hold.json`; `build`, `land`'s new batch and `_rebuild`'s reselection all ask it
+  - A rebuild the rule refuses still finishes its requeues and retires its journal, then builds nothing.
+  - A journal held for a person always has `hold.json` (`land` writes it again when lost), so the one file is the test.
+  - `build` uses one answer for the lease and the build; `land` advances a journal it owns with no shadow scan and asks the rule only when it may select a batch.
+- [x] `build` and `land` hold `live.json` (pid, start time, wall time) under the single-instance lock while the rule admits; on exit it is rewritten only after a successful call
+  - A refusal, a failure or a hold this call created removes it, so the runner can take the handoffs at once; recovery needs no lease.
+- [x] `lanes.integrator_live()` reads it bounded: live while its owner process runs, else for 900 seconds after its last write
+- [x] While the integrator is live, `lane_bus.py integrate-begin` without `--tree` refuses an ordinary `ready` handoff; `route: main` handoffs and ones the runner already holds stay with the runner
+  - The integrator routes to main a handoff whose chain does not transfer; the runner integrates and reviews it on main even while the integrator is live.
+- [x] The sequencer skill's worker-lanes step integrates what the bus lets it take, and says why the rest is left
+- [x] A main `claim-section` refuses a section whose handoff landed in a commit the claimer's HEAD does not contain; the skill fast-forwards main before triage at each boundary
+- [x] A main `claim-section` counts the paths of a claim an integrator attempt holds (owner `main`, `attempt_tree` set) as another reservation
+- [x] The runner's ship step takes the bus push lock before its final rebase and holds it through the push: `integrate.py push-lock -- sh -c '<rebase, then push>'`
+  - `push-lock` runs before the integrator's environment scrub, so the hook sees the runner, and its command inherits the locked descriptor, so a killed wrapper leaves the push locked.
+  - The command runs in its own process group bounded by the push limit (PUSH_SECS): a stalled pull or push is stopped with its group (exit 124), so it never keeps the lock.
+- [x] `ci-wait.py` watches HEAD once it is pushed, an ancestor of `origin/main`, so a later integrator push does not hide the runner's CI verdict
+  - One clock, started before the first git call, bounds every git and gh call by `--max`; a spent clock reports 124, never "not pushed".
+- [x] `todo-graph.yml`'s validation and identity jobs take per-commit concurrency groups on pushes, as `build.yml` does, so a later push never cancels or replaces an earlier one's run
+  - The identity gate's range starts at the last commit it passed, so parallel runs overlap and never drop a range.
+- [x] `CLAUDE.md`, the parallel-lanes guide and `todo/answers.md` Q83 say the runner pushes once per section and the integrator once per batch, each watched to green
+- [x] Commit: `"run: the runner hands integration to the integrator"`
 
 **Test checkpoint:** with a fake live integrator and two ready handoffs, one ordinary and one routed to main, the sequencer's integration step takes only the routed one and leaves the other for the integrator, and a runner push waits while the integrator holds the lock.
+
+> **Test runner:** `python3 -m pytest -q scripts/overnight/tests/test_integrate_land.py scripts/overnight/tests/test_lane_bus_integrator.py scripts/overnight/tests/test_lanes.py scripts/overnight/tests/test_ci_wait.py scripts/overnight/tests/test_integrate_live.py` (572 passed, 2026-12-09), through the lane test harness's environment (`run_all._scrub_env()`).
+
+- [x] A live landing can build and push without publishing liveness
+  - P2, plan pass at `7ce304048`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:671-672`
+  - Recommendation: Publish liveness at the shared admission point reached by both `build` and `land` after the shadow record passes. Exercise the real `land` entry point from an absent marker and verify that a concurrent runner cannot claim an ordinary ready handoff.
+  - Answered in the plan (second revision): one admission point after the record passes, reached by both `build` and `land`.
+- [x] A healthy integrator loses ownership after 15 minutes
+  - P2, plan pass at `7ce304048`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:671-672`
+  - Recommendation: Keep the live lease valid throughout active live work, including long checks and landing, with bounded expiry after owner loss. Advance a fake clock beyond 900 seconds during a running check and verify that an ordinary claim is still refused, then verify fallback after the owner stops.
+  - Answered in the plan (second revision): live while the owner process runs; the 900 seconds start only once it has exited.
+- [x] An integrator push can invalidate the runner’s rebase while it waits for the lock
+  - P2, plan pass at `7ce304048`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:675`
+  - Recommendation: Acquire the shared lock before the runner’s final pull/rebase and hold it through the push. Preserve the existing stop on rebase failure. In the contention test, have the integrator advance the fixture remote before releasing the lock and assert that the runner subsequently publishes a descendant.
+  - Answered in the plan (second revision): the lock is taken before the final rebase and held through the push.
+
+- [x] A resumed landing can rebuild without publishing liveness
+  - P2, plan pass at `7ce304048`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:671-673`
+  - Recommendation: Publish the current owner under the single-instance lock before advancing an admitted journal. Keep the shadow check for new batches. Define one expiry rule and test a long build followed by a separate `land` process that requeues during recovery.
+  - Answered in the plan (third revision): `build` and `land` publish under the single-instance lock before any work, resumed journals included.
+- [x] The runner can miss red CI after the integrator advances main
+  - P2, plan pass at `7ce304048`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:677`
+  - Recommendation: Capture the successfully pushed SHA inside the lock and watch CI for that SHA across all wait retries. Test a runner push followed by an integrator push and a red result for the runner's SHA.
+  - Answered in the plan (third revision): `ci-wait.py` watches a HEAD that is an ancestor of `origin/main`.
+- [x] The push wrapper strips the runner identity used by pre-push
+  - P2, plan pass at `7ce304048`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:676`
+  - Recommendation: Dispatch the lock-only command before integrator environment scrubbing so its child receives the runner's original environment. Verify the unattended identity reaches the real pre-push hook.
+  - Answered in the plan (third revision): `push-lock` is dispatched before the environment scrub.
+- [x] Killing the lock wrapper can leave its push running unlocked
+  - P2, plan pass at `7ce304048`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:676`
+  - Recommendation: Make the process executing the ship command retain the locked descriptor through push completion. Preserve the skill's background invocation and test killing the wrapper during a blocked push while a second process attempts to acquire the lock.
+  - Answered in the plan (third revision): the command inherits the locked descriptor.
+
+- [x] A refused batch renews the lease that blocks runner fallback
+  - P2, plan pass at `7ce304048`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:671-673`
+  - Recommendation: Cover journal recovery with active-owner liveness, but end the lease immediately when admission refuses a new batch and no recoverable work remains. Test repeated refused `land` calls with an ordinary ready handoff and verify the runner can claim it after refusal.
+  - Answered in the plan (fourth revision): only admitted work publishes; a refusal with nothing to recover removes the marker.
+- [x] The runner can select a section the integrator already landed
+  - P2, plan pass at `7ce304048`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:675-676`
+  - Recommendation: Make selection and claim account for landings newer than the runner's checkout. Refresh the clean checkout before triage and revalidate a selected section if its landing completed between refresh and claim. Test that ordering with separate runner and integrator worktrees.
+  - Answered in the plan (fourth revision): the main claim refuses a landed section its HEAD lacks; the skill fast-forwards before triage.
+
+- [x] Polling a held member can indefinitely suppress runner fallback
+  - P2, plan pass at `7ce304048`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:671-674`
+  - Recommendation: After recovery, decide separately whether the integrator can take ordinary ready work. Clear the lease on exit when new batches are refused, while preserving ownership of the held member. Test two consecutive polls with a persistent mixed member, a failing shadow record and an unrelated ready handoff.
+  - Answered in the plan (fifth revision): the lease follows the shadow record alone; recovery publishes nothing.
+- [x] A later push can cancel the runner’s watched CI job
+  - P2, plan pass at `7ce304048`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:680-681`
+  - Recommendation: Give the validation job a per-SHA concurrency group for pushes to main, or make the runner retry a cancelled workflow on its pushed SHA and record an unresolved outcome if retries are exhausted. Verify the case where the second push arrives before the first validation finishes.
+  - Answered in the plan (fifth revision): the validation job's concurrency group is per commit on pushes.
+
+- [x] A held journal can block ordinary handoffs indefinitely
+  - P1, plan pass at `7ce304048`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:671-674`
+  - Recommendation: Treat a journal held for a person or an outstanding hold.json as closed admission. Clear the marker on that path, including when the current call creates the hold. Test repeated land polls with a passing shadow record, a held journal and an unrelated ready handoff that the runner must be able to take.
+  - Answered in the plan (sixth revision): a hold closes admission, and the lease follows admission.
+- [x] Recovery can rebuild and push after the shadow record fails
+  - P2, plan pass at `7ce304048`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:671-672`
+  - Recommendation: Finish the old journal's requeues and retirement unconditionally. Apply the shared admission decision before reacquiring any ready members for a rebuild. Test a moved main and a failing record, and verify that the members remain claimable and no replacement candidate is pushed.
+  - Answered in the plan (sixth revision): `_rebuild` asks the admission rule before it reselects.
+- [x] The identity job can still cancel a pending runner verdict
+  - P2, plan pass at `7ce304048`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:680-682`
+  - Recommendation: Preserve identity-gate's range coverage and specify how each pushed SHA obtains a verdict, either by preventing pending-job replacement or by retrying the cancelled workflow on its original SHA. Verify three qualifying pushes with the first identity job running and the second pending.
+  - Answered in the plan (sixth revision): both jobs take per-commit groups on pushes.
+
+- [x] Repeated build refusals can renew the lease indefinitely
+  - P1, plan pass at `7ce304048`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:673-676`
+  - Recommendation: Clear the lease when a call fails before it can take ready work. Renew the exit grace period only after a successful poll. Test two consecutive `land` refusals with `bwrap` unavailable and verify that the runner can take the handoff after each refusal.
+  - Fixed in the implementation: a call that raises removes the lease; `test_a_land_that_fails_before_taking_work_leaves_no_lease`.
+- [x] Main can reserve another section's paths during an integrator attempt
+  - P2, plan pass at `7ce304048`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:679`
+  - Recommendation: When evaluating a main claim under the bus lock, include leased paths from active handoffs whose `attempt_tree` belongs to the integrator. Test a main claim for a different section sharing one dynamic path after `integrate-begin --tree` and before landing. Verify that the claim succeeds after the reservation is released.
+  - Fixed in the implementation: `_other_reserved_paths` counts them; `test_a_main_claim_counts_the_paths_an_integrator_attempt_holds`.
 
 ## 22. Receipt binding and worker handoff: transcript, lock and manifest fixes
 
