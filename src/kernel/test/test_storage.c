@@ -517,6 +517,23 @@ static void test_ahci_unaligned_read_bounces(void)
     TEST_ASSERT_EQ(g_bounce_io.bad_write, 0u, "the device receives them unchanged");
     TEST_ASSERT_EQ(g_bounce_io.fua_seen, 1, "with FUA on each command");
 
+    /* The preferred 64 KiB run is refused: the same request goes one
+     * sector at a time through a one-frame bounce. */
+    ahci_memset(buf, 0x5A, sizeof buf);
+    ahci_memset(&g_bounce_io, 0, sizeof g_bounce_io);
+    pmm_alloc_fail_next();
+    TEST_ASSERT_EQ(ahci_io_bounced(&port, bounce_test_io, 100, 4, buf + 1, 0, 0), 0,
+                   "with no 64 KiB run free, the read still succeeds");
+    pmm_alloc_fail_countdown_clear();
+    TEST_ASSERT_EQ(g_bounce_io.calls, 4u, "one sector per command");
+    TEST_ASSERT_EQ(g_bounce_io.lba_gap, 0, "at successive LBAs");
+    bad = 0;
+    for (i = 0; i < 4u * 512u; i++)
+        if (buf[1 + i] != (uint8_t)(100u * 7u + i / 512u * 7u + i))
+            bad++;
+    TEST_ASSERT_EQ(bad, 0u, "with the device's bytes");
+    TEST_ASSERT_EQ(buf[1 + 4u * 512u], 0x5A, "and nothing past them");
+
     ahci_memset(&g_bounce_io, 0, sizeof g_bounce_io);
     TEST_KLOG_SUPPRESS("ahci");   /* the refusal below logs its reason */
     TEST_ASSERT_EQ(ahci_io_bounced(&port, bounce_test_io, 0, 2, (void *)(g_bounce_ro + 1), 0, 0), -1,
