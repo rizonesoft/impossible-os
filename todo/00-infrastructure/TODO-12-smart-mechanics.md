@@ -296,7 +296,7 @@ The judge stays in Conclave-SDK, shared by every repository (operator, 2026-12-0
   - `mechanics.ROUTES` holds the integrator routes; a use with no route asks in the judge's default shape, the one its replay ran in
   - The integrator key is installed (`~/.conclave/secrets/anthropic-integrator.env`, its own Console workspace at $120 a month).
 - [x] Each use's provider order is set from its replay: a provider acts for a use only once that use's replay passes on it
-  - `replay.py <use> --record --provider P/M` settles one pair under `pairs`; `ask()` sends only approved pairs, `decide(answer=)` rechecks the served pair
+  - `replay.py <use> --record --provider P/M` settles one pair under `pairs`; once any pair is approved `ask()` sends only approved pairs (report-only, the whole route), `decide(answer=)` rechecks the served pair
   - Starting orders: the pre-read prefers Google, then OpenAI, then Sonnet 5.5; the culprit prefers Opus 5.5, then OpenAI. Effort medium wherever a provider has one.
   - The integrator uses' own replays, which approve their first pairs, are built with them: `pre-read` in [§4](#4-smart-mechanics-use-4b-the-judge-pre-reads-each-worker-diff-before-it-is-integrated), `culprit` in [TODO-11 §25](TODO-11-lanes-and-integration.md#25-the-integrator-names-a-red-batchs-culprit-and-starts-with-the-lanes); until then both only report
 - [x] A judge answer that names the provider that served it is read as an answer, a call refused by the daily cap keeps the plain behaviour, and the decision log records the provider
@@ -328,6 +328,13 @@ The judge stays in Conclave-SDK, shared by every repository (operator, 2026-12-0
   - P1, completion pass at `6f552f68d`; `_read_answer` treats RecursionError as a broken answer; `test_a_deeply_nested_answer_is_a_failed_call_not_a_crash`
 - [x] Section 11's user-impact line says section 8 fixed both framing defects in `67834846d`
   - P3, completion pass at `6f552f68d`
+
+- [x] A later serving claim with any separator after `by` clears the earlier pair
+  - P2, completion pass at `3c58f7e8e`; a claim ends at a non-word character (CLAIM_RE, PROTOCOL_LINE_RE, CAPPED_RE); tab, colon and CR cases in the framing matrix
+- [x] A complete CRLF file is refused as a whole file
+  - P2, completion pass at `3c58f7e8e`; `_read_text` reads with universal newlines and both sides are normalised; CRLF case in `test_a_whole_file_is_never_sent`
+- [x] The provider-routing item says report-only requests go to the whole route
+  - P3, completion pass at `3c58f7e8e`; item text corrected
 
 ## 9. The smart exit sorts nit-picking well enough to act
 

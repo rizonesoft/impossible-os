@@ -400,6 +400,14 @@ def test_a_whole_file_is_never_sent(tmp_path):
         m.ask("loop-detect", "q", [whole], SCHEMA, root=tmp_path)
     with pytest.raises(ValueError, match="over"):
         m.ask("loop-detect", "q", [{"source": "x", "text": "y" * (m.EXCERPT_CHARS + 1)}], SCHEMA, root=tmp_path)
+    # A CRLF file: the excerpt of every line is still the whole file, however its line endings read.
+    (tmp_path / "crlf.txt").write_bytes(b"".join(b"line %d\r\n" % i for i in range(5)))
+    crlf = m.lines_excerpt("crlf.txt", 1, 5, root=tmp_path)
+    with pytest.raises(ValueError, match="whole file"):
+        m.ask("loop-detect", "q", [crlf], SCHEMA, root=tmp_path)
+    crlf["text"] = crlf["text"].replace("\n", "\r\n")
+    with pytest.raises(ValueError, match="whole file"):
+        m.ask("loop-detect", "q", [crlf], SCHEMA, root=tmp_path)
     part = m.lines_excerpt("big.py", 3, 5, root=tmp_path)
     assert part == {"source": "big.py:3-5", "text": "line 2\nline 3\nline 4"}
     assert m.check_request("loop-detect", "q", [part], SCHEMA, root=tmp_path) is None
@@ -1000,6 +1008,12 @@ def test_the_tag_framer_reads_the_same_however_the_stream_is_split():
         (tag + b"\njudge: served by\r\n", ("", False)),                   # a bare claim, CRLF: the pair is unknown
         (b"judge: daily spend cap reached\r\n", ("", True)),
         (tag + b"\njudge: diagnostic\njudge: served\n\n", ("openai/gpt-6.2-astra", False)),
+        # A later claim with another separator after `by` is still a claim: malformed, so the pair is unknown and
+        # never the earlier pair's (a tab, a colon, a CR inside the line).
+        (tag + b"\njudge: served by\tgoogle/gemini-4-neon (api)\n", ("", False)),
+        (tag + b"\njudge: served by:google/gemini-4-neon (api)\n", ("", False)),
+        (tag + b"\njudge: served by\rgoogle/gemini-4-neon (api)\n", ("", False)),
+        (b"judge: daily spend cap reached\t(2 USD)\n", ("", True)),
     ]
     # Each case also mid-stream, between other lines, so the bulk scan (not only the edge framing) reads it.
     cases += [(b"x\n" + stream + b"y\n", want) for stream, want in cases if stream.endswith(b"\n")]

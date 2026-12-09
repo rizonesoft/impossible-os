@@ -407,7 +407,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T11 §20` | The scripted integrator's shadow cycle                                                                                | none        |    46 |
 | [x]  | `D00 T12 §6`  | Spiral detector: closing review passes                                                                                | none        |     3 |
 | [ ]  | `D00 T12 §7`  | Spiral detector: heartbeat round and plan passes still owed                                                           | attended    |    13 |
-| [ ]  | `D00 T12 §8`  | Each judge use names its key and its providers                                                                        | none        |    12 |
+| [ ]  | `D00 T12 §8`  | Each judge use names its key and its providers                                                                        | none        |    15 |
 | [x]  | `D00 T11 §26` | Shadow cycle: Git config isolation and rollback reporting                                                             | none        |    20 |
 | [x]  | `D00 T11 §27` | The lane bus serves an integrator checkout                                                                            | none        |    21 |
 | [x]  | `D00 T11 §28` | The integrator builds stamped live candidates                                                                         | none        |    31 |

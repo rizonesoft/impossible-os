@@ -61,7 +61,7 @@ ROUTES = {
     "culprit": ("integrator", (("anthropic", "claude-opus-5-5"), ("openai", "gpt-6.2-astra"))),
 }
 SERVED_RE = re.compile(r"^judge: served by ([a-z]+/[A-Za-z0-9._-]+) \((?:api|cache)\)$", re.M)
-CAPPED_RE = re.compile(r"^judge: daily spend cap reached(?: |$)", re.M)
+CAPPED_RE = re.compile(r"^judge: daily spend cap reached(?![A-Za-z0-9_])", re.M)
 OUTPUT_LIMIT = 1 << 20
 JUDGE_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "TZ", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
              "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "SYSTEMROOT", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
@@ -123,6 +123,11 @@ def _read_regular(path) -> bytes:
         os.close(fd)
 
 
+def _read_text(path) -> str:
+    """A regular file as text with universal newlines (CRLF and CR read as LF), as text-mode open() reads it."""
+    return _read_regular(path).decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def excerpt(source: str, text: str, limit: int = EXCERPT_CHARS) -> dict:
     """One excerpt: a short text named by its source. Longer text is cut, and the cut is marked."""
     text = text if len(text) <= limit else text[:limit - 20] + "\n[... cut ...]"
@@ -132,7 +137,7 @@ def excerpt(source: str, text: str, limit: int = EXCERPT_CHARS) -> dict:
 def lines_excerpt(path: str, first: int, last: int, root=None, limit: int = EXCERPT_CHARS) -> dict | None:
     """Lines first..last (1-based, inclusive) of a repository file, or None when it cannot be read."""
     try:
-        lines = _read_regular(_root(root) / path).decode("utf-8", "replace").splitlines()
+        lines = _read_text(_root(root) / path).splitlines()
     except OSError:
         return None
     first, last = max(1, first), min(len(lines), last)
@@ -147,10 +152,11 @@ def _whole_file(item: dict, root: Path) -> bool:
     if not source:
         return False
     try:
-        full = _read_regular(root / source).decode("utf-8", "replace")
+        full = _read_text(root / source)
     except (OSError, ValueError):
         return False
-    return bool(full.strip()) and item.get("text", "").strip() == full.strip()
+    text = str(item.get("text", "")).replace("\r\n", "\n").replace("\r", "\n")   # both sides as text mode reads
+    return bool(full.strip()) and text.strip() == full.strip()
 
 
 def check_request(use: str, question: str, evidence: list, schema: dict, root=None) -> str | None:
@@ -311,15 +317,16 @@ class _TagLines:
       so a CR there is content (and a tag carrying it does not parse). The last unterminated line counts only once
       close() says the stream reached EOF: a run stopped at its deadline mid-line reports its last whole claim.
     - LINE_MAX bounds the payload, after the ending is taken off; only the first LINE_MAX + 1 bytes are held.
-    - A line is a serving claim when it is `judge: served by` followed by a space or nothing. The LAST claim decides:
+    - A line is a serving claim when `judge: served by` is followed by anything but a word character (a space, a
+      tab, a colon, nothing). The boundary is wide on purpose, the tag grammar strict: the LAST claim decides:
       it names a pair only when it is a whole well-formed tag, and an overlong or malformed one makes the pair
       unknown, never an earlier claim's. Other lines (`judge: served bytes: 72`) are diagnostics and change nothing.
-    - A cap line is the cap phrase followed by a space or nothing (`reached_at` is a diagnostic), when it fits."""
+    - A cap line is the cap phrase not followed by a word character (`reached_at` is a diagnostic), when it fits."""
     LINE_MAX = 512
-    CLAIM_RE = re.compile(rb"judge: served by(?: |$)")
+    CLAIM_RE = re.compile(rb"judge: served by(?![A-Za-z0-9_])")
     # The lines the bulk scan hands to _end(): a possible claim or cap line, with the same boundary as CLAIM_RE and
-    # CAPPED_RE (a space, or the end of the line allowing its CR), and nothing else.
-    PROTOCOL_LINE_RE = re.compile(rb"^judge: (?:served by|daily spend cap reached)(?: |\r?$)[^\n]*", re.M)
+    # CAPPED_RE (anything but a word character, or the end of the line), and nothing else.
+    PROTOCOL_LINE_RE = re.compile(rb"^judge: (?:served by|daily spend cap reached)(?![A-Za-z0-9_])[^\n]*", re.M)
 
     def __init__(self):
         self.kinds = {}                          # "served" -> last claim's payload (b"" unknown); "capped" -> line
