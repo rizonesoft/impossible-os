@@ -437,9 +437,9 @@ Everything later is proven by these gates, so they come first: the build and ana
 
 ### Phase 1 -- Boot platform: firmware handoff, loader, measured boot and recovery
 
-Nothing runs until the machine boots, and a boot defect hides every defect behind it. This phase carries the loader, the boot_info handoff, boot entries and the menu, Secure Boot and TPM measurement, diagnostics, network boot, resume and recovery. Rows that wait on later work (the installer, storage repair) sit in the phase of what they wait on. The phase opens with the higher-half kernel relocation (D02 T33 sections 2 to 7): the kernel image ends within 10 KB of the 0x800000 user base, and those six rows lead every other product row until they are done (operator, 2026-12-06; `todo-plan.py --check` refuses a plan that moves them). Behind them come the first-use rows public testers hit on 2026-12-08 (keyboard input and focus, the terminal, working window buttons, and the demo-image gate that proves them; `todo/answers.md` Q118).
+Nothing runs until the machine boots, and a boot defect hides every defect behind it. This phase carries the loader, the boot_info handoff, boot entries and the menu, Secure Boot and TPM measurement, diagnostics, network boot, resume and recovery. Rows that wait on later work (the installer, storage repair) sit in the phase of what they wait on. The phase opens with the higher-half kernel relocation (D02 T33 sections 2 to 7): the kernel image ends within 10 KB of the 0x800000 user base, and those six rows lead every other product row until they are done (operator, 2026-12-06; `todo-plan.py --check` refuses a plan that moves them). Behind them come the first-use rows public testers hit on 2026-12-08 (keyboard input and focus, the terminal, working window buttons, and the demo-image gate that proves them; `todo/answers.md` Q118). Then the Windows 11 desktop's base (operator, 2026-12-09, Q122): the building blocks the UI engines need (theme, render targets, clip and transform state, the core tween engine, accessibility nodes, file associations), the Impossible SDK import, then the UI framework engines (D08 T18 sections 1 to 24) in order.
 
-> **Pinned first:** `D02 T33 §2`, `D02 T33 §3`, `D02 T33 §4`, `D02 T33 §5`, `D02 T33 §6`, `D02 T33 §7`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D15 T04 §9`
+> **Pinned first:** `D02 T33 §2`, `D02 T33 §3`, `D02 T33 §4`, `D02 T33 §5`, `D02 T33 §6`, `D02 T33 §7`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D15 T04 §9`, `D08 T03 §1`, `D08 T01 §1`, `D08 T01 §2`, `D08 T03 §2`, `D08 T04 §1`, `D08 T07 §1`, `D09 T02 §1`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
@@ -456,6 +456,38 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D09 T08 §1`  | Terminal Cell Grid                                                                                | none       |    15 |
 | [ ]  | `D08 T08 §1`  | Minimize / Maximize / Restore                                                                     | none       |    11 |
 | [ ]  | `D15 T04 §9`  | Demo Image Functional Gate (typed input, no placeholder controls)                                 | none       |     5 |
+| [ ]  | `D08 T03 §1`  | `theme_t` Struct                                                                                  | none       |     5 |
+| [ ]  | `D08 T01 §1`  | Render-Target Allocator, Views, and Cached Layers                                                 | none       |     8 |
+| [ ]  | `D08 T01 §2`  | Clip, Transform, and State Stack                                                                  | none       |     7 |
+| [ ]  | `D08 T03 §2`  | `theme_get()` Singleton                                                                           | none       |     5 |
+| [ ]  | `D08 T04 §1`  | Core Tween Engine                                                                                 | none       |     7 |
+| [ ]  | `D08 T07 §1`  | Semantic Node Tree, Roles, States, Values, and Action Descriptors                                 | none       |     8 |
+| [ ]  | `D09 T02 §1`  | Extension-to-App Mapping                                                                          | none       |     7 |
+| [ ]  | `D11 T15 §1`  | Import Impossible SDK                                                                             | none       |     5 |
+| [ ]  | `D08 T18 §1`  | Element Tree and Property System                                                                  | none       |     9 |
+| [ ]  | `D08 T18 §2`  | Layout Engine: Measure and Arrange                                                                | none       |     8 |
+| [ ]  | `D08 T18 §3`  | Layout Panels                                                                                     | none       |     8 |
+| [ ]  | `D08 T18 §4`  | Scrolling and Virtualization Engine                                                               | none       |     8 |
+| [ ]  | `D08 T18 §5`  | Style, Template and Visual State Engine                                                           | none       |     8 |
+| [ ]  | `D08 T18 §6`  | Theme Resource Resolution                                                                         | none       |     8 |
+| [ ]  | `D08 T18 §7`  | Routed Input, Focus and Keyboard Navigation                                                       | none       |     9 |
+| [ ]  | `D08 T18 §8`  | Pointer, Touch and Gesture Recognition                                                            | none       |     8 |
+| [ ]  | `D08 T18 §9`  | Command Engine                                                                                    | none       |     8 |
+| [ ]  | `D08 T18 §10` | Data Binding and Observable Collections                                                           | none       |     8 |
+| [ ]  | `D08 T18 §11` | UI Markup Compiler                                                                                | none       |     8 |
+| [ ]  | `D08 T18 §12` | Composition Visual Tree                                                                           | none       |     9 |
+| [ ]  | `D08 T18 §13` | Backdrop Materials Engine                                                                         | none       |     8 |
+| [ ]  | `D08 T18 §14` | Popup, Flyout and Light-Dismiss Layer                                                             | none       |     9 |
+| [ ]  | `D08 T18 §15` | Navigation Framework                                                                              | none       |     8 |
+| [ ]  | `D08 T18 §16` | Settings Platform                                                                                 | none       |     9 |
+| [ ]  | `D08 T18 §17` | Shell Namespace Engine                                                                            | none       |     9 |
+| [ ]  | `D08 T18 §18` | Property and Column System                                                                        | none       |     8 |
+| [ ]  | `D08 T18 §19` | Shell Extension Points                                                                            | none       |     9 |
+| [ ]  | `D08 T18 §20` | App Model and Activation                                                                          | none       |     9 |
+| [ ]  | `D08 T18 §21` | Resource and Localization Engine                                                                  | none       |     8 |
+| [ ]  | `D08 T18 §22` | Shell Process Model and Crash Recovery                                                            | none       |     8 |
+| [ ]  | `D08 T18 §23` | Shell Data Stores                                                                                 | none       |     8 |
+| [ ]  | `D08 T18 §24` | Automation Peers and Inventory Ids                                                                | none       |     8 |
 | [x]  | `D01 T01 §1`  | Canonical boot_info Field Ownership Table                                                         | none       |     5 |
 | [x]  | `D01 T01 §2`  | Generated ABI Manifest and Offset Fingerprint                                                     | none       |     5 |
 | [x]  | `D01 T01 §3`  | Full Bootloader/Kernel Mirror Drift Checker                                                       | none       |     7 |
@@ -2154,8 +2186,6 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 
 | Done | Section       | Deliverable                                                             | Needs    | Items |
 | :--: | ------------- | ----------------------------------------------------------------------- | -------- | ----: |
-| [ ]  | `D08 T01 §1`  | Render-Target Allocator, Views, and Cached Layers                       | none     |     8 |
-| [ ]  | `D08 T01 §2`  | Clip, Transform, and State Stack                                        | none     |     7 |
 | [ ]  | `D08 T01 §3`  | Path, Stroke, Fill, and SVG-Ready Vector Raster Contract                | none     |     8 |
 | [ ]  | `D08 T01 §4`  | Theme-Aware Icon, Cursor, and Scalable Asset Pipeline                   | none     |    13 |
 | [ ]  | `D08 T01 §5`  | Thumbnail, Preview, and Multi-Size Asset Cache                          | none     |     9 |
@@ -2184,8 +2214,6 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [ ]  | `D08 T02 §5`  | Desktop and Win32 Wiring: `DrawText`, `ChooseFont`, `WM_FONTCHANGE`     | none     |     6 |
 | [ ]  | `D08 T02 §6`  | Persistent Text-Run Cache and No-FPU Steady-State Draw Path             | none     |     6 |
 | [ ]  | `D08 T02 §7`  | Vendor FreeType and HarfBuzz as the Rasterizer and Shaper               | none     |     5 |
-| [ ]  | `D08 T03 §1`  | `theme_t` Struct                                                        | none     |     5 |
-| [ ]  | `D08 T03 §2`  | `theme_get()` Singleton                                                 | none     |     5 |
 | [ ]  | `D08 T03 §3`  | Built-in Presets                                                        | none     |     4 |
 | [ ]  | `D08 T03 §4`  | Registry Load                                                           | none     |     4 |
 | [ ]  | `D08 T03 §5`  | Custom Accent Color                                                     | none     |     3 |
@@ -2193,20 +2221,12 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [ ]  | `D08 T03 §7`  | Theme-Aware Shadow Rendering                                            | none     |     7 |
 | [ ]  | `D08 T03 §8`  | Hot-Reload                                                              | none     |     6 |
 | [ ]  | `D08 T03 §9`  | Fluent Token Corpus and Win11 Personalization Contract                  | none     |    10 |
-| [ ]  | `D08 T04 §1`  | Core Tween Engine                                                       | none     |     7 |
 | [ ]  | `D08 T04 §2`  | Easing Functions                                                        | none     |     9 |
 | [ ]  | `D08 T04 §3`  | Global Animation Manager                                                | none     |    12 |
 | [ ]  | `D08 T04 §4`  | Registry Controls                                                       | none     |     9 |
 | [ ]  | `D08 T04 §5`  | Window Transition Animations                                            | none     |    13 |
 | [ ]  | `D08 T04 §6`  | Spring Physics                                                          | none     |     8 |
 | [ ]  | `D08 T04 §7`  | Compositor Integration                                                  | none     |     7 |
-| [ ]  | `D08 T18 §1`  | Element Tree and Property System                                        | none     |     9 |
-| [ ]  | `D08 T18 §2`  | Layout Engine: Measure and Arrange                                      | none     |     8 |
-| [ ]  | `D08 T18 §5`  | Style, Template and Visual State Engine                                 | none     |     8 |
-| [ ]  | `D08 T18 §7`  | Routed Input, Focus and Keyboard Navigation                             | none     |     9 |
-| [ ]  | `D08 T07 §1`  | Semantic Node Tree, Roles, States, Values, and Action Descriptors       | none     |     8 |
-| [ ]  | `D08 T18 §24` | Automation Peers and Inventory Ids                                      | none     |     8 |
-| [ ]  | `D11 T15 §1`  | Import Impossible SDK                                                   | none     |     5 |
 | [ ]  | `D08 T19 §27` | Impossible UI on the Engines                                            | none     |     6 |
 | [ ]  | `D08 T05 §1`  | Checkbox                                                                | none     |     2 |
 | [ ]  | `D08 T05 §2`  | Radio Button                                                            | none     |     2 |
@@ -2333,21 +2353,6 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [ ]  | `D08 T16 §3`  | Static asserts, headers, and audits                                     | none     |     2 |
 | [ ]  | `D08 T16 §4`  | User-mode index contract                                                | none     |     1 |
 | [ ]  | `D08 T16 §5`  | KeUserModeCallback integration review                                   | none     |     2 |
-| [ ]  | `D08 T18 §3`  | Layout Panels                                                           | none     |     8 |
-| [ ]  | `D08 T18 §4`  | Scrolling and Virtualization Engine                                     | none     |     8 |
-| [ ]  | `D08 T18 §6`  | Theme Resource Resolution                                               | none     |     8 |
-| [ ]  | `D08 T18 §8`  | Pointer, Touch and Gesture Recognition                                  | none     |     8 |
-| [ ]  | `D08 T18 §9`  | Command Engine                                                          | none     |     8 |
-| [ ]  | `D08 T18 §10` | Data Binding and Observable Collections                                 | none     |     8 |
-| [ ]  | `D08 T18 §11` | UI Markup Compiler                                                      | none     |     8 |
-| [ ]  | `D08 T18 §12` | Composition Visual Tree                                                 | none     |     9 |
-| [ ]  | `D08 T18 §13` | Backdrop Materials Engine                                               | none     |     8 |
-| [ ]  | `D08 T18 §14` | Popup, Flyout and Light-Dismiss Layer                                   | none     |     9 |
-| [ ]  | `D08 T18 §15` | Navigation Framework                                                    | none     |     8 |
-| [ ]  | `D08 T18 §16` | Settings Platform                                                       | none     |     9 |
-| [ ]  | `D08 T18 §17` | Shell Namespace Engine                                                  | none     |     9 |
-| [ ]  | `D08 T18 §18` | Property and Column System                                              | none     |     8 |
-| [ ]  | `D08 T18 §19` | Shell Extension Points                                                  | none     |     9 |
 
 ### Phase 9 -- Desktop shell
 
@@ -2360,7 +2365,6 @@ The taskbar, Start, the file manager and the settings surfaces are built from th
 | [ ]  | `D09 T01 §5`  | Multi-Format Clipboard                        | none  |     8 |
 | [ ]  | `D09 T01 §2`  | Keyboard Shortcut Wiring                      | none  |    10 |
 | [ ]  | `D09 T01 §4`  | Clipboard History                             | none  |    11 |
-| [ ]  | `D09 T02 §1`  | Extension-to-App Mapping                      | none  |     7 |
 | [ ]  | `D09 T02 §2`  | Default Associations on First Boot            | none  |     6 |
 | [ ]  | `D09 T02 §3`  | Open With Dialog                              | none  |     6 |
 | [ ]  | `D09 T02 §4`  | Shortcut Files (.lnk)                         | none  |     6 |
@@ -2457,10 +2461,6 @@ The taskbar, Start, the file manager and the settings surfaces are built from th
 | [x]  | `D09 T14 §6`  | ObjectManager FrameStats Pseudo-File          | none  |     6 |
 | [/]  | `D09 T14 §7`  | QEMU HMP Monitor UNIX-Socket Hardening        | none  |     5 |
 | [/]  | `D09 T14 §8`  | Visual Regression Shared-Session Refactor     | none  |     5 |
-| [ ]  | `D08 T18 §20` | App Model and Activation                      | none  |     9 |
-| [ ]  | `D08 T18 §21` | Resource and Localization Engine              | none  |     8 |
-| [ ]  | `D08 T18 §22` | Shell Process Model and Crash Recovery        | none  |     8 |
-| [ ]  | `D08 T18 §23` | Shell Data Stores                             | none  |     8 |
 | [ ]  | `D08 T19 §1`  | Control Authoring Contract                    | none  |     2 |
 | [ ]  | `D08 T19 §2`  | Button Family                                 | none  |     2 |
 | [ ]  | `D08 T19 §3`  | Toggle Switch                                 | none  |     2 |
