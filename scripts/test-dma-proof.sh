@@ -44,8 +44,11 @@ PY
 # backstop passes. It execs, so the caller's $! is the injector itself, which
 # the caller ends as soon as the suite returns (a suite refused before QEMU
 # started never opens the socket, so only the wrapper can end that wait).
+# pdeathsig.py ties it to this wrapper even when the wrapper is SIGKILLed (no
+# trap runs then), and 9>&- keeps the proof lock from outliving the wrapper in
+# the injector.
 inject() {
-    exec python3 - "$1" <<'PY'
+    exec python3 "$REPO_ROOT/scripts/pdeathsig.py" --parent "$$" -- python3 - "$1" 9>&- <<'PY'
 import json, socket, sys, time
 # The suite's build and its whole run (TIMEOUT may exceed any fixed window)
 # come before the tablet starts, so the injector keeps going until QEMU
