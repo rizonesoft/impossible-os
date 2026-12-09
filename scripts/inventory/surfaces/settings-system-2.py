@@ -15,6 +15,8 @@ import settings_page as sp
 
 SURFACE = "settings"
 HOSTS = sp.HOSTS
+OMIT = list(sp.OMIT)
+KINDS = list(sp.KINDS)
 LABELS = list(sp.LABELS)
 VALUES = list(sp.VALUES) + [
     {"automationIdPrefix": "SystemSettings_Activation_"},
@@ -182,7 +184,7 @@ HAND = [
         "kind": "dialog",
         "label": "Reset this PC",
         "order": 900,
-        "behaviour": "Elevated wizard launched by Reset PC (systemreset.exe); walks through Choose an option, How would you like to reinstall Windows, Additional settings, and Ready to reset this PC.",
+        "behaviour": "Elevated wizard launched by Reset PC (systemreset.exe) behind UAC on build 26300.9974; first page is build-matched via docs/design/inventory/session/boot.json, and later branch steps stay pending until walked and cancelled on an elevated fixture.",
     },
     {
         "id": "system-2-recovery.reset-wizard.choose-an-option",
@@ -190,30 +192,6 @@ HAND = [
         "kind": "page",
         "label": "Choose an option",
         "order": 0,
-        "behaviour": "First wizard step offering Keep my files or Remove everything.",
-    },
-    {
-        "id": "system-2-recovery.reset-wizard.reinstall-method",
-        "parent": "system-2-recovery.reset-wizard",
-        "kind": "page",
-        "label": "How would you like to reinstall Windows?",
-        "order": 1,
-        "behaviour": "Second wizard step offering Cloud download or Local reinstall.",
-    },
-    {
-        "id": "system-2-recovery.reset-wizard.additional-settings",
-        "parent": "system-2-recovery.reset-wizard",
-        "kind": "page",
-        "label": "Additional settings",
-        "order": 2,
-        "behaviour": "Third wizard step summarizing current reset options with Change settings link to toggle data erasure and preinstalled apps.",
-    },
-    {
-        "id": "system-2-recovery.reset-wizard.ready-to-reset",
-        "parent": "system-2-recovery.reset-wizard",
-        "kind": "page",
-        "label": "Ready to reset this PC",
-        "order": 3,
-        "behaviour": "Final confirmation step listing actions taken and offering Reset and Cancel buttons.",
+        "behaviour": "First wizard step observed on build 26300.9974 (session/boot.json WinRE Reset this PC branch), offering Keep my files or Remove everything; subsequent branch steps remain pending.",
     },
 ]

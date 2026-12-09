@@ -12,6 +12,8 @@ import settings_page as sp
 
 SURFACE = "settings"
 HOSTS = sp.HOSTS
+OMIT = list(sp.OMIT)
+KINDS = list(sp.KINDS)
 LABELS = list(sp.LABELS) + [
     ({"automationId": "SettingsCommandSearchBox"}, "Search box"),
     ({"automationId": "CommandSearchTextBox"}, "Find a setting"),
@@ -117,8 +119,9 @@ def _open_subpage_metrics(ctx):
     for el in sp._walk_descendants(c, com_error=com_err, max_depth=8):
         if el.class_name == "NamedContainerAutomationPeer" and 400 <= el.bounds[2] <= 1400:
             widths.append(el.bounds[2])
-    if widths:
-        _m["content_max_width"] = max(widths)
+    if not widths:
+        raise core.Incomplete("content column width not observed on Display")
+    _m["content_max_width"] = max(widths)
 
 
 def _root_display(ctx):

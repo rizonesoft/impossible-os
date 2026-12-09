@@ -12,6 +12,12 @@ import settings_page as sp
 
 SURFACE = "settings"
 HOSTS = sp.HOSTS
+OMIT = list(sp.OMIT)
+KINDS = list(sp.KINDS)
+POWER_APPLIED_SPEC = {"controlType": "Text", "className": "TextBlock", "nameSuffix": " applied"}
+POWER_MODE_CARD_SPEC = {"controlType": "Group", "className": "NamedContainerAutomationPeer", "namePrefix": "Power Mode,"}
+POWER_PROGRESS_SPEC = {"automationId": "SystemSettings_PowerAndSleep_EnergySaving_ProgressBar"}
+POWER_MODE_VALUE_SPEC = {"automationId": "SystemSettings_PowerAndBattery_PowerModes2_ValueTextBlock"}
 LABELS = list(sp.LABELS) + [
     ({"nameSuffix": " percent of disk space used"}, "Disk space used percent"),
     ({"nameSuffix": " GB used"}, "Disk space used"),
@@ -20,6 +26,10 @@ LABELS = list(sp.LABELS) + [
     ({"automationId": "1110"}, "Optimize Drives description"),
     ({"automationId": "1108"}, "Optimize Drives schedule hint"),
     ({"automationId": "1101"}, "Optimize Drives status frame"),
+    (POWER_APPLIED_SPEC, "Energy recommendations applied"),
+    (POWER_MODE_CARD_SPEC, "Power mode"),
+    (POWER_PROGRESS_SPEC, "Energy recommendations progress"),
+    (POWER_MODE_VALUE_SPEC, "Selected power mode"),
 ]
 VALUES = list(sp.VALUES) + [
     {"automationIdPrefix": "SystemSettings_StorageSense_Volume"},
@@ -29,8 +39,14 @@ VALUES = list(sp.VALUES) + [
     {"nameSuffix": " GB used"},
     {"nameSuffix": " GB free"},
     {"namePrefix": "Sample "},
+    POWER_APPLIED_SPEC,
+    POWER_MODE_CARD_SPEC,
+    POWER_PROGRESS_SPEC,
+    POWER_MODE_VALUE_SPEC,
 ]
 IDENTITY = list(sp.IDENTITY) + [
+    (POWER_APPLIED_SPEC, "energy-recommendations-progress"),
+    (POWER_MODE_CARD_SPEC, "power-mode"),
     ({"namePrefix": "Choose where to play sound"}, "output-devices"),
     ({"namePrefix": "Choose a device for speaking or recording"}, "input-devices"),
     ({"name": "Desktop mode"}, "desktop-mode-label"),
@@ -239,6 +255,17 @@ def _open_storage_other_drives(ctx, win, content):
     _click_card(ctx, content, "Storage used on other drives")
 
 
+OTHER_DRIVES_LIST_SPEC = {"controlType": "List", "className": "ListView", "automationId": ""}
+OTHER_DRIVES_ENV = list(ENVIRONMENT_LISTS) + [OTHER_DRIVES_LIST_SPEC]
+OTHER_DRIVES_LABELS = list(LABELS) + [(OTHER_DRIVES_LIST_SPEC, "Local storage volumes list")]
+
+
+def _check_storage_other_drives(ctx, win, content):
+    """Verify the destination Local storage group and its volume list are present."""
+    group = ctx.find(within=content, name="Local storage", depth=12, timeout=sp.WAIT)
+    ctx.find(within=group, controlType="List", className="ListView", depth=6, timeout=sp.WAIT)
+
+
 SCENES = [
     sp.page_scene("system-1", "Display", "ms-settings:display", marker="Brightness & color", count=True,
                   combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
@@ -291,9 +318,10 @@ SCENES = [
                   dest_marker="Add a new Storage Pool", count=True, after_open=_open_storage_spaces,
                   root_fn=lambda ctx, _s: sp.content(ctx), combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-storage-other-drives", "Storage used on other drives", "ms-settings:storagesense",
-                  settle_extra=8, dest_marker="Get help", after_open=_open_storage_other_drives,
-                  root_fn=lambda ctx, _s: sp.content(ctx), count=True, combos_out=_combos,
-                  skip_subtrees=ENVIRONMENT_LISTS),
+                  settle_extra=8, dest_marker="Local storage", dest_check=_check_storage_other_drives,
+                  after_open=_open_storage_other_drives, root_fn=lambda ctx, _s: sp.content(ctx),
+                  count=True, combos_out=_combos, skip_subtrees=OTHER_DRIVES_ENV,
+                  environment_lists=OTHER_DRIVES_ENV, labels=OTHER_DRIVES_LABELS),
     sp.page_scene("system-1-save-locations", "Where new content is saved", "ms-settings:savelocations",
                   count=True, combos_out=_combos, skip_subtrees=ENVIRONMENT_LISTS),
     sp.page_scene("system-1-backup", "Backup options", "ms-settings:backup", count=True,

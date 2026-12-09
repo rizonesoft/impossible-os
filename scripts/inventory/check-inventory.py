@@ -133,6 +133,41 @@ _fence = importlib.util.spec_from_file_location("todo_fence", pathlib.Path(__fil
 todo_fence = importlib.util.module_from_spec(_fence)
 _fence.loader.exec_module(todo_fence)
 _spec.loader.exec_module(baseline_core)
+_s10_pages_cache = None
+_pageless_out_of_scope_cache = None
+
+
+def _load_settings_page_module():
+    sp_path = pathlib.Path(__file__).resolve().parent / "surfaces" / "shared" / "settings_page.py"
+    if not sp_path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("_inventory_settings_page", sp_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _load_section10_settings_pages():
+    """Return the canonical set of Section 10 Settings baseline page IDs."""
+    global _s10_pages_cache, _pageless_out_of_scope_cache
+    if _s10_pages_cache is not None:
+        return _s10_pages_cache
+    mod = _load_settings_page_module()
+    if mod is None:
+        _s10_pages_cache = frozenset()
+        _pageless_out_of_scope_cache = frozenset()
+        return _s10_pages_cache
+    _s10_pages_cache = frozenset(mod.section10_pages())
+    _pageless_out_of_scope_cache = frozenset(getattr(mod, "PAGELESS_OUT_OF_SCOPE_ROWS", ()))
+    return _s10_pages_cache
+
+
+def _pageless_out_of_scope(bname):
+    if bname != "settings":
+        return frozenset()
+    if _pageless_out_of_scope_cache is None:
+        _load_section10_settings_pages()
+    return _pageless_out_of_scope_cache
 
 
 def strings(value, at=""):
@@ -404,8 +439,8 @@ def load_baselines(root, surface, build, err):
                     continue
                 rows[rid] = n
                 pages = obj.get("pages")
-                if isinstance(pages, list):
-                    row_pages[rid] = [p for p in pages if isinstance(p, str)]
+                if isinstance(pages, list) and pages and all(isinstance(p, str) and p for p in pages):
+                    row_pages[rid] = list(pages)
                 if mine:
                     for at, text in strings(obj):
                         if any(m in text.lower() for m in LINK_MARKS):
@@ -561,24 +596,40 @@ def baseline_summary(root, surface, records, err, baseline_pages=None):
                          # Old evidence for a row this build no longer has: nothing to count, but
                          # named, so the entry is reconciled instead of forgotten.
                          "removed": sorted(stale[name] - rows)}
-    if baseline_pages:
-        for bname, want_pages in sorted(baseline_pages.items()):
+    effective_baseline_pages = dict(baseline_pages) if baseline_pages else {}
+    if (surface is None or surface == "settings") and "settings" in captured and "settings" not in effective_baseline_pages:
+        sb = baselines.get("settings")
+        if sb is not None:
+            all_b_pages = {p for ps in sb.get("row_pages", {}).values() for p in ps}
+            s10_pages = _load_section10_settings_pages()
+            overlap = all_b_pages & s10_pages
+            if s10_pages and (root.resolve() == DEFAULT_ROOT.resolve() or overlap):
+                effective_baseline_pages["settings"] = set(s10_pages) if root.resolve() == DEFAULT_ROOT.resolve() else overlap
+    if effective_baseline_pages:
+        for bname, want_pages in sorted(effective_baseline_pages.items()):
             b = baselines.get(bname)
             if b is None:
                 err(root / bname / BASELINE_FILE, 0, "baseline-missing",
                     f"no {bname} baseline: run scripts/inventory/baselines.py")
                 continue
             row_pages = b.get("row_pages", {})
+            gone = {r for (bn, r) in absent if bn == bname}
+            allowed_pageless = _pageless_out_of_scope(bname)
             seen_pages = set()
             in_scope = []
             for rid, n in sorted(b["rows"].items(), key=lambda kv: kv[1]):
-                hit = sorted(set(row_pages.get(rid, ())) & want_pages)
+                if rid not in row_pages:
+                    if rid in matched[bname] or rid in gone or rid in allowed_pageless:
+                        continue
+                    err(b["path"], n, "baseline-pages-missing",
+                        f"{bname}:{rid} has missing, empty, or non-list pages metadata; cannot verify scoped coverage")
+                    continue
+                hit = sorted(set(row_pages[rid]) & want_pages)
                 if hit:
                     seen_pages.update(hit)
                     in_scope.append((rid, n, hit))
             for missing_page in sorted(want_pages - seen_pages):
                 err(b["path"], 1, "baseline-page-unknown", f"{bname}: no baseline row lists page {missing_page}")
-            gone = {r for (bn, r) in absent if bn == bname}
             for rid, n, hit in in_scope:
                 if rid not in matched[bname] and rid not in gone:
                     err(b["path"], n, "baseline-unmatched",

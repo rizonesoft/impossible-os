@@ -15,6 +15,8 @@ import settings_page as sp
 
 SURFACE = "settings"
 HOSTS = sp.HOSTS
+OMIT = list(sp.OMIT)
+KINDS = list(sp.KINDS)
 LABELS = list(sp.LABELS) + [
     ({"automationId": "ListViewDevices"}, "Discovered devices list"),
 ]

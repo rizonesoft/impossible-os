@@ -70,6 +70,9 @@ HOSTS = [
 
 # Machine-specific value elements on About and Home that must never leak into labels or IDs.
 MACHINE_VALUE_SPECS = [
+    ({"automationId": "SystemHeroContentStack"}, "Device summary"),
+    ({"automationId": "Description", "parentAutomationId": "SystemHeroContentStack"}, "Device model"),
+    ({"automationId": "SystemSettings_Users_GetPCFriendlyName_EntityItem"}, "Device discoverable name"),
     ({"automationId": "SystemSettings_PCSystem_GetPCName_ValueTextBlock"}, "Device name value"),
     ({"automationId": "SystemSettings_PCSystem_RenamePC_EntityItem"}, "Device name card"),
     ({"automationId": "SystemSettings_Continuum_GetPCName_ValueTextBlock"}, "Device name value"),
@@ -80,6 +83,40 @@ MACHINE_VALUE_SPECS = [
     ({"automationId": "SystemSettings_PCSystem_SystemTypeStatus_ValueTextBlock"}, "System type value"),
     ({"automationId": "SystemSettings_PCSystem_PenAndTouchStatus_ValueTextBlock"}, "Pen and touch value"),
 ]
+
+# WinUI CaptionTextBlockStyle descriptions beneath settings (Section 4 excludes
+# setting descriptions; titles are >= 19 px at 100% scale, descriptions are 16 px).
+DESCRIPTION_SUBTITLE_SPEC = {
+    "controlType": "Text",
+    "className": "TextBlock",
+    "automationId": "",
+    "parentClassName": "NamedContainerAutomationPeer",
+    "notParentAutomationId": "SystemSettings_PCSystem_RenamePC_EntityItem",
+    "maxHeight": 16,
+}
+
+OMIT = [DESCRIPTION_SUBTITLE_SPEC]
+
+# Map Settings row cards and standalone setting controls to schema kind "setting"
+# while keeping section containers as "group" and controls nested inside an
+# EntityItem card as "control".
+KINDS = [
+    ({"className": "NamedContainerAutomationPeer", "automationIdSuffix": "_EntityItem"}, "setting"),
+    ({"className": "NamedContainerAutomationPeer", "automationIdSuffix": "_ButtonEntityItem"}, "setting"),
+    ({"className": "NamedContainerAutomationPeer", "namePrefix": "Power Mode,"}, "setting"),
+    ({"className": "ToggleSwitch", "notParentAutomationIdSuffix": "EntityItem"}, "setting"),
+    ({"className": "ComboBox", "notParentAutomationIdSuffix": "EntityItem"}, "setting"),
+]
+
+# Top-level non-Section-10 entries in Windows 11 settings/baseline.json whose
+# Windows search-index definitions legitimately carry pages: [] (category hubs
+# owned by Section 11 and the Control Panel launcher owned by Section 14).
+PAGELESS_OUT_OF_SCOPE_ROWS = frozenset({
+    "AAA_SettingsPageGroupPrivacy",
+    "AAA_SettingsPageGroupPrivacy-2",
+    "AAA_SettingsPageGroupSecurity",
+    "ControlPanel",
+})
 
 # Common unnamed or value-bearing elements in Windows 11 Settings XAML.
 LABELS = [
@@ -408,20 +445,119 @@ def expand_all_expanders(ctx, root, *, max_passes=MAX_EXPAND_PASSES, max_expande
     return expanded
 
 
+VIRTUALIZED_CONTROL_CLASSES = frozenset({
+    "ToggleSwitch",
+    "CheckBox",
+    "Slider",
+    "RadioButton",
+})
+
+
+def _walk_with_ancestors(root, *, com_error=None, max_depth=12, skip_subtrees=()):
+    """Depth-first yield of (el, ancestors, sibling_index) under root.
+
+    Flattens HOSTS containers and skips ScrollBar subtrees and skip_subtrees so
+    ancestor chains and sibling positions match capture_core.walk(). Each
+    ancestor tuple is (automation_id, name, class_name, control_type, order).
+    """
+    def _children(node):
+        if com_error is not None:
+            try:
+                return node.children()
+            except com_error as exc:
+                raise core.Incomplete(f"UIA children read failed during traversal: {exc}") from None
+        return node.children()
+
+    def _visit(node, ancestors, depth):
+        if depth >= max_depth:
+            return
+        sib_idx = 0
+        for k in _children(node):
+            if k.control_type == "ScrollBar":
+                continue
+            if skip_subtrees and any(core.matches(k, spec) for spec in skip_subtrees):
+                continue
+            if any(core.matches(k, spec) for spec in HOSTS):
+                yield from _visit(k, ancestors, depth + 1)
+                continue
+            if core.excluded(k):
+                continue
+            cur_idx = sib_idx
+            sib_idx += 1
+            yield k, ancestors, cur_idx
+            next_anc = ancestors
+            if k.control_type == "Group" or k.class_name == "NamedContainerAutomationPeer":
+                next_anc = ancestors + ((
+                    k.automation_id or "",
+                    core.name_of(k) or "",
+                    k.class_name or "",
+                    k.control_type or "Group",
+                    cur_idx,
+                ),)
+            yield from _visit(k, next_anc, depth + 1)
+
+    yield from _visit(root, (), 0)
+
+
+def _obs_key(item):
+    if isinstance(item, dict):
+        anc_sig = tuple((a[0], a[1]) for a in (item.get("ancestors") or ()))
+        return (item.get("key", ""), item.get("control_type", ""), anc_sig)
+    key, _, _ = item
+    return (key, "ComboBox", ())
+
+
 def _merge_combos(dest, items):
-    """Merge (key, label, opts) tuples into dest without duplicating a ComboBox key."""
-    seen = {k for k, _, _ in dest}
-    for key, label, opts in items:
-        if key not in seen:
-            seen.add(key)
-            dest.append((key, label, opts))
+    """Merge viewport control observations into dest without duplicating a control."""
+    by_key = {_obs_key(x): i for i, x in enumerate(dest)}
+    for item in items:
+        k = _obs_key(item)
+        if k not in by_key:
+            by_key[k] = len(dest)
+            dest.append(item)
+        elif isinstance(item, dict) and item.get("options") and isinstance(dest[by_key[k]], dict) and not dest[by_key[k]].get("options"):
+            dest[by_key[k]] = item
+
+
+def collect_viewport_controls(ctx, root, *, skip_subtrees=()):
+    """Collect onscreen virtualizable non-ComboBox controls with their ancestor path and sibling order."""
+    com_error = getattr(getattr(ctx, "live", None), "COMError", None)
+    out = []
+    seen = set()
+    for el, ancestors, sib_idx in _walk_with_ancestors(root, com_error=com_error, max_depth=12, skip_subtrees=skip_subtrees):
+        if el.offscreen:
+            continue
+        cn = el.class_name or ""
+        if cn not in VIRTUALIZED_CONTROL_CLASSES:
+            continue
+        aid = el.automation_id or ""
+        label = core.name_of(el) or aid
+        if not label:
+            continue
+        key = aid or label
+        sig = (key, el.control_type, ancestors)
+        if sig in seen:
+            continue
+        seen.add(sig)
+        out.append({
+            "key": key,
+            "uia_id": aid,
+            "label": label,
+            "control_type": el.control_type or "Button",
+            "class_name": cn,
+            "order": sib_idx,
+            "ancestors": ancestors,
+            "options": (),
+        })
+    return out
 
 
 def scroll_to_end(ctx, scroll_el, *, expand=True, steps=8, return_to_top=True,
                   collect_combos=False, skip_combo_ids=(), skip_subtrees=(), option_filter=None):
     """Scroll a Settings page from top to bottom, expanding expanders and optionally
-    collecting enabled ComboBox options at every viewport stop so intermediate-only
-    controls are never lost when returning to the top."""
+    collecting controls with ancestor paths and enabled ComboBox options at every
+    viewport stop so virtualized groups and controls are never lost when returning
+    to the top."""
     com_error = getattr(getattr(ctx, "live", None), "COMError", None)
     collected = []
     if expand:
@@ -430,6 +566,7 @@ def scroll_to_end(ctx, scroll_el, *, expand=True, steps=8, return_to_top=True,
         _merge_combos(collected, read_enabled_combo_choices(
             ctx, scroll_el, skip_ids=skip_combo_ids, skip_subtrees=skip_subtrees, option_filter=option_filter,
         ))
+        _merge_combos(collected, collect_viewport_controls(ctx, scroll_el, skip_subtrees=skip_subtrees))
     step_count = max(1, min(int(steps), MAX_SCROLL_STEPS))
     for i in range(1, step_count + 1):
         pct = min(100.0, (100.0 * i) / step_count)
@@ -442,6 +579,7 @@ def scroll_to_end(ctx, scroll_el, *, expand=True, steps=8, return_to_top=True,
             _merge_combos(collected, read_enabled_combo_choices(
                 ctx, scroll_el, skip_ids=skip_combo_ids, skip_subtrees=skip_subtrees, option_filter=option_filter,
             ))
+            _merge_combos(collected, collect_viewport_controls(ctx, scroll_el, skip_subtrees=skip_subtrees))
     if return_to_top:
         _try_scroll_percent(scroll_el, 0.0, com_error=com_error)
         time.sleep(SCROLL_SETTLE)
@@ -458,26 +596,27 @@ def scroll_to_percent(ctx, scroll_el, vertical_pct, *, expand=True):
 
 
 def read_enabled_combo_choices(ctx, root, *, skip_ids=(), skip_subtrees=(), option_filter=None):
-    """Expand each enabled onscreen ComboBox under root, record its ListItem labels, and collapse it.
+    """Expand each enabled onscreen ComboBox under root, record its ListItem labels,
+    ancestor chain, and sibling position, and collapse it.
 
-    Returns a list of (combo_automation_id_or_name, label, [option_label, ...]).
-    Disabled or offscreen ComboBoxes and subtrees matching skip_subtrees are
-    skipped. When option_filter(combo_key, option_label) is supplied, options
-    for which it returns False are excluded at capture time (for example
-    machine-specific registered application handlers in AutoPlay). Any UIA
-    failure or empty raw option list on an enabled ComboBox dismisses the popup
-    in cleanup and propagates core.Incomplete rather than silently dropping choices.
+    Returns a list of observation dicts with keys: key, uia_id, label,
+    control_type, class_name, order, ancestors, options. Disabled or offscreen
+    ComboBoxes and subtrees matching skip_subtrees are skipped. When
+    option_filter(combo_key, option_label) is supplied, options for which it
+    returns False are excluded at capture time. Any UIA failure or empty raw
+    option list on an enabled ComboBox dismisses the popup in cleanup and
+    propagates core.Incomplete rather than silently dropping choices.
     """
     com_error = getattr(getattr(ctx, "live", None), "COMError", None)
     out = []
     seen = set()
-    for el in _walk_descendants(root, com_error=com_error, max_depth=12, skip_subtrees=skip_subtrees):
+    for el, ancestors, sib_idx in _walk_with_ancestors(root, com_error=com_error, max_depth=12, skip_subtrees=skip_subtrees):
         if el.control_type != "ComboBox" or el.offscreen or not getattr(el, "enabled", True):
             continue
         aid = el.automation_id or ""
-        if aid in skip_ids or (aid, el.name) in seen:
+        if aid in skip_ids or (aid, el.name, ancestors) in seen:
             continue
-        seen.add((aid, el.name))
+        seen.add((aid, el.name, ancestors))
         opened = False
         try:
             ctx.expand_only(el)
@@ -494,7 +633,16 @@ def read_enabled_combo_choices(ctx, root, *, skip_ids=(), skip_subtrees=(), opti
             if option_filter is not None:
                 opts = [o for o in opts if option_filter(key, o)]
             if opts:
-                out.append((key, el.name or aid, opts))
+                out.append({
+                    "key": key,
+                    "uia_id": aid,
+                    "label": el.name or aid,
+                    "control_type": "ComboBox",
+                    "class_name": el.class_name or "ComboBox",
+                    "order": sib_idx,
+                    "ancestors": ancestors,
+                    "options": opts,
+                })
         finally:
             if opened:
                 ctx.keys("esc")
@@ -547,66 +695,218 @@ def dismiss_dialog(ctx, root=None):
     return False
 
 
-def combo_choice_records(records, combos_by_scene, *, surface=SURFACE):
-    """Build menuItem METRICS records for captured ComboBox options without colliding with existing child IDs.
+def _setting_kind_for(uia_id, label, class_name, control_type, parent_uia_id=""):
+    """Classify an observed group or control using the same setting rules as KINDS."""
+    if class_name == "NamedContainerAutomationPeer":
+        if uia_id.endswith(("_EntityItem", "_ButtonEntityItem")) or label.startswith("Power Mode,"):
+            return "setting"
+        return "group"
+    if class_name in ("ToggleSwitch", "ComboBox") and not parent_uia_id.endswith("EntityItem"):
+        return "setting"
+    return "group" if control_type.lower() == "group" else "control"
 
-    If a ComboBox was discovered only at an intermediate scroll viewport (so its
-    parent record is absent from the final top-viewport walk), emit the ComboBox
-    control record under its scene root and attach its menuItem choices to it.
+
+def combo_choice_records(records, combos_by_scene, *, surface=SURFACE):
+    """Merge intermediate-viewport control observations and ComboBox menuItem choices
+    into METRICS records while preserving ancestor group hierarchy and sibling order.
+
+    If a group or control was observed only at an intermediate scroll viewport
+    (virtualized out of the final top-viewport walk), reconstruct its missing
+    ancestor group chain and control record under the real parent rather than
+    re-rooting under the page root, then recompute itemCount on any counted parent.
     """
+    prefix_root = f"win11.{surface}."
     existing_ids = {r["id"] for r in records}
     by_id = {r["id"]: r for r in records}
     scene_roots = {r["id"].split(".")[2] for r in records if len(r["id"].split(".")) >= 3}
-    by_uia = {}
-    for r in records:
-        if r.get("controlType") == "combobox":
-            parts = r["id"].split(".")
-            prefix = parts[2] if len(parts) > 2 else ""
-            if r.get("uiaId"):
-                by_uia[(prefix, r["uiaId"])] = r["id"]
-            by_uia[(prefix, r["label"])] = r["id"]
-    out = []
-    seen_ids = set()
-    next_fallback_order = 800
-    for scene_slug, combos in combos_by_scene.items():
-        for key, label, opts in combos:
-            parent_full = by_uia.get((scene_slug, key)) or by_uia.get((scene_slug, label))
+
+    by_scene_uia = {}
+    by_scene_ct_label = {}
+    by_parent_uia = {}
+    by_parent_ct_label = {}
+    used_orders = {}
+
+    def _index_record(full_id, rec):
+        parts = full_id.split(".")
+        scene_slug = parts[2] if len(parts) > 2 else ""
+        parent_full = rec.get("parent", "")
+        if parent_full and not parent_full.startswith(prefix_root):
+            parent_full = f"{prefix_root}{parent_full}"
+        if parent_full:
+            used_orders.setdefault(parent_full, set()).add(rec["order"])
+        ct = (rec.get("controlType") or "").lower()
+        uia = rec.get("uiaId") or ""
+        lbl = rec.get("label") or ""
+        if uia:
+            by_scene_uia.setdefault((scene_slug, uia), full_id)
             if parent_full:
-                parent_rel = parent_full[len(f"win11.{surface}."):]
-            elif scene_slug in scene_roots:
-                cseg = core.slug(key) or core.slug(label) or f"combo-{next_fallback_order}"
-                parent_rel = f"{scene_slug}.{cseg}"
-                if parent_rel not in seen_ids and f"win11.{surface}.{parent_rel}" not in existing_ids:
-                    seen_ids.add(parent_rel)
-                    out.append({
-                        "id": parent_rel,
-                        "parent": scene_slug,
-                        "kind": "control",
-                        "label": (label or key)[:80],
-                        "order": next_fallback_order,
-                        "controlType": "combobox",
-                    })
-                    next_fallback_order += 1
-                    root_rec = by_id.get(f"win11.{surface}.{scene_slug}")
-                    if root_rec is not None and "itemCount" in root_rec:
-                        root_rec["itemCount"] += 1
-            else:
+                by_parent_uia.setdefault((parent_full, uia), full_id)
+        if lbl:
+            by_scene_ct_label.setdefault((scene_slug, ct, lbl), full_id)
+            if parent_full:
+                by_parent_ct_label.setdefault((parent_full, ct, lbl), full_id)
+
+    for r in records:
+        _index_record(r["id"], r)
+
+    out = []
+    out_by_full = {}
+    seen_ids = set()
+    choices_emitted_for = set()
+
+    def _next_order(parent_full, preferred):
+        taken = used_orders.setdefault(parent_full, set())
+        if preferred is not None and preferred not in taken:
+            taken.add(preferred)
+            return preferred
+        nxt = max(taken, default=-1) + 1
+        taken.add(nxt)
+        return nxt
+
+    def _ensure_ancestors(scene_slug, ancestors):
+        cur_rel = scene_slug
+        cur_uia = ""
+        for anc_aid, anc_label, anc_class, anc_ct, anc_order in ancestors:
+            cur_full = f"{prefix_root}{cur_rel}"
+            ct_low = (anc_ct or "Group").lower()
+            found = None
+            if anc_aid:
+                found = by_parent_uia.get((cur_full, anc_aid)) or by_scene_uia.get((scene_slug, anc_aid))
+            if not found and anc_label:
+                found = by_parent_ct_label.get((cur_full, ct_low, anc_label)) or by_scene_ct_label.get((scene_slug, ct_low, anc_label))
+            if found:
+                cur_rel = found[len(prefix_root):]
+                rec_found = by_id.get(found) or out_by_full.get(found) or {}
+                cur_uia = rec_found.get("uiaId") or anc_aid
                 continue
-            for idx, opt in enumerate(opts):
-                seg = core.slug(opt) or f"option-{idx}"
-                rid = f"{parent_rel}.choice-{seg}"
-                full_id = f"win11.{surface}.{rid}"
-                if rid in seen_ids or full_id in existing_ids:
-                    rid = f"{rid}-{idx}"
-                seen_ids.add(rid)
-                out.append({
-                    "id": rid,
-                    "parent": parent_rel,
-                    "kind": "menuItem",
-                    "label": opt[:80],
-                    "order": 100 + idx,
-                    "controlType": "listitem",
-                })
+            seg = core.slug(anc_aid) or core.slug(anc_label) or "group"
+            rel = f"{cur_rel}.{seg}"
+            full = f"{prefix_root}{rel}"
+            if rel in seen_ids or full in existing_ids:
+                idx = 1
+                while f"{rel}-{idx}" in seen_ids or f"{prefix_root}{rel}-{idx}" in existing_ids:
+                    idx += 1
+                rel = f"{rel}-{idx}"
+                full = f"{prefix_root}{rel}"
+            seen_ids.add(rel)
+            existing_ids.add(full)
+            order = _next_order(cur_full, anc_order)
+            rec = {
+                "id": rel,
+                "parent": cur_rel,
+                "kind": _setting_kind_for(anc_aid, anc_label, anc_class, anc_ct, cur_uia),
+                "label": (anc_label or anc_aid or "Group")[:80],
+                "order": order,
+                "controlType": ct_low,
+            }
+            out.append(rec)
+            out_by_full[full] = rec
+            _index_record(full, rec)
+            if anc_aid:
+                by_scene_uia.setdefault((scene_slug, anc_aid), full)
+                by_parent_uia.setdefault((cur_full, anc_aid), full)
+            cur_rel = rel
+            cur_uia = anc_aid
+        return cur_rel, cur_uia
+
+    for scene_slug, items in combos_by_scene.items():
+        if scene_slug not in scene_roots:
+            continue
+        for item in items:
+            if isinstance(item, dict):
+                key = item.get("key") or ""
+                uia_id = item.get("uia_id") or ""
+                label = item.get("label") or key
+                ct = item.get("control_type") or "ComboBox"
+                class_name = item.get("class_name") or ""
+                obs_order = item.get("order")
+                ancestors = tuple(item.get("ancestors") or ())
+                opts = list(item.get("options") or ())
+            else:
+                key, label, opts = item
+                uia_id = key if key and key != label else ""
+                ct = "ComboBox"
+                class_name = "ComboBox"
+                obs_order = None
+                ancestors = ()
+            ct_low = ct.lower()
+            existing_full = None
+            if uia_id:
+                existing_full = by_scene_uia.get((scene_slug, uia_id))
+            if not existing_full and key:
+                existing_full = by_scene_uia.get((scene_slug, key))
+            if not existing_full and label:
+                existing_full = by_scene_ct_label.get((scene_slug, ct_low, label))
+            if existing_full:
+                parent_rel = existing_full[len(prefix_root):]
+            else:
+                parent_group_rel, parent_group_uia = _ensure_ancestors(scene_slug, ancestors)
+                parent_group_full = f"{prefix_root}{parent_group_rel}"
+                cseg = core.slug(uia_id) or core.slug(key) or core.slug(label) or ct_low
+                parent_rel = f"{parent_group_rel}.{cseg}"
+                full = f"{prefix_root}{parent_rel}"
+                if parent_rel in seen_ids or full in existing_ids:
+                    idx = 1
+                    while f"{parent_rel}-{idx}" in seen_ids or f"{prefix_root}{parent_rel}-{idx}" in existing_ids:
+                        idx += 1
+                    parent_rel = f"{parent_rel}-{idx}"
+                    full = f"{prefix_root}{parent_rel}"
+                seen_ids.add(parent_rel)
+                existing_ids.add(full)
+                order = _next_order(parent_group_full, obs_order)
+                rec = {
+                    "id": parent_rel,
+                    "parent": parent_group_rel,
+                    "kind": _setting_kind_for(uia_id, label, class_name, ct, parent_group_uia),
+                    "label": (label or key)[:80],
+                    "order": order,
+                    "controlType": ct_low,
+                }
+                out.append(rec)
+                out_by_full[full] = rec
+                _index_record(full, rec)
+                if uia_id:
+                    by_scene_uia.setdefault((scene_slug, uia_id), full)
+                    by_parent_uia.setdefault((parent_group_full, uia_id), full)
+            if opts and parent_rel not in choices_emitted_for:
+                choices_emitted_for.add(parent_rel)
+                for idx, opt in enumerate(opts):
+                    seg = core.slug(opt) or f"option-{idx}"
+                    rid = f"{parent_rel}.choice-{seg}"
+                    full_id = f"{prefix_root}{rid}"
+                    if rid in seen_ids or full_id in existing_ids:
+                        rid = f"{rid}-{idx}"
+                        full_id = f"{prefix_root}{rid}"
+                    seen_ids.add(rid)
+                    existing_ids.add(full_id)
+                    choice_rec = {
+                        "id": rid,
+                        "parent": parent_rel,
+                        "kind": "menuItem",
+                        "label": opt[:80],
+                        "order": _next_order(f"{prefix_root}{parent_rel}", 100 + idx),
+                        "controlType": "listitem",
+                    }
+                    out.append(choice_rec)
+                    out_by_full[full_id] = choice_rec
+
+    # Recompute itemCount on any counted parent after merging all observations.
+    child_counts = {}
+    for r in records:
+        p = r.get("parent")
+        if p:
+            child_counts[p] = child_counts.get(p, 0) + 1
+    for r in out:
+        p = r.get("parent", "")
+        if p:
+            pf = p if p.startswith(prefix_root) else f"{prefix_root}{p}"
+            child_counts[pf] = child_counts.get(pf, 0) + 1
+    for r in records:
+        if "itemCount" in r:
+            r["itemCount"] = child_counts.get(r["id"], 0)
+    for full_id, r in out_by_full.items():
+        if "itemCount" in r:
+            r["itemCount"] = child_counts.get(full_id, 0)
     return out
 
 
@@ -644,11 +944,13 @@ def find_mask_boxes(ctx, root, specs=None):
     return boxes
 
 
-def page_scene(slug, label, uri, *, rect=None, marker=None, dest_marker=None, expand_expanders=True,
-               expand_combos=False, kind="page", settle_extra=0, root_id=CONTENT_ID, allow_home=False,
-               scroll_pct=None, count=False, combos_out=None, skip_combo_ids=(), skip_subtrees=(),
-               option_filter=None, mask_out=None, after_open=None, before_close=None, root_fn=None,
-               identity=None, values=None, labels=None, omit=None):
+def page_scene(slug, label, uri, *, rect=None, marker=None, dest_marker=None, dest_check=None,
+               expand_expanders=True, expand_combos=False, kind="page", settle_extra=0,
+               root_id=CONTENT_ID, allow_home=False, scroll_pct=None, count=False,
+               combos_out=None, skip_combo_ids=(), skip_subtrees=(), option_filter=None,
+               mask_out=None, after_open=None, before_close=None, root_fn=None,
+               identity=None, values=None, labels=None, omit=None, kinds=None,
+               environment_lists=None):
     """Build a capture_core scene dict for one Settings page."""
     state = {}
 
@@ -660,7 +962,7 @@ def page_scene(slug, label, uri, *, rect=None, marker=None, dest_marker=None, ex
         if scroll_pct is not None:
             scroll_to_percent(ctx, c, scroll_pct, expand=expand_expanders)
         elif expand_expanders:
-            # When after_open navigates to a subpage, collect ComboBoxes only after
+            # When after_open navigates to a subpage, collect controls only after
             # navigation completes so source-page controls never bleed onto the subpage.
             collected = scroll_to_end(
                 ctx, c, expand=True,
@@ -677,13 +979,16 @@ def page_scene(slug, label, uri, *, rect=None, marker=None, dest_marker=None, ex
         extra_combos = after_open(ctx, w, c) if after_open is not None else None
         if isinstance(extra_combos, list):
             _merge_combos(collected, extra_combos)
-        if dest_marker is not None:
+        if dest_marker is not None or dest_check is not None:
             # Confirm subpage navigation landed before scanning the destination root;
             # a timeout raises core.Incomplete instead of silently walking the parent page.
             dest_win = window(ctx)
-            ctx.find(within=dest_win, name=dest_marker, depth=12, timeout=WAIT)
+            if dest_marker is not None:
+                ctx.find(within=dest_win, name=dest_marker, depth=12, timeout=WAIT)
             dest_win = window(ctx)
             c = ctx.find(within=dest_win, automationId=root_id, depth=10, timeout=WAIT) if root_id else dest_win
+            if dest_check is not None:
+                dest_check(ctx, dest_win, c)
             state["window"] = dest_win
             state["content"] = c
         if combos_out is not None:
@@ -697,6 +1002,7 @@ def page_scene(slug, label, uri, *, rect=None, marker=None, dest_marker=None, ex
                 _merge_combos(collected, read_enabled_combo_choices(
                     ctx, target, skip_ids=skip_combo_ids, skip_subtrees=skip_subtrees, option_filter=option_filter,
                 ))
+                _merge_combos(collected, collect_viewport_controls(ctx, target, skip_subtrees=skip_subtrees))
             combos_out[slug] = collected
         if mask_out is not None:
             target = root_fn(ctx, state) if root_fn is not None else c
@@ -724,6 +1030,8 @@ def page_scene(slug, label, uri, *, rect=None, marker=None, dest_marker=None, ex
         root=_root,
         close=_close,
         expand=expand_combos,
+        omit=list(OMIT) + list(omit or ()),
+        kinds=list(KINDS) + list(kinds or ()),
     )
     if count:
         scene["count"] = True
@@ -733,6 +1041,6 @@ def page_scene(slug, label, uri, *, rect=None, marker=None, dest_marker=None, ex
         scene["values"] = values
     if labels is not None:
         scene["labels"] = labels
-    if omit is not None:
-        scene["omit"] = omit
+    if environment_lists is not None:
+        scene["environment_lists"] = environment_lists
     return scene

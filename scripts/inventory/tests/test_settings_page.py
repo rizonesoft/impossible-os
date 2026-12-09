@@ -48,9 +48,39 @@ class TestSettingsPageHelpers(unittest.TestCase):
                     settings_page.normalize_uri(bad)
 
     def test_section10_pages_are_disjoint_and_present_in_baseline(self):
+        # Independent authoritative inventory of the 61 Section 10 Settings pages
+        # across System, Bluetooth & devices, Network & internet, and Personalization.
+        expected_obligations = {
+            "SettingsPagePCSystemDisplay", "SettingsPagePCSystemDisplayRemote", "SettingsPageAudio",
+            "SettingsPageAppsNotifications", "SettingsPageFocus", "SettingsPagePowerAndBattery",
+            "SettingsPageStorageSenseStorageOverview", "SettingsPageSharedExperiences",
+            "SettingsPageSharedExperiences2", "SettingsPageMultiTasking",
+            "SettingsPageActivate", "SettingsPageTroubleshoot", "SettingsPageRestoreRestore",
+            "SettingsPageRestoreMusUpdate", "SettingsPageRestoreOneBackup", "SettingsPageContinuum",
+            "SettingsPageRemoteDesktop", "SettingsPageClipboard", "SettingsPageOptionalFeatures",
+            "SettingsPageAbout", "SettingsPageAdvancedSystemSettings", "SettingsPageSystemComponents",
+            "SettingsPageDevices", "SettingsPagePCSystemDevices", "SettingsPagePCSystemBluetooth",
+            "SettingsPagePCSystemDeviceSettings", "SettingsPageDevicesPrinters",
+            "SettingsPageDevicesMobileDevices", "SettingsPageDevicesCameras", "SettingsPageDevicesKeyboard",
+            "SettingsPageDevicesTouchpad", "SettingsPageDevicesPen", "SettingsPageDevicesTouch",
+            "SettingsPagePCSystemAutoPlay", "SettingsPageUsb", "SettingsPageRadialController",
+            "SettingsPageDevicesDL",
+            "SettingsPageNetworkWiFi", "SettingsPageNetworkEthernet", "SettingsPageNetworkVPN",
+            "SettingsPageNetworkMobileHotspot", "SettingsPageNetworkAirplaneMode", "SettingsPageNetworkProxy",
+            "SettingsPageNetworkDialup", "SettingsPageNetworkManageAdapterOptions",
+            "SettingsPageNetworkDirectAccess", "SettingsPageNetworkFirewall",
+            "SettingsPageNetworkMobileBroadband", "SettingsPageNetworkWorkplace",
+            "SettingsPageBackground", "SettingsPageColors", "SettingsPageThemes",
+            "SettingsPageLockScreen", "SettingsPagePersonalizationTextInput", "SettingsPageStart",
+            "SettingsPageStart2", "SettingsPageTaskbar", "SettingsPageFonts", "SettingsPageUserIntent",
+            "SettingsPagePersonalization60813048", "SettingsPagePersonalizeCopilot",
+        }
         all_pages = settings_page.section10_pages()
         self.assertEqual(len(all_pages), len(set(all_pages)), "duplicate page ID across Section 10 groups")
-        self.assertGreater(len(all_pages), 40)
+        self.assertEqual(set(all_pages), expected_obligations)
+        # Dropping any required page (e.g. Proxy) while all remaining IDs stay valid must fail coverage.
+        dropped_proxy = set(all_pages) - {"SettingsPageNetworkProxy"}
+        self.assertNotEqual(dropped_proxy, expected_obligations)
 
         baseline_pages = set()
         with SETTINGS_BASELINE.open(encoding="utf-8") as fh:
@@ -191,7 +221,10 @@ class TestSettingsPageHelpers(unittest.TestCase):
             sc = settings_page.page_scene("notif", "Notifications", "notifications", root_id=None, combos_out=combos)
             ctx_sc = SceneCtx([page_win])
             sc["open"](ctx_sc)
-            self.assertEqual(combos["notif"], [("RepeatCombo", "Repeat style", ["Daily", "Weekly"])])
+            self.assertEqual(
+                [(c["key"], c["label"], c["options"]) for c in combos["notif"]],
+                [("RepeatCombo", "Repeat style", ["Daily", "Weekly"])],
+            )
             self.assertEqual(sc["root"](ctx_sc).bounds, (0, 0, 1920, 1032))
             self.assertIn("esc", keys_sent)
             sc["close"](ctx_sc)
@@ -205,18 +238,34 @@ class TestSettingsPageHelpers(unittest.TestCase):
                 settings_page.read_enabled_combo_choices(SceneCtx([bad_win]), bad_win)
             self.assertIn("esc", keys_sent)
 
-            # 6. Intermediate scroll viewport: a ComboBox visible ONLY at pct==50 survives scroll_to_end.
+            # 6. Intermediate scroll viewport: a virtualized group containing both a selector
+            #    (ComboBox) and a ToggleSwitch visible ONLY at pct==50 preserves its group
+            #    ancestry, sibling order, choices, and accurate itemCount.
             scroll_pct = {"v": 0.0}
             mid_combo = FakeEl(
-                name="Mid-page option",
-                aid="MidCombo",
+                name="Taskbar alignment",
+                aid="TaskbarAlignmentCombo",
+                cls="ComboBox",
                 ct="ComboBox",
-                kids=[FakeEl(name="Alpha", ct="ListItem"), FakeEl(name="Beta", ct="ListItem")],
+                kids=[FakeEl(name="Left", ct="ListItem"), FakeEl(name="Center", ct="ListItem")],
+            )
+            mid_toggle = FakeEl(
+                name="Automatically hide the taskbar",
+                aid="TaskbarAutoHideToggle",
+                cls="ToggleSwitch",
+                ct="Button",
+            )
+            mid_group = FakeEl(
+                name="Taskbar behaviors",
+                aid="",
+                cls="NamedContainerAutomationPeer",
+                ct="Group",
+                kids=[mid_combo, mid_toggle],
             )
 
             class ScrollEl(FakeEl):
                 def children(self):
-                    return [mid_combo] if 40.0 <= scroll_pct["v"] <= 60.0 else []
+                    return [mid_group] if 40.0 <= scroll_pct["v"] <= 60.0 else []
 
             scroll_root = ScrollEl(name="Content")
             orig_scroll = settings_page._try_scroll_percent
@@ -237,17 +286,46 @@ class TestSettingsPageHelpers(unittest.TestCase):
             finally:
                 settings_page._try_scroll_percent = orig_scroll
             self.assertEqual(scroll_pct["v"], 0.0)
-            self.assertEqual(collected, [("MidCombo", "Mid-page option", ["Alpha", "Beta"])])
-            # Verify record production retains MidCombo and attaches Alpha & Beta even when MidCombo is absent from top viewport.
-            top_only_records = [{"id": "win11.settings.tall-page", "kind": "page", "label": "Tall", "itemCount": 0}]
+            self.assertEqual({c["key"] for c in collected}, {"TaskbarAlignmentCombo", "TaskbarAutoHideToggle"})
+            # Reconstruct under the virtualized group (not re-rooted under the page with order 800).
+            top_only_records = [{"id": "win11.settings.tall-page", "kind": "page", "label": "Tall", "order": 0, "itemCount": 0}]
             emitted = settings_page.combo_choice_records(top_only_records, {"tall-page": collected})
-            self.assertEqual([r["id"] for r in emitted], [
-                "tall-page.midcombo",
-                "tall-page.midcombo.choice-alpha",
-                "tall-page.midcombo.choice-beta",
-            ])
-            self.assertEqual(emitted[0]["controlType"], "combobox")
+            by_rel = {r["id"]: r for r in emitted}
+            self.assertIn("tall-page.taskbar-behaviors", by_rel)
+            self.assertEqual(by_rel["tall-page.taskbar-behaviors"]["parent"], "tall-page")
+            self.assertEqual(by_rel["tall-page.taskbar-behaviors"]["kind"], "group")
+            self.assertIn("tall-page.taskbar-behaviors.taskbaralignmentcombo", by_rel)
+            self.assertEqual(by_rel["tall-page.taskbar-behaviors.taskbaralignmentcombo"]["parent"], "tall-page.taskbar-behaviors")
+            self.assertEqual(by_rel["tall-page.taskbar-behaviors.taskbaralignmentcombo"]["kind"], "setting")
+            self.assertEqual(by_rel["tall-page.taskbar-behaviors.taskbaralignmentcombo"]["order"], 0)
+            self.assertIn("tall-page.taskbar-behaviors.taskbaralignmentcombo.choice-left", by_rel)
+            self.assertIn("tall-page.taskbar-behaviors.taskbaralignmentcombo.choice-center", by_rel)
+            self.assertIn("tall-page.taskbar-behaviors.taskbarautohidetoggle", by_rel)
+            self.assertEqual(by_rel["tall-page.taskbar-behaviors.taskbarautohidetoggle"]["parent"], "tall-page.taskbar-behaviors")
+            self.assertEqual(by_rel["tall-page.taskbar-behaviors.taskbarautohidetoggle"]["kind"], "setting")
+            self.assertEqual(by_rel["tall-page.taskbar-behaviors.taskbarautohidetoggle"]["order"], 1)
             self.assertEqual(top_only_records[0]["itemCount"], 1)
+            # Every emitted METRICS record must pass capture_core.authored() with zero disallowed fields.
+            authored_emitted = core.authored(emitted, surface="settings", build="26300.9974", source="uia",
+                                             profile="fhd-100", session="console")
+            self.assertEqual(len(authored_emitted), len(emitted))
+
+            # Observing the same ComboBox across two scroll stops with shifted ancestor sibling indices
+            # must deduplicate cleanly and never emit duplicate choice IDs.
+            dup_obs = []
+            settings_page._merge_combos(dup_obs, [{
+                "key": "DefaultTerminalCombo", "uia_id": "DefaultTerminalCombo", "label": "Terminal",
+                "control_type": "ComboBox", "class_name": "ComboBox", "order": 0,
+                "ancestors": (("", "Terminal", "NamedContainerAutomationPeer", "Group", 2),),
+                "options": ["Let Windows decide", "Windows Terminal"],
+            }])
+            settings_page._merge_combos(dup_obs, [{
+                "key": "DefaultTerminalCombo", "uia_id": "DefaultTerminalCombo", "label": "Terminal",
+                "control_type": "ComboBox", "class_name": "ComboBox", "order": 0,
+                "ancestors": (("", "Terminal", "NamedContainerAutomationPeer", "Group", 0),),
+                "options": ["Let Windows decide", "Windows Terminal"],
+            }])
+            self.assertEqual(len(dup_obs), 1)
 
             # 7. capture-ui.mask_rgb redacts the target rectangle and leaves outside pixels untouched.
             cap_ui = _load("capture_ui_test", INVENTORY_DIR / "capture-ui.py")
@@ -326,10 +404,10 @@ class TestSettingsPageHelpers(unittest.TestCase):
             nav_scene["open"](DelayedNavCtx([parent_content]))
             self.assertGreaterEqual(page_state["polls"], 1)
             self.assertEqual(
-                combos_nav["system-1-display-advanced"],
+                [(c["key"], c["label"], c["options"]) for c in combos_nav["system-1-display-advanced"]],
                 [("SystemSettings_Display_RefreshRate_ComboBox", "Choose a refresh rate", ["60 Hz"])],
             )
-            dest_records = [{"id": "win11.settings.system-1-display-advanced", "kind": "page", "label": "Advanced display", "itemCount": 0}]
+            dest_records = [{"id": "win11.settings.system-1-display-advanced", "kind": "page", "label": "Advanced display", "order": 0, "itemCount": 0}]
             emitted_dest = settings_page.combo_choice_records(dest_records, combos_nav)
             self.assertFalse(any("scaling" in r["id"] for r in emitted_dest))
             self.assertEqual(dest_records[0]["itemCount"], 1)
@@ -376,7 +454,10 @@ class TestSettingsPageHelpers(unittest.TestCase):
                 gfx_root,
                 skip_subtrees=[{"automationId": "SystemSettings_AdvancedGraphics_AppList_ListView"}],
             )
-            self.assertEqual(gfx_combos, [("FilterByCombo", "Filter by:", ["All apps"])])
+            self.assertEqual(
+                [(c["key"], c["label"], c["options"]) for c in gfx_combos],
+                [("FilterByCombo", "Filter by:", ["All apps"])],
+            )
 
             # 11. ENVIRONMENT_LISTS on hardware device ComboBoxes suppresses arbitrary device children while keeping controlType='combobox'.
             core_mod = _load("capture_core_env_combo", INVENTORY_DIR / "capture_core.py")
@@ -540,7 +621,7 @@ class TestSettingsPageHelpers(unittest.TestCase):
                 option_filter=dev_mod.filter_autoplay_option,
             )
             self.assertEqual(
-                autoplay_choices,
+                [(c["key"], c["label"], c["options"]) for c in autoplay_choices],
                 [(
                     "SystemSettings_Autoplay_CameraStorageHandler_ComboBox",
                     "Memory card",
@@ -1195,6 +1276,370 @@ class TestScopedBaselinePages(unittest.TestCase):
     def test_cli_rejects_malformed_baseline_pages_spec(self):
         rc = check_inv.main(["--surface", "settings", "--baseline-pages", "malformed"])
         self.assertEqual(rc, 2)
+
+    def test_ordinary_surface_settings_check_catches_unmatched_proxy_without_flag(self):
+        # Ordinary check-inventory.py --surface settings (without --baseline-pages)
+        # must reconcile Section 10 pages while leaving Section 11 rows open.
+        with tempfile.TemporaryDirectory() as tmp:
+            recs = [
+                self._rec("win11.settings.proxy", "Proxy", 0, kind="page"),
+                self._rec(
+                    "win11.settings.proxy.manual",
+                    "Manual proxy setup",
+                    0,
+                    parent="win11.settings.proxy",
+                    baseline_id="settings:AAA_Proxy_Manual_Config_Group",
+                ),
+            ]
+            root = self._make_tree(tmp, records=recs)
+            _, _, errors, _ = check_inv.check(root, surface="settings")
+            rules = [(e["rule"], e["message"]) for e in errors]
+            self.assertEqual(len(rules), 1)
+            self.assertEqual(rules[0][0], "baseline-unmatched")
+            self.assertIn("AAA_Proxy_Automatic_Config_Group", rules[0][1])
+
+    def test_missing_or_empty_pages_metadata_fails_scoped_verification(self):
+        # A two-row Proxy baseline where one row loses its pages must fail explicitly.
+        for bad_row in (
+            {"id": "AAA_Proxy_Manual_Config_Group"},
+            {"id": "AAA_Proxy_Manual_Config_Group", "pages": []},
+            {"id": "AAA_Proxy_Manual_Config_Group", "pages": "SettingsPageNetworkProxy"},
+        ):
+            with self.subTest(bad_row=bad_row), tempfile.TemporaryDirectory() as tmp:
+                recs = [
+                    self._rec("win11.settings.proxy", "Proxy", 0, kind="page"),
+                    self._rec(
+                        "win11.settings.proxy.auto",
+                        "Automatic proxy setup",
+                        0,
+                        parent="win11.settings.proxy",
+                        baseline_id="settings:AAA_Proxy_Automatic_Config_Group",
+                    ),
+                ]
+                root = self._make_tree(tmp, records=recs)
+                baseline_lines = [
+                    json.dumps({"baseline": "settings", "owner": "settings", "source": "test", "build": "26300.9974"}),
+                    json.dumps({"id": "AAA_Proxy_Automatic_Config_Group", "pages": ["SettingsPageNetworkProxy"]}),
+                    json.dumps(bad_row),
+                ]
+                (root / "settings" / "baseline.json").write_text("\n".join(baseline_lines) + "\n", encoding="utf-8")
+                _, _, errors, _ = check_inv.check(
+                    root,
+                    surface="settings",
+                    baseline_pages={"settings": {"SettingsPageNetworkProxy"}},
+                )
+                rules = [e["rule"] for e in errors]
+                self.assertIn("baseline-pages-missing", rules)
+
+
+class TestRoundReviewRegressions(unittest.TestCase):
+    def test_storage_other_drives_rejects_parent_page_with_get_help(self):
+        sys1 = _load("test_sys1_other_drives_dest", INVENTORY_DIR / "surfaces" / "settings-system-1.py")
+        core = settings_page.core
+
+        class FakeEl:
+            def __init__(self, *, name="", aid="", cls="", ct="Group", bounds=(0, 0, 200, 40), kids=()):
+                self.name = name
+                self.automation_id = aid
+                self.class_name = cls
+                self.control_type = ct
+                self.bounds = bounds
+                self.offscreen = False
+                self.enabled = True
+                self._kids = list(kids)
+                self.el = type("Raw", (), {"CurrentNativeWindowHandle": 42})()
+
+            def children(self):
+                return list(self._kids)
+
+        parent_storage = FakeEl(
+            name="Storage",
+            aid=settings_page.CONTENT_ID,
+            kids=[FakeEl(name="Get help", aid="BonusBarEntityContactSupportGroup", ct="Group")],
+        )
+
+        class ParentStuckCtx:
+            live = type("Live", (), {"COMError": RuntimeError})()
+
+            def powershell(self, _cmd):
+                return ""
+
+            def click_at(self, _x, _y):
+                pass
+
+            def find_window(self, **_kw):
+                return parent_storage
+
+            def find(self, within=None, **kw):
+                if kw.get("name") == "Get help":
+                    return FakeEl(name="Get help", ct="Group")
+                if kw.get("name") == "Local storage":
+                    raise core.Incomplete("Local storage destination never appeared")
+                return parent_storage
+
+        scene = next(s for s in sys1.SCENES if s["slug"] == "system-1-storage-other-drives")
+        orig_u32 = settings_page.user32
+        orig_sleep = settings_page.time.sleep
+        orig_s1_sleep = sys1.time.sleep
+        try:
+            settings_page.user32 = type(
+                "U32", (),
+                {"ShowWindow": staticmethod(lambda *a: True),
+                 "SetWindowPos": staticmethod(lambda *a: True),
+                 "SetForegroundWindow": staticmethod(lambda *a: True)},
+            )()
+            settings_page.time.sleep = lambda _s: None
+            sys1.time.sleep = lambda _s: None
+            with self.assertRaises(core.Incomplete):
+                scene["open"](ParentStuckCtx())
+        finally:
+            settings_page.user32 = orig_u32
+            settings_page.time.sleep = orig_sleep
+            sys1.time.sleep = orig_s1_sleep
+
+    def test_drive_usage_and_power_state_ids_are_invariant(self):
+        sys1 = _load("test_sys1_power_drive", INVENTORY_DIR / "surfaces" / "settings-system-1.py")
+        core = settings_page.core
+
+        def _other_drives_tree(drive_text):
+            return {
+                "name": "Storage used on other drives",
+                "controlType": "Pane",
+                "automationId": "ItemsControlScrollViewer",
+                "bounds": [0, 0, 1200, 800],
+                "children": [
+                    {
+                        "name": "Local storage",
+                        "controlType": "Group",
+                        "className": "NamedContainerAutomationPeer",
+                        "bounds": [20, 20, 900, 200],
+                        "children": [
+                            {
+                                "name": "",
+                                "controlType": "List",
+                                "className": "ListView",
+                                "bounds": [20, 40, 880, 160],
+                                "children": [
+                                    {"name": drive_text, "controlType": "ListItem", "bounds": [20, 50, 860, 75]},
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            }
+
+        od_a = core.walk(
+            core.FixtureElement(_other_drives_tree("Windows (C:) 17.7 GB used out of 78.8 GB with 61.0 GB free")),
+            surface="settings", build="26300.9974", profile="fhd-100", session="console",
+            root_slug="system-1-storage-other-drives", root_label="Storage used on other drives", root_kind="page",
+            environment_lists=sys1.OTHER_DRIVES_ENV, labels=sys1.OTHER_DRIVES_LABELS, expand=False,
+        )
+        od_b = core.walk(
+            core.FixtureElement(_other_drives_tree("Data (D:) 240.2 GB used out of 512.0 GB with 271.8 GB free")),
+            surface="settings", build="26300.9974", profile="fhd-100", session="console",
+            root_slug="system-1-storage-other-drives", root_label="Storage used on other drives", root_kind="page",
+            environment_lists=sys1.OTHER_DRIVES_ENV, labels=sys1.OTHER_DRIVES_LABELS, expand=False,
+        )
+        self.assertEqual([r["id"] for r in od_a.records], [r["id"] for r in od_b.records])
+        self.assertNotIn("17.7", json.dumps(od_a.records))
+        self.assertNotIn("240.2", json.dumps(od_b.records))
+
+        def _power_tree(applied_text, mode_name):
+            return {
+                "name": "Power & battery",
+                "controlType": "Pane",
+                "automationId": "ItemsControlScrollViewer",
+                "bounds": [0, 0, 1200, 800],
+                "children": [
+                    {
+                        "name": "Energy recommendations",
+                        "controlType": "Group",
+                        "automationId": "SystemSettings_PowerAndSleep_EnergySaving_ButtonEntityItem",
+                        "className": "NamedContainerAutomationPeer",
+                        "bounds": [20, 20, 1000, 69],
+                        "children": [
+                            {"name": applied_text, "controlType": "Text", "className": "TextBlock", "bounds": [700, 40, 80, 19]},
+                        ],
+                    },
+                    {
+                        "name": f"Power Mode, {mode_name}",
+                        "controlType": "Group",
+                        "className": "NamedContainerAutomationPeer",
+                        "bounds": [20, 100, 1000, 120],
+                        "children": [
+                            {"name": "Power Mode", "controlType": "Text", "className": "TextBlock", "bounds": [40, 110, 80, 19]},
+                            {"name": "Optimize your device based on power use and performance", "controlType": "Text", "className": "TextBlock", "bounds": [40, 130, 320, 16]},
+                            {"name": mode_name, "controlType": "Text", "automationId": "SystemSettings_PowerAndBattery_PowerModes2_ValueTextBlock", "className": "TextBlock", "bounds": [900, 115, 60, 19]},
+                        ],
+                    },
+                ],
+            }
+
+        pw_a = core.walk(
+            core.FixtureElement(_power_tree("1 of 3 applied", "Balanced")),
+            surface="settings", build="26300.9974", profile="fhd-100", session="console",
+            root_slug="system-1-power", root_label="Power & battery", root_kind="page",
+            identity=sys1.IDENTITY, values=sys1.VALUES, labels=sys1.LABELS, omit=sys1.OMIT, kinds=sys1.KINDS, expand=False,
+        )
+        pw_b = core.walk(
+            core.FixtureElement(_power_tree("3 of 3 applied", "Best performance")),
+            surface="settings", build="26300.9974", profile="fhd-100", session="console",
+            root_slug="system-1-power", root_label="Power & battery", root_kind="page",
+            identity=sys1.IDENTITY, values=sys1.VALUES, labels=sys1.LABELS, omit=sys1.OMIT, kinds=sys1.KINDS, expand=False,
+        )
+        self.assertEqual([r["id"] for r in pw_a.records], [r["id"] for r in pw_b.records])
+        self.assertEqual([r["label"] for r in pw_a.records], [r["label"] for r in pw_b.records])
+        self.assertNotIn("balanced", json.dumps(pw_a.records).lower())
+        self.assertNotIn("best performance", json.dumps(pw_b.records).lower())
+        self.assertNotIn("optimize your device", json.dumps(pw_a.records).lower())
+        self.assertIn("Power Mode", [r["label"] for r in pw_a.records])
+
+    def test_machine_name_neutralized_on_home_and_nearby_sharing(self):
+        core = settings_page.core
+
+        def _home_and_nearby(machine_name):
+            return {
+                "name": "Settings",
+                "controlType": "Pane",
+                "bounds": [0, 0, 1200, 800],
+                "children": [
+                    {
+                        "name": machine_name,
+                        "controlType": "Group",
+                        "automationId": "SystemHeroContentStack",
+                        "className": "NamedContainerAutomationPeer",
+                        "bounds": [40, 40, 200, 64],
+                        "children": [
+                            {"name": "Virtual Machine", "controlType": "Text", "automationId": "Description", "className": "TextBlock", "bounds": [40, 80, 120, 19]},
+                        ],
+                    },
+                    {
+                        "name": f"Your device is discoverable as \u201c{machine_name}\u201d",
+                        "controlType": "Group",
+                        "automationId": "SystemSettings_Users_GetPCFriendlyName_EntityItem",
+                        "className": "NamedContainerAutomationPeer",
+                        "bounds": [40, 140, 1000, 69],
+                    },
+                ],
+            }
+
+        cap_a = core.walk(
+            core.FixtureElement(_home_and_nearby("IOS-REF")),
+            surface="settings", build="26300.9974", profile="fhd-100", session="console",
+            root_slug="frame", root_label="Settings", root_kind="page",
+            values=settings_page.VALUES, labels=settings_page.LABELS, kinds=settings_page.KINDS, expand=False,
+        )
+        cap_b = core.walk(
+            core.FixtureElement(_home_and_nearby("WORKSTATION-99")),
+            surface="settings", build="26300.9974", profile="fhd-100", session="console",
+            root_slug="frame", root_label="Settings", root_kind="page",
+            values=settings_page.VALUES, labels=settings_page.LABELS, kinds=settings_page.KINDS, expand=False,
+        )
+        self.assertEqual([r["id"] for r in cap_a.records], [r["id"] for r in cap_b.records])
+        self.assertEqual([r["label"] for r in cap_a.records], [r["label"] for r in cap_b.records])
+        self.assertNotIn("ios-ref", json.dumps(cap_a.records).lower())
+        self.assertNotIn("workstation-99", json.dumps(cap_b.records).lower())
+
+    def test_setting_kind_hierarchy_and_subtitle_omission(self):
+        core = settings_page.core
+        tree = {
+            "name": "Sample page",
+            "controlType": "Pane",
+            "automationId": "ItemsControlScrollViewer",
+            "bounds": [0, 0, 1200, 800],
+            "children": [
+                {
+                    "name": "Section group",
+                    "controlType": "Group",
+                    "className": "NamedContainerAutomationPeer",
+                    "bounds": [20, 20, 1000, 300],
+                    "children": [
+                        {
+                            "name": "Clipboard history",
+                            "controlType": "Button",
+                            "automationId": "SystemSettings_Clipboard_IsSaveClipboardItemsEnabled_ToggleSwitch",
+                            "className": "ToggleSwitch",
+                            "bounds": [900, 30, 72, 40],
+                        },
+                        {
+                            "name": "Taskbar alignment",
+                            "controlType": "ComboBox",
+                            "automationId": "SystemSettings_Taskbar_Alignment_ComboBox",
+                            "className": "ComboBox",
+                            "bounds": [900, 90, 120, 32],
+                        },
+                        {
+                            "name": "Sync across your devices",
+                            "controlType": "Group",
+                            "automationId": "SystemSettings_Clipboard_ShareClipboardItemsSignIn_ButtonEntityItem",
+                            "className": "NamedContainerAutomationPeer",
+                            "bounds": [20, 140, 1000, 69],
+                            "children": [
+                                {"name": "Sync across your devices", "controlType": "Text", "className": "TextBlock", "bounds": [40, 150, 180, 19]},
+                                {"name": "Paste text from your PC to supported devices", "controlType": "Text", "className": "TextBlock", "bounds": [40, 175, 245, 16]},
+                                {"name": "Get started", "controlType": "Button", "automationId": "EntityItemButton", "className": "Button", "bounds": [900, 155, 100, 32]},
+                            ],
+                        },
+                    ],
+                },
+            ],
+        }
+        cap = core.walk(
+            core.FixtureElement(tree),
+            surface="settings", build="26300.9974", profile="fhd-100", session="console",
+            root_slug="sample", root_label="Sample page", root_kind="page",
+            omit=settings_page.OMIT, kinds=settings_page.KINDS, expand=False,
+        )
+        by_id = {r["id"]: r for r in cap.records}
+        self.assertEqual(by_id["win11.settings.sample"]["kind"], "page")
+        self.assertEqual(by_id["win11.settings.sample.section-group"]["kind"], "group")
+        self.assertEqual(
+            by_id["win11.settings.sample.section-group.systemsettings-clipboard-issaveclipboarditemsenabled-toggles"]["kind"],
+            "setting",
+        )
+        self.assertEqual(
+            by_id["win11.settings.sample.section-group.systemsettings-taskbar-alignment-combobox"]["kind"],
+            "setting",
+        )
+        self.assertEqual(
+            by_id["win11.settings.sample.section-group.systemsettings-clipboard-shareclipboarditemssignin-buttonent"]["kind"],
+            "setting",
+        )
+        self.assertEqual(
+            by_id["win11.settings.sample.section-group.systemsettings-clipboard-shareclipboarditemssignin-buttonent.entityitembutton"]["kind"],
+            "control",
+        )
+        # 16px description omitted while action button survives.
+        self.assertNotIn("paste text from your pc", json.dumps(cap.records).lower())
+
+    def test_missing_content_width_raises_incomplete(self):
+        frame_mod = _load("test_frame_missing_width", INVENTORY_DIR / "surfaces" / "settings-frame.py")
+        core = settings_page.core
+
+        class FakeEl:
+            def __init__(self, *, cls="", bounds=(0, 0, 200, 40), kids=()):
+                self.name = "Display"
+                self.automation_id = ""
+                self.class_name = cls
+                self.control_type = "Group"
+                self.bounds = bounds
+                self.offscreen = False
+                self._kids = list(kids)
+
+            def children(self):
+                return list(self._kids)
+
+        empty_content = FakeEl(cls="ScrollViewer", bounds=(0, 0, 1920, 1000), kids=[])
+        orig_open = settings_page.open_uri
+        orig_scroll = settings_page.scroll_to_end
+        try:
+            settings_page.open_uri = lambda *a, **kw: (empty_content, empty_content)
+            settings_page.scroll_to_end = lambda *a, **kw: []
+            with self.assertRaises(core.Incomplete):
+                frame_mod._open_subpage_metrics(type("Ctx", (), {"live": None})())
+        finally:
+            settings_page.open_uri = orig_open
+            settings_page.scroll_to_end = orig_scroll
 
 
 if __name__ == "__main__":

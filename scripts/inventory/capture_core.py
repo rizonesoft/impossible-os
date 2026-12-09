@@ -238,6 +238,8 @@ def matches(element, spec, parent=None):
             return fields["name"].endswith(v)
         if k == "automationIdPrefix":
             return (fields["automationId"] or "").startswith(v)
+        if k == "automationIdSuffix":
+            return (fields["automationId"] or "").endswith(v)
         if k == "classPrefix":
             words, want = (fields["className"] or "").split(), v.split()
             return words[:len(want)] == want
@@ -245,6 +247,12 @@ def matches(element, spec, parent=None):
             return fields["name"] != v
         if k == "notNames":
             return fields["name"] not in v
+        if k == "notParentAutomationId":
+            return fields["parentAutomationId"] != v
+        if k == "notParentAutomationIdSuffix":
+            return not fields["parentAutomationId"].endswith(v)
+        if k == "maxHeight":
+            return 0 < int(element.bounds[3]) <= int(v)
         return fields[k] == v
     return all(one(k, v) for k, v in spec.items())
 

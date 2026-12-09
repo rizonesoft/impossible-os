@@ -407,7 +407,6 @@ A row of a completeness baseline that the reference build lists but no surface s
 | `settings` | `AAA_SystemSettings_DesktopTaskbar_Sh` | 26300.9974 | Settings search-index entry under SettingsPageTaskbar not exposed as a separate UIA element on the unactivated offline reference VM. |
 | `settings` | `AAA_SystemSettings_DesktopTaskbar_ShowNotificationIcon-2` | 26300.9974 | Search-index feature-flag variant (RemoveActionWords) not distinct in the captured UIA tree on the clean reference VM. |
 | `settings` | `AAA_SystemSettings_DesktopTaskbar_Sn2` | 26300.9974 | Settings search-index entry under SettingsPageTaskbar not exposed as a separate UIA element on the unactivated offline reference VM. |
-| `settings` | `AAA_SystemSettings_DesktopTaskbar_SystemTrayAppList` | 26300.9974 | Settings search-index entry under SettingsPageTaskbar not exposed as a separate UIA element on the unactivated offline reference VM. |
 | `settings` | `AAA_SystemSettings_DesktopTaskbar_Touchpad` | 26300.9974 | Search-index feature-flag variant (RemoveActionWords) not distinct in the captured UIA tree on the clean reference VM. |
 | `settings` | `AAA_SystemSettings_DesktopTaskbar_Touchpad-2` | 26300.9974 | Search-index feature-flag variant (RemoveActionWords) not distinct in the captured UIA tree on the clean reference VM. |
 | `settings` | `AAA_SystemSettings_DesktopTaskbar_VirtualAssistantsToggle` | 26300.9974 | Search-index feature-flag variant (RemoveActionWords) not distinct in the captured UIA tree on the clean reference VM. |

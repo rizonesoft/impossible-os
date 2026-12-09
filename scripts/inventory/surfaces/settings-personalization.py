@@ -20,6 +20,8 @@ import settings_page as sp
 
 SURFACE = "settings"
 HOSTS = sp.HOSTS
+OMIT = list(sp.OMIT)
+KINDS = list(sp.KINDS)
 LABELS = list(sp.LABELS) + [
     ({"controlType": "List", "className": "ListView", "automationId": "", "name": ""}, "Other system tray icons list"),
     ({"controlType": "Text", "nameSuffix": " fonts found"}, "Available fonts count"),
