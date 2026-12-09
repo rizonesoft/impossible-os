@@ -33,6 +33,7 @@ import os
 import re
 import select
 import signal
+import stat
 import subprocess
 import sys
 import termios
@@ -186,9 +187,11 @@ MISSING_EVERY = 24 * 3600     # seconds between two notes about the same missing
 
 def _say_without_blocking(line: str) -> None:
     """Write one diagnostic line to stderr only if it can go now: a caller whose stderr reader has stalled (a full
-    pipe) is never held by a note. The descriptor's flags are left as they are (O_NONBLOCK belongs to the open file,
-    which the caller shares), so writability is asked of poll(): on a pipe, POLLOUT means a free buffer page, and a
-    write no longer than PIPE_BUF into it never blocks. Longer lines are cut to fit."""
+    pipe, whoever filled it) is never held by a note. A regular file is written directly (it has no reader to wait
+    on, and reopening it would start at offset 0). Anything else is reopened through /proc/self/fd as a NEW open
+    file with O_NONBLOCK, so the caller's own descriptor keeps its flags and a pipe filled by another writer at any
+    moment gives EAGAIN, and the note is dropped. Where it cannot be reopened (a socket), the note is dropped too.
+    One write of at most PIPE_BUF, so the line is never interleaved."""
     data = line.encode("utf-8", "replace")[:select.PIPE_BUF]
     try:
         fd = sys.stderr.fileno()                    # no flush: a flush is itself a write that can block
@@ -199,12 +202,18 @@ def _say_without_blocking(line: str) -> None:
             pass
         return
     try:
-        poller = select.poll()
-        poller.register(fd, select.POLLOUT)
-        if poller.poll(0):
+        if stat.S_ISREG(os.fstat(fd).st_mode):
             os.write(fd, data)
-    except (AttributeError, OSError, ValueError):  # fail-direction: no usable stderr means no note, never a wait
+            return
+        own = os.open(f"/proc/self/fd/{fd}", os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
+    except OSError:  # fail-direction: a stderr that cannot be reopened gets no note, never a wait
+        return
+    try:
+        os.write(own, data)
+    except OSError:  # fail-direction: a full pipe (EAGAIN) drops the note, never a wait
         pass
+    finally:
+        os.close(own)
 
 
 def _judge_missing(judge: str, root=None, deadline: float | None = None) -> None:

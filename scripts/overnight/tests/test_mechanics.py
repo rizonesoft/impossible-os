@@ -138,6 +138,32 @@ def test_a_configured_judge_that_is_missing_is_reported_not_read_as_off(tmp_path
     assert len(told) == 2 and other in told[1]
 
 
+def test_the_missing_judge_line_reaches_a_pipe_with_room_and_a_file(tmp_path):
+    """The non-blocking note still arrives where it can: on a read pipe, and appended to a regular file after what
+    the file already holds (a reopen would have started at offset 0 and overwritten it)."""
+    script = tmp_path / "caller.py"
+    gone = str(tmp_path / "moved" / "judge.py")
+    script.write_text(textwrap.dedent("""\
+        import os, sys
+        sys.path.insert(0, %r)
+        import mechanics
+        sys.stderr.write("before\\n"); sys.stderr.flush()
+        mechanics._tell_operator = lambda line, timeout=20: True
+        os.environ["CONCLAVE_JUDGE"] = %r
+        print(mechanics.ask("loop-detect", "q", [mechanics.excerpt("e", "x")],
+                            {"type": "object", "properties": {"verdict": {"type": "string"}}}, root=%r, timeout=2))
+        """ % (str(REPO / "scripts"), gone, str(tmp_path))))
+    piped = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=20,
+                           start_new_session=True)
+    assert piped.stdout.strip() == "None" and gone in piped.stderr, piped.stderr
+    log = tmp_path / "err.log"
+    with open(log, "w") as err:
+        done = subprocess.run([sys.executable, str(script)], stdout=subprocess.PIPE, stderr=err, text=True,
+                              timeout=20, start_new_session=True)
+    text = log.read_text()
+    assert done.stdout.strip() == "None" and text.startswith("before\n") and gone in text, text
+
+
 def test_a_full_stderr_never_holds_the_missing_judge_fallback(tmp_path):
     """The caller's stderr is a pipe that is full and never read: the missing-judge line is written only if it can
     go at once, so ask() returns its plain fallback instead of waiting for a reader that never comes."""
@@ -156,6 +182,10 @@ def test_a_full_stderr_never_holds_the_missing_judge_fallback(tmp_path):
             pass
         fcntl.fcntl(w, fcntl.F_SETFL, flags)          # blocking again, as a caller's stderr normally is
         os.dup2(w, 2)
+        class Ready:                                  # another writer fills the pipe after any readiness check
+            def register(self, *a): pass
+            def poll(self, *a): return [(2, 4)]
+        mechanics.select.poll = Ready
         mechanics._tell_operator = lambda line, timeout=20: True
         os.environ["CONCLAVE_JUDGE"] = %r
         started = time.monotonic()
