@@ -1153,6 +1153,9 @@ Section 3 (Linker VMA/LMA Split + Higher-Half Jump) stopped its review chain (th
 - [ ] Fixed DMA metadata is translated once per queue lifetime, not once per request; a test counts no page-table walk for it per I/O
   - P3, performance pass at `2f91ff961`: virtio-blk header, status and indirect table (`src/kernel/drivers/virtio/blk_io.c:144-148`), virtio-input recycling under the queue lock (`src/kernel/drivers/virtio/input.c:170-175`).
   - P3, same pass: an NCQ busy retry rebuilds the whole PRD table (`src/kernel/drivers/ahci/ahci_ncq.c:73-75`); prepare the table once per owned tag.
+- [ ] The DMA proof's suite dies with its wrapper and the linger scan keeps its deadline; a test kills the wrapper mid-suite and retries at once
+  - P2, performance pass at `69f113b19`, outside its fix range: a killed wrapper leaves `test.sh` running on the scratch disks while a retry takes the proof lock (`scripts/test-dma-proof.sh:119-121`).
+  - P2, same pass: the linger loop greps the whole serial log each poll and can run past its 40 s (`scripts/test.sh:4904-4907`); scan from an offset, bounded by the time left.
 
 ---
 
