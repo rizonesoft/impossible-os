@@ -45,27 +45,28 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                                 | Depends On             | Status |
-| --- | :---: | ----------------------------------------------------------- | ---------------------- | :----: |
-| 🔥  |  10   | Tactical BSS headroom: large static pools -> dynamic        | --                     |  [x]   |
-| 🔥  |  11   | Unpark the ceiling-stalled kernel queue (status sweep)      | §10                    |  [ ]   |
-| 🔥  |  12   | Second tactical BSS pass: reclaim a large static again      | --                     |  [x]   |
-| 🔥  |  13   | Third tactical reclamation pass: buy a page of headroom     | --                     |  [x]   |
-| 🔥  |  14   | Fourth tactical reclamation pass: reclaim test-only statics | --                     |  [x]   |
-| 🔥  |  15   | Fifth tactical reclamation pass: convert the `pipes` pool   | --                     |  [x]   |
-| 🔥  |  16   | Test-side residue of the fourth pass: scratch fixtures      | §14                    |  [x]   |
-| 🔥  |  17   | Sixth tactical pass: the shared test boot_info off .bss     | --                     |  [x]   |
-| 🔥  |  18   | Seventh tactical pass: the test suite table off the image   | --                     |  [x]   |
-| 💎  |   1   | Memory-map design + canonical layout decision               | --                     |  [x]   |
-| 💎  |   2   | Direct map construction (install HHDM; kernel still low)    | §1                     |  [x]   |
-| 💎  |   9   | VMM walker conversion -- derefs onto the HHDM helper        | §2                     |  [/]   |
-| 💎  |  19   | Page-table entries and CR3 as distinct types (cast refused) | §9                     |  [ ]   |
-| 💎  |   3   | Linker VMA/LMA split + higher-half jump (one unit)          | §1, §2, §9             |  [x]   |
-| 💎  |   4   | Descriptor tables + per-CPU at high addresses + AP path     | §3                     |  [/]   |
-| 💎  |   5   | `boot_info` / framebuffer handoff + identity teardown       | §1, §3, §9, D01 T01 §8 |  [/]   |
-| 💎  |   6   | Per-process PML4: kernel high shared, user low private      | §3, D01 T10 §8         |  [/]   |
-| 💎  |   7   | Retire `0x800000` USER_BASE ceiling + BSS guard             | §6                     |  [ ]   |
-| ⭐  |   8   | 5-level paging (LA57) support -- exceeds Win11              | §1, §3                 |  [/]   |
+| ⭐  | Order | Deliverable                                                                                       | Depends On             | Status |
+| --- | :---: | ------------------------------------------------------------------------------------------------- | ---------------------- | :----: |
+| 🔥  |  10   | Tactical BSS headroom: large static pools -> dynamic                                              | --                     |  [x]   |
+| 🔥  |  11   | Unpark the ceiling-stalled kernel queue (status sweep)                                            | §10                    |  [ ]   |
+| 🔥  |  12   | Second tactical BSS pass: reclaim a large static again                                            | --                     |  [x]   |
+| 🔥  |  13   | Third tactical reclamation pass: buy a page of headroom                                           | --                     |  [x]   |
+| 🔥  |  14   | Fourth tactical reclamation pass: reclaim test-only statics                                       | --                     |  [x]   |
+| 🔥  |  15   | Fifth tactical reclamation pass: convert the `pipes` pool                                         | --                     |  [x]   |
+| 🔥  |  16   | Test-side residue of the fourth pass: scratch fixtures                                            | §14                    |  [x]   |
+| 🔥  |  17   | Sixth tactical pass: the shared test boot_info off .bss                                           | --                     |  [x]   |
+| 🔥  |  18   | Seventh tactical pass: the test suite table off the image                                         | --                     |  [x]   |
+| 💎  |   1   | Memory-map design + canonical layout decision                                                     | --                     |  [x]   |
+| 💎  |   2   | Direct map construction (install HHDM; kernel still low)                                          | §1                     |  [x]   |
+| 💎  |   9   | VMM walker conversion -- derefs onto the HHDM helper                                              | §2                     |  [/]   |
+| 💎  |  19   | Page-table entries and CR3 as distinct types (cast refused)                                       | §9                     |  [ ]   |
+| 💎  |   3   | Linker VMA/LMA split + higher-half jump (one unit)                                                | §1, §2, §9             |  [x]   |
+| 💎  |   4   | Descriptor tables + per-CPU at high addresses + AP path                                           | §3                     |  [/]   |
+| 💎  |   5   | `boot_info` / framebuffer handoff + identity teardown                                             | §1, §3, §9, D01 T01 §8 |  [/]   |
+| 💎  |   6   | Per-process PML4: kernel high shared, user low private                                            | §3, D01 T10 §8         |  [/]   |
+| 💎  |   7   | Retire `0x800000` USER_BASE ceiling + BSS guard                                                   | §6                     |  [ ]   |
+| ⭐  |   8   | 5-level paging (LA57) support -- exceeds Win11                                                    | §1, §3                 |  [/]   |
+| 💎  |  20   | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump -- 1 left when its review chain stopped | §3, T12 §6             |  [ ]   |
 
 > 💎 = parity work -- matches the Windows 11 and Linux memory model.
 > ⭐ = exclusive work -- LA57 5-level paging is supported by Linux but **not** Windows; Impossible OS can surpass Win11 here.
@@ -1136,6 +1137,21 @@ A text lint cannot tell an entry from a pointer without types: nine review round
 - [ ] Commit: `"mm: page-table entries and CR3 are distinct types; a raw pointer cast fails to compile"`
 
 **Test checkpoint:** `bash scripts/build.sh` `=== BUILD OK ===`; `SUITE=mm` and the full suite green; the compile-fail test refuses all three casts; the smoke matrix passes.
+
+## 20. Review follow-up: Linker VMA/LMA Split + Higher-Half Jump
+
+> **Spawned-by:** section 3 (review)
+
+> **User impact:** A process read whose buffer crosses a guard page can fault the kernel instead of failing the call, until this section and its native API dependency land.
+
+Section 3 (Linker VMA/LMA Split + Higher-Half Jump) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] The block layer refuses a buffer outside the kernel half; a test passes a user-range buffer and gets an error
+  - blkdev_read/blkdev_write and the AHCI and VirtIO entry points, so a user address never reaches DMA translation or a bounce copy.
+  - P1, round pass at `f37a32a83`, `src/kernel/drivers/ahci/ahci_rw.c:279-289`: the bounce check walks the kernel root, the copy the active root.
+  - The other half, handing the filesystem a kernel buffer, is `02-kernel-core/TODO-12-native-api-ssdt.md` section 6 (item: "NtReadFile/NtQueryDirectoryFile output via a kmalloc'd kernel bounce buffer"); this item lands after it, or it would refuse today's NtReadFile.
+
+---
 
 ## OS Comparison
 
