@@ -761,6 +761,35 @@ def test_tag_lines_keep_only_the_protocol_lines():
     assert t.result() == ("a/b", True) and len(t.lines) == 2
 
 
+def test_the_tag_framer_reads_the_same_however_the_stream_is_split():
+    """The framing class, not single cases: every stream is fed whole, split into two reads at every byte, and one
+    byte at a time, and must give the same (pair, capped) each way."""
+    tag = b"judge: served by openai/gpt-6.2-astra (api)"
+    cap = b"judge: daily spend cap reached (" + b"$" * (512 - 33) + b")"
+    assert len(cap) == 512
+    cases = [
+        (tag + b"\n", ("openai/gpt-6.2-astra", False)),
+        (tag + b"\r\n", ("openai/gpt-6.2-astra", False)),
+        (tag, ("openai/gpt-6.2-astra", False)),                        # cut by EOF, no CR
+        (tag + b"\r", ("", False)),                                    # a CR not ended by LF is content
+        (tag + b"\njudge: served bytes: 72\n", ("openai/gpt-6.2-astra", False)),
+        (tag + b"\njudge: served bytes " + b"z" * 600 + b"\n", ("openai/gpt-6.2-astra", False)),
+        (tag + b"\njudge: served by\n", ("", False)),
+        (tag + b"\njudge: served by " + b"z" * 600 + b"\n", ("", False)),
+        (cap + b"\n", ("", True)),
+        (cap + b"\r\n", ("", True)),
+        (cap[:-1] + b"$)" + b"\n", ("", False)),                        # 513 bytes: no cap line
+    ]
+    for stream, want in cases:
+        splits = [[stream]] + [[stream[:i], stream[i:]] for i in range(1, len(stream))]
+        splits.append([stream[i:i + 1] for i in range(len(stream))])
+        for reads in splits:
+            t = m._TagLines()
+            for r in reads:
+                t.feed(r)
+            assert t.result() == want, (stream[-40:], [len(r) for r in reads][:3])
+
+
 def test_a_tag_followed_by_many_prefixed_diagnostics_is_still_read(tmp_path, monkeypatch):
     body = ('sys.stderr.write("w" * 5000 + "\\n")\n'
             'sys.stderr.write("judge: served by anthropic/claude-sonnet-5-5 (api)\\n")\n'

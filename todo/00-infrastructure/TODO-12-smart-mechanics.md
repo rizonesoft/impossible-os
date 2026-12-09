@@ -305,6 +305,8 @@ The judge stays in Conclave-SDK, shared by every repository (operator, 2026-12-0
 
 **Test checkpoint:** with a fake judge, a request carries the use's key and provider order, a cap refusal keeps the plain behaviour, and a use without a passing replay on a provider never acts on that provider's answer.
 
+**Notes:** Redesign of the judge tag framer (2026-12-09): rounds 3 to 5 each found a framing defect in the line reader the previous fix had added (excerpt order, CRLF, CR at EOF, `served bytes`), so `_TagLines` was replaced by one framer with stated rules (LF ends a line, a CR counts only before LF, the cap applies to the payload, a claim needs a token boundary) and a regression that feeds every case whole, at every split point and byte by byte.
+
 - [x] Carry the serving pair through to the action
   - P2, plan pass at `34c9137bc`, `scripts/mechanics.py:515-521`
   - Fixed: `ask()` returns an `Answer` with `served` and `shape`; it drops an approved-shape answer whose pair was withdrawn, and `acts_on()` rechecks at `decide()`; tested for an empty intersection and a mid-call withdrawal

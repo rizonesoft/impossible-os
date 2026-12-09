@@ -231,53 +231,56 @@ def _tell_operator(line: str, timeout: float = 20) -> bool:
 class _TagLines:
     """The judge's protocol lines (`judge: served by ...`, `judge: daily spend cap reached ...`) wherever they fall in
     its standard error: the 4 KB excerpt keeps only the start, and a tag printed after long diagnostics must still
-    be read. Only complete lines that ARE a protocol line are kept, the last of each kind, so no amount of other
-    output (prefixed or not) can push one out; a line longer than LINE_MAX is no protocol line and is skipped.
-    The LAST line that claims to say who served decides, even when it does not parse (malformed, or too long): then
-    the pair is unknown, never an earlier line's. One CR before the newline is part of the line ending."""
-    PREFIX, SERVED_PREFIX, LINE_MAX = b"judge: ", b"judge: served by", 512
+    be read. One framer decides what a line is, so the rules hold however the stream is split into reads:
+
+    - A line ends at LF; one CR right before that LF belongs to the ending. A line cut off by EOF keeps every byte,
+      so a CR there is content (and a tag carrying it does not parse).
+    - LINE_MAX bounds the payload, after the ending is taken off; only the first LINE_MAX + 1 bytes are held.
+    - A line is a serving claim when it is `judge: served by` followed by a space or nothing. The LAST claim decides:
+      it names a pair only when it is a whole well-formed tag, and an overlong or malformed one makes the pair
+      unknown, never an earlier claim's. Other lines (`judge: served bytes: 72`) are diagnostics and change nothing.
+    - A cap line counts when its payload fits."""
+    LINE_MAX = 512
+    CLAIM_RE = re.compile(rb"judge: served by(?: |$)")
 
     def __init__(self):
-        self.partial = bytearray()
-        self.kinds = {}                          # "served" / "capped" -> the last complete line of that kind
-        self.skipping = False                    # inside an overlong line: drop it up to its newline
+        self.kinds = {}                          # "served" -> last claim's payload (b"" unknown); "capped" -> line
+        self._start()
+
+    def _start(self):
+        self.head, self.n, self.last = bytearray(), 0, b""
 
     @property
     def lines(self):
         return list(self.kinds.values())
 
-    def _keep(self, line: bytes) -> None:
-        if line.endswith(b"\r"):
-            line = line[:-1]
-        text = line.decode("utf-8", "replace")
-        if line.startswith(self.SERVED_PREFIX):
-            self.kinds["served"] = line          # result() reads it; one that does not parse names no pair
-        elif CAPPED_RE.match(text):
-            self.kinds["capped"] = line
+    def _end(self, by_lf: bool) -> None:
+        plen = self.n - 1 if by_lf and self.last == b"\r" else self.n
+        overlong = plen > self.LINE_MAX
+        payload = bytes(self.head[:min(plen, self.LINE_MAX)])
+        if self.CLAIM_RE.match(payload):
+            self.kinds["served"] = b"" if overlong else payload
+        elif not overlong and CAPPED_RE.match(payload.decode("utf-8", "replace")):
+            self.kinds["capped"] = payload
+        self._start()
 
     def feed(self, chunk: bytes) -> None:
         parts = chunk.split(b"\n")
         for i, part in enumerate(parts):
-            last = i == len(parts) - 1
-            if not self.skipping:
-                self.partial += part
-                if len(self.partial) > self.LINE_MAX:
-                    if self.partial.startswith(self.SERVED_PREFIX):
-                        self.kinds["served"] = b""   # an overlong claim of who served: the pair is unknown
-                    self.partial.clear()
-                    self.skipping = True
-            if not last:                         # a newline ends the line
-                if not self.skipping and self.partial.startswith(self.PREFIX):
-                    self._keep(bytes(self.partial))
-                self.partial.clear()
-                self.skipping = False
+            if part:
+                room = self.LINE_MAX + 1 - len(self.head)
+                if room > 0:
+                    self.head += part[:room]
+                self.n += len(part)
+                self.last = part[-1:]
+            if i < len(parts) - 1:               # an LF ends the line
+                self._end(by_lf=True)
 
     def result(self) -> tuple[str, bool]:
-        """(the pair the last served line names or "", whether a capped line came), read only from protocol lines,
-        never from the diagnostic excerpt, so a tag inside other output (or cut at the excerpt's edge) is ignored."""
-        if not self.skipping and self.partial.startswith(self.PREFIX):
-            self._keep(bytes(self.partial))      # the last line, written without a newline
-            self.partial.clear()
+        """(the pair the last serving claim names or "", whether a cap line came), read only from protocol lines,
+        never from the diagnostic excerpt."""
+        if self.n:
+            self._end(by_lf=False)               # the last line, cut off by EOF
         line = self.kinds.get("served")
         found = SERVED_RE.fullmatch(line.decode("utf-8", "replace")) if line else None
         return (found.group(1) if found else ""), "capped" in self.kinds
