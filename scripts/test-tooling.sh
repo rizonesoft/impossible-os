@@ -203,6 +203,11 @@ tt_install_lint() {                     # $1 = scratch repo root
     printf '/* lint fixture: a tree for Check 45 to scan */\n' > "$1/src/kernel/lint_fixture.c"
     printf '#pragma once\n/* lint fixture: a tree for Check 45 to scan */\n' \
         > "$1/include/kernel/lint_fixture.h"
+    # Check 46 the same way: its scanner and an inert driver tree, which a
+    # checkout without is a hard ERROR there.
+    cp "$REPO_ROOT/scripts/lint/check_dma_cast.py" "$1/scripts/lint/check_dma_cast.py"
+    mkdir -p "$1/src/kernel/drivers"
+    printf '/* lint fixture: a tree for Check 46 to scan */\n' > "$1/src/kernel/drivers/lint_fixture.c"
     chmod +x "$1/scripts/lint.sh"
 }
 
@@ -5123,13 +5128,13 @@ _sm_orch() {  # $1 = matrix script to run, $2 = legs (default all), $3 = SMOKE_F
     cp "$1" "$d/scripts/test-smoke-matrix.sh"
     cp "$REPO_ROOT/scripts/lib/boot-conf-lock.sh" "$d/scripts/lib/"
     printf '%s\n' 'mkdir -p build; echo "=== BUILD OK ===" > build/build.log; : > build/system-disk.img; echo "{}" > build/build-receipt.json' > "$d/scripts/build.sh"
-    printf '%s\n' 'echo "smp=${SMOKE_SMP:-} tcg=${SMOKE_FORCE_TCG:-} trend=${SMOKE_TREND_BOOTS:-} sd=${SMOKE_SHUTDOWN:-} keep=${SMOKE_KEEP_DISK:-} mem=${SMOKE_MEM:-} wrong=${SMOKE_HHDM_WRONG:-} engine=${SMOKE_ENGINE:-}" >> "$ORCH_LOG"' > "$d/scripts/test-smoke.sh"
+    printf '%s\n' 'echo "smp=${SMOKE_SMP:-} tcg=${SMOKE_FORCE_TCG:-} trend=${SMOKE_TREND_BOOTS:-} sd=${SMOKE_SHUTDOWN:-} keep=${SMOKE_KEEP_DISK:-} mem=${SMOKE_MEM:-} wrong=${SMOKE_HHDM_WRONG:-} place=${SMOKE_PLACE_RETRY:-} engine=${SMOKE_ENGINE:-}" >> "$ORCH_LOG"' > "$d/scripts/test-smoke.sh"
     env -u SMOKE_MATRIX_LEGS -u SMOKE_FORCE_TCG SMOKE_KVM_DEVICE="${4:-/dev/null}" ORCH_LOG="$d/calls" TMPDIR="$d" ${2:+SMOKE_MATRIX_LEGS="$2"} ${3:+SMOKE_FORCE_TCG="$3"} timeout 60 bash "$d/scripts/test-smoke-matrix.sh" >/dev/null 2>&1
     local n pairs
     n=$(wc -l < "$d/calls" 2>/dev/null || echo 0)
     pairs=$(awk '/smp=2 .*trend=1 sd=1 keep= / {want=1; next} want && /trend=2 .*keep=1 / {p++} {want=0} END {print p+0}' "$d/calls" 2>/dev/null)
     local kvm; kvm=$(grep -cE 'engine=kvm$|tcg= .*engine=$' "$d/calls" 2>/dev/null)
-    local maps; maps=$(sed -nE 's/.* mem=(.+) wrong= engine=(.*)$/\1:\2/p; s/.* wrong=1 engine=.*/wrong/p' "$d/calls" 2>/dev/null | sort | paste -sd' ')
+    local maps; maps=$(sed -nE 's/.* mem=(.+) wrong= place= engine=(.*)$/\1:\2/p; s/.* wrong=1 place= engine=.*/wrong/p; s/.* wrong= place=1 engine=.*/place-retry/p' "$d/calls" 2>/dev/null | sort | paste -sd' ')
     rm -rf "$d"
     echo "$n $pairs ${kvm:-0} $maps"
 }
@@ -5137,9 +5142,10 @@ _sm_got=$(_sm_orch "$REPO_ROOT/scripts/test-smoke-matrix.sh")
 _sm_ctl_src="$(mktemp "${TMPDIR:-/tmp}/tt-smoke-ctl.XXXXXX")"
 grep -v 'env $settings bash scripts/test-smoke.sh > "$bcap"' "$REPO_ROOT/scripts/test-smoke-matrix.sh" > "$_sm_ctl_src"
 _sm_ctl=$(_sm_orch "$_sm_ctl_src"); rm -f "$_sm_ctl_src"
-# 39/34: the EBS-exhaustion pair (ebs-fail, ebs-fail-noreset: the firmware and
-# the x86 reset after a failed ExitBootServices) is two boots since 8b383733d.
-_sm_want="39 2 34 512M:kvm 512M:tcg 96M:tcg wrong"; _sm_want_tcg="34 1 0 512M:tcg 96M:tcg wrong"
+# 40/35: the EBS-exhaustion pair (ebs-fail, ebs-fail-noreset: the firmware and
+# the x86 reset after a failed ExitBootServices) is two boots since 8b383733d, and
+# the placement-retry map leg (SMOKE_PLACE_RETRY=1) one more since 2086857db.
+_sm_want="40 2 35 512M:kvm 512M:tcg 96M:tcg place-retry wrong"; _sm_want_tcg="35 1 0 512M:tcg 96M:tcg place-retry wrong"
 _sm_tcg=$(_sm_orch "$REPO_ROOT/scripts/test-smoke-matrix.sh" tcg:2 1 /nonexistent)
 _sm_nokvm=$(_sm_orch "$REPO_ROOT/scripts/test-smoke-matrix.sh" "" "" /nonexistent)
 if [ "$_sm_got" = "$_sm_want" ] && [ "$_sm_ctl" != "$_sm_want" ] && [ "$_sm_tcg" = "$_sm_want_tcg" ] && [ "$_sm_nokvm" = "0 0 0 " ]; then
@@ -14068,8 +14074,10 @@ else
         "$LINT23_TMP/scripts/lint/check_alias_staleness.py"
     # Check 45 is in the span too: its scanner and an inert tree to scan.
     cp "$REPO_ROOT/scripts/lint/check_pt_cast.py" "$LINT23_TMP/scripts/lint/check_pt_cast.py"
-    mkdir -p "$LINT23_TMP/src/kernel" "$LINT23_TMP/include/kernel"
+    cp "$REPO_ROOT/scripts/lint/check_dma_cast.py" "$LINT23_TMP/scripts/lint/check_dma_cast.py"
+    mkdir -p "$LINT23_TMP/src/kernel/drivers" "$LINT23_TMP/include/kernel"
     printf '/* fixture */\n' > "$LINT23_TMP/src/kernel/fixture.c"
+    printf '/* fixture */\n' > "$LINT23_TMP/src/kernel/drivers/fixture.c"
     printf '#pragma once\n' > "$LINT23_TMP/include/kernel/fixture.h"
     ( cd "$LINT23_TMP" && git init -q . && git config user.email x@x \
         && git config user.name x && git add -A && git commit -q -m x )
@@ -14097,8 +14105,9 @@ fi
 [ "$QUIET" = "0" ] && echo "" && echo -e "${DIM}[lint_pt_cast_scope]${NC}"
 PTC_TMP="$(mktemp -d)"
 PTC_REPO="$PTC_TMP/repo"
-mkdir -p "$PTC_REPO/src/kernel" "$PTC_REPO/include/kernel"
+mkdir -p "$PTC_REPO/src/kernel/drivers" "$PTC_REPO/include/kernel"
 printf 'int a;\n' > "$PTC_REPO/src/kernel/a.c"
+printf 'int d;\n' > "$PTC_REPO/src/kernel/drivers/d.c"
 printf '#pragma once\n' > "$PTC_REPO/include/kernel/a.h"
 ( cd "$PTC_REPO" && git init -q . && git config user.email x@x && git config user.name x \
     && git add -A && git commit -q -m x )
@@ -14107,7 +14116,8 @@ printf '#pragma once\n' > "$PTC_REPO/include/kernel/a.h"
 PTC_C45="$(sed -n '/^# Check 45: no pointer cast applied straight/,/^# Summary$/p' \
            "$REPO_ROOT/scripts/lint.sh" | sed '$d' | sed '$d')"
 mkdir -p "$PTC_REPO/scripts/lint"
-cp "$REPO_ROOT/scripts/lint/check_pt_cast.py" "$PTC_REPO/scripts/lint/"
+# The span runs on to Check 46, so the repo carries its scanner too.
+cp "$REPO_ROOT/scripts/lint/check_pt_cast.py" "$REPO_ROOT/scripts/lint/check_dma_cast.py" "$PTC_REPO/scripts/lint/"
 ptc_gate() {  # $1 = LINT_GATE_SCOPE_STAGED value; prints the block's error count
     LINT_GATE_SCOPE_STAGED="$1" bash -c '
 RED=""; YELLOW=""; NC=""; REPO_ROOT="'"$PTC_REPO"'"; ERRORS=0; WARNINGS=0
