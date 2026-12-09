@@ -250,3 +250,28 @@ if __name__ == "__main__":
             fn()
             print(f"ok {name}")
     print("PASS: section provenance + park disposition")
+
+
+def test_a_plan_track_is_not_a_todo_file():
+    """todo/implementation-plan.md and the tracks beside it (todo/<name>-plan.md)
+    hold phase headings over synced rows; they own no sections, so a new phase is
+    not a new section and needs no provenance (2026-12-09: adding a 'Done so far'
+    phase to todo/focus-plan.md was refused as an undeclared section)."""
+    track = ("# Focus\n\n## 1. One\n\n| Done | Section |\n| :--: | --- |\n"
+             "| [ ] | row one |\n")
+    with tempfile.TemporaryDirectory() as d:
+        root, env = _repo(d)
+        for rel in ("todo/focus-plan.md", "todo/implementation-plan.md"):
+            _stage(root, env, rel, track)
+            subprocess.run(["git", "commit", "-qm", "track"], cwd=str(root), env=env,
+                           capture_output=True, check=True)
+            _stage(root, env, rel, track.replace("## 1. One", "## 0. Done\n\n| Done | Section |\n"
+                                                 "| :--: | --- |\n| [x] | row zero |\n\n## 1. One"))
+            rc, err = _run(root, env)
+            assert rc == 0, (rel, rc, err)
+    with tempfile.TemporaryDirectory() as d:
+        root, env = _repo(d)
+        # a domain TODO named like a track is still a TODO file and still judged
+        _stage(root, env, "todo/00-infrastructure/TODO-01-x.md", BASE + "\n## 2. Two\n\n- [ ] work\n")
+        rc, err = _run(root, env)
+        assert rc == 1, (rc, err)

@@ -50,7 +50,15 @@ def _staged_todo_files():
     except OSError:
         return []
     return [f for f in out.split("\n")
-            if f.strip().startswith("todo/") and f.strip().endswith(".md")]
+            if f.strip().startswith("todo/") and f.strip().endswith(".md") and not _is_plan(f.strip())]
+
+
+def _is_plan(path):
+    """The implementation plan and its tracks (todo/<name>-plan.md, todo-plan.py's
+    PLAN_REL and TRACK_GLOB) hold phase headings over rows synced from sections;
+    they own no sections, so none of the section rules apply to them."""
+    parts = path.split("/")
+    return len(parts) == 2 and parts[1].endswith("-plan.md")
 
 
 def _fence():

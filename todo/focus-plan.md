@@ -2,27 +2,46 @@
 
 The operator's progress view of the pinned product order (direction of 2026-12-09): the higher-half kernel relocation, the parked lane work it frees, the first-use fixes the critics asked for, the Windows 11 desktop base, the SDK import and the UI framework engines. It follows the `Pinned first` line of the main [implementation plan](implementation-plan.md), which is what the run builds by. Every row is a section that lives in its own TODO file; this file only orders them. The boxes, titles, Needs and Items are written by `python3 scripts/todo-plan.py --sync`, and `--check` (lint Check 37) refuses a track that has drifted. Edit the order and the text between tables by hand; never tick a box here.
 
+## 0. Done so far
+
+The groundwork the relocation already shipped: the memory-map design, the walker conversion to the direct map, and the seven passes that kept the kernel image under the `0x800000` ceiling until the relocation could remove it.
+
+| Done | Section       | Deliverable                                                                                       | Needs | Items |
+| :--: | ------------- | ------------------------------------------------------------------------------------------------- | ----- | ----: |
+| [x]  | `D02 T33 §1`  | Memory-Map Design + Canonical Layout Decision                                                     | none  |     9 |
+| [x]  | `D02 T33 §9`  | VMM Walker Conversion -- Route Every Deref Through the HHDM Helper                                | none  |    14 |
+| [x]  | `D02 T33 §10` | Tactical BSS Headroom -- Large Static Pools to Dynamic Allocation                                 | none  |     7 |
+| [x]  | `D02 T33 §12` | Second Tactical BSS Reclamation Pass                                                              | none  |     7 |
+| [x]  | `D02 T33 §13` | Third Tactical Reclamation Pass -- the Trigger Section 12 Named Has Fired                         | none  |     8 |
+| [x]  | `D02 T33 §14` | Fourth Tactical Reclamation Pass -- Reclaim the Test-Only Statics                                 | none  |     8 |
+| [x]  | `D02 T33 §15` | Fifth Tactical Reclamation Pass -- Convert the `pipes` Pool                                       | none  |     4 |
+| [x]  | `D02 T33 §16` | Test-Side Residue of the Fourth Pass -- `s_cap_val`, the 36 KB Stack Locals, and the Scratch Cast | none  |     7 |
+| [x]  | `D02 T33 §17` | Sixth Tactical Reclamation Pass -- the Shared Test `boot_info` Off `.bss`                         | none  |     4 |
+| [x]  | `D02 T33 §18` | Seventh Tactical Reclamation Pass -- the Test Suite Table Off the Image                           | none  |     4 |
+
 ## 1. The kernel leaves the 0x800000 ceiling
 
 The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves into the top 2 GiB window, so it can grow without colliding with user space.
 
-| Done | Section      | Deliverable                                             | Needs | Items |
-| :--: | ------------ | ------------------------------------------------------- | ----- | ----: |
-| [x]  | `D02 T33 §2` | Direct Map Construction (kernel still low)              | none  |    14 |
-| [x]  | `D02 T33 §3` | Linker VMA/LMA Split + Higher-Half Jump                 | none  |    42 |
-| [/]  | `D02 T33 §4` | Descriptor Tables + Per-CPU at High Addresses + AP Path | none  |     7 |
-| [/]  | `D02 T33 §5` | Bootloader / `boot_info` / Framebuffer High Handoff     | none  |     8 |
-| [/]  | `D02 T33 §6` | Per-Process PML4: Kernel High Shared, User Low Private  | none  |     8 |
-| [ ]  | `D02 T33 §7` | Retire the `0x800000` USER_BASE Ceiling + BSS Guard     | none  |    37 |
+| Done | Section       | Deliverable                                               | Needs | Items |
+| :--: | ------------- | --------------------------------------------------------- | ----- | ----: |
+| [x]  | `D02 T33 §2`  | Direct Map Construction (kernel still low)                | none  |    14 |
+| [x]  | `D02 T33 §3`  | Linker VMA/LMA Split + Higher-Half Jump                   | none  |    42 |
+| [/]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path   | none  |     7 |
+| [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff       | none  |     8 |
+| [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private    | none  |     8 |
+| [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump | none  |     3 |
+| [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard       | none  |    37 |
 
 ## 2. The parked lane work lands
 
-Two of the three handoffs parked on the ceiling land here once the relocation is done (TODO-33 section 7); the third, the terminal (`D09 T08 §1`), is a first-use fix and sits in phase 3.
+Two of the three handoffs parked on the ceiling land here once the relocation is done (TODO-33 section 7); the third, the terminal (`D09 T08 §1`), is a first-use fix and sits in phase 3. Section 11 then unparks the rest of the kernel queue the ceiling stalled.
 
-| Done | Section      | Deliverable                          | Needs | Items |
-| :--: | ------------ | ------------------------------------ | ----- | ----: |
-| [ ]  | `D01 T27 §9` | Stable Ids for Discovered OS Entries | none  |     4 |
-| [ ]  | `D10 T07 §5` | Base Relocations                     | none  |     9 |
+| Done | Section       | Deliverable                             | Needs | Items |
+| :--: | ------------- | --------------------------------------- | ----- | ----: |
+| [ ]  | `D01 T27 §9`  | Stable Ids for Discovered OS Entries    | none  |     4 |
+| [ ]  | `D10 T07 §5`  | Base Relocations                        | none  |     9 |
+| [ ]  | `D02 T33 §11` | Unpark the Ceiling-Stalled Kernel Queue | none  |    11 |
 
 ## 3. What the critics hit first
 
