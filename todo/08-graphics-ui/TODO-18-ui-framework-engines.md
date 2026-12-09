@@ -56,32 +56,32 @@ title: "TODO-18 -- UI Framework Engines"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                    | Depends On        | Status |
-| --- | :---: | ---------------------------------------------- | ----------------- | :----: |
-| 💎  |   1   | §1 Element tree and property system            | --                |  [ ]   |
-| 💎  |   2   | §2 Layout engine: measure and arrange          | §1                |  [ ]   |
-| 💎  |   3   | §3 Layout panels                               | §2                |  [ ]   |
-| 💎  |   4   | §4 Scrolling and virtualization engine         | §2, §3            |  [ ]   |
-| 💎  |   5   | §5 Style, template and visual state engine     | §1, T04 §1        |  [ ]   |
-| 💎  |   6   | §6 Theme resource resolution                   | §5, T03 §2        |  [ ]   |
-| 💎  |   7   | §7 Routed input, focus and keyboard navigation | §1, D06 T03 §2,§3 |  [ ]   |
-| 💎  |   8   | §8 Pointer, touch and gesture recognition      | §7                |  [ ]   |
-| ⭐  |   9   | §9 Command engine                              | §7                |  [ ]   |
-| 💎  |  10   | §10 Data binding and observable collections    | §1                |  [ ]   |
-| ⭐  |  11   | §11 UI markup compiler                         | §3, §5, §9, §10   |  [ ]   |
-| 💎  |  12   | §12 Composition visual tree                    | §1, T01 §1,§2     |  [ ]   |
-| 💎  |  13   | §13 Backdrop materials engine                  | §12               |  [ ]   |
-| 💎  |  14   | §14 Popup, flyout and light-dismiss layer      | §7, §12           |  [ ]   |
-| 💎  |  15   | §15 Navigation framework                       | §10, §11          |  [ ]   |
-| ⭐  |  16   | §16 Settings platform                          | §10               |  [ ]   |
-| 💎  |  17   | §17 Shell namespace engine                     | §10               |  [ ]   |
-| 💎  |  18   | §18 Property and column system                 | §17               |  [ ]   |
-| 💎  |  19   | §19 Shell extension points                     | §9, §17, §18      |  [ ]   |
-| 💎  |  20   | §20 App model and activation                   | §17, D09 T02 §1   |  [ ]   |
-| 💎  |  21   | §21 Resource and localization engine           | §6                |  [ ]   |
-| ⭐  |  22   | §22 Shell process model and crash recovery     | §12, §14          |  [ ]   |
-| 💎  |  23   | §23 Shell data stores                          | §20               |  [ ]   |
-| ⭐  |  24   | §24 Automation peers and inventory ids         | §1, §7, T07 §1    |  [ ]   |
+| ⭐  | Order | Deliverable                                    | Depends On                              | Status |
+| --- | :---: | ---------------------------------------------- | --------------------------------------- | :----: |
+| 💎  |   1   | §1 Element tree and property system            | `11-apps/TODO-15` §1                    |  [ ]   |
+| 💎  |   2   | §2 Layout engine: measure and arrange          | §1, `11-apps/TODO-15` §1                |  [ ]   |
+| 💎  |   3   | §3 Layout panels                               | §2, `11-apps/TODO-15` §1                |  [ ]   |
+| 💎  |   4   | §4 Scrolling and virtualization engine         | §2, §3                                  |  [ ]   |
+| 💎  |   5   | §5 Style, template and visual state engine     | §1, T04 §1, `11-apps/TODO-15` §1        |  [ ]   |
+| 💎  |   6   | §6 Theme resource resolution                   | §5, T03 §2, `11-apps/TODO-15` §1        |  [ ]   |
+| 💎  |   7   | §7 Routed input, focus and keyboard navigation | §1, D06 T03 §2,§3, `11-apps/TODO-15` §1 |  [ ]   |
+| 💎  |   8   | §8 Pointer, touch and gesture recognition      | §7                                      |  [ ]   |
+| ⭐  |   9   | §9 Command engine                              | §7                                      |  [ ]   |
+| 💎  |  10   | §10 Data binding and observable collections    | §1                                      |  [ ]   |
+| ⭐  |  11   | §11 UI markup compiler                         | §3, §5, §9, §10, `11-apps/TODO-15` §1   |  [ ]   |
+| 💎  |  12   | §12 Composition visual tree                    | §1, T01 §1,§2, `11-apps/TODO-15` §1     |  [ ]   |
+| 💎  |  13   | §13 Backdrop materials engine                  | §12                                     |  [ ]   |
+| 💎  |  14   | §14 Popup, flyout and light-dismiss layer      | §7, §12                                 |  [ ]   |
+| 💎  |  15   | §15 Navigation framework                       | §10, §11                                |  [ ]   |
+| ⭐  |  16   | §16 Settings platform                          | §10                                     |  [ ]   |
+| 💎  |  17   | §17 Shell namespace engine                     | §10                                     |  [ ]   |
+| 💎  |  18   | §18 Property and column system                 | §17                                     |  [ ]   |
+| 💎  |  19   | §19 Shell extension points                     | §9, §17, §18                            |  [ ]   |
+| 💎  |  20   | §20 App model and activation                   | §17, D09 T02 §1                         |  [ ]   |
+| 💎  |  21   | §21 Resource and localization engine           | §6                                      |  [ ]   |
+| ⭐  |  22   | §22 Shell process model and crash recovery     | §12, §14                                |  [ ]   |
+| 💎  |  23   | §23 Shell data stores                          | §20                                     |  [ ]   |
+| ⭐  |  24   | §24 Automation peers and inventory ids         | §1, §7, T07 §1                          |  [ ]   |
 
 > 💎 = parity work: Windows 11 and the Linux toolkits have an equivalent engine.
 > ⭐ = exclusive work: one definition per command and per setting, a compiled markup with no runtime parser, crash-isolated shell surfaces, and inventory ids on every element.
@@ -92,20 +92,29 @@ title: "TODO-18 -- UI Framework Engines"
 
 **Design:** n/a -- an engine, it draws nothing by itself
 
+**Moved:** impossible-sdk
+
+Built in Impossible SDK by its interface engine (SDK `01-interface/TODO-01` §3 Element tree and layout), so the OS does not build a second one (operator, 2026-12-09, `todo/answers.md` Q123). What the shell needs from it is listed below for the check on the imported copy; the section keeps its place here and stays open until `11-apps/TODO-15` §1 has brought it and it is shown to work.
+
+- [ ] Shown to work here on the imported copy, as `11-apps/TODO-15` §1 brings it
+- [ ] Commit: `"imports: impossible-sdk brings Element Tree and Property System"`
+
+What the shell relies on (kept from the original section; built in the SDK):
+
 The base type every control and surface is made of, and the one way a value gets onto it.
 
 > [!WARNING]
 > **Threading:** an element tree belongs to one UI thread. Other threads post work to that thread's dispatcher queue and never touch an element. The queue itself is the only shared state: it takes a spinlock with interrupts enabled and is safe from any CPU.
 
-- [ ] Define `ui_element_t` in `include/desktop/ui/element.h`: parent, first child, next sibling, type descriptor, flags (visible, enabled, hit-testable, focusable), layout slot, and the property store
-- [ ] Define `ui_type_t`: name, base type, size, vtable (`measure`, `arrange`, `render`, `on_event`, `destroy`); register types in a static table so a type is found by name
-- [ ] Implement the property store: `ui_prop_id_t` registered per type with a default, a value kind (int, fixed 16.16, colour, string, object, enum) and flags (affects measure, affects arrange, affects render, inherits)
-- [ ] Implement value precedence in one function, `ui_prop_effective()`: animation, local value, template binding, style setter, inherited value, default
-- [ ] Invalidate from flags: a changed property marks measure, arrange or render dirty on the element and propagates measure upward to the first fixed-size ancestor
-- [ ] Implement `ui_dispatcher_t` per UI thread: `ui_post(fn, arg)` from any thread, drained at the top of the thread's frame; assert on element access from a foreign thread in test builds
-- [ ] Allocate elements from a per-tree slab (`kmalloc` blocks of at most 4 KiB, `pmm_alloc_contiguous` never needed); destroying a tree frees the slab in one pass
-- [ ] Migrate `CTRL_BUTTON`, `CTRL_LABEL`, `CTRL_TEXTBOX` and `CTRL_SCROLLBAR` to element types behind the existing `controls.h` functions, so current callers keep working
-- [ ] Commit: `"ui: element tree, property system and dispatcher"`
+- Define `ui_element_t` in `include/desktop/ui/element.h`: parent, first child, next sibling, type descriptor, flags (visible, enabled, hit-testable, focusable), layout slot, and the property store
+- Define `ui_type_t`: name, base type, size, vtable (`measure`, `arrange`, `render`, `on_event`, `destroy`); register types in a static table so a type is found by name
+- Implement the property store: `ui_prop_id_t` registered per type with a default, a value kind (int, fixed 16.16, colour, string, object, enum) and flags (affects measure, affects arrange, affects render, inherits)
+- Implement value precedence in one function, `ui_prop_effective()`: animation, local value, template binding, style setter, inherited value, default
+- Invalidate from flags: a changed property marks measure, arrange or render dirty on the element and propagates measure upward to the first fixed-size ancestor
+- Implement `ui_dispatcher_t` per UI thread: `ui_post(fn, arg)` from any thread, drained at the top of the thread's frame; assert on element access from a foreign thread in test builds
+- Allocate elements from a per-tree slab (`kmalloc` blocks of at most 4 KiB, `pmm_alloc_contiguous` never needed); destroying a tree frees the slab in one pass
+- Migrate `CTRL_BUTTON`, `CTRL_LABEL`, `CTRL_TEXTBOX` and `CTRL_SCROLLBAR` to element types behind the existing `controls.h` functions, so current callers keep working
+- Commit: `"ui: element tree, property system and dispatcher"`
 
 **Test checkpoint:** `test_ui_element` passes: a child inherits `foreground` from its parent, a local value overrides a style setter, and changing an affects-measure property marks exactly the ancestors up to a fixed-size parent. Serial log shows `ui: element types registered (N)`. Test on: QEMU TCG and KVM at 1 and 2 CPUs.
 
@@ -113,16 +122,25 @@ The base type every control and surface is made of, and the one way a value gets
 
 **Design:** [`shell.md#display-scaling`](../../docs/design/shell.md#display-scaling)
 
+**Moved:** impossible-sdk
+
+Built in Impossible SDK by its interface engine (SDK `01-interface/TODO-01` §3 Element tree and layout), so the OS does not build a second one (operator, 2026-12-09, `todo/answers.md` Q123). What the shell needs from it is listed below for the check on the imported copy; the section keeps its place here and stays open until `11-apps/TODO-15` §1 has brought it and it is shown to work.
+
+- [ ] Shown to work here on the imported copy, as `11-apps/TODO-15` §1 brings it
+- [ ] Commit: `"imports: impossible-sdk brings Layout Engine: Measure and Arrange"`
+
+What the shell relies on (kept from the original section; built in the SDK):
+
 Two passes: each element says how big it wants to be given what is available, then is told where it goes.
 
-- [ ] Implement `ui_measure(el, available)` and `ui_arrange(el, final_rect)` in `src/desktop/ui/layout.c`, with sizes in device-independent units as fixed 16.16
-- [ ] Honour the common layout properties in the base class: width, height, minimum and maximum, margin, padding, horizontal and vertical alignment (start, centre, end, stretch), visibility (visible, hidden, collapsed)
-- [ ] Round to device pixels at arrange using the window's scale (100, 125, 150, 175, 200 and above), so an edge never lands on a half pixel and adjacent elements never gap or overlap
-- [ ] Run layout only for dirty subtrees: keep the last available size and desired size per element and skip a subtree whose inputs did not change
-- [ ] Detect a layout cycle: an element invalidated more than 250 times in one frame stops, logs its type and path with `klog(LOG_WARN)`, and keeps its last size
-- [ ] Mirror the horizontal axis when the element's flow direction is right to left: start and end swap, margins swap, and the arranged rectangle is reflected inside the parent
-- [ ] Expose `ui_layout_stats()` (elements measured, arranged and skipped per frame) through the frame statistics pseudo-file of `D09 T14 §6`
-- [ ] Commit: `"ui: measure and arrange layout engine"`
+- Implement `ui_measure(el, available)` and `ui_arrange(el, final_rect)` in `src/desktop/ui/layout.c`, with sizes in device-independent units as fixed 16.16
+- Honour the common layout properties in the base class: width, height, minimum and maximum, margin, padding, horizontal and vertical alignment (start, centre, end, stretch), visibility (visible, hidden, collapsed)
+- Round to device pixels at arrange using the window's scale (100, 125, 150, 175, 200 and above), so an edge never lands on a half pixel and adjacent elements never gap or overlap
+- Run layout only for dirty subtrees: keep the last available size and desired size per element and skip a subtree whose inputs did not change
+- Detect a layout cycle: an element invalidated more than 250 times in one frame stops, logs its type and path with `klog(LOG_WARN)`, and keeps its last size
+- Mirror the horizontal axis when the element's flow direction is right to left: start and end swap, margins swap, and the arranged rectangle is reflected inside the parent
+- Expose `ui_layout_stats()` (elements measured, arranged and skipped per frame) through the frame statistics pseudo-file of `D09 T14 §6`
+- Commit: `"ui: measure and arrange layout engine"`
 
 **Test checkpoint:** `test_ui_layout` passes: a 100 by 20 child with margin 8 in a 300 wide stretch parent arranges at x 8, width 284; at 150 percent the device rectangle is x 12, width 426; a second layout with no change measures 0 elements. Test on: QEMU TCG and KVM.
 
@@ -130,16 +148,25 @@ Two passes: each element says how big it wants to be given what is available, th
 
 **Design:** [`shell.md#app-window-layout`](../../docs/design/shell.md#app-window-layout)
 
+**Moved:** impossible-sdk
+
+Built in Impossible SDK by its interface engine (SDK `01-interface/TODO-01` §16 Remaining panels), so the OS does not build a second one (operator, 2026-12-09, `todo/answers.md` Q123). What the shell needs from it is listed below for the check on the imported copy; the section keeps its place here and stays open until `11-apps/TODO-15` §1 has brought it and it is shown to work.
+
+- [ ] Shown to work here on the imported copy, as `11-apps/TODO-15` §1 brings it
+- [ ] Commit: `"imports: impossible-sdk brings Layout Panels"`
+
+What the shell relies on (kept from the original section; built in the SDK):
+
 The containers every page is built from.
 
-- [ ] Stack panel: vertical or horizontal, with a spacing property
-- [ ] Grid: rows and columns sized fixed, auto or proportional (star), with row and column span, and row and column spacing
-- [ ] Wrap panel and uniform grid: items flow and wrap; uniform grid gives every cell the same size with a maximum columns property
-- [ ] Dock panel and canvas: dock children to edges with the last child filling; canvas places children at explicit offsets for overlays
-- [ ] Relative panel: a child is placed against a sibling or the panel by named rules (left of, below, align right with, align centre with panel)
-- [ ] Split container: two panes with a draggable splitter, minimum sizes, and a collapsed state for either pane
-- [ ] Adaptive rule: a panel may declare width breakpoints that switch a named layout state, so a page reflows at the widths recorded in the inventory
-- [ ] Commit: `"ui: layout panels"`
+- Stack panel: vertical or horizontal, with a spacing property
+- Grid: rows and columns sized fixed, auto or proportional (star), with row and column span, and row and column spacing
+- Wrap panel and uniform grid: items flow and wrap; uniform grid gives every cell the same size with a maximum columns property
+- Dock panel and canvas: dock children to edges with the last child filling; canvas places children at explicit offsets for overlays
+- Relative panel: a child is placed against a sibling or the panel by named rules (left of, below, align right with, align centre with panel)
+- Split container: two panes with a draggable splitter, minimum sizes, and a collapsed state for either pane
+- Adaptive rule: a panel may declare width breakpoints that switch a named layout state, so a page reflows at the widths recorded in the inventory
+- Commit: `"ui: layout panels"`
 
 **Test checkpoint:** `test_ui_panels` passes: a grid with columns `auto, *, 2*` in 400 units with a 100 wide first child gives 100, 100, 200; a wrap panel of ten 90 wide items in 300 units makes four rows; a split container never shrinks a pane below its minimum. Test on: QEMU TCG and KVM.
 
@@ -164,16 +191,25 @@ Long lists stay fast because only what is visible exists.
 
 **Design:** [`controls.md#which-rules-apply-to-every-control`](../../docs/design/controls.md#which-rules-apply-to-every-control)
 
+**Moved:** impossible-sdk
+
+Built in Impossible SDK by its interface engine (SDK `01-interface/TODO-01` §2 Template compiler and §4 Visual states and animation), so the OS does not build a second one (operator, 2026-12-09, `todo/answers.md` Q123). What the shell needs from it is listed below for the check on the imported copy; the section keeps its place here and stays open until `11-apps/TODO-15` §1 has brought it and it is shown to work.
+
+- [ ] Shown to work here on the imported copy, as `11-apps/TODO-15` §1 brings it
+- [ ] Commit: `"imports: impossible-sdk brings Style, Template and Visual State Engine"`
+
+What the shell relies on (kept from the original section; built in the SDK):
+
 How a control looks is data: a style sets properties, a template builds the parts, and states change both.
 
-- [ ] Style: a named list of property setters for a type, with a based-on style; implicit styles apply to every element of a type within a resource scope
-- [ ] Control template: a control's visual tree is built from a template of named parts; the control finds its parts by name and works with any template that supplies the required ones
-- [ ] Visual states: named states in groups (common: rest, hover, pressed, disabled; focus: focused, unfocused; selection: unselected, selected), each a list of setters on named parts
-- [ ] State transitions: a transition between two states animates the changed properties through `TODO-04 §1` with a duration and easing; reduce-motion snaps
-- [ ] One state machine for every control: `ui_state_update()` derives the common, focus and selection states from pointer, keyboard and enabled inputs, so no control invents its own hover logic
-- [ ] Focus visual as a system part: the two-ring keyboard focus rectangle is drawn by the engine around any focused element, never by a control
-- [ ] Density: a `compact` resource scope swaps the size resources (heights, paddings) so one template serves both densities
-- [ ] Commit: `"ui: styles, control templates and visual states"`
+- Style: a named list of property setters for a type, with a based-on style; implicit styles apply to every element of a type within a resource scope
+- Control template: a control's visual tree is built from a template of named parts; the control finds its parts by name and works with any template that supplies the required ones
+- Visual states: named states in groups (common: rest, hover, pressed, disabled; focus: focused, unfocused; selection: unselected, selected), each a list of setters on named parts
+- State transitions: a transition between two states animates the changed properties through `TODO-04 §1` with a duration and easing; reduce-motion snaps
+- One state machine for every control: `ui_state_update()` derives the common, focus and selection states from pointer, keyboard and enabled inputs, so no control invents its own hover logic
+- Focus visual as a system part: the two-ring keyboard focus rectangle is drawn by the engine around any focused element, never by a control
+- Density: a `compact` resource scope swaps the size resources (heights, paddings) so one template serves both densities
+- Commit: `"ui: styles, control templates and visual states"`
 
 **Test checkpoint:** `test_ui_style` passes: an implicit button style applies to a new button, a based-on style overrides one setter, and moving the pointer over then pressing yields states rest, hover, pressed in order with one transition each. Test on: QEMU TCG and KVM.
 
@@ -181,16 +217,25 @@ How a control looks is data: a style sets properties, a template builds the part
 
 **Design:** [`shell.md#materials`](../../docs/design/shell.md#materials), [`shell.md#accessibility`](../../docs/design/shell.md#accessibility)
 
+**Moved:** impossible-sdk
+
+Built in Impossible SDK by its interface engine (SDK `01-interface/TODO-01` §14 Theme, accent and contrast changes), so the OS does not build a second one (operator, 2026-12-09, `todo/answers.md` Q123). What the shell needs from it is listed below for the check on the imported copy; the section keeps its place here and stays open until `11-apps/TODO-15` §1 has brought it and it is shown to work.
+
+- [ ] Shown to work here on the imported copy, as `11-apps/TODO-15` §1 brings it
+- [ ] Commit: `"imports: impossible-sdk brings Theme Resource Resolution"`
+
+What the shell relies on (kept from the original section; built in the SDK):
+
 Every colour, size and duration in a style is a name, resolved for the current theme.
 
-- [ ] Resource dictionary: name to value, with merged dictionaries and scopes (system, app, window, element); lookup walks up the element tree then to the app and system
-- [ ] Theme dictionaries: `light`, `dark` and `contrast` variants of the same names; a theme resource reference re-resolves when the theme changes
-- [ ] Generate the system dictionary from `docs/design/tokens.json` with the existing generator, so `THEME_*` constants and resource names never disagree
-- [ ] Live switch: on the theme change event of `TODO-03 §8`, every element with a theme resource reference is marked render dirty in one pass, with no relaunch
-- [ ] Accent: derive the accent light and dark ramps once per accent change and publish them as resources
-- [ ] Per-element requested theme: a subtree can be forced light or dark (a dark flyout over a light app) and its lookups use that theme
-- [ ] Contrast themes: the eight contrast colour slots map to resource names, and a style may not use a colour outside them while a contrast theme is active (asserted in test builds)
-- [ ] Commit: `"ui: theme resource dictionaries and live theme switch"`
+- Resource dictionary: name to value, with merged dictionaries and scopes (system, app, window, element); lookup walks up the element tree then to the app and system
+- Theme dictionaries: `light`, `dark` and `contrast` variants of the same names; a theme resource reference re-resolves when the theme changes
+- Generate the system dictionary from `docs/design/tokens.json` with the existing generator, so `THEME_*` constants and resource names never disagree
+- Live switch: on the theme change event of `TODO-03 §8`, every element with a theme resource reference is marked render dirty in one pass, with no relaunch
+- Accent: derive the accent light and dark ramps once per accent change and publish them as resources
+- Per-element requested theme: a subtree can be forced light or dark (a dark flyout over a light app) and its lookups use that theme
+- Contrast themes: the eight contrast colour slots map to resource names, and a style may not use a colour outside them while a contrast theme is active (asserted in test builds)
+- Commit: `"ui: theme resource dictionaries and live theme switch"`
 
 **Test checkpoint:** `test_ui_resources` passes: the same button resolves a different fill in light and dark, a theme switch re-renders it without recreating it, and a subtree forced dark keeps dark values while the app is light. Serial log shows `ui: theme switch, N elements restyled`. Test on: QEMU TCG and KVM.
 
@@ -198,17 +243,26 @@ Every colour, size and duration in a style is a name, resolved for the current t
 
 **Design:** [`shell.md#accessibility`](../../docs/design/shell.md#accessibility)
 
+**Moved:** impossible-sdk
+
+Built in Impossible SDK by its interface engine (SDK `01-interface/TODO-01` §6 Input, focus and the Windows layer), so the OS does not build a second one (operator, 2026-12-09, `todo/answers.md` Q123). What the shell needs from it is listed below for the check on the imported copy; the section keeps its place here and stays open until `11-apps/TODO-15` §1 has brought it and it is shown to work.
+
+- [ ] Shown to work here on the imported copy, as `11-apps/TODO-15` §1 brings it
+- [ ] Commit: `"imports: impossible-sdk brings Routed Input, Focus and Keyboard Navigation"`
+
+What the shell relies on (kept from the original section; built in the SDK):
+
 One input path for every element, and one focus model, so keyboard use is complete everywhere.
 
-- [ ] Routed events: an event tunnels from the root to the target, then bubbles back; a handler may mark it handled; class handlers run before instance handlers
-- [ ] Hit testing: find the topmost hit-testable element at a point, honouring clip, transform and the popup layer of §14
-- [ ] Focus manager per window: one focused element, focus scopes (a menu or toolbar remembers its own focused child), and focus restoration when a popup closes
-- [ ] Tab navigation: tab order from tree order and a tab index, with tab navigation modes per container (local, cycle, once)
-- [ ] Directional navigation: arrow keys move focus to the nearest focusable element in that direction inside containers that opt in (grids, toolbars, tile grids)
-- [ ] Access keys: Alt shows key tips, a letter invokes the matching element in the current scope, and scopes nest (a menu's keys shadow the window's)
-- [ ] Accelerators: a key chord registered on an element or window invokes its command when the focus is inside its scope, checked after the focused element declines the key
-- [ ] Keyboard focus is distinct from pointer focus: the focus visual shows only after keyboard use, as recorded in the inventory
-- [ ] Commit: `"ui: routed events, focus manager, access keys and accelerators"`
+- Routed events: an event tunnels from the root to the target, then bubbles back; a handler may mark it handled; class handlers run before instance handlers
+- Hit testing: find the topmost hit-testable element at a point, honouring clip, transform and the popup layer of §14
+- Focus manager per window: one focused element, focus scopes (a menu or toolbar remembers its own focused child), and focus restoration when a popup closes
+- Tab navigation: tab order from tree order and a tab index, with tab navigation modes per container (local, cycle, once)
+- Directional navigation: arrow keys move focus to the nearest focusable element in that direction inside containers that opt in (grids, toolbars, tile grids)
+- Access keys: Alt shows key tips, a letter invokes the matching element in the current scope, and scopes nest (a menu's keys shadow the window's)
+- Accelerators: a key chord registered on an element or window invokes its command when the focus is inside its scope, checked after the focused element declines the key
+- Keyboard focus is distinct from pointer focus: the focus visual shows only after keyboard use, as recorded in the inventory
+- Commit: `"ui: routed events, focus manager, access keys and accelerators"`
 
 **Test checkpoint:** `test_ui_input` passes: a click on a nested child reaches handlers in tunnel then bubble order and stops at a handler that marks it handled; Tab visits five controls in order and wraps in a cycle container; Alt then a letter invokes the right button. Test on: QEMU TCG and KVM.
 
@@ -270,20 +324,29 @@ The link between data and elements, so a page never copies values by hand.
 
 **Design:** n/a -- a build tool and a file format, it draws nothing
 
+**Moved:** impossible-sdk
+
+Built in Impossible SDK by its interface engine (SDK `01-interface/TODO-01` §2 Template compiler), so the OS does not build a second one (operator, 2026-12-09, `todo/answers.md` Q123). What the shell needs from it is listed below for the check on the imported copy; the section keeps its place here and stays open until `11-apps/TODO-15` §1 has brought it and it is shown to work.
+
+- [ ] Shown to work here on the imported copy, as `11-apps/TODO-15` §1 brings it
+- [ ] Commit: `"imports: impossible-sdk brings UI Markup Compiler"`
+
+What the shell relies on (kept from the original section; built in the SDK):
+
 Pages and templates are declared in a markup file and compiled to C tables at build time. No parser runs in the OS.
 
 > [!TIP]
 > A declarative page is short, reviewable against an inventory record list, and hard to get subtly wrong, which is what lets a smaller model build a page correctly. Compiling at build time also means a mistake is a build error with a line number, not a blank window.
 
-- [ ] Specify the format in `docs/design/markup.md`: an element per tag, properties as attributes, and child elements
+- Specify the format in `docs/design/markup.md`: an element per tag, properties as attributes, and child elements
   - Also named parts, resource references, bindings, command references, layout states, and the `inventory` attribute naming the record an element implements
-- [ ] Write `tools/uic/uic.py`: parses a `.iui` file with a real XML parser, validates every tag against the type table and every attribute against the property table, and emits a `const` C table plus a header of part names
-- [ ] Errors name the file, line and column and the nearest valid name ("unknown property `paddng` on `stack`, did you mean `padding`")
-- [ ] Runtime loader: `ui_build(table, data_context)` instantiates the element tree from the table in one pass with no string lookups
-- [ ] Check references at build time: a missing resource, command, style, binding field or inventory id fails the build
-- [ ] Wire into `scripts/build.sh`: `.iui` files under `src/desktop/` and `src/apps/` compile before the C sources that include their headers, with dependency tracking so one changed page rebuilds one table
-- [ ] Add a fuzz target for `uic.py`'s input and host tests in `tools/uic/tests/`, wired into `scripts/test-tooling.sh`
-- [ ] Commit: `"ui: markup compiler and build integration"`
+- Write `tools/uic/uic.py`: parses a `.iui` file with a real XML parser, validates every tag against the type table and every attribute against the property table, and emits a `const` C table plus a header of part names
+- Errors name the file, line and column and the nearest valid name ("unknown property `paddng` on `stack`, did you mean `padding`")
+- Runtime loader: `ui_build(table, data_context)` instantiates the element tree from the table in one pass with no string lookups
+- Check references at build time: a missing resource, command, style, binding field or inventory id fails the build
+- Wire into `scripts/build.sh`: `.iui` files under `src/desktop/` and `src/apps/` compile before the C sources that include their headers, with dependency tracking so one changed page rebuilds one table
+- Add a fuzz target for `uic.py`'s input and host tests in `tools/uic/tests/`, wired into `scripts/test-tooling.sh`
+- Commit: `"ui: markup compiler and build integration"`
 
 **Test checkpoint:** `python3 tools/uic/uic.py tests/ok.iui` emits a table that `test_ui_markup` builds into the expected 12-element tree; `tests/bad-prop.iui` exits 1 with the file, line and suggestion; `bash scripts/build.sh` ends with `=== BUILD OK ===`.
 
@@ -291,17 +354,26 @@ Pages and templates are declared in a markup file and compiled to C tables at bu
 
 **Design:** [`shell.md#materials`](../../docs/design/shell.md#materials)
 
+**Moved:** impossible-sdk
+
+Built in Impossible SDK by its interface engine (SDK `01-interface/TODO-01` §9 Dirty rectangles, §10 Clips, opacity and layers, §11 Transforms), so the OS does not build a second one (operator, 2026-12-09, `todo/answers.md` Q123). What the shell needs from it is listed below for the check on the imported copy; the section keeps its place here and stays open until `11-apps/TODO-15` §1 has brought it and it is shown to work.
+
+- [ ] Shown to work here on the imported copy, as `11-apps/TODO-15` §1 brings it
+- [ ] Commit: `"imports: impossible-sdk brings Composition Visual Tree"`
+
+What the shell relies on (kept from the original section; built in the SDK):
+
 Below elements sits a retained tree of visuals the compositor draws, so moving, fading or scaling something costs no repaint.
 
-- [ ] Define `ui_visual_t` in `include/desktop/ui/visual.h`: offset, size, opacity, 2D transform, clip (rectangle or rounded rectangle), and a content surface or solid brush
-- [ ] Each element owns a visual; render fills its content surface only when render dirty, and offset, opacity, transform and clip changes skip render entirely
-- [ ] Dirty region tracking per visual feeds the compositor's damage list of `D06 T02 §1`, so a frame redraws only what changed
-- [ ] Implicit animations: a visual property change can animate through `TODO-04 §7` on the compositor side, continuing smoothly while the UI thread is busy
-- [ ] Rounded corner clipping for windows and popups with the radii of `tokens.json`, antialiased, with a fast path for the square interior
-- [ ] Shadows: a visual may cast a shadow with the elevation tokens, drawn from a cached nine-patch per radius and elevation and never re-blurred per frame
-- [ ] Surface budget: content surfaces come from the render-target allocator of `TODO-01 §1`; a visual off screen for more than 2 seconds releases its surface and re-renders on return
-- [ ] SMP: the visual tree is written by its UI thread and read by the compositor through a per-window commit (a swapped snapshot under one spinlock), never by walking live elements
-- [ ] Commit: `"ui: retained composition visual tree"`
+- Define `ui_visual_t` in `include/desktop/ui/visual.h`: offset, size, opacity, 2D transform, clip (rectangle or rounded rectangle), and a content surface or solid brush
+- Each element owns a visual; render fills its content surface only when render dirty, and offset, opacity, transform and clip changes skip render entirely
+- Dirty region tracking per visual feeds the compositor's damage list of `D06 T02 §1`, so a frame redraws only what changed
+- Implicit animations: a visual property change can animate through `TODO-04 §7` on the compositor side, continuing smoothly while the UI thread is busy
+- Rounded corner clipping for windows and popups with the radii of `tokens.json`, antialiased, with a fast path for the square interior
+- Shadows: a visual may cast a shadow with the elevation tokens, drawn from a cached nine-patch per radius and elevation and never re-blurred per frame
+- Surface budget: content surfaces come from the render-target allocator of `TODO-01 §1`; a visual off screen for more than 2 seconds releases its surface and re-renders on return
+- SMP: the visual tree is written by its UI thread and read by the compositor through a per-window commit (a swapped snapshot under one spinlock), never by walking live elements
+- Commit: `"ui: retained composition visual tree"`
 
 **Test checkpoint:** `test_ui_visual` passes: changing a visual's offset renders 0 elements and damages only the old and new rectangles; a 300 ms opacity animation advances on compositor ticks while the UI thread sleeps. Serial log shows `ui: visual commit, N visuals`. Test on: QEMU TCG and KVM at 2 CPUs.
 

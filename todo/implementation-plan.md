@@ -464,18 +464,18 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D08 T07 §1`  | Semantic Node Tree, Roles, States, Values, and Action Descriptors                                 | none       |     8 |
 | [ ]  | `D09 T02 §1`  | Extension-to-App Mapping                                                                          | none       |     7 |
 | [ ]  | `D11 T15 §1`  | Import Impossible SDK                                                                             | none       |     5 |
-| [ ]  | `D08 T18 §1`  | Element Tree and Property System                                                                  | none       |     9 |
-| [ ]  | `D08 T18 §2`  | Layout Engine: Measure and Arrange                                                                | none       |     8 |
-| [ ]  | `D08 T18 §3`  | Layout Panels                                                                                     | none       |     8 |
+| [ ]  | `D08 T18 §1`  | Element Tree and Property System                                                                  | none       |     2 |
+| [ ]  | `D08 T18 §2`  | Layout Engine: Measure and Arrange                                                                | none       |     2 |
+| [ ]  | `D08 T18 §3`  | Layout Panels                                                                                     | none       |     2 |
 | [ ]  | `D08 T18 §4`  | Scrolling and Virtualization Engine                                                               | none       |     8 |
-| [ ]  | `D08 T18 §5`  | Style, Template and Visual State Engine                                                           | none       |     8 |
-| [ ]  | `D08 T18 §6`  | Theme Resource Resolution                                                                         | none       |     8 |
-| [ ]  | `D08 T18 §7`  | Routed Input, Focus and Keyboard Navigation                                                       | none       |     9 |
+| [ ]  | `D08 T18 §5`  | Style, Template and Visual State Engine                                                           | none       |     2 |
+| [ ]  | `D08 T18 §6`  | Theme Resource Resolution                                                                         | none       |     2 |
+| [ ]  | `D08 T18 §7`  | Routed Input, Focus and Keyboard Navigation                                                       | none       |     2 |
 | [ ]  | `D08 T18 §8`  | Pointer, Touch and Gesture Recognition                                                            | none       |     8 |
 | [ ]  | `D08 T18 §9`  | Command Engine                                                                                    | none       |     8 |
 | [ ]  | `D08 T18 §10` | Data Binding and Observable Collections                                                           | none       |     8 |
-| [ ]  | `D08 T18 §11` | UI Markup Compiler                                                                                | none       |     8 |
-| [ ]  | `D08 T18 §12` | Composition Visual Tree                                                                           | none       |     9 |
+| [ ]  | `D08 T18 §11` | UI Markup Compiler                                                                                | none       |     2 |
+| [ ]  | `D08 T18 §12` | Composition Visual Tree                                                                           | none       |     2 |
 | [ ]  | `D08 T18 §13` | Backdrop Materials Engine                                                                         | none       |     8 |
 | [ ]  | `D08 T18 §14` | Popup, Flyout and Light-Dismiss Layer                                                             | none       |     9 |
 | [ ]  | `D08 T18 §15` | Navigation Framework                                                                              | none       |     8 |
