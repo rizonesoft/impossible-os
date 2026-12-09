@@ -48,11 +48,15 @@ bl_handoff_tramp_start:
     ; firmware global mapping (an NX one over the kernel entry, say) could
     ; outlive the switch. Clearing PGE drops every TLB entry, global ones too
     ; (Intel SDM Vol. 3A 4.10.4.1); the kernel sets its own CR4 later.
+    lea     rsi, [rel msg_cr3]      ; POST16_BL_HANDOFF_CR3: about to switch
+    call    tramp_puts
     mov     rax, cr4
     and     rax, ~CR4_PGE
     mov     cr4, rax
     mov     rax, [r15 + A_CR3]
     mov     cr3, rax
+    lea     rsi, [rel msg_cr3_ok]   ; POST16_BL_HANDOFF_CR3_OK: running on it
+    call    tramp_puts
 
     mov     r8, [r15 + A_PROBE]
     test    r8, r8
@@ -128,6 +132,8 @@ tramp_puts:
 
 msg_ok:   db "[BOOT] HHDM: direct map verified (identity == alias)", 13, 10, 0
 msg_fail: db "[FAIL] HHDM: identity vs direct-map readback mismatch -- halting", 13, 10, 0
+msg_cr3:    db "[BOOT] POST 0xB068", 10, 0  ; POST16_BL_HANDOFF_CR3: loading the kernel's CR3
+msg_cr3_ok: db "[BOOT] POST 0xB069", 10, 0  ; POST16_BL_HANDOFF_CR3_OK: the trampoline runs on it
 msg_enter: db "[BOOT] POST 0xB067", 10, 0   ; POST16_BL_KIMAGE_ENTER: entering the high kernel
 
 align 8

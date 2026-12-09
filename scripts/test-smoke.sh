@@ -425,6 +425,23 @@ uki_check_signed_log() {
     return 0
 }
 
+# The handoff transcript: the trampoline reports the kernel's CR3 load before
+# and after it, so a boot that stops at the switch is told apart from one that
+# never reached the trampoline. Every leg that reaches the kernel shows, in
+# order (first occurrence; a two-boot leg repeats them): B066 page tables,
+# B068 loading CR3, B069 running on it, B067 entering the kernel.
+HO_FAIL_MSG=""
+handoff_order_check_log() {
+    HO_FAIL_MSG=""
+    local prev=0 code n
+    for code in B066 B068 B069 B067; do
+        n=$(grep -naF -- "[BOOT] POST 0x$code" "$1" | head -1 | cut -d: -f1)
+        if [ -z "$n" ]; then HO_FAIL_MSG="no POST 0x$code on the handoff"; return 1; fi
+        if [ "$n" -le "$prev" ]; then HO_FAIL_MSG="POST 0x$code came out of order"; return 1; fi
+        prev=$n
+    done
+}
+
 # The wrong-map transcript: the control build said so, the check refused it, and
 # neither a passed check nor any kernel output follows.
 HW_FAIL_MSG=""
@@ -438,6 +455,9 @@ hhdm_wrong_check_log() {
     fi
     if grep -qF -e '[BOOT] HHDM: direct map verified' -e '[PHASE0]' "$1" || grep -qE '\[cpu:[0-9]+\]' "$1"; then
         HW_FAIL_MSG="the boot went on past the refusal"; return 1
+    fi
+    if ! grep -qF -- '[BOOT] POST 0xB069' "$1" || grep -qF -- '[BOOT] POST 0xB067' "$1"; then
+        HW_FAIL_MSG="the refusal was not between the CR3 switch (B069) and the kernel entry (B067)"; return 1
     fi
     if ! grep -qF -- "KiB allocated, clear of $2 kernel segments" "$1"; then
         HW_FAIL_MSG="the kernel buffer was not kept clear of its $2 segments"; return 1
@@ -2653,6 +2673,12 @@ elif [ "$BOOT_PASSED" = true ]; then
         echo -e "  ${GREEN}✓${NC} rejected store announced on screen (channel=$NOTICE_CHANNEL)"
     fi
 
+    if ! handoff_order_check_log "$STRIPPED_LOG"; then
+        echo -e "${RED}SMOKE TEST FAILED: $HO_FAIL_MSG${NC}"
+        grep -aE "POST 0xB06" "$STRIPPED_LOG" 2>/dev/null | sed 's/^/    /' | head -6
+        exit 1
+    fi
+    echo -e "  ${GREEN}✓${NC} handoff markers in order (B066, B068, B069, B067)"
     echo ""
     echo -e "${GREEN}══════════════════════════════════════════════════${NC}"
     echo -e "${GREEN}  SMOKE TEST PASSED${NC}"

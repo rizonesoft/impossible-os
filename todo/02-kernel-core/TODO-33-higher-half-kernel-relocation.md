@@ -179,7 +179,8 @@ Relink the kernel at the high virtual base, map the image there, and make the ex
 - [x] `src/boot/linker.ld`: VMA at `MM_KERNEL_IMAGE_BASE` (not `MM_KERNEL_VIRT_BASE`: `kernel_main` must fall inside the image leaves), LMA at `MM_KERNEL_PHYS_BASE` through `AT()`; `-mcmodel=kernel` stays
   - Exports `__kernel_phys_start`/`__kernel_phys_end` from the LMA; `readelf -l build/kernel.exe` shows VirtAddr high and PhysAddr at the LMA
   - `PHDRS` emits one page-aligned PT_LOAD per permission: text RX, rodata R, data and bss RW
-- [x] Every PHYSICAL consumer of the image bounds reads `__kernel_phys_*`: `pmm.c` (kernel end, the 1 MiB reservation, a bitmap disjoint from the image), `boot_payload.c` overlap, `boot_stack.c` overlap
+- [x] Every PHYSICAL consumer of the image bounds asks `kimage.h`: `pmm.c` (kernel end, the 1 MiB reservation, a bitmap disjoint from the image), `boot_payload.c` overlap, `boot_stack.c` overlap
+  - `kimage_phys_start()`/`kimage_phys_end()` translate the virtual linker bounds with `mm_image_virt_to_phys()`; the map fallback in `bss-headroom.py` reads the exported `__kernel_phys_*`
 - [x] `bss-headroom.py` (the `build.sh` gate and the advisory `section-manifest.py` reads) checks each physical PT_LOAD interval for overlap with the reserved intervals (user window, firmware floor), not an image end against `USER_BASE`
   - The map fallback uses physical bounds or answers unknown; tests: an image wholly above `USER_PT_WINDOW_END` passes both interfaces, one that straddles the window is refused
 - [x] `load_kernel()` requires every PT_LOAD to keep `p_vaddr - p_paddr == MM_KERNEL_IMAGE_BASE - MM_KERNEL_PHYS_BASE` over its whole extent, and `kernel_main` in the executable segment at its copied byte; it still copies by `p_paddr`
@@ -290,6 +291,12 @@ Relink the kernel at the high virtual base, map the image there, and make the ex
   - Answered in the plan (sixth revision): the stack record splits physical and VA bases, and every reader (pmm_init's RSP sample included) takes the one it means.
 
 > **Note:** The AHCI review findings that predate `f64d051c9` and are not relocation work moved to their owners rather than this section (watcher steer, 2026-12-09): -> XREF: `05-storage-filesystems/TODO-01-block-storage-hardening.md` section 4 (items: "Hot removal fails the non-queued command in flight", "Host-side DMA quiescence after a failed stop", and the FLUSH/TRIM residue under "Per-port submission ownership"); the kernel mutex lost wakeup is already filed -> XREF: `02-kernel-core/TODO-05-object-manager.md` (item: "Lock the event/mutex/semaphore waiter queues" at line 285). Two concurrent legacy submitters on one port are that roadmap's per-port submission ownership item, so this section adds no port lock; it keeps the TFES record (sampled by the ISR and cleared by `ahci_slot_arm`, both under `ahci_tag_lock`), the slot reclaim and the retired-port refusal.
+
+- [x] [plan-delivery] The boot protocol gives the entry RSP as the direct-map top `MM_HHDM_BASE + kstack_base + kstack_size`; the fields stay physical
+- [x] [plan-delivery] The trampoline reports B068 and B069 around its CR3 load; every smoke leg checks B066, B068, B069, B067 in order
+- [x] [plan-delivery] A BSP frame-chain walk after Phase 0 ends at the frame `kernel_main` opened at the stack top (`test_highhalf.c`)
+- [x] [record] The physical-bounds item names `kimage.h` and the map fallback's `__kernel_phys_*`
+- [x] [record] The hardware sign-off queue holds a dated open item for this section (`overnight-todo.md`)
 
 ---
 

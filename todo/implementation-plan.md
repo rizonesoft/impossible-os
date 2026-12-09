@@ -445,7 +445,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
 | [x]  | `D02 T33 §2`  | Direct Map Construction (kernel still low)                                                        | none       |    14 |
-| [/]  | `D02 T33 §3`  | Linker VMA/LMA Split + Higher-Half Jump                                                           | none       |    32 |
+| [/]  | `D02 T33 §3`  | Linker VMA/LMA Split + Higher-Half Jump                                                           | none       |    37 |
 | [/]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path                                           | none       |     7 |
 | [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                                               | none       |     8 |
 | [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |     8 |

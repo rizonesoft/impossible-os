@@ -15327,6 +15327,8 @@ static void bl_kstack_reserve(void)
  * ============================================================================ */
 #define POST16_BL_KIMAGE_MAP    0xB066  /* post-EBS: image mapped high, identity alias removed */
 #define POST16_BL_KIMAGE_ENTER  0xB067  /* handoff.asm: entering the high kernel (serial only) */
+#define POST16_BL_HANDOFF_CR3   0xB068  /* handoff.asm: loading the kernel's CR3 (serial only) */
+#define POST16_BL_HANDOFF_CR3_OK 0xB069 /* handoff.asm: the trampoline runs on it (serial only) */
 
 /* The PT holding the leaf for image VA va, building the path from the arena. */
 static UINT64 *bl_kimage_pt_for(UINT64 va)

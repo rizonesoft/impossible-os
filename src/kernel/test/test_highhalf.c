@@ -291,6 +291,76 @@ static void test_hh_boot_stack_runs_high(void)
     TEST_ASSERT_EQ(hh_leaf(root, si->base), 0ULL, "nor at the frame's identity address");
 }
 
+/* Walks an RBP frame chain inside [lo, hi): each frame is 8-aligned, holds
+ * its saved RBP and return address inside the range, and lies strictly above
+ * the one before. Returns the outermost frame (the one whose saved RBP is 0)
+ * and the return address the frame below it saved (*inner_ret, a PC inside
+ * the outermost frame's function), or 0 when the chain leaves the range,
+ * goes backwards or runs past max_frames. */
+static uint64_t hh_walk_to_root(uint64_t rbp, uint64_t lo, uint64_t hi, uint32_t max_frames,
+                                uint64_t *inner_ret)
+{
+    uint64_t ret = 0;
+
+    for (uint32_t i = 0; i < max_frames; i++) {
+        if ((rbp & 7u) != 0 || rbp < lo || hi - rbp < 16 || rbp >= hi)
+            return 0;
+        uint64_t next = ((const uint64_t *)(uintptr_t)rbp)[0];
+        if (next == 0) {
+            *inner_ret = ret;
+            return rbp;
+        }
+        if (next <= rbp)
+            return 0;
+        ret = ((const uint64_t *)(uintptr_t)rbp)[1];
+        rbp = next;
+    }
+    return 0;
+}
+
+/* The boot tests run inline on the BSP boot stack (boot_tests_run() from
+ * kernel_main's Phase 3), so the live frame chain must end at the frame
+ * kernel_main opened at the very top of that stack: the trampoline called it
+ * with RSP at the top and RBP 0, so its frame sits 16 bytes below the top,
+ * its saved RBP is 0 and its return address is the low trampoline page. */
+static void test_hh_bsp_chain_reaches_kernel_main(void)
+{
+    extern void kernel_main(uint64_t, uint64_t);
+    const struct boot_stack_info *si = boot_stack_get();
+    uint64_t rbp, rsp, inner_ret = 0;
+
+    if (!si || !si->valid) {
+        TEST_SKIP("no validated boot stack on this boot");
+        return;
+    }
+    uint64_t lo = si->va + si->guard_size, top = si->va + si->size;
+    __asm__ volatile ("movq %%rbp, %0; movq %%rsp, %1" : "=r"(rbp), "=r"(rsp));
+    TEST_ASSERT(rsp >= lo && rsp < top, "the boot tests run on the BSP boot stack");
+
+    uint64_t root = hh_walk_to_root(rbp, lo, top, 512, &inner_ret);
+    TEST_ASSERT_EQ(root, top - 16, "the frame chain ends at the frame kernel_main opened at the stack top");
+    if (root != top - 16)
+        return;
+    TEST_ASSERT(((const uint64_t *)(uintptr_t)root)[1] < 0x100000000ULL,
+                "kernel_main returns to the low trampoline page");
+    TEST_ASSERT(inner_ret > (uint64_t)(uintptr_t)kernel_main && inner_ret >= MM_KERNEL_IMAGE_BASE,
+                "the innermost return into the root frame is a high PC past kernel_main's entry");
+
+    /* The walker refuses a broken chain: a link that goes backwards, one that
+     * leaves the range, and a chain longer than its bound. */
+    uint64_t f[8] = { 0 };
+    uint64_t b = (uint64_t)(uintptr_t)f, e = b + sizeof(f);
+    f[0] = b + 32; f[1] = 0x1111; f[4] = 0; f[5] = 0x2222;
+    TEST_ASSERT_EQ(hh_walk_to_root(b, b, e, 4, &inner_ret), b + 32, "a two-frame chain reaches its root");
+    TEST_ASSERT_EQ(inner_ret, 0x1111ULL, "and reports the return into the root");
+    f[4] = b;
+    TEST_ASSERT_EQ(hh_walk_to_root(b, b, e, 4, &inner_ret), 0ULL, "a backwards link is refused");
+    f[4] = e + 64;
+    TEST_ASSERT_EQ(hh_walk_to_root(b, b, e, 4, &inner_ret), 0ULL, "a link out of range is refused");
+    f[4] = 0;
+    TEST_ASSERT_EQ(hh_walk_to_root(b, b, e, 1, &inner_ret), 0ULL, "a chain past its bound is refused");
+}
+
 static void test_hh_stack_guard_refusals(void)
 {
     uintptr_t f = pmm_alloc_frame();
@@ -404,6 +474,8 @@ void test_register_highhalf(void)
     test_suite_register_cat("HigherHalf: image permissions", test_hh_image_permissions, TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: no low alias", test_hh_no_low_alias, TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: boot stack runs high", test_hh_boot_stack_runs_high, TEST_CAT_MM);
+    test_suite_register_cat("HigherHalf: BSP frame chain reaches kernel_main", test_hh_bsp_chain_reaches_kernel_main,
+                            TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: stack guard refusals", test_hh_stack_guard_refusals, TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: proof virtio-blk", test_hh_proof_virtio_blk, TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: proof USB mass storage", test_hh_proof_usb_msc, TEST_CAT_MM);

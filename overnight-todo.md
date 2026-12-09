@@ -57,6 +57,8 @@ Arrow Lake / Zen 5 host.
 > validate yet -- the named bring-up sections are unshipped (only the memory-map
 > design section has landed); this re-activates when they reach real hardware.
 
+- [ ] 2026-12-09: higher-half bring-up (TODO-33 section 3) is ready for a real-hardware boot. Boot the image on a UEFI machine with a serial console and check that the log shows `[BOOT] POST 0xB066`, `0xB068` (loading the kernel's CR3), `0xB069` (the trampoline runs on it), `HHDM: direct map verified` and `0xB067`, then `[PHASE0]` lines. A stop after B068 without B069 is the CR3 switch; after B069 without the HHDM line is the direct map. Deferred to the human pass.
+
 ## Unblockable once the runner is stopped
 
 All prior items in this section were completed on 2026-07-16 (runner disarmed):
