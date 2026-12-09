@@ -37,6 +37,24 @@
 #define VIRTIO_BLK_T_ZONE_APPEND  26 /* append write at zone write pointer */
 #define VIRTIO_BLK_T_FUA_FLAG 0x80000000u  /* Force Unit Access: OR with T_OUT */
 
+/* Whether the device WRITES a request's data buffer, from its base opcode
+ * with the FUA modifier removed: a read, GET_ID, GET_LIFETIME and a zone
+ * report fill the buffer; every other request with data (a write, discard,
+ * write zeroes, secure erase, zone append) only reads it. One answer for the
+ * descriptor flag and the DMA translation, so the two cannot disagree. */
+static inline int virtio_blk_data_dev_writes(uint32_t type)
+{
+    switch (type & ~VIRTIO_BLK_T_FUA_FLAG) {
+    case VIRTIO_BLK_T_IN:
+    case VIRTIO_BLK_T_GET_ID:
+    case VIRTIO_BLK_T_GET_LIFETIME:
+    case VIRTIO_BLK_T_ZONE_REPORT:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 /* Crypto algorithm identifiers for inline encryption */
 #define VIRTIO_BLK_CRYPTO_ALG_NONE       0
 #define VIRTIO_BLK_CRYPTO_ALG_AES_128_XTS 1

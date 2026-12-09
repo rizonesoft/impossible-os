@@ -60,8 +60,12 @@ static int zone_mgmt_cmd_held(uint16_t qi, uint32_t type, uint64_t zone_start_se
     uint32_t timeout;
     uint64_t rflags;
     uint64_t submit_tsc = rdtsc_read();
+    uint64_t req_bus, st_bus;
 
     if (!blk_initialized)
+        return -1;
+    /* Every piece translated before a descriptor is taken. */
+    if (!vblk_dma(&req, sizeof(req), 0, &req_bus) || !vblk_dma(&status_byte, 1, 1, &st_bus))
         return -1;
 
     /* Build request header -- sector = zone start LBA */
@@ -81,7 +85,7 @@ static int zone_mgmt_cmd_held(uint16_t qi, uint32_t type, uint64_t zone_start_se
     blk_vqs[qi].free_head = blk_vqs[qi].desc[d0].next;
     blk_vqs[qi].num_free--;
 
-    blk_vqs[qi].desc[d0].addr  = (uint64_t)(uintptr_t)&req;
+    blk_vqs[qi].desc[d0].addr  = req_bus;
     blk_vqs[qi].desc[d0].len   = sizeof(struct virtio_blk_req);
     blk_vqs[qi].desc[d0].flags = VIRTQ_DESC_F_NEXT;
 
@@ -92,7 +96,7 @@ static int zone_mgmt_cmd_held(uint16_t qi, uint32_t type, uint64_t zone_start_se
 
     blk_vqs[qi].desc[d0].next = (uint16_t)d1;
 
-    blk_vqs[qi].desc[d1].addr  = (uint64_t)(uintptr_t)&status_byte;
+    blk_vqs[qi].desc[d1].addr  = st_bus;
     blk_vqs[qi].desc[d1].len   = 1;
     blk_vqs[qi].desc[d1].flags = VIRTQ_DESC_F_WRITE;
     blk_vqs[qi].desc[d1].next  = 0;
@@ -194,9 +198,14 @@ static int virtio_blk_zone_report_held(uint16_t qi, uint64_t start_sector,
     uint32_t report_size;
     uint32_t nr_returned;
 
+    uint64_t req_bus, st_bus;
+
     if (!blk_initialized || !has_zoned)
         return -1;
     if (!descs || max_descs == 0)
+        return -1;
+    /* Every piece translated before a descriptor is taken. */
+    if (!vblk_dma(&req, sizeof(req), 0, &req_bus) || !vblk_dma(&status_byte, 1, 1, &st_bus))
         return -1;
 
     /* Response size: 8-byte header + descriptors */
@@ -236,7 +245,7 @@ static int virtio_blk_zone_report_held(uint16_t qi, uint64_t start_sector,
     blk_vqs[qi].free_head = blk_vqs[qi].desc[d0].next;
     blk_vqs[qi].num_free--;
 
-    blk_vqs[qi].desc[d0].addr  = (uint64_t)(uintptr_t)&req;
+    blk_vqs[qi].desc[d0].addr  = req_bus;
     blk_vqs[qi].desc[d0].len   = sizeof(struct virtio_blk_req);
     blk_vqs[qi].desc[d0].flags = VIRTQ_DESC_F_NEXT;
 
@@ -258,7 +267,7 @@ static int virtio_blk_zone_report_held(uint16_t qi, uint64_t start_sector,
 
     blk_vqs[qi].desc[d1].next = (uint16_t)d2;
 
-    blk_vqs[qi].desc[d2].addr  = (uint64_t)(uintptr_t)&status_byte;
+    blk_vqs[qi].desc[d2].addr  = st_bus;
     blk_vqs[qi].desc[d2].len   = 1;
     blk_vqs[qi].desc[d2].flags = VIRTQ_DESC_F_WRITE;
     blk_vqs[qi].desc[d2].next  = 0;
@@ -435,8 +444,15 @@ static int virtio_blk_zone_append_held(uint16_t qi, uint64_t zone_start, const v
     uint64_t submit_tsc = rdtsc_read();
     uint32_t data_len = num_sectors * 512;
 
+    uint64_t req_bus, data_bus = 0, st_bus;
+
     if (!blk_initialized || !has_zoned)
         return 1;
+    /* Every piece translated before a descriptor is taken; the device only
+     * reads the appended data. */
+    if (!vblk_dma(&req, sizeof(req), 0, &req_bus) || !vblk_dma(&status_byte, 1, 1, &st_bus) ||
+        (data_len != 0u && !vblk_dma(data, data_len, 0, &data_bus)))
+        return -1;
 
     /* Build request header -- sector = zone start */
     req.type     = VIRTIO_BLK_T_ZONE_APPEND;
@@ -454,7 +470,7 @@ static int virtio_blk_zone_append_held(uint16_t qi, uint64_t zone_start, const v
     blk_vqs[qi].free_head = blk_vqs[qi].desc[d0].next;
     blk_vqs[qi].num_free--;
 
-    blk_vqs[qi].desc[d0].addr  = (uint64_t)(uintptr_t)&req;
+    blk_vqs[qi].desc[d0].addr  = req_bus;
     blk_vqs[qi].desc[d0].len   = sizeof(struct virtio_blk_req);
     blk_vqs[qi].desc[d0].flags = VIRTQ_DESC_F_NEXT;
 
@@ -465,7 +481,7 @@ static int virtio_blk_zone_append_held(uint16_t qi, uint64_t zone_start, const v
 
     blk_vqs[qi].desc[d0].next = (uint16_t)d1;
 
-    blk_vqs[qi].desc[d1].addr  = (uint64_t)(uintptr_t)data;
+    blk_vqs[qi].desc[d1].addr  = data_bus;
     blk_vqs[qi].desc[d1].len   = data_len;
     blk_vqs[qi].desc[d1].flags = VIRTQ_DESC_F_NEXT;
 
@@ -476,7 +492,7 @@ static int virtio_blk_zone_append_held(uint16_t qi, uint64_t zone_start, const v
 
     blk_vqs[qi].desc[d1].next = (uint16_t)d2;
 
-    blk_vqs[qi].desc[d2].addr  = (uint64_t)(uintptr_t)&status_byte;
+    blk_vqs[qi].desc[d2].addr  = st_bus;
     blk_vqs[qi].desc[d2].len   = 1;
     blk_vqs[qi].desc[d2].flags = VIRTQ_DESC_F_WRITE;
     blk_vqs[qi].desc[d2].next  = 0;

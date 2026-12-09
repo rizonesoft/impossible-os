@@ -11,6 +11,8 @@
 #include "kernel/boot_halt.h"
 #include "kernel/klog.h"
 #include "kernel/mm/boot_stack.h"
+#include "kernel/mm/kimage.h"
+#include "kernel/mm/memmap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/user_range.h"
 #include "kernel/mm/vmm.h"
@@ -122,6 +124,7 @@ int boot_stack_validate(uint64_t base, uint64_t size, uint64_t guard_size,
         out->size       = size;
         out->guard_size = guard_size;
         out->valid      = 1;
+        out->va         = base + MM_HHDM_BASE;   /* below 4 GiB: inside the direct map */
     }
     return 1;
 }
@@ -190,8 +193,8 @@ int boot_stack_contains(const struct boot_stack_info *si,
     if (addr + len < addr)
         return 0;
 
-    lo = si->base + si->guard_size;
-    hi = si->base + si->size;
+    lo = si->va + si->guard_size;
+    hi = si->va + si->size;
     return (addr >= lo && addr + len <= hi) ? 1 : 0;
 }
 
@@ -219,9 +222,6 @@ static const char *boot_stack_err_text(enum boot_stack_error err)
     return "unknown";
 }
 
-/* Provided by the linker script (src/boot/linker.ld). The image is loaded at
- * exactly 1 MiB, so [0x100000, __kernel_end) is the image extent. */
-extern char __kernel_end[];
 
 void boot_stack_init(const struct boot_info *info)
 {
@@ -235,6 +235,7 @@ void boot_stack_init(const struct boot_info *info)
     s_stack.size = 0;
     s_stack.guard_size = 0;
     s_stack.valid = 0;
+    s_stack.va = 0;
 
     if (info == (const struct boot_info *)0) {
         klog(LOG_FATAL, "mm", "boot stack: NULL boot_info");
@@ -268,8 +269,8 @@ void boot_stack_init(const struct boot_info *info)
      * the thing it would report. Refusing here is the earliest point at which
      * the kernel both knows the extents and is still standing on a stack it
      * has barely touched. */
-    img_lo = 0x100000ull;
-    img_hi = (uint64_t)(uintptr_t)__kernel_end;
+    img_lo = kimage_phys_start();
+    img_hi = kimage_phys_end();
     if (boot_stack_overlaps(&si, img_lo, img_hi - img_lo)) {
         klog(LOG_FATAL, "mm",
              "boot stack: refused handoff (%s) base=0x%lx size=0x%lx "
@@ -288,14 +289,14 @@ void boot_stack_init(const struct boot_info *info)
         klog(LOG_FATAL, "mm",
              "boot stack: RSP 0x%lx outside published run 0x%lx..0x%lx "
              "-- producer did not switch",
-             rsp, si.base + si.guard_size, si.base + si.size);
+             rsp, si.va + si.guard_size, si.va + si.size);
         boot_halt("boot_stack_init: RSP outside the published kernel stack");
     }
 
     s_stack = si;
     klog(LOG_INFO, "mm",
-         "boot stack: 0x%lx..0x%lx (%u KiB usable, %u KiB guard), rsp=0x%lx",
-         si.base, si.base + si.size,
+         "boot stack: 0x%lx..0x%lx at frames 0x%lx (%u KiB usable, %u KiB guard), rsp=0x%lx",
+         si.va, si.va + si.size, si.base,
          (uint64_t)((si.size - si.guard_size) / 1024),
          (uint64_t)(si.guard_size / 1024),
          rsp);
@@ -330,7 +331,7 @@ int boot_stack_install_guard(void)
      * never report that window -- it did not exist during it. */
     {
         uint64_t hit = boot_stack_scan_first_touched(
-            (const void *)(uintptr_t)s_stack.base, s_stack.guard_size);
+            (const void *)(uintptr_t)s_stack.va, s_stack.guard_size);
         if (hit < s_stack.guard_size) {
             /* Two very different faults reach this branch and they were
              * previously reported with the same sentence.
@@ -350,7 +351,7 @@ int boot_stack_install_guard(void)
              * that sends the reader hunting an overflow that never
              * happened. */
             uint64_t poison_at = boot_stack_scan_first_poison(
-                (const void *)(uintptr_t)(s_stack.base + s_stack.guard_size),
+                (const void *)(uintptr_t)(s_stack.va + s_stack.guard_size),
                 s_stack.size - s_stack.guard_size);
             if (poison_at >= s_stack.size - s_stack.guard_size) {
                 /* AMBIGUOUS, and reported as ambiguous rather than guessed.
@@ -379,7 +380,7 @@ int boot_stack_install_guard(void)
                      "kernel's BOOT_KSTACK_POISON (0x%lx), OR early boot "
                      "overwrote the entire run. Compare the loader's fill "
                      "value against this one to tell them apart.",
-                     s_stack.base, s_stack.base + s_stack.size,
+                     s_stack.va, s_stack.va + s_stack.size,
                      (uint64_t)BOOT_KSTACK_POISON);
                 boot_halt("boot_stack_install_guard: no poison survives -- "
                           "pattern mismatch or total overflow");
@@ -387,7 +388,7 @@ int boot_stack_install_guard(void)
             klog(LOG_FATAL, "mm",
                  "boot stack: guard region written at 0x%lx -- early boot "
                  "already overflowed the usable stack",
-                 s_stack.base + hit);
+                 s_stack.va + hit);
             /* FAIL CLOSED. This is not a lost diagnostic: the run demonstrably
              * went deeper than its usable span, so the size contract is
              * already violated and the next-deeper path runs off the end of
@@ -398,19 +399,19 @@ int boot_stack_install_guard(void)
         }
     }
 
-    rc = vmm_install_guard_page((uintptr_t)s_stack.base,
-                                "GUARD: kernel boot stack overflow");
+    rc = vmm_install_stack_guard((uintptr_t)s_stack.va, (uintptr_t)s_stack.base,
+                                 "GUARD: kernel boot stack overflow");
     if (rc == VMM_GUARD_VA_UNSAFE) {
         /* FATAL, matching the BSP entry stack (src/kernel/gdt.c:173).
-         * VA_UNSAFE means the identity address is absent, read-only, or
+         * VA_UNSAFE means the running address is absent, read-only, or
          * ALIASED TO A DIFFERENT FRAME. The last case is not a missing
          * diagnostic: this run is already the live stack, so an alias means
          * pushes are landing on somebody else's memory. There is no degraded
          * mode for that. */
         klog(LOG_FATAL, "mm",
-             "boot stack: identity mapping at 0x%lx is not usable for a "
-             "stack (absent, read-only or aliased)", s_stack.base);
-        boot_halt("boot_stack_install_guard: identity mapping is not usable "
+             "boot stack: mapping at 0x%lx is not usable for a stack "
+             "(absent, read-only or aliased)", s_stack.va);
+        boot_halt("boot_stack_install_guard: the stack mapping is not usable "
                   "for a stack");
     }
     if (rc != VMM_GUARD_OK) {
@@ -436,13 +437,13 @@ int boot_stack_install_guard(void)
              "boot stack: guard page at 0x%lx NOT installed (rc=%d) -- the "
              "page stays mapped, so an overflow of PID 0's permanent stack "
              "would not fault and would not be contained",
-             s_stack.base, (uint64_t)rc);
+             s_stack.va, (uint64_t)rc);
         boot_halt("boot_stack_install_guard: cannot guard the permanent "
                   "kernel stack");
     } else {
         s_guard_installed = 1;
-        klog(LOG_INFO, "mm", "boot stack: guard page installed at 0x%lx",
-             s_stack.base);
+        klog(LOG_INFO, "mm", "boot stack: guard page installed at 0x%lx (frame 0x%lx)",
+             s_stack.va, s_stack.base);
     }
     return rc;
 }
@@ -465,8 +466,8 @@ uint64_t boot_stack_peak(void)
     if (!s_stack.valid)
         return 0;
 
-    usable_lo = s_stack.base + s_stack.guard_size;
-    top       = s_stack.base + s_stack.size;
+    usable_lo = s_stack.va + s_stack.guard_size;
+    top       = s_stack.va + s_stack.size;
     touched   = boot_stack_scan_first_touched((const void *)(uintptr_t)usable_lo,
                                               top - usable_lo);
     if (touched >= top - usable_lo)
@@ -498,7 +499,7 @@ void boot_stack_log_peak(const char *span, uint64_t peak)
          peak,
          usable,
          usable - peak,
-         s_stack.base + s_stack.size - peak);
+         s_stack.va + s_stack.size - peak);
 }
 
 uint64_t boot_stack_measure(const char *span)
@@ -512,8 +513,8 @@ uint64_t boot_stack_measure(const char *span)
     if (!s_stack.valid)
         return 0;
 
-    usable_lo = s_stack.base + s_stack.guard_size;
-    top       = s_stack.base + s_stack.size;
+    usable_lo = s_stack.va + s_stack.guard_size;
+    top       = s_stack.va + s_stack.size;
 
     /* Starts at usable_lo, never at base: by the time this runs the guard
      * page's PTE is cleared, so reading it would fault inside the very

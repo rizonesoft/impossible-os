@@ -432,7 +432,7 @@ done
 # A leg that names an engine runs only when LEGS does.
 for leg in "kvm-512M|SMOKE_ENGINE=kvm SMOKE_MEM=512M" "tcg-512M|SMOKE_ENGINE=tcg SMOKE_MEM=512M" \
            "tcg-96M|SMOKE_ENGINE=tcg SMOKE_MEM=96M SMOKE_CRASH_NVRAM=0x2500000 SMOKE_CRASH_NVRAM_EXPECT=kept" \
-           "wrong|SMOKE_HHDM_WRONG=1"; do
+           "wrong|SMOKE_HHDM_WRONG=1" "place-retry|SMOKE_PLACE_RETRY=1"; do
     name="${leg%%|*}"
     case "$name" in kvm-*|tcg-*) case "$LEGS" in *"${name%%-*}:"*) ;; *) continue ;; esac ;; esac
     log="$LOG_DIR/map-$name.log"

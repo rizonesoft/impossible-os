@@ -24,6 +24,7 @@
 #include "kernel/pe.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/memmap.h"
+#include "kernel/mm/kimage.h"           /* MM_DMA_INVALID + vmm_dma_span contract */
 #include "kernel/mm/user_range.h"
 #include "kernel/cpuid.h"
 #include "kernel/idt.h"
@@ -1193,11 +1194,12 @@ int vmm_copy_active_nofault(uintptr_t va, void *dst, size_t len)
  * decision to hand a frame back to the PMM, so it must not have to guess -- a
  * present alias to frame 0 would otherwise read as absent and get silently
  * overwritten with an identity mapping. */
-static int vmm_translate(uintptr_t virt, uintptr_t *phys_out, uint64_t *flags_out)
+static int vmm_translate_locked(uintptr_t virt, uintptr_t *phys_out, uint64_t *flags_out,
+                                uint64_t *leaf_out)
 {
     pte_t *pdpt, *pd, *pt;
     uint64_t pml4i, pdpti, pdi, pti;
-    uint64_t offset, rflags;
+    uint64_t offset;
     int found = 0;
 
     pml4i = pml4_index(virt);
@@ -1205,8 +1207,6 @@ static int vmm_translate(uintptr_t virt, uintptr_t *phys_out, uint64_t *flags_ou
     pdi   = pd_index(virt);
     pti   = pt_index(virt);
     offset = virt & 0xFFF;
-
-    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
 
     /* Walk PML4 -> PDPT */
     pdpt = get_or_create_table(kernel_pml4, pml4i, 0, 0);
@@ -1218,6 +1218,7 @@ static int vmm_translate(uintptr_t virt, uintptr_t *phys_out, uint64_t *flags_ou
         uintptr_t gib_base = pdpt[pdpti] & ~GIB_ALIGN_MASK & PTE_ADDR_MASK;
         *phys_out = gib_base + (virt & GIB_ALIGN_MASK);
         if (flags_out) *flags_out = pdpt[pdpti] & ~PTE_ADDR_MASK;
+        if (leaf_out) *leaf_out = GIB_ALIGN_MASK + 1u;
         found = 1;
         goto out;
     }
@@ -1234,6 +1235,7 @@ static int vmm_translate(uintptr_t virt, uintptr_t *phys_out, uint64_t *flags_ou
         huge_base = pd[pdi] & PTE_ADDR_MASK;
         *phys_out = huge_base + (virt & 0x1FFFFF);  /* offset within 2 MiB page */
         if (flags_out) *flags_out = pd[pdi] & ~PTE_ADDR_MASK;
+        if (leaf_out) *leaf_out = 0x200000u;
         found = 1;
         goto out;
     }
@@ -1244,12 +1246,89 @@ static int vmm_translate(uintptr_t virt, uintptr_t *phys_out, uint64_t *flags_ou
 
     *phys_out = (pt[pti] & PTE_ADDR_MASK) + offset;
     if (flags_out) *flags_out = pt[pti] & ~PTE_ADDR_MASK;
+    if (leaf_out) *leaf_out = 0x1000u;
     found = 1;
 
 out:
+    return found;
+}
+
+static int vmm_translate(uintptr_t virt, uintptr_t *phys_out, uint64_t *flags_out)
+{
+    uint64_t rflags;
+    int found;
+
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+    found = vmm_translate_locked(virt, phys_out, flags_out, (uint64_t *)0);
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
     return found;
 }
+
+/* The bus address of [virt, virt + len) as the kernel tables map it now, or
+ * MM_DMA_INVALID. Every byte must be mapped, and the whole span must sit on
+ * one physically contiguous run: a numeric window alone does not prove that
+ * (a removed alias, a guard page or a hole inside the span would pass an
+ * arithmetic check and send the device somewhere the CPU no longer maps).
+ * When the device writes the buffer (dev_writes), every leaf must also be
+ * writable: a device must not store where a CPU store would fault, such as
+ * the image's text and read-only data. One lock hold walks the span a leaf at
+ * a time, so a span inside one 2 MiB or 1 GiB leaf costs one walk.
+ *
+ * nonblocking takes the lock only if it is free and refuses otherwise. The
+ * panic path writes its crash dump through this walk with the faulting
+ * context possibly holding the lock on this CPU, so it must never spin. */
+static uint64_t vmm_dma_span_mode(uintptr_t virt, uint64_t len, int dev_writes, int nonblocking)
+{
+    uint64_t rflags = 0, first = MM_DMA_INVALID, off = 0;
+
+    if (len == 0u || len - 1u > ~(uint64_t)0 - (uint64_t)virt)
+        return MM_DMA_INVALID;
+    if (nonblocking) {
+        if (!spin_trylock(&s_vmm_pt_lock))
+            return MM_DMA_INVALID;
+    } else {
+        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+    }
+    while (off < len) {
+        uintptr_t v = virt + (uintptr_t)off, phys = 0;
+        uint64_t leaf = 0, flags = 0, step;
+
+        if (!vmm_translate_locked(v, &phys, &flags, &leaf) ||
+            (dev_writes && !(flags & VMM_FLAG_WRITABLE)) ||
+            (off != 0u && phys != first + off)) {
+            first = MM_DMA_INVALID;
+            break;
+        }
+        if (off == 0u)
+            first = phys;
+        step = leaf - ((uint64_t)v & (leaf - 1u));
+        off = step > len - off ? len : off + step;
+    }
+    if (nonblocking)
+        spin_tryunlock(&s_vmm_pt_lock);
+    else
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    return first;
+}
+
+uint64_t vmm_dma_span(uintptr_t virt, uint64_t len, int dev_writes)
+{
+    return vmm_dma_span_mode(virt, len, dev_writes, panic_in_progress());
+}
+
+#ifdef KERNEL_TESTS
+/* The panic-time walk with the page-table lock held by someone else: it must
+ * refuse at once, never spin. Returns that walk's answer. */
+uint64_t vmm_test_dma_span_lock_held(uintptr_t virt, uint64_t len)
+{
+    uint64_t rflags, got;
+
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+    got = vmm_dma_span_mode(virt, len, 0, 1);
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    return got;
+}
+#endif
 
 uintptr_t vmm_get_physical(uintptr_t virt)
 {
@@ -2764,6 +2843,53 @@ int vmm_install_guard_page(uintptr_t virt, const char *label)
     return VMM_GUARD_OK;
 }
 
+int vmm_install_stack_guard(uintptr_t va, uintptr_t frame, const char *label)
+{
+    uintptr_t page = va & ~((uintptr_t)0xFFF);
+    uintptr_t fpage = frame & ~((uintptr_t)0xFFF);
+    uintptr_t phys = 0;
+    uint64_t flags = 0;
+    uint64_t irq_flags;
+    int ident_present;
+    int rc = VMM_GUARD_OK;
+
+    /* Same lock discipline as vmm_install_guard_page(): the split and the
+     * clear are one critical section against any other install. */
+    spin_lock_irqsave(&guard_page_lock, &irq_flags);
+    if (!vmm_translate(page, &phys, &flags) || phys != fpage ||
+        !(flags & VMM_FLAG_PRESENT) || !(flags & VMM_FLAG_WRITABLE)) {
+        rc = VMM_GUARD_VA_UNSAFE;
+    } else {
+        phys = 0;
+        flags = 0;
+        ident_present = page != fpage && vmm_translate(fpage, &phys, &flags) && phys == fpage;
+        if (guard_page_register_locked(page, label) != 0 ||
+            (ident_present && guard_page_register_locked(fpage, label) != 0)) {
+            guard_page_unregister_locked(page);
+            rc = VMM_GUARD_UNAVAILABLE;
+        } else if (vmm_split_huge_page(page) != 0 ||
+                   (ident_present && vmm_split_huge_page(fpage) != 0)) {
+            guard_page_unregister_locked(page);
+            if (ident_present)
+                guard_page_unregister_locked(fpage);
+            rc = VMM_GUARD_UNAVAILABLE;
+        } else {
+            vmm_unmap_page(page, 0);
+            if (ident_present)
+                vmm_unmap_page(fpage, 0);
+        }
+    }
+    spin_unlock_irqrestore(&guard_page_lock, irq_flags);
+
+    if (rc == VMM_GUARD_VA_UNSAFE)
+        klog(LOG_ERROR, "mm", "stack guard: %p does not map frame %p writable -- refusing (%s)",
+             (void *)page, (void *)fpage, label);
+    else if (rc != VMM_GUARD_OK)
+        klog(LOG_WARN, "mm", "stack guard: table full or split failed at %p (%s)",
+             (void *)page, label);
+    return rc;
+}
+
 int vmm_uninstall_guard_page(uintptr_t virt)
 {
     uintptr_t page = virt & ~((uintptr_t)0xFFF);
@@ -2920,8 +3046,11 @@ void vmm_promote_to_1g(void)
     pdpt = pt_walk(kernel_pml4[0] & PTE_ADDR_MASK);
 
     /* Promote PDPT entries 1-3 (GiB 1-3) from PD trees to 1 GiB pages.
-     * Skip PDPT[0] (first GiB) because it contains kernel text and needs
-     * fine-grained NX at 2 MiB or 4 KiB level (vmm_apply_nx_policy). */
+     * Skip PDPT[0] (first GiB): its PD is the one user roots clone and
+     * re-point at the user page-table window, and the loader left a hole in
+     * it over the kernel image's frames (the image runs only from the -2 GiB
+     * window), so it is never a uniform 1 GiB identity run. The validation
+     * below would refuse it anyway; skipping it says why. */
     for (pdpti = 1; pdpti < 4; pdpti++) {
         pte_t pdpte = pdpt[pdpti];
         uintptr_t phys_base;
@@ -3031,6 +3160,8 @@ boot_result_t vmm_init(void)
 /* Linker symbols for kernel text boundaries */
 extern char __text_start[];
 extern char __text_end[];
+extern char __kernel_start[];
+extern char __kernel_end[];
 
 void vmm_apply_nx_policy(void)
 {
@@ -3044,11 +3175,12 @@ void vmm_apply_nx_policy(void)
     text_start = (uintptr_t)__text_start;
     text_end   = (uintptr_t)__text_end;
 
-    /* Only apply NX to the kernel's own address range (1 MiB .. __kernel_end).
-     * Skip firmware regions, MMIO, UEFI runtime, and high memory to avoid
-     * breaking WHPX synthetic pages and UEFI callbacks. */
-    uintptr_t kernel_base = 0x100000;  /* 1 MiB -- kernel load address */
-    extern char __kernel_end[];
+    /* Only apply NX to the kernel's own image, at its link addresses in the
+     * -2 GiB window (the higher-half relocation): the loader already maps it per
+     * segment with NX on everything but .text, and this pass is the kernel's
+     * own enforcement of the same rule. Firmware regions, MMIO, UEFI runtime
+     * and the direct map are left alone. */
+    uintptr_t kernel_base = (uintptr_t)__kernel_start;
     uintptr_t kernel_top = (uintptr_t)__kernel_end;
 
     /* Walk all PML4 entries (only first few are populated by boot) */

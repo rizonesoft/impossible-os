@@ -25,6 +25,7 @@
 #include "kernel/drivers/pic.h"
 #include "kernel/drivers/ioapic.h"
 #include "kernel/klog.h"
+#include "kernel/sched/spinlock.h"
 #include "kernel/boot_probe.h"
 #include "kernel/mm/heap.h"
 #include "kernel/drivers/mouse.h"
@@ -46,6 +47,11 @@ static struct virtqueue eventq;         /* VQ 0: device → driver events */
 /* Pre-allocated event buffers.  Each holds one virtio_input_event. */
 static struct virtio_input_event event_bufs[EVENT_BUF_COUNT]
     __attribute__((aligned(8)));
+
+/* Events consumed and buffers handed back to the device: diagnostics, and
+ * the proof that a device write reached the buffer the driver named. */
+static volatile uint64_t s_events_seen;
+static volatile uint64_t s_events_requeued;
 
 /* Current absolute mouse state (updated by IRQ handler or poll) */
 static volatile int32_t abs_x;
@@ -123,8 +129,20 @@ static void process_event(const struct virtio_input_event *ev)
     }
 }
 
-/* Drain all completed events from the used ring */
-static void drain_eventq(void)
+/* The event queue and the pointer state it feeds are shared by the IRQ
+ * handler and virtio_input_get_state()'s poll, which can run on another CPU
+ * at the same time: two drains would pop the same used entry, process it
+ * twice and requeue one descriptor twice. One irqsave lock serializes them;
+ * the poll also reads the state under it so x, y and buttons agree. */
+static DEFINE_SPINLOCK(s_eventq_lock);
+
+/* Drain all completed events from the used ring. Called with s_eventq_lock
+ * held; what it would log is returned in *first and *lost so the caller logs
+ * after dropping the lock. */
+/* Set in *first_type once the first event's buffer is back on the ring. */
+#define DRAIN_FIRST_REQUEUED 0x10000u
+
+static void drain_eventq_locked(int *first, uint32_t *first_type, int *lost, int *recycled)
 {
     uint32_t len;
     int idx;
@@ -135,18 +153,60 @@ static void drain_eventq(void)
          * on the recycle path */
         if (idx >= EVENT_BUF_COUNT)
             continue;
-        if (len >= sizeof(struct virtio_input_event))
+        if (len >= sizeof(struct virtio_input_event)) {
             process_event(&event_bufs[idx]);
+            uint64_t seen = __atomic_fetch_add(&s_events_seen, 1, __ATOMIC_RELAXED);
+            if (seen == 0) {
+                *first = idx;
+                *first_type = event_bufs[idx].type;
+            } else if (seen == EVENT_BUF_COUNT) {
+                /* More completions than buffers: this one came back through
+                 * a buffer the driver had handed back, so a recycled
+                 * descriptor reaches the same image buffer. Said once. */
+                *recycled = idx;
+            }
+        }
 
         /* Recycle the buffer: re-add to available ring */
         virtq_free_desc(&eventq, (uint16_t)idx);
-        virtq_add_buf(&eventq, &event_bufs[idx],
-                      sizeof(struct virtio_input_event),
-                      VIRTQ_DESC_F_WRITE);
+        if (virtq_add_buf(&eventq, &event_bufs[idx],
+                          sizeof(struct virtio_input_event),
+                          VIRTQ_DESC_F_WRITE) >= 0) {
+            __atomic_fetch_add(&s_events_requeued, 1, __ATOMIC_RELAXED);
+            if (*first == idx)
+                *first_type |= DRAIN_FIRST_REQUEUED;
+        } else {
+            (*lost)++;
+        }
     }
 
     /* Notify device that we refilled buffers */
     virtq_kick(&eventq);
+}
+
+static void drain_report(int first, uint32_t first_type, int lost, int recycled)
+{
+    if (recycled >= 0)
+        klog(LOG_INFO, "virtio-input", "a handed-back event buffer completed again (buffer %d)",
+             (uint64_t)recycled);
+    if (first >= 0)
+        klog(LOG_INFO, "virtio-input", "first event received (buffer %d, type %u), buffer %s",
+             (uint64_t)first, (uint64_t)(first_type & 0xFFFFu),
+             (first_type & DRAIN_FIRST_REQUEUED) ? "handed back" : "NOT handed back");
+    if (lost != 0)
+        klog(LOG_WARN, "virtio-input", "%d event buffers could not be requeued", (uint64_t)lost);
+}
+
+static void drain_eventq(void)
+{
+    uint64_t flags;
+    int first = -1, lost = 0, recycled = -1;
+    uint32_t first_type = 0;
+
+    spin_lock_irqsave(&s_eventq_lock, &flags);
+    drain_eventq_locked(&first, &first_type, &lost, &recycled);
+    spin_unlock_irqrestore(&s_eventq_lock, flags);
+    drain_report(first, first_type, lost, recycled);
 }
 
 /* ---- IRQ handler ---- */
@@ -306,18 +366,34 @@ int virtio_input_init(void)
 struct virtio_input_state virtio_input_get_state(void)
 {
     struct virtio_input_state s;
+    uint64_t flags;
+    int first = -1, lost = 0, recycled = -1;
+    uint32_t first_type = 0;
 
-    /* Poll for any pending events (in case IRQ was missed) */
+    /* Poll for any pending events (in case IRQ was missed), and read the
+     * state in the same hold so an IRQ-side drain cannot tear it. */
+    spin_lock_irqsave(&s_eventq_lock, &flags);
     if (active)
-        drain_eventq();
-
+        drain_eventq_locked(&first, &first_type, &lost, &recycled);
     s.x       = abs_x;
     s.y       = abs_y;
     s.buttons = btn_state;
+    spin_unlock_irqrestore(&s_eventq_lock, flags);
+    drain_report(first, first_type, lost, recycled);
     return s;
 }
 
 uint8_t virtio_input_available(void)
 {
     return active;
+}
+
+uint64_t virtio_input_events_seen(void)
+{
+    return __atomic_load_n(&s_events_seen, __ATOMIC_RELAXED);
+}
+
+uint64_t virtio_input_events_requeued(void)
+{
+    return __atomic_load_n(&s_events_requeued, __ATOMIC_RELAXED);
 }

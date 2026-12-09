@@ -1003,6 +1003,7 @@ static void test_actions_drain(void)
 extern void test_register_pmm(void);
 extern void test_register_heap(void);
 extern void test_register_vmm(void);
+extern void test_register_highhalf(void);
 extern void test_register_swap(void);
 extern void test_register_mmap(void);
 extern void test_register_vfs(void);
@@ -1214,6 +1215,7 @@ static void test_runner_register_all(void)
     test_register_pmm();
     test_register_heap();
     test_register_vmm();
+    test_register_highhalf();
     test_register_swap();
     test_register_mmap();
 

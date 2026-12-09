@@ -129,8 +129,9 @@
  * 2 GiB. A Windows-style 0xFFFF800000000000 base hard-fails at link time
  * ("relocation R_X86_64_32S out of range") unless -mcmodel=large is adopted,
  * which would turn every symbol reference into a 64-bit absolute. */
-#define MM_KERNEL_VIRT_BASE   0xffffffff80000000ULL
-#define MM_KERNEL_IMAGE_SIZE  0x0000000080000000ULL   /* 2 GiB, to top of VA */
+/* MM_KERNEL_VIRT_BASE, MM_KERNEL_PHYS_BASE, MM_KERNEL_IMAGE_BASE and
+ * MM_KERNEL_IMAGE_SIZE live in the shared memmap_boot.h: the loader maps the
+ * image with them and refuses a segment that would leave the window. */
 
 /* The image window ends at the TOP of the address space, so the usual
  * exclusive bound (BASE + SIZE) WRAPS TO ZERO in uint64_t and silently turns
@@ -141,28 +142,12 @@
 #define MM_KERNEL_IMAGE_LAST  (MM_KERNEL_VIRT_BASE + (MM_KERNEL_IMAGE_SIZE - 1ULL))
 #define MM_KERNEL_PHYS_LAST   (MM_KERNEL_IMAGE_SIZE - 1ULL)
 
-/* TARGET physical load address of the kernel image (linker LMA).
- *
- * NOT YET LIVE: the kernel still links at 1 MiB (`. = 1M` in src/boot/linker.ld)
- * and pmm.c still reserves the image from 0x100000. The linker-split section
- * moves the LMA here; until it lands, this constant states the DESIGN target,
- * not the current tree.
- *
- * WARNING: a linker script cannot #include this header, so src/boot/linker.ld
- * must be updated BY HAND to match, exactly as user/user.ld must track
- * user_range.h. A mismatch means the bootloader copies PT_LOAD segments to one
- * physical base while the kernel's mapping assumes another.
- *
- * 2 MiB-aligned so a PS=1 (2 MiB) PDE may legally map the image window: a huge
- * PDE requires a 2 MiB-aligned physical frame, and a 1 MiB base sets PDE bit
- * 20 -- a reserved bit -- which faults before kernel_main can report it. The
- * bring-up section maps the image with 4 KiB pages for per-section W^X; this
- * alignment keeps the huge-page option legal and removes the reserved-bit
- * hazard class permanently. */
-#define MM_KERNEL_PHYS_BASE   0x0000000000200000ULL   /* 2 MiB */
-
-/* Virtual address the kernel image is linked at (linker.ld VMA). */
-#define MM_KERNEL_IMAGE_BASE  (MM_KERNEL_VIRT_BASE + MM_KERNEL_PHYS_BASE)
+/* The image LMA (MM_KERNEL_PHYS_BASE) is 2 MiB aligned so a PS=1 (2 MiB) PDE
+ * may legally map the image window: a huge PDE requires a 2 MiB-aligned
+ * physical frame, and a 1 MiB base sets PDE bit 20, a reserved bit, which
+ * faults before kernel_main can report it. The loader maps the image with
+ * 4 KiB pages for per-segment W^X; the alignment keeps the huge-page option
+ * legal. */
 
 /* ---- AP bring-up low envelope -------------------------------------------- */
 

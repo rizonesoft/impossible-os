@@ -21,6 +21,7 @@
 #include "kernel/drivers/usb_msc.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/mm/kimage.h"   /* mm_virt_to_dma */
 #include "kernel/klog.h"
 #include "kernel/timer.h"
 #include "kernel/drivers/keyboard.h"
@@ -281,6 +282,13 @@ static int xhci_control_transfer(struct xhci_controller *hc,
     struct xhci_ring *ring = &dev->ep0_ring;
     uint8_t cc;
     int has_data = (data != NULL && data_len > 0);
+    uint64_t data_bus = has_data ? mm_virt_to_dma_span_dir(data, data_len, dir_in) : 0;
+
+    /* Refused before any TRB is queued, so a bad buffer leaves the ring clean. */
+    if (has_data && data_bus == MM_DMA_INVALID) {
+        klog(LOG_ERROR, "xhci", "control transfer: buffer %p has no bus address", data);
+        return -1;
+    }
 
     /* ---- Setup Stage TRB (type 2) ---- */
     /* Parameter = 8-byte setup packet (Immediate Data) */
@@ -298,7 +306,7 @@ static int xhci_control_transfer(struct xhci_controller *hc,
 
     /* ---- Data Stage TRB (type 3) -- optional ---- */
     if (has_data) {
-        trb.parameter = (uint64_t)(uintptr_t)data;  /* DMA buffer address */
+        trb.parameter = data_bus;  /* DMA buffer address */
         trb.status    = data_len;
         trb.control   = (XHCI_TRB_DATA_STAGE << XHCI_TRB_TYPE_SHIFT);
         if (dir_in)
@@ -358,13 +366,18 @@ uint8_t xhci_bulk_transfer_cc(struct xhci_controller *hc,
      * TRBs carry them, so this is transparent to the BOT data phase and avoids
      * chained-TD Link-TRB handling. */
     const uint32_t BOUNDARY = 0x10000u;   /* 64 KiB */
-    uintptr_t addr = (uintptr_t)buf;
+    uint64_t bus = len ? mm_virt_to_dma_span_dir(buf, len, dir_in) : 0;
+    uintptr_t bus_addr = (uintptr_t)bus;      /* bus address: the 64 KiB rule is physical */
     uint32_t remaining = len;
     uint32_t transferred = 0;             /* host-observed bytes moved so far */
     uint32_t dci;
 
     if (xfer_out)
         *xfer_out = 0;
+    if (bus == MM_DMA_INVALID) {
+        klog(LOG_ERROR, "xhci", "bulk transfer: buffer %p has no bus address", buf);
+        return -1;
+    }
 
     if (dir_in)
         dci = XHCI_DCI(dev->bulk_in_ep, 1);
@@ -375,10 +388,10 @@ uint8_t xhci_bulk_transfer_cc(struct xhci_controller *hc,
         struct xhci_trb trb;
         uint8_t cc;
         uint32_t residual = 0;
-        uint32_t to_boundary = BOUNDARY - (uint32_t)(addr & (BOUNDARY - 1));
+        uint32_t to_boundary = BOUNDARY - (uint32_t)(bus_addr & (BOUNDARY - 1));
         uint32_t frag = remaining < to_boundary ? remaining : to_boundary;
 
-        trb.parameter = (uint64_t)addr;
+        trb.parameter = (uint64_t)bus_addr;
         trb.status    = frag;        /* 0 only when len==0: a valid zero-length TRB */
         trb.control   = (XHCI_TRB_NORMAL << XHCI_TRB_TYPE_SHIFT) | XHCI_TRB_IOC;
 
@@ -425,7 +438,7 @@ uint8_t xhci_bulk_transfer_cc(struct xhci_controller *hc,
         if (cc == XHCI_TRB_CC_SHORT_PKT)
             return XHCI_TRB_CC_SHORT_PKT;
 
-        addr      += frag;
+        bus_addr      += frag;
         remaining -= frag;
     } while (remaining > 0);
 

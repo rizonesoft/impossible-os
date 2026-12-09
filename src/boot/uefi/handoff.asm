@@ -26,6 +26,7 @@ BITS 64
 %define A_HHDM   40
 %define A_PORT   48
 %define A_STALL  50     ; byte 2 of the serial word: BOOT_HANDOFF_PORT_STALLED
+%define A_KSTACK 56     ; the stack top through the direct map
 
 %define PROBE_A  0x48484D4450524F42
 %define MAGIC    0x55454649
@@ -70,12 +71,14 @@ bl_handoff_tramp_start:
     call    tramp_puts
 
 .enter:
+    lea     rsi, [rel msg_enter]
+    call    tramp_puts
     mov     rax, [r15 + A_ENTRY]
     mov     rsi, [r15 + A_BINFO]
     mov     edi, MAGIC
-    mov     rsp, [r15 + A_STACK]    ; the top again: 16-byte aligned, so the
-    xor     ebp, ebp                ; callee starts at RSP % 16 == 8 (SysV)
-    call    rax
+    mov     rsp, [r15 + A_KSTACK]   ; the top through the direct map: 16-byte
+    xor     ebp, ebp                ; aligned, so the callee starts at
+    call    rax                     ; RSP % 16 == 8 (SysV), linked high
 .hang:
     cli
     hlt
@@ -125,6 +128,7 @@ tramp_puts:
 
 msg_ok:   db "[BOOT] HHDM: direct map verified (identity == alias)", 13, 10, 0
 msg_fail: db "[FAIL] HHDM: identity vs direct-map readback mismatch -- halting", 13, 10, 0
+msg_enter: db "[BOOT] POST 0xB067", 10, 0   ; POST16_BL_KIMAGE_ENTER: entering the high kernel
 
 align 8
 bl_handoff_tramp_end:

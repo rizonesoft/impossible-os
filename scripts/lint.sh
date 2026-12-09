@@ -3390,6 +3390,35 @@ else
 fi
 
 # ============================================================================
+# Check 46: a device is never given a kernel pointer cast to an integer
+# ============================================================================
+# The kernel runs linked high (the higher-half relocation): an image symbol and the boot
+# stack are not their own bus addresses, so every descriptor address a driver
+# writes goes through mm_virt_to_dma(). scripts/lint/check_dma_cast.py states
+# exactly which stores it judges and what it does not. Under the commit gate it
+# reads the index (--staged). Skip via SKIP_LINT_DMA_CAST=1.
+if [ "${SKIP_LINT_DMA_CAST:-0}" = "1" ]; then
+    echo -e "${YELLOW}warn${NC}: Check 46 (DMA pointer casts) skipped via SKIP_LINT_DMA_CAST=1"
+    WARNINGS=$((WARNINGS + 1))
+elif ! python3 "$REPO_ROOT/scripts/lint/check_dma_cast.py" --selftest; then
+    echo -e "${RED}error${NC}: Check 46 (DMA pointer casts) -- the selftest failed; the detector cannot be trusted"
+    ERRORS=$((ERRORS + 1))
+else
+    DMC_RC=0; DMC_SCOPE=()
+    [ "${LINT_GATE_SCOPE_STAGED:-}" = "1" ] && DMC_SCOPE=(--staged)
+    DMC_OUT=$(python3 "$REPO_ROOT/scripts/lint/check_dma_cast.py" "${DMC_SCOPE[@]}" "$REPO_ROOT" 2>&1) || DMC_RC=$?
+    if [ "$DMC_RC" -eq 1 ] && [ -n "$DMC_OUT" ]; then
+        printf '%s\n' "$DMC_OUT" | head -20 | sed 's/^/  /'
+        echo -e "${RED}error${NC}: Check 46 (DMA pointer casts) -- write mm_virt_to_dma(ptr) for a descriptor address"
+        ERRORS=$((ERRORS + 1))
+    elif [ "$DMC_RC" -ne 0 ]; then
+        printf '%s\n' "$DMC_OUT" | head -20 | sed 's/^/  /'
+        echo -e "${RED}error${NC}: Check 46 (DMA pointer casts) -- the scan failed (rc=$DMC_RC); no verdict"
+        ERRORS=$((ERRORS + 1))
+    fi
+fi
+
+# ============================================================================
 # Summary
 # ============================================================================
 echo ""

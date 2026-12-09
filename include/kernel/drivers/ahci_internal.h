@@ -11,6 +11,7 @@
 #include "kernel/drivers/ahci.h"
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/mm/kimage.h"     /* mm_virt_to_dma: PRD and command-list addresses */
 #include "kernel/klog.h"
 #include "kernel/smp.h"
 #include "kernel/panic.h"
@@ -27,11 +28,27 @@ extern int               atapi_map[AHCI_MAX_PORTS];
 extern int               use_events;
 extern int               ahci_clo_supported;
 extern int               ahci_ncq_capable;
+extern int               ahci_s64a_capable;   /* CAP.S64A: 64-bit DMA addresses */
 extern uint8_t           ahci_max_cmd_slots;
 
 /* ---- Internal helpers (ahci_core.c) ---- */
 
 void ahci_memset(void *dst, uint8_t val, uint64_t n);
+/* The bus address of [buf, buf + len) (mm_virt_to_dma_span), split for a
+ * low/high register or field pair. -1 when it has none, or lies above 4 GiB
+ * on an HBA without CAP.S64A, which would truncate it to an unrelated frame. */
+/* dev_writes: the HBA stores into buf (a read, the received-FIS area). */
+int  ahci_dma_split(const void *buf, uint32_t len, int dev_writes, uint32_t *lo, uint32_t *hi);
+/* One PRD naming bytes at buf (dbc = bytes - 1, no interrupt bit). */
+int  ahci_prdt_set(struct ahci_prdt_entry *e, const void *buf, uint32_t bytes, int dev_writes);
+/* The same from a bus address already translated and span-checked: refuses
+ * an odd address or count, a count over one PRD, and an address above 4 GiB
+ * without CAP.S64A. */
+int  ahci_prdt_set_bus(struct ahci_prdt_entry *e, uint64_t bus, uint32_t bytes);
+/* The PRDs for one transfer of `bytes` at buf, 4 MiB each, in tbl->prdt from
+ * entry 0; returns how many (the header's PRDTL), or -1 when the transfer is
+ * empty, larger than AHCI_MAX_PRDT PRDs hold, or has no bus address. */
+int  ahci_prdt_fill(struct ahci_cmd_tbl *tbl, const void *buf, uint64_t bytes, int dev_writes);
 uint32_t port_read(volatile uint8_t *pregs, uint32_t off);
 void port_write(volatile uint8_t *pregs, uint32_t off, uint32_t val);
 int  port_stop_cmd(volatile uint8_t *pregs);   /* 1 = CR and FR confirmed clear */
@@ -64,6 +81,20 @@ int port_clo_reset(struct ahci_port *p);
 #define AHCI_POLL_ERR          (-1)
 #define AHCI_POLL_TIMEOUT      (-2)
 int ahci_poll_slot(volatile uint8_t *pregs, int slot, uint32_t budget);
+/* Wait for an issued ATAPI slot: AHCI_POLL_DONE, _ERR, or _TIMEOUT after
+ * timeout_ms. A port event is a wakeup only; the slot decides. */
+int atapi_wait_slot(struct ahci_port *p, int slot, uint32_t timeout_ms);
+/* One look at an issued slot: AHCI_POLL_DONE (bit clear, no TFES),
+ * AHCI_POLL_ERR (PxIS.TFES, live or latched by the ISR) or AHCI_POLL_TIMEOUT
+ * (still running). ahci_slot_arm clears TFES before an issue. */
+int  ahci_slot_state(struct ahci_port *p, int slot);
+void ahci_slot_arm(struct ahci_port *p);
+/* A slot still set after its wait: stop the engine and COMRESET the device,
+ * which aborts the command, so the buffer is free again. 0, or -1 when the
+ * engine would not stop (the port is retired). */
+int  ahci_reclaim_slot(struct ahci_port *p);
+/* The panic-only HBA reset count, for ahci_reset_voids_cmd. */
+uint32_t ahci_hba_reset_generation(void);
 
 /* 1 when port_issue_cmd should recover the port (CLO/COMRESET) and reissue a
  * failed command: the device is stuck BSY/DRQ, retries remain, and no panic
@@ -221,10 +252,12 @@ static inline void ahci_recovery_end(struct ahci_port *p)
 #define NCQ_POLL_RECOVER  (-1)   /* held failure, recovery running, or lock refused */
 
 /* ncq_issue_rw results besides 0 (issued): the port is closed (removed, or
- * shut by recovery or a panic), or busy in ncq_abort_port's recovery. Either
- * way nothing was issued and the caller still owns the tag. */
+ * shut by recovery or a panic), busy in ncq_abort_port's recovery, or given
+ * a buffer the HBA cannot address. In every case nothing was issued and the
+ * caller still owns the tag. */
 #define NCQ_ISSUE_CLOSED  (-1)
 #define NCQ_ISSUE_BUSY    (-2)
+#define NCQ_ISSUE_BADBUF  (-3)   /* the buffer has no bus address the HBA can reach */
 
 /* What the HBA's own registers say about NCQ tag `bit`, so completion does
  * not depend on an interrupt arriving:

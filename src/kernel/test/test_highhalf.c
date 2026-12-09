@@ -1,0 +1,410 @@
+/* test_highhalf.c -- the kernel linked and running in the top 2 GiB
+ * (the higher-half relocation, the linker VMA/LMA split and the higher-half jump).
+ *
+ * Covers what the jump made true and nothing earlier checked:
+ *   - the image extent: linked at MM_KERNEL_VIRT_BASE + its load address,
+ *     loaded at MM_KERNEL_PHYS_BASE, with kimage_phys_* agreeing;
+ *   - mm_virt_to_dma(): image, direct-map and identity pointers each reach
+ *     their frame, and anything else (or a span crossing relations) is refused;
+ *   - the image's own permissions at its high VA (.data RW+NX, .text RX) and
+ *     no low alias of any image frame in the running root or a new user root;
+ *   - the BSP boot stack runs at its direct-map alias, behind a guard that is
+ *     not present at that alias nor at the frame's identity address;
+ *   - vmm_install_stack_guard() refuses, with nothing changed, a VA that does
+ *     not map the named frame writable;
+ *   - device proof (each SKIPs unless its device is attached; scripts/
+ *     test-dma-proof.sh attaches them): virtio-blk GET_ID, reads into an
+ *     image buffer and a direct-map stack buffer equal a heap read, a flush
+ *     issued from the direct-map stack, a discard on the proof disk only; a
+ *     USB mass-storage read into the same three buffers. (The tablet starts
+ *     after the suite, so the harness proves it from the boot log.)
+ * Page tables are read through mm_phys_to_hhdm() with a local walker, which
+ * answers for huge leaves too, so "not present" means no leaf at any level.
+ */
+#include "kernel/test/test.h"
+#include "kernel/test/klog_suppress.h"
+#include "kernel/mm/memmap.h"
+#include "kernel/mm/memmap_boot.h"
+#include "kernel/mm/kimage.h"
+#include "kernel/mm/vmm.h"
+#include "kernel/mm/pmm.h"
+#include "kernel/mm/heap.h"
+#include "kernel/mm/boot_stack.h"
+#include "kernel/cpuid.h"
+#include "kernel/drivers/virtio_blk.h"
+#include "kernel/drivers/virtio/blk.h"
+#include "kernel/drivers/virtio/blk_internal.h"
+#include "kernel/drivers/xhci.h"
+#include "kernel/drivers/xhci_dev.h"
+#include "kernel/drivers/usb_msc.h"
+#include "libc/string.h"
+
+extern char __text_start[];
+extern char __rodata_start[];
+
+/* Initialised, so it lands in .data rather than .bss. */
+static volatile uint64_t s_hh_data_word = 0x4849474848414c46ULL;
+static uint8_t s_hh_bss_buf[64];
+
+static uint64_t hh_read_cr3(void)
+{
+    uint64_t v;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(v));
+    return v & PTE_ADDR_MASK;
+}
+
+/* The leaf entry mapping `va` under the root at physical `root`, or 0 when
+ * there is none at any level. A 1 GiB or 2 MiB leaf is returned as is. */
+static uint64_t hh_leaf(uint64_t root, uint64_t va)
+{
+    static const unsigned shifts[4] = { 39u, 30u, 21u, 12u };
+    uint64_t table = root;
+    uint64_t e = 0;
+
+    for (unsigned lvl = 0; lvl < 4u; lvl++) {
+        const uint64_t *t = (const uint64_t *)mm_phys_to_hhdm(table);
+
+        if (!t)
+            return 0;
+        e = t[(va >> shifts[lvl]) & 0x1FFu];
+        if (!(e & VMM_FLAG_PRESENT))
+            return 0;
+        if ((lvl == 1u || lvl == 2u) && (e & VMM_FLAG_HUGE))
+            return e;
+        table = e & PTE_ADDR_MASK;
+    }
+    return e;
+}
+
+static void test_hh_image_extent(void)
+{
+    uint64_t lo = kimage_phys_start(), hi = kimage_phys_end();
+
+    TEST_ASSERT_EQ(lo, (uint64_t)MM_KERNEL_PHYS_BASE, "the image is loaded at MM_KERNEL_PHYS_BASE");
+    TEST_ASSERT(hi > lo, "the image has a non-empty physical extent");
+    TEST_ASSERT_EQ((uint64_t)(uintptr_t)__kernel_start, (uint64_t)MM_KERNEL_VIRT_BASE + lo,
+                   "the image is linked at MM_KERNEL_VIRT_BASE + its load address");
+    TEST_ASSERT(mm_virt_in_image((uint64_t)(uintptr_t)&test_hh_image_extent),
+                "this code runs from the image window");
+    TEST_ASSERT(hi - 1u - lo < 0x80000000ULL, "the image fits the 2 GiB kernel window");
+}
+
+/* Canonical: bits 63..47 all equal (4-level paging). */
+static int hh_canonical(uint64_t v)
+{
+    uint64_t top = v >> 47;
+
+    return top == 0 || top == 0x1FFFFULL;
+}
+
+/* The plan's address-space cases: both kernel bases are canonical upper-half
+ * addresses, the image runs above MM_KERNEL_VIRT_BASE, and a frame round-trips
+ * through the direct map. */
+static void test_hh_address_space(void)
+{
+    uintptr_t f = pmm_alloc_frame();
+    void *v;
+
+    TEST_ASSERT(hh_canonical(MM_KERNEL_VIRT_BASE) && (MM_KERNEL_VIRT_BASE >> 63) != 0,
+                "MM_KERNEL_VIRT_BASE is a canonical upper-half address");
+    TEST_ASSERT(hh_canonical(MM_HHDM_BASE) && (MM_HHDM_BASE >> 63) != 0,
+                "MM_HHDM_BASE is a canonical upper-half address");
+    TEST_ASSERT((uint64_t)(uintptr_t)&test_hh_address_space >= MM_KERNEL_VIRT_BASE,
+                "kernel code runs at or above MM_KERNEL_VIRT_BASE");
+    if (!f) {
+        TEST_SKIP("no frame for the direct-map round trip");
+        return;
+    }
+    v = mm_phys_to_hhdm(f);
+    TEST_ASSERT(v != (void *)0, "a frame has a direct-map alias");
+    TEST_ASSERT_EQ(mm_hhdm_to_phys(v), (uint64_t)f, "frame -> direct map -> frame round-trips");
+    pmm_free_frame(f);
+}
+
+static void test_hh_dma_translator(void)
+{
+    uintptr_t f = pmm_alloc_frame();
+    uint64_t local = 0;
+
+    /* Image: a .data word and a .bss buffer reach their frames. */
+    TEST_ASSERT_EQ(mm_virt_to_dma((const void *)&s_hh_data_word),
+                   mm_image_virt_to_phys((const void *)&s_hh_data_word), "image .data -> its frame");
+    TEST_ASSERT(mm_virt_to_dma(s_hh_bss_buf) >= kimage_phys_start() &&
+                mm_virt_to_dma(s_hh_bss_buf) < kimage_phys_end(), "image .bss -> inside the image frames");
+    TEST_ASSERT_EQ(mm_virt_to_dma_span(s_hh_bss_buf, sizeof s_hh_bss_buf),
+                   mm_virt_to_dma(s_hh_bss_buf), "an image span translates by its base");
+
+    /* The boot stack (and any direct-map pointer): this local, when the suite
+     * runs on the direct-map stack alias. */
+    if (mm_virt_in_hhdm((uint64_t)(uintptr_t)&local))
+        TEST_ASSERT_EQ(mm_virt_to_dma(&local), mm_hhdm_to_phys(&local), "direct-map stack local -> its frame");
+
+    if (!f) {
+        TEST_SKIP("no frame for the direct-map and identity cases");
+        return;
+    }
+    TEST_ASSERT_EQ(mm_virt_to_dma((const void *)(f + MM_HHDM_BASE)), (uint64_t)f, "direct-map VA -> its frame");
+    TEST_ASSERT_EQ(mm_virt_to_dma((const void *)f), (uint64_t)f, "identity VA -> itself");
+    TEST_ASSERT_EQ(mm_virt_to_dma_span((const void *)f, 4096u), (uint64_t)f, "a whole identity frame");
+    pmm_free_frame(f);
+
+    /* Refusals. */
+    TEST_ASSERT_EQ(mm_virt_to_dma((const void *)0), MM_DMA_INVALID, "NULL has no bus address");
+    TEST_ASSERT_EQ(mm_virt_to_dma((const void *)(uintptr_t)MM_USER_LOW_IDENTITY_END), MM_DMA_INVALID,
+                   "a VA past the identity map has no bus address");
+    TEST_ASSERT_EQ(mm_virt_to_dma_span((const void *)(uintptr_t)(MM_USER_LOW_IDENTITY_END - 8u), 16u),
+                   MM_DMA_INVALID, "a span running off the identity map is refused");
+    TEST_ASSERT_EQ(mm_virt_to_dma_span((const void *)(__kernel_end - 8), 16u), MM_DMA_INVALID,
+                   "a span running off the end of the image is refused");
+    TEST_ASSERT_EQ(mm_virt_to_dma_span(s_hh_bss_buf, 0u), MM_DMA_INVALID, "an empty span is refused");
+
+    /* Inside a window by number but not mapped: the translator reads the live
+     * tables, so a removed mapping is refused, not translated arithmetically.
+     * The image's low identity alias is removed once the kernel runs high. */
+    {
+        uint64_t img = kimage_phys_start();
+
+        if (vmm_get_physical((uintptr_t)img) == 0u)
+            TEST_ASSERT_EQ(mm_virt_to_dma((const void *)(uintptr_t)img), MM_DMA_INVALID,
+                           "the removed identity alias of the image has no bus address");
+        else
+            TEST_ASSERT(0, "the image's identity alias is still mapped");
+    }
+    /* A device may read the image's text but never write it: a store the CPU
+     * would fault on is refused for the device too. */
+    TEST_ASSERT(mm_virt_to_dma_span(__text_start, 64u) != MM_DMA_INVALID, "a device may read kernel text");
+    TEST_ASSERT_EQ(mm_virt_to_dma_span_w(__text_start, 64u), MM_DMA_INVALID, "a device may not write kernel text");
+    TEST_ASSERT(mm_virt_to_dma_span_w(s_hh_bss_buf, sizeof s_hh_bss_buf) != MM_DMA_INVALID,
+                "a device may write a .bss buffer");
+    /* A queue offered kernel text with F_WRITE refuses before it takes a
+     * descriptor: the free list and count are as they were. */
+    {
+        struct virtq_desc d[1];
+        struct virtqueue vq;
+
+        memset(&vq, 0, sizeof(vq));
+        memset(d, 0, sizeof(d));
+        vq.size = 1;
+        vq.num_free = 1;
+        vq.desc = d;
+        TEST_KLOG_EXPECT("virtio", "has no bus address");
+        TEST_ASSERT_EQ(virtq_add_buf(&vq, __text_start, 16u, VIRTQ_DESC_F_WRITE), -1,
+                       "a device write into kernel text is refused");
+        TEST_ASSERT_EQ(vq.num_free, 1, "the free count is unchanged");
+        TEST_ASSERT_EQ(vq.free_head, 0, "the free list is unchanged");
+        TEST_ASSERT_EQ(d[0].addr, 0, "no descriptor was written");
+    }
+    /* The data direction of every request type is the one its descriptor
+     * says (GET_ID and GET_LIFETIME fill the buffer, a FUA write reads it). */
+    TEST_ASSERT_EQ(virtio_blk_data_dev_writes(VIRTIO_BLK_T_IN), 1, "a read fills the buffer");
+    TEST_ASSERT_EQ(virtio_blk_data_dev_writes(VIRTIO_BLK_T_GET_ID), 1, "GET_ID fills the buffer");
+    TEST_ASSERT_EQ(virtio_blk_data_dev_writes(VIRTIO_BLK_T_GET_LIFETIME), 1, "GET_LIFETIME fills it");
+    TEST_ASSERT_EQ(virtio_blk_data_dev_writes(VIRTIO_BLK_T_OUT), 0, "a write reads the buffer");
+    TEST_ASSERT_EQ(virtio_blk_data_dev_writes(VIRTIO_BLK_T_OUT | VIRTIO_BLK_T_FUA_FLAG), 0,
+                   "a FUA write reads the buffer");
+    TEST_ASSERT_EQ(virtio_blk_data_dev_writes(VIRTIO_BLK_T_ZONE_APPEND), 0, "a zone append reads it");
+    /* The panic-time walk refuses at once when the page-table lock is taken,
+     * so a crash dump cannot spin on a lock its own CPU holds. */
+    TEST_ASSERT_EQ(vmm_test_dma_span_lock_held((uintptr_t)s_hh_bss_buf, 16u), MM_DMA_INVALID,
+                   "the panic walk refuses a held page-table lock");
+    /* The boot stack's guard page sits inside the direct map and is unmapped. */
+    {
+        const struct boot_stack_info *ks = boot_stack_get();
+
+        if (boot_stack_guarded() && ks != (const struct boot_stack_info *)0 && ks->valid &&
+            mm_virt_in_hhdm(ks->va)) {
+            TEST_ASSERT_EQ(mm_virt_to_dma((const void *)(uintptr_t)ks->va), MM_DMA_INVALID,
+                           "the boot stack's direct-map guard page has no bus address");
+            TEST_ASSERT_EQ(mm_virt_to_dma_span((const void *)(uintptr_t)(ks->va + ks->guard_size - 8u), 16u),
+                           MM_DMA_INVALID, "a span reaching down into the guard page is refused");
+        } else {
+            TEST_SKIP("the boot stack has no direct-map guard page here");
+        }
+    }
+}
+
+static void test_hh_image_permissions(void)
+{
+    uint64_t root = hh_read_cr3();
+    uint64_t text = hh_leaf(root, (uint64_t)(uintptr_t)__text_start);
+    uint64_t ro = hh_leaf(root, (uint64_t)(uintptr_t)__rodata_start);
+    uint64_t data = hh_leaf(root, (uint64_t)(uintptr_t)&s_hh_data_word);
+
+    TEST_ASSERT(text != 0 && (text & VMM_FLAG_WRITABLE) == 0 && (text & VMM_FLAG_NX) == 0,
+                ".text is RX at its high VA");
+    TEST_ASSERT(ro != 0 && (ro & VMM_FLAG_WRITABLE) == 0, ".rodata is read-only at its high VA");
+    TEST_ASSERT(data != 0 && (data & VMM_FLAG_WRITABLE) != 0, ".data is writable at its high VA");
+    if (cpu_has(CPU_FEATURE_NX)) {
+        TEST_ASSERT((ro & VMM_FLAG_NX) != 0, ".rodata is NX");
+        TEST_ASSERT((data & VMM_FLAG_NX) != 0, ".data is NX");
+    }
+    TEST_ASSERT_EQ(text & PTE_ADDR_MASK, mm_image_virt_to_phys(__text_start),
+                   ".text maps its own frame");
+}
+
+/* No identity leaf over any image frame: a low alias would let a stray
+ * physical-address dereference write the kernel's own code or data. */
+static void hh_assert_no_low_alias(uint64_t root, const char *what)
+{
+    uint64_t lo = kimage_phys_start(), hi = kimage_phys_end();
+    uint32_t mapped = 0;
+
+    for (uint64_t pa = lo & ~0xFFFULL; pa < hi; pa += 4096u)
+        if (hh_leaf(root, pa))
+            mapped++;
+    TEST_ASSERT_EQ(mapped, 0u, what);
+}
+
+static void test_hh_no_low_alias(void)
+{
+    uintptr_t user_root;
+
+    hh_assert_no_low_alias(hh_read_cr3(), "no image frame has an identity alias in the running root");
+    user_root = vmm_create_user_pml4();
+    if (!user_root) {
+        TEST_SKIP("no memory for a user root");
+        return;
+    }
+    hh_assert_no_low_alias(user_root, "no image frame has an identity alias in a new user root");
+    TEST_ASSERT(hh_leaf(user_root, (uint64_t)(uintptr_t)__text_start) != 0,
+                "a user root still maps the kernel at its high VA");
+    vmm_destroy_user_pml4(user_root);
+}
+
+static void test_hh_boot_stack_runs_high(void)
+{
+    const struct boot_stack_info *si = boot_stack_get();
+    uint64_t root = hh_read_cr3();
+
+    if (!si || !si->valid) {
+        TEST_SKIP("no validated boot stack on this boot");
+        return;
+    }
+    TEST_ASSERT_EQ(si->va, si->base + MM_HHDM_BASE, "the boot stack runs at its direct-map alias");
+    TEST_ASSERT((hh_leaf(root, si->va + si->guard_size) & VMM_FLAG_WRITABLE) != 0,
+                "the first usable stack page is writable at its running address");
+    if (!boot_stack_guarded()) {
+        TEST_SKIP("the boot stack guard was not installed on this boot");
+        return;
+    }
+    TEST_ASSERT_EQ(hh_leaf(root, si->va), 0ULL, "the guard is not present at the running address");
+    TEST_ASSERT_EQ(hh_leaf(root, si->base), 0ULL, "nor at the frame's identity address");
+}
+
+static void test_hh_stack_guard_refusals(void)
+{
+    uintptr_t f = pmm_alloc_frame();
+    uint64_t root = hh_read_cr3();
+    uint64_t before;
+
+    if (!f) {
+        TEST_SKIP("no frame for the guard refusal cases");
+        return;
+    }
+    before = hh_leaf(root, f + MM_HHDM_BASE);
+    TEST_KLOG_EXPECT("mm", "writable -- refusing (test: wrong frame)");
+    TEST_KLOG_EXPECT("mm", "writable -- refusing (test: read-only)");
+    TEST_ASSERT_EQ(vmm_install_stack_guard(f + MM_HHDM_BASE, f + 0x1000u, "test: wrong frame"),
+                   VMM_GUARD_VA_UNSAFE, "a VA that maps another frame is refused");
+    TEST_ASSERT_EQ(hh_leaf(root, f + MM_HHDM_BASE), before, "and its mapping is untouched");
+    TEST_ASSERT_EQ(vmm_install_stack_guard((uintptr_t)__rodata_start,
+                                           (uintptr_t)mm_image_virt_to_phys(__rodata_start),
+                                           "test: read-only"),
+                   VMM_GUARD_VA_UNSAFE, "a read-only mapping is refused");
+    TEST_ASSERT(hh_leaf(root, (uint64_t)(uintptr_t)__rodata_start) != 0, "and stays mapped");
+    pmm_free_frame(f);
+}
+
+/* The serial scripts/test-dma-proof.sh gives its virtio-blk disk. Only that
+ * disk is ever discarded: a real disk attached to a test run keeps its data. */
+#define HH_PROOF_SERIAL "IPOS-DMA-PROOF"
+
+/* One logical block read three ways: into the heap (the reference), into an
+ * image buffer and into a direct-map stack buffer. 512-byte blocks only, so
+ * the stack copy stays small. */
+static uint8_t s_hh_img_blk[512];
+
+static void test_hh_proof_virtio_blk(void)
+{
+    char id[VIRTIO_BLK_ID_BYTES + 1];
+    uint8_t stack_blk[512];
+    uint8_t *heap_blk;
+
+    if (!virtio_blk_present()) {
+        TEST_SKIP("no VirtIO-blk device (scripts/test-dma-proof.sh attaches one)");
+        return;
+    }
+    memset(id, 0, sizeof id);
+    TEST_ASSERT_EQ(virtio_blk_get_id(id, sizeof id), 0, "GET_ID completes");
+    if (virtio_blk_sectors_per_block() != 1u) {
+        TEST_SKIP("VirtIO-blk logical block is not 512 bytes");
+        return;
+    }
+    heap_blk = (uint8_t *)kmalloc(512u);
+    if (!heap_blk) {
+        TEST_SKIP("no heap for the reference block");
+        return;
+    }
+    memset(heap_blk, 0, 512u);
+    memset(s_hh_img_blk, 0xA5, sizeof s_hh_img_blk);
+    memset(stack_blk, 0x5A, sizeof stack_blk);
+    TEST_ASSERT_EQ(virtio_blk_read(0, 1, heap_blk), 0, "block 0 read into the heap");
+    TEST_ASSERT_EQ(virtio_blk_read(0, 1, s_hh_img_blk), 0, "block 0 read into an image buffer");
+    TEST_ASSERT_EQ(virtio_blk_read(0, 1, stack_blk), 0, "block 0 read into a direct-map stack buffer");
+    TEST_ASSERT_EQ(memcmp(s_hh_img_blk, heap_blk, 512u), 0, "the image buffer holds the block");
+    TEST_ASSERT_EQ(memcmp(stack_blk, heap_blk, 512u), 0, "the stack buffer holds the block");
+    kfree(heap_blk);
+    TEST_ASSERT_EQ(virtio_blk_flush(), 0, "a flush whose request lives on the direct-map stack completes");
+    if (has_discard && strcmp(id, HH_PROOF_SERIAL) == 0) {
+        uint64_t last = virtio_blk_capacity() - 8u;
+        TEST_ASSERT_EQ(virtio_blk_discard(last, 8u), 0, "a discard on the proof disk completes");
+    }
+}
+
+static void test_hh_proof_usb_msc(void)
+{
+    struct xhci_device *dev;
+    const struct usb_msc_info *info;
+    uint8_t stack_blk[512];
+    uint8_t *heap_blk;
+
+    if (xhci_msc_device_count() <= 0) {
+        TEST_SKIP("no USB mass-storage device (scripts/test-dma-proof.sh attaches one)");
+        return;
+    }
+    dev = xhci_get_device(xhci_msc_device_index(0));
+    info = dev ? usb_msc_get_info(dev) : NULL;
+    if (!dev || !info || !info->valid || info->sector_size != 512u || !dev->owner) {
+        TEST_SKIP("the USB mass-storage device has no 512-byte medium");
+        return;
+    }
+    heap_blk = (uint8_t *)kmalloc(512u);
+    if (!heap_blk) {
+        TEST_SKIP("no heap for the reference block");
+        return;
+    }
+    memset(heap_blk, 0, 512u);
+    memset(s_hh_img_blk, 0xA5, sizeof s_hh_img_blk);
+    memset(stack_blk, 0x5A, sizeof stack_blk);
+    TEST_ASSERT_EQ(usb_msc_read_sectors(dev->owner, dev, 0, 1, heap_blk), 0, "USB sector 0 into the heap");
+    TEST_ASSERT_EQ(usb_msc_read_sectors(dev->owner, dev, 0, 1, s_hh_img_blk), 0,
+                   "USB sector 0 into an image buffer");
+    TEST_ASSERT_EQ(usb_msc_read_sectors(dev->owner, dev, 0, 1, stack_blk), 0,
+                   "USB sector 0 into a direct-map stack buffer");
+    TEST_ASSERT_EQ(memcmp(s_hh_img_blk, heap_blk, 512u), 0, "the image buffer holds the sector");
+    TEST_ASSERT_EQ(memcmp(stack_blk, heap_blk, 512u), 0, "the stack buffer holds the sector");
+    kfree(heap_blk);
+}
+
+void test_register_highhalf(void)
+{
+    test_suite_register_cat("HigherHalf: address space", test_hh_address_space, TEST_CAT_MM);
+    test_suite_register_cat("HigherHalf: image extent", test_hh_image_extent, TEST_CAT_MM);
+    test_suite_register_cat("HigherHalf: DMA translator", test_hh_dma_translator, TEST_CAT_MM);
+    test_suite_register_cat("HigherHalf: image permissions", test_hh_image_permissions, TEST_CAT_MM);
+    test_suite_register_cat("HigherHalf: no low alias", test_hh_no_low_alias, TEST_CAT_MM);
+    test_suite_register_cat("HigherHalf: boot stack runs high", test_hh_boot_stack_runs_high, TEST_CAT_MM);
+    test_suite_register_cat("HigherHalf: stack guard refusals", test_hh_stack_guard_refusals, TEST_CAT_MM);
+    test_suite_register_cat("HigherHalf: proof virtio-blk", test_hh_proof_virtio_blk, TEST_CAT_MM);
+    test_suite_register_cat("HigherHalf: proof USB mass storage", test_hh_proof_usb_msc, TEST_CAT_MM);
+}

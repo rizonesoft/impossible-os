@@ -527,6 +527,10 @@ void smp_init(void)
          * uniprocessor case is a real case, not a degenerate one: it is the
          * path an ACPI sleep transition takes on a single-core machine. */
         smp_rendezvous_ipi_init();
+        /* The same summary the multi-CPU path ends with, so every boot states
+         * its live set and a harness can hold any machine to its CPU count. */
+        klog(LOG_INFO, "smp", "%u of %u CPUs online (BSP + %u APs)",
+             (uint64_t)smp_cpu_count(), (uint64_t)smp_cpu_present_count(), 0ULL);
         return;
     }
 

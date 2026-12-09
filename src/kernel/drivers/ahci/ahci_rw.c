@@ -7,6 +7,7 @@
 /* ---- IDENTIFY DEVICE ---- */
 int ahci_do_identify(struct ahci_port *p)
 {
+    int rc;
     int slot;
     struct ahci_cmd_header *hdr;
     struct ahci_cmd_tbl *tbl;
@@ -19,7 +20,10 @@ int ahci_do_identify(struct ahci_port *p)
     ahci_memset(ident_buf, 0, 512);
 
     slot = port_find_slot(p->regs);
-    if (slot < 0) { return -1; }
+    if (slot < 0) {
+        kfree(ident_buf);
+        return -1;
+    }
 
     hdr = &p->cmdlist[slot];
     tbl = p->cmdtbl[slot];
@@ -32,15 +36,20 @@ int ahci_do_identify(struct ahci_port *p)
     fis->command  = ATA_CMD_IDENTIFY;
     fis->device   = 0;
 
-    tbl->prdt[0].dba  = (uint32_t)(uintptr_t)ident_buf;
-    tbl->prdt[0].dbau = 0;
-    tbl->prdt[0].dbc  = 512 - 1;
+    if (ahci_prdt_set(&tbl->prdt[0], ident_buf, 512, 1) != 0) {
+        kfree(ident_buf);
+        return -1;
+    }
 
     hdr->flags = (sizeof(struct fis_reg_h2d) / 4) & 0x1F;
     hdr->prdtl = 1;
     hdr->prdbc = 0;
 
-    if (port_issue_cmd(p, slot) != 0) {
+    rc = port_issue_cmd(p, slot);
+    if (rc != 0) {
+        /* port_issue_cmd returns only once the slot is done or reclaimed
+         * (ahci_reclaim_slot), so the buffer is no longer the device's. */
+        kfree(ident_buf);
         return -1;
     }
 
@@ -184,6 +193,7 @@ int ahci_do_identify(struct ahci_port *p)
         }
     }
 
+    kfree(ident_buf);
     return 0;
 }
 
@@ -195,10 +205,17 @@ int ahci_do_rw(struct ahci_port *p, uint64_t lba, uint32_t count,
     struct ahci_cmd_header *hdr;
     struct ahci_cmd_tbl *tbl;
     struct fis_reg_h2d *fis;
-    uint32_t byte_count = count * p->sector_size;
+    uint64_t byte_count = (uint64_t)count * p->sector_size;
+    int prds;
+
+    /* READ/WRITE DMA EXT carries a 16-bit count where 0 means 65536. */
+    if (count == 0 || count > 65536u)
+        return -1;
 
     slot = port_find_slot(p->regs);
-    if (slot < 0) return -1;
+    if (slot < 0) {
+        return -1;
+    }
 
     hdr = &p->cmdlist[slot];
     tbl = p->cmdtbl[slot];
@@ -223,17 +240,19 @@ int ahci_do_rw(struct ahci_port *p, uint64_t lba, uint32_t count,
     fis->countl = (uint8_t)(count & 0xFF);
     fis->counth = (uint8_t)((count >> 8) & 0xFF);
 
-    tbl->prdt[0].dba  = (uint32_t)(uintptr_t)buffer;
-    tbl->prdt[0].dbau = 0;
-    tbl->prdt[0].dbc  = byte_count - 1;
+    prds = ahci_prdt_fill(tbl, buffer, byte_count, !is_write);
+    if (prds < 0) {
+        return -1;
+    }
 
     hdr->flags = ((sizeof(struct fis_reg_h2d) / 4) & 0x1F);
     if (is_write)
         hdr->flags |= (1 << 6);
-    hdr->prdtl = 1;
+    hdr->prdtl = (uint16_t)prds;
     hdr->prdbc = 0;
 
-    return port_issue_cmd(p, slot);
+    prds = port_issue_cmd(p, slot);
+    return prds;
 }
 
 /* ---- Public API ---- */
@@ -311,8 +330,9 @@ int ahci_flush(int port_idx)
         return 0;
 
     slot = port_find_slot(p->regs);
-    if (slot < 0)
+    if (slot < 0) {
         return -1;
+    }
 
     hdr = &p->cmdlist[slot];
     tbl = p->cmdtbl[slot];
@@ -328,7 +348,8 @@ int ahci_flush(int port_idx)
     hdr->prdtl = 0;
     hdr->prdbc = 0;
 
-    return port_issue_cmd(p, slot);
+    slot = port_issue_cmd(p, slot);
+    return slot;
 }
 
 /* ---- TRIM (DATA SET MANAGEMENT) ---- */
@@ -397,9 +418,10 @@ int ahci_trim(int port_idx, uint64_t lba, uint32_t count)
     fis->counth   = 0;
     fis->device   = 0;
 
-    tbl->prdt[0].dba  = (uint32_t)(uintptr_t)trim_buf;
-    tbl->prdt[0].dbau = 0;
-    tbl->prdt[0].dbc  = 512 - 1;
+    if (ahci_prdt_set(&tbl->prdt[0], trim_buf, 512, 0) != 0) {
+        kfree(trim_buf);
+        return -1;
+    }
 
     hdr->flags = ((sizeof(struct fis_reg_h2d) / 4) & 0x1F) | (1 << 6);
     hdr->prdtl = 1;

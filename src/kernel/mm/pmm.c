@@ -19,6 +19,7 @@
 #include "kernel/mm/user_range.h"
 #include "kernel/mm/boot_reserved.h"
 #include "kernel/mm/boot_stack.h"        /* boot_stack_get/overlaps: stack vs image + bitmap */
+#include "kernel/mm/kimage.h"            /* the image's physical extent */
 #include "kernel/boot_info.h"
 #include "boot/free_span.h"
 #include "kernel/boot_halt.h"
@@ -32,7 +33,6 @@
 #include "kernel/sched/dpc.h"  /* dpc_routine_running() for the test record */
 #endif
 /* Linker symbols */
-extern char __kernel_end[];
 
 static uint64_t bitmap_size;     /* bytes in the bitmap */
 
@@ -214,6 +214,15 @@ static inline int frame_is_free_locked(struct pmm_space *sp, uint64_t frame)
     return bitmap_test(sp, frame) ? 0 : 1;
 }
 
+/* Whether the allocator could hand `frame` out: inside the space and clear in
+ * the bitmap. A frame at or past `total` lies outside every scan, so it is
+ * never allocatable; a boot stack the capped memory map left above the last
+ * usable run is safe there, not a reason to halt. */
+static inline int frame_allocatable_locked(struct pmm_space *sp, uint64_t frame)
+{
+    return frame < sp->total && frame_is_free_locked(sp, frame);
+}
+
 /* Mark a range of frames as used */
 void pmm_mark_region_used(uintptr_t base, uint64_t length)
 {
@@ -343,7 +352,8 @@ uint32_t pmm_bitmap_keep(struct boot_span *keep)
 {
     uint32_t n = 0;
 
-    keep[n++] = (struct boot_span){ 0, (uintptr_t)__kernel_end };   /* the low 1 MiB and the image */
+    keep[n++] = (struct boot_span){ 0, 0x100000 };                    /* the low 1 MiB */
+    keep[n++] = (struct boot_span){ kimage_phys_start(), kimage_phys_end() - kimage_phys_start() };
     keep[n++] = (struct boot_span){ USER_PT_WINDOW_BASE, USER_PT_WINDOW_SIZE };
     for (uint32_t i = 0; i < boot_reserved_count(); i++) {
         const struct boot_reserved_region *region = boot_reserved_get(i);
@@ -406,6 +416,7 @@ boot_result_t pmm_init(void)
     struct pmm_space *sp = &s_pmm;
     uint64_t highest_addr = 0;
     uint32_t i;
+    uintptr_t kernel_start_phys;
     uintptr_t kernel_end_phys;
     uintptr_t bitmap_base;
     uintptr_t bitmap_end;
@@ -512,7 +523,8 @@ boot_result_t pmm_init(void)
      * follows the kernel image may be firmware's (OVMF keeps ACPI NVS at 0x800000), so
      * the bitmap is not simply put there. The highest range, because low memory is what
      * pmm_alloc_* hands out first and what devices with short addresses need. */
-    kernel_end_phys = (uintptr_t)__kernel_end;
+    kernel_start_phys = (uintptr_t)kimage_phys_start();
+    kernel_end_phys = (uintptr_t)kimage_phys_end();
     {
         enum boot_reserved_error br_err = BOOT_RESERVED_ERR_OK;
         if (boot_reserved_populate_from_info((const struct boot_info *)&g_boot_info, &br_err) != BOOT_OK) {
@@ -560,12 +572,12 @@ boot_result_t pmm_init(void)
     {
         const struct boot_stack_info *ks = boot_stack_get();
         if (ks != (const struct boot_stack_info *)0 && ks->valid) {
-            if (boot_stack_overlaps(ks, 0x100000ull,
-                                    (uint64_t)(kernel_end_phys - 0x100000ull))) {
+            if (boot_stack_overlaps(ks, (uint64_t)kernel_start_phys,
+                                    (uint64_t)(kernel_end_phys - kernel_start_phys))) {
                 klog(LOG_FATAL, "mm",
                      "PMM: kernel boot stack 0x%lx+0x%lx intersects the "
-                     "kernel image [0x100000, 0x%lx)",
-                     ks->base, ks->size, (uint64_t)kernel_end_phys);
+                     "kernel image [0x%lx, 0x%lx)",
+                     ks->base, ks->size, (uint64_t)kernel_start_phys, (uint64_t)kernel_end_phys);
                 return BOOT_FATAL;
             }
             if (boot_stack_overlaps(ks, (uint64_t)bitmap_base,
@@ -621,8 +633,8 @@ boot_result_t pmm_init(void)
     /* First 1 MiB: BIOS, IVT, BDA, VGA, legacy area */
     pmm_mark_region_used(0, 0x100000);
 
-    /* Kernel image: 1 MiB → __kernel_end */
-    pmm_mark_region_used(0x100000, kernel_end_phys - 0x100000);
+    /* Kernel image: its load address to its end (kimage.h) */
+    pmm_mark_region_used(kernel_start_phys, kernel_end_phys - kernel_start_phys);
 
     /* Bitmap itself */
     pmm_mark_region_used(bitmap_base, bitmap_end - bitmap_base);
@@ -676,8 +688,8 @@ boot_result_t pmm_init(void)
          * equally unsafe. */
         if (boot_reserved_check_payloads_disjoint(0ull, 0x100000ull,
                                                   "low_mem_1mb") != 0u ||
-            boot_reserved_check_payloads_disjoint((uint64_t)0x100000ull,
-                                                  (uint64_t)(kernel_end_phys - 0x100000ull),
+            boot_reserved_check_payloads_disjoint((uint64_t)kernel_start_phys,
+                                                  (uint64_t)(kernel_end_phys - kernel_start_phys),
                                                   "kernel_image") != 0u ||
             boot_reserved_check_payloads_disjoint((uint64_t)bitmap_base,
                                                   (uint64_t)(bitmap_end - bitmap_base),
@@ -726,7 +738,7 @@ boot_result_t pmm_init(void)
             uint64_t f = ks->base / PMM_FRAME_SIZE;
             uint64_t f_end = (ks->base + ks->size) / PMM_FRAME_SIZE;
             for (; f < f_end; f++) {
-                if (f >= sp->total || !bitmap_test(sp, f)) {
+                if (frame_allocatable_locked(sp, f)) {
                     klog(LOG_FATAL, "mm",
                          "PMM: kernel boot stack frame %lu (0x%lx) of run "
                          "0x%lx+0x%lx is ALLOCATABLE -- vmm_init and heap_init "
@@ -742,9 +754,15 @@ boot_result_t pmm_init(void)
         }
 
         {
-            uint64_t f_lo = (rsp_now - 8u) / PMM_FRAME_SIZE;
-            uint64_t f_hi = rsp_now / PMM_FRAME_SIZE;
-            if (f_hi >= sp->total || !bitmap_test(sp, f_lo) || !bitmap_test(sp, f_hi)) {
+            /* The kernel runs on the direct-map alias of the run, so the
+             * frames under RSP are its HHDM translation. A RSP outside the
+             * direct map translates to 0, frame 0, which pmm_init reserved:
+             * the stack-contains check in boot_stack_init refuses that case
+             * long before here. */
+            uint64_t rsp_phys = mm_hhdm_to_phys((const void *)(uintptr_t)rsp_now);
+            uint64_t f_lo = (rsp_phys - 8u) / PMM_FRAME_SIZE;
+            uint64_t f_hi = rsp_phys / PMM_FRAME_SIZE;
+            if (frame_allocatable_locked(sp, f_lo) || frame_allocatable_locked(sp, f_hi)) {
                 klog(LOG_FATAL, "mm",
                      "PMM: live kernel stack at 0x%lx is ALLOCATABLE (frames "
                      "%lu/%lu of %lu) -- vmm_init and heap_init would allocate "
@@ -1284,10 +1302,8 @@ int pmm_test_space_frame_is_free(struct pmm_space *sp, uintptr_t addr)
     uint64_t frame = addr / PMM_FRAME_SIZE, flags;
     int is_free;
 
-    if (frame >= sp->total)
-        return 0;
     flags = pmm_lock(sp);
-    is_free = frame_is_free_locked(sp, frame);
+    is_free = frame_allocatable_locked(sp, frame);
     pmm_unlock(sp, flags);
     return is_free;
 }

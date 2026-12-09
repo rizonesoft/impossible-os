@@ -55,3 +55,8 @@ struct virtio_input_state virtio_input_get_state(void);
 
 /* Returns 1 if the VirtIO input device is active */
 uint8_t virtio_input_available(void);
+
+/* Events consumed from the device, and event buffers handed back to it,
+ * since boot. A gap between the two means a buffer was lost to the device. */
+uint64_t virtio_input_events_seen(void);
+uint64_t virtio_input_events_requeued(void);

@@ -504,28 +504,21 @@ def main(argv) -> int:
     if kernelish:
         gates.insert(0, "kernel-code-quality gates (auto)")
         gates.append("kernel-quality-auditor (review step 7)")
-    # BSS-to-USER_BASE headroom, ADVISORY (v16 carry, wired 2026-08-29). The
-    # sensor shipped at the v16 close-out and nothing called it, so a section
-    # about to add kernel .text/.rodata/.bss still discovered the ceiling late
-    # (at least five sections historically). Kernel-touching sections only; a
-    # roomy tree adds no gate line, and a missing map is not a finding.
-    # The v18 close-out (2026-09-03) made the number EXACT: the sensor now reads
-    # the section headers and reports the smallest per-section growth budget,
-    # because the page-rounded `__kernel_end` figure said "4096, not tight" on
-    # a tree where 79 bytes of .text growth failed the link, and three sections
-    # were deferred at link time against it in one day.
+    # Kernel image placement and window headroom, ADVISORY (wired 2026-08-29,
+    # reworked by the higher-half relocation, the higher-half relocation). A section that
+    # adds kernel .text/.rodata/.bss learns before implementing when the build
+    # would refuse the image; a roomy tree adds no gate line, and a missing
+    # artifact is not a finding.
     bss = _bss_headroom_advisory(root) if kernelish else None
     if bss and bss.get("collided"):
-        gates.append("KERNEL IMAGE CROSSES ITS CEILING: the build will refuse "
+        gates.append("KERNEL IMAGE PLACEMENT REFUSED: the build will refuse it "
                      "(scripts/overnight/bss-headroom.py) -- "
-                     + bss.get("remedy", "cut kernel static data")
+                     + bss.get("remedy", "fix the image placement")
                      + " Do this BEFORE implementing anything that adds to the image")
     elif bss and bss.get("tight"):
         gates.append(f"KERNEL IMAGE HEADROOM IS TIGHT: {bss.get('headroom_bytes')} bytes "
-                     f"of growth in {bss.get('tightest', 'the image')} before it crosses "
-                     f"its ceiling (per-section budgets in bss_headroom; "
-                     f"scripts/overnight/bss-headroom.py) -- ANY .text/.rodata/.bss "
-                     f"addition of that size fails the link; park the carriage BEFORE "
+                     f"before the image leaves the 2 GiB kernel window "
+                     f"(scripts/overnight/bss-headroom.py) -- cut kernel static data BEFORE "
                      f"implementing")
     if bootish:
         gates.insert(0, "boot-code-quality gates (auto)")

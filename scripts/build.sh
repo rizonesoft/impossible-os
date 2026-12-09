@@ -443,13 +443,12 @@ fi
 STEP=$((STEP + 1))
 run_kernel_step $STEP $TOTAL || { print_errors; echo "=== BUILD FAILED ===" >> "$LOG"; exit 1; }
 
-# ── Kernel image ceiling ─────────────────────────────────────────────────────
-# The image must end at or below the user ELF base (user/user.ld) and the
-# firmware-reserved floor, or user programs overwrite kernel data and the
-# loader refuses a PT_LOAD into ACPIMemoryNVS. The rule lives in ONE place,
-# scripts/overnight/bss-headroom.py --gate, which the headroom advisory also
-# reads: two copies of it disagreed on 2026-12-01 (a map with no __kernel_end
-# passed here and read as collided there).
+# ── Kernel image placement ───────────────────────────────────────────────────
+# Every PT_LOAD must keep the fixed VMA-LMA offset the loader maps by, load at
+# MM_KERNEL_PHYS_BASE, and stay clear of the low 1 MiB, the user page-table
+# window and OVMF's MEMFD (the loader loads only into Conventional memory).
+# The rule lives in ONE place, scripts/overnight/bss-headroom.py --gate, which
+# the advisory also reads: two copies of it disagreed on 2026-12-01.
 # Unconditional: a missing map is a failure the gate reports, not a skip.
 python3 scripts/overnight/bss-headroom.py --gate 2>&1 | tee -a "$LOG"
 if [[ ${PIPESTATUS[0]} -ne 0 ]]; then

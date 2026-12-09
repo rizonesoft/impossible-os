@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1041 of 2909 sections complete (35%).** 123 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1041 of 2910 sections complete (35%).** 123 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -253,6 +253,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T06 §58` | Head-Versus-Tree Checks Section 54 Made Unreachable Are Retired or Re-Fixtured                                        | none        |     5 |
 | [x]  | `D00 T06 §59` | The Identity-Gate Fixture Group Pays for a Whole Repository and Proves Less Than It Claims                            | none        |     6 |
 | [x]  | `D00 T06 §60` | Every Name-Resolved Use of TMP_DIR Is Still a Name                                                                    | none        |     5 |
+| [ ]  | `D00 T06 §61` | The Resolver Finds a Body's Closing Brace However Long the Function Is                                                | operator    |     5 |
 | [x]  | `D00 T07 §1`  | Bridge Skeleton + LSP JSON-RPC Client                                                                                 | none        |     6 |
 | [x]  | `D00 T07 §2`  | clangd Integration (C / H)                                                                                            | none        |     6 |
 | [x]  | `D00 T07 §3`  | asm-lsp Integration (NASM)                                                                                            | none        |     5 |
@@ -447,7 +448,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [/]  | `D02 T33 §3`  | Linker VMA/LMA Split + Higher-Half Jump                                                           | none       |    32 |
 | [/]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path                                           | none       |     7 |
 | [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                                               | none       |     8 |
-| [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |     7 |
+| [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |     8 |
 | [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                               | none       |    37 |
 | [ ]  | `D06 T03 §1`  | Modifier Key Tracking                                                                             | none       |     5 |
 | [ ]  | `D06 T03 §2`  | Key Event Struct + Dispatch Pipeline                                                              | none       |     5 |
@@ -2033,7 +2034,7 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 | [ ]  | `D05 T14 §6`  | VFS Hot-Path Profiler                                                           | none  |     7 |
 | [ ]  | `D05 T14 §7`  | Storage Health Monitor Daemon                                                   | none  |     7 |
 | [ ]  | `D05 T01 §3`  | AHCI Native Command Queuing (NCQ)                                               | none  |     8 |
-| [ ]  | `D05 T01 §4`  | AHCI Error Recovery                                                             | none  |     7 |
+| [ ]  | `D05 T01 §4`  | AHCI Error Recovery                                                             | none  |     9 |
 | [ ]  | `D05 T01 §5`  | AHCI SMART Read                                                                 | none  |     5 |
 
 ### Phase 6 -- Desktop foundation

@@ -41,6 +41,8 @@ typedef struct {
 
 #define PT_LOAD 1
 #define PF_X    1          /* segment flag: executable */
+#define PF_W    2          /* segment flag: writable */
+#define PF_R    4          /* segment flag: readable */
 
 typedef struct {
     UINT32 p_type;

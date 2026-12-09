@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "kernel/mm/kimage.h"   /* mm_virt_to_dma: every descriptor address */
 #include "kernel/drivers/virtio/blk.h"
 #include "kernel/drivers/virtio/virtio.h"
 #include "kernel/drivers/pci.h"
@@ -16,6 +17,25 @@
 #include "kernel/barrier.h"
 #include "kernel/drivers/blkdev.h"
 #include "kernel/sched/event.h"
+
+/* The bus address of [p, p + len) for a descriptor, the device writing it
+ * when dev_writes. 1 and *out set when the range has one; 0 when it has none
+ * (unmapped, split across frames, read-only for a device write, or the
+ * page-table lock held during a panic). Every chain builder translates ALL
+ * its pieces with this before it takes a descriptor, so a refusal leaves the
+ * ring untouched; scripts/lint/check_dma_cast.py refuses a translation stored
+ * straight into a descriptor field. */
+static inline int vblk_dma(const void *p, uint64_t len, int dev_writes, uint64_t *out)
+{
+    uint64_t a = mm_virt_to_dma_span_dir(p, len, dev_writes);
+
+    if (a == MM_DMA_INVALID) {
+        klog(LOG_ERROR, "virtio", "blk: %p (%u bytes) has no bus address", p, len);
+        return 0;
+    }
+    *out = a;
+    return 1;
+}
 #include "kernel/sched/task.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/smp.h"

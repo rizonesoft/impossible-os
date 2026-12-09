@@ -136,8 +136,16 @@ static int virtio_blk_do_io_held(uint16_t qi, uint32_t type, uint64_t sector, ui
     uint64_t rflags;
     uint64_t submit_tsc = rdtsc_read();  /* Latency telemetry: stamp submission */
     int lat_type = (type == VIRTIO_BLK_T_IN) ? LAT_TYPE_READ : LAT_TYPE_WRITE;
+    int dev_writes = virtio_blk_data_dev_writes(type);
+    uint64_t req_bus, buf_bus = 0, st_bus;
 
     if (!blk_initialized)
+        return -1;
+    /* Every piece has one bus address for its whole length, in the direction
+     * the descriptor will say; refused before a descriptor is taken. */
+    if (!vblk_dma(&req, sizeof(req), 0, &req_bus) ||
+        !vblk_dma(&status_byte, 1, 1, &st_bus) ||
+        (len != 0u && !vblk_dma(buffer, len, dev_writes, &buf_bus)))
         return -1;
 
     /* Enforce size_max: reject single-segment I/O exceeding device limit */
@@ -157,27 +165,30 @@ static int virtio_blk_do_io_held(uint16_t qi, uint32_t type, uint64_t sector, ui
         /* Indirect path: build 3-entry indirect table on stack,
          * allocate only 1 descriptor from main ring (saves 2 slots). */
         struct virtq_desc indirect[3];
+        uint64_t tbl_bus;
         int di;
 
         if (blk_vqs[qi].num_free < 1) {
             klog(LOG_DEBUG, "virtio", "No free descriptor for indirect I/O");
             return -1;
         }
+        if (!vblk_dma(indirect, sizeof(indirect), 0, &tbl_bus))
+            return -1;
 
         /* Build indirect table: header + data + status */
-        indirect[0].addr  = (uint64_t)(uintptr_t)&req;
+        indirect[0].addr  = req_bus;
         indirect[0].len   = sizeof(struct virtio_blk_req);
         indirect[0].flags = VIRTQ_DESC_F_NEXT;
         indirect[0].next  = 1;
 
-        indirect[1].addr  = (uint64_t)(uintptr_t)buffer;
+        indirect[1].addr  = buf_bus;
         indirect[1].len   = len;
         indirect[1].flags = VIRTQ_DESC_F_NEXT;
-        if (type != VIRTIO_BLK_T_OUT)
+        if (dev_writes)
             indirect[1].flags |= VIRTQ_DESC_F_WRITE;
         indirect[1].next  = 2;
 
-        indirect[2].addr  = (uint64_t)(uintptr_t)&status_byte;
+        indirect[2].addr  = st_bus;
         indirect[2].len   = 1;
         indirect[2].flags = VIRTQ_DESC_F_WRITE;
         indirect[2].next  = 0;
@@ -188,7 +199,7 @@ static int virtio_blk_do_io_held(uint16_t qi, uint32_t type, uint64_t sector, ui
         blk_vqs[qi].num_free--;
 
         /* Primary descriptor: points to indirect table */
-        blk_vqs[qi].desc[d0].addr  = (uint64_t)(uintptr_t)indirect;
+        blk_vqs[qi].desc[d0].addr  = tbl_bus;
         blk_vqs[qi].desc[d0].len   = 3 * 16;  /* 3 entries × 16 bytes each */
         blk_vqs[qi].desc[d0].flags = VIRTQ_DESC_F_INDIRECT;
         blk_vqs[qi].desc[d0].next  = 0;
@@ -304,7 +315,7 @@ static int virtio_blk_do_io_held(uint16_t qi, uint32_t type, uint64_t sector, ui
     blk_vqs[qi].free_head = blk_vqs[qi].desc[d0].next;
     blk_vqs[qi].num_free--;
 
-    blk_vqs[qi].desc[d0].addr  = (uint64_t)(uintptr_t)&req;
+    blk_vqs[qi].desc[d0].addr  = req_bus;
     blk_vqs[qi].desc[d0].len   = sizeof(struct virtio_blk_req);
     blk_vqs[qi].desc[d0].flags = VIRTQ_DESC_F_NEXT;
 
@@ -315,10 +326,10 @@ static int virtio_blk_do_io_held(uint16_t qi, uint32_t type, uint64_t sector, ui
 
     blk_vqs[qi].desc[d0].next = (uint16_t)d1;
 
-    blk_vqs[qi].desc[d1].addr  = (uint64_t)(uintptr_t)buffer;
+    blk_vqs[qi].desc[d1].addr  = buf_bus;
     blk_vqs[qi].desc[d1].len   = len;
     blk_vqs[qi].desc[d1].flags = VIRTQ_DESC_F_NEXT;
-    if (type != VIRTIO_BLK_T_OUT)
+    if (dev_writes)
         blk_vqs[qi].desc[d1].flags |= VIRTQ_DESC_F_WRITE;  /* device writes to buf */
 
     /* Descriptor 2: status byte (device-writable) */
@@ -328,7 +339,7 @@ static int virtio_blk_do_io_held(uint16_t qi, uint32_t type, uint64_t sector, ui
 
     blk_vqs[qi].desc[d1].next = (uint16_t)d2;
 
-    blk_vqs[qi].desc[d2].addr  = (uint64_t)(uintptr_t)&status_byte;
+    blk_vqs[qi].desc[d2].addr  = st_bus;
     blk_vqs[qi].desc[d2].len   = 1;
     blk_vqs[qi].desc[d2].flags = VIRTQ_DESC_F_WRITE;
     blk_vqs[qi].desc[d2].next  = 0;

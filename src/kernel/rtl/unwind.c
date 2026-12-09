@@ -1256,10 +1256,10 @@ extern char __text_start[];
 extern char __text_end[];
 
 /* A recorded return address must land in kernel text -- filters fabricated
- * frames a corrupt chain would synthesize from stack data. (The kernel currently
- * links at 1 MiB, so the kernel image window is [__text_start, __text_end);
- * MM_KERNEL_VIRT_BASE is the not-yet-live TODO-33 higher-half base and must NOT
- * be used as a validity predicate here.)
+ * frames a corrupt chain would synthesize from stack data. (The kernel links in
+ * the -2 GiB window, the higher-half relocation, but the window is wider than the image:
+ * the predicate is [__text_start, __text_end), never mm_virt_in_image(), which
+ * would accept a return address in .data or past the image.)
  *
  * LOCK-FREE by construction -- must stay so: this runs on the crash / DISPATCH-
  * LEVEL walk path, so it MUST NOT call RtlPcToFileHeader (-> exec_find_module_by_pc

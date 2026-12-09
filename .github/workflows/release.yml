@@ -303,6 +303,10 @@ jobs:
           cp docs/getting-started/virtualbox.md "$RELEASE_DIR/VirtualBox-Setup-Guide.md"
           cp build/build.log "$RELEASE_DIR/build.log"
           cp CHANGELOG.md "$RELEASE_DIR/CHANGELOG.md"
+          # The boot image carries no DWARF (the Makefile splits it out), so a
+          # crash RIP from this release resolves only against its own symbols:
+          # llvm-addr2line-19 -e kernel.debug -f <RIP>.
+          cp build/kernel.debug "$RELEASE_DIR/kernel.debug"
 
           # Create zip from the release directory
           cd build
@@ -312,7 +316,8 @@ jobs:
             release/QEMU-Setup-Guide.md \
             release/VirtualBox-Setup-Guide.md \
             release/build.log \
-            release/CHANGELOG.md
+            release/CHANGELOG.md \
+            release/kernel.debug
           cd ..
 
           SIZE=$(stat -c%s "build/$ZIP_NAME")

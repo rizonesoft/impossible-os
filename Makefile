@@ -821,6 +821,15 @@ $(KERNEL_BIN): $(OBJS) $(LINKER_SCRIPT) | os-logo bsod-icon boot-font
 	@# re-run build_info.h (.FORCE) and mint a new BUILD_TIMESTAMP, orphaning the
 	@# gated binary from the shipped one.
 	$(LD) $(LDFLAGS) --trace -T $(LINKER_SCRIPT) -o $@ $(OBJS) > $(BUILD_DIR)/kernel.link-trace.txt
+	@# The boot image carries no DWARF (the higher-half relocation): the loader reads the
+	@# whole file into one contiguous buffer, and 10 MiB of debug info that
+	@# nothing reads at boot made that buffer 17 MiB, which a 96 MiB machine
+	@# could not find once the image moved to 32 MiB. The DWARF goes to
+	@# kernel.debug beside it; .gnu_debuglink lets llvm-addr2line, llvm-symbolizer
+	@# and gdb find it from kernel.exe unchanged. Stripped BEFORE the checksum
+	@# below, so every byte binding (UKI, ESP, recovery copy) names this file.
+	llvm-objcopy-19 --only-keep-debug $@ $(BUILD_DIR)/kernel.debug
+	llvm-objcopy-19 --strip-debug --add-gnu-debuglink=$(BUILD_DIR)/kernel.debug $@
 	@# Bind BOTH the shipped bytes AND the trace that describes them: record
 	@# sha256 of kernel.exe *and* kernel.link-trace.txt in one checksum file. The
 	@# seam gate runs `sha256sum -c` on it, so a stale/rebuilt kernel.exe OR a

@@ -26,9 +26,9 @@ boot_result_t pmm_init(void);
 struct boot_mmap_entry;
 int pmm_map_ordered(const struct boot_mmap_entry *map, uint32_t count);
 
-/* What the frame bitmap is clear of, into `keep` (PMM_BITMAP_KEEP_MAX): the image, the
+/* What the frame bitmap is clear of, into `keep` (PMM_BITMAP_KEEP_MAX): the low 1 MiB, the image, the
  * user window and every boot_reserved entry. Returns how many. */
-#define PMM_BITMAP_KEEP_MAX (2 + BOOT_RESERVED_MAX)
+#define PMM_BITMAP_KEEP_MAX (3 + BOOT_RESERVED_MAX)
 struct boot_span;
 uint32_t pmm_bitmap_keep(struct boot_span *keep);
 

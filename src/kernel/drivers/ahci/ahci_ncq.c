@@ -39,7 +39,12 @@ int ncq_issue_rw(struct ahci_port *p, int tag, uint64_t lba,
     struct ahci_cmd_header *hdr = &p->cmdlist[tag];
     struct ahci_cmd_tbl *tbl = p->cmdtbl[tag];
     struct fis_reg_h2d *fis;
-    uint32_t byte_count = count * p->sector_size;
+    uint64_t byte_count = (uint64_t)count * p->sector_size;
+    int prds;
+
+    /* FPDMA carries a 16-bit count in the features field, 0 meaning 65536. */
+    if (count == 0 || count > 65536u)
+        return NCQ_ISSUE_BADBUF;
 
     ahci_memset(tbl, 0, sizeof(struct ahci_cmd_tbl));
 
@@ -65,14 +70,14 @@ int ncq_issue_rw(struct ahci_port *p, int tag, uint64_t lba,
     fis->countl = (uint8_t)(tag << 3);
     fis->counth = 0;
 
-    tbl->prdt[0].dba  = (uint32_t)(uintptr_t)buffer;
-    tbl->prdt[0].dbau = 0;
-    tbl->prdt[0].dbc  = byte_count - 1;
+    prds = ahci_prdt_fill(tbl, buffer, byte_count, !is_write);
+    if (prds < 0)
+        return NCQ_ISSUE_BADBUF;
 
     hdr->flags = ((sizeof(struct fis_reg_h2d) / 4) & 0x1F);
     if (is_write)
         hdr->flags |= (1 << 6);
-    hdr->prdtl = 1;
+    hdr->prdtl = (uint16_t)prds;
     hdr->prdbc = 0;
 
     p->tag_status[tag] = 0;

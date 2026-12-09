@@ -53,6 +53,7 @@
 #define AHCI_CAP_SXS        (1U << 5)   /* Supports External SATA (eSATA) */
 #define AHCI_CAP_SMPS       (1U << 28)  /* Supports Mechanical Presence Switch */
 #define AHCI_CAP_SNCQ       (1U << 30)  /* Supports Native Command Queuing */
+#define AHCI_CAP_S64A       (1U << 31)  /* Supports 64-bit Addressing */
 
 /* ---- Port registers (offset = 0x100 + port * 0x80) ---- */
 #define AHCI_PORT_BASE      0x100
@@ -179,6 +180,7 @@
 #define ATAPI_ERR_INVALID     -14   /* Invalid command or parameter */
 #define ATAPI_ERR_ABORTED     -15   /* Command aborted (retry) */
 #define ATAPI_ERR_SENSE_FAIL  -16   /* REQUEST SENSE itself failed */
+#define ATAPI_ERR_NOT_ISSUED  -17   /* refused before it reached the drive (no slot, bad buffer) */
 
 /* ---- MMC Profile Codes (GET CONFIGURATION) ---- */
 #define MMC_PROF_NONE         0x0000  /* No current profile */
@@ -263,6 +265,8 @@ struct ahci_prdt_entry {
 
 /* Max PRDT entries per command table */
 #define AHCI_MAX_PRDT    8
+/* One PRD's byte count is 22 bits wide, stored minus one: 4 MiB at most. */
+#define AHCI_PRD_MAX_BYTES 0x400000u
 
 /* ---- Command table (variable size) ---- */
 struct ahci_cmd_tbl {
@@ -314,6 +318,14 @@ struct ahci_port {
     void    *fis_raw;
     void    *cmdtbl_raw[32];
     event_t  completion;   /* Per-port I/O completion event (IRQ-driven) */
+    /* PxIS.TFES as the ISR saw it before acknowledging PxIS: the error of the
+     * non-queued command in flight. PxTFD.ERR is not that signal, since it
+     * still shows the previous command's error when the next one starts.
+     * Written by the ISR and cleared by ahci_slot_arm, both under
+     * ahci_tag_lock, so a sample is never split across an arm. */
+    uint32_t tfes_latch;
+    uint8_t  retired;      /* 1 once a command engine would not stop: no new
+                            * command is issued on this port (ahci_reclaim_slot) */
     struct ahci_error_counters errors; /* Error tracking */
 
     /* NCQ state */
@@ -394,6 +406,12 @@ void ahci_probe_counts(uint32_t *attempted, uint32_t *usable);
  * medium, becoming ready, media changed), 0 for an I/O, sense, transport or
  * command failure. Exposed for tests. */
 int atapi_capacity_rc_usable(int rc);
+
+/* Pure: the result of a failed ATAPI command. A command refused before it
+ * reached the drive keeps ATAPI_ERR_NOT_ISSUED (there is no sense to ask
+ * for); one the drive failed takes its sense code, and a sense that reports
+ * nothing wrong is still ATAPI_ERR_IO, never success. Exposed for tests. */
+int atapi_failure_rc(int issue_rc, int sense_rc);
 
 /* Pure: 1 when a port's PxSSTS/PxSIG pair is a live link to a device that
  * counts as an attempted storage probe. 0 for no link, and for an enclosure

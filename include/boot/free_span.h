@@ -84,6 +84,18 @@ boot_span_follows(struct boot_span prev, struct boot_span next)
     return (next.base & ~(FREE_SPAN_PAGE - 1)) >= boot_span_end(prev.base, prev.bytes);
 }
 
+/* Whether `next` begins on the very page after the one `prev` ends on: no page
+ * between them, so nothing outside the two lies inside their combined run. */
+static inline int
+boot_span_adjoins(struct boot_span prev, struct boot_span next)
+{
+    unsigned long long end = boot_span_end(prev.base, prev.bytes);
+
+    if (end > ~0ULL - (FREE_SPAN_PAGE - 1))
+        return 0;
+    return next.base == ((end + FREE_SPAN_PAGE - 1) & ~(unsigned long long)(FREE_SPAN_PAGE - 1));
+}
+
 static inline int
 boot_span_holds(struct boot_span span, unsigned long long at)
 {
@@ -169,7 +181,50 @@ boot_span_claim_each(unsigned long long base, unsigned long long pages, boot_spa
     return 1;
 }
 
+/* The contiguous run spans[i] belongs to: spans[i] joined with every span
+ * that ends where the run starts or starts where it ends, in any order (the
+ * firmware may list one free interval as several descriptors, unsorted).
+ * Empty spans join nothing. */
+static inline struct boot_span
+boot_span_run_of(const struct boot_span *spans, unsigned n, unsigned i)
+{
+    unsigned long long lo = spans[i].base, hi = spans[i].base + spans[i].bytes;
+    unsigned pass, j;
+    int grew = 1;
+
+    for (pass = 0; grew && pass < n; pass++) {
+        grew = 0;
+        for (j = 0; j < n; j++) {
+            if (spans[j].bytes == 0 || spans[j].bytes > ~0ULL - spans[j].base)
+                continue;
+            if (spans[j].base == hi && spans[j].bytes <= ~0ULL - hi) {
+                hi += spans[j].bytes;
+                grew = 1;
+            } else if (spans[j].base + spans[j].bytes == lo) {
+                lo = spans[j].base;
+                grew = 1;
+            }
+        }
+    }
+    return (struct boot_span){ lo, hi - lo };
+}
+
 /* Where 32-bit DMA, the loader's identity map and the low allocator end. */
 #define BOOT_SPAN_4G   0x100000000ULL
+
+/* The part of `room` inside [lo, hi); 0 bytes when they do not meet. */
+static inline struct boot_span
+boot_span_clip(struct boot_span room, unsigned long long lo, unsigned long long hi)
+{
+    unsigned long long b = room.base > lo ? room.base : lo;
+    unsigned long long e = boot_span_end(room.base, room.bytes);
+    struct boot_span out = { b, 0 };
+
+    if (e > hi)
+        e = hi;
+    if (e > b)
+        out.bytes = e - b;
+    return out;
+}
 
 #endif /* BOOT_FREE_SPAN_H */

@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
-"""section-manifest.py carries the BSS-to-USER_BASE headroom as an ADVISORY
-(v16 carry, wired at the v17 close-out 2026-08-29).
+"""section-manifest.py carries the kernel image placement sensor as an ADVISORY.
 
-`scripts/overnight/bss-headroom.py` shipped at the v16 close-out and nothing
-called it, so a section about to add kernel static data still discovered the
-ceiling late. The manifest now attaches the sensor's dict for kernel-touching
-sections and appends ONE gate line only when the tree is tight. Both
-directions are pinned: a roomy tree adds no gate line (the whole value is lost
-if it cries wolf), a tight tree does, and a missing map is never a finding.
+`scripts/overnight/bss-headroom.py` is the build's placement gate and, read
+through the manifest, the advisory a kernel-touching section sees before it
+implements. Both directions are pinned: a well-placed image adds no gate line
+(the value is lost if it cries wolf), a misplaced one does, and a missing
+artifact is never a finding. The sensor's own selftest holds the refusal
+controls (straddling the user window, landing in OVMF's MEMFD, breaking the
+fixed VMA-LMA offset).
 """
 import importlib.util
 import pathlib
+import subprocess
+import sys
 import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 MANIFEST = HERE.parent / "section-manifest.py"
+
+HDR = ("#define MM_KERNEL_VIRT_BASE   0xffffffff80000000ULL\n"
+       "#define MM_KERNEL_PHYS_BASE   0x{phys:016x}ULL\n")
 
 
 def _mod():
@@ -24,55 +29,38 @@ def _mod():
     return mod
 
 
-def _root(d, bss_top_hex):
+def _root(d, phys_start, phys_end, base=0x2000000):
     r = pathlib.Path(d)
     (r / "user").mkdir()
     (r / "build").mkdir()
+    (r / "include" / "kernel" / "mm").mkdir(parents=True)
+    (r / "include" / "kernel" / "mm" / "memmap_boot.h").write_text(HDR.format(phys=base))
     (r / "user/user.ld").write_text("SECTIONS {\n  . = 0x800000;\n}\n")
-    (r / "build/kernel.map").write_text(f"{bss_top_hex} B __kernel_end\n")
+    (r / "build/kernel.map").write_text(
+        f"{phys_start:016x} T __kernel_phys_start\n"
+        f"{phys_end:016x} B __kernel_phys_end\n"
+        f"{phys_start + 0xffffffff80000000:016x} T __kernel_start\n")
     return r
 
 
-def test_roomy_tree_is_known_and_not_tight():
+def test_placed_image_is_known_and_quiet():
     m = _mod()
     with tempfile.TemporaryDirectory() as d:
-        h = m._bss_headroom_advisory(_root(d, "00000000007a0000"))
-        assert h and h.get("known") and not h.get("tight"), h
+        h = m._bss_headroom_advisory(_root(d, 0x2000000, 0x26fe000))
+        assert h and h.get("known") and not h.get("tight") and not h.get("collided"), h
 
 
-def test_tight_tree_is_flagged():
+def test_straddling_image_is_flagged():
     m = _mod()
     with tempfile.TemporaryDirectory() as d:
-        h = m._bss_headroom_advisory(_root(d, "00000000007ffe00"))
-        assert h and h.get("known") and h.get("tight"), h
+        h = m._bss_headroom_advisory(_root(d, 0x700000, 0xdfe000, base=0x700000))
+        assert h and h.get("known") and h.get("collided"), h
 
 
-def test_exact_path_beats_the_page_rounded_map():
-    """v18 close-out: the map said one full page while .text had 79 bytes. The
-    manifest must surface the EXACT per-section figure (79 + the free page), and the sensor's own selftest (the
-    refusal-direction controls live there) must be green."""
-    import subprocess, sys
-    r = subprocess.run([sys.executable, str(HERE.parent / "bss-headroom.py"),
-                        "--selftest"], capture_output=True, text=True)
+def test_sensor_selftest_is_green():
+    r = subprocess.run([sys.executable, str(HERE.parent / "bss-headroom.py"), "--selftest"],
+                       capture_output=True, text=True, timeout=60)  # deadline: the selftest is pure
     assert r.returncode == 0, r.stdout + r.stderr
-    m = _mod()
-    spec = importlib.util.spec_from_file_location("bss_headroom", HERE.parent / "bss-headroom.py")
-    sensor = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(sensor)
-    with tempfile.TemporaryDirectory() as d:
-        r = _root(d, "00000000007ff000")
-        h = sensor.headroom(r, readelf_text=sensor._CANNED)
-        # Since 2026-12-01 the exclusive __kernel_end equal to USER_BASE is
-        # adjacent, so the free page is growth room on top of .text's 79 bytes.
-        assert h["precision"] == "section-exact" and not h["collided"], h
-        assert h["headroom_bytes"] == 79 + 4096 and h["page_rounded_headroom"] == 4096, h
-        assert h["tightest"] == ".text", h
-        # the manifest's fallback reading of the same tree (no kernel.exe) is
-        # the page-rounded figure and says NOT tight -- which is the defect the
-        # exact path exists to remove; pin both so a regression to the old
-        # derivation is visible.
-        fb = m._bss_headroom_advisory(r)
-        assert fb and fb.get("precision") == "page-rounded" and not fb.get("tight"), fb
 
 
 def test_missing_map_is_not_a_finding():
@@ -83,8 +71,8 @@ def test_missing_map_is_not_a_finding():
 
 
 if __name__ == "__main__":
-    test_roomy_tree_is_known_and_not_tight()
-    test_tight_tree_is_flagged()
+    test_placed_image_is_known_and_quiet()
+    test_straddling_image_is_flagged()
+    test_sensor_selftest_is_green()
     test_missing_map_is_not_a_finding()
-    test_exact_path_beats_the_page_rounded_map()
-    print("PASS: bss headroom advisory")
+    print("PASS: kernel image placement advisory")

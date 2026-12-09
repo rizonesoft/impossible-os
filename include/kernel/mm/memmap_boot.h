@@ -68,6 +68,40 @@
     ((uefi_type) == 5u || (uefi_type) == 6u ||                                 \
      (((attr) & MM_EFI_MEMORY_RUNTIME) != 0ULL))
 
+/* Kernel image window (memmap.h explains the -2 GiB base and -mcmodel=kernel).
+ * The loader maps every PT_LOAD at p_paddr + MM_KERNEL_VIRT_BASE and refuses
+ * an image whose segments break that offset, so both constants live here.
+ *
+ * MM_KERNEL_PHYS_BASE is the image LMA (src/boot/linker.ld KERNEL_PHYS_BASE,
+ * kept equal by hand: a linker script cannot include this header, and
+ * scripts/overnight/bss-headroom.py checks the built ELF against it). It is
+ * 2 MiB aligned, and it sits at or above USER_PT_WINDOW_END (0xA00000; the
+ * assert is in user_range.h, which owns that window) because user processes
+ * still identity-map the user window and exec writes there (todo/answers.md
+ * Q3 (b)). It is 32 MiB, not the 10 MiB that rule allows, because OVMF's
+ * MEMFD (SEC page tables, PEI FV, DXE FV) occupies 0x800000-0x1600000 as
+ * ACPI NVS or BootServicesData while the loader runs (permanently ACPI NVS on
+ * an SMM build), and the loader only loads into Conventional memory
+ * (todo/answers.md Q122). */
+#define MM_KERNEL_VIRT_BASE   0xffffffff80000000ULL
+#define MM_KERNEL_PHYS_BASE   0x0000000002000000ULL   /* 32 MiB */
+#define MM_KERNEL_IMAGE_BASE  (MM_KERNEL_VIRT_BASE + MM_KERNEL_PHYS_BASE)
+/* The window runs from MM_KERNEL_VIRT_BASE to the top of the address space, so
+ * a load address at or past this size would wrap its VA into the low half. */
+#define MM_KERNEL_IMAGE_SIZE  0x0000000080000000ULL   /* 2 GiB, to top of VA */
+
+_Static_assert(MM_KERNEL_VIRT_BASE + (MM_KERNEL_IMAGE_SIZE - 1ULL) == ~0ULL,
+    "the kernel image window must end exactly at the top of the address space");
+
+/* The window's last page belongs to KPTI's trampoline (KPTI_TRAMPOLINE_VA in
+ * kpti.h, mapped over whatever is there), so a loaded image ends below it:
+ * the loader refuses a PT_LOAD past this load address, and
+ * scripts/overnight/bss-headroom.py refuses the build. */
+#define MM_KERNEL_IMAGE_LOAD_SIZE (MM_KERNEL_IMAGE_SIZE - 0x1000ULL)
+
+_Static_assert((MM_KERNEL_PHYS_BASE & 0x1fffffULL) == 0ULL,
+    "the kernel LMA must be 2 MiB aligned");
+
 /* Hard ceiling for the kernel PML4 physical frame: the AP trampoline loads
  * CR3 with a 32-bit `mov cr3, eax`, so the root must stay below 4 GiB. */
 #define MM_PML4_PHYS_LIMIT    0x0000000100000000ULL  /* 4 GiB */

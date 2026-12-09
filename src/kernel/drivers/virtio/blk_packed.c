@@ -206,7 +206,7 @@ static void advance_avail(void)
  * header: virtio_blk_req
  * data: data buffer
  * data_len: data buffer length
- * is_write: 1 for T_OUT, 0 for T_IN
+ * is_write: 1 when the device only reads the data (!virtio_blk_data_dev_writes)
  * status_ptr: pointer to status byte
  * Returns 0 on success, -1 if ring full. */
 int packed_vq_submit(struct virtio_blk_req *header, void *data,
@@ -215,6 +215,13 @@ int packed_vq_submit(struct virtio_blk_req *header, void *data,
     uint16_t d0, d1, d2;
     uint16_t f0, f1, f2;
     int wrap;
+    uint64_t hdr_bus, data_bus = 0, st_bus;
+
+    /* Every piece translated before a slot is taken, in the direction its
+     * descriptor will say. */
+    if (!vblk_dma(header, sizeof(*header), 0, &hdr_bus) || !vblk_dma(status_ptr, 1, 1, &st_bus) ||
+        (data_len != 0u && !vblk_dma(data, data_len, !is_write, &data_bus)))
+        return -1;
 
     /* Need 3 free descriptors -- but in packed VQ there's no free list,
      * we just need 3 slots ahead of next_avail that haven't been used.
@@ -233,7 +240,7 @@ int packed_vq_submit(struct virtio_blk_req *header, void *data,
 
     /* Descriptor 0: request header (device reads) */
     f0 = packed_flags(wrap, PVIRTQ_DESC_F_NEXT);
-    pvq.ring[d0].addr  = (uint64_t)(uintptr_t)header;
+    pvq.ring[d0].addr  = hdr_bus;
     pvq.ring[d0].len   = sizeof(struct virtio_blk_req);
     pvq.ring[d0].id    = d0;
 
@@ -252,7 +259,7 @@ int packed_vq_submit(struct virtio_blk_req *header, void *data,
             wrap1 = wrap;
 
         f1 = packed_flags(wrap1, data_flags);
-        pvq.ring[d1].addr  = (uint64_t)(uintptr_t)data;
+        pvq.ring[d1].addr  = data_bus;
         pvq.ring[d1].len   = data_len;
         pvq.ring[d1].id    = d1;
     }
@@ -268,7 +275,7 @@ int packed_vq_submit(struct virtio_blk_req *header, void *data,
             wrap2 = wrap;
 
         f2 = packed_flags(wrap2, PVIRTQ_DESC_F_WRITE);
-        pvq.ring[d2].addr  = (uint64_t)(uintptr_t)status_ptr;
+        pvq.ring[d2].addr  = st_bus;
         pvq.ring[d2].len   = 1;
         pvq.ring[d2].id    = d2;
     }
@@ -366,7 +373,7 @@ int packed_vq_do_io(uint32_t type, uint64_t sector,
     /* Restore original type with flags */
     req.type = type;
 
-    is_write = ((type & 0x7FFFFFFFu) == VIRTIO_BLK_T_OUT) ? 1 : 0;
+    is_write = !virtio_blk_data_dev_writes(type);
 
     /* Submit */
     ret = packed_vq_submit(&req, buffer, data_len, is_write, &status_byte);

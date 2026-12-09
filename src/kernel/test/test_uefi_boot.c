@@ -19,6 +19,9 @@
 #include "kernel/loader_vars_readback.h"
 #include "registry.h"
 #include "boot/free_span.h"
+#include "boot/elf_entry.h"
+#include "libc/string.h"
+#include "kernel/mm/memmap_boot.h"
 #include "boot/uki_cmdline_check.h"
 #include "boot/uki_cmdline_media_role.h"
 #include "boot/sha256_boot.h"
@@ -445,6 +448,108 @@ static void test_kernel_segment_order(void)
     TEST_ASSERT_EQ(boot_span_within(run, 0x100000, 0x102FFF), 0, "past the top");
     TEST_ASSERT_EQ(boot_span_within(wraps, 0x100000, ~0ULL), 0, "a wrapping span");
     TEST_ASSERT_EQ(boot_span_follows(top, first), 0, "after one that wraps");
+
+    /* The image is one run: a whole free page between two segments would be
+     * left out of every claim yet lie inside the image the kernel maps. */
+    const struct boot_span gap = { 0x102000, 16 };
+    TEST_ASSERT_EQ(boot_span_adjoins(first, at_end), 1, "adjoins on the next page");
+    TEST_ASSERT_EQ(boot_span_adjoins(odd, gap), 1, "adjoins after a partial last page");
+    TEST_ASSERT_EQ(boot_span_adjoins(first, gap), 0, "a whole page between them");
+    TEST_ASSERT_EQ(boot_span_adjoins(first, inside), 0, "not inside it");
+    TEST_ASSERT_EQ(boot_span_adjoins(top, first), 0, "not after one that wraps");
+
+    /* The low-run pick: an extent split by the user page-table window gives the
+     * part above it, and one wholly inside the window gives nothing. */
+    {
+        const struct boot_span win[1] = { { 0x800000ULL, 0x200000ULL } };
+        struct boot_span room = boot_span_clip(boot_span_pages(0x600000ULL, 0x800ULL), 0x100000ULL, BOOT_SPAN_4G);
+
+        TEST_ASSERT_EQ(boot_span_pick(room, 0x40000ULL, win, 1), 0xDC0000ULL, "the run above the window");
+        room = boot_span_clip(boot_span_pages(0x800000ULL, 0x200ULL), 0x100000ULL, BOOT_SPAN_4G);
+        TEST_ASSERT_EQ(boot_span_pick(room, 0x40000ULL, win, 1), 0, "nothing inside the window");
+        room = boot_span_clip(boot_span_pages(0x0ULL, 0x200ULL), 0x100000ULL, BOOT_SPAN_4G);
+        TEST_ASSERT_EQ(room.base, 0x100000ULL, "the clip lifts the base past the low 1 MiB");
+        TEST_ASSERT_EQ(room.bytes, 0x100000ULL, "and keeps the rest");
+        room = boot_span_clip(boot_span_pages(0xFFFFF000ULL, 4ULL), 0x100000ULL, BOOT_SPAN_4G);
+        TEST_ASSERT_EQ(room.bytes, 0x1000ULL, "and stops at 4 GiB");
+    }
+
+    /* A free interval listed as several unsorted descriptors is one run: two
+     * 256 KiB pieces that only fit a 384 KiB request together, joined from
+     * either piece, and a piece across a gap stays out. */
+    {
+        const struct boot_span conv[4] = {
+            { 0x2040000ULL, 0x40000ULL }, { 0x5000000ULL, 0x1000ULL },
+            { 0x2000000ULL, 0x40000ULL }, { 0x3000000ULL, 0x0ULL },
+        };
+        struct boot_span run = boot_span_run_of(conv, 4, 0);
+
+        TEST_ASSERT_EQ(run.base, 0x2000000ULL, "joined back to the lower piece");
+        TEST_ASSERT_EQ(run.bytes, 0x80000ULL, "both pieces, nothing across the gap");
+        TEST_ASSERT_EQ(boot_span_run_of(conv, 4, 2).bytes, 0x80000ULL, "the same run from the other piece");
+        TEST_ASSERT_EQ(boot_span_pick(conv[0], 0x60000ULL, (void *)0, 0), 0ULL, "one piece alone is too small");
+        TEST_ASSERT_EQ(boot_span_pick(run, 0x60000ULL, (void *)0, 0), 0x2020000ULL, "the joined run fits it");
+        TEST_ASSERT_EQ(boot_span_run_of(conv, 4, 1).bytes, 0x1000ULL, "an isolated piece is itself");
+    }
+
+    /* The loader's window: up to, never into, KPTI's trampoline page. */
+    const struct boot_span last = { MM_KERNEL_IMAGE_LOAD_SIZE - 0x1000, 0x1000 };
+    const struct boot_span tramp = { MM_KERNEL_IMAGE_LOAD_SIZE, 0x1000 };
+    TEST_ASSERT_EQ(boot_span_within(last, MM_KERNEL_PHYS_BASE, MM_KERNEL_IMAGE_LOAD_SIZE), 1,
+                   "the last page below the trampoline is loadable");
+    TEST_ASSERT_EQ(boot_span_within(tramp, MM_KERNEL_PHYS_BASE, MM_KERNEL_IMAGE_LOAD_SIZE), 0,
+                   "the trampoline page is not");
+}
+
+/* The loader takes kernel_main only as a function defined at the ELF entry in
+ * an executable section that holds it. */
+static void test_kernel_entry_symbol(void)
+{
+    const unsigned long long text = 0xffffffff82000000ULL, sz = 0x3c6111, ent = text + 0x1000;
+
+    TEST_ASSERT_EQ(elf_entry_symbol_ok(0x12, ent, ent, 1, 20, 0x6, text, sz), 1, "a global function in .text");
+    TEST_ASSERT_EQ(elf_entry_symbol_ok(0x11, ent, ent, 1, 20, 0x6, text, sz), 0, "an object symbol");
+    TEST_ASSERT_EQ(elf_entry_symbol_ok(0x02, ent, ent, 1, 20, 0x6, text, sz), 0, "a file-local function");
+    TEST_ASSERT_EQ(elf_entry_symbol_ok(0x22, ent, ent, 1, 20, 0x6, text, sz), 0, "a weak function");
+    TEST_ASSERT_EQ(elf_entry_symbol_ok(0x12, ent + 16, ent, 1, 20, 0x6, text, sz), 0, "a stale address");
+    TEST_ASSERT_EQ(elf_entry_symbol_ok(0x12, ent, ent, 0, 20, 0x6, text, sz), 0, "an undefined symbol");
+    TEST_ASSERT_EQ(elf_entry_symbol_ok(0x12, ent, ent, 0xfff1, 0xffff, 0x6, text, sz), 0, "an absolute symbol");
+    TEST_ASSERT_EQ(elf_entry_symbol_ok(0x12, ent, ent, 20, 20, 0x6, text, sz), 0, "a section past e_shnum");
+    TEST_ASSERT_EQ(elf_entry_symbol_ok(0x12, ent, ent, 1, 20, 0x2, text, sz), 0, "a non-executable section");
+    TEST_ASSERT_EQ(elf_entry_symbol_ok(0x12, text + sz, text + sz, 1, 20, 0x6, text, sz), 0,
+                   "an address past its section");
+}
+
+/* The walk judges every kernel_main: a file-local one at another address,
+ * listed first, does not hide the defined entry after it. */
+static void test_kernel_entry_walk(void)
+{
+    static const char strtab[] = "\0kernel_main\0kernel_mainx\0";
+    const unsigned long long text = 0xffffffff82000000ULL, ent = text + 0x1000;
+    struct elf_entry_shdr sh[2];
+    struct elf_entry_sym sym[3];
+
+    memset(sh, 0, sizeof(sh));
+    memset(sym, 0, sizeof(sym));
+    sh[1].sh_flags = 0x6;
+    sh[1].sh_addr = text;
+    sh[1].sh_size = 0x10000;
+    sym[0].st_name = 1;  sym[0].st_info = 0x02; sym[0].st_shndx = 1; sym[0].st_value = text + 0x40;
+    sym[1].st_name = 13; sym[1].st_info = 0x12; sym[1].st_shndx = 1; sym[1].st_value = ent;
+    sym[2].st_name = 1;  sym[2].st_info = 0x12; sym[2].st_shndx = 1; sym[2].st_value = ent;
+    TEST_ASSERT_EQ(elf_entry_find(sym, 3, strtab, sizeof(strtab), sh, 2, ent), ent,
+                   "a local kernel_main first does not hide the entry");
+    TEST_ASSERT_EQ(elf_entry_find(sym, 2, strtab, sizeof(strtab), sh, 2, ent), 0,
+                   "a longer name is not kernel_main");
+    /* The inverse: a stale e_entry naming the local one, the global elsewhere. */
+    sym[0].st_value = ent;
+    sym[2].st_value = text + 0x2000;
+    TEST_ASSERT_EQ(elf_entry_find(sym, 3, strtab, sizeof(strtab), sh, 2, ent), 0,
+                   "a file-local kernel_main at the entry is refused");
+    sym[0].st_value = text + 0x40;
+    sym[2].st_value = ent;
+    TEST_ASSERT_EQ(elf_entry_find(sym, 3, strtab, 12, sh, 2, ent), 0,
+                   "a name without its NUL inside the table is not read");
 }
 
 static void test_uki_cmdline_rejects_initrd_token(void)
@@ -1757,6 +1862,10 @@ void test_register_uefi_boot(void)
                             test_kernel_buffer_span, TEST_CAT_BOOT);
     test_suite_register_cat("UEFI: kernel segment order",
                             test_kernel_segment_order, TEST_CAT_BOOT);
+    test_suite_register_cat("UEFI: kernel entry symbol",
+                            test_kernel_entry_symbol, TEST_CAT_BOOT);
+    test_suite_register_cat("UEFI: kernel entry walk",
+                            test_kernel_entry_walk, TEST_CAT_BOOT);
     test_suite_register_cat("UEFI: kernel entry span",
                             test_kernel_entry_span, TEST_CAT_BOOT);
     test_suite_register_cat("UEFI: kernel memory claim spans",

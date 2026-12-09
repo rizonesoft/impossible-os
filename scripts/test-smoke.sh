@@ -189,6 +189,10 @@ BOOT_REQUIRED_STRING_SIGNALS=(
     "IST stacks:"
     "Verify: NX enabled"
 )
+# Every CPU QEMU was given came online: a leg that boots on fewer than it was
+# asked for (an AP lost in the higher-half handoff, the higher-half relocation) must not
+# pass on the BSP alone. The kernel logs "<live> of <present> CPUs online".
+BOOT_REQUIRED_STRING_SIGNALS+=("smp: ${SMOKE_SMP:-2} of ${SMOKE_SMP:-2} CPUs online")
 
 # Fallback layer: legacy string-pattern list kept in place until POST16 path
 # is proven across all four validation platforms. Logs residual diagnostics
@@ -1030,6 +1034,14 @@ esac
 # direct map is wrong at the frame the loader checks: it must halt on that check
 # and never enter the kernel. The shipped loader holds none of that code.
 HHDM_WRONG="${SMOKE_HHDM_WRONG:-0}"
+# SMOKE_PLACE_RETRY=1 boots a loader built with BL_TEST_PLACE_REJECT_FIRST,
+# which treats the firmware's low runs as inside an exclusion and the kernel
+# stack's bulk request as a capacity failure: both must be placed from the
+# memory map, and the boot must go on normally.
+PLACE_RETRY="${SMOKE_PLACE_RETRY:-0}"
+if [ "$HHDM_WRONG" = "1" ] && [ "$PLACE_RETRY" = "1" ]; then
+    echo -e "${RED}SMOKE TEST FAILED: SMOKE_HHDM_WRONG and SMOKE_PLACE_RETRY each build their own loader${NC}"; exit 1
+fi
 if { [ -n "$CT_MODE" ] || [ "$CRASH_TEST" = double-cut ]; } && [ "${SMOKE_SMP:-2}" -lt 2 ]; then
     echo -e "${RED}SMOKE TEST FAILED: SMOKE_CRASH_TEST=$CRASH_TEST needs SMOKE_SMP >= 2 (got: ${SMOKE_SMP})${NC}"; exit 1
 fi
@@ -1049,7 +1061,7 @@ if [ "$LOWRES" = "1" ]; then FORCE_MODE="$LOWRES_MODE"; EXPECT_TIER="compact"; f
 # untouched image using evidence from a boot of different bytes.
 IMAGE_MODIFIED=0
 [ "$KEEP_DISK" = "1" ] && IMAGE_MODIFIED=1
-if [ "$CORRUPT_STORE" = "1" ] || [ "$VALID_STORE" = "1" ] || [ "$SHADOW_STORE" != "0" ] || [ -n "$FORCE_MODE" ] || [ "$ERROR_SCREEN" = "1" ] || [ "$EBS_FAIL" = "1" ] || [ -n "$UKI_MODE" ] || [ -n "$DEGRADE" ] || [ -n "$CRASH_TEST" ] || [ "$HHDM_WRONG" = "1" ]; then
+if [ "$CORRUPT_STORE" = "1" ] || [ "$VALID_STORE" = "1" ] || [ "$SHADOW_STORE" != "0" ] || [ -n "$FORCE_MODE" ] || [ "$ERROR_SCREEN" = "1" ] || [ "$EBS_FAIL" = "1" ] || [ -n "$UKI_MODE" ] || [ -n "$DEGRADE" ] || [ -n "$CRASH_TEST" ] || [ "$HHDM_WRONG" = "1" ] || [ "$PLACE_RETRY" = "1" ]; then
     if ! command -v mcopy >/dev/null 2>&1; then
         echo -e "${RED}SMOKE TEST FAILED: image fixtures need mtools (mcopy)${NC}"
         exit 1
@@ -1177,8 +1189,9 @@ if [ -n "$FORCE_MODE" ] || [ "$ERROR_SCREEN" = "1" ] || [ "$EBS_FAIL" = "1" ] ||
     echo -e "  ${DIM}boot.conf fixture: $(tr '\n' ' ' < "$CONF_FIXTURE" | tail -c 60)${NC}"
 fi
 
-if [ "$HHDM_WRONG" = "1" ]; then
+if [ "$HHDM_WRONG" = "1" ] || [ "$PLACE_RETRY" = "1" ]; then
     HW_FLAG=-DBL_TEST_HHDM_WRONG_ALIAS
+    [ "$PLACE_RETRY" = "1" ] && HW_FLAG=-DBL_TEST_PLACE_REJECT_FIRST
     # Built from a source-only copy (no object of the real build can be reused)
     # into a private OUTDIR, so the loader every image is made from is never
     # written; its digest is compared to make sure.
@@ -1208,6 +1221,12 @@ PYEOF
          > "$BUILD/hhdm-wrong-build.log" 2>&1 \
         && mcopy -i "$DISK@@$EFI_OFFSET" -o "$HW_DIR/out/BOOTX64.EFI" ::EFI/BOOT/BOOTX64.EFI \
         && mcopy -i "$DISK@@$EFI_OFFSET" -o "$HW_DIR/kernel.exe" ::boot/kernel.exe || hw_ok=0
+    # The placement-retry leg boots to the end, so the self-measurement oracle
+    # needs the loader it actually staged, not the shipped one.
+    PLACE_RETRY_LOADER="$BUILD/place-retry-BOOTX64.EFI"
+    if [ "$PLACE_RETRY" = "1" ] && [ "$hw_ok" = "1" ]; then
+        cp "$HW_DIR/out/BOOTX64.EFI" "$PLACE_RETRY_LOADER" || hw_ok=0
+    fi
     rm -rf "$HW_DIR"
     if [ "$hw_ok" != "1" ]; then
         echo -e "${RED}SMOKE TEST FAILED: the $HW_FLAG loader was not built or staged (build/hhdm-wrong-build.log)${NC}"; exit 1
@@ -1364,6 +1383,12 @@ if [ "$HHDM_WRONG" = "1" ]; then
     FAIL_PATTERNS=("[BOOT] HHDM: direct map verified" "[PHASE0]" "BOOT FATAL" "KERNEL PANIC")
 else
     FAIL_PATTERNS+=("$HW_FAIL_LINE")
+fi
+# The placement-retry leg boots normally AND shows the loader asked again.
+if [ "$PLACE_RETRY" = "1" ]; then
+    PASS_PATTERNS_ALL+=("inside an exclusion; choosing from the memory map")
+    PASS_PATTERNS_ALL+=("no single firmware run; choosing from the memory map")
+    FAIL_PATTERNS+=("[FAIL] Low memory:")
 fi
 # A valid store boots a tracked entry, and the kernel marks it good only once
 # the boot is accepted, a moment after the prompt. Wait for that mark rather
@@ -2095,6 +2120,10 @@ else
     LOADER_FILE="$BUILD/tools/BOOTX64.EFI"
     if [ -f "$SMOKE_MOK_KEY" ] && [ -f "$BUILD/tools/BOOTX64.signed.efi" ]; then
         LOADER_FILE="$BUILD/tools/BOOTX64.signed.efi"
+    fi
+    # The placement-retry leg launched its control loader.
+    if [ "$PLACE_RETRY" = "1" ]; then
+        LOADER_FILE="$PLACE_RETRY_LOADER"
     fi
     # A UKI leg launched the fixture UKI, not the staged loader.
     if [ -n "$UKI_MODE" ]; then

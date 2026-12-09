@@ -16,69 +16,92 @@
  * ============================================================================ */
 
 #include "kernel/drivers/ahci_internal.h"
+#include "kernel/timer.h"
 
 /* ---- ATAPI command timeout for optical devices ---- */
-#define ATAPI_TIMEOUT_US   30000000  /* 30 seconds for optical spin-up */
-#define ATAPI_TIMEOUT_MS   30000     /* 30 seconds for event-based wait */
+#define ATAPI_TIMEOUT_MS     30000u     /* 30 seconds for optical spin-up */
+#define ATAPI_WAIT_STEP_MS   100u       /* one sleep between slot checks */
+#define ATAPI_POLL_READS     30000000u  /* the polling budget (no events, or a panic) */
 
-/* ---- Issue command with ATAPI-specific longer timeout ---- */
+/* ---- Issue command with ATAPI-specific longer timeout ----
+ * Completion is the slot's PxCI bit clearing, observed: a port event is only a
+ * wakeup (the ISR signals it for link changes too, and a stale signal may be
+ * pending), so the slot is rechecked after every one against one deadline. A
+ * command still running at the deadline has its engine stopped before the
+ * caller gets its buffer back. */
+int atapi_wait_slot(struct ahci_port *p, int slot, uint32_t timeout_ms)
+{
+    uint32_t n;
+    int st;
+
+    /* Under a panic, poll: event_wait_timeout reads uptime_ns(), which stops
+     * with the timer interrupts, and the event lock may be held by a parked
+     * CPU. */
+    if (use_events && !panic_in_progress()) {
+        uint64_t deadline = uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
+
+        for (;;) {
+            st = ahci_slot_state(p, slot);
+            if (st != AHCI_POLL_TIMEOUT || uptime_ns() >= deadline)
+                return st;
+            event_wait_timeout(&p->completion, ATAPI_WAIT_STEP_MS);
+        }
+    }
+    for (n = 0; n < ATAPI_POLL_READS; n++) {
+        st = ahci_slot_state(p, slot);
+        if (st != AHCI_POLL_TIMEOUT)
+            return st;
+    }
+    return AHCI_POLL_TIMEOUT;
+}
+
+/* Issue an armed slot and wait for it. Returns only once the slot is done,
+ * or its engine is stopped (a task-file error: AHCI 1.3.1 section 6.2.2.1
+ * non-queued recovery, which keeps the drive's sense data), or the device is
+ * reset (a timeout or a stuck engine): the buffer is the caller's again on
+ * every return. */
 static int port_issue_cmd_atapi(struct ahci_port *p, int slot)
 {
     volatile uint8_t *pregs = p->regs;
-    uint32_t tfd;
-    int result = 0;
+    uint32_t reset_gen = ahci_hba_reset_generation();
+    int st;
 
-    /* Issue the command */
-    port_write(pregs, AHCI_PxCI, 1U << slot);
-
-    if (use_events) {
-        int signalled = event_wait_timeout(&p->completion, ATAPI_TIMEOUT_MS);
-        if (!signalled) {
-            klog(LOG_WARN, "ahci",
-                 "Port %u: ATAPI command timeout (%u ms)",
-                 (uint64_t)p->port_num, (uint64_t)ATAPI_TIMEOUT_MS);
-            result = -1;
-        }
-    } else {
-        /* Polling mode -- optical drives need up to 30s for spin-up */
-        uint32_t timeout = ATAPI_TIMEOUT_US;
-        while (timeout--) {
-            uint32_t ci = port_read(pregs, AHCI_PxCI);
-            if (!(ci & (1U << slot)))
-                break;
-            tfd = port_read(pregs, AHCI_PxTFD);
-            if (tfd & AHCI_PxTFD_ERR) {
-                result = -1;
-                break;
-            }
-        }
-        if (timeout == 0 && result == 0) {
-            klog(LOG_WARN, "ahci",
-                 "Port %u: ATAPI command timeout (poll, %u us)",
-                 (uint64_t)p->port_num, (uint64_t)ATAPI_TIMEOUT_US);
-            result = -1;
-        }
-        port_write(pregs, AHCI_PxIS, port_read(pregs, AHCI_PxIS));
-    }
-
-    /* Check final Task File Data for errors */
-    tfd = port_read(pregs, AHCI_PxTFD);
-    if (tfd & AHCI_PxTFD_ERR) {
-        klog(LOG_DEBUG, "ahci",
-             "Port %u: ATAPI TFD error 0x%x",
-             (uint64_t)p->port_num, (uint64_t)tfd);
-        result = -1;
-    }
-
-    /* Attempt CLO reset on failure (no retry -- ATAPI errors need REQUEST SENSE) */
-    if (result != 0) {
+    if (__atomic_load_n(&p->retired, __ATOMIC_ACQUIRE) || ahci_reset_voids_cmd(reset_gen, reset_gen)) {
         p->errors.cmd_failures++;
-        tfd = port_read(pregs, AHCI_PxTFD);
-        if (tfd & (AHCI_PxTFD_BSY | AHCI_PxTFD_DRQ))
-            port_clo_reset(p);
+        return ATAPI_ERR_NOT_ISSUED;   /* retired, or reset under a panic */
     }
+    ahci_slot_arm(p);
+    port_write(pregs, AHCI_PxCI, 1U << slot);
+    st = atapi_wait_slot(p, slot, ATAPI_TIMEOUT_MS);
+    if (!use_events || panic_in_progress())
+        port_write(pregs, AHCI_PxIS, port_read(pregs, AHCI_PxIS));
 
-    return result;
+    if (st == AHCI_POLL_DONE) {
+        /* An HBA reset during the command cleared PxCI: that is not completion. */
+        if (ahci_reset_voids_cmd(reset_gen, ahci_hba_reset_generation())) {
+            p->errors.cmd_failures++;
+            return -1;
+        }
+        return 0;
+    }
+    p->errors.cmd_failures++;
+    if (st == AHCI_POLL_TIMEOUT) {
+        klog(LOG_WARN, "ahci", "Port %u: ATAPI command timeout (%u ms)",
+             (uint64_t)p->port_num, (uint64_t)ATAPI_TIMEOUT_MS);
+        ahci_reclaim_slot(p);
+        return -1;
+    }
+    klog(LOG_DEBUG, "ahci", "Port %u: ATAPI task-file error, TFD 0x%x",
+         (uint64_t)p->port_num, (uint64_t)port_read(pregs, AHCI_PxTFD));
+    if (!port_stop_cmd(pregs) ||
+        (port_read(pregs, AHCI_PxTFD) & (AHCI_PxTFD_BSY | AHCI_PxTFD_DRQ))) {
+        ahci_reclaim_slot(p);
+        return -1;
+    }
+    port_write(pregs, AHCI_PxSERR, port_read(pregs, AHCI_PxSERR));
+    port_write(pregs, AHCI_PxIS, port_read(pregs, AHCI_PxIS));
+    port_start_cmd(pregs);
+    return -1;
 }
 
 /* ---- ATAPI: Build PRDT for DMA transfer ----
@@ -91,11 +114,20 @@ static int port_issue_cmd_atapi(struct ahci_port *p, int slot)
  * Returns number of PRDT entries built, or -1 on error.
  */
 static int atapi_build_prdt(struct ahci_cmd_tbl *tbl, void *buffer,
-                            uint32_t buf_len)
+                            uint32_t buf_len, int dev_writes)
 {
     uint32_t remaining = buf_len;
-    uintptr_t phys_addr = (uintptr_t)buffer;
+    /* The whole buffer, once: the 64 KiB rule is physical, and the walk below
+     * steps through it as one contiguous bus range, each PRD encoded from the
+     * same translation. */
+    uint64_t phys_addr = mm_virt_to_dma_span_dir(buffer, buf_len, dev_writes);
     int entry = 0;
+
+    if (phys_addr == MM_DMA_INVALID) {
+        klog(LOG_ERROR, "ahci", "ATAPI buffer %p (%u bytes) has no bus address",
+             buffer, (uint64_t)buf_len);
+        return -1;
+    }
 
     while (remaining > 0 && entry < AHCI_MAX_PRDT) {
         uint32_t chunk = remaining;
@@ -111,10 +143,8 @@ static int atapi_build_prdt(struct ahci_cmd_tbl *tbl, void *buffer,
             chunk = 0xFFFE;
 
         /* DBC is byte count minus 1 (0-based), must be odd for word alignment */
-        tbl->prdt[entry].dba  = (uint32_t)(phys_addr & 0xFFFFFFFF);
-        tbl->prdt[entry].dbau = 0;  /* 32-bit addresses only */
-        tbl->prdt[entry].reserved = 0;
-        tbl->prdt[entry].dbc  = chunk - 1;
+        if (ahci_prdt_set_bus(&tbl->prdt[entry], phys_addr, chunk) != 0)
+            return -1;
 
         remaining -= chunk;
         phys_addr += chunk;
@@ -156,7 +186,7 @@ static int atapi_build_prdt(struct ahci_cmd_tbl *tbl, void *buffer,
  *   buf_len   -- buffer size in bytes
  *   direction -- 0 = read (device->host), 1 = write (host->device)
  */
-static int atapi_packet_cmd(struct ahci_port *p, const uint8_t *cdb,
+static int atapi_packet_issue(struct ahci_port *p, const uint8_t *cdb,
                             uint32_t cdb_len, void *buffer, uint32_t buf_len,
                             int direction)
 {
@@ -168,7 +198,7 @@ static int atapi_packet_cmd(struct ahci_port *p, const uint8_t *cdb,
     uint32_t i;
 
     slot = port_find_slot(p->regs);
-    if (slot < 0) return -1;
+    if (slot < 0) return ATAPI_ERR_NOT_ISSUED;
 
     hdr = &p->cmdlist[slot];
     tbl = p->cmdtbl[slot];
@@ -200,8 +230,8 @@ static int atapi_packet_cmd(struct ahci_port *p, const uint8_t *cdb,
 
     /* Build PRDT for DMA data transfer */
     if (buffer && buf_len > 0) {
-        int prdt_count = atapi_build_prdt(tbl, buffer, buf_len);
-        if (prdt_count < 0) return -1;
+        int prdt_count = atapi_build_prdt(tbl, buffer, buf_len, direction == 0);
+        if (prdt_count < 0) return ATAPI_ERR_NOT_ISSUED;
         hdr->prdtl = (uint16_t)prdt_count;
     } else {
         hdr->prdtl = 0;
@@ -218,6 +248,21 @@ static int atapi_packet_cmd(struct ahci_port *p, const uint8_t *cdb,
     hdr->prdbc = 0;
 
     return port_issue_cmd_atapi(p, slot);
+}
+
+/* One packet command. A drive failure is classified by REQUEST SENSE straight
+ * after it; a local refusal is not sent to the drive at all. Returns 0 or a
+ * negative ATAPI_ERR_*. Serialising submitters on a port is the block-storage
+ * hardening roadmap's per-port submission ownership. */
+static int atapi_packet_cmd(struct ahci_port *p, const uint8_t *cdb,
+                            uint32_t cdb_len, void *buffer, uint32_t buf_len,
+                            int direction)
+{
+    int rc = atapi_packet_issue(p, cdb, cdb_len, buffer, buf_len, direction);
+
+    if (rc != 0)
+        rc = atapi_failure_rc(rc, rc == ATAPI_ERR_NOT_ISSUED ? 0 : atapi_request_sense(p));
+    return rc;
 }
 
 /* ---- ATAPI: DMA command with contiguous physical buffer ----
@@ -398,7 +443,7 @@ int atapi_request_sense(struct ahci_port *p)
     cdb[0] = SCSI_REQUEST_SENSE;
     cdb[4] = 18;                          /* Allocation length */
 
-    if (atapi_packet_cmd(p, cdb, 6, sense, 18, 0) != 0) {
+    if (atapi_packet_issue(p, cdb, 6, sense, 18, 0) != 0) {
         kfree(sense);
         return ATAPI_ERR_SENSE_FAIL;
     }
@@ -465,7 +510,7 @@ int atapi_test_unit_ready(struct ahci_port *p)
             return ATAPI_OK;    /* Device is ready */
 
         /* Command failed -- get sense data for error classification */
-        sense_rc = atapi_request_sense(p);
+        sense_rc = rc;
 
         if (sense_rc == ATAPI_ERR_BECOMING) {
             /* Drive is spinning up -- wait 500ms and retry */
@@ -511,8 +556,9 @@ int atapi_inquiry(struct ahci_port *p)
     cdb[0] = SCSI_INQUIRY;
     cdb[4] = 36;                /* Allocation length */
 
-    if (atapi_packet_cmd(p, cdb, 6, resp, 36, 0) != 0) {
-        int sense_rc = atapi_request_sense(p);
+    int inq_rc = atapi_packet_cmd(p, cdb, 6, resp, 36, 0);
+    if (inq_rc != 0) {
+        int sense_rc = inq_rc;
         kfree(resp);
         return sense_rc < 0 ? sense_rc : -1;
     }
@@ -671,8 +717,9 @@ int atapi_get_configuration(struct ahci_port *p)
     cdb[7] = (uint8_t)((512 >> 8) & 0xFF);  /* Allocation length high */
     cdb[8] = (uint8_t)(512 & 0xFF);          /* Allocation length low */
 
-    if (atapi_packet_cmd(p, cdb, 10, resp, 512, 0) != 0) {
-        int sense_rc = atapi_request_sense(p);
+    int cfg_rc = atapi_packet_cmd(p, cdb, 10, resp, 512, 0);
+    if (cfg_rc != 0) {
+        int sense_rc = cfg_rc;
         kfree(resp);
         return sense_rc < 0 ? sense_rc : -1;
     }
@@ -754,6 +801,7 @@ int atapi_get_configuration(struct ahci_port *p)
 /* ---- ATAPI: IDENTIFY PACKET DEVICE ---- */
 int atapi_do_identify(struct ahci_port *p)
 {
+    int rc;
     int slot;
     struct ahci_cmd_header *hdr;
     struct ahci_cmd_tbl *tbl;
@@ -766,7 +814,10 @@ int atapi_do_identify(struct ahci_port *p)
     ahci_memset(ident_buf, 0, 512);
 
     slot = port_find_slot(p->regs);
-    if (slot < 0) { return -1; }
+    if (slot < 0) {
+        kfree(ident_buf);
+        return -1;
+    }
 
     hdr = &p->cmdlist[slot];
     tbl = p->cmdtbl[slot];
@@ -778,15 +829,20 @@ int atapi_do_identify(struct ahci_port *p)
     fis->command  = ATA_CMD_IDENTIFY_PACKET;
     fis->device   = 0;
 
-    tbl->prdt[0].dba  = (uint32_t)(uintptr_t)ident_buf;
-    tbl->prdt[0].dbau = 0;
-    tbl->prdt[0].dbc  = 512 - 1;
+    if (ahci_prdt_set(&tbl->prdt[0], ident_buf, 512, 1) != 0) {
+        kfree(ident_buf);
+        return -1;
+    }
 
     hdr->flags = (sizeof(struct fis_reg_h2d) / 4) & 0x1F;
     hdr->prdtl = 1;
     hdr->prdbc = 0;
 
-    if (port_issue_cmd(p, slot) != 0) {
+    rc = port_issue_cmd(p, slot);
+    if (rc != 0) {
+        /* port_issue_cmd returns only once the slot is done or reclaimed
+         * (ahci_reclaim_slot), so the buffer is no longer the device's. */
+        kfree(ident_buf);
         return -1;
     }
 
@@ -911,6 +967,7 @@ int atapi_do_identify(struct ahci_port *p)
              type_name, (uint64_t)p->atapi_packet_size, dma_name);
     }
 
+    kfree(ident_buf);
     return 0;
 }
 
@@ -934,9 +991,10 @@ int atapi_read_capacity(struct ahci_port *p)
 
     cdb[0] = SCSI_READ_CAPACITY;
 
-    if (atapi_packet_cmd(p, cdb, 10, resp, 8, 0) != 0) {
-        /* Command failed -- issue REQUEST SENSE for details */
-        int sense_err = atapi_request_sense(p);
+    int cap_rc = atapi_packet_cmd(p, cdb, 10, resp, 8, 0);
+    if (cap_rc != 0) {
+        /* Command failed: classify it (REQUEST SENSE when it was issued) */
+        int sense_err = cap_rc;
         kfree(resp);
         if (sense_err == ATAPI_ERR_NOMEDIUM)
             klog(LOG_DEBUG, "ahci",
@@ -1010,10 +1068,8 @@ int atapi_do_read(struct ahci_port *p, uint64_t lba, uint32_t count,
     cdb[8] = (uint8_t)(count & 0xFF);
 
     rc = atapi_packet_cmd(p, cdb, 10, buffer, byte_count, 0);
-    if (rc != 0) {
-        /* Command failed -- issue REQUEST SENSE for error classification */
-        return atapi_request_sense(p);
-    }
+    if (rc != 0)
+        return rc;   /* never 0: atapi_packet_cmd classified the failure */
 
     return 0;
 }
@@ -1060,7 +1116,7 @@ int atapi_do_read12(struct ahci_port *p, uint64_t lba, uint32_t count,
 
         rc = atapi_packet_cmd(p, cdb, 12, dst, byte_count, 0);
         if (rc != 0)
-            return atapi_request_sense(p);
+            return rc;
 
         remaining -= chunk;
         cur_lba   += chunk;

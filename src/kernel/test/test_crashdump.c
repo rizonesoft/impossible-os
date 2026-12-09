@@ -260,12 +260,27 @@ static void test_kernel_module_base_and_size(void)
 
 static void test_iterate_modules_snapshot(void)
 {
-    loaded_module_t buf[4];
-    uint32_t count = exec_iterate_modules(buf, 4);
+    extern char __kernel_start[];
+    /* Static: the whole registry is ~22 KiB, too large for a kernel stack;
+     * the boot suite runs on the BSP alone. */
+    static loaded_module_t buf[EXEC_MAX_MODULES];
+    uint32_t count = exec_iterate_modules(buf, EXEC_MAX_MODULES);
+    uint32_t i, kernel_at = count;
+
     TEST_ASSERT(count >= 1, "exec_iterate_modules returns >= 1");
-    /* First module should be kernel (lowest base address) */
-    TEST_ASSERT(buf[0].name[0] == 'k',
-                "First iterated module is kernel.exe");
+    /* The registry is ordered by base address (RIP lookup is a binary search
+     * over it). The kernel is linked in the top 2 GiB (the higher-half relocation), so
+     * it is no longer the lowest module; it is found by its base. */
+    for (i = 0; i < count; i++) {
+        if (i > 0)
+            TEST_ASSERT(buf[i - 1].base_address < buf[i].base_address,
+                        "iterated modules are in ascending base order");
+        if (buf[i].base_address == (uint64_t)(uintptr_t)__kernel_start)
+            kernel_at = i;
+    }
+    TEST_ASSERT(kernel_at < count, "the snapshot holds the kernel at its linked base");
+    if (kernel_at < count)
+        TEST_ASSERT(buf[kernel_at].name[0] == 'k', "that module is kernel.exe");
 }
 
 static void test_iterate_modules_lockless(void)

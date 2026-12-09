@@ -4464,6 +4464,12 @@ cleanup() {
     # One reap implementation, shared with utest_finalize_record: this handler
     # and the marker must never disagree about whether the VM is gone.
     utest_reap_qemu
+    # TEST_LOG_COPY: copy this run's serial log out while the image lock is
+    # still held, so a caller reads its own boot's log and never a later
+    # run's (scripts/test-dma-proof.sh). A failed copy fails the run.
+    if [ -n "${TEST_LOG_COPY:-}" ] && [ -f "$TEST_LOG" ]; then
+        cp "$TEST_LOG" "$TEST_LOG_COPY" || { [ "$ec" -eq 0 ] && ec=1; }
+    fi
     # A failed restore fails the run: the image would boot the next run armed.
     boot_conf_restore "$PROJECT" || { [ "$ec" -eq 0 ] && ec=1; }
     # The suite receipt is published only after the restore, and only by a run still green then: a run
@@ -4550,6 +4556,12 @@ QEMU_ARGV=("$QEMU_BIN"
     -device virtio-tablet-pci
     -rtc base=localtime
     -no-reboot)
+# TEST_QEMU_EXTRA: more QEMU arguments, split on whitespace and appended to the
+# launch. scripts/test-dma-proof.sh attaches its proof devices through it.
+if [ -n "${TEST_QEMU_EXTRA:-}" ]; then
+    read -r -a _test_qemu_extra <<< "$TEST_QEMU_EXTRA"
+    QEMU_ARGV+=("${_test_qemu_extra[@]}")
+fi
 
 # pdeathsig.py EXECS the real QEMU, so the pid `$!` reports is QEMU's own and the
 # reap path, the poll's `kill -0`, and the closed lock descriptor all behave
@@ -4883,6 +4895,18 @@ while [ "$(mono_now)" -lt "$POLL_DEADLINE" ]; do
         break
     fi
 done
+
+# TEST_LINGER_FOR: an extended regex the boot must still log after the suite
+# finished (a device that starts after the tests, which scripts/
+# test-dma-proof.sh watches). The guest keeps running until the line appears
+# or TEST_LINGER_SECS (default 20) pass; the caller judges whether it came.
+if [ "$FOUND" -eq 1 ] && [ -n "${TEST_LINGER_FOR:-}" ]; then
+    LINGER_END=$(( $(mono_now) + ${TEST_LINGER_SECS:-20} ))
+    while [ "$(mono_now)" -lt "$LINGER_END" ] && kill -0 "$QEMU_PID" 2>/dev/null; do
+        grep -qaE "$TEST_LINGER_FOR" "$TEST_LOG" 2>/dev/null && break
+        sleep 1
+    done
+fi
 
 # --- Step 4: Cleanup trap (installed above) handles QEMU kill + boot.conf reset ---
 

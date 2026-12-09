@@ -34,10 +34,14 @@ struct boot_info;  /* full definition in kernel/boot_info.h */
 /* Validated view of the published run. All-zero when no valid stack was
  * published; `valid` is the only field a caller may branch on. */
 struct boot_stack_info {
-    uint64_t base;        /* page-aligned physical/identity base of the run */
+    uint64_t base;        /* page-aligned PHYSICAL base of the run (frames, PMM) */
     uint64_t size;        /* total bytes including the guard */
     uint64_t guard_size;  /* bytes at the base the stack never uses */
     int      valid;       /* non-zero once the handoff passed validation */
+    uint64_t va;          /* the base the kernel RUNS the run at: its direct-map
+                           * alias (the loader enters the high kernel there,
+                           * the higher-half relocation). RSP, scans and the guard use
+                           * this; frame and overlap checks use base. */
 };
 
 /* Why a published run was refused. Ordered so the FIRST failing check wins,

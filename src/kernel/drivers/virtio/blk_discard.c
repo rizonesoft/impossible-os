@@ -15,8 +15,13 @@ static int virtio_blk_do_discard_held(uint16_t qi, uint64_t sector, uint32_t num
     uint32_t timeout;
     uint64_t rflags;
     uint64_t submit_tsc = rdtsc_read();  /* Latency telemetry */
+    uint64_t req_bus, seg_bus, st_bus;
 
     if (!blk_initialized)
+        return -1;
+    /* Every piece translated before a descriptor is taken. */
+    if (!vblk_dma(&req, sizeof(req), 0, &req_bus) || !vblk_dma(&seg, sizeof(seg), 0, &seg_bus) ||
+        !vblk_dma(&status_byte, 1, 1, &st_bus))
         return -1;
 
     /* Build request header -- sector field is ignored for discard */
@@ -32,24 +37,27 @@ static int virtio_blk_do_discard_held(uint16_t qi, uint64_t sector, uint32_t num
     /* Allocate descriptors and build chain */
     if (has_indirect) {
         struct virtq_desc indirect[3];
+        uint64_t tbl_bus;
         int di;
 
         if (blk_vqs[qi].num_free < 1) {
             klog(LOG_DEBUG, "virtio", "No free descriptor for indirect discard");
             return -1;
         }
+        if (!vblk_dma(indirect, sizeof(indirect), 0, &tbl_bus))
+            return -1;
 
-        indirect[0].addr  = (uint64_t)(uintptr_t)&req;
+        indirect[0].addr  = req_bus;
         indirect[0].len   = sizeof(struct virtio_blk_req);
         indirect[0].flags = VIRTQ_DESC_F_NEXT;
         indirect[0].next  = 1;
 
-        indirect[1].addr  = (uint64_t)(uintptr_t)&seg;
+        indirect[1].addr  = seg_bus;
         indirect[1].len   = sizeof(struct virtio_blk_discard_write_zeroes);
         indirect[1].flags = VIRTQ_DESC_F_NEXT;  /* Device-readable */
         indirect[1].next  = 2;
 
-        indirect[2].addr  = (uint64_t)(uintptr_t)&status_byte;
+        indirect[2].addr  = st_bus;
         indirect[2].len   = 1;
         indirect[2].flags = VIRTQ_DESC_F_WRITE;
         indirect[2].next  = 0;
@@ -58,7 +66,7 @@ static int virtio_blk_do_discard_held(uint16_t qi, uint64_t sector, uint32_t num
         blk_vqs[qi].free_head = blk_vqs[qi].desc[d0].next;
         blk_vqs[qi].num_free--;
 
-        blk_vqs[qi].desc[d0].addr  = (uint64_t)(uintptr_t)indirect;
+        blk_vqs[qi].desc[d0].addr  = tbl_bus;
         blk_vqs[qi].desc[d0].len   = 3 * 16;
         blk_vqs[qi].desc[d0].flags = VIRTQ_DESC_F_INDIRECT;
         blk_vqs[qi].desc[d0].next  = 0;
@@ -127,7 +135,7 @@ static int virtio_blk_do_discard_held(uint16_t qi, uint64_t sector, uint32_t num
     blk_vqs[qi].free_head = blk_vqs[qi].desc[d0].next;
     blk_vqs[qi].num_free--;
 
-    blk_vqs[qi].desc[d0].addr  = (uint64_t)(uintptr_t)&req;
+    blk_vqs[qi].desc[d0].addr  = req_bus;
     blk_vqs[qi].desc[d0].len   = sizeof(struct virtio_blk_req);
     blk_vqs[qi].desc[d0].flags = VIRTQ_DESC_F_NEXT;
 
@@ -138,7 +146,7 @@ static int virtio_blk_do_discard_held(uint16_t qi, uint64_t sector, uint32_t num
 
     blk_vqs[qi].desc[d0].next = (uint16_t)d1;
 
-    blk_vqs[qi].desc[d1].addr  = (uint64_t)(uintptr_t)&seg;
+    blk_vqs[qi].desc[d1].addr  = seg_bus;
     blk_vqs[qi].desc[d1].len   = sizeof(struct virtio_blk_discard_write_zeroes);
     blk_vqs[qi].desc[d1].flags = VIRTQ_DESC_F_NEXT;  /* Device-readable: no F_WRITE */
 
@@ -149,7 +157,7 @@ static int virtio_blk_do_discard_held(uint16_t qi, uint64_t sector, uint32_t num
 
     blk_vqs[qi].desc[d1].next = (uint16_t)d2;
 
-    blk_vqs[qi].desc[d2].addr  = (uint64_t)(uintptr_t)&status_byte;
+    blk_vqs[qi].desc[d2].addr  = st_bus;
     blk_vqs[qi].desc[d2].len   = 1;
     blk_vqs[qi].desc[d2].flags = VIRTQ_DESC_F_WRITE;
     blk_vqs[qi].desc[d2].next  = 0;
@@ -290,8 +298,13 @@ static int virtio_blk_do_write_zeroes_held(uint16_t qi, uint64_t sector, uint32_
     uint32_t timeout;
     uint64_t rflags;
     uint64_t submit_tsc = rdtsc_read();  /* Latency telemetry */
+    uint64_t req_bus, seg_bus, st_bus;
 
     if (!blk_initialized)
+        return -1;
+    /* Every piece translated before a descriptor is taken. */
+    if (!vblk_dma(&req, sizeof(req), 0, &req_bus) || !vblk_dma(&seg, sizeof(seg), 0, &seg_bus) ||
+        !vblk_dma(&status_byte, 1, 1, &st_bus))
         return -1;
 
     /* Build request header -- sector field is ignored for write-zeroes */
@@ -307,24 +320,27 @@ static int virtio_blk_do_write_zeroes_held(uint16_t qi, uint64_t sector, uint32_
     /* Allocate descriptors and build chain */
     if (has_indirect) {
         struct virtq_desc indirect[3];
+        uint64_t tbl_bus;
         int di;
 
         if (blk_vqs[qi].num_free < 1) {
             klog(LOG_DEBUG, "virtio", "No free descriptor for indirect write-zeroes");
             return -1;
         }
+        if (!vblk_dma(indirect, sizeof(indirect), 0, &tbl_bus))
+            return -1;
 
-        indirect[0].addr  = (uint64_t)(uintptr_t)&req;
+        indirect[0].addr  = req_bus;
         indirect[0].len   = sizeof(struct virtio_blk_req);
         indirect[0].flags = VIRTQ_DESC_F_NEXT;
         indirect[0].next  = 1;
 
-        indirect[1].addr  = (uint64_t)(uintptr_t)&seg;
+        indirect[1].addr  = seg_bus;
         indirect[1].len   = sizeof(struct virtio_blk_discard_write_zeroes);
         indirect[1].flags = VIRTQ_DESC_F_NEXT;  /* Device-readable */
         indirect[1].next  = 2;
 
-        indirect[2].addr  = (uint64_t)(uintptr_t)&status_byte;
+        indirect[2].addr  = st_bus;
         indirect[2].len   = 1;
         indirect[2].flags = VIRTQ_DESC_F_WRITE;
         indirect[2].next  = 0;
@@ -333,7 +349,7 @@ static int virtio_blk_do_write_zeroes_held(uint16_t qi, uint64_t sector, uint32_
         blk_vqs[qi].free_head = blk_vqs[qi].desc[d0].next;
         blk_vqs[qi].num_free--;
 
-        blk_vqs[qi].desc[d0].addr  = (uint64_t)(uintptr_t)indirect;
+        blk_vqs[qi].desc[d0].addr  = tbl_bus;
         blk_vqs[qi].desc[d0].len   = 3 * 16;
         blk_vqs[qi].desc[d0].flags = VIRTQ_DESC_F_INDIRECT;
         blk_vqs[qi].desc[d0].next  = 0;
@@ -402,7 +418,7 @@ static int virtio_blk_do_write_zeroes_held(uint16_t qi, uint64_t sector, uint32_
     blk_vqs[qi].free_head = blk_vqs[qi].desc[d0].next;
     blk_vqs[qi].num_free--;
 
-    blk_vqs[qi].desc[d0].addr  = (uint64_t)(uintptr_t)&req;
+    blk_vqs[qi].desc[d0].addr  = req_bus;
     blk_vqs[qi].desc[d0].len   = sizeof(struct virtio_blk_req);
     blk_vqs[qi].desc[d0].flags = VIRTQ_DESC_F_NEXT;
 
@@ -413,7 +429,7 @@ static int virtio_blk_do_write_zeroes_held(uint16_t qi, uint64_t sector, uint32_
 
     blk_vqs[qi].desc[d0].next = (uint16_t)d1;
 
-    blk_vqs[qi].desc[d1].addr  = (uint64_t)(uintptr_t)&seg;
+    blk_vqs[qi].desc[d1].addr  = seg_bus;
     blk_vqs[qi].desc[d1].len   = sizeof(struct virtio_blk_discard_write_zeroes);
     blk_vqs[qi].desc[d1].flags = VIRTQ_DESC_F_NEXT;  /* Device-readable: no F_WRITE */
 
@@ -424,7 +440,7 @@ static int virtio_blk_do_write_zeroes_held(uint16_t qi, uint64_t sector, uint32_
 
     blk_vqs[qi].desc[d1].next = (uint16_t)d2;
 
-    blk_vqs[qi].desc[d2].addr  = (uint64_t)(uintptr_t)&status_byte;
+    blk_vqs[qi].desc[d2].addr  = st_bus;
     blk_vqs[qi].desc[d2].len   = 1;
     blk_vqs[qi].desc[d2].flags = VIRTQ_DESC_F_WRITE;
     blk_vqs[qi].desc[d2].next  = 0;
@@ -571,8 +587,13 @@ static int virtio_blk_do_secure_erase_held(uint16_t qi, uint64_t sector, uint32_
     uint32_t timeout;
     uint64_t rflags;
     uint64_t submit_tsc = rdtsc_read();
+    uint64_t req_bus, seg_bus, st_bus;
 
     if (!blk_initialized)
+        return -1;
+    /* Every piece translated before a descriptor is taken. */
+    if (!vblk_dma(&req, sizeof(req), 0, &req_bus) || !vblk_dma(&seg, sizeof(seg), 0, &seg_bus) ||
+        !vblk_dma(&status_byte, 1, 1, &st_bus))
         return -1;
 
     /* Build request header */
@@ -596,7 +617,7 @@ static int virtio_blk_do_secure_erase_held(uint16_t qi, uint64_t sector, uint32_
     blk_vqs[qi].free_head = blk_vqs[qi].desc[d0].next;
     blk_vqs[qi].num_free--;
 
-    blk_vqs[qi].desc[d0].addr  = (uint64_t)(uintptr_t)&req;
+    blk_vqs[qi].desc[d0].addr  = req_bus;
     blk_vqs[qi].desc[d0].len   = sizeof(struct virtio_blk_req);
     blk_vqs[qi].desc[d0].flags = VIRTQ_DESC_F_NEXT;
 
@@ -607,7 +628,7 @@ static int virtio_blk_do_secure_erase_held(uint16_t qi, uint64_t sector, uint32_
 
     blk_vqs[qi].desc[d0].next = (uint16_t)d1;
 
-    blk_vqs[qi].desc[d1].addr  = (uint64_t)(uintptr_t)&seg;
+    blk_vqs[qi].desc[d1].addr  = seg_bus;
     blk_vqs[qi].desc[d1].len   = sizeof(struct virtio_blk_discard_write_zeroes);
     blk_vqs[qi].desc[d1].flags = VIRTQ_DESC_F_NEXT;
 
@@ -618,7 +639,7 @@ static int virtio_blk_do_secure_erase_held(uint16_t qi, uint64_t sector, uint32_
 
     blk_vqs[qi].desc[d1].next = (uint16_t)d2;
 
-    blk_vqs[qi].desc[d2].addr  = (uint64_t)(uintptr_t)&status_byte;
+    blk_vqs[qi].desc[d2].addr  = st_bus;
     blk_vqs[qi].desc[d2].len   = 1;
     blk_vqs[qi].desc[d2].flags = VIRTQ_DESC_F_WRITE;
     blk_vqs[qi].desc[d2].next  = 0;

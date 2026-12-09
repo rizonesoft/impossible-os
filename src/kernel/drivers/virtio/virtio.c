@@ -19,6 +19,7 @@
 #include "kernel/irq.h"
 #include "kernel/klog.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/mm/kimage.h"   /* mm_virt_to_dma */
 
 /* MMIO helpers are now in virtio.h as static inline */
 
@@ -346,9 +347,16 @@ int virtq_add_buf(struct virtqueue *vq, void *buf, uint32_t len,
                   uint16_t flags)
 {
     uint16_t idx;
+    /* The direction the descriptor will say: a buffer the device writes
+     * must be writable to the CPU too. */
+    uint64_t bus = mm_virt_to_dma_span_dir(buf, len ? len : 1u, (flags & VIRTQ_DESC_F_WRITE) != 0);
 
     if (vq->num_free == 0)
         return -1;
+    if (bus == MM_DMA_INVALID) {
+        klog(LOG_ERROR, "virtio", "virtq_add_buf: %p has no bus address", buf);
+        return -1;
+    }
 
     /* Grab a free descriptor */
     idx = vq->free_head;
@@ -356,7 +364,7 @@ int virtq_add_buf(struct virtqueue *vq, void *buf, uint32_t len,
     vq->num_free--;
 
     /* Fill in the descriptor */
-    vq->desc[idx].addr  = (uint64_t)buf;
+    vq->desc[idx].addr  = bus;
     vq->desc[idx].len   = len;
     vq->desc[idx].flags = flags;
     vq->desc[idx].next  = 0;

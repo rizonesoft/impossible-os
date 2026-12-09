@@ -109,6 +109,7 @@ title: "TODO-06 -- TODO Metadata Layer and Derived Graph"
 | ⭐  |  58   |   §58   | Head-versus-tree checks section 54 made unreachable are retired or re-fixtured             | §50, §51, §54 |  [x]   |
 | ⭐  |  59   |   §59   | The identity-gate fixture group pays for a whole repository and proves less than it claims | §54, §55, §56 |  [x]   |
 | 💎  |  60   |   §60   | Every name-resolved use of TMP_DIR is still a name                                         | §55, §56      |  [x]   |
+| 💎  |  61   |   §61   | The resolver finds a body's closing brace however long the function is                     | §10, §16      |  [ ]   |
 
 > 💎 = parity work -- Linux kernel has MAINTAINERS + get_maintainer.pl (person-ownership mapping without a dep graph); Windows has no public equivalent. §1 (frontmatter), §2 (generator), §5 (migration) bring us to partial Linux parity plus graph metadata neither OS ships.
 > ⭐ = competitive edge -- neither Win11 nor mainline Linux ships a first-class TODO dependency graph. §3 (validator), §4 (query CLI), §6 (CI gate), §7 (visualization), §8 (MCP server) are new ground; the surface has direct value for any contributor scanning "what can I work on next?".
@@ -3440,6 +3441,32 @@ The obvious fix is not available as a substitution. Resolving through `/proc/sel
 
 > **Verified:** 2026-08-28 | commit `13ba5ebf5` | 5/5 items | build OK | test_build.sh 844/844
 > **Quality reviewed:** 2026-08-28 | Codex 3x (adversarial, consistency, perf) | 0H+0M+0L fixed, 0 open | scope: host tooling, no kernel/boot/desktop/shell/userland surface
+
+---
+
+## 61. The Resolver Finds a Body's Closing Brace However Long the Function Is
+
+> **Spawned-by:** root
+
+**Needs:** operator
+
+> **User impact:** a stamped ref to a function longer than 1,024 lines is silently unresolved, so Check 7 never inspects that body and the coverage floor falls when a real function grows. Measured 2026-12-09: the higher-half relocation's section 3 took the loader's `load_kernel()` from 1,017 to 1,042 lines and Check 7 dropped 552 -> 545; `efi_main()` (2,235 lines) had been unresolved all along.
+
+`resolve_symbol()` in `scripts/todo-graph/resolve_symbol.py` brace-counts the body for at most `_BODY_SCAN_LIMIT` (1,024) lines after the opener and returns `None` when the brace lies further down. The head search lost its positional cap in §10 for the same reason ("a positional cap is silent tail blindness by construction"); the body scan kept one. The fix is three lines (drop the constant, pass `len(lines)` to `_iter_code_chars`; `_MAX_FILE_BYTES` already bounds the work) and was built and verified on 2026-12-09, then held back: `corpus_resolution_snapshot.py compare --strict` reports its 11 new resolutions as GAINED, and the identity gate (pre-push and `todo-graph.yml`) fails on any gain with no clearing path, by design for an agent and in practice for everyone, since the CI job keeps no baseline that `write` could regenerate.
+
+- [ ] Remove `_BODY_SCAN_LIMIT`; the brace scan runs to the end of the file.
+  - Done when `resolve_symbol('src/boot/uefi/bootx64.c', 'load_kernel')` returns its real range (10999-12041 on 2026-12-09) and `efi_main` resolves likewise.
+- [ ] Add sub-test 14v-6 to `scripts/todo-graph/tests/test_build.sh`: a 1,100-statement body resolves to `1:1106`.
+  - Done when it fails on the capped resolver (returns `NONE`) and passes on the fix.
+- [ ] Raise the Check 7 floor in `scripts/lint/stub-lint-baseline.json` by the refs the fix resolves, with `by_owner` regenerated from one `_walk()`.
+  - 2026-12-09 measurement: 11 GAINED (`load_kernel` 7, `efi_main` 4), 0 lost, moved or dropped; both bindings ground-truthed by hand (unique definition, range ends at the real closing brace).
+- [/] Give the strict identity gate a clearing path for a ground-truthed gain that only a person can take, in CI as well as pre-push.
+  - Parked on the operator: the gate deliberately refuses a token a committer can mint, and the clearing act it asks for is a person's. Build everything else first; this one check waits.
+- [ ] Commit: `"todo-graph: the resolver finds a body's closing brace however long the function is"`
+
+**Test checkpoint:** `bash scripts/todo-graph/tests/test_build.sh` passes with 14v-6; `python3 scripts/lint/check_stub_behind_stamp.py` exits 0 at the raised floor; the identity gate passes the range carrying the fix once its gains are cleared.
+
+-> XREF: [the higher-half kernel relocation, section 3](../02-kernel-core/TODO-33-higher-half-kernel-relocation.md#3-linker-vmalma-split--higher-half-jump) -- its ship recorded the Check 7 floor at 545 as a workaround for this cap.
 
 ---
 

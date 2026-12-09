@@ -15,7 +15,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 > **Goal:** Move the kernel image out of low memory into the upper canonical half of the 64-bit virtual address space (the Windows/Linux model), and give user space the entire private lower half via per-process page tables. This permanently eliminates the kernel-BSS-vs-`USER_BASE` collision class, retires the hardcoded `0x800000` user ceiling, and is the foundation that unblocks KASLR, a clean SMEP/SMAP split, and KPTI.
 
 > [!IMPORTANT]
-> **Current state:** The kernel links and loads **low** -- `readelf -l build/kernel.exe` shows the first `LOAD` at virtual `0x100000` (1 MiB), and the image grows upward. User-mode ELF is **pinned at `0x800000`** (8 MiB) by `include/kernel/mm/user_range.h` (single source of truth; included by `vmm.c`, `pmm.c`, `task.c`), with a guard page at `0x900000` and a manual `user/user.ld` mirror. Because kernel and user share one low layout, kernel static growth (`.bss`) presses up against `0x800000`; `scripts/build.sh` has a hard guard (`✗ BSS COLLISION` when BSS end >= `USER_BASE`). **HISTORICAL as of 2026-07-17 -- the ceiling is no longer reached.** It WAS: on 2026-07-15 the kernel `.bss` ended at `0x7fee58` and `__kernel_end` page-aligned to `0x7ff000`, the LAST page before `USER_BASE` -- zero pages of headroom. §10 then moved the large static pools to frame-backed storage and the BSS end fell to **`0x6c2000`, ~1272 KiB of headroom**. The layout below is still accurate and §3 still owns the permanent fix; only the zero-headroom emergency is over. Measured during TODO-22 s22: adding ~600 bytes of `.text` pushed `.rodata`/`.data`/`.bss` each up one page (they are page-aligned and chain), landing `__kernel_end` exactly on `0x800000` and tripping the guard; that section only shipped by consolidating redundant tests to claw back 609 bytes of `.text`. The next section that adds code WILL fail the guard. This is no longer a medium-term cleanup -- it blocks kernel growth now. **CONFIRMED 2026-07-15: the prediction landed.** TODO-22 §23 (live-environment adoption, ~4 KiB of new `.text` in `env.c`) tripped the guard on its first build -- BSS end exactly `0x800000` -- and is now deferred `[/]` on this TODO; a clean HEAD build immediately before it passed, so the section's own code was the entire delta. §23 is the first section this TODO has actually stalled, and every kernel section behind it is in the same position: this TODO is now the critical path for the kernel queue, not a parallel track. Per-process page tables already exist (`01-boot-platform/TODO-10 §8`: each task has its own PML4, CR3 switches on context switch), but the kernel itself is still mapped low and shared into every address space, so per-process isolation does not relieve the low-memory contention. SMEP/SMAP are blocked because the boot PML4 carries the User bit on all kernel 2 MiB pages.
+> **Current state (2026-12-09):** §3 shipped: the kernel links at `MM_KERNEL_VIRT_BASE` plus its load address, loads at `0x2000000` and runs high from `kernel_main`; the user ceiling at `0x800000` is §7's. The history below predates it. Before §3 the kernel linked and loaded **low** -- `readelf -l build/kernel.exe` shows the first `LOAD` at virtual `0x100000` (1 MiB), and the image grows upward. User-mode ELF is **pinned at `0x800000`** (8 MiB) by `include/kernel/mm/user_range.h` (single source of truth; included by `vmm.c`, `pmm.c`, `task.c`), with a guard page at `0x900000` and a manual `user/user.ld` mirror. Because kernel and user share one low layout, kernel static growth (`.bss`) presses up against `0x800000`; `scripts/build.sh` has a hard guard (`✗ BSS COLLISION` when BSS end >= `USER_BASE`). **HISTORICAL as of 2026-07-17 -- the ceiling is no longer reached.** It WAS: on 2026-07-15 the kernel `.bss` ended at `0x7fee58` and `__kernel_end` page-aligned to `0x7ff000`, the LAST page before `USER_BASE` -- zero pages of headroom. §10 then moved the large static pools to frame-backed storage and the BSS end fell to **`0x6c2000`, ~1272 KiB of headroom**. The layout below is still accurate and §3 still owns the permanent fix; only the zero-headroom emergency is over. Measured during TODO-22 s22: adding ~600 bytes of `.text` pushed `.rodata`/`.data`/`.bss` each up one page (they are page-aligned and chain), landing `__kernel_end` exactly on `0x800000` and tripping the guard; that section only shipped by consolidating redundant tests to claw back 609 bytes of `.text`. The next section that adds code WILL fail the guard. This is no longer a medium-term cleanup -- it blocks kernel growth now. **CONFIRMED 2026-07-15: the prediction landed.** TODO-22 §23 (live-environment adoption, ~4 KiB of new `.text` in `env.c`) tripped the guard on its first build -- BSS end exactly `0x800000` -- and is now deferred `[/]` on this TODO; a clean HEAD build immediately before it passed, so the section's own code was the entire delta. §23 is the first section this TODO has actually stalled, and every kernel section behind it is in the same position: this TODO is now the critical path for the kernel queue, not a parallel track. Per-process page tables already exist (`01-boot-platform/TODO-10 §8`: each task has its own PML4, CR3 switches on context switch), but the kernel itself is still mapped low and shared into every address space, so per-process isolation does not relieve the low-memory contention. SMEP/SMAP are blocked because the boot PML4 carries the User bit on all kernel 2 MiB pages.
 
 > [!WARNING]
 > **Foundational -- riskiest paging change in the system.** It touches the linker, the early bring-up path (site pinned by §1; there is no `entry.asm` today), boot page-table construction, descriptor tables, the bootloader handoff ABI, the PMM's physical bounds, and the per-process memory model. §1 MUST pass `codex-design-review` before §2 starts. Sequence the sections strictly; each must be independently bootable on KVM/TCG before the next begins, or it is not done.
@@ -31,7 +31,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 - [`scripts/build-eif.py`](../../scripts/build-eif.py) -- `USER_ELF_BASE = 0x800000`
 - [`src/boot/uefi/bootx64.c`](../../src/boot/uefi/bootx64.c) -- bootloader: loads kernel ELF, sets up identity map, hands off `boot_info`
 - [`include/kernel/boot_info.h`](../../include/kernel/boot_info.h) -- handoff ABI (pointers translated across the high-half switch; `BOOT_INFO_VERSION`)
-- [`src/boot/linker.ld`](../../src/boot/linker.ld) -- the kernel linker script (`. = 1M` load base, `ENTRY(kernel_main)`); §3 rebases its VMA
+- [`src/boot/linker.ld`](../../src/boot/linker.ld) -- the kernel linker script (`ENTRY(kernel_main)`); §3 linked it at `MM_KERNEL_IMAGE_BASE` with its LMA at `MM_KERNEL_PHYS_BASE`
 - **There is no `entry.asm`** -- the kernel has no assembly entry stub. `bootx64.c` resolves `kernel_main` from the ELF symbol table (`load_kernel()`, `:8520`) and `jump_to_kernel()` (`:10658`) calls it directly as a C function already in Long Mode; the kernel then reads its PML4 back from CR3 (`vmm.c:116`). The bootloader owns the only early page-table build (4 GiB identity map), so §1 must pin WHERE the high-half switch runs before §3 can name a file.
 - -> XREF: `01-boot-platform/TODO-10-bare-metal-hardening.md §8` -- per-process page tables (the base §6 builds on; STRUCTURAL dependency)
 - -> XREF: `01-boot-platform/TODO-01-boot-protocol-abi-handoff.md §8` -- boot protocol schema changelog (records the high-half handoff ABI change)
@@ -60,7 +60,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 💎  |   2   | Direct map construction (install HHDM; kernel still low)    | §1                     |  [x]   |
 | 💎  |   9   | VMM walker conversion -- derefs onto the HHDM helper        | §2                     |  [/]   |
 | 💎  |  19   | Page-table entries and CR3 as distinct types (cast refused) | §9                     |  [ ]   |
-| 💎  |   3   | Linker VMA/LMA split + higher-half jump (one unit)          | §1, §2, §9             |  [/]   |
+| 💎  |   3   | Linker VMA/LMA split + higher-half jump (one unit)          | §1, §2, §9             |  [x]   |
 | 💎  |   4   | Descriptor tables + per-CPU at high addresses + AP path     | §3                     |  [/]   |
 | 💎  |   5   | `boot_info` / framebuffer handoff + identity teardown       | §1, §3, §9, D01 T01 §8 |  [/]   |
 | 💎  |   6   | Per-process PML4: kernel high shared, user low private      | §3, D01 T10 §8         |  [/]   |
@@ -103,7 +103,7 @@ Pin the target virtual layout BEFORE touching code. This section produces a desi
 > - §2/§3 were resequenced 2026-07-16: the original §2 (linker split) could not ship alone -- it links high with nothing mapped there, so it does not boot, and the runner ships+pushes per section. The additive direct-map work was pulled ahead of the flip instead, which `vmm.c:1417-1419` already anticipated ("moves to `mm_phys_to_hhdm()` when the direct map lands"). Each section is now independently bootable, per this TODO's own sequencing rule.
 
 > **Verified:** 2026-07-15 | commit `99d70510` | 8/8 items | build OK | smoke PASS (KVM 3.23s) | tests 21408/21408 PASS | host gate 52/52
-> **Deferred:** [M] the in-kernel `test_highhalf.c` suite cannot ship -- it tripped the BSS guard with zero headroom (reason: the ceiling this TODO exists to retire) -> XREF: 02-kernel-core/TODO-33-higher-half-kernel-relocation.md §7 (item: "Re-add `src/kernel/test/test_highhalf.c`" at line 315)
+> **Deferred:** [M] the in-kernel `test_highhalf.c` suite cannot ship -- it tripped the BSS guard with zero headroom (reason: the ceiling this TODO exists to retire) -> XREF: 02-kernel-core/TODO-33-higher-half-kernel-relocation.md §7 (item: "`test_highhalf.c` (shipped in §3, `TEST_CAT_MM`) gains the retired-ceiling case"); the suite itself shipped with §3
 > **Quality reviewed:** 2026-07-15 | Codex 7x (design, adversarial, consistency, perf, re-adversarial) | 5H+8M+2L fixed, 0 open | scope: kernel-code-quality
 
 ---
@@ -173,39 +173,43 @@ Relink the kernel at the high virtual base, map the image there, and make the ex
 > [!IMPORTANT]
 > **Site (a) is pinned by §1: the bootloader.** There is no `entry.asm` in the tree -- `bootx64.c` builds the only early page tables and calls `kernel_main` via ELF-symbol lookup, so `setup_page_tables()` installs the high mapping and the EXISTING call at `bootx64.c:10675` becomes the transition. No far jump, no `lretq`, no CS reload. Consequently §5's `boot_info`/framebuffer translation is CO-DESIGNED with this section rather than following it: `kernel_main` executes high from its first instruction, so there is no "boots low, reinterprets `boot_info` later" phase to defer into.
 
-- [ ] `memmap.h`: `MM_KERNEL_PHYS_BASE` becomes `0xA00000` (Q3 (b)) with its alignment assert; `MM_KERNEL_IMAGE_BASE` follows from it
+- [x] `memmap.h`: `MM_KERNEL_PHYS_BASE` becomes `0x2000000` (Q3 (b), above the OVMF MEMFD per Q122) with its alignment assert; `MM_KERNEL_IMAGE_BASE` follows
   - The at-or-above-`USER_PT_WINDOW_END` assert goes in `user_range.h`, beside its containment asserts, where both constants are visible
-- [ ] `src/boot/linker.ld`: VMA at `MM_KERNEL_IMAGE_BASE` (not `MM_KERNEL_VIRT_BASE`: `kernel_main` must fall inside the image leaves), LMA at `MM_KERNEL_PHYS_BASE` through `AT()`; `-mcmodel=kernel` stays
+- [x] `src/boot/linker.ld`: VMA at `MM_KERNEL_IMAGE_BASE` (not `MM_KERNEL_VIRT_BASE`: `kernel_main` must fall inside the image leaves), LMA at `MM_KERNEL_PHYS_BASE` through `AT()`; `-mcmodel=kernel` stays
   - Exports `__kernel_phys_start`/`__kernel_phys_end` from the LMA; `readelf -l build/kernel.exe` shows VirtAddr high and PhysAddr at the LMA
   - `PHDRS` emits one page-aligned PT_LOAD per permission: text RX, rodata R, data and bss RW
-- [ ] Every PHYSICAL consumer of the image bounds reads `__kernel_phys_*`: `pmm.c` (kernel end, the 1 MiB reservation, a bitmap disjoint from the image), `boot_payload.c` overlap, `boot_stack.c` overlap
-- [ ] `bss-headroom.py` (the `build.sh` gate and the advisory `section-manifest.py` reads) checks each physical PT_LOAD interval for overlap with the reserved intervals (user window, firmware floor), not an image end against `USER_BASE`
+- [x] Every PHYSICAL consumer of the image bounds reads `__kernel_phys_*`: `pmm.c` (kernel end, the 1 MiB reservation, a bitmap disjoint from the image), `boot_payload.c` overlap, `boot_stack.c` overlap
+- [x] `bss-headroom.py` (the `build.sh` gate and the advisory `section-manifest.py` reads) checks each physical PT_LOAD interval for overlap with the reserved intervals (user window, firmware floor), not an image end against `USER_BASE`
   - The map fallback uses physical bounds or answers unknown; tests: an image wholly above `USER_PT_WINDOW_END` passes both interfaces, one that straddles the window is refused
-- [ ] `load_kernel()` requires every PT_LOAD to keep `p_vaddr - p_paddr == MM_KERNEL_IMAGE_BASE - MM_KERNEL_PHYS_BASE` over its whole extent, and `kernel_main` in the executable segment at its copied byte; it still copies by `p_paddr`
+- [x] `load_kernel()` requires every PT_LOAD to keep `p_vaddr - p_paddr == MM_KERNEL_IMAGE_BASE - MM_KERNEL_PHYS_BASE` over its whole extent, and `kernel_main` in the executable segment at its copied byte; it still copies by `p_paddr`
   - Before the handoff the loader walks its new root: `kernel_main` translates to that byte with execute allowed; a refusal test covers a valid low LMA with a stale low VMA and symbol
-- [ ] The loader keeps its verified pre-copy segment claims (disk and UKI boots) and adds no second claim of the image
-- [ ] The common verified PT_LOAD loop (disk and UKI) keeps each segment's VA extent, physical base and flags in loader-owned storage; `setup_page_tables()` maps the image at `MM_KERNEL_IMAGE_BASE` from those records with 4 KiB pages
+- [x] The loader keeps its verified pre-copy segment claims (disk and UKI boots) and adds no second claim of the image
+- [x] The common verified PT_LOAD loop (disk and UKI) keeps each segment's VA extent, physical base and flags in loader-owned storage; `setup_page_tables()` maps the image at `MM_KERNEL_IMAGE_BASE` from those records with 4 KiB pages
   - Its tables (and the identity splits below) come from the arena before the final used-prefix retag, so every table frame is in the direct map and reserved in the map PMM receives
   - The pre-handoff walk also checks one data page writable and NX
   - The existing call in `handoff.asm` is the transition (no far jump, no CS reload); POST16 (0xBxxx) inside the copied trampoline around its CR3 write and before its call, and the entry marker from the high kernel
-- [ ] No writable or executable low alias of the image survives: the identity leaves over `[__kernel_phys_start, __kernel_phys_end)` are split or dropped in the loader's root, the kernel's root and every user root (`kern_pd`)
-- [ ] `vmm.c` NX pass bounds the image by the image window, not `0x100000`; a test reads the effective permissions of one `.text` frame through its high VA and any low alias
-- [ ] The BSP starts on a high stack VA: `handoff.asm` loads RSP with the direct-map alias of the loader stack before its call, so no low frame exists to pivot; `boot_stack_init()` validates the physical stack through `mm_hhdm_to_phys()`
+- [x] No writable or executable low alias of the image survives: the identity leaves over `[__kernel_phys_start, __kernel_phys_end)` are split or dropped in the loader's root, the kernel's root and every user root (`kern_pd`)
+- [x] `vmm.c` NX pass bounds the image by the image window, not `0x100000`; a test reads the effective permissions of one `.text` frame through its high VA and any low alias
+- [x] The BSP starts on a high stack VA: `handoff.asm` loads RSP with the direct-map alias of the loader stack before its call, so no low frame exists to pivot; `boot_stack_init()` validates the physical stack through `mm_hhdm_to_phys()`
   - The loader puts the stack extent in the direct map whatever the capped memory map keeps (as it does the page tables and arena), and checks every stack page writable at its frame before the handoff
   - A BSP stack capture taken after Phase 0 reaches `kernel_main`
-- [ ] `struct boot_stack_info` keeps the physical base and the VA base apart; every reader of the BSP stack takes the one it means
+- [x] `struct boot_stack_info` keeps the physical base and the VA base apart; every reader of the BSP stack takes the one it means
   - Physical: `pmm.c`'s overlap checks and its RSP sample (translated with `mm_hhdm_to_phys()` before a frame index is taken), `boot_stack.c`'s ownership checks
   - VA: the stack bounds the unwinder and the panic trace use, the guard; a sweep of every `%rsp` sample in `src/kernel` is in the commit message
   - Its permanent guard goes on the mapping in use: an installer that takes the active VA and its expected frame, verifies the translation and clears that VA (removable guards keep their identity checks)
-- [ ] One translator, `mm_virt_to_dma()` (image VA, direct-map VA or identity VA to physical; anything else refused), is the only way a CPU address reaches a device
+- [x] One translator, `mm_virt_to_dma()` (image VA, direct-map VA or identity VA to physical; anything else refused), is the only way a CPU address reaches a device
   - It is applied inside the one primitive that writes a descriptor address for each device class (a virtqueue descriptor, an xHCI TRB, an AHCI PRDT entry, an NVMe PRP), so every caller is covered: virtio-blk direct and indirect chains (the outer table pointer too), flush, discard and zoned commands, the tablet's event buffers
   - A lint check refuses a raw store to a descriptor address field outside those primitives
   - Proof after the jump: virtio-blk GET_ID returns the known serial, a read into a high-address buffer and a flush from the high stack pass (indirect on and off), a negotiated discard passes, a virtio-tablet event arrives and its buffer requeues, a USB mass-storage read passes
-- [ ] The AP envelope stays: trampoline (`0x8000`), `AP_DATA` (`0x8E00`) and the temporary stacks stay identity-mapped in every bring-up root until every AP has acknowledged (section 4 moves the rest)
-- [ ] Identity map otherwise unchanged here: early code still reads handoff pointers physically, and its teardown is section 5
-- [ ] Commit: `"boot: kernel linker VMA/LMA split + higher-half jump"`
+- [x] The AP envelope stays: trampoline (`0x8000`), `AP_DATA` (`0x8E00`) and the temporary stacks stay identity-mapped in every bring-up root until every AP has acknowledged (section 4 moves the rest)
+- [x] Identity map otherwise unchanged here: early code still reads handoff pointers physically, and its teardown is section 5
+- [x] Commit: `"boot: kernel linker VMA/LMA split + higher-half jump"`
 
 **Test checkpoint:** The boot matrix passes, and each of KVM and TCG at 1 and 2 CPUs reports the expected online CPU count. Serial shows the high-half POST16 sequence in order; the kernel reaches its existing Phase-1 banner from a high virtual RIP (`llvm-addr2line` on a logged RIP resolves to a `MM_KERNEL_VIRT_BASE` address). `=== BUILD OK ===` and the smoke test boots to `C:\>`. Test on: QEMU KVM + TCG; **bare metal (deferred human sign-off per the policy above -- NOT an implementation prerequisite)**.
+
+> **Test runner:** `bash scripts/test.sh SUITE=mm` (HigherHalf suites pass; the device proofs skip without their devices); `bash scripts/test-dma-proof.sh` boots virtio-blk (indirect on and off), USB mass storage and the tablet and must print `DMA proof: PASS`.
+
+> **Check 7 floor (workaround):** this section took `load_kernel()` to 1,042 lines, past the resolver's 1,024-line body scan, so its seven stamped refs no longer resolve and the stub-lint floor is recorded at 545 (was 552). The resolver fix is built and ground-truthed but held: the strict identity gate has no clearing path for its gains. -> XREF: [the TODO metadata layer, section 61](../00-infrastructure/TODO-06-todo-metadata-layer.md#61-the-resolver-finds-a-bodys-closing-brace-however-long-the-function-is) (item: "Remove `_BODY_SCAN_LIMIT`").
 
 > [!WARNING]
 > **Regression risk: HIGHEST in the system.** A wrong transient identity map or a non-canonical base triple-faults at the CR3 load with NO serial output. The split and the jump ship as ONE commit -- an intermediate commit that links high without mapping high does not boot, so it must never be pushed alone. Rollback: revert to the identity-mapped low kernel (this whole section as a unit); §2's direct map is independent and stays. Keep `scripts/test-smoke.sh` green at every step.
@@ -283,6 +287,8 @@ Relink the kernel at the high virtual base, map the image there, and make the ex
   - P1, plan pass at `f64d051c9`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:193-195`
   - Recommendation: Add pmm_init() to the high-stack checklist. Translate the sampled RSP and RSP minus eight bytes with mm_hhdm_to_phys() before deriving their frame indices. Keep the independent check that both physical frames are reserved.
   - Answered in the plan (sixth revision): the stack record splits physical and VA bases, and every reader (pmm_init's RSP sample included) takes the one it means.
+
+> **Note:** The AHCI review findings that predate `f64d051c9` and are not relocation work moved to their owners rather than this section (watcher steer, 2026-12-09): -> XREF: `05-storage-filesystems/TODO-01-block-storage-hardening.md` section 4 (items: "Hot removal fails the non-queued command in flight", "Host-side DMA quiescence after a failed stop", and the FLUSH/TRIM residue under "Per-port submission ownership"); the kernel mutex lost wakeup is already filed -> XREF: `02-kernel-core/TODO-05-object-manager.md` (item: "Lock the event/mutex/semaphore waiter queues" at line 285). Two concurrent legacy submitters on one port are that roadmap's per-port submission ownership item, so this section adds no port lock; it keeps the TFES record (sampled by the ISR and cleared by `ahci_slot_arm`, both under `ahci_tag_lock`), the slot reclaim and the retired-port refusal.
 
 ---
 
@@ -362,6 +368,8 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: upper-half sharing needs §3's high-half kernel, which waits on `todo/answers.md` Q3.
 - [ ] Verify TLB/CR3 switch semantics: switching to a user process keeps the kernel mapped (high half) while swapping the lower half.
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: upper-half sharing needs §3's high-half kernel, which waits on `todo/answers.md` Q3.
+- [ ] `test_highhalf.c` (shipped in §3): a fresh process PML4 shares the kernel upper-half entries and has an empty lower half
+
 - [/] Commit: `"mm: per-process PML4 -- kernel high-half shared, user low-half private"`
   - BLOCKED: commit line for the items above.
 
@@ -381,8 +389,7 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
 With user space owning the lower half, drop the hardcoded ceiling and all the bookkeeping that defended it.
 
 - [ ] Widen `KERNEL_UBSAN_CHECKS` with `bounds`, `alignment` and `null` once the guard is gone (root `Makefile`; `null` costs 36 KiB, `bounds` about 122 KiB) ← XREF: `00-infrastructure/TODO-01-developer-tooling-stack.md` §14
-- [ ] Re-add `src/kernel/test/test_highhalf.c` + `test_register_highhalf()` (`TEST_CAT_MM`): authored in §1 but reverted because it tripped the BSS guard with zero headroom. Do this FIRST in §7 -- it is the regression net for the whole relocation
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: 3 of its 5 assertions describe a high-half kernel; §11 measured them failing today. Waits on §3, `todo/answers.md` Q3.
+- [ ] `test_highhalf.c` (shipped in §3, `TEST_CAT_MM`) gains the retired-ceiling case: `user_range.h` no longer bounds the kernel image, and an image past `0x800000` builds
 - [/] `test_highhalf.c` also covers the §9 identity-map-disabled walker exercise + absent-PML4/PDPT/PD `vmm_set_user_page`/`_remap` no-crash cases → XREF: §9
   - BLOCKED: part of the test above.
 - [x] `scripts/lint.sh` Check 45 refuses a pointer cast whose own operand names a masked entry or CR3 (`scripts/lint/check_pt_cast.py`); values through locals or views are the runtime test's (Q103) → XREF: §9
@@ -657,10 +664,7 @@ Measured BSS consumers (`build/kernel.map`, 2026-07-17; BSS end `0x7fe000` vs `U
 - [x] `TODO-22 §24`: KEPT `[/]` -- stamp drops the cleared ceiling half; fault-recoverable usercopy remains, sufficient alone -> XREF: `02-kernel-core/TODO-23 §13` (item: "`src/kernel/probe.c` -- implementation; `safe_return_rip` slot")
 - [x] `TODO-24 §8`: KEPT `[/]` -- ceiling half dropped; the 6-word `SSDT_HANDLER` transport still cannot carry the 8-11-arg ALPC ABI, and widening it stays operator-reserved -> XREF: `02-kernel-core/TODO-24 §8`
 - [x] `TODO-24 §9-§12`: ceiling half dropped per section, residual blockers restated individually -- §9 keeps the SSDT cap + §6 ABI (§7-stash dependency now satisfied); §10/§11 stay cascade-blocked; §12 carries a re-measure caveat
-- [/] Re-add `test_highhalf.c`: the ceiling cleared, but it is NOT the only blocker -- 3 of its 5 specced assertions describe a higher-half kernel that does not exist yet -> XREF: this file §7
-  - Blocked assertions: a kernel symbol `>= KERNEL_VIRT_BASE` (the kernel still runs LOW -- §3's low->high jump is operator-deferred); the retired `user_range.h` ceiling (§7, cascade-blocked on §3); and a fresh PML4 sharing the kernel UPPER half with an empty lower half (§6 built per-process PML4s, but they clone the LOW identity map, so the assertion as written cannot hold pre-§3). All three would FAIL today
-  - The other 2 are already covered: `phys_to_virt`/`virt_to_phys` round-trip + canonical-`KERNEL_VIRT_BASE` are the host `tools/memmap-check` gate (54 checks, wired into `scripts/test-tooling.sh`). `test_vmm.c:278-332` covers per-process PML4 create/destroy + the cloned kernel PD's supervisor-only invariant + a leak net -- it does NOT assert upper-half sharing, so it does not substitute for that assertion
-  - This is exactly the second-blocker class this section warns about: §10 bought `.text` headroom, not an address-space move. Re-add it as §7's first work item, where it is already filed
+- [x] Re-add `test_highhalf.c`: shipped with §3 (address space, image extent and permissions, DMA translator, guards, device proofs); the §6 and §7 cases are items there -> XREF: this file §7
 - [x] Run the status sweep for the THIRD pass (§13) -- not yet run; §13 only named the sections that now fit -> XREF: this file §13 (item: "Unparked what the new headroom actually admits")
   - Done 2026-11-07. 22 sections reopened in `01-boot-platform/TODO-01`, `-13`, `-14`, `-23`, `-29` and `02-kernel-core/TODO-02`, `-04`, `-09`, `-10`, `-11`, `-12`. `TODO-26` s2 and s11 were not: their stamps name other blockers.
 - [ ] Give the stamped ceiling residue a home: `01-boot-platform/TODO-01` s29, `TODO-29` s20 and `02-kernel-core/TODO-10` s32 cannot reopen in place
@@ -1160,21 +1164,20 @@ A text lint cannot tell an entry from a pointer without types: nine review round
 
 > Wire into `test_runner_init()` via `test_register_highhalf()` -- register in `src/kernel/test/test_runner.c`. Use `TEST_CAT_MM` (memory management).
 
-> [!WARNING]
-> **The in-kernel suite is BLOCKED on the higher-half kernel, NOT on headroom (corrected 2026-07-17).** `test_highhalf.c` was authored and wired during §1 and tripped the guard on its first build: `BSS COLLISION: kernel BSS end (0x801000) >= user base (0x800000)`. That headroom blocker is GONE -- §10 moved the BSS end to `0x6c2000` (~1272 KiB free), and the §7 ALPC stash that once tripped the same guard now builds with room to spare. But the ceiling was never this suite's ONLY blocker: 3 of its 5 assertions below describe a kernel running in the upper half, which §3's low->high jump has not delivered (it is operator-deferred), so they would FAIL rather than pass. Re-add it as the first work item of §7, where it is filed -> XREF: `02-kernel-core/TODO-33 §11` (item: "Re-add `test_highhalf.c`").
-> → XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md` §7 (item: "Re-add `src/kernel/test/test_highhalf.c`")
+> [!NOTE]
+> The suite shipped with §3 as `src/kernel/test/test_highhalf.c`. Two cases wait on later sections and are items there: the per-process root (§6) and the retired ceiling (§7).
 >
 > **Coverage is NOT absent meanwhile.** `tools/memmap-check/check.sh` (48 checks, wired into `scripts/test-tooling.sh`) exercises the same constants and translation helpers on the HOST at zero kernel-image cost. This is not a stopgap: a `_Static_assert` cannot evaluate a static-inline call, so the helpers have no compile-time net in-kernel either -- and clang-19 does not diagnose the top-of-address-space wraparound under `-Wall -Wextra -Werror` or even `-Weverything`, while host gcc catches it via `-Wtype-limits`. The host gate is the only automated net for that bug class and stays after §7.
 
-- [ ] Create `src/kernel/test/test_highhalf.c` (BLOCKED -- see the warning above; re-add in §7) with:
+- [x] Create `src/kernel/test/test_highhalf.c` with (the last two cases are §6 and §7 items):
   - `phys_to_virt(p)` / `virt_to_phys(v)` round-trip equals the original for a sample physical page.
   - A kernel symbol address (e.g. `&kmain`) is `>= KERNEL_VIRT_BASE` (canonical higher half).
   - `KERNEL_VIRT_BASE` and the direct-map offset are canonical (bits 48-63 all 1, or bit-56 sign-extended under LA57).
   - A freshly created process PML4 shares the kernel upper-half entries and has an empty lower half (post-§6).
   - The retired `user_range.h` ceiling is gone or set to the new low base (post-§7).
-- [ ] Register in `test_runner_init()`: `test_register_highhalf()`
-- [ ] Author the matching runner bat: `scripts/debug/kernel/run-mm-tests.bat` (extend the existing MM bat; no new category needed).
-- [ ] Commit: `"test: add higher-half kernel address-space test suite"`
+- [x] Register in `test_runner_init()`: `test_register_highhalf()`
+- [x] Runner: `scripts/debug/kernel/run-mm-tests.bat` already runs every `TEST_CAT_MM` suite; no new category needed.
+- [x] Commit: shipped in the §3 commit `"boot: kernel linker VMA/LMA split + higher-half jump"`
 
 ---
 

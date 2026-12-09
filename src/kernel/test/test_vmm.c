@@ -682,10 +682,11 @@ static void test_vmm_user_pml4_create_destroy(void)
 
     /* Cloned kernel PD entry (VA 0x0) is a kernel-only mapping with the User
      * bit CLEARED -- the "cloned per-process kernel pages don't have the User
-     * bit" guarantee. It may be a 2 MiB huge page OR a 4 KiB PT: kernel-image
-     * W^X (TODO-10 S17) splits the huge page over .text (linked at 1 MiB, in
-     * this PD's 0-2 MiB range) to clear WRITABLE per-page, so PD[0] can be a
-     * split PT after boot. The supervisor-only invariant holds either way. */
+     * bit" guarantee. It may be a 2 MiB huge page OR a 4 KiB PT: a per-page
+     * change in the low 2 MiB (a guard page or an unmapped fixed boot table)
+     * splits it, so PD[0] can be a split PT after boot. The kernel image is no
+     * longer here (it runs in the -2 GiB window, the higher-half relocation). The
+     * supervisor-only invariant holds either way. */
     TEST_ASSERT((pd[0] & VMM_FLAG_PRESENT) != 0, "cloned kernel PD[0] Present");
     TEST_ASSERT((pd[0] & VMM_FLAG_USER) == 0,
                 "cloned kernel PD[0] has NO User bit (supervisor-only)");

@@ -265,6 +265,15 @@ int vmm_split_huge_page(uintptr_t virt);
  * fail-before-clearing contract (see heap.c's heap-end guard). */
 int vmm_install_guard_page(uintptr_t virt, const char *label);
 
+/* A PERMANENT guard under a stack the kernel runs at an address other than
+ * its frame's identity (the loader's boot stack, entered through its direct
+ * map alias, the higher-half relocation). `va` must map `frame` writable; both that
+ * mapping and the frame's identity alias (when it maps the frame) are made
+ * not-present, so an overflow faults whichever alias it runs through, and
+ * both are labelled. Never uninstalled: the frame is never returned to the
+ * PMM. Same results as vmm_install_guard_page(). */
+int vmm_install_stack_guard(uintptr_t va, uintptr_t frame, const char *label);
+
 /* Reverse of vmm_install_guard_page: restore the identity mapping at
  * `virt` (Present + Writable, kernel-only) and remove the entry from
  * the guard-page table. MUST be called before returning the underlying

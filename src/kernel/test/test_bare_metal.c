@@ -24,6 +24,7 @@
 #include "kernel/idt.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/boot_stack.h"
+#include "kernel/mm/memmap.h"
 #include "kernel/mm/user_range.h"
 #include "kernel/drivers/lapic.h"
 #include "kernel/drivers/framebuffer.h"
@@ -1049,8 +1050,11 @@ static void test_bm_kstack_contains_bounds_the_usable_span(void)
     TEST_ASSERT(boot_stack_validate(BM_KS_BASE, BM_KS_SIZE, BM_KS_GUARD,
                                     &si, &err) != 0,
                 "fixture handoff must validate");
-    lo = BM_KS_BASE + BM_KS_GUARD;
-    hi = BM_KS_BASE + BM_KS_SIZE;
+    /* The predicate answers about RUNNING addresses (an RSP sample), and the
+     * stack runs at the direct-map alias of its frames (the higher-half relocation). */
+    TEST_ASSERT_EQ(si.va, BM_KS_BASE + MM_HHDM_BASE, "the stack runs at its direct-map alias");
+    lo = si.va + BM_KS_GUARD;
+    hi = si.va + BM_KS_SIZE;
 
     TEST_ASSERT(boot_stack_contains(&si, lo, 8) != 0,
                 "the first usable qword must be inside the span");
@@ -1070,6 +1074,11 @@ static void test_bm_kstack_contains_bounds_the_usable_span(void)
                 "a range straddling the top must be outside");
     TEST_ASSERT(boot_stack_contains(&si, lo, 0) == 0,
                 "a zero-length range must never be reported as contained");
+    /* A frame address is not where the stack runs: a predicate that still
+     * compared against the physical base would accept this and pass every
+     * check above only by luck of the fixture. */
+    TEST_ASSERT(boot_stack_contains(&si, BM_KS_BASE + BM_KS_GUARD, 8) == 0,
+                "the physical address of a usable qword is not a running address");
 }
 
 static void test_bm_kstack_scan_first_poison_is_the_mirror_scan(void)
@@ -1146,8 +1155,8 @@ static void test_bm_kstack_image_rejects_the_load_address(void)
      * image is judged by this rule and not by the user-window one. */
     const uint64_t img_lo = 0x100000ull, img_hi = 0x300000ull;
 
-    /* src/boot/linker.ld loads the kernel at 1 MiB, and boot_stack_validate
-     * accepts that base because its LOW_MEM rule is satisfied there. */
+    /* A run based at an image's first frame passes the pure validator (its
+     * LOW_MEM rule is satisfied there); the overlap check is what refuses it. */
     TEST_ASSERT(boot_stack_validate(img_lo, BM_KS_SIZE, BM_KS_GUARD, &si, &err) == 1,
                 "the pure validator accepts the load address");
     TEST_ASSERT(boot_stack_overlaps(&si, img_lo, img_hi - img_lo) == 1,
@@ -1165,10 +1174,11 @@ static void test_bm_kstack_contains_rejects_wrap_and_invalid(void)
     enum boot_stack_error err;
 
     invalid.base = BM_KS_BASE;
+    invalid.va = BM_KS_BASE + MM_HHDM_BASE;
     invalid.size = BM_KS_SIZE;
     invalid.guard_size = BM_KS_GUARD;
     invalid.valid = 0;
-    TEST_ASSERT(boot_stack_contains(&invalid, BM_KS_BASE + BM_KS_GUARD, 8) == 0,
+    TEST_ASSERT(boot_stack_contains(&invalid, invalid.va + BM_KS_GUARD, 8) == 0,
                 "an unvalidated struct must never report containment");
     TEST_ASSERT(boot_stack_contains((const struct boot_stack_info *)0,
                                     BM_KS_BASE, 8) == 0,

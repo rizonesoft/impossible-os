@@ -6,10 +6,15 @@
 
 #include "kernel/test/scratch.h"
 #include "kernel/test/test.h"
+#include "kernel/test/klog_suppress.h"
 #include "kernel/drivers/ahci.h"
+#include "kernel/sched/event.h"
+#include "kernel/mm/kimage.h"   /* MM_DMA_INVALID */
 #include "kernel/drivers/ahci_internal.h"  /* NCQ completion helpers under test */
 #include "kernel/drivers/virtio_blk.h"
 #include "kernel/mm/heap.h"
+#include "kernel/mm/pmm.h"
+#include "kernel/mm/memmap.h"
 #include "kernel/grow_table.h"
 #include "kernel/drivers/blkdev.h"
 #include "kernel/fs/partition.h"
@@ -100,6 +105,12 @@ static void test_atapi_capacity_usable(void)
     TEST_ASSERT_EQ(atapi_capacity_rc_usable(ATAPI_ERR_SENSE_FAIL), 0,
                    "sense failure -> unusable");
     TEST_ASSERT_EQ(atapi_capacity_rc_usable(-1), 0, "transport failure -> unusable");
+    TEST_ASSERT_EQ(atapi_capacity_rc_usable(ATAPI_ERR_NOT_ISSUED), 0, "a command never issued -> unusable");
+    /* A failed command is never success, whatever the sense says. */
+    TEST_ASSERT_EQ(atapi_failure_rc(-1, ATAPI_OK), ATAPI_ERR_IO, "failed read with NO SENSE is an I/O error");
+    TEST_ASSERT_EQ(atapi_failure_rc(-1, ATAPI_ERR_NOMEDIUM), ATAPI_ERR_NOMEDIUM, "the sense code is kept");
+    TEST_ASSERT_EQ(atapi_failure_rc(ATAPI_ERR_NOT_ISSUED, ATAPI_OK), ATAPI_ERR_NOT_ISSUED,
+                   "a refused buffer is reported as not issued");
     TEST_ASSERT_EQ(atapi_capacity_rc_usable(ATAPI_ERR_INVALID), 0,
                    "invalid command -> unusable");
 }
@@ -333,6 +344,63 @@ static void test_ahci_poll_slot_reports_timeout(void)
                    "a zero budget observes nothing and times out");
 }
 
+/* An ATAPI wait takes the slot as its authority: a port event that keeps
+ * firing (a link change, a stale signal) while PxCI stays set is no completion,
+ * and the wait ends at its deadline as a timeout. */
+static void test_atapi_wait_slot_event_is_wakeup(void)
+{
+    static uint32_t regs[0x80 / 4];
+    static struct ahci_port port;
+    int saved = use_events;
+
+    ahci_memset(regs, 0, sizeof regs);
+    ahci_memset(&port, 0, sizeof port);
+    port.regs = (volatile uint8_t *)regs;
+    event_init(&port.completion, "atapi_test", EVENT_MANUAL_RESET, 1);
+    use_events = 1;
+    regs[AHCI_PxCI / 4] = 1U << 4;
+    TEST_ASSERT_EQ(atapi_wait_slot(&port, 4, 30), AHCI_POLL_TIMEOUT,
+                   "a signalled event with the slot still set times out");
+    regs[AHCI_PxCI / 4] = 0;
+    TEST_ASSERT_EQ(atapi_wait_slot(&port, 4, 30), AHCI_POLL_DONE, "a cleared slot is done");
+    regs[AHCI_PxCI / 4] = 1U << 4;
+    regs[AHCI_PxTFD / 4] = AHCI_PxTFD_ERR;
+    TEST_ASSERT_EQ(atapi_wait_slot(&port, 4, 30), AHCI_POLL_TIMEOUT,
+                   "a stale TFD.ERR (the previous command's) is not this command's error");
+    regs[AHCI_PxIS / 4] = AHCI_PxIS_TFES;
+    TEST_ASSERT_EQ(atapi_wait_slot(&port, 4, 30), AHCI_POLL_ERR, "PxIS.TFES is an error");
+    regs[AHCI_PxIS / 4] = 0;
+    TEST_ASSERT_EQ(ahci_slot_state(&port, 4), AHCI_POLL_TIMEOUT,
+                   "a port never armed has no latched error");
+    ahci_slot_arm(&port);
+    TEST_ASSERT_EQ(regs[AHCI_PxIS / 4], AHCI_PxIS_TFES, "arming writes 1 to clear PxIS.TFES");
+    regs[AHCI_PxIS / 4] = 0;   /* what the write-1-to-clear leaves on an HBA */
+    TEST_ASSERT_EQ(ahci_slot_state(&port, 4), AHCI_POLL_TIMEOUT, "the armed slot is running");
+    port.tfes_latch = 1u;   /* the ISR saw TFES and acknowledged PxIS */
+    TEST_ASSERT_EQ(ahci_slot_state(&port, 4), AHCI_POLL_ERR,
+                   "a TFES the ISR acknowledged and latched is the command's error");
+    ahci_slot_arm(&port);
+    regs[AHCI_PxIS / 4] = 0;
+    TEST_ASSERT_EQ(port.tfes_latch, 0u, "the next arm clears the latch");
+    TEST_ASSERT_EQ(port.tag_owner, 0u, "and releases the tag lock it took");
+    TEST_ASSERT_EQ(ahci_slot_state(&port, 4), AHCI_POLL_TIMEOUT, "so the next command starts clean");
+    use_events = saved;
+}
+
+/* A retired port (an engine that would not stop) issues nothing. */
+static void test_ahci_retired_port_refuses(void)
+{
+    static uint32_t regs[0x80 / 4];
+    static struct ahci_port port;
+
+    ahci_memset(regs, 0, sizeof regs);
+    ahci_memset(&port, 0, sizeof port);
+    port.regs = (volatile uint8_t *)regs;
+    port.retired = 1;
+    TEST_ASSERT_EQ(port_issue_cmd(&port, 3), -1, "a retired port refuses the command");
+    TEST_ASSERT_EQ(regs[AHCI_PxCI / 4], 0u, "without issuing it");
+}
+
 /* The legacy retry decision: only a stuck device (BSY/DRQ) with retries left
  * is recovered and reissued, and never under a panic, whose DMA-stop check must
  * see PxCI as the failure left it. */
@@ -486,8 +554,49 @@ static void test_partition_child_read_only(void)
     TEST_ASSERT_EQ(partition_child_read_only(&parent, 0), 1, "child of a write-less disk is read-only");
 }
 
+/* One PRD names at most 4 MiB (a 22-bit DBC), so a larger transfer takes
+ * several, each describing its own slice of the buffer. */
+static void test_ahci_prdt_splits_at_4mib(void)
+{
+    static struct ahci_cmd_tbl tbl;
+    uint64_t frames = (AHCI_PRD_MAX_BYTES / 4096u) + 1u;
+    uintptr_t run = pmm_alloc_contiguous_in(0x100000u, 0x100000000ULL, frames);
+    const uint8_t *buf;
+    int n;
+
+    TEST_ASSERT_EQ(ahci_prdt_set(&tbl.prdt[0], &tbl, AHCI_PRD_MAX_BYTES + 1u, 0), -1,
+                   "one PRD refuses more than 4 MiB");
+    TEST_ASSERT_EQ(ahci_prdt_fill(&tbl, &tbl, (uint64_t)AHCI_MAX_PRDT * AHCI_PRD_MAX_BYTES + 2u, 0), -1,
+                   "a transfer past every PRD is refused");
+    TEST_ASSERT_EQ(ahci_prdt_fill(&tbl, &tbl, 0u, 0), -1, "an empty transfer is refused");
+    if (!run) {
+        TEST_SKIP("no 4 MiB + 4 KiB run below 4 GiB");
+        return;
+    }
+    buf = (const uint8_t *)(uintptr_t)(run + MM_HHDM_BASE);
+    n = ahci_prdt_fill(&tbl, buf, (uint64_t)AHCI_PRD_MAX_BYTES + 512u, 1);
+    TEST_ASSERT_EQ(n, 2, "4 MiB + 512 takes two PRDs");
+    TEST_ASSERT_EQ(tbl.prdt[0].dbc, AHCI_PRD_MAX_BYTES - 1u, "the first names 4 MiB");
+    TEST_ASSERT_EQ(tbl.prdt[0].dba, (uint32_t)run, "from the buffer's base");
+    TEST_ASSERT_EQ(tbl.prdt[1].dbc, 511u, "the second names the remaining 512 bytes");
+    TEST_ASSERT_EQ(tbl.prdt[1].dba, (uint32_t)(run + AHCI_PRD_MAX_BYTES), "4 MiB further on");
+    /* DBA bit 0 is reserved and DBC bit 0 must be 1: word aligned, whole words. */
+    TEST_KLOG_EXPECT("ahci", "is not word aligned");
+    TEST_ASSERT_EQ(ahci_prdt_set(&tbl.prdt[0], buf + 1, 512u, 1), -1, "an odd buffer address is refused");
+    TEST_ASSERT_EQ(ahci_prdt_set(&tbl.prdt[0], buf, 511u, 1), -1, "an odd byte count is refused");
+    TEST_ASSERT_EQ(ahci_prdt_set(&tbl.prdt[0], buf + 2, 512u, 1), 0, "a word-aligned buffer is accepted");
+    /* A PRD encoded from an address already translated (the ATAPI walk). */
+    TEST_ASSERT_EQ(ahci_prdt_set_bus(&tbl.prdt[1], 0x123400ull, 0x1000u), 0, "a bus address is encoded");
+    TEST_ASSERT_EQ(tbl.prdt[1].dba, 0x123400u, "as given");
+    TEST_ASSERT_EQ(tbl.prdt[1].dbc, 0xFFFu, "with its count");
+    TEST_ASSERT_EQ(ahci_prdt_set_bus(&tbl.prdt[1], MM_DMA_INVALID, 512u), -1, "no bus address is refused");
+    pmm_free_contiguous(run, frames);
+}
+
 void test_register_storage(void)
 {
+    test_suite_register_cat("Storage: AHCI PRDs split at 4 MiB",
+                            test_ahci_prdt_splits_at_4mib, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: registries grow past 1024 entries",
                             test_grow_table_past_old_ceiling, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: partition write path follows its parent",
@@ -506,6 +615,10 @@ void test_register_storage(void)
                             test_ahci_issue_retry_decision, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: legacy slot poll observes completion",
                             test_ahci_poll_slot_reports_timeout, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: ATAPI wait takes the slot",
+                            test_atapi_wait_slot_event_is_wakeup, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: AHCI retired port refuses commands",
+                            test_ahci_retired_port_refuses, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: NCQ completion lock refuses its own CPU",
                             test_ahci_tag_lock_refuses_own_cpu, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: NCQ callbacks detach under the lock",

@@ -23,6 +23,7 @@
 #include "kernel/kchecksum.h"
 #include "kernel/tpm_authz.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/mm/boot_reserved.h"
 #include "kernel/crypto/sha256.h"
 #include "libs/monocypher/monocypher-ed25519.h"
 #include "libc/string.h"
@@ -1267,27 +1268,61 @@ static void test_ha_prepare_spends_no_tpm_on_refusal(void)
  * translated with mm_image_virt_to_phys, so even a guard that failed open
  * would touch only this buffer.
  */
-/* struct boot_info is several KiB, so the synthetic handoff is allocated rather
- * than made static: the kernel's BSS end sits directly under the 0x800000 user
- * base, and a static copy here pushed past it (BSS COLLISION at link time).
- * The payload page stays static because it is 152 bytes and its ADDRESS has to
- * survive translation to a physical one. */
+/* The synthetic handoff and its payload page are PMM frames, like the
+ * loader's: a payload consumer reads `phys_start` through the boot identity
+ * map, which covers allocatable memory but no longer the kernel image (the
+ * image is linked high and its low alias is removed, the higher-half relocation), so a
+ * static payload page would have no address the take can read. */
 static struct boot_info *s_hl_info;
-static uint8_t s_hl_page[TPM_HEADLESS_BLOB_LEN] __attribute__((aligned(64)));
+static uint8_t *s_hl_page;
+/* The live reservation table, saved while the fixture's payload is pinned in
+ * it the way the PMM reservation pass pins a real one; put back on free. */
+static struct boot_reserved_region s_hl_saved[BOOT_RESERVED_MAX];
+static uint32_t s_hl_saved_n;
+static int s_hl_pinned;
+
+/* Pin the payload exactly as boot_reserved_populate_from_info() would, so the
+ * take's pinned check passes for the fixture's own range and nothing else. */
+static int hl_pin_payload(uint64_t phys, uint64_t len)
+{
+    if (s_hl_pinned)
+        return 1;
+    s_hl_saved_n = boot_reserved_copy_table(s_hl_saved, BOOT_RESERVED_MAX);
+    if (s_hl_saved_n >= BOOT_RESERVED_MAX)
+        return 0;
+    s_hl_saved[s_hl_saved_n] = (struct boot_reserved_region){
+        .phys_start = phys, .length = len,
+        .kind = (uint32_t)BOOT_RESERVED_PAYLOAD, .source_index = 0u };
+    if (boot_reserved_load_table(s_hl_saved, s_hl_saved_n + 1u) != s_hl_saved_n + 1u) {
+        (void)boot_reserved_load_table(s_hl_saved, s_hl_saved_n);
+        return 0;
+    }
+    s_hl_pinned = 1;
+    return 1;
+}
+
+static void hl_free_handoff(void);
 
 static int hl_build_handoff(uint32_t caps, uint32_t flags)
 {
     struct boot_payload_desc *d;
     uint32_t i;
 
+    if (!s_hl_page) {
+        s_hl_page = (uint8_t *)pmm_alloc_frame();
+        if (!s_hl_page)
+            return 0;
+    }
     for (i = 0; i < TPM_HEADLESS_BLOB_LEN; i++)
         s_hl_page[i] = (uint8_t)(0x31u + (i & 0x3Fu));
 
     if (!s_hl_info) {
         s_hl_info = (struct boot_info *)
             pmm_alloc_contiguous((sizeof(struct boot_info) + 4095u) / 4096u);
-        if (!s_hl_info)
+        if (!s_hl_info) {
+            hl_free_handoff();
             return 0;
+        }
     }
     memset(s_hl_info, 0, sizeof *s_hl_info);
     s_hl_info->caps_present  = caps;
@@ -1296,11 +1331,15 @@ static int hl_build_handoff(uint32_t caps, uint32_t flags)
     (void)d;
     d->type        = (uint32_t)BOOT_PAYLOAD_HEADLESS_AUTHZ;
     d->flags       = flags;
-    d->phys_start  = mm_image_virt_to_phys(s_hl_page);
+    d->phys_start  = (uint64_t)(uintptr_t)s_hl_page;   /* identity-mapped PMM frame */
     d->length      = (uint64_t)TPM_HEADLESS_BLOB_LEN;
     d->alignment   = 64ull;
     d->checksum    = (uint64_t)kcrc32c(s_hl_page, (size_t)TPM_HEADLESS_BLOB_LEN);
     d->producer_id = (uint32_t)BOOT_PRODUCER_KERNEL_TEST;
+    if (!hl_pin_payload(d->phys_start, d->length)) {
+        hl_free_handoff();
+        return 0;
+    }
     return 1;
 }
 
@@ -1310,6 +1349,14 @@ static void hl_free_handoff(void)
         pmm_free_contiguous((uintptr_t)s_hl_info,
                             (sizeof(struct boot_info) + 4095u) / 4096u);
         s_hl_info = (struct boot_info *)0;
+    }
+    if (s_hl_pinned) {
+        (void)boot_reserved_load_table(s_hl_saved, s_hl_saved_n);
+        s_hl_pinned = 0;
+    }
+    if (s_hl_page) {
+        pmm_free_frame((uintptr_t)s_hl_page);
+        s_hl_page = (uint8_t *)0;
     }
 }
 
@@ -1323,11 +1370,11 @@ static void hl_free_handoff(void)
  * red assertion about CRCs. */
 static int hl_phys_alias_ok(void)
 {
-    uint64_t phys = mm_image_virt_to_phys(s_hl_page);
+    uint64_t phys = (uint64_t)(uintptr_t)s_hl_page;
     const volatile uint8_t *alias;
     uint32_t i;
 
-    if (phys == 0u || phys >= BOOT_INFO_EARLY_MAP_END)
+    if (!s_hl_page || phys >= BOOT_INFO_EARLY_MAP_END)
         return 0;
     alias = (const volatile uint8_t *)(uintptr_t)phys;
     for (i = 0; i < 8u; i++)

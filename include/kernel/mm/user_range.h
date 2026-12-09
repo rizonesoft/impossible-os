@@ -76,6 +76,11 @@ _Static_assert(USER_ELF_BASE >= MM_USER_BASE && USER_ELF_END <= MM_USER_END,
     "User ELF range must lie inside the canonical user window (memmap.h)");
 _Static_assert(USER_PT_WINDOW_END <= MM_USER_END,
     "User PT window must lie inside the canonical user window (memmap.h)");
+/* The kernel image is loaded physically above the user window: user processes
+ * still identity-map it and exec writes the launcher there (todo/answers.md
+ * Q3 (b)), so an image below USER_PT_WINDOW_END would be overwritten. */
+_Static_assert(MM_KERNEL_PHYS_BASE >= USER_PT_WINDOW_END,
+    "the kernel image must load above the user page-table window");
 _Static_assert(SECTION_VIEW_BASE >= MM_USER_BASE &&
                SECTION_VIEW_LIMIT <= MM_USER_END,
     "Section-view range must lie inside the canonical user window (memmap.h)");

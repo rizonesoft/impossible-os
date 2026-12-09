@@ -44,23 +44,20 @@
 #include "kernel/entropy.h"         /* struct entropy_seed_header, BOOT_SEED_PAYLOAD_CAP */
 #include "kernel/tpm_headless_authz.h" /* TPM_HEADLESS_BLOB_LEN */
 #include "boot/boot_payload_limits.h"  /* the per-type length contract, shared with the loader */
+#include "kernel/mm/kimage.h"        /* the image's physical extent */
 
 /* BOOT_INFO_PHYS_ADDR is the physical base of the BOOTLOADER's original
  * struct boot_info -- not the kernel's copy. The kernel copies it into
  * g_boot_info (src/kernel/main/boot_hw.c) which lives in kernel .bss and is
- * covered by the separate __kernel_start/__kernel_end check below, so the
+ * covered by the separate kernel image check below, so the
  * two regions are guarded by two different checks and only this one is
  * anchored to the macro. The macro is single-sourced via kernel/boot_info.h,
  * which re-exports it from the UEFI-safe kernel/boot_version_constants.h the
  * bootloader also compiles against. The bootloader's region stays retained
  * until Phase 3 completes and must never be overlapped by a typed payload. */
 
-/* Linker-provided kernel image bounds -- the kernel ELF ends up loaded
- * at __kernel_start through __kernel_end (end exclusive), and no typed
- * payload may land anywhere inside that range. Symbols come from
- * src/boot/linker.ld. */
-extern uint8_t __kernel_start;
-extern uint8_t __kernel_end;
+/* No typed payload may land on the kernel image's frames, which
+ * kimage_phys_start()/kimage_phys_end() name (kernel/mm/kimage.h). */
 
 /* The shared limits header spells type NUMBERS and a few sizes as literals
  * so it can be compiled by the bootloader too (no kernel enum, no
@@ -286,8 +283,10 @@ static enum boot_payload_error payload_overlap_check(
     uint64_t len)
 {
     uint32_t i;
-    uintptr_t kernel_start_addr = (uintptr_t)&__kernel_start;
-    uintptr_t kernel_end_addr   = (uintptr_t)&__kernel_end;
+    /* The image's FRAMES: a payload is a physical range, and the kernel
+     * runs linked high (kimage.h), so the symbols themselves are not it. */
+    uintptr_t kernel_start_addr = (uintptr_t)kimage_phys_start();
+    uintptr_t kernel_end_addr   = (uintptr_t)kimage_phys_end();
 
     /* 1a. The bootloader's original struct boot_info at BOOT_INFO_PHYS_ADDR
      *     (the kernel's g_boot_info copy is in .bss, caught by check 2's
@@ -299,7 +298,7 @@ static enum boot_payload_error payload_overlap_check(
         return BOOT_PAYLOAD_ERR_OVERLAP_BOOT_INFO;
     }
 
-    /* 1b. Kernel image range from __kernel_start to __kernel_end (end
+    /* 1b. Kernel image frames, from its load address to its end (end
      *     exclusive; matched by the kernel_end_addr > kernel_start_addr
      *     gate below so the computed length is always positive). Linker
      *     guarantees end > start so no overflow check needed, but the

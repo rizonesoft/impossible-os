@@ -15,6 +15,7 @@
 #define KERNEL_KPTI_H
 
 #include "kernel/types.h"
+#include "kernel/mm/memmap_boot.h"
 
 /* ---- Trampoline page VA ---- */
 
@@ -23,6 +24,10 @@
  * CR3 swap code. Must be in the kernel half of VA space (bit 63 set)
  * and must not collide with any other fixed mapping. */
 #define KPTI_TRAMPOLINE_VA  0xFFFFFFFFFFFFF000ULL
+/* The page the kernel image never reaches: kpti_init maps the trampoline over
+ * whatever is there, so the image's load limit stops exactly below it. */
+_Static_assert(KPTI_TRAMPOLINE_VA == MM_KERNEL_VIRT_BASE + MM_KERNEL_IMAGE_LOAD_SIZE,
+               "the KPTI trampoline must be the one page past the image load limit");
 
 /* ---- Trampoline stub entry points (offsets within the trampoline page) ----
  * These are populated by kpti_init() when it copies assembly stubs into

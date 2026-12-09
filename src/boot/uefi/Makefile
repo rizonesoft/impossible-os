@@ -68,6 +68,7 @@ bootx64.o: bootx64.c efi.h boot_info_mirror.h boot_proto_mirror.h \
            ../../../include/kernel/firmware_quirks_parse.inc \
            ../../../include/boot/crash_log.h \
            ../../../include/boot/free_span.h \
+           ../../../include/boot/elf_entry.h \
            ../../../include/boot/boot_recovery_helpers.h \
            ../../../include/boot/uki_cmdline_check.h \
            ../../../build/boot_loader_identity.h

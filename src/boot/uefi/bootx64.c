@@ -35,6 +35,7 @@
 #include "../../../include/boot/pcr_manifest.h"    /* PCR 11 manifest measurement: index, event name, type */
 #include "../../../include/boot/crash_log.h"
 #include "../../../include/boot/free_span.h" /* boot_span_pick() shared with kernel test */
+#include "../../../include/boot/elf_entry.h" /* kernel_main entry rule, shared with kernel test */
 #include "../../../include/boot/boot_recovery_helpers.h" /* dwell deadline, load reason map, history rollover */
 #include "../../../include/boot/boot_handoff_seal.h"     /* v26 body CRC-32C seal + SPCR GAS layout check */
 #define BOOT_HHDM_MMAP_ENTRY_TYPE struct boot_mmap_entry
@@ -10569,10 +10570,26 @@ static UINT64 kernel_image_end(void)
 /* The most program headers accepted. */
 #define ELF_MAX_PHDRS 64
 static Elf64_Phdr s_kernel_phdrs[ELF_MAX_PHDRS];
-/* setup_page_tables() maps this much by identity; the kernel is entered through it. */
+/* setup_page_tables() maps this much by identity. The kernel runs from its
+ * high mapping; its own physical frames are removed from this identity map. */
 #define BL_IDENTITY_GIB 4u
 
+/* The kernel image window (memmap_boot.h, shared with the kernel): every
+ * PT_LOAD is linked at p_paddr + BL_KERNEL_VA_OFFSET, at or above
+ * BL_KERNEL_PHYS_BASE. */
+#define BL_KERNEL_VA_OFFSET  MM_KERNEL_VIRT_BASE
+#define BL_KERNEL_PHYS_BASE  MM_KERNEL_PHYS_BASE
+
 static struct boot_span s_kernel_segments[ELF_MAX_PHDRS];   /* those that were validated */
+/* What setup_page_tables() maps each validated segment with (TODO-33 section
+ * 3): its link address (p_paddr + MM_KERNEL_VIRT_BASE, checked) and its ELF
+ * permission flags. s_kernel_nseg counts the valid entries of all three; it is
+ * reset in load_kernel()'s PT_LOAD setup, so .bss poison never reaches a read.
+ * s_kernel_entry_phys is the byte kernel_main was copied to. */
+static UINT64 s_kernel_seg_va[ELF_MAX_PHDRS];
+static UINT32 s_kernel_seg_flags[ELF_MAX_PHDRS];
+static UINT32 s_kernel_nseg;
+static UINT64 s_kernel_entry_phys;
 
 /* The memory the kernel file's segments are copied to, at most ELF_MAX_PHDRS
  * spans; the file position is the start again afterwards. A header the ELF
@@ -11641,6 +11658,8 @@ kernel_loaded:
      * defend against. Reset both here so the sweep is deterministic. */
     g_kernel_img_lo = ~0ULL;
     g_kernel_img_hi = 0;
+    s_kernel_nseg = 0;
+    s_kernel_entry_phys = 0;
     unsigned segments = 0;
     for (i = 0; i < ehdr->e_phnum; i++) {
         if (phdr[i].p_type != PT_LOAD)
@@ -11799,13 +11818,39 @@ kernel_loaded:
                 load_err_status = EFI_LOAD_ERROR;
                 goto load_error;
             }
-            s_kernel_segments[segments].base = seg_lo;
-            s_kernel_segments[segments].bytes = phdr[i].p_memsz;
-            if (segments != 0 && !boot_span_follows(s_kernel_segments[segments - 1],
-                                                    s_kernel_segments[segments])) {
+            /* The kernel runs linked high: every segment is mapped at its
+             * p_paddr plus MM_KERNEL_VIRT_BASE, so a segment linked anywhere
+             * else would run at an address nothing maps. Each starts on its
+             * own page so it can be mapped with its own permissions, at or
+             * above the image LMA the kernel's image relation assumes, wholly
+             * inside the 2 GiB window short of KPTI's trampoline page (past
+             * the window the VA wraps into the low half), and none is both
+             * writable and executable. */
+            if (phdr[i].p_vaddr - seg_lo != BL_KERNEL_VA_OFFSET ||
+                (seg_lo & (BL_PAGE_4K - 1)) != 0 ||
+                !boot_span_within(segment, BL_KERNEL_PHYS_BASE, MM_KERNEL_IMAGE_LOAD_SIZE) ||
+                (phdr[i].p_flags & (PF_W | PF_X)) == (PF_W | PF_X)) {
                 serial_early_print("[FAIL] Kernel ELF corrupt: segment ");
                 serial_early_print_uint(i);
-                serial_early_print(" does not follow the one before it\n");
+                serial_early_print(" is not linked at its load address plus the kernel "
+                                   "window base, page aligned above the image base and W^X\n");
+                load_err_status = EFI_LOAD_ERROR;
+                goto load_error;
+            }
+            s_kernel_segments[segments].base = seg_lo;
+            s_kernel_segments[segments].bytes = phdr[i].p_memsz;
+            s_kernel_seg_va[segments] = phdr[i].p_vaddr;
+            s_kernel_seg_flags[segments] = phdr[i].p_flags;
+            /* One run of pages from the image base: the identity teardown and
+             * the image mapping cover every page between the first segment
+             * and the last, so a whole page between two would be removed or
+             * mapped without having been claimed. */
+            if ((segments == 0 && seg_lo != BL_KERNEL_PHYS_BASE) ||
+                (segments != 0 && !boot_span_adjoins(s_kernel_segments[segments - 1],
+                                                     s_kernel_segments[segments]))) {
+                serial_early_print("[FAIL] Kernel ELF corrupt: segment ");
+                serial_early_print_uint(i);
+                serial_early_print(" does not start at the image base or on the page after the one before it\n");
                 load_err_status = EFI_LOAD_ERROR;
                 goto load_error;
             }
@@ -11828,6 +11873,7 @@ kernel_loaded:
         load_err_status = EFI_LOAD_ERROR;
         goto load_error;
     }
+    s_kernel_nseg = segments;
 
     for (i = 0; i < ehdr->e_phnum; i++) {
         if (phdr[i].p_type != PT_LOAD)
@@ -11912,45 +11958,32 @@ kernel_loaded:
                 Elf64_Sym *syms = (Elf64_Sym *)(file_buf + shdr[s].sh_offset);
                 UINT64 nsyms = shdr[s].sh_size / shdr[s].sh_entsize;
                 char *strtab = (char *)(file_buf + shdr[strtab_idx].sh_offset);
-                UINT64 j;
 
-                for (j = 0; j < nsyms; j++) {
-                    /* st_name must be within the strtab bounds; the
-                     * strtab MUST end with NUL so name traversal
-                     * cannot run off the end. Conservative cap: any
-                     * st_name >= strtab_size is malformed. */
-                    if (syms[j].st_name >= strtab_size)
-                        continue;
-                    char *name = strtab + syms[j].st_name;
-                    UINT64 name_room = strtab_size - syms[j].st_name;
-                    /* "kernel_main" + NUL == 12 bytes; require room. */
-                    if (name_room < 12)
-                        continue;
-                    /* Compare with "kernel_main" */
-                    if (name[0]=='k' && name[1]=='e' && name[2]=='r' &&
-                        name[3]=='n' && name[4]=='e' && name[5]=='l' &&
-                        name[6]=='_' && name[7]=='m' && name[8]=='a' &&
-                        name[9]=='i' && name[10]=='n' && name[11]=='\0') {
-                        km_addr = syms[j].st_value;
-                        break;
-                    }
-                }
+                /* Every kernel_main is judged, not only the first: a
+                 * file-local one listed earlier must not hide the entry. */
+                km_addr = elf_entry_find((const struct elf_entry_sym *)syms, nsyms, strtab,
+                                         strtab_size, (const struct elf_entry_shdr *)shdr,
+                                         ehdr->e_shnum, ehdr->e_entry);
                 if (km_addr) break;
             }
         }
 
         if (km_addr == 0) {
-            efi_print(u"[FAIL] kernel_main symbol not found in ELF\r\n");
+            efi_print(u"[FAIL] kernel_main: no function symbol matching the ELF entry\r\n");
             load_err_status = EFI_LOAD_ERROR;
             goto load_error;
         }
 
-        /* It must be code of this kernel's that was copied above. */
+        /* It must be code of this kernel's that was copied above, at its link
+         * address: inside an executable segment's file span by VA, and the
+         * byte it was copied to is that segment's p_paddr plus its offset. */
         struct boot_span code = { 0, 0 };
         for (i = 0; i < ehdr->e_phnum && code.bytes == 0; i++) {
-            struct boot_span file = { phdr[i].p_paddr, phdr[i].p_filesz };
-            if (phdr[i].p_type == PT_LOAD && (phdr[i].p_flags & PF_X) && boot_span_holds(file, km_addr))
+            struct boot_span file = { phdr[i].p_vaddr, phdr[i].p_filesz };
+            if (phdr[i].p_type == PT_LOAD && (phdr[i].p_flags & PF_X) && boot_span_holds(file, km_addr)) {
                 code = file;
+                s_kernel_entry_phys = phdr[i].p_paddr + (km_addr - phdr[i].p_vaddr);
+            }
         }
         if (code.bytes == 0) {
             serial_early_print("[FAIL] Kernel ELF corrupt: kernel_main is not in a code segment\n");
@@ -14429,6 +14462,7 @@ static void bl_enable_nxe(void)
 
 struct bl_hhdm_iv { UINT64 base; UINT64 end; };  /* [base,end) 4 KiB-aligned */
 static struct bl_hhdm_iv s_hhdm_iv[BL_HHDM_MAX_IV];
+static UINT64 g_kstack_base;   /* 0 until reserved; page-aligned when set */
 static UINT32 s_hhdm_iv_n;
 static UINT64 s_hhdm_arena_next;   /* next free arena page index (FILL only) */
 
@@ -14477,6 +14511,17 @@ static int bl_hhdm_collect_usable(int include_arena)
     s_hhdm_iv[s_hhdm_iv_n].end  =
         (((UINT64)PT_PML4 + 6ULL * BL_PAGE_4K) + BL_PAGE_4K - 1) & ~(BL_PAGE_4K - 1);
     s_hhdm_iv_n++;
+    /* The kernel boot stack (post-EBS install only: the arena is sized before
+     * the stack is reserved). The kernel starts on its direct-map alias, so it
+     * needs a leaf whatever the capped memory map kept of its LoaderData
+     * descriptor (fill_memory_map() can drop descriptors past
+     * BOOT_MMAP_MAX_ENTRIES). bl_hhdm_worstcase_pages() counts its edges. */
+    if (include_arena && g_kstack_base != 0) {
+        if (s_hhdm_iv_n >= BL_HHDM_MAX_IV) return -1;
+        s_hhdm_iv[s_hhdm_iv_n].base = g_kstack_base;
+        s_hhdm_iv[s_hhdm_iv_n].end  = g_kstack_base + BL_KSTACK_SIZE;
+        s_hhdm_iv_n++;
+    }
     if (include_arena && g_hhdm_arena_pages) {
         UINT64 abase = g_hhdm_arena_base;
         UINT64 aend  = g_hhdm_arena_base + g_hhdm_arena_pages * BL_PAGE_4K;
@@ -14568,6 +14613,17 @@ static UINT64 bl_hhdm_arena_alloc(void)
     return p;
 }
 
+/* Arena frames the high image mapping and the identity split need: the PDPT
+ * and PD under PML4 slot 511, one PT per 2 MiB of image (plus both partial
+ * edges), and one PT for each partial 2 MiB edge of the identity range the
+ * image is removed from. */
+static UINT64 bl_kimage_table_pages(void)
+{
+    if (g_kernel_img_hi <= g_kernel_img_lo)
+        return 0;
+    return 2 + (((g_kernel_img_hi - g_kernel_img_lo) >> 21) + 2) + 2;
+}
+
 /* Worst-case arena page-table frame count for the current usable map,
  * independent of exact bucket geometry: the EBS retry can re-snapshot the map
  * between sizing and fill, so the arena must be provably large enough for ANY
@@ -14611,9 +14667,14 @@ static UINT64 bl_hhdm_worstcase_pages(EFI_MEMORY_DESCRIPTOR *raw,
      * entries, so it can express at most 2 partial edge buckets per entry (plus
      * the retained-PT + arena splices); bound PT by that maximum so a refreshed
      * fragmented fill can never exceed the reserved arena. */
-    pt = 2ULL * ((UINT64)BOOT_MMAP_MAX_ENTRIES + 2) + env_buckets + 8;
-    return 1 + pdpt + pd + pt + 16;              /* the probe frame; +16 splice/rounding slack */
+    pt = 2ULL * ((UINT64)BOOT_MMAP_MAX_ENTRIES + 3) + env_buckets + 8;   /* +3: PT, stack, arena splices */
+    return 1 + pdpt + pd + pt + bl_kimage_table_pages() + 16;   /* the probe frame; +16 slack */
 }
+
+/* Times bl_alloc_low re-reads the map when a run it picked was taken between
+ * the read and the claim (a firmware event allocating meanwhile). */
+#define BL_ALLOC_LOW_RACES 4
+static EFI_STATUS bl_alloc_low(UINT64 len, EFI_MEMORY_TYPE type, EFI_PHYSICAL_ADDRESS *out);
 
 /* PRE-EBS (boot services still available): size + AllocatePages the HHDM
  * arena. AllocateMaxAddress < 4 GiB keeps the arena firmware-identity-mapped
@@ -14635,42 +14696,27 @@ static void bl_hhdm_reserve_arena(EFI_MEMORY_DESCRIPTOR *raw,
     }
     UINT64 pages = bl_hhdm_worstcase_pages(raw, raw_size, raw_dsize);
     if (pages == 0) {
-        serial_early_print("[BOOT] HHDM: no usable RAM to map (skipping)\n");
-        return;   /* g_hhdm_arena_pages stays 0 -> install is a no-op */
+        /* The kernel runs from its high mapping and on the direct-map alias
+         * of its stack, whose tables come from this arena: no arena, no boot. */
+        boot_fatal(BOOT_ERR_HHDM_FAIL, "HHDM: no usable RAM to map",
+                   "the memory map has no usable RAM for the direct map the "
+                   "kernel is entered through.");
     }
 
-    /* The arena must not overlap the loaded kernel. load_kernel() claimed its
-     * segments, so firmware cannot hand them back whatever its placement policy (the
-     * UEFI spec does not require AllocateMaxAddress to be top-down). */
-    UINT64 kimage_lo = g_kernel_img_lo & ~(BL_PAGE_4K - 1);
-    UINT64 kimage_hi = kernel_image_end();
-
-    EFI_PHYSICAL_ADDRESS arena = BL_MM_PML4_PHYS_LIMIT - 1;  /* max addr < 4 GiB */
-    EFI_STATUS st = gBS->AllocatePages(AllocateMaxAddress, EfiLoaderData,
-                                       (UINTN)pages, &arena);
+    /* Below 4 GiB and clear of the low 1 MiB, the kernel image and the user
+     * page-table window: the same placement rule as the boot stack. The UEFI
+     * spec does not make AllocateMaxAddress top-down, and user processes still
+     * identity-map the 8-10 MiB window that exec writes, so live page tables
+     * there would be overwritten by the first user image. */
+    EFI_PHYSICAL_ADDRESS arena = 0;
+    EFI_STATUS st = bl_alloc_low(pages * BL_PAGE_4K, EfiLoaderData, &arena);
     if (EFI_ERROR(st)) {
-        boot_fatal(BOOT_ERR_ALLOC_FAIL, "HHDM arena AllocatePages failed",
-                   "could not reserve page-table frames for the direct map.");
+        boot_fatal(BOOT_ERR_HHDM_FAIL, "HHDM arena not placed",
+                   "could not reserve page-table frames for the direct map "
+                   "clear of the low 1 MiB, the kernel image and the user window.");
     }
-
-    /* Disjointness safety net: with the guard claimed above, the arena cannot
-     * overlap the kernel image; this catches a gap between two segments. Also rejects the low 1 MiB (IVT/BDA,
-     * PT_PML4 at 0x70000, boot_info at 0x10000, the AP envelope). */
-    {
-        UINT64 alo = (UINT64)arena;
-        UINT64 ahi = alo + pages * BL_PAGE_4K;
-        int overlap = (kimage_hi > kimage_lo &&
-                       alo < kimage_hi && ahi > kimage_lo) ||
-                      (alo < 0x100000ULL);
-        if (overlap) {
-            boot_fatal(BOOT_ERR_HHDM_FAIL, "HHDM arena overlaps reserved memory",
-                       "AllocatePages returned an arena overlapping the loaded "
-                       "kernel image or the low "
-                       "bring-up region.");
-        }
-        g_hhdm_arena_base  = alo;
-        g_hhdm_arena_pages = pages;
-    }
+    g_hhdm_arena_base  = (UINT64)arena;
+    g_hhdm_arena_pages = pages;
     post_code16(POST16_BL_HHDM_ARENA_OK);
     serial_early_print("[BOOT] HHDM: arena reserved\n");
 }
@@ -14925,16 +14971,30 @@ static void bl_hhdm_break_probe_alias(void)
     UINT64 *t = (UINT64 *)(UINTN)PT_PML4;
     t = (UINT64 *)(UINTN)(t[BL_HHDM_PML4_SLOT + (phys >> 39)] & BL_PADDR_MASK);
     t = (UINT64 *)(UINTN)(t[(phys >> 30) & 0x1ffULL] & BL_PADDR_MASK);
-    if (g_hhdm_arena_pages <= 512 || s_hhdm_arena_next > 512) {
+    /* Below 512 even after the split's table frame, so neither the table
+     * nor anything else takes the frame the wrong alias points at. */
+    if (g_hhdm_arena_pages <= 512 || s_hhdm_arena_next >= 512) {
         boot_fatal(BOOT_ERR_HHDM_FAIL, "HHDM control has no spare frame",
                    "the arena frame 512 above the probe is missing or in use.");
     }
+    /* Only the probe's own page moves. A 2 MiB leaf is split first into a
+     * table mapping the same frames: shifting the whole leaf would also break
+     * every other loader structure in that 2 MiB (the kernel stack, say),
+     * whose own alias check would then halt before the probe runs. */
     if (t[(phys >> 21) & 0x1ffULL] & BL_PTE_PS) {
-        t[(phys >> 21) & 0x1ffULL] += BL_PAGE_2M;
-    } else {
-        t = (UINT64 *)(UINTN)(t[(phys >> 21) & 0x1ffULL] & BL_PADDR_MASK);
-        t[(phys >> 12) & 0x1ffULL] += BL_PAGE_2M;
+        UINT64 leaf = t[(phys >> 21) & 0x1ffULL];
+        UINT64 base = leaf & BL_PADDR_MASK & ~(BL_PAGE_2M - 1);
+        UINT64 keep = leaf & (BL_PTE_P | BL_PTE_RW | BL_PTE_NX);
+        UINT64 pt_phys = bl_hhdm_arena_alloc();
+        UINT64 *pt = (UINT64 *)(UINTN)pt_phys;
+        UINT64 pg;
+
+        for (pg = 0; pg < 512; pg++)
+            pt[pg] = (base + pg * BL_PAGE_4K) | keep;
+        t[(phys >> 21) & 0x1ffULL] = pt_phys | BL_PTE_P | BL_PTE_RW;
     }
+    t = (UINT64 *)(UINTN)(t[(phys >> 21) & 0x1ffULL] & BL_PADDR_MASK);
+    t[(phys >> 12) & 0x1ffULL] += BL_PAGE_2M;
     *(volatile UINT64 *)(UINTN)(phys + BL_PAGE_2M) = BL_HHDM_PROBE_A;
     serial_early_print("[BOOT] HHDM: CONTROL BUILD, the probe alias is wrong on purpose\n");
 }
@@ -14971,7 +15031,6 @@ _Static_assert(BL_HHDM_PROBE_A == 0x48484D4450524F42ULL,
  * covers the first 4 GiB only.
  * ============================================================================ */
 
-static UINT64 g_kstack_base;   /* 0 until reserved; page-aligned when set */
 
 /* Where the kernel boot stack may NOT be. AllocateMaxAddress bounds only the
  * TOP of a run and firmware need not allocate top-down, so every fixed boot
@@ -15079,31 +15138,129 @@ static EFI_STATUS bl_map_reread(EFI_MEMORY_DESCRIPTOR *map, UINTN cap, UINTN *si
     return EFI_SUCCESS;
 }
 
-/* Claims a len-byte run (a page multiple) below 4 GiB from the firmware's own
- * allocator: AllocatePages(AllocateMaxAddress) at 0xFFFFFFFF, after the
- * kernel's pages are claimed so they cannot be handed out. Framebuffers are
- * MMIO the firmware never allocates as conventional memory, and the map buffer
- * is its own pool, so no exclusion list or search is needed. The one check
- * kept is bl_low_placement_ok: a run outside it is given back and the boot
- * halts with the reason, never retried. */
+/* The highest len-byte run of conventional memory below 4 GiB that clears the
+ * low 1 MiB, the kernel image and the user page-table window, read from the
+ * memory map; 0 when the map has none or cannot be read. A run may span
+ * several adjacent descriptors (boot_span_run_of). */
+static UINT64 bl_low_pick_from_map(UINT64 len)
+{
+    EFI_MEMORY_DESCRIPTOR *map = (EFI_MEMORY_DESCRIPTOR *)0;
+    struct boot_span *conv = (struct boot_span *)0;
+    UINTN key, size = 0, desc = 0, cap, off;
+    UINT32 ver;
+    unsigned n = 0, i;
+    int bad = 0;
+    UINT64 best = 0;
+    struct boot_span keep[2] = {
+        { BL_USER_PT_WINDOW_BASE, BL_USER_PT_WINDOW_END - BL_USER_PT_WINDOW_BASE },
+        { 0, 0 },
+    };
+
+    if (g_kernel_img_hi > g_kernel_img_lo) {
+        keep[1].base = g_kernel_img_lo & ~(BL_PAGE_4K - 1);
+        keep[1].bytes = kernel_image_end() - keep[1].base;
+    }
+    if (EFI_ERROR(get_memory_map(0, &key, &map, &size, &desc, &ver, &bad, &cap)) || bad)
+        return 0;
+    if (desc == 0 || EFI_ERROR(gBS->AllocatePool(EfiLoaderData,
+                                                 (size / desc) * sizeof(*conv), (void **)&conv))) {
+        (void)gBS->FreePool(map);
+        return 0;
+    }
+    for (off = 0; off + desc <= size; off += desc) {
+        const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)((UINT8 *)map + off);
+
+        if (d->Type == EfiConventionalMemory)
+            conv[n++] = boot_span_pages(d->PhysicalStart, d->NumberOfPages);
+    }
+    (void)gBS->FreePool(map);
+    for (i = 0; i < n; i++) {
+        struct boot_span room = boot_span_clip(boot_span_run_of(conv, n, i), 0x100000ULL, BOOT_SPAN_4G);
+        UINT64 at = boot_span_pick(room, len, keep, 2);
+
+        if (at > best && bl_low_placement_ok(at, len))
+            best = at;
+    }
+    (void)gBS->FreePool(conv);
+    return best;
+}
+
+/* Page-by-page claim of a chosen run for boot_span_claim_each, so a run the
+ * firmware lists as several descriptors is still taken. ctx: the memory type. */
+static int bl_low_take(void *ctx, unsigned long long base, unsigned long long pages)
+{
+    EFI_PHYSICAL_ADDRESS at = (EFI_PHYSICAL_ADDRESS)base;
+
+    return !EFI_ERROR(gBS->AllocatePages(AllocateAddress, *(EFI_MEMORY_TYPE *)ctx, (UINTN)pages, &at));
+}
+
+static void bl_low_give(void *ctx, unsigned long long base, unsigned long long pages)
+{
+    (void)ctx;
+    (void)gBS->FreePages((EFI_PHYSICAL_ADDRESS)base, (UINTN)pages);
+}
+
+/* Claims a len-byte run (a page multiple) below 4 GiB, after the kernel's
+ * pages are claimed. AllocateMaxAddress answers almost every boot; firmware
+ * may legally hand back any fitting run, so one that lands inside an
+ * exclusion is given back and the run is chosen from the memory map instead,
+ * the highest conventional run clear of every exclusion, and claimed page by
+ * page (a partial claim is given back whole). Only an allocation that races
+ * the map read is asked for again, a bounded number of times; a map with no
+ * eligible run halts. */
 static EFI_STATUS bl_alloc_low(UINT64 len, EFI_MEMORY_TYPE type, EFI_PHYSICAL_ADDRESS *out)
 {
     UINTN pages = (UINTN)(len / EFI_PAGE_SIZE);
     EFI_PHYSICAL_ADDRESS at = 0xFFFFFFFFull;
     EFI_STATUS st = gBS->AllocatePages(AllocateMaxAddress, type, pages, &at);
+    unsigned tries;
 
     *out = 0;
-    if (EFI_ERROR(st))
-        return st;
-    if (!bl_low_placement_ok(at, len)) {
-        serial_early_print("[FAIL] Low memory: firmware placed a run at 0x");
-        serial_early_print_hex64(at);
-        serial_early_print(", inside the low 1 MiB, the kernel image or the user page-table window\n");
-        (void)gBS->FreePages(at, pages);
-        return EFI_NOT_FOUND;
+#ifdef BL_TEST_PLACE_REJECT_FIRST
+    /* Smoke control only: the kernel stack's bulk request reads as a capacity
+     * failure (no single descriptor holds it), every other as excluded. */
+    if (!EFI_ERROR(st) && len == BL_KSTACK_SIZE) {
+        if (EFI_ERROR(gBS->FreePages(at, pages)))
+            serial_early_print("[WARN] Low memory: the control's run was not given back\n");
+        st = EFI_OUT_OF_RESOURCES;
     }
-    *out = at;
-    return EFI_SUCCESS;
+#endif
+    if (st == EFI_OUT_OF_RESOURCES || st == EFI_NOT_FOUND) {
+        /* No single run below 4 GiB: adjacent descriptors may still hold it
+         * together, which the map pick joins and claims page by page. */
+        serial_early_print("[BOOT] Low memory: no single firmware run; choosing from the memory map\n");
+    } else if (EFI_ERROR(st)) {
+        return st;
+    } else if (bl_low_placement_ok(at, len)
+#ifdef BL_TEST_PLACE_REJECT_FIRST
+               && 0   /* smoke control: the firmware's own choice reads as excluded */
+#endif
+               ) {
+        *out = at;
+        return EFI_SUCCESS;
+    } else {
+        serial_early_print("[BOOT] Low memory: firmware placed a run at 0x");
+        serial_early_print_hex64(at);
+        serial_early_print(" inside an exclusion; choosing from the memory map\n");
+        if (EFI_ERROR(gBS->FreePages(at, pages)))
+            serial_early_print("[WARN] Low memory: the rejected run was not given back\n");
+    }
+    st = EFI_NOT_FOUND;
+    for (tries = 0; tries < BL_ALLOC_LOW_RACES && st == EFI_NOT_FOUND; tries++) {
+        UINT64 pick = bl_low_pick_from_map(len);
+        unsigned long long refused;
+
+        if (pick == 0)
+            break;
+        if (boot_span_claim_each(pick, pages, bl_low_take, bl_low_give, &type, &refused)) {
+            *out = pick;
+            st = EFI_SUCCESS;
+        }
+    }
+    if (*out == 0)
+        serial_early_print("[FAIL] Low memory: no run outside the low 1 MiB, the kernel image "
+                           "and the user page-table window\n");
+    return st;
 }
 
 static void bl_kstack_reserve(void)
@@ -15120,7 +15277,8 @@ static void bl_kstack_reserve(void)
      * there would vanish under the first user CR3), the low 1 MiB where the
      * fixed page tables and boot_info live, or the kernel image envelope --
      * see bl_low_placement_ok for the full exclusion set. bl_alloc_low asks
-     * the firmware and holds back any run that lands in one of those. */
+     * the firmware and, when its run lands in one of those, picks a clear run
+     * from the memory map instead. */
     status = bl_alloc_low(BL_KSTACK_SIZE, EfiLoaderData, &addr);
 
     if (EFI_ERROR(status)) {
@@ -15151,6 +15309,111 @@ static void bl_kstack_reserve(void)
     g_boot_info_ptr->kstack_guard_size = BL_KSTACK_GUARD_SIZE;
 
     serial_early_print("[BOOT] kernel stack: reserved and poisoned\n");
+}
+
+/* ============================================================================
+ * The kernel image, mapped high (the higher-half kernel relocation)
+ *
+ * load_kernel() recorded each verified PT_LOAD: its physical base and size,
+ * its link address (p_paddr + MM_KERNEL_VIRT_BASE) and its ELF flags. The
+ * kernel is mapped there with 4 KiB pages carrying the segment's own
+ * permissions (text RX, rodata R+NX, data and bss RW+NX), and its frames are
+ * removed from the low identity map, so no writable or executable alias of
+ * the image survives in this root or in any user root cloned from it. The
+ * tables come from the HHDM arena before its used prefix is retagged, so PMM
+ * keeps them and every one has a direct-map alias. POST-EBS: memory writes
+ * only.
+ * ============================================================================ */
+#define POST16_BL_KIMAGE_MAP    0xB066  /* post-EBS: image mapped high, identity alias removed */
+#define POST16_BL_KIMAGE_ENTER  0xB067  /* handoff.asm: entering the high kernel (serial only) */
+
+/* The PT holding the leaf for image VA va, building the path from the arena. */
+static UINT64 *bl_kimage_pt_for(UINT64 va)
+{
+    UINT64 *pml4 = (UINT64 *)(UINTN)PT_PML4;
+    UINT64 slot = (va >> 39) & 0x1ffULL;
+    UINT64 pdpt_i = (va >> 30) & 0x1ffULL;
+    UINT64 pd_i = (va >> 21) & 0x1ffULL;
+    UINT64 *pdpt;
+    UINT64 *pd;
+
+    if (!(pml4[slot] & BL_PTE_P))
+        pml4[slot] = bl_hhdm_arena_alloc() | BL_PTE_P | BL_PTE_RW;
+    pdpt = (UINT64 *)(UINTN)(pml4[slot] & BL_PADDR_MASK);
+    if (!(pdpt[pdpt_i] & BL_PTE_P))
+        pdpt[pdpt_i] = bl_hhdm_arena_alloc() | BL_PTE_P | BL_PTE_RW;
+    pd = (UINT64 *)(UINTN)(pdpt[pdpt_i] & BL_PADDR_MASK);
+    if (!(pd[pd_i] & BL_PTE_P))
+        pd[pd_i] = bl_hhdm_arena_alloc() | BL_PTE_P | BL_PTE_RW;
+    return (UINT64 *)(UINTN)(pd[pd_i] & BL_PADDR_MASK);
+}
+
+/* The leaf flags a segment's pages get: present, writable only for PF_W, and
+ * NX unless PF_X (load_kernel() refused a segment that is both). */
+static UINT64 bl_kimage_leaf_flags(UINT32 pflags)
+{
+    return BL_PTE_P | ((pflags & PF_W) ? BL_PTE_RW : 0ULL) |
+           ((pflags & PF_X) ? 0ULL : BL_PTE_NX);
+}
+
+static void bl_map_kernel_image(void)
+{
+    UINT32 i;
+
+    if (s_kernel_nseg == 0 || s_kernel_entry_phys == 0) {
+        serial_early_print("[FAIL] kernel image: no verified segments to map -- halting\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    for (i = 0; i < s_kernel_nseg; i++) {
+        UINT64 bytes = (s_kernel_segments[i].bytes + BL_PAGE_4K - 1) & ~(BL_PAGE_4K - 1);
+        UINT64 flags = bl_kimage_leaf_flags(s_kernel_seg_flags[i]);
+        UINT64 off;
+
+        for (off = 0; off < bytes; off += BL_PAGE_4K) {
+            UINT64 va = s_kernel_seg_va[i] + off;
+            UINT64 *pt = bl_kimage_pt_for(va);
+            UINT64 pti = (va >> 12) & 0x1ffULL;
+
+            if (pt[pti] & BL_PTE_P) {
+                /* load_kernel() checked each segment starts on its own page,
+                 * so two leaves for one page mean the records were corrupted. */
+                serial_early_print("[FAIL] kernel image: two segments map one page -- halting\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            pt[pti] = (s_kernel_segments[i].base + off) | flags;
+        }
+    }
+}
+
+/* Remove [g_kernel_img_lo, kernel_image_end()) from the 4 GiB identity map: a
+ * 2 MiB leaf wholly inside the image is cleared, and one the image only
+ * partly covers is split into 4 KiB leaves with the image's pages left out. */
+static void bl_unmap_image_identity(void)
+{
+    UINT64 lo = g_kernel_img_lo & ~(BL_PAGE_4K - 1);
+    UINT64 hi = kernel_image_end();
+    UINT64 b;
+
+    for (b = lo & ~(BL_PAGE_2M - 1); b < hi; b += BL_PAGE_2M) {
+        UINT64 *pd = (UINT64 *)(UINTN)(PT_PD0 + (b >> 30) * BL_PAGE_4K);
+        UINT64 pd_i = (b >> 21) & 0x1ffULL;
+        UINT64 pt_phys;
+        UINT64 *pt;
+        UINT64 pg;
+
+        if (b >= lo && b + BL_PAGE_2M <= hi) {
+            pd[pd_i] = 0;
+            continue;
+        }
+        pt_phys = bl_hhdm_arena_alloc();
+        pt = (UINT64 *)(UINTN)pt_phys;
+        for (pg = 0; pg < 512; pg++) {
+            UINT64 pa = b + pg * BL_PAGE_4K;
+            /* The identity leaves' own attributes: present, writable, supervisor. */
+            pt[pg] = (pa >= lo && pa < hi) ? 0ULL : (pa | BL_PTE_P | BL_PTE_RW);
+        }
+        pd[pd_i] = pt_phys | BL_PTE_P | BL_PTE_RW;
+    }
 }
 
 static void setup_page_tables(void)
@@ -15209,6 +15472,11 @@ static void setup_page_tables(void)
 #ifdef BL_TEST_HHDM_WRONG_ALIAS
         bl_hhdm_break_probe_alias();
 #endif
+        /* The kernel's high mapping and the identity split take arena frames
+         * too, so they come before the used prefix is retagged. */
+        bl_map_kernel_image();
+        bl_unmap_image_identity();
+        post_code16(POST16_BL_KIMAGE_MAP);
         bl_hhdm_retag_arena_reserved(s_hhdm_arena_next, &hhdm_retag_fallback,
                                      hhdm_verbose ? &hhdm_pmm_tail_pages : (UINT64 *)0);
     }
@@ -15256,6 +15524,8 @@ struct bl_handoff_args {
     UINT64 hhdm_base;   /* A_HHDM */
     UINT64 serial_port; /* A_PORT: port in bits 0-15 (0 = no usable UART);
                          * A_STALL, byte 2: BOOT_HANDOFF_PORT_STALLED */
+    UINT64 kstack_top;  /* A_KSTACK: the same stack top through the direct map,
+                         * the stack the high kernel is entered on */
 };
 _Static_assert(__builtin_offsetof(struct bl_handoff_args, entry) == 0, "A_ENTRY");
 _Static_assert(__builtin_offsetof(struct bl_handoff_args, boot_info) == 8, "A_BINFO");
@@ -15264,6 +15534,7 @@ _Static_assert(__builtin_offsetof(struct bl_handoff_args, cr3) == 24, "A_CR3");
 _Static_assert(__builtin_offsetof(struct bl_handoff_args, probe_phys) == 32, "A_PROBE");
 _Static_assert(__builtin_offsetof(struct bl_handoff_args, hhdm_base) == 40, "A_HHDM");
 _Static_assert(__builtin_offsetof(struct bl_handoff_args, serial_port) == 48, "A_PORT");
+_Static_assert(__builtin_offsetof(struct bl_handoff_args, kstack_top) == 56, "A_KSTACK");
 _Static_assert(BOOT_HANDOFF_PORT_STALLED == (1u << 16), "A_STALL is byte 2 of A_PORT");
 
 extern const UINT8 bl_handoff_tramp_start[] __attribute__((visibility("hidden")));
@@ -15325,6 +15596,80 @@ static void bl_handoff_reserve(void)
     g_handoff_page = (UINT64)addr;
 }
 
+/* The leaf the loader's root gives va, or 0 when nothing maps it; *size gets
+ * the leaf's span. A walk of PT_PML4 by physical address (the loader runs on
+ * the firmware's identity map). */
+static UINT64 bl_walk(UINT64 va, UINT64 *size)
+{
+    UINT64 e = ((UINT64 *)(UINTN)PT_PML4)[(va >> 39) & 0x1ffULL];
+    int level;
+
+    for (level = 3; level >= 1; level--) {
+        if (!(e & BL_PTE_P))
+            return 0;
+        e = ((UINT64 *)(UINTN)(e & BL_PADDR_MASK))[(va >> (12 + 9 * (level - 1))) & 0x1ffULL];
+        if (level > 1 && (e & BL_PTE_P) && (e & BL_PTE_PS)) {
+            *size = 1ULL << (12 + 9 * (level - 1));
+            return e;
+        }
+    }
+    *size = BL_PAGE_4K;
+    return (e & BL_PTE_P) ? e : 0;
+}
+
+/* The kernel is entered high: refuse to jump unless the root the trampoline
+ * loads maps the entry to the byte load_kernel() copied it to, executable and
+ * read-only; maps every segment's first and last page writable and NX exactly
+ * when the segment is writable and not executable; maps every stack page
+ * writable and NX through the direct map to its own frame; and keeps no
+ * identity alias of the image.
+ * A bare serial line and cli;hlt: firmware is gone. */
+static void bl_check_kernel_mapping(UINT64 entry, UINT64 kstack_top)
+{
+    UINT64 size = 0;
+    UINT64 e = bl_walk(entry, &size);
+    UINT32 i;
+
+    if (!e || (e & BL_PTE_NX) || (e & BL_PTE_RW) ||
+        (e & BL_PADDR_MASK & ~(size - 1)) + (entry & (size - 1)) != s_kernel_entry_phys) {
+        serial_early_print("[FAIL] kernel image: entry not mapped RX at its load address -- halting\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    for (i = 0; i < s_kernel_nseg; i++) {
+        UINT64 last = (s_kernel_segments[i].bytes - 1) & ~(BL_PAGE_4K - 1);
+        UINT64 want = bl_kimage_leaf_flags(s_kernel_seg_flags[i]);
+        UINT64 off;
+
+        for (off = 0;; off = last) {
+            e = bl_walk(s_kernel_seg_va[i] + off, &size);
+            if (!e || size != BL_PAGE_4K || (e & BL_PADDR_MASK) != s_kernel_segments[i].base + off ||
+                (e & (BL_PTE_P | BL_PTE_RW | BL_PTE_NX)) != want ||
+                bl_walk(s_kernel_segments[i].base + off, &size) != 0) {
+                serial_early_print("[FAIL] kernel image: a segment page is unmapped, mis-permissioned "
+                                   "or still identity-mapped -- halting\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            if (off == last)
+                break;
+        }
+    }
+    /* Every stack page, not only the top: the kernel's first deep call chain
+     * or its overflow guard would otherwise meet an unmapped or read-only
+     * page with no handler installed yet. Each page must reach its own frame. */
+    for (i = 0; i < BL_KSTACK_SIZE / BL_PAGE_4K; i++) {
+        UINT64 va = kstack_top - BL_KSTACK_SIZE + (UINT64)i * BL_PAGE_4K;
+        UINT64 want_phys = va - BL_MM_HHDM_BASE;
+
+        e = bl_walk(va, &size);
+        if (!e || !(e & BL_PTE_RW) || !(e & BL_PTE_NX) ||
+            (e & BL_PADDR_MASK & ~(size - 1)) + (va & (size - 1)) != want_phys) {
+            serial_early_print("[FAIL] kernel stack: a page has no writable direct-map alias "
+                               "to its frame -- halting\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+}
+
 static void jump_to_kernel(UINT64 entry_point)
 {
     struct bl_handoff_args *args;
@@ -15363,6 +15708,11 @@ static void jump_to_kernel(UINT64 entry_point)
      * by the time the trampoline reports; its own bounded wait decides. */
     args->serial_port = boot_handoff_serial_port(s_serial_ready == EARLY_DIAG_READY,
                                                  s_serial_tx_dead != 0, s_serial_port);
+    /* The kernel runs linked high and on the direct-map alias of this stack
+     * (bl_hhdm_collect_usable spliced it in), so nothing it does on its first
+     * frames depends on the low identity map it later narrows. */
+    args->kstack_top = BL_MM_HHDM_BASE + args->stack_top;
+    bl_check_kernel_mapping(entry_point, args->kstack_top);
 
     /* Nothing after this may touch the pool log: it can lie above 4 GiB. */
     boot_log_end_capture();

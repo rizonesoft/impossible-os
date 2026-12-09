@@ -9,6 +9,7 @@
 #include "kernel/drivers/lapic.h"
 #include "kernel/irq.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/mm/kimage.h"   /* mm_virt_to_dma */
 #include "kernel/boot_init.h"
 #include "kernel/boot_probe.h"
 #include "kernel/sched/event.h"
@@ -36,6 +37,7 @@ static uint8_t    ahci_irq_vector;
 int               use_events;
 int               ahci_clo_supported;
 int               ahci_ncq_capable;
+int               ahci_s64a_capable;
 uint8_t           ahci_max_cmd_slots;
 
 /* ---- MMIO helpers (identity-mapped) ---- */
@@ -56,6 +58,73 @@ void ahci_memset(void *dst, uint8_t val, uint64_t n)
     uint8_t *d = (uint8_t *)dst;
     while (n--)
         *d++ = val;
+}
+
+int ahci_dma_split(const void *buf, uint32_t len, int dev_writes, uint32_t *lo, uint32_t *hi)
+{
+    uint64_t bus = mm_virt_to_dma_span_dir(buf, len, dev_writes);
+
+    if (bus == MM_DMA_INVALID) {
+        klog(LOG_ERROR, "ahci", "DMA buffer %p (%u bytes) has no bus address", buf, (uint64_t)len);
+        return -1;
+    }
+    if (((bus + len - 1u) >> 32) != 0 && !ahci_s64a_capable) {
+        klog(LOG_ERROR, "ahci", "DMA address 0x%lx is above 4 GiB and the HBA lacks S64A", bus);
+        return -1;
+    }
+    *lo = (uint32_t)bus;
+    *hi = (uint32_t)(bus >> 32);
+    return 0;
+}
+
+int ahci_prdt_set_bus(struct ahci_prdt_entry *e, uint64_t bus, uint32_t bytes)
+{
+    /* DBC is 22 bits (AHCI 1.3.1 section 4.2.3.3): one PRD names at most
+     * 4 MiB, and a larger count would spill into the reserved bits and the
+     * interrupt bit. DBA bit 0 is reserved and DBC bit 0 must be 1: the data
+     * is word aligned and a whole number of words, so an odd address or an
+     * odd count is refused rather than rounded by the HBA. */
+    if (bytes == 0 || bytes > AHCI_PRD_MAX_BYTES || (bytes & 1u) != 0 || bus == MM_DMA_INVALID)
+        return -1;
+    if (((bus + bytes - 1u) >> 32) != 0 && !ahci_s64a_capable) {
+        klog(LOG_ERROR, "ahci", "DMA address 0x%lx is above 4 GiB and the HBA lacks S64A", bus);
+        return -1;
+    }
+    if ((bus & 1u) != 0) {
+        klog(LOG_ERROR, "ahci", "DMA address 0x%lx is not word aligned", bus);
+        return -1;
+    }
+    e->dba = (uint32_t)bus;
+    e->dbau = (uint32_t)(bus >> 32);
+    e->reserved = 0;
+    e->dbc = bytes - 1u;
+    return 0;
+}
+
+int ahci_prdt_set(struct ahci_prdt_entry *e, const void *buf, uint32_t bytes, int dev_writes)
+{
+    if (bytes == 0)
+        return -1;
+    return ahci_prdt_set_bus(e, mm_virt_to_dma_span_dir(buf, bytes, dev_writes), bytes);
+}
+
+int ahci_prdt_fill(struct ahci_cmd_tbl *tbl, const void *buf, uint64_t bytes, int dev_writes)
+{
+    const uint8_t *cur = (const uint8_t *)buf;
+    int n = 0;
+
+    if (bytes == 0 || bytes > (uint64_t)AHCI_MAX_PRDT * AHCI_PRD_MAX_BYTES)
+        return -1;
+    while (bytes != 0) {
+        uint32_t chunk = bytes > AHCI_PRD_MAX_BYTES ? AHCI_PRD_MAX_BYTES : (uint32_t)bytes;
+
+        if (ahci_prdt_set(&tbl->prdt[n], cur, chunk, dev_writes) != 0)
+            return -1;
+        cur += chunk;
+        bytes -= chunk;
+        n++;
+    }
+    return n;
 }
 
 /* ---- Port register access ---- */
@@ -118,6 +187,69 @@ int port_stop_cmd(volatile uint8_t *pregs)
  * issued once it is non-zero is refused, and one in flight across a bump
  * fails, because the reset clears PxCI and that would read as done. */
 static volatile uint32_t s_hba_reset_gen;
+
+int ahci_slot_state(struct ahci_port *p, int slot)
+{
+    /* PxCI first: a command that completed cleanly clears its bit, and one
+     * that failed sets TFES (live, or latched by the ISR's acknowledgement)
+     * with its bit still set. */
+    uint32_t ci = port_read(p->regs, AHCI_PxCI);
+    /* Live bit first, latch second: the ISR publishes the latch before it
+     * clears the live bit, so one of the two reads sees an error. */
+    uint32_t is = port_read(p->regs, AHCI_PxIS);
+
+    if (__atomic_load_n(&p->tfes_latch, __ATOMIC_SEQ_CST))
+        is |= AHCI_PxIS_TFES;
+    if (is & AHCI_PxIS_TFES)
+        return AHCI_POLL_ERR;
+    return (ci & (1U << slot)) ? AHCI_POLL_TIMEOUT : AHCI_POLL_DONE;
+}
+
+void ahci_slot_arm(struct ahci_port *p)
+{
+    uint64_t flags;
+    /* Under the tag lock the ISR takes to sample and acknowledge PxIS: a
+     * sample from before the arm is cleared here, one after it belongs to the
+     * new command. Only an NMI-nested path on this CPU finds the lock held
+     * (ahci_tag_lock); that path polls, and clears without it. */
+    int taken = ahci_tag_lock(p, &flags);
+
+    port_write(p->regs, AHCI_PxIS, AHCI_PxIS_TFES);   /* write 1 to clear */
+    __atomic_store_n(&p->tfes_latch, 0u, __ATOMIC_RELEASE);
+    if (taken)
+        ahci_tag_unlock(p, flags);
+}
+
+int ahci_reclaim_slot(struct ahci_port *p)
+{
+    volatile uint8_t *pregs = p->regs;
+    int stopped = port_stop_cmd(pregs);
+
+    /* A COMRESET is a hard reset of the device (SATA 3.x, OOB COMRESET): it
+     * aborts the command, so no further data FIS moves anything through the
+     * buffer, whether or not the HBA confirmed its engine stopped. The
+     * buffer is then the caller's again. */
+    if (port_comreset_regs(pregs) != 0)
+        klog(LOG_WARN, "ahci", "Port %u: no device after the reclaiming COMRESET",
+             (uint64_t)p->port_num);
+    p->errors.link_resets++;
+    if (!stopped) {
+        klog(LOG_ERROR, "ahci", "Port %u: command engine did not stop; port retired",
+             (uint64_t)p->port_num);
+        p->active = 0;
+        __atomic_store_n(&p->retired, 1, __ATOMIC_RELEASE);
+        return -1;
+    }
+    port_write(pregs, AHCI_PxSERR, port_read(pregs, AHCI_PxSERR));
+    port_write(pregs, AHCI_PxIS, port_read(pregs, AHCI_PxIS));
+    port_start_cmd(pregs);
+    return 0;
+}
+
+uint32_t ahci_hba_reset_generation(void)
+{
+    return __atomic_load_n(&s_hba_reset_gen, __ATOMIC_SEQ_CST);
+}
 
 int ahci_reset_voids_cmd(uint32_t gen_at_issue, uint32_t gen_now)
 {
@@ -323,8 +455,12 @@ static int port_init(struct ahci_port *p, int port_num)
     p->cmdlist = (struct ahci_cmd_header *)clb_mem;
 
     /* Set CLB register */
-    port_write(pregs, AHCI_PxCLB, (uint32_t)(uintptr_t)clb_mem);
-    port_write(pregs, AHCI_PxCLBU, 0);
+    {
+        uint32_t lo, hi;
+        if (ahci_dma_split(clb_mem, 1024u, 0, &lo, &hi) != 0) { ahci_port_release(p); return -1; }
+        port_write(pregs, AHCI_PxCLB, lo);
+        port_write(pregs, AHCI_PxCLBU, hi);
+    }
 
     /* Allocate FIS receive buffer (256 bytes, 256-byte aligned) */
     fb_mem = (uint8_t *)kmalloc(256 + 256);
@@ -335,8 +471,12 @@ static int port_init(struct ahci_port *p, int port_num)
     p->fis_base = fb_mem;
 
     /* Set FB register */
-    port_write(pregs, AHCI_PxFB, (uint32_t)(uintptr_t)fb_mem);
-    port_write(pregs, AHCI_PxFBU, 0);
+    {
+        uint32_t lo, hi;
+        if (ahci_dma_split(fb_mem, 256u, 1, &lo, &hi) != 0) { ahci_port_release(p); return -1; }
+        port_write(pregs, AHCI_PxFB, lo);
+        port_write(pregs, AHCI_PxFBU, hi);
+    }
 
     /* Allocate command tables (one per command slot, 128-byte aligned) */
     for (i = 0; i < 32; i++) {
@@ -348,8 +488,12 @@ static int port_init(struct ahci_port *p, int port_num)
         ahci_memset(tbl_mem, 0, tbl_size);
         p->cmdtbl[i] = (struct ahci_cmd_tbl *)tbl_mem;
 
-        p->cmdlist[i].ctba  = (uint32_t)(uintptr_t)tbl_mem;
-        p->cmdlist[i].ctbau = 0;
+        {
+            uint32_t lo, hi;
+            if (ahci_dma_split(tbl_mem, tbl_size, 0, &lo, &hi) != 0) { ahci_port_release(p); return -1; }
+            p->cmdlist[i].ctba  = lo;
+            p->cmdlist[i].ctbau = hi;
+        }
     }
 
     /* Clear error register */
@@ -427,6 +571,11 @@ static int ahci_irq_body(uint8_t vector, void *ctx)
             recovering = __atomic_load_n(&ports[i].ncq_recovering, __ATOMIC_ACQUIRE) ||
                          __atomic_load_n(&ports[i].ncq_closed, __ATOMIC_ACQUIRE);
             pxis = port_read(ports[i].regs, AHCI_PxIS);
+            /* Published BEFORE the acknowledgement clears the live bit, so a
+             * waiter always sees TFES in one place or the other. Under the
+             * tag lock, as ahci_slot_arm. */
+            if (pxis & AHCI_PxIS_TFES)
+                __atomic_store_n(&ports[i].tfes_latch, 1u, __ATOMIC_SEQ_CST);
             port_write(ports[i].regs, AHCI_PxIS, pxis);
             if (pxis & AHCI_PxIS_FATAL) {
                 serr = port_read(ports[i].regs, AHCI_PxSERR);
@@ -591,6 +740,8 @@ int port_issue_cmd(struct ahci_port *p, int slot)
 
 retry:
     result = 0;
+    if (__atomic_load_n(&p->retired, __ATOMIC_ACQUIRE))
+        return -1;
     reset_gen = __atomic_load_n(&s_hba_reset_gen, __ATOMIC_SEQ_CST);
     if (ahci_reset_voids_cmd(reset_gen, reset_gen)) {
         p->errors.cmd_failures++;
@@ -626,6 +777,14 @@ retry:
         }
 
         signalled = event_wait_timeout(&p->completion, 5000);
+        /* An event is a wakeup, not a completion: the ISR signals it for
+         * link changes too. A slot still set is polled to its end. */
+        if (signalled && (port_read(pregs, AHCI_PxCI) & (1U << slot))) {
+            int pr = ahci_poll_slot(pregs, slot, AHCI_POLL_SLOT_READS);
+
+            if (pr != AHCI_POLL_DONE)
+                result = -1;
+        }
         if (!signalled) {
             /* Event-based I/O timed out -- MSI likely not working
              * (common on VirtualBox).  Fall back to polling permanently
@@ -676,6 +835,14 @@ retry:
     }
 
 done:
+    /* A slot still set is still the device's: reclaim it before the caller
+     * gets its buffer back (or the command is reissued). Under a panic the
+     * lock-free stop below does this instead. */
+    if (!panic_in_progress() && (port_read(pregs, AHCI_PxCI) & (1U << slot))) {
+        result = -1;
+        if (ahci_reclaim_slot(p) != 0)
+            return -1;   /* the port is retired: no retry */
+    }
     tfd = port_read(pregs, AHCI_PxTFD);
     if (tfd & AHCI_PxTFD_ERR)
         result = -1;
@@ -765,6 +932,13 @@ int atapi_capacity_rc_usable(int rc)
     default:                     /* I/O, sense, transport or command failure */
         return 0;
     }
+}
+
+int atapi_failure_rc(int issue_rc, int sense_rc)
+{
+    if (issue_rc == ATAPI_ERR_NOT_ISSUED)
+        return ATAPI_ERR_NOT_ISSUED;
+    return sense_rc < 0 ? sense_rc : ATAPI_ERR_IO;
 }
 
 void ahci_probe_counts(uint32_t *attempted, uint32_t *usable)
@@ -936,6 +1110,7 @@ int ahci_init(void)
     cap = ahci_read32(abar, AHCI_CAP);
     ahci_clo_supported = (cap & AHCI_CAP_SCLO) ? 1 : 0;
     ahci_ncq_capable   = (cap & AHCI_CAP_SNCQ) ? 1 : 0;
+    ahci_s64a_capable  = (cap & AHCI_CAP_S64A) ? 1 : 0;
     ahci_max_cmd_slots = (uint8_t)(((cap & AHCI_CAP_NCS_MASK)
                                     >> AHCI_CAP_NCS_SHIFT) + 1);
     {

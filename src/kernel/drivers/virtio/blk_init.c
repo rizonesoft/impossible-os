@@ -250,7 +250,7 @@ int virtio_blk_init(void)
     if (feat_lo & (1u << VIRTIO_F_RING_INDIRECT_DESC)) {
         driver_feat_lo |= (1u << VIRTIO_F_RING_INDIRECT_DESC);
         has_indirect = 1;
-        klog(LOG_DEBUG, "virtio", "Negotiated F_RING_INDIRECT_DESC");
+        klog(LOG_INFO, "virtio", "Negotiated F_RING_INDIRECT_DESC");
     }
 
     /* Negotiate F_RING_EVENT_IDX (bit 29): interrupt coalescing */

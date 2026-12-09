@@ -639,8 +639,8 @@ static NTSTATUS rtl_env_safe_copy_in(void *dst, const void *src, uint64_t n)
  *   1. Owned blocks (env_create_block / env_create_empty_block / RtlCreateEnvironment)
  *      are pinned via env_block_acquire() so concurrent env_destroy_block()
  *      defers reclamation until the copy completes.
- *   2. Unregistered blocks are scanned in page-bounded chunks via fault-
- *      recoverable try_copy_from_user() (below MM_USER_PROBE_ADDRESS) up to
+ *   2. Unregistered blocks are scanned in page-bounded chunks via the
+ *      fault-recoverable rtl_env_safe_copy_in() (user or kernel domain) up to
  *      RTL_ENV_BLOCK_MAX_WCHARS until a valid double-NUL terminator is found,
  *      returning STATUS_ACCESS_VIOLATION on fault or STATUS_INVALID_PARAMETER
  *      if unterminated/over-cap.
@@ -770,8 +770,12 @@ static NTSTATUS rtl_env_snapshot_foreign_block(const void *env,
             uint32_t try_w = take_w;
             if ((size_t)try_w * 2u > cached_safe_rem)
                 try_w = (uint32_t)(cached_safe_rem / 2u);
-            NTSTATUS cst = try_copy_from_user(chunk, (const void *)cur,
-                                              (uint64_t)try_w * 2u);
+            /* Through the address-domain copy, not try_copy_from_user(): a
+             * KernelMode caller's block may be at a kernel VA (a stack runs
+             * at its direct-map alias, the higher-half relocation), which the user
+             * copy refuses as out of range. */
+            NTSTATUS cst = rtl_env_safe_copy_in(chunk, (const void *)cur,
+                                                (uint64_t)try_w * 2u);
             if (cst != STATUS_SUCCESS) {
                 env_buf_free(snap, cap_w * 2u);
                 return STATUS_ACCESS_VIOLATION;

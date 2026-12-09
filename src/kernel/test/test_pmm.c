@@ -6,6 +6,8 @@
 
 #include "kernel/test/test.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/mm/kimage.h"
+#include "kernel/mm/user_range.h"
 #include "kernel/mm/boot_reserved.h"
 #include "kernel/boot_info.h"
 #include "kernel/nt/kusd.h"      /* KUSD_USER_VA */
@@ -83,7 +85,14 @@ static void test_pmm_bitmap_place(void)
 
     struct boot_span kept[PMM_BITMAP_KEEP_MAX];
     uint32_t n = pmm_bitmap_keep(kept), reserved = boot_reserved_count();
-    TEST_ASSERT_EQ(n, 2 + reserved, "kept");
+    TEST_ASSERT_EQ(n, 3 + reserved, "kept");
+    /* The image is linked high and loaded at MM_KERNEL_PHYS_BASE, so it is its
+     * own span, not the tail of one that starts at 0 (the higher-half relocation). */
+    TEST_ASSERT_EQ(kept[0].base, 0ULL, "kept: the low 1 MiB");
+    TEST_ASSERT_EQ(kept[0].bytes, 0x100000ULL, "kept: the low 1 MiB");
+    TEST_ASSERT_EQ(kept[1].base, kimage_phys_start(), "kept: the image");
+    TEST_ASSERT_EQ(kept[1].bytes, kimage_phys_end() - kimage_phys_start(), "kept: the image");
+    TEST_ASSERT_EQ(kept[2].base, (uint64_t)USER_PT_WINDOW_BASE, "kept: the user window");
     for (uint32_t i = 0; i < reserved; i++) {
         TEST_ASSERT_EQ(kept[n - reserved + i].base, boot_reserved_get(i)->phys_start, "kept");
         TEST_ASSERT_EQ(kept[n - reserved + i].bytes, boot_reserved_get(i)->length, "kept");
@@ -545,6 +554,10 @@ static void test_pmm_hhdm_extent_refused_releases_run(void)
                     "every frame of the refused run is free again");
     TEST_ASSERT(!pmm_test_space_frame_is_free(&sp, run + 4 * PMM_FRAME_SIZE),
                 "the held frame after it is untouched");
+    /* pmm_init's boot-stack acceptance check uses the same rule: a frame past
+     * the space is outside every scan, never allocatable, never a halt. */
+    TEST_ASSERT(!pmm_test_space_frame_is_free(&sp, (uintptr_t)sp.total * PMM_FRAME_SIZE),
+                "the first frame past the space is not allocatable");
     TEST_ASSERT_EQ(sp.used, used_before, "and the used count is back where it was");
 }
 
