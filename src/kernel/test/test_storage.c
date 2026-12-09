@@ -432,36 +432,107 @@ static void test_ahci_retired_port_refuses(void)
     TEST_ASSERT_EQ(regs[AHCI_PxCI / 4], 0u, "without issuing it");
 }
 
+/* A stand-in for the device transfer: records each command and fills a
+ * read with a pattern of its LBA, or checks a write carries it. */
+static struct {
+    uint32_t calls, sectors, misaligned, bad_write;
+    uint64_t next_lba;
+    int lba_gap, fua_seen;
+} g_bounce_io;
+
+static int bounce_test_io(struct ahci_port *p, uint64_t lba, uint32_t count,
+                          void *buffer, int is_write, int fua)
+{
+    uint8_t *b = (uint8_t *)buffer;
+    uint32_t i, bytes = count * p->sector_size;
+
+    g_bounce_io.calls++;
+    if (((uintptr_t)buffer & 1u) != 0)
+        g_bounce_io.misaligned++;
+    if (g_bounce_io.calls > 1 && lba != g_bounce_io.next_lba)
+        g_bounce_io.lba_gap = 1;
+    g_bounce_io.next_lba = lba + count;
+    g_bounce_io.sectors += count;
+    g_bounce_io.fua_seen |= fua;
+    for (i = 0; i < bytes; i++) {
+        uint8_t want = (uint8_t)(lba * 7u + i / p->sector_size * 7u + i);
+
+        if (is_write) {
+            if (b[i] != want)
+                g_bounce_io.bad_write++;
+        } else {
+            b[i] = want;
+        }
+    }
+    return 0;
+}
+
+static const uint8_t g_bounce_ro[1026] = { 1 };
+
 /* An odd-addressed block buffer goes through an aligned bounce instead of
- * being refused (a PRD cannot name an odd address); a failed command leaves
- * the caller's bytes untouched and gives the bounce back. */
+ * being refused (a PRD cannot name an odd address): the data arrives intact
+ * across bounce chunks, a buffer the transfer may not store to is refused
+ * before any I/O, a failed command leaves the caller's bytes alone, and the
+ * bounce is given back. */
 static void test_ahci_unaligned_read_bounces(void)
 {
     static uint32_t regs[0x80 / 4];
     static struct ahci_port port;
-    static uint8_t buf[1024 + 2];
+    static uint8_t buf[AHCI_BOUNCE_BYTES + 4096 + 4];
     static struct ahci_cmd_header list[32];
     static struct ahci_cmd_tbl table;
     uint64_t before = pmm_get_free_frames();
-    int i;
+    uint32_t sectors = AHCI_BOUNCE_BYTES / 512u + 8u, i, bad = 0;
+    int k;
 
     ahci_memset(regs, 0, sizeof regs);
     ahci_memset(&port, 0, sizeof port);
     ahci_memset(buf, 0x5A, sizeof buf);
     port.regs = (volatile uint8_t *)regs;
     port.cmdlist = list;
-    for (i = 0; i < 32; i++)
-        port.cmdtbl[i] = &table;
-    port.retired = 1;   /* the command is refused before it reaches the HBA */
+    for (k = 0; k < 32; k++)
+        port.cmdtbl[k] = &table;
     port.sector_size = 0;
     TEST_ASSERT_EQ(ahci_io_bounced(&port, ahci_rw_direct, 0, 2, buf + 1, 0, 0), -1,
                    "no sector size, no bounce");
     port.sector_size = 512;
+
+    ahci_memset(&g_bounce_io, 0, sizeof g_bounce_io);
+    TEST_ASSERT_EQ(ahci_io_bounced(&port, bounce_test_io, 100, sectors, buf + 1, 0, 0), 0,
+                   "a read into buf + 1 across two bounce chunks succeeds");
+    TEST_ASSERT_EQ(g_bounce_io.calls, 2u, "in two commands");
+    TEST_ASSERT_EQ(g_bounce_io.sectors, sectors, "covering every sector");
+    TEST_ASSERT_EQ(g_bounce_io.misaligned, 0u, "each into an aligned buffer");
+    TEST_ASSERT_EQ(g_bounce_io.lba_gap, 0, "at successive LBAs");
+    for (i = 0; i < sectors * 512u; i++)
+        if (buf[1 + i] != (uint8_t)(100u * 7u + i / 512u * 7u + i))
+            bad++;
+    TEST_ASSERT_EQ(bad, 0u, "the caller gets the device's bytes");
+    TEST_ASSERT_EQ(buf[0], 0x5A, "and the byte before stays");
+    TEST_ASSERT_EQ(buf[1 + sectors * 512u], 0x5A, "and the byte after");
+
+    ahci_memset(&g_bounce_io, 0, sizeof g_bounce_io);
+    TEST_ASSERT_EQ(ahci_io_bounced(&port, bounce_test_io, 100, sectors, buf + 1, 1, 1), 0,
+                   "writing the same bytes back with FUA succeeds");
+    TEST_ASSERT_EQ(g_bounce_io.bad_write, 0u, "the device receives them unchanged");
+    TEST_ASSERT_EQ(g_bounce_io.fua_seen, 1, "with FUA on each command");
+
+    ahci_memset(&g_bounce_io, 0, sizeof g_bounce_io);
+    TEST_KLOG_SUPPRESS("ahci");   /* the refusal below logs its reason */
+    TEST_ASSERT_EQ(ahci_io_bounced(&port, bounce_test_io, 0, 2, (void *)(g_bounce_ro + 1), 0, 0), -1,
+                   "a read into read-only memory is refused");
+    TEST_ASSERT_EQ(g_bounce_io.calls, 0u, "before any command is issued");
+    TEST_ASSERT_EQ(g_bounce_ro[1], 0u, "and its bytes are unchanged");
+    TEST_ASSERT_EQ(ahci_io_bounced(&port, bounce_test_io, 0, 2, (void *)(g_bounce_ro + 1), 1, 0), 0,
+                   "a write from it only needs it mapped");
+
+    ahci_memset(buf, 0x5A, sizeof buf);
+    port.retired = 1;   /* the real command is refused before it reaches the HBA */
     TEST_ASSERT_EQ(ahci_io_bounced(&port, ahci_rw_direct, 0, 2, buf + 1, 0, 0), -1,
-                   "the refused command fails the read");
+                   "a refused command fails the read");
     TEST_ASSERT_EQ(buf[1], 0x5A, "and leaves the caller's bytes as they were");
-    TEST_ASSERT_EQ(pmm_get_free_frames(), before, "the bounce is given back");
     TEST_ASSERT_EQ(regs[AHCI_PxCI / 4], 0u, "nothing was issued");
+    TEST_ASSERT_EQ(pmm_get_free_frames(), before, "every bounce is given back");
 }
 
 /* The legacy retry decision: only a stuck device (BSY/DRQ) with retries left

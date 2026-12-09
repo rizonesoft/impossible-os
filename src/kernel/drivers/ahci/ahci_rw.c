@@ -272,25 +272,62 @@ int ahci_rw_direct(struct ahci_port *p, uint64_t lba, uint32_t count,
  * 4.2.3.3), but the block interface takes any byte buffer: a filesystem can
  * pass buf + an odd offset. Such a request goes through an aligned bounce,
  * AHCI_BOUNCE_BYTES at a time, rather than being refused. */
+/* Whether every byte of the caller's [buf, buf + len) is mapped (and, when
+ * the transfer stores there, writable), page by page: the access the aligned
+ * path proves through its PRD translation, without its contiguity rule, which
+ * the bounce makes unnecessary. */
+static int ahci_caller_span_ok(const uint8_t *buf, uint64_t len, int stores)
+{
+    while (len != 0) {
+        uint64_t piece = PMM_FRAME_SIZE - ((uintptr_t)buf & (PMM_FRAME_SIZE - 1u));
+
+        if (piece > len)
+            piece = len;
+        if (mm_virt_to_dma_span_dir(buf, piece, stores) == MM_DMA_INVALID)
+            return 0;
+        buf += piece;
+        len -= piece;
+    }
+    return 1;
+}
+
 int ahci_io_bounced(struct ahci_port *p, ahci_io_fn io, uint64_t lba,
                     uint32_t count, void *buffer, int is_write, int fua)
 {
-    uint32_t per;
+    uint64_t total;
+    uint32_t want, frames, per;
     uintptr_t phys;
     uint8_t *bounce, *cur = (uint8_t *)buffer;
     int rc = 0;
 
     if (((uintptr_t)buffer & 1u) == 0)
         return io(p, lba, count, buffer, is_write, fua);
-    if (p->sector_size == 0 || p->sector_size > AHCI_BOUNCE_BYTES)
+    if (p->sector_size == 0 || p->sector_size > AHCI_BOUNCE_BYTES || count == 0)
         return -1;
-    per = AHCI_BOUNCE_BYTES / p->sector_size;
-    phys = pmm_alloc_contiguous(AHCI_BOUNCE_BYTES / PMM_FRAME_SIZE);
+    total = (uint64_t)count * p->sector_size;
+    /* Refuse before any I/O, as the aligned path does through its PRDs: a
+     * read into read-only or unmapped memory must not reach the device. */
+    if (!ahci_caller_span_ok(cur, total, !is_write)) {
+        klog(LOG_ERROR, "ahci", "Port %u: unaligned buffer %p is not %s for %u bytes",
+             (uint64_t)p->port_num, buffer, is_write ? "mapped" : "writable", total);
+        return -1;
+    }
+    /* As large as the request up to AHCI_BOUNCE_BYTES; when that run is not
+     * free, one sector at a time, so a fragmented machine still reads. */
+    want = total < AHCI_BOUNCE_BYTES ? (uint32_t)total : AHCI_BOUNCE_BYTES;
+    frames = (want + PMM_FRAME_SIZE - 1u) / PMM_FRAME_SIZE;
+    phys = pmm_alloc_contiguous(frames);
+    if (!phys && want > p->sector_size) {
+        want = p->sector_size;
+        frames = (want + PMM_FRAME_SIZE - 1u) / PMM_FRAME_SIZE;
+        phys = pmm_alloc_contiguous(frames);
+    }
     if (!phys) {
         klog(LOG_ERROR, "ahci", "Port %u: no bounce buffer for an unaligned request",
              (uint64_t)p->port_num);
         return -1;
     }
+    per = want / p->sector_size;
     bounce = (uint8_t *)mm_phys_to_hhdm(phys);
     while (count != 0 && rc == 0) {
         uint32_t n = count < per ? count : per;
@@ -305,7 +342,7 @@ int ahci_io_bounced(struct ahci_port *p, ahci_io_fn io, uint64_t lba,
         count -= n;
         cur += bytes;
     }
-    pmm_free_contiguous(phys, AHCI_BOUNCE_BYTES / PMM_FRAME_SIZE);
+    pmm_free_contiguous(phys, frames);
     return rc;
 }
 
