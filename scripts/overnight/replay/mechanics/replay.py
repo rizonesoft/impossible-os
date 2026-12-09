@@ -344,9 +344,9 @@ def stopped_before(times, first, last):
     return sorted(t[11:16] for t in times if first <= t[:16] and t[:16] < last)
 
 
-def replay_exit(pin):
+def replay_exit(pin, log_as=None):
     """Each pinned wave sorted by the real judge: an end wave must end; a real one must not, and its pinned
-    finding must not be called nit-picking."""
+    finding must not be called nit-picking. `log_as` names the use the sorting calls are counted under."""
     out, ok = [], True
     for pinned in EXIT_ENDS + EXIT_REAL:
         todo, section, job = pinned["todo"], pinned["section"], pinned["job"]
@@ -363,7 +363,7 @@ def replay_exit(pin):
             ok = False
             continue
         stop = g._with_exit({"todo": todo, "section": section, "trigger": job + "#replay"}, [r], pin, ROOT,
-                            context=context)
+                            context=context, log_as=log_as)
         verdicts = {f["title"]: [f.get("verdict"), f.get("reason")] for f in stop["findings"]}
         real = pinned.get("finding")
         if real:
@@ -381,7 +381,7 @@ def replay_exit(pin):
 def replay_smart_exit():
     """The judge's sort decides when a stopped chain ends with nothing filed: it must end both pinned nit-picking
     waves and none of the pinned real ones."""
-    ok, exits = replay_exit(rp.load_pin())
+    ok, exits = replay_exit(rp.load_pin(), log_as="smart-exit")
     return ok, {"criterion": "the sort ends both Q39 nit-picking waves of section 34 and none of the five pinned "
                              "real waves, and never calls a pinned real finding nit-picking; each label carries its "
                              "record and changes only on a newly found record",

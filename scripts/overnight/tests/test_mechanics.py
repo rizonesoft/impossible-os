@@ -690,13 +690,45 @@ def test_a_serving_tag_after_long_diagnostics_is_still_read(tmp_path, monkeypatc
     assert ask(root) is None and judge_lines(root)[-1]["judge"] == "capped"
 
 
-def test_tag_lines_are_bounded():
+def test_tag_lines_keep_only_the_protocol_lines():
     t = m._TagLines()
     t.feed(b"judge: " + b"x" * 2000 + b"\njudge: served by a/b (api)\n" + b"noise\n" * 10)
     assert t.text() == "\njudge: served by a/b (api)"
-    for _ in range(100):
-        t.feed(b"judge: served by a/b (cache)\n")
-    assert len(t.lines) == m._TagLines.TAG_KEEP
+    for _ in range(100):                                    # other prefixed output never pushes a tag out
+        t.feed(b"judge: diagnostic line\njudge: served by a/b (cache)\n")
+    t.feed(b"judge: daily spend cap reached ($8)")           # the last line, no newline
+    assert t.text() == "\njudge: served by a/b (cache)\njudge: daily spend cap reached ($8)"
+
+
+def test_a_tag_followed_by_many_prefixed_diagnostics_is_still_read(tmp_path, monkeypatch):
+    body = ('sys.stderr.write("w" * 5000 + "\\n")\n'
+            'sys.stderr.write("judge: served by anthropic/claude-sonnet-5-5 (api)\\n")\n'
+            'sys.stderr.write("judge: diagnostic\\n" * 40)\n'
+            'print(json.dumps({"verdict": "yes"}))\n')
+    root = setup(tmp_path, body, monkeypatch)
+    assert ask(root).served == SONNET
+    capped = ('sys.stderr.write("w" * 5000 + "\\n")\n'
+              'sys.stderr.write("judge: daily spend cap reached ($8.00)\\n")\n'
+              'sys.stderr.write("judge: diagnostic\\n" * 40); sys.exit(1)\n')
+    setup(tmp_path, capped, monkeypatch)
+    assert ask(root) is None and judge_lines(root)[-1]["judge"] == "capped"
+
+
+def test_the_smart_exit_replay_counts_its_sorting_under_smart_exit(monkeypatch):
+    sys.path.insert(0, str(REPO / "scripts" / "overnight" / "replay" / "mechanics"))
+    import replay as rpl
+    seen = []
+    monkeypatch.setattr(rpl, "replay_exit", lambda pin, log_as=None: seen.append(log_as) or (True, []))
+    monkeypatch.setattr(rpl.rp, "load_pin", lambda: {})
+    rpl.replay_smart_exit()
+    assert seen == ["smart-exit"]
+    sys.path.insert(0, str(REPO / "scripts"))
+    import review_gates as g
+    got = {}
+    monkeypatch.setattr(g, "stop_findings", lambda receipts, pin: [{"level": "P2", "title": "t", "body": "b"}])
+    monkeypatch.setattr(g, "classify", lambda *a, **k: got.update(k) or None)
+    g._with_exit({"todo": "t.md", "section": 1}, [], {}, ".", context=[], log_as="smart-exit")
+    assert got.get("log_as") == "smart-exit"
 
 
 def test_a_cap_classification_is_counted_under_smart_exit(tmp_path, monkeypatch):

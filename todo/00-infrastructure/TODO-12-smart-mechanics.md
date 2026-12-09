@@ -119,6 +119,7 @@ The judge (`scripts/mechanics.py`, [§2](#2-smart-mechanics-dispatcher-gates-and
 - [ ] The merge step asks the judge one narrow question over a diff excerpt (never a whole file): outside the lease, a weakened test, or a fixed class repeated
 - [ ] A `hold` keeps the handoff `ready` with the reason on `lane_bus`; a judge failure integrates as today; every decision is logged with `acted`
 - [ ] Replay on TODO-11 §14's and TODO-11 §15's recorded handoffs (`replay/mechanics/worker-preread.json`), recorded in `.conclave/mechanics.json` only on a pass
+  - Registered in `replay.py` as the `pre-read` replay and run once per pair of its route with `--provider`, so each provider acts only on its own pass ([§8](#8-each-judge-use-names-its-key-and-its-providers))
 - [ ] `docs/infrastructure/smart-mechanics.md` gains the use 4b row
 
 **Test checkpoint:** with a fake judge a hold keeps the handoff ready, a failure integrates, and no request carries a whole file.
@@ -296,6 +297,7 @@ The judge stays in Conclave-SDK, shared by every repository (operator, 2026-12-0
 - [x] Each use's provider order is set from its replay: a provider acts for a use only once that use's replay passes on it
   - `replay.py <use> --record --provider P/M` settles one pair under `pairs`; `ask()` sends only approved pairs, `decide(answer=)` rechecks the served pair
   - Starting orders: the pre-read prefers Google, then OpenAI, then Sonnet 5.5; the culprit prefers Opus 5.5, then OpenAI. Effort medium wherever a provider has one.
+  - The integrator uses' own replays, which approve their first pairs, are built with them: `pre-read` in [§4](#4-smart-mechanics-use-4b-the-judge-pre-reads-each-worker-diff-before-it-is-integrated), `culprit` in [TODO-11 §25](TODO-11-lanes-and-integration.md#25-the-integrator-names-a-red-batchs-culprit-and-starts-with-the-lanes); until then both only report
 - [x] A judge answer that names the provider that served it is read as an answer, a call refused by the daily cap keeps the plain behaviour, and the decision log records the provider
   - One log line per call: served, capped, failed or unapproved, with the pair; `--status` counts them under `judge`
 - [x] `docs/infrastructure/smart-mechanics.md` names the providers, the keys, the daily cap and the integrator's two uses

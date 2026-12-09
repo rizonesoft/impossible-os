@@ -959,16 +959,17 @@ def classify(findings, root, ask=None, deadline=None, context=(), log_as=None):
     return [dict(f, verdict=verdicts[i][0], reason=verdicts[i][1].strip()[:300]) for i, f in enumerate(findings)]
 
 
-def _with_exit(stop, receipts, pin, root, ask=None, deadline=None, context=None):
+def _with_exit(stop, receipts, pin, root, ask=None, deadline=None, context=None, log_as=None):
     """The stop with its open findings and their verdicts: `findings`, `classified`, and `end` when every open
-    finding is nit-picking (the chain is over and nothing is filed)."""
+    finding is nit-picking (the chain is over and nothing is filed). `log_as` is classify()'s: the smart-exit
+    replay counts its sorting under smart-exit."""
     # A finding that cannot be read raises Indeterminate to the gate, which admits the round: a stop is recorded
     # only with every finding it obliges the section to file.
     found = stop_findings(receipts, pin)
     if found and context is None:
         read = at_head(root, stop["head"]) if stop.get("head") else None
         context = exit_context(root, stop["todo"], stop["section"], read=read)
-    sorted_ = classify(found, root, ask, deadline, context) if found else None
+    sorted_ = classify(found, root, ask, deadline, context, log_as=log_as) if found else None
     stop["findings"] = sorted_ if sorted_ is not None else found
     stop["classified"] = sorted_ is not None
     # Dropping nit-picking (filing nothing for it) is its own use: until the smart-exit replay passes, a nit

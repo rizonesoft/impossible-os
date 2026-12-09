@@ -231,12 +231,25 @@ def _tell_operator(line: str, timeout: float = 20) -> bool:
 class _TagLines:
     """The judge's protocol lines (`judge: served by ...`, `judge: daily spend cap reached ...`) wherever they fall in
     its standard error: the 4 KB excerpt keeps only the start, and a tag printed after long diagnostics must still
-    be read. Bounded: a line is kept only when it starts with the tag prefix and fits, and at most TAG_KEEP lines."""
-    PREFIX, LINE_MAX, TAG_KEEP = b"judge: ", 512, 16
+    be read. Only complete lines that ARE a protocol line are kept, the last of each kind, so no amount of other
+    output (prefixed or not) can push one out; a line longer than LINE_MAX is no protocol line and is skipped."""
+    PREFIX, LINE_MAX = b"judge: ", 512
 
     def __init__(self):
-        self.partial, self.lines = bytearray(), []
+        self.partial = bytearray()
+        self.kinds = {}                          # "served" / "capped" -> the last complete line of that kind
         self.skipping = False                    # inside an overlong line: drop it up to its newline
+
+    @property
+    def lines(self):
+        return list(self.kinds.values())
+
+    def _keep(self, line: bytes) -> None:
+        text = line.decode("utf-8", "replace")
+        if SERVED_RE.fullmatch(text):
+            self.kinds["served"] = line
+        elif CAPPED_RE.match(text):
+            self.kinds["capped"] = line
 
     def feed(self, chunk: bytes) -> None:
         parts = chunk.split(b"\n")
@@ -249,13 +262,15 @@ class _TagLines:
                     self.skipping = True
             if not last:                         # a newline ends the line
                 if not self.skipping and self.partial.startswith(self.PREFIX):
-                    self.lines = (self.lines + [bytes(self.partial)])[-self.TAG_KEEP:]
+                    self._keep(bytes(self.partial))
                 self.partial.clear()
                 self.skipping = False
 
     def text(self) -> str:
-        last = [bytes(self.partial)] if not self.skipping and self.partial.startswith(self.PREFIX) else []
-        return "".join("\n" + line.decode("utf-8", "replace") for line in self.lines + last)
+        if not self.skipping and self.partial.startswith(self.PREFIX):
+            self._keep(bytes(self.partial))      # the last line, written without a newline
+            self.partial.clear()
+        return "".join("\n" + line.decode("utf-8", "replace") for line in self.kinds.values())
 
 
 def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadline: float | None = None):
