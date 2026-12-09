@@ -17,6 +17,30 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
+
+HIGH_BASE = 0xFFFFFFFF80000000  # MM_KERNEL_IMAGE_BASE, include/kernel/mm/memmap.h
+HIGH_WINDOW = 2 << 30  # the -mcmodel=kernel window
+
+
+def image_alert(img):
+    """The kernel image's headroom: below the 0x800000 user base while the
+    image is linked low, and against the 2 GiB window (75%, the build
+    budget's warning line) once it is linked in the higher half."""
+    try:
+        end = int(img, 16) if img else None
+    except ValueError:
+        return None  # fail-direction: an unrecognised size string is not judged
+    if end is None:
+        return None
+    if end >= HIGH_BASE:
+        used = end - HIGH_BASE
+        if used >= HIGH_WINDOW * 3 // 4:
+            return f"ALERT kernel image end {img} uses {used * 100 // HIGH_WINDOW}% of the 2 GiB kernel window"
+        return None
+    if end >= 0x7FE000:
+        return f"ALERT kernel image end {img} within 8 KiB of 0x800000"
+    return None
+
 def sh(*cmd: str, cwd: Path | None = None, timeout: int = 40) -> str:
     try:
         return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout).stdout  # deadline: timeout
@@ -199,11 +223,9 @@ def main() -> int:
     for line in run.splitlines():
         if line.startswith(("session:", "heartbeat:")) and "alive" not in line:
             print(f"ALERT main run {line.strip()}")
-    try:
-        if img and int(img, 16) >= 0x7FE000:
-            print(f"ALERT kernel image end {img} within 8 KiB of 0x800000")
-    except ValueError:
-        pass  # fail-direction: an unrecognised size string is not judged
+    a = image_alert(img)
+    if a:
+        print(a)
     return 0
 
 

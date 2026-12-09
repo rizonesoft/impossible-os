@@ -55,5 +55,22 @@ class InfraShareTest(unittest.TestCase):
         self.assertEqual(record.infra_share_alerts({"todo/00-infrastructure/T.md#1": 10}), [])
 
 
+
+class ImageAlertTest(unittest.TestCase):
+    def test_low_image_near_the_user_base_alerts(self):
+        self.assertIn("0x800000", record.image_alert("0x7fe000"))
+
+    def test_low_image_with_headroom_is_silent(self):
+        self.assertIsNone(record.image_alert("0x600000"))
+
+    def test_higher_half_image_is_not_judged_against_the_user_base(self):
+        self.assertIsNone(record.image_alert("0xffffffff810fe000"))
+
+    def test_higher_half_image_near_the_window_alerts(self):
+        self.assertIn("2 GiB", record.image_alert("0xffffffffe0000000"))
+
+    def test_unreadable_size_is_silent(self):
+        self.assertIsNone(record.image_alert("n/a"))
+
 if __name__ == "__main__":
     unittest.main()
