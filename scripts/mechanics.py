@@ -613,7 +613,10 @@ def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeou
     sends only the pairs its replay passed on, or its whole order while it acts on none. Every call that reaches the
     judge adds one line to the decision log: served (with the pair), capped (the judge's daily spend cap) or
     failed. An approved-shape answer whose pair is no longer approved when it returns is dropped (unapproved).
-    `log_as` counts the call under another use than the one asked (a use deciding on another use's request)."""
+    `log_as` counts the call under another use than the one asked (a use deciding on another use's request).
+    The deadline bounds the judge, its pipes and every wait on another process; it does not bound the storage the
+    repository sits on: a small append to a regular log file is a synchronous page-cache write, so a filesystem
+    stalled in writeback can still hold the call briefly (see _append_now)."""
     # One absolute end for the whole call: the judge, its fallback note and the missing-judge note all share it,
     # so a caller that passes only a relative timeout is never held past it.
     end = time.monotonic() + timeout
@@ -746,7 +749,7 @@ def _update_record(root, change) -> None:
     with open(path.with_suffix(".json.lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(_read_regular(path).decode("utf-8"))   # a non-regular record fails at once
         except FileNotFoundError:
             data = {}
         if change(data) is False:
@@ -816,7 +819,7 @@ def settle_replay(use: str, passed: bool, evidence_path, text: str, at: str, roo
     with open(path.with_suffix(".json.lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(_read_regular(path).decode("utf-8"))   # a non-regular record fails at once
         except FileNotFoundError:
             data = {}
         uses = data.setdefault("uses", {})
@@ -877,10 +880,14 @@ def status(root=None, extra_logs=()) -> dict:
             fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
         except OSError:
             continue
-        handle = os.fdopen(fd, encoding="utf-8", errors="replace")
-        with handle:                             # streamed: memory stays one row, however long the log grows
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                continue                         # a FIFO or device at a log path is not a log: never wait on it
+        try:
+            regular = stat.S_ISREG(os.fstat(fd).st_mode)
+        except OSError:
+            regular = False
+        if not regular:                          # a FIFO, device or directory at a log path is not a log
+            os.close(fd)
+            continue
+        with os.fdopen(fd, encoding="utf-8", errors="replace") as handle:   # streamed: one row in memory
             for line in handle:
                 _count(out, line)
     return out

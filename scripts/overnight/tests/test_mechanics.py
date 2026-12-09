@@ -110,7 +110,8 @@ def test_the_fallback_note_shares_the_callers_budget(tmp_path, monkeypatch):
     assert told and told[0] <= 5
     told.clear()
     # The answer lands just after the budget ran out: the note is skipped, the valid answer still returns.
-    monkeypatch.setattr(m, "_run_judge", lambda *a, **k: (time.sleep(0.4), (3, b'{"verdict": "no"}', "switched", "", False))[1])
+    answer = (3, b'{"verdict": "no"}', "switched", "", False)
+    monkeypatch.setattr(m, "_run_judge", lambda *a, **k: (time.sleep(0.4), answer)[1])
     assert m.ask("loop-detect", "q", [m.excerpt("e", "x")], SCHEMA, root=root,
                  deadline=time.monotonic() + 0.2) == {"verdict": "no"}
     assert told == []
@@ -181,6 +182,40 @@ def test_no_entry_point_waits_on_a_fifo_at_any_path_it_reads_or_writes(tmp_path,
         worker.join(5)
         assert name in results, name + " waited on a FIFO"
     assert results == {"status": 1, "judge_path": "/x/j", "acting_record": {}, "ask": None, "excerpt": None}
+
+
+def test_recording_against_a_fifo_record_fails_at_once_and_releases_the_lock(tmp_path):
+    """Both locked record readers refuse a non-regular acting record at once instead of waiting for a writer while
+    holding the lock every other use publishes through; a second recorder then takes the lock and fails the same."""
+    record = tmp_path / m.MECHANICS_JSON
+    record.parent.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(record)
+    outcomes = []
+
+    def run():
+        for call in (lambda: m.record_replay("loop-detect", "e.json", "t", root=tmp_path),
+                     lambda: m.settle_replay("loop-detect", False, tmp_path / "ev.json", "{}", "t", root=tmp_path)):
+            try:
+                call()
+                outcomes.append("returned")
+            except OSError:
+                outcomes.append("refused")
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(5)
+    assert outcomes == ["refused", "refused"], outcomes
+
+
+def test_a_directory_at_a_log_path_is_skipped_without_a_leak(tmp_path):
+    """status() checks the raw descriptor before making a stream of it: a directory log is skipped, another log
+    still counts, and no descriptor is left open."""
+    good = tmp_path / "good.jsonl"
+    good.write_text('{"use": "loop-detect", "acted": true, "at": "t"}\n')
+    before = len(os.listdir("/proc/self/fd"))
+    for _ in range(3):
+        assert m.status(tmp_path, extra_logs=[tmp_path, good])["loop-detect"]["acted"] == 1
+    assert len(os.listdir("/proc/self/fd")) == before
 
 
 def test_a_long_record_reaches_a_regular_log_whole(tmp_path):
@@ -977,7 +1012,8 @@ def test_short_diagnostic_lines_cost_no_more_than_one_long_one(tmp_path):
     """4 MiB of short diagnostic lines, bare and `judge: `-prefixed, then the answer, inside a one-second budget: the
     framer scans complete lines in bulk and frames only possible protocol lines, so the answer stands."""
     for line in (b"\\n", b"judge: diagnostic\\n"):
-        judge = [sys.executable, "-c", "import sys; sys.stdin.read(); sys.stderr.buffer.write(b'%s' * ((4 << 20) // %d)); "
+        judge = [sys.executable, "-c", "import sys; sys.stdin.read(); "
+                 "sys.stderr.buffer.write(b'%s' * ((4 << 20) // %d)); "
                  "sys.stderr.flush(); sys.stdout.write('{}')" % (line.decode(), len(line) - 1)]
         got = m._run_judge(judge, b"", str(tmp_path), dict(os.environ), 1.0)
         assert got is not None and got[1] == b"{}", line
