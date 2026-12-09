@@ -155,8 +155,10 @@ def _whole_file(item: dict, root: Path) -> bool:
         full = _read_text(root / source)
     except (OSError, ValueError):
         return False
-    text = str(item.get("text", "")).replace("\r\n", "\n").replace("\r", "\n")   # both sides as text mode reads
-    return bool(full.strip()) and text.strip() == full.strip()
+    # Both sides as lines_excerpt() sees a file: split at every splitlines() boundary (CRLF, CR, form feed, \x85,
+    # U+2028, ...) and joined with LF, so no line-ending choice turns a whole file into "an excerpt".
+    text, full = ("\n".join(t.splitlines()).strip() for t in (str(item.get("text", "")), full))
+    return bool(full) and text == full
 
 
 def check_request(use: str, question: str, evidence: list, schema: dict, root=None) -> str | None:

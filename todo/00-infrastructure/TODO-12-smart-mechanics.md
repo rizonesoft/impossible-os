@@ -336,6 +336,9 @@ The judge stays in Conclave-SDK, shared by every repository (operator, 2026-12-0
 - [x] The provider-routing item says report-only requests go to the whole route
   - P3, completion pass at `3c58f7e8e`; item text corrected
 
+- [x] A whole file is refused at every splitlines() boundary, not only CRLF
+  - P2, reconciliation pass at `18460c95c`; `_whole_file` compares both sides split by `splitlines()` and joined with LF; form feed, VT, NEL and U+2028 in `test_a_whole_file_is_never_sent`
+
 ## 9. The smart exit sorts nit-picking well enough to act
 
 > **Spawned-by:** section 5 (split)

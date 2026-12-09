@@ -408,6 +408,11 @@ def test_a_whole_file_is_never_sent(tmp_path):
     crlf["text"] = crlf["text"].replace("\n", "\r\n")
     with pytest.raises(ValueError, match="whole file"):
         m.ask("loop-detect", "q", [crlf], SCHEMA, root=tmp_path)
+    # Every splitlines() boundary, not only CRLF: a form feed, a vertical tab, NEL and U+2028 inside the file.
+    (tmp_path / "ff.txt").write_bytes("a\r\nb\x0cc\x0bd\x85e\u2028f\r\n".encode("utf-8"))
+    every = m.lines_excerpt("ff.txt", 1, 10, root=tmp_path)
+    with pytest.raises(ValueError, match="whole file"):
+        m.ask("loop-detect", "q", [every], SCHEMA, root=tmp_path)
     part = m.lines_excerpt("big.py", 3, 5, root=tmp_path)
     assert part == {"source": "big.py:3-5", "text": "line 2\nline 3\nline 4"}
     assert m.check_request("loop-detect", "q", [part], SCHEMA, root=tmp_path) is None

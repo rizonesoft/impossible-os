@@ -53,6 +53,6 @@ The judge uses and their open follow-ups ([TODO-12](00-infrastructure/TODO-12-sm
 | [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated | none     |     4 |
 | [x]  | `D00 T12 §6`  | Spiral detector: closing review passes                                               | none     |     3 |
 | [ ]  | `D00 T12 §7`  | Spiral detector: heartbeat round and plan passes still owed                          | attended |    13 |
-| [ ]  | `D00 T12 §8`  | Each judge use names its key and its providers                                       | none     |    15 |
+| [ ]  | `D00 T12 §8`  | Each judge use names its key and its providers                                       | none     |    16 |
 | [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                  | none     |    40 |
 | [ ]  | `D00 T12 §10` | Spiral detector threshold: rebase, redesign and legacy stop handling                 | none     |     9 |
