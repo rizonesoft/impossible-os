@@ -103,6 +103,21 @@ def test_at_the_cap_open_p1_p2_become_a_new_section_with_its_row(repo):
     assert _run(root, "--cap") == 0 and (root / TODO).read_text() == text  # nothing is filed twice
 
 
+def test_at_the_cap_a_follow_up_item_already_ticked_is_not_filed_again(repo):
+    """Cap findings come from the same unanswered receipts on every cap run, so an item the follow-up already holds
+    counts as filed in any state: once the writer ticks it, a later cap run (a closing pass that found something
+    else) must not file it a second time as an open duplicate."""
+    root, receipt = repo
+    (root / TODO).write_text(_todo())
+    (root / "manifest.jsonl").write_text(receipt("round", ROUND) + "\n")
+    assert _run(root, "--cap") == 0
+    text = (root / TODO).read_text().replace("- [ ] Cold first touch publishes a subtree",
+                                              "- [x] Cold first touch publishes a subtree")
+    (root / TODO).write_text(text)
+    assert _run(root, "--cap") == 0
+    assert (root / TODO).read_text() == text                      # nothing filed again, the tick stands
+
+
 def test_at_the_cap_a_finding_a_later_pass_rechecked_is_not_filed_again(repo):
     root, receipt = repo
     (root / TODO).write_text(_todo())

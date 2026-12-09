@@ -20,8 +20,8 @@ Operator, 2026-12-02, two rules:
    once the section is stamped (where lint Check 23 would call the item an orphan). The dispatcher calls this
    with the pass's own transcript before it releases the writer (the receipt is not complete until then).
 
-A finding counts as filed only when an unchecked item with its title is already there; running again files
-nothing twice. The Implementation Order row is read and checked with the graph builder's own table parser, and
+A finding counts as filed when an unchecked item with its title is already there, and at the cap also when its
+open follow-up holds the item in any state (a ticked one is the writer's fix); running again files nothing twice. The Implementation Order row is read and checked with the graph builder's own table parser, and
 "stamped" is the orphan check's own rule, so neither can drift from the lint that polices them.
 
     python3 scripts/review_spawn.py TODO N --manifest FILE --cap [--root DIR] [--dry-run]
@@ -1084,6 +1084,10 @@ def _file_locked(root, path, todo, section, findings, mode, dry_run, deep=False)
         spawned = [(s, e) for k, s, e in bounds
                    if any(spawn_re.match(b) and not todo_fence.spawned_from_elsewhere(b) for b in lines[s:e])]
         have = _items(lines, spawned + [own]) | _continued_items(path, todo, before, n)
+    elif mode == "cap":
+        # Cap findings come from the same unanswered receipts on every cap run, so the follow-up's own item holds
+        # one in any state: a ticked item there is the writer's fix, never a reason to file the finding again.
+        have = _items(lines, [(s, e) for _, s, e in follow]) | _unchecked(lines, [own] if into_section else [])
     else:
         have = _unchecked(lines, ranges)
     new = [f for f in findings if _lead(f).lower() not in have]
