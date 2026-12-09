@@ -211,6 +211,10 @@ Relink the kernel at the high virtual base, map the image there, and make the ex
 
 > **Test runner:** `bash scripts/test.sh SUITE=mm` (HigherHalf suites pass; the device proofs skip without their devices); `bash scripts/test-dma-proof.sh` boots virtio-blk (indirect on and off), USB mass storage and the tablet and must print `DMA proof: PASS`.
 
+> **Verified:** 2026-12-09 | commit `3a884b678` | all section items [x] | build OK | suite 40715+17 PASS | smoke matrix 43/43 (every crash leg checks the handoff order and Phase 1 RIP on its first boot) | DMA proof PASS
+
+> **Quality reviewed:** 2026-12-09 | Astra plan, round, performance, completion, reconciliation from base `f64d051c9` (last reconciliation at `b4783fe75`: one P3, fixed in `3a884b678`; nothing blocking) | scope: boot-code-quality, kernel-code-quality | open findings outside this section's range filed in section 20 (Spawned-by: section 3 review)
+
 > **Check 7 floor (workaround):** this section took `load_kernel()` to 1,042 lines, past the resolver's 1,024-line body scan, so its seven stamped refs no longer resolve and the stub-lint floor is recorded at 545 (was 552). The resolver fix is built and ground-truthed but held: the strict identity gate has no clearing path for its gains. -> XREF: [the TODO metadata layer, section 61](../00-infrastructure/TODO-06-todo-metadata-layer.md#61-the-resolver-finds-a-bodys-closing-brace-however-long-the-function-is) (item: "Remove `_BODY_SCAN_LIMIT`").
 
 > [!WARNING]
