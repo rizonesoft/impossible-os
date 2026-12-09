@@ -646,6 +646,15 @@ def test_a_pair_approved_while_the_judge_answers_was_never_sent_so_it_does_not_c
     assert judge_lines(root)[-1]["judge"] == "unapproved" and judge_lines(root)[-1]["served_by"] == GEMINI
 
 
+def test_a_judge_that_names_its_pair_then_times_out_is_logged_with_that_pair(tmp_path, monkeypatch):
+    """The judge flushes a complete serving tag and then outlives the budget: no answer is used, and the failed row
+    still names the pair that served."""
+    root = setup(tmp_path, 'sys.stderr.write("judge: served by %s (api)\\n"); sys.stderr.flush(); '
+                           'time.sleep(30)' % GEMINI, monkeypatch)
+    assert m.ask("loop-detect", "q", [m.excerpt("e", "x")], SCHEMA, root=root, timeout=1.5) is None
+    assert judge_lines(root)[-1]["judge"] == "failed" and judge_lines(root)[-1]["served_by"] == GEMINI
+
+
 def test_an_approved_answer_that_names_no_pair_is_dropped(tmp_path, monkeypatch):
     routed(monkeypatch)
     root = setup(tmp_path, 'print(json.dumps({"verdict": "yes"}))', monkeypatch)

@@ -286,7 +286,8 @@ class _TagLines:
         return (found.group(1) if found else ""), "capped" in self.kinds
 
 
-def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadline: float | None = None):
+def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadline: float | None = None,
+               tags=None):
     """(exit code, stdout bytes, first 4 KB of stderr) of one judge run, or None. Both streams are drained through
     pipes while it runs and nothing is written to disk: stdout past OUTPUT_LIMIT, or the deadline, kills the judge's
     whole process group at once (no answer is that long), and stderr past its first 4 KB is read and dropped.
@@ -336,7 +337,8 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadli
     sel, result, exit_fd = None, None, None
     try:
         out, err, pending = bytearray(), bytearray(), memoryview(request)
-        tags = _TagLines()
+        # The caller may pass its own reader, so a run that fails (deadline, output limit) still says who served.
+        tags = _TagLines() if tags is None else tags
         sel = selectors.DefaultSelector()
         # The judge's exit is one of the events waited on (a pidfd, where there is one), so it wakes the wait at
         # once even while a worker it started holds every pipe open and no EOF can come.
@@ -529,10 +531,12 @@ def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeou
         timeout = min(timeout, deadline - time.monotonic())
         if timeout <= 0:
             return None                   # the caller's budget is spent: a failed call, so it keeps its behaviour
+    tags = _TagLines()
     ran = _run_judge([sys.executable, judge, use], json.dumps(request).encode("utf-8"), str(_root(root)), env,
-                     timeout, deadline=deadline)
+                     timeout, deadline=deadline, tags=tags)
     if ran is None:
-        _log_judge(log_as or use, "failed", "", shape, root)
+        # No answer to use, but the pair the judge already named is kept on the log row.
+        _log_judge(log_as or use, "failed", tags.result()[0], shape, root)
         return None
     rc, data, note, served, capped = ran
     answer = _read_answer(rc, data, schema, accept)
