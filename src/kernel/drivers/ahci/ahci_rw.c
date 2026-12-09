@@ -3,6 +3,9 @@
  * ============================================================================ */
 
 #include "kernel/drivers/ahci_internal.h"
+#include "kernel/mm/pmm.h"
+#include "kernel/mm/memmap.h"   /* mm_phys_to_hhdm */
+#include "libc/string.h"         /* memcpy */
 
 /* ---- IDENTIFY DEVICE ---- */
 int ahci_do_identify(struct ahci_port *p)
@@ -257,6 +260,55 @@ int ahci_do_rw(struct ahci_port *p, uint64_t lba, uint32_t count,
 
 /* ---- Public API ---- */
 
+int ahci_rw_direct(struct ahci_port *p, uint64_t lba, uint32_t count,
+                   void *buffer, int is_write, int fua)
+{
+    if (p->ncq_supported && use_events)
+        return ncq_sync_rw(p, lba, count, buffer, is_write, fua);
+    return ahci_do_rw(p, lba, count, buffer, is_write, fua);
+}
+
+/* A PRD names whole words at a word-aligned bus address (AHCI 1.3.1 section
+ * 4.2.3.3), but the block interface takes any byte buffer: a filesystem can
+ * pass buf + an odd offset. Such a request goes through an aligned bounce,
+ * AHCI_BOUNCE_BYTES at a time, rather than being refused. */
+int ahci_io_bounced(struct ahci_port *p, ahci_io_fn io, uint64_t lba,
+                    uint32_t count, void *buffer, int is_write, int fua)
+{
+    uint32_t per;
+    uintptr_t phys;
+    uint8_t *bounce, *cur = (uint8_t *)buffer;
+    int rc = 0;
+
+    if (((uintptr_t)buffer & 1u) == 0)
+        return io(p, lba, count, buffer, is_write, fua);
+    if (p->sector_size == 0 || p->sector_size > AHCI_BOUNCE_BYTES)
+        return -1;
+    per = AHCI_BOUNCE_BYTES / p->sector_size;
+    phys = pmm_alloc_contiguous(AHCI_BOUNCE_BYTES / PMM_FRAME_SIZE);
+    if (!phys) {
+        klog(LOG_ERROR, "ahci", "Port %u: no bounce buffer for an unaligned request",
+             (uint64_t)p->port_num);
+        return -1;
+    }
+    bounce = (uint8_t *)mm_phys_to_hhdm(phys);
+    while (count != 0 && rc == 0) {
+        uint32_t n = count < per ? count : per;
+        uint32_t bytes = n * p->sector_size;
+
+        if (is_write)
+            memcpy(bounce, cur, bytes);
+        rc = io(p, lba, n, bounce, is_write, fua);
+        if (rc == 0 && !is_write)
+            memcpy(cur, bounce, bytes);
+        lba += n;
+        count -= n;
+        cur += bytes;
+    }
+    pmm_free_contiguous(phys, AHCI_BOUNCE_BYTES / PMM_FRAME_SIZE);
+    return rc;
+}
+
 int ahci_read(int port_idx, uint64_t lba, uint32_t count, void *buffer)
 {
     if (port_idx < 0 || port_idx >= num_drives || !ports[port_idx].active)
@@ -264,9 +316,7 @@ int ahci_read(int port_idx, uint64_t lba, uint32_t count, void *buffer)
     /* ATAPI devices require SCSI PACKET commands, not native ATA DMA */
     if (ports[port_idx].device_type == AHCI_DEV_ATAPI)
         return -1;
-    if (ports[port_idx].ncq_supported && use_events)
-        return ncq_sync_rw(&ports[port_idx], lba, count, buffer, 0, 0);
-    return ahci_do_rw(&ports[port_idx], lba, count, buffer, 0, 0);
+    return ahci_io_bounced(&ports[port_idx], ahci_rw_direct, lba, count, buffer, 0, 0);
 }
 
 int ahci_write(int port_idx, uint64_t lba, uint32_t count,
@@ -277,10 +327,7 @@ int ahci_write(int port_idx, uint64_t lba, uint32_t count,
     /* ATAPI devices require SCSI PACKET commands, not native ATA DMA */
     if (ports[port_idx].device_type == AHCI_DEV_ATAPI)
         return -1;
-    if (ports[port_idx].ncq_supported && use_events)
-        return ncq_sync_rw(&ports[port_idx], lba, count,
-                           (void *)buffer, 1, 0);
-    return ahci_do_rw(&ports[port_idx], lba, count, (void *)buffer, 1, 0);
+    return ahci_io_bounced(&ports[port_idx], ahci_rw_direct, lba, count, (void *)buffer, 1, 0);
 }
 
 /* ---- Force Unit Access write ---- */
@@ -297,11 +344,8 @@ int ahci_write_fua(int port_idx, uint64_t lba, uint32_t count,
 
     p = &ports[port_idx];
 
-    if (p->fua_supported) {
-        if (p->ncq_supported && use_events)
-            return ncq_sync_rw(p, lba, count, (void *)buffer, 1, 1);
-        return ahci_do_rw(p, lba, count, (void *)buffer, 1, 1);
-    }
+    if (p->fua_supported)
+        return ahci_io_bounced(p, ahci_rw_direct, lba, count, (void *)buffer, 1, 1);
 
     {
         int ret = ahci_write(port_idx, lba, count, buffer);

@@ -157,7 +157,7 @@
 #define SCSI_READ_CAPACITY    0x25   /* READ CAPACITY (10) */
 #define SCSI_READ_10          0x28   /* READ (10) */
 #define SCSI_GET_CONFIGURATION 0x46  /* GET CONFIGURATION (MMC) */
-#define SCSI_READ_12          0xA8   /* READ (12) -- for >65535 block transfers */
+#define SCSI_READ_12          0xA8   /* READ (12) */
 
 /* ---- SCSI Sense Keys (shared single source of truth) ---- */
 #include "kernel/drivers/scsi.h"

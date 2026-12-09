@@ -205,6 +205,19 @@ int ahci_slot_state(struct ahci_port *p, int slot)
     return (ci & (1U << slot)) ? AHCI_POLL_TIMEOUT : AHCI_POLL_DONE;
 }
 
+uint32_t ahci_isr_take_pxis(struct ahci_port *p)
+{
+    uint32_t pxis = port_read(p->regs, AHCI_PxIS);
+
+    /* Published BEFORE the acknowledgement clears the live bit, so a waiter
+     * always sees TFES in one place or the other. The caller holds the tag
+     * lock, as ahci_slot_arm does. */
+    if (pxis & AHCI_PxIS_TFES)
+        __atomic_store_n(&p->tfes_latch, 1u, __ATOMIC_SEQ_CST);
+    port_write(p->regs, AHCI_PxIS, pxis);
+    return pxis;
+}
+
 void ahci_slot_arm(struct ahci_port *p)
 {
     uint64_t flags;
@@ -570,13 +583,7 @@ static int ahci_irq_body(uint8_t vector, void *ctx)
              * whoever closed it fails them. */
             recovering = __atomic_load_n(&ports[i].ncq_recovering, __ATOMIC_ACQUIRE) ||
                          __atomic_load_n(&ports[i].ncq_closed, __ATOMIC_ACQUIRE);
-            pxis = port_read(ports[i].regs, AHCI_PxIS);
-            /* Published BEFORE the acknowledgement clears the live bit, so a
-             * waiter always sees TFES in one place or the other. Under the
-             * tag lock, as ahci_slot_arm. */
-            if (pxis & AHCI_PxIS_TFES)
-                __atomic_store_n(&ports[i].tfes_latch, 1u, __ATOMIC_SEQ_CST);
-            port_write(ports[i].regs, AHCI_PxIS, pxis);
+            pxis = ahci_isr_take_pxis(&ports[i]);
             if (pxis & AHCI_PxIS_FATAL) {
                 serr = port_read(ports[i].regs, AHCI_PxSERR);
                 port_write(ports[i].regs, AHCI_PxSERR, serr);

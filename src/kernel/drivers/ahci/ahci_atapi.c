@@ -106,63 +106,24 @@ static int port_issue_cmd_atapi(struct ahci_port *p, int slot)
 
 /* ---- ATAPI: Build PRDT for DMA transfer ----
  *
- * Splits a buffer into PRDT entries respecting AHCI constraints:
- *   - Each PRDT entry: max 64 KB minus 2 bytes (0xFFFE)
- *   - No entry may cross a 64 KB physical alignment boundary
- *   - Last entry gets the Interrupt-on-Completion (IOC) bit (bit 31 of DBC)
+ * The same encoding as the ATA path (ahci_prdt_fill): up to 4 MiB per PRD at
+ * a word-aligned bus address, the AHCI rule (AHCI 1.3.1 section 4.2.3.3); the
+ * 64 KiB boundary rule of PCI IDE bus mastering does not apply to an HBA.
+ * The last entry carries Interrupt-on-Completion (bit 31 of DBC).
  *
  * Returns number of PRDT entries built, or -1 on error.
  */
 static int atapi_build_prdt(struct ahci_cmd_tbl *tbl, void *buffer,
                             uint32_t buf_len, int dev_writes)
 {
-    uint32_t remaining = buf_len;
-    /* The whole buffer, once: the 64 KiB rule is physical, and the walk below
-     * steps through it as one contiguous bus range, each PRD encoded from the
-     * same translation. */
-    uint64_t phys_addr = mm_virt_to_dma_span_dir(buffer, buf_len, dev_writes);
-    int entry = 0;
+    int entry = ahci_prdt_fill(tbl, buffer, buf_len, dev_writes);
 
-    if (phys_addr == MM_DMA_INVALID) {
-        klog(LOG_ERROR, "ahci", "ATAPI buffer %p (%u bytes) has no bus address",
+    if (entry <= 0) {
+        klog(LOG_ERROR, "ahci", "ATAPI buffer %p (%u bytes) cannot be described by the PRD table",
              buffer, (uint64_t)buf_len);
         return -1;
     }
-
-    while (remaining > 0 && entry < AHCI_MAX_PRDT) {
-        uint32_t chunk = remaining;
-        uint32_t boundary_dist;
-
-        /* Distance to next 64 KB boundary */
-        boundary_dist = 0x10000 - (uint32_t)(phys_addr & 0xFFFF);
-        if (chunk > boundary_dist)
-            chunk = boundary_dist;
-
-        /* AHCI PRDT max: 4 MB per entry, but enforce 64 KB - 2 for safety */
-        if (chunk > 0xFFFE)
-            chunk = 0xFFFE;
-
-        /* DBC is byte count minus 1 (0-based), must be odd for word alignment */
-        if (ahci_prdt_set_bus(&tbl->prdt[entry], phys_addr, chunk) != 0)
-            return -1;
-
-        remaining -= chunk;
-        phys_addr += chunk;
-        entry++;
-    }
-
-    if (remaining > 0) {
-        /* Buffer too large for PRDT -- should never happen with 8 entries x 64KB */
-        klog(LOG_WARN, "ahci",
-             "ATAPI PRDT overflow: %u bytes remain, %d entries used",
-             (uint64_t)remaining, (uint64_t)entry);
-        return -1;
-    }
-
-    /* Set IOC (Interrupt on Completion) on the last entry */
-    if (entry > 0)
-        tbl->prdt[entry - 1].dbc |= (1U << 31);
-
+    tbl->prdt[entry - 1].dbc |= (1U << 31);
     return entry;
 }
 
@@ -174,7 +135,7 @@ static int atapi_build_prdt(struct ahci_cmd_tbl *tbl, void *buffer,
  *   - Sets Features to 0x01 for DMA mode (AHCI handles DMA natively)
  *   - Copies the CDB into the ACMD area, padded to the device's
  *     expected packet size (12 or 16 bytes, zero-padded)
- *   - Builds multi-entry PRDT respecting 64 KB boundaries
+ *   - Builds the PRDT with ahci_prdt_fill (4 MiB per entry)
  *   - Sets the ATAPI bit (bit 5) in the command header flags
  *   - Uses a 30-second timeout for optical media spin-up
  *
@@ -1039,90 +1000,48 @@ int atapi_read_capacity(struct ahci_port *p)
  *
  * CDB format: { 0x28, flags, LBA[3], LBA[2], LBA[1], LBA[0],
  *               group, Len[1], Len[0], control, 0, 0 }
- * LBA and transfer length are Big-Endian in the CDB.
- * Transfer length is in BLOCKS (not bytes).
- * Maximum 65535 blocks per READ(10) (16-bit field).
+ * LBA and transfer length are Big-Endian in the CDB; the length is in
+ * blocks. A request is split into commands of whole sectors no larger than
+ * the PRD table holds (ATAPI_READ_MAX_BYTES), so a read of any length fits;
+ * on 2048-byte media that is 16384 blocks, inside READ(10)'s 16-bit field.
  */
+/* A full table of 2048-byte sectors fits READ(10)'s 16-bit length, so the
+ * clamp below binds only for small sectors. */
+_Static_assert(ATAPI_READ_MAX_BYTES / 2048u <= 0xFFFFu, "ATAPI read chunk exceeds READ(10)");
+
 int atapi_do_read(struct ahci_port *p, uint64_t lba, uint32_t count,
                   void *buffer)
 {
-    uint8_t cdb[12];
-    uint32_t byte_count;
-    uint32_t lba32;
-    int rc;
-
-    /* For >65535 blocks, use READ(12) which has a 32-bit transfer length */
-    if (count > 65535)
-        return atapi_do_read12(p, lba, count, buffer);
-
-    byte_count = count * p->sector_size;
-    lba32 = (uint32_t)lba;
-
-    ahci_memset(cdb, 0, 12);
-    cdb[0] = SCSI_READ_10;
-    cdb[2] = (uint8_t)((lba32 >> 24) & 0xFF);
-    cdb[3] = (uint8_t)((lba32 >> 16) & 0xFF);
-    cdb[4] = (uint8_t)((lba32 >> 8) & 0xFF);
-    cdb[5] = (uint8_t)(lba32 & 0xFF);
-    cdb[7] = (uint8_t)((count >> 8) & 0xFF);
-    cdb[8] = (uint8_t)(count & 0xFF);
-
-    rc = atapi_packet_cmd(p, cdb, 10, buffer, byte_count, 0);
-    if (rc != 0)
-        return rc;   /* never 0: atapi_packet_cmd classified the failure */
-
-    return 0;
-}
-
-/* ---- ATAPI: READ (12) ----
- *
- * CDB format: { 0xA8, flags, LBA[3], LBA[2], LBA[1], LBA[0],
- *               Len[3], Len[2], Len[1], Len[0], 0, control }
- * For transfer lengths exceeding READ(10)'s 16-bit (65535 block) limit.
- * Splits into multiple READ(12) commands at 65535-block chunks to
- * avoid oversized single DMA transfers.
- */
-int atapi_do_read12(struct ahci_port *p, uint64_t lba, uint32_t count,
-                    void *buffer)
-{
-    uint32_t remaining = count;
-    uint64_t cur_lba = lba;
     uint8_t *dst = (uint8_t *)buffer;
+    uint32_t per;
 
-    while (remaining > 0) {
+    if (p->sector_size == 0 || p->sector_size > ATAPI_READ_MAX_BYTES)
+        return -1;
+    per = ATAPI_READ_MAX_BYTES / p->sector_size;
+    if (per > 0xFFFFu)
+        per = 0xFFFFu;   /* READ(10) transfer length */
+    while (count > 0) {
         uint8_t cdb[12];
-        uint32_t chunk = remaining;
-        uint32_t byte_count;
-        uint32_t lba32;
+        uint32_t chunk = count < per ? count : per;
+        uint32_t lba32 = (uint32_t)lba;
         int rc;
 
-        /* Cap each transfer to 65535 blocks to keep DMA manageable */
-        if (chunk > 65535)
-            chunk = 65535;
-
-        byte_count = chunk * p->sector_size;
-        lba32 = (uint32_t)cur_lba;
-
         ahci_memset(cdb, 0, 12);
-        cdb[0]  = SCSI_READ_12;
-        cdb[2]  = (uint8_t)((lba32 >> 24) & 0xFF);
-        cdb[3]  = (uint8_t)((lba32 >> 16) & 0xFF);
-        cdb[4]  = (uint8_t)((lba32 >> 8) & 0xFF);
-        cdb[5]  = (uint8_t)(lba32 & 0xFF);
-        cdb[6]  = (uint8_t)((chunk >> 24) & 0xFF);
-        cdb[7]  = (uint8_t)((chunk >> 16) & 0xFF);
-        cdb[8]  = (uint8_t)((chunk >> 8) & 0xFF);
-        cdb[9]  = (uint8_t)(chunk & 0xFF);
+        cdb[0] = SCSI_READ_10;
+        cdb[2] = (uint8_t)((lba32 >> 24) & 0xFF);
+        cdb[3] = (uint8_t)((lba32 >> 16) & 0xFF);
+        cdb[4] = (uint8_t)((lba32 >> 8) & 0xFF);
+        cdb[5] = (uint8_t)(lba32 & 0xFF);
+        cdb[7] = (uint8_t)((chunk >> 8) & 0xFF);
+        cdb[8] = (uint8_t)(chunk & 0xFF);
 
-        rc = atapi_packet_cmd(p, cdb, 12, dst, byte_count, 0);
+        rc = atapi_packet_cmd(p, cdb, 10, dst, chunk * p->sector_size, 0);
         if (rc != 0)
-            return rc;
-
-        remaining -= chunk;
-        cur_lba   += chunk;
-        dst       += byte_count;
+            return rc;   /* never 0: atapi_packet_cmd classified the failure */
+        count -= chunk;
+        lba += chunk;
+        dst += (uint64_t)chunk * p->sector_size;
     }
-
     return 0;
 }
 
@@ -1133,6 +1052,13 @@ int ahci_atapi_count(void)
     return num_atapi;
 }
 
+static int atapi_read_io(struct ahci_port *p, uint64_t lba, uint32_t count,
+                         void *buffer, int is_write, int fua)
+{
+    (void)fua;
+    return is_write ? -1 : atapi_do_read(p, lba, count, buffer);
+}
+
 int ahci_atapi_read(int atapi_idx, uint64_t lba, uint32_t count, void *buffer)
 {
     int pi;
@@ -1141,7 +1067,7 @@ int ahci_atapi_read(int atapi_idx, uint64_t lba, uint32_t count, void *buffer)
     pi = atapi_map[atapi_idx];
     if (!ports[pi].active || !ports[pi].is_atapi)
         return -1;
-    return atapi_do_read(&ports[pi], lba, count, buffer);
+    return ahci_io_bounced(&ports[pi], atapi_read_io, lba, count, buffer, 0, 0);
 }
 
 uint64_t ahci_atapi_capacity(int atapi_idx)

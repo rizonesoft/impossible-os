@@ -376,7 +376,10 @@ static void test_atapi_wait_slot_event_is_wakeup(void)
     TEST_ASSERT_EQ(regs[AHCI_PxIS / 4], AHCI_PxIS_TFES, "arming writes 1 to clear PxIS.TFES");
     regs[AHCI_PxIS / 4] = 0;   /* what the write-1-to-clear leaves on an HBA */
     TEST_ASSERT_EQ(ahci_slot_state(&port, 4), AHCI_POLL_TIMEOUT, "the armed slot is running");
-    port.tfes_latch = 1u;   /* the ISR saw TFES and acknowledged PxIS */
+    regs[AHCI_PxIS / 4] = AHCI_PxIS_TFES;   /* the device fails the command */
+    TEST_ASSERT_EQ(ahci_isr_take_pxis(&port), AHCI_PxIS_TFES, "the ISR samples TFES");
+    TEST_ASSERT_EQ(port.tfes_latch, 1u, "and latches it for the waiter");
+    regs[AHCI_PxIS / 4] = 0;   /* what its write-1-to-clear leaves */
     TEST_ASSERT_EQ(ahci_slot_state(&port, 4), AHCI_POLL_ERR,
                    "a TFES the ISR acknowledged and latched is the command's error");
     ahci_slot_arm(&port);
@@ -385,6 +388,34 @@ static void test_atapi_wait_slot_event_is_wakeup(void)
     TEST_ASSERT_EQ(port.tag_owner, 0u, "and releases the tag lock it took");
     TEST_ASSERT_EQ(ahci_slot_state(&port, 4), AHCI_POLL_TIMEOUT, "so the next command starts clean");
     use_events = saved;
+}
+
+/* A 256-sector optical read (512 KiB) into a buffer starting 2 bytes before
+ * a 64 KiB boundary is one command: the ATAPI PRDs use the AHCI 4 MiB rule,
+ * not the PCI IDE 64 KiB rule that made eight PRDs hold under 512 KiB. */
+static void test_atapi_read_fits_prd_table(void)
+{
+    static struct ahci_cmd_tbl table;
+    uint32_t bytes = 256u * 2048u;
+    uintptr_t phys = pmm_alloc_contiguous(130);
+    uint64_t start;
+
+    if (!phys) {
+        TEST_SKIP("no 520 KiB contiguous run for the PRD test");
+        return;
+    }
+    start = (uint64_t)phys + 0xFFFEu - ((uint64_t)phys & 0xFFFFu);
+    if (start + bytes > (uint64_t)phys + 130u * PMM_FRAME_SIZE)
+        start -= 0x10000u;
+    ahci_memset(&table, 0, sizeof table);
+    TEST_ASSERT_EQ(ahci_prdt_fill(&table, mm_phys_to_hhdm(start), bytes, 1), 1,
+                   "the whole read is one PRD, across the 64 KiB boundary");
+    TEST_ASSERT_EQ(table.prdt[0].dba, (uint32_t)start, "at the buffer's bus address");
+    TEST_ASSERT_EQ(table.prdt[0].dbc & 0x3FFFFFu, bytes - 1u, "for all 512 KiB");
+    TEST_ASSERT_EQ(ahci_prdt_fill(&table, mm_phys_to_hhdm(start),
+                                  ATAPI_READ_MAX_BYTES + 2u, 1), -1,
+                   "a command past a full table is refused, so atapi_do_read splits there");
+    pmm_free_contiguous(phys, 130);
 }
 
 /* A retired port (an engine that would not stop) issues nothing. */
@@ -399,6 +430,38 @@ static void test_ahci_retired_port_refuses(void)
     port.retired = 1;
     TEST_ASSERT_EQ(port_issue_cmd(&port, 3), -1, "a retired port refuses the command");
     TEST_ASSERT_EQ(regs[AHCI_PxCI / 4], 0u, "without issuing it");
+}
+
+/* An odd-addressed block buffer goes through an aligned bounce instead of
+ * being refused (a PRD cannot name an odd address); a failed command leaves
+ * the caller's bytes untouched and gives the bounce back. */
+static void test_ahci_unaligned_read_bounces(void)
+{
+    static uint32_t regs[0x80 / 4];
+    static struct ahci_port port;
+    static uint8_t buf[1024 + 2];
+    static struct ahci_cmd_header list[32];
+    static struct ahci_cmd_tbl table;
+    uint64_t before = pmm_get_free_frames();
+    int i;
+
+    ahci_memset(regs, 0, sizeof regs);
+    ahci_memset(&port, 0, sizeof port);
+    ahci_memset(buf, 0x5A, sizeof buf);
+    port.regs = (volatile uint8_t *)regs;
+    port.cmdlist = list;
+    for (i = 0; i < 32; i++)
+        port.cmdtbl[i] = &table;
+    port.retired = 1;   /* the command is refused before it reaches the HBA */
+    port.sector_size = 0;
+    TEST_ASSERT_EQ(ahci_io_bounced(&port, ahci_rw_direct, 0, 2, buf + 1, 0, 0), -1,
+                   "no sector size, no bounce");
+    port.sector_size = 512;
+    TEST_ASSERT_EQ(ahci_io_bounced(&port, ahci_rw_direct, 0, 2, buf + 1, 0, 0), -1,
+                   "the refused command fails the read");
+    TEST_ASSERT_EQ(buf[1], 0x5A, "and leaves the caller's bytes as they were");
+    TEST_ASSERT_EQ(pmm_get_free_frames(), before, "the bounce is given back");
+    TEST_ASSERT_EQ(regs[AHCI_PxCI / 4], 0u, "nothing was issued");
 }
 
 /* The legacy retry decision: only a stuck device (BSY/DRQ) with retries left
@@ -619,6 +682,10 @@ void test_register_storage(void)
                             test_atapi_wait_slot_event_is_wakeup, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: AHCI retired port refuses commands",
                             test_ahci_retired_port_refuses, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: ATAPI 256-sector read fits the PRD table",
+                            test_atapi_read_fits_prd_table, TEST_CAT_STORAGE);
+    test_suite_register_cat("Storage: AHCI unaligned block buffer bounces",
+                            test_ahci_unaligned_read_bounces, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: NCQ completion lock refuses its own CPU",
                             test_ahci_tag_lock_refuses_own_cpu, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: NCQ callbacks detach under the lock",

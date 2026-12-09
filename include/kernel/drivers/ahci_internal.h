@@ -45,6 +45,17 @@ int  ahci_prdt_set(struct ahci_prdt_entry *e, const void *buf, uint32_t bytes, i
  * an odd address or count, a count over one PRD, and an address above 4 GiB
  * without CAP.S64A. */
 int  ahci_prdt_set_bus(struct ahci_prdt_entry *e, uint64_t bus, uint32_t bytes);
+/* One block transfer on a port: ahci_rw_direct (ATA, NCQ or legacy) or the
+ * ATAPI read. */
+typedef int (*ahci_io_fn)(struct ahci_port *p, uint64_t lba, uint32_t count,
+                          void *buffer, int is_write, int fua);
+int  ahci_rw_direct(struct ahci_port *p, uint64_t lba, uint32_t count,
+                    void *buffer, int is_write, int fua);
+/* io through an aligned bounce when buffer is at an odd address (a PRD
+ * cannot name one), AHCI_BOUNCE_BYTES per command; directly otherwise. */
+#define AHCI_BOUNCE_BYTES  (64u * 1024u)
+int  ahci_io_bounced(struct ahci_port *p, ahci_io_fn io, uint64_t lba,
+                     uint32_t count, void *buffer, int is_write, int fua);
 /* The PRDs for one transfer of `bytes` at buf, 4 MiB each, in tbl->prdt from
  * entry 0; returns how many (the header's PRDTL), or -1 when the transfer is
  * empty, larger than AHCI_MAX_PRDT PRDs hold, or has no bus address. */
@@ -89,6 +100,8 @@ int atapi_wait_slot(struct ahci_port *p, int slot, uint32_t timeout_ms);
  * (still running). ahci_slot_arm clears TFES before an issue. */
 int  ahci_slot_state(struct ahci_port *p, int slot);
 void ahci_slot_arm(struct ahci_port *p);
+/* The ISR's PxIS sample: latch TFES, then acknowledge. Tag lock held. */
+uint32_t ahci_isr_take_pxis(struct ahci_port *p);
 /* A slot still set after its wait: stop the engine and COMRESET the device,
  * which aborts the command, so the buffer is free again. 0, or -1 when the
  * engine would not stop (the port is retired). */
@@ -288,8 +301,8 @@ int atapi_do_identify(struct ahci_port *p);
 int atapi_read_capacity(struct ahci_port *p);
 int atapi_do_read(struct ahci_port *p, uint64_t lba, uint32_t count,
                   void *buffer);
-int atapi_do_read12(struct ahci_port *p, uint64_t lba, uint32_t count,
-                    void *buffer);
+/* The most one ATAPI read command moves: a full PRD table. */
+#define ATAPI_READ_MAX_BYTES ((uint32_t)AHCI_MAX_PRDT * AHCI_PRD_MAX_BYTES)
 int atapi_request_sense(struct ahci_port *p);
 int atapi_test_unit_ready(struct ahci_port *p);
 int atapi_inquiry(struct ahci_port *p);
