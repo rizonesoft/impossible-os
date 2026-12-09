@@ -51,6 +51,7 @@
 
 /* ARCH: x86-64 -- table-based unwind is the PE/COFF AMD64 mechanism. */
 
+#include "kernel/mm/boot_stack.h"
 #include "kernel/rtl/unwind.h"
 #include "kernel/exec.h"
 #include "kernel/mm/heap.h"
@@ -1304,7 +1305,10 @@ static int rtlp_kernel_stack_bounds(uint64_t rsp, uint64_t *lo, uint64_t *hi)
         e = b + (uint64_t)TASK_STACK_SIZE;
         if (rsp >= b && rsp < e) { *lo = b; *hi = e; return 1; }
     }
-    return 0;
+    /* PID 0 runs on the loader's BSP boot stack, which no task or thread
+     * records: its validated usable run, not the RSP-anchored span, which
+     * truncates a deep chain and reaches past the stack top. */
+    return boot_stack_run_of(rsp, lo, hi);
 }
 
 /* Core RBP-chain walk. rsp = lower bound / span origin (captured stack pointer),

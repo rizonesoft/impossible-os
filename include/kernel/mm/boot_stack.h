@@ -115,6 +115,13 @@ void boot_stack_init(const struct boot_info *info);
 /* The validated run, or an all-zero struct with valid == 0. Never NULL. */
 const struct boot_stack_info *boot_stack_get(void);
 
+/* The stack walkers' bounds for the BSP boot stack: when rsp lies in the
+ * validated run's usable part, stores [va + guard_size, va + size) and returns
+ * 1; otherwise 0 and leaves *lo / *hi alone. Lock-free and allocation-free
+ * (the record is written once in Phase 0), so the panic and DISPATCH-level
+ * walk paths may call it. */
+int boot_stack_run_of(uint64_t rsp, uint64_t *lo, uint64_t *hi);
+
 /* Guard the lowest page of the run. Called once vmm_init has published page
  * tables, and idempotent. Returns the vmm_install_guard_page() result, but the
  * two failure modes are NOT equivalent and are not treated alike (same split

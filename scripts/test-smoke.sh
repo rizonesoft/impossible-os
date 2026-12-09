@@ -442,6 +442,26 @@ handoff_order_check_log() {
     done
 }
 
+# The Phase 1 RIP: the kernel logs the instruction pointer boot_phase1 runs
+# at, and it must resolve, against the kernel.debug of the build that booted,
+# to boot_phase1 at a high-half address (-2 GiB window).
+P1_FAIL_MSG=""
+phase1_rip_check_log() {  # $1 = stripped serial log, $2 = kernel.debug
+    P1_FAIL_MSG=""
+    local rip fn
+    rip=$(grep -aoE 'Phase 1: running at RIP 0x[0-9a-fA-F]+' "$1" | head -1 | awk '{print $NF}')
+    if [ -z "$rip" ]; then P1_FAIL_MSG="the kernel logged no Phase 1 RIP"; return 1; fi
+    case "$rip" in
+        0xffffffff8*|0xFFFFFFFF8*) ;;
+        *) P1_FAIL_MSG="Phase 1 ran at $rip, not in the high-half kernel window"; return 1 ;;
+    esac
+    if [ ! -f "$2" ]; then P1_FAIL_MSG="no $2 to resolve the Phase 1 RIP against"; return 1; fi
+    fn=$(timeout 30 llvm-addr2line-19 -f -e "$2" "$rip" 2>/dev/null | head -1)
+    if [ "$fn" != "boot_phase1" ]; then
+        P1_FAIL_MSG="the Phase 1 RIP $rip resolves to '${fn:-nothing}', not boot_phase1"; return 1
+    fi
+}
+
 # The wrong-map transcript: the control build said so, the check refused it, and
 # neither a passed check nor any kernel output follows.
 HW_FAIL_MSG=""
@@ -2679,6 +2699,11 @@ elif [ "$BOOT_PASSED" = true ]; then
         exit 1
     fi
     echo -e "  ${GREEN}✓${NC} handoff markers in order (B066, B068, B069, B067)"
+    if ! phase1_rip_check_log "$STRIPPED_LOG" "$BUILD/kernel.debug"; then
+        echo -e "${RED}SMOKE TEST FAILED: $P1_FAIL_MSG${NC}"
+        exit 1
+    fi
+    echo -e "  ${GREEN}✓${NC} Phase 1 runs high: RIP resolves to boot_phase1 in this build's kernel.debug"
     echo ""
     echo -e "${GREEN}══════════════════════════════════════════════════${NC}"
     echo -e "${GREEN}  SMOKE TEST PASSED${NC}"

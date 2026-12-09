@@ -19,6 +19,7 @@
 #include "kernel/loader_vars_readback.h"
 #include "registry.h"
 #include "boot/free_span.h"
+#include "boot/kernel_segment.h"
 #include "boot/elf_entry.h"
 #include "libc/string.h"
 #include "kernel/mm/memmap_boot.h"
@@ -1732,6 +1733,35 @@ static void test_loader_readback_live(void)
 
 /* The enforcing predicate admits exactly one state, a readable User or
  * Deployed Mode with a PK, and every single deviation from it refuses. */
+/* load_kernel's per-PT_LOAD check (kernel_segment.h), on the candidate's own
+ * 32 MiB load base: a segment linked high at its LMA plus the window base is
+ * taken; the same valid LMA with a stale low VMA (identity linked, or the old
+ * 1 MiB link) is refused before any copy, as are a misaligned, W+X, below-base
+ * or past-the-window segment. */
+static void test_uefi_kernel_segment_link(void)
+{
+    const unsigned long long off = MM_KERNEL_VIRT_BASE, base = MM_KERNEL_PHYS_BASE;
+    const unsigned long long lim = MM_KERNEL_IMAGE_LOAD_SIZE;
+    const unsigned int rx = BOOT_KSEG_PF_X | 4u, rw = BOOT_KSEG_PF_W | 4u;
+
+    TEST_ASSERT_EQ(boot_kernel_segment_linked_ok(base + off, base, 0x200000, rx, off, base, lim), 1,
+                   "text linked at LMA + window base is taken");
+    TEST_ASSERT_EQ(boot_kernel_segment_linked_ok(base + 0x400000 + off, base + 0x400000, 0x1000, rw, off, base, lim), 1,
+                   "a data segment above it is taken");
+    TEST_ASSERT_EQ(boot_kernel_segment_linked_ok(base, base, 0x200000, rx, off, base, lim), 0,
+                   "the valid LMA with an identity-linked VMA is refused");
+    TEST_ASSERT_EQ(boot_kernel_segment_linked_ok(0x100000, base, 0x200000, rx, off, base, lim), 0,
+                   "the valid LMA with the old 1 MiB VMA is refused");
+    TEST_ASSERT_EQ(boot_kernel_segment_linked_ok(base + 0x10 + off, base + 0x10, 0x1000, rx, off, base, lim), 0,
+                   "a segment off a page boundary is refused");
+    TEST_ASSERT_EQ(boot_kernel_segment_linked_ok(base + off, base, 0x1000, rx | rw, off, base, lim), 0,
+                   "a writable and executable segment is refused");
+    TEST_ASSERT_EQ(boot_kernel_segment_linked_ok(0x100000 + off, 0x100000, 0x1000, rx, off, base, lim), 0,
+                   "a segment below the image load base is refused");
+    TEST_ASSERT_EQ(boot_kernel_segment_linked_ok(lim - 0x1000 + off, lim - 0x1000, 0x2000, rw, off, base, lim), 0,
+                   "a segment running past the window's last page is refused");
+}
+
 static void test_uefi_secureboot_enforcing_eval(void)
 {
     const struct uefi_sb_mode user = {
@@ -1962,6 +1992,7 @@ void test_register_uefi_boot(void)
                             test_dpfp_bounds_output_buffer, TEST_CAT_BOOT);
     test_suite_register_cat("Self-measure: devpath bad arguments refused",
                             test_dpfp_rejects_bad_arguments, TEST_CAT_BOOT);
+    test_suite_register_cat("Loader: kernel segment link check", test_uefi_kernel_segment_link, TEST_CAT_BOOT);
 }
 
 #endif /* KERNEL_TESTS */

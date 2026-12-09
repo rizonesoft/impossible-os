@@ -143,6 +143,13 @@ static void entropy_collect_jitter(void)
 
 void boot_phase1(void)
 {
+    uint64_t rip;
+
+    /* The instruction pointer Phase 1 runs at, sampled here: the smoke test
+     * resolves it against this build's kernel.debug and requires a high-half
+     * address inside boot_phase1 (the higher-half jump checkpoint). */
+    __asm__ volatile ("leaq 0(%%rip), %0" : "=r"(rip));
+    klog(LOG_INFO, "boot", "Phase 1: running at RIP 0x%lx", rip);
     klog(LOG_DEBUG, "boot", "--- Phase: interrupt controllers & timer ---");
     boot_splash_status("Setting up interrupts...");
 

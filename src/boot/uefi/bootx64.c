@@ -30,6 +30,7 @@
 #include "boot_loader_identity.h" /* generated; provides BOOT_LOADER_GIT_SHA + ..._BUILD_TIME + ..._BUILD_LABEL */
 #include "../../../include/boot/sha256_boot.h"     /* SHA-256 for the loader self-measurement */
 #include "../../../include/boot/devpath_filepath.h" /* bounded LoadedImage FilePath parser */
+#include "../../../include/boot/kernel_segment.h"  /* per-PT_LOAD link check shared with the kernel tests */
 #include "../../../include/boot/pe_authenticode.h" /* Authenticode PE image hash, as firmware computes it */
 #include "../../../include/boot/tcg_evlog.h"       /* strict TCG event-log walk + image-load event identity */
 #include "../../../include/boot/pcr_manifest.h"    /* PCR 11 manifest measurement: index, event name, type */
@@ -10579,6 +10580,7 @@ static Elf64_Phdr s_kernel_phdrs[ELF_MAX_PHDRS];
  * BL_KERNEL_PHYS_BASE. */
 #define BL_KERNEL_VA_OFFSET  MM_KERNEL_VIRT_BASE
 #define BL_KERNEL_PHYS_BASE  MM_KERNEL_PHYS_BASE
+_Static_assert(BOOT_KSEG_PF_X == PF_X && BOOT_KSEG_PF_W == PF_W, "kernel_segment.h flag bits");
 
 static struct boot_span s_kernel_segments[ELF_MAX_PHDRS];   /* those that were validated */
 /* What setup_page_tables() maps each validated segment with (TODO-33 section
@@ -11818,18 +11820,12 @@ kernel_loaded:
                 load_err_status = EFI_LOAD_ERROR;
                 goto load_error;
             }
-            /* The kernel runs linked high: every segment is mapped at its
-             * p_paddr plus MM_KERNEL_VIRT_BASE, so a segment linked anywhere
-             * else would run at an address nothing maps. Each starts on its
-             * own page so it can be mapped with its own permissions, at or
-             * above the image LMA the kernel's image relation assumes, wholly
-             * inside the 2 GiB window short of KPTI's trampoline page (past
-             * the window the VA wraps into the low half), and none is both
-             * writable and executable. */
-            if (phdr[i].p_vaddr - seg_lo != BL_KERNEL_VA_OFFSET ||
-                (seg_lo & (BL_PAGE_4K - 1)) != 0 ||
-                !boot_span_within(segment, BL_KERNEL_PHYS_BASE, MM_KERNEL_IMAGE_LOAD_SIZE) ||
-                (phdr[i].p_flags & (PF_W | PF_X)) == (PF_W | PF_X)) {
+            /* Linked at its load address plus the kernel window base, page
+             * aligned at or above the image LMA, short of KPTI's trampoline
+             * page and W^X (kernel_segment.h, tested in test_uefi_boot.c). */
+            if (!boot_kernel_segment_linked_ok(phdr[i].p_vaddr, seg_lo, phdr[i].p_memsz, phdr[i].p_flags,
+                                               BL_KERNEL_VA_OFFSET, BL_KERNEL_PHYS_BASE,
+                                               MM_KERNEL_IMAGE_LOAD_SIZE)) {
                 serial_early_print("[FAIL] Kernel ELF corrupt: segment ");
                 serial_early_print_uint(i);
                 serial_early_print(" is not linked at its load address plus the kernel "

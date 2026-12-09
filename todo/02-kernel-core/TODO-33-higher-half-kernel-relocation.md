@@ -200,8 +200,8 @@ Relink the kernel at the high virtual base, map the image there, and make the ex
   - VA: the stack bounds the unwinder and the panic trace use, the guard; a sweep of every `%rsp` sample in `src/kernel` is in the commit message
   - Its permanent guard goes on the mapping in use: an installer that takes the active VA and its expected frame, verifies the translation and clears that VA (removable guards keep their identity checks)
 - [x] One translator, `mm_virt_to_dma()` (image VA, direct-map VA or identity VA to physical; anything else refused), is the only way a CPU address reaches a device
-  - It is applied inside the one primitive that writes a descriptor address for each device class (a virtqueue descriptor, an xHCI TRB, an AHCI PRDT entry, an NVMe PRP), so every caller is covered: virtio-blk direct and indirect chains (the outer table pointer too), flush, discard and zoned commands, the tablet's event buffers
-  - A lint check refuses a raw store to a descriptor address field outside those primitives
+  - Every descriptor builder translates a CPU pointer into a checked local before it writes the field: virtio-blk direct and indirect chains (the outer table pointer too), flush, discard and zoned commands, `virtq_add_buf()`, the tablet's event buffers, AHCI PRDs; NVMe PRPs already take PMM physical addresses
+  - Lint Check 46 (`scripts/lint/check_dma_cast.py`) refuses a pointer cast, or an unchecked translation, stored into a device address field (virtqueue `addr`, TRB `parameter`, PRD `dba`/`dbau`, `ctba`/`ctbau`, `prp1`/`prp2`); data flow through a local is left to the proof boots
   - Proof after the jump: virtio-blk GET_ID returns the known serial, a read into a high-address buffer and a flush from the high stack pass (indirect on and off), a negotiated discard passes, a virtio-tablet event arrives and its buffer requeues, a USB mass-storage read passes
 - [x] The AP envelope stays: trampoline (`0x8000`), `AP_DATA` (`0x8E00`) and the temporary stacks stay identity-mapped in every bring-up root until every AP has acknowledged (section 4 moves the rest)
 - [x] Identity map otherwise unchanged here: early code still reads handoff pointers physically, and its teardown is section 5
@@ -297,6 +297,11 @@ Relink the kernel at the high virtual base, map the image there, and make the ex
 - [x] [plan-delivery] A BSP frame-chain walk after Phase 0 ends at the frame `kernel_main` opened at the stack top (`test_highhalf.c`)
 - [x] [record] The physical-bounds item names `kimage.h` and the map fallback's `__kernel_phys_*`
 - [x] [record] The hardware sign-off queue holds a dated open item for this section (`overnight-todo.md`)
+
+- [x] [plan-delivery] Both production walkers bound a BSP boot-stack walk by its validated run (`boot_stack_run_of()`), tested past the 64 KiB span and at the top
+- [x] [plan-delivery] The loader's per-PT_LOAD link check is shared (`include/boot/kernel_segment.h`) and refuses a stale low VMA over the valid 32 MiB LMA in `test_uefi_boot.c`
+- [x] [plan-delivery] Phase 1 logs its RIP; every passing smoke leg resolves it to `boot_phase1` at a high address in that build's `kernel.debug`
+- [x] [record] The DMA item states the per-builder translation and what Check 46 judges
 
 ---
 

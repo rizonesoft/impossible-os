@@ -307,6 +307,15 @@ const struct boot_stack_info *boot_stack_get(void)
     return &s_stack;
 }
 
+int boot_stack_run_of(uint64_t rsp, uint64_t *lo, uint64_t *hi)
+{
+    if (!lo || !hi || !boot_stack_contains(&s_stack, rsp, 8))
+        return 0;
+    *lo = s_stack.va + s_stack.guard_size;
+    *hi = s_stack.va + s_stack.size;
+    return 1;
+}
+
 /* ---------------------------------------------------------------------------
  * Guard page
  * ------------------------------------------------------------------------ */

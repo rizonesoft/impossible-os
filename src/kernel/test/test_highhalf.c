@@ -30,6 +30,10 @@
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/heap.h"
 #include "kernel/mm/boot_stack.h"
+#include "kernel/rtl/unwind.h"
+#include "kernel/panic.h"
+#include "kernel/idt.h"
+#include "kernel/drivers/serial.h"   /* PANIC_CTX_NORMAL */
 #include "kernel/cpuid.h"
 #include "kernel/drivers/virtio_blk.h"
 #include "kernel/drivers/virtio/blk.h"
@@ -361,6 +365,70 @@ static void test_hh_bsp_chain_reaches_kernel_main(void)
     TEST_ASSERT_EQ(hh_walk_to_root(b, b, e, 1, &inner_ret), 0ULL, "a chain past its bound is refused");
 }
 
+/* The production walkers (RtlCaptureStackBackTrace's and the panic trace's)
+ * bound a walk on the BSP boot stack by its validated run, not by RSP plus a
+ * fixed 64 KiB span: a synthetic chain built in the unused low part of the
+ * boot stack, with its second frame 68 KiB above the first, is walked whole,
+ * and a frame whose slot pair crosses the stack top is refused. Interrupts are
+ * off while the chain sits below RSP, so nothing pushes over it. */
+static void test_hh_walkers_use_boot_stack_run(void)
+{
+    const struct boot_stack_info *si = boot_stack_get();
+    uint64_t rsp, flags, lo = 0, hi = 0;
+
+    if (!si || !si->valid) {
+        TEST_SKIP("no validated boot stack on this boot");
+        return;
+    }
+    uint64_t run_lo = si->va + si->guard_size, top = si->va + si->size;
+    TEST_ASSERT(boot_stack_run_of(top - 8, &lo, &hi) && lo == run_lo && hi == top,
+                "the last slot of the run resolves to the whole usable run");
+    TEST_ASSERT(!boot_stack_run_of(top, &lo, &hi), "the stack top itself is outside the run");
+    TEST_ASSERT(!boot_stack_run_of(run_lo - 8, &lo, &hi), "the guard is outside the run");
+
+    uint64_t a = run_lo + 256, b = a + 0x11000u;
+    __asm__ volatile ("movq %%rsp, %0" : "=r"(rsp));
+    if (b + 16 + 1024 > rsp) {
+        TEST_SKIP("the boot stack has no 68 KiB of free room below this test");
+        return;
+    }
+    uint64_t pc0 = (uint64_t)(uintptr_t)hh_walk_to_root + 1u, pc1 = pc0 + 1u;
+    void *buf[4] = { 0 };
+    uint64_t out[4] = { 0 };
+    CONTEXT ctx;
+    struct interrupt_frame f;
+    uint16_t rn, rn_top;
+    uint32_t pn, pn_top;
+
+    for (uint32_t i = 0; i < sizeof(ctx); i++)
+        ((uint8_t *)&ctx)[i] = 0;
+    for (uint32_t i = 0; i < sizeof(f); i++)
+        ((uint8_t *)&f)[i] = 0;
+    ctx.Rsp = a; ctx.Rbp = a;
+    f.rsp = a; f.rbp = a;
+
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    volatile uint64_t *fa = (volatile uint64_t *)(uintptr_t)a, *fb = (volatile uint64_t *)(uintptr_t)b;
+    fa[0] = b; fa[1] = pc0;
+    fb[0] = 0; fb[1] = pc1;
+    rn = rtl_capture_stack_from_context(&ctx, 0, 4, buf, 0);
+    pn = panic_capture_frames(&f, PANIC_CTX_NORMAL, out, 4u);
+    fa[0] = top - 8;                       /* the next slot pair crosses the top */
+    rn_top = rtl_capture_stack_from_context(&ctx, 0, 4, buf + 2, 0);
+    pn_top = panic_capture_frames(&f, PANIC_CTX_NORMAL, out + 2, 2u);
+    fa[0] = 0; fa[1] = 0; fb[1] = 0;
+    if (flags & (1u << 9))
+        __asm__ volatile ("sti" : : : "memory");
+
+    TEST_ASSERT_EQ((uint64_t)rn, 2ULL, "the RTL walker follows a frame 68 KiB up the boot stack");
+    TEST_ASSERT(buf[0] == (void *)(uintptr_t)pc0 && buf[1] == (void *)(uintptr_t)pc1,
+                "and records both return addresses");
+    TEST_ASSERT_EQ((uint64_t)pn, 2ULL, "the panic walker follows it too");
+    TEST_ASSERT(out[0] == pc0 && out[1] == pc1, "and records both return addresses");
+    TEST_ASSERT_EQ((uint64_t)rn_top, 1ULL, "the RTL walker stops before a frame crossing the stack top");
+    TEST_ASSERT_EQ((uint64_t)pn_top, 1ULL, "so does the panic walker");
+}
+
 static void test_hh_stack_guard_refusals(void)
 {
     uintptr_t f = pmm_alloc_frame();
@@ -475,6 +543,8 @@ void test_register_highhalf(void)
     test_suite_register_cat("HigherHalf: no low alias", test_hh_no_low_alias, TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: boot stack runs high", test_hh_boot_stack_runs_high, TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: BSP frame chain reaches kernel_main", test_hh_bsp_chain_reaches_kernel_main,
+                            TEST_CAT_MM);
+    test_suite_register_cat("HigherHalf: stack walkers use the boot stack run", test_hh_walkers_use_boot_stack_run,
                             TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: stack guard refusals", test_hh_stack_guard_refusals, TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: proof virtio-blk", test_hh_proof_virtio_blk, TEST_CAT_MM);

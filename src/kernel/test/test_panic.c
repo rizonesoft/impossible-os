@@ -330,13 +330,16 @@ static void test_panic_frames_rejects_span_wrap(void)
 
 static void test_panic_frames_rejects_above_span(void)
 {
-    uint64_t chain[2];
+    /* Off every known stack (a frame on the BSP boot stack is bounded by its
+     * validated run instead, test_highhalf.c), so the span fallback applies. */
+    static uint64_t chain[2];
     uint64_t out[4];
     struct interrupt_frame f;
 
     chain[0] = 0u;
     chain[1] = td_pc(0u);
-    /* RBP more than one span above RSP is not a frame on this stack. */
+    /* On a stack the walker cannot identify, RBP more than one span above RSP
+     * is not a frame on that stack. */
     td_fill_frame(&f, (uint64_t)(uintptr_t)&chain[0] - 0x20000ull,
                   (uint64_t)(uintptr_t)&chain[0]);
 

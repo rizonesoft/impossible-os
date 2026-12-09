@@ -15,6 +15,7 @@
  * to ensure it works even when the graphics stack is broken.
  * ============================================================================ */
 
+#include "kernel/mm/boot_stack.h"
 #include "kernel/boot_timing.h"
 #include "kernel/panic.h"
 #include "kernel/bugcheck.h"
@@ -1297,12 +1298,24 @@ uint32_t panic_capture_frames(struct interrupt_frame *frame, uint32_t ctx,
      * describe the INTERRUPTED stack and stay a coherent pair; the live-RBP
      * fallback above pairs with the live RSP for the same reason.
      *
-     * The wrap guard is the only bound check needed before computing `hi`: it
-     * proves hi == lo + PANIC_STACK_SPAN >= lo + 16, so a further `hi < lo + 16`
-     * test could never fire and is deliberately not written. */
-    if (lo > ~(uint64_t)0 - PANIC_STACK_SPAN)
-        return 0u;                       /* span would wrap */
-    hi = lo + PANIC_STACK_SPAN;
+     * The wrap guard keeps lo + PANIC_STACK_SPAN from wrapping; the room check
+     * after it matters for the boot-stack run, whose top can sit within 16
+     * bytes of an RSP at its last slot. */
+    {
+        /* On the BSP boot stack the walk is bounded by its validated run (the
+         * top, not RSP + span, which truncates a deep chain and reaches past
+         * the stack); lo stays at the frame's RSP. */
+        uint64_t run_lo, run_hi;
+        if (boot_stack_run_of(lo, &run_lo, &run_hi)) {
+            hi = run_hi;
+        } else {
+            if (lo > ~(uint64_t)0 - PANIC_STACK_SPAN)
+                return 0u;               /* span would wrap */
+            hi = lo + PANIC_STACK_SPAN;
+        }
+    }
+    if (hi - lo < 16u)
+        return 0u;
 
     while (n < count && n < PANIC_MAX_STACK_DEPTH) {
         uint64_t saved_rbp, ret;
