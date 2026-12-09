@@ -866,6 +866,28 @@ def test_status_reads_the_approvals_once_and_streams_its_logs(tmp_path, monkeypa
     assert len(reads) == 1 and st["loop-detect"]["acted"] == 1
 
 
+def test_a_writer_outside_the_group_never_costs_an_answer_delivered_in_time(tmp_path, monkeypatch):
+    """The judge prints its answer and exits while something outside its group still holds its pipes, and from the
+    group signal on every read returns as much as it asks for (a writer that refills faster than the drain reads):
+    the drain reads only what was buffered at the exit, so the answer returns at once, not at the deadline."""
+    refilling = []
+    real_group_signal, real_read = m.os.killpg, m.os.read
+
+    def group_signal(pid, signo):
+        refilling.append(1)
+        real_group_signal(pid, signo)
+
+    monkeypatch.setattr(m.os, "killpg", group_signal)
+    monkeypatch.setattr(m.os, "read", lambda fd, n: b"x" * n if refilling else real_read(fd, n))
+    judge = ["sh", "-c", "setsid timeout 5 sleep 5 >&2 & sleep 0.05; printf '{}'"]
+    started = time.monotonic()
+    got = m._run_judge(judge, b"", str(tmp_path), dict(os.environ), 3.0)
+    elapsed = time.monotonic() - started
+    monkeypatch.undo()
+    assert refilling, "the drain path ran"
+    assert got is not None and got[1] == b"{}" and elapsed < 1.5, (got and got[:2], elapsed)
+
+
 def test_the_framer_frames_only_possible_protocol_lines(monkeypatch):
     """Inside a read, only claim and cap lines reach _end(); `judge: ` diagnostics are skipped by the bulk scan, so
     their cost does not depend on a Python step per line. The edge lines of each read are always framed."""

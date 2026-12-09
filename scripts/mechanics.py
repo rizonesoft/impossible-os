@@ -27,12 +27,14 @@ carry, and `ask()` refuses a request whose excerpt is a whole file of the reposi
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
 import signal
 import subprocess
 import sys
+import termios
 import time
 from pathlib import Path
 
@@ -429,16 +431,25 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadli
                 for key in list(sel.get_map().values()):
                     if key.fileobj is proc.stdin or key.fileobj == exit_fd:
                         continue
-                    # Past the budget, or once a signal is recorded, stop draining: the cleanup path takes over.
-                    while time.monotonic() <= end and not got:
+                    # Only what was already buffered when the exit was seen: a writer outside the group that keeps
+                    # refilling the pipe never extends the call. Past the budget, or once a signal is recorded,
+                    # stop too: the cleanup path takes over.
+                    try:
+                        left_bytes = int.from_bytes(fcntl.ioctl(key.fileobj.fileno(), termios.FIONREAD, bytes(4)),
+                                                    sys.byteorder)
+                    except OSError:
+                        left_bytes = 0
+                    while left_bytes >= 0 and time.monotonic() <= end and not got:
                         try:
-                            chunk = os.read(key.fileobj.fileno(), 65536)
+                            # One more byte than was buffered, so an EOF that is already there is still seen.
+                            chunk = os.read(key.fileobj.fileno(), min(65536, left_bytes + 1))
                         except (BlockingIOError, OSError):
                             break
                         if not chunk:
                             if key.fileobj is proc.stderr:
                                 tags.close()
                             break
+                        left_bytes -= len(chunk)
                         if key.fileobj is proc.stdout:
                             out += chunk
                             if len(out) > OUTPUT_LIMIT:
