@@ -756,6 +756,7 @@ retry:
         return -1;   /* the controller was reset under a panic: no new commands */
     }
 
+    ahci_slot_arm(p);   /* TFES from here on belongs to this command */
     port_write(pregs, AHCI_PxCI, 1U << slot);
 
     /* Under a panic, poll: event_wait_timeout's deadline reads uptime_ns(),
@@ -896,26 +897,29 @@ int port_issue_should_retry(int result, int retries, uint32_t tfd, int in_panic)
 
 int ahci_wait_wakeups(struct ahci_port *p, int slot, uint32_t timeout_ms)
 {
-    volatile uint8_t *pregs = p->regs;
     uint64_t start = uptime_ns();
     uint64_t budget = (uint64_t)timeout_ms * 1000000ULL;
     uint32_t left_ms = timeout_ms;
+    int woken = 0;
 
     /* An event is a wakeup, not a completion: the ISR signals it for link
      * changes too. A slot still set after one is waited on again for what
-     * remains of the one deadline. */
+     * remains of the one deadline, and at the deadline its state is the
+     * answer: only a wait that was never woken reports no event (the MSI
+     * fallback). The slot's own TFES evidence (ahci_slot_state, armed by the
+     * caller) decides an error, never PxTFD, which can hold the last
+     * command's status. */
     for (;;) {
         uint64_t now;
+        int st;
 
         if (!event_wait_timeout(&p->completion, left_ms))
-            return AHCI_WAIT_NO_EVENT;
-        if (!(port_read(pregs, AHCI_PxCI) & (1U << slot)))
-            return AHCI_POLL_DONE;
-        if (port_read(pregs, AHCI_PxTFD) & AHCI_PxTFD_ERR)
-            return AHCI_POLL_ERR;
+            return woken ? ahci_slot_state(p, slot) : AHCI_WAIT_NO_EVENT;
+        woken = 1;
+        st = ahci_slot_state(p, slot);
         now = uptime_ns();
-        if (now - start >= budget)
-            return AHCI_POLL_TIMEOUT;
+        if (st != AHCI_POLL_TIMEOUT || now - start >= budget)
+            return st;
         left_ms = (uint32_t)((budget - (now - start) + 999999ULL) / 1000000ULL);
     }
 }

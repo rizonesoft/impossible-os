@@ -94,14 +94,15 @@ int port_clo_reset(struct ahci_port *p);
 #define AHCI_POLL_TIMEOUT      (-2)
 /* Wait on the port event for a legacy command: each wakeup rechecks the slot,
  * and a slot still set waits again for what remains of one timeout_ms
- * deadline. AHCI_POLL_DONE, AHCI_POLL_ERR, AHCI_POLL_TIMEOUT (woken, still
- * running at the deadline), or AHCI_WAIT_NO_EVENT (no wakeup came at all). */
+ * deadline. AHCI_POLL_DONE, AHCI_POLL_ERR (the slot's TFES, from
+ * ahci_slot_arm on), AHCI_POLL_TIMEOUT (woken, still running at the
+ * deadline), or AHCI_WAIT_NO_EVENT (no wakeup came at all). */
 #define AHCI_WAIT_NO_EVENT  (-100)
 int ahci_wait_wakeups(struct ahci_port *p, int slot, uint32_t timeout_ms);
 
-/* Pure: whether a polled ATAPI wait has run out, by time while the clock
- * advances, by read count only while it does not. */
-int atapi_poll_expired(uint32_t reads, uint64_t start_ns, uint64_t now_ns, uint64_t budget_ns);
+/* Pure: whether a polled ATAPI wait has run out: by time, or by the read
+ * count since the clock last moved (a clock that never ran or stalled). */
+int atapi_poll_expired(uint32_t reads_since_tick, uint64_t start_ns, uint64_t now_ns, uint64_t budget_ns);
 
 int ahci_poll_slot(volatile uint8_t *pregs, int slot, uint32_t budget);
 /* Wait for an issued ATAPI slot: AHCI_POLL_DONE, _ERR, or _TIMEOUT after

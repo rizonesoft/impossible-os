@@ -405,13 +405,15 @@ static void test_atapi_wait_slot_event_is_wakeup(void)
         uint64_t t0 = uptime_ns();
 
         TEST_ASSERT_EQ(atapi_wait_slot(&port, 4, 200), AHCI_POLL_TIMEOUT, "a polled slot still set times out");
-        TEST_ASSERT_EQ(atapi_poll_expired(0xFFFFFFFFu, 1000, 2000, 30000000000ULL), 0,
-                       "a fast register does not end a 30 s budget after 1 us, however many reads");
+        TEST_ASSERT_EQ(atapi_poll_expired(5, 1000, 2000, 30000000000ULL), 0,
+                       "a moving clock with budget left keeps polling, however fast the register");
         TEST_ASSERT_EQ(atapi_poll_expired(5, 1000, 1000 + 30000000000ULL, 30000000000ULL), 1,
-                       "a slow one ends it at 30 s, after only a few reads");
+                       "a slow one ends at 30 s, after only a few reads");
         TEST_ASSERT_EQ(atapi_poll_expired(5, 1000, 1000, 30000000000ULL), 0, "a stopped clock keeps polling");
-        TEST_ASSERT_EQ(atapi_poll_expired(0xFFFFFFFFu, 1000, 1000, 30000000000ULL), 1,
+        TEST_ASSERT_EQ(atapi_poll_expired(30000000u, 1000, 1000, 30000000000ULL), 1,
                        "until the read bound, its only end");
+        TEST_ASSERT_EQ(atapi_poll_expired(30000000u, 1000, 2000, 30000000000ULL), 1,
+                       "a clock that ticked once and stalled still ends at the read bound");
         if (t0 != 0)
             TEST_ASSERT_EQ(uptime_ns() - t0 >= 200000000ULL, 1, "after its 200 ms, not after a read count");
     }
@@ -480,11 +482,22 @@ static void test_ahci_wakeup_keeps_deadline(void)
     regs[AHCI_PxCI / 4] = 0;
     TEST_ASSERT_EQ(ahci_wait_wakeups(&port, 2, 100), AHCI_POLL_DONE, "a cleared slot after a wakeup is done");
     regs[AHCI_PxCI / 4] = 1U << 2;
-    regs[AHCI_PxTFD / 4] = AHCI_PxTFD_ERR;
-    TEST_ASSERT_EQ(ahci_wait_wakeups(&port, 2, 100), AHCI_POLL_ERR, "an error after a wakeup is an error");
-    event_init(&port.completion, "ahci_test", EVENT_MANUAL_RESET, 0);
+    regs[AHCI_PxTFD / 4] = AHCI_PxTFD_ERR;   /* the last command's status */
+    TEST_ASSERT_EQ(ahci_wait_wakeups(&port, 2, 30), AHCI_POLL_TIMEOUT,
+                   "a stale PxTFD.ERR does not fail a command still running");
+    port.tfes_latch = 1;
+    TEST_ASSERT_EQ(ahci_wait_wakeups(&port, 2, 100), AHCI_POLL_ERR, "the command's own TFES does");
+    port.tfes_latch = 0;
     regs[AHCI_PxTFD / 4] = 0;
+    event_init(&port.completion, "ahci_test", EVENT_MANUAL_RESET, 0);
     TEST_ASSERT_EQ(ahci_wait_wakeups(&port, 2, 20), AHCI_WAIT_NO_EVENT, "no wakeup at all is reported as such");
+    /* One wakeup, then silence: the deadline ends it, with the slot's state,
+     * not a fallback poll on a fresh budget. */
+    event_init(&port.completion, "ahci_test", EVENT_AUTO_RESET, 1);
+    t0 = uptime_ns();
+    TEST_ASSERT_EQ(ahci_wait_wakeups(&port, 2, 50), AHCI_POLL_TIMEOUT, "one wakeup then silence is a timeout");
+    if (t0 != 0)
+        TEST_ASSERT_EQ(uptime_ns() - t0 >= 50000000ULL, 1, "at its deadline");
 }
 
 /* A stand-in for the device transfer: records each command and fills a

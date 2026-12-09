@@ -30,13 +30,14 @@
  * pending), so the slot is rechecked after every one against one deadline. A
  * command still running at the deadline has its engine stopped before the
  * caller gets its buffer back. */
-int atapi_poll_expired(uint32_t reads, uint64_t start_ns, uint64_t now_ns, uint64_t budget_ns)
+int atapi_poll_expired(uint32_t reads_since_tick, uint64_t start_ns, uint64_t now_ns, uint64_t budget_ns)
 {
-    /* The budget is time while the clock advances; the read count bounds
-     * only a clock that never moves (a panic, or no timer yet). */
-    if (now_ns != start_ns)
-        return now_ns - start_ns >= budget_ns;
-    return reads >= ATAPI_POLL_READS;
+    /* The budget is time; the read count since the clock last moved bounds
+     * a clock that stops, whether it never ran (a panic, no timer yet) or
+     * ran and then stalled. */
+    if (now_ns - start_ns >= budget_ns)
+        return 1;
+    return reads_since_tick >= ATAPI_POLL_READS;
 }
 
 int atapi_wait_slot(struct ahci_port *p, int slot, uint32_t timeout_ms)
@@ -63,16 +64,28 @@ int atapi_wait_slot(struct ahci_port *p, int slot, uint32_t timeout_ms)
                                left_ms < ATAPI_WAIT_STEP_MS ? (uint32_t)left_ms : ATAPI_WAIT_STEP_MS);
         }
     }
-    /* Polled (before events, or under a panic): atapi_poll_expired. */
-    for (n = 0;; n++) {
-        st = ahci_slot_state(p, slot);
-        if (st != AHCI_POLL_TIMEOUT)
-            return st;
-        if ((n & ATAPI_CLOCK_CHECK_MASK) == ATAPI_CLOCK_CHECK_MASK) {
-            uint64_t now = uptime_ns();
+    /* Polled (before events, or under a panic): atapi_poll_expired, with
+     * the read count restarted whenever the clock is seen to move. */
+    {
+        uint64_t last = start;
+        uint32_t since = 0;
 
-            if (atapi_poll_expired(n, start, now, budget))
-                return AHCI_POLL_TIMEOUT;
+        for (n = 0;; n++) {
+            st = ahci_slot_state(p, slot);
+            if (st != AHCI_POLL_TIMEOUT)
+                return st;
+            if (since < ATAPI_POLL_READS)
+                since++;
+            if ((n & ATAPI_CLOCK_CHECK_MASK) == ATAPI_CLOCK_CHECK_MASK) {
+                uint64_t now = uptime_ns();
+
+                if (now != last) {
+                    last = now;
+                    since = 0;
+                }
+                if (atapi_poll_expired(since, start, now, budget))
+                    return AHCI_POLL_TIMEOUT;
+            }
         }
     }
 }
