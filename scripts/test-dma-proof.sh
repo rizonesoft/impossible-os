@@ -63,10 +63,21 @@ while time.monotonic() < backstop:
         time.sleep(0.2)
 if sock is None:
     sys.exit(0)
+
+def handshake_recv():
+    # QEMU may be slow to greet or to acknowledge; a 2 s read timeout here
+    # is a wait, not the end, until the backstop.
+    while time.monotonic() < backstop:
+        try:
+            return sock.recv(4096)
+        except socket.timeout:
+            continue
+    raise OSError("QMP never answered")
+
 try:
-    sock.recv(4096)
+    handshake_recv()
     sock.sendall(b'{"execute":"qmp_capabilities"}\n')
-    sock.recv(4096)
+    handshake_recv()
     deadline = time.monotonic() + 150
     x = 0
     while time.monotonic() < deadline:
