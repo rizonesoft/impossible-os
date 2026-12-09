@@ -616,7 +616,9 @@ def ask(use: str, question: str, evidence: list, schema: dict, root=None, timeou
     `log_as` counts the call under another use than the one asked (a use deciding on another use's request).
     The deadline bounds the judge, its pipes and every wait on another process; it does not bound the storage the
     repository sits on: a small append to a regular log file is a synchronous page-cache write, so a filesystem
-    stalled in writeback can still hold the call briefly (see _append_now)."""
+    stalled in writeback can still hold the call briefly (see _append_now). An answer received inside the budget
+    is then validated and used even if validation ends after it: that is CPU work bounded by OUTPUT_LIMIT (about
+    0.1 s for a 1 MiB answer), not a wait, and throwing away an answer already paid for helps no caller."""
     # One absolute end for the whole call: the judge, its fallback note and the missing-judge note all share it,
     # so a caller that passes only a relative timeout is never held past it.
     end = time.monotonic() + timeout
