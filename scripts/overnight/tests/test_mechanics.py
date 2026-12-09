@@ -655,6 +655,17 @@ def test_a_judge_that_names_its_pair_then_times_out_is_logged_with_that_pair(tmp
     assert judge_lines(root)[-1]["judge"] == "failed" and judge_lines(root)[-1]["served_by"] == GEMINI
 
 
+def test_a_timeout_mid_line_reports_the_last_whole_claim_and_a_near_cap_line_is_a_failure(tmp_path, monkeypatch):
+    """A judge flushes a whole Gemini tag, then a Sonnet tag with no newline, and stalls: the failed row names Gemini.
+    A judge that exits 1 with `cap reached_at` is a failure, not a cap refusal."""
+    root = setup(tmp_path, 'sys.stderr.write("judge: served by %s (api)\\njudge: served by %s (api)"); '
+                           'sys.stderr.flush(); time.sleep(30)' % (GEMINI, SONNET), monkeypatch)
+    assert m.ask("loop-detect", "q", [m.excerpt("e", "x")], SCHEMA, root=root, timeout=1.5) is None
+    assert judge_lines(root)[-1]["judge"] == "failed" and judge_lines(root)[-1]["served_by"] == GEMINI
+    setup(tmp_path, 'sys.stderr.write("judge: daily spend cap reached_at unavailable\\n"); sys.exit(1)', monkeypatch)
+    assert ask(root) is None and judge_lines(root)[-1]["judge"] == "failed"
+
+
 def test_an_approved_answer_that_names_no_pair_is_dropped(tmp_path, monkeypatch):
     routed(monkeypatch)
     root = setup(tmp_path, 'print(json.dumps({"verdict": "yes"}))', monkeypatch)
@@ -767,6 +778,8 @@ def test_tag_lines_keep_only_the_protocol_lines():
     for _ in range(100):                                    # other prefixed output never pushes a tag out
         t.feed(b"judge: diagnostic line\njudge: served by a/b (cache)\n")
     t.feed(b"judge: daily spend cap reached ($8)")           # the last line, no newline
+    assert t.result() == ("a/b", False)                      # no EOF yet: the unterminated cap line waits
+    t.close()
     assert t.result() == ("a/b", True) and len(t.lines) == 2
 
 
@@ -788,6 +801,7 @@ def test_the_tag_framer_reads_the_same_however_the_stream_is_split():
         (cap + b"\n", ("", True)),
         (cap + b"\r\n", ("", True)),
         (cap[:-1] + b"$)" + b"\n", ("", False)),                        # 513 bytes: no cap line
+        (b"judge: daily spend cap reached_at unavailable\n", ("", False)),
     ]
     for stream, want in cases:
         splits = [[stream]] + [[stream[:i], stream[i:]] for i in range(1, len(stream))]
@@ -796,7 +810,12 @@ def test_the_tag_framer_reads_the_same_however_the_stream_is_split():
             t = m._TagLines()
             for r in reads:
                 t.feed(r)
+            t.close()
             assert t.result() == want, (stream[-40:], [len(r) for r in reads][:3])
+    # Without EOF an unterminated last line never counts: the last whole claim stands.
+    t = m._TagLines()
+    t.feed(tag + b"\njudge: served by google/gemini-4-neon (api)")
+    assert t.result() == ("openai/gpt-6.2-astra", False)
 
 
 def test_a_tag_followed_by_many_prefixed_diagnostics_is_still_read(tmp_path, monkeypatch):

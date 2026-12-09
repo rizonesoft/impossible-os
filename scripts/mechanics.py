@@ -57,7 +57,7 @@ ROUTES = {
     "culprit": ("integrator", (("anthropic", "claude-opus-5-5"), ("openai", "gpt-6.2-astra"))),
 }
 SERVED_RE = re.compile(r"^judge: served by ([a-z]+/[A-Za-z0-9._-]+) \((?:api|cache)\)$", re.M)
-CAPPED_RE = re.compile(r"^judge: daily spend cap reached", re.M)
+CAPPED_RE = re.compile(r"^judge: daily spend cap reached(?: |$)", re.M)
 OUTPUT_LIMIT = 1 << 20
 JUDGE_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "TZ", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
              "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "SYSTEMROOT", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
@@ -234,18 +234,23 @@ class _TagLines:
     be read. One framer decides what a line is, so the rules hold however the stream is split into reads:
 
     - A line ends at LF; one CR right before that LF belongs to the ending. A line cut off by EOF keeps every byte,
-      so a CR there is content (and a tag carrying it does not parse).
+      so a CR there is content (and a tag carrying it does not parse). The last unterminated line counts only once
+      close() says the stream reached EOF: a run stopped at its deadline mid-line reports its last whole claim.
     - LINE_MAX bounds the payload, after the ending is taken off; only the first LINE_MAX + 1 bytes are held.
     - A line is a serving claim when it is `judge: served by` followed by a space or nothing. The LAST claim decides:
       it names a pair only when it is a whole well-formed tag, and an overlong or malformed one makes the pair
       unknown, never an earlier claim's. Other lines (`judge: served bytes: 72`) are diagnostics and change nothing.
-    - A cap line counts when its payload fits."""
+    - A cap line is the cap phrase followed by a space or nothing (`reached_at` is a diagnostic), when it fits."""
     LINE_MAX = 512
     CLAIM_RE = re.compile(rb"judge: served by(?: |$)")
 
     def __init__(self):
         self.kinds = {}                          # "served" -> last claim's payload (b"" unknown); "capped" -> line
+        self.closed = False                      # the stream reached EOF
         self._start()
+
+    def close(self) -> None:
+        self.closed = True
 
     def _start(self):
         self.head, self.n, self.last = bytearray(), 0, b""
@@ -279,7 +284,7 @@ class _TagLines:
     def result(self) -> tuple[str, bool]:
         """(the pair the last serving claim names or "", whether a cap line came), read only from protocol lines,
         never from the diagnostic excerpt."""
-        if self.n:
+        if self.n and self.closed:
             self._end(by_lf=False)               # the last line, cut off by EOF
         line = self.kinds.get("served")
         found = SERVED_RE.fullmatch(line.decode("utf-8", "replace")) if line else None
@@ -378,6 +383,8 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadli
                 except BlockingIOError:
                     continue
                 if not chunk:
+                    if key.fileobj is proc.stderr:
+                        tags.close()
                     sel.unregister(key.fileobj)
                     continue
                 if key.fileobj is proc.stdout:
@@ -407,6 +414,8 @@ def _run_judge(argv, request: bytes, cwd: str, env: dict, timeout: float, deadli
                         except (BlockingIOError, OSError):
                             break
                         if not chunk:
+                            if key.fileobj is proc.stderr:
+                                tags.close()
                             break
                         if key.fileobj is proc.stdout:
                             out += chunk
