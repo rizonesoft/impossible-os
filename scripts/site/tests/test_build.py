@@ -3299,7 +3299,10 @@ class LinkCheck(unittest.TestCase):
                     time.sleep(3)
                     return
                 if path == "/slow":
-                    time.sleep(3)
+                    # Far longer than the budget test's budget, so the budget
+                    # can leave its healthy link real headroom on a loaded box
+                    # (CI run 48277299597 spent 0.8 s before /ok finished).
+                    time.sleep(8)
                 if route == "/stall":
                     # Longer than the stalled-redirect test's budget by a wide
                     # margin, so that test can give its one healthy link real
@@ -3618,8 +3621,8 @@ class LinkCheck(unittest.TestCase):
         self.assertEqual(self.L.check(f"{self.base}/big-redirect", 1, 0, 10), ("OK", ""))
         self.assertLess(time.monotonic() - start, 2.5)    # a read() of the redirect body would block 3 s
         start = time.monotonic()
-        got = self.L.run_checks([f"{self.base}/slow", f"{self.base}/ok"], retries=1, wait=0, timeout=10, budget=0.8)
-        self.assertLess(time.monotonic() - start, 2.5)
+        got = self.L.run_checks([f"{self.base}/slow", f"{self.base}/ok"], retries=1, wait=0, timeout=10, budget=3)
+        self.assertLess(time.monotonic() - start, 6)      # the budget, not /slow's 8 s, ended the run
         self.assertEqual(got[f"{self.base}/ok"], ("OK", ""))
         self.assertEqual(got[f"{self.base}/slow"][0], "UNVERIFIED")
         self.assertIn("budget", got[f"{self.base}/slow"][1])
