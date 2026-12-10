@@ -120,6 +120,11 @@ static void test_uvm_lifecycle(void)
     TEST_ASSERT_EQ(info.prot, 0ULL, "and the second as it was");
     TEST_ASSERT_EQ(user_vm_protect(r, at + 2 * VMM_PAGE_SIZE, 1, UVM_RW, &old), USER_VM_OK, "reopened");
     TEST_ASSERT_EQ(old, 0ULL, "from no access");
+    tlb_test_fail_next();
+    TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 2, UVM_RW, &old), USER_VM_OK,
+                   "what they have already needs no flush");
+    TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 2, VMM_FLAG_PRESENT, &old), USER_VM_STALE,
+                   "so the next change meets the failure");
 
     /* A release no CPU confirms leaves every page, for a fork too. */
     if (uvm_word(r, at + VMM_PAGE_SIZE))

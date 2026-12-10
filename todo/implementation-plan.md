@@ -1534,7 +1534,7 @@ Memory protection, the allocators, paging and reclaim, the scheduler, SMP and th
 | :--: | ------------- | ---------------------------------------------------------------------------------- | ----- | ----: |
 | [ ]  | `D03 T01 §1`  | `mprotect` / `NtProtectVirtualMemory`                                              | none  |    11 |
 | [ ]  | `D03 T01 §2`  | W^X Enforcement                                                                    | none  |     5 |
-| [ ]  | `D03 T01 §3`  | Demand Paging -- MEM_RESERVE / MEM_COMMIT                                          | none  |    10 |
+| [ ]  | `D03 T01 §3`  | Demand Paging -- MEM_RESERVE / MEM_COMMIT                                          | none  |    11 |
 | [ ]  | `D03 T01 §4`  | `NtQueryVirtualMemory`                                                             | none  |     7 |
 | [ ]  | `D03 T01 §5`  | `VirtualAlloc` / `VirtualFree` / `VirtualProtect` Win32 Wrappers                   | none  |     7 |
 | [ ]  | `D03 T01 §6`  | kmalloc Size Audit                                                                 | none  |     8 |

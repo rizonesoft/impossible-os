@@ -260,16 +260,19 @@ static uintptr_t vm_foreign(uintptr_t root, uintptr_t va, uintptr_t end)
     return 0;
 }
 
-/* The lowest free place for `span` bytes, on a granule; 0 for none. Mutex
- * held. */
-static uintptr_t vm_find(uintptr_t root, const struct vm_space *s, uint64_t span)
+/* The lowest free place for `span` bytes, on a granule; 0 for none. Passes
+ * the granules at s->low that turn out to be taken. Mutex held. */
+static uintptr_t vm_find(uintptr_t root, struct vm_space *s, uint64_t span)
 {
     uintptr_t at = s->low, next;
     uint32_t i = vm_index(s, at);
 
     while (at < USER_VM_LIMIT && span <= USER_VM_LIMIT - at) {
         if (i < s->count && s->r[i].base < at + span) {
-            next = (s->r[i++].end + USER_VM_GRANULE - 1) & ~(uintptr_t)(USER_VM_GRANULE - 1);
+            next = (s->r[i].end + USER_VM_GRANULE - 1) & ~(uintptr_t)(USER_VM_GRANULE - 1);
+            if (at == s->low && next > at && s->r[i].base < at + USER_VM_GRANULE)
+                s->low = next;
+            i++;
         } else {
             next = vm_foreign(root, at, at + span);
             if (!next)
@@ -322,7 +325,6 @@ static int vm_chain_alloc(uint64_t count, uintptr_t *out)
             vm_chain_free(chain);
             return USER_VM_NOMEM;
         }
-        memset(mm_phys_to_hhdm(frame), 0, VMM_PAGE_SIZE);
         *(uintptr_t *)mm_phys_to_hhdm(frame) = chain;
         chain = frame;
     }
@@ -336,7 +338,7 @@ static uintptr_t vm_chain_take(uintptr_t *chain)
     uintptr_t frame = *chain;
 
     *chain = *(uintptr_t *)mm_phys_to_hhdm(frame);
-    *(uintptr_t *)mm_phys_to_hhdm(frame) = 0;
+    memset(mm_phys_to_hhdm(frame), 0, VMM_PAGE_SIZE);
     return frame;
 }
 
@@ -360,6 +362,8 @@ static int vm_commit_held(uintptr_t root, uintptr_t base, uintptr_t end, uint64_
                 return USER_VM_CONFLICT;    /* its old frame is not free yet */
         }
     }
+    if (!need)
+        return USER_VM_OK;
     if (vm_chain_alloc(need, &chain) != USER_VM_OK)
         return USER_VM_NOMEM;
     for (va = base; va < end;) {
@@ -400,7 +404,7 @@ int user_vm_reserve(uintptr_t root, uintptr_t *base, uint64_t pages, int commit,
     struct vm_space *s;
     uint32_t i;
     int found = !at;
-    int rc;
+    int rc = USER_VM_OK;
 
     if (pages > VM_PAGES)
         return at ? USER_VM_RANGE : USER_VM_NOMEM;
@@ -410,8 +414,7 @@ int user_vm_reserve(uintptr_t root, uintptr_t *base, uint64_t pages, int commit,
     if (!s)
         return USER_VM_NOMEM;
     mutex_lock(&s->lock);
-    rc = vm_room(s);
-    if (rc == USER_VM_OK && !at) {
+    if (!at) {
         at = vm_find(root, s, pages * VMM_PAGE_SIZE);
         if (!at)
             rc = USER_VM_NOMEM;
@@ -422,6 +425,8 @@ int user_vm_reserve(uintptr_t root, uintptr_t *base, uint64_t pages, int commit,
         if ((i < s->count && s->r[i].base < end) || vm_foreign(root, at, end))
             rc = USER_VM_CONFLICT;
     }
+    if (rc == USER_VM_OK)
+        rc = vm_room(s);
     if (rc == USER_VM_OK) {
         vm_add(s, at, end);
         if (commit)
@@ -481,9 +486,8 @@ static void vm_restore(uintptr_t root, uintptr_t start, uintptr_t end)
  * as it was. Mutex held. */
 static int vm_retire(uintptr_t root, uintptr_t start, uintptr_t end)
 {
-    uintptr_t va, frame;
+    uintptr_t va, frame, low = 0, high = 0;
     pte_t *l;
-    int going = 0;
 
     for (va = start; va < end;) {
         uintptr_t stop = vm_chunk_end(va, end);
@@ -496,12 +500,15 @@ static int vm_retire(uintptr_t root, uintptr_t start, uintptr_t end)
         for (; va < stop; va += VMM_PAGE_SIZE, l++) {
             if (!(*l & VMM_FLAG_PAGE_OWNED))
                 continue;
-            going = 1;
+            low = high ? low : va;
+            high = va + VMM_PAGE_SIZE;
             __atomic_store_n(l, vm_leaf_changed(*l, 0), __ATOMIC_RELEASE);
         }
     }
-    if (!going)
+    if (!high)
         return USER_VM_OK;
+    start = low;    /* only what held a page is flushed */
+    end = high;
     if (tlb_shootdown(start, (uint32_t)((end - start) / VMM_PAGE_SIZE)) != 0) {
         klog(LOG_ERROR, "vmm", "user_vm: flush of 0x%x not acknowledged -- its frames are kept",
              (uint64_t)start);
@@ -581,7 +588,7 @@ int user_vm_protect(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t pro
 {
     struct vm_space *s;
     uintptr_t va, end;
-    uint64_t bits = vm_prot_bits(prot);
+    uint64_t bits = vm_prot_bits(prot), changed = 0;
     int rc = USER_VM_OK;
 
     if (!vm_range_ok(root, base, pages))
@@ -593,13 +600,21 @@ int user_vm_protect(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t pro
     mutex_lock(&s->lock);
     if (!vm_region(s, base, end))
         rc = USER_VM_NOT_OWNED;
-    for (va = base; va < end && rc == USER_VM_OK; va += VMM_PAGE_SIZE) {
-        if (!vm_is_committed(vm_read(root, va)))
+    for (va = base; va < end && rc == USER_VM_OK;) {
+        uintptr_t stop = vm_chunk_end(va, end);
+        const pte_t *l = vm_leaf(root, va);
+
+        if (!l)
             rc = USER_VM_NOT_COMMITTED;
+        for (; l && va < stop && rc == USER_VM_OK; va += VMM_PAGE_SIZE, l++) {
+            changed |= (*l ^ bits) & (USER_VM_PROT_MASK | VMM_FLAG_USER);
+            if (!vm_is_committed(*l))
+                rc = USER_VM_NOT_COMMITTED;
+        }
     }
-    if (rc == USER_VM_OK) {
-        if (old_prot)
-            *old_prot = vm_read(root, base) & USER_VM_PROT_MASK;
+    if (rc == USER_VM_OK && old_prot)
+        *old_prot = vm_read(root, base) & USER_VM_PROT_MASK;
+    if (rc == USER_VM_OK && changed) {
         for (va = base; va < end;) {
             uintptr_t stop = vm_chunk_end(va, end);
             pte_t *l = vm_leaf(root, va);
@@ -740,11 +755,11 @@ int user_vm_fork(const struct vm_space *from, uintptr_t dst)
     to = vm_space_get(dst);
     if (!to)
         return USER_VM_NOMEM;
-    to->r = pmm_alloc_run(from->frames);
+    to->frames = (from->count + VM_PER_FRAME - 1u) / VM_PER_FRAME;
+    to->r = pmm_alloc_run(to->frames);
     if (!to->r)
         return USER_VM_NOMEM;
     memcpy(to->r, from->r, from->count * sizeof(*to->r));
-    to->frames = from->frames;
     to->count = from->count;
     to->low = from->low;
     for (uint32_t i = 0; i < to->count && rc == USER_VM_OK; i++)
@@ -765,6 +780,10 @@ int user_vm_release_all(uintptr_t root)
     if (s->count)
         rc = vm_retire(root, s->r[0].base, s->r[s->count - 1u].end);
     if (rc == USER_VM_OK) {
+        if (s->r)
+            pmm_free_run(s->r, s->frames);
+        s->r = (struct vm_region *)0;
+        s->frames = 0;
         s->count = 0;
         s->low = USER_VM_BASE;
     }

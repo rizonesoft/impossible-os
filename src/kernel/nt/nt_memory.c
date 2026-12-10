@@ -298,6 +298,11 @@ static NTSTATUS NtQueryVirtualMemory_handler(uint64_t a1, uint64_t a2,
         return st;
     if (a2 >= MM_USER_PROBE_ADDRESS)
         return STATUS_INVALID_PARAMETER;
+    st = nt_vm_probe(a4, sizeof(mbi));
+    if (NT_SUCCESS(st) && a6)
+        st = nt_vm_probe(a6, sizeof(n));
+    if (!NT_SUCCESS(st))
+        return st;
 
     memset(&mbi, 0, sizeof(mbi));
     mbi.BaseAddress = a2 & ~(uint64_t)(VMM_PAGE_SIZE - 1);
