@@ -1567,6 +1567,10 @@ The loader now copies any log whose record chain it can prove, up to a 1 MiB rea
   - Keep the Phase 0 verdict authoritative: a log that fails the count-only walk is rejected exactly as today, and the metadata fill must reproduce the same count or report a distinct status.
   - Consumers of `tpm_event_count()` / the event array (PCR replay, baseline, CEL export) must not run on the empty pre-fill state; gate them on the filled state, not on the parse status alone.
 - [ ] Test with a fixture log of more than 256 records: parsed OK, replay sees every event, and a malformed record past index 256 is still rejected with its offset.
+- [ ] The loader's read of the firmware's log stops at memory that is not RAM
+  - `tpm_log_mmap_extent()` takes the first descriptor that holds the address, whatever its type, and a later one may overlap it
+  - A log may lie in reserved or ACPI memory on real machines, so refusing a type needs that checked first
+  - -> XREF: `02-kernel-core/TODO-33` §5 (its reconciliation pass at `2b2c5bf5f`)
 - [ ] Commit: `"tpm: parse event logs beyond 256 events"`
 
 **Test checkpoint:** a fixture crypto-agile log of 300 records parses to `TPM_EVLOG_OK` with 300 events, the metadata array holds all 300, and a record corrupted at index 280 is rejected with its exact offset. Platforms: kernel unit fixtures (`test_tpm_event_log.c`), then a bare-metal machine whose log exceeds 256 events.

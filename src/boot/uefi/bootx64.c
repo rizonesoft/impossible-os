@@ -12884,10 +12884,6 @@ static UINT64 tpm_log_mmap_extent(EFI_PHYSICAL_ADDRESS addr)
             UINT64 end = start + npages * (UINT64)EFI_PAGE_SIZE;
             if (end <= start) continue;                      /* wrap guard */
             if ((UINT64)addr >= start && (UINT64)addr < end) {
-                /* Device registers and bad memory hold no log. */
-                if (d->Type == EfiMemoryMappedIO || d->Type == EfiMemoryMappedIOPortSpace ||
-                    d->Type == EfiUnusableMemory || d->Type == EfiUnacceptedMemoryType)
-                    break;
                 extent = end - (UINT64)addr;
                 if (extent > (UINT64)TPM_EVENT_LOG_MAX)
                     extent = (UINT64)TPM_EVENT_LOG_MAX;

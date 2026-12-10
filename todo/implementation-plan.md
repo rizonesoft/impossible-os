@@ -444,8 +444,8 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                                               | none       |    59 |
-| [ ]  | `D02 T33 §22` | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff                             | none       |    17 |
+| [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                                               | none       |    62 |
+| [ ]  | `D02 T33 §22` | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff                             | none       |    18 |
 | [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |     9 |
 | [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile                                    | none       |    15 |
 | [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                                         | none       |     3 |
@@ -867,7 +867,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D01 T22 §7`  | Recovery UI                                                                                       | none       |     6 |
 | [ ]  | `D01 T22 §8`  | Gate IXFS fsck Repairs on Complete, Readable Scans                                                | none       |     6 |
 | [ ]  | `D01 T13 §10` | Recovery and Mismatch UX                                                                          | none       |     5 |
-| [ ]  | `D01 T13 §36` | Kernel Event-Log Parse Capacity Beyond 256 Events                                                 | none       |     3 |
+| [ ]  | `D01 T13 §36` | Kernel Event-Log Parse Capacity Beyond 256 Events                                                 | none       |     4 |
 | [ ]  | `D01 T13 §37` | First Provisioning of the Anti-Rollback Anchors                                                   | none       |     4 |
 | [x]  | `D01 T23 §1`  | Software Watchdog via LAPIC NMI Timer                                                             | none       |     9 |
 | [x]  | `D01 T23 §2`  | Per-Phase Timeout Configuration                                                                   | none       |     6 |

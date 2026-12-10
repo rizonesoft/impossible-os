@@ -690,7 +690,7 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
   - P2, reconciliation pass at `9c322b30f`, `src/boot/uefi/bootx64.c:13040-13043`
   - Recommendation: Allocate the copy below the early reader's ceiling, as the loader already does for other early payloads, or move parsing to a phase with a validated high mapping.
 - [x] The loader treats a device descriptor as readable TPM log backing
-  - Fixed: device, unusable and unaccepted memory is refused.
+  - Not changed by section 5: filed in `01-boot-platform/TODO-13` §36 (item: "The loader's read of the firmware's log stops at memory that is not RAM").
   - P2, reconciliation pass at `9c322b30f`, `src/boot/uefi/bootx64.c:12886-12891`
   - Recommendation: Require readable firmware RAM for the source span before parsing any record, and degrade the capability when the source names MMIO or unusable memory.
 - [x] Negotiation accepts a required but absent PANIC_PAGE
@@ -705,6 +705,18 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
   - Fixed: the bound is the last thread TEB, with a control below it.
   - P3, reconciliation pass at `9c322b30f`, `src/kernel/test/test_highhalf.c:316-320`
   - Recommendation: Derive the lower bound from the allocator's TEB base and THREAD_MAX. Use tid 15 for the positive control and the immediately lower page for a rejection control.
+
+- [x] The TPM parser can read reserved or overlapping device memory before handoff
+  - The type check this section added is removed; filed in `01-boot-platform/TODO-13` §36.
+  - P1, reconciliation pass at `2b2c5bf5f`, `src/boot/uefi/bootx64.c:12886-12894`
+- [x] The firmware-response test skips a failure to build the runtime root
+  - Filed in section 22.
+  - P3, reconciliation pass at `2b2c5bf5f`, `src/kernel/test/test_highhalf.c:494-505`
+  - Recommendation: Establish expected runtime-variable support from the fixture independently of kernel runtime initialization. For that fixture, require availability, a root, a successful call, and the expected BootCurrent value.
+- [x] The TPM reader test still passes if the Phase 0 backing check is removed
+  - Filed in section 22.
+  - P3, reconciliation pass at `2b2c5bf5f`, `src/kernel/test/test_tpm_event_log.c:216-231`
+  - Recommendation: Exercise the reader while identity translation is live with a low span that begins in loader RAM and ends outside eligible backing. Assert rejection before any parse or dereference.
 
 ---
 
@@ -1639,6 +1651,9 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - `test_uvm_lifecycle`: the exec-timeout case tracks its frames, so page-table frees cannot hide a lost page
   - A size-0 decommit and a release of the caller's own result page go through the NT call, on a process with its own root
   - The zero-fill check looks each page up once
+- [ ] Two section 5 tests prove what they say (its last P3 findings)
+  - `test_hh_firmware_still_answers` fails, not skips, when the boot lost its runtime root
+  - The TPM log's backing check has a case `vmm_ram_ptr()` alone would let through
 - [ ] An unconfirmed protection change keeps the page's accessed and dirty bits (`vm_leaf_changed`, `src/kernel/mm/user_vm.c`)
 
 ---
