@@ -67,6 +67,8 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
 - [ ] Register VirtIO-blk through the central PnP driver model.
 - [ ] Expose feature negotiation, queue count, flush/discard/zoned support, and health state.
 - [ ] Gate VirtIO-blk registry exposure + tuning reads (`blk_init.c` Reg* calls) behind a post-`registry_init()` `SUBSYS_REGISTRY` hook -- they run in Phase 2 before the registry exists, losing HKLM exposure (consumer: `02-kernel-core/TODO-01 §4`).
+- [ ] A resize of a VirtIO disk that has no interrupt is noticed: the disk's size is read again from time to time, or before an I/O past a limit.
+  - A resize is told by the configuration interrupt alone. A test resizes a disk on the polled path, and one between the probe and the registration.
 - [ ] Commit: `"drivers/virtio-blk: PnP integration"`
 
 ## 5. SDHCI/eMMC/SD Card Driver

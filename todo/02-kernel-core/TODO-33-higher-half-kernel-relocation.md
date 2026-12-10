@@ -1781,6 +1781,7 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
 - [x] The defect round at `b6a58b40f`: a disk resized while it is being set up
   - Fixed: its size is read again once it is registered.
   - Declined: a test of the capacity read, whose two outcomes are one return value.
+  - Filed: a disk with no interrupt never tells of a resize, at any time, in `todo/04-drivers-hardware/TODO-13-storage-controller-device-drivers.md` §4, with the test of both.
 
 - [x] The defect round at `abf2b27bd`: an interrupt no CPU takes during an async probe, and a disk resized to nothing
   - Fixed: MSI and MSI-X go to the boot CPU (VirtIO, xHCI and AHCI), and a size of zero is told from a failed read.

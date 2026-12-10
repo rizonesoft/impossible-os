@@ -1828,7 +1828,7 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T04 §8`  | Intel CET Shadow Stacks                                        | none  |     9 |
 | [ ]  | `D04 T06 §4`  | Integrity and Signature Policy                                 | none  |     4 |
 | [ ]  | `D04 T06 §6`  | Firmware Update and Rollback                                   | none  |     3 |
-| [ ]  | `D04 T13 §4`  | VirtIO-blk Production Integration                              | none  |     4 |
+| [ ]  | `D04 T13 §4`  | VirtIO-blk Production Integration                              | none  |     5 |
 | [ ]  | `D04 T13 §5`  | SDHCI/eMMC/SD Card Driver                                      | none  |     3 |
 | [ ]  | `D04 T19 §2`  | ACPI Sensors                                                   | none  |     3 |
 | [ ]  | `D04 T20 §3`  | PCI Multiport Serial                                           | none  |     3 |
