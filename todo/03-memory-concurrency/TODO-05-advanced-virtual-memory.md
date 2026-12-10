@@ -50,7 +50,7 @@ title: "TODO-05 -- Advanced Virtual Memory"
 | 💎  |   5   | §5 Section Object multi-view mappings      | §1, TODO-01 §3                   |  [ ]   |
 | 💎  |   6   | §6 Per-process memory limits (Job Objects) | TODO-01 §3 (commit tracking)     |  [ ]   |
 | 💎  |   7   | §7 Zero-copy DMA buffer pool               | §2, PMM contiguous               |  [ ]   |
-| 💎  |   8   | §8 Compressed memory (zRAM-style)          | TODO-03 §5 (vmalloc), TODO-03 §8 |  [ ]   |
+| 💎  |   8   | §8 Compressed memory (zRAM-style)          | TODO-03 §3 (vmalloc), TODO-03 §2 |  [ ]   |
 | 💎  |   9   | §9 NUMA-aware PMM                          | ACPI SRAT, CPUID                 |  [ ]   |
 | ⭐  |  10   | §10 Transparent huge pages collapser       | §2, §4, scheduler tick           |  [ ]   |
 | 💎  |  11   | §11 Address Windowing Extensions (AWE)     | per-process page tables, §1      |  [ ]   |
@@ -196,18 +196,22 @@ LZ4-compress pages that would otherwise be written to the pagefile under `MM_PRE
 **Files:** `src/kernel/mm/zram.c` (new), `include/kernel/mm/zram.h` (new)
 
 > [!IMPORTANT]
-> → XREF: `03-memory-concurrency/TODO-03-advanced-allocator.md §5` -- `vmalloc` is the backing store for compressed page data; it must be ready before this section is implemented.
-> → XREF: `03-memory-concurrency/TODO-03-advanced-allocator.md §8` -- compressed memory is triggered by the `MM_PRESSURE_HIGH` callback.
+> → XREF: `03-memory-concurrency/TODO-03-advanced-allocator.md §3` -- `vmalloc` is the backing store for compressed page data; it must be ready before this section is implemented.
+> → XREF: `03-memory-concurrency/TODO-03-advanced-allocator.md §2` -- compressed memory is triggered by the `MM_PRESSURE_HIGH` callback.
 > → XREF: `03-memory-concurrency/TODO-04-pager-reclaim-working-set.md §3,§5` -- reclaim decides when anonymous pages are offered to compressed backing and when they fall through to the pagefile; keep victim policy authoritative there.
 > LZ4 is already vendored in the kernel (`src/libs/lz4`).
 
-- [ ] Reserve a `vmalloc` pool of configurable size (default: 25% of RAM, read from Registry `HKLM\SYSTEM\Memory\ZramSizeMiB`)
+- [ ] The pool starts empty and grows as it is used, to at most 25% of RAM (Registry `HKLM\SYSTEM\Memory\ZramSizeMiB`); only a few pages are set aside, so compressing never fails for want of memory
 - [ ] Register a `MM_PRESSURE_HIGH` callback: on high pressure, intercept page eviction before pagefile write → attempt LZ4-compress the page
 - [ ] If compressed size < 4 KB: store in vmalloc pool at a `zram_slot_t { compressed_data, comp_size }`; mark PTE as `ZRAM` (Present=0, special swap-like encoding)
 - [ ] If compressed size ≥ 4 KB (incompressible): fall through to pagefile as normal
 - [ ] Page fault on `ZRAM` PTE: allocate new frame, LZ4-decompress from pool slot, install frame, mark slot free
-- [ ] On `MM_PRESSURE_CRITICAL`: flush entire zRAM pool to pagefile to free vmalloc space
+- [ ] A pool that nears its limit moves its coldest pages to the page file a few at a time, still compressed, never the whole pool at once
 - [ ] Boot log: `[ZRAM] pool: %u MiB reserved`; `[ZRAM] %u pages compressed (%u MiB saved)` at 1-minute intervals
+- [ ] Idle processors compress memory nobody has used for a while, before RAM is full; the window in use never waits for compressing (operator, 2026-12-11)
+- [ ] A program whose memory does not compress is left alone for a while, so no time goes on trying again
+- [ ] Better than Windows and Linux, measured: with programs holding twice the RAM, work finishes sooner than with Linux's own compression on the same host
+  - The processor time spent compressing stays under 5%; the Windows figure is recorded when a Windows machine is available
 - [ ] Commit: `"mm: compressed memory (zRAM) -- LZ4 in-kernel swap cache, vmalloc pool"`
 
 ## 9. NUMA-Aware PMM

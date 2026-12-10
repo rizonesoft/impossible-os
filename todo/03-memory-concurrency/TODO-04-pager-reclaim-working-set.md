@@ -157,6 +157,9 @@ Upgrade victim selection from a flat clock array to a policy that can keep the r
 - [ ] Add configurable `swappiness` or equivalent policy knob and document how it biases anon vs file-backed reclaim
 - [ ] Integrate compressed-memory handoff from `T05 §8`: anonymous victims may be offered to compressed backing first, then pagefile, but the selection policy remains owned here
 - [ ] Add reclaim-reason telemetry (`standby-hit`, `refault-promote`, `swap-write`, `trim-api`, `pressure-high`) for debugging and future tuning
+- [ ] The program whose window is in use loses memory last, and gets it back first when the user returns to a window (operator, 2026-12-11)
+- [ ] Better than Windows and Linux, measured: with programs holding twice the RAM, the window in use answers a key faster than on Linux on the same host
+  - The Windows figure is recorded beside it when a Windows machine is available
 - [ ] Commit: `"mm: pager policy -- active/inactive replacement, refault tracking, reclaim reasons"`
 
 **Test checkpoint:** A sequential file scan under pressure evicts cold file-backed pages first; a hot anonymous working set that refaults immediately is promoted rather than thrashed. Serial log shows `[PAGER] refault promote` and `[PAGER] victim class=file-backed-clean` under the expected workloads. Test on: QEMU WHPX + TCG; VirtualBox; bare metal.

@@ -440,7 +440,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 
 Nothing runs until the machine boots, and a boot defect hides every defect behind it. This phase carries the loader, the boot_info handoff, boot entries and the menu, Secure Boot and TPM measurement, diagnostics, network boot, resume and recovery. Rows that wait on later work (the installer, storage repair) sit in the phase of what they wait on. The phase opens with the higher-half kernel relocation (D02 T33 sections 2 to 7): the kernel image ends within 10 KB of the 0x800000 user base, and those six rows lead every other product row until they are done (operator, 2026-12-06; `todo-plan.py --check` refuses a plan that moves them). Behind them come the first-use rows public testers hit on 2026-12-08 (keyboard input and focus, the terminal, working window buttons, and the demo-image gate that proves them; `todo/answers.md` Q118). Then the Windows 11 desktop's base (operator, 2026-12-09, Q122): the building blocks the UI engines need (theme, render targets, clip and transform state, the core tween engine, accessibility nodes, file associations), the Impossible SDK import, then the UI framework engines (D08 T18 sections 1 to 24) in order.
 
-> **Pinned first:** `D02 T33 §6`, `D02 T12 §34`, `D02 T12 §3`, `D02 T12 §6`, `D02 T33 §20`, `D02 T33 §7`, `D02 T33 §19`, `D01 T27 §9`, `D10 T07 §5`, `D02 T33 §11`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §15`, `D03 T06 §16`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D08 T03 §1`, `D08 T01 §1`, `D08 T01 §2`, `D08 T03 §2`, `D08 T04 §1`, `D08 T07 §1`, `D09 T02 §1`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §1`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D08 T08 §10`, `D03 T01 §1`, `D03 T01 §3`, `D03 T01 §15`, `D03 T05 §1`
+> **Pinned first:** `D02 T33 §6`, `D02 T12 §34`, `D02 T12 §3`, `D02 T12 §6`, `D02 T33 §20`, `D02 T33 §7`, `D02 T33 §19`, `D01 T27 §9`, `D10 T07 §5`, `D02 T33 §11`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §15`, `D03 T06 §16`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D08 T03 §1`, `D08 T01 §1`, `D08 T01 §2`, `D08 T03 §2`, `D08 T04 §1`, `D08 T07 §1`, `D09 T02 §1`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §1`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D08 T08 §10`, `D03 T01 §1`, `D03 T01 §3`, `D03 T01 §15`, `D03 T01 §14`, `D03 T03 §2`, `D03 T04 §1`, `D03 T04 §2`, `D03 T04 §3`, `D03 T04 §4`, `D03 T04 §5`, `D03 T03 §1`, `D03 T03 §3`, `D03 T05 §8`, `D03 T05 §1`
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
@@ -536,6 +536,16 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D03 T01 §1`  | `mprotect` / `NtProtectVirtualMemory`                                                             | none       |    11 |
 | [ ]  | `D03 T01 §3`  | Demand Paging -- MEM_RESERVE / MEM_COMMIT                                                         | none       |    14 |
 | [ ]  | `D03 T01 §15` | Commit Charge Tracking + Enforcement                                                              | none       |     6 |
+| [ ]  | `D03 T01 §14` | NtLockVirtualMemory / mlock -- Pin Pages in RAM                                                   | none       |     6 |
+| [ ]  | `D03 T03 §2`  | Memory Pressure Notifications                                                                     | none       |     7 |
+| [ ]  | `D03 T04 §1`  | Pagefile Manager + Swap Metadata Foundation                                                       | none       |    12 |
+| [ ]  | `D03 T04 §2`  | Working-Set Tracking + Lock-Aware Residency Rules                                                 | none       |     8 |
+| [ ]  | `D03 T04 §3`  | Background Reclaim + Modified-Page Writer                                                         | none       |     8 |
+| [ ]  | `D03 T04 §4`  | Lazy File-Backed Pager + Soft/Hard Fault Resolution                                               | none       |     8 |
+| [ ]  | `D03 T04 §5`  | Replacement Policy + Refault Tracking                                                             | none       |    10 |
+| [ ]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                                                               | none       |    12 |
+| [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator                                                           | none       |     7 |
+| [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                    | none       |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                      | none       |    10 |
 | [x]  | `D02 T33 §24` | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff                           | none       |     7 |
 | [x]  | `D02 T33 §22` | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff                             | none       |    61 |
@@ -1558,7 +1568,6 @@ Memory protection, the allocators, paging and reclaim, the scheduler, SMP and th
 | [ ]  | `D03 T01 §11` | MMIO Mapping with UC Attributes + HPET Validation                                  | none  |    12 |
 | [/]  | `D03 T01 §12` | Per-Process User Page Mapping (`vmm_map_user_page`)                                | none  |    10 |
 | [ ]  | `D03 T01 §13` | Auto-Growing User Stacks                                                           | none  |     6 |
-| [ ]  | `D03 T01 §14` | NtLockVirtualMemory / mlock -- Pin Pages in RAM                                    | none  |     6 |
 | [ ]  | `D03 T01 §16` | Process Memory Counters (`GetProcessMemoryInfo`)                                   | none  |     8 |
 | [ ]  | `D03 T02 §1`  | User-Space ASLR                                                                    | none  |     8 |
 | [ ]  | `D03 T02 §2`  | KASLR -- Kernel Address Space Randomization                                        | none  |     8 |
@@ -1568,9 +1577,6 @@ Memory protection, the allocators, paging and reclaim, the scheduler, SMP and th
 | [ ]  | `D03 T02 §6`  | KPTI Basic                                                                         | none  |     7 |
 | [ ]  | `D03 T02 §7`  | CET Shadow Stack Stub                                                              | none  |     6 |
 | [ ]  | `D03 T02 §8`  | Security Layout Report                                                             | none  |     7 |
-| [ ]  | `D03 T03 §1`  | Growable Kernel Heap + SMP Spinlock                                                | none  |    12 |
-| [ ]  | `D03 T03 §2`  | Memory Pressure Notifications                                                      | none  |     7 |
-| [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator                                            | none  |     7 |
 | [ ]  | `D03 T03 §4`  | SLAB Allocator + Lock-Free Per-CPU Fast Path                                       | none  |    10 |
 | [ ]  | `D03 T03 §5`  | SLAB Shrinker                                                                      | none  |     5 |
 | [ ]  | `D03 T03 §6`  | Tagged Allocation API                                                              | none  |     7 |
@@ -1583,11 +1589,6 @@ Memory protection, the allocators, paging and reclaim, the scheduler, SMP and th
 | [ ]  | `D03 T03 §13` | Zero-on-Free                                                                       | none  |     5 |
 | [ ]  | `D03 T03 §14` | Bulk Alloc/Free API                                                                | none  |     4 |
 | [ ]  | `D03 T03 §15` | `/sys/slab` + `/sys/pooltags` + Shell Commands                                     | none  |     6 |
-| [ ]  | `D03 T04 §1`  | Pagefile Manager + Swap Metadata Foundation                                        | none  |    12 |
-| [ ]  | `D03 T04 §2`  | Working-Set Tracking + Lock-Aware Residency Rules                                  | none  |     8 |
-| [ ]  | `D03 T04 §3`  | Background Reclaim + Modified-Page Writer                                          | none  |     8 |
-| [ ]  | `D03 T04 §4`  | Lazy File-Backed Pager + Soft/Hard Fault Resolution                                | none  |     8 |
-| [ ]  | `D03 T04 §5`  | Replacement Policy + Refault Tracking                                              | none  |     8 |
 | [ ]  | `D03 T04 §6`  | Control Surface + Observability Handoff                                            | none  |     7 |
 | [ ]  | `D03 T05 §2`  | Huge Pages (2 MiB)                                                                 | none  |     7 |
 | [ ]  | `D03 T05 §3`  | 1 GiB Pages (Kernel MMIO)                                                          | none  |     6 |
@@ -1595,7 +1596,6 @@ Memory protection, the allocators, paging and reclaim, the scheduler, SMP and th
 | [ ]  | `D03 T05 §5`  | Section Object Multi-View Mappings                                                 | none  |     9 |
 | [ ]  | `D03 T05 §6`  | Per-Process Memory Limits (Job Objects)                                            | none  |     7 |
 | [ ]  | `D03 T05 §7`  | Zero-Copy DMA Buffer Pool                                                          | none  |     9 |
-| [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                     | none  |     8 |
 | [ ]  | `D03 T05 §9`  | NUMA-Aware PMM                                                                     | none  |     7 |
 | [ ]  | `D03 T05 §10` | Transparent Huge Pages Collapser                                                   | none  |     6 |
 | [ ]  | `D03 T05 §11` | Address Windowing Extensions (AWE)                                                 | none  |     6 |
