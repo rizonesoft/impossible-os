@@ -39,10 +39,10 @@ int user_vm_reserve(uintptr_t root, uintptr_t *base, uint64_t pages, int commit,
 /* This and the calls below take a range inside one allocation. Back every page
  * of it; pages that are already committed stay as they are. All or nothing. */
 int user_vm_commit(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t prot);
-/* Give the frames back and keep the reservation. */
-int user_vm_decommit(uintptr_t root, uintptr_t base, uint64_t pages);
-/* Give the range back. *pages 0: the whole allocation that starts at base
- * (USER_VM_NOT_OWNED when none does); *pages receives its size. */
+/* Give the frames back and keep the reservation, or give the range back. *pages
+ * 0: the whole allocation that starts at base (USER_VM_NOT_OWNED when none
+ * does); *pages receives its size. */
+int user_vm_decommit(uintptr_t root, uintptr_t base, uint64_t *pages);
 int user_vm_release(uintptr_t root, uintptr_t base, uint64_t *pages);
 /* Change the protection of committed pages; *old_prot is the first page's. */
 int user_vm_protect(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t prot, uint64_t *old_prot);

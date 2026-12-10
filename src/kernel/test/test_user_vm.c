@@ -17,6 +17,7 @@
 #include "kernel/nt/zw.h"                /* ssdt_set_previous_mode */
 #include "kernel/sched/task.h"
 #include "kernel/nt/ntstatus.h"
+#include "libc/string.h"
 
 #define UVM_RW (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_NX)
 
@@ -83,7 +84,7 @@ out:
 static void test_uvm_lifecycle(void)
 {
     uintptr_t r = vmm_create_user_pml4(), at = 0, child;
-    uint64_t pages = 0, old = 0;
+    uint64_t pages = 0, old = 0, dirty = 0;
     struct user_vm_info info;
 
     if (!r) {
@@ -157,9 +158,30 @@ static void test_uvm_lifecycle(void)
     TEST_ASSERT_EQ(user_vm_query(r, at + VMM_PAGE_SIZE, &info), USER_VM_OK, "query");
     TEST_ASSERT_EQ(info.committed, 1, "but still committed");
 
-    TEST_ASSERT_EQ(user_vm_decommit(r, at + 2 * VMM_PAGE_SIZE, 1), USER_VM_OK, "a page decommits");
+    pages = 1;
+    TEST_ASSERT_EQ(user_vm_decommit(r, at + 2 * VMM_PAGE_SIZE, &pages), USER_VM_OK, "a page decommits");
     TEST_ASSERT_EQ(user_vm_query(r, at + 2 * VMM_PAGE_SIZE, &info), USER_VM_OK, "query");
     TEST_ASSERT_EQ(info.reserved && !info.committed, 1, "and stays reserved");
+
+    /* A whole allocation decommits; what comes back is zeroed throughout. */
+    TEST_ASSERT_EQ(user_vm_commit(r, at, 4, UVM_RW), USER_VM_OK, "all of it commits");
+    if (uvm_word(r, at))
+        memset(uvm_word(r, at), 0xA5, VMM_PAGE_SIZE);
+    pages = 0;
+    TEST_ASSERT_EQ(user_vm_decommit(r, at + VMM_PAGE_SIZE, &pages), USER_VM_NOT_OWNED,
+                   "size 0 decommits only from the base");
+    TEST_ASSERT_EQ(user_vm_decommit(r, at, &pages), USER_VM_OK, "which decommits");
+    TEST_ASSERT_EQ(pages, 4ULL, "every page");
+    TEST_ASSERT_EQ(user_vm_query(r, at, &info), USER_VM_OK, "query");
+    TEST_ASSERT_EQ(info.reserved && !info.committed, 1, "and keeps the reservation");
+    TEST_ASSERT_EQ(info.pages, 4ULL, "whole");
+    TEST_ASSERT_EQ(user_vm_commit(r, at, 4, UVM_RW), USER_VM_OK, "it commits again");
+    for (uint32_t i = 0; i < 4u * VMM_PAGE_SIZE / sizeof(uint64_t); i++) {
+        const uint64_t *w = uvm_word(r, at + (i * sizeof(uint64_t) & ~(uintptr_t)(VMM_PAGE_SIZE - 1)));
+
+        dirty |= w ? w[i % (VMM_PAGE_SIZE / sizeof(uint64_t))] : 1u;
+    }
+    TEST_ASSERT_EQ(dirty, 0ULL, "to zeroes");
 
     pages = 0;
     TEST_ASSERT_EQ(user_vm_release(r, at + VMM_PAGE_SIZE, &pages), USER_VM_NOT_OWNED,
@@ -500,7 +522,8 @@ static void test_uvm_results_are_probed(void)
 {
     uintptr_t r = vmm_create_user_pml4(), at = 0, rw, ro;
     uint64_t old, home;
-    NTSTATUS st_ro = 0, st_rw = 0, st_old = 0;
+    NTSTATUS st_ro = 0, st_rw = 0, st_old = 0, st_query = 0;
+    uint32_t mode;
 
     if (!r || user_vm_reserve(r, &at, 2, 1, UVM_RW) != USER_VM_OK || !uvm_word(r, at)) {
         TEST_SKIP("no memory for a root");
@@ -520,11 +543,17 @@ static void test_uvm_results_are_probed(void)
     st_ro = uvm_user_call(0x0051u, rw, ro, MEM_RELEASE, 0);
     st_rw = uvm_user_call(0x0051u, rw, rw + 8, MEM_RELEASE, 0);
     st_old = uvm_user_call(0x0052u, rw, rw + 8, 0x02u, ro);
+    mode = ssdt_previous_mode();
+    ssdt_set_previous_mode(SSDT_USER_MODE);
+    st_query = ssdt_dispatch(0x0053u, (uint64_t)-1, rw, MemoryBasicInformation, rw,
+                             sizeof(MEMORY_BASIC_INFORMATION), ro);
+    ssdt_set_previous_mode(mode);
     sched_set_root_override(0);
     __asm__ volatile("mov %0, %%cr3" : : "r"(home) : "memory");
 
     TEST_ASSERT_EQ(st_ro, STATUS_ACCESS_VIOLATION, "a size that can be read but not written");
     TEST_ASSERT_EQ(st_old, STATUS_ACCESS_VIOLATION, "an old protection that cannot be written");
+    TEST_ASSERT_EQ(st_query, STATUS_ACCESS_VIOLATION, "a query's length that cannot be written");
     TEST_ASSERT_EQ(st_rw, STATUS_INVALID_PARAMETER, "two that can be written get past it");
     TEST_ASSERT_EQ(uvm_word(r, rw)[0], (uint64_t)at, "the base is undisturbed");
     TEST_ASSERT_EQ(uvm_word(r, rw)[1], VMM_PAGE_SIZE, "and the size");

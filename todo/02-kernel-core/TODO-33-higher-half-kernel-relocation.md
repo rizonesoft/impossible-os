@@ -1592,7 +1592,7 @@ Section 5 takes the low identity map away, so `NtAllocateVirtualMemory` can no l
   - P1, plan pass at `c759468c6`, `src/kernel/mm/user_vm.c:461-470`
   - Recommendation: Retain each leaf's original protection during retirement and restore its mapping to the same retained frame on timeout before unlocking. Add a regression that writes a sentinel, injects a release shootdown failure, then verifies the original protection and sentinel in both the parent and a subsequent fork.
 - [x] An NT memory call fails before it changes anything, names only its own process, and refuses cache modifiers
-- [x] Commit: `d0c78b8fa` made the memory private; `a56ea7fdb` to `db9ba37c5` corrected it
+- [x] Commit: `d0c78b8fa` made the memory private; `c2e6c1fe8` and later commits corrected it
 
 **Test checkpoint:** two roots hold different contents at one address; a fork, a failed commit and an unconfirmed release each leave the region list and the pages consistent; no frame is lost. Test on: QEMU KVM + TCG, the boot matrix.
 
@@ -1619,6 +1619,15 @@ Section 5 takes the low identity map away, so `NtAllocateVirtualMemory` can no l
   - Fixed: it names the commits.
   - P3, completion pass at `db9ba37c5`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:1595`
   - Recommendation: Replace the planned subject with the actual landing hash and subject.
+
+- [x] [adversarial] Whole-allocation decommit rejects a valid call
+  - Fixed: size 0 decommits the whole allocation (`test_uvm_lifecycle`).
+  - P2, reconciliation pass at `06632f48b`, `src/kernel/nt/nt_memory.c:219-220`
+  - Recommendation: Resolve a zero-size decommit at the allocation base under the region mutex and retire the full extent while preserving the reservation. Add an SSDT test that checks the resulting reserved state and zero-filled pages after recommit.
+- [x] [record] The correction range starts one commit late
+  - Fixed: it starts at `c2e6c1fe8`.
+  - P3, reconciliation pass at `06632f48b`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:1595`
+  - Recommendation: Keep d0c78b8fa as the landing commit and start the inclusive correction range at c2e6c1fe8.
 
 ---
 

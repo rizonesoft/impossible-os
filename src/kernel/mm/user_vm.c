@@ -536,30 +536,12 @@ static int vm_retire(uintptr_t root, uintptr_t start, uintptr_t end)
     return USER_VM_OK;
 }
 
-int user_vm_decommit(uintptr_t root, uintptr_t base, uint64_t pages)
-{
-    struct vm_space *s;
-    uintptr_t end;
-    int rc;
-
-    if (!vm_range_ok(root, base, pages))
-        return USER_VM_RANGE;
-    s = vm_space_find(root);
-    if (!s)
-        return USER_VM_NOT_OWNED;
-    end = base + pages * VMM_PAGE_SIZE;
-    mutex_lock(&s->lock);
-    rc = vm_region(s, base, end) ? vm_retire(root, base, end) : USER_VM_NOT_OWNED;
-    mutex_unlock(&s->lock);
-    return rc;
-}
-
-int user_vm_release(uintptr_t root, uintptr_t base, uint64_t *pages)
+static int vm_give_back(uintptr_t root, uintptr_t base, uint64_t *pages, int release)
 {
     const struct vm_region *r;
     struct vm_space *s;
     uintptr_t end;
-    int rc;
+    int rc = USER_VM_OK;
 
     if (!vm_range_ok(root, base, *pages ? *pages : 1))
         return USER_VM_RANGE;
@@ -574,16 +556,28 @@ int user_vm_release(uintptr_t root, uintptr_t base, uint64_t *pages)
     } else {
         if (*pages == 0)
             end = r->end;
-        rc = r->base < base && end < r->end ? vm_room(s) : USER_VM_OK;
+        if (release && r->base < base && end < r->end)
+            rc = vm_room(s);
     }
     if (rc == USER_VM_OK)
         rc = vm_retire(root, base, end);
     if (rc == USER_VM_OK) {
-        vm_cut(s, base, end);
+        if (release)
+            vm_cut(s, base, end);
         *pages = (end - base) / VMM_PAGE_SIZE;
     }
     mutex_unlock(&s->lock);
     return rc;
+}
+
+int user_vm_decommit(uintptr_t root, uintptr_t base, uint64_t *pages)
+{
+    return vm_give_back(root, base, pages, 0);
+}
+
+int user_vm_release(uintptr_t root, uintptr_t base, uint64_t *pages)
+{
+    return vm_give_back(root, base, pages, 1);
 }
 
 int user_vm_protect(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t prot, uint64_t *old_prot)

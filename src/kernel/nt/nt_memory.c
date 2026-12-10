@@ -196,7 +196,7 @@ static NTSTATUS NtAllocateVirtualMemory_handler(uint64_t a1, uint64_t a2,
 /* ---- NtFreeVirtualMemory (0x0051) ---------------------------------------
  * a1 = HANDLE ProcessHandle, a2 = uintptr_t* BaseAddress (in/out),
  * a3 = uint64_t* RegionSize (in/out), a4 = FreeType: MEM_RELEASE or
- * MEM_DECOMMIT. A RegionSize of 0 releases the whole allocation at Base.
+ * MEM_DECOMMIT. A RegionSize of 0 is the whole allocation at Base.
  * ----------------------------------------------------------------------- */
 static NTSTATUS NtFreeVirtualMemory_handler(uint64_t a1, uint64_t a2,
                                              uint64_t a3, uint64_t a4,
@@ -216,7 +216,7 @@ static NTSTATUS NtFreeVirtualMemory_handler(uint64_t a1, uint64_t a2,
     st = nt_vm_root(a1, &root);
     if (!NT_SUCCESS(st))
         return st;
-    if ((type != MEM_RELEASE && type != MEM_DECOMMIT) || (type == MEM_DECOMMIT && size == 0))
+    if (type != MEM_RELEASE && type != MEM_DECOMMIT)
         return STATUS_INVALID_PARAMETER;
     if (base == 0)
         return STATUS_MEMORY_NOT_ALLOCATED;
@@ -227,7 +227,7 @@ static NTSTATUS NtFreeVirtualMemory_handler(uint64_t a1, uint64_t a2,
             return st;
     }
     rc = type == MEM_RELEASE ? user_vm_release(root, start, &pages)
-                             : user_vm_decommit(root, start, pages);
+                             : user_vm_decommit(root, start, &pages);
     if (rc == USER_VM_OK)
         nt_vm_put_range(a2, a3, start, pages);
     return nt_vm_status(rc);
