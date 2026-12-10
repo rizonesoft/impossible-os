@@ -444,7 +444,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [ ]  | `D02 T33 §22` | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff                             | none       |    42 |
+| [ ]  | `D02 T33 §22` | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff                             | none       |    43 |
 | [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |     9 |
 | [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile                                    | none       |    15 |
 | [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                                         | none       |     3 |
@@ -1060,7 +1060,7 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [ ]  | `D02 T07 §10` | Driver Migration and Workqueue Contract Split                                                     | none       |     8 |
 | [ ]  | `D02 T07 §11` | APC Object Type and Per-Thread Queues                                                             | none       |    13 |
 | [ ]  | `D02 T07 §12` | APC Delivery Mechanism (KiDeliverApc)                                                             | none       |    10 |
-| [ ]  | `D02 T07 §13` | IRQL Violation Traps and Structured Telemetry                                                     | none       |     8 |
+| [ ]  | `D02 T07 §13` | IRQL Violation Traps and Structured Telemetry                                                     | none       |     9 |
 | [ ]  | `D02 T07 §14` | Budgeted DPC/APC Fairness and Starvation Watchdog                                                 | none       |    10 |
 | [ ]  | `D02 T07 §15` | Threaded DPC List Synchronization                                                                 | none       |     9 |
 | [x]  | `D02 T07 §16` | KeFlushQueuedDpcs Threaded DPC Completion                                                         | none       |     6 |

@@ -98,7 +98,12 @@ static void irql_write_tpr_value(uint32_t tpr)
 
 KIRQL KeGetCurrentIrql(void)
 {
-    return smp_this_cpu()->current_irql;
+    /* One CPU's pointer and its level: a thread may move between the two. */
+    uint64_t flags = local_irq_save();
+    KIRQL irql = smp_this_cpu()->current_irql;
+
+    local_irq_restore(flags);
+    return irql;
 }
 
 /* ---- KeRaiseIrql --------------------------------------------------------- */

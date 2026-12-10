@@ -33,8 +33,13 @@
  * (mirrors the NT IoConnectInterrupt PASSIVE_LEVEL contract). */
 static int irq_in_isr_context(void)
 {
+    /* One CPU's pointer and its level: a thread may move between the two. */
+    uint64_t flags = local_irq_save();
     struct per_cpu_data *p = smp_this_cpu();
-    return p && p->current_irql >= DISPATCH_LEVEL;
+    int raised = p && p->current_irql >= DISPATCH_LEVEL;
+
+    local_irq_restore(flags);
+    return raised;
 }
 
 /* ---- Per-vector registration entry ---- */

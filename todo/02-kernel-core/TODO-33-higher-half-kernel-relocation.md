@@ -1764,6 +1764,10 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - P2, plan pass at `fca47a520`, `src/kernel/irq.c:346-356`
   - Recommendation: Identify the registration being retired with a generation-bearing handle checked under irq_owner_lock, or serialize teardown once per registration at the owner before reuse. Add an SMP regression that pauses one teardown before its claim, completes the other, registers a replacement, then verifies the replacement still receives interrupts after the paused caller returns.
 
+- [x] CPU migration can make passive teardown bypass the drain
+  - Fixed: the level is read with interrupts off. Raise and lower are filed in `todo/02-kernel-core/TODO-07-irql-model-dpcs.md` §13.
+  - P1, plan pass at `3be07b1bd`, `src/kernel/irq.c:34-37`
+
 ---
 
 ## 23. Private Process Memory and Its NT Calls
