@@ -148,6 +148,16 @@ uint64_t smp_us_to_tsc(uint32_t us, uint64_t tsc_hz);
  * there is none. Pure. */
 uint64_t smp_pick_tsc_hz(uint64_t mono_hz, uint64_t loader_hz);
 
+/* The TSC rate measured against the timer tick, for a machine whose loader
+ * gave none. smp_tick_rate() is pure: `at` holds the TSC at consecutive ticks,
+ * and the median of the five gaps stands, so one late tick or one paused host
+ * changes nothing; 1/64 is added so a wait is never short, and the result is
+ * held inside [MONO_TSC_HZ_MIN, MONO_TSC_HZ_MAX]. smp_measure_tick_rate() waits
+ * six ticks: interrupts must be on. */
+#define SMP_TICK_EDGES 6u
+uint64_t smp_tick_rate(const uint64_t at[SMP_TICK_EDGES], uint32_t tick_hz);
+uint64_t smp_measure_tick_rate(void);
+
 /* TSC ticks for `us` microseconds: the one conversion every cross-CPU wait uses
  * (AP startup, startup IPI delivery, TLB shootdown, rendezvous). There is no
  * guessed rate: a machine whose loader could not measure the TSC runs on the BSP

@@ -629,28 +629,31 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
 
 **Files:** `src/kernel/smp/smp.c`, `src/kernel/test/test_ap_bringup.c`
 
-- [ ] With no loader rate, `smp_init()` measures one over 5 whole ticks, starting on a tick edge, and only `smp_tsc_hz()` uses it
+- [x] With no loader rate, `smp_init()` measures one over 5 whole ticks, starting on a tick edge, and only `smp_tsc_hz()` uses it
   - `boot_timing_tsc_freq()` stays unchanged: it is called with interrupts off, where waiting for a tick hangs, and the other clocks need the accurate rate of section 23
-- [ ] A virtual machine paused in those ticks makes the rate high, so clamp it to the highest rate accepted: waits get longer, never zero
+- [x] A virtual machine paused in those ticks makes the rate high, so clamp it to the highest rate accepted: waits get longer, never zero
   - Today `smp_pick_tsc_hz()` turns a rate above that limit into 0, and a rate of 0 makes every wait 0
-- [ ] Remove the one-processor fallback in `smp_init()`; keep the batched startup and protocol delays
-- [ ] Boot test with the loader rate forced to 0: every processor online on 2 and 4 CPUs, with 1 ms converting to more than 0 ticks
+- [x] Remove the one-processor fallback in `smp_init()`; keep the batched startup and protocol delays
+- [x] Boot test with the loader rate forced to 0: every processor online on 2 and 4 CPUs, with 1 ms converting to more than 0 ticks
   - One processor held silent must cost at least its full response window and no more than it does on a normal boot, so a zero-length wait fails
-- [ ] Commit: `"smp: every processor starts when the loader measured no TSC rate"`
+- [x] Commit: `"smp: every processor starts when the loader measured no TSC rate"`
 
 **Test checkpoint:** The forced-zero boot passes on TCG and KVM, and on a normal boot the tick-measured rate is within 5% of the loader's.
 
-- [ ] A delivered tick can make the measured interval too short
-  - P2, plan pass at `ba64550f2`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:634-636`
-- [ ] A non-invariant TSC can accelerate after measurement
-  - P2, plan pass at `ba64550f2`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:635-642`
-  - Recommendation: Use the measured TSC for protocol minima only where its rate is stable. On a variable-rate TSC, enforce those minima with complete periods of the already-running tick, accounting for tick phase and backend period. This preserves multiprocessor startup without guessing a frequency.
-- [ ] A high estimate stretches both silent-AP response windows
-  - P2, plan pass at `ba64550f2`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:638-643`
-  - Recommendation: Bound each silent-AP response window by elapsed delivered ticks while retaining frequent READY polling and the separate protocol minima. Exercise a pause during measurement followed by normal tick delivery and a held-silent AP in the same test.
-- [ ] The shared getter turns a high deadline estimate into persistent benchmark data
-  - P2, plan pass at `ba64550f2`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:637-640`
-  - Recommendation: Give the conservative rate an accessor explicitly for minimum delays. Preserve the calibrated-rate contract for profiling, elapsed-time reporting, watchdog thresholds and other existing users. Verify that a forced-zero boot with an inflated sample cannot persist it as the machine's TSC MHz.
+> **Test runner:** `bash scripts/test.sh SUITE=x86` (the rate's unit test) and `SMOKE_NO_TSC_RATE=1 bash scripts/test-smoke.sh`, alone or with `SMOKE_LATE_AP=1`; the matrix runs it as `kvm-no-rate`, `tcg-no-rate` and `no-rate-silent`.
+
+- [x] A delivered tick can make the measured interval too short
+  - P2, plan pass at `ba64550f2`, `smp.c:1176-1186`
+  - Answered: the median of five gaps stands, so one late tick changes nothing, and 1/64 is added.
+- [x] A non-invariant TSC can accelerate after measurement
+  - P2, plan pass at `ba64550f2`, `smp.c:418-431`
+  - Answered: rejected: the loader's rate times the same waits on such a processor today, and this section changes only where the rate comes from.
+- [x] A high estimate stretches both silent-AP response windows
+  - P2, plan pass at `ba64550f2`, `smp.c:1193-1250`
+  - Answered: the median drops a pause inside one gap; a silent processor took 170 ms with the rate measured and 160 to 170 without.
+- [x] The shared getter turns a high deadline estimate into persistent benchmark data
+  - P2, plan pass at `ba64550f2`, `hw_profile.c:459-511`
+  - Answered: only `smp_tsc_hz()` uses the measured rate.
 
 ## 23. Accurate Timer Calibration
 

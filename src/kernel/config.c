@@ -84,6 +84,8 @@ static const boot_arg_desc_t k_arg_table[] = {
       0, MAX_CPUS - 1, 0, (void *)0, "hold this AP after its claim past the bringup timeout (0 = off)" },
     { "test_late_ap",      BOOT_ARG_INT,      BOOT_ARG_CLASS_DEBUG,    BOOT_ARG_PHASE2,
       0, MAX_CPUS - 1, 0, (void *)0, "start this AP only after its claim is revoked (0 = off)" },
+    { "test_no_tsc_rate",  BOOT_ARG_BOOL,     BOOT_ARG_CLASS_DEBUG,    BOOT_ARG_PHASE1,
+      0, 1, 0, (void *)0,            "drop the loader's TSC rate" },
     { "test_hold_async_cpu", BOOT_ARG_INT,    BOOT_ARG_CLASS_DEBUG,    BOOT_ARG_PHASE2,
       0, MAX_CPUS - 1, 0, (void *)0, "hold this CPU inside its async step (0 = off)" },
     { "test_park_cpu",     BOOT_ARG_INT,      BOOT_ARG_CLASS_DEBUG,    BOOT_ARG_PHASE2,

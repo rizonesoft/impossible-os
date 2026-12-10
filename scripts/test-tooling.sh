@@ -5142,11 +5142,12 @@ _sm_got=$(_sm_orch "$REPO_ROOT/scripts/test-smoke-matrix.sh")
 _sm_ctl_src="$(mktemp "${TMPDIR:-/tmp}/tt-smoke-ctl.XXXXXX")"
 grep -v 'env $settings bash scripts/test-smoke.sh > "$bcap"' "$REPO_ROOT/scripts/test-smoke-matrix.sh" > "$_sm_ctl_src"
 _sm_ctl=$(_sm_orch "$_sm_ctl_src"); rm -f "$_sm_ctl_src"
-# 44/39: the EBS-exhaustion pair (ebs-fail, ebs-fail-noreset: the firmware and
+# 47/41: the EBS-exhaustion pair (ebs-fail, ebs-fail-noreset: the firmware and
 # the x86 reset after a failed ExitBootServices) is two boots since 8b383733d, and
 # the placement-retry map leg (SMOKE_PLACE_RETRY=1) one more since 2086857db. The
-# stack-guard crash leg and the envelope-taken, abandon-ap and late-ap map legs are four.
-_sm_want="44 2 39 512M:kvm 512M:tcg 96M:tcg place-retry wrong"; _sm_want_tcg="39 1 0 512M:tcg 96M:tcg place-retry wrong"
+# stack-guard crash leg and the envelope-taken, abandon-ap and late-ap map legs are four, and the
+# no-rate legs (kvm, tcg, silent) three.
+_sm_want="47 2 41 512M:kvm 512M:tcg 96M:tcg place-retry wrong"; _sm_want_tcg="41 1 0 512M:tcg 96M:tcg place-retry wrong"
 _sm_tcg=$(_sm_orch "$REPO_ROOT/scripts/test-smoke-matrix.sh" tcg:2 1 /nonexistent)
 _sm_nokvm=$(_sm_orch "$REPO_ROOT/scripts/test-smoke-matrix.sh" "" "" /nonexistent)
 if [ "$_sm_got" = "$_sm_want" ] && [ "$_sm_ctl" != "$_sm_want" ] && [ "$_sm_tcg" = "$_sm_want_tcg" ] && [ "$_sm_nokvm" = "0 0 0 " ]; then

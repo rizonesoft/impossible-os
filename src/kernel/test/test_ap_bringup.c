@@ -15,6 +15,7 @@
 
 #include "kernel/test/test.h"
 #include "kernel/smp.h"
+#include "kernel/boot_timing.h"
 #include "kernel/gdt.h"
 #include "kernel/time/mono_clock.h"   /* MONO_TSC_HZ_MIN/MAX */
 #include "kernel/boot_info.h"
@@ -148,6 +149,40 @@ static void test_pick_tsc_hz(void)
     TEST_ASSERT_EQ(smp_pick_tsc_hz(0, 0), 0ull, "nothing measured: no guess");
     if (smp_cpu_count() > 1)
         TEST_ASSERT(smp_ticks(1000) > 0, "this machine's TSC rate is known");
+}
+
+/* A machine whose loader gave no rate: the median tick gap times the tick rate. */
+static void test_tick_rate(void)
+{
+    const uint64_t p = 20000000ull, rate = 2000000000ull + 2000000000ull / 64u;
+    uint64_t at[SMP_TICK_EDGES];
+    uint64_t loader = boot_timing_tsc_freq(), measured;
+    uint32_t i;
+
+    for (i = 0; i < SMP_TICK_EDGES; i++)
+        at[i] = 1000u + i * p;
+    TEST_ASSERT_EQ(smp_tick_rate(at, 100), rate, "even ticks: the rate plus 1/64");
+    at[0] += p * 8u / 10u;
+    TEST_ASSERT_EQ(smp_tick_rate(at, 100), rate, "a late first tick shortens nothing");
+    at[0] = 1000u;
+    for (i = 3; i < SMP_TICK_EDGES; i++)
+        at[i] += 50u * p;
+    TEST_ASSERT_EQ(smp_tick_rate(at, 100), rate, "a host paused for 50 ticks changes nothing");
+    for (i = 0; i < SMP_TICK_EDGES; i++)
+        at[i] = i * (MONO_TSC_HZ_MAX / 10u);
+    TEST_ASSERT_EQ(smp_tick_rate(at, 100), MONO_TSC_HZ_MAX, "held at the fastest accepted");
+    for (i = 0; i < SMP_TICK_EDGES; i++)
+        at[i] = i;
+    TEST_ASSERT_EQ(smp_tick_rate(at, 100), MONO_TSC_HZ_MIN, "held at the slowest accepted");
+    TEST_ASSERT_EQ(smp_tick_rate(at, 0), MONO_TSC_HZ_MAX, "no tick rate: the longest wait");
+
+    if (loader == 0) {
+        TEST_SKIP("no loader rate to compare with");
+        return;
+    }
+    measured = smp_measure_tick_rate();
+    TEST_ASSERT(measured >= loader - loader / 20u && measured <= loader + loader / 20u,
+                "measured against the tick within 5% of the loader's rate");
 }
 
 static void test_tss_selector(void)
@@ -480,6 +515,7 @@ void test_register_ap_bringup(void)
                             TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: us-to-TSC rounding", test_us_to_tsc, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: one TSC rate for every wait", test_pick_tsc_hz, TEST_CAT_X86);
+    test_suite_register_cat("ap_bringup: TSC rate from the tick", test_tick_rate, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: per-CPU TSS selector", test_tss_selector, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: live per-CPU TSS + IST", test_live_per_cpu_tss, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: live records terminal", test_live_records_terminal, TEST_CAT_X86);

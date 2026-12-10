@@ -212,8 +212,17 @@ LATE_AP="${SMOKE_LATE_AP:-0}"
 AP_INJECT=""
 [ "$ABANDON_AP" = "1" ] && AP_INJECT="test_abandon_ap=1"
 [ "$LATE_AP" = "1" ] && AP_INJECT="test_late_ap=1"
+# SMOKE_NO_TSC_RATE=1 drops the loader's TSC rate (cmdline=test_no_tsc_rate=1):
+# the kernel must measure it against the tick and still start every processor.
+# Alone or with either injection above. Every injected boot bounds the startup
+# time by the same 400 ms, so a silent processor costs it no more.
+NO_TSC="${SMOKE_NO_TSC_RATE:-0}"
 AP_INJECTED=0
 [ -n "$AP_INJECT" ] && AP_INJECTED=1
+if [ "$NO_TSC" = "1" ]; then
+    AP_INJECT="${AP_INJECT:+$AP_INJECT }test_no_tsc_rate=1"
+    BOOT_REQUIRED_STRING_SIGNALS+=("smp: TSC rate measured against the tick:")
+fi
 if [ "$ABANDON_AP" = "1" ] && [ "$LATE_AP" = "1" ]; then
     echo -e "${RED}SMOKE TEST FAILED: SMOKE_ABANDON_AP and SMOKE_LATE_AP both own cmdline=${NC}"; exit 1
 fi
@@ -2223,6 +2232,18 @@ for ap in "${AP_HIGH_EXPECTED[@]}"; do
         PATTERN_FAIL=true
     fi
 done
+
+# An injected boot spends no more than 400 ms starting processors (the protocol
+# waits and both answer windows are 160, the late start another 200 at most), and
+# one with a silent processor at least its windows: a wait of nothing is a failure.
+if [ -n "$AP_INJECT" ]; then
+    took_min=0; [ "$AP_INJECTED" = "1" ] && took_min=150
+    took=$(sed -nE 's/.*smp: startup took ([0-9]+) ms by the tick.*/\1/p' "$STRIPPED_LOG" 2>/dev/null | head -1)
+    if [ -z "$took" ] || [ "$took" -gt 400 ] || [ "$took" -lt "$took_min" ]; then
+        echo -e "  ${RED}MISSING:${NC} processor startup in ${took_min} to 400 ms (got '${took}')"
+        PATTERN_FAIL=true
+    fi
+fi
 
 # ---- Fallback layer: advisory only, does NOT fail the smoke test ----
 # Kept until POST16 core is proven on KVM + TCG + VBox + bare metal.

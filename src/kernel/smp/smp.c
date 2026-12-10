@@ -38,6 +38,7 @@
 #include "kernel/sched/dpc.h"       /* dpc_idle_dispatch -- AP park loop */
 #include "kernel/idt.h"        /* idt_register_handler, interrupt_frame -- S26 barrier IPI */
 #include "kernel/vectors.h"    /* VECTOR_IPI_RENDEZVOUS -- S26 */
+#include "kernel/timer.h"
 #include "kernel/time/mono_clock.h"  /* mono_tsc_raw/mono_tsc_hz -- S26 IF=0-safe deadline */
 #include "kernel/gdt.h"        /* per-CPU TSS install + selector (S10) */
 #include "kernel/boot_timing.h" /* boot_timing_tsc_freq -- bringup delay rate (S10) */
@@ -426,9 +427,52 @@ uint64_t smp_pick_tsc_hz(uint64_t mono_hz, uint64_t loader_hz)
     return 0;
 }
 
+uint64_t smp_tick_rate(const uint64_t at[SMP_TICK_EDGES], uint32_t tick_hz)
+{
+    uint64_t gap[SMP_TICK_EDGES - 1u], hz;
+    uint32_t i, j;
+
+    for (i = 0; i < SMP_TICK_EDGES - 1u; i++) {
+        uint64_t g = at[i + 1u] - at[i];
+
+        for (j = i; j > 0 && gap[j - 1u] > g; j--)
+            gap[j] = gap[j - 1u];
+        gap[j] = g;
+    }
+    hz = gap[(SMP_TICK_EDGES - 1u) / 2u];
+    if (tick_hz == 0 || hz > MONO_TSC_HZ_MAX / tick_hz)
+        return MONO_TSC_HZ_MAX;
+    hz *= tick_hz;
+    hz += hz / 64u;
+    if (hz < MONO_TSC_HZ_MIN)
+        return MONO_TSC_HZ_MIN;
+    return hz > MONO_TSC_HZ_MAX ? MONO_TSC_HZ_MAX : hz;
+}
+
+uint64_t smp_measure_tick_rate(void)
+{
+    uint64_t at[SMP_TICK_EDGES];
+    uint32_t i;
+
+    for (i = 0; i < SMP_TICK_EDGES; i++) {
+        uint64_t n = system_get_ticks();
+
+        while (system_get_ticks() == n)
+            __asm__ volatile("pause");
+        at[i] = mono_tsc_raw();
+    }
+    return smp_tick_rate(at, system_get_freq());
+}
+
+/* Measured by smp_init() against the running tick, only when nothing else
+ * knows the rate; written before any AP runs. It times waits, not clocks. */
+static uint64_t s_tick_tsc_hz;
+
 static uint64_t smp_tsc_hz(void)
 {
-    return smp_pick_tsc_hz(mono_tsc_hz(), boot_timing_tsc_freq());
+    uint64_t hz = smp_pick_tsc_hz(mono_tsc_hz(), boot_timing_tsc_freq());
+
+    return hz ? hz : s_tick_tsc_hz;
 }
 
 uint64_t smp_ticks(uint32_t us)
@@ -885,6 +929,7 @@ static void smp_resolve_ap(struct ap_rec *recs, uint32_t ap, uint32_t *release_f
 void smp_init(void)
 {
     uint64_t ipi_deadline;          /* one per pass of startup IPIs */
+    uint64_t start_ticks;
     int ipi_rc = 0;                 /* -1: the local APIC stopped delivering */
     uint32_t release_failed = 0;    /* AP slots whose stack or IST release failed */
     uint32_t cpu_count;
@@ -964,8 +1009,12 @@ void smp_init(void)
 #endif
 
     cpu_count = acpi_get_cpu_count();
-    if (cpu_count > 1 && s_ap_env && smp_tsc_hz() == 0)
-        smp_disable_aps("nothing measured the TSC, which times the startup waits");
+    /* The startup waits need a rate. Interrupts are on and the tick runs. */
+    if (cpu_count > 1 && s_ap_env && smp_tsc_hz() == 0) {
+        s_tick_tsc_hz = smp_measure_tick_rate();
+        klog(LOG_INFO, "smp", "TSC rate measured against the tick: %u MHz",
+             s_tick_tsc_hz / 1000000u);
+    }
     if (cpu_count <= 1 || !s_ap_env) {
         if (cpu_count <= 1)
             klog(LOG_INFO, "smp", "Single CPU -- skipping AP bringup");
@@ -1179,6 +1228,7 @@ void smp_init(void)
      * one 10 ms settle measured from the LAST INIT serves all of them, instead
      * of 10 ms per AP. */
     smp_mb();
+    start_ticks = system_get_ticks();
     ipi_deadline = mono_tsc_raw() + smp_ticks(AP_IPI_PASS_US);
     for (i = 1; i <= ap_count && ipi_rc == 0; i++)
         ipi_rc = lapic_send_init((uint8_t)cpu_data[i].lapic_id, ipi_deadline);
@@ -1258,6 +1308,8 @@ void smp_init(void)
             if (pending & (1u << i))
                 smp_resolve_ap(recs, i, &release_failed);
     }
+    klog(LOG_INFO, "smp", "startup took %u ms by the tick",
+         (system_get_ticks() - start_ticks) * 1000u / (system_get_freq() ? system_get_freq() : 1u));
 
     /* Emit each online AP's "online" line + CPU-hardening audit from the BSP,
      * gated on that AP's own online-mask bit. The mask is the single

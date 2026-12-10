@@ -14,6 +14,7 @@
 #include "kernel/boot_init.h"
 #include "kernel/boot_info.h"
 #include "kernel/klog.h"
+#include "kernel/config.h"   /* boot_arg_resolved_ival: test_no_tsc_rate */
 #include "kernel/fs/vfs.h"
 #include "libc/string.h"
 #include "kernel/uefi_runtime.h"
@@ -242,6 +243,10 @@ uint32_t boot_timing_get_fpdt_entries(boot_timing_fpdt_entry_t *out, uint32_t ca
 
 void boot_timing_init(void)
 {
+#ifdef KERNEL_TESTS
+    if (boot_arg_resolved_ival("test_no_tsc_rate") > 0)
+        g_boot_info.timing.tsc_freq = 0;
+#endif
     s_tsc_freq = g_boot_info.timing.tsc_freq;
 
     if (s_tsc_freq == 0) {
