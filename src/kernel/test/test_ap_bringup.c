@@ -15,7 +15,6 @@
 
 #include "kernel/test/test.h"
 #include "kernel/smp.h"
-#include "kernel/drivers/lapic.h"
 #include "kernel/gdt.h"
 #include "kernel/time/mono_clock.h"   /* MONO_TSC_HZ_MIN/MAX */
 #include "kernel/boot_info.h"
@@ -133,51 +132,22 @@ static void test_us_to_tsc(void)
                    "max us at 2^43 Hz: exact ceiling, no 64-bit overflow");
 }
 
-/* One rate for every cross-CPU wait: the qualified clock, then the loader, then
- * the LAPIC measurement; never a guess. */
+/* One rate for every cross-CPU wait: the qualified clock, then the loader;
+ * never a guess. */
 static void test_pick_tsc_hz(void)
 {
     const uint64_t g = 1000000000ull;
 
-    TEST_ASSERT_EQ(smp_pick_tsc_hz(2 * g, 3 * g, 4 * g), 2 * g, "the qualified clock wins");
-    TEST_ASSERT_EQ(smp_pick_tsc_hz(0, 3 * g, 4 * g), 3 * g, "then the loader");
-    TEST_ASSERT_EQ(smp_pick_tsc_hz(0, 0, 4 * g), 4 * g, "then the LAPIC measurement");
-    TEST_ASSERT_EQ(smp_pick_tsc_hz(0, MONO_TSC_HZ_MIN, 0), MONO_TSC_HZ_MIN, "slowest accepted");
-    TEST_ASSERT_EQ(smp_pick_tsc_hz(0, MONO_TSC_HZ_MAX, 0), MONO_TSC_HZ_MAX, "fastest accepted");
-    TEST_ASSERT_EQ(smp_pick_tsc_hz(0, MONO_TSC_HZ_MIN - 1, 4 * g), 4 * g, "too slow: passed over");
-    TEST_ASSERT_EQ(smp_pick_tsc_hz(0, MONO_TSC_HZ_MAX + 1, 4 * g), 4 * g, "too fast: passed over");
-    TEST_ASSERT_EQ(smp_pick_tsc_hz(0, 0, 0), 0ull, "nothing measured: no guess");
+    TEST_ASSERT_EQ(smp_pick_tsc_hz(2 * g, 3 * g), 2 * g, "the qualified clock wins");
+    TEST_ASSERT_EQ(smp_pick_tsc_hz(0, 3 * g), 3 * g, "then the loader");
+    TEST_ASSERT_EQ(smp_pick_tsc_hz(MONO_TSC_HZ_MAX + 1, 3 * g), 3 * g, "an implausible clock is passed over");
+    TEST_ASSERT_EQ(smp_pick_tsc_hz(0, MONO_TSC_HZ_MIN), MONO_TSC_HZ_MIN, "slowest accepted");
+    TEST_ASSERT_EQ(smp_pick_tsc_hz(0, MONO_TSC_HZ_MAX), MONO_TSC_HZ_MAX, "fastest accepted");
+    TEST_ASSERT_EQ(smp_pick_tsc_hz(0, MONO_TSC_HZ_MIN - 1), 0ull, "too slow refused");
+    TEST_ASSERT_EQ(smp_pick_tsc_hz(0, MONO_TSC_HZ_MAX + 1), 0ull, "too fast refused");
+    TEST_ASSERT_EQ(smp_pick_tsc_hz(0, 0), 0ull, "nothing measured: no guess");
     if (smp_cpu_count() > 1)
         TEST_ASSERT(smp_ticks(1000) > 0, "this machine's TSC rate is known");
-}
-
-/* The TSC timed against the LAPIC timer, for a loader that had no rate. */
-static void test_lapic_tsc_rate(void)
-{
-    TEST_ASSERT_EQ(lapic_ticks_between(900, 400, 1000), 500u, "plain run-down");
-    TEST_ASSERT_EQ(lapic_ticks_between(100, 700, 1000), 400u, "one reload in between");
-    TEST_ASSERT_EQ(lapic_ticks_between(400, 400, 1000), 0u, "no tick");
-    TEST_ASSERT_EQ(lapic_tsc_hz(15000000ull, 3000ull, 5000000ull, 1000000u), 3000000000ull, "5 ms at 3 GHz");
-    TEST_ASSERT_EQ(lapic_tsc_hz(500000000ull, 0, 50000000ull, 10000000u), 100000000000ull, "both at their maximum");
-    TEST_ASSERT_EQ(lapic_tsc_hz(15000000ull, 0, 0, 1000000u), 0ull, "a stopped timer measures nothing");
-    /* 15 ms of TSC over 5 ms of ticks: one gap swallowed a 10 ms period. */
-    TEST_ASSERT_EQ(lapic_tsc_hz(45000000ull, 30000000ull, 5000000ull, 1000000u), 0ull,
-                   "a lost timer period measures nothing, not three times the rate");
-    /* 6 ms of TSC over 5 ms of ticks: a 1 ms pause at one end of the sample. */
-    TEST_ASSERT_EQ(lapic_tsc_hz(18000000ull, 3000000ull, 5000000ull, 1000000u), 0ull,
-                   "a pause at an endpoint measures nothing, not a rate a fifth too high");
-    /* 100 MHz LAPIC against a 10 MHz HPET, asked for 10 ms. */
-    TEST_ASSERT_EQ(lapic_cal_rate(1000000u, 100000u, 20u, 10000000u), 100000u, "10 ms seen");
-    TEST_ASSERT_EQ(lapic_cal_rate(2500000u, 250000u, 20u, 10000000u), 100000u,
-                   "25 ms seen: the same rate, not two and a half times it");
-    TEST_ASSERT_EQ(lapic_cal_rate(0xFFFFFFFFu, 9000000u, 20u, 10000000u), 0u,
-                   "a LAPIC count that reached zero gives no rate");
-    /* 8.59 s: the LAPIC one-shot reached zero long before. */
-    TEST_ASSERT_EQ(lapic_cal_rate(0xFFFFFFFFu, 85900000u, 20u, 10000000u), 0u,
-                   "a window that ran for seconds gives no rate");
-    TEST_ASSERT_EQ(lapic_cal_rate(1100000u, 100000u, 10000u, 10000000u), 0u,
-                   "spans that differ by a pause give no rate");
-    TEST_ASSERT_EQ(lapic_cal_rate(1000000u, 0u, 0u, 10000000u), 0u, "no reference time, no rate");
 }
 
 static void test_tss_selector(void)
@@ -510,7 +480,6 @@ void test_register_ap_bringup(void)
                             TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: us-to-TSC rounding", test_us_to_tsc, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: one TSC rate for every wait", test_pick_tsc_hz, TEST_CAT_X86);
-    test_suite_register_cat("ap_bringup: TSC rate from the LAPIC timer", test_lapic_tsc_rate, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: per-CPU TSS selector", test_tss_selector, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: live per-CPU TSS + IST", test_live_per_cpu_tss, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: live records terminal", test_live_records_terminal, TEST_CAT_X86);

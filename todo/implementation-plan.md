@@ -466,7 +466,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D08 T08 §11` | Frozen Apps Never Freeze Anything Else                                                            | none       |     6 |
 | [ ]  | `D03 T06 §1`  | 40-Level Priority Queues + O(1) Bitmap Dequeue                                                    | none       |     8 |
 | [ ]  | `D03 T06 §2`  | Dynamic Priority Aging                                                                            | none       |     6 |
-| [ ]  | `D03 T06 §8`  | Scheduler Tick Calibration                                                                        | none       |     6 |
+| [ ]  | `D03 T06 §8`  | Scheduler Tick Calibration                                                                        | none       |     9 |
 | [ ]  | `D03 T06 §3`  | CFS vruntime + `prio_to_weight` Table                                                             | none       |     9 |
 | [ ]  | `D08 T08 §12` | The Window in Use Comes First                                                                     | none       |     6 |
 | [ ]  | `D15 T04 §9`  | Demo Image Functional Gate (typed input, no placeholder controls)                                 | none       |     5 |
@@ -1491,7 +1491,7 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [x]  | `D02 T33 §17` | Sixth Tactical Reclamation Pass -- the Shared Test `boot_info` Off `.bss`                         | none       |     4 |
 | [x]  | `D02 T33 §18` | Seventh Tactical Reclamation Pass -- the Test Suite Table Off the Image                           | none       |     4 |
 | [ ]  | `D02 T33 §19` | Page-Table Entries and CR3 as Distinct Types -- a Raw Cast Fails to Compile                       | none       |     6 |
-| [ ]  | `D02 T33 §21` | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path                         | none       |     7 |
+| [ ]  | `D02 T33 §21` | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path                         | none       |     6 |
 | [ ]  | `D02 T34 §1`  | Mark Expected Test-Path Log Output at Emission                                                    | none       |     5 |
 | [ ]  | `D02 T34 §2`  | Log-Cleanliness Gate in the Kernel Test Runner                                                    | none       |     4 |
 | [/]  | `D02 T34 §3`  | Smoke Test Fails on Any `[FAIL]` in Its Own Log                                                   | none       |     4 |

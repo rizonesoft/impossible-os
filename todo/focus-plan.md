@@ -72,7 +72,7 @@ The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md 
 | [ ]  | `D08 T08 §11` | Frozen Apps Never Freeze Anything Else                            | none  |     6 |
 | [ ]  | `D03 T06 §1`  | 40-Level Priority Queues + O(1) Bitmap Dequeue                    | none  |     8 |
 | [ ]  | `D03 T06 §2`  | Dynamic Priority Aging                                            | none  |     6 |
-| [ ]  | `D03 T06 §8`  | Scheduler Tick Calibration                                        | none  |     6 |
+| [ ]  | `D03 T06 §8`  | Scheduler Tick Calibration                                        | none  |     9 |
 | [ ]  | `D03 T06 §3`  | CFS vruntime + `prio_to_weight` Table                             | none  |     9 |
 | [ ]  | `D08 T08 §12` | The Window in Use Comes First                                     | none  |     6 |
 | [ ]  | `D15 T04 §9`  | Demo Image Functional Gate (typed input, no placeholder controls) | none  |     5 |

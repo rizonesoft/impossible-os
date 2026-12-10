@@ -343,7 +343,7 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
 
 **Test checkpoint:** All CPUs reach the scheduler from high-virtual RIPs; an intentional #DF still shows the guard-page label. The test kernel's serial shows per-AP high-half POST16. Test on: QEMU WHPX (2 CPUs) + TCG; **bare metal**.
 
-> **Test runner:** `bash scripts/test.sh QUIET=1` (40,951 kernel + 17 user-mode, 0 failed) and `bash scripts/test-smoke-matrix.sh` (47 legs, including `envelope-taken`, `abandon-ap` and the `stack-guard` crash). The run on bare metal and WHPX is still owed.
+> **Test runner:** `bash scripts/test.sh QUIET=1` (40,937 kernel + 17 user-mode, 0 failed) and `bash scripts/test-smoke-matrix.sh` (47 legs, including `envelope-taken`, `abandon-ap` and the `stack-guard` crash). The run on bare metal and WHPX is still owed.
 
 > **Notes:** Reopened 2026-11-11: §3 is open work again (Q3 is answered), and the Depends On cell already orders this section after it. Was Deferred: [Critical] 2026-07-17 -- cascade-blocked on §3. This section builds on the higher-half kernel that §3's low->high jump establishes (Depends-On §3), so it cannot start until §3 lands. §3 is itself deferred awaiting an operator sequencing decision (the physical image / user-window collision). -> XREF: this file §3 (item: "Commit: `"boot: kernel linker VMA/LMA split + higher-half jump"`") + `todo/answers.md` Q3.
 
@@ -1341,12 +1341,9 @@ Section 4 (Descriptor Tables + Per-CPU at High Addresses + AP Path) stopped its 
   - P2, performance pass at `deb6ceece`, `src/kernel/sched/task.c:944-952`
   - Recommendation: Keep the per-exec cap and schedule a deferred worker when acknowledged tables remain. Have it drain bounded batches until the freeable list is empty. Verify that four misses and one success return all covered frames without a second exec.
   - Fixed in `7944d1fa2`: an acknowledged round frees every table it covers; the cap and the second list are gone.
-- [x] Measure the TSC when the loader could not, instead of booting on one CPU
-  - `lapic_measure_tsc_hz` times it against the calibrated LAPIC timer. With the loader's rate forced to 0 a 2-CPU boot measured 3.92 GHz (the loader says 3.93) and brought both CPUs online (KVM). QEMU TCG keeps the PIT and never calibrates the LAPIC timer, so the same control boots there on the BSP alone and says why.
-- [x] Time the TSC correctly when the host stops the CPU during the measurement
-  - P2, performance pass at `b7caa34bb`, `lapic_measure_tsc_hz`: losing the vCPU for one whole 10 ms timer period between two reads makes the TSC look up to three times too fast, so waits run up to three times too long. Only on a machine whose loader measured nothing.
-  - Done when a sample with a lost period never sets the rate, and a test feeds one.
-  - One sample; a wide gap between two reads gives no rate, and the boot runs on one CPU. `test_lapic_tsc_rate` feeds a lost period.
+- [x] Decide what a boot does when the loader could not measure the TSC: it runs on one CPU
+  - P2, performance pass at `b7caa34bb`: measuring it in the kernel went wrong whenever the host stopped the CPU during the sample, and each fix added another case, so the measurement was removed. A wrong rate mistimes every wait; one CPU is safe.
+  - Measuring it properly belongs with the timer calibration -> XREF: `03-memory-concurrency/TODO-06-scheduler-enhancement.md` section 8 (item: "Start every CPU when the loader measured no TSC rate").
 - [x] Log an unstarted CPU once, after the startup windows
   - P2, performance pass at `b7caa34bb`, `smp_resolve_ap`: each CPU that never claimed its record logs a warning inside the response window, then again in the final report. At 9600 baud the first costs about 68 ms per CPU.
   - Done when the final report is the only line, and it still says whether the CPU claimed its record.

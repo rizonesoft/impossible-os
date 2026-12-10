@@ -405,9 +405,6 @@ static volatile uint32_t s_oneshot_armed;
 
 /* Calibration window in milliseconds -- shared by all tiers */
 #define CAL_MS  10
-/* A sample the host spoiled is taken again: refusing every one can leave the
- * machine with no timer at all. */
-#define CAL_TRIES  3
 
 /* Plausibility bounds for a LAPIC timer rate, applied to EVERY tier
  * before it can mark calibration successful: firmware/hypervisor leaves
@@ -687,7 +684,6 @@ static int cal_try_tsc_reference(void)
 /* HPET register offsets (MMIO) */
 #define HPET_CAP_REG    0x000   /* General Capabilities -- bits 32-63: period (fs) */
 #define HPET_CFG_REG    0x010   /* General Configuration */
-#define HPET_CAP_64BIT  (1ULL << 13)  /* main counter is 64 bits wide, not 32 */
 #define HPET_COUNTER    0x0F0   /* Main Counter Value (64-bit) */
 
 /* Read a 32-bit HPET register via MMIO */
@@ -711,20 +707,6 @@ static inline void hpet_write32(uint64_t base, uint32_t offset, uint32_t val)
     *reg = val;
 }
 
-uint32_t lapic_cal_rate(uint32_t lapic_ticks, uint64_t ref_ticks, uint64_t slack, uint64_t ref_hz)
-{
-    uint64_t rate;
-
-    if (!ref_ticks || slack > ref_ticks / LAPIC_TSC_GAP_DIV || ref_hz > 0xFFFFFFFFull)
-        return 0;
-    /* The one-shot ran out, or the window is long enough for a narrow
-     * reference to have wrapped (the PM timer does in 4.7 s). */
-    if (lapic_ticks == 0xFFFFFFFFu || ref_ticks > ref_hz)
-        return 0;
-    rate = (uint64_t)lapic_ticks * ref_hz / ref_ticks / 1000u;
-    return rate > 0xFFFFFFFFull ? 0 : (uint32_t)rate;
-}
-
 /* HPET-based calibration: map HPET as UC, read counter, measure LAPIC ticks.
  * Requires vmm_map_mmio_uc() -- HPET MMIO through WB pages causes MCE. */
 static int cal_try_hpet(void)
@@ -734,8 +716,7 @@ static int cal_try_hpet(void)
     uint64_t cap;
     uint32_t period_fs;
     uint64_t hpet_freq;
-    uint32_t tries;
-    uint64_t mask, need, before_hpet, start_hpet, cur_hpet, end_hpet;
+    uint64_t start_hpet, target_hpet, cur_hpet;
     uint32_t lapic_remaining, lapic_elapsed;
 
     hpet_phys = acpi_get_hpet_base();
@@ -774,65 +755,48 @@ static int cal_try_hpet(void)
 
     /* freq = 10^15 / period_fs */
     hpet_freq = 1000000000000000ULL / period_fs;
-    if (hpet_freq > 0xFFFFFFFFULL) {    /* no real HPET: bogus period */
-        vmm_unmap_mmio(hpet_uc, VMM_PAGE_SIZE);
-        return 0;
-    }
 
     /* Enable HPET counter if not already running */
     hpet_write32((uint64_t)(uintptr_t)hpet_uc, HPET_CFG_REG,
                  hpet_read32((uint64_t)(uintptr_t)hpet_uc, HPET_CFG_REG) | 0x01);
 
-    mask = (cap & HPET_CAP_64BIT) ? ~0ULL : 0xFFFFFFFFULL;
-    need = hpet_freq * CAL_MS / 1000;
-    for (tries = 0; tries < CAL_TRIES; tries++) {
-        /* Start LAPIC timer from max (one-shot, masked) */
-        lapic_write(LAPIC_REG_TIMER_DCR, TIMER_DIV_1);
-        lapic_write(LAPIC_REG_LVT_TIMER, LVT_MASKED | LVT_TIMER_ONESHOT | 0xFF);
-        before_hpet = hpet_read64((uint64_t)(uintptr_t)hpet_uc, HPET_COUNTER);
-        lapic_write(LAPIC_REG_TIMER_ICR, 0xFFFFFFFF);
+    /* Start LAPIC timer from max (one-shot, masked) */
+    lapic_write(LAPIC_REG_TIMER_DCR, TIMER_DIV_1);
+    lapic_write(LAPIC_REG_LVT_TIMER, LVT_MASKED | LVT_TIMER_ONESHOT | 0xFF);
+    lapic_write(LAPIC_REG_TIMER_ICR, 0xFFFFFFFF);
 
-        /* Wait 10ms worth of HPET ticks (with spin timeout) */
-        start_hpet = hpet_read64((uint64_t)(uintptr_t)hpet_uc, HPET_COUNTER);
+    /* Wait 10ms worth of HPET ticks (with spin timeout) */
+    start_hpet = hpet_read64((uint64_t)(uintptr_t)hpet_uc, HPET_COUNTER);
+    target_hpet = start_hpet + (hpet_freq * CAL_MS / 1000);
 
-        {
-            uint32_t spin = 200000000;
-            uint64_t deadline = cal_deadline();
-            int late;
-            /* The deadline is read first, so a pause that passes it is seen
-             * on the reference too and does not count as a timeout. */
-            do {
-                late = cal_deadline_hit(deadline);
-                cur_hpet = hpet_read64((uint64_t)(uintptr_t)hpet_uc, HPET_COUNTER);
-            } while (((cur_hpet - start_hpet) & mask) < need && --spin > 0 && !late);
+    {
+        uint32_t spin = 200000000;
+        uint64_t deadline = cal_deadline();
+        do {
+            cur_hpet = hpet_read64((uint64_t)(uintptr_t)hpet_uc, HPET_COUNTER);
+        } while (cur_hpet < target_hpet && --spin > 0 &&
+                 !cal_deadline_hit(deadline));
 
-            if (((cur_hpet - start_hpet) & mask) < need) {
-                lapic_write(LAPIC_REG_LVT_TIMER, LVT_MASKED);
-                vmm_unmap_mmio(hpet_uc, VMM_PAGE_SIZE);
-                klog(LOG_WARN, "lapic", "Tier 2: HPET calibration timeout");
-                return 0;
-            }
+        if (cur_hpet < target_hpet) {
+            lapic_write(LAPIC_REG_LVT_TIMER, LVT_MASKED);
+            vmm_unmap_mmio(hpet_uc, VMM_PAGE_SIZE);
+            klog(LOG_WARN, "lapic", "Tier 2: HPET calibration timeout");
+            return 0;
         }
-
-        /* Read LAPIC remaining count */
-        lapic_remaining = lapic_read(LAPIC_REG_TIMER_CCR);
-        end_hpet = hpet_read64((uint64_t)(uintptr_t)hpet_uc, HPET_COUNTER);
-        lapic_elapsed = 0xFFFFFFFF - lapic_remaining;
-        lapic_write(LAPIC_REG_LVT_TIMER, LVT_MASKED);
-
-        if (lapic_elapsed < 1000)
-            continue;
-
-        /* Over the time that passed, not the 10 ms asked for: a busy host can
-         * hold this CPU past the target. */
-        cal_ticks_per_ms = lapic_cal_rate(lapic_elapsed, (cur_hpet - start_hpet) & mask,
-                                          ((start_hpet - before_hpet) & mask) + ((end_hpet - cur_hpet) & mask),
-                                          hpet_freq);
-        if (cal_value_plausible(cal_ticks_per_ms))
-            break;
     }
-    if (!cal_value_plausible(cal_ticks_per_ms)) {
+
+    /* Read LAPIC remaining count */
+    lapic_remaining = lapic_read(LAPIC_REG_TIMER_CCR);
+    lapic_elapsed = 0xFFFFFFFF - lapic_remaining;
+    lapic_write(LAPIC_REG_LVT_TIMER, LVT_MASKED);
+
+    if (lapic_elapsed < 1000) {
         vmm_unmap_mmio(hpet_uc, VMM_PAGE_SIZE);
+        return 0;
+    }
+
+    cal_ticks_per_ms = lapic_elapsed / CAL_MS;
+    if (!cal_value_plausible(cal_ticks_per_ms)) {
         cal_ticks_per_ms = 0;
         return 0;
     }
@@ -870,7 +834,7 @@ static int cal_try_pmtimer(void)
     uint16_t port;
     int is_32bit;
     uint32_t mask;
-    uint32_t tries, before_pm, start_pm, cur_pm, elapsed_pm, slack_pm;
+    uint32_t start_pm, cur_pm, elapsed_pm;
     uint32_t lapic_remaining, lapic_elapsed;
 
     port = acpi_get_pmtimer_port();
@@ -880,52 +844,40 @@ static int cal_try_pmtimer(void)
     is_32bit = acpi_pmtimer_is_32bit();
     mask = is_32bit ? 0xFFFFFFFF : PMTMR_24BIT_MASK;
 
-    for (tries = 0; tries < CAL_TRIES; tries++) {
-        /* Start LAPIC timer from max (one-shot, masked) */
-        lapic_write(LAPIC_REG_TIMER_DCR, TIMER_DIV_1);
-        lapic_write(LAPIC_REG_LVT_TIMER, LVT_MASKED | LVT_TIMER_ONESHOT | 0xFF);
-        before_pm = acpi_pmtimer_read_value() & mask;
-        lapic_write(LAPIC_REG_TIMER_ICR, 0xFFFFFFFF);
+    /* Start LAPIC timer from max (one-shot, masked) */
+    lapic_write(LAPIC_REG_TIMER_DCR, TIMER_DIV_1);
+    lapic_write(LAPIC_REG_LVT_TIMER, LVT_MASKED | LVT_TIMER_ONESHOT | 0xFF);
+    lapic_write(LAPIC_REG_TIMER_ICR, 0xFFFFFFFF);
 
-        /* Wait 10ms worth of PM Timer ticks (with spin timeout). The start
-         * reference goes through the glitch-filtered centralized read so a single
-         * bad latch cannot offset the whole calibration window. */
-        start_pm = acpi_pmtimer_read_value() & mask;
-        {
-            uint32_t spin = 200000000;
-            uint64_t deadline = cal_deadline();
-            int late;
-            do {
-                late = cal_deadline_hit(deadline);
-                cur_pm = pmtimer_read(port) & mask;
-                elapsed_pm = (cur_pm - start_pm) & mask;
-                /* One bad latch can read far ahead: confirm the end. */
-                if (elapsed_pm >= PMTIMER_10MS) {
-                    cur_pm = acpi_pmtimer_read_value() & mask;
-                    elapsed_pm = (cur_pm - start_pm) & mask;
-                }
-            } while (elapsed_pm < PMTIMER_10MS && --spin > 0 && !late);
+    /* Wait 10ms worth of PM Timer ticks (with spin timeout). The start
+     * reference goes through the glitch-filtered centralized read so a single
+     * bad latch cannot offset the whole calibration window. */
+    start_pm = acpi_pmtimer_read_value() & mask;
+    {
+        uint32_t spin = 200000000;
+        uint64_t deadline = cal_deadline();
+        do {
+            cur_pm = pmtimer_read(port) & mask;
+            elapsed_pm = (cur_pm - start_pm) & mask;
+        } while (elapsed_pm < PMTIMER_10MS && --spin > 0 &&
+                 !cal_deadline_hit(deadline));
 
-            if (elapsed_pm < PMTIMER_10MS) {
-                lapic_write(LAPIC_REG_LVT_TIMER, LVT_MASKED);
-                klog(LOG_WARN, "lapic", "Tier 2: PM Timer calibration timeout");
-                return 0;
-            }
+        if (elapsed_pm < PMTIMER_10MS) {
+            lapic_write(LAPIC_REG_LVT_TIMER, LVT_MASKED);
+            klog(LOG_WARN, "lapic", "Tier 2: PM Timer calibration timeout");
+            return 0;
         }
-
-        /* Read LAPIC remaining count */
-        lapic_remaining = lapic_read(LAPIC_REG_TIMER_CCR);
-        slack_pm = ((start_pm - before_pm) & mask) + ((acpi_pmtimer_read_value() - cur_pm) & mask);
-        lapic_elapsed = 0xFFFFFFFF - lapic_remaining;
-        lapic_write(LAPIC_REG_LVT_TIMER, LVT_MASKED);
-
-        if (lapic_elapsed < 1000)
-            continue;  /* Too few ticks -- unreliable */
-
-        cal_ticks_per_ms = lapic_cal_rate(lapic_elapsed, elapsed_pm, slack_pm, PMTMR_FREQ_HZ);
-        if (cal_value_plausible(cal_ticks_per_ms))
-            break;
     }
+
+    /* Read LAPIC remaining count */
+    lapic_remaining = lapic_read(LAPIC_REG_TIMER_CCR);
+    lapic_elapsed = 0xFFFFFFFF - lapic_remaining;
+    lapic_write(LAPIC_REG_LVT_TIMER, LVT_MASKED);
+
+    if (lapic_elapsed < 1000)
+        return 0;  /* Too few ticks -- unreliable */
+
+    cal_ticks_per_ms = lapic_elapsed / CAL_MS;
     if (!cal_value_plausible(cal_ticks_per_ms)) {
         cal_ticks_per_ms = 0;
         return 0;
@@ -1355,46 +1307,6 @@ void lapic_timer_resume_fixup(void)
                     LVT_TIMER_PERIODIC | LAPIC_TIMER_VECTOR);
         lapic_write(LAPIC_REG_TIMER_ICR, icr ? icr : 1);
     }
-}
-
-uint32_t lapic_ticks_between(uint32_t before, uint32_t now, uint32_t initial)
-{
-    return now <= before ? before - now : before + (initial - now);
-}
-
-uint64_t lapic_tsc_hz(uint64_t tsc, uint64_t worst_gap, uint64_t lapic_ticks, uint32_t ticks_per_ms)
-{
-    if (!lapic_ticks || worst_gap > tsc / LAPIC_TSC_GAP_DIV)
-        return 0;
-    return tsc * (uint64_t)ticks_per_ms / lapic_ticks * 1000u;
-}
-
-uint64_t lapic_measure_tsc_hz(void)
-{
-    uint32_t initial, prev, now, spins;
-    uint64_t flags, start, last, at, worst = 0, ticks = 0, need = (uint64_t)cal_ticks_per_ms * 5u;
-
-    if (!lapic_base || !cal_ticks_per_ms)
-        return 0;
-    initial = lapic_read(LAPIC_REG_TIMER_ICR);
-    if (initial == 0)
-        return 0;
-
-    flags = lapic_irq_save();
-    start = last = mono_tsc_raw();
-    prev = lapic_read(LAPIC_REG_TIMER_CCR);
-    /* Bounded: a timer that has stopped must not hang the boot. */
-    for (spins = 0; ticks < need && spins < 1000000u; spins++) {
-        now = lapic_read(LAPIC_REG_TIMER_CCR);
-        at = mono_tsc_raw();
-        if (at - last > worst)
-            worst = at - last;
-        last = at;
-        ticks += lapic_ticks_between(prev, now, initial);
-        prev = now;
-    }
-    lapic_irq_restore(flags);
-    return ticks < need ? 0 : lapic_tsc_hz(last - start, worst, ticks, cal_ticks_per_ms);
 }
 
 void lapic_timer_init(uint32_t hz)

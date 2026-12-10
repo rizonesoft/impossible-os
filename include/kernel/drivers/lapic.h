@@ -168,28 +168,6 @@ void lapic_timer_resume_fixup(void);
 /* Returns the calibrated LAPIC timer ticks per millisecond (0 if uncalibrated). */
 uint32_t lapic_timer_ticks_per_ms(void);
 
-/* LAPIC ticks per millisecond, from `lapic_ticks` counted while a `ref_hz`
- * reference counted `ref_ticks`; 0 when `slack`, the reference ticks by which
- * the two spans may differ at their ends, is over 1/LAPIC_TSC_GAP_DIV of it, or
- * the window ran for over a second or to the end of the LAPIC count. Pure. */
-uint32_t lapic_cal_rate(uint32_t lapic_ticks, uint64_t ref_ticks, uint64_t slack, uint64_t ref_hz);
-
-/* Timer ticks between two reads of the current count, which runs down from
- * `initial` and reloads at 0; at most one reload. Pure. */
-uint32_t lapic_ticks_between(uint32_t before, uint32_t now, uint32_t initial);
-
-/* The TSC rate when `tsc` counts passed in `lapic_ticks` timer ticks; 0 when no
- * tick passed, or when the widest gap between two reads is over
- * 1/LAPIC_TSC_GAP_DIV of the sample: the host took the CPU away, so the timer
- * may have lost whole periods, or the two clocks cover different spans. Pure. */
-#define LAPIC_TSC_GAP_DIV 32u
-uint64_t lapic_tsc_hz(uint64_t tsc, uint64_t worst_gap, uint64_t lapic_ticks, uint32_t ticks_per_ms);
-
-/* Time the TSC against the running, calibrated LAPIC timer for 5 ms, with
- * interrupts off. 0 when the timer is not calibrated or not running, or the
- * sample is in doubt. */
-uint64_t lapic_measure_tsc_hz(void);
-
 /* Returns 1 when a real calibration tier measured the LAPIC frequency,
  * 0 when uncalibrated or running on the hardcoded estimate. */
 int lapic_timer_calibrated(void);

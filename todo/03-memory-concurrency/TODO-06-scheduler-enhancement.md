@@ -199,6 +199,15 @@ Build on the existing `lapic_timer_calibrate()` waterfall to produce accurate na
 - [ ] Store `g_tick_ns` (actual calibrated tick duration in nanoseconds); CFS uses this for `vruntime` accounting
 - [ ] On hypervisor detection (`hypervisor_detect()` → Hyper-V): use `MSR_HV_STIMER0_CONFIG` synthetic timer instead of LAPIC ICR; programmatically set next trigger
 - [ ] Boot log: `[SCHED] tick calibrated: ICR=%u, tick=%u ns` or `[SCHED] tick: Hyper-V synthetic timer`
+- [ ] Start every CPU when the loader measured no TSC rate
+  - Today `smp_init` keeps such a machine on one CPU, because the rate times the startup waits. Done when the kernel measures it and a boot with the loader rate forced to 0 brings every CPU online.
+  - A host that stops the CPU during the sample must not skew the rate -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md` section 21.
+- [ ] Calibrate the LAPIC timer correctly when the host stops the CPU during the sample
+  - `cal_try_hpet` and `cal_try_pmtimer` (`src/kernel/drivers/lapic.c`) divide by the nominal 10 ms, so a 10 ms pause doubles the rate and the scheduler tick.
+  - Refusing a spoiled sample is not enough: a machine with no other timer source then halts in `timer_hal_init`, so it must be taken again.
+- [ ] Handle the HPET and PM timer counters wrapping during calibration
+  - A 32-bit HPET that wraps in the window never reaches its 64-bit target, and with no loader rate that costs 200 million uncached reads, about 20 seconds.
+  - The 24-bit PM timer wraps every 4.7 seconds, the LAPIC one-shot ends at zero, and the raw reads in the polling loop skip the glitch filter the start read uses.
 - [ ] Commit: `"sched: tick calibration -- RDTSC+HPET measurement, Hyper-V synthetic timer fallback"`
 
 ## 9. CPU Frequency Scaling Hook

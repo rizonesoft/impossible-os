@@ -415,23 +415,20 @@ uint64_t smp_us_to_tsc(uint32_t us, uint64_t tsc_hz)
     return whole + frac;
 }
 
-uint64_t smp_pick_tsc_hz(uint64_t mono_hz, uint64_t loader_hz, uint64_t measured_hz)
+uint64_t smp_pick_tsc_hz(uint64_t mono_hz, uint64_t loader_hz)
 {
-    const uint64_t hz[3] = { mono_hz, loader_hz, measured_hz };
+    const uint64_t hz[2] = { mono_hz, loader_hz };
     uint32_t i;
 
-    for (i = 0; i < 3u; i++)
+    for (i = 0; i < 2u; i++)
         if (hz[i] >= MONO_TSC_HZ_MIN && hz[i] <= MONO_TSC_HZ_MAX)
             return hz[i];
     return 0;
 }
 
-/* The rate smp_init timed against the LAPIC timer when the loader had none. */
-static uint64_t s_measured_tsc_hz;
-
 static uint64_t smp_tsc_hz(void)
 {
-    return smp_pick_tsc_hz(mono_tsc_hz(), boot_timing_tsc_freq(), s_measured_tsc_hz);
+    return smp_pick_tsc_hz(mono_tsc_hz(), boot_timing_tsc_freq());
 }
 
 uint64_t smp_ticks(uint32_t us)
@@ -967,8 +964,6 @@ void smp_init(void)
 #endif
 
     cpu_count = acpi_get_cpu_count();
-    if (cpu_count > 1 && s_ap_env && smp_tsc_hz() == 0)
-        s_measured_tsc_hz = lapic_measure_tsc_hz();
     if (cpu_count > 1 && s_ap_env && smp_tsc_hz() == 0)
         smp_disable_aps("nothing measured the TSC, which times the startup waits");
     if (cpu_count <= 1 || !s_ap_env) {
