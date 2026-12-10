@@ -301,15 +301,33 @@ def buildable(s: Section) -> bool:
     return s.box != "x" and not s.unmet and not s.blocked
 
 
-def ready_rows(root: Path, nodes=None) -> list:
-    """(file, section) for every row that can be built now, in plan order: the
+class ReadyRows(list):
+    """`ready_rows`' answer; `pinned` is how many of its first rows are pinned ones."""
+    pinned = 0
+
+
+def ready_rows(root: Path, nodes=None) -> ReadyRows:
+    """(file, section) for every row that can be built now, in build order: the
     answer `--next 0` prints. Raises PlanError when there is no plan or graph."""
     sections = load_sections(root, nodes)
     path = root / PLAN_REL
     if not path.exists():
         raise PlanError(f"{PLAN_REL} does not exist; run --seed once")
     plan = Plan(path.read_text(encoding="utf-8"))
-    return [(sections[r].path, sections[r].n) for r in plan.order() if r in sections and buildable(sections[r])]
+    lead = set(pinned_refs(plan))
+    built = build_order(plan, sections)
+    out = ReadyRows((s.path, s.n) for s in built)
+    out.pinned = sum(s.ref in lead for s in built)
+    return out
+
+
+def build_order(plan, sections: dict) -> list:
+    """The sections that can be built now: the pinned rows in pin order, then every other row in plan order.
+    The plan check holds only product rows behind the pins; here the pins lead the infrastructure rows too."""
+    pinned = list(dict.fromkeys(r for r in pinned_refs(plan) if r in plan.rows))
+    lead = set(pinned)
+    refs = pinned + [r for r in plan.order() if r not in lead]
+    return [sections[r] for r in refs if r in sections and buildable(sections[r])]
 
 
 def cyclic_refs(sections: dict) -> dict:
@@ -920,7 +938,7 @@ def main(argv=None) -> int:
             print(json.dumps(rec, indent=1) if args.json else f"{s.path}\t{s.n}\t{s.title}")
             return 0
 
-        ready = [sections[r] for r in plan.order() if r in sections and buildable(sections[r])]
+        ready = build_order(plan, sections)
         ready = ready[: args.next] if args.next else ready
         if args.json:
             print(json.dumps([{"ref": s.ref, "file": s.path, "section": s.n, "title": s.title, "box": s.box,

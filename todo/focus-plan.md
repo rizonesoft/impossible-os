@@ -23,15 +23,16 @@ The groundwork the relocation already shipped: the memory-map design, the walker
 
 The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves into the top 2 GiB window, so it can grow without colliding with user space.
 
-| Done | Section       | Deliverable                                               | Needs | Items |
-| :--: | ------------- | --------------------------------------------------------- | ----- | ----: |
-| [x]  | `D02 T33 §2`  | Direct Map Construction (kernel still low)                | none  |    14 |
-| [x]  | `D02 T33 §3`  | Linker VMA/LMA Split + Higher-Half Jump                   | none  |    42 |
-| [/]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path   | none  |     7 |
-| [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff       | none  |     8 |
-| [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private    | none  |     8 |
-| [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump | none  |     3 |
-| [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard       | none  |    37 |
+| Done | Section       | Deliverable                                                    | Needs | Items |
+| :--: | ------------- | -------------------------------------------------------------- | ----- | ----: |
+| [x]  | `D02 T33 §2`  | Direct Map Construction (kernel still low)                     | none  |    14 |
+| [x]  | `D02 T33 §3`  | Linker VMA/LMA Split + Higher-Half Jump                        | none  |    42 |
+| [/]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path        | none  |     7 |
+| [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff            | none  |     8 |
+| [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private         | none  |     8 |
+| [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile | none  |    15 |
+| [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump      | none  |     3 |
+| [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard            | none  |    37 |
 
 ## 2. The parked lane work lands
 
@@ -56,6 +57,7 @@ The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md 
 | [ ]  | `D09 T08 §1` | Terminal Cell Grid                                                | none  |    15 |
 | [ ]  | `D08 T08 §1` | Minimize / Maximize / Restore                                     | none  |    11 |
 | [ ]  | `D08 T08 §8` | Compositor Performance                                            | none  |    13 |
+| [ ]  | `D08 T08 §9` | Desktop Responsiveness                                            | none  |     6 |
 | [ ]  | `D15 T04 §9` | Demo Image Functional Gate (typed input, no placeholder controls) | none  |     5 |
 
 ## 4. The Windows 11 desktop base
@@ -115,24 +117,25 @@ The engines on the SDK. Sections moved to the SDK (Q123) show as such here.
 
 The Start menu, taskbar, desktop icons and File Explorer of the [interactive mockup](https://impossibleos.co/design/), as specified in [the shell specification](../docs/design/shell.md) (operator, 2026-12-10).
 
-| Done | Section      | Deliverable                           | Needs | Items |
-| :--: | ------------ | ------------------------------------- | ----- | ----: |
-| [ ]  | `D08 T08 §2` | Window Decorations                    | none  |    11 |
-| [ ]  | `D08 T09 §3` | Wallpaper Engine                      | none  |     9 |
-| [ ]  | `D08 T08 §4` | Desktop Icons                         | none  |     8 |
-| [ ]  | `D06 T06 §2` | Special Folder Icons (Always Present) | none  |     8 |
-| [ ]  | `D08 T10 §1` | Taskbar Window List                   | none  |    12 |
-| [ ]  | `D08 T10 §5` | Pinned Apps                           | none  |    10 |
-| [ ]  | `D08 T04 §2` | Easing Functions                      | none  |     9 |
-| [ ]  | `D08 T04 §3` | Global Animation Manager              | none  |    12 |
-| [ ]  | `D08 T11 §1` | Start Menu Data Loading               | none  |     9 |
-| [ ]  | `D08 T11 §2` | Start Menu Interaction                | none  |    10 |
-| [ ]  | `D08 T11 §3` | Start Menu Search                     | none  |     6 |
-| [ ]  | `D08 T11 §4` | System Tray Icons                     | none  |    10 |
-| [ ]  | `D08 T12 §1` | Kernel Time API                       | none  |    13 |
-| [ ]  | `D08 T12 §2` | Time Formatting                       | none  |     6 |
-| [ ]  | `D08 T12 §5` | Timezone Database                     | none  |     8 |
-| [ ]  | `D08 T12 §3` | Taskbar Clock                         | none  |     9 |
-| [ ]  | `D09 T09 §1` | Core Layout                           | none  |    12 |
-| [ ]  | `D09 T09 §2` | Sidebar                               | none  |     6 |
-| [ ]  | `D09 T09 §3` | View Modes                            | none  |     9 |
+| Done | Section       | Deliverable                               | Needs | Items |
+| :--: | ------------- | ----------------------------------------- | ----- | ----: |
+| [ ]  | `D08 T08 §2`  | Window Decorations                        | none  |    11 |
+| [ ]  | `D08 T09 §3`  | Wallpaper Engine                          | none  |     9 |
+| [ ]  | `D08 T08 §4`  | Desktop Icons                             | none  |     8 |
+| [ ]  | `D06 T06 §2`  | Special Folder Icons (Always Present)     | none  |     8 |
+| [ ]  | `D08 T10 §1`  | Taskbar Window List                       | none  |    12 |
+| [ ]  | `D08 T10 §5`  | Pinned Apps                               | none  |    10 |
+| [ ]  | `D08 T04 §2`  | Easing Functions                          | none  |     9 |
+| [ ]  | `D08 T04 §3`  | Global Animation Manager                  | none  |    12 |
+| [ ]  | `D08 T11 §1`  | Start Menu Data Loading                   | none  |     9 |
+| [ ]  | `D08 T11 §2`  | Start Menu Interaction                    | none  |    10 |
+| [ ]  | `D08 T11 §3`  | Start Menu Search                         | none  |     6 |
+| [ ]  | `D08 T11 §4`  | System Tray Icons                         | none  |    10 |
+| [ ]  | `D08 T12 §1`  | Kernel Time API                           | none  |    13 |
+| [ ]  | `D08 T12 §2`  | Time Formatting                           | none  |     6 |
+| [ ]  | `D08 T12 §5`  | Timezone Database                         | none  |     8 |
+| [ ]  | `D08 T12 §3`  | Taskbar Clock                             | none  |     9 |
+| [ ]  | `D09 T09 §1`  | Core Layout                               | none  |    12 |
+| [ ]  | `D09 T09 §2`  | Sidebar                                   | none  |     6 |
+| [ ]  | `D09 T09 §3`  | View Modes                                | none  |     9 |
+| [ ]  | `D08 T08 §10` | Smoother Than Windows and Linux, Measured | none  |     6 |

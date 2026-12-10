@@ -50,6 +50,8 @@ title: "TODO-08 -- Window Manager Enhancements"
 | 💎  |   5   | §5 Keyboard shortcuts -- global hotkey table, Win+D/M/Shift+M/L, Alt+F4, Win+number                   | §1 (wm_minimize/restore needed for Win+M/D); §4 desktop icons for Win+D   |  [ ]   |
 | 💎  |   6   | §6 Alt+Tab switcher -- thumbnail capture, overlay panel, 150 ms fade, focus on release                 | §5 (hotkey table registers Alt+Tab); §1 (min state affects thumbnail list) |  [ ]   |
 | 💎  |   7   | §7 Drag and drop -- desktop icon drag, file drag from FM to desktop, window move/resize extend         | §4 desktop icons (icon drag extends their existing mouse handling)          |  [ ]   |
+| ⭐  |   9   | §9 Desktop responsiveness -- refresh-paced frames, foreground priority, hung apps never stall it | §8 | [ ] |
+| ⭐  |  10   | §10 Smoother than Windows and Linux, measured on the same host | §9, §2 | [ ] |
 
 ---
 
@@ -259,6 +261,47 @@ Dirty-rect union: only re-composite screen regions touched by changed windows. F
 - [ ] Fast pixel copy and fill without AVX: `mem_cpy32()` and `mem_set32()` in `framebuffer.c` fall back to a per-pixel loop on the TCG CPU model
 - [ ] Measure pointer and drag frame times on TCG and WHPX before and after, and record them here (operator report, 2026-12-10)
 - [ ] Commit: `"wm: compositor perf -- dirty-rect union, frame-skip when idle, 16 ms frame-time warning"`
+
+## 9. Desktop Responsiveness
+
+> **Spawned-by:** root
+
+**Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome)
+
+> **User impact:** The pointer, dragging and typing stay immediate even when an application or the whole machine is busy (operator, 2026-12-10).
+
+Section 8 makes each frame cheap. This section makes frames arrive on time, so everything built on the desktop inherits it.
+
+- [ ] Frames are paced to the display's refresh rate, not the 100 Hz system tick; a test at 60 and 144 Hz finds evenly spaced frames
+- [ ] Drawing a frame no longer turns the scheduler off: `compositor_run()` holds it off for the whole redraw today
+  - Done when a test times the longest hold under a full-screen redraw and it is under 1 ms
+- [ ] The desktop and the window in use run ahead of background work; with every CPU busy, pointer and typing delay stay within one frame of idle
+- [ ] An application that stops responding never stalls the pointer, dragging or any other window; a test hangs one and drags another
+- [ ] The pointer uses the display adapter's own cursor where it has one, so it moves without redrawing the screen
+  - -> XREF: `04-drivers-hardware/TODO-09-hypervisor-abstraction.md` (item: "Hardware cursor: `UPDATE_CURSOR` on cursorq")
+- [ ] Commit: `"wm: desktop responsiveness -- refresh-paced frames, short scheduler holds, foreground priority"`
+
+**Test checkpoint:** With every CPU busy and one application hung, a window drag keeps its frame rate and the pointer stays within one frame of the newest report.
+
+## 10. Smoother Than Windows and Linux, Measured
+
+> **Spawned-by:** root
+
+**Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome)
+
+> **User impact:** The desktop is smoother and more responsive than Windows 11 and Linux, shown by measurement (operator, 2026-12-10).
+
+The target is to beat both on every measure, on the same host with the same CPUs, memory, resolution and no graphics acceleration. A number is recorded where we lose too.
+
+- [ ] One scripted test moves the pointer, drags a window, opens Start, scrolls a long list and types, then records delay and frame spacing
+  - It reports the median, the worst 1% and dropped frames, read from captured display frames, so all three systems are measured the same way
+- [ ] Record Windows 11 (the reference machine of `TODO-17`) and a current Linux desktop, idle and under full CPU load
+- [ ] Impossible OS beats the better of the two on every measure; each one it loses is fixed at its owner or filed there with the number
+- [ ] A change that makes a measure more than 10% worse fails the desktop test run
+- [ ] Repeat on real hardware at 4K, and record what needs graphics acceleration -> XREF: `04-drivers-hardware/TODO-17-gpu-display-drivers.md` §1
+- [ ] Commit: `"wm: smoothness measured against Windows 11 and Linux, with a regression limit"`
+
+**Test checkpoint:** The comparison table is in this section, Impossible OS leads every row or names the owner of the gap, and a deliberate slowdown fails the test run.
 
 ---
 

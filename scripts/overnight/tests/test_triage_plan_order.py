@@ -76,6 +76,55 @@ def test_the_cursor_file_is_kept_while_it_has_a_runnable_section():
         assert e["file_path"] == C, e
 
 
+def test_a_pinned_row_leads_the_cursor_file_but_not_its_owed_review():
+    """The plan's Pinned first line is the operator's build order, so it crosses files: the rest of the cursor's
+    file waits. A built section's review is still finished first."""
+    with tempfile.TemporaryDirectory() as root:
+        cache = corpus(root)
+        ready = st.PlanRows([(C, 1), (A, 1), (A, 2)])
+        ready.pinned = frozenset({(C, 1)})
+        set_cursor(root, A)
+        assert st.next_file(cache, root, ready=ready)[0]["file_path"] == C
+        real, st.owed_reviews = st.owed_reviews, lambda *a: (frozenset({(B, 2)}), [])
+        try:                                           # a pin whose review waits for the reviewer is passed over
+            held = st.PlanRows([(B, 2), (C, 1), (B, 1)])
+            held.pinned = frozenset({(B, 2), (C, 1)})
+            assert st.next_file(cache, root, ready=held)[0]["file_path"] == C
+        finally:
+            st.owed_reviews = real
+        set_cursor(root, B)                            # B 2 is built and owes its review
+        assert st.next_file(cache, root, ready=ready)[0]["file_path"] == B
+
+
+def test_the_planner_lists_pinned_rows_first():
+    """Pins in their own order, ahead of every other row, infrastructure included; one not buildable is passed over."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("todo_plan", HERE.parents[2] / "scripts" / "todo-plan.py")
+    tp = importlib.util.module_from_spec(spec)
+    sys.modules["todo_plan"] = tp
+    spec.loader.exec_module(tp)
+    refs = [f"D0{i} T01 \u00a71" for i in range(5)]
+
+    class FakePlan:
+        lines = [f"> **Pinned first:** `{refs[3]}`, `{refs[4]}`, `{refs[2]}`"]
+        rows = {r: i for i, r in enumerate(refs)}
+
+        def order(self):
+            return list(refs)
+    real, tp.buildable = tp.buildable, lambda s: s != refs[4]
+    try:
+        assert tp.build_order(FakePlan(), {r: r for r in refs}) == [refs[3], refs[2], refs[0], refs[1]]
+    finally:
+        tp.buildable = real
+
+
+def test_plan_ready_carries_the_pins():
+    with tempfile.TemporaryDirectory() as root:
+        write(root, st.PLAN_TOOL, "class R(list):\n    pinned = 1\n\n\ndef ready_rows(root, nodes=None):\n"
+                                  "    return R([('x', 3), ('y', 1)])\n")
+        assert st.plan_ready(root).pinned == {("x", 3)}
+
+
 def test_the_cursor_file_is_left_when_nothing_in_it_can_start():
     with tempfile.TemporaryDirectory() as root:
         cache = corpus(root)

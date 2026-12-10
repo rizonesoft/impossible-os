@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1042 of 2911 sections complete (35%).** 122 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1042 of 2913 sections complete (35%).** 122 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -440,7 +440,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 
 Nothing runs until the machine boots, and a boot defect hides every defect behind it. This phase carries the loader, the boot_info handoff, boot entries and the menu, Secure Boot and TPM measurement, diagnostics, network boot, resume and recovery. Rows that wait on later work (the installer, storage repair) sit in the phase of what they wait on. The phase opens with the higher-half kernel relocation (D02 T33 sections 2 to 7): the kernel image ends within 10 KB of the 0x800000 user base, and those six rows lead every other product row until they are done (operator, 2026-12-06; `todo-plan.py --check` refuses a plan that moves them). Behind them come the first-use rows public testers hit on 2026-12-08 (keyboard input and focus, the terminal, working window buttons, and the demo-image gate that proves them; `todo/answers.md` Q118). Then the Windows 11 desktop's base (operator, 2026-12-09, Q122): the building blocks the UI engines need (theme, render targets, clip and transform state, the core tween engine, accessibility nodes, file associations), the Impossible SDK import, then the UI framework engines (D08 T18 sections 1 to 24) in order.
 
-> **Pinned first:** `D02 T33 §2`, `D02 T33 §3`, `D02 T33 §4`, `D02 T33 §5`, `D02 T33 §6`, `D02 T33 §7`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §8`, `D15 T04 §9`, `D08 T03 §1`, `D08 T01 §1`, `D08 T01 §2`, `D08 T03 §2`, `D08 T04 §1`, `D08 T07 §1`, `D09 T02 §1`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §4`, `D08 T12 §1`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`
+> **Pinned first:** `D02 T33 §2`, `D02 T33 §3`, `D02 T33 §4`, `D02 T33 §5`, `D02 T33 §6`, `D02 T12 §6`, `D02 T33 §20`, `D02 T33 §7`, `D01 T27 §9`, `D10 T07 §5`, `D02 T33 §11`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §8`, `D08 T08 §9`, `D15 T04 §9`, `D08 T03 §1`, `D08 T01 §1`, `D08 T01 §2`, `D08 T03 §2`, `D08 T04 §1`, `D08 T07 §1`, `D09 T02 §1`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §4`, `D08 T12 §1`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D08 T08 §10`
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
@@ -449,7 +449,12 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [/]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path                                           | none       |     7 |
 | [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                                               | none       |     8 |
 | [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |     8 |
+| [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile                                    | none       |    15 |
+| [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                                         | none       |     3 |
 | [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                               | none       |    37 |
+| [ ]  | `D01 T27 §9`  | Stable Ids for Discovered OS Entries                                                              | none       |     4 |
+| [ ]  | `D10 T07 §5`  | Base Relocations                                                                                  | none       |     9 |
+| [ ]  | `D02 T33 §11` | Unpark the Ceiling-Stalled Kernel Queue                                                           | none       |    11 |
 | [ ]  | `D06 T03 §1`  | Modifier Key Tracking                                                                             | none       |     5 |
 | [ ]  | `D06 T03 §2`  | Key Event Struct + Dispatch Pipeline                                                              | none       |     5 |
 | [ ]  | `D06 T03 §3`  | Focus Model and Tab Navigation                                                                    | none       |     6 |
@@ -457,6 +462,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D09 T08 §1`  | Terminal Cell Grid                                                                                | none       |    15 |
 | [ ]  | `D08 T08 §1`  | Minimize / Maximize / Restore                                                                     | none       |    11 |
 | [ ]  | `D08 T08 §8`  | Compositor Performance                                                                            | none       |    13 |
+| [ ]  | `D08 T08 §9`  | Desktop Responsiveness                                                                            | none       |     6 |
 | [ ]  | `D15 T04 §9`  | Demo Image Functional Gate (typed input, no placeholder controls)                                 | none       |     5 |
 | [ ]  | `D08 T03 §1`  | `theme_t` Struct                                                                                  | none       |     5 |
 | [ ]  | `D08 T01 §1`  | Render-Target Allocator, Views, and Cached Layers                                                 | none       |     8 |
@@ -509,6 +515,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D09 T09 §1`  | Core Layout                                                                                       | none       |    12 |
 | [ ]  | `D09 T09 §2`  | Sidebar                                                                                           | none       |     6 |
 | [ ]  | `D09 T09 §3`  | View Modes                                                                                        | none       |     9 |
+| [ ]  | `D08 T08 §10` | Smoother Than Windows and Linux, Measured                                                         | none       |     6 |
 | [x]  | `D01 T01 §1`  | Canonical boot_info Field Ownership Table                                                         | none       |     5 |
 | [x]  | `D01 T01 §2`  | Generated ABI Manifest and Offset Fingerprint                                                     | none       |     5 |
 | [x]  | `D01 T01 §3`  | Full Bootloader/Kernel Mirror Drift Checker                                                       | none       |     7 |
@@ -897,7 +904,6 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D01 T27 §5`  | Secure Boot Enforcement Policy                                                                    | none       |     6 |
 | [x]  | `D01 T27 §6`  | SMBIOS Extended Type Parsing                                                                      | none       |     5 |
 | [/]  | `D01 T27 §7`  | DBX Revocation List Sync                                                                          | none       |    10 |
-| [ ]  | `D01 T27 §9`  | Stable Ids for Discovered OS Entries                                                              | none       |     4 |
 | [x]  | `D01 T28 §1`  | Boot Certification Matrix Schema                                                                  | none       |     5 |
 | [x]  | `D01 T28 §2`  | VM Automation Suite                                                                               | none       |     8 |
 | [ ]  | `D01 T28 §3`  | Storage/Media Boot Suite                                                                          | none       |     7 |
@@ -1142,7 +1148,6 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [ ]  | `D02 T12 §3`  | INT 0x2E Compatibility Path                                                                       | none       |     7 |
 | [x]  | `D02 T12 §4`  | System Service Descriptor Table (SSDT)                                                            | none       |    11 |
 | [x]  | `D02 T12 §5`  | Nt/Zw Naming and Existing Syscall Migration                                                       | none       |    19 |
-| [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile                                    | none       |    15 |
 | [ ]  | `D02 T12 §7`  | NtCreateProcess / NtCreateThread / Process-Thread Lifecycle                                       | none       |    39 |
 | [x]  | `D02 T12 §8`  | Synchronisation Objects + NtWaitForMultipleObjects                                                | none       |    31 |
 | [x]  | `D02 T12 §9`  | Virtual Memory (Alloc, Free, Protect, Lock, Cross-Process)                                        | none       |    17 |
@@ -1472,7 +1477,6 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [/]  | `D02 T33 §8`  | 5-Level Paging (LA57) Support -- Exceeds Win11                                                    | none       |     6 |
 | [x]  | `D02 T33 §9`  | VMM Walker Conversion -- Route Every Deref Through the HHDM Helper                                | none       |    14 |
 | [x]  | `D02 T33 §10` | Tactical BSS Headroom -- Large Static Pools to Dynamic Allocation                                 | none       |     7 |
-| [ ]  | `D02 T33 §11` | Unpark the Ceiling-Stalled Kernel Queue                                                           | none       |    11 |
 | [x]  | `D02 T33 §12` | Second Tactical BSS Reclamation Pass                                                              | none       |     7 |
 | [x]  | `D02 T33 §13` | Third Tactical Reclamation Pass -- the Trigger Section 12 Named Has Fired                         | none       |     8 |
 | [x]  | `D02 T33 §14` | Fourth Tactical Reclamation Pass -- Reclaim the Test-Only Statics                                 | none       |     8 |
@@ -1481,7 +1485,6 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [x]  | `D02 T33 §17` | Sixth Tactical Reclamation Pass -- the Shared Test `boot_info` Off `.bss`                         | none       |     4 |
 | [x]  | `D02 T33 §18` | Seventh Tactical Reclamation Pass -- the Test Suite Table Off the Image                           | none       |     4 |
 | [ ]  | `D02 T33 §19` | Page-Table Entries and CR3 as Distinct Types -- a Raw Cast Fails to Compile                       | none       |     6 |
-| [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                                         | none       |     3 |
 | [ ]  | `D02 T34 §1`  | Mark Expected Test-Path Log Output at Emission                                                    | none       |     5 |
 | [ ]  | `D02 T34 §2`  | Log-Cleanliness Gate in the Kernel Test Runner                                                    | none       |     4 |
 | [/]  | `D02 T34 §3`  | Smoke Test Fails on Any `[FAIL]` in Its Own Log                                                   | none       |     4 |
@@ -2148,7 +2151,6 @@ The network stack needs drivers and the kernel's I/O model but nothing from the 
 | [ ]  | `D07 T06 §9`  | `ws2_32.dll` Winsock Stubs                                  | none  |    14 |
 | [x]  | `D10 T07 §3`  | PE Header Structures                                        | none  |     7 |
 | [x]  | `D10 T07 §4`  | PE Loader Core                                              | none  |    55 |
-| [ ]  | `D10 T07 §5`  | Base Relocations                                            | none  |     9 |
 | [ ]  | `D10 T07 §6`  | Import Resolution                                           | none  |     8 |
 | [ ]  | `D10 T07 §7`  | PE Execution                                                | none  |    11 |
 | [ ]  | `D10 T07 §1`  | Fix Ring-3 User-Mode Execution                              | none  |     8 |

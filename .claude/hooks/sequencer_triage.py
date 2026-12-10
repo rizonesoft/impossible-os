@@ -37,8 +37,9 @@ File class = DONE if every section is DONE; else NEEDS_WORK.
 Which file and section come next follows the implementation plan
 (scripts/todo-plan.py, todo/implementation-plan.md). A NEEDS_WORK section is
 RUNNABLE when it has shipped and owes only its review, or when the plan says it
-can be built now (every section it depends on is done). `--next` keeps the
-run's cursor file while that file has a runnable section, so the run finishes a
+can be built now (every section it depends on is done). `--next` opens the
+first pinned row that can be built (the plan's Pinned first line), across files,
+once the cursor file owes no review; with none, it keeps the run's cursor file while that file has a runnable section, so the run finishes a
 file before it moves; then it opens the owner of the first plan row that can be
 built. `--classify` marks every other NEEDS_WORK section `waiting`, and the
 packet builder skips those while anything else can start; when every open
@@ -453,6 +454,11 @@ PLAN_TOOL = os.path.join("scripts", "todo-plan.py")
 RUN_STATE = os.path.join(".claude", "state", "sequencer-run.json")
 
 
+class PlanRows(list):
+    """`plan_ready`'s answer; `pinned` holds the rows on the plan's Pinned first line."""
+    pinned = frozenset()
+
+
 def plan_ready(root, cache=None):
     """List of (file, section) the implementation plan says can be built now,
     in plan order, or None when the plan cannot answer (the caller then treats
@@ -478,8 +484,10 @@ def plan_ready(root, cache=None):
         return None
     if not isinstance(rows, list):
         return None
-    return [(f, n) for f, n in (r for r in rows if isinstance(r, (list, tuple)) and len(r) == 2)
-            if isinstance(f, str) and isinstance(n, int)]
+    out = PlanRows((f, n) for f, n in (r for r in rows if isinstance(r, (list, tuple)) and len(r) == 2)
+                   if isinstance(f, str) and isinstance(n, int))
+    out.pinned = frozenset(tuple(r) for r in rows[:getattr(rows, "pinned", 0)])
+    return out
 
 
 def _fresh_nodes(root):
@@ -774,8 +782,9 @@ def pick_next(cache, root, ready="unset", want_ready=False, reserved=None, block
     """The next file to work, else (None, BLOCKED) when only recoverable-deferred
     files remain, else (None, None) at true DONE. Returns (entry, class, waiting).
 
-    Order: the live cursor file while it has a runnable section; then the owner
-    of the first plan row that can be built; then the first file in traversal
+    Order: the live cursor file while it owes a review; then the owner of the first
+    pinned row that can be built (the plan's Pinned first line, in its order); then
+    the live cursor file while it has a runnable section; then the owner of the first plan row that can be built; then the first file in traversal
     order that has a runnable section (a shipped section owing review can sit
     outside the plan's buildable rows when its own dependencies are open); then
     the first NEEDS_WORK file, with `waiting` true because nothing in it can
@@ -833,7 +842,14 @@ def pick_next(cache, root, ready="unset", want_ready=False, reserved=None, block
         res = (needs[order[0]][0], NEEDS_WORK, False)
     else:
         cur = _cursor_file(root)
-        candidates = ([cur] if cur in needs else []) + [f for f, _n in ready if f in needs] + order
+        here = [cur] if cur in needs else []
+        # A built section awaiting its review is finished before anything else; then the pinned rows lead, across files.
+        owing = [f for f in here if any(c == NEEDS_WORK and (f, n) not in blocked and s.get("n") == n
+                                        and (s.get("status") or "").strip() == "x"
+                                        for n, c in needs[f][1] for s in needs[f][0].get("sections") or [])]
+        lead = [f for f, n in ready if (f, n) in getattr(ready, "pinned", ())
+                and f in needs and n in runnable_sections(*needs[f], ready, blocked)]
+        candidates = owing + lead + here + [f for f, _n in ready if f in needs] + order
         res = next(((needs[f][0], NEEDS_WORK, False) for f in candidates
                     if runnable_sections(*needs[f], ready, blocked)),
                    (needs[order[0]][0], NEEDS_WORK, True))
