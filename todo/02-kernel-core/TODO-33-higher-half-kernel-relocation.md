@@ -1778,6 +1778,10 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - P3, plan pass at `65da49139`, `src/kernel/test/test_irq_timer.c:399-403`
   - Recommendation: Synchronize the handler with an observable retirement or drain phase before it attempts registration. Use a bounded timeout that fails the test if that phase is never reached, and verify that removing the drain makes the regression fail.
 
+- [x] The defect round at `b6a58b40f`: a disk resized while it is being set up
+  - Fixed: its size is read again once it is registered.
+  - Declined: a test of the capacity read, whose two outcomes are one return value.
+
 - [x] The defect round at `abf2b27bd`: an interrupt no CPU takes during an async probe, and a disk resized to nothing
   - Fixed: MSI and MSI-X go to the boot CPU (VirtIO, xHCI and AHCI), and a size of zero is told from a failed read.
   - Declined: an unfenced disk in an async probe stops that CPU and not the machine. The CPU keeps the memory it was lent, so nothing is handed back.

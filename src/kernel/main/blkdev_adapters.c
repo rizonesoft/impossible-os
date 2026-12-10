@@ -15,6 +15,7 @@
 #include "kernel/drivers/usb_msc.h"
 #include "kernel/drivers/nvme.h"
 #include "kernel/drivers/blkdev.h"
+#include "kernel/sched/spinlock.h"
 #include "kernel/klog.h"
 #include "kernel/boot_init.h"
 #include "kernel/fs/vfs.h"
@@ -335,6 +336,8 @@ void blkdev_register_all(uint32_t unsafe_mask)
 
     /* VirtIO-blk */
     if (!(unsafe_mask & BLKDEV_UNSAFE_VIRTIO) && virtio_blk_present()) {
+        uint64_t flags;
+
         bd = (struct blkdev){0};
         bd.name[0]='v'; bd.name[1]='i'; bd.name[2]='r';
         bd.name[3]='t'; bd.name[4]='i'; bd.name[5]='o';
@@ -350,6 +353,12 @@ void blkdev_register_all(uint32_t unsafe_mask)
         }
         bd.driver_data  = (void *)0;
         blkdev_register(&bd);
+
+        /* Its size may have changed before there was a disk to tell of it. */
+        flags = local_irq_save();
+        virtio_blk_handle_config_change();
+        blkdev_update_capacity("virtio0", virtio_blk_block_count());
+        local_irq_restore(flags);
     }
 
     /* AHCI / SATA drives */
