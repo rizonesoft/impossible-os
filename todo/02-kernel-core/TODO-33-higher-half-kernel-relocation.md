@@ -1597,6 +1597,15 @@ Section 5 takes the low identity map away, so `NtAllocateVirtualMemory` can no l
 
 > **Test runner:** `bash scripts/test.sh SUITE=mm` (the `UserVm:` suites), `bash scripts/test-smoke-matrix.sh`
 
+- [x] An exec timeout permanently loses the old image's committed frames
+  - Fixed: the pages are put back, the process ends, and the root's teardown frees them once no thread runs in it (`test_uvm_lifecycle`).
+  - P2, plan pass at `878248f1a`, `src/kernel/mm/user_vm.c:505-511`
+  - Recommendation: Keep ownership of the retired frames across root teardown and reclaim them after a later confirmed invalidation. Add an exec-timeout regression that verifies the frames remain unavailable before confirmation and return to the allocator after recovery.
+- [x] Protect rollback discards its own shootdown result
+  - Fixed: a second timeout is logged. User threads run on the first processor only, and its own flush precedes any timeout.
+  - P3, plan pass at `878248f1a`, `src/kernel/mm/user_vm.c:472-476`
+  - Recommendation: Make rollback confirmation explicit. Before enabling concurrent user execution on APs, prevent an unconfirmed CPU from resuming the affected root until it has invalidated the temporary translation.
+
 ---
 
 ## OS Comparison

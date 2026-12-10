@@ -9,7 +9,6 @@
  *   0                              reserved
  *   PRESENT|USER|PAGE_OWNED+frame  committed
  *   PAGE_OWNED+frame               committed, PAGE_NOACCESS
- *   PAGE_OWNED|VM_GOING+frame      being freed: no CPU may still map the frame
  *
  * Every function takes the root's physical address; 0 and the kernel root are
  * refused (USER_VM_RANGE). Thread context only: they take a mutex.

@@ -37,9 +37,6 @@ struct interrupt_frame;         /* fwd decl -- #PF triage builder takes the live
  * pages don't leak when the process exits. Shared pages
  * (PAGE_OWNED=0) are left alone. */
 #define VMM_FLAG_PAGE_OWNED (1ULL << 10)
-/* Bits of a USER_VM_BASE..USER_VM_LIMIT leaf (user_vm.c). Bit 11 is read only
- * in a non-present leaf: its frame waits for a shootdown before it is freed. */
-#define VMM_FLAG_VM_GOING   (1ULL << 11)
 #define VMM_FLAG_NX         (1ULL << 63)  /* No-Execute */
 
 /* Protection Key (PKU): 4-bit key in PTE bits 62:59.

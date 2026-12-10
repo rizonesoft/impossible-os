@@ -2693,11 +2693,8 @@ void vmm_destroy_user_pml4(uintptr_t pml4_phys)
                         for (j = 0; j < PT_ENTRIES; j++) {
                             /* A private page stays this root's while it is
                              * inaccessible (PAGE_NOACCESS, user_vm.c); bit 10
-                             * of a swap marker is its slot number. One whose
-                             * release no CPU confirmed may still be written
-                             * through an old translation: it is never freed. */
-                            if ((pt[j] & VMM_FLAG_PAGE_OWNED) && !SWAP_IS_SWAPPED(pt[j]) &&
-                                (pt[j] & (VMM_FLAG_PRESENT | VMM_FLAG_VM_GOING)) != VMM_FLAG_VM_GOING) {
+                             * of a swap marker is its slot number. */
+                            if ((pt[j] & VMM_FLAG_PAGE_OWNED) && !SWAP_IS_SWAPPED(pt[j])) {
                                 uintptr_t pg_phys = pt[j] & PTE_ADDR_MASK;
                                 if (pg_phys)
                                     pmm_free_frame(pg_phys);

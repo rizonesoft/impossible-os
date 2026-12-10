@@ -222,8 +222,7 @@ static pte_t vm_read(uintptr_t root, uintptr_t va)
 /* A committed page's leaf; any other leaf in an allocation is a reserved page. */
 static int vm_is_committed(pte_t l)
 {
-    return (l & VMM_FLAG_PAGE_OWNED) && (l & PTE_ADDR_MASK) &&
-           ((l & VMM_FLAG_PRESENT) || !(l & VMM_FLAG_VM_GOING));
+    return (l & VMM_FLAG_PAGE_OWNED) && (l & PTE_ADDR_MASK);
 }
 
 static uint64_t vm_prot_bits(uint64_t prot)
@@ -473,14 +472,14 @@ static void vm_restore(uintptr_t root, uintptr_t start, uintptr_t end)
                 __atomic_store_n(l, vm_leaf_restored(*l), __ATOMIC_RELEASE);
         }
     }
-    (void)tlb_shootdown(start, (uint32_t)((end - start) / VMM_PAGE_SIZE));
+    if (tlb_shootdown(start, (uint32_t)((end - start) / VMM_PAGE_SIZE)) != 0)
+        klog(LOG_ERROR, "vmm", "user_vm: undo at 0x%x not acknowledged", (uint64_t)start);
 }
 
 /* Take the frames of [start, end), all of it this process's own, back, once
  * every CPU has dropped the translations. When one does not, every page stays
- * as it was; a process that is ending (`last`) keeps its leaves VM_GOING, and
- * the frames are never used again. Mutex held. */
-static int vm_retire(uintptr_t root, uintptr_t start, uintptr_t end, int last)
+ * as it was. Mutex held. */
+static int vm_retire(uintptr_t root, uintptr_t start, uintptr_t end)
 {
     uintptr_t va, frame;
     pte_t *l;
@@ -498,7 +497,7 @@ static int vm_retire(uintptr_t root, uintptr_t start, uintptr_t end, int last)
             if (!(*l & VMM_FLAG_PAGE_OWNED))
                 continue;
             going = 1;
-            __atomic_store_n(l, vm_leaf_changed(*l, VMM_FLAG_VM_GOING), __ATOMIC_RELEASE);
+            __atomic_store_n(l, vm_leaf_changed(*l, 0), __ATOMIC_RELEASE);
         }
     }
     if (!going)
@@ -506,8 +505,7 @@ static int vm_retire(uintptr_t root, uintptr_t start, uintptr_t end, int last)
     if (tlb_shootdown(start, (uint32_t)((end - start) / VMM_PAGE_SIZE)) != 0) {
         klog(LOG_ERROR, "vmm", "user_vm: flush of 0x%x not acknowledged -- its frames are kept",
              (uint64_t)start);
-        if (!last)
-            vm_restore(root, start, end);
+        vm_restore(root, start, end);
         return USER_VM_STALE;
     }
     for (va = start; va < end;) {
@@ -542,7 +540,7 @@ int user_vm_decommit(uintptr_t root, uintptr_t base, uint64_t pages)
         return USER_VM_NOT_OWNED;
     end = base + pages * VMM_PAGE_SIZE;
     mutex_lock(&s->lock);
-    rc = vm_region(s, base, end) ? vm_retire(root, base, end, 0) : USER_VM_NOT_OWNED;
+    rc = vm_region(s, base, end) ? vm_retire(root, base, end) : USER_VM_NOT_OWNED;
     mutex_unlock(&s->lock);
     return rc;
 }
@@ -570,7 +568,7 @@ int user_vm_release(uintptr_t root, uintptr_t base, uint64_t *pages)
         rc = r->base < base && end < r->end ? vm_room(s) : USER_VM_OK;
     }
     if (rc == USER_VM_OK)
-        rc = vm_retire(root, base, end, 0);
+        rc = vm_retire(root, base, end);
     if (rc == USER_VM_OK) {
         vm_cut(s, base, end);
         *pages = (end - base) / VMM_PAGE_SIZE;
@@ -765,7 +763,7 @@ int user_vm_release_all(uintptr_t root)
     /* One flush for all of it: in this root every owned page of the range is
      * an allocation's. */
     if (s->count)
-        rc = vm_retire(root, s->r[0].base, s->r[s->count - 1u].end, 1);
+        rc = vm_retire(root, s->r[0].base, s->r[s->count - 1u].end);
     if (rc == USER_VM_OK) {
         s->count = 0;
         s->low = USER_VM_BASE;

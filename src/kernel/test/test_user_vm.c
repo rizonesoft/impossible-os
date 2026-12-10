@@ -132,8 +132,17 @@ static void test_uvm_lifecycle(void)
     TEST_ASSERT(child && uvm_fork(r, child) == USER_VM_OK, "and a fork after it");
     TEST_ASSERT(child && uvm_word(child, at + VMM_PAGE_SIZE) && *uvm_word(child, at + VMM_PAGE_SIZE) == 0x5Au,
                 "has the page");
-    if (child)
+    if (child) {
+        /* Exec is refused the same way; its process ends and the root's
+         * teardown, with no thread left in it, frees every frame. */
+        uint64_t before = pmm_get_free_frames();
+
+        tlb_test_fail_next();
+        TEST_ASSERT_EQ(user_vm_release_all(child), USER_VM_STALE, "an exec no CPU confirms");
+        TEST_ASSERT(uvm_word(child, at + VMM_PAGE_SIZE) != (uint64_t *)0, "leaves its pages to the teardown");
         vmm_destroy_user_pml4(child);
+        TEST_ASSERT(pmm_get_free_frames() >= before + 2u, "which frees them");
+    }
 
     TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 1, 0, &old), USER_VM_OK, "no access");
     TEST_ASSERT_EQ(old, (uint64_t)UVM_RW, "was read-write");

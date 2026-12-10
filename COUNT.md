@@ -15,8 +15,8 @@
 
 |                       |   Files |      Lines |
 | --------------------- | ------: | ---------: |
-| **C sources** (`.c`)  |     526 |     437100 |
-| **Headers** (`.h`)    |     380 |      90581 |
+| **C sources** (`.c`)  |     526 |     437104 |
+| **Headers** (`.h`)    |     380 |      90577 |
 | **Assembly** (`.asm`) |      12 |       1595 |
 | **Subtotal**          | **918** | **529276** |
 
@@ -46,23 +46,23 @@
 
 |                             |   Files |      Lines |
 | --------------------------- | ------: | ---------: |
-| **Markdown** (`.md`)        |     729 |     179247 |
+| **Markdown** (`.md`)        |     729 |     179256 |
 | **JSON** (`.json`)          |      94 |      31846 |
 | **YAML** (`.yml`/`.yaml`)   |      18 |       2480 |
 | **HTML** (`.html`)          |      22 |       3545 |
 | **CSS** (`.css`)            |       1 |        491 |
 | **Config** (`.cfg`/`.conf`) |       2 |        113 |
-| **Subtotal**                | **866** | **217722** |
+| **Subtotal**                | **866** | **217731** |
 
 ## Grand Total
 
 |                                                      |    Files |       Lines |
 | ---------------------------------------------------- | -------: | ----------: |
 | **Core code + tooling**                              | **1677** |  **916760** |
-| **Supporting text + metadata**                       |  **866** |  **217722** |
-| **Written here**                                     | **2543** | **1134482** |
+| **Supporting text + metadata**                       |  **866** |  **217731** |
+| **Written here**                                     | **2543** | **1134491** |
 | **Vendored ([third-party](src/libs/PROVENANCE.md))** |      615 |      490511 |
-| **All lines in tree**                                | **3158** | **1624993** |
+| **All lines in tree**                                | **3158** | **1625002** |
 
 > Binary assets such as fonts, images, certificates, EFI blobs, and cursor resources are not line-counted.
 
@@ -77,7 +77,7 @@
 
 |                       |         Linux |     Windows |        Impossible OS |
 | --------------------- | ------------: | ----------: | -------------------: |
-| **All lines in tree** |   ~28,000,000 | ~50,000,000 |            1,624,993 |
+| **All lines in tree** |   ~28,000,000 | ~50,000,000 |            1,625,002 |
 | **Developers**        | ~1,000 active | ~5,000 peak |                    1 |
 | **Time span**         |      33 years |    40 years | 9 month(s), 8 day(s) |
 
@@ -88,4 +88,4 @@
 
 ---
 
-*Last updated: 2026-12-10 17:02 · commit `b288aef2b`*
+*Last updated: 2026-12-10 17:11 · commit `6b8824be1`*
