@@ -63,7 +63,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 💎  |   3   | Linker VMA/LMA split + higher-half jump (one unit)                                                                | §1, §2, §9          |  [x]   |
 | 💎  |   4   | Descriptor tables + per-CPU at high addresses + AP path                                                           | §3                  |  [x]   |
 | 💎  |  23   | Private process memory and its NT calls (split from §5)                                                           | §4                  |  [x]   |
-| 💎  |   5   | `boot_info` / framebuffer handoff + identity teardown                                                             | §3, §23, D01 T01 §8 |  [/]   |
+| 💎  |   5   | `boot_info` / framebuffer handoff + identity teardown                                                             | §3, §23, D01 T01 §8 |  [x]   |
 | 💎  |   6   | Per-process PML4: kernel high shared, user low private                                                            | §3, D01 T10 §8      |  [/]   |
 | 💎  |   7   | Retire `0x800000` USER_BASE ceiling + BSS guard                                                                   | §6                  |  [ ]   |
 | ⭐  |   8   | 5-level paging (LA57) support -- exceeds Win11                                                                    | §1, §3              |  [/]   |
@@ -717,6 +717,9 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
   - Filed in section 22.
   - P3, reconciliation pass at `2b2c5bf5f`, `src/kernel/test/test_tpm_event_log.c:216-231`
   - Recommendation: Exercise the reader while identity translation is live with a low span that begins in loader RAM and ends outside eligible backing. Assert rejection before any parse or dereference.
+
+> **Verified:** 2026-12-10 | commit `3932028b9` | all items [x] | build OK | smoke PASS (TCG and KVM boot matrix, 50/50 legs, 737 s); suite 41180 kernel + 17 user-mode PASS
+> **Quality reviewed:** 2026-12-10 | Astra: rounds to `a56ea7fdb`, where the spiral stop filed the rest in [§22](#22-review-follow-up-bootloader--boot_info--framebuffer-high-handoff); at `3932028b9` performance none, reconciliation complete | every P1 and P2 of this section fixed, or declined with its reason in the items above | limits: the TPM log paths ran only in unit tests (no `swtpm` on the host), and bare metal is the deferred sign-off
 
 ---
 
