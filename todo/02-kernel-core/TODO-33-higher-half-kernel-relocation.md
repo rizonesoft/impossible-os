@@ -1307,6 +1307,12 @@ Section 4 (Descriptor Tables + Per-CPU at High Addresses + AP Path) stopped its 
   - Fixed in `7944d1fa2`: an acknowledged round frees every table it covers; the cap and the second list are gone.
 - [x] Measure the TSC when the loader could not, instead of booting on one CPU
   - `lapic_measure_tsc_hz` times it against the calibrated LAPIC timer. With the loader's rate forced to 0 a 2-CPU boot measured 3.92 GHz (the loader says 3.93) and brought both CPUs online (KVM). QEMU TCG keeps the PIT and never calibrates the LAPIC timer, so the same control boots there on the BSP alone and says why.
+- [ ] Time the TSC correctly when the host stops the CPU during the measurement
+  - P2, performance pass at `b7caa34bb`, `lapic_measure_tsc_hz`: losing the vCPU for one whole 10 ms timer period between two reads makes the TSC look up to three times too fast, so waits run up to three times too long. Only on a machine whose loader measured nothing.
+  - Done when the rate is the lowest of several samples (a lost period can only raise one), and a test feeds a sample with a lost period.
+- [ ] Log an unstarted CPU once, after the startup windows
+  - P2, performance pass at `b7caa34bb`, `smp_resolve_ap`: each CPU that never claimed its record logs a warning inside the response window, then again in the final report. At 9600 baud the first costs about 68 ms per CPU.
+  - Done when the final report is the only line, and it still says whether the CPU claimed its record.
 
 ---
 
