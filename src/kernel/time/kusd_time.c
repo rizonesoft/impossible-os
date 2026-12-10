@@ -86,10 +86,18 @@ static void kusd_populate_processor_features(volatile uint8_t *pf)
 
 /* ---- Init ---------------------------------------------------------------- */
 
+int kusd_map(uintptr_t root)
+{
+    if (!g_kusd)
+        return 0;
+    return vmm_map_user_leaf(root, KUSD_USER_VA,
+                             mm_hhdm_to_phys((const void *)(uintptr_t)g_kusd),
+                             VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_NX);
+}
+
 void kusd_init(void)
 {
     uintptr_t phys;
-    int ret;
 
     /* Allocate one physical frame */
     phys = pmm_alloc_frame();
@@ -100,16 +108,6 @@ void kusd_init(void)
 
     /* Zero the frame through the direct map */
     memset((void *)mm_phys_to_hhdm(phys), 0, 4096);
-
-    /* Map at fixed user VA: read-only for user mode, NX */
-    ret = vmm_map_page(KUSD_USER_VA, phys,
-                       VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_NX);
-    if (ret != 0) {
-        klog(LOG_ERROR, "kusd", "Failed to map KUSD at user VA 0x%X",
-             (uint64_t)KUSD_USER_VA);
-        pmm_free_frame(phys);
-        return;
-    }
 
     /* Kernel alias: the frame's direct-map address */
     g_kusd = (volatile KUSER_SHARED_DATA *)mm_phys_to_hhdm(phys);

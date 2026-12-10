@@ -98,18 +98,16 @@ test_win32.exe
 # 2026-04-22). Three-format coverage runs here as a unit so a
 # kernel regression in any loader surfaces on the same boot.
 test_loader_elf.exe
-# test_loader_pe.exe execs its own file, whose span it holds: SYS_EXEC refuses the
-# collision before it changes the caller, and pe_load logs it.
-test_loader_pe.exe expects_klog=pe:range%200x140000000%2B0x3000%20collides
+test_loader_pe.exe
 test_loader_eif.exe
-# Forks one child per kmalloc-backed exec site probe (2), one disarmed
+# Forks one child per exec site probe (2), one disarmed
 # control fork for the fork-PML4 site probe (1), plus itself. The fork that
 # the PML4 site REFUSES consumes no slot, because task_fork now fails closed
 # before num_tasks++ publishes the child. PIDs are allocated monotonically
 # and task_cleanup does not return slots, so the budget must name all four or
 # the launcher's TASK_MAX pre-flight undercounts and a later stress test
 # fails without the capacity warning.
-test_faultinject.exe expects_tasks=4 expects_klog=sched:task_exec:%20OOM%20allocating%20argv%20address%20table expects_klog=sched:task_exec:%20OOM%20allocating%20private-frame%20table expects_klog=sched:task_fork:%20per-process%20PML4%20allocation%20failed
+test_faultinject.exe expects_tasks=4 expects_klog=sched:task_exec:%20OOM%20allocating%20argv%20address%20table expects_klog=sched:task_exec:%20no%20memory%20for%20the%20new%20address%20space expects_klog=sched:task_fork:%20cannot%20copy%20PID
 
 # §8 stress + perf phase -- run after all correctness passes.
 test_stress_libc.exe

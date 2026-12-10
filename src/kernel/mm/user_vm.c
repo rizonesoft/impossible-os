@@ -67,6 +67,10 @@ static struct vm_space *vm_space_get(uintptr_t root)
     if (!made)
         return (struct vm_space *)0;
     made->root = root & PTE_ADDR_MASK;
+    if (vmm_make_user_pd(made->root, USER_VM_BASE) != 0) {
+        kfree(made);
+        return (struct vm_space *)0;
+    }
     made->low = USER_VM_BASE;
     mutex_init(&made->lock, "user_vm");
     spin_lock_irqsave(&s_vm_lock, &rflags);
@@ -190,15 +194,20 @@ static int vm_range_ok(uintptr_t root, uintptr_t va, uint64_t pages)
            pages != 0 && pages <= (USER_VM_LIMIT - va) / VMM_PAGE_SIZE;
 }
 
-/* The root's page-directory slot for va: the root's own directory, since the
- * range lies in the first GiB (vmm_create_user_pml4). */
+/* The root's page-directory slot for va, NULL before the directory is made.
+ * The range lies in one GiB, so vm_space_get() makes the one it needs: what
+ * works on a space does not ask. */
 static pte_t *vm_pd_slot(uintptr_t root, uintptr_t va)
 {
     const pte_t *pml4 = pt_walk(root & PTE_ADDR_MASK);
-    const pte_t *pdpt = pt_walk(pml4[0] & PTE_ADDR_MASK);
-    pte_t *pd = pt_walk(pdpt[0] & PTE_ADDR_MASK);
+    const pte_t *pdpt;
 
-    return &pd[(va >> 21) & 511u];
+    if (!(pml4[0] & VMM_FLAG_PRESENT))
+        return (pte_t *)0;
+    pdpt = pt_walk(pml4[0] & PTE_ADDR_MASK);
+    if (!(pdpt[0] & VMM_FLAG_PRESENT))
+        return (pte_t *)0;
+    return pt_walk(pdpt[0] & PTE_ADDR_MASK) + ((va >> 21) & 511u);
 }
 
 static int vm_pd_owned(pte_t pde)
@@ -210,7 +219,8 @@ static int vm_pd_owned(pte_t pde)
 /* The leaf of va, or NULL when its page table is absent or not this root's. */
 static pte_t *vm_leaf(uintptr_t root, uintptr_t va)
 {
-    pte_t pde = *vm_pd_slot(root, va);
+    const pte_t *slot = vm_pd_slot(root, va);
+    pte_t pde = slot ? *slot : 0;
 
     return vm_pd_owned(pde) ? pt_walk(pde & PTE_ADDR_MASK) + ((va >> 12) & 511u) : (pte_t *)0;
 }
@@ -792,29 +802,5 @@ int user_vm_fork(const struct vm_space *from, uintptr_t dst)
     to->low = from->low;
     for (uint32_t i = 0; i < to->count && rc == USER_VM_OK; i++)
         rc = vm_fork_pages(from->root, dst, to->r[i].base, to->r[i].end);
-    return rc;
-}
-
-int user_vm_release_all(uintptr_t root)
-{
-    struct vm_space *s = vm_space_find(root);
-    int rc = USER_VM_OK;
-
-    if (!s)
-        return USER_VM_OK;    /* it never held any */
-    mutex_lock(&s->lock);
-    /* One flush for all of it: in this root every owned page of the range is
-     * an allocation's. */
-    if (s->count)
-        rc = vm_retire(root, s->r[0].base, s->r[s->count - 1u].end);
-    if (rc == USER_VM_OK) {
-        if (s->r)
-            pmm_free_run(s->r, s->frames);
-        s->r = (struct vm_region *)0;
-        s->frames = 0;
-        s->count = 0;
-        s->low = USER_VM_BASE;
-    }
-    mutex_unlock(&s->lock);
     return rc;
 }

@@ -23,19 +23,12 @@ struct interrupt_frame;         /* fwd decl -- #PF triage builder takes the live
 #define VMM_FLAG_DIRTY      (1ULL << 6)
 #define VMM_FLAG_HUGE       (1ULL << 7)   /* 2 MiB page (PD level) */
 #define VMM_FLAG_GLOBAL     (1ULL << 8)
-/* OS-available bit 9 (AVL). Tags PD entries whose PT frame was allocated
- * by vmm_create_user_pml4 / vmm_set_user_page / vmm_map_user_page on
- * BEHALF of a per-process PML4. vmm_destroy_user_pml4 only frees PT
- * frames whose PD entry carries this flag, so PD entries cloned as-is
- * from kernel_pml4 (which may reference kernel-allocated PTs -- e.g.
- * heap guard pages) are NOT freed from under the kernel. */
+/* OS-available bit 9: a page table user_vm.c made for a process's private
+ * memory, so a table something else put in that range is told apart. */
 #define VMM_FLAG_PT_OWNED   (1ULL << 9)
-/* OS-available bit 10 (AVL). Tags PTEs whose physical frame was allocated
- * as a PER-PROCESS private page (not the kernel identity map). Set by
- * vmm_remap_user_page on fork+exec isolation. vmm_destroy_user_pml4 walks
- * every owned PT and frees any PTE carrying this flag, so private user
- * pages don't leak when the process exits. Shared pages
- * (PAGE_OWNED=0) are left alone. */
+/* OS-available bit 10: the process's own frame. It is freed with the root and
+ * copied by a fork; a page without it (a section view, KUSER_SHARED_DATA) is
+ * neither. */
 #define VMM_FLAG_PAGE_OWNED (1ULL << 10)
 #define VMM_FLAG_NX         (1ULL << 63)  /* No-Execute */
 
@@ -107,9 +100,6 @@ void     vmm_map_fail_next(void);
 /* The next failed-round rollback of vmm_install_stack_guard() fails its leaf
  * rewrite (that rollback holds a spinlock, so vmm_map_fail_next() is inert). */
 void     vmm_test_stack_guard_restore_fail_next(void);
-/* 1 when `pml4_phys` owns the page directory it walks for `virt`, 0 when the
- * directory is the kernel's (shared by value), -1 when nothing maps there. */
-int      vmm_test_root_owns_pd(uintptr_t pml4_phys, uintptr_t virt);
 uint64_t vmm_map_fail_injections_triggered(void);
 void     vmm_map_fail_task_filter_set(uint32_t task_pid);
 void     vmm_map_fail_task_filter_clear(void);
@@ -118,15 +108,19 @@ void     vmm_map_fail_max_injections_clear(void);
 uint32_t vmm_map_fail_fired_counter(void);
 #endif /* KERNEL_TESTS */
 
-/* Map a single 4 KiB page: virtual address → physical address with flags */
+/* Map a single 4 KiB page: virtual address to physical address with flags. A
+ * user address (below MM_USER_END) is mapped in the root this CPU runs on, as
+ * in every function here that takes no root; any other in the kernel's upper
+ * half, which every root shares. -1: no memory for a table, a huge page in the
+ * way, VMM_FLAG_USER in the kernel half, or a kernel address outside the
+ * windows vmm_init() made. The leaf's old frame, if any, is the caller's. */
 int vmm_map_page(uintptr_t virt, uintptr_t phys, uint64_t flags);
 
 /* Unmap a single 4 KiB page. If free_frame is non-zero, returns the frame to PMM */
 void vmm_unmap_page(uintptr_t virt, int free_frame);
 
-/* Reclaim any now-empty intermediate page tables (PT -> PD -> PDPT) covering
- * `virt` above the low 4 GiB identity map, also clearing matching mirrored
- * top-level slots in the active user CR3 if one is loaded. */
+/* Free the page tables above `virt` that are empty now. Nothing below 4 GiB or
+ * in the kernel half. */
 void vmm_reclaim_empty_tables(uintptr_t virt);
 
 /* Get the physical address mapped to a virtual address. Returns 0 if not mapped */
@@ -142,82 +136,44 @@ int vmm_page_writable(uintptr_t virt);
 /* Flush a single TLB entry */
 void vmm_flush_tlb(uintptr_t virt);
 
-/* Mirror a newly-populated kernel_pml4 PML4/PDPT slot for `virt` into the
- * currently-active CR3 (no-op when running on kernel_cr3 or below 1 GiB).
- * Used when kernel code maps high user VAs (e.g. PE images at >= 0x140000000)
- * while a per-process CR3 is active so immediate reads/execution do not fault
- * on a stale top-level slot. */
-void vmm_sync_kernel_slot(uintptr_t virt);
-
 /* Flush the entire TLB by reloading CR3 */
 void vmm_flush_tlb_all(void);
 
-/* Create a per-process PML4 cloned from the kernel.  The user ELF region
- * (0x800000–0x9FFFFF) is split from a 2 MiB huge page into 4 KiB pages
- * so individual pages can have the User bit set.  Returns physical address
- * of the new PML4, or 0 on failure. */
+/* A process's page-table root: the kernel's upper half, shared and for ring 0
+ * only, and an empty lower half. Returns its physical address, or 0. */
 uintptr_t vmm_create_user_pml4(void);
 
-/* Set User bit on a specific 4 KiB page in a per-process PML4.
- * Auto-splits 2 MiB huge pages on demand and propagates User bit
- * at all 4 levels (PML4, PDPT, PD, PT).  Works for ANY address.  A table
- * a user root shares with the kernel is copied into the root first.
- * Returns 0, or -1 when a split or that copy could not get a frame: the
- * page is then NOT user-accessible, and a caller that needs it must fail. */
-int vmm_set_user_page(uintptr_t pml4_phys, uintptr_t virt);
-/* Sparse range walker: sets VMM_FLAG_USER on present 4 KiB leaves in
- * [start, start + size), skipping absent PML4/PDPT/PD subtrees in O(1).
- * Returns 0, or -1 on a bad range or when a page could not be granted. */
-int vmm_set_user_range(uintptr_t pml4_phys, uintptr_t start, uint64_t size);
-/* Sparse collision probe over kernel_pml4 [start, start + size): returns 1 if
- * any huge entry or nonzero leaf PTE (present, PAGE_NOACCESS, or swapped) is
- * found (writing its VA to first_va_out when non-NULL), 0 if completely empty. */
+/* 1 if any page of [start, start + size) is mapped or holds a frame (its VA in
+ * *first_va_out when non-NULL), 0 if none. */
 int  vmm_range_has_any_pte(uintptr_t start, uint64_t size, uintptr_t *first_va_out);
-/* Sparse unmap over kernel_pml4 [start, start + size): skips absent
- * PML4/PDPT/PD subtrees in O(1) and unmaps only nonzero leaves. */
+/* Unmap [start, start + size), skipping what no table covers. */
 void vmm_unmap_range_sparse(uintptr_t start, uint64_t size, int free_frames);
 
-/* Map a PMM-allocated physical frame at an arbitrary user VA in a per-process
- * PML4.  Creates intermediate tables as needed with User+Writable flags.
- * Zero-fills the frame before mapping to prevent kernel data leaking.
- * Auto-splits 2 MiB huge pages at the PD level.
- * Returns 0 on success, -1 on allocation failure. */
+/* Map `phys` at the user address `virt` of `root`, with the leaf bits `bits`:
+ * VMM_FLAG_USER and the protection, with VMM_FLAG_PAGE_OWNED when the frame
+ * becomes the process's. 0, or -1: no memory for a table, not a user address,
+ * or something is mapped there; the frame is then still the caller's. */
+int vmm_map_user_leaf(uintptr_t root, uintptr_t virt, uintptr_t phys, uint64_t bits);
+
+/* Make the tables down to the page directory of `virt` in `root`. 0 or -1. */
+int vmm_make_user_pd(uintptr_t root, uintptr_t virt);
+
+/* Give `dst` a copy of every page `src` owns, at the same address and with the
+ * same protection, but none in [skip, skip_end). 0, or -1 for no memory: what
+ * was copied is `dst`'s, freed with it. Nothing may run in either root. */
+int vmm_copy_user_pages(uintptr_t src, uintptr_t dst, uintptr_t skip, uintptr_t skip_end);
+
+/* Zero `phys` and map it at `virt` as the process's own read-write page, no
+ * execute. Fails as vmm_map_user_leaf() does. */
 int vmm_map_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys);
 
-/* Map an EXISTING physical frame at a user VA in a per-process PML4.
- * Same as vmm_map_user_page but does NOT zero-fill the frame -- used for
- * MapViewOfSection / sys_shmem_map where the backing frame may already
- * contain shared-memory data from another process or a named section.
- * Creates intermediate tables as needed with User+Writable flags; auto-
- * splits huge pages.  Returns 0 on success, -1 on allocation failure. */
+/* The same for a frame something else owns (a section): not zeroed, and not
+ * freed with the root. */
 int vmm_share_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys);
 
-/* Unmap a user page from a per-process PML4.  Clears the PTE, frees the
- * physical frame via pmm_free_frame().  Does NOT free intermediate tables. */
+/* Unmap a user page of `cr3`. Frees its frame when the process owns it; a
+ * shared one (vmm_share_user_page) only loses this view. */
 void vmm_unmap_user_page(uintptr_t cr3, uintptr_t virt);
-
-/* Clear a user PTE WITHOUT freeing the backing physical frame.  Used by
- * sys_unmapview / ObUnmapViewOfSection to tear down a section view
- * that vmm_share_user_page installed -- the phys frame is owned by the
- * SECTION_OBJECT and must stay alive for other mappers; only this
- * task's PTE goes away. Flushes the TLB for `virt`. */
-void vmm_unshare_user_page(uintptr_t cr3, uintptr_t virt);
-
-/* Replace an existing user PTE with a fresh physical frame, tagging it
- * as private (PAGE_OWNED). Used by task_exec to isolate a forked child's
- * image range from the shared identity-mapped physical frames so the
- * child's ELF loader writes don't corrupt the parent's code. Caller must
- * have already ensured the PT exists (e.g. via vmm_create_user_pml4 for
- * the default USER_ELF range). Overwrites whatever PTE is there. Returns 0,
- * or -1 (nothing written) when the PT is absent, a huge page, or not owned by
- * this root (writing a shared kernel table would remap every process). When
- * `old_private` is non-NULL it receives the previous frame if that PTE was a
- * private one (PAGE_OWNED), else 0: the caller frees it once no CPU can still
- * translate `virt` to it. `prot` is the leaf's protection: VMM_FLAG_WRITABLE
- * and VMM_FLAG_NX, nothing else is taken from it. The caller flushes the
- * translation. */
-int vmm_remap_user_page(uintptr_t pml4_phys, uintptr_t virt,
-                        uintptr_t new_phys, uint64_t prot, uintptr_t *old_private);
 
 /* What ring 3 reaches at `virt` in the root `pml4_phys`: 1 with the 4 KiB
  * frame in *phys and the leaf's VMM_FLAG_WRITABLE / VMM_FLAG_NX bits in *prot,
@@ -234,8 +190,12 @@ int vmm_user_range_ok(uintptr_t pml4_phys, uintptr_t va, uint64_t len);
 /* The same, in the root this CPU runs on. */
 int vmm_caller_range_ok(uintptr_t va, uint64_t len);
 
-/* Free a per-process PML4 and all intermediate tables (not physical data pages). */
+/* Free a process's root: its tables and every page it owns. No CPU may run on
+ * it. */
 void vmm_destroy_user_pml4(uintptr_t pml4_phys);
+
+/* The root this CPU runs on. */
+uintptr_t vmm_active_root(void);
 
 /* Return the kernel PML4 physical address (for kernel tasks). */
 uintptr_t vmm_get_kernel_cr3(void);
@@ -395,12 +355,12 @@ int vmm_set_ro(uintptr_t virt, uint64_t size);
 /* PTE flag bits for the page at virt (0 if absent / unsplit huge). Read-only. */
 uint64_t vmm_query_flags(uintptr_t virt);
 
-/* Raw 4 KiB leaf PTE in kernel_pml4 (0 if absent/unmapped/huge). Serialized
+/* Raw 4 KiB leaf PTE of virt (0 if absent/unmapped/huge). Serialized
  * under the VMM page-table lock so callers can distinguish an untouched
  * zero PTE from a non-present PAGE_NOACCESS / swapped PTE with a frame. */
 uint64_t vmm_query_pte_raw(uintptr_t virt);
 
-/* How many page-table levels kernel_pml4 still lacks to hold a 4 KiB leaf
+/* How many page-table levels are missing to hold a 4 KiB leaf
  * at virt: 3 when no PDPT is there, 2 when no PD, 1 when no PT, 0 when the
  * PT exists. Read-only, under the VMM page-table lock. */
 unsigned int vmm_missing_table_levels(uintptr_t virt);

@@ -1554,6 +1554,9 @@ static void test_nt_namespace_ssdt_registered(void)
 #include "kernel/fs/vfs.h"
 #include "kernel/ob/ob_file.h"
 #include "kernel/ob/ob_section.h"
+#include "kernel/mm/user_range.h"
+#include "kernel/mm/pmm.h"
+#include "kernel/mm/vmm.h"
 #include "kernel/nt/nt_section.h"
 #include "kernel/nt/nt_memory.h"
 
@@ -1595,6 +1598,50 @@ static void test_nt_section_anon_roundtrip(void)
 
     st = ssdt_dispatch(SSDT_NtClose, (uint64_t)sh, 0, 0, 0, 0, 0);
     TEST_ASSERT(NT_SUCCESS(st), "NtClose section");
+}
+
+/* A process's views go when its program is replaced or it ends, though it
+ * closed no handle: the pages leave its address space, the section stays. */
+static void test_section_views_rundown(void)
+{
+    struct task *self = task_current();
+    uintptr_t saved_va = self->next_section_view_va;
+    uint64_t free0 = pmm_get_free_frames(), prot;
+    uintptr_t root = vmm_create_user_pml4(), phys, first = 0, va;
+    HANDLE_TABLE ht;
+    HANDLE h;
+    int k;
+
+    if (!root) {
+        TEST_SKIP("no memory for a user root");
+        return;
+    }
+    ob_handle_table_init(&ht);
+    h = ObCreateSection(&ht, 8192, PAGE_READWRITE, (const char *)0);
+    TEST_ASSERT(h != INVALID_HANDLE_VALUE, "a section of two pages");
+    self->cr3 = root;
+    for (k = 0; k < 3; k++) {
+        self->next_section_view_va = 0;
+        va = ObMapViewOfSection(&ht, h, self->pid);
+        TEST_ASSERT_EQ((uint64_t)va, (uint64_t)SECTION_VIEW_BASE, "a view at the first address, each time");
+        TEST_ASSERT_EQ(vmm_user_leaf(root, va + 4096u, &phys, &prot), 1, "its pages are the process's");
+        if (k == 0)
+            first = phys;
+        TEST_ASSERT_EQ((uint64_t)phys, (uint64_t)first, "the section's own frame, so it was never freed");
+        if (k == 0)
+            TEST_ASSERT_EQ(ObUnmapViewOfSection(&ht, h, va), 0, "unmapped by the process");
+        if (k == 2)
+            ob_handle_table_destroy(&ht);       /* the view alone keeps the section */
+        if (k > 0)
+            ObRundownSectionViews(self->pid);
+        TEST_ASSERT_EQ(vmm_user_leaf(root, va, &phys, &prot), 0, "the first page went");
+        TEST_ASSERT_EQ(vmm_user_leaf(root, va + 4096u, &phys, &prot), 0, "and the second");
+    }
+    ObRundownSectionViews(self->pid);
+    self->cr3 = 0;
+    self->next_section_view_va = saved_va;
+    vmm_destroy_user_pml4(root);
+    TEST_ASSERT_EQ(pmm_get_free_frames(), free0, "and with the last view the section");
 }
 
 static void test_nt_section_file_backed(void)
@@ -2653,6 +2700,7 @@ void test_register_ob(void)
     test_suite_register_cat("OB: symlink cycle bounded", test_ob_symlink_cycle_bounded, TEST_CAT_OB);
     test_suite_register_cat("OB: NT namespace SSDT registered", test_nt_namespace_ssdt_registered, TEST_CAT_OB);
     test_suite_register_cat("OB: NT section anon roundtrip", test_nt_section_anon_roundtrip, TEST_CAT_OB);
+    test_suite_register_cat("OB: section views go with their program", test_section_views_rundown, TEST_CAT_OB);
     test_suite_register_cat("OB: NT section file-backed", test_nt_section_file_backed, TEST_CAT_OB);
     test_suite_register_cat("OB: file position past the 32-bit VFS offset refused", test_ob_file_offset_past_vfs,
                             TEST_CAT_OB);

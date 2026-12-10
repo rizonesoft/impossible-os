@@ -20,7 +20,7 @@ Given a feature/section description and seed symbols or paths:
 2. **Integration surface.** Callers and callees of the functions in scope; the structs/headers that define the contract; the registration/dispatch table the feature plugs into.
 3. **SMP + lock order.** Which locks are held on the path, in what order; any per-CPU data; any atomics. Flag if the path runs in ISR/DPC context.
 4. **Init-phase placement.** Where in the boot sequence (Phase 0/1/2/3) this code runs or must run; dependencies that must already be initialized.
-5. **Guard rails nearby.** Existing guard pages, bounds checks, `vmm_set_user_page`/`vmm_map_mmio_uc` usage, POST16 codes -- so the implementer follows local convention.
+5. **Guard rails nearby.** Existing guard pages, bounds checks, `vmm_map_user_leaf`/`vmm_map_mmio_uc` usage, POST16 codes -- so the implementer follows local convention.
 
 ## Output format
 Return, in this order:

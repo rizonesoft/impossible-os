@@ -3480,7 +3480,7 @@ static void test_fault_site_cleared_by_clear_all(void)
 
 /* The fork-child PML4 site is the one site whose allocation runs inside
  * task_fork rather than task_exec. It is a PMM site: vmm_create_user_pml4()
- * takes its four page-table frames from pmm_alloc_frame(). Getting the owner
+ * takes the root's frame from pmm_alloc_frame(). Getting the owner
  * wrong would make the site armable by the kmalloc selector and then never
  * claimable, which reads from ring 3 exactly like a branch that was covered. */
 static void test_fault_site_fork_pml4_is_pmm_owned(void)
@@ -3585,46 +3585,6 @@ static void test_fault_site_pmm_replacement_is_two_way(void)
 
     sys_fault_inject_dispatch(FAULT_CLEAR_ALL, 0);
     g_boot_info.config.test = saved_test;
-}
-
-/* The allocation the fork site names takes FOUR frames and frees whichever
- * subset succeeded when any one of them fails. That rollback is what keeps a
- * failing fork from leaking 1-3 page-table frames per attempt, and it is
- * invisible to the ring-3 probe (which only sees fork refuse). Drive every
- * failure position and require the free-frame count to return to baseline.
- * Lives beside the fault-site suite rather than in test_vmm.c because the
- * fault-injection lever and the fork site are what make the path reachable. */
-static void test_fork_pml4_partial_alloc_is_net_zero(void)
-{
-    uint32_t n;
-
-    for (n = 1; n <= 4; n++) {
-        uint64_t before, after;
-        uintptr_t pml4;
-
-        /* Arm immediately before the call: an unrelated frame allocation
-         * between the arm and the call would consume the countdown and make
-         * this measure the wrong allocation. */
-        before = pmm_get_free_frames();
-        pmm_alloc_fail_countdown_set(n);
-        pml4 = vmm_create_user_pml4();
-        pmm_alloc_fail_countdown_clear();
-        after = pmm_get_free_frames();
-
-        /* The countdown is PER-CPU, not per-call: an unrelated allocation on
-         * this CPU between the arm and the call (a DPC drained on a timer
-         * tick, a preempting task) consumes it and the create SUCCEEDS. That
-         * is a mis-timed run rather than a defect in the code under test, but
-         * it must not LEAK the four frames it just took -- destroy them before
-         * asserting, so a flake stays a flake. */
-        if (pml4)
-            vmm_destroy_user_pml4(pml4);
-
-        TEST_ASSERT_EQ((uint64_t)pml4, 0ULL,
-                       "vmm_create_user_pml4 fails when a frame is denied");
-        TEST_ASSERT_EQ(after, before,
-                       "a failed PML4 creation strands no page-table frames");
-    }
 }
 
 /* ---- per-test isolation pure helpers ---------------------------- */
@@ -8746,9 +8706,6 @@ void test_register_usermode_launcher(void)
                             TEST_CAT_EXEC);
     test_suite_register_cat("UTEST: pmm site/ordinal replacement is two-way",
                             test_fault_site_pmm_replacement_is_two_way,
-                            TEST_CAT_EXEC);
-    test_suite_register_cat("UTEST: failed PML4 creation strands no frames",
-                            test_fork_pml4_partial_alloc_is_net_zero,
                             TEST_CAT_EXEC);
     test_suite_register_cat("UTEST: derive_test_name strips .exe",
                             test_derive_test_name_happy_path, TEST_CAT_EXEC);

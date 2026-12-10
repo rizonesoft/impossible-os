@@ -1174,7 +1174,7 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [x]  | `D02 T12 §2`  | SYSCALL/SYSRET Fast Path                                                                          | none       |     8 |
 | [x]  | `D02 T12 §4`  | System Service Descriptor Table (SSDT)                                                            | none       |    11 |
 | [x]  | `D02 T12 §5`  | Nt/Zw Naming and Existing Syscall Migration                                                       | none       |    19 |
-| [ ]  | `D02 T12 §7`  | NtCreateProcess / NtCreateThread / Process-Thread Lifecycle                                       | none       |    39 |
+| [ ]  | `D02 T12 §7`  | NtCreateProcess / NtCreateThread / Process-Thread Lifecycle                                       | none       |    40 |
 | [x]  | `D02 T12 §8`  | Synchronisation Objects + NtWaitForMultipleObjects                                                | none       |    31 |
 | [/]  | `D02 T12 §9`  | Virtual Memory (Alloc, Free, Protect, Lock, Cross-Process)                                        | none       |    17 |
 | [ ]  | `D02 T12 §10` | NtQuerySystemInformation / NtQueryInformationProcess                                              | none       |    15 |
@@ -1588,7 +1588,7 @@ Memory protection, the allocators, paging and reclaim, the scheduler, SMP and th
 | [ ]  | `D03 T04 §4`  | Lazy File-Backed Pager + Soft/Hard Fault Resolution                                | none  |     8 |
 | [ ]  | `D03 T04 §5`  | Replacement Policy + Refault Tracking                                              | none  |     8 |
 | [ ]  | `D03 T04 §6`  | Control Surface + Observability Handoff                                            | none  |     7 |
-| [ ]  | `D03 T05 §1`  | COW `fork()`                                                                       | none  |     9 |
+| [ ]  | `D03 T05 §1`  | COW `fork()`                                                                       | none  |    10 |
 | [ ]  | `D03 T05 §2`  | Huge Pages (2 MiB)                                                                 | none  |     7 |
 | [ ]  | `D03 T05 §3`  | 1 GiB Pages (Kernel MMIO)                                                          | none  |     6 |
 | [ ]  | `D03 T05 §4`  | `madvise` / `MEM_RESET` Hints                                                      | none  |     8 |

@@ -319,47 +319,35 @@ static void test_vmm_guard_page_saturation(void)
     TEST_ASSERT_EQ(vmm_guard_pages_free(), free_slots, "guard table returned to its pre-test occupancy");
 }
 
-/* --- vmm_map_user_page round-trip test ---
- *
- * Allocate a PMM frame, map it at a test VA via vmm_map_user_page using
- * the kernel PML4 (safe in single-threaded test context), write a pattern
- * through the identity map (phys == VA), read back through the mapped VA,
- * assert match.  Unmap and verify the PTE is cleared.
- *
- * No live boot infrastructure calls.  Uses pmm_alloc_frame / pmm_free_frame
- * which are pure allocator operations (not in the forbidden list).
- */
+/* A page mapped for a process: zeroed, its own, gone with the unmap. */
 static void test_vmm_map_user_page_roundtrip(void)
 {
-    uintptr_t cr3 = vmm_get_kernel_cr3();
-    uintptr_t test_va = 0x200000000ULL;  /* 8 GiB -- unmapped region */
-    uintptr_t frame = pmm_alloc_frame();
+    uintptr_t root = vmm_create_user_pml4(), frame = pmm_alloc_frame(), phys = 0;
+    uint64_t free0, prot = 0;
+    const uintptr_t va = 0x200000000ULL;
 
-    TEST_ASSERT(frame != 0, "pmm_alloc_frame returns non-zero");
-
-    /* vmm_map_user_page zero-fills the frame internally */
-    int rc = vmm_map_user_page(cr3, test_va, frame);
-    TEST_ASSERT(rc == 0, "vmm_map_user_page succeeds");
-
-    /* Write a pattern through the frame's direct-map address */
-    volatile uint64_t *id_ptr = (volatile uint64_t *)mm_phys_to_hhdm(frame);
-    *id_ptr = 0xDEADBEEF12345678ULL;
-
-    /* Read back through the mapped user VA */
-    volatile uint64_t *user_ptr = (volatile uint64_t *)test_va;
-    TEST_ASSERT_EQ(*user_ptr, 0xDEADBEEF12345678ULL,
-                   "user VA reads pattern written through the direct map");
-
-    /* Verify the mapping resolves to our frame */
-    uintptr_t resolved = vmm_get_physical(test_va);
-    TEST_ASSERT_EQ(resolved, frame,
-                   "vmm_get_physical returns the mapped frame");
-
-    /* Unmap and verify PTE is cleared */
-    vmm_unmap_user_page(cr3, test_va);
-    uintptr_t after = vmm_get_physical(test_va);
-    TEST_ASSERT_EQ(after, 0,
-                   "vmm_get_physical returns 0 after unmap");
+    if (!root || !frame) {
+        vmm_destroy_user_pml4(root);
+        if (frame)
+            pmm_free_frame(frame);
+        TEST_SKIP("no memory");
+        return;
+    }
+    free0 = pmm_get_free_frames();
+    *(volatile uint64_t *)mm_phys_to_hhdm(frame) = 0xDEADBEEF12345678ULL;
+    TEST_ASSERT_EQ(vmm_map_user_page(root, va, frame), 0, "mapped");
+    TEST_ASSERT_EQ(*(volatile uint64_t *)mm_phys_to_hhdm(frame), 0ULL, "zeroed");
+    TEST_ASSERT_EQ(vmm_user_leaf(root, va, &phys, &prot), 1, "ring 3 reaches it");
+    TEST_ASSERT_EQ((uint64_t)phys, (uint64_t)frame, "the frame given");
+    TEST_ASSERT_EQ(prot, (uint64_t)(VMM_FLAG_WRITABLE | VMM_FLAG_NX), "writable data");
+    TEST_ASSERT_EQ(vmm_map_user_page(root, va, frame), -1, "an occupied address is refused");
+    TEST_ASSERT_EQ(vmm_get_physical(va), 0ULL, "the kernel root has no such page");
+    vmm_unmap_user_page(root, va);
+    TEST_ASSERT_EQ(vmm_user_leaf(root, va, &phys, &prot), 0, "unmapped");
+    TEST_ASSERT_EQ(vmm_map_user_leaf(root, MM_USER_END, frame, VMM_USER_RW), -1, "no user page past the user half");
+    TEST_ASSERT_EQ(vmm_map_user_leaf(root, MM_HHDM_BASE, frame, VMM_USER_RW), -1, "nor among the kernel's");
+    vmm_destroy_user_pml4(root);
+    TEST_ASSERT_EQ(pmm_get_free_frames(), free0 + 2u, "the frame and the root went back once each");
 }
 
 /* VMM map fault injection: arming vmm_map_fail_next() forces the
@@ -468,175 +456,100 @@ static void test_vmm_map_fault_inject_max_cap(void)
  * space. PTE phys field is bits 12-51. */
 #define TEST_PTE_ADDR_MASK 0x000FFFFFFFFFF000ULL
 
-/* User-accessible leaves under `table` that map the address they stand at: at level 3
- * an entry covers 1 GiB, at 2 it covers 2 MiB, at 1 a page. A mapping of another frame
- * (KUSER_SHARED_DATA's) is a user page and is not counted. */
-static uint64_t user_identity_leaves(uint64_t table, uint64_t va, int level, int entries)
+/* Two processes: an address means something else in each, or nothing. */
+static void test_vmm_user_roots_are_apart(void)
 {
-    const uint64_t *t = (const uint64_t *)mm_phys_to_hhdm(table);
-    uint64_t found = 0;
+    static const uintptr_t va[2] = { USER_ELF_BASE, 0x6000000000ULL };
+    uint64_t free0 = pmm_get_free_frames(), prot;
+    uintptr_t a = vmm_create_user_pml4(), b = vmm_create_user_pml4(), phys;
+    uintptr_t f[4] = { pmm_alloc_frame(), pmm_alloc_frame(), pmm_alloc_frame(), pmm_alloc_frame() };
+    uint32_t i;
 
-    for (int i = 0; t != (void *)0 && i < entries; i++, va += 1ULL << (12 + 9 * (level - 1))) {
-        if ((t[i] & (VMM_FLAG_PRESENT | VMM_FLAG_USER)) != (VMM_FLAG_PRESENT | VMM_FLAG_USER))
-            continue;
-        if (level > 1 && !(t[i] & VMM_FLAG_HUGE))
-            found += user_identity_leaves(t[i] & TEST_PTE_ADDR_MASK, va, level - 1, 512);
-        else if ((t[i] & TEST_PTE_ADDR_MASK) == va)
-            found++;
-    }
-    return found;
-}
-
-/* A process reaches physical memory only through pages mapped for it: the frame
- * bitmap, the heap and every other frame below 4 GiB stand in its address space too. */
-static void test_vmm_user_pml4_identity_is_supervisor(void)
-{
-    uintptr_t cr3 = vmm_create_user_pml4();
-    TEST_ASSERT(cr3 != 0, "vmm_create_user_pml4 returns non-zero PML4 phys");
-    const uint64_t *pml4 = (const uint64_t *)mm_phys_to_hhdm(cr3);
-    uint64_t found = pml4 == (void *)0 ? 1 : user_identity_leaves(pml4[0] & TEST_PTE_ADDR_MASK, 0, 3, 4);
-    vmm_destroy_user_pml4(cr3);
-    TEST_ASSERT_EQ(found, 0ULL, "no identity mapping below 4 GiB is open to ring 3");
-}
-
-static void test_vmm_user_pml4_create_destroy(void)
-{
-    uint64_t free0 = pmm_get_free_frames();
-
-    uintptr_t cr3 = vmm_create_user_pml4();
-    TEST_ASSERT(cr3 != 0, "vmm_create_user_pml4 returns non-zero PML4 phys");
-
-    /* Walk the freshly created PML4 through the HHDM (section 9), the same
-     * translation the production walkers now use. Tests use mm_phys_to_hhdm()
-     * directly rather than pt_walk() because pt_walk() hard-errors via
-     * KeBugCheckEx on a bad frame, which test code must never invoke; a NULL
-     * alias is caught by an explicit TEST_ASSERT instead. */
-    uint64_t *pml4 = (uint64_t *)mm_phys_to_hhdm(cr3);
-    TEST_ASSERT(pml4 != (void *)0, "PML4 phys has an HHDM alias");
-    /* PML4[0] and PDPT[0] are on the ring-3 path -- User bit required. */
-    TEST_ASSERT((pml4[0] & (VMM_FLAG_PRESENT | VMM_FLAG_USER)) ==
-                (VMM_FLAG_PRESENT | VMM_FLAG_USER),
-                "PML4[0] is Present + User");
-    uint64_t *pdpt = (uint64_t *)mm_phys_to_hhdm(pml4[0] & TEST_PTE_ADDR_MASK);
-    TEST_ASSERT(pdpt != (void *)0, "PDPT phys has an HHDM alias");
-    TEST_ASSERT((pdpt[0] & (VMM_FLAG_PRESENT | VMM_FLAG_USER)) ==
-                (VMM_FLAG_PRESENT | VMM_FLAG_USER),
-                "PDPT[0] is Present + User");
-    uint64_t *pd = (uint64_t *)mm_phys_to_hhdm(pdpt[0] & TEST_PTE_ADDR_MASK);
-    TEST_ASSERT(pd != (void *)0, "PD phys has an HHDM alias");
-
-    /* The kernel has no low mapping to clone: a new process starts with
-     * nothing at the bottom of its address space, page 0 included. */
-    TEST_ASSERT_EQ(pd[0], 0, "a process root maps nothing below its image window");
-
-    /* PD[USER_PD_INDEX] was split from a huge page into a 4 KiB PT. */
-    TEST_ASSERT((pd[USER_PD_INDEX] & VMM_FLAG_PRESENT) != 0,
-                "user PD entry Present");
-    TEST_ASSERT((pd[USER_PD_INDEX] & VMM_FLAG_HUGE) == 0,
-                "user PD entry split into 4 KiB PT (not huge)");
-    uint64_t *pt = (uint64_t *)mm_phys_to_hhdm(pd[USER_PD_INDEX] & TEST_PTE_ADDR_MASK);
-    TEST_ASSERT(pt != (void *)0, "PT phys has an HHDM alias");
-    /* User-range pages default to kernel-only until set_user_page. */
-    TEST_ASSERT((pt[0] & VMM_FLAG_PRESENT) != 0, "user PT[0] Present");
-    TEST_ASSERT((pt[0] & VMM_FLAG_USER) == 0,
-                "user PT[0] kernel-only until set_user_page");
-
-    vmm_destroy_user_pml4(cr3);
-
-    /* create allocates 4 frames (PML4/PDPT/PD/PT); destroy frees exactly
-     * those 4 -- no PAGE_OWNED data frames were installed. Net zero proves
-     * destroy reclaims the whole tree (catches the leak class where the
-     * destroy path is unwired or misses a level). */
-    TEST_ASSERT_EQ(pmm_get_free_frames(), free0,
-                   "create+destroy is frame-neutral (no PML4 tree leak)");
-}
-
-static void test_vmm_set_user_page_sets_bit(void)
-{
-    uintptr_t cr3 = vmm_create_user_pml4();
-    TEST_ASSERT(cr3 != 0, "vmm_create_user_pml4 returns non-zero PML4 phys");
-
-    uintptr_t va = USER_ELF_BASE;  /* 0x800000, inside the split user PT */
-    /* HHDM walk (section 9); mm_phys_to_hhdm not pt_walk -- see the note in
-     * test_vmm_user_pml4_create_destroy. */
-    uint64_t *pml4 = (uint64_t *)mm_phys_to_hhdm(cr3);
-    TEST_ASSERT(pml4 != (void *)0, "PML4 phys has an HHDM alias");
-    uint64_t *pdpt = (uint64_t *)mm_phys_to_hhdm(pml4[0] & TEST_PTE_ADDR_MASK);
-    TEST_ASSERT(pdpt != (void *)0, "PDPT phys has an HHDM alias");
-    uint64_t *pd   = (uint64_t *)mm_phys_to_hhdm(pdpt[0] & TEST_PTE_ADDR_MASK);
-    TEST_ASSERT(pd != (void *)0, "PD phys has an HHDM alias");
-    uint64_t *pt   = (uint64_t *)mm_phys_to_hhdm(pd[USER_PD_INDEX] & TEST_PTE_ADDR_MASK);
-    TEST_ASSERT(pt != (void *)0, "PT phys has an HHDM alias");
-    uint64_t pti = (va >> 12) & 0x1FF;
-
-    TEST_ASSERT((pt[pti] & VMM_FLAG_USER) == 0, "page starts kernel-only");
-    vmm_set_user_page(cr3, va);
-    TEST_ASSERT((pt[pti] & VMM_FLAG_USER) != 0,
-                "vmm_set_user_page sets User on the 4 KiB PTE");
-
-    vmm_destroy_user_pml4(cr3);
-}
-
-/* A user root copies the kernel's low PD by value, so where the kernel has a
- * table (a split or a guard) the user PD entry points at the KERNEL's page
- * table. set_user_page must give the user root a private copy before setting
- * User, and must set User at the PD level too: before the fix it set User in
- * the shared table (visible in the kernel root and every other user root) and
- * left the PD entry kernel-only, so the first ring-3 touch faulted (code 7, a
- * forked child's stack, 2026-12-09). */
-static void test_vmm_set_user_page_shared_table(void)
-{
-    const uintptr_t va = 0x20000000u;   /* a low address the kernel root maps nothing at */
-    uintptr_t frame = pmm_alloc_frame();
-    uintptr_t cr3, cr3b;
-    uint64_t *kpd, *pd, *pdb, *pml4, *pdpt, *upt, *kpt;
-    uint64_t kroot = vmm_get_kernel_cr3() & TEST_PTE_ADDR_MASK;
-    uint64_t pdi, pti;
-
-    if (!frame) { TEST_SKIP("pmm_alloc_frame failed"); return; }
-    pdi = (va >> 21) & 0x1FF;
-    pti = (va >> 12) & 0x1FF;
-    /* Make the kernel's PD entry for this 2 MiB a table. */
-    TEST_ASSERT_EQ(vmm_map_page(va, frame, VMM_KERNEL_RW), 0, "kernel PD entry is a table");
-    pml4 = (uint64_t *)mm_phys_to_hhdm(kroot);
-    pdpt = (uint64_t *)mm_phys_to_hhdm(pml4[0] & TEST_PTE_ADDR_MASK);
-    kpd  = (uint64_t *)mm_phys_to_hhdm(pdpt[0] & TEST_PTE_ADDR_MASK);
-    TEST_ASSERT_EQ(kpd[pdi] & VMM_FLAG_HUGE, 0ull, "kernel PD entry is a table");
-    kpt = (uint64_t *)mm_phys_to_hhdm(kpd[pdi] & TEST_PTE_ADDR_MASK);
-
-    cr3 = vmm_create_user_pml4();
-    cr3b = vmm_create_user_pml4();
-    if (!cr3 || !cr3b) {
-        if (cr3) vmm_destroy_user_pml4(cr3);
-        if (cr3b) vmm_destroy_user_pml4(cr3b);
-        vmm_unmap_page(va, 1);
-        TEST_SKIP("no frames for two user roots");
+    if (!a || !b || !f[0] || !f[1] || !f[2] || !f[3]) {
+        vmm_destroy_user_pml4(a);
+        vmm_destroy_user_pml4(b);
+        for (i = 0; i < 4; i++)
+            if (f[i]) pmm_free_frame(f[i]);
+        TEST_SKIP("no memory");
         return;
     }
-    pml4 = (uint64_t *)mm_phys_to_hhdm(cr3);
-    pd   = (uint64_t *)mm_phys_to_hhdm(((uint64_t *)mm_phys_to_hhdm(pml4[0] & TEST_PTE_ADDR_MASK))[0]
-                                       & TEST_PTE_ADDR_MASK);
-    pml4 = (uint64_t *)mm_phys_to_hhdm(cr3b);
-    pdb  = (uint64_t *)mm_phys_to_hhdm(((uint64_t *)mm_phys_to_hhdm(pml4[0] & TEST_PTE_ADDR_MASK))[0]
-                                       & TEST_PTE_ADDR_MASK);
-    TEST_ASSERT_EQ(pd[pdi] & TEST_PTE_ADDR_MASK, kpd[pdi] & TEST_PTE_ADDR_MASK,
-                   "fresh user root shares the kernel's table");
+    for (i = 0; i < 2; i++) {
+        TEST_ASSERT_EQ(vmm_map_user_page(a, va[i], f[i]), 0, "mapped in one process");
+        TEST_ASSERT_EQ(vmm_user_leaf(b, va[i], &phys, &prot), 0, "the other has nothing there");
+        TEST_ASSERT_EQ(vmm_map_user_page(b, va[i], f[2 + i]), 0, "and maps its own");
+        TEST_ASSERT(vmm_user_leaf(a, va[i], &phys, &prot) && phys == f[i], "the first keeps its page");
+        TEST_ASSERT(vmm_user_leaf(b, va[i], &phys, &prot) && phys == f[2 + i], "the second has another");
+    }
+    vmm_destroy_user_pml4(a);
+    TEST_ASSERT(vmm_user_leaf(b, va[0], &phys, &prot) && phys == f[2], "the end of one leaves the other");
+    vmm_destroy_user_pml4(b);
+    TEST_ASSERT_EQ(pmm_get_free_frames(), free0, "both give every page and table back");
+}
 
-    vmm_set_user_page(cr3, va);
-    TEST_ASSERT((pd[pdi] & TEST_PTE_ADDR_MASK) != (kpd[pdi] & TEST_PTE_ADDR_MASK),
-                "user root got a private copy of the table");
-    TEST_ASSERT((pd[pdi] & VMM_FLAG_USER) != 0, "PD entry carries User");
-    TEST_ASSERT((pd[pdi] & VMM_FLAG_PT_OWNED) != 0, "private copy is owned by the user root");
-    upt = (uint64_t *)mm_phys_to_hhdm(pd[pdi] & TEST_PTE_ADDR_MASK);
-    TEST_ASSERT((upt[pti] & VMM_FLAG_USER) != 0, "PTE carries User in the private copy");
-    TEST_ASSERT_EQ(upt[pti] & TEST_PTE_ADDR_MASK, (uint64_t)frame, "private copy maps the same frame");
-    TEST_ASSERT_EQ(kpt[pti] & VMM_FLAG_USER, 0ull, "kernel's table is untouched");
-    TEST_ASSERT_EQ(pdb[pdi] & TEST_PTE_ADDR_MASK, kpd[pdi] & TEST_PTE_ADDR_MASK,
-                   "another user root still shares the untouched kernel table");
+/* A copy has the source's own pages, with their content and protection, and
+ * nothing it only shares; refused memory at any step, it leaves nothing. */
+static void test_vmm_copy_user_pages(void)
+{
+    enum { RW = 0, RO = 1, SHARED = 2, SKIPPED = 3, PAGES = 4 };
+    const uintptr_t base = USER_ELF_BASE;
+    uint64_t free0 = pmm_get_free_frames(), prot;
+    uintptr_t src = vmm_create_user_pml4(), dst, phys, f[PAGES];
+    uint32_t i, j, n, bad = 0, made = 0;
 
-    vmm_destroy_user_pml4(cr3b);
-    vmm_destroy_user_pml4(cr3);
-    vmm_unmap_page(va, 1);
+    for (i = 0; i < PAGES; i++) {
+        f[i] = pmm_alloc_frame();
+        made += f[i] != 0;
+    }
+    if (!src || made != PAGES) {
+        vmm_destroy_user_pml4(src);
+        for (i = 0; i < PAGES; i++)
+            if (f[i]) pmm_free_frame(f[i]);
+        TEST_SKIP("no memory");
+        return;
+    }
+    for (i = 0; i < PAGES; i++) {
+        uint64_t bits = i == SHARED ? VMM_USER_RW
+                      : i == RO ? VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_NX | VMM_FLAG_PAGE_OWNED
+                      : VMM_USER_RW | VMM_FLAG_PAGE_OWNED;
+
+        for (j = 0; j < 4096; j++)
+            ((uint8_t *)mm_phys_to_hhdm(f[i]))[j] = (uint8_t)(j * 7u + 3u + i);
+        TEST_ASSERT_EQ(vmm_map_user_leaf(src, base + i * 4096u, f[i], bits), 0, "source page");
+    }
+
+    /* Two pages: the frame, then the mapping, refused for each in turn. */
+    for (n = 0; n < 4; n++) {
+        uint64_t before = pmm_get_free_frames();
+
+        dst = vmm_create_user_pml4();
+        if (n & 1u)
+            vmm_map_fail_countdown_set(n / 2u + 1u);
+        else
+            pmm_alloc_fail_countdown_set(n / 2u + 1u);
+        TEST_ASSERT_EQ(vmm_copy_user_pages(src, dst, base + SKIPPED * 4096u, base + PAGES * 4096u), -1,
+                       "a page that cannot be copied");
+        pmm_alloc_fail_countdown_clear();
+        vmm_map_fail_countdown_clear();
+        vmm_destroy_user_pml4(dst);
+        TEST_ASSERT_EQ(pmm_get_free_frames(), before, "the rest went back");
+    }
+
+    dst = vmm_create_user_pml4();
+    TEST_ASSERT_EQ(vmm_copy_user_pages(src, dst, base + SKIPPED * 4096u, base + PAGES * 4096u), 0, "copied");
+    for (i = RW; i <= RO; i++) {
+        TEST_ASSERT_EQ(vmm_user_leaf(dst, base + i * 4096u, &phys, &prot), 1, "a page of the source's own");
+        TEST_ASSERT(phys != f[i], "in another frame");
+        for (j = 0; j < 4096; j++)
+            bad += ((const uint8_t *)mm_phys_to_hhdm(phys))[j] != (uint8_t)(j * 7u + 3u + i);
+        TEST_ASSERT_EQ(prot, (uint64_t)(i == RO ? VMM_FLAG_NX : VMM_FLAG_WRITABLE), "protected alike");
+    }
+    TEST_ASSERT_EQ(bad, 0u, "with its content");
+    TEST_ASSERT_EQ(vmm_user_leaf(dst, base + SHARED * 4096u, &phys, &prot), 0, "not a shared page");
+    TEST_ASSERT_EQ(vmm_user_leaf(dst, base + SKIPPED * 4096u, &phys, &prot), 0, "nor one to skip");
+    vmm_destroy_user_pml4(dst);
+    vmm_destroy_user_pml4(src);
+    pmm_free_frame(f[SHARED]);
+    TEST_ASSERT_EQ(pmm_get_free_frames(), free0, "and every frame comes back");
 }
 
 /* ---- Stack guards and the cross-CPU shootdown (higher-half startup) ---- */
@@ -781,55 +694,6 @@ static void test_stack_guard_refused_remotely(void)
  * restore failing too it keeps the guard and says the frame is NOT reusable
  * (VA_UNSAFE), because a freed frame with no direct-map leaf faults its next
  * owner. */
-/* A user root may replace entries only in a directory it owns: its first-GiB
- * PD (vmm_create_user_pml4) is its own; the direct map's directory and the
- * kernel root's own are shared, and a table copied into one of those would
- * have replaced the kernel's entry for every process. */
-static void test_user_root_pd_ownership(void)
-{
-    uintptr_t root = vmm_create_user_pml4();
-    uintptr_t hhdm_va = (uintptr_t)mm_phys_to_hhdm(0x200000u);
-
-    if (!root) {
-        TEST_SKIP("vmm_create_user_pml4 failed");
-        return;
-    }
-    TEST_ASSERT_EQ(vmm_test_root_owns_pd(root, USER_ELF_BASE), 1, "user root owns its first-GiB directory");
-    TEST_ASSERT_EQ(vmm_test_root_owns_pd(root, hhdm_va), 0, "direct-map directory is the kernel's, shared");
-    TEST_ASSERT_EQ(vmm_test_root_owns_pd(vmm_get_kernel_cr3() & PTE_ADDR_MASK, USER_ELF_BASE), 0,
-                   "the kernel root owns nothing on a user root's behalf");
-    vmm_destroy_user_pml4(root);
-}
-
-/* vmm_remap_user_page writes only a root-owned table, and hands back the
- * private frame it replaces so the caller frees it (exec freeing a fork
- * child's stack frames) instead of leaving it reachable or leaked. */
-static void test_remap_user_page_ownership(void)
-{
-    uintptr_t root = vmm_create_user_pml4();
-    uintptr_t f1 = pmm_alloc_frame(), f2 = pmm_alloc_frame(), old = 1;
-    uintptr_t hhdm_va = (uintptr_t)mm_phys_to_hhdm(0x200000u);
-
-    if (!root || !f1 || !f2) {
-        if (root) vmm_destroy_user_pml4(root);
-        if (f1) pmm_free_frame(f1);
-        if (f2) pmm_free_frame(f2);
-        TEST_SKIP("allocation failed");
-        return;
-    }
-    TEST_ASSERT_EQ(vmm_remap_user_page(root, USER_ELF_BASE, f1, VMM_FLAG_WRITABLE, &old), 0,
-                   "remap in the root's image PT");
-    TEST_ASSERT_EQ((uint64_t)old, 0ull, "identity frame replaced: nothing private to free");
-    TEST_ASSERT_EQ(vmm_remap_user_page(root, USER_ELF_BASE, f2, VMM_FLAG_WRITABLE, &old), 0, "second remap");
-    TEST_ASSERT_EQ((uint64_t)old, (uint64_t)f1, "private frame replaced is handed back");
-    pmm_free_frame(f1);
-    old = 1;
-    TEST_ASSERT_EQ(vmm_remap_user_page(root, hhdm_va, f1, VMM_FLAG_WRITABLE, &old), -1, "shared kernel table refused");
-    TEST_ASSERT_EQ((uint64_t)old, 0ull, "refused remap hands back nothing");
-    TEST_ASSERT_EQ(vmm_get_physical(hhdm_va), 0x200000ull, "kernel direct map untouched");
-    vmm_destroy_user_pml4(root);   /* frees f2 with the root (PAGE_OWNED) */
-}
-
 static void test_stack_guard_failed_shootdown(void)
 {
     uintptr_t phys = pmm_alloc_contiguous(2);
@@ -1048,24 +912,16 @@ void test_register_vmm(void)
                             test_vmm_map_fault_inject_task_filter, TEST_CAT_MM);
     test_suite_register_cat("VMM: fault-inject max-injections cap",
                             test_vmm_map_fault_inject_max_cap, TEST_CAT_MM);
-    test_suite_register_cat("VMM: user PML4 create/destroy U-S bits",
-                            test_vmm_user_pml4_create_destroy, TEST_CAT_MM);
-    test_suite_register_cat("VMM: user PML4 identity map is supervisor-only",
-                            test_vmm_user_pml4_identity_is_supervisor, TEST_CAT_MM);
-    test_suite_register_cat("VMM: set_user_page sets User bit",
-                            test_vmm_set_user_page_sets_bit, TEST_CAT_MM);
-    test_suite_register_cat("VMM: set_user_page copies a shared kernel table",
-                            test_vmm_set_user_page_shared_table, TEST_CAT_MM);
+    test_suite_register_cat("VMM: two user roots are apart",
+                            test_vmm_user_roots_are_apart, TEST_CAT_MM);
+    test_suite_register_cat("VMM: copy of a process's pages",
+                            test_vmm_copy_user_pages, TEST_CAT_MM);
     test_suite_register_cat("VMM: shootdown clears a remote cached translation",
                             test_tlb_shootdown_remote_stale, TEST_CAT_MM);
     test_suite_register_cat("VMM: stack guard refused on a remote CPU",
                             test_stack_guard_refused_remotely, TEST_CAT_MM);
     test_suite_register_cat("VMM: kstack guard install and release",
                             test_kstack_guard_lifecycle, TEST_CAT_MM);
-    test_suite_register_cat("VMM: a user root replaces entries only in its own directory",
-                            test_user_root_pd_ownership, TEST_CAT_MM);
-    test_suite_register_cat("VMM: user remap writes only root-owned tables",
-                            test_remap_user_page_ownership, TEST_CAT_MM);
     test_suite_register_cat("VMM: stack guard with a failed shootdown is never reported",
                             test_stack_guard_failed_shootdown, TEST_CAT_MM);
 }

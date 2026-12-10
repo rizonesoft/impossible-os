@@ -38,6 +38,7 @@
 #include "kernel/rtl/unwind.h"
 #include "kernel/panic.h"
 #include "kernel/idt.h"
+#include "kernel/mm/kstack.h"
 #include "kernel/drivers/serial.h"   /* PANIC_CTX_NORMAL */
 #include "kernel/cpuid.h"
 #include "kernel/cpu_security.h"
@@ -52,11 +53,6 @@
 
 extern char __text_start[];
 extern char __rodata_start[];
-
-/* Where the kernel root's own low mappings may lie: the process pages (TEB,
- * PEB, environment, shared user data). */
-#define HH_PROCESS_PAGES_LO (0x7FFDB000ULL - (THREAD_MAX - 1u) * 0x1000ULL)   /* the last thread's TEB */
-#define HH_PROCESS_PAGES_HI 0x7FFDF000ULL   /* the PEB is the last */
 
 /* Initialised, so it lands in .data rather than .bss. */
 static volatile uint64_t s_hh_data_word = 0x4849474848414c46ULL;
@@ -306,20 +302,6 @@ static void test_hh_boot_stack_runs_high(void)
     TEST_ASSERT_EQ(hh_leaf(root, si->base), 0ULL, "and its frame has no identity alias");
 }
 
-/* Nothing in the low 4 GiB of the kernel root maps a frame at its own address,
- * outside the 2 MiB window user images still load at: a physical address used
- * as a pointer faults. The root itself still holds the process pages at the
- * top of the low half (shared user data, PEB, TEB), none of them at its
- * frame's address. */
-/* Whether a leaf of the kernel root below 4 GiB may be there: a ring-3 page,
- * not at its own physical address, in a window that has an owner. */
-static int hh_low_leaf_ok(uint64_t va, uint64_t leaf)
-{
-    if (!(leaf & VMM_FLAG_USER) || (leaf & PTE_ADDR_MASK) == va)
-        return 0;
-    return (va >= HH_PROCESS_PAGES_LO && va < HH_PROCESS_PAGES_HI) || va == KUSD_USER_VA;
-}
-
 /* A leaf of the user image window in the kernel root: absent, or the frame at
  * that address, for the kernel alone. */
 static int hh_window_leaf_ok(uint64_t va, uint64_t leaf)
@@ -329,6 +311,9 @@ static int hh_window_leaf_ok(uint64_t va, uint64_t leaf)
     return !(leaf & VMM_FLAG_PRESENT) || (!(leaf & VMM_FLAG_USER) && (leaf & PTE_ADDR_MASK) == at);
 }
 
+/* Nothing is mapped in the low 4 GiB of the kernel root outside the 2 MiB
+ * window user images load at: no process's page, and no physical address used
+ * as a pointer. */
 static void test_hh_identity_map_gone(void)
 {
     const uint64_t *pml4 = (const uint64_t *)mm_phys_to_hhdm(vmm_get_kernel_cr3());
@@ -363,7 +348,7 @@ static void test_hh_identity_map_gone(void)
             for (uint32_t p = 0; p < 512u; p++) {
                 uint64_t at = va + ((uint64_t)p << 12);
 
-                if ((pt[p] & VMM_FLAG_PRESENT) && !hh_low_leaf_ok(at, pt[p])) {
+                if (pt[p] & VMM_FLAG_PRESENT) {
                     if (!stray)
                         first = at;
                     stray++;
@@ -372,23 +357,16 @@ static void test_hh_identity_map_gone(void)
         }
     }
     TEST_ASSERT_EQ(huge, 0ULL, "no huge page is left in the low 4 GiB");
-    TEST_ASSERT_EQ(stray, 0ULL, "every low page is a process page in its window");
+    TEST_ASSERT_EQ(stray, 0ULL, "no page is left outside the image window");
     TEST_ASSERT_EQ(first, 0ULL, "and here is the first that is not");
     TEST_ASSERT_EQ(window, 0ULL, "the image window is kernel-only, at its own frames");
     {
-        const uint64_t user = VMM_FLAG_PRESENT | VMM_FLAG_USER, va = HH_PROCESS_PAGES_LO;
+        const uint64_t user = VMM_FLAG_PRESENT | VMM_FLAG_USER;
 
-        TEST_ASSERT_EQ(hh_low_leaf_ok(va, user | 0x1234000u), 1, "the check accepts a process page");
-        TEST_ASSERT_EQ(hh_low_leaf_ok(va - 4096, user | 0x1234000u), 0, "not the page below the last TEB");
-        TEST_ASSERT_EQ(hh_low_leaf_ok(va, user | va), 0, "not one at its own address");
-        TEST_ASSERT_EQ(hh_low_leaf_ok(va, VMM_FLAG_PRESENT | 0x1234000u), 0, "not a supervisor page");
         TEST_ASSERT_EQ(hh_window_leaf_ok(USER_ELF_BASE, VMM_FLAG_PRESENT | USER_ELF_BASE), 1,
                        "the window check accepts its frame");
         TEST_ASSERT_EQ(hh_window_leaf_ok(USER_ELF_BASE, user | USER_ELF_BASE), 0, "not one ring 3 reaches");
         TEST_ASSERT_EQ(hh_window_leaf_ok(USER_ELF_BASE, VMM_FLAG_PRESENT | 0x1234000u), 0, "not another frame");
-        TEST_ASSERT_EQ(hh_low_leaf_ok(KUSD_USER_VA, user | 0x1234000u), 1, "the shared user data page");
-        TEST_ASSERT_EQ(hh_low_leaf_ok(HH_PROCESS_PAGES_HI, user | 0x1234000u), 0, "not the page below it");
-        TEST_ASSERT_EQ(hh_low_leaf_ok(0xFEE00000u, user | 0x1234000u), 0, "not one with no owner");
     }
     TEST_ASSERT_EQ(hh_leaf(vmm_get_kernel_cr3(), 0), 0ULL, "page 0 is not mapped: NULL faults");
     TEST_ASSERT(vmm_ram_ptr(0, 4096) == (void *)0, "physical 0 has no pointer");
@@ -779,7 +757,7 @@ static void test_hh_phys_views_are_kept(void)
 /* Ring 0 is not stopped by a missing User bit, so the copy must ask. */
 static void test_hh_user_copies_need_a_user_page(void)
 {
-    uintptr_t root = vmm_create_user_pml4();
+    uintptr_t root = vmm_create_user_pml4(), frame, second;
     uint8_t buf[16] = {0}, before[16];
     const uint8_t *window = (const uint8_t *)USER_ELF_BASE;
 
@@ -795,24 +773,75 @@ static void test_hh_user_copies_need_a_user_page(void)
         TEST_SKIP("no memory for a user root");
         return;
     }
-    TEST_ASSERT_EQ(vmm_user_range_ok(root, USER_ELF_BASE, 1), 0, "a new root has not granted the page");
-    TEST_ASSERT_EQ(vmm_set_user_page(root, USER_ELF_BASE), 0, "granted");
-    TEST_ASSERT_EQ(vmm_user_range_ok(root, USER_ELF_BASE, 4096), 1, "it is the caller's");
-    TEST_ASSERT_EQ(vmm_user_range_ok(root, USER_ELF_BASE, 4097), 0, "and the next one is not");
-    TEST_ASSERT_EQ(vmm_user_range_ok(root, USER_VM_BASE, USER_VM_LIMIT - USER_VM_BASE), 1,
-                   "what is absent is left to the fault");
-    TEST_ASSERT_EQ(vmm_user_range_ok(root, (uintptr_t)-16, 32), 0, "a range that wraps is refused");
-    TEST_ASSERT(hh_leaf(root, USER_ELF_END - 4096) != 0, "the last image page is there to grant");
-    for (uint64_t va = USER_ELF_END; va < USER_ELF_BASE + 0x200000u; va += 4096)
-        if (hh_leaf(root, va) != 0) {
-            TEST_ASSERT_EQ(va, 0ULL, "a process root maps nothing past the image");
-            break;
-        }
+    frame = pmm_alloc_frame();
+    second = pmm_alloc_frame();
+    if (frame && second &&
+        vmm_map_user_leaf(root, USER_ELF_BASE, frame, VMM_USER_RW) == 0 &&
+        vmm_map_user_leaf(root, USER_ELF_BASE + VMM_PAGE_SIZE, second, VMM_KERNEL_RW) == 0) {
+        TEST_ASSERT_EQ(vmm_user_range_ok(root, USER_ELF_BASE, 4096), 1, "a user page is the caller's");
+        TEST_ASSERT_EQ(vmm_user_range_ok(root, USER_ELF_BASE, 4097), 0, "a supervisor page after it is not");
+        TEST_ASSERT_EQ(vmm_user_range_ok(root, USER_VM_BASE, USER_VM_LIMIT - USER_VM_BASE), 1,
+                       "what is absent is left to the fault");
+        TEST_ASSERT_EQ(vmm_user_range_ok(root, (uintptr_t)-16, 32), 0, "a range that wraps is refused");
+    }
+    if (frame)
+        pmm_free_frame(frame);
+    if (second)
+        pmm_free_frame(second);
+    vmm_destroy_user_pml4(root);
+}
+
+/* A process's root: the kernel's upper half, supervisor only and shared, and
+ * a lower half of its own that starts empty. */
+static void test_hh_user_root_shares_the_kernel(void)
+{
+    const uintptr_t va = 0xFFFFFFFF70000000ULL;     /* unused by the kernel */
+    const uint64_t *kernel = (const uint64_t *)mm_phys_to_hhdm(vmm_get_kernel_cr3());
+    uint64_t free0 = pmm_get_free_frames(), low = 0, differ = 0, user = 0;
+    uintptr_t root = vmm_create_user_pml4(), frame, stack;
+    const uint64_t *pml4;
+
+    if (!root) {
+        TEST_SKIP("no memory for a user root");
+        return;
+    }
+    TEST_ASSERT_EQ(pmm_get_free_frames(), free0 - 1u, "a root is one frame");
+    pml4 = (const uint64_t *)mm_phys_to_hhdm(root);
+    for (uint32_t i = 0; i < 512; i++) {
+        low += i < 256 && pml4[i] != 0;
+        differ += i >= 256 && pml4[i] != kernel[i];
+        user += i >= 256 && (pml4[i] & VMM_FLAG_USER) != 0;
+    }
+    TEST_ASSERT_EQ(low, 0ULL, "nothing in the lower half");
+    TEST_ASSERT_EQ(differ, 0ULL, "the kernel's upper half");
+    TEST_ASSERT_EQ(user, 0ULL, "closed to ring 3");
+    vmm_destroy_user_pml4(root);
+    TEST_ASSERT_EQ(pmm_get_free_frames(), free0, "whose tables the end of a process leaves alone");
+
+    /* What the kernel maps or unmaps while a process exists, it sees. */
+    root = vmm_create_user_pml4();
+    frame = pmm_alloc_frame();
+    if (root && frame && vmm_map_page(va, frame, VMM_KERNEL_RW) == 0) {
+        TEST_ASSERT_EQ(hh_leaf(root, va) & PTE_ADDR_MASK, (uint64_t)frame, "a later kernel mapping is there");
+        vmm_unmap_page(va, 0);
+        TEST_ASSERT_EQ(hh_leaf(root, va), 0ULL, "until it goes");
+    }
+    if (frame)
+        pmm_free_frame(frame);
+    stack = kstack_alloc(1, "GUARD: user root test");
+    if (root && stack) {
+        TEST_ASSERT_EQ(hh_leaf(root, stack - KSTACK_PAGE_SIZE), 0ULL, "a new stack's guard stands in it");
+        TEST_ASSERT(hh_leaf(root, stack) != 0, "under the stack");
+    }
+    if (stack)
+        (void)kstack_free(stack, 1);
     vmm_destroy_user_pml4(root);
 }
 
 void test_register_highhalf(void)
 {
+    test_suite_register_cat("HigherHalf: a user root shares the kernel half", test_hh_user_root_shares_the_kernel,
+                            TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: user copies need a user page", test_hh_user_copies_need_a_user_page,
                             TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: physical views are kept", test_hh_phys_views_are_kept, TEST_CAT_MM);

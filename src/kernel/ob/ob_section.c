@@ -3,8 +3,8 @@
  *
  * ObpSectionType backed by contiguous physical pages.
  *
- * Current memory model: all tasks share the kernel address space, so
- * a kernel map view is the section's direct-map address.
+ * A user task's view is a range of its own address space; a kernel task's is
+ * the section's direct-map address.
  * ============================================================================ */
 
 #include "kernel/ob/ob_section.h"
@@ -25,13 +25,28 @@ extern void *memset(void *s, int c, size_t n);
 extern void *memcpy(void *dest, const void *src, size_t n);
 extern int snprintf(char *buf, size_t size, const char *fmt, ...);
 
+/* Every live section, so that a process's views are found when it goes
+ * without its handles. Taken before a section's lk. */
+static spinlock_t s_sections_lock = SPINLOCK_INIT;
+static SECTION_OBJECT *s_sections;
+
 /* --- Callbacks ----------------------------------------------------------- */
 
 static void section_on_delete(void *body)
 {
     SECTION_OBJECT *so = (SECTION_OBJECT *)body;
+    SECTION_OBJECT **link;
     uint32_t i;
     uint64_t irqf;
+
+    spin_lock_irqsave(&s_sections_lock, &irqf);
+    for (link = &s_sections; *link; link = &(*link)->next) {
+        if (*link == so) {
+            *link = so->next;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&s_sections_lock, irqf);
 
     spin_lock_irqsave(&so->lk, &irqf);
 
@@ -239,6 +254,14 @@ HANDLE ObCreateSectionEx(HANDLE_TABLE *ht, uint64_t max_size_bytes,
     so->page_count = page_count;
     so->map_count  = 0;
     memset(so->views, 0, sizeof(so->views));
+    {
+        uint64_t irqf;
+
+        spin_lock_irqsave(&s_sections_lock, &irqf);
+        so->next = s_sections;
+        s_sections = so;
+        spin_unlock_irqrestore(&s_sections_lock, irqf);
+    }
 
     if (name) {
         void *bno_dir = NULL;
@@ -446,7 +469,7 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
                               + (uintptr_t)section_offset_bytes
                               + (uintptr_t)pi * PMM_FRAME_SIZE;
             if (vmm_share_user_page(t->cr3, va_pi, phys_pi) != 0) {
-                /* Partial mapping failure -- UNSHARE the PTEs already installed
+                /* Partial mapping failure -- unmap the PTEs already installed
                  * before returning. The view is never recorded (in_use stays 0)
                  * and the section is never pinned on this path, so nothing else
                  * can ever tear these down; leaving them mapped would strand user
@@ -454,7 +477,7 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
                  * a cross-process use-after-free / info-leak boundary. */
                 uint32_t pj;
                 for (pj = 0; pj < pi; pj++)
-                    vmm_unshare_user_page(t->cr3,
+                    vmm_unmap_user_page(t->cr3,
                         user_va + (uintptr_t)pj * PMM_FRAME_SIZE);
                 so->views[i].in_use = 0;
                 spin_unlock_irqrestore(&so->lk, irqf);
@@ -493,17 +516,60 @@ uintptr_t ObMapViewOfSection(HANDLE_TABLE *ht, HANDLE section_handle,
     return ObMapViewOfSectionFull(ht, section_handle, view_owner_pid, 0, 0);
 }
 
-/* --- ObUnmapViewOfSection ------------------------------------------------ */
+/* --- Unmapping ----------------------------------------------------------- */
+
+/* Take view `idx` off the section's record. Caller holds so->lk, and owns the
+ * view's reference from here on. */
+static SECTION_VIEW section_view_take(SECTION_OBJECT *so, int idx)
+{
+    SECTION_VIEW view = so->views[idx];
+
+    so->views[idx].in_use = 0;
+    so->map_count--;
+    return view;
+}
+
+/* Unmap a taken view and drop its reference. Without locks: the last
+ * reference frees the section. The frames are the section's, so unmapping
+ * frees none. */
+static void section_view_release(SECTION_OBJECT *so, const SECTION_VIEW *view)
+{
+    struct task *t = view->task_pid < TASK_MAX ? task_get_by_pid(view->task_pid)
+                                               : (struct task *)0;
+
+    if (t && t->cr3 && view->base_addr >= SECTION_VIEW_BASE &&
+        view->base_addr < SECTION_VIEW_LIMIT) {
+        uint32_t pages = (view->view_bytes + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
+        uint32_t i;
+
+        for (i = 0; i < pages; i++)
+            vmm_unmap_user_page(t->cr3, view->base_addr + (uintptr_t)i * PMM_FRAME_SIZE);
+    }
+    ObDereferenceObject(so);
+}
+
+/* Unmap the view of `so` that `pid` has at `base`. 0, or -1 for none. */
+static int section_unmap(SECTION_OBJECT *so, uint32_t pid, uintptr_t base)
+{
+    SECTION_VIEW view;
+    uint64_t irqf;
+    int idx;
+
+    spin_lock_irqsave(&so->lk, &irqf);
+    idx = section_find_view_index(so, pid, base);
+    if (idx >= 0)
+        view = section_view_take(so, idx);
+    spin_unlock_irqrestore(&so->lk, irqf);
+    if (idx < 0)
+        return -1;
+    section_view_release(so, &view);
+    return 0;
+}
 
 int ObUnmapViewOfSection(HANDLE_TABLE *ht, HANDLE section_handle,
                          uintptr_t base_address)
 {
     HANDLE_TABLE_ENTRY *entry;
-    OBJECT_HEADER *hdr;
-    SECTION_OBJECT *so;
-    int idx;
-    uint32_t pid;
-    uint64_t irqf;
 
     if (!ht)
         return -1;
@@ -511,31 +577,11 @@ int ObUnmapViewOfSection(HANDLE_TABLE *ht, HANDLE section_handle,
     entry = ObpLookupHandle(ht, section_handle);
     if (!entry)
         return -1;
-
-    hdr = OB_HEADER_FROM_BODY(entry->object);
-    if (hdr->type != ObpSectionType)
+    if (OB_HEADER_FROM_BODY(entry->object)->type != ObpSectionType)
         return -1;
 
-    so = (SECTION_OBJECT *)entry->object;
-    pid = task_current()->pid;
-
-    spin_lock_irqsave(&so->lk, &irqf);
-    idx = section_find_view_index(so, pid, base_address);
-    if (idx < 0) {
-        spin_unlock_irqrestore(&so->lk, irqf);
-        return -1;
-    }
-
-    so->views[(uint32_t)idx].in_use = 0;
-    so->map_count--;
-    spin_unlock_irqrestore(&so->lk, irqf);
-
-    /* Drop the pin that ObMapViewOfSectionFull took on view install. */
-    ObDereferenceObject(so);
-    return 0;
+    return section_unmap((SECTION_OBJECT *)entry->object, task_current()->pid, base_address);
 }
-
-/* --- ObUnmapViewOfSectionByBase ----------------------------------------- */
 
 int ObUnmapViewOfSectionByBase(HANDLE_TABLE *ht, uint32_t view_owner_pid,
                                uintptr_t base_address)
@@ -546,64 +592,47 @@ int ObUnmapViewOfSectionByBase(HANDLE_TABLE *ht, uint32_t view_owner_pid,
         return -1;
 
     for (slot = 0; slot < ht->capacity; slot++) {
-        HANDLE_TABLE_ENTRY *e = &ht->entries[slot];
-        OBJECT_HEADER *hdr;
-        SECTION_OBJECT *so;
-        int idx;
+        void *body = ht->entries[slot].object;
 
-        if (!e->object)
-            continue;
-        hdr = OB_HEADER_FROM_BODY(e->object);
-        if (hdr->type != ObpSectionType)
-            continue;
-        so = (SECTION_OBJECT *)e->object;
-        {
-            uint64_t irqf;
-
-            spin_lock_irqsave(&so->lk, &irqf);
-            idx = section_find_view_index(so, view_owner_pid, base_address);
-            if (idx >= 0) {
-                /* Snapshot the view's VA range + pid under the lock so the
-                 * PTE teardown can happen after the unlock (vmm_unshare_user_page
-                 * may do its own TLB operations that would deadlock against
-                 * other per-section waiters if held). */
-                uintptr_t view_base  = so->views[(uint32_t)idx].base_addr;
-                uint32_t  view_bytes = so->views[(uint32_t)idx].view_bytes;
-                uint32_t  view_pid   = so->views[(uint32_t)idx].task_pid;
-
-                so->views[(uint32_t)idx].in_use = 0;
-                so->map_count--;
-                spin_unlock_irqrestore(&so->lk, irqf);
-
-                /* Tear down the per-task PTEs that ObMapViewOfSectionFull
-                 * installed via vmm_share_user_page. Skip for kernel-task
-                 * mappings (cr3 == 0) where no user PTEs exist. The phys
-                 * frames themselves stay alive -- vmm_unshare_user_page
-                 * does NOT pmm_free_frame; the section's on_delete
-                 * callback reclaims them when the last handle closes. */
-                struct task *t = (view_pid < TASK_MAX) ?
-                                 task_get_by_pid(view_pid) : (struct task *)0;
-                if (t && t->cr3 &&
-                    view_base >= SECTION_VIEW_BASE &&
-                    view_base <  SECTION_VIEW_LIMIT) {
-                    uint32_t pages =
-                        (view_bytes + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-                    uint32_t pi;
-                    for (pi = 0; pi < pages; pi++) {
-                        vmm_unshare_user_page(
-                            t->cr3,
-                            view_base + (uintptr_t)pi * PMM_FRAME_SIZE);
-                    }
-                }
-
-                /* Drop the pin that ObMapViewOfSectionFull took. */
-                ObDereferenceObject(so);
-                return 0;
-            }
-            spin_unlock_irqrestore(&so->lk, irqf);
-        }
+        if (body && OB_HEADER_FROM_BODY(body)->type == ObpSectionType &&
+            section_unmap((SECTION_OBJECT *)body, view_owner_pid, base_address) == 0)
+            return 0;
     }
     return -1;
+}
+
+/* The next view of `pid` in any section, off its record, or NULL. A section
+ * with a view is alive: the view holds a reference. */
+static SECTION_OBJECT *section_view_next(uint32_t pid, SECTION_VIEW *view)
+{
+    SECTION_OBJECT *so;
+    uint64_t irqf;
+    uint32_t i;
+
+    spin_lock_irqsave(&s_sections_lock, &irqf);
+    for (so = s_sections; so; so = so->next) {
+        spin_lock(&so->lk);
+        for (i = 0; i < SECTION_MAX_VIEWS; i++) {
+            if (so->views[i].in_use && so->views[i].task_pid == pid)
+                break;
+        }
+        if (i < SECTION_MAX_VIEWS)
+            *view = section_view_take(so, (int)i);
+        spin_unlock(&so->lk);
+        if (i < SECTION_MAX_VIEWS)
+            break;
+    }
+    spin_unlock_irqrestore(&s_sections_lock, irqf);
+    return so;
+}
+
+void ObRundownSectionViews(uint32_t pid)
+{
+    SECTION_VIEW view;
+    SECTION_OBJECT *so;
+
+    while ((so = section_view_next(pid, &view)) != (SECTION_OBJECT *)0)
+        section_view_release(so, &view);
 }
 
 /* --- ObExtendSectionObject ----------------------------------------------- */

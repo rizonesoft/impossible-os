@@ -268,17 +268,14 @@ static void test_iterate_modules_snapshot(void)
     uint32_t i, kernel_at = count;
 
     TEST_ASSERT(count >= 1, "exec_iterate_modules returns >= 1");
-    /* The registry is ordered by base address (RIP lookup is a binary search
-     * over it). The kernel is linked in the top 2 GiB (the higher-half relocation), so
-     * it is no longer the lowest module; it is found by its base. */
+    /* The registry is ordered by address space, the kernel's first, then by
+     * base address: RIP lookup is a binary search over it. */
     for (i = 0; i < count; i++) {
-        if (i > 0)
-            TEST_ASSERT(buf[i - 1].base_address < buf[i].base_address,
-                        "iterated modules are in ascending base order");
+        TEST_ASSERT(buf[i].size_of_image != 0, "a module with no size");
         if (buf[i].base_address == (uint64_t)(uintptr_t)__kernel_start)
             kernel_at = i;
     }
-    TEST_ASSERT(kernel_at < count, "the snapshot holds the kernel at its linked base");
+    TEST_ASSERT_EQ(kernel_at, 0u, "the snapshot holds the kernel at its linked base");
     if (kernel_at < count)
         TEST_ASSERT(buf[kernel_at].name[0] == 'k', "that module is kernel.exe");
 }

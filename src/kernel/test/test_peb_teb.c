@@ -807,45 +807,6 @@ static void test_per_thread_teb_kernel_null(void)
                    "PID 0 threads[0].kernel_gs_base is 0");
 }
 
-/* TEB VA stride: TEB_USER_BASE - tid * 0x1000 must produce distinct VAs */
-static void test_per_thread_teb_va_stride(void)
-{
-    /* TEB_USER_BASE is defined in task.c as 0x7FFDB000. Verify the formula
-     * produces non-overlapping, non-zero addresses for tids 0..THREAD_MAX-1. */
-    uint64_t base = 0x7FFDB000ULL;
-    uint32_t tid;
-    /* Track first-failure tid so a regression points at exactly which
-     * thread index breaks the formula, instead of THREAD_MAX identical
-     * pass lines. */
-    {
-        uint32_t low_fail = THREAD_MAX;
-        uint32_t dup_fail = THREAD_MAX;
-        char m[96];
-        for (tid = 0; tid < THREAD_MAX; tid++) {
-            uint64_t va = base - (uint64_t)tid * 0x1000;
-            if (!(va > 0x1000000ULL)) { low_fail = tid; break; }
-            if (tid > 0) {
-                uint64_t prev = base - (uint64_t)(tid - 1) * 0x1000;
-                if (va == prev) { dup_fail = tid; break; }
-            }
-        }
-        snprintf(m, sizeof(m),
-                 "TEB VAs above kernel region for all %u tids (first low @ tid %u)",
-                 (uint64_t)THREAD_MAX, (uint64_t)low_fail);
-        TEST_ASSERT(low_fail == THREAD_MAX, m);
-        snprintf(m, sizeof(m),
-                 "TEB VAs distinct across %u tids (first dup @ tid %u)",
-                 (uint64_t)THREAD_MAX, (uint64_t)dup_fail);
-        TEST_ASSERT(dup_fail == THREAD_MAX, m);
-    }
-    /* Lowest TEB (tid=THREAD_MAX-1) must not overlap user thread stack base */
-    {
-        uint64_t lowest_teb = base - (uint64_t)(THREAD_MAX - 1) * 0x1000;
-        TEST_ASSERT(lowest_teb > USER_THREAD_STACK_BASE,
-                    "Lowest TEB VA above USER_THREAD_STACK_BASE");
-    }
-}
-
 /* ---- Registration ---- */
 
 void test_register_peb_teb(void)
@@ -897,8 +858,6 @@ void test_register_peb_teb(void)
     /* S15: Per-thread TEB */
     test_suite_register_cat("PEB/TEB: per-thread teb kernel NULL",
                             test_per_thread_teb_kernel_null, TEST_CAT_ABI);
-    test_suite_register_cat("PEB/TEB: per-thread TEB VA stride",
-                            test_per_thread_teb_va_stride, TEST_CAT_ABI);
 }
 
 #endif /* KERNEL_TESTS */

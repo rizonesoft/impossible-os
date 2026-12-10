@@ -10,7 +10,6 @@
 #include "kernel/mm/user_range.h"
 #include "kernel/mm/boot_reserved.h"
 #include "kernel/boot_info.h"
-#include "kernel/nt/kusd.h"      /* KUSD_USER_VA */
 #include "boot/free_span.h"
 #include "kernel/mm/memmap.h"    /* MM_HHDM_BASE/_SIZE + extent predicate */
 #include "kernel/sched/irql.h"   /* KeRaiseIrql / KeLowerIrql for IRQL-gate test */
@@ -166,16 +165,13 @@ static void test_pmm_firmware_free(void)
     TEST_ASSERT_EQ(pmm_alloc_contiguous_in(a, a + 8 * kib4, 0), 0ULL, "no frames");
 }
 
-/* A low mapping may stand where the bitmap's, or a handed-out frame's, identity
- * address was; KUSER_SHARED_DATA's does on every boot. */
+/* The bitmap is reached through the direct map, and its frames are held. */
 static void test_pmm_low_mappings(void)
 {
     uint64_t phys = mm_hhdm_to_phys(pmm_test_bitmap());
 
     TEST_ASSERT(phys != 0, "the bitmap is used through the direct map");
     TEST_ASSERT_EQ(pmm_frame_is_free(phys), 0, "the bitmap's frame is held");
-    TEST_ASSERT_EQ(pmm_frame_is_free(KUSD_USER_VA), 0,
-                   "the frame KUSER_SHARED_DATA's address names is held");
 }
 
 /* Test: contiguous allocation */

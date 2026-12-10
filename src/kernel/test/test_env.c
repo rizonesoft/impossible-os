@@ -45,17 +45,6 @@ extern void *memset(void *dst, int c, size_t n);  /* freestanding: no <string.h>
  * optimised for size; the code under test keeps the image's -O2. */
 #pragma clang attribute push (__attribute__((minsize)), apply_to = function)
 
-/* Pure range-disjointness helper for IST stacks (1 guard + 2 usable pages =
- * 12 KiB below `ist_top`) against the two probe pages [va0, va1 + 4096). */
-static int env_test_ist_disjoint(uint64_t ist_top, uintptr_t va0, uintptr_t va1)
-{
-    uint64_t lo;
-    if (ist_top < 12288u)
-        return 0;
-    lo = ist_top - 12288u;
-    return (ist_top <= (uint64_t)va0 || lo >= (uint64_t)va1 + 4096u);
-}
-
 /* Local ASCII string compare (no live libc dependency in the test TU). */
 static int env_streq(const char *a, const char *b)
 {
@@ -5898,198 +5887,63 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
         }
     }
 
-    /* 2a-bis. Controlled KernelMode Source spanning MM_USER_PROBE_ADDRESS in
-     * an isolated per-process PML4 with a private PDPT[1] directory and private
-     * leaf PT: exercises rtl_env_test_safe_copy_in() directly (zero heap/PMM
-     * allocations while cr3 is active, so no allocator code can touch either
-     * remapped identity VA), preserves all 510 neighboring 4 KiB translations
-     * (including huge-leaf PAT bit 12 -> 4 KiB PAT bit 7), and verifies
-     * KernelMode split-path success, UserMode rejection, and unmapped-suffix
-     * rollback. */
+    /* 2a-bis. A source spanning MM_USER_PROBE_ADDRESS in a process's root:
+     * kernel mode reads both sides, user mode is refused, and a missing
+     * second page faults cleanly. Interrupts are off while the root is loaded,
+     * so that nothing reloads the task's own. */
     {
         uintptr_t va0 = (uintptr_t)MM_USER_PROBE_ADDRESS - 4096u;
         uintptr_t va1 = (uintptr_t)MM_USER_PROBE_ADDRESS;
-        uintptr_t orig_va0_phys = vmm_get_physical(va0);
-        uintptr_t orig_va1_phys = vmm_get_physical(va1);
         uintptr_t pf0 = pmm_alloc_frame();
         uintptr_t pf1 = pmm_alloc_frame();
-        uintptr_t priv_pd_pf = pmm_alloc_frame();
-        uintptr_t priv_pt_pf = pmm_alloc_frame();
-        uintptr_t cr3 = (pf0 && pf1 && priv_pd_pf && priv_pt_pf)
-                        ? vmm_create_user_pml4() : 0u;
-        TEST_ASSERT(pf0 != 0u && pf1 != 0u && priv_pd_pf != 0u &&
-                    priv_pt_pf != 0u && cr3 != 0u,
-                    "s24: alloc frames + isolated PML4 for probe-span test");
-        if (pf0 && pf1 && priv_pd_pf && priv_pt_pf && cr3) {
-            uint64_t *pml4 = (uint64_t *)mm_phys_to_hhdm(cr3);
-            uint64_t *pdpt = (uint64_t *)mm_phys_to_hhdm(pml4[(va0 >> 39) & 0x1FFu] &
-                                                         0x000FFFFFFFFFF000ULL);
-            uint64_t pdpt_idx = (va0 >> 30) & 0x1FFu;
-            uint64_t pd_idx = (va0 >> 21) & 0x1FFu;
-            uint64_t saved_pdpt_entry = pdpt[pdpt_idx];
-            uint64_t *priv_pd = (uint64_t *)mm_phys_to_hhdm(priv_pd_pf);
-            uint64_t *priv_pt = (uint64_t *)mm_phys_to_hhdm(priv_pt_pf);
+        uintptr_t cr3 = vmm_create_user_pml4();
+        const uint16_t *span = (const uint16_t *)(va0 + 4092u);
+        uint16_t copy_out[4] = { 0u, 0u, 0u, 0u };
+        uint16_t u_out[4] = { 0xBEEFu, 0u, 0u, 0u };
+        uint16_t f_out[4] = { 0xBEEFu, 0xBEEFu, 0xBEEFu, 0xBEEFu };
+        NTSTATUS ust, fst;
+
+        if (pf0 && pf1 && cr3 &&
+            vmm_map_user_leaf(cr3, va0, pf0, VMM_USER_RW) == 0 &&
+            vmm_map_user_leaf(cr3, va1, pf1, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE) == 0) {
             uint16_t *p0_w = (uint16_t *)mm_phys_to_hhdm(pf0);
             uint16_t *p1_w = (uint16_t *)mm_phys_to_hhdm(pf1);
-            uint16_t copy_out[4];
-            uint64_t saved_cr3;
+            uint64_t saved_rflags, saved_cr3;
             uint32_t saved_mode;
-            uint32_t i;
-            const uint16_t *span = (const uint16_t *)(va0 + 4092u);
-            uintptr_t sp_va = (uintptr_t)&copy_out[0];
-            /* Guard a full 128 KiB stack window (+/- 64 KiB around RSP) against
-             * [va0, va1 + 4096) so nested call frames under the temporary CR3
-             * cannot land on either remapped/unmapped probe page. */
-            uintptr_t stack_lo = (sp_va > 65536u) ? (sp_va - 65536u) : 0u;
-            uintptr_t stack_hi = (sp_va <= ~(uintptr_t)0 - 65536u)
-                                 ? (sp_va + 65536u) : ~(uintptr_t)0;
-            int stack_disjoint = (stack_hi <= va0 || stack_lo >= va1 + 4096u);
-
-            /* Unit-pin the IST disjointness boundary (upper usable page overlap
-             * rejected; immediately adjacent stacks accepted). */
-            TEST_ASSERT_EQ(env_test_ist_disjoint((uint64_t)va1 + 4096u, va0, va1), 0,
-                           "s24: IST upper usable page overlapping va1 rejected");
-            TEST_ASSERT_EQ(env_test_ist_disjoint((uint64_t)va0, va0, va1), 1,
-                           "s24: IST ending at va0 accepted");
-            TEST_ASSERT_EQ(env_test_ist_disjoint((uint64_t)va1 + 4096u + 12288u, va0, va1), 1,
-                           "s24: IST starting after va1 accepted");
-
-            if ((saved_pdpt_entry & VMM_FLAG_PRESENT) &&
-                (saved_pdpt_entry & VMM_FLAG_HUGE)) {
-                /* Expand a 1 GiB PDPT leaf into 512 2 MiB huge PDEs so the
-                 * private PD preserves every translation in [1 GiB, 2 GiB). */
-                uint64_t gb_phys = saved_pdpt_entry & 0x000FFFFFC0000000ULL;
-                uint64_t gb_flags =
-                    saved_pdpt_entry & ~(uint64_t)0x000FFFFFC0000000ULL;
-                for (i = 0u; i < 512u; i++)
-                    priv_pd[i] = (gb_phys + (uint64_t)i * 0x200000ULL) | gb_flags;
-            } else if (saved_pdpt_entry & VMM_FLAG_PRESENT) {
-                const uint64_t *kpd = (const uint64_t *)mm_phys_to_hhdm(
-                    saved_pdpt_entry & 0x000FFFFFFFFFF000ULL);
-                for (i = 0u; i < 512u; i++)
-                    priv_pd[i] = kpd[i];
-            } else {
-                for (i = 0u; i < 512u; i++)
-                    priv_pd[i] = 0u;
-            }
-            /* Preserve all 510 neighboring 4 KiB translations in this 2 MiB
-             * window, translating 2 MiB PAT (bit 12) -> 4 KiB PAT (bit 7). */
-            {
-                uint64_t orig_pde = priv_pd[pd_idx];
-                if ((orig_pde & VMM_FLAG_PRESENT) && (orig_pde & VMM_FLAG_HUGE)) {
-                    uint64_t base_phys = orig_pde & 0x000FFFFFFFE00000ULL;
-                    uint64_t leaf_flags =
-                        orig_pde & ~(uint64_t)(VMM_FLAG_HUGE | 0x000FFFFFFFFFF000ULL);
-                    if (orig_pde & (1ULL << 12))
-                        leaf_flags |= (1ULL << 7);
-                    for (i = 0u; i < 512u; i++)
-                        priv_pt[i] = (base_phys + (uint64_t)i * 4096u) | leaf_flags;
-                } else if (orig_pde & VMM_FLAG_PRESENT) {
-                    const uint64_t *orig_pt = (const uint64_t *)mm_phys_to_hhdm(
-                        orig_pde & 0x000FFFFFFFFFF000ULL);
-                    for (i = 0u; i < 512u; i++)
-                        priv_pt[i] = orig_pt[i];
-                } else {
-                    for (i = 0u; i < 512u; i++)
-                        priv_pt[i] = 0u;
-                }
-            }
-            {
-                uintptr_t va_nbr = va0 - 4096u;
-                uintptr_t orig_nbr_phys = vmm_get_physical(va_nbr);
-                TEST_ASSERT_EQ(priv_pt[(va_nbr >> 12) & 0x1FFu] & 0x000FFFFFFFFFF000ULL,
-                               (uint64_t)orig_nbr_phys,
-                               "s24: neighboring page translation preserved in private PT");
-            }
-            priv_pt[(va0 >> 12) & 0x1FFu] =
-                (uint64_t)pf0 | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER;
-            priv_pt[(va1 >> 12) & 0x1FFu] =
-                (uint64_t)pf1 | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE;
-            priv_pd[pd_idx] =
-                (uint64_t)priv_pt_pf | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER;
-            pdpt[pdpt_idx] =
-                (uint64_t)priv_pd_pf | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER;
 
             p0_w[2046] = (uint16_t)'X';
             p0_w[2047] = (uint16_t)'Y';
             p1_w[0] = (uint16_t)'Z';
             p1_w[1] = (uint16_t)'W';
 
-            {
-                uint64_t saved_rflags;
-                uint32_t cpu;
-                unsigned idx;
-                int ist_disjoint = 1;
-                int ran_probe = 0;
-                uint16_t u_out[4] = { 0xBEEFu, 0u, 0u, 0u };
-                uint16_t f_out[4] = { 0xBEEFu, 0xBEEFu, 0xBEEFu, 0xBEEFu };
-                NTSTATUS ust = STATUS_SUCCESS;
-                NTSTATUS fst = STATUS_SUCCESS;
+            __asm__ volatile ("pushfq; popq %0; cli" : "=r"(saved_rflags) :: "memory");
+            __asm__ volatile ("mov %%cr3, %0" : "=r"(saved_cr3) :: "memory");
+            __asm__ volatile ("mov %0, %%cr3" :: "r"(cr3) : "memory");
+            st = rtl_env_test_safe_copy_in(copy_out, span, 8u);
+            saved_mode = ssdt_previous_mode();
+            ssdt_set_previous_mode(SSDT_USER_MODE);
+            ust = rtl_env_test_safe_copy_in(u_out, span, 8u);
+            ssdt_set_previous_mode(saved_mode);
+            vmm_unmap_user_page(cr3, va1);
+            fst = rtl_env_test_safe_copy_in(f_out, span, 8u);
+            __asm__ volatile ("mov %0, %%cr3" :: "r"(saved_cr3) : "memory");
+            __asm__ volatile ("pushq %0; popfq" :: "r"(saved_rflags) : "memory", "cc");
 
-                /* Mask local IRQs BEFORE querying smp_cpu_id() / gdt_get_cpu_ist()
-                 * so the thread stays pinned to this CPU across the IST check and
-                 * private CR3 window, and timer/LAPIC ISRs cannot run while va0/va1
-                 * are remapped or unmapped. */
-                __asm__ volatile ("pushfq; popq %0; cli" : "=r"(saved_rflags) :: "memory");
-                cpu = smp_cpu_id();
-                for (idx = 1u; idx <= 7u; idx++) {
-                    uint64_t top = gdt_get_cpu_ist(cpu, idx);
-                    if (top == 0u) {
-                        if (idx <= 3u)
-                            ist_disjoint = 0; /* required #DF/NMI/#MC IST missing */
-                        continue;
-                    }
-                    if (!env_test_ist_disjoint(top, va0, va1))
-                        ist_disjoint = 0;
-                }
-                if (stack_disjoint && ist_disjoint) {
-                    __asm__ volatile ("mov %%cr3, %0" : "=r"(saved_cr3) :: "memory");
-                    __asm__ volatile ("mov %0, %%cr3" :: "r"(cr3) : "memory");
-
-                    copy_out[0] = 0u; copy_out[1] = 0u; copy_out[2] = 0u; copy_out[3] = 0u;
-                    st = rtl_env_test_safe_copy_in(copy_out, span, 8u);
-                    saved_mode = ssdt_previous_mode();
-                    ssdt_set_previous_mode(SSDT_USER_MODE);
-                    ust = rtl_env_test_safe_copy_in(u_out, span, 8u);
-                    ssdt_set_previous_mode(saved_mode);
-
-                    priv_pt[(va1 >> 12) & 0x1FFu] = 0u;
-                    __asm__ volatile ("mov %0, %%cr3" :: "r"(cr3) : "memory");
-                    fst = rtl_env_test_safe_copy_in(f_out, span, 8u);
-
-                    __asm__ volatile ("mov %0, %%cr3" :: "r"(saved_cr3) : "memory");
-                    ran_probe = 1;
-                }
-                __asm__ volatile ("pushq %0; popfq" :: "r"(saved_rflags) : "memory", "cc");
-
-                if (ran_probe) {
-                    TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS,
-                                   "s24: KernelMode copy spanning MM_USER_PROBE_ADDRESS succeeds");
-                    TEST_ASSERT(copy_out[0] == 'X' && copy_out[1] == 'Y' &&
-                                copy_out[2] == 'Z' && copy_out[3] == 'W',
-                                "s24: MM_USER_PROBE_ADDRESS span copies both sides verbatim");
-                    TEST_ASSERT_EQ((uint32_t)ust, (uint32_t)STATUS_ACCESS_VIOLATION,
-                                   "s24: UserMode copy spanning MM_USER_PROBE_ADDRESS rejected");
-                    TEST_ASSERT_EQ((uint32_t)u_out[0], 0xBEEFu,
-                                   "s24: UserMode probe-span refusal leaves output untouched");
-                    TEST_ASSERT_EQ((uint32_t)fst, (uint32_t)STATUS_ACCESS_VIOLATION,
-                                   "s24: unmapped suffix past MM_USER_PROBE_ADDRESS faults cleanly");
-                } else {
-                    TEST_SKIP("s24: active stack or CPU IST overlaps MM_USER_PROBE_ADDRESS");
-                }
-            }
-
-            pdpt[pdpt_idx] = saved_pdpt_entry;
-            vmm_destroy_user_pml4(cr3);
-            TEST_ASSERT_EQ((uint64_t)vmm_get_physical(va0), (uint64_t)orig_va0_phys,
-                           "s24: kernel va0 translation unchanged after isolated probe test");
-            TEST_ASSERT_EQ((uint64_t)vmm_get_physical(va1), (uint64_t)orig_va1_phys,
-                           "s24: kernel va1 translation unchanged after isolated probe test");
+            TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS,
+                           "s24: KernelMode copy spanning MM_USER_PROBE_ADDRESS succeeds");
+            TEST_ASSERT(copy_out[0] == 'X' && copy_out[1] == 'Y' &&
+                        copy_out[2] == 'Z' && copy_out[3] == 'W',
+                        "s24: MM_USER_PROBE_ADDRESS span copies both sides verbatim");
+            TEST_ASSERT_EQ((uint32_t)ust, (uint32_t)STATUS_ACCESS_VIOLATION,
+                           "s24: UserMode copy spanning MM_USER_PROBE_ADDRESS rejected");
+            TEST_ASSERT_EQ((uint32_t)u_out[0], 0xBEEFu,
+                           "s24: UserMode probe-span refusal leaves output untouched");
+            TEST_ASSERT_EQ((uint32_t)fst, (uint32_t)STATUS_ACCESS_VIOLATION,
+                           "s24: unmapped suffix past MM_USER_PROBE_ADDRESS faults cleanly");
+        } else {
+            TEST_SKIP("s24: no memory for the probe-span test");
         }
-        if (priv_pt_pf)
-            pmm_free_frame(priv_pt_pf);
-        if (priv_pd_pf)
-            pmm_free_frame(priv_pd_pf);
+        vmm_destroy_user_pml4(cr3);
         if (pf1)
             pmm_free_frame(pf1);
         if (pf0)

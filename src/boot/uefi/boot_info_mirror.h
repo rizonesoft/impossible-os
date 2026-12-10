@@ -908,10 +908,8 @@ struct boot_info {
 #define BL_KSTACK_SIZE        (256u * 1024u)
 #define BL_KSTACK_GUARD_SIZE  4096u
 
-/* The user page-table window, which the stack must NOT land in. The kernel
- * replaces this PD entry per process (vmm_create_user_pml4), so a kernel
- * object here stops being mapped at the first user CR3 -- and this run is PID
- * 0's permanent stack. MUST match USER_PT_WINDOW_BASE / USER_PT_WINDOW_END in
+/* The user image window, which the stack must NOT land in: those frames are
+ * reserved, and this run is PID 0's permanent stack. MUST match USER_PT_WINDOW_BASE / USER_PT_WINDOW_END in
  * include/kernel/mm/user_range.h, where a _Static_assert pins both values;
  * the kernel independently REFUSES an overlapping run at
  * boot_stack_validate(), so a drift here degrades to a refused boot with a

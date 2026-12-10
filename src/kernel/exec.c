@@ -14,6 +14,8 @@
 #include "kernel/fs/vfs.h"
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/mm/memmap.h"
+#include "kernel/mm/vmm.h"
 #include "kernel/klog.h"
 #include "kernel/sched/spinlock.h"
 #include "kernel/ob/peb.h"
@@ -39,6 +41,7 @@ static int           s_registry_sealed;
  * path needs a lockless fallback (see crash-dump roadmap). */
 
 static loaded_module_t s_modules[EXEC_MAX_MODULES];
+static uintptr_t       s_module_roots[EXEC_MAX_MODULES];   /* s_modules[i]'s address space (module_root) */
 static uint32_t        s_module_count;
 static spinlock_t      s_module_lock = SPINLOCK_INIT;
 
@@ -400,31 +403,104 @@ uint64_t exec_load_path(const char *path, int *err)
 
 /* ---- Module registration ------------------------------------------- */
 
-/* Insert 'mod' into the sorted s_modules[] array at index 'pos'.
- * Caller must hold s_module_lock. */
-static void module_insert_at(uint32_t pos, const loaded_module_t *mod)
+/* The address space a module at `va` is in: the active root for a user
+ * address, 0 (every root's upper half) for a kernel one. */
+static uintptr_t module_root(uint64_t va)
+{
+    return va < MM_USER_END ? vmm_active_root() : 0;
+}
+
+/* Whether module i comes before `base` in `root`. */
+static int module_before(uint32_t i, uintptr_t root, uint64_t base)
+{
+    return s_module_roots[i] < root || (s_module_roots[i] == root && s_modules[i].base_address < base);
+}
+
+/* Make room for a module at index 'pos'. Caller must hold s_module_lock. */
+static void module_open_at(uint32_t pos)
 {
     uint32_t i;
-    /* Shift entries right to make room */
-    for (i = s_module_count; i > pos; i--)
+
+    for (i = s_module_count; i > pos; i--) {
         s_modules[i] = s_modules[i - 1];
-    s_modules[pos] = *mod;
+        s_module_roots[i] = s_module_roots[i - 1];
+    }
     s_module_count++;
 }
 
-/* Find insertion index to keep s_modules[] sorted by base_address.
- * Caller must hold s_module_lock. */
-static uint32_t module_find_insert_pos(uint64_t base)
+/* Where the module at `base` in `root` is, or belongs. Caller must hold
+ * s_module_lock. */
+static uint32_t module_find_insert_pos(uintptr_t root, uint64_t base)
 {
     uint32_t lo = 0, hi = s_module_count;
+
     while (lo < hi) {
         uint32_t mid = lo + (hi - lo) / 2;
-        if (s_modules[mid].base_address < base)
+
+        if (module_before(mid, root, base))
             lo = mid + 1;
         else
             hi = mid;
     }
     return lo;
+}
+
+static int module_is(uint32_t i, uintptr_t root, uint64_t base)
+{
+    return i < s_module_count && s_module_roots[i] == root && s_modules[i].base_address == base;
+}
+
+/* Remove module i. Caller must hold s_module_lock. */
+static void module_remove_at(uint32_t pos)
+{
+    uint32_t i;
+
+    for (i = pos; i + 1 < s_module_count; i++) {
+        s_modules[i] = s_modules[i + 1];
+        s_module_roots[i] = s_module_roots[i + 1];
+    }
+    __atomic_store_n(&s_module_count, s_module_count - 1u, __ATOMIC_RELEASE);
+}
+
+void exec_root_gone(uintptr_t root)
+{
+    uint64_t flags;
+    uint32_t i;
+
+    root &= PTE_ADDR_MASK;
+    if (!root)
+        return;
+    spin_lock_irqsave(&s_module_lock, &flags);
+    i = module_find_insert_pos(root, 0);
+    while (i < s_module_count && s_module_roots[i] == root)
+        module_remove_at(i);
+    spin_unlock_irqrestore(&s_module_lock, flags);
+}
+
+int exec_root_clone(uintptr_t src, uintptr_t dst)
+{
+    uint64_t flags;
+    uint32_t i, n = 0;
+    int rc = 0;
+
+    src &= PTE_ADDR_MASK;
+    dst &= PTE_ADDR_MASK;
+    spin_lock_irqsave(&s_module_lock, &flags);
+    for (i = 0; i < s_module_count; i++)
+        n += s_module_roots[i] == src;
+    if (n > EXEC_MAX_MODULES - s_module_count)
+        rc = -1;
+    for (; rc == 0 && n; n--) {
+        /* An insert moves the source's run when the copy sorts before it. */
+        uint32_t from = module_find_insert_pos(src, 0) + n - 1u;
+        uint32_t at = module_find_insert_pos(dst, s_modules[from].base_address);
+
+        module_open_at(at);
+        s_modules[at] = s_modules[from + (at <= from)];
+        s_module_roots[at] = dst;
+    }
+    spin_unlock_irqrestore(&s_module_lock, flags);
+    return rc;
 }
 
 /* Insert an LDR_DATA_TABLE_ENTRY into a PEB->Ldr list.
@@ -466,6 +542,7 @@ int exec_register_module(process_t *proc, const loaded_module_t *mod)
     uint64_t flags;
     uint32_t pos;
     uint64_t mod_end;
+    uintptr_t root;
 
     POST16(0xD809);
 
@@ -488,7 +565,7 @@ int exec_register_module(process_t *proc, const loaded_module_t *mod)
         return -1;
     }
 
-    /* ---- Insert into global crash registry (sorted by base_address) ---- */
+    /* ---- Insert into global crash registry (sorted by root, then base) ---- */
     spin_lock_irqsave(&s_module_lock, &flags);
 
     if (s_module_count >= EXEC_MAX_MODULES) {
@@ -498,11 +575,11 @@ int exec_register_module(process_t *proc, const loaded_module_t *mod)
         return -1;
     }
 
-    pos = module_find_insert_pos(mod->base_address);
+    root = module_root(mod->base_address);
+    pos = module_find_insert_pos(root, mod->base_address);
 
     /* Reject duplicate base address */
-    if (pos < s_module_count &&
-        s_modules[pos].base_address == mod->base_address) {
+    if (module_is(pos, root, mod->base_address)) {
         spin_unlock_irqrestore(&s_module_lock, flags);
         klog(LOG_WARN, "exec", "Module at 0x%x already registered",
              mod->base_address);
@@ -510,7 +587,7 @@ int exec_register_module(process_t *proc, const loaded_module_t *mod)
     }
 
     /* Reject overlapping ranges: check predecessor and successor */
-    if (pos > 0) {
+    if (pos > 0 && s_module_roots[pos - 1] == root) {
         uint64_t prev_end = s_modules[pos - 1].base_address +
                             s_modules[pos - 1].size_of_image;
         if (mod->base_address < prev_end) {
@@ -521,7 +598,7 @@ int exec_register_module(process_t *proc, const loaded_module_t *mod)
             return -1;
         }
     }
-    if (pos < s_module_count) {
+    if (pos < s_module_count && s_module_roots[pos] == root) {
         if (mod_end > s_modules[pos].base_address) {
             spin_unlock_irqrestore(&s_module_lock, flags);
             klog(LOG_ERROR, "exec",
@@ -531,7 +608,9 @@ int exec_register_module(process_t *proc, const loaded_module_t *mod)
         }
     }
 
-    module_insert_at(pos, mod);
+    module_open_at(pos);
+    s_modules[pos] = *mod;
+    s_module_roots[pos] = root;
 
     spin_unlock_irqrestore(&s_module_lock, flags);
 
@@ -637,7 +716,8 @@ int exec_register_module(process_t *proc, const loaded_module_t *mod)
 int exec_unregister_module(uint64_t base_address)
 {
     uint64_t flags;
-    uint32_t pos, i;
+    uint32_t pos;
+    uintptr_t root;
     int removed = -1;
 
     if (base_address == 0)
@@ -645,11 +725,10 @@ int exec_unregister_module(uint64_t base_address)
 
     spin_lock_irqsave(&s_module_lock, &flags);
 
-    pos = module_find_insert_pos(base_address);
-    if (pos < s_module_count && s_modules[pos].base_address == base_address) {
-        for (i = pos; i + 1 < s_module_count; i++)
-            s_modules[i] = s_modules[i + 1];
-        __atomic_store_n(&s_module_count, s_module_count - 1u, __ATOMIC_RELEASE);
+    root = module_root(base_address);
+    pos = module_find_insert_pos(root, base_address);
+    if (module_is(pos, root, base_address)) {
+        module_remove_at(pos);
         removed = 0;
     }
 
@@ -660,6 +739,8 @@ int exec_unregister_module(uint64_t base_address)
 int exec_find_module_by_pc(uint64_t rip, loaded_module_t *out)
 {
     uint64_t flags;
+    uint32_t pos;
+    uintptr_t root;
     int found = -1;
 
     if (!out)
@@ -667,23 +748,15 @@ int exec_find_module_by_pc(uint64_t rip, loaded_module_t *out)
 
     spin_lock_irqsave(&s_module_lock, &flags);
 
-    /* Binary search: find the last module whose base_address <= rip */
-    uint32_t lo = 0, hi = s_module_count;
-    while (lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2;
-        if (s_modules[mid].base_address <= rip)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
-
-    /* lo-1 is the candidate (largest base_address <= rip) */
-    if (lo > 0) {
-        const loaded_module_t *candidate = &s_modules[lo - 1];
-        if (rip < candidate->base_address + candidate->size_of_image) {
-            *out = *candidate;  /* copy under lock -- stable snapshot */
-            found = 0;
-        }
+    /* The last module of the address space whose base_address <= rip. */
+    root = module_root(rip);
+    pos = module_find_insert_pos(root, rip);
+    if (!module_is(pos, root, rip))
+        pos--;
+    if (pos < s_module_count && s_module_roots[pos] == root &&
+        rip < s_modules[pos].base_address + s_modules[pos].size_of_image) {
+        *out = s_modules[pos];  /* copy under lock -- stable snapshot */
+        found = 0;
     }
 
     spin_unlock_irqrestore(&s_module_lock, flags);

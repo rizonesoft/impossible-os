@@ -216,8 +216,8 @@ int env_sanitize_for_elevation(struct task *t);
 /* Deep-copy src's environ into dst (dst must be an unpublished child: its lock
  * is NOT taken). Snapshots src under src->environ_lock. On any allocation
  * failure the partial dst copy is unwound and dst->environ stays NULL. Intended
- * for every constructor (task_fork; the shared task_create that NtCreateProcess
- * and the boot/desktop launchers use; and task_create_user) to give a
+ * for every constructor (task_fork, and the shared task_create that
+ * NtCreateProcess and the boot/desktop launchers use) to give a
  * NULL-lpEnvironment child the parent's block; it has NO live caller yet (wiring
  * owned by TODO-12 s7, fail-closed before the num_tasks++ publish), so children do
  * NOT inherit today. Returns ENV_OK or a negative code. */
@@ -696,7 +696,7 @@ int env_get_drive_cwd(struct task *t, char drive, char *out, uint32_t out_size);
  * parent's block through env_copy() (NOT by re-deriving Registry defaults), but
  * that inheritance is not yet wired: env_copy() has no live caller -- every
  * constructor (task_fork, the shared task_create that NtCreateProcess + the
- * boot/desktop launchers use, and task_create_user) must call it fail-closed
+ * boot/desktop launchers use) must call it fail-closed
  * before the num_tasks++ publish (owned by the native-API process/thread
  * lifecycle work, TODO-12 s7). Callable only from thread/boot context (takes the
  * env mutex + reads the Registry); never

@@ -15,6 +15,7 @@
 #include "kernel/nt/ssdt.h"
 #include "kernel/nt/service_numbers.h"
 #include "kernel/pe.h"
+#include "kernel/nt/kusd.h"
 #include "kernel/pe_loader.h"
 #include "kernel/elf.h"
 #include "kernel/errno.h"
@@ -861,8 +862,7 @@ static void test_pe_load_rollback_on_map_fail(void)
     TEST_ASSERT_EQ(vmm_query_flags((uintptr_t)base1) & VMM_FLAG_PRESENT, 0,
                    "rollback unmapped header page after map failure");
 
-    /* Confirm reservation slot was released and dormant user roots get their
-     * mirrored PDPT/PML4 entries scrubbed when pe_unload reclaims tables.
+    /* Confirm reservation slot was released.
      * Gate cleanup on retry_rc == PE_OK so a failed retry never unloads an
      * image owned by another fixture. */
     {
@@ -873,18 +873,7 @@ static void test_pe_load_rollback_on_map_fail(void)
         TEST_ASSERT_EQ(retry_rc, PE_OK,
                        "retry load at same cold base succeeds after rollback");
         if (retry_rc == PE_OK) {
-            uintptr_t dormant_pml4 = vmm_create_user_pml4();
-            TEST_ASSERT(dormant_pml4 != 0, "created dormant user PML4 during PE load");
             pe_unload(base1);
-            if (dormant_pml4) {
-                /* Dormant root's PDPT[7] (for 7 GiB base1) must be scrubbed to 0 */
-                uint64_t *u_pml4 = (uint64_t *)mm_phys_to_hhdm(dormant_pml4);
-                uint64_t *u_pdpt = (uint64_t *)mm_phys_to_hhdm(
-                    u_pml4[0] & 0x000FFFFFFFFFF000ULL);
-                TEST_ASSERT_EQ(u_pdpt[7] & VMM_FLAG_PRESENT, 0,
-                               "pe_unload scrubbed dormant user PML4 PDPT slot");
-                vmm_destroy_user_pml4(dormant_pml4);
-            }
         }
         TEST_ASSERT_EQ(pmm_test_track_end(&taken), 1,
                        "pe_unload gave back every frame the retry load took");
@@ -978,14 +967,12 @@ static void test_pe_demand_zero_protection_denied(void)
         if (rc == PE_OK) {
             uintptr_t bss_va = (uintptr_t)(base + 0x2000ULL);
             uint8_t rbyte = 0xFF;
-            /* Simulate task_exec's vmm_set_user_page() walk over an untouched
-             * cold BSS page sharing a PT with eager pages: raw PTE must remain
-             * 0 so first touch zero-fills instead of returning DENIED. Also
+            /* A cold BSS page sharing a PT with eager pages has no leaf, so
+             * its first touch zero-fills instead of returning DENIED. Also
              * verify protecting the PE header PAGE_NOACCESS leaves header
              * reads denied while the owner can still first-touch cold BSS. */
-            vmm_set_user_page(vmm_get_kernel_cr3(), bss_va);
             TEST_ASSERT_EQ(vmm_query_pte_raw(bss_va), 0ULL,
-                           "vmm_set_user_page preserves untouched cold BSS leaf");
+                           "an untouched cold BSS page has no leaf");
             TEST_ASSERT_EQ(vmm_protect((uintptr_t)base, 0), 0,
                            "protect PE header PAGE_NOACCESS");
             TEST_ASSERT_EQ(pe_handle_demand_zero_fault((uintptr_t)base, 0x4ULL),
@@ -993,7 +980,7 @@ static void test_pe_demand_zero_protection_denied(void)
                            "PAGE_NOACCESS PE header read returns DENIED");
             TEST_ASSERT_EQ(copy_from_user(&rbyte, (const void *)bss_va, 1), 0,
                            "back RW deferred BSS page with PAGE_NOACCESS header");
-            TEST_ASSERT_EQ(rbyte, 0, "first touch after vmm_set_user_page zero-filled");
+            TEST_ASSERT_EQ(rbyte, 0, "first touch zero-filled");
             TEST_ASSERT_EQ(vmm_protect((uintptr_t)base,
                                        VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_NX),
                            0, "restore RO PE header after cold BSS touch");
@@ -1320,9 +1307,10 @@ static void test_pe_pdata_lazy_and_oom_rollback(void)
     vmm_reclaim_empty_tables(anchor_va);
 }
 
-/* exec claims a PE's preferred span before its commit point: a taken span
- * refuses the exec while the caller is intact, and a held claim keeps the span
- * from any other load until the exec loads into it or gives it back. */
+/* exec claims its image record before its commit point, for an address space
+ * that does not exist yet: what another process has at the span is no matter,
+ * a span no process may have is refused, and the claim is loaded into or given
+ * back. */
 static void test_pe_exec_reservation(void)
 {
     uint8_t buf[1024];
@@ -1335,24 +1323,24 @@ static void test_pe_exec_reservation(void)
     memset(buf, 0, sizeof(buf));
     build_minimal_pe32plus(buf);
     pe_test_set_base(buf, base);
-    TEST_KLOG_EXPECT("pe", "collides");
+    /* Stacks, TEBs, PEB and the shared page: every process has those. */
+    pe_test_set_base(buf, KUSD_USER_VA & ~0xFFFFULL);
+    TEST_ASSERT_EQ(exec_reserve(buf, sizeof(buf), &t, &err), -1, "a span each process uses is refused");
+    TEST_ASSERT(t.fmt == (const exec_format_t *)0, "a refused claim holds nothing");
+    pe_test_set_base(buf, base);
 
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_OK, "an occupant takes the span");
     if (entry == 0)
         return;
     first = *(volatile uint8_t *)(uintptr_t)base;
-    TEST_ASSERT_EQ(exec_reserve(buf, sizeof(buf), &t, &err), -1,
-                   "exec refuses before its commit point when the span is taken");
-    TEST_ASSERT_EQ(err, EBUSY, "and says the range is busy");
-    TEST_ASSERT(t.fmt == (const exec_format_t *)0, "a refused claim holds nothing");
+    TEST_ASSERT_EQ(exec_reserve(buf, sizeof(buf), &t, &err), 0, "which a new program does not mind");
     TEST_ASSERT_EQ(*(volatile uint8_t *)(uintptr_t)base, first, "the occupant is untouched");
+    exec_release(&t);
     pe_unload(base);
 
     TEST_ASSERT_EQ(exec_reserve(buf, sizeof(buf), &t, &err), 0, "a free span is claimed");
     TEST_ASSERT(t.fmt != (const exec_format_t *)0, "the claim is held");
     TEST_ASSERT_EQ(t.admitted, 1, "and it admits the file, so task_exec does not validate it again");
-    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
-                   "a claimed span refuses any other load");
     entry = exec_load_fmt_ticket(buf, sizeof(buf), &t, &err, (const char **)0);
     TEST_ASSERT(entry != 0, "the exec loads into its claim");
     TEST_ASSERT(t.fmt == (const exec_format_t *)0, "and the load consumed it");
@@ -3082,10 +3070,8 @@ static void test_eif_reject_unknown_flag(void)
 
 /* ---- Registration ---- */
 
-/* ---- Round-2 regressions: unwind PAGE_NOACCESS, exec CR3 grant revoke,
+/* ---- Round-2 regressions: unwind PAGE_NOACCESS, per-root images,
  *      active-CR3 no-fault copy, and swap displaced-slot release ---- */
-
-extern int task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry);
 
 static void test_pe_unwind_noaccess_and_unload_safe(void)
 {
@@ -3231,130 +3217,131 @@ static void test_pe_unwind_noaccess_and_unload_safe(void)
     kfree(buf);
 }
 
-static void test_pe_exec_commit_revokes_inherited_grants(void)
+/* Run the calling task in `root`, 0 for the kernel's: the scheduler reloads
+ * what the task record says. */
+static void exec_test_enter_root(uintptr_t root)
 {
-    uint8_t *buf1 = (uint8_t *)kmalloc(0x600);
-    uint8_t *buf2 = (uint8_t *)kmalloc(0x600);
-    uint64_t base1 = 0x1C0100000ULL;
-    uint64_t base2 = 0x1C0110000ULL;
-    uint64_t entry1 = 0, entry2 = 0;
-    int rc1, rc2;
+    uint64_t flags;
+    uintptr_t cr3 = root ? root : vmm_get_kernel_cr3();
 
-    TEST_ASSERT(buf1 != (void *)0 && buf2 != (void *)0,
-                "allocated PE fixtures for exec CR3 grant test");
-    if (!buf1 || !buf2) {
-        if (buf1) kfree(buf1);
-        if (buf2) kfree(buf2);
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    task_current()->cr3 = root;
+    __asm__ volatile("mov %0, %%cr3" : : "r"(cr3) : "memory");
+    __asm__ volatile("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
+}
+
+/* Two processes with different images at one base: each has its own code,
+ * exception table and cold pages, and the end of one leaves the other's. */
+static void test_pe_images_are_per_process(void)
+{
+    const uint64_t base = 0x1C0100000ULL;
+    uint8_t *buf = (uint8_t *)kmalloc(0x800);
+    uintptr_t root[2] = { vmm_create_user_pml4(), vmm_create_user_pml4() }, clone, phys;
+    uint64_t entry, prot, found;
+    uint32_t k;
+
+    if (!buf || !root[0] || !root[1]) {
+        kfree(buf);
+        vmm_destroy_user_pml4(root[0]);
+        vmm_destroy_user_pml4(root[1]);
+        TEST_SKIP("no memory");
         return;
     }
+    memset(buf, 0, 0x800);
+    buf[0] = 'M'; buf[1] = 'Z';
+    *(uint32_t *)(buf + 0x3C) = 0x80;
+    buf[0x80] = 'P'; buf[0x81] = 'E';
+    *(uint16_t *)(buf + 0x84) = PE_MACHINE_AMD64;
+    *(uint16_t *)(buf + 0x86) = 3;
+    *(uint16_t *)(buf + 0x94) = 0xF0;
+    *(uint16_t *)(buf + 0x96) = 0x0022;
+    *(uint16_t *)(buf + 0x98) = PE_OPT_MAGIC_PE32PLUS;
+    *(uint16_t *)(buf + 0xDC) = PE_SUBSYSTEM_WINDOWS_CUI;
+    *(uint32_t *)(buf + 0xA8) = 0x1000;
+    *(uint64_t *)(buf + 0xB0) = base;
+    *(uint32_t *)(buf + 0xB8) = 0x1000;
+    *(uint32_t *)(buf + 0xBC) = 0x200;
+    *(uint32_t *)(buf + 0xD0) = 0x4000;
+    *(uint32_t *)(buf + 0xD4) = 0x400;
+    *(uint32_t *)(buf + 0x104) = 16;
+    *(uint32_t *)(buf + 0x120) = 0x2000;    /* exception directory */
+    *(uint32_t *)(buf + 0x124) = (uint32_t)sizeof(RUNTIME_FUNCTION);
+    memcpy(buf + 0x188, ".text\0\0\0", 8);
+    *(uint32_t *)(buf + 0x188 + 8)  = 0x1000;
+    *(uint32_t *)(buf + 0x188 + 12) = 0x1000;
+    *(uint32_t *)(buf + 0x188 + 16) = 0x200;
+    *(uint32_t *)(buf + 0x188 + 20) = 0x400;
+    *(uint32_t *)(buf + 0x188 + 36) = PE_SCN_MEM_READ | PE_SCN_MEM_EXECUTE | PE_SCN_CNT_CODE;
+    memcpy(buf + 0x1B0, ".pdata\0\0", 8);
+    *(uint32_t *)(buf + 0x1B0 + 8)  = 0x1000;
+    *(uint32_t *)(buf + 0x1B0 + 12) = 0x2000;
+    *(uint32_t *)(buf + 0x1B0 + 16) = 0x200;
+    *(uint32_t *)(buf + 0x1B0 + 20) = 0x600;
+    *(uint32_t *)(buf + 0x1B0 + 36) = PE_SCN_MEM_READ;
+    memcpy(buf + 0x1D8, ".bss\0\0\0\0", 8);
+    *(uint32_t *)(buf + 0x1D8 + 8)  = 0x1000;
+    *(uint32_t *)(buf + 0x1D8 + 12) = 0x3000;
+    *(uint32_t *)(buf + 0x1D8 + 36) = PE_SCN_MEM_READ | PE_SCN_MEM_WRITE;
+    *(uint32_t *)(buf + 0x608) = 0x1000;    /* any readable unwind record */
 
-    /* Two minimal PE images each with 1 RX code page + 1 cold RW BSS page. */
-    {
-        int k;
-        for (k = 0; k < 2; k++) {
-            uint8_t *b = (k == 0) ? buf1 : buf2;
-            uint64_t img = (k == 0) ? base1 : base2;
-            memset(b, 0, 0x600);
-            b[0] = 'M'; b[1] = 'Z';
-            *(uint32_t *)(b + 0x3C) = 0x80;
-            b[0x80] = 'P'; b[0x81] = 'E';
-            *(uint16_t *)(b + 0x84) = PE_MACHINE_AMD64;
-            *(uint16_t *)(b + 0x86) = 2;
-            *(uint16_t *)(b + 0x94) = 0xF0;
-            *(uint16_t *)(b + 0x96) = 0x0022;
-            *(uint16_t *)(b + 0x98) = PE_OPT_MAGIC_PE32PLUS;
-            *(uint16_t *)(b + 0xDC) = PE_SUBSYSTEM_WINDOWS_CUI;
-            *(uint32_t *)(b + 0xA8) = 0x1000;
-            *(uint64_t *)(b + 0xB0) = img;
-            *(uint32_t *)(b + 0xB8) = 0x1000;
-            *(uint32_t *)(b + 0xBC) = 0x200;
-            *(uint32_t *)(b + 0xD0) = 0x3000;
-            *(uint32_t *)(b + 0xD4) = 0x400;
-            *(uint32_t *)(b + 0x104) = 16;
-            memcpy(b + 0x188, ".text\0\0\0", 8);
-            *(uint32_t *)(b + 0x188 + 8)  = 0x1000;
-            *(uint32_t *)(b + 0x188 + 12) = 0x1000;
-            *(uint32_t *)(b + 0x188 + 16) = 0x200;
-            *(uint32_t *)(b + 0x188 + 20) = 0x400;
-            *(uint32_t *)(b + 0x188 + 36) = PE_SCN_MEM_READ | PE_SCN_MEM_EXECUTE | PE_SCN_CNT_CODE;
-            b[0x400] = 0xC3;
-            memcpy(b + 0x1B0, ".bss\0\0\0\0", 8);
-            *(uint32_t *)(b + 0x1B0 + 8)  = 0x1000;
-            *(uint32_t *)(b + 0x1B0 + 12) = 0x2000;
-            *(uint32_t *)(b + 0x1B0 + 16) = 0;
-            *(uint32_t *)(b + 0x1B0 + 20) = 0;
-            *(uint32_t *)(b + 0x1B0 + 36) = PE_SCN_MEM_READ | PE_SCN_MEM_WRITE;
-        }
+    /* The first process's function is at 0x1000, the second's at 0x1040. */
+    for (k = 0; k < 2; k++) {
+        buf[0x400] = (uint8_t)(0xC3u - k);
+        *(uint32_t *)(buf + 0x600) = 0x1000u + k * 0x40u;
+        *(uint32_t *)(buf + 0x604) = 0x1040u + k * 0x40u;
+        exec_test_enter_root(root[k]);
+        entry = 0;
+        TEST_ASSERT_EQ(pe_load_ex(buf, 0x800, &entry), PE_OK, "each process loads its image at the base");
     }
+    exec_test_enter_root(root[0]);
+    TEST_ASSERT(RtlLookupFunctionEntry(base + 0x1008, &found, (void *)0) != (void *)0, "one's function");
+    TEST_ASSERT(RtlLookupFunctionEntry(base + 0x1048, &found, (void *)0) == (void *)0, "not the other's");
+    TEST_ASSERT_EQ(pe_is_image_va((uintptr_t)(base + 0x1000)), 1, "an image page, so not swapped");
+    TEST_ASSERT_EQ(swap_out((uintptr_t)(base + 0x1000)), -1, "the swapper refuses it");
+    TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base + 0x3000, 0x6), PE_DZ_FAULT_HANDLED, "a cold page fills");
+    TEST_ASSERT(vmm_user_leaf(root[0], base + 0x1000, &phys, &prot) &&
+                *(const uint8_t *)mm_phys_to_hhdm(phys) == 0xC3u, "one's code");
+    TEST_ASSERT(vmm_user_leaf(root[1], base + 0x1000, &phys, &prot) &&
+                *(const uint8_t *)mm_phys_to_hhdm(phys) == 0xC2u, "the other's");
+    TEST_ASSERT_EQ(vmm_user_leaf(root[1], base + 0x3000, &phys, &prot), 0, "whose cold page is cold still");
 
-    rc1 = pe_load_ex(buf1, 0x600, &entry1);
-    rc2 = pe_load_ex(buf2, 0x600, &entry2);
-    TEST_ASSERT_EQ(rc1, PE_OK, "loaded parent PE image");
-    TEST_ASSERT_EQ(rc2, PE_OK, "loaded replacement PE image");
-    if (rc1 == PE_OK && rc2 == PE_OK) {
-        uintptr_t parent_cr3 = vmm_create_user_pml4();
-        uintptr_t child_cr3  = vmm_create_user_pml4();
-        TEST_ASSERT(parent_cr3 != 0 && child_cr3 != 0,
-                    "created parent and child CR3s");
+    /* A fork's copy of the first: image and tables of its own. */
+    clone = vmm_create_user_pml4();
+    TEST_ASSERT(clone && vmm_copy_user_pages(root[0], clone, 0, 0) == 0 &&
+                pe_root_clone(root[0], clone) == 0 && exec_root_clone(root[0], clone) == 0, "forked");
 
-        /* PE image pages are pinned (non-swappable). */
-        TEST_ASSERT_EQ(pe_is_image_va((uintptr_t)(base1 + 0x1000)), 1,
-                       "loaded PE code page recognized as pinned image VA");
-        TEST_ASSERT_EQ(pe_is_image_va((uintptr_t)(base1 + 0x2000)), 1,
-                       "loaded PE BSS page recognized as pinned image VA");
-        TEST_ASSERT_EQ(swap_out((uintptr_t)(base1 + 0x1000)), -1,
-                       "swap_out refuses pinned PE image page");
-
-        if (parent_cr3 && child_cr3) {
-            uint64_t saved_cr3;
-            __asm__ volatile("mov %%cr3, %0" : "=r"(saved_cr3));
-
-            /* Parent owns base1; fork inherits base1 to child_cr3. */
-            pe_grant_cr3(base1, parent_cr3);
-            pe_inherit_cr3(parent_cr3, child_cr3);
-
-            /* Child execs replacement PE (base2): child loses base1 cold-BSS
-             * grant and gains base2 cold-BSS grant. This proves the SOFTWARE
-             * grant only: a parent page already backed stays reachable through
-             * the shared image page tables until per-process isolation lands
-             * (the per-process physical isolation work in the VMM roadmap). */
-            __asm__ volatile("mov %0, %%cr3" : : "r"(child_cr3) : "memory");
-            task_exec_commit_cr3_grants(child_cr3, entry2);
-            TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base1 + 0x2000, 0x6),
-                           PE_DZ_FAULT_DENIED,
-                           "exec-replaced child CR3 denied on parent cold BSS");
-            TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base2 + 0x2000, 0x6),
-                           PE_DZ_FAULT_HANDLED,
-                           "exec-replaced child CR3 allowed on replacement PE BSS");
-
-            /* Child now execs a non-PE entry (0x400000): grant set becomes empty. */
-            task_exec_commit_cr3_grants(child_cr3, 0x400000ULL);
-            TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base1 + 0x2000, 0x6),
-                           PE_DZ_FAULT_DENIED,
-                           "non-PE exec child CR3 denied on parent cold BSS");
-            TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base2 + 0x2000, 0x6),
-                           PE_DZ_FAULT_DENIED,
-                           "non-PE exec child CR3 denied on prior replacement PE");
-
-            /* Parent CR3 must still retain its original grant on base1. */
-            __asm__ volatile("mov %0, %%cr3" : : "r"(parent_cr3) : "memory");
-            TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base1 + 0x2000, 0x6),
-                           PE_DZ_FAULT_HANDLED,
-                           "parent CR3 still allowed on its own cold BSS");
-
-            __asm__ volatile("mov %0, %%cr3" : : "r"(saved_cr3) : "memory");
-        }
-        if (child_cr3)  vmm_destroy_user_pml4(child_cr3);
-        if (parent_cr3) vmm_destroy_user_pml4(parent_cr3);
+    pe_unload(base);
+    TEST_ASSERT_EQ(pe_is_image_va((uintptr_t)(base + 0x1000)), 0, "unloaded here");
+    TEST_ASSERT(RtlLookupFunctionEntry(base + 0x1008, &found, (void *)0) == (void *)0, "with its functions");
+    exec_test_enter_root(root[1]);
+    TEST_ASSERT(RtlLookupFunctionEntry(base + 0x1048, &found, (void *)0) != (void *)0, "the other has its own");
+    TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base + 0x3000, 0x6), PE_DZ_FAULT_HANDLED, "and fills its page");
+    if (clone) {
+        exec_test_enter_root(clone);
+        TEST_ASSERT(RtlLookupFunctionEntry(base + 0x1008, &found, (void *)0) != (void *)0, "so has the fork");
+        TEST_ASSERT_EQ(pe_is_image_va((uintptr_t)(base + 0x3000)), 1, "in its own image");
     }
-    if (rc2 == PE_OK) pe_unload(base2);
-    if (rc1 == PE_OK) {
-        pe_unload(base1);
-        TEST_ASSERT_EQ(pe_is_image_va((uintptr_t)(base1 + 0x1000)), 0,
-                       "unloaded PE VA no longer marked pinned");
+    exec_test_enter_root(0);
+    TEST_ASSERT_EQ(pe_handle_demand_zero_fault(base + 0x3000, 0x6), PE_DZ_FAULT_DENIED,
+                   "another process's image is nothing to demand");
+    vmm_destroy_user_pml4(root[0]);
+    vmm_destroy_user_pml4(root[1]);
+    vmm_destroy_user_pml4(clone);
+
+    /* The records went with the roots: the base loads again, and again. */
+    for (k = 0; k < 20u; k++) {
+        uintptr_t r = vmm_create_user_pml4();
+        int rc;
+
+        exec_test_enter_root(r);
+        rc = r ? pe_load_ex(buf, 0x800, &entry) : PE_OK;
+        exec_test_enter_root(0);
+        vmm_destroy_user_pml4(r);
+        if (rc != PE_OK)
+            break;
     }
-    kfree(buf2);
-    kfree(buf1);
+    TEST_ASSERT_EQ(k, 20u, "a process that ends with its image loaded leaves no record");
+    kfree(buf);
 }
 
 /* The loader keeps the kernel image envelope out of the writable direct map
@@ -3408,34 +3395,14 @@ static void test_vmm_copy_active_nofault_and_swap_replace(void)
         /* Install a distinct private frame (0x55) at the same test_va in u_pml4
          * and verify switching CR3 reads 0x55 from the active root, not 0xAA. */
         {
-            uintptr_t p_pd = pmm_alloc_frame();
-            uintptr_t p_pt = pmm_alloc_frame();
-            if (p_pd && p_pt) {
-                uint64_t *upml4 = (uint64_t *)mm_phys_to_hhdm(u_pml4);
-                uint64_t *updpt = (uint64_t *)mm_phys_to_hhdm(
-                    upml4[(test_va >> 39) & 0x1FF] & PTE_ADDR_MASK);
-                uint64_t *upd = (uint64_t *)mm_phys_to_hhdm(p_pd);
-                uint64_t *upt = (uint64_t *)mm_phys_to_hhdm(p_pt);
-                uint64_t saved_pdpte = updpt[(test_va >> 30) & 0x1FF];
-                memset(upd, 0, 4096);
-                memset(upt, 0, 4096);
-                upt[(test_va >> 12) & 0x1FF] = u_frame | VMM_KERNEL_RW;
-                upd[(test_va >> 21) & 0x1FF] = p_pt | VMM_KERNEL_RW;
-                updpt[(test_va >> 30) & 0x1FF] = p_pd | VMM_KERNEL_RW;
-
-                __asm__ volatile("mov %%cr3, %0" : "=r"(saved_cr3));
-                __asm__ volatile("mov %0, %%cr3" : : "r"(u_pml4) : "memory");
-                memset(out, 0, sizeof(out));
-                TEST_ASSERT_EQ(vmm_copy_active_nofault(test_va, out, sizeof(out)), 0,
-                               "vmm_copy_active_nofault succeeds on private CR3");
-                TEST_ASSERT_EQ(out[0], 0x55,
-                               "active private CR3 reads u_frame byte 0x55, not kernel 0xAA");
-                __asm__ volatile("mov %0, %%cr3" : : "r"(saved_cr3) : "memory");
-
-                updpt[(test_va >> 30) & 0x1FF] = saved_pdpte;
-            }
-            if (p_pt) pmm_free_frame(p_pt);
-            if (p_pd) pmm_free_frame(p_pd);
+            TEST_ASSERT_EQ(vmm_map_user_leaf(u_pml4, test_va, u_frame, VMM_KERNEL_RW), 0, "mapped in the root");
+            exec_test_enter_root(u_pml4);
+            memset(out, 0, sizeof(out));
+            TEST_ASSERT_EQ(vmm_copy_active_nofault(test_va, out, sizeof(out)), 0,
+                           "vmm_copy_active_nofault succeeds on private CR3");
+            TEST_ASSERT_EQ(out[0], 0x55,
+                           "active private CR3 reads u_frame byte 0x55, not kernel 0xAA");
+            exec_test_enter_root(0);
         }
 
         /* Verify vmm_cas_active_pte_sw rejects a stale writable expectation
@@ -3574,7 +3541,7 @@ void test_register_exec(void)
     test_suite_register_cat("PE: unwind PAGE_NOACCESS safe",
                             test_pe_unwind_noaccess_and_unload_safe, TEST_CAT_EXEC);
     test_suite_register_cat("PE: exec revokes parent CR3 grants",
-                            test_pe_exec_commit_revokes_inherited_grants, TEST_CAT_EXEC);
+                            test_pe_images_are_per_process, TEST_CAT_EXEC);
     test_suite_register_cat("VMM: nofault copy reads image frames",
                             test_vmm_copy_active_nofault_image_frames, TEST_CAT_EXEC);
     test_suite_register_cat("PE: active nofault copy & swap replace",

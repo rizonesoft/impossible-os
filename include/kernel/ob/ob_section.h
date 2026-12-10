@@ -57,6 +57,7 @@ typedef struct section_object {
     uint32_t          map_count;    /* number of active view mappings */
     char              backing_path[SECTION_BACKING_PATH];
     SECTION_VIEW      views[SECTION_MAX_VIEWS];
+    struct section_object *next;    /* every live section */
 } SECTION_OBJECT;
 
 /* --- API ----------------------------------------------------------------- */
@@ -92,6 +93,10 @@ int ObUnmapViewOfSection(HANDLE_TABLE *ht, HANDLE section_handle,
 
 int ObUnmapViewOfSectionByBase(HANDLE_TABLE *ht, uint32_t view_owner_pid,
                                uintptr_t base_address);
+
+/* Drop every view `pid` has: its program is replaced, or it is gone. No CPU
+ * may run in the address space the views were mapped in. */
+void ObRundownSectionViews(uint32_t pid);
 
 NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes);
 

@@ -36,7 +36,7 @@ struct thread;
 
 /* ---- Reserved VA ---------------------------------------------------------
  *
- * A 2 MiB reservation carved from the TOP of the MMIO/fixmap window. Only the
+ * A 2 MiB reservation carved from the top of the mapped MMIO/fixmap window. Only the
  * FIRST 4 KiB page of the reservation is ever mapped; every other page in it,
  * the boundary page included, stays absent for the life of the boot.
  *
@@ -45,8 +45,8 @@ struct thread;
  * window; nothing registers it with a VA allocator or stops another owner
  * mapping it, and vmm_map_page() overwrites PTEs unconditionally. The top of
  * the window is chosen to be as far as possible from where an allocator would
- * start, but that is distance, not exclusion: today's MMIO bump allocator does
- * not even use this window (it runs at 9-10 GiB, src/kernel/mm/vmm.c:1491).
+ * start, but that is distance, not exclusion: the MMIO bump allocator
+ * starts at the other end of 512 GiB.
  * The fixture therefore VERIFIES rather than assumes on every arm -- boundary
  * still absent, data page still mapped to the frame it recorded -- and fails
  * closed otherwise. A real kernel-VA reservation mechanism is the proper cure
@@ -70,7 +70,7 @@ struct thread;
  * meaning either. vmm_flush_tlb() is a local invlpg with no shootdown, which
  * is exactly why neither VA is allowed to be recycled. */
 #define TEST_POISON_WINDOW_SIZE   MM_SIZE_2MIB
-#define TEST_POISON_WINDOW_BASE   (MM_MMIO_END - TEST_POISON_WINDOW_SIZE)
+#define TEST_POISON_WINDOW_BASE   (MM_MMIO_LIVE_END - TEST_POISON_WINDOW_SIZE)
 
 /* The mapped data page, and the first byte past it (never mapped). */
 #define TEST_POISON_DATA_VA       TEST_POISON_WINDOW_BASE

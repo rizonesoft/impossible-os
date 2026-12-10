@@ -9,19 +9,19 @@ The virtual memory manager (VMM) owns the x86-64 page tables: it maps and unmaps
 
 All mapping goes through [`vmm.c`](../../src/kernel/mm/vmm.c). The permission paths in use today are narrow. During Phase 0, `vmm_apply_nx_policy()` (called from [`boot_hw.c`](../../src/kernel/main/boot_hw.c)) walks the kernel's own range and marks data pages no-execute, splitting 2 MiB pages where it must, and in Phase 1 [`wx.c`](../../src/kernel/security/wx.c) makes `.text` and `.rodata` read-only with `vmm_set_ro()`; `vmm_set_nx()` also protects UEFI runtime data. `NtProtectVirtualMemory` changes a user range by remapping each page with `vmm_map_page()` and the new flags. `vmm_protect()` and `vmm_protect_range()` also exist (raw PTE flags, 4 KiB kernel pages only, a 2 MiB page refused until `vmm_split_huge_page()` breaks it), but nothing calls them yet, and they send no TLB shootdown, so any future caller must run before other CPUs use the mapping.
 
-Guard pages are unmapped 4 KiB pages recorded in a fixed table of `VMM_MAX_GUARD_PAGES` (672) entries, each with a label ([`vmm.h`](../../include/kernel/mm/vmm.h)). `vmm_install_stack_guard()` splits the covering huge page if needed and clears the PTE; when a fault lands on one, the page-fault handler prints the label (for example `GUARD: kernel heap overflow`) instead of a generic page fault. Kernel task stacks created by `task_create()`, AP stacks, IST stacks and, on the normal boot path, the heap end carry one; user processes, forked tasks and kernel threads still run on unguarded `kmalloc()` stacks, and because each process root copies the kernel page directory by value, a guard installed after a process was created is not enforced under that process's page tables (see [Concurrency and Memory Diagnostics](concurrency-diagnostics.md)).
+Guard pages are unmapped 4 KiB pages recorded in a fixed table of `VMM_MAX_GUARD_PAGES` (672) entries, each with a label ([`vmm.h`](../../include/kernel/mm/vmm.h)). `vmm_install_stack_guard()` splits the covering huge page if needed and clears the PTE; when a fault lands on one, the page-fault handler prints the label (for example `GUARD: kernel heap overflow`) instead of a generic page fault. Kernel task stacks created by `task_create()`, AP stacks, IST stacks and, on the normal boot path, the heap end carry one, as do forked tasks and kernel threads; every process shares the kernel half, so a guard holds under all of them (see [Concurrency and Memory Diagnostics](concurrency-diagnostics.md)).
 
-Device registers are mapped with `vmm_map_mmio_uc()` (uncached) or `vmm_map_mmio_wc()` (write-combining) into a bump-allocated window that starts at `MMIO_VA_BASE` (`0x240000000`, 9 GiB), because MMIO through write-back pages misbehaves on real hardware.
+Device registers are mapped with `vmm_map_mmio_uc()` (uncached) or `vmm_map_mmio_wc()` (write-combining) into a bump-allocated window that starts at `MM_MMIO_BASE` (`0xffffc90000000000`), because MMIO through write-back pages misbehaves on real hardware.
 
-User address spaces are built per process: `vmm_create_user_pml4()` creates a top-level table, `vmm_map_user_page()` maps a freshly zeroed private frame with the User bit at every level, and `vmm_share_user_page()`, `vmm_remap_user_page()`, `vmm_unmap_user_page()` and `vmm_destroy_user_pml4()` manage the rest. Ownership bits in the PTE (`VMM_FLAG_PT_OWNED`, bit 9, and `VMM_FLAG_PAGE_OWNED`, bit 10) tell teardown which frames to free.
+User address spaces are built per process: `vmm_create_user_pml4()` creates a top-level table whose lower half is empty and whose upper half is the kernel's, supervisor-only. `vmm_map_user_page()` maps a freshly zeroed private frame, `vmm_share_user_page()` a frame something else owns (a section view), and `vmm_copy_user_pages()` copies what a process owns for `fork`. `vmm_destroy_user_pml4()` frees the lower half's tables and every page marked `VMM_FLAG_PAGE_OWNED` (bit 10), and never a kernel table.
 
 ```mermaid
 flowchart LR
     NT[NtAllocate / NtProtect VirtualMemory] --> VMM[vmm.c page tables]
     MM[mmap / munmap syscalls] --> VMM
     VMM --> PMM[pmm.c frame allocator]
-    VMM --> G[guard page table, 640 entries]
-    VMM --> MMIO[MMIO window at 0x240000000]
+    VMM --> G[guard page table, 672 entries]
+    VMM --> MMIO[MMIO window]
 ```
 
 ## What are its interfaces?

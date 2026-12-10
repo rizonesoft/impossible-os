@@ -283,8 +283,7 @@ struct elf_load_result elf_parse(const uint8_t *data, uint64_t size)
     /* The entry point must land inside an executable PT_LOAD segment, not
      * merely the aggregate [load_base, load_end) envelope. A crafted binary
      * with in-range segments but e_entry in an inter-segment gap or a non-exec
-     * segment would otherwise run stale residue from a previous exec (the user
-     * ELF range shares physical frames across processes). Verified in pass 1
+     * segment would otherwise run whatever the gap holds. Verified in pass 1
      * before any mutation, so rejection here is non-destructive. */
     if (!entry_ok) {
         klog(LOG_DEBUG, "elf",

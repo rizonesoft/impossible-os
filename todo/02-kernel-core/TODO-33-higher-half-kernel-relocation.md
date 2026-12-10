@@ -728,23 +728,23 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
 
 Layer the high-half kernel onto the existing per-process page tables: every process PML4 shares the kernel's upper-half entries and owns a private lower half.
 
-- [ ] On PML4 creation (`TODO-10 §8` path), copy/alias the kernel's upper-half PML4 entries into every new process PML4 (shared, supervisor-only).
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: upper-half sharing needs §3's high-half kernel, which waits on `todo/answers.md` Q3.
-- [ ] Prepopulate + permanently own the kernel upper-half hierarchy so a later kernel mapping never needs a NEW top-level entry propagated into live PML4s; otherwise implement synchronized propagation to every process PML4
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: upper-half sharing needs §3's high-half kernel, which waits on `todo/answers.md` Q3.
-- [ ] Pin shared-frame ownership: process PML4 teardown must never free kernel upper-half tables; require a cross-CPU TLB-shootdown test for a kernel mapping added after processes exist
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: upper-half sharing needs §3's high-half kernel, which waits on `todo/answers.md` Q3.
-- [ ] User mappings go in the lower half only; remove the assumption that user pages live just above the kernel.
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: upper-half sharing needs §3's high-half kernel, which waits on `todo/answers.md` Q3.
-- [ ] Ensure kernel upper-half entries are marked supervisor (no User bit) -- this is the clean split that unblocks SMEP/SMAP and KPTI.
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: upper-half sharing needs §3's high-half kernel, which waits on `todo/answers.md` Q3.
-- [ ] Verify TLB/CR3 switch semantics: switching to a user process keeps the kernel mapped (high half) while swapping the lower half.
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: upper-half sharing needs §3's high-half kernel, which waits on `todo/answers.md` Q3.
-- [ ] `test_highhalf.c` (shipped in §3): a fresh process PML4 shares the kernel upper-half entries and has an empty lower half
-- [ ] Fork works from any thread: `task_fork` copies the calling thread's stack at its own address (refused from a secondary thread since §4)
+- [x] On PML4 creation (`TODO-10 §8` path), copy/alias the kernel's upper-half PML4 entries into every new process PML4 (shared, supervisor-only).
+  - `vmm_create_user_pml4()` makes one frame: lower half empty, upper half copied from the kernel's root without the User bit.
+- [x] Prepopulate + permanently own the kernel upper-half hierarchy so a later kernel mapping never needs a NEW top-level entry propagated into live PML4s; otherwise implement synchronized propagation to every process PML4
+  - Every upper top-level entry is made in `vmm_init()`; `vmm_map_page()` refuses a kernel address whose entry is missing.
+- [x] Pin shared-frame ownership: process PML4 teardown must never free kernel upper-half tables; require a cross-CPU TLB-shootdown test for a kernel mapping added after processes exist
+  - `vmm_destroy_user_pml4()` walks the lower half alone. The shootdown proof is the stack guard tests, primed on another CPU; `test_highhalf.c` sees a later kernel mapping and guard through an existing root.
+- [x] User mappings go in the lower half only; remove the assumption that user pages live just above the kernel.
+  - `vmm_map_user_leaf()` refuses `MM_USER_END` and above. The kernel root holds no process's page, the shared-data page included; what stays is its supervisor alias of the image window, until section 7.
+- [x] Ensure kernel upper-half entries are marked supervisor (no User bit) -- this is the clean split that unblocks SMEP/SMAP and KPTI.
+- [x] Verify TLB/CR3 switch semantics: switching to a user process keeps the kernel mapped (high half) while swapping the lower half.
+- [x] `test_highhalf.c` (shipped in §3): a fresh process PML4 shares the kernel upper-half entries and has an empty lower half
+- [x] Fork works from any thread: `task_fork` copies the calling thread's stack at its own address (refused from a secondary thread since §4)
+  - The child is a copy of every page the parent owns, so the calling thread's stack and TEB stay where they were; a new thread takes the first free addresses. No ring-3 call makes a second thread yet, so a program cannot drive it until `02-kernel-core/TODO-12-native-api-ssdt.md` section 7.
 
-- [/] Commit: `"mm: per-process PML4 -- kernel high-half shared, user low-half private"`
-  - BLOCKED: commit line for the items above.
+- [x] Commit: `"mm: per-process PML4 -- kernel high-half shared, user low-half private"`
+
+> **Test runner:** `scripts/debug/kernel/run-mm-tests.bat` (HigherHalf and VMM suites), `run-ob-tests.bat`, `run-exec-tests.bat`; `test_loader_pe.exe` in the user-mode run.
 
 **Test checkpoint:** `cmd.exe` and a second user process run in separate PML4s, each with a private lower half and the shared kernel high half; a user pointer in process A is not valid in process B. Test on: QEMU WHPX + TCG; **bare metal**.
 
@@ -753,26 +753,30 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
 > → XREF: `02-kernel-core/TODO-10-kernel-security-hardening.md` -- the LIVE owner, whose sections are Deferred-stamped on this TODO: §2 (item: "Commit: `kernel/security: CR4 SMEP/SMAP live, IDT clac/SMAP entry path`"), §6 (item: "Commit: `\"kernel/security: KPTI dual page tables, user_cr3 allocation, Meltdown isolation active\"`"), §7 (item: "Commit: `\"kernel/security: PCID TLB tagging, NOFLUSH CR3 writes, INVPCID for targeted flush\"`"), §14 (item: "Commit: `\"kernel/security: KASLR: bootloader RDRAND slide, ELF relocation, kaslr_slide in boot_info\"`").
 > → XREF: `03-memory-concurrency/TODO-02-memory-security.md §3/§4` (SMEP / SMAP) + `§6` (KPTI) -- a PARALLEL all-`[ ]` plan for the same features, with no cross-reference to D02 T10 in either direction. Ownership is FORKED; resolving it is a cross-domain call filed for the operator (`overnight-todo.md`), not this TODO's to make. PCID is already owned by D02 T10 §7 -- do not re-file it here.
 
-> **Notes:** Reopened 2026-11-11: §3 is open work again (Q3 is answered), and the Depends On cell already orders this section after it. Was Deferred: [Critical] 2026-07-17 -- cascade-blocked on §3. This section builds on the higher-half kernel that §3's low->high jump establishes (Depends-On §3), so it cannot start until §3 lands. §3 is itself deferred awaiting an operator sequencing decision (the physical image / user-window collision). -> XREF: this file §3 (item: "Commit: `"boot: kernel linker VMA/LMA split + higher-half jump"`") + `todo/answers.md` Q3.
-
-- [ ] Check mapping failures before writing through a new user VA
+- [x] Check mapping failures before writing through a new user VA
   - P1, plan pass at `a444420b9`, `src/kernel/sched/task.c:3325-3339`
   - Recommendation: Check each installation, transfer frame ownership only on success, and free unattached frames on failure. Initialize through the HHDM or after every required mapping succeeds. Inject a page-table allocation failure after the data frames have been allocated and verify both the exec failure contract and the frame count.
-- [ ] A secondary-thread fork occupies the child's next thread slot addresses
+  - Done: `exec` builds the whole address space before its commit point, and the PEB, TEB, TLS and stack maps are checked; a refused map gives its frame back.
+- [x] A secondary-thread fork occupies the child's next thread slot addresses
   - P2, plan pass at `a444420b9`, `src/kernel/sched/task.c:5800-5818`
   - Recommendation: Track stack and TEB reservations independently of logical thread IDs. Preserve the caller's live addresses, omit or explicitly reserve other inherited thread ranges, and allocate each new thread a free range. Have a child forked from thread 1 create and run a same-sized thread while checking both stacks and TEBs.
-- [ ] Retire section-view records and pins when replacing a root
+  - Done: TEBs and user stacks take the first free range, clear of the TLS expansion pages.
+- [x] Retire section-view records and pins when replacing a root
   - P2, plan pass at `a444420b9`, `src/kernel/ob/ob_section.c:564-600`
   - Recommendation: Associate each view with its owning address space and run down that space's records at exec and exit. Detach records under the section lock, release the lock before VMM work, and drop each view pin exactly once. Test exec with a live view, reuse its VA, and verify the new mapping and both objects' reference counts.
-- [ ] Scope module registration and unwind lookup to the address space
+  - Done: `ObRundownSectionViews()` at exec and exit; `test_ob.c` maps, runs down and reuses the address. Views inherited by a fork: `03-memory-concurrency/TODO-05-advanced-virtual-memory.md` section 1.
+- [x] Scope module registration and unwind lookup to the address space
   - P2, plan pass at `a444420b9`, `src/kernel/exec.c:491-521`
   - Recommendation: Carry the owning root through user-module registration, lookup and removal, including unwind consumers. Keep a shared namespace for kernel modules. Test two different PEs with the same base and different .pdata, then unload either one and repeat lookup in the survivor.
-- [ ] Reset task TLS allocation state at exec commit
+  - Done: modules, PE images and unwind lookup are keyed by root; `test_exec.c` loads two images at one base in two roots, and a fork of one.
+- [x] Reset task TLS allocation state at exec commit
   - P2, plan pass at `a444420b9`, `src/kernel/sched/task.c:5468-5486`
   - Recommendation: Reset the task's TLS bitmaps, expansion flag and saved addresses under tls_lock when the new image commits. Preserve them on precommit failure. Exercise expansion-slot allocation and a value round trip before and after exec.
-- [ ] Exercise shootdown through the production mapping operation
+  - Done in `exec_switch_root()`, under `tls_lock`. No ring-3 call allocates a TLS slot yet (`12-user-platform-sdk/TODO-04-ntdll-user-runtime.md` section 6); `test_loader_pe.exe` proves an exec starts with fresh data and environment.
+- [x] Exercise shootdown through the production mapping operation
   - P3, plan pass at `a444420b9`, `src/kernel/mm/vmm.c:450-462`
   - Recommendation: Specify which production operation owns invalidation and frame release for shared kernel mappings. Prime a translation on an AP, revoke or replace it through that operation, and verify the AP observes the change without a test-side flush. Exercise an acknowledgement timeout and verify the displaced frame stays reserved. Perform the shootdown outside contended spinlocks.
+  - Done by the existing tests of `vmm_install_stack_guard()`: primed on another CPU, and a refused flush keeps the frame.
 
 ---
 

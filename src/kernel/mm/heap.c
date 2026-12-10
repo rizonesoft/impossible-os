@@ -1050,8 +1050,7 @@ uint64_t heap_get_total(void)
 /* Returns 1 if `ptr` falls inside the kmalloc heap range, 0 otherwise.
  * Used by callers that may be holding a pointer that could be either
  * kmalloc-allocated or PMM-allocated (e.g., task_cleanup's stack_base
- * which is kmalloc'd by task_create_user but pmm_alloc_contiguous'd by
- * task_create + task_exec). Avoids passing PMM pointers to kfree, which
+ * which some callers once kmalloc'd and others took from the PMM). Avoids passing PMM pointers to kfree, which
  * would dereference garbage as a block_header and corrupt the free list.
  *
  * Discovered 2026-04-20: the user-mode test launcher's task_cleanup hung

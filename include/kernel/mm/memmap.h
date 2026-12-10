@@ -113,6 +113,9 @@
 #define MM_MMIO_BASE          0xffffc90000000000ULL
 #define MM_MMIO_SIZE          0x0000200000000000ULL   /* 32 TiB */
 #define MM_MMIO_END           (MM_MMIO_BASE + MM_MMIO_SIZE)
+/* The part of it that is mapped: one top-level entry, made at boot, so every
+ * process root shares it. */
+#define MM_MMIO_LIVE_END      (MM_MMIO_BASE + (1ULL << 39))
 
 /* ---- Per-CPU window ------------------------------------------------------ */
 

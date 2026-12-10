@@ -24,6 +24,8 @@
 #include "kernel/mm/vmm.h"
 #include "kernel/mm/tlb.h"
 #include "kernel/pe.h"
+#include "kernel/exec.h"
+#include "libc/string.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/memmap.h"
 #include "kernel/mm/kimage.h"           /* MM_DMA_INVALID + vmm_dma_span contract */
@@ -195,49 +197,9 @@ void vmm_flush_tlb(uintptr_t virt)
     __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
 }
 
-/* Serializes kernel_pml4 table walks, leaf stores, slot mirroring, empty-table
- * reclamation, and live user-PML4 registration/scrubbing. */
-#define VMM_MAX_USER_PML4S 128
+/* Serializes page-table walks and leaf stores, in the kernel's root and in the
+ * process roots. */
 static spinlock_t s_vmm_pt_lock = SPINLOCK_INIT;
-static uintptr_t  s_user_pml4s[VMM_MAX_USER_PML4S];
-static uint32_t   s_user_pml4_overflow;
-
-void vmm_sync_kernel_slot(uintptr_t virt)
-{
-    uintptr_t cur_cr3 = read_cr3();
-    uint64_t rflags;
-    if (!cur_cr3 || cur_cr3 == vmm_get_kernel_cr3())
-        return;
-
-    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-    pte_t *u_pml4 = pt_walk(cur_cr3);
-    uint64_t pml4i = pml4_index(virt);
-    uint64_t pdpti = pdpt_index(virt);
-    if (pml4i != 0) {
-        if (kernel_pml4[pml4i] & VMM_FLAG_PRESENT) {
-            if (!(u_pml4[pml4i] & VMM_FLAG_PRESENT))
-                u_pml4[pml4i] = kernel_pml4[pml4i];
-            else if ((u_pml4[pml4i] & PTE_ADDR_MASK) ==
-                     (kernel_pml4[pml4i] & PTE_ADDR_MASK) &&
-                     (kernel_pml4[pml4i] & VMM_FLAG_USER))
-                u_pml4[pml4i] |= VMM_FLAG_USER;
-        }
-    } else if (pdpti != 0 && (u_pml4[0] & VMM_FLAG_PRESENT) &&
-               (kernel_pml4[0] & VMM_FLAG_PRESENT)) {
-        pte_t *k_pdpt = pt_walk(kernel_pml4[0] & PTE_ADDR_MASK);
-        pte_t *u_pdpt = pt_walk(u_pml4[0] & PTE_ADDR_MASK);
-        if (k_pdpt[pdpti] & VMM_FLAG_PRESENT) {
-            if (!(u_pdpt[pdpti] & VMM_FLAG_PRESENT))
-                u_pdpt[pdpti] = k_pdpt[pdpti];
-            else if ((u_pdpt[pdpti] & PTE_ADDR_MASK) ==
-                     (k_pdpt[pdpti] & PTE_ADDR_MASK) &&
-                     (k_pdpt[pdpti] & VMM_FLAG_USER))
-                u_pdpt[pdpti] |= VMM_FLAG_USER;
-        }
-    }
-    vmm_flush_tlb(virt);
-    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-}
 
 void vmm_flush_tlb_all(void)
 {
@@ -329,13 +291,39 @@ static pte_t *get_or_create_table(pte_t *table, uint64_t index, int create,
 
 static void vmm_reclaim_empty_tables_locked(uintptr_t virt);
 
+/* The root a virtual address is mapped in: the one this CPU runs on for a
+ * user address, the kernel's for any other (every root shares its upper
+ * half). Under s_vmm_pt_lock, whose holder cannot be switched away. */
+static pte_t *vmm_root_of(uintptr_t virt)
+{
+    return virt < MM_USER_END ? pt_walk(read_cr3() & PTE_ADDR_MASK) : kernel_pml4;
+}
+
+uintptr_t vmm_active_root(void)
+{
+    return read_cr3() & PTE_ADDR_MASK;
+}
+
+/* The 4 KiB leaf slot of `virt` under `root`, or NULL: a table is absent (and
+ * could not be made, with `create`), or a huge page covers the address. A USER
+ * bit in leaf_flags is given to every level above the leaf. */
+static pte_t *leaf_slot(pte_t *root, uintptr_t virt, int create, uint64_t leaf_flags)
+{
+    pte_t *t = get_or_create_table(root, pml4_index(virt), create, leaf_flags);
+
+    if (t)
+        t = get_or_create_table(t, pdpt_index(virt), create, leaf_flags);
+    if (t)
+        t = get_or_create_table(t, pd_index(virt), create, leaf_flags);
+    return t ? &t[pt_index(virt)] : (pte_t *)0;
+}
+
 /* --- Public API --- */
 
 int vmm_map_page(uintptr_t virt, uintptr_t phys, uint64_t flags)
 {
-    pte_t *pdpt, *pd, *pt;
-    uint64_t pml4i, pdpti, pdi, pti;
-    uint64_t rflags;
+    uint64_t rflags, old_pte;
+    pte_t *leaf;
 
 #ifdef KERNEL_TESTS
     /* fault-inject -- check BEFORE any page-table modification so a
@@ -344,63 +332,38 @@ int vmm_map_page(uintptr_t virt, uintptr_t phys, uint64_t flags)
         return -1;
 #endif
 
-    /* Align addresses to page boundaries */
     virt &= ~((uintptr_t)0xFFF);
     phys &= ~((uintptr_t)0xFFF);
 
-    pml4i = pml4_index(virt);
-    pdpti = pdpt_index(virt);
-    pdi   = pd_index(virt);
-    pti   = pt_index(virt);
+    /* Nothing in the kernel half is for ring 3. */
+    if (virt >= MM_USER_END && (flags & VMM_FLAG_USER))
+        return -1;
 
     /* Clear NX flag if CPU doesn't support it (older hardware) */
     if (!cpu_has(CPU_FEATURE_NX))
         flags &= ~VMM_FLAG_NX;
 
     spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-
-    /* Walk/create PML4 → PDPT. Pass `flags` so the User bit
-     * propagates upward when the caller is installing a user-mode
-     * leaf PTE (PE loader at ImageBase, MMIO maps, guard-page
-     * splits, etc.). See get_or_create_table for why every level
-     * must carry User when the leaf does. */
-    pdpt = get_or_create_table(kernel_pml4, pml4i, 1, flags);
-    if (!pdpt) {
+    /* A process root holds a copy of the kernel's upper top-level entries, so
+     * they are all made in vmm_init() and none is added here. */
+    if (virt >= MM_USER_END && !(kernel_pml4[pml4_index(virt)] & VMM_FLAG_PRESENT)) {
         spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+        klog(LOG_ERROR, "mm", "vmm_map_page: no kernel window holds 0x%x", (uint64_t)virt);
         return -1;
     }
-
-    /* Walk/create PDPT → PD */
-    pd = get_or_create_table(pdpt, pdpti, 1, flags);
-    if (!pd) {
+    leaf = leaf_slot(vmm_root_of(virt), virt, 1, flags);
+    if (!leaf) {
         vmm_reclaim_empty_tables_locked(virt);
         spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
         return -1;
     }
-
-    /* Walk/create PD → PT
-     * Note: if PD[pdi] is a 2 MiB huge page, we can't create a PT here.
-     * In that case we'd need to split the huge page -- for now, fail. */
-    pt = get_or_create_table(pd, pdi, 1, flags);
-    if (!pt) {
-        vmm_reclaim_empty_tables_locked(virt);
-        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-        return -1;
-    }
-
-    /* Set the PT entry, capturing any displaced swap marker so direct mapping
-     * replacement releases its swap slot cleanly after unlocking. */
-    {
-        uint64_t old_pte = pt[pti];
-        pt[pti] = phys | flags;
-
-        /* Flush the TLB for this virtual address */
-        vmm_flush_tlb(virt);
-
-        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-        if (SWAP_IS_SWAPPED(old_pte))
-            swap_release_slot(SWAP_DECODE_PTE(old_pte));
-    }
+    /* A displaced swap marker's slot is released after unlocking. */
+    old_pte = *leaf;
+    *leaf = phys | flags;
+    vmm_flush_tlb(virt);
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    if (SWAP_IS_SWAPPED(old_pte))
+        swap_release_slot(SWAP_DECODE_PTE(old_pte));
     return 0;
 }
 
@@ -408,58 +371,27 @@ int vmm_map_page(uintptr_t virt, uintptr_t phys, uint64_t flags)
  * being gone (an acknowledged shootdown does). */
 static void unmap_page(uintptr_t virt, int free_frame, int flush)
 {
-    pte_t *pdpt, *pd, *pt;
-    uint64_t pml4i, pdpti, pdi, pti;
-    uintptr_t phys = 0;
     uint64_t rflags;
+    pte_t *leaf, raw;
 
     virt &= ~((uintptr_t)0xFFF);
-
-    pml4i = pml4_index(virt);
-    pdpti = pdpt_index(virt);
-    pdi   = pd_index(virt);
-    pti   = pt_index(virt);
-
     spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-
-    /* Walk PML4 → PDPT (don't create) */
-    pdpt = get_or_create_table(kernel_pml4, pml4i, 0, 0);
-    if (!pdpt) {
+    leaf = leaf_slot(vmm_root_of(virt), virt, 0, 0);
+    if (!leaf) {
         spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
         return;
     }
-
-    pd = get_or_create_table(pdpt, pdpti, 0, 0);
-    if (!pd) {
-        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-        return;
-    }
-
-    pt = get_or_create_table(pd, pdi, 0, 0);
-    if (!pt) {
-        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-        return;
-    }
-
-    /* Get the raw PTE before clearing so swap-encoded PTEs release their
-     * swap slot instead of passing slot bits to pmm_free_frame(). */
-    pte_t raw = pt[pti];
-    int is_swapped = SWAP_IS_SWAPPED(raw);
-    phys = is_swapped ? 0 : (raw & PTE_ADDR_MASK);
-
-    /* Clear the entry */
-    pt[pti] = 0;
-
+    raw = *leaf;
+    *leaf = 0;
     if (flush)
         vmm_flush_tlb(virt);
-
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
 
-    if (is_swapped) {
+    /* A swapped-out page's entry names its slot, not a frame. */
+    if (SWAP_IS_SWAPPED(raw))
         swap_release_slot(SWAP_DECODE_PTE(raw));
-    } else if (free_frame && phys) {
-        pmm_free_frame(phys);
-    }
+    else if (free_frame && (raw & PTE_ADDR_MASK))
+        pmm_free_frame(raw & PTE_ADDR_MASK);
 }
 
 void vmm_unmap_page(uintptr_t virt, int free_frame)
@@ -477,97 +409,31 @@ static int pt_table_is_empty(const pte_t *table)
     return 1;
 }
 
-static void vmm_scrub_user_root_pd(uintptr_t root_phys, uint64_t pml4i,
-                                   uint64_t pdpti, uintptr_t pd_phys)
-{
-    if (!root_phys || root_phys == vmm_get_kernel_cr3())
-        return;
-    if (pml4i == 0 && pdpti != 0) {
-        pte_t *u_pml4 = pt_walk(root_phys);
-        if (u_pml4[0] & VMM_FLAG_PRESENT) {
-            pte_t *u_pdpt = pt_walk(u_pml4[0] & PTE_ADDR_MASK);
-            if ((u_pdpt[pdpti] & VMM_FLAG_PRESENT) &&
-                (u_pdpt[pdpti] & PTE_ADDR_MASK) == pd_phys)
-                u_pdpt[pdpti] = 0;
-        }
-    }
-}
-
-static void vmm_scrub_user_root_pdpt(uintptr_t root_phys, uint64_t pml4i,
-                                     uintptr_t pdpt_phys)
-{
-    if (!root_phys || root_phys == vmm_get_kernel_cr3() || pml4i == 0)
-        return;
-    pte_t *u_pml4 = pt_walk(root_phys);
-    if ((u_pml4[pml4i] & VMM_FLAG_PRESENT) &&
-        (u_pml4[pml4i] & PTE_ADDR_MASK) == pdpt_phys)
-        u_pml4[pml4i] = 0;
-}
-
 static void vmm_reclaim_empty_tables_locked(uintptr_t virt)
 {
-    uint64_t pml4i, pdpti, pdi;
-    pte_t pml4e, pdpte, pde;
-    pte_t *pdpt, *pd, *pt;
-    uintptr_t cur_cr3;
-    uint32_t u;
+    const uint64_t index[3] = { pml4_index(virt), pdpt_index(virt), pd_index(virt) };
+    pte_t *t[4];
+    int n;
 
-    /* Never touch the low 4 GiB (the user image window) or the kernel half. */
+    /* Never the first 4 GiB, whose tables user_vm.c and the kernel root's image
+     * window rely on, or the kernel half, which every root shares. */
     if (virt < MM_USER_LOW_IDENTITY_END || virt >= MM_USER_END)
         return;
+    t[0] = vmm_root_of(virt);
+    for (n = 0; n < 3; n++) {
+        pte_t e = t[n][index[n]];
 
-    pml4i = pml4_index(virt);
-    pdpti = pdpt_index(virt);
-    pdi   = pd_index(virt);
-
-    pml4e = kernel_pml4[pml4i];
-    if (!(pml4e & VMM_FLAG_PRESENT) || (pml4e & VMM_FLAG_HUGE))
-        return;
-    pdpt = pt_walk(pml4e & PTE_ADDR_MASK);
-
-    pdpte = pdpt[pdpti];
-    if (!(pdpte & VMM_FLAG_PRESENT) || (pdpte & VMM_FLAG_HUGE))
-        goto check_pdpt;
-    pd = pt_walk(pdpte & PTE_ADDR_MASK);
-
-    pde = pd[pdi];
-    if ((pde & VMM_FLAG_PRESENT) && !(pde & VMM_FLAG_HUGE)) {
-        uintptr_t pt_phys = pde & PTE_ADDR_MASK;
-        pt = pt_walk(pt_phys);
-        if (pt_table_is_empty(pt)) {
-            pd[pdi] = 0;
-            vmm_flush_tlb_all();
-            pmm_free_frame(pt_phys);
-        }
+        if (!(e & VMM_FLAG_PRESENT) || (e & VMM_FLAG_HUGE))
+            break;
+        t[n + 1] = pt_walk(e & PTE_ADDR_MASK);
     }
+    while (n > 0 && pt_table_is_empty(t[n])) {
+        uintptr_t frame = t[n - 1][index[n - 1]] & PTE_ADDR_MASK;
 
-    /* Only detach shared PD/PDPT frames when every live user PML4 is tracked
-     * so no dormant root can retain a stale pointer to a freed table. */
-    if (s_user_pml4_overflow == 0 && pt_table_is_empty(pd)) {
-        uintptr_t pd_phys = pdpte & PTE_ADDR_MASK;
-        pdpt[pdpti] = 0;
-        cur_cr3 = read_cr3();
-        vmm_scrub_user_root_pd(cur_cr3, pml4i, pdpti, pd_phys);
-        for (u = 0; u < VMM_MAX_USER_PML4S; u++) {
-            if (s_user_pml4s[u])
-                vmm_scrub_user_root_pd(s_user_pml4s[u], pml4i, pdpti, pd_phys);
-        }
+        t[n - 1][index[n - 1]] = 0;
         vmm_flush_tlb_all();
-        pmm_free_frame(pd_phys);
-    }
-
-check_pdpt:
-    if (s_user_pml4_overflow == 0 && pml4i != 0 && pt_table_is_empty(pdpt)) {
-        uintptr_t pdpt_phys = pml4e & PTE_ADDR_MASK;
-        kernel_pml4[pml4i] = 0;
-        cur_cr3 = read_cr3();
-        vmm_scrub_user_root_pdpt(cur_cr3, pml4i, pdpt_phys);
-        for (u = 0; u < VMM_MAX_USER_PML4S; u++) {
-            if (s_user_pml4s[u])
-                vmm_scrub_user_root_pdpt(s_user_pml4s[u], pml4i, pdpt_phys);
-        }
-        vmm_flush_tlb_all();
-        pmm_free_frame(pdpt_phys);
+        pmm_free_frame(frame);
+        n--;
     }
 }
 
@@ -581,84 +447,29 @@ void vmm_reclaim_empty_tables(uintptr_t virt)
 
 int vmm_protect(uintptr_t virt, uint64_t new_flags)
 {
-    pte_t *pdpt, *pd, *pt;
-    uint64_t pml4i, pdpti, pdi, pti;
-    uintptr_t phys;
     uint64_t rflags;
+    pte_t *root, *leaf;
 
     virt &= ~((uintptr_t)0xFFF);
-
-    pml4i = pml4_index(virt);
-    pdpti = pdpt_index(virt);
-    pdi   = pd_index(virt);
-    pti   = pt_index(virt);
-
+    if (virt >= MM_USER_END && (new_flags & VMM_FLAG_USER))
+        return -1;
     if (!cpu_has(CPU_FEATURE_NX))
         new_flags &= ~VMM_FLAG_NX;
 
     spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-
-    /* Walk without creating */
-    pdpt = get_or_create_table(kernel_pml4, pml4i, 0, 0);
-    if (!pdpt) {
+    root = vmm_root_of(virt);
+    leaf = leaf_slot(root, virt, 0, 0);
+    /* An untouched page or a swapped-out one has no protection to change; a
+     * page made inaccessible (Present clear, its frame kept) has. */
+    if (!leaf || *leaf == 0 || SWAP_IS_SWAPPED(*leaf)) {
         spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
         return -1;
     }
-    pd = get_or_create_table(pdpt, pdpti, 0, 0);
-    if (!pd) {
-        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-        return -1;
-    }
-
-    /* Cannot protect pages inside a 2 MiB huge page -- must split first */
-    if (pd[pdi] & VMM_FLAG_HUGE) {
-        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-        return -1;
-    }
-
-    pt = get_or_create_table(pd, pdi, 0, 0);
-    if (!pt || pt[pti] == 0) {
-        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-        return -1;
-    }
-    /* Refuse to overwrite a swapped-out PTE (Present=0, SWAP_PTE_FLAG bit 1);
-     * allow restoring protection on a non-present PAGE_NOACCESS PTE
-     * (Present=0, phys!=0, swap flag clear). */
-    if (SWAP_IS_SWAPPED(pt[pti])) {
-        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-        return -1;
-    }
-
-    /* Preserve physical address, replace flags. When granting USER access on
-     * a page whose intermediate tables were created supervisor-only (e.g., an
-     * initially PAGE_NOACCESS eager PE section), propagate USER upward across
-     * kernel_pml4 and the active user CR3 so ring-3 access actually succeeds. */
-    phys = pt[pti] & PTE_ADDR_MASK;
-    if (new_flags & VMM_FLAG_USER) {
-        kernel_pml4[pml4i] |= VMM_FLAG_USER;
-        pdpt[pdpti]        |= VMM_FLAG_USER;
-        pd[pdi]            |= VMM_FLAG_USER;
-        {
-            uintptr_t cur_cr3 = read_cr3() & PTE_ADDR_MASK;
-            if (cur_cr3 && cur_cr3 != vmm_get_kernel_cr3()) {
-                pte_t *u_pml4 = pt_walk(cur_cr3);
-                if ((u_pml4[pml4i] & VMM_FLAG_PRESENT) &&
-                    !(u_pml4[pml4i] & VMM_FLAG_HUGE)) {
-                    pte_t *u_pdpt = pt_walk(u_pml4[pml4i] & PTE_ADDR_MASK);
-                    if ((u_pdpt[pdpti] & VMM_FLAG_PRESENT) &&
-                        !(u_pdpt[pdpti] & VMM_FLAG_HUGE) &&
-                        (u_pdpt[pdpti] & PTE_ADDR_MASK) ==
-                            (pdpt[pdpti] & PTE_ADDR_MASK)) {
-                        u_pml4[pml4i] |= VMM_FLAG_USER;
-                        u_pdpt[pdpti] |= VMM_FLAG_USER;
-                    }
-                }
-            }
-        }
-    }
-    pt[pti] = phys | new_flags;
+    /* Ring 3 needs the User bit at every level, and tables made for a page
+     * that was inaccessible at first lack it. */
+    (void)leaf_slot(root, virt, 0, new_flags);
+    *leaf = (*leaf & (PTE_ADDR_MASK | VMM_FLAG_PAGE_OWNED)) | new_flags;
     vmm_flush_tlb(virt);
-
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
     return 0;
 }
@@ -693,30 +504,17 @@ int vmm_protect_range(uintptr_t addr, uint64_t size, uint64_t new_flags)
  * (TODO-27 sec3). */
 static int vmm_pte_rmw(uintptr_t virt, uint64_t or_bits, uint64_t and_clear)
 {
-    pte_t *pdpt, *pd, *pt;
-    uint64_t pml4i, pdpti, pdi, pti;
+    pte_t *leaf;
 
-    virt &= ~((uintptr_t)0xFFF);
     if (vmm_split_huge_page(virt) != 0)         /* ensure a 4 KiB leaf PTE */
         return -1;
-    pml4i = pml4_index(virt);
-    pdpti = pdpt_index(virt);
-    pdi   = pd_index(virt);
-    pti   = pt_index(virt);
-    pdpt = get_or_create_table(kernel_pml4, pml4i, 0, 0);
-    if (!pdpt) return -1;
-    pd = get_or_create_table(pdpt, pdpti, 0, 0);
-    if (!pd) return -1;
-    if (pd[pdi] & VMM_FLAG_HUGE)                 /* split should have cleared this */
-        return -1;
-    pt = get_or_create_table(pd, pdi, 0, 0);
-    if (!pt) return -1;
-    if (!(pt[pti] & VMM_FLAG_PRESENT))
+    leaf = leaf_slot(kernel_pml4, virt, 0, 0);
+    if (!leaf || !(*leaf & VMM_FLAG_PRESENT))
         return -1;
     if (!cpu_has(CPU_FEATURE_NX))               /* never set NX without CPU support */
         or_bits &= ~VMM_FLAG_NX;
-    pt[pti] = (pt[pti] & ~and_clear) | or_bits;
-    vmm_flush_tlb(virt);
+    *leaf = (*leaf & ~and_clear) | or_bits;
+    vmm_flush_tlb(virt & ~((uintptr_t)0xFFF));
     return 0;
 }
 
@@ -760,52 +558,20 @@ int vmm_set_ro(uintptr_t virt, uint64_t size)
  * to confirm vmm_set_nx/vmm_set_ro flipped the right bits. */
 uint64_t vmm_query_flags(uintptr_t virt)
 {
-    pte_t *pdpt, *pd, *pt;
-    uint64_t pml4i, pdpti, pdi, pti;
-    uint64_t rflags, out = 0;
+    uint64_t raw = vmm_query_pte_raw(virt);
 
-    virt &= ~((uintptr_t)0xFFF);
-    pml4i = pml4_index(virt);
-    pdpti = pdpt_index(virt);
-    pdi   = pd_index(virt);
-    pti   = pt_index(virt);
-
-    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-    pdpt = get_or_create_table(kernel_pml4, pml4i, 0, 0);
-    if (pdpt) {
-        pd = get_or_create_table(pdpt, pdpti, 0, 0);
-        if (pd && !(pd[pdi] & VMM_FLAG_HUGE)) {
-            pt = get_or_create_table(pd, pdi, 0, 0);
-            if (pt && (pt[pti] & VMM_FLAG_PRESENT))
-                out = pt[pti] & ~PTE_ADDR_MASK;  /* flag bits only */
-        }
-    }
-    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-    return out;
+    return (raw & VMM_FLAG_PRESENT) ? raw & ~PTE_ADDR_MASK : 0;
 }
 
 uint64_t vmm_query_pte_raw(uintptr_t virt)
 {
-    pte_t *pdpt, *pd, *pt;
-    uint64_t pml4i, pdpti, pdi, pti;
     uint64_t rflags, out = 0;
-
-    virt &= ~((uintptr_t)0xFFF);
-    pml4i = pml4_index(virt);
-    pdpti = pdpt_index(virt);
-    pdi   = pd_index(virt);
-    pti   = pt_index(virt);
+    const pte_t *leaf;
 
     spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-    pdpt = get_or_create_table(kernel_pml4, pml4i, 0, 0);
-    if (pdpt) {
-        pd = get_or_create_table(pdpt, pdpti, 0, 0);
-        if (pd && !(pd[pdi] & VMM_FLAG_HUGE)) {
-            pt = get_or_create_table(pd, pdi, 0, 0);
-            if (pt)
-                out = pt[pti];
-        }
-    }
+    leaf = leaf_slot(vmm_root_of(virt), virt, 0, 0);
+    if (leaf)
+        out = *leaf;
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
     return out;
 }
@@ -817,7 +583,7 @@ unsigned int vmm_missing_table_levels(uintptr_t virt)
     unsigned int missing = 3u;
 
     spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-    pdpt = get_or_create_table(kernel_pml4, pml4_index(virt), 0, 0);
+    pdpt = get_or_create_table(vmm_root_of(virt), pml4_index(virt), 0, 0);
     if (pdpt) {
         missing = 2u;
         pd = get_or_create_table(pdpt, pdpt_index(virt), 0, 0);
@@ -1195,7 +961,7 @@ int vmm_copy_active_nofault(uintptr_t va, void *dst, size_t len)
     return 0;
 }
 
-/* Walk the kernel tables for `virt`. Returns 1 and stores the translation in
+/* Walk the tables that map `virt` (vmm_root_of). Returns 1 and stores the translation in
  * *phys_out when a mapping exists; returns 0 when the VA is not present.
  *
  * Presence and address are reported SEPARATELY because one return value cannot
@@ -1210,7 +976,7 @@ int vmm_copy_active_nofault(uintptr_t va, void *dst, size_t len)
 static int vmm_translate_locked(uintptr_t virt, uintptr_t *phys_out, uint64_t *flags_out,
                                 uint64_t *leaf_out)
 {
-    pte_t *pdpt, *pd, *pt;
+    pte_t *pml4 = vmm_root_of(virt), *pdpt, *pd, *pt;
     uint64_t pml4i, pdpti, pdi, pti;
     uint64_t offset, rw;
     int found = 0;
@@ -1222,10 +988,10 @@ static int vmm_translate_locked(uintptr_t virt, uintptr_t *phys_out, uint64_t *f
     offset = virt & 0xFFF;
 
     /* Walk PML4 -> PDPT */
-    pdpt = get_or_create_table(kernel_pml4, pml4i, 0, 0);
+    pdpt = get_or_create_table(pml4, pml4i, 0, 0);
     if (!pdpt)
         goto out;
-    rw = ~VMM_FLAG_WRITABLE | kernel_pml4[pml4i];
+    rw = ~VMM_FLAG_WRITABLE | pml4[pml4i];
 
     /* Check for 1 GiB huge page at PDPT level */
     if ((pdpt[pdpti] & VMM_FLAG_PRESENT) && (pdpt[pdpti] & VMM_FLAG_HUGE)) {
@@ -1279,7 +1045,7 @@ static int vmm_translate(uintptr_t virt, uintptr_t *phys_out, uint64_t *flags_ou
     return found;
 }
 
-/* The bus address of [virt, virt + len) as the kernel tables map it now, or
+/* The bus address of [virt, virt + len) as this CPU maps it now, or
  * MM_DMA_INVALID. Every byte must be mapped, and the whole span must sit on
  * one physically contiguous run: a numeric window alone does not prove that
  * (a removed alias, a guard page or a hole inside the span would pass an
@@ -1795,341 +1561,22 @@ void vmm_register_page_fault_handler(void)
 
 /* --- Per-process page tables -------------------------------------------- */
 
-/* USER_PD_INDEX provided by kernel/mm/user_range.h (single source of truth) */
-
+/* A root of its own: the kernel's upper half, shared entry by entry and for
+ * ring 0 only, and an empty lower half. vmm_init() made every top-level entry
+ * the kernel uses, so a later kernel mapping shows up in every root. */
 uintptr_t vmm_create_user_pml4(void)
 {
-    uintptr_t pml4_phys, pdpt_phys, pd_phys, pt_phys;
-    pte_t *pml4, *pdpt, *pd, *pt;
-    pte_t *kern_pdpt, *kern_pd;
+    uintptr_t root = pmm_alloc_frame();
+    pte_t *pml4;
     uint32_t i;
 
-    /* Allocate 4 pages: PML4, PDPT, PD, PT for the user 2 MiB region */
-    pml4_phys = pmm_alloc_frame();
-    pdpt_phys = pmm_alloc_frame();
-    pd_phys   = pmm_alloc_frame();
-    pt_phys   = pmm_alloc_frame();
-    if (!pml4_phys || !pdpt_phys || !pd_phys || !pt_phys) {
-        /* Free any frames that DID allocate. The all-or-nothing return
-         * below would otherwise strand 1-3 page-table frames in the PMM
-         * bitmap with no owner on every failed process creation / fork
-         * under memory pressure (or fault injection). */
-        if (pml4_phys) pmm_free_frame(pml4_phys);
-        if (pdpt_phys) pmm_free_frame(pdpt_phys);
-        if (pd_phys)   pmm_free_frame(pd_phys);
-        if (pt_phys)   pmm_free_frame(pt_phys);
+    if (!root)
         return 0;
-    }
-
-    pml4 = pt_walk(pml4_phys);
-    pdpt = pt_walk(pdpt_phys);
-    pd   = pt_walk(pd_phys);
-    pt   = pt_walk(pt_phys);
-
-    /* Zero all new tables */
-    zero_page(pml4_phys);
-    zero_page(pdpt_phys);
-    zero_page(pd_phys);
-    zero_page(pt_phys);
-
-    /* Get kernel's PDPT and PD through the HHDM. No VMM_FLAG_PRESENT guard
-     * before pt_walk here (unlike the user-facing lookup paths): kernel PML4[0]
-     * and its PDPT[0] are unconditionally present in the boot map, so the
-     * masked frame is never zero and pt_walk cannot bugcheck. If that ever
-     * changes the whole kernel is already unbootable, not just this clone. */
-    kern_pdpt = pt_walk(kernel_pml4[0] & PTE_ADDR_MASK);
-    kern_pd   = pt_walk(kern_pdpt[0] & PTE_ADDR_MASK);
-
-    /* Clone kernel PD entries into the new PD (all 512 entries).
-     * These are 2 MiB huge pages -- kernel-only, no User bit. */
-    for (i = 0; i < PT_ENTRIES; i++)
-        pd[i] = kern_pd[i] & ~((pte_t)VMM_FLAG_USER);
-
-    /* Split PD[USER_PD_INDEX] (0x800000-0x9FFFFF) from a 2 MiB huge page
-     * into 512 x 4 KiB pages. This lets us set User bit on individual pages. */
-    {
-        uintptr_t base_phys = (uintptr_t)USER_PD_INDEX << 21;
-        uint32_t image_end = (USER_ELF_END - base_phys) / VMM_PAGE_SIZE;
-        for (i = 0; i < image_end; i++) {
-            uintptr_t page_phys = base_phys + (uintptr_t)i * VMM_PAGE_SIZE;
-            /* Default: kernel-only (Present + Writable, no User) */
-            pt[i] = page_phys | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE;
-        }
-        /* From USER_ELF_END (0x900000) on, nothing: the frames at those
-         * addresses are ordinary RAM with other owners, and an overflow past
-         * the user range faults at any privilege level. */
-    }
-
-    /* Replace the huge page PD entry with the fine-grained PT.
-     * Tag PT_OWNED so vmm_destroy_user_pml4 knows this PT frame was
-     * allocated on behalf of this user pml4 and is safe to free. */
-    pd[USER_PD_INDEX] = pt_phys | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE
-                                | VMM_FLAG_USER | VMM_FLAG_PT_OWNED;
-
-    /* Copy remaining kernel PDPT/PML4 entries and register this user root
-     * atomically under s_vmm_pt_lock so empty-table reclamation never frees a
-     * PD/PDPT that a dormant user root still references. */
-    {
-        uint64_t rflags;
-        int registered = 0;
-        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-        for (i = 0; i < PT_ENTRIES; i++)
-            pdpt[i] = kern_pdpt[i];
-        pdpt[0] = pd_phys | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER;
-        pml4[0] = pdpt_phys | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER;
-        for (i = 1; i < PT_ENTRIES; i++)
-            pml4[i] = kernel_pml4[i];
-        for (i = 0; i < VMM_MAX_USER_PML4S; i++) {
-            if (s_user_pml4s[i] == 0) {
-                s_user_pml4s[i] = pml4_phys;
-                registered = 1;
-                break;
-            }
-        }
-        if (!registered)
-            s_user_pml4_overflow++;
-        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-    }
-
-    return pml4_phys;
-}
-
-/* SMP note: per-process PML4s are task-local -- only the owning task's
- * create/exec path touches them, and those run on a single CPU with
- * interrupts disabled or the scheduler in a known state.  No lock needed
- * currently.  If future multi-threaded process creation calls this from
- * multiple CPUs, add a per-process PML4 spinlock. */
-/* Whether the page directory a user root walks for (pml4i, pdpti) is its own
- * rather than the kernel's, shared by value through a copied PML4 or PDPT
- * entry. Only a root's own directory may have an entry replaced: an entry
- * written in a shared one changes the kernel root and every other process.
- * Caller holds s_vmm_pt_lock. */
-static int vmm_root_owns_pd_locked(uintptr_t pml4_phys, uint64_t pml4i, uint64_t pdpti,
-                                   pte_t pdpt_entry)
-{
-    const pte_t *kpml4, *kpdpt;
-    uintptr_t kroot = vmm_get_kernel_cr3() & PTE_ADDR_MASK;
-
-    if ((pml4_phys & PTE_ADDR_MASK) == kroot)
-        return 0;
-    kpml4 = pt_walk(kroot);
-    if (!(kpml4[pml4i] & VMM_FLAG_PRESENT))
-        return 1;
-    kpdpt = pt_walk(kpml4[pml4i] & PTE_ADDR_MASK);
-    if (!(kpdpt[pdpti] & VMM_FLAG_PRESENT) || (kpdpt[pdpti] & VMM_FLAG_HUGE))
-        return 1;
-    return (kpdpt[pdpti] & PTE_ADDR_MASK) != (pdpt_entry & PTE_ADDR_MASK);
-}
-
-#ifdef KERNEL_TESTS
-int vmm_test_root_owns_pd(uintptr_t pml4_phys, uintptr_t virt)
-{
-    const pte_t *pml4 = pt_walk(pml4_phys);
-    const pte_t *pdpt;
-    uint64_t pml4i = pml4_index(virt), pdpti = pdpt_index(virt), rflags;
-    int owns = -1;
-
-    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-    if (pml4[pml4i] & VMM_FLAG_PRESENT) {
-        pdpt = pt_walk(pml4[pml4i] & PTE_ADDR_MASK);
-        if ((pdpt[pdpti] & VMM_FLAG_PRESENT) && !(pdpt[pdpti] & VMM_FLAG_HUGE))
-            owns = vmm_root_owns_pd_locked(pml4_phys, pml4i, pdpti, pdpt[pdpti]);
-    }
-    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-    return owns;
-}
-#endif
-
-int vmm_set_user_page(uintptr_t pml4_phys, uintptr_t virt)
-{
-    pte_t *pml4, *pdpt, *pd, *pt;
-    uint64_t pml4i, pdpti, pdi, pti, rflags;
-    uintptr_t prealloc_pt = 0;
-
-    pml4 = pt_walk(pml4_phys);
-    pml4i = pml4_index(virt);
-    pdpti = pdpt_index(virt);
-    pdi   = pd_index(virt);
-    pti   = pt_index(virt);
-
-    /* Hold s_vmm_pt_lock from the first shared ancestor lookup through the
-     * leaf update so concurrent empty-table reclamation cannot free a shared
-     * PD/PT mid-walk. If a 2 MiB huge page needs splitting, allocate outside
-     * the lock and re-walk from pml4 under the lock. */
-    for (;;) {
-        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-        if (!(pml4[pml4i] & VMM_FLAG_PRESENT))
-            goto done_unlock;
-        pdpt = pt_walk(pml4[pml4i] & PTE_ADDR_MASK);
-        if (!(pdpt[pdpti] & VMM_FLAG_PRESENT) || (pdpt[pdpti] & VMM_FLAG_HUGE))
-            goto done_unlock;
-        pd = pt_walk(pdpt[pdpti] & PTE_ADDR_MASK);
-
-        /* Ensure User bit is set at all upper levels (PML4, PDPT, PD). */
-        pml4[pml4i] |= VMM_FLAG_USER;
-        pdpt[pdpti] |= VMM_FLAG_USER;
-
-        if ((pd[pdi] & VMM_FLAG_PRESENT) && (pd[pdi] & VMM_FLAG_HUGE)) {
-            if (!prealloc_pt) {
-                spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-                prealloc_pt = pmm_alloc_frame();
-                if (!prealloc_pt) {
-                    klog(LOG_ERROR, "mm",
-                         "vmm_set_user_page: cannot split PD[%u] (OOM)",
-                         (uint64_t)pdi);
-                    return -1;
-                }
-                continue;
-            }
-            {
-                uintptr_t huge_phys = pd[pdi] & PTE_ADDR_MASK;
-                uint64_t  old_flags = pd[pdi] & ~(PTE_ADDR_MASK | VMM_FLAG_HUGE);
-                uint32_t  j;
-                pt = pt_walk(prealloc_pt);
-                for (j = 0; j < PT_ENTRIES; j++)
-                    pt[j] = (huge_phys + (uintptr_t)j * VMM_PAGE_SIZE) | old_flags;
-                /* Tag PT_OWNED so vmm_destroy_user_pml4 can safely free this
-                 * PT frame on process exit. */
-                pd[pdi] = prealloc_pt | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE
-                                      | VMM_FLAG_USER | VMM_FLAG_PT_OWNED;
-                prealloc_pt = 0;
-            }
-        }
-
-        /* A user root's PD entry that is a table it does not own is the
-         * kernel's page table, copied by value in vmm_create_user_pml4() (a
-         * kernel split or guard made it one). Setting User on its PTEs would
-         * set it in the kernel root and in every other process's root that
-         * shares it, and the PD entry would still lack User. Take a private
-         * copy first: the same snapshot the huge-page split above takes. The
-         * kernel root keeps its own tables. Only in a directory the root owns
-         * (vmm_root_owns_pd_locked): in a shared one (the PE window above the
-         * first GiB) the entry IS the kernel's, and the loader's shared
-         * mapping there is what every root is meant to see. */
-        if ((pd[pdi] & VMM_FLAG_PRESENT) && !(pd[pdi] & VMM_FLAG_HUGE) &&
-            !(pd[pdi] & VMM_FLAG_PT_OWNED) &&
-            vmm_root_owns_pd_locked(pml4_phys, pml4i, pdpti, pdpt[pdpti])) {
-            if (!prealloc_pt) {
-                spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-                prealloc_pt = pmm_alloc_frame();
-                if (!prealloc_pt) {
-                    klog(LOG_ERROR, "mm",
-                         "vmm_set_user_page: cannot copy shared PD[%u] table (OOM)",
-                         (uint64_t)pdi);
-                    return -1;
-                }
-                continue;
-            }
-            {
-                const pte_t *shared = pt_walk(pd[pdi] & PTE_ADDR_MASK);
-                uint32_t j;
-                pt = pt_walk(prealloc_pt);
-                for (j = 0; j < PT_ENTRIES; j++)
-                    pt[j] = shared[j] & ~((pte_t)VMM_FLAG_USER);
-                pd[pdi] = prealloc_pt | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE
-                                      | VMM_FLAG_USER | VMM_FLAG_PT_OWNED;
-                prealloc_pt = 0;
-            }
-        }
-
-        if ((pd[pdi] & VMM_FLAG_PRESENT) && !(pd[pdi] & VMM_FLAG_HUGE)) {
-            pd[pdi] |= VMM_FLAG_USER;
-            pt = pt_walk(pd[pdi] & PTE_ADDR_MASK);
-            /* Set User bit only on present 4 KiB leaves that lack USER so
-             * concurrent vmm_protect() downgrades are never clobbered and
-             * non-present cold BSS / PAGE_NOACCESS / swap leaves stay intact. */
-            if ((pt[pti] & VMM_FLAG_PRESENT) && !(pt[pti] & VMM_FLAG_USER))
-                pt[pti] |= VMM_FLAG_USER;
-        }
-done_unlock:
-        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-        if (prealloc_pt)
-            pmm_free_frame(prealloc_pt);
-        return 0;
-    }
-}
-
-int vmm_set_user_range(uintptr_t pml4_phys, uintptr_t start, uint64_t size)
-{
-    const uint64_t pml4_span = 1ULL << 39;
-    const uint64_t pdpt_span = 1ULL << 30;
-    const uint64_t pd_span   = 1ULL << 21;
-    pte_t *pml4;
-    uint64_t cur, end;
-
-    if (!pml4_phys)
-        return -1;
-    if (size == 0)
-        return 0;
-    pml4 = pt_walk(pml4_phys);   /* after the zero check: pt_walk(0) bugchecks */
-    cur = (uint64_t)start & ~(uint64_t)0xFFFu;
-    end = (uint64_t)start + size;
-    if (end < (uint64_t)start)
-        return -1;
-    end = (end + 0xFFFu) & ~(uint64_t)0xFFFu;
-    if (end < cur)
-        return -1;
-
-    while (cur < end) {
-        uint64_t pml4i = pml4_index((uintptr_t)cur);
-        uint64_t pdpti = pdpt_index((uintptr_t)cur);
-        uint64_t pdi   = pd_index((uintptr_t)cur);
-        uint64_t rflags, next;
-        pte_t *pdpt, *pd, *pt;
-
-        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-        if (!(pml4[pml4i] & VMM_FLAG_PRESENT)) {
-            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-            next = (cur & ~(pml4_span - 1ULL)) + pml4_span;
-            if (next <= cur) break;
-            cur = next;
-            continue;
-        }
-        pdpt = pt_walk(pml4[pml4i] & PTE_ADDR_MASK);
-        if (!(pdpt[pdpti] & VMM_FLAG_PRESENT) || (pdpt[pdpti] & VMM_FLAG_HUGE)) {
-            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-            next = (cur & ~(pdpt_span - 1ULL)) + pdpt_span;
-            if (next <= cur) break;
-            cur = next;
-            continue;
-        }
-        pd = pt_walk(pdpt[pdpti] & PTE_ADDR_MASK);
-        if (!(pd[pdi] & VMM_FLAG_PRESENT)) {
-            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-            next = (cur & ~(pd_span - 1ULL)) + pd_span;
-            if (next <= cur) break;
-            cur = next;
-            continue;
-        }
-        /* A huge page needs a split, and a kernel table under a directory
-         * this root owns needs a private copy: vmm_set_user_page() does both.
-         * Under a shared directory the table is the kernel's by design. */
-        if ((pd[pdi] & VMM_FLAG_HUGE) ||
-            (!(pd[pdi] & VMM_FLAG_PT_OWNED) &&
-             vmm_root_owns_pd_locked(pml4_phys, pml4i, pdpti, pdpt[pdpti]))) {
-            spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-            if (vmm_set_user_page(pml4_phys, (uintptr_t)cur) != 0)
-                return -1;
-            cur += VMM_PAGE_SIZE;
-            continue;
-        }
-        pml4[pml4i] |= VMM_FLAG_USER;
-        pdpt[pdpti] |= VMM_FLAG_USER;
-        pt = pt_walk(pd[pdi] & PTE_ADDR_MASK);
-        {
-            uint64_t pti = pt_index((uintptr_t)cur);
-            uint64_t pt_end = (cur & ~(pd_span - 1ULL)) + pd_span;
-            uint64_t lim = (pt_end < end && pt_end > cur) ? pt_end : end;
-            while (cur < lim && pti < PT_ENTRIES) {
-                if ((pt[pti] & VMM_FLAG_PRESENT) && !(pt[pti] & VMM_FLAG_USER))
-                    pt[pti] |= VMM_FLAG_USER;
-                pti++;
-                cur += VMM_PAGE_SIZE;
-            }
-        }
-        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-    }
-    return 0;
+    zero_page(root);
+    pml4 = pt_walk(root);
+    for (i = PT_ENTRIES / 2u; i < PT_ENTRIES; i++)
+        pml4[i] = kernel_pml4[i] & ~VMM_FLAG_USER;
+    return root;
 }
 
 int vmm_range_has_any_pte(uintptr_t start, uint64_t size, uintptr_t *first_va_out)
@@ -2154,17 +1601,18 @@ int vmm_range_has_any_pte(uintptr_t start, uint64_t size, uintptr_t *first_va_ou
         uint64_t pdpti = pdpt_index((uintptr_t)cur);
         uint64_t pdi   = pd_index((uintptr_t)cur);
         uint64_t rflags, next;
-        pte_t *pdpt, *pd, *pt;
+        pte_t *pml4, *pdpt, *pd, *pt;
 
         spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-        if (!(kernel_pml4[pml4i] & VMM_FLAG_PRESENT)) {
+        pml4 = vmm_root_of((uintptr_t)cur);
+        if (!(pml4[pml4i] & VMM_FLAG_PRESENT)) {
             spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
             next = (cur & ~(pml4_span - 1ULL)) + pml4_span;
             if (next <= cur) break;
             cur = next;
             continue;
         }
-        pdpt = pt_walk(kernel_pml4[pml4i] & PTE_ADDR_MASK);
+        pdpt = pt_walk(pml4[pml4i] & PTE_ADDR_MASK);
         if (!(pdpt[pdpti] & VMM_FLAG_PRESENT)) {
             spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
             next = (cur & ~(pdpt_span - 1ULL)) + pdpt_span;
@@ -2235,7 +1683,7 @@ void vmm_unmap_range_sparse(uintptr_t start, uint64_t size, int free_frames)
         uint64_t pdpti = pdpt_index((uintptr_t)cur);
         uint64_t pdi   = pd_index((uintptr_t)cur);
         uint64_t rflags, next;
-        pte_t *pdpt, *pd, *pt;
+        pte_t *pml4, *pdpt, *pd, *pt;
         /* Leaves detached under this lock hold, released after it. */
         pte_t batch[VMM_SPARSE_UNMAP_BATCH];
         uint32_t nb = 0, bi;
@@ -2243,14 +1691,15 @@ void vmm_unmap_range_sparse(uintptr_t start, uint64_t size, int free_frames)
         uint64_t pti_start, pti_end, bit_i;
 
         spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-        if (!(kernel_pml4[pml4i] & VMM_FLAG_PRESENT)) {
+        pml4 = vmm_root_of((uintptr_t)cur);
+        if (!(pml4[pml4i] & VMM_FLAG_PRESENT)) {
             spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
             next = (cur & ~(pml4_span - 1ULL)) + pml4_span;
             if (next <= cur) break;
             cur = next;
             continue;
         }
-        pdpt = pt_walk(kernel_pml4[pml4i] & PTE_ADDR_MASK);
+        pdpt = pt_walk(pml4[pml4i] & PTE_ADDR_MASK);
         if (!(pdpt[pdpti] & VMM_FLAG_PRESENT) || (pdpt[pdpti] & VMM_FLAG_HUGE)) {
             spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
             next = (cur & ~(pdpt_span - 1ULL)) + pdpt_span;
@@ -2298,192 +1747,96 @@ void vmm_unmap_range_sparse(uintptr_t start, uint64_t size, int free_frames)
     }
 }
 
-/* --- Per-process user page mapping ----------------------------------------
- *
- * vmm_map_user_page:  map a PMM-allocated physical frame at an arbitrary
- *                     user VA in a per-process PML4.
- * vmm_unmap_user_page: reverse -- clear PTE, free frame.
- *
- * Unlike vmm_set_user_page (which only ORs the User bit on an existing
- * mapping), these functions install a DIFFERENT physical frame
- * at a chosen VA.  Required by uthread_create (per-thread user stacks)
- * and future VirtualAlloc(MEM_COMMIT).
- *
- * XREF: 03-memory-concurrency/TODO-01-vmm-memory-protection.md
- * XREF: 02-kernel-core/TODO-11-peb-teb-user-abi.md (consumer)
- */
+/* --- Per-process user page mapping ---------------------------------------- */
 
-/* Core map-at-user-VA routine shared by vmm_map_user_page (zero-fill)
- * and vmm_share_user_page (preserve existing frame content). Handles
- * PML4/PDPT/PD/PT walk + split + User-bit propagation + PT_OWNED
- * tagging. Caller chooses whether the backing frame is zeroed.
- *
- * `zero_frame`: 1 = pre-zero the backing frame before mapping (prevents
- *              kernel data leak to user mode -- the default for fresh
- *              PMM allocations). 0 = preserve frame content (shared
- *              memory sections, existing named mappings). */
-static int map_user_page_impl(uintptr_t cr3, uintptr_t virt, uintptr_t phys,
-                              int zero_frame)
+int vmm_map_user_leaf(uintptr_t root, uintptr_t virt, uintptr_t phys, uint64_t bits)
 {
-    pte_t *pml4, *pdpt, *pd, *pt;
-    uint64_t pml4i, pdpti, pdi, pti;
-    uint64_t user_rw = VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER;
+    uint64_t rflags;
+    pte_t *leaf;
+    int rc = -1;
 
     virt &= ~((uintptr_t)0xFFF);
-    phys &= ~((uintptr_t)0xFFF);
-
-    pml4  = pt_walk(cr3);
-    pml4i = pml4_index(virt);
-    pdpti = pdpt_index(virt);
-    pdi   = pd_index(virt);
-    pti   = pt_index(virt);
-
-    /* Zero-fill the frame BEFORE mapping -- prevents kernel data
-     * leaking to user mode.  zero_page() writes through the HHDM alias
-     * (pt_walk), so the zero-fill survives the section-5 identity teardown.
-     * Shared-memory callers skip this (zero_frame=0) so pre-written data
-     * survives. */
-    if (zero_frame)
-        zero_page(phys);
-
-    /* --- Walk / create PML4 -> PDPT --- */
-    if (pml4[pml4i] & VMM_FLAG_PRESENT) {
-        pdpt = pt_walk(pml4[pml4i] & PTE_ADDR_MASK);
-        pml4[pml4i] |= VMM_FLAG_USER;  /* ensure User at PML4 level */
-    } else {
-        uintptr_t f = pmm_alloc_frame();
-        if (!f) return -1;
-        zero_page(f);
-        pml4[pml4i] = f | user_rw;
-        pdpt = pt_walk(f);
+    if (virt >= MM_USER_END)
+        return -1;
+#ifdef KERNEL_TESTS
+    if (vmm_map_fault_should_fire())
+        return -1;
+#endif
+    if (!cpu_has(CPU_FEATURE_NX))
+        bits &= ~VMM_FLAG_NX;
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+    leaf = leaf_slot(pt_walk(root & PTE_ADDR_MASK), virt, 1, VMM_FLAG_USER);
+    /* A page already there, accessible or not, is the caller's to unmap. */
+    if (leaf && *leaf == 0) {
+        *leaf = (phys & PTE_ADDR_MASK) | bits;
+        vmm_flush_tlb(virt);
+        rc = 0;
     }
-
-    /* --- Walk / create PDPT -> PD --- */
-    if (pdpt[pdpti] & VMM_FLAG_PRESENT) {
-        pd = pt_walk(pdpt[pdpti] & PTE_ADDR_MASK);
-        pdpt[pdpti] |= VMM_FLAG_USER;
-    } else {
-        uintptr_t f = pmm_alloc_frame();
-        if (!f) return -1;
-        zero_page(f);
-        pdpt[pdpti] = f | user_rw;
-        pd = pt_walk(f);
-    }
-
-    /* --- Walk / create PD -> PT (handle huge page split) ---
-     *
-     * Any PT frame we allocate here (either via huge-page split or via
-     * a fresh frame when PD entry is empty) is tagged PT_OWNED so
-     * vmm_destroy_user_pml4 will reclaim it. Entries cloned from
-     * kernel_pml4 (non-huge, PT_OWNED=0) are preserved. */
-    if (pd[pdi] & VMM_FLAG_PRESENT) {
-        if (pd[pdi] & VMM_FLAG_HUGE) {
-            /* Split 2 MiB huge page into 512 x 4 KiB PTEs */
-            uintptr_t huge_phys = pd[pdi] & PTE_ADDR_MASK;
-            uint64_t  old_flags = pd[pdi] & ~(PTE_ADDR_MASK | VMM_FLAG_HUGE);
-            uintptr_t pt_frame  = pmm_alloc_frame();
-            uint32_t  j;
-            if (!pt_frame) return -1;
-            pt = pt_walk(pt_frame);
-            for (j = 0; j < PT_ENTRIES; j++)
-                pt[j] = (huge_phys + (uintptr_t)j * VMM_PAGE_SIZE) | old_flags;
-            pd[pdi] = pt_frame | user_rw | VMM_FLAG_PT_OWNED;
-        } else {
-            pt = pt_walk(pd[pdi] & PTE_ADDR_MASK);
-            pd[pdi] |= VMM_FLAG_USER;
-        }
-    } else {
-        uintptr_t f = pmm_alloc_frame();
-        if (!f) return -1;
-        zero_page(f);
-        pd[pdi] = f | user_rw | VMM_FLAG_PT_OWNED;
-        pt = pt_walk(f);
-    }
-
-    /* --- Install final PTE ---
-     *
-     * Reject ONLY if a user-visible mapping already exists at this VA --
-     * overlapping user mappings would hide each other and mask caller
-     * bugs, so the failure must surface. A present PTE WITHOUT the User
-     * bit (typical: a kernel identity-map slice left behind by a fresh
-     * huge-page split above) is not a real caller-observable mapping;
-     * overwriting it with the new user PTE is correct and expected.
-     * The previous check rejected EVERY present PTE, which made
-     * map_user_page_impl fail on the first call for any VA in a
-     * freshly-split 2 MiB region because the split initialised all
-     * 512 PTEs with the old huge page's mapping (Present +
-     * Writable, User=0). */
-    if ((pt[pti] & VMM_FLAG_PRESENT) && (pt[pti] & VMM_FLAG_USER)) {
-        klog(LOG_ERROR, "mm",
-             "vmm_map_user_page: VA 0x%lx already mapped to user (PTE=0x%lx)",
-             (uint64_t)virt, (uint64_t)pt[pti]);
-        return -1;  /* caller must unmap first */
-    }
-    {
-        uint64_t flags = VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER;
-        if (cpu_has(CPU_FEATURE_NX))
-            flags |= VMM_FLAG_NX;
-        pt[pti] = phys | flags;
-    }
-
-    vmm_flush_tlb(virt);
-    return 0;
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    return rc;
 }
 
 int vmm_map_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys)
 {
-    return map_user_page_impl(cr3, virt, phys, /*zero_frame=*/1);
+    zero_page(phys);
+    return vmm_map_user_leaf(cr3, virt, phys, VMM_USER_RW | VMM_FLAG_NX | VMM_FLAG_PAGE_OWNED);
 }
 
 int vmm_share_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys)
 {
-    return map_user_page_impl(cr3, virt, phys, /*zero_frame=*/0);
+    return vmm_map_user_leaf(cr3, virt, phys, VMM_USER_RW | VMM_FLAG_NX);
 }
 
-int vmm_remap_user_page(uintptr_t pml4_phys, uintptr_t virt,
-                        uintptr_t new_phys, uint64_t prot, uintptr_t *old_private)
+int vmm_make_user_pd(uintptr_t root, uintptr_t virt)
 {
-    pte_t *pml4, *pdpt, *pd, *pt;
-    uint64_t pml4i, pdpti, pdi, pti, rflags;
-    int rc = -1;
-
-    virt     &= ~((uintptr_t)0xFFF);
-    new_phys &= ~((uintptr_t)0xFFF);
-    if (old_private)
-        *old_private = 0;
-
-    pml4  = pt_walk(pml4_phys);
-    pml4i = pml4_index(virt);
-    pdpti = pdpt_index(virt);
-    pdi   = pd_index(virt);
-    pti   = pt_index(virt);
+    uint64_t rflags;
+    pte_t *t;
 
     spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-    if (!(pml4[pml4i] & VMM_FLAG_PRESENT))
-        goto out;
-    pdpt = pt_walk(pml4[pml4i] & PTE_ADDR_MASK);
-    if (!(pdpt[pdpti] & VMM_FLAG_PRESENT) || (pdpt[pdpti] & VMM_FLAG_HUGE))
-        goto out;
-    pd = pt_walk(pdpt[pdpti] & PTE_ADDR_MASK);
-
-    /* The PT must be this root's own (vmm_create_user_pml4 makes the
-     * USER_PD_INDEX one; a split or copy tags PT_OWNED): a shared kernel PT
-     * would remap the address in the kernel root and every process. */
-    if (!(pd[pdi] & VMM_FLAG_PRESENT) || (pd[pdi] & VMM_FLAG_HUGE) ||
-        !(pd[pdi] & VMM_FLAG_PT_OWNED))
-        goto out;
-    pt = pt_walk(pd[pdi] & PTE_ADDR_MASK);
-
-    if (old_private && (pt[pti] & VMM_FLAG_PRESENT) && (pt[pti] & VMM_FLAG_PAGE_OWNED))
-        *old_private = (uintptr_t)(pt[pti] & PTE_ADDR_MASK);
-    /* Tag PAGE_OWNED so vmm_destroy_user_pml4 frees the new frame with the
-     * root. */
-    pt[pti] = new_phys | VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_PAGE_OWNED
-                       | (prot & (VMM_FLAG_WRITABLE | VMM_FLAG_NX));
-    rc = 0;
-out:
+    t = get_or_create_table(pt_walk(root & PTE_ADDR_MASK), pml4_index(virt), 1, VMM_FLAG_USER);
+    if (t)
+        t = get_or_create_table(t, pdpt_index(virt), 1, VMM_FLAG_USER);
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-    return rc;
+    return t ? 0 : -1;
+}
+
+/* Copy every private page under `table`, whose first address is `base`, into
+ * `dst`, but not one in [skip, skip_end). */
+static int copy_owned(uintptr_t table, int level, uintptr_t base, uintptr_t dst,
+                      uintptr_t skip, uintptr_t skip_end)
+{
+    const pte_t *t = pt_walk(table);
+    uint32_t i, n = level == 3 ? PT_ENTRIES / 2u : PT_ENTRIES;
+
+    for (i = 0; i < n; i++) {
+        uintptr_t va = base + ((uintptr_t)i << (12 + 9 * level)), frame;
+        pte_t e = __atomic_load_n(&t[i], __ATOMIC_RELAXED);
+
+        if (level > 0) {
+            if ((e & VMM_FLAG_PRESENT) && !(e & VMM_FLAG_HUGE) &&
+                copy_owned(e & PTE_ADDR_MASK, level - 1, va, dst, skip, skip_end) != 0)
+                return -1;
+            continue;
+        }
+        if (SWAP_IS_SWAPPED(e))
+            return -1;      /* its content is not in memory */
+        if (!(e & VMM_FLAG_PAGE_OWNED) || (va >= skip && va < skip_end))
+            continue;
+        frame = pmm_alloc_frame();
+        if (!frame)
+            return -1;
+        memcpy(mm_phys_to_hhdm(frame), mm_phys_to_hhdm(e & PTE_ADDR_MASK), VMM_PAGE_SIZE);
+        if (vmm_map_user_leaf(dst, va, frame, e & ~(PTE_ADDR_MASK | VMM_FLAG_ACCESSED | VMM_FLAG_DIRTY)) != 0) {
+            pmm_free_frame(frame);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+int vmm_copy_user_pages(uintptr_t src, uintptr_t dst, uintptr_t skip, uintptr_t skip_end)
+{
+    return copy_owned(src & PTE_ADDR_MASK, 3, 0, dst, skip, skip_end);
 }
 
 int vmm_user_leaf(uintptr_t pml4_phys, uintptr_t virt, uintptr_t *phys, uint64_t *prot)
@@ -2556,159 +1909,65 @@ int vmm_caller_range_ok(uintptr_t va, uint64_t len)
     return vmm_user_range_ok(read_cr3(), va, len);
 }
 
-void vmm_unshare_user_page(uintptr_t cr3, uintptr_t virt)
+/* Take the leaf of `virt` out of `root` and return what it was. */
+static pte_t user_leaf_take(uintptr_t root, uintptr_t virt)
 {
-    pte_t *pml4, *pdpt, *pd, *pt;
-    uint64_t pml4i, pdpti, pdi, pti;
+    uint64_t rflags;
+    pte_t *leaf, was = 0;
 
     virt &= ~((uintptr_t)0xFFF);
+    if (virt >= MM_USER_END)
+        return 0;
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+    leaf = leaf_slot(pt_walk(root & PTE_ADDR_MASK), virt, 0, 0);
+    if (leaf) {
+        was = *leaf;
+        *leaf = 0;
+        vmm_flush_tlb(virt);
+    }
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    return was;
+}
 
-    pml4  = pt_walk(cr3);
-    pml4i = pml4_index(virt);
-    pdpti = pdpt_index(virt);
-    pdi   = pd_index(virt);
-    pti   = pt_index(virt);
-
-    if (!(pml4[pml4i] & VMM_FLAG_PRESENT)) return;
-    pdpt = pt_walk(pml4[pml4i] & PTE_ADDR_MASK);
-    if (!(pdpt[pdpti] & VMM_FLAG_PRESENT)) return;
-    pd = pt_walk(pdpt[pdpti] & PTE_ADDR_MASK);
-    if (!(pd[pdi] & VMM_FLAG_PRESENT)) return;
-    if (pd[pdi] & VMM_FLAG_HUGE) return;
-    pt = pt_walk(pd[pdi] & PTE_ADDR_MASK);
-
-    pt[pti] = 0;
-    vmm_flush_tlb(virt);
-    /* Deliberately do NOT pmm_free_frame -- the frame belongs to a
-     * SECTION_OBJECT and must outlive this task's view. */
+/* What a user leaf that is gone held, when it was the process's own. */
+static void user_leaf_drop(pte_t e)
+{
+    if (SWAP_IS_SWAPPED(e))
+        swap_release_slot(SWAP_DECODE_PTE(e));
+    else if ((e & VMM_FLAG_PAGE_OWNED) && (e & PTE_ADDR_MASK))
+        pmm_free_frame(e & PTE_ADDR_MASK);
 }
 
 void vmm_unmap_user_page(uintptr_t cr3, uintptr_t virt)
 {
-    pte_t *pml4, *pdpt, *pd, *pt;
-    uint64_t pml4i, pdpti, pdi, pti;
-    uintptr_t frame;
+    user_leaf_drop(user_leaf_take(cr3, virt));
+}
 
-    virt &= ~((uintptr_t)0xFFF);
+/* Free a table of a root's lower half and everything under it. */
+static void free_low_table(uintptr_t table, int level)
+{
+    const pte_t *t = pt_walk(table);
+    uint32_t i, n = level == 3 ? PT_ENTRIES / 2u : PT_ENTRIES;
 
-    pml4  = pt_walk(cr3);
-    pml4i = pml4_index(virt);
-    pdpti = pdpt_index(virt);
-    pdi   = pd_index(virt);
-    pti   = pt_index(virt);
-
-    /* Walk without creating -- if any level is absent, nothing to unmap */
-    if (!(pml4[pml4i] & VMM_FLAG_PRESENT)) return;
-    pdpt = pt_walk(pml4[pml4i] & PTE_ADDR_MASK);
-
-    if (!(pdpt[pdpti] & VMM_FLAG_PRESENT)) return;
-    pd = pt_walk(pdpt[pdpti] & PTE_ADDR_MASK);
-
-    if (!(pd[pdi] & VMM_FLAG_PRESENT)) return;
-    if (pd[pdi] & VMM_FLAG_HUGE) return;  /* don't unmap inside a huge page */
-    pt = pt_walk(pd[pdi] & PTE_ADDR_MASK);
-
-    if (!(pt[pti] & VMM_FLAG_PRESENT)) return;
-
-    /* Extract frame, clear PTE, free frame */
-    frame = pt[pti] & PTE_ADDR_MASK;
-    pt[pti] = 0;
-    vmm_flush_tlb(virt);
-
-    if (frame)
-        pmm_free_frame(frame);
+    for (i = 0; i < n; i++) {
+        if (level == 0)
+            user_leaf_drop(t[i]);
+        else if ((t[i] & VMM_FLAG_PRESENT) && !(t[i] & VMM_FLAG_HUGE))
+            free_low_table(t[i] & PTE_ADDR_MASK, level - 1);
+    }
+    pmm_free_frame(table);
 }
 
 void vmm_destroy_user_pml4(uintptr_t pml4_phys)
 {
-    pte_t *pml4, *pdpt, *pd;
-    uint32_t i;
-
-    if (!pml4_phys) return;
-
-    /* Revoke any PE image authorization for this CR3 BEFORE freeing the PML4
-     * frame so a recycled PML4 physical address never inherits old grants. */
-    pe_revoke_cr3(pml4_phys);
+    if (!pml4_phys)
+        return;
+    /* What the root's address names elsewhere goes first: its frame can be the
+     * next process's root. */
+    pe_root_gone(pml4_phys);
+    exec_root_gone(pml4_phys);
     user_vm_root_gone(pml4_phys);
-
-    /* Unregister from the live user-PML4 list BEFORE freeing its tables so
-     * vmm_reclaim_empty_tables() never walks a freed root. */
-    {
-        uint64_t rflags;
-        int found = 0;
-        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-        for (i = 0; i < VMM_MAX_USER_PML4S; i++) {
-            if (s_user_pml4s[i] == pml4_phys) {
-                s_user_pml4s[i] = 0;
-                found = 1;
-                break;
-            }
-        }
-        if (!found && s_user_pml4_overflow > 0)
-            s_user_pml4_overflow--;
-        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-    }
-
-    /* Walk pointers come from pt_walk(); the *_phys values are kept separately
-     * because pmm_free_frame() must be handed a PHYSICAL frame, never an HHDM
-     * walk pointer (section 9). Guard pt_walk() against a zero frame -- an
-     * absent PDPT/PD entry is a legal "nothing to free", not a corrupt PTE. */
-    pml4 = pt_walk(pml4_phys);
-    uintptr_t pdpt_phys = pml4[0] & PTE_ADDR_MASK;
-    if (pdpt_phys) {
-        pdpt = pt_walk(pdpt_phys);
-        uintptr_t pd_phys = pdpt[0] & PTE_ADDR_MASK;
-        if (pd_phys) {
-            pd = pt_walk(pd_phys);
-            /* Free ONLY PT frames tagged PT_OWNED.
-             *
-             * vmm_create_user_pml4 clones kernel_pml4's 0-1 GiB PD
-             * entries verbatim (line ~511). The kernel may have split
-             * some of its own PD entries into 4 KiB PTs for guard
-             * pages (kernel/AP/IST stack guards, heap-end guard). Those
-             * cloned PD entries still point at KERNEL-allocated PTs
-             * that must NEVER be freed from a per-process destroy path
-             * or kernel memory accesses through those VAs start
-             * walking into freed frames. The old "free everything
-             * non-huge" loop corrupted the kernel heap on any
-             * fork->exec path because the child's cloned PD inherited
-             * kernel guard PTs and destroy freed them.
-             *
-             * vmm_create_user_pml4, vmm_set_user_page, and
-             * vmm_map_user_page all set PT_OWNED on any PT frame they
-             * allocate, so this check exactly catches user-owned PTs
-             * without disturbing shared kernel mappings. */
-            for (i = 0; i < PT_ENTRIES; i++) {
-                if ((pd[i] & VMM_FLAG_PRESENT) && !(pd[i] & VMM_FLAG_HUGE) &&
-                    (pd[i] & VMM_FLAG_PT_OWNED)) {
-                    uintptr_t pt_phys = pd[i] & PTE_ADDR_MASK;
-                    /* Before freeing the PT itself, walk its 512 PTEs and
-                     * reclaim any private physical frame tagged PAGE_OWNED.
-                     * Set by vmm_remap_user_page for fork+exec isolation.
-                     * Shared PTEs (PAGE_OWNED=0) are kernel-owned
-                     * and must NOT be freed. */
-                    if (pt_phys) {
-                        pte_t *pt = pt_walk(pt_phys);
-                        uint32_t j;
-                        for (j = 0; j < PT_ENTRIES; j++) {
-                            /* A private page stays this root's while it is
-                             * inaccessible (PAGE_NOACCESS, user_vm.c); bit 10
-                             * of a swap marker is its slot number. */
-                            if ((pt[j] & VMM_FLAG_PAGE_OWNED) && !SWAP_IS_SWAPPED(pt[j])) {
-                                uintptr_t pg_phys = pt[j] & PTE_ADDR_MASK;
-                                if (pg_phys)
-                                    pmm_free_frame(pg_phys);
-                            }
-                        }
-                        pmm_free_frame(pt_phys);
-                    }
-                }
-            }
-            pmm_free_frame(pd_phys);
-        }
-        pmm_free_frame(pdpt_phys);
-    }
-    pmm_free_frame(pml4_phys);
+    free_low_table(pml4_phys & PTE_ADDR_MASK, 3);
 }
 
 uintptr_t vmm_get_kernel_cr3(void)
@@ -2726,7 +1985,7 @@ uintptr_t vmm_get_kernel_cr3(void)
  * (memmap.h). One PML4 slot of it: vmm_init() creates that slot's table, so
  * every address-space root made afterwards shares every device mapping. */
 #define MMIO_VA_BASE  MM_MMIO_BASE
-#define MMIO_VA_LIMIT (MM_MMIO_BASE + (1ULL << 39))
+#define MMIO_VA_LIMIT MM_MMIO_LIVE_END
 
 _Static_assert((MMIO_VA_BASE & ((1ULL << 39) - 1ULL)) == 0 && MMIO_VA_LIMIT <= MM_MMIO_END,
                "the device window is one whole PML4 slot of the MMIO window");
@@ -2991,9 +2250,8 @@ void vmm_retire_identity_map(void)
     uint32_t i, kept = 0;
 
     /* The loader's 4 GiB identity map (four page directories below 1 GiB
-     * each) goes, whole. What stays is the scaffolding a process root clones
-     * (PML4[0], PDPT[0] and its directory) and the one 2 MiB entry holding the
-     * user image window, which processes still fill at its physical address.
+     * each) goes, whole. What stays is the one 2 MiB entry holding the user
+     * image window, with the tables above it: the kernel root's own view of it.
      * A table a split put under a directory is left unlinked, not freed: the
      * loader owns some of them and nothing records which. */
     POST16(POST16_IDENTITY_RETIRE);
@@ -3026,30 +2284,12 @@ void vmm_retire_identity_map(void)
  * shared entry by entry, and below it only the pages the firmware asked for. */
 uintptr_t vmm_fw_root_create(void)
 {
-    uintptr_t root = pmm_alloc_frame();
-    pte_t *pml4;
-
-    if (!root)
-        return 0;
-    zero_page(root);
-    pml4 = pt_walk(root);
-    for (uint32_t i = PT_ENTRIES / 2u; i < PT_ENTRIES; i++)
-        pml4[i] = kernel_pml4[i];
-    return root;
+    return vmm_create_user_pml4();
 }
 
 static pte_t *fw_root_leaf(uintptr_t root, uint64_t va, int create)
 {
-    pte_t *t = pt_walk(root);
-
-    if (va >= MM_USER_END)
-        return (pte_t *)0;
-    t = get_or_create_table(t, pml4_index(va), create, 0);
-    if (t)
-        t = get_or_create_table(t, pdpt_index(va), create, 0);
-    if (t)
-        t = get_or_create_table(t, pd_index(va), create, 0);
-    return t ? &t[pt_index(va)] : (pte_t *)0;
+    return va < MM_USER_END ? leaf_slot(pt_walk(root), va, create, 0) : (pte_t *)0;
 }
 
 int vmm_fw_root_map(uintptr_t root, uint64_t phys, uint64_t pages, uint64_t flags)
@@ -3092,29 +2332,10 @@ uint64_t vmm_fw_root_query(uintptr_t root, uint64_t va)
     return leaf ? *leaf : 0;
 }
 
-static void fw_root_free_table(uintptr_t table, int level)
-{
-    pte_t *t = pt_walk(table);
-
-    for (uint32_t i = 0; level > 1 && i < PT_ENTRIES; i++) {
-        if (t[i] & VMM_FLAG_PRESENT)
-            fw_root_free_table(t[i] & PTE_ADDR_MASK, level - 1);
-    }
-    pmm_free_frame(table);
-}
-
 void vmm_fw_root_destroy(uintptr_t root)
 {
-    pte_t *pml4;
-
-    if (!root)
-        return;
-    pml4 = pt_walk(root);
-    for (uint32_t i = 0; i < PT_ENTRIES / 2u; i++) {
-        if (pml4[i] & VMM_FLAG_PRESENT)
-            fw_root_free_table(pml4[i] & PTE_ADDR_MASK, 3);
-    }
-    pmm_free_frame(root);
+    if (root)
+        free_low_table(root, 3);
 }
 
 /* --- Split 2 MiB huge page into 4 KiB pages ----------------------------- */
@@ -3484,15 +2705,6 @@ void vmm_apply_nx_policy(void)
             }
         }
     }
-
-    /* NOTE: U/S bit clearing deferred until per-process page tables exist.
-     * The shared identity-mapped address space uses 2 MiB pages; user stacks
-     * are kmalloc'd from the kernel heap, so user and kernel data share the
-     * same 2 MiB pages.  Clearing U/S on kernel pages breaks user-mode stack
-     * access.  SMEP/SMAP are skipped on bare metal for the same reason.
-     * See 03-memory-concurrency/TODO-01-vmm-memory-protection.md and
-     * TODO-05-advanced-virtual-memory.md for the per-process page-table
-     * work that unlocks SMEP/SMAP on bare metal. */
 
     vmm_flush_tlb_all();
     klog(LOG_INFO, "mm", "NX policy applied: %u pages marked non-executable (text: 0x%x-0x%x)",

@@ -18,6 +18,8 @@
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/mm/swap.h"
+#include "kernel/mm/user_range.h"
+#include "kernel/nt/kusd.h"
 #include "kernel/nt/service_numbers.h"
 #include "kernel/sched/spinlock.h"
 #include "kernel/sched/task.h"       /* fault_site_enter: the name-map site */
@@ -280,7 +282,6 @@ typedef struct pe_dz_run {
     uint64_t flags;  /* VMM_FLAG_* to install on first touch */
 } pe_dz_run_t;
 
-#define PE_MAX_ALLOWED_CR3S 32
 /* Demand-zero pages of one image that may be backed at the same time. A
  * fault beyond this waits for a claim to free; page VA 0 is never in an
  * image, so 0 marks a free claim. */
@@ -292,8 +293,7 @@ typedef struct pe_active_image {
     pe_dz_run_t *dz_runs;
     uint32_t     dz_count;
     uint32_t     dz_cap;
-    uintptr_t    allowed_cr3s[PE_MAX_ALLOWED_CR3S];
-    uint32_t     allowed_cr3_count;
+    uintptr_t    root;       /* the address space it is loaded in; 0 = a span only claimed */
     uint32_t     active_faults;
     /* Pages being backed right now, one claim per installer (0 = free). A
      * fault on a claimed page waits for it; other pages proceed. */
@@ -305,146 +305,117 @@ typedef struct pe_active_image {
 static pe_active_image_t s_pe_images[PE_MAX_ACTIVE_IMAGES];
 static spinlock_t        s_pe_lock = SPINLOCK_INIT;
 
-static inline uintptr_t pe_active_cr3(void)
+/* Whether `va` lies in image i of `root`. Caller holds s_pe_lock. */
+static int pe_image_holds(uint32_t i, uintptr_t root, uint64_t va)
 {
-    uintptr_t cr3;
-    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
-    return cr3 & (uintptr_t)0x000FFFFFFFFFF000ULL;
+    return s_pe_images[i].in_use && s_pe_images[i].root == root &&
+           va >= s_pe_images[i].base && va < s_pe_images[i].base + s_pe_images[i].mapped_size;
 }
 
-static void pe_add_cr3_locked(pe_active_image_t *img, uintptr_t cr3)
+/* Whether another image of `root` overlaps [base, end). Caller holds s_pe_lock. */
+static int pe_span_taken(uintptr_t root, uint64_t base, uint64_t end)
 {
-    uint32_t k;
-    cr3 &= (uintptr_t)0x000FFFFFFFFFF000ULL;
-    if (!cr3 || cr3 == vmm_get_kernel_cr3())
-        return;
-    for (k = 0; k < img->allowed_cr3_count; k++) {
-        if (img->allowed_cr3s[k] == cr3)
-            return;
-    }
-    if (img->allowed_cr3_count < PE_MAX_ALLOWED_CR3S)
-        img->allowed_cr3s[img->allowed_cr3_count++] = cr3;
-}
+    uint32_t i;
 
-static int pe_cr3_authorized_locked(const pe_active_image_t *img, uintptr_t cr3)
-{
-    uint32_t k;
-    cr3 &= (uintptr_t)0x000FFFFFFFFFF000ULL;
-    if (!cr3 || cr3 == vmm_get_kernel_cr3())
-        return 1;
-    for (k = 0; k < img->allowed_cr3_count; k++) {
-        if (img->allowed_cr3s[k] == cr3)
+    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+        if (s_pe_images[i].in_use && s_pe_images[i].root == root &&
+            base < s_pe_images[i].base + s_pe_images[i].mapped_size && end > s_pe_images[i].base)
             return 1;
     }
     return 0;
 }
 
-void pe_grant_cr3(uint64_t image_base, uintptr_t cr3)
+/* Forget what slot i was. Caller holds s_pe_lock. */
+static void pe_slot_clear(uint32_t i)
 {
-    uint64_t rflags;
-    uint32_t i;
-
-    spin_lock_irqsave(&s_pe_lock, &rflags);
-    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-        if (s_pe_images[i].in_use && !s_pe_images[i].unloading &&
-            s_pe_images[i].base == image_base) {
-            pe_add_cr3_locked(&s_pe_images[i], cr3);
-            break;
-        }
-    }
-    spin_unlock_irqrestore(&s_pe_lock, rflags);
+    memset(&s_pe_images[i], 0, sizeof(s_pe_images[i]));
 }
 
-int pe_inherit_cr3(uintptr_t parent_cr3, uintptr_t child_cr3)
+void pe_root_gone(uintptr_t root)
 {
-    uint64_t rflags;
     uint32_t i;
 
-    parent_cr3 &= (uintptr_t)0x000FFFFFFFFFF000ULL;
-    child_cr3  &= (uintptr_t)0x000FFFFFFFFFF000ULL;
-    if (!parent_cr3 || !child_cr3 || parent_cr3 == vmm_get_kernel_cr3())
-        return 0;
-
-    /* Never spin with IF=0 (INT 0x80 fork): if any inherited parent image is
-     * currently unloading, fail closed immediately so the caller unwinds the
-     * unpublished child without deadlocking a preempted unloader on 1 CPU. */
-    spin_lock_irqsave(&s_pe_lock, &rflags);
+    root &= PTE_ADDR_MASK;
+    if (!root)
+        return;
     for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-        if (s_pe_images[i].in_use && s_pe_images[i].unloading &&
-            pe_cr3_authorized_locked(&s_pe_images[i], parent_cr3)) {
+        pe_dz_run_t *runs = (pe_dz_run_t *)0;
+        uint64_t rflags;
+
+        spin_lock_irqsave(&s_pe_lock, &rflags);
+        if (s_pe_images[i].in_use && s_pe_images[i].root == root) {
+            runs = s_pe_images[i].dz_runs;
+            pe_slot_clear(i);
+        }
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
+        if (runs)
+            kfree(runs);
+    }
+}
+
+int pe_root_clone(uintptr_t src, uintptr_t dst)
+{
+    uint32_t i, to;
+
+    src &= PTE_ADDR_MASK;
+    dst &= PTE_ADDR_MASK;
+    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+        pe_dz_run_t *runs = (pe_dz_run_t *)0;
+        const pe_active_image_t *img = &s_pe_images[i];
+        uint64_t rflags;
+        uint32_t count;
+        int rc = -1;
+
+        spin_lock_irqsave(&s_pe_lock, &rflags);
+        if (!img->in_use || img->root != src) {
             spin_unlock_irqrestore(&s_pe_lock, rflags);
+            continue;
+        }
+        count = img->dz_count;
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
+        if (count) {
+            runs = (pe_dz_run_t *)kmalloc((uint64_t)count * sizeof(*runs));
+            if (!runs)
+                return -1;
+        }
+        spin_lock_irqsave(&s_pe_lock, &rflags);
+        for (to = 0; to < PE_MAX_ACTIVE_IMAGES && s_pe_images[to].in_use; to++)
+            ;
+        /* An image on its way out, or changed meanwhile, is not copied. */
+        if (to < PE_MAX_ACTIVE_IMAGES && img->in_use && img->root == src && !img->unloading &&
+            img->dz_count == count) {
+            pe_slot_clear(to);
+            s_pe_images[to].base = img->base;
+            s_pe_images[to].mapped_size = img->mapped_size;
+            s_pe_images[to].root = dst;
+            if (count)
+                memcpy(runs, img->dz_runs, (uint64_t)count * sizeof(*runs));
+            s_pe_images[to].dz_runs = runs;
+            s_pe_images[to].dz_count = count;
+            s_pe_images[to].dz_cap = count;
+            s_pe_images[to].in_use = 1;
+            rc = 0;
+        }
+        spin_unlock_irqrestore(&s_pe_lock, rflags);
+        if (rc != 0) {
+            if (runs)
+                kfree(runs);
             return -1;
         }
     }
-    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-        if (s_pe_images[i].in_use && !s_pe_images[i].unloading &&
-            pe_cr3_authorized_locked(&s_pe_images[i], parent_cr3)) {
-            pe_add_cr3_locked(&s_pe_images[i], child_cr3);
-        }
-    }
-    spin_unlock_irqrestore(&s_pe_lock, rflags);
     return 0;
-}
-
-void pe_revoke_cr3(uintptr_t cr3)
-{
-    uint64_t rflags;
-    uint32_t i, k;
-
-    cr3 &= (uintptr_t)0x000FFFFFFFFFF000ULL;
-    if (!cr3)
-        return;
-
-    spin_lock_irqsave(&s_pe_lock, &rflags);
-    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-        if (!s_pe_images[i].in_use)
-            continue;
-        for (k = 0; k < s_pe_images[i].allowed_cr3_count; k++) {
-            if (s_pe_images[i].allowed_cr3s[k] == cr3) {
-                s_pe_images[i].allowed_cr3s[k] =
-                    s_pe_images[i].allowed_cr3s[--s_pe_images[i].allowed_cr3_count];
-                break;
-            }
-        }
-    }
-    spin_unlock_irqrestore(&s_pe_lock, rflags);
-}
-
-void pe_revoke_cr3_keep(uintptr_t cr3, uint64_t keep_base)
-{
-    uint64_t rflags;
-    uint32_t i, k;
-
-    cr3 &= (uintptr_t)0x000FFFFFFFFFF000ULL;
-    if (!cr3)
-        return;
-
-    spin_lock_irqsave(&s_pe_lock, &rflags);
-    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-        if (!s_pe_images[i].in_use || s_pe_images[i].base == keep_base)
-            continue;
-        for (k = 0; k < s_pe_images[i].allowed_cr3_count; k++) {
-            if (s_pe_images[i].allowed_cr3s[k] == cr3) {
-                s_pe_images[i].allowed_cr3s[k] =
-                    s_pe_images[i].allowed_cr3s[--s_pe_images[i].allowed_cr3_count];
-                break;
-            }
-        }
-    }
-    spin_unlock_irqrestore(&s_pe_lock, rflags);
 }
 
 int pe_is_image_va(uintptr_t va)
 {
+    uintptr_t root = vmm_active_root();
     uint64_t rflags;
     uint32_t i;
     int hit = 0;
 
     spin_lock_irqsave(&s_pe_lock, &rflags);
     for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-        if (s_pe_images[i].in_use &&
-            va >= s_pe_images[i].base &&
-            va < s_pe_images[i].base + s_pe_images[i].mapped_size) {
+        if (pe_image_holds(i, root, va)) {
             hit = 1;
             break;
         }
@@ -456,15 +427,14 @@ int pe_is_image_va(uintptr_t va)
 int pe_swap_publish_if_unpinned(uintptr_t virt, uint64_t expected_sw,
                                 uint64_t new_pte, uint64_t *actual_out)
 {
+    uintptr_t root = vmm_active_root();
     uint64_t rflags;
     uint32_t i;
     int rc;
 
     spin_lock_irqsave(&s_pe_lock, &rflags);
     for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-        if (s_pe_images[i].in_use &&
-            virt >= s_pe_images[i].base &&
-            virt < s_pe_images[i].base + s_pe_images[i].mapped_size) {
+        if (pe_image_holds(i, root, virt)) {
             spin_unlock_irqrestore(&s_pe_lock, rflags);
             return -2;
         }
@@ -475,52 +445,35 @@ int pe_swap_publish_if_unpinned(uintptr_t virt, uint64_t expected_sw,
     return rc;
 }
 
-/* Reserve [image_base, image_base + mapped_size) atomically BEFORE installing
- * any PTE or demand-zero run. Returns slot index >= 0 on success, -1 on
- * interval overlap or table full. */
-static int pe_reserve_slot(uint64_t image_base, uint32_t mapped_size)
+/* Reserve [image_base, image_base + mapped_size) in `root` BEFORE installing
+ * any PTE or demand-zero run; root 0 claims a slot for an address space that
+ * is not made yet. Returns slot index >= 0 on success, -1 on interval overlap
+ * or table full. */
+static int pe_reserve_slot(uintptr_t root, uint64_t image_base, uint32_t mapped_size)
 {
     uint64_t flags;
     uint64_t end = image_base + mapped_size;
-    int free_slot = -1;
+    int slot = -1;
     uint32_t i;
 
     if (image_base == 0 || mapped_size == 0 || end < image_base)
         return -1;
 
     spin_lock_irqsave(&s_pe_lock, &flags);
-    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-        if (!s_pe_images[i].in_use) {
-            if (free_slot < 0)
-                free_slot = (int)i;
-            continue;
-        }
-        uint64_t ex_base = s_pe_images[i].base;
-        uint64_t ex_end  = ex_base + s_pe_images[i].mapped_size;
-        if (image_base < ex_end && end > ex_base) {
-            spin_unlock_irqrestore(&s_pe_lock, flags);
-            return -1;
+    if (root == 0 || !pe_span_taken(root, image_base, end)) {
+        for (i = 0; i < PE_MAX_ACTIVE_IMAGES && s_pe_images[i].in_use; i++)
+            ;
+        if (i < PE_MAX_ACTIVE_IMAGES) {
+            pe_slot_clear(i);
+            s_pe_images[i].base = image_base;
+            s_pe_images[i].mapped_size = mapped_size;
+            s_pe_images[i].root = root;
+            s_pe_images[i].in_use = 1;
+            slot = (int)i;
         }
     }
-    if (free_slot < 0) {
-        spin_unlock_irqrestore(&s_pe_lock, flags);
-        return -1;
-    }
-
-    s_pe_images[free_slot].base              = image_base;
-    s_pe_images[free_slot].mapped_size       = mapped_size;
-    s_pe_images[free_slot].dz_runs           = (pe_dz_run_t *)0;
-    s_pe_images[free_slot].dz_count          = 0;
-    s_pe_images[free_slot].dz_cap            = 0;
-    s_pe_images[free_slot].allowed_cr3_count = 0;
-    s_pe_images[free_slot].active_faults     = 0;
-    memset(s_pe_images[free_slot].backing_pages, 0, sizeof(s_pe_images[free_slot].backing_pages));
-    s_pe_images[free_slot].in_use            = 1;
-    s_pe_images[free_slot].unloading         = 0;
-    pe_add_cr3_locked(&s_pe_images[free_slot], pe_active_cr3());
-
     spin_unlock_irqrestore(&s_pe_lock, flags);
-    return free_slot;
+    return slot;
 }
 
 static void pe_dz_append_range(pe_dz_run_t *runs, uint32_t *count, uint32_t cap,
@@ -543,69 +496,62 @@ static void pe_dz_append_range(pe_dz_run_t *runs, uint32_t *count, uint32_t cap,
     }
 }
 
-/* Lookup a demand-zero page VA under s_pe_lock. If pin_slot != NULL, pins the
+/* What an address is to the running address space. */
+enum pe_va_owner {
+    PE_VA_NONE,         /* no image's */
+    PE_VA_FOREIGN,      /* another address space's image, or one being unloaded */
+    PE_VA_OURS,
+};
+
+/* Find page_va among the images, and its demand-zero run in one of `root`'s:
+ * returns 1 and the run's flags when it has one. If pin_slot != NULL, pins the
  * slot via active_faults++ so pe_unload() drains in-flight backing before
- * tearing down mappings. Returns 1 on match, 0 otherwise. When owns_out is
- * given, it is set to 1 if the page lies in any loaded image's span, and
- * auth_out then reports that image's authorization (0 while it unloads), so
- * a fault classifies ownership and demand-zero membership in one locked walk.
- * Image spans never overlap (pe_reserve_slot), so the first span match is the
- * only one. */
-static int pe_dz_lookup(uint64_t page_va, uint64_t *flags_out,
-                        uintptr_t active_cr3, int *auth_out, int *pin_slot,
-                        int *owns_out)
+ * tearing down mappings. */
+static int pe_dz_lookup(uint64_t page_va, uintptr_t root, uint64_t *flags_out,
+                        int *pin_slot, enum pe_va_owner *owner_out)
 {
+    enum pe_va_owner owner = PE_VA_NONE;
     uint64_t rflags;
     uint32_t i, j;
+    int found = 0;
 
-    if (owns_out)
-        *owns_out = 0;
     spin_lock_irqsave(&s_pe_lock, &rflags);
     for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-        if (!s_pe_images[i].in_use)
-            continue;
-        if (page_va < s_pe_images[i].base ||
-            page_va >= s_pe_images[i].base + s_pe_images[i].mapped_size)
-            continue;
-        {
-            /* Authorization is a property of the image, computed once. */
-            int auth = (auth_out && !s_pe_images[i].unloading)
-                           ? pe_cr3_authorized_locked(&s_pe_images[i], active_cr3) : 0;
-            uint32_t lo = 0, hi;
+        const pe_active_image_t *img = &s_pe_images[i];
+        uint32_t lo = 0, hi;
 
-            if (owns_out) {
-                *owns_out = 1;
-                if (auth_out)
-                    *auth_out = auth;
-            }
-            if (s_pe_images[i].unloading || !s_pe_images[i].dz_runs)
-                break;
-            /* The runs are built in section order, and sections are ascending
-             * and adjacent, so they are sorted and disjoint: binary search. */
-            hi = s_pe_images[i].dz_count;
-            while (lo < hi) {
-                j = lo + (hi - lo) / 2u;
-                if (page_va < s_pe_images[i].dz_runs[j].start) {
-                    hi = j;
-                } else if (page_va >= s_pe_images[i].dz_runs[j].end) {
-                    lo = j + 1u;
-                } else {
-                    *flags_out = s_pe_images[i].dz_runs[j].flags;
-                    if (auth_out)
-                        *auth_out = auth;
-                    if (pin_slot) {
-                        s_pe_images[i].active_faults++;
-                        *pin_slot = (int)i;
-                    }
-                    spin_unlock_irqrestore(&s_pe_lock, rflags);
-                    return 1;
-                }
+        if (!img->in_use || img->root == 0 || page_va < img->base ||
+            page_va >= img->base + img->mapped_size)
+            continue;
+        if (img->root != root || img->unloading) {
+            owner = PE_VA_FOREIGN;
+            continue;
+        }
+        owner = PE_VA_OURS;
+        /* The runs are built in section order, and sections are ascending
+         * and adjacent, so they are sorted and disjoint: binary search. */
+        hi = img->dz_runs ? img->dz_count : 0;
+        while (lo < hi && !found) {
+            j = lo + (hi - lo) / 2u;
+            if (page_va < img->dz_runs[j].start) {
+                hi = j;
+            } else if (page_va >= img->dz_runs[j].end) {
+                lo = j + 1u;
+            } else {
+                *flags_out = img->dz_runs[j].flags;
+                found = 1;
             }
         }
-        break;
+        if (found && pin_slot) {
+            s_pe_images[i].active_faults++;
+            *pin_slot = (int)i;
+        }
+        break;  /* an address space's images never overlap */
     }
     spin_unlock_irqrestore(&s_pe_lock, rflags);
-    return 0;
+    if (owner_out)
+        *owner_out = owner;
+    return found;
 }
 
 /* Ensure the 4 KiB page containing `va` is backed by a zeroed physical frame.
@@ -690,17 +636,12 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
             frame = pmm_alloc_frame();
             if (frame) {
                 memset(mm_phys_to_hhdm(frame), 0, VMM_PAGE_SIZE);
-                if (vmm_map_page((uintptr_t)page_va, frame, dz_flags) == 0)
+                if (vmm_map_page((uintptr_t)page_va, frame, dz_flags | VMM_FLAG_PAGE_OWNED) == 0)
                     res = PE_DZ_FAULT_HANDLED;
                 else
                     pmm_free_frame(frame);
             }
         }
-
-        /* Sync the active CR3's top-level slot WHILE the reservation is still
-         * pinned by active_faults. */
-        if (res == PE_DZ_FAULT_HANDLED)
-            vmm_sync_kernel_slot((uintptr_t)page_va);
     }
 
     spin_lock_irqsave(&s_pe_lock, &rflags);
@@ -724,7 +665,7 @@ static int pe_ensure_page_backed(uint64_t va)
     if ((vmm_query_flags((uintptr_t)page_va) & VMM_FLAG_PRESENT) != 0)
         return PE_DZ_FAULT_HANDLED;
 
-    if (!pe_dz_lookup(page_va, &dz_flags, pe_active_cr3(), (int *)0, &slot, (int *)0))
+    if (!pe_dz_lookup(page_va, vmm_active_root(), &dz_flags, &slot, (enum pe_va_owner *)0))
         return PE_DZ_FAULT_UNHANDLED;
 
     return pe_ensure_page_backed_pinned(page_va, slot, dz_flags, 0);
@@ -735,14 +676,13 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
     uint64_t page_va = (uint64_t)fault_addr & ~(uint64_t)(VMM_PAGE_SIZE - 1);
     uint64_t dz_flags = 0;
     uint64_t raw_pte;
-    uintptr_t cur_cr3 = pe_active_cr3();
-    int authorized = 0;
+    enum pe_va_owner owner;
     int pin_slot = -1;
-    int is_dz, owned;
+    int is_dz;
     int rc = PE_DZ_FAULT_UNHANDLED;
 
-    is_dz = pe_dz_lookup(page_va, &dz_flags, cur_cr3, &authorized, &pin_slot, &owned);
-    if (!owned)
+    is_dz = pe_dz_lookup(page_va, vmm_active_root(), &dz_flags, &pin_slot, &owner);
+    if (owner == PE_VA_NONE)
         return PE_DZ_FAULT_UNHANDLED;
 
     /* Reserved-bit (bit 3) faults indicate corrupt page tables and remain
@@ -758,21 +698,15 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
         goto out_unpin;
     }
 
-    /* Enforce explicit CR3-to-image authorization (independent of header
-     * residency) so an unrelated CR3 that inherited kernel PDPT slots can
-     * never back or mirror another process's PE image, while the rightful
-     * owner can still first-touch BSS even if the header is PAGE_NOACCESS. */
-    if (!authorized) {
+    /* Another process's image is not mapped here: a ring-3 access there is
+     * this process's own violation. */
+    if (owner != PE_VA_OURS) {
         rc = (err_code & 0x4ULL) ? PE_DZ_FAULT_DENIED : PE_DZ_FAULT_UNHANDLED;
         goto out_unpin;
     }
 
-    /* Classify once against the current leaf PTE. For eager (non-DZ) PE pages,
-     * read the ACTIVE CR3 leaf so an unrelated address space whose PDPT slot
-     * was never mirrored can NEVER acquire another process's eager PE mapping
-     * on fault via vmm_sync_kernel_slot(). */
-    raw_pte = is_dz ? vmm_query_pte_raw((uintptr_t)page_va)
-                    : vmm_read_active_pte((uintptr_t)page_va);
+    /* Classify once against the current leaf PTE. */
+    raw_pte = vmm_query_pte_raw((uintptr_t)page_va);
     if ((raw_pte & VMM_FLAG_PRESENT) != 0) {
         if ((err_code & 0x2ULL) != 0 && !(raw_pte & VMM_FLAG_WRITABLE)) {
             rc = PE_DZ_FAULT_DENIED;
@@ -786,12 +720,8 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
             rc = PE_DZ_FAULT_DENIED;
             goto out_unpin;
         }
-        /* All effective permissions now permit the access: sync the active
-         * CR3 slot (while pinned for DZ) and invalidate locally. */
-        if (is_dz)
-            vmm_sync_kernel_slot((uintptr_t)page_va);
-        else
-            vmm_flush_tlb((uintptr_t)page_va);
+        /* The leaf permits the access now: the translation was stale. */
+        vmm_flush_tlb((uintptr_t)page_va);
         rc = PE_DZ_FAULT_HANDLED;
         goto out_unpin;
     }
@@ -805,7 +735,7 @@ int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code)
         goto out_unpin;
     }
 
-    /* Non-DZ address with zero active PTE: never mirror; contain ring-3 faults
+    /* Non-DZ address with no page: contain ring-3 faults
      * as process-local access violation while preserving ring-0 uaccess fixup. */
     if (!is_dz) {
         rc = (err_code & 0x4ULL) ? PE_DZ_FAULT_DENIED : PE_DZ_FAULT_UNHANDLED;
@@ -1069,24 +999,17 @@ static void pe_release_empty_slot(int slot)
     if (slot < 0 || slot >= PE_MAX_ACTIVE_IMAGES)
         return;
     spin_lock_irqsave(&s_pe_lock, &rflags);
-    s_pe_images[slot].in_use        = 0;
-    s_pe_images[slot].unloading     = 0;
-    s_pe_images[slot].base          = 0;
-    s_pe_images[slot].mapped_size   = 0;
-    s_pe_images[slot].dz_runs       = (pe_dz_run_t *)0;
-    s_pe_images[slot].dz_count      = 0;
-    s_pe_images[slot].dz_cap        = 0;
-    s_pe_images[slot].active_faults = 0;
-    memset(s_pe_images[slot].backing_pages, 0, sizeof(s_pe_images[slot].backing_pages));
+    pe_slot_clear((uint32_t)slot);
     spin_unlock_irqrestore(&s_pe_lock, rflags);
 }
 
-/* Detach the active image slot, free its demand-zero run table, and unmap
- * every present page inside [image_base, image_base + mapped_size). Only
+/* Detach the running address space's image at image_base, free its demand-zero
+ * run table, and unmap every present page inside [image_base, image_base + mapped_size). Only
  * touches pages that are present (demand-zero pages that were never faulted
  * in have no frame to free). */
 void pe_unload(uint64_t image_base)
 {
+    uintptr_t root = vmm_active_root();
     uint64_t rflags;
     uint32_t mapped_size = 0;
     pe_dz_run_t *runs = (pe_dz_run_t *)0;
@@ -1101,7 +1024,7 @@ void pe_unload(uint64_t image_base)
     spin_lock_irqsave(&s_pe_lock, &rflags);
     for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
         if (s_pe_images[i].in_use && !s_pe_images[i].unloading &&
-            s_pe_images[i].base == image_base) {
+            s_pe_images[i].root == root && s_pe_images[i].base == image_base) {
             s_pe_images[i].unloading = 1;
             mapped_size = s_pe_images[i].mapped_size;
             slot = (int)i;
@@ -1148,15 +1071,7 @@ void pe_unload(uint64_t image_base)
     /* Phase 4: release the reservation slot and free its demand-zero table. */
     spin_lock_irqsave(&s_pe_lock, &rflags);
     runs = s_pe_images[slot].dz_runs;
-    s_pe_images[slot].in_use        = 0;
-    s_pe_images[slot].unloading     = 0;
-    s_pe_images[slot].base          = 0;
-    s_pe_images[slot].mapped_size   = 0;
-    s_pe_images[slot].dz_runs       = (pe_dz_run_t *)0;
-    s_pe_images[slot].dz_count      = 0;
-    s_pe_images[slot].dz_cap        = 0;
-    s_pe_images[slot].active_faults = 0;
-    memset(s_pe_images[slot].backing_pages, 0, sizeof(s_pe_images[slot].backing_pages));
+    pe_slot_clear((uint32_t)slot);
     spin_unlock_irqrestore(&s_pe_lock, rflags);
 
     if (runs)
@@ -1214,7 +1129,7 @@ static int pe_map_one_page(uint64_t va, const uint8_t *data,
     if (copied < VMM_PAGE_SIZE)
         memset(dst + copied, 0, VMM_PAGE_SIZE - copied);
 
-    if (vmm_map_page((uintptr_t)va, frame, flags) != 0) {
+    if (vmm_map_page((uintptr_t)va, frame, flags | VMM_FLAG_PAGE_OWNED) != 0) {
         klog(LOG_ERROR, "pe", "pe_load: %s (map failed at VA 0x%x)", pe_strerror(PE_ERR_ALLOC), va);
         pmm_free_frame(frame);   /* never mapped, so rollback cannot reach it */
         return -1;
@@ -1227,7 +1142,7 @@ static int pe_map_one_page(uint64_t va, const uint8_t *data,
 #define PE_NO_TABLE (~0ULL)   /* "no table counted yet" in pe_span_tables */
 
 /* Page-table frames a span of `pages` pages at `va` still needs: a PT per
- * 2 MiB, a PD per 1 GiB and a PDPT per 512 GiB that kernel_pml4 does not
+ * 2 MiB, a PD per 1 GiB and a PDPT per 512 GiB that the address space does not
  * already hold (vmm_missing_table_levels), each counted once across spans
  * visited in ascending VA order: last[] holds the highest index each level
  * has already counted, or PE_NO_TABLE for none. */
@@ -1378,14 +1293,14 @@ int pe_load_ex(const uint8_t *data, uint64_t size, uint64_t *entry_va_out)
     return pe_load_core(data, size, entry_va_out, ~0ULL, -1);
 }
 
-/* Reserve [image_base, image_base + mapped_size) in the slot table, then
- * confirm no page there is already occupied in kernel_pml4 (present,
- * PAGE_NOACCESS, or swapped), skipping absent subtrees in O(1). On collision
- * only our empty reservation is released, never a foreign PTE. Slot or -1. */
+/* Reserve [image_base, image_base + mapped_size) in the running address space,
+ * then confirm no page there is already occupied (present, PAGE_NOACCESS, or
+ * swapped), skipping absent subtrees in O(1). On collision only our empty
+ * reservation is released, never a foreign PTE. Slot or -1. */
 static int pe_claim_span(uint64_t image_base, uint32_t mapped_size)
 {
     uintptr_t colliding_va = 0;
-    int slot = pe_reserve_slot(image_base, mapped_size);
+    int slot = pe_reserve_slot(vmm_active_root(), image_base, mapped_size);
 
     if (slot < 0) {
         klog(LOG_ERROR, "pe", "pe_load: %s (range 0x%x+0x%x collides)",
@@ -1401,6 +1316,14 @@ static int pe_claim_span(uint64_t image_base, uint32_t mapped_size)
     return slot;
 }
 
+/* Whether [base, end) is clear of what every process has at a fixed address:
+ * its image window, and its stacks, TEBs, PEB and shared-data page. */
+static int pe_span_allowed(uint64_t base, uint64_t end)
+{
+    return (end <= USER_ELF_BASE || base >= USER_ELF_END) &&
+           (end <= USER_THREAD_STACK_LOWEST || base >= KUSD_USER_VA + VMM_PAGE_SIZE);
+}
+
 int pe_reserve(const uint8_t *data, uint64_t size)
 {
     pe_validate_result_t v;
@@ -1410,7 +1333,11 @@ int pe_reserve(const uint8_t *data, uint64_t size)
 
     if (pe_preflight(data, size, &v, &lay) != 0)
         return EXEC_RESERVE_REFUSED;
-    slot = pe_claim_span(lay.image_base, lay.mapped_size);
+    /* The program gets an address space of its own, which has none of the
+     * pages this one has. */
+    if (!pe_span_allowed(lay.image_base, lay.image_base + lay.mapped_size))
+        return EXEC_RESERVE_BUSY;
+    slot = pe_reserve_slot(0, lay.image_base, lay.mapped_size);
     return slot >= 0 ? slot : EXEC_RESERVE_BUSY;
 }
 
@@ -1478,7 +1405,10 @@ static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_o
         spin_lock_irqsave(&s_pe_lock, &rflags);
         match = s_pe_images[reserved_slot].in_use &&
                 s_pe_images[reserved_slot].base == image_base &&
-                s_pe_images[reserved_slot].mapped_size == lay.mapped_size;
+                s_pe_images[reserved_slot].mapped_size == lay.mapped_size &&
+                !pe_span_taken(vmm_active_root(), image_base, image_base + lay.mapped_size);
+        if (match)
+            s_pe_images[reserved_slot].root = vmm_active_root();
         spin_unlock_irqrestore(&s_pe_lock, rflags);
         if (!match) {
             klog(LOG_ERROR, "pe", "pe_load: %s (reservation does not name 0x%x+0x%x)",
@@ -1667,22 +1597,6 @@ static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_o
         s_pe_images[slot].dz_count = dz_count;
         s_pe_images[slot].dz_cap   = dz_cap;
         spin_unlock_irqrestore(&s_pe_lock, rflags);
-    }
-
-    /* If running on a per-process CR3 (e.g. forked task_exec), mirror any
-     * newly-created kernel_pml4 PDPT/PML4 slots covering the image before
-     * pe_resolve_imports() dereferences image_base in the active address space. */
-    {
-        const uint64_t slot_step = 1ULL << 30; /* 1 GiB PDPT slot */
-        uint64_t sync_va = image_base;
-        uint64_t sync_end = image_base + (uint64_t)lay.mapped_size;
-        while (sync_va < sync_end) {
-            vmm_sync_kernel_slot((uintptr_t)sync_va);
-            uint64_t next = (sync_va & ~(slot_step - 1ULL)) + slot_step;
-            if (next <= sync_va)
-                break;
-            sync_va = next;
-        }
     }
 
     /* ---- Resolve imports ---- */

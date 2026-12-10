@@ -161,12 +161,6 @@ static void test_uvm_lifecycle(void)
     TEST_ASSERT(child && uvm_word(child, at + VMM_PAGE_SIZE) && *uvm_word(child, at + VMM_PAGE_SIZE) == 0x5Au,
                 "has the page");
     if (child) {
-        /* Exec is refused the same way; its process ends and the root's
-         * teardown, with no thread left in it, frees every frame. */
-        tlb_test_fail_next(1);
-        TEST_ASSERT_EQ(user_vm_release_all(child), USER_VM_STALE, "an exec no CPU confirms");
-        (void)tlb_test_fail_none();
-        TEST_ASSERT(uvm_word(child, at + VMM_PAGE_SIZE) != (uint64_t *)0, "leaves its pages to the teardown");
         vmm_destroy_user_pml4(child);
     }
     {
@@ -218,7 +212,7 @@ static void test_uvm_lifecycle(void)
     vmm_destroy_user_pml4(r);
 }
 
-/* A fork copies; a destroyed or released root gives every frame back, pages
+/* A fork copies; a destroyed root gives every frame back, pages
  * with no access included. */
 static void test_uvm_fork_and_reclaim(void)
 {
@@ -246,8 +240,6 @@ static void test_uvm_fork_and_reclaim(void)
         TEST_ASSERT(uvm_word(b, at) && *uvm_word(b, at) == 0x77u, "with its contents");
         TEST_ASSERT(uvm_word(b, at) != uvm_word(a, at), "in frames of its own");
         TEST_ASSERT_EQ(user_vm_protect(a, at, 8, 0, &old), USER_VM_OK, "some pages lose all access");
-        TEST_ASSERT_EQ(user_vm_release_all(b), USER_VM_OK, "every CPU let go of it");
-        TEST_ASSERT(uvm_word(b, at) == (uint64_t *)0, "exec drops the old image's memory");
     } else {
         TEST_SKIP("no memory for two roots");
     }
@@ -458,7 +450,10 @@ static void test_uvm_list_and_hole(void)
     at = 0;
     TEST_ASSERT_EQ(user_vm_reserve(c, &at, 1, 0, UVM_RW), USER_VM_OK, "and the child reserves one more");
 
-    TEST_ASSERT_EQ(user_vm_release_all(c), USER_VM_OK, "the child starts over");
+    vmm_destroy_user_pml4(c);
+    c = vmm_create_user_pml4();
+    if (!c)
+        goto out;
     hole = 0;
     TEST_ASSERT_EQ(user_vm_reserve(c, &hole, 2, 0, UVM_RW), USER_VM_OK, "two pages");
     TEST_ASSERT_EQ(user_vm_release(c, hole, &one), USER_VM_OK, "the first goes");

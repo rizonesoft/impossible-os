@@ -9,7 +9,7 @@ The virtual memory features beyond basic mapping: copy-on-write `fork`, large pa
 
 **Large pages.** The kernel direct map uses 2 MiB pages, which `vmm_split_huge_page()` breaks into 4 KiB pages when a caller needs finer permissions. The kernel makes no 1 GiB mappings: the only candidate, the loader's identity map, is gone by the end of Phase 0 (`vmm_retire_identity_map()` in [`vmm.c`](../../src/kernel/mm/vmm.c)). There is no user-facing large-page allocation.
 
-**`fork`.** `SYS_FORK` (5) creates a child process with `task_fork()`, but pages are not shared copy-on-write: the fork-then-exec path gives the child private frames through `vmm_remap_user_page()`, and the frame allocator has no reference counts.
+**`fork`.** `SYS_FORK` (5) creates a child process with `task_fork()`, but pages are not shared copy-on-write: the child gets a copy of every page the parent owns (`vmm_copy_user_pages()`), and the frame allocator has no reference counts.
 
 **Section objects.** [`ob_section.h`](../../include/kernel/ob/ob_section.h) defines `SECTION_OBJECT` with up to `SECTION_MAX_VIEWS` (16) views and the `SEC_IMAGE`, `SEC_RESERVE`, `SEC_COMMIT` and `SEC_NOCACHE` flags. [`nt_section.c`](../../src/kernel/nt/nt_section.c) registers create, open, map, unmap, extend and query services. Backing memory comes from `pmm_alloc_contiguous()` up front, so a `SEC_RESERVE` section still commits frames, and mapping or unmapping a view in another process returns `STATUS_ACCESS_DENIED`.
 

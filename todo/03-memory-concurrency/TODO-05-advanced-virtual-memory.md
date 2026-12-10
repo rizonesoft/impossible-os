@@ -77,6 +77,8 @@ title: "TODO-05 -- Advanced Virtual Memory"
 - [ ] Add `SYS_FORK` syscall alias (POSIX number 57); kernel returns child PID to parent, 0 to child
 - [ ] A process's private memory is shared at `fork()` too: `user_vm_fork()` (`src/kernel/mm/user_vm.c`) copies every committed page with interrupts off
   - -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §23`
+- [ ] A forked child keeps its parent's inheritable section views (`ViewShare`), as Linux shared mappings do; today it has none
+  - -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §6`
 - [ ] `exit()` / `task_destroy()`: walk page tables, decrement refcounts, free frames only when `ref_count == 0`
 - [ ] Boot test: `fork()` a process, parent and child write different pages -- verify no data mixing and no double-free
 - [ ] Commit: `"mm: COW fork() -- page-table duplication + write-fault copy, SYS_FORK"`

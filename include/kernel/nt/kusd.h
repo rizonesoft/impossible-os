@@ -279,6 +279,10 @@ extern volatile KUSER_SHARED_DATA *g_kusd;
  * Must be called after VMM + PMM. */
 void kusd_init(void);
 
+/* Map the page, read-only, into a process's root. 0 or -1. Nothing to map
+ * before kusd_init(): 0. */
+int kusd_map(uintptr_t root);
+
 /* Update time fields from timer ISR. Volatile writes only, no locks.
  * Called at CLOCK_LEVEL IRQL from LAPIC/PIT timer handler. */
 void kusd_update_time(void);

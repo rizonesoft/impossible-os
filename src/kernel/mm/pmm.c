@@ -23,7 +23,6 @@
 #include "kernel/boot_info.h"
 #include "boot/free_span.h"
 #include "kernel/boot_halt.h"
-#include "kernel/nt/kusd.h"              /* KUSD_USER_VA */
 #include "kernel/klog.h"
 #include "kernel/sched/spinlock.h"     /* local_irq_save/restore for the PMM lock */
 #ifdef KERNEL_TESTS
@@ -641,19 +640,9 @@ boot_result_t pmm_init(void)
 
     /* User PT window (USER_PT_WINDOW_BASE .. USER_PT_WINDOW_END): the FULL
      * 2 MiB huge page containing the user ELF range, not just USER_ELF_SIZE.
-     * vmm_create_user_pml4() replaces this PD entry per process (User bits
-     * on ELF pages, Present CLEARED on the 0x900000 guard page), so kernel
-     * data placed anywhere in the window would vanish under a user CR3.
-     * Historical near-miss: heap_init's contiguous run landed at 0x900000
-     * once the kernel image grew, and the per-process guard page made the
-     * heap's block-list head not-present in process context (boot hang at
-     * first user exec). The user image window is mapped at its physical
-     * address, so reserve the whole physical window so pmm_alloc_* never hands any of it out. */
+     * The kernel root still maps it at its physical address, with a guard page
+     * at the ELF range's end, so reserve the whole physical window so pmm_alloc_* never hands any of it out. */
     pmm_mark_region_used(USER_PT_WINDOW_BASE, USER_PT_WINDOW_SIZE);
-
-    /* kusd_init() maps this address read-only onto another frame, so the frame it
-     * names by identity can no longer be written. */
-    pmm_mark_region_used(KUSD_USER_VA, PMM_FRAME_SIZE);
 
     /* Runtime verify: confirm first and last frames of the window are
      * reserved. If these aren't set, pmm_alloc_contiguous could hand out

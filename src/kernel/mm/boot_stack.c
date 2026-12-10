@@ -99,12 +99,10 @@ int boot_stack_validate(uint64_t base, uint64_t size, uint64_t guard_size,
         err = BOOT_STACK_ERR_LOW_MEM;
     else if (base < (uint64_t)USER_PT_WINDOW_END &&
              base + size > (uint64_t)USER_PT_WINDOW_BASE)
-        /* The user page-table window is not kernel-private memory:
-         * vmm_create_user_pml4() REPLACES that PD entry per process, so
-         * anything the kernel keeps here stops being mapped the moment a user
-         * CR3 loads (include/kernel/mm/user_range.h). A stack placed here
-         * would vanish underneath the running kernel at the first user exec,
-         * and this run is PID 0's permanent stack.
+        /* The user image window's frames are not the kernel's to use:
+         * programs are linked there, and the reservation keeps the kernel's
+         * alias of it free (include/kernel/mm/user_range.h). This run is PID
+         * 0's permanent stack.
          *
          * The producer avoids the window, but avoidance is not a guarantee:
          * AllocateMaxAddress only bounds the TOP of the allocation and the

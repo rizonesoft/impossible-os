@@ -78,7 +78,7 @@ Every create/modify of `.c`, `.h`, `.asm` under `src/kernel/` or
 - [ ] **Never compile SSE2 fallback code with `-mavx2`** (VEX encoding #UDs on non-AVX CPUs). Split translation units: AVX2 file vs `-msse2` fallback+dispatch file.
 - [ ] **GS_BASE set before `gs:N` reads** -- per-CPU access only after `smp_early_bsp_init()`; if unsure check `smp_this_cpu() != NULL`.
 - [ ] **No LAPIC TPR writes in ISR path.** IRQL tracking is software-only.
-- [ ] **User-mode pages need User bit at all 4 levels** -- `vmm_set_user_page()` handles split+propagate; per-process pages currently share identity-mapped frames.
+- [ ] **A process's pages go in its own root** -- `vmm_map_user_leaf()` and its wrappers (User at all 4 levels, below `MM_USER_END`, owned frames freed with the root); never in the kernel root, never a new upper-half PML4 entry after `vmm_init()`.
 - [ ] **Framebuffer 5-rule checklist:** runtime pixel format; stride from `PixelsPerScanLine`; VRAM WC-remapped after page-table takeover; all GOP `SetMode()` before EBS; back-buffer.
 
 ### Gate 7: Architecture Neutrality

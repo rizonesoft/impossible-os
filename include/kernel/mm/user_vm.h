@@ -2,8 +2,7 @@
  * user_vm.h -- private virtual memory of one process (USER_VM_BASE..LIMIT)
  *
  * What NtAllocateVirtualMemory and its siblings act on. A page belongs to one
- * process: it is mapped only in that process's root, below a page directory no
- * other root shares, and vmm_destroy_user_pml4() frees what is left of it.
+ * process: it is mapped only in that process's root, and vmm_destroy_user_pml4() frees what is left of it.
  *
  * A list of allocations per root says what is taken. A leaf in one is
  *   0                              reserved
@@ -66,9 +65,6 @@ void user_vm_drop(struct vm_space *s);
 /* Copy every allocation of the held `from` into the fresh root `dst`. Does not
  * yield. On failure the caller destroys `dst`. */
 int user_vm_fork(const struct vm_space *from, uintptr_t dst);
-/* Release everything (exec replaces the process image). USER_VM_STALE: a CPU
- * may still reach the old memory, so the process must not go on. */
-int user_vm_release_all(uintptr_t root);
 /* The root is being destroyed, and no thread of its process is left: drop its
  * list. The pages go with the tables. */
 void user_vm_root_gone(uintptr_t root);

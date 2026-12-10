@@ -45,14 +45,16 @@ UTEST_DEFINE_STATE();
 #define FI_SENTINEL_FORK_UNEXPECTED_OK 75 /* fork did not fail closed    */
 #define FI_SENTINEL_FORK_CONTROL_OK   76  /* disarmed control fork ran   */
 
-/* The kmalloc-backed exec sites, both reached by an exec carrying argv from
+/* The exec sites before the commit point, both reached by an exec carrying argv from
  * a forked child. FAULT_SITE_PEB_FRAMES is deliberately absent: it is a
  * pmm site that fails AFTER the exec commit point, so its refusal
  * terminates the child instead of returning, and asserting on it needs the
  * generated exec-destroyed exit status that section 23 is filed to add. */
-static const unsigned int fi_site_probes[] = {
-    FAULT_SITE_EXEC_ARGV_TABLE,
-    FAULT_SITE_EXEC_PRIVATE_FRAMES,
+static const struct {
+    unsigned int arm, site, alloc;
+} fi_site_probes[] = {
+    { FAULT_KMALLOC_SITE, FAULT_SITE_EXEC_ARGV_TABLE, FAULT_ALLOC_KMALLOC },
+    { FAULT_PMM_SITE, FAULT_SITE_EXEC_PRIVATE_FRAMES, FAULT_ALLOC_PMM },
 };
 #define FI_SITE_PROBE_COUNT \
     (sizeof(fi_site_probes) / sizeof(fi_site_probes[0]))
@@ -136,9 +138,9 @@ int main(void)
     UTEST_ASSERT(utest_fault_inject(FAULT_KMALLOC_SITE,
                                     FAULT_SITE_EXEC_ARGV_TABLE) == 0,
                  "FAULT_KMALLOC_SITE arms the argv-table site");
-    UTEST_ASSERT(utest_fault_inject(FAULT_KMALLOC_SITE,
+    UTEST_ASSERT(utest_fault_inject(FAULT_PMM_SITE,
                                     FAULT_SITE_EXEC_PRIVATE_FRAMES) == 0,
-                 "FAULT_KMALLOC_SITE arms the private-frame-table site");
+                 "FAULT_PMM_SITE arms the private-frame site");
     UTEST_ASSERT(utest_fault_inject(FAULT_PMM_SITE,
                                     FAULT_SITE_PEB_FRAMES) == 0,
                  "FAULT_PMM_SITE arms the PEB-frame site");
@@ -208,15 +210,15 @@ int main(void)
         if (pid_probe == 0) {
             char *const probe_argv[] = { (char *)"hello.exe", (char *)0 };
 
-            if (utest_fault_inject(FAULT_KMALLOC_SITE,
-                                   fi_site_probes[probe]) != 0) {
+            if (utest_fault_inject(fi_site_probes[probe].arm,
+                                   fi_site_probes[probe].site) != 0) {
                 sys_exit(FI_SENTINEL_ARM_FAILED);
                 for (;;) sys_yield();
             }
             /* The arm must be live before we drive the path, or the
              * refusal below would prove nothing. */
             if (utest_fault_inject(FAULT_SITE_QUERY,
-                                   FAULT_ALLOC_KMALLOC) == 0) {
+                                   fi_site_probes[probe].alloc) == 0) {
                 sys_exit(FI_SENTINEL_ARM_FAILED);
                 for (;;) sys_yield();
             }
@@ -234,7 +236,7 @@ int main(void)
              * arm to now read 0 is what pins the failure to the site we
              * named: only fault_site_claim() clears it. */
             if (utest_fault_inject(FAULT_SITE_QUERY,
-                                   FAULT_ALLOC_KMALLOC) != 0) {
+                                   fi_site_probes[probe].alloc) != 0) {
                 utest_fault_inject(FAULT_CLEAR_ALL, 0);
                 sys_exit(FI_SENTINEL_SITE_NOT_CONSUMED);
                 for (;;) sys_yield();

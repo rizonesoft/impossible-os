@@ -278,8 +278,8 @@ static inline void task_utest_report_reset(struct task_utest_report *r)
 
 /* Per-thread user stack layout for secondary threads (created by uthread_create).
  * The MAIN thread's user stack is at USER_ELF_END - USER_STACK_SIZE (0x8FC000).
- * Secondary thread stacks are placed below the TEB region, striding downward
- * by USER_STACK_SIZE per tid:
+ * Secondary thread stacks are placed below the TEB region, each in the highest
+ * free range; with the default size and no forked thread, that is:
  *   0x7FFCB000 = lowest TEB (tid 15)
  *   0x7FFCA000 = USER_THREAD_STACK_BASE (just below TEB region)
  *   tid 1: [0x7FFC6000 .. 0x7FFCA000)  (16 KiB)
@@ -526,19 +526,6 @@ struct task {
      * re-exec leaked TASK_STACK_SIZE + one guard page permanently. At most one
      * stale stack per task is outstanding, and reap returns it. */
     uint8_t    *stack_pending_free;
-    /* 1 = this task was produced by task_fork and therefore SHARES its
-     * parent's image frames until an exec isolates it.
-     *
-     * task_exec decides whether to run the private-frame isolation remap by
-     * looking at cr3, treating cr3 == 0 as "launcher-spawned, no parent to
-     * isolate from". That inference is wrong for one case: task_fork leaves a
-     * child's cr3 at 0 when vmm_create_user_pml4 runs out of memory. Such a
-     * child would skip isolation entirely and let exec_load write the new
-     * binary straight through the identity mappings it still shares with its
-     * parent -- parent-image corruption, reachable by exhausting memory.
-     * Recording the origin explicitly removes the inference: a fork child
-     * without an isolated CR3 is refused an exec before anything mutates. */
-    uint8_t     forked_shares_parent_image;
     uint64_t    kernel_rsp;     /* top of kernel stack (for TSS rsp0) */
     uint8_t    *user_stack_base;/* base of user stack (NULL for kernel tasks) */
     const char *name;           /* human-readable name */
@@ -813,8 +800,6 @@ struct task {
     uint64_t tls_bitmap;                 /* per-process TLS bitmap: bit N = slot N allocated */
     uint64_t tls_expansion_bitmap[16];   /* 1024 expansion slots (indices 64-1087) */
     uint8_t  tls_expansion_allocated;    /* 1 if expansion array has been demand-allocated */
-    uintptr_t tls_expansion_phys;        /* physical base of expansion pages (for free) */
-    uintptr_t tls_expansion_virt;        /* virtual base of expansion pages (for unmap) */
     /* --- ELF auxv --- */
     void    *user_auxv;                  /* user-space VA of first AT_TYPE qword (0 if none) */
     uint32_t user_auxv_pairs;            /* number of (type, value) pairs including AT_NULL */
@@ -1513,10 +1498,6 @@ void task_assign_initial_token(void);
 
 /* Create a new kernel thread. Returns PID or -1 on failure. */
 int task_create(task_entry_t entry, const char *name);
-
-/* Create a new user-mode thread. Returns PID or -1 on failure.
- * The entry function runs in ring 3 with its own user stack. */
-int task_create_user(task_entry_t entry, const char *name);
 
 /* Allocate the XSAVE area for a task (lazy -- called on first FPU use). */
 void task_alloc_xsave(struct task *t);

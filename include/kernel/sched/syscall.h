@@ -163,9 +163,9 @@ int64_t sys_test_report_dispatch(struct task *t, uint64_t passed,
 
 #define FAULT_SITE_NONE                 0  /* not inside any annotated site */
 #define FAULT_SITE_EXEC_ARGV_TABLE      1  /* task_exec argv address table  */
-#define FAULT_SITE_EXEC_PRIVATE_FRAMES  2  /* task_exec private-frame table */
+#define FAULT_SITE_EXEC_PRIVATE_FRAMES  2  /* task_exec new address space */
 #define FAULT_SITE_PEB_FRAMES           3  /* peb_alloc_for_task PEB frames */
-#define FAULT_SITE_FORK_CHILD_PML4      4  /* task_fork child PML4 frames   */
+#define FAULT_SITE_FORK_CHILD_PML4      4  /* task_fork child address space */
 #define FAULT_SITE_PE_NAME_MAP          5  /* PE import walk name-map pages */
 #define FAULT_SITE_MAX                  5  /* highest valid site id         */
 

@@ -556,19 +556,14 @@ int pe_test_write_iat(uint64_t va, uint64_t value, int *alloc_failed);
  * PE_DZ_FAULT_OOM (-1), or PE_DZ_FAULT_DENIED (-2). */
 int pe_handle_demand_zero_fault(uintptr_t fault_addr, uint64_t err_code);
 
-/* Per-CR3 PE image authorization: grant an address space access to a loaded PE
- * image (task_exec), inherit authorized images across fork (task_fork), and
- * revoke a CR3 when its PML4 is destroyed (vmm_destroy_user_pml4). */
-void pe_grant_cr3(uint64_t image_base, uintptr_t cr3);
-/* Inherit active PE grants from parent_cr3 into child_cr3 without spinning.
- * Returns 0 on success or -1 if any parent-authorized image is unloading. */
-int  pe_inherit_cr3(uintptr_t parent_cr3, uintptr_t child_cr3);
-void pe_revoke_cr3(uintptr_t cr3);
-/* Revoke `cr3` software demand-zero grants from all active PE images other
- * than `keep_base` (0 = revoke all). */
-void pe_revoke_cr3_keep(uintptr_t cr3, uint64_t keep_base);
+/* An image belongs to the address space it was loaded in. */
+/* The root is being destroyed: forget its images. The pages go with the tables. */
+void pe_root_gone(uintptr_t root);
+/* Give `dst` the images of `src`, whose pages the caller copies (fork). -1 for
+ * no room, or an image on its way out: the caller destroys `dst`. */
+int  pe_root_clone(uintptr_t src, uintptr_t dst);
 
-/* Return 1 if `va` falls within any active loaded PE image reservation
+/* Return 1 if `va` falls within a loaded PE image of the running address space
  * (PE image pages are pinned and non-swappable in this kernel), 0 otherwise. */
 int pe_is_image_va(uintptr_t va);
 

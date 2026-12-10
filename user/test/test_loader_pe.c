@@ -10,9 +10,8 @@
  * via INT 0x80. Launcher emits `format=PE32+` before the PASS
  * verdict.
  *
- * Entry point first execs its own file, whose span it holds (SYS_EXEC
- * must refuse that and keep the caller's environment), then calls INT
- * 0x80 with RAX = SYS_EXIT (3), RDI = 0.
+ * Entry point execs its own file once, at the base this image has too, then
+ * calls INT 0x80 with RAX = SYS_EXIT (3), RDI = 0.
  * Impossible OS's INT 0x80 handler is wired from user mode
  * regardless of CS selector -- both ELF-linked and PE-linked
  * binaries hit the same kernel handler. The ABI conventions for
@@ -40,12 +39,10 @@
  * reason test_win32.c's shim routes Win32 calls through INT 0x80.
  * ============================================================================ */
 
-/* A collision SYS_EXEC must refuse before it touches the caller: this
- * image's preferred span is held by this very process, so execing its own
- * file names a taken span. The refusal returns -1 and the environment the
- * exec offered must not replace this process's own; it is read back through
- * the NT environment services (SYSCALL, Windows x64 convention: service in
- * RAX, arguments in R10, RDX, R8). No fork, so no task slot is spent.
+/* A process may exec a program whose preferred base is its own: the new one
+ * gets an address space of its own, with fresh data and the environment the
+ * exec gave it. The environment also says which of the two this is, so there
+ * is one exec and no fork.
  * Numbers come from the user ABI facade over the generated contract
  * (pure defines, no ELF-only code). */
 #include "../include/abi_numbers.h"
@@ -108,47 +105,45 @@ static char *pe_copy(char *d, unsigned int cap, const char *s)
     return d;
 }
 
-/* 0 when the self-exec is refused with the caller's environment intact;
- * otherwise the step that failed (exit statuses 2-4). Every buffer a call
- * reads or writes is on this process's stack: the NT probes refuse
- * pointers into the PE image above the 0x7FFF0000 user ceiling. */
-static long pe_self_exec_collision(void)
+static volatile unsigned int s_ran = 0x5EEDu;
+
+/* 0 in the program the exec started; the first does not return unless a step
+ * failed (exit statuses 2-4). Every buffer a call reads or writes is on this
+ * process's stack: the NT probes refuse pointers into the PE image above the
+ * 0x7FFF0000 user ceiling. */
+static long pe_self_exec(void)
 {
-    char self[24], refused[16];
+    char self[24], second[16];
     char *argv[2], *envp[2];
-    unsigned short nw[16], vw[4], got[4];
-    pe_ustr name, zero, out;
+    unsigned short nw[16], got[4];
+    pe_ustr name, out;
     unsigned int len = 0;
     long rc;
 
+    pe_wide(&name, nw, 16u, "EXEC_SECOND");
+    pe_wide(&out, got, 4u, "");
+    if (pe_nt3(SSDT_NtQueryEnvironmentVariable, (unsigned long long)&name,
+               (unsigned long long)&out, (unsigned long long)&len) == STATUS_SUCCESS)
+        return (out.Length == 2u && got[0] == (unsigned short)'1' && s_ran == 0x5EEDu) ? 0 : 2;
+
+    if (s_ran != 0x5EEDu)
+        return 4;
+    s_ran = 1u;
     argv[0] = pe_copy(self, sizeof(self), "test_loader_pe.exe");
     argv[1] = (char *)0;
-    envp[0] = pe_copy(refused, sizeof(refused), "EXEC_REFUSED=1");
+    envp[0] = pe_copy(second, sizeof(second), "EXEC_SECOND=1");
     envp[1] = (char *)0;
-    pe_wide(&name, nw, 16u, "EXEC_REFUSED");
-    pe_wide(&zero, vw, 4u, "0");
-    pe_wide(&out, got, 4u, "");
-
-    if (pe_nt3(SSDT_NtSetEnvironmentVariable, (unsigned long long)&name,
-               (unsigned long long)&zero, 0ULL) != STATUS_SUCCESS)
-        return 2;
     __asm__ volatile("int $0x80"
                      : "=a"(rc)
                      : "a"((long)SYS_EXEC), "D"(self), "S"(argv), "d"(envp)
                      : "rcx", "r11", "memory");
-    if (rc != -1)
-        return 3;
-    if (pe_nt3(SSDT_NtQueryEnvironmentVariable, (unsigned long long)&name,
-               (unsigned long long)&out, (unsigned long long)&len) != STATUS_SUCCESS ||
-        out.Length != 2u || got[0] != (unsigned short)'0')
-        return 4;
-    return 0;
+    return 3;
 }
 
 __attribute__((noreturn))
 void _start(void)
 {
-    long st = pe_self_exec_collision();
+    long st = pe_self_exec();
 
     if (st != 0)
         pe_exit(st);

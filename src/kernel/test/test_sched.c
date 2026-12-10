@@ -82,108 +82,6 @@ static void test_sched_create_thread(void)
  * labelled guard directly below, and the task's saved frame lies on it. Checked
  * on the kworker and DPC tasks boot already made through task_create, so the
  * test spends no task slot (slots are never reused yet). */
-extern int task_test_fork_image_copy(uintptr_t *frames, uintptr_t src_root, uintptr_t va,
-                                     uint32_t pages);
-extern int task_test_fork_image_map(uintptr_t *frames, uintptr_t dst_root, uintptr_t va,
-                                    uint32_t pages);
-extern void task_test_fork_image_free(uintptr_t *frames, uint32_t pages);
-extern int task_test_exec_displace_one(int miss);
-
-/* Fork's image copy: the child gets a frame of its own, with the parent's
- * content and protection, for each page ring 3 reaches in the parent's root,
- * and nothing for a page it does not (the child must not read what its parent
- * could not). Parent: page 0 writable, page 1 read-only no-execute, page 2
- * untouched (supervisor identity), all in the image window. */
-static void test_fork_image_pages(void)
-{
-    enum { PAGES = 3 };
-    /* A stack guard's frame has no direct-map leaf, on any machine's memory
-     * map. Taken before the baseline: its install may keep a page table. */
-    uintptr_t stack = kstack_alloc(1, "GUARD: fork copy test");
-    uintptr_t bare = stack ? mm_hhdm_to_phys((const void *)(stack - KSTACK_PAGE_SIZE)) : 0;
-    uint64_t free0 = pmm_get_free_frames();
-    uintptr_t parent = vmm_create_user_pml4(), child = vmm_create_user_pml4();
-    uintptr_t src[2] = { pmm_alloc_frame(), pmm_alloc_frame() };
-    uintptr_t frames[PAGES], leaf;
-    uint64_t prot;
-    uint32_t i, j, bad = 0;
-
-    if (!stack || !parent || !child || !src[0] || !src[1]) {
-        (void)kstack_free(stack, 1);
-        if (parent) vmm_destroy_user_pml4(parent);
-        if (child) vmm_destroy_user_pml4(child);
-        for (i = 0; i < 2; i++)
-            if (src[i]) pmm_free_frame(src[i]);
-        TEST_SKIP("allocation failed");
-        return;
-    }
-    for (i = 0; i < 2; i++)
-        for (j = 0; j < 4096; j++)
-            ((uint8_t *)mm_phys_to_hhdm(src[i]))[j] = (uint8_t)(j * 7u + 3u + i);
-    TEST_ASSERT_EQ(vmm_remap_user_page(parent, USER_ELF_BASE, src[0], VMM_FLAG_WRITABLE, NULL), 0,
-                   "parent page 0 mapped");
-    TEST_ASSERT_EQ(vmm_remap_user_page(parent, USER_ELF_BASE + 4096u, src[1], VMM_FLAG_NX, NULL), 0,
-                   "parent page 1 mapped");
-
-    /* A page whose frame the direct map does not cover (memory the firmware
-     * map never listed) fails the copy cleanly instead of faulting. */
-    {
-        uint64_t before = pmm_get_free_frames();
-
-        TEST_ASSERT_EQ(vmm_hhdm_maps(bare, 4096u), 0, "no direct-map leaf at a guard");
-        TEST_ASSERT_EQ(vmm_remap_user_page(parent, USER_ELF_BASE + 4096u, bare, 0, NULL), 0, "bare frame");
-        TEST_ASSERT_EQ(task_test_fork_image_copy(frames, parent, USER_ELF_BASE, PAGES), -1, "copy refused");
-        task_test_fork_image_free(frames, PAGES);
-        TEST_ASSERT_EQ(pmm_get_free_frames(), before, "refused copy gives its frames back");
-        TEST_ASSERT_EQ(vmm_remap_user_page(parent, USER_ELF_BASE + 4096u, src[1], VMM_FLAG_NX, NULL), 0,
-                       "parent page 1 restored");
-    }
-
-    TEST_ASSERT_EQ(task_test_fork_image_copy(frames, parent, USER_ELF_BASE, PAGES), 0, "image copied");
-    TEST_ASSERT_EQ((uint64_t)frames[2], 0ull, "no frame for a page the parent cannot reach");
-    for (i = 0; i < 2; i++) {
-        uintptr_t own = frames[i] & ~(uintptr_t)(VMM_FLAG_WRITABLE | VMM_FLAG_NX);
-        const uint8_t *f = (const uint8_t *)mm_phys_to_hhdm(own);
-        TEST_ASSERT((own & 0xFFFu) == 0 && own != src[i], "a whole frame of the child's own");
-        for (j = 0; j < 4096; j++)
-            bad += f[j] != (uint8_t)(j * 7u + 3u + i) ? 1u : 0u;
-    }
-    TEST_ASSERT_EQ(bad, 0u, "each frame holds its page of the parent");
-
-    TEST_ASSERT_EQ(task_test_fork_image_map(frames, child, USER_ELF_BASE, PAGES), 0, "image mapped");
-    TEST_ASSERT(!frames[0] && !frames[1], "the child's root took the frames");
-    TEST_ASSERT_EQ(vmm_user_leaf(child, USER_ELF_BASE, &leaf, &prot), 1, "child reaches page 0");
-    TEST_ASSERT_EQ(prot, (uint64_t)VMM_FLAG_WRITABLE, "page 0 stays writable");
-    TEST_ASSERT_EQ(vmm_user_leaf(child, USER_ELF_BASE + 4096u, &leaf, &prot), 1, "child reaches page 1");
-    TEST_ASSERT_EQ(prot, (uint64_t)VMM_FLAG_NX, "page 1 stays read-only and no-execute");
-    TEST_ASSERT_EQ(vmm_user_leaf(child, USER_ELF_BASE + 8192u, &leaf, &prot), 0,
-                   "child cannot reach what its parent cannot");
-
-    vmm_destroy_user_pml4(child);
-    vmm_destroy_user_pml4(parent);
-    TEST_ASSERT_EQ(pmm_get_free_frames(), free0, "both roots give every frame back");
-    (void)kstack_free(stack, 1);
-}
-
-/* Frames an exec displaces are held while their shootdown is unacknowledged
- * and come back with the next acknowledged one. */
-static void test_exec_displaced_frames(void)
-{
-    uint64_t free0 = pmm_get_free_frames();
-    uint32_t i;
-
-    for (i = 0; i < 4; i++) {
-        if (task_test_exec_displace_one(1) != 0) {
-            (void)task_test_exec_displace_one(0);
-            TEST_SKIP("no memory");
-            return;
-        }
-        TEST_ASSERT_EQ(pmm_get_free_frames(), free0 - (i + 1u), "missed round: its frame is held");
-    }
-    TEST_ASSERT_EQ(task_test_exec_displace_one(0), 0, "acknowledged exec");
-    TEST_ASSERT_EQ(pmm_get_free_frames(), free0, "one acknowledged round returns every frame");
-}
-
 static void test_task_create_high_stack(void)
 {
     uint32_t pid;
@@ -2810,10 +2708,6 @@ void test_register_sched(void)
                             TEST_CAT_SCHED);
     test_suite_register_cat("Sched: task_create stacks are guarded and high",
                             test_task_create_high_stack, TEST_CAT_SCHED);
-    test_suite_register_cat("Sched: fork copies the pages its parent reaches",
-                            test_fork_image_pages, TEST_CAT_SCHED);
-    test_suite_register_cat("Sched: exec-displaced frames wait for an acknowledged flush",
-                            test_exec_displaced_frames, TEST_CAT_SCHED);
     test_suite_register_cat("Sched: exec staging release is idempotent",
                             test_exec_staging_release_is_idempotent,
                             TEST_CAT_SCHED);

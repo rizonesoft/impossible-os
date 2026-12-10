@@ -157,11 +157,18 @@ uint64_t exec_load_path(const char *path, int *err);
  * Returns 0 on success, -1 if the global registry is full. */
 int exec_register_module(process_t *proc, const loaded_module_t *mod);
 
-/* Remove a previously registered module at `base_address` from the global
- * crash/unwind registry. Returns 0 if removed, -1 if not found. */
+/* Remove the running address space's module at `base_address`, or the kernel's,
+ * from the crash/unwind registry. Returns 0 if removed, -1 if not found. */
 int exec_unregister_module(uint64_t base_address);
 
-/* Find a registered module by instruction pointer (binary search by address
+/* The root is being destroyed: forget its modules. */
+void exec_root_gone(uintptr_t root);
+/* Register the modules of `src` for `dst` too (fork). -1 when the registry has
+ * no room, and nothing is added. */
+int exec_root_clone(uintptr_t src, uintptr_t dst);
+
+/* Find the module of the running address space, or the kernel's, that holds an
+ * instruction pointer (binary search by address
  * range). Copies the matching module into 'out' (caller-provided buffer).
  * Returns 0 on success, -1 if no module contains the given RIP.
  * Used for stack traces, .pdata lookup, and crash dump module identification.
