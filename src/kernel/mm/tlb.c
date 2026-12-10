@@ -22,6 +22,7 @@
 
 #include "kernel/mm/tlb.h"
 #include "kernel/smp.h"
+#include "kernel/boot_timing.h"
 #include "kernel/idt.h"
 #include "kernel/vectors.h"
 #include "kernel/klog.h"
@@ -117,13 +118,19 @@ void tlb_shootdown_init(void)
          (uint64_t)VECTOR_IPI_TLB_SHOOTDOWN);
 }
 
-/* Same unit as the rendezvous deadline: TSC ticks, pessimistic when the rate is
- * unknown so the timeout only ever fires late. */
-static uint64_t tlb_timeout_ticks(void)
+/* The round's deadline in TSC ticks. With TSC timekeeping unavailable or
+ * demoted the loader's own calibration still bounds it; with no measurement at
+ * all it assumes a rate no CPU exceeds, so the deadline fires late but within
+ * seconds. Interrupts are off for the whole wait, so the clock source's sanity
+ * ceiling (100 GHz) is no bound to use here. */
+#define TLB_TSC_HZ_CEILING 6000000000ull
+
+uint64_t tlb_timeout_ticks(uint64_t mono_hz, uint64_t loader_hz)
 {
-    uint64_t hz = mono_tsc_hz();
-    if (hz == 0)
-        hz = MONO_TSC_HZ_MAX;
+    uint64_t hz = smp_delay_hz(mono_hz, loader_hz);
+
+    if (hz > TLB_TSC_HZ_CEILING)
+        hz = TLB_TSC_HZ_CEILING;
     return (hz / 1000u) * (uint64_t)TLB_SHOOTDOWN_TIMEOUT_MS;
 }
 
@@ -178,7 +185,7 @@ int tlb_shootdown(uintptr_t va, uint32_t pages)
     }
 
     start = mono_tsc_raw();
-    budget = tlb_timeout_ticks();
+    budget = tlb_timeout_ticks(mono_tsc_hz(), boot_timing_tsc_freq());
 
     /* Take the round with interrupts off, serving our own requests while we
      * wait, so two CPUs that start a shootdown together cannot deadlock. */

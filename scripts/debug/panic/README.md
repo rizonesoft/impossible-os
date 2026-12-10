@@ -16,16 +16,16 @@ Test runners for triggering and verifying kernel panics and crash recovery.
 
 ### 1. Build with test flag
 
-Each test requires a compile-time flag. Uncomment or add to Makefile CFLAGS:
+Each test needs a compile-time flag (added to the Makefile CFLAGS) or a `boot.conf` setting:
 
 ```
 -DBSOD_TEST           # Deliberate panic in boot_desktop.c
 -DNULL_DEREF_TEST     # NULL pointer read (not yet implemented)
 -DDIV_ZERO_TEST       # Division by zero (not yet implemented)
--DSTACK_OVERFLOW_TEST # Infinite recursion (not yet implemented)
+crash_test=9 in boot.conf # A stack run into its guard (double fault)
 ```
 
-Currently only `BSOD_TEST` is implemented in the kernel. The other flags are placeholders for future crash test instrumentation.
+`BSOD_TEST` and `crash_test=9` are implemented. The other flags are placeholders for future crash test instrumentation.
 
 ### 2. Run the crash test
 

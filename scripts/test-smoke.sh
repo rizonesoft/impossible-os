@@ -223,7 +223,7 @@ fi
 if [ "$ABANDON_AP" = "1" ]; then
     BOOT_REQUIRED_STRING_SIGNALS+=("[BOOT] AP envelope 0x8000: claimed"
                                    "smp: AP 1 abandoned (bringup timeout) -- parked, not counted"
-                                   "smp: AP 1 reached high code (stage 0xd204) and was parked unpublished;"
+                                   "smp: AP 1 reached high code (stage 0xd2a5) and was parked unpublished;"
                                    "and was parked unpublished; its stack and TSS stay reserved, guarded"
                                    "smp: $((${SMOKE_SMP:-2} - 1)) of ${SMOKE_SMP:-2} CPUs online")
 elif [ "$LATE_AP" = "1" ]; then
@@ -245,9 +245,11 @@ else
 fi
 # Every AP that must come up says it runs high: all of them, but for the one
 # an injection takes out (AP 1), and none when the envelope was refused.
+AP_HIGH_EXPECTED=()
 if [ "$AP_ENV_TAKEN" != "1" ]; then
     for ((ap = AP_INJECTED + 1; ap < ${SMOKE_SMP:-2}; ap++)); do
-        BOOT_REQUIRED_STRING_SIGNALS+=("smp: AP $ap high: RSP 0xffff")
+        BOOT_REQUIRED_STRING_SIGNALS+=("smp: AP $ap high: POST16 0xd2a4 RSP 0xffff")
+        AP_HIGH_EXPECTED+=("$ap")
     done
 fi
 
@@ -1135,6 +1137,10 @@ DEGRADE="${SMOKE_DEGRADE:-}"
 # halts before the stop screen, and the monitor resets it. The boot after either must
 # replay the crashed boot's log (smoke-double-panic.py check-replay).
 #
+# SMOKE_CRASH_TEST=stack-guard boots crash_test=9: a kernel stack run off its end
+# into its guard page, the real #PF-to-#DF path, whose stop screen must name the
+# guard.
+#
 # SMOKE_CRASH_TEST=double-cut boots crash_test=8, the double-split crash reset where the
 # log save begins: the next boot must report the winner's record (check-cut).
 CRASH_TEST="${SMOKE_CRASH_TEST:-}"
@@ -1145,6 +1151,7 @@ CT_VERDICT=check-replay
 case "$CRASH_TEST" in
     "") ;;
     bad-strings) CT_VAL=3 ;;
+    stack-guard) CT_VAL=9 ;;
     double-race) CT_VAL=4; CT_MODE=race ;;
     double-ap) CT_VAL=5; CT_MODE=ap ;;
     double-split) CT_VAL=6; CT_MODE=split ;;
@@ -1152,7 +1159,7 @@ case "$CRASH_TEST" in
         CT_END="[FIXTURE] crash_test=8: reset as the log is about to be saved" ;;
     abandon) CT_VAL=7; CT_END="[PANIC] crash dump abandoned: crash_test=7" ;;
     nofb) CT_VAL=7; CT_END="System halted (no framebuffer for BSOD)."; DEGRADE=fb ;;
-    *) echo -e "${RED}SMOKE TEST FAILED: SMOKE_CRASH_TEST must be bad-strings, double-race, double-ap, double-split, double-cut, abandon or nofb (got: $CRASH_TEST)${NC}"; exit 1 ;;
+    *) echo -e "${RED}SMOKE TEST FAILED: SMOKE_CRASH_TEST must be bad-strings, stack-guard, double-race, double-ap, double-split, double-cut, abandon or nofb (got: $CRASH_TEST)${NC}"; exit 1 ;;
 esac
 # SMOKE_HHDM_WRONG=1 boots a loader built with BL_TEST_HHDM_WRONG_ALIAS, whose
 # direct map is wrong at the frame the loader checks: it must halt on that check
@@ -1474,6 +1481,19 @@ elif [ -n "$CT_END" ]; then
         "ASSERT FAILED"
         "triple fault"
         "Crash dump saved"
+        "[BOOT HALT]"
+    )
+elif [ "$CRASH_TEST" = stack-guard ]; then
+    CT_GUARD='GUARD: BSP kernel entry stack overflow'
+    PASS_PATTERNS_ALL=(
+        "crash_test=9 -- overflowing the BSP entry stack into its guard"
+        "Description: $CT_GUARD"
+        'Crash dump saved to C:\Impossible\System\crashdump.log'
+    )
+    FAIL_PATTERNS=(
+        "ASSERT FAILED"
+        "triple fault"
+        "Crash dump write FAILED"
         "[BOOT HALT]"
     )
 elif [ -n "$CRASH_TEST" ]; then
@@ -1976,14 +1996,14 @@ if [ -n "$CT_END" ]; then
     exit 0
 fi
 
-# ---- Bad-strings crash verdict (SMOKE_CRASH_TEST=bad-strings) --------------
+# ---- One-CPU stop screen verdict (SMOKE_CRASH_TEST=bad-strings|stack-guard) --
 # Runs before the end-to-end layers, which assert a boot this leg deliberately
 # does not complete. Exactly one stop screen: a renderer that faulted on the
 # strings and re-entered the panic path would print a second one.
-if [ "$CRASH_TEST" = "bad-strings" ]; then
+if [ "$CRASH_TEST" = "bad-strings" ] || [ "$CRASH_TEST" = "stack-guard" ]; then
     strip_ansi
     ct_fail() {
-        echo -e "${RED}SMOKE TEST FAILED (bad-strings crash leg): $1${NC}"
+        echo -e "${RED}SMOKE TEST FAILED ($CRASH_TEST crash leg): $1${NC}"
         grep -aE "crash_test|Description:|Source:|Crash dump|Stop code" "$STRIPPED_LOG" 2>/dev/null \
             | sed 's/^/    /' | head -12
         exit 1
@@ -1996,17 +2016,25 @@ if [ "$CRASH_TEST" = "bad-strings" ]; then
     # The verdict reads the stop screen's TEXT back from the capture, glyph by
     # glyph against the kernel's console font (scripts/smoke-screen.py), and
     # needs most of the frame in the panic blue.
-    if ! ct_screen=$(python3 "$SCRIPT_DIR/smoke-screen.py" check "$CT_SCREEN" \
-            "Description: (unreadable: the panic string pointer faulted)" \
-            "Source:  (unreadable: the panic string pointer faulted):" 2>&1); then
+    if [ "$CRASH_TEST" = stack-guard ]; then
+        ct_want=("Description: $CT_GUARD")
+        ct_said="the double fault named the guard its stack ran into"
+        # The label alone could come from the #PF handler: the vector is the proof.
+        grep -aq "Stop code:  DOUBLE_FAULT" "$STRIPPED_LOG" || ct_fail "the crash was not a double fault (vector 8)"
+    else
+        ct_want=("Description: (unreadable: the panic string pointer faulted)"
+                 "Source:  (unreadable: the panic string pointer faulted):")
+        ct_said="description and file rendered as the unreadable placeholder"
+    fi
+    if ! ct_screen=$(python3 "$SCRIPT_DIR/smoke-screen.py" check "$CT_SCREEN" "${ct_want[@]}" 2>&1); then
         ct_fail "the screen capture is not the stop screen ($ct_screen)"
     fi
-    echo -e "  ${GREEN}✓${NC} description and file rendered as the unreadable placeholder"
+    echo -e "  ${GREEN}✓${NC} $ct_said"
     echo -e "  ${GREEN}✓${NC} crash dump saved; one stop screen"
     echo -e "  ${GREEN}✓${NC} stop screen on the display: $ct_screen"
     echo ""
     kernel_reached_checks crash
-    echo -e "${GREEN}  BAD-STRINGS CRASH LEG PASSED${NC}"
+    echo -e "${GREEN}  CRASH $CRASH_TEST LEG PASSED${NC}"
     echo -e "${DIM}  smoke receipt not recorded (fixture image)${NC}"
     exit 0
 fi
@@ -2183,6 +2211,16 @@ echo -e "  ${DIM}POST16 core: ${#POST16_REQUIRED[@]} required, $POST16_MISSING_C
 for pattern in "${BOOT_REQUIRED_STRING_SIGNALS[@]}"; do
     if ! grep -qF -- "$pattern" "$STRIPPED_LOG" 2>/dev/null; then
         echo -e "  ${RED}MISSING:${NC} $pattern"
+        PATTERN_FAIL=true
+    fi
+done
+
+# Each such AP's GS_BASE and tables are in the kernel image, its IST stack in the
+# direct map; the RSP and the last stage are part of the string above.
+for ap in "${AP_HIGH_EXPECTED[@]}"; do
+    image='0xffffffff[0-9a-f]{8}'
+    if ! grep -qE "smp: AP $ap high: .* GS_BASE $image IST 0xffff8[0-9a-f]{11} \(GDT $image IDT $image TSS $image\)" "$STRIPPED_LOG" 2>/dev/null; then
+        echo -e "  ${RED}MISSING:${NC} AP $ap with its GS_BASE, IST, GDT, IDT and TSS all high"
         PATTERN_FAIL=true
     fi
 done

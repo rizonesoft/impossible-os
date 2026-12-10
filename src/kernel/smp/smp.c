@@ -79,11 +79,11 @@ static uint16_t s_ap_stage[MAX_CPUS];
 
 _Static_assert(MAX_CPUS <= 32, "s_cpu_rb_valid is a 32-bit mask");
 
-/* Full-word AP stage marker: low byte on port 0x80, high byte on 0x81. Raw
+/* AP stage marker: its low byte on port 0x80, the word in s_ap_stage. Raw
  * port I/O only, so it is safe on an AP before `sti`. */
 static inline void ap_post16(uint32_t cpu, uint16_t code)
 {
-    __asm__ volatile("outw %0, $0x80" :: "a"(code));
+    __asm__ volatile("outb %0, $0x80" :: "a"((uint8_t)code));
     if (cpu < MAX_CPUS)
         __atomic_store_n(&s_ap_stage[cpu], code, __ATOMIC_RELEASE);
 }
@@ -648,6 +648,7 @@ void ap_entry(uint32_t cpu_index)
     }
 
     if (!smp_ap_bringup_ready(&pcpu->ap_bringup_state)) {
+        ap_post16(cpu_index, POST16_AP_PARKED);
         for (;;)
             __asm__ volatile("cli; hlt");
     }
@@ -670,6 +671,7 @@ void ap_entry(uint32_t cpu_index)
         if (verdict != AP_BRINGUP_ONLINE) {
             /* Abandoned -- park dark, never online: no scheduler visibility and
              * no stray IPI handling for a CPU the BSP gave up on. */
+            ap_post16(cpu_index, POST16_AP_PARKED);
             for (;;)
                 __asm__ volatile("cli; hlt");
         }
@@ -768,6 +770,103 @@ static void smp_finish_bsp_only(void)
      * its live set and a harness can hold any machine to its CPU count. */
     klog(LOG_INFO, "smp", "%u of %u CPUs online (BSP + %u APs)",
          (uint64_t)smp_cpu_count(), (uint64_t)smp_cpu_present_count(), 0ULL);
+}
+
+/* Resolve AP slot `ap` for good: online when it announced READY, abandoned when
+ * it did not. The BSP's bringup loop calls it once per slot, as soon as the AP
+ * is ready or when its response window closes. `*release_failed` gains the
+ * slot's bit when a released stack or TSS could not be given back. */
+static void smp_resolve_ap(struct ap_rec *recs, uint32_t ap, uint32_t *release_failed)
+{
+    uint32_t apic = cpu_data[ap].lapic_id;
+
+    /* Close the claim window. Winning the revoke means the AP never
+     * claimed its record and now never can: whenever it wakes it finds no
+     * ARMED record for its ID and parks before touching a stack. Losing it
+     * means the AP claimed and is running on its OWN record, so the
+     * verdict below (ready or abandoned) is safe either way. */
+    if (ap_rec_revoke(&recs[ap])) {
+        klog(LOG_WARN, "smp", "AP %u (LAPIC ID=%u) never claimed its bringup record -- not started",
+             (uint64_t)ap, (uint64_t)apic);
+        __atomic_store_n(&cpu_data[ap].ap_bringup_state,
+                         AP_BRINGUP_ABANDONED, __ATOMIC_RELEASE);
+        /* The revoke proves no consumer remains for this slot's stack and
+         * TSS: the AP can only park before its first stack access. */
+        recs[ap].stack = 0;
+        if ((gdt_release_ap_tss(ap) |
+             ap_stack_release((uintptr_t)(cpu_data[ap].rsp0 - AP_STACK_SIZE))) != 0)
+            *release_failed |= 1u << ap;
+        cpu_data[ap].rsp0 = 0;
+#ifdef KERNEL_TESTS
+        /* The late start the revoke exists for: the AP runs now, finds no
+         * ARMED record for its ID and parks before it loads a stack. Its
+         * own refusal count is the evidence that it ran; its record must
+         * still read REVOKED, since TAKEN would mean it claimed (and ran
+         * on) the stack just released. */
+        if (s_inject_late_ap == ap) {
+            uint32_t *refused = (uint32_t *)(s_ap_env + (AP_REFUSED_BASE - AP_TRAMPOLINE_ADDR));
+            uint32_t before = __atomic_load_n(refused, __ATOMIC_ACQUIRE);
+            uint32_t st, ms;
+
+            lapic_send_sipi((uint8_t)apic, AP_TRAMPOLINE_ADDR >> 12);
+            for (ms = 0; ms < 200 && __atomic_load_n(refused, __ATOMIC_ACQUIRE) == before; ms++)
+                delay_ms(1);
+            st = __atomic_load_n(&recs[ap].state, __ATOMIC_ACQUIRE);
+            if (st == AP_REC_REVOKED && ms < 200)
+                klog(LOG_INFO, "smp",
+                     "AP %u started after its claim was revoked: claim refused, record still revoked",
+                     (uint64_t)ap);
+            else
+                klog(LOG_ERROR, "smp",
+                     "AP %u started after its claim was revoked: record state %u, AP refusal %s",
+                     (uint64_t)ap, (uint64_t)st, ms < 200 ? "seen" : "not seen");
+        }
+#endif
+        return;
+    }
+
+
+    /* TERMINAL VERDICT (TODO-10 S27). Exactly one of {BSP-ABANDONED,
+     * BSP-ONLINE} is reached for this slot, here, before the loop moves on
+     * -- so no slot is left in a state a later AP write could change.
+     * Publication order is load-bearing: membership FIRST, then the ONLINE
+     * store that releases the AP. Reversed, the AP could sti and start
+     * taking IPIs before its own mask bit existed, which is the
+     * live-but-uncounted state this protocol exists to eliminate. */
+    if (smp_bsp_bringup_arbitrate(&cpu_data[ap].ap_bringup_state)) {
+        /* Accept the AP only if it actually became a member. Publication
+         * can refuse (a slot past MAX_CPUS, or an open stop-the-world
+         * round), and accepting past a refusal would release the AP into
+         * normal operation carrying no mask bit -- live but uncounted,
+         * which is the state the publication order exists to prevent. */
+        if (smp_publish_cpu_online(&cpu_data[ap]) == 0) {
+            smp_ap_bringup_accept(&cpu_data[ap].ap_bringup_state);
+        } else {
+            klog(LOG_ERROR, "smp",
+                 "AP %u abandoned: online publication refused",
+                 (uint64_t)ap);
+            __atomic_store_n(&cpu_data[ap].ap_bringup_state,
+                             AP_BRINGUP_ABANDONED, __ATOMIC_RELEASE);
+        }
+    } else {
+        klog(LOG_WARN, "smp",
+             "AP %u abandoned (bringup timeout) -- parked, not counted",
+             (uint64_t)ap);
+#ifdef KERNEL_TESTS
+        /* Abandoned while it held at its claim: let it run now. It must
+         * come up on the stack and TSS it keeps and find itself refused;
+         * its stage, reported below, is its own evidence. */
+        if (s_inject_abandon_ap == ap) {
+            uint32_t ms;
+
+            __atomic_store_n((uint32_t *)(s_ap_env + (AP_HOLD_BASE - AP_TRAMPOLINE_ADDR)), 0u,
+                             __ATOMIC_RELEASE);
+            for (ms = 0; ms < 200 && __atomic_load_n(&s_ap_stage[ap], __ATOMIC_ACQUIRE)
+                                         != POST16_AP_PARKED; ms++)
+                delay_ms(1);
+        }
+#endif
+    }
 }
 
 void smp_init(void)
@@ -1067,146 +1166,57 @@ void smp_init(void)
         lapic_send_init((uint8_t)cpu_data[i].lapic_id);
     delay_ms(10);
 
-    /* ---- Pass 3: SIPI each AP in turn and resolve it ---- */
-    for (i = 1; i <= ap_count; i++) {
-        uint32_t apic = cpu_data[i].lapic_id;
-        uint32_t ap = i;
+    /* ---- Pass 3: start every AP, then resolve each as it answers ----
+     * The response windows overlap: each AP works on its own record, stack and
+     * slot, so a dead one costs the boot one window, not one window each, and
+     * no healthy AP waits behind it. */
+    {
+        static const uint32_t window_ms[2] = { 100u, 50u };   /* first SIPI, second SIPI */
+        uint32_t pending = 0, w, ms;
 
-        /* Arm LAST: every field the AP reads is already in place, and the
-         * release store publishes them with the state. */
-        __atomic_store_n(&recs[ap].state, AP_REC_ARMED, __ATOMIC_RELEASE);
+        for (i = 1; i <= ap_count; i++) {
+            /* Arm LAST: every field the AP reads is already in place, and the
+             * release store publishes them with the state. */
+            __atomic_store_n(&recs[i].state, AP_REC_ARMED, __ATOMIC_RELEASE);
+            klog(LOG_DEBUG, "smp", "Starting AP %u (LAPIC ID=%u)...",
+                 (uint64_t)i, (uint64_t)cpu_data[i].lapic_id);
+            pending |= 1u << i;
+        }
         smp_mb();
 
-        klog(LOG_DEBUG, "smp", "Starting AP %u (LAPIC ID=%u)...",
-             (uint64_t)ap, (uint64_t)apic);
-
-        /* First SIPI (vector = 0x08 -> phys 0x8000), then the protocol's
-         * 200 us minimum before anything else. */
+        for (w = 0; w < 2u && pending; w++) {
+            /* SIPI (vector 0x08 -> phys 0x8000), then the protocol's 200 us
+             * minimum before anything else. A CPU already running ignores it. */
+            for (i = 1; i <= ap_count; i++) {
+                if (!(pending & (1u << i)))
+                    continue;
 #ifdef KERNEL_TESTS
-        if (s_inject_late_ap != ap)
+                if (s_inject_late_ap == i)
+                    continue;
 #endif
-        lapic_send_sipi((uint8_t)apic, AP_TRAMPOLINE_ADDR >> 12);
-        smp_delay_us(200);
-
-        /* Wait for THIS AP to announce READY (TODO-10 S27). The waited-on signal
-         * is the AP's readiness, NOT its membership, because membership is now
-         * this loop's to grant: an AP that reaches READY has completed all of
-         * its local bringup and is parked awaiting the verdict, so there is
-         * nothing left for it to do that the BSP could observe half-finished.
-         * 100 ms, then a second SIPI and 50 ms, as before. */
-        {
-            uint32_t timeout = 100;
-            while (!ap_bringup_is_ready(ap) && timeout > 0) {
-                delay_ms(1);
-                timeout--;
+                lapic_send_sipi((uint8_t)cpu_data[i].lapic_id, AP_TRAMPOLINE_ADDR >> 12);
             }
-        }
-
-        if (!ap_bringup_is_ready(ap)) {
-            /* Retry with second SIPI */
-#ifdef KERNEL_TESTS
-            if (s_inject_late_ap != ap)
-#endif
-            lapic_send_sipi((uint8_t)apic, AP_TRAMPOLINE_ADDR >> 12);
             smp_delay_us(200);
 
-            /* Wait again (50ms) */
-            {
-                uint32_t timeout = 50;
-                while (!ap_bringup_is_ready(ap) && timeout > 0) {
-                    delay_ms(1);
-                    timeout--;
+            /* The waited-on signal is READY, not membership: membership is
+             * this loop's to grant, and an AP that reached READY has nothing
+             * left to do that the BSP could observe half-finished. */
+            for (ms = 0; pending; ms++) {
+                for (i = 1; i <= ap_count; i++) {
+                    if ((pending & (1u << i)) && ap_bringup_is_ready(i)) {
+                        smp_resolve_ap(recs, i, &release_failed);
+                        pending &= ~(1u << i);
+                    }
                 }
+                if (!pending || ms == window_ms[w])
+                    break;
+                delay_ms(1);
             }
         }
-
-        /* Close the claim window. Winning the revoke means the AP never
-         * claimed its record and now never can: whenever it wakes it finds no
-         * ARMED record for its ID and parks before touching a stack. Losing it
-         * means the AP claimed and is running on its OWN record, so the
-         * verdict below (ready or abandoned) is safe either way. */
-        if (ap_rec_revoke(&recs[ap])) {
-            klog(LOG_WARN, "smp", "AP %u (LAPIC ID=%u) never claimed its bringup record -- not started",
-                 (uint64_t)ap, (uint64_t)apic);
-            __atomic_store_n(&cpu_data[ap].ap_bringup_state,
-                             AP_BRINGUP_ABANDONED, __ATOMIC_RELEASE);
-            /* The revoke proves no consumer remains for this slot's stack and
-             * TSS: the AP can only park before its first stack access. */
-            recs[ap].stack = 0;
-            if ((gdt_release_ap_tss(ap) |
-                 ap_stack_release((uintptr_t)(cpu_data[ap].rsp0 - AP_STACK_SIZE))) != 0)
-                release_failed |= 1u << ap;
-            cpu_data[ap].rsp0 = 0;
-#ifdef KERNEL_TESTS
-            /* The late start the revoke exists for: the AP runs now, finds no
-             * ARMED record for its ID and parks before it loads a stack. Its
-             * own refusal count is the evidence that it ran; its record must
-             * still read REVOKED, since TAKEN would mean it claimed (and ran
-             * on) the stack just released. */
-            if (s_inject_late_ap == ap) {
-                uint32_t *refused = (uint32_t *)(s_ap_env + (AP_REFUSED_BASE - AP_TRAMPOLINE_ADDR));
-                uint32_t before = __atomic_load_n(refused, __ATOMIC_ACQUIRE);
-                uint32_t st, ms;
-
-                lapic_send_sipi((uint8_t)apic, AP_TRAMPOLINE_ADDR >> 12);
-                for (ms = 0; ms < 200 && __atomic_load_n(refused, __ATOMIC_ACQUIRE) == before; ms++)
-                    delay_ms(1);
-                st = __atomic_load_n(&recs[ap].state, __ATOMIC_ACQUIRE);
-                if (st == AP_REC_REVOKED && ms < 200)
-                    klog(LOG_INFO, "smp",
-                         "AP %u started after its claim was revoked: claim refused, record still revoked",
-                         (uint64_t)ap);
-                else
-                    klog(LOG_ERROR, "smp",
-                         "AP %u started after its claim was revoked: record state %u, AP refusal %s",
-                         (uint64_t)ap, (uint64_t)st, ms < 200 ? "seen" : "not seen");
-            }
-#endif
-            continue;
-        }
-
-
-        /* TERMINAL VERDICT (TODO-10 S27). Exactly one of {BSP-ABANDONED,
-         * BSP-ONLINE} is reached for this slot, here, before the loop moves on
-         * -- so no slot is left in a state a later AP write could change.
-         * Publication order is load-bearing: membership FIRST, then the ONLINE
-         * store that releases the AP. Reversed, the AP could sti and start
-         * taking IPIs before its own mask bit existed, which is the
-         * live-but-uncounted state this protocol exists to eliminate. */
-        if (smp_bsp_bringup_arbitrate(&cpu_data[ap].ap_bringup_state)) {
-            /* Accept the AP only if it actually became a member. Publication
-             * can refuse (a slot past MAX_CPUS, or an open stop-the-world
-             * round), and accepting past a refusal would release the AP into
-             * normal operation carrying no mask bit -- live but uncounted,
-             * which is the state the publication order exists to prevent. */
-            if (smp_publish_cpu_online(&cpu_data[ap]) == 0) {
-                smp_ap_bringup_accept(&cpu_data[ap].ap_bringup_state);
-            } else {
-                klog(LOG_ERROR, "smp",
-                     "AP %u abandoned: online publication refused",
-                     (uint64_t)ap);
-                __atomic_store_n(&cpu_data[ap].ap_bringup_state,
-                                 AP_BRINGUP_ABANDONED, __ATOMIC_RELEASE);
-            }
-        } else {
-            klog(LOG_WARN, "smp",
-                 "AP %u abandoned (bringup timeout) -- parked, not counted",
-                 (uint64_t)ap);
-#ifdef KERNEL_TESTS
-            /* Abandoned while it held at its claim: let it run now. It must
-             * come up on the stack and TSS it keeps and find itself refused;
-             * its stage, reported below, is its own evidence. */
-            if (s_inject_abandon_ap == ap) {
-                uint32_t ms;
-
-                __atomic_store_n((uint32_t *)(s_ap_env + (AP_HOLD_BASE - AP_TRAMPOLINE_ADDR)), 0u,
-                                 __ATOMIC_RELEASE);
-                for (ms = 0; ms < 200 && __atomic_load_n(&s_ap_stage[ap], __ATOMIC_ACQUIRE)
-                                             != POST16_AP_TABLES_HIGH; ms++)
-                    delay_ms(1);
-            }
-#endif
-        }
+        /* Both windows closed: whatever has not answered is abandoned. */
+        for (i = 1; i <= ap_count; i++)
+            if (pending & (1u << i))
+                smp_resolve_ap(recs, i, &release_failed);
     }
 
     /* Emit each online AP's "online" line + CPU-hardening audit from the BSP,
@@ -1250,8 +1260,9 @@ void smp_init(void)
                  (uint64_t)i, (uint64_t)cpu_data[i].lapic_id);
             if (rb)
                 klog(LOG_INFO, "smp",
-                     "AP %u high: RSP %p GS_BASE %p IST %p (GDT %p IDT %p TSS %p)",
-                     (uint64_t)i, (void *)rb->rsp, (void *)rb->gs_base,
+                     "AP %u high: POST16 0x%x RSP %p GS_BASE %p IST %p (GDT %p IDT %p TSS %p)",
+                     (uint64_t)i, (uint64_t)__atomic_load_n(&s_ap_stage[i], __ATOMIC_ACQUIRE),
+                     (void *)rb->rsp, (void *)rb->gs_base,
                      (void *)gdt_get_cpu_ist(i, 1), (void *)rb->gdtr,
                      (void *)rb->idtr, (void *)rb->tss);
             ap_cpu_harden_log(i);
@@ -1287,7 +1298,7 @@ void smp_init(void)
             /* And who owns its stack: a slot whose claim was revoked gave
              * its stack and TSS back (rsp0 cleared); one that claimed keeps
              * them for good, because a parked CPU still runs on them. */
-            if (stage == POST16_AP_TABLES_HIGH)
+            if (stage == POST16_AP_PARKED)
                 klog(LOG_WARN, "smp", "AP %u reached high code (stage 0x%x) and was parked unpublished; %s",
                      (uint64_t)i, (uint64_t)stage,
                      own);

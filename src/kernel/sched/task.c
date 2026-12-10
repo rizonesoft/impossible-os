@@ -21,6 +21,7 @@
 #include "kernel/mm/memmap.h"
 #include "kernel/mm/tlb.h"
 #include "kernel/mm/kstack.h"
+#include "libc/string.h"
 #include "kernel/pe.h"
 #include "kernel/mm/user_range.h"
 #include "kernel/cpuid.h"
@@ -814,9 +815,13 @@ static int task_free_kernel_stack(uint8_t *stack_base);
  * frame found by walking its root), never a frame's numeric address. A page
  * the direct map does not cover (memory a truncated firmware map left out)
  * cannot be copied, so the fork fails. */
-static void task_memcpy(uint8_t *dst, const uint8_t *src, uint64_t n);
 #define USER_IMAGE_PAGES ((uint32_t)((USER_ELF_END - USER_ELF_BASE) / 4096u))
 _Static_assert((USER_ELF_END - USER_ELF_BASE) % 4096u == 0, "the image window must be whole pages");
+
+/* A fork's frame entry carries the page's protection (VMM_FLAG_WRITABLE / NX)
+ * in the bits a frame address leaves free, so the map pass reads each parent
+ * leaf once, in the copy pass. */
+#define IMAGE_FRAME_PROT (VMM_FLAG_WRITABLE | VMM_FLAG_NX)
 
 /* Frees the frames still held in `frames` (a frame handed to a root is
  * cleared there, so the root's teardown is its only owner). */
@@ -826,14 +831,14 @@ static void fork_image_free(uintptr_t *frames, uint32_t pages)
 
     for (i = 0; i < pages; i++) {
         if (frames[i])
-            pmm_free_frame(frames[i]);
+            pmm_free_frame(frames[i] & ~IMAGE_FRAME_PROT);
         frames[i] = 0;
     }
 }
 
 static int fork_image_copy(uintptr_t *frames, uintptr_t src_root, uintptr_t va, uint32_t pages)
 {
-    uintptr_t src;
+    uintptr_t src, copy;
     uint64_t prot;
     uint32_t i;
 
@@ -842,26 +847,23 @@ static int fork_image_copy(uintptr_t *frames, uintptr_t src_root, uintptr_t va, 
     for (i = 0; i < pages; i++) {
         if (!vmm_user_leaf(src_root, va + (uintptr_t)i * 4096u, &src, &prot))
             continue;
-        frames[i] = vmm_hhdm_maps(src, 4096u) ? pmm_alloc_frame() : 0;
-        if (!frames[i]) {
+        copy = vmm_hhdm_maps(src, 4096u) ? pmm_alloc_frame() : 0;
+        if (!copy) {
             fork_image_free(frames, pages);
             return -1;
         }
-        task_memcpy((uint8_t *)mm_phys_to_hhdm(frames[i]),
-                    (const uint8_t *)mm_phys_to_hhdm(src), 4096u);
+        memcpy(mm_phys_to_hhdm(copy), mm_phys_to_hhdm(src), 4096u);
+        frames[i] = copy | (uintptr_t)(prot & IMAGE_FRAME_PROT);
     }
     return 0;
 }
 
 /* Map the copy at the same addresses in the child's root, whose image-window
- * PT is its own (vmm_create_user_pml4), as the caller's root maps it. The
+ * PT is its own (vmm_create_user_pml4), with the protection copied. The
  * child's root owns each frame from its remap on, so it leaves `frames`
  * there. Returns -1 when any page is refused. */
-static int fork_image_map(uintptr_t *frames, uintptr_t src_root, uintptr_t dst_root,
-                          uintptr_t va, uint32_t pages)
+static int fork_image_map(uintptr_t *frames, uintptr_t dst_root, uintptr_t va, uint32_t pages)
 {
-    uintptr_t src;
-    uint64_t prot;
     uint32_t i;
 
     for (i = 0; i < pages; i++) {
@@ -869,27 +871,45 @@ static int fork_image_map(uintptr_t *frames, uintptr_t src_root, uintptr_t dst_r
 
         if (!frames[i])
             continue;
-        if (!vmm_user_leaf(src_root, page, &src, &prot) ||
-            vmm_remap_user_page(dst_root, page, frames[i], prot, (uintptr_t *)0) != 0)
+        if (vmm_remap_user_page(dst_root, page, frames[i] & ~IMAGE_FRAME_PROT,
+                                frames[i] & IMAGE_FRAME_PROT, (uintptr_t *)0) != 0)
             return -1;
         frames[i] = 0;
     }
     return 0;
 }
 
-/* Image frames an exec displaced whose shootdown was not acknowledged: frame
- * tables of USER_IMAGE_PAGES entries, linked through one extra slot. They are
- * free the moment any later round over the same range is acknowledged. */
-static uintptr_t *s_exec_deferred = (uintptr_t *)0;
+/* Image frames an exec displaced: frame tables of USER_IMAGE_PAGES entries,
+ * linked through one extra slot. `held` tables wait for an acknowledged round
+ * over the range; `freeable` ones had theirs and wait only to be freed, a few
+ * per exec, so one exec never pays for a run of missed rounds. */
+struct exec_table_list {
+    uintptr_t *head, *tail;
+};
+static spinlock_t s_exec_lists_lock = SPINLOCK_INIT;
+static struct exec_table_list s_exec_held, s_exec_freeable;
+#define EXEC_FREE_TABLES 2u    /* tables an exec frees besides its own */
 
-static void exec_deferred_push(uintptr_t *table)
+/* Append the chain `l` to `to` in constant time. Caller holds the lock. */
+static void exec_list_append(struct exec_table_list *to, struct exec_table_list l)
 {
-    uintptr_t *head = __atomic_load_n(&s_exec_deferred, __ATOMIC_RELAXED);
+    if (!l.head)
+        return;
+    l.tail[USER_IMAGE_PAGES] = 0;
+    if (to->head)
+        to->tail[USER_IMAGE_PAGES] = (uintptr_t)l.head;
+    else
+        to->head = l.head;
+    to->tail = l.tail;
+}
 
-    do {
-        table[USER_IMAGE_PAGES] = (uintptr_t)head;
-    } while (!__atomic_compare_exchange_n(&s_exec_deferred, &head, table, 0,
-                                          __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+static uintptr_t *exec_list_pop(struct exec_table_list *from)
+{
+    uintptr_t *t = from->head;
+
+    if (t)
+        from->head = (uintptr_t *)t[USER_IMAGE_PAGES];
+    return t;
 }
 
 /* Release the frames an exec displaced from the image window. `table` (a
@@ -898,25 +918,37 @@ static void exec_deferred_push(uintptr_t *table)
  * so an acknowledgement covers them too. */
 static void exec_release_displaced(uintptr_t *table)
 {
-    uintptr_t *list = __atomic_exchange_n(&s_exec_deferred, (uintptr_t *)0, __ATOMIC_ACQ_REL);
+    struct exec_table_list own = { table, table }, held;
+    uint64_t flags;
+    uint32_t i;
     int rc;
 
-    table[USER_IMAGE_PAGES] = (uintptr_t)list;
-    list = table;
+    spin_lock_irqsave(&s_exec_lists_lock, &flags);
+    held = s_exec_held;
+    s_exec_held.head = s_exec_held.tail = (uintptr_t *)0;
+    spin_unlock_irqrestore(&s_exec_lists_lock, flags);
+
     rc = tlb_shootdown(USER_ELF_BASE, USER_IMAGE_PAGES);
-    if (rc != 0)
+
+    spin_lock_irqsave(&s_exec_lists_lock, &flags);
+    exec_list_append(rc ? &s_exec_held : &s_exec_freeable, held);
+    if (rc)
+        exec_list_append(&s_exec_held, own);
+    spin_unlock_irqrestore(&s_exec_lists_lock, flags);
+
+    if (rc != 0) {
         klog(LOG_WARN, "sched",
              "task_exec: image shootdown not acknowledged -- displaced frames held for the next one");
-    while (list) {
-        uintptr_t *next = (uintptr_t *)list[USER_IMAGE_PAGES];
-
-        if (rc != 0) {
-            exec_deferred_push(list);
-        } else {
-            fork_image_free(list, USER_IMAGE_PAGES);
-            kfree(list);
-        }
-        list = next;
+        return;
+    }
+    for (i = 0; table; i++) {
+        fork_image_free(table, USER_IMAGE_PAGES);
+        kfree(table);
+        if (i == EXEC_FREE_TABLES)
+            break;
+        spin_lock_irqsave(&s_exec_lists_lock, &flags);
+        table = exec_list_pop(&s_exec_freeable);
+        spin_unlock_irqrestore(&s_exec_lists_lock, flags);
     }
 }
 
@@ -925,10 +957,9 @@ int task_test_fork_image_copy(uintptr_t *frames, uintptr_t src_root, uintptr_t v
 {
     return fork_image_copy(frames, src_root, va, pages);
 }
-int task_test_fork_image_map(uintptr_t *frames, uintptr_t src_root, uintptr_t dst_root,
-                             uintptr_t va, uint32_t pages)
+int task_test_fork_image_map(uintptr_t *frames, uintptr_t dst_root, uintptr_t va, uint32_t pages)
 {
-    return fork_image_map(frames, src_root, dst_root, va, pages);
+    return fork_image_map(frames, dst_root, va, pages);
 }
 void task_test_fork_image_free(uintptr_t *frames, uint32_t pages) { fork_image_free(frames, pages); }
 /* An exec that displaced one fresh frame. Returns 0, or -1 on no memory. */
@@ -3028,8 +3059,7 @@ int task_fork(struct interrupt_frame *frame)
                 grant_rc = vmm_set_user_range(user_cr3, (uintptr_t)img_mod.base_address,
                                               img_mod.size_of_image);
             if (grant_rc == 0)
-                grant_rc = fork_image_map(image_frames, tasks[parent_pid_val].cr3, user_cr3,
-                                          USER_ELF_BASE, USER_IMAGE_PAGES);
+                grant_rc = fork_image_map(image_frames, user_cr3, USER_ELF_BASE, USER_IMAGE_PAGES);
             if (grant_rc != 0 ||
                 (tasks[current_task].cr3 &&
                  pe_inherit_cr3(tasks[current_task].cr3, user_cr3) != 0)) {

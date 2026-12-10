@@ -433,15 +433,17 @@ int boot_post_read16(void);
 uint16_t boot_post_last_shadow(void);
 
 /* Convenience: write POST16 to I/O 0x80 + NVRAM + serial. */
-/* AP bring-up path (higher-half startup). An AP writes these as a full word to
- * port 0x80 (outw: low byte on 0x80, 0xD2 on 0x81), never through POST16(),
- * which writes the high byte only and touches the screen. The trampoline also
- * records its last stage in the AP data page (AP_POST_BASE); ap_entry records
+/* AP bring-up path (higher-half startup). An AP records these as a word in
+ * memory, the low byte to port 0x80 (one byte wide: 0x81 is a DMA page
+ * register on PC-compatible hardware), never through POST16(), which touches
+ * the screen. The low bytes are values no POST16() code shows. The trampoline
+ * keeps its last stage in the AP data page (AP_POST_BASE); ap_entry records
  * its own in kernel memory, so the BSP can name where a stalled AP stopped. */
-#define POST16_AP_LONG_MODE   0xD201  /* trampoline: in long mode, stackless */
-#define POST16_AP_HIGH_STACK  0xD202  /* trampoline: record claimed, high RSP loaded */
-#define POST16_AP_ENTRY       0xD203  /* ap_entry: running C on the high stack */
-#define POST16_AP_TABLES_HIGH 0xD204  /* ap_entry: tables, GS_BASE and RSP read back high */
+#define POST16_AP_LONG_MODE   0xD2A1  /* trampoline: in long mode, stackless */
+#define POST16_AP_HIGH_STACK  0xD2A2  /* trampoline: record claimed, high RSP loaded */
+#define POST16_AP_ENTRY       0xD2A3  /* ap_entry: running C on the high stack */
+#define POST16_AP_TABLES_HIGH 0xD2A4  /* ap_entry: tables, GS_BASE and RSP read back high */
+#define POST16_AP_PARKED      0xD2A5  /* ap_entry: the BSP abandoned it; parking, never online */
 
 #define POST16(code) boot_post_write16(code)
 

@@ -45,8 +45,8 @@
 %define AP_POST_BASE     (AP_DATA + 0x140)  ; uint16_t[AP_REC_COUNT], smp.h AP_OFF_POST
 %define AP_REFUSED_BASE  (AP_DATA + 0x160)  ; uint32_t, smp.h AP_OFF_REFUSED
 %define AP_HOLD_BASE     (AP_DATA + 0x164)  ; uint32_t, smp.h AP_OFF_HOLD
-%define POST_AP_LONG_MODE  0xD201           ; boot_init.h POST16_AP_LONG_MODE
-%define POST_AP_HIGH_STACK 0xD202           ; boot_init.h POST16_AP_HIGH_STACK
+%define POST_AP_LONG_MODE  0xD2A1           ; boot_init.h POST16_AP_LONG_MODE
+%define POST_AP_HIGH_STACK 0xD2A2           ; boot_init.h POST16_AP_HIGH_STACK
 %define AP_OFF_PERCPU    0x08           ; u64 &cpu_data[0] (smp.h)
 %define AP_OFF_PCPU_STRIDE 0x28         ; u32 sizeof(struct per_cpu_data)
 %define MSR_GS_BASE      0xC0000101
@@ -166,10 +166,10 @@ pm_park:
 
 [BITS 64]
 lm_entry:
-    ; Now in 64-bit long mode with temporary GDT. Stage marker as a full word
-    ; (low byte on port 0x80, high byte on 0x81). No record yet, so no RAM copy.
+    ; Now in 64-bit long mode with temporary GDT. Stage marker on port
+    ; 0x80, one byte wide. No record yet, so no RAM copy.
     mov ax, POST_AP_LONG_MODE
-    out 0x80, ax
+    out 0x80, al
 
     ; Switch to BSP's GDT and reload all segments.
     lgdt [AP_DATA + 0x10]
@@ -222,7 +222,7 @@ lm_entry:
     ; High RSP loaded: port marker plus this record's stage slot, which the BSP
     ; reads if the AP never reaches ap_entry.
     mov ax, POST_AP_HIGH_STACK
-    out 0x80, ax
+    out 0x80, al
     mov word [AP_POST_BASE + rdi*2], ax
 
     ; Reload CS with BSP's code selector (0x08) via far return

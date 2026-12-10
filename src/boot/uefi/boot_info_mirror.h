@@ -104,7 +104,8 @@ struct boot_config {
                                 *     (4 race, 5 AP wins, 6 AP owns the
                                 *     record first, BSP wins),
                                 * 7 = as 1, with the disk dump abandoned,
-                                * 8 = as 6, reset where the log save begins */
+                                * 8 = as 6, reset where the log save begins,
+                                * 9 = a stack run into its guard (#DF) */
     UINT8   ob_handle_trace;   /* 1 = log every handle alloc/free to klog */
     UINT8   config_version;    /* 0 = legacy, 1+ = versioned (S7) */
     UINT8   error_screen_test; /* 1 = call boot_fatal() before kernel load (S14) */

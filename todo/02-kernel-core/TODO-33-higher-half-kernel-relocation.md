@@ -326,21 +326,22 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
   - The identity alias is left alone: no stack is used through it, and section 5 retires it everywhere
 - [x] Guard release restores the HHDM leaf, retires the registration, then frees to PMM; one slot per stack
   - One `_Static_assert` covers CPU stacks, task, thread, uthread and exec stacks and the fixed guards against `VMM_MAX_GUARD_PAGES`, replacing the task-only one
-- [x] One bootstrap root for the boot, built in `smp_init`, never freed, below 4 GiB: upper half shared with the kernel root, envelope pages identity-mapped; the kernel root carries no envelope; every AP and CPU online loads it
+- [x] One bootstrap root for the boot, built in `smp_init`, never freed, below 4 GiB: upper half shared with the kernel root, envelope pages identity-mapped; every AP and CPU online loads it
+  - The kernel root keeps no low leaf for an envelope the loader claimed; a refused one keeps its leaf, since the page may be the firmware's (Q128)
   - The AP claims its record by live APIC ID (as today), switches to the kernel root in `ap_entry` and acks from high code
   - Timeout, revoke won: the AP never claimed, so its stack, TSS and IST are freed and a late claim parks it. Revoke lost (claimed): they stay allocated and the existing READY/ABANDONED arbitration decides: ABANDONED parks it, READY first publishes it online
 - [x] The loader claims the envelope frames with `AllocateAddress` and retains them in the HHDM; the kernel reaches them only there, after `smp_init` checks the claim flag and the leaves, single-CPU path included
   - Claim refused (firmware owns a frame): the kernel never touches the envelope, logs why and boots on the BSP alone
-- [x] AP path markers: each AP writes port-0x80 codes (new `0xD2xx` range in `boot_init.h`) at trampoline long mode, high RSP loaded and `ap_entry`; the BSP logs one line per AP with its high RSP, GS_BASE and IST base
+- [x] AP path markers: each AP writes port-0x80 codes (`0xD2A1` up in `boot_init.h`) at trampoline long mode, high RSP loaded and `ap_entry`; the BSP logs one line per AP with its high RSP, GS_BASE and IST base
 - [x] Tests: tables, GS_BASE and every stack high on each online CPU; a guard at a high stack VA labelled and refused from a CPU that warmed the translation first; release restores the aliases
-  - `test_ap_bringup.c` checks the claim flag before its first envelope load, reads it through the HHDM, and on both claim outcomes walks the kernel root to assert no envelope leaf; with the claim refused it reads no frame and checks BSP-only membership; a kernel task from `task_create` runs on a high stack
+  - `test_ap_bringup.c` checks the claim flag before its first envelope load, reads it through the HHDM, and walks the kernel root: no envelope leaf when claimed; when refused the leaf may stay (Q128), no frame is read and only the BSP is online; a kernel task from `task_create` runs on a high stack
   - Late AP before its claim, and AP stalled right after its claim, each past the timeout: both park unpublished, the second keeps its stack; READY landing between the last poll and arbitration publishes; an occupied-envelope boot runs on the BSP alone
   - Smoke legs check every AP line is high
 - [x] Commit: `"boot: descriptor tables + per-CPU + AP startup in the higher half"`
 
 **Test checkpoint:** All CPUs reach the scheduler from high-virtual RIPs; an intentional #DF still shows the guard-page label. Serial shows per-AP high-half POST16. Test on: QEMU WHPX (2 CPUs) + TCG; **bare metal**.
 
-> **Test runner:** `bash scripts/test.sh QUIET=1` (40,854 kernel + 17 user-mode, 0 failed) and `bash scripts/test-smoke-matrix.sh` (45 legs, including `envelope-taken` and `abandon-ap`). The run on bare metal and WHPX is still owed.
+> **Test runner:** `bash scripts/test.sh QUIET=1` (40,920 kernel + 17 user-mode, 0 failed) and `bash scripts/test-smoke-matrix.sh` (47 legs, including `envelope-taken`, `abandon-ap` and the `stack-guard` crash). The run on bare metal and WHPX is still owed.
 
 > **Notes:** Reopened 2026-11-11: §3 is open work again (Q3 is answered), and the Depends On cell already orders this section after it. Was Deferred: [Critical] 2026-07-17 -- cascade-blocked on §3. This section builds on the higher-half kernel that §3's low->high jump establishes (Depends-On §3), so it cannot start until §3 lands. §3 is itself deferred awaiting an operator sequencing decision (the physical image / user-window collision). -> XREF: this file §3 (item: "Commit: `"boot: kernel linker VMA/LMA split + higher-half jump"`") + `todo/answers.md` Q3.
 
@@ -412,6 +413,27 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
   - P3, plan pass at `ad8c38de8`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:336-337`
   - Recommendation: Run the kernel-root page-table check on both claim outcomes. On refusal, verify BSP-only membership and walk the page tables for both low envelope addresses without reading either frame. Exercise that branch with the envelope HHDM leaves absent.
   - Answered in the plan (fifth revision, approved): the kernel-root walk runs on both claim outcomes and reads no frame.
+
+- [x] [plan-delivery] The BSP reports an AP parked before the AP observes abandonment
+  - P2, completion pass at `b16a3868c`, `src/kernel/smp/smp.c:1290-1293`
+  - Recommendation: Have the AP publish a distinct marker inside the terminal abandonment branch immediately before halting. Require that marker for the parked diagnostic and the abandon-ap smoke verdict.
+  - Answered: The AP publishes `0xD2A5` in its own park branch; the diagnostic and the leg require it.
+- [x] [record] The checked refusal test promises the opposite mapping from the adopted policy
+  - P2, completion pass at `b16a3868c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:335-336`
+  - Recommendation: Align the bootstrap-root item, refusal test description and review closure with Q128. State separately what happens to the low leaf on claim success and refusal, and retain the no-frame-access and BSP-only assertions.
+  - Answered: The bootstrap-root and test items now state both outcomes as Q128 does.
+- [x] [plan-delivery] The remote CPU never probes the installed guard
+  - P3, completion pass at `b16a3868c`, `src/kernel/test/test_vmm.c:982-990`
+  - Recommendation: Warm the future guard VA on a named remote CPU, install the guard through the production path, then use a recoverable access on that CPU to verify refusal. After uninstall, verify access succeeds at the same VA.
+  - Answered: A remote recoverable read is refused at the guard inside the install's own round; red when the round names another page.
+- [x] [plan-delivery] No smoke leg observes the promised double-fault guard label
+  - P3, completion pass at `b16a3868c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:341-343`
+  - Recommendation: Wire an opt-in disposable guest boot that reaches the real double-fault handler through a guarded stack and requires the vector and expected guard label together in its panic output. Keep this checkpoint open until observed.
+  - Answered: `crash_test=9` and the `stack-guard` leg: DOUBLE_FAULT with the guard's label.
+- [x] [plan-delivery] Healthy AP serial output omits the promised POST16 evidence
+  - P3, completion pass at `b16a3868c`, `src/kernel/smp/smp.c:1251-1256`
+  - Recommendation: Include the AP's recorded POST16 stage in its BSP-emitted serial line. Check the expected stage and the RSP, GS_BASE and IST address ranges for each expected AP in smoke.
+  - Answered: The line carries the stage; smoke checks it and every address range per AP.
 
 ---
 

@@ -1502,7 +1502,8 @@ struct boot_config {
                                 *     (4 race, 5 AP wins, 6 AP owns the
                                 *     record first, BSP wins),
                                 * 7 = as 1, with the disk dump abandoned,
-                                * 8 = as 6, reset where the log save begins */
+                                * 8 = as 6, reset where the log save begins,
+                                * 9 = a stack run into its guard (#DF) */
     /* Object Manager tracing (S15) */
     uint8_t  ob_handle_trace;  /* 1 = log every handle alloc/free to klog */
     /* Config version (S7) -- future boot.conf changes can key on this */

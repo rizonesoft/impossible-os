@@ -10,6 +10,8 @@
 #include "kernel/mm/user_range.h"
 #include "kernel/mm/kstack.h"
 #include "kernel/mm/tlb.h"
+#include "kernel/cpu_security.h"         /* __kread_u8 */
+#include "kernel/time/mono_clock.h"      /* MONO_TSC_HZ_MAX */
 #include "kernel/mm/memmap.h"
 #include "kernel/smp.h"
 #include "kernel/cpuid.h"
@@ -874,6 +876,67 @@ static void test_tlb_shootdown_remote_stale(void)
     pmm_free_frame(fb);
 }
 
+static volatile int s_guard_probe_rc, s_guard_next_rc;
+
+/* Fault-recoverable reads (never a guard panic): the page at s_shoot_va, then
+ * the one above it. */
+static void guard_probe_read(void *arg)
+{
+    uint8_t b;
+
+    (void)arg;
+    s_guard_probe_rc = __kread_u8(&b, (const void *)s_shoot_va);
+    s_guard_next_rc = __kread_u8(&b, (const void *)(s_shoot_va + 4096u));
+}
+
+/* A CPU that has the future guard page's translation cached is refused there
+ * once the install returns, while the stack above it stays usable; after the
+ * release it reaches the page again. */
+static void test_stack_guard_refused_remotely(void)
+{
+    uint32_t me = smp_cpu_id(), t, target = MAX_CPUS;
+    uintptr_t phys, va;
+
+    for (t = 0; t < MAX_CPUS; t++)
+        if (t != me && smp_cpu_is_online(t)) { target = t; break; }
+    if (target == MAX_CPUS) { TEST_SKIP("one CPU online: no remote TLB"); return; }
+    phys = pmm_alloc_contiguous(2);
+    if (!phys) { TEST_SKIP("pmm_alloc_contiguous(2) failed"); return; }
+    va = (uintptr_t)mm_phys_to_hhdm(phys);
+    s_shoot_va = va;
+
+    /* Warm it on the target. The round flushes an unrelated page. */
+    tlb_test_set_remote_probe(target, guard_probe_read, (void *)0);
+    s_guard_probe_rc = s_guard_next_rc = -2;
+    TEST_ASSERT_EQ(tlb_shootdown((uintptr_t)&s_shoot_seen, 1), 0, "warm-up round acknowledged");
+    TEST_ASSERT_EQ(s_guard_probe_rc, 0, "target reads the page before the guard exists");
+
+    /* The probe runs inside the install's own round, after its flush. */
+    s_guard_probe_rc = s_guard_next_rc = -2;
+    TEST_ASSERT_EQ(vmm_install_stack_guard(va, phys, "TEST: remote guard"), VMM_GUARD_OK, "guard installed");
+    TEST_ASSERT_EQ(s_guard_probe_rc, -1, "target is refused at the guard");
+    TEST_ASSERT_EQ(s_guard_next_rc, 0, "target still reads the page above it");
+
+    TEST_ASSERT_EQ(vmm_uninstall_stack_guard(va, phys), 0, "guard released");
+    s_guard_probe_rc = -2;
+    TEST_ASSERT_EQ(tlb_shootdown((uintptr_t)&s_shoot_seen, 1), 0, "last round acknowledged");
+    TEST_ASSERT_EQ(s_guard_probe_rc, 0, "target reads the released page");
+    tlb_test_set_remote_probe(0, (void (*)(void *))0, (void *)0);
+    pmm_free_contiguous(phys, 2);
+}
+
+/* The shootdown deadline is seconds on every clock state, never the 100 GHz
+ * sanity ceiling's minutes: the wait runs with interrupts off. */
+static void test_tlb_timeout_ticks(void)
+{
+    const uint64_t ms = TLB_SHOOTDOWN_TIMEOUT_MS;
+
+    TEST_ASSERT_EQ(tlb_timeout_ticks(3000000000ull, 1000000000ull), 3000000ull * ms, "trusted rate");
+    TEST_ASSERT_EQ(tlb_timeout_ticks(0, 2000000000ull), 2000000ull * ms, "TSC demoted: loader's rate");
+    TEST_ASSERT_EQ(tlb_timeout_ticks(0, 0), 6000000ull * ms, "no rate: the fastest CPU's, not 100 GHz");
+    TEST_ASSERT_EQ(tlb_timeout_ticks(0, MONO_TSC_HZ_MAX), 6000000ull * ms, "an absurd rate is capped");
+}
+
 /* kstack_alloc: the stack is a direct-map address, its bottom page is a
  * labelled guard with no HHDM leaf, the install ran a shootdown round when
  * another CPU was online, and kstack_free restores the leaf and retires the
@@ -1122,6 +1185,10 @@ void test_register_vmm(void)
                             test_vmm_set_user_page_shared_table, TEST_CAT_MM);
     test_suite_register_cat("VMM: shootdown clears a remote cached translation",
                             test_tlb_shootdown_remote_stale, TEST_CAT_MM);
+    test_suite_register_cat("VMM: stack guard refused on a remote CPU",
+                            test_stack_guard_refused_remotely, TEST_CAT_MM);
+    test_suite_register_cat("VMM: shootdown deadline on every clock state",
+                            test_tlb_timeout_ticks, TEST_CAT_MM);
     test_suite_register_cat("VMM: kstack guard install and release",
                             test_kstack_guard_lifecycle, TEST_CAT_MM);
     test_suite_register_cat("VMM: a user root replaces entries only in its own directory",

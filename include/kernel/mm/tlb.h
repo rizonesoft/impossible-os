@@ -52,6 +52,10 @@ void tlb_shootdown_init(void);
  * not yet coherent: undo it or keep the resource it protects out of use. */
 int tlb_shootdown(uintptr_t va, uint32_t pages);
 
+/* A round's deadline in TSC ticks: `mono_hz` when it is known, else the
+ * loader's calibration, else a rate no CPU exceeds. Pure. */
+uint64_t tlb_timeout_ticks(uint64_t mono_hz, uint64_t loader_hz);
+
 /* Serve any request pending for this CPU. The IPI handler calls it; so does a
  * CPU waiting for the shootdown lock with interrupts off. Safe in any context. */
 void tlb_shootdown_service(void);

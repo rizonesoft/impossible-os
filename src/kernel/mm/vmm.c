@@ -402,7 +402,9 @@ int vmm_map_page(uintptr_t virt, uintptr_t phys, uint64_t flags)
     return 0;
 }
 
-void vmm_unmap_page(uintptr_t virt, int free_frame)
+/* `flush` 0: the caller invalidates the page itself before it relies on it
+ * being gone (an acknowledged shootdown does). */
+static void unmap_page(uintptr_t virt, int free_frame, int flush)
 {
     pte_t *pdpt, *pd, *pt;
     uint64_t pml4i, pdpti, pdi, pti;
@@ -446,8 +448,8 @@ void vmm_unmap_page(uintptr_t virt, int free_frame)
     /* Clear the entry */
     pt[pti] = 0;
 
-    /* Flush TLB */
-    vmm_flush_tlb(virt);
+    if (flush)
+        vmm_flush_tlb(virt);
 
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
 
@@ -456,6 +458,11 @@ void vmm_unmap_page(uintptr_t virt, int free_frame)
     } else if (free_frame && phys) {
         pmm_free_frame(phys);
     }
+}
+
+void vmm_unmap_page(uintptr_t virt, int free_frame)
+{
+    unmap_page(virt, free_frame, 1);
 }
 
 static int pt_table_is_empty(const pte_t *table)
@@ -1449,17 +1456,25 @@ static struct guard_page_entry guard_pages[VMM_MAX_GUARD_PAGES];
 static uint32_t guard_page_count;
 static spinlock_t guard_page_lock = SPINLOCK_INIT;
 
-/* Reserve a slot for `page`. Returns 0 on success, -1 when the table is full.
- * Caller holds guard_page_lock. */
-static int guard_page_register_locked(uintptr_t page, const char *label)
+/* Reserve a slot for `page`. Returns it (valid while the lock is held), or
+ * NULL when the table is full. Caller holds guard_page_lock. */
+static struct guard_page_entry *guard_page_register_locked(uintptr_t page, const char *label)
 {
+    struct guard_page_entry *e;
+
     if (guard_page_count >= VMM_MAX_GUARD_PAGES)
-        return -1;
-    guard_pages[guard_page_count].addr = page;
-    guard_pages[guard_page_count].label = label;
-    guard_pages[guard_page_count].leaf = 0;
-    guard_page_count++;
-    return 0;
+        return (struct guard_page_entry *)0;
+    e = &guard_pages[guard_page_count++];
+    e->addr = page;
+    e->label = label;
+    e->leaf = 0;
+    return e;
+}
+
+/* Release the slot `e`. Caller holds guard_page_lock. */
+static void guard_page_release_locked(struct guard_page_entry *e)
+{
+    *e = guard_pages[--guard_page_count];   /* swap-remove */
 }
 
 /* The registry slot for `page`, or NULL. Caller holds guard_page_lock. */
@@ -2952,7 +2967,7 @@ int vmm_install_guard_page(uintptr_t virt, const char *label)
          * read-only is not PMM-safe no matter WHY the install failed, so it is
          * never reported as merely unavailable. The refusal touches no PTE. */
         not_reusable = 1;
-    } else if (guard_page_register_locked(page, label) != 0) {
+    } else if (!guard_page_register_locked(page, label)) {
         full = 1;
     } else if (vmm_split_huge_page(page) != 0) {
         guard_page_unregister_locked(page);
@@ -3033,17 +3048,17 @@ int vmm_install_stack_guard(uintptr_t va, uintptr_t frame, const char *label)
     if (!page || !vmm_translate(page, &phys, &flags) || phys != fpage ||
         !(flags & VMM_FLAG_PRESENT) || !(flags & VMM_FLAG_WRITABLE)) {
         rc = VMM_GUARD_VA_UNSAFE;
-    } else if (guard_page_register_locked(page, label) != 0) {
+    } else if (!(e = guard_page_register_locked(page, label))) {
         rc = VMM_GUARD_UNAVAILABLE;
     } else if (vmm_split_huge_page(page) != 0 ||
                !vmm_translate(page, &phys, &flags) || phys != fpage) {
-        guard_page_unregister_locked(page);
+        guard_page_release_locked(e);
         rc = VMM_GUARD_UNAVAILABLE;
     } else {
-        /* Record the 4 KiB leaf the split produced, then clear it. */
-        e = guard_page_find_locked(page);
+        /* Record the 4 KiB leaf the split produced, then clear it. The round
+         * below flushes it here and everywhere else. */
         e->leaf = (uint64_t)fpage | (flags & ~PTE_ADDR_MASK);
-        vmm_unmap_page(page, 0);
+        unmap_page(page, 0, 0);
     }
     spin_unlock_irqrestore(&guard_page_lock, irq_flags);
 
@@ -3064,7 +3079,7 @@ int vmm_install_stack_guard(uintptr_t va, uintptr_t frame, const char *label)
         if (e && !forced_fail && vmm_map_page(page, fpage, e->leaf & ~PTE_ADDR_MASK) == 0 &&
             vmm_translate(page, &phys, &flags) && phys == fpage &&
             (flags & VMM_FLAG_WRITABLE)) {
-            guard_page_unregister_locked(page);
+            guard_page_release_locked(e);
             restored = 1;
         }
         spin_unlock_irqrestore(&guard_page_lock, irq_flags);
@@ -3110,7 +3125,7 @@ int vmm_uninstall_stack_guard(uintptr_t va, uintptr_t frame)
         vmm_map_page(page, fpage, e->leaf & ~PTE_ADDR_MASK) == 0 &&
         vmm_translate(page, &phys, &flags) && phys == fpage &&
         (flags & VMM_FLAG_PRESENT) && (flags & VMM_FLAG_WRITABLE)) {
-        guard_page_unregister_locked(page);
+        guard_page_release_locked(e);
         rc = 0;
     }
     spin_unlock_irqrestore(&guard_page_lock, irq_flags);

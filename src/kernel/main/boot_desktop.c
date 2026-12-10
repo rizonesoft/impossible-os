@@ -461,6 +461,20 @@ void boot_phase3(void)
                      "CRASH_TEST: Deliberate panic without a disk",
                      __FILE__, __LINE__);
     }
+    else if (g_boot_info.config.crash_test == 9) {
+        /* A real stack overflow: run the BSP ring-0 entry stack (idle here,
+         * no ring 3 yet) off its bottom. The push into the guard faults, the
+         * #PF has no stack to land on, and the CPU raises #DF on its IST
+         * stack, whose panic must name the guard. Driven by
+         * SMOKE_CRASH_TEST=stack-guard. */
+        klog(LOG_WARN, "boot", "crash_test=9 -- overflowing the BSP entry stack into its guard");
+        __asm__ volatile("cli\n\t"
+                         "mov %0, %%rsp\n"
+                         "1: push $0\n\t"
+                         "jmp 1b"
+                         :: "r"((uint64_t)bsp_entry_stack_base() + 64u) : "memory");
+        __builtin_unreachable();
+    }
     else if ((g_boot_info.config.crash_test >= 4 &&
               g_boot_info.config.crash_test <= 6) ||
              g_boot_info.config.crash_test == 8) {
@@ -533,12 +547,13 @@ void boot_phase3(void)
              g_boot_info.config.crash_test != 2) {
         /* Say so rather than booting normally. Before the exact-match
          * narrowing above, ANY nonzero value fired this site, so an
-         * operator typo was self-evident; now 9-255 are handled by
+         * operator typo was self-evident; now 10-255 are handled by
          * nobody and the knob would just look broken. */
         klog(LOG_WARN, "boot",
              "crash_test=%u is not a known crash site (0=off, 1=here, "
              "2=pre-first-composite, 3=here with unreadable strings, "
-             "4-6=here racing a second CPU, 7=here with the dump abandoned, 8=6 reset at the log save) -- "
+             "4-6=here racing a second CPU, 7=here with the dump abandoned, 8=6 reset at the log save, "
+             "9=a stack run into its guard) -- "
              "no crash will be triggered",
              (uint64_t)g_boot_info.config.crash_test);
     }

@@ -10,7 +10,6 @@ uintptr_t kstack_alloc(uint32_t pages, const char *label)
 {
     uintptr_t phys, va;
     uint32_t total = pages + 1u;
-    uint32_t i;
     int rc;
 
     if (pages == 0u || total < pages)
@@ -42,8 +41,7 @@ uintptr_t kstack_alloc(uint32_t pages, const char *label)
             return 0;
         }
         /* Install changed nothing (vmm.h), so every frame is reusable. */
-        for (i = 0; i < total; i++)
-            pmm_free_frame(phys + (uintptr_t)i * KSTACK_PAGE_SIZE);
+        pmm_free_contiguous(phys, total);
         return 0;
     }
     return va + KSTACK_PAGE_SIZE;
@@ -52,7 +50,6 @@ uintptr_t kstack_alloc(uint32_t pages, const char *label)
 int kstack_free(uintptr_t base, uint32_t pages)
 {
     uintptr_t guard_va, phys;
-    uint32_t i;
 
     if (!base)
         return 0;
@@ -65,8 +62,7 @@ int kstack_free(uintptr_t base, uint32_t pages)
     }
     if (vmm_uninstall_stack_guard(guard_va, phys) != 0)
         return -1;
-    for (i = 0; i < pages + 1u; i++)
-        pmm_free_frame(phys + (uintptr_t)i * KSTACK_PAGE_SIZE);
+    pmm_free_contiguous(phys, pages + 1u);
     return 0;
 }
 
