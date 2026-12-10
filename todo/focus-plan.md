@@ -31,7 +31,8 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T33 §3`  | Linker VMA/LMA Split + Higher-Half Jump                                     | none  |    42 |
 | [x]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path                     | none  |    42 |
 | [ ]  | `D02 T33 §21` | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path   | none  |     9 |
-| [ ]  | `D02 T08 §22` | Every Processor Starts                                                      | none  |     5 |
+| [ ]  | `D02 T08 §22` | Every Processor Starts                                                      | none  |    30 |
+| [ ]  | `D02 T08 §24` | Review follow-up: Every Processor Starts                                    | none  |     3 |
 | [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                         | none  |     9 |
 | [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                      | none  |     9 |
 | [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile              | none  |    15 |
