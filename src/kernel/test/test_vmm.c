@@ -1074,9 +1074,14 @@ static void test_vmm_page_writable(void)
 
     if (!frame) { TEST_SKIP("pmm_alloc_frame failed"); return; }
     TEST_ASSERT_EQ(vmm_page_writable(va), 0, "unmapped: not writable");
-    TEST_ASSERT_EQ(vmm_map_page(va, frame, VMM_KERNEL_RO), 0, "mapped read-only");
+    if (vmm_map_page(va, frame, VMM_KERNEL_RO) != 0) {   /* no frame for a table: nothing to walk */
+        pmm_free_frame(frame);
+        TEST_SKIP("no frame for the test page's tables");
+        return;
+    }
     TEST_ASSERT_EQ(vmm_page_writable(va), 0, "read-only leaf: not writable");
     vmm_unmap_page(va, 0);
+    /* The tables stay, so this map allocates nothing and the walk below finds every level. */
     TEST_ASSERT_EQ(vmm_map_page(va, frame, VMM_KERNEL_RW), 0, "mapped writable");
     TEST_ASSERT(vmm_page_writable(va), "writable at every level");
 

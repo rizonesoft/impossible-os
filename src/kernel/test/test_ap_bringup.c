@@ -211,7 +211,9 @@ static void test_live_per_cpu_tss(void)
             }
         }
         TEST_ASSERT(mm_virt_in_hhdm((c ? pc->rsp0 : (uint64_t)bsp_entry_stack_top()) - 1u),
-                    "ring-0 entry stack is at its direct-map address");
+                    "first ring-0 entry stack is at its direct-map address");
+        TEST_ASSERT(mm_virt_in_hhdm(gdt_get_cpu_rsp0(c) - 1u),
+                    "the TSS's ring-0 stack is at its direct-map address");
         TEST_ASSERT_EQ(gdt_get_cpu_ist(c, 0), 0ull, "IST index 0 means no IST");
         TEST_ASSERT_EQ(gdt_get_cpu_ist(c, 4), 0ull, "IST4 is not assigned");
         TEST_ASSERT_EQ(gdt_get_cpu_ist(c, 8), 0ull, "IST index past 7 refused");

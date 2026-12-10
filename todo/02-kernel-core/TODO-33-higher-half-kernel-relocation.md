@@ -328,8 +328,8 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
 - [x] Guard release restores the HHDM leaf, retires the registration, then frees to PMM; one slot per stack
   - One `_Static_assert` covers CPU stacks, task, thread, uthread and exec stacks and the fixed guards against `VMM_MAX_GUARD_PAGES`, replacing the task-only one
 - [x] One bootstrap root for the boot, built in `smp_init`, kept once an AP can have loaded it, below 4 GiB: upper half shared with the kernel root, envelope pages identity-mapped; every AP and CPU online loads it
-  - The kernel root keeps no low leaf for an envelope the loader claimed; a refused one keeps its leaf, since the page may be the firmware's (Q128)
-  - Setup that fails before the first SIPI (the leaf will not go, no frames) frees the root and boots on the BSP alone
+  - Once bringup can use the envelope, the kernel root holds no low leaf for it; a refused one keeps its leaf, since the page may be the firmware's (Q128)
+  - Setup that fails before the first SIPI boots on the BSP alone and frees the root if it was built; a read-only page or a leaf that will not go stays mapped
   - The AP claims its record by live APIC ID (as today), switches to the kernel root in `ap_entry` and acks from high code
   - Timeout, revoke won: the AP never claimed, so its stack, TSS and IST are freed and a late claim parks it. Revoke lost (claimed): they stay allocated and the existing READY/ABANDONED arbitration decides: ABANDONED parks it, READY first publishes it online
 - [x] The loader claims the envelope frames with `AllocateAddress` and retains them in the HHDM; the kernel reaches them only there, after `smp_init` checks the claim flag and the leaves, single-CPU path included
@@ -343,7 +343,7 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
 
 **Test checkpoint:** All CPUs reach the scheduler from high-virtual RIPs; an intentional #DF still shows the guard-page label. The test kernel's serial shows per-AP high-half POST16. Test on: QEMU WHPX (2 CPUs) + TCG; **bare metal**.
 
-> **Test runner:** `bash scripts/test.sh QUIET=1` (40,942 kernel + 17 user-mode, 0 failed) and `bash scripts/test-smoke-matrix.sh` (47 legs, including `envelope-taken`, `abandon-ap` and the `stack-guard` crash). The run on bare metal and WHPX is still owed.
+> **Test runner:** `bash scripts/test.sh QUIET=1` (40,943 kernel + 17 user-mode, 0 failed) and `bash scripts/test-smoke-matrix.sh` (47 legs, including `envelope-taken`, `abandon-ap` and the `stack-guard` crash). The run on bare metal and WHPX is still owed.
 
 > **Notes:** Reopened 2026-11-11: §3 is open work again (Q3 is answered), and the Depends On cell already orders this section after it. Was Deferred: [Critical] 2026-07-17 -- cascade-blocked on §3. This section builds on the higher-half kernel that §3's low->high jump establishes (Depends-On §3), so it cannot start until §3 lands. §3 is itself deferred awaiting an operator sequencing decision (the physical image / user-window collision). -> XREF: this file §3 (item: "Commit: `"boot: kernel linker VMA/LMA split + higher-half jump"`") + `todo/answers.md` Q3.
 
@@ -453,6 +453,19 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
   - P3, completion pass at `acd5ee2c7`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:1288-1295`
   - Recommendation: Keep the original four findings as review history and update the current user-impact sentence to describe the two open timing items.
   - Answered: Section 21's impact line names the two open timing items.
+
+- [x] The writable-page test can dereference a missing page directory after allocation failure
+  - P1, reconciliation pass at `54bca45c2`, `src/kernel/test/test_vmm.c:1075-1089`
+  - Recommendation: Branch on each map result before walking, release the data frame on setup failure, and validate each parent entry and HHDM pointer before dereferencing it. Exercise the failure path with page-table allocation refused.
+  - Answered: A failed map frees the frame and skips; a page that mapped has every table the walk reads.
+- [x] The ring-0 stack assertion can pass with a low live TSS.rsp0
+  - P3, reconciliation pass at `54bca45c2`, `src/kernel/test/test_ap_bringup.c:213-214`
+  - Recommendation: Read each online CPU's published TSS.rsp0 in a stable CPU-local snapshot and check that its last usable byte is in the HHDM. Retain the bootstrap-stack assertion if both guarantees are intended.
+  - Answered: The test also reads each online CPU's live TSS rsp0 (`gdt_get_cpu_rsp0`).
+- [x] The lifetime record still conflates a loader claim with successful preparation
+  - P3, reconciliation pass at `54bca45c2`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:330-332`
+  - Recommendation: Condition low-leaf removal on successful preparation. State that failure before root allocation leaves no root to release, and that later disablement before the first SIPI releases an allocated root.
+  - Answered: The item now separates a usable envelope, a refused one and a failed setup.
 
 ---
 

@@ -444,6 +444,13 @@ uint64_t gdt_get_cpu_ist(uint32_t cpu, unsigned index)
     return tss_get_ist(t, index);
 }
 
+uint64_t gdt_get_cpu_rsp0(uint32_t cpu)
+{
+    const struct tss *t = (cpu < MAX_CPUS) ? __atomic_load_n(&s_cpu_tss[cpu], __ATOMIC_ACQUIRE) : NULL;
+
+    return t ? t->rsp0 : 0;
+}
+
 int gdt_cpu_ists_guarded(uint32_t cpu)
 {
     unsigned slot;

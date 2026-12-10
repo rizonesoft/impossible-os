@@ -133,6 +133,10 @@ int gdt_release_ap_tss(uint32_t cpu);
  * a CPU with no TSS or an out-of-range index. Read-only, lock-free. */
 uint64_t gdt_get_cpu_ist(uint32_t cpu, unsigned index);
 
+/* The ring-0 stack top CPU `cpu`'s TSS holds now, or 0 with no TSS. The owning
+ * CPU rewrites it on every switch, so another CPU reads a passing value. */
+uint64_t gdt_get_cpu_rsp0(uint32_t cpu);
+
 /* 1 when every IST stack of `cpu` has its guard page registered and unmapped. */
 int gdt_cpu_ists_guarded(uint32_t cpu);
 
