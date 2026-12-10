@@ -880,7 +880,7 @@ static void smp_resolve_ap(struct ap_rec *recs, uint32_t ap, uint32_t *revoked)
 
 #ifdef KERNEL_TESTS
 /* The injected AP runs now, after every slot has its verdict. */
-static void smp_run_injected_ap(struct ap_rec *recs, uint32_t ap_count)
+static void smp_run_injected_ap(struct ap_rec *recs, uint32_t ap_count, int inited)
 {
     uint32_t ap = s_inject_late_ap, ms;
 
@@ -888,7 +888,7 @@ static void smp_run_injected_ap(struct ap_rec *recs, uint32_t ap_count)
      * record for its ID and parks before it loads a stack. Its own refusal
      * count is the evidence that it ran; its record must still read REVOKED,
      * since TAKEN would mean it claimed (and ran on) the stack just released. */
-    if (ap != 0 && ap <= ap_count) {
+    if (ap != 0 && ap <= ap_count && inited) {
         uint32_t *refused = (uint32_t *)(s_ap_env + (AP_REFUSED_BASE - AP_TRAMPOLINE_ADDR));
         uint32_t before = __atomic_load_n(refused, __ATOMIC_ACQUIRE);
         uint32_t st;
@@ -925,7 +925,8 @@ static void smp_run_injected_ap(struct ap_rec *recs, uint32_t ap_count)
 void smp_init(void)
 {
     uint64_t ipi_deadline;          /* one per pass of startup IPIs */
-    uint64_t init_ticks, window_ticks;
+    uint64_t window_ticks;
+    uint32_t polls = 0;             /* milliseconds waited for APs to answer */
     int ipi_rc = 0;                 /* -1: the local APIC stopped delivering */
     uint32_t revoked = 0;           /* AP slots that never started: their memory goes back */
     uint32_t release_failed = 0;    /* AP slots whose stack or IST release failed */
@@ -1227,7 +1228,6 @@ void smp_init(void)
      * one 10 ms settle measured from the LAST INIT serves all of them, instead
      * of 10 ms per AP. */
     smp_mb();
-    init_ticks = system_get_ticks();
     ipi_deadline = mono_tsc_raw() + smp_ticks(smp_minimum_us(AP_IPI_PASS_US));
     for (i = 1; i <= ap_count && ipi_rc == 0; i++)
         ipi_rc = lapic_send_init((uint8_t)cpu_data[i].lapic_id, ipi_deadline);
@@ -1298,6 +1298,7 @@ void smp_init(void)
                 if (!pending || ms == window_ms[w])
                     break;
                 delay_ms(1);
+                polls++;
             }
         }
         /* Both windows closed: whatever has not answered is abandoned. */
@@ -1305,7 +1306,6 @@ void smp_init(void)
             if (pending & (1u << i))
                 smp_resolve_ap(recs, i, &revoked);
         window_ticks = system_get_ticks() - window_ticks;
-        init_ticks = system_get_ticks() - init_ticks;
         /* Every slot has its verdict. The revoke proves no consumer remains for
          * a revoked slot's stack and TSS: the AP can only park before its first
          * stack access. */
@@ -1319,14 +1319,13 @@ void smp_init(void)
             cpu_data[i].rsp0 = 0;
         }
 #ifdef KERNEL_TESTS
-        smp_run_injected_ap(recs, ap_count);
+        smp_run_injected_ap(recs, ap_count, ipi_rc == 0);
 #endif
         if (ipi_rc != 0)
             klog(LOG_WARN, "smp",
                  "the local APIC never finished sending a startup IPI -- no further CPU is started");
-        i = system_get_freq() ? system_get_freq() : 1u;
-        klog(LOG_INFO, "smp", "response windows closed after %u ms, startup took %u ms, by the tick",
-             window_ticks * 1000u / i, init_ticks * 1000u / i);
+        klog(LOG_INFO, "smp", "response windows closed after %u polls, %u ms by the tick", polls,
+             window_ticks * 1000u / (system_get_freq() ? system_get_freq() : 1u));
     }
 
     /* Emit each online AP's "online" line + CPU-hardening audit from the BSP,

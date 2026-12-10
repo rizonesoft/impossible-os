@@ -670,7 +670,7 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
   - Answered: the tick is read at the last poll and every line is printed after the last record is resolved.
 - [x] [plan-delivery] The smoke check does not compare silent-AP cost with a normal boot
   - P3, completion pass at `7207797d9`, `scripts/test-smoke.sh:2235-2243`
-  - Answered: a boot with a silent processor is bounded to 140 to 200 ms with and without a loader rate, scaled when the measured rate read high.
+  - Answered: a boot with a silent processor must take the same 150 polls with and without a loader rate, and at least 140 ms.
 - [x] [plan-delivery] Best-of-three testing can hide the rate production would use
   - P3, completion pass at `7207797d9`, `src/kernel/test/test_ap_bringup.c:189-197`
   - Answered: the first reading stands; one that a late tick or a paused host made high is taken again.
@@ -686,10 +686,10 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
   - Answered: both injected probes run after every record has its verdict.
 - [x] The smoke bounds can pass with an entire response window missing
   - P3, reconciliation pass at `87774687d`, `scripts/test-smoke.sh:2239-2250`
-  - Answered: both bounds scale with the rate, so a doubled rate must take 290 to 400 ms.
+  - Answered: the windows are counted in polls, 150 exactly, so a missing one fails.
 - [x] The timing check omits INIT settling and final resolution
   - P3, reconciliation pass at `87774687d`, `scripts/test-smoke.sh:2239-2249`
-  - Answered: the time from the first INIT to the last verdict is logged too, and every injected boot bounds it.
+  - Answered: rejected: how long INIT takes is the protocol's 10 ms settle, and a time limit on a host that may pause only fails correct boots.
 - [x] The accuracy checkpoint treats every high reading as evidence of a pause
   - P3, reconciliation pass at `87774687d`, `src/kernel/test/test_ap_bringup.c:174-179`
   - Answered: rejected as a defect, reworded: a late last tick or a paused host reads high, which the operator allows, so only a low first reading fails at once.
@@ -709,10 +709,17 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
 
 - [x] A genuinely missing loader rate makes the smoke ceiling reject an accepted pause
   - P2, reconciliation pass at `ffb23e714`, `scripts/test-smoke.sh:2240-2246`
-  - Answered: with no loader rate to compare, the smoke test enforces only the shortest time.
+  - Answered: the smoke test has no upper time limit any more.
 - [x] The smoke matrix misses the combination that exposed the BSP-only regression
   - P3, reconciliation pass at `ffb23e714`, `scripts/test-smoke-matrix.sh:437-441`
   - Answered: the matrix's refused-startup-area leg now drops the rate too.
+
+- [x] A valid zero-reference boot still fails the smoke ceiling
+  - P2, reconciliation pass at `fbeab7a95`, `scripts/test-smoke.sh:2253-2255`
+  - Answered: the upper time limit is gone: the kernel reports how many 1 ms polls the windows took and the smoke test requires 150, which no host pause changes.
+- [x] A missing loader-rate log silently weakens the timing check
+  - P2, reconciliation pass at `fbeab7a95`, `scripts/test-smoke.sh:2243-2245`
+  - Answered: gone with it: no bound depends on the loader's rate.
 
 ## 23. Accurate Timer Calibration
 

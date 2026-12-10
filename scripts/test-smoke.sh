@@ -214,8 +214,7 @@ AP_INJECT=""
 [ "$LATE_AP" = "1" ] && AP_INJECT="test_late_ap=1"
 # SMOKE_NO_TSC_RATE=1 drops the loader's TSC rate (cmdline=test_no_tsc_rate=1):
 # the kernel must measure it against the tick and still start every processor.
-# Alone or with either injection above. Every boot with a silent processor bounds the
-# response windows by the same 200 ms, so it costs no more without a rate.
+# Alone or with either injection above.
 NO_TSC="${SMOKE_NO_TSC_RATE:-0}"
 AP_INJECTED=0
 [ -n "$AP_INJECT" ] && AP_INJECTED=1
@@ -2232,28 +2231,13 @@ for ap in "${AP_HIGH_EXPECTED[@]}"; do
     fi
 done
 
-# The two response windows are 150 ms together, read by a 10 ms tick, and the INIT
-# settle is 10 more. A silent processor takes all of it: a short wait is a failure,
-# and so is a long one. Waits scale with a rate that read high (the host paused).
-# A refused startup area starts nothing, so there is nothing to time.
-if [ -n "$AP_INJECT" ] && [ "$AP_ENV_TAKEN" != "1" ]; then
-    scale=100; long=0   # long=1: the loader had no rate either, so a high one cannot be told
-    if [ "$NO_TSC" = "1" ]; then
-        mhz=$(sed -nE 's/.*smp: TSC rate measured against the tick: ([0-9]+) MHz.*/\1/p' "$STRIPPED_LOG" | head -1)
-        real=$(sed -nE "s/.*test_no_tsc_rate: the loader's ([0-9]+) MHz dropped.*/\1/p" "$STRIPPED_LOG" | head -1)
-        if [ "${real:-0}" -eq 0 ]; then
-            long=1
-        elif [ "${mhz:-0}" -gt "$real" ]; then
-            scale=$((100 * mhz / real))
-        fi
-    fi
-    took=$(sed -nE 's/.*smp: response windows closed after ([0-9]+) ms, startup took ([0-9]+) ms, by the tick.*/\1 \2/p' "$STRIPPED_LOG" 2>/dev/null | head -1)
-    took_all=${took#* }; took=${took% *}
-    took_min=0; [ "$AP_INJECTED" = "1" ] && took_min=$((150 * scale / 100 - 10))
-    took_max=$((200 * scale / 100)); [ "$long" = "1" ] && took_max=100000
-    if [ -z "$took" ] || [ "$took" -gt "$took_max" ] || [ "$took" -lt "$took_min" ] \
-       || [ "$took_all" -gt $((took_max + 40 * scale / 100)) ]; then
-        echo -e "  ${RED}MISSING:${NC} response windows in ${took_min} to ${took_max} ms and startup in 40 more (got '${took}' and '${took_all}')"
+# A silent processor costs both response windows, 150 polls of 1 ms, with a loader
+# rate or without: no more, and by the 10 ms tick no shorter. How much longer is the
+# host's business (it may pause); the rate itself is the unit test's.
+if [ "$AP_INJECTED" = "1" ]; then
+    took=$(sed -nE 's/.*smp: response windows closed after 150 polls, ([0-9]+) ms by the tick.*/\1/p' "$STRIPPED_LOG" 2>/dev/null | head -1)
+    if [ -z "$took" ] || [ "$took" -lt 140 ]; then
+        echo -e "  ${RED}MISSING:${NC} response windows of 150 polls and at least 140 ms (got '${took}' ms)"
         PATTERN_FAIL=true
     fi
 fi
