@@ -30,9 +30,9 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T33 §2`  | Direct Map Construction (kernel still low)                                  | none  |    14 |
 | [x]  | `D02 T33 §3`  | Linker VMA/LMA Split + Higher-Half Jump                                     | none  |    42 |
 | [x]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path                     | none  |    42 |
-| [ ]  | `D02 T33 §21` | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path   | none  |     9 |
+| [x]  | `D02 T33 §21` | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path   | none  |     9 |
 | [x]  | `D02 T08 §22` | Every Processor Starts                                                      | none  |    33 |
-| [ ]  | `D02 T08 §24` | Review follow-up: Every Processor Starts                                    | none  |     4 |
+| [x]  | `D02 T08 §24` | Review follow-up: Every Processor Starts                                    | none  |     4 |
 | [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                         | none  |     9 |
 | [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                      | none  |     9 |
 | [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile              | none  |    15 |
@@ -67,7 +67,7 @@ The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md 
 | [ ]  | `D08 T08 §11` | Frozen Apps Never Freeze Anything Else                            | none  |     6 |
 | [ ]  | `D03 T06 §1`  | 40-Level Priority Queues + O(1) Bitmap Dequeue                    | none  |     8 |
 | [ ]  | `D03 T06 §2`  | Dynamic Priority Aging                                            | none  |     6 |
-| [ ]  | `D02 T08 §23` | Accurate Timer Calibration                                        | none  |     6 |
+| [ ]  | `D02 T08 §23` | Accurate Timer Calibration                                        | none  |     7 |
 | [ ]  | `D03 T06 §8`  | Scheduler Tick Calibration                                        | none  |     5 |
 | [ ]  | `D03 T06 §3`  | CFS vruntime + `prio_to_weight` Table                             | none  |     9 |
 | [ ]  | `D08 T08 §12` | The Window in Use Comes First                                     | none  |     6 |

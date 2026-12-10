@@ -67,7 +67,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 💎  |   7   | Retire `0x800000` USER_BASE ceiling + BSS guard                                                                   | §6                     |  [ ]   |
 | ⭐  |   8   | 5-level paging (LA57) support -- exceeds Win11                                                                    | §1, §3                 |  [/]   |
 | 💎  |  20   | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump -- 1 left when its review chain stopped                 | §3, T12 §6             |  [ ]   |
-| 💎  |  21   | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path -- 4 left when its review chain stopped | §4                     |  [ ]   |
+| 💎  |  21   | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path -- 4 left when its review chain stopped | §4                     |  [x]   |
 
 > 💎 = parity work -- matches the Windows 11 and Linux memory model.
 > ⭐ = exclusive work -- LA57 5-level paging is supported by Linux but **not** Windows; Impossible OS can surpass Win11 here.
@@ -1380,6 +1380,10 @@ Section 4 (Descriptor Tables + Per-CPU at High Addresses + AP Path) stopped its 
   - P2, round pass at `deb6ceece`, `src/kernel/test/test_sched.c:178-181`
   - Recommendation: Pass the requested failure mode into the helper and arm it after both allocations succeed, immediately before the intended round. Scope the injection to that caller so another CPU cannot consume it.
   - Answered: `task_test_exec_displace_one` arms the failure after both allocations, and it fires only on the CPU that armed it.
+
+> **Verified:** 2026-12-10 | all section items [x], landed with section 4 | suite and smoke matrix 47/47 as in section 4's stamp
+
+> **Quality reviewed:** 2026-12-10 | Astra, in section 4's closing passes: performance at `9a29acf7a` (none), completion at `50959429e` (fixed), reconciliation at `66e334782` (one P3, wording) | the processor rate's answer is [Every Processor Starts](TODO-08-time-filetime-management.md#22-every-processor-starts)
 
 ---
 

@@ -83,7 +83,7 @@ title: "TODO-08 -- Time & FILETIME Management"
 | 💎  |  21   | CMOS RTC read: coherent, validated, century-safe wall-clock seed                 | §5                  |  [ ]   |
 | 💎  |  22   | Every processor starts when the loader measured no TSC rate                      | §2                  |  [x]   |
 | ⭐  |  23   | Accurate timer calibration: two boot snapshots, one published rate               | §2, §4, §22         |  [ ]   |
-| 💎  |  24   | Review follow-up: Every Processor Starts -- 2 left when its review chain stopped | §22                 |  [ ]   |
+| 💎  |  24   | Review follow-up: Every Processor Starts -- 2 left when its review chain stopped | §22                 |  [x]   |
 
 > 💎 = parity -- Windows NT and Linux both provide these capabilities.
 > ⭐ = exclusive -- coarse time gives O(1) cached reads for hot-path callers without reading hardware; NTP hook API is a first-class kernel-level adjustment interface, not a userspace-only workaround.
@@ -760,6 +760,7 @@ The design, reviewed by Astra and Gemini (2026-12-10): read the TSC and the refe
 - [ ] Use a rate the hypervisor or CPUID declares only where it is exact: check the leaf exists, never mix up TSC and LAPIC rates, and drop the approximate CPUID `0x16` guess
   - Order: hypervisor, then the two snapshots, then CPUID `0x15`, then the loader; log any two that differ by more than 0.1%
 - [ ] Before halting for want of a LAPIC rate, measure it against the TSC; keep the PIT fallback as it is
+- [ ] `smp_init()` takes its rate from the same snapshots, and `smp_measure_tick_rate()` goes: ticks a hypervisor replays after a pause read it low -> XREF: section 24
 - [ ] Commit: `"time: calibration from two boot snapshots, one published rate"`
 
 **Test checkpoint:** Over five minutes the guest clock stays within 50 ppm of the host's, on ten boots. Unit tests over scripted counters cover a pause in either counter, both wraps and a stopped reference. Linux on the same host is recorded beside ours, and ours is no worse.
@@ -770,20 +771,25 @@ The design, reviewed by Astra and Gemini (2026-12-10): read the TSC and the refe
 
 > **Spawned-by:** section 22 (review)
 
-> **User impact:** Replayed PIT interrupts can shorten both protocol minimums, and the other findings below, stay in the shipped code until this section lands.
+> **User impact:** None left here: the one finding still in the code is section 23's.
 
 Section 22 (Every Processor Starts) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
-- [ ] Replayed PIT interrupts can shorten both protocol minimums
+- [x] Replayed PIT interrupts can shorten both protocol minimums
   - P2, round pass at `f1ca9b41d`, `src/kernel/smp/smp.c:445-456`
-- [ ] The header says a measured rate reads at most a quarter high; with the PIT margin it is a quarter and a thousandth
+  - Answered: the tick is the PIT only where the LAPIC timer would not calibrate; [section 23](#23-accurate-timer-calibration) removes the measurement, the one sound fix (item: "`smp_init()` takes its rate from the same snapshots").
+- [x] The header says a measured rate reads at most a quarter high; with the PIT margin it is a quarter and a thousandth
   - P3, reconciliation pass at `efc04c177`, `include/kernel/smp.h:154-156`
 - [x] A legal low reading revokes a responsive AP before its deadline
   - P2, round pass at `f1ca9b41d`, `src/kernel/smp/smp.c:1292-1299`
   - Answered: the rate no longer reads low: five ticks are counted as four periods.
 - [x] The smoke ceiling rejects the accepted pause-high behavior
   - P2, round pass at `f1ca9b41d`, `scripts/test-smoke.sh:2237-2243`
-  - Answered: in `54b2e01fa` the limit rises by as much as the measured rate is above the one the test dropped.
+  - Answered: the smoke test has no upper time limit any more; it counts the polls.
+
+> **Verified:** 2026-12-10 | all section items [x] | code changed here: one header comment; build OK | section 22's suite and matrix stand
+
+> **Quality reviewed:** 2026-12-10 | no Codex pass: a comment, and findings section 22's passes read fixed (performance and reconciliation at `efc04c177`) or section 23 owns
 
 ---
 

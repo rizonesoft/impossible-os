@@ -152,7 +152,7 @@ uint64_t smp_pick_tsc_hz(uint64_t mono_hz, uint64_t loader_hz);
  * cycles over SMP_TICK_SPAN ticks, held inside [MONO_TSC_HZ_MIN,
  * MONO_TSC_HZ_MAX]. A pending tick is up to one period late, so the span is
  * counted as SMP_TICK_SPAN - 1 periods, and a thousandth covers a PIT that ticks
- * a little faster than the rate it reports (divisor 11931): the rate reads up to a quarter high and
+ * a little faster than the rate it reports (divisor 11931): the rate reads about a quarter high at most and
  * never low, and no wait is cut short. A paused host reads higher still.
  * smp_tick_rate() is pure. smp_measure_tick_rate() needs interrupts on; after
  * `budget` TSC cycles without the ticks it gives MONO_TSC_HZ_MAX, the longest
