@@ -110,3 +110,29 @@ The engines on the SDK. Sections moved to the SDK (Q123) show as such here.
 | [ ]  | `D08 T18 §22` | Shell Process Model and Crash Recovery      | none  |     8 |
 | [ ]  | `D08 T18 §23` | Shell Data Stores                           | none  |     8 |
 | [ ]  | `D08 T18 §24` | Automation Peers and Inventory Ids          | none  |     8 |
+
+## 7. The desktop in the picture
+
+The Start menu, taskbar, desktop icons and File Explorer of the [interactive mockup](https://impossibleos.co/design/), as specified in [the shell specification](../docs/design/shell.md) (operator, 2026-12-10).
+
+| Done | Section      | Deliverable                           | Needs | Items |
+| :--: | ------------ | ------------------------------------- | ----- | ----: |
+| [ ]  | `D08 T08 §2` | Window Decorations                    | none  |    11 |
+| [ ]  | `D08 T09 §3` | Wallpaper Engine                      | none  |     9 |
+| [ ]  | `D08 T08 §4` | Desktop Icons                         | none  |     8 |
+| [ ]  | `D06 T06 §2` | Special Folder Icons (Always Present) | none  |     8 |
+| [ ]  | `D08 T10 §1` | Taskbar Window List                   | none  |    12 |
+| [ ]  | `D08 T10 §5` | Pinned Apps                           | none  |    10 |
+| [ ]  | `D08 T04 §2` | Easing Functions                      | none  |     9 |
+| [ ]  | `D08 T04 §3` | Global Animation Manager              | none  |    12 |
+| [ ]  | `D08 T11 §1` | Start Menu Data Loading               | none  |     9 |
+| [ ]  | `D08 T11 §2` | Start Menu Interaction                | none  |    10 |
+| [ ]  | `D08 T11 §3` | Start Menu Search                     | none  |     6 |
+| [ ]  | `D08 T11 §4` | System Tray Icons                     | none  |    10 |
+| [ ]  | `D08 T12 §1` | Kernel Time API                       | none  |    13 |
+| [ ]  | `D08 T12 §2` | Time Formatting                       | none  |     6 |
+| [ ]  | `D08 T12 §5` | Timezone Database                     | none  |     8 |
+| [ ]  | `D08 T12 §3` | Taskbar Clock                         | none  |     9 |
+| [ ]  | `D09 T09 §1` | Core Layout                           | none  |    12 |
+| [ ]  | `D09 T09 §2` | Sidebar                               | none  |     6 |
+| [ ]  | `D09 T09 §3` | View Modes                            | none  |     9 |

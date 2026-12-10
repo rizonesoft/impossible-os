@@ -52,9 +52,9 @@ title: "TODO-09 -- File Manager"
 
 | ⭐  | Order | Deliverable                                                                                            | Depends On                                                                                    | Status |
 | --- | :---: | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- | :----: |
-| 💎  |   1   | §1 File Explorer frame -- title bar, address row, command bar, nav history, `vfs_readdir` listing      | `vfs_readdir`, `icon_for_extension`, `file_assoc_open` (TODO-02), `wm_create_window` (exist)  |  [ ]   |
+| 💎  |   1   | §1 File Explorer frame -- title bar, address row, command bar, nav history, `vfs_readdir` listing      | `vfs_readdir`, `icon_for_extension`, `file_assoc_open` (TODO-02 §1), `wm_create_window` (exist)  |  [ ]   |
 | 💎  |   2   | §2 Navigation pane -- design-order folders, This PC, drives, Network, accent selection bar             | §1 core layout; `vfs_stat` (exists); drive letter enumeration via VFS                         |  [ ]   |
-| 💎  |   3   | §3 View modes -- Icon grid (48 px), Detail table (sortable columns), multi-select, Registry persist    | §1+§2; `CTRL_LISTVIEW` (D08 T06 §1); `time_format()` (TODO-10); `icon_draw_scaled()` (exists) |  [ ]   |
+| 💎  |   3   | §3 View modes -- Icon grid (48 px), Detail table (sortable columns), multi-select, Registry persist    | §1+§2; `time_format()` (D08 T12 §2); uses the list view control when it is available; `icon_draw_scaled()` (exists) |  [ ]   |
 | 💎  |   4   | §4 File operations -- copy/cut/paste, delete (trash), rename (F2 inline), new folder, progress, Ctrl+Z | §3 selection; `clipboard_set(CLIP_FILES)` (TODO-01); `trash_delete()` (TODO-04)               |  [ ]   |
 | 💎  |   5   | §5 Context menus -- file/folder/empty-area menus; Properties dialog with permissions                   | §3 selection; §4 ops; `context_menu_show()` (D08 T09 §1); `file_assoc_open()` (TODO-02)       |  [ ]   |
 | 💎  |   6   | §6 File search -- toolbar search bar, `search_query_scoped()`, 150 ms debounce, clear-to-restore       | §1 toolbar; `search_query_scoped()` (TODO-05 §4); §2 file area                                |  [ ]   |

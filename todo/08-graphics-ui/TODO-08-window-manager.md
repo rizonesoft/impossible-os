@@ -42,7 +42,7 @@ title: "TODO-08 -- Window Manager Enhancements"
 
 | ⭐  | Order | Deliverable                                                                                              | Depends On                                                                 | Status |
 | --- | :---: | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | :----: |
-| 💎  |   2   | §2 Window decorations -- glass title bar, Fluent chrome buttons, resize handles                           | `gfx_acrylic`, `FONT_UI_BOLD`, `theme_get()` (TODO-03) must be live       |  [ ]   |
+| 💎  |   2   | §2 Window decorations -- glass title bar, Fluent chrome buttons, resize handles                           | `gfx_acrylic`, `FONT_UI_BOLD`, `theme_get()` (TODO-03 §2) must be live       |  [ ]   |
 | 💎  |   1   | §1 Min/max/restore -- WM_FLAG_MINIMIZED/MAXIMIZED, saved_rect, `wm_minimize/maximize/restore`           | none (functional first: the existing title-bar buttons call these; `wm_anim_*` are no-ops until animation lands, and the decorations section restyles the buttons later) |  [ ]   |
 | 💎  |   3   | §3 Snap layouts -- hover-popup (4 zones), Win+←/→/↑/↓ keyboard snap, edge-drag preview                | §1, §2 (maximize button hover is the trigger; snap uses wm_maximize geometry)  |  [ ]   |
 | 💎  |   8   | §8 Compositor performance -- dirty-rect union, frame-skip when idle, frame-time warning                | none (pointer and drag lag reported 2026-12-10; does not wait for min/max/restore) |  [ ]   |

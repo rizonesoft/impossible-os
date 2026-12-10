@@ -50,7 +50,7 @@ title: "TODO-12 -- Kernel Time & Taskbar Clock"
 | 💎  |   6   | §6 Monotonic uptime -- `uptime_ms()` uint64, `uptime` shell command                     | §1 (`time_init()` must run at boot before `uptime_ms()` callers)      |  [ ]   |
 | 💎  |   2   | §2 Time formatting -- `time_format()` with strftime specifiers, Registry 24h/date-fmt   | §1 `struct datetime` must exist                                        |  [ ]   |
 | 💎  |   5   | §5 Timezone database -- embedded `tz_entry[]` table, DST rules, `tz_find_by_name()`    | §2 formatting (DST applies before formatting local time)               |  [ ]   |
-| 💎  |   3   | §3 Taskbar clock -- time over date, 1 s update, calendar in the shared 360 px flyout | §2 formatting (clock uses `time_format()`); §5 tz table; TODO-11 tray |  [ ]   |
+| 💎  |   3   | §3 Taskbar clock -- time over date, 1 s update, calendar in the shared 360 px flyout | §2 formatting (clock uses `time_format()`); §5 tz table; TODO-11 §4 tray |  [ ]   |
 | 💎  |   4   | §4 Date/time settings page -- time, date, tz dropdown, NTP sync rows (no clock face)   | §3 clock flyout (calendar widget reused in the page); §5 tz table      |  [ ]   |
 
 ---

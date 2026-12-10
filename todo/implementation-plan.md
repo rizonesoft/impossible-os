@@ -440,7 +440,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 
 Nothing runs until the machine boots, and a boot defect hides every defect behind it. This phase carries the loader, the boot_info handoff, boot entries and the menu, Secure Boot and TPM measurement, diagnostics, network boot, resume and recovery. Rows that wait on later work (the installer, storage repair) sit in the phase of what they wait on. The phase opens with the higher-half kernel relocation (D02 T33 sections 2 to 7): the kernel image ends within 10 KB of the 0x800000 user base, and those six rows lead every other product row until they are done (operator, 2026-12-06; `todo-plan.py --check` refuses a plan that moves them). Behind them come the first-use rows public testers hit on 2026-12-08 (keyboard input and focus, the terminal, working window buttons, and the demo-image gate that proves them; `todo/answers.md` Q118). Then the Windows 11 desktop's base (operator, 2026-12-09, Q122): the building blocks the UI engines need (theme, render targets, clip and transform state, the core tween engine, accessibility nodes, file associations), the Impossible SDK import, then the UI framework engines (D08 T18 sections 1 to 24) in order.
 
-> **Pinned first:** `D02 T33 §2`, `D02 T33 §3`, `D02 T33 §4`, `D02 T33 §5`, `D02 T33 §6`, `D02 T33 §7`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §8`, `D15 T04 §9`, `D08 T03 §1`, `D08 T01 §1`, `D08 T01 §2`, `D08 T03 §2`, `D08 T04 §1`, `D08 T07 §1`, `D09 T02 §1`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`
+> **Pinned first:** `D02 T33 §2`, `D02 T33 §3`, `D02 T33 §4`, `D02 T33 §5`, `D02 T33 §6`, `D02 T33 §7`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §8`, `D15 T04 §9`, `D08 T03 §1`, `D08 T01 §1`, `D08 T01 §2`, `D08 T03 §2`, `D08 T04 §1`, `D08 T07 §1`, `D09 T02 §1`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §4`, `D08 T12 §1`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
@@ -490,6 +490,25 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D08 T18 §22` | Shell Process Model and Crash Recovery                                                            | none       |     8 |
 | [ ]  | `D08 T18 §23` | Shell Data Stores                                                                                 | none       |     8 |
 | [ ]  | `D08 T18 §24` | Automation Peers and Inventory Ids                                                                | none       |     8 |
+| [ ]  | `D08 T08 §2`  | Window Decorations                                                                                | none       |    11 |
+| [ ]  | `D08 T09 §3`  | Wallpaper Engine                                                                                  | none       |     9 |
+| [ ]  | `D08 T08 §4`  | Desktop Icons                                                                                     | none       |     8 |
+| [ ]  | `D06 T06 §2`  | Special Folder Icons (Always Present)                                                             | none       |     8 |
+| [ ]  | `D08 T10 §1`  | Taskbar Window List                                                                               | none       |    12 |
+| [ ]  | `D08 T10 §5`  | Pinned Apps                                                                                       | none       |    10 |
+| [ ]  | `D08 T04 §2`  | Easing Functions                                                                                  | none       |     9 |
+| [ ]  | `D08 T04 §3`  | Global Animation Manager                                                                          | none       |    12 |
+| [ ]  | `D08 T11 §1`  | Start Menu Data Loading                                                                           | none       |     9 |
+| [ ]  | `D08 T11 §2`  | Start Menu Interaction                                                                            | none       |    10 |
+| [ ]  | `D08 T11 §3`  | Start Menu Search                                                                                 | none       |     6 |
+| [ ]  | `D08 T11 §4`  | System Tray Icons                                                                                 | none       |    10 |
+| [ ]  | `D08 T12 §1`  | Kernel Time API                                                                                   | none       |    13 |
+| [ ]  | `D08 T12 §2`  | Time Formatting                                                                                   | none       |     6 |
+| [ ]  | `D08 T12 §5`  | Timezone Database                                                                                 | none       |     8 |
+| [ ]  | `D08 T12 §3`  | Taskbar Clock                                                                                     | none       |     9 |
+| [ ]  | `D09 T09 §1`  | Core Layout                                                                                       | none       |    12 |
+| [ ]  | `D09 T09 §2`  | Sidebar                                                                                           | none       |     6 |
+| [ ]  | `D09 T09 §3`  | View Modes                                                                                        | none       |     9 |
 | [x]  | `D01 T01 §1`  | Canonical boot_info Field Ownership Table                                                         | none       |     5 |
 | [x]  | `D01 T01 §2`  | Generated ABI Manifest and Offset Fingerprint                                                     | none       |     5 |
 | [x]  | `D01 T01 §3`  | Full Bootloader/Kernel Mirror Drift Checker                                                       | none       |     7 |
@@ -2064,7 +2083,6 @@ The window manager, the compositor, the input system and the control library are
 | [x]  | `D06 T05 §4` | Start Menu Program Launch                 | none  |     1 |
 | [/]  | `D06 T05 §5` | Power and Settings Buttons                | none  |     2 |
 | [x]  | `D06 T06 §1` | Icon Data Model and Grid Layout           | none  |     1 |
-| [ ]  | `D06 T06 §2` | Special Folder Icons (Always Present)     | none  |     8 |
 | [/]  | `D06 T06 §3` | Dynamic Icons from Desktop Directory      | none  |     3 |
 | [/]  | `D06 T06 §4` | Icon Interaction (Select, Drag, Rename)   | none  |     4 |
 | [ ]  | `D06 T06 §5` | Shortcut (.lnk) File Support              | none  |     6 |
@@ -2224,8 +2242,6 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [ ]  | `D08 T03 §7`  | Theme-Aware Shadow Rendering                                            | none     |     7 |
 | [ ]  | `D08 T03 §8`  | Hot-Reload                                                              | none     |     6 |
 | [ ]  | `D08 T03 §9`  | Fluent Token Corpus and Win11 Personalization Contract                  | none     |    10 |
-| [ ]  | `D08 T04 §2`  | Easing Functions                                                        | none     |     9 |
-| [ ]  | `D08 T04 §3`  | Global Animation Manager                                                | none     |    12 |
 | [ ]  | `D08 T04 §4`  | Registry Controls                                                       | none     |     9 |
 | [ ]  | `D08 T04 §5`  | Window Transition Animations                                            | none     |    13 |
 | [ ]  | `D08 T04 §6`  | Spring Physics                                                          | none     |     8 |
@@ -2263,14 +2279,11 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [ ]  | `D08 T17 §30` | Take turns with the SDK's test machine                                  | none     |     7 |
 | [ ]  | `D08 T17 §31` | Build Guards of the Reference Machine                                   | none     |     4 |
 | [ ]  | `D08 T17 §32` | Section 10's open findings                                              | none     |     6 |
-| [ ]  | `D08 T08 §2`  | Window Decorations                                                      | none     |    11 |
 | [ ]  | `D08 T08 §3`  | Snap Layouts                                                            | none     |     6 |
-| [ ]  | `D08 T08 §4`  | Desktop Icons                                                           | none     |     8 |
 | [ ]  | `D08 T08 §5`  | Keyboard Shortcuts & Task Switching                                     | none     |     9 |
 | [ ]  | `D08 T08 §6`  | Alt+Tab Task Switcher                                                   | none     |     9 |
 | [ ]  | `D08 T08 §7`  | Drag and Drop                                                           | none     |     8 |
 | [ ]  | `D01 T14 §7`  | System-Wide Multi-Instance Spinner                                      | none     |     9 |
-| [ ]  | `D08 T09 §3`  | Wallpaper Engine                                                        | none     |     9 |
 | [ ]  | `D08 T09 §4`  | DPI Scaling                                                             | none     |     9 |
 | [ ]  | `D08 T09 §1`  | Context Menu Engine                                                     | none     |    11 |
 | [ ]  | `D06 T06 §7`  | Icon Right-Click Context Menu                                           | none     |     9 |
@@ -2282,30 +2295,20 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [ ]  | `D08 T09 §8`  | Quick Settings Panel                                                    | none     |    11 |
 | [ ]  | `D08 T09 §9`  | Virtual Desktops                                                        | none     |    11 |
 | [ ]  | `D08 T09 §10` | Quick Settings Pages, Pager and Edit Mode                               | none     |     6 |
-| [ ]  | `D08 T10 §1`  | Taskbar Window List                                                     | none     |    12 |
 | [x]  | `D06 T05 §3`  | Taskbar Window State Sync                                               | none     |     1 |
 | [ ]  | `D08 T10 §3`  | Aero Peek                                                               | none     |     9 |
 | [ ]  | `D08 T10 §4`  | Taskbar Progress Badges                                                 | none     |     7 |
-| [ ]  | `D08 T10 §5`  | Pinned Apps                                                             | none     |    10 |
 | [ ]  | `D08 T10 §2`  | Taskbar Button Context Menu                                             | none     |     7 |
 | [ ]  | `D08 T10 §6`  | Jump Lists                                                              | none     |     8 |
 | [ ]  | `D08 T10 §7`  | Taskbar Auto-Hide                                                       | none     |     9 |
 | [ ]  | `D08 T10 §8`  | Taskbar Customization                                                   | none     |     5 |
 | [ ]  | `D08 T10 §9`  | Taskbar on Every Display                                                | none     |     5 |
-| [ ]  | `D08 T11 §1`  | Start Menu Data Loading                                                 | none     |     9 |
-| [ ]  | `D08 T11 §2`  | Start Menu Interaction                                                  | none     |    10 |
-| [ ]  | `D08 T11 §3`  | Start Menu Search                                                       | none     |     6 |
-| [ ]  | `D08 T11 §4`  | System Tray Icons                                                       | none     |    10 |
 | [ ]  | `D08 T11 §5`  | Toast Notifications                                                     | none     |    11 |
 | [ ]  | `D08 T11 §6`  | Notification Center                                                     | none     |    11 |
 | [ ]  | `D08 T11 §7`  | Notification Settings                                                   | none     |     8 |
 | [ ]  | `D08 T11 §8`  | Search Filters, Result Actions and Options                              | none     |     5 |
 | [ ]  | `D08 T11 §9`  | Rich Toast Content and Toast Kinds                                      | none     |     6 |
 | [ ]  | `D08 T11 §10` | Notification Cards: Expand, Menu and Do Not Disturb                     | none     |     5 |
-| [ ]  | `D08 T12 §1`  | Kernel Time API                                                         | none     |    13 |
-| [ ]  | `D08 T12 §2`  | Time Formatting                                                         | none     |     6 |
-| [ ]  | `D08 T12 §5`  | Timezone Database                                                       | none     |     8 |
-| [ ]  | `D08 T12 §3`  | Taskbar Clock                                                           | none     |     9 |
 | [ ]  | `D08 T12 §4`  | Date/Time Control Panel                                                 | none     |     5 |
 | [ ]  | `D08 T12 §6`  | Monotonic Uptime Extension                                              | none     |     6 |
 | [ ]  | `D08 T13 §3`  | Build Pipeline                                                          | none     |     4 |
@@ -2420,8 +2423,6 @@ The taskbar, Start, the file manager and the settings surfaces are built from th
 | [ ]  | `D09 T08 §6`  | Registry Settings                             | none  |     7 |
 | [ ]  | `D09 T08 §7`  | Advanced Features                             | none  |     9 |
 | [ ]  | `D09 T08 §8`  | Pseudo-Console (ConPTY)                       | none  |     4 |
-| [ ]  | `D09 T09 §1`  | Core Layout                                   | none  |    12 |
-| [ ]  | `D09 T09 §2`  | Sidebar                                       | none  |     6 |
 | [ ]  | `D09 T09 §6`  | File Search                                   | none  |     8 |
 | [ ]  | `D09 T05 §5`  | File Manager Integration                      | none  |     4 |
 | [x]  | `D09 T10 §1`  | Gap Buffer                                    | none  |     1 |
@@ -2431,7 +2432,6 @@ The taskbar, Start, the file manager and the settings surfaces are built from th
 | [x]  | `D09 T10 §5`  | Editing Features                              | none  |     1 |
 | [x]  | `D09 T10 §6`  | Find & Replace                                | none  |     1 |
 | [x]  | `D09 T10 §7`  | Stretch Features                              | none  |     1 |
-| [ ]  | `D09 T09 §3`  | View Modes                                    | none  |     9 |
 | [ ]  | `D09 T11 §1`  | CPL Framework                                 | none  |     5 |
 | [ ]  | `D09 T11 §2`  | Control Panel Host App                        | none  |    10 |
 | [ ]  | `D09 T11 §3`  | Core Applets                                  | none  |    15 |

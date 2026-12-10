@@ -48,7 +48,7 @@ title: "TODO-11 -- Start Menu, System Tray & Notifications"
 | ⭐  | Order | Deliverable                                                                                   | Depends On                                                             | Status |
 | --- | :---: | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | :----: |
 | 💎  |   1   | §1 Start Menu data + Windows 11 layout -- pins grid, all apps, recommended                    | `vfs_readdir`, `icon_get`, `task_exec` (all exist)                     |  [ ]   |
-| 💎  |   2   | §2 Start Menu interaction -- toggle, launch, All apps view, power + user menus                | §1 data (must exist before wiring clicks); TODO-04 `anim_mgr`          |  [ ]   |
+| 💎  |   2   | §2 Start Menu interaction -- toggle, launch, All apps view, power + user menus                | §1 data (must exist before wiring clicks); TODO-04 §3 `anim_mgr`       |  [ ]   |
 | 💎  |   3   | §3 Search -- home page, word-start results by kind, preview header, local answers, no results | §2 (search bar is part of the open menu interaction)                   |  [ ]   |
 | 💎  |   4   | §4 System tray -- overflow chevron, system cluster → quick settings, glyphs                   | §3 (Start Menu stable); TODO-10 §1 taskbar draw loop stable            |  [ ]   |
 | ⭐  |   5   | §5 Toast notifications -- `notify_send()` queue, slide-in/out, stacking, `SYS_NOTIFY_SEND=54` | §4 (tray bell icon; DND mode from TODO-09 §7)                          |  [ ]   |
