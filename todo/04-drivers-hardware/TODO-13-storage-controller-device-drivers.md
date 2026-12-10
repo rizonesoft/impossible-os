@@ -115,6 +115,8 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
 **Design:** n/a -- driver internals, nothing drawn.
 
 - [ ] Drop the prefetch and merge buffers when `virtio_blk_take_offline` runs, so no layer holds data for an offline device.
+- [ ] A request whose device cannot be stopped keeps its memory: its header, status byte and data buffer stay the driver's until the device is known quiet (`blk_io.c`, from the TODO-33 section 5 review).
+- [ ] A shutdown or hotplug that met a stuck request (`virtio_blk_shutdown` leaves the device as it is) finishes once the request ends.
 - [ ] A driver test seam that takes a stand-in device offline and asserts a cached and an uncached read both fail, without touching the live C: device.
 - [ ] Commit: `"virtio: an offline device holds no cached data"`
 

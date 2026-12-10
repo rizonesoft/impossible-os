@@ -235,6 +235,7 @@ uint8_t virtio_test_cap_next(const uint8_t *cfg, uint8_t at, uint32_t *steps);
 uint64_t virtio_test_bar_size(uint32_t lo, uint32_t hi, int is64);
 int virtio_test_notify_at(const struct virtio_pci_dev *dev, uint16_t off, uint32_t width, uint64_t *at);
 int virtio_test_dma_stopped(uint16_t cmd, uint8_t status);
+int virtio_test_bar_is_upper(const uint32_t *lo, uint8_t bar);
 int virtio_test_bar_holds(uint64_t size, uint64_t offset, uint64_t len);
 #endif
 

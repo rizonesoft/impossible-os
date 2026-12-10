@@ -90,13 +90,24 @@ static uint64_t bar_size_of(uint32_t lo, uint32_t hi, int is64)
     return mask ? ~mask + 1u : 0;
 }
 
+/* Register `bar` is the upper half of a 64-bit BAR, not one of its own.
+ * `lo` is the six BAR registers. */
+static int bar_is_upper(const uint32_t *lo, uint8_t bar)
+{
+    uint8_t i = 0;
+
+    while (i < bar)
+        i = (uint8_t)(i + ((lo[i] & 7u) == 4u ? 2 : 1));
+    return i != bar;
+}
+
 /* The device's BAR `bar`, sized once. Memory decoding is off while the BAR
  * holds the probe value, so the device never answers at a wrong address. */
 static const struct virtio_bar *bar_probe(struct virtio_pci_dev *dev, uint8_t bus,
                                           uint8_t pci_dev, uint8_t func, uint8_t bar)
 {
     struct virtio_bar *b;
-    uint32_t lo, hi = 0, lo_mask, hi_mask = 0;
+    uint32_t regs[VIRTIO_PCI_BARS], lo, hi = 0, lo_mask, hi_mask = 0;
     uint8_t reg = (uint8_t)(PCI_BAR0 + bar * 4);
     uint16_t cmd;
     int is64;
@@ -106,9 +117,11 @@ static const struct virtio_bar *bar_probe(struct virtio_pci_dev *dev, uint8_t bu
     b = &dev->bars[bar];
     if (b->size)
         return b;
-    lo = pci_read32(bus, pci_dev, func, reg);
+    for (uint8_t i = 0; i < VIRTIO_PCI_BARS; i++)
+        regs[i] = pci_read32(bus, pci_dev, func, (uint8_t)(PCI_BAR0 + i * 4));
+    lo = regs[bar];
     is64 = ((lo >> 1) & 3u) == 2u;
-    if ((lo & 1u) || (is64 && bar + 1 >= VIRTIO_PCI_BARS)) {
+    if (bar_is_upper(regs, bar) || (lo & 1u) || (is64 && bar + 1 >= VIRTIO_PCI_BARS)) {
         klog(LOG_WARN, "virtio", "BAR%u is not a memory BAR (0x%x)", (uint64_t)bar, (uint64_t)lo);
         return (const struct virtio_bar *)0;
     }
@@ -249,6 +262,11 @@ int virtio_test_notify_at(const struct virtio_pci_dev *dev, uint16_t off, uint32
 int virtio_test_dma_stopped(uint16_t cmd, uint8_t status)
 {
     return dma_stopped(cmd, status);
+}
+
+int virtio_test_bar_is_upper(const uint32_t *lo, uint8_t bar)
+{
+    return bar_is_upper(lo, bar);
 }
 
 int virtio_test_bar_holds(uint64_t size, uint64_t offset, uint64_t len)

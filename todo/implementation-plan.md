@@ -1854,7 +1854,7 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T13 §8`  | Surprise Removal and Media Change                              | none  |     4 |
 | [ ]  | `D04 T13 §9`  | Diagnostics Report                                             | none  |     3 |
 | [ ]  | `D04 T13 §10` | Tests                                                          | none  |     3 |
-| [ ]  | `D04 T13 §11` | VirtIO-blk Offline State Is Total                              | none  |     3 |
+| [ ]  | `D04 T13 §11` | VirtIO-blk Offline State Is Total                              | none  |     5 |
 | [ ]  | `D04 T15 §4`  | RTL8188 / RTL8192 USB WiFi Driver                              | none  |     9 |
 | [ ]  | `D04 T22 §5`  | MIPI/IPU Boundary                                              | none  |     3 |
 | [ ]  | `D04 T22 §7`  | Scanner Class                                                  | none  |     3 |

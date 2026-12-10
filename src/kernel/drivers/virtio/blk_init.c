@@ -999,11 +999,11 @@ void virtio_blk_shutdown(void)
         virtio_blk_queue_exit(qi);
         prefetch_shutdown();
     } else {
-        /* A request that never ended still uses them. */
+        /* The request that never ended still uses the queues: stop the device
+         * and leave everything it can reach. A later shutdown tries again. */
         (void)virtio_pci_stop(&blk_dev, saved_pci_bus, saved_pci_dev, saved_pci_func);
-        for (int q = 0; q < VIRTIO_BLK_MAX_QUEUES; q++)
-            blk_vqs[q].desc = (struct virtq_desc *)0;
-        klog(LOG_ERROR, "virtio", "Shutdown: a request is stuck, its memory stays out of use");
+        klog(LOG_ERROR, "virtio", "Shutdown: a request is stuck, the device stays as it is");
+        return;
     }
 
     /* 4. Free MSI-X vectors (all queues + config) */
@@ -1078,6 +1078,8 @@ int virtio_blk_hotplug(uint8_t bus, uint8_t dev, uint8_t func)
 
     /* If already blk_initialized, shut down first */
     virtio_blk_shutdown();
+    if (blk_vqs[0].desc)
+        return -1;    /* a stuck request still uses the queues */
 
     /* Run full initialization */
     if (virtio_blk_init() != 0) {

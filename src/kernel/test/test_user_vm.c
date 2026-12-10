@@ -11,6 +11,7 @@
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/nt/ssdt.h"
+#include "kernel/sched/task.h"
 #include "kernel/nt/ntstatus.h"
 
 #define UVM_RW (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_NX)
@@ -23,6 +24,15 @@ static uint64_t *uvm_word(uintptr_t root, uintptr_t va)
 
     return vmm_user_leaf(root, va, &phys, &prot)
         ? (uint64_t *)mm_phys_to_hhdm(phys & ~(uintptr_t)0xFFF) : (uint64_t *)0;
+}
+
+static int uvm_fork(uintptr_t src, uintptr_t dst)
+{
+    struct vm_space *held = user_vm_hold(src);
+    int rc = user_vm_fork(held, dst);
+
+    user_vm_drop(held);
+    return rc;
 }
 
 static void test_uvm_roots_are_private(void)
@@ -123,7 +133,7 @@ static void test_uvm_fork_and_reclaim(void)
 
     if (a && b && user_vm_reserve(a, &at, 64, 1, UVM_RW) == USER_VM_OK && uvm_word(a, at)) {
         *uvm_word(a, at) = 0x77u;
-        TEST_ASSERT_EQ(user_vm_fork(a, b), USER_VM_OK, "the child gets the memory");
+        TEST_ASSERT_EQ(uvm_fork(a, b), USER_VM_OK, "the child gets the memory");
         TEST_ASSERT(uvm_word(b, at) && *uvm_word(b, at) == 0x77u, "with its contents");
         TEST_ASSERT(uvm_word(b, at) != uvm_word(a, at), "in frames of its own");
         TEST_ASSERT_EQ(user_vm_protect(a, at, 8, 0, &old), USER_VM_OK, "some pages lose all access");
@@ -205,7 +215,7 @@ static void test_uvm_many_allocations(void)
         first = i ? first : at;
     }
     TEST_ASSERT_EQ(bad, 0u, "600 allocations, one after another");
-    TEST_ASSERT_EQ(user_vm_fork(r, f), USER_VM_OK, "a fork takes them all");
+    TEST_ASSERT_EQ(uvm_fork(r, f), USER_VM_OK, "a fork takes them all");
     TEST_ASSERT_EQ(user_vm_query(f, first + 599 * USER_VM_GRANULE, &info), USER_VM_OK, "query");
     TEST_ASSERT_EQ(info.reserved, 1, "the last one too");
     for (i = 0; i < 600; i += 2) {
@@ -223,6 +233,92 @@ out:
         vmm_destroy_user_pml4(r);
     if (f)
         vmm_destroy_user_pml4(f);
+}
+
+/* With the list at its longest, what adds nothing to it can still be freed. */
+static void test_uvm_full(void)
+{
+    uintptr_t r = vmm_create_user_pml4(), at = 0, first = 0;
+    uint64_t pages, n = 0, i;
+    int rc = USER_VM_OK;
+
+    if (!r) {
+        TEST_SKIP("no memory for a root");
+        return;
+    }
+    while (n < 5000u && user_vm_reserve(r, &at, 16, 0, 0) == USER_VM_OK) {
+        first = first ? first : at;
+        at = 0;
+        n++;
+    }
+    TEST_ASSERT_EQ(n, 5000ULL, "5000 allocations");
+    for (i = 0; i < n && rc == USER_VM_OK; i++) {
+        pages = 1;
+        rc = user_vm_release(r, first + i * USER_VM_GRANULE + 8 * VMM_PAGE_SIZE, &pages);
+    }
+    TEST_ASSERT_EQ(rc, USER_VM_NOMEM, "holes in their middles fill the list");
+    pages = 16;
+    TEST_ASSERT_EQ(user_vm_release(r, first + (n - 1) * USER_VM_GRANULE, &pages), USER_VM_OK,
+                   "a whole one still goes by its size");
+    vmm_destroy_user_pml4(r);
+}
+
+#define UVM_CHURN_PAGES 600u
+#define UVM_CHURN_AT    (USER_VM_BASE + 0x1000000ULL)
+static volatile uint32_t s_uvm_churn_stop;
+static uint32_t s_uvm_churned;
+
+static void uvm_churn(void *arg)
+{
+    uintptr_t root = (uintptr_t)arg;
+
+    while (!s_uvm_churn_stop) {
+        uintptr_t at = UVM_CHURN_AT;
+        uint64_t pages = 0;
+
+        if (user_vm_reserve(root, &at, UVM_CHURN_PAGES, 1, UVM_RW) == USER_VM_OK &&
+            user_vm_release(root, at, &pages) == USER_VM_OK)
+            __atomic_fetch_add(&s_uvm_churned, 1u, __ATOMIC_RELAXED);
+        yield();
+    }
+    thread_exit(0);
+}
+
+/* A fork sees a sibling's allocation whole or not at all. */
+static void test_uvm_fork_is_one_moment(void)
+{
+    uintptr_t r = vmm_create_user_pml4(), keep = UVM_CHURN_AT + 0x1000000ULL;
+    struct user_vm_info info;
+    uint32_t i, torn = 0;
+    int tid;
+
+    if (!r || user_vm_reserve(r, &keep, 1, 0, 0) != USER_VM_OK) {
+        TEST_SKIP("no memory for a root");
+        goto out;
+    }
+    s_uvm_churn_stop = 0;
+    s_uvm_churned = 0;
+    tid = kthread_create(uvm_churn, (void *)r, 0);
+    TEST_ASSERT(tid >= 0, "a sibling thread");
+    for (i = 0; i < 40u && tid >= 0; i++) {
+        uintptr_t f = vmm_create_user_pml4();
+
+        yield();
+        if (!f)
+            break;
+        if (uvm_fork(r, f) != USER_VM_OK || user_vm_query(f, UVM_CHURN_AT, &info) != USER_VM_OK ||
+            (info.reserved && (!info.committed || info.pages != UVM_CHURN_PAGES)))
+            torn++;
+        vmm_destroy_user_pml4(f);
+    }
+    s_uvm_churn_stop = 1;
+    if (tid >= 0)
+        thread_join((uint32_t)tid);
+    TEST_ASSERT_EQ(torn, 0u, "never part of one");
+    TEST_ASSERT(s_uvm_churned != 0, "while it allocated");
+out:
+    if (r)
+        vmm_destroy_user_pml4(r);
 }
 
 /* The system-call surface refuses what it cannot do instead of doing half. */
@@ -256,6 +352,8 @@ void test_register_user_vm(void)
     test_suite_register_cat("UserVm: fork copies, destroy reclaims", test_uvm_fork_and_reclaim, TEST_CAT_MM);
     test_suite_register_cat("UserVm: placement", test_uvm_placement, TEST_CAT_MM);
     test_suite_register_cat("UserVm: many allocations", test_uvm_many_allocations, TEST_CAT_MM);
+    test_suite_register_cat("UserVm: the range filled", test_uvm_full, TEST_CAT_MM);
+    test_suite_register_cat("UserVm: a fork is one moment", test_uvm_fork_is_one_moment, TEST_CAT_MM);
     test_suite_register_cat("UserVm: system calls refuse", test_uvm_syscall_refusals, TEST_CAT_MM);
 }
 

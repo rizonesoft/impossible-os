@@ -58,9 +58,15 @@ struct user_vm_info {
 };
 int user_vm_query(uintptr_t root, uintptr_t va, struct user_vm_info *out);
 
-/* Copy every allocation of `src` into the fresh root `dst` (fork). Takes no
- * mutex, so it never yields. On failure the caller destroys `dst`. */
-int user_vm_fork(uintptr_t src, uintptr_t dst);
+/* Keep root's memory as it is until user_vm_drop(): its mutex, taken. NULL for
+ * a root that has none. A fork holds its own from before it owns anything,
+ * since this may yield. */
+struct vm_space;
+struct vm_space *user_vm_hold(uintptr_t root);
+void user_vm_drop(struct vm_space *s);
+/* Copy every allocation of the held `from` into the fresh root `dst`. Does not
+ * yield. On failure the caller destroys `dst`. */
+int user_vm_fork(const struct vm_space *from, uintptr_t dst);
 /* Release everything (exec replaces the process image). USER_VM_STALE: a CPU
  * may still reach the old memory, so the process must not go on. */
 int user_vm_release_all(uintptr_t root);

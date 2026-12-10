@@ -878,6 +878,16 @@ static void test_virtio_untrusted_layout(void)
     TEST_ASSERT_EQ(virtio_test_bar_size(0x0000000Cu, 0, 1), 0ULL, "a 64-bit BAR that is not there");
     TEST_ASSERT_EQ(virtio_test_bar_size(0, 0xFFFFFFFFu, 0), 0ULL, "a BAR that is not there");
 
+    {
+        /* A 64-bit BAR in registers 0 and 1, whose upper half looks like a
+         * 32-bit BAR, then a 32-bit one. */
+        static const uint32_t regs[6] = { 0xE000000Cu, 0x00001000u, 0xD0000000u, 0, 0, 0 };
+
+        TEST_ASSERT_EQ(virtio_test_bar_is_upper(regs, 0), 0, "a 64-bit BAR starts at its own register");
+        TEST_ASSERT_EQ(virtio_test_bar_is_upper(regs, 1), 1, "its upper half is not a BAR");
+        TEST_ASSERT_EQ(virtio_test_bar_is_upper(regs, 2), 0, "the one after is");
+    }
+
     TEST_ASSERT_EQ(virtio_test_bar_holds(0x4000, 0x3FF0, 16), 1, "a block ending with its BAR");
     TEST_ASSERT_EQ(virtio_test_bar_holds(0x4000, 0x3FF0, 17), 0, "one byte more is outside");
     TEST_ASSERT_EQ(virtio_test_bar_holds(0x4000, 0x4000, 1), 0, "a block after its BAR");

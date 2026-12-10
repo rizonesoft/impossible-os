@@ -2855,6 +2855,7 @@ struct phys_view {
 
 static struct phys_view *s_phys_views[PHYS_VIEW_BUCKETS];
 static struct phys_view *s_phys_view_room;    /* records not handed out yet */
+static struct phys_view *s_phys_view_spare;   /* handed out and given back */
 static uint32_t s_phys_view_left;
 static spinlock_t s_phys_view_lock = SPINLOCK_INIT;
 
@@ -2881,12 +2882,15 @@ static struct phys_view *phys_view_record(void)
 
     for (;;) {
         spin_lock_irqsave(&s_phys_view_lock, &rflags);
-        if (s_phys_view_left == 0 && frame) {
+        if (s_phys_view_left == 0 && !s_phys_view_spare && frame) {
             s_phys_view_room = (struct phys_view *)mm_phys_to_hhdm(frame);
             s_phys_view_left = PHYS_VIEWS_PER_FRAME;
             frame = 0;
         }
-        if (s_phys_view_left != 0) {
+        if (s_phys_view_spare) {
+            v = s_phys_view_spare;
+            s_phys_view_spare = v->next;
+        } else if (s_phys_view_left != 0) {
             v = s_phys_view_room++;
             s_phys_view_left--;
         }
@@ -2904,7 +2908,7 @@ static void *phys_view(uint64_t phys, uint64_t len, uint64_t writable)
     uint64_t base = phys & ~0xFFFULL, end, rflags;
     uint32_t bits = cpuid_get()->phys_addr_bits;
     struct phys_view *v;
-    void *va, *mine;
+    void *va = (void *)0, *mine;
 
     if (len == 0 || len > 0x10000000ULL || phys > ~0ULL - len - 0xFFFULL || !kernel_pml4)
         return (void *)0;
@@ -2918,17 +2922,23 @@ static void *phys_view(uint64_t phys, uint64_t len, uint64_t writable)
     if (va)
         return (void *)((uintptr_t)va + (uintptr_t)(phys - base));
 
+    /* The record first: an address the MMIO window gave is not given back. */
+    v = phys_view_record();
+    if (!v)
+        return (void *)0;
+
     /* Cacheable: the MTRRs give the page its real type, as they did through
      * the identity map. Mapped outside the lock; of two CPUs asking for one
      * extent at once, the second gives its mapping up. */
     mine = mmio_map_range(base, (uint32_t)(end - base),
                           VMM_FLAG_PRESENT | VMM_FLAG_NX | (writable ? VMM_FLAG_WRITABLE : 0u));
-    if (!mine)
-        return (void *)0;
-    v = phys_view_record();
     spin_lock_irqsave(&s_phys_view_lock, &rflags);
-    va = phys_view_find_locked(base, end, writable);
-    if (!va && v) {
+    if (mine)
+        va = phys_view_find_locked(base, end, writable);
+    if (va || !mine) {
+        v->next = s_phys_view_spare;
+        s_phys_view_spare = v;
+    } else {
         struct phys_view **head = phys_view_bucket(base);
 
         v->next = *head;
@@ -2940,7 +2950,7 @@ static void *phys_view(uint64_t phys, uint64_t len, uint64_t writable)
         va = mine;
     }
     spin_unlock_irqrestore(&s_phys_view_lock, rflags);
-    if (va != mine)
+    if (mine && va != mine)
         vmm_unmap_mmio(mine, (uint32_t)(end - base));
     return va ? (void *)((uintptr_t)va + (uintptr_t)(phys - base)) : (void *)0;
 }

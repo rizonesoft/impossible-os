@@ -2719,7 +2719,7 @@ uint32_t task_utest_capture_fork_pending_count(uint32_t owner_pid,
 #define TASK_UTEST_FORK_DONE(p, reg)   ((void)(p), (void)(reg))
 #endif
 
-int task_fork(struct interrupt_frame *frame)
+static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *memory)
 {
     uint32_t child_pid;
     uint8_t *kstack, *ustack;
@@ -3026,7 +3026,7 @@ int task_fork(struct interrupt_frame *frame)
                                               img_mod.size_of_image);
             if (grant_rc == 0)
                 grant_rc = fork_image_map(image_frames, user_cr3, USER_ELF_BASE, USER_IMAGE_PAGES);
-            if (grant_rc == 0 && user_vm_fork(tasks[parent_pid_val].cr3, user_cr3) != USER_VM_OK)
+            if (grant_rc == 0 && user_vm_fork(memory, user_cr3) != USER_VM_OK)
                 grant_rc = -1;
             if (grant_rc != 0 ||
                 (tasks[current_task].cr3 &&
@@ -3246,6 +3246,17 @@ int task_fork(struct interrupt_frame *frame)
 
     /* Parent gets child_pid as return value */
     return (int)child_pid;
+}
+
+/* The parent's memory is held first: the child gets it as it was at one
+ * moment, and nothing after may yield (the child's slot is not published). */
+int task_fork(struct interrupt_frame *frame)
+{
+    struct vm_space *memory = user_vm_hold(tasks[current_task].cr3);
+    int pid = task_fork_held(frame, memory);
+
+    user_vm_drop(memory);
+    return pid;
 }
 
 /* ---- PEB / RTL_USER_PROCESS_PARAMETERS allocation ----------------------- */
