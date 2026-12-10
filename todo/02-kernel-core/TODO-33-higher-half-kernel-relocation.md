@@ -1582,7 +1582,7 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
 
 Section 5 takes the low identity map away, so `NtAllocateVirtualMemory` can no longer hand out pages every process shares. Each process gets private pages from its own list of regions (`src/kernel/mm/user_vm.c`), and the four NT memory calls (`src/kernel/nt/nt_memory.c`) use it. It is reviewed here, ahead of section 5, so that the teardown's own review ends (operator, 2026-12-10).
 
-> **Scope:** private frames, correct protection, one lock for each process, one region list. Top-down placement, address bounds and original-protection queries belong to the NT virtual memory sections. -> XREF: `D03 T01 §3`. The calls themselves shipped in `D02 T12 §9`; this replaces the shared pages behind them.
+> **Scope:** private frames, correct protection, one lock for each process, one region list. Top-down placement, address bounds and original-protection queries belong to the NT virtual memory sections, and copy-on-write to the fork section. -> XREF: `D03 T01 §3`, `D03 T05 §1`. The calls themselves shipped in `D02 T12 §9`; this replaces the shared pages behind them.
 
 - [x] Private frames in the caller's own root; reserve and commit kept apart, each all or nothing
 - [x] One mutex for each process over its region list and leaves; a fork copies under it
@@ -1591,6 +1591,7 @@ Section 5 takes the low identity map away, so `NtAllocateVirtualMemory` can no l
   - Fixed: an unconfirmed release restores every page (`test_uvm_lifecycle`).
   - P1, plan pass at `c759468c6`, `src/kernel/mm/user_vm.c:461-470`
   - Recommendation: Retain each leaf's original protection during retirement and restore its mapping to the same retained frame on timeout before unlocking. Add a regression that writes a sentinel, injects a release shootdown failure, then verifies the original protection and sentinel in both the parent and a subsequent fork.
+- [x] An NT memory call fails before it changes anything, names only its own process, and refuses cache modifiers
 - [x] Commit: `"mm: a process's memory is its own"`
 
 **Test checkpoint:** two roots hold different contents at one address; a fork, a failed commit and an unconfirmed release each leave the region list and the pages consistent; no frame is lost. Test on: QEMU KVM + TCG, the boot matrix.

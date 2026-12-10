@@ -172,7 +172,22 @@ static void test_uvm_fork_and_reclaim(void)
     uintptr_t a = vmm_create_user_pml4(), b = vmm_create_user_pml4(), at = 0;
 
     if (a && b && user_vm_reserve(a, &at, 64, 1, UVM_RW) == USER_VM_OK && uvm_word(a, at)) {
+        uint32_t taken = 0;
+        uintptr_t c;
+
         *uvm_word(a, at) = 0x77u;
+        /* A fork that runs out half way: the child's teardown frees it all. */
+        pmm_test_track_begin();
+        c = vmm_create_user_pml4();
+        user_vm_test_fail_after(10);
+        TEST_ASSERT(c && uvm_fork(a, c) == USER_VM_NOMEM, "no frame for a child's page");
+        user_vm_test_fail_after(0);
+        if (c)
+            vmm_destroy_user_pml4(c);
+        TEST_ASSERT_EQ(pmm_test_track_end(&taken), 1, "so every frame it took goes back");
+        TEST_ASSERT(taken >= 9u, "and it took some");
+        TEST_ASSERT_EQ(*uvm_word(a, at), 0x77ULL, "the parent has its own still");
+
         TEST_ASSERT_EQ(uvm_fork(a, b), USER_VM_OK, "the child gets the memory");
         TEST_ASSERT(uvm_word(b, at) && *uvm_word(b, at) == 0x77u, "with its contents");
         TEST_ASSERT(uvm_word(b, at) != uvm_word(a, at), "in frames of its own");
@@ -398,6 +413,8 @@ static void test_uvm_syscall_refusals(void)
     ssdt_dispatch(0x0050u, (uint64_t)-1, (uint64_t)(uintptr_t)&base, 0, (uint64_t)(uintptr_t)&size, (type), (prot))
     TEST_ASSERT_EQ(UVM_ALLOC(0x3000u, 0x05u), STATUS_INVALID_PAGE_PROTECTION, "two protections at once");
     TEST_ASSERT_EQ(UVM_ALLOC(0x3000u, 0x104u), STATUS_INVALID_PAGE_PROTECTION, "a guard page is not offered");
+    TEST_ASSERT_EQ(UVM_ALLOC(0x3000u, 0x204u), STATUS_INVALID_PAGE_PROTECTION, "nor uncached memory");
+    TEST_ASSERT_EQ(UVM_ALLOC(0x3000u, 0x401u), STATUS_INVALID_PAGE_PROTECTION, "nor write-combined");
     TEST_ASSERT_EQ(UVM_ALLOC(0x0u, 0x04u), STATUS_INVALID_PARAMETER, "neither reserve nor commit");
     TEST_ASSERT_EQ(UVM_ALLOC(0x40003000u, 0x04u), STATUS_INVALID_PARAMETER, "an unknown allocation type");
     size = 0;
@@ -408,6 +425,9 @@ static void test_uvm_syscall_refusals(void)
     base = 0;
     TEST_ASSERT_EQ(ssdt_dispatch(0x0050u, 0x7FFFu, (uint64_t)(uintptr_t)&base, 0, (uint64_t)(uintptr_t)&size,
                                  0x3000u, 0x04u), STATUS_NOT_SUPPORTED, "another process's memory");
+    TEST_ASSERT_EQ(ssdt_dispatch(0x0050u, task_current()->pid, (uint64_t)(uintptr_t)&base, 0,
+                                 (uint64_t)(uintptr_t)&size, 0x3000u, 0x04u), STATUS_NOT_SUPPORTED,
+                   "nor is a process id a handle");
     TEST_ASSERT_EQ(ssdt_dispatch(0x0051u, (uint64_t)-1, (uint64_t)(uintptr_t)&base, (uint64_t)(uintptr_t)&size,
                                  0xC000u, 0, 0), STATUS_INVALID_PARAMETER, "release and decommit at once");
 #undef UVM_ALLOC

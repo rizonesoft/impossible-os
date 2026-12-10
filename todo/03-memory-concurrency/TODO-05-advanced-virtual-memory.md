@@ -75,6 +75,8 @@ title: "TODO-05 -- Advanced Virtual Memory"
 - [ ] On write page fault (`PFEC.W=1`) to a read-only page with `ref_count > 1`: allocate new frame, copy contents, install in faulting process, decrement old frame refcount; if `ref_count` reaches 1 re-mark old frame writable in the surviving process
 - [ ] If `ref_count == 1` at write fault time (no other sharer): simply re-mark writable -- no copy needed
 - [ ] Add `SYS_FORK` syscall alias (POSIX number 57); kernel returns child PID to parent, 0 to child
+- [ ] A process's private memory is shared at `fork()` too: `user_vm_fork()` (`src/kernel/mm/user_vm.c`) copies every committed page with interrupts off
+  - -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §23`
 - [ ] `exit()` / `task_destroy()`: walk page tables, decrement refcounts, free frames only when `ref_count == 0`
 - [ ] Boot test: `fork()` a process, parent and child write different pages -- verify no data mixing and no double-free
 - [ ] Commit: `"mm: COW fork() -- page-table duplication + write-fault copy, SYS_FORK"`

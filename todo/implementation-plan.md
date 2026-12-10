@@ -444,7 +444,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T33 §23` | Private Process Memory and Its NT Calls                                                           | none       |     7 |
+| [/]  | `D02 T33 §23` | Private Process Memory and Its NT Calls                                                           | none       |     8 |
 | [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                                               | none       |    44 |
 | [ ]  | `D02 T33 §22` | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff                             | none       |    15 |
 | [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |     9 |
@@ -1577,7 +1577,7 @@ Memory protection, the allocators, paging and reclaim, the scheduler, SMP and th
 | [ ]  | `D03 T04 §4`  | Lazy File-Backed Pager + Soft/Hard Fault Resolution                                | none  |     8 |
 | [ ]  | `D03 T04 §5`  | Replacement Policy + Refault Tracking                                              | none  |     8 |
 | [ ]  | `D03 T04 §6`  | Control Surface + Observability Handoff                                            | none  |     7 |
-| [ ]  | `D03 T05 §1`  | COW `fork()`                                                                       | none  |     8 |
+| [ ]  | `D03 T05 §1`  | COW `fork()`                                                                       | none  |     9 |
 | [ ]  | `D03 T05 §2`  | Huge Pages (2 MiB)                                                                 | none  |     7 |
 | [ ]  | `D03 T05 §3`  | 1 GiB Pages (Kernel MMIO)                                                          | none  |     6 |
 | [ ]  | `D03 T05 §4`  | `madvise` / `MEM_RESET` Hints                                                      | none  |     8 |

@@ -21,16 +21,15 @@
 
 /* ---- Helper: convert PAGE_* protection to VMM flags ---------------------
  * Returns 0 and *flags (0 for PAGE_NOACCESS), or -1 for a protection private
- * memory cannot have: none or several base values, copy-on-write, or
- * PAGE_GUARD (no guard pages yet). NOCACHE and WRITECOMBINE are accepted and
- * have no effect: the frame's direct-map alias is write-back, and one frame
- * must not have two memory types. */
+ * memory cannot have: none or several base values, copy-on-write, PAGE_GUARD
+ * (no guard pages yet), or NOCACHE and WRITECOMBINE: the frame's direct-map
+ * alias is write-back, and one frame must not have two memory types. */
 static int page_protect_to_vmm(uint32_t protect, uint64_t *flags)
 {
-    switch (protect & ~(uint32_t)(PAGE_NOCACHE | PAGE_WRITECOMBINE)) {
+    switch (protect) {
     case PAGE_NOACCESS:
         *flags = 0;
-        return protect == PAGE_NOACCESS ? 0 : -1;
+        return 0;
     case PAGE_READONLY:
         *flags = VMM_FLAG_PRESENT | VMM_FLAG_NX;
         return 0;
@@ -95,10 +94,19 @@ static NTSTATUS nt_vm_root(uint64_t handle, uintptr_t *root)
     const struct task *t = task_current();
     HANDLE h = (HANDLE)handle;
 
-    if (h != CURRENT_PROCESS && h != 0 && h != -1 && (!t || (uint32_t)h != t->pid))
+    if (h != CURRENT_PROCESS && h != -1)
         return STATUS_NOT_SUPPORTED;
     *root = t ? t->cr3 : 0;
     return STATUS_SUCCESS;
+}
+
+/* A value the call will also write: read, and written back as it is, so that
+ * one that cannot be written fails the call before anything has changed. */
+static NTSTATUS nt_vm_get_inout(void *val, void *ptr, uint64_t n)
+{
+    NTSTATUS st = nt_vm_get(val, ptr, n);
+
+    return NT_SUCCESS(st) ? nt_vm_put(ptr, val, n) : st;
 }
 
 /* The caller's in/out base and size. */
@@ -108,18 +116,20 @@ static NTSTATUS nt_vm_get_range(uint64_t base_ptr, uint64_t size_ptr, uint64_t *
 
     if (!base_ptr || !size_ptr)
         return STATUS_INVALID_PARAMETER;
-    st = nt_vm_get(base, (const void *)base_ptr, sizeof(*base));
+    st = nt_vm_get_inout(base, (void *)base_ptr, sizeof(*base));
     if (!NT_SUCCESS(st))
         return st;
-    return nt_vm_get(size, (const void *)size_ptr, sizeof(*size));
+    return nt_vm_get_inout(size, (void *)size_ptr, sizeof(*size));
 }
 
-static NTSTATUS nt_vm_put_range(uint64_t base_ptr, uint64_t size_ptr, uint64_t base, uint64_t pages)
+/* Report a change that is made. As on Windows, the call has succeeded even if
+ * this now fails, as when the caller freed the very page the values are in. */
+static void nt_vm_put_range(uint64_t base_ptr, uint64_t size_ptr, uint64_t base, uint64_t pages)
 {
     uint64_t size = pages * VMM_PAGE_SIZE;
-    NTSTATUS st = nt_vm_put((void *)base_ptr, &base, sizeof(base));
 
-    return NT_SUCCESS(st) ? nt_vm_put((void *)size_ptr, &size, sizeof(size)) : st;
+    (void)nt_vm_put((void *)base_ptr, &base, sizeof(base));
+    (void)nt_vm_put((void *)size_ptr, &size, sizeof(size));
 }
 
 /* The whole pages [base, base + size) touches, its start rounded down to
@@ -177,9 +187,8 @@ static NTSTATUS NtAllocateVirtualMemory_handler(uint64_t a1, uint64_t a2,
         return STATUS_CONFLICTING_ADDRESSES;    /* commit of what was never reserved */
     if (rc != USER_VM_OK)
         return nt_vm_status(rc);
-    /* As on Windows, the memory stays when this fails: by now another thread
-     * may have released it and reserved its own there. */
-    return nt_vm_put_range(a2, a4, at, pages);
+    nt_vm_put_range(a2, a4, at, pages);
+    return STATUS_SUCCESS;
 }
 
 /* ---- NtFreeVirtualMemory (0x0051) ---------------------------------------
@@ -217,7 +226,9 @@ static NTSTATUS NtFreeVirtualMemory_handler(uint64_t a1, uint64_t a2,
     }
     rc = type == MEM_RELEASE ? user_vm_release(root, start, &pages)
                              : user_vm_decommit(root, start, pages);
-    return rc == USER_VM_OK ? nt_vm_put_range(a2, a3, start, pages) : nt_vm_status(rc);
+    if (rc == USER_VM_OK)
+        nt_vm_put_range(a2, a3, start, pages);
+    return nt_vm_status(rc);
 }
 
 /* ---- NtProtectVirtualMemory (0x0052) ------------------------------------
@@ -248,16 +259,19 @@ static NTSTATUS NtProtectVirtualMemory_handler(uint64_t a1, uint64_t a2,
     st = nt_vm_pages(base, size, VMM_PAGE_SIZE, &start, &pages);
     if (!NT_SUCCESS(st))
         return st;
+    if (a5) {
+        st = nt_vm_get_inout(&old_page, (void *)a5, sizeof(old_page));
+        if (!NT_SUCCESS(st))
+            return st;
+    }
     rc = user_vm_protect(root, start, pages, prot, &old);
     if (rc != USER_VM_OK)
         return nt_vm_status(rc);
     old_page = vmm_to_page_protect(old);
-    if (a5) {
-        st = nt_vm_put((void *)a5, &old_page, sizeof(old_page));
-        if (!NT_SUCCESS(st))
-            return st;
-    }
-    return nt_vm_put_range(a2, a3, start, pages);
+    if (a5)
+        (void)nt_vm_put((void *)a5, &old_page, sizeof(old_page));
+    nt_vm_put_range(a2, a3, start, pages);
+    return STATUS_SUCCESS;
 }
 
 /* ---- NtQueryVirtualMemory (0x0053) --------------------------------------
