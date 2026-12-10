@@ -1891,7 +1891,6 @@ uintptr_t vmm_create_user_pml4(void)
         spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
     }
 
-    user_vm_root_gone(pml4_phys);
     return pml4_phys;
 }
 
@@ -2630,6 +2629,7 @@ void vmm_destroy_user_pml4(uintptr_t pml4_phys)
     /* Revoke any PE image authorization for this CR3 BEFORE freeing the PML4
      * frame so a recycled PML4 physical address never inherits old grants. */
     pe_revoke_cr3(pml4_phys);
+    user_vm_root_gone(pml4_phys);
 
     /* Unregister from the live user-PML4 list BEFORE freeing its tables so
      * vmm_reclaim_empty_tables() never walks a freed root. */

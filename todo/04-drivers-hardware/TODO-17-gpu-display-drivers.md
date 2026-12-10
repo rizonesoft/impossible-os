@@ -94,7 +94,7 @@ Wrap the existing VBE/GOP linear framebuffer in a `display_device_t` at lowest p
 
 ## 3. Bochs/BGA Display Module
 
-Extract the existing VBE DISPI register code from `framebuffer.c` into a standalone loadable module. Add Y_OFFSET double-buffering page flip. Register as a `display_device_t` backend.
+Write the VBE DISPI driver as a standalone loadable module. Add Y_OFFSET double-buffering page flip. Register as a `display_device_t` backend.
 
 **Files:** `src/modules/bochs_display/bochs_display.c` (new), `include/kernel/drivers/bochs_display.h` (new), `src/kernel/drivers/framebuffer.c` (prune VBE DISPI code after extraction)
 
@@ -102,7 +102,8 @@ Extract the existing VBE DISPI register code from `framebuffer.c` into a standal
 > VBE DISPI I/O ports: `VBE_DISPI_IOPORT_INDEX = 0x01CE`, `VBE_DISPI_IOPORT_DATA = 0x01CF`. Registers: `XRES (1)`, `YRES (2)`, `BPP (3)`, `ENABLE (4)`, `BANK (5)`, `VIRT_WIDTH (6)`, `VIRT_HEIGHT (7)`, `X_OFFSET (8)`, `Y_OFFSET (9)`. QEMU device ID: `{ 0x1234, 0x1111 }` (Bochs/stdvga); `{ 0x1B36, 0x0100 }` is QXL (§9).
 
 - [ ] PCI match: `{ 0x1234, 0x1111 }` (Bochs/QEMU stdvga) only; `{ 0x1B36, 0x0100 }` is QXL and belongs to §9
-- [ ] Write `vbe_set_mode(w, h, bpp)` (new; `framebuffer.c` has no mode-set, only the ID probe and page flip): write `XRES`, `YRES`, `BPP`, `ENABLE=1`; map LFB from BAR0
+- [ ] Write `vbe_set_mode(w, h, bpp)` (new; `framebuffer.c` has no mode-set): write `XRES`, `YRES`, `BPP`, `ENABLE=1`; map LFB from BAR0
+- [ ] Flip only on the adapter whose BAR0 is the GOP surface, holding two of them; the kernel's unchecked flip was removed with the identity map (2026-12-10)
 - [ ] `VIRT_HEIGHT = h * 2`: allocate double-height virtual framebuffer (two page buffers stacked vertically)
 - [ ] `display_page_flip(back_page)`: write `Y_OFFSET = h` (display second half) or `Y_OFFSET = 0` (display first half); compositor alternates pages for tear-free updates
 - [ ] `display_flush_rect(x,y,w,h)`: for non-page-flip path (single buffer), no-op (pixels are already in LFB); update `dirty_rect` for callers that want it

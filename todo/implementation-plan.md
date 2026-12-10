@@ -911,7 +911,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D01 T26 §9`  | Resume Tests                                                                                      | none       |     8 |
 | [x]  | `D01 T27 §1`  | UEFI Multi-OS Detection and Chainload Entries                                                     | none       |     7 |
 | [x]  | `D01 T27 §2`  | Firmware Update Advisor (read-only LVFS-style)                                                    | none       |     9 |
-| [ ]  | `D01 T27 §3`  | UEFI Memory Attributes (W^X)                                                                      | none       |     7 |
+| [ ]  | `D01 T27 §3`  | UEFI Memory Attributes (W^X)                                                                      | none       |     8 |
 | [x]  | `D01 T27 §4`  | Multi-GPU GOP Handle Enumeration                                                                  | none       |     5 |
 | [x]  | `D01 T27 §5`  | Secure Boot Enforcement Policy                                                                    | none       |     6 |
 | [x]  | `D01 T27 §6`  | SMBIOS Extended Type Parsing                                                                      | none       |     5 |
@@ -1532,8 +1532,8 @@ Memory protection, the allocators, paging and reclaim, the scheduler, SMP and th
 | :--: | ------------- | ---------------------------------------------------------------------------------- | ----- | ----: |
 | [ ]  | `D03 T01 §1`  | `mprotect` / `NtProtectVirtualMemory`                                              | none  |    11 |
 | [ ]  | `D03 T01 §2`  | W^X Enforcement                                                                    | none  |     5 |
-| [ ]  | `D03 T01 §3`  | Demand Paging -- MEM_RESERVE / MEM_COMMIT                                          | none  |     9 |
-| [ ]  | `D03 T01 §4`  | `NtQueryVirtualMemory`                                                             | none  |     6 |
+| [ ]  | `D03 T01 §3`  | Demand Paging -- MEM_RESERVE / MEM_COMMIT                                          | none  |    10 |
+| [ ]  | `D03 T01 §4`  | `NtQueryVirtualMemory`                                                             | none  |     7 |
 | [ ]  | `D03 T01 §5`  | `VirtualAlloc` / `VirtualFree` / `VirtualProtect` Win32 Wrappers                   | none  |     7 |
 | [ ]  | `D03 T01 §6`  | kmalloc Size Audit                                                                 | none  |     8 |
 | [ ]  | `D03 T01 §7`  | Build-Time kmalloc Lint                                                            | none  |     4 |
@@ -1776,7 +1776,7 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T16 §10` | `btctl` Shell Command                                          | none  |    11 |
 | [ ]  | `D04 T17 §1`  | `display_device_t` Vtable + Compositor Hook                    | none  |     7 |
 | [ ]  | `D04 T17 §2`  | VBE/GOP Fallback Display Device                                | none  |     5 |
-| [ ]  | `D04 T17 §3`  | Bochs/BGA Display Module                                       | none  |     7 |
+| [ ]  | `D04 T17 §3`  | Bochs/BGA Display Module                                       | none  |     8 |
 | [ ]  | `D04 T17 §4`  | VirtIO-GPU Display Module                                      | none  |    10 |
 | [ ]  | `D04 T17 §5`  | VMSVGA 2D Display Module                                       | none  |    13 |
 | [ ]  | `D04 T17 §6`  | Multi-Head Support                                             | none  |    10 |

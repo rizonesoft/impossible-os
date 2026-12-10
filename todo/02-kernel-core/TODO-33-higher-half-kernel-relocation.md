@@ -561,7 +561,7 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
   - Fixed: both are bounded and checked against the sized BAR; `test_virtio_untrusted_layout`.
 - [x] Runtime read-only and guard pages stayed writable
   - P1, round and performance passes at `2f29b427d`
-  - Fixed: `uefi_mat_leaf_change()` enforces every class, runtime MMIO is strong uncached, and the test walks every page.
+  - Fixed: `uefi_mat_leaf_change()` enforces data and code; guard pages are filed in the UEFI memory attributes section.
 - [x] Firmware tables above 4 GiB lost their fallback
   - P2, round and performance passes at `2f29b427d`
   - Fixed: a proven extent is mapped on demand (`FW_VIEW_MAPPED`).
@@ -570,7 +570,7 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
   - Fixed: it grows by frames and takes its slot before it maps.
 - [x] Phase 0 mapped a second framebuffer page
   - P2, round and performance passes at `2f29b427d`
-  - Fixed: only an adapter that flips maps it, when its memory holds it.
+  - Fixed: one surface is mapped; page flipping is removed and belongs to the Bochs display module section.
 - [x] Teardown test, KUSD frame leak, event-log lookups
   - P3, round and performance passes at `2f29b427d`
   - Fixed: fixed.
@@ -579,16 +579,16 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
   - Fixed: `vmm_user_range_ok()` gates `ProbeForRead` and `copy_*_user`, and a process root maps nothing past the image; `test_hh_user_copies_need_a_user_page`.
 - [x] A reserve with commit was visible half done
   - P1, round and performance passes at `d0c78b8fa`
-  - Fixed: the frames come first, then one lock hold finds, checks and publishes; `test_uvm_placement`.
+  - Fixed: one hold of the process's lock finds, checks and publishes; `test_uvm_placement`.
 - [x] Exec went on after a release no CPU confirmed
   - P1, round and performance passes at `d0c78b8fa`
   - Fixed: `user_vm_release_all()` reports it, exec ends the process, and the frames are never freed.
 - [x] The memory attributes table could guard a runtime service
   - P1, round and performance passes at `d0c78b8fa`
-  - Fixed: each service is checked against the firmware root after enforcement and switched off when it cannot run there.
+  - Fixed: guard entries are not enforced (as before this section).
 - [x] Page flipping trusted another adapter's memory size
   - P1, round and performance passes at `d0c78b8fa`
-  - Fixed: it needs the Bochs adapter whose BAR is the surface; only the second page is mapped. `test_bare_metal.c`.
+  - Fixed: page flipping is removed.
 - [x] Block shutdown freed rings a device could still write
   - P1, round and performance passes at `d0c78b8fa`
   - Fixed: shutdown holds the gate, flushes first, stops the DMA and frees the rings only once it is off (`virtio_pci_stop()`).
@@ -600,10 +600,10 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
   - Fixed: a hash of views that never move; `test_hh_phys_views_are_kept`.
 - [x] `MEM_TOP_DOWN`, `ZeroBits` and `AllocationProtect`
   - P2, round and performance passes at `d0c78b8fa`
-  - Fixed: honoured; the protection an allocation was made with is kept on every page. `test_user_vm.c`.
+  - Fixed: filed in the NT virtual memory sections (`03-memory-concurrency/TODO-01`); the calls take the two as hints.
 - [x] One lock, a scan from the base and a per-page query
   - P2, round and performance passes at `d0c78b8fa`
-  - Fixed: a lock per root hash, a lowest-free hint, and whole empty tables skipped; MSI-X is read from the capability snapshot.
+  - Fixed: one lock and one sorted list of allocations per process; MSI-X is read from the capability snapshot.
 - [x] The identity-map test skipped the image window
   - P3, round and performance passes at `d0c78b8fa`
   - Fixed: each leaf there must be kernel-only at its own frame, with a negative control.

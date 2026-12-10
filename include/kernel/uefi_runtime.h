@@ -119,8 +119,6 @@ int uefi_rt_extent_in_region(const struct boot_rt_mem_entry *rt, uint32_t n,
 int uefi_rt_gate_call_targets(const uint8_t *table, uint32_t hdr_size,
                               const struct boot_rt_mem_entry *rt, uint32_t n,
                               uint32_t *supported);
-/* Whether a service can start in a page with this firmware-root leaf. */
-int uefi_rt_leaf_callable(uint64_t leaf);
 
 /* Whether runtime services may be published after SetVirtualAddressMap: when
  * it was called, every required service must still point into low runtime

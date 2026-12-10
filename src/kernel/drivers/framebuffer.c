@@ -15,7 +15,6 @@
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
-#include "kernel/drivers/pci.h"
 #include "kernel/klog.h"
 #include "kernel/boot_load_status.h"
 #ifdef KERNEL_TESTS
@@ -157,11 +156,6 @@ static uint8_t compositor_locked; /* when set, fb_putchar/draw_char are no-ops *
 static uint8_t  fb_ready;       /* 1 if framebuffer is initialized */
 static uint8_t  fb_refused;     /* 1 once fb_init() rejected the GOP layout */
 static uint16_t fb_refuse_why;  /* FB_REFUSE_*, written before fb_refused */
-
-/* VBE page flip state -- two pages in VRAM for tear-free rendering */
-static uint32_t *hw_page[2];    /* both surfaces, while flipping */
-static uint8_t  page_flip_ok;   /* 1 if VBE page flipping is available */
-static uint8_t  page_current;   /* which page (0 or 1) is currently displayed */
 
 /* ---- Helper: absolute value ---- */
 
@@ -331,55 +325,6 @@ volatile uint32_t *fb_vram_view(void)
     return (volatile uint32_t *)0;
 }
 
-/* Whether page flipping is safe: a Bochs adapter that reports its memory
- * (version 5, in 64 KiB units), whose memory BAR is where the surface is, and
- * which holds two of them. The flip register counts from the start of that
- * memory. */
-int fb_flip_fits(uint16_t vbe_id, uint16_t units_64k, uint64_t bar, uint64_t surface,
-                 uint64_t surface_bytes)
-{
-    return vbe_id >= 0xB0C5u && vbe_id <= 0xB0CFu && bar != 0 && bar == surface &&
-           surface_bytes != 0 && (uint64_t)units_64k * 0x10000u >= surface_bytes * 2u;
-}
-
-/* The memory BAR of the Bochs display adapter (QEMU's or VirtualBox's), or 0 when there is none. */
-static uint64_t fb_bochs_bar(void)
-{
-    struct pci_device d = pci_find_device(0x1234, 0x1111);
-    uint32_t lo;
-
-    if (!d.found)
-        d = pci_find_device(0x80EE, 0xBEEF);
-    if (!d.found)
-        return 0;
-    lo = d.bar[0];
-    if (lo & 1u)
-        return 0;
-    return (lo & 0xFFFFFFF0u) |
-           (((lo >> 1) & 3u) == 2u ? (uint64_t)d.bar[1] << 32 : 0);
-}
-
-/* Map the page after the surface, for page flipping. Returns 0 when there is
- * none this adapter can show. */
-static int fb_map_flip_page(uint16_t vbe_id)
-{
-    uint64_t bytes = fb_handoff_bytes(), at = g_boot_info.fb.addr + bytes;
-    uint32_t off = (uint32_t)(at & 0xFFFu);
-    uint16_t units;
-    uint8_t *va;
-
-    __asm__ volatile ("outw %0, %1" : : "a"((uint16_t)0x0A), "Nd"((uint16_t)0x01CE));
-    __asm__ volatile ("inw %1, %0" : "=a"(units) : "Nd"((uint16_t)0x01CF));
-    if (!fb_flip_fits(vbe_id, units, fb_bochs_bar(), g_boot_info.fb.addr, bytes))
-        return 0;
-    va = (uint8_t *)vmm_map_mmio_wc(at - off, (uint32_t)bytes + off);
-    if (!va)
-        return 0;
-    hw_page[0] = hw_addr;
-    hw_page[1] = (uint32_t *)(void *)(va + off);
-    return 1;
-}
-
 uint8_t fb_init(void)
 {
     uint8_t state = BOOT_LOAD_LOADED;
@@ -464,62 +409,6 @@ uint8_t fb_init(void)
 
     fb_ready = 1;
 
-    /* Try to enable VBE page flipping for tear-free rendering.
-     * Bochs VGA supports VBE_DISPI_INDEX_Y_OFFSET for instant display
-     * offset switching.  We set virtual height = 2× physical height,
-     * creating two pages.  We copy back_buf to the INVISIBLE page,
-     * then flip to show it.  This eliminates tearing because the
-     * host display thread never reads a partially-written page. */
-    if (back_buf != hw_addr) {
-        uint16_t vbe_id;
-
-        /* Probe: read VBE DISPI ID */
-        __asm__ volatile ("outw %0, %1" : : "a"((uint16_t)0x00),
-                          "Nd"((uint16_t)0x01CE));
-        __asm__ volatile ("inw %1, %0" : "=a"(vbe_id) :
-                          "Nd"((uint16_t)0x01CF));
-
-        if ((vbe_id & 0xFFF0) == 0xB0C0 && fb_map_flip_page(vbe_id)) {
-            /* Valid Bochs VGA -- set virtual height to 2× for page flipping */
-            __asm__ volatile ("outw %0, %1" : : "a"((uint16_t)0x07),
-                              "Nd"((uint16_t)0x01CE));
-            __asm__ volatile ("outw %0, %1" : : "a"((uint16_t)(fb_height * 2)),
-                              "Nd"((uint16_t)0x01CF));
-
-            page_flip_ok = 1;
-            page_current = 0;
-            klog(LOG_INFO, "gfx", "VBE page flip enabled (Bochs VGA 0x%x, 2x%u virt height)",
-                   (uint64_t)vbe_id, (uint64_t)fb_height);
-
-            /* Zero BOTH VRAM pages immediately after setting virtual height.
-             *
-             * WHY: when QEMU processes the VBE virtual_height register write, it
-             * resizes its internal display scan buffer.  The second VRAM page
-             * (rows fb_height..fb_height*2-1) is uninitialized.  On the very
-             * next QEMU display-refresh tick (~16ms), the Bochs VGA emulator
-             * may scan or display part of that raw memory, producing the brief
-             * multi-colour "static noise" flash visible in QEMU just before the
-             * boot splash.
-             *
-             * Zeroing the second page here happens
-             * within the same KVM exit cycle as the VBE write, so QEMU sees
-             * clean VRAM on the first refresh after the resize. Using rep stosq
-             * for speed (~0.5ms for 3.6 MiB at memory bandwidth). */
-            {
-                uint32_t hw_stride_px = fb_pitch / (fb_bpp / 8);
-                uint64_t *p1 = (uint64_t *)hw_page[1];
-                uint64_t qwords = ((uint64_t)fb_height * hw_stride_px * sizeof(uint32_t)) / 8;
-                __asm__ volatile (
-                    "xorq %%rax, %%rax\n\t"
-                    "rep stosq"
-                    : "+D"(p1), "+c"(qwords)
-                    :
-                    : "rax", "memory"
-                );
-            }
-        }
-    }
-
     fb_clear();
     return state;
 }
@@ -534,16 +423,11 @@ int fb_is_ready(void)
 }
 
 /* ============================================================================
- * Double buffering -- VBE page flip + direct copy fallback
+ * Double buffering
  *
  * All drawing goes to back_buf (in PMM memory, not VRAM).  fb_swap() copies
- * the finished frame to VRAM.  With VBE page flipping enabled:
- *   1. Copy back_buf → INVISIBLE VRAM page (host display can't see this)
- *   2. Atomic flip via VBE_DISPI_INDEX_Y_OFFSET (single outw instruction)
- *   3. Host display reads the fully-written page on next refresh = no tearing
- *
- * Fallback (no Bochs VGA): direct rep movsq copy to displayed VRAM.
- * Minor tearing possible if host refresh catches the copy mid-row.
+ * the finished frame to VRAM with rep movsq.  Minor tearing is possible when
+ * the display reads a row mid-copy.
  * ============================================================================ */
 
 void fb_swap(void)
@@ -552,7 +436,6 @@ void fb_swap(void)
     uint64_t *dst;
     uint64_t count;
     uint32_t hw_stride;
-    uint32_t target_y;
 
     if (!fb_ready)
         return;
@@ -572,46 +455,6 @@ void fb_swap(void)
         uint64_t rflags;
         __asm__ volatile ("pushfq; pop %0; cli" : "=r"(rflags) ::"memory");
 
-        if (page_flip_ok) {
-            /* Copy back_buf to the INVISIBLE VRAM page, then flip */
-            target_y = (page_current == 0) ? fb_height : 0;
-            uint32_t *to = hw_page[page_current ^ 1];
-
-            dst = (uint64_t *)to;
-            src = (uint64_t *)back_buf;
-
-            if (fb_stride == hw_stride) {
-                count = (uint64_t)(fb_stride * fb_height) / 2;
-                __asm__ volatile (
-                    "rep movsq"
-                    : "+S"(src), "+D"(dst), "+c"(count) : : "memory"
-                );
-            } else {
-                uint32_t y;
-                for (y = 0; y < fb_height; y++) {
-                    src = (uint64_t *)(back_buf + y * fb_stride);
-                    dst = (uint64_t *)(to + y * hw_stride);
-                    count = (uint64_t)fb_width / 2;
-                    __asm__ volatile (
-                        "rep movsq"
-                        : "+S"(src), "+D"(dst), "+c"(count) : : "memory"
-                    );
-                }
-            }
-
-            __asm__ volatile ("push %0; popfq" ::"r"(rflags) : "memory");
-
-            /* Atomic flip: switch display to the page we just wrote */
-            __asm__ volatile ("outw %0, %1" : : "a"((uint16_t)0x09),
-                              "Nd"((uint16_t)0x01CE));
-            __asm__ volatile ("outw %0, %1" : : "a"((uint16_t)target_y),
-                              "Nd"((uint16_t)0x01CF));
-
-            page_current ^= 1;
-            return;
-        }
-
-        /* Fallback: direct copy to displayed buffer */
         if (fb_stride == hw_stride) {
             src = (uint64_t *)back_buf;
             dst = (uint64_t *)hw_addr;
@@ -642,7 +485,6 @@ void fb_swap_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
     uint32_t hw_stride;
     uint32_t row;
     uint32_t x1, y1;
-    uint32_t *shown;
 
     if (!fb_ready || back_buf == hw_addr)
         return;
@@ -660,11 +502,6 @@ void fb_swap_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
     if (w == 0 || h == 0)
         return;
 
-    /* When VBE page flipping is active, fb_swap() alternates between
-     * page 0 (y_offset=0) and page 1 (y_offset=fb_height).  We must
-     * write to the CURRENTLY DISPLAYED page so the update is visible. */
-    shown = page_flip_ok ? hw_page[page_current] : hw_addr;
-
     __asm__ volatile ("sfence" ::: "memory");
 
     /* Save interrupt state -- fb_swap_rect may be called from ISR context
@@ -678,7 +515,7 @@ void fb_swap_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
         /* Copy each row of the dirty rectangle using 64-bit moves */
         for (row = y; row < y1; row++) {
             uint64_t *src = (uint64_t *)(back_buf + row * fb_stride + x);
-            uint64_t *dst = (uint64_t *)(shown + row * hw_stride + x);
+            uint64_t *dst = (uint64_t *)(hw_addr + row * hw_stride + x);
             uint64_t count = (uint64_t)w / 2;  /* DWORD pairs → QWORDs */
             if (count > 0) {
                 __asm__ volatile (
@@ -690,7 +527,7 @@ void fb_swap_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
             }
             /* Handle odd trailing pixel */
             if (w & 1) {
-                shown[row * hw_stride + x + w - 1] =
+                hw_addr[row * hw_stride + x + w - 1] =
                     back_buf[row * fb_stride + x + w - 1];
             }
         }

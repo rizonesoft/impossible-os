@@ -5,13 +5,11 @@
  * process: it is mapped only in that process's root, below a page directory no
  * other root shares, and vmm_destroy_user_pml4() frees what is left of it.
  *
- * The page tables are the only record. A leaf in the range is
- *   0                              free
- *   PAGE_OWNED, no frame           reserved
+ * A list of allocations per root says what is taken. A leaf in one is
+ *   0                              reserved
  *   PRESENT|USER|PAGE_OWNED+frame  committed
  *   PAGE_OWNED+frame               committed, PAGE_NOACCESS
  *   PAGE_OWNED|VM_GOING+frame      being freed: no CPU may still map the frame
- * and VM_START marks the first page of an allocation.
  *
  * Every function takes the root's physical address; 0 and the kernel root are
  * refused (USER_VM_RANGE). Thread context only: they take a mutex.
@@ -37,12 +35,10 @@
 #define USER_VM_GRANULE  0x10000ULL
 
 /* Reserve `pages` at *base, or where they fit when *base is 0 (*base receives
- * the address). All or nothing. */
-#define USER_VM_COMMIT    1     /* back them with zeroed frames too */
-#define USER_VM_TOP_DOWN  2     /* where *base is 0: the highest place */
-int user_vm_reserve(uintptr_t root, uintptr_t *base, uint64_t pages, int how, uint64_t prot);
-/* Back every page of a range that is already allocated; pages that are
- * already committed keep their content. All or nothing. */
+ * the address); `commit` backs them with zeroed frames too. All or nothing. */
+int user_vm_reserve(uintptr_t root, uintptr_t *base, uint64_t pages, int commit, uint64_t prot);
+/* This and the calls below take a range inside one allocation. Back every page
+ * of it; pages that are already committed stay as they are. All or nothing. */
 int user_vm_commit(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t prot);
 /* Give the frames back and keep the reservation. */
 int user_vm_decommit(uintptr_t root, uintptr_t base, uint64_t pages);
@@ -59,7 +55,6 @@ struct user_vm_info {
     int       reserved;     /* allocated */
     int       committed;
     uint64_t  prot;         /* committed: its protection */
-    uint64_t  alloc_prot;   /* allocated: the protection it was made with */
 };
 int user_vm_query(uintptr_t root, uintptr_t va, struct user_vm_info *out);
 
@@ -69,8 +64,8 @@ int user_vm_fork(uintptr_t src, uintptr_t dst);
 /* Release everything (exec replaces the process image). USER_VM_STALE: a CPU
  * may still reach the old memory, so the process must not go on. */
 int user_vm_release_all(uintptr_t root);
-/* A frame was just made a root: forget what an earlier root in it left behind.
- * Takes no mutex. */
+/* The root is being destroyed, and no thread of its process is left: drop its
+ * list. The pages go with the tables. */
 void user_vm_root_gone(uintptr_t root);
 
 #ifdef KERNEL_TESTS

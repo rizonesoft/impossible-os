@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/04-drivers-hardware/TODO-17-gpu-display-drivers.md sources=include/kernel/drivers/framebuffer.h,src/kernel/drivers/framebuffer.c,src/kernel/main/compositor.c,include/kernel/boot_info.h reviewed=2026-09-28 order=17 -->
+<!-- docs: covers=todo/04-drivers-hardware/TODO-17-gpu-display-drivers.md sources=include/kernel/drivers/framebuffer.h,src/kernel/drivers/framebuffer.c,src/kernel/main/compositor.c,include/kernel/boot_info.h reviewed=2026-12-10 order=17 -->
 # GPU and Display Drivers
 
 ## What is it?
@@ -11,8 +11,6 @@ Display drivers put pixels on the screen. Impossible OS draws everything today t
 
 **Drawing and presenting.** The desktop draws into the back buffer (`fb_get_backbuffer()`), and the compositor loop in [`compositor.c`](../../src/kernel/main/compositor.c) presents it with `fb_swap()` for a whole frame or `fb_swap_rect()` for a damaged rectangle. On ordinary hardware that is a fast memory copy into video memory.
 
-**Bochs page flipping.** Under QEMU's default display, `fb_init()` probes the Bochs VBE registers (I/O port `0x01CE`, ID `0xB0Cx`), doubles the virtual height and logs `VBE page flip enabled`. `fb_swap()` then renders into the hidden half and flips by changing the Y offset, which removes tearing. The mode itself is still GOP's; only the virtual height and offset are programmed.
-
 **One screen.** The bootloader already records up to `BOOT_GOP_HANDLE_MAX` (4) GOP outputs in `boot_info` ([`boot_info.h`](../../include/kernel/boot_info.h)), but the kernel reads only the primary one, and `fb_get_output_count()` returns 1.
 
 ```mermaid
@@ -22,7 +20,7 @@ flowchart LR
     D[Desktop drawing] --> BB[Back buffer]
     C[Compositor] --> S[fb_swap / fb_swap_rect]
     BB --> S
-    S --> V[Video memory, Bochs page flip when present]
+    S --> V[Video memory]
 ```
 
 ## What are its interfaces?
@@ -53,7 +51,7 @@ bash scripts/test.sh SUITE=desktop
 
 ## How does it compare with Windows 11 and Linux?
 
-Windows 11 drives displays through WDDM miniport drivers under DWM, and falls back to the Basic Display Driver on the firmware framebuffer. Linux uses DRM and KMS drivers such as `i915`, `amdgpu`, `virtio-gpu` and `bochs-drm`, falling back to `efifb` or `simpledrm`. Impossible OS runs on the firmware framebuffer alone, the equivalent of those fallbacks, with Bochs page flipping as its only device-specific path.
+Windows 11 drives displays through WDDM miniport drivers under DWM, and falls back to the Basic Display Driver on the firmware framebuffer. Linux uses DRM and KMS drivers such as `i915`, `amdgpu`, `virtio-gpu` and `bochs-drm`, falling back to `efifb` or `simpledrm`. Impossible OS runs on the firmware framebuffer alone, the equivalent of those fallbacks.
 
 ## See also
 

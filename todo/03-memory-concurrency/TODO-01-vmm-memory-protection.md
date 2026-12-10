@@ -128,6 +128,7 @@ Reserve virtual address space without backing frames; commit pages on-demand wit
 - [ ] `MEM_COMMIT` path: mark region committed; zero-fill backing frames on first access (page fault handler checks if faulting address is in a committed region → allocate frame + zero + map PTE → retry)
 - [ ] `MEM_RESERVE` path: record region; page faults in a reserved-but-not-committed range → `EXCEPTION_ACCESS_VIOLATION` (not a silent commit)
 - [ ] Wire `NtAllocateVirtualMemory(handle, &base, zero_bits, &size, type, protect)` accepting `MEM_RESERVE`, `MEM_COMMIT`, and `MEM_RESERVE|MEM_COMMIT` (→ XREF `02-kernel-core/TODO-12-native-api-ssdt.md`)
+- [ ] `NtAllocateVirtualMemory` honours `MEM_TOP_DOWN` (highest free place) and `ZeroBits` (an address bound); `user_vm.c` ignores both
 - [ ] Wire `NtFreeVirtualMemory(handle, &base, &size, MEM_RELEASE)` → unmap committed pages and remove reservation
 - [ ] **Per-process physical isolation:** `vmm_create_user_pml4()` must allocate unique physical pages per process instead of cloning the kernel's identity-mapped frames. Currently all processes share the same physical pages at the same virtual addresses -- process A can read/write process B's data. `MEM_COMMIT` must allocate fresh zero-filled frames from PMM and map them into the per-process PML4 only. Prerequisite for multi-process Win32 and `02-kernel-core/TODO-20-eif-full-implementation.md §9` EIF dispatch-table isolation (→ XREF D10/T7§4, D10/T7§7)
   - PE images too: they live in one global page-table tree, a new root copies its top-level slots, and `vmm_set_user_range` sets User on shared leaves, so a forked child that execs keeps reach to the parent image's backed (writable) pages; the grant revoke in `task_exec_commit_cr3_grants` is software only -> XREF: `10-platform-services/TODO-07` section 4
@@ -141,6 +142,7 @@ Expose the VMM region state to user-mode so Win32 apps can walk their own addres
 **Files:** `include/kernel/mm/vmm.h`, `src/kernel/mm/vmm.c`, `src/kernel/sched/syscall.c`
 
 - [ ] Define `MEMORY_BASIC_INFORMATION`: `BaseAddress`, `AllocationBase`, `AllocationProtect`, `RegionSize`, `State` (`MEM_FREE` / `MEM_RESERVE` / `MEM_COMMIT`), `Protect`, `Type` (`MEM_PRIVATE` / `MEM_MAPPED` / `MEM_IMAGE`)
+- [ ] `AllocationProtect` and `AllocationBase` keep what the allocation was made with after a protect or a partial release (`user_vm.c` reports the current ones)
 - [ ] Implement `vmm_query_region(virt, out_mbi)` -- find VMA containing `virt`, populate `MEMORY_BASIC_INFORMATION`; for unmapped addresses return `State=MEM_FREE`, `RegionSize` = gap to next VMA
 - [ ] Wire `NtQueryVirtualMemory(handle, base, MemoryBasicInformation, buf, buf_size, &ret_len)`; return `STATUS_NOT_IMPLEMENTED` for other info classes
 - [ ] Support Win32 range-walk: successive calls with `base = prev.BaseAddress + prev.RegionSize` must cover the full user address space without gaps

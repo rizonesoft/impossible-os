@@ -147,6 +147,7 @@ Enforce write-XOR-execute on UEFI runtime memory regions by walking the `EFI_MEM
   - Found 2026-12-02 by TODO-03 §25: OVMF logs `MAT: header at 0x7ea5e018 not in firmware mmap -- table rejected`. Linux's `efi_memattr_init()` reserves the table early for the same reason.
   - Capture it in Phase 0 before `pmm_init()` through `firmware_phys_view_pre_reclaim()` (the cache already holds every descriptor); enforcement stays where it is.
   - Done when: the QEMU OVMF smoke logs `W^X enforced on N runtime memory regions (static MAT)` with N > 0 and the catalog stops degrading `MemAttr`.
+- [ ] Enforce `MAT_CLASS_GUARD` (EFI_MEMORY_RP): take the page out of the firmware root, unless a runtime service starts in it.
 - [x] Commit: `"kernel: UEFI runtime W^X enforcement via EFI_MEMORY_ATTRIBUTES_TABLE"`
 
 **Regression risk:** Modifies page table permissions on UEFI runtime regions. Rollback: skip enforcement (BOOT_DEGRADED path).

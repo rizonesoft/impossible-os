@@ -87,8 +87,7 @@ static void test_mat_leaf_change(void)
     TEST_ASSERT_EQ(uefi_mat_leaf_change(MAT_CLASS_RODATA, &set, &clear), 1, "constants are enforced");
     TEST_ASSERT_EQ(set, (uint64_t)VMM_FLAG_NX, "never executed");
     TEST_ASSERT_EQ(clear, (uint64_t)VMM_FLAG_WRITABLE, "and never written");
-    TEST_ASSERT_EQ(uefi_mat_leaf_change(MAT_CLASS_GUARD, &set, &clear), 1, "a guard page is enforced");
-    TEST_ASSERT_EQ(clear, (uint64_t)VMM_FLAG_PRESENT, "it is not there");
+    TEST_ASSERT_EQ(uefi_mat_leaf_change(MAT_CLASS_GUARD, &set, &clear), 0, "a guard page is left alone");
     TEST_ASSERT_EQ(uefi_mat_leaf_change(MAT_CLASS_DATA, &set, &clear), 1, "data is enforced");
     TEST_ASSERT_EQ(clear, 0ULL, "and stays writable");
     TEST_ASSERT_EQ(uefi_mat_leaf_change(MAT_CLASS_WX_VIOLATION, &set, &clear), 0, "W+X is left alone");

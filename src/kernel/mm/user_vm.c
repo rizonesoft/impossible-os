@@ -1,15 +1,16 @@
 /* ============================================================================
  * user_vm.c -- private virtual memory of one process (user_vm.h)
  *
- * A mutex picked by the root serializes every change of its layout; it is
- * never held while a commit's frames are allocated or zeroed. s_vm_lock covers
- * one page table's worth of leaf writes, so a fork (which may not block) never
- * copies a frame that is on its way back to the PMM. Tables are only added
- * while the root lives.
+ * A process has one mutex, which serializes every change, and one sorted list
+ * of its allocations. Which pages of an allocation are committed, and how, is
+ * in its leaves. s_vm_lock covers a change of the list and one page table's
+ * worth of leaf writes, so a fork (which may not block) reads neither half
+ * done and never copies a frame that is on its way back to the PMM.
  * ============================================================================ */
 
 #include "kernel/mm/user_vm.h"
 #include "kernel/mm/user_range.h"
+#include "kernel/mm/heap.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/tlb.h"
@@ -22,51 +23,168 @@
 #define PT_SPAN       (512ULL * VMM_PAGE_SIZE)
 #define VM_PAGES      ((USER_VM_LIMIT - USER_VM_BASE) / VMM_PAGE_SIZE)
 
-/* What a leaf keeps from its reservation until it is freed. */
-#define VM_KEEP       (VMM_FLAG_VM_START | VMM_FLAG_VM_MADE_P | VMM_FLAG_VM_MADE_W | VMM_FLAG_VM_MADE_NX)
+struct vm_region {
+    uintptr_t base, end;
+};
 
-/* The lock of every root that hashes here, and where the last one searched
- * has its first free granule (a lower bound; 0 = not known). */
 struct vm_space {
-    mutex_t   lock;
-    uintptr_t hint_root;
-    uintptr_t hint;
+    struct vm_space  *next;
+    uintptr_t         root;
+    mutex_t           lock;
+    struct vm_region *r;         /* by address, none overlapping */
+    uint32_t          count;
+    uint32_t          frames;    /* what r has room for */
 };
 
-#define VM_SPACE_BITS 4u
-#define VM_SPACE_INIT { .lock = MUTEX_INIT("user_vm") }
-static struct vm_space s_vm_spaces[1u << VM_SPACE_BITS] = {
-    VM_SPACE_INIT, VM_SPACE_INIT, VM_SPACE_INIT, VM_SPACE_INIT,
-    VM_SPACE_INIT, VM_SPACE_INIT, VM_SPACE_INIT, VM_SPACE_INIT,
-    VM_SPACE_INIT, VM_SPACE_INIT, VM_SPACE_INIT, VM_SPACE_INIT,
-    VM_SPACE_INIT, VM_SPACE_INIT, VM_SPACE_INIT, VM_SPACE_INIT,
-};
+#define VM_PER_FRAME  ((uint32_t)(VMM_PAGE_SIZE / sizeof(struct vm_region)))
+#define VM_MAX_FRAMES 32u
+
 static spinlock_t s_vm_lock = SPINLOCK_INIT;
+static struct vm_space *s_vm_spaces;    /* one per process that has memory */
 
-static struct vm_space *vm_space(uintptr_t root)
+static struct vm_space *vm_space_find(uintptr_t root)
 {
-    return &s_vm_spaces[((root >> 12) * 0x9E3779B97F4A7C15ULL) >> (64u - VM_SPACE_BITS)];
-}
+    struct vm_space *s;
+    uint64_t rflags;
 
-static struct vm_space *vm_lock(uintptr_t root)
-{
-    struct vm_space *s = vm_space(root);
-
-    mutex_lock(&s->lock);
+    spin_lock_irqsave(&s_vm_lock, &rflags);
+    for (s = s_vm_spaces; s && s->root != (root & PTE_ADDR_MASK); s = s->next)
+        ;
+    spin_unlock_irqrestore(&s_vm_lock, rflags);
     return s;
 }
 
-static void vm_unlock(struct vm_space *s)
+/* The root's space, made now when it has none; NULL for no memory. */
+static struct vm_space *vm_space_get(uintptr_t root)
 {
-    mutex_unlock(&s->lock);
+    struct vm_space *s = vm_space_find(root), *made, *was;
+    uint64_t rflags;
+
+    if (s)
+        return s;
+    made = kmalloc_zeroed(sizeof(*made));
+    if (!made)
+        return (struct vm_space *)0;
+    made->root = root & PTE_ADDR_MASK;
+    mutex_init(&made->lock, "user_vm");
+    spin_lock_irqsave(&s_vm_lock, &rflags);
+    for (was = s_vm_spaces; was && was->root != made->root; was = was->next)
+        ;
+    if (!was) {
+        made->next = s_vm_spaces;
+        s_vm_spaces = made;
+    }
+    spin_unlock_irqrestore(&s_vm_lock, rflags);
+    if (was)
+        kfree(made);    /* a sibling thread was first */
+    return was ? was : made;
 }
 
 void user_vm_root_gone(uintptr_t root)
 {
-    uintptr_t was = root;
+    struct vm_space **at, *s;
+    uint64_t rflags;
 
-    (void)__atomic_compare_exchange_n(&vm_space(root)->hint_root, &was, 0, 0,
-                                      __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+    spin_lock_irqsave(&s_vm_lock, &rflags);
+    for (at = &s_vm_spaces; *at && (*at)->root != (root & PTE_ADDR_MASK); at = &(*at)->next)
+        ;
+    s = *at;
+    if (s)
+        *at = s->next;
+    spin_unlock_irqrestore(&s_vm_lock, rflags);
+    if (!s)
+        return;
+    if (s->r)
+        pmm_free_run(s->r, s->frames);
+    kfree(s);
+}
+
+/* The first region that ends above va. */
+static uint32_t vm_index(const struct vm_space *s, uintptr_t va)
+{
+    uint32_t lo = 0, hi = s->count;
+
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2u;
+
+        if (s->r[mid].end <= va)
+            lo = mid + 1u;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+
+/* The region that holds all of [va, end), or NULL. */
+static struct vm_region *vm_region(const struct vm_space *s, uintptr_t va, uintptr_t end)
+{
+    uint32_t i = vm_index(s, va);
+
+    return i < s->count && s->r[i].base <= va && end <= s->r[i].end ? &s->r[i] : (struct vm_region *)0;
+}
+
+/* Room for one more region. Mutex held. */
+static int vm_room(struct vm_space *s)
+{
+    uint32_t frames = s->frames ? s->frames * 2u : 1u, had = s->frames;
+    struct vm_region *r, *old = s->r;
+    uint64_t rflags;
+
+    if (s->count < s->frames * VM_PER_FRAME)
+        return USER_VM_OK;
+    if (frames > VM_MAX_FRAMES)
+        return USER_VM_NOMEM;
+    r = pmm_alloc_run(frames);
+    if (!r)
+        return USER_VM_NOMEM;
+    if (old)
+        memcpy(r, old, s->count * sizeof(*r));
+    spin_lock_irqsave(&s_vm_lock, &rflags);
+    s->r = r;
+    s->frames = frames;
+    spin_unlock_irqrestore(&s_vm_lock, rflags);
+    if (old)
+        pmm_free_run(old, had);
+    return USER_VM_OK;
+}
+
+/* Add [base, end) to the list; vm_room() came first. Mutex held. */
+static void vm_add(struct vm_space *s, uintptr_t base, uintptr_t end)
+{
+    uint32_t at = vm_index(s, base), i;
+    uint64_t rflags;
+
+    spin_lock_irqsave(&s_vm_lock, &rflags);
+    for (i = s->count++; i > at; i--)
+        s->r[i] = s->r[i - 1u];
+    s->r[at].base = base;
+    s->r[at].end = end;
+    spin_unlock_irqrestore(&s_vm_lock, rflags);
+}
+
+/* Take [base, end) out of the region that holds it; what follows becomes a
+ * region of its own (vm_room() came first). Mutex held. */
+static void vm_cut(struct vm_space *s, uintptr_t base, uintptr_t end)
+{
+    struct vm_region *r = vm_region(s, base, end);
+    uintptr_t after;
+    uint64_t rflags;
+
+    if (!r)
+        return;
+    after = r->end;
+    spin_lock_irqsave(&s_vm_lock, &rflags);
+    if (r->base == base && r->end == end) {
+        for (s->count--; r < s->r + s->count; r++)
+            *r = *(r + 1);
+    } else if (r->base == base) {
+        r->base = end;
+    } else {
+        r->end = base;
+    }
+    spin_unlock_irqrestore(&s_vm_lock, rflags);
+    if (r < s->r + s->count && r->end == base && after > end)
+        vm_add(s, end, after);
 }
 
 static int vm_range_ok(uintptr_t root, uintptr_t va, uint64_t pages)
@@ -108,23 +226,11 @@ static pte_t vm_read(uintptr_t root, uintptr_t va)
     return l ? __atomic_load_n(l, __ATOMIC_RELAXED) : 0;
 }
 
-/* va can be reserved: its leaf is 0, or its page table does not exist yet. */
-static int vm_is_free(uintptr_t root, uintptr_t va)
-{
-    pte_t pde = *vm_pd_slot(root, va);
-
-    return pde == 0 || (vm_pd_owned(pde) && vm_read(root, va) == 0);
-}
-
+/* A committed page's leaf; any other leaf in an allocation is a reserved page. */
 static int vm_is_committed(pte_t l)
 {
     return (l & VMM_FLAG_PAGE_OWNED) && (l & PTE_ADDR_MASK) &&
            ((l & VMM_FLAG_PRESENT) || !(l & VMM_FLAG_VM_GOING));
-}
-
-static int vm_is_reserved(pte_t l)
-{
-    return (l & VMM_FLAG_PAGE_OWNED) && !(l & PTE_ADDR_MASK);
 }
 
 static uint64_t vm_prot_bits(uint64_t prot)
@@ -132,22 +238,6 @@ static uint64_t vm_prot_bits(uint64_t prot)
     if (!cpu_has(CPU_FEATURE_NX))
         prot &= ~VMM_FLAG_NX;
     return (prot & VMM_FLAG_PRESENT) ? (prot & USER_VM_PROT_MASK) | VMM_FLAG_USER : 0;
-}
-
-/* The protection an allocation is made with, in its leaves' software bits. */
-static uint64_t vm_made_bits(uint64_t prot)
-{
-    prot = vm_prot_bits(prot);
-    return ((prot & VMM_FLAG_PRESENT) ? VMM_FLAG_VM_MADE_P : 0) |
-           ((prot & VMM_FLAG_WRITABLE) ? VMM_FLAG_VM_MADE_W : 0) |
-           ((prot & VMM_FLAG_NX) ? VMM_FLAG_VM_MADE_NX : 0);
-}
-
-static uint64_t vm_made_prot(pte_t l)
-{
-    return ((l & VMM_FLAG_VM_MADE_P) ? VMM_FLAG_PRESENT : 0) |
-           ((l & VMM_FLAG_VM_MADE_W) ? VMM_FLAG_WRITABLE : 0) |
-           ((l & VMM_FLAG_VM_MADE_NX) ? VMM_FLAG_NX : 0);
 }
 
 /* Pages of [va, end) inside va's page table, for one hold of s_vm_lock. */
@@ -158,7 +248,7 @@ static uintptr_t vm_chunk_end(uintptr_t va, uintptr_t end)
     return next < end ? next : end;
 }
 
-/* Every page table of [va, end) exists and is the root's. Lock held. */
+/* Every page table of [va, end) exists and is the root's. Mutex held. */
 static int vm_build_tables(uintptr_t root, uintptr_t va, uintptr_t end)
 {
     for (; va < end; va = vm_chunk_end(va, end)) {
@@ -177,67 +267,35 @@ static int vm_build_tables(uintptr_t root, uintptr_t va, uintptr_t end)
     return USER_VM_OK;
 }
 
-/* Lowest run of free pages that starts on a granule. Lock held. */
-static uintptr_t vm_find(uintptr_t root, struct vm_space *s, uint64_t pages)
+/* Where the first page table of [va, end) that is not this root's ends; 0 when
+ * every one is its own or absent. */
+static uintptr_t vm_foreign(uintptr_t root, uintptr_t va, uintptr_t end)
 {
-    uintptr_t start = s->hint_root == root && s->hint ? s->hint : USER_VM_BASE;
-    uintptr_t va = start, first = 0;
-
-    while (va < USER_VM_LIMIT) {
+    for (; va < end; va = vm_chunk_end(va, end)) {
         pte_t pde = *vm_pd_slot(root, va);
-        uintptr_t chunk = vm_chunk_end(va, USER_VM_LIMIT);
 
-        if (pde != 0 && !vm_pd_owned(pde)) {
-            start = va = chunk;
-            continue;
-        }
-        if (pde == 0) {
-            first = first ? first : start;
-            va = chunk;
-        } else {
-            const pte_t *l = pt_walk(pde & PTE_ADDR_MASK);
-
-            while (va < chunk && (va - start) / VMM_PAGE_SIZE < pages) {
-                if (l[(va >> 12) & 511u] == 0) {
-                    first = first ? first : start;
-                    va += VMM_PAGE_SIZE;
-                } else {
-                    start = va = (va & ~(uintptr_t)(USER_VM_GRANULE - 1)) + USER_VM_GRANULE;
-                }
-            }
-        }
-        if ((va - start) / VMM_PAGE_SIZE >= pages)
-            break;
+        if (pde != 0 && !vm_pd_owned(pde))
+            return vm_chunk_end(va, USER_VM_LIMIT);
     }
-    /* Nothing below `first` starts a run; a release moves it back down. */
-    s->hint = first ? first : va;
-    s->hint_root = root;
-    return va > start && (va - start) / VMM_PAGE_SIZE >= pages ? start : 0;
+    return 0;
 }
 
-/* The highest run. Lock held. */
-static uintptr_t vm_find_top(uintptr_t root, uint64_t pages)
+/* The lowest free place for `span` bytes, on a granule; 0 for none. Mutex
+ * held. */
+static uintptr_t vm_find(uintptr_t root, const struct vm_space *s, uint64_t span)
 {
-    uint64_t span = pages * VMM_PAGE_SIZE;
-    uintptr_t end = USER_VM_LIMIT;
+    uintptr_t at = USER_VM_BASE, next;
+    uint32_t i = 0;
 
-    while (end - USER_VM_BASE >= span) {
-        uintptr_t start = (end - span) & ~(uintptr_t)(USER_VM_GRANULE - 1), va = start + span;
-
-        /* Down from the run's end to its first taken page. */
-        while (va > start) {
-            uintptr_t chunk = (va - 1) & ~(uintptr_t)(PT_SPAN - 1);
-
-            if (*vm_pd_slot(root, va - 1) == 0)
-                va = chunk > start ? chunk : start;
-            else if (vm_is_free(root, va - VMM_PAGE_SIZE))
-                va -= VMM_PAGE_SIZE;
-            else
-                break;
+    while (at < USER_VM_LIMIT && span <= USER_VM_LIMIT - at) {
+        if (i < s->count && s->r[i].base < at + span) {
+            next = (s->r[i++].end + USER_VM_GRANULE - 1) & ~(uintptr_t)(USER_VM_GRANULE - 1);
+        } else {
+            next = vm_foreign(root, at, at + span);
+            if (!next)
+                return at;
         }
-        if (va == start)
-            return start;
-        end = va - VMM_PAGE_SIZE;
+        at = next > at ? next : at;
     }
     return 0;
 }
@@ -292,50 +350,25 @@ static int vm_chain_alloc(uint64_t count, uintptr_t *out)
     return USER_VM_OK;
 }
 
-/* How many pages of [va, end) a commit must back; USER_VM_NOT_OWNED (< 0) when
- * one is not allocated. Lock held. */
-static int64_t vm_count_uncommitted(uintptr_t root, uintptr_t va, uintptr_t end)
+/* Back [base, end) of one region with frames. Mutex held. */
+static int vm_commit_held(uintptr_t root, uintptr_t base, uintptr_t end, uint64_t bits)
 {
-    int64_t need = 0;
+    uintptr_t va, chain = 0;
+    uint64_t need = 0, rflags;
+    int rc = vm_build_tables(root, base, end);
 
-    for (; va < end; va += VMM_PAGE_SIZE) {
+    if (rc != USER_VM_OK)
+        return rc;
+    for (va = base; va < end; va += VMM_PAGE_SIZE) {
         pte_t l = vm_read(root, va);
 
-        if (vm_is_reserved(l))
+        if (l == 0)
             need++;
         else if (!vm_is_committed(l))
-            return USER_VM_NOT_OWNED;
+            return USER_VM_CONFLICT;    /* its old frame is not free yet */
     }
-    return need;
-}
-
-int user_vm_commit(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t prot)
-{
-    struct vm_space *s;
-    uintptr_t end, va, chain = 0;
-    int64_t need, now;
-    uint64_t bits = vm_prot_bits(prot), rflags;
-
-    if (!vm_range_ok(root, base, pages))
-        return USER_VM_RANGE;
-    end = base + pages * VMM_PAGE_SIZE;
-
-    s = vm_lock(root);
-    need = vm_count_uncommitted(root, base, end);
-    vm_unlock(s);
-    if (need < 0)
-        return (int)need;
-    if (vm_chain_alloc((uint64_t)need, &chain) != USER_VM_OK)
+    if (vm_chain_alloc(need, &chain) != USER_VM_OK)
         return USER_VM_NOMEM;
-
-    /* A sibling thread may have changed the range meanwhile. */
-    s = vm_lock(root);
-    now = vm_count_uncommitted(root, base, end);
-    if (now < 0 || now > need) {
-        vm_unlock(s);
-        vm_chain_free(chain);
-        return now < 0 ? (int)now : USER_VM_CONFLICT;
-    }
     for (va = base; va < end;) {
         uintptr_t stop = vm_chunk_end(va, end);
         pte_t *l = vm_leaf(root, va);
@@ -344,76 +377,83 @@ int user_vm_commit(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t prot
         for (; va < stop; va += VMM_PAGE_SIZE, l++) {
             uintptr_t frame = chain;
 
-            if (!vm_is_reserved(*l))
+            if (*l != 0)
                 continue;
             chain = *(uintptr_t *)mm_phys_to_hhdm(frame);
             *(uintptr_t *)mm_phys_to_hhdm(frame) = 0;
-            __atomic_store_n(l, frame | bits | VMM_FLAG_PAGE_OWNED | (*l & VM_KEEP),
-                             __ATOMIC_RELEASE);
+            __atomic_store_n(l, frame | bits | VMM_FLAG_PAGE_OWNED, __ATOMIC_RELEASE);
         }
         spin_unlock_irqrestore(&s_vm_lock, rflags);
     }
-    vm_unlock(s);
-    vm_chain_free(chain);
     return USER_VM_OK;
 }
 
-int user_vm_reserve(uintptr_t root, uintptr_t *base, uint64_t pages, int how, uint64_t prot)
+int user_vm_commit(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t prot)
 {
-    uintptr_t at = *base, end, va, chain = 0;
-    uint64_t keep = vm_made_bits(prot), bits = vm_prot_bits(prot);
     struct vm_space *s;
-    int rc = USER_VM_OK;
+    uintptr_t end;
+    int rc;
+
+    if (!vm_range_ok(root, base, pages))
+        return USER_VM_RANGE;
+    s = vm_space_find(root);
+    if (!s)
+        return USER_VM_NOT_OWNED;
+    end = base + pages * VMM_PAGE_SIZE;
+    mutex_lock(&s->lock);
+    rc = vm_region(s, base, end) ? vm_commit_held(root, base, end, vm_prot_bits(prot))
+                                 : USER_VM_NOT_OWNED;
+    mutex_unlock(&s->lock);
+    return rc;
+}
+
+int user_vm_reserve(uintptr_t root, uintptr_t *base, uint64_t pages, int commit, uint64_t prot)
+{
+    uintptr_t at = *base, end;
+    struct vm_space *s;
+    uint32_t i;
+    int rc;
 
     if (pages > VM_PAGES)
         return at ? USER_VM_RANGE : USER_VM_NOMEM;
     if (!vm_range_ok(root, at ? at : USER_VM_BASE, pages))
         return USER_VM_RANGE;
-    if ((how & USER_VM_COMMIT) && vm_chain_alloc(pages, &chain) != USER_VM_OK)
+    s = vm_space_get(root);
+    if (!s)
         return USER_VM_NOMEM;
-
-    s = vm_lock(root);
-    if (!at) {
-        at = (how & USER_VM_TOP_DOWN) ? vm_find_top(root, pages) : vm_find(root, s, pages);
+    mutex_lock(&s->lock);
+    rc = vm_room(s);
+    if (rc == USER_VM_OK && !at) {
+        at = vm_find(root, s, pages * VMM_PAGE_SIZE);
         if (!at)
             rc = USER_VM_NOMEM;
     }
     end = at + pages * VMM_PAGE_SIZE;
-    for (va = at; rc == USER_VM_OK && va < end; va += VMM_PAGE_SIZE) {
-        if (!vm_is_free(root, va))
+    if (rc == USER_VM_OK) {
+        i = vm_index(s, at);
+        if ((i < s->count && s->r[i].base < end) || vm_foreign(root, at, end))
             rc = USER_VM_CONFLICT;
     }
-    if (rc == USER_VM_OK)
-        rc = vm_build_tables(root, at, end);
-    /* Reserved and committed in one step: no other thread finds the pages
-     * taken but not yet backed. */
-    for (va = at; rc == USER_VM_OK && va < end; va += VMM_PAGE_SIZE) {
-        pte_t l = VMM_FLAG_PAGE_OWNED | keep | (va == at ? VMM_FLAG_VM_START : 0);
-
-        if (chain) {
-            uintptr_t frame = chain;
-
-            chain = *(uintptr_t *)mm_phys_to_hhdm(frame);
-            *(uintptr_t *)mm_phys_to_hhdm(frame) = 0;
-            l |= frame | bits;
-        }
-        __atomic_store_n(vm_leaf(root, va), l, __ATOMIC_RELEASE);
+    if (rc == USER_VM_OK) {
+        vm_add(s, at, end);
+        if (commit)
+            rc = vm_commit_held(root, at, end, vm_prot_bits(prot));
+        if (rc == USER_VM_OK)
+            *base = at;
+        else
+            vm_cut(s, at, end);
     }
-    vm_unlock(s);
-    vm_chain_free(chain);
-    if (rc == USER_VM_OK)
-        *base = at;
+    mutex_unlock(&s->lock);
     return rc;
 }
 
-/* Take the frames of [va, end) back, leaving each page reserved (`keep`) or
- * free. A leaf stays VM_GOING, its frame unusable, until every CPU has dropped
- * the translation. Lock held. */
-static int vm_retire(uintptr_t root, uintptr_t start, uintptr_t end, int keep)
+/* Take the frames of [start, end) back. A leaf stays VM_GOING, its frame
+ * unusable, until every CPU has dropped the translation. Mutex held. */
+static int vm_retire(uintptr_t root, uintptr_t start, uintptr_t end)
 {
     uintptr_t va, frame;
     uint64_t rflags;
-    pte_t *l, v;
+    pte_t *l;
     int going = 0;
 
     for (va = start; va < end;) {
@@ -426,14 +466,11 @@ static int vm_retire(uintptr_t root, uintptr_t start, uintptr_t end, int keep)
         }
         spin_lock_irqsave(&s_vm_lock, &rflags);
         for (; va < stop; va += VMM_PAGE_SIZE, l++) {
-            v = *l;
-            if (v & PTE_ADDR_MASK) {
-                going = 1;
-                __atomic_store_n(l, (v & (PTE_ADDR_MASK | VM_KEEP)) |
-                                    VMM_FLAG_PAGE_OWNED | VMM_FLAG_VM_GOING, __ATOMIC_RELEASE);
-            } else if (!keep) {
-                __atomic_store_n(l, 0, __ATOMIC_RELEASE);
-            }
+            if (!(*l & VMM_FLAG_PAGE_OWNED))
+                continue;
+            going = 1;
+            __atomic_store_n(l, (*l & PTE_ADDR_MASK) | VMM_FLAG_PAGE_OWNED | VMM_FLAG_VM_GOING,
+                             __ATOMIC_RELEASE);
         }
         spin_unlock_irqrestore(&s_vm_lock, rflags);
     }
@@ -453,10 +490,10 @@ static int vm_retire(uintptr_t root, uintptr_t start, uintptr_t end, int keep)
             continue;
         }
         for (; va < stop; va += VMM_PAGE_SIZE, l++) {
-            frame = *l & PTE_ADDR_MASK;
-            if (!frame)
+            if (!(*l & VMM_FLAG_PAGE_OWNED))
                 continue;
-            __atomic_store_n(l, keep ? VMM_FLAG_PAGE_OWNED | (*l & VM_KEEP) : 0, __ATOMIC_RELEASE);
+            frame = *l & PTE_ADDR_MASK;
+            __atomic_store_n(l, 0, __ATOMIC_RELEASE);
             pmm_free_frame(frame);
         }
     }
@@ -466,65 +503,50 @@ static int vm_retire(uintptr_t root, uintptr_t start, uintptr_t end, int keep)
 int user_vm_decommit(uintptr_t root, uintptr_t base, uint64_t pages)
 {
     struct vm_space *s;
-    uintptr_t va, end;
-    int rc = USER_VM_OK;
+    uintptr_t end;
+    int rc;
 
     if (!vm_range_ok(root, base, pages))
         return USER_VM_RANGE;
+    s = vm_space_find(root);
+    if (!s)
+        return USER_VM_NOT_OWNED;
     end = base + pages * VMM_PAGE_SIZE;
-    s = vm_lock(root);
-    for (va = base; va < end && rc == USER_VM_OK; va += VMM_PAGE_SIZE) {
-        if (!(vm_read(root, va) & VMM_FLAG_PAGE_OWNED))
-            rc = USER_VM_NOT_OWNED;
-    }
-    if (rc == USER_VM_OK)
-        rc = vm_retire(root, base, end, 1);
-    vm_unlock(s);
+    mutex_lock(&s->lock);
+    rc = vm_region(s, base, end) ? vm_retire(root, base, end) : USER_VM_NOT_OWNED;
+    mutex_unlock(&s->lock);
     return rc;
-}
-
-/* First page after va's allocation. */
-static uintptr_t vm_alloc_end(uintptr_t root, uintptr_t va)
-{
-    pte_t l;
-
-    do {
-        va += VMM_PAGE_SIZE;
-        l = va < USER_VM_LIMIT ? vm_read(root, va) : 0;
-    } while (l && !(l & VMM_FLAG_VM_START));
-    return va;
 }
 
 int user_vm_release(uintptr_t root, uintptr_t base, uint64_t *pages)
 {
+    const struct vm_region *r;
     struct vm_space *s;
-    uintptr_t va, end;
-    int rc = USER_VM_OK;
+    uintptr_t end;
+    int rc;
 
     if (!vm_range_ok(root, base, *pages ? *pages : 1))
         return USER_VM_RANGE;
-    s = vm_lock(root);
-    if (*pages == 0) {
-        if (!(vm_read(root, base) & VMM_FLAG_VM_START)) {
-            vm_unlock(s);
-            return USER_VM_NOT_OWNED;
-        }
-        *pages = (vm_alloc_end(root, base) - base) / VMM_PAGE_SIZE;
+    s = vm_space_find(root);
+    if (!s)
+        return USER_VM_NOT_OWNED;
+    mutex_lock(&s->lock);
+    rc = vm_room(s);
+    end = base + (*pages ? *pages : 1) * VMM_PAGE_SIZE;
+    r = vm_region(s, base, end);
+    if (!r || (*pages == 0 && r->base != base)) {
+        rc = USER_VM_NOT_OWNED;
+    } else if (*pages == 0) {
+        end = r->end;
+        rc = USER_VM_OK;                /* the whole of it needs no room */
     }
-    end = base + *pages * VMM_PAGE_SIZE;
-    for (va = base; va < end && rc == USER_VM_OK; va += VMM_PAGE_SIZE) {
-        if (!(vm_read(root, va) & VMM_FLAG_PAGE_OWNED))
-            rc = USER_VM_NOT_OWNED;
-    }
+    if (rc == USER_VM_OK)
+        rc = vm_retire(root, base, end);
     if (rc == USER_VM_OK) {
-        /* What follows the range becomes an allocation of its own. */
-        if (end < USER_VM_LIMIT && (vm_read(root, end) & VMM_FLAG_PAGE_OWNED))
-            (void)__atomic_fetch_or(vm_leaf(root, end), VMM_FLAG_VM_START, __ATOMIC_ACQ_REL);
-        if (s->hint_root == root && base < s->hint)
-            s->hint = base & ~(uintptr_t)(USER_VM_GRANULE - 1);
-        rc = vm_retire(root, base, end, 0);
+        vm_cut(s, base, end);
+        *pages = (end - base) / VMM_PAGE_SIZE;
     }
-    vm_unlock(s);
+    mutex_unlock(&s->lock);
     return rc;
 }
 
@@ -537,8 +559,13 @@ int user_vm_protect(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t pro
 
     if (!vm_range_ok(root, base, pages))
         return USER_VM_RANGE;
+    s = vm_space_find(root);
+    if (!s)
+        return USER_VM_NOT_OWNED;
     end = base + pages * VMM_PAGE_SIZE;
-    s = vm_lock(root);
+    mutex_lock(&s->lock);
+    if (!vm_region(s, base, end))
+        rc = USER_VM_NOT_OWNED;
     for (va = base; va < end && rc == USER_VM_OK; va += VMM_PAGE_SIZE) {
         if (!vm_is_committed(vm_read(root, va)))
             rc = USER_VM_NOT_COMMITTED;
@@ -552,93 +579,115 @@ int user_vm_protect(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t pro
 
             spin_lock_irqsave(&s_vm_lock, &rflags);
             for (; va < stop; va += VMM_PAGE_SIZE, l++)
-                __atomic_store_n(l, (*l & (PTE_ADDR_MASK | VM_KEEP)) |
-                                    VMM_FLAG_PAGE_OWNED | bits, __ATOMIC_RELEASE);
+                __atomic_store_n(l, (*l & PTE_ADDR_MASK) | VMM_FLAG_PAGE_OWNED | bits, __ATOMIC_RELEASE);
             spin_unlock_irqrestore(&s_vm_lock, rflags);
         }
         if (tlb_shootdown(base, (uint32_t)pages) != 0)
             rc = USER_VM_STALE;
     }
-    vm_unlock(s);
+    mutex_unlock(&s->lock);
     return rc;
 }
 
-/* What a query reports of a leaf: pages with equal values form one region. */
+/* What a query reports of a leaf: an allocation's pages with equal values form
+ * one run. */
 static uint64_t vm_state(pte_t l)
 {
-    if (vm_is_committed(l))
-        return VMM_FLAG_PAGE_OWNED | VMM_FLAG_USER | (l & USER_VM_PROT_MASK);
-    return l ? VMM_FLAG_PAGE_OWNED : 0;
+    return vm_is_committed(l) ? VMM_FLAG_PAGE_OWNED | (l & USER_VM_PROT_MASK) : 0;
+}
+
+/* Mutex held. */
+static void vm_query_held(uintptr_t root, const struct vm_space *s, struct user_vm_info *out)
+{
+    const struct vm_region *r = vm_region(s, out->base, out->base + VMM_PAGE_SIZE);
+    uintptr_t at = out->base + VMM_PAGE_SIZE;
+    uint64_t state;
+    uint32_t i;
+
+    if (!r) {
+        i = vm_index(s, out->base);
+        out->pages = ((i < s->count ? s->r[i].base : USER_VM_LIMIT) - out->base) / VMM_PAGE_SIZE;
+        return;
+    }
+    state = vm_state(vm_read(root, out->base));
+    out->reserved = 1;
+    out->alloc_base = r->base;
+    out->committed = state != 0;
+    out->prot = state & USER_VM_PROT_MASK;
+    while (at < r->end && vm_state(vm_read(root, at)) == state)
+        at = state == 0 && !vm_leaf(root, at) ? vm_chunk_end(at, r->end) : at + VMM_PAGE_SIZE;
+    out->pages = (at - out->base) / VMM_PAGE_SIZE;
 }
 
 int user_vm_query(uintptr_t root, uintptr_t va, struct user_vm_info *out)
 {
     struct vm_space *s;
-    uintptr_t at;
-    uint64_t state;
-    int same = 1;
-    pte_t l;
 
     va &= ~(uintptr_t)(VMM_PAGE_SIZE - 1);
     if (!vm_range_ok(root, va, 1))
         return USER_VM_RANGE;
-    s = vm_lock(root);
-    l = vm_read(root, va);
-    state = vm_state(l);
+    memset(out, 0, sizeof(*out));
     out->base = va;
-    out->reserved = l != 0;
-    out->committed = vm_is_committed(l);
-    out->prot = out->committed ? l & USER_VM_PROT_MASK : 0;
-    out->alloc_prot = vm_made_prot(l);
-    out->alloc_base = 0;
-    if (l) {
-        for (at = va; !(l & VMM_FLAG_VM_START) && at > USER_VM_BASE;) {
-            at -= VMM_PAGE_SIZE;
-            l = vm_read(root, at);
-        }
-        out->alloc_base = at;
-    }
-    for (at = va + VMM_PAGE_SIZE; at < USER_VM_LIMIT && same;) {
-        uintptr_t stop = vm_chunk_end(at, USER_VM_LIMIT);
-        const pte_t *p = vm_leaf(root, at);
-
-        if (!p) {                       /* a whole table of free pages */
-            if (state != 0)
-                break;
-            at = stop;
-            continue;
-        }
-        for (; at < stop && same; p++) {
-            same = vm_state(*p) == state && !(*p & VMM_FLAG_VM_START);
-            at += same ? VMM_PAGE_SIZE : 0;
-        }
-    }
-    out->pages = (at - va) / VMM_PAGE_SIZE;
-    vm_unlock(s);
+    out->pages = (USER_VM_LIMIT - va) / VMM_PAGE_SIZE;
+    s = vm_space_find(root);
+    if (!s)
+        return USER_VM_OK;
+    mutex_lock(&s->lock);
+    vm_query_held(root, s, out);
+    mutex_unlock(&s->lock);
     return USER_VM_OK;
 }
 
-int user_vm_fork(uintptr_t src, uintptr_t dst)
+/* Give dst a copy of src's list. A sibling of the forking thread may change
+ * the list meanwhile. */
+static int vm_fork_list(struct vm_space *src, struct vm_space *dst)
 {
-    uintptr_t va, frame = 0;
+    uint64_t rflags;
+
+    for (;;) {
+        uint32_t frames = __atomic_load_n(&src->frames, __ATOMIC_RELAXED);
+        struct vm_region *r;
+
+        if (!frames)
+            return USER_VM_OK;
+        r = pmm_alloc_run(frames);
+        if (!r)
+            return USER_VM_NOMEM;
+        spin_lock_irqsave(&s_vm_lock, &rflags);
+        if (src->frames == frames) {
+            memcpy(r, src->r, src->count * sizeof(*r));
+            dst->r = r;
+            dst->count = src->count;
+            dst->frames = frames;
+            r = (struct vm_region *)0;
+        }
+        spin_unlock_irqrestore(&s_vm_lock, rflags);
+        if (!r)
+            return USER_VM_OK;
+        pmm_free_run(r, frames);
+    }
+}
+
+/* Copy the committed pages of [va, end). */
+static int vm_fork_pages(uintptr_t src, uintptr_t dst, uintptr_t va, uintptr_t end)
+{
+    uintptr_t frame = 0;
     uint64_t rflags;
     int rc = USER_VM_OK;
 
-    if (!vm_range_ok(src, USER_VM_BASE, 1) || !vm_range_ok(dst, USER_VM_BASE, 1))
-        return USER_VM_RANGE;
-    for (va = USER_VM_BASE; va < USER_VM_LIMIT && rc == USER_VM_OK;) {
+    while (va < end) {
         pte_t *from = vm_leaf(src, va), *to, v;
 
         if (!from) {
-            va = vm_chunk_end(va, USER_VM_LIMIT);
+            va = vm_chunk_end(va, end);
             continue;
         }
-        if (__atomic_load_n(from, __ATOMIC_RELAXED) == 0) {
+        if (!vm_is_committed(__atomic_load_n(from, __ATOMIC_RELAXED))) {
             va += VMM_PAGE_SIZE;
             continue;
         }
         rc = vm_build_tables(dst, va, va + VMM_PAGE_SIZE);
-        if (rc == USER_VM_OK && !frame && vm_is_committed(__atomic_load_n(from, __ATOMIC_RELAXED))) {
+        if (rc == USER_VM_OK && !frame) {
             frame = vm_frame_alloc();
             if (!frame)
                 rc = USER_VM_NOMEM;
@@ -648,33 +697,53 @@ int user_vm_fork(uintptr_t src, uintptr_t dst)
         to = vm_leaf(dst, va);
         spin_lock_irqsave(&s_vm_lock, &rflags);
         v = *from;
-        if (vm_is_committed(v) && frame) {
+        if (vm_is_committed(v)) {
             memcpy(mm_phys_to_hhdm(frame), mm_phys_to_hhdm(v & PTE_ADDR_MASK), VMM_PAGE_SIZE);
-            *to = (v & (VMM_FLAG_USER | VM_KEEP | USER_VM_PROT_MASK)) | VMM_FLAG_PAGE_OWNED | frame;
+            *to = (v & (VMM_FLAG_USER | USER_VM_PROT_MASK)) | VMM_FLAG_PAGE_OWNED | frame;
             frame = 0;
-            va += VMM_PAGE_SIZE;
-        } else if (!vm_is_committed(v)) {
-            if (v)
-                *to = VMM_FLAG_PAGE_OWNED | (v & VM_KEEP);
-            va += VMM_PAGE_SIZE;
-        }   /* else it was committed since the look above: go round with a frame */
+        }
         spin_unlock_irqrestore(&s_vm_lock, rflags);
+        va += VMM_PAGE_SIZE;
     }
     if (frame)
         pmm_free_frame(frame);
     return rc;
 }
 
-int user_vm_release_all(uintptr_t root)
+int user_vm_fork(uintptr_t src, uintptr_t dst)
 {
-    struct vm_space *s;
+    struct vm_space *from, *to;
     int rc;
 
-    if (!vm_range_ok(root, USER_VM_BASE, 1))
+    if (!vm_range_ok(src, USER_VM_BASE, 1) || !vm_range_ok(dst, USER_VM_BASE, 1))
+        return USER_VM_RANGE;
+    from = vm_space_find(src);
+    if (!from)
+        return USER_VM_OK;
+    to = vm_space_get(dst);
+    if (!to)
+        return USER_VM_NOMEM;
+    rc = vm_fork_list(from, to);
+    for (uint32_t i = 0; i < to->count && rc == USER_VM_OK; i++)
+        rc = vm_fork_pages(src, dst, to->r[i].base, to->r[i].end);
+    return rc;
+}
+
+int user_vm_release_all(uintptr_t root)
+{
+    struct vm_space *s = vm_space_find(root);
+    int rc = USER_VM_OK;
+
+    if (!s)
         return USER_VM_OK;    /* it never held any */
-    s = vm_lock(root);
-    user_vm_root_gone(root);
-    rc = vm_retire(root, USER_VM_BASE, USER_VM_LIMIT, 0);
-    vm_unlock(s);
+    mutex_lock(&s->lock);
+    while (s->count && rc == USER_VM_OK) {
+        uintptr_t base = s->r[s->count - 1u].base, end = s->r[s->count - 1u].end;
+
+        rc = vm_retire(root, base, end);
+        if (rc == USER_VM_OK)
+            vm_cut(s, base, end);
+    }
+    mutex_unlock(&s->lock);
     return rc;
 }

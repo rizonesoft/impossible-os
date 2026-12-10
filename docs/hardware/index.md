@@ -24,7 +24,7 @@ One page per drivers and hardware roadmap file, each following the [page contrac
 | [Network Drivers](network-drivers.md) | The built-in RTL8139, the Ethernet layer, planned e1000, VirtIO-net and 2.5 GbE modules |
 | [Wi-Fi Drivers](wifi-drivers.md) | Planned Wi-Fi manager, chip drivers, WPA2 supplicant and `netsh wlan` |
 | [Bluetooth](bluetooth.md) | Planned in-kernel HCI, L2CAP, profiles, pairing and `btctl` |
-| [GPU and Display Drivers](gpu-display-drivers.md) | GOP framebuffer, Bochs page flip, planned display drivers and multi-head |
+| [GPU and Display Drivers](gpu-display-drivers.md) | GOP framebuffer, planned display drivers and multi-head |
 | [Audio Drivers](audio-drivers.md) | Planned audio interface, AC97, HDA, VirtIO Sound and USB audio |
 | [Hardware Monitoring and Sensors](hardware-monitoring-sensors.md) | The embedded controller transport, planned sensor class and events |
 | [Serial, Parallel and Debug I/O](serial-parallel-debug-io.md) | The kernel console UART and crash path, planned COM devices, LPT, GPIO and SPI |
