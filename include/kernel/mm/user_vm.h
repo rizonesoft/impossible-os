@@ -75,6 +75,8 @@ void user_vm_root_gone(uintptr_t root);
 
 #ifdef KERNEL_TESTS
 /* The frame request after `frames - 1` more fails; 0 clears it. */
+/* The page-table entry of va. */
+uint64_t *user_vm_test_leaf(uintptr_t root, uintptr_t va);
 void user_vm_test_fail_after(uint32_t frames);
 #endif
 

@@ -219,25 +219,30 @@ static int dma_stopped(uint16_t cmd, uint8_t status)
     return cmd == 0xFFFFu || !(cmd & PCI_CMD_BUS_MASTER) || status == 0;
 }
 
+int virtio_reset(struct virtio_pci_dev *dev)
+{
+    uint32_t wait;
+
+    virtio_set_status(dev, 0);
+    for (wait = 100000; wait > 0; wait--) {
+        if (virtio_get_status(dev) == 0)
+            return 1;
+        __asm__ volatile ("inb $0x80, %%al" ::: "al", "memory");
+    }
+    return 0;
+}
+
 int virtio_pci_stop(struct virtio_pci_dev *dev, uint8_t bus, uint8_t pci_dev, uint8_t func)
 {
     uint16_t cmd = pci_read16(bus, pci_dev, func, PCI_COMMAND);
-    uint32_t wait;
     uint8_t status = 0xFF;
 
     if (cmd == 0xFFFFu)
         return 1;
     pci_write16(bus, pci_dev, func, PCI_COMMAND, (uint16_t)(cmd & ~PCI_CMD_BUS_MASTER));
     cmd = pci_read16(bus, pci_dev, func, PCI_COMMAND);
-    if (dev->common_cfg) {
-        virtio_set_status(dev, 0);
-        for (wait = 100000; wait > 0; wait--) {
-            status = virtio_get_status(dev);
-            if (status == 0)
-                break;
-            __asm__ volatile ("inb $0x80, %%al" ::: "al", "memory");
-        }
-    }
+    if (dev->common_cfg)
+        status = virtio_reset(dev) ? 0 : virtio_get_status(dev);
     if (status != 0)
         klog(LOG_WARN, "virtio", "Reset not acknowledged (status 0x%x)", (uint64_t)status);
     return dma_stopped(cmd, status);
@@ -648,11 +653,8 @@ int virtio_queue_reset(struct virtqueue *vq)
 {
     volatile uint8_t *cfg;
     uint16_t qsz;
-    uint64_t desc_sz, avail_sz, used_sz, total;
+    uint64_t desc_sz, avail_sz, used_sz;
     uint8_t *desc_mem, *avail_mem, *used_mem;
-    uint64_t pages_needed;
-    uintptr_t old_desc;
-    uint64_t old_pages;
     uint32_t wait;
     int i;
 
@@ -693,35 +695,15 @@ int virtio_queue_reset(struct virtqueue *vq)
         return -1;
     }
 
-    /* 4. Free old ring memory (desc/avail/used are contiguous from one alloc) */
-    old_desc = mm_hhdm_to_phys(vq->desc);
+    /* 4. The device is done with the ring: start it again where it is. */
+    desc_mem = (uint8_t *)vq->desc;
     vq_layout(qsz, &desc_sz, &avail_sz, &used_sz);
-    total    = desc_sz + avail_sz + used_sz;
-    old_pages = (total + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-
-    for (i = 0; i < (int)old_pages; i++)
-        pmm_free_frame(old_desc + (uint64_t)i * PMM_FRAME_SIZE);
-
-    /* 5. Reallocate fresh ring memory */
-    pages_needed = old_pages;
-    desc_mem = (uint8_t *)pmm_alloc_run(pages_needed);
-    if (!desc_mem) {
-        klog(LOG_DEBUG, "virtio",
-               "Queue %u: cannot reallocate ring memory",
-               (uint64_t)vq->queue_idx);
-        return -1;
-    }
-    vio_memset(desc_mem, 0, total);
+    vio_memset(desc_mem, 0, desc_sz + avail_sz + used_sz);
 
     avail_mem = desc_mem + desc_sz;
     used_mem  = avail_mem + avail_sz;
 
-    /* 6. Update virtqueue pointers */
-    vq->desc  = (struct virtq_desc *)desc_mem;
-    vq->avail = (struct virtq_avail *)avail_mem;
-    vq->used  = (struct virtq_used *)used_mem;
-
-    /* 7. Re-initialize free descriptor chain */
+    /* 5. Re-initialize free descriptor chain */
     for (i = 0; i < qsz - 1; i++) {
         vq->desc[i].next  = (uint16_t)(i + 1);
         vq->desc[i].flags = VIRTQ_DESC_F_NEXT;
@@ -732,12 +714,12 @@ int virtio_queue_reset(struct virtqueue *vq)
     vq->num_free  = qsz;
     vq->last_used = 0;
 
-    /* 8. Write new ring addresses to device */
+    /* 6. Write the ring addresses to device */
     mmio_write64(cfg, VIRTIO_COMMON_Q_DESC,  mm_hhdm_to_phys(desc_mem));
     mmio_write64(cfg, VIRTIO_COMMON_Q_AVAIL, mm_hhdm_to_phys(avail_mem));
     mmio_write64(cfg, VIRTIO_COMMON_Q_USED,  mm_hhdm_to_phys(used_mem));
 
-    /* 9. Re-enable the reconfigured queue through queue_enable (a reset
+    /* 7. Re-enable the reconfigured queue through queue_enable (a reset
      * queue reads back queue_enable 0 until the driver enables it). */
     mmio_write16((volatile uint16_t *)(cfg + VIRTIO_COMMON_Q_ENABLE), 1);
 

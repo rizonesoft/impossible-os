@@ -44,14 +44,23 @@ int virtio_blk_flush(void)
 }
 
 
-/* Stop the device and give its rings back. One whose DMA cannot be stopped
- * keeps the frames: it may still write into them. */
+/* Stop the device and give its interrupts and rings back. The interrupts go
+ * first: their handler reads the rings. A device whose DMA cannot be stopped
+ * keeps the ring frames: it may still write into them. */
 static void blk_free_rings(void)
 {
     int stopped = virtio_pci_stop(&blk_dev, saved_pci_bus, saved_pci_dev, saved_pci_func);
 
     if (!stopped)
         klog(LOG_ERROR, "virtio", "The device did not stop: its queue memory stays out of use");
+    for (int q = 0; q < VIRTIO_BLK_MAX_QUEUES; q++) {
+        if (msix_vec_queues[q])
+            irq_free_vector(msix_vec_queues[q]);
+        msix_vec_queues[q] = 0;
+    }
+    if (msix_vec_config)
+        irq_free_vector(msix_vec_config);
+    msix_vec_config = 0;
     for (int q = 0; q < VIRTIO_BLK_MAX_QUEUES; q++) {
         if (stopped)
             virtq_free(&blk_vqs[q]);
@@ -125,11 +134,12 @@ int virtio_blk_init(void)
     saved_pci_dev  = dev.dev;
     saved_pci_func = dev.func;
 
-    /* Enable bus mastering and memory space */
+    /* Registers on, DMA off: an earlier request may still be in the device. */
     {
-        uint16_t cmd = pci_read16(dev.bus, dev.dev, dev.func, 0x04);
-        cmd |= (1 << 2) | (1 << 1);  /* Bus Master + Memory Space */
-        pci_write16(dev.bus, dev.dev, dev.func, 0x04, cmd);
+        uint16_t cmd = pci_read16(dev.bus, dev.dev, dev.func, PCI_COMMAND);
+
+        cmd = (uint16_t)((cmd | PCI_CMD_MEM_SPACE) & ~PCI_CMD_BUS_MASTER);
+        pci_write16(dev.bus, dev.dev, dev.func, PCI_COMMAND, cmd);
     }
 
     /* Initialize modern PCI transport (walk capabilities, map BARs) */
@@ -138,8 +148,13 @@ int virtio_blk_init(void)
         return BOOT_PROBE_FAILED;
     }
 
-    /* Step 1: Reset device */
-    virtio_set_status(&blk_dev, 0);
+    /* Step 1: Reset device. Once it has, it has no request and may have DMA. */
+    if (!virtio_reset(&blk_dev)) {
+        klog(LOG_ERROR, "virtio", "The disk does not reset: left off");
+        return BOOT_PROBE_FAILED;
+    }
+    pci_write16(dev.bus, dev.dev, dev.func, PCI_COMMAND,
+                (uint16_t)(pci_read16(dev.bus, dev.dev, dev.func, PCI_COMMAND) | PCI_CMD_BUS_MASTER));
 
     /* Step 2: ACKNOWLEDGE */
     status = VIRTIO_STATUS_ACKNOWLEDGE;
@@ -1006,25 +1021,10 @@ void virtio_blk_shutdown(void)
         return;
     }
 
-    /* 4. Free MSI-X vectors (all queues + config) */
-    {
-        int q;
-        for (q = 0; q < (int)num_queues; q++) {
-            if (msix_vec_queues[q]) {
-                irq_free_vector(msix_vec_queues[q]);
-                msix_vec_queues[q] = 0;
-            }
-        }
-    }
-    if (msix_vec_config) {
-        irq_free_vector(msix_vec_config);
-        msix_vec_config = 0;
-    }
-
-    /* 5. Unregister from block device layer */
+    /* 4. Unregister from block device layer */
     blkdev_unregister("virtio0");
 
-    /* 6. Clear all driver state */
+    /* 5. Clear all driver state */
     has_flush        = 0;
     has_config_wce   = 0;
     has_blk_size     = 0;

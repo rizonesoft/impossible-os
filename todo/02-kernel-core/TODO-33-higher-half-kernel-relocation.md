@@ -1589,7 +1589,7 @@ Section 4 (Descriptor Tables + Per-CPU at High Addresses + AP Path) stopped its 
 Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
 - [x] An unsuccessful DMA fence lets request buffers go out of scope
-  - Fixed: the device is asked to stop until it does or finishes; one that will do neither stops the machine (`virtio_blk_fence`).
+  - Fixed: the device is asked to stop until it does or finishes; one that will do neither stops the machine (`virtio_blk_fence`). A probe gives a device no DMA until it has reset, a queue reset keeps its ring, and the interrupts go before the rings.
   - -> XREF: `todo/04-drivers-hardware/TODO-13-storage-controller-device-drivers.md` §11
   - P1, round pass at `a56ea7fdb`, `src/kernel/drivers/virtio/blk_io.c:88-93`
   - Recommendation: Keep every DMA-visible part of the request in driver-owned storage until completion or confirmed quiescence. Quarantine that storage on fence failure. Cover the case where both fencing mechanisms fail.
@@ -1665,7 +1665,7 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - P1, plan pass at `b5523599d`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:1591-1594`
   - Recommendation: Use the single-in-flight invariant to keep one reusable set of driver-owned DMA buffers per device. On an unfenced timeout, retain those buffers and rings, leave the device offline, and return failure. Test a permanently unresponsive GET_ID through initialization.
 - [x] Protection rollback releases the VM mutex without confirming the rollback flush
-  - Fixed in the shootdown: after a round that went unanswered the next flushes everything, so no CPU loses a range it missed. Ring 3 runs with interrupts on, so a CPU takes the flush it owes before it runs a user instruction.
+  - Fixed in the shootdown: after a round that went unanswered the next flushes everything, so no CPU loses a range it missed; and an undo is repeated until every CPU answers, or the machine stops.
   - P1, plan pass at `b5523599d`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:1648-1651`
   - Recommendation: Reopen the item. Require confirmed invalidation on every CPU that could retain the temporary permissions, or prevent the affected root from executing until that is established. Cover failure of both shootdowns with a sibling CPU that observed the temporary permission.
 - [x] Remote termination can strand the process VM mutex

@@ -224,6 +224,8 @@ volatile uint8_t *virtio_notify_reg(struct virtio_pci_dev *dev, uint16_t notify_
 /* Stop the function's DMA: bus mastering off, then a status reset. 1 when it
  * is certain no request follows; 0 when the caller must leave every frame the
  * device was given alone. */
+/* Ask the device to reset. Returns 1 once it says it has, 0 when it does not. */
+int virtio_reset(struct virtio_pci_dev *dev);
 int virtio_pci_stop(struct virtio_pci_dev *dev, uint8_t bus, uint8_t pci_dev, uint8_t func);
 
 /* Give a queue's ring back; nothing for a queue that has none. Only after

@@ -7,6 +7,7 @@
  * (user_vm_hold), so the child's copy is of one moment.
  * ============================================================================ */
 
+#include "kernel/bugcheck.h"
 #include "kernel/mm/user_vm.h"
 #include "kernel/mm/user_range.h"
 #include "kernel/mm/heap.h"
@@ -213,6 +214,13 @@ static pte_t *vm_leaf(uintptr_t root, uintptr_t va)
 
     return vm_pd_owned(pde) ? pt_walk(pde & PTE_ADDR_MASK) + ((va >> 12) & 511u) : (pte_t *)0;
 }
+
+#ifdef KERNEL_TESTS
+uint64_t *user_vm_test_leaf(uintptr_t root, uintptr_t va)
+{
+    return (uint64_t *)vm_leaf(root, va);
+}
+#endif
 
 static pte_t vm_read(uintptr_t root, uintptr_t va)
 {
@@ -483,10 +491,14 @@ static void vm_leaf_restore(pte_t *l)
 }
 
 /* Give the committed leaves of [start, end) back what they were before a change
- * that was not confirmed. The second flush is for the CPUs that did take it. */
+ * that was not confirmed. The flush is for the CPUs that did take it; one that
+ * answers none in VM_UNDO_TRIES rounds of 2 s is dead, and might keep access
+ * the process has lost. */
+#define VM_UNDO_TRIES 3u
 static void vm_restore(uintptr_t root, uintptr_t start, uintptr_t end)
 {
     uintptr_t va, stop;
+    uint32_t tries;
     pte_t *l;
 
     for (va = start; va < end; va = stop) {
@@ -497,8 +509,10 @@ static void vm_restore(uintptr_t root, uintptr_t start, uintptr_t end)
                 vm_leaf_restore(l);
         }
     }
-    if (tlb_shootdown(start, (uint32_t)((end - start) / VMM_PAGE_SIZE)) != 0)
-        klog(LOG_ERROR, "vmm", "user_vm: undo at 0x%x not acknowledged", (uint64_t)start);
+    for (tries = 0; tlb_shootdown(start, (uint32_t)((end - start) / VMM_PAGE_SIZE)) != 0; tries++) {
+        if (tries == VM_UNDO_TRIES)
+            KeBugCheckEx(BUGCHECK_IOS_INVARIANT_VIOLATION, root, start, end, tries);
+    }
 }
 
 /* Take the frames of [start, end), all of it this process's own, back, once

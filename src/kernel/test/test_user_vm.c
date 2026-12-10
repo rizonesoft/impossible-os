@@ -111,9 +111,16 @@ static void test_uvm_lifecycle(void)
 
     /* Two pages of different protection; the flush is not confirmed. */
     TEST_ASSERT_EQ(user_vm_protect(r, at + 2 * VMM_PAGE_SIZE, 1, 0, &old), USER_VM_OK, "the second shut");
-    tlb_test_fail_next();
-    TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 2, VMM_FLAG_PRESENT, &old), USER_VM_STALE,
-                   "a change no CPU confirms");
+    {
+        uint64_t *leaf = user_vm_test_leaf(r, at + VMM_PAGE_SIZE);
+
+        *leaf |= VMM_FLAG_ACCESSED | VMM_FLAG_DIRTY;
+        tlb_test_fail_next();
+        TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 2, VMM_FLAG_PRESENT, &old), USER_VM_STALE,
+                       "a change no CPU confirms");
+        TEST_ASSERT_EQ(*leaf & (VMM_FLAG_ACCESSED | VMM_FLAG_DIRTY), VMM_FLAG_ACCESSED | VMM_FLAG_DIRTY,
+                       "leaves what the CPU marked");
+    }
     TEST_ASSERT_EQ(user_vm_query(r, at + VMM_PAGE_SIZE, &info), USER_VM_OK, "query");
     TEST_ASSERT_EQ(info.prot, (uint64_t)UVM_RW, "leaves the first as it was");
     TEST_ASSERT_EQ(info.pages, 1ULL, "alone");
@@ -121,6 +128,10 @@ static void test_uvm_lifecycle(void)
     TEST_ASSERT_EQ(info.prot, 0ULL, "and the second as it was");
     TEST_ASSERT_EQ(user_vm_protect(r, at + 2 * VMM_PAGE_SIZE, 1, UVM_RW, &old), USER_VM_OK, "reopened");
     TEST_ASSERT_EQ(old, 0ULL, "from no access");
+    *user_vm_test_leaf(r, at + VMM_PAGE_SIZE) |= VMM_FLAG_DIRTY;
+    TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 1, VMM_FLAG_PRESENT, &old), USER_VM_OK, "read-only");
+    TEST_ASSERT(*user_vm_test_leaf(r, at + VMM_PAGE_SIZE) & VMM_FLAG_DIRTY, "a change keeps it too");
+    TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 1, UVM_RW, &old), USER_VM_OK, "read-write");
     tlb_test_fail_next();
     TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 2, UVM_RW, &old), USER_VM_OK,
                    "what they have already needs no flush");

@@ -189,9 +189,12 @@ int tlb_shootdown(uintptr_t va, uint32_t pages)
      * acquire; serve it now so the round we start cannot be stalled by it. */
     tlb_shootdown_service();
 
-    /* Publishing this range replaces one a CPU may not have flushed yet. */
-    if (__atomic_exchange_n(&s_tlb_owed, 0u, __ATOMIC_ACQ_REL))
+    /* Publishing this range replaces one a CPU, this one included, may not
+     * have flushed yet. */
+    if (__atomic_exchange_n(&s_tlb_owed, 0u, __ATOMIC_ACQ_REL)) {
+        tlb_flush_local_all();
         pages = TLB_SHOOTDOWN_FULL_FLUSH_PAGES + 1u;
+    }
 
     gen = ++s_tlb_gen;
     __atomic_store_n(&s_tlb_va, va, __ATOMIC_RELAXED);
