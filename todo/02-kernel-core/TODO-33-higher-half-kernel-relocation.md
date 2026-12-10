@@ -62,7 +62,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 💎  |  19   | Page-table entries and CR3 as distinct types (cast refused)                                                       | §9                  |  [ ]   |
 | 💎  |   3   | Linker VMA/LMA split + higher-half jump (one unit)                                                                | §1, §2, §9          |  [x]   |
 | 💎  |   4   | Descriptor tables + per-CPU at high addresses + AP path                                                           | §3                  |  [x]   |
-| 💎  |  23   | Private process memory and its NT calls (split from §5)                                                           | §4                  |  [/]   |
+| 💎  |  23   | Private process memory and its NT calls (split from §5)                                                           | §4                  |  [x]   |
 | 💎  |   5   | `boot_info` / framebuffer handoff + identity teardown                                                             | §3, §23, D01 T01 §8 |  [/]   |
 | 💎  |   6   | Per-process PML4: kernel high shared, user low private                                                            | §3, D01 T10 §8      |  [/]   |
 | 💎  |   7   | Retire `0x800000` USER_BASE ceiling + BSS guard                                                                   | §6                  |  [ ]   |
@@ -1574,6 +1574,12 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - P2, plan pass at `c759468c6`, `src/kernel/mm/user_vm.c:568-575`
   - Recommendation: Define recovery for an unacknowledged protection change. Preserve the original per-page protections for rollback and obtain a confirmed flush before resuming normal use, or prevent the affected root from running or being forked until recovery completes. Exercise the existing shootdown failure injector with a mixed-protection range.
 
+- [ ] The private-memory tests prove what they say (section 23's last P3 findings)
+  - `test_uvm_lifecycle`: the exec-timeout case tracks its frames, so page-table frees cannot hide a lost page
+  - A size-0 decommit and a release of the caller's own result page go through the NT call, on a process with its own root
+  - The zero-fill check looks each page up once
+- [ ] An unconfirmed protection change keeps the page's accessed and dirty bits (`vm_leaf_changed`, `src/kernel/mm/user_vm.c`)
+
 ---
 
 ## 23. Private Process Memory and Its NT Calls
@@ -1628,6 +1634,9 @@ Section 5 takes the low identity map away, so `NtAllocateVirtualMemory` can no l
   - Fixed: it starts at `c2e6c1fe8`.
   - P3, reconciliation pass at `06632f48b`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:1595`
   - Recommendation: Keep d0c78b8fa as the landing commit and start the inclusive correction range at c2e6c1fe8.
+
+> **Verified:** 2026-12-10 | commit `f0970045a` | all items [x] | build OK | smoke PASS (TCG and KVM boot matrix, 50/50 legs, 678 s); suite 41158 kernel + 17 user-mode PASS
+> **Quality reviewed:** 2026-12-10 | Astra, at `f0970045a`: round P3, performance P3, reconciliation P3 | every P1 and P2 fixed, or declined with its reason in the items above | open: four P3 test findings, filed in [§22](#22-review-follow-up-bootloader--boot_info--framebuffer-high-handoff)
 
 ---
 
