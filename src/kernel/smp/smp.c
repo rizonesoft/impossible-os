@@ -1324,7 +1324,7 @@ void smp_init(void)
         if (ipi_rc != 0)
             klog(LOG_WARN, "smp",
                  "the local APIC never finished sending a startup IPI -- no further CPU is started");
-        klog(LOG_INFO, "smp", "response windows closed after %u polls, %u ms by the tick", polls,
+        klog(LOG_INFO, "smp", "response windows closed after %u polls, %u ms by the tick", (uint64_t)polls,
              window_ticks * 1000u / (system_get_freq() ? system_get_freq() : 1u));
     }
 

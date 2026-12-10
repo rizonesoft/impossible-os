@@ -158,7 +158,7 @@ uint64_t smp_pick_tsc_hz(uint64_t mono_hz, uint64_t loader_hz);
  * the ticks it gives MONO_TSC_HZ_MAX, the longest waits. */
 #define SMP_TICK_SPAN       5u
 #define SMP_TICK_MINIMUM(t) ((t) + ((t) + SMP_TICK_SPAN - 2u) / (SMP_TICK_SPAN - 1u))
-#define SMP_TICK_BUDGET     (MONO_TSC_HZ_MAX / 2u)   /* half a second at the fastest TSC */
+#define SMP_TICK_BUDGET     5000000000ull   /* half a second at 10 GHz, 2.5 s at 2 GHz */
 uint64_t smp_tick_rate(uint64_t cycles, uint32_t tick_hz);
 uint64_t smp_measure_tick_rate(uint64_t budget);
 

@@ -721,6 +721,10 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
   - P2, reconciliation pass at `fbeab7a95`, `scripts/test-smoke.sh:2243-2245`
   - Answered: gone with it: no bound depends on the loader's rate.
 
+- [x] The poll count violates klog’s 64-bit argument contract
+  - P3, reconciliation pass at `c0c57471e`, `src/kernel/smp/smp.c:1327`
+  - Answered: the count is passed as 64 bits.
+
 ## 23. Accurate Timer Calibration
 
 > **Spawned-by:** root
