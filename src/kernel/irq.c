@@ -88,6 +88,8 @@ static struct irq_entry irq_table[256];
 static struct irq_shared_node shared_pool[IRQ_SHARED_POOL];
 static spinlock_t irq_chain_lock = SPINLOCK_INIT;
 
+static uint32_t gsi_of_vector[256]; /* vector -> gsi + 1; 0 = not mapped */
+
 /* Held, inside irq_chain_lock where both are, while a vector's handler is put
  * on or taken off. */
 static spinlock_t irq_owner_lock = SPINLOCK_INIT;
@@ -181,7 +183,7 @@ uint8_t irq_vector_to_isa(uint8_t vec)
 /* No-log core: safe to call under irq_chain_lock (logging would hold the
  * lock across serial I/O, violating the spinlock hold-time rule). */
 static int irq_register_nolog(uint8_t vector, irq_handler_t handler,
-                              void *ctx, const char *name)
+                              void *ctx, const char *name, int for_gsi)
 {
     uint64_t flags;
 
@@ -191,7 +193,9 @@ static int irq_register_nolog(uint8_t vector, irq_handler_t handler,
         return IRQ_ERR_RANGE;   /* a NULL handler would silently eat IRQs */
 
     spin_lock_irqsave(&irq_owner_lock, &flags);
-    if (irq_table[vector].handler || irq_table[vector].retiring) {
+    /* A GSI keeps its vector, even parked: only that GSI may use it. */
+    if (irq_table[vector].handler || irq_table[vector].retiring ||
+        (!for_gsi && gsi_of_vector[vector])) {
         spin_unlock_irqrestore(&irq_owner_lock, flags);
         return IRQ_ERR_BUSY;    /* already claimed */
     }
@@ -210,7 +214,7 @@ static int irq_register_nolog(uint8_t vector, irq_handler_t handler,
 int irq_register(uint8_t vector, irq_handler_t handler, void *ctx,
                  const char *name)
 {
-    int rc = irq_register_nolog(vector, handler, ctx, name);
+    int rc = irq_register_nolog(vector, handler, ctx, name, 0);
     if (rc == IRQ_OK)
         klog(LOG_DEBUG, "irq", "  registered vec %u -> \"%s\"",
              (uint64_t)vector, name ? name : "?");
@@ -273,13 +277,18 @@ void irq_unbind_kinterrupt(uint8_t vector, KINTERRUPT *ki)
                          __ATOMIC_RELEASE);
 }
 
-/* Take a vector's handler away. Nobody else can have the vector yet. */
-static void irq_take_handler(uint8_t vector)
+/* Take a vector's handler away. Nobody else can have the vector yet. 0 when
+ * another caller is already doing it: the vector is that one's to give back. */
+static int irq_take_handler(uint8_t vector)
 {
     uint64_t flags;
     int owned;
 
     spin_lock_irqsave(&irq_owner_lock, &flags);
+    if (irq_table[vector].retiring) {
+        spin_unlock_irqrestore(&irq_owner_lock, flags);
+        return 0;
+    }
     irq_table[vector].retiring = 1;
     __atomic_store_n(&irq_table[vector].allocated, 1, __ATOMIC_RELEASE);
     /* Only clear the IDT slot the irq table actually owns: vectors like
@@ -297,6 +306,7 @@ static void irq_take_handler(uint8_t vector)
     __atomic_store_n(&irq_table[vector].kinterrupt, (KINTERRUPT *)0,
                      __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&irq_owner_lock, flags);
+    return 1;
 }
 
 /* Let another owner have a vector that has no handler any more. */
@@ -329,6 +339,8 @@ static void irq_drain(uint8_t vec)
  * itself. */
 void irq_unregister(uint8_t vector)
 {
+    int mine;
+
     if (vector < 32)
         return;
     if (irq_table[vector].handler) {
@@ -337,10 +349,11 @@ void irq_unregister(uint8_t vector)
              irq_table[vector].name ? irq_table[vector].name : "?",
              irq_table[vector].count);
     }
-    irq_take_handler(vector);
+    mine = irq_take_handler(vector);
     if (!irq_in_isr_context())
         irq_drain(vector);
-    irq_release_vector(vector);
+    if (mine)
+        irq_release_vector(vector);
 }
 
 int irq_reserve_vector(uint8_t vector, const char *name)
@@ -451,7 +464,6 @@ void irq_init(void)
 
 /* GSI-to-vector mapping table */
 static uint8_t gsi_to_vector[256];  /* 0 = not mapped */
-static uint32_t gsi_of_vector[256]; /* vector -> gsi + 1; 0 = not mapped */
 static uint16_t gsi_route_flags[256]; /* resolved MADT-style flags the
                                        * route was programmed with; a
                                        * shared join must match (one
@@ -663,7 +675,7 @@ uint8_t irq_request_gsi(uint32_t gsi, irq_handler_t handler, void *ctx,
     }
 
     /* Register handler on the allocated vector (no-log under the lock) */
-    rc = irq_register_nolog(vec, handler, ctx, name);
+    rc = irq_register_nolog(vec, handler, ctx, name, 1);
     if (rc != IRQ_OK) {
         irq_take_handler(vec);
         if (revived)
@@ -858,6 +870,7 @@ uint8_t irq_request_gsi_ex(uint32_t gsi, irq_shared_handler_t handler,
     irq_table[vec].quarantined = 0;
     irq_table[vec].allnone_streak = 0;
     irq_table[vec].chain_shared = shared ? 1 : 0;
+    gsi_of_vector[vec] = gsi + 1;
     __atomic_store_n(&irq_table[vec].chain, node, __ATOMIC_RELEASE);
     idt_register_handler(vec, irq_shared_dispatch_wrapper);
 
@@ -871,6 +884,7 @@ uint8_t irq_request_gsi_ex(uint32_t gsi, irq_shared_handler_t handler,
         } else {
             /* Never routed: no acceptance hazard, free to the allocator */
             idt_register_handler(vec, (interrupt_handler_t)0);
+            gsi_of_vector[vec] = 0;
             irq_table[vec].name = (const char *)0;
             irq_table[vec].allocated = irq_table[vec].reserved ? 1 : 0;
         }
@@ -881,7 +895,6 @@ uint8_t irq_request_gsi_ex(uint32_t gsi, irq_shared_handler_t handler,
     }
 
     gsi_to_vector[gsi] = vec;
-    gsi_of_vector[vec] = gsi + 1;
     gsi_route_flags[gsi] = flags;
     spin_unlock_irqrestore(&irq_chain_lock, irqf);
 

@@ -1751,6 +1751,14 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - P2, plan pass at `00cde17c1`, `src/kernel/irq.c:1061-1062`
   - Recommendation: Keep the allocation claimed throughout retirement and transition directly to parked after the drain. Publish a free vector only on paths that actually return it to the allocator. Verify that a competing allocator cannot obtain the vector during parking.
 
+- [x] A direct registration can escape the shared-GSI drain
+  - Fixed: a vector a GSI has, parked or not, takes no other registration.
+  - P1, plan pass at `bc6c05670`, `src/kernel/irq.c:1027-1040`
+- [x] Two passive unregister callers can release a subsequent allocation
+  - Fixed: the first of them gives the vector back, the second only waits.
+  - P2, plan pass at `bc6c05670`, `src/kernel/irq.c:340-343`
+  - Recommendation: Give exactly one caller ownership of the retirement transition. An overlapping passive caller should wait for that retirement to finish without releasing the vector itself. Test two unregister callers with reallocation between their returns, leaving the new vector allocated but unregistered.
+
 ---
 
 ## 23. Private Process Memory and Its NT Calls
