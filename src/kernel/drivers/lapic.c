@@ -684,6 +684,7 @@ static int cal_try_tsc_reference(void)
 /* HPET register offsets (MMIO) */
 #define HPET_CAP_REG    0x000   /* General Capabilities -- bits 32-63: period (fs) */
 #define HPET_CFG_REG    0x010   /* General Configuration */
+#define HPET_CAP_64BIT  (1ULL << 13)  /* main counter is 64 bits wide, not 32 */
 #define HPET_COUNTER    0x0F0   /* Main Counter Value (64-bit) */
 
 /* Read a 32-bit HPET register via MMIO */
@@ -713,6 +714,9 @@ uint32_t lapic_cal_rate(uint32_t lapic_ticks, uint64_t ref_ticks, uint64_t slack
 
     if (!ref_ticks || slack > ref_ticks / LAPIC_TSC_GAP_DIV || ref_hz > 0xFFFFFFFFull)
         return 0;
+    /* A window this long was a pause, and either counter may have run out. */
+    if (ref_ticks > ref_hz * (2u * CAL_MS) / 1000u)
+        return 0;
     rate = (uint64_t)lapic_ticks * ref_hz / ref_ticks / 1000u;
     return rate > 0xFFFFFFFFull ? 0 : (uint32_t)rate;
 }
@@ -726,7 +730,7 @@ static int cal_try_hpet(void)
     uint64_t cap;
     uint32_t period_fs;
     uint64_t hpet_freq;
-    uint64_t before_hpet, start_hpet, target_hpet, cur_hpet, end_hpet;
+    uint64_t mask, need, before_hpet, start_hpet, cur_hpet, end_hpet;
     uint32_t lapic_remaining, lapic_elapsed;
 
     hpet_phys = acpi_get_hpet_base();
@@ -778,17 +782,18 @@ static int cal_try_hpet(void)
 
     /* Wait 10ms worth of HPET ticks (with spin timeout) */
     start_hpet = hpet_read64((uint64_t)(uintptr_t)hpet_uc, HPET_COUNTER);
-    target_hpet = start_hpet + (hpet_freq * CAL_MS / 1000);
+    mask = (cap & HPET_CAP_64BIT) ? ~0ULL : 0xFFFFFFFFULL;
+    need = hpet_freq * CAL_MS / 1000;
 
     {
         uint32_t spin = 200000000;
         uint64_t deadline = cal_deadline();
         do {
             cur_hpet = hpet_read64((uint64_t)(uintptr_t)hpet_uc, HPET_COUNTER);
-        } while (cur_hpet < target_hpet && --spin > 0 &&
+        } while (((cur_hpet - start_hpet) & mask) < need && --spin > 0 &&
                  !cal_deadline_hit(deadline));
 
-        if (cur_hpet < target_hpet) {
+        if (((cur_hpet - start_hpet) & mask) < need) {
             lapic_write(LAPIC_REG_LVT_TIMER, LVT_MASKED);
             vmm_unmap_mmio(hpet_uc, VMM_PAGE_SIZE);
             klog(LOG_WARN, "lapic", "Tier 2: HPET calibration timeout");
@@ -809,8 +814,9 @@ static int cal_try_hpet(void)
 
     /* Over the time that passed, not the 10 ms asked for: a busy host can
      * hold this CPU past the target. */
-    cal_ticks_per_ms = lapic_cal_rate(lapic_elapsed, cur_hpet - start_hpet,
-                                      (start_hpet - before_hpet) + (end_hpet - cur_hpet), hpet_freq);
+    cal_ticks_per_ms = lapic_cal_rate(lapic_elapsed, (cur_hpet - start_hpet) & mask,
+                                      ((start_hpet - before_hpet) & mask) + ((end_hpet - cur_hpet) & mask),
+                                      hpet_freq);
     if (!cal_value_plausible(cal_ticks_per_ms)) {
         vmm_unmap_mmio(hpet_uc, VMM_PAGE_SIZE);
         cal_ticks_per_ms = 0;

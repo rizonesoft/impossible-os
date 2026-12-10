@@ -168,8 +168,11 @@ static void test_lapic_tsc_rate(void)
                    "a pause at an endpoint measures nothing, not a rate a fifth too high");
     /* 100 MHz LAPIC against a 10 MHz HPET, asked for 10 ms. */
     TEST_ASSERT_EQ(lapic_cal_rate(1000000u, 100000u, 20u, 10000000u), 100000u, "10 ms seen");
-    TEST_ASSERT_EQ(lapic_cal_rate(2000000u, 200000u, 20u, 10000000u), 100000u,
-                   "20 ms seen: the same rate, not twice it");
+    TEST_ASSERT_EQ(lapic_cal_rate(1500000u, 150000u, 20u, 10000000u), 100000u,
+                   "15 ms seen: the same rate, not half as much again");
+    /* 8.59 s: the LAPIC one-shot reached zero long before. */
+    TEST_ASSERT_EQ(lapic_cal_rate(0xFFFFFFFFu, 85900000u, 20u, 10000000u), 0u,
+                   "a window that ran for seconds gives no rate");
     TEST_ASSERT_EQ(lapic_cal_rate(1100000u, 100000u, 10000u, 10000000u), 0u,
                    "spans that differ by a pause give no rate");
     TEST_ASSERT_EQ(lapic_cal_rate(1000000u, 0u, 0u, 10000000u), 0u, "no reference time, no rate");
