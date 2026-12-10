@@ -151,48 +151,30 @@ static void test_pick_tsc_hz(void)
         TEST_ASSERT(smp_ticks(1000) > 0, "this machine's TSC rate is known");
 }
 
-/* A machine whose loader gave no rate: the second longest tick gap times the tick rate. */
+/* A machine whose loader gave no rate: five ticks' cycles times the tick rate. */
 static void test_tick_rate(void)
 {
-    const uint64_t p = 20000000ull, rate = 2000000000ull + 2000000000ull / 64u;
-    uint64_t at[SMP_TICK_EDGES];
+    const uint64_t p = 20000000ull;                 /* one 10 ms tick at 2 GHz */
+    const uint64_t worst = smp_tick_rate((SMP_TICK_SPAN - 1u) * p, 100);
     uint64_t loader = boot_timing_tsc_freq(), measured;
     uint32_t i;
 
-    for (i = 0; i < SMP_TICK_EDGES; i++)
-        at[i] = 1000u + i * p;
-    TEST_ASSERT_EQ(smp_tick_rate(at, 100), rate, "even ticks: the rate plus 1/64");
-    at[0] += p * 8u / 10u;
-    TEST_ASSERT_EQ(smp_tick_rate(at, 100), rate, "a late first tick shortens nothing");
-    for (i = 0; i < SMP_TICK_EDGES; i++)      /* every other tick seen half a period late */
-        at[i] = 1000u + i * p + (i % 2u ? 0u : p / 2u);
-    TEST_ASSERT(smp_tick_rate(at, 100) >= rate, "uneven delivery never shortens a wait");
-    for (i = 0; i < SMP_TICK_EDGES; i++)
-        at[i] = 1000u + i * p;
-    for (i = 3; i < SMP_TICK_EDGES; i++)
-        at[i] += 50u * p;
-    TEST_ASSERT_EQ(smp_tick_rate(at, 100), rate, "a host paused for 50 ticks changes nothing");
-    for (i = 0; i < SMP_TICK_EDGES; i++)
-        at[i] = i * (MONO_TSC_HZ_MAX / 10u);
-    TEST_ASSERT_EQ(smp_tick_rate(at, 100), MONO_TSC_HZ_MAX, "held at the fastest accepted");
-    for (i = 0; i < SMP_TICK_EDGES; i++)
-        at[i] = i;
-    TEST_ASSERT_EQ(smp_tick_rate(at, 100), MONO_TSC_HZ_MIN, "held at the slowest accepted");
-    TEST_ASSERT_EQ(smp_tick_rate(at, 0), MONO_TSC_HZ_MAX, "no tick rate: the longest wait");
-
+    TEST_ASSERT_EQ(smp_tick_rate(SMP_TICK_SPAN * p, 100), 2000000000ull, "five ticks give the rate");
+    TEST_ASSERT(worst / 1000u * SMP_TICK_MINIMUM(10u) >= p, "a first tick a whole period late: 10 ms stands");
+    TEST_ASSERT(worst / 1000000u * SMP_TICK_MINIMUM(200u) >= p / 50u, "and the 200 us stands");
+    TEST_ASSERT_EQ(smp_tick_rate(MONO_TSC_HZ_MAX, 100), MONO_TSC_HZ_MAX, "a long pause: the fastest accepted");
+    TEST_ASSERT_EQ(smp_tick_rate(SMP_TICK_SPAN, 100), MONO_TSC_HZ_MIN, "held at the slowest accepted");
+    TEST_ASSERT_EQ(smp_tick_rate(SMP_TICK_SPAN * p, 0), MONO_TSC_HZ_MAX, "no tick rate: the longest waits");
     TEST_ASSERT_EQ(smp_measure_tick_rate(0), MONO_TSC_HZ_MAX, "a stopped tick ends the measurement");
 
     if (loader == 0) {
         TEST_SKIP("no loader rate to compare with");
         return;
     }
-    /* A busy host reads high, so the lowest of three is compared. */
+    /* A host that paused the machine reads high: measure again, twice at most. */
     measured = smp_measure_tick_rate(SMP_TICK_BUDGET);
-    for (i = 0; i < 2u; i++) {
-        uint64_t again = smp_measure_tick_rate(SMP_TICK_BUDGET);
-
-        measured = again < measured ? again : measured;
-    }
+    for (i = 0; i < 2u && measured > loader + loader / 20u; i++)
+        measured = smp_measure_tick_rate(SMP_TICK_BUDGET);
     TEST_ASSERT(measured >= loader - loader / 20u && measured <= loader + loader / 20u,
                 "measured against the tick within 5% of the loader's rate");
 }

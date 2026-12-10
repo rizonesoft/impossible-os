@@ -644,16 +644,38 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
 
 - [x] A delivered tick can make the measured interval too short
   - P2, plan pass at `ba64550f2`, `smp.c:1176-1186`
-  - Answered: the second longest of five gaps stands plus 1/64, so uneven delivery lengthens a wait; the shortest gaps are never used.
+  - Answered: the rate is the average of five whole ticks, at most a fifth low, and the two protocol minimums are a quarter longer to cover it.
 - [x] A non-invariant TSC can accelerate after measurement
   - P2, plan pass at `ba64550f2`, `smp.c:418-431`
   - Answered: rejected: the loader's rate times the same waits on such a processor today, and this section changes only where the rate comes from.
 - [x] A high estimate stretches both silent-AP response windows
   - P2, plan pass at `ba64550f2`, `smp.c:1193-1250`
-  - Answered: one paused gap is dropped; a silent processor's windows took 160 ms with the rate measured and 150 to 160 without, and the smoke test bounds them.
+  - Answered: the response windows use the plain rate; they took 150 to 160 ms with and without a loader rate. A pause during the five ticks does lengthen them, as the operator decided.
 - [x] The shared getter turns a high deadline estimate into persistent benchmark data
   - P2, plan pass at `ba64550f2`, `hw_profile.c:459-511`
   - Answered: only `smp_tsc_hz()` uses the measured rate.
+
+- [x] [plan-delivery] The INIT settle can end before 10 ms
+  - P2, completion pass at `7207797d9`, `src/kernel/smp/smp.c:442-446`
+  - Answered: the rate is the average of five whole ticks, at most a fifth low because a pending tick is under one period late; with a measured rate the 10 ms and 200 us minimums run as 13 ms and 250 us, and the unit test checks both at that worst case.
+- [x] [plan-delivery] One VM pause can bypass the estimator and persist the 100 GHz ceiling
+  - P2, completion pass at `7207797d9`, `src/kernel/smp/smp.c:454-465`
+  - Answered: rejected: the operator decided that a pause reads high and is clamped to the highest accepted rate, so waits get longer. The estimator it bypassed is gone.
+- [x] [plan-delivery] A multiprocessor machine can still convert 1 ms to zero
+  - P2, completion pass at `7207797d9`, `src/kernel/smp/smp.c:1014-1023`
+  - Answered: the rate is measured whenever more than one processor is present, startup area or not; the boot with both faults forced gives 1 ms its cycles.
+- [x] [plan-delivery] Serial logging extends the AP claim window beyond its reported end
+  - P3, completion pass at `7207797d9`, `src/kernel/smp/smp.c:1308-1317`
+  - Answered: the tick is read at the last poll and every line is printed after the last record is resolved.
+- [x] [plan-delivery] The smoke check does not compare silent-AP cost with a normal boot
+  - P3, completion pass at `7207797d9`, `scripts/test-smoke.sh:2235-2243`
+  - Answered: only a boot with a silent processor is bounded, to 140 to 200 ms, with and without a loader rate.
+- [x] [plan-delivery] Best-of-three testing can hide the rate production would use
+  - P3, completion pass at `7207797d9`, `src/kernel/test/test_ap_bringup.c:189-197`
+  - Answered: the first reading stands; only one a paused host made high is taken again.
+- [x] [record] Two closure statements overstate what the estimator guarantees
+  - P3, completion pass at `7207797d9`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:645-653`
+  - Answered: both are corrected above.
 
 ## 23. Accurate Timer Calibration
 

@@ -427,34 +427,22 @@ uint64_t smp_pick_tsc_hz(uint64_t mono_hz, uint64_t loader_hz)
     return 0;
 }
 
-uint64_t smp_tick_rate(const uint64_t at[SMP_TICK_EDGES], uint32_t tick_hz)
+uint64_t smp_tick_rate(uint64_t cycles, uint32_t tick_hz)
 {
-    uint64_t gap[SMP_TICK_EDGES - 1u], hz;
-    uint32_t i, j;
+    uint64_t hz = cycles / SMP_TICK_SPAN;
 
-    for (i = 0; i < SMP_TICK_EDGES - 1u; i++) {
-        uint64_t g = at[i + 1u] - at[i];
-
-        for (j = i; j > 0 && gap[j - 1u] > g; j--)
-            gap[j] = gap[j - 1u];
-        gap[j] = g;
-    }
-    hz = gap[SMP_TICK_EDGES - 3u];      /* second longest */
     if (tick_hz == 0 || hz > MONO_TSC_HZ_MAX / tick_hz)
         return MONO_TSC_HZ_MAX;
     hz *= tick_hz;
-    hz += hz / 64u;
-    if (hz < MONO_TSC_HZ_MIN)
-        return MONO_TSC_HZ_MIN;
-    return hz > MONO_TSC_HZ_MAX ? MONO_TSC_HZ_MAX : hz;
+    return hz < MONO_TSC_HZ_MIN ? MONO_TSC_HZ_MIN : hz;
 }
 
 uint64_t smp_measure_tick_rate(uint64_t budget)
 {
-    uint64_t at[SMP_TICK_EDGES], start = mono_tsc_raw();
+    uint64_t start = mono_tsc_raw(), first = 0;
     uint32_t i;
 
-    for (i = 0; i < SMP_TICK_EDGES; i++) {
+    for (i = 0; i <= SMP_TICK_SPAN; i++) {
         uint64_t n = system_get_ticks();
 
         while (system_get_ticks() == n) {
@@ -462,9 +450,10 @@ uint64_t smp_measure_tick_rate(uint64_t budget)
                 return MONO_TSC_HZ_MAX;
             __asm__ volatile("pause");
         }
-        at[i] = mono_tsc_raw();
+        if (i == 0)
+            first = mono_tsc_raw();
     }
-    return smp_tick_rate(at, system_get_freq());
+    return smp_tick_rate(mono_tsc_raw() - first, system_get_freq());
 }
 
 /* Measured by smp_init() against the running tick, only when nothing else
@@ -1012,13 +1001,13 @@ void smp_init(void)
 #endif
 
     cpu_count = acpi_get_cpu_count();
-    /* The startup waits need a rate. Interrupts are on and the tick runs. */
-    if (cpu_count > 1 && s_ap_env && smp_tsc_hz() == 0) {
+    /* Every cross-CPU wait needs a rate. Interrupts are on and the tick runs. */
+    if (cpu_count > 1 && smp_tsc_hz() == 0) {
         s_tick_tsc_hz = smp_measure_tick_rate(SMP_TICK_BUDGET);
         klog(LOG_INFO, "smp", "TSC rate measured against the tick: %u MHz, 1 ms is %u cycles",
              s_tick_tsc_hz / 1000000u, smp_ticks(1000));
         if (s_tick_tsc_hz == MONO_TSC_HZ_MAX)
-            klog(LOG_WARN, "smp", "the timer tick stalled -- startup waits are at their longest");
+            klog(LOG_WARN, "smp", "the timer tick stalled or the host paused -- waits are at their longest");
     }
     if (cpu_count <= 1 || !s_ap_env) {
         if (cpu_count <= 1)
@@ -1237,7 +1226,7 @@ void smp_init(void)
     for (i = 1; i <= ap_count && ipi_rc == 0; i++)
         ipi_rc = lapic_send_init((uint8_t)cpu_data[i].lapic_id, ipi_deadline);
     if (ap_count)
-        delay_ms(10);
+        delay_ms(s_tick_tsc_hz ? SMP_TICK_MINIMUM(10u) : 10u);
 
     /* ---- Pass 3: start every AP, then resolve each as it answers ----
      * The response windows overlap: each AP works on its own record, stack and
@@ -1285,7 +1274,7 @@ void smp_init(void)
             }
             if (!pending)
                 break;
-            smp_delay_us(200);
+            smp_delay_us(s_tick_tsc_hz ? SMP_TICK_MINIMUM(200u) : 200u);
 
             /* The window counts polls, not elapsed time: a host that stops
              * the whole machine for a while must not use up the time its
@@ -1305,16 +1294,16 @@ void smp_init(void)
                 delay_ms(1);
             }
         }
-        klog(LOG_INFO, "smp", "response windows closed after %u ms by the tick",
-             (system_get_ticks() - start_ticks) * 1000u /
-                 (system_get_freq() ? system_get_freq() : 1u));
-        if (ipi_rc != 0)
-            klog(LOG_WARN, "smp",
-                 "the local APIC never finished sending a startup IPI -- no further CPU is started");
+        start_ticks = system_get_ticks() - start_ticks;
         /* Both windows closed: whatever has not answered is abandoned. */
         for (i = 1; i <= ap_count; i++)
             if (pending & (1u << i))
                 smp_resolve_ap(recs, i, &release_failed);
+        if (ipi_rc != 0)
+            klog(LOG_WARN, "smp",
+                 "the local APIC never finished sending a startup IPI -- no further CPU is started");
+        klog(LOG_INFO, "smp", "response windows closed after %u ms by the tick",
+             start_ticks * 1000u / (system_get_freq() ? system_get_freq() : 1u));
     }
 
     /* Emit each online AP's "online" line + CPU-hardening audit from the BSP,

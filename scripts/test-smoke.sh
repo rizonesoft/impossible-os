@@ -214,8 +214,8 @@ AP_INJECT=""
 [ "$LATE_AP" = "1" ] && AP_INJECT="test_late_ap=1"
 # SMOKE_NO_TSC_RATE=1 drops the loader's TSC rate (cmdline=test_no_tsc_rate=1):
 # the kernel must measure it against the tick and still start every processor.
-# Alone or with either injection above. Every injected boot bounds the response
-# windows by the same 250 ms, so a silent processor costs it no more.
+# Alone or with either injection above. Every boot with a silent processor bounds the
+# response windows by the same 200 ms, so it costs no more without a rate.
 NO_TSC="${SMOKE_NO_TSC_RATE:-0}"
 AP_INJECTED=0
 [ -n "$AP_INJECT" ] && AP_INJECTED=1
@@ -2234,11 +2234,11 @@ done
 
 # The two response windows are 150 ms together, read by a 10 ms tick. A silent
 # processor takes all of it: a wait of nothing is a failure, and so is a long one.
-if [ -n "$AP_INJECT" ]; then
-    took_min=0; [ "$AP_INJECTED" = "1" ] && took_min=140
+if [ "$AP_INJECTED" = "1" ]; then
+    took_min=140
     took=$(sed -nE 's/.*smp: response windows closed after ([0-9]+) ms by the tick.*/\1/p' "$STRIPPED_LOG" 2>/dev/null | head -1)
-    if [ -z "$took" ] || [ "$took" -gt 250 ] || [ "$took" -lt "$took_min" ]; then
-        echo -e "  ${RED}MISSING:${NC} response windows in ${took_min} to 250 ms (got '${took}')"
+    if [ -z "$took" ] || [ "$took" -gt 200 ] || [ "$took" -lt "$took_min" ]; then
+        echo -e "  ${RED}MISSING:${NC} response windows in ${took_min} to 200 ms (got '${took}')"
         PATTERN_FAIL=true
     fi
 fi
