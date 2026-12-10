@@ -91,11 +91,11 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
 int ObUnmapViewOfSection(HANDLE_TABLE *ht, HANDLE section_handle,
                          uintptr_t base_address);
 
-int ObUnmapViewOfSectionByBase(HANDLE_TABLE *ht, uint32_t view_owner_pid,
-                               uintptr_t base_address);
+/* Unmap the view `pid` has at `base`, whether or not a handle to its section
+ * is still open. 0, or -1 for none. */
+int ObUnmapViewOfSectionByBase(uint32_t pid, uintptr_t base);
 
-/* Drop every view `pid` has: its program is replaced, or it is gone. No CPU
- * may run in the address space the views were mapped in. */
+/* Drop every view `pid` has: its program is replaced, or it is gone. */
 void ObRundownSectionViews(uint32_t pid);
 
 NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes);

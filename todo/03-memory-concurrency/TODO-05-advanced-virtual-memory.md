@@ -80,6 +80,8 @@ title: "TODO-05 -- Advanced Virtual Memory"
 - [ ] A forked child keeps its parent's inheritable section views (`ViewShare`), as Linux shared mappings do; today it has none
   - -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §6`
 - [ ] `exit()` / `task_destroy()`: walk page tables, decrement refcounts, free frames only when `ref_count == 0`
+- [ ] `fork()` of a large program leaves interrupts running: pages are copied with them off today
+  - -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §6`
 - [ ] Boot test: `fork()` a process, parent and child write different pages -- verify no data mixing and no double-free
 - [ ] Commit: `"mm: COW fork() -- page-table duplication + write-fault copy, SYS_FORK"`
 
@@ -143,6 +145,8 @@ Allow callers to communicate access patterns and reclaim committed pages without
 - [ ] Implement `NtCreateSection(handle_out, access, obj_attrs, max_size, protect, attrs, file_handle)` -- create section from anonymous PMM or open file; return kernel handle
 - [ ] Implement `NtMapViewOfSection(section, process, &base, zero_bits, commit, &offset, &view_size, inherit, alloc_type, protect)` -- map section pages into `process`'s address space at `base`; install PTEs pointing to section frames
 - [ ] Implement `NtUnmapViewOfSection(process, base)` -- remove PTE mappings for the view; decrement section refcount; free frames when refcount reaches 0
+- [ ] A view is writable only when the handle's granted access and `Win32Protect` allow it, as on Windows; today the section's own page protection alone decides
+  - -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §6`
 - [ ] COW view: if section is opened `PAGE_WRITECOPY`, mark pages read-only; write fault → copy frame, install in faulting process, remove from shared frame list
 - [ ] Win32 wrappers: `CreateFileMapping` → `NtCreateSection`; `MapViewOfFile` → `NtMapViewOfSection`; `UnmapViewOfFile` → `NtUnmapViewOfSection`
 - [ ] **Retrofit `src/kernel/nt/nt_section.c` once per-process page tables exist**: remove the current-process guards on map and unmap

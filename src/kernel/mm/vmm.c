@@ -1490,7 +1490,7 @@ static uint64_t page_fault_handler(struct interrupt_frame *frame)
      * guard address is recovered above; a wrong-direction or kernel-operand
      * guard fault reaches here and stays terminal). User-stack auto-grow hooks
      * in ahead of this in a later section; today every remaining hit is fatal. */
-    {
+    if (!(err_code & PF_EC_USER)) {     /* a program touching one is its own fault alone */
         const char *label = vmm_guard_page_label(fault_addr);
         if (label) {
             panic_screen(frame, err_code, label, "vmm.c", 0);
@@ -1526,30 +1526,16 @@ static uint64_t page_fault_handler(struct interrupt_frame *frame)
             return (uint64_t)frame;  /* frame carries the resume state, IRET */
         }
 
-        /* Unhandled: terminal. Leave in_use SET so a fault DURING panic hits the
-         * nested-fault guard instead of rebuilding a record in this live slot.
-         * Log ONLY here (never before dispatch, so a future HANDLED path stays
-         * log-free) and ONLY for user faults: a user fault entered from ring 3,
-         * so no kernel spinlock (klog's s_klog_lock included) is held. A kernel
-         * #PF does NOT reach the else branch anymore: ki_dispatch_exception owns
-         * the kernel terminal (KeBugCheckExFrame, noreturn) and never returns
-         * UNHANDLED for KernelMode -- the else is defense-in-depth (fault-safe
-         * panic_screen) if that contract ever changes. Ring-3 delivery +
-         * per-process termination land with the ring-3-delivery stage. */
+        /* Nothing took a program's fault: the program ends, and nothing else. */
         if (mode == UserMode) {
-            /* WER hook: serial-only (no VFS on the #PF path -- adding the JSON
-             * report writer here would extend its filed reentrancy risk to the
-             * most-common fault; TODO-24 s.BlackBox). Terminal action stays
-             * panic_screen until the TODO-23 s5 per-process terminate primitive
-             * lands -> XREF: 03-memory-concurrency/TODO-07-smp-phase2.md. */
+            s->in_use = 0;
             WerpReportFault((uint32_t)s->rec.ExceptionCode, fault_addr);
-            klog(LOG_ERROR, "mm",
-                 "pf: user fault at %p code=0x%x rip=%p (access violation)",
-                 (void *)fault_addr, (unsigned int)err_code, (void *)(uintptr_t)frame->rip);
-            panic_screen(frame, err_code, "USER_ACCESS_VIOLATION", "vmm.c", 0);
-        } else {
-            panic_screen(frame, err_code, "PAGE_FAULT", "vmm.c", 0);
+            task_exit_from_fault(-11);  /* -SIGSEGV / access violation */
         }
+
+        /* Unreachable: the dispatcher bugchecks a kernel fault itself. in_use
+         * stays set, so a fault during the panic meets the nested guard. */
+        panic_screen(frame, err_code, "PAGE_FAULT", "vmm.c", 0);
         return (uint64_t)frame;  /* unreachable */
     }
 }
@@ -1782,9 +1768,9 @@ int vmm_map_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys)
     return vmm_map_user_leaf(cr3, virt, phys, VMM_USER_RW | VMM_FLAG_NX | VMM_FLAG_PAGE_OWNED);
 }
 
-int vmm_share_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys)
+int vmm_share_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys, int writable)
 {
-    return vmm_map_user_leaf(cr3, virt, phys, VMM_USER_RW | VMM_FLAG_NX);
+    return vmm_map_user_leaf(cr3, virt, phys, (writable ? VMM_USER_RW : VMM_USER_RO) | VMM_FLAG_NX);
 }
 
 int vmm_make_user_pd(uintptr_t root, uintptr_t virt)

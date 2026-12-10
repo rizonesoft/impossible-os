@@ -254,8 +254,7 @@ static NTSTATUS NtUnmapViewOfSection_handler(uint64_t a1, uint64_t a2,
     if (target != task_current())
         return STATUS_ACCESS_DENIED;
 
-    if (ObUnmapViewOfSectionByBase(&target->handle_table, target->pid, base)
-        != 0)
+    if (ObUnmapViewOfSectionByBase(target->pid, base) != 0)
         return NTSTA_NOT_MAPPED_VIEW;
     return STATUS_SUCCESS;
 }

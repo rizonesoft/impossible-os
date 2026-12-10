@@ -756,7 +756,7 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
 - [x] Check mapping failures before writing through a new user VA
   - P1, plan pass at `a444420b9`, `src/kernel/sched/task.c:3325-3339`
   - Recommendation: Check each installation, transfer frame ownership only on success, and free unattached frames on failure. Initialize through the HHDM or after every required mapping succeeds. Inject a page-table allocation failure after the data frames have been allocated and verify both the exec failure contract and the frame count.
-  - Done: `exec` builds the whole address space before its commit point, and the PEB, TEB, TLS and stack maps are checked; a refused map gives its frame back.
+  - Done: `exec` makes the new root and its image window before its commit point, and the PEB, TEB, TLS and stack maps are checked; a refused map gives its frame back.
 - [x] A secondary-thread fork occupies the child's next thread slot addresses
   - P2, plan pass at `a444420b9`, `src/kernel/sched/task.c:5800-5818`
   - Recommendation: Track stack and TEB reservations independently of logical thread IDs. Preserve the caller's live addresses, omit or explicitly reserve other inherited thread ranges, and allocate each new thread a free range. Have a child forked from thread 1 create and run a same-sized thread while checking both stacks and TEBs.
@@ -777,6 +777,13 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - P3, plan pass at `a444420b9`, `src/kernel/mm/vmm.c:450-462`
   - Recommendation: Specify which production operation owns invalidation and frame release for shared kernel mappings. Prime a translation on an AP, revoke or replace it through that operation, and verify the AP observes the change without a test-side flush. Exercise an acknowledgement timeout and verify the displaced frame stays reserved. Perform the shootdown outside contended spinlocks.
   - Done by the existing tests of `vmm_install_stack_guard()`: primed on another CPU, and a refused flush keeps the frame.
+- [x] Review round 1 at `754b83442` (4 P1, 4 P2, 3 P3)
+  - Fixed: a program's page fault ends that program, not the machine; `exec` copies its path from user memory; a read-only section maps read-only; a view is unmapped by address after its handle closes; a failed map gives back its addresses; views run down in the root they were mapped in.
+  - rejected: exec commits before loading the image, because a file its loader would refuse is refused before the commit, and only running out of memory is left after it; Linux ends the program there too.
+  - rejected: a refused exec leaves the new environment, because the transactional commit is the open follow-up of `02-kernel-core/TODO-22-environment-variables.md` section 4.
+  - rejected: fork copies with interrupts off, because copy-on-write fork owns it (`03-memory-concurrency/TODO-05-advanced-virtual-memory.md` section 1).
+  - rejected: dynamic unwind tables have one namespace, because only kernel tests register any.
+  - rejected: replacing a shared kernel mapping flushes one CPU, because nothing replaces one outside the stack guards, which flush every CPU.
 
 ---
 

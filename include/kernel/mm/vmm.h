@@ -167,9 +167,9 @@ int vmm_copy_user_pages(uintptr_t src, uintptr_t dst, uintptr_t skip, uintptr_t 
  * execute. Fails as vmm_map_user_leaf() does. */
 int vmm_map_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys);
 
-/* The same for a frame something else owns (a section): not zeroed, and not
- * freed with the root. */
-int vmm_share_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys);
+/* The same for a frame something else owns (a section): not zeroed, not freed
+ * with the root, and read-only unless `writable`. */
+int vmm_share_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys, int writable);
 
 /* Unmap a user page of `cr3`. Frees its frame when the process owns it; a
  * shared one (vmm_share_user_page) only loses this view. */

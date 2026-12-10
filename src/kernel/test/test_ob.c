@@ -1600,6 +1600,43 @@ static void test_nt_section_anon_roundtrip(void)
     TEST_ASSERT(NT_SUCCESS(st), "NtClose section");
 }
 
+/* A section made read-only maps read-only, and a map that fails gives back the
+ * addresses it took. */
+static void test_section_view_protection(void)
+{
+    struct task *self = task_current();
+    uintptr_t saved_va = self->next_section_view_va;
+    uintptr_t root = vmm_create_user_pml4(), phys, va;
+    uint64_t prot;
+    HANDLE_TABLE ht;
+    HANDLE h;
+    uint32_t w;
+
+    if (!root) {
+        TEST_SKIP("no memory for a user root");
+        return;
+    }
+    ob_handle_table_init(&ht);
+    self->cr3 = root;
+    self->next_section_view_va = 0;
+    for (w = 0; w < 2; w++) {
+        h = ObCreateSection(&ht, 8192, SECTION_MAP_READ | (w ? SECTION_MAP_WRITE : 0u), (const char *)0);
+        va = ObMapViewOfSection(&ht, h, self->pid);
+        TEST_ASSERT_EQ(vmm_user_leaf(root, va, &phys, &prot), 1, "the view is mapped");
+        TEST_ASSERT_EQ((prot & VMM_FLAG_WRITABLE) != 0, w, "writable only when the section is");
+    }
+    va = self->next_section_view_va;
+    TEST_ASSERT_EQ(vmm_share_user_page(root, va + 4096u, phys, 0), 0, "something else is at the second page");
+    TEST_ASSERT_EQ((uint64_t)ObMapViewOfSection(&ht, h, self->pid), 0, "so the map fails");
+    vmm_unmap_user_page(root, va + 4096u);
+    TEST_ASSERT_EQ((uint64_t)ObMapViewOfSection(&ht, h, self->pid), (uint64_t)va, "the next view starts there");
+    ObRundownSectionViews(self->pid);
+    ob_handle_table_destroy(&ht);
+    self->cr3 = 0;
+    self->next_section_view_va = saved_va;
+    vmm_destroy_user_pml4(root);
+}
+
 /* A process's views go when its program is replaced or it ends, though it
  * closed no handle: the pages leave its address space, the section stays. */
 static void test_section_views_rundown(void)
@@ -1617,7 +1654,7 @@ static void test_section_views_rundown(void)
         return;
     }
     ob_handle_table_init(&ht);
-    h = ObCreateSection(&ht, 8192, PAGE_READWRITE, (const char *)0);
+    h = ObCreateSection(&ht, 8192, SECTION_ALL_ACCESS, (const char *)0);
     TEST_ASSERT(h != INVALID_HANDLE_VALUE, "a section of two pages");
     self->cr3 = root;
     for (k = 0; k < 3; k++) {
@@ -2700,6 +2737,7 @@ void test_register_ob(void)
     test_suite_register_cat("OB: symlink cycle bounded", test_ob_symlink_cycle_bounded, TEST_CAT_OB);
     test_suite_register_cat("OB: NT namespace SSDT registered", test_nt_namespace_ssdt_registered, TEST_CAT_OB);
     test_suite_register_cat("OB: NT section anon roundtrip", test_nt_section_anon_roundtrip, TEST_CAT_OB);
+    test_suite_register_cat("OB: section view protection", test_section_view_protection, TEST_CAT_OB);
     test_suite_register_cat("OB: section views go with their program", test_section_views_rundown, TEST_CAT_OB);
     test_suite_register_cat("OB: NT section file-backed", test_nt_section_file_backed, TEST_CAT_OB);
     test_suite_register_cat("OB: file position past the 32-bit VFS offset refused", test_ob_file_offset_past_vfs,

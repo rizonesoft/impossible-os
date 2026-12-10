@@ -116,20 +116,16 @@ int main(void)
                          bp[2] == 0xADu && bp[3] == 0xDEu,
                          "shmem readback: little-endian byte order preserved");
 
-            /* Explicit unmap BEFORE closehandle. ObMapViewOfSectionFull
-             * takes an extra ObReferenceObject pin that sys_closehandle
-             * does NOT drop -- without sys_unmapview the section stays
-             * pinned across process exit (task_cleanup does not walk
-             * section views). Codex adversarial 2026-04-21 M2. */
+            /* The view outlives the handle, and is unmapped by its address. */
+            UTEST_ASSERT(sys_closehandle(shm) == 0,
+                         "sys_closehandle(shmem) returns 0");
+            UTEST_ASSERT(p[0] == 0xDEADBEEFu,
+                         "the view outlives the handle");
             UTEST_ASSERT(sys_unmapview(mapped) == 0,
-                         "sys_unmapview releases the view pin");
+                         "sys_unmapview finds it with no handle left");
+        } else {
+            sys_closehandle(shm);
         }
-
-        /* Close the section handle -- drops the handle-table entry.
-         * Must happen AFTER sys_unmapview so the final Dereference
-         * (from handle close) reclaims the SECTION_OBJECT backing. */
-        UTEST_ASSERT(sys_closehandle(shm) == 0,
-                     "sys_closehandle(shmem) returns 0");
     }
 
     UTEST_END();

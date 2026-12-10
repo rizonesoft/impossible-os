@@ -3246,12 +3246,12 @@ static void exec_switch_root(uint32_t pid, uintptr_t root)
         tasks[pid].tls_expansion_bitmap[i] = 0;
     tasks[pid].tls_expansion_allocated = 0;
     spin_unlock_irqrestore(&tls_lock, flags);
+    ObRundownSectionViews(pid);
     tasks[pid].next_section_view_va = 0;
 
     tasks[pid].cr3 = root;
     __asm__ volatile("mov %0, %%cr3" : : "r"(root) : "memory");
 
-    ObRundownSectionViews(pid);
     vmm_destroy_user_pml4(left);
 }
 

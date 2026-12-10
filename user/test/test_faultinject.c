@@ -43,7 +43,10 @@ UTEST_DEFINE_STATE();
 #define FI_SENTINEL_ARM_FAILED        73  /* injection unavailable       */
 #define FI_SENTINEL_SITE_NOT_CONSUMED 74  /* exec refused, but not here  */
 #define FI_SENTINEL_FORK_UNEXPECTED_OK 75 /* fork did not fail closed    */
-#define FI_SENTINEL_FORK_CONTROL_OK   76  /* disarmed control fork ran   */
+#define FI_SENTINEL_WILD_POINTER_OK   76  /* a wild pointer was no fault  */
+
+/* An address no program has anything at. */
+#define FI_WILD_ADDRESS 0x700000000000ull
 
 /* The exec sites before the commit point, both reached by an exec carrying argv from
  * a forked child. FAULT_SITE_PEB_FRAMES is deliberately absent: it is a
@@ -327,15 +330,18 @@ int main(void)
                      "CLEAR_ALL disarmed the live fork-site arm");
         pid_fork = sys_fork();
         if (pid_fork == 0) {
-            sys_exit(FI_SENTINEL_FORK_CONTROL_OK);
+            /* A wild pointer handed to the kernel is refused; one the program
+             * follows itself ends it, and nothing else. */
+            if (sys_exec((const char *)FI_WILD_ADDRESS, (char *const *)0, (char *const *)0) == -1)
+                (void)*(volatile int *)FI_WILD_ADDRESS;
+            sys_exit(FI_SENTINEL_WILD_POINTER_OK);
             for (;;) sys_yield();
         }
         UTEST_ASSERT(pid_fork > 0,
                      "fork succeeds again once the fork site is disarmed");
         if (pid_fork > 0)
-            UTEST_ASSERT(sys_waitpid((int)pid_fork)
-                             == FI_SENTINEL_FORK_CONTROL_OK,
-                         "the control child ran and exited normally");
+            UTEST_ASSERT(sys_waitpid((int)pid_fork) == -11,
+                         "the control child ran, and its wild pointer ended it alone");
     }
 
     UTEST_ASSERT(utest_fault_inject(FAULT_CLEAR_ALL, 0) == 0,

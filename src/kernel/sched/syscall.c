@@ -676,6 +676,39 @@ static void exec_free_vec(char **arr, uint32_t count)
     kfree(arr);
 }
 
+/* A kernel copy of the user string at `uptr`, shorter than `max` bytes. *len
+ * is its length. 0, or an EXEC_VEC_ code; the caller frees it with kfree. */
+static int exec_snapshot_str(const char *uptr, uint32_t max, char **out, uint32_t *out_len)
+{
+    uint32_t len = 0;
+    char *ks;
+    char c;
+
+    /* A byte at a time, so the copy never reaches past the end of it. */
+    for (;;) {
+        if (len >= max)
+            return EXEC_VEC_QUOTA;
+        if (ProbeForRead(uptr + len, 1, 1) != STATUS_SUCCESS ||
+            copy_from_user(&c, uptr + len, 1) != 0)
+            return EXEC_VEC_FAULT;
+        if (c == '\0')
+            break;
+        len++;
+    }
+    ks = (char *)kmalloc(len + 1u);
+    if (!ks)
+        return EXEC_VEC_NOMEM;
+    /* Another thread may have changed it since: the NUL is ours. */
+    if (copy_from_user(ks, uptr, len + 1u) != 0) {
+        kfree(ks);
+        return EXEC_VEC_FAULT;
+    }
+    ks[len] = '\0';
+    *out = ks;
+    *out_len = len;
+    return 0;
+}
+
 static int exec_snapshot_vec(const char *const *user_vec, uint32_t max_entries,
                              uint64_t *budget, char ***out, uint32_t *out_count)
 {
@@ -696,8 +729,9 @@ static int exec_snapshot_vec(const char *const *user_vec, uint32_t max_entries,
 
     for (;;) {
         const char *uptr = (const char *)0;
-        uint32_t len = 0;
+        uint32_t len;
         char *ks;
+        int rc;
 
         /* Next slot pointer. */
         if (ProbeForRead(&user_vec[n], sizeof(char *), 8) != STATUS_SUCCESS)
@@ -709,32 +743,11 @@ static int exec_snapshot_vec(const char *const *user_vec, uint32_t max_entries,
         if (n >= max_entries)
             { exec_free_vec(arr, n); return EXEC_VEC_QUOTA; }
 
-        /* Length: bounded probe+copy per byte, reject if no NUL within cap. */
-        for (;;) {
-            char c;
-            if (len >= ARG_STRING_MAX)
-                { exec_free_vec(arr, n); return EXEC_VEC_QUOTA; }
-            if (ProbeForRead(uptr + len, 1, 1) != STATUS_SUCCESS)
-                { exec_free_vec(arr, n); return EXEC_VEC_FAULT; }
-            if (copy_from_user(&c, uptr + len, 1) != 0)
-                { exec_free_vec(arr, n); return EXEC_VEC_FAULT; }
-            if (c == '\0')
-                break;
-            len++;
-        }
+        rc = exec_snapshot_str(uptr, ARG_STRING_MAX, &ks, &len);
+        if (rc != 0)
+            { exec_free_vec(arr, n); return rc; }
         if ((uint64_t)len + 1u > *budget)
-            { exec_free_vec(arr, n); return EXEC_VEC_QUOTA; }
-
-        ks = (char *)kmalloc(len + 1u);
-        if (!ks)
-            { exec_free_vec(arr, n); return EXEC_VEC_NOMEM; }
-        /* Single bulk copy of the validated [uptr, uptr+len] range; force NUL so
-         * a concurrent length change cannot leave the kernel string unterminated. */
-        if (ProbeForRead(uptr, len + 1u, 1) != STATUS_SUCCESS)
-            { kfree(ks); exec_free_vec(arr, n); return EXEC_VEC_FAULT; }
-        if (copy_from_user(ks, uptr, len + 1u) != 0)
-            { kfree(ks); exec_free_vec(arr, n); return EXEC_VEC_FAULT; }
-        ks[len] = '\0';
+            { kfree(ks); exec_free_vec(arr, n); return EXEC_VEC_QUOTA; }
         arr[n] = ks;
         *budget -= (uint64_t)len + 1u;
         n++;
@@ -798,7 +811,8 @@ static uint64_t syscall_handler(struct interrupt_frame *frame)
         /* SYS_EXEC(path, argv, envp): arg1=path (NUL-terminated user string,
          * resolved under C:\), arg2=user argv[] (char**, NULL-terminated, may be
          * NULL), arg3=user envp[] (char**, NULL-terminated, NULL = inherit). */
-        const char *filename = (const char *)arg1;
+        char *filename = (char *)0;
+        uint32_t filename_len;
         const char *const *user_argv = (const char *const *)arg2;
         const char *const *user_envp = (const char *const *)arg3;
         struct vfs_node *root = vfs_get_drive_root('C');
@@ -811,7 +825,7 @@ static uint64_t syscall_handler(struct interrupt_frame *frame)
         uint64_t arg_budget = ARG_MAX;
         int snap_rc;
 
-        if (!root || !filename) { ret = -1; break; }
+        if (!root || !arg1) { ret = -1; break; }
 
         /* Fail closed: exec replaces the process image + rebuilds the main
          * stack/PEB and (below) argv/environ, but there is no sibling-thread
@@ -850,6 +864,11 @@ static uint64_t syscall_handler(struct interrupt_frame *frame)
             ret = -1; break;
         }
 
+        if (exec_snapshot_str((const char *)arg1, VFS_MAX_PATH, &filename, &filename_len) != 0) {
+            exec_free_vec(kargv, kargc); exec_free_vec(kenvp, kenvc);
+            ret = -1; break;
+        }
+
         /* A filesystem-restricted task must have unveil 'x' on the exact image
          * path it executes (UNVEIL_X's only enforcement site). Resolve
          * root-relative (matching the C:\ lookup), fail closed, and read THAT
@@ -857,6 +876,7 @@ static uint64_t syscall_handler(struct interrupt_frame *frame)
         if (t && __atomic_load_n(&t->unveil_active, __ATOMIC_ACQUIRE)) {
             if (vfs_resolve_path("C:\\", filename, resolved, sizeof(resolved)) != 0 ||
                 unveil_check(t, resolved, UNVEIL_X) != STATUS_SUCCESS) {
+                kfree(filename);
                 exec_free_vec(kargv, kargc); exec_free_vec(kenvp, kenvc);
                 ret = -1; break;
             }
@@ -867,10 +887,12 @@ static uint64_t syscall_handler(struct interrupt_frame *frame)
         }
         if (!file) {
             klog(LOG_DEBUG, "sys", "File not found: %s", filename);
+            kfree(filename);
             exec_free_vec(kargv, kargc); exec_free_vec(kenvp, kenvc);
             ret = -1;
             break;
         }
+        kfree(filename);
 
         {
             /* Snapshot the size ONCE and validate it BEFORE allocating, then
@@ -1220,9 +1242,7 @@ static uint64_t syscall_handler(struct interrupt_frame *frame)
     }
     case SYS_UNMAPVIEW: {
         uintptr_t base = (uintptr_t)arg1;
-        ret = (int64_t)ObUnmapViewOfSectionByBase(
-                   &task_current()->handle_table,
-                   task_current()->pid, base);
+        ret = (int64_t)ObUnmapViewOfSectionByBase(task_current()->pid, base);
         break;
     }
     case SYS_OPENDIROBJ: {
