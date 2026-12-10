@@ -34,7 +34,7 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T08 §22` | Every Processor Starts                                                      | none  |    33 |
 | [x]  | `D02 T08 §24` | Review follow-up: Every Processor Starts                                    | none  |     4 |
 | [x]  | `D02 T33 §23` | Private Process Memory and Its NT Calls                                     | none  |    13 |
-| [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                         | none  |    50 |
+| [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                         | none  |    51 |
 | [ ]  | `D02 T33 §22` | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff       | none  |    17 |
 | [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                      | none  |     9 |
 | [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile              | none  |    15 |

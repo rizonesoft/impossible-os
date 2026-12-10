@@ -12,6 +12,9 @@
 
 #include "kernel/test/test.h"
 #include "kernel/tpm.h"
+#include "kernel/boot_info.h"
+#include "kernel/mm/pmm.h"
+#include "kernel/mm/memmap.h"
 
 /* ---- TCG log fixture builder ---- */
 static uint8_t  s_buf[1024];
@@ -197,8 +200,39 @@ static void test_tpm_evlog_count_only_null_out(void)
     TEST_ASSERT_EQ(overflow, 0u, "count-only is not an overflow");
 }
 
+/* Where the log is read from. */
+static void test_tpm_evlog_bytes(void)
+{
+    const uint64_t caps = g_boot_info.caps_present, log = g_boot_info.tpm_event_log;
+    const uint32_t size = g_boot_info.tpm_event_log_size;
+    uintptr_t frame = pmm_alloc_frame();
+
+    if (!frame) {
+        TEST_SKIP("no frame");
+        return;
+    }
+    g_boot_info.tpm_event_log = frame;
+    g_boot_info.tpm_event_log_size = 4096;
+    g_boot_info.caps_present = caps | BOOT_CAP_TPM_EVENT_LOG;
+    const void *given = tpm_event_log_bytes();
+    g_boot_info.caps_present = caps & ~(uint64_t)BOOT_CAP_TPM_EVENT_LOG;
+    const void *degraded = tpm_event_log_bytes();
+    g_boot_info.caps_present = caps | BOOT_CAP_TPM_EVENT_LOG;
+    g_boot_info.tpm_event_log = 0xFEE00000u;
+    const void *device = tpm_event_log_bytes();
+
+    g_boot_info.caps_present = caps;
+    g_boot_info.tpm_event_log = log;
+    g_boot_info.tpm_event_log_size = size;
+    TEST_ASSERT(given == mm_phys_to_hhdm(frame), "the loader's log is read in the direct map");
+    TEST_ASSERT(degraded == (void *)0, "one the loader calls degraded is not read");
+    TEST_ASSERT(device == (void *)0, "nor one outside RAM");
+    pmm_free_frame(frame);
+}
+
 void test_register_tpm_event_log(void)
 {
+    test_suite_register_cat("tpm-evlog: where it is read", test_tpm_evlog_bytes, TEST_CAT_SECURITY);
     test_suite_register_cat("tpm-evlog: TPM 1.2 two events",
                             test_tpm_evlog_tpm12_two_events, TEST_CAT_SECURITY);
     test_suite_register_cat("tpm-evlog: TPM 2.0 EVENT2 metadata",

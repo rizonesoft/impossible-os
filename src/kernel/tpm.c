@@ -422,13 +422,14 @@ static int cel_append(struct vfs_node *f, char *acc, uint32_t cap, uint32_t *ale
 }
 
 /* The event log the loader handed over, or NULL. The loader copies it into its
- * own memory, so one outside the direct map is not the loader's. */
+ * own memory, so one outside the direct map is not the loader's. One it calls
+ * degraded was not reserved (boot_reserved.c) and is not read. */
 const uint8_t *tpm_event_log_bytes(void)
 {
     uint64_t phys = g_boot_info.tpm_event_log;
     uint32_t bytes = g_boot_info.tpm_event_log_size;
 
-    if (!phys || !bytes)
+    if (!phys || !bytes || !boot_caps_require(BOOT_CAP_TPM_EVENT_LOG))
         return (const uint8_t *)0;
     return (const uint8_t *)vmm_ram_ptr(phys, bytes);
 }

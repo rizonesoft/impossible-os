@@ -661,6 +661,9 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
   - Fixed: the fallback is removed. The loader copies the log into its own memory, so one outside the direct map is refused.
   - P2, completion pass at `74bca44da`, `src/kernel/tpm.c:426-435`
   - Recommendation: Validate the complete log against eligible handoff memory before reserving or mapping it. Use the same validated extent for parsing, replay and export, and cover a range that crosses from valid backing into a hole.
+- [x] A TPM log the loader calls degraded was looked up page by page
+  - Fixed: it is not read, as it was not reserved (`test_tpm_evlog_bytes`).
+  - P2, performance pass at `772026d56`, `src/kernel/tpm.c`
 - [x] [plan-delivery, record] Teardown omits the promised reclamation of split page tables
   - Decided: they stay. The loader owns some and nothing records which; at most a few pages once per boot. The design above says so.
   - P3, completion pass at `74bca44da`, `src/kernel/mm/vmm.c:2988-2993`
