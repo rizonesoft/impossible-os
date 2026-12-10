@@ -160,6 +160,8 @@ Upgrade victim selection from a flat clock array to a policy that can keep the r
 - [ ] The program whose window is in use loses memory last, and gets it back first when the user returns to a window (operator, 2026-12-11)
 - [ ] Better than Windows and Linux, measured: with programs holding twice the RAM, the window in use answers a key faster than on Linux on the same host
   - The Windows figure is recorded beside it when a Windows machine is available
+  - In the same run the background programs together finish no later than on Linux, so the window is not quick only because everything else crawls
+  - Linux runs with its own protection for the program in use and its memory compression turned on, so the comparison is fair
 - [ ] Commit: `"mm: pager policy -- active/inactive replacement, refault tracking, reclaim reasons"`
 
 **Test checkpoint:** A sequential file scan under pressure evicts cold file-backed pages first; a hot anonymous working set that refaults immediately is promoted rather than thrashed. Serial log shows `[PAGER] refault promote` and `[PAGER] victim class=file-backed-clean` under the expected workloads. Test on: QEMU WHPX + TCG; VirtualBox; bare metal.
