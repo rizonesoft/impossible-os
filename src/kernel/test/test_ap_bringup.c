@@ -160,6 +160,8 @@ static void test_lapic_tsc_rate(void)
     TEST_ASSERT_EQ(lapic_tsc_hz(15000000ull, 5000000ull, 1000000u), 3000000000ull, "5 ms at 3 GHz");
     TEST_ASSERT_EQ(lapic_tsc_hz(500000000ull, 50000000ull, 10000000u), 100000000000ull, "both at their maximum");
     TEST_ASSERT_EQ(lapic_tsc_hz(15000000ull, 0, 1000000u), 0ull, "a stopped timer measures nothing");
+    TEST_ASSERT_EQ(lapic_tsc_hz(18446751573710ull, 5000000ull, 1000000u), 0ull,
+                   "a product that wraps to a plausible rate measures nothing");
     {
         /* Sample 1 lost one whole 10 ms period: 15 ms of TSC over 5 ms of ticks. */
         uint64_t hz[LAPIC_TSC_SAMPLES] = { 0, 3000000000ull, 3000100000ull };

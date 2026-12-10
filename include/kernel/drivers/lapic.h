@@ -173,7 +173,7 @@ uint32_t lapic_timer_ticks_per_ms(void);
 uint32_t lapic_ticks_between(uint32_t before, uint32_t now, uint32_t initial);
 
 /* The TSC rate when `tsc` counts passed in `lapic_ticks` timer ticks, or 0 when
- * no tick passed. Pure. */
+ * no tick passed or the rate cannot be computed in 64 bits. Pure. */
 uint64_t lapic_tsc_hz(uint64_t tsc, uint64_t lapic_ticks, uint32_t ticks_per_ms);
 
 /* The lowest of n measured rates, skipping failed (0) ones; 0 when all failed.
