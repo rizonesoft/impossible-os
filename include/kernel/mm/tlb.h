@@ -68,11 +68,11 @@ uint64_t tlb_test_served(void);
  * once it has run there. fn NULL clears it. Lets a test read a VA on another
  * CPU to warm its translation and to see what that CPU now resolves. */
 void tlb_test_set_remote_probe(uint32_t cpu, void (*fn)(void *), void *arg);
-/* The next tlb_shootdown() this CPU starts flushes locally and then
- * returns -1, as a round no CPU acknowledged would. Follow what should start
- * it with tlb_test_fail_none(), or one that does not leaves it to another. */
-void tlb_test_fail_next(void);
-void tlb_test_fail_none(void);
+/* The next `rounds` tlb_shootdown()s this CPU starts flush locally and then
+ * return -1, as rounds no CPU acknowledged would. Follow what should start
+ * them with tlb_test_fail_none(), or any left over fail another caller. */
+void tlb_test_fail_next(uint32_t rounds);
+uint32_t tlb_test_fail_none(void);          /* the rounds that were left */
 #endif
 
 #endif /* KERNEL_MM_TLB_H */

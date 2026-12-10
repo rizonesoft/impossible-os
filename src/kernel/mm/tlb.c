@@ -46,7 +46,8 @@ static uint64_t s_tlb_served;
 static void   (*s_tlb_probe_fn)(void *);   /* published last (release) */
 static void    *s_tlb_probe_arg;
 static uint32_t s_tlb_probe_cpu;
-static uint32_t s_tlb_fail_next;            /* CPU + 1 whose next round reports failure */
+static uint32_t s_tlb_fail_next;            /* CPU + 1 whose next rounds report failure */
+static uint32_t s_tlb_fail_rounds;          /* how many, that CPU's own to write */
 #endif
 
 static inline uint64_t tlb_read_cr3(void)
@@ -134,7 +135,8 @@ int tlb_shootdown(uintptr_t va, uint32_t pages)
     /* A round that cannot be acknowledged, on demand: callers' rollback
      * paths (a guard that must not be reported) are otherwise unreachable. */
     if (__atomic_load_n(&s_tlb_fail_next, __ATOMIC_ACQUIRE) == smp_cpu_id() + 1u) {
-        __atomic_store_n(&s_tlb_fail_next, 0u, __ATOMIC_RELEASE);
+        if (--s_tlb_fail_rounds == 0)
+            __atomic_store_n(&s_tlb_fail_next, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&s_tlb_owed, 1u, __ATOMIC_RELEASE);
         local_irq_restore(flags);
         return -1;
@@ -258,13 +260,15 @@ void tlb_test_set_remote_probe(uint32_t cpu, void (*fn)(void *), void *arg)
     __atomic_store_n(&s_tlb_probe_fn, fn, __ATOMIC_RELEASE);
 }
 
-void tlb_test_fail_next(void)
+void tlb_test_fail_next(uint32_t rounds)
 {
+    s_tlb_fail_rounds = rounds;
     __atomic_store_n(&s_tlb_fail_next, smp_cpu_id() + 1u, __ATOMIC_RELEASE);
 }
 
-void tlb_test_fail_none(void)
+uint32_t tlb_test_fail_none(void)
 {
     __atomic_store_n(&s_tlb_fail_next, 0u, __ATOMIC_RELEASE);
+    return s_tlb_fail_rounds;
 }
 #endif

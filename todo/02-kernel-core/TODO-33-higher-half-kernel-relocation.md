@@ -1708,7 +1708,7 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - P2, plan pass at `5a9cf87d6`, `src/kernel/drivers/virtio/blk_init.c:1085-1088`
   - Recommendation: Separate boot discovery from initialization of a specific PCI function. Pass the validated coordinates through hotplug and verify replacement identity and capacity with two distinct virtio-blk functions.
 - [x] Protection rollback coverage ends before a failed recovery flush
-  - Declined: the loop it would test is four lines, and its other end stops the machine.
+  - Fixed: the test fails two flushes in a row.
   - P3, plan pass at `5a9cf87d6`, `src/kernel/test/test_user_vm.c:112-129`
   - Recommendation: Exercise two consecutive acknowledgement failures during a mixed-protection change. Verify that recovery obtains a remote acknowledgement and restores the sibling’s effective permissions before the operation returns.
 
@@ -1818,6 +1818,15 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - Fixed: a disk that goes offline in its probe is shut down.
   - P2, round pass at `41f998fd1`, `src/kernel/drivers/virtio/blk_init.c:955-960`
   - Recommendation: Exit probe initialization as soon as an optional request takes the controller offline. Unwind acquired resources according to the confirmed stop state, and assert that a fenced GET_ID timeout returns its vectors and ring frames.
+
+- [x] A transiently unstable capacity read can lose an acknowledged resize
+  - Declined: the read fails only when the configuration changes as it is read, and the device interrupts again for that change.
+  - P2, completion pass at `0c1c31162`, `src/kernel/drivers/virtio/blk_core.c:90-93`
+  - Recommendation: Keep the ISR bounded and record a pending refresh when the coherent read fails. Retry outside interrupt context and clear the pending state after publishing a coherent capacity. Test one notification followed by 100 unstable reads and then a stable larger capacity.
+- [x] The failed rollback-flush test is checked off without coverage or an open owner
+  - Fixed: the test fails the change's flush and the first of its undoing.
+  - P3, completion pass at `0c1c31162`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:1710-1713`
+  - Recommendation: Add the two-failure recovery test and verify the restored permissions from a sibling CPU, or mark the item partial and link a concrete open test item.
 
 ---
 

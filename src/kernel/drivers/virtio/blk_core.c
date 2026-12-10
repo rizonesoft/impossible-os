@@ -89,6 +89,7 @@ void virtio_blk_handle_config_change(void)
 
     uint64_t new_capacity;
 
+    /* It changed as it was read, and the device tells of that change too. */
     if (virtio_blk_read_capacity(&new_capacity) != 0)
         return;
 

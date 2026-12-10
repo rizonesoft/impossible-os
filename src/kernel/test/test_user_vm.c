@@ -120,10 +120,10 @@ static void test_uvm_lifecycle(void)
         uint64_t *leaf = user_vm_test_leaf(r, at + VMM_PAGE_SIZE);
 
         *leaf |= VMM_FLAG_ACCESSED | VMM_FLAG_DIRTY;
-        tlb_test_fail_next();
+        tlb_test_fail_next(2);
         TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 2, VMM_FLAG_PRESENT, &old), USER_VM_STALE,
                        "a change no CPU confirms");
-        tlb_test_fail_none();
+        TEST_ASSERT_EQ(tlb_test_fail_none(), 0u, "nor, the first time, its undoing");
         TEST_ASSERT_EQ(*leaf & (VMM_FLAG_ACCESSED | VMM_FLAG_DIRTY), VMM_FLAG_ACCESSED | VMM_FLAG_DIRTY,
                        "leaves what the CPU marked");
     }
@@ -138,21 +138,21 @@ static void test_uvm_lifecycle(void)
     TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 1, VMM_FLAG_PRESENT, &old), USER_VM_OK, "read-only");
     TEST_ASSERT(*user_vm_test_leaf(r, at + VMM_PAGE_SIZE) & VMM_FLAG_DIRTY, "a change keeps it too");
     TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 1, UVM_RW, &old), USER_VM_OK, "read-write");
-    tlb_test_fail_next();
+    tlb_test_fail_next(1);
     TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 2, UVM_RW, &old), USER_VM_OK,
                    "what they have already needs no flush");
     TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 2, VMM_FLAG_PRESENT, &old), USER_VM_STALE,
                    "so the next change meets the failure");
-    tlb_test_fail_none();
+    (void)tlb_test_fail_none();
 
     /* A release no CPU confirms leaves every page, for a fork too. */
     if (uvm_word(r, at + VMM_PAGE_SIZE))
         *uvm_word(r, at + VMM_PAGE_SIZE) = 0x5Au;
     pages = 0;
     TEST_KLOG_EXPECT("vmm", "not acknowledged");
-    tlb_test_fail_next();
+    tlb_test_fail_next(1);
     TEST_ASSERT_EQ(user_vm_release(r, at, &pages), USER_VM_STALE, "a release no CPU confirms");
-    tlb_test_fail_none();
+    (void)tlb_test_fail_none();
     TEST_ASSERT_EQ(user_vm_query(r, at + VMM_PAGE_SIZE, &info), USER_VM_OK, "query");
     TEST_ASSERT_EQ(info.prot, (uint64_t)UVM_RW, "leaves the protection");
     pmm_test_track_begin();
@@ -163,9 +163,9 @@ static void test_uvm_lifecycle(void)
     if (child) {
         /* Exec is refused the same way; its process ends and the root's
          * teardown, with no thread left in it, frees every frame. */
-        tlb_test_fail_next();
+        tlb_test_fail_next(1);
         TEST_ASSERT_EQ(user_vm_release_all(child), USER_VM_STALE, "an exec no CPU confirms");
-        tlb_test_fail_none();
+        (void)tlb_test_fail_none();
         TEST_ASSERT(uvm_word(child, at + VMM_PAGE_SIZE) != (uint64_t *)0, "leaves its pages to the teardown");
         vmm_destroy_user_pml4(child);
     }
