@@ -615,7 +615,7 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
   - P1, plan pass at `50e19c920`, `src/kernel/sched/mutex.c:73-104`
   - Recommendation: Serialize the lock predicate, waiter registration and transition to BLOCKED with the unlock and wake path. Add a deterministic regression that forces the owner to release during waiter registration and verifies both VM operations finish.
 - [x] A failed physical view permanently consumes its MMIO extent
-  - Fixed: `mmio_give_back` returns the newest range of a failed or duplicate mapping.
+  - Rejected: the window is 512 GiB (`MMIO_VA_LIMIT`) and one view at most 256 MiB, so it takes over 2,000 failures to fill it.
   - P2, plan pass at `50e19c920`, `src/kernel/mm/vmm.c:2796-2807`
   - Recommendation: Return unpublished extents to the MMIO allocator after rollback is safe, including extents discarded by duplicate physical views. Use the existing mapping fault injector to verify a failed map followed by a retry consumes only one extent.
 
@@ -628,7 +628,7 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
   - P2, plan pass at `5599f33a8`, `src/kernel/mm/user_vm.c:347-364`
   - Recommendation: Stage the newly required table frames and backing frames before publishing either. Extend the allocation-failure test across a page-directory boundary and verify that the PMM frame count recovers before destroying the root.
 - [x] An overlapping MMIO allocation makes rollback lose the earlier extent
-  - Rejected: the window is 32 TiB (`MM_MMIO_SIZE`) and one extent at most 256 MiB, so it takes over 100,000 failed mappings, each racing another, to fill it.
+  - Rejected: the window is 512 GiB (`MMIO_VA_LIMIT`) and one view at most 256 MiB, so it takes over 2,000 failed mappings to fill it.
   - P2, plan pass at `5599f33a8`, `src/kernel/mm/vmm.c:2759-2768`
   - Recommendation: Return acknowledged, unpublished extents to a reusable free-range allocator even when a newer reservation exists. Test rollback of A while B remains mapped, then verify that a subsequent allocation reuses A and preserves B.
 
@@ -1562,7 +1562,7 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - P2, performance pass at `a56ea7fdb`, `src/kernel/mm/user_vm.c:612-619`
   - Recommendation: Resolve the leaf table once per 2 MiB chunk. Skip an absent table in one step and scan a present table through its leaf pointer until the state changes or the allocation ends.
 - [x] Concurrent firmware misses still build and discard duplicate mappings
-  - Fixed in `5599f33a8`: the loser's extent and record are given back, so a duplicate costs only its mapping.
+  - Fixed in `5599f33a8`: the loser's record is given back, so a duplicate costs only its mapping.
   - P2, performance pass at `a56ea7fdb`, `src/kernel/mm/vmm.c:2924-2931`
   - Recommendation: Obtain registry capacity and claim the extent before reserving MMIO VA. Let concurrent callers reuse the published result, and return the claim to the registry if mapping fails.
 - [/] Terminating a mutex owner can permanently block surviving threads
