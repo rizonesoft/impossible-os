@@ -1708,7 +1708,7 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - P2, plan pass at `5a9cf87d6`, `src/kernel/drivers/virtio/blk_init.c:1085-1088`
   - Recommendation: Separate boot discovery from initialization of a specific PCI function. Pass the validated coordinates through hotplug and verify replacement identity and capacity with two distinct virtio-blk functions.
 - [x] Protection rollback coverage ends before a failed recovery flush
-  - Fixed: the test fails two flushes in a row.
+  - Fixed: the test fails three flushes in a row.
   - P3, plan pass at `5a9cf87d6`, `src/kernel/test/test_user_vm.c:112-129`
   - Recommendation: Exercise two consecutive acknowledgement failures during a mixed-protection change. Verify that recovery obtains a remote acknowledgement and restores the sibling’s effective permissions before the operation returns.
 
@@ -1824,9 +1824,30 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - P2, completion pass at `0c1c31162`, `src/kernel/drivers/virtio/blk_core.c:90-93`
   - Recommendation: Keep the ISR bounded and record a pending refresh when the coherent read fails. Retry outside interrupt context and clear the pending state after publishing a coherent capacity. Test one notification followed by 100 unstable reads and then a stable larger capacity.
 - [x] The failed rollback-flush test is checked off without coverage or an open owner
-  - Fixed: the test fails the change's flush and the first of its undoing.
+  - Fixed: the test fails the change's flush and the first two of its undoing.
   - P3, completion pass at `0c1c31162`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:1710-1713`
   - Recommendation: Add the two-failure recovery test and verify the restored permissions from a sibling CPU, or mark the item partial and link a concrete open test item.
+
+- [x] A failed capacity refresh has no retry if the device misses its final notification
+  - Filed in `todo/04-drivers-hardware/TODO-13-storage-controller-device-drivers.md` §4.
+  - P2, reconciliation pass at `976575ee2`, `src/kernel/drivers/virtio/blk_core.c:92-94`
+  - Recommendation: Record a pending refresh on exhaustion and retry outside the ISR with bounded work and backoff. Cancel the retry on teardown. Verify that one notification followed by unstable reads and then a stable capacity updates the registry.
+- [x] A live disk requesting reset remains open for I/O
+  - Filed in `todo/04-drivers-hardware/TODO-13-storage-controller-device-drivers.md` §4.
+  - P2, reconciliation pass at `976575ee2`, `src/kernel/drivers/virtio/blk_core.c:48-53`
+  - Recommendation: Close admission when the ISR observes DEVICE_NEEDS_RESET and schedule recovery outside interrupt context. Coordinate the reset with the current queue owner and verify that a request arriving after the notification is refused until recovery completes.
+- [x] A topology-only notification can leave the driver reporting old values
+  - Filed in `todo/04-drivers-hardware/TODO-13-storage-controller-device-drivers.md` §4.
+  - P2, reconciliation pass at `976575ee2`, `src/kernel/drivers/virtio/blk_core.c:126-137`
+  - Recommendation: Read all four negotiated topology fields in the coherent configuration snapshot and publish the snapshot when any field differs. Cover a notification that changes only min_io_size.
+- [x] Consuming both injected failures does not prove rollback obtained an acknowledgement
+  - Fixed: three fail, the third only if the flush is tried again, and giving up stops the machine.
+  - P3, reconciliation pass at `976575ee2`, `src/kernel/test/test_user_vm.c:123-134`
+  - Recommendation: Keep the two-failure assertion and add an SMP observation that requires the successful recovery round before user_vm_protect returns. Have a sibling using the test root verify the restored access. The test should fail if recovery exits after consuming the second injected failure.
+- [x] Requesting zero failed rounds arms the injector
+  - Fixed: it does not.
+  - P3, reconciliation pass at `976575ee2`, `src/kernel/mm/tlb.c:263-266`
+  - Recommendation: Treat zero as disarmed when publishing the injector state, so a request for zero failures leaves the next shootdown unaffected.
 
 ---
 

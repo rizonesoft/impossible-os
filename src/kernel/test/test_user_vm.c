@@ -120,10 +120,10 @@ static void test_uvm_lifecycle(void)
         uint64_t *leaf = user_vm_test_leaf(r, at + VMM_PAGE_SIZE);
 
         *leaf |= VMM_FLAG_ACCESSED | VMM_FLAG_DIRTY;
-        tlb_test_fail_next(2);
+        tlb_test_fail_next(3);
         TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 2, VMM_FLAG_PRESENT, &old), USER_VM_STALE,
                        "a change no CPU confirms");
-        TEST_ASSERT_EQ(tlb_test_fail_none(), 0u, "nor, the first time, its undoing");
+        TEST_ASSERT_EQ(tlb_test_fail_none(), 0u, "nor its undoing, twice");
         TEST_ASSERT_EQ(*leaf & (VMM_FLAG_ACCESSED | VMM_FLAG_DIRTY), VMM_FLAG_ACCESSED | VMM_FLAG_DIRTY,
                        "leaves what the CPU marked");
     }

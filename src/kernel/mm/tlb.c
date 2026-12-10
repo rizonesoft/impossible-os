@@ -263,7 +263,7 @@ void tlb_test_set_remote_probe(uint32_t cpu, void (*fn)(void *), void *arg)
 void tlb_test_fail_next(uint32_t rounds)
 {
     s_tlb_fail_rounds = rounds;
-    __atomic_store_n(&s_tlb_fail_next, smp_cpu_id() + 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_tlb_fail_next, rounds ? smp_cpu_id() + 1u : 0u, __ATOMIC_RELEASE);
 }
 
 uint32_t tlb_test_fail_none(void)
