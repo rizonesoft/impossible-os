@@ -207,8 +207,10 @@ static void test_tpm_evlog_bytes(void)
     const uint32_t size = g_boot_info.tpm_event_log_size;
     uintptr_t frame = pmm_alloc_frame();
 
-    if (!frame) {
-        TEST_SKIP("no frame");
+    if (!frame || frame + 4096 > BOOT_INFO_EARLY_MAP_END) {
+        if (frame)
+            pmm_free_frame(frame);
+        TEST_SKIP("no frame below 4 GiB");
         return;
     }
     g_boot_info.tpm_event_log = frame;

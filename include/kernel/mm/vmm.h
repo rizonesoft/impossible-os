@@ -274,6 +274,10 @@ void vmm_retire_identity_map(void);
  * after it, or NULL when neither maps every byte. Not for device registers. */
 void *vmm_ram_ptr(uint64_t phys, uint64_t len);
 
+/* The first physical address past what a CPU with `bits` address bits reaches.
+ * 0 (the CPU does not say) is 36, the architectural fallback. */
+uint64_t vmm_phys_limit(uint32_t bits);
+
 /* A mapping of physical memory the direct map does not hold (a firmware table
  * in reserved memory, a fixed low page), in the MMIO window, no-execute and
  * kept for the life of the boot; a repeated request returns the same one.

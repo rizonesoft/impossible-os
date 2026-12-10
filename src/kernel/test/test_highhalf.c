@@ -55,7 +55,7 @@ extern char __rodata_start[];
 
 /* Where the kernel root's own low mappings may lie: the process pages (TEB,
  * PEB, environment, shared user data). */
-#define HH_PROCESS_PAGES_LO 0x7FFCB000ULL
+#define HH_PROCESS_PAGES_LO (0x7FFDB000ULL - (THREAD_MAX - 1u) * 0x1000ULL)   /* the last thread's TEB */
 #define HH_PROCESS_PAGES_HI 0x7FFDF000ULL   /* the PEB is the last */
 
 /* Initialised, so it lands in .data rather than .bss. */
@@ -379,6 +379,7 @@ static void test_hh_identity_map_gone(void)
         const uint64_t user = VMM_FLAG_PRESENT | VMM_FLAG_USER, va = HH_PROCESS_PAGES_LO;
 
         TEST_ASSERT_EQ(hh_low_leaf_ok(va, user | 0x1234000u), 1, "the check accepts a process page");
+        TEST_ASSERT_EQ(hh_low_leaf_ok(va - 4096, user | 0x1234000u), 0, "not the page below the last TEB");
         TEST_ASSERT_EQ(hh_low_leaf_ok(va, user | va), 0, "not one at its own address");
         TEST_ASSERT_EQ(hh_low_leaf_ok(va, VMM_FLAG_PRESENT | 0x1234000u), 0, "not a supervisor page");
         TEST_ASSERT_EQ(hh_window_leaf_ok(USER_ELF_BASE, VMM_FLAG_PRESENT | USER_ELF_BASE), 1,
@@ -490,18 +491,20 @@ static void test_hh_firmware_still_answers(void)
     uint32_t attributes = 0;
     uint16_t option = 0;
 
-    if (!uefi_runtime_root()) {
-        TEST_SKIP("no runtime services on this boot");
+    if (!uefi_rt_available() || g_boot_info.uefi_boot_current == 0xFFFFu) {
+        TEST_SKIP("no runtime services, or the loader found no BootCurrent");
         return;
     }
+    TEST_ASSERT(uefi_runtime_root() != 0, "the firmware has its root");
     status = uefi_get_variable(&global, name, &attributes, &size, &option);
     TEST_ASSERT_EQ(hh_read_cr3(), home, "the caller's root is back");
-    if (status != 0) {
-        TEST_SKIP("this firmware does not say what it booted");
+    if (status == UEFI_UNSUPPORTED) {
+        TEST_SKIP("the firmware does not offer variables at run time");
         return;
     }
+    TEST_ASSERT_EQ(status, 0ULL, "the firmware answers");
     TEST_ASSERT_EQ(size, 2ULL, "an option number came back");
-    TEST_ASSERT((attributes & 0x4u) != 0, "readable at run time");
+    TEST_ASSERT_EQ(option, g_boot_info.uefi_boot_current, "the one the loader read");
 }
 
 /* Walks an RBP frame chain inside [lo, hi): each frame is 8-aligned, holds

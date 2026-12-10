@@ -126,6 +126,9 @@ static void test_boot_caps_unclassified_known_rejected(void)
     TEST_BOOT_INFO.caps_present  = BOOT_CAP_MASK_KNOWN & ~BOOT_CAP_PANIC_PAGE;
     r = boot_caps_validate(&TEST_BOOT_INFO, &err);
     TEST_ASSERT_EQ((uint64_t)r, (uint64_t)BOOT_OK, "a loader that does not know the page still boots");
+    TEST_BOOT_INFO.caps_required = BOOT_CAP_PANIC_PAGE;
+    r = boot_caps_validate(&TEST_BOOT_INFO, &err);
+    TEST_ASSERT_EQ((uint64_t)r, (uint64_t)BOOT_FATAL, "one that requires it and has not got it does not");
 }
 
 static void test_boot_caps_required_and_degraded_rejected(void)

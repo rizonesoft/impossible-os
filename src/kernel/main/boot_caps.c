@@ -147,9 +147,11 @@ boot_result_t boot_caps_validate(const struct boot_info *info,
      * bits this kernel does not, and the "classify all known" rule is
      * evaluated against THIS kernel's BOOT_CAP_MASK_KNOWN). PANIC_PAGE came
      * without a version change: a loader that does not know it has not
-     * claimed the page, and its consumer reads caps_present alone. */
+     * claimed the page, and its consumer reads caps_present alone. A loader
+     * that requires it knows it. */
     uint64_t classified       = (present | degraded) & BOOT_CAP_MASK_KNOWN;
-    uint64_t unclassified_known = BOOT_CAP_MASK_KNOWN & ~classified & ~(uint64_t)BOOT_CAP_PANIC_PAGE;
+    uint64_t unclassified_known = BOOT_CAP_MASK_KNOWN & ~classified &
+                                  ~((uint64_t)BOOT_CAP_PANIC_PAGE & ~required);
     if (unclassified_known != 0u) {
         klog(LOG_ERROR, "boot",
              "boot_caps: known capability bits 0x%llx are in NEITHER caps_present "

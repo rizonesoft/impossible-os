@@ -2751,6 +2751,13 @@ static spinlock_t s_mmio_lock = SPINLOCK_INIT;
  * a size computed from a bad BAR must not cost megabytes of page tables. */
 #define MMIO_MAP_MAX 0x40000000u   /* 1 GiB */
 
+uint64_t vmm_phys_limit(uint32_t bits)
+{
+    if (bits == 0)
+        bits = 36u;
+    return bits < 52u ? 1ULL << bits : 1ULL << 52;
+}
+
 /* Reserve a VA range from the MMIO bump allocator and install PTEs with the
  * given cache flags. Overflow-safe page math (size is uint32, widened before
  * the round-up so it cannot wrap), SMP-safe reservation, and full rollback if
@@ -2770,18 +2777,15 @@ static void *mmio_map_range(uint64_t phys_base, uint32_t size, uint64_t flags)
 
     pages = ((uint64_t)size + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE;
 
-    /* Reject a physical range that wraps or runs past the 52-bit physical
-     * address space a PTE can encode. pages * VMM_PAGE_SIZE is at most ~4 GiB
+    /* Reject a physical range that wraps or runs past the CPU's physical
+     * addresses: a reserved bit in an entry faults on the first access. pages * VMM_PAGE_SIZE is at most ~4 GiB
      * (size is uint32), so it cannot overflow; phys_base near 2^64 still can.
      * The VA side is bounds-checked under the lock below; this guards phys. */
     {
         uint64_t phys_end = phys_base + pages * VMM_PAGE_SIZE;
-        uint32_t bits = cpuid_get()->phys_addr_bits;
 
-        if (phys_end <= phys_base || phys_end > (PTE_ADDR_MASK + VMM_PAGE_SIZE))
+        if (phys_end <= phys_base || phys_end > vmm_phys_limit(cpuid_get()->phys_addr_bits))
             return (void *)0;
-        if (bits != 0 && bits < 64u && phys_end > (1ULL << bits))
-            return (void *)0;    /* a reserved bit in the entry: the first access would fault */
     }
 
     /* Reserve a unique VA range under the lock, then release BEFORE installing

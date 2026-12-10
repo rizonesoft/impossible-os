@@ -94,16 +94,15 @@ static void test_vmm_map_mmio_reject(void)
                 "UC map rejects size near UINT32_MAX (no overflow to 0 pages)");
     TEST_ASSERT(vmm_map_mmio_wc(0xFEE00000, 0xFFFFFFFFu) == (void *)0,
                 "WC map rejects size near UINT32_MAX (no overflow to 0 pages)");
-    uint32_t bits = cpuid_get()->phys_addr_bits;
+    uint64_t limit = vmm_phys_limit(cpuid_get()->phys_addr_bits);
 
-    if (bits < 32u || bits > 52u) {
-        TEST_SKIP("the CPU does not say how wide its addresses are");
-        return;
-    }
-    TEST_ASSERT(vmm_map_mmio_uc(1ULL << bits, VMM_PAGE_SIZE) == (void *)0,
+    TEST_ASSERT(vmm_map_mmio_uc(limit, VMM_PAGE_SIZE) == (void *)0,
                 "no address wider than the CPU's: it would fault when used");
-    TEST_ASSERT(vmm_map_mmio_uc((1ULL << bits) - VMM_PAGE_SIZE, 2 * VMM_PAGE_SIZE) == (void *)0,
+    TEST_ASSERT(vmm_map_mmio_uc(limit - VMM_PAGE_SIZE, 2 * VMM_PAGE_SIZE) == (void *)0,
                 "nor a range that runs past them");
+    TEST_ASSERT_EQ(vmm_phys_limit(0), 1ULL << 36, "a CPU that does not say has 36 bits");
+    TEST_ASSERT_EQ(vmm_phys_limit(39), 1ULL << 39, "one that does has those");
+    TEST_ASSERT_EQ(vmm_phys_limit(57), 1ULL << 52, "and an entry holds no more than 52");
 }
 
 /* The direct-map address a frame is used at. */

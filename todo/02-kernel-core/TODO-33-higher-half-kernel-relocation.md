@@ -673,6 +673,39 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
   - P3, completion pass at `74bca44da`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:520-526`
   - Recommendation: Assert both returned address ranges, check low leaves against the actual owner addresses and cover the PEB-to-KUSD gap. Verify a firmware clock response in the bounded QEMU test, keeping production boot’s CMOS policy intact.
 
+- [x] A seed descriptor can still wipe ACPI NVS
+  - Fixed: a payload in any memory the firmware owns is declined, ACPI included.
+  - P1, reconciliation pass at `9c322b30f`, `src/kernel/mm/boot_reserved.c:258-265`
+  - Recommendation: Give wipeable payloads a backing check tied to their producer's allocation contract. Reject ACPI-owned spans before pinning and test that both seed and authorization consumers leave such spans untouched.
+- [x] An unavailable CPU width disables the MMIO limit
+  - Fixed: 36 bits when the CPU does not say (`vmm_phys_limit`).
+  - P1, reconciliation pass at `9c322b30f`, `src/kernel/mm/vmm.c:2779-2784`
+  - Recommendation: Resolve an effective physical width when the leaf is unavailable, using the architectural fallback or a conservative supported limit. Apply it unconditionally and test the missing-leaf case.
+- [x] Phase 0 still accepts an unproven low TPM log address
+  - Fixed: every reader checks the log against the boot memory map first.
+  - P2, reconciliation pass at `9c322b30f`, `src/kernel/tpm.c:429-434`
+  - Recommendation: Validate the complete log span against eligible loader-copy backing before the first parse. Share that decision with reservation and later readers. Exercise a boundary-crossing span while the identity map is live.
+- [x] A valid native TPM log above 4 GiB loses its boot measurements
+  - Fixed: the loader places its copy below 4 GiB.
+  - P2, reconciliation pass at `9c322b30f`, `src/boot/uefi/bootx64.c:13040-13043`
+  - Recommendation: Allocate the copy below the early reader's ceiling, as the loader already does for other early payloads, or move parsing to a phase with a validated high mapping.
+- [x] The loader treats a device descriptor as readable TPM log backing
+  - Fixed: device, unusable and unaccepted memory is refused.
+  - P2, reconciliation pass at `9c322b30f`, `src/boot/uefi/bootx64.c:12886-12891`
+  - Recommendation: Require readable firmware RAM for the source span before parsing any record, and degrade the capability when the source names MMIO or unusable memory.
+- [x] Negotiation accepts a required but absent PANIC_PAGE
+  - Fixed: only an optional one may be unclassified.
+  - P2, reconciliation pass at `9c322b30f`, `src/kernel/main/boot_caps.c:151-153`
+  - Recommendation: Allow PANIC_PAGE to be unclassified only when it is optional. Test the previous loader's mask and a required-only PANIC_PAGE handoff as separate cases.
+- [x] The firmware-response test skips runtime-call failures
+  - Fixed: a failure fails, and the answer is compared with what the loader read.
+  - P3, reconciliation pass at `9c322b30f`, `src/kernel/test/test_highhalf.c:493-504`
+  - Recommendation: On the bounded firmware fixture with known BootCurrent and GetVariable support, require the runtime root, successful status, and the expected option value. Reserve skips for independently established absence.
+- [x] The low-leaf assertion explicitly accepts an unowned page
+  - Fixed: the bound is the last thread TEB, with a control below it.
+  - P3, reconciliation pass at `9c322b30f`, `src/kernel/test/test_highhalf.c:316-320`
+  - Recommendation: Derive the lower bound from the allocator's TEB base and THREAD_MAX. Use tid 15 for the positive control and the immediately lower page for a rejection control.
+
 ---
 
 ## 6. Per-Process PML4: Kernel High Shared, User Low Private

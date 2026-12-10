@@ -15,6 +15,7 @@
 
 #include "kernel/tpm.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/mm/boot_reserved.h"
 #include "kernel/tpm_transport.h"
 #include "kernel/tpm_pcr_alloc.h"   /* tpm_pcr_baseline_pcrs (canonical measured set) */
 #include "kernel/tpm_baseline.h"    /* TPM_BASELINE_MAX_PCRS (report-size invariant) */
@@ -430,6 +431,9 @@ const uint8_t *tpm_event_log_bytes(void)
     uint32_t bytes = g_boot_info.tpm_event_log_size;
 
     if (!phys || !bytes || !boot_caps_require(BOOT_CAP_TPM_EVENT_LOG))
+        return (const uint8_t *)0;
+    /* The first read comes before the kernel's own page tables. */
+    if (boot_reserved_range_backing(&g_boot_info, phys, bytes, 0, (uint32_t *)0) != BOOT_RANGE_BACKED)
         return (const uint8_t *)0;
     return (const uint8_t *)vmm_ram_ptr(phys, bytes);
 }

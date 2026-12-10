@@ -1737,6 +1737,14 @@ static void test_boot_reserved_range_backing_verdicts(void)
     TEST_ASSERT_EQ((unsigned long)boot_reserved_range_backing(
                        &TEST_BOOT_INFO, 0x41000000ull, 0x1000ull, 0, &t),
                    (unsigned long)BOOT_RANGE_FORBIDDEN, "nor runtime code");
+    br_set_map(2u, 0x41000000ull, 0x1000ull, UEFI_MMAP_ACPI_NVS);
+    TEST_ASSERT_EQ((unsigned long)boot_reserved_range_backing(
+                       &TEST_BOOT_INFO, 0x41000000ull, 0x1000ull, 0, &t),
+                   (unsigned long)BOOT_RANGE_FORBIDDEN, "nor ACPI memory, which is the firmware's too");
+    br_set_map(2u, 0x41000000ull, 0x1000ull, UEFI_MMAP_ACPI_RECLAIM);
+    TEST_ASSERT_EQ((unsigned long)boot_reserved_range_backing(
+                       &TEST_BOOT_INFO, 0x41000000ull, 0x1000ull, 0, &t),
+                   (unsigned long)BOOT_RANGE_FORBIDDEN, "nor its tables");
     br_set_map(3u, 0x42000000ull, 0x1000ull, BOOT_MMAP_WARM_UPDATE);
     TEST_ASSERT_EQ((unsigned long)boot_reserved_range_backing(
                        &TEST_BOOT_INFO, 0x42000000ull, 0x1000ull, 0, &t),
