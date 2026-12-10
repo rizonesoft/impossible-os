@@ -26,18 +26,8 @@ void virtio_blk_queue_irq(uint8_t vector, void *ctx)
     int qi = (int)(uintptr_t)ctx;
     (void)vector;
 
-    /* When priority queues are active, process high-priority queue first
-     * by handling queue 0 (Critical/High) completions before others. */
-    if (priority_queues_active && qi != IO_QUEUE_HIGH) {
-        /* Check if high-priority queue has pending completions */
-        if (blk_vqs[IO_QUEUE_HIGH].used->idx !=
-            blk_vqs[IO_QUEUE_HIGH].last_used) {
-            virtio_irq_flags[IO_QUEUE_HIGH] = 1;
-            if (blk_use_events)
-                event_set(&io_completions[IO_QUEUE_HIGH]);
-        }
-    }
-
+    /* No ring is read here: shutdown may be freeing it on another CPU. The
+     * high-priority queue has a vector of its own. */
     if (qi >= 0 && qi < (int)num_queues) {
         virtio_irq_flags[qi] = 1;
         if (blk_use_events)

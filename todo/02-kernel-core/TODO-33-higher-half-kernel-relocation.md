@@ -1589,7 +1589,7 @@ Section 4 (Descriptor Tables + Per-CPU at High Addresses + AP Path) stopped its 
 Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
 - [x] An unsuccessful DMA fence lets request buffers go out of scope
-  - Fixed: the device is asked to stop until it does or finishes; one that will do neither stops the machine (`virtio_blk_fence`). A probe gives a device no DMA until it has reset, a queue reset keeps its ring, and the interrupts go before the rings.
+  - Fixed: the device is asked to stop until it does or finishes; one that will do neither stops the machine (`virtio_blk_fence`). A probe gives a device no DMA until it has reset, a queue reset keeps its ring, and the interrupt handler reads no ring.
   - -> XREF: `todo/04-drivers-hardware/TODO-13-storage-controller-device-drivers.md` §11
   - P1, round pass at `a56ea7fdb`, `src/kernel/drivers/virtio/blk_io.c:88-93`
   - Recommendation: Keep every DMA-visible part of the request in driver-owned storage until completion or confirmed quiescence. Quarantine that storage on fence failure. Cover the case where both fencing mechanisms fail.

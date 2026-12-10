@@ -938,7 +938,7 @@ static void test_virtio_untrusted_layout(void)
     memset(&vq, 0, sizeof(vq));
     virtq_free(&vq);                    /* a queue that has no ring */
     vq.size = 256;
-    vq.desc = (struct virtq_desc *)pmm_alloc_run(3);
+    vq.desc = (struct virtq_desc *)pmm_alloc_run(2);
     if (vq.desc) {
         virtq_free(&vq);
         TEST_ASSERT(vq.desc == (struct virtq_desc *)0, "a ring is given back once");

@@ -44,23 +44,14 @@ int virtio_blk_flush(void)
 }
 
 
-/* Stop the device and give its interrupts and rings back. The interrupts go
- * first: their handler reads the rings. A device whose DMA cannot be stopped
- * keeps the ring frames: it may still write into them. */
+/* Stop the device and give its rings back. One whose DMA cannot be stopped
+ * keeps the frames: it may still write into them. */
 static void blk_free_rings(void)
 {
     int stopped = virtio_pci_stop(&blk_dev, saved_pci_bus, saved_pci_dev, saved_pci_func);
 
     if (!stopped)
         klog(LOG_ERROR, "virtio", "The device did not stop: its queue memory stays out of use");
-    for (int q = 0; q < VIRTIO_BLK_MAX_QUEUES; q++) {
-        if (msix_vec_queues[q])
-            irq_free_vector(msix_vec_queues[q]);
-        msix_vec_queues[q] = 0;
-    }
-    if (msix_vec_config)
-        irq_free_vector(msix_vec_config);
-    msix_vec_config = 0;
     for (int q = 0; q < VIRTIO_BLK_MAX_QUEUES; q++) {
         if (stopped)
             virtq_free(&blk_vqs[q]);
@@ -1021,10 +1012,25 @@ void virtio_blk_shutdown(void)
         return;
     }
 
-    /* 4. Unregister from block device layer */
+    /* 4. Free MSI-X vectors (all queues + config) */
+    {
+        int q;
+        for (q = 0; q < (int)num_queues; q++) {
+            if (msix_vec_queues[q]) {
+                irq_free_vector(msix_vec_queues[q]);
+                msix_vec_queues[q] = 0;
+            }
+        }
+    }
+    if (msix_vec_config) {
+        irq_free_vector(msix_vec_config);
+        msix_vec_config = 0;
+    }
+
+    /* 5. Unregister from block device layer */
     blkdev_unregister("virtio0");
 
-    /* 5. Clear all driver state */
+    /* 6. Clear all driver state */
     has_flush        = 0;
     has_config_wce   = 0;
     has_blk_size     = 0;

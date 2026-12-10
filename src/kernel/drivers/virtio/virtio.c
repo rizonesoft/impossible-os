@@ -956,7 +956,9 @@ int virtio_pci_setup_msix_multi(struct virtio_pci_dev *dev,
     return 0;
 
 fail_free:
-    for (i = 0; i < allocated; i++)
+    for (i = 0; i < allocated; i++) {
         irq_free_vector(queue_vectors[i]);
+        queue_vectors[i] = 0;    /* another driver may own it next */
+    }
     return -1;
 }
