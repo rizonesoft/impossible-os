@@ -70,6 +70,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 💎  |  20   | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump -- 1 left when its review chain stopped                 | §3, T12 §6          |  [ ]   |
 | 💎  |  21   | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path -- 4 left when its review chain stopped | §4                  |  [x]   |
 | 💎  |  22   | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff -- 4 left when its review chain stopped     | §5                  |  [ ]   |
+| 💎  |  24   | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff -- 3 left when its review chain stopped   | §22                 |  [ ]   |
 
 > 💎 = parity work -- matches the Windows 11 and Linux memory model.
 > ⭐ = exclusive work -- LA57 5-level paging is supported by Linux but **not** Windows; Impossible OS can surpass Win11 here.
@@ -1793,6 +1794,23 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - Declined: an unfenced disk in an async probe stops that CPU and not the machine. The CPU keeps the memory it was lent, so nothing is handed back.
   - Declined: a test of the initiating CPU's own flush, which is one call beside the remote one the test covers.
 
+- [x] Shutdown can clear an IRQ callback between its check and call
+  - Fixed: `irq_unregister` waits for a running handler, and the dispatcher reads the handler once.
+  - P1, round pass at `41f998fd1`, `src/kernel/drivers/virtio/blk_init.c:1018-1027`
+  - Recommendation: Mask delivery and retire the queue and config registrations on their destination CPU after any executing callback returns. Retain vector ownership when the device can still deliver interrupts.
+- [x] Multi-queue IRQ names expire before teardown logs them
+  - Fixed: static names.
+  - P2, round pass at `41f998fd1`, `src/kernel/drivers/virtio/blk_init.c:567-574`
+  - Recommendation: Pass a static string literal for all queue handlers, or give each queue name static storage if the index is needed in diagnostics.
+- [x] MSI-X completion delivery assumes a CPU with APIC ID zero
+  - Fixed: the boot CPU's own LAPIC id.
+  - P2, round pass at `41f998fd1`, `src/kernel/drivers/virtio/virtio.c:887-899`
+  - Recommendation: Encode the selected online CPU's LAPIC ID in every queue and config message address in both setup functions. The AHCI driver already shows the address calculation.
+- [x] A failed optional request leaves probe resources claimed
+  - Fixed: a disk that goes offline in its probe is shut down.
+  - P2, round pass at `41f998fd1`, `src/kernel/drivers/virtio/blk_init.c:955-960`
+  - Recommendation: Exit probe initialization as soon as an optional request takes the controller offline. Unwind acquired resources according to the confirmed stop state, and assert that a fenced GET_ID timeout returns its vectors and ring frames.
+
 ---
 
 ## 23. Private Process Memory and Its NT Calls
@@ -1850,6 +1868,28 @@ Section 5 takes the low identity map away, so `NtAllocateVirtualMemory` can no l
 
 > **Verified:** 2026-12-10 | commit `f0970045a` | all items [x] | build OK | smoke PASS (TCG and KVM boot matrix, 50/50 legs, 678 s); suite 41158 kernel + 17 user-mode PASS
 > **Quality reviewed:** 2026-12-10 | Astra, at `f0970045a`: round P3, performance P3, reconciliation P3 | every P1 and P2 fixed, or declined with its reason in the items above | open: four P3 test findings, filed in [§22](#22-review-follow-up-bootloader--boot_info--framebuffer-high-handoff)
+
+---
+
+## 24. Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff
+
+> **Spawned-by:** section 22 (review)
+
+> **User impact:** An unresponsive optional disk can still stop sequential boot, and the other findings below, stay in the shipped code until this section lands.
+
+Section 22 (Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] An unresponsive optional disk can still stop sequential boot
+  - P1, round pass at `3568f1bce`, `src/kernel/drivers/virtio/blk_io.c:111-119`
+  - Recommendation: Give the probe request driver-owned DMA storage that can remain quarantined with the ring. Return a degraded probe result and verify that sequential boot reaches the next controller after a permanently unresponsive GET_ID.
+- [/] Both user-mode syscall entries discard allocation protection
+  - Owned by `todo/02-kernel-core/TODO-12-native-api-ssdt.md` §3, which captures arguments five and up.
+  - P2, round pass at `3568f1bce`, `src/kernel/sched/syscall.c:1329-1335`
+  - Recommendation: Capture the required stack arguments with a fault-safe user copy on both entries. Exercise reserve, commit and release from ring 3 through each entry.
+- [x] Failed fork setup can consume the exec fault in the parent's next operation
+  - Fixed at `a006d9ac6`: an injected failure is withdrawn after its call.
+  - P2, round pass at `3568f1bce`, `src/kernel/test/test_user_vm.c:156-165`
+  - Recommendation: Save the fork result and arm the exec injector only after a successful fork with a committed child page. Keep child destruction and allocation-tracker cleanup unconditional. Force failure before the first copied leaf and check that the next parent protection change succeeds.
 
 ---
 
