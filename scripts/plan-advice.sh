@@ -1,17 +1,24 @@
 #!/usr/bin/env bash
-# plan-advice.sh <todo-path> <section> -- one Gemini review of a section's plan before Claude builds it.
+# plan-advice.sh <todo-path> <section> -- one look at a section's plan before it is built, by the other engine:
+# Gemini 4 Neon for a section Claude builds, Claude Opus 5.5 for one a Gemini lane builds. Both run through agy,
+# so Opus spends the Antigravity allowance and not the Claude subscription the runner lives on.
 #
 # Advice only (operator, 2026-12-10; todo/answers.md Q129): it is no review pass, writes no receipt, and always
-# exits 0, so a slow, absent or failing Gemini never holds the run. Once per section: a second call prints the
-# first answer. Sections a Gemini lane builds are skipped, because Gemini would be reviewing its own plan.
+# exits 0, so a slow, absent or failing adviser never holds the run. Once per section: a second call prints the
+# first answer. PLAN_ADVICE_EFFORT=high asks once more at high effort, kept beside the medium answer.
 set -u
 TODO=${1:?todo path}; N=${2:?section number}
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 0
-SECS=${PLAN_ADVICE_SECS:-540}
+EFFORT=${PLAN_ADVICE_EFFORT:-medium}
+case $EFFORT in
+    medium) SECS=${PLAN_ADVICE_SECS:-540} TAG= ;;
+    high)   SECS=${PLAN_ADVICE_SECS:-1800} TAG=-high ;;
+    *)      echo "plan advice: none (effort must be medium or high)"; exit 0 ;;
+esac
+if [ -n "${CLAUDECODE:-}" ] && [ "${RUN_ENGINE:-claude}" = claude ]; then MODEL=gemini-4-neon; else MODEL=claude-opus-5-5; fi
 DIR=.claude/overnight/plan-advice
-OUT=$DIR/$(printf '%s' "${TODO%.md}" | tr -c 'A-Za-z0-9-' '_')-s$N.md
+OUT=$DIR/$(printf '%s' "${TODO%.md}" | tr -c 'A-Za-z0-9-' '_')-s$N-$MODEL$TAG.md
 
-if [ -z "${CLAUDECODE:-}" ] || [ "${RUN_ENGINE:-claude}" != claude ]; then echo "plan advice: skipped, this writer is not Claude"; exit 0; fi
 if [ -s "$OUT" ]; then cat "$OUT"; exit 0; fi
 if ! command -v agy > /dev/null; then echo "plan advice: none (agy is not installed)"; exit 0; fi
 mkdir -p "$DIR"
@@ -32,7 +39,8 @@ Answer only what would make the plan wrong, unsafe, unbuildable, or more complic
 4. Can a listed check pass while the feature is broken?
 At most 6 findings, most serious first, each 1 to 3 sentences with the smallest change that fixes it. No praise, no style remarks. Say \"nothing found\" if so."
 
-timeout --kill-after=10 "$SECS" agy --model=gemini-4-neon-medium --effort=medium --mode plan --sandbox \
+timeout --kill-after=10 "$SECS" env -u ANTIGRAVITY_CONVERSATION_ID \
+    agy --model="$MODEL-$EFFORT" --effort="$EFFORT" --mode plan --sandbox \
     --print "$PROMPT" < /dev/null > "$TMP" 2> /dev/null &
 P=$!
 wait "$P"

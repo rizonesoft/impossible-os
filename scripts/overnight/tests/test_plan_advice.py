@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""scripts/plan-advice.sh: one Gemini look at a section's plan, which never holds the run."""
+"""scripts/plan-advice.sh: one look at a section's plan by the other engine, which never holds the run."""
 import pathlib
 import shutil
 import subprocess
@@ -82,16 +82,30 @@ def test_a_helper_left_behind_by_a_good_answer_is_stopped():
         assert gone((r.root / "child").read_text().strip())
 
 
-def test_no_gemini_and_a_gemini_writer_are_both_skipped():
+def test_no_agy_is_no_advice():
     with tempfile.TemporaryDirectory() as tmp:
-        r = Repo(tmp, None)
-        assert r.run() == (0, "plan advice: none (agy is not installed)\n")
+        assert Repo(tmp, None).run() == (0, "plan advice: none (agy is not installed)\n")
+
+
+def test_the_other_engine_gives_the_advice():
+    """A writer never advises on its own plan: Gemini looks at Claude's, Opus at a Gemini lane's."""
+    for env, model in (({}, "gemini-4-neon-medium"), ({"CLAUDECODE": None}, "claude-opus-5-5-medium"),
+                       ({"RUN_ENGINE": "agy"}, "claude-opus-5-5-medium"),
+                       ({"PLAN_ADVICE_EFFORT": "high"}, "gemini-4-neon-high")):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = Repo(tmp, "echo finding")
+            assert r.run(**env) == (0, "finding\n")
+            assert f"--model={model} " in (r.root / "calls").read_text(), (env, model)
+
+
+def test_high_effort_is_kept_beside_the_medium_answer():
     with tempfile.TemporaryDirectory() as tmp:
-        r = Repo(tmp, "echo finding")
-        skipped = (0, "plan advice: skipped, this writer is not Claude\n")
-        assert r.run(CLAUDECODE=None) == skipped
-        assert r.run(RUN_ENGINE="agy") == skipped
-        assert r.calls() == 0
+        r = Repo(tmp, "echo $1")
+        assert r.run()[1] == "--model=gemini-4-neon-medium\n"
+        assert r.run(PLAN_ADVICE_EFFORT="high")[1] == "--model=gemini-4-neon-high\n"
+        assert r.run()[1] == "--model=gemini-4-neon-medium\n"
+        rc, out = r.run(PLAN_ADVICE_EFFORT="max")
+        assert rc == 0 and "none" in out and r.calls() == 2
 
 
 if __name__ == "__main__":

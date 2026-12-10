@@ -43,9 +43,9 @@ REVIEW_BASE=<sha the section started from> bash scripts/codex-dispatch.sh '[revi
 
 Findings are tagged `P1`, `P2` or `P3` and the review ends with `HIGHEST:`. Only the levels in the pin's `blocking` list hold the stamp; since 2026-11-29 (operator) that is P1 and P2. A P3 is still fixed, in the same fix commit as the blocking findings, but it never holds the stamp and spends no pass of its own. The levels are graded by consequence in normal use, and every pass's prompt carries their meanings (`SEVERITY_TEXTS` and `SEVERITY_RULE` in `scripts/review_pin.py`, since 2026-11-21): a P1 or P2 names its reachable trigger and consequence (legal CPU and interrupt orderings, recovery paths and hostile input at a trust boundary count however rare), and a finding with no reachable trigger is P3. Grading stays the reviewer's: never lower a level in triage. When a finding is out of scope by fact (the guest is restored for every run, two runs at once are not supported), state that fact in the next prompt so the reviewer grades with it.
 
-## Gemini plan advice
+## Plan advice from the other engine
 
-A section Claude builds also gets one look at its plan by Gemini 4 Neon at medium effort, beside the first `plan` pass: `bash scripts/plan-advice.sh <todo-path> <N>` (operator, 2026-12-10). It takes about four minutes, runs once per section, and counts as no pass: it holds nothing, and a failure prints "plan advice: none".
+Every section also gets one look at its plan by the engine that is not building it (Gemini 4 Neon for Claude, Claude Opus 5.5 for a Gemini lane, both at medium effort through `agy`), beside the first `plan` pass: `bash scripts/plan-advice.sh <todo-path> <N>` (operator, 2026-12-10). It takes about four minutes, runs once per section, and counts as no pass: it holds nothing, and a failure prints "plan advice: none".
 
 ## Bodies
 
