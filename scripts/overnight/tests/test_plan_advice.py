@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""scripts/plan-advice.sh: one Gemini look at a section's plan, which never holds the run."""
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+
+
+class Repo:
+    def __init__(self, tmp, agy):
+        self.root = pathlib.Path(tmp)
+        (self.root / "scripts").mkdir()
+        shutil.copy(ROOT / "scripts" / "plan-advice.sh", self.root / "scripts")
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        if agy is not None:
+            fake = self.bin / "agy"
+            fake.write_text(f"#!/bin/sh\necho \"$@\" >> {self.root}/calls\n{agy}\n")
+            fake.chmod(0o755)
+
+    def run(self, **env):
+        base = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.root), "CLAUDECODE": "1"}
+        done = subprocess.run(["bash", str(self.root / "scripts" / "plan-advice.sh"), "todo/x/TODO-01-a.md", "3"],
+                              env={k: v for k, v in {**base, **env}.items() if v is not None},
+                              capture_output=True, text=True, timeout=30)
+        return done.returncode, done.stdout
+
+    def calls(self):
+        f = self.root / "calls"
+        return f.read_text().count("--print") if f.exists() else 0
+
+
+def test_the_advice_is_printed_and_asked_for_once():
+    with tempfile.TemporaryDirectory() as tmp:
+        r = Repo(tmp, "echo finding one")
+        assert r.run() == (0, "finding one\n")
+        assert r.run() == (0, "finding one\n")
+        assert r.calls() == 1
+        sent = (r.root / "calls").read_text()
+        assert "--sandbox" in sent and "--dangerously-skip-permissions" not in sent
+        assert "todo/x/TODO-01-a.md, section 3" in sent
+
+
+def test_a_failure_never_holds_the_run_and_is_asked_again():
+    with tempfile.TemporaryDirectory() as tmp:
+        r = Repo(tmp, "echo partial; exit 7")
+        rc, out = r.run()
+        assert rc == 0 and out == "plan advice: none (agy ended with status 7)\n"
+        r.run()
+        assert r.calls() == 2, "a failed answer was kept as the section's advice"
+        assert not list((r.root / ".claude/overnight/plan-advice").iterdir())
+
+
+def gone(child):
+    """True once the process has ended (a zombie counts: nobody is left to reap it)."""
+    for _ in range(50):
+        try:
+            if pathlib.Path(f"/proc/{child}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                return True
+        except FileNotFoundError:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_a_hung_gemini_is_stopped_with_its_children():
+    with tempfile.TemporaryDirectory() as tmp:
+        r = Repo(tmp, f"sleep 60 & echo $! > {tmp}/child; wait")
+        start = time.monotonic()
+        rc, out = r.run(PLAN_ADVICE_SECS="1")
+        assert rc == 0 and "none" in out and time.monotonic() - start < 20
+        assert gone((r.root / "child").read_text().strip())
+
+
+def test_a_helper_left_behind_by_a_good_answer_is_stopped():
+    with tempfile.TemporaryDirectory() as tmp:
+        r = Repo(tmp, f"sleep 60 > /dev/null 2>&1 & echo $! > {tmp}/child; echo finding")
+        assert r.run() == (0, "finding\n")
+        assert gone((r.root / "child").read_text().strip())
+
+
+def test_no_gemini_and_a_gemini_writer_are_both_skipped():
+    with tempfile.TemporaryDirectory() as tmp:
+        r = Repo(tmp, None)
+        assert r.run() == (0, "plan advice: none (agy is not installed)\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        r = Repo(tmp, "echo finding")
+        skipped = (0, "plan advice: skipped, this writer is not Claude\n")
+        assert r.run(CLAUDECODE=None) == skipped
+        assert r.run(RUN_ENGINE="agy") == skipped
+        assert r.calls() == 0
+
+
+if __name__ == "__main__":
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("PASS", name)

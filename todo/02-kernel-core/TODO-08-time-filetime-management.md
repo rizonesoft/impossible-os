@@ -625,14 +625,17 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
 
 > **User impact:** Every processor starts on every machine, as on Windows and Linux. Since the higher-half descriptor-table work, a machine whose loader measured no TSC rate runs on one (operator, 2026-12-10).
 
-`smp_init()` keeps the machine on one processor when the loader gave no TSC rate. The rate is never really unknown there: `timer_hal_init()` has already started a working tick and interrupts are on, or the boot has stopped. So the kernel measures the TSC against its own running tick, and every deadline keeps working as it does today. No list of fallback clocks, and no guessed rate.
+`smp_init()` keeps the machine on one processor when the loader gave no TSC rate. The rate is never really unknown there: `timer_hal_init()` has already started a working tick and interrupts are on, or the boot has stopped. So `smp_init()` measures the TSC against that tick, and every deadline keeps working as it does today. No list of fallback clocks, and no guessed rate.
 
-**Files:** `src/kernel/boot_timing.c`, `src/kernel/smp/smp.c`, `src/kernel/test/test_ap_bringup.c`
+**Files:** `src/kernel/smp/smp.c`, `src/kernel/test/test_ap_bringup.c`
 
-- [ ] With no loader rate, `boot_timing_tsc_freq()` takes one measured from tick start to `smp_init()`, waiting only until 5 ticks have passed
-  - A paused virtual machine loses ticks, which makes the rate read high and every wait longer, never too short
+- [ ] With no loader rate, `smp_init()` measures one over 5 whole ticks, starting on a tick edge, and only `smp_tsc_hz()` uses it
+  - `boot_timing_tsc_freq()` stays unchanged: it is called with interrupts off, where waiting for a tick hangs, and the other clocks need the accurate rate of section 23
+- [ ] A virtual machine paused in those ticks makes the rate high, so clamp it to the highest rate accepted: waits get longer, never zero
+  - Today `smp_pick_tsc_hz()` turns a rate above that limit into 0, and a rate of 0 makes every wait 0
 - [ ] Remove the one-processor fallback in `smp_init()`; keep the batched startup and protocol delays
-- [ ] Boot test with the loader rate forced to 0: every processor online on 2 and 4 CPUs, and one held silent delays boot by no more than it does on a normal boot
+- [ ] Boot test with the loader rate forced to 0: every processor online on 2 and 4 CPUs, with 1 ms converting to more than 0 ticks
+  - One processor held silent must cost at least its full response window and no more than it does on a normal boot, so a zero-length wait fails
 - [ ] Commit: `"smp: every processor starts when the loader measured no TSC rate"`
 
 **Test checkpoint:** The forced-zero boot passes on TCG and KVM, and on a normal boot the tick-measured rate is within 5% of the loader's.
