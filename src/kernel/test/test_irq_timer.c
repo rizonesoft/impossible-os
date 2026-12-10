@@ -361,6 +361,8 @@ static void test_lapic_calibration_state(void)
 }
 
 static volatile uint32_t s_slow_in, s_slow_out;
+static volatile uint8_t s_slow_vec;
+static volatile int s_slow_rc;
 
 static void slow_handler(uint8_t vector, void *ctx)
 {
@@ -371,6 +373,9 @@ static void slow_handler(uint8_t vector, void *ctx)
     s_slow_in = 1;
     for (i = 0; i < 20000; i++)     /* about 20 ms */
         __asm__ volatile("inb $0x80, %%al" ::: "al", "memory");
+    if (s_slow_vec)                 /* by now it is being unregistered */
+        s_slow_rc = irq_register(s_slow_vec, slow_handler, NULL, "slow");
+    s_slow_vec = 0;
     s_slow_out = 1;
 }
 
@@ -387,13 +392,16 @@ static void test_unregister_waits_for_the_handler(void)
         TEST_SKIP("needs another CPU and a vector");
         return;
     }
-    s_slow_in = s_slow_out = 0;
+    s_slow_in = s_slow_out = s_slow_vec = 0;
+    s_slow_rc = IRQ_OK;
     TEST_ASSERT_EQ(irq_register(vec, slow_handler, NULL, "slow"), IRQ_OK, "a handler for a free vector");
     lapic_send_ipi((uint8_t)smp_get_cpu(target)->lapic_id, vec);
     for (wait = 0; wait < 1000000 && !s_slow_in; wait++)
         __asm__ volatile("inb $0x80, %%al" ::: "al", "memory");
     TEST_ASSERT_EQ(s_slow_in, 1u, "runs on the other CPU");
+    s_slow_vec = vec;
     irq_unregister(vec);
+    TEST_ASSERT(s_slow_rc != IRQ_OK, "nobody can have its vector meanwhile");
     TEST_ASSERT_EQ(s_slow_out, 1u, "and is over once it is unregistered");
 
     /* The next owner, if any, has the vector and its interrupts. */

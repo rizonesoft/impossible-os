@@ -1712,7 +1712,7 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - Recommendation: Exercise two consecutive acknowledgement failures during a mixed-protection change. Verify that recovery obtains a remote acknowledgement and restores the sibling’s effective permissions before the operation returns.
 
 - [x] A retiring callback can receive the next owner's context
-  - Fixed: the dispatcher reads the context with the handler, and again if the handler changed.
+  - Fixed: nothing is registered on a vector until the last call of its old handler is over.
   - P1, plan pass at `5d1e84494`, `src/kernel/irq.c:184-190`
   - Recommendation: Keep the vector busy to direct registration from detachment through the final drain. Serialize that ownership transition with registration and allocation. Extend the SMP regression to attempt direct registration during teardown using distinct contexts.
 - [x] An unstable device configuration can hang an IRQ CPU and its teardown
@@ -1732,6 +1732,15 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - Declined: it failed every time without the wait; the handler runs 20 ms and the caller unregisters at once.
   - P3, plan pass at `ed8268297`, `src/kernel/test/test_irq_timer.c:390-409`
   - Recommendation: Use a rendezvous to hold the handler active until teardown reaches the drain, then release it from an independent execution context. Give successive registrations distinct context cookies and verify the cookie inside the handler.
+
+- [x] Reusing a callback address can pair it with another handler’s context
+  - Fixed as above: there is no second handler to pair with.
+  - P1, plan pass at `b525e4fc2`, `src/kernel/irq.c:151-157`
+  - Recommendation: Snapshot the handler and context together under irq_owner_lock, then release the lock before invoking the callback. Keep dispatch_active elevated through callback completion. Exercise A/B/A reuse with distinct contexts and verify each callback receives its own.
+- [x] Passive unregister can release a vector another caller has already claimed
+  - Fixed as above: a vector being retired cannot be allocated.
+  - P2, plan pass at `b525e4fc2`, `src/kernel/irq.c:345-348`
+  - Recommendation: Make a retiring vector unavailable to both registration and allocation from detachment through drain completion. Serialize the final release with allocation so only the retiring owner can return its claim. Cover teardown of a directly registered dynamic-range vector while another CPU allocates.
 
 ---
 

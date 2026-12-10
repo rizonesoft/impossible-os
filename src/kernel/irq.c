@@ -55,6 +55,8 @@ struct irq_entry {
     uint8_t        reserved;    /* 1 = statically owned (ISA IRQ 8-15
                                  * window); never returned by the dynamic
                                  * allocator, survives free/unregister */
+    uint8_t        retiring;    /* 1 = its handler is gone but may still be
+                                 * running: nobody's until it is not */
     uint8_t        quarantined; /* 1 = auto-masked by storm quarantine */
     uint8_t        chain_shared;/* 1 = chain accepts more sharers; 0 on a
                                  * fresh exclusive (_ex shared=0) route */
@@ -139,22 +141,17 @@ static uint64_t irq_dispatch_wrapper(struct interrupt_frame *frame)
     KINTERRUPT *ki;
     uint64_t ki_flags = 0;
     irq_handler_t handler;
-    void *ctx;
 
     e->count++;
 
-    /* Counted, then read: irq_unregister() on another CPU takes the
-     * handler away and then waits for the count. */
+    /* Counted, then read, once: irq_unregister() on another CPU takes the
+     * handler away and then waits for the count, and nothing is registered
+     * here until it has. */
     __atomic_fetch_add(&e->dispatch_active, 1, __ATOMIC_SEQ_CST);
-    /* The context is this handler's while the handler is still there: another
-     * may be registered as soon as it is gone. */
-    do {
-        handler = __atomic_load_n(&e->handler, __ATOMIC_SEQ_CST);
-        ctx = __atomic_load_n(&e->ctx, __ATOMIC_ACQUIRE);
-    } while (handler != __atomic_load_n(&e->handler, __ATOMIC_ACQUIRE));
+    handler = __atomic_load_n(&e->handler, __ATOMIC_SEQ_CST);
     if (handler) {
         ki = irq_ki_enter(e, &ki_flags);
-        handler(vec, ctx);
+        handler(vec, e->ctx);
         irq_ki_leave(ki, ki_flags);
     }
     __atomic_fetch_sub(&e->dispatch_active, 1, __ATOMIC_RELEASE);
@@ -194,7 +191,7 @@ static int irq_register_nolog(uint8_t vector, irq_handler_t handler,
         return IRQ_ERR_RANGE;   /* a NULL handler would silently eat IRQs */
 
     spin_lock_irqsave(&irq_owner_lock, &flags);
-    if (irq_table[vector].handler) {
+    if (irq_table[vector].handler || irq_table[vector].retiring) {
         spin_unlock_irqrestore(&irq_owner_lock, flags);
         return IRQ_ERR_BUSY;    /* already claimed */
     }
@@ -276,13 +273,15 @@ void irq_unbind_kinterrupt(uint8_t vector, KINTERRUPT *ki)
                          __ATOMIC_RELEASE);
 }
 
-/* Take a vector's handler away. The vector stays its owner's. */
+/* Take a vector's handler away. Nobody else can have the vector yet. */
 static void irq_take_handler(uint8_t vector)
 {
     uint64_t flags;
     int owned;
 
     spin_lock_irqsave(&irq_owner_lock, &flags);
+    irq_table[vector].retiring = 1;
+    __atomic_store_n(&irq_table[vector].allocated, 1, __ATOMIC_RELEASE);
     /* Only clear the IDT slot the irq table actually owns: vectors like
      * INT 0x80 (Linux syscall) and INT 0x81 (yield) install their
      * handlers straight into the IDT with no irq_table footprint, and a
@@ -303,20 +302,16 @@ static void irq_take_handler(uint8_t vector)
 /* Let another owner have a vector that has no handler any more. */
 static void irq_release_vector(uint8_t vector)
 {
+    uint64_t flags;
+
+    spin_lock_irqsave(&irq_owner_lock, &flags);
     if (!irq_table[vector].reserved)
         irq_table[vector].name  = (const char *)0;
     /* Reserved vectors stay allocated: the ISA IRQ 8-15 window and the
      * syscall/yield gates must never fall back into the allocator pool */
     __atomic_store_n(&irq_table[vector].allocated, irq_table[vector].reserved ? 1 : 0, __ATOMIC_RELEASE);
-}
-
-/* No-log core (see irq_register_nolog rationale) */
-static void irq_unregister_nolog(uint8_t vector)
-{
-    if (vector < 32)
-        return;
-    irq_take_handler(vector);
-    irq_release_vector(vector);
+    irq_table[vector].retiring = 0;
+    spin_unlock_irqrestore(&irq_owner_lock, flags);
 }
 
 /* Wait for in-flight dispatches to finish. For a shared chain the callers hold
@@ -327,6 +322,17 @@ static void irq_drain(uint8_t vec)
 {
     while (__atomic_load_n(&irq_table[vec].dispatch_active, __ATOMIC_SEQ_CST) != 0)
         __asm__ volatile("pause");
+}
+
+/* No-log core (see irq_register_nolog rationale) */
+static void irq_unregister_nolog(uint8_t vector)
+{
+    if (vector < 32)
+        return;
+    irq_take_handler(vector);
+    if (!irq_in_isr_context())
+        irq_drain(vector);
+    irq_release_vector(vector);
 }
 
 /* Once this returns the handler is not running on any CPU and will not be
@@ -342,10 +348,7 @@ void irq_unregister(uint8_t vector)
              irq_table[vector].name ? irq_table[vector].name : "?",
              irq_table[vector].count);
     }
-    irq_take_handler(vector);
-    if (!irq_in_isr_context())
-        irq_drain(vector);
-    irq_release_vector(vector);
+    irq_unregister_nolog(vector);
 }
 
 int irq_reserve_vector(uint8_t vector, const char *name)
