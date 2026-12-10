@@ -4142,7 +4142,10 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
          * before granting only the replacement image (non-PE exec gets an empty
          * grant set, while the parent's CR3 keeps its own grants intact). */
         extern int task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry);
-        user_vm_release_all(tasks[pid].cr3);    /* the old image's private memory */
+        /* The old image's private memory. */
+        if (user_vm_release_all(tasks[pid].cr3) != USER_VM_OK)
+            return exec_commit_failure(pid, "old memory still mapped on another CPU",
+                                       new_kstack, argv_addrs);
         int grant_rc = task_exec_commit_cr3_grants(tasks[pid].cr3, entry);
         /* Same stack-User-bit guarantee as the launcher branch below:
          * fork+exec of a non-ELF image (PE32+/EIF, module size smaller

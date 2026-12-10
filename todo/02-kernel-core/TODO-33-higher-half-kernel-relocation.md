@@ -574,6 +574,39 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
 - [x] Teardown test, KUSD frame leak, event-log lookups
   - P3, round and performance passes at `2f29b427d`
   - Fixed: fixed.
+- [x] A copy for ring 3 could reach kernel-only low pages
+  - P1, round and performance passes at `d0c78b8fa`
+  - Fixed: `vmm_user_range_ok()` gates `ProbeForRead` and `copy_*_user`, and a process root maps nothing past the image; `test_hh_user_copies_need_a_user_page`.
+- [x] A reserve with commit was visible half done
+  - P1, round and performance passes at `d0c78b8fa`
+  - Fixed: the frames come first, then one lock hold finds, checks and publishes; `test_uvm_placement`.
+- [x] Exec went on after a release no CPU confirmed
+  - P1, round and performance passes at `d0c78b8fa`
+  - Fixed: `user_vm_release_all()` reports it, exec ends the process, and the frames are never freed.
+- [x] The memory attributes table could guard a runtime service
+  - P1, round and performance passes at `d0c78b8fa`
+  - Fixed: each service is checked against the firmware root after enforcement and switched off when it cannot run there.
+- [x] Page flipping trusted another adapter's memory size
+  - P1, round and performance passes at `d0c78b8fa`
+  - Fixed: it needs the Bochs adapter whose BAR is the surface; only the second page is mapped. `test_bare_metal.c`.
+- [x] Block shutdown freed rings a device could still write
+  - P1, round and performance passes at `d0c78b8fa`
+  - Fixed: shutdown holds the gate, flushes first, stops the DMA and frees the rings only once it is off (`virtio_pci_stop()`).
+- [x] VirtIO notify blocks, 4 GiB BARs and 4-byte notifies
+  - P2, round and performance passes at `d0c78b8fa`
+  - Fixed: the block is mapped a page at a time, sizes follow the BAR width, and the width is checked before a queue is enabled. `test_storage.c`.
+- [x] Physical views ran out of slots and changed address
+  - P2, round and performance passes at `d0c78b8fa`
+  - Fixed: a hash of views that never move; `test_hh_phys_views_are_kept`.
+- [x] `MEM_TOP_DOWN`, `ZeroBits` and `AllocationProtect`
+  - P2, round and performance passes at `d0c78b8fa`
+  - Fixed: honoured; the protection an allocation was made with is kept on every page. `test_user_vm.c`.
+- [x] One lock, a scan from the base and a per-page query
+  - P2, round and performance passes at `d0c78b8fa`
+  - Fixed: a lock per root hash, a lowest-free hint, and whole empty tables skipped; MSI-X is read from the capability snapshot.
+- [x] The identity-map test skipped the image window
+  - P3, round and performance passes at `d0c78b8fa`
+  - Fixed: each leaf there must be kernel-only at its own frame, with a negative control.
 
 ---
 

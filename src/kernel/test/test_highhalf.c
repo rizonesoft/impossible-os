@@ -40,6 +40,8 @@
 #include "kernel/idt.h"
 #include "kernel/drivers/serial.h"   /* PANIC_CTX_NORMAL */
 #include "kernel/cpuid.h"
+#include "kernel/cpu_security.h"
+#include "kernel/nt/zw.h"
 #include "kernel/drivers/virtio_blk.h"
 #include "kernel/drivers/virtio/blk.h"
 #include "kernel/drivers/virtio/blk_internal.h"
@@ -315,11 +317,20 @@ static int hh_low_leaf_ok(uint64_t va, uint64_t leaf)
     return va >= HH_PROCESS_PAGES_LO && va < HH_PROCESS_PAGES_HI;
 }
 
+/* A leaf of the user image window in the kernel root: absent, or the frame at
+ * that address, for the kernel alone. */
+static int hh_window_leaf_ok(uint64_t va, uint64_t leaf)
+{
+    uint64_t at = (leaf & VMM_FLAG_HUGE) ? va & ~0x1FFFFFULL : va;
+
+    return !(leaf & VMM_FLAG_PRESENT) || (!(leaf & VMM_FLAG_USER) && (leaf & PTE_ADDR_MASK) == at);
+}
+
 static void test_hh_identity_map_gone(void)
 {
     const uint64_t *pml4 = (const uint64_t *)mm_phys_to_hhdm(vmm_get_kernel_cr3());
     const uint64_t *pdpt = (const uint64_t *)mm_phys_to_hhdm(pml4[0] & PTE_ADDR_MASK);
-    uint64_t huge = 0, stray = 0, first = 0;
+    uint64_t huge = 0, stray = 0, first = 0, window = 0;
 
     TEST_ASSERT_EQ(vmm_identity_live(), 0, "the identity map is retired");
     for (uint32_t g = 0; g < 4u; g++) {
@@ -333,8 +344,14 @@ static void test_hh_identity_map_gone(void)
         for (uint32_t d = 0; d < 512u; d++) {
             uint64_t va = ((uint64_t)g << 30) | ((uint64_t)d << 21);
 
-            if (!(pd[d] & VMM_FLAG_PRESENT) || va == USER_ELF_BASE)
+            if (!(pd[d] & VMM_FLAG_PRESENT))
                 continue;
+            if (va == USER_ELF_BASE) {
+                for (uint32_t p = 0; p < 512u; p++)
+                    window += !hh_window_leaf_ok(va + ((uint64_t)p << 12),
+                                                 hh_leaf(vmm_get_kernel_cr3(), va + ((uint64_t)p << 12)));
+                continue;
+            }
             if (pd[d] & VMM_FLAG_HUGE) {
                 huge++;
                 continue;
@@ -354,12 +371,17 @@ static void test_hh_identity_map_gone(void)
     TEST_ASSERT_EQ(huge, 0ULL, "no huge page is left in the low 4 GiB");
     TEST_ASSERT_EQ(stray, 0ULL, "every low page is a process page in its window");
     TEST_ASSERT_EQ(first, 0ULL, "and here is the first that is not");
+    TEST_ASSERT_EQ(window, 0ULL, "the image window is kernel-only, at its own frames");
     {
         const uint64_t user = VMM_FLAG_PRESENT | VMM_FLAG_USER, va = HH_PROCESS_PAGES_LO;
 
         TEST_ASSERT_EQ(hh_low_leaf_ok(va, user | 0x1234000u), 1, "the check accepts a process page");
         TEST_ASSERT_EQ(hh_low_leaf_ok(va, user | va), 0, "not one at its own address");
         TEST_ASSERT_EQ(hh_low_leaf_ok(va, VMM_FLAG_PRESENT | 0x1234000u), 0, "not a supervisor page");
+        TEST_ASSERT_EQ(hh_window_leaf_ok(USER_ELF_BASE, VMM_FLAG_PRESENT | USER_ELF_BASE), 1,
+                       "the window check accepts its frame");
+        TEST_ASSERT_EQ(hh_window_leaf_ok(USER_ELF_BASE, user | USER_ELF_BASE), 0, "not one ring 3 reaches");
+        TEST_ASSERT_EQ(hh_window_leaf_ok(USER_ELF_BASE, VMM_FLAG_PRESENT | 0x1234000u), 0, "not another frame");
         TEST_ASSERT_EQ(hh_low_leaf_ok(0xFEE00000u, user | 0x1234000u), 0, "not one with no owner");
     }
     TEST_ASSERT_EQ(hh_leaf(vmm_get_kernel_cr3(), 0), 0ULL, "page 0 is not mapped: NULL faults");
@@ -697,23 +719,69 @@ static void test_hh_proof_usb_msc(void)
     kfree(heap_blk);
 }
 
-/* A full registry of physical views chains another frame: the next extent is
- * mapped, and asking again gives the same address. */
-static void test_hh_phys_view_grows(void)
+/* More views than a frame of records holds: each is mapped, and asking again
+ * gives the same address. */
+static void test_hh_phys_views_are_kept(void)
 {
-    const void *first, *again;
-    uint64_t pa = kimage_phys_start() + 0x1000u;
+    uint64_t pa = kimage_phys_start(), n = (kimage_phys_end() - pa) / VMM_PAGE_SIZE, lost = 0, moved = 0;
+    uint64_t want = 4096u / 40u + 8u;
 
-    vmm_phys_view_test_fill();
-    first = vmm_phys_view_ro(pa, 64);
-    again = vmm_phys_view_ro(pa, 64);
-    TEST_ASSERT(first != (const void *)0, "a full registry still gives a view");
-    TEST_ASSERT(first == again, "and remembers it");
+    if (n > want)
+        n = want;
+    for (uint64_t i = 0; i < n; i++)
+        lost += vmm_phys_view_ro(pa + i * VMM_PAGE_SIZE, 64) == (const void *)0;
+    TEST_ASSERT_EQ(lost, 0ULL, "every extent gets a view");
+    for (uint64_t i = 0; i < n; i++) {
+        const void *a = vmm_phys_view_ro(pa + i * VMM_PAGE_SIZE, 64);
+
+        moved += a != vmm_phys_view_ro(pa + i * VMM_PAGE_SIZE, VMM_PAGE_SIZE) ||
+                 (hh_leaf(vmm_get_kernel_cr3(), (uint64_t)(uintptr_t)a) & PTE_ADDR_MASK) != pa + i * VMM_PAGE_SIZE;
+    }
+    TEST_ASSERT_EQ(moved, 0ULL, "and keeps it, showing that memory");
+    TEST_ASSERT(vmm_phys_view_rw(BOOT_INFO_PHYS_ADDR, 64) != vmm_phys_view_ro(BOOT_INFO_PHYS_ADDR, 64),
+                "a writable view is another one");
+}
+
+/* Ring 0 is not stopped by a missing User bit, so the copy must ask. */
+static void test_hh_user_copies_need_a_user_page(void)
+{
+    uintptr_t root = vmm_create_user_pml4();
+    uint8_t buf[16] = {0}, before[16];
+    const uint8_t *window = (const uint8_t *)USER_ELF_BASE;
+
+    memcpy(before, window, sizeof(before));
+    TEST_ASSERT_EQ(try_copy_from_user(buf, window, sizeof(buf)), STATUS_ACCESS_VIOLATION,
+                   "a kernel-only page below the limit is not read for a caller");
+    TEST_ASSERT_EQ(try_copy_to_user((void *)(uintptr_t)window, buf, sizeof(buf)), STATUS_ACCESS_VIOLATION,
+                   "nor written");
+    TEST_ASSERT_EQ(copy_from_user(buf, window, sizeof(buf)), -1, "by either copy");
+    TEST_ASSERT_EQ(copy_to_user((void *)(uintptr_t)window, buf, sizeof(buf)), -1, "in either direction");
+    TEST_ASSERT_EQ(memcmp(before, window, sizeof(before)), 0, "and the page is as it was");
+    if (!root) {
+        TEST_SKIP("no memory for a user root");
+        return;
+    }
+    TEST_ASSERT_EQ(vmm_user_range_ok(root, USER_ELF_BASE, 1), 0, "a new root has not granted the page");
+    TEST_ASSERT_EQ(vmm_set_user_page(root, USER_ELF_BASE), 0, "granted");
+    TEST_ASSERT_EQ(vmm_user_range_ok(root, USER_ELF_BASE, 4096), 1, "it is the caller's");
+    TEST_ASSERT_EQ(vmm_user_range_ok(root, USER_ELF_BASE, 4097), 0, "and the next one is not");
+    TEST_ASSERT_EQ(vmm_user_range_ok(root, USER_VM_BASE, USER_VM_LIMIT - USER_VM_BASE), 1,
+                   "what is absent is left to the fault");
+    TEST_ASSERT_EQ(vmm_user_range_ok(root, (uintptr_t)-16, 32), 0, "a range that wraps is refused");
+    TEST_ASSERT(hh_leaf(root, USER_ELF_END - 4096) != 0, "the last image page is there to grant");
+    for (uint64_t va = USER_ELF_END; va < USER_ELF_BASE + 0x200000u; va += 4096)
+        if (hh_leaf(root, va) != 0) {
+            TEST_ASSERT_EQ(va, 0ULL, "a process root maps nothing past the image");
+            break;
+        }
+    vmm_destroy_user_pml4(root);
 }
 
 void test_register_highhalf(void)
 {
-    test_suite_register_cat("HigherHalf: physical views grow", test_hh_phys_view_grows, TEST_CAT_MM);
+    test_suite_register_cat("HigherHalf: user copies need a user page", test_hh_user_copies_need_a_user_page,
+                            TEST_CAT_MM);
+    test_suite_register_cat("HigherHalf: physical views are kept", test_hh_phys_views_are_kept, TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: address space", test_hh_address_space, TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: image extent", test_hh_image_extent, TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: DMA translator", test_hh_dma_translator, TEST_CAT_MM);

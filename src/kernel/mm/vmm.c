@@ -28,6 +28,7 @@
 #include "kernel/mm/memmap.h"
 #include "kernel/mm/kimage.h"           /* MM_DMA_INVALID + vmm_dma_span contract */
 #include "kernel/mm/user_range.h"
+#include "kernel/mm/user_vm.h"
 #include "kernel/cpuid.h"
 #include "kernel/idt.h"
 #include "kernel/klog.h"
@@ -1848,16 +1849,15 @@ uintptr_t vmm_create_user_pml4(void)
      * into 512 x 4 KiB pages. This lets us set User bit on individual pages. */
     {
         uintptr_t base_phys = (uintptr_t)USER_PD_INDEX << 21;
-        uint32_t guard_idx = (USER_ELF_END - base_phys) / VMM_PAGE_SIZE;
-        for (i = 0; i < PT_ENTRIES; i++) {
+        uint32_t image_end = (USER_ELF_END - base_phys) / VMM_PAGE_SIZE;
+        for (i = 0; i < image_end; i++) {
             uintptr_t page_phys = base_phys + (uintptr_t)i * VMM_PAGE_SIZE;
             /* Default: kernel-only (Present + Writable, no User) */
             pt[i] = page_phys | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE;
         }
-        /* Guard page at USER_ELF_END (0x900000): clear Present bit entirely.
-         * This catches both user-mode AND kernel-mode overflow past the user
-         * range -- any access triggers #PF regardless of CPL. */
-        pt[guard_idx] = 0;
+        /* From USER_ELF_END (0x900000) on, nothing: the frames at those
+         * addresses are ordinary RAM with other owners, and an overflow past
+         * the user range faults at any privilege level. */
     }
 
     /* Replace the huge page PD entry with the fine-grained PT.
@@ -1891,6 +1891,7 @@ uintptr_t vmm_create_user_pml4(void)
         spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
     }
 
+    user_vm_root_gone(pml4_phys);
     return pml4_phys;
 }
 
@@ -2510,6 +2511,52 @@ out:
     return rc;
 }
 
+int vmm_user_range_ok(uintptr_t pml4_phys, uintptr_t va, uint64_t len)
+{
+    uintptr_t end = va + len;
+    uint64_t rflags;
+    int ok = 1;
+
+    if (end < va || end > MM_USER_END)
+        return 0;
+    while (ok && va < end) {
+        uintptr_t table = pml4_phys & PTE_ADDR_MASK;
+        uint32_t shift = 39;
+        uint64_t user = VMM_FLAG_USER;
+        pte_t e;
+
+        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+        for (;;) {
+            e = pt_walk(table)[(va >> shift) & 511u];
+            if (!(e & VMM_FLAG_PRESENT) || shift == 12 || (shift < 39 && (e & VMM_FLAG_HUGE)))
+                break;
+            user &= e;
+            table = (uintptr_t)(e & PTE_ADDR_MASK);
+            shift -= 9;
+        }
+        if (shift > 12) {
+            /* A huge page, or absent for the entry's whole span. */
+            ok = !(e & VMM_FLAG_PRESENT) || (e & user);
+            va = (va & ~((1ULL << shift) - 1u)) + (1ULL << shift);
+        } else {
+            uintptr_t stop = (va & ~0x1FFFFFULL) + 0x200000u;
+
+            /* The rest of this table under the one hold. */
+            for (; ok && va < stop && va < end; va = (va & ~0xFFFULL) + VMM_PAGE_SIZE) {
+                e = pt_walk(table)[(va >> 12) & 511u];
+                ok = !(e & VMM_FLAG_PRESENT) || (e & user);
+            }
+        }
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    }
+    return ok;
+}
+
+int vmm_caller_range_ok(uintptr_t va, uint64_t len)
+{
+    return vmm_user_range_ok(read_cr3(), va, len);
+}
+
 void vmm_unshare_user_page(uintptr_t cr3, uintptr_t virt)
 {
     pte_t *pml4, *pdpt, *pd, *pt;
@@ -2646,8 +2693,11 @@ void vmm_destroy_user_pml4(uintptr_t pml4_phys)
                         for (j = 0; j < PT_ENTRIES; j++) {
                             /* A private page stays this root's while it is
                              * inaccessible (PAGE_NOACCESS, user_vm.c); bit 10
-                             * of a swap marker is its slot number. */
-                            if ((pt[j] & VMM_FLAG_PAGE_OWNED) && !SWAP_IS_SWAPPED(pt[j])) {
+                             * of a swap marker is its slot number. One whose
+                             * release no CPU confirmed may still be written
+                             * through an old translation: it is never freed. */
+                            if ((pt[j] & VMM_FLAG_PAGE_OWNED) && !SWAP_IS_SWAPPED(pt[j]) &&
+                                (pt[j] & (VMM_FLAG_PRESENT | VMM_FLAG_VM_GOING)) != VMM_FLAG_VM_GOING) {
                                 uintptr_t pg_phys = pt[j] & PTE_ADDR_MASK;
                                 if (pg_phys)
                                     pmm_free_frame(pg_phys);
@@ -2792,69 +2842,69 @@ void vmm_unmap_mmio(void *virt, uint32_t size)
  * a table is looked up again and again, so an extent already mapped is
  * returned as it is. */
 struct phys_view {
+    struct phys_view *next;
     uint64_t  base;      /* page-aligned physical start */
     uint64_t  bytes;     /* whole pages */
     uintptr_t va;
-    int       writable;
+    uint64_t  writable;
 };
 
-/* The views, in frames chained newest first, so there is always room. */
-#define PHYS_VIEWS_PER_FRAME 127u
+/* Views by the hash of their first page; the records come from whole frames. */
+#define PHYS_VIEW_BUCKETS   64u
+#define PHYS_VIEWS_PER_FRAME ((uint32_t)(VMM_PAGE_SIZE / sizeof(struct phys_view)))
 
-struct phys_view_frame {
-    struct phys_view_frame *next;
-    uint64_t                count;
-    struct phys_view        v[PHYS_VIEWS_PER_FRAME];
-};
-_Static_assert(sizeof(struct phys_view_frame) <= VMM_PAGE_SIZE, "a frame of views fits its frame");
-
-static struct phys_view_frame *s_phys_views;
+static struct phys_view *s_phys_views[PHYS_VIEW_BUCKETS];
+static struct phys_view *s_phys_view_room;    /* records not handed out yet */
+static uint32_t s_phys_view_left;
 static spinlock_t s_phys_view_lock = SPINLOCK_INIT;
 
-static void *phys_view_find_locked(uint64_t base, uint64_t end, int writable)
+static struct phys_view **phys_view_bucket(uint64_t base)
 {
-    for (const struct phys_view_frame *f = s_phys_views; f; f = f->next) {
-        for (uint64_t i = 0; i < f->count; i++) {
-            const struct phys_view *v = &f->v[i];
+    return &s_phys_views[((base >> 12) * 0x9E3779B97F4A7C15ULL) >> 58];
+}
 
-            if (v->writable == writable && base >= v->base && end <= v->base + v->bytes)
-                return (void *)(v->va + (uintptr_t)(base - v->base));
-        }
+static void *phys_view_find_locked(uint64_t base, uint64_t end, uint64_t writable)
+{
+    for (const struct phys_view *v = *phys_view_bucket(base); v; v = v->next) {
+        if (v->base == base && v->writable == writable && end <= base + v->bytes)
+            return (void *)v->va;
     }
     return (void *)0;
 }
 
-#ifdef KERNEL_TESTS
-/* Fill what is left of the newest frame with views of nothing, so the next
- * new extent must chain another. */
-void vmm_phys_view_test_fill(void)
+/* A record, or NULL when there is no memory for one. */
+static struct phys_view *phys_view_record(void)
 {
+    struct phys_view *v = (struct phys_view *)0;
+    uintptr_t frame = 0;
     uint64_t rflags;
 
-    spin_lock_irqsave(&s_phys_view_lock, &rflags);
-    while (s_phys_views && s_phys_views->count < PHYS_VIEWS_PER_FRAME) {
-        struct phys_view *v = &s_phys_views->v[s_phys_views->count++];
-
-        v->base = v->bytes = 0;
-        v->va = 0;
-        v->writable = -1;
+    for (;;) {
+        spin_lock_irqsave(&s_phys_view_lock, &rflags);
+        if (s_phys_view_left == 0 && frame) {
+            s_phys_view_room = (struct phys_view *)mm_phys_to_hhdm(frame);
+            s_phys_view_left = PHYS_VIEWS_PER_FRAME;
+            frame = 0;
+        }
+        if (s_phys_view_left != 0) {
+            v = s_phys_view_room++;
+            s_phys_view_left--;
+        }
+        spin_unlock_irqrestore(&s_phys_view_lock, rflags);
+        if (v || frame || !(frame = pmm_alloc_frame()))
+            break;
     }
-    spin_unlock_irqrestore(&s_phys_view_lock, rflags);
-}
-#endif
-
-static int phys_views_full_locked(void)
-{
-    return !s_phys_views || s_phys_views->count >= PHYS_VIEWS_PER_FRAME;
+    if (frame)
+        pmm_free_frame(frame);
+    return v;
 }
 
-static void *phys_view(uint64_t phys, uint64_t len, int writable)
+static void *phys_view(uint64_t phys, uint64_t len, uint64_t writable)
 {
     uint64_t base = phys & ~0xFFFULL, end, rflags;
     uint32_t bits = cpuid_get()->phys_addr_bits;
-    uintptr_t spare = 0;
+    struct phys_view *v;
     void *va, *mine;
-    int full;
 
     if (len == 0 || len > 0x10000000ULL || phys > ~0ULL - len - 0xFFFULL || !kernel_pml4)
         return (void *)0;
@@ -2864,48 +2914,33 @@ static void *phys_view(uint64_t phys, uint64_t len, int writable)
 
     spin_lock_irqsave(&s_phys_view_lock, &rflags);
     va = phys_view_find_locked(base, end, writable);
-    full = phys_views_full_locked();
     spin_unlock_irqrestore(&s_phys_view_lock, rflags);
     if (va)
         return (void *)((uintptr_t)va + (uintptr_t)(phys - base));
 
-    /* The place to record it comes before the mapping, whose addresses are
-     * not given back. */
-    if (full) {
-        spare = pmm_alloc_frame();
-        if (!spare)
-            return (void *)0;
-        ((struct phys_view_frame *)mm_phys_to_hhdm(spare))->count = 0;
-    }
     /* Cacheable: the MTRRs give the page its real type, as they did through
-     * the identity map. Mapped outside the lock; two CPUs asking for one
-     * extent at once each get a mapping, and the first stays in the table. */
+     * the identity map. Mapped outside the lock; of two CPUs asking for one
+     * extent at once, the second gives its mapping up. */
     mine = mmio_map_range(base, (uint32_t)(end - base),
                           VMM_FLAG_PRESENT | VMM_FLAG_NX | (writable ? VMM_FLAG_WRITABLE : 0u));
+    if (!mine)
+        return (void *)0;
+    v = phys_view_record();
     spin_lock_irqsave(&s_phys_view_lock, &rflags);
     va = phys_view_find_locked(base, end, writable);
-    if (!va && mine) {
-        if (phys_views_full_locked() && spare) {
-            struct phys_view_frame *f = (struct phys_view_frame *)mm_phys_to_hhdm(spare);
+    if (!va && v) {
+        struct phys_view **head = phys_view_bucket(base);
 
-            f->next = s_phys_views;
-            s_phys_views = f;
-            spare = 0;
-        }
-        if (!phys_views_full_locked()) {
-            struct phys_view *v = &s_phys_views->v[s_phys_views->count++];
-
-            v->base = base;
-            v->bytes = end - base;
-            v->va = (uintptr_t)mine;
-            v->writable = writable;
-            va = mine;
-        }
+        v->next = *head;
+        v->base = base;
+        v->bytes = end - base;
+        v->va = (uintptr_t)mine;
+        v->writable = writable;
+        *head = v;
+        va = mine;
     }
     spin_unlock_irqrestore(&s_phys_view_lock, rflags);
-    if (spare)
-        pmm_free_frame(spare);
-    if (mine && va != mine)
+    if (va != mine)
         vmm_unmap_mmio(mine, (uint32_t)(end - base));
     return va ? (void *)((uintptr_t)va + (uintptr_t)(phys - base)) : (void *)0;
 }

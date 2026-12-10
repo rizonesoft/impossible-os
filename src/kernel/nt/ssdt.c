@@ -17,6 +17,7 @@
 #include "kernel/nt/nt_audit.h"
 #include "kernel/nt/syscall_filter.h"
 #include "kernel/nt/pledge.h"   /* pledge_check_syscall / pledge_terminate */
+#include "kernel/mm/vmm.h"       /* vmm_caller_range_ok */
 #include "kernel/sched/task.h"  /* thread_current() for per-thread previous_mode */
 #include "kernel/cpu_security.h" /* __uaccess_copy / __uaccess_touch_w -- guarded user copies */
 #include "kernel/klog.h"
@@ -123,6 +124,10 @@ NTSTATUS ProbeForRead(const void *Address, uint64_t Length, uint32_t Alignment)
 
     /* Range check: entire buffer must be below MM_USER_PROBE_ADDRESS */
     if (end > MM_USER_PROBE_ADDRESS)
+        return STATUS_ACCESS_VIOLATION;
+
+    /* A kernel-only page below the limit is not the caller's either. */
+    if (!vmm_caller_range_ok(addr, Length))
         return STATUS_ACCESS_VIOLATION;
 
     return STATUS_SUCCESS;

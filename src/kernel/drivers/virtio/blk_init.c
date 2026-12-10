@@ -44,6 +44,21 @@ int virtio_blk_flush(void)
 }
 
 
+/* Stop the device and give its rings back. One whose DMA cannot be stopped
+ * keeps the frames: it may still write into them. */
+static void blk_free_rings(void)
+{
+    int stopped = virtio_pci_stop(&blk_dev, saved_pci_bus, saved_pci_dev, saved_pci_func);
+
+    if (!stopped)
+        klog(LOG_ERROR, "virtio", "The device did not stop: its queue memory stays out of use");
+    for (int q = 0; q < VIRTIO_BLK_MAX_QUEUES; q++) {
+        if (stopped)
+            virtq_free(&blk_vqs[q]);
+        blk_vqs[q].desc = (struct virtq_desc *)0;
+    }
+}
+
 int virtio_blk_init(void)
 {
     struct pci_device dev;
@@ -389,15 +404,15 @@ int virtio_blk_init(void)
     topo.num_queues = num_queues;
 
     /* Initialize all request queues */
+    blk_dev.notify_width = has_notify_data ? 4 : 2;
     {
         int qi;
         for (qi = 0; qi < (int)num_queues; qi++) {
-            if (virtq_init(&blk_vqs[qi], &blk_dev, (uint16_t)qi) != 0 ||
-                (has_notify_data &&
-                 !virtio_notify_reg(&blk_dev, blk_vqs[qi].notify_off, 4))) {
+            if (virtq_init(&blk_vqs[qi], &blk_dev, (uint16_t)qi) != 0) {
                 klog(LOG_DEBUG, "virtio",
                        "Failed to init request queue %u", (uint64_t)qi);
                 virtio_set_status(&blk_dev, VIRTIO_STATUS_FAILED);
+                blk_free_rings();
                 return BOOT_PROBE_FAILED;
             }
             /* Set event_idx flag on each queue */
@@ -957,69 +972,38 @@ int virtio_blk_is_surprise_removed(void)
 
 void virtio_blk_shutdown(void)
 {
-    int surprise;
-    int i;
+    int surprise, held;
+    uint16_t qi;
 
-    if (!blk_initialized)
+    /* A device taken offline by a timeout still holds its rings. */
+    if (!blk_initialized && !blk_vqs[0].desc)
         return;
 
-    surprise = virtio_blk_is_surprise_removed();
+    surprise = pci_read16(saved_pci_bus, saved_pci_dev, saved_pci_func, 0x00) == 0xFFFF;
 
     klog(LOG_DEBUG, "virtio", "Shutdown: %s",
            surprise ? "surprise removal" : "managed removal");
 
-    /* 1. Stop accepting new I/O */
+    /* 1. Wait for the request in flight and keep new ones out */
+    held = virtio_blk_queue_enter(&qi) == 0;
+
+    /* 2. What the device has cached reaches the medium while it still works */
+    if (blk_initialized && !surprise && held && virtio_blk_flush() < 0)
+        klog(LOG_ERROR, "virtio", "Shutdown: the write cache could not be flushed");
     blk_initialized = 0;
     blk_use_events = 0;
 
-    /* Release prefetch buffer */
-    prefetch_shutdown();
-
-    /* 2. If device still present, flush caches and quiesce */
-    if (!surprise) {
-        /* Flush any dirty cache data */
-        if (has_flush) {
-            int flush_ret = virtio_blk_flush();
-            (void)flush_ret;
-        }
-
-        /* Reset device status to stop processing */
-        virtio_set_status(&blk_dev, 0);
-
-        /* Wait for device to acknowledge reset */
-        {
-            uint32_t wait = 100000;
-            for (; wait > 0; wait--) {
-                if (virtio_get_status(&blk_dev) == 0)
-                    break;
-                __asm__ volatile ("inb $0x80, %%al" ::: "al", "memory");
-            }
-        }
+    /* 3. Stop the device, then give the rings back */
+    if (held) {
+        blk_free_rings();
+        virtio_blk_queue_exit(qi);
+        prefetch_shutdown();
     } else {
-        klog(LOG_DEBUG, "virtio",
-               "Surprise removal -- skipping device I/O during teardown");
-    }
-
-    /* 3. Free all virtqueue ring memory */
-    {
-        int q;
-        for (q = 0; q < (int)num_queues; q++) {
-            if (blk_vqs[q].desc) {
-                uintptr_t old_desc = mm_hhdm_to_phys(blk_vqs[q].desc);
-                uint64_t desc_sz  = ((uint64_t)blk_vqs[q].size * 16 + 15) & ~(uint64_t)15;
-                uint64_t avail_sz = (6 + (uint64_t)blk_vqs[q].size * 2 + 1) & ~(uint64_t)1;
-                uint64_t used_sz  = (6 + (uint64_t)blk_vqs[q].size * 8 + 3) & ~(uint64_t)3;
-                uint64_t total    = desc_sz + avail_sz + used_sz;
-                uint64_t old_pages = (total + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-
-                for (i = 0; i < (int)old_pages; i++)
-                    pmm_free_frame(old_desc + (uint64_t)i * PMM_FRAME_SIZE);
-
-                blk_vqs[q].desc  = (struct virtq_desc *)0;
-                blk_vqs[q].avail = (struct virtq_avail *)0;
-                blk_vqs[q].used  = (struct virtq_used *)0;
-            }
-        }
+        /* A request that never ended still uses them. */
+        (void)virtio_pci_stop(&blk_dev, saved_pci_bus, saved_pci_dev, saved_pci_func);
+        for (int q = 0; q < VIRTIO_BLK_MAX_QUEUES; q++)
+            blk_vqs[q].desc = (struct virtq_desc *)0;
+        klog(LOG_ERROR, "virtio", "Shutdown: a request is stuck, its memory stays out of use");
     }
 
     /* 4. Free MSI-X vectors (all queues + config) */
@@ -1093,8 +1077,7 @@ int virtio_blk_hotplug(uint8_t bus, uint8_t dev, uint8_t func)
            (uint64_t)bus, (uint64_t)dev, (uint64_t)func);
 
     /* If already blk_initialized, shut down first */
-    if (blk_initialized)
-        virtio_blk_shutdown();
+    virtio_blk_shutdown();
 
     /* Run full initialization */
     if (virtio_blk_init() != 0) {

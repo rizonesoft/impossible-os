@@ -1048,6 +1048,13 @@ static void fwt_rt_slot(uint8_t *tbl, uint32_t off, uint64_t target)
     __builtin_memcpy(tbl + off, &target, sizeof(target));
 }
 
+static void test_uefi_rt_leaf_callable(void)
+{
+    TEST_ASSERT_EQ(uefi_rt_leaf_callable(VMM_FLAG_PRESENT), 1, "a service starts in an executable page");
+    TEST_ASSERT_EQ(uefi_rt_leaf_callable(VMM_FLAG_PRESENT | VMM_FLAG_NX), 0, "not in a data page");
+    TEST_ASSERT_EQ(uefi_rt_leaf_callable(0), 0, "not in a guarded one");
+}
+
 static void test_uefi_rt_gate_call_targets(void)
 {
     struct boot_rt_mem_entry rt[1];
@@ -1287,6 +1294,7 @@ void test_register_firmware_tables(void)
                             TEST_CAT_BOOT);
     test_suite_register_cat("FW: ACPICA map route and slots", test_acpi_osl_map_route_and_slots,
                             TEST_CAT_BOOT);
+    test_suite_register_cat("FW: runtime service page", test_uefi_rt_leaf_callable, TEST_CAT_BOOT);
     test_suite_register_cat("FW: runtime call-target gate", test_uefi_rt_gate_call_targets,
                             TEST_CAT_BOOT);
     test_suite_register_cat("FW: runtime map carries", test_rt_map_carries, TEST_CAT_BOOT);

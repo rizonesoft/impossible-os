@@ -853,6 +853,8 @@ static void test_virtio_untrusted_layout(void)
     uint8_t cfg[256];
     uint32_t steps = 0, seen = 0;
     uint8_t at = 0;
+    struct virtqueue vq;
+    uint64_t where = 0;
     struct virtio_pci_dev dev;
 
     memset(cfg, 0, sizeof(cfg));
@@ -869,10 +871,12 @@ static void test_virtio_untrusted_layout(void)
     cfg[0x06] = 0;
     TEST_ASSERT_EQ(virtio_test_cap_next(cfg, 0, &steps), 0, "no list bit, no list");
 
-    TEST_ASSERT_EQ(virtio_test_bar_size(0xFFFFC00Cu, 0xFFFFFFFFu), 0x4000ULL, "a 16 KiB BAR");
-    TEST_ASSERT_EQ(virtio_test_bar_size(0xFF800000u, 0xFFFFFFFFu), 0x800000ULL, "an 8 MiB BAR keeps its size");
-    TEST_ASSERT_EQ(virtio_test_bar_size(0x0000000Cu, 0xFFFFFFFCu), 0x400000000ULL, "a 16 GiB BAR");
-    TEST_ASSERT_EQ(virtio_test_bar_size(0, 0xFFFFFFFFu), 0ULL, "a BAR that is not there");
+    TEST_ASSERT_EQ(virtio_test_bar_size(0xFFFFC00Cu, 0xFFFFFFFFu, 1), 0x4000ULL, "a 16 KiB BAR");
+    TEST_ASSERT_EQ(virtio_test_bar_size(0xFF800000u, 0, 0), 0x800000ULL, "an 8 MiB BAR keeps its size");
+    TEST_ASSERT_EQ(virtio_test_bar_size(0x0000000Cu, 0xFFFFFFFCu, 1), 0x400000000ULL, "a 16 GiB BAR");
+    TEST_ASSERT_EQ(virtio_test_bar_size(0x0000000Cu, 0xFFFFFFFFu, 1), 0x100000000ULL, "a 4 GiB BAR");
+    TEST_ASSERT_EQ(virtio_test_bar_size(0x0000000Cu, 0, 1), 0ULL, "a 64-bit BAR that is not there");
+    TEST_ASSERT_EQ(virtio_test_bar_size(0, 0xFFFFFFFFu, 0), 0ULL, "a BAR that is not there");
 
     TEST_ASSERT_EQ(virtio_test_bar_holds(0x4000, 0x3FF0, 16), 1, "a block ending with its BAR");
     TEST_ASSERT_EQ(virtio_test_bar_holds(0x4000, 0x3FF0, 17), 0, "one byte more is outside");
@@ -880,13 +884,32 @@ static void test_virtio_untrusted_layout(void)
     TEST_ASSERT_EQ(virtio_test_bar_holds(0x4000, 0, 0), 0, "an empty block");
 
     memset(&dev, 0, sizeof(dev));
-    dev.notify_base = (volatile uint8_t *)cfg;
     dev.notify_len = 8;
     dev.notify_off_multiplier = 4;
-    TEST_ASSERT(virtio_notify_reg(&dev, 1, 4) == dev.notify_base + 4, "queue 1 rings at offset 4");
-    TEST_ASSERT(virtio_notify_reg(&dev, 2, 2) == (volatile uint8_t *)0, "queue 2 would ring outside");
+    TEST_ASSERT_EQ(virtio_test_notify_at(&dev, 1, 4, &where), 1, "queue 1 rings inside");
+    TEST_ASSERT_EQ(where, 4ULL, "at offset 4");
+    TEST_ASSERT_EQ(virtio_test_notify_at(&dev, 2, 2, &where), 0, "queue 2 would ring outside");
+    dev.notify_len = 0x400000;
+    dev.notify_off_multiplier = 0x10000;
+    TEST_ASSERT_EQ(virtio_test_notify_at(&dev, 63, 2, &where), 1, "a block past 1 MiB is whole");
+    TEST_ASSERT_EQ(where, 0x3F0000ULL, "and its last queue rings there");
     dev.notify_off_multiplier = 0xFFFFFFFFu;
-    TEST_ASSERT(virtio_notify_reg(&dev, 0xFFFFu, 2) == (volatile uint8_t *)0, "so would a huge multiplier");
+    TEST_ASSERT_EQ(virtio_test_notify_at(&dev, 0xFFFFu, 2, &where), 0, "a huge multiplier rings outside");
+
+    /* When a device may no longer write into the memory it was given. */
+    TEST_ASSERT_EQ(virtio_test_dma_stopped(0x0006, 0x0F), 0, "a live device that ignores its reset");
+    TEST_ASSERT_EQ(virtio_test_dma_stopped(0x0006, 0), 1, "one that took it");
+    TEST_ASSERT_EQ(virtio_test_dma_stopped(0x0002, 0x0F), 1, "one whose bus mastering is off");
+    TEST_ASSERT_EQ(virtio_test_dma_stopped(0xFFFF, 0xFF), 1, "one that is gone");
+
+    memset(&vq, 0, sizeof(vq));
+    virtq_free(&vq);                    /* a queue that has no ring */
+    vq.size = 256;
+    vq.desc = (struct virtq_desc *)pmm_alloc_run(3);
+    if (vq.desc) {
+        virtq_free(&vq);
+        TEST_ASSERT(vq.desc == (struct virtq_desc *)0, "a ring is given back once");
+    }
 }
 
 void test_register_storage(void)

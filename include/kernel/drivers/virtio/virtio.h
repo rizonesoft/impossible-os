@@ -172,13 +172,19 @@ struct virtio_bar {
 /* Holds MMIO base addresses for each config region */
 struct virtio_pci_dev {
     volatile uint8_t *common_cfg;   /* Mapped common config region */
-    volatile uint8_t *notify_base;  /* Mapped notification region */
+    uint64_t notify_phys;           /* Notification block, mapped a page at a time */
+    uint64_t notify_page;           /* The page mapped last, and where */
+    volatile uint8_t *notify_va;
     volatile uint8_t *isr_cfg;      /* Mapped ISR region */
     volatile uint8_t *device_cfg;   /* Mapped device-specific config */
     uint32_t notify_off_multiplier; /* Bytes per queue notification offset */
     uint32_t common_len;            /* Bytes mapped at each block */
-    uint32_t notify_len;
+    uint32_t notify_len;            /* Bytes in the notification block */
     uint32_t device_len;
+    uint32_t msix_table;            /* MSI-X table word: BAR in bits 2:0, the rest its offset */
+    uint16_t msix_size;             /* MSI-X table entries; 0 = no capability */
+    uint8_t  msix_cap;              /* MSI-X capability offset */
+    uint8_t  notify_width;          /* Bytes a queue is rung with: 4 with F_NOTIF_DATA, else 2 */
     struct virtio_bar bars[VIRTIO_PCI_BARS];
 };
 
@@ -192,6 +198,7 @@ struct virtqueue {
     uint16_t            free_head;  /* Head of free descriptor list */
     uint16_t            last_used;  /* Last used ring index we processed */
     uint16_t            num_free;   /* Number of free descriptors */
+    volatile uint8_t   *notify;     /* Its notify register */
     struct virtq_desc  *desc;       /* Descriptor table */
     struct virtq_avail *avail;      /* Available ring */
     struct virtq_used  *used;       /* Used ring */
@@ -210,13 +217,24 @@ int virtio_pci_init(struct virtio_pci_dev *dev,
                     uint8_t bus, uint8_t pci_dev, uint8_t func);
 
 /* The `width`-byte notify register of a queue whose device-reported offset is
- * notify_off, or NULL when it lies outside the notify block. */
-volatile uint8_t *virtio_notify_reg(const struct virtio_pci_dev *dev, uint16_t notify_off,
-                                    uint32_t width);
+ * notify_off, mapped; NULL when it lies outside the notify block or cannot be
+ * mapped. */
+volatile uint8_t *virtio_notify_reg(struct virtio_pci_dev *dev, uint16_t notify_off, uint32_t width);
+
+/* Stop the function's DMA: bus mastering off, then a status reset. 1 when it
+ * is certain no request follows; 0 when the caller must leave every frame the
+ * device was given alone. */
+int virtio_pci_stop(struct virtio_pci_dev *dev, uint8_t bus, uint8_t pci_dev, uint8_t func);
+
+/* Give a queue's ring back; nothing for a queue that has none. Only after
+ * virtio_pci_stop() returned 1. */
+void virtq_free(struct virtqueue *vq);
 
 #ifdef KERNEL_TESTS
 uint8_t virtio_test_cap_next(const uint8_t *cfg, uint8_t at, uint32_t *steps);
-uint64_t virtio_test_bar_size(uint32_t lo, uint32_t hi);
+uint64_t virtio_test_bar_size(uint32_t lo, uint32_t hi, int is64);
+int virtio_test_notify_at(const struct virtio_pci_dev *dev, uint16_t off, uint32_t width, uint64_t *at);
+int virtio_test_dma_stopped(uint16_t cmd, uint8_t status);
 int virtio_test_bar_holds(uint64_t size, uint64_t offset, uint64_t len);
 #endif
 

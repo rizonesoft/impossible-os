@@ -955,7 +955,8 @@ static void test_nt_get_random(void)
     void *user_buf = (void *)(uintptr_t)0x20000000u;
     uintptr_t user_frame = pmm_alloc_frame();
 
-    if (!user_frame || vmm_map_page((uintptr_t)user_buf, user_frame, VMM_KERNEL_RW) != 0) {
+    if (!user_frame || vmm_map_page((uintptr_t)user_buf, user_frame,
+                                      VMM_KERNEL_RW | VMM_FLAG_USER) != 0) {
         if (user_frame)
             pmm_free_frame(user_frame);
         TEST_ASSERT(0, "a low page for the user buffer");
@@ -998,11 +999,7 @@ static void test_nt_get_random(void)
                    "NtGetRandom probes user buffers in user mode");
 
     /* User-mode POSITIVE path: exercises probe-accept + copy_to_user end to
-     * end. ProbeForWrite is range-only here, so all this needs is a mapped
-     * buffer below MM_USER_PROBE_ADDRESS (per-process User-PTE validation is
-     * the systemic SMAP/KPTI work, not this handler -- see the NtGetRandom
-     * header XREF). It asserts the success path RUNS, not that kernel memory
-     * is a legitimate user buffer. */
+     * end, with a page ring 3 may reach. */
     {
         memset(user_buf, 0, 64);
         TEST_ASSERT_EQ((uint32_t)NtGetRandom(user_buf, 64, 0),

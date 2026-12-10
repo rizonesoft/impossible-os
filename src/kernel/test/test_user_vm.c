@@ -127,7 +127,7 @@ static void test_uvm_fork_and_reclaim(void)
         TEST_ASSERT(uvm_word(b, at) && *uvm_word(b, at) == 0x77u, "with its contents");
         TEST_ASSERT(uvm_word(b, at) != uvm_word(a, at), "in frames of its own");
         TEST_ASSERT_EQ(user_vm_protect(a, at, 8, 0, &old), USER_VM_OK, "some pages lose all access");
-        user_vm_release_all(b);
+        TEST_ASSERT_EQ(user_vm_release_all(b), USER_VM_OK, "every CPU let go of it");
         TEST_ASSERT(uvm_word(b, at) == (uint64_t *)0, "exec drops the old image's memory");
     } else {
         TEST_SKIP("no memory for two roots");
@@ -141,6 +141,54 @@ static void test_uvm_fork_and_reclaim(void)
     TEST_ASSERT(pmm_get_free_frames() + 32u >= before, "and every frame came back");
 }
 
+/* Where a reservation lands, and what it remembers. */
+static void test_uvm_placement(void)
+{
+    uintptr_t r = vmm_create_user_pml4(), a = 0, b = 0, c = 0, top = 0, end = USER_VM_LIMIT - USER_VM_GRANULE;
+    uintptr_t low;
+    uint64_t pages = 0, old;
+    struct user_vm_info info;
+
+    if (!r) {
+        TEST_SKIP("no memory for a root");
+        return;
+    }
+    TEST_ASSERT_EQ(user_vm_reserve(r, &top, 1, USER_VM_TOP_DOWN, 0), USER_VM_OK, "from the top");
+    TEST_ASSERT_EQ((uint64_t)top, (uint64_t)end, "the highest granule");
+    top = 0;
+    TEST_ASSERT_EQ(user_vm_reserve(r, &top, 17, USER_VM_TOP_DOWN, 0), USER_VM_OK, "again");
+    TEST_ASSERT_EQ((uint64_t)top, (uint64_t)(end - 2 * USER_VM_GRANULE), "below the first");
+
+    TEST_ASSERT_EQ(user_vm_reserve(r, &a, 1, 0, 0), USER_VM_OK, "one");
+    TEST_ASSERT_EQ(user_vm_reserve(r, &b, 1, 0, 0), USER_VM_OK, "two");
+    TEST_ASSERT_EQ(user_vm_reserve(r, &c, 1, 0, 0), USER_VM_OK, "three");
+    low = a;
+    TEST_ASSERT(low >= USER_VM_BASE && low < b, "the first is lowest");
+    TEST_ASSERT_EQ((uint64_t)c, (uint64_t)(a + 2 * USER_VM_GRANULE), "in order");
+    TEST_ASSERT_EQ(user_vm_release(r, a, &pages), USER_VM_OK, "the first goes");
+    a = 0;
+    TEST_ASSERT_EQ(user_vm_reserve(r, &a, 1, 0, 0), USER_VM_OK, "and is found again");
+    TEST_ASSERT_EQ((uint64_t)a, (uint64_t)low, "in its place");
+
+    user_vm_test_fail_after(2);
+    c = 0;
+    TEST_ASSERT_EQ(user_vm_reserve(r, &c, 2, USER_VM_COMMIT, UVM_RW), USER_VM_NOMEM, "no frame for a commit");
+    user_vm_test_fail_after(0);
+    TEST_ASSERT_EQ(user_vm_query(r, a + 3 * USER_VM_GRANULE, &info), USER_VM_OK, "query");
+    TEST_ASSERT_EQ(info.reserved, 0, "so nothing was reserved either");
+
+    TEST_ASSERT_EQ(user_vm_reserve(r, &c, 3, USER_VM_COMMIT, UVM_RW), USER_VM_OK, "read-write");
+    TEST_ASSERT_EQ(user_vm_protect(r, c, 3, VMM_FLAG_PRESENT, &old), USER_VM_OK, "then read-only");
+    TEST_ASSERT_EQ(user_vm_decommit(r, c + 2 * VMM_PAGE_SIZE, 1), USER_VM_OK, "then a page decommitted");
+    pages = 1;
+    TEST_ASSERT_EQ(user_vm_release(r, c, &pages), USER_VM_OK, "and the first page freed");
+    for (uint32_t i = 1; i < 3; i++) {
+        TEST_ASSERT_EQ(user_vm_query(r, c + i * VMM_PAGE_SIZE, &info), USER_VM_OK, "query");
+        TEST_ASSERT_EQ(info.alloc_prot, (uint64_t)UVM_RW, "each page still says what it was made with");
+    }
+    vmm_destroy_user_pml4(r);
+}
+
 /* The system-call surface refuses what it cannot do instead of doing half. */
 static void test_uvm_syscall_refusals(void)
 {
@@ -152,6 +200,10 @@ static void test_uvm_syscall_refusals(void)
     TEST_ASSERT_EQ(UVM_ALLOC(0x3000u, 0x104u), STATUS_INVALID_PAGE_PROTECTION, "a guard page is not offered");
     TEST_ASSERT_EQ(UVM_ALLOC(0x0u, 0x04u), STATUS_INVALID_PARAMETER, "neither reserve nor commit");
     TEST_ASSERT_EQ(UVM_ALLOC(0x40003000u, 0x04u), STATUS_INVALID_PARAMETER, "an unknown allocation type");
+    TEST_ASSERT_EQ(ssdt_dispatch(0x0050u, (uint64_t)-1, (uint64_t)(uintptr_t)&base, 30, (uint64_t)(uintptr_t)&size,
+                                 0x3000u, 0x04u), STATUS_INVALID_PARAMETER, "ZeroBits out of range");
+    TEST_ASSERT_EQ(ssdt_dispatch(0x0050u, (uint64_t)-1, (uint64_t)(uintptr_t)&base, 4, (uint64_t)(uintptr_t)&size,
+                                 0x3000u, 0x04u), STATUS_NO_MEMORY, "a bound below the whole range");
     size = 0;
     TEST_ASSERT_EQ(UVM_ALLOC(0x3000u, 0x04u), STATUS_INVALID_PARAMETER, "no bytes");
     size = 0x1000;
@@ -170,6 +222,7 @@ void test_register_user_vm(void)
     test_suite_register_cat("UserVm: roots are private", test_uvm_roots_are_private, TEST_CAT_MM);
     test_suite_register_cat("UserVm: reserve, commit, protect, free", test_uvm_lifecycle, TEST_CAT_MM);
     test_suite_register_cat("UserVm: fork copies, destroy reclaims", test_uvm_fork_and_reclaim, TEST_CAT_MM);
+    test_suite_register_cat("UserVm: placement", test_uvm_placement, TEST_CAT_MM);
     test_suite_register_cat("UserVm: system calls refuse", test_uvm_syscall_refusals, TEST_CAT_MM);
 }
 

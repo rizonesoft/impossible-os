@@ -136,7 +136,8 @@ static NTSTATUS nt_vm_pages(uint64_t base, uint64_t size, uint64_t align,
 
 /* ---- NtAllocateVirtualMemory (0x0050) -----------------------------------
  * a1 = HANDLE ProcessHandle, a2 = uintptr_t* BaseAddress (in/out),
- * a3 = uint64_t ZeroBits (every address is below 1 GiB: nothing to bound),
+ * a3 = uint64_t ZeroBits: below 32, how many high bits of a 32-bit address are
+ * zero; from 32 up, a mask the address stays under,
  * a4 = uint64_t* RegionSize (in/out), a5 = AllocationType, a6 = Protect.
  * ----------------------------------------------------------------------- */
 static NTSTATUS NtAllocateVirtualMemory_handler(uint64_t a1, uint64_t a2,
@@ -148,8 +149,6 @@ static NTSTATUS NtAllocateVirtualMemory_handler(uint64_t a1, uint64_t a2,
     uintptr_t root, at;
     NTSTATUS st;
     int rc, reserve;
-
-    (void)a3;
 
     st = nt_vm_get_range(a2, a4, &base, &size);
     if (!NT_SUCCESS(st))
@@ -169,9 +168,18 @@ static NTSTATUS NtAllocateVirtualMemory_handler(uint64_t a1, uint64_t a2,
     if (!NT_SUCCESS(st))
         return st;
     at = (uintptr_t)start;
+    if (base == 0 && a3 != 0) {
+        if (a3 > 21 && a3 < 32)
+            return STATUS_INVALID_PARAMETER;
+        /* The highest bit it leaves bounds the address: the whole range lies
+         * between 512 MiB and 1 GiB, so it is in or out as one. */
+        if (a3 < 32 ? a3 > 2 : a3 < USER_VM_BASE)
+            return STATUS_NO_MEMORY;
+    }
     if (base != 0 && at == 0)
         return STATUS_INVALID_PARAMETER;    /* rounds down to the NULL page */
-    rc = reserve ? user_vm_reserve(root, &at, pages, (type & MEM_COMMIT) != 0, prot)
+    rc = reserve ? user_vm_reserve(root, &at, pages, ((type & MEM_COMMIT) ? USER_VM_COMMIT : 0) |
+                                                     ((type & MEM_TOP_DOWN) ? USER_VM_TOP_DOWN : 0), prot)
                  : user_vm_commit(root, at, pages, prot);
     if (rc == USER_VM_NOT_OWNED)
         return STATUS_CONFLICTING_ADDRESSES;    /* commit of what was never reserved */
@@ -297,7 +305,7 @@ static NTSTATUS NtQueryVirtualMemory_handler(uint64_t a1, uint64_t a2,
             mbi.AllocationBase = info.alloc_base;
             mbi.State = info.committed ? MEM_COMMITTED : MEM_RESERVED;
             mbi.Protect = info.committed ? vmm_to_page_protect(info.prot) : 0;
-            mbi.AllocationProtect = mbi.Protect;
+            mbi.AllocationProtect = vmm_to_page_protect(info.alloc_prot);
             mbi.Type = MEM_PRIVATE;
         }
     } else if (root && vmm_user_leaf(root, (uintptr_t)mbi.BaseAddress, &phys, &prot)) {

@@ -33,6 +33,7 @@ struct packed_vq {
     int                  driver_wrap;/* Driver wrap counter (0 or 1) */
     int                  device_wrap;/* Expected device wrap counter (0 or 1) */
     uint16_t             notify_off; /* Notification offset */
+    volatile uint16_t   *notify;     /* Its notify register */
     struct virtio_pci_dev *dev;      /* Parent device */
     uint16_t             queue_idx;  /* Queue index */
 
@@ -159,7 +160,8 @@ int packed_vq_init(struct virtio_pci_dev *pdev, uint16_t queue_idx)
     pvq.notify_off = mmio_read16(
         (volatile uint16_t *)(pdev->common_cfg + VIRTIO_COMMON_Q_NOTIFY_OFF));
 
-    if (!virtio_notify_reg(pdev, pvq.notify_off, 2)) {
+    pvq.notify = (volatile uint16_t *)virtio_notify_reg(pdev, pvq.notify_off, 2);
+    if (!pvq.notify) {
         klog(LOG_WARN, "virtio", "PackedVQ: its notify register is outside the notify block");
         pvq.dev = (struct virtio_pci_dev *)0;
         pmm_free_contiguous(phys, total_pages);
@@ -303,14 +305,9 @@ int packed_vq_submit(struct virtio_blk_req *header, void *data,
 /* Kick the device (same mechanism as split VQ) */
 void packed_vq_kick(void)
 {
-    volatile uint16_t *notify_addr;
-
-    if (!pvq.dev)
+    if (!pvq.dev || !pvq.notify)
         return;
-    notify_addr = (volatile uint16_t *)virtio_notify_reg(pvq.dev, pvq.notify_off, 2);
-    if (!notify_addr)
-        return;
-    *notify_addr = pvq.queue_idx;
+    *pvq.notify = pvq.queue_idx;
 }
 
 /* ---- Completion ---- */

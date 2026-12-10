@@ -6,6 +6,7 @@
 
 #include "kernel/cpu_security.h"
 #include "kernel/cpuid.h"
+#include "kernel/mm/vmm.h"              /* vmm_caller_range_ok */
 #include "kernel/mm/memmap.h"           /* MM_IS_CANONICAL_4LVL for __kstack_read_u64 */
 #include "kernel/nt/zw.h"               /* MM_USER_PROBE_ADDRESS for __kwrite_u64 / __kcmpxchg_u64 */
 #include "kernel/cpuid_platform.h"
@@ -771,6 +772,15 @@ int kwrite_u64_fixup_lookup(uint64_t rip, int is_write, uint64_t *fixup_out)
     return 0;
 }
 
+/* A low address must be the caller's own page: ring 0 is not stopped by a
+ * leaf without the User bit. */
+static int copy_user_allowed(const void *user, uint32_t len)
+{
+    uintptr_t va = (uintptr_t)user;
+
+    return va >= MM_USER_END || vmm_caller_range_ok(va, len);
+}
+
 int copy_from_user(void *dst, const void *user_src, uint32_t len)
 {
     int r;
@@ -786,6 +796,8 @@ int copy_from_user(void *dst, const void *user_src, uint32_t len)
     /* Fault-recoverable: a bad user_src returns -1 instead of bugchecking. The
      * #PF is recovered INSIDE __uaccess_copy_from and control returns here
      * normally, so KERNEL_ACCESS_USER_END still clears AC on the fault path. */
+    if (!copy_user_allowed(user_src, len))
+        return -1;
     KERNEL_ACCESS_USER_BEGIN();
     r = (__uaccess_copy_from(dst, user_src, (uint64_t)len) == 0) ? 0 : -1;
     KERNEL_ACCESS_USER_END();
@@ -802,6 +814,8 @@ int copy_to_user(void *user_dst, const void *src, uint32_t len)
         return -1;
 #endif
 
+    if (!copy_user_allowed(user_dst, len))
+        return -1;
     KERNEL_ACCESS_USER_BEGIN();
     r = (__uaccess_copy_to(user_dst, src, (uint64_t)len) == 0) ? 0 : -1;
     KERNEL_ACCESS_USER_END();

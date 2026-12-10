@@ -440,17 +440,11 @@ int uefi_rt_extent_in_region(const struct boot_rt_mem_entry *rt, uint32_t n,
     return 0;
 }
 
-/* Every service the kernel may call, with the support bit that gates it. A
- * pointer the firmware advertises outside low runtime code is never called:
- * its bit is cleared in *supported (wrappers then answer UNSUPPORTED). A
- * service already marked unsupported is skipped: it is never called, so its
- * slot (often a stub or stale pointer) is not held against the rest. Pure over
- * its inputs: `table` holds `hdr_size` readable bytes of the runtime table.
- * Returns how many of the five services runtime availability needs were
- * rejected. */
-int uefi_rt_gate_call_targets(const uint8_t *table, uint32_t hdr_size,
-                              const struct boot_rt_mem_entry *rt, uint32_t n,
-                              uint32_t *supported)
+/* Clears the support bit of every advertised service `fits` refuses, and
+ * returns how many of those availability needs. */
+static int rt_gate_services(const uint8_t *table, uint32_t hdr_size, const char *why,
+                            int (*fits)(uint64_t target, const struct boot_rt_mem_entry *rt, uint32_t n),
+                            const struct boot_rt_mem_entry *rt, uint32_t n, uint32_t *supported)
 {
     static const struct {
         uint32_t flag;
@@ -486,17 +480,47 @@ int uefi_rt_gate_call_targets(const uint8_t *table, uint32_t hdr_size,
         if ((uint64_t)svc[i].offset + sizeof(uint64_t) > (uint64_t)hdr_size)
             continue;
         __builtin_memcpy(&target, table + svc[i].offset, sizeof(target));
-        if (target == 0 || !(*supported & svc[i].flag))
+        if (target == 0 || !(*supported & svc[i].flag) || fits(target, rt, n))
             continue;
-        if (uefi_rt_extent_in_region(rt, n, target, 1, UEFI_MMAP_RUNTIME_CODE))
-            continue;
-        klog(LOG_WARN, "UEFI", "RT %s at 0x%lx is not in low runtime code -- never called",
-             svc[i].name, (uint64_t)target);
+        klog(LOG_WARN, "UEFI", "RT %s at 0x%lx %s -- never called", svc[i].name, (uint64_t)target, why);
         *supported &= ~svc[i].flag;
         if (svc[i].critical)
             critical_bad++;
     }
     return critical_bad;
+}
+
+static int rt_target_in_code(uint64_t target, const struct boot_rt_mem_entry *rt, uint32_t n)
+{
+    return uefi_rt_extent_in_region(rt, n, target, 1, UEFI_MMAP_RUNTIME_CODE);
+}
+
+/* Every service the kernel may call, with the support bit that gates it. A
+ * pointer the firmware advertises outside low runtime code is never called:
+ * its bit is cleared in *supported (wrappers then answer UNSUPPORTED). A
+ * service already marked unsupported is skipped: it is never called, so its
+ * slot (often a stub or stale pointer) is not held against the rest. Pure over
+ * its inputs: `table` holds `hdr_size` readable bytes of the runtime table.
+ * Returns how many of the five services runtime availability needs were
+ * rejected. */
+int uefi_rt_gate_call_targets(const uint8_t *table, uint32_t hdr_size,
+                              const struct boot_rt_mem_entry *rt, uint32_t n,
+                              uint32_t *supported)
+{
+    return rt_gate_services(table, hdr_size, "is not in low runtime code", rt_target_in_code,
+                            rt, n, supported);
+}
+
+/* A leaf of the firmware root a service can start in. */
+int uefi_rt_leaf_callable(uint64_t leaf)
+{
+    return (leaf & VMM_FLAG_PRESENT) != 0 && (leaf & VMM_FLAG_NX) == 0;
+}
+
+static int rt_target_callable(uint64_t target, const struct boot_rt_mem_entry *rt, uint32_t n)
+{
+    (void)rt; (void)n;
+    return uefi_rt_leaf_callable(vmm_fw_root_query(s_rt_root, target));
 }
 
 int uefi_rt_props_absence_proven(uint32_t config_count, int guid_listed)
@@ -1949,6 +1973,18 @@ void uefi_runtime_enforce_wx(void)
              "W^X DEGRADED: %u enforced, %u failed, %u W^X-violation, "
              "%u non-runtime, %u skipped",
              enforced, failed, wxviol, nonrt, skipped);
+    }
+
+    /* The table may contradict the services themselves: a call into a page it
+     * took away would fault inside firmware. */
+    if (s_rt && rt_gate_services((const uint8_t *)s_rt,
+                                 s_rt_effective_hdr_size < sizeof(s_rt_copy) ? s_rt_effective_hdr_size
+                                                                             : (uint32_t)sizeof(s_rt_copy),
+                                 "is not executable in the firmware root", rt_target_callable,
+                                 g_boot_info.rt_mmap, 0, &s_supported) != 0) {
+        klog(LOG_WARN, "UEFI", "Runtime services: UNAVAILABLE "
+             "(the memory attributes table guards a required service)");
+        rt_advertise_unavailable();
     }
 }
 

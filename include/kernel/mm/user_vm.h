@@ -37,8 +37,10 @@
 #define USER_VM_GRANULE  0x10000ULL
 
 /* Reserve `pages` at *base, or where they fit when *base is 0 (*base receives
- * the address). `commit` backs them with zeroed frames too. All or nothing. */
-int user_vm_reserve(uintptr_t root, uintptr_t *base, uint64_t pages, int commit, uint64_t prot);
+ * the address). All or nothing. */
+#define USER_VM_COMMIT    1     /* back them with zeroed frames too */
+#define USER_VM_TOP_DOWN  2     /* where *base is 0: the highest place */
+int user_vm_reserve(uintptr_t root, uintptr_t *base, uint64_t pages, int how, uint64_t prot);
 /* Back every page of a range that is already allocated; pages that are
  * already committed keep their content. All or nothing. */
 int user_vm_commit(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t prot);
@@ -57,14 +59,19 @@ struct user_vm_info {
     int       reserved;     /* allocated */
     int       committed;
     uint64_t  prot;         /* committed: its protection */
+    uint64_t  alloc_prot;   /* allocated: the protection it was made with */
 };
 int user_vm_query(uintptr_t root, uintptr_t va, struct user_vm_info *out);
 
 /* Copy every allocation of `src` into the fresh root `dst` (fork). Takes no
  * mutex, so it never yields. On failure the caller destroys `dst`. */
 int user_vm_fork(uintptr_t src, uintptr_t dst);
-/* Release everything (exec replaces the process image). */
-void user_vm_release_all(uintptr_t root);
+/* Release everything (exec replaces the process image). USER_VM_STALE: a CPU
+ * may still reach the old memory, so the process must not go on. */
+int user_vm_release_all(uintptr_t root);
+/* A frame was just made a root: forget what an earlier root in it left behind.
+ * Takes no mutex. */
+void user_vm_root_gone(uintptr_t root);
 
 #ifdef KERNEL_TESTS
 /* The frame request after `frames - 1` more fails; 0 clears it. */

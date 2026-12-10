@@ -940,9 +940,13 @@ static void test_zw_close_kernel_dispatch(void)
 /* ProbeForRead: valid user-range pointer should succeed */
 static void test_probe_for_read_user_range(void)
 {
-    NTSTATUS s = ProbeForRead((const void *)0x800000, 0x100, 1);
+    NTSTATUS s = ProbeForRead((const void *)0x30000000, 0x100, 1);
     TEST_ASSERT_EQ(s, STATUS_SUCCESS,
                    "ProbeForRead accepts user-range pointer");
+    /* A page the kernel keeps for itself below the limit */
+    s = ProbeForRead((const void *)0x800000, 0x100, 1);
+    TEST_ASSERT_EQ(s, STATUS_ACCESS_VIOLATION,
+                   "ProbeForRead rejects a kernel-only page");
     /* Zero length always succeeds */
     s = ProbeForRead((const void *)0x800000, 0, 1);
     TEST_ASSERT_EQ(s, STATUS_SUCCESS,
@@ -980,7 +984,7 @@ static void test_probe_for_read_alignment(void)
     TEST_ASSERT_EQ(s, STATUS_DATATYPE_MISALIGNMENT,
                    "ProbeForRead rejects misaligned pointer");
     /* Aligned address with alignment=4 */
-    s = ProbeForRead((const void *)0x800004, 4, 4);
+    s = ProbeForRead((const void *)0x30000004, 4, 4);
     TEST_ASSERT_EQ(s, STATUS_SUCCESS,
                    "ProbeForRead accepts aligned pointer");
 }
@@ -998,7 +1002,7 @@ static void test_probe_for_read_invalid_alignment(void)
     TEST_ASSERT_EQ(s, STATUS_DATATYPE_MISALIGNMENT,
                    "ProbeForRead rejects non-power-of-two Alignment");
     /* Alignment 1 (byte-aligned) remains valid */
-    s = ProbeForRead((const void *)0x800001, 4, 1);
+    s = ProbeForRead((const void *)0x30000001, 4, 1);
     TEST_ASSERT_EQ(s, STATUS_SUCCESS,
                    "ProbeForRead accepts Alignment 1");
 }

@@ -73,17 +73,21 @@ static uint32_t cfg_le32(const uint8_t *cfg, uint32_t off)
 
 /* ---- MMIO BAR mapping ---- */
 
-/* The most one register block takes: a queue's notify registers and a full
- * MSI-X table are far below it. */
+/* The most of one register block that is mapped: what the driver uses of any of
+ * them lies far below it. The notify block is mapped a page at a time. */
 #define VIRTIO_REGION_MAX 0x100000u
 
 /* A memory BAR's size from what it reads after all ones were written: the
- * writable bits. A 32-bit BAR passes hi = 0xFFFFFFFF. 0 = not implemented. */
-static uint64_t bar_size_of(uint32_t lo, uint32_t hi)
+ * writable bits. 0 = not implemented. */
+static uint64_t bar_size_of(uint32_t lo, uint32_t hi, int is64)
 {
-    uint64_t mask = ((uint64_t)hi << 32) | (lo & 0xFFFFFFF0u);
+    uint64_t mask = lo & 0xFFFFFFF0u;
 
-    return (lo & 0xFFFFFFF0u) || (hi != 0 && hi != 0xFFFFFFFFu) ? ~mask + 1u : 0;
+    if (is64)
+        mask |= (uint64_t)hi << 32;
+    else if (mask != 0)
+        mask |= 0xFFFFFFFF00000000ULL;
+    return mask ? ~mask + 1u : 0;
 }
 
 /* The device's BAR `bar`, sized once. Memory decoding is off while the BAR
@@ -92,7 +96,7 @@ static const struct virtio_bar *bar_probe(struct virtio_pci_dev *dev, uint8_t bu
                                           uint8_t pci_dev, uint8_t func, uint8_t bar)
 {
     struct virtio_bar *b;
-    uint32_t lo, hi = 0, lo_mask, hi_mask = 0xFFFFFFFFu;
+    uint32_t lo, hi = 0, lo_mask, hi_mask = 0;
     uint8_t reg = (uint8_t)(PCI_BAR0 + bar * 4);
     uint16_t cmd;
     int is64;
@@ -123,7 +127,7 @@ static const struct virtio_bar *bar_probe(struct virtio_pci_dev *dev, uint8_t bu
     pci_write16(bus, pci_dev, func, PCI_COMMAND, cmd);
 
     b->base = ((uint64_t)hi << 32) | (lo & 0xFFFFFFF0u);
-    b->size = bar_size_of(lo_mask, hi_mask);
+    b->size = bar_size_of(lo_mask, hi_mask, is64);
     if (b->base == 0 || b->size == 0 || (b->base & (b->size - 1u)) != 0) {
         klog(LOG_WARN, "virtio", "BAR%u at 0x%lx (size 0x%lx) is not usable",
              (uint64_t)bar, b->base, b->size);
@@ -136,7 +140,7 @@ static const struct virtio_bar *bar_probe(struct virtio_pci_dev *dev, uint8_t bu
 /* [offset, offset + len) lies in a BAR of `size` bytes. */
 static int bar_holds(uint64_t size, uint64_t offset, uint64_t len)
 {
-    return len != 0 && len <= VIRTIO_REGION_MAX && offset < size && len <= size - offset;
+    return len != 0 && offset < size && len <= size - offset;
 }
 
 /* Map the `len` register bytes at `offset` in BAR `bar`, uncached, in the MMIO
@@ -167,14 +171,63 @@ static volatile uint8_t *bar_map(struct virtio_pci_dev *dev, uint8_t bus, uint8_
     return va + (phys - page);
 }
 
-volatile uint8_t *virtio_notify_reg(const struct virtio_pci_dev *dev, uint16_t notify_off,
-                                    uint32_t width)
+/* Where in the notify block a queue's register is; 0 when it is not in it. */
+static int notify_at(const struct virtio_pci_dev *dev, uint16_t notify_off, uint32_t width, uint64_t *at)
 {
-    uint64_t at = (uint64_t)notify_off * dev->notify_off_multiplier;
+    *at = (uint64_t)notify_off * dev->notify_off_multiplier;
+    return *at + width <= dev->notify_len;
+}
 
-    if (!dev->notify_base || at + width > dev->notify_len)
+volatile uint8_t *virtio_notify_reg(struct virtio_pci_dev *dev, uint16_t notify_off, uint32_t width)
+{
+    uint64_t at, page;
+    uint32_t in_page;
+
+    if (!notify_at(dev, notify_off, width, &at))
         return (volatile uint8_t *)0;
-    return dev->notify_base + at;
+    page = (dev->notify_phys + at) & ~0xFFFULL;
+    in_page = (uint32_t)(dev->notify_phys + at - page);
+    if (!dev->notify_va || dev->notify_page != page || in_page + width > 0x1000u) {
+        volatile uint8_t *va = (volatile uint8_t *)vmm_map_mmio_uc(page, in_page + width);
+
+        if (!va)
+            return (volatile uint8_t *)0;
+        dev->notify_va = va;
+        dev->notify_page = page;
+    }
+    return dev->notify_va + in_page;
+}
+
+/* With Bus Master Enable clear a function issues no memory request (PCI
+ * Express Base 6.0 section 7.5.1.1.3), and the read that shows it clear comes
+ * after every write the function had sent. All ones: the function is gone. */
+static int dma_stopped(uint16_t cmd, uint8_t status)
+{
+    return cmd == 0xFFFFu || !(cmd & PCI_CMD_BUS_MASTER) || status == 0;
+}
+
+int virtio_pci_stop(struct virtio_pci_dev *dev, uint8_t bus, uint8_t pci_dev, uint8_t func)
+{
+    uint16_t cmd = pci_read16(bus, pci_dev, func, PCI_COMMAND);
+    uint32_t wait;
+    uint8_t status = 0xFF;
+
+    if (cmd == 0xFFFFu)
+        return 1;
+    pci_write16(bus, pci_dev, func, PCI_COMMAND, (uint16_t)(cmd & ~PCI_CMD_BUS_MASTER));
+    cmd = pci_read16(bus, pci_dev, func, PCI_COMMAND);
+    if (dev->common_cfg) {
+        virtio_set_status(dev, 0);
+        for (wait = 100000; wait > 0; wait--) {
+            status = virtio_get_status(dev);
+            if (status == 0)
+                break;
+            __asm__ volatile ("inb $0x80, %%al" ::: "al", "memory");
+        }
+    }
+    if (status != 0)
+        klog(LOG_WARN, "virtio", "Reset not acknowledged (status 0x%x)", (uint64_t)status);
+    return dma_stopped(cmd, status);
 }
 
 #ifdef KERNEL_TESTS
@@ -183,9 +236,19 @@ uint8_t virtio_test_cap_next(const uint8_t *cfg, uint8_t at, uint32_t *steps)
     return pci_cap_next(cfg, at, steps);
 }
 
-uint64_t virtio_test_bar_size(uint32_t lo, uint32_t hi)
+uint64_t virtio_test_bar_size(uint32_t lo, uint32_t hi, int is64)
 {
-    return bar_size_of(lo, hi);
+    return bar_size_of(lo, hi, is64);
+}
+
+int virtio_test_notify_at(const struct virtio_pci_dev *dev, uint16_t off, uint32_t width, uint64_t *at)
+{
+    return notify_at(dev, off, width, at);
+}
+
+int virtio_test_dma_stopped(uint16_t cmd, uint8_t status)
+{
+    return dma_stopped(cmd, status);
 }
 
 int virtio_test_bar_holds(uint64_t size, uint64_t offset, uint64_t len)
@@ -205,6 +268,7 @@ int virtio_pci_init(struct virtio_pci_dev *dev,
     int found_common, found_notify, found_isr;
 
     vio_memset(dev, 0, sizeof(*dev));
+    dev->notify_width = 2;
     pci_cfg_snapshot(bus, pci_dev, func, cfg);
 
     /* Walk the capability list. The first usable block of a type is the one
@@ -214,6 +278,11 @@ int virtio_pci_init(struct virtio_pci_dev *dev,
         uint32_t offset, length, need;
         volatile uint8_t **block;
 
+        if (cfg[cap_off] == PCI_CAP_ID_MSIX && cap_off <= PCI_CFG_BYTES - 12u && !dev->msix_size) {
+            dev->msix_cap = cap_off;
+            dev->msix_size = (uint16_t)((cfg_le32(cfg, cap_off) >> 16 & 0x07FFu) + 1u);   /* N-1 */
+            dev->msix_table = cfg_le32(cfg, cap_off + 4u);
+        }
         if (cfg[cap_off] != PCI_CAP_ID_VENDOR || cap_off > PCI_CFG_BYTES - 16u ||
             cfg[cap_off + 2] < 16u)
             continue;
@@ -230,9 +299,19 @@ int virtio_pci_init(struct virtio_pci_dev *dev,
         case VIRTIO_PCI_CAP_NOTIFY_CFG:
             if (cap_off > PCI_CFG_BYTES - 20u || cfg[cap_off + 2] < 20u)
                 continue;                           /* no multiplier */
-            block = &dev->notify_base;
-            need = 2;
-            break;
+            {
+                const struct virtio_bar *b;
+
+                length = cfg_le32(cfg, cap_off + 12u);
+                b = dev->notify_len || length < 2u ? (const struct virtio_bar *)0
+                                                   : bar_probe(dev, bus, pci_dev, func, bar);
+                if (b && bar_holds(b->size, offset, length)) {
+                    dev->notify_phys = b->base + offset;
+                    dev->notify_len = length;
+                    dev->notify_off_multiplier = cfg_le32(cfg, cap_off + 16u);
+                }
+            }
+            continue;
         case VIRTIO_PCI_CAP_ISR_CFG:
             block = &dev->isr_cfg;
             need = 1;
@@ -258,17 +337,14 @@ int virtio_pci_init(struct virtio_pci_dev *dev,
             continue;
         klog(LOG_DEBUG, "virtio", "  Type %u: BAR%u+0x%x (len %u)",
              (uint64_t)type, (uint64_t)bar, (uint64_t)offset, (uint64_t)length);
-        if (type == VIRTIO_PCI_CAP_NOTIFY_CFG) {
-            dev->notify_off_multiplier = cfg_le32(cfg, cap_off + 16u);
-            dev->notify_len = length;
-        } else if (type == VIRTIO_PCI_CAP_COMMON_CFG) {
+        if (type == VIRTIO_PCI_CAP_COMMON_CFG) {
             dev->common_len = length;
         } else if (type == VIRTIO_PCI_CAP_DEVICE_CFG) {
             dev->device_len = length;
         }
     }
     found_common = dev->common_cfg != NULL;
-    found_notify = dev->notify_base != NULL;
+    found_notify = dev->notify_len != 0;
     found_isr    = dev->isr_cfg != NULL;
 
     if (!found_common || !found_notify || !found_isr) {
@@ -299,6 +375,20 @@ static void vq_layout(uint16_t qsz, uint64_t *desc_sz, uint64_t *avail_sz, uint6
     *desc_sz  = vq_align((uint64_t)qsz * 16, 16);
     *avail_sz = vq_align(6 + (uint64_t)qsz * 2, 4);
     *used_sz  = vq_align(6 + (uint64_t)qsz * 8, 4);
+}
+
+void virtq_free(struct virtqueue *vq)
+{
+    uint64_t desc_sz, avail_sz, used_sz;
+
+    if (!vq->desc)
+        return;
+    vq_layout(vq->size, &desc_sz, &avail_sz, &used_sz);
+    pmm_free_run(vq->desc, (desc_sz + avail_sz + used_sz + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE);
+    vq->desc  = (struct virtq_desc *)0;
+    vq->avail = (struct virtq_avail *)0;
+    vq->used  = (struct virtq_used *)0;
+    vq->notify = (volatile uint8_t *)0;
 }
 
 int virtq_init(struct virtqueue *vq, struct virtio_pci_dev *dev,
@@ -371,10 +461,11 @@ int virtq_init(struct virtqueue *vq, struct virtio_pci_dev *dev,
     vq->notify_off = mmio_read16(
         (volatile uint16_t *)(cfg + VIRTIO_COMMON_Q_NOTIFY_OFF));
 
-    if (!virtio_notify_reg(dev, vq->notify_off, 2)) {
+    vq->notify = virtio_notify_reg(dev, vq->notify_off, dev->notify_width);
+    if (!vq->notify) {
         klog(LOG_WARN, "virtio", "Queue %u: its notify register is outside the notify block",
              (uint64_t)queue_idx);
-        pmm_free_run(desc_mem, pages_needed);
+        virtq_free(vq);
         return -1;
     }
 
@@ -431,8 +522,7 @@ void virtq_kick(struct virtqueue *vq)
     /* Memory barrier before notify -- ensure avail->idx is visible */
     __asm__ volatile("mfence" ::: "memory");
 
-    volatile uint8_t *notify_addr = virtio_notify_reg(vq->dev, vq->notify_off,
-                                                      vq->notify_data ? 4u : 2u);
+    volatile uint8_t *notify_addr = vq->notify;
 
     if (!notify_addr)
         return;    /* virtq_init() refused the queue */
@@ -648,28 +738,19 @@ static int msix_find(struct virtio_pci_dev *dev, uint8_t bus, uint8_t pci_dev, u
                      uint16_t entries, uint8_t *cap_off, uint16_t *table_size,
                      volatile struct msix_table_entry **table)
 {
-    uint8_t  cfg[PCI_CFG_BYTES];
-    uint8_t  at = 0;
-    uint32_t steps = 0, reg;
-
-    pci_cfg_snapshot(bus, pci_dev, func, cfg);
-    do {
-        at = pci_cap_next(cfg, at, &steps);
-    } while (at != 0 && cfg[at] != PCI_CAP_ID_MSIX);
-    if (at == 0 || at > PCI_CFG_BYTES - 12u) {
+    if (dev->msix_size == 0) {
         klog(LOG_DEBUG, "virtio", "MSI-X: capability not found");
         return -1;
     }
-    *cap_off = at;
-    *table_size = (uint16_t)((cfg_le32(cfg, at) >> 16 & 0x07FFu) + 1u);    /* bits 10:0 = N-1 */
+    *cap_off = dev->msix_cap;
+    *table_size = dev->msix_size;
     if (*table_size < entries) {
         klog(LOG_DEBUG, "virtio", "MSI-X: table too small (%u entries, need %u)",
              (uint64_t)*table_size, (uint64_t)entries);
         return -1;
     }
-    reg = cfg_le32(cfg, at + 4u);    /* bits 2:0 = the BAR, the rest its offset */
     *table = (volatile struct msix_table_entry *)
-        bar_map(dev, bus, pci_dev, func, (uint8_t)(reg & 7u), reg & ~7u,
+        bar_map(dev, bus, pci_dev, func, (uint8_t)(dev->msix_table & 7u), dev->msix_table & ~7u,
                 (uint32_t)entries * (uint32_t)sizeof(struct msix_table_entry));
     return *table ? 0 : -1;
 }

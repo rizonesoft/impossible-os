@@ -80,31 +80,17 @@ int virtio_blk_event_wait_used(uint16_t qi, uint32_t timeout_ms)
     return blk_vqs[qi].used->idx != blk_vqs[qi].last_used;
 }
 
-/* Take the device offline with its DMA fenced. Bus mastering is cleared
- * first (PCI Express Base 6.0 section 7.5.1.1.3: with Bus Master Enable
- * clear a function issues no memory requests), so the fence holds even
- * when the device never acknowledges the status reset that follows. The
- * device is not re-initialised here: recovery never recurses through a
- * probe that can itself time out. */
+/* Take the device offline with its DMA fenced (virtio_pci_stop). The device is
+ * not re-initialised here: recovery never recurses through a probe that can
+ * itself time out. */
 static void virtio_blk_take_offline(uint16_t qi)
 {
-    uint16_t cmd = pci_read16(saved_pci_bus, saved_pci_dev, saved_pci_func, PCI_COMMAND);
-    uint32_t wait;
+    int stopped = virtio_pci_stop(&blk_dev, saved_pci_bus, saved_pci_dev, saved_pci_func);
 
-    pci_write16(saved_pci_bus, saved_pci_dev, saved_pci_func, PCI_COMMAND,
-                (uint16_t)(cmd & ~PCI_CMD_BUS_MASTER));
-    (void)pci_read16(saved_pci_bus, saved_pci_dev, saved_pci_func, PCI_COMMAND);
     blk_initialized = 0;
     blk_use_events = 0;
-    virtio_set_status(&blk_dev, 0);
-    for (wait = 100000; wait > 0; wait--) {
-        if (virtio_get_status(&blk_dev) == 0)
-            break;
-        __asm__ volatile ("inb $0x80, %%al" ::: "al", "memory");
-    }
-    klog(LOG_ERROR, "virtio",
-         "Queue %u timed out: device taken offline, bus mastering off%s",
-         (uint64_t)qi, wait ? "" : ", reset not acknowledged");
+    klog(LOG_ERROR, "virtio", "Queue %u timed out: device taken offline%s",
+         (uint64_t)qi, stopped ? "" : ", its DMA may go on");
 }
 
 /* A request on queue qi timed out: the device may still own its descriptors

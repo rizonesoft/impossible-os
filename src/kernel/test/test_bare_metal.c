@@ -474,8 +474,16 @@ static void test_bm_degraded_mask_is_well_formed(void)
 static void test_bm_fb_layout_refusal_names_each_reason(void)
 {
     /* Page flipping needs video memory for two surfaces. */
-    TEST_ASSERT_EQ(fb_flip_fits(0xB0C5u, 256, 0x800000u), 1, "16 MiB holds two 8 MiB pages");
-    TEST_ASSERT_EQ(fb_flip_fits(0xB0C5u, 256, 0x800001u), 0, "and not two larger ones");
+    TEST_ASSERT_EQ(fb_flip_fits(0xB0C5u, 256, 0xFD000000u, 0xFD000000u, 0x800000u), 1,
+                   "16 MiB holds two 8 MiB pages");
+    TEST_ASSERT_EQ(fb_flip_fits(0xB0C5u, 256, 0xFD000000u, 0xFD000000u, 0x800001u), 0, "and not two larger ones");
+    TEST_ASSERT_EQ(fb_flip_fits(0xB0C5u, 256, 0xFD000000u, 0xFC000000u, 0x100000u), 0,
+                   "another adapter's surface");
+    TEST_ASSERT_EQ(fb_flip_fits(0xB0C5u, 256, 0xFD000000u, 0xFD001000u, 0x100000u), 0,
+                   "a surface that does not start the memory");
+    TEST_ASSERT_EQ(fb_flip_fits(0xB0C5u, 256, 0, 0, 0x100000u), 0, "no adapter");
+    TEST_ASSERT_EQ(fb_flip_fits(0xB0C4u, 256, 0xFD000000u, 0xFD000000u, 0x100000u), 0,
+                   "one that does not report its memory");
     TEST_ASSERT_EQ(fb_layout_refusal(GOP_PIXEL_BGRX, 32, 7680, 1920, 1080),
                    FB_REFUSE_NONE, "1080p BGRX is accepted");
     TEST_ASSERT_EQ(fb_layout_refusal(GOP_PIXEL_RGBX, 32, 8192, 1920, 1080),

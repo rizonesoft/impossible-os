@@ -42,6 +42,10 @@ struct interrupt_frame;         /* fwd decl -- #PF triage builder takes the live
  * Bit 52 marks the first page of an allocation. */
 #define VMM_FLAG_VM_GOING   (1ULL << 11)
 #define VMM_FLAG_VM_START   (1ULL << 52)
+/* The protection the allocation was made with (bits 53-55), on every page. */
+#define VMM_FLAG_VM_MADE_P  (1ULL << 53)
+#define VMM_FLAG_VM_MADE_W  (1ULL << 54)
+#define VMM_FLAG_VM_MADE_NX (1ULL << 55)
 #define VMM_FLAG_NX         (1ULL << 63)  /* No-Execute */
 
 /* Protection Key (PKU): 4-bit key in PTE bits 62:59.
@@ -230,6 +234,15 @@ int vmm_remap_user_page(uintptr_t pml4_phys, uintptr_t virt,
  * the tables through the direct map; the root need not be the loaded one. */
 int vmm_user_leaf(uintptr_t pml4_phys, uintptr_t virt, uintptr_t *phys, uint64_t *prot);
 
+/* Whether ring 3 could be let at [va, va + len) in the root pml4_phys: every
+ * page that is present carries the User bit at all levels. An absent page is
+ * allowed, since the access itself faults and the fault decides. The kernel
+ * asks before it reads or writes for a caller: ring 0 is not stopped by the
+ * User bit. */
+int vmm_user_range_ok(uintptr_t pml4_phys, uintptr_t va, uint64_t len);
+/* The same, in the root this CPU runs on. */
+int vmm_caller_range_ok(uintptr_t va, uint64_t len);
+
 /* Free a per-process PML4 and all intermediate tables (not physical data pages). */
 void vmm_destroy_user_pml4(uintptr_t pml4_phys);
 
@@ -275,9 +288,6 @@ void *vmm_ram_ptr(uint64_t phys, uint64_t len);
  * kept for the life of the boot; a repeated request returns the same one.
  * Needs vmm_init(). NULL on failure. */
 const void *vmm_phys_view_ro(uint64_t phys, uint64_t len);
-#ifdef KERNEL_TESTS
-void vmm_phys_view_test_fill(void);
-#endif
 void *vmm_phys_view_rw(uint64_t phys, uint64_t len);
 
 /* The firmware root: the page table UEFI runtime services run on. The kernel's
