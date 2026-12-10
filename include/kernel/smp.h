@@ -12,7 +12,8 @@
  *   5. AP calls ap_entry(cpu_index) in C, initializes LAPIC, and parks
  *
  * Per-CPU data is accessed via the GS segment register. Each CPU's GS base
- * points to its own `struct per_cpu_data` block allocated from PMM.
+ * points to its own `struct per_cpu_data` block in the static cpu_data[]
+ * array of the kernel image (a high image VA).
  * ============================================================================ */
 
 #pragma once
@@ -44,6 +45,7 @@
  *   +0x30    10   IDT_PTR      lm_entry: lidt [AP_DATA+0x30]
  *   +0x3C     4   CANARY       smp_init: 0xDEADC0DE magic verify
  *   +0x40   256   AP_REC[16]   lm_entry: per-target bringup records (below)
+ *   +0x140   32   AP_POST[16]  lm_entry: last POST16 stage per record index
  *
  * Every field above +0x40 is written ONCE, before the first SIPI, and never
  * rewritten, so an AP that stalls anywhere in the trampoline reads the same
@@ -83,6 +85,25 @@ struct ap_rec {
 #define AP_REC_SIZE            16
 #define AP_REC_COUNT           16       /* == MAX_CPUS; the asm loops this many */
 #define AP_REC_BASE            (AP_DATA_BASE + AP_OFF_REC)
+
+/* Last AP-path POST16 stage each AP reached in the trampoline, one uint16_t
+ * per record index, written by the AP after its claim and read by the BSP when
+ * it reports an AP that did not come up. Zeroed by the BSP before the first
+ * SIPI. Hardcoded as AP_POST_BASE in ap_trampoline.asm. */
+#define AP_OFF_POST            (AP_OFF_REC + AP_REC_COUNT * AP_REC_SIZE)
+#define AP_POST_BASE           (AP_DATA_BASE + AP_OFF_POST)
+
+/* uint32_t count of APs that scanned the records, found none they could claim
+ * and parked stackless: the AP's own evidence that a revoked claim was
+ * refused. Zeroed with the stage array. Hardcoded in ap_trampoline.asm. */
+#define AP_OFF_REFUSED         (AP_OFF_POST + AP_REC_COUNT * 2)
+#define AP_REFUSED_BASE        (AP_DATA_BASE + AP_OFF_REFUSED)
+
+/* uint32_t CPU index held right after its claim, before it reads its stack
+ * pointer; 0 = none, and always 0 outside the abandoned-AP test. Zeroed with
+ * the stage array. Hardcoded in ap_trampoline.asm. */
+#define AP_OFF_HOLD            (AP_OFF_REFUSED + 4)
+#define AP_HOLD_BASE           (AP_DATA_BASE + AP_OFF_HOLD)
 
 /* Record states. One writer per transition:
  *   EMPTY  -> PREPARED BSP pass 1 (ap_rec_prepare): identity reserved, not
@@ -135,7 +156,7 @@ uint64_t smp_delay_hz(uint64_t mono_hz, uint64_t loader_hz);
 /* Total bytes the AP data area occupies, derived from its last field (the
  * record table at +0x40) rather than hardcoded -- add a field past it and this
  * grows with it, and the envelope-containment assert below re-checks. */
-#define AP_DATA_FOOTPRINT      (AP_OFF_REC + AP_REC_COUNT * AP_REC_SIZE)
+#define AP_DATA_FOOTPRINT      (AP_OFF_HOLD + 4)
 
 /* AP bringup handshake states, in per_cpu_data.ap_bringup_state.
  *
@@ -328,6 +349,11 @@ _Static_assert(AP_OFF_REC >= AP_OFF_CANARY + 4, "AP record table must not overla
 _Static_assert(AP_OFF_REC % 16 == 0, "AP record table must be 16-byte aligned (8-byte stack loads)");
 _Static_assert(AP_DATA_BASE + AP_OFF_REC + AP_REC_COUNT * AP_REC_SIZE <= AP_TRAMPOLINE_ADDR + 0x1000,
     "AP record table must stay inside the trampoline page");
+_Static_assert(AP_OFF_REFUSED == 0x160, "ap_trampoline.asm hardcodes AP_REFUSED_BASE at AP_DATA + 0x160");
+_Static_assert(AP_OFF_HOLD == 0x164, "ap_trampoline.asm hardcodes AP_HOLD_BASE at AP_DATA + 0x164");
+_Static_assert(AP_OFF_POST == 0x140, "ap_trampoline.asm hardcodes AP_POST_BASE at AP_DATA + 0x140");
+_Static_assert(AP_DATA_BASE + AP_DATA_FOOTPRINT <= AP_TRAMPOLINE_ADDR + 0x1000,
+    "AP stage array must stay inside the trampoline page");
 
 /* Non-overlap verification: each field must not stomp its neighbors.
  * IDT_PTR is 10 bytes (IDTR = 2B limit + 8B base), so it spans
@@ -1035,6 +1061,46 @@ uint32_t smp_mask_count(uint32_t mask);
  * BSP calls this for ANOTHER slot, which is why it does not route through
  * smp_retract_cpu_online() -- see the note at the implementation. */
 int smp_test_park_cpu(uint32_t cpu);
+/* What one CPU actually runs on, read back from the hardware (sgdt, sidt, the
+ * TR descriptor's base, GS_BASE, RSP). Every field must be
+ * a kernel upper-half address, and GS_BASE must be that CPU's cpu_data slot. */
+struct cpu_table_readback {
+    uint64_t gdtr;
+    uint64_t idtr;
+    uint64_t tss;
+    uint64_t gs_base;
+    uint64_t rsp;
+    uint64_t cr3;       /* the root the CPU runs on: an AP must have left the bootstrap root */
+};
+
+/* Fill `out` from the calling CPU's registers. No locks, no output: safe on an
+ * AP before `sti`. */
+void smp_cpu_table_readback(struct cpu_table_readback *out);
+
+/* NULL when `rb` is what CPU `cpu` must run on, else the name of the first
+ * field that is not (a low table, a low stack, or GS_BASE not &cpu_data[cpu]).
+ * Pure. */
+const char *smp_cpu_tables_fault(const struct cpu_table_readback *rb, uint32_t cpu);
+
+/* The readback CPU `cpu` recorded during bring-up (the BSP in Phase 1, each AP
+ * before it announced READY), or NULL when it recorded none. */
+const struct cpu_table_readback *smp_cpu_recorded_readback(uint32_t cpu);
+
+/* BSP: read back CPU 0's tables and halt the boot naming CPU 0 if any is low. */
+void smp_bsp_check_tables_high(void);
+
+/* Direct-map view of the AP envelope page (AP_TRAMPOLINE_ADDR), or NULL when
+ * the loader did not claim it (BOOT_CAP_AP_ENVELOPE) or it has no direct-map
+ * leaf; then nothing touches the page and the boot runs on the BSP alone. */
+volatile void *smp_ap_envelope(void);
+
+/* Physical address of the AP bootstrap root (below 4 GiB, never freed), or 0
+ * when no AP bringup was attempted. */
+uintptr_t smp_ap_boot_root(void);
+
+/* Why this boot starts no AP although the machine has some, or NULL. */
+const char *smp_ap_disabled_reason(void);
+
 #endif
 
 /* Current CPU's logical index (0 = BSP). Uses GS-based per-CPU data. */

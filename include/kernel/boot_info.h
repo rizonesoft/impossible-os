@@ -1196,7 +1196,8 @@ const char *boot_media_role_name(uint32_t role);
     X(RESUME_METADATA,      7)  /* reserved for hibernation/resume handoff */               \
     X(ALT_PROTOCOL_ADAPTER, 8)  /* 1 = non-native-UEFI adapter (Multiboot2/etc.) */ \
     X(MANIFEST_PCR_BOUND,  10)  /* loader extended PCR 11 with the .bootproto manifest */ \
-    X(FW_ALIAS,           11)  /* firmware memory aliased into the HHDM (memmap_boot.h) */
+    X(FW_ALIAS,           11)  /* firmware memory aliased into the HHDM (memmap_boot.h) */ \
+    X(AP_ENVELOPE,        12)  /* AP trampoline page claimed + kept in the HHDM (smp.h) */
 
 /* Generate the BOOT_CAP_* mask constants from BOOT_CAP_LIST. Values
  * fit in `int` for all current entries; widening to uint64_t at use

@@ -433,6 +433,16 @@ int boot_post_read16(void);
 uint16_t boot_post_last_shadow(void);
 
 /* Convenience: write POST16 to I/O 0x80 + NVRAM + serial. */
+/* AP bring-up path (higher-half startup). An AP writes these as a full word to
+ * port 0x80 (outw: low byte on 0x80, 0xD2 on 0x81), never through POST16(),
+ * which writes the high byte only and touches the screen. The trampoline also
+ * records its last stage in the AP data page (AP_POST_BASE); ap_entry records
+ * its own in kernel memory, so the BSP can name where a stalled AP stopped. */
+#define POST16_AP_LONG_MODE   0xD201  /* trampoline: in long mode, stackless */
+#define POST16_AP_HIGH_STACK  0xD202  /* trampoline: record claimed, high RSP loaded */
+#define POST16_AP_ENTRY       0xD203  /* ap_entry: running C on the high stack */
+#define POST16_AP_TABLES_HIGH 0xD204  /* ap_entry: tables, GS_BASE and RSP read back high */
+
 #define POST16(code) boot_post_write16(code)
 
 /* --- Hypervisor feature flags (stored in g_boot_info.hv_flags) ----------- */

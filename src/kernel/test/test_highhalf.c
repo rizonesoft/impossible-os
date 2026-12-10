@@ -292,7 +292,11 @@ static void test_hh_boot_stack_runs_high(void)
         return;
     }
     TEST_ASSERT_EQ(hh_leaf(root, si->va), 0ULL, "the guard is not present at the running address");
-    TEST_ASSERT_EQ(hh_leaf(root, si->base), 0ULL, "nor at the frame's identity address");
+    /* The guard is the running address only (vmm_install_stack_guard): the
+     * frame's identity alias is never used as a stack, so install leaves it
+     * exactly as the boot map has it until section 5 retires that map. */
+    TEST_ASSERT((hh_leaf(root, si->base) & VMM_FLAG_PRESENT) != 0,
+                "the identity alias is left as the boot map has it");
 }
 
 /* Walks an RBP frame chain inside [lo, hi): each frame is 8-aligned, holds

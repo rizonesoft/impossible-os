@@ -192,7 +192,64 @@ BOOT_REQUIRED_STRING_SIGNALS=(
 # Every CPU QEMU was given came online: a leg that boots on fewer than it was
 # asked for (an AP lost in the higher-half handoff, the higher-half relocation) must not
 # pass on the BSP alone. The kernel logs "<live> of <present> CPUs online".
-BOOT_REQUIRED_STRING_SIGNALS+=("smp: ${SMOKE_SMP:-2} of ${SMOKE_SMP:-2} CPUs online")
+# SMOKE_AP_ENVELOPE_TAKEN=1 boots ap_envelope_test=1: the loader finds the AP
+# trampoline page taken and must report the claim refused, and the kernel must
+# then touch nothing there and boot on the BSP alone (higher-half startup).
+# Every other leg requires the claim, and with two or more CPUs each AP's
+# recorded readback of its own tables and stack, high, before READY.
+AP_ENV_TAKEN="${SMOKE_AP_ENVELOPE_TAKEN:-0}"
+# The two outcomes of the AP bringup timeout (higher-half startup), each run by
+# the real arbitration, never a forced verdict:
+# SMOKE_ABANDON_AP=1 boots cmdline=test_abandon_ap=1: AP 1 claims its record
+# and holds there, before it loads a stack. The BSP times out, loses the revoke
+# and abandons it; released, the AP must come up on the guarded stack and TSS it
+# kept and park unpublished, and the boot must finish on the other CPUs.
+# SMOKE_LATE_AP=1 boots cmdline=test_late_ap=1: AP 1 gets no SIPI in its
+# window, so the BSP wins the revoke and releases its stack and TSS; it is then
+# started anyway and must find its record revoked and park without claiming.
+ABANDON_AP="${SMOKE_ABANDON_AP:-0}"
+LATE_AP="${SMOKE_LATE_AP:-0}"
+AP_INJECT=""
+[ "$ABANDON_AP" = "1" ] && AP_INJECT="test_abandon_ap=1"
+[ "$LATE_AP" = "1" ] && AP_INJECT="test_late_ap=1"
+AP_INJECTED=0
+[ -n "$AP_INJECT" ] && AP_INJECTED=1
+if [ "$ABANDON_AP" = "1" ] && [ "$LATE_AP" = "1" ]; then
+    echo -e "${RED}SMOKE TEST FAILED: SMOKE_ABANDON_AP and SMOKE_LATE_AP both own cmdline=${NC}"; exit 1
+fi
+if [ -n "$AP_INJECT" ] && [ "${SMOKE_SMP:-2}" -lt 2 ]; then
+    echo -e "${RED}SMOKE TEST FAILED: ${AP_INJECT%%=*} needs SMOKE_SMP >= 2${NC}"; exit 1
+fi
+if [ "$ABANDON_AP" = "1" ]; then
+    BOOT_REQUIRED_STRING_SIGNALS+=("[BOOT] AP envelope 0x8000: claimed"
+                                   "smp: AP 1 abandoned (bringup timeout) -- parked, not counted"
+                                   "smp: AP 1 reached high code (stage 0xd204) and was parked unpublished;"
+                                   "and was parked unpublished; its stack and TSS stay reserved, guarded"
+                                   "smp: $((${SMOKE_SMP:-2} - 1)) of ${SMOKE_SMP:-2} CPUs online")
+elif [ "$LATE_AP" = "1" ]; then
+    BOOT_REQUIRED_STRING_SIGNALS+=("[BOOT] AP envelope 0x8000: claimed"
+                                   "never claimed its bringup record -- not started"
+                                   "smp: AP 1 started after its claim was revoked: claim refused, record still revoked"
+                                   "its stack and TSS were released"
+                                   "smp: $((${SMOKE_SMP:-2} - 1)) of ${SMOKE_SMP:-2} CPUs online")
+elif [ "$AP_ENV_TAKEN" = "1" ]; then
+    # A uniprocessor boot has no AP bringup to disable, so it does not say so.
+    [ "${SMOKE_SMP:-2}" -ge 2 ] && BOOT_REQUIRED_STRING_SIGNALS+=(
+        "AP bringup disabled: the loader did not claim the AP trampoline page")
+    BOOT_REQUIRED_STRING_SIGNALS+=("[BOOT] AP envelope 0x8000: claim refused"
+                                   "smp: 1 of ${SMOKE_SMP:-2} CPUs online")
+else
+    BOOT_REQUIRED_STRING_SIGNALS+=("[BOOT] AP envelope 0x8000: claimed"
+                                   "smp: CPU 0 high: RSP 0xffff"
+                                   "smp: ${SMOKE_SMP:-2} of ${SMOKE_SMP:-2} CPUs online")
+fi
+# Every AP that must come up says it runs high: all of them, but for the one
+# an injection takes out (AP 1), and none when the envelope was refused.
+if [ "$AP_ENV_TAKEN" != "1" ]; then
+    for ((ap = AP_INJECTED + 1; ap < ${SMOKE_SMP:-2}; ap++)); do
+        BOOT_REQUIRED_STRING_SIGNALS+=("smp: AP $ap high: RSP 0xffff")
+    done
+fi
 
 # Fallback layer: legacy string-pattern list kept in place until POST16 path
 # is proven across all four validation platforms. Logs residual diagnostics
@@ -1128,7 +1185,8 @@ if [ "$LOWRES" = "1" ]; then FORCE_MODE="$LOWRES_MODE"; EXPECT_TIER="compact"; f
 # untouched image using evidence from a boot of different bytes.
 IMAGE_MODIFIED=0
 [ "$KEEP_DISK" = "1" ] && IMAGE_MODIFIED=1
-if [ "$CORRUPT_STORE" = "1" ] || [ "$VALID_STORE" = "1" ] || [ "$SHADOW_STORE" != "0" ] || [ -n "$FORCE_MODE" ] || [ "$ERROR_SCREEN" = "1" ] || [ "$EBS_FAIL" = "1" ] || [ -n "$UKI_MODE" ] || [ -n "$DEGRADE" ] || [ -n "$CRASH_TEST" ] || [ "$HHDM_WRONG" = "1" ] || [ "$PLACE_RETRY" = "1" ]; then
+if [ "$CORRUPT_STORE" = "1" ] || [ "$VALID_STORE" = "1" ] || [ "$SHADOW_STORE" != "0" ] || [ -n "$FORCE_MODE" ] || [ "$ERROR_SCREEN" = "1" ] || [ "$EBS_FAIL" = "1" ] || [ -n "$UKI_MODE" ] || [ -n "$DEGRADE" ] || [ -n "$CRASH_TEST" ] || [ "$HHDM_WRONG" = "1" ] || [ "$PLACE_RETRY" = "1" ] \
+   || [ "$AP_ENV_TAKEN" = "1" ] || [ -n "$AP_INJECT" ]; then
     if ! command -v mcopy >/dev/null 2>&1; then
         echo -e "${RED}SMOKE TEST FAILED: image fixtures need mtools (mcopy)${NC}"
         exit 1
@@ -1213,7 +1271,11 @@ if [ "$CORRUPT_STORE" = "1" ]; then
           ::EFI/ImpossibleOS/bootentries.json
     echo -e "  ${DIM}corrupt-store fixture staged into $(basename "$DISK")${NC}"
 fi
-if [ -n "$FORCE_MODE" ] || [ "$ERROR_SCREEN" = "1" ] || [ "$EBS_FAIL" = "1" ] || [ -n "$DEGRADE" ] || [ -n "$CRASH_TEST" ]; then
+if [ -n "$FORCE_MODE" ] || [ "$ERROR_SCREEN" = "1" ] || [ "$EBS_FAIL" = "1" ] || [ -n "$DEGRADE" ] || [ -n "$CRASH_TEST" ] \
+   || [ "$AP_ENV_TAKEN" = "1" ] || [ -n "$AP_INJECT" ]; then
+    if [ -n "$AP_INJECT" ] && [ -n "$DEGRADE" ]; then
+        echo -e "${RED}SMOKE TEST FAILED: ${AP_INJECT%%=*} and SMOKE_DEGRADE both own cmdline=${NC}"; exit 1
+    fi
     CONF_FIXTURE="$BUILD/boot.conf.fixture"
     if ! mcopy -i "$DISK@@$EFI_OFFSET" -o ::EFI/ImpossibleOS/boot.conf \
                "$CONF_FIXTURE" 2>/dev/null; then
@@ -1222,7 +1284,7 @@ if [ -n "$FORCE_MODE" ] || [ "$ERROR_SCREEN" = "1" ] || [ "$EBS_FAIL" = "1" ] ||
     fi
     # Drop any existing values for the keys we set, then append ours, so the
     # fixture does not depend on which duplicate the parser happens to keep.
-    sed -i -E '/^[[:space:]]*(Resolution|error_screen_test|ebs_fail_test)[[:space:]]*=/d' "$CONF_FIXTURE"
+    sed -i -E '/^[[:space:]]*(Resolution|error_screen_test|ebs_fail_test|ap_envelope_test)[[:space:]]*=/d' "$CONF_FIXTURE"
     if [ -n "$DEGRADE" ]; then
         # The injection key is reached through cmdline=, never as a bare
         # boot.conf line (see the test_* rows in src/kernel/config.c).
@@ -1247,6 +1309,13 @@ if [ -n "$FORCE_MODE" ] || [ "$ERROR_SCREEN" = "1" ] || [ "$EBS_FAIL" = "1" ] ||
         else
             printf 'ebs_fail_test=2\n' >> "$CONF_FIXTURE"
         fi
+    fi
+    if [ "$AP_ENV_TAKEN" = "1" ]; then
+        printf 'ap_envelope_test=1\n' >> "$CONF_FIXTURE"
+    fi
+    if [ -n "$AP_INJECT" ]; then
+        sed -i -E '/^[[:space:]]*cmdline[[:space:]]*=/d' "$CONF_FIXTURE"
+        printf 'cmdline=%s\n' "$AP_INJECT" >> "$CONF_FIXTURE"
     fi
     if [ -n "$CRASH_TEST" ]; then
         sed -i -E '/^[[:space:]]*crash_test[[:space:]]*=/d' "$CONF_FIXTURE"

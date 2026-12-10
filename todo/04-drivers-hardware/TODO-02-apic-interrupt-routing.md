@@ -123,12 +123,13 @@ Install the `IPI_TLB_FLUSH` ISR that runs `invlpg` over the requested VA range a
 > [!IMPORTANT]
 > The `invlpg` loop and atomic ack must run entirely in the ISR -- do not defer to a workqueue. The ack counter must be stack-allocated or in a per-CPU slot (never global) to allow concurrent shootdowns from two different CPUs. See `03-memory-concurrency/TODO-07-smp-phase2.md §2` for the allocation discipline.
 
-- [ ] Define `tlb_shootdown_work_t { uintptr_t vaddr; size_t len; atomic_int pending; }` in `include/kernel/mm/tlb.h`
-- [ ] `IPI_TLB_FLUSH` vector: register `tlb_shootdown_isr` in IDT via `idt_register_handler(IPI_VECTOR_TLB_SHOOTDOWN, tlb_shootdown_isr)`
-- [ ] `tlb_shootdown_isr`: load per-CPU pending work pointer; loop `invlpg(work->vaddr + i * PAGE_SIZE)` for range; `atomic_fetch_sub(&work->pending, 1)`; `lapic_eoi()`
+- [x] Per-CPU shootdown state in `src/kernel/mm/tlb.c`: a requested and an acknowledged generation per CPU, no global counter (built in `02-kernel-core/TODO-33` section 4, `src/kernel/mm/tlb.c`)
+- [x] `VECTOR_IPI_TLB_SHOOTDOWN` (0xFE) handler registered by `tlb_shootdown_init()` (built in `02-kernel-core/TODO-33` section 4, `src/kernel/mm/tlb.c`)
+- [x] `tlb_shootdown_service()` flushes the range in the ISR and acknowledges its generation (built in `02-kernel-core/TODO-33` section 4, `src/kernel/mm/tlb.c`)
 - [ ] `lapic_send_tlb_shootdown_ipi(cpu_mask, work_ptr)`: store `work_ptr` into each target CPU's per-CPU pending slot; for each CPU in mask call `lapic_send_ipi(cpu_id, IPI_VECTOR_TLB_SHOOTDOWN | LAPIC_FIXED)` (use x2APIC or xAPIC path via §1)
-- [ ] Single-CPU fast path: if only local CPU in mask, just `invlpg` directly -- no IPI overhead
-- [ ] Boot log: `[APIC] TLB shootdown IPI registered (vector 0x%02X)`
+  - The send is built (`lapic_send_ipi_nowait()` per online CPU in `tlb_shootdown()`); a caller CPU mask and the x2APIC path from section 1 remain
+- [x] Single-CPU fast path: one CPU online means a local flush and no IPI (built in `02-kernel-core/TODO-33` section 4, `src/kernel/mm/tlb.c`)
+- [x] Boot log: `smp: TLB shootdown IPI registered (vector 0xfe)` (built in `02-kernel-core/TODO-33` section 4, `src/kernel/mm/tlb.c`)
 - [ ] Commit: `"lapic: TLB shootdown IPI -- invlpg handler, atomic ack counter, per-CPU work slot"`
 
 ## 5. NMI Watchdog via PMI Counter Overflow

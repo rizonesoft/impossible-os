@@ -169,6 +169,10 @@ void boot_phase1(void)
     idt_init();
     irq_init();
     POST16(POST16_IDT_OK);
+    /* GDT, IDT and TR are loaded: prove CPU 0 runs on high tables, a high
+     * stack and GS_BASE = &cpu_data[0] before its first interrupt (TODO-33
+     * section 4); halts naming the CPU otherwise. */
+    smp_bsp_check_tables_high();
     kernel_subsystem_set_ready(SUBSYS_IDT, true);
     boot_progress(1, "IDT", POST16_IDT_OK);
 

@@ -8,6 +8,10 @@
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/mm/user_range.h"
+#include "kernel/mm/kstack.h"
+#include "kernel/mm/tlb.h"
+#include "kernel/mm/memmap.h"
+#include "kernel/smp.h"
 #include "kernel/cpuid.h"
 #include "kernel/test/klog_suppress.h"   /* TEST_KLOG_EXPECT */
 
@@ -115,8 +119,13 @@ static void test_vmm_guard_page_install(void)
         return;
     }
 
+    uint64_t rounds0 = tlb_test_rounds();
     int rc = vmm_install_guard_page(base, "TEST: guard page");
     TEST_ASSERT_EQ(rc, VMM_GUARD_OK, "vmm_install_guard_page succeeds");
+    /* Another online CPU may hold a writable huge translation covering the
+     * page: the install must run one acknowledged shootdown round for it. */
+    if (rc == VMM_GUARD_OK && smp_cpu_count() > 1u)
+        TEST_ASSERT(tlb_test_rounds() > rounds0, "guard install shot the page down on the other CPUs");
     if (rc != VMM_GUARD_OK) {
         /* Refused: only a capacity failure leaves this run safe to hand back. */
         if (rc == VMM_GUARD_UNAVAILABLE)
@@ -739,6 +748,255 @@ static void test_vmm_set_user_page_sets_bit(void)
     vmm_destroy_user_pml4(cr3);
 }
 
+/* A user root copies the kernel's low PD by value, so where the kernel has a
+ * table (a split or a guard) the user PD entry points at the KERNEL's page
+ * table. set_user_page must give the user root a private copy before setting
+ * User, and must set User at the PD level too: before the fix it set User in
+ * the shared table (visible in the kernel root and every other user root) and
+ * left the PD entry kernel-only, so the first ring-3 touch faulted (code 7, a
+ * forked child's stack, 2026-12-09). */
+static void test_vmm_set_user_page_shared_table(void)
+{
+    uintptr_t buf = pmm_alloc_contiguous_in(0x200000ull, (uint64_t)USER_PD_INDEX << 21, 1);
+    uintptr_t cr3, cr3b;
+    uint64_t *kpd, *pd, *pdb, *pml4, *pdpt, *upt, *kpt;
+    uint64_t kroot = vmm_get_kernel_cr3() & TEST_PTE_ADDR_MASK;
+    uint64_t pdi, pti;
+
+    if (!buf) { TEST_SKIP("no identity frame below the user window"); return; }
+    pdi = (buf >> 21) & 0x1FF;
+    pti = (buf >> 12) & 0x1FF;
+    /* Make the kernel's PD entry for this 2 MiB a table, as a guard would. */
+    TEST_ASSERT_EQ(vmm_split_huge_page(buf), 0, "kernel PD entry split into a table");
+    pml4 = (uint64_t *)mm_phys_to_hhdm(kroot);
+    pdpt = (uint64_t *)mm_phys_to_hhdm(pml4[0] & TEST_PTE_ADDR_MASK);
+    kpd  = (uint64_t *)mm_phys_to_hhdm(pdpt[0] & TEST_PTE_ADDR_MASK);
+    TEST_ASSERT_EQ(kpd[pdi] & VMM_FLAG_HUGE, 0ull, "kernel PD entry is a table");
+    kpt = (uint64_t *)mm_phys_to_hhdm(kpd[pdi] & TEST_PTE_ADDR_MASK);
+
+    cr3 = vmm_create_user_pml4();
+    cr3b = vmm_create_user_pml4();
+    if (!cr3 || !cr3b) {
+        if (cr3) vmm_destroy_user_pml4(cr3);
+        if (cr3b) vmm_destroy_user_pml4(cr3b);
+        pmm_free_contiguous(buf, 1);
+        TEST_SKIP("no frames for two user roots");
+        return;
+    }
+    pml4 = (uint64_t *)mm_phys_to_hhdm(cr3);
+    pd   = (uint64_t *)mm_phys_to_hhdm(((uint64_t *)mm_phys_to_hhdm(pml4[0] & TEST_PTE_ADDR_MASK))[0]
+                                       & TEST_PTE_ADDR_MASK);
+    pml4 = (uint64_t *)mm_phys_to_hhdm(cr3b);
+    pdb  = (uint64_t *)mm_phys_to_hhdm(((uint64_t *)mm_phys_to_hhdm(pml4[0] & TEST_PTE_ADDR_MASK))[0]
+                                       & TEST_PTE_ADDR_MASK);
+    TEST_ASSERT_EQ(pd[pdi] & TEST_PTE_ADDR_MASK, kpd[pdi] & TEST_PTE_ADDR_MASK,
+                   "fresh user root shares the kernel's table");
+
+    vmm_set_user_page(cr3, buf);
+    TEST_ASSERT((pd[pdi] & TEST_PTE_ADDR_MASK) != (kpd[pdi] & TEST_PTE_ADDR_MASK),
+                "user root got a private copy of the table");
+    TEST_ASSERT((pd[pdi] & VMM_FLAG_USER) != 0, "PD entry carries User");
+    TEST_ASSERT((pd[pdi] & VMM_FLAG_PT_OWNED) != 0, "private copy is owned by the user root");
+    upt = (uint64_t *)mm_phys_to_hhdm(pd[pdi] & TEST_PTE_ADDR_MASK);
+    TEST_ASSERT((upt[pti] & VMM_FLAG_USER) != 0, "PTE carries User in the private copy");
+    TEST_ASSERT_EQ(upt[pti] & TEST_PTE_ADDR_MASK, (uint64_t)buf, "private copy maps the same frame");
+    TEST_ASSERT_EQ(kpt[pti] & VMM_FLAG_USER, 0ull, "kernel's table is untouched");
+    TEST_ASSERT_EQ(pdb[pdi] & TEST_PTE_ADDR_MASK, kpd[pdi] & TEST_PTE_ADDR_MASK,
+                   "another user root still shares the untouched kernel table");
+
+    vmm_destroy_user_pml4(cr3b);
+    vmm_destroy_user_pml4(cr3);
+    pmm_free_contiguous(buf, 1);
+}
+
+/* ---- Stack guards and the cross-CPU shootdown (higher-half startup) ---- */
+
+static volatile uintptr_t s_shoot_va;
+static volatile uint64_t  s_shoot_seen;
+
+static void shoot_probe_read(void *arg)
+{
+    (void)arg;
+    s_shoot_seen = *(volatile const uint64_t *)s_shoot_va;
+}
+
+/* A translation another CPU has already cached is gone once tlb_shootdown()
+ * returns. CPU T reads the page (its TLB now holds frame A), this CPU points
+ * the leaf at frame B with a LOCAL flush only, then shoots the page down: T's
+ * read inside the same round must see B. Without the remote flush T keeps
+ * reading A from its stale entry. This is the guarantee every stack guard
+ * install relies on before it hands the stack out. Fault-free by design: a
+ * guard hit is terminal, so the probe compares contents instead. */
+static void test_tlb_shootdown_remote_stale(void)
+{
+    uint32_t me = smp_cpu_id(), t, target = MAX_CPUS;
+    uintptr_t va, fa, fb;
+    uint64_t flags, rounds0;
+    volatile uint64_t *pb;
+
+    for (t = 0; t < MAX_CPUS; t++)
+        if (t != me && smp_cpu_is_online(t)) { target = t; break; }
+    if (target == MAX_CPUS) { TEST_SKIP("one CPU online: no remote TLB to shoot down"); return; }
+    va = kstack_alloc(1, "GUARD: tlb shootdown test stack");
+    fb = pmm_alloc_frame();
+    if (!va || !fb) {
+        if (va) (void)kstack_free(va, 1);
+        if (fb) pmm_free_frame(fb);
+        TEST_SKIP("no frames for the shootdown test");
+        return;
+    }
+    fa = mm_hhdm_to_phys((const void *)va);
+    flags = vmm_query_flags(va) & ~PTE_ADDR_MASK;
+    pb = (volatile uint64_t *)mm_phys_to_hhdm(fb);
+    *(volatile uint64_t *)va = 0xA11CE0000000AAAAull;
+    *pb = 0xB0B0000000000BBBull;
+    s_shoot_va = va;
+    s_shoot_seen = 0;
+    rounds0 = tlb_test_rounds();
+
+    tlb_test_set_remote_probe(target, shoot_probe_read, (void *)0);
+    TEST_ASSERT_EQ(tlb_shootdown((uintptr_t)&s_shoot_seen, 1), 0, "warm-up round acknowledged");
+    TEST_ASSERT_EQ(s_shoot_seen, 0xA11CE0000000AAAAull, "remote CPU cached the translation to frame A");
+
+    TEST_ASSERT_EQ(vmm_map_page(va, fb, flags), 0, "leaf re-pointed at frame B (local flush only)");
+    s_shoot_seen = 0;
+    TEST_ASSERT_EQ(tlb_shootdown(va, 1), 0, "shootdown of the page acknowledged");
+    TEST_ASSERT_EQ(s_shoot_seen, 0xB0B0000000000BBBull, "remote CPU resolves the new frame after the round");
+    TEST_ASSERT(tlb_test_rounds() >= rounds0 + 2u, "both rounds completed with a remote target");
+
+    TEST_ASSERT_EQ(vmm_map_page(va, fa, flags), 0, "leaf restored to frame A");
+    s_shoot_seen = 0;
+    TEST_ASSERT_EQ(tlb_shootdown(va, 1), 0, "restore round acknowledged");
+    TEST_ASSERT_EQ(s_shoot_seen, 0xA11CE0000000AAAAull, "remote CPU back on frame A");
+    tlb_test_set_remote_probe(0, (void (*)(void *))0, (void *)0);
+
+    TEST_ASSERT_EQ(kstack_free(va, 1), 0, "test stack released");
+    pmm_free_frame(fb);
+}
+
+/* kstack_alloc: the stack is a direct-map address, its bottom page is a
+ * labelled guard with no HHDM leaf, the install ran a shootdown round when
+ * another CPU was online, and kstack_free restores the leaf and retires the
+ * registration before the frames go back. */
+/* A stack guard whose shootdown round fails is never reported: with the leaf
+ * restorable the install withdraws it (UNAVAILABLE, frame reusable); with the
+ * restore failing too it keeps the guard and says the frame is NOT reusable
+ * (VA_UNSAFE), because a freed frame with no direct-map leaf faults its next
+ * owner. */
+/* A user root may replace entries only in a directory it owns: its first-GiB
+ * PD (vmm_create_user_pml4) is its own; the direct map's directory and the
+ * kernel root's own are shared, and a table copied into one of those would
+ * have replaced the kernel's entry for every process. */
+static void test_user_root_pd_ownership(void)
+{
+    uintptr_t root = vmm_create_user_pml4();
+    uintptr_t hhdm_va = (uintptr_t)mm_phys_to_hhdm(0x200000u);
+
+    if (!root) {
+        TEST_SKIP("vmm_create_user_pml4 failed");
+        return;
+    }
+    TEST_ASSERT_EQ(vmm_test_root_owns_pd(root, USER_ELF_BASE), 1, "user root owns its first-GiB directory");
+    TEST_ASSERT_EQ(vmm_test_root_owns_pd(root, hhdm_va), 0, "direct-map directory is the kernel's, shared");
+    TEST_ASSERT_EQ(vmm_test_root_owns_pd(vmm_get_kernel_cr3() & PTE_ADDR_MASK, USER_ELF_BASE), 0,
+                   "the kernel root owns nothing on a user root's behalf");
+    vmm_destroy_user_pml4(root);
+}
+
+/* vmm_remap_user_page writes only a root-owned table, and hands back the
+ * private frame it replaces so the caller frees it (exec freeing a fork
+ * child's stack frames) instead of leaving it reachable or leaked. */
+static void test_remap_user_page_ownership(void)
+{
+    uintptr_t root = vmm_create_user_pml4();
+    uintptr_t f1 = pmm_alloc_frame(), f2 = pmm_alloc_frame(), old = 1;
+    uintptr_t hhdm_va = (uintptr_t)mm_phys_to_hhdm(0x200000u);
+
+    if (!root || !f1 || !f2) {
+        if (root) vmm_destroy_user_pml4(root);
+        if (f1) pmm_free_frame(f1);
+        if (f2) pmm_free_frame(f2);
+        TEST_SKIP("allocation failed");
+        return;
+    }
+    TEST_ASSERT_EQ(vmm_remap_user_page(root, USER_ELF_BASE, f1, VMM_FLAG_WRITABLE, &old), 0,
+                   "remap in the root's image PT");
+    TEST_ASSERT_EQ((uint64_t)old, 0ull, "identity frame replaced: nothing private to free");
+    TEST_ASSERT_EQ(vmm_remap_user_page(root, USER_ELF_BASE, f2, VMM_FLAG_WRITABLE, &old), 0, "second remap");
+    TEST_ASSERT_EQ((uint64_t)old, (uint64_t)f1, "private frame replaced is handed back");
+    pmm_free_frame(f1);
+    old = 1;
+    TEST_ASSERT_EQ(vmm_remap_user_page(root, hhdm_va, f1, VMM_FLAG_WRITABLE, &old), -1, "shared kernel table refused");
+    TEST_ASSERT_EQ((uint64_t)old, 0ull, "refused remap hands back nothing");
+    TEST_ASSERT_EQ(vmm_get_physical(hhdm_va), 0x200000ull, "kernel direct map untouched");
+    vmm_destroy_user_pml4(root);   /* frees f2 with the root (PAGE_OWNED) */
+}
+
+static void test_stack_guard_failed_shootdown(void)
+{
+    uintptr_t phys = pmm_alloc_contiguous(2);
+    uintptr_t va;
+    int rc;
+
+    if (!phys) {
+        TEST_SKIP("pmm_alloc_contiguous(2) failed");
+        return;
+    }
+    va = (uintptr_t)mm_phys_to_hhdm(phys);
+    /* Split first, so the next vmm_map_page() on this CPU is the rollback's. */
+    TEST_ASSERT_EQ(vmm_split_huge_page(va), 0, "direct-map page split ahead of the install");
+
+    tlb_test_fail_next();
+    rc = vmm_install_stack_guard(va, phys, "TEST: failed-round guard");
+    TEST_ASSERT_EQ(rc, VMM_GUARD_UNAVAILABLE, "failed round: guard withdrawn, frame reusable");
+    TEST_ASSERT_EQ(vmm_get_physical(va), (uint64_t)phys, "withdrawn guard: leaf restored");
+    TEST_ASSERT(vmm_guard_page_label(va) == (const char *)0, "withdrawn guard: registration retired");
+
+    tlb_test_fail_next();
+    vmm_test_stack_guard_restore_fail_next();
+    TEST_KLOG_EXPECT("mm", "could not be restored -- keeping frame");
+    rc = vmm_install_stack_guard(va, phys, "TEST: failed-round guard");
+    TEST_ASSERT_EQ(rc, VMM_GUARD_VA_UNSAFE, "failed round and failed restore: frame NOT reusable");
+    TEST_ASSERT_EQ(vmm_get_physical(va), 0ull, "unrestored guard: leaf still absent");
+    TEST_ASSERT(vmm_guard_page_label(va) != (const char *)0, "unrestored guard: still registered");
+
+    /* Clean up through the normal release, which restores and retires it. */
+    TEST_ASSERT_EQ(vmm_uninstall_stack_guard(va, phys), 0, "release restores the kept guard");
+    TEST_ASSERT_EQ(vmm_get_physical(va), (uint64_t)phys, "released: leaf back");
+    pmm_free_contiguous(phys, 2);
+}
+
+static void test_kstack_guard_lifecycle(void)
+{
+    static const char label[] = "GUARD: kstack lifecycle test";
+    uint32_t c, others = 0u;
+    uint64_t rounds0 = tlb_test_rounds();
+    uintptr_t base, guard, gphys;
+    const char *got;
+
+    for (c = 0; c < MAX_CPUS; c++)
+        others += (c != smp_cpu_id() && smp_cpu_is_online(c)) ? 1u : 0u;
+    base = kstack_alloc(2, label);
+    if (!base) { TEST_SKIP("no frames for a guarded stack"); return; }
+    guard = base - KSTACK_PAGE_SIZE;
+    gphys = mm_hhdm_to_phys((const void *)guard);
+    TEST_ASSERT(kstack_is_direct_map(base), "stack is a direct-map address");
+    TEST_ASSERT(base >= MM_HHDM_BASE, "stack lies in the HHDM window");
+    TEST_ASSERT_EQ(vmm_get_physical(guard), 0ull, "guard page has no HHDM leaf");
+    got = vmm_guard_page_label(guard);
+    TEST_ASSERT(got == label, "guard page carries its label");
+    TEST_ASSERT_EQ(vmm_get_physical(base), gphys + KSTACK_PAGE_SIZE, "usable pages stay mapped");
+    if (others)
+        TEST_ASSERT(tlb_test_rounds() > rounds0, "install shot the guard down on the other CPUs");
+
+    TEST_ASSERT_EQ(kstack_free(base, 2), 0, "release succeeds");
+    TEST_ASSERT_EQ(vmm_get_physical(guard), (uint64_t)gphys, "release restored the guard's HHDM leaf");
+    TEST_ASSERT(vmm_query_flags(guard) & VMM_FLAG_WRITABLE, "restored leaf is writable");
+    TEST_ASSERT(vmm_guard_page_label(guard) == (const char *)0, "registration retired");
+    TEST_KLOG_EXPECT("mm", "not restored -- keeping its frames");
+    TEST_ASSERT_EQ(kstack_free(base, 2), -1, "a second release is refused, nothing freed twice");
+}
+
 static void test_vmm_set_ro(void)
 {
     /* W^X (TODO-27 sec3): vmm_set_ro clears WRITABLE, keeps PRESENT + phys. */
@@ -860,6 +1118,18 @@ void test_register_vmm(void)
                             test_vmm_user_pml4_identity_is_supervisor, TEST_CAT_MM);
     test_suite_register_cat("VMM: set_user_page sets User bit",
                             test_vmm_set_user_page_sets_bit, TEST_CAT_MM);
+    test_suite_register_cat("VMM: set_user_page copies a shared kernel table",
+                            test_vmm_set_user_page_shared_table, TEST_CAT_MM);
+    test_suite_register_cat("VMM: shootdown clears a remote cached translation",
+                            test_tlb_shootdown_remote_stale, TEST_CAT_MM);
+    test_suite_register_cat("VMM: kstack guard install and release",
+                            test_kstack_guard_lifecycle, TEST_CAT_MM);
+    test_suite_register_cat("VMM: a user root replaces entries only in its own directory",
+                            test_user_root_pd_ownership, TEST_CAT_MM);
+    test_suite_register_cat("VMM: user remap writes only root-owned tables",
+                            test_remap_user_page_ownership, TEST_CAT_MM);
+    test_suite_register_cat("VMM: stack guard with a failed shootdown is never reported",
+                            test_stack_guard_failed_shootdown, TEST_CAT_MM);
 }
 
 #endif /* KERNEL_TESTS */

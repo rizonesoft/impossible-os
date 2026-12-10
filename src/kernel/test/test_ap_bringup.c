@@ -17,6 +17,10 @@
 #include "kernel/smp.h"
 #include "kernel/gdt.h"
 #include "kernel/time/mono_clock.h"   /* MONO_TSC_HZ_MIN/MAX */
+#include "kernel/boot_info.h"
+#include "kernel/acpi.h"
+#include "kernel/mm/memmap.h"
+#include "kernel/mm/vmm.h"
 
 static void rec_set(struct ap_rec *r, uint32_t apic, uint32_t state)
 {
@@ -206,17 +210,21 @@ static void test_live_per_cpu_tss(void)
  * per-CPU array, and every online CPU's block must be self-consistent. */
 static void test_live_percpu_handoff(void)
 {
-    const volatile uint8_t *data = (const volatile uint8_t *)(uintptr_t)AP_DATA_BASE;
-    uint64_t base = *(const volatile uint64_t *)(data + AP_OFF_PERCPU);
-    uint32_t stride = *(const volatile uint32_t *)(data + AP_OFF_PCPU_STRIDE);
+    const volatile uint8_t *env = (const volatile uint8_t *)smp_ap_envelope();
+    const volatile uint8_t *data;
+    uint64_t base;
+    uint32_t stride;
     uint32_t c, aps = 0;
 
     for (c = 1; c < MAX_CPUS; c++)
         aps += smp_cpu_is_online(c) ? 1u : 0u;
-    if (aps == 0) {
+    if (aps == 0 || !env) {
         TEST_SKIP("no AP was started: smp_init writes no trampoline data on one CPU");
         return;
     }
+    data = env + (AP_DATA_BASE - AP_TRAMPOLINE_ADDR);
+    base = *(const volatile uint64_t *)(data + AP_OFF_PERCPU);
+    stride = *(const volatile uint32_t *)(data + AP_OFF_PCPU_STRIDE);
     TEST_ASSERT_EQ(base, (uint64_t)(uintptr_t)smp_get_cpu(0), "AP_DATA names the per-CPU array");
     TEST_ASSERT_EQ(stride, (uint32_t)sizeof(struct per_cpu_data), "AP_DATA stride is one per-CPU block");
     for (c = 1; c < MAX_CPUS; c++) {
@@ -265,8 +273,15 @@ static void test_release_ap_tss(void)
  * TAKEN under its own APIC ID. */
 static void test_live_records_terminal(void)
 {
-    const volatile struct ap_rec *recs = (const volatile struct ap_rec *)(uintptr_t)AP_REC_BASE;
+    const volatile uint8_t *env = (const volatile uint8_t *)smp_ap_envelope();
+    const volatile struct ap_rec *recs;
     uint32_t i;
+
+    if (!env) {
+        TEST_SKIP("no AP envelope: the boot ran on the BSP alone");
+        return;
+    }
+    recs = (const volatile struct ap_rec *)(env + (AP_REC_BASE - AP_TRAMPOLINE_ADDR));
 
     for (i = 0; i < AP_REC_COUNT; i++)
         TEST_ASSERT(recs[i].state != AP_REC_ARMED, "no bringup record is left ARMED");
@@ -283,8 +298,173 @@ static void test_live_records_terminal(void)
     }
 }
 
+/* The envelope is reached only through the direct map, and only when the
+ * loader claimed it: the published view is the HHDM alias of the trampoline
+ * page when BOOT_CAP_AP_ENVELOPE is present and bringup was prepared, and
+ * the kernel root keeps no identity leaf for it then; an unclaimed page stays
+ * mapped. The root walk reads no frame (higher-half startup). */
+static void test_envelope_view(void)
+{
+    volatile void *env = smp_ap_envelope();
+    int claimed = (g_boot_info.caps_present & (uint64_t)BOOT_CAP_AP_ENVELOPE) != 0;
+
+    const char *why = smp_ap_disabled_reason();
+
+    if (env)
+        TEST_ASSERT_EQ(vmm_get_physical((uintptr_t)AP_TRAMPOLINE_ADDR), 0ull,
+                       "kernel root has no identity leaf for the envelope page");
+    if (!claimed)
+        TEST_ASSERT_EQ(vmm_get_physical((uintptr_t)AP_TRAMPOLINE_ADDR), (uint64_t)AP_TRAMPOLINE_ADDR,
+                       "unclaimed envelope: the page stays mapped, it may be the firmware's");
+
+    /* Bringup is off when the loader refused, and also when the kernel could
+     * not prepare it (no frames for the bootstrap root): same end state. */
+    if (!claimed || !env) {
+        TEST_ASSERT_EQ((uint64_t)(uintptr_t)env, 0ull, "bringup off: no view published");
+        TEST_ASSERT_EQ((uint64_t)smp_ap_boot_root(), 0ull, "bringup off: no bootstrap root");
+        TEST_ASSERT_EQ((uint64_t)smp_cpu_count(), 1ull, "bringup off: the BSP runs alone");
+        if (acpi_get_cpu_count() > 1)
+            TEST_ASSERT(why != NULL, "bringup off: the reason is recorded");
+        return;
+    }
+    TEST_ASSERT_EQ((uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)mm_phys_to_hhdm(AP_TRAMPOLINE_ADDR),
+                   "envelope view is the direct-map alias of the trampoline page");
+    TEST_ASSERT_EQ(vmm_get_physical((uintptr_t)env), (uint64_t)AP_TRAMPOLINE_ADDR,
+                   "envelope alias translates to the trampoline frame");
+}
+
+/* The bootstrap root APs start on: below 4 GiB for the 32-bit CR3 load, the
+ * kernel root's upper half, and in the low half only the envelope's identity
+ * leaf. Walked through the direct map, entry by entry. */
+/* Present is the machine's enabled-CPU count on every path: AP bringup
+ * disabled, an AP that could not be prepared, an AP abandoned or parked. */
+static void test_present_is_discovery(void)
+{
+    uint32_t i, madt = 0;
+
+    for (i = 0; i < acpi_get_cpu_count() && madt < MAX_CPUS; i++) {
+        const struct cpu_info *ci = acpi_get_cpu_info(i);
+        if (ci && ci->enabled)
+            madt++;
+    }
+    TEST_ASSERT_EQ((uint64_t)smp_cpu_present_count(), (uint64_t)(madt ? madt : 1u),
+                   "present counts every enabled MADT CPU");
+    TEST_ASSERT(smp_cpu_count() <= smp_cpu_present_count(), "online never exceeds present");
+}
+
+static void test_boot_root_shape(void)
+{
+    uintptr_t root = smp_ap_boot_root();
+    uint64_t kroot, *pml4, *pdpt, *pd, *pt;
+    const uint64_t *kpml4;
+    uint32_t i, extra = 0u;
+
+    if (!root) {
+        TEST_SKIP("no AP bringup was attempted on this boot");
+        return;
+    }
+    __asm__ volatile("mov %%cr3, %0" : "=r"(kroot));
+    kroot &= PTE_ADDR_MASK;
+    TEST_ASSERT(root != (uintptr_t)kroot, "APs never start on the kernel root");
+    TEST_ASSERT((uint64_t)root + 4u * VMM_PAGE_SIZE <= 0x100000000ull, "bootstrap root lies below 4 GiB");
+    TEST_ASSERT_EQ((uint64_t)root & (VMM_PAGE_SIZE - 1u), 0ull, "bootstrap root is page aligned");
+    pml4 = (uint64_t *)mm_phys_to_hhdm(root);
+    kpml4 = (const uint64_t *)mm_phys_to_hhdm(kroot);
+    TEST_ASSERT_EQ(kpml4[511], pml4[511], "kernel image PML4 slot shared");
+    TEST_ASSERT_EQ(kpml4[(MM_HHDM_BASE >> 39) & 511u], pml4[(MM_HHDM_BASE >> 39) & 511u],
+                   "direct-map PML4 slot shared");
+    for (i = 1; i < 256; i++)
+        extra += pml4[i] != 0 ? 1u : 0u;
+    TEST_ASSERT_EQ(extra, 0u, "low half holds nothing but the envelope's slot");
+    TEST_ASSERT(pml4[0] & VMM_FLAG_PRESENT, "envelope PML4 slot present");
+    pdpt = (uint64_t *)mm_phys_to_hhdm(pml4[0] & PTE_ADDR_MASK);
+    TEST_ASSERT(pdpt[0] & VMM_FLAG_PRESENT, "envelope PDPT slot present");
+    TEST_ASSERT_EQ(pdpt[0] & VMM_FLAG_HUGE, 0ull, "envelope PDPT slot is a table");
+    pd = (uint64_t *)mm_phys_to_hhdm(pdpt[0] & PTE_ADDR_MASK);
+    TEST_ASSERT(pd[0] & VMM_FLAG_PRESENT, "envelope PD slot present");
+    TEST_ASSERT_EQ(pd[0] & VMM_FLAG_HUGE, 0ull, "envelope PD slot is a table");
+    extra = 0u;
+    for (i = 1; i < 512; i++)
+        extra += (pdpt[i] != 0 ? 1u : 0u) + (pd[i] != 0 ? 1u : 0u);
+    TEST_ASSERT_EQ(extra, 0u, "the envelope's PDPT and PD hold no other entry");
+    pt = (uint64_t *)mm_phys_to_hhdm(pd[0] & PTE_ADDR_MASK);
+    extra = 0u;
+    for (i = 0; i < 512; i++)
+        if (i != (AP_TRAMPOLINE_ADDR >> 12))
+            extra += pt[i] != 0 ? 1u : 0u;
+    TEST_ASSERT_EQ(extra, 0u, "the envelope page is the only low leaf");
+    TEST_ASSERT_EQ(pt[AP_TRAMPOLINE_ADDR >> 12] & PTE_ADDR_MASK, (uint64_t)AP_TRAMPOLINE_ADDR,
+                   "envelope leaf is the identity frame");
+    TEST_ASSERT(pt[AP_TRAMPOLINE_ADDR >> 12] & VMM_FLAG_WRITABLE, "envelope leaf is writable (records)");
+}
+
+/* Every online CPU's own readback, recorded before it signalled READY: GDT,
+ * IDT, TSS and its stack are high, and GS_BASE is its own per-CPU block. */
+static void test_cpu_tables_high(void)
+{
+    uint32_t c, seen = 0u;
+
+    for (c = 0; c < MAX_CPUS; c++) {
+        const struct cpu_table_readback *rb;
+
+        if (!smp_cpu_is_online(c))
+            continue;
+        rb = smp_cpu_recorded_readback(c);
+        TEST_ASSERT(rb != (const struct cpu_table_readback *)0, "online CPU has a recorded readback");
+        if (!rb)
+            continue;
+        TEST_ASSERT_EQ((uint64_t)(uintptr_t)smp_cpu_tables_fault(rb, c), 0ull,
+                       "readback is high and self-consistent");
+        TEST_ASSERT_EQ(rb->gs_base, (uint64_t)(uintptr_t)smp_get_cpu(c), "GS_BASE names its own block");
+        if (c != 0 && smp_ap_boot_root()) {
+            struct cpu_table_readback on_boot_root = *rb;
+            uint64_t kroot;
+
+            __asm__ volatile("mov %%cr3, %0" : "=r"(kroot));
+            TEST_ASSERT_EQ(rb->cr3, kroot & PTE_ADDR_MASK, "AP signalled READY on the kernel root");
+            on_boot_root.cr3 = (uint64_t)smp_ap_boot_root();
+            TEST_ASSERT(smp_cpu_tables_fault(&on_boot_root, c) != (const char *)0,
+                        "a readback still on the bootstrap root is refused");
+        }
+        seen++;
+    }
+    TEST_ASSERT_EQ(seen, smp_cpu_count(), "every online CPU recorded a readback");
+}
+
+/* gdt_ist_guard_reason names an IST guard only for a fault at that stack's
+ * own guard page with RSP inside the stack's run; the guard is found by its
+ * registration, walking down from the published top. */
+static void test_ist_guard_reason(void)
+{
+    uint64_t top = gdt_get_cpu_ist(0, 1);
+    uint64_t guard = 0, p;
+    unsigned k;
+
+    if (!top) { TEST_SKIP("BSP has no IST1 published"); return; }
+    for (k = 1, p = top - VMM_PAGE_SIZE; k <= 8u; k++, p -= VMM_PAGE_SIZE)
+        if (vmm_guard_page_label((uintptr_t)p)) { guard = p; break; }
+    TEST_ASSERT(guard != 0, "IST1 has a registered guard below its top");
+    if (!guard)
+        return;
+    TEST_ASSERT(guard >= MM_HHDM_BASE, "IST1 guard is a direct-map address");
+    TEST_ASSERT(gdt_ist_guard_reason((uintptr_t)guard, (uintptr_t)guard + 8u) != (const char *)0,
+                "fault at the guard with RSP in the run is named");
+    TEST_ASSERT_EQ((uint64_t)(uintptr_t)gdt_ist_guard_reason((uintptr_t)guard, (uintptr_t)top), 0ull,
+                   "RSP at the top is outside the run");
+    TEST_ASSERT_EQ((uint64_t)(uintptr_t)gdt_ist_guard_reason((uintptr_t)guard + VMM_PAGE_SIZE,
+                                                           (uintptr_t)guard + 8u), 0ull,
+                   "a fault above the guard is not a guard hit");
+    TEST_ASSERT_EQ((uint64_t)(uintptr_t)gdt_ist_guard_reason((uintptr_t)guard, 0), 0ull,
+                   "an RSP outside every IST run is not corroboration");
+}
+
 void test_register_ap_bringup(void)
 {
+    test_suite_register_cat("ap_bringup: envelope via direct map", test_envelope_view, TEST_CAT_X86);
+    test_suite_register_cat("ap_bringup: bootstrap root shape", test_boot_root_shape, TEST_CAT_X86);
+    test_suite_register_cat("ap_bringup: present is the discovery count", test_present_is_discovery, TEST_CAT_X86);
+    test_suite_register_cat("ap_bringup: tables high on every CPU", test_cpu_tables_high, TEST_CAT_X86);
+    test_suite_register_cat("ap_bringup: IST guard reason", test_ist_guard_reason, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: record revoke race", test_rec_revoke_race, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: duplicate APIC identity", test_rec_apic_in_use, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: prepare reserves identity", test_rec_prepare_reserves_identity,

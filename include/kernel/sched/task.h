@@ -331,7 +331,7 @@ struct thread {
     uint32_t    id;             /* thread ID (unique within parent task) */
     uint32_t    state;          /* THREAD_RUNNING, THREAD_READY, etc. */
     uint64_t    rsp;            /* saved stack pointer (interrupt frame) */
-    uint8_t    *stack_base;     /* base of thread stack (for kfree) */
+    uint8_t    *stack_base;     /* lowest usable byte of a kstack_alloc run (direct-map VA, guard below) */
     uint32_t    stack_size;     /* allocated stack size in bytes */
     uint32_t    parent_task;    /* index into tasks[] (owning task) */
     int32_t     exit_status;    /* exit status (set on THREAD_DEAD) */
@@ -350,8 +350,8 @@ struct thread {
     uint32_t    base_priority;  /* original priority before any boost */
     /* --- Per-thread kernel stack (for TSS.rsp0 on ring-3 threads) --- */
     uint64_t    kernel_rsp;     /* top of this thread's kernel stack; 0 = kernel thread (no rsp0 switch) */
-    uint8_t    *kernel_stack_base;  /* PMM-allocated base (for pmm_free_frame at join); NULL for kmalloc'd stacks */
-    uint32_t    kernel_stack_pages; /* number of PMM pages; 0 = stack is kmalloc'd (use kfree on stack_base) */
+    uint8_t    *kernel_stack_base;  /* ring-3 thread's kstack_alloc run (lowest usable byte); NULL = none */
+    uint32_t    kernel_stack_pages; /* usable pages of that run; 0 = no separate kernel stack */
     /* --- Per-thread user stack (for ring-3 threads created by uthread_create) --- */
     uintptr_t   user_stack_va;  /* user-space VA of this thread's stack; 0 = kernel thread */
     uint32_t    user_stack_pages; /* number of PMM pages mapped for user stack; 0 = none */
@@ -509,7 +509,7 @@ struct task {
     uint32_t    pid;            /* process ID */
     uint32_t    state;          /* TASK_RUNNING, TASK_READY, etc. */
     uint64_t    rsp;            /* saved stack pointer (interrupt frame) */
-    uint8_t    *stack_base;     /* base of kernel stack (for kfree) */
+    uint8_t    *stack_base;     /* kernel stack: lowest usable byte of a kstack_alloc run */
     /* Superseded exec kernel stack awaiting reclamation.
      *
      * task_exec() cannot free the stack it replaces: its own caller

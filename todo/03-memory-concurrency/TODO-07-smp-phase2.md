@@ -90,16 +90,18 @@ After `vmm_unmap()` or `mprotect()` modifies a PTE in a shared address space, al
 > [!IMPORTANT]
 > The atomic ack counter must be stack-allocated or a per-CPU slot -- never a global. A global `tlb_ack_counter` races when two CPUs initiate shootdowns simultaneously. Use a `tlb_shootdown_work_t` struct passed to the IPI handler via a per-CPU pending pointer.
 
-- [ ] Define `tlb_shootdown_work_t { uintptr_t vaddr; size_t len; atomic_int pending; }`
-- [ ] `tlb_shootdown(cpu_mask, vaddr, len)` -- populate work struct, `atomic_store(&pending, popcount(cpu_mask))`, send `IPI_TLB_FLUSH` to each CPU in mask, spin on `atomic_load(&pending) > 0`
-- [ ] IPI handler `ipi_tlb_flush_handler()`: read pending work ptr, loop `invlpg(vaddr)` for range, `atomic_fetch_sub(&pending, 1)`, return
+- [x] Per-round shootdown state, no global ack counter: a generation per CPU (`s_tlb_req`/`s_tlb_ack`) under a round lock; built in `02-kernel-core/TODO-33` section 4 (`src/kernel/mm/tlb.c`, `todo/answers.md` Q128)
+- [x] `tlb_shootdown(va, pages)`: one IPI round to every other online CPU, waits for each acknowledgement, bounded by `TLB_SHOOTDOWN_TIMEOUT_MS`
+  - A caller-supplied CPU mask (only CPUs running this address space) is still open: today every online CPU is flushed
+- [x] IPI handler `tlb_shootdown_service()`: flushes the range (whole TLB past 32 pages) and acknowledges its generation
 - [ ] Hook `tlb_shootdown()` into `vmm_unmap()`, `vmm_mprotect()`, and the RO path `vmm_set_ro()`/`vmm_protect_range()` (W^X + SSDT write-protect TODO-12 §27) after the PTE store, so RO transitions are coherent across all CPUs, not BSP-local.
 - [ ] Also hook `tlb_shootdown()` into swap eviction (`vmm_cas_active_pte_sw`) before the frame is read or freed -> XREF: `03-memory-concurrency/TODO-04` section 1
 - [ ] Also hook `tlb_shootdown()` into `vmm_unmap_user_page()` so live per-process shrink/free is cross-CPU coherent (consumer: `02-kernel-core/TODO-21 §3` brk/sbrk shrink defers here)
-- [ ] Also hook `tlb_shootdown()` into `vmm_install_guard_page()`/`vmm_uninstall_guard_page()` -- guards install at RUNTIME, so a stale remote translation can overrun a guard silently (consumer: `02-kernel-core/TODO-21 §19`)
+- [x] `vmm_install_guard_page()` and `vmm_install_stack_guard()` shoot the page down before reporting the guard; a failed round withdraws it (built in `02-kernel-core/TODO-33` section 4)
+  - Uninstall needs no round: it makes a page present, and a not-present entry is never cached
 - [ ] Also cover the per-process protect path once `02-kernel-core/TODO-20` §2 adds it (item: "Prereq: SMP TLB shootdown for the RMW protect path"): it changes PTEs in a process CR3 that may be live on another CPU.
-- [ ] Single-CPU fast path: if `cpu_mask` has only the local CPU bit set, just `invlpg(vaddr)` without IPI overhead
-- [ ] Boot log: `[SMP] TLB shootdown IPI registered (vector 0xFE)` (`VECTOR_IPI_TLB_SHOOTDOWN` is reserved at `0xFE` in `include/kernel/vectors.h`)
+- [x] Single-CPU fast path: with one CPU online the local flush is the whole round, no IPI
+- [x] Boot log: `[SMP] TLB shootdown IPI registered (vector 0xFE)` (`VECTOR_IPI_TLB_SHOOTDOWN` is reserved at `0xFE` in `include/kernel/vectors.h`)
 - [ ] `smp_call_function(cpu, fn, arg)` cross-CPU synchronous call (same IPI+ack pattern): first consumer is BSP delegation of timer-resolution transitions (`timer_set_tick_hz` refuses AP callers today; `KeSetTimerResolution` rolls back AP-side requests -- `src/kernel/time/timer_resolution.c`, filed from `01-boot-platform/TODO-11` §6 review)
   - Second consumer: runtime PAT re-broadcast + divergent-AP MTRR reprogram (SDM 11.11.8) is parked on this call -> XREF: `01-boot-platform/TODO-09 §8` (item: "PARKED (needs SMP IPI rendezvous): runtime PAT re-broadcast + divergent-AP MTRR reprogram"). §8 ships a warn-only audit until an all-CPU rendezvous exists; a fire-and-forget IPI is NOT sufficient.
 - [ ] `irq_send_ipi(cpu, vector)` arch-neutral wrapper over `lapic_send_ipi()` in `src/kernel/irq.c`; retrofit direct callers so neutral code drops `kernel/drivers/lapic.h` (filed from `01-boot-platform/TODO-11` §10)

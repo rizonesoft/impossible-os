@@ -302,6 +302,9 @@ Mirror of §12 applied to tasks (processes): the current `tasks[TASK_MAX]` stora
   - `02-kernel-core/TODO-12` s7 waits on this: its `env_copy()` pre-publish wiring needs the reserved, unpublished slot.
 - [ ] Replace the `num_tasks < TASK_MAX` creation gate with resource-driven admission: fail with `STATUS_INSUFFICIENT_RESOURCES` or quota-specific errors when kernel stack pages, PEB/TEB pages, or process quota cannot be reserved. Remove fixed-constant exhaustion as the primary failure mode.
 - [ ] Update `u_run_one()` in [`src/kernel/test/test_usermode.c`](../../src/kernel/test/test_usermode.c) path (the user-mode launcher) and other sequential-create consumers (cmd.exe launch in [`boot_desktop.c`](../../src/kernel/main/boot_desktop.c)) to tolerate sparse PIDs -- today they store the returned pid but never compare against a prior pid, so this should be a no-op; confirm with a code-truth pass.
+- [ ] A parent in `task_waitpid` wakes when its child returns from its entry, as it does for `task_exit`
+  - `task_wrapper` (`src/kernel/sched/task.c`) marks the task dead but skips the SIGCHLD and parent wake that `task_exit_impl` does, so the parent sleeps forever (seen 2026-12-09 by a TODO-33 section 4 test, then removed).
+  - Share one parent-notify step between both death paths; the regression test creates a returning task and reaps it with `task_waitpid`, which needs the slot reuse above (today one extra kernel-suite task exhausts `TASK_MAX` for the user-mode suite).
 - [ ] Add regression tests under TEST_CAT_SCHED: create + cleanup cycles beyond the old `TASK_MAX`, sparse PID reuse, repeated task-slot reuse, quota exhaustion, and cleanup correctness. Prior dead slots must be reclaimed; the `N+1`-th task creation on a TASK_MAX-sized table must succeed after N tasks exited.
 - [ ] Commit: `"sched: dynamic task table and reusable PID slot allocation"`
 

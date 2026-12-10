@@ -632,9 +632,9 @@ static int ki_seh_in_range(uint64_t p, uint64_t lo, uint64_t hi)
 /* Does `addr` fall within one of THIS thread's kernel-mode stacks? A kernel
  * thread executes on stack_base..+stack_size (kernel_rsp == 0); a ring-3 thread
  * that trapped into the kernel executes on the per-thread kernel stack
- * (kernel_stack_base..kernel_rsp, kernel_rsp being the TOP). Best-effort: a
- * kmalloc'd kernel stack has no kernel_stack_base and is only covered by the
- * primary window, which is acceptable -- a miss declines (safe), never corrupts. */
+ * (kernel_stack_base..kernel_rsp, kernel_rsp being the TOP). A thread with no
+ * separate kernel stack has no kernel_stack_base and is covered by the primary
+ * window alone; a miss declines (safe), never corrupts. */
 static int ki_seh_addr_on_kstack(const struct thread *t, uint64_t addr)
 {
     uint64_t base = (uint64_t)(uintptr_t)t->stack_base;

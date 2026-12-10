@@ -1392,6 +1392,21 @@ static volatile UINT64 g_manifest_pcr_bound_cookie;
 #define FW_ALIAS_COOKIE  0x4657414C49415331ull   /* "FWALIAS1" */
 static volatile UINT64 g_fw_alias_cookie;
 
+/* Set by bl_ap_envelope_claim() once the AP trampoline page (BL_AP_ENVELOPE_
+ * BASE, the kernel's AP_TRAMPOLINE_ADDR) is claimed with AllocateAddress; the
+ * direct map then keeps a leaf for it and the capability block reports
+ * BOOT_CAP_AP_ENVELOPE. Same wide volatile cookie shape, for the same .bss
+ * reason. */
+#define AP_ENVELOPE_COOKIE  0x4150454E56454C31ull   /* "APENVEL1" */
+#define BL_AP_ENVELOPE_BASE 0x8000ULL               /* smp.h AP_TRAMPOLINE_ADDR */
+static volatile UINT64 g_ap_envelope_cookie;
+/* ap_envelope_test=1 in boot.conf: the page is taken as boot-services data
+ * before the claim, so the claim takes its real refusal branch and the kernel
+ * boots on the BSP alone (the matrix's envelope-taken leg). Wide volatile
+ * cookie, reset at efi_main entry like the others. */
+#define AP_ENVELOPE_TEST_ARMED 0x54454E56u   /* 'VNET' */
+static volatile UINT32 g_ap_envelope_test_cookie;
+
 static void bl_native_preflight(void);
 static void bl_pt_map_forget(void);
 
@@ -1408,6 +1423,8 @@ static void boot_early_reset_all(void)
     boot_fatal_statics_reset();
     g_manifest_pcr_bound_cookie = 0;
     g_fw_alias_cookie = 0;
+    g_ap_envelope_cookie = 0;
+    g_ap_envelope_test_cookie = 0;
     g_ebs_fail_test_cookie = 0;
     g_alloc_fail_test_cookie = 0;
     g_fbpt_basic_rec = 0;
@@ -4111,6 +4128,9 @@ static void parse_conf_kv(struct boot_config *cfg,
     }
     else if (ascii_streq(key, "alloc_fail_test")) {
         g_alloc_fail_test_cookie = ascii_atoi(val) == 1 ? ALLOC_FAIL_TEST_ARMED : 0u;
+    }
+    else if (ascii_streq(key, "ap_envelope_test")) {
+        g_ap_envelope_test_cookie = ascii_atoi(val) == 1 ? AP_ENVELOPE_TEST_ARMED : 0u;
     }
     else if (ascii_streq(key, "ebs_fail_test")) {
         UINT32 v = (UINT32)ascii_atoi(val);
@@ -14518,6 +14538,15 @@ static int bl_hhdm_collect_usable(int include_arena)
         s_hhdm_iv[s_hhdm_iv_n].end  = g_kstack_base + BL_KSTACK_SIZE;
         s_hhdm_iv_n++;
     }
+    /* The AP trampoline page, once claimed: the kernel reaches it only through
+     * the direct map (higher-half startup), so it needs a leaf whatever the
+     * capped memory map kept of its LoaderData descriptor. */
+    if (include_arena && g_ap_envelope_cookie == AP_ENVELOPE_COOKIE) {
+        if (s_hhdm_iv_n >= BL_HHDM_MAX_IV) return -1;
+        s_hhdm_iv[s_hhdm_iv_n].base = BL_AP_ENVELOPE_BASE;
+        s_hhdm_iv[s_hhdm_iv_n].end  = BL_AP_ENVELOPE_BASE + BL_PAGE_4K;
+        s_hhdm_iv_n++;
+    }
     if (include_arena && g_hhdm_arena_pages) {
         UINT64 abase = g_hhdm_arena_base;
         UINT64 aend  = g_hhdm_arena_base + g_hhdm_arena_pages * BL_PAGE_4K;
@@ -14663,7 +14692,7 @@ static UINT64 bl_hhdm_worstcase_pages(EFI_MEMORY_DESCRIPTOR *raw,
      * entries, so it can express at most 2 partial edge buckets per entry (plus
      * the retained-PT + arena splices); bound PT by that maximum so a refreshed
      * fragmented fill can never exceed the reserved arena. */
-    pt = 2ULL * ((UINT64)BOOT_MMAP_MAX_ENTRIES + 3) + env_buckets + 8;   /* +3: PT, stack, arena splices */
+    pt = 2ULL * ((UINT64)BOOT_MMAP_MAX_ENTRIES + 4) + env_buckets + 8;   /* +4: PT, stack, AP envelope, arena splices */
     return 1 + pdpt + pd + pt + bl_kimage_table_pages() + 16;   /* the probe frame; +16 slack */
 }
 
@@ -15258,6 +15287,34 @@ static EFI_STATUS bl_alloc_low(UINT64 len, EFI_MEMORY_TYPE type, EFI_PHYSICAL_AD
         serial_early_print("[FAIL] Low memory: no run outside the low 1 MiB, the kernel image "
                            "and the user page-table window\n");
     return st;
+}
+
+/* PRE-EBS: claim the page the kernel copies its AP trampoline into (the SIPI
+ * vector page) with AllocateAddress, so nothing the firmware still owns is
+ * overwritten and the direct map keeps a leaf for it. Refused means some
+ * firmware owns a page there: the cookie stays clear, the capability block
+ * reports BOOT_CAP_AP_ENVELOPE degraded, and the kernel never touches the page
+ * and boots on the BSP alone. Logged either way. */
+static void bl_ap_envelope_claim(void)
+{
+    EFI_PHYSICAL_ADDRESS at = (EFI_PHYSICAL_ADDRESS)BL_AP_ENVELOPE_BASE;
+    EFI_STATUS st;
+
+    g_ap_envelope_cookie = 0;
+    if (g_ap_envelope_test_cookie == AP_ENVELOPE_TEST_ARMED) {
+        EFI_PHYSICAL_ADDRESS occ = (EFI_PHYSICAL_ADDRESS)BL_AP_ENVELOPE_BASE;
+        st = gBS->AllocatePages(AllocateAddress, EfiBootServicesData, 1, &occ);
+        serial_early_print(EFI_ERROR(st)
+            ? "[BOOT] ap_envelope_test: 0x8000 already owned by the firmware\n"
+            : "[BOOT] ap_envelope_test: 0x8000 taken before the claim\n");
+    }
+    st = gBS->AllocatePages(AllocateAddress, EfiLoaderData, 1, &at);
+    if (EFI_ERROR(st) || at != (EFI_PHYSICAL_ADDRESS)BL_AP_ENVELOPE_BASE) {
+        serial_early_print("[BOOT] AP envelope 0x8000: claim refused -- the kernel will run on the BSP alone\n");
+        return;
+    }
+    g_ap_envelope_cookie = AP_ENVELOPE_COOKIE;
+    serial_early_print("[BOOT] AP envelope 0x8000: claimed\n");
 }
 
 static void bl_kstack_reserve(void)
@@ -22237,6 +22294,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
      * loop below already handles. */
     bl_kstack_reserve();
 
+    /* The AP trampoline page (higher-half startup): claimed, or the kernel
+     * boots on the BSP alone. Same pre-EBS window. */
+    bl_ap_envelope_claim();
+
     /* The kernel handoff page and the five-level paging check, in the same
      * pre-EBS window and with the same map_key consequence. */
     bl_handoff_reserve();
@@ -22539,6 +22600,12 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
             present  |= BOOT_CAP_FW_ALIAS;
         else
             degraded |= BOOT_CAP_FW_ALIAS;
+
+        /* AP trampoline page claimed and kept in the direct map. */
+        if (g_ap_envelope_cookie == AP_ENVELOPE_COOKIE)
+            present  |= BOOT_CAP_AP_ENVELOPE;
+        else
+            degraded |= BOOT_CAP_AP_ENVELOPE;
 
         g_boot_info_ptr->caps_required = 0ull;
         g_boot_info_ptr->caps_present  = present;

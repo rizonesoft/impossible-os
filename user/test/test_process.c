@@ -106,6 +106,9 @@ typedef struct {
     unsigned short *Buffer;
 } tp_unicode_string;
 
+/* Set before a fork, changed by the child: see sub-test 1. */
+static volatile int tp_fork_sentinel;
+
 static unsigned long long tp_nt3(unsigned long long svc, unsigned long long a1,
                                  unsigned long long a2, unsigned long long a3)
 {
@@ -145,13 +148,18 @@ int main(void)
      * function -- the child's stack frame for main() is not
      * revisited). Parent waitpid drains the child and recovers its
      * exit status. */
+    tp_fork_sentinel = 0x5A17;
     long pid1 = sys_fork();
     UTEST_ASSERT(pid1 >= 0,
                  "sys_fork returns >= 0 (either parent's child PID or child's 0)");
 
     if (pid1 == 0) {
-        /* Child path -- exit immediately with a recognisable code. */
-        sys_exit(42);
+        /* Child path: its globals are a private copy of the parent's as they
+         * were at the fork, so it sees the parent's value and its own write
+         * stays its own. Exit with a recognisable code. */
+        int saw = tp_fork_sentinel == 0x5A17;
+        tp_fork_sentinel = 0x0BAD;
+        sys_exit(saw ? 42 : 43);
         /* sys_exit never returns; for paranoia, spin if it ever did. */
         for (;;) sys_yield();
     }
@@ -161,6 +169,8 @@ int main(void)
     long wait1 = sys_waitpid((int)pid1);
     UTEST_ASSERT(wait1 == 42,
                  "sys_waitpid recovers child's sys_exit(42) status");
+    UTEST_ASSERT(tp_fork_sentinel == 0x5A17,
+                 "a fork child's write to a global leaves the parent's copy alone");
 
     /* ---- Sub-test 2: fork + exec(hello.exe) ----------------------- *
      * hello.exe's main returns 42 (see user/hello.c); the ELF crt0

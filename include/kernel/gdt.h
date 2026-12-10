@@ -125,11 +125,21 @@ uint16_t gdt_install_ap_tss(uint32_t cpu, uint64_t rsp0);
  * descriptor, and return the IST runs to the PMM (or quarantine them, as
  * ist_try_alloc does). BSP only. A no-op for CPU 0, an out-of-range CPU, or a
  * CPU with no published TSS. Never call it for a CPU that may have run ltr. */
-void gdt_release_ap_tss(uint32_t cpu);
+/* Returns 0, or -1 when an IST stack's guard could not be restored (its
+ * frames stay reserved; the mm layer logs which). */
+int gdt_release_ap_tss(uint32_t cpu);
 
 /* IST stack top `index` (1-based, as gdt_get_ist) of CPU `cpu`'s TSS, or 0 for
  * a CPU with no TSS or an out-of-range index. Read-only, lock-free. */
 uint64_t gdt_get_cpu_ist(uint32_t cpu, unsigned index);
+
+/* 1 when every IST stack of `cpu` has its guard page registered and unmapped. */
+int gdt_cpu_ists_guarded(uint32_t cpu);
+
+/* Label of the IST stack (#DF, NMI or MCE, any CPU) whose guard page is
+ * `cr2_page` and whose run [guard, top) holds `rsp`, or NULL. Lock-free: safe
+ * on the double-fault path. */
+const char *gdt_ist_guard_reason(uintptr_t cr2_page, uintptr_t rsp);
 
 /* --- BSP ring-0 entry stack (bare-metal hardening: BSP entry-stack guard) -------------------------
  *

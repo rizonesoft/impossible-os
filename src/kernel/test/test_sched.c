@@ -8,6 +8,9 @@
 #include "kernel/test/test.h"
 #include "kernel/test/race_barrier.h"
 #include "kernel/sched/task.h"
+#include "kernel/mm/kstack.h"     /* kstack_alloc (exec stack reclaim) */
+#include "kernel/mm/memmap.h"     /* MM_HHDM_BASE / MM_HHDM_END (high stacks) */
+#include "kernel/mm/vmm.h"         /* vmm_guard_page_label */
 #include "kernel/idt.h"           /* struct interrupt_frame (exec frame handoff) */
 #include "libc/string.h"          /* memset -- zero a local frame fixture */
 #include "kernel/nt/filetime.h"   /* NS_PER_FILETIME_TICK, FILETIME_* (accounting math) */
@@ -20,7 +23,9 @@
 #include "kernel/sched/ktimer.h"
 #include "kernel/sched/kinterrupt.h"
 #include "kernel/sched/apc.h"
-#include "kernel/mm/pmm.h"        /* pmm_get_free_frames -- exec stack reclaim */
+#include "kernel/mm/pmm.h"
+#include "kernel/mm/tlb.h"
+#include "kernel/mm/user_range.h"        /* pmm_get_free_frames -- exec stack reclaim */
 #include "kernel/mm/heap.h"       /* kmalloc -- exec staging-token release shape */
 #include "kernel/mm/vmm.h"        /* vmm_install/uninstall_guard_page */
 #include "kernel/irq.h"
@@ -36,21 +41,161 @@
 /* Shared flag set by test thread to prove it ran */
 static volatile int g_thread_ran = 0;
 
+static volatile uint64_t g_thread_rsp;
+
+static inline uint64_t test_read_rsp(void)
+{
+    uint64_t r;
+    __asm__ volatile("mov %%rsp, %0" : "=r"(r));
+    return r;
+}
+
+static int test_rsp_is_direct_map(uint64_t rsp)
+{
+    return rsp >= MM_HHDM_BASE && rsp < MM_HHDM_END;
+}
+
 /* Simple thread entry function */
 static void test_thread_entry(void *arg)
 {
     (void)arg;
+    g_thread_rsp = test_read_rsp();
     g_thread_ran = 1;
 }
 
-/* Test: create a thread and verify it was registered */
+/* Test: create a thread, verify it ran, and that it ran on a guarded
+ * direct-map stack (kstack_alloc), never a heap or identity address. */
 static void test_sched_create_thread(void)
 {
     g_thread_ran = 0;
+    g_thread_rsp = 0;
     int tid = kthread_create(test_thread_entry, NULL, 0);
     TEST_ASSERT(tid >= 0, "thread_create returns valid TID");
-    if (tid >= 0)
+    if (tid >= 0) {
         thread_join((uint32_t)tid);
+        TEST_ASSERT_EQ(g_thread_ran, 1, "thread ran");
+        TEST_ASSERT(test_rsp_is_direct_map(g_thread_rsp), "kernel thread ran on a direct-map stack");
+    }
+}
+
+/* task_create's stack is a kstack_alloc run: a direct-map address with a
+ * labelled guard directly below, and the task's saved frame lies on it. Checked
+ * on the kworker and DPC tasks boot already made through task_create, so the
+ * test spends no task slot (slots are never reused yet). */
+extern int task_test_fork_image_copy(uintptr_t *frames, uintptr_t src_root, uintptr_t va,
+                                     uint32_t pages);
+extern int task_test_fork_image_map(uintptr_t *frames, uintptr_t src_root, uintptr_t dst_root,
+                                    uintptr_t va, uint32_t pages);
+extern void task_test_fork_image_free(uintptr_t *frames, uint32_t pages);
+extern int task_test_exec_displace_one(void);
+
+/* Fork's image copy: the child gets a frame of its own, with the parent's
+ * content and protection, for each page ring 3 reaches in the parent's root,
+ * and nothing for a page it does not (the child must not read what its parent
+ * could not). Parent: page 0 writable, page 1 read-only no-execute, page 2
+ * untouched (supervisor identity), all in the image window. */
+static void test_fork_image_pages(void)
+{
+    enum { PAGES = 3 };
+    uint64_t free0 = pmm_get_free_frames();
+    uintptr_t parent = vmm_create_user_pml4(), child = vmm_create_user_pml4();
+    uintptr_t src[2] = { pmm_alloc_frame(), pmm_alloc_frame() };
+    uintptr_t frames[PAGES], leaf;
+    uint64_t prot;
+    uint32_t i, j, bad = 0;
+
+    if (!parent || !child || !src[0] || !src[1]) {
+        if (parent) vmm_destroy_user_pml4(parent);
+        if (child) vmm_destroy_user_pml4(child);
+        for (i = 0; i < 2; i++)
+            if (src[i]) pmm_free_frame(src[i]);
+        TEST_SKIP("allocation failed");
+        return;
+    }
+    for (i = 0; i < 2; i++)
+        for (j = 0; j < 4096; j++)
+            ((uint8_t *)mm_phys_to_hhdm(src[i]))[j] = (uint8_t)(j * 7u + 3u + i);
+    TEST_ASSERT_EQ(vmm_remap_user_page(parent, USER_ELF_BASE, src[0], VMM_FLAG_WRITABLE, NULL), 0,
+                   "parent page 0 mapped");
+    TEST_ASSERT_EQ(vmm_remap_user_page(parent, USER_ELF_BASE + 4096u, src[1], VMM_FLAG_NX, NULL), 0,
+                   "parent page 1 mapped");
+
+    /* A page whose frame the direct map does not cover (memory the firmware
+     * map never listed) fails the copy cleanly instead of faulting. */
+    {
+        uintptr_t beyond = (uintptr_t)(1ull << 40);   /* 1 TiB: inside the HHDM window, no RAM */
+        uint64_t before = pmm_get_free_frames();
+
+        TEST_ASSERT_EQ(vmm_hhdm_maps(beyond, 4096u), 0, "no direct-map leaf at 1 TiB");
+        TEST_ASSERT_EQ(vmm_remap_user_page(parent, USER_ELF_BASE + 4096u, beyond, 0, NULL), 0, "unlisted frame");
+        TEST_ASSERT_EQ(task_test_fork_image_copy(frames, parent, USER_ELF_BASE, PAGES), -1, "copy refused");
+        TEST_ASSERT_EQ(pmm_get_free_frames(), before, "refused copy gives its frames back");
+        TEST_ASSERT_EQ(vmm_remap_user_page(parent, USER_ELF_BASE + 4096u, src[1], VMM_FLAG_NX, NULL), 0,
+                       "parent page 1 restored");
+    }
+
+    TEST_ASSERT_EQ(task_test_fork_image_copy(frames, parent, USER_ELF_BASE, PAGES), 0, "image copied");
+    TEST_ASSERT_EQ((uint64_t)frames[2], 0ull, "no frame for a page the parent cannot reach");
+    for (i = 0; i < 2; i++) {
+        const uint8_t *f = (const uint8_t *)mm_phys_to_hhdm(frames[i]);
+        TEST_ASSERT((frames[i] & 0xFFFu) == 0 && frames[i] != src[i], "a whole frame of the child's own");
+        for (j = 0; j < 4096; j++)
+            bad += f[j] != (uint8_t)(j * 7u + 3u + i) ? 1u : 0u;
+    }
+    TEST_ASSERT_EQ(bad, 0u, "each frame holds its page of the parent");
+
+    TEST_ASSERT_EQ(task_test_fork_image_map(frames, parent, child, USER_ELF_BASE, PAGES), 0, "image mapped");
+    TEST_ASSERT(!frames[0] && !frames[1], "the child's root took the frames");
+    TEST_ASSERT_EQ(vmm_user_leaf(child, USER_ELF_BASE, &leaf, &prot), 1, "child reaches page 0");
+    TEST_ASSERT_EQ(prot, (uint64_t)VMM_FLAG_WRITABLE, "page 0 stays writable");
+    TEST_ASSERT_EQ(vmm_user_leaf(child, USER_ELF_BASE + 4096u, &leaf, &prot), 1, "child reaches page 1");
+    TEST_ASSERT_EQ(prot, (uint64_t)VMM_FLAG_NX, "page 1 stays read-only and no-execute");
+    TEST_ASSERT_EQ(vmm_user_leaf(child, USER_ELF_BASE + 8192u, &leaf, &prot), 0,
+                   "child cannot reach what its parent cannot");
+
+    vmm_destroy_user_pml4(child);
+    vmm_destroy_user_pml4(parent);
+    TEST_ASSERT_EQ(pmm_get_free_frames(), free0, "both roots give every frame back");
+}
+
+/* Frames an exec displaces are held while their shootdown is unacknowledged
+ * and come back with the next acknowledged one. */
+static void test_exec_displaced_frames(void)
+{
+    uint64_t free0 = pmm_get_free_frames();
+
+    tlb_test_fail_next();
+    if (task_test_exec_displace_one() != 0) {
+        TEST_SKIP("no memory");
+        return;
+    }
+    TEST_ASSERT_EQ(pmm_get_free_frames(), free0 - 1u, "missed round: the frame is held");
+    TEST_ASSERT_EQ(task_test_exec_displace_one(), 0, "second exec releases its own");
+    TEST_ASSERT_EQ(pmm_get_free_frames(), free0, "acknowledged round returns both frames");
+}
+
+static void test_task_create_high_stack(void)
+{
+    uint32_t pid;
+    int checked = 0;
+
+    for (pid = 1; pid < TASK_MAX; pid++) {
+        struct task *t = task_get_by_pid(pid);
+        uintptr_t base;
+
+        if (!t || !t->name || t->state == TASK_DEAD || !t->stack_base)
+            continue;
+        if (strcmp(t->name, "kworker") != 0 && strcmp(t->name, "dpc_thread") != 0)
+            continue;
+        base = (uintptr_t)t->stack_base;
+        TEST_ASSERT(kstack_is_direct_map(base), "task_create stack is a direct-map address");
+        TEST_ASSERT(vmm_guard_page_label(base - KSTACK_PAGE_SIZE) != (const char *)0,
+                    "guard page below the task_create stack is registered");
+        TEST_ASSERT(t->rsp >= base && t->rsp < base + TASK_STACK_SIZE,
+                    "saved frame lies on the task's own stack");
+        checked++;
+    }
+    TEST_ASSERT(checked >= 1, "boot created at least one task through task_create");
 }
 
 /* Test: exec_pending field exists and is 0 for the current task (not exec'd) */
@@ -209,28 +354,33 @@ static void test_exec_stack_pointers_never_alias(void)
  * no task, no boot infrastructure, and no state survives the test. */
 static void test_exec_kernel_stack_reclaim_leak_free(void)
 {
-    uint32_t pages = (TASK_STACK_SIZE / 4096u) + 1u;   /* +1 = guard page */
+    uint32_t pages = TASK_STACK_SIZE / 4096u;   /* usable; kstack adds the guard */
     uint64_t before, after;
-    uintptr_t base;
+    uintptr_t lo;
 
-    before = pmm_get_free_frames();
-
-    base = pmm_alloc_contiguous(pages);
-    if (!base) {
-        TEST_SKIP("pmm_alloc_contiguous for a task-stack-sized block failed");
+    /* Warm-up cycle: the first guard in a direct-map region splits its huge
+     * page, and the page-table frame that split takes is kept by design (the
+     * split is never undone). Measure only a cycle that reuses the split. */
+    lo = kstack_alloc(pages, "GUARD: test exec stack reclaim");
+    if (!lo) {
+        TEST_SKIP("kstack_alloc for a task-stack-sized block failed");
         return;
     }
-    TEST_ASSERT_EQ(pmm_get_free_frames(), before - pages,
+    task_test_free_kernel_stack((uint8_t *)lo);
+
+    before = pmm_get_free_frames();
+    lo = kstack_alloc(pages, "GUARD: test exec stack reclaim");
+    if (!lo) {
+        TEST_SKIP("kstack_alloc for a task-stack-sized block failed");
+        return;
+    }
+    TEST_ASSERT_EQ(pmm_get_free_frames(), before - (pages + 1u),
                    "allocating a task kernel stack consumes stack+guard frames");
 
-    vmm_install_guard_page(base, "GUARD: test exec stack reclaim");
-
     /* Hand it to the PRODUCTION helper, exactly as task_exec and task_cleanup
-     * do -- stack_base is guard_base + 4096, and the helper is responsible for
-     * uninstalling the guard and returning stack+guard frames. Calling the
-     * real function is the point: a test that re-implemented the arithmetic
-     * would stay green while the helper drifted. */
-    task_test_free_kernel_stack((uint8_t *)(base + 4096u));
+     * do. Calling the real function is the point: a test that re-implemented
+     * the arithmetic would stay green while the helper drifted. */
+    task_test_free_kernel_stack((uint8_t *)lo);
 
     after = pmm_get_free_frames();
     TEST_ASSERT_EQ(after, before,
@@ -2648,6 +2798,12 @@ void test_register_sched(void)
     test_suite_register_cat("Sched: exec kernel-stack reclaim is leak-free",
                             test_exec_kernel_stack_reclaim_leak_free,
                             TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: task_create stacks are guarded and high",
+                            test_task_create_high_stack, TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: fork copies the pages its parent reaches",
+                            test_fork_image_pages, TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: exec-displaced frames wait for an acknowledged flush",
+                            test_exec_displaced_frames, TEST_CAT_SCHED);
     test_suite_register_cat("Sched: exec staging release is idempotent",
                             test_exec_staging_release_is_idempotent,
                             TEST_CAT_SCHED);

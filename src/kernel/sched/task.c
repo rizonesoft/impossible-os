@@ -18,6 +18,9 @@
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/mm/memmap.h"
+#include "kernel/mm/tlb.h"
+#include "kernel/mm/kstack.h"
 #include "kernel/pe.h"
 #include "kernel/mm/user_range.h"
 #include "kernel/cpuid.h"
@@ -790,25 +793,163 @@ int task_rlimit_set(struct task *t, int resource, const rlimit_t *nl,
     return rc;
 }
 
-/* Release a stack run whose guard install FAILED.
- *
- * A failed install touches no PTE, so the run is normally still the caller's to
- * free -- EXCEPT for VMM_GUARD_VA_UNSAFE, which says this run's identity VA
- * maps somebody else's frame. Such a frame is unusable by ANY consumer in an
- * identity-mapped kernel: whoever the PMM handed it to next would write through
- * that VA into the other frame. Quarantine it and say so; a bounded leak is
- * recoverable, silently poisoning the free list is not. */
-static void stack_run_release_after_guard_failure(uintptr_t base, uint32_t pages,
-                                                  int guard_rc)
+/* Every task-level kernel stack is TASK_KSTACK_PAGES usable pages from
+ * kstack_alloc(): direct-map address, guard page below, coherent on every CPU
+ * before use (kstack.h). One label, so every task stack overflow reads alike. */
+#define TASK_KSTACK_PAGES (TASK_STACK_SIZE / 4096u)
+_Static_assert(TASK_STACK_SIZE % 4096u == 0, "TASK_STACK_SIZE must be whole pages");
+
+static uint8_t *task_kstack_alloc(void)
 {
-    if (guard_rc == VMM_GUARD_VA_UNSAFE) {
-        klog(LOG_ERROR, "sched",
-             "quarantining stack run at %p -- its identity VA maps another frame",
-             (void *)base);
-        return;
-    }
-    pmm_free_contiguous(base, (uint64_t)pages);
+    return (uint8_t *)kstack_alloc(TASK_KSTACK_PAGES, "GUARD: kernel task stack overflow");
 }
+
+static int task_free_kernel_stack(uint8_t *stack_base);
+
+/* A forked child's user image: every page of the image window (code, data and
+ * the main stack at its top) that ring 3 can reach in the CALLER's root, in
+ * frames of its own, with the caller's protection. A page the caller cannot
+ * reach gets no frame: copying it would show the child what its parent may
+ * not read. Both sides of the copy go through the direct map (the caller's
+ * frame found by walking its root), never a frame's numeric address. A page
+ * the direct map does not cover (memory a truncated firmware map left out)
+ * cannot be copied, so the fork fails. */
+static void task_memcpy(uint8_t *dst, const uint8_t *src, uint64_t n);
+#define USER_IMAGE_PAGES ((uint32_t)((USER_ELF_END - USER_ELF_BASE) / 4096u))
+_Static_assert((USER_ELF_END - USER_ELF_BASE) % 4096u == 0, "the image window must be whole pages");
+
+/* Frees the frames still held in `frames` (a frame handed to a root is
+ * cleared there, so the root's teardown is its only owner). */
+static void fork_image_free(uintptr_t *frames, uint32_t pages)
+{
+    uint32_t i;
+
+    for (i = 0; i < pages; i++) {
+        if (frames[i])
+            pmm_free_frame(frames[i]);
+        frames[i] = 0;
+    }
+}
+
+static int fork_image_copy(uintptr_t *frames, uintptr_t src_root, uintptr_t va, uint32_t pages)
+{
+    uintptr_t src;
+    uint64_t prot;
+    uint32_t i;
+
+    for (i = 0; i < pages; i++)
+        frames[i] = 0;
+    for (i = 0; i < pages; i++) {
+        if (!vmm_user_leaf(src_root, va + (uintptr_t)i * 4096u, &src, &prot))
+            continue;
+        frames[i] = vmm_hhdm_maps(src, 4096u) ? pmm_alloc_frame() : 0;
+        if (!frames[i]) {
+            fork_image_free(frames, pages);
+            return -1;
+        }
+        task_memcpy((uint8_t *)mm_phys_to_hhdm(frames[i]),
+                    (const uint8_t *)mm_phys_to_hhdm(src), 4096u);
+    }
+    return 0;
+}
+
+/* Map the copy at the same addresses in the child's root, whose image-window
+ * PT is its own (vmm_create_user_pml4), as the caller's root maps it. The
+ * child's root owns each frame from its remap on, so it leaves `frames`
+ * there. Returns -1 when any page is refused. */
+static int fork_image_map(uintptr_t *frames, uintptr_t src_root, uintptr_t dst_root,
+                          uintptr_t va, uint32_t pages)
+{
+    uintptr_t src;
+    uint64_t prot;
+    uint32_t i;
+
+    for (i = 0; i < pages; i++) {
+        uintptr_t page = va + (uintptr_t)i * 4096u;
+
+        if (!frames[i])
+            continue;
+        if (!vmm_user_leaf(src_root, page, &src, &prot) ||
+            vmm_remap_user_page(dst_root, page, frames[i], prot, (uintptr_t *)0) != 0)
+            return -1;
+        frames[i] = 0;
+    }
+    return 0;
+}
+
+/* Image frames an exec displaced whose shootdown was not acknowledged: frame
+ * tables of USER_IMAGE_PAGES entries, linked through one extra slot. They are
+ * free the moment any later round over the same range is acknowledged. */
+static uintptr_t *s_exec_deferred = (uintptr_t *)0;
+
+static void exec_deferred_push(uintptr_t *table)
+{
+    uintptr_t *head = __atomic_load_n(&s_exec_deferred, __ATOMIC_RELAXED);
+
+    do {
+        table[USER_IMAGE_PAGES] = (uintptr_t)head;
+    } while (!__atomic_compare_exchange_n(&s_exec_deferred, &head, table, 0,
+                                          __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+}
+
+/* Release the frames an exec displaced from the image window. `table` (a
+ * kmalloc'd USER_IMAGE_PAGES + 1 entries, 0 = none) is consumed. One round
+ * covers the range; tables left by earlier missed rounds are taken BEFORE it,
+ * so an acknowledgement covers them too. */
+static void exec_release_displaced(uintptr_t *table)
+{
+    uintptr_t *list = __atomic_exchange_n(&s_exec_deferred, (uintptr_t *)0, __ATOMIC_ACQ_REL);
+    int rc;
+
+    table[USER_IMAGE_PAGES] = (uintptr_t)list;
+    list = table;
+    rc = tlb_shootdown(USER_ELF_BASE, USER_IMAGE_PAGES);
+    if (rc != 0)
+        klog(LOG_WARN, "sched",
+             "task_exec: image shootdown not acknowledged -- displaced frames held for the next one");
+    while (list) {
+        uintptr_t *next = (uintptr_t *)list[USER_IMAGE_PAGES];
+
+        if (rc != 0) {
+            exec_deferred_push(list);
+        } else {
+            fork_image_free(list, USER_IMAGE_PAGES);
+            kfree(list);
+        }
+        list = next;
+    }
+}
+
+#ifdef KERNEL_TESTS
+int task_test_fork_image_copy(uintptr_t *frames, uintptr_t src_root, uintptr_t va, uint32_t pages)
+{
+    return fork_image_copy(frames, src_root, va, pages);
+}
+int task_test_fork_image_map(uintptr_t *frames, uintptr_t src_root, uintptr_t dst_root,
+                             uintptr_t va, uint32_t pages)
+{
+    return fork_image_map(frames, src_root, dst_root, va, pages);
+}
+void task_test_fork_image_free(uintptr_t *frames, uint32_t pages) { fork_image_free(frames, pages); }
+/* An exec that displaced one fresh frame. Returns 0, or -1 on no memory. */
+int task_test_exec_displace_one(void)
+{
+    uintptr_t *t = (uintptr_t *)kmalloc((USER_IMAGE_PAGES + 1u) * sizeof(uintptr_t));
+    uint32_t i;
+
+    if (!t)
+        return -1;
+    for (i = 0; i <= USER_IMAGE_PAGES; i++)
+        t[i] = 0;
+    t[0] = pmm_alloc_frame();
+    if (!t[0]) {
+        kfree(t);
+        return -1;
+    }
+    exec_release_displaced(t);
+    return 0;
+}
+#endif
 
 /* arm_capture: when non-zero (KERNEL_TESTS builds only -- release callers
  * always pass 0 via task_create()), the new task's source-level output
@@ -901,36 +1042,17 @@ static int task_create_internal(task_entry_t entry, const char *name,
         return -1;
     }
 
-    /* Allocate task stack from PMM with guard page at the bottom.
-     * Stack grows down, so guard page catches overflow before it
-     * corrupts adjacent memory.  PMM gives identity-mapped pages. */
-    {
-        uint32_t stack_pages = TASK_STACK_SIZE / 4096;
-        uintptr_t stack_base = pmm_alloc_contiguous(stack_pages + 1);
-        if (!stack_base) {
-            klog(LOG_ERROR, "sched", "task_create: cannot allocate stack");
-            quota_task_teardown(&tasks[pid]);  /* roll back the early quota init */
-            ob_job_detach_task(&tasks[pid]);   /* roll back the early job inherit */
-            if (inherited_token)
-                PsDereferencePrimaryToken(inherited_token);
-            return -1;
-        }
-        int guard_rc = vmm_install_guard_page(stack_base,
-                                              "GUARD: kernel task stack overflow");
-        if (guard_rc != VMM_GUARD_OK) {
-            /* Refuse rather than run a task on an unguarded kernel stack: a
-             * silent stack overflow corrupts whatever frame sits below it,
-             * while a refused task_create is visible and recoverable. */
-            klog(LOG_ERROR, "sched",
-                 "task_create: no guard page available for kernel stack");
-            stack_run_release_after_guard_failure(stack_base, stack_pages + 1, guard_rc);
-            quota_task_teardown(&tasks[pid]);  /* roll back the early quota init */
-            ob_job_detach_task(&tasks[pid]);   /* roll back the early job inherit */
-            if (inherited_token)
-                PsDereferencePrimaryToken(inherited_token);
-            return -1;
-        }
-        stack = (uint8_t *)(stack_base + 4096);  /* usable stack after guard */
+    /* Guarded kernel stack at its direct-map address (kstack.h). Refuse
+     * rather than run a task on an unguarded stack: a silent overflow corrupts
+     * whatever sits below it, while a refused task_create is visible. */
+    stack = task_kstack_alloc();
+    if (!stack) {
+        klog(LOG_ERROR, "sched", "task_create: cannot allocate a guarded kernel stack");
+        quota_task_teardown(&tasks[pid]);  /* roll back the early quota init */
+        ob_job_detach_task(&tasks[pid]);   /* roll back the early job inherit */
+        if (inherited_token)
+            PsDereferencePrimaryToken(inherited_token);
+        return -1;
     }
 
     /* Set up initial stack as a full interrupt frame so the ISR stub can
@@ -1223,7 +1345,7 @@ int task_create_user(task_entry_t entry, const char *name)
     }
 
     /* Allocate kernel stack (for interrupt/syscall handling) */
-    kstack = (uint8_t *)kmalloc(TASK_STACK_SIZE);
+    kstack = task_kstack_alloc();
     if (!kstack) {
         klog(LOG_ERROR, "sched", "task_create_user: cannot allocate kernel stack");
         quota_task_teardown(&tasks[pid]);  /* roll back the early quota init */
@@ -1325,21 +1447,29 @@ int task_create_user(task_entry_t entry, const char *name)
     /* Per-process page table: clone kernel PML4, mark ELF + user stack as User */
     {
         uintptr_t user_cr3 = vmm_create_user_pml4();
-        if (user_cr3) {
-            uintptr_t addr;
-            /* Mark ELF pages (USER_ELF_BASE range) as User */
-            for (addr = USER_ELF_BASE; addr < USER_ELF_END; addr += 4096)
-                vmm_set_user_page(user_cr3, addr);
-            /* Mark user stack pages as User */
-            for (addr = (uintptr_t)ustack;
-                 addr < (uintptr_t)ustack + USER_STACK_SIZE;
-                 addr += 4096)
-                vmm_set_user_page(user_cr3, addr);
-            tasks[pid].cr3 = user_cr3;
-        } else {
-            tasks[pid].cr3 = 0;
-            klog(LOG_WARN, "sched", "Task %u: per-process PML4 failed", (uint64_t)pid);
+        uintptr_t addr;
+        int grant_rc = user_cr3 ? 0 : -1;
+
+        /* ELF pages (the stack is the top of that range) as User. */
+        for (addr = USER_ELF_BASE; grant_rc == 0 && addr < USER_ELF_END; addr += 4096)
+            grant_rc = vmm_set_user_page(user_cr3, addr);
+        if (grant_rc != 0) {
+            /* No root, or a page the task needs is not user-accessible: a
+             * task on the kernel root has no isolation and one without its
+             * stack faults on its first push, so fail before publication
+             * (the slot is not counted until num_tasks++ below). */
+            klog(LOG_ERROR, "sched", "task_create_user: %s -- failing closed",
+                 user_cr3 ? "user page grant failed" : "per-process PML4 allocation failed");
+            if (user_cr3)
+                vmm_destroy_user_pml4(user_cr3);
+            (void)task_free_kernel_stack(kstack);
+            quota_task_teardown(&tasks[pid]);
+            ob_job_detach_task(&tasks[pid]);
+            if (inherited_token)
+                PsDereferencePrimaryToken(inherited_token);
+            return -1;
         }
+        tasks[pid].cr3 = user_cr3;
     }
     tasks[pid].syscall_filter = (struct syscall_filter *)0;  /* no filter; clear stale tenant ptr on slot reuse */
     tasks[pid].syscall_filter_counted = 0;
@@ -2593,6 +2723,7 @@ int task_fork(struct interrupt_frame *frame)
 {
     uint32_t child_pid;
     uint8_t *kstack, *ustack;
+    uintptr_t *image_frames;
     uint64_t *sp;
     uint64_t parent_pid_val = current_task;
     struct syscall_filter *inherited_filter = (struct syscall_filter *)0;
@@ -2602,6 +2733,17 @@ int task_fork(struct interrupt_frame *frame)
      * the registration it names. Declared with the other fork-wide state
      * because the release sites are spread across all nine of them. */
     int fork_registered;
+
+    /* Main thread only, like task_exec. A secondary thread runs on its own
+     * user stack, whose directory is still shared between roots, so the child
+     * could not be given a private copy at the same address. Refused before
+     * anything is allocated; per-process lower halves lift
+     * it. */
+    if (current_thread != 0) {
+        klog(LOG_ERROR, "sched", "task_fork: rejected from thread %u (must be thread 0)",
+             (uint64_t)current_thread);
+        return -1;
+    }
 
     /* Single parent mitigation snapshot used for BOTH the NO_CHILD reject and
      * child inheritance, so an in-flight parent policy change linearizes at
@@ -2778,7 +2920,7 @@ int task_fork(struct interrupt_frame *frame)
     }
 
     /* Allocate kernel stack for child */
-    kstack = (uint8_t *)kmalloc(TASK_STACK_SIZE);
+    kstack = task_kstack_alloc();
     if (!kstack) {
         klog(LOG_ERROR, "sched", "task_fork: cannot allocate kernel stack");
         quota_task_teardown(&tasks[child_pid]);
@@ -2792,11 +2934,25 @@ int task_fork(struct interrupt_frame *frame)
         return -1;
     }
 
-    /* Allocate user stack for child */
-    ustack = (uint8_t *)kmalloc(USER_STACK_SIZE);
-    if (!ustack) {
-        klog(LOG_ERROR, "sched", "task_fork: cannot allocate user stack");
-        kfree(kstack);
+    /* The child's image, main stack included: its own frames, filled now and
+     * mapped at the SAME addresses in the child's root below, so the child's
+     * RIP, RSP and every pointer in the copy stay valid. */
+    ustack = tasks[parent_pid_val].user_stack_base;
+    image_frames = (uintptr_t *)0;
+    if (ustack == (uint8_t *)(USER_ELF_END - USER_STACK_SIZE) && tasks[parent_pid_val].cr3) {
+        image_frames = (uintptr_t *)kmalloc(USER_IMAGE_PAGES * sizeof(uintptr_t));
+        if (image_frames &&
+            fork_image_copy(image_frames, tasks[parent_pid_val].cr3, USER_ELF_BASE,
+                            USER_IMAGE_PAGES) != 0) {
+            kfree(image_frames);
+            image_frames = (uintptr_t *)0;
+        }
+    }
+    if (!image_frames) {
+        klog(LOG_ERROR, "sched", "task_fork: %s",
+             ustack != (uint8_t *)(USER_ELF_END - USER_STACK_SIZE) || !tasks[parent_pid_val].cr3
+                 ? "caller has no root or no main user stack to copy" : "cannot allocate the image copy");
+        (void)task_free_kernel_stack(kstack);
         quota_task_teardown(&tasks[child_pid]);
         if (inherited_token)
             PsDereferencePrimaryToken(inherited_token);
@@ -2845,8 +3001,9 @@ int task_fork(struct interrupt_frame *frame)
             klog(LOG_ERROR, "sched",
                  "task_fork: per-process PML4 allocation failed for child slot "
                  "%u; failing fork closed", (uint64_t)child_pid);
-            kfree(ustack);
-            kfree(kstack);
+            fork_image_free(image_frames, USER_IMAGE_PAGES);
+            kfree(image_frames);
+            (void)task_free_kernel_stack(kstack);
             quota_task_teardown(&tasks[child_pid]);
             if (inherited_token)
                 PsDereferencePrimaryToken(inherited_token);
@@ -2859,31 +3016,30 @@ int task_fork(struct interrupt_frame *frame)
         }
 
         {
-            uintptr_t addr;
-            /* Resolve the parent's current image via the interrupt frame's
-             * saved RIP -- parent was executing user code when it INT 0x80'd
-             * into fork, so rip is inside the parent's loaded ELF. Mark every
-             * image page User in the child's cr3. */
+            /* A module outside the image window (a PE at its own base) is
+             * shared with the parent: grant its range here. One inside the
+             * window needs no grant: the copy maps exactly the pages the
+             * parent reaches, and the rest stay supervisor-only. */
             loaded_module_t img_mod;
-            if (exec_find_module_by_pc(frame->rip, &img_mod) == 0) {
-                vmm_set_user_range(user_cr3, (uintptr_t)img_mod.base_address,
-                                   img_mod.size_of_image);
-            } else {
-                /* Fallback: mark the whole ELF range. Matches the
-                 * task_exec() fallback shape. */
+            int grant_rc = 0;
+            if (exec_find_module_by_pc(frame->rip, &img_mod) == 0 &&
+                ((uintptr_t)img_mod.base_address < USER_ELF_BASE ||
+                 (uintptr_t)img_mod.base_address >= USER_ELF_END))
+                grant_rc = vmm_set_user_range(user_cr3, (uintptr_t)img_mod.base_address,
+                                              img_mod.size_of_image);
+            if (grant_rc == 0)
+                grant_rc = fork_image_map(image_frames, tasks[parent_pid_val].cr3, user_cr3,
+                                          USER_ELF_BASE, USER_IMAGE_PAGES);
+            if (grant_rc != 0 ||
+                (tasks[current_task].cr3 &&
+                 pe_inherit_cr3(tasks[current_task].cr3, user_cr3) != 0)) {
                 klog(LOG_WARN, "sched",
-                     "task_fork: no module for rip=0x%x, using ELF range",
-                     frame->rip);
-                vmm_set_user_range(user_cr3, USER_ELF_BASE,
-                                   (uint64_t)(USER_ELF_END - USER_ELF_BASE));
-            }
-            if (tasks[current_task].cr3 &&
-                pe_inherit_cr3(tasks[current_task].cr3, user_cr3) != 0) {
-                klog(LOG_WARN, "sched",
-                     "task_fork: parent PE image is unloading; failing fork closed");
+                     grant_rc != 0 ? "task_fork: user page grant failed; failing fork closed"
+                                   : "task_fork: parent PE image is unloading; failing fork closed");
                 vmm_destroy_user_pml4(user_cr3);
-                kfree(ustack);
-                kfree(kstack);
+                fork_image_free(image_frames, USER_IMAGE_PAGES);
+                kfree(image_frames);
+                (void)task_free_kernel_stack(kstack);
                 quota_task_teardown(&tasks[child_pid]);
                 if (inherited_token)
                     PsDereferencePrimaryToken(inherited_token);
@@ -2894,25 +3050,9 @@ int task_fork(struct interrupt_frame *frame)
                 TASK_UTEST_FORK_DONE(parent_pid_val, fork_registered);
                 return -1;
             }
-            /* Mark child's user stack as User. The stack is kmalloc'd so it is
-             * 16-byte aligned but NOT page-aligned -- the byte
-             * `ustack + USER_STACK_SIZE` (the stack TOP, where RSP starts) can
-             * easily land in the next 4 KiB page not covered by the literal
-             * range. Round DOWN the start and UP the end so every page the
-             * stack touches gets its User bit set. Without this, the first
-             * ring-3 push lands on a kernel-only page and #PFs silently before
-             * any user code runs. Root cause of the 2026-04-21 test_process
-             * fork-hang on WHPX + KVM. */
-            {
-                uintptr_t ustack_lo = (uintptr_t)ustack
-                                      & ~(uintptr_t)0xFFFu;
-                uintptr_t ustack_hi = ((uintptr_t)ustack + USER_STACK_SIZE
-                                       + 0xFFFu) & ~(uintptr_t)0xFFFu;
-                for (addr = ustack_lo; addr < ustack_hi; addr += 4096)
-                    vmm_set_user_page(user_cr3, addr);
-            }
         }
         tasks[child_pid].cr3 = user_cr3;
+        kfree(image_frames);    /* every frame is the root's now */
     }
 
     /* NOTE: fork does NOT copy the parent environment into the child here. A
@@ -2929,11 +3069,6 @@ int task_fork(struct interrupt_frame *frame)
      * environ the task holds (execv semantics); that path is correct
      * independent of this gap. */
 
-    /* Copy parent's user stack to child */
-    if (tasks[parent_pid_val].user_stack_base) {
-        task_memcpy(ustack, tasks[parent_pid_val].user_stack_base,
-                    USER_STACK_SIZE);
-    }
 
     /* Build the child's interrupt frame on its kernel stack.
      * Copy the parent's frame, but adjust: child gets rax=0, parent gets child_pid.
@@ -2946,13 +3081,8 @@ int task_fork(struct interrupt_frame *frame)
     /* Copy the parent's interrupt frame */
     task_memcpy((uint8_t *)sp, (const uint8_t *)frame, 22 * sizeof(uint64_t));
 
-    /* Adjust child's user RSP to equivalent position in child's user stack */
-    if (tasks[parent_pid_val].user_stack_base) {
-        uint64_t parent_ustack_base = (uint64_t)tasks[parent_pid_val].user_stack_base;
-        uint64_t parent_ustack_rsp = sp[20];  /* rsp in iretq frame */
-        uint64_t offset = parent_ustack_rsp - parent_ustack_base;
-        sp[20] = (uint64_t)ustack + offset;   /* child's equivalent RSP */
-    }
+    /* The child's RSP is the parent's: its stack copy sits at the same
+     * address in its own root. */
 
     /* Child gets return value 0 */
     sp[14] = 0;  /* rax = 0 for child */
@@ -3030,8 +3160,8 @@ int task_fork(struct interrupt_frame *frame)
      * the parent will reclaim it. A child that copied the pointer would free a
      * stack its parent is still scheduled on. */
     tasks[child_pid].stack_pending_free = (uint8_t *)0;
-    /* The child shares the parent's loaded image until it execs. The PML4 is
-     * already built above, so this can no longer be reached with cr3 == 0 --
+    /* The child is a fork child until it execs. The PML4 is already built
+     * above (its image window is a private copy), so this can no longer be reached with cr3 == 0 --
      * that combination is now an invariant violation rather than an OOM
      * outcome, and task_exec still checks for it as a backstop. */
     tasks[child_pid].forked_shares_parent_image = 1;
@@ -3462,14 +3592,24 @@ _Static_assert(EXEC_AUXV_PAIRS * 16u + 24u == ARGV_FRAME_RESERVE,
  * Extracted from task_cleanup so the exec stack-reclamation paths free by the
  * same rules -- a second copy of this logic is exactly how the 2026-04-20 bug
  * would come back. */
-/* Guard-table capacity vs. what the task table can demand: every live task
- * holds one guard under its kernel stack, a task mid-exec holds a second under
- * the parked stack it has not released yet (task.stack_pending_free), and every
- * user thread holds one under its own per-thread kernel stack (uthread_create).
- * The remainder covers the fixed guards -- heap end, IST stacks, AP stacks,
- * user ELF range. Undersizing this is not a soft failure: installs start
- * refusing, and task_create/uthread_create refuse with them. */
-_Static_assert(VMM_MAX_GUARD_PAGES >= (TASK_MAX * (THREAD_MAX + 2)) + 32,
+/* Guard-table capacity, the ONE place every guard the kernel can hold at once
+ * is counted. A full table is not a soft failure: installs refuse, and every
+ * stack producer refuses with them.
+ *
+ * Per task: the guard under its kernel stack, a second under the stack a task
+ * mid-exec has parked (task.stack_pending_free), and one under each other
+ * thread's stack -- kthread_create and uthread_create both take theirs from
+ * kstack_alloc -- so at most TASK_MAX * (THREAD_MAX + 2).
+ *
+ * Fixed: per CPU, the three IST stacks (#DF, NMI, MCE); per AP its kernel
+ * stack; the BSP entry stack; the loader's boot stack; the heap end; the user
+ * ELF range end. Plus GUARD_TEST_HEADROOM for the guards a test suite installs
+ * and removes within one test. Each stack guard is one entry: it clears only
+ * the direct-map leaf the stack runs on (vmm_install_stack_guard). */
+#define GUARD_FIXED_COUNT   ((3u * MAX_CPUS) + (MAX_CPUS - 1u) + 4u)
+#define GUARD_TEST_HEADROOM 8u
+_Static_assert(VMM_MAX_GUARD_PAGES >=
+               (TASK_MAX * (THREAD_MAX + 2)) + GUARD_FIXED_COUNT + GUARD_TEST_HEADROOM,
                "guard table must hold every task and thread stack guard plus the fixed guards");
 
 #ifdef KERNEL_TESTS
@@ -3481,36 +3621,10 @@ void task_test_free_kernel_stack(uint8_t *stack_base);
 
 static int task_free_kernel_stack(uint8_t *stack_base)
 {
-    if (!stack_base)
-        return 0;
-
-    if (heap_owns(stack_base)) {
-        kfree(stack_base);
-        return 0;
-    }
-
-    {
-        uintptr_t base = (uintptr_t)stack_base;
-        uint32_t pages = (TASK_STACK_SIZE / 4096) + 1;  /* +1 for guard */
-        uint32_t p;
-        if (vmm_uninstall_guard_page(base - 4096) != 0) {
-            /* The guard VA is not a confirmed identity mapping, so the frame
-             * under it cannot be handed back: the next allocator to write
-             * through its identity address would fault in kernel mode --
-             * exactly the 2026-04-20 failure this helper exists to prevent.
-             * Report failure so the CALLER keeps its pointer: uninstall retains
-             * the registration on refusal precisely so a later drain can retry,
-             * and a caller that cleared the pointer would strand both the run
-             * and its guard slot for the life of the boot. */
-            klog(LOG_ERROR, "sched",
-                 "task: kernel stack at %p not released -- guard page %p not restored",
-                 (void *)base, (void *)(base - 4096));
-            return -1;
-        }
-        for (p = 0; p < pages; p++)
-            pmm_free_frame((base - 4096) + (uintptr_t)p * 4096);
-    }
-    return 0;
+    /* kstack_free keeps a stack whose guard cannot be restored (and logs it),
+     * so -1 tells the CALLER to keep its pointer: a later drain retries, while
+     * a cleared pointer would strand the run and its guard slot for the boot. */
+    return kstack_free((uintptr_t)stack_base, TASK_KSTACK_PAGES);
 }
 
 #ifdef KERNEL_TESTS
@@ -3558,7 +3672,7 @@ static int exec_commit_failure(uint32_t pid, const char *why,
  * kmalloc's 4 KiB ceiling (CLAUDE.md: kmalloc for <= 4 KB only, pmm_alloc_
  * contiguous above that) so growing USER_ELF_* cannot silently start handing
  * kmalloc an over-size request. */
-#define EXEC_PRIVATE_FRAMES ((uint32_t)((USER_ELF_END - USER_ELF_BASE) / 4096u))
+#define EXEC_PRIVATE_FRAMES USER_IMAGE_PAGES
 _Static_assert((USER_ELF_END - USER_ELF_BASE) / 4096u * sizeof(uintptr_t) <= 4096u,
     "exec private-frame address table must fit kmalloc's 4 KiB ceiling");
 
@@ -3764,29 +3878,14 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
      * current one because the calling function (exec_loader_func) is still on
      * it. Allocated pre-commit so an OOM here returns into a task whose image
      * is still its own. */
-    {
-        uint32_t stack_pages = TASK_STACK_SIZE / 4096;
-        uintptr_t stack_base = pmm_alloc_contiguous(stack_pages + 1);
-        if (!stack_base) {
-            klog(LOG_DEBUG, "sched", "Cannot allocate kernel stack");
-            if (argv_addrs) kfree(argv_addrs);
-            return -1;
-        }
-        int guard_rc = vmm_install_guard_page(stack_base,
-                                              "GUARD: kernel task stack overflow");
-        if (guard_rc != VMM_GUARD_OK) {
-            /* Pre-commit refusal: the image is still the task's own, so this
-             * returns -1 to a caller that can still use it. Failing here is
-             * the point -- past the commit point there is no way to decline an
-             * unguarded stack, and a task mid-exec is exactly the case that
-             * holds two guards at once. */
-            klog(LOG_ERROR, "sched",
-                 "task_exec: no guard page available for replacement kernel stack");
-            stack_run_release_after_guard_failure(stack_base, stack_pages + 1, guard_rc);
-            if (argv_addrs) kfree(argv_addrs);
-            return -1;
-        }
-        new_kstack = (uint8_t *)(stack_base + 4096);
+    new_kstack = task_kstack_alloc();
+    if (!new_kstack) {
+        /* Pre-commit refusal: the image is still the task's own, so this
+         * returns -1 to a caller that can still use it. Past the commit point
+         * there is no way to decline an unguarded stack. */
+        klog(LOG_WARN, "sched", "task_exec: no guarded replacement kernel stack -- exec refused");
+        if (argv_addrs) kfree(argv_addrs);
+        return -1;
     }
 
     /* Address table for the fork+exec private frames. Allocated pre-commit
@@ -3797,7 +3896,9 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
         {
             uint32_t fs_saved =
                 fault_site_enter(FAULT_SITE_EXEC_PRIVATE_FRAMES);
-            priv_frames = (uintptr_t *)kmalloc(EXEC_PRIVATE_FRAMES
+            /* One slot past the frames links the table when its release has
+             * to wait (exec_release_displaced). */
+            priv_frames = (uintptr_t *)kmalloc((EXEC_PRIVATE_FRAMES + 1u)
                                                * sizeof(uintptr_t));
             fault_site_restore(fs_saved);
         }
@@ -3882,11 +3983,11 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
                 return -1;
             }
             /* Zero the frame so the new binary's uninitialized BSS doesn't
-             * inherit whatever was in the frame before. pmm_alloc_frame
-             * returns an identity-mapped phys, so writing via (uintptr_t)
-             * phys is safe in kernel mode. */
+             * inherit whatever was in the frame before. Through the direct
+             * map: this root may map the frame's NUMBER to something else
+             * (a section view), which must not be what gets zeroed. */
             {
-                uint64_t *z = (uint64_t *)priv_frames[i];
+                uint64_t *z = (uint64_t *)mm_phys_to_hhdm(priv_frames[i]);
                 uint32_t q;
                 for (q = 0; q < 512; q++) z[q] = 0;
             }
@@ -3895,10 +3996,19 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
         /* ===== COMMIT POINT (fork+exec path): infallible from here ===== */
         i = 0;
         for (va = USER_ELF_BASE; va < USER_ELF_END; va += 4096, i++) {
-            vmm_remap_user_page(tasks[pid].cr3, va, priv_frames[i]);
-            vmm_flush_tlb(va);
+            uintptr_t old_private = 0;
+
+            /* vmm_create_user_pml4 gave this root its own PT for the image
+             * window, so the remap cannot be refused here. */
+            (void)vmm_remap_user_page(tasks[pid].cr3, va, priv_frames[i],
+                                      VMM_FLAG_WRITABLE, &old_private);
+            /* The array now holds what each page displaced (0 = nothing this
+             * root owned), for the single release below. */
+            priv_frames[i] = old_private;
         }
-        kfree(priv_frames);
+        /* Displaced frames (the fork child's image, a previous exec's) go back
+         * to the PMM only once no CPU can reach them. Consumes the table. */
+        exec_release_displaced(priv_frames);
         priv_frames = (uintptr_t *)0;
         /* The image is now backed by this task's own frames -- it no longer
          * shares anything with its fork parent. */
@@ -3998,14 +4108,9 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
 
     /* User stack: use the fixed user range address (same as task_create_user).
      * The user ELF range (0x800000-0x900000) is split into 4 KiB pages in the
-     * per-process PML4 -- vmm_set_user_page only works on split PD entries.
-     * kmalloc addresses are in the kernel heap (huge pages) where User bit
-     * cannot be set.  The old kmalloc'd stack (if any) is freed. */
-    if (tasks[pid].user_stack_base &&
-        (uintptr_t)tasks[pid].user_stack_base < USER_ELF_BASE) {
-        /* Old stack was kmalloc'd (heap address) -- free it */
-        kfree(tasks[pid].user_stack_base);
-    }
+     * per-process PML4, private to each process. A forked child's own
+     * stack frames are its root's (private PTEs at this same address): the
+     * image remap above frees any it replaces, the root's teardown the rest. */
     tasks[pid].user_stack_base = (uint8_t *)(USER_ELF_END - USER_STACK_SIZE);
 
     /* Per-process PML4 handling (2026-04-21, revised):
@@ -4037,17 +4142,22 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
         /* Revoke any inherited parent PE demand-zero grants on this reused CR3
          * before granting only the replacement image (non-PE exec gets an empty
          * grant set, while the parent's CR3 keeps its own grants intact). */
-        extern void task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry);
-        task_exec_commit_cr3_grants(tasks[pid].cr3, entry);
+        extern int task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry);
+        int grant_rc = task_exec_commit_cr3_grants(tasks[pid].cr3, entry);
         /* Same stack-User-bit guarantee as the launcher branch below:
          * fork+exec of a non-ELF image (PE32+/EIF, module size smaller
          * than full USER_ELF range) would otherwise leave the stack
          * kernel-only and fault at the _start prologue's first push. */
         for (addr = USER_ELF_END - USER_STACK_SIZE;
-             addr < USER_ELF_END;
-             addr += 4096) {
-            vmm_set_user_page(tasks[pid].cr3, addr);
-        }
+             grant_rc == 0 && addr < USER_ELF_END;
+             addr += 4096)
+            grant_rc = vmm_set_user_page(tasks[pid].cr3, addr);
+        /* Post-commit (the old image is gone): a page the new image needs
+         * that is not user-accessible terminates the task, as a failed root
+         * does below. */
+        if (grant_rc != 0)
+            return exec_commit_failure(pid, "user page grant failed",
+                                       new_kstack, argv_addrs);
     } else {
         /* Launcher-spawned task (cr3=0 at entry): build a fresh
          * per-process cr3 from scratch. No prior per-process cr3 to
@@ -4059,16 +4169,17 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
         if (user_cr3) {
             uintptr_t addr;
             loaded_module_t img_mod;
-            if (exec_find_module_by_pc(entry, &img_mod) == 0) {
-                vmm_set_user_range(user_cr3, (uintptr_t)img_mod.base_address,
-                                   img_mod.size_of_image);
-                pe_grant_cr3(img_mod.base_address, user_cr3);
+            int grant_rc;
+            int has_mod = exec_find_module_by_pc(entry, &img_mod) == 0;
+            if (has_mod) {
+                grant_rc = vmm_set_user_range(user_cr3, (uintptr_t)img_mod.base_address,
+                                              img_mod.size_of_image);
             } else {
                 klog(LOG_WARN, "sched",
                      "task_exec: no module found for entry 0x%x, using ELF range",
                      entry);
-                vmm_set_user_range(user_cr3, USER_ELF_BASE,
-                                   (uint64_t)(USER_ELF_END - USER_ELF_BASE));
+                grant_rc = vmm_set_user_range(user_cr3, USER_ELF_BASE,
+                                              (uint64_t)(USER_ELF_END - USER_ELF_BASE));
             }
 
             /* Mark the user stack pages User regardless of image
@@ -4090,10 +4201,20 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
              * Stack is always at the top of USER_ELF range per
              * task.h (USER_ELF_END - USER_STACK_SIZE .. USER_ELF_END). */
             for (addr = USER_ELF_END - USER_STACK_SIZE;
-                 addr < USER_ELF_END;
-                 addr += 4096) {
-                vmm_set_user_page(user_cr3, addr);
+                 grant_rc == 0 && addr < USER_ELF_END;
+                 addr += 4096)
+                grant_rc = vmm_set_user_page(user_cr3, addr);
+            if (grant_rc != 0) {
+                klog(LOG_ERROR, "sched",
+                     "task_exec: user page grant failed for PID %u", (uint64_t)pid);
+                vmm_destroy_user_pml4(user_cr3);
+                return exec_commit_failure(pid, "user page grant failed",
+                                           new_kstack, argv_addrs);
             }
+            /* PE grants last, once nothing above can fail: a root destroyed
+             * on the failure path never carries one. */
+            if (has_mod)
+                pe_grant_cr3(img_mod.base_address, user_cr3);
 
             tasks[pid].cr3 = user_cr3;
             __asm__ volatile("mov %0, %%cr3" : : "r"(user_cr3) : "memory");
@@ -4880,14 +5001,14 @@ static void task_exit_impl(int32_t status, int log_exit)
     }
 }
 
-void task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry)
+int task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry)
 {
     loaded_module_t img_mod;
     uint64_t new_base = 0;
     int has_mod = 0;
 
     if (!cr3)
-        return;
+        return -1;
     if (exec_find_module_by_pc(entry, &img_mod) == 0) {
         new_base = img_mod.base_address;
         has_mod = 1;
@@ -4896,10 +5017,12 @@ void task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry)
      * granting the replacement image. */
     pe_revoke_cr3_keep(cr3, new_base);
     if (has_mod) {
-        vmm_set_user_range(cr3, (uintptr_t)img_mod.base_address,
-                           img_mod.size_of_image);
+        if (vmm_set_user_range(cr3, (uintptr_t)img_mod.base_address,
+                               img_mod.size_of_image) != 0)
+            return -1;
         pe_grant_cr3(img_mod.base_address, cr3);
     }
+    return 0;
 }
 
 void task_exit(int32_t status)
@@ -5145,22 +5268,10 @@ void task_cleanup(uint32_t pid)
      * resource that legitimately outlives the task (left alone) or orphaned. */
     quota_ledger_task_release(&tasks[pid]);
 
-    /* Free user stack.
-     *
-     * Same heap-vs-user-VA hazard as the kernel stack above: this field
-     * is set by task_create_user to a kmalloc'd buffer, but task_exec
-     * REPLACES it with `(uint8_t *)(USER_ELF_END - USER_STACK_SIZE)` --
-     * a user-mode VA inside the per-process page table, NOT a heap
-     * pointer. Passing that VA to kfree dereferences `va - HEADER_SIZE`
-     * as a struct block_header (garbage from user space), corrupting
-     * the free-list and hanging the next allocator call. heap_owns()
-     * gates the kfree to only the kmalloc case; the user-VA case is
-     * already torn down with the per-process PML4 below. */
-    if (tasks[pid].user_stack_base) {
-        if (heap_owns(tasks[pid].user_stack_base))
-            kfree(tasks[pid].user_stack_base);
-        tasks[pid].user_stack_base = (uint8_t *)0;
-    }
+    /* The user stack is always the fixed one at the top of the image range;
+     * a forked child's own frames there are private PTEs its per-process
+     * PML4 frees below. Nothing to free here. */
+    tasks[pid].user_stack_base = (uint8_t *)0;
 
     /* Free TLS expansion pages and reset state under tls_lock.
      * Holding the lock during unmap prevents another CPU from re-allocating
@@ -5514,10 +5625,13 @@ int kthread_create(thread_entry_t entry, void *arg, uint32_t stack_size)
     if (stack_size < THREAD_STACK_SIZE)
         stack_size = THREAD_STACK_SIZE;
 
-    /* Allocate thread stack */
-    stack = (uint8_t *)kmalloc(stack_size);
+    /* Guarded thread stack at its direct-map address (kstack.h), whole pages:
+     * the size is rounded up and recorded so thread_free_stacks frees exactly
+     * what was allocated. */
+    stack_size = (stack_size + 4095u) & ~(uint32_t)4095u;
+    stack = (uint8_t *)kstack_alloc(stack_size / 4096u, "GUARD: kernel thread stack overflow");
     if (!stack) {
-        klog(LOG_ERROR, "sched", "thread_create: cannot allocate stack");
+        klog(LOG_ERROR, "sched", "thread_create: cannot allocate a guarded stack");
         return -1;
     }
 
@@ -5637,18 +5751,13 @@ static void pmm_free_pages(uintptr_t phys, uint32_t count)
  * uthread_create rollback and thread_free_stacks route through here so the rule
  * exists once -- five open-coded copies of the free loop is how the 2026-04-20
  * defect survived on this path after the task-level one was fixed. */
-static void uthread_free_kernel_stack(uintptr_t kstack_phys, uint32_t kstack_pages)
+static void uthread_free_kernel_stack(uintptr_t kstack_lo, uint32_t kstack_pages)
 {
-    if (!kstack_phys || !kstack_pages)
+    if (!kstack_lo || !kstack_pages)
         return;
-
-    if (vmm_uninstall_guard_page(kstack_phys) != 0) {
-        klog(LOG_ERROR, "sched",
-             "uthread: leaking kernel stack at %p -- guard page not restored",
-             (void *)kstack_phys);
-        return;
-    }
-    pmm_free_pages(kstack_phys, kstack_pages);
+    /* kstack_free restores the guard before any frame goes back, and keeps the
+     * run (logged) when it cannot. */
+    (void)kstack_free(kstack_lo, kstack_pages);
 }
 
 int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
@@ -5657,9 +5766,9 @@ int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
     struct task *t = &tasks[task_idx];
     uint32_t tid;
     uint64_t *sp;
-    uint32_t kstack_pages = 3;  /* 8 KiB stack + 1 guard page = 3 pages */
+    uint32_t kstack_pages = 2;  /* 8 KiB usable; kstack_alloc adds the guard */
     uint32_t ustack_pages;
-    uintptr_t kstack_phys, ustack_phys;
+    uintptr_t kstack_lo, ustack_phys;
     uint8_t *kstack;
     uintptr_t ustack_va;
     uint32_t i;
@@ -5685,34 +5794,22 @@ int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
     user_stack_size = (user_stack_size + 4095) & ~(uint32_t)4095;
     ustack_pages = user_stack_size / 4096;
 
-    /* Allocate per-thread KERNEL stack (PMM: 8 KiB + guard page) */
-    kstack_phys = pmm_alloc_contiguous(kstack_pages);
-    if (!kstack_phys) {
-        klog(LOG_ERROR, "sched",
-             "uthread_create: cannot allocate kernel stack");
+    /* Per-thread KERNEL stack: 8 KiB at its direct-map address, guard below
+     * (kstack.h). Refuse the thread rather than run ring-3 code on an
+     * unguarded kernel stack. */
+    kstack_lo = kstack_alloc(kstack_pages, "GUARD: user thread kernel stack overflow");
+    if (!kstack_lo) {
+        klog(LOG_ERROR, "sched", "uthread_create: cannot allocate a guarded kernel stack");
         return -1;
     }
-    kstack = (uint8_t *)kstack_phys;
-
-    /* Guard page at bottom of kernel stack. Refuse the thread rather than run
-     * ring-3 code on an unguarded kernel stack; the install fails before
-     * touching any PTE, so the run is still the caller's to release. */
-    {
-        int guard_rc = vmm_install_guard_page(kstack_phys, "uthread kernel stack");
-        if (guard_rc != VMM_GUARD_OK) {
-            klog(LOG_ERROR, "sched",
-                 "uthread_create: no guard page available for kernel stack");
-            stack_run_release_after_guard_failure(kstack_phys, kstack_pages, guard_rc);
-            return -1;
-        }
-    }
+    kstack = (uint8_t *)kstack_lo;
 
     /* Allocate per-thread USER stack (PMM: 16 KiB) */
     ustack_phys = pmm_alloc_contiguous(ustack_pages);
     if (!ustack_phys) {
         klog(LOG_ERROR, "sched",
              "uthread_create: cannot allocate user stack");
-        uthread_free_kernel_stack(kstack_phys, kstack_pages);
+        uthread_free_kernel_stack(kstack_lo, kstack_pages);
         return -1;
     }
 
@@ -5727,7 +5824,7 @@ int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
         klog(LOG_ERROR, "sched",
              "uthread_create: PID %u has no per-process PML4",
              (uint64_t)t->pid);
-        uthread_free_kernel_stack(kstack_phys, kstack_pages);
+        uthread_free_kernel_stack(kstack_lo, kstack_pages);
         pmm_free_pages(ustack_phys, ustack_pages);
         return -1;
     }
@@ -5750,7 +5847,7 @@ int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
                 for (j = i; j < ustack_pages; j++)
                     pmm_free_frame(ustack_phys + (uintptr_t)j * 4096);
             }
-            uthread_free_kernel_stack(kstack_phys, kstack_pages);
+            uthread_free_kernel_stack(kstack_lo, kstack_pages);
             return -1;
         }
     }
@@ -5771,7 +5868,7 @@ int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
                     vmm_unmap_user_page(t->cr3,
                         ustack_va + (uintptr_t)j * 4096);
             }
-            uthread_free_kernel_stack(kstack_phys, kstack_pages);
+            uthread_free_kernel_stack(kstack_lo, kstack_pages);
             return -1;
         }
         t->threads[tid].teb = (void *)thread_teb;
@@ -5953,25 +6050,26 @@ void thread_exit(int32_t status)
         yield();
 }
 
-/* Free a dead thread's kernel stack.  If kernel_stack_pages > 0 the stack
- * was PMM-allocated (future uthread path); free each page individually.
- * Otherwise, the thread's stack_base was kmalloc'd -- use kfree. */
+/* Free a dead thread's stacks: a ring-3 thread's separate kernel stack
+ * (kernel_stack_pages > 0) and a kernel thread's own stack (stack_base). Both
+ * are kstack_alloc runs; kstack_free restores the guard's leaf first. */
 static void thread_free_stacks(struct thread *thr)
 {
-    /* PMM-allocated kernel stack (per-thread, for user threads). The run's
-     * first page is the guard, so it goes back through the shared helper that
-     * restores the identity PTE first -- freeing it raw left the guard's entry
-     * in the table forever AND handed an unmapped frame to the PMM. */
+    /* Per-thread kernel stack of a user thread. The run's first page is the
+     * guard, so it goes back through the shared helper that restores the
+     * guard's direct-map leaf first -- freeing it raw would leave the guard
+     * registered AND hand an unmapped frame to the PMM. */
     if (thr->kernel_stack_pages > 0 && thr->kernel_stack_base) {
         uthread_free_kernel_stack((uintptr_t)thr->kernel_stack_base,
                                   thr->kernel_stack_pages);
         thr->kernel_stack_base = (uint8_t *)0;
         thr->kernel_stack_pages = 0;
     }
-    /* kmalloc'd kernel stack (kernel threads via thread_create/kthread_create) */
+    /* Kernel thread stack (kthread_create): kstack_alloc'd, whole pages. */
     if (thr->stack_base) {
-        kfree(thr->stack_base);
+        (void)kstack_free((uintptr_t)thr->stack_base, thr->stack_size / 4096u);
         thr->stack_base = (uint8_t *)0;
+        thr->stack_size = 0;
     }
     thr->kernel_rsp = 0;
     /* A kernel-mode SEH (KI_TRY) chain head points at nodes ON this stack. Clear

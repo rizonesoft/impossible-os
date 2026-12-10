@@ -17,6 +17,7 @@
 #include "kernel/klog.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/mm/kstack.h"
 #include "kernel/boot_init.h"
 #include "kernel/boot_halt.h"
 #include "kernel/smp.h"
@@ -108,51 +109,35 @@ static void gdt_set_tss(uint32_t index, uint64_t base, uint32_t limit)
 #define IST_STACK_PAGES 2   /* usable pages above the guard (8 KiB) */
 
 /* Allocate one IST stack with a guard page at the bottom; return the stack
- * top. IST is critical boot infrastructure: without a valid, guarded stack a
- * #DF/NMI/MCE triple-faults instead of showing a BSOD, so any allocation or
- * guard failure is fatal, not degraded. */
+ * top, a direct-map address (kstack.h). IST is critical boot infrastructure:
+ * without a valid, guarded stack a #DF/NMI/MCE triple-faults instead of
+ * showing a BSOD, so any allocation or guard failure is fatal, not degraded. */
 static uint64_t ist_alloc(const char *guard_label)
 {
-    uintptr_t base = pmm_alloc_contiguous(IST_STACK_PAGES + 1);
+    uintptr_t base = kstack_alloc(IST_STACK_PAGES, guard_label);
     if (!base)
-        boot_halt("IST stack allocation failed (out of physical memory)");
-    if (vmm_install_guard_page(base, guard_label) != 0)
-        boot_halt("IST guard page install failed");
-    return (uint64_t)(base + (uint64_t)(IST_STACK_PAGES + 1) * VMM_PAGE_SIZE);
+        boot_halt("IST stack allocation or guard install failed");
+    return (uint64_t)kstack_top(base, IST_STACK_PAGES);
 }
 
 /* AP variant: an AP that cannot get a guarded IST stack is not started (one
  * CPU lost, said so) rather than halting a boot the BSP can finish alone.
- * Returns the stack top or 0. Same frame policy as the AP kernel stack in
- * smp_init: an unusable identity VA is quarantined, never handed back. */
+ * Returns the stack top or 0. */
 static uint64_t ist_try_alloc(const char *guard_label)
 {
-    uintptr_t base = pmm_alloc_contiguous(IST_STACK_PAGES + 1);
-    int rc;
+    uintptr_t base = kstack_alloc(IST_STACK_PAGES, guard_label);
 
-    if (!base)
-        return 0;
-    rc = vmm_install_guard_page(base, guard_label);
-    if (rc != VMM_GUARD_OK) {
-        if (rc != VMM_GUARD_VA_UNSAFE)
-            pmm_free_contiguous(base, IST_STACK_PAGES + 1);
-        return 0;
-    }
-    return (uint64_t)(base + (uint64_t)(IST_STACK_PAGES + 1) * VMM_PAGE_SIZE);
+    return base ? (uint64_t)kstack_top(base, IST_STACK_PAGES) : 0;
 }
 
-/* Undo ist_try_alloc for a stack that will never be used. The frame goes back
- * only when the guard uninstall confirms the identity mapping is restored
- * (vmm.h contract); otherwise the run stays quarantined. */
-static void ist_release(uint64_t top)
+/* Undo ist_try_alloc for a stack that will never be used. A stack whose guard
+ * cannot be restored stays allocated (kstack_free keeps it). */
+static int ist_release(uint64_t top)
 {
-    uintptr_t base;
-
     if (!top)
-        return;
-    base = (uintptr_t)(top - (uint64_t)(IST_STACK_PAGES + 1) * VMM_PAGE_SIZE);
-    if (vmm_uninstall_guard_page(base) == 0)
-        pmm_free_contiguous(base, IST_STACK_PAGES + 1);
+        return 0;
+    return kstack_free((uintptr_t)(top - (uint64_t)IST_STACK_PAGES * VMM_PAGE_SIZE),
+                       IST_STACK_PAGES);
 }
 
 /* --- BSP ring-0 entry stack (bare-metal hardening: BSP entry-stack guard) -------------------------
@@ -190,49 +175,28 @@ static uint64_t  bsp_entry_stack_hi;           /* stack top (RSP starts here) */
 static int       bsp_entry_stack_is_guarded;
 static int       bsp_entry_stack_is_poisoned;
 
-/* Allocate the BSP ring-0 entry stack: one guard page plus the usable run.
- * Failure policy differs per VMM result, which the guard contract in vmm.h
- * requires and a flat "warn and carry on" would erase:
- *
- *   - allocation failure    -> fatal. Every ring-3 -> ring-0 entry needs a
- *                              valid RSP0, and some bare-metal Intel parts
- *                              validate it at interrupt delivery.
- *   - VMM_GUARD_VA_UNSAFE   -> fatal. The frame's identity VA is absent,
- *                              aliased, or read-only, so it is not safe to run
- *                              a stack on and not safe to hand back to the PMM.
- *   - VMM_GUARD_UNAVAILABLE -> degraded. The mapping is intact and the run is
- *                              usable; only the diagnostic net is missing,
- *                              which is exactly the state this section found.
- *                              Say so and continue rather than refusing a boot
- *                              that worked yesterday. */
+/* Allocate the BSP ring-0 entry stack: one guard page plus the usable run, at
+ * its direct-map address (kstack.h). Fatal on failure: every ring-3 -> ring-0
+ * entry needs a valid RSP0 (some bare-metal Intel parts validate it at
+ * interrupt delivery), and this runs on an empty guard table with only the BSP
+ * online, so a refusal means the machine is out of memory for page tables. */
 static void bsp_entry_stack_alloc(void)
 {
-    uintptr_t base = pmm_alloc_contiguous(BSP_ENTRY_STACK_PAGES + 1);
-    int guard_rc;
+    uintptr_t lo = kstack_alloc(BSP_ENTRY_STACK_PAGES, "GUARD: BSP kernel entry stack overflow");
 
-    if (!base)
-        boot_halt("BSP entry stack allocation failed (out of physical memory)");
+    if (!lo)
+        boot_halt("BSP entry stack allocation or guard install failed");
 
-    guard_rc = vmm_install_guard_page(base, "GUARD: BSP kernel entry stack overflow");
-    if (guard_rc == VMM_GUARD_VA_UNSAFE)
-        boot_halt("BSP entry stack: identity mapping is not usable for a stack");
+    bsp_entry_stack_guard_base = lo - VMM_PAGE_SIZE;
+    bsp_entry_stack_lo         = lo;
+    bsp_entry_stack_hi         = (uint64_t)kstack_top(lo, BSP_ENTRY_STACK_PAGES);
+    bsp_entry_stack_is_guarded = 1;
 
-    bsp_entry_stack_guard_base = base;
-    bsp_entry_stack_lo         = base + VMM_PAGE_SIZE;
-    bsp_entry_stack_hi         = (uint64_t)(bsp_entry_stack_lo + BSP_ENTRY_STACK_SIZE);
-    bsp_entry_stack_is_guarded = (guard_rc == VMM_GUARD_OK);
-
-    /* Poison AFTER the install, never before: the fill writes through the very
-     * identity mapping vmm_install_guard_page is there to validate, so filling
-     * first would scribble on an unrelated frame in exactly the aliased case
-     * VMM_GUARD_VA_UNSAFE exists to catch. Safe to do at all only because
-     * nothing has run on this stack yet -- TSS.rsp0 is written below, and no
-     * ring-3 code exists until Phase 2.
-     *
-     * The fill is what turns the 16 KiB size from an assumption into a
+    /* The fill is what turns the 16 KiB size from an assumption into a
      * measurement: bsp_entry_stack_peak_used() reports the deepest byte ever
-     * disturbed. */
-    if (bsp_entry_stack_is_guarded) {
+     * disturbed. Safe only because nothing has run on this stack yet --
+     * TSS.rsp0 is written below, and no ring-3 code exists until Phase 2. */
+    {
         uint64_t *p = (uint64_t *)bsp_entry_stack_lo;
         uint32_t i;
         for (i = 0; i < BSP_ENTRY_STACK_SIZE / sizeof(uint64_t); i++)
@@ -432,8 +396,8 @@ uint16_t gdt_install_ap_tss(uint32_t cpu, uint64_t rsp0)
     t->ist2 = t->ist1 ? ist_try_alloc("GUARD: AP IST NMI stack overflow") : 0;
     t->ist3 = t->ist2 ? ist_try_alloc("GUARD: AP IST MCE stack overflow") : 0;
     if (!t->ist3) {
-        ist_release(t->ist1);
-        ist_release(t->ist2);
+        (void)ist_release(t->ist1);
+        (void)ist_release(t->ist2);
         t->ist1 = t->ist2 = 0;
         klog(LOG_ERROR, "cpu", "AP %u: no guarded IST stacks -- not starting it",
              (uint64_t)cpu);
@@ -446,29 +410,31 @@ uint16_t gdt_install_ap_tss(uint32_t cpu, uint64_t rsp0)
     return GDT_TSS_SEL_FOR(cpu);
 }
 
-void gdt_release_ap_tss(uint32_t cpu)
+int gdt_release_ap_tss(uint32_t cpu)
 {
+    int rc = 0;
     struct tss *t;
     uint32_t idx;
     uint64_t *desc;
 
     if (cpu == 0 || cpu >= MAX_CPUS)
-        return;
+        return 0;
     /* Unpublish first: from here no lookup can return this TSS. */
     t = __atomic_exchange_n(&s_cpu_tss[cpu], (struct tss *)0, __ATOMIC_ACQ_REL);
     if (!t)
-        return;
+        return 0;
 
     idx = GDT_TSS_FIRST_INDEX + 2u * cpu;
     desc = (uint64_t *)&gdt[idx];
     desc[0] = 0;   /* not present: an ltr of this selector now faults */
     desc[1] = 0;
 
-    ist_release(t->ist1);
-    ist_release(t->ist2);
-    ist_release(t->ist3);
+    rc |= ist_release(t->ist1);
+    rc |= ist_release(t->ist2);
+    rc |= ist_release(t->ist3);
     t->ist1 = t->ist2 = t->ist3 = 0;
     t->rsp0 = 0;
+    return rc;
 }
 
 uint64_t gdt_get_cpu_ist(uint32_t cpu, unsigned index)
@@ -476,6 +442,50 @@ uint64_t gdt_get_cpu_ist(uint32_t cpu, unsigned index)
     const struct tss *t = (cpu < MAX_CPUS) ? __atomic_load_n(&s_cpu_tss[cpu], __ATOMIC_ACQUIRE) : NULL;
 
     return tss_get_ist(t, index);
+}
+
+int gdt_cpu_ists_guarded(uint32_t cpu)
+{
+    unsigned slot;
+
+    for (slot = 1; slot <= 3; slot++) {
+        uint64_t top = gdt_get_cpu_ist(cpu, slot);
+
+        if (!top || !vmm_guard_installed((uintptr_t)top - IST_STACK_PAGES * VMM_PAGE_SIZE - 1u))
+            return 0;
+    }
+    return 1;
+}
+
+/* The IST run whose guard page is `cr2_page`, corroborated by `rsp`: a real
+ * overflow leaves CR2 in the guard and the saved RSP inside [guard, top), the
+ * same test the BSP entry stack gets. Returns that slot's guard label, or NULL
+ * when no IST guard both matches and is corroborated. Lock-free and read-only
+ * (the #DF path): each TSS pointer is published with release once its slots
+ * are written, and an IST slot is never rewritten while its CPU can run. */
+const char *gdt_ist_guard_reason(uintptr_t cr2_page, uintptr_t rsp)
+{
+    static const char *const labels[3] = {
+        "GUARD: IST #DF stack overflow",
+        "GUARD: IST NMI stack overflow",
+        "GUARD: IST MCE stack overflow",
+    };
+    uint32_t cpu;
+    unsigned slot;
+
+    for (cpu = 0; cpu < MAX_CPUS; cpu++) {
+        for (slot = 1; slot <= 3u; slot++) {
+            uint64_t top = gdt_get_cpu_ist(cpu, slot);
+            uint64_t guard;
+
+            if (!top)
+                continue;
+            guard = top - (uint64_t)(IST_STACK_PAGES + 1) * VMM_PAGE_SIZE;
+            if (cr2_page == guard && rsp >= guard && rsp < top)
+                return labels[slot - 1u];
+        }
+    }
+    return (const char *)0;
 }
 
 uint64_t tss_get_ist(const struct tss *tss, unsigned index)

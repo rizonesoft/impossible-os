@@ -3089,7 +3089,7 @@ static void test_eif_reject_unknown_flag(void)
 /* ---- Round-2 regressions: unwind PAGE_NOACCESS, exec CR3 grant revoke,
  *      active-CR3 no-fault copy, and swap displaced-slot release ---- */
 
-extern void task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry);
+extern int task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry);
 
 static void test_pe_unwind_noaccess_and_unload_safe(void)
 {

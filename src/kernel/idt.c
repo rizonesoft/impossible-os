@@ -411,6 +411,14 @@ const char *idt_df_guard_reason(uint64_t vec, uintptr_t cr2, uintptr_t rsp,
                    ? "GUARD: BSP kernel entry stack overflow"
                    : "Double Fault (possible kernel stack guard overflow)";
 
+    /* An IST stack's run is known from its TSS slot, so its guard is
+     * corroborated the same way and named exactly. */
+    {
+        const char *ist = gdt_ist_guard_reason(cr2_page, rsp);
+        if (ist)
+            return ist;
+    }
+
     /* Any other registered guard: the registry stores no run extent, so there
      * is nothing here to corroborate a CR2 hit against, and an uncorroborated
      * CR2 hit is NOT proof -- see the residual-risk note above. Report the

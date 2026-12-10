@@ -105,6 +105,12 @@ void vmm_register_page_fault_handler(void);
 void     vmm_map_fail_countdown_set(uint32_t n);
 void     vmm_map_fail_countdown_clear(void);
 void     vmm_map_fail_next(void);
+/* The next failed-round rollback of vmm_install_stack_guard() fails its leaf
+ * rewrite (that rollback holds a spinlock, so vmm_map_fail_next() is inert). */
+void     vmm_test_stack_guard_restore_fail_next(void);
+/* 1 when `pml4_phys` owns the page directory it walks for `virt`, 0 when the
+ * directory is the kernel's (shared by value), -1 when nothing maps there. */
+int      vmm_test_root_owns_pd(uintptr_t pml4_phys, uintptr_t virt);
 uint64_t vmm_map_fail_injections_triggered(void);
 void     vmm_map_fail_task_filter_set(uint32_t task_pid);
 void     vmm_map_fail_task_filter_clear(void);
@@ -152,11 +158,15 @@ uintptr_t vmm_create_user_pml4(void);
 
 /* Set User bit on a specific 4 KiB page in a per-process PML4.
  * Auto-splits 2 MiB huge pages on demand and propagates User bit
- * at all 4 levels (PML4, PDPT, PD, PT).  Works for ANY address. */
-void vmm_set_user_page(uintptr_t pml4_phys, uintptr_t virt);
+ * at all 4 levels (PML4, PDPT, PD, PT).  Works for ANY address.  A table
+ * a user root shares with the kernel is copied into the root first.
+ * Returns 0, or -1 when a split or that copy could not get a frame: the
+ * page is then NOT user-accessible, and a caller that needs it must fail. */
+int vmm_set_user_page(uintptr_t pml4_phys, uintptr_t virt);
 /* Sparse range walker: sets VMM_FLAG_USER on present 4 KiB leaves in
- * [start, start + size), skipping absent PML4/PDPT/PD subtrees in O(1). */
-void vmm_set_user_range(uintptr_t pml4_phys, uintptr_t start, uint64_t size);
+ * [start, start + size), skipping absent PML4/PDPT/PD subtrees in O(1).
+ * Returns 0, or -1 on a bad range or when a page could not be granted. */
+int vmm_set_user_range(uintptr_t pml4_phys, uintptr_t start, uint64_t size);
 /* Sparse collision probe over kernel_pml4 [start, start + size): returns 1 if
  * any huge entry or nonzero leaf PTE (present, PAGE_NOACCESS, or swapped) is
  * found (writing its VA to first_va_out when non-NULL), 0 if completely empty. */
@@ -196,10 +206,22 @@ void vmm_unshare_user_page(uintptr_t cr3, uintptr_t virt);
  * image range from the shared identity-mapped physical frames so the
  * child's ELF loader writes don't corrupt the parent's code. Caller must
  * have already ensured the PT exists (e.g. via vmm_create_user_pml4 for
- * the default USER_ELF range). Idempotent-per-call: overwrites whatever
- * PTE is there; the caller owns the previous PTE's frame. */
-void vmm_remap_user_page(uintptr_t pml4_phys, uintptr_t virt,
-                         uintptr_t new_phys);
+ * the default USER_ELF range). Overwrites whatever PTE is there. Returns 0,
+ * or -1 (nothing written) when the PT is absent, a huge page, or not owned by
+ * this root (writing a shared kernel table would remap every process). When
+ * `old_private` is non-NULL it receives the previous frame if that PTE was a
+ * private one (PAGE_OWNED), else 0: the caller frees it once no CPU can still
+ * translate `virt` to it. `prot` is the leaf's protection: VMM_FLAG_WRITABLE
+ * and VMM_FLAG_NX, nothing else is taken from it. The caller flushes the
+ * translation. */
+int vmm_remap_user_page(uintptr_t pml4_phys, uintptr_t virt,
+                        uintptr_t new_phys, uint64_t prot, uintptr_t *old_private);
+
+/* What ring 3 reaches at `virt` in the root `pml4_phys`: 1 with the 4 KiB
+ * frame in *phys and the leaf's VMM_FLAG_WRITABLE / VMM_FLAG_NX bits in *prot,
+ * or 0 when the page is absent, huge, or supervisor-only at any level. Reads
+ * the tables through the direct map; the root need not be the loaded one. */
+int vmm_user_leaf(uintptr_t pml4_phys, uintptr_t virt, uintptr_t *phys, uint64_t *prot);
 
 /* Free a per-process PML4 and all intermediate tables (not physical data pages). */
 void vmm_destroy_user_pml4(uintptr_t pml4_phys);
@@ -235,7 +257,7 @@ int vmm_split_huge_page(uintptr_t virt);
  * plus headroom for the fixed guards (heap end, IST stacks, AP stacks, user
  * ELF range). task.c pins that relation with a _Static_assert, so growing
  * TASK_MAX or THREAD_MAX without resizing the table fails the build. */
-#define VMM_MAX_GUARD_PAGES 640
+#define VMM_MAX_GUARD_PAGES 672
 
 /* vmm_install_guard_page() results. Every failure leaves the mapping INTACT --
  * the checks run before any PTE is touched -- but they differ in whether the
@@ -265,14 +287,22 @@ int vmm_split_huge_page(uintptr_t virt);
  * fail-before-clearing contract (see heap.c's heap-end guard). */
 int vmm_install_guard_page(uintptr_t virt, const char *label);
 
-/* A PERMANENT guard under a stack the kernel runs at an address other than
- * its frame's identity (the loader's boot stack, entered through its direct
- * map alias, the higher-half relocation). `va` must map `frame` writable; both that
- * mapping and the frame's identity alias (when it maps the frame) are made
- * not-present, so an overflow faults whichever alias it runs through, and
- * both are labelled. Never uninstalled: the frame is never returned to the
- * PMM. Same results as vmm_install_guard_page(). */
+/* Guard under a kernel stack used at an address other than its frame's
+ * identity (the direct-map stacks of kstack.h and the loader's boot stack).
+ * `va` must map `frame` writable. Only the leaf at `va` is cleared, after the
+ * huge page holding it is split, and an acknowledged TLB shootdown makes that
+ * coherent on every online CPU before this returns; the frame's other aliases
+ * are left alone, since no stack is used through them. The cleared leaf is
+ * recorded so vmm_uninstall_stack_guard() can rewrite it exactly. Same results
+ * as vmm_install_guard_page(); VMM_GUARD_UNAVAILABLE also covers a shootdown
+ * that timed out, which leaves the mapping as it was. */
 int vmm_install_stack_guard(uintptr_t va, uintptr_t frame, const char *label);
+
+/* Reverse of vmm_install_stack_guard(): rewrite the recorded leaf mapping `va`
+ * to `frame` and retire the registration. 0 only when the leaf reads back
+ * present and writable at `frame`; on -1 the registration stays and the frame
+ * must not go back to the PMM. */
+int vmm_uninstall_stack_guard(uintptr_t va, uintptr_t frame);
 
 /* Reverse of vmm_install_guard_page: restore the identity mapping at
  * `virt` (Present + Writable, kernel-only) and remove the entry from
@@ -321,6 +351,9 @@ int vmm_uninstall_guard_page(uintptr_t virt);
  * Recursion and ordinary frame growth -- the shapes a guard page exists to
  * catch -- always land in it. */
 const char *vmm_guard_page_label(uintptr_t fault_addr);
+
+/* 1 when `virt` lies in a registered guard page that nothing maps. */
+int vmm_guard_installed(uintptr_t virt);
 
 /* Guard-table slots still available. Diagnostics + the saturation unit test;
  * a caller that merely wants to install a guard should call

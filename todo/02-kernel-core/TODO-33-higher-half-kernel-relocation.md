@@ -61,7 +61,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 💎  |   9   | VMM walker conversion -- derefs onto the HHDM helper                                              | §2                     |  [/]   |
 | 💎  |  19   | Page-table entries and CR3 as distinct types (cast refused)                                       | §9                     |  [ ]   |
 | 💎  |   3   | Linker VMA/LMA split + higher-half jump (one unit)                                                | §1, §2, §9             |  [x]   |
-| 💎  |   4   | Descriptor tables + per-CPU at high addresses + AP path                                           | §3                     |  [/]   |
+| 💎  |   4   | Descriptor tables + per-CPU at high addresses + AP path                                           | §3                     |  [x]   |
 | 💎  |   5   | `boot_info` / framebuffer handoff + identity teardown                                             | §1, §3, §9, D01 T01 §8 |  [/]   |
 | 💎  |   6   | Per-process PML4: kernel high shared, user low private                                            | §3, D01 T10 §8         |  [/]   |
 | 💎  |   7   | Retire `0x800000` USER_BASE ceiling + BSS guard                                                   | §6                     |  [ ]   |
@@ -317,28 +317,30 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
 
 > **Plan (2026-12-09, from the code at `9aab1667f`):** the tables and `cpu_data[]` are image statics, so section 3 already made them high; what is still low is every stack on these paths (the BSP entry stack, the IST stacks, each AP's kernel stack, and task and uthread kernel stacks), all used at their physical address through the identity map that section 5 removes. One allocator gives every kernel stack a direct-map address with a guard at that address, and the AP envelope gets its own mapping, mapped for a bring-up and removed after it.
 
-- [ ] Every CPU proves its tables high: BSP and each AP read back GDTR, IDTR and the TSS base (`sgdt`/`sidt`, TR descriptor) and halt naming the CPU if any is below `MM_KERNEL_IMAGE_BASE`; the `gdt.h` SYSRET asserts still hold
-- [ ] `GS_BASE` is `&cpu_data[n]` (image VA) on every CPU before its first interrupt, checked by readback; the item no longer claims `KERNEL_GS_BASE`, which holds the user TEB; stale "allocated from PMM" comments corrected
-- [ ] One kernel stack allocator (`kstack_alloc`/`kstack_free`): physical pages + guard below, used at the HHDM address; every producer that builds or publishes an RSP takes its stack from it
+- [x] Every CPU proves its tables high: BSP and each AP read back GDTR, IDTR and the TSS base (`sgdt`/`sidt`, TR descriptor) and halt naming the CPU if any is below `MM_KERNEL_IMAGE_BASE`; the `gdt.h` SYSRET asserts still hold
+- [x] `GS_BASE` is `&cpu_data[n]` (image VA) on every CPU before its first interrupt, checked by readback; the item no longer claims `KERNEL_GS_BASE`, which holds the user TEB; stale "allocated from PMM" comments corrected
+- [x] One kernel stack allocator (`kstack_alloc`/`kstack_free`): physical pages + guard below, used at the HHDM address; every producer that builds or publishes an RSP takes its stack from it
   - Inventory by RSP publication: BSP entry, BSP and AP IST (DF/NMI/MCE), each AP's kernel stack, `task_create` (its initial interrupt frame and saved RSP), `task_create_user` and `task_fork` kernel stacks, `thread_create` (its variable size), uthread and pending exec stacks, each with its rollback and free path
   - TSS `rsp0`/IST slots, `cpu_data[].rsp0` and the trampoline record hold high addresses; `bsp_entry_stack_*` and `idt_df_guard_reason()` compare high addresses and name an IST guard exactly
-- [ ] The guard is the HHDM leaf only, split in the shared upper-half tables every root uses; an acknowledged TLB shootdown runs before the stack is handed out
+- [x] The guard is the HHDM leaf only, split in the shared upper-half tables every root uses; an acknowledged TLB shootdown runs before the stack is handed out
   - The identity alias is left alone: no stack is used through it, and section 5 retires it everywhere
-- [ ] Guard release restores the HHDM leaf, retires the registration, then frees to PMM; one slot per stack
+- [x] Guard release restores the HHDM leaf, retires the registration, then frees to PMM; one slot per stack
   - One `_Static_assert` covers CPU stacks, task, thread, uthread and exec stacks and the fixed guards against `VMM_MAX_GUARD_PAGES`, replacing the task-only one
-- [ ] One bootstrap root for the boot, built in `smp_init`, never freed, below 4 GiB: upper half shared with the kernel root, envelope pages identity-mapped; the kernel root carries no envelope; every AP and CPU online loads it
+- [x] One bootstrap root for the boot, built in `smp_init`, never freed, below 4 GiB: upper half shared with the kernel root, envelope pages identity-mapped; the kernel root carries no envelope; every AP and CPU online loads it
   - The AP claims its record by live APIC ID (as today), switches to the kernel root in `ap_entry` and acks from high code
   - Timeout, revoke won: the AP never claimed, so its stack, TSS and IST are freed and a late claim parks it. Revoke lost (claimed): they stay allocated and the existing READY/ABANDONED arbitration decides: ABANDONED parks it, READY first publishes it online
-- [ ] The loader claims the envelope frames with `AllocateAddress` and retains them in the HHDM; the kernel reaches them only there, after `smp_init` checks the claim flag and the leaves, single-CPU path included
+- [x] The loader claims the envelope frames with `AllocateAddress` and retains them in the HHDM; the kernel reaches them only there, after `smp_init` checks the claim flag and the leaves, single-CPU path included
   - Claim refused (firmware owns a frame): the kernel never touches the envelope, logs why and boots on the BSP alone
-- [ ] AP path markers: each AP writes port-0x80 codes (new `0xD2xx` range in `boot_init.h`) at trampoline long mode, high RSP loaded and `ap_entry`; the BSP logs one line per AP with its high RSP, GS_BASE and IST base
-- [ ] Tests: tables, GS_BASE and every stack high on each online CPU; a guard at a high stack VA labelled and refused from a CPU that warmed the translation first; release restores the aliases
-  - `test_ap_bringup.c` checks the claim flag before its first envelope load, reads it through the HHDM, and asserts the kernel root has no envelope leaves; with the claim refused it checks BSP-only membership only; a kernel task from `task_create` runs on a high stack
+- [x] AP path markers: each AP writes port-0x80 codes (new `0xD2xx` range in `boot_init.h`) at trampoline long mode, high RSP loaded and `ap_entry`; the BSP logs one line per AP with its high RSP, GS_BASE and IST base
+- [x] Tests: tables, GS_BASE and every stack high on each online CPU; a guard at a high stack VA labelled and refused from a CPU that warmed the translation first; release restores the aliases
+  - `test_ap_bringup.c` checks the claim flag before its first envelope load, reads it through the HHDM, and on both claim outcomes walks the kernel root to assert no envelope leaf; with the claim refused it reads no frame and checks BSP-only membership; a kernel task from `task_create` runs on a high stack
   - Late AP before its claim, and AP stalled right after its claim, each past the timeout: both park unpublished, the second keeps its stack; READY landing between the last poll and arbitration publishes; an occupied-envelope boot runs on the BSP alone
   - Smoke legs check every AP line is high
-- [ ] Commit: `"boot: descriptor tables + per-CPU + AP startup in the higher half"`
+- [x] Commit: `"boot: descriptor tables + per-CPU + AP startup in the higher half"`
 
 **Test checkpoint:** All CPUs reach the scheduler from high-virtual RIPs; an intentional #DF still shows the guard-page label. Serial shows per-AP high-half POST16. Test on: QEMU WHPX (2 CPUs) + TCG; **bare metal**.
+
+> **Test runner:** `bash scripts/test.sh QUIET=1` (40,854 kernel + 17 user-mode, 0 failed) and `bash scripts/test-smoke-matrix.sh` (45 legs, including `envelope-taken` and `abandon-ap`). The run on bare metal and WHPX is still owed.
 
 > **Notes:** Reopened 2026-11-11: §3 is open work again (Q3 is answered), and the Depends On cell already orders this section after it. Was Deferred: [Critical] 2026-07-17 -- cascade-blocked on §3. This section builds on the higher-half kernel that §3's low->high jump establishes (Depends-On §3), so it cannot start until §3 lands. §3 is itself deferred awaiting an operator sequencing decision (the physical image / user-window collision). -> XREF: this file §3 (item: "Commit: `"boot: kernel linker VMA/LMA split + higher-half jump"`") + `todo/answers.md` Q3.
 
@@ -406,6 +408,11 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
   - Recommendation: Separate resource lifetime from publication. TAKEN always retains the stack, TSS and IST. A successful STARTING-to-ABANDONED transition parks the AP. If READY wins first, follow the existing online publication path. Exercise READY arriving between the final poll and arbitration alongside the already planned stalled-AP case.
   - Answered in the plan (fifth revision): resource lifetime is separate from publication: a lost revoke keeps the resources, and the arbitration publishes or parks.
 
+- [x] The refusal test can pass with a low envelope mapping still present
+  - P3, plan pass at `ad8c38de8`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:336-337`
+  - Recommendation: Run the kernel-root page-table check on both claim outcomes. On refusal, verify BSP-only membership and walk the page tables for both low envelope addresses without reading either frame. Exercise that branch with the envelope HHDM leaves absent.
+  - Answered in the plan (fifth revision, approved): the kernel-root walk runs on both claim outcomes and reads no frame.
+
 ---
 
 ## 5. Bootloader / `boot_info` / Framebuffer High Handoff
@@ -461,6 +468,7 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
 - [ ] Verify TLB/CR3 switch semantics: switching to a user process keeps the kernel mapped (high half) while swapping the lower half.
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: upper-half sharing needs §3's high-half kernel, which waits on `todo/answers.md` Q3.
 - [ ] `test_highhalf.c` (shipped in §3): a fresh process PML4 shares the kernel upper-half entries and has an empty lower half
+- [ ] Fork works from any thread: `task_fork` copies the calling thread's stack at its own address (refused from a secondary thread since §4)
 
 - [/] Commit: `"mm: per-process PML4 -- kernel high-half shared, user low-half private"`
   - BLOCKED: commit line for the items above.

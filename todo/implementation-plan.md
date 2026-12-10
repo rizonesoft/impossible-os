@@ -446,9 +446,9 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
 | [x]  | `D02 T33 §2`  | Direct Map Construction (kernel still low)                                                        | none       |    14 |
 | [x]  | `D02 T33 §3`  | Linker VMA/LMA Split + Higher-Half Jump                                                           | none       |    42 |
-| [/]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path                                           | none       |    25 |
+| [/]  | `D02 T33 §4`  | Descriptor Tables + Per-CPU at High Addresses + AP Path                                           | none       |    26 |
 | [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                                               | none       |     9 |
-| [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |     8 |
+| [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |     9 |
 | [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile                                    | none       |    15 |
 | [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                                         | none       |     3 |
 | [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                               | none       |    37 |
@@ -1589,7 +1589,7 @@ Memory protection, the allocators, paging and reclaim, the scheduler, SMP and th
 | [ ]  | `D03 T06 §10` | Worker Factory Syscalls Wired to SSDT                                              | none  |     8 |
 | [/]  | `D03 T06 §11` | Per-Thread Kernel Stack + TSS.rsp0 Switching                                       | none  |     8 |
 | [ ]  | `D03 T06 §12` | Dynamic Thread Table + Resource-Driven Thread Limits                               | none  |     9 |
-| [ ]  | `D03 T06 §13` | Dynamic Task Table + Reusable PID Slot Allocation                                  | none  |     9 |
+| [ ]  | `D03 T06 §13` | Dynamic Task Table + Reusable PID Slot Allocation                                  | none  |    10 |
 | [ ]  | `D03 T06 §14` | Process/Job CPU Bandwidth Control                                                  | none  |     7 |
 | [ ]  | `D03 T06 §15` | Wait/Wake Transaction Locking (Lost-Wakeup Class)                                  | none  |     9 |
 | [ ]  | `D03 T06 §16` | Move XSAVE / FPU State Ownership from `struct task` to `struct thread`             | none  |    10 |

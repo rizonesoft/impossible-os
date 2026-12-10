@@ -8,8 +8,9 @@
  * Each AP transitions to long mode in the trampoline, then calls ap_entry()
  * here, which initializes the AP's LAPIC and per-CPU data.
  *
- * Per-CPU data is allocated from PMM (identity-mapped). Each CPU's GS base
- * is set via IA32_GS_BASE MSR to point to its per_cpu_data block.
+ * Per-CPU data is the static cpu_data[] array in the kernel image (a high
+ * image VA). Each CPU's GS base is set via the IA32_GS_BASE MSR to point to
+ * its own block, and is read back before the CPU signals READY.
  * ============================================================================ */
 
 #include "kernel/smp.h"
@@ -20,6 +21,11 @@
 #include "kernel/acpi.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/mm/tlb.h"
+#include "kernel/mm/kstack.h"
+#include "kernel/mm/memmap.h"
+#include "kernel/boot_info.h"
+#include "kernel/boot_halt.h"
 #include "kernel/klog.h"
 #include "kernel/barrier.h"
 #include "kernel/atomic.h"
@@ -59,6 +65,214 @@ extern void idt_get_idtr(void *out_idtr);  /* fills 10-byte IDTR */
 
 static struct per_cpu_data cpu_data[MAX_CPUS];
 
+/* What each CPU read back from its own registers during bring-up (TODO-33
+ * section 4). Slot n is written once by CPU n before it announces READY (the
+ * BSP's in Phase 1) and published by setting bit n of s_cpu_rb_valid with
+ * release; readers acquire the bit first. */
+static struct cpu_table_readback s_cpu_rb[MAX_CPUS];
+static uint32_t s_cpu_rb_valid;
+
+/* Last AP-path POST16 stage ap_entry reached on each CPU (boot_init.h
+ * POST16_AP_*), so the BSP can name where an AP that never came up stopped.
+ * The trampoline's own stages are in the AP data page (AP_POST_BASE). */
+static uint16_t s_ap_stage[MAX_CPUS];
+
+_Static_assert(MAX_CPUS <= 32, "s_cpu_rb_valid is a 32-bit mask");
+
+/* Full-word AP stage marker: low byte on port 0x80, high byte on 0x81. Raw
+ * port I/O only, so it is safe on an AP before `sti`. */
+static inline void ap_post16(uint32_t cpu, uint16_t code)
+{
+    __asm__ volatile("outw %0, $0x80" :: "a"(code));
+    if (cpu < MAX_CPUS)
+        __atomic_store_n(&s_ap_stage[cpu], code, __ATOMIC_RELEASE);
+}
+
+/* ---- AP envelope and bootstrap root (higher-half startup) ----
+ *
+ * The envelope is the one physical page APs start in (AP_TRAMPOLINE_ADDR: the
+ * trampoline code, AP_DATA and the records). The loader claims it with
+ * AllocateAddress and keeps it in the direct map (BOOT_CAP_AP_ENVELOPE); the
+ * kernel reaches it ONLY through that alias, and only once smp_init has seen
+ * the claim and the leaf. Without both, nothing touches the page and the boot
+ * runs on the BSP alone.
+ *
+ * APs start on the bootstrap root: one root for the boot, built here below
+ * 4 GiB (the trampoline loads CR3 in 32-bit mode), sharing the kernel root's
+ * upper half and identity-mapping just the envelope page; ap_entry switches
+ * to the kernel root before anything else. Once claimed, the envelope page has
+ * no leaf in the kernel root (the rest of its identity map goes with the
+ * identity teardown); an unclaimed one is not ours, so its mapping stays. The
+ * split this takes leaves a kernel page table that user roots copy by value;
+ * vmm_set_user_page() gives a user root a private copy before it sets User. */
+static volatile uint8_t *s_ap_env;    /* direct-map view of the envelope, or NULL */
+static uintptr_t s_ap_boot_root;      /* bootstrap root, kept while APs may start, or 0 */
+static uintptr_t s_kernel_root;       /* the root ap_entry loads first */
+
+static volatile uint8_t *smp_envelope_view(const char **why)
+{
+    if (!(g_boot_info.caps_present & (uint64_t)BOOT_CAP_AP_ENVELOPE)) {
+        *why = "the loader did not claim the AP trampoline page";
+        return (volatile uint8_t *)0;
+    }
+    if (!vmm_hhdm_maps(AP_TRAMPOLINE_ADDR, VMM_PAGE_SIZE)) {
+        *why = "the AP trampoline page has no direct-map leaf";
+        return (volatile uint8_t *)0;
+    }
+    return (volatile uint8_t *)mm_phys_to_hhdm(AP_TRAMPOLINE_ADDR);
+}
+
+volatile void *smp_ap_envelope(void)
+{
+    return (volatile void *)s_ap_env;
+}
+
+static const char *s_ap_disabled_why = (const char *)0;
+
+const char *smp_ap_disabled_reason(void) { return s_ap_disabled_why; }
+
+uintptr_t smp_ap_boot_root(void)
+{
+    return s_ap_boot_root;
+}
+
+/* Drop the kernel root's identity leaf for the envelope page: split the boot
+ * identity map's huge page holding it and clear that one leaf. Only the BSP
+ * is online here, so the local flush in vmm_unmap_page is the whole
+ * shootdown. Returns 0, or -1 when the split found no frame. */
+static int smp_unmap_envelope_identity(void)
+{
+    if (vmm_get_physical(AP_TRAMPOLINE_ADDR) == 0)
+        return 0;
+    if (vmm_split_huge_page(AP_TRAMPOLINE_ADDR) != 0)
+        return -1;
+    vmm_unmap_page(AP_TRAMPOLINE_ADDR, 0);
+    return vmm_get_physical(AP_TRAMPOLINE_ADDR) == 0 ? 0 : -1;
+}
+
+/* PML4, PDPT, PD and PT, contiguous below 4 GiB. Upper half copied from the
+ * kernel root, low half empty except the envelope's identity leaf. */
+#define AP_BOOT_ROOT_PAGES 4u
+static uintptr_t smp_build_boot_root(uintptr_t kernel_root)
+{
+    uintptr_t base = pmm_alloc_contiguous_in(0x100000ULL, 0x100000000ULL, AP_BOOT_ROOT_PAGES);
+    const uint64_t *kpml4;
+    uint64_t *t;
+    uint32_t i;
+
+    if (!base)
+        return 0;
+    t = (uint64_t *)mm_phys_to_hhdm(base);
+    kpml4 = (const uint64_t *)mm_phys_to_hhdm(kernel_root);
+    if (!t || !kpml4)
+        return 0;
+    for (i = 0; i < AP_BOOT_ROOT_PAGES * 512u; i++)
+        t[i] = 0;
+    for (i = 256; i < 512; i++)
+        t[i] = kpml4[i];
+    t[0]          = (base + 1u * VMM_PAGE_SIZE) | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE;
+    t[512 + 0]    = (base + 2u * VMM_PAGE_SIZE) | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE;
+    t[1024 + 0]   = (base + 3u * VMM_PAGE_SIZE) | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE;
+    t[1536 + (AP_TRAMPOLINE_ADDR >> 12)] =
+        (uint64_t)AP_TRAMPOLINE_ADDR | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE;
+    return base;
+}
+
+static int smp_addr_is_kernel_high(uint64_t a)
+{
+    return mm_virt_in_image(a) || mm_virt_in_hhdm(a);
+}
+
+void smp_cpu_table_readback(struct cpu_table_readback *out)
+{
+    struct __attribute__((packed)) { uint16_t limit; uint64_t base; } gdtr, idtr;
+    uint16_t tr;
+    const uint8_t *d;
+    uint64_t rsp;
+
+    __asm__ volatile("sgdt %0" : "=m"(gdtr));
+    __asm__ volatile("sidt %0" : "=m"(idtr));
+    __asm__ volatile("str %0" : "=r"(tr));
+    __asm__ volatile("mov %%rsp, %0" : "=r"(rsp));
+    {
+        uint64_t root;
+        __asm__ volatile("mov %%cr3, %0" : "=r"(root));
+        out->cr3 = root & PTE_ADDR_MASK;
+    }
+
+    out->gdtr = gdtr.base;
+    out->idtr = idtr.base;
+    /* The TSS base is in the 16-byte system descriptor TR selects: bytes 2-4
+     * and 7 hold base[31:0], bytes 8-11 hold base[63:32] (Intel SDM Vol. 3A,
+     * 64-bit TSS descriptor). A null TR or one past the GDT limit reads as 0,
+     * which the fault check names. */
+    out->tss = 0;
+    tr &= (uint16_t)~7u;
+    if (tr && (uint32_t)tr + 15u <= (uint32_t)gdtr.limit) {
+        d = (const uint8_t *)(uintptr_t)(gdtr.base + tr);
+        out->tss = (uint64_t)d[2] | ((uint64_t)d[3] << 8) | ((uint64_t)d[4] << 16) |
+                   ((uint64_t)d[7] << 24) | ((uint64_t)d[8] << 32) |
+                   ((uint64_t)d[9] << 40) | ((uint64_t)d[10] << 48) |
+                   ((uint64_t)d[11] << 56);
+    }
+    out->gs_base = msr_read(MSR_IA32_GS_BASE);
+    out->rsp = rsp;
+}
+
+const char *smp_cpu_tables_fault(const struct cpu_table_readback *rb, uint32_t cpu)
+{
+    if (!rb || cpu >= MAX_CPUS)
+        return "no readback";
+    if (!mm_virt_in_image(rb->gdtr))
+        return "GDT below the kernel image window";
+    if (!mm_virt_in_image(rb->idtr))
+        return "IDT below the kernel image window";
+    if (!mm_virt_in_image(rb->tss))
+        return "TSS below the kernel image window";
+    if (rb->gs_base != (uint64_t)(uintptr_t)&cpu_data[cpu])
+        return "GS_BASE is not this CPU's cpu_data slot";
+    if (!smp_addr_is_kernel_high(rb->rsp))
+        return "kernel stack below the upper half";
+    /* An AP starts on the bootstrap root, which still maps the envelope low;
+     * it must be on the kernel root before it signals READY (ap_entry). */
+    if (cpu != 0 && s_kernel_root && rb->cr3 != (uint64_t)s_kernel_root)
+        return "AP still on the bootstrap root";
+    return (const char *)0;
+}
+
+static void smp_record_readback(uint32_t cpu, const struct cpu_table_readback *rb)
+{
+    s_cpu_rb[cpu] = *rb;
+    __atomic_fetch_or(&s_cpu_rb_valid, 1u << cpu, __ATOMIC_RELEASE);
+}
+
+const struct cpu_table_readback *smp_cpu_recorded_readback(uint32_t cpu)
+{
+    if (cpu >= MAX_CPUS || !(__atomic_load_n(&s_cpu_rb_valid, __ATOMIC_ACQUIRE) & (1u << cpu)))
+        return (const struct cpu_table_readback *)0;
+    return &s_cpu_rb[cpu];
+}
+
+void smp_bsp_check_tables_high(void)
+{
+    struct cpu_table_readback rb;
+    const char *why;
+
+    smp_cpu_table_readback(&rb);
+    smp_record_readback(0, &rb);
+    why = smp_cpu_tables_fault(&rb, 0);
+    if (why) {
+        klog(LOG_FATAL, "smp",
+             "CPU 0: %s (GDT %p IDT %p TSS %p GS_BASE %p RSP %p)", why,
+             (void *)rb.gdtr, (void *)rb.idtr, (void *)rb.tss,
+             (void *)rb.gs_base, (void *)rb.rsp);
+        boot_halt("CPU 0 runs on a descriptor table, stack or GS_BASE below the higher half");
+    }
+    klog(LOG_INFO, "smp", "CPU 0 high: RSP %p GS_BASE %p IST %p (GDT %p IDT %p TSS %p)",
+         (void *)rb.rsp, (void *)rb.gs_base, (void *)gdt_get_cpu_ist(0, 1),
+         (void *)rb.gdtr, (void *)rb.idtr, (void *)rb.tss);
+}
+
 /* Live online set (TODO-10 S21). Bit N = logical CPU N is online NOW. This is
  * both the SOLE active-membership API and the PUBLICATION POINT: the BSP's
  * per-AP bringup waits, the live count, and every consumer asking "which CPUs
@@ -85,11 +299,19 @@ _Static_assert(MAX_CPUS <= SMP_ONLINE_MASK_BITS,
     "online_mask is a uint32_t -- one bit per logical CPU slot");
 
 #ifdef KERNEL_TESTS
-/* Degraded-configuration injection (TODO-10 S27). BSP-only: written once at the
- * top of smp_init() from the `test_abandon_ap` boot key, read only by that same
- * loop on the same CPU, so no synchronisation is required or implied. 0 = off
- * (slot 0 is the BSP and is never an AP, so it is not a legal target). */
+/* Degraded-configuration injections (forced abandonment and late start), each a
+ * slot number, 0 = off (slot 0 is the BSP). Written once on the BSP at the top
+ * of smp_init(), before any SIPI, whose delivery orders them for an AP.
+ *   test_abandon_ap: the AP claims its record and holds there, stackless, in
+ *     the trampoline (AP_OFF_HOLD): the BSP times out, loses the revoke (the
+ *     claim stands) and abandons it through the normal arbitration, keeping
+ *     its stack and TSS. Then the hold is released, and the AP must come up
+ *     on them and park unpublished.
+ *   test_late_ap: the BSP sends no SIPI in the slot's window, so it wins the
+ *     revoke and releases the stack and TSS; then it starts the AP anyway and
+ *     proves the late AP could not claim the revoked record. */
 static uint32_t            s_inject_abandon_ap = 0;
+static uint32_t            s_inject_late_ap = 0;
 #endif
 
 /* 1 when AP slot `cpu` has announced READY -- the signal the BSP's bringup wait
@@ -265,12 +487,13 @@ int ap_rec_apic_in_use(const struct ap_rec *table, uint32_t n, uint32_t apic_id)
     return 0;
 }
 
-/* Return a guarded AP stack run to the PMM, or quarantine it when the guard
- * uninstall cannot confirm the identity mapping (vmm.h contract). */
-static void ap_stack_release(uintptr_t guard_base)
+#define AP_STACK_PAGES (AP_STACK_SIZE / 4096u)
+
+/* Return a guarded AP stack (its lowest usable byte); kstack_free keeps a run
+ * whose guard cannot be restored. */
+static int ap_stack_release(uintptr_t stack_lo)
 {
-    if (vmm_uninstall_guard_page(guard_base) == 0)
-        pmm_free_contiguous(guard_base, AP_STACK_SIZE / 4096 + 1);
+    return kstack_free(stack_lo, AP_STACK_PAGES);
 }
 
 /* ---- AP entry point (called from trampoline in 64-bit mode) ---- */
@@ -278,6 +501,11 @@ static void ap_stack_release(uintptr_t guard_base)
 void ap_entry(uint32_t cpu_index)
 {
     struct per_cpu_data *pcpu;
+
+    /* Off the bootstrap root first: from here on this CPU runs on the kernel
+     * root, which carries no envelope leaf (higher-half startup). The trampoline
+     * is done with the envelope; everything below is high. */
+    __asm__ volatile("mov %0, %%cr3" :: "r"((uint64_t)s_kernel_root) : "memory");
 
     /* Set up GS base to point to this CPU's per_cpu_data */
     pcpu = &cpu_data[cpu_index];
@@ -298,6 +526,7 @@ void ap_entry(uint32_t cpu_index)
     }
 
     msr_write(MSR_IA32_GS_BASE, (uint64_t)(uintptr_t)pcpu);
+    ap_post16(cpu_index, POST16_AP_ENTRY);
 
     /* The trampoline loaded this CPU's TSS (ltr) from its record index. Read
      * it back so the BSP can confirm every AP runs on its own TSS. */
@@ -401,6 +630,23 @@ void ap_entry(uint32_t cpu_index)
      * nothing of its own -- membership is the BSP's to grant, which is what
      * makes the live set final when smp_init() returns. Losing this CAS means
      * the BSP already abandoned us, so park dark. */
+    /* Prove this CPU runs high before it offers itself (higher-half startup):
+     * the readback is recorded either way, and a CPU on a low table, a low
+     * stack or the wrong GS_BASE parks dark WITHOUT announcing READY, so it is
+     * never published. The BSP names it and halts the boot (smp_init), where
+     * logging is safe; this CPU emits nothing before `sti`. */
+    {
+        struct cpu_table_readback rb;
+
+        smp_cpu_table_readback(&rb);
+        smp_record_readback(cpu_index, &rb);
+        if (smp_cpu_tables_fault(&rb, cpu_index)) {
+            for (;;)
+                __asm__ volatile("cli; hlt");
+        }
+        ap_post16(cpu_index, POST16_AP_TABLES_HIGH);
+    }
+
     if (!smp_ap_bringup_ready(&pcpu->ap_bringup_state)) {
         for (;;)
             __asm__ volatile("cli; hlt");
@@ -429,6 +675,13 @@ void ap_entry(uint32_t cpu_index)
         }
     }
 
+    /* Drop every translation this CPU cached during bringup. The BSP set this
+     * CPU's online-mask bit before storing ONLINE, so any shootdown that read
+     * the mask without the bit ran its page-table store before this flush:
+     * nothing this CPU cached can outlive it (tlb.h). From here on, shootdowns
+     * reach this CPU by IPI, served once interrupts are enabled below. */
+    tlb_flush_local_all();
+
     /* Accepted. The BSP published this slot's membership BEFORE storing ONLINE,
      * so by the time the acquire-load above returned it, the async claim, the
      * is_online flag and the online-mask bit are all already visible -- there is
@@ -452,13 +705,78 @@ static void smp_wake_ipi_init(void);
 
 /* ---- SMP initialization (BSP side) ---- */
 
+/* The processors the MADT reports enabled, the BSP included, as many as fit a
+ * slot: the present count when AP bringup is disabled (smp.h: present is the
+ * discovery snapshot; it never falls, and it is not a count of what ran). */
+static uint32_t smp_madt_present_count(void)
+{
+    uint32_t n = 0, i, cpus = acpi_get_cpu_count();
+
+    for (i = 0; i < cpus && n < MAX_CPUS; i++) {
+        const struct cpu_info *ci = acpi_get_cpu_info(i);
+        if (ci && ci->enabled)
+            n++;
+    }
+    return n ? n : 1u;
+}
+
+/* Everything the boot needs when no AP will run: the BSP-only half of
+ * smp_init()'s finalization. Every path that decides against AP bringup ends
+ * here, the uniprocessor machine and each refusal before the first SIPI
+ * alike, so none of them skips the feature mask, the audit, the rendezvous
+ * vector or the present count. The BSP's own per-CPU block and online bit
+ * are set up by the caller. */
+/* No AP starts on this boot: say why and drop what bringup prepared. Only
+ * before the first SIPI, when no AP can be using any of it. Never LOG_FATAL:
+ * that halts, and the BSP alone is a working machine. */
+static void smp_disable_aps(const char *why)
+{
+    s_ap_disabled_why = why;
+    s_ap_env = (volatile uint8_t *)0;
+    if (s_ap_boot_root)
+        pmm_free_contiguous(s_ap_boot_root, AP_BOOT_ROOT_PAGES);
+    s_ap_boot_root = 0;
+    klog(LOG_WARN, "smp", "AP bringup disabled: %s -- running on the BSP alone", why);
+}
+
+static void smp_finish_bsp_only(void)
+{
+    /* Present is what the machine has, not what started: with AP bringup
+     * disabled the MADT's processors still exist (MaximumProcessors and
+     * the configuration stamp read it); only the BSP is online. */
+    __atomic_store_n(&present_cpus, smp_madt_present_count(), __ATOMIC_RELEASE);
+    /* No APs to validate; the global feature intersection is just the BSP's
+     * probed feature set (TODO-09-boot S6). Publish it so consumers and the
+     * cpu_feature_global_mask() query are valid on single-CPU systems. */
+    cpu_features_finalize_global();
+    /* Register audit trail (TODO-09-boot S9) runs on EVERY platform: capture
+     * + emit the BSP's [CPU0 AUDIT] line and the (trivially consistent)
+     * verdict here, since this path returns before the SMP audit below. */
+    cpu_audit_registers(0);
+    cpu_audit_log(0);
+    cpu_audit_consistency_check(smp_cpu_count());
+    smp_record_bsp_tr();
+    /* Arm the barrier here too (TODO-26 S26). This path RETURNS before the
+     * SMP registration below, so without this a uniprocessor machine would
+     * leave s_rendezvous_ipi_ready clear and smp_rendezvous_begin() would
+     * refuse every caller -- on the one configuration whose round is
+     * trivially satisfiable, since it has no targets to signal. The
+     * uniprocessor case is a real case, not a degenerate one: it is the
+     * path an ACPI sleep transition takes on a single-core machine. */
+    smp_rendezvous_ipi_init();
+    /* The same summary the multi-CPU path ends with, so every boot states
+     * its live set and a harness can hold any machine to its CPU count. */
+    klog(LOG_INFO, "smp", "%u of %u CPUs online (BSP + %u APs)",
+         (uint64_t)smp_cpu_count(), (uint64_t)smp_cpu_present_count(), 0ULL);
+}
+
 void smp_init(void)
 {
+    uint32_t release_failed = 0;    /* AP slots whose stack or IST release failed */
     uint32_t cpu_count;
     uint32_t bsp_index = 0;
     uint32_t ap_count;
     uint32_t i;
-    uint64_t cr3;
     uint8_t *trampoline_dest;
     uint32_t trampoline_size;
     uint8_t gdtr[10];
@@ -472,14 +790,45 @@ void smp_init(void)
      * every platform, including single-CPU, for the register audit trail. */
     cpu_record_bsp_profile();
 
+    /* The shootdown handler is live before any AP can come online, so the
+     * first stack guard installed with a remote CPU present already reaches
+     * it (tlb.h). The uniprocessor path needs it too: the mask is the only
+     * thing that says there is nobody to reach. */
+    tlb_shootdown_init();
+
     /* Every bringup record EMPTY before anything else, on every path (the
      * uniprocessor one included, so readers of the table never see stale
      * bytes): the page may hold a previous boot's or the firmware's data, and
      * a stale ARMED record would be claimable. */
     {
-        volatile uint8_t *r = (volatile uint8_t *)(uintptr_t)AP_REC_BASE;
-        for (i = 0; i < AP_REC_COUNT * AP_REC_SIZE; i++)
-            r[i] = 0;
+        const char *why = (const char *)0;
+
+        s_ap_env = smp_envelope_view(&why);
+        /* The kernel root must not map the envelope once an AP can run on
+         * it: an AP is only started when the leaf is provably gone. A page
+         * the loader could not claim may be the firmware's: left mapped. */
+        if (s_ap_env && smp_unmap_envelope_identity() != 0) {
+            s_ap_env = (volatile uint8_t *)0;
+            why = "the envelope's identity leaf could not be removed from the kernel root";
+        }
+        if (s_ap_env) {
+            volatile uint8_t *r = s_ap_env + (AP_REC_BASE - AP_TRAMPOLINE_ADDR);
+            for (i = 0; i < AP_REC_COUNT * AP_REC_SIZE; i++)
+                r[i] = 0;
+        }
+        /* The bootstrap root before anything commits to starting APs, so a
+         * machine without four frames below 4 GiB takes the same BSP-only
+         * path as one without an envelope. */
+        s_kernel_root = (uintptr_t)(read_cr3() & PTE_ADDR_MASK);
+        if (s_ap_env && acpi_get_cpu_count() > 1) {
+            s_ap_boot_root = smp_build_boot_root(s_kernel_root);
+            if (!s_ap_boot_root) {
+                s_ap_env = (volatile uint8_t *)0;
+                why = "no frames below 4 GiB for the AP bootstrap root";
+            }
+        }
+        if (!s_ap_env && acpi_get_cpu_count() > 1)
+            smp_disable_aps(why);
     }
 
 #ifdef KERNEL_TESTS
@@ -489,14 +838,21 @@ void smp_init(void)
         s_inject_abandon_ap = (v > 0 && v < (int64_t)MAX_CPUS) ? (uint32_t)v : 0u;
         if (s_inject_abandon_ap)
             klog(LOG_WARN, "smp",
-                 "test_abandon_ap=%u -- AP slot %u will be abandoned at bringup",
+                 "test_abandon_ap=%u -- AP slot %u will hold after its claim past the bringup timeout",
                  (uint64_t)s_inject_abandon_ap, (uint64_t)s_inject_abandon_ap);
+        v = boot_arg_resolved_ival("test_late_ap");
+        s_inject_late_ap = (v > 0 && v < (int64_t)MAX_CPUS) ? (uint32_t)v : 0u;
+        if (s_inject_late_ap)
+            klog(LOG_WARN, "smp",
+                 "test_late_ap=%u -- AP slot %u will be started only after its claim is revoked",
+                 (uint64_t)s_inject_late_ap, (uint64_t)s_inject_late_ap);
     }
 #endif
 
     cpu_count = acpi_get_cpu_count();
-    if (cpu_count <= 1) {
-        klog(LOG_INFO, "smp", "Single CPU -- skipping AP bringup");
+    if (cpu_count <= 1 || !s_ap_env) {
+        if (cpu_count <= 1)
+            klog(LOG_INFO, "smp", "Single CPU -- skipping AP bringup");
         /* Initialize BSP per-CPU data (no LAPIC init needed on single-core) */
         cpu_data[0].self         = &cpu_data[0];
         cpu_data[0].cpu_id       = 0;
@@ -507,30 +863,7 @@ void smp_init(void)
         irql_store(&cpu_data[0], PASSIVE_LEVEL);
         cpu_data[0].current_task  = (void *)0;
         msr_write(MSR_IA32_GS_BASE, (uint64_t)(uintptr_t)&cpu_data[0]);
-        __atomic_store_n(&present_cpus, 1u, __ATOMIC_RELEASE);
-        /* No APs to validate; the global feature intersection is just the BSP's
-         * probed feature set (TODO-09-boot S6). Publish it so consumers and the
-         * cpu_feature_global_mask() query are valid on single-CPU systems. */
-        cpu_features_finalize_global();
-        /* Register audit trail (TODO-09-boot S9) runs on EVERY platform: capture
-         * + emit the BSP's [CPU0 AUDIT] line and the (trivially consistent)
-         * verdict here, since this path returns before the SMP audit below. */
-        cpu_audit_registers(0);
-        cpu_audit_log(0);
-        cpu_audit_consistency_check(smp_cpu_count());
-        smp_record_bsp_tr();
-        /* Arm the barrier here too (TODO-26 S26). This path RETURNS before the
-         * SMP registration below, so without this a uniprocessor machine would
-         * leave s_rendezvous_ipi_ready clear and smp_rendezvous_begin() would
-         * refuse every caller -- on the one configuration whose round is
-         * trivially satisfiable, since it has no targets to signal. The
-         * uniprocessor case is a real case, not a degenerate one: it is the
-         * path an ACPI sleep transition takes on a single-core machine. */
-        smp_rendezvous_ipi_init();
-        /* The same summary the multi-CPU path ends with, so every boot states
-         * its live set and a harness can hold any machine to its CPU count. */
-        klog(LOG_INFO, "smp", "%u of %u CPUs online (BSP + %u APs)",
-             (uint64_t)smp_cpu_count(), (uint64_t)smp_cpu_present_count(), 0ULL);
+        smp_finish_bsp_only();
         return;
     }
 
@@ -555,14 +888,14 @@ void smp_init(void)
     }
 
     /* Copy AP trampoline code to physical 0x8000 */
-    trampoline_dest = (uint8_t *)(uintptr_t)AP_TRAMPOLINE_ADDR;
+    trampoline_dest = (uint8_t *)s_ap_env;
     trampoline_size = (uint32_t)(ap_trampoline_end - ap_trampoline_start);
 
     /* The code must end below the shared data it reads: a longer trampoline
      * would be overwritten by AP_DATA (and the records) below. */
     if (trampoline_size > (uint32_t)(AP_DATA_BASE - AP_TRAMPOLINE_ADDR)) {
-        klog(LOG_FATAL, "smp", "AP trampoline is %u bytes, overlapping AP_DATA at +0x%x -- no APs started",
-             (uint64_t)trampoline_size, (uint64_t)(AP_DATA_BASE - AP_TRAMPOLINE_ADDR));
+        smp_disable_aps("the AP trampoline overlaps its data area");
+        smp_finish_bsp_only();
         return;
     }
     for (i = 0; i < trampoline_size; i++)
@@ -574,17 +907,18 @@ void smp_init(void)
          (uint64_t)trampoline_size, (uint64_t)AP_TRAMPOLINE_ADDR);
 
     /* Get BSP's CR3, GDT, and IDT for AP use */
-    cr3 = read_cr3();
     gdt_get_gdtr(gdtr);
     idt_get_idtr(idtr);
 
     /* Write shared data that's constant across all APs */
     {
-        volatile uint8_t *data = (volatile uint8_t *)(uintptr_t)AP_DATA_BASE;
+        volatile uint8_t *data = s_ap_env + (AP_DATA_BASE - AP_TRAMPOLINE_ADDR);
         uint32_t j;
 
         /* CR3 */
-        *(volatile uint64_t *)(data + AP_OFF_CR3) = cr3;
+        /* The bootstrap root, not the kernel root: the trampoline enables
+         * paging while running from the envelope's identity address. */
+        *(volatile uint64_t *)(data + AP_OFF_CR3) = (uint64_t)s_ap_boot_root;
 
         /* GDT pointer (10 bytes) */
         for (j = 0; j < 10; j++)
@@ -612,7 +946,7 @@ void smp_init(void)
      * If the values don't match what we wrote, the trampoline page was
      * stomped (VBox AP parking firmware, DMA, etc.) or offsets are wrong. */
     {
-        volatile uint8_t *data = (volatile uint8_t *)(uintptr_t)AP_DATA_BASE;
+        volatile uint8_t *data = s_ap_env + (AP_DATA_BASE - AP_TRAMPOLINE_ADDR);
         uint64_t rb_cr3   = *(volatile uint64_t *)(data + AP_OFF_CR3);
         uint64_t rb_entry = *(volatile uint64_t *)(data + AP_OFF_ENTRY);
         uint32_t rb_canary = *(volatile uint32_t *)(data + AP_OFF_CANARY);
@@ -621,28 +955,24 @@ void smp_init(void)
 
         if (rb_percpu != (uint64_t)(uintptr_t)&cpu_data[0] ||
             rb_stride != (uint32_t)sizeof(struct per_cpu_data)) {
-            klog(LOG_FATAL, "smp",
-                 "AP trampoline data corruption: per-CPU base 0x%x stride %u read back",
-                 rb_percpu, (uint64_t)rb_stride);
+            smp_disable_aps("the AP trampoline page did not read back as written");
+            smp_finish_bsp_only();
             return;
         }
 
-        if (rb_cr3 != cr3) {
-            klog(LOG_FATAL, "smp",
-                 "AP trampoline data corruption: CR3 wrote 0x%x, read back 0x%x",
-                 cr3, rb_cr3);
+        if (rb_cr3 != (uint64_t)s_ap_boot_root) {
+            smp_disable_aps("the AP trampoline page did not read back as written");
+            smp_finish_bsp_only();
             return;
         }
         if (rb_entry != (uint64_t)(uintptr_t)ap_entry) {
-            klog(LOG_FATAL, "smp",
-                 "AP trampoline data corruption: ENTRY wrote 0x%x, read back 0x%x",
-                 (uint64_t)(uintptr_t)ap_entry, rb_entry);
+            smp_disable_aps("the AP trampoline page did not read back as written");
+            smp_finish_bsp_only();
             return;
         }
         if (rb_canary != AP_CANARY_MAGIC) {
-            klog(LOG_FATAL, "smp",
-                 "AP trampoline canary corrupted: expected 0xDEADC0DE, got 0x%x",
-                 (uint64_t)rb_canary);
+            smp_disable_aps("the AP trampoline page did not read back as written");
+            smp_finish_bsp_only();
             return;
         }
     }
@@ -653,14 +983,25 @@ void smp_init(void)
      * armed yet, so no AP can claim anything; an AP that cannot be fully
      * prepared is never sent INIT at all. Records are written once and never
      * reused (struct ap_rec in smp.h). */
-    recs = (struct ap_rec *)(uintptr_t)AP_REC_BASE;
+    recs = (struct ap_rec *)(uintptr_t)(s_ap_env + (AP_REC_BASE - AP_TRAMPOLINE_ADDR));
+    {
+        volatile uint16_t *post = (volatile uint16_t *)(s_ap_env + (AP_POST_BASE - AP_TRAMPOLINE_ADDR));
+        uint32_t j;
+
+        for (j = 0; j < AP_REC_COUNT; j++)
+            post[j] = 0;
+        *(volatile uint32_t *)(s_ap_env + (AP_REFUSED_BASE - AP_TRAMPOLINE_ADDR)) = 0;
+        *(volatile uint32_t *)(s_ap_env + (AP_HOLD_BASE - AP_TRAMPOLINE_ADDR)) = 0;
+#ifdef KERNEL_TESTS
+        *(volatile uint32_t *)(s_ap_env + (AP_HOLD_BASE - AP_TRAMPOLINE_ADDR)) = s_inject_abandon_ap;
+#endif
+    }
     ap_count = 0;
     for (i = 0; i < cpu_count; i++) {
         const struct cpu_info *ci = acpi_get_cpu_info(i);
-        uintptr_t stack_phys;
+        uintptr_t stack_lo;
         uint64_t stack_top;
         uint32_t slot;
-        int guard_rc;
 
         if (!ci || !ci->enabled || i == bsp_index)
             continue;
@@ -678,40 +1019,23 @@ void smp_init(void)
             continue;
         }
 
-        /* Per-AP kernel stack from PMM (4 pages + 1 guard = 5 pages). Guard
-         * page at the bottom catches stack overflow. */
-        stack_phys = pmm_alloc_contiguous(AP_STACK_SIZE / 4096 + 1);
-        if (stack_phys == 0) {
-            klog(LOG_ERROR, "smp", "Failed to allocate stack for AP %u",
+        /* Per-AP kernel stack at its direct-map address with a guard page
+         * below it (kstack.h). Never launch an AP on an unguarded stack: an
+         * overflow would cross silently into whatever sits below. Skipping
+         * the AP costs one CPU and says so. */
+        stack_lo = kstack_alloc(AP_STACK_PAGES, "GUARD: AP kernel stack overflow");
+        if (!stack_lo) {
+            klog(LOG_ERROR, "smp", "No guarded stack for AP %u -- skipping this AP",
                  (uint64_t)i);
             continue;
         }
-        /* Never launch an AP on an unguarded stack. The install is failable
-         * (guard table saturated, or no frame for the huge-page split) and
-         * fails BEFORE clearing the PTE, so on failure the run is still mapped
-         * and frees normally -- but its "guard" would be ordinary writable
-         * memory, and an AP stack overflow would cross it silently into
-         * whatever sits below. Skipping the AP costs one CPU and says so;
-         * launching it costs silent memory corruption. */
-        guard_rc = vmm_install_guard_page(stack_phys,
-                                          "GUARD: AP kernel stack overflow");
-        if (guard_rc != VMM_GUARD_OK) {
-            klog(LOG_ERROR, "smp",
-                 "No guard page for AP %u stack -- skipping this AP", (uint64_t)i);
-            /* VMM_GUARD_VA_UNSAFE means this run's identity VA maps another
-             * frame, so it is not reusable by anyone -- quarantine it instead
-             * of handing the next PMM consumer a poisoned frame. */
-            if (guard_rc != VMM_GUARD_VA_UNSAFE)
-                pmm_free_contiguous(stack_phys, AP_STACK_SIZE / 4096 + 1);
-            continue;
-        }
-        stack_top = (uint64_t)(stack_phys + 4096u + AP_STACK_SIZE);
+        stack_top = (uint64_t)kstack_top(stack_lo, AP_STACK_PAGES);
 
         /* Its own TSS: rsp0 + guarded IST1-3. Without one the AP would take an
          * NMI on the TR its INIT left (base 0). */
         slot = ap_count + 1u;
         if (!gdt_install_ap_tss(slot, stack_top)) {
-            ap_stack_release(stack_phys);
+            (void)ap_stack_release(stack_lo);
             continue;
         }
         ap_count = slot;
@@ -758,6 +1082,9 @@ void smp_init(void)
 
         /* First SIPI (vector = 0x08 -> phys 0x8000), then the protocol's
          * 200 us minimum before anything else. */
+#ifdef KERNEL_TESTS
+        if (s_inject_late_ap != ap)
+#endif
         lapic_send_sipi((uint8_t)apic, AP_TRAMPOLINE_ADDR >> 12);
         smp_delay_us(200);
 
@@ -777,6 +1104,9 @@ void smp_init(void)
 
         if (!ap_bringup_is_ready(ap)) {
             /* Retry with second SIPI */
+#ifdef KERNEL_TESTS
+            if (s_inject_late_ap != ap)
+#endif
             lapic_send_sipi((uint8_t)apic, AP_TRAMPOLINE_ADDR >> 12);
             smp_delay_us(200);
 
@@ -803,27 +1133,38 @@ void smp_init(void)
             /* The revoke proves no consumer remains for this slot's stack and
              * TSS: the AP can only park before its first stack access. */
             recs[ap].stack = 0;
-            gdt_release_ap_tss(ap);
-            ap_stack_release((uintptr_t)(cpu_data[ap].rsp0 - AP_STACK_SIZE - 4096u));
+            if ((gdt_release_ap_tss(ap) |
+                 ap_stack_release((uintptr_t)(cpu_data[ap].rsp0 - AP_STACK_SIZE))) != 0)
+                release_failed |= 1u << ap;
             cpu_data[ap].rsp0 = 0;
+#ifdef KERNEL_TESTS
+            /* The late start the revoke exists for: the AP runs now, finds no
+             * ARMED record for its ID and parks before it loads a stack. Its
+             * own refusal count is the evidence that it ran; its record must
+             * still read REVOKED, since TAKEN would mean it claimed (and ran
+             * on) the stack just released. */
+            if (s_inject_late_ap == ap) {
+                uint32_t *refused = (uint32_t *)(s_ap_env + (AP_REFUSED_BASE - AP_TRAMPOLINE_ADDR));
+                uint32_t before = __atomic_load_n(refused, __ATOMIC_ACQUIRE);
+                uint32_t st, ms;
+
+                lapic_send_sipi((uint8_t)apic, AP_TRAMPOLINE_ADDR >> 12);
+                for (ms = 0; ms < 200 && __atomic_load_n(refused, __ATOMIC_ACQUIRE) == before; ms++)
+                    delay_ms(1);
+                st = __atomic_load_n(&recs[ap].state, __ATOMIC_ACQUIRE);
+                if (st == AP_REC_REVOKED && ms < 200)
+                    klog(LOG_INFO, "smp",
+                         "AP %u started after its claim was revoked: claim refused, record still revoked",
+                         (uint64_t)ap);
+                else
+                    klog(LOG_ERROR, "smp",
+                         "AP %u started after its claim was revoked: record state %u, AP refusal %s",
+                         (uint64_t)ap, (uint64_t)st, ms < 200 ? "seen" : "not seen");
+            }
+#endif
             continue;
         }
 
-#ifdef KERNEL_TESTS
-        /* Degraded-configuration injection (TODO-10 S27): force this slot down
-         * the abandon path even though it may be perfectly healthy, so a live
-         * boot can produce live-count < present-count on demand. Placed AFTER
-         * the waits so the AP really is sitting in READY when we reject it --
-         * that is the interesting case (a healthy AP told to park dark), not an
-         * AP that simply never arrived. */
-        if (s_inject_abandon_ap && s_inject_abandon_ap == ap) {
-            klog(LOG_WARN, "smp",
-                 "AP %u abandoned by test_abandon_ap injection", (uint64_t)ap);
-            __atomic_store_n(&cpu_data[ap].ap_bringup_state,
-                             AP_BRINGUP_ABANDONED, __ATOMIC_RELEASE);
-            continue;
-        }
-#endif
 
         /* TERMINAL VERDICT (TODO-10 S27). Exactly one of {BSP-ABANDONED,
          * BSP-ONLINE} is reached for this slot, here, before the loop moves on
@@ -851,6 +1192,20 @@ void smp_init(void)
             klog(LOG_WARN, "smp",
                  "AP %u abandoned (bringup timeout) -- parked, not counted",
                  (uint64_t)ap);
+#ifdef KERNEL_TESTS
+            /* Abandoned while it held at its claim: let it run now. It must
+             * come up on the stack and TSS it keeps and find itself refused;
+             * its stage, reported below, is its own evidence. */
+            if (s_inject_abandon_ap == ap) {
+                uint32_t ms;
+
+                __atomic_store_n((uint32_t *)(s_ap_env + (AP_HOLD_BASE - AP_TRAMPOLINE_ADDR)), 0u,
+                                 __ATOMIC_RELEASE);
+                for (ms = 0; ms < 200 && __atomic_load_n(&s_ap_stage[ap], __ATOMIC_ACQUIRE)
+                                             != POST16_AP_TABLES_HIGH; ms++)
+                    delay_ms(1);
+            }
+#endif
         }
     }
 
@@ -871,15 +1226,34 @@ void smp_init(void)
     cpu_audit_log(0);
     smp_record_bsp_tr();
 
-    /* The DISCOVERED slot count, not the online one: this is what the machine
-     * has, and it must not move when a CPU parks later (TODO-10 S21). The live
-     * count comes from the online mask, which each AP published for itself. */
-    __atomic_store_n(&present_cpus, 1u + ap_count, __ATOMIC_RELEASE);
+    /* The DISCOVERED count, not the online one and not the prepared one:
+     * this is what the machine has, and it moves neither when a CPU parks
+     * later (TODO-10 S21) nor when an AP could not be given a stack or a TSS
+     * this boot. Slots are assigned from 1 upward, so it still bounds them.
+     * The live count comes from the online mask, which each AP published. */
+    __atomic_store_n(&present_cpus, smp_madt_present_count(), __ATOMIC_RELEASE);
 
     for (i = 1; i <= ap_count; i++) {
+        const struct cpu_table_readback *rb = smp_cpu_recorded_readback(i);
+        const char *low = rb ? smp_cpu_tables_fault(rb, i) : (const char *)0;
+
+        if (low) {
+            /* The AP parked itself instead of announcing READY (ap_entry). */
+            klog(LOG_FATAL, "smp",
+                 "AP %u: %s (GDT %p IDT %p TSS %p GS_BASE %p RSP %p)", (uint64_t)i, low,
+                 (void *)rb->gdtr, (void *)rb->idtr, (void *)rb->tss,
+                 (void *)rb->gs_base, (void *)rb->rsp);
+            boot_halt("An AP runs on a descriptor table, stack or GS_BASE below the higher half");
+        }
         if (smp_cpu_is_online(i)) {
             klog(LOG_INFO, "smp", "AP %u online (LAPIC ID=%u)",
                  (uint64_t)i, (uint64_t)cpu_data[i].lapic_id);
+            if (rb)
+                klog(LOG_INFO, "smp",
+                     "AP %u high: RSP %p GS_BASE %p IST %p (GDT %p IDT %p TSS %p)",
+                     (uint64_t)i, (void *)rb->rsp, (void *)rb->gs_base,
+                     (void *)gdt_get_cpu_ist(i, 1), (void *)rb->gdtr,
+                     (void *)rb->idtr, (void *)rb->tss);
             ap_cpu_harden_log(i);
             cpu_audit_log(i);
             /* Each AP must run on its OWN TSS (rsp0 + IST): a shared or absent
@@ -893,7 +1267,34 @@ void smp_init(void)
                      "AP %u failed SYSCALL/SYSRET MSR verification",
                      (uint64_t)i);
         } else {
-            klog(LOG_WARN, "smp", "AP %u did not respond", (uint64_t)i);
+            uint16_t c_stage = __atomic_load_n(&s_ap_stage[i], __ATOMIC_ACQUIRE);
+            uint16_t t_stage = ((volatile uint16_t *)(s_ap_env + (AP_POST_BASE - AP_TRAMPOLINE_ADDR)))[i];
+
+            uint16_t stage = c_stage ? c_stage : t_stage;
+            int has_stack = cpu_data[i].rsp0 != 0, has_tss = gdt_get_cpu_ist(i, 1) != 0;
+            int guarded = has_stack && gdt_cpu_ists_guarded(i) &&
+                          vmm_guard_installed((uintptr_t)cpu_data[i].rsp0 - AP_STACK_SIZE - 1u);
+            const char *own = has_stack && has_tss && !guarded ? "its stack and TSS stay reserved UNGUARDED"
+                            : has_stack && has_tss ? "its stack and TSS stay reserved, guarded"
+                            : (release_failed >> i) & 1u ? "its stack or TSS could not be released"
+                            : !has_stack && !has_tss ? "its stack and TSS were released"
+                            : "its stack and TSS disagree";
+
+            /* Name how far it got: an AP that recorded its high tables ran
+             * and was parked by the verdict; anything short of that never
+             * finished starting. "Did not respond" for the first would send
+             * a reader after a dead CPU that is in fact parked and healthy. */
+            /* And who owns its stack: a slot whose claim was revoked gave
+             * its stack and TSS back (rsp0 cleared); one that claimed keeps
+             * them for good, because a parked CPU still runs on them. */
+            if (stage == POST16_AP_TABLES_HIGH)
+                klog(LOG_WARN, "smp", "AP %u reached high code (stage 0x%x) and was parked unpublished; %s",
+                     (uint64_t)i, (uint64_t)stage,
+                     own);
+            else
+                klog(LOG_WARN, "smp", "AP %u did not finish starting (last stage 0x%x); %s",
+                     (uint64_t)i, (uint64_t)stage,
+                     own);
         }
     }
 
