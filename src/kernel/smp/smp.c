@@ -414,7 +414,7 @@ uint64_t smp_delay_hz(uint64_t mono_hz, uint64_t loader_hz)
         return mono_hz;
     if (loader_hz >= MONO_TSC_HZ_MIN && loader_hz <= MONO_TSC_HZ_MAX)
         return loader_hz;
-    return SMP_TSC_HZ_CEILING;
+    return 0;
 }
 
 /* Busy-wait at least `us` microseconds on the TSC. The INIT settle and the
@@ -962,6 +962,9 @@ void smp_init(void)
 #endif
 
     cpu_count = acpi_get_cpu_count();
+    if (cpu_count > 1 && s_ap_env &&
+        smp_delay_hz(mono_tsc_hz(), boot_timing_tsc_freq()) == 0)
+        smp_disable_aps("nothing measured the TSC, which times the startup waits");
     if (cpu_count <= 1 || !s_ap_env) {
         if (cpu_count <= 1)
             klog(LOG_INFO, "smp", "Single CPU -- skipping AP bringup");
@@ -1186,7 +1189,7 @@ void smp_init(void)
      * no healthy AP waits behind it. */
     {
         static const uint32_t window_ms[2] = { 100u, 50u };   /* first SIPI, second SIPI */
-        uint32_t pending = 0, w, ms;
+        uint32_t pending = 0, sent = 0, w, ms;
 
         for (i = 1; i <= ap_count; i++) {
             /* Arm LAST: every field the AP reads is already in place, and the
@@ -1211,7 +1214,18 @@ void smp_init(void)
 #endif
                 ipi_rc = lapic_send_sipi((uint8_t)cpu_data[i].lapic_id,
                                          AP_TRAMPOLINE_ADDR >> 12, ipi_deadline);
+                if (ipi_rc == 0)
+                    sent |= 1u << i;
             }
+            /* A CPU that was never told to start gets no response window. */
+            for (i = 1; i <= ap_count && ipi_rc != 0; i++) {
+                if ((pending & ~sent) & (1u << i)) {
+                    smp_resolve_ap(recs, i, &release_failed);
+                    pending &= ~(1u << i);
+                }
+            }
+            if (!pending)
+                break;
             smp_delay_us(200);
 
             /* The waited-on signal is READY, not membership: membership is
@@ -1815,12 +1829,13 @@ void smp_rendezvous_ipi_init(void)
 
 /* Ticks the deadline may run for. mono_tsc_raw() is the counter that keeps
  * advancing with interrupts masked; system_get_ticks() does not, because it
- * only moves on the BSP's own timer ISR. With no trusted TSC rate smp_delay_hz
- * supplies one no slower than the real one, so the timeout can only ever fire
- * LATE -- never early, which would abort a healthy round. */
+ * only moves on the BSP's own timer ISR. A boot with no measured TSC rate has
+ * no AP to wait for (smp_init), so its value there only has to be non-zero. */
 static uint64_t rendezvous_timeout_ticks(uint32_t timeout_ms)
 {
-    return (smp_delay_hz(mono_tsc_hz(), boot_timing_tsc_freq()) / 1000u) * (uint64_t)timeout_ms;
+    uint64_t hz = smp_delay_hz(mono_tsc_hz(), boot_timing_tsc_freq());
+
+    return ((hz ? hz : MONO_TSC_HZ_MIN) / 1000u) * (uint64_t)timeout_ms;
 }
 
 int smp_rendezvous_begin(uint32_t timeout_ms)
