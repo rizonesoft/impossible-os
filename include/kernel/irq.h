@@ -51,6 +51,9 @@ void irq_unregister(uint8_t vector);
  * Returns the vector number, or 0 on failure (no free vectors). */
 uint8_t irq_alloc_vector(void);
 
+/* The LAPIC id device interrupts are sent to. */
+uint8_t irq_route_dest(void);
+
 /* Release a dynamically allocated vector back to the pool. */
 void    irq_free_vector(uint8_t vector);
 

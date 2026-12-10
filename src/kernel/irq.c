@@ -481,9 +481,10 @@ uint32_t irq_gsi_for_vector(uint8_t vec)
     return v ? (v - 1) : 0xFFFFFFFFu;
 }
 
-/* Destination for fresh GSI routes: the BSP's REAL LAPIC ID (not a
- * hardcoded 0 -- the BSP's APIC ID is firmware-assigned on real SMP). */
-static uint8_t irq_route_dest(void)
+/* Destination for fresh GSI routes and MSIs: the BSP's REAL LAPIC ID (not a
+ * hardcoded 0 -- the BSP's APIC ID is firmware-assigned on real SMP), even
+ * from a probe on another CPU, which takes no device interrupt meanwhile. */
+uint8_t irq_route_dest(void)
 {
     struct per_cpu_data *bsp = smp_get_cpu(0);
     if (bsp)

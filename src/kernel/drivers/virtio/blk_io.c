@@ -106,7 +106,8 @@ static int blk_stop(void)
 /* Take the device offline with its DMA fenced. The device is not
  * re-initialised here: recovery never recurses through a probe that can itself
  * time out. The caller is about to give back its stack and its buffer, so a
- * device that will not stop writing to them stops the machine. */
+ * device that will not stop writing to them stops the machine; or, in a probe
+ * on another CPU, that CPU, for good, with both. */
 static void virtio_blk_take_offline(uint16_t qi)
 {
     blk_initialized = 0;

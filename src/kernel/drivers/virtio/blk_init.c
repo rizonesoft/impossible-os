@@ -343,8 +343,9 @@ int virtio_blk_init(void)
         }
     }
 
+    disk_capacity = 0;
     if (blk_dev.device_cfg)
-        disk_capacity = virtio_blk_read_capacity();
+        (void)virtio_blk_read_capacity(&disk_capacity);
 
     /* A disk with no device configuration or no capacity is present but
      * carries no addressable storage: FAILED, never a clean LOADED. Checked

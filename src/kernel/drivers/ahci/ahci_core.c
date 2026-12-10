@@ -1350,7 +1350,7 @@ void ahci_setup_interrupts(void)
                         msi_addr_off = cap_off + 4;
                         pci_write32(ahci_pci_bus, ahci_pci_slot,
                                     ahci_pci_func, msi_addr_off,
-                                    0xFEE00000U | ((uint32_t)lapic_id() << 12));
+                                    0xFEE00000U | ((uint32_t)irq_route_dest() << 12));
 
                         /* Check 64-bit capable (bit 7 of MSI Control) */
                         if (msi_ctrl & (1U << 7)) {

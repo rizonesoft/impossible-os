@@ -733,8 +733,7 @@ int virtio_queue_reset(struct virtqueue *vq)
 
 /* ---- MSI-X setup ---- */
 
-/* The APIC of the CPU that sets the device up, whose id need not be 0. */
-#define MSIX_ADDR_THIS_CPU (0xFEE00000u | ((uint32_t)lapic_id() << 12))
+#define MSIX_ADDR (0xFEE00000u | ((uint32_t)irq_route_dest() << 12))
 
 /* The function's MSI-X capability and its first `entries` table entries,
  * mapped. Returns 0, or -1 with the reason logged. */
@@ -787,13 +786,13 @@ int virtio_pci_setup_msix(struct virtio_pci_dev *dev,
     }
 
     /* Program MSI-X table entry 0: request queue interrupt */
-    msix_table[0].msg_addr_lo = MSIX_ADDR_THIS_CPU;
+    msix_table[0].msg_addr_lo = MSIX_ADDR;
     msix_table[0].msg_addr_hi = 0;
     msix_table[0].msg_data    = vec_queue;    /* IDT vector */
     msix_table[0].vector_ctrl = 0;            /* Unmasked */
 
     /* Program MSI-X table entry 1: config change interrupt */
-    msix_table[1].msg_addr_lo = MSIX_ADDR_THIS_CPU;
+    msix_table[1].msg_addr_lo = MSIX_ADDR;
     msix_table[1].msg_addr_hi = 0;
     msix_table[1].msg_data    = vec_config;
     msix_table[1].vector_ctrl = 0;
@@ -890,14 +889,14 @@ int virtio_pci_setup_msix_multi(struct virtio_pci_dev *dev,
 
     /* Program MSI-X table entries for queues */
     for (i = 0; i < (int)nqueues; i++) {
-        msix_table[i].msg_addr_lo = MSIX_ADDR_THIS_CPU;
+        msix_table[i].msg_addr_lo = MSIX_ADDR;
         msix_table[i].msg_addr_hi = 0;
         msix_table[i].msg_data    = queue_vectors[i];
         msix_table[i].vector_ctrl = 0;  /* Unmasked */
     }
 
     /* Program MSI-X table entry for config (entry N) */
-    msix_table[nqueues].msg_addr_lo = MSIX_ADDR_THIS_CPU;
+    msix_table[nqueues].msg_addr_lo = MSIX_ADDR;
     msix_table[nqueues].msg_addr_hi = 0;
     msix_table[nqueues].msg_data    = vec_config;
     msix_table[nqueues].vector_ctrl = 0;

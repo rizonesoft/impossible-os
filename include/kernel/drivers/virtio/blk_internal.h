@@ -266,7 +266,7 @@ uint32_t read_device_features(uint32_t page);
 void     write_driver_features(uint32_t page, uint32_t features);
 void     virtio_blk_queue_irq(uint8_t vector, void *ctx);
 void     virtio_blk_config_irq(uint8_t vector, void *ctx);
-uint64_t virtio_blk_read_capacity(void);
+int      virtio_blk_read_capacity(uint64_t *capacity);
 
 /* ---- Prefetch (defined in blk_prefetch.c) ---- */
 void prefetch_init(void);
