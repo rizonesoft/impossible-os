@@ -1927,7 +1927,7 @@ Section 5 takes the low identity map away, so `NtAllocateVirtualMemory` can no l
 Section 22 (Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
 - [x] An unresponsive optional disk can still stop sequential boot
-  - Declined: a disk that only stops answering is taken offline and the boot goes on (`src/kernel/drivers/virtio/virtio.c`, `dma_stopped()`). The machine stops only for one that keeps Bus Master Enable set when told to clear it, ignores its reset and finishes nothing, and may then write to any memory it was lent.
+  - Declined: a disk that only stops answering goes on after a queue reset it acknowledges, or is taken offline, and the boot goes on (`src/kernel/drivers/virtio/blk_io.c`, `virtio_blk_quiesce_timeout()`). The machine stops only for one that keeps Bus Master Enable set when told to clear it, ignores its reset and finishes nothing, and may then write to any memory it was lent.
   - P1, round pass at `3568f1bce`, `src/kernel/drivers/virtio/blk_io.c:111-119`
   - Recommendation: Give the probe request driver-owned DMA storage that can remain quarantined with the ring. Return a degraded probe result and verify that sequential boot reaches the next controller after a permanently unresponsive GET_ID.
 - [/] Both user-mode syscall entries discard allocation protection
@@ -1935,12 +1935,12 @@ Section 22 (Review follow-up: Bootloader / `boot_info` / Framebuffer High Handof
   - P2, round pass at `3568f1bce`, `src/kernel/sched/syscall.c:1329-1335`
   - Recommendation: Capture the required stack arguments with a fault-safe user copy on both entries. Exercise reserve, commit and release from ring 3 through each entry.
 - [x] Failed fork setup can consume the exec fault in the parent's next operation
-  - Fixed at `a006d9ac6`: an injected failure is withdrawn after its call.
+  - Fixed at `a006d9ac6`: an injected failure is withdrawn after its call, whatever the call did, so a failed setup needs no test of its own.
   - P2, round pass at `3568f1bce`, `src/kernel/test/test_user_vm.c:156-165`
   - Recommendation: Save the fork result and arm the exec injector only after a successful fork with a committed child page. Keep child destruction and allocation-tracker cleanup unconditional. Force failure before the first copied leaf and check that the next parent protection change succeeds.
 
 - [/] Valid ring-3 allocations fail through both syscall entries
-  - Owned by `todo/02-kernel-core/TODO-12-native-api-ssdt.md` §34 and §3, now ahead of the file calls in `todo/focus-plan.md`. Two more words read for every service would hand garbage to the callers that pass four arguments: it takes a count for each service.
+  - Owned by `todo/02-kernel-core/TODO-12-native-api-ssdt.md` §34 and §3, now ahead of the file calls in `todo/focus-plan.md`. Two more words read for every service would hand garbage to the callers that pass four arguments: it takes a count for each service. Their test, not this section, settles the recommendation below.
   - P2, plan pass at `9d6a83d02`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:1933-1936`
   - Recommendation: Implement fault-safe capture of the required user-stack arguments on both entry paths. Verify from ring 3 that each entry can reserve, commit, write to, and release memory with the requested protection before closing section 24.
 
