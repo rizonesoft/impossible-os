@@ -472,6 +472,15 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
   - Recommendation: Tie the cleanup statement to the global disable path at src/kernel/smp/smp.c:750-757. Record separately that per-AP preparation failures skip individual slots and can leave the root retained even when no SIPI was sent.
   - Answered: The item ties the cleanup to `smp_disable_aps` and says a skipped CPU keeps the root.
 
+- [x] [plan-delivery] The remote TLB test can fail on a valid stack placement
+  - P2, completion pass at `50959429e`, `src/kernel/test/test_vmm.c:859-866`
+  - Recommendation: Split the mapping containing `va` before capturing its leaf flags and warming the remote translation. Handle setup failure before installing the probe, and verify the test with the guard and usable page on opposite sides of a 2 MiB boundary.
+  - Answered: the test splits the page's own mapping first; on a page that starts a huge mapping it failed without the split and passes with it.
+- [x] [record] Section 4 lacks its per-section hardware sign-off item
+  - P3, completion pass at `50959429e`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:344-346`
+  - Recommendation: Add a section 4 checkbox to the existing bare-metal queue naming the per-AP POST16 and high-address evidence to capture. Keep the hardware run deferred under the roadmap policy.
+  - Answered: `overnight-todo.md` carries the section 4 check with the codes and lines to look for.
+
 ---
 
 ## 5. Bootloader / `boot_info` / Framebuffer High Handoff

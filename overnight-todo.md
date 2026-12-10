@@ -58,6 +58,7 @@ Arrow Lake / Zen 5 host.
 > design section has landed); this re-activates when they reach real hardware.
 
 - [ ] 2026-12-09: higher-half bring-up (TODO-33 section 3) is ready for a real-hardware boot. Boot the image on a UEFI machine with a serial console and check that the log shows `[BOOT] POST 0xB066`, `0xB068` (loading the kernel's CR3), `0xB069` (the trampoline runs on it), `HHDM: direct map verified` and `0xB067`, then `[PHASE0]` lines. A stop after B068 without B069 is the CR3 switch; after B069 without the HHDM line is the direct map. Deferred to the human pass.
+- [ ] 2026-12-10: higher-half descriptor tables and AP startup (TODO-33 section 4) are ready for a real-hardware boot on a machine with two or more CPUs. Boot the test image with a serial console and check that every AP passes port-0x80 codes D2A1, D2A2 and D2A3, that each `CPU N high:` or `AP N high:` line shows RSP, GS_BASE and IST at 0xFFFF addresses, and that the summary says all CPUs are online. Deferred to the human pass.
 
 ## Unblockable once the runner is stopped
 

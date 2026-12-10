@@ -847,6 +847,14 @@ static void test_tlb_shootdown_remote_stale(void)
         TEST_SKIP("no frames for the shootdown test");
         return;
     }
+    /* The guard below split its own 2 MiB mapping; this page may be the first
+     * of the next one, still huge, which vmm_map_page refuses. */
+    if (vmm_split_huge_page(va) != 0) {
+        (void)kstack_free(va, 1);
+        pmm_free_frame(fb);
+        TEST_SKIP("no frame to split the test page's mapping");
+        return;
+    }
     fa = mm_hhdm_to_phys((const void *)va);
     flags = vmm_query_flags(va) & ~PTE_ADDR_MASK;
     pb = (volatile uint64_t *)mm_phys_to_hhdm(fb);
