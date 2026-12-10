@@ -26,9 +26,9 @@ class Repo:
             f"{pool}\tWeekly Limit Remaining\t{n}%\tx\n{pool}\tFive Hour Limit Remaining\t0%\tx\n"
             for pool, n in (("Gemini Models", left["gemini"]), ("Claude and GPT models", left["opus"]))))
 
-    def run(self, **env):
+    def run(self, todo="todo/x/TODO-01-a.md", **env):
         base = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.root), "CLAUDECODE": "1"}
-        done = subprocess.run(["bash", str(self.root / "scripts" / "plan-advice.sh"), "todo/x/TODO-01-a.md", "3"],
+        done = subprocess.run(["bash", str(self.root / "scripts" / "plan-advice.sh"), todo, "3"],
                               env={k: v for k, v in {**base, **env}.items() if v is not None},
                               capture_output=True, text=True, timeout=30)
         return done.returncode, done.stdout
@@ -101,6 +101,15 @@ def test_the_other_engine_gives_the_advice():
             r = Repo(tmp, "echo finding")
             assert r.run(**env) == (0, "finding\n")
             assert f"--model={model} " in (r.root / "calls").read_text(), (env, model)
+
+
+def test_kernel_and_boot_sections_ask_at_high_effort():
+    for domain, effort in (("02-kernel-core", "high"), ("01-boot-platform", "high"), ("03-memory-concurrency", "high"),
+                           ("08-graphics-ui", "medium"), ("01-interface", "medium")):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = Repo(tmp, "echo finding")
+            r.run(todo=f"todo/{domain}/TODO-01-a.md")
+            assert f"--model=gemini-4-neon-{effort} --effort={effort} " in (r.root / "calls").read_text(), domain
 
 
 def test_the_last_tenth_of_an_allowance_is_kept():

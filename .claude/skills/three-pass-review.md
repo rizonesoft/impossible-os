@@ -45,7 +45,7 @@ Findings are tagged `P1`, `P2` or `P3` and the review ends with `HIGHEST:`. Only
 
 ## Plan advice from the other engine
 
-Every section also gets one look at its plan by the engine that is not building it (Gemini 4 Neon for Claude, Claude Opus 5.5 for a Gemini lane, both at medium effort through `agy`), beside the first `plan` pass: `bash scripts/plan-advice.sh <todo-path> <N>` (operator, 2026-12-10). It takes about four minutes, runs once per section, and counts as no pass: it holds nothing, and a failure prints "plan advice: none".
+Every section also gets one look at its plan by the engine that is not building it (Gemini 4 Neon for Claude, Claude Opus 5.5 for a Gemini lane, through `agy`, at high effort for kernel and boot sections and medium elsewhere), beside the first `plan` pass: `bash scripts/plan-advice.sh <todo-path> <N>` (operator, 2026-12-10). It takes about four minutes, runs once per section, and counts as no pass: it holds nothing, and a failure prints "plan advice: none".
 
 ## Bodies
 

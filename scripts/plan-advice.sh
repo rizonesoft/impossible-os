@@ -5,11 +5,15 @@
 #
 # Advice only (operator, 2026-12-10; todo/answers.md Q129): it is no review pass, writes no receipt, and always
 # exits 0, so a slow, absent or failing adviser never holds the run. Once per section: a second call prints the
-# first answer. PLAN_ADVICE_EFFORT=high asks once more at high effort, kept beside the medium answer.
+# first answer. Kernel and boot sections ask at high effort, every other at medium (PLAN_ADVICE_EFFORT overrides).
 set -u
 TODO=${1:?todo path}; N=${2:?section number}
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 0
-EFFORT=${PLAN_ADVICE_EFFORT:-medium}
+case $TODO in
+    */01-boot-platform/* | */02-kernel-core/* | */03-memory-concurrency/*) EFFORT=high ;;
+    *) EFFORT=medium ;;
+esac
+EFFORT=${PLAN_ADVICE_EFFORT:-$EFFORT}
 case $EFFORT in
     medium) SECS=${PLAN_ADVICE_SECS:-540} TAG= ;;
     high)   SECS=${PLAN_ADVICE_SECS:-1800} TAG=-high ;;
