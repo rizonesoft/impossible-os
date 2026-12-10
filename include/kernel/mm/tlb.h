@@ -53,7 +53,7 @@ void tlb_shootdown_init(void);
 int tlb_shootdown(uintptr_t va, uint32_t pages);
 
 /* A round's deadline in TSC ticks: `mono_hz` when it is known, else the
- * loader's calibration, else a rate no CPU exceeds. Pure. */
+ * loader's plausible calibration, else a nominal one. Pure. */
 uint64_t tlb_timeout_ticks(uint64_t mono_hz, uint64_t loader_hz);
 
 /* Serve any request pending for this CPU. The IPI handler calls it; so does a
@@ -72,7 +72,7 @@ uint64_t tlb_test_served(void);
  * once it has run there. fn NULL clears it. Lets a test read a VA on another
  * CPU to warm its translation and to see what that CPU now resolves. */
 void tlb_test_set_remote_probe(uint32_t cpu, void (*fn)(void *), void *arg);
-/* The next tlb_shootdown() (any caller, any CPU) flushes locally and then
+/* The next tlb_shootdown() this CPU starts flushes locally and then
  * returns -1, as a round no CPU acknowledged would. */
 void tlb_test_fail_next(void);
 #endif

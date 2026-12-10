@@ -37,7 +37,7 @@ static inline void msr_write(uint32_t index, uint64_t value)
  * Use msr_try_read() only as a secondary safety net for edge cases
  * where CPUID does not directly indicate MSR availability.
  *
- * Implemented in msr.c using a temporary #GP handler. */
+ * Implemented in msr.c with a static #GP fixup: no lock, safe on any CPU. */
 int msr_try_read(uint32_t index, uint64_t *out);
 
 /* #GP-safe MSR write companion. Returns 0 on success, -1 if the wrmsr faulted
@@ -45,6 +45,10 @@ int msr_try_read(uint32_t index, uint64_t *out);
  * writes to architectural-but-maybe-unwritable MSRs; gate on CPUID/vendor
  * first, same as msr_try_read(). Implemented in msr.c. */
 int msr_try_write(uint32_t index, uint64_t value);
+
+/* isr_handler's #GP routing: 1 and the resume address when `rip` is a probe's
+ * rdmsr or wrmsr, else 0 with *fixup_out untouched. */
+int msr_probe_fixup_lookup(uint64_t rip, uint64_t *fixup_out);
 
 /* ---- MSR index constants ----------------------------------------------- */
 

@@ -879,76 +879,41 @@ static int fork_image_map(uintptr_t *frames, uintptr_t dst_root, uintptr_t va, u
     return 0;
 }
 
-/* Image frames an exec displaced: frame tables of USER_IMAGE_PAGES entries,
- * linked through one extra slot. `held` tables wait for an acknowledged round
- * over the range; `freeable` ones had theirs and wait only to be freed, a few
- * per exec, so one exec never pays for a run of missed rounds. */
-struct exec_table_list {
-    uintptr_t *head, *tail;
-};
-static spinlock_t s_exec_lists_lock = SPINLOCK_INIT;
-static struct exec_table_list s_exec_held, s_exec_freeable;
-#define EXEC_FREE_TABLES 2u    /* tables an exec frees besides its own */
-
-/* Append the chain `l` to `to` in constant time. Caller holds the lock. */
-static void exec_list_append(struct exec_table_list *to, struct exec_table_list l)
-{
-    if (!l.head)
-        return;
-    l.tail[USER_IMAGE_PAGES] = 0;
-    if (to->head)
-        to->tail[USER_IMAGE_PAGES] = (uintptr_t)l.head;
-    else
-        to->head = l.head;
-    to->tail = l.tail;
-}
-
-static uintptr_t *exec_list_pop(struct exec_table_list *from)
-{
-    uintptr_t *t = from->head;
-
-    if (t)
-        from->head = (uintptr_t *)t[USER_IMAGE_PAGES];
-    return t;
-}
+/* Image frames an exec displaced whose round went unacknowledged: frame tables
+ * of USER_IMAGE_PAGES entries, linked through one extra slot. */
+static spinlock_t s_exec_held_lock = SPINLOCK_INIT;
+static uintptr_t *s_exec_held;
 
 /* Release the frames an exec displaced from the image window. `table` (a
- * kmalloc'd USER_IMAGE_PAGES + 1 entries, 0 = none) is consumed. One round
- * covers the range; tables left by earlier missed rounds are taken BEFORE it,
- * so an acknowledgement covers them too. */
+ * kmalloc'd USER_IMAGE_PAGES + 1 entries) is consumed. One round covers the
+ * range, so it covers the tables of every round missed before it too: they
+ * join this exec's chain BEFORE the round, and the chain is freed or held
+ * whole. A missed round costs two seconds; freeing its table, microseconds. */
 static void exec_release_displaced(uintptr_t *table)
 {
-    struct exec_table_list own = { table, table }, held;
+    uintptr_t *next, *last;
     uint64_t flags;
-    uint32_t i;
-    int rc;
 
-    spin_lock_irqsave(&s_exec_lists_lock, &flags);
-    held = s_exec_held;
-    s_exec_held.head = s_exec_held.tail = (uintptr_t *)0;
-    spin_unlock_irqrestore(&s_exec_lists_lock, flags);
+    spin_lock_irqsave(&s_exec_held_lock, &flags);
+    table[USER_IMAGE_PAGES] = (uintptr_t)s_exec_held;
+    s_exec_held = (uintptr_t *)0;
+    spin_unlock_irqrestore(&s_exec_held_lock, flags);
 
-    rc = tlb_shootdown(USER_ELF_BASE, USER_IMAGE_PAGES);
-
-    spin_lock_irqsave(&s_exec_lists_lock, &flags);
-    exec_list_append(rc ? &s_exec_held : &s_exec_freeable, held);
-    if (rc)
-        exec_list_append(&s_exec_held, own);
-    spin_unlock_irqrestore(&s_exec_lists_lock, flags);
-
-    if (rc != 0) {
+    if (tlb_shootdown(USER_ELF_BASE, USER_IMAGE_PAGES) != 0) {
         klog(LOG_WARN, "sched",
              "task_exec: image shootdown not acknowledged -- displaced frames held for the next one");
+        for (last = table; last[USER_IMAGE_PAGES]; last = (uintptr_t *)last[USER_IMAGE_PAGES])
+            ;
+        spin_lock_irqsave(&s_exec_held_lock, &flags);
+        last[USER_IMAGE_PAGES] = (uintptr_t)s_exec_held;
+        s_exec_held = table;
+        spin_unlock_irqrestore(&s_exec_held_lock, flags);
         return;
     }
-    for (i = 0; table; i++) {
+    for (; table; table = next) {
+        next = (uintptr_t *)table[USER_IMAGE_PAGES];
         fork_image_free(table, USER_IMAGE_PAGES);
         kfree(table);
-        if (i == EXEC_FREE_TABLES)
-            break;
-        spin_lock_irqsave(&s_exec_lists_lock, &flags);
-        table = exec_list_pop(&s_exec_freeable);
-        spin_unlock_irqrestore(&s_exec_lists_lock, flags);
     }
 }
 
@@ -962,8 +927,9 @@ int task_test_fork_image_map(uintptr_t *frames, uintptr_t dst_root, uintptr_t va
     return fork_image_map(frames, dst_root, va, pages);
 }
 void task_test_fork_image_free(uintptr_t *frames, uint32_t pages) { fork_image_free(frames, pages); }
-/* An exec that displaced one fresh frame. Returns 0, or -1 on no memory. */
-int task_test_exec_displace_one(void)
+/* An exec that displaced one fresh frame, its round missed when `miss`.
+ * Returns 0, or -1 on no memory (no round ran). */
+int task_test_exec_displace_one(int miss)
 {
     uintptr_t *t = (uintptr_t *)kmalloc((USER_IMAGE_PAGES + 1u) * sizeof(uintptr_t));
     uint32_t i;
@@ -977,6 +943,8 @@ int task_test_exec_displace_one(void)
         kfree(t);
         return -1;
     }
+    if (miss)
+        tlb_test_fail_next();
     exec_release_displaced(t);
     return 0;
 }

@@ -19,6 +19,7 @@
 #include "kernel/drivers/lapic.h"
 #include "kernel/drivers/serial.h"   /* abort-safe emergency serial (fatal paths) */
 #include "kernel/panic.h"
+#include "kernel/msr.h"      /* msr_probe_fixup_lookup */
 #include "kernel/mm/vmm.h"   /* vmm_guard_page_label -- names a stack overflow on #DF */
 
 /* CR2 read, local to this file for the same reason vmm.c keeps its own: the
@@ -564,6 +565,16 @@ uint64_t isr_handler(struct interrupt_frame *frame)
     }
 
     /* ---- Dispatch to registered handler ---- */
+    /* A #GP at an MSR probe resumes at the probe's fixup (msr.c). */
+    {
+        uint64_t fixup;
+        if (vec == 13 && msr_probe_fixup_lookup(frame->rip, &fixup)) {
+            frame->rip = fixup;
+            result = (uint64_t)frame;
+            goto irql_restore;
+        }
+    }
+
     if (handlers[vec]) {
         result = handlers[vec](frame);
         goto irql_restore;
@@ -774,11 +785,6 @@ void idt_register_handler(uint8_t n, interrupt_handler_t handler)
              (uint64_t)n, (uint64_t)(uintptr_t)handlers[n],
              (uint64_t)(uintptr_t)handler);
     }
-    handlers[n] = handler;
-}
-
-void idt_register_handler_quiet(uint8_t n, interrupt_handler_t handler)
-{
     handlers[n] = handler;
 }
 

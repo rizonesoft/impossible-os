@@ -682,6 +682,23 @@ static void test_msr_try_read_valid(void)
                 "msr_try_read(EFER) output has LMA set");
 }
 
+/* The #GP routing is by exact RIP, with no shared state: only a probe's own
+ * instruction resumes at a fixup, and each at its own. */
+static void test_msr_probe_fixup(void)
+{
+    extern char __msr_read_fault[], __msr_read_fixup[], __msr_write_fault[], __msr_write_fixup[];
+    uint64_t out = 7;
+
+    TEST_ASSERT_EQ(msr_probe_fixup_lookup((uint64_t)(uintptr_t)__msr_read_fault, &out), 1, "read probe");
+    TEST_ASSERT_EQ(out, (uint64_t)(uintptr_t)__msr_read_fixup, "resumes at the read fixup");
+    TEST_ASSERT_EQ(msr_probe_fixup_lookup((uint64_t)(uintptr_t)__msr_write_fault, &out), 1, "write probe");
+    TEST_ASSERT_EQ(out, (uint64_t)(uintptr_t)__msr_write_fixup, "resumes at the write fixup");
+    out = 7;
+    TEST_ASSERT_EQ(msr_probe_fixup_lookup((uint64_t)(uintptr_t)__msr_read_fault + 2u, &out), 0, "next instruction");
+    TEST_ASSERT_EQ(msr_probe_fixup_lookup((uint64_t)(uintptr_t)msr_try_read, &out), 0, "any other RIP");
+    TEST_ASSERT_EQ(out, 7ull, "an unclaimed #GP leaves the output alone");
+}
+
 static void test_msr_try_read_no_crash(void)
 {
     /* msr_try_read on a nonexistent MSR must not crash.
@@ -2221,6 +2238,8 @@ void test_register_x86(void)
         test_msr_try_read_valid, TEST_CAT_X86);
     test_suite_register_cat("MSR: msr_try_read no-crash guarantee",
         test_msr_try_read_no_crash, TEST_CAT_X86);
+    test_suite_register_cat("MSR: probe faults routed by RIP",
+        test_msr_probe_fixup, TEST_CAT_X86);
     test_suite_register_cat("MSR: msr_try_read NULL out",
         test_msr_try_read_null_out, TEST_CAT_X86);
     test_suite_register_cat("MSR: CPUID-gated msr_try_read pattern",

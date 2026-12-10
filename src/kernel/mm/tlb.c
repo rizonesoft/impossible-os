@@ -46,7 +46,7 @@ static uint64_t s_tlb_served;
 static void   (*s_tlb_probe_fn)(void *);   /* published last (release) */
 static void    *s_tlb_probe_arg;
 static uint32_t s_tlb_probe_cpu;
-static uint32_t s_tlb_fail_next;            /* next round reports failure */
+static uint32_t s_tlb_fail_next;            /* CPU + 1 whose next round reports failure */
 #endif
 
 static inline uint64_t tlb_read_cr3(void)
@@ -118,19 +118,20 @@ void tlb_shootdown_init(void)
          (uint64_t)VECTOR_IPI_TLB_SHOOTDOWN);
 }
 
-/* The round's deadline in TSC ticks. With TSC timekeeping unavailable or
- * demoted the loader's own calibration still bounds it; with no measurement at
- * all it assumes a rate no CPU exceeds, so the deadline fires late but within
- * seconds. Interrupts are off for the whole wait, so the clock source's sanity
- * ceiling (100 GHz) is no bound to use here. */
-#define TLB_TSC_HZ_CEILING 6000000000ull
+/* The round's deadline in TSC ticks. A deadline, unlike a protocol delay, may
+ * fire early when no rate was measured: at the nominal rate it is two seconds on
+ * a 1 GHz TSC and still a third of a second on the fastest one, where a healthy
+ * CPU acknowledges in microseconds. Interrupts are off for the whole wait, so
+ * it must never stretch past its two seconds. */
+#define TLB_TSC_HZ_NOMINAL 1000000000ull
 
 uint64_t tlb_timeout_ticks(uint64_t mono_hz, uint64_t loader_hz)
 {
-    uint64_t hz = smp_delay_hz(mono_hz, loader_hz);
+    uint64_t hz = mono_hz;
 
-    if (hz > TLB_TSC_HZ_CEILING)
-        hz = TLB_TSC_HZ_CEILING;
+    if (hz == 0)
+        hz = loader_hz >= MONO_TSC_HZ_MIN && loader_hz <= SMP_TSC_HZ_CEILING ? loader_hz
+                                                                         : TLB_TSC_HZ_NOMINAL;
     return (hz / 1000u) * (uint64_t)TLB_SHOOTDOWN_TIMEOUT_MS;
 }
 
@@ -149,7 +150,8 @@ int tlb_shootdown(uintptr_t va, uint32_t pages)
 #ifdef KERNEL_TESTS
     /* A round that cannot be acknowledged, on demand: callers' rollback
      * paths (a guard that must not be reported) are otherwise unreachable. */
-    if (__atomic_exchange_n(&s_tlb_fail_next, 0u, __ATOMIC_ACQ_REL)) {
+    if (__atomic_load_n(&s_tlb_fail_next, __ATOMIC_ACQUIRE) == smp_cpu_id() + 1u) {
+        __atomic_store_n(&s_tlb_fail_next, 0u, __ATOMIC_RELEASE);
         local_irq_restore(flags);
         return -1;
     }
@@ -265,6 +267,6 @@ void tlb_test_set_remote_probe(uint32_t cpu, void (*fn)(void *), void *arg)
 
 void tlb_test_fail_next(void)
 {
-    __atomic_store_n(&s_tlb_fail_next, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_tlb_fail_next, smp_cpu_id() + 1u, __ATOMIC_RELEASE);
 }
 #endif

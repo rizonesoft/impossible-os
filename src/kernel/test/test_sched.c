@@ -87,7 +87,7 @@ extern int task_test_fork_image_copy(uintptr_t *frames, uintptr_t src_root, uint
 extern int task_test_fork_image_map(uintptr_t *frames, uintptr_t dst_root, uintptr_t va,
                                     uint32_t pages);
 extern void task_test_fork_image_free(uintptr_t *frames, uint32_t pages);
-extern int task_test_exec_displace_one(void);
+extern int task_test_exec_displace_one(int miss);
 
 /* Fork's image copy: the child gets a frame of its own, with the parent's
  * content and protection, for each page ring 3 reaches in the parent's root,
@@ -97,6 +97,10 @@ extern int task_test_exec_displace_one(void);
 static void test_fork_image_pages(void)
 {
     enum { PAGES = 3 };
+    /* A stack guard's frame has no direct-map leaf, on any machine's memory
+     * map. Taken before the baseline: its install may keep a page table. */
+    uintptr_t stack = kstack_alloc(1, "GUARD: fork copy test");
+    uintptr_t bare = stack ? mm_hhdm_to_phys((const void *)(stack - KSTACK_PAGE_SIZE)) : 0;
     uint64_t free0 = pmm_get_free_frames();
     uintptr_t parent = vmm_create_user_pml4(), child = vmm_create_user_pml4();
     uintptr_t src[2] = { pmm_alloc_frame(), pmm_alloc_frame() };
@@ -104,7 +108,8 @@ static void test_fork_image_pages(void)
     uint64_t prot;
     uint32_t i, j, bad = 0;
 
-    if (!parent || !child || !src[0] || !src[1]) {
+    if (!stack || !parent || !child || !src[0] || !src[1]) {
+        (void)kstack_free(stack, 1);
         if (parent) vmm_destroy_user_pml4(parent);
         if (child) vmm_destroy_user_pml4(child);
         for (i = 0; i < 2; i++)
@@ -123,24 +128,15 @@ static void test_fork_image_pages(void)
     /* A page whose frame the direct map does not cover (memory the firmware
      * map never listed) fails the copy cleanly instead of faulting. */
     {
-        /* A stack guard's frame: its direct-map leaf is absent by design, on
-         * any machine's memory map. */
-        uintptr_t stack = kstack_alloc(1, "GUARD: fork copy test");
-        uintptr_t guard = stack - KSTACK_PAGE_SIZE;
-        uintptr_t bare = stack ? mm_hhdm_to_phys((const void *)guard) : 0;
         uint64_t before = pmm_get_free_frames();
 
-        TEST_ASSERT(stack != 0, "a guarded stack");
-        if (stack) {
-            TEST_ASSERT_EQ(vmm_hhdm_maps(bare, 4096u), 0, "no direct-map leaf at a guard");
-            TEST_ASSERT_EQ(vmm_remap_user_page(parent, USER_ELF_BASE + 4096u, bare, 0, NULL), 0, "bare frame");
-            TEST_ASSERT_EQ(task_test_fork_image_copy(frames, parent, USER_ELF_BASE, PAGES), -1, "copy refused");
-            task_test_fork_image_free(frames, PAGES);
-            TEST_ASSERT_EQ(pmm_get_free_frames(), before, "refused copy gives its frames back");
-        }
+        TEST_ASSERT_EQ(vmm_hhdm_maps(bare, 4096u), 0, "no direct-map leaf at a guard");
+        TEST_ASSERT_EQ(vmm_remap_user_page(parent, USER_ELF_BASE + 4096u, bare, 0, NULL), 0, "bare frame");
+        TEST_ASSERT_EQ(task_test_fork_image_copy(frames, parent, USER_ELF_BASE, PAGES), -1, "copy refused");
+        task_test_fork_image_free(frames, PAGES);
+        TEST_ASSERT_EQ(pmm_get_free_frames(), before, "refused copy gives its frames back");
         TEST_ASSERT_EQ(vmm_remap_user_page(parent, USER_ELF_BASE + 4096u, src[1], VMM_FLAG_NX, NULL), 0,
                        "parent page 1 restored");
-        (void)kstack_free(stack, 1);
     }
 
     TEST_ASSERT_EQ(task_test_fork_image_copy(frames, parent, USER_ELF_BASE, PAGES), 0, "image copied");
@@ -166,6 +162,7 @@ static void test_fork_image_pages(void)
     vmm_destroy_user_pml4(child);
     vmm_destroy_user_pml4(parent);
     TEST_ASSERT_EQ(pmm_get_free_frames(), free0, "both roots give every frame back");
+    (void)kstack_free(stack, 1);
 }
 
 /* Frames an exec displaces are held while their shootdown is unacknowledged
@@ -175,23 +172,16 @@ static void test_exec_displaced_frames(void)
     uint64_t free0 = pmm_get_free_frames();
     uint32_t i;
 
-    tlb_test_fail_next();
-    if (task_test_exec_displace_one() != 0) {
-        TEST_SKIP("no memory");
-        return;
+    for (i = 0; i < 4; i++) {
+        if (task_test_exec_displace_one(1) != 0) {
+            (void)task_test_exec_displace_one(0);
+            TEST_SKIP("no memory");
+            return;
+        }
+        TEST_ASSERT_EQ(pmm_get_free_frames(), free0 - (i + 1u), "missed round: its frame is held");
     }
-    TEST_ASSERT_EQ(pmm_get_free_frames(), free0 - 1u, "missed round: the frame is held");
-    /* Three more misses, then acknowledged rounds: each frees its own table
-     * and two of the waiting ones, so no exec pays for the whole run. */
-    for (i = 0; i < 3; i++) {
-        tlb_test_fail_next();
-        TEST_ASSERT_EQ(task_test_exec_displace_one(), 0, "another missed exec");
-    }
-    TEST_ASSERT_EQ(pmm_get_free_frames(), free0 - 4u, "missed rounds: four frames held");
-    TEST_ASSERT_EQ(task_test_exec_displace_one(), 0, "acknowledged exec releases its own");
-    TEST_ASSERT_EQ(pmm_get_free_frames(), free0 - 2u, "and two held tables, no more");
-    TEST_ASSERT_EQ(task_test_exec_displace_one(), 0, "next exec");
-    TEST_ASSERT_EQ(pmm_get_free_frames(), free0, "every frame is back");
+    TEST_ASSERT_EQ(task_test_exec_displace_one(0), 0, "acknowledged exec");
+    TEST_ASSERT_EQ(pmm_get_free_frames(), free0, "one acknowledged round returns every frame");
 }
 
 static void test_task_create_high_stack(void)

@@ -412,9 +412,9 @@ uint64_t smp_delay_hz(uint64_t mono_hz, uint64_t loader_hz)
 {
     if (mono_hz != 0)
         return mono_hz;
-    if (loader_hz >= MONO_TSC_HZ_MIN && loader_hz <= MONO_TSC_HZ_MAX)
+    if (loader_hz >= MONO_TSC_HZ_MIN && loader_hz <= SMP_TSC_HZ_CEILING)
         return loader_hz;
-    return MONO_TSC_HZ_MAX;
+    return SMP_TSC_HZ_CEILING;
 }
 
 /* Busy-wait at least `us` microseconds on the TSC. The INIT settle and the
@@ -850,7 +850,7 @@ static void smp_resolve_ap(struct ap_rec *recs, uint32_t ap, uint32_t *release_f
         }
     } else {
         klog(LOG_WARN, "smp",
-             "AP %u abandoned (bringup timeout) -- parked, not counted",
+             "AP %u abandoned (bringup timeout) -- not counted",
              (uint64_t)ap);
 #ifdef KERNEL_TESTS
         /* Abandoned while it held at its claim: let it run now. It must
@@ -1796,15 +1796,12 @@ void smp_rendezvous_ipi_init(void)
 
 /* Ticks the deadline may run for. mono_tsc_raw() is the counter that keeps
  * advancing with interrupts masked; system_get_ticks() does not, because it
- * only moves on the BSP's own timer ISR. When no TSC rate is trusted,
- * MONO_TSC_HZ_MAX is the documented pessimistic bound, so the timeout can only
- * ever fire LATE -- never early, which would abort a healthy round. */
+ * only moves on the BSP's own timer ISR. With no trusted TSC rate smp_delay_hz
+ * supplies one no slower than the real one, so the timeout can only ever fire
+ * LATE -- never early, which would abort a healthy round. */
 static uint64_t rendezvous_timeout_ticks(uint32_t timeout_ms)
 {
-    uint64_t hz = mono_tsc_hz();
-    if (hz == 0)
-        hz = MONO_TSC_HZ_MAX;
-    return (hz / 1000u) * (uint64_t)timeout_ms;
+    return (smp_delay_hz(mono_tsc_hz(), boot_timing_tsc_freq()) / 1000u) * (uint64_t)timeout_ms;
 }
 
 int smp_rendezvous_begin(uint32_t timeout_ms)
