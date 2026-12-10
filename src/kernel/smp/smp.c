@@ -412,7 +412,7 @@ uint64_t smp_delay_hz(uint64_t mono_hz, uint64_t loader_hz)
 {
     if (mono_hz != 0)
         return mono_hz;
-    if (loader_hz >= MONO_TSC_HZ_MIN && loader_hz <= SMP_TSC_HZ_CEILING)
+    if (loader_hz >= MONO_TSC_HZ_MIN && loader_hz <= MONO_TSC_HZ_MAX)
         return loader_hz;
     return SMP_TSC_HZ_CEILING;
 }
@@ -432,6 +432,12 @@ static void smp_delay_us(uint32_t us)
     start = mono_tsc_raw();
     while (mono_tsc_raw() - start < budget)
         __asm__ volatile("pause");
+}
+
+/* The mono_tsc_raw() value `us` from now, for lapic_send_init / _sipi. */
+static uint64_t smp_deadline_us(uint32_t us)
+{
+    return mono_tsc_raw() + smp_us_to_tsc(us, smp_delay_hz(mono_tsc_hz(), boot_timing_tsc_freq()));
 }
 
 static void delay_ms(uint32_t ms)
@@ -772,6 +778,10 @@ static void smp_finish_bsp_only(void)
          (uint64_t)smp_cpu_count(), (uint64_t)smp_cpu_present_count(), 0ULL);
 }
 
+/* Every IPI of one startup pass (INIT, or either SIPI) is delivered within
+ * this long, or the local APIC is taken to be stuck and no more are sent. */
+#define AP_IPI_PASS_US 10000u
+
 /* Resolve AP slot `ap` for good: online when it announced READY, abandoned when
  * it did not. The BSP's bringup loop calls it once per slot, as soon as the AP
  * is ready or when its response window closes. `*release_failed` gains the
@@ -808,7 +818,8 @@ static void smp_resolve_ap(struct ap_rec *recs, uint32_t ap, uint32_t *release_f
             uint32_t before = __atomic_load_n(refused, __ATOMIC_ACQUIRE);
             uint32_t st, ms;
 
-            lapic_send_sipi((uint8_t)apic, AP_TRAMPOLINE_ADDR >> 12);
+            (void)lapic_send_sipi((uint8_t)apic, AP_TRAMPOLINE_ADDR >> 12,
+                                  smp_deadline_us(AP_IPI_PASS_US));
             for (ms = 0; ms < 200 && __atomic_load_n(refused, __ATOMIC_ACQUIRE) == before; ms++)
                 delay_ms(1);
             st = __atomic_load_n(&recs[ap].state, __ATOMIC_ACQUIRE);
@@ -871,6 +882,8 @@ static void smp_resolve_ap(struct ap_rec *recs, uint32_t ap, uint32_t *release_f
 
 void smp_init(void)
 {
+    uint64_t ipi_deadline;          /* one per pass of startup IPIs */
+    int ipi_rc = 0;                 /* -1: the local APIC stopped delivering */
     uint32_t release_failed = 0;    /* AP slots whose stack or IST release failed */
     uint32_t cpu_count;
     uint32_t bsp_index = 0;
@@ -1162,8 +1175,9 @@ void smp_init(void)
      * one 10 ms settle measured from the LAST INIT serves all of them, instead
      * of 10 ms per AP. */
     smp_mb();
-    for (i = 1; i <= ap_count; i++)
-        lapic_send_init((uint8_t)cpu_data[i].lapic_id);
+    ipi_deadline = smp_deadline_us(AP_IPI_PASS_US);
+    for (i = 1; i <= ap_count && ipi_rc == 0; i++)
+        ipi_rc = lapic_send_init((uint8_t)cpu_data[i].lapic_id, ipi_deadline);
     delay_ms(10);
 
     /* ---- Pass 3: start every AP, then resolve each as it answers ----
@@ -1184,17 +1198,19 @@ void smp_init(void)
         }
         smp_mb();
 
-        for (w = 0; w < 2u && pending; w++) {
+        for (w = 0; w < 2u && pending && ipi_rc == 0; w++) {
             /* SIPI (vector 0x08 -> phys 0x8000), then the protocol's 200 us
              * minimum before anything else. A CPU already running ignores it. */
-            for (i = 1; i <= ap_count; i++) {
+            ipi_deadline = smp_deadline_us(AP_IPI_PASS_US);
+            for (i = 1; i <= ap_count && ipi_rc == 0; i++) {
                 if (!(pending & (1u << i)))
                     continue;
 #ifdef KERNEL_TESTS
                 if (s_inject_late_ap == i)
                     continue;
 #endif
-                lapic_send_sipi((uint8_t)cpu_data[i].lapic_id, AP_TRAMPOLINE_ADDR >> 12);
+                ipi_rc = lapic_send_sipi((uint8_t)cpu_data[i].lapic_id,
+                                         AP_TRAMPOLINE_ADDR >> 12, ipi_deadline);
             }
             smp_delay_us(200);
 
@@ -1213,6 +1229,9 @@ void smp_init(void)
                 delay_ms(1);
             }
         }
+        if (ipi_rc != 0)
+            klog(LOG_WARN, "smp",
+                 "the local APIC never finished sending a startup IPI -- no further CPU is started");
         /* Both windows closed: whatever has not answered is abandoned. */
         for (i = 1; i <= ap_count; i++)
             if (pending & (1u << i))

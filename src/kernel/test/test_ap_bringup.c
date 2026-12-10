@@ -134,15 +134,15 @@ static void test_us_to_tsc(void)
 
 /* The bringup delays run before the monotonic clock qualifies the TSC, so the
  * rate must fall back to the loader's calibration, or to a rate no CPU exceeds
- * (6 GHz: a 10 ms settle takes 20 ms at 3 GHz). */
+ * (10 GHz: a 10 ms settle takes 33 ms at 3 GHz). */
 static void test_delay_hz(void)
 {
     TEST_ASSERT_EQ(smp_delay_hz(2000000000ull, 3000000000ull), 2000000000ull, "a trusted rate wins");
     TEST_ASSERT_EQ(smp_delay_hz(0, 3000000000ull), 3000000000ull, "loader calibration before the clock is up");
     TEST_ASSERT_EQ(smp_delay_hz(0, MONO_TSC_HZ_MIN), MONO_TSC_HZ_MIN, "loader rate at the lower bound accepted");
-    TEST_ASSERT_EQ(smp_delay_hz(0, SMP_TSC_HZ_CEILING), SMP_TSC_HZ_CEILING, "loader rate at the upper bound accepted");
+    TEST_ASSERT_EQ(smp_delay_hz(0, MONO_TSC_HZ_MAX), MONO_TSC_HZ_MAX, "loader rate at the upper bound accepted");
     TEST_ASSERT_EQ(smp_delay_hz(0, MONO_TSC_HZ_MIN - 1), SMP_TSC_HZ_CEILING, "implausibly slow loader rate rejected");
-    TEST_ASSERT_EQ(smp_delay_hz(0, MONO_TSC_HZ_MAX), SMP_TSC_HZ_CEILING, "implausibly fast loader rate rejected");
+    TEST_ASSERT_EQ(smp_delay_hz(0, MONO_TSC_HZ_MAX + 1), SMP_TSC_HZ_CEILING, "implausibly fast loader rate rejected");
     TEST_ASSERT_EQ(smp_delay_hz(0, 0), SMP_TSC_HZ_CEILING, "no rate at all: the ceiling");
 }
 

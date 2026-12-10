@@ -117,11 +117,14 @@ void lapic_send_ipi_all_but_self(uint8_t vector);
  * fixture, which makes a second CPU panic while the first one does. */
 void lapic_send_nmi(uint8_t target_apic_id);
 
-/* Send INIT IPI to target CPU (for AP bringup) */
-void lapic_send_init(uint8_t target_apic_id);
+/* Send INIT IPI to target CPU (for AP bringup). `deadline` is a mono_tsc_raw()
+ * value: -1, with nothing further sent, when the local APIC was still busy
+ * with an earlier IPI then. 0 on success. */
+int lapic_send_init(uint8_t target_apic_id, uint64_t deadline);
 
-/* Send Startup IPI (SIPI) to target CPU with startup vector page */
-void lapic_send_sipi(uint8_t target_apic_id, uint8_t vector_page);
+/* Send Startup IPI (SIPI) to target CPU with startup vector page.
+ * Returns and takes the deadline as lapic_send_init does. */
+int lapic_send_sipi(uint8_t target_apic_id, uint8_t vector_page, uint64_t deadline);
 
 /* ---- LAPIC Timer ---- */
 

@@ -118,20 +118,18 @@ void tlb_shootdown_init(void)
          (uint64_t)VECTOR_IPI_TLB_SHOOTDOWN);
 }
 
-/* The round's deadline in TSC ticks. A deadline, unlike a protocol delay, may
- * fire early when no rate was measured: at the nominal rate it is two seconds on
- * a 1 GHz TSC and still a third of a second on the fastest one, where a healthy
- * CPU acknowledges in microseconds. Interrupts are off for the whole wait, so
- * it must never stretch past its two seconds. */
-#define TLB_TSC_HZ_NOMINAL 1000000000ull
-
+/* The round's deadline in TSC ticks. Interrupts are off for the whole wait, so
+ * it must never stretch past its two seconds: with no measured rate it takes
+ * the slowest TSC the kernel supports. That fires early on a faster one (still
+ * tens of milliseconds, where a CPU acknowledges in microseconds), and a missed
+ * round is one every caller already undoes or holds. */
 uint64_t tlb_timeout_ticks(uint64_t mono_hz, uint64_t loader_hz)
 {
     uint64_t hz = mono_hz;
 
     if (hz == 0)
-        hz = loader_hz >= MONO_TSC_HZ_MIN && loader_hz <= SMP_TSC_HZ_CEILING ? loader_hz
-                                                                         : TLB_TSC_HZ_NOMINAL;
+        hz = loader_hz >= MONO_TSC_HZ_MIN && loader_hz <= MONO_TSC_HZ_MAX ? loader_hz
+                                                                        : MONO_TSC_HZ_MIN;
     return (hz / 1000u) * (uint64_t)TLB_SHOOTDOWN_TIMEOUT_MS;
 }
 

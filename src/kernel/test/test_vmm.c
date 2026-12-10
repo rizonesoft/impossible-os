@@ -925,7 +925,7 @@ static void test_stack_guard_refused_remotely(void)
     pmm_free_contiguous(phys, 2);
 }
 
-/* The shootdown deadline is at most two seconds at any TSC of 1 GHz or more,
+/* The shootdown deadline is at most two seconds at any supported TSC rate,
  * whatever the clock state: the wait runs with interrupts off. */
 static void test_tlb_timeout_ticks(void)
 {
@@ -933,8 +933,9 @@ static void test_tlb_timeout_ticks(void)
 
     TEST_ASSERT_EQ(tlb_timeout_ticks(3000000000ull, 1000000000ull), 3000000ull * ms, "trusted rate");
     TEST_ASSERT_EQ(tlb_timeout_ticks(0, 2000000000ull), 2000000ull * ms, "TSC demoted: loader's rate");
-    TEST_ASSERT_EQ(tlb_timeout_ticks(0, 0), 1000000ull * ms, "no rate: the nominal one, never 100 GHz");
-    TEST_ASSERT_EQ(tlb_timeout_ticks(0, MONO_TSC_HZ_MAX), 1000000ull * ms, "an absurd rate is refused");
+    TEST_ASSERT_EQ(tlb_timeout_ticks(0, 0), MONO_TSC_HZ_MIN / 1000u * ms, "no rate: the slowest supported");
+    TEST_ASSERT_EQ(tlb_timeout_ticks(0, MONO_TSC_HZ_MAX + 1u), MONO_TSC_HZ_MIN / 1000u * ms,
+                   "an absurd rate is refused");
 }
 
 /* kstack_alloc: the stack is a direct-map address, its bottom page is a

@@ -143,14 +143,15 @@ int ap_rec_apic_in_use(const struct ap_rec *table, uint32_t n, uint32_t apic_id)
  * the MP-protocol INIT settle and post-SIPI waits (smp_init). */
 uint64_t smp_us_to_tsc(uint32_t us, uint64_t tsc_hz);
 
-/* Faster than any CPU's TSC: the rate a wait assumes when nothing measured it. */
-#define SMP_TSC_HZ_CEILING  6000000000ull
+/* The rate a wait assumes when nothing measured the TSC: the fastest the
+ * loader's own calibration accepts (10 GHz), so no wait is ever cut short. */
+#define SMP_TSC_HZ_CEILING  10000000000ull
 
 /* TSC rate the bringup delays convert with. smp_init runs before the
  * monotonic clock qualifies the TSC, so the trusted rate (`mono_hz`) is
  * usually 0 there; the loader's measured calibration (`loader_hz`,
  * boot_timing_tsc_freq) is used next when it lies inside
- * [MONO_TSC_HZ_MIN, SMP_TSC_HZ_CEILING]; otherwise the ceiling, which can only
+ * [MONO_TSC_HZ_MIN, MONO_TSC_HZ_MAX]; otherwise SMP_TSC_HZ_CEILING, which can only
  * make a delay longer, and by a few times at most. Pure. */
 uint64_t smp_delay_hz(uint64_t mono_hz, uint64_t loader_hz);
 
@@ -1064,6 +1065,8 @@ uint32_t smp_mask_count(uint32_t mask);
  * BSP calls this for ANOTHER slot, which is why it does not route through
  * smp_retract_cpu_online() -- see the note at the implementation. */
 int smp_test_park_cpu(uint32_t cpu);
+#endif
+
 /* What one CPU actually runs on, read back from the hardware (sgdt, sidt, the
  * TR descriptor's base, GS_BASE, RSP). Every field must be
  * a kernel upper-half address, and GS_BASE must be that CPU's cpu_data slot. */
@@ -1103,8 +1106,6 @@ uintptr_t smp_ap_boot_root(void);
 
 /* Why this boot starts no AP although the machine has some, or NULL. */
 const char *smp_ap_disabled_reason(void);
-
-#endif
 
 /* Current CPU's logical index (0 = BSP). Uses GS-based per-CPU data. */
 uint32_t smp_cpu_id(void);
