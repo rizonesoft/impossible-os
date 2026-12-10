@@ -343,7 +343,7 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
 
 **Test checkpoint:** All CPUs reach the scheduler from high-virtual RIPs; an intentional #DF still shows the guard-page label. The test kernel's serial shows per-AP high-half POST16. Test on: QEMU WHPX (2 CPUs) + TCG; **bare metal**.
 
-> **Test runner:** `bash scripts/test.sh QUIET=1` (40,948 kernel + 17 user-mode, 0 failed) and `bash scripts/test-smoke-matrix.sh` (47 legs, including `envelope-taken`, `abandon-ap` and the `stack-guard` crash). The run on bare metal and WHPX is still owed.
+> **Test runner:** `bash scripts/test.sh QUIET=1` (40,944 kernel + 17 user-mode, 0 failed) and `bash scripts/test-smoke-matrix.sh` (47 legs, including `envelope-taken`, `abandon-ap` and the `stack-guard` crash). The run on bare metal and WHPX is still owed.
 
 > **Notes:** Reopened 2026-11-11: §3 is open work again (Q3 is answered), and the Depends On cell already orders this section after it. Was Deferred: [Critical] 2026-07-17 -- cascade-blocked on §3. This section builds on the higher-half kernel that §3's low->high jump establishes (Depends-On §3), so it cannot start until §3 lands. §3 is itself deferred awaiting an operator sequencing decision (the physical image / user-window collision). -> XREF: this file §3 (item: "Commit: `"boot: kernel linker VMA/LMA split + higher-half jump"`") + `todo/answers.md` Q3.
 
@@ -1345,8 +1345,8 @@ Section 4 (Descriptor Tables + Per-CPU at High Addresses + AP Path) stopped its 
   - `lapic_measure_tsc_hz` times it against the calibrated LAPIC timer. With the loader's rate forced to 0 a 2-CPU boot measured 3.92 GHz (the loader says 3.93) and brought both CPUs online (KVM). QEMU TCG keeps the PIT and never calibrates the LAPIC timer, so the same control boots there on the BSP alone and says why.
 - [x] Time the TSC correctly when the host stops the CPU during the measurement
   - P2, performance pass at `b7caa34bb`, `lapic_measure_tsc_hz`: losing the vCPU for one whole 10 ms timer period between two reads makes the TSC look up to three times too fast, so waits run up to three times too long. Only on a machine whose loader measured nothing.
-  - Done when the rate is the lowest of several samples (a lost period can only raise one), and a test feeds a sample with a lost period.
-  - Three samples, the lowest wins; a sample can only read too high. `test_lapic_tsc_rate` feeds one with a lost period.
+  - Done when a sample with a lost period never sets the rate, and a test feeds one.
+  - One sample; a wide gap between two reads gives no rate, and the boot runs on one CPU. `test_lapic_tsc_rate` feeds a lost period.
 - [x] Log an unstarted CPU once, after the startup windows
   - P2, performance pass at `b7caa34bb`, `smp_resolve_ap`: each CPU that never claimed its record logs a warning inside the response window, then again in the final report. At 9600 baud the first costs about 68 ms per CPU.
   - Done when the final report is the only line, and it still says whether the CPU claimed its record.

@@ -172,19 +172,15 @@ uint32_t lapic_timer_ticks_per_ms(void);
  * `initial` and reloads at 0; at most one reload. Pure. */
 uint32_t lapic_ticks_between(uint32_t before, uint32_t now, uint32_t initial);
 
-/* The TSC rate when `tsc` counts passed in `lapic_ticks` timer ticks, or 0 when
- * no tick passed or the rate cannot be computed in 64 bits. Pure. */
-uint64_t lapic_tsc_hz(uint64_t tsc, uint64_t lapic_ticks, uint32_t ticks_per_ms);
+/* The TSC rate when `tsc` counts passed in `lapic_ticks` timer ticks; 0 when no
+ * tick passed, or when the widest gap between two reads is over a quarter of
+ * the sample: the host took the CPU away, and the periodic timer may have lost
+ * whole periods. Pure. */
+uint64_t lapic_tsc_hz(uint64_t tsc, uint64_t worst_gap, uint64_t lapic_ticks, uint32_t ticks_per_ms);
 
-/* The lowest of n measured rates, skipping failed (0) ones; 0 when all failed.
- * A host that takes the CPU away for a whole timer period between two reads
- * hides that period from the count, which can only raise a rate. Pure. */
-uint64_t lapic_lowest_hz(const uint64_t *hz, uint32_t n);
-
-#define LAPIC_TSC_SAMPLES 3u
-
-/* Time the TSC against the running, calibrated LAPIC timer: the lowest of
- * LAPIC_TSC_SAMPLES 5 ms samples, each with interrupts off. 0 when the timer is not calibrated or not running. */
+/* Time the TSC against the running, calibrated LAPIC timer for 5 ms, with
+ * interrupts off. 0 when the timer is not calibrated or not running, or the
+ * sample is in doubt. */
 uint64_t lapic_measure_tsc_hz(void);
 
 /* Returns 1 when a real calibration tier measured the LAPIC frequency,
