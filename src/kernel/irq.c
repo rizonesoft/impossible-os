@@ -260,19 +260,18 @@ void irq_unbind_kinterrupt(uint8_t vector, KINTERRUPT *ki)
                          __ATOMIC_RELEASE);
 }
 
-/* No-log core (see irq_register_nolog rationale) */
-static void irq_unregister_nolog(uint8_t vector)
+/* Take a vector's handler away. The vector stays its owner's. */
+static void irq_take_handler(uint8_t vector)
 {
     int owned;
-
-    if (vector < 32)
-        return;
 
     /* Only clear the IDT slot the irq table actually owns: vectors like
      * INT 0x80 (Linux syscall) and INT 0x81 (yield) install their
      * handlers straight into the IDT with no irq_table footprint, and a
      * stray unregister/free must not tear those gates down. */
     owned = irq_table[vector].handler != (irq_handler_t)0;
+    if (owned)
+        idt_register_handler(vector, (interrupt_handler_t)0);
 
     /* ctx stays: a call that has read the handler reads it next. */
     __atomic_store_n(&irq_table[vector].handler, (irq_handler_t)0, __ATOMIC_SEQ_CST);
@@ -281,14 +280,25 @@ static void irq_unregister_nolog(uint8_t vector)
      * vector (the binding requires an owned handler). */
     __atomic_store_n(&irq_table[vector].kinterrupt, (KINTERRUPT *)0,
                      __ATOMIC_RELEASE);
+}
+
+/* Let another owner have a vector that has no handler any more. */
+static void irq_release_vector(uint8_t vector)
+{
     if (!irq_table[vector].reserved)
         irq_table[vector].name  = (const char *)0;
     /* Reserved vectors stay allocated: the ISA IRQ 8-15 window and the
      * syscall/yield gates must never fall back into the allocator pool */
-    irq_table[vector].allocated = irq_table[vector].reserved ? 1 : 0;
+    __atomic_store_n(&irq_table[vector].allocated, irq_table[vector].reserved ? 1 : 0, __ATOMIC_RELEASE);
+}
 
-    if (owned)
-        idt_register_handler(vector, (interrupt_handler_t)0);
+/* No-log core (see irq_register_nolog rationale) */
+static void irq_unregister_nolog(uint8_t vector)
+{
+    if (vector < 32)
+        return;
+    irq_take_handler(vector);
+    irq_release_vector(vector);
 }
 
 /* Wait for in-flight dispatches to finish. For a shared chain the callers hold
@@ -306,15 +316,18 @@ static void irq_drain(uint8_t vec)
  * itself. */
 void irq_unregister(uint8_t vector)
 {
-    if (vector >= 32 && irq_table[vector].handler) {
+    if (vector < 32)
+        return;
+    if (irq_table[vector].handler) {
         klog(LOG_DEBUG, "irq", "  unregistered vec %u (\"%s\", %u hits)",
              (uint64_t)vector,
              irq_table[vector].name ? irq_table[vector].name : "?",
              irq_table[vector].count);
     }
-    irq_unregister_nolog(vector);
-    if (vector >= 32 && !irq_in_isr_context())
+    irq_take_handler(vector);
+    if (!irq_in_isr_context())
         irq_drain(vector);
+    irq_release_vector(vector);
 }
 
 int irq_reserve_vector(uint8_t vector, const char *name)
@@ -347,11 +360,10 @@ uint8_t irq_alloc_vector(void)
         /* parked check is defense in depth: parked vectors keep
          * allocated=1, but a stale delivery may still dispatch them --
          * they must never reach a new owner through this allocator */
-        if (!irq_table[vec].handler && !irq_table[vec].allocated &&
-            !irq_table[vec].parked) {
-            irq_table[vec].allocated = 1;
+        if (!irq_table[vec].handler && !irq_table[vec].parked &&
+            !__atomic_load_n(&irq_table[vec].allocated, __ATOMIC_ACQUIRE) &&
+            !__atomic_exchange_n(&irq_table[vec].allocated, 1, __ATOMIC_ACQ_REL))
             return (uint8_t)vec;
-        }
     }
     return 0;   /* no free vectors */
 }
@@ -361,9 +373,7 @@ void irq_free_vector(uint8_t vector)
     if (vector < IRQ_DYNAMIC_BASE || vector > IRQ_DYNAMIC_END)
         return;
 
-    irq_unregister(vector);
-    if (!irq_table[vector].reserved)
-        irq_table[vector].allocated = 0;
+    irq_unregister(vector);     /* gives the vector back */
 }
 
 const char *irq_get_name(uint8_t vector)

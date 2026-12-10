@@ -997,7 +997,6 @@ void virtio_blk_shutdown(void)
     /* 3. Stop the device, then give the rings back */
     if (held) {
         blk_free_rings();
-        virtio_blk_queue_exit(qi);
         prefetch_shutdown();
     } else {
         /* The request that never ended still uses the queues: stop the device
@@ -1041,6 +1040,7 @@ void virtio_blk_shutdown(void)
     is_read_only     = 0;
     disk_capacity    = 0;
     num_queues       = 1;
+    virtio_blk_queue_exit(qi);
 
     klog(LOG_DEBUG, "virtio", "Block: device %s",
            surprise ? "surprise removal cleanup complete"
@@ -1058,7 +1058,8 @@ void virtio_blk_hotunplug(void)
 
 int virtio_blk_hotplug(uint8_t bus, uint8_t dev, uint8_t func)
 {
-    uint16_t vid, did, subsys;
+    uint16_t vid, did, subsys, qi;
+    int rc;
 
     /* Verify this is a VirtIO block device */
     vid = pci_read16(bus, dev, func, 0x00);
@@ -1077,13 +1078,15 @@ int virtio_blk_hotplug(uint8_t bus, uint8_t dev, uint8_t func)
            "Block: hot-plugged new device at PCI %02x:%02x.%x",
            (uint64_t)bus, (uint64_t)dev, (uint64_t)func);
 
+    /* A shutdown under way finishes first, and none starts until this is done. */
+    if (virtio_blk_queue_enter(&qi) != 0)
+        return -1;
+
     /* If already blk_initialized, shut down first */
     virtio_blk_shutdown();
-    if (blk_vqs[0].desc)
-        return -1;    /* a stuck request still uses the queues */
-
-    /* Run full initialization */
-    if (virtio_blk_init() != 0) {
+    rc = blk_vqs[0].desc ? -1 : virtio_blk_init();    /* a stuck request still uses the queues */
+    virtio_blk_queue_exit(qi);
+    if (rc != 0) {
         klog(LOG_DEBUG, "virtio", "Block: hot-plug init failed");
         return -1;
     }

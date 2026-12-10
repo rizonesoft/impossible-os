@@ -1685,6 +1685,15 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - P3, plan pass at `b5523599d`, `src/kernel/drivers/virtio/virtio.c:242-243`
   - Recommendation: If the retry design is retained, let its caller control repeated reset diagnostics and test the warning count across multiple failed attempts.
 
+- [x] An IRQ vector becomes allocatable before unregister finishes
+  - Fixed: the vector is given back last, once, after the handler is gone and done, and one CPU can take it.
+  - P2, plan pass at `6d301fc8d`, `src/kernel/irq.c:284-291`
+  - Recommendation: Keep the vector reserved through IDT removal and dispatch drain. Serialize allocation, registration and final release so the old owner publishes the vector as free exactly once. Add an SMP regression that attempts reuse during teardown and delivers an interrupt to the next owner.
+- [x] Reprobe can install a disk while the previous shutdown still owns its cleanup
+  - Fixed: a shutdown holds the request gate to its end, and a hotplug takes it first.
+  - P2, plan pass at `6d301fc8d`, `src/kernel/drivers/virtio/blk_init.c:997-1002`
+  - Recommendation: Serialize shutdown and reprobe across the entire device lifecycle, including vector release, block-device removal and global-state reset. Exercise a hotplug attempt while shutdown is paused immediately after ring release, then verify the replacement disk's capacity and interrupt-driven I/O.
+
 ---
 
 ## 23. Private Process Memory and Its NT Calls

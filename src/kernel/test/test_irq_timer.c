@@ -395,7 +395,18 @@ static void test_unregister_waits_for_the_handler(void)
     TEST_ASSERT_EQ(s_slow_in, 1u, "runs on the other CPU");
     irq_unregister(vec);
     TEST_ASSERT_EQ(s_slow_out, 1u, "and is over once it is unregistered");
-    irq_free_vector(vec);
+
+    /* The next owner, if any, has the vector and its interrupts. */
+    t = irq_alloc_vector();
+    TEST_ASSERT_EQ(t, vec, "which gives the vector back");
+    s_slow_in = s_slow_out = 0;
+    TEST_ASSERT_EQ(irq_register((uint8_t)t, slow_handler, NULL, "slow"), IRQ_OK, "to a new owner");
+    lapic_send_ipi((uint8_t)smp_get_cpu(target)->lapic_id, (uint8_t)t);
+    for (wait = 0; wait < 1000000 && !s_slow_in; wait++)
+        __asm__ volatile("inb $0x80, %%al" ::: "al", "memory");
+    TEST_ASSERT_EQ(s_slow_in, 1u, "who is called");
+    irq_free_vector((uint8_t)t);
+    TEST_ASSERT_EQ(s_slow_out, 1u, "and done when it is freed");
 }
 
 void test_register_irq_timer(void)
