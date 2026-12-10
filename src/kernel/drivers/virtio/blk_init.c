@@ -343,23 +343,8 @@ int virtio_blk_init(void)
         }
     }
 
-    /* Read disk capacity from device-specific config MMIO.
-     * Use config_generation counter for atomic read -- a live-resize
-     * event between the two 32-bit MMIO reads would corrupt the
-     * 64-bit value.  Retry if generation changed. */
-    if (blk_dev.device_cfg) {
-        uint8_t gen1, gen2;
-        do {
-            gen1 = virtio_read_config_generation(&blk_dev);
-            volatile uint32_t *cap_lo = (volatile uint32_t *)
-                (blk_dev.device_cfg + VIRTIO_BLK_CFG_CAPACITY);
-            volatile uint32_t *cap_hi = (volatile uint32_t *)
-                (blk_dev.device_cfg + VIRTIO_BLK_CFG_CAPACITY + 4);
-            disk_capacity = ((uint64_t)mmio_read32(cap_hi) << 32) |
-                            (uint64_t)mmio_read32(cap_lo);
-            gen2 = virtio_read_config_generation(&blk_dev);
-        } while (gen1 != gen2);
-    }
+    if (blk_dev.device_cfg)
+        disk_capacity = virtio_blk_read_capacity();
 
     /* A disk with no device configuration or no capacity is present but
      * carries no addressable storage: FAILED, never a clean LOADED. Checked
@@ -523,6 +508,7 @@ int virtio_blk_init(void)
         if (cur & VIRTIO_STATUS_DEVICE_NEEDS_RESET) {
             klog(LOG_DEBUG, "virtio", "Device needs reset after init -- aborting");
             virtio_set_status(&blk_dev, VIRTIO_STATUS_FAILED);
+            blk_free_rings();
             return BOOT_PROBE_FAILED;
         }
     }

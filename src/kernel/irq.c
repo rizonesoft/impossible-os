@@ -135,16 +135,22 @@ static uint64_t irq_dispatch_wrapper(struct interrupt_frame *frame)
     KINTERRUPT *ki;
     uint64_t ki_flags = 0;
     irq_handler_t handler;
+    void *ctx;
 
     e->count++;
 
-    /* Counted, then read, once: irq_unregister() on another CPU takes the
+    /* Counted, then read: irq_unregister() on another CPU takes the
      * handler away and then waits for the count. */
     __atomic_fetch_add(&e->dispatch_active, 1, __ATOMIC_SEQ_CST);
-    handler = __atomic_load_n(&e->handler, __ATOMIC_SEQ_CST);
+    /* The context is this handler's while the handler is still there: another
+     * may be registered as soon as it is gone. */
+    do {
+        handler = __atomic_load_n(&e->handler, __ATOMIC_SEQ_CST);
+        ctx = __atomic_load_n(&e->ctx, __ATOMIC_ACQUIRE);
+    } while (handler != __atomic_load_n(&e->handler, __ATOMIC_ACQUIRE));
     if (handler) {
         ki = irq_ki_enter(e, &ki_flags);
-        handler(vec, e->ctx);
+        handler(vec, ctx);
         irq_ki_leave(ki, ki_flags);
     }
     __atomic_fetch_sub(&e->dispatch_active, 1, __ATOMIC_RELEASE);
@@ -184,7 +190,7 @@ static int irq_register_nolog(uint8_t vector, irq_handler_t handler,
     if (irq_table[vector].handler)
         return IRQ_ERR_BUSY;    /* already claimed */
 
-    irq_table[vector].ctx     = ctx;
+    __atomic_store_n(&irq_table[vector].ctx, ctx, __ATOMIC_RELEASE);
     irq_table[vector].name    = name;
     irq_table[vector].count   = 0;
     __atomic_store_n(&irq_table[vector].handler, handler, __ATOMIC_RELEASE);
@@ -273,7 +279,6 @@ static void irq_take_handler(uint8_t vector)
     if (owned)
         idt_register_handler(vector, (interrupt_handler_t)0);
 
-    /* ctx stays: a call that has read the handler reads it next. */
     __atomic_store_n(&irq_table[vector].handler, (irq_handler_t)0, __ATOMIC_SEQ_CST);
     /* Drop any KINTERRUPT binding when the exclusive handler goes away, so a
      * stale sync object cannot survive into a later reallocation of this

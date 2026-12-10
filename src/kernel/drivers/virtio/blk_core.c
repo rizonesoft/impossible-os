@@ -63,6 +63,23 @@ void virtio_blk_config_irq(uint8_t vector, void *ctx)
 
 /* ---- Live config change handling ---- */
 
+/* The disk's size in sectors, both halves from one generation of the device's
+ * configuration. 0 when it never holds still for that. */
+uint64_t virtio_blk_read_capacity(void)
+{
+    volatile uint32_t *cap = (volatile uint32_t *)(blk_dev.device_cfg + VIRTIO_BLK_CFG_CAPACITY);
+    uint32_t tries;
+
+    for (tries = 0; tries < 100u; tries++) {
+        uint8_t gen = virtio_read_config_generation(&blk_dev);
+        uint64_t sectors = ((uint64_t)mmio_read32(cap + 1) << 32) | (uint64_t)mmio_read32(cap);
+
+        if (virtio_read_config_generation(&blk_dev) == gen)
+            return sectors;
+    }
+    return 0;
+}
+
 /* Atomically re-read device configuration using config_generation loop.
  * Detects changes to capacity, topology, and writeback mode.
  * Called from config change ISR -- keep fast and non-blocking. */
@@ -71,21 +88,10 @@ void virtio_blk_handle_config_change(void)
     if (!blk_initialized || !blk_dev.device_cfg)
         return;
 
-    /* ---- Atomically read new capacity via config_generation ---- */
-    uint64_t new_capacity;
-    {
-        uint8_t gen1, gen2;
-        do {
-            gen1 = virtio_read_config_generation(&blk_dev);
-            volatile uint32_t *cap_lo = (volatile uint32_t *)
-                (blk_dev.device_cfg + VIRTIO_BLK_CFG_CAPACITY);
-            volatile uint32_t *cap_hi = (volatile uint32_t *)
-                (blk_dev.device_cfg + VIRTIO_BLK_CFG_CAPACITY + 4);
-            new_capacity = ((uint64_t)mmio_read32(cap_hi) << 32) |
-                            (uint64_t)mmio_read32(cap_lo);
-            gen2 = virtio_read_config_generation(&blk_dev);
-        } while (gen1 != gen2);
-    }
+    uint64_t new_capacity = virtio_blk_read_capacity();
+
+    if (!new_capacity)
+        return;
 
     /* ---- Detect capacity change (hot-resize) ---- */
     if (new_capacity != disk_capacity) {

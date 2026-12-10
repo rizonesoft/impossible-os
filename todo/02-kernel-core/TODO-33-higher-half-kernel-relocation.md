@@ -1711,6 +1711,19 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - P3, plan pass at `5a9cf87d6`, `src/kernel/test/test_user_vm.c:112-129`
   - Recommendation: Exercise two consecutive acknowledgement failures during a mixed-protection change. Verify that recovery obtains a remote acknowledgement and restores the sibling’s effective permissions before the operation returns.
 
+- [x] A retiring callback can receive the next owner's context
+  - Fixed: the dispatcher reads the context with the handler, and again if the handler changed.
+  - P1, plan pass at `5d1e84494`, `src/kernel/irq.c:184-190`
+  - Recommendation: Keep the vector busy to direct registration from detachment through the final drain. Serialize that ownership transition with registration and allocation. Extend the SMP regression to attempt direct registration during teardown using distinct contexts.
+- [x] An unstable device configuration can hang an IRQ CPU and its teardown
+  - Fixed: one read of the capacity for both paths, 100 tries.
+  - P1, plan pass at `5d1e84494`, `src/kernel/drivers/virtio/blk_core.c:77-87`
+  - Recommendation: Use a bounded coherent-config read in both paths. On exhaustion, exit the ISR with the last confirmed capacity intact and report probe failure during initialization. Test a device whose generation changes on every read.
+- [x] DEVICE_NEEDS_RESET abandons every initialized request ring
+  - Fixed: the probe stops the device and gives the rings back.
+  - P2, plan pass at `5d1e84494`, `src/kernel/drivers/virtio/blk_init.c:520-526`
+  - Recommendation: Call the existing fenced ring cleanup before returning probe failure. Exercise DEVICE_NEEDS_RESET after queue enable and verify that an acknowledged stop returns every ring allocation.
+
 ---
 
 ## 23. Private Process Memory and Its NT Calls
