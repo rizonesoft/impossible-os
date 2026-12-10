@@ -58,31 +58,32 @@ title: "TODO-08 -- Time & FILETIME Management"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                                           | Depends On          | Status |
-| --- | :---: | --------------------------------------------------------------------- | ------------------- | :----: |
-| 💎  |   1   | `FILETIME` type, epoch constants, and conversion math                 | --                  |  [x]   |
-| 💎  |   2   | Monotonic nanosecond clock source selection                           | §1                  |  [x]   |
-| 💎  |   3   | Invariant TSC detection and per-CPU offset calibration                | §2                  |  [/]   |
-| 💎  |   4   | HPET standalone driver                                                | --                  |  [x]   |
-| 💎  |   5   | Wall clock init from UEFI GetTime / RTC                               | §1, §2              |  [x]   |
-| 💎  |   6   | Kernel time service (`KeQuerySystemTime`, `KeSetSystemTime`)          | §5                  |  [x]   |
-| 💎  |   7   | Interrupt time and unbiased interrupt time APIs                       | §2, §6              |  [x]   |
-| 💎  |   8   | Timer resolution management (`NtSetTimerResolution`)                  | §6, TODO-12 §5      |  [x]   |
-| 💎  |   9   | `NtQuerySystemTime` / `NtSetSystemTime` / `NtQueryPerformanceCounter` | §6, TODO-12 §5      |  [x]   |
-| 💎  |  10   | Precise system time (`KeQuerySystemTimePrecise`)                      | §6, §2              |  [x]   |
-| 💎  |  11   | Timezone bias and DST management                                      | §6                  |  [x]   |
-| 💎  |  12   | KUSER_SHARED_DATA time field updates from timer ISR                   | §6, §7, TODO-11 §11 |  [/]   |
-| 💎  |  13   | Filesystem timestamp encoding (FAT32 + NTFS)                          | §6, §11             |  [x]   |
-| 💎  |  14   | Suspend/hibernate time bias tracking                                  | §7, TODO-26 §3,§4   |  [/]   |
-| 💎  |  15   | Leap second policy                                                    | §1                  |  [x]   |
-| ⭐  |  16   | Coarse time fast path (lock-free cached time)                         | §6                  |  [x]   |
-| ⭐  |  17   | NTP clock adjustment hooks                                            | §6                  |  [/]   |
-| 💎  |  18   | Clocksource quality watchdog (drift demotion)                         | §2, §3              |  [ ]   |
-| 💎  |  19   | NTP continuous wall-time discipline                                   | §17, §18            |  [x]   |
-| 💎  |  20   | CMOS RTC time basis: UTC or local (RealTimeIsUniversal)               | §5, §11             |  [ ]   |
-| 💎  |  21   | CMOS RTC read: coherent, validated, century-safe wall-clock seed      | §5                  |  [ ]   |
-| 💎  |  22   | Every processor starts when the loader measured no TSC rate           | §2                  |  [ ]   |
-| ⭐  |  23   | Accurate timer calibration: two boot snapshots, one published rate    | §2, §4, §22         |  [ ]   |
+| ⭐  | Order | Deliverable                                                                      | Depends On          | Status |
+| --- | :---: | -------------------------------------------------------------------------------- | ------------------- | :----: |
+| 💎  |   1   | `FILETIME` type, epoch constants, and conversion math                            | --                  |  [x]   |
+| 💎  |   2   | Monotonic nanosecond clock source selection                                      | §1                  |  [x]   |
+| 💎  |   3   | Invariant TSC detection and per-CPU offset calibration                           | §2                  |  [/]   |
+| 💎  |   4   | HPET standalone driver                                                           | --                  |  [x]   |
+| 💎  |   5   | Wall clock init from UEFI GetTime / RTC                                          | §1, §2              |  [x]   |
+| 💎  |   6   | Kernel time service (`KeQuerySystemTime`, `KeSetSystemTime`)                     | §5                  |  [x]   |
+| 💎  |   7   | Interrupt time and unbiased interrupt time APIs                                  | §2, §6              |  [x]   |
+| 💎  |   8   | Timer resolution management (`NtSetTimerResolution`)                             | §6, TODO-12 §5      |  [x]   |
+| 💎  |   9   | `NtQuerySystemTime` / `NtSetSystemTime` / `NtQueryPerformanceCounter`            | §6, TODO-12 §5      |  [x]   |
+| 💎  |  10   | Precise system time (`KeQuerySystemTimePrecise`)                                 | §6, §2              |  [x]   |
+| 💎  |  11   | Timezone bias and DST management                                                 | §6                  |  [x]   |
+| 💎  |  12   | KUSER_SHARED_DATA time field updates from timer ISR                              | §6, §7, TODO-11 §11 |  [/]   |
+| 💎  |  13   | Filesystem timestamp encoding (FAT32 + NTFS)                                     | §6, §11             |  [x]   |
+| 💎  |  14   | Suspend/hibernate time bias tracking                                             | §7, TODO-26 §3,§4   |  [/]   |
+| 💎  |  15   | Leap second policy                                                               | §1                  |  [x]   |
+| ⭐  |  16   | Coarse time fast path (lock-free cached time)                                    | §6                  |  [x]   |
+| ⭐  |  17   | NTP clock adjustment hooks                                                       | §6                  |  [/]   |
+| 💎  |  18   | Clocksource quality watchdog (drift demotion)                                    | §2, §3              |  [ ]   |
+| 💎  |  19   | NTP continuous wall-time discipline                                              | §17, §18            |  [x]   |
+| 💎  |  20   | CMOS RTC time basis: UTC or local (RealTimeIsUniversal)                          | §5, §11             |  [ ]   |
+| 💎  |  21   | CMOS RTC read: coherent, validated, century-safe wall-clock seed                 | §5                  |  [ ]   |
+| 💎  |  22   | Every processor starts when the loader measured no TSC rate                      | §2                  |  [ ]   |
+| ⭐  |  23   | Accurate timer calibration: two boot snapshots, one published rate               | §2, §4, §22         |  [ ]   |
+| 💎  |  24   | Review follow-up: Every Processor Starts -- 3 left when its review chain stopped | §22                 |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both provide these capabilities.
 > ⭐ = exclusive -- coarse time gives O(1) cached reads for hot-path callers without reading hardware; NTP hook API is a first-class kernel-level adjustment interface, not a userspace-only workaround.
@@ -700,6 +701,25 @@ The design, reviewed by Astra and Gemini (2026-12-10): read the TSC and the refe
 - [ ] Commit: `"time: calibration from two boot snapshots, one published rate"`
 
 **Test checkpoint:** Over five minutes the guest clock stays within 50 ppm of the host's, on ten boots. Unit tests over scripted counters cover a pause in either counter, both wraps and a stopped reference. Linux on the same host is recorded beside ours, and ours is no worse.
+
+---
+
+## 24. Review follow-up: Every Processor Starts
+
+> **Spawned-by:** section 22 (review)
+
+> **User impact:** Replayed PIT interrupts can shorten both protocol minimums, and the other findings below, stay in the shipped code until this section lands.
+
+Section 22 (Every Processor Starts) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] Replayed PIT interrupts can shorten both protocol minimums
+  - P2, round pass at `f1ca9b41d`, `src/kernel/smp/smp.c:445-456`
+- [ ] A legal low reading revokes a responsive AP before its deadline
+  - P2, round pass at `f1ca9b41d`, `src/kernel/smp/smp.c:1292-1299`
+  - Recommendation: Keep the plain rate for poll cadence, but use elapsed running-tick periods as a lower bound before closing each measured-rate response window. Preserve the existing poll count so a host pause cannot consume the window by itself. Exercise an AP becoming ready at 135 ms after the 41 ms calibration fixture.
+- [x] The smoke ceiling rejects the accepted pause-high behavior
+  - P2, round pass at `f1ca9b41d`, `scripts/test-smoke.sh:2237-2243`
+  - Answered: in `54b2e01fa` the limit rises by as much as the measured rate is above the one the test dropped.
 
 ---
 
