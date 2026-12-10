@@ -343,7 +343,7 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
 
 **Test checkpoint:** All CPUs reach the scheduler from high-virtual RIPs; an intentional #DF still shows the guard-page label. The test kernel's serial shows per-AP high-half POST16. Test on: QEMU WHPX (2 CPUs) + TCG; **bare metal**.
 
-> **Test runner:** `bash scripts/test.sh QUIET=1` (40,945 kernel + 17 user-mode, 0 failed) and `bash scripts/test-smoke-matrix.sh` (47 legs, including `envelope-taken`, `abandon-ap` and the `stack-guard` crash). The run on bare metal and WHPX is still owed.
+> **Test runner:** `bash scripts/test.sh QUIET=1` (40,949 kernel + 17 user-mode, 0 failed) and `bash scripts/test-smoke-matrix.sh` (47 legs, including `envelope-taken`, `abandon-ap` and the `stack-guard` crash). The run on bare metal and WHPX is still owed.
 
 > **Notes:** Reopened 2026-11-11: §3 is open work again (Q3 is answered), and the Depends On cell already orders this section after it. Was Deferred: [Critical] 2026-07-17 -- cascade-blocked on §3. This section builds on the higher-half kernel that §3's low->high jump establishes (Depends-On §3), so it cannot start until §3 lands. §3 is itself deferred awaiting an operator sequencing decision (the physical image / user-window collision). -> XREF: this file §3 (item: "Commit: `"boot: kernel linker VMA/LMA split + higher-half jump"`") + `todo/answers.md` Q3.
 

@@ -1187,7 +1187,7 @@ void smp_init(void)
     ipi_deadline = mono_tsc_raw() + smp_ticks(AP_IPI_PASS_US);
     for (i = 1; i <= ap_count && ipi_rc == 0; i++)
         ipi_rc = lapic_send_init((uint8_t)cpu_data[i].lapic_id, ipi_deadline);
-    if (ap_count)
+    if (ap_count && ipi_rc == 0)
         delay_ms(10);
 
     /* ---- Pass 3: start every AP, then resolve each as it answers ----

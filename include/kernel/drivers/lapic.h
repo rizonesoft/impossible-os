@@ -168,6 +168,11 @@ void lapic_timer_resume_fixup(void);
 /* Returns the calibrated LAPIC timer ticks per millisecond (0 if uncalibrated). */
 uint32_t lapic_timer_ticks_per_ms(void);
 
+/* LAPIC ticks per millisecond, from `lapic_ticks` counted while a `ref_hz`
+ * reference counted `ref_ticks`; 0 when `slack`, the reference ticks by which
+ * the two spans may differ at their ends, is over 1/LAPIC_TSC_GAP_DIV of it. Pure. */
+uint32_t lapic_cal_rate(uint32_t lapic_ticks, uint64_t ref_ticks, uint64_t slack, uint64_t ref_hz);
+
 /* Timer ticks between two reads of the current count, which runs down from
  * `initial` and reloads at 0; at most one reload. Pure. */
 uint32_t lapic_ticks_between(uint32_t before, uint32_t now, uint32_t initial);

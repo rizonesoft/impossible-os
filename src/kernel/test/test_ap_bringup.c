@@ -166,6 +166,13 @@ static void test_lapic_tsc_rate(void)
     /* 6 ms of TSC over 5 ms of ticks: a 1 ms pause at one end of the sample. */
     TEST_ASSERT_EQ(lapic_tsc_hz(18000000ull, 3000000ull, 5000000ull, 1000000u), 0ull,
                    "a pause at an endpoint measures nothing, not a rate a fifth too high");
+    /* 100 MHz LAPIC against a 10 MHz HPET, asked for 10 ms. */
+    TEST_ASSERT_EQ(lapic_cal_rate(1000000u, 100000u, 20u, 10000000u), 100000u, "10 ms seen");
+    TEST_ASSERT_EQ(lapic_cal_rate(2000000u, 200000u, 20u, 10000000u), 100000u,
+                   "20 ms seen: the same rate, not twice it");
+    TEST_ASSERT_EQ(lapic_cal_rate(1100000u, 100000u, 10000u, 10000000u), 0u,
+                   "spans that differ by a pause give no rate");
+    TEST_ASSERT_EQ(lapic_cal_rate(1000000u, 0u, 0u, 10000000u), 0u, "no reference time, no rate");
 }
 
 static void test_tss_selector(void)
