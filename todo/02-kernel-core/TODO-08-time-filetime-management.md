@@ -644,13 +644,13 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
 
 - [x] A delivered tick can make the measured interval too short
   - P2, plan pass at `ba64550f2`, `smp.c:1176-1186`
-  - Answered: the median of five gaps stands, so one late tick changes nothing, and 1/64 is added.
+  - Answered: the second longest of five gaps stands plus 1/64, so uneven delivery lengthens a wait; the shortest gaps are never used.
 - [x] A non-invariant TSC can accelerate after measurement
   - P2, plan pass at `ba64550f2`, `smp.c:418-431`
   - Answered: rejected: the loader's rate times the same waits on such a processor today, and this section changes only where the rate comes from.
 - [x] A high estimate stretches both silent-AP response windows
   - P2, plan pass at `ba64550f2`, `smp.c:1193-1250`
-  - Answered: the median drops a pause inside one gap; a silent processor took 170 ms with the rate measured and 160 to 170 without.
+  - Answered: one paused gap is dropped; a silent processor's windows took 160 ms with the rate measured and 150 to 160 without, and the smoke test bounds them.
 - [x] The shared getter turns a high deadline estimate into persistent benchmark data
   - P2, plan pass at `ba64550f2`, `hw_profile.c:459-511`
   - Answered: only `smp_tsc_hz()` uses the measured rate.

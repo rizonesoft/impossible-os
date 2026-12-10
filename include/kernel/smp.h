@@ -150,18 +150,20 @@ uint64_t smp_pick_tsc_hz(uint64_t mono_hz, uint64_t loader_hz);
 
 /* The TSC rate measured against the timer tick, for a machine whose loader
  * gave none. smp_tick_rate() is pure: `at` holds the TSC at consecutive ticks,
- * and the median of the five gaps stands, so one late tick or one paused host
- * changes nothing; 1/64 is added so a wait is never short, and the result is
- * held inside [MONO_TSC_HZ_MIN, MONO_TSC_HZ_MAX]. smp_measure_tick_rate() waits
- * six ticks: interrupts must be on. */
-#define SMP_TICK_EDGES 6u
+ * and the second longest of the five gaps stands plus 1/64, so uneven delivery
+ * makes a wait longer, not shorter, and one paused host changes nothing. The
+ * result is held inside [MONO_TSC_HZ_MIN, MONO_TSC_HZ_MAX]. smp_measure_tick_rate()
+ * waits six ticks with interrupts on; a tick that stops for `budget` TSC cycles
+ * in all gives MONO_TSC_HZ_MAX, the longest waits. */
+#define SMP_TICK_EDGES  6u
+#define SMP_TICK_BUDGET (MONO_TSC_HZ_MAX / 2u)   /* half a second at the fastest TSC */
 uint64_t smp_tick_rate(const uint64_t at[SMP_TICK_EDGES], uint32_t tick_hz);
-uint64_t smp_measure_tick_rate(void);
+uint64_t smp_measure_tick_rate(uint64_t budget);
 
 /* TSC ticks for `us` microseconds: the one conversion every cross-CPU wait uses
  * (AP startup, startup IPI delivery, TLB shootdown, rendezvous). There is no
- * guessed rate: a machine whose loader could not measure the TSC runs on the BSP
- * alone (smp_init), waits for no CPU, and reads 0 here. */
+ * guessed rate: smp_init() measures it against the tick when the loader could not,
+ * and only a machine with one processor and no loader rate reads 0 here. */
 uint64_t smp_ticks(uint32_t us);
 
 #define AP_CANARY_MAGIC        0xDEADC0DE

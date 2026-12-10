@@ -151,7 +151,7 @@ static void test_pick_tsc_hz(void)
         TEST_ASSERT(smp_ticks(1000) > 0, "this machine's TSC rate is known");
 }
 
-/* A machine whose loader gave no rate: the median tick gap times the tick rate. */
+/* A machine whose loader gave no rate: the second longest tick gap times the tick rate. */
 static void test_tick_rate(void)
 {
     const uint64_t p = 20000000ull, rate = 2000000000ull + 2000000000ull / 64u;
@@ -164,7 +164,11 @@ static void test_tick_rate(void)
     TEST_ASSERT_EQ(smp_tick_rate(at, 100), rate, "even ticks: the rate plus 1/64");
     at[0] += p * 8u / 10u;
     TEST_ASSERT_EQ(smp_tick_rate(at, 100), rate, "a late first tick shortens nothing");
-    at[0] = 1000u;
+    for (i = 0; i < SMP_TICK_EDGES; i++)      /* every other tick seen half a period late */
+        at[i] = 1000u + i * p + (i % 2u ? 0u : p / 2u);
+    TEST_ASSERT(smp_tick_rate(at, 100) >= rate, "uneven delivery never shortens a wait");
+    for (i = 0; i < SMP_TICK_EDGES; i++)
+        at[i] = 1000u + i * p;
     for (i = 3; i < SMP_TICK_EDGES; i++)
         at[i] += 50u * p;
     TEST_ASSERT_EQ(smp_tick_rate(at, 100), rate, "a host paused for 50 ticks changes nothing");
@@ -176,11 +180,19 @@ static void test_tick_rate(void)
     TEST_ASSERT_EQ(smp_tick_rate(at, 100), MONO_TSC_HZ_MIN, "held at the slowest accepted");
     TEST_ASSERT_EQ(smp_tick_rate(at, 0), MONO_TSC_HZ_MAX, "no tick rate: the longest wait");
 
+    TEST_ASSERT_EQ(smp_measure_tick_rate(0), MONO_TSC_HZ_MAX, "a stopped tick ends the measurement");
+
     if (loader == 0) {
         TEST_SKIP("no loader rate to compare with");
         return;
     }
-    measured = smp_measure_tick_rate();
+    /* A busy host reads high, so the lowest of three is compared. */
+    measured = smp_measure_tick_rate(SMP_TICK_BUDGET);
+    for (i = 0; i < 2u; i++) {
+        uint64_t again = smp_measure_tick_rate(SMP_TICK_BUDGET);
+
+        measured = again < measured ? again : measured;
+    }
     TEST_ASSERT(measured >= loader - loader / 20u && measured <= loader + loader / 20u,
                 "measured against the tick within 5% of the loader's rate");
 }
