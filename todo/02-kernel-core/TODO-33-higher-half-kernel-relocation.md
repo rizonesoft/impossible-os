@@ -45,28 +45,29 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                                                                       | Depends On             | Status |
-| --- | :---: | ------------------------------------------------------------------------------------------------- | ---------------------- | :----: |
-| 🔥  |  10   | Tactical BSS headroom: large static pools -> dynamic                                              | --                     |  [x]   |
-| 🔥  |  11   | Unpark the ceiling-stalled kernel queue (status sweep)                                            | §10                    |  [ ]   |
-| 🔥  |  12   | Second tactical BSS pass: reclaim a large static again                                            | --                     |  [x]   |
-| 🔥  |  13   | Third tactical reclamation pass: buy a page of headroom                                           | --                     |  [x]   |
-| 🔥  |  14   | Fourth tactical reclamation pass: reclaim test-only statics                                       | --                     |  [x]   |
-| 🔥  |  15   | Fifth tactical reclamation pass: convert the `pipes` pool                                         | --                     |  [x]   |
-| 🔥  |  16   | Test-side residue of the fourth pass: scratch fixtures                                            | §14                    |  [x]   |
-| 🔥  |  17   | Sixth tactical pass: the shared test boot_info off .bss                                           | --                     |  [x]   |
-| 🔥  |  18   | Seventh tactical pass: the test suite table off the image                                         | --                     |  [x]   |
-| 💎  |   1   | Memory-map design + canonical layout decision                                                     | --                     |  [x]   |
-| 💎  |   2   | Direct map construction (install HHDM; kernel still low)                                          | §1                     |  [x]   |
-| 💎  |   9   | VMM walker conversion -- derefs onto the HHDM helper                                              | §2                     |  [/]   |
-| 💎  |  19   | Page-table entries and CR3 as distinct types (cast refused)                                       | §9                     |  [ ]   |
-| 💎  |   3   | Linker VMA/LMA split + higher-half jump (one unit)                                                | §1, §2, §9             |  [x]   |
-| 💎  |   4   | Descriptor tables + per-CPU at high addresses + AP path                                           | §3                     |  [x]   |
-| 💎  |   5   | `boot_info` / framebuffer handoff + identity teardown                                             | §1, §3, §9, D01 T01 §8 |  [/]   |
-| 💎  |   6   | Per-process PML4: kernel high shared, user low private                                            | §3, D01 T10 §8         |  [/]   |
-| 💎  |   7   | Retire `0x800000` USER_BASE ceiling + BSS guard                                                   | §6                     |  [ ]   |
-| ⭐  |   8   | 5-level paging (LA57) support -- exceeds Win11                                                    | §1, §3                 |  [/]   |
-| 💎  |  20   | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump -- 1 left when its review chain stopped | §3, T12 §6             |  [ ]   |
+| ⭐  | Order | Deliverable                                                                                                       | Depends On             | Status |
+| --- | :---: | ----------------------------------------------------------------------------------------------------------------- | ---------------------- | :----: |
+| 🔥  |  10   | Tactical BSS headroom: large static pools -> dynamic                                                              | --                     |  [x]   |
+| 🔥  |  11   | Unpark the ceiling-stalled kernel queue (status sweep)                                                            | §10                    |  [ ]   |
+| 🔥  |  12   | Second tactical BSS pass: reclaim a large static again                                                            | --                     |  [x]   |
+| 🔥  |  13   | Third tactical reclamation pass: buy a page of headroom                                                           | --                     |  [x]   |
+| 🔥  |  14   | Fourth tactical reclamation pass: reclaim test-only statics                                                       | --                     |  [x]   |
+| 🔥  |  15   | Fifth tactical reclamation pass: convert the `pipes` pool                                                         | --                     |  [x]   |
+| 🔥  |  16   | Test-side residue of the fourth pass: scratch fixtures                                                            | §14                    |  [x]   |
+| 🔥  |  17   | Sixth tactical pass: the shared test boot_info off .bss                                                           | --                     |  [x]   |
+| 🔥  |  18   | Seventh tactical pass: the test suite table off the image                                                         | --                     |  [x]   |
+| 💎  |   1   | Memory-map design + canonical layout decision                                                                     | --                     |  [x]   |
+| 💎  |   2   | Direct map construction (install HHDM; kernel still low)                                                          | §1                     |  [x]   |
+| 💎  |   9   | VMM walker conversion -- derefs onto the HHDM helper                                                              | §2                     |  [/]   |
+| 💎  |  19   | Page-table entries and CR3 as distinct types (cast refused)                                                       | §9                     |  [ ]   |
+| 💎  |   3   | Linker VMA/LMA split + higher-half jump (one unit)                                                                | §1, §2, §9             |  [x]   |
+| 💎  |   4   | Descriptor tables + per-CPU at high addresses + AP path                                                           | §3                     |  [x]   |
+| 💎  |   5   | `boot_info` / framebuffer handoff + identity teardown                                                             | §1, §3, §9, D01 T01 §8 |  [/]   |
+| 💎  |   6   | Per-process PML4: kernel high shared, user low private                                                            | §3, D01 T10 §8         |  [/]   |
+| 💎  |   7   | Retire `0x800000` USER_BASE ceiling + BSS guard                                                                   | §6                     |  [ ]   |
+| ⭐  |   8   | 5-level paging (LA57) support -- exceeds Win11                                                                    | §1, §3                 |  [/]   |
+| 💎  |  20   | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump -- 1 left when its review chain stopped                 | §3, T12 §6             |  [ ]   |
+| 💎  |  21   | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path -- 4 left when its review chain stopped | §4                     |  [ ]   |
 
 > 💎 = parity work -- matches the Windows 11 and Linux memory model.
 > ⭐ = exclusive work -- LA57 5-level paging is supported by Linux but **not** Windows; Impossible OS can surpass Win11 here.
@@ -1277,6 +1278,33 @@ Section 3 (Linker VMA/LMA Split + Higher-Half Jump) stopped its review chain (th
 - [ ] The DMA proof's suite dies with its wrapper and the linger scan keeps its deadline; a test kills the wrapper mid-suite and retries at once
   - P2, performance pass at `69f113b19`, outside its fix range: a killed wrapper leaves `test.sh` running on the scratch disks while a retry takes the proof lock (`scripts/test-dma-proof.sh:119-121`).
   - P2, same pass: the linger loop greps the whole serial log each poll and can run past its 40 s (`scripts/test.sh:4904-4907`); scan from an offset, bounded by the time left.
+
+---
+
+## 21. Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path
+
+> **Spawned-by:** section 4 (review)
+
+> **User impact:** An abandoned AP can retain the lock the BSP needs to finish boot, and the other findings below, stay in the shipped code until this section lands.
+
+Section 4 (Descriptor Tables + Per-CPU at High Addresses + AP Path) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [x] An abandoned AP can retain the lock the BSP needs to finish boot
+  - P1, round pass at `deb6ceece`, `src/kernel/smp/smp.c:1235`
+  - Recommendation: Give MSR probes per-CPU fault recovery through a permanently registered fixup so a stalled probe owns no resource needed by another CPU. Exercise a bounded hold inside an AP probe and verify the BSP and a healthy sibling finish bringup while that AP remains held.
+  - Fixed in `7944d1fa2`: the probes have a static #GP fixup and no lock, so a stalled probe holds nothing.
+- [x] A two-second shootdown can still mask interrupts for six seconds
+  - P2, performance pass at `deb6ceece`, `src/kernel/mm/tlb.c:128-134`
+  - Recommendation: Use an IRQ-safe counter with a known rate for the lock, delivery and acknowledgement deadline. If no usable deadline source exists, fail the remote round promptly so the caller can roll back or retain its frames.
+  - Fixed in `7944d1fa2`: with no measured rate the deadline takes a nominal one, two seconds at 1 GHz and less above it.
+- [x] AP bring-up can spend eight seconds in its shared response windows
+  - P2, performance pass at `deb6ceece`, `src/kernel/smp/smp.c:1204-1213`
+  - Recommendation: Use a calibrated early-boot counter for the protocol minimums and absolute response deadlines. If no counter can establish those intervals, take the existing BSP-only fallback before sending INIT.
+  - Fixed in `7944d1fa2`: with no measured rate a wait assumes 6 GHz, not 100: about 30 ms for a healthy 2 GHz machine.
+- [x] Reclaimable exec frames depend on a future exec for release
+  - P2, performance pass at `deb6ceece`, `src/kernel/sched/task.c:944-952`
+  - Recommendation: Keep the per-exec cap and schedule a deferred worker when acknowledged tables remain. Have it drain bounded batches until the freeable list is empty. Verify that four misses and one success return all covered frames without a second exec.
+  - Fixed in `7944d1fa2`: an acknowledged round frees every table it covers; the cap and the second list are gone.
 
 ---
 
