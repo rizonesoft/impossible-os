@@ -1201,7 +1201,9 @@ void smp_init(void)
         }
         smp_mb();
 
-        for (w = 0; w < 2u && pending && ipi_rc == 0; w++) {
+        /* A send failure stops the sending, not the waiting: a CPU that was
+         * told to start keeps both windows. */
+        for (w = 0; w < 2u && pending; w++) {
             /* SIPI (vector 0x08 -> phys 0x8000), then the protocol's 200 us
              * minimum before anything else. A CPU already running ignores it. */
             ipi_deadline = smp_deadline_us(AP_IPI_PASS_US);
