@@ -440,7 +440,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 
 Nothing runs until the machine boots, and a boot defect hides every defect behind it. This phase carries the loader, the boot_info handoff, boot entries and the menu, Secure Boot and TPM measurement, diagnostics, network boot, resume and recovery. Rows that wait on later work (the installer, storage repair) sit in the phase of what they wait on. The phase opens with the higher-half kernel relocation (D02 T33 sections 2 to 7): the kernel image ends within 10 KB of the 0x800000 user base, and those six rows lead every other product row until they are done (operator, 2026-12-06; `todo-plan.py --check` refuses a plan that moves them). Behind them come the first-use rows public testers hit on 2026-12-08 (keyboard input and focus, the terminal, working window buttons, and the demo-image gate that proves them; `todo/answers.md` Q118). Then the Windows 11 desktop's base (operator, 2026-12-09, Q122): the building blocks the UI engines need (theme, render targets, clip and transform state, the core tween engine, accessibility nodes, file associations), the Impossible SDK import, then the UI framework engines (D08 T18 sections 1 to 24) in order.
 
-> **Pinned first:** `D02 T33 §2`, `D02 T33 §3`, `D02 T33 §4`, `D02 T33 §5`, `D02 T33 §6`, `D02 T33 §7`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D15 T04 §9`, `D08 T03 §1`, `D08 T01 §1`, `D08 T01 §2`, `D08 T03 §2`, `D08 T04 §1`, `D08 T07 §1`, `D09 T02 §1`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`
+> **Pinned first:** `D02 T33 §2`, `D02 T33 §3`, `D02 T33 §4`, `D02 T33 §5`, `D02 T33 §6`, `D02 T33 §7`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §8`, `D15 T04 §9`, `D08 T03 §1`, `D08 T01 §1`, `D08 T01 §2`, `D08 T03 §2`, `D08 T04 §1`, `D08 T07 §1`, `D09 T02 §1`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
@@ -456,6 +456,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D06 T03 §5`  | Bare-Metal Input Bugs (Focus + Mouse)                                                             | none       |    11 |
 | [ ]  | `D09 T08 §1`  | Terminal Cell Grid                                                                                | none       |    15 |
 | [ ]  | `D08 T08 §1`  | Minimize / Maximize / Restore                                                                     | none       |    11 |
+| [ ]  | `D08 T08 §8`  | Compositor Performance                                                                            | none       |    13 |
 | [ ]  | `D15 T04 §9`  | Demo Image Functional Gate (typed input, no placeholder controls)                                 | none       |     5 |
 | [ ]  | `D08 T03 §1`  | `theme_t` Struct                                                                                  | none       |     5 |
 | [ ]  | `D08 T01 §1`  | Render-Target Allocator, Views, and Cached Layers                                                 | none       |     8 |
@@ -2268,7 +2269,6 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [ ]  | `D08 T08 §5`  | Keyboard Shortcuts & Task Switching                                     | none     |     9 |
 | [ ]  | `D08 T08 §6`  | Alt+Tab Task Switcher                                                   | none     |     9 |
 | [ ]  | `D08 T08 §7`  | Drag and Drop                                                           | none     |     8 |
-| [ ]  | `D08 T08 §8`  | Compositor Performance                                                  | none     |     9 |
 | [ ]  | `D01 T14 §7`  | System-Wide Multi-Instance Spinner                                      | none     |     9 |
 | [ ]  | `D08 T09 §3`  | Wallpaper Engine                                                        | none     |     9 |
 | [ ]  | `D08 T09 §4`  | DPI Scaling                                                             | none     |     9 |

@@ -45,7 +45,7 @@ title: "TODO-08 -- Window Manager Enhancements"
 | 💎  |   2   | §2 Window decorations -- glass title bar, Fluent chrome buttons, resize handles                           | `gfx_acrylic`, `FONT_UI_BOLD`, `theme_get()` (TODO-03) must be live       |  [ ]   |
 | 💎  |   1   | §1 Min/max/restore -- WM_FLAG_MINIMIZED/MAXIMIZED, saved_rect, `wm_minimize/maximize/restore`           | none (functional first: the existing title-bar buttons call these; `wm_anim_*` are no-ops until animation lands, and the decorations section restyles the buttons later) |  [ ]   |
 | 💎  |   3   | §3 Snap layouts -- hover-popup (4 zones), Win+←/→/↑/↓ keyboard snap, edge-drag preview                | §1, §2 (maximize button hover is the trigger; snap uses wm_maximize geometry)  |  [ ]   |
-| 💎  |   8   | §8 Compositor performance -- dirty-rect union, frame-skip when idle, frame-time warning                | §1 (min/max/restore are the biggest dirty-rect drivers; optimize after they work) |  [ ]   |
+| 💎  |   8   | §8 Compositor performance -- dirty-rect union, frame-skip when idle, frame-time warning                | none (pointer and drag lag reported 2026-12-10; does not wait for min/max/restore) |  [ ]   |
 | 💎  |   4   | §4 Desktop icons -- load from VFS, draw+select+launch, drag reposition, registry persistence           | §2 decorations done (desktop renders behind windows)                       |  [ ]   |
 | 💎  |   5   | §5 Keyboard shortcuts -- global hotkey table, Win+D/M/Shift+M/L, Alt+F4, Win+number                   | §1 (wm_minimize/restore needed for Win+M/D); §4 desktop icons for Win+D   |  [ ]   |
 | 💎  |   6   | §6 Alt+Tab switcher -- thumbnail capture, overlay panel, 150 ms fade, focus on release                 | §5 (hotkey table registers Alt+Tab); §1 (min state affects thumbnail list) |  [ ]   |
@@ -251,6 +251,13 @@ Dirty-rect union: only re-composite screen regions touched by changed windows. F
 - [ ] Per-frame `spinner_tick()` over the active-spinner list, so a multi-instance spinner pool has a compositor driver
   - -> XREF: `01-boot-platform/TODO-14-boot-diagnostics.md` §7 (item: "Compositor integration: WM maintains a `spinner_t *g_active_spinners[8]` list" at line 266)
 - [ ] Reset: `g_dirty_w = g_dirty_h = 0; g_dirty_full = 0` at end of `wm_composite()`
+- [ ] Pointer follows the newest report: drop the per-frame wait for more input in the compositor loop
+  - `src/kernel/main/compositor.c` halts up to 12 times on TCG (4 elsewhere) before drawing a moving pointer, and each halt can last a whole timer tick
+  - Done when a cursor-only move is drawn from the newest position with no added halt, with a regression test
+- [ ] Window drag repaints only the old and new window rectangles, not the whole screen
+  - Today each step redraws wallpaper, icons, every window with its shadow, and the taskbar; only the copy to the display is partial
+- [ ] Fast pixel copy and fill without AVX: `mem_cpy32()` and `mem_set32()` in `framebuffer.c` fall back to a per-pixel loop on the TCG CPU model
+- [ ] Measure pointer and drag frame times on TCG and WHPX before and after, and record them here (operator report, 2026-12-10)
 - [ ] Commit: `"wm: compositor perf -- dirty-rect union, frame-skip when idle, 16 ms frame-time warning"`
 
 ---

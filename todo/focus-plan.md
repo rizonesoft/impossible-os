@@ -45,7 +45,7 @@ Two of the three handoffs parked on the ceiling land here once the relocation is
 
 ## 3. What the critics hit first
 
-The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md Q118): keyboard and focus, the terminal, working window buttons and the demo-image gate.
+The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md Q118): keyboard and focus, the terminal, working window buttons, smooth mouse movement and window dragging (reported 2026-12-10) and the demo-image gate.
 
 | Done | Section      | Deliverable                                                       | Needs | Items |
 | :--: | ------------ | ----------------------------------------------------------------- | ----- | ----: |
@@ -55,6 +55,7 @@ The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md 
 | [ ]  | `D06 T03 §5` | Bare-Metal Input Bugs (Focus + Mouse)                             | none  |    11 |
 | [ ]  | `D09 T08 §1` | Terminal Cell Grid                                                | none  |    15 |
 | [ ]  | `D08 T08 §1` | Minimize / Maximize / Restore                                     | none  |    11 |
+| [ ]  | `D08 T08 §8` | Compositor Performance                                            | none  |    13 |
 | [ ]  | `D15 T04 §9` | Demo Image Functional Gate (typed input, no placeholder controls) | none  |     5 |
 
 ## 4. The Windows 11 desktop base
