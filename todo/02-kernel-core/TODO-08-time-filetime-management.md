@@ -81,9 +81,9 @@ title: "TODO-08 -- Time & FILETIME Management"
 | 💎  |  19   | NTP continuous wall-time discipline                                              | §17, §18            |  [x]   |
 | 💎  |  20   | CMOS RTC time basis: UTC or local (RealTimeIsUniversal)                          | §5, §11             |  [ ]   |
 | 💎  |  21   | CMOS RTC read: coherent, validated, century-safe wall-clock seed                 | §5                  |  [ ]   |
-| 💎  |  22   | Every processor starts when the loader measured no TSC rate                      | §2                  |  [ ]   |
+| 💎  |  22   | Every processor starts when the loader measured no TSC rate                      | §2                  |  [x]   |
 | ⭐  |  23   | Accurate timer calibration: two boot snapshots, one published rate               | §2, §4, §22         |  [ ]   |
-| 💎  |  24   | Review follow-up: Every Processor Starts -- 3 left when its review chain stopped | §22                 |  [ ]   |
+| 💎  |  24   | Review follow-up: Every Processor Starts -- 2 left when its review chain stopped | §22                 |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both provide these capabilities.
 > ⭐ = exclusive -- coarse time gives O(1) cached reads for hot-path callers without reading hardware; NTP hook API is a first-class kernel-level adjustment interface, not a userspace-only workaround.
@@ -732,6 +732,14 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
   - P3, completion pass at `261289e22`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:639`
   - Answered: the item asks for the same 150 polls and at least 140 ms.
 
+- [x] The documented 25% upper bound excludes the new PIT margin
+  - P3, reconciliation pass at `efc04c177`, `include/kernel/smp.h:154-156`
+  - Answered: a comment only, moved to section 24 so the reviewed code stays as reviewed.
+
+> **Verified:** 2026-12-10 | commit `efc04c177` ("smp: the measured TSC rate covers a PIT that ticks a little fast") | all section items [x] | build OK | suite 40945+17 PASS | smoke matrix 50/50 (TCG and KVM, three legs with no loader rate; bare metal and WHPX owed) | static analysis clean
+
+> **Quality reviewed:** 2026-12-10 | Astra from base `03816dab0`: plan, rounds until the spiral stop (its findings are section 24), performance at `efc04c177` (none), completion at `261289e22` (1 P2 and 1 P3, fixed), reconciliation at `efc04c177` (one P3, a comment, in section 24) | scope: kernel-code-quality
+
 ## 23. Accurate Timer Calibration
 
 > **Spawned-by:** root
@@ -768,6 +776,8 @@ Section 22 (Every Processor Starts) stopped its review chain (the spiral detecto
 
 - [ ] Replayed PIT interrupts can shorten both protocol minimums
   - P2, round pass at `f1ca9b41d`, `src/kernel/smp/smp.c:445-456`
+- [ ] The header says a measured rate reads at most a quarter high; with the PIT margin it is a quarter and a thousandth
+  - P3, reconciliation pass at `efc04c177`, `include/kernel/smp.h:154-156`
 - [x] A legal low reading revokes a responsive AP before its deadline
   - P2, round pass at `f1ca9b41d`, `src/kernel/smp/smp.c:1292-1299`
   - Answered: the rate no longer reads low: five ticks are counted as four periods.
