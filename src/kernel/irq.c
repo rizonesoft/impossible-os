@@ -324,17 +324,6 @@ static void irq_drain(uint8_t vec)
         __asm__ volatile("pause");
 }
 
-/* No-log core (see irq_register_nolog rationale) */
-static void irq_unregister_nolog(uint8_t vector)
-{
-    if (vector < 32)
-        return;
-    irq_take_handler(vector);
-    if (!irq_in_isr_context())
-        irq_drain(vector);
-    irq_release_vector(vector);
-}
-
 /* Once this returns the handler is not running on any CPU and will not be
  * called again. From a handler it only does the second: it cannot wait for
  * itself. */
@@ -348,7 +337,10 @@ void irq_unregister(uint8_t vector)
              irq_table[vector].name ? irq_table[vector].name : "?",
              irq_table[vector].count);
     }
-    irq_unregister_nolog(vector);
+    irq_take_handler(vector);
+    if (!irq_in_isr_context())
+        irq_drain(vector);
+    irq_release_vector(vector);
 }
 
 int irq_reserve_vector(uint8_t vector, const char *name)
@@ -603,10 +595,8 @@ static void irq_park_vector(uint8_t vec, uint32_t gsi)
     irq_table[vec].quarantined   = 0;
     irq_table[vec].allnone_streak = 0;
     irq_table[vec].parked        = 1;
-    /* Authoritative, not inherited: irq_unregister_nolog() zeroes
-     * allocated for non-reserved vectors, and several park sites run it
-     * first -- force the never-allocatable state here */
-    irq_table[vec].allocated     = 1;
+    irq_table[vec].allocated     = 1;       /* never to be allocated */
+    irq_table[vec].retiring      = 0;
     __atomic_store_n(&irq_table[vec].chain,
                      (struct irq_shared_node *)0, __ATOMIC_RELEASE);
     idt_register_handler(vec, irq_shared_dispatch_wrapper);
@@ -675,11 +665,11 @@ uint8_t irq_request_gsi(uint32_t gsi, irq_handler_t handler, void *ctx,
     /* Register handler on the allocated vector (no-log under the lock) */
     rc = irq_register_nolog(vec, handler, ctx, name);
     if (rc != IRQ_OK) {
-        irq_unregister_nolog(vec);
+        irq_take_handler(vec);
         if (revived)
             irq_park_vector(vec, gsi);
-        else if (!irq_table[vec].reserved)
-            irq_table[vec].allocated = 0;
+        else
+            irq_release_vector(vec);
         spin_unlock_irqrestore(&irq_chain_lock, irqf);
         klog(LOG_ERROR, "irq", "irq_request_gsi(%u): register failed (%d)",
              (uint64_t)gsi, (uint64_t)rc);
@@ -705,11 +695,12 @@ uint8_t irq_request_gsi(uint32_t gsi, irq_handler_t handler, void *ctx,
              * caller sees failure instead of a vector that never fires.
              * A fresh vector was never routed (no acceptance hazard) and
              * may go back to the allocator; a revived one re-parks. */
-            irq_unregister_nolog(vec);
+            irq_take_handler(vec);
+            irq_drain(vec);
             if (revived)
                 irq_park_vector(vec, gsi);
-            else if (!irq_table[vec].reserved)
-                irq_table[vec].allocated = 0;
+            else
+                irq_release_vector(vec);
             spin_unlock_irqrestore(&irq_chain_lock, irqf);
             klog(LOG_ERROR, "irq",
                  "irq_request_gsi(%u): GSI not routable on this IOAPIC",
@@ -1051,14 +1042,17 @@ void irq_free_gsi(uint32_t gsi)
         /* Statically owned ISA window vector: stays reserved; a stale
          * dispatch lands in the idt.c unhandled path (controller-aware
          * EOI), and only the same ISA line ever reuses the slot */
-        irq_unregister_nolog(vec);
+        irq_take_handler(vec);
+        irq_drain(vec);
+        irq_release_vector(vec);
         gsi_to_vector[gsi] = 0;
         gsi_of_vector[vec] = 0;
         gsi_route_flags[gsi] = 0;
     } else {
         /* Routed legacy vector: same pre-mask acceptance hazard as the
          * shared path -- park, never hand it to a new owner */
-        irq_unregister_nolog(vec);
+        irq_take_handler(vec);
+        irq_drain(vec);
         irq_park_vector(vec, gsi);
     }
     spin_unlock_irqrestore(&irq_chain_lock, irqf);

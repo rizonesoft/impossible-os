@@ -1742,6 +1742,15 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - P2, plan pass at `b525e4fc2`, `src/kernel/irq.c:345-348`
   - Recommendation: Make a retiring vector unavailable to both registration and allocation from detachment through drain completion. Serialize the final release with allocation so only the retiring owner can return its claim. Cover teardown of a directly registered dynamic-range vector while another CPU allocates.
 
+- [x] Passive GSI teardown can return while the old handler still uses its context
+  - Fixed: freeing a GSI waits for its handler.
+  - P1, plan pass at `00cde17c1`, `src/kernel/irq.c:332-335`
+  - Recommendation: Determine whether teardown may wait at the public entry point. For passive GSI teardown, detach under the ownership locks, keep the vector retiring, and drain outside the spinlock before clearing the context or returning. Exercise irq_free_gsi with an active exclusive handler and a non-NULL context on another CPU.
+- [x] Parking a GSI briefly releases its vector to another owner
+  - Fixed: it is parked without being given back.
+  - P2, plan pass at `00cde17c1`, `src/kernel/irq.c:1061-1062`
+  - Recommendation: Keep the allocation claimed throughout retirement and transition directly to parked after the drain. Publish a free vector only on paths that actually return it to the allocator. Verify that a competing allocator cannot obtain the vector during parking.
+
 ---
 
 ## 23. Private Process Memory and Its NT Calls
