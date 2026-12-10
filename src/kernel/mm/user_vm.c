@@ -438,9 +438,49 @@ int user_vm_reserve(uintptr_t root, uintptr_t *base, uint64_t pages, int commit,
     return rc;
 }
 
-/* Take the frames of [start, end), all of it this process's own, back. A leaf stays VM_GOING, its frame
- * unusable, until every CPU has dropped the translation. Mutex held. */
-static int vm_retire(uintptr_t root, uintptr_t start, uintptr_t end)
+/* A committed leaf's protection before a change, kept in bits the CPU ignores
+ * until every CPU has dropped the old translation. */
+#define VM_WAS_SHIFT 52
+#define VM_WAS_MASK  (0xFULL << VM_WAS_SHIFT)
+
+static pte_t vm_leaf_changed(pte_t l, uint64_t bits)
+{
+    uint64_t was = (l & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER)) |
+                   ((l & VMM_FLAG_NX) ? 8u : 0u);
+
+    return (l & PTE_ADDR_MASK) | VMM_FLAG_PAGE_OWNED | bits | (was << VM_WAS_SHIFT);
+}
+
+static pte_t vm_leaf_restored(pte_t l)
+{
+    uint64_t was = (l & VM_WAS_MASK) >> VM_WAS_SHIFT;
+
+    return (l & PTE_ADDR_MASK) | VMM_FLAG_PAGE_OWNED | (was & 7u) | ((was & 8u) ? VMM_FLAG_NX : 0);
+}
+
+/* Give the committed leaves of [start, end) back what they were before a change
+ * that was not confirmed. The second flush is for the CPUs that did take it. */
+static void vm_restore(uintptr_t root, uintptr_t start, uintptr_t end)
+{
+    uintptr_t va, stop;
+    pte_t *l;
+
+    for (va = start; va < end; va = stop) {
+        stop = vm_chunk_end(va, end);
+        l = vm_leaf(root, va);
+        for (; l && va < stop; va += VMM_PAGE_SIZE, l++) {
+            if (*l & VMM_FLAG_PAGE_OWNED)
+                __atomic_store_n(l, vm_leaf_restored(*l), __ATOMIC_RELEASE);
+        }
+    }
+    (void)tlb_shootdown(start, (uint32_t)((end - start) / VMM_PAGE_SIZE));
+}
+
+/* Take the frames of [start, end), all of it this process's own, back, once
+ * every CPU has dropped the translations. When one does not, every page stays
+ * as it was; a process that is ending (`last`) keeps its leaves VM_GOING, and
+ * the frames are never used again. Mutex held. */
+static int vm_retire(uintptr_t root, uintptr_t start, uintptr_t end, int last)
 {
     uintptr_t va, frame;
     pte_t *l;
@@ -458,15 +498,16 @@ static int vm_retire(uintptr_t root, uintptr_t start, uintptr_t end)
             if (!(*l & VMM_FLAG_PAGE_OWNED))
                 continue;
             going = 1;
-            __atomic_store_n(l, (*l & PTE_ADDR_MASK) | VMM_FLAG_PAGE_OWNED | VMM_FLAG_VM_GOING,
-                             __ATOMIC_RELEASE);
+            __atomic_store_n(l, vm_leaf_changed(*l, VMM_FLAG_VM_GOING), __ATOMIC_RELEASE);
         }
     }
     if (!going)
         return USER_VM_OK;
     if (tlb_shootdown(start, (uint32_t)((end - start) / VMM_PAGE_SIZE)) != 0) {
-        klog(LOG_ERROR, "vmm", "user_vm: flush of 0x%x not acknowledged -- its frames stay out of use",
+        klog(LOG_ERROR, "vmm", "user_vm: flush of 0x%x not acknowledged -- its frames are kept",
              (uint64_t)start);
+        if (!last)
+            vm_restore(root, start, end);
         return USER_VM_STALE;
     }
     for (va = start; va < end;) {
@@ -501,7 +542,7 @@ int user_vm_decommit(uintptr_t root, uintptr_t base, uint64_t pages)
         return USER_VM_NOT_OWNED;
     end = base + pages * VMM_PAGE_SIZE;
     mutex_lock(&s->lock);
-    rc = vm_region(s, base, end) ? vm_retire(root, base, end) : USER_VM_NOT_OWNED;
+    rc = vm_region(s, base, end) ? vm_retire(root, base, end, 0) : USER_VM_NOT_OWNED;
     mutex_unlock(&s->lock);
     return rc;
 }
@@ -529,7 +570,7 @@ int user_vm_release(uintptr_t root, uintptr_t base, uint64_t *pages)
         rc = r->base < base && end < r->end ? vm_room(s) : USER_VM_OK;
     }
     if (rc == USER_VM_OK)
-        rc = vm_retire(root, base, end);
+        rc = vm_retire(root, base, end, 0);
     if (rc == USER_VM_OK) {
         vm_cut(s, base, end);
         *pages = (end - base) / VMM_PAGE_SIZE;
@@ -566,10 +607,20 @@ int user_vm_protect(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t pro
             pte_t *l = vm_leaf(root, va);
 
             for (; va < stop; va += VMM_PAGE_SIZE, l++)
-                __atomic_store_n(l, (*l & PTE_ADDR_MASK) | VMM_FLAG_PAGE_OWNED | bits, __ATOMIC_RELEASE);
+                __atomic_store_n(l, vm_leaf_changed(*l, bits), __ATOMIC_RELEASE);
         }
         if (tlb_shootdown(base, (uint32_t)pages) != 0)
             rc = USER_VM_STALE;
+        if (rc != USER_VM_OK)
+            vm_restore(root, base, end);
+        for (va = base; va < end && rc == USER_VM_OK;) {
+            uintptr_t stop = vm_chunk_end(va, end);
+            pte_t *l = vm_leaf(root, va);
+
+            /* The CPU may set A and D meanwhile. */
+            for (; va < stop; va += VMM_PAGE_SIZE, l++)
+                (void)__atomic_fetch_and(l, ~VM_WAS_MASK, __ATOMIC_RELEASE);
+        }
     }
     mutex_unlock(&s->lock);
     return rc;
@@ -714,7 +765,7 @@ int user_vm_release_all(uintptr_t root)
     /* One flush for all of it: in this root every owned page of the range is
      * an allocation's. */
     if (s->count)
-        rc = vm_retire(root, s->r[0].base, s->r[s->count - 1u].end);
+        rc = vm_retire(root, s->r[0].base, s->r[s->count - 1u].end, 1);
     if (rc == USER_VM_OK) {
         s->count = 0;
         s->low = USER_VM_BASE;

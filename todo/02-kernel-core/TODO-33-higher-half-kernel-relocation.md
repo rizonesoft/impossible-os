@@ -45,30 +45,31 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                                                                                       | Depends On             | Status |
-| --- | :---: | ----------------------------------------------------------------------------------------------------------------- | ---------------------- | :----: |
-| 🔥  |  10   | Tactical BSS headroom: large static pools -> dynamic                                                              | --                     |  [x]   |
-| 🔥  |  11   | Unpark the ceiling-stalled kernel queue (status sweep)                                                            | §10                    |  [ ]   |
-| 🔥  |  12   | Second tactical BSS pass: reclaim a large static again                                                            | --                     |  [x]   |
-| 🔥  |  13   | Third tactical reclamation pass: buy a page of headroom                                                           | --                     |  [x]   |
-| 🔥  |  14   | Fourth tactical reclamation pass: reclaim test-only statics                                                       | --                     |  [x]   |
-| 🔥  |  15   | Fifth tactical reclamation pass: convert the `pipes` pool                                                         | --                     |  [x]   |
-| 🔥  |  16   | Test-side residue of the fourth pass: scratch fixtures                                                            | §14                    |  [x]   |
-| 🔥  |  17   | Sixth tactical pass: the shared test boot_info off .bss                                                           | --                     |  [x]   |
-| 🔥  |  18   | Seventh tactical pass: the test suite table off the image                                                         | --                     |  [x]   |
-| 💎  |   1   | Memory-map design + canonical layout decision                                                                     | --                     |  [x]   |
-| 💎  |   2   | Direct map construction (install HHDM; kernel still low)                                                          | §1                     |  [x]   |
-| 💎  |   9   | VMM walker conversion -- derefs onto the HHDM helper                                                              | §2                     |  [/]   |
-| 💎  |  19   | Page-table entries and CR3 as distinct types (cast refused)                                                       | §9                     |  [ ]   |
-| 💎  |   3   | Linker VMA/LMA split + higher-half jump (one unit)                                                                | §1, §2, §9             |  [x]   |
-| 💎  |   4   | Descriptor tables + per-CPU at high addresses + AP path                                                           | §3                     |  [x]   |
-| 💎  |   5   | `boot_info` / framebuffer handoff + identity teardown                                                             | §1, §3, §9, D01 T01 §8 |  [/]   |
-| 💎  |   6   | Per-process PML4: kernel high shared, user low private                                                            | §3, D01 T10 §8         |  [/]   |
-| 💎  |   7   | Retire `0x800000` USER_BASE ceiling + BSS guard                                                                   | §6                     |  [ ]   |
-| ⭐  |   8   | 5-level paging (LA57) support -- exceeds Win11                                                                    | §1, §3                 |  [/]   |
-| 💎  |  20   | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump -- 1 left when its review chain stopped                 | §3, T12 §6             |  [ ]   |
-| 💎  |  21   | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path -- 4 left when its review chain stopped | §4                     |  [x]   |
-| 💎  |  22   | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff -- 4 left when its review chain stopped     | §5                     |  [ ]   |
+| ⭐  | Order | Deliverable                                                                                                       | Depends On          | Status |
+| --- | :---: | ----------------------------------------------------------------------------------------------------------------- | ------------------- | :----: |
+| 🔥  |  10   | Tactical BSS headroom: large static pools -> dynamic                                                              | --                  |  [x]   |
+| 🔥  |  11   | Unpark the ceiling-stalled kernel queue (status sweep)                                                            | §10                 |  [ ]   |
+| 🔥  |  12   | Second tactical BSS pass: reclaim a large static again                                                            | --                  |  [x]   |
+| 🔥  |  13   | Third tactical reclamation pass: buy a page of headroom                                                           | --                  |  [x]   |
+| 🔥  |  14   | Fourth tactical reclamation pass: reclaim test-only statics                                                       | --                  |  [x]   |
+| 🔥  |  15   | Fifth tactical reclamation pass: convert the `pipes` pool                                                         | --                  |  [x]   |
+| 🔥  |  16   | Test-side residue of the fourth pass: scratch fixtures                                                            | §14                 |  [x]   |
+| 🔥  |  17   | Sixth tactical pass: the shared test boot_info off .bss                                                           | --                  |  [x]   |
+| 🔥  |  18   | Seventh tactical pass: the test suite table off the image                                                         | --                  |  [x]   |
+| 💎  |   1   | Memory-map design + canonical layout decision                                                                     | --                  |  [x]   |
+| 💎  |   2   | Direct map construction (install HHDM; kernel still low)                                                          | §1                  |  [x]   |
+| 💎  |   9   | VMM walker conversion -- derefs onto the HHDM helper                                                              | §2                  |  [/]   |
+| 💎  |  19   | Page-table entries and CR3 as distinct types (cast refused)                                                       | §9                  |  [ ]   |
+| 💎  |   3   | Linker VMA/LMA split + higher-half jump (one unit)                                                                | §1, §2, §9          |  [x]   |
+| 💎  |   4   | Descriptor tables + per-CPU at high addresses + AP path                                                           | §3                  |  [x]   |
+| 💎  |   5   | `boot_info` / framebuffer handoff + identity teardown                                                             | §3, §23, D01 T01 §8 |  [/]   |
+| 💎  |   6   | Per-process PML4: kernel high shared, user low private                                                            | §3, D01 T10 §8      |  [/]   |
+| 💎  |   7   | Retire `0x800000` USER_BASE ceiling + BSS guard                                                                   | §6                  |  [ ]   |
+| ⭐  |   8   | 5-level paging (LA57) support -- exceeds Win11                                                                    | §1, §3              |  [/]   |
+| 💎  |  20   | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump -- 1 left when its review chain stopped                 | §3, T12 §6          |  [ ]   |
+| 💎  |  21   | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path -- 4 left when its review chain stopped | §4                  |  [x]   |
+| 💎  |  22   | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff -- 4 left when its review chain stopped     | §5                  |  [ ]   |
+| 💎  |  23   | Private process memory and its NT calls (split from §5)                                                           | §4                  |  [/]   |
 
 > 💎 = parity work -- matches the Windows 11 and Linux memory model.
 > ⭐ = exclusive work -- LA57 5-level paging is supported by Linux but **not** Windows; Impossible OS can surpass Win11 here.
@@ -639,6 +640,10 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
   - Fixed: `mutex_unlock` wakes every queued waiter and empties the queue.
   - P1, plan pass at `79c49eaeb`, `src/kernel/sched/mutex.c:173-186`
   - Recommendation: Wake all queued waiters under the guard and let them retry acquisition, or make termination transfer the wake to another waiter. Cover termination after selection and before reacquisition, with no third caller needed for progress.
+- [x] The rollback regression queries a different address from the failed reservation
+  - Fixed: the test asks for the failed range itself.
+  - P3, plan pass at `c759468c6`, `src/kernel/test/test_user_vm.c:183-191`
+  - Recommendation: After the injected failure, reserve the same 24 pages at big again and require success. That checks the full failed extent for a leftover reservation.
 
 ---
 
@@ -1284,7 +1289,6 @@ The production half of the fourth-pass candidate menu, split out of §14 on `sec
 > **Accepted:** [H] Phase 3 does not guarantee exclusive PMM access -- a timed-out `boot_async_group` worker keeps running and can race this allocation (reason: pre-existing and repo-wide; `pmm.h:56-72` states a caller cannot code around it, and §10 already accepted the identical window for three shipped conversions) -> XREF: `03-memory-concurrency/TODO-03 §1` (item: "Close the timed-out-async-worker window" at line 108)
 > **Quality reviewed:** 2026-09-05 | Codex 19x (design, adversarial x6, re-adversarial x3, consistency x6, perf x6) + kernel-quality-auditor + concurrency-evidence-mapper + parity-research-analyst + review-evidence-mapper | 1H+4M+5L fixed, 1H+3M accepted-XREF, 1H accepted (PMM window), 1M rejected, 0 open | scope: kernel-code-quality
 
-
 ---
 
 ## 16. Test-Side Residue of the Fourth Pass -- `s_cap_val`, the 36 KB Stack Locals, and the Scratch Cast
@@ -1334,7 +1338,6 @@ The three items §14 deferred into §15, split back out on `section-manifest.py`
 > **Accepted:** [H] `boot_entries_parse()` accepts a REPEATED top-level `entries` key: `idx` and `all_ids_count` are block-scoped and reset per occurrence while `out->entry_count` does not, so a second array writes past the fixed 64-entry `entries[]` (reason: production pre-EBS boot code outside this test-side section, needing its own review and boot validation) -> XREF: `01-boot-platform/TODO-07-boot-entry-store-menu-policy.md` §19 (item: "Reject a repeated top-level key outright, which is the fix that also closes the sibling holes rather than patching one symptom")
 > **Accepted:** [M] `src/kernel/env.c:309` still casts a `pmm_alloc_contiguous` result straight to a pointer, the production twin of the cast this section retired test-side (reason: production code and one of ~20 such sites, which the identity-map teardown owns as a single inventory) -> XREF: this file §5 (item: "Convert the remaining raw phys-as-pointer consumers before the map is retired")
 > **Quality reviewed:** 2026-09-05 | Codex 18x (design, adversarial x6, re-adversarial x2, test-coverage, consistency x4, perf x4; 2 adversarial legs crashed in the reviewer sandbox and were re-dispatched) + kernel-quality-auditor + concurrency-evidence-mapper | 6M+8L fixed, 2 accepted, 0 open | scope: kernel-code-quality
-
 
 ---
 
@@ -1525,6 +1528,74 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - Fixed in `e8ca01411` (`bar_is_upper`), with a layout test.
   - P1, round pass at `a56ea7fdb`, `src/kernel/drivers/virtio/virtio.c:104-113`
   - Recommendation: Decode BARs from slot zero, record which slots are continuations, and reject capability and MSI-X references to continuation slots before probing or mapping. Add a layout test with a nonzero upper address word.
+
+- [x] Fork can inherit a failed or partially committed allocation
+  - Fixed in `e8ca01411`: the fork holds the parent's memory mutex (`user_vm_hold`).
+  - P2, round pass at `a56ea7fdb`, `src/kernel/mm/user_vm.c:437-444`
+  - Recommendation: Give fork a consistent snapshot of the region list and its leaves. A nonblocking fork can abandon and retry or fail when a layout mutation overlaps its snapshot. Test fork during both a successful commit and injected backing-allocation failure.
+- [x] Releasing memory can fail for lack of a region slot it does not need
+  - Fixed in `e8ca01411`: only a hole in the middle asks for room; `test_uvm_full`.
+  - P2, round pass at `a56ea7fdb`, `src/kernel/mm/user_vm.c:533-544`
+  - Recommendation: Validate the region first and grow the list only for a strict interior cut that creates a second region. Test explicit-size releases with a full list and metadata growth unavailable.
+- [x] A firmware-view allocation failure permanently consumes MMIO address space
+  - Fixed in `e8ca01411`: the record comes first and an unused one is kept for the next.
+  - P2, round pass at `a56ea7fdb`, `src/kernel/mm/vmm.c:2924-2929`
+  - Recommendation: Reserve a reusable registry record before consuming MMIO space. Return unused records on mapping failure or duplicate insertion. Test repeated registry allocation failure against the MMIO allocation cursor.
+- [x] A release that needs no metadata can return STATUS_NO_MEMORY
+  - Fixed in `e8ca01411`: only a hole in the middle asks for room; `test_uvm_full`.
+  - P2, performance pass at `a56ea7fdb`, `src/kernel/mm/user_vm.c:533-544`
+  - Recommendation: Look up the region first. Call vm_room only for a strict interior cut that creates an extra region. Test an explicit-size release with the region array at maximum capacity.
+- [x] Exec performs a separate all-CPU shootdown for every committed allocation
+  - Fixed in `e8ca01411`: one retire covers the whole range.
+  - P2, performance pass at `a56ea7fdb`, `src/kernel/mm/user_vm.c:739-745`
+  - Recommendation: Mark owned leaves across all recorded regions, issue one arena-wide shootdown if any need retirement, then reclaim frames by populated table. Keep the marked frames unavailable if acknowledgement fails.
+- [x] Automatic reservations still traverse the entire occupied prefix
+  - Fixed in `e8ca01411`: each space keeps the lowest free granule (`low`).
+  - P2, performance pass at `a56ea7fdb`, `src/kernel/mm/user_vm.c:287-298`
+  - Recommendation: Maintain the lowest potentially free granule per address space, advance it when its gap is consumed, and lower it when a release opens an earlier gap. Preserve lowest-fit behavior for larger requests.
+- [x] Fixed-address insertion shifts the allocation array under a global IRQ-saving lock
+  - Fixed in `e8ca01411`: the list changes under the process's own mutex, interrupts on.
+  - P2, performance pass at `a56ea7fdb`, `src/kernel/mm/user_vm.c:157-162`
+  - Recommendation: Use an ordered per-space structure that supports insertion and deletion without shifting the entire suffix. Keep the global root-registry lock out of region updates.
+- [x] Query walks each populated page table twice per reserved page
+  - Fixed in `e8ca01411`: one walk for each page table.
+  - P2, performance pass at `a56ea7fdb`, `src/kernel/mm/user_vm.c:612-619`
+  - Recommendation: Resolve the leaf table once per 2 MiB chunk. Skip an absent table in one step and scan a present table through its leaf pointer until the state changes or the allocation ends.
+- [x] Concurrent firmware misses still build and discard duplicate mappings
+  - Fixed in `5599f33a8`: the loser's extent and record are given back, so a duplicate costs only its mapping.
+  - P2, performance pass at `a56ea7fdb`, `src/kernel/mm/vmm.c:2924-2931`
+  - Recommendation: Obtain registry capacity and claim the extent before reserving MMIO VA. Let concurrent callers reuse the published result, and return the claim to the registry if mapping fails.
+- [/] Terminating a mutex owner can permanently block surviving threads
+  - -> XREF: `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md` §15 (item: "A thread terminated by another dies at a safe point")
+  - P1, plan pass at `c759468c6`, `src/kernel/nt/nt_process.c:412-419`
+  - Recommendation: Defer remote termination until the target reaches a safe point after releasing its kernel resources. Add a deterministic owner-death regression that requests termination during a VM transaction and verifies both transaction consistency and progress by a surviving waiter.
+- [x] A failed protection change leaves the new permissions in the page tables
+  - Fixed: each leaf keeps its old protection until the flush is confirmed, and gets it back when it is not (`test_uvm_lifecycle`).
+  - P2, plan pass at `c759468c6`, `src/kernel/mm/user_vm.c:568-575`
+  - Recommendation: Define recovery for an unacknowledged protection change. Preserve the original per-page protections for rollback and obtain a confirmed flush before resuming normal use, or prevent the affected root from running or being forked until recovery completes. Exercise the existing shootdown failure injector with a mixed-protection range.
+
+---
+
+## 23. Private Process Memory and Its NT Calls
+
+> **Spawned-by:** section 5 (split)
+
+Section 5 takes the low identity map away, so `NtAllocateVirtualMemory` can no longer hand out pages every process shares. Each process gets private pages from its own list of regions (`src/kernel/mm/user_vm.c`), and the four NT memory calls (`src/kernel/nt/nt_memory.c`) use it. It is reviewed here, ahead of section 5, so that the teardown's own review ends (operator, 2026-12-10).
+
+> **Scope:** private frames, correct protection, one lock for each process, one region list. Top-down placement, address bounds and original-protection queries belong to the NT virtual memory sections. -> XREF: `D03 T01 §3`. The calls themselves shipped in `D02 T12 §9`; this replaces the shared pages behind them.
+
+- [x] Private frames in the caller's own root; reserve and commit kept apart, each all or nothing
+- [x] One mutex for each process over its region list and leaves; a fork copies under it
+- [x] A change no CPU confirms (protect, decommit, release) leaves every page as it was
+- [x] A failed release can make fork silently omit committed pages
+  - Fixed: an unconfirmed release restores every page (`test_uvm_lifecycle`).
+  - P1, plan pass at `c759468c6`, `src/kernel/mm/user_vm.c:461-470`
+  - Recommendation: Retain each leaf's original protection during retirement and restore its mapping to the same retained frame on timeout before unlocking. Add a regression that writes a sentinel, injects a release shootdown failure, then verifies the original protection and sentinel in both the parent and a subsequent fork.
+- [x] Commit: `"mm: a process's memory is its own"`
+
+**Test checkpoint:** two roots hold different contents at one address; a fork, a failed commit and an unconfirmed release each leave the region list and the pages consistent; no frame is lost. Test on: QEMU KVM + TCG, the boot matrix.
+
+> **Test runner:** `bash scripts/test.sh SUITE=mm` (the `UserVm:` suites), `bash scripts/test-smoke-matrix.sh`
 
 ---
 

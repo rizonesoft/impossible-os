@@ -507,6 +507,8 @@ Synchronisation objects through Ob-managed named types (→ XREF TODO-05 §6). I
 ## 9. Virtual Memory (Alloc, Free, Protect, Lock, Cross-Process)
 Virtual memory management entry points -- covers the full NT virtual memory API surface.
 
+The pages behind them became each process's own in -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §23`.
+
 - [x] `NtAllocateVirtualMemory(0x0050)`: PMM contiguous allocation + VMM page mapping; PAGE_* to VMM flag conversion; zero-fills committed pages
 - [x] `NtFreeVirtualMemory(0x0051)`: vmm_unmap_page + pmm_free_frame for each page in range
 - [x] `NtProtectVirtualMemory(0x0052)`: re-maps pages with new VMM flags; returns OldProtect

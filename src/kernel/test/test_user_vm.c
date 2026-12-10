@@ -6,6 +6,8 @@
 
 #include "kernel/test/test.h"
 #include "kernel/mm/user_vm.h"
+#include "kernel/mm/tlb.h"
+#include "kernel/test/klog_suppress.h"   /* TEST_KLOG_EXPECT */
 #include "kernel/mm/user_range.h"
 #include "kernel/mm/memmap.h"
 #include "kernel/mm/pmm.h"
@@ -78,7 +80,7 @@ out:
 
 static void test_uvm_lifecycle(void)
 {
-    uintptr_t r = vmm_create_user_pml4(), at = 0;
+    uintptr_t r = vmm_create_user_pml4(), at = 0, child;
     uint64_t pages = 0, old = 0;
     struct user_vm_info info;
 
@@ -103,6 +105,35 @@ static void test_uvm_lifecycle(void)
     TEST_ASSERT_EQ(info.pages, 2ULL, "two pages alike");
     TEST_ASSERT_EQ(info.committed, 1, "committed");
     TEST_ASSERT_EQ((uint64_t)info.alloc_base, (uint64_t)at, "in the allocation that starts the range");
+
+    /* Two pages of different protection; the flush is not confirmed. */
+    TEST_ASSERT_EQ(user_vm_protect(r, at + 2 * VMM_PAGE_SIZE, 1, 0, &old), USER_VM_OK, "the second shut");
+    tlb_test_fail_next();
+    TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 2, VMM_FLAG_PRESENT, &old), USER_VM_STALE,
+                   "a change no CPU confirms");
+    TEST_ASSERT_EQ(user_vm_query(r, at + VMM_PAGE_SIZE, &info), USER_VM_OK, "query");
+    TEST_ASSERT_EQ(info.prot, (uint64_t)UVM_RW, "leaves the first as it was");
+    TEST_ASSERT_EQ(info.pages, 1ULL, "alone");
+    TEST_ASSERT_EQ(user_vm_query(r, at + 2 * VMM_PAGE_SIZE, &info), USER_VM_OK, "query");
+    TEST_ASSERT_EQ(info.prot, 0ULL, "and the second as it was");
+    TEST_ASSERT_EQ(user_vm_protect(r, at + 2 * VMM_PAGE_SIZE, 1, UVM_RW, &old), USER_VM_OK, "reopened");
+    TEST_ASSERT_EQ(old, 0ULL, "from no access");
+
+    /* A release no CPU confirms leaves every page, for a fork too. */
+    if (uvm_word(r, at + VMM_PAGE_SIZE))
+        *uvm_word(r, at + VMM_PAGE_SIZE) = 0x5Au;
+    pages = 0;
+    TEST_KLOG_EXPECT("vmm", "not acknowledged");
+    tlb_test_fail_next();
+    TEST_ASSERT_EQ(user_vm_release(r, at, &pages), USER_VM_STALE, "a release no CPU confirms");
+    TEST_ASSERT_EQ(user_vm_query(r, at + VMM_PAGE_SIZE, &info), USER_VM_OK, "query");
+    TEST_ASSERT_EQ(info.prot, (uint64_t)UVM_RW, "leaves the protection");
+    child = vmm_create_user_pml4();
+    TEST_ASSERT(child && uvm_fork(r, child) == USER_VM_OK, "and a fork after it");
+    TEST_ASSERT(child && uvm_word(child, at + VMM_PAGE_SIZE) && *uvm_word(child, at + VMM_PAGE_SIZE) == 0x5Au,
+                "has the page");
+    if (child)
+        vmm_destroy_user_pml4(child);
 
     TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 1, 0, &old), USER_VM_OK, "no access");
     TEST_ASSERT_EQ(old, (uint64_t)UVM_RW, "was read-write");
@@ -187,8 +218,7 @@ static void test_uvm_placement(void)
     TEST_ASSERT_EQ(pmm_test_track_end(&taken), 1, "so every frame it took goes back, page tables' too");
     TEST_ASSERT(taken >= 24u, "and it took them");
     user_vm_test_fail_after(0);
-    TEST_ASSERT_EQ(user_vm_query(r, c + 4 * USER_VM_GRANULE, &info), USER_VM_OK, "query");
-    TEST_ASSERT_EQ(info.reserved, 0, "so nothing was reserved either");
+    TEST_ASSERT_EQ(user_vm_reserve(r, &big, 24, 1, UVM_RW), USER_VM_OK, "so nothing was reserved either");
 
     pages = 1;
     TEST_ASSERT_EQ(user_vm_release(r, c + 4 * VMM_PAGE_SIZE, &pages), USER_VM_OK, "a page out of the middle");
