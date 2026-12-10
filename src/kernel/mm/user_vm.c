@@ -510,7 +510,7 @@ static void vm_restore(uintptr_t root, uintptr_t start, uintptr_t end)
         }
     }
     for (tries = 0; tlb_shootdown(start, (uint32_t)((end - start) / VMM_PAGE_SIZE)) != 0; tries++) {
-        if (tries == VM_UNDO_TRIES)
+        if (tries + 1u == VM_UNDO_TRIES)
             KeBugCheckEx(BUGCHECK_IOS_INVARIANT_VIOLATION, root, start, end, tries);
     }
 }

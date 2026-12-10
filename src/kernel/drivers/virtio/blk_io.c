@@ -2,6 +2,7 @@
 
 #include "kernel/drivers/virtio/blk_internal.h"
 #include "kernel/bugcheck.h"
+#include "kernel/timer.h"
 
 /* ---- Device submission gate ----
  * One request in flight per device, owned by one thread from descriptor
@@ -28,7 +29,7 @@ int virtio_blk_queue_enter(uint16_t *qi)
 {
     uint16_t q = get_queue_idx();
     void *self = gate_self();
-    uint32_t waited = 0;
+    uint64_t start = uptime_ns();
 
     if (q >= VIRTIO_BLK_MAX_QUEUES)
         return -1;
@@ -43,7 +44,7 @@ int virtio_blk_queue_enter(uint16_t *qi)
         if (__atomic_compare_exchange_n(&gate_owner, &expect, self, 0,
                                         __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
             break;
-        if (waited++ >= VIRTIO_BLK_GATE_WAIT_MS) {
+        if (uptime_ns() - start >= VIRTIO_BLK_GATE_WAIT_MS * 1000000ULL) {
             klog(LOG_ERROR, "virtio", "Device busy for %u ms, request refused",
                  (uint64_t)VIRTIO_BLK_GATE_WAIT_MS);
             return -1;
@@ -68,13 +69,13 @@ void virtio_blk_queue_exit(uint16_t qi)
  * checked after every wake. Returns 1 on completion, 0 on timeout. */
 int virtio_blk_event_wait_used(uint16_t qi, uint32_t timeout_ms)
 {
-    uint32_t wakes;
+    uint64_t now = uptime_ns(), deadline = now + timeout_ms * 1000000ULL;
 
-    for (wakes = 0; wakes < 4u; wakes++) {
+    for (; now < deadline; now = uptime_ns()) {
         mb();
         if (blk_vqs[qi].used->idx != blk_vqs[qi].last_used)
             return 1;
-        if (!event_wait_timeout(&io_completions[qi], timeout_ms))
+        if (!event_wait_timeout(&io_completions[qi], (uint32_t)((deadline - now + 999999u) / 1000000u)))
             break;
     }
     mb();

@@ -1779,6 +1779,12 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - P3, plan pass at `65da49139`, `src/kernel/test/test_irq_timer.c:399-403`
   - Recommendation: Synchronize the handler with an observable retirement or drain phase before it attempts registration. Use a bounded timeout that fails the test if that phase is never reached, and verify that removing the drain makes the regression fail.
 
+- [x] The performance pass at `2d51c7231`: waits that run long or end early
+  - Fixed: the disk gate and a disk request each wait to one deadline, and an undone protection change flushes three times, not four.
+  - Declined: an insertion moves the list after it. It is at most 128 KiB, in the caller's own process, at the limit of 8,192 reservations.
+  - Declined: a protection change rewrites pages that have it already. 256 MiB is 65,536 pages, about a millisecond beside the flush that follows.
+  - Declined: the level is read with interrupts off, three instructions more.
+
 - [x] The defect round at `848ee2768`: the private memory test writes through a null leaf when its setup runs out of frames
   - Fixed: it fails and stops there.
   - The rounds at `c64c0d13c` and `3568f1bce`: a failure injected for a flush that never came reached the next. Fixed: each is withdrawn after its call.
