@@ -1759,6 +1759,11 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - P2, plan pass at `bc6c05670`, `src/kernel/irq.c:340-343`
   - Recommendation: Give exactly one caller ownership of the retirement transition. An overlapping passive caller should wait for that retirement to finish without releasing the vector itself. Test two unregister callers with reallocation between their returns, leaving the new vector allocated but unregistered.
 
+- [x] A delayed second unregister can detach the replacement handler
+  - Declined: that is a double free, the caller's defect as with `kfree()`, and no driver here makes one. The rule is now written at the call.
+  - P2, plan pass at `fca47a520`, `src/kernel/irq.c:346-356`
+  - Recommendation: Identify the registration being retired with a generation-bearing handle checked under irq_owner_lock, or serialize teardown once per registration at the owner before reuse. Add an SMP regression that pauses one teardown before its claim, completes the other, registers a replacement, then verifies the replacement still receives interrupts after the paused caller returns.
+
 ---
 
 ## 23. Private Process Memory and Its NT Calls

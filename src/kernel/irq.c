@@ -336,7 +336,8 @@ static void irq_drain(uint8_t vec)
 
 /* Once this returns the handler is not running on any CPU and will not be
  * called again. From a handler it only does the second: it cannot wait for
- * itself. */
+ * itself. As with kfree(), a registration is the owner's to end, once: after
+ * that the vector may be somebody else's. */
 void irq_unregister(uint8_t vector)
 {
     int mine;
