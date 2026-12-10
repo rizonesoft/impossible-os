@@ -60,6 +60,10 @@ PLAN_REL = "todo/implementation-plan.md"
 # Tracks: hand-ordered working lists of plan rows (todo/*-plan.md beside the plan, e.g. todo/weekend-plan.md). Each row is a section of the plan;
 # --sync writes its box, title, Needs and Items from the section as it does the plan's, --check refuses a
 # stale track or a row that names no section. The order and the prose between tables are hand-written.
+# A track with a `> **Builds first:**` line is the run's build order: --sync adds the open follow-ups of its
+# sections after their parents, and writes the plan's Pinned first line and row order from its open rows.
+BUILDS_FIRST_RE = re.compile(r"^> \*\*Builds first:\*\*")
+SPAWNED_RE = re.compile(r"^>\s*\*\*Spawned-by:\*\*\s*(?:\u00a7|section)\s*0*(?P<n>\d+)\b", re.I)
 TRACK_GLOB = "*-plan.md"  # in todo/, beside PLAN_REL, which is not a track
 SIGN = "§"
 
@@ -109,7 +113,7 @@ def row_title(raw: str) -> str:
 
 class Section:
     __slots__ = ("ref", "path", "n", "title", "box", "deps", "wait", "unmet", "blocked", "domain", "sort", "label", "selfdep", "dead",
-                 "needs", "items", "needs_fault", "needs_seen")
+                 "needs", "items", "needs_fault", "needs_seen", "spawned")
 
     def __init__(self, ref, path, n, title, box, domain, sort):
         self.ref, self.path, self.n, self.title, self.box = ref, path, n, title, box
@@ -124,6 +128,7 @@ class Section:
         self.needs = []     # the values of its **Needs:** line, in the order written
         self.items = 0      # its checklist items
         self.needs_seen = False
+        self.spawned = None  # the section of the same file its **Spawned-by:** line names, if any
         self.needs_fault = None  # why its **Needs:** line cannot be read, if it cannot
 
 
@@ -271,6 +276,9 @@ def read_bodies(sections: dict, root: Path) -> None:
                 m = NEEDS_RE.match(line)
                 if m:
                     _read_needs(cur, m.group("value"))
+                m = SPAWNED_RE.match(line)
+                if m and not todo_fence.spawned_from_elsewhere(line):
+                    cur.spawned = int(m.group("n"))
 
 
 def _read_needs(s: Section, value: str) -> None:
@@ -819,7 +827,64 @@ def synced_track(text: str, sections: dict) -> tuple:
             dead.append(ref)
         elif tuple((mr.group(k) or "").strip() for k in ("box", "title", "needs", "items")) != _row_cells(sections[ref]):
             lines[i] = row_line(sections[ref])
+    if any(BUILDS_FIRST_RE.match(line) for line in lines):
+        lines = with_follow_ups(lines, sections)
     return "\n".join(lines), dead
+
+
+def track_refs(lines: list) -> list:
+    return [m.group("ref") for m in map(ROW_RE.match, lines) if m]
+
+
+def with_follow_ups(lines: list, sections: dict) -> list:
+    """The track's lines with every open follow-up (a section one of its sections spawned, directly or through
+    another follow-up) added after the section it came from and the follow-ups already there."""
+    by_place = {(s.path, s.n): s for s in sections.values()}
+
+    def ancestors(s):
+        out = []
+        while s is not None and s.spawned is not None:
+            s = by_place.get((s.path, s.spawned))
+            if s is None or s.ref in out:
+                break
+            out.append(s.ref)
+        return out
+
+    lines = list(lines)
+    for s in sorted(sections.values(), key=lambda s: s.sort):
+        have = {m.group("ref"): i for i, m in enumerate(map(ROW_RE.match, lines)) if m}
+        parent = next((r for r in ancestors(s) if r in have), None)
+        if s.box == "x" or s.ref in have or parent is None:
+            continue
+        at = have[parent] + 1
+        while at < len(lines) and (m := ROW_RE.match(lines[at])) and m.group("ref") in sections \
+                and parent in ancestors(sections[m.group("ref")]):
+            at += 1
+        lines.insert(at, row_line(s))
+    return lines
+
+
+def pinned_text(text: str, refs: list) -> str:
+    """The plan with `refs` (open sections, in build order) as its Pinned first line and at the top of the first
+    product phase."""
+    lines = text.split("\n")
+    pin = "> **Pinned first:** " + (", ".join(f"`{r}`" for r in refs) or "nothing")
+    at = [i for i, line in enumerate(lines) if PINNED_RE.match(line)]
+    if at:
+        lines = [pin if i == at[0] else line for i, line in enumerate(lines) if i not in at[1:]]
+    else:
+        first = next((i for i, line in enumerate(lines) if PHASE_RE.match(line)), len(lines))
+        lines[first:first] = [pin, ""]
+    plan = Plan("\n".join(lines))
+    refs = [r for r in refs if r in plan.rows]
+    rows = [plan.lines[plan.rows[r]] for r in refs]
+    lead = {plan.rows[r] for r in refs}
+    product = [i for r, i in plan.rows.items() if plan.phase_of[r] >= 1]
+    if not refs or not product:
+        return "\n".join(lines)
+    top = min(product)
+    return "\n".join([x for i, x in enumerate(lines) if i < top and i not in lead] + rows
+                     + [x for i, x in enumerate(lines) if i >= top and i not in lead])
 
 
 def track_paths(root: Path) -> list:
@@ -896,6 +961,15 @@ def main(argv=None) -> int:
 
         if args.sync or args.check:
             new, notes = synced_text(text, sections)
+            tracks = []
+            for tp in track_paths(root):
+                told = tp.read_text(encoding="utf-8")
+                tnew, dead = synced_track(told, sections)
+                tracks.append((tp, told, aligned(tnew), dead))
+            leading = [t[2].split("\n") for t in tracks if any(map(BUILDS_FIRST_RE.match, t[2].split("\n")))]
+            if leading:
+                new = pinned_text(new, list(dict.fromkeys(r for ls in leading for r in track_refs(ls)
+                                                          if r in sections and sections[r].box != "x")))
             new = aligned(new)
             problems = needs_problems(sections) + label_problems(sections) + self_problems(sections) + dead_problems(sections) + cycle_problems(sections) + order_problems(Plan(new), sections) + pinned_problems(Plan(new), sections)
             if args.sync:
@@ -908,11 +982,8 @@ def main(argv=None) -> int:
                 where = " as staged (sync, then git add it)" if args.staged else ""
                 problems.insert(0, f"{PLAN_REL}{where} is stale ({len(notes)} row(s) to place or remove, or a box, a "
                                    "title, a Needs or Items cell or the progress line differs): python3 scripts/todo-plan.py --sync")
-            for tp in track_paths(root):
+            for tp, told, tnew, dead in tracks:
                 rel = tp.relative_to(root).as_posix()
-                told = tp.read_text(encoding="utf-8")
-                tnew, dead = synced_track(told, sections)
-                tnew = aligned(tnew)
                 problems += [f"{rel} names {r}, which is no section: correct the row" for r in dead]
                 if args.sync:
                     if tnew != told:

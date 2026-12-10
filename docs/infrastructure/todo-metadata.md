@@ -280,7 +280,7 @@ A row is a box, an address in backticks, a title, the section's Needs and its co
 
 **A merge conflict in the plan.** The rows are derived, so a plan git could not merge (a rebase over a commit that also synced it) is repaired by a sync: `python3 scripts/todo-plan.py --sync` removes the conflict markers, keeps one copy of each row and rewrites every cell from the TODO files. Then `git add todo/implementation-plan.md` and continue the rebase. Never pick a side by hand.
 
-**Pinned rows.** A `> **Pinned first:**` line in the plan names rows that lead the product phases until they are done; `--check` fails when an open row of Phase 1 or later sits before an open pinned row, or when the line names no section. Since 2026-12-06 it holds sections 2 to 7 of [the higher-half kernel relocation](../../todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md), which remove the kernel image's `0x800000` ceiling (operator decision, `todo/answers.md` Q114).
+**Pinned rows.** The plan's `> **Pinned first:**` line names the rows the run builds before any other, in order. It is written by `--sync`, never by hand: it holds the open rows of every track with a `> **Builds first:**` line, which is [the focus plan](../../todo/focus-plan.md). The sync also moves those rows to the top of Phase 1, and adds each open section that one of the track's sections spawned (`**Spawned-by:** section N`, directly or through another follow-up) after its parent. `--check` fails when the plan does not match the track, or when a row sits before an open section it depends on: add that section to the track ahead of it.
 
 **Do not read the plan into a session.** It is about 2,700 lines. Ask for `--next`.
 

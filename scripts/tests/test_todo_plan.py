@@ -570,6 +570,68 @@ def test_a_track_mirrors_its_sections_and_a_stale_one_fails_the_check():
         assert "[x]" in [ln for ln in track.read_text().splitlines() if f"`D01 T01 {S}2`" in ln][0]
 
 
+def builds_first(root, *refs):
+    (root / TRACK).write_text("# Focus\n\n> **Builds first:** in this order.\n\n"
+                              "| Done | Section | Deliverable | Needs | Items |\n| :--: | --- | --- | --- | ---: |\n"
+                              + "".join(f"| [ ] | `{r}` | x | none | 0 |\n" for r in refs))
+
+
+def next_refs(root):
+    return [r["ref"] for r in json.loads(run(root, "--next", "0", "--json").stdout)]
+
+
+def test_a_track_that_builds_first_decides_the_run_order():
+    """One edit to the track is enough: the sync pins its open rows and the run takes them first."""
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d, beta_rows=[(n, f"b{n}", "--", " ") for n in (1, 2, 3)],
+                         beta_bodies={n: (f"Beta {n}", "") for n in (1, 2, 3)})
+        assert run(root, "--seed").returncode == 0
+        builds_first(root, f"D01 T01 {S}3", f"D01 T01 {S}2")
+        assert run(root, "--check").returncode == 1            # the plan does not follow the track yet
+        assert run(root, "--sync").returncode == 0, run(root, "--check").stderr
+        assert next_refs(root)[:2] == [f"D01 T01 {S}3", f"D01 T01 {S}2"], next_refs(root)
+        assert f"> **Pinned first:** `D01 T01 {S}3`, `D01 T01 {S}2`\n" in (root / PLAN).read_text()
+        builds_first(root, f"D01 T01 {S}2")
+        assert run(root, "--sync").returncode == 0
+        assert next_refs(root)[0] == f"D01 T01 {S}2"
+        before = (root / PLAN).read_text()
+        assert run(root, "--sync").returncode == 0 and (root / PLAN).read_text() == before, "a second sync moved rows"
+
+
+def test_a_follow_up_of_a_track_section_joins_the_track_after_it():
+    """A review that files a follow-up (2026-12-10: section 24 of the time file) must not leave it outside the order
+    its parent was built in. A finished one is not added; one spawned by a finished follow-up still is."""
+    spawn = "\n> **Spawned-by:** section %s (review)\n"
+    stamped = [(2, "b2", "--", " "), (3, "b3", "--", "x"), (4, "b4", "--", " "), (5, "b5", "--", " ")]
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d, beta_rows=[(1, "b1", "--", " ")] + stamped,
+                         beta_bodies={1: ("Beta 1", ""), 2: ("Beta 2", spawn % 1), 3: ("Beta 3", spawn % 1 + STAMPS),
+                                      4: ("Beta 4", spawn % 3), 5: ("Beta 5", spawn % "1 of [TODO-09](x.md)" + "\n")})
+        beta = root / "todo" / "01-beta" / "TODO-01-beta.md"
+        beta.write_text(beta.read_text().replace("> **Spawned-by:** section 1 of [TODO-09](x.md) (review)",
+                                                 "> **Spawned-by:** section 1 (review) of [TODO-09](x.md)")
+                        .replace("## 3. Beta 3\n\n- [ ]", "## 3. Beta 3\n\n- [x]"))
+        assert run(root, "--seed").returncode == 0
+        builds_first(root, f"D01 T01 {S}1")
+        assert run(root, "--sync").returncode == 0, run(root, "--check").stderr
+        rows = [ln.split("`")[1] for ln in (root / TRACK).read_text().splitlines() if ln.startswith("| [")]
+        assert rows == [f"D01 T01 {S}1", f"D01 T01 {S}2", f"D01 T01 {S}4"], rows
+        assert run(root, "--check").returncode == 0
+
+
+def test_a_plain_track_pins_nothing():
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d)
+        assert run(root, "--seed").returncode == 0
+        pin_line(root, [f"`D01 T01 {S}2`"])
+        assert run(root, "--sync").returncode in (0, 1)
+        builds_first(root, f"D00 T01 {S}1")
+        track = root / TRACK
+        track.write_text(track.read_text().replace("> **Builds first:**", "> In"))
+        run(root, "--sync")
+        assert f"> **Pinned first:** `D01 T01 {S}2`" in (root / PLAN).read_text()
+
+
 def test_a_track_row_that_names_no_section_fails_the_check():
     with tempfile.TemporaryDirectory() as d:
         root = make_repo(d)
