@@ -658,7 +658,7 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
 
 - [x] [plan-delivery] The INIT settle can end before 10 ms
   - P2, completion pass at `7207797d9`, `src/kernel/smp/smp.c:442-446`
-  - Answered: the rate is the average of five whole ticks, at most a fifth low because a pending tick is under one period late; with a measured rate the 10 ms and 200 us minimums run as 13 ms and 250 us, and the unit test checks both at that worst case.
+  - Answered: the rate is the average of five whole ticks, at most a fifth low because a pending tick is under one period late; with a measured rate the 10 ms and 200 us minimums run as 12.5 ms and 250 us, and the unit test checks both at that worst case.
 - [x] [plan-delivery] One VM pause can bypass the estimator and persist the 100 GHz ceiling
   - P2, completion pass at `7207797d9`, `src/kernel/smp/smp.c:454-465`
   - Answered: rejected: the operator decided that a pause reads high and is clamped to the highest accepted rate, so waits get longer. The estimator it bypassed is gone.
@@ -670,13 +670,29 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
   - Answered: the tick is read at the last poll and every line is printed after the last record is resolved.
 - [x] [plan-delivery] The smoke check does not compare silent-AP cost with a normal boot
   - P3, completion pass at `7207797d9`, `scripts/test-smoke.sh:2235-2243`
-  - Answered: only a boot with a silent processor is bounded, to 140 to 200 ms, with and without a loader rate.
+  - Answered: a boot with a silent processor is bounded to 140 to 200 ms with and without a loader rate, scaled when the measured rate read high.
 - [x] [plan-delivery] Best-of-three testing can hide the rate production would use
   - P3, completion pass at `7207797d9`, `src/kernel/test/test_ap_bringup.c:189-197`
-  - Answered: the first reading stands; only one a paused host made high is taken again.
+  - Answered: the first reading stands; one that a late tick or a paused host made high is taken again.
 - [x] [record] Two closure statements overstate what the estimator guarantees
   - P3, completion pass at `7207797d9`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:645-653`
   - Answered: both are corrected above.
+
+- [x] A low reading shortens the IPI delivery deadline before AP response polling begins
+  - P2, reconciliation pass at `87774687d`, `src/kernel/smp/smp.c:1225-1229`
+  - Answered: both passes' deadlines run a quarter longer with a measured rate, as the two minimums do.
+- [x] The late-AP probe leaves later records open after the reported close
+  - P2, reconciliation pass at `87774687d`, `src/kernel/smp/smp.c:1297-1305`
+  - Answered: both injected probes run after every record has its verdict.
+- [x] The smoke bounds can pass with an entire response window missing
+  - P3, reconciliation pass at `87774687d`, `scripts/test-smoke.sh:2239-2250`
+  - Answered: both bounds scale with the rate, so a doubled rate must take 290 to 400 ms.
+- [x] The timing check omits INIT settling and final resolution
+  - P3, reconciliation pass at `87774687d`, `scripts/test-smoke.sh:2239-2249`
+  - Answered: the time from the first INIT to the last verdict is logged too, and every injected boot bounds it.
+- [x] The accuracy checkpoint treats every high reading as evidence of a pause
+  - P3, reconciliation pass at `87774687d`, `src/kernel/test/test_ap_bringup.c:174-179`
+  - Answered: rejected as a defect, reworded: a late last tick or a paused host reads high, which the operator allows, so only a low first reading fails at once.
 
 ## 23. Accurate Timer Calibration
 

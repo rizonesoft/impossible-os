@@ -160,7 +160,7 @@ static void test_tick_rate(void)
     uint32_t i;
 
     TEST_ASSERT_EQ(smp_tick_rate(SMP_TICK_SPAN * p, 100), 2000000000ull, "five ticks give the rate");
-    TEST_ASSERT(worst / 1000u * SMP_TICK_MINIMUM(10u) >= p, "a first tick a whole period late: 10 ms stands");
+    TEST_ASSERT(worst / 1000000u * SMP_TICK_MINIMUM(10000u) >= p, "a first tick a whole period late: 10 ms stands");
     TEST_ASSERT(worst / 1000000u * SMP_TICK_MINIMUM(200u) >= p / 50u, "and the 200 us stands");
     TEST_ASSERT_EQ(smp_tick_rate(MONO_TSC_HZ_MAX, 100), MONO_TSC_HZ_MAX, "a long pause: the fastest accepted");
     TEST_ASSERT_EQ(smp_tick_rate(SMP_TICK_SPAN, 100), MONO_TSC_HZ_MIN, "held at the slowest accepted");
@@ -171,7 +171,7 @@ static void test_tick_rate(void)
         TEST_SKIP("no loader rate to compare with");
         return;
     }
-    /* A host that paused the machine reads high: measure again, twice at most. */
+    /* A late last tick or a paused host reads high: measure again, twice at most. */
     measured = smp_measure_tick_rate(SMP_TICK_BUDGET);
     for (i = 0; i < 2u && measured > loader + loader / 20u; i++)
         measured = smp_measure_tick_rate(SMP_TICK_BUDGET);

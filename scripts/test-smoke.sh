@@ -2232,23 +2232,25 @@ for ap in "${AP_HIGH_EXPECTED[@]}"; do
     fi
 done
 
-# The two response windows are 150 ms together, read by a 10 ms tick. A silent
-# processor takes all of it: a wait of nothing is a failure, and so is a long one.
-# A host that paused the machine while it measured the rate made it read high, and
-# the limit rises by as much.
-if [ "$AP_INJECTED" = "1" ]; then
-    took_min=140
-    took_max=200
+# The two response windows are 150 ms together, read by a 10 ms tick, and the INIT
+# settle is 10 more. A silent processor takes all of it: a short wait is a failure,
+# and so is a long one. Waits scale with a rate that read high (the host paused).
+if [ -n "$AP_INJECT" ]; then
+    scale=100
     if [ "$NO_TSC" = "1" ]; then
         mhz=$(sed -nE 's/.*smp: TSC rate measured against the tick: ([0-9]+) MHz.*/\1/p' "$STRIPPED_LOG" | head -1)
         real=$(sed -nE "s/.*test_no_tsc_rate: the loader's ([0-9]+) MHz dropped.*/\1/p" "$STRIPPED_LOG" | head -1)
         if [ "${real:-0}" -gt 0 ] && [ "${mhz:-0}" -gt "$real" ]; then
-            took_max=$((took_max * mhz / real))
+            scale=$((100 * mhz / real))
         fi
     fi
-    took=$(sed -nE 's/.*smp: response windows closed after ([0-9]+) ms by the tick.*/\1/p' "$STRIPPED_LOG" 2>/dev/null | head -1)
-    if [ -z "$took" ] || [ "$took" -gt "$took_max" ] || [ "$took" -lt "$took_min" ]; then
-        echo -e "  ${RED}MISSING:${NC} response windows in ${took_min} to ${took_max} ms (got '${took}')"
+    took=$(sed -nE 's/.*smp: response windows closed after ([0-9]+) ms, startup took ([0-9]+) ms, by the tick.*/\1 \2/p' "$STRIPPED_LOG" 2>/dev/null | head -1)
+    took_all=${took#* }; took=${took% *}
+    took_min=0; [ "$AP_INJECTED" = "1" ] && took_min=$((150 * scale / 100 - 10))
+    took_max=$((200 * scale / 100))
+    if [ -z "$took" ] || [ "$took" -gt "$took_max" ] || [ "$took" -lt "$took_min" ] \
+       || [ "$took_all" -gt $((took_max + 40 * scale / 100)) ]; then
+        echo -e "  ${RED}MISSING:${NC} response windows in ${took_min} to ${took_max} ms and startup in 40 more (got '${took}' and '${took_all}')"
         PATTERN_FAIL=true
     fi
 fi

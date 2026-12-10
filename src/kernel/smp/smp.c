@@ -472,6 +472,12 @@ uint64_t smp_ticks(uint32_t us)
     return smp_us_to_tsc(us, smp_tsc_hz());
 }
 
+/* `us` as a minimum: longer when the rate it is timed by can read low. */
+static uint32_t smp_minimum_us(uint32_t us)
+{
+    return s_tick_tsc_hz ? SMP_TICK_MINIMUM(us) : us;
+}
+
 /* Busy-wait at least `us` microseconds. The INIT settle and the post-SIPI wait
  * are minimums from the MP startup protocol, so the TSC times them, not a port
  * 0x80 loop. Interrupts may be masked: mono_tsc_raw() keeps advancing. */
@@ -848,32 +854,6 @@ static void smp_resolve_ap(struct ap_rec *recs, uint32_t ap, uint32_t *release_f
              ap_stack_release((uintptr_t)(cpu_data[ap].rsp0 - AP_STACK_SIZE))) != 0)
             *release_failed |= 1u << ap;
         cpu_data[ap].rsp0 = 0;
-#ifdef KERNEL_TESTS
-        /* The late start the revoke exists for: the AP runs now, finds no
-         * ARMED record for its ID and parks before it loads a stack. Its
-         * own refusal count is the evidence that it ran; its record must
-         * still read REVOKED, since TAKEN would mean it claimed (and ran
-         * on) the stack just released. */
-        if (s_inject_late_ap == ap) {
-            uint32_t *refused = (uint32_t *)(s_ap_env + (AP_REFUSED_BASE - AP_TRAMPOLINE_ADDR));
-            uint32_t before = __atomic_load_n(refused, __ATOMIC_ACQUIRE);
-            uint32_t st, ms;
-
-            (void)lapic_send_sipi((uint8_t)cpu_data[ap].lapic_id, AP_TRAMPOLINE_ADDR >> 12,
-                                  mono_tsc_raw() + smp_ticks(AP_IPI_PASS_US));
-            for (ms = 0; ms < 200 && __atomic_load_n(refused, __ATOMIC_ACQUIRE) == before; ms++)
-                delay_ms(1);
-            st = __atomic_load_n(&recs[ap].state, __ATOMIC_ACQUIRE);
-            if (st == AP_REC_REVOKED && ms < 200)
-                klog(LOG_INFO, "smp",
-                     "AP %u started after its claim was revoked: claim refused, record still revoked",
-                     (uint64_t)ap);
-            else
-                klog(LOG_ERROR, "smp",
-                     "AP %u started after its claim was revoked: record state %u, AP refusal %s",
-                     (uint64_t)ap, (uint64_t)st, ms < 200 ? "seen" : "not seen");
-        }
-#endif
         return;
     }
 
@@ -900,28 +880,57 @@ static void smp_resolve_ap(struct ap_rec *recs, uint32_t ap, uint32_t *release_f
             __atomic_store_n(&cpu_data[ap].ap_bringup_state,
                              AP_BRINGUP_ABANDONED, __ATOMIC_RELEASE);
         }
-    } else {
-#ifdef KERNEL_TESTS
-        /* Abandoned while it held at its claim: let it run now. It must
-         * come up on the stack and TSS it keeps and find itself refused;
-         * its stage, reported below, is its own evidence. */
-        if (s_inject_abandon_ap == ap) {
-            uint32_t ms;
-
-            __atomic_store_n((uint32_t *)(s_ap_env + (AP_HOLD_BASE - AP_TRAMPOLINE_ADDR)), 0u,
-                             __ATOMIC_RELEASE);
-            for (ms = 0; ms < 200 && __atomic_load_n(&s_ap_stage[ap], __ATOMIC_ACQUIRE)
-                                         != POST16_AP_PARKED; ms++)
-                delay_ms(1);
-        }
-#endif
     }
 }
+
+#ifdef KERNEL_TESTS
+/* The injected AP runs now, after every slot has its verdict. */
+static void smp_run_injected_ap(struct ap_rec *recs, uint32_t ap_count)
+{
+    uint32_t ap = s_inject_late_ap, ms;
+
+    /* The late start the revoke exists for: the AP runs now, finds no ARMED
+     * record for its ID and parks before it loads a stack. Its own refusal
+     * count is the evidence that it ran; its record must still read REVOKED,
+     * since TAKEN would mean it claimed (and ran on) the stack just released. */
+    if (ap != 0 && ap <= ap_count) {
+        uint32_t *refused = (uint32_t *)(s_ap_env + (AP_REFUSED_BASE - AP_TRAMPOLINE_ADDR));
+        uint32_t before = __atomic_load_n(refused, __ATOMIC_ACQUIRE);
+        uint32_t st;
+
+        (void)lapic_send_sipi((uint8_t)cpu_data[ap].lapic_id, AP_TRAMPOLINE_ADDR >> 12,
+                              mono_tsc_raw() + smp_ticks(AP_IPI_PASS_US));
+        for (ms = 0; ms < 200 && __atomic_load_n(refused, __ATOMIC_ACQUIRE) == before; ms++)
+            delay_ms(1);
+        st = __atomic_load_n(&recs[ap].state, __ATOMIC_ACQUIRE);
+        if (st == AP_REC_REVOKED && ms < 200)
+            klog(LOG_INFO, "smp",
+                 "AP %u started after its claim was revoked: claim refused, record still revoked",
+                 (uint64_t)ap);
+        else
+            klog(LOG_ERROR, "smp",
+                 "AP %u started after its claim was revoked: record state %u, AP refusal %s",
+                 (uint64_t)ap, (uint64_t)st, ms < 200 ? "seen" : "not seen");
+    }
+
+    /* Abandoned while it held at its claim: let it run now. It must come up on
+     * the stack and TSS it keeps and find itself refused; its stage, reported
+     * by the summary, is its own evidence. */
+    ap = s_inject_abandon_ap;
+    if (ap != 0 && ap <= ap_count) {
+        __atomic_store_n((uint32_t *)(s_ap_env + (AP_HOLD_BASE - AP_TRAMPOLINE_ADDR)), 0u,
+                         __ATOMIC_RELEASE);
+        for (ms = 0; ms < 200 && __atomic_load_n(&s_ap_stage[ap], __ATOMIC_ACQUIRE)
+                                     != POST16_AP_PARKED; ms++)
+            delay_ms(1);
+    }
+}
+#endif
 
 void smp_init(void)
 {
     uint64_t ipi_deadline;          /* one per pass of startup IPIs */
-    uint64_t start_ticks;
+    uint64_t init_ticks, window_ticks;
     int ipi_rc = 0;                 /* -1: the local APIC stopped delivering */
     uint32_t release_failed = 0;    /* AP slots whose stack or IST release failed */
     uint32_t cpu_count;
@@ -1222,11 +1231,12 @@ void smp_init(void)
      * one 10 ms settle measured from the LAST INIT serves all of them, instead
      * of 10 ms per AP. */
     smp_mb();
-    ipi_deadline = mono_tsc_raw() + smp_ticks(AP_IPI_PASS_US);
+    init_ticks = system_get_ticks();
+    ipi_deadline = mono_tsc_raw() + smp_ticks(smp_minimum_us(AP_IPI_PASS_US));
     for (i = 1; i <= ap_count && ipi_rc == 0; i++)
         ipi_rc = lapic_send_init((uint8_t)cpu_data[i].lapic_id, ipi_deadline);
     if (ap_count)
-        delay_ms(s_tick_tsc_hz ? SMP_TICK_MINIMUM(10u) : 10u);
+        smp_delay_us(smp_minimum_us(10000));
 
     /* ---- Pass 3: start every AP, then resolve each as it answers ----
      * The response windows overlap: each AP works on its own record, stack and
@@ -1245,14 +1255,14 @@ void smp_init(void)
             pending |= 1u << i;
         }
         smp_mb();
-        start_ticks = system_get_ticks();
+        window_ticks = system_get_ticks();
 
         /* A send failure stops the sending, not the waiting: a CPU that was
          * told to start keeps both windows. */
         for (w = 0; w < 2u && pending; w++) {
             /* SIPI (vector 0x08 -> phys 0x8000), then the protocol's 200 us
              * minimum before anything else. A CPU already running ignores it. */
-            ipi_deadline = mono_tsc_raw() + smp_ticks(AP_IPI_PASS_US);
+            ipi_deadline = mono_tsc_raw() + smp_ticks(smp_minimum_us(AP_IPI_PASS_US));
             for (i = 1; i <= ap_count && ipi_rc == 0; i++) {
                 if (!(pending & (1u << i)))
                     continue;
@@ -1274,7 +1284,7 @@ void smp_init(void)
             }
             if (!pending)
                 break;
-            smp_delay_us(s_tick_tsc_hz ? SMP_TICK_MINIMUM(200u) : 200u);
+            smp_delay_us(smp_minimum_us(200));
 
             /* The window counts polls, not elapsed time: a host that stops
              * the whole machine for a while must not use up the time its
@@ -1294,16 +1304,21 @@ void smp_init(void)
                 delay_ms(1);
             }
         }
-        start_ticks = system_get_ticks() - start_ticks;
+        window_ticks = system_get_ticks() - window_ticks;
         /* Both windows closed: whatever has not answered is abandoned. */
         for (i = 1; i <= ap_count; i++)
             if (pending & (1u << i))
                 smp_resolve_ap(recs, i, &release_failed);
+        init_ticks = system_get_ticks() - init_ticks;
+#ifdef KERNEL_TESTS
+        smp_run_injected_ap(recs, ap_count);
+#endif
         if (ipi_rc != 0)
             klog(LOG_WARN, "smp",
                  "the local APIC never finished sending a startup IPI -- no further CPU is started");
-        klog(LOG_INFO, "smp", "response windows closed after %u ms by the tick",
-             start_ticks * 1000u / (system_get_freq() ? system_get_freq() : 1u));
+        i = system_get_freq() ? system_get_freq() : 1u;
+        klog(LOG_INFO, "smp", "response windows closed after %u ms, startup took %u ms, by the tick",
+             window_ticks * 1000u / i, init_ticks * 1000u / i);
     }
 
     /* Emit each online AP's "online" line + CPU-hardening audit from the BSP,
