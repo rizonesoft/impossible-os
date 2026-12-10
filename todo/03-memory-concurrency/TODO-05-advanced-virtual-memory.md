@@ -71,7 +71,8 @@ title: "TODO-05 -- Advanced Virtual Memory"
 > Per-frame refcounts must be incremented atomically; a race between two concurrent writes to the same COW page can cause a use-after-free if the frame is freed while still mapped in the parent.
 
 - [ ] Add `ref_count` field to each PMM frame descriptor; increment to 2 for every page shared by `fork()`
-- [ ] `fork()`: deep-copy the page tables (PML4→PDP→PD→PT structure), but mark all user-writable pages read-only (`R-` PTE) in both parent and child; do not copy the physical frames
+- [ ] `fork()`: share the lowest page tables as well as the pages, and protect both against writing one level up, in parent and child
+  - Linux copies those tables at every fork, which is most of its cost for a large program; ours are counted, and one is copied only on the first write within its 2 MiB
 - [ ] On write page fault (`PFEC.W=1`) to a read-only page with `ref_count > 1`: allocate new frame, copy contents, install in faulting process, decrement old frame refcount; if `ref_count` reaches 1 re-mark old frame writable in the surviving process
 - [ ] If `ref_count == 1` at write fault time (no other sharer): simply re-mark writable -- no copy needed
 - [ ] Add `SYS_FORK` syscall alias (POSIX number 57); kernel returns child PID to parent, 0 to child
@@ -79,6 +80,7 @@ title: "TODO-05 -- Advanced Virtual Memory"
   - -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §23`
 - [ ] `exit()` / `task_destroy()`: walk page tables, decrement refcounts, free frames only when `ref_count == 0`
 - [ ] Boot test: `fork()` a process, parent and child write different pages -- verify no data mixing and no double-free
+- [ ] Better than Linux, measured (operator, 2026-12-11): forking a program holding 1 GiB takes less time than on Linux on the same host, and interrupts stay on throughout
 - [ ] Commit: `"mm: COW fork() -- page-table duplication + write-fault copy, SYS_FORK"`
 
 ## 2. Huge Pages (2 MiB)
