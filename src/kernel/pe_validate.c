@@ -373,15 +373,13 @@ int pe_preflight(const uint8_t *data, uint64_t size, pe_validate_result_t *vout,
                  image_base, mapped);
             return -1;
         }
-        /* Reject overlap with reserved mmap (4-5 GiB) and NT-allocation (9-10 GiB) VA
-         * windows so later allocator calls cannot overwrite PE pages or BSS. */
-        if ((image_base < PE_RESERVED_MMAP_END &&
-             image_base + mapped > PE_RESERVED_MMAP_START) ||
-            (image_base < PE_RESERVED_NTVM_END &&
-             image_base + mapped > PE_RESERVED_NTVM_START)) {
+        /* Reject overlap with the reserved mmap (4-5 GiB) VA window so later
+         * allocator calls cannot overwrite PE pages or BSS. */
+        if (image_base < PE_RESERVED_MMAP_END &&
+            image_base + mapped > PE_RESERVED_MMAP_START) {
             vout->pe_err = PE_ERR_ALLOC;
             klog(LOG_ERROR, "pe",
-                 "Image 0x%x+0x%x overlaps reserved mmap/NT-allocation VA window",
+                 "Image 0x%x+0x%x overlaps the reserved mmap VA window",
                  image_base, mapped);
             return -1;
         }

@@ -1815,23 +1815,35 @@ static void panic_evidence_promote_terminal(volatile struct panic_evidence *ev,
 
 /* The live evidence page. It lies in low memory the direct map does not hold,
  * so Phase 0 gives it a mapping of its own before the identity map goes; a
- * panic before that uses the identity map. NULL only when that mapping failed:
- * there is then nowhere to leave or find a record. */
+ * panic before that uses the identity map. NULL, so there is nowhere to leave
+ * or find a record, when that mapping failed or the loader could not claim the
+ * page: an unclaimed page may be firmware's, and writing it would corrupt it. */
 static volatile struct panic_evidence *s_ev_mapped;
+
+int panic_evidence_page_owned(uint64_t caps)
+{
+    return (caps & (uint64_t)BOOT_CAP_PANIC_PAGE) != 0;
+}
 
 static volatile struct panic_evidence *ev_live_page(void)
 {
     volatile struct panic_evidence *ev = __atomic_load_n(&s_ev_mapped, __ATOMIC_ACQUIRE);
 
-    if (!ev && vmm_identity_live())
+    if (!ev && vmm_identity_live() && panic_evidence_page_owned(g_boot_info.caps_present))
         ev = (volatile struct panic_evidence *)(uintptr_t)PANIC_EVIDENCE_ADDR;
     return ev;
 }
 
 void panic_evidence_map(void)
 {
-    void *va = vmm_phys_view_rw(PANIC_EVIDENCE_ADDR, 4096);
+    void *va;
 
+    if (!panic_evidence_page_owned(g_boot_info.caps_present)) {
+        klog(LOG_WARN, "panic", "Crash record page %p is not ours -- a crash this boot leaves no record",
+             (uint64_t)PANIC_EVIDENCE_ADDR);
+        return;
+    }
+    va = vmm_phys_view_rw(PANIC_EVIDENCE_ADDR, 4096);
     if (!va)
         klog(LOG_ERROR, "panic", "Crash record page %p not mapped -- a crash this boot leaves no record",
              (uint64_t)PANIC_EVIDENCE_ADDR);

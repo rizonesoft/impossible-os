@@ -146,6 +146,9 @@ void fb_vram_map(void);
  * nothing maps the whole visible surface. */
 volatile uint32_t *fb_vram_view(void);
 
+/* 1 when video memory holds two pages of a `surface_bytes` surface (page flip). */
+int fb_flip_fits(uint16_t vbe_id, uint16_t units_64k, uint64_t surface_bytes);
+
 /* Pure: 1 when [phys, phys + size) is inside the boot identity window, 0
  * otherwise, without wrapping on a high base. */
 int fb_identity_reachable(uint64_t phys, uint64_t size);

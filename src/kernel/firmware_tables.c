@@ -502,10 +502,11 @@ static unsigned fw_desc_alias_class(const struct boot_mmap_entry *m, uint64_t ca
 /* The readable prefix of [addr, addr + max_len): the longest run that both
  * lies in CONTIGUOUS descriptors of a type that can host firmware data (a
  * table may continue into an adjacent descriptor with different attributes)
- * and that firmware_phys_view() can map: the part below the identity-map end,
- * or the leading run whose every descriptor the direct map aliases. Capped at
- * max_len; stops at a hole, at a descriptor of another type, and where the
- * view would refuse. */
+ * and that firmware_phys_view() can map: all of it, or before reclaim, when no
+ * mapping can be made yet, the part below the identity-map end or the leading
+ * run whose every descriptor the direct map aliases. Capped at max_len; stops
+ * at a hole, at a descriptor of another type, and where the view would
+ * refuse. */
 static uint64_t fw_mmap_prefix_in(const struct boot_mmap_entry *map, uint32_t n,
                                   uint64_t caps, uint64_t addr, uint64_t max_len,
                                   int pre_reclaim)
@@ -540,6 +541,9 @@ static uint64_t fw_mmap_prefix_in(const struct boot_mmap_entry *map, uint32_t n,
         }
         total += take;
     }
+    /* The kernel's own page tables map any proven extent, once it has some. */
+    if (!pre_reclaim)
+        return total;
     if (addr < MM_USER_LOW_IDENTITY_END)
         low = total < MM_USER_LOW_IDENTITY_END - addr ? total : MM_USER_LOW_IDENTITY_END - addr;
     return aliased > low ? aliased : low;
@@ -647,6 +651,23 @@ static int fw_alias_span_in(const struct boot_mmap_entry *map, uint32_t n,
     return any_ro ? FW_ALIAS_SPAN_RO : FW_ALIAS_SPAN_RW;
 }
 
+/* Every byte of [phys, phys + len) is in a descriptor that can host firmware
+ * data. */
+static int fw_extent_proven(const struct boot_mmap_entry *map, uint32_t n, uint64_t phys,
+                            uint64_t len)
+{
+    uint64_t end = phys + len;
+
+    while (phys < end) {
+        const struct boot_mmap_entry *m = fw_mmap_holding(map, n, phys);
+
+        if (!m || !fw_type_hosts_firmware(m->uefi_memory_type, 0))
+            return 0;
+        phys = m->base_addr + m->length;
+    }
+    return 1;
+}
+
 int firmware_phys_view_route_in(const struct boot_mmap_entry *map, uint32_t n,
                                 uint64_t caps, uint64_t phys, uint64_t len,
                                 int pre_reclaim)
@@ -658,7 +679,10 @@ int firmware_phys_view_route_in(const struct boot_mmap_entry *map, uint32_t n,
     span = fw_alias_span_in(map, n, caps, phys, len, pre_reclaim);
     if (span == FW_ALIAS_SPAN_RW || span == FW_ALIAS_SPAN_RO)
         return FW_VIEW_ALIAS;
-    return phys + len <= MM_USER_LOW_IDENTITY_END ? FW_VIEW_LOW : FW_VIEW_REFUSED;
+    if (phys + len <= MM_USER_LOW_IDENTITY_END)
+        return FW_VIEW_LOW;
+    /* Before reclaim there are no page tables of ours to map it in. */
+    return !pre_reclaim && fw_extent_proven(map, n, phys, len) ? FW_VIEW_MAPPED : FW_VIEW_REFUSED;
 }
 
 static uint32_t fw_boot_mmap_count(void)
@@ -692,6 +716,8 @@ static const void *fw_view(uint64_t phys, uint64_t len, int pre_reclaim)
                                         pre_reclaim)) {
     case FW_VIEW_LOW:
         return vmm_identity_live() ? (const void *)(uintptr_t)phys : vmm_phys_view_ro(phys, len);
+    case FW_VIEW_MAPPED:
+        return vmm_phys_view_ro(phys, len);
     case FW_VIEW_ALIAS:
         return (const void *)mm_phys_to_hhdm(phys);
     default:

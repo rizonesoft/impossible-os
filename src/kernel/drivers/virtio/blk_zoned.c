@@ -615,7 +615,7 @@ void zone_init(void)
      *   offset 0x4C: uint32_t max_open_zones
      *   offset 0x50: uint32_t max_active_zones
      *   offset 0x54: uint32_t zone_sectors */
-    if (blk_dev.device_cfg) {
+    if (blk_dev.device_cfg && blk_dev.device_len >= 0x58u) {
         zcfg.model = mmio_read8(
             (volatile uint8_t *)(blk_dev.device_cfg + 0x48));
         zcfg.max_open_zones = mmio_read32(

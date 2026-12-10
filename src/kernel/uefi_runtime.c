@@ -1747,7 +1747,7 @@ void uefi_runtime_build_root(void)
         if (r->type != UEFI_MMAP_RUNTIME_CODE)
             flags |= VMM_FLAG_NX;
         if (!(r->attribute & MM_EFI_MEMORY_WB))
-            flags |= VMM_FLAG_NOCACHE;
+            flags |= VMM_FLAG_NOCACHE | VMM_FLAG_WRITETHROUGH;    /* strong uncached, as devices need */
         if (vmm_fw_root_map(root, r->phys_addr, r->num_pages, flags) != 0) {
             vmm_fw_root_destroy(root);
             root = 0;
@@ -1858,6 +1858,35 @@ int uefi_mat_range_owned(const struct boot_rt_mem_entry *rt, uint32_t rn,
     return in_rt && in_map;
 }
 
+/* What a MAT class changes in the firmware root's leaves: 1 and the bits to
+ * set and clear, or 0 for nothing. */
+int uefi_mat_leaf_change(uint32_t cls, uint64_t *set, uint64_t *clear)
+{
+    *set = *clear = 0;
+    switch (cls) {
+    case MAT_CLASS_DATA:   *set = VMM_FLAG_NX; return 1;
+    case MAT_CLASS_RODATA: *set = VMM_FLAG_NX; *clear = VMM_FLAG_WRITABLE; return 1;
+    case MAT_CLASS_CODE:   *clear = VMM_FLAG_WRITABLE; return 1;
+    case MAT_CLASS_GUARD:  *clear = VMM_FLAG_PRESENT; return 1;
+    default:               return 0;
+    }
+}
+
+/* Whether a MAT entry's span is wholly runtime memory its class may restrict:
+ * data classes on runtime data, code on runtime code, a guard on either. */
+int uefi_mat_entry_owned(const mat_entry_t *e)
+{
+    uint64_t bytes = (uint64_t)e->num_pages * 4096u;
+
+    if (e->cls != MAT_CLASS_CODE &&
+        uefi_mat_range_owned(g_boot_info.rt_mmap, g_boot_info.rt_mmap_count, g_boot_info.mmap,
+                             g_boot_info.mmap_count, e->phys_addr, bytes, UEFI_MMAP_RUNTIME_DATA))
+        return 1;
+    return (e->cls == MAT_CLASS_CODE || e->cls == MAT_CLASS_GUARD) &&
+           uefi_mat_range_owned(g_boot_info.rt_mmap, g_boot_info.rt_mmap_count, g_boot_info.mmap,
+                                g_boot_info.mmap_count, e->phys_addr, bytes, UEFI_MMAP_RUNTIME_CODE);
+}
+
 void uefi_runtime_enforce_wx(void)
 {
     uint32_t n, i;
@@ -1886,7 +1915,7 @@ void uefi_runtime_enforce_wx(void)
 
     for (i = 0; i < n; i++) {
         mat_entry_t e;
-        uint64_t bytes;
+        uint64_t bytes, set, clear;
         int rc;
         if (mat_get_entry(i, &e) == 0) { failed++; continue; }  /* 1 = success */
         bytes = (uint64_t)e.num_pages * 4096u;
@@ -1896,32 +1925,20 @@ void uefi_runtime_enforce_wx(void)
          * runtime map or the normalized map. A malformed MAT entry must not
          * drive NX onto a validated service entry point, or RO onto a device
          * page or kernel memory. */
-        if ((e.cls == MAT_CLASS_DATA || e.cls == MAT_CLASS_RODATA || e.cls == MAT_CLASS_CODE) &&
-            !uefi_mat_range_owned(g_boot_info.rt_mmap, g_boot_info.rt_mmap_count,
-                                  g_boot_info.mmap, g_boot_info.mmap_count, e.phys_addr, bytes,
-                                  e.cls == MAT_CLASS_CODE ? UEFI_MMAP_RUNTIME_CODE
-                                                          : UEFI_MMAP_RUNTIME_DATA)) {
+        if (e.cls == MAT_CLASS_WX_VIOLATION) {
+            wxviol++;                 /* firmware W+X: cannot fix without breaking it */
+            continue;
+        }
+        if (!uefi_mat_leaf_change((uint32_t)e.cls, &set, &clear)) {
+            skipped++;
+            continue;
+        }
+        if (!uefi_mat_entry_owned(&e)) {
             nonrt++;
             continue;
         }
-        switch (e.cls) {
-        case MAT_CLASS_DATA:
-        case MAT_CLASS_RODATA:
-            rc = vmm_fw_root_restrict(s_rt_root, e.phys_addr, bytes, VMM_FLAG_NX, 0);
-            if (rc == 0) enforced++; else failed++;
-            break;
-        case MAT_CLASS_CODE:
-            rc = vmm_fw_root_restrict(s_rt_root, e.phys_addr, bytes, 0, VMM_FLAG_WRITABLE);
-            if (rc == 0) enforced++; else failed++;
-            break;
-        case MAT_CLASS_WX_VIOLATION:
-            wxviol++;                 /* firmware W+X: cannot fix without breaking it */
-            break;
-        case MAT_CLASS_GUARD:
-        default:
-            skipped++;                /* not-present / unknown: nothing to enforce */
-            break;
-        }
+        rc = vmm_fw_root_restrict(s_rt_root, e.phys_addr, bytes, set, clear);
+        if (rc == 0) enforced++; else failed++;
     }
 
     if (failed == 0 && wxviol == 0 && nonrt == 0) {

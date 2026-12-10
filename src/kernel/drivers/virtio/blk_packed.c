@@ -159,6 +159,13 @@ int packed_vq_init(struct virtio_pci_dev *pdev, uint16_t queue_idx)
     pvq.notify_off = mmio_read16(
         (volatile uint16_t *)(pdev->common_cfg + VIRTIO_COMMON_Q_NOTIFY_OFF));
 
+    if (!virtio_notify_reg(pdev, pvq.notify_off, 2)) {
+        klog(LOG_WARN, "virtio", "PackedVQ: its notify register is outside the notify block");
+        pvq.dev = (struct virtio_pci_dev *)0;
+        pmm_free_contiguous(phys, total_pages);
+        return -1;
+    }
+
     /* Enable the queue */
     mmio_write16(
         (volatile uint16_t *)(pdev->common_cfg + VIRTIO_COMMON_Q_ENABLE), 1);
@@ -298,11 +305,11 @@ void packed_vq_kick(void)
 {
     volatile uint16_t *notify_addr;
 
-    if (!pvq.dev || !pvq.dev->notify_base)
+    if (!pvq.dev)
         return;
-
-    notify_addr = (volatile uint16_t *)
-        (pvq.dev->notify_base + pvq.notify_off * pvq.dev->notify_off_multiplier);
+    notify_addr = (volatile uint16_t *)virtio_notify_reg(pvq.dev, pvq.notify_off, 2);
+    if (!notify_addr)
+        return;
     *notify_addr = pvq.queue_idx;
 }
 

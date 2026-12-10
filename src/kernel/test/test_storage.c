@@ -13,6 +13,8 @@
 #include "kernel/mm/kimage.h"   /* MM_DMA_INVALID */
 #include "kernel/drivers/ahci_internal.h"  /* NCQ completion helpers under test */
 #include "kernel/drivers/virtio_blk.h"
+#include "kernel/drivers/virtio/virtio.h"
+#include "libc/string.h"
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/memmap.h"
@@ -844,8 +846,53 @@ static void test_ahci_prdt_splits_at_4mib(void)
     pmm_free_contiguous(run, frames);
 }
 
+/* The register blocks a VirtIO function names are its own claim: a looping
+ * capability list ends, and a block is used only where its BAR holds all of it. */
+static void test_virtio_untrusted_layout(void)
+{
+    uint8_t cfg[256];
+    uint32_t steps = 0, seen = 0;
+    uint8_t at = 0;
+    struct virtio_pci_dev dev;
+
+    memset(cfg, 0, sizeof(cfg));
+    cfg[0x06] = 0x10;               /* status: there is a list */
+    cfg[0x34] = 0x40;
+    cfg[0x41] = 0x50;
+    cfg[0x51] = 0x40;               /* and it loops */
+    while (seen < 1000u && (at = virtio_test_cap_next(cfg, at, &steps)) != 0)
+        seen++;
+    TEST_ASSERT_EQ(seen, 48u, "a looping list ends");
+    cfg[0x51] = 0x20;
+    steps = 0;
+    TEST_ASSERT_EQ(virtio_test_cap_next(cfg, 0x50, &steps), 0, "so does one that points into the header");
+    cfg[0x06] = 0;
+    TEST_ASSERT_EQ(virtio_test_cap_next(cfg, 0, &steps), 0, "no list bit, no list");
+
+    TEST_ASSERT_EQ(virtio_test_bar_size(0xFFFFC00Cu, 0xFFFFFFFFu), 0x4000ULL, "a 16 KiB BAR");
+    TEST_ASSERT_EQ(virtio_test_bar_size(0xFF800000u, 0xFFFFFFFFu), 0x800000ULL, "an 8 MiB BAR keeps its size");
+    TEST_ASSERT_EQ(virtio_test_bar_size(0x0000000Cu, 0xFFFFFFFCu), 0x400000000ULL, "a 16 GiB BAR");
+    TEST_ASSERT_EQ(virtio_test_bar_size(0, 0xFFFFFFFFu), 0ULL, "a BAR that is not there");
+
+    TEST_ASSERT_EQ(virtio_test_bar_holds(0x4000, 0x3FF0, 16), 1, "a block ending with its BAR");
+    TEST_ASSERT_EQ(virtio_test_bar_holds(0x4000, 0x3FF0, 17), 0, "one byte more is outside");
+    TEST_ASSERT_EQ(virtio_test_bar_holds(0x4000, 0x4000, 1), 0, "a block after its BAR");
+    TEST_ASSERT_EQ(virtio_test_bar_holds(0x4000, 0, 0), 0, "an empty block");
+
+    memset(&dev, 0, sizeof(dev));
+    dev.notify_base = (volatile uint8_t *)cfg;
+    dev.notify_len = 8;
+    dev.notify_off_multiplier = 4;
+    TEST_ASSERT(virtio_notify_reg(&dev, 1, 4) == dev.notify_base + 4, "queue 1 rings at offset 4");
+    TEST_ASSERT(virtio_notify_reg(&dev, 2, 2) == (volatile uint8_t *)0, "queue 2 would ring outside");
+    dev.notify_off_multiplier = 0xFFFFFFFFu;
+    TEST_ASSERT(virtio_notify_reg(&dev, 0xFFFFu, 2) == (volatile uint8_t *)0, "so would a huge multiplier");
+}
+
 void test_register_storage(void)
 {
+    test_suite_register_cat("Storage: VirtIO layout is checked", test_virtio_untrusted_layout,
+                            TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: AHCI PRDs split at 4 MiB",
                             test_ahci_prdt_splits_at_4mib, TEST_CAT_STORAGE);
     test_suite_register_cat("Storage: registries grow past 1024 entries",

@@ -161,6 +161,14 @@ struct pvirtq_event_suppress {
 } __attribute__((packed));
 
 /* ---- VirtIO PCI modern device state ---- */
+
+#define VIRTIO_PCI_BARS 6u
+
+struct virtio_bar {
+    uint64_t base;
+    uint64_t size;                  /* 0 = not probed, or not usable */
+};
+
 /* Holds MMIO base addresses for each config region */
 struct virtio_pci_dev {
     volatile uint8_t *common_cfg;   /* Mapped common config region */
@@ -168,7 +176,15 @@ struct virtio_pci_dev {
     volatile uint8_t *isr_cfg;      /* Mapped ISR region */
     volatile uint8_t *device_cfg;   /* Mapped device-specific config */
     uint32_t notify_off_multiplier; /* Bytes per queue notification offset */
+    uint32_t common_len;            /* Bytes mapped at each block */
+    uint32_t notify_len;
+    uint32_t device_len;
+    struct virtio_bar bars[VIRTIO_PCI_BARS];
 };
+
+/* The fewest device-configuration bytes worth mapping: a block device's
+ * capacity field. */
+#define VIRTIO_DEVICE_CFG_MIN 8u
 
 /* Complete virtqueue state */
 struct virtqueue {
@@ -192,6 +208,17 @@ struct virtqueue {
  * pci_bus/dev/func identify the device. Returns 0 on success. */
 int virtio_pci_init(struct virtio_pci_dev *dev,
                     uint8_t bus, uint8_t pci_dev, uint8_t func);
+
+/* The `width`-byte notify register of a queue whose device-reported offset is
+ * notify_off, or NULL when it lies outside the notify block. */
+volatile uint8_t *virtio_notify_reg(const struct virtio_pci_dev *dev, uint16_t notify_off,
+                                    uint32_t width);
+
+#ifdef KERNEL_TESTS
+uint8_t virtio_test_cap_next(const uint8_t *cfg, uint8_t at, uint32_t *steps);
+uint64_t virtio_test_bar_size(uint32_t lo, uint32_t hi);
+int virtio_test_bar_holds(uint64_t size, uint64_t offset, uint64_t len);
+#endif
 
 /* Initialize a virtqueue for a given device and queue index.
  * Returns 0 on success, -1 on failure. */

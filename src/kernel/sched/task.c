@@ -17,6 +17,7 @@
 #include "kernel/smp.h"
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/mm/user_vm.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/mm/memmap.h"
 #include "kernel/mm/tlb.h"
@@ -3025,6 +3026,8 @@ int task_fork(struct interrupt_frame *frame)
                                               img_mod.size_of_image);
             if (grant_rc == 0)
                 grant_rc = fork_image_map(image_frames, user_cr3, USER_ELF_BASE, USER_IMAGE_PAGES);
+            if (grant_rc == 0 && user_vm_fork(tasks[parent_pid_val].cr3, user_cr3) != USER_VM_OK)
+                grant_rc = -1;
             if (grant_rc != 0 ||
                 (tasks[current_task].cr3 &&
                  pe_inherit_cr3(tasks[current_task].cr3, user_cr3) != 0)) {
@@ -4139,6 +4142,7 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
          * before granting only the replacement image (non-PE exec gets an empty
          * grant set, while the parent's CR3 keeps its own grants intact). */
         extern int task_exec_commit_cr3_grants(uintptr_t cr3, uint64_t entry);
+        user_vm_release_all(tasks[pid].cr3);    /* the old image's private memory */
         int grant_rc = task_exec_commit_cr3_grants(tasks[pid].cr3, entry);
         /* Same stack-User-bit guarantee as the launcher branch below:
          * fork+exec of a non-ELF image (PE32+/EIF, module size smaller

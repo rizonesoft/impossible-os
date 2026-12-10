@@ -15,6 +15,7 @@
 
 #include "kernel/types.h"
 #include "kernel/boot_info.h"
+#include "kernel/uefi_config.h"   /* mat_entry_t */
 
 /* UEFI calling convention -- Microsoft x64 ABI (rcx, rdx, r8, r9) */
 #define UEFI_EFIAPI __attribute__((ms_abi))
@@ -60,6 +61,13 @@ boot_result_t uefi_runtime_init(void);
  * single-threaded, before SMP AP bring-up; no-op + degraded log if SMP is up or
  * the MAT is absent. */
 void uefi_runtime_enforce_wx(void);
+
+/* What a MAT class changes in the firmware root's leaves: 1 and the bits to
+ * set and clear, or 0 for nothing. */
+int uefi_mat_leaf_change(uint32_t cls, uint64_t *set, uint64_t *clear);
+
+/* Whether a MAT entry's whole span is runtime memory its class may restrict. */
+int uefi_mat_entry_owned(const mat_entry_t *e);
 /* Build the page table firmware is called on, at the end of Phase 0 before the
  * identity map is retired; its physical address, or 0 when there is none. */
 void uefi_runtime_build_root(void);

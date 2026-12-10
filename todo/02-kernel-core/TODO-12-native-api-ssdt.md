@@ -516,7 +516,7 @@ Virtual memory management entry points -- covers the full NT virtual memory API 
 - [x] `NtFlushVirtualMemory(0x0056)`: no-op STATUS_SUCCESS (no backing store yet)
 - [x] `NtReadVirtualMemory(0x0057)`: identity-mapped memcpy from source address; cross-process via CR3 deferred
 - [x] `NtWriteVirtualMemory(0x0058)`: identity-mapped memcpy to target address
-- [x] Checked page-range guard `nt_vm_check_range()` on Alloc/Free/Protect (rejects zero/near-max RegionSize and base+size wrap; MEM_RELEASE size==0 rejects instead of silently leaking)
+- [x] Checked page-range guard `nt_vm_pages()` on Alloc/Free/Protect (rejects zero and wrapping sizes; MEM_RELEASE with size 0 frees the whole allocation)
 - [/] `NtAllocateUserPhysicalPages(0x0059)`: AWE stub STATUS_NOT_IMPLEMENTED -> XREF: 03-memory-concurrency/TODO-05-advanced-virtual-memory.md §11 (item: "NtAllocateUserPhysicalPages(0x0059)" at line 242)
 - [/] `NtFreeUserPhysicalPages(0x005A)`: AWE stub -> XREF: 03-memory-concurrency/TODO-05-advanced-virtual-memory.md §11 (item: "NtFreeUserPhysicalPages(0x005A)" at line 243)
 - [/] `NtMapUserPhysicalPages(0x005B)`: AWE stub -> XREF: 03-memory-concurrency/TODO-05-advanced-virtual-memory.md §11 (item: "NtMapUserPhysicalPages(0x005B)" at line 244)
@@ -534,10 +534,7 @@ Virtual memory management entry points -- covers the full NT virtual memory API 
 > - **How it runs:** all 12 handlers dispatch through the SSDT; alloc uses PMM contiguous + VMM mapping, protect re-maps with new flags, read/write are identity-mapped memcpy (cross-process via CR3 deferred).
 > - **Downstream effects:** the 9 core VM syscalls back user-mode VirtualAlloc/VirtualProtect/VirtualFree; AWE deferral filed with a concrete owner.
 > - **Scope boundary:** AWE (0x0059-0x005B, physical page windows) owned by 03-memory-concurrency/TODO-05-advanced-virtual-memory §11; cross-process read/write via CR3 + per-process isolation owned by the Win32 PE loader work.
-> **Deferred:** [Critical] `NtProtectVirtualMemory` reports success but does not enforce protection -- base==0 pages are identity-mapped huge pages so vmm_get_physical is non-zero and the remap is skipped; needs per-process 4KiB PTEs (reason: infra) -> XREF: 03-memory-concurrency/TODO-01-vmm-memory-protection.md §1 (item: "Wire `NtProtectVirtualMemory(handle, &base, &size, new_protect, &old_protect)`" at line 93)
-> **Deferred:** [Critical] `NtFreeVirtualMemory` MEM_RELEASE size==0 cannot free without per-region extent tracking; now returns STATUS_INVALID_PARAMETER instead of a silent leak-success (reason: infra) -> XREF: 03-memory-concurrency/TODO-01-vmm-memory-protection.md §3 (item: "Wire `NtFreeVirtualMemory(handle, &base, &size, MEM_RELEASE)`" at line 131)
-> **Deferred:** [H] `NtAllocateVirtualMemory` MEM_COMMIT has no partial-alloc rollback (needs a PMM free-contiguous helper) (reason: infra) -> XREF: 03-memory-concurrency/TODO-01-vmm-memory-protection.md §3 (item: "Wire `NtAllocateVirtualMemory(handle, &base, zero_bits, &size, type, protect)`" at line 130)
-> **Deferred:** [H] VM handlers mutate PMM bitmap + VMM page tables with no address-space lock or TLB shootdown (single-thread-assumed) (reason: infra) -> XREF: 03-memory-concurrency/TODO-01-vmm-memory-protection.md §3 (item: "Per-process PML4 spinlock" at line 134)
+> - **Since 2026-12-10:** the memory calls run on `src/kernel/mm/user_vm.c`: private pages, enforced protection, whole-allocation release, rollback, locking and TLB shootdown, so the four deferrals recorded here are closed.
 
 ---
 

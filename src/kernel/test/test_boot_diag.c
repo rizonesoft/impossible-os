@@ -536,6 +536,10 @@ static void __attribute__((minsize)) test_panic_evidence_epoch(void)
      * on 1 -- which collides when the restored epoch IS 1, and a consume keyed
      * by that value would erase the newly published record instead of the old
      * one it was aiming at. */
+    /* A page the loader could not claim is nobody's to write. */
+    TEST_ASSERT_EQ(panic_evidence_page_owned((uint64_t)BOOT_CAP_MASK_KNOWN & ~(uint64_t)BOOT_CAP_PANIC_PAGE), 0,
+                   "an unclaimed crash page is left alone");
+    TEST_ASSERT_EQ(panic_evidence_page_owned((uint64_t)BOOT_CAP_PANIC_PAGE), 1, "a claimed one is used");
     TEST_ASSERT_EQ(panic_evidence_next_epoch(0u, 0u), 1u, "first epoch of a clean boot is 1");
     TEST_ASSERT_EQ(panic_evidence_next_epoch(7u, 3u), 8u, "epoch advances past the standing record");
     TEST_ASSERT_EQ(panic_evidence_next_epoch(3u, 9u), 10u, "epoch advances past the restored record");

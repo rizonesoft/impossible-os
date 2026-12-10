@@ -352,6 +352,27 @@ int virtio_blk_init(void)
         return BOOT_PROBE_FAILED;
     }
 
+    /* Every negotiated feature's fields must lie in the device's own
+     * configuration block, so no read below leaves it. */
+    {
+        uint32_t need = VIRTIO_DEVICE_CFG_MIN;
+
+        if (has_size_max)     need = VIRTIO_BLK_CFG_SIZE_MAX + 4u;
+        if (has_seg_max)      need = VIRTIO_BLK_CFG_SEG_MAX + 4u;
+        if (has_blk_size)     need = VIRTIO_BLK_CFG_BLK_SIZE + 4u;
+        if (has_topology)     need = VIRTIO_BLK_CFG_OPT_IO_SIZE + 4u;
+        if (has_config_wce)   need = VIRTIO_BLK_CFG_WRITEBACK + 1u;
+        if (has_mq)           need = VIRTIO_BLK_CFG_NUM_QUEUES + 2u;
+        if (has_discard)      need = VIRTIO_BLK_CFG_DISCARD_ALIGN + 4u;
+        if (has_write_zeroes) need = VIRTIO_BLK_CFG_WZ_MAY_UNMAP + 1u;
+        if (blk_dev.device_len < need) {
+            klog(LOG_ERROR, "virtio", "virtio-blk: configuration block too short (%u bytes, need %u)",
+                 (uint64_t)blk_dev.device_len, (uint64_t)need);
+            virtio_set_status(&blk_dev, VIRTIO_STATUS_FAILED);
+            return BOOT_PROBE_FAILED;
+        }
+    }
+
     /* Step 6: Read num_queues and set up virtqueue(s) */
     num_queues = 1;  /* Default: single queue */
     if (has_mq && blk_dev.device_cfg) {
@@ -371,7 +392,9 @@ int virtio_blk_init(void)
     {
         int qi;
         for (qi = 0; qi < (int)num_queues; qi++) {
-            if (virtq_init(&blk_vqs[qi], &blk_dev, (uint16_t)qi) != 0) {
+            if (virtq_init(&blk_vqs[qi], &blk_dev, (uint16_t)qi) != 0 ||
+                (has_notify_data &&
+                 !virtio_notify_reg(&blk_dev, blk_vqs[qi].notify_off, 4))) {
                 klog(LOG_DEBUG, "virtio",
                        "Failed to init request queue %u", (uint64_t)qi);
                 virtio_set_status(&blk_dev, VIRTIO_STATUS_FAILED);

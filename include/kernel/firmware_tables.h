@@ -207,14 +207,19 @@ int firmware_table_mmap_contains_pre_reclaim(uintptr_t addr, uint64_t len);
  *   - any other extent wholly below 4 GiB reads through the identity map while
  *     Phase 0 still has it, and afterwards through a read-only mapping made on
  *     the first request and kept (vmm_phys_view_ro);
+ *   - an extent reaching above 4 GiB that the boot memory map proves is
+ *     firmware memory (the firmware_table_mmap_contains() types, with no hole)
+ *     reads through a mapping made the same way;
  *   - firmware_phys_view_pre_reclaim() also accepts BootServices and Loader
  *     memory above 4 GiB, which the direct map holds as usable RAM, for the
- *     Phase 0 readers that run before pmm_init() reclaims it.
+ *     Phase 0 readers that run before pmm_init() reclaims it; it cannot map
+ *     anything, so for it the extent above is refused.
  * Anything else is NULL: "this table cannot be read", never a pointer to fault
  * on. A zero-length, wrapping or over-cap (16 MiB) extent is refused. */
 #define FW_VIEW_REFUSED   0
 #define FW_VIEW_LOW       1
 #define FW_VIEW_ALIAS     2
+#define FW_VIEW_MAPPED    3
 #define FW_VIEW_MAX_BYTES (16u * 1024u * 1024u)
 
 /* How a span's pages are aliased in the direct map (firmware_phys_alias_span). */
@@ -241,9 +246,9 @@ int firmware_phys_alias_span(uint64_t phys, uint64_t len);
 /* How many bytes of [addr, addr + max_len) can be read: the run of contiguous
  * descriptors from the one holding addr whose types can host firmware data
  * (the firmware_table_mmap_contains() set; pre_reclaim adds BootServices and
- * Loader as its _pre_reclaim variant does), shortened to what
- * firmware_phys_view() maps: the part below the identity-map end, or the
- * leading run of direct-map-aliased descriptors. 0 when addr is in no accepted
+ * Loader as its _pre_reclaim variant does and, as nothing can be mapped then,
+ * shortens the run to the part below the identity-map end or the leading run
+ * of direct-map-aliased descriptors). 0 when addr is in no accepted
  * descriptor. For a table whose length is an upper bound (the SMBIOS 3
  * structure table), this is the part that can be read, and a view of exactly
  * this many bytes succeeds. */

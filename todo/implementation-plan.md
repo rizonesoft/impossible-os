@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1046 of 2919 sections complete (35%).** 121 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1045 of 2919 sections complete (35%).** 122 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -444,7 +444,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                                               | none       |    16 |
+| [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                                               | none       |    25 |
 | [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |     9 |
 | [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile                                    | none       |    15 |
 | [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                                         | none       |     3 |
@@ -1162,7 +1162,7 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [x]  | `D02 T12 §5`  | Nt/Zw Naming and Existing Syscall Migration                                                       | none       |    19 |
 | [ ]  | `D02 T12 §7`  | NtCreateProcess / NtCreateThread / Process-Thread Lifecycle                                       | none       |    39 |
 | [x]  | `D02 T12 §8`  | Synchronisation Objects + NtWaitForMultipleObjects                                                | none       |    31 |
-| [x]  | `D02 T12 §9`  | Virtual Memory (Alloc, Free, Protect, Lock, Cross-Process)                                        | none       |    17 |
+| [/]  | `D02 T12 §9`  | Virtual Memory (Alloc, Free, Protect, Lock, Cross-Process)                                        | none       |    17 |
 | [ ]  | `D02 T12 §10` | NtQuerySystemInformation / NtQueryInformationProcess                                              | none       |    15 |
 | [x]  | `D02 T12 §11` | Extended Error Information (IOSB + LastError)                                                     | none       |     6 |
 | [x]  | `D02 T12 §12` | ZwXxx Kernel-Mode Alias Layer                                                                     | none       |     8 |

@@ -134,6 +134,8 @@ uint32_t RtlNtStatusToDosError(NTSTATUS status);
 
 #define STATUS_CONFLICTING_ADDRESSES        ((NTSTATUS)0xC0000018)  /* VA range overlap */
 #define STATUS_ALREADY_COMMITTED            ((NTSTATUS)0xC0000021)  /* double-commit VA region */
+#define STATUS_NOT_COMMITTED                ((NTSTATUS)0xC000002D)  /* page has no backing */
+#define STATUS_PARTIAL_COPY                 ((NTSTATUS)0x8000000D)  /* copy stopped part way */
 #define STATUS_INVALID_PAGE_PROTECTION      ((NTSTATUS)0xC0000045)  /* bad PAGE_* flags */
 #define STATUS_SECTION_NOT_EXTENDED         ((NTSTATUS)0xC0000087)  /* section extend failed */
 #define STATUS_MEMORY_NOT_ALLOCATED         ((NTSTATUS)0xC00000A0)  /* free on non-allocated VA */

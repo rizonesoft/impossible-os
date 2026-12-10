@@ -407,6 +407,9 @@ _Static_assert(__builtin_offsetof(struct boot_loader_identity, build_label) == 2
 /* Bit 12: the loader claimed the AP trampoline page (0x8000) with
  * AllocateAddress and kept it in the HHDM (higher-half startup). */
 #define BOOT_CAP_AP_ENVELOPE          (1ull << 12)
+/* Bit 13: the loader claimed the crash-record page (PANIC_EVIDENCE_PHYS_ADDR)
+ * with AllocateAddress. Without it the page may be firmware's. */
+#define BOOT_CAP_PANIC_PAGE           (1ull << 13)
 
 /* Boot-path provenance enums and flag bits (v8). Mirror of the
  * enum boot_path_type / boot_reason_code / BOOT_SOURCE_FLAG_* block in

@@ -51,6 +51,12 @@
 #define SECTION_VIEW_BASE   0x10000000UL   /* 256 MiB */
 #define SECTION_VIEW_LIMIT  0x20000000UL   /* 512 MiB -- 256 MiB range */
 
+/* NtAllocateVirtualMemory's range (user_vm.h): private pages of one process,
+ * mapped in its own root only. Inside the first GiB, whose page directory is
+ * each root's own, so nothing here is ever reachable from another root. */
+#define USER_VM_BASE   0x20000000UL   /* 512 MiB */
+#define USER_VM_LIMIT  0x40000000UL   /* 1 GiB */
+
 /* Compile-time sanity checks */
 _Static_assert(USER_ELF_BASE == 0x800000, "USER_ELF_BASE must be 0x800000");
 _Static_assert(USER_ELF_SIZE == 0x100000, "USER_ELF_SIZE must be 1 MiB");
@@ -84,6 +90,11 @@ _Static_assert(MM_KERNEL_PHYS_BASE >= USER_PT_WINDOW_END,
 _Static_assert(SECTION_VIEW_BASE >= MM_USER_BASE &&
                SECTION_VIEW_LIMIT <= MM_USER_END,
     "Section-view range must lie inside the canonical user window (memmap.h)");
+_Static_assert(USER_VM_BASE >= SECTION_VIEW_LIMIT && USER_VM_BASE >= USER_PT_WINDOW_END &&
+               USER_VM_LIMIT <= MM_USER_END,
+    "Private allocations must lie in the user window, clear of the image and the section views");
+_Static_assert(USER_VM_LIMIT <= (1ULL << 30) && (USER_VM_BASE & 0x1FFFFF) == 0 && (USER_VM_LIMIT & 0x1FFFFF) == 0,
+    "Private allocations must lie in the first GiB (the root's own page directory), in whole 2 MiB steps");
 _Static_assert(USER_ELF_END <= SECTION_VIEW_BASE ||
                SECTION_VIEW_LIMIT <= USER_ELF_BASE,
     "User ELF range and section-view range must not overlap");

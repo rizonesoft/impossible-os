@@ -107,6 +107,7 @@ void kusd_init(void)
     if (ret != 0) {
         klog(LOG_ERROR, "kusd", "Failed to map KUSD at user VA 0x%X",
              (uint64_t)KUSD_USER_VA);
+        pmm_free_frame(phys);
         return;
     }
 

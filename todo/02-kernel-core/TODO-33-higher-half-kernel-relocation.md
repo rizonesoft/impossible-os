@@ -547,6 +547,33 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
   - P2, plan pass at `3523b2fcc`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:503`
   - Recommendation: Specify who supplies the display view before VMM and PAT are ready. Preserve the validated early display path until a successful handover, or establish the high mapping in the loader. Switch readers and writers together, including the refusal digest, and verify an early halt as well as desktop rendering.
   - Fixed: `fb_vram_view()` serves the loader's map until `fb_vram_map()` maps the surface high, readers and writers alike.
+- [x] NT allocations were shared by every process
+  - P1, round and performance passes at `2f29b427d`
+  - Fixed: private pages in the caller's own root (`src/kernel/mm/user_vm.c`), reserve and commit kept apart, all or nothing; `test_user_vm.c`. The fixed-base, race, prefix and reserve-only findings close with it.
+- [x] Crash evidence was written to a page the loader had not claimed
+  - P1, round and performance passes at `2f29b427d`
+  - Fixed: `BOOT_CAP_PANIC_PAGE` gates it; without it no record is read or kept.
+- [x] VPD kept the retired framebuffer address
+  - P1, round and performance passes at `2f29b427d`
+  - Fixed: after `fb_vram_map()` the view is the mapping or nothing, and VPD starts late on a surface above 4 GiB.
+- [x] VirtIO trusted the BAR layout and capability list
+  - P1, round and performance passes at `2f29b427d`
+  - Fixed: both are bounded and checked against the sized BAR; `test_virtio_untrusted_layout`.
+- [x] Runtime read-only and guard pages stayed writable
+  - P1, round and performance passes at `2f29b427d`
+  - Fixed: `uefi_mat_leaf_change()` enforces every class, runtime MMIO is strong uncached, and the test walks every page.
+- [x] Firmware tables above 4 GiB lost their fallback
+  - P2, round and performance passes at `2f29b427d`
+  - Fixed: a proven extent is mapped on demand (`FW_VIEW_MAPPED`).
+- [x] The physical-view table was full at 64
+  - P2, round and performance passes at `2f29b427d`
+  - Fixed: it grows by frames and takes its slot before it maps.
+- [x] Phase 0 mapped a second framebuffer page
+  - P2, round and performance passes at `2f29b427d`
+  - Fixed: only an adapter that flips maps it, when its memory holds it.
+- [x] Teardown test, KUSD frame leak, event-log lookups
+  - P3, round and performance passes at `2f29b427d`
+  - Fixed: fixed.
 
 ---
 

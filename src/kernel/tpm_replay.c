@@ -135,10 +135,11 @@ tpm_replay_status_t tpm_replay_pcr_from(const uint8_t *log, uint32_t log_size,
     return TPM_REPLAY_OK;
 }
 
-tpm_replay_status_t tpm_replay_pcr(uint16_t alg, uint32_t pcr_index,
-                                   uint8_t *out, uint32_t out_cap)
+/* tpm_replay_pcr() over a log the caller already looked up, so a bank's worth
+ * of registers finds it once. */
+static tpm_replay_status_t tpm_replay_pcr_log(const uint8_t *log, uint16_t alg, uint32_t pcr_index,
+                                              uint8_t *out, uint32_t out_cap)
 {
-    const uint8_t *log  = tpm_event_log_bytes();
     uint32_t log_size   = g_boot_info.tpm_event_log_size;
     uint32_t n          = tpm_event_count();
     const struct tpm_event *base = (n > 0u) ? tpm_event_get(0) : 0;
@@ -155,6 +156,12 @@ tpm_replay_status_t tpm_replay_pcr(uint16_t alg, uint32_t pcr_index,
         memset(out, 0, dl);
         return TPM_REPLAY_OK;
     }
+}
+
+tpm_replay_status_t tpm_replay_pcr(uint16_t alg, uint32_t pcr_index,
+                                   uint8_t *out, uint32_t out_cap)
+{
+    return tpm_replay_pcr_log(tpm_event_log_bytes(), alg, pcr_index, out, out_cap);
 }
 
 void tpm_replay_report_pcr(struct tpm_replay_report *r, uint32_t pcr_index, int matched)
@@ -209,6 +216,8 @@ tpm_replay_status_t tpm_replay_verify(uint16_t alg, struct tpm_replay_report *ou
         return TPM_REPLAY_OK;
     }
 
+    const uint8_t *log = tpm_event_log_bytes();
+
     for (i = 0; i < nmeasured; i++) {
         uint8_t hw[64], rp[64];
         uint32_t hwlen = 0;
@@ -220,7 +229,7 @@ tpm_replay_status_t tpm_replay_verify(uint16_t alg, struct tpm_replay_report *ou
             continue;
         }
         readable++;
-        if (tpm_replay_pcr(alg, measured[i], rp, sizeof(rp)) != TPM_REPLAY_OK) {
+        if (tpm_replay_pcr_log(log, alg, measured[i], rp, sizeof(rp)) != TPM_REPLAY_OK) {
             read_failure = 1;
             continue;
         }

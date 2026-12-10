@@ -20889,8 +20889,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
              * with OUT_OF_RESOURCES or INVALID_PARAMETER, neither of which
              * establishes an owner. All this boot knows is that the page is
              * unprotected. */
-            serial_early_print(" -- unprotected this boot; a prior crash"
-                               " record may be overwritten\n");
+            serial_early_print(" -- no crash record is read or kept"
+                               " this boot\n");
         }
     }
 
@@ -22606,6 +22606,12 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
             present  |= BOOT_CAP_AP_ENVELOPE;
         else
             degraded |= BOOT_CAP_AP_ENVELOPE;
+
+        /* Crash-record page claimed: without it the kernel leaves it alone. */
+        if (g_panic_page_attempted && !EFI_ERROR(g_panic_page_status))
+            present  |= BOOT_CAP_PANIC_PAGE;
+        else
+            degraded |= BOOT_CAP_PANIC_PAGE;
 
         g_boot_info_ptr->caps_required = 0ull;
         g_boot_info_ptr->caps_present  = present;

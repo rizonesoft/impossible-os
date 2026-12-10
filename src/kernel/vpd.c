@@ -881,8 +881,10 @@ void vpd_crash_banner(uint16_t last_postcode)
 
 void vpd_vram_moved(void)
 {
-    if (!s_fb)
+    if (!s_fb) {
+        vpd_init();    /* nothing mapped it until now: start here if it is wanted */
         return;
+    }
     s_fb = fb_vram_view();
     if (!s_fb) {
         s_active      = 0;

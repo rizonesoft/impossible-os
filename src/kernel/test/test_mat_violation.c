@@ -6,6 +6,8 @@
 #include "kernel/test/test.h"
 #include "kernel/types.h"
 #include "kernel/uefi_config.h"
+#include "kernel/uefi_runtime.h"
+#include "kernel/mm/vmm.h"
 
 /* Pure decode helper mirroring the on-the-fly decode in mat_init's
  * per-violation WARN path -- here in the test so a refactor that
@@ -77,6 +79,21 @@ static void test_mat_decode_guard_page(void)
                    "RP classifies as GUARD");
 }
 
+/* What enforcement does to the firmware root for each class. */
+static void test_mat_leaf_change(void)
+{
+    uint64_t set, clear;
+
+    TEST_ASSERT_EQ(uefi_mat_leaf_change(MAT_CLASS_RODATA, &set, &clear), 1, "constants are enforced");
+    TEST_ASSERT_EQ(set, (uint64_t)VMM_FLAG_NX, "never executed");
+    TEST_ASSERT_EQ(clear, (uint64_t)VMM_FLAG_WRITABLE, "and never written");
+    TEST_ASSERT_EQ(uefi_mat_leaf_change(MAT_CLASS_GUARD, &set, &clear), 1, "a guard page is enforced");
+    TEST_ASSERT_EQ(clear, (uint64_t)VMM_FLAG_PRESENT, "it is not there");
+    TEST_ASSERT_EQ(uefi_mat_leaf_change(MAT_CLASS_DATA, &set, &clear), 1, "data is enforced");
+    TEST_ASSERT_EQ(clear, 0ULL, "and stays writable");
+    TEST_ASSERT_EQ(uefi_mat_leaf_change(MAT_CLASS_WX_VIOLATION, &set, &clear), 0, "W+X is left alone");
+}
+
 static void test_mat_violation_log_cap_bound(void)
 {
     /* Cap is 8 -- enough for typical broken firmware (1-3 real
@@ -102,6 +119,7 @@ void test_register_mat_violation(void)
         test_mat_decode_rodata_section, TEST_CAT_BOOT);
     test_suite_register_cat("MAT: RP -> GUARD",
         test_mat_decode_guard_page, TEST_CAT_BOOT);
+    test_suite_register_cat("MAT: what each class changes", test_mat_leaf_change, TEST_CAT_BOOT);
     test_suite_register_cat("MAT: violation log cap is bounded",
         test_mat_violation_log_cap_bound, TEST_CAT_BOOT);
 }

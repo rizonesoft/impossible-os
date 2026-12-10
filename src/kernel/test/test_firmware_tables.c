@@ -796,11 +796,15 @@ static void test_fw_view_route(void)
     TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, G6 + 0x1F00, 0x200, 0),
                    FW_VIEW_ALIAS, "a table across adjacent aliased descriptors is one view");
     TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, 0, G6 + 0x100, 36, 0),
-                   FW_VIEW_REFUSED, "without BOOT_CAP_FW_ALIAS high memory is refused");
+                   FW_VIEW_MAPPED, "without BOOT_CAP_FW_ALIAS proven high memory is mapped");
     TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, G6 + 0x2F00, 0x200, 0),
-                   FW_VIEW_REFUSED, "a table running into RESERVED memory is refused");
+                   FW_VIEW_MAPPED, "a table running into RESERVED memory is mapped");
+    TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, G6 + 0x3F00, 0x200, 0),
+                   FW_VIEW_REFUSED, "a table running into a hole is refused");
+    TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, G6 + 0x3000, 36, 1),
+                   FW_VIEW_REFUSED, "nothing can be mapped before reclaim");
     TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, G6 + 0x10000, 36, 0),
-                   FW_VIEW_REFUSED, "an uncached ACPI descriptor has no alias");
+                   FW_VIEW_MAPPED, "an uncached ACPI descriptor has no alias and is mapped");
     TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, G6 + 0x20000, 36, 0),
                    FW_VIEW_REFUSED, "BootServices memory is refused after reclaim");
     TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, G6 + 0x20000, 36, 1),
@@ -810,7 +814,7 @@ static void test_fw_view_route(void)
     TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, TOP - 0x100, 0x100, 0),
                    FW_VIEW_ALIAS, "an extent ending at the direct-map top is aliased");
     TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, TOP - 0x100, 0x200, 0),
-                   FW_VIEW_REFUSED, "an extent crossing the direct-map top is refused");
+                   FW_VIEW_MAPPED, "an extent crossing the direct-map top is mapped");
     TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, 0, 36, 0),
                    FW_VIEW_REFUSED, "physical 0 is refused");
     TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, 0x1000, 0, 0),
@@ -885,14 +889,18 @@ static void test_fw_mmap_prefix(void)
                    "a bound inside an aliased descriptor is readable in full");
     TEST_ASSERT_EQ(PFX(0x100001000ull, 0x10000, FWT_CAPS, 0), 0x2000ull,
                    "an over-advertised bound stops at conventional RAM");
-    TEST_ASSERT_EQ(PFX(0x300000800ull, 0x10000, FWT_CAPS, 0), 0x800ull,
-                   "above 4 GiB the prefix stops before an unaliased neighbour");
+    TEST_ASSERT_EQ(PFX(0x300000800ull, 0x10000, FWT_CAPS, 0), 0x2800ull,
+                   "above 4 GiB the prefix runs on into an unaliased firmware neighbour");
+    TEST_ASSERT_EQ(PFX(0x300000800ull, 0x10000, FWT_CAPS, 1), 0x800ull,
+                   "and stops before it where nothing can be mapped yet");
     TEST_ASSERT_EQ(PFX(0x400000800ull, 0x10000, FWT_CAPS, 0), 0x1800ull,
                    "a table continues across two aliased neighbours");
-    TEST_ASSERT_EQ(PFX(0x300001800ull, 0x100, FWT_CAPS, 0), 0ull,
-                   "unaliased memory above 4 GiB has no readable prefix");
-    TEST_ASSERT_EQ(PFX(0x100001000ull, 0x1000, 0, 0), 0ull,
-                   "without the alias capability nothing above 4 GiB is readable");
+    TEST_ASSERT_EQ(PFX(0x300001800ull, 0x100, FWT_CAPS, 0), 0x100ull,
+                   "unaliased firmware memory above 4 GiB is readable");
+    TEST_ASSERT_EQ(PFX(0x100001000ull, 0x1000, 0, 0), 0x1000ull,
+                   "without the alias capability firmware memory is still readable");
+    TEST_ASSERT_EQ(PFX(0x100001000ull, 0x1000, 0, 1), 0ull,
+                   "but not before reclaim");
     TEST_ASSERT_EQ(PFX(0x600100ull, 0x100, FWT_CAPS, 0), 0x100ull,
                    "below 4 GiB the identity map reads unaliased firmware memory");
     TEST_ASSERT_EQ(PFX(0x100003000ull, 0x100, FWT_CAPS, 0), 0ull,
@@ -909,7 +917,7 @@ static void test_fw_mmap_prefix(void)
     struct boot_mmap_entry top[1];
     fwt_map_entry(&top[0], MM_HHDM_SIZE - 0x1000, 0x2000, UEFI_MMAP_ACPI_RECLAIM, FWT_WB);
     TEST_ASSERT_EQ(firmware_table_mmap_prefix_in_for_test(top, 1, FWT_CAPS, MM_HHDM_SIZE - 0x800,
-                                                          0x2000, 0),
+                                                          0x2000, 1),
                    0x800ull, "a table in the last aliased page keeps its mapped prefix");
     /* Whatever the prefix reports, the route accepts a view of exactly it. */
     TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 8, FWT_CAPS, 0x400000800ull, 0x1800, 0),

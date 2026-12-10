@@ -549,6 +549,9 @@ void panic_evidence_restore_early(void);
 /* Give the crash record page its own mapping, in Phase 0 before the identity
  * map is retired. */
 void panic_evidence_map(void);
+/* Whether the loader claimed the crash-record page: `caps` is boot_info's
+ * caps_present (BOOT_CAP_PANIC_PAGE). */
+int panic_evidence_page_owned(uint64_t caps);
 
 /* True if panic_evidence_restore_early() found a valid prior-crash record this
  * boot. The desktop reads this to surface an "unexpected shutdown" notice. */

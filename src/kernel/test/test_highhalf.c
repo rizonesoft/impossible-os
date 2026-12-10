@@ -32,6 +32,7 @@
 #include "kernel/mm/heap.h"
 #include "kernel/mm/boot_stack.h"
 #include "kernel/boot_info.h"
+#include "kernel/nt/kusd.h"
 #include "kernel/uefi_runtime.h"
 #include "kernel/sched/task.h"
 #include "kernel/rtl/unwind.h"
@@ -49,6 +50,11 @@
 
 extern char __text_start[];
 extern char __rodata_start[];
+
+/* Where the kernel root's own low mappings may lie: the process pages (TEB,
+ * PEB, environment, shared user data). */
+#define HH_PROCESS_PAGES_LO 0x7FFCB000ULL
+#define HH_PROCESS_PAGES_HI (KUSD_USER_VA + 0x1000ULL)
 
 /* Initialised, so it lands in .data rather than .bss. */
 static volatile uint64_t s_hh_data_word = 0x4849474848414c46ULL;
@@ -297,13 +303,23 @@ static void test_hh_boot_stack_runs_high(void)
 
 /* Nothing in the low 4 GiB of the kernel root maps a frame at its own address,
  * outside the 2 MiB window user images still load at: a physical address used
- * as a pointer faults. The root itself still holds low mappings (shared user
- * data, what a syscall test mapped), none of them at its frame's address. */
+ * as a pointer faults. The root itself still holds the process pages at the
+ * top of the low half (shared user data, PEB, TEB), none of them at its
+ * frame's address. */
+/* Whether a leaf of the kernel root below 4 GiB may be there: a ring-3 page,
+ * not at its own physical address, in a window that has an owner. */
+static int hh_low_leaf_ok(uint64_t va, uint64_t leaf)
+{
+    if (!(leaf & VMM_FLAG_USER) || (leaf & PTE_ADDR_MASK) == va)
+        return 0;
+    return va >= HH_PROCESS_PAGES_LO && va < HH_PROCESS_PAGES_HI;
+}
+
 static void test_hh_identity_map_gone(void)
 {
     const uint64_t *pml4 = (const uint64_t *)mm_phys_to_hhdm(vmm_get_kernel_cr3());
     const uint64_t *pdpt = (const uint64_t *)mm_phys_to_hhdm(pml4[0] & PTE_ADDR_MASK);
-    uint64_t huge = 0, same = 0, first = 0;
+    uint64_t huge = 0, stray = 0, first = 0;
 
     TEST_ASSERT_EQ(vmm_identity_live(), 0, "the identity map is retired");
     for (uint32_t g = 0; g < 4u; g++) {
@@ -325,17 +341,27 @@ static void test_hh_identity_map_gone(void)
             }
             const uint64_t *pt = (const uint64_t *)mm_phys_to_hhdm(pd[d] & PTE_ADDR_MASK);
             for (uint32_t p = 0; p < 512u; p++) {
-                if ((pt[p] & VMM_FLAG_PRESENT) && (pt[p] & PTE_ADDR_MASK) == va + ((uint64_t)p << 12)) {
-                    if (!same)
-                        first = va + ((uint64_t)p << 12);
-                    same++;
+                uint64_t at = va + ((uint64_t)p << 12);
+
+                if ((pt[p] & VMM_FLAG_PRESENT) && !hh_low_leaf_ok(at, pt[p])) {
+                    if (!stray)
+                        first = at;
+                    stray++;
                 }
             }
         }
     }
     TEST_ASSERT_EQ(huge, 0ULL, "no huge page is left in the low 4 GiB");
-    TEST_ASSERT_EQ(same, 0ULL, "no page is mapped at its own physical address");
-    TEST_ASSERT_EQ(first, 0ULL, "and here is the first one if there is");
+    TEST_ASSERT_EQ(stray, 0ULL, "every low page is a process page in its window");
+    TEST_ASSERT_EQ(first, 0ULL, "and here is the first that is not");
+    {
+        const uint64_t user = VMM_FLAG_PRESENT | VMM_FLAG_USER, va = HH_PROCESS_PAGES_LO;
+
+        TEST_ASSERT_EQ(hh_low_leaf_ok(va, user | 0x1234000u), 1, "the check accepts a process page");
+        TEST_ASSERT_EQ(hh_low_leaf_ok(va, user | va), 0, "not one at its own address");
+        TEST_ASSERT_EQ(hh_low_leaf_ok(va, VMM_FLAG_PRESENT | 0x1234000u), 0, "not a supervisor page");
+        TEST_ASSERT_EQ(hh_low_leaf_ok(0xFEE00000u, user | 0x1234000u), 0, "not one with no owner");
+    }
     TEST_ASSERT_EQ(hh_leaf(vmm_get_kernel_cr3(), 0), 0ULL, "page 0 is not mapped: NULL faults");
     TEST_ASSERT(vmm_ram_ptr(0, 4096) == (void *)0, "physical 0 has no pointer");
     TEST_ASSERT(vmm_ram_ptr(0xFEE00000u, 4096) == (void *)0, "device memory is not RAM");
@@ -352,6 +378,30 @@ static void hh_other_thread(void *arg)
     __atomic_fetch_add(&s_hh_other_ran, 1u, __ATOMIC_RELEASE);
     while (!__atomic_load_n(&s_hh_other_stop, __ATOMIC_ACQUIRE))
         thread_yield();
+}
+
+/* A runtime region's page in the firmware root: at its own address, with the
+ * region's caching, and the permissions its memory-attributes entry asks for. */
+static int hh_fw_leaf_ok(const struct boot_rt_mem_entry *r, uint64_t pa, uint64_t leaf)
+{
+    const uint64_t uc = VMM_FLAG_NOCACHE | VMM_FLAG_WRITETHROUGH;
+    uint64_t want = VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE, set, clear;
+
+    if (r->type != UEFI_MMAP_RUNTIME_CODE)
+        want |= VMM_FLAG_NX;
+    if (!(r->attribute & MM_EFI_MEMORY_WB))
+        want |= uc;
+    for (uint32_t i = 0; i < mat_get_count(); i++) {
+        mat_entry_t e;
+
+        if (mat_get_entry(i, &e) && pa >= e.phys_addr && pa < e.phys_addr + e.num_pages * VMM_PAGE_SIZE &&
+            uefi_mat_entry_owned(&e) && uefi_mat_leaf_change((uint32_t)e.cls, &set, &clear))
+            want = (want | set) & ~clear;
+    }
+    if (!cpu_has(CPU_FEATURE_NX))
+        want &= ~VMM_FLAG_NX;
+    return (leaf & PTE_ADDR_MASK) == pa &&
+           (leaf & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_NX | uc)) == want;
 }
 
 /* A thread switched out in the middle of a firmware call comes back on the
@@ -387,10 +437,19 @@ static void test_hh_firmware_root_survives_a_switch(void)
     /* Firmware's pages are its own: in that root at their own addresses, in
      * the kernel's nowhere below 4 GiB. */
     for (uint32_t i = 0; i < g_boot_info.rt_mmap_count; i++) {
-        uint64_t pa = g_boot_info.rt_mmap[i].phys_addr;
+        const struct boot_rt_mem_entry *r = &g_boot_info.rt_mmap[i];
+        uint64_t wrong = 0, shared = 0;
 
-        TEST_ASSERT_EQ(hh_leaf(root, pa) & PTE_ADDR_MASK, pa, "a runtime region is at its own address there");
-        TEST_ASSERT_EQ(hh_leaf(vmm_get_kernel_cr3(), pa), 0ULL, "and is not in the kernel root");
+        for (uint64_t p = 0; p < r->num_pages; p++) {
+            uint64_t pa = r->phys_addr + p * VMM_PAGE_SIZE;
+
+            if (!hh_fw_leaf_ok(r, pa, vmm_fw_root_query(root, pa)))
+                wrong++;
+            if (hh_leaf(vmm_get_kernel_cr3(), pa))
+                shared++;
+        }
+        TEST_ASSERT_EQ(wrong, 0ULL, "every page of a runtime region is at its own address, as its class says");
+        TEST_ASSERT_EQ(shared, 0ULL, "and is not in the kernel root");
     }
 }
 
@@ -638,8 +697,23 @@ static void test_hh_proof_usb_msc(void)
     kfree(heap_blk);
 }
 
+/* A full registry of physical views chains another frame: the next extent is
+ * mapped, and asking again gives the same address. */
+static void test_hh_phys_view_grows(void)
+{
+    const void *first, *again;
+    uint64_t pa = kimage_phys_start() + 0x1000u;
+
+    vmm_phys_view_test_fill();
+    first = vmm_phys_view_ro(pa, 64);
+    again = vmm_phys_view_ro(pa, 64);
+    TEST_ASSERT(first != (const void *)0, "a full registry still gives a view");
+    TEST_ASSERT(first == again, "and remembers it");
+}
+
 void test_register_highhalf(void)
 {
+    test_suite_register_cat("HigherHalf: physical views grow", test_hh_phys_view_grows, TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: address space", test_hh_address_space, TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: image extent", test_hh_image_extent, TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: DMA translator", test_hh_dma_translator, TEST_CAT_MM);

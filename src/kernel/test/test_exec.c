@@ -1458,16 +1458,12 @@ static void test_pe_load_collision_preserves_existing(void)
     vmm_unmap_page(sentinel_va, 1);
     vmm_reclaim_empty_tables(sentinel_va);
 
-    /* Reserved mmap (4-5 GiB) and MMIO (9-10 GiB) windows must be rejected. */
+    /* The reserved mmap (4-5 GiB) window must be rejected. */
     pe_test_set_base(buf, PE_RESERVED_MMAP_START);
-    TEST_KLOG_EXPECT("pe", "overlaps reserved mmap/NT-allocation");
+    TEST_KLOG_EXPECT("pe", "overlaps the reserved mmap");
     TEST_KLOG_EXPECT("pe", pe_strerror(PE_ERR_ALLOC));
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
                    "pe_load_ex rejects ImageBase inside mmap 4-5 GiB window");
-
-    pe_test_set_base(buf, PE_RESERVED_NTVM_START);
-    TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
-                   "pe_load_ex rejects ImageBase inside MMIO 9-10 GiB window");
 }
 
 static void test_pe_import_short_name_no_bss_overback(void)
@@ -1771,7 +1767,7 @@ static void test_pe_preflight_layout(void)
     pe_test_set_base(buf, 0x10000000ULL);     /* 256 MiB: inside the identity map */
     TEST_ASSERT(pe_preflight(buf, sizeof(buf), &v, &lay) != 0, "an ImageBase in the low identity map is refused");
     pe_test_set_base(buf, PE_MIN_IMAGE_BASE); /* 4 GiB: reserved mmap window */
-    TEST_KLOG_EXPECT("pe", "overlaps reserved mmap/NT-allocation");
+    TEST_KLOG_EXPECT("pe", "overlaps the reserved mmap");
     TEST_ASSERT(pe_preflight(buf, sizeof(buf), &v, &lay) != 0, "ImageBase at reserved mmap start is refused");
     TEST_ASSERT_EQ(v.pe_err, PE_ERR_ALLOC, "reserved mmap overlap sets PE_ERR_ALLOC");
     pe_test_set_base(buf, PE_RESERVED_MMAP_END);

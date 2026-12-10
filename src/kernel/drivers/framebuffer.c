@@ -277,6 +277,9 @@ static uint8_t fb_refuse(uint16_t why)
  * NULL until fb_vram_map() makes it. Written once, on the BSP in Phase 0. */
 static uint32_t *s_vram;
 
+/* 1 once fb_vram_map() has run: what it mapped, or nothing, is the answer. */
+static int s_vram_settled;
+
 /* Bytes of the visible surface the handoff describes, or 0 when it describes
  * none that fits a mapping. */
 static uint64_t fb_handoff_bytes(void)
@@ -295,20 +298,20 @@ void fb_vram_map(void)
     uint32_t off   = (uint32_t)(g_boot_info.fb.addr - base);
     uint8_t *va;
 
+    s_vram_settled = 1;
     /* A layout fb_init() will refuse is never drawn to, so never mapped. */
     if (s_vram || bytes == 0 ||
         fb_layout_refusal(g_boot_info.fb.pixel_format, g_boot_info.fb.bpp, g_boot_info.fb.pitch,
                           g_boot_info.fb.width, g_boot_info.fb.height) != FB_REFUSE_NONE)
         return;
-    /* Twice the height, for the page-flip second page (Bochs VGA). */
-    va = (uint8_t *)vmm_map_mmio_wc(base, (uint32_t)(bytes * 2u) + off);
+    va = (uint8_t *)vmm_map_mmio_wc(base, (uint32_t)bytes + off);
     if (!va) {
         klog(LOG_ERROR, "gfx", "Framebuffer WC mapping of %p failed", g_boot_info.fb.addr);
         return;
     }
     s_vram = (uint32_t *)(void *)(va + off);
     klog(LOG_INFO, "gfx", "Framebuffer WC-mapped: phys %p -> VA %p (%u KiB)",
-         g_boot_info.fb.addr, (uint64_t)(uintptr_t)s_vram, (uint64_t)(bytes * 2u / 1024u));
+         g_boot_info.fb.addr, (uint64_t)(uintptr_t)s_vram, (uint64_t)(bytes / 1024u));
 }
 
 volatile uint32_t *fb_vram_view(void)
@@ -319,9 +322,44 @@ volatile uint32_t *fb_vram_view(void)
         return (volatile uint32_t *)0;
     if (s_vram)
         return s_vram;
-    if (vmm_identity_live() && fb_identity_reachable(g_boot_info.fb.addr, bytes))
+    /* The identity map is only the stand-in until fb_vram_map(): a writer that
+     * kept an address in it would fault once the map is gone. */
+    if (!s_vram_settled && vmm_identity_live() && fb_identity_reachable(g_boot_info.fb.addr, bytes))
         return (volatile uint32_t *)(uintptr_t)g_boot_info.fb.addr;
     return (volatile uint32_t *)0;
+}
+
+/* Whether a Bochs adapter's video memory holds two pages of the surface. Only
+ * version 5 reports its size, in 64 KiB units; an older one is taken at its
+ * word. */
+int fb_flip_fits(uint16_t vbe_id, uint16_t units_64k, uint64_t surface_bytes)
+{
+    return vbe_id < 0xB0C5u || (uint64_t)units_64k * 0x10000u >= surface_bytes * 2u;
+}
+
+/* Map the surface and the page after it, for page flipping, and draw through
+ * that. Only an adapter that flips needs the second page: after any other
+ * framebuffer come registers that are not its own. Returns 0, leaving the
+ * one-page mapping in use, when the memory does not hold it or cannot be
+ * mapped. */
+static int fb_map_flip_pages(uint16_t vbe_id)
+{
+    uint64_t bytes = fb_handoff_bytes();
+    uint64_t base  = g_boot_info.fb.addr & ~0xFFFull;
+    uint32_t off   = (uint32_t)(g_boot_info.fb.addr - base);
+    uint16_t units;
+    uint8_t *va;
+
+    __asm__ volatile ("outw %0, %1" : : "a"((uint16_t)0x0A), "Nd"((uint16_t)0x01CE));
+    __asm__ volatile ("inw %1, %0" : "=a"(units) : "Nd"((uint16_t)0x01CF));
+    if (bytes == 0 || !fb_flip_fits(vbe_id, units, bytes + off))
+        return 0;
+    va = (uint8_t *)vmm_map_mmio_wc(base, (uint32_t)(bytes * 2u) + off);
+    if (!va)
+        return 0;
+    s_vram = (uint32_t *)(void *)(va + off);
+    hw_addr = s_vram;
+    return 1;
 }
 
 uint8_t fb_init(void)
@@ -423,7 +461,7 @@ uint8_t fb_init(void)
         __asm__ volatile ("inw %1, %0" : "=a"(vbe_id) :
                           "Nd"((uint16_t)0x01CF));
 
-        if ((vbe_id & 0xFFF0) == 0xB0C0) {
+        if ((vbe_id & 0xFFF0) == 0xB0C0 && fb_map_flip_pages(vbe_id)) {
             /* Valid Bochs VGA -- set virtual height to 2× for page flipping */
             __asm__ volatile ("outw %0, %1" : : "a"((uint16_t)0x07),
                               "Nd"((uint16_t)0x01CE));

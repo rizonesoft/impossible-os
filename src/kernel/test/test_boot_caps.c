@@ -193,7 +193,8 @@ static void test_boot_caps_mask_known_is_stable(void)
         BOOT_CAP_ALT_PROTOCOL_ADAPTER |
         BOOT_CAP_MANIFEST_PCR_BOUND |
         BOOT_CAP_FW_ALIAS |
-        BOOT_CAP_AP_ENVELOPE;
+        BOOT_CAP_AP_ENVELOPE |
+        BOOT_CAP_PANIC_PAGE;
     TEST_ASSERT_EQ((uint64_t)BOOT_CAP_MASK_KNOWN, expected, "BOOT_CAP_MASK_KNOWN coverage");
 }
 

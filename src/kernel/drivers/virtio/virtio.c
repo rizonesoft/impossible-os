@@ -31,206 +31,245 @@ static void vio_memset(void *dst, uint8_t val, uint64_t n)
         *d++ = val;
 }
 
-/* ---- MMIO BAR mapping ----
- * VirtIO modern transport BAR addresses may be above the identity-mapped
- * region.  We must create page table entries (identity mapped, uncacheable)
- * before accessing them. */
+/* ---- PCI capability list ---- */
 
-/* Track mapped BARs to avoid double-mapping */
-#define VIRTIO_BAR_MAPS_MAX 32u
+/* A function's first 256 bytes of configuration space, read once: a walk then
+ * sees one consistent list. */
+#define PCI_CFG_BYTES 256u
 
-static struct {
-    uint64_t          phys;   /* the BAR's address; 0 = free slot */
-    uint32_t          size;
-    volatile uint8_t *va;
-} mapped_bars[VIRTIO_BAR_MAPS_MAX];
-static uint8_t mapped_bar_count;
+/* Every capability takes at least a dword of 0x40..0xFF, so a longer list is
+ * a cycle. */
+#define PCI_CAP_LIST_MAX 48u
 
-/* The kernel address of `offset` in the BAR at `bar_addr`, whose registers are mapped
- * uncached in the MMIO window once per BAR. NULL when the window has no room, or when the
- * offset is outside the BAR. */
-static volatile uint8_t *bar_view(uint64_t bar_addr, uint8_t bar_idx, uint32_t offset,
-                                  uint8_t bus, uint8_t pci_dev, uint8_t func)
+static void pci_cfg_snapshot(uint8_t bus, uint8_t dev, uint8_t func, uint8_t cfg[PCI_CFG_BYTES])
 {
-    uint8_t i;
-    uint32_t bar_size;
-    volatile uint8_t *va;
+    for (uint32_t off = 0; off < PCI_CFG_BYTES; off += 4) {
+        uint32_t v = pci_read32(bus, dev, func, (uint8_t)off);
 
-    for (i = 0; i < mapped_bar_count; i++) {
-        if (mapped_bars[i].phys == bar_addr)
-            return offset < mapped_bars[i].size ? mapped_bars[i].va + offset
-                                                : (volatile uint8_t *)0;
+        for (uint32_t b = 0; b < 4; b++)
+            cfg[off + b] = (uint8_t)(v >> (8u * b));
     }
-    if (bar_addr == 0)
-        return (volatile uint8_t *)0;
-
-    /* Determine BAR size by writing all 1s and reading back */
-    uint32_t orig = pci_read32(bus, pci_dev, func, PCI_BAR0 + bar_idx * 4);
-    pci_write32(bus, pci_dev, func, PCI_BAR0 + bar_idx * 4, 0xFFFFFFFF);
-    bar_size = pci_read32(bus, pci_dev, func, PCI_BAR0 + bar_idx * 4);
-    pci_write32(bus, pci_dev, func, PCI_BAR0 + bar_idx * 4, orig);
-
-    /* Decode size: invert, mask type bits, add 1 */
-    bar_size &= 0xFFFFFFF0;  /* Mask lower 4 bits */
-    bar_size = ~bar_size + 1;
-
-    if (bar_size == 0 || bar_size > 0x100000)
-        bar_size = 0x10000;  /* Default to 64 KiB if probe fails */
-
-    klog(LOG_DEBUG, "virtio", "Mapping BAR%u: phys 0x%x, size 0x%x",
-           (uint64_t)bar_idx, bar_addr, (uint64_t)bar_size);
-
-    va = (volatile uint8_t *)vmm_map_mmio_uc(bar_addr, bar_size);
-    if (!va || offset >= bar_size) {
-        klog(LOG_WARN, "virtio", "BAR%u at 0x%x is not usable (offset 0x%x, size 0x%x)",
-             (uint64_t)bar_idx, bar_addr, (uint64_t)offset, (uint64_t)bar_size);
-        if (va)
-            vmm_unmap_mmio((void *)va, bar_size);
-        return (volatile uint8_t *)0;
-    }
-
-    if (mapped_bar_count < VIRTIO_BAR_MAPS_MAX) {
-        mapped_bars[mapped_bar_count].phys = bar_addr;
-        mapped_bars[mapped_bar_count].size = bar_size;
-        mapped_bars[mapped_bar_count].va   = va;
-        mapped_bar_count++;
-    }
-    return va + offset;
 }
 
-/* ---- PCI capability list walking ---- */
-
-/* Capability-list offsets and the list-present flag come from the shared PCI
- * headers. They were duplicated here with different names (PCI_CAP_PTR,
- * PCI_STATUS_REG, PCI_STATUS_CAP), which is two definitions of one hardware
- * fact and a place for silent drift. */
-
-/* Read a VirtIO PCI capability at the given config space offset.
- * Returns the capability type, or -1 if not a VirtIO cap. */
-static int read_virtio_cap(uint8_t bus, uint8_t dev, uint8_t func,
-                           uint8_t cap_off,
-                           uint8_t *out_bar, uint32_t *out_offset,
-                           uint32_t *out_length)
+/* The capability after `at` (0 = the first one), or 0 at the end of the list.
+ * *steps counts the walk, so a list that loops ends too. */
+static uint8_t pci_cap_next(const uint8_t *cfg, uint8_t at, uint32_t *steps)
 {
-    uint8_t  cap_id   = pci_read8(bus, dev, func, cap_off);
-    uint8_t  cfg_type = pci_read8(bus, dev, func, cap_off + 3);
-    uint8_t  bar      = pci_read8(bus, dev, func, cap_off + 4);
-    uint32_t offset   = pci_read32(bus, dev, func, cap_off + 8);
-    uint32_t length   = pci_read32(bus, dev, func, cap_off + 12);
+    uint8_t next;
 
-    if (cap_id != PCI_CAP_ID_VENDOR)
-        return -1;
-
-    *out_bar    = bar;
-    *out_offset = offset;
-    *out_length = length;
-
-    return (int)cfg_type;
+    if ((*steps)++ >= PCI_CAP_LIST_MAX)
+        return 0;
+    if (at == 0 && !(cfg[PCI_STATUS] & PCI_STATUS_CAP_LIST))
+        return 0;
+    next = cfg[at == 0 ? PCI_CAP_PTR_TYPE01 : (uint8_t)(at + 1u)] & 0xFCu;
+    return next >= 0x40u ? next : 0;
 }
+
+static uint32_t cfg_le32(const uint8_t *cfg, uint32_t off)
+{
+    return (uint32_t)cfg[off] | (uint32_t)cfg[off + 1] << 8 |
+           (uint32_t)cfg[off + 2] << 16 | (uint32_t)cfg[off + 3] << 24;
+}
+
+/* ---- MMIO BAR mapping ---- */
+
+/* The most one register block takes: a queue's notify registers and a full
+ * MSI-X table are far below it. */
+#define VIRTIO_REGION_MAX 0x100000u
+
+/* A memory BAR's size from what it reads after all ones were written: the
+ * writable bits. A 32-bit BAR passes hi = 0xFFFFFFFF. 0 = not implemented. */
+static uint64_t bar_size_of(uint32_t lo, uint32_t hi)
+{
+    uint64_t mask = ((uint64_t)hi << 32) | (lo & 0xFFFFFFF0u);
+
+    return (lo & 0xFFFFFFF0u) || (hi != 0 && hi != 0xFFFFFFFFu) ? ~mask + 1u : 0;
+}
+
+/* The device's BAR `bar`, sized once. Memory decoding is off while the BAR
+ * holds the probe value, so the device never answers at a wrong address. */
+static const struct virtio_bar *bar_probe(struct virtio_pci_dev *dev, uint8_t bus,
+                                          uint8_t pci_dev, uint8_t func, uint8_t bar)
+{
+    struct virtio_bar *b;
+    uint32_t lo, hi = 0, lo_mask, hi_mask = 0xFFFFFFFFu;
+    uint8_t reg = (uint8_t)(PCI_BAR0 + bar * 4);
+    uint16_t cmd;
+    int is64;
+
+    if (bar >= VIRTIO_PCI_BARS)
+        return (const struct virtio_bar *)0;
+    b = &dev->bars[bar];
+    if (b->size)
+        return b;
+    lo = pci_read32(bus, pci_dev, func, reg);
+    is64 = ((lo >> 1) & 3u) == 2u;
+    if ((lo & 1u) || (is64 && bar + 1 >= VIRTIO_PCI_BARS)) {
+        klog(LOG_WARN, "virtio", "BAR%u is not a memory BAR (0x%x)", (uint64_t)bar, (uint64_t)lo);
+        return (const struct virtio_bar *)0;
+    }
+    cmd = pci_read16(bus, pci_dev, func, PCI_COMMAND);
+    pci_write16(bus, pci_dev, func, PCI_COMMAND, (uint16_t)(cmd & ~PCI_CMD_MEM_SPACE));
+    if (is64)
+        hi = pci_read32(bus, pci_dev, func, (uint8_t)(reg + 4));
+    pci_write32(bus, pci_dev, func, reg, 0xFFFFFFFFu);
+    lo_mask = pci_read32(bus, pci_dev, func, reg);
+    pci_write32(bus, pci_dev, func, reg, lo);
+    if (is64) {
+        pci_write32(bus, pci_dev, func, (uint8_t)(reg + 4), 0xFFFFFFFFu);
+        hi_mask = pci_read32(bus, pci_dev, func, (uint8_t)(reg + 4));
+        pci_write32(bus, pci_dev, func, (uint8_t)(reg + 4), hi);
+    }
+    pci_write16(bus, pci_dev, func, PCI_COMMAND, cmd);
+
+    b->base = ((uint64_t)hi << 32) | (lo & 0xFFFFFFF0u);
+    b->size = bar_size_of(lo_mask, hi_mask);
+    if (b->base == 0 || b->size == 0 || (b->base & (b->size - 1u)) != 0) {
+        klog(LOG_WARN, "virtio", "BAR%u at 0x%lx (size 0x%lx) is not usable",
+             (uint64_t)bar, b->base, b->size);
+        b->size = 0;
+        return (const struct virtio_bar *)0;
+    }
+    return b;
+}
+
+/* [offset, offset + len) lies in a BAR of `size` bytes. */
+static int bar_holds(uint64_t size, uint64_t offset, uint64_t len)
+{
+    return len != 0 && len <= VIRTIO_REGION_MAX && offset < size && len <= size - offset;
+}
+
+/* Map the `len` register bytes at `offset` in BAR `bar`, uncached, in the MMIO
+ * window: only the pages that hold them. NULL, saying why, when the BAR does
+ * not hold them all or nothing can map them. */
+static volatile uint8_t *bar_map(struct virtio_pci_dev *dev, uint8_t bus, uint8_t pci_dev,
+                                 uint8_t func, uint8_t bar, uint32_t offset, uint32_t len)
+{
+    const struct virtio_bar *b = bar_probe(dev, bus, pci_dev, func, bar);
+    uint64_t phys, page;
+    volatile uint8_t *va;
+
+    if (!b)
+        return (volatile uint8_t *)0;
+    if (!bar_holds(b->size, offset, len)) {
+        klog(LOG_WARN, "virtio", "BAR%u (0x%lx bytes) does not hold 0x%x bytes at 0x%x",
+             (uint64_t)bar, b->size, (uint64_t)len, (uint64_t)offset);
+        return (volatile uint8_t *)0;
+    }
+    phys = b->base + offset;
+    page = phys & ~0xFFFULL;
+    va = (volatile uint8_t *)vmm_map_mmio_uc(page, (uint32_t)(phys - page) + len);
+    if (!va) {
+        klog(LOG_WARN, "virtio", "BAR%u: no room to map 0x%x bytes at 0x%lx",
+             (uint64_t)bar, (uint64_t)len, phys);
+        return (volatile uint8_t *)0;
+    }
+    return va + (phys - page);
+}
+
+volatile uint8_t *virtio_notify_reg(const struct virtio_pci_dev *dev, uint16_t notify_off,
+                                    uint32_t width)
+{
+    uint64_t at = (uint64_t)notify_off * dev->notify_off_multiplier;
+
+    if (!dev->notify_base || at + width > dev->notify_len)
+        return (volatile uint8_t *)0;
+    return dev->notify_base + at;
+}
+
+#ifdef KERNEL_TESTS
+uint8_t virtio_test_cap_next(const uint8_t *cfg, uint8_t at, uint32_t *steps)
+{
+    return pci_cap_next(cfg, at, steps);
+}
+
+uint64_t virtio_test_bar_size(uint32_t lo, uint32_t hi)
+{
+    return bar_size_of(lo, hi);
+}
+
+int virtio_test_bar_holds(uint64_t size, uint64_t offset, uint64_t len)
+{
+    return bar_holds(size, offset, len);
+}
+#endif
 
 /* ---- Public API ---- */
 
 int virtio_pci_init(struct virtio_pci_dev *dev,
                     uint8_t bus, uint8_t pci_dev, uint8_t func)
 {
-    uint16_t status;
-    uint8_t  cap_off;
-    int found_common = 0, found_notify = 0, found_isr = 0, found_device = 0;
+    uint8_t  cfg[PCI_CFG_BYTES];
+    uint8_t  cap_off = 0;
+    uint32_t steps = 0;
+    int found_common, found_notify, found_isr;
 
-    /* Zero out the device struct */
-    dev->common_cfg   = NULL;
-    dev->notify_base  = NULL;
-    dev->isr_cfg      = NULL;
-    dev->device_cfg   = NULL;
-    dev->notify_off_multiplier = 0;
+    vio_memset(dev, 0, sizeof(*dev));
+    pci_cfg_snapshot(bus, pci_dev, func, cfg);
 
-    /* Check if device has capabilities list */
-    status = pci_read16(bus, pci_dev, func, PCI_STATUS);
-    if (!(status & PCI_STATUS_CAP_LIST)) {
-        klog(LOG_DEBUG, "virtio", "Device has no PCI capabilities");
-        return -1;
-    }
+    /* Walk the capability list. The first usable block of a type is the one
+     * the device prefers (VirtIO 1.2 section 4.1.4.1). */
+    while ((cap_off = pci_cap_next(cfg, cap_off, &steps)) != 0) {
+        uint8_t  type, bar;
+        uint32_t offset, length, need;
+        volatile uint8_t **block;
 
-    /* Get pointer to first capability */
-    cap_off = pci_read8(bus, pci_dev, func, PCI_CAP_PTR_TYPE01);
-    cap_off &= 0xFC;  /* Align to DWORD */
+        if (cfg[cap_off] != PCI_CAP_ID_VENDOR || cap_off > PCI_CFG_BYTES - 16u ||
+            cfg[cap_off + 2] < 16u)
+            continue;
+        type   = cfg[cap_off + 3];
+        bar    = cfg[cap_off + 4];
+        offset = cfg_le32(cfg, cap_off + 8u);
+        length = cfg_le32(cfg, cap_off + 12u);
 
-    /* Walk the capability list */
-    while (cap_off != 0) {
-        uint8_t  bar;
-        uint32_t offset, length;
-        int cap_type;
-
-        cap_type = read_virtio_cap(bus, pci_dev, func, cap_off,
-                                   &bar, &offset, &length);
-
-        if (cap_type >= 0) {
-            /* Get the BAR base address (MMIO) */
-            uint32_t bar_val = pci_read32(bus, pci_dev, func,
-                                           PCI_BAR0 + bar * 4);
-            uint64_t bar_addr;
-
-            if (bar_val & 0x01) {
-                /* I/O space BAR -- shouldn't happen for modern transport */
-                klog(LOG_DEBUG, "virtio", "Unexpected I/O BAR %u for cap type %u",
-                       (uint64_t)bar, (uint64_t)cap_type);
-                goto next_cap;
-            }
-
-            /* Memory-space BAR */
-            uint8_t bar_type = (bar_val >> 1) & 0x03;
-            bar_addr = (uint64_t)(bar_val & 0xFFFFFFF0);
-
-            if (bar_type == 0x02) {
-                /* 64-bit BAR: read next BAR for high 32 bits */
-                uint32_t bar_hi = pci_read32(bus, pci_dev, func,
-                                              PCI_BAR0 + (bar + 1) * 4);
-                bar_addr |= ((uint64_t)bar_hi << 32);
-            }
-
-            volatile uint8_t *mmio = bar_view(bar_addr, bar, offset, bus, pci_dev, func);
-            if (!mmio)
-                goto next_cap;
-
-            switch (cap_type) {
-            case VIRTIO_PCI_CAP_COMMON_CFG:
-                dev->common_cfg = mmio;
-                found_common = 1;
-                klog(LOG_DEBUG, "virtio", "  Common cfg: BAR%u+0x%x (len %u)",
-                       (uint64_t)bar, (uint64_t)offset, (uint64_t)length);
-                break;
-
-            case VIRTIO_PCI_CAP_NOTIFY_CFG:
-                dev->notify_base = mmio;
-                /* Read the notify_off_multiplier (at cap_off + 16) */
-                dev->notify_off_multiplier = pci_read32(bus, pci_dev, func,
-                                                         cap_off + 16);
-                found_notify = 1;
-                klog(LOG_DEBUG, "virtio", "  Notify: BAR%u+0x%x (mult %u)",
-                       (uint64_t)bar, (uint64_t)offset,
-                       (uint64_t)dev->notify_off_multiplier);
-                break;
-
-            case VIRTIO_PCI_CAP_ISR_CFG:
-                dev->isr_cfg = mmio;
-                found_isr = 1;
-                break;
-
-            case VIRTIO_PCI_CAP_DEVICE_CFG:
-                dev->device_cfg = mmio;
-                found_device = 1;
-                break;
-
-            default:
-                break;
-            }
+        switch (type) {
+        case VIRTIO_PCI_CAP_COMMON_CFG:
+            block = &dev->common_cfg;
+            need = VIRTIO_COMMON_Q_NOTIFY_DATA;    /* every field version 1.0 has */
+            break;
+        case VIRTIO_PCI_CAP_NOTIFY_CFG:
+            if (cap_off > PCI_CFG_BYTES - 20u || cfg[cap_off + 2] < 20u)
+                continue;                           /* no multiplier */
+            block = &dev->notify_base;
+            need = 2;
+            break;
+        case VIRTIO_PCI_CAP_ISR_CFG:
+            block = &dev->isr_cfg;
+            need = 1;
+            break;
+        case VIRTIO_PCI_CAP_DEVICE_CFG:
+            block = &dev->device_cfg;
+            need = VIRTIO_DEVICE_CFG_MIN;
+            break;
+        default:
+            continue;
         }
-
-next_cap:
-        /* Next capability */
-        cap_off = pci_read8(bus, pci_dev, func, cap_off + 1);
-        cap_off &= 0xFC;
+        if (*block)
+            continue;
+        if (length < need) {
+            klog(LOG_WARN, "virtio", "Capability type %u is too short (%u bytes)",
+                 (uint64_t)type, (uint64_t)length);
+            continue;
+        }
+        if (length > VIRTIO_REGION_MAX)
+            length = VIRTIO_REGION_MAX;
+        *block = bar_map(dev, bus, pci_dev, func, bar, offset, length);
+        if (!*block)
+            continue;
+        klog(LOG_DEBUG, "virtio", "  Type %u: BAR%u+0x%x (len %u)",
+             (uint64_t)type, (uint64_t)bar, (uint64_t)offset, (uint64_t)length);
+        if (type == VIRTIO_PCI_CAP_NOTIFY_CFG) {
+            dev->notify_off_multiplier = cfg_le32(cfg, cap_off + 16u);
+            dev->notify_len = length;
+        } else if (type == VIRTIO_PCI_CAP_COMMON_CFG) {
+            dev->common_len = length;
+        } else if (type == VIRTIO_PCI_CAP_DEVICE_CFG) {
+            dev->device_len = length;
+        }
     }
+    found_common = dev->common_cfg != NULL;
+    found_notify = dev->notify_base != NULL;
+    found_isr    = dev->isr_cfg != NULL;
 
     if (!found_common || !found_notify || !found_isr) {
         klog(LOG_DEBUG, "virtio", "Missing required caps: common=%u notify=%u isr=%u",
@@ -239,7 +278,6 @@ next_cap:
         return -1;
     }
 
-    (void)found_device;  /* Device cfg is optional for some devices */
     return 0;
 }
 
@@ -333,6 +371,13 @@ int virtq_init(struct virtqueue *vq, struct virtio_pci_dev *dev,
     vq->notify_off = mmio_read16(
         (volatile uint16_t *)(cfg + VIRTIO_COMMON_Q_NOTIFY_OFF));
 
+    if (!virtio_notify_reg(dev, vq->notify_off, 2)) {
+        klog(LOG_WARN, "virtio", "Queue %u: its notify register is outside the notify block",
+             (uint64_t)queue_idx);
+        pmm_free_run(desc_mem, pages_needed);
+        return -1;
+    }
+
     /* 8. Enable the queue */
     mmio_write16((volatile uint16_t *)(cfg + VIRTIO_COMMON_Q_ENABLE), 1);
 
@@ -386,10 +431,11 @@ void virtq_kick(struct virtqueue *vq)
     /* Memory barrier before notify -- ensure avail->idx is visible */
     __asm__ volatile("mfence" ::: "memory");
 
-    /* Calculate notification register address */
-    uint64_t notify_addr = (uint64_t)vq->dev->notify_base +
-                           (uint64_t)vq->notify_off *
-                           (uint64_t)vq->dev->notify_off_multiplier;
+    volatile uint8_t *notify_addr = virtio_notify_reg(vq->dev, vq->notify_off,
+                                                      vq->notify_data ? 4u : 2u);
+
+    if (!notify_addr)
+        return;    /* virtq_init() refused the queue */
 
     if (vq->event_idx) {
         /* EVENT_IDX path (VirtIO §2.7.7.2):
@@ -505,6 +551,9 @@ int virtio_queue_reset(struct virtqueue *vq)
     if (!vq || !vq->dev || !vq->dev->common_cfg)
         return -1;
 
+    if (vq->dev->common_len < VIRTIO_COMMON_Q_RESET + 2u)
+        return -1;    /* the device has no reset register */
+
     cfg = vq->dev->common_cfg;
     qsz = vq->size;
 
@@ -593,84 +642,49 @@ int virtio_queue_reset(struct virtqueue *vq)
 
 /* ---- MSI-X setup ---- */
 
+/* The function's MSI-X capability and its first `entries` table entries,
+ * mapped. Returns 0, or -1 with the reason logged. */
+static int msix_find(struct virtio_pci_dev *dev, uint8_t bus, uint8_t pci_dev, uint8_t func,
+                     uint16_t entries, uint8_t *cap_off, uint16_t *table_size,
+                     volatile struct msix_table_entry **table)
+{
+    uint8_t  cfg[PCI_CFG_BYTES];
+    uint8_t  at = 0;
+    uint32_t steps = 0, reg;
+
+    pci_cfg_snapshot(bus, pci_dev, func, cfg);
+    do {
+        at = pci_cap_next(cfg, at, &steps);
+    } while (at != 0 && cfg[at] != PCI_CAP_ID_MSIX);
+    if (at == 0 || at > PCI_CFG_BYTES - 12u) {
+        klog(LOG_DEBUG, "virtio", "MSI-X: capability not found");
+        return -1;
+    }
+    *cap_off = at;
+    *table_size = (uint16_t)((cfg_le32(cfg, at) >> 16 & 0x07FFu) + 1u);    /* bits 10:0 = N-1 */
+    if (*table_size < entries) {
+        klog(LOG_DEBUG, "virtio", "MSI-X: table too small (%u entries, need %u)",
+             (uint64_t)*table_size, (uint64_t)entries);
+        return -1;
+    }
+    reg = cfg_le32(cfg, at + 4u);    /* bits 2:0 = the BAR, the rest its offset */
+    *table = (volatile struct msix_table_entry *)
+        bar_map(dev, bus, pci_dev, func, (uint8_t)(reg & 7u), reg & ~7u,
+                (uint32_t)entries * (uint32_t)sizeof(struct msix_table_entry));
+    return *table ? 0 : -1;
+}
+
 int virtio_pci_setup_msix(struct virtio_pci_dev *dev,
                           uint8_t bus, uint8_t pci_dev, uint8_t func,
                           uint8_t *queue_vector, uint8_t *config_vector)
 {
-    uint16_t status;
-    uint8_t cap_off;
-    uint8_t msix_cap_off = 0;
-    uint16_t msix_ctrl;
-    uint16_t table_size;
-    uint8_t  table_bir;     /* BAR Indicator Register (which BAR) */
-    uint32_t table_offset;
-    uint64_t bar_addr;
+    uint8_t  msix_cap_off;
+    uint16_t msix_ctrl, table_size;
     volatile struct msix_table_entry *msix_table;
-    uint8_t vec_queue, vec_config;
+    uint8_t  vec_queue, vec_config;
     uint16_t readback;
 
-    /* Walk PCI capability list for MSI-X (cap ID 0x11) */
-    status = pci_read16(bus, pci_dev, func, 0x06);
-    if (!(status & (1 << 4))) {
-        klog(LOG_DEBUG, "virtio", "MSI-X: no PCI capabilities list");
-        return -1;
-    }
-
-    cap_off = pci_read8(bus, pci_dev, func, 0x34) & 0xFC;
-    while (cap_off != 0) {
-        uint8_t cap_id = pci_read8(bus, pci_dev, func, cap_off);
-        if (cap_id == PCI_CAP_ID_MSIX) {
-            msix_cap_off = cap_off;
-            break;
-        }
-        cap_off = pci_read8(bus, pci_dev, func, cap_off + 1) & 0xFC;
-    }
-
-    if (!msix_cap_off) {
-        klog(LOG_DEBUG, "virtio", "MSI-X: capability not found");
-        return -1;
-    }
-
-    /* Read MSI-X Message Control (cap_off + 2) */
-    msix_ctrl = pci_read16(bus, pci_dev, func, msix_cap_off + 2);
-    table_size = (msix_ctrl & 0x07FF) + 1;  /* bits 10:0 = N-1 */
-
-    if (table_size < 2) {
-        klog(LOG_DEBUG, "virtio", "MSI-X: table too small (%u entries)",
-               (uint64_t)table_size);
-        return -1;
-    }
-
-    /* Read Table BIR and offset (cap_off + 4) */
-    {
-        uint32_t table_reg = pci_read32(bus, pci_dev, func, msix_cap_off + 4);
-        table_bir    = (uint8_t)(table_reg & 0x07);
-        table_offset = table_reg & 0xFFFFFFF8;
-    }
-
-    /* Read BAR for MSI-X table */
-    {
-        uint32_t bar_val = pci_read32(bus, pci_dev, func,
-                                       PCI_BAR0 + table_bir * 4);
-        if (bar_val & 0x01) {
-            klog(LOG_DEBUG, "virtio", "MSI-X: BAR%u is I/O space", (uint64_t)table_bir);
-            return -1;
-        }
-
-        uint8_t bar_type = (bar_val >> 1) & 0x03;
-        bar_addr = (uint64_t)(bar_val & 0xFFFFFFF0);
-
-        if (bar_type == 0x02) {
-            uint32_t bar_hi = pci_read32(bus, pci_dev, func,
-                                          PCI_BAR0 + (table_bir + 1) * 4);
-            bar_addr |= ((uint64_t)bar_hi << 32);
-        }
-    }
-
-    /* Map the MSI-X table BAR */
-    msix_table = (volatile struct msix_table_entry *)
-        bar_view(bar_addr, table_bir, table_offset, bus, pci_dev, func);
-    if (!msix_table)
+    if (msix_find(dev, bus, pci_dev, func, 2, &msix_cap_off, &table_size, &msix_table) != 0)
         return -1;
 
     /* Allocate IDT vectors from dynamic range */
@@ -757,84 +771,17 @@ int virtio_pci_setup_msix_multi(struct virtio_pci_dev *dev,
                                 uint16_t nqueues,
                                 uint8_t *queue_vectors, uint8_t *config_vector)
 {
-    uint16_t status;
-    uint8_t cap_off;
-    uint8_t msix_cap_off = 0;
-    uint16_t msix_ctrl;
-    uint16_t table_size;
-    uint8_t  table_bir;
-    uint32_t table_offset;
-    uint64_t bar_addr;
+    uint8_t  msix_cap_off;
+    uint16_t msix_ctrl, table_size;
     volatile struct msix_table_entry *msix_table;
-    uint8_t vec_config;
+    uint8_t  vec_config;
     uint16_t readback;
     int i;
     int allocated = 0;
 
-    /* Walk PCI capability list for MSI-X (cap ID 0x11) */
-    status = pci_read16(bus, pci_dev, func, 0x06);
-    if (!(status & (1 << 4))) {
-        klog(LOG_DEBUG, "virtio", "MSI-X multi: no PCI capabilities list");
-        return -1;
-    }
-
-    cap_off = pci_read8(bus, pci_dev, func, 0x34) & 0xFC;
-    while (cap_off != 0) {
-        uint8_t cap_id = pci_read8(bus, pci_dev, func, cap_off);
-        if (cap_id == PCI_CAP_ID_MSIX) {
-            msix_cap_off = cap_off;
-            break;
-        }
-        cap_off = pci_read8(bus, pci_dev, func, cap_off + 1) & 0xFC;
-    }
-
-    if (!msix_cap_off) {
-        klog(LOG_DEBUG, "virtio", "MSI-X multi: capability not found");
-        return -1;
-    }
-
-    /* Read MSI-X Message Control */
-    msix_ctrl = pci_read16(bus, pci_dev, func, msix_cap_off + 2);
-    table_size = (msix_ctrl & 0x07FF) + 1;
-
-    /* Need nqueues + 1 entries (queues + config) */
-    if (table_size < (uint16_t)(nqueues + 1)) {
-        klog(LOG_DEBUG, "virtio",
-               "MSI-X multi: table too small (%u entries, need %u)",
-               (uint64_t)table_size, (uint64_t)(nqueues + 1));
-        return -1;
-    }
-
-    /* Read Table BIR and offset */
-    {
-        uint32_t table_reg = pci_read32(bus, pci_dev, func, msix_cap_off + 4);
-        table_bir    = (uint8_t)(table_reg & 0x07);
-        table_offset = table_reg & 0xFFFFFFF8;
-    }
-
-    /* Read BAR for MSI-X table */
-    {
-        uint32_t bar_val = pci_read32(bus, pci_dev, func,
-                                       PCI_BAR0 + table_bir * 4);
-        if (bar_val & 0x01) {
-            klog(LOG_DEBUG, "virtio", "MSI-X multi: BAR%u is I/O space",
-                   (uint64_t)table_bir);
-            return -1;
-        }
-
-        uint8_t bar_type = (bar_val >> 1) & 0x03;
-        bar_addr = (uint64_t)(bar_val & 0xFFFFFFF0);
-
-        if (bar_type == 0x02) {
-            uint32_t bar_hi = pci_read32(bus, pci_dev, func,
-                                          PCI_BAR0 + (table_bir + 1) * 4);
-            bar_addr |= ((uint64_t)bar_hi << 32);
-        }
-    }
-
-    msix_table = (volatile struct msix_table_entry *)
-        bar_view(bar_addr, table_bir, table_offset, bus, pci_dev, func);
-    if (!msix_table)
+    if (nqueues >= 0x7FFu ||
+        msix_find(dev, bus, pci_dev, func, (uint16_t)(nqueues + 1u), &msix_cap_off, &table_size,
+                  &msix_table) != 0)
         return -1;
 
     /* Allocate IDT vectors: one per queue + one for config */

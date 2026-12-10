@@ -3,278 +3,222 @@
  *
  * NtAllocateVirtualMemory, NtFreeVirtualMemory, NtProtectVirtualMemory,
  * NtQueryVirtualMemory, NtLock/Unlock/Flush, NtRead/WriteVirtualMemory,
- * and AWE stubs.  Routes through the existing VMM and PMM infrastructure.
+ * and AWE stubs. The memory itself is mm/user_vm.c: private pages in the
+ * calling process's own root.
  * ============================================================================ */
 
 #include "kernel/nt/nt_memory.h"
 #include "kernel/nt/ssdt.h"
 #include "kernel/nt/ntstatus.h"
 #include "kernel/nt/service_numbers.h"
+#include "kernel/nt/zw.h"           /* ssdt_previous_mode, try_copy_* */
+#include "kernel/mm/user_vm.h"
+#include "kernel/mm/user_range.h"
 #include "kernel/mm/vmm.h"
-#include "kernel/mm/pmm.h"
 #include "kernel/sched/task.h"
 #include "kernel/klog.h"
-#include "kernel/pe.h"              /* PE_RESERVED_NTVM_START/END */
-#include "kernel/sched/mutex.h"
 #include "libc/string.h"
 
-/* ---- Helper: convert PAGE_* protection to VMM flags --------------------- */
-static uint64_t page_protect_to_vmm(uint32_t protect)
+/* ---- Helper: convert PAGE_* protection to VMM flags ---------------------
+ * Returns 0 and *flags (0 for PAGE_NOACCESS), or -1 for a protection private
+ * memory cannot have: none or several base values, copy-on-write, or
+ * PAGE_GUARD (no guard pages yet). NOCACHE and WRITECOMBINE are accepted and
+ * have no effect: the frame's direct-map alias is write-back, and one frame
+ * must not have two memory types. */
+static int page_protect_to_vmm(uint32_t protect, uint64_t *flags)
 {
-    uint64_t flags = VMM_FLAG_PRESENT | VMM_FLAG_USER;
-
-    if (protect & PAGE_NOACCESS)
-        return 0;  /* not present */
-
-    if (protect & (PAGE_READWRITE | PAGE_WRITECOPY |
-                   PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))
-        flags |= VMM_FLAG_WRITABLE;
-
-    if (!(protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ |
-                     PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
-        flags |= VMM_FLAG_NX;
-
-    if (protect & PAGE_NOCACHE)
-        flags |= VMM_FLAG_NOCACHE;
-
-    if (protect & PAGE_WRITECOMBINE)
-        flags |= VMM_FLAG_WRITETHROUGH;
-
-    return flags;
+    switch (protect & ~(uint32_t)(PAGE_NOCACHE | PAGE_WRITECOMBINE)) {
+    case PAGE_NOACCESS:
+        *flags = 0;
+        return protect == PAGE_NOACCESS ? 0 : -1;
+    case PAGE_READONLY:
+        *flags = VMM_FLAG_PRESENT | VMM_FLAG_NX;
+        return 0;
+    case PAGE_READWRITE:
+        *flags = VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_NX;
+        return 0;
+    case PAGE_EXECUTE:
+    case PAGE_EXECUTE_READ:
+        *flags = VMM_FLAG_PRESENT;
+        return 0;
+    case PAGE_EXECUTE_READWRITE:
+        *flags = VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE;
+        return 0;
+    default:
+        return -1;
+    }
 }
 
-/* ---- Helper: checked page-range validation ------------------------------
- * Rounds size up to a whole number of pages with overflow rejection, and
- * confirms base + rounded_size - 1 does not wrap.  Rejects a zero or
- * pathological (near-max) RegionSize that would round to 0 and succeed as
- * a no-op, and a base+size that would wrap the per-page loop into
- * unrelated low memory.  Returns STATUS_SUCCESS with *out_size (rounded)
- * and *out_pages set, or an NTSTATUS error. (types.h is freestanding and
- * defines no UINT64_MAX/UINTPTR_MAX, so explicit literals are used.) */
-#define NT_VM_U64_MAX   0xFFFFFFFFFFFFFFFFULL
-#define NT_VM_MAX_PAGES 0x100000ULL           /* 4 GiB in 4 KiB pages */
-
-static NTSTATUS nt_vm_check_range(uintptr_t base, uint64_t size,
-                                  uint64_t *out_size, uint64_t *out_pages)
-{
-    uint64_t rounded, pages;
-
-    if (size == 0)
-        return STATUS_INVALID_PARAMETER;
-    if (size > NT_VM_U64_MAX - (VMM_PAGE_SIZE - 1))
-        return STATUS_INVALID_PARAMETER;  /* rounding would overflow */
-
-    rounded = (size + VMM_PAGE_SIZE - 1) & ~((uint64_t)VMM_PAGE_SIZE - 1);
-    if (rounded == 0)
-        return STATUS_INVALID_PARAMETER;
-
-    pages = rounded / VMM_PAGE_SIZE;
-    if (pages > NT_VM_MAX_PAGES)
-        return STATUS_INVALID_PARAMETER;
-
-    /* base + rounded - 1 must not wrap the address space */
-    if (base != 0 && (uint64_t)base > NT_VM_U64_MAX - (rounded - 1))
-        return STATUS_INVALID_PARAMETER;
-
-    *out_size = rounded;
-    *out_pages = pages;
-    return STATUS_SUCCESS;
-}
-
-/* ---- Helper: convert VMM flags to PAGE_* protection --------------------- */
-static uint32_t __attribute__((unused))
-vmm_to_page_protect(uint64_t flags)
+static uint32_t vmm_to_page_protect(uint64_t flags)
 {
     if (!(flags & VMM_FLAG_PRESENT))
         return PAGE_NOACCESS;
-
-    if ((flags & VMM_FLAG_WRITABLE) && !(flags & VMM_FLAG_NX))
-        return PAGE_EXECUTE_READWRITE;
     if (flags & VMM_FLAG_WRITABLE)
-        return PAGE_READWRITE;
-    if (!(flags & VMM_FLAG_NX))
-        return PAGE_EXECUTE_READ;
-    return PAGE_READONLY;
+        return (flags & VMM_FLAG_NX) ? PAGE_READWRITE : PAGE_EXECUTE_READWRITE;
+    return (flags & VMM_FLAG_NX) ? PAGE_READONLY : PAGE_EXECUTE_READ;
 }
 
-/* ---- Helper: allocate where the kernel chooses ---------------------------
- * The range [PE_RESERVED_NTVM_START, PE_RESERVED_NTVM_END) belongs to this
- * function alone. A page of it is taken exactly when its kernel-root PTE is
- * non-zero, so NtFreeVirtualMemory gives it back by unmapping it. The search
- * starts after the last allocation and wraps once. */
-static mutex_t s_nt_vm_lock = MUTEX_INIT("nt_vm");
-static uintptr_t s_nt_vm_next = PE_RESERVED_NTVM_START;   /* under s_nt_vm_lock */
-
-static uintptr_t nt_vm_find_run(uintptr_t from, uintptr_t end, uint64_t pages)
+static NTSTATUS nt_vm_status(int rc)
 {
-    uint64_t run = 0;
-
-    for (uintptr_t va = from; va < end; va += VMM_PAGE_SIZE) {
-        run = vmm_query_pte_raw(va) == 0 ? run + 1u : 0u;
-        if (run == pages)
-            return va - (uintptr_t)(pages - 1u) * VMM_PAGE_SIZE;
+    switch (rc) {
+    case USER_VM_OK:            return STATUS_SUCCESS;
+    case USER_VM_NOMEM:         return STATUS_NO_MEMORY;
+    case USER_VM_CONFLICT:      return STATUS_CONFLICTING_ADDRESSES;
+    case USER_VM_NOT_OWNED:     return STATUS_MEMORY_NOT_ALLOCATED;
+    case USER_VM_NOT_COMMITTED: return STATUS_NOT_COMMITTED;
+    case USER_VM_RANGE:         return STATUS_INVALID_PARAMETER;
+    default:                    return STATUS_UNSUCCESSFUL;
     }
-    return 0;
 }
 
-static NTSTATUS nt_vm_alloc_anywhere(uint64_t pages, uint64_t vmm_flags, uintptr_t *out)
+/* A caller's parameter block: fault-safe for ring 3, direct for the kernel. */
+static NTSTATUS nt_vm_get(void *dst, const void *src, uint64_t n)
 {
-    uintptr_t base;
-    uint64_t i;
+    if (ssdt_previous_mode() == SSDT_USER_MODE)
+        return try_copy_from_user(dst, src, n);
+    memcpy(dst, src, n);
+    return STATUS_SUCCESS;
+}
 
-    if (pages > (PE_RESERVED_NTVM_END - PE_RESERVED_NTVM_START) / VMM_PAGE_SIZE)
-        return STATUS_NO_MEMORY;
+static NTSTATUS nt_vm_put(void *dst, const void *src, uint64_t n)
+{
+    if (ssdt_previous_mode() == SSDT_USER_MODE)
+        return try_copy_to_user(dst, src, n);
+    memcpy(dst, src, n);
+    return STATUS_SUCCESS;
+}
 
-    mutex_lock(&s_nt_vm_lock);
-    base = nt_vm_find_run(s_nt_vm_next, PE_RESERVED_NTVM_END, pages);
-    if (!base)
-        base = nt_vm_find_run(PE_RESERVED_NTVM_START, PE_RESERVED_NTVM_END, pages);
-    for (i = 0; base && i < pages; i++) {
-        uintptr_t addr = base + (uintptr_t)i * VMM_PAGE_SIZE;
-        uintptr_t phys = pmm_alloc_frame();
+/* The calling process's root. Another process's memory is not reachable yet;
+ * -1 is Windows' NtCurrentProcess(). */
+static NTSTATUS nt_vm_root(uint64_t handle, uintptr_t *root)
+{
+    const struct task *t = task_current();
+    HANDLE h = (HANDLE)handle;
 
-        if (phys)
-            memset(mm_phys_to_hhdm(phys), 0, VMM_PAGE_SIZE);
-        if (!phys || vmm_map_page(addr, phys, vmm_flags) != 0) {
-            if (phys)
-                pmm_free_frame(phys);
-            while (i-- > 0)
-                vmm_unmap_page(base + (uintptr_t)i * VMM_PAGE_SIZE, 1);
-            base = 0;
-            break;
-        }
-        vmm_sync_kernel_slot(addr);
-    }
-    if (base)
-        s_nt_vm_next = base + (uintptr_t)pages * VMM_PAGE_SIZE;
-    mutex_unlock(&s_nt_vm_lock);
-    if (!base)
-        return STATUS_NO_MEMORY;
-    *out = base;
+    if (h != CURRENT_PROCESS && h != 0 && h != -1 && (!t || (uint32_t)h != t->pid))
+        return STATUS_NOT_SUPPORTED;
+    *root = t ? t->cr3 : 0;
+    return STATUS_SUCCESS;
+}
+
+/* The caller's in/out base and size. */
+static NTSTATUS nt_vm_get_range(uint64_t base_ptr, uint64_t size_ptr, uint64_t *base, uint64_t *size)
+{
+    NTSTATUS st;
+
+    if (!base_ptr || !size_ptr)
+        return STATUS_INVALID_PARAMETER;
+    st = nt_vm_get(base, (const void *)base_ptr, sizeof(*base));
+    if (!NT_SUCCESS(st))
+        return st;
+    return nt_vm_get(size, (const void *)size_ptr, sizeof(*size));
+}
+
+static NTSTATUS nt_vm_put_range(uint64_t base_ptr, uint64_t size_ptr, uint64_t base, uint64_t pages)
+{
+    uint64_t size = pages * VMM_PAGE_SIZE;
+    NTSTATUS st = nt_vm_put((void *)base_ptr, &base, sizeof(base));
+
+    return NT_SUCCESS(st) ? nt_vm_put((void *)size_ptr, &size, sizeof(size)) : st;
+}
+
+/* The whole pages [base, base + size) touches, its start rounded down to
+ * `align`. A zero size, a wrap, or more than the range holds is refused. */
+static NTSTATUS nt_vm_pages(uint64_t base, uint64_t size, uint64_t align,
+                            uint64_t *start, uint64_t *pages)
+{
+    if (size == 0 || size > USER_VM_LIMIT || base > USER_VM_LIMIT)
+        return STATUS_INVALID_PARAMETER;
+    *start = base & ~(align - 1);
+    *pages = (base + size - *start + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE;
     return STATUS_SUCCESS;
 }
 
 /* ---- NtAllocateVirtualMemory (0x0050) -----------------------------------
  * a1 = HANDLE ProcessHandle, a2 = uintptr_t* BaseAddress (in/out),
- * a3 = uint64_t ZeroBits (ignored), a4 = uint64_t* RegionSize (in/out),
- * a5 = AllocationType, a6 = Protect.
+ * a3 = uint64_t ZeroBits (every address is below 1 GiB: nothing to bound),
+ * a4 = uint64_t* RegionSize (in/out), a5 = AllocationType, a6 = Protect.
  * ----------------------------------------------------------------------- */
 static NTSTATUS NtAllocateVirtualMemory_handler(uint64_t a1, uint64_t a2,
                                                  uint64_t a3, uint64_t a4,
                                                  uint64_t a5, uint64_t a6)
 {
-    uintptr_t *base_ptr = (uintptr_t *)a2;
-    uint64_t *size_ptr = (uint64_t *)a4;
-    uint32_t alloc_type = (uint32_t)a5;
-    uint32_t protect = (uint32_t)a6;
-    uintptr_t base;
-    uint64_t size, pages, i;
-    uint64_t vmm_flags;
-    NTSTATUS rc;
+    uint32_t type = (uint32_t)a5;
+    uint64_t base, size, start, pages, prot, freed = 0;
+    uintptr_t root, at;
+    NTSTATUS st;
+    int rc, reserve;
 
-    (void)a1; (void)a3;
+    (void)a3;
 
-    if (!base_ptr || !size_ptr)
+    st = nt_vm_get_range(a2, a4, &base, &size);
+    if (!NT_SUCCESS(st))
+        return st;
+    st = nt_vm_root(a1, &root);
+    if (!NT_SUCCESS(st))
+        return st;
+    if (page_protect_to_vmm((uint32_t)a6, &prot) != 0)
+        return STATUS_INVALID_PAGE_PROTECTION;
+    if ((type & ~(uint32_t)(MEM_COMMIT | MEM_RESERVE | MEM_TOP_DOWN)) != 0 ||
+        !(type & (MEM_COMMIT | MEM_RESERVE)))
         return STATUS_INVALID_PARAMETER;
 
-    /* Checked page rounding + base+size wrap rejection */
-    rc = nt_vm_check_range(*base_ptr, *size_ptr, &size, &pages);
-    if (!NT_SUCCESS(rc))
-        return rc;
-    base = *base_ptr;
-
-    vmm_flags = page_protect_to_vmm(protect);
-
-    /* No base address: choose one, and back it at once (a reservation is
-     * committed too, so its range is taken). */
-    if (base == 0) {
-        rc = nt_vm_alloc_anywhere(pages, vmm_flags, &base);
-        if (!NT_SUCCESS(rc))
-            return rc;
-        *base_ptr = base;
-        *size_ptr = size;
-        return STATUS_SUCCESS;
-    }
-
-    if (alloc_type & MEM_COMMIT) {
-        /* Map pages with requested protection.  NOTE: partial-alloc
-         * rollback and per-page protection enforcement are blocked on
-         * per-process page tables + a PMM free-contiguous helper --
-         * tracked as deferred VirtualAlloc items in the native-API TODO. */
-        for (i = 0; i < pages; i++) {
-            uintptr_t addr = base + i * VMM_PAGE_SIZE;
-            uintptr_t phys = vmm_get_physical(addr);
-
-            if (phys == 0) {
-                /* Not yet backed -- allocate physical frame */
-                phys = pmm_alloc_frame();
-                if (phys == 0)
-                    return STATUS_NO_MEMORY;
-                memset(mm_phys_to_hhdm(phys), 0, VMM_PAGE_SIZE);
-                if (vmm_map_page(addr, phys, vmm_flags) != 0) {
-                    pmm_free_frame(phys);
-                    return STATUS_NO_MEMORY;
-                }
-                vmm_sync_kernel_slot(addr);
-            }
-        }
-    }
-
-    *base_ptr = base;
-    *size_ptr = size;
-    return STATUS_SUCCESS;
+    /* Windows reserves what a commit with no address needs. */
+    reserve = (type & MEM_RESERVE) != 0 || base == 0;
+    st = nt_vm_pages(base, size, reserve ? USER_VM_GRANULE : VMM_PAGE_SIZE, &start, &pages);
+    if (!NT_SUCCESS(st))
+        return st;
+    at = (uintptr_t)start;
+    if (base != 0 && at == 0)
+        return STATUS_INVALID_PARAMETER;    /* rounds down to the NULL page */
+    rc = reserve ? user_vm_reserve(root, &at, pages, (type & MEM_COMMIT) != 0, prot)
+                 : user_vm_commit(root, at, pages, prot);
+    if (rc == USER_VM_NOT_OWNED)
+        return STATUS_CONFLICTING_ADDRESSES;    /* commit of what was never reserved */
+    if (rc != USER_VM_OK)
+        return nt_vm_status(rc);
+    st = nt_vm_put_range(a2, a4, at, pages);
+    if (!NT_SUCCESS(st) && reserve)
+        (void)user_vm_release(root, at, &freed);    /* nobody learned the address */
+    return st;
 }
 
 /* ---- NtFreeVirtualMemory (0x0051) ---------------------------------------
  * a1 = HANDLE ProcessHandle, a2 = uintptr_t* BaseAddress (in/out),
- * a3 = uint64_t* RegionSize (in/out), a4 = FreeType.
+ * a3 = uint64_t* RegionSize (in/out), a4 = FreeType: MEM_RELEASE or
+ * MEM_DECOMMIT. A RegionSize of 0 releases the whole allocation at Base.
  * ----------------------------------------------------------------------- */
 static NTSTATUS NtFreeVirtualMemory_handler(uint64_t a1, uint64_t a2,
                                              uint64_t a3, uint64_t a4,
                                              uint64_t a5, uint64_t a6)
 {
-    uintptr_t *base_ptr = (uintptr_t *)a2;
-    uint64_t *size_ptr = (uint64_t *)a3;
-    uint32_t free_type = (uint32_t)a4;
-    uintptr_t base;
-    uint64_t size, pages, i;
+    uint32_t type = (uint32_t)a4;
+    uint64_t base, size, start, pages = 0;
+    uintptr_t root;
+    NTSTATUS st;
+    int rc;
 
-    (void)a1; (void)a5; (void)a6;
+    (void)a5; (void)a6;
 
-    if (!base_ptr || !size_ptr)
+    st = nt_vm_get_range(a2, a3, &base, &size);
+    if (!NT_SUCCESS(st))
+        return st;
+    st = nt_vm_root(a1, &root);
+    if (!NT_SUCCESS(st))
+        return st;
+    if ((type != MEM_RELEASE && type != MEM_DECOMMIT) || (type == MEM_DECOMMIT && size == 0))
         return STATUS_INVALID_PARAMETER;
-
-    base = *base_ptr;
-    size = *size_ptr;
-
     if (base == 0)
         return STATUS_MEMORY_NOT_ALLOCATED;
-
-    if (free_type & MEM_RELEASE) {
-        /* Full release (size == 0) requires per-region extent tracking to
-         * know how many frames to return.  Without per-process page tables
-         * that tracking does not exist, and silently returning SUCCESS
-         * would leak the whole allocation -- reject explicitly so callers
-         * do not believe the memory was freed.  (Deferred VirtualFree item
-         * in the native-API TODO.) */
-        if (size == 0)
-            return STATUS_INVALID_PARAMETER;
+    start = base & ~(uint64_t)(VMM_PAGE_SIZE - 1);
+    if (size != 0) {
+        st = nt_vm_pages(base, size, VMM_PAGE_SIZE, &start, &pages);
+        if (!NT_SUCCESS(st))
+            return st;
     }
-
-    /* Checked page rounding + base+size wrap rejection */
-    {
-        NTSTATUS rc = nt_vm_check_range(base, size, &size, &pages);
-        if (!NT_SUCCESS(rc))
-            return rc;
-    }
-
-    for (i = 0; i < pages; i++) {
-        uintptr_t addr = base + i * VMM_PAGE_SIZE;
-        vmm_unmap_page(addr, 1);  /* free_frame = 1: return to PMM */
-    }
-
-    *size_ptr = size;
-    return STATUS_SUCCESS;
+    rc = type == MEM_RELEASE ? user_vm_release(root, start, &pages)
+                             : user_vm_decommit(root, start, pages);
+    return rc == USER_VM_OK ? nt_vm_put_range(a2, a3, start, pages) : nt_vm_status(rc);
 }
 
 /* ---- NtProtectVirtualMemory (0x0052) ------------------------------------
@@ -286,52 +230,35 @@ static NTSTATUS NtProtectVirtualMemory_handler(uint64_t a1, uint64_t a2,
                                                 uint64_t a3, uint64_t a4,
                                                 uint64_t a5, uint64_t a6)
 {
-    uintptr_t *base_ptr = (uintptr_t *)a2;
-    uint64_t *size_ptr = (uint64_t *)a3;
-    uint32_t new_protect = (uint32_t)a4;
-    uint32_t *old_protect = (uint32_t *)a5;
-    uintptr_t base;
-    uint64_t size, pages, i;
-    uint64_t new_flags;
+    uint64_t base, size, start, pages, prot, old = 0;
+    uint32_t old_page;
+    uintptr_t root;
+    NTSTATUS st;
+    int rc;
 
-    (void)a1; (void)a6;
+    (void)a6;
 
-    if (!base_ptr || !size_ptr)
-        return STATUS_INVALID_PARAMETER;
-
-    base = *base_ptr;
-    size = *size_ptr;
-
-    if (base == 0)
-        return STATUS_INVALID_PARAMETER;
-
-    /* Checked page rounding + base+size wrap rejection */
-    {
-        NTSTATUS rc = nt_vm_check_range(base, size, &size, &pages);
-        if (!NT_SUCCESS(rc))
-            return rc;
+    st = nt_vm_get_range(a2, a3, &base, &size);
+    if (!NT_SUCCESS(st))
+        return st;
+    st = nt_vm_root(a1, &root);
+    if (!NT_SUCCESS(st))
+        return st;
+    if (page_protect_to_vmm((uint32_t)a4, &prot) != 0)
+        return STATUS_INVALID_PAGE_PROTECTION;
+    st = nt_vm_pages(base, size, VMM_PAGE_SIZE, &start, &pages);
+    if (!NT_SUCCESS(st))
+        return st;
+    rc = user_vm_protect(root, start, pages, prot, &old);
+    if (rc != USER_VM_OK)
+        return nt_vm_status(rc);
+    old_page = vmm_to_page_protect(old);
+    if (a5) {
+        st = nt_vm_put((void *)a5, &old_page, sizeof(old_page));
+        if (!NT_SUCCESS(st))
+            return st;
     }
-    new_flags = page_protect_to_vmm(new_protect);
-
-    /* Get old protection from first page */
-    if (old_protect) {
-        uintptr_t phys = vmm_get_physical(base);
-        if (phys == 0)
-            *old_protect = PAGE_NOACCESS;
-        else
-            *old_protect = PAGE_READWRITE;  /* simplified: no PTE flag readback yet */
-    }
-
-    /* Re-map each page with new flags */
-    for (i = 0; i < pages; i++) {
-        uintptr_t addr = base + i * VMM_PAGE_SIZE;
-        uintptr_t phys = vmm_get_physical(addr);
-        if (phys != 0)
-            vmm_map_page(addr, phys, new_flags);
-    }
-
-    *size_ptr = size;
-    return STATUS_SUCCESS;
+    return nt_vm_put_range(a2, a3, start, pages);
 }
 
 /* ---- NtQueryVirtualMemory (0x0053) --------------------------------------
@@ -343,47 +270,93 @@ static NTSTATUS NtQueryVirtualMemory_handler(uint64_t a1, uint64_t a2,
                                               uint64_t a3, uint64_t a4,
                                               uint64_t a5, uint64_t a6)
 {
-    uintptr_t addr = (uintptr_t)a2;
-    uint32_t info_class = (uint32_t)a3;
-    void *buffer = (void *)a4;
-    uint64_t length = a5;
-    uint64_t *ret_length = (uint64_t *)a6;
+    MEMORY_BASIC_INFORMATION mbi;
+    struct user_vm_info info;
+    uint64_t n = sizeof(mbi), prot;
+    uintptr_t root, phys;
+    NTSTATUS st;
 
-    (void)a1;
-
-    if (info_class != MemoryBasicInformation)
+    if ((uint32_t)a3 != MemoryBasicInformation)
         return STATUS_INVALID_INFO_CLASS;
-
-    if (!buffer || length < sizeof(MEMORY_BASIC_INFORMATION))
+    if (!a4 || a5 < sizeof(MEMORY_BASIC_INFORMATION))
         return STATUS_BUFFER_TOO_SMALL;
+    st = nt_vm_root(a1, &root);
+    if (!NT_SUCCESS(st))
+        return st;
+    if (a2 >= MM_USER_PROBE_ADDRESS)
+        return STATUS_INVALID_PARAMETER;
 
-    {
-        MEMORY_BASIC_INFORMATION *mbi = (MEMORY_BASIC_INFORMATION *)buffer;
-        uintptr_t phys = vmm_get_physical(addr);
-
-        mbi->BaseAddress = addr & ~((uint64_t)VMM_PAGE_SIZE - 1);
-        mbi->AllocationBase = mbi->BaseAddress;
-        mbi->RegionSize = VMM_PAGE_SIZE;
-        mbi->_pad0 = 0;
-        mbi->_pad1 = 0;
-
-        if (phys == 0) {
-            mbi->State = MEM_FREE;
-            mbi->Protect = PAGE_NOACCESS;
-            mbi->AllocationProtect = 0;
-            mbi->Type = 0;
-        } else {
-            mbi->State = MEM_COMMITTED;
-            mbi->Protect = PAGE_READWRITE;
-            mbi->AllocationProtect = PAGE_READWRITE;
-            mbi->Type = MEM_PRIVATE;
+    memset(&mbi, 0, sizeof(mbi));
+    mbi.BaseAddress = a2 & ~(uint64_t)(VMM_PAGE_SIZE - 1);
+    mbi.RegionSize = VMM_PAGE_SIZE;
+    mbi.State = MEM_FREE;
+    mbi.Protect = PAGE_NOACCESS;
+    if (user_vm_query(root, (uintptr_t)a2, &info) == USER_VM_OK) {
+        mbi.RegionSize = info.pages * VMM_PAGE_SIZE;
+        if (info.reserved) {
+            mbi.AllocationBase = info.alloc_base;
+            mbi.State = info.committed ? MEM_COMMITTED : MEM_RESERVED;
+            mbi.Protect = info.committed ? vmm_to_page_protect(info.prot) : 0;
+            mbi.AllocationProtect = mbi.Protect;
+            mbi.Type = MEM_PRIVATE;
         }
-
-        if (ret_length)
-            *ret_length = sizeof(MEMORY_BASIC_INFORMATION);
+    } else if (root && vmm_user_leaf(root, (uintptr_t)mbi.BaseAddress, &phys, &prot)) {
+        /* An image, a stack or a section view: one page at a time. */
+        mbi.AllocationBase = mbi.BaseAddress;
+        mbi.State = MEM_COMMITTED;
+        mbi.Protect = vmm_to_page_protect(prot | VMM_FLAG_PRESENT);
+        mbi.AllocationProtect = mbi.Protect;
+        mbi.Type = MEM_PRIVATE;
     }
+    st = nt_vm_put((void *)a4, &mbi, sizeof(mbi));
+    if (NT_SUCCESS(st) && a6)
+        st = nt_vm_put((void *)a6, &n, sizeof(n));
+    return st;
+}
 
+/* Copy `size` bytes between the caller's buffer and process memory, which is
+ * always a user address whoever calls. *done is what was copied. */
+static NTSTATUS nt_vm_copy(uint64_t mem, uint64_t buf, uint64_t size, int write, uint64_t *done)
+{
+    uint8_t bounce[512];
+    NTSTATUS st;
+
+    for (*done = 0; *done < size;) {
+        uint64_t n = size - *done < sizeof(bounce) ? size - *done : sizeof(bounce);
+        void *user = (void *)(mem + *done), *local = (void *)(buf + *done);
+
+        /* Stop at a page boundary, so a hole is reported where it starts. */
+        if (n > VMM_PAGE_SIZE - ((uintptr_t)user & (VMM_PAGE_SIZE - 1)))
+            n = VMM_PAGE_SIZE - ((uintptr_t)user & (VMM_PAGE_SIZE - 1));
+        st = write ? nt_vm_get(bounce, local, n) : try_copy_from_user(bounce, user, n);
+        if (NT_SUCCESS(st))
+            st = write ? try_copy_to_user(user, bounce, n) : nt_vm_put(local, bounce, n);
+        if (!NT_SUCCESS(st))
+            return *done ? STATUS_PARTIAL_COPY : st;
+        *done += n;
+    }
     return STATUS_SUCCESS;
+}
+
+static NTSTATUS nt_vm_copy_call(uint64_t a1, uint64_t mem, uint64_t buf, uint64_t size,
+                                uint64_t done_ptr, int write)
+{
+    uint64_t done = 0;
+    uintptr_t root;
+    NTSTATUS st, put;
+
+    if (!buf || size == 0)
+        return STATUS_INVALID_PARAMETER;
+    st = nt_vm_root(a1, &root);
+    if (!NT_SUCCESS(st))
+        return st;
+    st = nt_vm_copy(mem, buf, size, write, &done);
+    if (done_ptr) {
+        put = nt_vm_put((void *)done_ptr, &done, sizeof(done));
+        if (!NT_SUCCESS(put))
+            return put;
+    }
+    return st;
 }
 
 /* ---- NtReadVirtualMemory (0x0057) ---------------------------------------
@@ -395,28 +368,8 @@ static NTSTATUS NtReadVirtualMemory_handler(uint64_t a1, uint64_t a2,
                                              uint64_t a3, uint64_t a4,
                                              uint64_t a5, uint64_t a6)
 {
-    uintptr_t src = (uintptr_t)a2;
-    uint8_t *dst = (uint8_t *)a3;
-    uint64_t size = a4;
-    uint64_t *bytes_read = (uint64_t *)a5;
-    uint64_t i;
-
-    (void)a1; (void)a6;
-
-    if (!dst || size == 0)
-        return STATUS_INVALID_PARAMETER;
-
-    /* Identity-mapped: direct memcpy from source address.
-     * For cross-process, would need to translate through target CR3. */
-    {
-        const uint8_t *s = (const uint8_t *)src;
-        for (i = 0; i < size; i++)
-            dst[i] = s[i];
-    }
-
-    if (bytes_read)
-        *bytes_read = size;
-    return STATUS_SUCCESS;
+    (void)a6;
+    return nt_vm_copy_call(a1, a2, a3, a4, a5, 0);
 }
 
 /* ---- NtWriteVirtualMemory (0x0058) -------------------------------------- */
@@ -424,27 +377,8 @@ static NTSTATUS NtWriteVirtualMemory_handler(uint64_t a1, uint64_t a2,
                                               uint64_t a3, uint64_t a4,
                                               uint64_t a5, uint64_t a6)
 {
-    uintptr_t dst_addr = (uintptr_t)a2;
-    const uint8_t *src = (const uint8_t *)a3;
-    uint64_t size = a4;
-    uint64_t *bytes_written = (uint64_t *)a5;
-    uint64_t i;
-
-    (void)a1; (void)a6;
-
-    if (!src || size == 0)
-        return STATUS_INVALID_PARAMETER;
-
-    /* Identity-mapped: direct memcpy to target address */
-    {
-        uint8_t *d = (uint8_t *)dst_addr;
-        for (i = 0; i < size; i++)
-            d[i] = src[i];
-    }
-
-    if (bytes_written)
-        *bytes_written = size;
-    return STATUS_SUCCESS;
+    (void)a6;
+    return nt_vm_copy_call(a1, a2, a3, a4, a5, 1);
 }
 
 /* ---- NtLockVirtualMemory (0x0054) --------------------------------------- */

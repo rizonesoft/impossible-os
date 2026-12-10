@@ -2644,8 +2644,10 @@ void vmm_destroy_user_pml4(uintptr_t pml4_phys)
                         pte_t *pt = pt_walk(pt_phys);
                         uint32_t j;
                         for (j = 0; j < PT_ENTRIES; j++) {
-                            if ((pt[j] & VMM_FLAG_PRESENT) &&
-                                (pt[j] & VMM_FLAG_PAGE_OWNED)) {
+                            /* A private page stays this root's while it is
+                             * inaccessible (PAGE_NOACCESS, user_vm.c); bit 10
+                             * of a swap marker is its slot number. */
+                            if ((pt[j] & VMM_FLAG_PAGE_OWNED) && !SWAP_IS_SWAPPED(pt[j])) {
                                 uintptr_t pg_phys = pt[j] & PTE_ADDR_MASK;
                                 if (pg_phys)
                                     pmm_free_frame(pg_phys);
@@ -2789,8 +2791,6 @@ void vmm_unmap_mmio(void *virt, uint32_t size)
  * page-granular mappings in the MMIO window, kept for the life of the boot:
  * a table is looked up again and again, so an extent already mapped is
  * returned as it is. */
-#define PHYS_VIEW_MAX 64u
-
 struct phys_view {
     uint64_t  base;      /* page-aligned physical start */
     uint64_t  bytes;     /* whole pages */
@@ -2798,67 +2798,116 @@ struct phys_view {
     int       writable;
 };
 
-static struct phys_view s_phys_views[PHYS_VIEW_MAX];
-static uint32_t s_phys_view_count;
+/* The views, in frames chained newest first, so there is always room. */
+#define PHYS_VIEWS_PER_FRAME 127u
+
+struct phys_view_frame {
+    struct phys_view_frame *next;
+    uint64_t                count;
+    struct phys_view        v[PHYS_VIEWS_PER_FRAME];
+};
+_Static_assert(sizeof(struct phys_view_frame) <= VMM_PAGE_SIZE, "a frame of views fits its frame");
+
+static struct phys_view_frame *s_phys_views;
 static spinlock_t s_phys_view_lock = SPINLOCK_INIT;
 
 static void *phys_view_find_locked(uint64_t base, uint64_t end, int writable)
 {
-    for (uint32_t i = 0; i < s_phys_view_count; i++) {
-        const struct phys_view *v = &s_phys_views[i];
+    for (const struct phys_view_frame *f = s_phys_views; f; f = f->next) {
+        for (uint64_t i = 0; i < f->count; i++) {
+            const struct phys_view *v = &f->v[i];
 
-        if (v->writable == writable && base >= v->base && end <= v->base + v->bytes)
-            return (void *)(v->va + (uintptr_t)(base - v->base));
+            if (v->writable == writable && base >= v->base && end <= v->base + v->bytes)
+                return (void *)(v->va + (uintptr_t)(base - v->base));
+        }
     }
     return (void *)0;
+}
+
+#ifdef KERNEL_TESTS
+/* Fill what is left of the newest frame with views of nothing, so the next
+ * new extent must chain another. */
+void vmm_phys_view_test_fill(void)
+{
+    uint64_t rflags;
+
+    spin_lock_irqsave(&s_phys_view_lock, &rflags);
+    while (s_phys_views && s_phys_views->count < PHYS_VIEWS_PER_FRAME) {
+        struct phys_view *v = &s_phys_views->v[s_phys_views->count++];
+
+        v->base = v->bytes = 0;
+        v->va = 0;
+        v->writable = -1;
+    }
+    spin_unlock_irqrestore(&s_phys_view_lock, rflags);
+}
+#endif
+
+static int phys_views_full_locked(void)
+{
+    return !s_phys_views || s_phys_views->count >= PHYS_VIEWS_PER_FRAME;
 }
 
 static void *phys_view(uint64_t phys, uint64_t len, int writable)
 {
     uint64_t base = phys & ~0xFFFULL, end, rflags;
-    void *va;
+    uint32_t bits = cpuid_get()->phys_addr_bits;
+    uintptr_t spare = 0;
+    void *va, *mine;
+    int full;
 
-    if (len == 0 || len > 0x10000000ULL || phys > ~0ULL - len - 0xFFFULL)
+    if (len == 0 || len > 0x10000000ULL || phys > ~0ULL - len - 0xFFFULL || !kernel_pml4)
         return (void *)0;
     end = (phys + len + 0xFFFULL) & ~0xFFFULL;
+    if (bits != 0 && bits < 64u && end > (1ULL << bits))
+        return (void *)0;    /* a reserved bit in the entry: the first read would fault */
 
     spin_lock_irqsave(&s_phys_view_lock, &rflags);
     va = phys_view_find_locked(base, end, writable);
+    full = phys_views_full_locked();
     spin_unlock_irqrestore(&s_phys_view_lock, rflags);
     if (va)
         return (void *)((uintptr_t)va + (uintptr_t)(phys - base));
 
+    /* The place to record it comes before the mapping, whose addresses are
+     * not given back. */
+    if (full) {
+        spare = pmm_alloc_frame();
+        if (!spare)
+            return (void *)0;
+        ((struct phys_view_frame *)mm_phys_to_hhdm(spare))->count = 0;
+    }
     /* Cacheable: the MTRRs give the page its real type, as they did through
      * the identity map. Mapped outside the lock; two CPUs asking for one
      * extent at once each get a mapping, and the first stays in the table. */
-    va = mmio_map_range(base, (uint32_t)(end - base),
-                        VMM_FLAG_PRESENT | VMM_FLAG_NX | (writable ? VMM_FLAG_WRITABLE : 0u));
-    if (!va)
-        return (void *)0;
+    mine = mmio_map_range(base, (uint32_t)(end - base),
+                          VMM_FLAG_PRESENT | VMM_FLAG_NX | (writable ? VMM_FLAG_WRITABLE : 0u));
     spin_lock_irqsave(&s_phys_view_lock, &rflags);
-    {
-        void *first = phys_view_find_locked(base, end, writable);
+    va = phys_view_find_locked(base, end, writable);
+    if (!va && mine) {
+        if (phys_views_full_locked() && spare) {
+            struct phys_view_frame *f = (struct phys_view_frame *)mm_phys_to_hhdm(spare);
 
-        if (first) {
-            spin_unlock_irqrestore(&s_phys_view_lock, rflags);
-            vmm_unmap_mmio(va, (uint32_t)(end - base));
-            return (void *)((uintptr_t)first + (uintptr_t)(phys - base));
+            f->next = s_phys_views;
+            s_phys_views = f;
+            spare = 0;
         }
-        if (s_phys_view_count < PHYS_VIEW_MAX) {
-            s_phys_views[s_phys_view_count].base = base;
-            s_phys_views[s_phys_view_count].bytes = end - base;
-            s_phys_views[s_phys_view_count].va = (uintptr_t)va;
-            s_phys_views[s_phys_view_count].writable = writable;
-            s_phys_view_count++;
-            spin_unlock_irqrestore(&s_phys_view_lock, rflags);
-            return (void *)((uintptr_t)va + (uintptr_t)(phys - base));
+        if (!phys_views_full_locked()) {
+            struct phys_view *v = &s_phys_views->v[s_phys_views->count++];
+
+            v->base = base;
+            v->bytes = end - base;
+            v->va = (uintptr_t)mine;
+            v->writable = writable;
+            va = mine;
         }
     }
     spin_unlock_irqrestore(&s_phys_view_lock, rflags);
-    vmm_unmap_mmio(va, (uint32_t)(end - base));
-    klog(LOG_ERROR, "mm", "no room for a view of physical 0x%lx (%u mapped)",
-         phys, (uint64_t)PHYS_VIEW_MAX);
-    return (void *)0;
+    if (spare)
+        pmm_free_frame(spare);
+    if (mine && va != mine)
+        vmm_unmap_mmio(mine, (uint32_t)(end - base));
+    return va ? (void *)((uintptr_t)va + (uintptr_t)(phys - base)) : (void *)0;
 }
 
 const void *vmm_phys_view_ro(uint64_t phys, uint64_t len)

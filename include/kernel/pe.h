@@ -390,12 +390,10 @@ pe_validate_result_t pe_validate(const uint8_t *data, uint64_t size);
 #define PE_MAX_IMAGE_END    MM_USER_END
 
 /* Reserved kernel/subsystem VA windows that PE images must never overlap
- * (disjoint-window contract with src/kernel/mm/mmap.c and src/kernel/nt/nt_memory.c
+ * (disjoint-window contract with src/kernel/mm/mmap.c
  * until a central VA allocator replaces hand-picked windows). */
 #define PE_RESERVED_MMAP_START  0x100000000ULL  /* 4 GiB: mmap.c MMAP_BASE */
 #define PE_RESERVED_MMAP_END    0x140000000ULL  /* 5 GiB: mmap.c MMAP_END */
-#define PE_RESERVED_NTVM_START  0x240000000ULL  /* 9 GiB: NtAllocateVirtualMemory's own choice */
-#define PE_RESERVED_NTVM_END    0x280000000ULL  /* 10 GiB */
 #define PE_MAX_SECTIONS     96                      /* linkers emit < 20 */
 #define PE_MAX_IMAGE_SIZE   (256ULL * 1024 * 1024)  /* 256 MiB */
 _Static_assert(PE_MIN_IMAGE_BASE + PE_MAX_IMAGE_SIZE < PE_MAX_IMAGE_END,
