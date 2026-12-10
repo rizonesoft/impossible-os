@@ -8,7 +8,9 @@
  * Design:
  *   - Non-recursive: locking a mutex you already hold triggers deadlock warning
  *   - Owner-tracked: only the owning thread/task can unlock
- *   - Wait queue: blocked threads yield() until released
+ *   - Wait queue: blocked threads yield() until released; `guard` makes
+ *     finding the mutex taken, queueing and blocking one step, so no unlock
+ *     falls between them and wakes nobody
  *   - Lock order: optional sequential ID for detecting potential deadlocks
  * ============================================================================ */
 
@@ -16,12 +18,14 @@
 
 #include "kernel/types.h"
 #include "kernel/atomic.h"   /* atomic_t, atomic_read, atomic_set, atomic_cmpxchg */
+#include "kernel/sched/spinlock.h"
 
 /* Maximum number of threads that can wait on a single mutex */
 #define MUTEX_MAX_WAITERS  16
 
 /* Mutex structure */
 typedef struct mutex {
+    spinlock_t        guard;               /* over every field below but the name */
     atomic_t          locked;              /* 1 = locked, 0 = unlocked */
     uint32_t          owner_task;          /* task index of current owner */
     uint32_t          owner_thread;        /* thread index of current owner */
@@ -34,7 +38,7 @@ typedef struct mutex {
 } mutex_t;
 
 /* Static initializer macro */
-#define MUTEX_INIT(n) { .locked = ATOMIC_INIT(0), .owner_task = 0, .owner_thread = 0, \
+#define MUTEX_INIT(n) { .guard = SPINLOCK_INIT, .locked = ATOMIC_INIT(0), .owner_task = 0, .owner_thread = 0, \
                         .lock_order = 0, .num_waiters = 0, .name = (n) }
 
 /* --- API --- */

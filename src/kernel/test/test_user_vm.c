@@ -263,6 +263,29 @@ static void test_uvm_full(void)
     vmm_destroy_user_pml4(r);
 }
 
+/* A device mapping that fails half way costs no address. */
+static void test_mmio_failed_map_costs_nothing(void)
+{
+    uintptr_t frame = pmm_alloc_frame();
+    uint8_t *one, *two;
+
+    if (!frame) {
+        TEST_SKIP("no frame");
+        return;
+    }
+    one = vmm_map_mmio_uc(frame, VMM_PAGE_SIZE);
+    vmm_map_fail_countdown_set(2);
+    TEST_ASSERT(vmm_map_mmio_uc(frame, 3 * VMM_PAGE_SIZE) == (void *)0, "its second page fails");
+    vmm_map_fail_countdown_clear();
+    two = vmm_map_mmio_uc(frame, VMM_PAGE_SIZE);
+    TEST_ASSERT(one && two == one + VMM_PAGE_SIZE, "and the next mapping takes its place");
+    if (one)
+        vmm_unmap_mmio(one, VMM_PAGE_SIZE);
+    if (two)
+        vmm_unmap_mmio(two, VMM_PAGE_SIZE);
+    pmm_free_frame(frame);
+}
+
 #define UVM_CHURN_PAGES 600u
 #define UVM_CHURN_AT    (USER_VM_BASE + 0x1000000ULL)
 static volatile uint32_t s_uvm_churn_stop;
@@ -354,6 +377,7 @@ void test_register_user_vm(void)
     test_suite_register_cat("UserVm: many allocations", test_uvm_many_allocations, TEST_CAT_MM);
     test_suite_register_cat("UserVm: the range filled", test_uvm_full, TEST_CAT_MM);
     test_suite_register_cat("UserVm: a fork is one moment", test_uvm_fork_is_one_moment, TEST_CAT_MM);
+    test_suite_register_cat("Mmio: a failed map", test_mmio_failed_map_costs_nothing, TEST_CAT_MM);
     test_suite_register_cat("UserVm: system calls refuse", test_uvm_syscall_refusals, TEST_CAT_MM);
 }
 

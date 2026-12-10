@@ -342,6 +342,7 @@ Every wait primitive publishes its waiter into the queue BEFORE setting `THREAD_
 > This is a LATENT pre-existing race, not a regression: before the accounting seam landed, the waker's unconditional `state = THREAD_READY` was overwritten by the waiter's own `THREAD_BLOCKED` store, losing the wake identically. Swapping two stores is NOT sufficient; the predicate, the state transition, and the queue mutation must be one transaction.
 
 - [ ] Add a per-primitive IRQ-safe wait lock covering predicate check, `THREAD_BLOCKED` transition, and queue publication as one critical section.
+  - The mutex has its own since 2026-12-10 (`mutex_take_or_wait`); event, semaphore, condvar, rwlock and `ob_mutex.c`'s abandon path remain.
 - [ ] Wakers take the same lock across dequeue + `task_wake_thread()`, so a waiter is never discoverable before it is blocked.
 - [ ] Give each wait a generation token the wake must match: today the claim tests only `THREAD_BLOCKED`, so a delayed second waker can release a LATER, unrelated wait by the same thread (wake-epoch ABA).
 - [ ] Make `thread->state` uniformly atomic: `task_wake_thread()` CASes it while ~16 other writers use plain stores, so the CAS orders nothing against them. -> XREF: `02-kernel-core/TODO-25-kernel-resource-accounting-quotas.md §7`

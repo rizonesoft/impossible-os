@@ -609,6 +609,15 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
   - P3, round and performance passes at `d0c78b8fa`
   - Fixed: each leaf there must be kernel-only at its own frame, with a negative control.
 
+- [x] A VM waiter can sleep forever after the owner unlocks
+  - Fixed in `src/kernel/sched/mutex.c`: the mutex's guard makes finding it taken, queueing and blocking one step (03-memory-concurrency TODO-06 section 15 keeps the other primitives).
+  - P1, plan pass at `50e19c920`, `src/kernel/sched/mutex.c:73-104`
+  - Recommendation: Serialize the lock predicate, waiter registration and transition to BLOCKED with the unlock and wake path. Add a deterministic regression that forces the owner to release during waiter registration and verifies both VM operations finish.
+- [x] A failed physical view permanently consumes its MMIO extent
+  - Fixed: `mmio_give_back` returns the newest range of a failed or duplicate mapping.
+  - P2, plan pass at `50e19c920`, `src/kernel/mm/vmm.c:2796-2807`
+  - Recommendation: Return unpublished extents to the MMIO allocator after rollback is safe, including extents discarded by duplicate physical views. Use the existing mapping fault injector to verify a failed map followed by a retry consumes only one extent.
+
 ---
 
 ## 6. Per-Process PML4: Kernel High Shared, User Low Private

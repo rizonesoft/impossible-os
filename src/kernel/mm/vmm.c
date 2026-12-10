@@ -2754,6 +2754,20 @@ static spinlock_t s_mmio_lock = SPINLOCK_INIT;
  * a size computed from a bad BAR must not cost megabytes of page tables. */
 #define MMIO_MAP_MAX 0x40000000u   /* 1 GiB */
 
+/* Give the newest range back: it is unmapped and nobody was told of it. One
+ * taken after it, or a CPU that may still translate it, keeps it taken. */
+static void mmio_give_back(uintptr_t va, uint64_t pages)
+{
+    uint64_t rflags;
+
+    if (tlb_shootdown(va, (uint32_t)pages) != 0)
+        return;
+    spin_lock_irqsave(&s_mmio_lock, &rflags);
+    if (s_mmio_next_va == va + pages * VMM_PAGE_SIZE)
+        s_mmio_next_va = va;
+    spin_unlock_irqrestore(&s_mmio_lock, rflags);
+}
+
 /* Reserve a VA range from the MMIO bump allocator and install PTEs with the
  * given cache flags. Overflow-safe page math (size is uint32, widened before
  * the round-up so it cannot wrap), SMP-safe reservation, and full rollback if
@@ -2799,11 +2813,10 @@ static void *mmio_map_range(uint64_t phys_base, uint32_t size, uint64_t flags)
     for (i = 0; i < pages; i++) {
         if (vmm_map_page(va_start + i * VMM_PAGE_SIZE,
                           phys_base + i * VMM_PAGE_SIZE, flags) != 0) {
-            /* Roll back the pages already mapped this call. The reserved VA
-             * range itself is not returned to the allocator (VA-reclaim is the
-             * documented minimal-scope limitation). */
+            /* Roll back the pages already mapped this call. */
             for (j = 0; j < i; j++)
                 vmm_unmap_page(va_start + j * VMM_PAGE_SIZE, 0);
+            mmio_give_back(va_start, pages);
             return (void *)0;
         }
     }
@@ -2922,7 +2935,7 @@ static void *phys_view(uint64_t phys, uint64_t len, uint64_t writable)
     if (va)
         return (void *)((uintptr_t)va + (uintptr_t)(phys - base));
 
-    /* The record first: an address the MMIO window gave is not given back. */
+    /* The record first, so that nothing is mapped that cannot be kept. */
     v = phys_view_record();
     if (!v)
         return (void *)0;
@@ -2950,8 +2963,10 @@ static void *phys_view(uint64_t phys, uint64_t len, uint64_t writable)
         va = mine;
     }
     spin_unlock_irqrestore(&s_phys_view_lock, rflags);
-    if (mine && va != mine)
+    if (mine && va != mine) {
         vmm_unmap_mmio(mine, (uint32_t)(end - base));
+        mmio_give_back((uintptr_t)mine, (end - base) / VMM_PAGE_SIZE);
+    }
     return va ? (void *)((uintptr_t)va + (uintptr_t)(phys - base)) : (void *)0;
 }
 

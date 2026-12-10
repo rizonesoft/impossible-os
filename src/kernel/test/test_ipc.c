@@ -95,6 +95,42 @@ static void test_mutex_counter(void)
     restore_ipc_logs();
 }
 
+/* Two threads that meet at a mutex again and again: a wake lost between one
+ * finding it taken and going to sleep would leave that one asleep. */
+#define MUTEX_MEETINGS 3000u
+static mutex_t s_meet_mutex = MUTEX_INIT("test_meet");
+static uint32_t s_meetings;
+
+static void mutex_meet_func(void *arg)
+{
+    for (uint32_t i = 0; i < MUTEX_MEETINGS; i++) {
+        mutex_lock(&s_meet_mutex);
+        s_meetings++;
+        if (i % 3u == 0)
+            yield();
+        mutex_unlock(&s_meet_mutex);
+    }
+    (void)arg;
+}
+
+static void test_mutex_wakes(void)
+{
+    int a, b;
+
+    quiet_ipc_logs();
+    s_meetings = 0;
+    a = kthread_create(mutex_meet_func, (void *)0, 0);
+    b = kthread_create(mutex_meet_func, (void *)0, 0);
+    TEST_ASSERT(a >= 0 && b >= 0, "two threads");
+    if (a >= 0)
+        thread_join((uint32_t)a);
+    if (b >= 0)
+        thread_join((uint32_t)b);
+    TEST_ASSERT_EQ(s_meetings, 2u * MUTEX_MEETINGS, "every turn at the mutex was taken");
+    TEST_ASSERT_EQ(s_meet_mutex.num_waiters, 0u, "and nobody waits");
+    restore_ipc_logs();
+}
+
 /* ---- Semaphore test ---- */
 
 static void test_semaphore_prodcons(void)
@@ -342,6 +378,7 @@ void test_register_ipc(void)
 {
     test_suite_register_cat("IPC: kernel threads", test_kernel_threads, TEST_CAT_IPC);
     test_suite_register_cat("IPC: mutex", test_mutex_counter, TEST_CAT_SCHED);
+    test_suite_register_cat("IPC: mutex wakes its waiter", test_mutex_wakes, TEST_CAT_SCHED);
     test_suite_register_cat("IPC: semaphore", test_semaphore_prodcons, TEST_CAT_IPC);
     test_suite_register_cat("IPC: pipe", test_pipe_roundtrip, TEST_CAT_IPC);
     test_suite_register_cat("IPC: shared memory", test_shmem_counter, TEST_CAT_IPC);
