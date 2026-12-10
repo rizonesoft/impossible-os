@@ -69,7 +69,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | ⭐  |   8   | 5-level paging (LA57) support -- exceeds Win11                                                                    | §1, §3              |  [/]   |
 | 💎  |  20   | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump -- 1 left when its review chain stopped                 | §3, T12 §6          |  [ ]   |
 | 💎  |  21   | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path -- 4 left when its review chain stopped | §4                  |  [x]   |
-| 💎  |  22   | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff -- 4 left when its review chain stopped     | §5                  |  [ ]   |
+| 💎  |  22   | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff -- 4 left when its review chain stopped     | §5                  |  [/]   |
 | 💎  |  24   | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff -- 3 left when its review chain stopped   | §22                 |  [ ]   |
 
 > 💎 = parity work -- matches the Windows 11 and Linux memory model.
@@ -1854,6 +1854,9 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - Declined: the flush the undoing ends on is the same `tlb_shootdown()`, whose acknowledgement `src/kernel/test/test_vmm.c` tests.
   - P3, reconciliation pass at `20ea10796`, `src/kernel/test/test_user_vm.c:123-134`
   - Recommendation: Keep the three-failure assertion. On SMP, have a sibling using the test root observe the restored permissions during the successful recovery round. Assert that observation immediately after user_vm_protect returns, before another operation can trigger a shootdown.
+
+> **Verified:** 2026-12-10 | commit `9d4f01f13` | every item [x] but two [/] with their owners | build OK | smoke PASS (TCG and KVM boot matrix, 50/50 legs, 686 s); DMA proof PASS; suite 41216 kernel + 17 user-mode PASS
+> **Quality reviewed:** 2026-12-10 | Astra: rounds to `3568f1bce`, where the spiral stop filed the rest in [§24](#24-review-follow-up-2-bootloader--boot_info--framebuffer-high-handoff); performance none at `9d4f01f13`; reconciliation P3 at `20ea10796`, after which only the roadmap changed | every P1 and P2 fixed, declined with its reason in the items above, or filed with its owner | limits: the TPM log paths ran only in unit tests (no `swtpm` on the host), and bare metal is the deferred sign-off
 
 ---
 
