@@ -820,10 +820,8 @@ static int cal_try_hpet(void)
         lapic_elapsed = 0xFFFFFFFF - lapic_remaining;
         lapic_write(LAPIC_REG_LVT_TIMER, LVT_MASKED);
 
-        if (lapic_elapsed < 1000) {
-            vmm_unmap_mmio(hpet_uc, VMM_PAGE_SIZE);
-            return 0;
-        }
+        if (lapic_elapsed < 1000)
+            continue;
 
         /* Over the time that passed, not the 10 ms asked for: a busy host can
          * hold this CPU past the target. */
@@ -901,6 +899,11 @@ static int cal_try_pmtimer(void)
                 late = cal_deadline_hit(deadline);
                 cur_pm = pmtimer_read(port) & mask;
                 elapsed_pm = (cur_pm - start_pm) & mask;
+                /* One bad latch can read far ahead: confirm the end. */
+                if (elapsed_pm >= PMTIMER_10MS) {
+                    cur_pm = acpi_pmtimer_read_value() & mask;
+                    elapsed_pm = (cur_pm - start_pm) & mask;
+                }
             } while (elapsed_pm < PMTIMER_10MS && --spin > 0 && !late);
 
             if (elapsed_pm < PMTIMER_10MS) {
@@ -912,12 +915,12 @@ static int cal_try_pmtimer(void)
 
         /* Read LAPIC remaining count */
         lapic_remaining = lapic_read(LAPIC_REG_TIMER_CCR);
-        slack_pm = ((start_pm - before_pm) & mask) + ((pmtimer_read(port) - cur_pm) & mask);
+        slack_pm = ((start_pm - before_pm) & mask) + ((acpi_pmtimer_read_value() - cur_pm) & mask);
         lapic_elapsed = 0xFFFFFFFF - lapic_remaining;
         lapic_write(LAPIC_REG_LVT_TIMER, LVT_MASKED);
 
         if (lapic_elapsed < 1000)
-            return 0;  /* Too few ticks -- unreliable */
+            continue;  /* Too few ticks -- unreliable */
 
         cal_ticks_per_ms = lapic_cal_rate(lapic_elapsed, elapsed_pm, slack_pm, PMTMR_FREQ_HZ);
         if (cal_value_plausible(cal_ticks_per_ms))
