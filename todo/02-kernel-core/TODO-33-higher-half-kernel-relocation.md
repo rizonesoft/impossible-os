@@ -1773,6 +1773,11 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - P2, plan pass at `cb3fe3f68`, `src/kernel/test/test_irq_timer.c:395-405`
   - Recommendation: Use a bounded rendezvous that keeps the handler active until it observes its registration entering retirement. Have it attempt registration then and record whether the attempt ran separately from its return code.
 
+- [x] The unregister regression can pass with the drain removed
+  - Declined: only when the caller stalls for 20 ms, and then it passes rather than fails. Without the wait it failed on every run.
+  - P3, plan pass at `65da49139`, `src/kernel/test/test_irq_timer.c:399-403`
+  - Recommendation: Synchronize the handler with an observable retirement or drain phase before it attempts registration. Use a bounded timeout that fails the test if that phase is never reached, and verify that removing the drain makes the regression fail.
+
 ---
 
 ## 23. Private Process Memory and Its NT Calls
