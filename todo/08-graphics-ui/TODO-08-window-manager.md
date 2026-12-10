@@ -50,8 +50,10 @@ title: "TODO-08 -- Window Manager Enhancements"
 | 💎  |   5   | §5 Keyboard shortcuts -- global hotkey table, Win+D/M/Shift+M/L, Alt+F4, Win+number                   | §1 (wm_minimize/restore needed for Win+M/D); §4 desktop icons for Win+D   |  [ ]   |
 | 💎  |   6   | §6 Alt+Tab switcher -- thumbnail capture, overlay panel, 150 ms fade, focus on release                 | §5 (hotkey table registers Alt+Tab); §1 (min state affects thumbnail list) |  [ ]   |
 | 💎  |   7   | §7 Drag and drop -- desktop icon drag, file drag from FM to desktop, window move/resize extend         | §4 desktop icons (icon drag extends their existing mouse handling)          |  [ ]   |
-| ⭐  |   9   | §9 Desktop responsiveness -- refresh-paced frames, foreground priority, hung apps never stall it | §8 | [ ] |
-| ⭐  |  10   | §10 Smoother than Windows and Linux, measured on the same host | §9, §2 | [ ] |
+| ⭐  |   9   | §9 Desktop responsiveness -- refresh-paced frames, short scheduler holds, hardware pointer | §8 | [ ] |
+| ⭐  |  10   | §10 Smoother than Windows and Linux, measured on the same host | §9, §11, §12, §2 | [ ] |
+| ⭐  |  11   | §11 Frozen apps never freeze anything else -- own input queue, last picture kept, desktop-drawn frame | §1, §9 | [ ] |
+| ⭐  |  12   | §12 The window in use comes first, background work keeps its share | §9, D03 T06 §1, D03 T06 §2, D03 T06 §3 | [ ] |
 
 ---
 
@@ -275,13 +277,13 @@ Section 8 makes each frame cheap. This section makes frames arrive on time, so e
 - [ ] Frames are paced to the display's refresh rate, not the 100 Hz system tick; a test at 60 and 144 Hz finds evenly spaced frames
 - [ ] Drawing a frame no longer turns the scheduler off: `compositor_run()` holds it off for the whole redraw today
   - Done when a test times the longest hold under a full-screen redraw and it is under 1 ms
-- [ ] The desktop and the window in use run ahead of background work; with every CPU busy, pointer and typing delay stay within one frame of idle
-- [ ] An application that stops responding never stalls the pointer, dragging or any other window; a test hangs one and drags another
 - [ ] The pointer uses the display adapter's own cursor where it has one, so it moves without redrawing the screen
   - -> XREF: `04-drivers-hardware/TODO-09-hypervisor-abstraction.md` (item: "Hardware cursor: `UPDATE_CURSOR` on cursorq")
-- [ ] Commit: `"wm: desktop responsiveness -- refresh-paced frames, short scheduler holds, foreground priority"`
+- [ ] Commit: `"wm: desktop responsiveness -- refresh-paced frames, short scheduler holds"`
 
-**Test checkpoint:** With every CPU busy and one application hung, a window drag keeps its frame rate and the pointer stays within one frame of the newest report.
+Staying responsive while an application is frozen is section 11, and while the machine is busy is section 12.
+
+**Test checkpoint:** On an idle machine a window drag keeps the display's frame rate and the pointer stays within one frame of the newest report.
 
 ## 10. Smoother Than Windows and Linux, Measured
 
@@ -302,6 +304,47 @@ The target is to beat both on every measure, on the same host with the same CPUs
 - [ ] Commit: `"wm: smoothness measured against Windows 11 and Linux, with a regression limit"`
 
 **Test checkpoint:** The comparison table is in this section, Impossible OS leads every row or names the owner of the gap, and a deliberate slowdown fails the test run.
+
+## 11. Frozen Apps Never Freeze Anything Else
+
+> **Spawned-by:** section 9 (split)
+
+**Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome)
+
+> **User impact:** When an application hangs, only that application stops: the pointer, dragging, the taskbar and every other window carry on (operator, 2026-12-10).
+
+Nothing the desktop does may wait for an application. Today button handlers run inside the desktop's own loop (`src/desktop/controls.c`, the `on_click` call), so one slow handler freezes the whole screen.
+
+- [ ] Application code never runs on the desktop's thread; a test blocks a button handler for 10 seconds and the desktop keeps drawing
+- [ ] Each application has its own bounded input queue; a full one drops that application's input only
+- [ ] The desktop draws window frames and keeps each window's last picture, so a frozen window still moves, minimizes, resizes and is never blank
+- [ ] No application can block another: a message, clipboard, drag or focus request to a frozen window returns within a set time
+  - Covers Windows' own weak spot, where a synchronous `SendMessage` to a hung window hangs the sender too
+- [ ] After 5 seconds without taking input a window shows "Not responding", offers Wait or Close, and clears by itself when it recovers
+  - Close always works and releases the application's memory and files; a busy application that still takes input is never marked
+- [ ] Commit: `"wm: a frozen application never freezes the desktop or another application"`
+
+**Test checkpoint:** With one application in an endless loop, one blocked forever and one ignoring messages, dragging, typing in a fourth, the taskbar and closing all three keep normal timing.
+
+## 12. The Window in Use Comes First
+
+> **Spawned-by:** section 9 (split)
+
+**Design:** n/a -- scheduling policy; it draws nothing
+
+> **User impact:** The desktop and the window in use stay quick on a busy machine, and background work is not slowed noticeably to pay for it (operator, 2026-12-10).
+
+The scheduler always runs the highest-priority ready thread and has no aging yet, so a plain priority boost would stop background work completely. The fair sharing of `03-memory-concurrency/TODO-06` sections 1 to 3 comes first; this section is the policy on top.
+
+- [ ] The desktop and the window in use get the CPU sooner, not more of it: the boost covers answering input and drawing a frame, then ends
+  - A window in use that computes for a long time shares the CPU like any other
+- [ ] Background work always keeps a guaranteed share; with the machine fully busy and someone dragging and typing, it keeps at least 90% of its idle-desktop speed
+- [ ] Sound, calls, recordings and file copies never skip or stall when another window is brought to the front
+- [ ] With nobody using the machine, background work gets all of it
+- [ ] With every CPU busy, pointer and typing delay stay within one frame of an idle machine; a test fails if this or the 90% is missed
+- [ ] Commit: `"sched: the window in use comes first, with a guaranteed background share"`
+
+**Test checkpoint:** A build running on every CPU while a script drags and types: both limits hold on 1, 2 and 4 CPUs.
 
 ---
 
