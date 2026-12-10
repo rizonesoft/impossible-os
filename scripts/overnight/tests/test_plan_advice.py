@@ -18,8 +18,13 @@ class Repo:
         self.bin.mkdir()
         if agy is not None:
             fake = self.bin / "agy"
-            fake.write_text(f"#!/bin/sh\necho \"$@\" >> {self.root}/calls\n{agy}\n")
+            fake.write_text(f"#!/bin/sh\n[ \"$1\" = usage ] && {{ cat {self.root}/usage; exit; }}\necho \"$@\" >> {self.root}/calls\n{agy}\n")
             fake.chmod(0o755)
+
+    def usage(self, **left):
+        (self.root / "usage").write_text("".join(
+            f"{pool}\tWeekly Limit Remaining\t{n}%\tx\n{pool}\tFive Hour Limit Remaining\t0%\tx\n"
+            for pool, n in (("Gemini Models", left["gemini"]), ("Claude and GPT models", left["opus"]))))
 
     def run(self, **env):
         base = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.root), "CLAUDECODE": "1"}
@@ -96,6 +101,15 @@ def test_the_other_engine_gives_the_advice():
             r = Repo(tmp, "echo finding")
             assert r.run(**env) == (0, "finding\n")
             assert f"--model={model} " in (r.root / "calls").read_text(), (env, model)
+
+
+def test_the_last_tenth_of_an_allowance_is_kept():
+    with tempfile.TemporaryDirectory() as tmp:
+        r = Repo(tmp, "echo finding")
+        r.usage(gemini=10, opus=9)
+        assert r.run(CLAUDECODE=None) == (0, "plan advice: none (Claude and GPT models: 9% of the week left)\n")
+        assert r.calls() == 0
+        assert r.run() == (0, "finding\n")
 
 
 def test_high_effort_is_kept_beside_the_medium_answer():

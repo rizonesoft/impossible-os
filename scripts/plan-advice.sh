@@ -15,12 +15,23 @@ case $EFFORT in
     high)   SECS=${PLAN_ADVICE_SECS:-1800} TAG=-high ;;
     *)      echo "plan advice: none (effort must be medium or high)"; exit 0 ;;
 esac
-if [ -n "${CLAUDECODE:-}" ] && [ "${RUN_ENGINE:-claude}" = claude ]; then MODEL=gemini-4-neon; else MODEL=claude-opus-5-5; fi
+if [ -n "${CLAUDECODE:-}" ] && [ "${RUN_ENGINE:-claude}" = claude ]; then
+    MODEL=gemini-4-neon POOL='Gemini Models'
+else
+    MODEL=claude-opus-5-5 POOL='Claude and GPT models'
+fi
 DIR=.claude/overnight/plan-advice
 OUT=$DIR/$(printf '%s' "${TODO%.md}" | tr -c 'A-Za-z0-9-' '_')-s$N-$MODEL$TAG.md
 
 if [ -s "$OUT" ]; then cat "$OUT"; exit 0; fi
 if ! command -v agy > /dev/null; then echo "plan advice: none (agy is not installed)"; exit 0; fi
+# The last tenth of the week's allowance is kept for the lanes; a figure that cannot be read stops nothing.
+LEFT=$(timeout --kill-after=5 20 agy usage 2> /dev/null < /dev/null |
+       awk -F'\t' -v p="$POOL" '$1 == p && $2 ~ /^Weekly/ { sub(/%/, "", $3); print $3; exit }')
+case $LEFT in
+    '' | *[!0-9]*) ;;
+    *) if [ "$LEFT" -lt 10 ]; then echo "plan advice: none ($POOL: $LEFT% of the week left)"; exit 0; fi ;;
+esac
 mkdir -p "$DIR"
 TMP=$(mktemp "$DIR/.tmp.XXXXXX") || { echo "plan advice: none (no temporary file)"; exit 0; }
 # timeout leads its own process group, so killing that group takes whatever agy left running with it.
