@@ -163,6 +163,9 @@ static void test_lapic_tsc_rate(void)
     /* 15 ms of TSC over 5 ms of ticks: one gap swallowed a 10 ms period. */
     TEST_ASSERT_EQ(lapic_tsc_hz(45000000ull, 30000000ull, 5000000ull, 1000000u), 0ull,
                    "a lost timer period measures nothing, not three times the rate");
+    /* 6 ms of TSC over 5 ms of ticks: a 1 ms pause at one end of the sample. */
+    TEST_ASSERT_EQ(lapic_tsc_hz(18000000ull, 3000000ull, 5000000ull, 1000000u), 0ull,
+                   "a pause at an endpoint measures nothing, not a rate a fifth too high");
 }
 
 static void test_tss_selector(void)

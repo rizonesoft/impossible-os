@@ -1316,7 +1316,7 @@ uint32_t lapic_ticks_between(uint32_t before, uint32_t now, uint32_t initial)
 
 uint64_t lapic_tsc_hz(uint64_t tsc, uint64_t worst_gap, uint64_t lapic_ticks, uint32_t ticks_per_ms)
 {
-    if (!lapic_ticks || worst_gap > tsc / 4u)
+    if (!lapic_ticks || worst_gap > tsc / LAPIC_TSC_GAP_DIV)
         return 0;
     return tsc * (uint64_t)ticks_per_ms / lapic_ticks * 1000u;
 }

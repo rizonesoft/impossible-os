@@ -173,9 +173,10 @@ uint32_t lapic_timer_ticks_per_ms(void);
 uint32_t lapic_ticks_between(uint32_t before, uint32_t now, uint32_t initial);
 
 /* The TSC rate when `tsc` counts passed in `lapic_ticks` timer ticks; 0 when no
- * tick passed, or when the widest gap between two reads is over a quarter of
- * the sample: the host took the CPU away, and the periodic timer may have lost
- * whole periods. Pure. */
+ * tick passed, or when the widest gap between two reads is over
+ * 1/LAPIC_TSC_GAP_DIV of the sample: the host took the CPU away, so the timer
+ * may have lost whole periods, or the two clocks cover different spans. Pure. */
+#define LAPIC_TSC_GAP_DIV 32u
 uint64_t lapic_tsc_hz(uint64_t tsc, uint64_t worst_gap, uint64_t lapic_ticks, uint32_t ticks_per_ms);
 
 /* Time the TSC against the running, calibrated LAPIC timer for 5 ms, with
