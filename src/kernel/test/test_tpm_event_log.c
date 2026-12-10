@@ -15,6 +15,8 @@
 #include "kernel/boot_info.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/memmap.h"
+#include "kernel/mm/vmm.h"
+#include "kernel/mm/boot_reserved.h"
 
 /* ---- TCG log fixture builder ---- */
 static uint8_t  s_buf[1024];
@@ -223,12 +225,33 @@ static void test_tpm_evlog_bytes(void)
     g_boot_info.tpm_event_log = 0xFEE00000u;
     const void *device = tpm_event_log_bytes();
 
+    /* A span that starts in the loader's memory, ends outside what a payload
+     * may lie in, and is in the direct map throughout. */
+    const void *across = (const void *)1;
+    uint64_t span = 0;
+    for (uint32_t i = 0; i < g_boot_info.mmap_count && !span; i++) {
+        uint64_t end = g_boot_info.mmap[i].base_addr + g_boot_info.mmap[i].length;
+
+        if (g_boot_info.mmap[i].uefi_memory_type == UEFI_MMAP_CONVENTIONAL &&
+            end > 4096 && end < BOOT_INFO_EARLY_MAP_END - 4096 && vmm_ram_ptr(end - 4096, 8192) &&
+            boot_reserved_range_backing(&g_boot_info, end, 4096, 0, (uint32_t *)0) != BOOT_RANGE_BACKED)
+            span = end - 4096;
+    }
+    g_boot_info.tpm_event_log = span;
+    g_boot_info.tpm_event_log_size = 8192;
+    if (span)
+        across = tpm_event_log_bytes();
+
     g_boot_info.caps_present = caps;
     g_boot_info.tpm_event_log = log;
     g_boot_info.tpm_event_log_size = size;
     TEST_ASSERT(given == mm_phys_to_hhdm(frame), "the loader's log is read in the direct map");
     TEST_ASSERT(degraded == (void *)0, "one the loader calls degraded is not read");
     TEST_ASSERT(device == (void *)0, "nor one outside RAM");
+    if (span)
+        TEST_ASSERT(across == (void *)0, "nor one that runs into the firmware's memory");
+    else
+        TEST_SKIP("no RAM here runs into the firmware's memory");
     pmm_free_frame(frame);
 }
 

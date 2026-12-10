@@ -448,20 +448,38 @@ int user_vm_reserve(uintptr_t root, uintptr_t *base, uint64_t pages, int commit,
  * until every CPU has dropped the old translation. */
 #define VM_WAS_SHIFT 52
 #define VM_WAS_MASK  (0xFULL << VM_WAS_SHIFT)
+#define VM_AD        (VMM_FLAG_ACCESSED | VMM_FLAG_DIRTY)
 
 static pte_t vm_leaf_changed(pte_t l, uint64_t bits)
 {
     uint64_t was = (l & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER)) |
                    ((l & VMM_FLAG_NX) ? 8u : 0u);
 
-    return (l & PTE_ADDR_MASK) | VMM_FLAG_PAGE_OWNED | bits | (was << VM_WAS_SHIFT);
+    return (l & (PTE_ADDR_MASK | VM_AD)) | VMM_FLAG_PAGE_OWNED | bits | (was << VM_WAS_SHIFT);
 }
 
 static pte_t vm_leaf_restored(pte_t l)
 {
     uint64_t was = (l & VM_WAS_MASK) >> VM_WAS_SHIFT;
 
-    return (l & PTE_ADDR_MASK) | VMM_FLAG_PAGE_OWNED | (was & 7u) | ((was & 8u) ? VMM_FLAG_NX : 0);
+    return (l & (PTE_ADDR_MASK | VM_AD)) | VMM_FLAG_PAGE_OWNED | (was & 7u) | ((was & 8u) ? VMM_FLAG_NX : 0);
+}
+
+/* Change a leaf, or undo the change, keeping what the CPU marks meanwhile. */
+static void vm_leaf_change(pte_t *l, uint64_t bits)
+{
+    pte_t was = __atomic_load_n(l, __ATOMIC_RELAXED);
+
+    while (!__atomic_compare_exchange_n(l, &was, vm_leaf_changed(was, bits), 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+        ;
+}
+
+static void vm_leaf_restore(pte_t *l)
+{
+    pte_t was = __atomic_load_n(l, __ATOMIC_RELAXED);
+
+    while (!__atomic_compare_exchange_n(l, &was, vm_leaf_restored(was), 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+        ;
 }
 
 /* Give the committed leaves of [start, end) back what they were before a change
@@ -476,7 +494,7 @@ static void vm_restore(uintptr_t root, uintptr_t start, uintptr_t end)
         l = vm_leaf(root, va);
         for (; l && va < stop; va += VMM_PAGE_SIZE, l++) {
             if (*l & VMM_FLAG_PAGE_OWNED)
-                __atomic_store_n(l, vm_leaf_restored(*l), __ATOMIC_RELEASE);
+                vm_leaf_restore(l);
         }
     }
     if (tlb_shootdown(start, (uint32_t)((end - start) / VMM_PAGE_SIZE)) != 0)
@@ -504,7 +522,7 @@ static int vm_retire(uintptr_t root, uintptr_t start, uintptr_t end)
                 continue;
             low = high ? low : va;
             high = va + VMM_PAGE_SIZE;
-            __atomic_store_n(l, vm_leaf_changed(*l, 0), __ATOMIC_RELEASE);
+            vm_leaf_change(l, 0);
         }
     }
     if (!high)
@@ -616,7 +634,7 @@ int user_vm_protect(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t pro
             pte_t *l = vm_leaf(root, va);
 
             for (; va < stop; va += VMM_PAGE_SIZE, l++)
-                __atomic_store_n(l, vm_leaf_changed(*l, bits), __ATOMIC_RELEASE);
+                vm_leaf_change(l, bits);
         }
         if (tlb_shootdown(base, (uint32_t)pages) != 0)
             rc = USER_VM_STALE;

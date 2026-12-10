@@ -38,6 +38,7 @@ static uint64_t   s_tlb_gen;             /* last generation issued (lock-held) *
 static uint64_t   s_tlb_req[MAX_CPUS];   /* generation requested of each CPU */
 static uint64_t   s_tlb_ack[MAX_CPUS];   /* generation each CPU last served */
 static int        s_tlb_ready;
+static uint32_t   s_tlb_owed;            /* a round went unanswered: the next one flushes everything */
 
 #ifdef KERNEL_TESTS
 static uint64_t s_tlb_rounds;
@@ -134,6 +135,7 @@ int tlb_shootdown(uintptr_t va, uint32_t pages)
      * paths (a guard that must not be reported) are otherwise unreachable. */
     if (__atomic_load_n(&s_tlb_fail_next, __ATOMIC_ACQUIRE) == smp_cpu_id() + 1u) {
         __atomic_store_n(&s_tlb_fail_next, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&s_tlb_owed, 1u, __ATOMIC_RELEASE);
         local_irq_restore(flags);
         return -1;
     }
@@ -176,6 +178,7 @@ int tlb_shootdown(uintptr_t va, uint32_t pages)
     while (!spin_trylock(&s_tlb_lock)) {
         tlb_shootdown_service();
         if ((uint64_t)(mono_tsc_raw() - start) >= budget) {
+            __atomic_store_n(&s_tlb_owed, 1u, __ATOMIC_RELEASE);
             local_irq_restore(flags);
             klog(LOG_ERROR, "smp", "TLB shootdown timed out waiting for the round lock");
             return -1;
@@ -185,6 +188,10 @@ int tlb_shootdown(uintptr_t va, uint32_t pages)
     /* Our own request may have been posted between the last service and the
      * acquire; serve it now so the round we start cannot be stalled by it. */
     tlb_shootdown_service();
+
+    /* Publishing this range replaces one a CPU may not have flushed yet. */
+    if (__atomic_exchange_n(&s_tlb_owed, 0u, __ATOMIC_ACQ_REL))
+        pages = TLB_SHOOTDOWN_FULL_FLUSH_PAGES + 1u;
 
     gen = ++s_tlb_gen;
     __atomic_store_n(&s_tlb_va, va, __ATOMIC_RELAXED);
@@ -215,6 +222,7 @@ int tlb_shootdown(uintptr_t va, uint32_t pages)
             break;
         if ((uint64_t)(mono_tsc_raw() - start) >= budget) {
             ok = 0;
+            __atomic_store_n(&s_tlb_owed, 1u, __ATOMIC_RELEASE);
             break;
         }
         __asm__ volatile("pause");

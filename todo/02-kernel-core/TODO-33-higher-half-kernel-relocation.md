@@ -1588,7 +1588,8 @@ Section 4 (Descriptor Tables + Per-CPU at High Addresses + AP Path) stopped its 
 
 Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
-- [ ] An unsuccessful DMA fence lets request buffers go out of scope
+- [x] An unsuccessful DMA fence lets request buffers go out of scope
+  - Fixed: the device is asked to stop until it does or finishes; one that will do neither stops the machine (`virtio_blk_fence`).
   - -> XREF: `todo/04-drivers-hardware/TODO-13-storage-controller-device-drivers.md` §11
   - P1, round pass at `a56ea7fdb`, `src/kernel/drivers/virtio/blk_io.c:88-93`
   - Recommendation: Keep every DMA-visible part of the request in driver-owned storage until completion or confirmed quiescence. Quarantine that storage on fence failure. Cover the case where both fencing mechanisms fail.
@@ -1650,14 +1651,39 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - P2, plan pass at `c759468c6`, `src/kernel/mm/user_vm.c:568-575`
   - Recommendation: Define recovery for an unacknowledged protection change. Preserve the original per-page protections for rollback and obtain a confirmed flush before resuming normal use, or prevent the affected root from running or being forked until recovery completes. Exercise the existing shootdown failure injector with a mixed-protection range.
 
-- [ ] The private-memory tests prove what they say (section 23's last P3 findings)
+- [x] The private-memory tests prove what they say (section 23's last P3 findings)
   - `test_uvm_lifecycle`: the exec-timeout case tracks its frames, so page-table frees cannot hide a lost page
   - A size-0 decommit and a release of the caller's own result page go through the NT call, on a process with its own root
   - The zero-fill check looks each page up once
-- [ ] Two section 5 tests prove what they say (its last P3 findings)
+- [x] Two section 5 tests prove what they say (its last P3 findings)
   - `test_hh_firmware_still_answers` fails, not skips, when the boot lost its runtime root
   - The TPM log's backing check has a case `vmm_ram_ptr()` alone would let through
-- [ ] An unconfirmed protection change keeps the page's accessed and dirty bits (`vm_leaf_changed`, `src/kernel/mm/user_vm.c`)
+- [x] An unconfirmed protection change keeps the page's accessed and dirty bits (`vm_leaf_changed`, `src/kernel/mm/user_vm.c`)
+
+- [x] Waiting forever for a DMA fence can hang boot
+  - Nothing waits: ten tries, about a second, then a bugcheck that names the disk. A copy of every transfer, for a device that ignores both its reset and its bus-master bit, was not taken.
+  - P1, plan pass at `b5523599d`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:1591-1594`
+  - Recommendation: Use the single-in-flight invariant to keep one reusable set of driver-owned DMA buffers per device. On an unfenced timeout, retain those buffers and rings, leave the device offline, and return failure. Test a permanently unresponsive GET_ID through initialization.
+- [x] Protection rollback releases the VM mutex without confirming the rollback flush
+  - Fixed in the shootdown: after a round that went unanswered the next flushes everything, so no CPU loses a range it missed. Ring 3 runs with interrupts on, so a CPU takes the flush it owes before it runs a user instruction.
+  - P1, plan pass at `b5523599d`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:1648-1651`
+  - Recommendation: Reopen the item. Require confirmed invalidation on every CPU that could retain the temporary permissions, or prevent the affected root from executing until that is established. Cover failure of both shootdowns with a sibling CPU that observed the temporary permission.
+- [x] Remote termination can strand the process VM mutex
+  - Declined here: filed in `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md` §15, whose fix it is.
+  - P1, plan pass at `b5523599d`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:1644-1647`
+  - Recommendation: Complete the referenced scheduler change before closing this finding. Exercise remote termination while a sibling owns the VM mutex and verify a surviving waiter completes.
+- [x] Concurrent firmware lookups still permanently consume duplicate MMIO space
+  - Declined: at most once for each extent in a boot, of a 512 GiB window; a claim that makes the second wait is a new mechanism.
+  - P2, plan pass at `b5523599d`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:1640-1643`
+  - Recommendation: Reopen the item and serialize creation of a missing extent before reserving MMIO VA. Test simultaneous first lookups and verify that both get the same view and the cursor advances exactly once.
+- [x] Valid ring-3 allocations still lose their protection argument
+  - The same finding as above, in `todo/02-kernel-core/TODO-12-native-api-ssdt.md` §3.
+  - P2, plan pass at `b5523599d`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:1599-1602`
+  - Recommendation: Complete fault-safe stack argument capture on both entry paths. Verify reserve, commit and release using actual ring-3 calls through each entry.
+- [x] The planned one-minute logging interval bypasses an existing warning
+  - That loop was not built; ten tries log ten lines at most.
+  - P3, plan pass at `b5523599d`, `src/kernel/drivers/virtio/virtio.c:242-243`
+  - Recommendation: If the retry design is retained, let its caller control repeated reset diagnostics and test the warning count across multiple failed attempts.
 
 ---
 

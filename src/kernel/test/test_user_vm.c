@@ -136,6 +136,7 @@ static void test_uvm_lifecycle(void)
     TEST_ASSERT_EQ(user_vm_release(r, at, &pages), USER_VM_STALE, "a release no CPU confirms");
     TEST_ASSERT_EQ(user_vm_query(r, at + VMM_PAGE_SIZE, &info), USER_VM_OK, "query");
     TEST_ASSERT_EQ(info.prot, (uint64_t)UVM_RW, "leaves the protection");
+    pmm_test_track_begin();
     child = vmm_create_user_pml4();
     TEST_ASSERT(child && uvm_fork(r, child) == USER_VM_OK, "and a fork after it");
     TEST_ASSERT(child && uvm_word(child, at + VMM_PAGE_SIZE) && *uvm_word(child, at + VMM_PAGE_SIZE) == 0x5Au,
@@ -143,13 +144,16 @@ static void test_uvm_lifecycle(void)
     if (child) {
         /* Exec is refused the same way; its process ends and the root's
          * teardown, with no thread left in it, frees every frame. */
-        uint64_t before = pmm_get_free_frames();
-
         tlb_test_fail_next();
         TEST_ASSERT_EQ(user_vm_release_all(child), USER_VM_STALE, "an exec no CPU confirms");
         TEST_ASSERT(uvm_word(child, at + VMM_PAGE_SIZE) != (uint64_t *)0, "leaves its pages to the teardown");
         vmm_destroy_user_pml4(child);
-        TEST_ASSERT(pmm_get_free_frames() >= before + 2u, "which frees them");
+    }
+    {
+        uint32_t taken = 0;
+
+        TEST_ASSERT_EQ(pmm_test_track_end(&taken), 1, "which frees every frame the child took");
+        TEST_ASSERT(taken >= 2u, "and it took some");
     }
 
     TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 1, 0, &old), USER_VM_OK, "no access");
@@ -176,10 +180,11 @@ static void test_uvm_lifecycle(void)
     TEST_ASSERT_EQ(info.reserved && !info.committed, 1, "and keeps the reservation");
     TEST_ASSERT_EQ(info.pages, 4ULL, "whole");
     TEST_ASSERT_EQ(user_vm_commit(r, at, 4, UVM_RW), USER_VM_OK, "it commits again");
-    for (uint32_t i = 0; i < 4u * VMM_PAGE_SIZE / sizeof(uint64_t); i++) {
-        const uint64_t *w = uvm_word(r, at + (i * sizeof(uint64_t) & ~(uintptr_t)(VMM_PAGE_SIZE - 1)));
+    for (uint32_t i = 0; i < 4u; i++) {
+        const uint64_t *w = uvm_word(r, at + i * VMM_PAGE_SIZE);
 
-        dirty |= w ? w[i % (VMM_PAGE_SIZE / sizeof(uint64_t))] : 1u;
+        for (uint32_t j = 0; j < VMM_PAGE_SIZE / sizeof(uint64_t); j++)
+            dirty |= w ? w[j] : 1u;
     }
     TEST_ASSERT_EQ(dirty, 0ULL, "to zeroes");
 
@@ -540,6 +545,50 @@ out:
         vmm_destroy_user_pml4(r);
 }
 
+/* A size of 0 is the whole allocation, and a call may free the page it reports
+ * into: the report is lost, the memory is not. */
+static void test_uvm_frees_through_the_call(void)
+{
+    uintptr_t r = vmm_create_user_pml4(), words = 0, at = 0;
+    struct user_vm_info info;
+    NTSTATUS st_dec, st_rel;
+    uint64_t home, got_base = 0, got_size = 0;
+
+    if (!r || user_vm_reserve(r, &words, 1, 1, UVM_RW) != USER_VM_OK ||
+        user_vm_reserve(r, &at, 4, 1, UVM_RW) != USER_VM_OK || !uvm_word(r, words)) {
+        TEST_SKIP("no memory for a root");
+        goto out;
+    }
+    uvm_word(r, words)[0] = at;
+    uvm_word(r, words)[1] = 0;
+    uvm_word(r, words)[2] = words;
+    uvm_word(r, words)[3] = 0;
+
+    __asm__ volatile("mov %%cr3, %0" : "=r"(home));
+    sched_set_root_override(r);
+    __asm__ volatile("mov %0, %%cr3" : : "r"((uint64_t)r) : "memory");
+    nt_vm_test_root(r);
+    st_dec = uvm_user_call(0x0051u, words, words + 8, MEM_DECOMMIT, 0);
+    got_base = uvm_word(r, words)[0];
+    got_size = uvm_word(r, words)[1];
+    st_rel = uvm_user_call(0x0051u, words + 16, words + 24, MEM_RELEASE, 0);
+    nt_vm_test_root(0);
+    sched_set_root_override(0);
+    __asm__ volatile("mov %0, %%cr3" : : "r"(home) : "memory");
+
+    TEST_ASSERT_EQ(st_dec, STATUS_SUCCESS, "size 0 decommits");
+    TEST_ASSERT_EQ(got_base, (uint64_t)at, "from the base");
+    TEST_ASSERT_EQ(got_size, 4ULL * VMM_PAGE_SIZE, "every page, and says so");
+    TEST_ASSERT_EQ(user_vm_query(r, at, &info), USER_VM_OK, "query");
+    TEST_ASSERT_EQ(info.reserved && !info.committed && info.pages == 4u, 1, "which stay reserved");
+    TEST_ASSERT_EQ(st_rel, STATUS_SUCCESS, "the page of results can go");
+    TEST_ASSERT_EQ(user_vm_query(r, words, &info), USER_VM_OK, "query");
+    TEST_ASSERT_EQ(info.reserved, 0, "and is gone");
+out:
+    if (r)
+        vmm_destroy_user_pml4(r);
+}
+
 void test_register_user_vm(void)
 {
     test_suite_register_cat("UserVm: roots are private", test_uvm_roots_are_private, TEST_CAT_MM);
@@ -551,6 +600,7 @@ void test_register_user_vm(void)
     test_suite_register_cat("UserVm: the range filled", test_uvm_full, TEST_CAT_MM);
     test_suite_register_cat("UserVm: a fork is one moment", test_uvm_fork_is_one_moment, TEST_CAT_MM);
     test_suite_register_cat("UserVm: system calls refuse", test_uvm_syscall_refusals, TEST_CAT_MM);
+    test_suite_register_cat("UserVm: freed through the call", test_uvm_frees_through_the_call, TEST_CAT_MM);
     test_suite_register_cat("UserVm: results are probed", test_uvm_results_are_probed, TEST_CAT_MM);
 }
 

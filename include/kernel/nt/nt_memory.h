@@ -15,6 +15,11 @@
  * Call once during Phase 3, after ssdt_init(). */
 void nt_memory_register_ssdt(void);
 
+#ifdef KERNEL_TESTS
+/* The calls this thread makes work on `root`, until 0. */
+void nt_vm_test_root(uintptr_t root);
+#endif
+
 /* ---- Allocation type flags ---------------------------------------------- */
 
 #define MEM_COMMIT      0x00001000

@@ -491,10 +491,11 @@ static void test_hh_firmware_still_answers(void)
     uint32_t attributes = 0;
     uint16_t option = 0;
 
-    if (!uefi_rt_available() || g_boot_info.uefi_boot_current == 0xFFFFu) {
-        TEST_SKIP("no runtime services, or the loader found no BootCurrent");
+    if (!g_boot_info.uefi_runtime_services || g_boot_info.uefi_boot_current == 0xFFFFu) {
+        TEST_SKIP("the firmware has no runtime services, or the loader found no BootCurrent");
         return;
     }
+    TEST_ASSERT(uefi_rt_available(), "the kernel kept the services the loader found");
     TEST_ASSERT(uefi_runtime_root() != 0, "the firmware has its root");
     status = uefi_get_variable(&global, name, &attributes, &size, &option);
     TEST_ASSERT_EQ(hh_read_cr3(), home, "the caller's root is back");

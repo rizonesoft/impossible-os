@@ -1,6 +1,7 @@
 /* blk_io.c -- Block read/write I/O (3-descriptor chain) */
 
 #include "kernel/drivers/virtio/blk_internal.h"
+#include "kernel/bugcheck.h"
 
 /* ---- Device submission gate ----
  * One request in flight per device, owned by one thread from descriptor
@@ -80,17 +81,41 @@ int virtio_blk_event_wait_used(uint16_t qi, uint32_t timeout_ms)
     return blk_vqs[qi].used->idx != blk_vqs[qi].last_used;
 }
 
-/* Take the device offline with its DMA fenced (virtio_pci_stop). The device is
- * not re-initialised here: recovery never recurses through a probe that can
- * itself time out. */
+/* 1 once the request is over for the device: stop() says so, or the used index
+ * has moved past `last`. 0 when neither came in VIRTIO_BLK_STOP_TRIES. */
+#define VIRTIO_BLK_STOP_TRIES 10u
+int virtio_blk_fence(int (*stop)(void), const volatile uint16_t *used, uint16_t last)
+{
+    uint32_t i;
+
+    for (i = 0; i < VIRTIO_BLK_STOP_TRIES; i++) {
+        if (stop())
+            return 1;
+        mb();
+        if (*used != last)
+            return 1;
+    }
+    return 0;
+}
+
+static int blk_stop(void)
+{
+    return virtio_pci_stop(&blk_dev, saved_pci_bus, saved_pci_dev, saved_pci_func);
+}
+
+/* Take the device offline with its DMA fenced. The device is not
+ * re-initialised here: recovery never recurses through a probe that can itself
+ * time out. The caller is about to give back its stack and its buffer, so a
+ * device that will not stop writing to them stops the machine. */
 static void virtio_blk_take_offline(uint16_t qi)
 {
-    int stopped = virtio_pci_stop(&blk_dev, saved_pci_bus, saved_pci_dev, saved_pci_func);
-
     blk_initialized = 0;
     blk_use_events = 0;
-    klog(LOG_ERROR, "virtio", "Queue %u timed out: device taken offline%s",
-         (uint64_t)qi, stopped ? "" : ", its DMA may go on");
+    klog(LOG_ERROR, "virtio", "Queue %u timed out: device taken offline", (uint64_t)qi);
+    if (!virtio_blk_fence(blk_stop, &blk_vqs[qi].used->idx, blk_vqs[qi].last_used)) {
+        klog(LOG_FATAL, "virtio", "The disk will not stop writing to memory it was lent");
+        KeBugCheckEx(BUGCHECK_IOS_INVARIANT_VIOLATION, qi, saved_pci_bus, saved_pci_dev, saved_pci_func);
+    }
 }
 
 /* A request on queue qi timed out: the device may still own its descriptors

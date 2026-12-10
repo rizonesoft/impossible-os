@@ -89,6 +89,17 @@ static NTSTATUS nt_vm_put(void *dst, const void *src, uint64_t n)
 
 /* The calling process's root. Another process's memory is not reachable yet;
  * -1 is Windows' NtCurrentProcess(). */
+#ifdef KERNEL_TESTS
+static const void *s_test_thread;
+static uintptr_t s_test_root;
+
+void nt_vm_test_root(uintptr_t root)
+{
+    s_test_root = root;
+    __atomic_store_n(&s_test_thread, root ? (const void *)thread_current() : (const void *)0, __ATOMIC_RELEASE);
+}
+#endif
+
 static NTSTATUS nt_vm_root(uint64_t handle, uintptr_t *root)
 {
     const struct task *t = task_current();
@@ -97,6 +108,10 @@ static NTSTATUS nt_vm_root(uint64_t handle, uintptr_t *root)
     if (h != CURRENT_PROCESS && h != -1)
         return STATUS_NOT_SUPPORTED;
     *root = t ? t->cr3 : 0;
+#ifdef KERNEL_TESTS
+    if (s_test_thread && __atomic_load_n(&s_test_thread, __ATOMIC_ACQUIRE) == (const void *)thread_current())
+        *root = s_test_root;
+#endif
     return STATUS_SUCCESS;
 }
 

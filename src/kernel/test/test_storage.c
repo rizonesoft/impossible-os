@@ -14,6 +14,7 @@
 #include "kernel/drivers/ahci_internal.h"  /* NCQ completion helpers under test */
 #include "kernel/drivers/virtio_blk.h"
 #include "kernel/drivers/virtio/virtio.h"
+#include "kernel/drivers/virtio/blk_internal.h"   /* virtio_blk_fence */
 #include "libc/string.h"
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
@@ -846,10 +847,19 @@ static void test_ahci_prdt_splits_at_4mib(void)
     pmm_free_contiguous(run, frames);
 }
 
+static uint32_t s_stop_asked, s_stop_yes_at;
+
+/* A device that stops at the s_stop_yes_at-th asking; 0 is never. */
+static int stand_in_stop(void)
+{
+    return ++s_stop_asked == s_stop_yes_at;
+}
+
 /* The register blocks a VirtIO function names are its own claim: a looping
  * capability list ends, and a block is used only where its BAR holds all of it. */
 static void test_virtio_untrusted_layout(void)
 {
+    const volatile uint16_t used = 7;
     uint8_t cfg[256];
     uint32_t steps = 0, seen = 0;
     uint8_t at = 0;
@@ -911,6 +921,19 @@ static void test_virtio_untrusted_layout(void)
     TEST_ASSERT_EQ(virtio_test_dma_stopped(0x0006, 0), 1, "one that took it");
     TEST_ASSERT_EQ(virtio_test_dma_stopped(0x0002, 0x0F), 1, "one whose bus mastering is off");
     TEST_ASSERT_EQ(virtio_test_dma_stopped(0xFFFF, 0xFF), 1, "one that is gone");
+
+    /* A timed-out request's memory goes back only when that is certain. */
+    s_stop_asked = 0;
+    s_stop_yes_at = 4;
+    TEST_ASSERT_EQ(virtio_blk_fence(stand_in_stop, &used, 7), 1, "a device that stops late");
+    TEST_ASSERT_EQ(s_stop_asked, 4u, "is asked until it does");
+    s_stop_asked = 0;
+    s_stop_yes_at = 0;
+    TEST_ASSERT_EQ(virtio_blk_fence(stand_in_stop, &used, 7), 0, "one that never stops is not trusted");
+    TEST_ASSERT(s_stop_asked >= 2u, "and was asked again");
+    s_stop_asked = 0;
+    TEST_ASSERT_EQ(virtio_blk_fence(stand_in_stop, &used, 6), 1, "unless it finished the request");
+    TEST_ASSERT_EQ(s_stop_asked, 1u, "at once");
 
     memset(&vq, 0, sizeof(vq));
     virtq_free(&vq);                    /* a queue that has no ring */

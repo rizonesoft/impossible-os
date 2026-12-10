@@ -706,6 +706,16 @@ static void test_tlb_shootdown_remote_stale(void)
     s_shoot_seen = 0;
     TEST_ASSERT_EQ(tlb_shootdown(va, 1), 0, "restore round acknowledged");
     TEST_ASSERT_EQ(s_shoot_seen, 0xA11CE0000000AAAAull, "remote CPU back on frame A");
+
+    /* A round nobody answered: the next, of another page, makes good for it. */
+    TEST_ASSERT_EQ(vmm_map_page(va, fb, flags), 0, "leaf at frame B again");
+    tlb_test_fail_next();
+    TEST_ASSERT_EQ(tlb_shootdown(va, 1), -1, "a round that is not acknowledged");
+    s_shoot_seen = 0;
+    TEST_ASSERT_EQ(tlb_shootdown((uintptr_t)&s_shoot_seen, 1), 0, "the next one, of another page, is");
+    TEST_ASSERT_EQ(s_shoot_seen, 0xB0B0000000000BBBull, "and leaves no CPU with the old translation");
+    TEST_ASSERT_EQ(vmm_map_page(va, fa, flags), 0, "leaf restored to frame A");
+    TEST_ASSERT_EQ(tlb_shootdown(va, 1), 0, "on every CPU");
     tlb_test_set_remote_probe(0, (void (*)(void *))0, (void *)0);
 
     TEST_ASSERT_EQ(kstack_free(va, 1), 0, "test stack released");

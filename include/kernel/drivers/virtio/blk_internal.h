@@ -252,6 +252,7 @@ int  virtio_blk_event_wait_used(uint16_t qi, uint32_t timeout_ms);
 /* Timeout recovery with the gate held: reset queue qi, or fence the device
  * (bus mastering off) and take it offline. */
 void virtio_blk_quiesce_timeout(uint16_t qi);
+int  virtio_blk_fence(int (*stop)(void), const volatile uint16_t *used, uint16_t last);
 void virtio_blk_queue_exit(uint16_t qi);
 
 /* ---- Cross-file function declarations ---- */
