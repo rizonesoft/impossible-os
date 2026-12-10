@@ -100,13 +100,11 @@ static NTSTATUS nt_vm_root(uint64_t handle, uintptr_t *root)
     return STATUS_SUCCESS;
 }
 
-/* A value the call will also write: read, and written back as it is, so that
- * one that cannot be written fails the call before anything has changed. */
-static NTSTATUS nt_vm_get_inout(void *val, void *ptr, uint64_t n)
+/* Where the call will write a result: one that cannot be written fails the
+ * call before anything has changed. Its value is not disturbed. */
+static NTSTATUS nt_vm_probe(uint64_t ptr, uint64_t n)
 {
-    NTSTATUS st = nt_vm_get(val, ptr, n);
-
-    return NT_SUCCESS(st) ? nt_vm_put(ptr, val, n) : st;
+    return ProbeForWriteIfUser((void *)ptr, n, 1);
 }
 
 /* The caller's in/out base and size. */
@@ -116,10 +114,14 @@ static NTSTATUS nt_vm_get_range(uint64_t base_ptr, uint64_t size_ptr, uint64_t *
 
     if (!base_ptr || !size_ptr)
         return STATUS_INVALID_PARAMETER;
-    st = nt_vm_get_inout(base, (void *)base_ptr, sizeof(*base));
-    if (!NT_SUCCESS(st))
-        return st;
-    return nt_vm_get_inout(size, (void *)size_ptr, sizeof(*size));
+    st = nt_vm_probe(base_ptr, sizeof(*base));
+    if (NT_SUCCESS(st))
+        st = nt_vm_probe(size_ptr, sizeof(*size));
+    if (NT_SUCCESS(st))
+        st = nt_vm_get(base, (const void *)base_ptr, sizeof(*base));
+    if (NT_SUCCESS(st))
+        st = nt_vm_get(size, (const void *)size_ptr, sizeof(*size));
+    return st;
 }
 
 /* Report a change that is made. As on Windows, the call has succeeded even if
@@ -248,7 +250,11 @@ static NTSTATUS NtProtectVirtualMemory_handler(uint64_t a1, uint64_t a2,
 
     (void)a6;
 
-    st = nt_vm_get_range(a2, a3, &base, &size);
+    if (!a5)
+        return STATUS_ACCESS_VIOLATION;
+    st = nt_vm_probe(a5, sizeof(old_page));
+    if (NT_SUCCESS(st))
+        st = nt_vm_get_range(a2, a3, &base, &size);
     if (!NT_SUCCESS(st))
         return st;
     st = nt_vm_root(a1, &root);
@@ -259,17 +265,11 @@ static NTSTATUS NtProtectVirtualMemory_handler(uint64_t a1, uint64_t a2,
     st = nt_vm_pages(base, size, VMM_PAGE_SIZE, &start, &pages);
     if (!NT_SUCCESS(st))
         return st;
-    if (a5) {
-        st = nt_vm_get_inout(&old_page, (void *)a5, sizeof(old_page));
-        if (!NT_SUCCESS(st))
-            return st;
-    }
     rc = user_vm_protect(root, start, pages, prot, &old);
     if (rc != USER_VM_OK)
         return nt_vm_status(rc);
     old_page = vmm_to_page_protect(old);
-    if (a5)
-        (void)nt_vm_put((void *)a5, &old_page, sizeof(old_page));
+    (void)nt_vm_put((void *)a5, &old_page, sizeof(old_page));
     nt_vm_put_range(a2, a3, start, pages);
     return STATUS_SUCCESS;
 }

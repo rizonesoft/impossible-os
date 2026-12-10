@@ -12,7 +12,9 @@
 #include "kernel/mm/memmap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/nt/nt_memory.h"         /* MEM_RELEASE */
 #include "kernel/nt/ssdt.h"
+#include "kernel/nt/zw.h"                /* ssdt_set_previous_mode */
 #include "kernel/sched/task.h"
 #include "kernel/nt/ntstatus.h"
 
@@ -430,7 +432,61 @@ static void test_uvm_syscall_refusals(void)
                    "nor is a process id a handle");
     TEST_ASSERT_EQ(ssdt_dispatch(0x0051u, (uint64_t)-1, (uint64_t)(uintptr_t)&base, (uint64_t)(uintptr_t)&size,
                                  0xC000u, 0, 0), STATUS_INVALID_PARAMETER, "release and decommit at once");
+    TEST_ASSERT_EQ(ssdt_dispatch(0x0052u, (uint64_t)-1, (uint64_t)(uintptr_t)&base, (uint64_t)(uintptr_t)&size,
+                                 0x02u, 0, 0), STATUS_ACCESS_VIOLATION, "nowhere to report the old protection");
 #undef UVM_ALLOC
+}
+
+static NTSTATUS uvm_user_call(uint32_t number, uint64_t base_ptr, uint64_t size_ptr, uint64_t a4, uint64_t a5)
+{
+    uint32_t mode = ssdt_previous_mode();
+    NTSTATUS st;
+
+    ssdt_set_previous_mode(SSDT_USER_MODE);
+    st = ssdt_dispatch(number, (uint64_t)-1, base_ptr, size_ptr, a4, a5, 0);
+    ssdt_set_previous_mode(mode);
+    return st;
+}
+
+/* A result that cannot be written is found before the call does anything, and
+ * the look leaves the caller's word as it is. This task has no memory of its
+ * own, so a call that gets past the look answers STATUS_INVALID_PARAMETER. */
+static void test_uvm_results_are_probed(void)
+{
+    uintptr_t r = vmm_create_user_pml4(), at = 0, rw, ro;
+    uint64_t old, home;
+    NTSTATUS st_ro = 0, st_rw = 0, st_old = 0;
+
+    if (!r || user_vm_reserve(r, &at, 2, 1, UVM_RW) != USER_VM_OK || !uvm_word(r, at)) {
+        TEST_SKIP("no memory for a root");
+        goto out;
+    }
+    rw = at;
+    ro = at + VMM_PAGE_SIZE;
+    uvm_word(r, rw)[0] = at;
+    uvm_word(r, rw)[1] = VMM_PAGE_SIZE;
+    uvm_word(r, ro)[0] = VMM_PAGE_SIZE;
+    TEST_ASSERT_EQ(user_vm_protect(r, ro, 1, VMM_FLAG_PRESENT | VMM_FLAG_NX, &old), USER_VM_OK, "one page read-only");
+
+    /* Run on the root, so that the pages really are what they are mapped as. */
+    __asm__ volatile("mov %%cr3, %0" : "=r"(home));
+    sched_set_root_override(r);
+    __asm__ volatile("mov %0, %%cr3" : : "r"((uint64_t)r) : "memory");
+    st_ro = uvm_user_call(0x0051u, rw, ro, MEM_RELEASE, 0);
+    st_rw = uvm_user_call(0x0051u, rw, rw + 8, MEM_RELEASE, 0);
+    st_old = uvm_user_call(0x0052u, rw, rw + 8, 0x02u, ro);
+    sched_set_root_override(0);
+    __asm__ volatile("mov %0, %%cr3" : : "r"(home) : "memory");
+
+    TEST_ASSERT_EQ(st_ro, STATUS_ACCESS_VIOLATION, "a size that can be read but not written");
+    TEST_ASSERT_EQ(st_old, STATUS_ACCESS_VIOLATION, "an old protection that cannot be written");
+    TEST_ASSERT_EQ(st_rw, STATUS_INVALID_PARAMETER, "two that can be written get past it");
+    TEST_ASSERT_EQ(uvm_word(r, rw)[0], (uint64_t)at, "the base is undisturbed");
+    TEST_ASSERT_EQ(uvm_word(r, rw)[1], VMM_PAGE_SIZE, "and the size");
+    TEST_ASSERT(uvm_word(r, ro) && uvm_word(r, ro)[0] == VMM_PAGE_SIZE, "and the pages are still there");
+out:
+    if (r)
+        vmm_destroy_user_pml4(r);
 }
 
 void test_register_user_vm(void)
@@ -444,6 +500,7 @@ void test_register_user_vm(void)
     test_suite_register_cat("UserVm: a fork is one moment", test_uvm_fork_is_one_moment, TEST_CAT_MM);
     test_suite_register_cat("Mmio: a failed map", test_mmio_failed_map_costs_nothing, TEST_CAT_MM);
     test_suite_register_cat("UserVm: system calls refuse", test_uvm_syscall_refusals, TEST_CAT_MM);
+    test_suite_register_cat("UserVm: results are probed", test_uvm_results_are_probed, TEST_CAT_MM);
 }
 
 #endif /* KERNEL_TESTS */
