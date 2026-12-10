@@ -431,6 +431,8 @@ uint64_t smp_tick_rate(uint64_t cycles, uint32_t tick_hz)
 {
     uint64_t hz = cycles / (SMP_TICK_SPAN - 1u);
 
+    hz += hz / 1000u + 1u;
+
     if (tick_hz == 0 || hz > MONO_TSC_HZ_MAX / tick_hz)
         return MONO_TSC_HZ_MAX;
     hz *= tick_hz;

@@ -158,9 +158,10 @@ static void test_tick_rate(void)
     uint64_t loader = boot_timing_tsc_freq(), measured;
     uint32_t i;
 
-    TEST_ASSERT_EQ(smp_tick_rate(SMP_TICK_SPAN * p, 100), 2500000000ull, "on time: a quarter high");
-    TEST_ASSERT_EQ(smp_tick_rate((SMP_TICK_SPAN - 1u) * p, 100), 2000000000ull,
-                   "the first tick a whole period late: never low");
+    TEST_ASSERT_EQ(smp_tick_rate(SMP_TICK_SPAN * p, 100), 2502500100ull, "on time: a quarter high");
+    /* Four periods of a PIT at 1193182 / 11931 Hz, which reports 100. */
+    TEST_ASSERT(smp_tick_rate((SMP_TICK_SPAN - 1u) * 19998625u, 100) >= 2000000000ull,
+                "the first tick a whole period late: never low");
     TEST_ASSERT_EQ(smp_tick_rate(MONO_TSC_HZ_MAX, 100), MONO_TSC_HZ_MAX, "a long pause: the fastest accepted");
     TEST_ASSERT_EQ(smp_tick_rate(SMP_TICK_SPAN, 100), MONO_TSC_HZ_MIN, "held at the slowest accepted");
     TEST_ASSERT_EQ(smp_tick_rate(SMP_TICK_SPAN * p, 0), MONO_TSC_HZ_MAX, "no tick rate: the longest waits");

@@ -636,7 +636,7 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
   - Today `smp_pick_tsc_hz()` turns a rate above that limit into 0, and a rate of 0 makes every wait 0
 - [x] Remove the one-processor fallback in `smp_init()`; keep the batched startup and protocol delays
 - [x] Boot test with the loader rate forced to 0: every processor online on 2 and 4 CPUs, with 1 ms converting to more than 0 ticks
-  - One processor held silent must cost at least its full response window and no more than it does on a normal boot, so a zero-length wait fails
+  - One processor held silent must cost the same 150 polls as on a normal boot, and at least 140 ms, so a zero-length wait fails
 - [x] Commit: `"smp: every processor starts when the loader measured no TSC rate"`
 
 **Test checkpoint:** The forced-zero boot passes on TCG and KVM, and on a normal boot the tick-measured rate is within 5% of the loader's and the quarter it adds.
@@ -724,6 +724,13 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
 - [x] The poll count violates klog’s 64-bit argument contract
   - P3, reconciliation pass at `c0c57471e`, `src/kernel/smp/smp.c:1327`
   - Answered: the count is passed as 64 bits.
+
+- [x] [plan-delivery] The PIT’s integer frequency can shorten the INIT settle
+  - P2, completion pass at `261289e22`, `src/kernel/smp/smp.c:456`
+  - Answered: a thousandth is added to the rate, fifteen times the PIT's error; the unit test checks that divisor.
+- [x] [record] The checked silent-AP requirement promises a tighter bound than the decision allows
+  - P3, completion pass at `261289e22`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:639`
+  - Answered: the item asks for the same 150 polls and at least 140 ms.
 
 ## 23. Accurate Timer Calibration
 
