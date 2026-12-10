@@ -444,7 +444,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [ ]  | `D02 T33 §22` | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff                             | none       |    26 |
+| [ ]  | `D02 T33 §22` | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff                             | none       |    30 |
 | [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |     9 |
 | [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile                                    | none       |    15 |
 | [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                                         | none       |     3 |
@@ -1715,7 +1715,7 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T08 §3`  | MSI / MSI-X Interrupt Support                                  | none  |     8 |
 | [ ]  | `D04 T08 §5`  | NVMe Storage Driver (Built-in)                                 | none  |    14 |
 | [ ]  | `D04 T08 §6`  | PCIe Hot-Plug                                                  | none  |     8 |
-| [ ]  | `D04 T01 §7`  | Hot-Plug and Surprise Removal                                  | none  |     5 |
+| [ ]  | `D04 T01 §7`  | Hot-Plug and Surprise Removal                                  | none  |     6 |
 | [ ]  | `D04 T09 §1`  | Hypervisor Detection                                           | none  |     6 |
 | [ ]  | `D04 T09 §2`  | Unified `hv.h` Interface + Backend Dispatch                    | none  |     5 |
 | [ ]  | `D04 T09 §3`  | Bare-Metal Null Backend                                        | none  |     5 |

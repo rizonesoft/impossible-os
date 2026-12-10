@@ -300,15 +300,6 @@ void virtio_blk_handle_config_change(void);
  * Called during managed hot-unplug or system shutdown. */
 void virtio_blk_shutdown(void);
 
-/* Hot-plug: scan a new PCI function for a VirtIO block device,
- * run full init, and register with the block device layer.
- * Returns 0 on success, -1 if not a VirtIO block device. */
-int virtio_blk_hotplug(uint8_t bus, uint8_t dev, uint8_t func);
-
-/* Hot-unplug (managed): gracefully shut down and unregister.
- * Flushes caches, drains I/O, tears down virtqueues. */
-void virtio_blk_hotunplug(void);
-
 /* Check if the device has been surprise-removed (PCI function gone).
  * Returns 1 if the device is no longer present, 0 if present. */
 int virtio_blk_is_surprise_removed(void);

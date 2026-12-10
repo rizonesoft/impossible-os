@@ -1690,9 +1690,26 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - P2, plan pass at `6d301fc8d`, `src/kernel/irq.c:284-291`
   - Recommendation: Keep the vector reserved through IDT removal and dispatch drain. Serialize allocation, registration and final release so the old owner publishes the vector as free exactly once. Add an SMP regression that attempts reuse during teardown and delivers an interrupt to the next owner.
 - [x] Reprobe can install a disk while the previous shutdown still owns its cleanup
-  - Fixed: a shutdown holds the request gate to its end, and a hotplug takes it first.
+  - Fixed: a shutdown holds the request gate to its end, and the hotplug call, which nothing used, is gone.
   - P2, plan pass at `6d301fc8d`, `src/kernel/drivers/virtio/blk_init.c:997-1002`
   - Recommendation: Serialize shutdown and reprobe across the entire device lifecycle, including vector release, block-device removal and global-state reset. Exercise a hotplug attempt while shutdown is paused immediately after ring release, then verify the replacement disk's capacity and interrupt-driven I/O.
+
+- [x] A pending MSI-X interrupt can reach the next vector owner
+  - Declined: a handler must bear a call with nothing to do, as with any shared or spurious interrupt, and each here reads its device or sets a flag.
+  - P2, plan pass at `5a9cf87d6`, `src/kernel/irq.c:327-330`
+  - Recommendation: Keep the vector unavailable to unrelated owners until the interrupt source is quiesced and pending delivery on its destination CPUs is accounted for. Add an SMP test that holds an old interrupt pending across unregister and verifies that it never invokes the replacement callback.
+- [x] Successful hotplug leaves virtio0 absent from the block registry
+  - Nothing called it: removed, and filed in `todo/04-drivers-hardware/TODO-01-pci-pcie-pnp-resource-manager.md` §7.
+  - P2, plan pass at `5a9cf87d6`, `src/kernel/drivers/virtio/blk_init.c:1094-1113`
+  - Recommendation: Extract the single-disk registration used by blkdev_register_all and call it under the hotplug gate. Propagate registration failure. Verify a replacement through block-layer lookup, capacity, and a read before declaring the lifecycle item complete.
+- [x] Reprobe can initialize a different PCI function from the one requested
+  - As above.
+  - P2, plan pass at `5a9cf87d6`, `src/kernel/drivers/virtio/blk_init.c:1085-1088`
+  - Recommendation: Separate boot discovery from initialization of a specific PCI function. Pass the validated coordinates through hotplug and verify replacement identity and capacity with two distinct virtio-blk functions.
+- [x] Protection rollback coverage ends before a failed recovery flush
+  - Declined: the loop it would test is four lines, and its other end stops the machine.
+  - P3, plan pass at `5a9cf87d6`, `src/kernel/test/test_user_vm.c:112-129`
+  - Recommendation: Exercise two consecutive acknowledgement failures during a mixed-protection change. Verify that recovery obtains a remote acknowledgement and restores the sibling’s effective permissions before the operation returns.
 
 ---
 
