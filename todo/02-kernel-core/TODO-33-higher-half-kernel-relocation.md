@@ -62,6 +62,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 💎  |  19   | Page-table entries and CR3 as distinct types (cast refused)                                                       | §9                  |  [ ]   |
 | 💎  |   3   | Linker VMA/LMA split + higher-half jump (one unit)                                                                | §1, §2, §9          |  [x]   |
 | 💎  |   4   | Descriptor tables + per-CPU at high addresses + AP path                                                           | §3                  |  [x]   |
+| 💎  |  23   | Private process memory and its NT calls (split from §5)                                                           | §4                  |  [/]   |
 | 💎  |   5   | `boot_info` / framebuffer handoff + identity teardown                                                             | §3, §23, D01 T01 §8 |  [/]   |
 | 💎  |   6   | Per-process PML4: kernel high shared, user low private                                                            | §3, D01 T10 §8      |  [/]   |
 | 💎  |   7   | Retire `0x800000` USER_BASE ceiling + BSS guard                                                                   | §6                  |  [ ]   |
@@ -69,7 +70,6 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 💎  |  20   | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump -- 1 left when its review chain stopped                 | §3, T12 §6          |  [ ]   |
 | 💎  |  21   | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path -- 4 left when its review chain stopped | §4                  |  [x]   |
 | 💎  |  22   | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff -- 4 left when its review chain stopped     | §5                  |  [ ]   |
-| 💎  |  23   | Private process memory and its NT calls (split from §5)                                                           | §4                  |  [/]   |
 
 > 💎 = parity work -- matches the Windows 11 and Linux memory model.
 > ⭐ = exclusive work -- LA57 5-level paging is supported by Linux but **not** Windows; Impossible OS can surpass Win11 here.
@@ -1592,7 +1592,7 @@ Section 5 takes the low identity map away, so `NtAllocateVirtualMemory` can no l
   - P1, plan pass at `c759468c6`, `src/kernel/mm/user_vm.c:461-470`
   - Recommendation: Retain each leaf's original protection during retirement and restore its mapping to the same retained frame on timeout before unlocking. Add a regression that writes a sentinel, injects a release shootdown failure, then verifies the original protection and sentinel in both the parent and a subsequent fork.
 - [x] An NT memory call fails before it changes anything, names only its own process, and refuses cache modifiers
-- [x] Commit: `"mm: a process's memory is its own"`
+- [x] Commit: `d0c78b8fa` made the memory private; `a56ea7fdb` to `db9ba37c5` corrected it
 
 **Test checkpoint:** two roots hold different contents at one address; a fork, a failed commit and an unconfirmed release each leave the region list and the pages consistent; no frame is lost. Test on: QEMU KVM + TCG, the boot matrix.
 
@@ -1606,6 +1606,19 @@ Section 5 takes the low identity map away, so `NtAllocateVirtualMemory` can no l
   - Fixed: a second timeout is logged. User threads run on the first processor only, and its own flush precedes any timeout.
   - P3, plan pass at `878248f1a`, `src/kernel/mm/user_vm.c:472-476`
   - Recommendation: Make rollback confirmation explicit. Before enabling concurrent user execution on APs, prevent an unconfirmed CPU from resuming the affected root until it has invalidated the temporary translation.
+
+- [x] [plan-delivery] An interior pointer can release the whole allocation
+  - Declined: this is what Windows does. Wine's `NtFreeVirtualMemory` also rounds the base down to its page before comparing it with the allocation's start.
+  - P1, completion pass at `db9ba37c5`, `src/kernel/nt/nt_memory.c:223-230`
+  - Recommendation: Validate the original address for a zero-size whole-allocation release before rounding. Add an SSDT regression that confirms an interior address is refused, the region and its contents survive, and an exact-base retry succeeds.
+- [x] [record] The declared ship order places section 23 after section 5
+  - Fixed: the row is ahead of section 5's.
+  - P3, completion pass at `db9ba37c5`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:72-77`
+  - Recommendation: Move the section 23 row between sections 4 and 5, preserving its section number and dependencies.
+- [x] [record] The checked commit item names a commit absent from the candidate history
+  - Fixed: it names the commits.
+  - P3, completion pass at `db9ba37c5`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:1595`
+  - Recommendation: Replace the planned subject with the actual landing hash and subject.
 
 ---
 
