@@ -15,6 +15,7 @@
 
 #include "kernel/test/test.h"
 #include "kernel/smp.h"
+#include "kernel/drivers/lapic.h"
 #include "kernel/gdt.h"
 #include "kernel/time/mono_clock.h"   /* MONO_TSC_HZ_MIN/MAX */
 #include "kernel/boot_info.h"
@@ -132,18 +133,33 @@ static void test_us_to_tsc(void)
                    "max us at 2^43 Hz: exact ceiling, no 64-bit overflow");
 }
 
-/* The bringup delays run before the monotonic clock qualifies the TSC, so the
- * rate falls back to the loader's calibration; with neither it is 0, and no AP
- * is started. */
-static void test_delay_hz(void)
+/* One rate for every cross-CPU wait: the qualified clock, then the loader, then
+ * the LAPIC measurement; never a guess. */
+static void test_pick_tsc_hz(void)
 {
-    TEST_ASSERT_EQ(smp_delay_hz(2000000000ull, 3000000000ull), 2000000000ull, "a trusted rate wins");
-    TEST_ASSERT_EQ(smp_delay_hz(0, 3000000000ull), 3000000000ull, "loader calibration before the clock is up");
-    TEST_ASSERT_EQ(smp_delay_hz(0, MONO_TSC_HZ_MIN), MONO_TSC_HZ_MIN, "loader rate at the lower bound accepted");
-    TEST_ASSERT_EQ(smp_delay_hz(0, MONO_TSC_HZ_MAX), MONO_TSC_HZ_MAX, "loader rate at the upper bound accepted");
-    TEST_ASSERT_EQ(smp_delay_hz(0, MONO_TSC_HZ_MIN - 1), 0ull, "implausibly slow loader rate rejected");
-    TEST_ASSERT_EQ(smp_delay_hz(0, MONO_TSC_HZ_MAX + 1), 0ull, "implausibly fast loader rate rejected");
-    TEST_ASSERT_EQ(smp_delay_hz(0, 0), 0ull, "no rate at all: no AP is started on a guess");
+    const uint64_t g = 1000000000ull;
+
+    TEST_ASSERT_EQ(smp_pick_tsc_hz(2 * g, 3 * g, 4 * g), 2 * g, "the qualified clock wins");
+    TEST_ASSERT_EQ(smp_pick_tsc_hz(0, 3 * g, 4 * g), 3 * g, "then the loader");
+    TEST_ASSERT_EQ(smp_pick_tsc_hz(0, 0, 4 * g), 4 * g, "then the LAPIC measurement");
+    TEST_ASSERT_EQ(smp_pick_tsc_hz(0, MONO_TSC_HZ_MIN, 0), MONO_TSC_HZ_MIN, "slowest accepted");
+    TEST_ASSERT_EQ(smp_pick_tsc_hz(0, MONO_TSC_HZ_MAX, 0), MONO_TSC_HZ_MAX, "fastest accepted");
+    TEST_ASSERT_EQ(smp_pick_tsc_hz(0, MONO_TSC_HZ_MIN - 1, 4 * g), 4 * g, "too slow: passed over");
+    TEST_ASSERT_EQ(smp_pick_tsc_hz(0, MONO_TSC_HZ_MAX + 1, 4 * g), 4 * g, "too fast: passed over");
+    TEST_ASSERT_EQ(smp_pick_tsc_hz(0, 0, 0), 0ull, "nothing measured: no guess");
+    if (smp_cpu_count() > 1)
+        TEST_ASSERT(smp_ticks(1000) > 0, "this machine's TSC rate is known");
+}
+
+/* The TSC timed against the LAPIC timer, for a loader that had no rate. */
+static void test_lapic_tsc_rate(void)
+{
+    TEST_ASSERT_EQ(lapic_ticks_between(900, 400, 1000), 500u, "plain run-down");
+    TEST_ASSERT_EQ(lapic_ticks_between(100, 700, 1000), 400u, "one reload in between");
+    TEST_ASSERT_EQ(lapic_ticks_between(400, 400, 1000), 0u, "no tick");
+    TEST_ASSERT_EQ(lapic_tsc_hz(15000000ull, 5000000ull, 1000000u), 3000000000ull, "5 ms at 3 GHz");
+    TEST_ASSERT_EQ(lapic_tsc_hz(500000000ull, 50000000ull, 10000000u), 100000000000ull, "both at their maximum");
+    TEST_ASSERT_EQ(lapic_tsc_hz(15000000ull, 0, 1000000u), 0ull, "a stopped timer measures nothing");
 }
 
 static void test_tss_selector(void)
@@ -470,7 +486,8 @@ void test_register_ap_bringup(void)
     test_suite_register_cat("ap_bringup: prepare reserves identity", test_rec_prepare_reserves_identity,
                             TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: us-to-TSC rounding", test_us_to_tsc, TEST_CAT_X86);
-    test_suite_register_cat("ap_bringup: delay rate before the clock", test_delay_hz, TEST_CAT_X86);
+    test_suite_register_cat("ap_bringup: one TSC rate for every wait", test_pick_tsc_hz, TEST_CAT_X86);
+    test_suite_register_cat("ap_bringup: TSC rate from the LAPIC timer", test_lapic_tsc_rate, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: per-CPU TSS selector", test_tss_selector, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: live per-CPU TSS + IST", test_live_per_cpu_tss, TEST_CAT_X86);
     test_suite_register_cat("ap_bringup: live records terminal", test_live_records_terminal, TEST_CAT_X86);

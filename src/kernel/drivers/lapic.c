@@ -1309,6 +1309,41 @@ void lapic_timer_resume_fixup(void)
     }
 }
 
+uint32_t lapic_ticks_between(uint32_t before, uint32_t now, uint32_t initial)
+{
+    return now <= before ? before - now : before + (initial - now);
+}
+
+uint64_t lapic_tsc_hz(uint64_t tsc, uint64_t lapic_ticks, uint32_t ticks_per_ms)
+{
+    return lapic_ticks ? tsc * (uint64_t)ticks_per_ms / lapic_ticks * 1000u : 0;
+}
+
+uint64_t lapic_measure_tsc_hz(void)
+{
+    uint32_t initial, prev, now, spins;
+    uint64_t flags, start, tsc = 0, ticks = 0, need = (uint64_t)cal_ticks_per_ms * 5u;
+
+    if (!lapic_base || !cal_ticks_per_ms)
+        return 0;
+    initial = lapic_read(LAPIC_REG_TIMER_ICR);
+    if (initial == 0)
+        return 0;
+
+    flags = lapic_irq_save();
+    prev = lapic_read(LAPIC_REG_TIMER_CCR);
+    start = mono_tsc_raw();
+    /* Bounded: a timer that has stopped must not hang the boot. */
+    for (spins = 0; ticks < need && spins < 1000000u; spins++) {
+        now = lapic_read(LAPIC_REG_TIMER_CCR);
+        tsc = mono_tsc_raw() - start;
+        ticks += lapic_ticks_between(prev, now, initial);
+        prev = now;
+    }
+    lapic_irq_restore(flags);
+    return ticks < need ? 0 : lapic_tsc_hz(tsc, ticks, cal_ticks_per_ms);
+}
+
 void lapic_timer_init(uint32_t hz)
 {
     uint32_t icr;

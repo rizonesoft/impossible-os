@@ -1305,9 +1305,8 @@ Section 4 (Descriptor Tables + Per-CPU at High Addresses + AP Path) stopped its 
   - P2, performance pass at `deb6ceece`, `src/kernel/sched/task.c:944-952`
   - Recommendation: Keep the per-exec cap and schedule a deferred worker when acknowledged tables remain. Have it drain bounded batches until the freeable list is empty. Verify that four misses and one success return all covered frames without a second exec.
   - Fixed in `7944d1fa2`: an acknowledged round frees every table it covers; the cap and the second list are gone.
-- [ ] Measure the TSC when the loader could not, instead of booting on one CPU
-  - The loader has no rate only with no ACPI PM timer and no usable Stall; `smp_init` then starts no AP and says why. The LAPIC timer is already calibrated by then on such a machine (CPUID or Hyper-V tiers) and can time a 5 ms TSC window.
-  - Done when a boot with the loader's rate forced to 0 brings every CPU online, and a unit test pins the arithmetic.
+- [x] Measure the TSC when the loader could not, instead of booting on one CPU
+  - `lapic_measure_tsc_hz` times it against the calibrated LAPIC timer. With the loader's rate forced to 0 a 2-CPU boot measured 3.92 GHz (the loader says 3.93) and brought both CPUs online (KVM). QEMU TCG keeps the PIT and never calibrates the LAPIC timer, so the same control boots there on the BSP alone and says why.
 
 ---
 

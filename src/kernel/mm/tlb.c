@@ -22,7 +22,6 @@
 
 #include "kernel/mm/tlb.h"
 #include "kernel/smp.h"
-#include "kernel/boot_timing.h"
 #include "kernel/idt.h"
 #include "kernel/vectors.h"
 #include "kernel/klog.h"
@@ -118,21 +117,6 @@ void tlb_shootdown_init(void)
          (uint64_t)VECTOR_IPI_TLB_SHOOTDOWN);
 }
 
-/* The round's deadline in TSC ticks. Interrupts are off for the whole wait, so
- * it must never stretch past its two seconds: with no measured rate it takes
- * the slowest TSC the kernel supports. That fires early on a faster one (still
- * tens of milliseconds, where a CPU acknowledges in microseconds), and a missed
- * round is one every caller already undoes or holds. */
-uint64_t tlb_timeout_ticks(uint64_t mono_hz, uint64_t loader_hz)
-{
-    uint64_t hz = mono_hz;
-
-    if (hz == 0)
-        hz = loader_hz >= MONO_TSC_HZ_MIN && loader_hz <= MONO_TSC_HZ_MAX ? loader_hz
-                                                                        : MONO_TSC_HZ_MIN;
-    return (hz / 1000u) * (uint64_t)TLB_SHOOTDOWN_TIMEOUT_MS;
-}
-
 int tlb_shootdown(uintptr_t va, uint32_t pages)
 {
     uint32_t self, targets, missing = 0u, i;
@@ -185,7 +169,7 @@ int tlb_shootdown(uintptr_t va, uint32_t pages)
     }
 
     start = mono_tsc_raw();
-    budget = tlb_timeout_ticks(mono_tsc_hz(), boot_timing_tsc_freq());
+    budget = smp_ticks(TLB_SHOOTDOWN_TIMEOUT_MS * 1000u);
 
     /* Take the round with interrupts off, serving our own requests while we
      * wait, so two CPUs that start a shootdown together cannot deadlock. */

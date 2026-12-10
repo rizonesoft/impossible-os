@@ -143,14 +143,17 @@ int ap_rec_apic_in_use(const struct ap_rec *table, uint32_t n, uint32_t apic_id)
  * the MP-protocol INIT settle and post-SIPI waits (smp_init). */
 uint64_t smp_us_to_tsc(uint32_t us, uint64_t tsc_hz);
 
-/* TSC rate the bringup delays convert with. smp_init runs before the
- * monotonic clock qualifies the TSC, so the trusted rate (`mono_hz`) is
- * usually 0 there; the loader's measured calibration (`loader_hz`,
- * boot_timing_tsc_freq) is used next when it lies inside
- * [MONO_TSC_HZ_MIN, MONO_TSC_HZ_MAX]; otherwise 0: nothing measured the TSC,
- * and smp_init starts no AP rather than guess (a guess is either too short for
- * the protocol or a boot that hangs for seconds). Pure. */
-uint64_t smp_delay_hz(uint64_t mono_hz, uint64_t loader_hz);
+/* The TSC rate to time with: the qualified clock's, else the loader's
+ * calibration, else the one smp_init measured against the LAPIC timer; the
+ * first inside [MONO_TSC_HZ_MIN, MONO_TSC_HZ_MAX], or 0 when there is none.
+ * Pure. */
+uint64_t smp_pick_tsc_hz(uint64_t mono_hz, uint64_t loader_hz, uint64_t measured_hz);
+
+/* TSC ticks for `us` microseconds: the one conversion every cross-CPU wait uses
+ * (AP startup, startup IPI delivery, TLB shootdown, rendezvous). There is no
+ * guessed rate: a machine where nothing can measure the TSC runs on the BSP
+ * alone (smp_init), waits for no CPU, and reads 0 here. */
+uint64_t smp_ticks(uint32_t us);
 
 #define AP_CANARY_MAGIC        0xDEADC0DE
 

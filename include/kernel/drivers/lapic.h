@@ -168,6 +168,18 @@ void lapic_timer_resume_fixup(void);
 /* Returns the calibrated LAPIC timer ticks per millisecond (0 if uncalibrated). */
 uint32_t lapic_timer_ticks_per_ms(void);
 
+/* Timer ticks between two reads of the current count, which runs down from
+ * `initial` and reloads at 0; at most one reload. Pure. */
+uint32_t lapic_ticks_between(uint32_t before, uint32_t now, uint32_t initial);
+
+/* The TSC rate when `tsc` counts passed in `lapic_ticks` timer ticks, or 0 when
+ * no tick passed. Pure. */
+uint64_t lapic_tsc_hz(uint64_t tsc, uint64_t lapic_ticks, uint32_t ticks_per_ms);
+
+/* Time the TSC against the running, calibrated LAPIC timer for 5 ms, with
+ * interrupts off. 0 when the timer is not calibrated or not running. */
+uint64_t lapic_measure_tsc_hz(void);
+
 /* Returns 1 when a real calibration tier measured the LAPIC frequency,
  * 0 when uncalibrated or running on the hardcoded estimate. */
 int lapic_timer_calibrated(void);

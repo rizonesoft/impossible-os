@@ -268,9 +268,12 @@ void smp_bsp_check_tables_high(void)
              (void *)rb.gs_base, (void *)rb.rsp);
         boot_halt("CPU 0 runs on a descriptor table, stack or GS_BASE below the higher half");
     }
+#ifdef KERNEL_TESTS
+    /* For the smoke test to read, as the AP line in smp_init. */
     klog(LOG_INFO, "smp", "CPU 0 high: RSP %p GS_BASE %p IST %p (GDT %p IDT %p TSS %p)",
          (void *)rb.rsp, (void *)rb.gs_base, (void *)gdt_get_cpu_ist(0, 1),
          (void *)rb.gdtr, (void *)rb.idtr, (void *)rb.tss);
+#endif
 }
 
 /* Live online set (TODO-10 S21). Bit N = logical CPU N is online NOW. This is
@@ -408,36 +411,39 @@ uint64_t smp_us_to_tsc(uint32_t us, uint64_t tsc_hz)
     return whole + frac;
 }
 
-uint64_t smp_delay_hz(uint64_t mono_hz, uint64_t loader_hz)
+uint64_t smp_pick_tsc_hz(uint64_t mono_hz, uint64_t loader_hz, uint64_t measured_hz)
 {
-    if (mono_hz != 0)
-        return mono_hz;
-    if (loader_hz >= MONO_TSC_HZ_MIN && loader_hz <= MONO_TSC_HZ_MAX)
-        return loader_hz;
+    const uint64_t hz[3] = { mono_hz, loader_hz, measured_hz };
+    uint32_t i;
+
+    for (i = 0; i < 3u; i++)
+        if (hz[i] >= MONO_TSC_HZ_MIN && hz[i] <= MONO_TSC_HZ_MAX)
+            return hz[i];
     return 0;
 }
 
-/* Busy-wait at least `us` microseconds on the TSC. The INIT settle and the
- * post-SIPI wait are minimums from the MP startup protocol. A port 0x80 loop
- * measures nothing (a hypervisor exit or a fast chipset changes its length),
- * which is why it is no longer the clock here; the rate comes from
- * smp_delay_hz. Interrupts may be masked: mono_tsc_raw() keeps advancing
- * regardless. */
-static void smp_delay_us(uint32_t us)
-{
-    uint64_t hz = smp_delay_hz(mono_tsc_hz(), boot_timing_tsc_freq());
-    uint64_t start, budget;
+/* The rate smp_init timed against the LAPIC timer when the loader had none. */
+static uint64_t s_measured_tsc_hz;
 
-    budget = smp_us_to_tsc(us, hz);
-    start = mono_tsc_raw();
-    while (mono_tsc_raw() - start < budget)
-        __asm__ volatile("pause");
+static uint64_t smp_tsc_hz(void)
+{
+    return smp_pick_tsc_hz(mono_tsc_hz(), boot_timing_tsc_freq(), s_measured_tsc_hz);
 }
 
-/* The mono_tsc_raw() value `us` from now, for lapic_send_init / _sipi. */
-static uint64_t smp_deadline_us(uint32_t us)
+uint64_t smp_ticks(uint32_t us)
 {
-    return mono_tsc_raw() + smp_us_to_tsc(us, smp_delay_hz(mono_tsc_hz(), boot_timing_tsc_freq()));
+    return smp_us_to_tsc(us, smp_tsc_hz());
+}
+
+/* Busy-wait at least `us` microseconds. The INIT settle and the post-SIPI wait
+ * are minimums from the MP startup protocol, so the TSC times them, not a port
+ * 0x80 loop. Interrupts may be masked: mono_tsc_raw() keeps advancing. */
+static void smp_delay_us(uint32_t us)
+{
+    uint64_t budget = smp_ticks(us), start = mono_tsc_raw();
+
+    while (mono_tsc_raw() - start < budget)
+        __asm__ volatile("pause");
 }
 
 static void delay_ms(uint32_t ms)
@@ -819,7 +825,7 @@ static void smp_resolve_ap(struct ap_rec *recs, uint32_t ap, uint32_t *release_f
             uint32_t st, ms;
 
             (void)lapic_send_sipi((uint8_t)apic, AP_TRAMPOLINE_ADDR >> 12,
-                                  smp_deadline_us(AP_IPI_PASS_US));
+                                  mono_tsc_raw() + smp_ticks(AP_IPI_PASS_US));
             for (ms = 0; ms < 200 && __atomic_load_n(refused, __ATOMIC_ACQUIRE) == before; ms++)
                 delay_ms(1);
             st = __atomic_load_n(&recs[ap].state, __ATOMIC_ACQUIRE);
@@ -962,8 +968,9 @@ void smp_init(void)
 #endif
 
     cpu_count = acpi_get_cpu_count();
-    if (cpu_count > 1 && s_ap_env &&
-        smp_delay_hz(mono_tsc_hz(), boot_timing_tsc_freq()) == 0)
+    if (cpu_count > 1 && s_ap_env && smp_tsc_hz() == 0)
+        s_measured_tsc_hz = lapic_measure_tsc_hz();
+    if (cpu_count > 1 && s_ap_env && smp_tsc_hz() == 0)
         smp_disable_aps("nothing measured the TSC, which times the startup waits");
     if (cpu_count <= 1 || !s_ap_env) {
         if (cpu_count <= 1)
@@ -1178,7 +1185,7 @@ void smp_init(void)
      * one 10 ms settle measured from the LAST INIT serves all of them, instead
      * of 10 ms per AP. */
     smp_mb();
-    ipi_deadline = smp_deadline_us(AP_IPI_PASS_US);
+    ipi_deadline = mono_tsc_raw() + smp_ticks(AP_IPI_PASS_US);
     for (i = 1; i <= ap_count && ipi_rc == 0; i++)
         ipi_rc = lapic_send_init((uint8_t)cpu_data[i].lapic_id, ipi_deadline);
     delay_ms(10);
@@ -1206,7 +1213,7 @@ void smp_init(void)
         for (w = 0; w < 2u && pending; w++) {
             /* SIPI (vector 0x08 -> phys 0x8000), then the protocol's 200 us
              * minimum before anything else. A CPU already running ignores it. */
-            ipi_deadline = smp_deadline_us(AP_IPI_PASS_US);
+            ipi_deadline = mono_tsc_raw() + smp_ticks(AP_IPI_PASS_US);
             for (i = 1; i <= ap_count && ipi_rc == 0; i++) {
                 if (!(pending & (1u << i)))
                     continue;
@@ -1834,17 +1841,6 @@ void smp_rendezvous_ipi_init(void)
          (uint64_t)VECTOR_IPI_RENDEZVOUS);
 }
 
-/* Ticks the deadline may run for. mono_tsc_raw() is the counter that keeps
- * advancing with interrupts masked; system_get_ticks() does not, because it
- * only moves on the BSP's own timer ISR. A boot with no measured TSC rate has
- * no AP to wait for (smp_init), so its value there only has to be non-zero. */
-static uint64_t rendezvous_timeout_ticks(uint32_t timeout_ms)
-{
-    uint64_t hz = smp_delay_hz(mono_tsc_hz(), boot_timing_tsc_freq());
-
-    return ((hz ? hz : MONO_TSC_HZ_MIN) / 1000u) * (uint64_t)timeout_ms;
-}
-
 int smp_rendezvous_begin(uint32_t timeout_ms)
 {
     uint32_t self = smp_cpu_id();
@@ -1883,7 +1879,7 @@ int smp_rendezvous_begin(uint32_t timeout_ms)
      * the deadline after the send loop would leave the owner at IF=0 with APs
      * parked for an unaccounted multiple of the requested bound. */
     start  = mono_tsc_raw();
-    budget = rendezvous_timeout_ticks(timeout_ms);
+    budget = smp_ticks(timeout_ms * 1000u);
 
     /* ARM FIRST, WITH NO TARGETS, then snapshot. The generation bump is what
      * closes admission, so opening the round before the scan is what makes the
