@@ -1784,6 +1784,7 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - The pass at `40f2672b5`: a wait could spin or halt instead of yielding, and end past its deadline. Fixed: both check, then yield; the event between them is gone.
   - The pass at `e8d13e954`, the same deadline in the adaptive polling modes, is owned by `todo/04-drivers-hardware/TODO-13-storage-controller-device-drivers.md` §4.
   - Declined: an insertion moves the list after it. It is at most 128 KiB, in the caller's own process, at the limit of 8,192 reservations.
+  - Declined: a hole too small for a request is passed by at each one. Finding its place reads 8,192 entries of 16 bytes at most, a few microseconds.
   - Declined: a protection change rewrites pages that have it already. 256 MiB is 65,536 pages, about a millisecond beside the flush that follows.
   - Declined: the level is read with interrupts off, three instructions more.
 
@@ -1848,6 +1849,11 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - Fixed: it does not.
   - P3, reconciliation pass at `976575ee2`, `src/kernel/mm/tlb.c:263-266`
   - Recommendation: Treat zero as disarmed when publishing the injector state, so a request for zero failures leaves the next shootdown unaffected.
+
+- [x] The rollback test can pass before a sibling acknowledges recovery
+  - Declined: the flush the undoing ends on is the same `tlb_shootdown()`, whose acknowledgement `src/kernel/test/test_vmm.c` tests.
+  - P3, reconciliation pass at `20ea10796`, `src/kernel/test/test_user_vm.c:123-134`
+  - Recommendation: Keep the three-failure assertion. On SMP, have a sibling using the test root observe the restored permissions during the successful recovery round. Assert that observation immediately after user_vm_protect returns, before another operation can trigger a shootdown.
 
 ---
 
