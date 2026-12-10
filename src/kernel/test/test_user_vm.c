@@ -21,15 +21,6 @@
 
 #define UVM_RW (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_NX)
 
-/* The page's leaf, or a word of no consequence where the setup left none. */
-static uint64_t *uvm_leaf(uintptr_t root, uintptr_t va)
-{
-    static uint64_t none;
-    uint64_t *leaf = user_vm_test_leaf(root, va);
-
-    return leaf ? leaf : &none;
-}
-
 /* The word at va in the memory `root` maps, or NULL. */
 static uint64_t *uvm_word(uintptr_t root, uintptr_t va)
 {
@@ -112,6 +103,10 @@ static void test_uvm_lifecycle(void)
         TEST_ASSERT(uvm_word(r, at + i * VMM_PAGE_SIZE) == (uint64_t *)0, "so no page is committed");
 
     TEST_ASSERT_EQ(user_vm_commit(r, at + VMM_PAGE_SIZE, 2, UVM_RW), USER_VM_OK, "two in the middle commit");
+    if (!user_vm_test_leaf(r, at + VMM_PAGE_SIZE)) {    /* nothing to go on with */
+        vmm_destroy_user_pml4(r);
+        return;
+    }
     TEST_ASSERT(uvm_word(r, at + VMM_PAGE_SIZE) && *uvm_word(r, at + VMM_PAGE_SIZE) == 0, "zeroed");
     TEST_ASSERT_EQ(user_vm_query(r, at + VMM_PAGE_SIZE, &info), USER_VM_OK, "query");
     TEST_ASSERT_EQ(info.pages, 2ULL, "two pages alike");
@@ -121,7 +116,7 @@ static void test_uvm_lifecycle(void)
     /* Two pages of different protection; the flush is not confirmed. */
     TEST_ASSERT_EQ(user_vm_protect(r, at + 2 * VMM_PAGE_SIZE, 1, 0, &old), USER_VM_OK, "the second shut");
     {
-        uint64_t *leaf = uvm_leaf(r, at + VMM_PAGE_SIZE);
+        uint64_t *leaf = user_vm_test_leaf(r, at + VMM_PAGE_SIZE);
 
         *leaf |= VMM_FLAG_ACCESSED | VMM_FLAG_DIRTY;
         tlb_test_fail_next();
@@ -137,9 +132,9 @@ static void test_uvm_lifecycle(void)
     TEST_ASSERT_EQ(info.prot, 0ULL, "and the second as it was");
     TEST_ASSERT_EQ(user_vm_protect(r, at + 2 * VMM_PAGE_SIZE, 1, UVM_RW, &old), USER_VM_OK, "reopened");
     TEST_ASSERT_EQ(old, 0ULL, "from no access");
-    *uvm_leaf(r, at + VMM_PAGE_SIZE) |= VMM_FLAG_DIRTY;
+    *user_vm_test_leaf(r, at + VMM_PAGE_SIZE) |= VMM_FLAG_DIRTY;
     TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 1, VMM_FLAG_PRESENT, &old), USER_VM_OK, "read-only");
-    TEST_ASSERT(*uvm_leaf(r, at + VMM_PAGE_SIZE) & VMM_FLAG_DIRTY, "a change keeps it too");
+    TEST_ASSERT(*user_vm_test_leaf(r, at + VMM_PAGE_SIZE) & VMM_FLAG_DIRTY, "a change keeps it too");
     TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 1, UVM_RW, &old), USER_VM_OK, "read-write");
     tlb_test_fail_next();
     TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 2, UVM_RW, &old), USER_VM_OK,

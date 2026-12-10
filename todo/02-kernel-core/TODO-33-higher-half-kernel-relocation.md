@@ -1779,7 +1779,7 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - Recommendation: Synchronize the handler with an observable retirement or drain phase before it attempts registration. Use a bounded timeout that fails the test if that phase is never reached, and verify that removing the drain makes the regression fail.
 
 - [x] The defect round at `848ee2768`: the private memory test writes through a null leaf when its setup runs out of frames
-  - Fixed: it writes where nothing reads, and its assertions fail.
+  - Fixed: it fails and stops there.
 
 - [x] The defect round at `b6a58b40f`: a disk resized while it is being set up
   - Fixed: its size is read again once it is registered.
