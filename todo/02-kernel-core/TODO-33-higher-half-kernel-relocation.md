@@ -1926,7 +1926,8 @@ Section 5 takes the low identity map away, so `NtAllocateVirtualMemory` can no l
 
 Section 22 (Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
-- [ ] An unresponsive optional disk can still stop sequential boot
+- [x] An unresponsive optional disk can still stop sequential boot
+  - Declined: a disk that only stops answering is taken offline and the boot goes on (`src/kernel/drivers/virtio/virtio.c`, `dma_stopped()`). The machine stops only for one that keeps Bus Master Enable set when told to clear it, ignores its reset and finishes nothing, and may then write to any memory it was lent.
   - P1, round pass at `3568f1bce`, `src/kernel/drivers/virtio/blk_io.c:111-119`
   - Recommendation: Give the probe request driver-owned DMA storage that can remain quarantined with the ring. Return a degraded probe result and verify that sequential boot reaches the next controller after a permanently unresponsive GET_ID.
 - [/] Both user-mode syscall entries discard allocation protection
