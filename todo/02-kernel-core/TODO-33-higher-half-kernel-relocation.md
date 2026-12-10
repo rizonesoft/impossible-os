@@ -481,6 +481,11 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
   - Recommendation: Add a section 4 checkbox to the existing bare-metal queue naming the per-AP POST16 and high-address evidence to capture. Keep the hardware run deferred under the roadmap policy.
   - Answered: `overnight-todo.md` carries the section 4 check with the codes and lines to look for.
 
+- [x] The hardware checklist asks for POST stages a serial console cannot show
+  - P3, reconciliation pass at `66e334782`, `overnight-todo.md:61`
+  - Recommendation: Require one `AP N high: POST16 0xd2a4` serial line per expected AP, the BSP and AP high addresses, and the matching online count. If direct observation of the earlier stages is required, specify port-0x80 capture and the byte values A1, A2 and A3.
+  - Answered: the check in `overnight-todo.md` names the serial line each AP prints (stage 0xd2a4) and the online count.
+
 ---
 
 ## 5. Bootloader / `boot_info` / Framebuffer High Handoff
