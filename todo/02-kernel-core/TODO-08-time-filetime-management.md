@@ -694,6 +694,19 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
   - P3, reconciliation pass at `87774687d`, `src/kernel/test/test_ap_bringup.c:174-179`
   - Answered: rejected as a defect, reworded: a late last tick or a paused host reads high, which the operator allows, so only a low first reading fails at once.
 
+- [x] The timing assertion fails a correct BSP-only fallback
+  - P2, reconciliation pass at `dabdd2688`, `scripts/test-smoke.sh:2238-2254`
+  - Answered: a boot whose startup area is refused starts nothing, so the smoke test times nothing there; both flags together pass.
+- [x] Independent timing bounds still miss a regression against the normal boot
+  - P3, reconciliation pass at `dabdd2688`, `scripts/test-smoke.sh:2247-2252`
+  - Answered: rejected: the bound is the windows plus the resolution of the 10 ms tick and a loaded host; comparing two boots would compare two hosts' loads.
+- [x] The startup measurement ends before the late-AP probe
+  - P3, reconciliation pass at `dabdd2688`, `src/kernel/smp/smp.c:1312-1315`
+  - Answered: rejected: the probe is the test's own, and its 200 ms limit already fails the leg by printing that the refusal was not seen.
+- [x] Another late CPU can supply the injected AP's refusal evidence
+  - P3, reconciliation pass at `dabdd2688`, `src/kernel/smp/smp.c:896-908`
+  - Answered: rejected: it needs a second processor that fails to start in the same test boot, and the leg's count of processors online fails that boot.
+
 ## 23. Accurate Timer Calibration
 
 > **Spawned-by:** root

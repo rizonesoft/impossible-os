@@ -2235,7 +2235,8 @@ done
 # The two response windows are 150 ms together, read by a 10 ms tick, and the INIT
 # settle is 10 more. A silent processor takes all of it: a short wait is a failure,
 # and so is a long one. Waits scale with a rate that read high (the host paused).
-if [ -n "$AP_INJECT" ]; then
+# A refused startup area starts nothing, so there is nothing to time.
+if [ -n "$AP_INJECT" ] && [ "$AP_ENV_TAKEN" != "1" ]; then
     scale=100
     if [ "$NO_TSC" = "1" ]; then
         mhz=$(sed -nE 's/.*smp: TSC rate measured against the tick: ([0-9]+) MHz.*/\1/p' "$STRIPPED_LOG" | head -1)

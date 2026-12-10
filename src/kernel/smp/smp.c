@@ -835,9 +835,10 @@ static void smp_finish_bsp_only(void)
  * it did not. The BSP's bringup loop calls it once per slot, as soon as the AP
  * is ready or when its response window closes. An AP that did not start is
  * reported by the bringup summary, not here: a line of serial output takes
- * tens of milliseconds, out of another AP's window. `*release_failed` gains the
- * slot's bit when a released stack or TSS could not be given back. */
-static void smp_resolve_ap(struct ap_rec *recs, uint32_t ap, uint32_t *release_failed)
+ * tens of milliseconds, out of another AP's window. Nor is memory given back
+ * here: `*revoked` gains the bit of a slot that never started, for the caller
+ * to release after the last verdict. */
+static void smp_resolve_ap(struct ap_rec *recs, uint32_t ap, uint32_t *revoked)
 {
     /* Close the claim window. Winning the revoke means the AP never
      * claimed its record and now never can: whenever it wakes it finds no
@@ -847,13 +848,7 @@ static void smp_resolve_ap(struct ap_rec *recs, uint32_t ap, uint32_t *release_f
     if (ap_rec_revoke(&recs[ap])) {
         __atomic_store_n(&cpu_data[ap].ap_bringup_state,
                          AP_BRINGUP_ABANDONED, __ATOMIC_RELEASE);
-        /* The revoke proves no consumer remains for this slot's stack and
-         * TSS: the AP can only park before its first stack access. */
-        recs[ap].stack = 0;
-        if ((gdt_release_ap_tss(ap) |
-             ap_stack_release((uintptr_t)(cpu_data[ap].rsp0 - AP_STACK_SIZE))) != 0)
-            *release_failed |= 1u << ap;
-        cpu_data[ap].rsp0 = 0;
+        *revoked |= 1u << ap;
         return;
     }
 
@@ -898,9 +893,9 @@ static void smp_run_injected_ap(struct ap_rec *recs, uint32_t ap_count)
         uint32_t before = __atomic_load_n(refused, __ATOMIC_ACQUIRE);
         uint32_t st;
 
-        (void)lapic_send_sipi((uint8_t)cpu_data[ap].lapic_id, AP_TRAMPOLINE_ADDR >> 12,
-                              mono_tsc_raw() + smp_ticks(AP_IPI_PASS_US));
-        for (ms = 0; ms < 200 && __atomic_load_n(refused, __ATOMIC_ACQUIRE) == before; ms++)
+        ms = lapic_send_sipi((uint8_t)cpu_data[ap].lapic_id, AP_TRAMPOLINE_ADDR >> 12,
+                             mono_tsc_raw() + smp_ticks(AP_IPI_PASS_US)) == 0 ? 0u : 200u;
+        for (; ms < 200 && __atomic_load_n(refused, __ATOMIC_ACQUIRE) == before; ms++)
             delay_ms(1);
         st = __atomic_load_n(&recs[ap].state, __ATOMIC_ACQUIRE);
         if (st == AP_REC_REVOKED && ms < 200)
@@ -932,6 +927,7 @@ void smp_init(void)
     uint64_t ipi_deadline;          /* one per pass of startup IPIs */
     uint64_t init_ticks, window_ticks;
     int ipi_rc = 0;                 /* -1: the local APIC stopped delivering */
+    uint32_t revoked = 0;           /* AP slots that never started: their memory goes back */
     uint32_t release_failed = 0;    /* AP slots whose stack or IST release failed */
     uint32_t cpu_count;
     uint32_t bsp_index = 0;
@@ -1278,7 +1274,7 @@ void smp_init(void)
             /* A CPU that was never told to start gets no response window. */
             for (i = 1; i <= ap_count && ipi_rc != 0; i++) {
                 if ((pending & ~sent) & (1u << i)) {
-                    smp_resolve_ap(recs, i, &release_failed);
+                    smp_resolve_ap(recs, i, &revoked);
                     pending &= ~(1u << i);
                 }
             }
@@ -1295,7 +1291,7 @@ void smp_init(void)
             for (ms = 0; pending; ms++) {
                 for (i = 1; i <= ap_count; i++) {
                     if ((pending & (1u << i)) && ap_bringup_is_ready(i)) {
-                        smp_resolve_ap(recs, i, &release_failed);
+                        smp_resolve_ap(recs, i, &revoked);
                         pending &= ~(1u << i);
                     }
                 }
@@ -1308,8 +1304,20 @@ void smp_init(void)
         /* Both windows closed: whatever has not answered is abandoned. */
         for (i = 1; i <= ap_count; i++)
             if (pending & (1u << i))
-                smp_resolve_ap(recs, i, &release_failed);
+                smp_resolve_ap(recs, i, &revoked);
         init_ticks = system_get_ticks() - init_ticks;
+        /* Every slot has its verdict. The revoke proves no consumer remains for
+         * a revoked slot's stack and TSS: the AP can only park before its first
+         * stack access. */
+        for (i = 1; i <= ap_count; i++) {
+            if (!(revoked & (1u << i)))
+                continue;
+            recs[i].stack = 0;
+            if ((gdt_release_ap_tss(i) |
+                 ap_stack_release((uintptr_t)(cpu_data[i].rsp0 - AP_STACK_SIZE))) != 0)
+                release_failed |= 1u << i;
+            cpu_data[i].rsp0 = 0;
+        }
 #ifdef KERNEL_TESTS
         smp_run_injected_ap(recs, ap_count);
 #endif
