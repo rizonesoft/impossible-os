@@ -1293,6 +1293,10 @@ void smp_init(void)
         if (smp_cpu_is_online(i)) {
             klog(LOG_INFO, "smp", "AP %u online (LAPIC ID=%u)",
                  (uint64_t)i, (uint64_t)cpu_data[i].lapic_id);
+#ifdef KERNEL_TESTS
+            /* For the smoke test to read. smp_cpu_tables_fault already judged
+             * these, so a shipped boot does not spend 15 ms of serial line per
+             * CPU repeating them. */
             if (rb)
                 klog(LOG_INFO, "smp",
                      "AP %u high: POST16 0x%x RSP %p GS_BASE %p IST %p (GDT %p IDT %p TSS %p)",
@@ -1300,6 +1304,7 @@ void smp_init(void)
                      (void *)rb->rsp, (void *)rb->gs_base,
                      (void *)gdt_get_cpu_ist(i, 1), (void *)rb->gdtr,
                      (void *)rb->idtr, (void *)rb->tss);
+#endif
             ap_cpu_harden_log(i);
             cpu_audit_log(i);
             /* Each AP must run on its OWN TSS (rsp0 + IST): a shared or absent
