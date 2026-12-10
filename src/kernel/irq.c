@@ -138,13 +138,16 @@ static uint64_t irq_dispatch_wrapper(struct interrupt_frame *frame)
 
     e->count++;
 
-    /* Read once: another CPU may take the handler off this vector. */
-    handler = __atomic_load_n(&e->handler, __ATOMIC_ACQUIRE);
+    /* Counted, then read, once: irq_unregister() on another CPU takes the
+     * handler away and then waits for the count. */
+    __atomic_fetch_add(&e->dispatch_active, 1, __ATOMIC_SEQ_CST);
+    handler = __atomic_load_n(&e->handler, __ATOMIC_SEQ_CST);
     if (handler) {
         ki = irq_ki_enter(e, &ki_flags);
         handler(vec, e->ctx);
         irq_ki_leave(ki, ki_flags);
     }
+    __atomic_fetch_sub(&e->dispatch_active, 1, __ATOMIC_RELEASE);
 
     /* Send EOI for hardware IRQs (vectors 32+). The ISA irq number only
      * matters on the PIC path; ISA vectors live at PIC1_OFFSET+0..7 and
@@ -272,7 +275,7 @@ static void irq_unregister_nolog(uint8_t vector)
     owned = irq_table[vector].handler != (irq_handler_t)0;
 
     /* ctx stays: a call that has read the handler reads it next. */
-    __atomic_store_n(&irq_table[vector].handler, (irq_handler_t)0, __ATOMIC_RELEASE);
+    __atomic_store_n(&irq_table[vector].handler, (irq_handler_t)0, __ATOMIC_SEQ_CST);
     /* Drop any KINTERRUPT binding when the exclusive handler goes away, so a
      * stale sync object cannot survive into a later reallocation of this
      * vector (the binding requires an owned handler). */
@@ -288,6 +291,19 @@ static void irq_unregister_nolog(uint8_t vector)
         idt_register_handler(vector, (interrupt_handler_t)0);
 }
 
+/* Wait for in-flight dispatches to finish. For a shared chain the callers hold
+ * irq_chain_lock AND have already masked the line, so no new dispatch can
+ * start; once this returns, no CPU is walking the chain, so list mutation,
+ * node reuse, and quarantine-state changes are all race-free. */
+static void irq_drain(uint8_t vec)
+{
+    while (__atomic_load_n(&irq_table[vec].dispatch_active, __ATOMIC_SEQ_CST) != 0)
+        __asm__ volatile("pause");
+}
+
+/* Once this returns the handler is not running on any CPU and will not be
+ * called again. From a handler it only does the second: it cannot wait for
+ * itself. */
 void irq_unregister(uint8_t vector)
 {
     if (vector >= 32 && irq_table[vector].handler) {
@@ -297,6 +313,8 @@ void irq_unregister(uint8_t vector)
              irq_table[vector].count);
     }
     irq_unregister_nolog(vector);
+    if (vector >= 32 && !irq_in_isr_context())
+        irq_drain(vector);
 }
 
 int irq_reserve_vector(uint8_t vector, const char *name)
@@ -474,7 +492,7 @@ static uint64_t irq_shared_dispatch_wrapper(struct interrupt_frame *frame)
 
     /* Entry protocol (closes the accepted-but-not-yet-counted window):
      * the increment is published under irq_chain_lock, so a mutator that
-     * holds the lock and calls irq_chain_drain() either (a) waits for
+     * holds the lock and calls irq_drain() either (a) waits for
      * this dispatch because the increment already landed, or (b) forces
      * this dispatch to spin here until the mutation finishes, after
      * which the chain load below sees the post-mutation list (and bails
@@ -522,17 +540,6 @@ static uint64_t irq_shared_dispatch_wrapper(struct interrupt_frame *frame)
     __atomic_fetch_sub(&e->dispatch_active, 1, __ATOMIC_RELEASE);
 
     return (uint64_t)frame;
-}
-
-/* Wait for in-flight shared dispatches to finish. Callers hold
- * irq_chain_lock AND have already masked the line, so no new dispatch can
- * start; once this returns, no CPU is walking the chain, so list mutation,
- * node reuse, and quarantine-state changes are all race-free. */
-static void irq_chain_drain(uint8_t vec)
-{
-    while (__atomic_load_n(&irq_table[vec].dispatch_active,
-                           __ATOMIC_ACQUIRE) != 0)
-        __asm__ volatile("pause");
 }
 
 /* Pool helpers -- callers hold irq_chain_lock */
@@ -781,7 +788,7 @@ uint8_t irq_request_gsi_ex(uint32_t gsi, irq_shared_handler_t handler,
          * state cannot change concurrently -- quarantine fires from the
          * dispatcher, which the drain excludes). */
         ioapic_mask_irq(gsi);
-        irq_chain_drain(vec);
+        irq_drain(vec);
         node->next = irq_table[vec].chain;
         __atomic_store_n(&irq_table[vec].chain, node, __ATOMIC_RELEASE);
         /* A new sharer is a storm-recovery point (the joining device may
@@ -892,7 +899,7 @@ int irq_release_gsi_shared(uint32_t gsi, irq_shared_handler_t handler,
      * be walking the list, and unlinking under its feet is a data race.
      * After the drain no dispatcher can run (line masked + lock held). */
     ioapic_mask_irq(gsi);
-    irq_chain_drain(vec);
+    irq_drain(vec);
 
     for (pp = &irq_table[vec].chain; (n = *pp); pp = &n->next) {
         if (n->handler == handler && n->ctx == ctx)
@@ -999,7 +1006,7 @@ void irq_free_gsi(uint32_t gsi)
         struct irq_shared_node *n;
         /* Drain BEFORE mutating: an already-accepted dispatch may still
          * be walking the chain (line mask does not stop it) */
-        irq_chain_drain(vec);
+        irq_drain(vec);
         n = irq_table[vec].chain;
         __atomic_store_n(&irq_table[vec].chain,
                          (struct irq_shared_node *)0, __ATOMIC_RELEASE);

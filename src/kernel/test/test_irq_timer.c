@@ -11,6 +11,7 @@
 #include "kernel/test/test.h"
 #include "kernel/acpi.h"
 #include "kernel/irq.h"
+#include "kernel/smp.h"
 #include "kernel/timer.h"
 #include "kernel/drivers/pic.h"
 #include "kernel/drivers/lapic.h"
@@ -359,6 +360,44 @@ static void test_lapic_calibration_state(void)
     }
 }
 
+static volatile uint32_t s_slow_in, s_slow_out;
+
+static void slow_handler(uint8_t vector, void *ctx)
+{
+    uint32_t i;
+
+    (void)vector;
+    (void)ctx;
+    s_slow_in = 1;
+    for (i = 0; i < 20000; i++)     /* about 20 ms */
+        __asm__ volatile("inb $0x80, %%al" ::: "al", "memory");
+    s_slow_out = 1;
+}
+
+/* A driver frees what its handler uses once the handler is unregistered. */
+static void test_unregister_waits_for_the_handler(void)
+{
+    uint32_t me = smp_cpu_id(), t, target = MAX_CPUS, wait;
+    uint8_t vec;
+
+    for (t = 0; t < MAX_CPUS; t++)
+        if (t != me && smp_cpu_is_online(t)) { target = t; break; }
+    vec = target < MAX_CPUS ? irq_alloc_vector() : 0;
+    if (!vec) {
+        TEST_SKIP("needs another CPU and a vector");
+        return;
+    }
+    s_slow_in = s_slow_out = 0;
+    TEST_ASSERT_EQ(irq_register(vec, slow_handler, NULL, "slow"), IRQ_OK, "a handler for a free vector");
+    lapic_send_ipi((uint8_t)smp_get_cpu(target)->lapic_id, vec);
+    for (wait = 0; wait < 1000000 && !s_slow_in; wait++)
+        __asm__ volatile("inb $0x80, %%al" ::: "al", "memory");
+    TEST_ASSERT_EQ(s_slow_in, 1u, "runs on the other CPU");
+    irq_unregister(vec);
+    TEST_ASSERT_EQ(s_slow_out, 1u, "and is over once it is unregistered");
+    irq_free_vector(vec);
+}
+
 void test_register_irq_timer(void)
 {
     test_suite_register_cat("irq_timer: MADT info populated",
@@ -373,6 +412,8 @@ void test_register_irq_timer(void)
         test_vector_to_isa_mapping, TEST_CAT_BOOT);
     test_suite_register_cat("irq_timer: allocator avoids ISA window",
         test_alloc_never_returns_isa_window, TEST_CAT_BOOT);
+    test_suite_register_cat("irq_timer: unregister waits for the handler",
+        test_unregister_waits_for_the_handler, TEST_CAT_BOOT);
     test_suite_register_cat("irq_timer: invalid GSI requests fail",
         test_request_gsi_invalid, TEST_CAT_BOOT);
     test_suite_register_cat("irq_timer: gsi_ex validation",
