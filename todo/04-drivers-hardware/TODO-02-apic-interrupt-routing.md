@@ -36,14 +36,15 @@ title: "TODO-02 -- APIC Architecture & Advanced Interrupt Routing"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                             | Depends On                    | Status |
-| --- | :---: | ------------------------------------------------------- | ----------------------------- | :----: |
-| 💎  |   1   | §1 x2APIC mode -- MSR read/write, 32-bit APIC IDs       | CPUID, MADT type-9            |  [ ]   |
-| 💎  |   2   | §2 LAPIC timer calibration via HPET                     | §1, TODO-08 §4 (hpet_read_ns) |  [ ]   |
-| 💎  |   3   | §3 MSI vector bitmap allocator                          | §1 (APIC IDs stable)          |  [ ]   |
-| 💎  |   4   | §4 TLB shootdown IPI -- IPI send + `invlpg` handler     | §1, §3 (vector from bitmap)   |  [ ]   |
-| ⭐  |   5   | §5 NMI watchdog -- PMI/NMI configuration                | §1, §3 (NMI vector or pin)    |  [ ]   |
-| ⭐  |   6   | §6 Interrupt profiler -- `/sys/interrupts` + `irqstats` | §1–§3 (vectors registered)    |  [ ]   |
+| ⭐  | Order | Deliverable                                                                                        | Depends On                    | Status |
+| --- | :---: | -------------------------------------------------------------------------------------------------- | ----------------------------- | :----: |
+| 💎  |   1   | §1 x2APIC mode -- MSR read/write, 32-bit APIC IDs                                                  | CPUID, MADT type-9            |  [ ]   |
+| 💎  |   2   | §2 LAPIC timer calibration via HPET                                                                | §1, TODO-08 §4 (hpet_read_ns) |  [ ]   |
+| 💎  |   3   | §3 MSI vector bitmap allocator                                                                     | §1 (APIC IDs stable)          |  [ ]   |
+| 💎  |   4   | §4 TLB shootdown IPI -- IPI send + `invlpg` handler                                                | §1, §3 (vector from bitmap)   |  [ ]   |
+| ⭐  |   5   | §5 NMI watchdog -- PMI/NMI configuration                                                           | §1, §3 (NMI vector or pin)    |  [ ]   |
+| ⭐  |   6   | §6 Interrupt profiler -- `/sys/interrupts` + `irqstats`                                            | §1–§3 (vectors registered)    |  [ ]   |
+| ⭐  |   7   | §7 Interrupts spread across processors -- per-CPU queues, calm balancing, window in use left alone | D03 T07 §3                    |  [ ]   |
 
 > 💎 = parity -- x2APIC, LAPIC calibration, TLB shootdown, and MSI vector allocation are standard in Windows HAL and Linux `arch/x86/`.
 > ⭐ = exclusive -- the NMI watchdog via PMI counter overflow is a deeper hardware mechanism than Windows/Linux expose in-kernel APIs; `/sys/interrupts` with `irq_ns` timing data goes beyond Linux `/proc/interrupts` (counts only) and Windows has no readable equivalent.
@@ -168,6 +169,23 @@ Increment a per-vector `irq_count` and accumulate `irq_ns` in each IDT stub befo
 - [ ] `irqstats` shell command: reads `/sys/interrupts`, pretty-prints; flag `--sort-count` / `--sort-time`
 - [ ] `NtQuerySystemInformation(SystemInterruptInformation, buf, size)` -- fill array of `SYSTEM_INTERRUPT_INFORMATION { Count, Time }` per vector
 - [ ] Commit: `"apic: interrupt profiler -- per-vector count+ns, /sys/interrupts VFS, irqstats command"`
+
+## 7. Interrupts Spread Across Processors
+
+> **Spawned-by:** root
+
+> **User impact:** Disk, network and input interrupts use every processor, so a busy device neither fills one processor nor delays the window in use (operator, 2026-12-10).
+
+Every device interrupt goes to the first processor today (`src/kernel/irq.c`), because the others run no programs yet. Once they do (`03-memory-concurrency/TODO-07` section 3), the aim is balance: the work finishes where it was asked for, and nothing moves without a reason.
+
+- [ ] A device with several queues gets one queue and one interrupt per processor, so a request finishes on the processor that made it; NVMe and VirtIO disks first
+- [ ] A device with one interrupt is given the least loaded processor when it starts, and moves only when that processor has been overloaded for a full second
+  - Moving often costs more than it saves, so a device that just moved stays for at least ten seconds
+- [ ] The processor running the window in use is picked last, so a busy disk or network never delays the pointer or typing
+- [ ] A processor takes interrupts only once it can service them, and gives them all back before it is parked; a test parks one under load and loses no request
+- [ ] Commit: `"irq: device interrupts spread across processors"`
+
+**Test checkpoint:** On 4 CPUs under disk and network load, every CPU services interrupts, throughput beats the single-processor setting, and pointer delay stays within one frame of idle. Linux on the same host is recorded beside it, and ours is no worse.
 
 ---
 

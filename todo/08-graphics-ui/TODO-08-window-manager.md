@@ -53,7 +53,7 @@ title: "TODO-08 -- Window Manager Enhancements"
 | ⭐  |   9   | §9 Desktop responsiveness -- refresh-paced frames, short scheduler holds, hardware pointer | §8 | [ ] |
 | ⭐  |  10   | §10 Smoother than Windows and Linux, measured on the same host | §9, §11, §12, §2 | [ ] |
 | ⭐  |  11   | §11 Frozen apps never freeze anything else -- own input queue, last picture kept, desktop-drawn frame | §1, §9 | [ ] |
-| ⭐  |  12   | §12 The window in use comes first, background work keeps its share | §9, D03 T06 §1, D03 T06 §2, D03 T06 §3 | [ ] |
+| ⭐  |  12   | §12 The window in use comes first, background work keeps its share | §9, D03 T06 §1, D03 T06 §2, D03 T06 §3, D03 T07 §4 | [ ] |
 
 ---
 

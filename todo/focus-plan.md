@@ -54,26 +54,36 @@ Two of the three handoffs parked on the ceiling land here once the relocation is
 
 ## 3. What the critics hit first
 
-The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md Q118): keyboard and focus, the terminal, working window buttons, smooth mouse movement and window dragging (reported 2026-12-10) and the demo-image gate. The operator added two promises the same day: a frozen application never freezes anything else, and the window in use comes first without slowing background work; the scheduler sections are what the second one needs.
+The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md Q118): keyboard and focus, the terminal, working window buttons, smooth mouse movement and window dragging (reported 2026-12-10) and the demo-image gate. The operator added two promises the same day: a frozen application never freezes anything else, and the window in use comes first without slowing background work; the scheduler sections are what the second one needs. Programs run on every processor from here on (operator, 2026-12-10): until then only the first one runs them, and the others handle small background jobs. The demo-image gate closes the visible fixes before that work starts.
 
-| Done | Section       | Deliverable                                                       | Needs | Items |
-| :--: | ------------- | ----------------------------------------------------------------- | ----- | ----: |
-| [ ]  | `D06 T03 §1`  | Modifier Key Tracking                                             | none  |     5 |
-| [ ]  | `D06 T03 §2`  | Key Event Struct + Dispatch Pipeline                              | none  |     5 |
-| [ ]  | `D06 T03 §3`  | Focus Model and Tab Navigation                                    | none  |     6 |
-| [ ]  | `D06 T03 §5`  | Bare-Metal Input Bugs (Focus + Mouse)                             | none  |    11 |
-| [ ]  | `D09 T08 §1`  | Terminal Cell Grid                                                | none  |    15 |
-| [ ]  | `D08 T08 §1`  | Minimize / Maximize / Restore                                     | none  |    11 |
-| [ ]  | `D08 T08 §8`  | Compositor Performance                                            | none  |    13 |
-| [ ]  | `D08 T08 §9`  | Desktop Responsiveness                                            | none  |     4 |
-| [ ]  | `D08 T08 §11` | Frozen Apps Never Freeze Anything Else                            | none  |     6 |
-| [ ]  | `D03 T06 §1`  | 40-Level Priority Queues + O(1) Bitmap Dequeue                    | none  |     8 |
-| [ ]  | `D03 T06 §2`  | Dynamic Priority Aging                                            | none  |     6 |
-| [ ]  | `D02 T08 §23` | Accurate Timer Calibration                                        | none  |     7 |
-| [ ]  | `D03 T06 §8`  | Scheduler Tick Calibration                                        | none  |     5 |
-| [ ]  | `D03 T06 §3`  | CFS vruntime + `prio_to_weight` Table                             | none  |     9 |
-| [ ]  | `D08 T08 §12` | The Window in Use Comes First                                     | none  |     6 |
-| [ ]  | `D15 T04 §9`  | Demo Image Functional Gate (typed input, no placeholder controls) | none  |     5 |
+| Done | Section       | Deliverable                                                            | Needs | Items |
+| :--: | ------------- | ---------------------------------------------------------------------- | ----- | ----: |
+| [ ]  | `D06 T03 §1`  | Modifier Key Tracking                                                  | none  |     5 |
+| [ ]  | `D06 T03 §2`  | Key Event Struct + Dispatch Pipeline                                   | none  |     5 |
+| [ ]  | `D06 T03 §3`  | Focus Model and Tab Navigation                                         | none  |     6 |
+| [ ]  | `D06 T03 §5`  | Bare-Metal Input Bugs (Focus + Mouse)                                  | none  |    11 |
+| [ ]  | `D09 T08 §1`  | Terminal Cell Grid                                                     | none  |    15 |
+| [ ]  | `D08 T08 §1`  | Minimize / Maximize / Restore                                          | none  |    11 |
+| [ ]  | `D08 T08 §8`  | Compositor Performance                                                 | none  |    13 |
+| [ ]  | `D08 T08 §9`  | Desktop Responsiveness                                                 | none  |     4 |
+| [ ]  | `D08 T08 §11` | Frozen Apps Never Freeze Anything Else                                 | none  |     6 |
+| [ ]  | `D15 T04 §9`  | Demo Image Functional Gate (typed input, no placeholder controls)      | none  |     5 |
+| [ ]  | `D03 T06 §1`  | 40-Level Priority Queues + O(1) Bitmap Dequeue                         | none  |     8 |
+| [ ]  | `D03 T06 §2`  | Dynamic Priority Aging                                                 | none  |     6 |
+| [ ]  | `D02 T08 §23` | Accurate Timer Calibration                                             | none  |     7 |
+| [ ]  | `D03 T06 §8`  | Scheduler Tick Calibration                                             | none  |     5 |
+| [ ]  | `D03 T06 §3`  | CFS vruntime + `prio_to_weight` Table                                  | none  |     9 |
+| [ ]  | `D03 T06 §15` | Wait/Wake Transaction Locking (Lost-Wakeup Class)                      | none  |    10 |
+| [ ]  | `D03 T06 §16` | Move XSAVE / FPU State Ownership from `struct task` to `struct thread` | none  |    10 |
+| [ ]  | `D03 T06 §6`  | CPU Affinity                                                           | none  |     6 |
+| [ ]  | `D03 T07 §8`  | `READ_ONCE` / `WRITE_ONCE` Macros                                      | none  |     7 |
+| [ ]  | `D03 T07 §1`  | SMP-Safe Atomics Audit + `smp_mb` Barriers                             | none  |    10 |
+| [ ]  | `D03 T07 §9`  | CPU Feature Intersection at AP Bringup                                 | none  |     7 |
+| [ ]  | `D03 T07 §3`  | Per-CPU Run Queues                                                     | none  |    15 |
+| [ ]  | `D03 T07 §6`  | Per-CPU RCU Upgrade                                                    | none  |     7 |
+| [ ]  | `D03 T07 §4`  | Work-Stealing Load Balancer                                            | none  |     6 |
+| [ ]  | `D04 T02 §7`  | Interrupts Spread Across Processors                                    | none  |     5 |
+| [ ]  | `D08 T08 §12` | The Window in Use Comes First                                          | none  |     6 |
 
 ## 4. The Windows 11 desktop base
 
