@@ -75,7 +75,7 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
   - A change of `min_io_size` or the alignment alone is taken too.
   - Tests: unstable reads and then a larger size; a request after the reset is asked for; a change of `min_io_size` alone.
 - [ ] The probe of a disk whose `GET_ID` times out asks it for nothing more that is optional (`src/kernel/drivers/virtio/blk_init.c`, `GET_LIFETIME` and the zone report)
-  - Test: a disk that acknowledges its queue reset and completes nothing holds up the next controller by one timeout.
+  - Test: a disk with `F_LIFETIME` that acknowledges its queue reset and completes nothing is never sent `GET_LIFETIME`, and holds up the next controller by one timeout.
 - [ ] One deadline a request in every polling mode of `src/kernel/drivers/virtio/blk_io.c`, set when it is submitted
   - Today adaptive polling counts five million pauses, and the hybrid spin comes on top of the five-second wait.
   - Test: a spin window longer than the deadline does not put off recovery.

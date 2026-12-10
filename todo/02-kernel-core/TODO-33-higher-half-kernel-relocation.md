@@ -70,7 +70,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 💎  |  20   | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump -- 1 left when its review chain stopped                 | §3, T12 §6          |  [ ]   |
 | 💎  |  21   | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path -- 4 left when its review chain stopped | §4                  |  [x]   |
 | 💎  |  22   | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff -- 4 left when its review chain stopped     | §5                  |  [/]   |
-| 💎  |  24   | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff -- 3 left when its review chain stopped   | §22                 |  [ ]   |
+| 💎  |  24   | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff -- 3 left when its review chain stopped   | §22                 |  [/]   |
 
 > 💎 = parity work -- matches the Windows 11 and Linux memory model.
 > ⭐ = exclusive work -- LA57 5-level paging is supported by Linux but **not** Windows; Impossible OS can surpass Win11 here.
@@ -1944,12 +1944,22 @@ Section 22 (Review follow-up: Bootloader / `boot_info` / Framebuffer High Handof
   - P2, plan pass at `9d6a83d02`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:1933-1936`
   - Recommendation: Implement fault-safe capture of the required user-stack arguments on both entry paths. Verify from ring 3 that each entry can reserve, commit, write to, and release memory with the requested protection before closing section 24.
 
-- [ ] [plan-delivery] Optional telemetry can delay the next controller by another five seconds
+- [x] [plan-delivery] Optional telemetry can delay the next controller by another five seconds
+  - Filed in `todo/04-drivers-hardware/TODO-13-storage-controller-device-drivers.md` §4, the `GET_ID` item.
   - P2, completion pass at `555b60a75`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:1929-1932`
   - Recommendation: Skip remaining optional probe I/O after a GET_ID timeout, or park that change with an open storage-driver item. Verify that a disk which acknowledges reset but completes no requests lets the next controller start without a GET_LIFETIME timeout.
-- [ ] [record] The run log claims a deadline that polling modes do not enforce
+- [x] [record] The run log claims a deadline that polling modes do not enforce
+  - Fixed.
   - P3, completion pass at `555b60a75`, `docs/overnight/run-log.md:369`
   - Recommendation: Limit the shipped claim to gate acquisition and the interrupt-mode completion wait. Reference TODO-13 storage §4 for the polling modes.
+
+- [x] [record] Section 24 leaves both completion findings open
+  - Fixed.
+  - P3, reconciliation pass at `81f3e265e`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:1947-1952`
+  - Recommendation: Mark the telemetry row [/] and cite the GET_ID timeout item in 04-drivers-hardware/TODO-13 §4. Mark the run-log row [x] and cite the corrected entry at docs/overnight/run-log.md:369.
+
+> **Verified:** 2026-12-10 | commit `81f3e265e` | no code: every item [x] but two [/] with their owners | build, suite and boot matrix as for [§22](#22-review-follow-up-bootloader--boot_info--framebuffer-high-handoff), whose tree this is
+> **Quality reviewed:** 2026-12-10 | Astra, at `81f3e265e`: round P3, performance P3, reconciliation P3 | each finding fixed, declined with its reason in the items above, or filed with its owner
 
 ---
 
