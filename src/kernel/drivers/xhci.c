@@ -15,6 +15,7 @@
 #include "kernel/mm/pmm.h"
 #include "kernel/klog.h"
 #include "kernel/irq.h"
+#include "kernel/drivers/lapic.h"
 #include "kernel/boot_info.h"
 #include "kernel/boot_init.h"
 #include "kernel/spinner.h"
@@ -849,8 +850,8 @@ void xhci_setup_interrupts(void)
 
             irq_register(xhci_irq_vector, xhci_irq_handler, NULL, "xhci");
 
-            /* Message Address: 0xFEE00000 targets BSP (LAPIC ID 0) */
-            pci_write32(bus, dev, func, cap_off + 4, 0xFEE00000);
+            /* Message Address: this CPU, whose LAPIC id need not be 0 */
+            pci_write32(bus, dev, func, cap_off + 4, 0xFEE00000u | ((uint32_t)lapic_id() << 12));
 
             /* 64-bit capable? (bit 7 of MSI Control) */
             if (msi_ctrl & (1U << 7)) {

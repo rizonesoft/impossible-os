@@ -564,14 +564,8 @@ int virtio_blk_init(void)
             /* Register per-queue ISR handlers */
             int qi;
             for (qi = 0; qi < (int)num_queues; qi++) {
-                char name[20];
-                name[0]='v'; name[1]='i'; name[2]='r'; name[3]='t';
-                name[4]='i'; name[5]='o'; name[6]='-'; name[7]='b';
-                name[8]='l'; name[9]='k'; name[10]='-'; name[11]='q';
-                name[12] = (char)('0' + qi);
-                name[13] = '\0';
                 irq_register(msix_vec_queues[qi], virtio_blk_queue_irq,
-                             (void *)(uintptr_t)qi, name);
+                             (void *)(uintptr_t)qi, "virtio-blk");
             }
             irq_register(msix_vec_config, virtio_blk_config_irq,
                          NULL, "virtio-blk-cfg");
@@ -957,6 +951,7 @@ int virtio_blk_init(void)
      * offline. Such a device is not a working probe. */
     if (!blk_initialized) {
         klog(LOG_ERROR, "virtio", "VirtIO-blk went offline during its probe");
+        virtio_blk_shutdown();
         return BOOT_PROBE_FAILED;
     }
     return 0;

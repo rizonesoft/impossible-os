@@ -575,9 +575,14 @@ uint64_t isr_handler(struct interrupt_frame *frame)
         }
     }
 
-    if (handlers[vec]) {
-        result = handlers[vec](frame);
-        goto irql_restore;
+    /* Read once: another CPU may take the handler off this vector. */
+    {
+        interrupt_handler_t handler = __atomic_load_n(&handlers[vec], __ATOMIC_ACQUIRE);
+
+        if (handler) {
+            result = handler(frame);
+            goto irql_restore;
+        }
     }
 
     /* ---- Default: CPU exceptions (0-31) -- panic ---- */

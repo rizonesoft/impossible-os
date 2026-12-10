@@ -134,12 +134,15 @@ static uint64_t irq_dispatch_wrapper(struct interrupt_frame *frame)
     struct irq_entry *e = &irq_table[vec];
     KINTERRUPT *ki;
     uint64_t ki_flags = 0;
+    irq_handler_t handler;
 
     e->count++;
 
-    if (e->handler) {
+    /* Read once: another CPU may take the handler off this vector. */
+    handler = __atomic_load_n(&e->handler, __ATOMIC_ACQUIRE);
+    if (handler) {
         ki = irq_ki_enter(e, &ki_flags);
-        e->handler(vec, e->ctx);
+        handler(vec, e->ctx);
         irq_ki_leave(ki, ki_flags);
     }
 
@@ -178,10 +181,10 @@ static int irq_register_nolog(uint8_t vector, irq_handler_t handler,
     if (irq_table[vector].handler)
         return IRQ_ERR_BUSY;    /* already claimed */
 
-    irq_table[vector].handler = handler;
     irq_table[vector].ctx     = ctx;
     irq_table[vector].name    = name;
     irq_table[vector].count   = 0;
+    __atomic_store_n(&irq_table[vector].handler, handler, __ATOMIC_RELEASE);
 
     /* Install our wrapper into the IDT dispatch table */
     idt_register_handler(vector, irq_dispatch_wrapper);
@@ -268,8 +271,8 @@ static void irq_unregister_nolog(uint8_t vector)
      * stray unregister/free must not tear those gates down. */
     owned = irq_table[vector].handler != (irq_handler_t)0;
 
-    irq_table[vector].handler   = (irq_handler_t)0;
-    irq_table[vector].ctx       = (void *)0;
+    /* ctx stays: a call that has read the handler reads it next. */
+    __atomic_store_n(&irq_table[vector].handler, (irq_handler_t)0, __ATOMIC_RELEASE);
     /* Drop any KINTERRUPT binding when the exclusive handler goes away, so a
      * stale sync object cannot survive into a later reallocation of this
      * vector (the binding requires an owned handler). */
