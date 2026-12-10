@@ -444,7 +444,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [ ]  | `D02 T33 §24` | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff                           | none       |     4 |
+| [ ]  | `D02 T33 §24` | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff                           | none       |     6 |
 | [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |     9 |
 | [ ]  | `D02 T12 §34` | Per-service SSDT argument counts                                                                  | none       |     4 |
 | [ ]  | `D02 T12 §3`  | INT 0x2E Compatibility Path                                                                       | none       |     7 |
@@ -1829,7 +1829,7 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T04 §8`  | Intel CET Shadow Stacks                                        | none  |     9 |
 | [ ]  | `D04 T06 §4`  | Integrity and Signature Policy                                 | none  |     4 |
 | [ ]  | `D04 T06 §6`  | Firmware Update and Rollback                                   | none  |     3 |
-| [ ]  | `D04 T13 §4`  | VirtIO-blk Production Integration                              | none  |     8 |
+| [ ]  | `D04 T13 §4`  | VirtIO-blk Production Integration                              | none  |     9 |
 | [ ]  | `D04 T13 §5`  | SDHCI/eMMC/SD Card Driver                                      | none  |     3 |
 | [ ]  | `D04 T19 §2`  | ACPI Sensors                                                   | none  |     3 |
 | [ ]  | `D04 T20 §3`  | PCI Multiport Serial                                           | none  |     3 |
