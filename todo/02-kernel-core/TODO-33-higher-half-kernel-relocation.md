@@ -68,6 +68,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | ⭐  |   8   | 5-level paging (LA57) support -- exceeds Win11                                                                    | §1, §3                 |  [/]   |
 | 💎  |  20   | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump -- 1 left when its review chain stopped                 | §3, T12 §6             |  [ ]   |
 | 💎  |  21   | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path -- 4 left when its review chain stopped | §4                     |  [x]   |
+| 💎  |  22   | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff -- 4 left when its review chain stopped     | §5                     |  [ ]   |
 
 > 💎 = parity work -- matches the Windows 11 and Linux memory model.
 > ⭐ = exclusive work -- LA57 5-level paging is supported by Linux but **not** Windows; Impossible OS can surpass Win11 here.
@@ -1466,6 +1467,33 @@ Section 4 (Descriptor Tables + Per-CPU at High Addresses + AP Path) stopped its 
 > **Verified:** 2026-12-10 | all section items [x], landed with section 4 | suite and smoke matrix 47/47 as in section 4's stamp
 
 > **Quality reviewed:** 2026-12-10 | Astra, in section 4's closing passes: performance at `9a29acf7a` (none), completion at `50959429e` (fixed), reconciliation at `66e334782` (one P3, wording) | the processor rate's answer is [Every Processor Starts](TODO-08-time-filetime-management.md#22-every-processor-starts)
+
+---
+
+## 22. Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff
+
+> **Spawned-by:** section 5 (review)
+
+> **User impact:** An unsuccessful DMA fence lets request buffers go out of scope, and the other findings below, stay in the shipped code until this section lands.
+
+Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] An unsuccessful DMA fence lets request buffers go out of scope
+  - -> XREF: `todo/04-drivers-hardware/TODO-13-storage-controller-device-drivers.md` §11
+  - P1, round pass at `a56ea7fdb`, `src/kernel/drivers/virtio/blk_io.c:88-93`
+  - Recommendation: Keep every DMA-visible part of the request in driver-owned storage until completion or confirmed quiescence. Quarantine that storage on fence failure. Cover the case where both fencing mechanisms fail.
+- [x] Shutdown invalidates queue state while the request owner still holds the gate
+  - Fixed in `e8ca01411`: the queues are left as they are and hotplug refuses while they are in use.
+  - P1, round pass at `a56ea7fdb`, `src/kernel/drivers/virtio/blk_init.c:1001-1006`
+  - Recommendation: Close admission, retain the queue object and defer teardown and reprobe until the current owner exits. Test a delayed owner resuming after the shutdown timeout.
+- [/] Both ring-3 entry paths drop required NtAllocateVirtualMemory arguments
+  - -> XREF: `todo/02-kernel-core/TODO-12-native-api-ssdt.md` §3 (item: "Extend INT 0x2E + SYSCALL entry to read stack arguments 5-6+")
+  - P2, round pass at `a56ea7fdb`, `src/kernel/nt/nt_memory.c:159-164`
+  - Recommendation: Fetch the required stack arguments through a fault-safe user copy at both syscall entries. Exercise a successful reserve, commit and release from ring 3.
+- [x] A capability can name the upper register of a 64-bit BAR as a separate aperture
+  - Fixed in `e8ca01411` (`bar_is_upper`), with a layout test.
+  - P1, round pass at `a56ea7fdb`, `src/kernel/drivers/virtio/virtio.c:104-113`
+  - Recommendation: Decode BARs from slot zero, record which slots are continuations, and reject capability and MSI-X references to continuation slots before probing or mapping. Add a layout test with a nonzero upper address word.
 
 ---
 
