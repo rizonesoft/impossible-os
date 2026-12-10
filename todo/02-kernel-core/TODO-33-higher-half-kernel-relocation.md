@@ -505,7 +505,7 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
 > - MMIO: the bump window moves from 9-10 GiB in slot 0 to `MM_MMIO_BASE`, its top-level entry is created at `vmm_init()` so every later process root shares it, and VirtIO BARs and the MSI-X table use it. The framebuffer is mapped write-combining there once, in Phase 0 before the teardown, and every writer (post display, VPD, splash, halt and panic screens, `fb_init`) takes that one address.
 > - Firmware tables: `firmware_phys_view()` uses the direct-map alias whenever one exists, at any address; a range the firmware map proves but the direct map lacks gets a read-only, no-execute mapping in the MMIO window. The identity route exists only before the teardown.
 > - UEFI runtime calls run on their own root: the kernel's upper half plus the `rt_mmap` regions at the addresses SetVirtualAddressMap was given. The calling thread records the attached root, so a context switch inside a call restores it. The runtime table's function pointers are copied into kernel memory at init, so no kernel code reads firmware memory outside a call.
-> - Teardown: `vmm_retire_identity_map()` runs on the boot processor at the end of Phase 0 memory bring-up. It clears every identity leaf below 4 GiB except the 2 MiB user image window, which section 6 replaces together with `vmm_create_user_pml4()`, frees the page tables a split allocated, and reloads CR3. POST16 codes mark entry and exit. The AP envelope left the kernel root in section 4, so nothing is kept for it.
+> - Teardown: `vmm_retire_identity_map()` runs on the boot processor at the end of Phase 0 memory bring-up. It clears every identity leaf below 4 GiB except the 2 MiB user image window, which section 6 replaces together with `vmm_create_user_pml4()`, leaves the page tables a split allocated unlinked (the loader owns some and nothing records which), and reloads CR3. POST16 codes mark entry and exit. The AP envelope left the kernel root in section 4, so nothing is kept for it.
 > - Two users of "physical is virtual" become real mappings: `NtAllocateVirtualMemory` with no base gets a low user range, and the KUSD page is mapped on demand. `vmm_promote_to_1g()` has nothing left to promote and is removed.
 
 - [x] Audit every `boot_info` pointer (memory map, ACPI tables, framebuffer base, command line, seed, event log, UKI sections): each reader translates it, none casts it.
@@ -521,7 +521,7 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
 - [x] Record the high-half handoff in the boot protocol schema changelog (`D01 T01 §8`).
 - [x] Commit: `"boot: boot_info + framebuffer handoff translated for higher-half kernel"`
 
-**Test checkpoint:** the desktop renders through the high MMIO window, ACPI tables parse, NVRAM and the clock still answer, the identity map is gone except the user image window, and the `boot-info-manifest` gate passes. Test on: QEMU KVM + TCG, the boot matrix; **bare metal** (real GOP framebuffer, deferred human sign-off).
+**Test checkpoint:** the desktop renders through the high MMIO window, ACPI tables parse, NVRAM still answers and the clock reads the CMOS, the identity map is gone except the user image window, and the `boot-info-manifest` gate passes. Test on: QEMU KVM + TCG, the boot matrix; **bare metal** (real GOP framebuffer, deferred human sign-off).
 
 > **Test runner:** `bash scripts/test.sh SUITE=mm` (`HigherHalf: identity map gone`, `HigherHalf: firmware root survives a switch`), `bash scripts/test-dma-proof.sh`, `bash scripts/test-smoke-matrix.sh`
 
@@ -644,6 +644,31 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
   - Fixed: the test asks for the failed range itself.
   - P3, plan pass at `c759468c6`, `src/kernel/test/test_user_vm.c:183-191`
   - Recommendation: After the injected failure, reserve the same 24 pages at big again and require success. That checks the full failed extent for a leftover reservation.
+
+- [x] [plan-delivery, record] The previous v26 loader now fails capability negotiation
+  - Fixed: `PANIC_PAGE` may be unclassified, and the kernel then leaves the page alone (`test_boot_caps.c`).
+  - P1, completion pass at `74bca44da`, `include/kernel/boot_info.h:1200-1201`
+  - Recommendation: Make an absent PANIC_PAGE classification mean that the kernel leaves the page alone while preserving existing mandatory classifications. Verify negotiation with the previous loader’s actual masks and document the optional capability.
+- [x] [plan-delivery] Seed and authorization payloads can be wiped through a read-only alias
+  - Fixed: the reservation pass declines a payload in firmware runtime memory, so no consumer is given one (`test_boot_reserved.c`).
+  - P1, completion pass at `74bca44da`, `src/kernel/mm/vmm.c:2974-2980`
+  - Recommendation: Require writable, payload-owned backing across the whole span before admitting a payload that must be wiped. Keep read-only consumers on a read-only contract and test both wipe paths with a read-only firmware descriptor.
+- [x] [plan-delivery] MMIO accepts physical addresses wider than the running CPU supports
+  - Fixed: `mmio_map_range()` checks the width for every caller (`test_vmm_map_mmio_reject`).
+  - P1, completion pass at `74bca44da`, `src/kernel/mm/vmm.c:2773-2780`
+  - Recommendation: Apply the CPU physical-width check to the entire rounded extent in the common MMIO mapper, before reserving virtual space. Cover narrower physical widths in the existing MMIO rejection tests.
+- [x] [plan-delivery] The TPM event-log fallback maps an unproven physical range
+  - Fixed: the fallback is removed. The loader copies the log into its own memory, so one outside the direct map is refused.
+  - P2, completion pass at `74bca44da`, `src/kernel/tpm.c:426-435`
+  - Recommendation: Validate the complete log against eligible handoff memory before reserving or mapping it. Use the same validated extent for parsing, replay and export, and cover a range that crosses from valid backing into a hole.
+- [x] [plan-delivery, record] Teardown omits the promised reclamation of split page tables
+  - Decided: they stay. The loader owns some and nothing records which; at most a few pages once per boot. The design above says so.
+  - P3, completion pass at `74bca44da`, `src/kernel/mm/vmm.c:2988-2993`
+  - Recommendation: Track kernel-owned low split tables and reclaim them after unlink and flush, or record an explicit scope decision retaining them and correct the section’s design claim.
+- [x] [plan-delivery, record] The checked test item promises stronger assertions than the suite makes
+  - Fixed: the heap, the device window, each low page owner and a firmware call are asserted.
+  - P3, completion pass at `74bca44da`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:520-526`
+  - Recommendation: Assert both returned address ranges, check low leaves against the actual owner addresses and cover the PEB-to-KUSD gap. Verify a firmware clock response in the bounded QEMU test, keeping production boot’s CMOS policy intact.
 
 ---
 

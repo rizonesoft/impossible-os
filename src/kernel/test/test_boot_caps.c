@@ -121,6 +121,11 @@ static void test_boot_caps_unclassified_known_rejected(void)
     boot_result_t r = boot_caps_validate(&TEST_BOOT_INFO, &err);
     TEST_ASSERT_EQ((uint64_t)r,   (uint64_t)BOOT_FATAL,                          "unclassified known -> FATAL");
     TEST_ASSERT_EQ((uint64_t)err, (uint64_t)BOOT_CAPS_ERR_UNCLASSIFIED_KNOWN,    "err=UNCLASSIFIED_KNOWN");
+
+    /* A v26 loader from before the crash-record page was a capability. */
+    TEST_BOOT_INFO.caps_present  = BOOT_CAP_MASK_KNOWN & ~BOOT_CAP_PANIC_PAGE;
+    r = boot_caps_validate(&TEST_BOOT_INFO, &err);
+    TEST_ASSERT_EQ((uint64_t)r, (uint64_t)BOOT_OK, "a loader that does not know the page still boots");
 }
 
 static void test_boot_caps_required_and_degraded_rejected(void)

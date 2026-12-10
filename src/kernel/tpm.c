@@ -421,18 +421,16 @@ static int cel_append(struct vfs_node *f, char *acc, uint32_t cap, uint32_t *ale
     return 0;
 }
 
-/* The event log the loader handed over, or NULL. Firmware may leave it in
- * memory the direct map does not hold, so there is a mapping to fall back on. */
+/* The event log the loader handed over, or NULL. The loader copies it into its
+ * own memory, so one outside the direct map is not the loader's. */
 const uint8_t *tpm_event_log_bytes(void)
 {
     uint64_t phys = g_boot_info.tpm_event_log;
     uint32_t bytes = g_boot_info.tpm_event_log_size;
-    const void *log;
 
     if (!phys || !bytes)
         return (const uint8_t *)0;
-    log = vmm_ram_ptr(phys, bytes);
-    return (const uint8_t *)(log ? log : vmm_phys_view_ro(phys, bytes));
+    return (const uint8_t *)vmm_ram_ptr(phys, bytes);
 }
 
 void tpm_evlog_export_cel(void)

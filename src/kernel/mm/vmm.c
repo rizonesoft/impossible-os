@@ -2776,8 +2776,12 @@ static void *mmio_map_range(uint64_t phys_base, uint32_t size, uint64_t flags)
      * The VA side is bounds-checked under the lock below; this guards phys. */
     {
         uint64_t phys_end = phys_base + pages * VMM_PAGE_SIZE;
+        uint32_t bits = cpuid_get()->phys_addr_bits;
+
         if (phys_end <= phys_base || phys_end > (PTE_ADDR_MASK + VMM_PAGE_SIZE))
             return (void *)0;
+        if (bits != 0 && bits < 64u && phys_end > (1ULL << bits))
+            return (void *)0;    /* a reserved bit in the entry: the first access would fault */
     }
 
     /* Reserve a unique VA range under the lock, then release BEFORE installing
@@ -2903,15 +2907,12 @@ static struct phys_view *phys_view_record(void)
 static void *phys_view(uint64_t phys, uint64_t len, uint64_t writable)
 {
     uint64_t base = phys & ~0xFFFULL, end, rflags;
-    uint32_t bits = cpuid_get()->phys_addr_bits;
     struct phys_view *v;
     void *va = (void *)0, *mine;
 
     if (len == 0 || len > 0x10000000ULL || phys > ~0ULL - len - 0xFFFULL || !kernel_pml4)
         return (void *)0;
     end = (phys + len + 0xFFFULL) & ~0xFFFULL;
-    if (bits != 0 && bits < 64u && end > (1ULL << bits))
-        return (void *)0;    /* a reserved bit in the entry: the first read would fault */
 
     spin_lock_irqsave(&s_phys_view_lock, &rflags);
     va = phys_view_find_locked(base, end, writable);

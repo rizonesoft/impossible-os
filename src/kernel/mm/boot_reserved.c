@@ -247,8 +247,9 @@ int boot_reserved_crash_log_is_pinned(uint64_t phys_start, uint64_t length)
  *
  * An ALLOWLIST, so a gap in the map, a reserved or unusable region, MMIO, PAL
  * code, persistent memory and any type a future UEFI revision adds are all
- * refused by construction rather than by remembering to list them. ACPI NVS
- * and the runtime types are RAM the firmware keeps; reading them is safe.
+ * refused by construction rather than by remembering to list them. So are the
+ * runtime types: the firmware owns that memory, the direct map holds its data
+ * read-only and its code not at all, and a consumer wipes what it was given.
  * BOOT_MMAP_WARM_UPDATE is admitted only for the sealed warm extent: it is
  * numerically EfiUnacceptedMemoryType, which a consumer must never touch. */
 static int mmap_type_readable(uint32_t t, int allow_warm)
@@ -258,8 +259,6 @@ static int mmap_type_readable(uint32_t t, int allow_warm)
     case UEFI_MMAP_LOADER_DATA:
     case UEFI_MMAP_BOOT_SERVICES_CODE:
     case UEFI_MMAP_BOOT_SERVICES_DATA:
-    case UEFI_MMAP_RUNTIME_CODE:
-    case UEFI_MMAP_RUNTIME_DATA:
     case UEFI_MMAP_CONVENTIONAL:
     case UEFI_MMAP_ACPI_RECLAIM:
     case UEFI_MMAP_ACPI_NVS:

@@ -56,7 +56,7 @@ extern char __rodata_start[];
 /* Where the kernel root's own low mappings may lie: the process pages (TEB,
  * PEB, environment, shared user data). */
 #define HH_PROCESS_PAGES_LO 0x7FFCB000ULL
-#define HH_PROCESS_PAGES_HI (KUSD_USER_VA + 0x1000ULL)
+#define HH_PROCESS_PAGES_HI 0x7FFDF000ULL   /* the PEB is the last */
 
 /* Initialised, so it lands in .data rather than .bss. */
 static volatile uint64_t s_hh_data_word = 0x4849474848414c46ULL;
@@ -127,6 +127,9 @@ static void test_hh_address_space(void)
                 "MM_HHDM_BASE is a canonical upper-half address");
     TEST_ASSERT((uint64_t)(uintptr_t)&test_hh_address_space >= MM_KERNEL_VIRT_BASE,
                 "kernel code runs at or above MM_KERNEL_VIRT_BASE");
+    v = kmalloc(64);
+    TEST_ASSERT(v && mm_virt_in_hhdm((uint64_t)(uintptr_t)v), "the heap is in the direct map");
+    kfree(v);
     if (!f) {
         TEST_SKIP("no frame for the direct-map round trip");
         return;
@@ -314,7 +317,7 @@ static int hh_low_leaf_ok(uint64_t va, uint64_t leaf)
 {
     if (!(leaf & VMM_FLAG_USER) || (leaf & PTE_ADDR_MASK) == va)
         return 0;
-    return va >= HH_PROCESS_PAGES_LO && va < HH_PROCESS_PAGES_HI;
+    return (va >= HH_PROCESS_PAGES_LO && va < HH_PROCESS_PAGES_HI) || va == KUSD_USER_VA;
 }
 
 /* A leaf of the user image window in the kernel root: absent, or the frame at
@@ -382,6 +385,8 @@ static void test_hh_identity_map_gone(void)
                        "the window check accepts its frame");
         TEST_ASSERT_EQ(hh_window_leaf_ok(USER_ELF_BASE, user | USER_ELF_BASE), 0, "not one ring 3 reaches");
         TEST_ASSERT_EQ(hh_window_leaf_ok(USER_ELF_BASE, VMM_FLAG_PRESENT | 0x1234000u), 0, "not another frame");
+        TEST_ASSERT_EQ(hh_low_leaf_ok(KUSD_USER_VA, user | 0x1234000u), 1, "the shared user data page");
+        TEST_ASSERT_EQ(hh_low_leaf_ok(HH_PROCESS_PAGES_HI, user | 0x1234000u), 0, "not the page below it");
         TEST_ASSERT_EQ(hh_low_leaf_ok(0xFEE00000u, user | 0x1234000u), 0, "not one with no owner");
     }
     TEST_ASSERT_EQ(hh_leaf(vmm_get_kernel_cr3(), 0), 0ULL, "page 0 is not mapped: NULL faults");
@@ -473,6 +478,30 @@ static void test_hh_firmware_root_survives_a_switch(void)
         TEST_ASSERT_EQ(wrong, 0ULL, "every page of a runtime region is at its own address, as its class says");
         TEST_ASSERT_EQ(shared, 0ULL, "and is not in the kernel root");
     }
+}
+
+/* The firmware answers on its own root: the boot option it started. */
+static void test_hh_firmware_still_answers(void)
+{
+    static const struct boot_uefi_guid global = {
+        0x8BE4DF61, 0x93CA, 0x11D2, { 0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C } };
+    static const uint16_t name[] = { 'B', 'o', 'o', 't', 'C', 'u', 'r', 'r', 'e', 'n', 't', 0 };
+    uint64_t size = 2, status, home = hh_read_cr3();
+    uint32_t attributes = 0;
+    uint16_t option = 0;
+
+    if (!uefi_runtime_root()) {
+        TEST_SKIP("no runtime services on this boot");
+        return;
+    }
+    status = uefi_get_variable(&global, name, &attributes, &size, &option);
+    TEST_ASSERT_EQ(hh_read_cr3(), home, "the caller's root is back");
+    if (status != 0) {
+        TEST_SKIP("this firmware does not say what it booted");
+        return;
+    }
+    TEST_ASSERT_EQ(size, 2ULL, "an option number came back");
+    TEST_ASSERT((attributes & 0x4u) != 0, "readable at run time");
 }
 
 /* Walks an RBP frame chain inside [lo, hi): each frame is 8-aligned, holds
@@ -795,6 +824,7 @@ void test_register_highhalf(void)
     test_suite_register_cat("HigherHalf: identity map gone", test_hh_identity_map_gone, TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: firmware root survives a switch",
                             test_hh_firmware_root_survives_a_switch, TEST_CAT_MM);
+    test_suite_register_cat("HigherHalf: firmware still answers", test_hh_firmware_still_answers, TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: stack guard refusals", test_hh_stack_guard_refusals, TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: proof virtio-blk", test_hh_proof_virtio_blk, TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: proof USB mass storage", test_hh_proof_usb_msc, TEST_CAT_MM);

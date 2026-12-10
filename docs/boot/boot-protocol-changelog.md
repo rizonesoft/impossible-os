@@ -38,6 +38,7 @@ Both halves of the ABI (the kernel header at `include/kernel/boot_info.h` and th
 
 - **Section**: [Bootloader / `boot_info` / Framebuffer High Handoff](../../todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md#5-bootloader--boot_info--framebuffer-high-handoff)
 - **Fields added**: none. Every address in `struct boot_info` stays physical, so a v26 loader and a v26 kernel from before and after this change work together.
+- **Capability added**: `PANIC_PAGE` (bit 13), set when the loader claimed the crash-record page. A v26 loader that does not know it leaves it unset, and the kernel then keeps no crash record there.
 - **What changed**: the kernel reaches each address through the direct map, the MMIO window or a mapping made on demand, then takes the loader's 4 GiB identity map out of its page table at the end of Phase 0. A loader must still map the handoff at its physical address until then.
 
 ### v26 (current) -- Handoff payload body CRC-32C integrity coverage

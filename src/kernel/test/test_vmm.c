@@ -64,6 +64,8 @@ static void test_vmm_map_mmio_wc(void)
         pmm_free_frame(phys);
         return;
     }
+    TEST_ASSERT((uint64_t)(uintptr_t)wc >= MM_MMIO_BASE && (uint64_t)(uintptr_t)wc < MM_MMIO_END,
+                "and it lies in the device window");
 
     /* Write through WC mapping, verify via the direct map */
     volatile uint64_t *p = (volatile uint64_t *)wc;
@@ -92,6 +94,16 @@ static void test_vmm_map_mmio_reject(void)
                 "UC map rejects size near UINT32_MAX (no overflow to 0 pages)");
     TEST_ASSERT(vmm_map_mmio_wc(0xFEE00000, 0xFFFFFFFFu) == (void *)0,
                 "WC map rejects size near UINT32_MAX (no overflow to 0 pages)");
+    uint32_t bits = cpuid_get()->phys_addr_bits;
+
+    if (bits < 32u || bits > 52u) {
+        TEST_SKIP("the CPU does not say how wide its addresses are");
+        return;
+    }
+    TEST_ASSERT(vmm_map_mmio_uc(1ULL << bits, VMM_PAGE_SIZE) == (void *)0,
+                "no address wider than the CPU's: it would fault when used");
+    TEST_ASSERT(vmm_map_mmio_uc((1ULL << bits) - VMM_PAGE_SIZE, 2 * VMM_PAGE_SIZE) == (void *)0,
+                "nor a range that runs past them");
 }
 
 /* The direct-map address a frame is used at. */
