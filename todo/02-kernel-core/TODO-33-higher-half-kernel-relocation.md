@@ -506,20 +506,47 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
 > - Teardown: `vmm_retire_identity_map()` runs on the boot processor at the end of Phase 0 memory bring-up. It clears every identity leaf below 4 GiB except the 2 MiB user image window, which section 6 replaces together with `vmm_create_user_pml4()`, frees the page tables a split allocated, and reloads CR3. POST16 codes mark entry and exit. The AP envelope left the kernel root in section 4, so nothing is kept for it.
 > - Two users of "physical is virtual" become real mappings: `NtAllocateVirtualMemory` with no base gets a low user range, and the KUSD page is mapped on demand. `vmm_promote_to_1g()` has nothing left to promote and is removed.
 
-- [ ] Audit every `boot_info` pointer (memory map, ACPI tables, framebuffer base, command line, seed, event log, UKI sections): each reader translates it, none casts it.
-- [ ] The framebuffer is mapped write-combining in the high MMIO window before the teardown, and every pixel writer uses that mapping.
-- [ ] The MMIO window moves to `MM_MMIO_BASE`; VirtIO BARs and MSI-X tables use it.
-- [ ] The kernel heap is used at its direct-map address, with its guard there; DMA users go through `mm_virt_to_dma()`.
-- [ ] Every remaining raw physical pointer in `src/kernel` and `src/desktop` uses the direct map, starting with `src/kernel/env.c:309`.
+- [x] Audit every `boot_info` pointer (memory map, ACPI tables, framebuffer base, command line, seed, event log, UKI sections): each reader translates it, none casts it.
+- [x] The framebuffer is mapped write-combining in the high MMIO window before the teardown, and every pixel writer uses that mapping.
+- [x] The MMIO window moves to `MM_MMIO_BASE`; VirtIO BARs and MSI-X tables use it.
+- [x] The kernel heap is used at its direct-map address, with its guard there; DMA users go through `mm_virt_to_dma()`.
+- [x] Every remaining raw physical pointer in `src/kernel` and `src/desktop` uses the direct map, starting with `src/kernel/env.c:309`.
   - -> XREF: this file §16 (item: "Decided: it DID block the charter, and is routed through the HHDM")
-- [ ] UEFI runtime calls run on their own page table, so they need no low identity map.
+- [x] UEFI runtime calls run on their own page table, so they need no low identity map.
   - -> XREF: `D01 T03 §26` (item: "Runtime calls switch to a dedicated page table"), which keeps the above-4 GiB and uncapped-map work
-- [ ] `vmm_retire_identity_map()` removes the low identity map, with `POST16` entry and exit codes.
-- [ ] Tests after the teardown: no leaf below 4 GiB outside its named owners, none with User set but theirs, `kmalloc` in the direct map, MMIO in its window, a runtime call still answers.
-- [ ] Record the high-half handoff in the boot protocol schema changelog (`D01 T01 §8`).
-- [ ] Commit: `"boot: boot_info + framebuffer handoff translated for higher-half kernel"`
+- [x] `vmm_retire_identity_map()` removes the low identity map, with `POST16` entry and exit codes.
+- [x] Tests after the teardown: no leaf below 4 GiB outside its named owners, none with User set but theirs, `kmalloc` in the direct map, MMIO in its window, a runtime call still answers.
+- [x] Record the high-half handoff in the boot protocol schema changelog (`D01 T01 §8`).
+- [x] Commit: `"boot: boot_info + framebuffer handoff translated for higher-half kernel"`
 
 **Test checkpoint:** the desktop renders through the high MMIO window, ACPI tables parse, NVRAM and the clock still answer, the identity map is gone except the user image window, and the `boot-info-manifest` gate passes. Test on: QEMU KVM + TCG, the boot matrix; **bare metal** (real GOP framebuffer, deferred human sign-off).
+
+> **Test runner:** `bash scripts/test.sh SUITE=mm` (`HigherHalf: identity map gone`, `HigherHalf: firmware root survives a switch`), `bash scripts/test-dma-proof.sh`, `bash scripts/test-smoke-matrix.sh`
+
+- [x] The first read after Phase 0 still uses physical address 0x80000
+  - P1, plan pass at `3523b2fcc`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:501-506`
+  - Recommendation: Establish a writable high view of the claimed evidence page before teardown and use it for restore, publish, revoke and consume. Honor the loader's failed-claim path. Translate the validated seed span before canary_init reads it. Exercise a cold boot, a two-boot crash recovery and the seed fallback.
+  - Fixed: the evidence page is mapped high before the teardown, and the seed is read through the direct map; the matrix crash legs recover a record across two boots.
+- [x] Early runtime calls have neither a scheduled thread nor an allocated runtime root
+  - P1, plan pass at `3523b2fcc`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:505-506`
+  - Recommendation: Keep early calls on the bootstrap map until the firmware root is ready. Provide a BSP save/switch/restore path until threads exist. For scheduled calls, synchronize attachment and CR3 changes and use the same effective-root selection in both switch paths. Preserve the existing thread-independent panic_machine_reset() at panic.c:511, which uses port reset and triple fault. Exercise early POST persistence and a forced switch inside a runtime-call fixture.
+  - Fixed: calls stay on the loader map until the firmware root exists; then the thread records that root and both switch paths load it (`test_hh_firmware_root_survives_a_switch`, whose control fails without the record).
+- [x] Runtime table validation writes through a view the design makes read-only
+  - P1, plan pass at `3523b2fcc`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:504-505`
+  - Recommendation: Verify the CRC over the validated header extent with the CRC field logically zero, or zero it in a bounded kernel copy. Keep the firmware page read-only and snapshot callable targets after the existing post-SetVirtualAddressMap validation.
+  - Fixed: the CRC runs over a copy with the field zeroed, and the callable table is a kernel copy.
+- [x] Phase 1 applies firmware memory protections to the retired root
+  - P1, plan pass at `3523b2fcc`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:504-506`
+  - Recommendation: Make the firmware root the explicit target of MAT enforcement before AP startup. Preserve the existing range-ownership checks and verify effective code, data and runtime-MMIO attributes by walking that root.
+  - Fixed: `uefi_runtime_enforce_wx()` restricts the firmware root.
+- [x] xHCI recreates low mappings after teardown
+  - P2, plan pass at `3523b2fcc`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:502-503`
+  - Recommendation: Remove the xHCI identity-mapping helpers for DMA RAM. Use the RAM alias for CPU access, physical addresses in controller descriptors and the UC MMIO window for registers. Repeat the low-leaf inspection after controller initialization and USB device enumeration.
+  - Fixed: the helpers are gone; `scripts/test-dma-proof.sh` runs `test_hh_identity_map_gone` after a USB disk is enumerated.
+- [x] Early display users run before the proposed framebuffer mapping can exist
+  - P2, plan pass at `3523b2fcc`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:503`
+  - Recommendation: Specify who supplies the display view before VMM and PAT are ready. Preserve the validated early display path until a successful handover, or establish the high mapping in the loader. Switch readers and writers together, including the refusal digest, and verify an early halt as well as desktop rendering.
+  - Fixed: `fb_vram_view()` serves the loader's map until `fb_vram_map()` maps the surface high, readers and writers alike.
 
 ---
 

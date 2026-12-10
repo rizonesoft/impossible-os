@@ -23,7 +23,7 @@
 #include "kernel/sched/task.h"       /* fault_site_enter: the name-map site */
 #include "kernel/rtl/unwind.h"
 
-/* ---- Helpers for identity-mapped copy ----------------------------------- */
+/* ---- Copy helpers ------------------------------------------------------ */
 
 extern void *memcpy(void *dst, const void *src, uint64_t n);
 extern void *memset(void *s, int c, uint64_t n);

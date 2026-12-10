@@ -38,10 +38,10 @@ INT32_MAX = 2**31 - 1
 # #define values) is read with strict grammars instead, so adding an icon never touches a pin.
 BEHAVIOUR_PINS = {
     ("src/kernel/drivers/cursor.c", "xcur_parse"): "cfe00b0d31f9e4ca2b99f6a17b49bac7c0682140f3ab9a5ff5910198f151fce9",   # frame selection, the per-frame checks (Q65)
-    ("src/kernel/drivers/cursor.c", "cursor_init"): "11bce278a1db3e1c469d44bdc12a69a3a24a37658d9bea23a1b8ed96aee7c34d",  # slot size, pool allocation, the slot passed to the parser
-    ("src/kernel/icon_store.c", "ires_load"): "aeca6ddbe9852cccf9e948060b6061dbd3b9d49ad9462bd28aea5651847b25d9",        # the archive byte bound and the size-count clamp
+    ("src/kernel/drivers/cursor.c", "cursor_init"): "14a0563a2849b3f21d15915e015a53058b0031c2e24f22c961361ee0417115ad",  # slot size, pool allocation, the slot passed to the parser
+    ("src/kernel/icon_store.c", "ires_load"): "48e04c975b714e9ba13a47fccd584a690026b57f478626cad0b438c0c73b5e17",        # the archive byte bound and the size-count clamp
     ("tools/irespack.c", "main"): "d18117748c455d25914f1af253755a573af8d7ddc056914c8b02dcb026d22138",                    # which sizes the packer reads and writes, names, layout
-    ("src/kernel/drivers/cursor.c", "xcur_load"): "7d382275b5cca648893d10dd256d20a1e5a754779ddb57dd2e8bfbd71e0c2247",    # how many bytes reach the parser (read_prefix_bytes)
+    ("src/kernel/drivers/cursor.c", "xcur_load"): "fc14d5fdd7c5c0ad00ae17295375e0a4436e5ed02014c9b34185a3b75dc65d72",    # how many bytes reach the parser (read_prefix_bytes)
     ("tools/irespack.c", "is_known_icon"): "f417d46570fc43a5429f88eed1d1fbe55e06e13f3d2082f3db5d7cfaa94ca6ec",           # packer membership is accepted_icons[] up to its NULL
     ("src/kernel/icon_store.c", "icon_get_by_name"): "91cb599d74b12df328681e5539f2936fe8c96dd77308ec8ec8a83ecdc000d76a",  # lookup precedence (the published `lookup`)
     ("tools/irespack.c", "find_size_index"): "1c1ba358c50aa326436f80b809ca1e47cde89e1fcde5bc68326beb7d5a2ef7eb",         # which directory sizes the packer accepts

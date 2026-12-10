@@ -143,8 +143,7 @@ static reg_key_t *reg_alloc_key(const char *name)
     /* The pool is frame-backed now, so NULL is reachable in a way it was not
      * when this was a BSS array. Callers only get here through an already-
      * resolved non-NULL root key, which cannot exist before registry_init
-     * succeeds -- but that is a reachability argument, and under the bring-up
-     * identity map a missed NULL does not fault, it memsets physical page 0.
+     * succeeds -- but that is a reachability argument.
      * One compare closes it. */
     if (!reg_key_pool)
         return (reg_key_t *)0;
@@ -3441,7 +3440,7 @@ int hive_save(reg_key_t *root, const char *filepath)
         klog(LOG_ERROR, "hive", "Failed to alloc %u pages for hive save", (uint64_t)buf_pages);
         return -1;
     }
-    buf_ptr = (uint8_t *)buf_phys;
+    buf_ptr = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     /* Zero the header area */
     {
@@ -3646,7 +3645,7 @@ static int hive_read_validated_payload(struct vfs_node *f,
     data_phys = pmm_alloc_contiguous(buf_pages);
     if (!data_phys)
         return -1;
-    data_ptr = (uint8_t *)data_phys;
+    data_ptr = (uint8_t *)mm_phys_to_hhdm(data_phys);
 
     rc = vfs_read(f, HIVE_HEADER_SIZE, hdr->data_size, data_ptr);
     if (rc < (int)hdr->data_size) {
@@ -3701,12 +3700,12 @@ static int hive_validate_file(const char *path)
     uint32_t buf_pages = 0;
     int rc = -1;
 
-    hdr = (hive_header_t *)pmm_alloc_contiguous(1);
+    hdr = (hive_header_t *)pmm_alloc_run(1);
     if (!hdr) return -1;
 
     f = vfs_open(path, HIVE_VFS_O_READ);
     if (!f) {
-        hive_free_pages((uintptr_t)hdr, 1);
+        hive_free_pages(mm_hhdm_to_phys(hdr), 1);
         return -1;
     }
 
@@ -3718,7 +3717,7 @@ static int hive_validate_file(const char *path)
 
     vfs_close(f);
     hive_free_pages(data_phys, buf_pages);
-    hive_free_pages((uintptr_t)hdr, 1);
+    hive_free_pages(mm_hhdm_to_phys(hdr), 1);
     return rc;
 }
 
@@ -3774,8 +3773,8 @@ int hive_load(const char *filepath, reg_key_t *root)
 
     /* The 4 KiB hive header must NOT live on the 8 KiB task stack: the
      * recursive hive parser (walk_key in registry_hive_parse.c) needs that stack. One PMM page
-     * (identity-mapped, freed via the single `out:` cleanup below). */
-    hdr = (hive_header_t *)pmm_alloc_contiguous(1);
+     * (freed via the single `out:` cleanup below). */
+    hdr = (hive_header_t *)pmm_alloc_run(1);
     if (!hdr) return -1;
 
     /* Open the hive file */
@@ -3851,7 +3850,7 @@ int hive_load(const char *filepath, reg_key_t *root)
 out:
     if (f) vfs_close(f);
     hive_free_pages(data_phys, buf_pages);
-    hive_free_pages((uintptr_t)hdr, 1);
+    hive_free_pages(mm_hhdm_to_phys(hdr), 1);
     return ret;
 }
 

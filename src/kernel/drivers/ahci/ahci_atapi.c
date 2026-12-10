@@ -16,6 +16,7 @@
  * ============================================================================ */
 
 #include "kernel/drivers/ahci_internal.h"
+#include "kernel/mm/pmm.h"
 #include "kernel/timer.h"
 
 /* ---- ATAPI command timeout for optical devices ---- */
@@ -285,13 +286,13 @@ int atapi_dma_command(struct ahci_port *p, const uint8_t *cdb,
     }
 
     /* For small transfers (≤ 4KB), use buffer directly -- kmalloc memory
-     * is from the kernel's identity-mapped heap, physically contiguous */
+     * is from the kernel's direct-map heap, physically contiguous */
     if (buf_len <= 4096)
         return atapi_packet_cmd(p, cdb, cdb_len, buffer, buf_len, direction);
 
     /* Allocate physically-contiguous DMA buffer via PMM */
     pages = (buf_len + 4095) / 4096;
-    dma_buf = (void *)pmm_alloc_contiguous(pages);
+    dma_buf = (void *)pmm_alloc_run(pages);
     if (!dma_buf) {
         klog(LOG_WARN, "ahci",
              "Port %u: DMA alloc failed (%u pages)",
@@ -322,7 +323,7 @@ int atapi_dma_command(struct ahci_port *p, const uint8_t *cdb,
 
     /* Free DMA buffer page-by-page */
     {
-        uintptr_t addr = (uintptr_t)dma_buf;
+        uintptr_t addr = mm_hhdm_to_phys(dma_buf);
         uint32_t j;
         for (j = 0; j < pages; j++) {
             pmm_free_frame(addr);

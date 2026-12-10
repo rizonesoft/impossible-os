@@ -69,7 +69,7 @@ static int alloc_image(image_t *img, uint32_t w, uint32_t h)
             klog(LOG_ERROR, "IMG", "scale: PMM alloc failed for %u bytes", size);
             return -1;
         }
-        img->pixels = (uint32_t *)phys;
+        img->pixels = (uint32_t *)mm_phys_to_hhdm(phys);
         img->from_pmm = 1;
     } else {
         img->pixels = (uint32_t *)kmalloc(size);

@@ -9,12 +9,12 @@
 #pragma once
 
 #include "kernel/types.h"
+#include "kernel/mm/memmap.h"   /* mm_phys_to_hhdm, mm_hhdm_to_phys */
 
 #define PMM_FRAME_SIZE  4096     /* 4 KiB page frame */
 
-/* Highest physical address pmm_init tracks. The boot identity map covers the
- * first 4 GiB, so a frame above this has no virtual address here and the
- * bitmap deliberately stops at it. */
+/* Highest physical address pmm_init tracks. Frames are handed to devices that
+ * reach 32 bits of address, so the bitmap deliberately stops at 4 GiB. */
 #define PMM_PHYS_ADDR_CAP  0x0000000100000000ULL
 
 /* Initialize the PMM from the boot memory map.
@@ -138,6 +138,11 @@ int pmm_free_frame(uintptr_t addr);
  * counterpart. Takes the PHYSICAL base -- never an HHDM alias. */
 /* Returns how many of the count frames were in use and are now free. */
 uint64_t pmm_free_contiguous(uintptr_t base, uint64_t count);
+
+/* `pages` contiguous frames, as the direct-map address to read and write them through, or
+ * NULL. pmm_free_run() takes that address back. A frame address is never a pointer. */
+void *pmm_alloc_run(uint64_t pages);
+void  pmm_free_run(const void *run, uint64_t pages);
 
 /* Allocate 'bytes' (rounded up to whole frames) of contiguous physical memory
  * and return its direct-map (HHDM) alias, or NULL on failure.

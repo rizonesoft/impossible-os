@@ -261,7 +261,7 @@ void gdt_init(void)
     POST16(0xD1F1);
 
     /* IST stacks for critical exceptions: #DF, NMI, MCE. Allocated from PMM
-     * (identity-mapped, phys = virt). PMM is up in Phase 0, GDT in Phase 1.
+     * at their direct-map addresses. PMM is up in Phase 0, GDT in Phase 1.
      * Failure is fatal (see ist_alloc). This is the BSP's TSS; each AP gets
      * its own from gdt_install_ap_tss() before smp_init() starts it. */
     POST16(0xD200);

@@ -24,6 +24,9 @@
 #include "kernel/mm/vmm.h"
 #include "kernel/mm/heap.h"
 #include "kernel/version.h"
+#include "kernel/vpd.h"
+#include "kernel/panic.h"
+#include "kernel/drivers/framebuffer.h"
 #include "kernel/uefi_runtime.h"
 #include "kernel/uefi_vars.h"
 #include "kernel/tpm.h"
@@ -656,32 +659,6 @@ void boot_phase0(uint64_t magic, uint64_t mbi)
      * produce. */
     (void)boot_stack_install_guard();
 
-    /* Validate vmm_map_mmio_uc: map LAPIC base as UC, compare with identity-mapped
-     * read. Development smoke test for the MMIO mapping path, not required init --
-     * gated behind debug so production boots skip the extra pre-sti page-table
-     * churn (map/flush/unmap). The 0xD1xx POST states are dev-range and never
-     * surface on a production POST card. */
-    if (g_boot_info.config.debug) {
-        POST16(0xD100);
-        volatile uint32_t *lapic_id = (volatile uint32_t *)0xFEE00020;
-        uint32_t id_identity = *lapic_id;
-        void *uc = vmm_map_mmio_uc(0xFEE00000, 4096);
-        POST16(0xD101);
-        if (uc) {
-            volatile uint32_t *uc_id = (volatile uint32_t *)((uintptr_t)uc + 0x20);
-            uint32_t id_uc = *uc_id;
-            if (id_identity == id_uc)
-                klog(LOG_INFO, "mm", "vmm_map_mmio_uc: LAPIC ID match (%p -> 0x%x)",
-                     (uint64_t)(uintptr_t)uc, (uint64_t)id_uc);
-            else
-                klog(LOG_WARN, "mm", "vmm_map_mmio_uc: LAPIC ID mismatch (0x%x vs 0x%x)",
-                     (uint64_t)id_identity, (uint64_t)id_uc);
-            vmm_unmap_mmio(uc, 4096);
-        } else {
-            klog(LOG_WARN, "mm", "vmm_map_mmio_uc: LAPIC test failed (NULL)");
-        }
-    }
-
     /* --- Kernel heap: BOOT_FATAL if VMM not ready --- */
     if (!kernel_subsystem_ready(SUBSYS_VMM))
         boot_halt("VMM not ready -- cannot init heap");
@@ -783,8 +760,6 @@ void boot_phase0(uint64_t magic, uint64_t mbi)
     POST16(POST16_NX_POLICY);
     vmm_apply_nx_policy();
 
-    /* --- Promote upper GiBs to 1 GiB pages (after NX policy) --- */
-    vmm_promote_to_1g();
     POST16(POST16_NX_POLICY_OK);
 
     /* --- PAT: program entry 1 = WC for framebuffer VRAM ---
@@ -810,6 +785,11 @@ void boot_phase0(uint64_t magic, uint64_t mbi)
         }
     }
     POST16(POST16_PAT_OK);
+
+    /* The one mapping of video memory, now that PAT entry 1 means what
+     * vmm_map_mmio_wc() asks for. Every writer uses it from here on. */
+    fb_vram_map();
+    vpd_vram_moved();
 
     /* --- SMEP/SMAP enable attempt (skipped on all platforms today) ---
      * cpu_harden_post_pagetable() calls cpu_enable_smep/smap, but both bail
@@ -843,6 +823,13 @@ void boot_phase0(uint64_t magic, uint64_t mbi)
     /* PKU key allocator (must run after cpu_configure_xcr0 sets XCR0 bit 9) */
     if (cpu_has(CPU_FEATURE_PKU))
         pku_init();
+
+    /* Nothing in the kernel reads the loader's identity map from here on:
+     * runtime services get their own root, the previous boot's crash page its
+     * own mapping, then the map goes. */
+    uefi_runtime_build_root();
+    panic_evidence_map();
+    vmm_retire_identity_map();
 
     klog(LOG_DEBUG, "", "");
     klog(LOG_DEBUG, "", "[PHASE0] complete -- serial, memory, klog, CPUID, SIMD ready");

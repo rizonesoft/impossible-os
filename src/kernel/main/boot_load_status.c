@@ -422,7 +422,7 @@ void boot_load_status_dump_to_blackbox(void)
              (uint64_t)BOOT_LOAD_BUF_PAGES);
         return;
     }
-    char *buf = (char *)phys;
+    char *buf = (char *)mm_phys_to_hhdm(phys);
     uint32_t pos = boot_load_status_format(buf, BOOT_LOAD_BUF_SIZE);
 
     struct vfs_node *f = vfs_open(BOOT_LOAD_PATH,

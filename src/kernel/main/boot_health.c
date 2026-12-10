@@ -337,7 +337,7 @@ void boot_health_publish_json(void)
     }
 
     struct json_builder jb;
-    jb_init(&jb, (char *)phys, BOOT_HEALTH_BUF_SIZE);
+    jb_init(&jb, (char *)mm_phys_to_hhdm(phys), BOOT_HEALTH_BUF_SIZE);
 
     jb_putc(&jb, '{');
     jb_puts(&jb, "\"schema_version\":1");

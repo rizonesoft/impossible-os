@@ -465,7 +465,8 @@ static void test_panic_snap_recovers_real_fault(void)
  * reporting a guard hit. Same technique as the guard cases in test_vmm.c. */
 static void test_kstr_read_guarded_mid_copy_fault(void)
 {
-    uintptr_t base = pmm_alloc_contiguous(2u);
+    uintptr_t phys = pmm_alloc_contiguous(2u);
+    uintptr_t base = (uintptr_t)mm_phys_to_hhdm(phys);
     char      dst[32];
     uint32_t  stop = 0xFFu;
     uint32_t  n;
@@ -473,8 +474,8 @@ static void test_kstr_read_guarded_mid_copy_fault(void)
     uint32_t  i;
     int       rc;
 
-    TEST_ASSERT(base != 0, "two-frame fixture allocated");
-    if (!base)
+    TEST_ASSERT(phys != 0, "two-frame fixture allocated");
+    if (!phys)
         return;
 
     /* Five readable bytes ending exactly at the frame boundary, so byte six is
@@ -484,15 +485,15 @@ static void test_kstr_read_guarded_mid_copy_fault(void)
     for (i = 0u; i < 5u; i++)
         page1_end[i] = (char)('A' + i);
 
-    rc = vmm_install_guard_page(base + 4096u, "TEST: kstr mid-copy fault");
+    rc = vmm_install_stack_guard(base + 4096u, phys + 4096u, "TEST: kstr mid-copy fault");
     if (rc != VMM_GUARD_OK) {
         /* Only UNAVAILABLE leaves the run PMM-safe. VMM_GUARD_VA_UNSAFE means
          * the VA is not confirmed reusable (vmm.h:227), so the run is
          * QUARANTINED rather than freed -- handing such a frame back would give
-         * the next owner an identity address that writes into nothing, into
+         * the next owner a direct-map address that writes into nothing, into
          * another frame, or into a read-only page. */
         if (rc == VMM_GUARD_UNAVAILABLE)
-            pmm_free_contiguous(base, 2u);
+            pmm_free_contiguous(phys, 2u);
         TEST_SKIP("no guard slot available for the mid-copy fault fixture");
         return;
     }
@@ -516,14 +517,14 @@ static void test_kstr_read_guarded_mid_copy_fault(void)
                    "and nothing past the terminator was written");
 
     /* TEST_ASSERT_EQ does not abort, so the free must be gated on the RESULT,
-     * not merely follow the assertion: vmm_uninstall_guard_page returns 0 only
+     * not merely follow the assertion: vmm_uninstall_stack_guard returns 0 only
      * when the VA is confirmed to map itself Present+Writable, and the frame
      * must not be freed on any other outcome (vmm.h:249). A refused uninstall
      * fails this test AND quarantines the run, which is the safe pair. */
-    rc = vmm_uninstall_guard_page(base + 4096u);
+    rc = vmm_uninstall_stack_guard(base + 4096u, phys + 4096u);
     TEST_ASSERT_EQ(rc, 0, "guard page removed after the fixture");
     if (rc == 0)
-        pmm_free_contiguous(base, 2u);
+        pmm_free_contiguous(phys, 2u);
 }
 
 static void test_panic_frames_recovers_real_fault(void)

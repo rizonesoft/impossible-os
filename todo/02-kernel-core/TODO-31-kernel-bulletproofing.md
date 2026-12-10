@@ -254,7 +254,7 @@ Protect critical memory boundaries with unmapped guard pages that trigger #PF on
 **Files:** `src/kernel/mm/vmm.c`, `src/kernel/mm/heap.c`, `src/kernel/sched/task.c`, `src/kernel/gdt.c`, `src/kernel/smp/smp.c`
 
 - [x] `vmm_split_huge_page()`: splits 2 MiB PDE into 512 x 4 KiB PTEs (identity-preserving, idempotent). Required for guard pages in the first 4 GiB identity map.
-- [x] `vmm_install_guard_page()`: split + unmap + register for fault handler detection.
+- [x] `vmm_install_stack_guard()`: split + unmap + register for fault handler detection.
 - [x] Guard page table (32 entries) with `guard_page_lookup()` in page fault handler -- on hit, `panic_screen()` shows the guard label instead of generic "PAGE_FAULT".
 - [x] Kernel task stack guard page: switched from `kmalloc()` to `pmm_alloc_contiguous(3)` (2 stack pages + 1 guard). Guard at bottom catches downward overflow.
 - [x] User range guard page: already implemented at 0x900000 in `vmm_create_user_pml4()` (§3).

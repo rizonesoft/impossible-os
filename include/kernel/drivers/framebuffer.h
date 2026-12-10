@@ -131,7 +131,7 @@ int fb_is_refused(void);
 #define FB_REFUSE_PITCH_ALIGN   3u  /* pitch not a whole number of pixels */
 #define FB_REFUSE_PITCH_SHORT   4u  /* pitch shorter than one visible row */
 #define FB_REFUSE_GEOMETRY      5u  /* zero, or above FB_MAX_DIM per side */
-#define FB_REFUSE_UNMAPPED      6u  /* no WC map and VRAM above the 4 GiB identity map */
+#define FB_REFUSE_UNMAPPED      6u  /* video memory could not be mapped */
 #define FB_MAX_DIM              16384u
 uint16_t fb_refusal_reason(void);
 
@@ -139,8 +139,15 @@ uint16_t fb_refusal_reason(void);
  * FB_REFUSE_NONE when it is usable. */
 uint16_t fb_layout_refusal(uint32_t pixel_format, uint32_t bpp, uint32_t pitch,
                            uint32_t width, uint32_t height);
-/* Pure: 1 when [phys, phys + size) is inside the boot identity window (the
- * WC-fallback mapping), 0 otherwise, without wrapping on a high base. */
+/* Map video memory, write-combining, once, after Phase 0 programs PAT. */
+void fb_vram_map(void);
+/* The kernel's pointer to video memory, for every writer: the mapping above, or
+ * the identity map before it exists. NULL when there is no framebuffer or
+ * nothing maps the whole visible surface. */
+volatile uint32_t *fb_vram_view(void);
+
+/* Pure: 1 when [phys, phys + size) is inside the boot identity window, 0
+ * otherwise, without wrapping on a high base. */
 int fb_identity_reachable(uint64_t phys, uint64_t size);
 /* Short English name of an FB_REFUSE_* code, for the refusal log line. */
 const char *fb_refusal_name(uint16_t why);

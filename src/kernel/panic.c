@@ -23,6 +23,7 @@
 #include "kernel/cpuid.h"
 #include "kernel/drivers/framebuffer.h"
 #include "kernel/klog.h"
+#include "kernel/mm/vmm.h"
 #include "kernel/printk.h"
 #include "kernel/version.h"
 #include "kernel/fs/vfs.h"
@@ -1812,6 +1813,31 @@ static void panic_evidence_promote_terminal(volatile struct panic_evidence *ev,
 }
 
 
+/* The live evidence page. It lies in low memory the direct map does not hold,
+ * so Phase 0 gives it a mapping of its own before the identity map goes; a
+ * panic before that uses the identity map. NULL only when that mapping failed:
+ * there is then nowhere to leave or find a record. */
+static volatile struct panic_evidence *s_ev_mapped;
+
+static volatile struct panic_evidence *ev_live_page(void)
+{
+    volatile struct panic_evidence *ev = __atomic_load_n(&s_ev_mapped, __ATOMIC_ACQUIRE);
+
+    if (!ev && vmm_identity_live())
+        ev = (volatile struct panic_evidence *)(uintptr_t)PANIC_EVIDENCE_ADDR;
+    return ev;
+}
+
+void panic_evidence_map(void)
+{
+    void *va = vmm_phys_view_rw(PANIC_EVIDENCE_ADDR, 4096);
+
+    if (!va)
+        klog(LOG_ERROR, "panic", "Crash record page %p not mapped -- a crash this boot leaves no record",
+             (uint64_t)PANIC_EVIDENCE_ADDR);
+    __atomic_store_n(&s_ev_mapped, (volatile struct panic_evidence *)va, __ATOMIC_RELEASE);
+}
+
 /* Become the invocation that owns the page. See the header for the contract.
  *
  * `terminal` is what licenses a takeover: only an invocation panic_try_claim_owner
@@ -1820,9 +1846,11 @@ static void panic_evidence_promote_terminal(volatile struct panic_evidence *ev,
  * terminal-versus-terminal contention across CPUs to arbitrate here. */
 int panic_evidence_take(uint32_t me, uint32_t token, int terminal, uint32_t spins_max)
 {
-    volatile struct panic_evidence *ev =
-        (volatile struct panic_evidence *)(uintptr_t)PANIC_EVIDENCE_ADDR;
+    volatile struct panic_evidence *ev = ev_live_page();
     uint64_t mine = ev_owner_word(me, token);
+
+    if (!ev)
+        return 0;
 
     /* THE PREVIOUS BOOT'S RECORD IS NOT FREE REAL ESTATE.
      *
@@ -2012,10 +2040,12 @@ int panic_evidence_takeover_pending_for(uint32_t token)
 
 void panic_evidence_abandon(uint32_t me)
 {
-    volatile struct panic_evidence *ev =
-        (volatile struct panic_evidence *)(uintptr_t)PANIC_EVIDENCE_ADDR;
+    volatile struct panic_evidence *ev = ev_live_page();
     uint64_t cur = __atomic_load_n(&s_evidence_owner, __ATOMIC_ACQUIRE);
     uint32_t pub;
+
+    if (!ev)
+        return;
 
     /* Keyed on the CPU, not on an invocation token, and NOT on an epoch this
      * frame remembers. The invocation that publishes a record is not always the
@@ -2190,7 +2220,7 @@ static void pe_copy(char *dst, uint32_t cap, const char *src, uint32_t ctx)
  *
  * `ev` is a plain pointer, not volatile: every byte here is written exactly once
  * and read back only after the collector's release store, so there is nothing
- * for a volatile qualifier to protect. The live page is identity-mapped normal
+ * for a volatile qualifier to protect. The live page is mapped normal
  * WB memory, so it takes ordinary stores exactly as a BSS fixture does.
  *
  * `ctx` is the panic context DERIVED ONCE at entry and passed down -- see the
@@ -2316,9 +2346,9 @@ void panic_collect_evidence(struct interrupt_frame *frame, uint32_t bugcheck_cod
                             uint32_t me, uint32_t token, int terminal,
                             uint32_t spins_max, uint32_t ctx)
 {
-    /* The page at PANIC_EVIDENCE_ADDR is identity-mapped and reserved by PMM.
-     * Raw physical writes only -- no kmalloc / VFS / printk / spinlock here. */
-    struct panic_evidence *ev = (struct panic_evidence *)(uintptr_t)PANIC_EVIDENCE_ADDR;
+    /* The page at PANIC_EVIDENCE_ADDR is reserved by PMM and already mapped.
+     * Raw writes only -- no kmalloc / VFS / printk / spinlock here. */
+    struct panic_evidence *ev = (struct panic_evidence *)ev_live_page();
     uint32_t epoch;
 
     /* On an SMP double-panic two CPUs must not both write the fixed 0x80000
@@ -2474,8 +2504,9 @@ int panic_evidence_restore_at(volatile struct panic_evidence *page,
 
 int panic_evidence_restore(struct panic_evidence *out)
 {
-    return panic_evidence_restore_at(
-        (volatile struct panic_evidence *)(uintptr_t)PANIC_EVIDENCE_ADDR, out);
+    volatile struct panic_evidence *page = ev_live_page();
+
+    return page ? panic_evidence_restore_at(page, out) : 0;
 }
 
 /* Validate + copy one record. Split out so the live page and a test fixture
@@ -2587,9 +2618,10 @@ void panic_evidence_consume_at(volatile struct panic_evidence *page, uint32_t ep
 
 void panic_evidence_consume(void)
 {
-    panic_evidence_consume_at(
-        (volatile struct panic_evidence *)(uintptr_t)PANIC_EVIDENCE_ADDR,
-        s_prev_crash.epoch);
+    volatile struct panic_evidence *page = ev_live_page();
+
+    if (page)
+        panic_evidence_consume_at(page, s_prev_crash.epoch);
 }
 
 /* Fixture-page publish/revoke, so the lifecycle transitions can be asserted in a
@@ -2710,7 +2742,7 @@ void panic_evidence_write_blackbox(void)
         klog(LOG_WARN, "panic", "last-panic: cannot alloc %u pages", (uint64_t)pages);
         return;
     }
-    char *b = (char *)phys;
+    char *b = (char *)mm_phys_to_hhdm(phys);
     const uint32_t cap = pages * 4096u;
     uint32_t pos = 0u;
 
@@ -3373,9 +3405,8 @@ static void panic_screen_impl(struct interrupt_frame *frame, uint64_t error_code
          * so fusing them into one transition is a design change this section
          * does not own. That residual is parked with the other
          * live-double-panic cases. */
-        panic_evidence_promote_terminal(
-            (volatile struct panic_evidence *)(uintptr_t)PANIC_EVIDENCE_ADDR,
-            ev_cpu, ev_token);
+        if (ev_live_page())
+            panic_evidence_promote_terminal(ev_live_page(), ev_cpu, ev_token);
 
         /* The owner's serial dumps (transition ring, subsystem readiness,
          * quota) are one report too. Taking the report lock here waits out a

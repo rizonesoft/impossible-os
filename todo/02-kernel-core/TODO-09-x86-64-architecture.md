@@ -240,6 +240,7 @@ title: "TODO-09 -- x86-64 Architecture Enhancements"
 - [x] PAT MSR entry 1 = WC: **already done** in `boot_hw.c:376-393`; PAT reprogrammed from `0x0007040600070406` to `0x0007040600010406` (entry 1: WT -> WC) with readback verification
 - [x] WC PTE flag: **already done** as `VMM_MMIO_WC` in `vmm.c:734-758` (PWT=1, PCD=0 selects PAT entry 1 = WC); `vmm_map_mmio_wc()` exposed in `vmm.h:96`
 - [x] Framebuffer WC mapping: **already done** in `framebuffer.c:247-266`; `fb_init()` calls `vmm_map_mmio_wc()` for VRAM, with identity-map fallback on failure
+- [x] Retired 2026-12-10 (`TODO-33 §5`): the 1 GiB promotion and its helper went with the identity map they served; the PAT and write-combining work stands
 - [x] Commit: `"kernel/mm: 1 GiB huge pages, Write-Combining PAT for framebuffer"`
 
 **Test checkpoint:** `cpu_has(PAGE1GB)` gate respected; 1 GiB-aligned range uses single PDPTE PS path; `fb_swap()` TSC median drops >=5x after WC map on 1080p. Test on: QEMU WHPX, QEMU TCG, VirtualBox, bare metal.
@@ -486,6 +487,8 @@ title: "TODO-09 -- x86-64 Architecture Enhancements"
 
 **Needs:** bare-metal
 
+> **Rescoped 2026-12-10:** the identity map these items build on no longer exists after Phase 0 (`TODO-33 §5`). What is still worth having is the direct map (`MM_HHDM_BASE`) built with 1 GiB leaves where a whole GiB is usable RAM, split on demand for a guard.
+
 > **Why:** `vmm_promote_to_1g()` (§6) upgrades 2 MiB identity-map entries to 1 GiB pages at runtime, but later code (KUSD at 0x7FFE0000, guard pages, MMIO mappings) splits them back to 2 MiB via `vmm_split_huge_page()`. This promote-then-split cycle wastes boot time and allocates throwaway PD frames. Windows and Linux build 1 GiB pages from the start in their initial page tables.
 >
 > **Premise correction (2026-06-28):** there is NO `src/boot/entry.asm` -- the kernel is ELF and the initial identity-map page tables are built by the UEFI bootloader [`src/boot/uefi/bootx64.c`](../../src/boot/uefi/bootx64.c), then `vmm_promote_to_1g()` (`boot_hw.c:627`) upgrades them at runtime. The "1 GiB from boot" work belongs in `bootx64.c`'s PDPT construction (PDPT[1-3] PS=1, CPUID PAGE1GB-gated -- option (b) "always build 1G + runtime downgrade" is unsafe because the bootloader builds paging BEFORE any #PF handler exists, so a non-PAGE1GB CPU like some TCG models would triple-fault); the items below referencing `entry.asm` map to that file. The `vmm_promote_to_1g()` removal + `vmm_split_huge_page()` retention still apply.
@@ -627,7 +630,7 @@ From the stamped section 9:
 | 💎  | PKU / pkeys           | ✅ implicit OS use          | ✅ pkey_alloc/mprotect_key | ✅ §5 kernel API   |
 | 💎  | PKS (supervisor)      | ⚠️ niche, not exposed       | ✅ mm/pkeys since 5.13     | ⬜ defer T10       |
 | 💎  | FB WC PAT             | ✅ WDDM GPU WC mapping      | ✅ ioremap_wc PAT entry    | ✅ §6 WC mapped    |
-| 💎  | 1 GiB huge pages      | ✅ Large Pages in registry  | ✅ hugetlbfs 1G mount      | ✅ §6 promoted     |
+| 💎  | 1 GiB huge pages      | ✅ Large Pages in registry  | ✅ hugetlbfs 1G mount      | ⬜ §16 direct map  |
 | 💎  | 1 GiB boot PT         | ✅ HAL builds from start    | ✅ direct-map 1G native    | ⬜ §16 runtime     |
 | 💎  | FRED events           | 🔜 future Windows roadmap   | ✅ 6.9+ Granite Rapids     | ⬜ §7              |
 | 💎  | LKGS fast GS          | 🔜 future Windows roadmap   | ✅ 6.4+ no SWAPGS in entry | ⬜ §8              |

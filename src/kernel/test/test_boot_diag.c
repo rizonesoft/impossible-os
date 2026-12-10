@@ -703,7 +703,7 @@ static void __attribute__((minsize)) test_klog_panic_snapshot(void)
     /* A whole full ring that nobody writes to: all but the slot of the next entry. */
     const uint64_t pages = (2u * KLOG_RING_SIZE * sizeof(klog_entry_t) + 4095u) / 4096u;
     const uint64_t written = 2u * KLOG_RING_SIZE + 7u;
-    klog_entry_t *ring = (klog_entry_t *)pmm_alloc_contiguous(pages);
+    klog_entry_t *ring = (klog_entry_t *)pmm_alloc_run(pages);
     TEST_ASSERT(ring != (klog_entry_t *)0, "a ring of its own");
     if (!ring)
         return;
@@ -716,7 +716,7 @@ static void __attribute__((minsize)) test_klog_panic_snapshot(void)
     bad = n != KLOG_RING_SIZE - 1u;
     for (i = 0; i < KLOG_RING_SIZE - 1u; i++)
         bad += memcmp(&copy[i], &ring[(8u + i) % KLOG_RING_SIZE], sizeof copy[i]) != 0;
-    pmm_free_contiguous((uintptr_t)ring, pages);
+    pmm_free_run(ring, pages);
     TEST_ASSERT_EQ(bad, 0u, "a full ring is copied, oldest to newest");
 }
 

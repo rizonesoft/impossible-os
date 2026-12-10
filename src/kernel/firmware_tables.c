@@ -14,6 +14,7 @@
  * thereafter, so no locking is required on the lookup paths.
  * ============================================================================ */
 
+#include "kernel/mm/vmm.h"
 #include "kernel/firmware_tables.h"
 #include "kernel/boot_info.h"
 #include "kernel/boot_init.h"
@@ -654,11 +655,10 @@ int firmware_phys_view_route_in(const struct boot_mmap_entry *map, uint32_t n,
 
     if (phys == 0 || len == 0 || len > FW_VIEW_MAX_BYTES || phys + len < phys)
         return FW_VIEW_REFUSED;
-    if (phys + len <= MM_USER_LOW_IDENTITY_END)
-        return FW_VIEW_IDENTITY;
     span = fw_alias_span_in(map, n, caps, phys, len, pre_reclaim);
-    return (span == FW_ALIAS_SPAN_RW || span == FW_ALIAS_SPAN_RO)
-        ? FW_VIEW_ALIAS : FW_VIEW_REFUSED;
+    if (span == FW_ALIAS_SPAN_RW || span == FW_ALIAS_SPAN_RO)
+        return FW_VIEW_ALIAS;
+    return phys + len <= MM_USER_LOW_IDENTITY_END ? FW_VIEW_LOW : FW_VIEW_REFUSED;
 }
 
 static uint32_t fw_boot_mmap_count(void)
@@ -690,8 +690,8 @@ static const void *fw_view(uint64_t phys, uint64_t len, int pre_reclaim)
     switch (firmware_phys_view_route_in(g_boot_info.mmap, fw_boot_mmap_count(),
                                         g_boot_info.caps_present, phys, len,
                                         pre_reclaim)) {
-    case FW_VIEW_IDENTITY:
-        return (const void *)(uintptr_t)phys;
+    case FW_VIEW_LOW:
+        return vmm_identity_live() ? (const void *)(uintptr_t)phys : vmm_phys_view_ro(phys, len);
     case FW_VIEW_ALIAS:
         return (const void *)mm_phys_to_hhdm(phys);
     default:

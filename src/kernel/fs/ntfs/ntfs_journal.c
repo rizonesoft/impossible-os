@@ -282,7 +282,7 @@ int ntfs_journal_init(struct ntfs_volume *vol)
         vol->log_runs = NULL;
         return NTFS_ERR_IO;
     }
-    page = (uint8_t *)(uintptr_t)page_phys;
+    page = (uint8_t *)mm_phys_to_hhdm(page_phys);
 
     if (log_read(vol, 0, LOG_DEFAULT_PAGE_SIZE, page) < 0) {
         klog(LOG_ERROR, "ntfs", "journal: failed to read restart page 0");
@@ -609,7 +609,7 @@ int ntfs_txn_commit(struct ntfs_txn *txn)
 
         if (!page_phys)
             return NTFS_ERR_IO;
-        page = (uint8_t *)(uintptr_t)page_phys;
+        page = (uint8_t *)mm_phys_to_hhdm(page_phys);
 
         /* Read restart page 0 */
         if (log_read(vol, 0, (uint32_t)vol->log_page_size, page) < 0) {
@@ -735,7 +735,7 @@ void ntfs_journal_shutdown(struct ntfs_volume *vol)
         uint16_t restart_offset;
 
         if (page_phys) {
-            page = (uint8_t *)(uintptr_t)page_phys;
+            page = (uint8_t *)mm_phys_to_hhdm(page_phys);
 
             if (log_read(vol, 0, (uint32_t)vol->log_page_size, page) >= 0) {
                 ntfs_apply_fixup(page, (uint32_t)vol->log_page_size,

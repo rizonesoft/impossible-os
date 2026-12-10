@@ -207,7 +207,7 @@ static void cache_rasterize_slot_size(int slot, int size_idx)
                (uint64_t)slot, (uint64_t)px);
         return;
     }
-    atlas->pixels = (uint8_t *)atlas_phys;
+    atlas->pixels = (uint8_t *)mm_phys_to_hhdm(atlas_phys);
     atlas->width  = GLYPH_ATLAS_W;
     atlas->height = GLYPH_ATLAS_H;
 
@@ -276,7 +276,7 @@ static int load_ttf_file(const char *path, uint8_t **out_data, uint32_t *out_siz
         vfs_close(f);
         return -1;
     }
-    buf = (uint8_t *)phys;  /* identity-mapped */
+    buf = (uint8_t *)mm_phys_to_hhdm(phys);
 
     {
         int32_t bytes_read = vfs_read(f, 0, size, buf);
@@ -371,7 +371,7 @@ void ttf_mgr_init(void)
         uint32_t lru_pages = (lru_bytes + 4095) / 4096;
         uintptr_t lru_phys = pmm_alloc_contiguous(lru_pages);
         if (lru_phys) {
-            lru_cache = (lru_glyph_t *)lru_phys;
+            lru_cache = (lru_glyph_t *)mm_phys_to_hhdm(lru_phys);
             memset(lru_cache, 0, lru_bytes);
             lru_next = 0;
             klog(LOG_INFO, "GFX", "LRU glyph cache: %u entries (%u KB, %u pages)",
@@ -921,7 +921,7 @@ int boot_font_init(int pixel_size)
             klog(LOG_ERROR, "GFX", "boot_font_init: PMM atlas alloc failed");
             return -1;
         }
-        boot_atlas = (uint8_t *)atlas_phys;
+        boot_atlas = (uint8_t *)mm_phys_to_hhdm(atlas_phys);
     }
 
     memset(boot_atlas, 0, BOOT_ATLAS_BYTES);

@@ -123,11 +123,11 @@ const struct boot_stack_info *boot_stack_get(void);
 int boot_stack_run_of(uint64_t rsp, uint64_t *lo, uint64_t *hi);
 
 /* Guard the lowest page of the run. Called once vmm_init has published page
- * tables, and idempotent. Returns the vmm_install_guard_page() result, but the
+ * tables, and idempotent. Returns the vmm_install_stack_guard() result, but the
  * two failure modes are NOT equivalent and are not treated alike (same split
  * as the BSP entry stack, src/kernel/gdt.c:156-174):
  *
- *   VMM_GUARD_VA_UNSAFE   -> FATAL, boot_halt. The identity address is absent,
+ *   VMM_GUARD_VA_UNSAFE   -> FATAL, boot_halt. The direct-map address is absent,
  *                            read-only, or ALIASED to a different frame. This
  *                            run is already the live stack, so an alias means
  *                            pushes are landing on somebody else's memory.

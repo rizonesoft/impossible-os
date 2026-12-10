@@ -41,7 +41,7 @@ int               ahci_ncq_capable;
 int               ahci_s64a_capable;
 uint8_t           ahci_max_cmd_slots;
 
-/* ---- MMIO helpers (identity-mapped) ---- */
+/* ---- MMIO helpers ---- */
 static inline uint32_t ahci_read32(volatile uint8_t *base, uint32_t off)
 {
     return *(volatile uint32_t *)(base + off);
@@ -1093,12 +1093,10 @@ int ahci_init(void)
         return BOOT_PROBE_FAILED;
     }
 
-    /* Map ABAR as UC via the dedicated MMIO mapper. The boot identity map
-     * already covers BAR5's physical range as WB; accessing AHCI registers
+    /* Map ABAR as UC via the dedicated MMIO mapper. Accessing AHCI registers
      * through WB pages causes stale reads / MCE on real hardware (same hazard
-     * as HPET, §1). vmm_map_mmio_uc() maps at a fresh kernel VA that is never
-     * identity-mapped, so the UC attributes always take effect (unlike the old
-     * ahci_map_mmio(), which skipped already-identity-mapped pages -> WB). */
+     * as HPET, §1). vmm_map_mmio_uc() maps at a fresh kernel VA,
+     * so the UC attributes always take effect. */
     abar = (volatile uint8_t *)vmm_map_mmio_uc(abar_addr, 0x2000);
     if (!abar) {
         klog(LOG_WARN, "ahci", "ABAR UC map failed (phys 0x%x) -- no AHCI",

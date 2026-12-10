@@ -1082,66 +1082,6 @@ static void test_1g_page_cpuid_feature(void)
                 "cpu_has(PAGE1GB) returns 0 or 1");
 }
 
-static void test_1g_page_pdpt_promoted(void)
-{
-    if (!cpu_has(CPU_FEATURE_PAGE1GB)) {
-        TEST_SKIP("CPU does not support 1 GiB pages");
-        return;
-    }
-    /* After vmm_promote_to_1g(), PDPT[2] should have PS=1 (1 GiB page).
-     * We check PDPT[2] (GiB 2) instead of PDPT[1] because GiB 1 contains
-     * KUSD at 0x7FFE0000, and vmm_split_huge_page cascades from 1 GiB back
-     * to 2 MiB when mapping KUSD, de-promoting PDPT[1]. PDPT[2] and [3]
-     * remain promoted since nothing maps in those ranges. */
-    uint64_t cr3;
-    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
-    /* HHDM walk (section 9); mm_phys_to_hhdm not pt_walk in test code. */
-    uint64_t *pml4 = (uint64_t *)mm_phys_to_hhdm(cr3 & PTE_ADDR_MASK);
-    TEST_ASSERT(pml4 != (void *)0, "kernel PML4 phys has an HHDM alias");
-    if (!(pml4[0] & 1)) {
-        TEST_SKIP("PML4[0] not present");
-        return;
-    }
-    uint64_t *pdpt = (uint64_t *)mm_phys_to_hhdm(pml4[0] & PTE_ADDR_MASK);
-    TEST_ASSERT(pdpt != (void *)0, "PDPT phys has an HHDM alias");
-    /* PDPT[2] should be a 1 GiB page (PS=1, bit 7) */
-    TEST_ASSERT(pdpt[2] & (1ULL << 7),
-                "PDPT[2] has PS=1 (promoted to 1 GiB page)");
-    /* Physical address should be 2 GiB (identity map) */
-    uint64_t phys = pdpt[2] & 0x000FFFFFC0000000ULL;
-    TEST_ASSERT_EQ(phys, (2ULL << 30),
-                   "PDPT[2] maps physical 2 GiB (identity map)");
-}
-
-static void test_1g_page_pdpt0_not_promoted(void)
-{
-    /* PDPT[0] should NOT be promoted (contains kernel text, needs NX) */
-    uint64_t cr3;
-    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
-    /* HHDM walk (section 9); mm_phys_to_hhdm not pt_walk in test code. */
-    uint64_t *pml4 = (uint64_t *)mm_phys_to_hhdm(cr3 & PTE_ADDR_MASK);
-    TEST_ASSERT(pml4 != (void *)0, "kernel PML4 phys has an HHDM alias");
-    if (!(pml4[0] & 1)) {
-        TEST_SKIP("PML4[0] not present");
-        return;
-    }
-    uint64_t *pdpt = (uint64_t *)mm_phys_to_hhdm(pml4[0] & PTE_ADDR_MASK);
-    TEST_ASSERT(pdpt != (void *)0, "PDPT phys has an HHDM alias");
-    /* PDPT[0] should be a PD pointer, NOT a 1 GiB page */
-    if (pdpt[0] & 1) {
-        TEST_ASSERT(!(pdpt[0] & (1ULL << 7)),
-                    "PDPT[0] is NOT a 1 GiB page (preserves NX granularity)");
-    }
-}
-
-static void test_vmm_map_huge_1g_alignment(void)
-{
-    /* vmm_map_huge_1g should reject misaligned addresses */
-    int ret = vmm_map_huge_1g(0x1000, 0x1000, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE);
-    TEST_ASSERT_EQ(ret, -1,
-                   "vmm_map_huge_1g rejects misaligned addresses");
-}
-
 static void test_wc_pat_entry(void)
 {
     /* PAT index 1 must be WC (0x01) -- selected by vmm_map_mmio_wc() and
@@ -2272,12 +2212,6 @@ void test_register_x86(void)
     /* S6: 1 GiB huge pages + WC PAT */
     test_suite_register_cat("1GiB: PAGE1GB CPUID feature",
         test_1g_page_cpuid_feature, TEST_CAT_X86);
-    test_suite_register_cat("1GiB: PDPT[2] promoted to 1 GiB",
-        test_1g_page_pdpt_promoted, TEST_CAT_X86);
-    test_suite_register_cat("1GiB: PDPT[0] NOT promoted (NX)",
-        test_1g_page_pdpt0_not_promoted, TEST_CAT_X86);
-    test_suite_register_cat("1GiB: misaligned address rejected",
-        test_vmm_map_huge_1g_alignment, TEST_CAT_X86);
     test_suite_register_cat("PAT: index 1 is WC (0x01)",
         test_wc_pat_entry, TEST_CAT_X86);
 

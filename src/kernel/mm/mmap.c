@@ -20,7 +20,7 @@
 #include "kernel/klog.h"
 #include "kernel/drivers/framebuffer.h"
 
-/* mmap virtual address allocation range (above identity-mapped 4 GiB) */
+/* mmap virtual address allocation range (above 4 GiB) */
 #define MMAP_BASE   0x100000000ULL   /* 4 GiB */
 #define MMAP_END    0x140000000ULL   /* 5 GiB */
 
@@ -132,9 +132,9 @@ void *mmap(void *addr, uint64_t length, uint32_t prot, uint32_t flags,
                 return MAP_FAILED;
             }
 
-            /* Zero the frame via its identity-mapped address */
+            /* Zero the frame via its direct-map address */
             {
-                uint8_t *p = (uint8_t *)frame_addr;
+                uint8_t *p = (uint8_t *)mm_phys_to_hhdm(frame_addr);
                 uint32_t k;
                 for (k = 0; k < VMM_PAGE_SIZE; k++)
                     p[k] = 0;
@@ -143,7 +143,7 @@ void *mmap(void *addr, uint64_t length, uint32_t prot, uint32_t flags,
             /* For file-backed mappings, read file data into the frame */
             if (file && !(flags & MAP_ANON)) {
                 uint32_t file_off_page = offset + (uint32_t)(va - base);
-                vfs_read(file, file_off_page, VMM_PAGE_SIZE, (uint8_t *)frame_addr);
+                vfs_read(file, file_off_page, VMM_PAGE_SIZE, (uint8_t *)mm_phys_to_hhdm(frame_addr));
             }
 
             /* Set page flags */
@@ -262,10 +262,10 @@ int mmap_handle_fault(uintptr_t fault_addr, uint64_t error_code)
     if (!frame)
         return 0;  /* OOM */
 
-    /* Copy via identity-mapped physical addresses */
+    /* Copy through the direct map */
     {
-        uint8_t *dst = (uint8_t *)frame;
-        uint8_t *src = (uint8_t *)old_phys;
+        uint8_t *dst = (uint8_t *)mm_phys_to_hhdm(frame);
+        uint8_t *src = (uint8_t *)mm_phys_to_hhdm(old_phys);
         uint32_t k;
         for (k = 0; k < VMM_PAGE_SIZE; k++)
             dst[k] = src[k];

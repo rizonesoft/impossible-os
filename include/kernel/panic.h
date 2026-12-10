@@ -111,7 +111,7 @@ void     panic_fixture_save_point(void);
  * (RAM retained); Phase 0 validates and restores it on the next boot.
  *
  * The collector runs in a faulted, possibly-unstable context, so it does ONLY
- * raw physical writes to the identity-mapped evidence page -- no kmalloc, VFS,
+ * raw writes to the mapped evidence page -- no kmalloc, VFS,
  * printk, or spinlock -- and reads GPRs from the passed interrupt_frame.
  * History/klog strings are copied INLINE at collect time (while the source
  * pointers are still valid), never stored as pointers that would dangle across
@@ -545,6 +545,10 @@ uint32_t panic_evidence_next_epoch(uint32_t standing, uint32_t restored);
 /* Phase-0 hook: restore the evidence page into kernel-side storage and log if a
  * prior crash was found. Call early in boot_hw_init, before heap is up. */
 void panic_evidence_restore_early(void);
+
+/* Give the crash record page its own mapping, in Phase 0 before the identity
+ * map is retired. */
+void panic_evidence_map(void);
 
 /* True if panic_evidence_restore_early() found a valid prior-crash record this
  * boot. The desktop reads this to surface an "unexpected shutdown" notice. */

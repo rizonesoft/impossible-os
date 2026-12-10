@@ -306,7 +306,7 @@ void nls_init(void)
         kernel_subsystem_apply_result(SUBSYS_NLS, BOOT_DEGRADED);
         return;
     }
-    buf = (uint8_t *)phys;
+    buf = (uint8_t *)mm_phys_to_hhdm(phys);
 
     rc = vfs_read(f, 0, hdr.total_size, buf);
     vfs_close(f);

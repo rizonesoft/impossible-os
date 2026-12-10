@@ -209,7 +209,7 @@ void firmware_tables_publish_json(void)
         return;
     }
     struct json_builder jb;
-    jb_init(&jb, (char *)phys, FW_JSON_BUF_SIZE);
+    jb_init(&jb, (char *)mm_phys_to_hhdm(phys), FW_JSON_BUF_SIZE);
 
     jb_putc(&jb, '{');
     jb_puts(&jb, "\"schema_version\":1,");

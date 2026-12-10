@@ -718,7 +718,7 @@ static int reset_logfile(struct ntfs_volume *vol)
     page_phys = pmm_alloc_contiguous(1);
     if (!page_phys)
         return NTFS_ERR_IO;
-    page = (uint8_t *)(uintptr_t)page_phys;
+    page = (uint8_t *)mm_phys_to_hhdm(page_phys);
 
     /* Read restart page 0 */
     if (recovery_log_read(vol, 0, (uint32_t)vol->log_page_size, page) < 0) {

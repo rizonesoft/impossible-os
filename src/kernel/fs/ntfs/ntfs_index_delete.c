@@ -366,7 +366,7 @@ int ntfs_index_delete(struct ntfs_volume *vol,
                 if (txn) ntfs_txn_abort(txn); if (txn) ntfs_txn_free(txn);
                 return NTFS_ERR_IO;
             }
-            uint8_t *indx_buf = (uint8_t *)(uintptr_t)indx_phys;
+            uint8_t *indx_buf = (uint8_t *)mm_phys_to_hhdm(indx_phys);
 
             uint8_t pred_entry[640];
             uint32_t pred_len = 0;
@@ -531,7 +531,7 @@ int ntfs_index_delete(struct ntfs_volume *vol,
             if (txn) ntfs_txn_abort(txn); if (txn) ntfs_txn_free(txn);
             return NTFS_ERR_IO;
         }
-        uint8_t *indx_buf = (uint8_t *)(uintptr_t)indx_phys;
+        uint8_t *indx_buf = (uint8_t *)mm_phys_to_hhdm(indx_phys);
 
         /* Enumerate active VCNs via bitmap and search each node */
         uint64_t vcn;

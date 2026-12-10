@@ -94,10 +94,9 @@
 #define MM_USER_SIZE          0x0000800000000000ULL   /* 128 TiB */
 #define MM_USER_END           (MM_USER_BASE + MM_USER_SIZE)  /* exclusive */
 
-/* The low 4 GiB of the user half is the bring-up identity map (bootx64.c
- * setup_page_tables: Present+Writable+User 2 MiB pages over kernel frames,
- * page tables and MMIO). Nothing a user file chooses may be mapped below it:
- * a 4 KiB leaf split out of it would be overwritten, not added. Loaders that
+/* The low 4 GiB of the user half was the bring-up identity map until Phase 0
+ * retired it, and still holds the user image window. Nothing a user file
+ * chooses may be mapped below its end. Loaders that
  * place an image at a file-chosen address (PE ImageBase) start here. */
 #define MM_USER_LOW_IDENTITY_END  0x0000000100000000ULL   /* 4 GiB, exclusive */
 
@@ -154,10 +153,9 @@
 /* The AP trampoline runs at a fixed low physical address and loads CR3 with a
  * 32-bit `mov cr3, eax` (src/kernel/smp/ap_trampoline.asm), so the kernel PML4
  * frame must stay below 4 GiB for the lifetime of the system, and this
- * envelope must remain identity-mapped in the SAME live CR3 that carries the
- * high half until every AP acknowledges high entry. It is retired after that
- * ack -- the broad bring-up identity map is NEVER retained permanently (see
- * the design doc's teardown rules). */
+ * envelope is identity-mapped in the root the APs start on, which carries the
+ * high half beside it. The kernel root maps neither (see the design doc's
+ * teardown rules). */
 #define MM_AP_ENVELOPE_BASE   0x0000000000008000ULL
 #define MM_AP_ENVELOPE_SIZE   0x0000000000002000ULL   /* trampoline + AP_DATA */
 #define MM_AP_ENVELOPE_END    (MM_AP_ENVELOPE_BASE + MM_AP_ENVELOPE_SIZE)
@@ -312,11 +310,8 @@ static inline int mm_virt_in_hhdm(uint64_t virt)
  * a physical address the direct map cannot alias.
  *
  * CALLERS MUST CHECK THE RETURN. Do NOT assume a missed check "just faults":
- * the bring-up identity map marks the whole low 4 GiB Present+Writable+User
- * (bootx64.c setup_page_tables), so while it is live -- which is exactly the
- * window in which these helpers become the page-table walkers' hot path -- a
- * NULL dereference silently reads/writes physical page 0 (IVT/BDA) instead of
- * faulting. The same "NULL is not a fault here" trap already cost this repo
+ * until Phase 0 retires the bring-up identity map, a NULL dereference silently
+ * reads/writes physical page 0 (IVT/BDA) instead of faulting. The same "NULL is not a fault here" trap already cost this repo
  * once; see the GS_BASE entry in docs/infrastructure/bare-metal-gotchas.md. */
 static inline void *mm_phys_to_hhdm(uint64_t phys)
 {

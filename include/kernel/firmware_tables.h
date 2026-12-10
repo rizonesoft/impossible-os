@@ -193,27 +193,27 @@ int firmware_table_mmap_contains_pre_reclaim(uintptr_t addr, uint64_t len);
  *
  * Every firmware table the kernel reads (ACPI, SMBIOS, the UEFI configuration
  * tables, the DTB) is named by a PHYSICAL address, and firmware may place it
- * anywhere, including above 4 GiB. The boot identity map covers only the low
- * 4 GiB, so a raw cast of a firmware address is a kernel pointer only by luck.
+ * anywhere, including above 4 GiB. The kernel maps no physical address at
+ * itself, so a raw cast of a firmware address is not a pointer.
  * These are the one sanctioned way to read one: the caller validates the
  * extent against the memory map first (firmware_table_mmap_contains() or its
  * own descriptor policy), then asks for a view of exactly that extent.
  *
- * The view is a pure translation, valid from the first instruction of Phase 0
- * (the loader built both maps before the jump) and for the life of the boot,
- * and never maps anything:
- *   - an extent wholly below 4 GiB reads through the identity map;
- *   - one reaching above it reads through the direct-map alias the loader
- *     installed for its descriptors (MM_FW_ALIAS_CLASS in memmap_boot.h,
- *     advertised by BOOT_CAP_FW_ALIAS), when every byte lies in such a
- *     descriptor and inside the direct-map window;
+ * The view is valid from the first instruction of Phase 0 (the loader built
+ * both maps before the jump) and for the life of the boot:
+ *   - an extent whose every byte lies in memory the loader aliased in the
+ *     direct map (MM_FW_ALIAS_CLASS in memmap_boot.h, advertised by
+ *     BOOT_CAP_FW_ALIAS) reads through that alias;
+ *   - any other extent wholly below 4 GiB reads through the identity map while
+ *     Phase 0 still has it, and afterwards through a read-only mapping made on
+ *     the first request and kept (vmm_phys_view_ro);
  *   - firmware_phys_view_pre_reclaim() also accepts BootServices and Loader
  *     memory above 4 GiB, which the direct map holds as usable RAM, for the
  *     Phase 0 readers that run before pmm_init() reclaims it.
  * Anything else is NULL: "this table cannot be read", never a pointer to fault
  * on. A zero-length, wrapping or over-cap (16 MiB) extent is refused. */
 #define FW_VIEW_REFUSED   0
-#define FW_VIEW_IDENTITY  1
+#define FW_VIEW_LOW       1
 #define FW_VIEW_ALIAS     2
 #define FW_VIEW_MAX_BYTES (16u * 1024u * 1024u)
 

@@ -11,6 +11,7 @@
  * ============================================================================ */
 
 #include "fat32_internal.h"
+#include "kernel/mm/pmm.h"
 
 /* ---- Forward declarations for VFS ops tables ---- */
 
@@ -822,7 +823,7 @@ struct fat32_volume *fat32_init(const struct blkdev *dev)
 
     /* Allocate volume via PMM -- ~40 KB, too large for kmalloc */
     pages_needed = (sizeof(struct fat32_volume) + 4095) / 4096;
-    vol = (struct fat32_volume *)pmm_alloc_contiguous(pages_needed);
+    vol = (struct fat32_volume *)pmm_alloc_run(pages_needed);
     if (!vol) {
         klog(LOG_ERROR, "fat32", "FAT32: cannot allocate volume (%u pages)",
                (uint64_t)pages_needed);
@@ -974,7 +975,7 @@ fail:
      * per try. Every failure label above goes through here so the
      * frames are always returned. */
     {
-        uintptr_t base = (uintptr_t)vol;
+        uintptr_t base = mm_hhdm_to_phys(vol);
         uint32_t pg;
         for (pg = 0; pg < pages_needed; pg++)
             pmm_free_frame(base + (uintptr_t)pg * 4096u);

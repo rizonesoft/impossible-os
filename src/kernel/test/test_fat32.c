@@ -80,8 +80,8 @@ static int fx_open(struct fx_volume *fx)
     memset(fx, 0, sizeof(*fx));
     fx->vol_pages = (sizeof(struct fat32_volume) + 4095u) / 4096u;
     fx->disk_pages = (FX_SECTORS * 512u + 4095u) / 4096u;
-    fx->vol = (struct fat32_volume *)pmm_alloc_contiguous(fx->vol_pages);
-    fx->disk = (uint8_t *)pmm_alloc_contiguous(fx->disk_pages);
+    fx->vol = (struct fat32_volume *)pmm_alloc_run(fx->vol_pages);
+    fx->disk = (uint8_t *)pmm_alloc_run(fx->disk_pages);
     if (!fx->vol || !fx->disk)
         return -1;
     memset(fx->vol, 0, sizeof(*fx->vol));
@@ -121,9 +121,9 @@ static int fx_open(struct fx_volume *fx)
 static void fx_close(struct fx_volume *fx)
 {
     if (fx->vol)
-        pmm_free_contiguous((uintptr_t)fx->vol, fx->vol_pages);
+        pmm_free_run(fx->vol, fx->vol_pages);
     if (fx->disk)
-        pmm_free_contiguous((uintptr_t)fx->disk, fx->disk_pages);
+        pmm_free_run(fx->disk, fx->disk_pages);
     fx->vol = (struct fat32_volume *)0;
     fx->disk = (uint8_t *)0;
 }

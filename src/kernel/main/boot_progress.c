@@ -181,16 +181,14 @@ void post_display16(uint16_t code)
         }
         fb_swap_rect(x0, y0, POST16_TOTAL_W, POST16_TOTAL_H);
     } else {
-        /* Pre-fb_init: direct VRAM write through the loader's low 4 GiB
-         * identity map. Defer rendering until fb_init() maps high VRAM if the
-         * framebuffer format is non-32-bpp, pitch is misaligned/undersized,
-         * or any pixel in the POST16 draw box extends past BOOT_INFO_EARLY_MAP_END. */
-        uint64_t fb_addr = g_boot_info.fb.addr;
+        /* Pre-fb_init: direct VRAM write. Nothing is drawn when the framebuffer
+         * format is non-32-bpp, the pitch is misaligned or undersized, or video
+         * memory is not mapped yet. */
+        volatile uint32_t *fb = fb_vram_view();
         uint32_t fb_pitch = g_boot_info.fb.pitch;
         uint32_t fb_h = g_boot_info.fb.height;
         uint32_t draw_y_end = y0 + POST16_TOTAL_H;
-        uint64_t last_byte_off;
-        if (g_boot_info.fb.bpp != 32u || (fb_addr & 3ULL) != 0ULL ||
+        if (!fb || g_boot_info.fb.bpp != 32u || ((uintptr_t)fb & 3ULL) != 0ULL ||
             (fb_pitch & 3u) != 0u || (uint64_t)fb_pitch < (uint64_t)scr_w * 4ULL ||
             fb_h == 0u)
             return;
@@ -198,13 +196,7 @@ void post_display16(uint16_t code)
             draw_y_end = fb_h;
         if (draw_y_end <= y0)
             return;
-        last_byte_off = (uint64_t)(draw_y_end - 1u) * (uint64_t)fb_pitch +
-                        (uint64_t)(x0 + POST16_TOTAL_W) * 4ULL;
-        if (fb_addr >= (uint64_t)BOOT_INFO_EARLY_MAP_END ||
-            last_byte_off > (uint64_t)BOOT_INFO_EARLY_MAP_END - fb_addr)
-            return;
 
-        uint32_t *fb = (uint32_t *)(uintptr_t)fb_addr;
         uint32_t pitch_px = fb_pitch / 4;
         uint32_t cy, cx;
         for (cy = y0; cy < draw_y_end; cy++)
@@ -278,7 +270,7 @@ void boot_timeline_dump_json(void)
     (void)freq;  /* delta math now goes through boot_timing_tsc_delta_ms */
     base = steps[0].tsc;
 
-    buf = (uint8_t *)(uintptr_t)pmm_alloc_contiguous(BOOT_TIMELINE_BUF_PAGES);
+    buf = (uint8_t *)pmm_alloc_run(BOOT_TIMELINE_BUF_PAGES);
     if (!buf) return;
 
     /* Anchor TSC steps to firmware reset when FPDT is reliable, otherwise
@@ -457,7 +449,7 @@ close:
     {
         uint32_t pg;
         for (pg = 0; pg < BOOT_TIMELINE_BUF_PAGES; pg++)
-            pmm_free_frame((uintptr_t)buf + pg * 4096);
+            pmm_free_frame(mm_hhdm_to_phys(buf) + pg * 4096);
     }
 }
 

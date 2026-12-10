@@ -467,7 +467,7 @@ With trampoline and CR3 swap paths wired (S3-S5), allocate the actual sparse use
 > [!NOTE]
 > Guard pages are ALREADY installed on every kernel stack (the core of this section). The remaining work -- routing a guard `#PF` to the specific NT stop code, plus two latent guard-table bugs the design review surfaced -- needs frame-aware bugcheck infrastructure + an SMP-safe guard table and is tracked as the `[ ]` items below.
 
-- [x] Every kernel thread / AP / uthread stack is allocated as N+1 pages and the bottom page is guarded via `vmm_install_guard_page(virt, label)` (`vmm.c:1233`: splits the 2 MiB huge page, clears the PTE, registers `(addr,label)` in `guard_pages[]`)
+- [x] Every kernel thread / AP / uthread stack is allocated as N+1 pages and the bottom page is guarded via `vmm_install_stack_guard()` (`vmm.c`: splits the 2 MiB huge page, clears the PTE, registers `(addr,label)` in `guard_pages[]`)
   - Call sites: kernel task stacks (`task.c:447,1684`), AP stacks (`smp.c:391`), uthread (`task.c:2778`), heap end (`heap.c:457`)
 - [/] On `#PF` in a guard VA, `page_fault_handler` (`vmm.c`) checks `guard_page_lookup(cr2)` FIRST and renders a descriptive labeled BSOD via `panic_screen` (distinguishes stack overflow from a generic fault)
   - The SPECIFIC NT stop code `BUGCHECK_KERNEL_STACK_INPAGE_ERROR` (0x77) is NOT yet recorded -- `panic_screen` stores `bugcheck_code=0` for framed faults and keys the stop code off `frame->int_no`; needs the frame-aware bugcheck path below

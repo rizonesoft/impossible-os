@@ -53,7 +53,7 @@ static inline int mm_dma_window_ok(uint64_t v)
 {
     if (mm_virt_in_image(v))
         return v >= (uint64_t)(uintptr_t)__kernel_start && v < (uint64_t)(uintptr_t)__kernel_end;
-    return mm_virt_in_hhdm(v) || (v != 0u && v < MM_USER_LOW_IDENTITY_END);
+    return mm_virt_in_hhdm(v);
 }
 
 /* The bus address of [virt, virt + len), or MM_DMA_INVALID when either end is

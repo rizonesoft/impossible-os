@@ -86,6 +86,7 @@ static volatile uint32_t sched_ticks = 0;    /* ticks since last switch */
 /* Forward declarations */
 static uint64_t yield_irq_handler(struct interrupt_frame *frame);
 uint64_t schedule_now(struct interrupt_frame *frame);
+static uintptr_t sched_thread_root(uint32_t t, uint32_t th);
 static void task_init_accounting(struct task *t);
 static void task_init_rlimits_defaults(struct task *t);
 static int task_inherit_primary_token(uint32_t parent_pid, ACCESS_TOKEN **out);
@@ -435,7 +436,7 @@ void task_alloc_xsave(struct task *t)
     /* Round up to page boundary -- PMM returns page-aligned (4096),
      * which satisfies the 64-byte XSAVE alignment requirement. */
     pages = (size + 4095) / 4096;
-    t->xsave_area = (void *)pmm_alloc_contiguous(pages);
+    t->xsave_area = pmm_alloc_run(pages);
 
     if (t->xsave_area) {
         /* Runtime alignment verify: #GP if this invariant is broken.
@@ -592,6 +593,7 @@ boot_result_t task_init(void)
             tasks[i].threads[j].user_stack_va = 0;
             tasks[i].threads[j].user_stack_pages = 0;
             tasks[i].threads[j].kernel_exception_list = (struct ki_exception_registration *)0;
+            tasks[i].threads[j].root_override = 0;
         }
     }
 
@@ -1162,6 +1164,7 @@ static int task_create_internal(task_entry_t entry, const char *name,
 #endif
     tasks[pid].threads[0].impersonation_token = (void *)0;  /* no stale impersonation on slot reuse */
     tasks[pid].threads[0].kernel_exception_list = (struct ki_exception_registration *)0;  /* no stale KI_TRY chain */
+    tasks[pid].threads[0].root_override = 0;
     tasks[pid].threads[0].teb = (void *)0;
     tasks[pid].threads[0].kernel_gs_base = 0;
     /* Reset the main thread's APC state (sets apc_state.process; matches the
@@ -1502,6 +1505,7 @@ int task_create_user(task_entry_t entry, const char *name)
 #endif
     tasks[pid].threads[0].impersonation_token = (void *)0;  /* no stale impersonation on slot reuse */
     tasks[pid].threads[0].kernel_exception_list = (struct ki_exception_registration *)0;  /* no stale KI_TRY chain */
+    tasks[pid].threads[0].root_override = 0;
     tasks[pid].threads[0].teb = (void *)0;
     tasks[pid].threads[0].kernel_gs_base = 0;
     /* Reset the main thread's APC state (sets apc_state.process; matches the
@@ -1719,9 +1723,7 @@ uint64_t schedule_now(struct interrupt_frame *frame)
 
     /* CR3 switch: load per-process page tables if different from current */
     {
-        uintptr_t new_cr3 = tasks[next_task].cr3;
-        if (!new_cr3)
-            new_cr3 = vmm_get_kernel_cr3();
+        uintptr_t new_cr3 = sched_thread_root(next_task, next_thread);
         uintptr_t cur_cr3;
         __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
         if (new_cr3 != cur_cr3)
@@ -2044,9 +2046,7 @@ uint64_t schedule(struct interrupt_frame *frame)
 
     /* CR3 switch: load per-process page tables if different from current */
     {
-        uintptr_t new_cr3 = tasks[next_task].cr3;
-        if (!new_cr3)
-            new_cr3 = vmm_get_kernel_cr3();
+        uintptr_t new_cr3 = sched_thread_root(next_task, next_thread);
         uintptr_t cur_cr3;
         __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
         if (new_cr3 != cur_cr3)
@@ -3123,6 +3123,7 @@ int task_fork(struct interrupt_frame *frame)
     tasks[child_pid].threads[0].kernel_exception_list =
         (struct ki_exception_registration *)0;  /* no stale KI_TRY chain */
     tasks[child_pid].threads[0].kernel_rsp = tasks[child_pid].kernel_rsp;
+    tasks[child_pid].threads[0].root_override = 0;
     tasks[child_pid].threads[0].rsp = (uint64_t)sp;
     /* Reset the child main thread's APC state (sets apc_state.process; the
      * child does NOT inherit the parent's APC queues). */
@@ -3579,7 +3580,7 @@ _Static_assert(EXEC_AUXV_PAIRS * 16u + 24u == ARGV_FRAME_RESERVE,
  * block_header (garbage), then walks coalesce_free_blocks which can corrupt
  * the heap free-list and hang; heap_owns() picks the right one. On the PMM
  * branch the guard MUST be uninstalled BEFORE the frames go back: the install
- * cleared the identity-map PTE for that VA, so handing the frame to PMM
+ * cleared the direct-map PTE for that VA, so handing the frame to PMM
  * without restoring the PTE faults the next allocator that writes it
  * (discovered 2026-04-20 via Boot Tests: #PF write at CR2=guard_phys, RIP in
  * zero_page).
@@ -4535,41 +4536,8 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
              (uint64_t)p->OSBuildNumber,
              (uint64_t)p->NumberOfProcessors);
     }
-    /* ----: Register PEB/TEB in Ob namespace ----
-     * Insert as named objects under \KernelObjects\Process<PID>\ so
-     * user-mode tools can enumerate all processes via NtQueryDirectoryObject.
-     * This is an Impossible OS exclusive -- neither Windows nor Linux
-     * expose PEB/TEB as public named objects. */
-    {
-        void *ko_dir = (void *)0;
-        ObLookupObjectByName("\\KernelObjects", (void *)0, 0, &ko_dir);
-        if (ko_dir) {
-            /* Build "Process<PID>" directory name */
-            char pdir_name[16];
-            {
-                const char *pfx = "Process";
-                uint32_t n = 0;
-                while (*pfx) pdir_name[n++] = *pfx++;
-                if (pid >= 10) pdir_name[n++] = '0' + (char)(pid / 10);
-                pdir_name[n++] = '0' + (char)(pid % 10);
-                pdir_name[n] = '\0';
-            }
-
-            void *proc_dir = ob_ns_create_directory(ko_dir);
-            if (proc_dir) {
-                ObInsertObject(proc_dir, pdir_name, ko_dir);
-
-                /* Insert PEB and TEB as named objects.
-                 * These are raw pointers -- the OB body IS the PEB/TEB. */
-                if (tasks[pid].peb)
-                    ObInsertObject(tasks[pid].peb, "Peb", proc_dir);
-                if (new_teb)   /* local: publication happens in the window below */
-                    ObInsertObject((void *)new_teb, "Teb", proc_dir);
-            }
-            ObDereferenceObject(ko_dir);
-        }
-    }
-
+    /* Neither goes into the object namespace: they are user pages, and an
+     * object's header sits in the bytes before its body. */
     klog(LOG_DEBUG, "sched", "PID %u -> entry %p",
            (uint64_t)pid, entry);
 
@@ -5138,6 +5106,7 @@ void task_cleanup(uint32_t pid)
      * on this path too -- upholds "no KI_TRY chain head outlives its stack" for
      * thread 0. */
     tasks[pid].threads[0].kernel_exception_list = (struct ki_exception_registration *)0;
+    tasks[pid].threads[0].root_override = 0;
 
 #ifdef KERNEL_TESTS
     /* Emit any open-write capture evidence for EVERY thread of this task, and
@@ -5689,6 +5658,7 @@ int kthread_create(thread_entry_t entry, void *arg, uint32_t stack_size)
     t->threads[tid].impersonation_token = (void *)0;  /* no stale impersonation on slot reuse */
     fault_site_reset_thread(&t->threads[tid]);  /* no stale site marker on slot reuse */
     t->threads[tid].kernel_exception_list = (struct ki_exception_registration *)0;  /* no stale KI_TRY chain */
+    t->threads[tid].root_override = 0;
     t->threads[tid].pledge_pending = 0;
     t->threads[tid].kernel_rsp = 0;  /* kernel thread -- no rsp0 switching */
     t->threads[tid].kernel_stack_base = (uint8_t *)0;
@@ -5930,6 +5900,7 @@ int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
     t->threads[tid].impersonation_token = (void *)0;  /* no stale impersonation on slot reuse */
     fault_site_reset_thread(&t->threads[tid]);  /* no stale site marker on slot reuse */
     t->threads[tid].kernel_exception_list = (struct ki_exception_registration *)0;  /* no stale KI_TRY chain */
+    t->threads[tid].root_override = 0;
     t->threads[tid].pledge_pending = 0;
 
     /* Per-thread kernel stack ownership (for thread_free_stacks) */
@@ -6074,6 +6045,7 @@ static void thread_free_stacks(struct thread *thr)
      * cleanup handler (thread_exit/task_exit are noreturn), so without this the
      * dead TCB would retain a pointer into freed stack memory. */
     thr->kernel_exception_list = (struct ki_exception_registration *)0;
+    thr->root_override = 0;
 }
 
 static void thread_reap_kernel_slot(struct task *t, uint32_t thread_id)
@@ -6114,6 +6086,7 @@ static void thread_reap_kernel_slot(struct task *t, uint32_t thread_id)
      * pointing at its now-freed kernel stack for the next tenant of this slot. The
      * nodes are stack-local (no ownership to release), so a plain clear suffices. */
     thr->kernel_exception_list = (struct ki_exception_registration *)0;
+    thr->root_override = 0;
     /* Publish THREAD_FREE under the APC lock so a concurrent cross-thread
      * KeInsertQueueApc observes a consistent exiting/reaped state and rejects
      * (no APC enqueued onto a slot being reaped for reuse). */
@@ -6203,6 +6176,25 @@ int32_t thread_join(uint32_t thread_id)
 void thread_yield(void)
 {
     yield();  /* Same mechanism -- INT 0x81 */
+}
+
+/* The page table a thread runs on: the one it asked for while inside a
+ * firmware call, else its task's, else the kernel's. */
+static uintptr_t sched_thread_root(uint32_t t, uint32_t th)
+{
+    uintptr_t root = (uintptr_t)__atomic_load_n(&tasks[t].threads[th].root_override, __ATOMIC_RELAXED);
+
+    if (!root)
+        root = tasks[t].cr3;
+    return root ? root : vmm_get_kernel_cr3();
+}
+
+void sched_set_root_override(uint64_t root)
+{
+    struct thread *t = thread_current();
+
+    if (t)
+        __atomic_store_n(&t->root_override, root, __ATOMIC_RELAXED);
 }
 
 struct thread *thread_current(void)

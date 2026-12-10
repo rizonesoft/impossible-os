@@ -123,7 +123,7 @@ struct rtl8139_rx_header {
 
 static uint16_t io_base;              /* I/O port base from BAR0 */
 static uint8_t  mac_addr[6];          /* MAC address */
-static uint8_t *rx_buffer;            /* Rx ring buffer (physical addr) */
+static uint8_t *rx_buffer;            /* Rx ring buffer, in the direct map */
 static uint16_t rx_offset;            /* Current read offset in Rx buffer */
 static uint8_t *tx_buffers[TX_DESC_COUNT]; /* Tx buffers */
 static uint8_t  tx_cur;              /* Current Tx descriptor index */
@@ -269,7 +269,7 @@ static uint64_t rtl8139_irq_handler(struct interrupt_frame *frame)
 
 /* Rx ring pages: RX_BUF_SIZE exceeds kmalloc's 4 KiB limit and the NIC
  * DMAs into it through the 32-bit RBSTART, so it comes from the PMM as one
- * physically contiguous run (identity-mapped, virt == phys). */
+ * physically contiguous run. */
 #define RX_BUF_PAGES   ((RX_BUF_SIZE + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE)
 
 /* Undo a partial init: stop interrupts and DMA first, then free whatever was
@@ -289,7 +289,7 @@ static void rtl8139_release(void)
         }
     }
     if (rx_buffer) {
-        pmm_free_contiguous((uintptr_t)rx_buffer, RX_BUF_PAGES);
+        pmm_free_contiguous(mm_hhdm_to_phys(rx_buffer), RX_BUF_PAGES);
         rx_buffer = (uint8_t *)0;
     }
 }
@@ -362,7 +362,7 @@ int rtl8139_init(void)
             klog(LOG_ERROR, "net", "RTL8139: cannot allocate Rx ring");
             return BOOT_PROBE_FAILED;
         }
-        rx_buffer = (uint8_t *)rx_phys;
+        rx_buffer = (uint8_t *)mm_phys_to_hhdm(rx_phys);
         if ((uint64_t)rx_phys + RX_BUF_SIZE > 0x100000000ull) {
             klog(LOG_ERROR, "net",
                  "RTL8139: Rx ring at 0x%lx is above RBSTART's 32-bit reach",
@@ -389,9 +389,8 @@ int rtl8139_init(void)
     tx_cur = 0;
 
     /* 6. Write Rx buffer address to RBSTART
-     * NOTE: Uses identity-mapped physical address (kernel heap is
-     * identity-mapped in our simple memory setup) */
-    outl_nic(io_base + REG_RBSTART, (uint32_t)(uint64_t)rx_buffer);
+     * (below 4 GiB, checked above). */
+    outl_nic(io_base + REG_RBSTART, (uint32_t)mm_hhdm_to_phys(rx_buffer));
 
     /* 7. Set interrupt mask: ROK + TOK */
     outw_nic(io_base + REG_IMR, INT_ROK | INT_TOK | INT_RER |
@@ -468,7 +467,7 @@ int rtl8139_send(const void *data, uint32_t len)
 
     /* Write Tx buffer address to TSAD[desc] */
     outl_nic(io_base + REG_TSAD0 + desc * 4,
-             (uint32_t)(uint64_t)tx_buffers[desc]);
+             (uint32_t)mm_hhdm_to_phys(tx_buffers[desc]));
 
     /* Write packet size to TSD[desc] to start DMA.
      * Bit 13 (OWN) is clear → NIC owns the descriptor. */

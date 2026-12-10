@@ -364,6 +364,7 @@ Win11 provides `SetProcessMitigationPolicy` to control per-process security feat
 - [x] `uint64_t mitigation_flags` on `struct task` + `task_mitigation_apply`/`_get` accessors (`__atomic` ACQ_REL/ACQUIRE, monotonic); only `MIT_NO_CHILD_PROCESS (1<<3)` defined (`nt/mitigation_policy.h`)
 - [/] `NtSetInformationProcess(ProcessMitigationPolicy)` deferred, NOT_SUPPORTED. BLOCKED: `TODO-12` §29 and `03-memory-concurrency/TODO-01` §3.
   - `TODO-23` §13 shipped `try_copy_from_user`, so the crash half is gone. Its probe is still range-only, so a kernel address in the identity-mapped window reads back as policy bits, which `NtCreateProcess` then reveals as a one-bit oracle. Inferred from `ssdt.c:174-196`, not tested.
+  - Since 2026-12-10 the kernel heap and the low identity map no longer lie below the probe limit (`02-kernel-core/TODO-33 §5`). What remains there is the shared user image window, which `TODO-33 §6` makes per process: rejudge both handlers then.
 - [/] `NtQueryInformationProcess(ProcessMitigationPolicy)` deferred: copy_to_user to a range-only-probed buffer is a kernel-write primitive (kernel heap identity-mapped low); NOT_SUPPORTED -> XREF: `TODO-12 §29` + `TODO-02(mm) §4`
 - [x] Enforce `MIT_NO_CHILD_PROCESS` in `NtCreateProcess` (`STATUS_CHILD_PROCESS_BLOCKED` -> `ERROR_CHILD_PROCESS_BLOCKED` 367) + `task_fork` (fail -1); checked against creator before allocation
 - [x] Inherit `mitigation_flags` from parent at `task_fork` via a single acquire snapshot committed before `num_tasks++`; zero-init on `task_create`/`task_create_user`

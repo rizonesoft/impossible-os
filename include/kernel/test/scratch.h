@@ -14,8 +14,7 @@
  * test (the heap would otherwise be dominated by one allocation) and uses
  * whole physical frames instead, returned cleanly on free. The pointer
  * handed back for that route is a DIRECT-MAP (HHDM) address, never a raw
- * physical-as-pointer cast: the cast holds only while the kernel is
- * identity-mapped, which the identity-map teardown retires. Callers may
+ * physical-as-pointer cast: nothing maps physical memory at its own address. Callers may
  * treat it as ordinary kernel memory; nothing may pass it anywhere a
  * PHYSICAL address is required (DMA, MMIO, a page-table entry).
  *

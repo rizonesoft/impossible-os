@@ -11,6 +11,7 @@
 
 #ifdef KERNEL_TESTS
 
+#include "kernel/mm/vmm.h"
 #include "kernel/test/test.h"
 #include "kernel/test/klog_suppress.h"   /* silence "sched: uthread_create PID 0 has no PEB" klog */
 #include "kernel/ob/peb.h"
@@ -62,16 +63,18 @@ static void test_peb_offsets(void)
 
 /* ---- PEB OS version fields ---- */
 /* The PEB at 0x7FFDE000 is populated by peb_alloc_for_task() during
- * task_exec. At test time, cmd.exe has already been exec'd, so we can
- * read the PEB directly from the shared address space. */
+ * task_exec, in the kernel root. Before the first exec there is none. */
+static PEB *live_peb(void)
+{
+    return (vmm_query_pte_raw(0x7FFDE000ULL) & VMM_FLAG_PRESENT) ? (PEB *)0x7FFDE000ULL : (PEB *)0;
+}
 
 static void test_peb_os_version(void)
 {
-    PEB *peb = (PEB *)0x7FFDE000ULL;
+    PEB *peb = live_peb();
 
-    /* Check if PEB page is mapped (non-zero content) */
-    if (peb->OSMajorVersion == 0 && peb->OSBuildNumber == 0) {
-        /* PEB not yet populated -- skip gracefully */
+    if (!peb) {
+        TEST_SKIP("no process has been started yet");
         return;
     }
 
@@ -87,9 +90,10 @@ static void test_peb_os_version(void)
 
 static void test_peb_populated(void)
 {
-    PEB *peb = (PEB *)0x7FFDE000ULL;
+    PEB *peb = live_peb();
 
-    if (peb->OSMajorVersion == 0) {
+    if (!peb) {
+        TEST_SKIP("no process has been started yet");
         return;
     }
 
@@ -107,9 +111,10 @@ static void test_peb_populated(void)
 
 static void test_rtlpp_content(void)
 {
-    PEB *peb = (PEB *)0x7FFDE000ULL;
+    PEB *peb = live_peb();
 
-    if (peb->OSMajorVersion == 0 || !peb->ProcessParameters) {
+    if (!peb || !peb->ProcessParameters) {
+        TEST_SKIP("no process has been started yet");
         return;
     }
 

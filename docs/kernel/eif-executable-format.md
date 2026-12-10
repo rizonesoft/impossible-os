@@ -21,7 +21,7 @@ flowchart TD
     D -- yes --> E["Preflight LZ4 decompress into scratch"]
     D -- no --> F["Validation complete"]
     E --> F
-    F --> G["Copy segments into identity-mapped user range"]
+    F --> G["Copy segments into the user image window"]
     G --> H["Write import dispatch table at 0x8F0000"]
     H --> I["exec_register_module (generic task_exec path)"]
 ```
@@ -55,7 +55,7 @@ The EIF tests currently live inside [`test_exec.c`](../../src/kernel/test/test_e
 - Loader-owned module registration with the true load range is not built: registration today uses the generic `task_exec` path, which records the whole user ELF window rather than the actual segment span ([Module Registration for EIF](../../todo/02-kernel-core/TODO-20-eif-full-implementation.md#3-module-registration-for-eif)).
 - Optional imports have no callable stub: an unavailable optional import has no `STATUS_NOT_IMPLEMENTED` dispatch slot yet ([Optional Import Stubs](../../todo/02-kernel-core/TODO-20-eif-full-implementation.md#7-optional-import-stubs)).
 - ASLR for `load_base=0` binaries is not implemented; it needs process-private image frames before randomizing the base would carry any real entropy ([EIF ASLR](../../todo/02-kernel-core/TODO-20-eif-full-implementation.md#8-eif-aslr-load_base0-randomization)).
-- The import dispatch table at `0x8F0000` is only as private as the image window: a task that exec'd from an existing process has the window on its own frames, but a launcher-spawned task's window is still backed by shared identity-mapped frames ([Per-Process Dispatch Table Isolation](../../todo/02-kernel-core/TODO-20-eif-full-implementation.md#9-per-process-dispatch-table-isolation)).
+- The import dispatch table at `0x8F0000` is only as private as the image window: a task that exec'd from an existing process has the window on its own frames, but a launcher-spawned task's window is still backed by shared frames ([Per-Process Dispatch Table Isolation](../../todo/02-kernel-core/TODO-20-eif-full-implementation.md#9-per-process-dispatch-table-isolation)).
 - `EIF_FLAG_SIGNED` binaries are rejected outright: the signature block has no signer-key field to verify against yet ([EIF Signature-Block ABI](../../todo/02-kernel-core/TODO-20-eif-full-implementation.md#11-eif-signature-block-abi-signer-key-delivery)).
 - There is no resource section, so an EIF cannot carry an SVG app icon yet ([Resource Section with SVG Icons](../../todo/02-kernel-core/TODO-20-eif-full-implementation.md#12-resource-section-with-svg-icons)).
 

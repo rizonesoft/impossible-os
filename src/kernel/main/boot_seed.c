@@ -28,6 +28,7 @@
  * concerns by construction (APs are not started yet).
  * ============================================================================ */
 
+#include "kernel/mm/vmm.h"
 #include "kernel/types.h"
 #include "kernel/boot_info.h"
 #include "kernel/boot_init.h"
@@ -94,9 +95,8 @@ boot_seed_desc_class_t boot_seed_desc_classify(uint64_t caps_present,
      * corrupt the new owner -- retire untouched. */
     if ((flags & BOOT_PAYLOAD_FLAG_RESERVED) == 0u)
         return BOOT_SEED_DESC_NOT_RESERVED;
-    /* Identity-map bound: phys_start is dereferenced through the boot
-     * identity map, which covers the first 4 GiB only. An out-of-map
-     * payload cannot even be wiped. */
+    /* The loader places payloads below 4 GiB, and the direct map reads them
+     * there. A payload above that cannot even be wiped. */
     if (phys_start >= BOOT_INFO_EARLY_MAP_END ||
         length > BOOT_INFO_EARLY_MAP_END - phys_start)
         return BOOT_SEED_DESC_OUT_OF_MAP;
@@ -286,7 +286,7 @@ uint32_t boot_seed_consume(uint8_t *out, uint32_t cap)
         case BOOT_SEED_DESC_OUT_OF_MAP:
             klog(LOG_WARN, "entropy",
                  "seed payload #%u rejected: 0x%lx for %lu bytes is "
-                 "outside the boot identity map (retired untouched)",
+                 "above the 4 GiB payload limit (retired untouched)",
                  (uint64_t)idx, (uint64_t)d->phys_start,
                  (uint64_t)d->length);
             st = ENTROPY_SEED_BAD_ARGS;
@@ -299,10 +299,14 @@ uint32_t boot_seed_consume(uint8_t *out, uint32_t cap)
             st = ENTROPY_SEED_BAD_LENGTH;
             break;
         case BOOT_SEED_DESC_CONSUMABLE:
-            /* Identity-mapped low memory -- the same access contract
-             * every other payload consumer (boot.conf modules,
-             * warm-update state) relies on. */
-            payload = (uint8_t *)(uintptr_t)d->phys_start;
+            payload = vmm_ram_ptr(d->phys_start, d->length);
+            if (!payload) {
+                klog(LOG_WARN, "entropy",
+                     "seed payload #%u rejected: 0x%lx for %lu bytes is not mapped (retired untouched)",
+                     (uint64_t)idx, (uint64_t)d->phys_start, (uint64_t)d->length);
+                st = ENTROPY_SEED_BAD_ARGS;
+                break;
+            }
             parsed = 1;
             st = entropy_seed_parse(payload, d->length,
                                     (d->flags &

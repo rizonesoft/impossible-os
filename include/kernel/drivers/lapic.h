@@ -3,7 +3,7 @@
  *
  * Each CPU has its own Local APIC for receiving interrupts. On x86-64, the
  * LAPIC is accessed via MMIO at a physical address discovered from the ACPI
- * MADT (default 0xFEE00000, identity-mapped).
+ * MADT (default 0xFEE00000).
  *
  * The LAPIC replaces the legacy 8259 PIC for interrupt acknowledgement (EOI)
  * and adds support for inter-processor interrupts (IPI) needed by SMP.

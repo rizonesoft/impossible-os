@@ -27,9 +27,13 @@
 #include "kernel/mm/memmap_boot.h"
 #include "kernel/mm/kimage.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/mm/user_range.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/heap.h"
 #include "kernel/mm/boot_stack.h"
+#include "kernel/boot_info.h"
+#include "kernel/uefi_runtime.h"
+#include "kernel/sched/task.h"
 #include "kernel/rtl/unwind.h"
 #include "kernel/panic.h"
 #include "kernel/idt.h"
@@ -148,16 +152,12 @@ static void test_hh_dma_translator(void)
         return;
     }
     TEST_ASSERT_EQ(mm_virt_to_dma((const void *)(f + MM_HHDM_BASE)), (uint64_t)f, "direct-map VA -> its frame");
-    TEST_ASSERT_EQ(mm_virt_to_dma((const void *)f), (uint64_t)f, "identity VA -> itself");
-    TEST_ASSERT_EQ(mm_virt_to_dma_span((const void *)f, 4096u), (uint64_t)f, "a whole identity frame");
+    TEST_ASSERT_EQ(mm_virt_to_dma_span((const void *)(f + MM_HHDM_BASE), 4096u), (uint64_t)f, "a whole frame");
+    TEST_ASSERT_EQ(mm_virt_to_dma((const void *)f), MM_DMA_INVALID, "a bare physical address is not a kernel pointer");
     pmm_free_frame(f);
 
     /* Refusals. */
     TEST_ASSERT_EQ(mm_virt_to_dma((const void *)0), MM_DMA_INVALID, "NULL has no bus address");
-    TEST_ASSERT_EQ(mm_virt_to_dma((const void *)(uintptr_t)MM_USER_LOW_IDENTITY_END), MM_DMA_INVALID,
-                   "a VA past the identity map has no bus address");
-    TEST_ASSERT_EQ(mm_virt_to_dma_span((const void *)(uintptr_t)(MM_USER_LOW_IDENTITY_END - 8u), 16u),
-                   MM_DMA_INVALID, "a span running off the identity map is refused");
     TEST_ASSERT_EQ(mm_virt_to_dma_span((const void *)(__kernel_end - 8), 16u), MM_DMA_INVALID,
                    "a span running off the end of the image is refused");
     TEST_ASSERT_EQ(mm_virt_to_dma_span(s_hh_bss_buf, 0u), MM_DMA_INVALID, "an empty span is refused");
@@ -292,11 +292,106 @@ static void test_hh_boot_stack_runs_high(void)
         return;
     }
     TEST_ASSERT_EQ(hh_leaf(root, si->va), 0ULL, "the guard is not present at the running address");
-    /* The guard is the running address only (vmm_install_stack_guard): the
-     * frame's identity alias is never used as a stack, so install leaves it
-     * exactly as the boot map has it until section 5 retires that map. */
-    TEST_ASSERT((hh_leaf(root, si->base) & VMM_FLAG_PRESENT) != 0,
-                "the identity alias is left as the boot map has it");
+    TEST_ASSERT_EQ(hh_leaf(root, si->base), 0ULL, "and its frame has no identity alias");
+}
+
+/* Nothing in the low 4 GiB of the kernel root maps a frame at its own address,
+ * outside the 2 MiB window user images still load at: a physical address used
+ * as a pointer faults. The root itself still holds low mappings (shared user
+ * data, what a syscall test mapped), none of them at its frame's address. */
+static void test_hh_identity_map_gone(void)
+{
+    const uint64_t *pml4 = (const uint64_t *)mm_phys_to_hhdm(vmm_get_kernel_cr3());
+    const uint64_t *pdpt = (const uint64_t *)mm_phys_to_hhdm(pml4[0] & PTE_ADDR_MASK);
+    uint64_t huge = 0, same = 0, first = 0;
+
+    TEST_ASSERT_EQ(vmm_identity_live(), 0, "the identity map is retired");
+    for (uint32_t g = 0; g < 4u; g++) {
+        if (!(pdpt[g] & VMM_FLAG_PRESENT))
+            continue;
+        if (pdpt[g] & VMM_FLAG_HUGE) {
+            huge++;
+            continue;
+        }
+        const uint64_t *pd = (const uint64_t *)mm_phys_to_hhdm(pdpt[g] & PTE_ADDR_MASK);
+        for (uint32_t d = 0; d < 512u; d++) {
+            uint64_t va = ((uint64_t)g << 30) | ((uint64_t)d << 21);
+
+            if (!(pd[d] & VMM_FLAG_PRESENT) || va == USER_ELF_BASE)
+                continue;
+            if (pd[d] & VMM_FLAG_HUGE) {
+                huge++;
+                continue;
+            }
+            const uint64_t *pt = (const uint64_t *)mm_phys_to_hhdm(pd[d] & PTE_ADDR_MASK);
+            for (uint32_t p = 0; p < 512u; p++) {
+                if ((pt[p] & VMM_FLAG_PRESENT) && (pt[p] & PTE_ADDR_MASK) == va + ((uint64_t)p << 12)) {
+                    if (!same)
+                        first = va + ((uint64_t)p << 12);
+                    same++;
+                }
+            }
+        }
+    }
+    TEST_ASSERT_EQ(huge, 0ULL, "no huge page is left in the low 4 GiB");
+    TEST_ASSERT_EQ(same, 0ULL, "no page is mapped at its own physical address");
+    TEST_ASSERT_EQ(first, 0ULL, "and here is the first one if there is");
+    TEST_ASSERT_EQ(hh_leaf(vmm_get_kernel_cr3(), 0), 0ULL, "page 0 is not mapped: NULL faults");
+    TEST_ASSERT(vmm_ram_ptr(0, 4096) == (void *)0, "physical 0 has no pointer");
+    TEST_ASSERT(vmm_ram_ptr(0xFEE00000u, 4096) == (void *)0, "device memory is not RAM");
+}
+
+static volatile uint32_t s_hh_other_ran;
+static volatile uint32_t s_hh_other_stop;
+static uint64_t s_hh_other_cr3;
+
+static void hh_other_thread(void *arg)
+{
+    (void)arg;
+    s_hh_other_cr3 = hh_read_cr3();
+    __atomic_fetch_add(&s_hh_other_ran, 1u, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&s_hh_other_stop, __ATOMIC_ACQUIRE))
+        thread_yield();
+}
+
+/* A thread switched out in the middle of a firmware call comes back on the
+ * firmware root, the thread that ran meanwhile never sees that root, and the
+ * caller's own root is back once the call ends. */
+static void test_hh_firmware_root_survives_a_switch(void)
+{
+    uint64_t seen[3] = { 0, 0, 0 };
+    uint64_t root = uefi_runtime_root(), home = hh_read_cr3();
+    int tid;
+
+    if (!root) {
+        TEST_SKIP("no runtime services on this boot");
+        return;
+    }
+    s_hh_other_ran = 0;
+    s_hh_other_stop = 0;
+    s_hh_other_cr3 = 0;
+    tid = thread_create(hh_other_thread, (void *)0, 0);
+    if (tid < 0) {
+        TEST_SKIP("no thread slot free");
+        return;
+    }
+    TEST_ASSERT_EQ(uefi_runtime_test_switch(seen), 0, "the call runs");
+    TEST_ASSERT(__atomic_load_n(&s_hh_other_ran, __ATOMIC_ACQUIRE) != 0, "another thread ran meanwhile");
+    __atomic_store_n(&s_hh_other_stop, 1u, __ATOMIC_RELEASE);
+    thread_join((uint32_t)tid);
+    TEST_ASSERT_EQ(seen[0], root, "the call starts on the firmware root");
+    TEST_ASSERT_EQ(seen[1], root, "and is still on it after the switch");
+    TEST_ASSERT_EQ(seen[2], home, "the caller's root is back after the call");
+    TEST_ASSERT(s_hh_other_cr3 != root, "the other thread did not run on the firmware root");
+
+    /* Firmware's pages are its own: in that root at their own addresses, in
+     * the kernel's nowhere below 4 GiB. */
+    for (uint32_t i = 0; i < g_boot_info.rt_mmap_count; i++) {
+        uint64_t pa = g_boot_info.rt_mmap[i].phys_addr;
+
+        TEST_ASSERT_EQ(hh_leaf(root, pa) & PTE_ADDR_MASK, pa, "a runtime region is at its own address there");
+        TEST_ASSERT_EQ(hh_leaf(vmm_get_kernel_cr3(), pa), 0ULL, "and is not in the kernel root");
+    }
 }
 
 /* Walks an RBP frame chain inside [lo, hi): each frame is 8-aligned, holds
@@ -555,6 +650,9 @@ void test_register_highhalf(void)
                             TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: stack walkers use the boot stack run", test_hh_walkers_use_boot_stack_run,
                             TEST_CAT_MM);
+    test_suite_register_cat("HigherHalf: identity map gone", test_hh_identity_map_gone, TEST_CAT_MM);
+    test_suite_register_cat("HigherHalf: firmware root survives a switch",
+                            test_hh_firmware_root_survives_a_switch, TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: stack guard refusals", test_hh_stack_guard_refusals, TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: proof virtio-blk", test_hh_proof_virtio_blk, TEST_CAT_MM);
     test_suite_register_cat("HigherHalf: proof USB mass storage", test_hh_proof_usb_msc, TEST_CAT_MM);

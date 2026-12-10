@@ -14,6 +14,7 @@
  * ============================================================================ */
 
 #include "kernel/tpm.h"
+#include "kernel/mm/vmm.h"
 #include "kernel/tpm_transport.h"
 #include "kernel/tpm_pcr_alloc.h"   /* tpm_pcr_baseline_pcrs (canonical measured set) */
 #include "kernel/tpm_baseline.h"    /* TPM_BASELINE_MAX_PCRS (report-size invariant) */
@@ -290,7 +291,7 @@ boot_result_t tpm_init(void)
         return BOOT_DEGRADED;
     }
 
-    const uint8_t *log = (const uint8_t *)g_boot_info.tpm_event_log;
+    const uint8_t *log = tpm_event_log_bytes();
     uint32_t log_size = g_boot_info.tpm_event_log_size;
 
     if (!log || log_size < sizeof(struct tcg_pcr_event)) {
@@ -420,11 +421,25 @@ static int cel_append(struct vfs_node *f, char *acc, uint32_t cap, uint32_t *ale
     return 0;
 }
 
+/* The event log the loader handed over, or NULL. Firmware may leave it in
+ * memory the direct map does not hold, so there is a mapping to fall back on. */
+const uint8_t *tpm_event_log_bytes(void)
+{
+    uint64_t phys = g_boot_info.tpm_event_log;
+    uint32_t bytes = g_boot_info.tpm_event_log_size;
+    const void *log;
+
+    if (!phys || !bytes)
+        return (const uint8_t *)0;
+    log = vmm_ram_ptr(phys, bytes);
+    return (const uint8_t *)(log ? log : vmm_phys_view_ro(phys, bytes));
+}
+
 void tpm_evlog_export_cel(void)
 {
     if (s_evlog_status != TPM_EVLOG_OK || s_event_count == 0u)
         return;
-    const uint8_t *log = (const uint8_t *)g_boot_info.tpm_event_log;
+    const uint8_t *log = tpm_event_log_bytes();
     uint32_t log_size = g_boot_info.tpm_event_log_size;
     if (!log)
         return;

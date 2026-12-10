@@ -82,7 +82,7 @@ uint64_t eif_load(const uint8_t *data, uint64_t size)
     if (compressed && max_decomp > 0) {
         uint64_t pages = (max_decomp + 4095) / 4096;
         uint32_t cap = (uint32_t)(pages * 4096);
-        uint8_t *scratch = (uint8_t *)(uintptr_t)pmm_alloc_contiguous(pages);
+        uint8_t *scratch = (uint8_t *)pmm_alloc_run(pages);
         int bad = 0;
         uint64_t p;
         if (!scratch) {
@@ -103,7 +103,7 @@ uint64_t eif_load(const uint8_t *data, uint64_t size)
             }
         }
         for (p = 0; p < pages; p++)
-            pmm_free_frame((uintptr_t)scratch + p * 4096);
+            pmm_free_frame(mm_hhdm_to_phys(scratch) + p * 4096);
         if (bad)
             return 0;
     }

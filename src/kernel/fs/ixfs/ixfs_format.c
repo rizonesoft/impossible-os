@@ -26,7 +26,7 @@ static int ixfs_volumes_ensure(void)
         return 0;
     bytes  = (uint64_t)IXFS_MAX_VOLUMES * sizeof(struct ixfs_volume);
     frames = (bytes + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-    p = (struct ixfs_volume *)(uintptr_t)pmm_alloc_contiguous(frames);
+    p = (struct ixfs_volume *)pmm_alloc_run(frames);
     if (!p) {
         klog(LOG_ERROR, "ixfs", "IXFS: volume table allocation failed");
         return -1;

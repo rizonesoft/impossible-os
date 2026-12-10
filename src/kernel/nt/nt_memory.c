@@ -14,6 +14,9 @@
 #include "kernel/mm/pmm.h"
 #include "kernel/sched/task.h"
 #include "kernel/klog.h"
+#include "kernel/pe.h"              /* PE_RESERVED_NTVM_START/END */
+#include "kernel/sched/mutex.h"
+#include "libc/string.h"
 
 /* ---- Helper: convert PAGE_* protection to VMM flags --------------------- */
 static uint64_t page_protect_to_vmm(uint32_t protect)
@@ -94,6 +97,63 @@ vmm_to_page_protect(uint64_t flags)
     return PAGE_READONLY;
 }
 
+/* ---- Helper: allocate where the kernel chooses ---------------------------
+ * The range [PE_RESERVED_NTVM_START, PE_RESERVED_NTVM_END) belongs to this
+ * function alone. A page of it is taken exactly when its kernel-root PTE is
+ * non-zero, so NtFreeVirtualMemory gives it back by unmapping it. The search
+ * starts after the last allocation and wraps once. */
+static mutex_t s_nt_vm_lock = MUTEX_INIT("nt_vm");
+static uintptr_t s_nt_vm_next = PE_RESERVED_NTVM_START;   /* under s_nt_vm_lock */
+
+static uintptr_t nt_vm_find_run(uintptr_t from, uintptr_t end, uint64_t pages)
+{
+    uint64_t run = 0;
+
+    for (uintptr_t va = from; va < end; va += VMM_PAGE_SIZE) {
+        run = vmm_query_pte_raw(va) == 0 ? run + 1u : 0u;
+        if (run == pages)
+            return va - (uintptr_t)(pages - 1u) * VMM_PAGE_SIZE;
+    }
+    return 0;
+}
+
+static NTSTATUS nt_vm_alloc_anywhere(uint64_t pages, uint64_t vmm_flags, uintptr_t *out)
+{
+    uintptr_t base;
+    uint64_t i;
+
+    if (pages > (PE_RESERVED_NTVM_END - PE_RESERVED_NTVM_START) / VMM_PAGE_SIZE)
+        return STATUS_NO_MEMORY;
+
+    mutex_lock(&s_nt_vm_lock);
+    base = nt_vm_find_run(s_nt_vm_next, PE_RESERVED_NTVM_END, pages);
+    if (!base)
+        base = nt_vm_find_run(PE_RESERVED_NTVM_START, PE_RESERVED_NTVM_END, pages);
+    for (i = 0; base && i < pages; i++) {
+        uintptr_t addr = base + (uintptr_t)i * VMM_PAGE_SIZE;
+        uintptr_t phys = pmm_alloc_frame();
+
+        if (phys)
+            memset(mm_phys_to_hhdm(phys), 0, VMM_PAGE_SIZE);
+        if (!phys || vmm_map_page(addr, phys, vmm_flags) != 0) {
+            if (phys)
+                pmm_free_frame(phys);
+            while (i-- > 0)
+                vmm_unmap_page(base + (uintptr_t)i * VMM_PAGE_SIZE, 1);
+            base = 0;
+            break;
+        }
+        vmm_sync_kernel_slot(addr);
+    }
+    if (base)
+        s_nt_vm_next = base + (uintptr_t)pages * VMM_PAGE_SIZE;
+    mutex_unlock(&s_nt_vm_lock);
+    if (!base)
+        return STATUS_NO_MEMORY;
+    *out = base;
+    return STATUS_SUCCESS;
+}
+
 /* ---- NtAllocateVirtualMemory (0x0050) -----------------------------------
  * a1 = HANDLE ProcessHandle, a2 = uintptr_t* BaseAddress (in/out),
  * a3 = uint64_t ZeroBits (ignored), a4 = uint64_t* RegionSize (in/out),
@@ -123,16 +183,18 @@ static NTSTATUS NtAllocateVirtualMemory_handler(uint64_t a1, uint64_t a2,
         return rc;
     base = *base_ptr;
 
-    /* If no base address specified, allocate contiguous physical pages */
-    if (base == 0) {
-        uintptr_t phys = pmm_alloc_contiguous((uint64_t)pages);
-        if (phys == 0)
-            return STATUS_NO_MEMORY;
-        /* Identity-mapped: virt == phys */
-        base = phys;
-    }
-
     vmm_flags = page_protect_to_vmm(protect);
+
+    /* No base address: choose one, and back it at once (a reservation is
+     * committed too, so its range is taken). */
+    if (base == 0) {
+        rc = nt_vm_alloc_anywhere(pages, vmm_flags, &base);
+        if (!NT_SUCCESS(rc))
+            return rc;
+        *base_ptr = base;
+        *size_ptr = size;
+        return STATUS_SUCCESS;
+    }
 
     if (alloc_type & MEM_COMMIT) {
         /* Map pages with requested protection.  NOTE: partial-alloc
@@ -148,18 +210,14 @@ static NTSTATUS NtAllocateVirtualMemory_handler(uint64_t a1, uint64_t a2,
                 phys = pmm_alloc_frame();
                 if (phys == 0)
                     return STATUS_NO_MEMORY;
-                vmm_map_page(addr, phys, vmm_flags);
+                memset(mm_phys_to_hhdm(phys), 0, VMM_PAGE_SIZE);
+                if (vmm_map_page(addr, phys, vmm_flags) != 0) {
+                    pmm_free_frame(phys);
+                    return STATUS_NO_MEMORY;
+                }
+                vmm_sync_kernel_slot(addr);
             }
         }
-    }
-
-    /* Zero the allocated memory */
-    {
-        uint8_t *p = (uint8_t *)base;
-        uint64_t total = pages * VMM_PAGE_SIZE;
-        uint64_t j;
-        for (j = 0; j < total; j++)
-            p[j] = 0;
     }
 
     *base_ptr = base;

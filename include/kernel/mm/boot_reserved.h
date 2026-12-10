@@ -166,8 +166,8 @@ uint32_t boot_reserved_tracked_class(uint64_t phys_start, uint64_t length,
  *
  * THE PROMISE of a 1: every byte of the range is described by the boot memory
  * map as memory the kernel may read (boot_reserved_range_backing() ==
- * BOOT_RANGE_BACKED) and lies inside the 4 GiB identity map, so it is safe to
- * dereference, and no allocator will hand it out. It does NOT promise the
+ * BOOT_RANGE_BACKED) and lies below 4 GiB, so it is safe to read
+ * through the direct map, and no allocator will hand it out. It does NOT promise the
  * range is inside pmm_get_total_frames(): a frame above that ceiling is
  * outside the bitmap, so no pmm_alloc_* path can return it either; only its
  * table entry marks nothing. */
@@ -198,7 +198,7 @@ void boot_reserved_digest_hex(const void *data, uint64_t len,
  * as it was received
  * ("boot_reserved: UKI .initrd received sha256=..."), so the bytes the kernel
  * holds can be compared with the signed section they were copied from. Reads
- * the copies through the boot identity map: pmm_init only, right after
+ * the copies through the direct map: pmm_init only, right after
  * boot_reserved_apply(), never from a test fixture. */
 void boot_reserved_log_uki_digests(void);
 

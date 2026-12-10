@@ -418,7 +418,7 @@ int ntfs_index_insert(struct ntfs_volume *vol,
                 if (txn) ntfs_txn_abort(txn); if (txn) ntfs_txn_free(txn);
                 return NTFS_ERR_IO;
             }
-            indx_buf = (uint8_t *)(uintptr_t)indx_phys;
+            indx_buf = (uint8_t *)mm_phys_to_hhdm(indx_phys);
 
             for (d = 0; d < NTFS_MAX_DEPTH && child_vcn != VCN_NONE; d++) {
                 struct ntfs_index_node_header nh;
@@ -468,7 +468,7 @@ int ntfs_index_insert(struct ntfs_volume *vol,
             uint32_t indx_pages = (indx_size + 4095) / 4096;
             indx_phys = pmm_alloc_contiguous(indx_pages);
             if (indx_phys)
-                indx_buf = (uint8_t *)(uintptr_t)indx_phys;
+                indx_buf = (uint8_t *)mm_phys_to_hhdm(indx_phys);
         }
 
         /* Start from deepest level, work upward */
@@ -877,7 +877,7 @@ int ntfs_index_insert(struct ntfs_volume *vol,
                 /* Right node: entries [median_off + med_len, data_end) + LAST sentinel */
                 uintptr_t right_phys = pmm_alloc_contiguous((indx_size + 4095) / 4096);
                 if (right_phys) {
-                    uint8_t *rbuf = (uint8_t *)(uintptr_t)right_phys;
+                    uint8_t *rbuf = (uint8_t *)mm_phys_to_hhdm(right_phys);
                     ntfs_build_indx_buf(rbuf, indx_size, vol->bytes_per_sector, right_vcn);
 
                     uint8_t *r_nh  = rbuf + INDX_NODE_HDR_OFF;

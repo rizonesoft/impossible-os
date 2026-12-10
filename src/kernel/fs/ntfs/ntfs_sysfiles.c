@@ -49,7 +49,7 @@ static int read_volume_info(struct ntfs_volume *vol)
     rec_phys = pmm_alloc_contiguous(1);
     if (!rec_phys)
         return NTFS_ERR_IO;
-    rec_buf = (uint8_t *)(uintptr_t)rec_phys;
+    rec_buf = (uint8_t *)mm_phys_to_hhdm(rec_phys);
 
     rc = ntfs_read_mft_record(vol, NTFS_INODE_VOLUME, rec_buf, &hdr);
     if (rc != NTFS_OK) {
@@ -226,7 +226,7 @@ static int read_upcase_table(struct ntfs_volume *vol)
     rec_phys = pmm_alloc_contiguous(1);
     if (!rec_phys)
         return NTFS_ERR_IO;
-    rec_buf = (uint8_t *)(uintptr_t)rec_phys;
+    rec_buf = (uint8_t *)mm_phys_to_hhdm(rec_phys);
 
     rc = ntfs_read_mft_record(vol, NTFS_INODE_UPCASE, rec_buf, &hdr);
     if (rc != NTFS_OK) {
@@ -261,9 +261,9 @@ static int read_upcase_table(struct ntfs_volume *vol)
                 pmm_free_frame(rec_phys);
                 return NTFS_ERR_IO;
             }
-            ntfs_memcpy((uint8_t *)(uintptr_t)table_phys,
+            ntfs_memcpy((uint8_t *)mm_phys_to_hhdm(table_phys),
                         attr + ah.content_offset, NTFS_UPCASE_TABLE_SIZE);
-            vol->upcase_table = (uint16_t *)(uintptr_t)table_phys;
+            vol->upcase_table = (uint16_t *)mm_phys_to_hhdm(table_phys);
         }
     } else {
         /* Non-resident $UpCase -- typical case (128 KB on disk) */
@@ -292,7 +292,7 @@ static int read_upcase_table(struct ntfs_volume *vol)
         /* Read from data runs */
         bytes = ntfs_read_data(vol, runs, run_count, nrhdr.real_size,
                                 0, NTFS_UPCASE_TABLE_SIZE,
-                                (uint8_t *)(uintptr_t)table_phys);
+                                (uint8_t *)mm_phys_to_hhdm(table_phys));
         if (bytes != NTFS_UPCASE_TABLE_SIZE) {
             pmm_free_frame(table_phys);
             pmm_free_frame(rec_phys);
@@ -301,7 +301,7 @@ static int read_upcase_table(struct ntfs_volume *vol)
             return NTFS_ERR_IO;
         }
 
-        vol->upcase_table = (uint16_t *)(uintptr_t)table_phys;
+        vol->upcase_table = (uint16_t *)mm_phys_to_hhdm(table_phys);
     }
 
     pmm_free_frame(rec_phys);
@@ -341,8 +341,8 @@ static int read_mftmirr_check(struct ntfs_volume *vol)
         if (mirr_phys) pmm_free_frame(mirr_phys);
         return NTFS_ERR_IO;
     }
-    rec_buf = (uint8_t *)(uintptr_t)rec_phys;
-    mirr_buf = (uint8_t *)(uintptr_t)mirr_phys;
+    rec_buf = (uint8_t *)mm_phys_to_hhdm(rec_phys);
+    mirr_buf = (uint8_t *)mm_phys_to_hhdm(mirr_phys);
 
     /* Read $MFTMirr's MFT record to get its data runs */
     rc = ntfs_read_mft_record(vol, NTFS_INODE_MFTMIRR, rec_buf, &hdr);

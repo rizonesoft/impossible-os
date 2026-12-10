@@ -138,7 +138,7 @@ tpm_replay_status_t tpm_replay_pcr_from(const uint8_t *log, uint32_t log_size,
 tpm_replay_status_t tpm_replay_pcr(uint16_t alg, uint32_t pcr_index,
                                    uint8_t *out, uint32_t out_cap)
 {
-    const uint8_t *log  = (const uint8_t *)g_boot_info.tpm_event_log;
+    const uint8_t *log  = tpm_event_log_bytes();
     uint32_t log_size   = g_boot_info.tpm_event_log_size;
     uint32_t n          = tpm_event_count();
     const struct tpm_event *base = (n > 0u) ? tpm_event_get(0) : 0;

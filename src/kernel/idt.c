@@ -354,7 +354,7 @@ void idt_nmi_exit(void)
  * #PF: crossing the guard faults at an RSP that can no longer accept an
  * exception frame, so #PF delivery escalates to #DF, which the generic abort
  * path reports as "Double Fault" and nothing else. The guard label registered
- * by vmm_install_guard_page is consulted only in the #PF handler, so without
+ * by vmm_install_stack_guard is consulted only in the #PF handler, so without
  * this the one diagnosis the operator gets names no stack.
  *
  * CR2 IS THE KEY; THE SAVED RSP CORROBORATES IT. #DF is an abort and its saved
@@ -602,7 +602,7 @@ uint64_t isr_handler(struct interrupt_frame *frame)
          * accept an exception frame, so #PF delivery escalates to #DF, which
          * this vector range reports. Without the attribution below the operator
          * sees "Double Fault" and nothing about which stack ran out -- the
-         * guard label registered by vmm_install_guard_page is consulted only in
+         * guard label registered by vmm_install_stack_guard is consulted only in
          * the #PF handler. int_no in the trap dump still identifies the vector.
          *
          * KEY ON CR2, NOT THE SAVED RSP. #DF is an abort: the saved program

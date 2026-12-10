@@ -184,7 +184,7 @@ static int ntfs_vfs_read(struct vfs_node *node, uint32_t offset,
     rec_phys = pmm_alloc_contiguous(1);
     if (!rec_phys)
         return -1;
-    rec_buf = (uint8_t *)(uintptr_t)rec_phys;
+    rec_buf = (uint8_t *)mm_phys_to_hhdm(rec_phys);
 
     /* Read MFT record */
     rc = ntfs_read_mft_record(nd->vol, nd->inode, rec_buf, &hdr);
@@ -286,7 +286,7 @@ static struct vfs_node *ntfs_vfs_finddir(struct vfs_node *node,
     {
         uintptr_t rec_phys = pmm_alloc_contiguous(1);
         if (rec_phys) {
-            uint8_t *rec_buf = (uint8_t *)(uintptr_t)rec_phys;
+            uint8_t *rec_buf = (uint8_t *)mm_phys_to_hhdm(rec_phys);
             struct ntfs_mft_header hdr;
 
             if (ntfs_read_mft_record(parent_nd->vol, child_inode,
@@ -370,7 +370,7 @@ static int ntfs_vfs_stat(struct vfs_node *node, struct vfs_stat *st)
     if (nd && nd->vol) {
         uintptr_t rec_phys = pmm_alloc_contiguous(1);
         if (rec_phys) {
-            uint8_t *rec_buf = (uint8_t *)(uintptr_t)rec_phys;
+            uint8_t *rec_buf = (uint8_t *)mm_phys_to_hhdm(rec_phys);
             struct ntfs_mft_header hdr;
 
             if (ntfs_read_mft_record(nd->vol, nd->inode,

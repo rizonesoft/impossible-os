@@ -80,7 +80,7 @@ static void *fsck_alloc(uint32_t bytes, uint32_t *out_pages)
     } else {
         uint32_t pages = (bytes + 4095u) / 4096u;
         *out_pages = pages;
-        p = (void *)(uintptr_t)pmm_alloc_contiguous(pages);
+        p = (void *)pmm_alloc_run(pages);
     }
     if (p) {
         uint32_t n = (*out_pages) ? (*out_pages * 4096u) : bytes;
@@ -98,7 +98,7 @@ static void fsck_free(void *p, uint32_t pages)
         return;
     }
     {
-        uintptr_t base = (uintptr_t)p;
+        uintptr_t base = mm_hhdm_to_phys(p);
         uint32_t pg;
         for (pg = 0; pg < pages; pg++)
             pmm_free_frame(base + (uintptr_t)pg * 4096u);

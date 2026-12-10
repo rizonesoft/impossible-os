@@ -444,7 +444,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                                               | none       |    10 |
+| [/]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                                               | none       |    16 |
 | [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |     9 |
 | [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile                                    | none       |    15 |
 | [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                                         | none       |     3 |
@@ -1081,7 +1081,7 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [x]  | `D02 T09 §3`  | AVX-512 Opt-In + Future Silicon Detection                                                         | none       |     7 |
 | [x]  | `D02 T09 §4`  | MSR Management Infrastructure                                                                     | none       |     6 |
 | [x]  | `D02 T09 §5`  | UMIP + PKU Protection Keys                                                                        | none       |    10 |
-| [x]  | `D02 T09 §6`  | 1 GiB Huge Pages + Write-Combining PAT                                                            | none       |     8 |
+| [x]  | `D02 T09 §6`  | 1 GiB Huge Pages + Write-Combining PAT                                                            | none       |     9 |
 | [/]  | `D02 T09 §7`  | FRED Unified Event Delivery                                                                       | bare-metal |    11 |
 | [/]  | `D02 T09 §8`  | LKGS Fast GS-Base Swap                                                                            | bare-metal |     7 |
 | [x]  | `D02 T09 §9`  | CPU Topology: Zen Chiplets + Intel Hybrid                                                         | none       |     7 |
@@ -1150,7 +1150,7 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [/]  | `D02 T11 §21` | Format-Specific User Startup Frame (ELF / PE / EIF) + Env Unification                             | none       |     3 |
 | [ ]  | `D02 T11 §22` | PEB Ldr Module Identity (DllBase / SizeOfImage / Name)                                            | none       |     3 |
 | [/]  | `D02 T11 §23` | Per-thread TLS Value Storage (Static + Expansion)                                                 | none       |     3 |
-| [ ]  | `D02 T11 §24` | PEB/TEB Ob-Namespace Exposure: Safe Wrapper Objects + Lifecycle                                   | none       |     6 |
+| [ ]  | `D02 T11 §24` | PEB/TEB Ob-Namespace Exposure: Safe Wrapper Objects + Lifecycle                                   | none       |     7 |
 | [ ]  | `D02 T11 §25` | TLS Expansion Mapping Safety and Alloc Race                                                       | none       |     3 |
 | [ ]  | `D02 T11 §26` | auxv Hardening: Classified AT_RANDOM + Validated AT_PHDR                                          | none       |     3 |
 | [ ]  | `D02 T11 §27` | uthread_create Robustness: Guard-page Cleanup + tid Reservation + Stack-size Validation           | none       |     5 |

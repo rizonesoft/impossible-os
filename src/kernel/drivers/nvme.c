@@ -155,7 +155,7 @@ static void nvme_identify(struct nvme_controller *nc, uint32_t timeout_ms)
         POST16(POST16_NVME_ADMIN_OK);
         return;
     }
-    data = (uint8_t *)data_phys;
+    data = (uint8_t *)mm_phys_to_hhdm(data_phys);
 
     /* ---- Identify Controller (CNS=1) ---- */
     nvme_memset(&cmd, 0, sizeof(cmd));
@@ -280,10 +280,10 @@ static int nvme_create_io_queues(struct nvme_controller *nc, uint32_t timeout_ms
         POST16(POST16_NVME_IO_OK);
         return -1;
     }
-    nc->io_sq = (volatile struct nvme_sqe *)nc->io_sq_phys;
-    nc->io_cq = (volatile struct nvme_cqe *)nc->io_cq_phys;
-    nvme_memset((void *)nc->io_sq_phys, 0, 4096);
-    nvme_memset((void *)nc->io_cq_phys, 0, 4096);
+    nc->io_sq = (volatile struct nvme_sqe *)mm_phys_to_hhdm(nc->io_sq_phys);
+    nc->io_cq = (volatile struct nvme_cqe *)mm_phys_to_hhdm(nc->io_cq_phys);
+    nvme_memset((void *)mm_phys_to_hhdm(nc->io_sq_phys), 0, 4096);
+    nvme_memset((void *)mm_phys_to_hhdm(nc->io_cq_phys), 0, 4096);
     nc->io_sq_tail  = 0;
     nc->io_cq_head  = 0;
     nc->io_cq_phase = 1;
@@ -328,7 +328,7 @@ static int nvme_create_io_queues(struct nvme_controller *nc, uint32_t timeout_ms
             klog(LOG_WARN, "nvme", "sector 0 read skipped (no buffer) -- unverified");
         if (test_phys) {
             struct nvme_sqe rd;
-            uint8_t *test_buf = (uint8_t *)test_phys;
+            uint8_t *test_buf = (uint8_t *)mm_phys_to_hhdm(test_phys);
             nvme_memset(test_buf, 0, 512);
 
             nvme_memset(&rd, 0, sizeof(rd));
@@ -620,10 +620,10 @@ static int nvme_init_controller(uint8_t bus, uint8_t dev, uint8_t func)
         klog(LOG_ERROR, "nvme", "failed to allocate admin queues");
         return -1;
     }
-    nc->admin_sq = (volatile struct nvme_sqe *)nc->admin_sq_phys;
-    nc->admin_cq = (volatile struct nvme_cqe *)nc->admin_cq_phys;
-    nvme_memset((void *)nc->admin_sq_phys, 0, 4096);
-    nvme_memset((void *)nc->admin_cq_phys, 0, 4096);
+    nc->admin_sq = (volatile struct nvme_sqe *)mm_phys_to_hhdm(nc->admin_sq_phys);
+    nc->admin_cq = (volatile struct nvme_cqe *)mm_phys_to_hhdm(nc->admin_cq_phys);
+    nvme_memset((void *)mm_phys_to_hhdm(nc->admin_sq_phys), 0, 4096);
+    nvme_memset((void *)mm_phys_to_hhdm(nc->admin_cq_phys), 0, 4096);
     nc->admin_sq_tail  = 0;
     nc->admin_cq_head  = 0;
     nc->admin_cq_phase = 1;
@@ -824,7 +824,7 @@ int nvme_read_sectors(int ctrl_idx, uint64_t lba, uint32_t count, void *buf)
     dma_phys = pmm_alloc_contiguous(1);
     if (!dma_phys)
         return -1;
-    dma_buf = (uint8_t *)dma_phys;
+    dma_buf = (uint8_t *)mm_phys_to_hhdm(dma_phys);
 
     sectors_done = 0;
     while (sectors_done < count) {
@@ -892,7 +892,7 @@ int nvme_write_sectors(int ctrl_idx, uint64_t lba, uint32_t count,
     dma_phys = pmm_alloc_contiguous(1);
     if (!dma_phys)
         return -1;
-    dma_buf = (uint8_t *)dma_phys;
+    dma_buf = (uint8_t *)mm_phys_to_hhdm(dma_phys);
 
     sectors_done = 0;
     while (sectors_done < count) {

@@ -28,6 +28,7 @@
  * ============================================================================ */
 
 #include "kernel/drivers/virtio/blk_internal.h"
+#include "kernel/mm/pmm.h"
 
 /* ---- Zone configuration ---- */
 struct zone_config {
@@ -233,7 +234,7 @@ static int virtio_blk_zone_report_held(uint16_t qi, uint64_t start_sector,
         return -1;
     }
 
-    uint8_t *report_buf = (uint8_t *)report_phys;
+    uint8_t *report_buf = (uint8_t *)mm_phys_to_hhdm(report_phys);
     {
         uint32_t bi;
         for (bi = 0; bi < report_size; bi++)

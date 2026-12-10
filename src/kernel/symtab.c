@@ -74,7 +74,7 @@ void symtab_init(void)
     /* Allocate memory for entries using PMM (may be large) */
     data_size = hdr.count * sizeof(symtab_entry_t);
     pages = (data_size + 4095) / 4096;
-    g_entries = (symtab_entry_t *)pmm_alloc_contiguous(pages);
+    g_entries = (symtab_entry_t *)pmm_alloc_run(pages);
     if (!g_entries) {
         klog(LOG_ERROR, "SYMTAB", "Failed to allocate %u pages for %u symbols",
                   pages, hdr.count);
@@ -91,7 +91,7 @@ void symtab_init(void)
              (uint64_t)data_size);
         /* Free PMM pages */
         for (uint32_t i = 0; i < pages; i++) {
-            pmm_free_frame((uintptr_t)g_entries + i * 4096);
+            pmm_free_frame(mm_hhdm_to_phys(g_entries) + i * 4096);
         }
         g_entries = NULL;
         return;

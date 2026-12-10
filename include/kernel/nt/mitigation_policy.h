@@ -5,9 +5,9 @@
  * The ring-3 NtSet/NtQueryInformationProcess(ProcessMitigationPolicy) handlers
  * are currently DEFERRED (both return STATUS_NOT_SUPPORTED, copying nothing).
  * copy_from_user/copy_to_user now recover a fault, but the probe is still
- * range-only and the kernel heap sits in the low identity map, so a ring-3
- * pointer can still name kernel memory: the query is a kernel-write primitive
- * and the set is a one-bit kernel-read oracle. These ABI definitions serve the
+ * range-only and the user image window is shared by every root, so a ring-3
+ * pointer can still name another process's memory: the query is a write
+ * primitive and the set is a one-bit read oracle. These ABI definitions serve the
  * LIVE kernel-internal path, the MIT_NO_CHILD_PROCESS enforcement set via
  * task_mitigation_apply, and the future ring-3 API once the probe rejects
  * kernel addresses. Design rule for when the ring-3 API re-enters: only a bit

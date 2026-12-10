@@ -98,19 +98,8 @@ void kusd_init(void)
         return;
     }
 
-    /* Zero the frame via identity-mapped address */
-    memset((void *)phys, 0, 4096);
-
-    /* Split the 2 MiB huge page containing 0x7FFE0000 so we can map
-     * a single 4 KiB page with different flags (user read-only + NX). A failed
-     * split (PMM exhaustion) leaves the huge PD entry, which makes the
-     * vmm_map_page below fail-closed -- check it explicitly so the failure is
-     * attributed, not silently degraded. */
-    if (vmm_split_huge_page(KUSD_USER_VA) != 0) {
-        klog(LOG_ERROR, "kusd", "Failed to split huge page for KUSD at 0x%X",
-             (uint64_t)KUSD_USER_VA);
-        return;
-    }
+    /* Zero the frame through the direct map */
+    memset((void *)mm_phys_to_hhdm(phys), 0, 4096);
 
     /* Map at fixed user VA: read-only for user mode, NX */
     ret = vmm_map_page(KUSD_USER_VA, phys,
@@ -121,8 +110,8 @@ void kusd_init(void)
         return;
     }
 
-    /* Kernel alias: use the identity-mapped physical address directly */
-    g_kusd = (volatile KUSER_SHARED_DATA *)phys;
+    /* Kernel alias: the frame's direct-map address */
+    g_kusd = (volatile KUSER_SHARED_DATA *)mm_phys_to_hhdm(phys);
 
     /* ---- Populate static fields ---- */
 

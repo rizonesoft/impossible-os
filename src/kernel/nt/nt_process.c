@@ -754,9 +754,9 @@ static NTSTATUS NtQueryInformationProcess_handler(uint64_t a1, uint64_t a2,
          * reason): writing the result to a caller-supplied buffer (or
          * ReturnLength) needs a probe that rejects kernel addresses.
          * ProbeForWrite is range-only (address < MM_USER_PROBE_ADDRESS) and the
-         * kernel heap is identity-mapped inside that window, so copy_to_user to
-         * an aligned kernel address would corrupt kernel state. Recovering a
-         * fault does not help, since that write does not fault. The
+         * user image window every root shares lies inside that range, so
+         * copy_to_user there would write memory of another process. Recovering
+         * a fault does not help, since that write does not fault. The
          * MIT_NO_CHILD_PROCESS policy is enforced kernel-internally
          * (task_mitigation_apply); both ring-3 handlers land with that probe. */
         return STATUS_NOT_SUPPORTED;
@@ -873,8 +873,8 @@ static NTSTATUS NtSetInformationProcess_handler(uint64_t a1, uint64_t a2,
     case ProcessMitigationPolicy:
         /* Ring-3 SET DEFERRED (same reason as the query above): copy_from_user
          * now recovers a fault, but ProbeForRead is still range-only, so an
-         * in-range pointer into the low identity map reads kernel memory back
-         * as policy bits, which NtCreateProcess then reveals as a one-bit
+         * in-range pointer into the shared user image window reads memory of
+         * another process back as policy bits, which NtCreateProcess then reveals as a one-bit
          * oracle. The read needs a probe that rejects kernel addresses. The
          * mitigation_flags field +
          * MIT_NO_CHILD_PROCESS enforcement + fork inheritance ship and are set

@@ -17,6 +17,7 @@
  * ============================================================================ */
 
 #include "kernel/drivers/virtio/blk_internal.h"
+#include "kernel/mm/pmm.h"
 
 /* ---- Prefetch configuration ---- */
 #define PREFETCH_HISTORY_SIZE   4     /* Ring buffer depth */
@@ -277,7 +278,7 @@ void prefetch_init(void)
                "Prefetch: failed to allocate %u KB buffer", (uint64_t)size_kb);
         return;
     }
-    pf.buffer = (void *)buf_phys;
+    pf.buffer = (void *)mm_phys_to_hhdm(buf_phys);
     pf.buf_pages = pages_needed;
 
     pf.enabled = 1;
@@ -308,7 +309,7 @@ void prefetch_shutdown(void)
 {
     if (pf.buffer) {
         uint32_t i;
-        uintptr_t base = (uintptr_t)pf.buffer;
+        uintptr_t base = mm_hhdm_to_phys(pf.buffer);
         for (i = 0; i < pf.buf_pages; i++)
             pmm_free_frame(base + i * 4096);
         pf.buffer = 0;

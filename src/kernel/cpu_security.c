@@ -281,8 +281,8 @@ uint32_t copy_user_fail_fired_counter(void)
  * preempt-safe. A per-CPU return-slot + cli would be misredirectable by a
  * nested NMI/MCE #PF and would hold interrupts off for the whole copy.
  *
- * COPY DIRECTION MATTERS. There are no per-process page tables, so the kernel
- * heap lives at LOW identity-mapped VAs -- an operand address alone cannot say
+ * COPY DIRECTION MATTERS. A kernel caller may pass kernel buffers on both
+ * sides, so an operand address alone cannot say
  * whether a fault hit the user or the kernel operand. So the from/to copies use
  * DISTINCT fault labels and the handler recovers only when the fault DIRECTION
  * matches the user operand: a copy_FROM_user recovers only a READ fault (the

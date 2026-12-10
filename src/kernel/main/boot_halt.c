@@ -2,7 +2,7 @@
  * boot_halt.c -- Pre-framebuffer fatal halt with diagnostic error screen
  *
  * Draws a solid red banner across the top 40 px of the framebuffer (via
- * boot_info.fb.addr -- available before fb_init()) and renders the reason
+ * fb_vram_view() -- available before fb_init()) and renders the reason
  * string using an inline 8×8 bitmap font.  Always prints to serial too.
  * Does not return.
  *
@@ -253,19 +253,15 @@ static void blit_string(volatile uint32_t *fb, uint32_t pitch_px,
 /* Resolve the virtual surface boot_halt() may safely paint into.
  *
  * When fb_init() has already succeeded (fb_ready != 0), ALWAYS use the
- * driver's mapped back buffer + fb_swap() rather than dereferencing
- * g_boot_info.fb.addr: on machines whose GOP VRAM sits above 4 GiB,
- * fb_init() maps it at a distinct WC virtual address while leaving the
- * handoff's physical address untouched.
+ * driver's back buffer + fb_swap().
  *
- * Before fb_init() runs (fb_ready == 0), restrict direct writes through
- * g_boot_info.fb.addr to the verified 32-bit identity-mapped extent below
- * BOOT_INFO_EARLY_MAP_END (4 GiB) so a >4 GiB GOP FrameBufferBase cannot
- * page-fault during an early halt. */
+ * Before fb_init() runs (fb_ready == 0), write video memory directly through
+ * `vram` (fb_vram_view(): NULL when nothing maps it, so an early halt on
+ * machines whose GOP VRAM sits above 4 GiB cannot page-fault). */
 int boot_halt_select_surface(int fb_ready, int fb_refused,
                              uint32_t *backbuf, uint32_t bb_w, uint32_t bb_h,
                              uint32_t bb_stride,
-                             int fb_available, uint64_t fb_addr,
+                             int fb_available, volatile uint32_t *vram,
                              uint32_t fb_bpp, uint32_t fb_w, uint32_t fb_h,
                              uint32_t fb_pitch_bytes,
                              volatile uint32_t **out_surface,
@@ -296,7 +292,7 @@ int boot_halt_select_surface(int fb_ready, int fb_refused,
         return 1;
     }
 
-    if (!fb_available || fb_addr == 0ULL || (fb_addr & 3ULL) != 0ULL ||
+    if (!fb_available || !vram || ((uintptr_t)vram & 3ULL) != 0ULL ||
         fb_bpp != 32u)
         return 0;
 
@@ -306,16 +302,7 @@ int boot_halt_select_surface(int fb_ready, int fb_refused,
     if ((fb_pitch_bytes % 4u) != 0u || (fb_pitch_bytes / 4u) < fb_w)
         return 0;
 
-    /* Banner (40 rows) + 3 text lines (each FONT_H + 4) + margin. */
-    uint32_t max_rows = 40u + 8u + 3u * (FONT_H + 4u);
-    if (max_rows > fb_h)
-        max_rows = fb_h;
-    uint64_t draw_bytes = (uint64_t)max_rows * (uint64_t)fb_pitch_bytes;
-    if (fb_addr >= (uint64_t)BOOT_INFO_EARLY_MAP_END ||
-        draw_bytes > (uint64_t)BOOT_INFO_EARLY_MAP_END - fb_addr)
-        return 0;
-
-    *out_surface   = (volatile uint32_t *)(uintptr_t)fb_addr;
+    *out_surface   = vram;
     *out_w         = fb_w;
     *out_h         = fb_h;
     *out_pitch_px  = fb_pitch_bytes / 4u;
@@ -360,7 +347,7 @@ void boot_halt(const char *reason)
     if (boot_halt_select_surface(fb_is_ready(), fb_is_refused(),
                                  fb_get_backbuffer(), fb_get_width(),
                                  fb_get_height(), fb_get_stride(),
-                                 g_boot_info.fb_available, g_boot_info.fb.addr,
+                                 g_boot_info.fb_available, fb_vram_view(),
                                  g_boot_info.fb.bpp, g_boot_info.fb.width,
                                  g_boot_info.fb.height, g_boot_info.fb.pitch,
                                  &fb, &w, &h, &pitch, &need_swap)) {

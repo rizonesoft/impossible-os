@@ -22,6 +22,7 @@
  * negligible at boot.
  * ============================================================================ */
 
+#include "kernel/mm/vmm.h"
 #include "kernel/mm/boot_reserved.h"
 #include "boot/uki_payload_limits.h" /* UKI_PAYLOAD_MAX_BYTES, slot numbers, 4 GiB ceiling */
 #include "kernel/mm/pmm.h"
@@ -1087,10 +1088,15 @@ void boot_reserved_log_uki_digests(void)
             e->source_index >= UKI_PAYLOAD_SLOT_COUNT)
             continue;
         /* A pinned UKI entry passed the backing check: every byte is
-         * map-described RAM below BOOT_INFO_EARLY_MAP_END, read here through
-         * the boot identity map, before any allocator can reuse it. */
-        boot_reserved_digest_hex((const void *)(uintptr_t)e->phys_start,
-                                 e->length, hexd);
+         * map-described RAM, read before any allocator can reuse it. */
+        const void *bytes = vmm_ram_ptr(e->phys_start, e->length);
+
+        if (!bytes) {
+            klog(LOG_WARN, "mm", "boot_reserved: UKI %s is not mapped -- no digest",
+                 (uint64_t)(uintptr_t)uki_name[e->source_index]);
+            continue;
+        }
+        boot_reserved_digest_hex(bytes, e->length, hexd);
         klog(LOG_INFO, "mm", "boot_reserved: UKI %s received sha256=%s",
              (uint64_t)(uintptr_t)uki_name[e->source_index],
              (uint64_t)(uintptr_t)hexd);
@@ -1255,7 +1261,7 @@ void boot_reserved_blackbox_dump(void)
     const uint64_t frames = (need + PMM_FRAME_SIZE - 1u) / PMM_FRAME_SIZE;
     const uint32_t max_sz = (uint32_t)(frames * PMM_FRAME_SIZE);
     uintptr_t buf_phys = pmm_alloc_contiguous(frames);
-    char *buf = (char *)buf_phys;
+    char *buf = (char *)mm_phys_to_hhdm(buf_phys);
     if (!buf) {
         klog(LOG_WARN, "mm",
              "boot_reserved_blackbox_dump: no %u frame(s) for the buffer; "

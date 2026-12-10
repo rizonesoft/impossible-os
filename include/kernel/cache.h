@@ -104,7 +104,7 @@ int cache_plan_range(uintptr_t addr, uint64_t len, uint32_t line,
  * locks, no allocation, no logging, no global state, and the CPUID gate that
  * prevents a #UD on a processor without CLFLUSH -- but this one cannot be, and
  * a fault raised in here destroys the evidence the call was made to save. In
- * tree the callers pass the PMM-reserved identity-mapped evidence page and a
+ * tree the callers pass the mapped evidence page and a
  * crash region clamped to its own allocated size; a new panic-path caller must
  * be equally sure of its range.
  *

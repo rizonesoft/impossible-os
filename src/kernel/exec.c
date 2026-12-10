@@ -322,7 +322,7 @@ static void exec_free_stage(uint8_t *buf, uint64_t sz, int from_pmm)
         uint64_t frames = (sz + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
         uint64_t fi;
         for (fi = 0; fi < frames; fi++)
-            pmm_free_frame((uintptr_t)buf + fi * PMM_FRAME_SIZE);
+            pmm_free_frame(mm_hhdm_to_phys(buf) + fi * PMM_FRAME_SIZE);
     } else {
         kfree(buf);
     }
@@ -365,7 +365,7 @@ uint64_t exec_load_path(const char *path, int *err)
     if (sz > PMM_FRAME_SIZE) {
         uint64_t frames = (sz + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
         uintptr_t phys = pmm_alloc_contiguous(frames);
-        buf = (uint8_t *)phys;
+        buf = (uint8_t *)mm_phys_to_hhdm(phys);
         from_pmm = 1;
     } else {
         buf = (uint8_t *)kmalloc((uint32_t)sz);

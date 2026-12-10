@@ -308,8 +308,7 @@ void *env_buf_alloc(uint32_t n)
     if (total <= ENV_STR_KMALLOC_MAX) {
         hdr = (struct env_buf_hdr *)kmalloc(total);
     } else {
-        /* identity-mapped; 0 -> NULL */
-        hdr = (struct env_buf_hdr *)pmm_alloc_contiguous(env_buf_frames(total));
+        hdr = (struct env_buf_hdr *)pmm_alloc_run(env_buf_frames(total));
     }
     if (!hdr)
         return NULL;
@@ -374,7 +373,7 @@ void env_buf_free(void *p, uint32_t n)
     } else {
         uint64_t frames = env_buf_frames(total);
         uint64_t f;
-        uintptr_t base = (uintptr_t)hdr;
+        uintptr_t base = mm_hhdm_to_phys(hdr);
         for (f = 0; f < frames; f++)
             pmm_free_frame(base + f * ENV_PAGE_SIZE);
     }

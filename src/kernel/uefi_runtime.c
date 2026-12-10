@@ -2,7 +2,7 @@
  * uefi_runtime.c -- UEFI Runtime Services initialization and wrappers
  *
  * Calls SetVirtualAddressMap() to remap firmware runtime memory into the
- * kernel's virtual address space (identity-mapped: virt = phys), then
+ * runtime root (virt = phys), then
  * stores the runtime services function pointers for later use.
  *
  * All runtime service calls are serialized with the sleepable mutex
@@ -28,6 +28,9 @@
 #include "kernel/cpu_security.h"
 #include "kernel/smp.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/mm/memmap.h"
+#include "kernel/mm/memmap_boot.h"   /* MM_EFI_MEMORY_WB */
+#include "kernel/sched/task.h"       /* sched_set_root_override */
 #include "kernel/timer.h"
 #include "kernel/mm/heap.h"
 #include "kernel/ob/peb.h"
@@ -125,7 +128,9 @@ _Static_assert(__builtin_offsetof(struct efi_runtime_services, reset_system) == 
 _Static_assert(sizeof(struct efi_runtime_services) == UEFI_RT_TABLE_BYTES, "");
 
 /* ---- Module state ---- */
-static struct efi_runtime_services *s_rt;    /* pointer to firmware RT table */
+static struct efi_runtime_services *s_rt;    /* firmware's RT table during init, then s_rt_copy */
+static struct efi_runtime_services s_rt_copy; /* the table as SetVirtualAddressMap left it */
+static uintptr_t s_rt_root;                  /* page table firmware runs on; 0 until Phase 0 ends */
 static mutex_t s_rt_mutex = MUTEX_INIT("uefi_rt");  /* serialize RT calls (sleepable) */
 static int s_available;                      /* 1 = RT services usable */
 static uint32_t s_supported;                 /* EFI_RT_SUPPORTED_* bitmask */
@@ -385,21 +390,20 @@ int uefi_rt_property_mismatches(void)
 
 /* ---- Where runtime firmware may be read and called ------------------------
  *
- * SetVirtualAddressMap is given an IDENTITY virtual map, and before it runs
- * firmware is called at its physical addresses, so every runtime call executes
- * firmware through the kernel's low identity map. Until runtime calls run on
- * their own page table (a filed follow-up), runtime services are
- * usable only when ALL of it is reachable there: every runtime region ends
+ * SetVirtualAddressMap is given an IDENTITY virtual map, so firmware always
+ * runs at its physical addresses: on the loader's 4 GiB map until Phase 0 ends
+ * (SetVirtualAddressMap itself and the early calls), and on the firmware root
+ * (uefi_runtime_build_root) after it. Runtime services are
+ * usable only when ALL of it is reachable on the first: every runtime region ends
  * below 4 GiB, the runtime table lies in runtime DATA, and each service the
  * kernel calls points into runtime CODE. No runtime region may cover the
  * KUSER_SHARED_DATA page either: the kernel maps its own frame at that address
  * in every address space, so firmware code or data there would be replaced
  * under a running call; nor the user page-table window (user_range.h), which
- * every process root replaces with its own image mapping and guard page, and
- * runtime calls run under the caller's root. The firmware-table alias in the
+ * every process root replaces with its own image mapping. The firmware-table alias in the
  * direct map does not help here: it lives at a different address and is never
  * executable. */
-#define RT_IDENTITY_END MM_RT_IDENTITY_END   /* the boot identity map: 4 GiB */
+#define RT_IDENTITY_END MM_RT_IDENTITY_END   /* the runtime root's reach: 4 GiB */
 
 int uefi_rt_regions_identity_reachable(const struct boot_rt_mem_entry *rt, uint32_t n)
 {
@@ -623,6 +627,16 @@ static void rt_advertise_unavailable(void)
     g_boot_info.caps_degraded |= (uint64_t)BOOT_CAP_RUNTIME_SERVICES;
 }
 
+/* The table's checksum, with its own field read as zero. */
+static __attribute__((noinline)) uint32_t rt_table_crc(const void *table, uint32_t bytes)
+{
+    uint64_t copy[4096 / sizeof(uint64_t)];
+
+    memcpy(copy, table, bytes);
+    ((struct efi_table_header *)(void *)copy)->crc32 = 0;
+    return gpt_crc32(copy, bytes);
+}
+
 boot_result_t uefi_runtime_init(void)
 {
     (void)s_rt_mutex;  /* initialized statically via MUTEX_INIT */
@@ -719,7 +733,8 @@ boot_result_t uefi_runtime_init(void)
         return BOOT_DEGRADED;
     }
 
-    /* Validate CRC32 (zero the field, compute, compare, restore).
+    /* Validate CRC32, over a copy: the field counts as zero, and firmware's
+     * own table is never written.
      * Validate the full [s_rt, s_rt+hdr_size) extent against the
      * pre-reclaim mmap oracle before CRC32 walks it -- a firmware
      * that lies about header_size could otherwise drag CRC32 across
@@ -744,9 +759,7 @@ boot_result_t uefi_runtime_init(void)
         /* Extent proven firmware-owned: latch the validated size as the
          * authoritative header_size for all subsequent field gates. */
         s_rt_effective_hdr_size = hdr_size;
-        s_rt->hdr.crc32 = 0;
-        uint32_t computed = gpt_crc32(&s_rt->hdr, hdr_size);
-        s_rt->hdr.crc32 = saved_crc;
+        uint32_t computed = rt_table_crc(s_rt, hdr_size);
         if (computed != saved_crc) {
             klog(LOG_WARN, "UEFI", "RT table CRC32 mismatch: "
                  "expected=0x%08x computed=0x%08x (proceeding with caution)",
@@ -854,6 +867,14 @@ boot_result_t uefi_runtime_init(void)
         return BOOT_DEGRADED;
     }
 
+    /* From here the kernel reads its own copy of the table: runtime DATA is
+     * mapped only in the firmware root (uefi_runtime_build_root). Bytes the
+     * firmware's header does not cover stay zero. */
+    memset(&s_rt_copy, 0, sizeof(s_rt_copy));
+    memcpy(&s_rt_copy, s_rt,
+           s_rt_effective_hdr_size < sizeof(s_rt_copy) ? s_rt_effective_hdr_size : sizeof(s_rt_copy));
+    s_rt = &s_rt_copy;
+
     /* Mark available -- all critical pointers validated */
     s_available = 1;
     s_init_done = 1;
@@ -938,7 +959,45 @@ static inline uint64_t rt_rdtsc(void)
 struct rt_call_state {
     uint32_t saved_lvt;
     uint64_t tsc_start;
+    uint64_t saved_cr3;   /* root to return to; 0 = the call ran on the caller's */
 };
+
+static inline void rt_write_cr3(uint64_t root)
+{
+    __asm__ volatile("mov %0, %%cr3" : : "r"(root) : "memory");
+}
+
+/* Put this CPU on the firmware root, and back. The kernel's upper half is the
+ * same in both, so code, stacks, per-CPU data and interrupt handling carry on
+ * across the switch; what changes is the low half, where firmware's own pages
+ * replace the caller's. Before the root exists (early Phase 0) firmware runs
+ * on the loader's map, where its pages are already at their own addresses. */
+static void rt_root_enter(struct rt_call_state *state)
+{
+    state->saved_cr3 = 0;
+    if (!s_rt_root)
+        return;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(state->saved_cr3));
+    /* The thread carries the root with it: an interrupt may switch to another
+     * thread and back, and firmware must resume on its own pages. */
+    sched_set_root_override(s_rt_root);
+    rt_write_cr3(s_rt_root);
+}
+
+static void rt_root_exit(struct rt_call_state *state)
+{
+    if (!state->saved_cr3)
+        return;
+    sched_set_root_override(0);
+    rt_write_cr3(state->saved_cr3);
+}
+
+/* A pointer firmware may be given: NULL or a kernel address. The low half is
+ * not the caller's while firmware runs. */
+static int rt_ptr_ok(const void *p)
+{
+    return !p || (uintptr_t)p >= MM_USER_END;
+}
 
 static void rt_call_enter(struct rt_call_state *state)
 {
@@ -949,12 +1008,15 @@ static void rt_call_enter(struct rt_call_state *state)
      * fallback path). Single-user, serialized by s_rt_mutex. */
     if (kernel_subsystem_ready(SUBSYS_TIMER))
         timer_hal_quiesce();
+    rt_root_enter(state);
     state->tsc_start = rt_rdtsc();
 }
 
 static void rt_call_exit(struct rt_call_state *state, const char *svc_name)
 {
     uint64_t elapsed = rt_rdtsc() - state->tsc_start;
+
+    rt_root_exit(state);
     if (kernel_subsystem_ready(SUBSYS_TIMER))
         timer_hal_resume();
     mutex_unlock(&s_rt_mutex);
@@ -1013,6 +1075,8 @@ uint64_t uefi_get_variable(const struct boot_uefi_guid *guid,
 {
     struct rt_call_state rcs;
     if (!s_available || !s_rt) return UEFI_UNSUPPORTED;
+    if (!rt_ptr_ok(guid) || !rt_ptr_ok(name) || !rt_ptr_ok(attributes) ||
+        !rt_ptr_ok(data_size) || !rt_ptr_ok(data)) return UEFI_INVALID_PARAMETER;
     if (!(s_supported & EFI_RT_SUPPORTED_GET_VARIABLE)) return UEFI_UNSUPPORTED;
 
     rt_call_enter(&rcs);
@@ -1031,6 +1095,7 @@ uint64_t uefi_set_variable(const struct boot_uefi_guid *guid,
 {
     struct rt_call_state rcs;
     if (!s_available || !s_rt) return UEFI_UNSUPPORTED;
+    if (!rt_ptr_ok(guid) || !rt_ptr_ok(name) || !rt_ptr_ok(data)) return UEFI_INVALID_PARAMETER;
     if (!(s_supported & EFI_RT_SUPPORTED_SET_VARIABLE)) return UEFI_UNSUPPORTED;
 
     rt_call_enter(&rcs);
@@ -1048,6 +1113,7 @@ uint64_t uefi_query_variable_info(uint32_t attributes,
 {
     struct rt_call_state rcs;
     if (!s_available || !s_rt) return UEFI_UNSUPPORTED;
+    if (!rt_ptr_ok(max_storage) || !rt_ptr_ok(remaining) || !rt_ptr_ok(max_var_size)) return UEFI_INVALID_PARAMETER;
     if (!(s_supported & EFI_RT_SUPPORTED_QUERY_VARIABLE_INFO))
         return UEFI_UNSUPPORTED;
     if (!s_rt->query_variable_info) return UEFI_UNSUPPORTED;
@@ -1072,6 +1138,7 @@ uint64_t uefi_get_next_variable_name(uint64_t *name_size, uint16_t *name,
                                      struct boot_uefi_guid *guid)
 {
     if (!s_available || !s_rt) return UEFI_UNSUPPORTED;
+    if (!rt_ptr_ok(name_size) || !rt_ptr_ok(name) || !rt_ptr_ok(guid)) return UEFI_INVALID_PARAMETER;
     if (!(s_supported & EFI_RT_SUPPORTED_GET_NEXT_VARIABLE_NAME))
         return UEFI_UNSUPPORTED;
 
@@ -1167,8 +1234,17 @@ void uefi_reset(uint32_t reset_type)
         int got_lock = rt_call_enter_emergency(&rcs);
         if (!got_lock)
             klog(LOG_WARN, "UEFI", "ResetSystem: mutex contended, proceeding without lock");
+        /* The root directly, not through the scheduler: this may be a panic
+         * with no usable thread, on any CPU. */
+        uint64_t back = 0;
+        if (s_rt_root) {
+            __asm__ volatile("mov %%cr3, %0" : "=r"(back));
+            rt_write_cr3(s_rt_root);
+        }
         /* ResetSystem() does NOT return on success */
         s_rt->reset_system(reset_type, UEFI_SUCCESS, 0, (void *)0);
+        if (back)
+            rt_write_cr3(back);
         /* Only reached on failure: restore the timer LVT (masked above
          * regardless of lock) and release the mutex if we held it. */
         rt_call_exit_emergency(&rcs, got_lock);
@@ -1195,6 +1271,7 @@ uint64_t uefi_get_time(struct efi_time *time,
 {
     struct rt_call_state rcs;
     if (!s_available || !s_rt) return UEFI_UNSUPPORTED;
+    if (!rt_ptr_ok(time) || !rt_ptr_ok(caps)) return UEFI_INVALID_PARAMETER;
     if (!(s_supported & EFI_RT_SUPPORTED_GET_TIME)) return UEFI_UNSUPPORTED;
 
     rt_call_enter(&rcs);
@@ -1208,6 +1285,7 @@ uint64_t uefi_set_time(const struct efi_time *time)
 {
     struct rt_call_state rcs;
     if (!s_available || !s_rt) return UEFI_UNSUPPORTED;
+    if (!rt_ptr_ok(time)) return UEFI_INVALID_PARAMETER;
     if (!(s_supported & EFI_RT_SUPPORTED_SET_TIME)) return UEFI_UNSUPPORTED;
 
     rt_call_enter(&rcs);
@@ -1222,6 +1300,7 @@ uint64_t uefi_get_wakeup_time(uint8_t *enabled, uint8_t *pending,
 {
     struct rt_call_state rcs;
     if (!s_available || !s_rt) return UEFI_UNSUPPORTED;
+    if (!rt_ptr_ok(enabled) || !rt_ptr_ok(pending) || !rt_ptr_ok(time)) return UEFI_INVALID_PARAMETER;
     if (!(s_supported & EFI_RT_SUPPORTED_GET_WAKEUP_TIME))
         return UEFI_UNSUPPORTED;
 
@@ -1649,11 +1728,72 @@ boot_result_t uefi_secureboot_init(void)
     return BOOT_OK;
 }
 
+/* Build the page table runtime firmware is called on: every runtime region at
+ * its physical address. Code is executable, everything else is not, and a
+ * region firmware does not mark write-back (device registers, flash) is mapped
+ * uncached. A failure means runtime services are unavailable, because the
+ * loader's map they were called on so far is about to go. */
+void uefi_runtime_build_root(void)
+{
+    uintptr_t root;
+
+    if (!s_available || s_rt_root)
+        return;
+    root = vmm_fw_root_create();
+    for (uint32_t i = 0; root && i < g_boot_info.rt_mmap_count; i++) {
+        const struct boot_rt_mem_entry *r = &g_boot_info.rt_mmap[i];
+        uint64_t flags = VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE;
+
+        if (r->type != UEFI_MMAP_RUNTIME_CODE)
+            flags |= VMM_FLAG_NX;
+        if (!(r->attribute & MM_EFI_MEMORY_WB))
+            flags |= VMM_FLAG_NOCACHE;
+        if (vmm_fw_root_map(root, r->phys_addr, r->num_pages, flags) != 0) {
+            vmm_fw_root_destroy(root);
+            root = 0;
+        }
+    }
+    if (!root) {
+        klog(LOG_ERROR, "UEFI", "Runtime services: UNAVAILABLE (no memory for the firmware page table)");
+        rt_advertise_unavailable();
+        return;
+    }
+    s_rt_root = root;
+    klog(LOG_INFO, "UEFI", "Runtime services run on their own page table (%u regions)",
+         g_boot_info.rt_mmap_count);
+}
+
+uintptr_t uefi_runtime_root(void) { return s_rt_root; }
+
+#ifdef KERNEL_TESTS
+/* Stand in the firmware root the way a call does, let other threads run, and
+ * report the root before and after the switch and once back out. Calls no
+ * firmware. */
+int uefi_runtime_test_switch(uint64_t seen[3])
+{
+    struct rt_call_state state;
+
+    if (!s_rt_root)
+        return -1;
+    mutex_lock(&s_rt_mutex);
+    rt_root_enter(&state);
+    __asm__ volatile("mov %%cr3, %0" : "=r"(seen[0]));
+    for (uint32_t i = 0; i < 8; i++)
+        yield();
+    __asm__ volatile("mov %%cr3, %0" : "=r"(seen[1]));
+    rt_root_exit(&state);
+    yield();
+    __asm__ volatile("mov %%cr3, %0" : "=r"(seen[2]));
+    mutex_unlock(&s_rt_mutex);
+    return 0;
+}
+#endif
+
 /* Enforce write-XOR-execute on UEFI runtime memory regions by walking the
- * EFI_MEMORY_ATTRIBUTES_TABLE (TODO-04 sec5 consumer API) and flipping kernel
- * page-table permissions: DATA/RODATA -> NX, CODE -> RO. Runtime regions are
- * identity-mapped (SetVirtualAddressMap virtual_start = phys_addr) so the MAT
- * phys_addr is the virtual address. Runs ONCE, single-threaded, before SMP AP
+ * EFI_MEMORY_ATTRIBUTES_TABLE (TODO-04 sec5 consumer API) and flipping the
+ * firmware root's permissions: DATA/RODATA -> NX, CODE -> RO. That root maps
+ * runtime regions at their physical addresses, so the MAT phys_addr is the
+ * virtual address. Runs ONCE, single-threaded, before SMP AP
  * bring-up. TODO-27 sec3.
  *
  * Fail-closed accounting: the success log is a hard claim that
@@ -1723,9 +1863,14 @@ void uefi_runtime_enforce_wx(void)
     uint32_t n, i;
     uint32_t enforced = 0, skipped = 0, failed = 0, wxviol = 0, nonrt = 0;
 
-    /* Boot-order guard: the per-page vmm TLB flush is a local
-     * invlpg, correct only while a single CPU runs. Refuse enforcement once SMP
-     * is up rather than mutate page tables without a TLB shootdown. */
+    if (!s_rt_root) {
+        klog(LOG_WARN, "UEFI", "W^X: no firmware root (runtime services unavailable) -- nothing to enforce");
+        return;
+    }
+
+    /* Boot-order guard: nothing flushes here, because no CPU runs on the
+     * firmware root between calls. Refuse enforcement once SMP is up, when
+     * another CPU might. */
     if (kernel_subsystem_ready(SUBSYS_SMP) || smp_cpu_count() > 1) {
         klog(LOG_ERROR, "UEFI",
              "W^X enforcement refused: SMP active (no TLB shootdown)");
@@ -1762,11 +1907,11 @@ void uefi_runtime_enforce_wx(void)
         switch (e.cls) {
         case MAT_CLASS_DATA:
         case MAT_CLASS_RODATA:
-            rc = vmm_set_nx((uintptr_t)e.phys_addr, bytes);
+            rc = vmm_fw_root_restrict(s_rt_root, e.phys_addr, bytes, VMM_FLAG_NX, 0);
             if (rc == 0) enforced++; else failed++;
             break;
         case MAT_CLASS_CODE:
-            rc = vmm_set_ro((uintptr_t)e.phys_addr, bytes);
+            rc = vmm_fw_root_restrict(s_rt_root, e.phys_addr, bytes, 0, VMM_FLAG_WRITABLE);
             if (rc == 0) enforced++; else failed++;
             break;
         case MAT_CLASS_WX_VIOLATION:
@@ -2779,9 +2924,8 @@ const struct capsule_capability_info *uefi_capsule_info(void)
  * would happily carve large blocks out of the kernel heap, opening a
  * DoS / fragmentation vector for unprivileged firmware-variable
  * syscalls.  Route value buffers through pmm_alloc_contiguous when
- * they exceed the kmalloc-safe ceiling.  PMM frames are
- * identity-mapped in the kernel range, so the physical address
- * doubles as a usable kernel pointer.  The allocated-frame count is
+ * they exceed the kmalloc-safe ceiling, used at
+ * their direct-map address.  The allocated-frame count is
  * recovered from size on free. */
 #include "kernel/mm/pmm.h"
 
@@ -2793,7 +2937,7 @@ static void *uefi_value_alloc(uint32_t size)
     uint64_t frames = (size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
     uintptr_t phys = pmm_alloc_contiguous(frames);
     if (!phys) return (void *)0;
-    return (void *)phys;
+    return (void *)mm_phys_to_hhdm(phys);
 }
 
 static void uefi_value_free(void *ptr, uint32_t size)
@@ -2804,7 +2948,7 @@ static void uefi_value_free(void *ptr, uint32_t size)
         return;
     }
     uint64_t frames = (size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-    uintptr_t phys = (uintptr_t)ptr;
+    uintptr_t phys = mm_hhdm_to_phys(ptr);
     for (uint64_t i = 0; i < frames; i++)
         pmm_free_frame(phys + i * PMM_FRAME_SIZE);
 }

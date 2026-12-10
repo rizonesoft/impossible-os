@@ -138,7 +138,7 @@ static int ires_load(const char *path)
 
     /* Allocate via PMM -- IRES can be several MB */
     frames = (size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-    data = (uint8_t *)(uintptr_t)pmm_alloc_contiguous(frames);
+    data = (uint8_t *)pmm_alloc_run(frames);
     if (!data) {
         vfs_close(f);
         return -3;
@@ -149,7 +149,7 @@ static int ires_load(const char *path)
     if (bytes_read <= 0 || (uint32_t)bytes_read < sizeof(ires_header_t)) {
         uint64_t fi;
         for (fi = 0; fi < frames; fi++)
-            pmm_free_frame((uintptr_t)data + fi * PMM_FRAME_SIZE);
+            pmm_free_frame(mm_hhdm_to_phys(data) + fi * PMM_FRAME_SIZE);
         return -4;
     }
 
@@ -158,7 +158,7 @@ static int ires_load(const char *path)
     if (hdr->magic != IRES_MAGIC || hdr->version != IRES_VERSION) {
         uint64_t fi;
         for (fi = 0; fi < frames; fi++)
-            pmm_free_frame((uintptr_t)data + fi * PMM_FRAME_SIZE);
+            pmm_free_frame(mm_hhdm_to_phys(data) + fi * PMM_FRAME_SIZE);
         return -5;
     }
 
@@ -318,7 +318,7 @@ static int load_icon_font(int variant, const char *filename)
     /* Use PMM for font data -- fonts can be 1–3 MB, way too big for
      * the 2 MiB kernel heap. See rules.md: PMM for large allocs. */
     frames = (size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-    data = (uint8_t *)(uintptr_t)pmm_alloc_contiguous(frames);
+    data = (uint8_t *)pmm_alloc_run(frames);
     if (!data) {
         vfs_close(f);
         return -3;  /* Allocation failed */
@@ -330,7 +330,7 @@ static int load_icon_font(int variant, const char *filename)
     if (bytes_read <= 0) {
         uint64_t i;
         for (i = 0; i < frames; i++)
-            pmm_free_frame((uintptr_t)data + i * PMM_FRAME_SIZE);
+            pmm_free_frame(mm_hhdm_to_phys(data) + i * PMM_FRAME_SIZE);
         return -4;  /* Read failed */
     }
 
@@ -338,14 +338,14 @@ static int load_icon_font(int variant, const char *filename)
     if (offset < 0) {
         uint64_t i;
         for (i = 0; i < frames; i++)
-            pmm_free_frame((uintptr_t)data + i * PMM_FRAME_SIZE);
+            pmm_free_frame(mm_hhdm_to_phys(data) + i * PMM_FRAME_SIZE);
         return -5;  /* Not a valid font */
     }
 
     if (!stbtt_InitFont(&icon_fonts[variant].info, data, offset)) {
         uint64_t i;
         for (i = 0; i < frames; i++)
-            pmm_free_frame((uintptr_t)data + i * PMM_FRAME_SIZE);
+            pmm_free_frame(mm_hhdm_to_phys(data) + i * PMM_FRAME_SIZE);
         return -6;  /* Font init failed */
     }
 
@@ -370,7 +370,7 @@ static uint32_t *alloc_pixels(uint32_t byte_count, uint8_t *ownership)
         uintptr_t phys = pmm_alloc_contiguous(frames);
         if (phys != 0) {
             *ownership = ICON_PX_PMM;
-            return (uint32_t *)phys;
+            return (uint32_t *)mm_phys_to_hhdm(phys);
         }
     }
     *ownership = ICON_PX_HEAP;
@@ -390,7 +390,7 @@ static void free_pixels(icon_bitmap_t *bmp)
         uint64_t frames = (bmp->alloc_size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
         uint64_t fi;
         for (fi = 0; fi < frames; fi++)
-            pmm_free_frame((uintptr_t)bmp->pixels + fi * PMM_FRAME_SIZE);
+            pmm_free_frame(mm_hhdm_to_phys(bmp->pixels) + fi * PMM_FRAME_SIZE);
         break;
     }
     case ICON_PX_HEAP:
@@ -587,7 +587,7 @@ static icon_bitmap_t *rasterize_glyph(system_icon_t id, uint32_t size,
             uint64_t frames = (byte_count + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
             uint64_t fi;
             for (fi = 0; fi < frames; fi++)
-                pmm_free_frame((uintptr_t)pixels + fi * PMM_FRAME_SIZE);
+                pmm_free_frame(mm_hhdm_to_phys(pixels) + fi * PMM_FRAME_SIZE);
         } else {
             kfree(pixels);
         }

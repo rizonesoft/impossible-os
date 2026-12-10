@@ -93,7 +93,7 @@ static uint8_t *bgra_to_rgba_copy(const image_t *img)
         uint64_t frames = (byte_count + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
         uintptr_t phys = pmm_alloc_contiguous(frames);
         if (phys == 0) return (uint8_t *)0;
-        rgba = (uint8_t *)phys;
+        rgba = (uint8_t *)mm_phys_to_hhdm(phys);
     } else {
         rgba = (uint8_t *)kmalloc(byte_count);
         if (!rgba) return (uint8_t *)0;
@@ -121,7 +121,7 @@ static void free_rgba_copy(uint8_t *rgba, uint32_t byte_count)
         uint64_t frames = (byte_count + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
         uint64_t fi;
         for (fi = 0; fi < frames; fi++)
-            pmm_free_frame((uintptr_t)rgba + fi * PMM_FRAME_SIZE);
+            pmm_free_frame(mm_hhdm_to_phys(rgba) + fi * PMM_FRAME_SIZE);
     } else {
         kfree(rgba);
     }
@@ -182,7 +182,7 @@ int image_save_bmp(const image_t *img, const char *path)
             free_rgba_copy(rgba, byte_count);
             return -1;
         }
-        ctx.buf = (uint8_t *)phys;
+        ctx.buf = (uint8_t *)mm_phys_to_hhdm(phys);
     }
 
     ok = stbi_write_bmp_to_func(vfs_write_callback, &ctx,

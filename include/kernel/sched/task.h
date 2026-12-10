@@ -455,6 +455,10 @@ struct thread {
                                       * so a future effective-token reader never sees a torn ptr.
                                       * MUST be reset to NULL on thread-slot (re)creation -- a stale
                                       * pointer from a prior tenant would silently impersonate. */
+    uint64_t    root_override;  /* page table this thread runs on instead of its task's, while it
+                                 * is inside a firmware call; 0 = none. Written only by the thread
+                                 * itself (sched_set_root_override), read by the context switch.
+                                 * Reset on thread-slot (re)creation. */
 };
 
 /* --- Process accounting: job baseline and coherent sampling ---------------
@@ -2134,6 +2138,11 @@ static inline void fault_site_reset_thread(struct thread *th) { (void)th; }
 /* Get the current thread within the current task.
  * Returns NULL if current task has no thread tracking (PID 0 boot). */
 struct thread *thread_current(void);
+
+/* Make the context switch give this thread the page table `root` (a physical
+ * address) instead of its task's, until called with 0. The caller writes CR3
+ * itself. A no-op before there are threads. */
+void sched_set_root_override(uint64_t root);
 
 /* Set the effective priority of a thread (0 = lowest, 31 = highest).
  * Also updates base_priority to the same value (permanent change).

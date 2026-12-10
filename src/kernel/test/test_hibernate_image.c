@@ -124,9 +124,9 @@ static int tp_arena_init(tp_arena_t *a)
         memset(a, 0, sizeof(*a));
         return 0;
     }
-    a->img = (uint8_t *)a->img_phys;
-    a->src = (uint8_t *)a->src_phys;
-    a->dst = (uint8_t *)a->dst_phys;
+    a->img = (uint8_t *)mm_phys_to_hhdm(a->img_phys);
+    a->src = (uint8_t *)mm_phys_to_hhdm(a->src_phys);
+    a->dst = (uint8_t *)mm_phys_to_hhdm(a->dst_phys);
     return 1;
 }
 
@@ -1165,9 +1165,9 @@ static void test_hiber_full_chunk(void)
         TEST_SKIP("full-chunk fixture needs 194 contiguous frames");
         return;
     }
-    img = (uint8_t *)img_phys;
-    src = (uint8_t *)src_phys;
-    dst = (uint8_t *)dst_phys;
+    img = (uint8_t *)mm_phys_to_hhdm(img_phys);
+    src = (uint8_t *)mm_phys_to_hhdm(src_phys);
+    dst = (uint8_t *)mm_phys_to_hhdm(dst_phys);
 
     tp_ident_init(&id);
     tp_fill_compressible(src, HIBER_CHUNK_BYTES);

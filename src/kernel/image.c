@@ -107,8 +107,8 @@ static void *stbi_malloc_wrapper(uint32_t size)
                    size, (unsigned long long)frames);
             return (void *)0;
         }
-        pmm_track_add((void *)phys, size);
-        return (void *)phys;
+        pmm_track_add((void *)mm_phys_to_hhdm(phys), size);
+        return (void *)mm_phys_to_hhdm(phys);
     }
     return kmalloc(size);
 }
@@ -124,7 +124,7 @@ static void stbi_free_wrapper(void *ptr)
         /* Free PMM frames */
         uint64_t frames = (size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
         uint64_t i;
-        uintptr_t addr = (uintptr_t)ptr;
+        uintptr_t addr = mm_hhdm_to_phys(ptr);
         for (i = 0; i < frames; i++) {
             pmm_free_frame(addr + i * PMM_FRAME_SIZE);
         }
@@ -274,7 +274,7 @@ int image_load(image_t *img, const char *path)
             vfs_close(f);
             return -1;
         }
-        file_buf = (uint8_t *)phys;
+        file_buf = (uint8_t *)mm_phys_to_hhdm(phys);
         buf_is_pmm = 1;
     } else {
         file_buf = (uint8_t *)kmalloc(file_size);
@@ -295,7 +295,7 @@ int image_load(image_t *img, const char *path)
             uint64_t frames = (file_size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
             uint64_t fi;
             for (fi = 0; fi < frames; fi++)
-                pmm_free_frame((uintptr_t)file_buf + fi * PMM_FRAME_SIZE);
+                pmm_free_frame(mm_hhdm_to_phys(file_buf) + fi * PMM_FRAME_SIZE);
         } else {
             kfree(file_buf);
         }
@@ -310,7 +310,7 @@ int image_load(image_t *img, const char *path)
         uint64_t frames = (file_size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
         uint64_t fi;
         for (fi = 0; fi < frames; fi++)
-            pmm_free_frame((uintptr_t)file_buf + fi * PMM_FRAME_SIZE);
+            pmm_free_frame(mm_hhdm_to_phys(file_buf) + fi * PMM_FRAME_SIZE);
     } else {
         kfree(file_buf);
     }
@@ -333,7 +333,7 @@ void image_free(image_t *img)
         /* Free PMM frames */
         uint64_t frames = (img->alloc_size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
         uint64_t i;
-        uintptr_t addr = (uintptr_t)img->pixels;
+        uintptr_t addr = mm_hhdm_to_phys(img->pixels);
 
         /* Remove from tracking table if still there */
         pmm_track_remove(img->pixels);

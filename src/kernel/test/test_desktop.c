@@ -135,7 +135,7 @@ static void test_fb_snapshot_roundtrip(void)
     TEST_ASSERT(phys != 0, "pmm_alloc_contiguous for snapshot dest");
     if (phys == 0)
         return;
-    uint32_t *dst = (uint32_t *)phys;
+    uint32_t *dst = (uint32_t *)mm_phys_to_hhdm(phys);
 
     /* Stamp four distinct sentinels into the four visible corners of the
      * back buffer. Save and restore the original pixels so the test leaves

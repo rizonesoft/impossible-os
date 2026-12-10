@@ -37,37 +37,32 @@ static void vio_memset(void *dst, uint8_t val, uint64_t n)
  * before accessing them. */
 
 /* Track mapped BARs to avoid double-mapping */
-static uint64_t mapped_bars[6];
-static uint32_t mapped_bar_sizes[6];
-static uint8_t  mapped_bar_count;
+#define VIRTIO_BAR_MAPS_MAX 32u
 
-static void map_mmio_range(uint64_t phys_addr, uint32_t length)
-{
-    uint64_t page_start = phys_addr & ~(uint64_t)0xFFF;
-    uint64_t page_end   = (phys_addr + length + 0xFFF) & ~(uint64_t)0xFFF;
-    uint64_t page;
-    uint64_t flags = VMM_KERNEL_RW | VMM_FLAG_NOCACHE | VMM_FLAG_WRITETHROUGH;
+static struct {
+    uint64_t          phys;   /* the BAR's address; 0 = free slot */
+    uint32_t          size;
+    volatile uint8_t *va;
+} mapped_bars[VIRTIO_BAR_MAPS_MAX];
+static uint8_t mapped_bar_count;
 
-    for (page = page_start; page < page_end; page += VMM_PAGE_SIZE) {
-        /* Only map if not already identity-mapped */
-        if (vmm_get_physical(page) == 0) {
-            vmm_map_page(page, page, flags);
-        }
-    }
-}
-
-/* Map a BAR's MMIO region (only once per BAR) */
-static void ensure_bar_mapped(uint64_t bar_addr, uint8_t bar_idx,
-                               uint8_t bus, uint8_t pci_dev, uint8_t func)
+/* The kernel address of `offset` in the BAR at `bar_addr`, whose registers are mapped
+ * uncached in the MMIO window once per BAR. NULL when the window has no room, or when the
+ * offset is outside the BAR. */
+static volatile uint8_t *bar_view(uint64_t bar_addr, uint8_t bar_idx, uint32_t offset,
+                                  uint8_t bus, uint8_t pci_dev, uint8_t func)
 {
     uint8_t i;
     uint32_t bar_size;
+    volatile uint8_t *va;
 
-    /* Check if already mapped */
     for (i = 0; i < mapped_bar_count; i++) {
-        if (mapped_bars[i] == bar_addr)
-            return;
+        if (mapped_bars[i].phys == bar_addr)
+            return offset < mapped_bars[i].size ? mapped_bars[i].va + offset
+                                                : (volatile uint8_t *)0;
     }
+    if (bar_addr == 0)
+        return (volatile uint8_t *)0;
 
     /* Determine BAR size by writing all 1s and reading back */
     uint32_t orig = pci_read32(bus, pci_dev, func, PCI_BAR0 + bar_idx * 4);
@@ -85,13 +80,22 @@ static void ensure_bar_mapped(uint64_t bar_addr, uint8_t bar_idx,
     klog(LOG_DEBUG, "virtio", "Mapping BAR%u: phys 0x%x, size 0x%x",
            (uint64_t)bar_idx, bar_addr, (uint64_t)bar_size);
 
-    map_mmio_range(bar_addr, bar_size);
+    va = (volatile uint8_t *)vmm_map_mmio_uc(bar_addr, bar_size);
+    if (!va || offset >= bar_size) {
+        klog(LOG_WARN, "virtio", "BAR%u at 0x%x is not usable (offset 0x%x, size 0x%x)",
+             (uint64_t)bar_idx, bar_addr, (uint64_t)offset, (uint64_t)bar_size);
+        if (va)
+            vmm_unmap_mmio((void *)va, bar_size);
+        return (volatile uint8_t *)0;
+    }
 
-    if (mapped_bar_count < 6) {
-        mapped_bars[mapped_bar_count] = bar_addr;
-        mapped_bar_sizes[mapped_bar_count] = bar_size;
+    if (mapped_bar_count < VIRTIO_BAR_MAPS_MAX) {
+        mapped_bars[mapped_bar_count].phys = bar_addr;
+        mapped_bars[mapped_bar_count].size = bar_size;
+        mapped_bars[mapped_bar_count].va   = va;
         mapped_bar_count++;
     }
+    return va + offset;
 }
 
 /* ---- PCI capability list walking ---- */
@@ -132,8 +136,6 @@ int virtio_pci_init(struct virtio_pci_dev *dev,
     uint16_t status;
     uint8_t  cap_off;
     int found_common = 0, found_notify = 0, found_isr = 0, found_device = 0;
-
-    mapped_bar_count = 0;
 
     /* Zero out the device struct */
     dev->common_cfg   = NULL;
@@ -186,10 +188,9 @@ int virtio_pci_init(struct virtio_pci_dev *dev,
                 bar_addr |= ((uint64_t)bar_hi << 32);
             }
 
-            /* Map the BAR region into kernel page tables */
-            ensure_bar_mapped(bar_addr, bar, bus, pci_dev, func);
-
-            volatile uint8_t *mmio = (volatile uint8_t *)bar_addr + offset;
+            volatile uint8_t *mmio = bar_view(bar_addr, bar, offset, bus, pci_dev, func);
+            if (!mmio)
+                goto next_cap;
 
             switch (cap_type) {
             case VIRTIO_PCI_CAP_COMMON_CFG:
@@ -290,20 +291,19 @@ int virtq_init(struct virtqueue *vq, struct virtio_pci_dev *dev,
 
     /* 3. Allocate physically contiguous memory for each ring.
      *    Modern transport allows separate addresses for desc/avail/used.
-     *    Our kernel heap is identity-mapped, so virt == phys. */
+     *    The rings are read through the direct map; the device gets their frames. */
     vq_layout(qsz, &desc_sz, &avail_sz, &used_sz);
     total    = desc_sz + avail_sz + used_sz;
 
     /* Use PMM -- virtqueue buffers can be large with multi-queue,
      * and the kernel heap is only 2 MiB (rules.md Known Gotchas). */
     uint64_t pages_needed = (total + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-    uintptr_t phys = pmm_alloc_contiguous(pages_needed);
-    if (!phys) {
+    desc_mem = (uint8_t *)pmm_alloc_run(pages_needed);
+    if (!desc_mem) {
         klog(LOG_DEBUG, "virtio", "Cannot allocate %u bytes (%u pages) for queue %u",
                (uint64_t)total, (uint64_t)pages_needed, (uint64_t)queue_idx);
         return -1;
     }
-    desc_mem = (uint8_t *)phys;
     vio_memset(desc_mem, 0, total);
 
     avail_mem = desc_mem + desc_sz;
@@ -325,9 +325,9 @@ int virtq_init(struct virtqueue *vq, struct virtio_pci_dev *dev,
     vq->last_used = 0;
 
     /* 6. Tell the device the queue addresses (modern: 64-bit MMIO) */
-    mmio_write64(cfg, VIRTIO_COMMON_Q_DESC,  (uint64_t)desc_mem);
-    mmio_write64(cfg, VIRTIO_COMMON_Q_AVAIL, (uint64_t)avail_mem);
-    mmio_write64(cfg, VIRTIO_COMMON_Q_USED,  (uint64_t)used_mem);
+    mmio_write64(cfg, VIRTIO_COMMON_Q_DESC,  mm_hhdm_to_phys(desc_mem));
+    mmio_write64(cfg, VIRTIO_COMMON_Q_AVAIL, mm_hhdm_to_phys(avail_mem));
+    mmio_write64(cfg, VIRTIO_COMMON_Q_USED,  mm_hhdm_to_phys(used_mem));
 
     /* 7. Read the notification offset for this queue */
     vq->notify_off = mmio_read16(
@@ -497,7 +497,6 @@ int virtio_queue_reset(struct virtqueue *vq)
     uint64_t desc_sz, avail_sz, used_sz, total;
     uint8_t *desc_mem, *avail_mem, *used_mem;
     uint64_t pages_needed;
-    uintptr_t phys;
     uintptr_t old_desc;
     uint64_t old_pages;
     uint32_t wait;
@@ -538,7 +537,7 @@ int virtio_queue_reset(struct virtqueue *vq)
     }
 
     /* 4. Free old ring memory (desc/avail/used are contiguous from one alloc) */
-    old_desc = (uintptr_t)vq->desc;
+    old_desc = mm_hhdm_to_phys(vq->desc);
     vq_layout(qsz, &desc_sz, &avail_sz, &used_sz);
     total    = desc_sz + avail_sz + used_sz;
     old_pages = (total + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
@@ -548,14 +547,13 @@ int virtio_queue_reset(struct virtqueue *vq)
 
     /* 5. Reallocate fresh ring memory */
     pages_needed = old_pages;
-    phys = pmm_alloc_contiguous(pages_needed);
-    if (!phys) {
+    desc_mem = (uint8_t *)pmm_alloc_run(pages_needed);
+    if (!desc_mem) {
         klog(LOG_DEBUG, "virtio",
                "Queue %u: cannot reallocate ring memory",
                (uint64_t)vq->queue_idx);
         return -1;
     }
-    desc_mem = (uint8_t *)phys;
     vio_memset(desc_mem, 0, total);
 
     avail_mem = desc_mem + desc_sz;
@@ -578,9 +576,9 @@ int virtio_queue_reset(struct virtqueue *vq)
     vq->last_used = 0;
 
     /* 8. Write new ring addresses to device */
-    mmio_write64(cfg, VIRTIO_COMMON_Q_DESC,  (uint64_t)desc_mem);
-    mmio_write64(cfg, VIRTIO_COMMON_Q_AVAIL, (uint64_t)avail_mem);
-    mmio_write64(cfg, VIRTIO_COMMON_Q_USED,  (uint64_t)used_mem);
+    mmio_write64(cfg, VIRTIO_COMMON_Q_DESC,  mm_hhdm_to_phys(desc_mem));
+    mmio_write64(cfg, VIRTIO_COMMON_Q_AVAIL, mm_hhdm_to_phys(avail_mem));
+    mmio_write64(cfg, VIRTIO_COMMON_Q_USED,  mm_hhdm_to_phys(used_mem));
 
     /* 9. Re-enable the reconfigured queue through queue_enable (a reset
      * queue reads back queue_enable 0 until the driver enables it). */
@@ -670,9 +668,10 @@ int virtio_pci_setup_msix(struct virtio_pci_dev *dev,
     }
 
     /* Map the MSI-X table BAR */
-    ensure_bar_mapped(bar_addr, table_bir, bus, pci_dev, func);
-
-    msix_table = (volatile struct msix_table_entry *)(bar_addr + table_offset);
+    msix_table = (volatile struct msix_table_entry *)
+        bar_view(bar_addr, table_bir, table_offset, bus, pci_dev, func);
+    if (!msix_table)
+        return -1;
 
     /* Allocate IDT vectors from dynamic range */
     vec_queue = irq_alloc_vector();
@@ -833,8 +832,10 @@ int virtio_pci_setup_msix_multi(struct virtio_pci_dev *dev,
         }
     }
 
-    ensure_bar_mapped(bar_addr, table_bir, bus, pci_dev, func);
-    msix_table = (volatile struct msix_table_entry *)(bar_addr + table_offset);
+    msix_table = (volatile struct msix_table_entry *)
+        bar_view(bar_addr, table_bir, table_offset, bus, pci_dev, func);
+    if (!msix_table)
+        return -1;
 
     /* Allocate IDT vectors: one per queue + one for config */
     for (i = 0; i < (int)nqueues; i++) {

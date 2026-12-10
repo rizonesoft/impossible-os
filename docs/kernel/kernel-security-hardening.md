@@ -9,7 +9,7 @@ Kernel security hardening is the set of CPU and kernel mitigations that make exp
 
 `cpu_harden()` runs on the BSP and on every AP. It sets `EFER.NXE` through `cpu_enable_nx()` in [`cpu_security.c`](../../src/kernel/cpu_security.c), and `vmm_apply_nx_policy()` marks the non-code pages of the kernel image range no-execute. Firmware regions, MMIO, UEFI runtime memory and memory above the kernel image are skipped, so no-execute does not yet cover every mapping.
 
-SMEP and SMAP have complete code paths, `cpu_enable_smep()` and `cpu_enable_smap()`, but neither turns its CR4 bit on: both first ask `hv_supports_cr4_smep_smap()`, which returns 0. The boot identity map has been supervisor-only since 2026-11-25, so the kernel's own pages no longer stand in the way; enabling the bits has not been done yet. Serial reports `SMEP: skipped` and `SMAP: skipped` on every boot and every platform. The SMAP-bracketed `copy_from_user()` and `copy_to_user()` are ready for when it is enabled.
+SMEP and SMAP have complete code paths, `cpu_enable_smep()` and `cpu_enable_smap()`, but neither turns its CR4 bit on: both first ask `hv_supports_cr4_smep_smap()`, which returns 0. The boot identity map is gone by the end of Phase 0, so the kernel's own pages no longer stand in the way; enabling the bits has not been done yet. Serial reports `SMEP: skipped` and `SMAP: skipped` on every boot and every platform. The SMAP-bracketed `copy_from_user()` and `copy_to_user()` are ready for when it is enabled.
 
 Kernel page-table isolation (KPTI) is in the same state: `kpti_init()` in [`kpti.c`](../../src/kernel/kpti.c) sets up a trampoline page and per-CPU kernel and user CR3 fields ([`kpti.h`](../../include/kernel/kpti.h)), but both CR3 values are the same and no entry path switches them. SMEP, SMAP and KPTI all wait on the same root cause: the kernel image shares its address range with user space, and moving it to the higher half is the prerequisite ([kernel address space](../infrastructure/kernel-address-space.md)).
 
@@ -19,7 +19,7 @@ The kernel heap ([`heap.c`](../../src/kernel/mm/heap.c)) puts a cookie and redzo
 
 The kernel image is write-xor-execute: `kernel_wx_protect()` and `kernel_rodata_protect()` in [`wx.c`](../../src/kernel/security/wx.c) make `.text` and `.rodata` read-only before SMP starts and halt if that fails.
 
-Kernel task, thread, user-thread, AP, interrupt and boot stacks have an unmapped guard page below them, installed by `vmm_install_guard_page()` in [`vmm.c`](../../src/kernel/mm/vmm.c). The table holds up to 640 entries (`VMM_MAX_GUARD_PAGES` in [`vmm.h`](../../include/kernel/mm/vmm.h)), installation reports failure instead of dropping an entry, and the split and clear happen under one lock. A guard-page fault halts with a label naming the stack. Two ring-0 stacks are still unguarded: the ones `task_create_user()` and `task_fork()` allocate with `kmalloc`.
+Kernel task, thread, user-thread, AP, interrupt and boot stacks have an unmapped guard page below them, installed by `vmm_install_stack_guard()` in [`vmm.c`](../../src/kernel/mm/vmm.c). The table holds up to 672 entries (`VMM_MAX_GUARD_PAGES` in [`vmm.h`](../../include/kernel/mm/vmm.h)), installation reports failure instead of dropping an entry, and the split and clear happen under one lock. A guard-page fault halts with a label naming the stack. Two ring-0 stacks are still unguarded: the ones `task_create_user()` and `task_fork()` allocate with `kmalloc`.
 
 The `KERNEL_TESTS` build setting has two values. `on`, the default, links the full test surface, including a fault-injection system call. `off` removes `src/kernel/test/` and every test-only hook, and [`check-release-symbols.sh`](../../scripts/check-release-symbols.sh) compiles each file both ways and proves that no symbol gated on `KERNEL_TESTS` survives into the release build; a test-only helper defined unconditionally in a production file would not differ between the flavors, so its separate audit for those is advisory only.
 
@@ -35,7 +35,7 @@ The `KERNEL_TESTS` build setting has two values. `on`, the default, links the fu
 | `kmalloc()`, `kfree()` | Cookie- and redzone-checked heap ([`heap.c`](../../src/kernel/mm/heap.c)) |
 | `canary_init()`, `__stack_chk_fail()` | Stack canary seed and failure handler ([`stack_canary.c`](../../src/kernel/security/stack_canary.c)) |
 | `kernel_wx_protect()`, `kernel_rodata_protect()` | Read-only kernel code and data ([`wx.c`](../../src/kernel/security/wx.c)) |
-| `vmm_install_guard_page()` | Stack guard pages ([`vmm.c`](../../src/kernel/mm/vmm.c)) |
+| `vmm_install_stack_guard()` | Stack guard pages ([`vmm.c`](../../src/kernel/mm/vmm.c)) |
 | `KERNEL_TESTS=on` or `off` | Build flavor ([`Makefile`](../../Makefile)) |
 
 ## How do I use it?

@@ -665,10 +665,11 @@ The §8 PEB Ldr main-module entry publishes wrong module identity: `peb_alloc_fo
 ## 24. PEB/TEB Ob-Namespace Exposure: Safe Wrapper Objects + Lifecycle
 §10 inserts raw user-VA PEB/TEB pages directly as Ob object bodies, which is unsafe: `ObInsertObject` writes `OB_HEADER_FROM_BODY` (body - sizeof(OBJECT_HEADER)) into the page BEFORE the PEB/TEB (corrupting the RTLPP page / pre-TEB memory), the `Process<PID>` directory collides with `ob_process_create`'s existing object (so `\KernelObjects\Process<PID>\Peb` is never actually published and proc_dir leaks), and nothing removes the entries at task_exit (dangling after address-space teardown). The exclusive feature is non-functional + unsafe as built. -> XREF: §10 (Ob insertion), ob_process.c (existing Process<PID>), src/kernel/ob (ObInsertObject / ObpPebType).
 
-- [ ] [CRITICAL] Stop inserting raw PEB/TEB user VAs as Ob bodies (2055-2058); use real ObpPebType/ObpTebType wrapper objects (ob_alloc_object) holding the VA, or a non-owning namespace record that never refs/derefs/frees the target
+- [x] [CRITICAL] Stop inserting raw PEB/TEB user VAs as Ob bodies (done 2026-12-10 in `TODO-33 §5`: the insertion faulted once page neighbours were unmapped)
+- [ ] [HIGH] Publish PEB/TEB through real ObpPebType/ObpTebType wrapper objects (ob_alloc_object) holding the VA, which never refs/derefs/frees the target
 - [ ] [HIGH] Resolve the Process<PID> collision with ob_process_create (task.c:2049 vs ob_process.c:73): one owner of the dir; expose Peb/Teb under it; check every ObInsertObject return + unwind on failure
 - [ ] [HIGH] Remove the per-process directory + Peb/Teb wrappers in task_exit/task_cleanup BEFORE destroying the user address space; add exec/exit/repeat-PID lifecycle tests
-- [ ] [LOW] pdir_name digit build (2044-2045) only handles 2 digits; correct for PID >= 100 (latent under TASK_MAX=32) or use snprintf
+- [x] [LOW] pdir_name digit build only handled 2 digits: removed with the insertion (`TODO-33 §5`)
 - [ ] [HIGH] Free the primary PEB/RTLPP/env/TEB physical frames at exit: `peb_alloc_for_task` allocs them at fixed shared VAs, nothing frees them; store phys per-task + `pmm_free_frame` at `task_cleanup` (-> XREF: `02-kernel-core/TODO-21 §14`)
 - [ ] Commit: `"kernel: ob -- safe PEB/TEB namespace wrappers + lifecycle cleanup"`
 
@@ -705,7 +706,7 @@ The §8 PEB Ldr main-module entry publishes wrong module identity: `peb_alloc_fo
 ## 27. uthread_create Robustness: Guard-page Cleanup + tid Reservation + Stack-size Validation
 §14's uthread_create has failure-mode + concurrency holes. -> XREF: §14 (uthread_create), §16 (teb_alloc mapping rollback), §15 (per-thread TEB).
 
-- [x] [HIGH] uthread_create frees a GUARDED kernel stack via pmm_free_pages (2777) without vmm_uninstall_guard_page; the freed frame keeps a stale guard PTE/slot + faults the next allocator. Fix: uninstall the guard before any free
+- [x] [HIGH] uthread_create frees a GUARDED kernel stack via pmm_free_pages (2777) without vmm_uninstall_stack_guard; the freed frame keeps a stale guard PTE/slot + faults the next allocator. Fix: uninstall the guard before any free
   - FIXED, checked 2026-11-07: every failure path goes through `uthread_free_kernel_stack`, which uninstalls the guard first and leaks rather than freeing if that fails (`task.c:5523-5534`).
 - [ ] [HIGH] tid = t->num_threads (2789) + slot publish has NO task lock; two CPUs in one task get the same tid -> VA/slot corruption + double-increment. Fix: reserve tid + mark slot INITIALIZING under a per-task lock
 - [ ] [HIGH] caller user_stack_size is unvalidated; USER_THREAD_STACK_BASE - tid*user_stack_size can wrap/collide with ELF/TEB/TLS/kernel regions. Fix: cap the size + validate [ustack_va,+size) for overflow + non-overlap

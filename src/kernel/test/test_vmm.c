@@ -54,8 +54,8 @@ static void test_vmm_map_mmio_wc(void)
         return;
     }
 
-    /* Zero via identity map first */
-    volatile uint64_t *id = (volatile uint64_t *)phys;
+    /* Zero through the direct map first */
+    volatile uint64_t *id = (volatile uint64_t *)mm_phys_to_hhdm(phys);
     *id = 0;
 
     void *wc = vmm_map_mmio_wc(phys, VMM_PAGE_SIZE);
@@ -65,14 +65,14 @@ static void test_vmm_map_mmio_wc(void)
         return;
     }
 
-    /* Write through WC mapping, verify via identity map */
+    /* Write through WC mapping, verify via the direct map */
     volatile uint64_t *p = (volatile uint64_t *)wc;
     *p = 0xCAFEBABE12345678ULL;
 
     /* Force write out of WC buffer */
     __asm__ volatile ("sfence" ::: "memory");
 
-    TEST_ASSERT(*id == 0xCAFEBABE12345678ULL, "WC write visible via identity map");
+    TEST_ASSERT(*id == 0xCAFEBABE12345678ULL, "WC write visible via the direct map");
 
     vmm_unmap_mmio(wc, VMM_PAGE_SIZE);
     pmm_free_frame(phys);
@@ -94,36 +94,46 @@ static void test_vmm_map_mmio_reject(void)
                 "WC map rejects size near UINT32_MAX (no overflow to 0 pages)");
 }
 
+/* The direct-map address a frame is used at. */
+static uintptr_t hv(uintptr_t phys)
+{
+    return (uintptr_t)mm_phys_to_hhdm(phys);
+}
+
 static void test_vmm_split_huge_page(void)
 {
-    /* Verify that vmm_split_huge_page works on a known identity-mapped address.
-     * Pick an address in the first 4 GiB that's definitely a huge page. */
-    uintptr_t test_addr = 0x40000000ULL;  /* 1 GiB -- inside identity map */
+    uintptr_t frame = pmm_alloc_frame();
+    uintptr_t va;
 
-    int rc = vmm_split_huge_page(test_addr);
-    TEST_ASSERT(rc == 0, "vmm_split_huge_page succeeds on identity-mapped range");
-
-    /* Idempotent -- second call should also succeed */
-    rc = vmm_split_huge_page(test_addr);
-    TEST_ASSERT(rc == 0, "vmm_split_huge_page is idempotent");
-
-    /* After split, vmm_get_physical should still resolve correctly */
-    uintptr_t phys = vmm_get_physical(test_addr);
-    TEST_ASSERT(phys == test_addr, "identity mapping preserved after huge page split");
+    if (!frame) {
+        TEST_SKIP("pmm_alloc_frame failed");
+        return;
+    }
+    va = hv(frame);
+    TEST_ASSERT(vmm_split_huge_page(va) == 0, "vmm_split_huge_page succeeds on the direct map");
+    TEST_ASSERT(vmm_split_huge_page(va) == 0, "vmm_split_huge_page is idempotent");
+    TEST_ASSERT(vmm_get_physical(va) == frame, "the split keeps the mapping");
+    pmm_free_frame(frame);
 }
 
 static void test_vmm_guard_page_install(void)
 {
     /* Allocate 2 contiguous frames, install guard on the first */
     uintptr_t base = pmm_alloc_contiguous(2);
+    uint64_t rounds0;
+    uintptr_t va;
+    uint32_t lvl = 9;
+    int rc;
+
     if (!base) {
         TEST_SKIP("pmm_alloc_contiguous(2) failed");
         return;
     }
+    va = hv(base);
 
-    uint64_t rounds0 = tlb_test_rounds();
-    int rc = vmm_install_guard_page(base, "TEST: guard page");
-    TEST_ASSERT_EQ(rc, VMM_GUARD_OK, "vmm_install_guard_page succeeds");
+    rounds0 = tlb_test_rounds();
+    rc = vmm_install_stack_guard(va, base, "TEST: guard page");
+    TEST_ASSERT_EQ(rc, VMM_GUARD_OK, "vmm_install_stack_guard succeeds");
     /* Another online CPU may hold a writable huge translation covering the
      * page: the install must run one acknowledged shootdown round for it. */
     if (rc == VMM_GUARD_OK && smp_cpu_count() > 1u)
@@ -135,65 +145,33 @@ static void test_vmm_guard_page_install(void)
         return;
     }
 
-    /* The guarded page should resolve to 0 (not mapped) */
-    uintptr_t phys = vmm_get_physical(base);
-    TEST_ASSERT(phys == 0, "guard page resolves to 0 (not present)");
-
-    /* The page after the guard should still be accessible */
-    uintptr_t phys2 = vmm_get_physical(base + 4096);
-    TEST_ASSERT(phys2 == base + 4096, "page after guard still mapped");
+    TEST_ASSERT(vmm_get_physical(va) == 0, "guard page resolves to 0 (not present)");
+    TEST_ASSERT(vmm_get_physical(va + 4096) == base + 4096, "page after guard still mapped");
 
     /* The active-root walk reports no leaf for the guard (its page table
      * exists, its PTE is not present) and a 4 KiB leaf beside it. */
-    {
-        uint32_t lvl = 9;
-        (void)vmm_read_active_leaf(base, &lvl);
-        TEST_ASSERT_EQ(lvl, 0u, "a non-present PTE reports level 0");
-        (void)vmm_read_active_leaf(base + 4096, &lvl);
-        TEST_ASSERT_EQ(lvl, 1u, "the split neighbour is a 4 KiB leaf");
-    }
+    (void)vmm_read_active_leaf(va, &lvl);
+    TEST_ASSERT_EQ(lvl, 0u, "a non-present PTE reports level 0");
+    (void)vmm_read_active_leaf(va + 4096, &lvl);
+    TEST_ASSERT_EQ(lvl, 1u, "the split neighbour is a 4 KiB leaf");
 
-    /* Unwind: this test used to leave the guard installed and the frames
-     * allocated, so every boot consumed a table slot it never returned. */
-    {
-        int urc = vmm_uninstall_guard_page(base);
-        TEST_ASSERT_EQ(urc, 0, "vmm_uninstall_guard_page succeeds");
-        TEST_ASSERT(vmm_get_physical(base) == base,
-                    "uninstall restored the guard page mapping");
-        if (urc == 0)
-            pmm_free_contiguous(base, 2);
-    }
+    rc = vmm_uninstall_stack_guard(va, base);
+    TEST_ASSERT_EQ(rc, 0, "vmm_uninstall_stack_guard succeeds");
+    TEST_ASSERT(vmm_get_physical(va) == base, "uninstall restored the guard page mapping");
+    if (rc == 0)
+        pmm_free_contiguous(base, 2);
 }
 
-/* Install a guard for a single-frame test while honouring the quarantine
- * contract. TEST_ASSERT is non-aborting, so a test that merely asserts success
- * and carries on would mutate and free a run the API had just refused. Returns
- * 1 when the caller may proceed; on 0 the frame has already been freed
- * (VMM_GUARD_UNAVAILABLE) or deliberately quarantined (VMM_GUARD_VA_UNSAFE). */
-static int guard_test_install_or_release(uintptr_t frame, const char *label)
-{
-    int rc = vmm_install_guard_page(frame, label);
-
-    TEST_ASSERT_EQ(rc, VMM_GUARD_OK, "guard installed for the test");
-    if (rc == VMM_GUARD_OK)
-        return 1;
-    if (rc == VMM_GUARD_UNAVAILABLE)
-        pmm_free_frame(frame);
-    return 0;
-}
-
-/* Uninstall is the last gate before a guarded frame goes back to the PMM, so
- * "present" is not good enough -- the IDENTITY mapping has to be back. If the
- * VA has been re-pointed at some other frame, freeing on that evidence hands
- * out a frame whose identity address writes through another owner's memory.
- *
- * Frame 0 is the case that makes this sharp: vmm_get_physical() answers 0 for
- * both "absent" and "present, mapped to frame 0", so an alias to frame 0 is
- * exactly the alias a naive check would miss. */
+/* Uninstall is the last gate before a guarded frame goes back to the PMM. A VA
+ * re-pointed at another frame is refused with the registration kept, so the
+ * frame is never freed on that evidence and the retry after the repair works.
+ * Frame 0 makes this sharp: vmm_get_physical() answers 0 for both "absent" and
+ * "present, mapped to frame 0". */
 static void test_vmm_guard_page_alias_refused(void)
 {
-    TEST_KLOG_EXPECT("mm", "maps a DIFFERENT frame -- refusing to report it freeable");
+    TEST_KLOG_EXPECT("mm", "not restored -- keeping its frames");
     uintptr_t frame = pmm_alloc_frame();
+    uintptr_t va = hv(frame);
     uint32_t free_before, free_guarded;
     int rc;
 
@@ -202,212 +180,72 @@ static void test_vmm_guard_page_alias_refused(void)
         return;
 
     free_before = vmm_guard_pages_free();
-    if (!guard_test_install_or_release(frame, "TEST: alias guard"))
+    rc = vmm_install_stack_guard(va, frame, "TEST: alias guard");
+    TEST_ASSERT_EQ(rc, VMM_GUARD_OK, "guard installed for the test");
+    if (rc != VMM_GUARD_OK) {
+        if (rc == VMM_GUARD_UNAVAILABLE)
+            pmm_free_frame(frame);
         return;
+    }
     free_guarded = vmm_guard_pages_free();
     TEST_ASSERT_EQ(free_guarded, free_before - 1, "install consumed one guard slot");
 
-    /* Re-point the guard VA at physical frame 0 without going through the
-     * guard API -- the shape an unrelated mapper would leave behind. */
-    TEST_ASSERT_EQ(vmm_map_page(frame, 0, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE), 0,
+    TEST_ASSERT_EQ(vmm_map_page(va, 0, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_NX), 0,
                    "guard VA aliased to physical frame 0");
+    TEST_ASSERT_EQ(vmm_uninstall_stack_guard(va, frame), -1, "uninstall refuses a present alias");
+    TEST_ASSERT(vmm_get_physical(va) == 0, "refused uninstall left the alias untouched");
+    TEST_ASSERT_EQ(vmm_guard_pages_free(), free_guarded, "refused uninstall KEPT the registration for a retry");
 
-    rc = vmm_uninstall_guard_page(frame);
-    TEST_ASSERT_EQ(rc, -1, "uninstall refuses a present alias to frame 0");
-    TEST_ASSERT(vmm_get_physical(frame) == 0,
-                "refused uninstall left the alias untouched");
-
-    /* The registration is surrendered only as the COMMIT step, so a REFUSED
-     * uninstall must still own the VA -- otherwise the retry below would land
-     * on the unregistered path, which refuses by design, and the run would be
-     * stranded for the life of the boot. (The vmm_map_fail_next seam cannot
-     * exercise this: it is gated to PASSIVE_LEVEL and the guard transaction
-     * runs under spin_lock_irqsave.) */
-    TEST_ASSERT_EQ(vmm_guard_pages_free(), free_guarded,
-                   "refused uninstall KEPT the registration for a retry");
-
-    /* Repair the alias by hand, then retry: the API deliberately refused to
-     * repair a mapping it does not own. */
-    TEST_ASSERT_EQ(vmm_map_page(frame, frame, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE), 0,
-                   "identity mapping restored by the test");
-    rc = vmm_uninstall_guard_page(frame);
+    vmm_unmap_page(va, 0);
+    rc = vmm_uninstall_stack_guard(va, frame);
     TEST_ASSERT_EQ(rc, 0, "retry after a refused uninstall succeeds");
-    TEST_ASSERT_EQ(vmm_guard_pages_free(), free_before,
-                   "successful retry released the guard slot");
+    TEST_ASSERT_EQ(vmm_guard_pages_free(), free_before, "successful retry released the guard slot");
+    TEST_ASSERT(vmm_query_flags(va) & VMM_FLAG_WRITABLE, "and the frame is writable again");
     if (rc == 0)
         pmm_free_frame(frame);
 }
 
-/* A registered guard's leaf is REWRITTEN on uninstall, not merely inspected:
- * the frame is about to go back to the PMM, so the identity mapping has to be
- * writable (the next allocator's zero-fill writes through it) and kernel-only
- * (a freed kernel frame must not stay reachable from ring 3). A same-frame
- * mapping left read-only or user-accessible by another path must be normalized,
- * not waved through on the address alone. */
-static void test_vmm_guard_page_flags_normalized(void)
+/* A VA the guard table has never heard of is never rewritten, whether it maps
+ * its frame or nothing; and an install over a VA that maps another frame, or
+ * its own read-only, is refused as not reusable and changes nothing. */
+static void test_vmm_guard_page_unregistered_refused(void)
 {
-    uintptr_t frame = pmm_alloc_frame();
-    uint64_t flags;
-    int rc;
-
-    TEST_ASSERT(frame != 0, "flag-normalization test frame allocated");
-    if (!frame)
-        return;
-
-    /* Case 1: same frame, read-only. */
-    if (!guard_test_install_or_release(frame, "TEST: RO guard"))
-        return;
-    TEST_ASSERT_EQ(vmm_map_page(frame, frame, VMM_FLAG_PRESENT), 0,
-                   "guard VA remapped read-only to its own frame");
-    rc = vmm_uninstall_guard_page(frame);
-    TEST_ASSERT_EQ(rc, 0, "uninstall accepts a same-frame read-only mapping");
-    flags = vmm_query_flags(frame);
-    TEST_ASSERT(flags & VMM_FLAG_WRITABLE,
-                "uninstall restored WRITABLE before authorizing the free");
-    if (rc != 0)
-        return;         /* not restored -- quarantine rather than free */
-
-    /* Case 2: same frame, user-accessible. */
-    if (!guard_test_install_or_release(frame, "TEST: user guard"))
-        return;
-    TEST_ASSERT_EQ(vmm_map_page(frame, frame,
-                                VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER), 0,
-                   "guard VA remapped user-accessible to its own frame");
-    rc = vmm_uninstall_guard_page(frame);
-    TEST_ASSERT_EQ(rc, 0, "uninstall accepts a same-frame user-accessible mapping");
-    flags = vmm_query_flags(frame);
-    TEST_ASSERT(!(flags & VMM_FLAG_USER),
-                "uninstall cleared USER before authorizing the free");
-
-    /* Free only on a CONFIRMED restore, exactly as the production teardown does. */
-    if (rc == 0)
-        pmm_free_frame(frame);
-}
-
-/* An UNREGISTERED VA is inspected, never rewritten -- that mapping belongs to
- * someone else. It therefore has to fail CLOSED: a read-only identity leaf is
- * not safe to hand to the PMM (the next allocator's zero-fill would fault), so
- * uninstall must refuse rather than wave it through on the address alone. */
-static void test_vmm_guard_page_unregistered_ro_refused(void)
-{
-    TEST_KLOG_EXPECT("mm", "could not be restored to its identity mapping");
-    uintptr_t frame = pmm_alloc_frame();
-    int rc;
-
-    TEST_ASSERT(frame != 0, "unregistered-RO test frame allocated");
-    if (!frame)
-        return;
-
-    /* Split first: vmm_map_page on a 4 KiB VA inside an unsplit 2 MiB region
-     * must not be the thing that demotes it. No guard is installed here -- the
-     * point is a VA the guard table has never heard of. */
-    TEST_ASSERT_EQ(vmm_split_huge_page(frame), 0, "region split for the unregistered case");
-    TEST_ASSERT_EQ(vmm_map_page(frame, frame, VMM_FLAG_PRESENT), 0,
-                   "unregistered VA mapped read-only to its own frame");
-
-    rc = vmm_uninstall_guard_page(frame);
-    TEST_ASSERT_EQ(rc, -1, "uninstall refuses an unregistered read-only mapping");
-
-    /* Restore by hand and return the frame. */
-    TEST_ASSERT_EQ(vmm_map_page(frame, frame, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE), 0,
-                   "identity mapping restored by the test");
-    if (vmm_get_physical(frame) == frame)
-        pmm_free_frame(frame);
-}
-
-/* An unregistered VA that is ABSENT is not ours to repair. It is exactly the
- * state install refuses as VMM_GUARD_VA_UNSAFE, so repairing it here would
- * launder a refused install into an authorized free. Uninstall must fail closed
- * and leave the PTE alone. */
-static void test_vmm_guard_page_unregistered_absent_refused(void)
-{
-    TEST_KLOG_EXPECT("mm", "is unmapped with no table entry -- refusing, not ours to repair");
-    uintptr_t frame = pmm_alloc_frame();
-
-    TEST_ASSERT(frame != 0, "unregistered-absent test frame allocated");
-    if (!frame)
-        return;
-
-    /* Clear the mapping WITHOUT registering a guard. */
-    TEST_ASSERT_EQ(vmm_split_huge_page(frame), 0, "region split for the absent case");
-    vmm_unmap_page(frame, 0);
-    TEST_ASSERT(vmm_get_physical(frame) == 0, "unregistered VA is absent");
-
-    TEST_ASSERT_EQ(vmm_uninstall_guard_page(frame), -1,
-                   "uninstall refuses an unregistered absent VA");
-    TEST_ASSERT(vmm_get_physical(frame) == 0,
-                "refused uninstall left the PTE untouched");
-
-    /* Restore by hand and return the frame. */
-    TEST_ASSERT_EQ(vmm_map_page(frame, frame, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE), 0,
-                   "identity mapping restored by the test");
-    if (vmm_get_physical(frame) == frame)
-        pmm_free_frame(frame);
-}
-
-/* Installing a guard means clearing the identity mapping of that frame, so a VA
- * that currently maps SOMETHING ELSE must be refused rather than stamped over.
- * In an identity-mapped kernel a fixed VA is just a number, and nothing stops
- * the PMM from returning the frame whose physical address equals it. */
-static void test_vmm_guard_page_install_alias_refused(void)
-{
-    TEST_KLOG_EXPECT("mm", "is not a kernel-writable identity mapping -- refusing, frame is NOT reusable");
+    TEST_KLOG_EXPECT("mm", "not restored -- keeping its frames");
+    TEST_KLOG_EXPECT("mm", "writable -- refusing");
     uintptr_t frame = pmm_alloc_frame();
     uintptr_t other = pmm_alloc_frame();
+    uintptr_t va = hv(frame);
 
-    TEST_ASSERT(frame != 0 && other != 0, "install-alias test frames allocated");
+    TEST_ASSERT(frame != 0 && other != 0, "test frames allocated");
     if (!frame || !other)
         return;
 
-    TEST_ASSERT_EQ(vmm_split_huge_page(frame), 0, "region split for the install-alias case");
-    TEST_ASSERT_EQ(vmm_map_page(frame, other, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE), 0,
+    TEST_ASSERT_EQ(vmm_uninstall_stack_guard(va, frame), -1, "an unregistered mapped VA is refused");
+    TEST_ASSERT_EQ(vmm_split_huge_page(va), 0, "region split");
+    TEST_ASSERT_EQ(vmm_map_page(va, other, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_NX), 0,
                    "VA re-pointed at an unrelated frame");
-
-    /* The code must be distinguishable from a capacity refusal: this one says
-     * the frame is NOT reusable, so producers quarantine the run instead of
-     * returning it to the PMM. */
-    TEST_ASSERT_EQ(vmm_install_guard_page(frame, "TEST: install over alias"),
-                   VMM_GUARD_VA_UNSAFE,
+    TEST_ASSERT_EQ(vmm_install_stack_guard(va, frame, "TEST: install over alias"), VMM_GUARD_VA_UNSAFE,
                    "install refuses a VA that does not map its own frame");
-    TEST_ASSERT(vmm_get_physical(frame) == other,
-                "refused install left the unrelated mapping intact");
+    TEST_ASSERT(vmm_get_physical(va) == other, "refused install left the unrelated mapping intact");
+    TEST_ASSERT_EQ(vmm_map_page(va, frame, VMM_FLAG_PRESENT | VMM_FLAG_NX), 0, "VA remapped read-only");
+    TEST_ASSERT_EQ(vmm_install_stack_guard(va, frame, "TEST: install over read-only"), VMM_GUARD_VA_UNSAFE,
+                   "install refuses a read-only mapping as not reusable");
+    vmm_unmap_page(va, 0);
+    TEST_ASSERT_EQ(vmm_uninstall_stack_guard(va, frame), -1, "an unregistered absent VA is refused");
+    TEST_ASSERT(vmm_get_physical(va) == 0, "and its leaf is left alone");
 
-    /* Same-frame but READ-ONLY is equally not-reusable: a later owner's
-     * zero-fill would fault through the identity address. It must report
-     * VMM_GUARD_VA_UNSAFE, never the PMM-safe VMM_GUARD_UNAVAILABLE, whatever
-     * else would have failed afterwards. */
-    TEST_ASSERT_EQ(vmm_map_page(frame, frame, VMM_FLAG_PRESENT), 0,
-                   "VA remapped read-only to its own frame");
-    TEST_ASSERT_EQ(vmm_install_guard_page(frame, "TEST: install over read-only"),
-                   VMM_GUARD_VA_UNSAFE,
-                   "install refuses a read-only identity mapping as not reusable");
-
-    /* User-accessible is deliberately NOT a refusal at install: a frame may have
-     * been a user page before. The guard is about to unmap the page anyway, and uninstall
-     * rewrites the leaf kernel-only before authorizing any free. */
-    TEST_ASSERT_EQ(vmm_map_page(frame, frame,
-                                VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER), 0,
-                   "VA remapped user-accessible to its own frame");
-    TEST_ASSERT_EQ(vmm_install_guard_page(frame, "TEST: install over user"),
-                   VMM_GUARD_OK,
-                   "install accepts a user-accessible identity mapping");
-    TEST_ASSERT_EQ(vmm_uninstall_guard_page(frame), 0, "that guard uninstalls cleanly");
-    TEST_ASSERT(!(vmm_query_flags(frame) & VMM_FLAG_USER),
-                "uninstall left the leaf kernel-only");
-
-    /* Restore by hand and return both frames. */
-    TEST_ASSERT_EQ(vmm_map_page(frame, frame, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE), 0,
-                   "identity mapping restored by the test");
-    if (vmm_get_physical(frame) == frame) {
+    TEST_ASSERT_EQ(vmm_map_page(va, frame, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_NX), 0,
+                   "mapping restored by the test");
+    if (vmm_get_physical(va) == frame) {
         pmm_free_frame(frame);
         pmm_free_frame(other);
     }
 }
 
 /* Saturating the guard table must REFUSE the install, not silently drop the
- * entry after the PTE is already cleared. The dropped-entry shape was the bug:
- * install reported success, uninstall found no entry and skipped the remap, and
- * the caller handed a still-unmapped frame back to the PMM.
+ * entry after the PTE is already cleared: install would report success,
+ * uninstall find no entry, and the caller hand a still-unmapped frame back to
+ * the PMM.
  *
  * The scratch array is a file static rather than a 1 KiB stack local; the test
  * runner is single-threaded on the BSP, so it needs no locking. */
@@ -418,71 +256,56 @@ static void test_vmm_guard_page_saturation(void)
     uint32_t free_slots = vmm_guard_pages_free();
     uint32_t filled = 0;
     uint32_t i;
-    int saturated;
 
-    TEST_ASSERT(free_slots <= VMM_MAX_GUARD_PAGES,
-                "free guard slots within table capacity");
+    TEST_ASSERT(free_slots <= VMM_MAX_GUARD_PAGES, "free guard slots within table capacity");
 
-    /* Fill every remaining slot, guarding only frames this test owns. */
     for (i = 0; i < free_slots; i++) {
         uintptr_t frame = pmm_alloc_frame();
         int rc;
 
         if (!frame)
             break;
-        rc = vmm_install_guard_page(frame, "TEST: saturation guard");
+        rc = vmm_install_stack_guard(hv(frame), frame, "TEST: saturation guard");
         if (rc != VMM_GUARD_OK) {
-            /* Obey the contract this suite exists to prove: only
-             * VMM_GUARD_UNAVAILABLE leaves a frame that is safe to hand back.
-             * The identity check runs BEFORE the capacity check, so any install
-             * can report VMM_GUARD_VA_UNSAFE. */
             if (rc == VMM_GUARD_UNAVAILABLE)
                 pmm_free_frame(frame);
             break;
         }
         s_guard_sat_frames[filled++] = frame;
     }
-    saturated = (filled == free_slots);
-    TEST_ASSERT(saturated, "every free guard slot accepted an install");
+    TEST_ASSERT(filled == free_slots, "every free guard slot accepted an install");
 
-    /* TEST_ASSERT records a failure but does NOT abort the test, so the
-     * overflow probe runs only when the table really is full. On a partial
-     * fill the probe would SUCCEED, and freeing its frame afterwards would
-     * hand a still-unmapped page back to the PMM -- the test would poison the
-     * allocator it is meant to protect. */
-    if (saturated) {
+    /* TEST_ASSERT does not abort, so the overflow probe runs only when the
+     * table really is full. */
+    if (filled == free_slots) {
         uintptr_t extra = pmm_alloc_frame();
 
         TEST_ASSERT_EQ(vmm_guard_pages_free(), 0, "guard table is saturated");
         if (extra) {
-            /* One install past capacity: must fail AND leave the frame mapped. */
-            int rc = vmm_install_guard_page(extra, "TEST: overflow guard");
-            TEST_ASSERT_EQ(rc, VMM_GUARD_UNAVAILABLE,
-                           "install reports capacity failure once the table is full");
-            if (rc == VMM_GUARD_OK) {
-                /* Unexpected success: restore before the frame goes back. */
-                if (vmm_uninstall_guard_page(extra) == 0)
-                    pmm_free_frame(extra);
-            } else if (rc == VMM_GUARD_UNAVAILABLE) {
-                TEST_ASSERT(vmm_get_physical(extra) == extra,
+            int rc = vmm_install_stack_guard(hv(extra), extra, "TEST: overflow guard");
+
+            TEST_ASSERT_EQ(rc, VMM_GUARD_UNAVAILABLE, "install reports capacity failure once the table is full");
+            if (rc == VMM_GUARD_UNAVAILABLE)
+                TEST_ASSERT(vmm_get_physical(hv(extra)) == extra,
                             "refused install left the frame mapped (fail before clearing)");
+            if (rc == VMM_GUARD_UNAVAILABLE ||
+                (rc == VMM_GUARD_OK && vmm_uninstall_stack_guard(hv(extra), extra) == 0))
                 pmm_free_frame(extra);
-            }
-            /* VMM_GUARD_VA_UNSAFE: quarantined, deliberately not freed. */
         }
     }
 
     /* Unwind: a frame goes back to the PMM only on a CONFIRMED restore. */
     for (i = 0; i < filled; i++) {
-        int rc = vmm_uninstall_guard_page(s_guard_sat_frames[i]);
+        uintptr_t frame = s_guard_sat_frames[i];
+        int rc = vmm_uninstall_stack_guard(hv(frame), frame);
+
         TEST_ASSERT_EQ(rc, 0, "saturation guard uninstalled");
-        TEST_ASSERT(vmm_get_physical(s_guard_sat_frames[i]) == s_guard_sat_frames[i],
+        TEST_ASSERT(vmm_get_physical(hv(frame)) == frame,
                     "uninstall restored the mapping before the frame is freed");
         if (rc == 0)
-            pmm_free_frame(s_guard_sat_frames[i]);
+            pmm_free_frame(frame);
     }
-    TEST_ASSERT_EQ(vmm_guard_pages_free(), free_slots,
-                   "guard table returned to its pre-test occupancy");
+    TEST_ASSERT_EQ(vmm_guard_pages_free(), free_slots, "guard table returned to its pre-test occupancy");
 }
 
 /* --- vmm_map_user_page round-trip test ---
@@ -507,14 +330,14 @@ static void test_vmm_map_user_page_roundtrip(void)
     int rc = vmm_map_user_page(cr3, test_va, frame);
     TEST_ASSERT(rc == 0, "vmm_map_user_page succeeds");
 
-    /* Write a pattern through the identity map (phys == kernel VA) */
-    volatile uint64_t *id_ptr = (volatile uint64_t *)frame;
+    /* Write a pattern through the frame's direct-map address */
+    volatile uint64_t *id_ptr = (volatile uint64_t *)mm_phys_to_hhdm(frame);
     *id_ptr = 0xDEADBEEF12345678ULL;
 
     /* Read back through the mapped user VA */
     volatile uint64_t *user_ptr = (volatile uint64_t *)test_va;
     TEST_ASSERT_EQ(*user_ptr, 0xDEADBEEF12345678ULL,
-                   "user VA reads pattern written via identity map");
+                   "user VA reads pattern written through the direct map");
 
     /* Verify the mapping resolves to our frame */
     uintptr_t resolved = vmm_get_physical(test_va);
@@ -691,16 +514,9 @@ static void test_vmm_user_pml4_create_destroy(void)
     uint64_t *pd = (uint64_t *)mm_phys_to_hhdm(pdpt[0] & TEST_PTE_ADDR_MASK);
     TEST_ASSERT(pd != (void *)0, "PD phys has an HHDM alias");
 
-    /* Cloned kernel PD entry (VA 0x0) is a kernel-only mapping with the User
-     * bit CLEARED -- the "cloned per-process kernel pages don't have the User
-     * bit" guarantee. It may be a 2 MiB huge page OR a 4 KiB PT: a per-page
-     * change in the low 2 MiB (a guard page or an unmapped fixed boot table)
-     * splits it, so PD[0] can be a split PT after boot. The kernel image is no
-     * longer here (it runs in the -2 GiB window, the higher-half relocation). The
-     * supervisor-only invariant holds either way. */
-    TEST_ASSERT((pd[0] & VMM_FLAG_PRESENT) != 0, "cloned kernel PD[0] Present");
-    TEST_ASSERT((pd[0] & VMM_FLAG_USER) == 0,
-                "cloned kernel PD[0] has NO User bit (supervisor-only)");
+    /* The kernel has no low mapping to clone: a new process starts with
+     * nothing at the bottom of its address space, page 0 included. */
+    TEST_ASSERT_EQ(pd[0], 0, "a process root maps nothing below its image window");
 
     /* PD[USER_PD_INDEX] was split from a huge page into a 4 KiB PT. */
     TEST_ASSERT((pd[USER_PD_INDEX] & VMM_FLAG_PRESENT) != 0,
@@ -759,17 +575,18 @@ static void test_vmm_set_user_page_sets_bit(void)
  * forked child's stack, 2026-12-09). */
 static void test_vmm_set_user_page_shared_table(void)
 {
-    uintptr_t buf = pmm_alloc_contiguous_in(0x200000ull, (uint64_t)USER_PD_INDEX << 21, 1);
+    const uintptr_t va = 0x20000000u;   /* a low address the kernel root maps nothing at */
+    uintptr_t frame = pmm_alloc_frame();
     uintptr_t cr3, cr3b;
     uint64_t *kpd, *pd, *pdb, *pml4, *pdpt, *upt, *kpt;
     uint64_t kroot = vmm_get_kernel_cr3() & TEST_PTE_ADDR_MASK;
     uint64_t pdi, pti;
 
-    if (!buf) { TEST_SKIP("no identity frame below the user window"); return; }
-    pdi = (buf >> 21) & 0x1FF;
-    pti = (buf >> 12) & 0x1FF;
-    /* Make the kernel's PD entry for this 2 MiB a table, as a guard would. */
-    TEST_ASSERT_EQ(vmm_split_huge_page(buf), 0, "kernel PD entry split into a table");
+    if (!frame) { TEST_SKIP("pmm_alloc_frame failed"); return; }
+    pdi = (va >> 21) & 0x1FF;
+    pti = (va >> 12) & 0x1FF;
+    /* Make the kernel's PD entry for this 2 MiB a table. */
+    TEST_ASSERT_EQ(vmm_map_page(va, frame, VMM_KERNEL_RW), 0, "kernel PD entry is a table");
     pml4 = (uint64_t *)mm_phys_to_hhdm(kroot);
     pdpt = (uint64_t *)mm_phys_to_hhdm(pml4[0] & TEST_PTE_ADDR_MASK);
     kpd  = (uint64_t *)mm_phys_to_hhdm(pdpt[0] & TEST_PTE_ADDR_MASK);
@@ -781,7 +598,7 @@ static void test_vmm_set_user_page_shared_table(void)
     if (!cr3 || !cr3b) {
         if (cr3) vmm_destroy_user_pml4(cr3);
         if (cr3b) vmm_destroy_user_pml4(cr3b);
-        pmm_free_contiguous(buf, 1);
+        vmm_unmap_page(va, 1);
         TEST_SKIP("no frames for two user roots");
         return;
     }
@@ -794,21 +611,21 @@ static void test_vmm_set_user_page_shared_table(void)
     TEST_ASSERT_EQ(pd[pdi] & TEST_PTE_ADDR_MASK, kpd[pdi] & TEST_PTE_ADDR_MASK,
                    "fresh user root shares the kernel's table");
 
-    vmm_set_user_page(cr3, buf);
+    vmm_set_user_page(cr3, va);
     TEST_ASSERT((pd[pdi] & TEST_PTE_ADDR_MASK) != (kpd[pdi] & TEST_PTE_ADDR_MASK),
                 "user root got a private copy of the table");
     TEST_ASSERT((pd[pdi] & VMM_FLAG_USER) != 0, "PD entry carries User");
     TEST_ASSERT((pd[pdi] & VMM_FLAG_PT_OWNED) != 0, "private copy is owned by the user root");
     upt = (uint64_t *)mm_phys_to_hhdm(pd[pdi] & TEST_PTE_ADDR_MASK);
     TEST_ASSERT((upt[pti] & VMM_FLAG_USER) != 0, "PTE carries User in the private copy");
-    TEST_ASSERT_EQ(upt[pti] & TEST_PTE_ADDR_MASK, (uint64_t)buf, "private copy maps the same frame");
+    TEST_ASSERT_EQ(upt[pti] & TEST_PTE_ADDR_MASK, (uint64_t)frame, "private copy maps the same frame");
     TEST_ASSERT_EQ(kpt[pti] & VMM_FLAG_USER, 0ull, "kernel's table is untouched");
     TEST_ASSERT_EQ(pdb[pdi] & TEST_PTE_ADDR_MASK, kpd[pdi] & TEST_PTE_ADDR_MASK,
                    "another user root still shares the untouched kernel table");
 
     vmm_destroy_user_pml4(cr3b);
     vmm_destroy_user_pml4(cr3);
-    pmm_free_contiguous(buf, 1);
+    vmm_unmap_page(va, 1);
 }
 
 /* ---- Stack guards and the cross-CPU shootdown (higher-half startup) ---- */
@@ -1059,16 +876,19 @@ static void test_kstack_guard_lifecycle(void)
 static void test_vmm_set_ro(void)
 {
     /* W^X (TODO-27 sec3): vmm_set_ro clears WRITABLE, keeps PRESENT + phys. */
-    uintptr_t base = pmm_alloc_contiguous(1);
-    if (!base) { TEST_SKIP("pmm_alloc_contiguous(1) failed"); return; }
+    const uintptr_t base = 0xFFFFFFFF70000000ULL;   /* unused by the kernel */
+    uintptr_t frame = pmm_alloc_frame();
+    if (!frame) { TEST_SKIP("pmm_alloc_frame failed"); return; }
+    TEST_ASSERT_EQ(vmm_map_page(base, frame, VMM_KERNEL_RW), 0, "mapped writable");
     int rc = vmm_set_ro(base, 4096);
     TEST_ASSERT(rc == 0, "vmm_set_ro succeeds on a mapped page");
     uint64_t f = vmm_query_flags(base);
     TEST_ASSERT((f & VMM_FLAG_PRESENT) != 0, "vmm_set_ro keeps the page present");
     TEST_ASSERT((f & VMM_FLAG_WRITABLE) == 0, "vmm_set_ro clears the WRITABLE bit");
-    TEST_ASSERT(vmm_get_physical(base) == base, "vmm_set_ro preserves the mapping");
+    TEST_ASSERT(vmm_get_physical(base) == frame, "vmm_set_ro preserves the mapping");
     /* overflow / size rejection */
     TEST_ASSERT(vmm_set_ro(base, 0x800000000000ULL) == -1, "vmm_set_ro rejects oversized range");
+    vmm_unmap_page(base, 1);
 }
 
 /* A read-only leaf, or a read-only table above a writable leaf, both refuse a
@@ -1110,8 +930,10 @@ static void test_vmm_set_nx(void)
 {
     /* W^X (TODO-27 sec3): vmm_set_nx sets NX (when the CPU supports it), keeps
      * WRITABLE + PRESENT + phys. */
-    uintptr_t base = pmm_alloc_contiguous(1);
-    if (!base) { TEST_SKIP("pmm_alloc_contiguous(1) failed"); return; }
+    const uintptr_t base = 0xFFFFFFFF70000000ULL;   /* unused by the kernel */
+    uintptr_t frame = pmm_alloc_frame();
+    if (!frame) { TEST_SKIP("pmm_alloc_frame failed"); return; }
+    TEST_ASSERT_EQ(vmm_map_page(base, frame, VMM_KERNEL_RW), 0, "mapped writable");
     int rc = vmm_set_nx(base, 4096);
     TEST_ASSERT(rc == 0, "vmm_set_nx succeeds on a mapped page");
     uint64_t f = vmm_query_flags(base);
@@ -1121,7 +943,8 @@ static void test_vmm_set_nx(void)
         TEST_ASSERT((f & VMM_FLAG_NX) != 0, "vmm_set_nx sets the NX bit");
     else
         TEST_ASSERT((f & VMM_FLAG_NX) == 0, "vmm_set_nx no-ops NX when CPU lacks it");
-    TEST_ASSERT(vmm_get_physical(base) == base, "vmm_set_nx preserves the mapping");
+    TEST_ASSERT(vmm_get_physical(base) == frame, "vmm_set_nx preserves the mapping");
+    vmm_unmap_page(base, 1);
 }
 
 /* Kernel-image W^X (TODO-10 S17): kernel_wx_protect/kernel_rodata_protect ran
@@ -1191,14 +1014,8 @@ void test_register_vmm(void)
                             test_vmm_guard_page_saturation, TEST_CAT_MM);
     test_suite_register_cat("VMM: guard uninstall refuses aliased mapping",
                             test_vmm_guard_page_alias_refused, TEST_CAT_MM);
-    test_suite_register_cat("VMM: guard uninstall normalizes leaf flags",
-                            test_vmm_guard_page_flags_normalized, TEST_CAT_MM);
-    test_suite_register_cat("VMM: guard uninstall fails closed on unregistered RO",
-                            test_vmm_guard_page_unregistered_ro_refused, TEST_CAT_MM);
-    test_suite_register_cat("VMM: guard install refuses non-identity VA",
-                            test_vmm_guard_page_install_alias_refused, TEST_CAT_MM);
-    test_suite_register_cat("VMM: guard uninstall refuses unregistered absent VA",
-                            test_vmm_guard_page_unregistered_absent_refused, TEST_CAT_MM);
+    test_suite_register_cat("VMM: a guard never touches a VA it does not own",
+                            test_vmm_guard_page_unregistered_refused, TEST_CAT_MM);
     test_suite_register_cat("VMM: map_user_page roundtrip",
                             test_vmm_map_user_page_roundtrip, TEST_CAT_MM);
     test_suite_register_cat("VMM: fault-inject vmm_map_fail_next",

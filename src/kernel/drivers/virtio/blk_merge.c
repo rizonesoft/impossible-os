@@ -22,6 +22,7 @@
  * ============================================================================ */
 
 #include "kernel/drivers/virtio/blk_internal.h"
+#include "kernel/mm/pmm.h"
 
 /* ---- Merge configuration ---- */
 #define MERGE_MAX_COALESCE     8       /* Max requests to merge */
@@ -249,7 +250,7 @@ int merge_execute_read(int merge_dir, uint64_t original_sector,
                                 original_count * topo.blk_size,
                                 original_buffer);
     }
-    combined = (void *)buf_phys;
+    combined = (void *)mm_phys_to_hhdm(buf_phys);
 
     /* Read the merged range */
     ret = virtio_blk_do_io(VIRTIO_BLK_T_IN, merged_sector,

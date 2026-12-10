@@ -2281,7 +2281,7 @@ struct boot_info {
      * kstack_size is the TOTAL run in bytes (4 KiB multiple, including the
      * guard); the kernel's floor applies to size - guard_size, since guard
      * bytes are not stack. kstack_guard_size is EXACTLY one page at the BASE,
-     * which the kernel unmaps via vmm_install_guard_page once paging is live,
+     * which the kernel unmaps via vmm_install_stack_guard once paging is live,
      * so an overflow faults with a label instead of walking into whatever sits
      * below; a wider guard is refused, because the installer unmaps the base
      * page and a multi-page guard would leave the page the stack really grows
@@ -2700,12 +2700,11 @@ enum boot_info_ingest_result boot_phase0_ingest_with_ops(
 void boot_store_reject_render(void);
 
 /* Resolve the virtual surface boot_halt() may paint into (driver backbuffer
- * once fb_init() has mapped VRAM, or identity-mapped g_boot_info.fb.addr
- * below BOOT_INFO_EARLY_MAP_END before fb_init()). Implemented in boot_halt.c. */
+ * once fb_init() has run, or fb_vram_view() before it). Implemented in boot_halt.c. */
 int boot_halt_select_surface(int fb_ready, int fb_refused,
                              uint32_t *backbuf, uint32_t bb_w, uint32_t bb_h,
                              uint32_t bb_stride,
-                             int fb_available, uint64_t fb_addr,
+                             int fb_available, volatile uint32_t *vram,
                              uint32_t fb_bpp, uint32_t fb_w, uint32_t fb_h,
                              uint32_t fb_pitch_bytes,
                              volatile uint32_t **out_surface,

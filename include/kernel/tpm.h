@@ -22,6 +22,8 @@ int tpm_version(void);
 
 /* Returns the number of measured boot events in the event log. */
 uint32_t tpm_event_count(void);
+/* The raw event log the loader handed over (tpm_event_log_size bytes), or NULL. */
+const uint8_t *tpm_event_log_bytes(void);
 
 /* ---- TCG event-log parse result (measured-boot event-log hardening) ----
  *

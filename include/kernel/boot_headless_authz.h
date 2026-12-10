@@ -37,7 +37,7 @@ typedef enum {
  * no globals, no dereference, every input yields exactly one class.
  *
  * Split out of the take path so the whole refusal matrix is unit-testable: the
- * take itself dereferences a physical address through the boot identity map,
+ * take itself reads a physical address through the direct map,
  * which a test cannot synthesize, so a classifier folded into it could only
  * ever be exercised on the one shape a live boot happens to present. Same
  * split, and the same reason, as boot_seed_desc_classify.

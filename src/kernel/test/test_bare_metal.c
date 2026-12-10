@@ -685,21 +685,23 @@ static void test_bm_df_classifier_uses_the_guard_registry(void)
 {
     const char *possible = "Double Fault (possible kernel stack guard overflow)";
     const char *fallback = "Double Fault";
-    uintptr_t frame = pmm_alloc_frame();
+    uintptr_t phys = pmm_alloc_frame();
+    uintptr_t frame;
     const char *r;
     int rc;
 
-    if (!frame) {
+    if (!phys) {
         TEST_SKIP("no free frame for a scratch guard");
         return;
     }
 
-    rc = vmm_install_guard_page(frame, "GUARD: classifier scratch");
+    frame = (uintptr_t)mm_phys_to_hhdm(phys);
+    rc = vmm_install_stack_guard(frame, phys, "GUARD: classifier scratch");
     if (rc != VMM_GUARD_OK) {
         /* VMM_GUARD_VA_UNSAFE means the frame is not PMM-safe: quarantine it
          * rather than freeing it, exactly as the production callers do. */
         if (rc != VMM_GUARD_VA_UNSAFE)
-            pmm_free_frame(frame);
+            pmm_free_frame(phys);
         TEST_SKIP("scratch guard could not be installed");
         return;
     }
@@ -721,15 +723,15 @@ static void test_bm_df_classifier_uses_the_guard_registry(void)
     TEST_ASSERT(r == fallback,
                 "addresses outside every guard must keep the vector name");
 
-    /* Teardown is ASSERTED, not merely attempted. vmm_uninstall_guard_page
+    /* Teardown is ASSERTED, not merely attempted. vmm_uninstall_stack_guard
      * deliberately keeps the registry entry on failure, so a silent failure
      * here would leave this test's guard live in the boot-time address space
      * for every later test and for the rest of boot, while the suite stayed
      * green. Free only on success, per the vmm.h contract. */
-    rc = vmm_uninstall_guard_page(frame);
+    rc = vmm_uninstall_stack_guard(frame, phys);
     TEST_ASSERT_EQ(rc, 0, "scratch guard must uninstall cleanly");
     if (rc == 0)
-        pmm_free_frame(frame);
+        pmm_free_frame(phys);
 }
 
 /* ---- Registration ---- */

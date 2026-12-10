@@ -180,7 +180,7 @@ static char *fa_read_cache_text(enum firmware_advisor_cache_state *out_state,
         return (char *)0;
     }
 
-    char *buf = (char *)phys;
+    char *buf = (char *)mm_phys_to_hhdm(phys);
     int n = vfs_read(f, 0, size, (uint8_t *)buf);
     vfs_close(f);
     if (n <= 0 || (uint32_t)n != size) {
@@ -199,7 +199,7 @@ static void fa_release_cache_text(char *buf, uint32_t pages)
 {
     if (!buf || pages == 0)
         return;
-    uintptr_t phys = (uintptr_t)buf;
+    uintptr_t phys = mm_hhdm_to_phys(buf);
     for (uint32_t p = 0; p < pages; p++)
         pmm_free_frame(phys + p * 4096u);
 }
@@ -460,7 +460,7 @@ static void fa_publish_json(struct cJSON *components, uint64_t fetched_unix_time
         return;
     }
     struct json_builder jb;
-    jb_init(&jb, (char *)phys, FA_JSON_BUF_SIZE);
+    jb_init(&jb, (char *)mm_phys_to_hhdm(phys), FA_JSON_BUF_SIZE);
 
     jb_putc(&jb, '{');
     jb_puts(&jb, "\"schema_version\":1");

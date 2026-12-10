@@ -18,11 +18,12 @@
 #include "kernel/boot_init.h"
 #include "kernel/boot_timing.h"
 #include "kernel/uefi_runtime.h"
+#include "kernel/drivers/framebuffer.h"   /* fb_vram_view */
 #include "boot/ab_boot_metadata.h"  /* AB_BOOT_* slot/reason/try constants */
 
 /* ---- State --------------------------------------------------------------- */
 
-static uint32_t *s_fb;
+static volatile uint32_t *s_fb;
 static uint32_t  s_pitch_px;
 static uint32_t  s_width;
 static uint32_t  s_height;
@@ -578,12 +579,12 @@ void vpd_init(void)
      * bare-metal diagnostics need VPD before config is available.
      * vpd_stop_tier1() will clean up if postbars ends up being 0. */
 
-    if (!g_boot_info.fb_available || !g_boot_info.fb.addr) {
+    if (!g_boot_info.fb_available || !fb_vram_view()) {
         s_active = 0;
         return;
     }
 
-    s_fb       = (uint32_t *)(uintptr_t)g_boot_info.fb.addr;
+    s_fb       = fb_vram_view();
     s_pitch_px = g_boot_info.fb.pitch / 4;
     s_width    = g_boot_info.fb.width;
     s_height   = g_boot_info.fb.height;
@@ -836,12 +837,12 @@ const char *vpd_post16_name(uint16_t code)
 
 void vpd_crash_banner(uint16_t last_postcode)
 {
-    if (s_refused || !g_boot_info.fb_available || !g_boot_info.fb.addr)
+    if (s_refused || !g_boot_info.fb_available || !fb_vram_view())
         return;
 
     /* Ensure VPD state is set for rendering helpers */
     if (!s_fb) {
-        s_fb       = (uint32_t *)(uintptr_t)g_boot_info.fb.addr;
+        s_fb       = fb_vram_view();
         s_pitch_px = g_boot_info.fb.pitch / 4;
         s_width    = g_boot_info.fb.width;
         s_height   = g_boot_info.fb.height;
@@ -878,6 +879,19 @@ void vpd_crash_banner(uint16_t last_postcode)
     }
 }
 
+void vpd_vram_moved(void)
+{
+    if (!s_fb)
+        return;
+    s_fb = fb_vram_view();
+    if (!s_fb) {
+        s_active      = 0;
+        s_has_current = 0;
+        s_width       = 0;
+        s_height      = 0;
+    }
+}
+
 void vpd_display_refused(void)
 {
     /* No final vpd_stage_done(): that would draw with the rejected layout.
@@ -885,7 +899,7 @@ void vpd_display_refused(void)
     s_refused     = 1;
     s_active      = 0;
     s_has_current = 0;
-    s_fb          = (uint32_t *)0;
+    s_fb          = (volatile uint32_t *)0;
     s_width       = 0;
     s_height      = 0;
     klog(LOG_INFO, "vpd", "display refused -- POST progress display retired");

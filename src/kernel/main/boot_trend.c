@@ -278,7 +278,7 @@ void boot_trend_publish_json(void)
             pmm_free_frame(in_phys + pp * 4096u);
         return;
     }
-    char *buf = (char *)in_phys;
+    char *buf = (char *)mm_phys_to_hhdm(in_phys);
 
     uint32_t cur_seq = boot_history_kernel_phase3_committed_seq();
     uint32_t cur_unix = 0;
@@ -325,7 +325,7 @@ void boot_trend_publish_json(void)
         }
     }
 
-    char *out_buf = (char *)out_phys;
+    char *out_buf = (char *)mm_phys_to_hhdm(out_phys);
     uint32_t out_cap = BOOT_TREND_BUF_SIZE;
     struct json_builder jb;
     jb_init(&jb, out_buf, out_cap);

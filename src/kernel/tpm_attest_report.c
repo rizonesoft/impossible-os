@@ -298,7 +298,7 @@ tpm_attest_status_t tpm_attest_report_build_from(const struct boot_proto_descrip
     {
         uint32_t ne = tpm_event_count();
         const struct tpm_event *ev = ne ? tpm_event_get(0) : 0;
-        int ok = tpm_attest_manifest_event_ok((const uint8_t *)g_boot_info.tpm_event_log,
+        int ok = tpm_attest_manifest_event_ok(tpm_event_log_bytes(),
                                               g_boot_info.tpm_event_log_size,
                                               ev, ne, out->manifest_sha256);
         out->pcr_bound = tpm_attest_pcr_bound_decide(h, ok, ir.replay_verdict);

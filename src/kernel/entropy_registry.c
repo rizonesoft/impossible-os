@@ -223,7 +223,7 @@ void entropy_publish_json(void)
                                 entropy_source_quality());
     credited = csprng_credited_class();
 
-    jb_init(&jb, (char *)phys, ENTROPY_JSON_SIZE);
+    jb_init(&jb, (char *)mm_phys_to_hhdm(phys), ENTROPY_JSON_SIZE);
     jb_putc(&jb, '{');
     jb_puts(&jb, "\"schema_version\":1,");
     jb_puts(&jb, "\"source_mask\":");

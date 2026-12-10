@@ -28,7 +28,7 @@ The boot benchmark, `hw_profile_init()` in [`hw_profile.c`](../../src/kernel/hw_
 | `task_alloc_xsave()` | Per-task XSAVE area ([`task.c`](../../src/kernel/sched/task.c)) |
 | `msr_read()`, `msr_write()`, `msr_try_read()` | MSR access; `msr_try_read()` is a crash-safe probe ([`msr.c`](../../src/kernel/msr.c)) |
 | `pku_alloc_key()`, `pku_free_key()`, `pku_set_permissions()` | Kernel protection keys ([`pku.h`](../../include/kernel/security/pku.h)) |
-| `vmm_map_huge_1g()`, `vmm_promote_to_1g()` | 1 GiB mappings and runtime promotion ([`vmm.c`](../../src/kernel/mm/vmm.c)) |
+| `vmm_split_huge_page()` | Splits a 2 MiB kernel mapping into 4 KiB pages ([`vmm.c`](../../src/kernel/mm/vmm.c)) |
 | `vmm_map_mmio_wc()` | Write-combining mapping, used for the framebuffer |
 | `memcpy_fast()`, `memset_fast()` | SIMD-tiered memory operations ([`memops.c`](../../src/kernel/mm/memops.c), [`memops_avx512.c`](../../src/kernel/mm/memops_avx512.c)) |
 | `topology_init()` | CPU topology ([`topology.h`](../../include/kernel/topology.h)) |

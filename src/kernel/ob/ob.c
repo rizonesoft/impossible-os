@@ -161,7 +161,7 @@ void *ob_alloc_object(const OBJECT_TYPE *type)
     } else {
         uint64_t frames = (total + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
         uintptr_t phys = pmm_alloc_contiguous(frames);
-        block = phys ? (void *)phys : NULL;
+        block = phys ? (void *)mm_phys_to_hhdm(phys) : NULL;
     }
 
     if (!block) {
@@ -276,7 +276,7 @@ static void ob_free_object(OBJECT_HEADER *hdr)
         frames = (total + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
         uint64_t i;
         for (i = 0; i < frames; i++)
-            pmm_free_frame((uintptr_t)hdr + i * PMM_FRAME_SIZE);
+            pmm_free_frame(mm_hhdm_to_phys(hdr) + i * PMM_FRAME_SIZE);
     } else {
         kfree(hdr);
     }

@@ -137,18 +137,18 @@ void hw_profile_simd_decision(uint32_t sse2_gpix, uint32_t avx_gpix,
 
 /* ===================== scratch buffer ===================== */
 
-/* Returns identity-mapped virtual pointer (== physical) or NULL. */
+/* Returns the buffer in the direct map, or NULL. */
 static void *hwp_alloc_scratch(uint32_t pages)
 {
     uintptr_t phys = pmm_alloc_contiguous(pages);
-    return (phys == 0) ? NULL : (void *)phys;
+    return (phys == 0) ? NULL : (void *)mm_phys_to_hhdm(phys);
 }
 
 static void hwp_free_scratch(void *p, uint32_t pages)
 {
     if (!p)
         return;
-    uintptr_t base = (uintptr_t)p;
+    uintptr_t base = mm_hhdm_to_phys(p);
     for (uint32_t i = 0; i < pages; i++)
         pmm_free_frame(base + (uintptr_t)i * 4096u);
 }

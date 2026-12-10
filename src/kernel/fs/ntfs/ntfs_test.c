@@ -221,7 +221,7 @@ static void test_known_content(struct vfs_node *root)
         test_fail("known_content", "PMM alloc failed");
         return;
     }
-    buf = (uint8_t *)(uintptr_t)buf_phys;
+    buf = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     rc = read_file_via_vfs(root, "test.txt", buf, 4096, &bytes_read);
     if (rc != 0) {
@@ -300,7 +300,7 @@ static void test_resident_file(struct vfs_node *root)
         test_fail("resident_file", "PMM alloc failed");
         return;
     }
-    buf = (uint8_t *)(uintptr_t)buf_phys;
+    buf = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     rc = read_file_via_vfs(root, "resident.txt", buf, 4096, &bytes_read);
     if (rc != 0) {
@@ -368,7 +368,7 @@ static void test_large_file(struct vfs_node *root)
             test_fail("large_file", "PMM alloc failed");
             return;
         }
-        uint8_t *buf = (uint8_t *)(uintptr_t)buf_phys;
+        uint8_t *buf = (uint8_t *)mm_phys_to_hhdm(buf_phys);
         int rc = node->ops->read(node, 0, 4096, buf);
         if (rc <= 0) {
             test_fail("large_file", "read first 4 KB failed");
@@ -406,7 +406,7 @@ static void test_subdir(struct vfs_node *root)
         test_fail("subdir_traversal", "PMM alloc failed");
         return;
     }
-    buf = (uint8_t *)(uintptr_t)buf_phys;
+    buf = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     rc = read_file_via_vfs(root, "subdir/nested.txt", buf, 4096, &bytes_read);
     if (rc != 0) {
@@ -443,7 +443,7 @@ static void test_deep_dir(struct vfs_node *root)
         test_fail("deep_directory", "PMM alloc failed");
         return;
     }
-    buf = (uint8_t *)(uintptr_t)buf_phys;
+    buf = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     rc = read_file_via_vfs(root, "A/B/C/D/E/file.txt",
                             buf, 4096, &bytes_read);
@@ -573,7 +573,7 @@ static void test_dirty_flag(struct ntfs_volume *vol)
         test_fail("dirty_flag_raw", "PMM alloc failed");
         return;
     }
-    rec_buf = (uint8_t *)(uintptr_t)rec_phys;
+    rec_buf = (uint8_t *)mm_phys_to_hhdm(rec_phys);
 
     rc = ntfs_read_mft_record(vol, 3, rec_buf, &hdr);
     if (rc != NTFS_OK) {
@@ -752,7 +752,7 @@ static void test_lznt1_known(struct vfs_node *root)
         test_fail("lznt1_known", "PMM alloc failed");
         return;
     }
-    buf = (uint8_t *)(uintptr_t)buf_phys;
+    buf = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     rc = read_file_via_vfs(root, "compressed/known.txt", buf, 8192, &bytes_read);
     if (rc != 0) {
@@ -819,7 +819,7 @@ static void test_lznt1_sparse(struct vfs_node *root)
         test_fail("lznt1_sparse", "PMM alloc failed");
         return;
     }
-    buf = (uint8_t *)(uintptr_t)buf_phys;
+    buf = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     if (!node->ops || !node->ops->read) {
         test_fail("lznt1_sparse", "read not supported");
@@ -893,7 +893,7 @@ static void test_lznt1_uncompressed(struct vfs_node *root)
         test_fail("lznt1_uncompressed", "PMM alloc failed");
         return;
     }
-    buf = (uint8_t *)(uintptr_t)buf_phys;
+    buf = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     if (!node->ops || !node->ops->read) {
         test_fail("lznt1_uncompressed", "read not supported");
@@ -970,7 +970,7 @@ static void test_lznt1_mixed(struct vfs_node *root)
         test_fail("lznt1_mixed", "PMM alloc failed");
         return;
     }
-    buf = (uint8_t *)(uintptr_t)buf_phys;
+    buf = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     if (!node->ops || !node->ops->read) {
         test_fail("lznt1_mixed", "read not supported");
@@ -1185,7 +1185,7 @@ static void test_cache_hit_rate(struct ntfs_volume *vol)
         test_fail("cache_hit_rate", "PMM alloc failed");
         return;
     }
-    buf = (uint8_t *)(uintptr_t)buf_phys;
+    buf = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     /* Prime the cache with inode 5 (root directory) */
     rc = ntfs_read_mft_record(vol, NTFS_ROOT_INODE, buf, &hdr);
@@ -1241,7 +1241,7 @@ static void test_cache_pinned(struct ntfs_volume *vol)
         test_fail("cache_pinned", "PMM alloc failed");
         return;
     }
-    buf = (uint8_t *)(uintptr_t)buf_phys;
+    buf = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     /* Prime inodes 0 and 5 */
     ntfs_read_mft_record(vol, 0, buf, &hdr);
@@ -1302,7 +1302,7 @@ static void test_cache_eviction(struct ntfs_volume *vol)
         test_fail("cache_eviction", "PMM alloc failed");
         return;
     }
-    buf = (uint8_t *)(uintptr_t)buf_phys;
+    buf = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     evictions_before = vol->mft_cache_evictions;
 
@@ -1356,7 +1356,7 @@ static void test_cache_invalidate(struct ntfs_volume *vol)
         test_fail("cache_invalidate", "PMM alloc failed");
         return;
     }
-    buf = (uint8_t *)(uintptr_t)buf_phys;
+    buf = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     /* Prime inode 3 ($Volume) in the cache */
     rc = ntfs_read_mft_record(vol, 3, buf, &hdr);
@@ -1430,7 +1430,7 @@ static void test_security_desc(struct ntfs_volume *vol)
 
     buf_phys = pmm_alloc_contiguous(1);
     if (!buf_phys) { test_fail("security_desc", "PMM alloc failed"); return; }
-    rec = (uint8_t *)(uintptr_t)buf_phys;
+    rec = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     rc = ntfs_read_mft_record(vol, NTFS_ROOT_INODE, rec, &hdr);
     if (rc != NTFS_OK) {
@@ -1477,7 +1477,7 @@ static void test_reparse_point(struct ntfs_volume *vol)
 
     buf_phys = pmm_alloc_contiguous(1);
     if (!buf_phys) { test_fail("reparse_point", "PMM alloc failed"); return; }
-    rec = (uint8_t *)(uintptr_t)buf_phys;
+    rec = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     for (inode = 0; inode < 30; inode++) {
         rc = ntfs_read_mft_record(vol, inode, rec, &hdr);
@@ -1520,7 +1520,7 @@ static void test_attribute_list(struct ntfs_volume *vol)
 
     buf_phys = pmm_alloc_contiguous(1);
     if (!buf_phys) { test_fail("attribute_list", "PMM alloc failed"); return; }
-    rec = (uint8_t *)(uintptr_t)buf_phys;
+    rec = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     rc = ntfs_read_mft_record(vol, NTFS_ROOT_INODE, rec, &hdr);
     if (rc != NTFS_OK) {
@@ -1559,7 +1559,7 @@ static void test_filename_namespace(struct ntfs_volume *vol)
 
     buf_phys = pmm_alloc_contiguous(1);
     if (!buf_phys) { test_fail("filename_ns", "PMM alloc failed"); return; }
-    rec = (uint8_t *)(uintptr_t)buf_phys;
+    rec = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     rc = ntfs_read_mft_record(vol, 0, rec, &hdr);
     if (rc != NTFS_OK) {
@@ -1632,7 +1632,7 @@ static void test_mftmirr(struct ntfs_volume *vol)
 
     buf_phys = pmm_alloc_contiguous(1);
     if (!buf_phys) { test_fail("mftmirr", "PMM alloc failed"); return; }
-    buf = (uint8_t *)(uintptr_t)buf_phys;
+    buf = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     for (i = 0; i < 4; i++) {
         int rc = ntfs_read_mft_record(vol, (uint64_t)i, buf, &hdr);
@@ -1711,7 +1711,7 @@ static void test_usa_regen(struct ntfs_volume *vol)
 
     buf_phys = pmm_alloc_contiguous(1);
     if (!buf_phys) { test_fail("usa_regen", "PMM alloc failed"); return; }
-    rec = (uint8_t *)(uintptr_t)buf_phys;
+    rec = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     rc = ntfs_read_mft_record(vol, 3, rec, &hdr);
     if (rc != NTFS_OK) {
@@ -1752,7 +1752,7 @@ static void test_mft_alloc(struct ntfs_volume *vol)
     }
     buf_phys = pmm_alloc_contiguous(1);
     if (buf_phys) {
-        rec = (uint8_t *)(uintptr_t)buf_phys;
+        rec = (uint8_t *)mm_phys_to_hhdm(buf_phys);
         rc = ntfs_read_mft_record_raw(vol, inode, rec, &hdr);
         if (rc == NTFS_OK && hdr.magic != NTFS_MAGIC_FILE) {
             pmm_free_frame(buf_phys);
@@ -1840,7 +1840,7 @@ static void test_attr_ops(struct ntfs_volume *vol)
 
     buf_phys = pmm_alloc_contiguous(1);
     if (!buf_phys) { test_fail("attr_ops", "PMM alloc failed"); return; }
-    rec = (uint8_t *)(uintptr_t)buf_phys;
+    rec = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     {
         uint64_t ni = ntfs_alloc_mft_record(vol, 0);
@@ -2468,7 +2468,7 @@ static int64_t fwe_read_inode(struct ntfs_volume *vol, uint64_t inode,
 
     rec_phys = pmm_alloc_contiguous(1);
     if (!rec_phys) return -1;
-    rec = (uint8_t *)(uintptr_t)rec_phys;
+    rec = (uint8_t *)mm_phys_to_hhdm(rec_phys);
 
     if (ntfs_read_mft_record(vol, inode, rec, &hdr) != NTFS_OK) {
         pmm_free_frame(rec_phys); return -1;
@@ -2490,7 +2490,7 @@ static int fwe_is_nonresident(struct ntfs_volume *vol, uint64_t inode)
 
     rec_phys = pmm_alloc_contiguous(1);
     if (!rec_phys) return -1;
-    rec = (uint8_t *)(uintptr_t)rec_phys;
+    rec = (uint8_t *)mm_phys_to_hhdm(rec_phys);
 
     if (ntfs_read_mft_record(vol, inode, rec, &hdr) == NTFS_OK) {
         attr = ntfs_attr_find(rec, &hdr, NTFS_ATTR_DATA, &ah);
@@ -2592,7 +2592,7 @@ static void test_fwe_large_nonres(struct ntfs_volume *vol)
 
     data_phys = pmm_alloc_contiguous(2);
     if (!data_phys) { test_fail("fwe_large_nonres", "PMM alloc"); return; }
-    data = (uint8_t *)(uintptr_t)data_phys;
+    data = (uint8_t *)mm_phys_to_hhdm(data_phys);
 
     for (i = 0; i < write_size; i++) data[i] = (uint8_t)(i * 7 + 3);
 
@@ -2657,7 +2657,7 @@ static void test_fwe_res_to_nonres(struct ntfs_volume *vol)
         ntfs_delete_file(vol, NTFS_ROOT_INODE, "_fwe_rn.tmp");
         test_fail("fwe_res_nonres", "PMM"); return;
     }
-    big = (uint8_t *)(uintptr_t)big_phys;
+    big = (uint8_t *)mm_phys_to_hhdm(big_phys);
     for (i = 0; i < 8192; i++) big[i] = (uint8_t)(i & 0xFF);
     rc = ntfs_write_data(vol, inode, 0, 8192, big);
     pmm_free_frame(big_phys);
@@ -2781,7 +2781,7 @@ static void test_fwe_truncate(struct ntfs_volume *vol)
 
     data_phys = pmm_alloc_contiguous(2);
     if (!data_phys) { test_fail("fwe_truncate", "PMM"); return; }
-    data = (uint8_t *)(uintptr_t)data_phys;
+    data = (uint8_t *)mm_phys_to_hhdm(data_phys);
     for (i = 0; i < 8192; i++) data[i] = (uint8_t)(i + 1);
 
     rc = ntfs_create_file(vol, NTFS_ROOT_INODE, "_fwe_tr.tmp", 0);
@@ -2832,7 +2832,7 @@ static void test_fwe_truncate_zero(struct ntfs_volume *vol)
 
     data_phys = pmm_alloc_contiguous(2);
     if (!data_phys) { test_fail("fwe_trunc_zero", "PMM"); return; }
-    data = (uint8_t *)(uintptr_t)data_phys;
+    data = (uint8_t *)mm_phys_to_hhdm(data_phys);
     for (i = 0; i < 8192; i++) data[i] = (uint8_t)i;
 
     rc = ntfs_create_file(vol, NTFS_ROOT_INODE, "_fwe_tz.tmp", 0);
@@ -2937,7 +2937,7 @@ static void test_fwe_set_attrs(struct ntfs_volume *vol)
             ntfs_delete_file(vol, NTFS_ROOT_INODE, "_fwe_af.tmp");
             test_fail("fwe_set_attrs", "PMM"); return;
         }
-        rec = (uint8_t *)(uintptr_t)rec_phys;
+        rec = (uint8_t *)mm_phys_to_hhdm(rec_phys);
 
         if (ntfs_read_mft_record(vol, inode, rec, &hdr) != NTFS_OK) {
             pmm_free_frame(rec_phys);
@@ -2987,7 +2987,7 @@ static void test_ads_enumerate(struct ntfs_volume *vol)
 
     rec_phys = pmm_alloc_contiguous(1);
     if (!rec_phys) { test_fail("ads_enumerate", "PMM"); return; }
-    rec = (uint8_t *)(uintptr_t)rec_phys;
+    rec = (uint8_t *)mm_phys_to_hhdm(rec_phys);
 
     /* Find test.txt dynamically (inode may vary) */
     {
@@ -3040,7 +3040,7 @@ static void test_ads_read(struct ntfs_volume *vol)
 
     rec_phys = pmm_alloc_contiguous(1);
     if (!rec_phys) { test_fail("ads_read", "PMM"); return; }
-    rec = (uint8_t *)(uintptr_t)rec_phys;
+    rec = (uint8_t *)mm_phys_to_hhdm(rec_phys);
 
     /* Scan a few inodes for any named $DATA */
     {
@@ -3092,7 +3092,7 @@ static void test_ads_none(struct ntfs_volume *vol)
 
     rec_phys = pmm_alloc_contiguous(1);
     if (!rec_phys) { test_fail("ads_none", "PMM"); return; }
-    rec = (uint8_t *)(uintptr_t)rec_phys;
+    rec = (uint8_t *)mm_phys_to_hhdm(rec_phys);
 
     /* Find empty.txt dynamically (inode may vary) */
     {
@@ -3255,7 +3255,7 @@ static void test_deleted_recovery(struct ntfs_volume *vol)
     if (!buf_phys) {
         test_fail("deleted_recovery", "PMM"); return;
     }
-    rec = (uint8_t *)(uintptr_t)buf_phys;
+    rec = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     rc = ntfs_read_mft_record_raw(vol, inode, rec, &hdr);
     if (rc != NTFS_OK) {

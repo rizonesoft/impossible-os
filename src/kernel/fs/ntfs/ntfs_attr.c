@@ -269,7 +269,7 @@ static const uint8_t *attrlist_search(const uint8_t *attrlist_data,
                     return NULL;
 
                 {
-                    uint8_t *rec_buf = (uint8_t *)(uintptr_t)rec_phys;
+                    uint8_t *rec_buf = (uint8_t *)mm_phys_to_hhdm(rec_phys);
                     struct ntfs_mft_header ehdr;
                     const uint8_t *found;
                     int rc;
@@ -349,7 +349,7 @@ static const uint8_t *read_attrlist_content(struct ntfs_volume *vol,
         if (!buf_phys)
             return NULL;
 
-        buf = (uint8_t *)(uintptr_t)buf_phys;
+        buf = (uint8_t *)mm_phys_to_hhdm(buf_phys);
         buf_off = 0;
 
         for (ri = 0; ri < run_count && buf_off < total_len; ri++) {
@@ -376,7 +376,7 @@ static const uint8_t *read_attrlist_content(struct ntfs_volume *vol,
 
         *data_len = total_len;
         *alloc_phys = buf_phys;
-        return (const uint8_t *)(uintptr_t)buf_phys;
+        return (const uint8_t *)mm_phys_to_hhdm(buf_phys);
     }
 }
 

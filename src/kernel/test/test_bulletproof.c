@@ -170,7 +170,7 @@ static void test_bp_syscall_fast(void)
         TEST_ASSERT(teb_phys != 0, "pmm_alloc_contiguous for TEB fixture");
         if (thr && teb_phys) {
             void *saved_teb = thr->teb;
-            TEB *dummy_teb = (TEB *)teb_phys;
+            TEB *dummy_teb = (TEB *)mm_phys_to_hhdm(teb_phys);
             uint64_t before;
             NTSTATUS st;
 

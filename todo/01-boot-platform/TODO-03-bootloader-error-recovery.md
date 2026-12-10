@@ -1029,6 +1029,7 @@ Round 11 of the §25 review found that runtime calls run firmware at its physica
 
 - [ ] Runtime calls switch to a dedicated page table that maps every runtime region at its SetVirtualAddressMap address, then switch back; the below-4 GiB gate in `uefi_runtime.c` (`uefi_rt_regions_identity_reachable`) is removed.
   - Code regions executable and read-only, data regions NX, runtime MMIO uncached; the kernel half is shared so the call path and stack stay mapped.
+  - The switch itself shipped 2026-12-10 in `02-kernel-core/TODO-33 §5` (`uefi_runtime_build_root()`, `rt_root_enter()`), for regions below 4 GiB. What is left here is SetVirtualAddressMap and the early calls on that root, so a region above 4 GiB works, and removing the gate.
 - [ ] The runtime map has no 64-entry cap: a firmware map of any size is handed over whole instead of withheld.
   - §25 round 12 made a shortfall withhold the map by name and carries runtime MMIO (`MM_RT_MAP_CARRIES`); this item removes the cap itself (a `boot_info` ABI change).
 - [ ] The configuration-table handoff carries every firmware entry instead of the first 32 (`BOOT_CONFIG_TABLE_MAX`).

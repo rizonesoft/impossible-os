@@ -101,11 +101,7 @@ static inline void ap_post16(uint32_t cpu, uint16_t code)
  * APs start on the bootstrap root: one root for the boot, built here below
  * 4 GiB (the trampoline loads CR3 in 32-bit mode), sharing the kernel root's
  * upper half and identity-mapping just the envelope page; ap_entry switches
- * to the kernel root before anything else. Once claimed, the envelope page has
- * no leaf in the kernel root (the rest of its identity map goes with the
- * identity teardown); an unclaimed one is not ours, so its mapping stays. The
- * split this takes leaves a kernel page table that user roots copy by value;
- * vmm_set_user_page() gives a user root a private copy before it sets User. */
+ * to the kernel root, which has no identity mapping, before anything else. */
 static volatile uint8_t *s_ap_env;    /* direct-map view of the envelope, or NULL */
 static uintptr_t s_ap_boot_root;      /* bootstrap root, kept while APs may start, or 0 */
 static uintptr_t s_kernel_root;       /* the root ap_entry loads first */
@@ -139,20 +135,6 @@ const char *smp_ap_disabled_reason(void) { return s_ap_disabled_why; }
 uintptr_t smp_ap_boot_root(void)
 {
     return s_ap_boot_root;
-}
-
-/* Drop the kernel root's identity leaf for the envelope page: split the boot
- * identity map's huge page holding it and clear that one leaf. Only the BSP
- * is online here, so the local flush in vmm_unmap_page is the whole
- * shootdown. Returns 0, or -1 when the split found no frame. */
-static int smp_unmap_envelope_identity(void)
-{
-    if (vmm_get_physical(AP_TRAMPOLINE_ADDR) == 0)
-        return 0;
-    if (vmm_split_huge_page(AP_TRAMPOLINE_ADDR) != 0)
-        return -1;
-    vmm_unmap_page(AP_TRAMPOLINE_ADDR, 0);
-    return vmm_get_physical(AP_TRAMPOLINE_ADDR) == 0 ? 0 : -1;
 }
 
 /* PML4, PDPT, PD and PT, contiguous below 4 GiB. Upper half copied from the
@@ -957,13 +939,6 @@ void smp_init(void)
         const char *why = (const char *)0;
 
         s_ap_env = smp_envelope_view(&why);
-        /* The kernel root must not map the envelope once an AP can run on
-         * it: an AP is only started when the leaf is provably gone. A page
-         * the loader could not claim may be the firmware's: left mapped. */
-        if (s_ap_env && smp_unmap_envelope_identity() != 0) {
-            s_ap_env = (volatile uint8_t *)0;
-            why = "the envelope's identity leaf could not be removed from the kernel root";
-        }
         if (s_ap_env) {
             volatile uint8_t *r = s_ap_env + (AP_REC_BASE - AP_TRAMPOLINE_ADDR);
             for (i = 0; i < AP_REC_COUNT * AP_REC_SIZE; i++)

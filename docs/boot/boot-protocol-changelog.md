@@ -34,6 +34,12 @@ Both halves of the ABI (the kernel header at `include/kernel/boot_info.h` and th
 
 ## Versions
 
+### No version: the kernel reads the handoff from the upper half (2026-12-10)
+
+- **Section**: [Bootloader / `boot_info` / Framebuffer High Handoff](../../todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md#5-bootloader--boot_info--framebuffer-high-handoff)
+- **Fields added**: none. Every address in `struct boot_info` stays physical, so a v26 loader and a v26 kernel from before and after this change work together.
+- **What changed**: the kernel reaches each address through the direct map, the MMIO window or a mapping made on demand, then takes the loader's 4 GiB identity map out of its page table at the end of Phase 0. A loader must still map the handoff at its physical address until then.
+
 ### v26 (current) -- Handoff payload body CRC-32C integrity coverage
 
 - **Commit**: pending ([Integrity Coverage for the Handoff Payload Body](../../todo/01-boot-platform/TODO-01-boot-protocol-abi-handoff.md#23-integrity-coverage-for-the-handoff-payload-body))

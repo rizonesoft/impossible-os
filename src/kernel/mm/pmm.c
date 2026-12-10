@@ -490,7 +490,7 @@ boot_result_t pmm_init(void)
      * every pmm_alloc_* path is bounded by total_frames, so a frame ABOVE the
      * ceiling can never be handed out either. Being outside the bitmap costs
      * such a region nothing but a reservation entry that marks nothing; what
-     * it genuinely needs is to be ADDRESSABLE, which the 4 GiB identity map
+     * it genuinely needs is to be ADDRESSABLE, which the direct map
      * decides. Reclassifying safely needs producer-side provenance the handoff
      * does not carry yet -- the warm-kernel-update runtime's outgoing-kernel
      * staging area owns it
@@ -511,7 +511,7 @@ boot_result_t pmm_init(void)
         }
     }
 
-    /* Cap at 4 GiB for now (our identity map covers this range) */
+    /* Cap at 4 GiB for now (what 32-bit DMA can reach) */
     if (highest_addr > PMM_PHYS_ADDR_CAP)
         highest_addr = PMM_PHYS_ADDR_CAP;
 
@@ -647,8 +647,8 @@ boot_result_t pmm_init(void)
      * Historical near-miss: heap_init's contiguous run landed at 0x900000
      * once the kernel image grew, and the per-process guard page made the
      * heap's block-list head not-present in process context (boot hang at
-     * first user exec). Since the kernel uses identity mapping, reserve the
-     * whole physical window so pmm_alloc_* never hands any of it out. */
+     * first user exec). The user image window is mapped at its physical
+     * address, so reserve the whole physical window so pmm_alloc_* never hands any of it out. */
     pmm_mark_region_used(USER_PT_WINDOW_BASE, USER_PT_WINDOW_SIZE);
 
     /* kusd_init() maps this address read-only onto another frame, so the frame it
@@ -1366,6 +1366,20 @@ void *pmm_alloc_pages_hhdm(uint64_t bytes, uintptr_t *out_phys,
     if (out_phys)  *out_phys  = phys;
     if (out_pages) *out_pages = pages;
     return virt;
+}
+
+void *pmm_alloc_run(uint64_t pages)
+{
+    return pages > (uint64_t)-1 / PMM_FRAME_SIZE
+        ? (void *)0 : pmm_alloc_pages_hhdm(pages * PMM_FRAME_SIZE, (uintptr_t *)0, (uint64_t *)0);
+}
+
+void pmm_free_run(const void *run, uint64_t pages)
+{
+    uint64_t phys = mm_hhdm_to_phys(run);
+
+    if (phys)
+        (void)pmm_free_contiguous(phys, pages);
 }
 
 int pmm_free_frame(uintptr_t addr)

@@ -22,6 +22,7 @@
 #include "kernel/sched/spinlock.h"
 #include "kernel/entropy.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/mm/vmm.h"
 #include "kernel/nt/ssdt.h"
 #include "kernel/nt/zw.h"
 #include "kernel/nt/ntstatus.h"
@@ -192,14 +193,14 @@ static void test_argon2id_smoke(void)
     if (work == 0)
         return;
 
-    crypto_argon2(h1, sizeof(h1), (void *)work, cfg, in,
+    crypto_argon2(h1, sizeof(h1), mm_phys_to_hhdm(work), cfg, in,
                   crypto_argon2_no_extras);
-    crypto_argon2(h2, sizeof(h2), (void *)work, cfg, in,
+    crypto_argon2(h2, sizeof(h2), mm_phys_to_hhdm(work), cfg, in,
                   crypto_argon2_no_extras);
     TEST_ASSERT_EQ(memcmp(h1, h2, 32), 0, "argon2id is deterministic");
 
     in.salt = (const uint8_t *)"different-salt!!";
-    crypto_argon2(h2, sizeof(h2), (void *)work, cfg, in,
+    crypto_argon2(h2, sizeof(h2), mm_phys_to_hhdm(work), cfg, in,
                   crypto_argon2_no_extras);
     TEST_ASSERT_NEQ(memcmp(h1, h2, 32), 0, "argon2id salt changes hash");
 
@@ -948,13 +949,18 @@ static void test_nt_get_random(void)
     uint8_t buf[64];
     uint32_t saved_mode = ssdt_previous_mode();
 
-    /* Declared HERE, before the previous-mode switch below, and not beside the
-     * user-mode block that uses it: TEST_SCRATCH_KBUF returns early on an
-     * allocation or action-registry failure, and an early return taken while
-     * previous-mode was still SSDT_USER_MODE would leave every later suite
-     * running as user mode. Allocating first means the only paths that can
-     * return early are ones that never touched the mode. */
-    TEST_SCRATCH_KBUF(user_buf, 64);
+    /* A user buffer is a low address: one page, mapped in the kernel root. Taken
+     * before the previous-mode switch below, so no early return can leave the
+     * suite running as user mode. */
+    void *user_buf = (void *)(uintptr_t)0x20000000u;
+    uintptr_t user_frame = pmm_alloc_frame();
+
+    if (!user_frame || vmm_map_page((uintptr_t)user_buf, user_frame, VMM_KERNEL_RW) != 0) {
+        if (user_frame)
+            pmm_free_frame(user_frame);
+        TEST_ASSERT(0, "a low page for the user buffer");
+        return;
+    }
 
     /* Parameter validation. */
     TEST_ASSERT_EQ((uint32_t)NtGetRandom(buf, 0, 0),
@@ -982,9 +988,7 @@ static void test_nt_get_random(void)
 
     /* User-mode probe rejection: a buffer at the user probe boundary must
      * fail ProbeForWrite (the range [boundary, boundary+64) is not user
-     * memory) and NtGetRandom returns before touching it. NOTE: a kernel
-     * stack address canNOT serve here -- kernel stacks are identity-mapped
-     * BELOW MM_USER_PROBE_ADDRESS, so the range check accepts them.
+     * memory) and NtGetRandom returns before touching it.
      * Save/restore the previous-mode slot (plain setter, no live boot
      * infrastructure). */
     ssdt_set_previous_mode(SSDT_USER_MODE);
@@ -998,31 +1002,15 @@ static void test_nt_get_random(void)
      * buffer below MM_USER_PROBE_ADDRESS (per-process User-PTE validation is
      * the systemic SMAP/KPTI work, not this handler -- see the NtGetRandom
      * header XREF). It asserts the success path RUNS, not that kernel memory
-     * is a legitimate user buffer.
-     *
-     * The buffer is deliberately NOT the `buf` stack array the rest of this
-     * suite uses. Kernel task stacks are placed high in RAM, so whether one
-     * lands below MM_USER_PROBE_ADDRESS (0x7FFF0000, ~2 GiB) is a fact about
-     * how much memory the HOST gave the VM: measured 2026-08-01, this exact
-     * assertion passed at -m 2G and failed with STATUS_ACCESS_VIOLATION at
-     * -m 3G and -m 4G on one unchanged tree, moving the run's headline
-     * assertion total from 28125 to 28124. The heap is allocated at boot from
-     * the first contiguous run above the reserved windows (mm/heap.c), a few
-     * MiB up, so a scratch buffer is below the boundary at any RAM size.
-     *
-     * The precondition is ASSERTED rather than assumed, so if the heap ever
-     * moves above the boundary this fails saying exactly that, instead of
-     * silently changing what the suite verified. */
+     * is a legitimate user buffer. */
     {
-        TEST_ASSERT((uintptr_t)user_buf < MM_USER_PROBE_ADDRESS,
-                    "scratch buffer is below MM_USER_PROBE_ADDRESS, which is "
-                    "what makes this probe-accept path testable at all");
         memset(user_buf, 0, 64);
         TEST_ASSERT_EQ((uint32_t)NtGetRandom(user_buf, 64, 0),
                        (uint32_t)STATUS_SUCCESS,
                        "NtGetRandom probe-accept + copy_to_user success path");
     }
     ssdt_set_previous_mode(saved_mode);
+    vmm_unmap_page((uintptr_t)user_buf, 1);
 }
 
 /* Chunked-copy boundaries: lengths around the 256-byte bounce buffer
@@ -1710,7 +1698,7 @@ static void test_sha3_kat(void)
      * BSS under the 0x800000 user base) rather than a 4 KiB static buffer. */
     uintptr_t big_phys = pmm_alloc_contiguous(1);
     TEST_ASSERT(big_phys != 0, "test alloc page for SHAKE squeeze");
-    uint8_t *big = (uint8_t *)big_phys;
+    uint8_t *big = (uint8_t *)mm_phys_to_hhdm(big_phys);
     TEST_ASSERT_EQ(shake128("", 0, big, 200), 200, "shake128 200B returns len");
     TEST_ASSERT_EQ(memcmp(big, k_shake128_empty200, 200), 0, "SHAKE128 200B KAT");
     TEST_ASSERT_EQ(shake256("", 0, big, 200), 200, "shake256 200B returns len");

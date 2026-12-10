@@ -768,9 +768,9 @@ static void fwt_map_entry(struct boot_mmap_entry *m, uint64_t base, uint64_t len
     m->attribute = attr;
 }
 
-/* The route is the whole class decision: wholly below 4 GiB reads through the
- * identity map; above it only through a loader-installed alias of WB ACPI or
- * runtime-data memory (and, before reclaim, BootServices/Loader RAM); an
+/* The route is the whole class decision: a loader-installed alias of WB ACPI or
+ * runtime-data memory (and, before reclaim, BootServices/Loader RAM above
+ * 4 GiB) wins; otherwise only an extent wholly below 4 GiB is readable; an
  * empty, wrapping or over-cap extent, or memory with no alias, is refused. */
 static void test_fw_view_route(void)
 {
@@ -786,9 +786,9 @@ static void test_fw_view_route(void)
     fwt_map_entry(&map[5], TOP - 0x1000, 0x2000, UEFI_MMAP_ACPI_RECLAIM, FWT_WB);
 
     TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, 0x7FF00000ull, 36, 0),
-                   FW_VIEW_IDENTITY, "a table below 4 GiB reads through the identity map");
+                   FW_VIEW_LOW, "an unaliased table below 4 GiB reads through the low map");
     TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, 0xFFFFFFE0ull, 32, 0),
-                   FW_VIEW_IDENTITY, "an extent ending exactly at 4 GiB is still identity");
+                   FW_VIEW_LOW, "an extent ending exactly at 4 GiB is still low");
     TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, 0xFFFFFFF0ull, 32, 0),
                    FW_VIEW_REFUSED, "an extent straddling 4 GiB outside the map is refused");
     TEST_ASSERT_EQ(firmware_phys_view_route_in(map, 6, FWT_CAPS, G6 + 0x100, 36, 0),
@@ -943,13 +943,14 @@ static void test_fw_alias_live_readback(void)
             continue;
         if (cls == MM_FW_ALIAS_RW) seen_rw = 1; else seen_ro = 1;
 
-        /* Translation: the alias reads the identity map's bytes. */
+        /* Translation: the alias reads the bytes a separate mapping of the
+         * same frame reads. */
         const uint8_t *alias = (const uint8_t *)mm_phys_to_hhdm(page);
-        const uint8_t *id = (const uint8_t *)(uintptr_t)page;
-        int same = alias != (const uint8_t *)0;
+        const uint8_t *id = (const uint8_t *)vmm_phys_view_ro(page, 0x1000);
+        int same = alias != (const uint8_t *)0 && id != (const uint8_t *)0;
         for (uint32_t b = 0; same && b < 0x1000; b++)
             if (alias[b] != id[b]) same = 0;
-        TEST_ASSERT(same, "an aliased firmware page reads the identity map's bytes");
+        TEST_ASSERT(same, "an aliased firmware page reads its frame's bytes");
 
         /* Permissions: the installed leaf maps this frame, present, never
          * executable or user-reachable, write-back (PAT index 0), and

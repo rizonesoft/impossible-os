@@ -6,7 +6,7 @@
  *   - Full buffer write to X:\Logs\Serial\Serial_YYMMDDNN.log (per boot session)
  *   - Live mode: every klog() entry appended + flushed immediately
  *
- * Buffer: 256 KB via pmm_alloc_contiguous (identity-mapped).
+ * Buffer: 256 KB via pmm_alloc_contiguous (direct map).
  * FAT32 limitation: vfs_write() is full-file overwrite, so we buffer the
  * entire log and rewrite on each flush.
  * ============================================================================ */
@@ -492,12 +492,12 @@ static int klog_compress_archive(const char *dir, const char *fn, const char *sr
     bound     = lz4_compress_bound(usize);
     out_bytes = (uint32_t)(sizeof(klog_lz4_hdr_t) + bound);
     out_pages = (out_bytes + 4095u) / 4096u;
-    in  = (uint8_t *)(uintptr_t)pmm_alloc_contiguous(in_pages);
-    out = in ? (uint8_t *)(uintptr_t)pmm_alloc_contiguous(out_pages) : (uint8_t *)0;
+    in  = (uint8_t *)pmm_alloc_run(in_pages);
+    out = in ? (uint8_t *)pmm_alloc_run(out_pages) : (uint8_t *)0;
     if (!in || !out) {
         uint32_t p;
-        if (in)  for (p = 0; p < in_pages;  p++) pmm_free_frame((uintptr_t)in  + p * 4096);
-        if (out) for (p = 0; p < out_pages; p++) pmm_free_frame((uintptr_t)out + p * 4096);
+        if (in)  for (p = 0; p < in_pages;  p++) pmm_free_frame(mm_hhdm_to_phys(in)  + p * 4096);
+        if (out) for (p = 0; p < out_pages; p++) pmm_free_frame(mm_hhdm_to_phys(out) + p * 4096);
         vfs_close(sf);
         return -1;  /* low memory -> fall back to plain .N (no data loss) */
     }
@@ -545,8 +545,8 @@ static int klog_compress_archive(const char *dir, const char *fn, const char *sr
     }
     {
         uint32_t p;
-        for (p = 0; p < in_pages;  p++) pmm_free_frame((uintptr_t)in  + p * 4096);
-        for (p = 0; p < out_pages; p++) pmm_free_frame((uintptr_t)out + p * 4096);
+        for (p = 0; p < in_pages;  p++) pmm_free_frame(mm_hhdm_to_phys(in)  + p * 4096);
+        for (p = 0; p < out_pages; p++) pmm_free_frame(mm_hhdm_to_phys(out) + p * 4096);
     }
     return rc;
 }
@@ -646,7 +646,7 @@ static int klog_orphan_already_archived(const char *dir, const char *filename,
     }
     ssize  = (uint32_t)sf->size;
     spages = (ssize + 4095u) / 4096u;
-    sbuf   = (uint8_t *)(uintptr_t)pmm_alloc_contiguous(spages);
+    sbuf   = (uint8_t *)pmm_alloc_run(spages);
     if (sbuf)
         rd = vfs_read(sf, 0, ssize, sbuf);
     vfs_close(sf);
@@ -667,8 +667,8 @@ static int klog_orphan_already_archived(const char *dir, const char *filename,
         uint64_t max_arc = (uint64_t)sizeof(klog_lz4_hdr_t) + lz4_compress_bound(ssize);
         if (af->size > (uint64_t)sizeof(klog_lz4_hdr_t) && af->size <= max_arc) {
             cpages = (csize + 4095u) / 4096u;
-            cbuf   = (uint8_t *)(uintptr_t)pmm_alloc_contiguous(cpages);
-            dbuf   = cbuf ? (uint8_t *)(uintptr_t)pmm_alloc_contiguous(spages) : 0;
+            cbuf   = (uint8_t *)pmm_alloc_run(cpages);
+            dbuf   = cbuf ? (uint8_t *)pmm_alloc_run(spages) : 0;
             if (cbuf && dbuf && vfs_read(af, 0, csize, cbuf) == (int)csize) {
                 int dn = klog_decompress_rotated(cbuf, csize, dbuf, ssize);
                 if (dn == (int)ssize && memcmp(dbuf, sbuf, ssize) == 0)
@@ -682,7 +682,7 @@ static int klog_orphan_already_archived(const char *dir, const char *filename,
     if (klog_build_log_path(path, sizeof path, dir, filename, 1) &&
         (af = vfs_open(path, VFS_O_READ)) != 0) {
         if ((uint64_t)af->size == (uint64_t)ssize) {
-            cbuf   = (uint8_t *)(uintptr_t)pmm_alloc_contiguous(spages);
+            cbuf   = (uint8_t *)pmm_alloc_run(spages);
             cpages = cbuf ? spages : 0;
             if (cbuf && vfs_read(af, 0, ssize, cbuf) == (int)ssize &&
                 memcmp(cbuf, sbuf, ssize) == 0)
@@ -693,9 +693,9 @@ static int klog_orphan_already_archived(const char *dir, const char *filename,
 out:
     {
         uint32_t p;
-        if (sbuf) for (p = 0; p < spages; p++) pmm_free_frame((uintptr_t)sbuf + p * 4096);
-        if (cbuf) for (p = 0; p < cpages; p++) pmm_free_frame((uintptr_t)cbuf + p * 4096);
-        if (dbuf) for (p = 0; p < spages; p++) pmm_free_frame((uintptr_t)dbuf + p * 4096);
+        if (sbuf) for (p = 0; p < spages; p++) pmm_free_frame(mm_hhdm_to_phys(sbuf) + p * 4096);
+        if (cbuf) for (p = 0; p < cpages; p++) pmm_free_frame(mm_hhdm_to_phys(cbuf) + p * 4096);
+        if (dbuf) for (p = 0; p < spages; p++) pmm_free_frame(mm_hhdm_to_phys(dbuf) + p * 4096);
     }
     return match;
 }
@@ -1064,7 +1064,7 @@ void klog_disk_init(void)
 
     /* Allocate FAT32 buffer: 64 pages = 256 KB */
     uint32_t pages = 64;
-    fat32_buf = (uint8_t *)pmm_alloc_contiguous(pages);
+    fat32_buf = (uint8_t *)pmm_alloc_run(pages);
     if (!fat32_buf)
         return;
 
@@ -1276,7 +1276,7 @@ static void klog_disk_flush_locked(void)
 
         /* Shared batch buffer for kernel.log + subsystem files */
         uint32_t batch_pages = 8;  /* 32 KB */
-        uint8_t *batch = (uint8_t *)(uintptr_t)pmm_alloc_contiguous(batch_pages);
+        uint8_t *batch = (uint8_t *)pmm_alloc_run(batch_pages);
         uint32_t batch_size = batch ? batch_pages * 4096 : 0;
 
         /* Snapshot seq and ring state -- seq-based flush cursor avoids
@@ -1534,7 +1534,7 @@ static void klog_disk_flush_locked(void)
         if (batch) {
             uint32_t pg;
             for (pg = 0; pg < batch_pages; pg++)
-                pmm_free_frame((uintptr_t)batch + pg * 4096);
+                pmm_free_frame(mm_hhdm_to_phys(batch) + pg * 4096);
         }
     }
 
@@ -1570,7 +1570,7 @@ static void klog_disk_flush_locked(void)
             if (ring && junflushed > 0) {
                 /* Batch JSON lines into a 16 KB buffer */
                 uint32_t jpages = 4;
-                uint8_t *jbuf = (uint8_t *)(uintptr_t)pmm_alloc_contiguous(jpages);
+                uint8_t *jbuf = (uint8_t *)pmm_alloc_run(jpages);
                 if (jbuf) {
                     uint32_t jsize = jpages * 4096;
                     uint32_t jpos = 0;
@@ -1762,7 +1762,7 @@ static void klog_disk_flush_locked(void)
                     {
                         uint32_t pg;
                         for (pg = 0; pg < jpages; pg++)
-                            pmm_free_frame((uintptr_t)jbuf + pg * 4096);
+                            pmm_free_frame(mm_hhdm_to_phys(jbuf) + pg * 4096);
                     }
                 }
             }
@@ -1799,7 +1799,7 @@ static void klog_disk_flush_locked(void)
     } else if ((vfs_is_mounted('X') || vfs_is_mounted('C')) && !fat32_buf) {
         /* No PMM buffer -- allocate on demand and do a ring-buffer dump */
         uint32_t buf_pages = 64;
-        uint8_t *tmp_buf = (uint8_t *)pmm_alloc_contiguous(buf_pages);
+        uint8_t *tmp_buf = (uint8_t *)pmm_alloc_run(buf_pages);
         uint32_t tmp_size = buf_pages * 4096;
         uint32_t total = 0;
 
@@ -1857,7 +1857,7 @@ free_tmp:
         {
             uint32_t pg;
             for (pg = 0; pg < buf_pages; pg++)
-                pmm_free_frame((uintptr_t)tmp_buf + pg * 4096);
+                pmm_free_frame(mm_hhdm_to_phys(tmp_buf) + pg * 4096);
         }
     }
 

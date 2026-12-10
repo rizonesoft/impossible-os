@@ -264,7 +264,7 @@ void early_entropy_init(void);
 typedef enum {
     BOOT_SEED_DESC_CONSUMABLE = 0,
     BOOT_SEED_DESC_NOT_RESERVED,  /* FLAG_RESERVED missing -- PMM never pinned it */
-    BOOT_SEED_DESC_OUT_OF_MAP,    /* outside the 4 GiB boot identity map */
+    BOOT_SEED_DESC_OUT_OF_MAP,    /* above the 4 GiB payload limit */
     BOOT_SEED_DESC_BAD_LENGTH,    /* below header size or above the payload cap */
     BOOT_SEED_DESC_NO_CAPABILITY  /* BOOT_CAP_PAYLOAD_DESCRIPTORS not negotiated */
 } boot_seed_desc_class_t;
@@ -289,8 +289,7 @@ boot_seed_desc_class_t boot_seed_desc_classify(uint64_t caps_present,
 /* PURE disposition helpers -- the OBSERVABLE SEAM for these guards.
  * A test that only drove the consume loop could not tell a guard that
  * fired from one that failed open: the loop dereferences phys_start
- * through the Phase-1 boot identity map, which is dead by the time the
- * suite runs, so a fail-open read lands somewhere that is simply not
+ * through the direct map, so a fail-open read lands somewhere that is simply not
  * the fixture's buffer and every assertion still passes. Expressing the
  * decision as DATA removes the ambiguity -- delete the capability
  * branch and these return different values, so the tests fail. Measured

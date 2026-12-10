@@ -160,7 +160,7 @@ Page-table entries and CR3 always hold **physical** addresses. Any dereference o
 
 ## Decision 6 -- transition plan and identity-map teardown
 
-The bring-up identity map is **transient**. It is not retained.
+The bring-up identity map is **transient**. It is not retained: `vmm_retire_identity_map()` takes it out of the kernel root at the end of Phase 0 memory bring-up, leaving only the 2 MiB user image window, and `test_hh_identity_map_gone` holds it out.
 
 This is worth stating plainly because the naive reading of the AP constraint (below) suggests keeping the 4 GiB
 identity map forever, and that would be a security regression: `setup_page_tables()` marks every 2 MiB page
@@ -173,10 +173,10 @@ Teardown sequence:
 
 1. **During bring-up:** identity map covers the bootloader's own RIP and stack so the CR3 load does not fault
    mid-stream, plus the high-half mapping for the call target.
-2. **After the jump:** switch to a high-virtual stack; shrink the identity map to the AP low envelope only, and
-   clear the User bit on what remains.
-3. **After every AP acknowledges high entry:** retire the envelope with synchronized TLB invalidation, subject to a
-   timeout policy.
+2. **In Phase 0, after the last reader moves to a high view:** clear every identity leaf but the user image
+   window, free the page tables a split allocated, and reload CR3. No AP runs yet, so no shootdown is needed.
+3. **AP start:** the APs use a root of their own that maps the envelope, and switch to the kernel root, which does
+   not, as their first act in the high half.
 
 ### The AP low envelope is a hard constraint
 
@@ -186,9 +186,8 @@ AP the BSP's **live** CR3. The AP's protected-mode stub loads it with a **32-bit
 
 - **The kernel PML4 physical frame must stay below 4 GiB** (`MM_PML4_PHYS_LIMIT`). A 32-bit load cannot express
   more.
-- **The trampoline envelope must be identity-mapped in the same live CR3 that carries the high half**, until all APs
-  ack. The AP path has no mechanism to load a second CR3 partway through bring-up, and `ap_entry`'s high address
-  must already be reachable under that CR3.
+- **The trampoline envelope is identity-mapped in the AP start root**, which also carries the high half so
+  `ap_entry` is reachable under it.
 
 ### Canonical-address reconstruction is mandatory in every walker
 
@@ -201,9 +200,9 @@ executable and nothing complains.
 Every page-table walker must reconstruct addresses through `mm_canonical_from_indices()`, and the hardcoded
 `kernel_base = 0x100000` at `vmm.c:1439` must become image-window bounds.
 
-### Page-table walkers must stop dereferencing raw physical addresses
+### Page-table walkers do not dereference raw physical addresses
 
-Today the VMM treats physical addresses as directly dereferenceable pointers, which is only true under the identity
+Before the relocation the VMM treated physical addresses as directly dereferenceable pointers, which is only true under an identity
 map:
 
 - `zero_page()` writes through a raw physical address (`vmm.c:178`).
@@ -211,7 +210,7 @@ map:
 - `vmm_init()` builds `kernel_pml4` from a masked raw CR3 (`vmm.c:1407`).
 
 Keeping the PML4 root below 4 GiB for the AP's sake does **not** make these valid once the broad identity map is
-gone. The bring-up section converts each to `mm_phys_to_hhdm()`, keeping the stored PTE/CR3 values physical.
+gone. Each goes through `mm_phys_to_hhdm()`, keeping the stored PTE/CR3 values physical.
 
 ## Decision 7 -- image mapping granularity and the 2 MiB alignment rule
 

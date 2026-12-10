@@ -3,8 +3,8 @@
  *
  * ObpSectionType backed by contiguous physical pages.
  *
- * Current memory model: all tasks share the kernel address space via
- * identity mapping, so map views return identity-mapped physical addresses.
+ * Current memory model: all tasks share the kernel address space, so
+ * a kernel map view is the section's direct-map address.
  * ============================================================================ */
 
 #include "kernel/ob/ob_section.h"
@@ -220,10 +220,10 @@ HANDLE ObCreateSectionEx(HANDLE_TABLE *ht, uint64_t max_size_bytes,
         return INVALID_HANDLE_VALUE;
     }
 
-    memset((void *)phys, 0, (size_t)page_count * PMM_FRAME_SIZE);
+    memset((void *)mm_phys_to_hhdm(phys), 0, (size_t)page_count * PMM_FRAME_SIZE);
 
     if (src_fo) {
-        int rd = vfs_read(src_fo->vfs_node, 0, size_u32, (uint8_t *)phys);
+        int rd = vfs_read(src_fo->vfs_node, 0, size_u32, (uint8_t *)mm_phys_to_hhdm(phys));
 
         if (rd < 0 || (uint32_t)rd != size_u32) {
             uint32_t i;
@@ -400,9 +400,9 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
      *     the user VA so the caller can dereference it. Required for
      *     sys_shmem_map to produce a pointer the user binary can write to.
      *
-     *   - KERNEL task (cr3 == 0) -- return the identity-mapped physical
-     *     address as before. Kernel consumers (tests, ipc.c kernel-side
-     *     paths) dereference via kernel identity map; no user PTE needed.
+     *   - KERNEL task (cr3 == 0) -- return the direct-map address. Kernel
+     *     consumers (tests, ipc.c kernel-side paths) dereference that; no
+     *     user PTE needed.
      *
      * The previous implementation ALWAYS returned `so->phys_base + offset`,
      * which works for kernel callers but handed user callers a kernel
@@ -467,8 +467,8 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
 
         map_base = user_va;
     } else {
-        /* Kernel consumer -- identity-mapped physical address works. */
-        map_base = so->phys_base + (uintptr_t)section_offset_bytes;
+        /* Kernel consumer: the frames' direct-map address. */
+        map_base = (uintptr_t)mm_phys_to_hhdm(so->phys_base + (uintptr_t)section_offset_bytes);
     }
 
     so->views[i].task_pid       = view_owner_pid;
@@ -662,8 +662,8 @@ NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes)
     if (!new_phys)
         return STATUS_NO_MEMORY;
 
-    memset((void *)new_phys, 0, (size_t)new_page_count * PMM_FRAME_SIZE);
-    memcpy((void *)new_phys, (void *)old_phys, (size_t)copy_sz);
+    memset((void *)mm_phys_to_hhdm(new_phys), 0, (size_t)new_page_count * PMM_FRAME_SIZE);
+    memcpy((void *)mm_phys_to_hhdm(new_phys), (void *)mm_phys_to_hhdm(old_phys), (size_t)copy_sz);
 
     spin_lock_irqsave(&so->lk, &irqf);
 

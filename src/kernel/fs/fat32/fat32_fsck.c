@@ -10,6 +10,7 @@
  * ============================================================================ */
 
 #include "fat32_internal.h"
+#include "kernel/mm/pmm.h"
 
 /* Bitset helpers for the visited[] array */
 static inline void bitset_set(uint8_t *bits, uint32_t idx)
@@ -168,7 +169,7 @@ static uint32_t walk_directory(struct fat32_volume *vol, uint8_t *visited,
         cluster_buf = (uint8_t *)kmalloc(bytes_per_cluster);
     } else {
         pmm_pages = (bytes_per_cluster + 4095u) / 4096u;
-        cluster_buf = (uint8_t *)pmm_alloc_contiguous(pmm_pages);
+        cluster_buf = (uint8_t *)pmm_alloc_run(pmm_pages);
     }
     if (!cluster_buf) {
         *traversal_failed = 1;
@@ -307,7 +308,7 @@ static uint32_t walk_directory(struct fat32_volume *vol, uint8_t *visited,
 
 dir_done:
     if (pmm_pages > 0) {
-        uintptr_t base = (uintptr_t)cluster_buf;
+        uintptr_t base = mm_hhdm_to_phys(cluster_buf);
         uint32_t pg;
         for (pg = 0; pg < pmm_pages; pg++)
             pmm_free_frame(base + (uintptr_t)pg * 4096u);
@@ -370,7 +371,7 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
     bitset_bytes = (max_cluster + 7) / 8;
     bitset_pages = (bitset_bytes + 4095) / 4096;
 
-    visited = (uint8_t *)(uintptr_t)pmm_alloc_contiguous(bitset_pages);
+    visited = (uint8_t *)pmm_alloc_run(bitset_pages);
     if (!visited) {
         klog(LOG_ERROR, "fsck", "cannot allocate visited bitset (%u pages)",
              (uint64_t)bitset_pages);
@@ -434,7 +435,7 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
     /* Free the bitset */
     {
         uint32_t pg;
-        uintptr_t base = (uintptr_t)visited;
+        uintptr_t base = mm_hhdm_to_phys(visited);
         for (pg = 0; pg < bitset_pages; pg++)
             pmm_free_frame(base + pg * 4096);
     }

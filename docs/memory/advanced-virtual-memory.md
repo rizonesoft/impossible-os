@@ -7,7 +7,7 @@ The virtual memory features beyond basic mapping: copy-on-write `fork`, large pa
 
 ## How does it work?
 
-**Large pages.** The kernel direct map uses 2 MiB pages, which `vmm_split_huge_page()` breaks into 4 KiB pages when a caller needs finer permissions. On CPUs that report 1 GiB page support (`CPU_FEATURE_PAGE1GB`), `vmm_promote_to_1g()` runs during Phase 0 ([`boot_hw.c`](../../src/kernel/main/boot_hw.c)) and folds eligible identity-map ranges into 1 GiB pages, and `vmm_map_huge_1g()` maps an aligned 1 GiB range directly ([`vmm.h`](../../include/kernel/mm/vmm.h)). There is no user-facing large-page allocation.
+**Large pages.** The kernel direct map uses 2 MiB pages, which `vmm_split_huge_page()` breaks into 4 KiB pages when a caller needs finer permissions. The kernel makes no 1 GiB mappings: the only candidate, the loader's identity map, is gone by the end of Phase 0 (`vmm_retire_identity_map()` in [`vmm.c`](../../src/kernel/mm/vmm.c)). There is no user-facing large-page allocation.
 
 **`fork`.** `SYS_FORK` (5) creates a child process with `task_fork()`, but pages are not shared copy-on-write: the fork-then-exec path gives the child private frames through `vmm_remap_user_page()`, and the frame allocator has no reference counts.
 
@@ -21,7 +21,7 @@ The virtual memory features beyond basic mapping: copy-on-write `fork`, large pa
 
 | Interface | Purpose |
 | --- | --- |
-| `vmm_split_huge_page()`, `vmm_map_huge_1g()`, `vmm_promote_to_1g()` | Kernel large-page management ([`vmm.h`](../../include/kernel/mm/vmm.h)) |
+| `vmm_split_huge_page()` | Kernel large-page management ([`vmm.h`](../../include/kernel/mm/vmm.h)) |
 | `SYS_FORK` (5) | Process fork without copy-on-write |
 | `ObCreateSectionEx()`, `ObMapViewOfSection()`, `ObUnmapViewOfSection()`, `ObExtendSectionObject()` | Section objects and views ([`ob_section.h`](../../include/kernel/ob/ob_section.h)) |
 | `NtCreateSection` and related services | NT section surface ([`nt_section.c`](../../src/kernel/nt/nt_section.c)) |

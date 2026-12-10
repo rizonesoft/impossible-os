@@ -9,6 +9,7 @@
  * kernel verifies with, so the accept path exercises ci_crypto_verify rather
  * than a stubbed-out yes.
  */
+#include "kernel/mm/vmm.h"
 #include "kernel/test/test.h"
 #include "kernel/tpm_headless_authz.h"
 #include "kernel/tpm_enroll_gate.h"
@@ -1309,7 +1310,7 @@ static int hl_build_handoff(uint32_t caps, uint32_t flags)
     uint32_t i;
 
     if (!s_hl_page) {
-        s_hl_page = (uint8_t *)pmm_alloc_frame();
+        s_hl_page = (uint8_t *)pmm_alloc_run(1);
         if (!s_hl_page)
             return 0;
     }
@@ -1318,7 +1319,7 @@ static int hl_build_handoff(uint32_t caps, uint32_t flags)
 
     if (!s_hl_info) {
         s_hl_info = (struct boot_info *)
-            pmm_alloc_contiguous((sizeof(struct boot_info) + 4095u) / 4096u);
+            pmm_alloc_run((sizeof(struct boot_info) + 4095u) / 4096u);
         if (!s_hl_info) {
             hl_free_handoff();
             return 0;
@@ -1331,11 +1332,14 @@ static int hl_build_handoff(uint32_t caps, uint32_t flags)
     (void)d;
     d->type        = (uint32_t)BOOT_PAYLOAD_HEADLESS_AUTHZ;
     d->flags       = flags;
-    d->phys_start  = (uint64_t)(uintptr_t)s_hl_page;   /* identity-mapped PMM frame */
+    d->phys_start  = mm_hhdm_to_phys(s_hl_page);
     d->length      = (uint64_t)TPM_HEADLESS_BLOB_LEN;
     d->alignment   = 64ull;
     d->checksum    = (uint64_t)kcrc32c(s_hl_page, (size_t)TPM_HEADLESS_BLOB_LEN);
     d->producer_id = (uint32_t)BOOT_PRODUCER_KERNEL_TEST;
+    /* The take reads and wipes the page through vmm_ram_ptr(): if that did not
+     * reach this page, every case below would pass without observing anything. */
+    TEST_ASSERT(vmm_ram_ptr(d->phys_start, d->length) == s_hl_page, "the take reaches the payload page");
     if (!hl_pin_payload(d->phys_start, d->length)) {
         hl_free_handoff();
         return 0;
@@ -1346,8 +1350,8 @@ static int hl_build_handoff(uint32_t caps, uint32_t flags)
 static void hl_free_handoff(void)
 {
     if (s_hl_info) {
-        pmm_free_contiguous((uintptr_t)s_hl_info,
-                            (sizeof(struct boot_info) + 4095u) / 4096u);
+        pmm_free_run(s_hl_info,
+                     (sizeof(struct boot_info) + 4095u) / 4096u);
         s_hl_info = (struct boot_info *)0;
     }
     if (s_hl_pinned) {
@@ -1355,32 +1359,9 @@ static void hl_free_handoff(void)
         s_hl_pinned = 0;
     }
     if (s_hl_page) {
-        pmm_free_frame((uintptr_t)s_hl_page);
+        pmm_free_run(s_hl_page, 1);
         s_hl_page = (uint8_t *)0;
     }
-}
-
-/* Is the payload page reachable the way the TAKE reaches it?
- *
- * The take dereferences `phys_start` raw, which is the Phase-1 boot identity
- * map contract every payload consumer relies on. A unit test runs much later,
- * so whether that mapping is still live is a property of the machine and not of
- * this code. Probing it (rather than assuming it) is what keeps a failure here
- * readable: an unreachable alias is a SKIP with a reason, not a mysterious
- * red assertion about CRCs. */
-static int hl_phys_alias_ok(void)
-{
-    uint64_t phys = (uint64_t)(uintptr_t)s_hl_page;
-    const volatile uint8_t *alias;
-    uint32_t i;
-
-    if (!s_hl_page || phys >= BOOT_INFO_EARLY_MAP_END)
-        return 0;
-    alias = (const volatile uint8_t *)(uintptr_t)phys;
-    for (i = 0; i < 8u; i++)
-        if (alias[i] != s_hl_page[i])
-            return 0;
-    return 1;
 }
 
 static int hl_page_intact(void)
@@ -1407,30 +1388,6 @@ static void test_ha_take_refuses_without_capability(void)
     boot_headless_authz_reset_for_test();
     if (!hl_build_handoff(0u, ok_flags)) {
         TEST_SKIP("no memory for the synthetic handoff");
-        return;
-    }
-    /* HARD PRECONDITION, not an optimization. Without a live alias the wipe
-     * this test is looking for lands somewhere else, so "the page is intact"
-     * would be true whether the guard fired or not -- MEASURED: with the
-     * capability branch deleted the suite stayed green. A test that cannot
-     * observe its guard must SKIP, not report a pass it did not earn. The
-     * classifier control below runs regardless and needs no alias. */
-    if (!hl_phys_alias_ok()) {
-        const struct boot_payload_desc *d = &s_hl_info->payload_descriptors[0];
-        TEST_ASSERT_EQ(boot_headless_authz_classify(0u, ok_flags,
-                                                    d->phys_start, d->length),
-                       BOOT_HL_AUTHZ_CAP_ABSENT,
-                       "the take's own descriptor classifies CAP_ABSENT");
-        TEST_ASSERT_EQ(boot_headless_authz_classify(
-                           (uint32_t)BOOT_CAP_PAYLOAD_DESCRIPTORS, ok_flags,
-                           d->phys_start, d->length),
-                       BOOT_HL_AUTHZ_USABLE,
-                       "and USABLE once the capability is negotiated");
-        hl_free_handoff();
-        TEST_SKIP("the boot identity map no longer aliases the test page, so "
-                  "the take's own read/wipe cannot be observed here; an "
-                  "observable payload-consumer seam is tracked with the "
-                  "early-entropy seed handoff work");
         return;
     }
     len = boot_headless_authz_take_from(s_hl_info, &blob);
@@ -1484,12 +1441,6 @@ static void test_ha_take_accepts_negotiated_handoff(void)
         TEST_SKIP("no memory for the synthetic handoff");
         return;
     }
-    if (!hl_phys_alias_ok()) {
-        hl_free_handoff();
-        TEST_SKIP("the boot identity map no longer aliases the test page; the "
-                  "capability-refusal case above still runs and needs no alias");
-        return;
-    }
     len = boot_headless_authz_take_from(s_hl_info, &blob);
     if (blob)
         first_byte = blob[0];
@@ -1532,11 +1483,6 @@ static void test_ha_take_refuses_corrupt_payload(void)
         TEST_SKIP("no memory for the synthetic handoff");
         return;
     }
-    if (!hl_phys_alias_ok()) {
-        hl_free_handoff();
-        TEST_SKIP("the boot identity map no longer aliases the test page");
-        return;
-    }
     s_hl_info->payload_descriptors[0].checksum ^= 0xFFull;
     len = boot_headless_authz_take_from(s_hl_info, &blob);
 
@@ -1567,18 +1513,6 @@ static void test_ha_take_refuses_bad_length_untouched(void)
     boot_headless_authz_reset_for_test();
     if (!hl_build_handoff((uint32_t)BOOT_CAP_PAYLOAD_DESCRIPTORS, ok_flags)) {
         TEST_SKIP("no memory for the synthetic handoff");
-        return;
-    }
-    /* Same hard precondition as the other take cases, and MEASURED to be
-     * necessary: with the payload assignment restored for this class the suite
-     * stayed green, because without a live alias the wipe lands somewhere that
-     * is not this page. The assertion below is correct and load-bearing where
-     * the alias exists; here it must skip rather than claim a pass. */
-    if (!hl_phys_alias_ok()) {
-        hl_free_handoff();
-        TEST_SKIP("the boot identity map no longer aliases the test page; an "
-                  "observable payload-consumer seam is tracked with the "
-                  "early-entropy seed handoff work");
         return;
     }
     /* A LARGE wrong length, which is the dangerous shape rather than an

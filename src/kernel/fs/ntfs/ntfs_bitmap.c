@@ -297,7 +297,7 @@ int ntfs_bitmap_load(struct ntfs_volume *vol)
             vol->bitmap_runs = NULL;
             return NTFS_ERR_IO;
         }
-        vol->bitmap_data = (uint8_t *)bm_phys;
+        vol->bitmap_data = (uint8_t *)mm_phys_to_hhdm(bm_phys);
 
         /* Zero the buffer first (handles partial last page) */
         {

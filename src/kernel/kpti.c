@@ -62,9 +62,9 @@ void kpti_init(void)
         return;
     }
 
-    /* Write stubs via identity mapping first (phys < 4 GiB, always accessible),
+    /* Write the stubs through the direct map first,
      * then map at the fixed high VA for the trampoline entry points. */
-    page = (uint8_t *)phys;
+    page = (uint8_t *)mm_phys_to_hhdm(phys);
 
     /* Zero the page */
     {

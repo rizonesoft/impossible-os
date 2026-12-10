@@ -238,7 +238,7 @@ static void test_env_value_too_long(void)
         TEST_ASSERT(0, "overlong-value fixture pages allocated");
         return;
     }
-    big = (char *)big_phys;
+    big = (char *)mm_phys_to_hhdm(big_phys);
     env_fixture_reset();
     for (i = 0; i < big_len - 1u; i++)
         big[i] = 'v';
@@ -1582,7 +1582,7 @@ static uint16_t *rtl_budget_alloc(struct rtl_budget_buf *b, uint32_t wchars)
 {
     b->frames = ((uint64_t)wchars * 2u + (PMM_FRAME_SIZE - 1u)) / PMM_FRAME_SIZE;
     b->base = pmm_alloc_contiguous(b->frames);
-    return (uint16_t *)b->base;
+    return b->base ? (uint16_t *)mm_phys_to_hhdm(b->base) : (uint16_t *)0;
 }
 
 static void rtl_budget_free(struct rtl_budget_buf *b)
@@ -5837,16 +5837,15 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
         uint32_t tlen = (uint32_t)(sizeof(tmpl) - 1u);
         uintptr_t p0 = (uintptr_t)hhdm_src;
         uintptr_t next_page = (p0 + 4096u) & ~(uintptr_t)4095u;
-        uintptr_t cross_phys = next_page - 6u;
-        uint16_t *cross_id = (uint16_t *)cross_phys;
+        uintptr_t hhdm_va = next_page - 6u;
+        uint16_t *cross_id = (uint16_t *)hhdm_va;
         for (uint32_t i = 0u; i < tlen; i++)
             cross_id[i] = (uint16_t)(uint8_t)tmpl[i];
-        uintptr_t hhdm_va = (uintptr_t)MM_HHDM_BASE + cross_phys;
         TEST_ASSERT((hhdm_va >> 12) != ((hhdm_va + (uintptr_t)(tlen * 2u) - 1u) >> 12),
                     "s24: HHDM Source spans two distinct 4 KiB pages");
         TEST_ASSERT(hhdm_va >= (uintptr_t)MM_HHDM_BASE,
                     "s24: HHDM alias lies in direct-map window");
-        TEST_ASSERT(vmm_hhdm_maps((uint64_t)p0, 8192u) != 0,
+        TEST_ASSERT(vmm_hhdm_maps(mm_hhdm_to_phys(hhdm_src), 8192u) != 0,
                     "s24: allocated PMM buffer is mapped in HHDM");
         st = RtlExpandEnvironmentStrings(NULL, (const uint16_t *)hhdm_va,
                                          tlen, dstbuf, 64u, &ret_w);
@@ -6249,11 +6248,12 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
                                      * must return STATUS_ACCESS_VIOLATION before vmm.c escalates
                                      * to panic_screen. */
                                     {
-                                        uintptr_t gpf = pmm_alloc_frame();
-                                        TEST_ASSERT(gpf != 0u,
+                                        uintptr_t gpp = pmm_alloc_frame();
+                                        uintptr_t gpf = (uintptr_t)mm_phys_to_hhdm(gpp);
+                                        TEST_ASSERT(gpp != 0u,
                                                     "s24: alloc frame for guard-page output test");
-                                        if (gpf != 0u) {
-                                            int grc = vmm_install_guard_page(gpf, "s24-test-guard");
+                                        if (gpp != 0u) {
+                                            int grc = vmm_install_stack_guard(gpf, gpp, "s24-test-guard");
                                             TEST_ASSERT_EQ(grc, VMM_GUARD_OK,
                                                            "s24: install guard page for output test");
                                             if (grc == VMM_GUARD_OK) {
@@ -6278,14 +6278,14 @@ static void test_rtlenv_s24_safe_source_copy_and_corrupt_owned_set(void)
                                                 TEST_ASSERT(env_streq(live_before, live_after),
                                                             "s24: guard-page Previous preserves live environ");
                                                 {
-                                                    int urc = vmm_uninstall_guard_page(gpf);
+                                                    int urc = vmm_uninstall_stack_guard(gpf, gpp);
                                                     TEST_ASSERT_EQ(urc, 0,
                                                                    "s24: uninstall guard page cleanly");
                                                     if (urc == 0)
-                                                        pmm_free_frame(gpf);
+                                                        pmm_free_frame(gpp);
                                                 }
                                             } else if (grc == VMM_GUARD_UNAVAILABLE) {
-                                                pmm_free_frame(gpf);
+                                                pmm_free_frame(gpp);
                                             }
                                             /* VMM_GUARD_VA_UNSAFE or failed uninstall: quarantine
                                              * gpf per VMM contract rather than returning to PMM. */

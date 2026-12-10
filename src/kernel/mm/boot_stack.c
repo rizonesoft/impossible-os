@@ -24,7 +24,7 @@
  * compositor probe) sees a value that stopped changing before a second CPU
  * existed. */
 static struct boot_stack_info s_stack;
-/* Set once vmm_install_guard_page() has CLEARED the guard PTE. After that
+/* Set once vmm_install_stack_guard() has CLEARED the guard PTE. After that
  * the guard region is unreadable, so nothing may scan it. */
 static int s_guard_installed;
 
@@ -84,7 +84,7 @@ int boot_stack_validate(uint64_t base, uint64_t size, uint64_t guard_size,
     else if (base + size < base)
         err = BOOT_STACK_ERR_WRAP;
     else if (base + size > BOOT_INFO_EARLY_MAP_END)
-        /* The kernel dereferences the run through the boot identity map,
+        /* The loader runs on it through its identity map,
          * which covers the first 4 GiB only. A run above it is unreadable
          * here whatever the producer intended. */
         err = BOOT_STACK_ERR_ABOVE_MAP;

@@ -50,8 +50,7 @@ typedef struct atom_slot {
  * and one of the kernel image's largest static consumers (CLAUDE.md:
  * pmm_alloc_contiguous() for anything larger than 4 KiB). NULL until
  * nt_misc_atoms_init() runs; every public atom entry point fails closed on NULL
- * rather than dereferencing it, because while the bring-up identity map is live
- * a NULL dereference does not fault -- it silently writes physical page 0.
+ * rather than dereferencing it.
  * Allocation happens ONCE at that init boundary, never lazily under s_atom_lock
  * (allocating under a spinlock is forbidden). */
 static atom_slot_t    *s_atoms;

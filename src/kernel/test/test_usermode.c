@@ -1314,7 +1314,7 @@ static void u_cleanup_manifest_apply(void)
         klog(LOG_WARN, "UTEST", "cleanup manifest: pmm alloc failed");
         return;
     }
-    arena = (char *)arena_phys;
+    arena = (char *)mm_phys_to_hhdm(arena_phys);
 
     n = vfs_read(f, 0, size, (uint8_t *)arena);
     vfs_close(f);
@@ -1869,7 +1869,7 @@ static int u_manifest_load(struct manifest_state *ms, struct plan_state *ps)
              (uint64_t)UTEST_MANIFEST_ARENA_PAGES);
         return 0;
     }
-    ms->arena = (char *)ms->arena_phys;
+    ms->arena = (char *)mm_phys_to_hhdm(ms->arena_phys);
     buf = (uint8_t *)ms->arena;
 
     n = vfs_read(f, 0, size, buf);
@@ -2450,7 +2450,7 @@ static void utest_loader_func(void)
         u_loader_stage_fault(self);
         task_exit(-3);
     }
-    buf = (uint8_t *)buf_phys;
+    buf = (uint8_t *)mm_phys_to_hhdm(buf_phys);
 
     n = vfs_read(file, 0, size, buf);
     vfs_close(file);
@@ -8113,8 +8113,8 @@ static int u_plan_init(struct plan_state *ps)
              (uint64_t)UTEST_PLAN_PAGES);
         return 0;
     }
-    ps->entries = (struct plan_entry *)ps->block_phys;
-    ps->names   = (char *)(ps->block_phys
+    ps->entries = (struct plan_entry *)mm_phys_to_hhdm(ps->block_phys);
+    ps->names   = (char *)mm_phys_to_hhdm(ps->block_phys
                            + (uintptr_t)UTEST_PLAN_MAX
                              * sizeof(struct plan_entry));
     return 1;
@@ -8672,7 +8672,7 @@ static void u_plan_freeze_identities(struct plan_state *ps)
              "identity freeze: no scratch page -- refusing every planned "
              "binary rather than running them unverified");
     }
-    scratch = (uint8_t *)scratch_phys;
+    scratch = (uint8_t *)mm_phys_to_hhdm(scratch_phys);
 
     for (i = 0; i < ps->count; i++) {
         struct plan_entry *e = &ps->entries[i];
@@ -11261,7 +11261,7 @@ int test_usermode_digest_binary(const char *name,
     /* One page deliberately: the shim exercises the MULTI-chunk path for
      * any binary over 4 KiB, which is the loop the freeze pass would
      * otherwise only reach on a file larger than its 64 KiB buffer. */
-    rc = u_digest_binary(name, (uint8_t *)phys, 4096u, out, (uint64_t *)0);
+    rc = u_digest_binary(name, (uint8_t *)mm_phys_to_hhdm(phys), 4096u, out, (uint64_t *)0);
     pmm_free_contiguous(phys, 1);
     return rc;
 }

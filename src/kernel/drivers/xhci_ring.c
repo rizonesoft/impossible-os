@@ -41,20 +41,6 @@ static void ring_zero(void *dst, uint64_t bytes)
         p[i] = 0;
 }
 
-/* Map physical pages identity-mapped with uncacheable flags */
-static void ring_map(uint64_t phys, uint32_t size)
-{
-    uint64_t page_start = phys & ~(uint64_t)0xFFF;
-    uint64_t page_end   = (phys + size + 0xFFF) & ~(uint64_t)0xFFF;
-    uint64_t page;
-    uint64_t flags = VMM_KERNEL_RW | VMM_FLAG_NOCACHE | VMM_FLAG_WRITETHROUGH;
-
-    for (page = page_start; page < page_end; page += VMM_PAGE_SIZE) {
-        if (vmm_get_physical(page) == 0)
-            vmm_map_page(page, page, flags);
-    }
-}
-
 /* ---- Interrupter 0 register helpers -------------------------------------- */
 
 static volatile uint8_t *ir0_base(struct xhci_controller *hc)
@@ -77,9 +63,8 @@ static int cmd_ring_init(struct xhci_controller *hc)
         klog(LOG_ERROR, "xhci", "Failed to allocate Command Ring");
         return -1;
     }
-    ring_map(phys, ring_bytes);
 
-    ring->trbs    = (struct xhci_trb *)phys;
+    ring->trbs    = (struct xhci_trb *)mm_phys_to_hhdm(phys);
     ring->phys    = phys;
     ring->size    = XHCI_RING_SIZE;
     ring->enqueue = 0;
@@ -121,9 +106,8 @@ static int event_ring_init(struct xhci_controller *hc)
         klog(LOG_ERROR, "xhci", "Failed to allocate Event Ring");
         return -1;
     }
-    ring_map(evt_phys, ring_bytes);
 
-    ring->trbs    = (struct xhci_trb *)evt_phys;
+    ring->trbs    = (struct xhci_trb *)mm_phys_to_hhdm(evt_phys);
     ring->phys    = evt_phys;
     ring->size    = XHCI_RING_SIZE;
     ring->enqueue = 0;
@@ -139,10 +123,9 @@ static int event_ring_init(struct xhci_controller *hc)
         klog(LOG_ERROR, "xhci", "Failed to allocate ERST");
         return -1;
     }
-    ring_map(erst_phys, 0x1000);
-    ring_zero((void *)erst_phys, 0x1000);
+    ring_zero((void *)mm_phys_to_hhdm(erst_phys), 0x1000);
 
-    erst = (struct xhci_erst_entry *)erst_phys;
+    erst = (struct xhci_erst_entry *)mm_phys_to_hhdm(erst_phys);
     erst->ring_base = evt_phys;
     erst->ring_size = XHCI_RING_SIZE;
     erst->reserved  = 0;
@@ -194,9 +177,8 @@ static int hid_event_ring_init(struct xhci_controller *hc)
         klog(LOG_ERROR, "xhci", "Failed to allocate HID Event Ring");
         return -1;
     }
-    ring_map(evt_phys, ring_bytes);
 
-    ring->trbs    = (struct xhci_trb *)evt_phys;
+    ring->trbs    = (struct xhci_trb *)mm_phys_to_hhdm(evt_phys);
     ring->phys    = evt_phys;
     ring->size    = XHCI_RING_SIZE;
     ring->enqueue = 0;
@@ -212,10 +194,9 @@ static int hid_event_ring_init(struct xhci_controller *hc)
         ring->phys = 0;
         return -1;
     }
-    ring_map(erst_phys, 0x1000);
-    ring_zero((void *)erst_phys, 0x1000);
+    ring_zero((void *)mm_phys_to_hhdm(erst_phys), 0x1000);
 
-    erst = (struct xhci_erst_entry *)erst_phys;
+    erst = (struct xhci_erst_entry *)mm_phys_to_hhdm(erst_phys);
     erst->ring_base = evt_phys;
     erst->ring_size = XHCI_RING_SIZE;
     erst->reserved  = 0;

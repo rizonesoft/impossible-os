@@ -52,3 +52,6 @@ void vpd_stop_tier1(void);
  * stop Tier 1 WITHOUT drawing a final stage, and make every later VPD entry
  * point (stage begin/done/fail, the crash banner) a no-op. */
 void vpd_display_refused(void);
+
+/* Video memory moved to its own mapping (fb_vram_map()): draw through that. */
+void vpd_vram_moved(void);

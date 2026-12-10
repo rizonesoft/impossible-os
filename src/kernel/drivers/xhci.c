@@ -387,12 +387,12 @@ static int xhci_init_controller(uint8_t bus, uint8_t dev, uint8_t func)
         hc->db_base = hc->mmio_base + hc->db_offset;
 
         /* Point at bootloader-allocated DMA (PMM already reserved these pages) */
-        hc->dcbaa      = (uint64_t *)(uintptr_t)bc->dcbaa_phys;
+        hc->dcbaa      = (uint64_t *)mm_phys_to_hhdm(bc->dcbaa_phys);
         hc->dcbaa_phys = bc->dcbaa_phys;
         hc->scratchpad_array      = bc->scratchpad_array_phys ?
-            (uint64_t *)(uintptr_t)bc->scratchpad_array_phys : (uint64_t *)0;
+            (uint64_t *)mm_phys_to_hhdm(bc->scratchpad_array_phys) : (uint64_t *)0;
         hc->scratchpad_array_phys = bc->scratchpad_array_phys;
-        hc->erst      = (struct xhci_erst_entry *)(uintptr_t)bc->erst_phys;
+        hc->erst      = (struct xhci_erst_entry *)mm_phys_to_hhdm(bc->erst_phys);
         hc->erst_phys = bc->erst_phys;
 
         /* Halt controller to sync ring state (no reset -- preserves DCBAA) */
@@ -419,9 +419,9 @@ static int xhci_init_controller(uint8_t bus, uint8_t dev, uint8_t func)
         xhci_write32(hc->op_base, XHCI_OP_CONFIG, hc->max_slots);
         xhci_write64(hc->op_base, XHCI_OP_DCBAAP, hc->dcbaa_phys);
 
-        hc->cmd_ring.trbs = (struct xhci_trb *)(uintptr_t)bc->cmd_ring_phys;
+        hc->cmd_ring.trbs = (struct xhci_trb *)mm_phys_to_hhdm(bc->cmd_ring_phys);
         hc->cmd_ring.phys = bc->cmd_ring_phys;
-        hc->evt_ring.trbs = (struct xhci_trb *)(uintptr_t)bc->evt_ring_phys;
+        hc->evt_ring.trbs = (struct xhci_trb *)mm_phys_to_hhdm(bc->evt_ring_phys);
         hc->evt_ring.phys = bc->evt_ring_phys;
 
         if (xhci_rings_init(hc) != 0) {
@@ -554,7 +554,7 @@ full_init:
             klog(LOG_ERROR, "xhci", "Failed to allocate DCBAA");
             return -1;
         }
-        hc->dcbaa      = (uint64_t *)dcbaa_phys;
+        hc->dcbaa      = (uint64_t *)mm_phys_to_hhdm(dcbaa_phys);
         hc->dcbaa_phys = dcbaa_phys;
         xhci_zero(hc->dcbaa, dcbaa_entries * sizeof(uint64_t));
     }
@@ -575,7 +575,7 @@ full_init:
             klog(LOG_ERROR, "xhci", "Failed to allocate scratchpad array");
             return -1;
         }
-        hc->scratchpad_array      = (uint64_t *)array_phys;
+        hc->scratchpad_array      = (uint64_t *)mm_phys_to_hhdm(array_phys);
         hc->scratchpad_array_phys = array_phys;
         xhci_zero(hc->scratchpad_array, hc->max_scratchpads * sizeof(uint64_t));
 
@@ -587,7 +587,7 @@ full_init:
                      (uint64_t)i);
                 return -1;
             }
-            xhci_zero((void *)sp_phys, 0x1000);
+            xhci_zero((void *)mm_phys_to_hhdm(sp_phys), 0x1000);
             hc->scratchpad_array[i] = sp_phys;
         }
 

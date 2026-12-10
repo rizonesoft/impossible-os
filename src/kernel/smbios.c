@@ -856,8 +856,7 @@ int smbios_init(void)
         table_seen = 1;
         /* The entry point is a firmware-named address from the handoff: it is
          * read only once the memory map places it in firmware memory, and
-         * only through a kernel view of it (firmware may put it above the
-         * identity map). A stale or bogus pointer falls through to 2.x
+         * only through a kernel view of it (firmware may put it anywhere). A stale or bogus pointer falls through to 2.x
          * instead of faulting. */
         const struct smbios3_entry *ep =
             firmware_table_mmap_contains(ep_addr, sizeof(struct smbios3_entry))

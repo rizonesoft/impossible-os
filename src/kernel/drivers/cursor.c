@@ -464,7 +464,7 @@ static int xcur_load(const char *path, cursor_sprite_t *out,
 
     /* Read file into a temporary PMM buffer */
     uint32_t pages = (file_sz + 4095) / 4096;
-    uint8_t *buf = (uint8_t *)(uintptr_t)pmm_alloc_contiguous(pages);
+    uint8_t *buf = (uint8_t *)pmm_alloc_run(pages);
     if (!buf) {
         vfs_close(node);
         return -1;
@@ -482,7 +482,7 @@ static int xcur_load(const char *path, cursor_sprite_t *out,
     if (offset < 16) {
         /* Free temp buffer */
         for (uint32_t p = 0; p < pages; p++)
-            pmm_free_frame(((uintptr_t)buf / 4096) + p);
+            pmm_free_frame(mm_hhdm_to_phys(buf) + (uintptr_t)p * 4096u);
         return -1;
     }
 
@@ -490,7 +490,7 @@ static int xcur_load(const char *path, cursor_sprite_t *out,
 
     /* Free temp buffer */
     for (uint32_t p = 0; p < pages; p++)
-        pmm_free_frame(((uintptr_t)buf / 4096) + p);
+        pmm_free_frame(mm_hhdm_to_phys(buf) + (uintptr_t)p * 4096u);
 
     return rc;
 }
@@ -522,7 +522,7 @@ void cursor_init(void)
     #define PIXELS_PER_CURSOR (XCUR_TARGET_SIZE * XCUR_TARGET_SIZE)
     #define BYTES_PER_CURSOR  (PIXELS_PER_CURSOR * 4)
     uint32_t total_pixel_pages = (CURSOR_COUNT * BYTES_PER_CURSOR + 4095) / 4096;
-    uint32_t *pixel_pool = (uint32_t *)(uintptr_t)pmm_alloc_contiguous(total_pixel_pages);
+    uint32_t *pixel_pool = (uint32_t *)pmm_alloc_run(total_pixel_pages);
 
     /* Attempt to load Adwaita cursors from the sysroot */
     uint32_t loaded = 0;

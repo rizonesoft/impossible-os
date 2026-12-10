@@ -29,6 +29,7 @@
 #include "kernel/klog.h"
 #include "kernel/boot_probe.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/mm/vmm.h"
 
 /* ---- VMMDev constants ---- */
 
@@ -103,7 +104,7 @@ static uint16_t io_port;           /* BAR0: I/O port base */
 static volatile uint32_t *vmmdev_mem;  /* BAR1: MMIO region */
 static uint8_t  irq_line;         /* PCI IRQ line */
 
-/* Packets -- physically contiguous, page-aligned (identity-mapped via PMM) */
+/* Packets -- physically contiguous, page-aligned, used at their direct-map address */
 static struct vbox_mouse_absolute *mouse_pkt;
 static uintptr_t mouse_pkt_phys;
 
@@ -231,14 +232,18 @@ int vbox_mouse_init(void)
     /* BAR0 = I/O port base (mask low 2 bits for I/O space) */
     io_port = (uint16_t)(pci.bar[0] & 0xFFFFFFFC);
 
-    /* BAR1 = MMIO region (mask low 4 bits for memory space)
-     * Identity-mapped in our kernel, so physical == virtual. */
-    vmmdev_mem = (volatile uint32_t *)(uintptr_t)(pci.bar[1] & 0xFFFFFFF0);
+    /* BAR1 = MMIO region (mask low 4 bits for memory space). Its first page
+     * holds every register used here. */
+    vmmdev_mem = (volatile uint32_t *)vmm_map_mmio_uc(pci.bar[1] & 0xFFFFFFF0, 4096);
+    if (!vmmdev_mem) {
+        klog(LOG_ERROR, "vbox", "VMMDev registers could not be mapped");
+        return BOOT_PROBE_FAILED;
+    }
 
     irq_line = pci.irq_line;
 
     klog(LOG_INFO, "vbox", "VBoxGuest found: I/O 0x%x, MMIO 0x%x, IRQ %u",
-         (uint64_t)io_port, (uint64_t)(uintptr_t)vmmdev_mem,
+         (uint64_t)io_port, (uint64_t)(pci.bar[1] & 0xFFFFFFF0),
          (uint64_t)irq_line);
 
     /* Enable PCI I/O space + memory space + bus mastering */
@@ -250,8 +255,7 @@ int vbox_mouse_init(void)
     }
 
     /* Allocate a page for VMMDev packets.
-     * We fit all packets in one 4096-byte page.
-     * Identity-mapped, so phys == virt. */
+     * We fit all packets in one 4096-byte page. */
     pkt_page = pmm_alloc_contiguous(1);
     if (!pkt_page) {
         klog(LOG_ERROR, "vbox", "Failed to allocate packet page");
@@ -260,23 +264,23 @@ int vbox_mouse_init(void)
 
     /* Zero the page */
     {
-        uint8_t *p = (uint8_t *)pkt_page;
+        uint8_t *p = (uint8_t *)mm_phys_to_hhdm(pkt_page);
         uint32_t i;
         for (i = 0; i < 4096; i++)
             p[i] = 0;
     }
 
     /* Layout packets within the page */
-    mouse_pkt      = (struct vbox_mouse_absolute *)pkt_page;
+    mouse_pkt      = (struct vbox_mouse_absolute *)mm_phys_to_hhdm(pkt_page);
     mouse_pkt_phys = pkt_page;
 
-    ack_pkt      = (struct vbox_ack_events *)(pkt_page + 256);
+    ack_pkt      = (struct vbox_ack_events *)mm_phys_to_hhdm(pkt_page + 256);
     ack_pkt_phys = pkt_page + 256;
 
     /* Send GuestInfo to announce ourselves (protocol v1.03) */
     {
         struct vbox_guest_info *info =
-            (struct vbox_guest_info *)(pkt_page + 512);
+            (struct vbox_guest_info *)mm_phys_to_hhdm(pkt_page + 512);
         uintptr_t info_phys = pkt_page + 512;
 
         fill_header(&info->header,

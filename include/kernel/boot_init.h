@@ -357,6 +357,11 @@ struct kernel_subsys_state {
 #define POST16_HHDM_WALK        0xDD10  /* kernel root -> HHDM walk pointer */
 #define POST16_HHDM_WALK_OK     0xDD11  /* walk pointer installed */
 
+/* Identity map teardown at the end of Phase 0: a reader still using a low
+ * address faults after the exit code. (0xDD12-0xDD13) */
+#define POST16_IDENTITY_RETIRE    0xDD12  /* clearing the low 4 GiB */
+#define POST16_IDENTITY_RETIRE_OK 0xDD13  /* kernel runs from the upper half only */
+
 /* IPI vector for async boot init work dispatch */
 #define IPI_VECTOR_ASYNC_INIT   0xFC
 

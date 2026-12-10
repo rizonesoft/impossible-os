@@ -2,7 +2,7 @@
  * vmm.h -- Virtual Memory Manager (x86-64 4-level paging)
  *
  * Manages the kernel's PML4 page tables. Provides fine-grained 4 KiB
- * page mapping on top of the boot-time 2 MiB identity mapping.
+ * page mapping on top of the loader's kernel and direct-map tables.
  * ============================================================================ */
 
 #pragma once
@@ -34,7 +34,7 @@ struct interrupt_frame;         /* fwd decl -- #PF triage builder takes the live
  * as a PER-PROCESS private page (not the kernel identity map). Set by
  * vmm_remap_user_page on fork+exec isolation. vmm_destroy_user_pml4 walks
  * every owned PT and frees any PTE carrying this flag, so private user
- * pages don't leak when the process exits. Kernel identity-mapped pages
+ * pages don't leak when the process exits. Shared pages
  * (PAGE_OWNED=0) are left alone. */
 #define VMM_FLAG_PAGE_OWNED (1ULL << 10)
 #define VMM_FLAG_NX         (1ULL << 63)  /* No-Execute */
@@ -67,9 +67,8 @@ typedef uint64_t pte_t;
  * kernel WALKS through. This is the single sanctioned page-table dereference
  * primitive (section 9 walker conversion): every walker derives its next-level
  * pointer through pt_walk() rather than casting a physical address straight to
- * a pointer, so the walks keep working once section 5 retires the bring-up
- * identity map. HARD-ERRORS on a translation failure (mm_phys_to_hhdm() returns
- * NULL for phys 0 or phys >= 64 TiB): while the identity map is still live a
+ * a pointer, so the walks need no identity map. HARD-ERRORS on a translation failure (mm_phys_to_hhdm() returns
+ * NULL for phys 0 or phys >= 64 TiB): until Phase 0 retires the identity map a
  * NULL deref silently reads/writes physical page 0 instead of faulting, so a
  * NULL here is a corrupt PTE / walk-vs-load mix-up, routed to KeBugCheckEx.
  * Deliberately NON-inline (one body, not one per ~30 call sites): the inlined
@@ -234,7 +233,7 @@ uintptr_t vmm_get_kernel_cr3(void);
 
 /* Map device MMIO as Uncacheable (PCD=1 + PWT=1).
  * phys_base must be page-aligned.  Returns UC-mapped virtual address,
- * or NULL on failure.  Uses a bump allocator above the 4 GiB identity map. */
+ * or NULL on failure.  Uses a bump allocator in the MMIO window (MM_MMIO_BASE). */
 void *vmm_map_mmio_uc(uint64_t phys_base, uint32_t size);
 
 /* Map device MMIO as Write-Combining (PWT=1, PCD=0 -> PAT entry 1 = WC).
@@ -246,14 +245,49 @@ void *vmm_map_mmio_wc(uint64_t phys_base, uint32_t size);
 /* Unmap a previous vmm_map_mmio_uc()/wc() mapping. Does NOT free physical frames. */
 void vmm_unmap_mmio(void *virt, uint32_t size);
 
-/* Split a 2 MiB huge page into 512 x 4 KiB pages (identity-preserving).
- * Idempotent -- returns 0 if already split.  Required before unmapping
- * individual 4 KiB pages within the boot-time identity map. */
+/* Split a 2 MiB huge page into 512 x 4 KiB pages mapping the same frames.
+ * Idempotent: returns 0 if already split. Required before unmapping an
+ * individual 4 KiB page of the direct map. */
 int vmm_split_huge_page(uintptr_t virt);
+
+/* 1 until vmm_retire_identity_map(): the loader's identity map of the first
+ * 4 GiB is still in the kernel root. */
+int vmm_identity_live(void);
+
+/* Take the loader's identity map of the first 4 GiB out of the kernel root.
+ * Once, on the BSP, at the end of Phase 0: after it every kernel access goes
+ * through the direct map, the MMIO window or the image. The 2 MiB user image
+ * window keeps its entry, which processes fill at its physical address. */
+void vmm_retire_identity_map(void);
+
+/* The kernel pointer to [phys, phys + len) of RAM the loader handed over (a
+ * payload, the TPM event log): the identity map while it lives, the direct map
+ * after it, or NULL when neither maps every byte. Not for device registers. */
+void *vmm_ram_ptr(uint64_t phys, uint64_t len);
+
+/* A mapping of physical memory the direct map does not hold (a firmware table
+ * in reserved memory, a fixed low page), in the MMIO window, no-execute and
+ * kept for the life of the boot; a repeated request returns the same one.
+ * Needs vmm_init(). NULL on failure. */
+const void *vmm_phys_view_ro(uint64_t phys, uint64_t len);
+void *vmm_phys_view_rw(uint64_t phys, uint64_t len);
+
+/* The firmware root: the page table UEFI runtime services run on. The kernel's
+ * upper half, plus `phys` pages mapped at their own addresses below it.
+ * create: the root's physical address, or 0. map: 0 or -1 (no memory).
+ * restrict: add and remove leaf flags over a mapped range; -1 when a page of
+ * it is not mapped (pages before it are already changed). query: the leaf at
+ * `va`, or 0. Nothing here flushes: change a root only while no CPU runs on
+ * it. destroy frees the root and its low tables. */
+uintptr_t vmm_fw_root_create(void);
+int vmm_fw_root_map(uintptr_t root, uint64_t phys, uint64_t pages, uint64_t flags);
+int vmm_fw_root_restrict(uintptr_t root, uint64_t phys, uint64_t bytes, uint64_t set, uint64_t clear);
+uint64_t vmm_fw_root_query(uintptr_t root, uint64_t va);
+void vmm_fw_root_destroy(uintptr_t root);
 
 /* Capacity of the guard-page table. Sized for the worst case a running system
  * can demand, because an install that cannot be recorded is an install that
- * must be REFUSED (see vmm_install_guard_page): every task holds a guard under
+ * must be REFUSED (see vmm_install_stack_guard): every task holds a guard under
  * its live kernel stack, a task mid-exec holds a SECOND under the parked stack
  * it has not released yet, and every user thread holds one under its own
  * per-thread kernel stack -- so the ceiling is TASK_MAX * (THREAD_MAX + 2),
@@ -262,43 +296,26 @@ int vmm_split_huge_page(uintptr_t virt);
  * TASK_MAX or THREAD_MAX without resizing the table fails the build. */
 #define VMM_MAX_GUARD_PAGES 672
 
-/* vmm_install_guard_page() results. Every failure leaves the mapping INTACT --
- * the checks run before any PTE is touched -- but they differ in whether the
+/* vmm_install_stack_guard() results. Every failure leaves the mapping INTACT,
+ * the checks running before any PTE is touched, but they differ in whether the
  * underlying frame is still USABLE, which the caller's rollback depends on. */
 #define VMM_GUARD_OK           0    /* guarded */
 #define VMM_GUARD_UNAVAILABLE (-1)  /* table full or split failed; frame is fine */
 #define VMM_GUARD_VA_UNSAFE   (-2)  /* frame is NOT PMM-safe -- see below */
 
-/* Install a guard page: reserve a table slot, split the containing huge page,
- * clear the PTE, so the page fault handler can name the region on a hit
- * (panic_screen shows the label instead of a generic "PAGE_FAULT").
+/* Install a guard page: reserve a table slot, split the huge page holding `va`
+ * and clear that one leaf, so the page fault handler can name the region on a
+ * hit (panic_screen shows the label instead of a generic "PAGE_FAULT"). It
+ * guards a kernel stack or the heap end, both used at direct-map addresses.
  *
- * A FAILED install touches no PTE, so the caller may keep using the run
- * unguarded -- but only VMM_GUARD_UNAVAILABLE means the frame may go back to
- * the PMM. VMM_GUARD_VA_UNSAFE is returned whenever `virt` is not confirmed
- * REUSABLE -- absent, present but pointing at a different frame, or present at
- * its own frame without Writable. No consumer can take such a frame: the next
- * owner would write through its identity address into nothing, into somebody
- * else's frame, or into a read-only page. Quarantine the whole run instead of
- * freeing it. The check runs FIRST, so a non-reusable frame is never reported
- * as merely unavailable, whatever else would have failed after it.
- *
- * User being set is NOT a refusal: SMEP is disabled globally and the boot PML4
- * carries User on every 2 MiB page, so every PMM frame starts under a User
- * mapping. vmm_uninstall_guard_page() is where kernel-only is enforced, because
- * that is where the leaf is rewritten. Callers also depend on the
- * fail-before-clearing contract (see heap.c's heap-end guard). */
-int vmm_install_guard_page(uintptr_t virt, const char *label);
-
-/* Guard under a kernel stack used at an address other than its frame's
- * identity (the direct-map stacks of kstack.h and the loader's boot stack).
- * `va` must map `frame` writable. Only the leaf at `va` is cleared, after the
- * huge page holding it is split, and an acknowledged TLB shootdown makes that
- * coherent on every online CPU before this returns; the frame's other aliases
- * are left alone, since no stack is used through them. The cleared leaf is
- * recorded so vmm_uninstall_stack_guard() can rewrite it exactly. Same results
- * as vmm_install_guard_page(); VMM_GUARD_UNAVAILABLE also covers a shootdown
- * that timed out, which leaves the mapping as it was. */
+ * `va` must map `frame` writable: VMM_GUARD_VA_UNSAFE otherwise, and the frame
+ * must then be kept out of the PMM, because its next owner would write through
+ * a direct-map address that maps nothing, another frame, or a read-only page.
+ * An acknowledged TLB shootdown makes the clear coherent on every online CPU
+ * before this returns; VMM_GUARD_UNAVAILABLE covers a full table, a failed
+ * split and a shootdown that timed out, each leaving the mapping as it was.
+ * The cleared leaf is recorded so vmm_uninstall_stack_guard() can rewrite it
+ * exactly. */
 int vmm_install_stack_guard(uintptr_t va, uintptr_t frame, const char *label);
 
 /* Reverse of vmm_install_stack_guard(): rewrite the recorded leaf mapping `va`
@@ -306,24 +323,6 @@ int vmm_install_stack_guard(uintptr_t va, uintptr_t frame, const char *label);
  * present and writable at `frame`; on -1 the registration stays and the frame
  * must not go back to the PMM. */
 int vmm_uninstall_stack_guard(uintptr_t va, uintptr_t frame);
-
-/* Reverse of vmm_install_guard_page: restore the identity mapping at
- * `virt` (Present + Writable, kernel-only) and remove the entry from
- * the guard-page table. MUST be called before returning the underlying
- * physical frame to PMM -- otherwise the next pmm_alloc that hands out
- * the same frame will fault when its zero/init writer dereferences the
- * (still-not-present) virtual address.
- *
- * Returns 0 only when `virt` is CONFIRMED to map ITSELF, Present + Writable
- * with User clear, so a caller may treat 0 as "safe to hand the frame back to
- * the PMM". -1 covers every other state -- still not present, present but
- * pointing at another frame, or present with permissions a reused frame cannot
- * carry -- and the frame must NOT be freed on any of them. A VA that was never
- * guarded is a no-op success when it already satisfies that predicate; unlike
- * the original implementation, the answer comes from reading the PTE rather
- * than from the mere absence of a table entry, and an unregistered VA is only
- * ever INSPECTED, never rewritten. */
-int vmm_uninstall_guard_page(uintptr_t virt);
 
 /* Name the registered guard page containing `fault_addr`, or NULL if that
  * address is not inside one. Non-blocking (try-lock): a failed acquire reports
@@ -360,7 +359,7 @@ int vmm_guard_installed(uintptr_t virt);
 
 /* Guard-table slots still available. Diagnostics + the saturation unit test;
  * a caller that merely wants to install a guard should call
- * vmm_install_guard_page() and check its return instead of pre-testing. */
+ * vmm_install_stack_guard() and check its return instead of pre-testing. */
 uint32_t vmm_guard_pages_free(void);
 
 /* Change protection flags on an already-mapped page.
@@ -438,22 +437,6 @@ int vmm_copy_active_nofault(uintptr_t va, void *dst, size_t len);
 /* Apply NX policy: mark all non-text kernel pages as non-executable.
  * Call after vmm_init() and cpu_enable_nx(). */
 void vmm_apply_nx_policy(void);
-
-/* Map a single 1 GiB huge page at PDPT level (PS=1 on PDPTE).
- * Both virt and phys must be 1 GiB aligned. Requires CPU_FEATURE_PAGE1GB.
- * Returns 0 on success, -1 if not supported or misaligned.
- * Intel SDM Vol. 3A Section 4.5: PDPTE with PS=1 maps 1 GiB directly.
- *
- * WARNING: Only safe to call before SMP bringup (no IPI TLB shootdown).
- * Overwrites any existing PDPT entry; caller must ensure no dynamic
- * mappings (MMIO, guard pages, user pages) exist in the target GiB. */
-int vmm_map_huge_1g(uintptr_t virt, uintptr_t phys, uint64_t flags);
-
-/* Promote identity-mapped 2 MiB ranges to 1 GiB pages where possible.
- * Skips the first GiB (PDPT[0]) to preserve NX granularity for kernel text.
- * Falls back silently if CPU_FEATURE_PAGE1GB is not supported.
- * Call after vmm_init() and vmm_apply_nx_policy(). */
-void vmm_promote_to_1g(void);
 
 /* #PF triage helper -- build a STATUS_ACCESS_VIOLATION EXCEPTION_RECORD plus a
  * CONTROL/INTEGER CONTEXT describing a page fault. Pure and side-effect-free

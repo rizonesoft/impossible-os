@@ -26,6 +26,7 @@
 #include "kernel/entropy.h"          /* boot_seed_length_reservable -- the shared pin contract */
 #include "kernel/mm/boot_reserved.h" /* boot_reserved_payload_is_pinned -- what the pass really pinned */
 #include "kernel/klog.h"
+#include "kernel/mm/vmm.h"
 #include "kernel/nt/ntstatus.h"     /* STATUS_STACK_BUFFER_OVERRUN (canonical home) */
 
 /* The global cookie the compiler reads/compares. Defined exactly once. */
@@ -105,6 +106,7 @@ static int canary_mix_boot_seed(uint64_t *acc)
      * cookie silently drops to its degraded TSC-derived path with nothing in
      * the log naming the reason. The first USABLE occurrence wins. */
     const struct boot_payload_desc *d = (const struct boot_payload_desc *)0;
+    const volatile uint8_t *p = (const volatile uint8_t *)0;
     uint32_t occ;
 
     for (occ = 0u; occ < (uint32_t)BOOT_PAYLOAD_MAX; occ++) {
@@ -120,6 +122,9 @@ static int canary_mix_boot_seed(uint64_t *acc)
                 (uint32_t)(c - &g_boot_info.payload_descriptors[0]),
                 c->phys_start, c->length))
             continue;
+        p = vmm_ram_ptr(c->phys_start, c->length);
+        if (!p)
+            continue;
         d = c;
         break;
     }
@@ -133,7 +138,6 @@ static int canary_mix_boot_seed(uint64_t *acc)
      * frame the allocator already owns has no handler at all. */
 
     /* Read the 8 tail bytes (past any seed header) -- raw firmware RNG bytes. */
-    const volatile uint8_t *p = (const volatile uint8_t *)(uintptr_t)d->phys_start;
     uint64_t fw = 0;
     for (unsigned i = 0; i < 8; i++)
         fw |= (uint64_t)p[d->length - 8 + i] << (i * 8);

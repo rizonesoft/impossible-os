@@ -107,7 +107,7 @@ static int decode_bmp_dib(icon_bitmap_t *out, const uint8_t *data,
         pixels = (uint32_t *)kmalloc(pixel_bytes);
     } else {
         uint64_t frames = (pixel_bytes + 4095) / 4096;
-        pixels = (uint32_t *)pmm_alloc_contiguous(frames);
+        pixels = (uint32_t *)pmm_alloc_run(frames);
     }
     if (!pixels) return -1;
 
@@ -200,7 +200,7 @@ int ico_load(ico_file_t *ico, const char *path)
 
     /* Allocate buffer for entire file via PMM */
     frames = (file_size + 4095) / 4096;
-    file_data = (uint8_t *)pmm_alloc_contiguous(frames);
+    file_data = (uint8_t *)pmm_alloc_run(frames);
     if (!file_data) {
         vfs_close(f);
         return -1;
@@ -210,14 +210,14 @@ int ico_load(ico_file_t *ico, const char *path)
     vfs_close(f);
 
     if (bytes_read < (int32_t)sizeof(ico_header_t)) {
-        pmm_free_range((uintptr_t)file_data, frames);
+        pmm_free_range(mm_hhdm_to_phys(file_data), frames);
         return -1;
     }
 
     /* Parse header */
     hdr = (ico_header_t *)file_data;
     if (hdr->reserved != 0 || hdr->type != 1 || hdr->count == 0) {
-        pmm_free_range((uintptr_t)file_data, frames);
+        pmm_free_range(mm_hhdm_to_phys(file_data), frames);
         return -1;
     }
 
@@ -225,7 +225,7 @@ int ico_load(ico_file_t *ico, const char *path)
     uint32_t dir_end = sizeof(ico_header_t) +
                        (uint32_t)hdr->count * sizeof(ico_dir_entry_t);
     if (dir_end > file_size) {
-        pmm_free_range((uintptr_t)file_data, frames);
+        pmm_free_range(mm_hhdm_to_phys(file_data), frames);
         return -1;
     }
 
@@ -275,7 +275,7 @@ int ico_load(ico_file_t *ico, const char *path)
     ico->count = decoded;
 
     /* Free the file buffer (decoded pixels are in separate allocations) */
-    pmm_free_range((uintptr_t)file_data, frames);
+    pmm_free_range(mm_hhdm_to_phys(file_data), frames);
 
     if (decoded == 0) return -1;
 
@@ -322,7 +322,7 @@ void ico_free(ico_file_t *ico)
         if (bmp->pixels && bmp->alloc_size > 0) {
             if (bmp->ownership == ICON_PX_PMM) {
                 uint64_t frames = (bmp->alloc_size + 4095) / 4096;
-                pmm_free_range((uintptr_t)bmp->pixels, frames);
+                pmm_free_range(mm_hhdm_to_phys(bmp->pixels), frames);
             } else {
                 kfree(bmp->pixels);
             }

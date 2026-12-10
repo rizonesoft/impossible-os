@@ -5,8 +5,8 @@
  * Replaces the legacy 8259 PIC for EOI and adds IPI support for SMP.
  *
  * The LAPIC base address is discovered from the ACPI MADT (default
- * 0xFEE00000). All registers are memory-mapped and identity-mapped in
- * our page tables (the first 4 GiB is identity-mapped at boot).
+ * 0xFEE00000). All registers are used through an uncached mapping in
+ * the kernel's MMIO window.
  *
  * Key operations:
  *   1. Enable LAPIC via Spurious Vector Register (SVR)

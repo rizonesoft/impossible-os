@@ -3014,9 +3014,10 @@ static void test_boot_info_ingest_into_publishes_and_refuses_cleanly(void)
      * guard page: the refusal reads only the header, so it neither faults
      * nor depends on bytes the producer never wrote. */
     {
-        uintptr_t gb = pmm_alloc_contiguous(2u);
-        if (gb != 0u) {
-            int g = vmm_install_guard_page(gb + 4096u, "TEST: stale handoff guard");
+        uintptr_t gp = pmm_alloc_contiguous(2u);
+        uintptr_t gb = (uintptr_t)mm_phys_to_hhdm(gp);
+        if (gp != 0u) {
+            int g = vmm_install_stack_guard(gb + 4096u, gp + 4096u, "TEST: stale handoff guard");
             if (g == VMM_GUARD_OK) {
                 struct boot_info_header *sh = (struct boot_info_header *)
                     (gb + 4096u - sizeof(struct boot_info_header));
@@ -3031,10 +3032,10 @@ static void test_boot_info_ingest_into_publishes_and_refuses_cleanly(void)
                                "and classified as a version fault");
                 TEST_ASSERT_EQ(test_buffer_all_byte(dst, sizeof(struct boot_info), 0x00u), 1,
                                "and the destination is zero-scrubbed");
-                if (vmm_uninstall_guard_page(gb + 4096u) == 0)
-                    pmm_free_contiguous(gb, 2u);
+                if (vmm_uninstall_stack_guard(gb + 4096u, gp + 4096u) == 0)
+                    pmm_free_contiguous(gp, 2u);
             } else if (g == VMM_GUARD_UNAVAILABLE) {
-                pmm_free_contiguous(gb, 2u);
+                pmm_free_contiguous(gp, 2u);
             }
         }
     }
@@ -3266,15 +3267,16 @@ static void test_spcr_fallback_skips_rejected_com1(void)
     raw_spcr[44] = 0xF8u;  /* base_addr = 0x03F8 (LE) */
     raw_spcr[45] = 0x03u;
 
-    uintptr_t guard_base = pmm_alloc_contiguous(2u);
-    if (guard_base == 0u) {
+    uintptr_t guard_phys = pmm_alloc_contiguous(2u);
+    if (guard_phys == 0u) {
         TEST_SKIP("no contiguous pages available for short-SPCR guard fixture");
         return;
     }
-    int grc = vmm_install_guard_page(guard_base + 4096u, "TEST: spcr short table guard");
+    uintptr_t guard_base = (uintptr_t)mm_phys_to_hhdm(guard_phys);
+    int grc = vmm_install_stack_guard(guard_base + 4096u, guard_phys + 4096u, "TEST: spcr short table guard");
     if (grc != VMM_GUARD_OK) {
         if (grc == VMM_GUARD_UNAVAILABLE)
-            pmm_free_contiguous(guard_base, 2u);
+            pmm_free_contiguous(guard_phys, 2u);
         TEST_SKIP("no guard slot available for short-SPCR boundary fixture");
         return;
     }
@@ -3314,56 +3316,56 @@ static void test_spcr_fallback_skips_rejected_com1(void)
     TEST_ASSERT_EQ(boot_spcr_check_table((const unsigned char *)0, 60u, &spcr_base), BOOT_SPCR_ABSENT,
                    "no table is absent");
 
-    int urc = vmm_uninstall_guard_page(guard_base + 4096u);
+    int urc = vmm_uninstall_stack_guard(guard_base + 4096u, guard_phys + 4096u);
     TEST_ASSERT_EQ(urc, 0, "SPCR short-table guard page removed cleanly");
     if (urc == 0)
-        pmm_free_contiguous(guard_base, 2u);
+        pmm_free_contiguous(guard_phys, 2u);
 }
 
 static void test_boot_halt_select_surface_high_vram(void)
 {
     uint32_t fake_backbuf[16];
+    static uint32_t fake_vram[4];   /* only its address is used */
     volatile uint32_t *surface = (volatile uint32_t *)0;
     uint32_t w = 0u, h = 0u, pitch_px = 0u;
     int need_swap = 0;
 
-    /* 1. Post-fb_init halt with high physical VRAM (>4 GiB) mapped at a
-     * distinct virtual backbuffer: must use backbuf + fb_swap, never fb_addr. */
+    /* 1. Post-fb_init halt: must use backbuf + fb_swap, never video memory. */
     TEST_ASSERT_EQ(boot_halt_select_surface(1, 0, fake_backbuf, 1280u, 720u,
-                                            1280u, 1, 0x100000000ULL, 32u,
+                                            1280u, 1, fake_vram, 32u,
                                             1280u, 720u, 1280u * 4u,
                                             &surface, &w, &h, &pitch_px,
                                             &need_swap), 1,
-                   "post-fb_init high VRAM selects mapped driver backbuffer");
+                   "post-fb_init selects the driver's backbuffer");
     TEST_ASSERT_EQ((uintptr_t)surface, (uintptr_t)fake_backbuf,
-                   "post-fb_init surface is backbuf, not physical fb_addr");
+                   "post-fb_init surface is backbuf, not video memory");
     TEST_ASSERT_EQ(need_swap, 1, "post-fb_init surface requests fb_swap");
     TEST_ASSERT_EQ(w, 1280u, "post-fb_init width preserved");
     TEST_ASSERT_EQ(pitch_px, 1280u, "post-fb_init stride preserved");
 
-    /* 2. Pre-fb_init halt with high physical VRAM (>4 GiB): must refuse. */
+    /* 2. Pre-fb_init halt with video memory nothing maps: must refuse. */
     TEST_ASSERT_EQ(boot_halt_select_surface(0, 0, (uint32_t *)0, 0u, 0u, 0u,
-                                            1, 0x100000000ULL, 32u,
+                                            1, (volatile uint32_t *)0, 32u,
                                             1280u, 720u, 1280u * 4u,
                                             &surface, &w, &h, &pitch_px,
                                             &need_swap), 0,
-                   "pre-fb_init high VRAM above 4 GiB is refused");
+                   "pre-fb_init unmapped VRAM is refused");
     TEST_ASSERT_EQ((uintptr_t)surface, 0u, "refused surface is NULL");
 
-    /* 3. Pre-fb_init halt with low identity-mapped VRAM (<4 GiB): accepted. */
+    /* 3. Pre-fb_init halt with mapped video memory: accepted. */
     TEST_ASSERT_EQ(boot_halt_select_surface(0, 0, (uint32_t *)0, 0u, 0u, 0u,
-                                            1, 0xFD000000ULL, 32u,
+                                            1, fake_vram, 32u,
                                             1280u, 720u, 1280u * 4u,
                                             &surface, &w, &h, &pitch_px,
                                             &need_swap), 1,
-                   "pre-fb_init identity-mapped VRAM is accepted");
-    TEST_ASSERT_EQ((uintptr_t)surface, (uintptr_t)0xFD000000ULL,
-                   "pre-fb_init surface uses identity-mapped fb_addr");
+                   "pre-fb_init mapped VRAM is accepted");
+    TEST_ASSERT_EQ((uintptr_t)surface, (uintptr_t)fake_vram,
+                   "pre-fb_init surface is the mapped video memory");
     TEST_ASSERT_EQ(need_swap, 0, "pre-fb_init direct surface does not swap");
 
     /* 4. Refused framebuffer is always suppressed even when fb_ready=1. */
     TEST_ASSERT_EQ(boot_halt_select_surface(1, 1, fake_backbuf, 1280u, 720u,
-                                            1280u, 1, 0xFD000000ULL, 32u,
+                                            1280u, 1, fake_vram, 32u,
                                             1280u, 720u, 1280u * 4u,
                                             &surface, &w, &h, &pitch_px,
                                             &need_swap), 0,
@@ -3429,7 +3431,7 @@ static void test_boot_phase0_crc_refusal_post_and_uart_suppression(void)
     if (phys == 0u)
         return;
 
-    struct boot_info *dst = (struct boot_info *)(uintptr_t)phys;
+    struct boot_info *dst = (struct boot_info *)mm_phys_to_hhdm((uintptr_t)phys);
     memset(dst, 0xA5, sizeof(struct boot_info));
 
     bi_fill_valid();

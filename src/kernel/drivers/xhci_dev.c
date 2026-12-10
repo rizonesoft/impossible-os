@@ -96,20 +96,6 @@ static void dev_delay_us(uint32_t us)
         __asm__ volatile("outb %%al, $0x80" ::: "memory");
 }
 
-/* Map physical page identity-mapped with uncacheable flags */
-static void dev_map_page(uint64_t phys, uint32_t size)
-{
-    uint64_t page_start = phys & ~(uint64_t)0xFFF;
-    uint64_t page_end   = (phys + size + 0xFFF) & ~(uint64_t)0xFFF;
-    uint64_t page;
-    uint64_t flags = VMM_KERNEL_RW | VMM_FLAG_NOCACHE | VMM_FLAG_WRITETHROUGH;
-
-    for (page = page_start; page < page_end; page += VMM_PAGE_SIZE) {
-        if (vmm_get_physical(page) == 0)
-            vmm_map_page(page, page, flags);
-    }
-}
-
 /* ---- Ring doorbell helpers ----------------------------------------------- */
 
 static void dev_ring_doorbell(struct xhci_controller *hc, uint32_t slot_id,
@@ -198,9 +184,8 @@ static int ep0_ring_init(struct xhci_ring *ring)
         klog(LOG_ERROR, "usb", "Failed to allocate EP0 Transfer Ring");
         return -1;
     }
-    dev_map_page(phys, ring_bytes);
 
-    ring->trbs    = (struct xhci_trb *)phys;
+    ring->trbs    = (struct xhci_trb *)mm_phys_to_hhdm(phys);
     ring->phys    = phys;
     ring->size    = XHCI_RING_SIZE;
     ring->enqueue = 0;
@@ -481,8 +466,8 @@ static uint8_t xhci_ep_state(struct xhci_controller *hc, struct xhci_device *dev
 
     if (!dev->output_ctx_phys || dci == 0 || dci > 31)
         return XHCI_EP_STATE_DISABLED;
-    ep = (struct xhci_ep_ctx *)(uintptr_t)
-         (dev->output_ctx_phys + (uint64_t)dci * ctx_size(hc));
+    ep = (struct xhci_ep_ctx *)
+         mm_phys_to_hhdm(dev->output_ctx_phys + (uint64_t)dci * ctx_size(hc));
     return (uint8_t)(ep->field0 & XHCI_EP_STATE_MASK);
 }
 
@@ -854,8 +839,7 @@ int xhci_enumerate_device(struct xhci_controller *hc,
             klog(LOG_ERROR, "usb", "Failed to allocate Output Device Context");
             return -1;
         }
-        dev_map_page(output_ctx_phys, out_ctx_pages * 0x1000);
-        dev_zero((void *)output_ctx_phys, out_ctx_pages * 0x1000);
+        dev_zero((void *)mm_phys_to_hhdm(output_ctx_phys), out_ctx_pages * 0x1000);
         dev->output_ctx_phys = output_ctx_phys;
     }
 
@@ -876,11 +860,10 @@ int xhci_enumerate_device(struct xhci_controller *hc,
             klog(LOG_ERROR, "usb", "Failed to allocate Input Context");
             return -1;
         }
-        dev_map_page(input_ctx_phys, in_ctx_pages * 0x1000);
-        dev_zero((void *)input_ctx_phys, in_ctx_pages * 0x1000);
+        dev_zero((void *)mm_phys_to_hhdm(input_ctx_phys), in_ctx_pages * 0x1000);
         dev->input_ctx_phys = input_ctx_phys;
     }
-    input_ctx = (uint8_t *)input_ctx_phys;
+    input_ctx = (uint8_t *)mm_phys_to_hhdm(input_ctx_phys);
 
     /* Input Control Context -- add Slot (A0) and EP0 (A1) */
     input_ctrl = (struct xhci_input_ctrl_ctx *)input_ctx;
@@ -934,9 +917,7 @@ int xhci_enumerate_device(struct xhci_controller *hc,
 
     /* ---- Step 6: GET_DESCRIPTOR (Device, 18 bytes) ---- */
     {
-        /* DMA buffer for device descriptor -- must be physically contiguous
-         * and not on the stack (stack pages may not be identity-mapped).
-         * Use a page from PMM (overkill but safe). */
+        /* DMA buffer for device descriptor -- must be physically contiguous. */
         uintptr_t desc_phys = pmm_alloc_contiguous(1);
         struct usb_device_descriptor *desc;
         uint8_t setup[8];
@@ -945,9 +926,8 @@ int xhci_enumerate_device(struct xhci_controller *hc,
             klog(LOG_ERROR, "usb", "Failed to allocate descriptor buffer");
             return -1;
         }
-        dev_map_page(desc_phys, 0x1000);
-        dev_zero((void *)desc_phys, 0x1000);
-        desc = (struct usb_device_descriptor *)desc_phys;
+        dev_zero((void *)mm_phys_to_hhdm(desc_phys), 0x1000);
+        desc = (struct usb_device_descriptor *)mm_phys_to_hhdm(desc_phys);
 
         /* USB Setup Packet: GET_DESCRIPTOR (Device) */
         setup[0] = 0x80;  /* bmRequestType: Device-to-Host, Standard, Device */
@@ -1001,8 +981,7 @@ int xhci_enumerate_device(struct xhci_controller *hc,
             klog(LOG_ERROR, "usb", "Failed to allocate config buffer");
             return -1;
         }
-        dev_map_page(cfg_phys, 0x1000);
-        dev_zero((void *)cfg_phys, 0x1000);
+        dev_zero((void *)mm_phys_to_hhdm(cfg_phys), 0x1000);
 
         /* Stage 1: request 9-byte config descriptor header */
         setup[0] = 0x80;
@@ -1014,12 +993,12 @@ int xhci_enumerate_device(struct xhci_controller *hc,
         setup[6] = 9;     /* wLength = 9 */
         setup[7] = 0x00;
 
-        if (xhci_control_transfer(hc, dev, setup, (void *)cfg_phys, 9, 1) != 0) {
+        if (xhci_control_transfer(hc, dev, setup, (void *)mm_phys_to_hhdm(cfg_phys), 9, 1) != 0) {
             klog(LOG_ERROR, "usb", "GET_DESCRIPTOR (Config header) failed");
             return -1;
         }
 
-        cfg_hdr = (struct usb_config_descriptor *)cfg_phys;
+        cfg_hdr = (struct usb_config_descriptor *)mm_phys_to_hhdm(cfg_phys);
         total_len = cfg_hdr->wTotalLength;
 
         /* Validate wTotalLength -- cap at 4096 to protect against malicious devices */
@@ -1036,12 +1015,12 @@ int xhci_enumerate_device(struct xhci_controller *hc,
         }
 
         /* Stage 2: request full configuration descriptor */
-        dev_zero((void *)cfg_phys, 0x1000);
+        dev_zero((void *)mm_phys_to_hhdm(cfg_phys), 0x1000);
         setup[6] = (uint8_t)(total_len & 0xFF);
         setup[7] = (uint8_t)(total_len >> 8);
 
         if (xhci_control_transfer(hc, dev, setup,
-                                  (void *)cfg_phys, total_len, 1) != 0) {
+                                  (void *)mm_phys_to_hhdm(cfg_phys), total_len, 1) != 0) {
             klog(LOG_ERROR, "usb", "GET_DESCRIPTOR (Config full) failed");
             return -1;
         }
@@ -1049,7 +1028,7 @@ int xhci_enumerate_device(struct xhci_controller *hc,
         /* Copy into device tracking struct */
         dev->config_len = total_len;
         dev->config_buf = dev->config_data;
-        dev_copy(dev->config_data, (const void *)cfg_phys, total_len);
+        dev_copy(dev->config_data, (const void *)mm_phys_to_hhdm(cfg_phys), total_len);
 
         cfg_hdr = (struct usb_config_descriptor *)dev->config_data;
         dev->config_value = cfg_hdr->bConfigurationValue;
@@ -1275,7 +1254,7 @@ int xhci_msc_identify(struct xhci_controller *hc, struct xhci_device *dev)
     /* ---- Rebuild Input Context with Bulk endpoints ---- */
     {
         uint32_t csz = ctx_size(hc);
-        uint8_t *input_ctx = (uint8_t *)dev->input_ctx_phys;
+        uint8_t *input_ctx = (uint8_t *)mm_phys_to_hhdm(dev->input_ctx_phys);
         struct xhci_input_ctrl_ctx *ctrl;
         struct xhci_slot_ctx *slot_ctx;
         struct xhci_ep_ctx *ep_in_ctx;
@@ -1826,7 +1805,7 @@ static int hid_identify_counted(struct xhci_controller *hc,
      * endpoint plus the Slot context is the whole configuration. */
     {
         uint32_t csz = ctx_size(hc);
-        uint8_t *input_ctx = (uint8_t *)dev->input_ctx_phys;
+        uint8_t *input_ctx = (uint8_t *)mm_phys_to_hhdm(dev->input_ctx_phys);
         struct xhci_input_ctrl_ctx *ctrl;
         struct xhci_slot_ctx *slot_ctx;
         struct xhci_ep_ctx *ep_in_ctx;
@@ -1932,8 +1911,7 @@ static int hid_identify_counted(struct xhci_controller *hc,
     if (hc->hid_intr_active) {
         dev->int_in_report_phys = pmm_alloc_contiguous(1);
         if (dev->int_in_report_phys != 0) {
-            dev_map_page(dev->int_in_report_phys, 0x1000);
-            dev->int_in_report = (uint8_t *)dev->int_in_report_phys;
+            dev->int_in_report = (uint8_t *)mm_phys_to_hhdm(dev->int_in_report_phys);
             dev_zero(dev->int_in_report, 0x1000);
         }
     }

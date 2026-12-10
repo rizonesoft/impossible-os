@@ -49,7 +49,7 @@ struct uefi_rt_properties_table {
 /* ---- Kernel API ---- */
 
 /* Initialize UEFI runtime services.
- * Calls SetVirtualAddressMap() (identity mapping: virt = phys) and reads
+ * Calls SetVirtualAddressMap() (virt = phys, on the runtime root) and reads
  * EFI_RT_PROPERTIES_TABLE to determine supported services.
  * Must be called ONCE, early in kernel init, after uefi_config_init().
  * Returns BOOT_OK on success or BOOT_DEGRADED if runtime unavailable. */
@@ -60,6 +60,14 @@ boot_result_t uefi_runtime_init(void);
  * single-threaded, before SMP AP bring-up; no-op + degraded log if SMP is up or
  * the MAT is absent. */
 void uefi_runtime_enforce_wx(void);
+/* Build the page table firmware is called on, at the end of Phase 0 before the
+ * identity map is retired; its physical address, or 0 when there is none. */
+void uefi_runtime_build_root(void);
+uintptr_t uefi_runtime_root(void);
+#ifdef KERNEL_TESTS
+/* Yield while on the firmware root; CR3 before, after and once out. -1 = no root. */
+int uefi_runtime_test_switch(uint64_t seen[3]);
+#endif
 
 /* Returns 1 if runtime services are usable. */
 int uefi_rt_available(void);

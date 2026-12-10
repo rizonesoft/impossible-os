@@ -339,10 +339,10 @@ _Static_assert(AP_DATA_BASE   == AP_TRAMPOLINE_ADDR + 0xE00,
     "AP data base must be trampoline + 0xE00 (phys 0x8E00)");
 
 /* Bind the AP low envelope to the canonical memory map. These addresses are
- * the ONLY low-memory region the higher-half kernel must keep identity-mapped
- * (the AP stub loads CR3 with a 32-bit `mov` and cannot reach a high VA), so
+ * the ONLY low-memory region that is identity-mapped, in the AP start root
+ * alone (the AP stub loads CR3 with a 32-bit `mov` and cannot reach a high VA), so
  * memmap.h reserves an envelope for them. Without these asserts the two
- * headers can drift apart silently: the retained identity mapping would cover
+ * headers can drift apart silently: that identity mapping would cover
  * one interval while SIPI and smp.c use another, and AP startup would fail at
  * runtime with no compile-time warning. */
 _Static_assert(AP_TRAMPOLINE_ADDR == MM_AP_ENVELOPE_BASE,

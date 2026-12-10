@@ -4,7 +4,7 @@
  * First-fit free-list allocator with coalescing of adjacent free blocks.
  *
  * The heap uses contiguous physical frames from the PMM, accessed via
- * the boot-time identity mapping (phys == virt for the first 4 GiB).
+ * the direct map.
  * This avoids conflicts with the 2 MiB huge pages in the page tables.
  *
  * Each block has a 48-byte combined header carrying the allocator fields
@@ -404,7 +404,8 @@ boot_result_t heap_init(void)
      * at the first reserved frame: a kernel image growing toward 0x800000
      * shrank the heap to a fraction of HEAP_INITIAL_PAGES and boot died of
      * heap exhaustion much later (fork's user-stack kmalloc was the first
-     * visible casualty). Since we're identity-mapped, phys == virt. */
+     * visible casualty). `heap_base` is physical; the heap is used at its
+     * direct-map address. */
     heap_base = pmm_alloc_contiguous(HEAP_INITIAL_PAGES + 1);
     if (heap_base != 0) {
         i = HEAP_INITIAL_PAGES;
@@ -441,7 +442,7 @@ boot_result_t heap_init(void)
 
     /* Zero the heap region */
     {
-        uint8_t *p = (uint8_t *)heap_base;
+        uint8_t *p = (uint8_t *)mm_phys_to_hhdm(heap_base);
         uint64_t j;
         for (j = 0; j < total_heap_size; j++)
             p[j] = 0;
@@ -450,7 +451,7 @@ boot_result_t heap_init(void)
     /* Create the initial free block spanning the entire heap. The heap was
      * just zeroed, so cookie == 0 (the free-state marker) already holds. The
      * block-start bitmap is BSS-zeroed; set the bit for this first header. */
-    heap_start_block = (struct block_header *)heap_base;
+    heap_start_block = (struct block_header *)mm_phys_to_hhdm(heap_base);
     heap_start_block->size = total_heap_size - HEADER_SIZE;
     heap_start_block->is_free = 1;
     heap_start_block->scrubbing = 0;
@@ -480,14 +481,11 @@ boot_result_t heap_init(void)
             }
         }
         if (guard == heap_end) {
-            if (vmm_install_guard_page(guard, "GUARD: kernel heap overflow") != 0) {
-                /* Guard install failed (vmm_install_guard_page fails BEFORE
-                 * clearing the PTE, so the frame is still present and still
-                 * adjacent to the heap). Do NOT free it: returning it to PMM
-                 * would let a later allocation reuse the heap-adjacent frame,
-                 * so a one-page heap overrun would silently corrupt that new
-                 * owner instead of landing in owned padding. Keep it as a
-                 * silent sentinel and log the degraded guard state. */
+            if (vmm_install_stack_guard((uintptr_t)mm_phys_to_hhdm(guard), guard,
+                                        "GUARD: kernel heap overflow") != VMM_GUARD_OK) {
+                /* No guard, whatever the reason. Never free the frame: the
+                 * next owner would sit right after the heap, and a one-page
+                 * overrun would corrupt it. It stays as silent padding. */
                 klog(LOG_WARN, "mm", "Kernel heap: %u KiB at %p (guard install failed -- frame retained as padding)",
                        (uint64_t)(total_heap_size / 1024), heap_base);
             } else {

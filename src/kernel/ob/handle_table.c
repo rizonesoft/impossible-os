@@ -37,7 +37,7 @@ static void handle_table_free_entries(HANDLE_TABLE_ENTRY *entries,
     } else {
         uint64_t frames = (sz + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
         for (uint64_t i = 0; i < frames; i++)
-            pmm_free_frame((uintptr_t)entries + i * PMM_FRAME_SIZE);
+            pmm_free_frame(mm_hhdm_to_phys(entries) + i * PMM_FRAME_SIZE);
     }
 }
 
@@ -122,7 +122,7 @@ static int handle_table_grow(HANDLE_TABLE *table)
     } else {
         uint64_t frames = (new_sz + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
         uintptr_t phys = pmm_alloc_contiguous(frames);
-        new_entries = phys ? (HANDLE_TABLE_ENTRY *)phys : NULL;
+        new_entries = phys ? (HANDLE_TABLE_ENTRY *)mm_phys_to_hhdm(phys) : NULL;
     }
 
     if (!new_entries)

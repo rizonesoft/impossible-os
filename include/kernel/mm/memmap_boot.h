@@ -51,7 +51,7 @@
      ((uefi_type) == 9u || (uefi_type) == 10u) ? MM_FW_ALIAS_RW :             \
      ((uefi_type) == 6u) ? MM_FW_ALIAS_RO : MM_FW_ALIAS_NONE)
 
-/* UEFI runtime services run through the boot identity map (physical ==
+/* UEFI runtime services run on their own page table (physical ==
  * virtual), so every runtime range must lie below 4 GiB and clear of the one
  * page the kernel maps at the same virtual address in every address space:
  * KUSER_SHARED_DATA (the Windows-fixed user address; kusd.h asserts it). The

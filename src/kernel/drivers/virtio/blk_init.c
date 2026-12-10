@@ -982,7 +982,7 @@ void virtio_blk_shutdown(void)
         int q;
         for (q = 0; q < (int)num_queues; q++) {
             if (blk_vqs[q].desc) {
-                uintptr_t old_desc = (uintptr_t)blk_vqs[q].desc;
+                uintptr_t old_desc = mm_hhdm_to_phys(blk_vqs[q].desc);
                 uint64_t desc_sz  = ((uint64_t)blk_vqs[q].size * 16 + 15) & ~(uint64_t)15;
                 uint64_t avail_sz = (6 + (uint64_t)blk_vqs[q].size * 2 + 1) & ~(uint64_t)1;
                 uint64_t used_sz  = (6 + (uint64_t)blk_vqs[q].size * 8 + 3) & ~(uint64_t)3;

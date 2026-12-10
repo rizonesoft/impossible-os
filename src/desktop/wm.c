@@ -265,7 +265,7 @@ int wm_create_window(const char *title, int32_t x, int32_t y,
         uintptr_t fb_base = pmm_alloc_contiguous(fb_pages);
         if (!fb_base)
             return -1;
-        w->framebuffer = (uint32_t *)fb_base;
+        w->framebuffer = (uint32_t *)mm_phys_to_hhdm(fb_base);
     }
 
     /* Clear client area to background color */
@@ -308,7 +308,7 @@ int wm_create_window(const char *title, int32_t x, int32_t y,
         uint32_t ac_pages = (ac_bytes + 4095) / 4096;
         uintptr_t ac_base = pmm_alloc_contiguous(ac_pages);
         if (ac_base) {
-            w->acrylic_cache = (uint32_t *)ac_base;
+            w->acrylic_cache = (uint32_t *)mm_phys_to_hhdm(ac_base);
             w->acrylic_w = body_w;
             w->acrylic_h = body_h;
             w->acrylic_dirty = 1;
@@ -336,7 +336,7 @@ void wm_destroy_window(int handle)
     if (w->framebuffer) {
         uint32_t fb_bytes = w->width * w->height * sizeof(uint32_t);
         uint32_t fb_pages = (fb_bytes + 4095) / 4096;
-        pmm_free_pages((uintptr_t)w->framebuffer, fb_pages);
+        pmm_free_pages(mm_hhdm_to_phys(w->framebuffer), fb_pages);
         w->framebuffer = (uint32_t *)0;
     }
 
@@ -344,7 +344,7 @@ void wm_destroy_window(int handle)
     if (w->acrylic_cache) {
         uint32_t ac_bytes = w->acrylic_w * w->acrylic_h * sizeof(uint32_t);
         uint32_t ac_pages = (ac_bytes + 4095) / 4096;
-        pmm_free_pages((uintptr_t)w->acrylic_cache, ac_pages);
+        pmm_free_pages(mm_hhdm_to_phys(w->acrylic_cache), ac_pages);
         w->acrylic_cache = (uint32_t *)0;
     }
 
@@ -390,7 +390,7 @@ void wm_resize_window(int handle, uint32_t width, uint32_t height)
         uintptr_t new_base = pmm_alloc_contiguous(new_pages);
         if (!new_base)
             return;
-        new_fb = (uint32_t *)new_base;
+        new_fb = (uint32_t *)mm_phys_to_hhdm(new_base);
     }
 
     /* Clear new buffer */
@@ -415,7 +415,7 @@ void wm_resize_window(int handle, uint32_t width, uint32_t height)
     {
         uint32_t old_bytes = w->width * w->height * sizeof(uint32_t);
         uint32_t old_pages = (old_bytes + 4095) / 4096;
-        pmm_free_pages((uintptr_t)w->framebuffer, old_pages);
+        pmm_free_pages(mm_hhdm_to_phys(w->framebuffer), old_pages);
     }
     w->framebuffer = new_fb;
     w->width = width;

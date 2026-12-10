@@ -22,6 +22,7 @@
  * ============================================================================ */
 
 #include "kernel/drivers/virtio/blk_internal.h"
+#include "kernel/mm/pmm.h"
 
 /* ---- Packed VQ state ---- */
 struct packed_vq {
@@ -107,7 +108,7 @@ int packed_vq_init(struct virtio_pci_dev *pdev, uint16_t queue_idx)
         return -1;
     }
 
-    base = (uint8_t *)phys;
+    base = (uint8_t *)mm_phys_to_hhdm(phys);
 
     /* Zero the ring */
     {
@@ -146,13 +147,13 @@ int packed_vq_init(struct virtio_pci_dev *pdev, uint16_t queue_idx)
     /* Write ring address to device -- packed VQ uses the descriptor table
      * address field for the unified ring */
     mmio_write64(pdev->common_cfg, VIRTIO_COMMON_Q_DESC,
-                 (uint64_t)(uintptr_t)pvq.ring);
+                 mm_hhdm_to_phys(pvq.ring));
 
     /* For packed VQ, avail/used addresses point to event suppression */
     mmio_write64(pdev->common_cfg, VIRTIO_COMMON_Q_AVAIL,
-                 (uint64_t)(uintptr_t)pvq.driver_event);
+                 mm_hhdm_to_phys(pvq.driver_event));
     mmio_write64(pdev->common_cfg, VIRTIO_COMMON_Q_USED,
-                 (uint64_t)(uintptr_t)pvq.device_event);
+                 mm_hhdm_to_phys(pvq.device_event));
 
     /* Read notification offset */
     pvq.notify_off = mmio_read16(

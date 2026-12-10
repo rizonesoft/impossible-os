@@ -21,6 +21,7 @@
  * the state a machine without an authorization file is already in.
  */
 
+#include "kernel/mm/vmm.h"
 #include "kernel/types.h"
 #include "kernel/boot_info.h"
 #include "kernel/mm/boot_reserved.h" /* boot_reserved_payload_is_pinned */
@@ -64,8 +65,8 @@ boot_hl_authz_class_t boot_headless_authz_classify(uint32_t caps_present,
      * check has to come before anything that dereferences. */
     if ((flags & BOOT_PAYLOAD_FLAG_RESERVED) == 0u)
         return BOOT_HL_AUTHZ_NOT_RESERVED;
-    /* phys_start is dereferenced through the boot identity map, which covers
-     * the low 4 GiB only. Written as a subtraction against the map end rather
+    /* The loader places payloads below 4 GiB, and the direct map reads them
+     * there. Written as a subtraction against the map end rather
      * than phys_start + length so the sum cannot wrap past it. */
     if (phys_start >= BOOT_INFO_EARLY_MAP_END ||
         length > BOOT_INFO_EARLY_MAP_END - phys_start)
@@ -141,7 +142,7 @@ uint32_t boot_headless_authz_take_from(struct boot_info *info,
         struct boot_payload_desc *d = (struct boot_payload_desc *)
             boot_payload_find(info,
                               (uint32_t)BOOT_PAYLOAD_HEADLESS_AUTHZ, 0);
-        const uint8_t *payload = (const uint8_t *)0;
+        uint8_t *payload = (uint8_t *)0;
         boot_hl_authz_class_t cls;
         int usable = 0;
 
@@ -182,8 +183,11 @@ uint32_t boot_headless_authz_take_from(struct boot_info *info,
                  boot_headless_authz_class_label(cls),
                  (uint64_t)d->phys_start, (uint64_t)d->length);
         } else {
-            payload = (const uint8_t *)(uintptr_t)d->phys_start;
-            if (kcrc32c(payload, (size_t)TPM_HEADLESS_BLOB_LEN) !=
+            payload = vmm_ram_ptr(d->phys_start, TPM_HEADLESS_BLOB_LEN);
+            if (!payload) {
+                klog(LOG_WARN, "TPM", "headless authz payload rejected: 0x%lx is not mapped",
+                     (uint64_t)d->phys_start);
+            } else if (kcrc32c(payload, (size_t)TPM_HEADLESS_BLOB_LEN) !=
                 (uint32_t)(d->checksum & 0xFFFFFFFFull)) {
                 klog(LOG_WARN, "TPM",
                      "headless authz payload rejected: CRC mismatch");
@@ -213,8 +217,7 @@ uint32_t boot_headless_authz_take_from(struct boot_info *info,
          * The frames are NOT freed: the loader allocated them as EfiLoaderData
          * and the reservation pass owns that decision. */
         if (payload)
-            memset((void *)(uintptr_t)d->phys_start, 0,
-                   (size_t)TPM_HEADLESS_BLOB_LEN);
+            memset(payload, 0, (size_t)TPM_HEADLESS_BLOB_LEN);
         d->flags &= ~(uint32_t)BOOT_PAYLOAD_FLAG_VALID;
     }
 

@@ -21,7 +21,7 @@ typedef PROCESS_OBJECT process_t;
 /* ---- Format loader function type ----------------------------------------
  * Takes raw file data + size, returns entry point on success or 0 on failure.
  * The loader is responsible for copying segments into the user address range
- * using the existing identity mapping (or VMM-backed pages in future). */
+ * mapped at the same address in the caller's root. */
 typedef uint64_t (*exec_loader_fn)(const uint8_t *data, uint64_t size);
 /* Optional: 0 when the loader would accept the file as a program, judged from
  * its bytes alone, with no allocation, mapping or other side effect. Lets exec

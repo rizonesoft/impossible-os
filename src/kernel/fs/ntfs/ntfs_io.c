@@ -133,7 +133,7 @@ int64_t ntfs_read_data(struct ntfs_volume *vol,
                 if (full_bytes < chunk) {
                     /* Read one more cluster into a bounce buffer */
                     uintptr_t bounce_phys = pmm_alloc_contiguous(1);
-                    uint8_t *bounce = (uint8_t *)(uintptr_t)bounce_phys;
+                    uint8_t *bounce = (uint8_t *)mm_phys_to_hhdm(bounce_phys);
                     uint64_t trail_lba;
                     if (!bounce)
                         return -1;
@@ -153,7 +153,7 @@ int64_t ntfs_read_data(struct ntfs_volume *vol,
             } else {
                 /* Partial cluster read -- use bounce buffer */
                 uintptr_t bounce_phys = pmm_alloc_contiguous(1);
-                uint8_t *bounce = (uint8_t *)(uintptr_t)bounce_phys;
+                uint8_t *bounce = (uint8_t *)mm_phys_to_hhdm(bounce_phys);
                 uint64_t pos = 0;
                 uint64_t cur_off = cluster_off;
                 uint64_t cur_lcn = disk_lcn;
@@ -664,7 +664,7 @@ int ntfs_lookup(struct ntfs_volume *vol, uint64_t dir_inode,
     rec_phys = pmm_alloc_contiguous(1);
     if (!rec_phys)
         return NTFS_ERR_IO;
-    rec_buf = (uint8_t *)(uintptr_t)rec_phys;
+    rec_buf = (uint8_t *)mm_phys_to_hhdm(rec_phys);
 
     /* Read the directory's MFT record */
     rc = ntfs_read_mft_record(vol, dir_inode, rec_buf, &hdr);
@@ -741,7 +741,7 @@ int ntfs_lookup(struct ntfs_volume *vol, uint64_t dir_inode,
         pmm_free_frame(rec_phys);
         return NTFS_ERR_IO;
     }
-    indx_buf = (uint8_t *)(uintptr_t)indx_phys;
+    indx_buf = (uint8_t *)mm_phys_to_hhdm(indx_phys);
 
     /* Descend through INDX buffers */
     for (depth = 0; depth < NTFS_MAX_TREE_DEPTH; depth++) {
@@ -898,7 +898,7 @@ int ntfs_readdir(struct ntfs_volume *vol, uint64_t dir_inode,
     rec_phys = pmm_alloc_contiguous(1);
     if (!rec_phys)
         return NTFS_ERR_IO;
-    rec_buf = (uint8_t *)(uintptr_t)rec_phys;
+    rec_buf = (uint8_t *)mm_phys_to_hhdm(rec_phys);
 
     /* Read and fixup directory's MFT record */
     rc = ntfs_read_mft_record(vol, dir_inode, rec_buf, &hdr);
@@ -994,7 +994,7 @@ int ntfs_readdir(struct ntfs_volume *vol, uint64_t dir_inode,
                             bm_phys = pmm_alloc_contiguous(bm_pages);
                             if (bm_phys) {
                                 uint8_t *bm_buf;
-                                bm_buf = (uint8_t *)(uintptr_t)bm_phys;
+                                bm_buf = (uint8_t *)mm_phys_to_hhdm(bm_phys);
                                 /* Read bitmap clusters */
                                 {
                                     int ri;
@@ -1026,8 +1026,8 @@ int ntfs_readdir(struct ntfs_volume *vol, uint64_t dir_inode,
                                     }
                                 }
                                 if (bm_phys)
-                                    bitmap = (const uint8_t *)(uintptr_t)
-                                             bm_phys;
+                                    bitmap = (const uint8_t *)
+                                             mm_phys_to_hhdm(bm_phys);
                             }
                         }
                     }
@@ -1037,7 +1037,7 @@ int ntfs_readdir(struct ntfs_volume *vol, uint64_t dir_inode,
                 indx_pages = (indx_size + 4095) / 4096;
                 indx_phys = pmm_alloc_contiguous(indx_pages);
                 if (indx_phys) {
-                    uint8_t *indx_buf = (uint8_t *)(uintptr_t)indx_phys;
+                    uint8_t *indx_buf = (uint8_t *)mm_phys_to_hhdm(indx_phys);
                     uint64_t clusters_per_indx = indx_size / vol->cluster_size;
                     uint64_t total_bytes = ia_nrhdr.alloc_size;
                     uint64_t vcn;

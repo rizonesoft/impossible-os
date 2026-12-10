@@ -230,7 +230,7 @@ uint16_t fb_layout_refusal(uint32_t pixel_format, uint32_t bpp, uint32_t pitch,
 }
 
 /* Whether [phys, phys + size) lies wholly inside the boot identity window,
- * which is the only place the WC-fallback pointer is mapped. Subtraction
+ * where video memory is readable until the identity map goes. Subtraction
  * form: phys + size wraps for a base near UINT64_MAX and would pass a sum
  * compared against the window end. */
 int fb_identity_reachable(uint64_t phys, uint64_t size)
@@ -249,7 +249,7 @@ const char *fb_refusal_name(uint16_t why)
     case FB_REFUSE_GEOMETRY:     return "implausible geometry";
     case FB_REFUSE_PITCH_ALIGN:  return "pitch not a whole number of pixels";
     case FB_REFUSE_PITCH_SHORT:  return "pitch shorter than a row";
-    case FB_REFUSE_UNMAPPED:     return "VRAM above the identity map with no WC mapping";
+    case FB_REFUSE_UNMAPPED:     return "video memory could not be mapped";
     default:                     return "unknown";
     }
 }
@@ -271,6 +271,57 @@ static uint8_t fb_refuse(uint16_t why)
     fb_refuse_why = why;
     __atomic_store_n(&fb_refused, 1, __ATOMIC_RELEASE);
     return BOOT_LOAD_FAILED;
+}
+
+/* Video memory's one kernel mapping (write-combining, in the MMIO window), or
+ * NULL until fb_vram_map() makes it. Written once, on the BSP in Phase 0. */
+static uint32_t *s_vram;
+
+/* Bytes of the visible surface the handoff describes, or 0 when it describes
+ * none that fits a mapping. */
+static uint64_t fb_handoff_bytes(void)
+{
+    uint64_t bytes = (uint64_t)g_boot_info.fb.pitch * (uint64_t)g_boot_info.fb.height;
+
+    if (!g_boot_info.fb_available || !g_boot_info.fb.addr || bytes > 0x40000000ull)
+        return 0;
+    return bytes;
+}
+
+void fb_vram_map(void)
+{
+    uint64_t bytes = fb_handoff_bytes();
+    uint64_t base  = g_boot_info.fb.addr & ~0xFFFull;
+    uint32_t off   = (uint32_t)(g_boot_info.fb.addr - base);
+    uint8_t *va;
+
+    /* A layout fb_init() will refuse is never drawn to, so never mapped. */
+    if (s_vram || bytes == 0 ||
+        fb_layout_refusal(g_boot_info.fb.pixel_format, g_boot_info.fb.bpp, g_boot_info.fb.pitch,
+                          g_boot_info.fb.width, g_boot_info.fb.height) != FB_REFUSE_NONE)
+        return;
+    /* Twice the height, for the page-flip second page (Bochs VGA). */
+    va = (uint8_t *)vmm_map_mmio_wc(base, (uint32_t)(bytes * 2u) + off);
+    if (!va) {
+        klog(LOG_ERROR, "gfx", "Framebuffer WC mapping of %p failed", g_boot_info.fb.addr);
+        return;
+    }
+    s_vram = (uint32_t *)(void *)(va + off);
+    klog(LOG_INFO, "gfx", "Framebuffer WC-mapped: phys %p -> VA %p (%u KiB)",
+         g_boot_info.fb.addr, (uint64_t)(uintptr_t)s_vram, (uint64_t)(bytes * 2u / 1024u));
+}
+
+volatile uint32_t *fb_vram_view(void)
+{
+    uint64_t bytes = fb_handoff_bytes();
+
+    if (bytes == 0)
+        return (volatile uint32_t *)0;
+    if (s_vram)
+        return s_vram;
+    if (vmm_identity_live() && fb_identity_reachable(g_boot_info.fb.addr, bytes))
+        return (volatile uint32_t *)(uintptr_t)g_boot_info.fb.addr;
+    return (volatile uint32_t *)0;
 }
 
 uint8_t fb_init(void)
@@ -316,35 +367,10 @@ uint8_t fb_init(void)
         }
     }
 
-    /* Remap framebuffer VRAM as Write-Combining for fast sequential writes.
-     * Map 2x height for VBE page-flip second page (Bochs VGA). */
-    {
-        uint64_t fb_phys = g_boot_info.fb.addr;
-        uint32_t fb_size = fb_pitch * fb_height * 2;
-        /* Align physical base down to page boundary (should already be aligned) */
-        uint64_t fb_phys_aligned = fb_phys & ~0xFFFULL;
-        uint32_t fb_offset = (uint32_t)(fb_phys - fb_phys_aligned);
-        void *wc = vmm_map_mmio_wc(fb_phys_aligned, fb_size + fb_offset);
-        if (wc) {
-            hw_addr = (uint32_t *)((uintptr_t)wc + fb_offset);
-            klog(LOG_INFO, "gfx", "Framebuffer WC-mapped: phys %p -> VA %p (%u KiB)",
-                 fb_phys, (uint64_t)(uintptr_t)hw_addr, (uint64_t)(fb_size / 1024));
-        } else {
-            /* Guardrail: WC mapping is required for bare-metal performance.
-             * Falling back to identity map silently would hide a VMM bug. */
-            /* The identity fallback reaches VRAM only below the boot
-             * identity window's 4 GiB end; above it (Above-4G decoding,
-             * ReBAR) the first draw would page-fault, so that is a refusal,
-             * not a slow display. */
-            if (!fb_identity_reachable(fb_phys, fb_size)) {
-                klog(LOG_ERROR, "gfx", "Framebuffer WC remap failed and VRAM %p is above the identity map",
-                     fb_phys);
-                return fb_refuse(FB_REFUSE_UNMAPPED);
-            }
-            klog(LOG_ERROR, "gfx", "Framebuffer WC remap failed -- falling back to identity map");
-            hw_addr = (uint32_t *)(uintptr_t)fb_phys;
-            state = BOOT_LOAD_DEGRADED;
-        }
+    hw_addr = (uint32_t *)(uintptr_t)fb_vram_view();
+    if (!hw_addr) {
+        klog(LOG_ERROR, "gfx", "Framebuffer refused: VRAM %p could not be mapped", g_boot_info.fb.addr);
+        return fb_refuse(FB_REFUSE_UNMAPPED);
     }
 
     max_cols  = fb_width / FONT_WIDTH;
@@ -358,17 +384,17 @@ uint8_t fb_init(void)
 
     /* Allocate the back buffer via PMM (contiguous physical frames).
      * The kernel heap is only 2 MiB -- far too small for a 1280×720×4 = 3.6 MiB
-     * back buffer.  PMM has 2041 MiB available and supports large contiguous
-     * allocations.  Identity mapping means phys addr == virt addr. */
+     * back buffer, so it is a contiguous run of frames used through the direct
+     * map. */
     {
         uint32_t bb_bytes = fb_width * fb_height * sizeof(uint32_t);
         uint32_t bb_pages = (bb_bytes + 4095) / 4096;
-        uintptr_t bb_base = pmm_alloc_contiguous(bb_pages);
+        uint32_t *bb_base = (uint32_t *)pmm_alloc_run(bb_pages);
 
         if (bb_base) {
-            back_buf = (uint32_t *)bb_base;
+            back_buf = bb_base;
             klog(LOG_INFO, "gfx", "Framebuffer back buffer: %u KiB (%u pages) at %p",
-                   (uint64_t)(bb_bytes / 1024), (uint64_t)bb_pages, bb_base);
+                   (uint64_t)(bb_bytes / 1024), (uint64_t)bb_pages, (uint64_t)(uintptr_t)bb_base);
         } else {
             /* Fallback: draw directly to HW framebuffer (no double buffering).
              * This WILL flicker -- the host display reads VRAM while we draw. */
@@ -931,12 +957,12 @@ uint16_t fb_refusal_reason(void)
 #ifdef KERNEL_TESTS
 uint64_t fb_test_vram_digest(void)
 {
-    const volatile uint32_t *base;
+    const volatile uint32_t *base = fb_vram_view();
     uint32_t pitch_px = g_boot_info.fb.pitch / 4u;
     uint32_t rows     = g_boot_info.fb.height;
     uint64_t h = 1469598103934665603ull;
 
-    if (!g_boot_info.fb_available || !g_boot_info.fb.addr || !pitch_px)
+    if (!g_boot_info.fb_available || !base || !pitch_px)
         return 0;
     /* The WHOLE visible surface: VPD stage rows march down the screen, so a
      * top-rows sample misses a late stage (the first version hashed 128 rows
@@ -944,7 +970,6 @@ uint64_t fb_test_vram_digest(void)
      * 32-bit product cannot wrap on a garbage handoff. */
     if (pitch_px > 16384u || rows > 16384u)
         return 0;
-    base = (const volatile uint32_t *)(uintptr_t)g_boot_info.fb.addr;
     for (uint32_t i = 0; i < rows * pitch_px; i++) {
         h ^= base[i];
         h *= 1099511628211ull;

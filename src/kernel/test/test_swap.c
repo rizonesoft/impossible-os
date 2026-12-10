@@ -19,8 +19,8 @@ static void test_swap_roundtrip(void)
         return;
     }
 
-    /* Use a test VA at 24 GiB -- above every mapped window (0-4 GiB identity,
-     * 4-5 GiB mmap, 5 GiB+ PE bases, 9-10 GiB MMIO), so vmm_map_page creates a
+    /* Use a test VA at 24 GiB -- above every mapped window (0-4 GiB user,
+     * 4-5 GiB mmap, 5 GiB+ PE bases, 9-10 GiB NT allocations), so vmm_map_page creates a
      * real 4 KiB PTE rather than silently failing over a 2 MiB huge leaf (the
      * old 0x40000000 sat inside the identity huge map: the map failed, writes
      * hit the identity page, and swap_out descended a huge leaf -- a false

@@ -210,7 +210,7 @@ void tpm_secureboot_reconcile(void)
     }
 
     int log_clean = (tpm_evlog_status() == TPM_EVLOG_OK);
-    const uint8_t *log = (const uint8_t *)g_boot_info.tpm_event_log;
+    const uint8_t *log = tpm_event_log_bytes();
     uint32_t log_size  = g_boot_info.tpm_event_log_size;
 
     /* Per-variable measured DRIVER_CONFIG payload span (the full variable). Only
