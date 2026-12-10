@@ -329,7 +329,7 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
   - One `_Static_assert` covers CPU stacks, task, thread, uthread and exec stacks and the fixed guards against `VMM_MAX_GUARD_PAGES`, replacing the task-only one
 - [x] One bootstrap root for the boot, built in `smp_init`, kept once an AP can have loaded it, below 4 GiB: upper half shared with the kernel root, envelope pages identity-mapped; every AP and CPU online loads it
   - Once bringup can use the envelope, the kernel root holds no low leaf for it; a refused one keeps its leaf, since the page may be the firmware's (Q128)
-  - Setup that fails before the first SIPI boots on the BSP alone and frees the root if it was built; a read-only page or a leaf that will not go stays mapped
+  - Turning bringup off for the whole machine (`smp_disable_aps`) frees the root if it was built; a CPU that cannot be prepared is skipped and the root stays
   - The AP claims its record by live APIC ID (as today), switches to the kernel root in `ap_entry` and acks from high code
   - Timeout, revoke won: the AP never claimed, so its stack, TSS and IST are freed and a late claim parks it. Revoke lost (claimed): they stay allocated and the existing READY/ABANDONED arbitration decides: ABANDONED parks it, READY first publishes it online
 - [x] The loader claims the envelope frames with `AllocateAddress` and retains them in the HHDM; the kernel reaches them only there, after `smp_init` checks the claim flag and the leaves, single-CPU path included
@@ -466,6 +466,11 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
   - P3, reconciliation pass at `54bca45c2`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:330-332`
   - Recommendation: Condition low-leaf removal on successful preparation. State that failure before root allocation leaves no root to release, and that later disablement before the first SIPI releases an allocated root.
   - Answered: The item now separates a usable envelope, a refused one and a failed setup.
+
+- [x] The lifetime record still promises cleanup when no AP can be prepared
+  - P3, reconciliation pass at `213413b0b`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:332`
+  - Recommendation: Tie the cleanup statement to the global disable path at src/kernel/smp/smp.c:750-757. Record separately that per-AP preparation failures skip individual slots and can leave the root retained even when no SIPI was sent.
+  - Answered: The item ties the cleanup to `smp_disable_aps` and says a skipped CPU keeps the root.
 
 ---
 
