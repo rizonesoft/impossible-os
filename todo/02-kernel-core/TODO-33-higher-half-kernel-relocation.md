@@ -494,37 +494,32 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
 
 ## 5. Bootloader / `boot_info` / Framebuffer High Handoff
 
-The bootloader runs identity-mapped and hands the kernel physical/low pointers; translate them across the switch and record the ABI change.
+The kernel runs high but still reads memory, the framebuffer and firmware tables through the loader's low identity map. This section moves every reader off that map and then removes it.
 
-> [!WARNING]
-> **Ordering hazard: site (a) is pinned, so this section is NOT strictly after §3.** `kernel_main` executes high from its first instruction, so there is no "low kernel boots, then reinterprets `boot_info` later" phase to defer this work into: the same bootloader code that builds the high mapping must hand over pointers in their final form. The pointer audit below is CO-DESIGNED with §3.
+> **Design (2026-12-10):**
+>
+> - `boot_info` keeps its fields PHYSICAL and its layout unchanged, so there is no version bump: the handoff pointer is read once in Phase 0, before the teardown, and the copy lives in `.bss`. A consumer translates at the point of use.
+> - Kernel RAM buffers: every cast of a PMM address to a pointer becomes `mm_phys_to_hhdm()`, every free converts back, the heap and its guard live at the direct-map address (`vmm_install_stack_guard()` form), and devices keep getting addresses from `mm_virt_to_dma()` or the physical base.
+> - MMIO: the bump window moves from 9-10 GiB in slot 0 to `MM_MMIO_BASE`, its top-level entry is created at `vmm_init()` so every later process root shares it, and VirtIO BARs and the MSI-X table use it. The framebuffer is mapped write-combining there once, in Phase 0 before the teardown, and every writer (post display, VPD, splash, halt and panic screens, `fb_init`) takes that one address.
+> - Firmware tables: `firmware_phys_view()` uses the direct-map alias whenever one exists, at any address; a range the firmware map proves but the direct map lacks gets a read-only, no-execute mapping in the MMIO window. The identity route exists only before the teardown.
+> - UEFI runtime calls run on their own root: the kernel's upper half plus the `rt_mmap` regions at the addresses SetVirtualAddressMap was given. The calling thread records the attached root, so a context switch inside a call restores it. The runtime table's function pointers are copied into kernel memory at init, so no kernel code reads firmware memory outside a call.
+> - Teardown: `vmm_retire_identity_map()` runs on the boot processor at the end of Phase 0 memory bring-up. It clears every identity leaf below 4 GiB except the 2 MiB user image window, which section 6 replaces together with `vmm_create_user_pml4()`, frees the page tables a split allocated, and reloads CR3. POST16 codes mark entry and exit. The AP envelope left the kernel root in section 4, so nothing is kept for it.
+> - Two users of "physical is virtual" become real mappings: `NtAllocateVirtualMemory` with no base gets a low user range, and the KUSD page is mapped on demand. `vmm_promote_to_1g()` has nothing left to promote and is removed.
 
-> [!IMPORTANT]
-> **This section OWNS the identity-map teardown** (moved out of §3 by the 2026-07-16 design review). §3 makes the jump but deliberately leaves the identity map live, because early code still derefs handoff pointers physically -- `boot_progress.c:137` reads `g_boot_info.fb.addr` directly. Shrinking the map before those pointers are translated faults early boot with no output. The map staying live through §3/§4 is the status quo (it is already live and User-mapped today), so this is a not-yet-fixed hazard, never a new regression.
-
-- [ ] Audit every `boot_info` pointer (memory map, ACPI tables, framebuffer base, command line, initrd/UKI sections) for physical vs virtual; access them via the direct map after §3.
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: handoff translation needs §3's high-half kernel, which waits on `todo/answers.md` Q3.
-- [ ] Decide framebuffer mapping: map the GOP framebuffer into the kernel's high MMIO window (WC) rather than touching its physical address directly.
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: handoff translation needs §3's high-half kernel, which waits on `todo/answers.md` Q3.
-- [ ] Once every handoff pointer above is translated, SHRINK the identity map to the AP envelope (User is clear since 2026-11-25) -- a retained 4 GiB map is a writable+exec low alias of kernel text (§1 Decision 6)
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: handoff translation needs §3's high-half kernel, which waits on `todo/answers.md` Q3.
-- [ ] Teardown lands HERE, not in §3: `boot_progress.c:137` derefs `g_boot_info.fb.addr` physically, so shrinking the map before this section faults early boot. Add the `POST16` teardown codes with it
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: handoff translation needs §3's high-half kernel, which waits on `todo/answers.md` Q3.
-- [ ] The kernel heap is used at its HHDM address (`heap.c` takes `heap_base` from PMM and uses it as a pointer), so `kmalloc` memory survives the identity teardown; DMA users go through `mm_virt_to_dma()`
-- [ ] Convert the remaining raw phys-as-pointer consumers before the map is retired, starting with `src/kernel/env.c:309`.
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: handoff translation needs §3's high-half kernel, which waits on `todo/answers.md` Q3.
-  - That site casts a `pmm_alloc_contiguous` result straight to `struct env_buf_hdr *`, and `include/kernel/env.h:103` documents the identity-mapped assumption as a contract rather than an accident.
-  - Raised by §16's kernel-quality audit as the production twin of the test allocator §16 converted: `test_scratch_alloc` now routes through `pmm_alloc_pages_hhdm()`, and `env.c` is the same shape in the very subsystem whose test file was converted alongside it. There are roughly 20 such sites (`nvme.c`, xHCI, gfx, ixfs); each one is a fault the instant this section shrinks the identity map, so the inventory belongs to the teardown, not to the consumers. -> XREF: this file §16 (item: "Decided: it DID block the charter, and is routed through the HHDM")
-- [ ] Bump `BOOT_INFO_VERSION` if the handoff contract changes (mirror header + kernel header together per the boot_info ABI rules); update the drift manifest.
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: handoff translation needs §3's high-half kernel, which waits on `todo/answers.md` Q3.
+- [ ] Audit every `boot_info` pointer (memory map, ACPI tables, framebuffer base, command line, seed, event log, UKI sections): each reader translates it, none casts it.
+- [ ] The framebuffer is mapped write-combining in the high MMIO window before the teardown, and every pixel writer uses that mapping.
+- [ ] The MMIO window moves to `MM_MMIO_BASE`; VirtIO BARs and MSI-X tables use it.
+- [ ] The kernel heap is used at its direct-map address, with its guard there; DMA users go through `mm_virt_to_dma()`.
+- [ ] Every remaining raw physical pointer in `src/kernel` and `src/desktop` uses the direct map, starting with `src/kernel/env.c:309`.
+  - -> XREF: this file §16 (item: "Decided: it DID block the charter, and is routed through the HHDM")
+- [ ] UEFI runtime calls run on their own page table, so they need no low identity map.
+  - -> XREF: `D01 T03 §26` (item: "Runtime calls switch to a dedicated page table"), which keeps the above-4 GiB and uncapped-map work
+- [ ] `vmm_retire_identity_map()` removes the low identity map, with `POST16` entry and exit codes.
+- [ ] Tests after the teardown: no leaf below 4 GiB outside its named owners, none with User set but theirs, `kmalloc` in the direct map, MMIO in its window, a runtime call still answers.
 - [ ] Record the high-half handoff in the boot protocol schema changelog (`D01 T01 §8`).
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: handoff translation needs §3's high-half kernel, which waits on `todo/answers.md` Q3.
-- [/] Commit: `"boot: boot_info + framebuffer handoff translated for higher-half kernel"`
-  - BLOCKED: commit line for the items above.
+- [ ] Commit: `"boot: boot_info + framebuffer handoff translated for higher-half kernel"`
 
-**Test checkpoint:** Desktop renders (framebuffer reachable via the high MMIO window); ACPI tables parse; `boot_info` validation passes; the identity map is gone except the AP envelope, and what remains carries no User bit. `boot-info-manifest` compare gate passes. Test on: QEMU KVM + TCG; **bare metal** (real GOP framebuffer, deferred human sign-off).
-
-> **Notes:** Reopened 2026-11-11: §3 is open work again (Q3 is answered), and the Depends On cell already orders this section after it. Was Deferred: [Critical] 2026-07-17 -- cascade-blocked on §3. This section builds on the higher-half kernel that §3's low->high jump establishes (Depends-On §3), so it cannot start until §3 lands. §3 is itself deferred awaiting an operator sequencing decision (the physical image / user-window collision). -> XREF: this file §3 (item: "Commit: `"boot: kernel linker VMA/LMA split + higher-half jump"`") + `todo/answers.md` Q3.
+**Test checkpoint:** the desktop renders through the high MMIO window, ACPI tables parse, NVRAM and the clock still answer, the identity map is gone except the user image window, and the `boot-info-manifest` gate passes. Test on: QEMU KVM + TCG, the boot matrix; **bare metal** (real GOP framebuffer, deferred human sign-off).
 
 ---
 
