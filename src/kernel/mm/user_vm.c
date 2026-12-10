@@ -133,6 +133,8 @@ static int vm_room(struct vm_space *s)
     if (s->count < s->frames * VM_PER_FRAME)
         return USER_VM_OK;
     if (frames > VM_MAX_FRAMES)
+        frames = VM_MAX_FRAMES;
+    if (frames == had)
         return USER_VM_NOMEM;
     r = pmm_alloc_run(frames);
     if (!r)
@@ -270,7 +272,7 @@ static uintptr_t vm_find(uintptr_t root, struct vm_space *s, uint64_t span)
     while (at < USER_VM_LIMIT && span <= USER_VM_LIMIT - at) {
         if (i < s->count && s->r[i].base < at + span) {
             next = (s->r[i].end + USER_VM_GRANULE - 1) & ~(uintptr_t)(USER_VM_GRANULE - 1);
-            if (at == s->low && next > at && s->r[i].base < at + USER_VM_GRANULE)
+            if (at == s->low && next > at && s->r[i].base <= at)
                 s->low = next;
             i++;
         } else {

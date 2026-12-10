@@ -411,6 +411,46 @@ out:
         vmm_destroy_user_pml4(r);
 }
 
+/* A child of a process with a full list, not a power of two long, may go on
+ * allocating; and a request a hole is too small for leaves the hole usable. */
+static void test_uvm_list_and_hole(void)
+{
+    uintptr_t r = vmm_create_user_pml4(), c = vmm_create_user_pml4(), at, hole;
+    const uint32_t per_frame = VMM_PAGE_SIZE / (2u * sizeof(uintptr_t)), full = 17u * per_frame;
+    uint64_t one = 1;
+    uint32_t i;
+
+    if (!r || !c) {
+        TEST_SKIP("no memory for two roots");
+        goto out;
+    }
+    for (i = 0; i < full; i++) {
+        at = 0;
+        if (user_vm_reserve(r, &at, 1, 0, UVM_RW) != USER_VM_OK)
+            break;
+    }
+    TEST_ASSERT_EQ(i, full, "seventeen frames of regions");
+    TEST_ASSERT_EQ(uvm_fork(r, c), USER_VM_OK, "are forked");
+    at = 0;
+    TEST_ASSERT_EQ(user_vm_reserve(c, &at, 1, 0, UVM_RW), USER_VM_OK, "and the child reserves one more");
+
+    TEST_ASSERT_EQ(user_vm_release_all(c), USER_VM_OK, "the child starts over");
+    hole = 0;
+    TEST_ASSERT_EQ(user_vm_reserve(c, &hole, 2, 0, UVM_RW), USER_VM_OK, "two pages");
+    TEST_ASSERT_EQ(user_vm_release(c, hole, &one), USER_VM_OK, "the first goes");
+    at = 0;
+    TEST_ASSERT_EQ(user_vm_reserve(c, &at, 2, 0, UVM_RW), USER_VM_OK, "two more do not fit there");
+    TEST_ASSERT(at != hole, "so they go elsewhere");
+    at = 0;
+    TEST_ASSERT_EQ(user_vm_reserve(c, &at, 1, 0, UVM_RW), USER_VM_OK, "one page");
+    TEST_ASSERT_EQ((uint64_t)at, (uint64_t)hole, "goes in the hole");
+out:
+    if (r)
+        vmm_destroy_user_pml4(r);
+    if (c)
+        vmm_destroy_user_pml4(c);
+}
+
 /* The system-call surface refuses what it cannot do instead of doing half. */
 static void test_uvm_syscall_refusals(void)
 {
@@ -501,6 +541,7 @@ void test_register_user_vm(void)
     test_suite_register_cat("UserVm: fork copies, destroy reclaims", test_uvm_fork_and_reclaim, TEST_CAT_MM);
     test_suite_register_cat("UserVm: placement", test_uvm_placement, TEST_CAT_MM);
     test_suite_register_cat("UserVm: many allocations", test_uvm_many_allocations, TEST_CAT_MM);
+    test_suite_register_cat("UserVm: list and hole", test_uvm_list_and_hole, TEST_CAT_MM);
     test_suite_register_cat("UserVm: the range filled", test_uvm_full, TEST_CAT_MM);
     test_suite_register_cat("UserVm: a fork is one moment", test_uvm_fork_is_one_moment, TEST_CAT_MM);
     test_suite_register_cat("Mmio: a failed map", test_mmio_failed_map_costs_nothing, TEST_CAT_MM);
