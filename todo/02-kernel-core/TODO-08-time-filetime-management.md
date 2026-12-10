@@ -639,26 +639,26 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
   - One processor held silent must cost at least its full response window and no more than it does on a normal boot, so a zero-length wait fails
 - [x] Commit: `"smp: every processor starts when the loader measured no TSC rate"`
 
-**Test checkpoint:** The forced-zero boot passes on TCG and KVM, and on a normal boot the tick-measured rate is within 5% of the loader's.
+**Test checkpoint:** The forced-zero boot passes on TCG and KVM, and on a normal boot the tick-measured rate is within 5% of the loader's and the quarter it adds.
 
 > **Test runner:** `bash scripts/test.sh SUITE=x86` (the rate's unit test) and `SMOKE_NO_TSC_RATE=1 bash scripts/test-smoke.sh`, alone or with `SMOKE_LATE_AP=1`; the matrix runs it as `kvm-no-rate`, `tcg-no-rate` and `no-rate-silent`.
 
 - [x] A delivered tick can make the measured interval too short
   - P2, plan pass at `ba64550f2`, `smp.c:1176-1186`
-  - Answered: the rate is the average of five whole ticks, at most a fifth low, and the two protocol minimums are a quarter longer to cover it.
+  - Answered: five ticks are counted as four periods, because the first can be a whole period late: the rate reads up to a quarter high and never low.
 - [x] A non-invariant TSC can accelerate after measurement
   - P2, plan pass at `ba64550f2`, `smp.c:418-431`
   - Answered: rejected: the loader's rate times the same waits on such a processor today, and this section changes only where the rate comes from.
 - [x] A high estimate stretches both silent-AP response windows
   - P2, plan pass at `ba64550f2`, `smp.c:1193-1250`
-  - Answered: the response windows use the plain rate; they took 150 to 160 ms with and without a loader rate. A pause during the five ticks does lengthen them, as the operator decided.
+  - Answered: the windows are the same 150 polls with and without a loader rate, each up to a quarter longer without one: 37 ms more, only when a processor is silent. A plain rate read low on a loaded host and cut them to 130 ms. A pause during the five ticks does lengthen them, as the operator decided.
 - [x] The shared getter turns a high deadline estimate into persistent benchmark data
   - P2, plan pass at `ba64550f2`, `hw_profile.c:459-511`
   - Answered: only `smp_tsc_hz()` uses the measured rate.
 
 - [x] [plan-delivery] The INIT settle can end before 10 ms
   - P2, completion pass at `7207797d9`, `src/kernel/smp/smp.c:442-446`
-  - Answered: the rate is the average of five whole ticks, at most a fifth low because a pending tick is under one period late; with a measured rate the 10 ms and 200 us minimums run as 12.5 ms and 250 us, and the unit test checks both at that worst case.
+  - Answered: the rate never reads low (above), so no wait is cut short; the unit test checks the worst case.
 - [x] [plan-delivery] One VM pause can bypass the estimator and persist the 100 GHz ceiling
   - P2, completion pass at `7207797d9`, `src/kernel/smp/smp.c:454-465`
   - Answered: rejected: the operator decided that a pause reads high and is clamped to the highest accepted rate, so waits get longer. The estimator it bypassed is gone.
@@ -673,14 +673,14 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
   - Answered: a boot with a silent processor must take the same 150 polls with and without a loader rate, and at least 140 ms.
 - [x] [plan-delivery] Best-of-three testing can hide the rate production would use
   - P3, completion pass at `7207797d9`, `src/kernel/test/test_ap_bringup.c:189-197`
-  - Answered: the first reading stands; one that a late tick or a paused host made high is taken again.
+  - Answered: every reading must be high enough; one a late tick or a paused host moved is taken again, three at most.
 - [x] [record] Two closure statements overstate what the estimator guarantees
   - P3, completion pass at `7207797d9`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:645-653`
   - Answered: both are corrected above.
 
 - [x] A low reading shortens the IPI delivery deadline before AP response polling begins
   - P2, reconciliation pass at `87774687d`, `src/kernel/smp/smp.c:1225-1229`
-  - Answered: both passes' deadlines run a quarter longer with a measured rate, as the two minimums do.
+  - Answered: the rate never reads low, so every wait (startup, TLB shootdown, rendezvous) lasts at least its time.
 - [x] The late-AP probe leaves later records open after the reported close
   - P2, reconciliation pass at `87774687d`, `src/kernel/smp/smp.c:1297-1305`
   - Answered: both injected probes run after every record has its verdict.
@@ -692,7 +692,7 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
   - Answered: rejected: how long INIT takes is the protocol's 10 ms settle, and a time limit on a host that may pause only fails correct boots.
 - [x] The accuracy checkpoint treats every high reading as evidence of a pause
   - P3, reconciliation pass at `87774687d`, `src/kernel/test/test_ap_bringup.c:174-179`
-  - Answered: rejected as a defect, reworded: a late last tick or a paused host reads high, which the operator allows, so only a low first reading fails at once.
+  - Answered: rejected as a defect, reworded: a late tick or a paused host moves a reading, so up to three are taken; one that would cut a wait short fails at once.
 
 - [x] The timing assertion fails a correct BSP-only fallback
   - P2, reconciliation pass at `dabdd2688`, `scripts/test-smoke.sh:2238-2254`
@@ -761,9 +761,9 @@ Section 22 (Every Processor Starts) stopped its review chain (the spiral detecto
 
 - [ ] Replayed PIT interrupts can shorten both protocol minimums
   - P2, round pass at `f1ca9b41d`, `src/kernel/smp/smp.c:445-456`
-- [ ] A legal low reading revokes a responsive AP before its deadline
+- [x] A legal low reading revokes a responsive AP before its deadline
   - P2, round pass at `f1ca9b41d`, `src/kernel/smp/smp.c:1292-1299`
-  - Recommendation: Keep the plain rate for poll cadence, but use elapsed running-tick periods as a lower bound before closing each measured-rate response window. Preserve the existing poll count so a host pause cannot consume the window by itself. Exercise an AP becoming ready at 135 ms after the 41 ms calibration fixture.
+  - Answered: the rate no longer reads low: five ticks are counted as four periods.
 - [x] The smoke ceiling rejects the accepted pause-high behavior
   - P2, round pass at `f1ca9b41d`, `scripts/test-smoke.sh:2237-2243`
   - Answered: in `54b2e01fa` the limit rises by as much as the measured rate is above the one the test dropped.

@@ -2242,7 +2242,7 @@ if [ "$AP_INJECTED" = "1" ]; then
     fi
 fi
 
-if [ "$NO_TSC" = "1" ] && ! grep -qE "smp: TSC rate measured against the tick: [0-9]+ MHz, 1 ms is [1-9][0-9]* cycles" "$STRIPPED_LOG"; then
+if [ "$NO_TSC" = "1" ] && ! grep -qE "smp: TSC rate measured against the tick: [0-9]+ MHz at most, 1 ms is [1-9][0-9]* cycles" "$STRIPPED_LOG"; then
     echo -e "  ${RED}MISSING:${NC} a measured rate that gives 1 ms more than 0 cycles"
     PATTERN_FAIL=true
 fi

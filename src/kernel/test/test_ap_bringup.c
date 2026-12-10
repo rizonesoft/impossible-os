@@ -155,13 +155,12 @@ static void test_pick_tsc_hz(void)
 static void test_tick_rate(void)
 {
     const uint64_t p = 20000000ull;                 /* one 10 ms tick at 2 GHz */
-    const uint64_t worst = smp_tick_rate((SMP_TICK_SPAN - 1u) * p, 100);
     uint64_t loader = boot_timing_tsc_freq(), measured;
     uint32_t i;
 
-    TEST_ASSERT_EQ(smp_tick_rate(SMP_TICK_SPAN * p, 100), 2000000000ull, "five ticks give the rate");
-    TEST_ASSERT(worst / 1000000u * SMP_TICK_MINIMUM(10000u) >= p, "a first tick a whole period late: 10 ms stands");
-    TEST_ASSERT(worst / 1000000u * SMP_TICK_MINIMUM(200u) >= p / 50u, "and the 200 us stands");
+    TEST_ASSERT_EQ(smp_tick_rate(SMP_TICK_SPAN * p, 100), 2500000000ull, "on time: a quarter high");
+    TEST_ASSERT_EQ(smp_tick_rate((SMP_TICK_SPAN - 1u) * p, 100), 2000000000ull,
+                   "the first tick a whole period late: never low");
     TEST_ASSERT_EQ(smp_tick_rate(MONO_TSC_HZ_MAX, 100), MONO_TSC_HZ_MAX, "a long pause: the fastest accepted");
     TEST_ASSERT_EQ(smp_tick_rate(SMP_TICK_SPAN, 100), MONO_TSC_HZ_MIN, "held at the slowest accepted");
     TEST_ASSERT_EQ(smp_tick_rate(SMP_TICK_SPAN * p, 0), MONO_TSC_HZ_MAX, "no tick rate: the longest waits");
@@ -171,12 +170,16 @@ static void test_tick_rate(void)
         TEST_SKIP("no loader rate to compare with");
         return;
     }
-    /* A late last tick or a paused host reads high: measure again, twice at most. */
-    measured = smp_measure_tick_rate(SMP_TICK_BUDGET);
-    for (i = 0; i < 2u && measured > loader + loader / 20u; i++)
+    /* Never low. A late tick or a paused host moves it: three readings to come
+     * within 5% of the loader's rate and its quarter. */
+    for (i = 0; i < 3u; i++) {
         measured = smp_measure_tick_rate(SMP_TICK_BUDGET);
-    TEST_ASSERT(measured >= loader - loader / 20u && measured <= loader + loader / 20u,
-                "measured against the tick within 5% of the loader's rate");
+        TEST_ASSERT(measured >= loader - loader / 20u, "the measured rate never cuts a wait short");
+        measured = measured / SMP_TICK_SPAN * (SMP_TICK_SPAN - 1u);
+        if (measured >= loader - loader / 20u && measured <= loader + loader / 20u)
+            break;
+    }
+    TEST_ASSERT(i < 3u, "measured against the tick within 5% of the loader's rate");
 }
 
 static void test_tss_selector(void)

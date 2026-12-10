@@ -429,7 +429,7 @@ uint64_t smp_pick_tsc_hz(uint64_t mono_hz, uint64_t loader_hz)
 
 uint64_t smp_tick_rate(uint64_t cycles, uint32_t tick_hz)
 {
-    uint64_t hz = cycles / SMP_TICK_SPAN;
+    uint64_t hz = cycles / (SMP_TICK_SPAN - 1u);
 
     if (tick_hz == 0 || hz > MONO_TSC_HZ_MAX / tick_hz)
         return MONO_TSC_HZ_MAX;
@@ -470,12 +470,6 @@ static uint64_t smp_tsc_hz(void)
 uint64_t smp_ticks(uint32_t us)
 {
     return smp_us_to_tsc(us, smp_tsc_hz());
-}
-
-/* `us` as a minimum: longer when the rate it is timed by can read low. */
-static uint32_t smp_minimum_us(uint32_t us)
-{
-    return s_tick_tsc_hz ? SMP_TICK_MINIMUM(us) : us;
 }
 
 /* Busy-wait at least `us` microseconds. The INIT settle and the post-SIPI wait
@@ -1010,7 +1004,7 @@ void smp_init(void)
     /* Every cross-CPU wait needs a rate. Interrupts are on and the tick runs. */
     if (cpu_count > 1 && smp_tsc_hz() == 0) {
         s_tick_tsc_hz = smp_measure_tick_rate(SMP_TICK_BUDGET);
-        klog(LOG_INFO, "smp", "TSC rate measured against the tick: %u MHz, 1 ms is %u cycles",
+        klog(LOG_INFO, "smp", "TSC rate measured against the tick: %u MHz at most, 1 ms is %u cycles",
              s_tick_tsc_hz / 1000000u, smp_ticks(1000));
         if (s_tick_tsc_hz == MONO_TSC_HZ_MAX)
             klog(LOG_WARN, "smp", "the timer tick stalled or the host paused -- waits are at their longest");
@@ -1228,11 +1222,11 @@ void smp_init(void)
      * one 10 ms settle measured from the LAST INIT serves all of them, instead
      * of 10 ms per AP. */
     smp_mb();
-    ipi_deadline = mono_tsc_raw() + smp_ticks(smp_minimum_us(AP_IPI_PASS_US));
+    ipi_deadline = mono_tsc_raw() + smp_ticks(AP_IPI_PASS_US);
     for (i = 1; i <= ap_count && ipi_rc == 0; i++)
         ipi_rc = lapic_send_init((uint8_t)cpu_data[i].lapic_id, ipi_deadline);
     if (ap_count && ipi_rc == 0)
-        smp_delay_us(smp_minimum_us(10000));
+        smp_delay_us(10000);
 
     /* ---- Pass 3: start every AP, then resolve each as it answers ----
      * The response windows overlap: each AP works on its own record, stack and
@@ -1258,7 +1252,7 @@ void smp_init(void)
         for (w = 0; w < 2u && pending; w++) {
             /* SIPI (vector 0x08 -> phys 0x8000), then the protocol's 200 us
              * minimum before anything else. A CPU already running ignores it. */
-            ipi_deadline = mono_tsc_raw() + smp_ticks(smp_minimum_us(AP_IPI_PASS_US));
+            ipi_deadline = mono_tsc_raw() + smp_ticks(AP_IPI_PASS_US);
             for (i = 1; i <= ap_count && ipi_rc == 0; i++) {
                 if (!(pending & (1u << i)))
                     continue;
@@ -1280,7 +1274,7 @@ void smp_init(void)
             }
             if (!pending)
                 break;
-            smp_delay_us(smp_minimum_us(200));
+            smp_delay_us(200);
 
             /* The window counts polls, not elapsed time: a host that stops
              * the whole machine for a while must not use up the time its
