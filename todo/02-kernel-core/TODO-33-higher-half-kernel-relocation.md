@@ -1361,7 +1361,7 @@ Section 4 (Descriptor Tables + Per-CPU at High Addresses + AP Path) stopped its 
   - Fixed in `7944d1fa2`: an acknowledged round frees every table it covers; the cap and the second list are gone.
 - [x] Decide what a boot does when the loader could not measure the TSC: it runs on one CPU
   - P2, performance pass at `b7caa34bb`: measuring it in the kernel went wrong whenever the host stopped the CPU during the sample, and each fix added another case, so the measurement was removed. A wrong rate mistimes every wait; one CPU is safe.
-  - Measuring it properly belongs with the timer calibration -> XREF: `03-memory-concurrency/TODO-06-scheduler-enhancement.md` section 8 (item: "Start every CPU when the loader measured no TSC rate").
+  - Measuring it properly belongs with the timer calibration -> XREF: `02-kernel-core/TODO-08-time-filetime-management.md` section 22 (item: "Remove the one-processor fallback").
 - [x] Log an unstarted CPU once, after the startup windows
   - P2, performance pass at `b7caa34bb`, `smp_resolve_ap`: each CPU that never claimed its record logs a warning inside the response window, then again in the final report. At 9600 baud the first costs about 68 ms per CPU.
   - Done when the final report is the only line, and it still says whether the CPU claimed its record.

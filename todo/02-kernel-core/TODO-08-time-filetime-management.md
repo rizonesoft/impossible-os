@@ -81,6 +81,8 @@ title: "TODO-08 -- Time & FILETIME Management"
 | 💎  |  19   | NTP continuous wall-time discipline                                   | §17, §18            |  [x]   |
 | 💎  |  20   | CMOS RTC time basis: UTC or local (RealTimeIsUniversal)               | §5, §11             |  [ ]   |
 | 💎  |  21   | CMOS RTC read: coherent, validated, century-safe wall-clock seed      | §5                  |  [ ]   |
+| 💎  |  22   | Every processor starts when the loader measured no TSC rate           | §2                  |  [ ]   |
+| ⭐  |  23   | Accurate timer calibration: two boot snapshots, one published rate    | §2, §4, §22         |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both provide these capabilities.
 > ⭐ = exclusive -- coarse time gives O(1) cached reads for hot-path callers without reading hardware; NTP hook API is a first-class kernel-level adjustment interface, not a userspace-only workaround.
@@ -616,6 +618,48 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
 - [ ] Commit: `"kernel: time -- century-safe and oscillator-checked CMOS read"`
 
 **Test checkpoint:** Unit (`TEST_CAT_BOOT`, scripted CMOS in `test_boot_info.c`): an invalid century byte decodes with the two-digit year; VRT clear and a halted divider both fail the snapshot; a century index of 0x0A is ignored.
+
+## 22. Every Processor Starts
+
+> **Spawned-by:** root
+
+> **User impact:** Every processor starts on every machine, as on Windows and Linux. Since the higher-half descriptor-table work, a machine whose loader measured no TSC rate runs on one (operator, 2026-12-10).
+
+`smp_init()` keeps the machine on one processor when the loader gave no TSC rate. The rate is never really unknown there: `timer_hal_init()` has already started a working tick and interrupts are on, or the boot has stopped. So the kernel measures the TSC against its own running tick, and every deadline keeps working as it does today. No list of fallback clocks, and no guessed rate.
+
+**Files:** `src/kernel/boot_timing.c`, `src/kernel/smp/smp.c`, `src/kernel/test/test_ap_bringup.c`
+
+- [ ] With no loader rate, `boot_timing_tsc_freq()` takes one measured from tick start to `smp_init()`, waiting only until 5 ticks have passed
+  - A paused virtual machine loses ticks, which makes the rate read high and every wait longer, never too short
+- [ ] Remove the one-processor fallback in `smp_init()`; keep the batched startup and protocol delays
+- [ ] Boot test with the loader rate forced to 0: every processor online on 2 and 4 CPUs, and one held silent delays boot by no more than it does on a normal boot
+- [ ] Commit: `"smp: every processor starts when the loader measured no TSC rate"`
+
+**Test checkpoint:** The forced-zero boot passes on TCG and KVM, and on a normal boot the tick-measured rate is within 5% of the loader's.
+
+## 23. Accurate Timer Calibration
+
+> **Spawned-by:** root
+
+> **User impact:** The clock is right on every machine, a busy or paused virtual machine cannot skew it, and it costs no boot time (operator, 2026-12-10).
+
+The one owner of timer calibration. Today one sample is divided by a nominal 10 ms, so a paused virtual machine skews the tick; one host reported 4939, 5000 and 7056 MHz on three boots (`01-boot-platform/TODO-29` section 16). An earlier repair inside another section added case after case until it could halt the boot, so this one removes cases instead.
+
+The design, reviewed by Astra and Gemini (2026-12-10): read the TSC and the reference clock together once early in boot and once at the end of Phase 2. The boot work in between, 300 ms or more, is the measuring time. Windows waits for its calibration and Linux corrects its clock a second after boot; this does neither, and the published rate never changes afterwards.
+
+**Files:** `src/kernel/drivers/hpet.c`, `src/kernel/drivers/lapic.c`, `src/kernel/acpi.c`, `src/kernel/time/mono_clock.c`, `src/kernel/boot_timing.c`
+
+- [ ] Start HPET right after `acpi_init()` in Phase 1 and use that one driver everywhere; remove the private mapping in `cal_try_hpet()`, which leaks
+  - Refuse an HPET or PM timer that does not advance, and mask by its real width (32-bit HPET, 24-bit PM timer)
+- [ ] Measure the TSC from the two snapshots and publish it once, before `mono_clock_init()`; every user of the rate reads that one value
+  - A snapshot whose reads are not tight is taken again; under 200 ms between them waits for the rest; longer than 2 s uses HPET, or the last snapshot that cannot have wrapped
+- [ ] Measure the LAPIC timer over the time that really passed; take a sample again when its two ends are not tight, and keep the median of three
+- [ ] Use a rate the hypervisor or CPUID declares only where it is exact: check the leaf exists, never mix up TSC and LAPIC rates, and drop the approximate CPUID `0x16` guess
+  - Order: hypervisor, then the two snapshots, then CPUID `0x15`, then the loader; log any two that differ by more than 0.1%
+- [ ] Before halting for want of a LAPIC rate, measure it against the TSC; keep the PIT fallback as it is
+- [ ] Commit: `"time: calibration from two boot snapshots, one published rate"`
+
+**Test checkpoint:** Over five minutes the guest clock stays within 50 ppm of the host's, on ten boots. Unit tests over scripted counters cover a pause in either counter, both wraps and a stopped reference. Linux on the same host is recorded beside ours, and ours is no worse.
 
 ---
 

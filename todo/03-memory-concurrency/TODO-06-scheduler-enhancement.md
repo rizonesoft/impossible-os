@@ -44,24 +44,24 @@ title: "TODO-06 -- Scheduler Enhancement"
 
 ## Implementation Order
 
-| ⭐  | Order | Section | Deliverable                                          | Depends On                                                     | Status |
-| --- | :---: | :-----: | ---------------------------------------------------- | -------------------------------------------------------------- | :----: |
-| 💎  |   1   |   §1    | 40-level priority queues + O(1) bitmap dequeue       | --                                                             |  [ ]   |
-| 💎  |   2   |   §2    | Dynamic priority aging (starvation prevention)       | §1                                                             |  [ ]   |
-| 💎  |   3   |   §8    | Scheduler tick calibration (RDTSC+HPET)              | D01 T11 §3, 01-boot-platform/TODO-09-cpu-boot-sequencing.md §4 |  [ ]   |
-| 💎  |   4   |   §3    | CFS vruntime + `prio_to_weight` table                | §1, §8 (tick calibration)                                      |  [ ]   |
-| 💎  |   5   |   §4    | `SCHED_FIFO` / `SCHED_RR` real-time classes          | §1, §3 (CFS baseline)                                          |  [ ]   |
-| ⭐  |   6   |   §5    | `SCHED_DEADLINE` EDF scheduling                      | §4 (RT infra), §3 (CFS)                                        |  [ ]   |
-| 💎  |   7   |   §6    | CPU affinity (`ThreadAffinityMask`)                  | §1 (per-CPU run queues)                                        |  [ ]   |
-| ⭐  |   8   |   §7    | Scheduler stats + `/sys/sched` VFS file              | §1–§5 (meaningful data)                                        |  [ ]   |
-| 💎  |   9   |   §9    | CPU frequency scaling hook + P-state governors       | §7 (load measurement), ACPI                                    |  [ ]   |
-| 💎  |  10   |   §10   | Worker Factory syscalls wired to SSDT                | §1, D02 T12 §4                                                 |  [ ]   |
-| 💎  |  11   |   §11   | Per-thread kernel stack + TSS.rsp0 switching         | --                                                             |  [x]   |
-| 💎  |  12   |   §12   | Dynamic thread table + resource-driven thread limits | §11, D02 T11 §15, D02 T21 §9                                   |  [ ]   |
-| 💎  |  13   |   §13   | Dynamic task table + reusable PID slot allocation    | §12                                                            |  [ ]   |
-| ⭐  |  14   |   §14   | Process/job CPU bandwidth control (cap/reserve)      | §8 (tick calibration), D02 T25 §7 (rate record)                |  [ ]   |
-| 💎  |  15   |   §15   | Wait/wake transaction locking (lost-wakeup fix)      | §1 (run-queue lock granularity)                                |  [ ]   |
-| 💎  |  16   |   §16   | Move XSAVE/FPU ownership to `struct thread`          | (none)                                                         |  [ ]   |
+| ⭐  | Order | Section | Deliverable                                          | Depends On                                                                  | Status |
+| --- | :---: | :-----: | ---------------------------------------------------- | --------------------------------------------------------------------------- | :----: |
+| 💎  |   1   |   §1    | 40-level priority queues + O(1) bitmap dequeue       | --                                                                          |  [ ]   |
+| 💎  |   2   |   §2    | Dynamic priority aging (starvation prevention)       | §1                                                                          |  [ ]   |
+| 💎  |   3   |   §8    | Scheduler tick calibration (RDTSC+HPET)              | D02 T08 §23, D01 T11 §3, 01-boot-platform/TODO-09-cpu-boot-sequencing.md §4 |  [ ]   |
+| 💎  |   4   |   §3    | CFS vruntime + `prio_to_weight` table                | §1, §8 (tick calibration)                                                   |  [ ]   |
+| 💎  |   5   |   §4    | `SCHED_FIFO` / `SCHED_RR` real-time classes          | §1, §3 (CFS baseline)                                                       |  [ ]   |
+| ⭐  |   6   |   §5    | `SCHED_DEADLINE` EDF scheduling                      | §4 (RT infra), §3 (CFS)                                                     |  [ ]   |
+| 💎  |   7   |   §6    | CPU affinity (`ThreadAffinityMask`)                  | §1 (per-CPU run queues)                                                     |  [ ]   |
+| ⭐  |   8   |   §7    | Scheduler stats + `/sys/sched` VFS file              | §1–§5 (meaningful data)                                                     |  [ ]   |
+| 💎  |   9   |   §9    | CPU frequency scaling hook + P-state governors       | §7 (load measurement), ACPI                                                 |  [ ]   |
+| 💎  |  10   |   §10   | Worker Factory syscalls wired to SSDT                | §1, D02 T12 §4                                                              |  [ ]   |
+| 💎  |  11   |   §11   | Per-thread kernel stack + TSS.rsp0 switching         | --                                                                          |  [x]   |
+| 💎  |  12   |   §12   | Dynamic thread table + resource-driven thread limits | §11, D02 T11 §15, D02 T21 §9                                                |  [ ]   |
+| 💎  |  13   |   §13   | Dynamic task table + reusable PID slot allocation    | §12                                                                         |  [ ]   |
+| ⭐  |  14   |   §14   | Process/job CPU bandwidth control (cap/reserve)      | §8 (tick calibration), D02 T25 §7 (rate record)                             |  [ ]   |
+| 💎  |  15   |   §15   | Wait/wake transaction locking (lost-wakeup fix)      | §1 (run-queue lock granularity)                                             |  [ ]   |
+| 💎  |  16   |   §16   | Move XSAVE/FPU ownership to `struct thread`          | (none)                                                                      |  [ ]   |
 
 > 💎 = parity -- Windows and Linux both implement priority queues, aging, CFS-equivalent, RT classes, affinity, tick calibration, and cpufreq; Impossible OS must match.
 > ⭐ = exclusive -- `SCHED_DEADLINE` with GRUB bandwidth reclaim and the unified `/sys/sched` all-threads snapshot are differentiators over the base Windows NT scheduler.
@@ -186,7 +186,7 @@ Expose per-thread scheduler metrics as a readable VFS file -- class, priority, v
 
 ## 8. Scheduler Tick Calibration
 
-Build on the existing `lapic_timer_calibrate()` waterfall to produce accurate nanosecond tick intervals on any hardware. Fall back to the Hyper-V synthetic timer on Gen 2 VMs where HPET is absent.
+Calibration itself is owned by `02-kernel-core/TODO-08` section 23 (Accurate Timer Calibration); this section turns its rates into the scheduler tick. Fall back to the Hyper-V synthetic timer on Gen 2 VMs where HPET is absent.
 
 **Files:** `src/kernel/drivers/lapic.c`, `include/kernel/drivers/lapic.h`, `src/kernel/sched/sched.c`
 
@@ -194,21 +194,11 @@ Build on the existing `lapic_timer_calibrate()` waterfall to produce accurate na
 > → XREF: `01-boot-platform/TODO-11-interrupt-timer-arch.md §5` -- unified timer HAL (`uptime_ns()` and HPET calibration APIs) must be ready before this section; do not duplicate the HPET read path.
 > → XREF: `01-boot-platform/TODO-09-cpu-boot-sequencing.md §4` -- hypervisor detection must be complete so the Hyper-V synthetic timer fallback can be safely branched on.
 
-- [ ] At boot, measure LAPIC timer frequency: set ICR to a known value, read RDTSC before and after `N` PIT/HPET ticks, compute `lapic_hz = (N * hpet_period_ns) / rdtsc_delta`
 - [ ] Derive `tick_icr` such that the LAPIC fires every `SCHED_TICK_NS` (default 1 ms = 1 000 000 ns)
 - [ ] Store `g_tick_ns` (actual calibrated tick duration in nanoseconds); CFS uses this for `vruntime` accounting
 - [ ] On hypervisor detection (`hypervisor_detect()` → Hyper-V): use `MSR_HV_STIMER0_CONFIG` synthetic timer instead of LAPIC ICR; programmatically set next trigger
 - [ ] Boot log: `[SCHED] tick calibrated: ICR=%u, tick=%u ns` or `[SCHED] tick: Hyper-V synthetic timer`
-- [ ] Start every CPU when the loader measured no TSC rate
-  - Today `smp_init` keeps such a machine on one CPU, because the rate times the startup waits. Done when the kernel measures it and a boot with the loader rate forced to 0 brings every CPU online.
-  - A host that stops the CPU during the sample must not skew the rate -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md` section 21.
-- [ ] Calibrate the LAPIC timer correctly when the host stops the CPU during the sample
-  - `cal_try_hpet` and `cal_try_pmtimer` (`src/kernel/drivers/lapic.c`) divide by the nominal 10 ms, so a 10 ms pause doubles the rate and the scheduler tick.
-  - Refusing a spoiled sample is not enough: a machine with no other timer source then halts in `timer_hal_init`, so it must be taken again.
-- [ ] Handle the HPET and PM timer counters wrapping during calibration
-  - A 32-bit HPET that wraps in the window never reaches its 64-bit target, and with no loader rate that costs 200 million uncached reads, about 20 seconds.
-  - The 24-bit PM timer wraps every 4.7 seconds, the LAPIC one-shot ends at zero, and the raw reads in the polling loop skip the glitch filter the start read uses.
-- [ ] Commit: `"sched: tick calibration -- RDTSC+HPET measurement, Hyper-V synthetic timer fallback"`
+- [ ] Commit: `"sched: calibrated tick, Hyper-V synthetic timer fallback"`
 
 ## 9. CPU Frequency Scaling Hook
 

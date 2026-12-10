@@ -79,6 +79,8 @@ Detect `CPUID.01H:ECX[21]` and switch from xAPIC MMIO to x2APIC MSR register acc
 
 ## 2. LAPIC Timer Calibration via HPET
 
+> Calibration is owned by `02-kernel-core/TODO-08` section 23 (Accurate Timer Calibration). Build only what it does not cover; never a second calibration.
+
 Replace the hardcoded `ICR=10000000` with a `lapic_calibrate_timer()` that measures the LAPIC bus frequency against a 10 ms HPET reference window. Store the result in `g_lapic_ticks_per_ms`; set periodic mode with the derived ICR. Write `g_tick_ns` for the unified timer HAL.
 
 **Files:** `src/kernel/drivers/lapic.c`, `include/kernel/drivers/lapic.h`
