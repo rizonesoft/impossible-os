@@ -1768,6 +1768,11 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - Fixed: the level is read with interrupts off. Raise and lower are filed in `todo/02-kernel-core/TODO-07-irql-model-dpcs.md` §13.
   - P1, plan pass at `3be07b1bd`, `src/kernel/irq.c:34-37`
 
+- [x] The drain regression can fail before it exercises teardown
+  - Fixed: the handler waits for the caller.
+  - P2, plan pass at `cb3fe3f68`, `src/kernel/test/test_irq_timer.c:395-405`
+  - Recommendation: Use a bounded rendezvous that keeps the handler active until it observes its registration entering retirement. Have it attempt registration then and record whether the attempt ran separately from its return code.
+
 ---
 
 ## 23. Private Process Memory and Its NT Calls
