@@ -10,7 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 
 
 class Repo:
-    def __init__(self, tmp, agy):
+    def __init__(self, tmp, agy, claude=None):
         self.root = pathlib.Path(tmp)
         (self.root / "scripts").mkdir()
         shutil.copy(ROOT / "scripts" / "plan-advice.sh", self.root / "scripts")
@@ -20,15 +20,19 @@ class Repo:
             fake = self.bin / "agy"
             fake.write_text(f"#!/bin/sh\n[ \"$1\" = usage ] && {{ cat {self.root}/usage; exit; }}\necho \"$@\" >> {self.root}/calls\n{agy}\n")
             fake.chmod(0o755)
+        if claude is not None:
+            fake = self.bin / "claude"
+            fake.write_text(f"#!/bin/sh\necho \"$@\" >> {self.root}/claude-calls\n{claude}\n")
+            fake.chmod(0o755)
 
     def usage(self, **left):
         (self.root / "usage").write_text("".join(
             f"{pool}\tWeekly Limit Remaining\t{n}%\tx\n{pool}\tFive Hour Limit Remaining\t0%\tx\n"
             for pool, n in (("Gemini Models", left["gemini"]), ("Claude and GPT models", left["opus"]))))
 
-    def run(self, todo="todo/x/TODO-01-a.md", **env):
+    def run(self, **env):
         base = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.root), "CLAUDECODE": "1"}
-        done = subprocess.run(["bash", str(self.root / "scripts" / "plan-advice.sh"), todo, "3"],
+        done = subprocess.run(["bash", str(self.root / "scripts" / "plan-advice.sh"), "todo/x/TODO-01-a.md", "3"],
                               env={k: v for k, v in {**base, **env}.items() if v is not None},
                               capture_output=True, text=True, timeout=30)
         return done.returncode, done.stdout
@@ -92,43 +96,30 @@ def test_no_agy_is_no_advice():
         assert Repo(tmp, None).run() == (0, "plan advice: none (agy is not installed)\n")
 
 
-def test_the_other_engine_gives_the_advice():
+def test_the_other_engine_gives_the_advice_at_high_effort():
     """A writer never advises on its own plan: Gemini looks at Claude's, Opus at a Gemini lane's."""
-    for env, model in (({}, "gemini-4-neon-medium"), ({"CLAUDECODE": None}, "claude-opus-5-5-medium"),
-                       ({"RUN_ENGINE": "agy"}, "claude-opus-5-5-medium"),
-                       ({"PLAN_ADVICE_EFFORT": "high"}, "gemini-4-neon-high")):
+    for env, model in (({}, "gemini-4-neon"), ({"CLAUDECODE": None}, "claude-opus-5-5"), ({"RUN_ENGINE": "agy"}, "claude-opus-5-5")):
         with tempfile.TemporaryDirectory() as tmp:
             r = Repo(tmp, "echo finding")
             assert r.run(**env) == (0, "finding\n")
-            assert f"--model={model} " in (r.root / "calls").read_text(), (env, model)
+            assert f"--model={model}-high --effort=high " in (r.root / "calls").read_text(), (env, model)
 
 
-def test_kernel_and_boot_sections_ask_at_high_effort():
-    for domain, effort in (("02-kernel-core", "high"), ("01-boot-platform", "high"), ("03-memory-concurrency", "high"),
-                           ("08-graphics-ui", "medium"), ("01-interface", "medium")):
+def test_opus_falls_back_to_the_claude_subscription():
+    """When Antigravity fails or has under a tenth of its week left. Gemini has no fallback: a Claude answer about
+    Claude's own plan is not the other engine's."""
+    for agy, opus_left in (("exit 7", 50), ("echo from agy", 9)):
         with tempfile.TemporaryDirectory() as tmp:
-            r = Repo(tmp, "echo finding")
-            r.run(todo=f"todo/{domain}/TODO-01-a.md")
-            assert f"--model=gemini-4-neon-{effort} --effort={effort} " in (r.root / "calls").read_text(), domain
-
-
-def test_the_last_tenth_of_an_allowance_is_kept():
+            r = Repo(tmp, agy, claude="echo from claude")
+            r.usage(gemini=5, opus=opus_left)
+            assert r.run(CLAUDECODE=None) == (0, "from claude\n")
+            sent = (r.root / "claude-calls").read_text()
+            assert "--safe-mode" in sent and "--tools Read,Grep,Glob" in sent, sent
+            assert r.run() == (0, "plan advice: none (Gemini Models: 5% of the week left)\n")
+            assert (r.root / "claude-calls").read_text() == sent
     with tempfile.TemporaryDirectory() as tmp:
-        r = Repo(tmp, "echo finding")
-        r.usage(gemini=10, opus=9)
-        assert r.run(CLAUDECODE=None) == (0, "plan advice: none (Claude and GPT models: 9% of the week left)\n")
-        assert r.calls() == 0
-        assert r.run() == (0, "finding\n")
-
-
-def test_high_effort_is_kept_beside_the_medium_answer():
-    with tempfile.TemporaryDirectory() as tmp:
-        r = Repo(tmp, "echo $1")
-        assert r.run()[1] == "--model=gemini-4-neon-medium\n"
-        assert r.run(PLAN_ADVICE_EFFORT="high")[1] == "--model=gemini-4-neon-high\n"
-        assert r.run()[1] == "--model=gemini-4-neon-medium\n"
-        rc, out = r.run(PLAN_ADVICE_EFFORT="max")
-        assert rc == 0 and "none" in out and r.calls() == 2
+        r = Repo(tmp, "echo from agy", claude="echo from claude")
+        assert r.run(CLAUDECODE=None) == (0, "from agy\n") and not (r.root / "claude-calls").exists()
 
 
 if __name__ == "__main__":

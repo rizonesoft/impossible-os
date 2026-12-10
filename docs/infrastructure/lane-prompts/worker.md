@@ -53,7 +53,7 @@ Repeat continuously until stopped by the operator:
 
 3. **Implement, commit, review with Astra, and hand off:**
    - Save your base SHA (`BASE_SHA="$(git rev-parse HEAD)"`) and run Astra `plan` BEFORE writing code (`bash scripts/codex-dispatch.sh '[review-kind: plan] <todo-path> section <N> ...'`).
-   - Beside that first plan pass, run `bash scripts/plan-advice.sh <todo-path> <N>` once in the background (operator, 2026-12-10): Claude Opus 5.5 looks at the plan through `agy`. Verify each point at file:line, then use it or drop it. It is advice: no receipt, no second round, and "plan advice: none" means carry on.
+   - Beside that first plan pass, run `bash scripts/plan-advice.sh <todo-path> <N>` once in the background (operator, 2026-12-10): Claude Opus 5.5 looks at the plan (every worker and helper lane, 1 to 8). Verify each point at file:line, then use it or drop it. It is advice: no receipt, no second round, and "plan advice: none" means carry on.
    - Implement the section at production quality (`CLAUDE.md` rules, applicable domain `*-code-quality` skill).
    - Run `bash scripts/lint.sh` and fast local validation covering your changes.
    - Stage explicit files and commit inside your `leased_paths` on `lane/$IMPOSSIBLE_OS_LANE` (`SKIP_COUNT=1` is already set in your environment).
