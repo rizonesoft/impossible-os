@@ -69,6 +69,10 @@ title: "TODO-13 -- Storage Controller & Removable Media Drivers"
 - [ ] Gate VirtIO-blk registry exposure + tuning reads (`blk_init.c` Reg* calls) behind a post-`registry_init()` `SUBSYS_REGISTRY` hook -- they run in Phase 2 before the registry exists, losing HKLM exposure (consumer: `02-kernel-core/TODO-01 §4`).
 - [ ] A resize of a VirtIO disk that has no interrupt is noticed: the disk's size is read again from time to time, or before an I/O past a limit.
   - A resize is told by the configuration interrupt alone. A test resizes a disk on the polled path, and one between the probe and the registration.
+- [ ] One deadline a request in every polling mode of `src/kernel/drivers/virtio/blk_io.c`, set when it is submitted
+  - Today adaptive polling counts five million pauses, and the hybrid spin comes on top of the five-second wait.
+  - Test: a spin window longer than the deadline does not put off recovery.
+- [ ] No completion interrupt for a request that polls the ring, and no `virtio_irq_flags`, which nothing reads
 - [ ] Commit: `"drivers/virtio-blk: PnP integration"`
 
 ## 5. SDHCI/eMMC/SD Card Driver
