@@ -2736,13 +2736,10 @@ int task_fork(struct interrupt_frame *frame)
     /* Main thread only, like task_exec. A secondary thread runs on its own
      * user stack, whose directory is still shared between roots, so the child
      * could not be given a private copy at the same address. Refused before
-     * anything is allocated; per-process lower halves lift
-     * it. */
-    if (current_thread != 0) {
-        klog(LOG_ERROR, "sched", "task_fork: rejected from thread %u (must be thread 0)",
-             (uint64_t)current_thread);
+     * anything is allocated, and silently: a program can ask as often as it
+     * likes. Per-process lower halves lift it. */
+    if (current_thread != 0)
         return -1;
-    }
 
     /* Single parent mitigation snapshot used for BOTH the NO_CHILD reject and
      * child inheritance, so an in-flight parent policy change linearizes at

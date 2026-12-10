@@ -1319,20 +1319,27 @@ uint64_t lapic_tsc_hz(uint64_t tsc, uint64_t lapic_ticks, uint32_t ticks_per_ms)
     return lapic_ticks ? tsc * (uint64_t)ticks_per_ms / lapic_ticks * 1000u : 0;
 }
 
-uint64_t lapic_measure_tsc_hz(void)
+uint64_t lapic_lowest_hz(const uint64_t *hz, uint32_t n)
 {
-    uint32_t initial, prev, now, spins;
+    uint64_t best = 0;
+    uint32_t i;
+
+    for (i = 0; i < n; i++)
+        if (hz[i] && (!best || hz[i] < best))
+            best = hz[i];
+    return best;
+}
+
+/* One 5 ms sample. The TSC is read outside the timer reads at both ends, so
+ * losing the CPU at any point can only make the rate read too high. */
+static uint64_t lapic_sample_tsc_hz(uint32_t initial)
+{
+    uint32_t prev, now, spins;
     uint64_t flags, start, tsc = 0, ticks = 0, need = (uint64_t)cal_ticks_per_ms * 5u;
 
-    if (!lapic_base || !cal_ticks_per_ms)
-        return 0;
-    initial = lapic_read(LAPIC_REG_TIMER_ICR);
-    if (initial == 0)
-        return 0;
-
     flags = lapic_irq_save();
-    prev = lapic_read(LAPIC_REG_TIMER_CCR);
     start = mono_tsc_raw();
+    prev = lapic_read(LAPIC_REG_TIMER_CCR);
     /* Bounded: a timer that has stopped must not hang the boot. */
     for (spins = 0; ticks < need && spins < 1000000u; spins++) {
         now = lapic_read(LAPIC_REG_TIMER_CCR);
@@ -1342,6 +1349,21 @@ uint64_t lapic_measure_tsc_hz(void)
     }
     lapic_irq_restore(flags);
     return ticks < need ? 0 : lapic_tsc_hz(tsc, ticks, cal_ticks_per_ms);
+}
+
+uint64_t lapic_measure_tsc_hz(void)
+{
+    uint64_t hz[LAPIC_TSC_SAMPLES];
+    uint32_t initial, i;
+
+    if (!lapic_base || !cal_ticks_per_ms)
+        return 0;
+    initial = lapic_read(LAPIC_REG_TIMER_ICR);
+    if (initial == 0)
+        return 0;
+    for (i = 0; i < LAPIC_TSC_SAMPLES; i++)
+        hz[i] = lapic_sample_tsc_hz(initial);
+    return lapic_lowest_hz(hz, LAPIC_TSC_SAMPLES);
 }
 
 void lapic_timer_init(uint32_t hz)

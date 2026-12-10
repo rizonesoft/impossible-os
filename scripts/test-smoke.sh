@@ -222,7 +222,6 @@ if [ -n "$AP_INJECT" ] && [ "${SMOKE_SMP:-2}" -lt 2 ]; then
 fi
 if [ "$ABANDON_AP" = "1" ]; then
     BOOT_REQUIRED_STRING_SIGNALS+=("[BOOT] AP envelope 0x8000: claimed"
-                                   "smp: AP 1 abandoned (bringup timeout) -- not counted"
                                    "smp: AP 1 reached high code (stage 0xd2a5) and was parked unpublished;"
                                    "and was parked unpublished; its stack and TSS stay reserved, guarded"
                                    "smp: $((${SMOKE_SMP:-2} - 1)) of ${SMOKE_SMP:-2} CPUs online")

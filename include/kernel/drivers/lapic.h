@@ -176,8 +176,15 @@ uint32_t lapic_ticks_between(uint32_t before, uint32_t now, uint32_t initial);
  * no tick passed. Pure. */
 uint64_t lapic_tsc_hz(uint64_t tsc, uint64_t lapic_ticks, uint32_t ticks_per_ms);
 
-/* Time the TSC against the running, calibrated LAPIC timer for 5 ms, with
- * interrupts off. 0 when the timer is not calibrated or not running. */
+/* The lowest of n measured rates, skipping failed (0) ones; 0 when all failed.
+ * A host that takes the CPU away for a whole timer period between two reads
+ * hides that period from the count, which can only raise a rate. Pure. */
+uint64_t lapic_lowest_hz(const uint64_t *hz, uint32_t n);
+
+#define LAPIC_TSC_SAMPLES 3u
+
+/* Time the TSC against the running, calibrated LAPIC timer: the lowest of
+ * LAPIC_TSC_SAMPLES 5 ms samples, each with interrupts off. 0 when the timer is not calibrated or not running. */
 uint64_t lapic_measure_tsc_hz(void);
 
 /* Returns 1 when a real calibration tier measured the LAPIC frequency,

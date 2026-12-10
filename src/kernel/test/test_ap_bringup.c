@@ -160,6 +160,18 @@ static void test_lapic_tsc_rate(void)
     TEST_ASSERT_EQ(lapic_tsc_hz(15000000ull, 5000000ull, 1000000u), 3000000000ull, "5 ms at 3 GHz");
     TEST_ASSERT_EQ(lapic_tsc_hz(500000000ull, 50000000ull, 10000000u), 100000000000ull, "both at their maximum");
     TEST_ASSERT_EQ(lapic_tsc_hz(15000000ull, 0, 1000000u), 0ull, "a stopped timer measures nothing");
+    {
+        /* Sample 1 lost one whole 10 ms period: 15 ms of TSC over 5 ms of ticks. */
+        uint64_t hz[LAPIC_TSC_SAMPLES] = { 0, 3000000000ull, 3000100000ull };
+
+        hz[0] = lapic_tsc_hz(45000000ull, 5000000ull, 1000000u);
+        TEST_ASSERT_EQ(hz[0], 9000000000ull, "a lost period makes one sample read three times too fast");
+        TEST_ASSERT_EQ(lapic_lowest_hz(hz, LAPIC_TSC_SAMPLES), 3000000000ull, "the lost period does not decide");
+        hz[0] = 0;
+        TEST_ASSERT_EQ(lapic_lowest_hz(hz, LAPIC_TSC_SAMPLES), 3000000000ull, "a failed sample does not decide");
+        hz[1] = hz[2] = 0;
+        TEST_ASSERT_EQ(lapic_lowest_hz(hz, LAPIC_TSC_SAMPLES), 0ull, "all failed: nothing measured");
+    }
 }
 
 static void test_tss_selector(void)

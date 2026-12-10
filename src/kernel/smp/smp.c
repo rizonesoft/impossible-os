@@ -794,20 +794,18 @@ static void smp_finish_bsp_only(void)
 
 /* Resolve AP slot `ap` for good: online when it announced READY, abandoned when
  * it did not. The BSP's bringup loop calls it once per slot, as soon as the AP
- * is ready or when its response window closes. `*release_failed` gains the
+ * is ready or when its response window closes. An AP that did not start is
+ * reported by the bringup summary, not here: a line of serial output takes
+ * tens of milliseconds, out of another AP's window. `*release_failed` gains the
  * slot's bit when a released stack or TSS could not be given back. */
 static void smp_resolve_ap(struct ap_rec *recs, uint32_t ap, uint32_t *release_failed)
 {
-    uint32_t apic = cpu_data[ap].lapic_id;
-
     /* Close the claim window. Winning the revoke means the AP never
      * claimed its record and now never can: whenever it wakes it finds no
      * ARMED record for its ID and parks before touching a stack. Losing it
      * means the AP claimed and is running on its OWN record, so the
      * verdict below (ready or abandoned) is safe either way. */
     if (ap_rec_revoke(&recs[ap])) {
-        klog(LOG_WARN, "smp", "AP %u (LAPIC ID=%u) never claimed its bringup record -- not started",
-             (uint64_t)ap, (uint64_t)apic);
         __atomic_store_n(&cpu_data[ap].ap_bringup_state,
                          AP_BRINGUP_ABANDONED, __ATOMIC_RELEASE);
         /* The revoke proves no consumer remains for this slot's stack and
@@ -828,7 +826,7 @@ static void smp_resolve_ap(struct ap_rec *recs, uint32_t ap, uint32_t *release_f
             uint32_t before = __atomic_load_n(refused, __ATOMIC_ACQUIRE);
             uint32_t st, ms;
 
-            (void)lapic_send_sipi((uint8_t)apic, AP_TRAMPOLINE_ADDR >> 12,
+            (void)lapic_send_sipi((uint8_t)cpu_data[ap].lapic_id, AP_TRAMPOLINE_ADDR >> 12,
                                   mono_tsc_raw() + smp_ticks(AP_IPI_PASS_US));
             for (ms = 0; ms < 200 && __atomic_load_n(refused, __ATOMIC_ACQUIRE) == before; ms++)
                 delay_ms(1);
@@ -870,9 +868,6 @@ static void smp_resolve_ap(struct ap_rec *recs, uint32_t ap, uint32_t *release_f
                              AP_BRINGUP_ABANDONED, __ATOMIC_RELEASE);
         }
     } else {
-        klog(LOG_WARN, "smp",
-             "AP %u abandoned (bringup timeout) -- not counted",
-             (uint64_t)ap);
 #ifdef KERNEL_TESTS
         /* Abandoned while it held at its claim: let it run now. It must
          * come up on the stack and TSS it keeps and find itself refused;
@@ -1241,6 +1236,9 @@ void smp_init(void)
                 break;
             smp_delay_us(200);
 
+            /* The window counts polls, not elapsed time: a host that stops
+             * the whole machine for a while must not use up the time its
+             * CPUs have to answer. */
             /* The waited-on signal is READY, not membership: membership is
              * this loop's to grant, and an AP that reached READY has nothing
              * left to do that the BSP could observe half-finished. */
@@ -1349,7 +1347,11 @@ void smp_init(void)
             /* And who owns its stack: a slot whose claim was revoked gave
              * its stack and TSS back (rsp0 cleared); one that claimed keeps
              * them for good, because a parked CPU still runs on them. */
-            if (stage == POST16_AP_PARKED)
+            if (__atomic_load_n(&recs[i].state, __ATOMIC_ACQUIRE) == AP_REC_REVOKED)
+                klog(LOG_WARN, "smp",
+                     "AP %u (LAPIC ID=%u) never claimed its bringup record -- not started (last stage 0x%x); %s",
+                     (uint64_t)i, (uint64_t)cpu_data[i].lapic_id, (uint64_t)stage, own);
+            else if (stage == POST16_AP_PARKED)
                 klog(LOG_WARN, "smp", "AP %u reached high code (stage 0x%x) and was parked unpublished; %s",
                      (uint64_t)i, (uint64_t)stage,
                      own);
