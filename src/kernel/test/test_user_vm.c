@@ -155,6 +155,7 @@ static void test_uvm_fork_and_reclaim(void)
 static void test_uvm_placement(void)
 {
     uintptr_t r = vmm_create_user_pml4(), a = 0, b = 0, c = 0, low, big = 0;
+    uint32_t taken = 0;
     uint64_t pages = 0;
     struct user_vm_info info;
 
@@ -178,8 +179,13 @@ static void test_uvm_placement(void)
     TEST_ASSERT_EQ(user_vm_reserve(r, &a, 1, 0, 0), USER_VM_OK, "one that fits");
     TEST_ASSERT_EQ((uint64_t)a, (uint64_t)low, "takes the gap");
 
-    user_vm_test_fail_after(2);
-    TEST_ASSERT_EQ(user_vm_reserve(r, &big, 2, 1, UVM_RW), USER_VM_NOMEM, "no frame for a commit");
+    /* 24 pages across two page tables that are not there yet. */
+    big = ((USER_VM_BASE + 0x8000000ULL) & ~0x1FFFFFULL) - USER_VM_GRANULE;
+    user_vm_test_fail_after(26);
+    pmm_test_track_begin();
+    TEST_ASSERT_EQ(user_vm_reserve(r, &big, 24, 1, UVM_RW), USER_VM_NOMEM, "no frame for a commit");
+    TEST_ASSERT_EQ(pmm_test_track_end(&taken), 1, "so every frame it took goes back, page tables' too");
+    TEST_ASSERT(taken >= 24u, "and it took them");
     user_vm_test_fail_after(0);
     TEST_ASSERT_EQ(user_vm_query(r, c + 4 * USER_VM_GRANULE, &info), USER_VM_OK, "query");
     TEST_ASSERT_EQ(info.reserved, 0, "so nothing was reserved either");

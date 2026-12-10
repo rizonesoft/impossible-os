@@ -120,7 +120,6 @@ void mutex_unlock(mutex_t *m)
     uint32_t my_thread = cur_thread ? cur_thread->id : 0;
     uint32_t i;
 
-    uint32_t wake_task = 0, wake_thread = 0;
     int wake = 0;
     uint64_t rflags;
 
@@ -150,8 +149,10 @@ void mutex_unlock(mutex_t *m)
     if (m->lock_order > 0 && current_max_lock_order == m->lock_order)
         current_max_lock_order = 0;
 
-    /* Take the most urgent waiter off the queue. */
-    if (m->num_waiters > 0) {
+    /* Wake the most urgent waiter. One that was terminated while it waited is
+     * still queued: it is dropped, and the wake goes to the next. Every other
+     * one is blocked (mutex_take_or_wait). */
+    while (m->num_waiters > 0 && !wake) {
         uint32_t best_idx = 0;
         uint32_t best_prio = 0;
 
@@ -165,14 +166,20 @@ void mutex_unlock(mutex_t *m)
                 }
             }
         }
-        wake_task   = m->waiter_tasks[best_idx];
-        wake_thread = m->waiter_threads[best_idx];
+        {
+            struct task *wt = task_get_by_pid(m->waiter_tasks[best_idx]);
+            uint32_t thread = m->waiter_threads[best_idx];
+
+            if (wt && thread < wt->num_threads && wt->threads[thread].state == THREAD_BLOCKED) {
+                task_wake_thread(wt, thread);
+                wake = 1;
+            }
+        }
         for (i = best_idx + 1; i < m->num_waiters; i++) {
             m->waiter_tasks[i - 1]   = m->waiter_tasks[i];
             m->waiter_threads[i - 1] = m->waiter_threads[i];
         }
         m->num_waiters--;
-        wake = 1;
     }
 
     /* Release the lock */
@@ -180,10 +187,6 @@ void mutex_unlock(mutex_t *m)
     m->owner_thread = 0;
     atomic_set(&m->locked, 0);
     spin_unlock_irqrestore(&m->guard, rflags);
-
-    /* It is blocked already (mutex_take_or_wait), so the wake counts. */
-    if (wake)
-        task_wake_thread(task_get_by_pid(wake_task), wake_thread);
 }
 
 int mutex_trylock(mutex_t *m)

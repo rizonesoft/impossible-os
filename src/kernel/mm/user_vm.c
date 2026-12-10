@@ -241,23 +241,11 @@ static uintptr_t vm_chunk_end(uintptr_t va, uintptr_t end)
     return next < end ? next : end;
 }
 
-/* Every page table of [va, end) exists and is the root's. Mutex held. */
-static int vm_build_tables(uintptr_t root, uintptr_t va, uintptr_t end)
+/* Make `frame`, zeroed, the page table of va. */
+static void vm_set_table(uintptr_t root, uintptr_t va, uintptr_t frame)
 {
-    for (; va < end; va = vm_chunk_end(va, end)) {
-        pte_t *slot = vm_pd_slot(root, va);
-        uintptr_t frame;
-
-        if (vm_pd_owned(*slot))
-            continue;
-        frame = pmm_alloc_frame();
-        if (!frame)
-            return USER_VM_NOMEM;
-        memset(pt_walk(frame), 0, VMM_PAGE_SIZE);
-        __atomic_store_n(slot, frame | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
-                               VMM_FLAG_USER | VMM_FLAG_PT_OWNED, __ATOMIC_RELEASE);
-    }
-    return USER_VM_OK;
+    __atomic_store_n(vm_pd_slot(root, va), frame | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE |
+                                           VMM_FLAG_USER | VMM_FLAG_PT_OWNED, __ATOMIC_RELEASE);
 }
 
 /* Where the first page table of [va, end) that is not this root's ends; 0 when
@@ -343,37 +331,46 @@ static int vm_chain_alloc(uint64_t count, uintptr_t *out)
     return USER_VM_OK;
 }
 
-/* Back [base, end) of one region with frames. Mutex held. */
+/* The first frame of a chain, zeroed. */
+static uintptr_t vm_chain_take(uintptr_t *chain)
+{
+    uintptr_t frame = *chain;
+
+    *chain = *(uintptr_t *)mm_phys_to_hhdm(frame);
+    *(uintptr_t *)mm_phys_to_hhdm(frame) = 0;
+    return frame;
+}
+
+/* Back [base, end) of one region with frames. Every frame, the page tables'
+ * too, is there before anything changes. Mutex held. */
 static int vm_commit_held(uintptr_t root, uintptr_t base, uintptr_t end, uint64_t bits)
 {
-    uintptr_t va, chain = 0;
+    uintptr_t va, stop, chain = 0;
     uint64_t need = 0;
-    int rc = vm_build_tables(root, base, end);
+    pte_t *l;
 
-    if (rc != USER_VM_OK)
-        return rc;
-    for (va = base; va < end; va += VMM_PAGE_SIZE) {
-        pte_t l = vm_read(root, va);
-
-        if (l == 0)
-            need++;
-        else if (!vm_is_committed(l))
-            return USER_VM_CONFLICT;    /* its old frame is not free yet */
+    for (va = base; va < end; va = stop) {
+        stop = vm_chunk_end(va, end);
+        l = vm_leaf(root, va);
+        if (!l)
+            need += 1u + (stop - va) / VMM_PAGE_SIZE;
+        for (; l && va < stop; va += VMM_PAGE_SIZE, l++) {
+            if (*l == 0)
+                need++;
+            else if (!vm_is_committed(*l))
+                return USER_VM_CONFLICT;    /* its old frame is not free yet */
+        }
     }
     if (vm_chain_alloc(need, &chain) != USER_VM_OK)
         return USER_VM_NOMEM;
     for (va = base; va < end;) {
-        uintptr_t stop = vm_chunk_end(va, end);
-        pte_t *l = vm_leaf(root, va);
-
+        stop = vm_chunk_end(va, end);
+        if (!vm_leaf(root, va))
+            vm_set_table(root, va, vm_chain_take(&chain));
+        l = vm_leaf(root, va);
         for (; va < stop; va += VMM_PAGE_SIZE, l++) {
-            uintptr_t frame = chain;
-
-            if (*l != 0)
-                continue;
-            chain = *(uintptr_t *)mm_phys_to_hhdm(frame);
-            *(uintptr_t *)mm_phys_to_hhdm(frame) = 0;
-            __atomic_store_n(l, frame | bits | VMM_FLAG_PAGE_OWNED, __ATOMIC_RELEASE);
+            if (*l == 0)
+                __atomic_store_n(l, vm_chain_take(&chain) | bits | VMM_FLAG_PAGE_OWNED, __ATOMIC_RELEASE);
         }
     }
     return USER_VM_OK;
@@ -657,14 +654,20 @@ static int vm_fork_pages(uintptr_t src, uintptr_t dst, uintptr_t va, uintptr_t e
     while (va < end) {
         const pte_t *from = vm_leaf(src, va);
         uintptr_t stop = vm_chunk_end(va, end), frame;
-        pte_t *to = (pte_t *)0;
+        pte_t *to;
 
         for (; from && va < stop; va += VMM_PAGE_SIZE, from++) {
             if (!vm_is_committed(*from))
                 continue;
-            if (!to && vm_build_tables(dst, va, stop) != USER_VM_OK)
-                return USER_VM_NOMEM;
             to = vm_leaf(dst, va);
+            if (!to) {
+                frame = vm_frame_alloc();
+                if (!frame)
+                    return USER_VM_NOMEM;
+                memset(pt_walk(frame), 0, VMM_PAGE_SIZE);
+                vm_set_table(dst, va, frame);
+                to = vm_leaf(dst, va);
+            }
             frame = vm_frame_alloc();
             if (!frame)
                 return USER_VM_NOMEM;

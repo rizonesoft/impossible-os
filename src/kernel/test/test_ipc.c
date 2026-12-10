@@ -131,6 +131,45 @@ static void test_mutex_wakes(void)
     restore_ipc_logs();
 }
 
+static mutex_t s_dead_mutex = MUTEX_INIT("test_dead");
+static volatile uint32_t s_dead_got;
+
+static void mutex_dead_func(void *arg)
+{
+    (void)arg;
+    mutex_lock(&s_dead_mutex);
+    s_dead_got++;
+    mutex_unlock(&s_dead_mutex);
+}
+
+/* A queued thread that is terminated does not swallow the wake. */
+static void test_mutex_dead_waiter(void)
+{
+    struct task *t = task_current();
+    int tid;
+    uint32_t i;
+
+    quiet_ipc_logs();
+    s_dead_got = 0;
+    mutex_lock(&s_dead_mutex);
+    /* An entry of a thread that is gone: this one, which is not blocked. */
+    s_dead_mutex.waiter_tasks[0] = t->pid;
+    s_dead_mutex.waiter_threads[0] = thread_current()->id;
+    s_dead_mutex.num_waiters = 1;
+    tid = kthread_create(mutex_dead_func, (void *)0, 0);
+    TEST_ASSERT(tid >= 0, "a thread that waits");
+    for (i = 0; i < 1000u && s_dead_mutex.num_waiters < 2u; i++)
+        yield();
+    TEST_ASSERT_EQ(s_dead_mutex.num_waiters, 2u, "behind it");
+    mutex_unlock(&s_dead_mutex);
+    for (i = 0; i < 1000u && !s_dead_got; i++)
+        yield();
+    TEST_ASSERT_EQ(s_dead_got, 1u, "gets the mutex");
+    if (tid >= 0 && s_dead_got)
+        thread_join((uint32_t)tid);
+    restore_ipc_logs();
+}
+
 /* ---- Semaphore test ---- */
 
 static void test_semaphore_prodcons(void)
@@ -379,6 +418,7 @@ void test_register_ipc(void)
     test_suite_register_cat("IPC: kernel threads", test_kernel_threads, TEST_CAT_IPC);
     test_suite_register_cat("IPC: mutex", test_mutex_counter, TEST_CAT_SCHED);
     test_suite_register_cat("IPC: mutex wakes its waiter", test_mutex_wakes, TEST_CAT_SCHED);
+    test_suite_register_cat("IPC: mutex passes a dead waiter", test_mutex_dead_waiter, TEST_CAT_SCHED);
     test_suite_register_cat("IPC: semaphore", test_semaphore_prodcons, TEST_CAT_IPC);
     test_suite_register_cat("IPC: pipe", test_pipe_roundtrip, TEST_CAT_IPC);
     test_suite_register_cat("IPC: shared memory", test_shmem_counter, TEST_CAT_IPC);

@@ -618,6 +618,19 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
   - P2, plan pass at `50e19c920`, `src/kernel/mm/vmm.c:2796-2807`
   - Recommendation: Return unpublished extents to the MMIO allocator after rollback is safe, including extents discarded by duplicate physical views. Use the existing mapping fault injector to verify a failed map followed by a retry consumes only one extent.
 
+- [x] A terminated waiter can consume the only wake for a live fork
+  - Fixed: `mutex_unlock` drops a queued thread that is not blocked and wakes the next.
+  - P1, plan pass at `5599f33a8`, `src/kernel/sched/mutex.c:153-186`
+  - Recommendation: Make wake selection continue until one blocked waiter actually transitions to READY or the queue is empty. Add a deterministic test with two queued waiters that terminates the selected waiter before unlock and verifies the survivor acquires without a third caller.
+- [x] A failed commit keeps newly allocated page tables until root destruction
+  - Fixed: `vm_commit_held` takes every frame, the page tables' too, before anything changes.
+  - P2, plan pass at `5599f33a8`, `src/kernel/mm/user_vm.c:347-364`
+  - Recommendation: Stage the newly required table frames and backing frames before publishing either. Extend the allocation-failure test across a page-directory boundary and verify that the PMM frame count recovers before destroying the root.
+- [x] An overlapping MMIO allocation makes rollback lose the earlier extent
+  - Rejected: the window is 32 TiB (`MM_MMIO_SIZE`) and one extent at most 256 MiB, so it takes over 100,000 failed mappings, each racing another, to fill it.
+  - P2, plan pass at `5599f33a8`, `src/kernel/mm/vmm.c:2759-2768`
+  - Recommendation: Return acknowledged, unpublished extents to a reusable free-range allocator even when a newer reservation exists. Test rollback of A while B remains mapped, then verify that a subsequent allocation reuses A and preserves B.
+
 ---
 
 ## 6. Per-Process PML4: Kernel High Shared, User Low Private
