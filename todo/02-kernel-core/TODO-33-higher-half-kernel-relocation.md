@@ -347,6 +347,10 @@ Move the GDT, IDT, TSS, and per-CPU/`GS_BASE` state to high virtual addresses, a
 
 > **Notes:** Reopened 2026-11-11: §3 is open work again (Q3 is answered), and the Depends On cell already orders this section after it. Was Deferred: [Critical] 2026-07-17 -- cascade-blocked on §3. This section builds on the higher-half kernel that §3's low->high jump establishes (Depends-On §3), so it cannot start until §3 lands. §3 is itself deferred awaiting an operator sequencing decision (the physical image / user-window collision). -> XREF: this file §3 (item: "Commit: `"boot: kernel linker VMA/LMA split + higher-half jump"`") + `todo/answers.md` Q3.
 
+> **Verified:** 2026-12-10 | commit `66e334782` | all section items [x] | build OK | suite 40937+17 PASS | smoke matrix 47/47 (TCG and KVM; bare metal and WHPX owed) | static analysis clean, release flavor included
+>
+> **Quality reviewed:** 2026-12-10 | Astra from base `ad8c38de8`: plan, rounds until the spiral stop (its findings are section 21, all fixed), performance at `9a29acf7a` (none), completion at `50959429e` (1 P2 and 1 P3, fixed), reconciliation at `66e334782` (one P3, a wording fix) | scope: boot-code-quality, kernel-code-quality
+
 - [x] A timed-out AP can still be executing the page scheduled for removal
   - P1, plan pass at `ea3843b60`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:328-329`
   - Recommendation: Define the event that proves a target can no longer fetch low instructions. Keep an outstanding attempt's low mapping in a private bootstrap root until the AP acknowledges from high code or is verifiably quiescent. Specify when its record and root can be reused on a later online attempt. Test a delay across CR0.PG and the BSP timeout.
@@ -1362,6 +1366,19 @@ Section 4 (Descriptor Tables + Per-CPU at High Addresses + AP Path) stopped its 
   - P2, performance pass at `b7caa34bb`, `smp_resolve_ap`: each CPU that never claimed its record logs a warning inside the response window, then again in the final report. At 9600 baud the first costs about 68 ms per CPU.
   - Done when the final report is the only line, and it still says whether the CPU claimed its record.
   - The bringup summary is the only line, and names a CPU that never claimed its record. The abandoned-CPU line went too.
+
+- [x] The timeout log still says a stalled AP has parked
+  - P2, round pass at `deb6ceece`, `src/kernel/smp/smp.c:852-854`
+  - Recommendation: Report the BSP decision as “bringup timed out, excluded from online set.” Reserve “parked” for the AP's 0xD2A5 marker and update the smoke expectation accordingly.
+  - Answered: that line is gone; the summary says parked only for a CPU whose own stage is 0xd2a5, and the smoke leg checks for it.
+- [x] The fork regression counts a persistent page table as a leaked frame
+  - P2, round pass at `deb6ceece`, `src/kernel/test/test_sched.c:166-168`
+  - Recommendation: Allocate the guard fixture before taking the fork accounting baseline. Hold it until after destroying both roots and checking the frame balance, then release it.
+  - Answered: the guard is allocated before the baseline and released after the balance check.
+- [x] A skipped exec test can fail an unrelated shootdown
+  - P2, round pass at `deb6ceece`, `src/kernel/test/test_sched.c:178-181`
+  - Recommendation: Pass the requested failure mode into the helper and arm it after both allocations succeed, immediately before the intended round. Scope the injection to that caller so another CPU cannot consume it.
+  - Answered: `task_test_exec_displace_one` arms the failure after both allocations, and it fires only on the CPU that armed it.
 
 ---
 
