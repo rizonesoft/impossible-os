@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1047 of 2922 sections complete (35%).** 121 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1048 of 2923 sections complete (35%).** 121 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -440,11 +440,11 @@ Everything later is proven by these gates, so they come first: the build and ana
 
 Nothing runs until the machine boots, and a boot defect hides every defect behind it. This phase carries the loader, the boot_info handoff, boot entries and the menu, Secure Boot and TPM measurement, diagnostics, network boot, resume and recovery. Rows that wait on later work (the installer, storage repair) sit in the phase of what they wait on. The phase opens with the higher-half kernel relocation (D02 T33 sections 2 to 7): the kernel image ends within 10 KB of the 0x800000 user base, and those six rows lead every other product row until they are done (operator, 2026-12-06; `todo-plan.py --check` refuses a plan that moves them). Behind them come the first-use rows public testers hit on 2026-12-08 (keyboard input and focus, the terminal, working window buttons, and the demo-image gate that proves them; `todo/answers.md` Q118). Then the Windows 11 desktop's base (operator, 2026-12-09, Q122): the building blocks the UI engines need (theme, render targets, clip and transform state, the core tween engine, accessibility nodes, file associations), the Impossible SDK import, then the UI framework engines (D08 T18 sections 1 to 24) in order.
 
-> **Pinned first:** `D02 T33 §22`, `D02 T33 §6`, `D02 T12 §6`, `D02 T33 §20`, `D02 T33 §7`, `D02 T33 §19`, `D01 T27 §9`, `D10 T07 §5`, `D02 T33 §11`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §15`, `D03 T06 §16`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D08 T03 §1`, `D08 T01 §1`, `D08 T01 §2`, `D08 T03 §2`, `D08 T04 §1`, `D08 T07 §1`, `D09 T02 §1`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §1`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D08 T08 §10`
+> **Pinned first:** `D02 T33 §24`, `D02 T33 §6`, `D02 T12 §6`, `D02 T33 §20`, `D02 T33 §7`, `D02 T33 §19`, `D01 T27 §9`, `D10 T07 §5`, `D02 T33 §11`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §15`, `D03 T06 §16`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D08 T03 §1`, `D08 T01 §1`, `D08 T01 §2`, `D08 T03 §2`, `D08 T04 §1`, `D08 T07 §1`, `D09 T02 §1`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §1`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D08 T08 §10`
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [ ]  | `D02 T33 §22` | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff                             | none       |    48 |
+| [ ]  | `D02 T33 §24` | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff                           | none       |     3 |
 | [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |     9 |
 | [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile                                    | none       |    15 |
 | [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                                         | none       |     3 |
@@ -532,6 +532,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D09 T09 §2`  | Sidebar                                                                                           | none       |     6 |
 | [ ]  | `D09 T09 §3`  | View Modes                                                                                        | none       |     9 |
 | [ ]  | `D08 T08 §10` | Smoother Than Windows and Linux, Measured                                                         | none       |     6 |
+| [x]  | `D02 T33 §22` | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff                             | none       |    61 |
 | [x]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                                               | none       |    62 |
 | [x]  | `D02 T33 §23` | Private Process Memory and Its NT Calls                                                           | none       |    13 |
 | [x]  | `D02 T33 §21` | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path                         | none       |     9 |
@@ -1828,7 +1829,7 @@ With the kernel model and its memory and locking rules in place, the hardware co
 | [ ]  | `D04 T04 §8`  | Intel CET Shadow Stacks                                        | none  |     9 |
 | [ ]  | `D04 T06 §4`  | Integrity and Signature Policy                                 | none  |     4 |
 | [ ]  | `D04 T06 §6`  | Firmware Update and Rollback                                   | none  |     3 |
-| [ ]  | `D04 T13 §4`  | VirtIO-blk Production Integration                              | none  |     7 |
+| [ ]  | `D04 T13 §4`  | VirtIO-blk Production Integration                              | none  |     8 |
 | [ ]  | `D04 T13 §5`  | SDHCI/eMMC/SD Card Driver                                      | none  |     3 |
 | [ ]  | `D04 T19 §2`  | ACPI Sensors                                                   | none  |     3 |
 | [ ]  | `D04 T20 §3`  | PCI Multiport Serial                                           | none  |     3 |
