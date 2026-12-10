@@ -137,6 +137,9 @@ uintptr_t vmm_get_physical(uintptr_t virt);
  * not say: it holds RAM only, without ACPI and firmware ranges. From vmm_init() on. */
 int vmm_hhdm_maps(uint64_t phys, uint64_t bytes);
 
+/* Would a kernel store to virt succeed? Mapped, and writable at every level. */
+int vmm_page_writable(uintptr_t virt);
+
 /* Flush a single TLB entry */
 void vmm_flush_tlb(uintptr_t virt);
 

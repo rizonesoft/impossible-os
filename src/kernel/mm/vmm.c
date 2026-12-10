@@ -1201,13 +1201,16 @@ int vmm_copy_active_nofault(uintptr_t va, void *dst, size_t len)
  * physical frame 0". The guard-page teardown gate turns that answer into a
  * decision to hand a frame back to the PMM, so it must not have to guess -- a
  * present alias to frame 0 would otherwise read as absent and get silently
- * overwritten with an identity mapping. */
+ * overwritten with an identity mapping.
+ *
+ * *flags_out holds the leaf's flags, with WRITABLE only when every level above
+ * it allows the write too: what a store would find, not what the leaf says. */
 static int vmm_translate_locked(uintptr_t virt, uintptr_t *phys_out, uint64_t *flags_out,
                                 uint64_t *leaf_out)
 {
     pte_t *pdpt, *pd, *pt;
     uint64_t pml4i, pdpti, pdi, pti;
-    uint64_t offset;
+    uint64_t offset, rw;
     int found = 0;
 
     pml4i = pml4_index(virt);
@@ -1220,12 +1223,13 @@ static int vmm_translate_locked(uintptr_t virt, uintptr_t *phys_out, uint64_t *f
     pdpt = get_or_create_table(kernel_pml4, pml4i, 0, 0);
     if (!pdpt)
         goto out;
+    rw = ~VMM_FLAG_WRITABLE | kernel_pml4[pml4i];
 
     /* Check for 1 GiB huge page at PDPT level */
     if ((pdpt[pdpti] & VMM_FLAG_PRESENT) && (pdpt[pdpti] & VMM_FLAG_HUGE)) {
         uintptr_t gib_base = pdpt[pdpti] & ~GIB_ALIGN_MASK & PTE_ADDR_MASK;
         *phys_out = gib_base + (virt & GIB_ALIGN_MASK);
-        if (flags_out) *flags_out = pdpt[pdpti] & ~PTE_ADDR_MASK;
+        if (flags_out) *flags_out = pdpt[pdpti] & ~PTE_ADDR_MASK & rw;
         if (leaf_out) *leaf_out = GIB_ALIGN_MASK + 1u;
         found = 1;
         goto out;
@@ -1234,6 +1238,7 @@ static int vmm_translate_locked(uintptr_t virt, uintptr_t *phys_out, uint64_t *f
     pd = get_or_create_table(pdpt, pdpti, 0, 0);
     if (!pd)
         goto out;
+    rw &= ~VMM_FLAG_WRITABLE | pdpt[pdpti];
 
     /* Check for 2 MiB huge page at PD level */
     if (pd[pdi] & VMM_FLAG_HUGE) {
@@ -1242,7 +1247,7 @@ static int vmm_translate_locked(uintptr_t virt, uintptr_t *phys_out, uint64_t *f
             goto out;
         huge_base = pd[pdi] & PTE_ADDR_MASK;
         *phys_out = huge_base + (virt & 0x1FFFFF);  /* offset within 2 MiB page */
-        if (flags_out) *flags_out = pd[pdi] & ~PTE_ADDR_MASK;
+        if (flags_out) *flags_out = pd[pdi] & ~PTE_ADDR_MASK & rw;
         if (leaf_out) *leaf_out = 0x200000u;
         found = 1;
         goto out;
@@ -1253,7 +1258,7 @@ static int vmm_translate_locked(uintptr_t virt, uintptr_t *phys_out, uint64_t *f
         goto out;
 
     *phys_out = (pt[pti] & PTE_ADDR_MASK) + offset;
-    if (flags_out) *flags_out = pt[pti] & ~PTE_ADDR_MASK;
+    if (flags_out) *flags_out = pt[pti] & ~PTE_ADDR_MASK & rw & (~VMM_FLAG_WRITABLE | pd[pdi]);
     if (leaf_out) *leaf_out = 0x1000u;
     found = 1;
 
@@ -1342,6 +1347,14 @@ uintptr_t vmm_get_physical(uintptr_t virt)
 {
     uintptr_t phys = 0;
     return vmm_translate(virt, &phys, (uint64_t *)0) ? phys : 0;
+}
+
+int vmm_page_writable(uintptr_t virt)
+{
+    uintptr_t phys;
+    uint64_t flags;
+
+    return vmm_translate(virt, &phys, &flags) && (flags & VMM_FLAG_WRITABLE);
 }
 
 int vmm_hhdm_maps(uint64_t phys, uint64_t bytes)

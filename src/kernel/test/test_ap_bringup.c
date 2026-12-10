@@ -196,6 +196,7 @@ static void test_live_per_cpu_tss(void)
 
             TEST_ASSERT(ist != 0, "online CPU has IST1-3 populated");
             TEST_ASSERT_EQ(ist & 0xFFFull, 0ull, "IST stack top is page aligned");
+            TEST_ASSERT(mm_virt_in_hhdm(ist - 1u), "IST stack is at its direct-map address");
             /* Every (CPU, slot) pair against every earlier one, the same CPU's
              * other slots included: any alias lets a nested or concurrent
              * exception overwrite a live frame. */
@@ -209,6 +210,8 @@ static void test_live_per_cpu_tss(void)
                 }
             }
         }
+        TEST_ASSERT(mm_virt_in_hhdm((c ? pc->rsp0 : (uint64_t)bsp_entry_stack_top()) - 1u),
+                    "ring-0 entry stack is at its direct-map address");
         TEST_ASSERT_EQ(gdt_get_cpu_ist(c, 0), 0ull, "IST index 0 means no IST");
         TEST_ASSERT_EQ(gdt_get_cpu_ist(c, 4), 0ull, "IST4 is not assigned");
         TEST_ASSERT_EQ(gdt_get_cpu_ist(c, 8), 0ull, "IST index past 7 refused");

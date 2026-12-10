@@ -1063,6 +1063,36 @@ static void test_vmm_set_ro(void)
     TEST_ASSERT(vmm_set_ro(base, 0x800000000000ULL) == -1, "vmm_set_ro rejects oversized range");
 }
 
+/* A read-only leaf, or a read-only table above a writable leaf, both refuse a
+ * store, so both must read as not writable. */
+static void test_vmm_page_writable(void)
+{
+    const uintptr_t va = 0xFFFFFFFF70000000ULL;   /* unused by the kernel; restored below */
+    uintptr_t frame = pmm_alloc_frame();
+    uint64_t root, saved, *t;
+    uint32_t shift;
+
+    if (!frame) { TEST_SKIP("pmm_alloc_frame failed"); return; }
+    TEST_ASSERT_EQ(vmm_page_writable(va), 0, "unmapped: not writable");
+    TEST_ASSERT_EQ(vmm_map_page(va, frame, VMM_KERNEL_RO), 0, "mapped read-only");
+    TEST_ASSERT_EQ(vmm_page_writable(va), 0, "read-only leaf: not writable");
+    vmm_unmap_page(va, 0);
+    TEST_ASSERT_EQ(vmm_map_page(va, frame, VMM_KERNEL_RW), 0, "mapped writable");
+    TEST_ASSERT(vmm_page_writable(va), "writable at every level");
+
+    __asm__ volatile("mov %%cr3, %0" : "=r"(root));
+    t = (uint64_t *)mm_phys_to_hhdm(root & PTE_ADDR_MASK);
+    for (shift = 39; shift > 21; shift -= 9)
+        t = (uint64_t *)mm_phys_to_hhdm(t[(va >> shift) & 511u] & PTE_ADDR_MASK);
+    /* t is the page directory: only this test's page lies under this entry. */
+    saved = t[(va >> 21) & 511u];
+    t[(va >> 21) & 511u] = saved & ~VMM_FLAG_WRITABLE;
+    TEST_ASSERT_EQ(vmm_page_writable(va), 0, "read-only table above a writable leaf: not writable");
+    t[(va >> 21) & 511u] = saved;
+    TEST_ASSERT(vmm_page_writable(va), "restored");
+    vmm_unmap_page(va, 1);
+}
+
 static void test_vmm_set_nx(void)
 {
     /* W^X (TODO-27 sec3): vmm_set_nx sets NX (when the CPU supports it), keeps
@@ -1141,6 +1171,7 @@ void test_register_vmm(void)
     test_suite_register_cat("VMM: mmio map arg reject", test_vmm_map_mmio_reject, TEST_CAT_MM);
     test_suite_register_cat("VMM: split huge page", test_vmm_split_huge_page, TEST_CAT_MM);
     test_suite_register_cat("VMM: set_ro clears WRITABLE", test_vmm_set_ro, TEST_CAT_MM);
+    test_suite_register_cat("VMM: a store needs write at every level", test_vmm_page_writable, TEST_CAT_MM);
     test_suite_register_cat("VMM: set_nx sets NX", test_vmm_set_nx, TEST_CAT_MM);
     test_suite_register_cat("VMM: guard page install", test_vmm_guard_page_install, TEST_CAT_MM);
     test_suite_register_cat("VMM: guard table saturation refuses install",

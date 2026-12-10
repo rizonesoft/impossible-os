@@ -119,6 +119,10 @@ static volatile uint8_t *smp_envelope_view(const char **why)
         *why = "the AP trampoline page has no direct-map leaf";
         return (volatile uint8_t *)0;
     }
+    if (!vmm_page_writable((uintptr_t)mm_phys_to_hhdm(AP_TRAMPOLINE_ADDR))) {
+        *why = "the AP trampoline page is mapped read-only";
+        return (volatile uint8_t *)0;
+    }
     return (volatile uint8_t *)mm_phys_to_hhdm(AP_TRAMPOLINE_ADDR);
 }
 
