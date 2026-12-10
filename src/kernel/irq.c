@@ -86,6 +86,10 @@ static struct irq_entry irq_table[256];
 static struct irq_shared_node shared_pool[IRQ_SHARED_POOL];
 static spinlock_t irq_chain_lock = SPINLOCK_INIT;
 
+/* Held, inside irq_chain_lock where both are, while a vector's handler is put
+ * on or taken off. */
+static spinlock_t irq_owner_lock = SPINLOCK_INIT;
+
 /* A shared level line where EVERY handler reports IRQ_NONE this many
  * times in a row is storming (stale device state or line noise): mask it
  * rather than livelock the CPU. */
@@ -182,13 +186,18 @@ uint8_t irq_vector_to_isa(uint8_t vec)
 static int irq_register_nolog(uint8_t vector, irq_handler_t handler,
                               void *ctx, const char *name)
 {
+    uint64_t flags;
+
     if (vector < 32)
         return IRQ_ERR_RANGE;   /* CPU exceptions -- use idt_register_handler */
     if (!handler)
         return IRQ_ERR_RANGE;   /* a NULL handler would silently eat IRQs */
 
-    if (irq_table[vector].handler)
+    spin_lock_irqsave(&irq_owner_lock, &flags);
+    if (irq_table[vector].handler) {
+        spin_unlock_irqrestore(&irq_owner_lock, flags);
         return IRQ_ERR_BUSY;    /* already claimed */
+    }
 
     __atomic_store_n(&irq_table[vector].ctx, ctx, __ATOMIC_RELEASE);
     irq_table[vector].name    = name;
@@ -197,6 +206,7 @@ static int irq_register_nolog(uint8_t vector, irq_handler_t handler,
 
     /* Install our wrapper into the IDT dispatch table */
     idt_register_handler(vector, irq_dispatch_wrapper);
+    spin_unlock_irqrestore(&irq_owner_lock, flags);
     return IRQ_OK;
 }
 
@@ -269,8 +279,10 @@ void irq_unbind_kinterrupt(uint8_t vector, KINTERRUPT *ki)
 /* Take a vector's handler away. The vector stays its owner's. */
 static void irq_take_handler(uint8_t vector)
 {
+    uint64_t flags;
     int owned;
 
+    spin_lock_irqsave(&irq_owner_lock, &flags);
     /* Only clear the IDT slot the irq table actually owns: vectors like
      * INT 0x80 (Linux syscall) and INT 0x81 (yield) install their
      * handlers straight into the IDT with no irq_table footprint, and a
@@ -285,6 +297,7 @@ static void irq_take_handler(uint8_t vector)
      * vector (the binding requires an owned handler). */
     __atomic_store_n(&irq_table[vector].kinterrupt, (KINTERRUPT *)0,
                      __ATOMIC_RELEASE);
+    spin_unlock_irqrestore(&irq_owner_lock, flags);
 }
 
 /* Let another owner have a vector that has no handler any more. */

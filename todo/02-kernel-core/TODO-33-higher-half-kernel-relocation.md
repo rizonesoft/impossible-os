@@ -1724,6 +1724,15 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
   - P2, plan pass at `5d1e84494`, `src/kernel/drivers/virtio/blk_init.c:520-526`
   - Recommendation: Call the existing fenced ring cleanup before returning probe failure. Exercise DEVICE_NEEDS_RESET after queue enable and verify that an acknowledged stop returns every ring allocation.
 
+- [x] Two callers can claim the same vector and publish a mixed callback
+  - Fixed: a lock covers the check and the claim.
+  - P2, plan pass at `ed8268297`, `src/kernel/irq.c:190-199`
+  - Recommendation: Serialize the claim and publication for each vector so exactly one registrant succeeds, and keep the vector claimed through passive teardown. Add an SMP regression that races two fixed-vector registrations with distinct handlers and contexts, then dispatches to verify the winning pair.
+- [x] The drain regression can pass even when unregister skips the wait
+  - Declined: it failed every time without the wait; the handler runs 20 ms and the caller unregisters at once.
+  - P3, plan pass at `ed8268297`, `src/kernel/test/test_irq_timer.c:390-409`
+  - Recommendation: Use a rendezvous to hold the handler active until teardown reaches the drain, then release it from an independent execution context. Give successive registrations distinct context cookies and verify the cookie inside the handler.
+
 ---
 
 ## 23. Private Process Memory and Its NT Calls
