@@ -244,8 +244,11 @@ uint32_t boot_timing_get_fpdt_entries(boot_timing_fpdt_entry_t *out, uint32_t ca
 void boot_timing_init(void)
 {
 #ifdef KERNEL_TESTS
-    if (boot_arg_resolved_ival("test_no_tsc_rate") > 0)
+    if (boot_arg_resolved_ival("test_no_tsc_rate") > 0) {
+        klog(LOG_INFO, "timing", "test_no_tsc_rate: the loader's %u MHz dropped",
+             g_boot_info.timing.tsc_freq / 1000000u);
         g_boot_info.timing.tsc_freq = 0;
+    }
 #endif
     s_tsc_freq = g_boot_info.timing.tsc_freq;
 
