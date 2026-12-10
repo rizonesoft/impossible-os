@@ -1939,6 +1939,11 @@ Section 22 (Review follow-up: Bootloader / `boot_info` / Framebuffer High Handof
   - P2, round pass at `3568f1bce`, `src/kernel/test/test_user_vm.c:156-165`
   - Recommendation: Save the fork result and arm the exec injector only after a successful fork with a committed child page. Keep child destruction and allocation-tracker cleanup unconditional. Force failure before the first copied leaf and check that the next parent protection change succeeds.
 
+- [/] Valid ring-3 allocations fail through both syscall entries
+  - Owned by `todo/02-kernel-core/TODO-12-native-api-ssdt.md` §34 and §3, now ahead of the file calls in `todo/focus-plan.md`. Two more words read for every service would hand garbage to the callers that pass four arguments: it takes a count for each service.
+  - P2, plan pass at `9d6a83d02`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:1933-1936`
+  - Recommendation: Implement fault-safe capture of the required user-stack arguments on both entry paths. Verify from ring 3 that each entry can reserve, commit, write to, and release memory with the requested protection before closing section 24.
+
 ---
 
 ## OS Comparison

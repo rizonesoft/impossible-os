@@ -36,8 +36,10 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T33 §23` | Private Process Memory and Its NT Calls                                     | none  |    13 |
 | [x]  | `D02 T33 §5`  | Bootloader / `boot_info` / Framebuffer High Handoff                         | none  |    62 |
 | [x]  | `D02 T33 §22` | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff       | none  |    61 |
-| [ ]  | `D02 T33 §24` | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff     | none  |     3 |
+| [ ]  | `D02 T33 §24` | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff     | none  |     4 |
 | [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                      | none  |     9 |
+| [ ]  | `D02 T12 §34` | Per-service SSDT argument counts                                            | none  |     4 |
+| [ ]  | `D02 T12 §3`  | INT 0x2E Compatibility Path                                                 | none  |     7 |
 | [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile              | none  |    15 |
 | [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                   | none  |     3 |
 | [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                         | none  |    37 |
