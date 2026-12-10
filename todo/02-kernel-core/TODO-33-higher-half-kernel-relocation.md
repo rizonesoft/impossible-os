@@ -1780,6 +1780,8 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
 
 - [x] The defect round at `848ee2768`: the private memory test writes through a null leaf when its setup runs out of frames
   - Fixed: it fails and stops there.
+  - The rounds at `c64c0d13c` and `3568f1bce`: a failure injected for a flush that never came reached the next. Fixed: each is withdrawn after its call.
+  - Declined: an unresponsive disk stops a sequential boot. With Bus Master Enable read back clear the disk is stopped; reaching the bugcheck takes one that ignores that and its reset.
 
 - [x] The defect round at `b6a58b40f`: a disk resized while it is being set up
   - Fixed: its size is read again once it is registered.

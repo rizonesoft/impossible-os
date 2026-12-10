@@ -262,4 +262,9 @@ void tlb_test_fail_next(void)
 {
     __atomic_store_n(&s_tlb_fail_next, smp_cpu_id() + 1u, __ATOMIC_RELEASE);
 }
+
+void tlb_test_fail_none(void)
+{
+    __atomic_store_n(&s_tlb_fail_next, 0u, __ATOMIC_RELEASE);
+}
 #endif

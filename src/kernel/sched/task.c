@@ -949,6 +949,7 @@ int task_test_exec_displace_one(int miss)
     if (miss)
         tlb_test_fail_next();
     exec_release_displaced(t);
+    tlb_test_fail_none();
     return 0;
 }
 #endif

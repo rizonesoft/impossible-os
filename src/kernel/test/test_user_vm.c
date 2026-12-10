@@ -103,6 +103,7 @@ static void test_uvm_lifecycle(void)
         TEST_ASSERT(uvm_word(r, at + i * VMM_PAGE_SIZE) == (uint64_t *)0, "so no page is committed");
 
     TEST_ASSERT_EQ(user_vm_commit(r, at + VMM_PAGE_SIZE, 2, UVM_RW), USER_VM_OK, "two in the middle commit");
+    TEST_ASSERT(user_vm_test_leaf(r, at + VMM_PAGE_SIZE) != (uint64_t *)0, "with a leaf each");
     if (!user_vm_test_leaf(r, at + VMM_PAGE_SIZE)) {    /* nothing to go on with */
         vmm_destroy_user_pml4(r);
         return;
@@ -122,6 +123,7 @@ static void test_uvm_lifecycle(void)
         tlb_test_fail_next();
         TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 2, VMM_FLAG_PRESENT, &old), USER_VM_STALE,
                        "a change no CPU confirms");
+        tlb_test_fail_none();
         TEST_ASSERT_EQ(*leaf & (VMM_FLAG_ACCESSED | VMM_FLAG_DIRTY), VMM_FLAG_ACCESSED | VMM_FLAG_DIRTY,
                        "leaves what the CPU marked");
     }
@@ -141,6 +143,7 @@ static void test_uvm_lifecycle(void)
                    "what they have already needs no flush");
     TEST_ASSERT_EQ(user_vm_protect(r, at + VMM_PAGE_SIZE, 2, VMM_FLAG_PRESENT, &old), USER_VM_STALE,
                    "so the next change meets the failure");
+    tlb_test_fail_none();
 
     /* A release no CPU confirms leaves every page, for a fork too. */
     if (uvm_word(r, at + VMM_PAGE_SIZE))
@@ -149,6 +152,7 @@ static void test_uvm_lifecycle(void)
     TEST_KLOG_EXPECT("vmm", "not acknowledged");
     tlb_test_fail_next();
     TEST_ASSERT_EQ(user_vm_release(r, at, &pages), USER_VM_STALE, "a release no CPU confirms");
+    tlb_test_fail_none();
     TEST_ASSERT_EQ(user_vm_query(r, at + VMM_PAGE_SIZE, &info), USER_VM_OK, "query");
     TEST_ASSERT_EQ(info.prot, (uint64_t)UVM_RW, "leaves the protection");
     pmm_test_track_begin();
@@ -161,6 +165,7 @@ static void test_uvm_lifecycle(void)
          * teardown, with no thread left in it, frees every frame. */
         tlb_test_fail_next();
         TEST_ASSERT_EQ(user_vm_release_all(child), USER_VM_STALE, "an exec no CPU confirms");
+        tlb_test_fail_none();
         TEST_ASSERT(uvm_word(child, at + VMM_PAGE_SIZE) != (uint64_t *)0, "leaves its pages to the teardown");
         vmm_destroy_user_pml4(child);
     }

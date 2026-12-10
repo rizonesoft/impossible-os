@@ -69,8 +69,10 @@ uint64_t tlb_test_served(void);
  * CPU to warm its translation and to see what that CPU now resolves. */
 void tlb_test_set_remote_probe(uint32_t cpu, void (*fn)(void *), void *arg);
 /* The next tlb_shootdown() this CPU starts flushes locally and then
- * returns -1, as a round no CPU acknowledged would. */
+ * returns -1, as a round no CPU acknowledged would. Follow what should start
+ * it with tlb_test_fail_none(), or one that does not leaves it to another. */
 void tlb_test_fail_next(void);
+void tlb_test_fail_none(void);
 #endif
 
 #endif /* KERNEL_MM_TLB_H */

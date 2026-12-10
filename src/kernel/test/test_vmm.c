@@ -711,6 +711,7 @@ static void test_tlb_shootdown_remote_stale(void)
     TEST_ASSERT_EQ(vmm_map_page(va, fb, flags), 0, "leaf at frame B again");
     tlb_test_fail_next();
     TEST_ASSERT_EQ(tlb_shootdown(va, 1), -1, "a round that is not acknowledged");
+    tlb_test_fail_none();
     s_shoot_seen = 0;
     TEST_ASSERT_EQ(tlb_shootdown((uintptr_t)&s_shoot_seen, 1), 0, "the next one, of another page, is");
     TEST_ASSERT_EQ(s_shoot_seen, 0xB0B0000000000BBBull, "and leaves no CPU with the old translation");
@@ -845,6 +846,7 @@ static void test_stack_guard_failed_shootdown(void)
 
     tlb_test_fail_next();
     rc = vmm_install_stack_guard(va, phys, "TEST: failed-round guard");
+    tlb_test_fail_none();
     TEST_ASSERT_EQ(rc, VMM_GUARD_UNAVAILABLE, "failed round: guard withdrawn, frame reusable");
     TEST_ASSERT_EQ(vmm_get_physical(va), (uint64_t)phys, "withdrawn guard: leaf restored");
     TEST_ASSERT(vmm_guard_page_label(va) == (const char *)0, "withdrawn guard: registration retired");
@@ -853,6 +855,7 @@ static void test_stack_guard_failed_shootdown(void)
     vmm_test_stack_guard_restore_fail_next();
     TEST_KLOG_EXPECT("mm", "could not be restored -- keeping frame");
     rc = vmm_install_stack_guard(va, phys, "TEST: failed-round guard");
+    tlb_test_fail_none();
     TEST_ASSERT_EQ(rc, VMM_GUARD_VA_UNSAFE, "failed round and failed restore: frame NOT reusable");
     TEST_ASSERT_EQ(vmm_get_physical(va), 0ull, "unrestored guard: leaf still absent");
     TEST_ASSERT(vmm_guard_page_label(va) != (const char *)0, "unrestored guard: still registered");
