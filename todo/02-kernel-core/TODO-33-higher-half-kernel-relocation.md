@@ -755,6 +755,25 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
 
 > **Notes:** Reopened 2026-11-11: §3 is open work again (Q3 is answered), and the Depends On cell already orders this section after it. Was Deferred: [Critical] 2026-07-17 -- cascade-blocked on §3. This section builds on the higher-half kernel that §3's low->high jump establishes (Depends-On §3), so it cannot start until §3 lands. §3 is itself deferred awaiting an operator sequencing decision (the physical image / user-window collision). -> XREF: this file §3 (item: "Commit: `"boot: kernel linker VMA/LMA split + higher-half jump"`") + `todo/answers.md` Q3.
 
+- [ ] Check mapping failures before writing through a new user VA
+  - P1, plan pass at `a444420b9`, `src/kernel/sched/task.c:3325-3339`
+  - Recommendation: Check each installation, transfer frame ownership only on success, and free unattached frames on failure. Initialize through the HHDM or after every required mapping succeeds. Inject a page-table allocation failure after the data frames have been allocated and verify both the exec failure contract and the frame count.
+- [ ] A secondary-thread fork occupies the child's next thread slot addresses
+  - P2, plan pass at `a444420b9`, `src/kernel/sched/task.c:5800-5818`
+  - Recommendation: Track stack and TEB reservations independently of logical thread IDs. Preserve the caller's live addresses, omit or explicitly reserve other inherited thread ranges, and allocate each new thread a free range. Have a child forked from thread 1 create and run a same-sized thread while checking both stacks and TEBs.
+- [ ] Retire section-view records and pins when replacing a root
+  - P2, plan pass at `a444420b9`, `src/kernel/ob/ob_section.c:564-600`
+  - Recommendation: Associate each view with its owning address space and run down that space's records at exec and exit. Detach records under the section lock, release the lock before VMM work, and drop each view pin exactly once. Test exec with a live view, reuse its VA, and verify the new mapping and both objects' reference counts.
+- [ ] Scope module registration and unwind lookup to the address space
+  - P2, plan pass at `a444420b9`, `src/kernel/exec.c:491-521`
+  - Recommendation: Carry the owning root through user-module registration, lookup and removal, including unwind consumers. Keep a shared namespace for kernel modules. Test two different PEs with the same base and different .pdata, then unload either one and repeat lookup in the survivor.
+- [ ] Reset task TLS allocation state at exec commit
+  - P2, plan pass at `a444420b9`, `src/kernel/sched/task.c:5468-5486`
+  - Recommendation: Reset the task's TLS bitmaps, expansion flag and saved addresses under tls_lock when the new image commits. Preserve them on precommit failure. Exercise expansion-slot allocation and a value round trip before and after exec.
+- [ ] Exercise shootdown through the production mapping operation
+  - P3, plan pass at `a444420b9`, `src/kernel/mm/vmm.c:450-462`
+  - Recommendation: Specify which production operation owns invalidation and frame release for shared kernel mappings. Prime a translation on an AP, revoke or replace it through that operation, and verify the AP observes the change without a test-side flush. Exercise an acknowledgement timeout and verify the displaced frame stays reserved. Perform the shootdown outside contended spinlocks.
+
 ---
 
 ## 7. Retire the `0x800000` USER_BASE Ceiling + BSS Guard
