@@ -640,6 +640,18 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
 
 **Test checkpoint:** The forced-zero boot passes on TCG and KVM, and on a normal boot the tick-measured rate is within 5% of the loader's.
 
+- [ ] A delivered tick can make the measured interval too short
+  - P2, plan pass at `ba64550f2`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:634-636`
+- [ ] A non-invariant TSC can accelerate after measurement
+  - P2, plan pass at `ba64550f2`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:635-642`
+  - Recommendation: Use the measured TSC for protocol minima only where its rate is stable. On a variable-rate TSC, enforce those minima with complete periods of the already-running tick, accounting for tick phase and backend period. This preserves multiprocessor startup without guessing a frequency.
+- [ ] A high estimate stretches both silent-AP response windows
+  - P2, plan pass at `ba64550f2`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:638-643`
+  - Recommendation: Bound each silent-AP response window by elapsed delivered ticks while retaining frequent READY polling and the separate protocol minima. Exercise a pause during measurement followed by normal tick delivery and a held-silent AP in the same test.
+- [ ] The shared getter turns a high deadline estimate into persistent benchmark data
+  - P2, plan pass at `ba64550f2`, `todo/02-kernel-core/TODO-08-time-filetime-management.md:637-640`
+  - Recommendation: Give the conservative rate an accessor explicitly for minimum delays. Preserve the calibrated-rate contract for profiling, elapsed-time reporting, watchdog thresholds and other existing users. Verify that a forced-zero boot with an inflated sample cannot persist it as the machine's TSC MHz.
+
 ## 23. Accurate Timer Calibration
 
 > **Spawned-by:** root
