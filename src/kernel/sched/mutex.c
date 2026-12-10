@@ -119,8 +119,6 @@ void mutex_unlock(mutex_t *m)
     struct thread *cur_thread = thread_current();
     uint32_t my_thread = cur_thread ? cur_thread->id : 0;
     uint32_t i;
-
-    int wake = 0;
     uint64_t rflags;
 
     spin_lock_irqsave(&m->guard, &rflags);
@@ -149,38 +147,12 @@ void mutex_unlock(mutex_t *m)
     if (m->lock_order > 0 && current_max_lock_order == m->lock_order)
         current_max_lock_order = 0;
 
-    /* Wake the most urgent waiter. One that was terminated while it waited is
-     * still queued: it is dropped, and the wake goes to the next. Every other
-     * one is blocked (mutex_take_or_wait). */
-    while (m->num_waiters > 0 && !wake) {
-        uint32_t best_idx = 0;
-        uint32_t best_prio = 0;
-
-        for (i = 0; i < m->num_waiters; i++) {
-            struct task *wt = task_get_by_pid(m->waiter_tasks[i]);
-            if (wt && m->waiter_threads[i] < wt->num_threads) {
-                uint32_t wp = wt->threads[m->waiter_threads[i]].priority;
-                if (wp > best_prio) {
-                    best_prio = wp;
-                    best_idx  = i;
-                }
-            }
-        }
-        {
-            struct task *wt = task_get_by_pid(m->waiter_tasks[best_idx]);
-            uint32_t thread = m->waiter_threads[best_idx];
-
-            if (wt && thread < wt->num_threads && wt->threads[thread].state == THREAD_BLOCKED) {
-                task_wake_thread(wt, thread);
-                wake = 1;
-            }
-        }
-        for (i = best_idx + 1; i < m->num_waiters; i++) {
-            m->waiter_tasks[i - 1]   = m->waiter_tasks[i];
-            m->waiter_threads[i - 1] = m->waiter_threads[i];
-        }
-        m->num_waiters--;
-    }
+    /* Wake every waiter: the scheduler runs the most urgent, and the others
+     * queue again. To wake one alone would strand the rest when that one is
+     * terminated before it takes the mutex. */
+    for (i = 0; i < m->num_waiters; i++)
+        task_wake_thread(task_get_by_pid(m->waiter_tasks[i]), m->waiter_threads[i]);
+    m->num_waiters = 0;
 
     /* Release the lock */
     m->owner_task   = 0;

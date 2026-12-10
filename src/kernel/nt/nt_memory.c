@@ -144,7 +144,7 @@ static NTSTATUS NtAllocateVirtualMemory_handler(uint64_t a1, uint64_t a2,
                                                  uint64_t a5, uint64_t a6)
 {
     uint32_t type = (uint32_t)a5;
-    uint64_t base, size, start, pages, prot, freed = 0;
+    uint64_t base, size, start, pages, prot;
     uintptr_t root, at;
     NTSTATUS st;
     int rc, reserve;
@@ -177,10 +177,9 @@ static NTSTATUS NtAllocateVirtualMemory_handler(uint64_t a1, uint64_t a2,
         return STATUS_CONFLICTING_ADDRESSES;    /* commit of what was never reserved */
     if (rc != USER_VM_OK)
         return nt_vm_status(rc);
-    st = nt_vm_put_range(a2, a4, at, pages);
-    if (!NT_SUCCESS(st) && reserve)
-        (void)user_vm_release(root, at, &freed);    /* nobody learned the address */
-    return st;
+    /* As on Windows, the memory stays when this fails: by now another thread
+     * may have released it and reserved its own there. */
+    return nt_vm_put_range(a2, a4, at, pages);
 }
 
 /* ---- NtFreeVirtualMemory (0x0051) ---------------------------------------

@@ -631,6 +631,15 @@ The kernel runs high but still reads memory, the framebuffer and firmware tables
   - P2, plan pass at `5599f33a8`, `src/kernel/mm/vmm.c:2759-2768`
   - Recommendation: Return acknowledged, unpublished extents to a reusable free-range allocator even when a newer reservation exists. Test rollback of A while B remains mapped, then verify that a subsequent allocation reuses A and preserves B.
 
+- [x] Failed allocation copyout can free a replacement allocation
+  - Fixed: the rollback is gone; as on Windows the memory stays when the result cannot be written back.
+  - P1, plan pass at `79c49eaeb`, `src/kernel/nt/nt_memory.c:174-183`
+  - Recommendation: Keep reservation, result copyout, and any rollback under one VM hold using helpers that operate with the mutex already held. Verify that a copyout failure cannot expose the temporary reservation to fork or release a replacement at the same base.
+- [x] Terminating the selected waiter can still strand a fork
+  - Fixed: `mutex_unlock` wakes every queued waiter and empties the queue.
+  - P1, plan pass at `79c49eaeb`, `src/kernel/sched/mutex.c:173-186`
+  - Recommendation: Wake all queued waiters under the guard and let them retry acquisition, or make termination transfer the wake to another waiter. Cover termination after selection and before reacquisition, with no third caller needed for progress.
+
 ---
 
 ## 6. Per-Process PML4: Kernel High Shared, User Low Private

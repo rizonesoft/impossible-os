@@ -142,12 +142,13 @@ static void mutex_dead_func(void *arg)
     mutex_unlock(&s_dead_mutex);
 }
 
-/* A queued thread that is terminated does not swallow the wake. */
+/* An unlock leaves no queued thread asleep, so that one terminated before it
+ * takes the mutex strands nobody. */
 static void test_mutex_dead_waiter(void)
 {
     struct task *t = task_current();
-    int tid;
-    uint32_t i;
+    int tid[2];
+    uint32_t i, j, asleep = 0;
 
     quiet_ipc_logs();
     s_dead_got = 0;
@@ -156,17 +157,29 @@ static void test_mutex_dead_waiter(void)
     s_dead_mutex.waiter_tasks[0] = t->pid;
     s_dead_mutex.waiter_threads[0] = thread_current()->id;
     s_dead_mutex.num_waiters = 1;
-    tid = kthread_create(mutex_dead_func, (void *)0, 0);
-    TEST_ASSERT(tid >= 0, "a thread that waits");
-    for (i = 0; i < 1000u && s_dead_mutex.num_waiters < 2u; i++)
+    for (j = 0; j < 2u; j++) {
+        tid[j] = kthread_create(mutex_dead_func, (void *)0, 0);
+        TEST_ASSERT(tid[j] >= 0, "a thread that waits");
+    }
+    for (i = 0; i < 1000u && s_dead_mutex.num_waiters < 3u; i++)
         yield();
-    TEST_ASSERT_EQ(s_dead_mutex.num_waiters, 2u, "behind it");
-    mutex_unlock(&s_dead_mutex);
-    for (i = 0; i < 1000u && !s_dead_got; i++)
+    TEST_ASSERT_EQ(s_dead_mutex.num_waiters, 3u, "both are queued");
+    {
+        uint64_t flags = local_irq_save();
+
+        mutex_unlock(&s_dead_mutex);
+        for (j = 0; j < 2u; j++)
+            if (tid[j] >= 0 && t->threads[tid[j]].state == THREAD_BLOCKED)
+                asleep++;
+        local_irq_restore(flags);
+    }
+    TEST_ASSERT_EQ(asleep, 0u, "the unlock woke both");
+    for (i = 0; i < 1000u && s_dead_got < 2u; i++)
         yield();
-    TEST_ASSERT_EQ(s_dead_got, 1u, "gets the mutex");
-    if (tid >= 0 && s_dead_got)
-        thread_join((uint32_t)tid);
+    TEST_ASSERT_EQ(s_dead_got, 2u, "and both got the mutex");
+    for (j = 0; j < 2u; j++)
+        if (tid[j] >= 0 && s_dead_got == 2u)
+            thread_join((uint32_t)tid[j]);
     restore_ipc_logs();
 }
 
