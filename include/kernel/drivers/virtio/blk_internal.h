@@ -63,7 +63,6 @@ BLK_GLOBAL uint8_t                msix_vec_queues[VIRTIO_BLK_MAX_QUEUES];
 BLK_GLOBAL uint8_t                msix_vec_config;
 BLK_GLOBAL int                    blk_use_events;
 BLK_GLOBAL uint16_t               num_queues BLK_GLOBAL_INIT(1);
-BLK_GLOBAL event_t                io_completions[VIRTIO_BLK_MAX_QUEUES];
 
 /* Feature flags */
 BLK_GLOBAL int has_flush;
@@ -248,7 +247,7 @@ static inline uint16_t get_queue_idx(void)
 #define VIRTIO_BLK_GATE_WAIT_MS 60000u
 int  virtio_blk_queue_enter(uint16_t *qi);
 /* Completion wait that rechecks the used ring after every wakeup (blk_io.c). */
-int  virtio_blk_event_wait_used(uint16_t qi, uint32_t timeout_ms);
+int  virtio_blk_wait_used(uint16_t qi, uint32_t timeout_ms);
 /* Timeout recovery with the gate held: reset queue qi, or fence the device
  * (bus mastering off) and take it offline. */
 void virtio_blk_quiesce_timeout(uint16_t qi);

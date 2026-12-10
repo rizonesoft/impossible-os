@@ -29,7 +29,7 @@ int virtio_blk_queue_enter(uint16_t *qi)
 {
     uint16_t q = get_queue_idx();
     void *self = gate_self();
-    uint64_t start = uptime_ns();
+    uint64_t now, deadline = 0;
 
     if (q >= VIRTIO_BLK_MAX_QUEUES)
         return -1;
@@ -44,12 +44,15 @@ int virtio_blk_queue_enter(uint16_t *qi)
         if (__atomic_compare_exchange_n(&gate_owner, &expect, self, 0,
                                         __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
             break;
-        if (uptime_ns() - start >= VIRTIO_BLK_GATE_WAIT_MS * 1000000ULL) {
+        now = uptime_ns();
+        if (!deadline)
+            deadline = now + VIRTIO_BLK_GATE_WAIT_MS * 1000000ULL;
+        if (now >= deadline) {
             klog(LOG_ERROR, "virtio", "Device busy for %u ms, request refused",
                  (uint64_t)VIRTIO_BLK_GATE_WAIT_MS);
             return -1;
         }
-        sleep_ms(1);
+        yield();
     }
     gate_depth = 1;
     *qi = q;
@@ -64,22 +67,21 @@ void virtio_blk_queue_exit(uint16_t qi)
 }
 
 /* Wait, after a kick, until queue qi's used index moves past last_used.
- * An event is only a wakeup: one left signalled by an earlier request whose
- * completion was seen by polling must not end this wait, so the ring is
- * checked after every wake. Returns 1 on completion, 0 on timeout. */
-int virtio_blk_event_wait_used(uint16_t qi, uint32_t timeout_ms)
+ * Returns 1 on completion, 0 once timeout_ms has passed without it. */
+int virtio_blk_wait_used(uint16_t qi, uint32_t timeout_ms)
 {
-    uint64_t now = uptime_ns(), deadline = now + timeout_ms * 1000000ULL;
+    uint64_t deadline = uptime_ns() + timeout_ms * 1000000ULL;
 
-    for (; now < deadline; now = uptime_ns()) {
+    for (;;) {
+        int late = uptime_ns() >= deadline;
+
         mb();
         if (blk_vqs[qi].used->idx != blk_vqs[qi].last_used)
             return 1;
-        if (!event_wait_timeout(&io_completions[qi], (uint32_t)((deadline - now + 999999u) / 1000000u)))
-            break;
+        if (late)
+            return 0;
+        yield();
     }
-    mb();
-    return blk_vqs[qi].used->idx != blk_vqs[qi].last_used;
 }
 
 /* 1 once the request is over for the device: stop() says so, or the used index
@@ -276,7 +278,7 @@ static int virtio_blk_do_io_held(uint16_t qi, uint32_t type, uint64_t sector, ui
                 }
             } else if (current_mode == VIRTIO_IO_MODE_HYBRID) {
                 if (!hybrid_spin_poll(&blk_vqs[qi], adaptive.spin_us)) {
-                    if (!virtio_blk_event_wait_used(qi, 5000)) {
+                    if (!virtio_blk_wait_used(qi, 5000)) {
                         klog(LOG_DEBUG, "virtio",
                                "I/O timeout (indirect hybrid)");
                         if (!(rflags & (1 << 9)))
@@ -286,7 +288,7 @@ static int virtio_blk_do_io_held(uint16_t qi, uint32_t type, uint64_t sector, ui
                     }
                 }
             } else {
-                if (!virtio_blk_event_wait_used(qi, 5000)) {
+                if (!virtio_blk_wait_used(qi, 5000)) {
                     klog(LOG_DEBUG, "virtio",
                            "I/O timeout (indirect, avail=%u, used=%u)",
                            (uint64_t)blk_vqs[qi].avail->idx,
@@ -439,7 +441,7 @@ static int virtio_blk_do_io_held(uint16_t qi, uint32_t type, uint64_t sector, ui
             /* Hybrid: brief rdtsc spin, then fallback to ISR */
             if (!hybrid_spin_poll(&blk_vqs[qi], adaptive.spin_us)) {
                 /* Spin didn't catch it -- fall back to ISR wait */
-                if (!virtio_blk_event_wait_used(qi, 5000)) {
+                if (!virtio_blk_wait_used(qi, 5000)) {
                     klog(LOG_DEBUG, "virtio",
                            "I/O timeout (hybrid, avail=%u, used=%u)",
                            (uint64_t)blk_vqs[qi].avail->idx,
@@ -451,8 +453,8 @@ static int virtio_blk_do_io_held(uint16_t qi, uint32_t type, uint64_t sector, ui
                 }
             }
         } else {
-            /* Pure interrupt: ISR calls event_set(), we block here */
-            if (!virtio_blk_event_wait_used(qi, 5000)) {
+            /* Pure interrupt: yield until the ring moves */
+            if (!virtio_blk_wait_used(qi, 5000)) {
                 klog(LOG_DEBUG, "virtio",
                        "I/O timeout (event, avail=%u, used=%u)",
                        (uint64_t)blk_vqs[qi].avail->idx,

@@ -120,7 +120,7 @@ static int zone_mgmt_cmd_held(uint16_t qi, uint32_t type, uint64_t zone_start_se
 
     /* Wait for completion */
     if (blk_use_events) {
-        if (!virtio_blk_event_wait_used(qi, 5000)) {
+        if (!virtio_blk_wait_used(qi, 5000)) {
             klog(LOG_DEBUG, "virtio", "Zone cmd timeout (type %u)", (uint64_t)type);
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");
@@ -291,7 +291,7 @@ static int virtio_blk_zone_report_held(uint16_t qi, uint64_t start_sector,
 
     /* Wait for completion */
     if (blk_use_events) {
-        if (!virtio_blk_event_wait_used(qi, 5000)) {
+        if (!virtio_blk_wait_used(qi, 5000)) {
             klog(LOG_DEBUG, "virtio", "Zone report timeout");
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");
@@ -516,7 +516,7 @@ static int virtio_blk_zone_append_held(uint16_t qi, uint64_t zone_start, const v
 
     /* Wait for completion */
     if (blk_use_events) {
-        if (!virtio_blk_event_wait_used(qi, 5000)) {
+        if (!virtio_blk_wait_used(qi, 5000)) {
             klog(LOG_DEBUG, "virtio", "Zone append timeout");
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");

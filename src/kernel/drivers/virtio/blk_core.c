@@ -28,11 +28,8 @@ void virtio_blk_queue_irq(uint8_t vector, void *ctx)
 
     /* No ring is read here: shutdown may be freeing it on another CPU. The
      * high-priority queue has a vector of its own. */
-    if (qi >= 0 && qi < (int)num_queues) {
+    if (qi >= 0 && qi < (int)num_queues)
         virtio_irq_flags[qi] = 1;
-        if (blk_use_events)
-            event_set(&io_completions[qi]);
-    }
 }
 
 /* Config change interrupt -- device resized, topology changed, etc.

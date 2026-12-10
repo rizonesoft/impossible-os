@@ -74,7 +74,7 @@ static int virtio_blk_do_flush_held(uint16_t qi)
         virtq_kick(&blk_vqs[qi]);
 
         if (blk_use_events) {
-            if (!virtio_blk_event_wait_used(qi, 5000)) {
+            if (!virtio_blk_wait_used(qi, 5000)) {
                 klog(LOG_DEBUG, "virtio", "Flush timeout (indirect)");
                 if (!(rflags & (1 << 9)))
                     __asm__ volatile ("cli");
@@ -158,7 +158,7 @@ static int virtio_blk_do_flush_held(uint16_t qi)
     /* Wait for completion -- event-driven or polling fallback */
     if (blk_use_events) {
         /* Flush may take longer -- 10s timeout */
-        if (!virtio_blk_event_wait_used(qi, 10000)) {
+        if (!virtio_blk_wait_used(qi, 10000)) {
             klog(LOG_DEBUG, "virtio", "Flush timeout (event)");
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");

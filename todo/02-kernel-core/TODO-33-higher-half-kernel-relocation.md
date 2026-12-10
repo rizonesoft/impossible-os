@@ -1781,6 +1781,7 @@ Section 5 (Bootloader / `boot_info` / Framebuffer High Handoff) stopped its revi
 
 - [x] The performance pass at `2d51c7231`: waits that run long or end early
   - Fixed: the disk gate and a disk request each wait to one deadline, and an undone protection change flushes three times, not four.
+  - The pass at `40f2672b5`: a wait could spin or halt instead of yielding, and end past its deadline. Fixed: both check, then yield; the event between them is gone.
   - Declined: an insertion moves the list after it. It is at most 128 KiB, in the caller's own process, at the limit of 8,192 reservations.
   - Declined: a protection change rewrites pages that have it already. 256 MiB is 65,536 pages, about a millisecond beside the flush that follows.
   - Declined: the level is read with interrupts off, three instructions more.

@@ -516,15 +516,6 @@ int virtio_blk_init(void)
 
     blk_initialized = 1;
 
-    /* Initialize per-queue I/O completion events */
-    {
-        int qi;
-        for (qi = 0; qi < (int)num_queues; qi++) {
-            event_init(&io_completions[qi], "virtio-blk-io",
-                       EVENT_AUTO_RESET, 0);
-        }
-    }
-
     /* Set up MSI-X interrupts */
     if (num_queues > 1) {
         /* Multi-queue: one MSI-X vector per queue + config */

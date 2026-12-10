@@ -88,7 +88,7 @@ static int virtio_blk_do_discard_held(uint16_t qi, uint64_t sector, uint32_t num
         virtq_kick(&blk_vqs[qi]);
 
         if (blk_use_events) {
-            if (!virtio_blk_event_wait_used(qi, 5000)) {
+            if (!virtio_blk_wait_used(qi, 5000)) {
                 klog(LOG_DEBUG, "virtio", "Discard timeout (indirect)");
                 if (!(rflags & (1 << 9)))
                     __asm__ volatile ("cli");
@@ -180,7 +180,7 @@ static int virtio_blk_do_discard_held(uint16_t qi, uint64_t sector, uint32_t num
 
     /* Wait for completion */
     if (blk_use_events) {
-        if (!virtio_blk_event_wait_used(qi, 5000)) {
+        if (!virtio_blk_wait_used(qi, 5000)) {
             klog(LOG_DEBUG, "virtio", "Discard timeout");
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");
@@ -371,7 +371,7 @@ static int virtio_blk_do_write_zeroes_held(uint16_t qi, uint64_t sector, uint32_
         virtq_kick(&blk_vqs[qi]);
 
         if (blk_use_events) {
-            if (!virtio_blk_event_wait_used(qi, 5000)) {
+            if (!virtio_blk_wait_used(qi, 5000)) {
                 klog(LOG_DEBUG, "virtio", "Write-zeroes timeout (indirect)");
                 if (!(rflags & (1 << 9)))
                     __asm__ volatile ("cli");
@@ -463,7 +463,7 @@ static int virtio_blk_do_write_zeroes_held(uint16_t qi, uint64_t sector, uint32_
 
     /* Wait for completion */
     if (blk_use_events) {
-        if (!virtio_blk_event_wait_used(qi, 5000)) {
+        if (!virtio_blk_wait_used(qi, 5000)) {
             klog(LOG_DEBUG, "virtio", "Write-zeroes timeout");
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");
@@ -662,7 +662,7 @@ static int virtio_blk_do_secure_erase_held(uint16_t qi, uint64_t sector, uint32_
 
     /* Wait for completion */
     if (blk_use_events) {
-        if (!virtio_blk_event_wait_used(qi, 10000)) {
+        if (!virtio_blk_wait_used(qi, 10000)) {
             klog(LOG_DEBUG, "virtio", "Secure erase timeout");
             if (!(rflags & (1 << 9)))
                 __asm__ volatile ("cli");
