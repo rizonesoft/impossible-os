@@ -2237,18 +2237,20 @@ done
 # and so is a long one. Waits scale with a rate that read high (the host paused).
 # A refused startup area starts nothing, so there is nothing to time.
 if [ -n "$AP_INJECT" ] && [ "$AP_ENV_TAKEN" != "1" ]; then
-    scale=100
+    scale=100; long=0   # long=1: the loader had no rate either, so a high one cannot be told
     if [ "$NO_TSC" = "1" ]; then
         mhz=$(sed -nE 's/.*smp: TSC rate measured against the tick: ([0-9]+) MHz.*/\1/p' "$STRIPPED_LOG" | head -1)
         real=$(sed -nE "s/.*test_no_tsc_rate: the loader's ([0-9]+) MHz dropped.*/\1/p" "$STRIPPED_LOG" | head -1)
-        if [ "${real:-0}" -gt 0 ] && [ "${mhz:-0}" -gt "$real" ]; then
+        if [ "${real:-0}" -eq 0 ]; then
+            long=1
+        elif [ "${mhz:-0}" -gt "$real" ]; then
             scale=$((100 * mhz / real))
         fi
     fi
     took=$(sed -nE 's/.*smp: response windows closed after ([0-9]+) ms, startup took ([0-9]+) ms, by the tick.*/\1 \2/p' "$STRIPPED_LOG" 2>/dev/null | head -1)
     took_all=${took#* }; took=${took% *}
     took_min=0; [ "$AP_INJECTED" = "1" ] && took_min=$((150 * scale / 100 - 10))
-    took_max=$((200 * scale / 100))
+    took_max=$((200 * scale / 100)); [ "$long" = "1" ] && took_max=100000
     if [ -z "$took" ] || [ "$took" -gt "$took_max" ] || [ "$took" -lt "$took_min" ] \
        || [ "$took_all" -gt $((took_max + 40 * scale / 100)) ]; then
         echo -e "  ${RED}MISSING:${NC} response windows in ${took_min} to ${took_max} ms and startup in 40 more (got '${took}' and '${took_all}')"

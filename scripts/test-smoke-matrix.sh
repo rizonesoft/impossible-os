@@ -434,7 +434,7 @@ done
 for leg in "kvm-512M|SMOKE_ENGINE=kvm SMOKE_MEM=512M" "tcg-512M|SMOKE_ENGINE=tcg SMOKE_MEM=512M" \
            "tcg-96M|SMOKE_ENGINE=tcg SMOKE_MEM=96M SMOKE_CRASH_NVRAM=0x2500000 SMOKE_CRASH_NVRAM_EXPECT=kept" \
            "wrong|SMOKE_HHDM_WRONG=1" "place-retry|SMOKE_PLACE_RETRY=1" \
-           "envelope-taken|SMOKE_AP_ENVELOPE_TAKEN=1" "abandon-ap|SMOKE_ABANDON_AP=1" \
+           "envelope-taken|SMOKE_AP_ENVELOPE_TAKEN=1 SMOKE_NO_TSC_RATE=1" "abandon-ap|SMOKE_ABANDON_AP=1" \
            "late-ap|SMOKE_LATE_AP=1" \
            "kvm-no-rate|SMOKE_ENGINE=kvm SMOKE_NO_TSC_RATE=1 SMOKE_SMP=4" \
            "tcg-no-rate|SMOKE_ENGINE=tcg SMOKE_NO_TSC_RATE=1 SMOKE_SMP=2" \

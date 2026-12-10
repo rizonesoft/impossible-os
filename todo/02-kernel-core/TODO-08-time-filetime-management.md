@@ -707,6 +707,13 @@ The boot wall clock is seeded only from the CMOS RTC (firmware GetTime is off th
   - P3, reconciliation pass at `dabdd2688`, `src/kernel/smp/smp.c:896-908`
   - Answered: rejected: it needs a second processor that fails to start in the same test boot, and the leg's count of processors online fails that boot.
 
+- [x] A genuinely missing loader rate makes the smoke ceiling reject an accepted pause
+  - P2, reconciliation pass at `ffb23e714`, `scripts/test-smoke.sh:2240-2246`
+  - Answered: with no loader rate to compare, the smoke test enforces only the shortest time.
+- [x] The smoke matrix misses the combination that exposed the BSP-only regression
+  - P3, reconciliation pass at `ffb23e714`, `scripts/test-smoke-matrix.sh:437-441`
+  - Answered: the matrix's refused-startup-area leg now drops the rate too.
+
 ## 23. Accurate Timer Calibration
 
 > **Spawned-by:** root

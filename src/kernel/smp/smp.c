@@ -912,7 +912,7 @@ static void smp_run_injected_ap(struct ap_rec *recs, uint32_t ap_count)
      * the stack and TSS it keeps and find itself refused; its stage, reported
      * by the summary, is its own evidence. */
     ap = s_inject_abandon_ap;
-    if (ap != 0 && ap <= ap_count) {
+    if (ap != 0 && ap <= ap_count && __atomic_load_n(&recs[ap].state, __ATOMIC_ACQUIRE) == AP_REC_TAKEN) {
         __atomic_store_n((uint32_t *)(s_ap_env + (AP_HOLD_BASE - AP_TRAMPOLINE_ADDR)), 0u,
                          __ATOMIC_RELEASE);
         for (ms = 0; ms < 200 && __atomic_load_n(&s_ap_stage[ap], __ATOMIC_ACQUIRE)
@@ -1231,7 +1231,7 @@ void smp_init(void)
     ipi_deadline = mono_tsc_raw() + smp_ticks(smp_minimum_us(AP_IPI_PASS_US));
     for (i = 1; i <= ap_count && ipi_rc == 0; i++)
         ipi_rc = lapic_send_init((uint8_t)cpu_data[i].lapic_id, ipi_deadline);
-    if (ap_count)
+    if (ap_count && ipi_rc == 0)
         smp_delay_us(smp_minimum_us(10000));
 
     /* ---- Pass 3: start every AP, then resolve each as it answers ----
@@ -1300,11 +1300,11 @@ void smp_init(void)
                 delay_ms(1);
             }
         }
-        window_ticks = system_get_ticks() - window_ticks;
         /* Both windows closed: whatever has not answered is abandoned. */
         for (i = 1; i <= ap_count; i++)
             if (pending & (1u << i))
                 smp_resolve_ap(recs, i, &revoked);
+        window_ticks = system_get_ticks() - window_ticks;
         init_ticks = system_get_ticks() - init_ticks;
         /* Every slot has its verdict. The revoke proves no consumer remains for
          * a revoked slot's stack and TSS: the AP can only park before its first
