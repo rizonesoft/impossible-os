@@ -66,7 +66,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 💎  |   5   | `boot_info` / framebuffer handoff + identity teardown                                                              | §3, §23, D01 T01 §8 |  [x]   |
 | 💎  |   6   | Per-process PML4: kernel high shared, user low private                                                             | §3, D01 T10 §8      |  [x]   |
 | 💎  |  26   | A section grows while another thread maps it                                                                       | D03 T06 §15         |  [ ]   |
-| 💎  |  25   | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private -- 3 left when its review chain stopped   | §6                  |  [ ]   |
+| 💎  |  25   | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private -- 3 left when its review chain stopped   | §6                  |  [x]   |
 | 💎  |   7   | Retire `0x800000` USER_BASE ceiling + BSS guard                                                                    | §6                  |  [ ]   |
 | ⭐  |   8   | 5-level paging (LA57) support -- exceeds Win11                                                                     | §1, §3              |  [/]   |
 | 💎  |  20   | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump -- 1 left when its review chain stopped                  | §3, T12 §6          |  [ ]   |
@@ -2432,7 +2432,7 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
   - P2, completion pass at `e43f5746f`, `src/kernel/test/test_vmm.c:801-807`
   - Recommendation: Retain the fixture and its teardown state across timeout. After the callback exits, finish teardown once from test context. Exercise a callback held across the deadline and observe the eventual frame returns.
 - [x] [plan-delivery] The lifecycle test still judges a guard after releasing its frames
-  - Fixed: it counts the frames that went back; the failed-shootdown test checks the restored page while it still owns it.
+  - Fixed: it takes the release's own answer, and the deferred-release test counts the frames; the failed-shootdown test checks the restored page while it still owns it.
   - P2, completion pass at `e43f5746f`, `src/kernel/test/test_vmm.c:960-963`
   - Recommendation: Observe the restored writable leaf and retired label while the fixture still owns the run. Once the frames reach the PMM, judge release using the frame-return witness.
 - [x] [plan-delivery] The first failed-install regression omits two promised checks
@@ -2456,6 +2456,14 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
   - Fixed: the test ends there when its first failure was not used.
   - P3, reconciliation pass at `6084b61f5`, `src/kernel/test/test_vmm.c:900-915`
   - Recommendation: Save the result of tlb_test_fail_none(). If the first install returns UNAVAILABLE with an unused injection, release the owned run and return before arming the second install.
+
+- [x] Section 25 still credits the lifecycle test with counting returned frames
+  - Fixed.
+  - P3, reconciliation pass at `9172a2d08`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2435`
+  - Recommendation: Update line 2435 to attribute the release result to the lifecycle test and the frame count to the deferred-release test. Keep the existing tests.
+
+> **Verified:** 2026-12-11 | commit `9172a2d08` | every item [x] | build OK | smoke PASS (TCG and KVM boot matrix, 50/50 legs, 657 s); suite 41462 kernel + 17 user-mode PASS
+> **Quality reviewed:** 2026-12-11 | Astra: rounds to `1fd1e7c6b`, where the spiral stop filed the rest in [§27](#27-review-follow-up-2-per-process-pml4-kernel-high-shared-user-low-private); performance P3 at `9172a2d08`; reconciliation P3 at `9172a2d08`, after which only the roadmap changed | every P1 and P2 fixed, declined with its reason in the items above, or filed in §27 | limits: not run on WHPX or bare metal
 
 ---
 
