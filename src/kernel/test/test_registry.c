@@ -102,24 +102,42 @@ static void build_oa(OBJECT_ATTRIBUTES *oa, UNICODE_STRING *us, const char *path
     oa->SecurityQualityOfService = (void *)0;
 }
 
+static NTSTATUS create_key(HANDLE *out, OBJECT_ATTRIBUTES *oa)
+{
+    uint64_t words[SSDT_ARGC_MAX] = { (uint64_t)(uintptr_t)out, KEY_ALL_ACCESS, (uint64_t)(uintptr_t)oa };
+
+    return ssdt_dispatch_words(SSDT_NtCreateKey, words);
+}
+
 /* Test: NtCreateKey creates a key under \Registry\Machine\Software */
 static void test_nt_create_key(void)
 {
     OBJECT_ATTRIBUTES oa;
     UNICODE_STRING us;
     HANDLE key_handle = INVALID_HANDLE_VALUE;
+    HANDLE again = INVALID_HANDLE_VALUE;
+    uint32_t disp = 0;
+    uint64_t words[SSDT_ARGC_MAX] = {0};
     NTSTATUS status;
 
     build_oa(&oa, &us, "\\Registry\\Machine\\Software\\NtTest");
 
-    status = ssdt_dispatch(SSDT_NtCreateKey,
-                           (uint64_t)(uintptr_t)&key_handle,
-                           (uint64_t)KEY_ALL_ACCESS,
-                           (uint64_t)(uintptr_t)&oa,
-                           0, 0, 0);
-
+    words[0] = (uint64_t)(uintptr_t)&key_handle;
+    words[1] = KEY_ALL_ACCESS;
+    words[2] = (uint64_t)(uintptr_t)&oa;
+    words[6] = (uint64_t)(uintptr_t)&disp;
+    status = ssdt_dispatch_words(SSDT_NtCreateKey, words);
     TEST_ASSERT(NT_SUCCESS(status), "NtCreateKey returns STATUS_SUCCESS");
     TEST_ASSERT(key_handle != INVALID_HANDLE_VALUE, "NtCreateKey returns valid handle");
+
+    TEST_ASSERT_EQ(disp, REG_CREATED_NEW_KEY, "the seventh argument says the key is new");
+
+    words[0] = (uint64_t)(uintptr_t)&again;
+    status = ssdt_dispatch_words(SSDT_NtCreateKey, words);
+    TEST_ASSERT(NT_SUCCESS(status), "NtCreateKey opens a key that is there");
+    TEST_ASSERT_EQ(disp, REG_OPENED_EXISTING_KEY, "and says so");
+    if (again != INVALID_HANDLE_VALUE)
+        ssdt_dispatch(SSDT_NtClose, (uint64_t)(uintptr_t)again, 0, 0, 0, 0, 0);
 
     /* Clean up: delete the key via NtDeleteKey */
     if (key_handle != INVALID_HANDLE_VALUE) {
@@ -184,11 +202,7 @@ static void test_nt_set_query_value(void)
 
     /* Create a test key */
     build_oa(&oa, &us, "\\Registry\\Machine\\Software\\NtValueTest");
-    status = ssdt_dispatch(SSDT_NtCreateKey,
-                           (uint64_t)(uintptr_t)&key_handle,
-                           (uint64_t)KEY_ALL_ACCESS,
-                           (uint64_t)(uintptr_t)&oa,
-                           0, 0, 0);
+    status = create_key(&key_handle, &oa);
     TEST_ASSERT(NT_SUCCESS(status), "NtCreateKey for value test");
     if (!NT_SUCCESS(status)) return;
 
@@ -253,25 +267,16 @@ static void test_nt_enumerate_key(void)
 
     /* Create parent key */
     build_oa(&oa, &us, "\\Registry\\Machine\\Software\\NtEnumTest");
-    status = ssdt_dispatch(SSDT_NtCreateKey,
-                           (uint64_t)(uintptr_t)&parent_handle,
-                           (uint64_t)KEY_ALL_ACCESS,
-                           (uint64_t)(uintptr_t)&oa, 0, 0, 0);
+    status = create_key(&parent_handle, &oa);
     TEST_ASSERT(NT_SUCCESS(status), "NtCreateKey parent for enum test");
     if (!NT_SUCCESS(status)) return;
 
     /* Create two child keys */
     build_oa(&oa, &us, "\\Registry\\Machine\\Software\\NtEnumTest\\ChildA");
-    ssdt_dispatch(SSDT_NtCreateKey,
-                  (uint64_t)(uintptr_t)&child1,
-                  (uint64_t)KEY_ALL_ACCESS,
-                  (uint64_t)(uintptr_t)&oa, 0, 0, 0);
+    create_key(&child1, &oa);
 
     build_oa(&oa, &us, "\\Registry\\Machine\\Software\\NtEnumTest\\ChildB");
-    ssdt_dispatch(SSDT_NtCreateKey,
-                  (uint64_t)(uintptr_t)&child2,
-                  (uint64_t)KEY_ALL_ACCESS,
-                  (uint64_t)(uintptr_t)&oa, 0, 0, 0);
+    create_key(&child2, &oa);
 
     /* Enumerate index 0 */
     status = ssdt_dispatch(SSDT_NtEnumerateKey,
@@ -395,10 +400,7 @@ static void test_nt_flush_key(void)
 
     /* Create a test key with a value so there's something dirty */
     build_oa(&oa, &us, "\\Registry\\Machine\\Software\\NtFlushTest");
-    status = ssdt_dispatch(SSDT_NtCreateKey,
-                           (uint64_t)(uintptr_t)&key_handle,
-                           (uint64_t)KEY_ALL_ACCESS,
-                           (uint64_t)(uintptr_t)&oa, 0, 0, 0);
+    status = create_key(&key_handle, &oa);
     TEST_ASSERT(NT_SUCCESS(status), "NtCreateKey for flush test");
     if (!NT_SUCCESS(status)) return;
 
@@ -430,10 +432,7 @@ static void test_nt_rename_key(void)
 
     /* Create key with original name */
     build_oa(&oa, &us, "\\Registry\\Machine\\Software\\NtRenameTest");
-    status = ssdt_dispatch(SSDT_NtCreateKey,
-                           (uint64_t)(uintptr_t)&key_handle,
-                           (uint64_t)KEY_ALL_ACCESS,
-                           (uint64_t)(uintptr_t)&oa, 0, 0, 0);
+    status = create_key(&key_handle, &oa);
     TEST_ASSERT(NT_SUCCESS(status), "NtCreateKey for rename test");
     if (!NT_SUCCESS(status)) return;
 
@@ -968,14 +967,12 @@ static void test_nt_rename_key_collision(void)
     const char *new_name = "NtRenColB";
 
     build_oa(&oa, &us, "\\Registry\\Machine\\Software\\NtRenColA");
-    status = ssdt_dispatch(SSDT_NtCreateKey, (uint64_t)(uintptr_t)&ha,
-                           (uint64_t)KEY_ALL_ACCESS, (uint64_t)(uintptr_t)&oa, 0, 0, 0);
+    status = create_key(&ha, &oa);
     TEST_ASSERT(NT_SUCCESS(status), "NtCreateKey A");
     if (!NT_SUCCESS(status)) return;
 
     build_oa(&oa, &us, "\\Registry\\Machine\\Software\\NtRenColB");
-    status = ssdt_dispatch(SSDT_NtCreateKey, (uint64_t)(uintptr_t)&hb,
-                           (uint64_t)KEY_ALL_ACCESS, (uint64_t)(uintptr_t)&oa, 0, 0, 0);
+    status = create_key(&hb, &oa);
     TEST_ASSERT(NT_SUCCESS(status), "NtCreateKey B");
 
     /* Rename A -> "NtRenColB": a different sibling already holds that name. */

@@ -58,7 +58,7 @@
  * disagreement. A kernel-side renumber that slipped through review
  * but skipped this generator surfaces at process start, not at the
  * first syscall with corrupted semantics. */
-#define IMPOSSIBLE_OS_ABI_HASH   0x3F40F0837B66A942ULL
+#define IMPOSSIBLE_OS_ABI_HASH   0x5AA4790C03E61CE3ULL
 
 /* ---- Native service argument counts (ARGC_SSDT_*), read from the handlers ---------- */
 #define ARGC_SSDT_NtAddAtom                          3
@@ -86,7 +86,7 @@
 #define ARGC_SSDT_NtCreateIoCompletion               4
 #define ARGC_SSDT_NtCreateJobObject                  3
 #define ARGC_SSDT_NtCreateJobSet                     3
-#define ARGC_SSDT_NtCreateKey                        6
+#define ARGC_SSDT_NtCreateKey                        7
 #define ARGC_SSDT_NtCreateMutant                     4
 #define ARGC_SSDT_NtCreateNamedPipeFile              1
 #define ARGC_SSDT_NtCreateProcess                    5
@@ -375,6 +375,8 @@
 #define SSDT_NtYieldExecution            0x0044
 #define SSDT_NtAllocateVirtualMemory     0x0050
 #define SSDT_NtProtectVirtualMemory      0x0052
+#define SSDT_NtReadVirtualMemory         0x0057
+#define SSDT_NtWriteVirtualMemory        0x0058
 #define SSDT_NtCreateTimer               0x007E
 #define SSDT_NtSetTimer                  0x0080
 #define SSDT_NtQueryTimer                0x0082

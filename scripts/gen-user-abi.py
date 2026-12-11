@@ -2101,8 +2101,10 @@ SSDT_USER_ALLOWLIST = frozenset({
     'SSDT_NtSetEnvironmentVariable',
     'SSDT_NtCreateTimer',                # test_fastpath_fuzz: arguments on the stack
     'SSDT_NtQueryTimer',
+    'SSDT_NtReadVirtualMemory',
     'SSDT_NtSetTimer',
     'SSDT_NtRemoveIoCompletion',
+    'SSDT_NtWriteVirtualMemory',
     'SSDT_NtAllocateVirtualMemory',
     'SSDT_NtProtectVirtualMemory',
     'SSDT_NtQueryInformationProcess',

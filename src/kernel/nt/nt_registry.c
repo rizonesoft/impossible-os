@@ -183,13 +183,11 @@ static NTSTATUS reg_win32_to_nt(long err)
 /* a4 = uint32_t TitleIndex                                                */
 /* a5 = UNICODE_STRING* Class (ignored)                                    */
 /* a6 = uint32_t CreateOptions                                             */
-/*                                                                          */
-/* Note: The real NT NtCreateKey has 7 parameters (Disposition is the 7th,  */
-/* an output). This one does not report it yet.                             */
+/* a7 = uint32_t* Disposition (out, optional): created, or opened          */
 /* ======================================================================== */
 
-static NTSTATUS NtCreateKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtCreateKey_handler(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
+                                    uint64_t a5, uint64_t a6, uint64_t a7)
 {
     HANDLE *out = (HANDLE *)a1;
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a3;
@@ -199,6 +197,7 @@ static NTSTATUS NtCreateKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     const char *subpath;
     HKEY root, result_key;
     uint32_t disp = 0;
+    NTSTATUS st;
     long rc;
 
     (void)a4; (void)a5;
@@ -209,6 +208,10 @@ static NTSTATUS NtCreateKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     nt_path = reg_oa_path(oa);
     if (!nt_path)
         return STATUS_INVALID_PARAMETER;
+
+    st = a7 ? ProbeForWriteIfUser((void *)a7, sizeof(disp), sizeof(disp)) : STATUS_SUCCESS;
+    if (!NT_SUCCESS(st))
+        return st;
 
     root = nt_reg_resolve_path(nt_path, &subpath);
     if (!root)
@@ -226,7 +229,7 @@ static NTSTATUS NtCreateKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
      * The caller uses this handle in subsequent NtXxx registry calls. */
     *out = (HANDLE)(uintptr_t)result_key;
 
-    return STATUS_SUCCESS;
+    return nt_put_u32((uint32_t *)a7, disp);
 }
 
 /* ======================================================================== */

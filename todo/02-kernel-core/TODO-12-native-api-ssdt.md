@@ -712,8 +712,8 @@ Extended file operations: metadata queries, attribute modification, device I/O c
 - [x] `NtEnumerateKey(KeyHandle, Index, KeyInformationClass, KeyInformation, Length, ResultLength)` → SSDT 0x0099
 - [x] `NtEnumerateValueKey(KeyHandle, Index, KeyValueInformationClass, KeyValueInformation, Length, ResultLength)` → SSDT 0x009A
 - [x] `NtQueryKey(KeyHandle, KeyInformationClass, KeyInformation, Length, ResultLength)` → SSDT 0x009B
-- [/] Registry syscalls with 5+ args (NtSetValueKey, NtQueryValueKey, NtEnumerate*, NtQueryKey, NtCreateKey Disposition) drop a5/a6 on real ring-3 calls until the entry paths load user-stack args.
-  - §34 delivers the fifth and sixth since 2026-12-11. Left: the Disposition output of NtCreateKey, its seventh.
+- [x] Registry syscalls with 5+ args (NtSetValueKey, NtQueryValueKey, NtEnumerate*, NtQueryKey, NtCreateKey Disposition) drop a5/a6 on real ring-3 calls until the entry paths load user-stack args.
+  - §34 delivers them all since 2026-12-11, the Disposition output of NtCreateKey included.
 - [ ] `NtEnumerateKey(KeyFullInformation)` opens a transient child HKEY per entry (128-slot pool, fails under handle pressure). Add a `RegQueryInfoKeyDirect(reg_key_t*)` metadata helper to fill KEY_FULL_INFORMATION without a handle.
 - [x] Commit: `"kernel: nt -- core registry syscalls wired to SSDT (create/open/query/set/delete/enumerate)"` (6d6535d5)
 
@@ -1551,6 +1551,15 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - Moved: section 35 holds it.
   - P2, plan pass at `5d42a3c77`, `src/kernel/nt/nt_timer.c:386-388`
   - Recommendation: Report the unsupported wake request to the caller. If the ordinary timer is still armed, return the native resume-ignored status and test both that status and the resulting timer state.
+
+- [x] Virtual-memory transfers validate the byte-count output after copying
+  - Fixed: the place for the count is probed before the copy; a ring-3 test sees nothing copied.
+  - P2, plan pass at `13ff42061`, `src/kernel/nt/nt_memory.c:364-371`
+  - Recommendation: Probe a non-null done_ptr for sizeof(done) before nt_vm_copy, and retain the fault-safe final write. For both services, verify that an initially unwritable count output leaves a sentinel destination unchanged.
+- [x] NtCreateKey publishes a six-argument ABI for a seven-argument service
+  - Fixed: it takes seven and reports whether the key is new.
+  - P2, plan pass at `13ff42061`, `src/kernel/nt/nt_registry.c:187-192`
+  - Recommendation: Add the seventh parameter, probe the optional disposition output before creating the key, and return disp with a guarded 32-bit write. Regenerate the ABI contract and verify that creating then reopening the same key reports distinct dispositions through ring 3.
 
 ---
 

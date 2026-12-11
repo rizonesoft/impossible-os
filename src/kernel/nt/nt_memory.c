@@ -361,7 +361,9 @@ static NTSTATUS nt_vm_copy_call(uint64_t a1, uint64_t mem, uint64_t buf, uint64_
 
     if (!buf || size == 0)
         return STATUS_INVALID_PARAMETER;
-    st = nt_vm_root(a1, &root);
+    st = done_ptr ? nt_vm_probe(done_ptr, sizeof(done)) : STATUS_SUCCESS;
+    if (NT_SUCCESS(st))
+        st = nt_vm_root(a1, &root);
     if (!NT_SUCCESS(st))
         return st;
     st = nt_vm_copy(mem, buf, size, write, &done);

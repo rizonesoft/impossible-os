@@ -64,6 +64,7 @@ static uint64_t prng_next(void)
  * and answers through the last one, so the answer shows the call reached it. */
 static void test_stack_arguments(void)
 {
+    static volatile unsigned int from = 1, to = 2;
     unsigned long long timer = 0, base = 0, size = 2 * TEST_PAGE, start;
     unsigned long long set[4], info[2] = {0, 0}, rsp;
     long until;
@@ -105,6 +106,14 @@ static void test_stack_arguments(void)
         UTEST_ASSERT(st == STATUS_SUCCESS, "a page that holds OldProtect is made read-only");
         UTEST_ASSERT(*(volatile unsigned int *)base == TEST_PAGE_READWRITE,
                      "and OldProtect says what it was");
+
+        /* A count that cannot be written refuses a copy before it is made. */
+        st = nt_syscall(SSDT_NtReadVirtualMemory, TEST_CURRENT_PROCESS, NT_ARG(&from), NT_ARG(&to),
+                        sizeof(to), base);
+        UTEST_ASSERT(st == STATUS_ACCESS_VIOLATION && to == 2, "a read whose count has no place copies nothing");
+        st = nt_syscall(SSDT_NtWriteVirtualMemory, TEST_CURRENT_PROCESS, NT_ARG(&to), NT_ARG(&from),
+                        sizeof(to), base);
+        UTEST_ASSERT(st == STATUS_ACCESS_VIOLATION && to == 2, "nor does a write");
 
         start = base + TEST_PAGE;
         size = TEST_PAGE;
