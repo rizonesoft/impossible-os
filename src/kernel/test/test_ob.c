@@ -1743,17 +1743,21 @@ static void test_section_handle_rights(void)
 
 static HANDLE s_extend_handle;
 static uint32_t s_extend_mapped;
+static int s_extend_copied;
 
-/* Map the section being extended, write to it and unmap it. */
-static void section_write_hook(SECTION_OBJECT *so)
+/* Map the section being extended, write to it and unmap it, at one of the two
+ * stages. */
+static void section_write_hook(SECTION_OBJECT *so, int copied)
 {
     void *base = (void *)0;
 
+    if (copied != s_extend_copied)
+        return;
     if (!NT_SUCCESS(ssdt_dispatch(SSDT_NtMapViewOfSection, (uint64_t)s_extend_handle, (uint64_t)CURRENT_PROCESS,
                                   (uint64_t)(uintptr_t)&base, 0, 0, 0)))
         return;
-    s_extend_mapped = 1;
-    *(uint32_t *)mm_phys_to_hhdm(so->phys_base) = 0x5EC71011u;
+    s_extend_mapped++;
+    *(uint32_t *)mm_phys_to_hhdm(so->phys_base) += 1;
     ssdt_dispatch(SSDT_NtUnmapViewOfSection, (uint64_t)CURRENT_PROCESS, (uint64_t)(uintptr_t)base, 0, 0, 0, 0);
 }
 
@@ -1823,16 +1827,18 @@ static void test_section_service_rights(void)
 
         s_extend_handle = h;
         s_extend_mapped = 0;
+        s_extend_copied = 1;
         ob_section_extend_hook = section_write_hook;
         TEST_ASSERT_EQ((uint32_t)ObExtendSectionObject(so, 1u << 16), (uint32_t)STATUS_SECTION_NOT_EXTENDED,
                        "not extended over a view's write");
-        ob_section_extend_hook = NULL;
-        TEST_ASSERT_EQ(s_extend_mapped, 1, "the view was mapped");
+        s_extend_copied = 0;
         pmm_alloc_fail_countdown_set(1);
         TEST_ASSERT_EQ((uint32_t)ObExtendSectionObject(so, 1u << 16), (uint32_t)STATUS_NO_MEMORY, "no memory to grow");
         pmm_alloc_fail_countdown_clear();
         TEST_ASSERT_EQ((uint32_t)ObExtendSectionObject(so, 1u << 16), (uint32_t)STATUS_SUCCESS, "it can still grow");
-        TEST_ASSERT_EQ(*(uint32_t *)mm_phys_to_hhdm(so->phys_base), 0x5EC71011u, "and has what the view wrote");
+        ob_section_extend_hook = NULL;
+        TEST_ASSERT_EQ(s_extend_mapped, 3, "every view was mapped");
+        TEST_ASSERT_EQ(*(uint32_t *)mm_phys_to_hhdm(so->phys_base), 3, "and its write is there");
     }
     NtClose(ht, h);
     test_ob_cleanup_named("TestServiceRights", ObpSectionType);

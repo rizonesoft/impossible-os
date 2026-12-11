@@ -673,7 +673,7 @@ void ObRundownSectionViews(uint32_t pid)
 /* --- ObExtendSectionObject ----------------------------------------------- */
 
 #ifdef KERNEL_TESTS
-void (*ob_section_extend_hook)(SECTION_OBJECT *so);
+void (*ob_section_extend_hook)(SECTION_OBJECT *so, int copied);
 #endif
 
 NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes)
@@ -719,22 +719,32 @@ NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes)
     }
 
     copy_sz = so->size;
-    views_made = so->views_made;
     old_phys = so->phys_base;
     old_page_count = so->page_count;
 
     spin_unlock_irqrestore(&so->lk, irqf);
 
+#ifdef KERNEL_TESTS
+    if (ob_section_extend_hook)
+        ob_section_extend_hook(so, 0);
+#endif
     new_phys = pmm_alloc_contiguous((uint64_t)new_page_count);
     if (!new_phys)
         return STATUS_NO_MEMORY;
 
     memset((void *)mm_phys_to_hhdm(new_phys), 0, (size_t)new_page_count * PMM_FRAME_SIZE);
 
+    /* What a view that is gone by now wrote, the copy has. */
+    spin_lock_irqsave(&so->lk, &irqf);
+    views_made = so->views_made;
+    if (so->size != copy_sz || so->phys_base != old_phys || so->map_count > 0)
+        goto refuse;
+    spin_unlock_irqrestore(&so->lk, irqf);
+
     memcpy((void *)mm_phys_to_hhdm(new_phys), (void *)mm_phys_to_hhdm(old_phys), (size_t)copy_sz);
 #ifdef KERNEL_TESTS
     if (ob_section_extend_hook)
-        ob_section_extend_hook(so);
+        ob_section_extend_hook(so, 1);
 #endif
 
     /* A view mapped meanwhile can have written what the copy does not have,
@@ -742,14 +752,9 @@ NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes)
      * the copy is not used. */
     spin_lock_irqsave(&so->lk, &irqf);
     if (so->size != copy_sz || so->phys_base != old_phys || so->map_count > 0 ||
-        so->views_made != views_made) {
-        uint32_t i;
+        so->views_made != views_made)
+        goto refuse;
 
-        spin_unlock_irqrestore(&so->lk, irqf);
-        for (i = 0; i < new_page_count; i++)
-            pmm_free_frame(new_phys + (uintptr_t)i * PMM_FRAME_SIZE);
-        return STATUS_SECTION_NOT_EXTENDED;
-    }
     so->phys_base = new_phys;
     so->size = (uint32_t)new_max_bytes;
     so->page_count = new_page_count;
@@ -763,6 +768,12 @@ NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes)
     }
 
     return STATUS_SUCCESS;
+
+refuse:
+    spin_unlock_irqrestore(&so->lk, irqf);
+    for (uint32_t i = 0; i < new_page_count; i++)
+        pmm_free_frame(new_phys + (uintptr_t)i * PMM_FRAME_SIZE);
+    return STATUS_SECTION_NOT_EXTENDED;
 }
 
 /* --- ObQuerySectionObject ------------------------------------------------ */

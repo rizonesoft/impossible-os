@@ -929,6 +929,14 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - fixed: only the copy keeps a view out.
   - P2, performance pass at `92fef3f14`, `src/kernel/ob/ob_section.c:717-725`
 
+- [x] A view gone before the copy starts makes an extension fail
+  - fixed: the views are counted from the start of the copy; the test maps at both stages.
+  - P2 and its P3, performance pass at `1eed971c7`, `src/kernel/ob/ob_section.c:721-734`
+
+- [x] Creating a section of a file looks at the file handle twice
+  - rejected: one array lookup in a call that reads the whole file.
+  - P3, performance pass at `1eed971c7`, `src/kernel/nt/nt_section.c:117-126`
+
 - [x] The security ownership cross-reference contradicts both owner records
   - Fixed.
   - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:754-755`

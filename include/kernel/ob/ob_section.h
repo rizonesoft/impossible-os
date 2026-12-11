@@ -70,8 +70,9 @@ typedef struct section_object {
 void ob_section_type_init(void);
 
 #ifdef KERNEL_TESTS
-/* Called by an extension that has copied the backing and not yet replaced it. */
-extern void (*ob_section_extend_hook)(SECTION_OBJECT *so);
+/* Called by an extension before it looks for memory, and again when it has
+ * copied the backing and not yet replaced it. */
+extern void (*ob_section_extend_hook)(SECTION_OBJECT *so, int copied);
 #endif
 
 HANDLE ObCreateSection(HANDLE_TABLE *ht, uint32_t size, uint32_t protect,
