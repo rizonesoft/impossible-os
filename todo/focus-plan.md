@@ -39,7 +39,7 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T33 §24` | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff     | none  |     7 |
 | [x]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                      | none  |    89 |
 | [x]  | `D02 T33 §25` | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private    | none  |    41 |
-| [ ]  | `D02 T33 §27` | Review follow-up 2: Per-Process PML4: Kernel High Shared, User Low Private  | none  |    12 |
+| [ ]  | `D02 T33 §27` | Review follow-up 2: Per-Process PML4: Kernel High Shared, User Low Private  | none  |    14 |
 | [ ]  | `D02 T33 §28` | Review follow-up 3: Per-Process PML4: Kernel High Shared, User Low Private  | none  |     1 |
 | [ ]  | `D02 T12 §34` | Per-service SSDT argument counts                                            | none  |     4 |
 | [ ]  | `D02 T12 §3`  | INT 0x2E Compatibility Path                                                 | none  |     7 |

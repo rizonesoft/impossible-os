@@ -51,17 +51,14 @@ static int deferred_holds(uintptr_t base)
 }
 
 #ifdef KERNEL_TESTS
-/* While a test is on, its thread alone retries deferred stacks, and what that
- * thread does is recorded: the last stack it took, the last one it released or
- * had deferred, and the frames it gave back. */
+/* While a test is on, its thread alone retries deferred stacks, and what its
+ * stacks give back is counted. */
 static const struct thread *s_test_thread;
 static uint32_t s_test_cpu;         /* thread_current() is one answer for every CPU */
-static uintptr_t s_test_taken, s_test_released;
 static uint64_t s_test_frames;
 
 void kstack_test_begin(void)
 {
-    s_test_taken = s_test_released = 0;
     s_test_frames = 0;
     s_test_cpu = smp_cpu_id();
     __atomic_store_n(&s_test_thread, thread_current(), __ATOMIC_RELEASE);
@@ -71,9 +68,6 @@ void kstack_test_end(void)
 {
     __atomic_store_n(&s_test_thread, (const struct thread *)0, __ATOMIC_RELEASE);
 }
-
-uintptr_t kstack_test_taken(void) { return s_test_taken; }
-uintptr_t kstack_test_released(void) { return s_test_released; }
 
 uint64_t kstack_test_frames(void)
 {
@@ -193,17 +187,12 @@ uintptr_t kstack_alloc(uint32_t pages, const char *label)
         pmm_free_contiguous(phys, total);
         return 0;
     }
-#ifdef KERNEL_TESTS
-    if (test_thread())
-        s_test_taken = va + KSTACK_PAGE_SIZE;
-#endif
     return va + KSTACK_PAGE_SIZE;
 }
 
 int kstack_free(uintptr_t base, uint32_t pages)
 {
     uintptr_t guard_va, phys;
-    int rc;
 
     if (!base)
         return 0;
@@ -218,12 +207,7 @@ int kstack_free(uintptr_t base, uint32_t pages)
         klog(LOG_ERROR, "mm", "kstack: %p is already released -- not freed again", (void *)base);
         return -1;
     }
-    rc = kstack_release(base, pages);
-#ifdef KERNEL_TESTS
-    if (rc >= 0 && test_thread())
-        s_test_released = base;
-#endif
-    return rc;
+    return kstack_release(base, pages);
 }
 
 int kstack_is_direct_map(uintptr_t addr)

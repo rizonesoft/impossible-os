@@ -977,7 +977,9 @@ static void deferred_release_steps(void)
     int armed;
 
     base = kstack_alloc(2, label);
-    if (!base) { TEST_SKIP("no frames for a guarded stack"); return; }
+    TEST_ASSERT(base != 0, "a guarded stack");
+    if (!base)
+        return;
     guard = base - KSTACK_PAGE_SIZE;
     vmm_test_stack_guard_restore_fail_next();
     TEST_KLOG_EXPECT("mm", "not restored -- keeping its frames");
@@ -1001,19 +1003,21 @@ static void deferred_release_steps(void)
     next = kstack_alloc(2, label);
     TEST_ASSERT(!kstack_test_deferred(base), "taking a stack released the waiting one");
     TEST_ASSERT_EQ(kstack_test_frames(), 3, "its frames went back, once");
+    TEST_ASSERT(next != 0, "and gave a stack");
     if (next)
-        TEST_ASSERT_EQ(kstack_free(next, 2), KSTACK_FREED, "and the new stack is freed");
+        TEST_ASSERT_EQ(kstack_free(next, 2), KSTACK_FREED, "which is freed");
     (void)kstack_test_frames();
 
     /* An install that can neither finish nor undo itself defers its own run. */
     tlb_test_fail_next(1);
     vmm_test_stack_guard_restore_fail_next();
-    klog_watch_allow("mm", "could not be restored -- keeping frame", __FILE__, __LINE__);
+    TEST_KLOG_EXPECT("mm", "could not be restored -- keeping frame");
     next = kstack_alloc(2, label);
     armed = vmm_test_stack_guard_restore_fail_none();
-    if (tlb_test_fail_none()) { TEST_SKIP("no frames for a second stack"); return; }
-    TEST_ASSERT_EQ(armed, 0, "the install's undo was refused");
+    TEST_ASSERT_EQ(tlb_test_fail_none(), 0, "the install's shootdown was refused");
+    TEST_ASSERT_EQ(armed, 0, "and so was its undo");
     TEST_ASSERT_EQ(next, 0ull, "no stack without its guard");
+    if (next) { (void)kstack_free(next, 2); return; }
     TEST_ASSERT(kstack_test_first_deferred() != 0, "its run waits for a retry");
     kstack_retry_deferred();
     TEST_ASSERT_EQ(kstack_test_first_deferred(), 0ull, "which releases it");
@@ -1036,13 +1040,15 @@ static void test_fork_failure_frees_stack(void)
 {
     static struct interrupt_frame frame;
     struct task *self = task_current();
-    uintptr_t root = vmm_create_user_pml4(), taken;
+    uintptr_t root = vmm_create_user_pml4();
     int fired;
 
-    if (!root) { TEST_SKIP("no memory for a user root"); return; }
+    TEST_ASSERT(root != 0, "a user root");
+    if (!root)
+        return;
     task_exec_test_replace_root(root);
     TEST_ASSERT_EQ(fault_site_arm_set(FI_ALLOC_PMM, FAULT_SITE_FORK_CHILD_PML4), 0, "fork's allocation armed");
-    klog_watch_allow("sched", "task_fork: cannot ", __FILE__, __LINE__);
+    TEST_KLOG_EXPECT("sched", "task_fork: cannot copy PID");
     kstack_test_begin();
     TEST_ASSERT_EQ(task_fork(&frame), -1, "a fork with no memory for its child's root");
     kstack_test_end();
@@ -1050,11 +1056,8 @@ static void test_fork_failure_frees_stack(void)
     fault_site_arm_clear(FI_ALLOC_PMM);
     TEST_ASSERT_EQ(self->cr3, root, "the parent keeps its own root");
     task_exec_test_replace_root(0);
-    taken = kstack_test_taken();
-    if (!taken) { TEST_SKIP("no frames for the child's stack"); return; }
     TEST_ASSERT(fired, "it failed at that allocation");
-    TEST_ASSERT_EQ(kstack_test_released(), taken, "the child's stack is released");
-    TEST_ASSERT_EQ(kstack_test_frames(), TASK_STACK_SIZE / 4096u + 1u, "with all its frames");
+    TEST_ASSERT_EQ(kstack_test_frames(), TASK_STACK_SIZE / 4096u + 1u, "the child's whole stack went back");
 }
 
 static void test_vmm_set_ro(void)

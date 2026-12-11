@@ -43,13 +43,10 @@ void kstack_retry_deferred(void);
 #ifdef KERNEL_TESTS
 int kstack_test_deferred(uintptr_t base);      /* 1 while `base` waits for a retry */
 uintptr_t kstack_test_first_deferred(void);    /* the next to be tried, or 0 */
-/* Between these the calling thread alone retries deferred stacks, and is recorded:
- * the last stack it took, the last it released (freed or deferred), and the
- * frames that went back to the PMM since they were last asked for. */
+/* Between these the calling thread alone retries deferred stacks, and _frames()
+ * is how many of its stacks' frames went back since it was last asked. */
 void kstack_test_begin(void);
 void kstack_test_end(void);
-uintptr_t kstack_test_taken(void);
-uintptr_t kstack_test_released(void);
 uint64_t kstack_test_frames(void);
 #endif
 

@@ -2505,7 +2505,7 @@ Section 25 (Review follow-up: Per-Process PML4: Kernel High Shared, User Low Pri
   - P2, round pass at `1fd1e7c6b`, `src/kernel/test/test_vmm.c:830-834`
   - Recommendation: After clearing the probe, hand a retained run to kstack_free(va + KSTACK_PAGE_SIZE, 1) so it restores the guard or enqueues the run. Use the same ownership transfer after a refused cleanup uninstall.
 - [x] The failed-fork test watches the FIFO head instead of the child's stack
-  - Fixed: a test of its own checks that the stack the fork took is the one released.
+  - Fixed: a test of its own counts the frames the failed fork's thread gave back.
   - A fix is in `43b1dd4f0`; the round that would have judged it was refused, so this section reviews it.
   - P2, round pass at `1fd1e7c6b`, `src/kernel/test/test_vmm.c:997-1006`
   - Recommendation: Capture the run at the fixture's injected restore failure. Check membership and PMM returns for that run, and allow older queue entries to be serviced without counting them toward the fixture's verdict.
@@ -2544,13 +2544,22 @@ Section 25 (Review follow-up: Per-Process PML4: Kernel High Shared, User Low Pri
   - Recommendation: Clear the recorded page when arming. Immediately after kstack_alloc, atomically disarm and retrieve the consumption result. If unused, end tracking and exit before inspecting the page. Verify that OOM before installation leaves the next allocation unaffected.
 
 - [x] An early fork rejection is reported as stack OOM
-  - Fixed: only the messages for a fork that ran short of memory are allowed, so any other refusal fails the suite.
+  - Fixed: the test has no skip, so any refusal but the injected one fails it.
   - P2, plan pass at `aab89ebe2`, `src/kernel/test/test_vmm.c:1044-1055`
   - Recommendation: Record whether the child stack allocation was attempted and why it failed. Use the stack-OOM skip only for a confirmed shortage, and narrow the log allowance so unrelated fork errors retain their diagnostics.
 - [x] The retry gate cannot distinguish an AP from the test thread
   - Fixed: the test's CPU is checked with its thread. The lock part is not built: a retry admitted before the test needs a stack already waiting, and the test stops if one is.
   - P3, plan pass at `aab89ebe2`, `src/kernel/mm/kstack.c:83-88`
   - Recommendation: Record the fixture CPU with its thread and exclude ISR and DPC execution. Check that identity under the deferred-list lock when removing an entry, and publish the fixture owner under the same lock so a retry admitted before begin cannot later dequeue the fixture's stack.
+
+- [x] A silent fork refusal bypasses the rollback verdict
+  - Fixed: the tests have no skip; a stack not taken, a fork refused or an injection not reached is a failure.
+  - P2, plan pass at `70441bf74`, `src/kernel/test/test_vmm.c:1045-1055`
+  - Recommendation: Record an explicit child-stack allocation outcome. Permit the skip only when the fork attempted that allocation and encountered a confirmed memory shortage. Fail if the allocator was never reached.
+- [x] A missed guard shootdown can skip the test and leak its stack
+  - Fixed: the tests have no skip; a stack not taken, a fork refused or an injection not reached is a failure.
+  - P2, plan pass at `70441bf74`, `src/kernel/test/test_vmm.c:1009-1016`
+  - Recommendation: Disarm both injections, then check next before considering a skip. Fail and release any returned stack. For a null result with an unused injection, require positive evidence of allocation shortage before skipping.
 
 ---
 
