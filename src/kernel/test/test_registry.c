@@ -358,6 +358,12 @@ static void test_nt_query_key(void)
     status = ssdt_dispatch(SSDT_NtQueryKey, (uint64_t)(uintptr_t)key_handle, (uint64_t)KeyFullInformation,
                            0, (uint64_t)sizeof(buf), (uint64_t)(uintptr_t)&result_len, 0);
     TEST_ASSERT_EQ((uint32_t)status, (uint32_t)STATUS_ACCESS_VIOLATION, "NtQueryKey with no buffer fails");
+    /* No buffer and no room asks how long the record is. */
+    result_len = 0;
+    status = ssdt_dispatch(SSDT_NtQueryKey, (uint64_t)(uintptr_t)key_handle, (uint64_t)KeyFullInformation,
+                           0, 0, (uint64_t)(uintptr_t)&result_len, 0);
+    TEST_ASSERT_EQ((uint32_t)status, (uint32_t)STATUS_BUFFER_TOO_SMALL, "NtQueryKey with no room asks for room");
+    TEST_ASSERT(result_len >= sizeof(KEY_FULL_INFORMATION), "and says how long the record is");
 }
 
 /* Test: SSDT slots are registered (not stubs) */

@@ -35,8 +35,9 @@
 /* ---- Helpers ------------------------------------------------------------ */
 
 /* Look up a file handle -> FILE_OBJECT, validating type. */
-/* The file a handle names, and the rights that handle grants: one read of its
- * slot, so the rights are those of the file returned. */
+/* The file a handle names, and the rights that handle grants, from one lookup of
+ * its slot. The two fields are read one after the other, not as one snapshot:
+ * holding the slot while it is used is section 3 of 02-kernel-core/TODO-05. */
 static FILE_OBJECT *file_from_handle_entry(HANDLE h, HANDLE_TABLE_ENTRY *seen)
 {
     HANDLE_TABLE_ENTRY *entry = ObpLookupHandle(

@@ -1622,7 +1622,7 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - Recommendation: Intersect registrar candidates with `make print-kernel-c-srcs` for each flavor before preprocessing. Add a regression where the Makefile omits an entire registrar in one flavor and verify that ABI generation rejects the difference.
 
 - [x] [plan-delivery] File mutation checks rights on a second handle lookup
-  - Fixed: the rights come from the same read of the handle slot as the file; holding the slot while it is used is section 3 of 02-kernel-core/TODO-05
+  - Fixed: the rights come from the same lookup of the handle slot as the file, not a second one; holding the slot while it is used is section 3 of 02-kernel-core/TODO-05
   - P1, completion pass at `eb896cdd4`, `src/kernel/nt/nt_file.c:309-315`
   - Recommendation: Resolve the file, check its granted access, and acquire an object reference under the same handle-table synchronization. Hold the reference through the mutation. Cover close and slot reuse with a regression that verifies the original file retains its contents.
 - [x] [plan-delivery] Registry queries succeed without delivering the requested record
