@@ -3551,7 +3551,7 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
             for (mi = 0; mi < sizeof(mod); mi++) mp[mi] = 0;
 
             mod.base_address = USER_ELF_BASE;
-            mod.size_of_image = USER_ELF_END - USER_ELF_BASE;
+            mod.size_of_image = USER_IMAGE_END - USER_ELF_BASE;
             mod.entry_point = entry;
 
             /* Detect format from magic */

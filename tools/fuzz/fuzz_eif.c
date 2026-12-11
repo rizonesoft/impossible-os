@@ -38,7 +38,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
         memcpy(&s, data + h.segment_offset + (uint64_t)i * sizeof(s), sizeof(s));
         va = h.load_base + s.vaddr;
-        if (va < USER_ELF_BASE || s.mem_size > USER_IMAGE_END - va)
+        if (va < h.load_base || va < USER_ELF_BASE || va > USER_IMAGE_END || s.mem_size > USER_IMAGE_END - va)
             abort();
         if (s.file_size > 0 &&
             ((uint64_t)s.file_offset + s.file_size > size))

@@ -49,7 +49,7 @@ static int deferred_holds(uintptr_t base)
 }
 
 #ifdef KERNEL_TESTS
-static uintptr_t s_watch_base;      /* a stack whose returns to the PMM are counted */
+static uintptr_t s_watch_base;      /* a stack whose frames are counted as they go back to the PMM */
 static uint32_t s_watch_frees;
 
 void kstack_test_watch(uintptr_t base)
@@ -81,6 +81,7 @@ static int kstack_release(uintptr_t base, uint32_t pages)
     uintptr_t guard_va = base - KSTACK_PAGE_SIZE;
     uintptr_t phys = (uintptr_t)mm_hhdm_to_phys((const void *)guard_va);
     int rc = vmm_uninstall_stack_guard(guard_va, phys);
+    uint64_t freed;
 
     if (rc == VMM_GUARD_KEPT) {
         deferred_push(base, pages);
@@ -88,11 +89,12 @@ static int kstack_release(uintptr_t base, uint32_t pages)
     }
     if (rc != 0)
         return -1;
+    freed = pmm_free_contiguous(phys, pages + 1u);
 #ifdef KERNEL_TESTS
     if (base == __atomic_load_n(&s_watch_base, __ATOMIC_ACQUIRE))
-        __atomic_add_fetch(&s_watch_frees, 1u, __ATOMIC_ACQ_REL);
+        __atomic_add_fetch(&s_watch_frees, (uint32_t)freed, __ATOMIC_ACQ_REL);
 #endif
-    pmm_free_contiguous(phys, pages + 1u);
+    (void)freed;
     return KSTACK_FREED;
 }
 

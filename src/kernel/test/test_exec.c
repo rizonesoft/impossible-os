@@ -267,6 +267,23 @@ static void test_elf_reject_segment_in_stack(void)
     TEST_ASSERT_EQ(elf_parse(s_elf_buf, sizeof(s_elf_buf)).success, 0, "all of it in the stack");
 }
 
+/* A program that asks for an executable stack is refused; the same one asking
+ * for an ordinary stack is taken. */
+static void test_elf_reject_executable_stack(void)
+{
+    struct elf64_header *h = (struct elf64_header *)s_elf_buf;
+    struct elf64_phdr *p = (struct elf64_phdr *)(s_elf_buf + sizeof(struct elf64_header));
+
+    elf_test_build_valid();
+    h->e_phnum = 2;
+    p[1].p_type = PT_GNU_STACK;
+    p[1].p_flags = PF_R | PF_W;
+    TEST_ASSERT_EQ(elf_parse(s_elf_buf, sizeof(s_elf_buf)).success, 1, "an ordinary stack");
+    TEST_KLOG_SUPPRESS("elf");
+    p[1].p_flags = PF_R | PF_W | PF_X;
+    TEST_ASSERT_EQ(elf_parse(s_elf_buf, sizeof(s_elf_buf)).success, 0, "an executable one");
+}
+
 /* A program's stack is never executable: the top of the image window, and all
  * of it for a PE. */
 static void test_exec_stack_no_execute(void)
@@ -3849,6 +3866,7 @@ void test_register_exec(void)
     test_suite_register_cat("ELF: reject excessive phnum", test_elf_reject_excessive_phnum, TEST_CAT_EXEC);
     test_suite_register_cat("ELF: reject a segment in the stack", test_elf_reject_segment_in_stack, TEST_CAT_EXEC);
     test_suite_register_cat("EIF: reject a segment in the stack", test_eif_reject_segment_in_stack, TEST_CAT_EXEC);
+    test_suite_register_cat("ELF: reject an executable stack", test_elf_reject_executable_stack, TEST_CAT_EXEC);
     test_suite_register_cat("exec: a stack is never executable", test_exec_stack_no_execute, TEST_CAT_EXEC);
     test_suite_register_cat("ELF: reject overlapping segments", test_elf_reject_overlapping_segments, TEST_CAT_EXEC);
 

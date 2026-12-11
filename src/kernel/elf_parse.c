@@ -202,6 +202,12 @@ struct elf_load_result elf_accept(const uint8_t *data, uint64_t size)
         elf_phdr_read(data, hdr, i, &ph_buf);
         phdr = &ph_buf;
 
+        /* Every program's stack is no-execute, so a program built to run code
+         * on its own would only fault later, with its caller's image gone. */
+        if (phdr->p_type == PT_GNU_STACK && (phdr->p_flags & PF_X)) {
+            klog(LOG_ERROR, "elf", "The program needs an executable stack, which none is given");
+            return result;
+        }
         if (phdr->p_type != PT_LOAD)
             continue;
 
@@ -337,16 +343,7 @@ struct elf_load_result elf_parse(const uint8_t *data, uint64_t size)
 
             switch (phdr->p_type) {
             case PT_GNU_STACK:
-                found_gnu_stack = 1;
-                if (phdr->p_flags & PF_X) {
-                    result.nx_stack = 0;
-                } else {
-                    result.nx_stack = 1;
-                    /* "requested", not "enforced": elf_exec_wrapper currently
-                     * drops result.nx_stack, so no stack PTE NX bit is set yet
-                     * (threading of the security fields is a separate open
-                     * item). Do not claim enforcement we do not perform. */
-                }
+                found_gnu_stack = 1;    /* one that asks for execute was refused */
                 break;
 
             case PT_GNU_RELRO:
