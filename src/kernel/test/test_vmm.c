@@ -710,8 +710,18 @@ static volatile uint64_t  s_shoot_seen;
 
 static void shoot_probe_read(void *arg)
 {
+    uint8_t b[8];
+    uint64_t v = 0;
+    uint32_t i;
+
     (void)arg;
-    s_shoot_seen = *(volatile const uint64_t *)s_shoot_va;
+    /* A read that cannot fault: a CPU that comes to this late finds any page. */
+    for (i = 0; i < sizeof(b); i++) {
+        if (__kread_u8(&b[i], (const void *)(s_shoot_va + i)) != 0)
+            return;
+        v |= (uint64_t)b[i] << (8u * i);
+    }
+    s_shoot_seen = v;
 }
 
 /* A translation another CPU has already cached is gone once tlb_shootdown()
@@ -875,8 +885,13 @@ static void test_stack_guard_failed_shootdown(void)
 
     tlb_test_fail_next(1);
     rc = vmm_install_stack_guard(va, phys, "TEST: failed-round guard");
-    (void)tlb_test_fail_none();
+    TEST_ASSERT_EQ(tlb_test_fail_none(), 0, "the install's round failed");
     TEST_ASSERT_EQ(rc, VMM_GUARD_UNAVAILABLE, "failed round: guard withdrawn, frame reusable");
+    if (rc != VMM_GUARD_UNAVAILABLE) {
+        if (rc != VMM_GUARD_VA_UNSAFE)
+            (void)kstack_free(va + 4096u, 1);   /* it owns the run from here */
+        return;
+    }
     TEST_ASSERT_EQ(vmm_get_physical(va), (uint64_t)phys, "withdrawn guard: leaf restored");
     TEST_ASSERT(vmm_guard_page_label(va) == (const char *)0, "withdrawn guard: registration retired");
 

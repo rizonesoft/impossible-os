@@ -45,34 +45,35 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                                                                                       | Depends On          | Status |
-| --- | :---: | ----------------------------------------------------------------------------------------------------------------- | ------------------- | :----: |
-| 🔥  |  10   | Tactical BSS headroom: large static pools -> dynamic                                                              | --                  |  [x]   |
-| 🔥  |  11   | Unpark the ceiling-stalled kernel queue (status sweep)                                                            | §10                 |  [ ]   |
-| 🔥  |  12   | Second tactical BSS pass: reclaim a large static again                                                            | --                  |  [x]   |
-| 🔥  |  13   | Third tactical reclamation pass: buy a page of headroom                                                           | --                  |  [x]   |
-| 🔥  |  14   | Fourth tactical reclamation pass: reclaim test-only statics                                                       | --                  |  [x]   |
-| 🔥  |  15   | Fifth tactical reclamation pass: convert the `pipes` pool                                                         | --                  |  [x]   |
-| 🔥  |  16   | Test-side residue of the fourth pass: scratch fixtures                                                            | §14                 |  [x]   |
-| 🔥  |  17   | Sixth tactical pass: the shared test boot_info off .bss                                                           | --                  |  [x]   |
-| 🔥  |  18   | Seventh tactical pass: the test suite table off the image                                                         | --                  |  [x]   |
-| 💎  |   1   | Memory-map design + canonical layout decision                                                                     | --                  |  [x]   |
-| 💎  |   2   | Direct map construction (install HHDM; kernel still low)                                                          | §1                  |  [x]   |
-| 💎  |   9   | VMM walker conversion -- derefs onto the HHDM helper                                                              | §2                  |  [/]   |
-| 💎  |  19   | Page-table entries and CR3 as distinct types (cast refused)                                                       | §9                  |  [ ]   |
-| 💎  |   3   | Linker VMA/LMA split + higher-half jump (one unit)                                                                | §1, §2, §9          |  [x]   |
-| 💎  |   4   | Descriptor tables + per-CPU at high addresses + AP path                                                           | §3                  |  [x]   |
-| 💎  |  23   | Private process memory and its NT calls (split from §5)                                                           | §4                  |  [x]   |
-| 💎  |   5   | `boot_info` / framebuffer handoff + identity teardown                                                             | §3, §23, D01 T01 §8 |  [x]   |
-| 💎  |   6   | Per-process PML4: kernel high shared, user low private                                                            | §3, D01 T10 §8      |  [x]   |
-| 💎  |  26   | A section grows while another thread maps it                                                                      | D03 T06 §15         |  [ ]   |
-| 💎  |  25   | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private -- 3 left when its review chain stopped  | §6                  |  [ ]   |
-| 💎  |   7   | Retire `0x800000` USER_BASE ceiling + BSS guard                                                                   | §6                  |  [ ]   |
-| ⭐  |   8   | 5-level paging (LA57) support -- exceeds Win11                                                                    | §1, §3              |  [/]   |
-| 💎  |  20   | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump -- 1 left when its review chain stopped                 | §3, T12 §6          |  [ ]   |
-| 💎  |  21   | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path -- 4 left when its review chain stopped | §4                  |  [x]   |
-| 💎  |  22   | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff -- 4 left when its review chain stopped     | §5                  |  [/]   |
-| 💎  |  24   | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff -- 3 left when its review chain stopped   | §22                 |  [/]   |
+| ⭐  | Order | Deliverable                                                                                                        | Depends On          | Status |
+| --- | :---: | ------------------------------------------------------------------------------------------------------------------ | ------------------- | :----: |
+| 🔥  |  10   | Tactical BSS headroom: large static pools -> dynamic                                                               | --                  |  [x]   |
+| 🔥  |  11   | Unpark the ceiling-stalled kernel queue (status sweep)                                                             | §10                 |  [ ]   |
+| 🔥  |  12   | Second tactical BSS pass: reclaim a large static again                                                             | --                  |  [x]   |
+| 🔥  |  13   | Third tactical reclamation pass: buy a page of headroom                                                            | --                  |  [x]   |
+| 🔥  |  14   | Fourth tactical reclamation pass: reclaim test-only statics                                                        | --                  |  [x]   |
+| 🔥  |  15   | Fifth tactical reclamation pass: convert the `pipes` pool                                                          | --                  |  [x]   |
+| 🔥  |  16   | Test-side residue of the fourth pass: scratch fixtures                                                             | §14                 |  [x]   |
+| 🔥  |  17   | Sixth tactical pass: the shared test boot_info off .bss                                                            | --                  |  [x]   |
+| 🔥  |  18   | Seventh tactical pass: the test suite table off the image                                                          | --                  |  [x]   |
+| 💎  |   1   | Memory-map design + canonical layout decision                                                                      | --                  |  [x]   |
+| 💎  |   2   | Direct map construction (install HHDM; kernel still low)                                                           | §1                  |  [x]   |
+| 💎  |   9   | VMM walker conversion -- derefs onto the HHDM helper                                                               | §2                  |  [/]   |
+| 💎  |  19   | Page-table entries and CR3 as distinct types (cast refused)                                                        | §9                  |  [ ]   |
+| 💎  |   3   | Linker VMA/LMA split + higher-half jump (one unit)                                                                 | §1, §2, §9          |  [x]   |
+| 💎  |   4   | Descriptor tables + per-CPU at high addresses + AP path                                                            | §3                  |  [x]   |
+| 💎  |  23   | Private process memory and its NT calls (split from §5)                                                            | §4                  |  [x]   |
+| 💎  |   5   | `boot_info` / framebuffer handoff + identity teardown                                                              | §3, §23, D01 T01 §8 |  [x]   |
+| 💎  |   6   | Per-process PML4: kernel high shared, user low private                                                             | §3, D01 T10 §8      |  [x]   |
+| 💎  |  26   | A section grows while another thread maps it                                                                       | D03 T06 §15         |  [ ]   |
+| 💎  |  25   | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private -- 3 left when its review chain stopped   | §6                  |  [ ]   |
+| 💎  |   7   | Retire `0x800000` USER_BASE ceiling + BSS guard                                                                    | §6                  |  [ ]   |
+| ⭐  |   8   | 5-level paging (LA57) support -- exceeds Win11                                                                     | §1, §3              |  [/]   |
+| 💎  |  20   | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump -- 1 left when its review chain stopped                  | §3, T12 §6          |  [ ]   |
+| 💎  |  21   | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path -- 4 left when its review chain stopped  | §4                  |  [x]   |
+| 💎  |  22   | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff -- 4 left when its review chain stopped      | §5                  |  [/]   |
+| 💎  |  24   | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff -- 3 left when its review chain stopped    | §22                 |  [/]   |
+| 💎  |  27   | Review follow-up 2: Per-Process PML4: Kernel High Shared, User Low Private -- 2 left when its review chain stopped | §25                 |  [ ]   |
 
 > 💎 = parity work -- matches the Windows 11 and Linux memory model.
 > ⭐ = exclusive work -- LA57 5-level paging is supported by Linux but **not** Windows; Impossible OS can surpass Win11 here.
@@ -2346,6 +2347,82 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
 > - Closes the retry owner asked for by `03-memory-concurrency/TODO-01-vmm-memory-protection.md` section 1 and `02-kernel-core/TODO-21-process-model-extensions.md` section 19.
 > - Scope boundary: a stack the direct map never mapped writable stays out of the allocator for good.
 
+- [x] A second install can overwrite the fixture’s ownership state
+  - Fixed: the failed-shootdown test goes on only after `VMM_GUARD_UNAVAILABLE`, and hands a guarded run to the stack owner.
+  - P2, plan pass at `43b1dd4f0`, `src/kernel/test/test_vmm.c:876-887`
+  - Recommendation: Allow the second install only after the first returns UNAVAILABLE. Send every other result directly to the common cleanup with its ownership state intact. Exercise an unexpected KEPT at the first install in the fixture regression.
+- [x] A timed-out AP can finish the probe after fixture cleanup
+  - Moved to section 27, which holds the one item for this.
+  - P2, plan pass at `43b1dd4f0`, `src/kernel/mm/tlb.c:255-260`
+  - Recommendation: Give the test-only probe a disarm operation that accounts for callbacks already admitted. Keep the run and result storage owned until the last callback exits. Exercise the timeout with a callback held after admission.
+- [x] The address-reuse regression can pass without reusing the address
+  - Moved to section 27, which holds the one item for this.
+  - P3, plan pass at `43b1dd4f0`, `src/kernel/test/test_vmm.c:1009-1018`
+  - Recommendation: Drive automatic retry with deterministic reuse of the released run, assert that the replacement has the old base and its new guard, then release it through its new owner.
+- [x] The allocation test covers KEPT but skips VA_UNSAFE
+  - Moved to section 27, which holds the one item for this.
+  - P3, plan pass at `43b1dd4f0`, `src/kernel/test/test_vmm.c:977-990`
+  - Recommendation: Use a controlled run to drive VA_UNSAFE through kstack_alloc. Assert allocation refusal, zero frames returned and no retry entry for that run. Restore the test mapping before reclaiming the fixture.
+
+- [x] Clearing the probe pointer and reading the count need store-to-load ordering
+  - Dropped: it was a defect of a redesign that four plan passes did not clear, and that redesign was not built.
+  - P2, plan pass at `43b1dd4f0`, `src/kernel/mm/tlb.c:255-260`
+  - Recommendation: Specify the admission protocol's atomic ordering. For example, use sequentially consistent operations for the pointer clear, count check, admission increment and pointer load, with the decrement after the callback. Apply the drain contract to both remote-probe callers, including test_tlb_shootdown_remote_stale before it releases its frames.
+- [x] A callback that finishes after the deadline leaves its fixture orphaned
+  - Dropped: it was a defect of a redesign that four plan passes did not clear, and that redesign was not built.
+  - P2, plan pass at `43b1dd4f0`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2352-2354`
+  - Recommendation: On timeout, retain the fixture and its callback context under a test-owned pending-cleanup record. Prevent context reuse until the last callback exits, then finish teardown from test context. Exercise a callback held past the deadline and verify its eventual release exactly once.
+- [x] Eight allocations cannot guarantee reuse of the released stack
+  - Dropped: it was a defect of a redesign that four plan passes did not clear, and that redesign was not built.
+  - P2, plan pass at `43b1dd4f0`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2355-2357`
+  - Recommendation: Use a test-owned allocation range or controlled allocator fixture that makes the released run the only eligible replacement and excludes competing allocations from that range. Keep the normal automatic retry path and assert the old PMM return count before releasing the replacement.
+- [x] OOM can leave the VA_UNSAFE one-shot armed for another allocation
+  - Dropped: it was a defect of a redesign that four plan passes did not clear, and that redesign was not built.
+  - P2, plan pass at `43b1dd4f0`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2358-2360`
+  - Recommendation: Bind the injection to the intended allocation, reset its recorded address when arming, and disarm it on every exit. Require a consumption witness before inspecting or reclaiming the run. Cover OOM before the installer and verify that the next allocation is unaffected.
+
+- [x] A late shootdown callback can fault on a newly installed guard
+  - Fixed: both remote probes now read through the fault-safe byte read, so a late one cannot fault.
+  - P1, plan pass at `43b1dd4f0`, `src/kernel/test/test_vmm.c:709-713`
+  - Recommendation: Give each admitted probe stable address and result storage. On timeout, retain its mapping and frames until the target has exited the callback, with bounded waiting on the test CPU. Cover both probe callers with a callback delayed across disarm.
+- [x] The failed-install test can pass after OOM without exercising rollback
+  - Dropped: it was a defect of a redesign that four plan passes did not clear, and that redesign was not built.
+  - P2, plan pass at `43b1dd4f0`, `src/kernel/mm/kstack.c:131-153`
+  - Recommendation: Require tlb_test_fail_none() to report that the round was consumed. Identify the page of that failed round and verify its writable leaf, retired label and frame return. Report allocation failure before the injection as an unexercised case.
+- [x] A correct release can fail the remote-read assertion
+  - Dropped: it was a defect of a redesign that four plan passes did not clear, and that redesign was not built.
+  - P2, plan pass at `43b1dd4f0`, `src/kernel/mm/kstack.c:81-96`
+  - Recommendation: Observe restored readability while the releasing owner still holds the frames, before pmm_free_contiguous. If the redesign must use only existing interfaces, limit the post-release assertion to the owner’s release result and explicitly retain remote readability as an uncovered obligation.
+- [x] The automatic-retry regression still passes without address reuse
+  - Moved to section 27, which holds the one item for this.
+  - P3, plan pass at `43b1dd4f0`, `src/kernel/test/test_vmm.c:1011-1018`
+  - Recommendation: Make same-address replacement after automatic retry a separately reported case. Require equality for a pass, report a skip when reuse was not observed, and keep the section item open until a run exercises it.
+- [x] The retained-guard test does not cover an unsafe direct-map address
+  - Moved to section 27, which holds the one item for this.
+  - P3, plan pass at `43b1dd4f0`, `src/kernel/mm/kstack.c:153-164`
+  - Recommendation: Exercise VA_UNSAFE with an identified test run and observe both the queue and PMM release point, or leave that specific coverage item open.
+
+- [x] Disarming the probe can return while the AP still owns a read
+  - Moved to section 27, which holds the one item for this.
+  - P2, plan pass at `43b1dd4f0`, `src/kernel/mm/tlb.c:255-260`
+  - Recommendation: Apply one admission and completion protocol to both probe callers. Keep the admitted callback's address, result slot and frames owned until it exits. If the wait expires, defer cleanup. Test by holding a callback after admission across disarm and checking that the frames are released exactly once after it resumes.
+- [x] UNAVAILABLE does not prove the injected shootdown ran
+  - Fixed: the test requires the injected round to have been consumed before it credits the rollback.
+  - P2, plan pass at `43b1dd4f0`, `src/kernel/test/test_vmm.c:876-883`
+  - Recommendation: Capture tlb_test_fail_none() immediately after the first install and require zero remaining rounds before crediting rollback or starting the second install. Check the original frame and writable leaf while the run is still owned.
+- [x] The cleanup regression checks the guard label after ownership ends
+  - Dropped: it was a defect of a redesign that four plan passes did not clear, and that redesign was not built.
+  - P2, plan pass at `43b1dd4f0`, `src/kernel/test/test_vmm.c:897-904`
+  - Recommendation: Check label retirement while the fixture owns the run. For immediate release, assert the frame count returned by pmm_free_contiguous or the existing per-stack release witness. For deferred release, verify the ownership transfer and count the eventual return on retry.
+- [x] Same-address replacement remains an unreported coverage gap
+  - Moved to section 27, which holds the one item for this.
+  - P3, plan pass at `43b1dd4f0`, `src/kernel/test/test_vmm.c:1011-1018`
+  - Recommendation: Report same-address replacement as a separate case. Require base equality for a pass and report a skip when reuse does not occur.
+- [x] The installer test cannot verify kstack_alloc's VA_UNSAFE disposition
+  - Moved to section 27, which holds the one item for this.
+  - P3, plan pass at `43b1dd4f0`, `src/kernel/mm/kstack.c:150-164`
+  - Recommendation: Keep the allocation-level item open unless a controlled run reaches VA_UNSAFE through kstack_alloc and witnesses allocation refusal, zero returned frames and no retry entry for that run.
+
 ---
 
 ## 26. A Section Grows While It Is Mapped
@@ -2368,6 +2445,34 @@ Who may open a named section, and what `MAXIMUM_ALLOWED` gives, is `02-kernel-co
 **Test checkpoint:** two threads of two processes map and extend one section, and one is killed half way; the other goes on and no frame is lost. Test on: QEMU KVM + TCG, 2 CPUs.
 
 > **Test runner:** `bash scripts/test.sh SUITE=ob`
+
+---
+
+## 27. Review follow-up 2: Per-Process PML4: Kernel High Shared, User Low Private
+
+> **Spawned-by:** section 25 (review)
+
+> **User impact:** None today: every item is about a kernel test, not shipped code.
+
+Section 25 (Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] Remote-guard cleanup drops ownership on KEPT
+  - A fix is in `43b1dd4f0`; the round that would have judged it was refused, so this section reviews it.
+  - P2, round pass at `1fd1e7c6b`, `src/kernel/test/test_vmm.c:830-834`
+  - Recommendation: After clearing the probe, hand a retained run to kstack_free(va + KSTACK_PAGE_SIZE, 1) so it restores the guard or enqueues the run. Use the same ownership transfer after a refused cleanup uninstall.
+- [ ] The failed-fork test watches the FIFO head instead of the child's stack
+  - A fix is in `43b1dd4f0`; the round that would have judged it was refused, so this section reviews it.
+  - P2, round pass at `1fd1e7c6b`, `src/kernel/test/test_vmm.c:997-1006`
+  - Recommendation: Capture the run at the fixture's injected restore failure. Check membership and PMM returns for that run, and allow older queue entries to be serviced without counting them toward the fixture's verdict.
+- [ ] A remote probe that outlives its test may read a frame somebody else owns by then
+  - P2, plan pass at `43b1dd4f0`, `src/kernel/mm/tlb.c:255-260`. It cannot fault, but what it reads lands in the slot of a later test.
+  - Done when: `tlb_test_set_remote_probe` waits for a probe that has started, and a test holds one across the clear.
+- [ ] The automatic retry test checks the replacement guard only when the released address comes back
+  - P3, plan pass at `43b1dd4f0`, `src/kernel/test/test_vmm.c:1009-1018`
+  - Done when: a run that does not see the address again reports a skip, not a pass.
+- [ ] No test drives an unsafe guard install through `kstack_alloc`
+  - P3, plan pass at `43b1dd4f0`, `src/kernel/mm/kstack.c:150-164`
+  - Done when: a test sees the allocation refused, no frame returned and nothing waiting for a retry.
 
 ---
 
