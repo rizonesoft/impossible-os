@@ -156,7 +156,8 @@ ACCESS_TOKEN *NtDuplicateToken(const ACCESS_TOKEN *existing,
 
 /*
  * SeTokenPrivilegesBefore, SeTokenGroupsBefore -- what the adjustment of the
- * same arguments is about to change, as it is now. Returns how many entries.
+ * same arguments is about to change, as it is now. Returns how many entries;
+ * one the adjustment leaves as it is does not count.
  */
 uint32_t SeTokenPrivilegesBefore(const ACCESS_TOKEN *token, int disable_all,
                                  const LUID_AND_ATTRIBUTES *new_state, uint32_t new_count,
@@ -210,6 +211,14 @@ typedef enum {
 #ifndef STATUS_NO_TOKEN
 #define STATUS_NO_TOKEN         ((int32_t)0xC000007C)
 #endif
+
+/* --- Rights a token handle can hold --------------------------------------- */
+
+#define TOKEN_QUERY              0x0008u
+#define TOKEN_ADJUST_PRIVILEGES  0x0020u
+#define TOKEN_ADJUST_GROUPS      0x0040u
+#define TOKEN_ADJUST_DEFAULT     0x0080u
+#define TOKEN_ALL_ACCESS         0x000F01FFu
 
 /* --- Token query/open functions ------------------------------------------ */
 

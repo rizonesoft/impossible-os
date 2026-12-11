@@ -475,7 +475,13 @@ static void test_sched_created_suspended(void)
     words[0] = (uint64_t)(uintptr_t)&h;
     words[3] = (uint64_t)-1;                          /* this process */
     words[4] = (uint64_t)(uintptr_t)test_thread_entry;
+    words[6] = 0x41;                                  /* suspended, and a flag there is not */
+    TEST_ASSERT_EQ(ssdt_dispatch_words(SSDT_NtCreateThreadEx, words), STATUS_NOT_SUPPORTED, "an unknown flag");
     words[6] = 1;                                     /* suspended */
+    words[8] = 1ULL << 32;
+    TEST_ASSERT_EQ(ssdt_dispatch_words(SSDT_NtCreateThreadEx, words), STATUS_INVALID_PARAMETER, "a 4 GiB stack");
+    words[8] = 0;
+    words[9] = 2 * THREAD_STACK_SIZE;
     TEST_ASSERT_EQ(ssdt_dispatch_words(SSDT_NtCreateThreadEx, words), STATUS_SUCCESS, "created suspended");
     tid = (uint32_t)h;
     if (tid == 0 || tid >= THREAD_MAX)
@@ -483,6 +489,7 @@ static void test_sched_created_suspended(void)
     for (i = 0; i < 20; i++)
         yield();
     TEST_ASSERT_EQ(g_thread_ran, 0, "it has not run");
+    TEST_ASSERT_EQ(task_current()->threads[tid].stack_size, 2 * THREAD_STACK_SIZE, "it has the stack asked for");
     TEST_ASSERT_EQ(task_current()->threads[tid].suspend_count, 1u, "it is suspended once");
     TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtResumeThread, (uint64_t)h, 0, 0, 0, 0, 0), STATUS_SUCCESS, "resumed");
     thread_join(tid);

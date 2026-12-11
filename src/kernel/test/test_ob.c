@@ -28,6 +28,7 @@ extern int snprintf(char *buf, size_t size, const char *fmt, ...);
 #include "kernel/etw.h"
 #include "desktop/wm.h"
 #include "kernel/sched/task.h"
+#include "kernel/nt/nt_file.h"
 
 /* ---- Test type with on_delete callback ---- */
 
@@ -2053,6 +2054,19 @@ static void test_ob_file_offset_past_vfs(void)
                                                    (uint64_t)"Z", 1u, (uint64_t)&bad, 0),
                            (uint64_t)STATUS_INVALID_PARAMETER, "NtWriteFile at 4 GiB is refused");
             TEST_ASSERT_EQ(fo->offset, 0ull, "and the handle position stays where it was");
+        }
+        {
+            /* Space past the end is not had by moving the end, and the status
+             * block says what the call says. */
+            IO_STATUS_BLOCK iosb = { .Status = STATUS_SUCCESS, .Information = 77 };
+            FILE_ALLOCATION_INFORMATION ai = { .AllocationSize = 8192 };
+
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtSetInformationFile, (uint64_t)fh, (uint64_t)&iosb,
+                                                   (uint64_t)&ai, sizeof(ai), FileAllocationInformation, 0),
+                           (uint64_t)STATUS_NOT_SUPPORTED, "space past the end cannot be reserved");
+            TEST_ASSERT_EQ((uint64_t)iosb.Status, (uint64_t)STATUS_NOT_SUPPORTED, "the block says so");
+            TEST_ASSERT_EQ(iosb.Information, 0ull, "with nothing done");
+            TEST_ASSERT_EQ((uint64_t)fo->vfs_node->size, 4ull, "and the file is no longer");
         }
         TEST_ASSERT_EQ(ob_file_read(&task_current()->handle_table, fh, rb, 4u), 4, "the file reads back");
         TEST_ASSERT(rb[0] == 'A' && rb[3] == 'D', "with its first bytes intact");

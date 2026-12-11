@@ -2264,12 +2264,10 @@ NTSTATUS AlpcSendWaitReceivePort(HANDLE_TABLE *ht, HANDLE port_handle,
     if (!NT_SUCCESS(st))
         return st;
 
-    /* Where an answer may go is checked before the call has done anything, and
-     * only as far as the longest message reaches. */
+    /* An answer's header must have somewhere to go before the call does anything.
+     * How much of the rest is written is known when the answer is. */
     if (recv_msg) {
-        const uint32_t longest = (uint32_t)sizeof(PORT_MESSAGE) + ALPC_MAX_ALLOWED_MESSAGE_LENGTH;
-
-        st = ProbeForWriteIfUser(recv_msg, recv_buf_len < longest ? recv_buf_len : longest, 8);
+        st = ProbeForWriteIfUser(recv_msg, sizeof(PORT_MESSAGE), 8);
         if (!NT_SUCCESS(st)) {
             ObDereferenceObject(port);
             return st;

@@ -272,14 +272,8 @@ NTSTATUS nt_file_apply_basic_info(struct vfs_node *node, const FILE_BASIC_INFORM
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS NtSetInformationFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                             uint64_t a4, uint64_t a5)
+static NTSTATUS nt_file_set_info(HANDLE fh, const void *info, uint32_t length, uint32_t info_class)
 {
-    HANDLE fh = (HANDLE)(int32_t)a1;
-    IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
-    void *info = (void *)a3;
-    uint32_t length = (uint32_t)a4;
-    uint32_t info_class = (uint32_t)a5;
     FILE_OBJECT *fo;
     struct vfs_node *node;
     NTSTATUS st;
@@ -359,10 +353,7 @@ static NTSTATUS NtSetInformationFile_handler(uint64_t a1, uint64_t a2, uint64_t 
         st = nt_get(&bi, info, sizeof(bi));
         if (!NT_SUCCESS(st))
             return st;
-        st = nt_file_apply_basic_info(node, &bi);
-        if (!NT_SUCCESS(st))
-            return st;
-        return nt_file_reply(iosb, info, (void *)0, 0, 0, STATUS_SUCCESS);
+        return nt_file_apply_basic_info(node, &bi);
     }
     case FileDispositionInformation: {
         FILE_DISPOSITION_INFORMATION di;
@@ -372,7 +363,7 @@ static NTSTATUS NtSetInformationFile_handler(uint64_t a1, uint64_t a2, uint64_t 
         if (!NT_SUCCESS(st))
             return st;
         node->delete_on_close = di.DeleteFile ? 1 : 0;
-        return nt_file_reply(iosb, info, (void *)0, 0, 0, STATUS_SUCCESS);
+        return STATUS_SUCCESS;
     }
     case FilePositionInformation: {
         FILE_POSITION_INFORMATION pi;
@@ -382,7 +373,7 @@ static NTSTATUS NtSetInformationFile_handler(uint64_t a1, uint64_t a2, uint64_t 
         if (!NT_SUCCESS(st))
             return st;
         fo->offset = pi.CurrentByteOffset;
-        return nt_file_reply(iosb, info, (void *)0, 0, 0, STATUS_SUCCESS);
+        return STATUS_SUCCESS;
     }
     case FileEndOfFileInformation: {
         FILE_END_OF_FILE_INFORMATION ei;
@@ -395,7 +386,7 @@ static NTSTATUS NtSetInformationFile_handler(uint64_t a1, uint64_t a2, uint64_t 
             return STATUS_NOT_SUPPORTED;
         if (node->ops->truncate(node, ei.EndOfFile) != 0)
             return STATUS_UNSUCCESSFUL;
-        return nt_file_reply(iosb, info, (void *)0, 0, 0, STATUS_SUCCESS);
+        return STATUS_SUCCESS;
     }
     case FileRenameInformation: {
         FILE_RENAME_INFORMATION ri;
@@ -478,27 +469,38 @@ static NTSTATUS NtSetInformationFile_handler(uint64_t a1, uint64_t a2, uint64_t 
          * the old name). Node-shared canonical-path tracking (which would let it
          * succeed correctly) is the filed TODO-12 s13 work. */
         fo->path_stale = 1;
-        return nt_file_reply(iosb, info, (void *)0, 0, 0, STATUS_SUCCESS);
+        return STATUS_SUCCESS;
     }
     case FileAllocationInformation: {
-        /* Pre-allocate disk space -- map to truncate for simplicity */
+        /* Space past the end cannot be reserved without moving the end; an
+         * allocation shorter than the file does move it. */
         FILE_ALLOCATION_INFORMATION ai;
         if (length < sizeof(FILE_ALLOCATION_INFORMATION))
             return STATUS_BUFFER_TOO_SMALL;
         st = nt_get(&ai, info, sizeof(ai));
         if (!NT_SUCCESS(st))
             return st;
-        if (ai.AllocationSize > node->size) {
+        if (ai.AllocationSize > node->size)
+            return STATUS_NOT_SUPPORTED;
+        if (ai.AllocationSize < node->size) {
             if (!node->ops || !node->ops->truncate)
                 return STATUS_NOT_SUPPORTED;
             if (node->ops->truncate(node, ai.AllocationSize) != 0)
                 return STATUS_UNSUCCESSFUL;
         }
-        return nt_file_reply(iosb, info, (void *)0, 0, 0, STATUS_SUCCESS);
+        return STATUS_SUCCESS;
     }
     default:
         return STATUS_INVALID_INFO_CLASS;
     }
+}
+
+static NTSTATUS NtSetInformationFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                             uint64_t a4, uint64_t a5)
+{
+    NTSTATUS st = nt_file_set_info((HANDLE)(int32_t)a1, (const void *)a3, (uint32_t)a4, (uint32_t)a5);
+
+    return nt_file_reply((IO_STATUS_BLOCK *)a2, (void *)0, (void *)0, 0, 0, st);
 }
 
 /* ---- NtDeleteFile ------------------------------------------------------- */
@@ -591,22 +593,18 @@ static NTSTATUS NtLockFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     fo = file_from_handle(fh);
     if (!fo || !fo->vfs_node)
         return STATUS_INVALID_HANDLE;
-    /* A lock its caller cannot be told of is not taken. */
-    if (iosb) {
-        st = ProbeForWriteIfUser(iosb, sizeof(*iosb), 1);
-        if (!NT_SUCCESS(st))
-            return st;
-    }
+    /* A lock its caller cannot be told of is not taken. Once it is taken, what
+     * the call returns tells of it, whatever became of the block meanwhile. */
+    st = nt_file_reply(iosb, (void *)0, (void *)0, 0, 0, STATUS_LOCK_NOT_GRANTED);
+    if (st != STATUS_LOCK_NOT_GRANTED)
+        return st;
 
     ret = vfs_lock_file(fo->vfs_node, task_current()->pid,
                         offset, length, 1 /* exclusive */);
     if (ret != 0)
         return STATUS_LOCK_NOT_GRANTED;
-
-    st = nt_file_reply(iosb, (void *)0, (void *)0, 0, 0, STATUS_SUCCESS);
-    if (!NT_SUCCESS(st))
-        (void)vfs_unlock_file(fo->vfs_node, task_current()->pid, offset, length);
-    return st;
+    (void)nt_file_reply(iosb, (void *)0, (void *)0, 0, 0, STATUS_SUCCESS);
+    return STATUS_SUCCESS;
 }
 
 static NTSTATUS NtUnlockFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,

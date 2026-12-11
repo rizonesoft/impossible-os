@@ -221,21 +221,15 @@ static NTSTATUS NtOpenProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
  * a3 = HANDLE ProcessHandle, a4 = thread_entry_t EntryPoint,
  * a5 = void* Argument, a6 = CreateSuspended (bool).
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtCreateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                       uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS create_thread(HANDLE *out_handle, thread_entry_t entry, void *arg,
+                              uint32_t stack_size, uint32_t create_suspended)
 {
-    HANDLE *out_handle = (HANDLE *)a1;
-    thread_entry_t entry = (thread_entry_t)a4;
-    void *arg = (void *)a5;
-    uint32_t create_suspended = (uint32_t)a6;
     int tid;
-
-    (void)a2; (void)a3;
 
     if (!out_handle || !entry)
         return STATUS_INVALID_PARAMETER;
 
-    tid = thread_create_state(entry, arg, THREAD_STACK_SIZE, create_suspended != 0);
+    tid = thread_create_state(entry, arg, stack_size, create_suspended != 0);
     if (tid < 0)
         return STATUS_NO_MEMORY;
 
@@ -259,12 +253,20 @@ static NTSTATUS NtCreateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS NtCreateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                       uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)a2; (void)a3;
+    return create_thread((HANDLE *)a1, (thread_entry_t)a4, (void *)a5, THREAD_STACK_SIZE, (uint32_t)a6);
+}
+
 /* ---- NtCreateThreadEx (0x0037) ------------------------------------------
  * a1 = HANDLE* ThreadHandle (out), a2 = ACCESS_MASK, a3 = OBJECT_ATTRIBUTES*,
  * a4 = HANDLE ProcessHandle, a5 = StartRoutine, a6 = Argument, a7 = Flags,
  * a8 = ZeroBits, a9 = StackSize, a10 = MaximumStackSize, a11 = AttributeList.
  * ----------------------------------------------------------------------- */
 #define THREAD_CREATE_FLAGS_CREATE_SUSPENDED 0x1u
+#define THREAD_STACK_MAX                     0x40000000u   /* all of it is committed */
 
 static NTSTATUS NtCreateThreadEx_handler(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
                                          uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8,
@@ -272,12 +274,18 @@ static NTSTATUS NtCreateThreadEx_handler(uint64_t a1, uint64_t a2, uint64_t a3, 
 {
     HANDLE process = (HANDLE)(int32_t)a4;
 
-    (void)a3; (void)a8; (void)a9; (void)a10;
+    uint64_t stack = a9 > a10 ? a9 : a10;
+
+    (void)a2; (void)a3; (void)a8;
 
     /* A thread in another process, or an attribute, cannot be had yet. */
-    if ((process != CURRENT_PROCESS && (int32_t)a4 != -1) || a11)
+    if ((process != CURRENT_PROCESS && (int32_t)a4 != -1) || a11 ||
+        (a7 & ~(uint64_t)THREAD_CREATE_FLAGS_CREATE_SUSPENDED))
         return STATUS_NOT_SUPPORTED;
-    return NtCreateThread_handler(a1, a2, a4, a5, a6, a7 & THREAD_CREATE_FLAGS_CREATE_SUSPENDED);
+    if (stack > THREAD_STACK_MAX)
+        return STATUS_INVALID_PARAMETER;
+    return create_thread((HANDLE *)a1, (thread_entry_t)a5, (void *)a6,
+                         stack > THREAD_STACK_SIZE ? (uint32_t)stack : THREAD_STACK_SIZE, (uint32_t)a7);
 }
 
 /* ---- NtOpenThread (0x0038) ----------------------------------------------
@@ -1072,8 +1080,10 @@ static NTSTATUS NtCreateProcessEx_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 {
     (void)a9;
 
-    /* An image section, a debugger or a token of its own cannot be had yet. */
-    if (a6 || a7 || a8)
+    /* An image section, a debugger, a token of its own or another parent
+     * cannot be had yet. */
+    if (a6 || a7 || a8 || (a5 & ~(uint64_t)PROCESS_CREATE_FLAGS_INHERIT_HANDLES) ||
+        ((int32_t)a4 != CURRENT_PROCESS && (int32_t)a4 != -1))
         return STATUS_NOT_SUPPORTED;
     return NtCreateProcess_handler(a1, a2, a3, a4, (a5 & PROCESS_CREATE_FLAGS_INHERIT_HANDLES) != 0);
 }

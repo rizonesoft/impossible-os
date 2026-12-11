@@ -118,6 +118,10 @@ static void test_stack_arguments(void)
         st = nt_call_int2e_rsp(SSDT_NtSetTimer, set, rsp);
         UTEST_ASSERT(st == STATUS_ACCESS_VIOLATION, "INT 0x2E: a stack that ends at the sixth argument");
 
+        info[0] = 1;
+        st = nt_syscall(SSDT_NtQueryTimer, timer, 0, NT_ARG(info), sizeof(info), 0);
+        UTEST_ASSERT(st == STATUS_SUCCESS && info[0] == 0, "and no refused call set the timer");
+
         /* The whole page again, and seven arguments that end where it does. */
         start = base;
         size = TEST_PAGE;
@@ -138,7 +142,7 @@ static void test_stack_arguments(void)
 
     st = nt_syscall(SSDT_NtSetTimer, timer, NT_ARG(&due), 0, 0, 0, 0, NT_ARG(&was));
     UTEST_ASSERT(st == STATUS_SUCCESS, "SYSCALL: a seven-argument call succeeds");
-    UTEST_ASSERT(was == 0, "its seventh argument is written, and the timer had not expired");
+    UTEST_ASSERT(was == 0, "its seventh argument is written");
     due = -1;
     was = 0xAA;
     st = nt_int2e(SSDT_NtSetTimer, timer, NT_ARG(&due), 0, 0, 0, 0, NT_ARG(&was));

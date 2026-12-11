@@ -589,6 +589,7 @@ static void test_sd_selfrel_import_bounded(void)
  * NT token syscall tests (SSDT dispatch path)
  * ============================================================================ */
 
+#include "kernel/nt/zw.h"
 #include "kernel/nt/ssdt.h"
 #include "kernel/nt/ntstatus.h"
 #include "kernel/nt/service_numbers.h"
@@ -765,7 +766,11 @@ static void test_nt_adjust_tells_before(void)
     struct { uint32_t n; LUID_AND_ATTRIBUTES p[2]; } want = { 2, { { SeShutdownPrivilege, 0 }, { { 9999, 0 }, 0 } } };
     static _Alignas(8) uint8_t rec[4096];
     const SID_AND_ATTRIBUTES *g = (const SID_AND_ATTRIBUTES *)(rec + TOKEN_GROUPS_HEADER);
-    uint32_t need = 0, old;
+    static _Alignas(8) uint8_t setbuf[sizeof(PRIVILEGE_SET) + sizeof(LUID_AND_ATTRIBUTES)];
+    PRIVILEGE_SET *set = (PRIVILEGE_SET *)setbuf;
+    uint32_t need = 0, old, mode;
+    int32_t refs;
+    NTSTATUS st;
     LUID id;
 
     if (h == INVALID_HANDLE_VALUE) {
@@ -784,7 +789,36 @@ static void test_nt_adjust_tells_before(void)
     TEST_ASSERT_EQ(*(uint32_t *)rec, 1u, "and its old state is told");
     TEST_ASSERT(((LUID_AND_ATTRIBUTES *)(rec + 4))->Attributes & SE_PRIVILEGE_ENABLED, "which was enabled");
 
+    /* Nothing is left to change, so there is nothing to tell. */
+    TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtAdjustPrivilegesToken, (uint64_t)h, 0, (uint64_t)(uintptr_t)&want, 4,
+                                 (uint64_t)(uintptr_t)rec, (uint64_t)(uintptr_t)&need),
+                   STATUS_NOT_ALL_ASSIGNED, "again, with room for no entry");
+    TEST_ASSERT_EQ(*(uint32_t *)rec, 0u, "none changed");
+
+    /* A ring-3 handle opened without the right changes nothing. */
+    id = tok->ModifiedId;
+    mode = ssdt_previous_mode();
+    ssdt_set_previous_mode(SSDT_USER_MODE);
+    st = ssdt_dispatch(SSDT_NtAdjustPrivilegesToken, (uint64_t)h, 1, 0, 0, 0, 0);
+    ssdt_set_previous_mode(mode);
+    TEST_ASSERT_EQ(st, STATUS_ACCESS_DENIED, "a handle without the right");
+    TEST_ASSERT(RtlEqualLuid(&id, &tok->ModifiedId), "leaves the token");
+    refs = atomic_read(&OB_HEADER_FROM_BODY(tok)->ref_count);
+    set->PrivilegeCount = 1;
+    set->Control = 0;
+    *(LUID_AND_ATTRIBUTES *)(setbuf + sizeof(*set)) = want.p[0];
+    TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtPrivilegeCheck, (uint64_t)h, (uint64_t)(uintptr_t)set,
+                                 (uint64_t)(uintptr_t)rec, 0, 0, 0), STATUS_SUCCESS, "a privilege check");
+    set->PrivilegeCount = 10000;
+    TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtPrivilegeCheck, (uint64_t)h, (uint64_t)(uintptr_t)set,
+                                 (uint64_t)(uintptr_t)rec, 0, 0, 0), STATUS_INVALID_PARAMETER, "one too long");
+    TEST_ASSERT_EQ(atomic_read(&OB_HEADER_FROM_BODY(tok)->ref_count), refs, "neither keeps the token");
+
     if (tok->GroupCount) {
+        /* As if the first group had been turned the other way since. */
+        tok->Groups[0].Attributes &= ~SE_GROUP_USE_FOR_DENY_ONLY;
+        tok->Groups[0].Attributes |= SE_GROUP_ENABLED_BY_DEFAULT;
+        tok->Groups[0].Attributes &= ~SE_GROUP_ENABLED;
         id = tok->ModifiedId;
         old = tok->Groups[0].Attributes;
         TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtAdjustGroupsToken, (uint64_t)h, 1, 0, 8, (uint64_t)(uintptr_t)rec,
@@ -792,7 +826,7 @@ static void test_nt_adjust_tells_before(void)
         TEST_ASSERT(RtlEqualLuid(&id, &tok->ModifiedId), "nothing changed");
         TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtAdjustGroupsToken, (uint64_t)h, 1, 0, need, (uint64_t)(uintptr_t)rec,
                                      (uint64_t)(uintptr_t)&need), STATUS_SUCCESS, "room for the groups");
-        TEST_ASSERT(*(uint32_t *)rec == tok->GroupCount && g[0].Attributes == old, "which are told as they were");
+        TEST_ASSERT(*(uint32_t *)rec >= 1 && g[0].Attributes == old, "which are told as they were");
         TEST_ASSERT((const uint8_t *)g[0].Sid > rec && (const uint8_t *)g[0].Sid < rec + need &&
                     RtlEqualSid(g[0].Sid, tok->Groups[0].Sid), "with their SIDs");
         /* The record is a request too. */

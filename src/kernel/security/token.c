@@ -5,9 +5,12 @@
  * ============================================================================ */
 
 #include "kernel/security/token.h"
+#include "kernel/security/generic_mapping.h"
 #include "kernel/ob/ob.h"
 #include "kernel/quota/quota.h"   /* canonical per-user quota block */
 #include "kernel/klog.h"
+
+extern void *memcpy(void *dst, const void *src, size_t n);
 
 /* --- Callbacks ----------------------------------------------------------- */
 
@@ -57,6 +60,13 @@ static void token_attach_quota(ACCESS_TOKEN *tok)
              "token: per-user quota block unavailable; user aggregate degraded");
 }
 
+static const GENERIC_MAPPING s_token_mapping = {
+    .GenericRead    = 0x0002000Au,          /* READ_CONTROL, duplicate, query */
+    .GenericWrite   = 0x000200E0u,          /* READ_CONTROL and the adjustments */
+    .GenericExecute = 0x00020000u,
+    .GenericAll     = TOKEN_ALL_ACCESS,
+};
+
 /* --- Type registration --------------------------------------------------- */
 
 void ob_token_type_init(void)
@@ -70,6 +80,7 @@ void ob_token_type_init(void)
         .on_delete = token_on_delete,
         .on_open   = NULL,
         .on_parse  = NULL,
+        .generic   = &s_token_mapping,
     });
 
     if (!ObpTokenType)
@@ -336,18 +347,52 @@ ACCESS_TOKEN *NtDuplicateToken(const ACCESS_TOKEN *existing,
 
 /* --- Adjusting privileges and groups -------------------------------------- */
 
+/* Adjusts privs[0..*count) and returns whether every one asked for is there. */
+static int privileges_adjust(LUID_AND_ATTRIBUTES *privs, uint32_t *count, int disable_all,
+                             const LUID_AND_ATTRIBUTES *new_state, uint32_t new_count)
+{
+    uint32_t i, j, k;
+    int all_found = 1;
+
+    for (i = 0; disable_all && i < *count; i++)
+        privs[i].Attributes &= ~SE_PRIVILEGE_ENABLED;
+
+    for (j = 0; !disable_all && j < new_count; j++) {
+        for (i = 0; i < *count; i++)
+            if (RtlEqualLuid(&privs[i].Luid, &new_state[j].Luid))
+                break;
+        if (i == *count) {
+            all_found = 0;
+        } else if (new_state[j].Attributes & SE_PRIVILEGE_REMOVED) {
+            for (k = i; k + 1 < *count; k++)
+                privs[k] = privs[k + 1];
+            (*count)--;
+        } else if (new_state[j].Attributes & SE_PRIVILEGE_ENABLED) {
+            privs[i].Attributes |= SE_PRIVILEGE_ENABLED;
+        } else {
+            privs[i].Attributes &= ~SE_PRIVILEGE_ENABLED;
+        }
+    }
+    return all_found;
+}
+
 uint32_t SeTokenPrivilegesBefore(const ACCESS_TOKEN *token, int disable_all,
                                  const LUID_AND_ATTRIBUTES *new_state, uint32_t new_count,
                                  LUID_AND_ATTRIBUTES before[TOKEN_MAX_PRIVS])
 {
-    uint32_t i, j, n = 0;
+    LUID_AND_ATTRIBUTES after[TOKEN_MAX_PRIVS];
+    uint32_t i, j = 0, n = 0, left = token->PrivilegeCount;
 
+    memcpy(after, token->Privileges, left * sizeof(after[0]));
+    (void)privileges_adjust(after, &left, disable_all, new_state, new_count);
+    /* What is left is in the order it was. */
     for (i = 0; i < token->PrivilegeCount; i++) {
-        for (j = 0; !disable_all && j < new_count; j++)
-            if (RtlEqualLuid(&token->Privileges[i].Luid, &new_state[j].Luid))
-                break;
-        if (disable_all || j < new_count)
+        int kept = j < left && RtlEqualLuid(&after[j].Luid, &token->Privileges[i].Luid);
+
+        if (!kept || after[j].Attributes != token->Privileges[i].Attributes)
             before[n++] = token->Privileges[i];
+        if (kept)
+            j++;
     }
     return n;
 }
@@ -356,72 +401,50 @@ int32_t NtAdjustPrivilegesToken(ACCESS_TOKEN *token, int disable_all,
                                 const LUID_AND_ATTRIBUTES *new_state,
                                 uint32_t new_count)
 {
-    uint32_t i, j;
-    int all_found = 1;
+    int all_found;
 
     if (!token)
         return STATUS_INVALID_HANDLE;
-
-    /* DisableAll: disable every privilege */
-    if (disable_all) {
-        for (i = 0; i < token->PrivilegeCount; i++)
-            token->Privileges[i].Attributes &= ~SE_PRIVILEGE_ENABLED;
-        token->ModifiedId = NtAllocateLocallyUniqueId();
-        return STATUS_SUCCESS;
-    }
-
-    if (!new_state)
+    if (!disable_all && !new_state)
         return STATUS_INVALID_PARAMETER;
 
-    /* Apply each requested change */
-    for (j = 0; j < new_count; j++) {
-        int found = 0;
-        for (i = 0; i < token->PrivilegeCount; i++) {
-            if (RtlEqualLuid(&token->Privileges[i].Luid, &new_state[j].Luid)) {
-                if (new_state[j].Attributes & SE_PRIVILEGE_REMOVED) {
-                    /* Remove: shift remaining privileges down */
-                    uint32_t k;
-                    for (k = i; k + 1 < token->PrivilegeCount; k++)
-                        token->Privileges[k] = token->Privileges[k + 1];
-                    token->PrivilegeCount--;
-                } else if (new_state[j].Attributes & SE_PRIVILEGE_ENABLED) {
-                    token->Privileges[i].Attributes |= SE_PRIVILEGE_ENABLED;
-                } else {
-                    token->Privileges[i].Attributes &= ~SE_PRIVILEGE_ENABLED;
-                }
-                found = 1;
-                break;
-            }
-        }
-        if (!found)
-            all_found = 0;
-    }
-
+    all_found = privileges_adjust(token->Privileges, &token->PrivilegeCount, disable_all, new_state, new_count);
     token->ModifiedId = NtAllocateLocallyUniqueId();
-
     return all_found ? STATUS_SUCCESS : STATUS_NOT_ALL_ASSIGNED;
 }
 
-/* Whether `want` changes `group`: a deny-only group is never enabled again. */
-static int group_takes(const SID_AND_ATTRIBUTES *group, const SID_AND_ATTRIBUTES *want)
+static uint32_t group_enable(uint32_t attributes, int enable)
 {
-    return RtlEqualSid(group->Sid, want->Sid) &&
-           !((group->Attributes & SE_GROUP_USE_FOR_DENY_ONLY) && (want->Attributes & SE_GROUP_ENABLED));
+    /* A deny-only group is never enabled again. */
+    if (enable && (attributes & SE_GROUP_USE_FOR_DENY_ONLY))
+        return attributes;
+    return enable ? attributes | SE_GROUP_ENABLED : attributes & ~SE_GROUP_ENABLED;
+}
+
+/* The attributes `group` has once the adjustment is made. */
+static uint32_t group_adjusted(const SID_AND_ATTRIBUTES *group, int reset_to_default,
+                               const SID_AND_ATTRIBUTES *new_state, uint32_t new_count)
+{
+    uint32_t attributes = group->Attributes, j;
+
+    if (reset_to_default)
+        return (attributes & SE_GROUP_USE_FOR_DENY_ONLY)
+                   ? attributes : group_enable(attributes, (attributes & SE_GROUP_ENABLED_BY_DEFAULT) != 0);
+    for (j = 0; j < new_count; j++)
+        if (RtlEqualSid(group->Sid, new_state[j].Sid))
+            attributes = group_enable(attributes, (new_state[j].Attributes & SE_GROUP_ENABLED) != 0);
+    return attributes;
 }
 
 uint32_t SeTokenGroupsBefore(const ACCESS_TOKEN *token, int reset_to_default,
                              const SID_AND_ATTRIBUTES *new_state, uint32_t new_count,
                              SID_AND_ATTRIBUTES before[TOKEN_MAX_GROUPS])
 {
-    uint32_t i, j, n = 0;
+    uint32_t i, n = 0;
 
-    for (i = 0; i < token->GroupCount; i++) {
-        for (j = 0; !reset_to_default && j < new_count; j++)
-            if (group_takes(&token->Groups[i], &new_state[j]))
-                break;
-        if (reset_to_default || j < new_count)
+    for (i = 0; i < token->GroupCount; i++)
+        if (group_adjusted(&token->Groups[i], reset_to_default, new_state, new_count) != token->Groups[i].Attributes)
             before[n++] = token->Groups[i];
-    }
     return n;
 }
 
@@ -429,40 +452,15 @@ int32_t NtAdjustGroupsToken(ACCESS_TOKEN *token, int reset_to_default,
                              const SID_AND_ATTRIBUTES *new_state,
                              uint32_t new_count)
 {
-    uint32_t i, j;
+    uint32_t i;
 
     if (!token)
         return STATUS_INVALID_HANDLE;
-
-    if (reset_to_default) {
-        for (i = 0; i < token->GroupCount; i++) {
-            /* Restore enabled-by-default state, but never re-enable deny-only */
-            if (token->Groups[i].Attributes & SE_GROUP_USE_FOR_DENY_ONLY)
-                continue;
-            if (token->Groups[i].Attributes & SE_GROUP_ENABLED_BY_DEFAULT)
-                token->Groups[i].Attributes |= SE_GROUP_ENABLED;
-            else
-                token->Groups[i].Attributes &= ~SE_GROUP_ENABLED;
-        }
-        token->ModifiedId = NtAllocateLocallyUniqueId();
-        return STATUS_SUCCESS;
-    }
-
-    if (!new_state)
+    if (!reset_to_default && !new_state)
         return STATUS_INVALID_PARAMETER;
 
-    for (j = 0; j < new_count; j++) {
-        for (i = 0; i < token->GroupCount; i++) {
-            if (!group_takes(&token->Groups[i], &new_state[j]))
-                continue;
-            if (new_state[j].Attributes & SE_GROUP_ENABLED)
-                token->Groups[i].Attributes |= SE_GROUP_ENABLED;
-            else
-                token->Groups[i].Attributes &= ~SE_GROUP_ENABLED;
-            break;
-        }
-    }
-
+    for (i = 0; i < token->GroupCount; i++)
+        token->Groups[i].Attributes = group_adjusted(&token->Groups[i], reset_to_default, new_state, new_count);
     token->ModifiedId = NtAllocateLocallyUniqueId();
     return STATUS_SUCCESS;
 }
@@ -471,7 +469,6 @@ int32_t NtAdjustGroupsToken(ACCESS_TOKEN *token, int reset_to_default,
  * Token query functions
  * ============================================================================ */
 
-extern void *memcpy(void *dst, const void *src, size_t n);
 
 /* --- NtOpenProcessToken -------------------------------------------------- */
 

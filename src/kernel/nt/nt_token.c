@@ -75,27 +75,33 @@ static struct thread *resolve_thread_handle(HANDLE h, struct task **out_task)
 }
 
 /* Resolve a token handle from the current task's handle table.  Verifies
- * the handle is a Token object (via OB type check) before returning. The
+ * the handle is a Token object (via OB type check) and that a ring-3 caller's
+ * handle was opened with the `need` rights before returning. The
  * caller drops the reference with ObDereferenceObject(). */
-static ACCESS_TOKEN *resolve_token_handle(HANDLE h)
+static NTSTATUS resolve_token_handle(HANDLE h, uint32_t need, ACCESS_TOKEN **out)
 {
     HANDLE_TABLE_ENTRY *entry;
     OBJECT_HEADER *hdr;
+    void *object;
 
     if (h == INVALID_HANDLE_VALUE || h == 0)
-        return (ACCESS_TOKEN *)0;
+        return STATUS_INVALID_HANDLE;
 
     entry = ObpLookupHandle(&task_current()->handle_table, h);
-    if (!entry || !entry->object)
-        return (ACCESS_TOKEN *)0;
+    object = entry ? entry->object : (void *)0;
+    if (!object)
+        return STATUS_INVALID_HANDLE;
 
-    hdr = OB_HEADER_FROM_BODY(entry->object);
+    hdr = OB_HEADER_FROM_BODY(object);
     if (hdr->type != ObpTokenType)
-        return (ACCESS_TOKEN *)0;
-    if (ObReferenceObjectSafe(entry->object) != 0)
-        return (ACCESS_TOKEN *)0;
+        return STATUS_INVALID_HANDLE;
+    if (ssdt_previous_mode() == SSDT_USER_MODE && (need & ~entry->granted_access))
+        return STATUS_ACCESS_DENIED;
+    if (ObReferenceObjectSafe(object) != 0)
+        return STATUS_INVALID_HANDLE;
 
-    return (ACCESS_TOKEN *)entry->object;
+    *out = (ACCESS_TOKEN *)object;
+    return STATUS_SUCCESS;
 }
 
 /* ======================================================================== */
@@ -243,9 +249,9 @@ static NTSTATUS NtQueryInformationToken_handler(uint64_t a1, uint64_t a2, uint64
     ACCESS_TOKEN *tok;
     NTSTATUS st, put = STATUS_SUCCESS;
 
-    tok = resolve_token_handle(token_handle);
-    if (!tok)
-        return STATUS_INVALID_HANDLE;
+    st = resolve_token_handle(token_handle, TOKEN_QUERY, &tok);
+    if (!NT_SUCCESS(st))
+        return st;
 
     st = (NTSTATUS)NtQueryInformationToken(tok, info_class, (void *)0, 0, 0, &needed);
     if (st == STATUS_BUFFER_TOO_SMALL && buf && buf_len >= needed) {
@@ -289,13 +295,14 @@ static NTSTATUS NtSetInformationToken_handler(uint64_t a1, uint64_t a2, uint64_t
     const void *buf = (const void *)a3;
     uint32_t buf_len = (uint32_t)a4;
     ACCESS_TOKEN *tok;
+    NTSTATUS st;
 
     if (!buf || buf_len == 0)
         return STATUS_INVALID_PARAMETER;
 
-    tok = resolve_token_handle(token_handle);
-    if (!tok)
-        return STATUS_INVALID_HANDLE;
+    st = resolve_token_handle(token_handle, TOKEN_ADJUST_DEFAULT, &tok);
+    if (!NT_SUCCESS(st))
+        return st;
     ObDereferenceObject(tok);
 
     /* All settable info classes (TokenOwner, TokenPrimaryGroup,
@@ -350,7 +357,7 @@ static NTSTATUS NtAdjustPrivilegesToken_handler(uint64_t a1, uint64_t a2, uint64
     ACCESS_TOKEN *tok;
     uint32_t count = 0, before;
     LUID_AND_ATTRIBUTES want[TOKEN_MAX_PRIVS], prev[TOKEN_MAX_PRIVS];
-    NTSTATUS st = STATUS_SUCCESS;
+    NTSTATUS st = STATUS_SUCCESS, got;
 
     if (!disable_all) {
         if (!new_state)
@@ -363,9 +370,9 @@ static NTSTATUS NtAdjustPrivilegesToken_handler(uint64_t a1, uint64_t a2, uint64
         if (NT_SUCCESS(st))
             st = nt_get(want, new_state->Privileges, (uint64_t)count * sizeof(want[0]));
     }
-    tok = resolve_token_handle(token_handle);
-    if (!tok)
-        return STATUS_INVALID_HANDLE;
+    got = resolve_token_handle(token_handle, TOKEN_ADJUST_PRIVILEGES | (prev_state ? TOKEN_QUERY : 0), &tok);
+    if (!NT_SUCCESS(got))
+        return got;
     if (!NT_SUCCESS(st)) {
         ObDereferenceObject(tok);
         return st;
@@ -473,11 +480,11 @@ static NTSTATUS NtAdjustGroupsToken_handler(uint64_t a1, uint64_t a2, uint64_t a
     struct group_request *r;
     ACCESS_TOKEN *tok;
     uint32_t count = 0, before, needed, i;
-    NTSTATUS st = STATUS_SUCCESS;
+    NTSTATUS st = STATUS_SUCCESS, got;
 
-    tok = resolve_token_handle(token_handle);
-    if (!tok)
-        return STATUS_INVALID_HANDLE;
+    got = resolve_token_handle(token_handle, TOKEN_ADJUST_GROUPS | (prev_state ? TOKEN_QUERY : 0), &tok);
+    if (!NT_SUCCESS(got))
+        return got;
     r = kmalloc(sizeof(*r));
     if (!r)
         st = STATUS_INSUFFICIENT_RESOURCES;
@@ -542,6 +549,7 @@ static NTSTATUS NtPrivilegeCheck_handler(uint64_t a1, uint64_t a2, uint64_t a3)
     uint8_t *result = (uint8_t *)a3;
     ACCESS_TOKEN *tok;
     uint32_t count, span;
+    NTSTATUS st;
     /* Fixed scratch large enough for the header + the maximum privilege count;
      * zero-initialized so a shrinking/racing caller count can never expose stale
      * stack to the privilege scan. */
@@ -552,15 +560,15 @@ static NTSTATUS NtPrivilegeCheck_handler(uint64_t a1, uint64_t a2, uint64_t a3)
     if (!user_ps || !result)
         return STATUS_INVALID_PARAMETER;
 
-    tok = resolve_token_handle(client_token);
-    if (!tok)
-        return STATUS_INVALID_HANDLE;
-
     /* Bound the count BEFORE the span multiply so it cannot overflow: with
      * count <= TOKEN_MAX_PRIVS the span is at most sizeof(buf). */
     count = user_ps->PrivilegeCount;
     if (count > TOKEN_MAX_PRIVS)
         return STATUS_INVALID_PARAMETER;
+
+    st = resolve_token_handle(client_token, TOKEN_QUERY, &tok);
+    if (!NT_SUCCESS(st))
+        return st;
 
     span = (uint32_t)sizeof(PRIVILEGE_SET) +
            count * (uint32_t)sizeof(LUID_AND_ATTRIBUTES);
@@ -580,6 +588,7 @@ static NTSTATUS NtPrivilegeCheck_handler(uint64_t a1, uint64_t a2, uint64_t a3)
         *result = 1;
     else
         *result = 0;
+    ObDereferenceObject(tok);
 
     /* Propagate the SE_PRIVILEGE_USED_FOR_ACCESS marks back to the caller. */
     memcpy(user_ps, ps, span);

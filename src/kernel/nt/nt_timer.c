@@ -69,33 +69,8 @@ static int armed_list_remove_locked(TIMER_OBJECT *to)
 
 /* --- nt_timer_tick (ISR context) ----------------------------------------
  *
- * Two-phase design to minimize lock hold time:
- *   Phase A: under s_armed_lock, scan the queue. Periodic timers are
- *            re-armed in place (list pointer stays). One-shot timers are
- *            unlinked from the armed list. In both cases we push the
- *            fired timer onto a local "to_signal" chain (via the SAME
- *            next_armed field, reused for a transient second role that
- *            is safe only because we still logically "own" the entry
- *            until the caller would unmap it).
- *   Phase B: after releasing s_armed_lock, walk the local chain and
- *            call event_set() on each. event_set() may enumerate and
- *            wake waiters; keeping it outside the spinlock prevents
- *            lock contention from scaling with waiter counts.
- *
- * Reusing next_armed for the local chain is safe because for each timer
- * we either (a) left it on the armed list with `on_queue=1` and we do
- * NOT re-link it onto any signal chain, reading next_armed one more
- * time before unlock; or (b) we unlinked it and cleared on_queue before
- * re-purposing next_armed to walk the local chain. Concurrent arm/
- * cancel paths check on_queue under the same lock, so they cannot see
- * the transient state.
- *
- * To keep semantics simple, periodic timers signal inline (event_set
- * still called from ISR), because they stay on the armed list and we
- * would otherwise need a separate secondary link. This is the same
- * lock-held event_set as before but only fires ONCE per periodic timer
- * per tick, which is the lower-contention case. The hot case we
- * optimize here is a burst of one-shot timers expiring together.
+ * Signals every timer that is due, under s_armed_lock: a timer set again or
+ * cancelled meanwhile is either signalled before that or not at all.
  * ------------------------------------------------------------------------- */
 
 void nt_timer_tick(void)
@@ -103,9 +78,7 @@ void nt_timer_tick(void)
     uint64_t now;
     uint64_t irqf;
     TIMER_OBJECT *to;
-    TIMER_OBJECT *next;
     TIMER_OBJECT **pp;
-    TIMER_OBJECT *signal_chain = (TIMER_OBJECT *)0;
 
     now = uptime_ns();
     if (now == 0)
@@ -114,52 +87,28 @@ void nt_timer_tick(void)
     spin_lock_irqsave(&s_armed_lock, &irqf);
 
     pp = &s_armed_head;
-    to = *pp;
-    while (to) {
-        next = to->next_armed;
-
-        if (to->active && to->due_ns <= now) {
-            if (to->period_ms > 0) {
-                /* Periodic: re-arm for next period. Signal inline under
-                 * the lock (one event_set per periodic timer per tick). */
-                uint64_t period_ns = to->period_ms * 1000000ULL;
-                to->due_ns += period_ns;
-                if (to->due_ns <= now)
-                    to->due_ns = now + period_ns;
-                event_set(&to->event);
-                pp = &to->next_armed;
-            } else {
-                /* One-shot: unlink from armed list, clear active, push
-                 * onto local signal chain for deferred wake. Take a reference
-                 * (safe under the lock -- a concurrent close's nt_timer_detach
-                 * also takes s_armed_lock) so the deferred event_set in Phase B
-                 * cannot race a last-handle close freeing the TIMER_OBJECT. */
-                *pp = to->next_armed;
-                to->on_queue = 0;
-                to->active = 0;
-                ObReferenceObject(to);
-                to->next_armed = signal_chain;
-                signal_chain = to;
-                /* pp unchanged: continue at our former successor. */
-            }
-        } else {
+    while ((to = *pp)) {
+        if (!to->active || to->due_ns > now) {
             pp = &to->next_armed;
+            continue;
         }
+        if (to->period_ms > 0) {
+            uint64_t period_ns = to->period_ms * 1000000ULL;
 
-        to = next;
+            to->due_ns += period_ns;
+            if (to->due_ns <= now)
+                to->due_ns = now + period_ns;
+            pp = &to->next_armed;
+        } else {
+            *pp = to->next_armed;
+            to->next_armed = (TIMER_OBJECT *)0;
+            to->on_queue = 0;
+            to->active = 0;
+        }
+        event_set(&to->event);
     }
 
     spin_unlock_irqrestore(&s_armed_lock, irqf);
-
-    /* Phase B: wake one-shot fire chain OUTSIDE the spinlock, then drop the
-     * Phase-A pin (which may now free the timer if its last handle closed). */
-    while (signal_chain) {
-        TIMER_OBJECT *fired = signal_chain;
-        signal_chain = fired->next_armed;
-        fired->next_armed = (TIMER_OBJECT *)0;
-        event_set(&fired->event);
-        ObDereferenceObject(fired);
-    }
 }
 
 /* --- nt_timer_detach (on_close / on_delete callback) -------------------- */
