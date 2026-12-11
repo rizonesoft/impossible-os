@@ -796,12 +796,15 @@ static void test_tlb_shootdown_remote_stale(void)
     s_shoot_seen = 0;
     TEST_ASSERT_EQ(tlb_shootdown((uintptr_t)&s_shoot_seen, 1), 0, "the next one, of another page, is");
     TEST_ASSERT_EQ(s_shoot_seen, 0xB0B0000000000BBBull, "and leaves no CPU with the old translation");
-    TEST_ASSERT_EQ(vmm_map_page(va, fa, flags), 0, "leaf restored to frame A");
-    TEST_ASSERT_EQ(tlb_shootdown(va, 1), 0, "on every CPU");
-    rc = probe_off();
-    TEST_ASSERT_EQ(rc, 0, "no probe is left running");
+    rc = vmm_map_page(va, fa, flags);
+    if (rc == 0)
+        rc = tlb_shootdown(va, 1);
+    TEST_ASSERT_EQ(rc, 0, "leaf restored to frame A on every CPU");
+    if (probe_off() != 0)
+        rc = -1;
+    TEST_ASSERT_EQ(rc, 0, "and no probe is left running");
     if (rc != 0)
-        return;         /* a CPU may still read the stack: it stays */
+        return;         /* a CPU may still reach frame B here: both stay */
 
     TEST_ASSERT_EQ(kstack_free(va, 1), 0, "test stack released");
     pmm_free_frame(fb);
@@ -875,10 +878,6 @@ static void test_stack_guard_refused_remotely(void)
         (void)kstack_free(va + 4096u, 1);   /* retried with the stacks */
 }
 
-/* kstack_alloc: the stack is a direct-map address, its bottom page is a
- * labelled guard with no HHDM leaf, the install ran a shootdown round when
- * another CPU was online, and kstack_free restores the leaf and retires the
- * registration before the frames go back. */
 /* A stack guard whose shootdown round fails is never reported: with the leaf
  * restorable the install withdraws it (UNAVAILABLE, frame reusable); with the
  * restore failing too it keeps the guard and says the frame is NOT reusable
@@ -902,6 +901,7 @@ static void test_stack_guard_failed_shootdown(void)
     rc = vmm_install_stack_guard(va, phys, "TEST: failed-round guard");
     TEST_ASSERT_EQ(tlb_test_fail_none(), 0, "the install's round failed");
     TEST_ASSERT_EQ(rc, VMM_GUARD_UNAVAILABLE, "failed round: guard withdrawn, frame reusable");
+    TEST_ASSERT(vmm_query_flags(va) & VMM_FLAG_WRITABLE, "its page writable again");
     if (rc != VMM_GUARD_UNAVAILABLE) {
         if (rc != VMM_GUARD_VA_UNSAFE)
             (void)kstack_free(va + 4096u, 1);   /* it owns the run from here */
@@ -928,12 +928,17 @@ static void test_stack_guard_failed_shootdown(void)
     rc = vmm_uninstall_stack_guard(va, phys);
     TEST_ASSERT_EQ(rc, 0, "release restores the kept guard");
     TEST_ASSERT_EQ(vmm_get_physical(va), (uint64_t)phys, "released: leaf back");
+    TEST_ASSERT(vmm_query_flags(va) & VMM_FLAG_WRITABLE, "and writable");
+    TEST_ASSERT(vmm_guard_page_label(va) == (const char *)0, "released: registration retired");
     if (rc == 0)
         pmm_free_contiguous(phys, 2);
     else
         (void)kstack_free(va + 4096u, 1);
 }
 
+/* kstack_alloc: the stack is a direct-map address, its bottom page is a
+ * labelled guard with no HHDM leaf, the install ran a shootdown round when
+ * another CPU was online, and kstack_free gives the frames back. */
 static void test_kstack_guard_lifecycle(void)
 {
     static const char label[] = "GUARD: kstack lifecycle test";
@@ -957,10 +962,10 @@ static void test_kstack_guard_lifecycle(void)
     if (others)
         TEST_ASSERT(tlb_test_rounds() > rounds0, "install shot the guard down on the other CPUs");
 
+    kstack_test_watch(base);
     TEST_ASSERT_EQ(kstack_free(base, 2), 0, "release succeeds");
-    TEST_ASSERT_EQ(vmm_get_physical(guard), (uint64_t)gphys, "release restored the guard's HHDM leaf");
-    TEST_ASSERT(vmm_query_flags(guard) & VMM_FLAG_WRITABLE, "restored leaf is writable");
-    TEST_ASSERT(vmm_guard_page_label(guard) == (const char *)0, "registration retired");
+    TEST_ASSERT_EQ(kstack_test_watch_frees(), 3, "and its frames go back: another CPU may have them now");
+    kstack_test_watch(0);
 }
 
 /* A stack whose guard cannot be restored is kept for a later try, whoever

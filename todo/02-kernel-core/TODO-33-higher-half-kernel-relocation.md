@@ -2301,7 +2301,7 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
   - Recommendation: Assert release of the fixture's own section backing. If using the PMM test tracker, include contiguous allocations so it observes both section frames.
 
 - [x] Frame reuse can still fail a correct rundown
-  - Fixed in `84cb06b12`: the test counts live sections and asks nothing of the frame allocator.
+  - Fixed: the test counts live sections, and follows its own two frames through the PMM test tracker.
   - P2, round pass at `5fd9d5b0f`, `src/kernel/test/test_ob.c:1717-1724`
   - Recommendation: Record successful frees of both fixture frames at the PMM release operation. Assert that neither was released before the final rundown and that each was released once during it.
 
@@ -2352,7 +2352,7 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
   - P2, plan pass at `43b1dd4f0`, `src/kernel/test/test_vmm.c:876-887`
   - Recommendation: Allow the second install only after the first returns UNAVAILABLE. Send every other result directly to the common cleanup with its ownership state intact. Exercise an unexpected KEPT at the first install in the fixture regression.
 - [x] A timed-out AP can finish the probe after fixture cleanup
-  - Fixed: clearing a probe waits for one that is running, and a test keeps its frames when one does not end.
+  - Fixed: clearing a probe waits up to two seconds for one that is running, and a test keeps its frames when it does not end. Section 27 holds giving them back.
   - P2, plan pass at `43b1dd4f0`, `src/kernel/mm/tlb.c:255-260`
   - Recommendation: Give the test-only probe a disarm operation that accounts for callbacks already admitted. Keep the run and result storage owned until the last callback exits. Exercise the timeout with a callback held after admission.
 - [x] The address-reuse regression can pass without reusing the address
@@ -2365,11 +2365,11 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
   - Recommendation: Use a controlled run to drive VA_UNSAFE through kstack_alloc. Assert allocation refusal, zero frames returned and no retry entry for that run. Restore the test mapping before reclaiming the fixture.
 
 - [x] Clearing the probe pointer and reading the count need store-to-load ordering
-  - Dropped: it was a defect of a redesign that four plan passes did not clear, and that redesign was not built.
+  - Fixed: the clear and the probe count themselves in one order (`tlb.c`).
   - P2, plan pass at `43b1dd4f0`, `src/kernel/mm/tlb.c:255-260`
   - Recommendation: Specify the admission protocol's atomic ordering. For example, use sequentially consistent operations for the pointer clear, count check, admission increment and pointer load, with the decrement after the callback. Apply the drain contract to both remote-probe callers, including test_tlb_shootdown_remote_stale before it releases its frames.
 - [x] A callback that finishes after the deadline leaves its fixture orphaned
-  - Dropped: it was a defect of a redesign that four plan passes did not clear, and that redesign was not built.
+  - Moved to section 27, which holds the one item for this.
   - P2, plan pass at `43b1dd4f0`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2352-2354`
   - Recommendation: On timeout, retain the fixture and its callback context under a test-owned pending-cleanup record. Prevent context reuse until the last callback exits, then finish teardown from test context. Exercise a callback held past the deadline and verify its eventual release exactly once.
 - [x] Eight allocations cannot guarantee reuse of the released stack
@@ -2403,7 +2403,7 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
   - Recommendation: Exercise VA_UNSAFE with an identified test run and observe both the queue and PMM release point, or leave that specific coverage item open.
 
 - [x] Disarming the probe can return while the AP still owns a read
-  - Fixed: clearing a probe waits for one that is running, and a test keeps its frames when one does not end.
+  - Fixed: clearing a probe waits up to two seconds for one that is running, and a test keeps its frames when it does not end. Section 27 holds giving them back.
   - P2, plan pass at `43b1dd4f0`, `src/kernel/mm/tlb.c:255-260`
   - Recommendation: Apply one admission and completion protocol to both probe callers. Keep the admitted callback's address, result slot and frames owned until it exits. If the wait expires, defer cleanup. Test by holding a callback after admission across disarm and checking that the frames are released exactly once after it resumes.
 - [x] UNAVAILABLE does not prove the injected shootdown ran
@@ -2411,7 +2411,7 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
   - P2, plan pass at `43b1dd4f0`, `src/kernel/test/test_vmm.c:876-883`
   - Recommendation: Capture tlb_test_fail_none() immediately after the first install and require zero remaining rounds before crediting rollback or starting the second install. Check the original frame and writable leaf while the run is still owned.
 - [x] The cleanup regression checks the guard label after ownership ends
-  - Dropped: it was a defect of a redesign that four plan passes did not clear, and that redesign was not built.
+  - Fixed: no test reads a guard once its frames have gone back.
   - P2, plan pass at `43b1dd4f0`, `src/kernel/test/test_vmm.c:897-904`
   - Recommendation: Check label retirement while the fixture owns the run. For immediate release, assert the frame count returned by pmm_free_contiguous or the existing per-stack release witness. For deferred release, verify the ownership transfer and count the eventual return on retry.
 - [x] Same-address replacement remains an unreported coverage gap
@@ -2422,6 +2422,27 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
   - Moved to section 27, which holds the one item for this.
   - P3, plan pass at `43b1dd4f0`, `src/kernel/mm/kstack.c:150-164`
   - Recommendation: Keep the allocation-level item open unless a controlled run reaches VA_UNSAFE through kstack_alloc and witnesses allocation refusal, zero returned frames and no retry entry for that run.
+
+- [x] [plan-delivery] The stale-TLB fixture can free frames while a CPU still translates A to B
+  - Fixed: both frames go back only when the mapping is restored on every CPU and no probe is running.
+  - P1, completion pass at `e43f5746f`, `src/kernel/test/test_vmm.c:799-807`
+  - Recommendation: Make successful restoration of A's leaf, acknowledgement of its invalidation, and callback drain explicit conditions for releasing either allocation. Preserve ownership on each failure and retry the unfinished teardown.
+- [x] [plan-delivery] A probe that finishes after the deadline leaves its fixture allocated
+  - Moved to section 27, which holds the one item for this.
+  - P2, completion pass at `e43f5746f`, `src/kernel/test/test_vmm.c:801-807`
+  - Recommendation: Retain the fixture and its teardown state across timeout. After the callback exits, finish teardown once from test context. Exercise a callback held across the deadline and observe the eventual frame returns.
+- [x] [plan-delivery] The lifecycle test still judges a guard after releasing its frames
+  - Fixed: it counts the frames that went back; the failed-shootdown test checks the restored page while it still owns it.
+  - P2, completion pass at `e43f5746f`, `src/kernel/test/test_vmm.c:960-963`
+  - Recommendation: Observe the restored writable leaf and retired label while the fixture still owns the run. Once the frames reach the PMM, judge release using the frame-return witness.
+- [x] [plan-delivery] The first failed-install regression omits two promised checks
+  - Fixed: the page must be writable again. The kept outcome is tested at the second install, where it is forced.
+  - P3, completion pass at `e43f5746f`, `src/kernel/test/test_vmm.c:901-915`
+  - Recommendation: Require both consumption and UNAVAILABLE before starting the second install, check the restored leaf's writable bit, and exercise first-install KEPT with an observed ownership transfer.
+- [x] [record] Several checked dispositions describe a different implementation
+  - Fixed: the lines above say what the code does.
+  - P3, completion pass at `e43f5746f`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2367-2374`
+  - Recommendation: Update the dispositions against HEAD. Record the ordering fix as implemented, describe the actual rundown witness, and leave the timeout cleanup and post-release observation open until fixed or assigned to an explicit owner.
 
 ---
 
@@ -2464,6 +2485,9 @@ Section 25 (Review follow-up: Per-Process PML4: Kernel High Shared, User Low Pri
   - A fix is in `43b1dd4f0`; the round that would have judged it was refused, so this section reviews it.
   - P2, round pass at `1fd1e7c6b`, `src/kernel/test/test_vmm.c:997-1006`
   - Recommendation: Capture the run at the fixture's injected restore failure. Check membership and PMM returns for that run, and allow older queue entries to be serviced without counting them toward the fixture's verdict.
+- [ ] A test whose remote probe outlives the two-second wait keeps its frames until the machine restarts
+  - P2, completion pass at `e43f5746f`, `src/kernel/test/test_vmm.c:801-807`. It needs a CPU that has stopped answering, and the test has failed by then.
+  - Done when: the frames go back once the probe has ended, or the reason to keep them is recorded.
 - [ ] The automatic retry test checks the replacement guard only when the released address comes back
   - P3, plan pass at `43b1dd4f0`, `src/kernel/test/test_vmm.c:1009-1018`
   - Done when: a run that does not see the address again reports a skip, not a pass.
