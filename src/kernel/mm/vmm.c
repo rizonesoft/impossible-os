@@ -1943,26 +1943,6 @@ int vmm_caller_range_ok(uintptr_t va, uint64_t len)
     return vmm_user_range_ok(read_cr3(), va, len);
 }
 
-/* Take the leaf of `virt` out of `root` and return what it was. */
-static pte_t user_leaf_take(uintptr_t root, uintptr_t virt)
-{
-    uint64_t rflags;
-    pte_t *leaf, was = 0;
-
-    virt &= ~((uintptr_t)0xFFF);
-    if (virt >= MM_USER_END)
-        return 0;
-    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-    leaf = leaf_slot(pt_walk(root & PTE_ADDR_MASK), virt, 0, 0);
-    if (leaf) {
-        was = *leaf;
-        *leaf = 0;
-        vmm_flush_tlb(virt);
-    }
-    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-    return was;
-}
-
 /* What a user leaf that is gone held, when it was the process's own. */
 static void user_leaf_drop(pte_t e)
 {
@@ -1972,9 +1952,47 @@ static void user_leaf_drop(pte_t e)
         pmm_free_frame(e & PTE_ADDR_MASK);
 }
 
+void vmm_unmap_user_range(uintptr_t root, uintptr_t va, uint64_t pages)
+{
+    va &= ~((uintptr_t)0xFFF);
+    if (va >= MM_USER_END)
+        return;
+    if (pages > (MM_USER_END - va) / VMM_PAGE_SIZE)
+        pages = (MM_USER_END - va) / VMM_PAGE_SIZE;
+    while (pages) {
+        /* One page table's part of the range, or a bounded batch of it, under
+         * one hold; what it held goes back after. */
+        pte_t took[VMM_SPARSE_UNMAP_BATCH];
+        uint64_t rflags, n = PT_ENTRIES - pt_index(va);
+        uint32_t i, nb = 0;
+        pte_t *leaf;
+
+        if (n > pages)
+            n = pages;
+        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+        leaf = leaf_slot(pt_walk(root & PTE_ADDR_MASK), va, 0, 0);
+        if (leaf) {
+            if (n > VMM_SPARSE_UNMAP_BATCH)
+                n = VMM_SPARSE_UNMAP_BATCH;
+            for (i = 0; i < n; i++) {
+                if (leaf[i] == 0)
+                    continue;
+                took[nb++] = leaf[i];
+                leaf[i] = 0;
+                vmm_flush_tlb(va + i * VMM_PAGE_SIZE);
+            }
+        }
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+        for (i = 0; i < nb; i++)
+            user_leaf_drop(took[i]);
+        va += n * VMM_PAGE_SIZE;
+        pages -= n;
+    }
+}
+
 void vmm_unmap_user_page(uintptr_t cr3, uintptr_t virt)
 {
-    user_leaf_drop(user_leaf_take(cr3, virt));
+    vmm_unmap_user_range(cr3, virt, 1);
 }
 
 /* Free a table of a root's lower half and everything under it. */

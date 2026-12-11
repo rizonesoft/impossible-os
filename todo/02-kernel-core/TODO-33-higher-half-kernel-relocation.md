@@ -892,6 +892,10 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - Fixed: `vmm_fill_user_pages()` finds the table once.
   - P2, performance pass at `d7de552f6`, `src/kernel/sched/task.c:3210-3218`
 
+- [x] Unmapping a section takes the page-table lock once a page
+  - Fixed: `vmm_unmap_user_range()` takes it once for each 64 pages, also when a view that could not be mapped whole goes back.
+  - P2, performance pass at `68ec7a052`, `src/kernel/ob/ob_section.c:565-566`
+
 - [x] The security ownership cross-reference contradicts both owner records
   - Fixed.
   - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:754-755`

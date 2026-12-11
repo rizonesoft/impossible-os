@@ -524,6 +524,16 @@ static void test_vmm_fill_user_pages(void)
     }
     TEST_ASSERT_EQ(vmm_user_leaf(root, end, &phys, &prot), 0, "and none after");
     TEST_ASSERT_EQ(vmm_fill_user_pages(root, base, end, VMM_USER_RW), -1, "not over pages already there");
+
+    /* A range that starts before them and ends after them. */
+    vmm_unmap_user_range(root, base + 4096u, 2);
+    TEST_ASSERT_EQ(vmm_user_leaf(root, base, &phys, &prot), 1, "the page before stays");
+    TEST_ASSERT_EQ(vmm_user_leaf(root, base + 4096u, &phys, &prot), 0, "the last of one table goes");
+    TEST_ASSERT_EQ(vmm_user_leaf(root, base + 2u * 4096u, &phys, &prot), 0, "and the first of the next");
+    TEST_ASSERT_EQ(vmm_user_leaf(root, base + 3u * 4096u, &phys, &prot), 1, "the page after stays");
+    vmm_unmap_user_range(root, base - 0x400000u, 4096u);
+    TEST_ASSERT_EQ(vmm_user_leaf(root, base, &phys, &prot), 0, "a range over absent tables takes the rest");
+    TEST_ASSERT_EQ(vmm_user_leaf(root, base + 3u * 4096u, &phys, &prot), 0, "in both tables");
     vmm_destroy_user_pml4(root);
     TEST_ASSERT_EQ(pmm_get_free_frames(), free0, "all its own");
 }

@@ -180,6 +180,9 @@ int vmm_share_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys, uint64_t 
  * shared one (vmm_share_user_page) only loses this view. */
 void vmm_unmap_user_page(uintptr_t cr3, uintptr_t virt);
 
+/* The same for `pages` pages from `va`, some of which may not be there. */
+void vmm_unmap_user_range(uintptr_t root, uintptr_t va, uint64_t pages);
+
 /* What ring 3 reaches at `virt` in the root `pml4_phys`: 1 with the 4 KiB
  * frame in *phys and the leaf's VMM_FLAG_WRITABLE / VMM_FLAG_NX bits in *prot,
  * or 0 when the page is absent, huge, or supervisor-only at any level. Reads

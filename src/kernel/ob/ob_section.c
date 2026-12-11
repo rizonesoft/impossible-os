@@ -491,10 +491,7 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
                  * can ever tear these down; leaving them mapped would strand user
                  * PTEs onto frames that section_on_delete is free to release ==
                  * a cross-process use-after-free / info-leak boundary. */
-                uint32_t pj;
-                for (pj = 0; pj < pi; pj++)
-                    vmm_unmap_user_page(t->cr3,
-                        user_va + (uintptr_t)pj * PMM_FRAME_SIZE);
+                vmm_unmap_user_range(t->cr3, user_va, pi);
                 if (t->next_section_view_va == view_end)
                     t->next_section_view_va = had;
                 so->views[i].in_use = 0;
@@ -560,10 +557,8 @@ static void section_view_release(SECTION_OBJECT *so, const SECTION_VIEW *view)
     if (t && t->cr3 && view->base_addr >= SECTION_VIEW_BASE &&
         view->base_addr < SECTION_VIEW_LIMIT) {
         uint32_t pages = (view->view_bytes + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-        uint32_t i;
 
-        for (i = 0; i < pages; i++)
-            vmm_unmap_user_page(t->cr3, view->base_addr + (uintptr_t)i * PMM_FRAME_SIZE);
+        vmm_unmap_user_range(t->cr3, view->base_addr, pages);
     }
     ObDereferenceObject(so);
 }
