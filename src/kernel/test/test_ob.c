@@ -1683,6 +1683,61 @@ static void test_section_view_protection(void)
     self->next_section_view_va = saved_va;
 }
 
+/* Two handles to one writable section: a view has the rights of the handle it
+ * was mapped by. */
+static void test_section_handle_rights(void)
+{
+    static const struct { uint32_t access; int view; uint64_t leaf; } rights[] = {
+        { SECTION_ALL_ACCESS, 1, VMM_FLAG_WRITABLE },
+        { SECTION_MAP_READ | SECTION_MAP_WRITE, 1, VMM_FLAG_WRITABLE | VMM_FLAG_NX },
+        { SECTION_MAP_READ, 1, VMM_FLAG_NX },
+        { GENERIC_READ, 1, VMM_FLAG_NX },
+        { MAXIMUM_ALLOWED, 1, VMM_FLAG_WRITABLE },
+        { SECTION_MAP_WRITE, 0, 0 },
+        { SECTION_QUERY, 0, 0 },
+    };
+    struct task *self = task_current();
+    uintptr_t saved_va = self->next_section_view_va;
+    uintptr_t root = vmm_create_user_pml4(), phys = 0, first = 0, va;
+    uint64_t prot;
+    HANDLE_TABLE ht;
+    HANDLE h;
+    uint32_t i;
+
+    if (!root) {
+        TEST_SKIP("no memory for a user root");
+        return;
+    }
+    ob_handle_table_init(&ht);
+    self->cr3 = root;
+    self->next_section_view_va = 0;
+    h = ObCreateSectionEx(&ht, 4096, PAGE_EXECUTE_READWRITE, SEC_COMMIT, INVALID_HANDLE_VALUE,
+                          "TestHandleRights", SECTION_ALL_ACCESS);
+    for (i = 0; h != INVALID_HANDLE_VALUE && i < sizeof(rights) / sizeof(rights[0]); i++) {
+        HANDLE o = ObOpenSection(&ht, rights[i].access, "TestHandleRights");
+
+        va = ObMapViewOfSection(&ht, o, self->pid);
+        TEST_ASSERT_EQ(va != 0, rights[i].view, "a view needs the right to read");
+        if (!va)
+            continue;
+        TEST_ASSERT_EQ(vmm_user_leaf(root, va, &phys, &prot), 1, "it has a page");
+        if (!first)
+            first = phys;
+        TEST_ASSERT_EQ(phys, first, "the section's");
+        TEST_ASSERT_EQ(prot & VMM_FLAG_WRITABLE, rights[i].leaf & VMM_FLAG_WRITABLE, "to write by its handle");
+        if (cpu_has(CPU_FEATURE_NX))
+            TEST_ASSERT_EQ(prot & VMM_FLAG_NX, rights[i].leaf & VMM_FLAG_NX, "to run by its handle");
+    }
+    if (!first)
+        TEST_SKIP("no memory for a section");
+    self->cr3 = 0;
+    vmm_destroy_user_pml4(root);
+    ObRundownSectionViews(self->pid);
+    ob_handle_table_destroy(&ht);
+    test_ob_cleanup_named("TestHandleRights", ObpSectionType);
+    self->next_section_view_va = saved_va;
+}
+
 /* Whichever section goes first, the views of the others are still found. */
 static void test_section_list(void)
 {
@@ -2828,6 +2883,7 @@ void test_register_ob(void)
     test_suite_register_cat("OB: NT namespace SSDT registered", test_nt_namespace_ssdt_registered, TEST_CAT_OB);
     test_suite_register_cat("OB: NT section anon roundtrip", test_nt_section_anon_roundtrip, TEST_CAT_OB);
     test_suite_register_cat("OB: section view protection", test_section_view_protection, TEST_CAT_OB);
+    test_suite_register_cat("ob: a view has its handle's rights", test_section_handle_rights, TEST_CAT_OB);
     test_suite_register_cat("ob: the list of sections", test_section_list, TEST_CAT_OB);
     test_suite_register_cat("OB: section views go with their program", test_section_views_rundown, TEST_CAT_OB);
     test_suite_register_cat("OB: NT section file-backed", test_nt_section_file_backed, TEST_CAT_OB);

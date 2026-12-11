@@ -3361,6 +3361,7 @@ static void exec_refused_whole(const uint8_t *buf, uint64_t size, int early, con
     struct task *self = task_current();
     uintptr_t root = vmm_create_user_pml4(), frame = pmm_alloc_frame();
     uint64_t free0;
+    int i, refused = 0;
 
     if (!root || !frame || vmm_map_user_page(root, va, frame) != 0) {
         if (frame)
@@ -3371,7 +3372,13 @@ static void exec_refused_whole(const uint8_t *buf, uint64_t size, int early, con
     }
     exec_test_enter_root(root);
     *(volatile uint64_t *)va = 0x5AFE5AFEu;
+    /* Once for what a first exec leaves allocated, then eight to count by. */
+    TEST_ASSERT_EQ(task_exec(buf, size, (struct task_exec_staging *)0), -1, what);
     free0 = pmm_get_free_frames();
+    for (i = 0; i < 8; i++)
+        refused += task_exec(buf, size, (struct task_exec_staging *)0) == -1;
+    TEST_ASSERT_EQ(refused, 8, "each time");
+    TEST_ASSERT(pmm_get_free_frames() + 8u > free0, "each new address space went back whole");
     if (early)
         TEST_ASSERT_EQ(fault_site_arm_set(FI_ALLOC_PMM, FAULT_SITE_EXEC_PRIVATE_FRAMES), 0, "armed");
     TEST_ASSERT_EQ(task_exec(buf, size, (struct task_exec_staging *)0), -1, what);
@@ -3379,8 +3386,6 @@ static void exec_refused_whole(const uint8_t *buf, uint64_t size, int early, con
         TEST_ASSERT(fault_site_arm_peek(FI_ALLOC_PMM) != 0, "before a new address space");
         fault_site_arm_clear(FI_ALLOC_PMM);
     }
-    TEST_ASSERT(pmm_get_free_frames() + (USER_ELF_END - USER_ELF_BASE) / 8192u > free0,
-                "the new address space went back");
     TEST_ASSERT_EQ(self->cr3, root, "the caller has its own address space");
     TEST_ASSERT_EQ(vmm_active_root(), root, "and runs in it");
     TEST_ASSERT_EQ(*(volatile uint64_t *)va, 0x5AFE5AFEull, "with its data");

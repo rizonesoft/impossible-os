@@ -765,12 +765,12 @@ static void test_kthread_create_smoke(void)
 static void test_uthread_stack_layout(void)
 {
     /* Secondary thread stacks live ABOVE the main user stack (0x8FC000)
-     * but BELOW the TEB region (0x7FFCB000).  Verify non-overlap. */
+     * but BELOW the TEB region . Verify non-overlap. */
     TEST_ASSERT(USER_THREAD_STACK_LOWEST > 0x900000ULL,
                 "USER_THREAD_STACK_LOWEST above USER_ELF_END");
     TEST_ASSERT(USER_THREAD_STACK_LOWEST > 0x1000000ULL,
                 "USER_THREAD_STACK_LOWEST above kernel region");
-    TEST_ASSERT(USER_THREAD_STACK_BASE < 0x7FFCB000ULL,
+    TEST_ASSERT(USER_THREAD_STACK_BASE + THREAD_MAX * sizeof(TEB) <= TLS_EXPANSION_VA_BASE,
                 "USER_THREAD_STACK_BASE below TEB region");
 }
 

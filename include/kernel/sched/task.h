@@ -280,22 +280,22 @@ static inline void task_utest_report_reset(struct task_utest_report *r)
  * The MAIN thread's user stack is at USER_ELF_END - USER_STACK_SIZE (0x8FC000).
  * Secondary thread stacks are placed below the TEB region, each in the highest
  * free range; with the default size and no forked thread, that is:
- *   0x7FFCB000 = lowest TEB (tid 15)
- *   0x7FFCA000 = USER_THREAD_STACK_BASE (just below TEB region)
- *   tid 1: [0x7FFC6000 .. 0x7FFCA000)  (16 KiB)
- *   tid 2: [0x7FFC2000 .. 0x7FFC6000)
- *   ...
- *   tid 15: [0x7FF8E000 .. 0x7FF92000) */
-#define USER_THREAD_STACK_BASE  0x7FFCA000ULL
+ *   0x7FFB0000 = USER_THREAD_STACK_BASE (the TEBs are above it)
+ *   tid 1: [0x7FFAC000 .. 0x7FFB0000)  (16 KiB)
+ *   tid 2: [0x7FFA8000 .. 0x7FFAC000)
+ *   ... */
+#define USER_THREAD_STACK_BASE  0x7FFB0000ULL
+/* The first page of the TLS expansion array. */
+#define TLS_EXPANSION_VA_BASE   0x7FFD0000ULL
 
 /* Lowest user thread stack VA: USER_THREAD_STACK_BASE - THREAD_MAX * USER_STACK_SIZE.
  * Must not overlap with: USER_ELF range (0x800000-0x900000), main user stack
- * (0x8FC000-0x900000), or TEB region (0x7FFCB000-0x7FFDB000). */
+ * (0x8FC000-0x900000), or the TEBs (0x7FFB0000-0x7FFDC000). */
 #define USER_THREAD_STACK_LOWEST \
     (USER_THREAD_STACK_BASE - (uint64_t)THREAD_MAX * USER_STACK_SIZE)
 
-_Static_assert(USER_THREAD_STACK_BASE < 0x7FFCB000ULL,
-    "USER_THREAD_STACK_BASE must be below TEB region (0x7FFCB000)");
+_Static_assert(USER_THREAD_STACK_BASE < TLS_EXPANSION_VA_BASE,
+    "USER_THREAD_STACK_BASE must be below the TEBs");
 _Static_assert(USER_THREAD_STACK_LOWEST < USER_THREAD_STACK_BASE,
     "USER_THREAD_STACK_LOWEST must be below BASE (not wrapped)");
 _Static_assert(USER_THREAD_STACK_LOWEST > 0x1000000ULL,

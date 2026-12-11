@@ -8,6 +8,7 @@
  * ============================================================================ */
 
 #include "kernel/ob/ob_section.h"
+#include "kernel/nt/nt_types.h"
 #include "kernel/ob/ob.h"
 #include "kernel/ob/ob_file.h"
 #include "kernel/mm/pmm.h"
@@ -362,6 +363,19 @@ uint64_t ob_section_leaf_bits(uint32_t protect)
     }
 }
 
+/* What a handle with `access` lets its holder do with a view, taken from the
+ * `bits` the section allows. 0 for no view. */
+static uint64_t section_handle_bits(uint32_t access, uint64_t bits)
+{
+    if (!bits || !(access & (SECTION_MAP_READ | GENERIC_READ | GENERIC_ALL | MAXIMUM_ALLOWED)))
+        return 0;
+    if (!(access & (SECTION_MAP_WRITE | GENERIC_WRITE | GENERIC_ALL | MAXIMUM_ALLOWED)))
+        bits &= ~(uint64_t)VMM_FLAG_WRITABLE;
+    if (!(access & (SECTION_MAP_EXECUTE | GENERIC_EXECUTE | GENERIC_ALL | MAXIMUM_ALLOWED)))
+        bits |= VMM_FLAG_NX;
+    return bits;
+}
+
 uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
                                  uint32_t view_owner_pid,
                                  uint64_t section_offset_bytes,
@@ -390,7 +404,7 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
 
     spin_lock_irqsave(&so->lk, &irqf);
 
-    bits = ob_section_leaf_bits(so->section_page_protect);
+    bits = section_handle_bits(entry->granted_access, ob_section_leaf_bits(so->section_page_protect));
     if (!so->phys_base || !bits) {
         spin_unlock_irqrestore(&so->lk, irqf);
         return 0;

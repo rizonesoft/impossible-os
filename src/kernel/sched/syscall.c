@@ -774,6 +774,21 @@ static int exec_snapshot_vec(const char *const *user_vec, uint32_t max_entries,
     return 0;
 }
 
+/* What SYS_EXEC holds while task_exec runs: the file, and the caller's own
+ * arguments and environment. */
+struct sys_exec_stage {
+    uint8_t *buf;
+    struct exec_args kept;
+};
+
+static void sys_exec_stage_release(struct task_exec_staging *st)
+{
+    struct sys_exec_stage *stage = (struct sys_exec_stage *)st->ptr;
+
+    kfree(stage->buf);
+    exec_args_drop(&stage->kept);
+}
+
 static uint64_t syscall_handler(struct interrupt_frame *frame)
 {
     uint64_t syscall_nr = frame->rax;
@@ -960,49 +975,33 @@ static uint64_t syscall_handler(struct interrupt_frame *frame)
                 ret = -1; break;
             }
 
-            /* Commit argv (always resets it: empty argv -> frame builder falls
-             * back to argc=1/name), then -- ONLY if argv succeeded -- replace
-             * environ from envp (NULL envp inherits, execv semantics). Ordering
-             * argv-before-env means an argv failure never leaves a new env with
-             * an old argv; both deep-copy the snapshot (freed right after) and
-             * unwind on failure leaving the prior value intact. An install
-             * failure fails the exec BEFORE task_exec so the loader never runs
-             * against a half-updated argv/env. Full transactionality across the
-             * whole exec (roll back / terminate on a task_exec failure after
-             * commit, and stage the commit at task_exec's no-return point) is
-             * tracked as a follow-up in the argv-array-handoff TODO -- today
-             * every exec caller returns -1 to a child that sys_exit()s, so no
-             * surviving process observes the transient state. */
+            /* The new program's argv, and its environ when envp names one (NULL
+             * inherits, execv semantics). The caller's own are kept until the
+             * new image is in place, so a refusal at any point before that
+             * leaves the caller with them. task_exec frees them with the file,
+             * through the token, before it publishes the image: after that
+             * nothing here may run. */
             {
-                int as = task_set_argv(t, (int)kargc, (const char *const *)kargv);
-                int es = (as == ENV_OK && user_envp)
-                    ? env_adopt_block(t, (const char *const *)kenvp, kenvc)
-                    : ENV_OK;
+                struct sys_exec_stage stage = { .buf = buf };
+                struct task_exec_staging st = { .release = sys_exec_stage_release, .ptr = &stage };
+                int as, es = ENV_OK;
+
+                exec_args_keep(t, &stage.kept, user_envp != NULL);
+                as = task_set_argv(t, (int)kargc, (const char *const *)kargv);
+                if (as == ENV_OK && user_envp)
+                    es = env_adopt_block(t, (const char *const *)kenvp, kenvc);
                 exec_free_vec(kargv, kargc); exec_free_vec(kenvp, kenvc);
                 if (as != ENV_OK || es != ENV_OK) {
-                    exec_release(&claim);
-                    kfree(buf);
-                    klog(LOG_WARN, "sys",
-                         "exec: argv/env install failed (argv=%d env=%d)",
+                    klog(LOG_WARN, "sys", "exec: argv/env install failed (argv=%d env=%d)",
                          (uint64_t)as, (uint64_t)es);
-                    ret = -1; break;
+                    ret = -1;
+                } else {
+                    ret = (int64_t)task_exec_claimed(buf, fsz, &st, &claim);
                 }
-            }
-
-            /* Hand task_exec the ownership token so the SUCCESS-path release
-             * happens inside it, before publication. The unconditional kfree
-             * that used to sit here worked only because INT 0x80 is an
-             * interrupt gate (IF=0), so no tick could switch this task into
-             * the new image before the free; the token makes the ordering
-             * explicit instead of load-bearing on the gate type. */
-            {
-                struct task_exec_staging st = {
-                    .release = task_exec_staging_kfree, .ptr = buf
-                };
-                ret = (int64_t)task_exec_claimed(buf, fsz, &st, &claim);
-                /* No-op when task_exec already released (success); frees on
-                 * every failure return, where the caller still owns it. The
-                 * claim likewise: taken over by task_exec, or given back. */
+                if (ret == -1)
+                    exec_args_restore(t, &stage.kept);
+                /* No-op when task_exec already released (success). The claim
+                 * likewise: taken over by task_exec, or given back. */
                 task_exec_staging_release(&st);
                 exec_release(&claim);
             }

@@ -3020,7 +3020,10 @@ static PEB *peb_alloc_for_task(uint32_t pid, uintptr_t image_base,
 
 /* Base address for TEB pages -- one page per thread, growing downward */
 #define TEB_USER_BASE   0x7FFDB000ULL  /* below env block at 0x7FFDC000 */
-#define TLS_EXPANSION_VA_BASE  0x7FFD0000ULL
+#define TEB_BYTES       ((sizeof(TEB) + 4095u) & ~(uintptr_t)4095u)
+#define TEB_PAGES       (TEB_BYTES / 4096u)
+_Static_assert(TLS_EXPANSION_VA_BASE - USER_THREAD_STACK_BASE >= THREAD_MAX * TEB_BYTES,
+               "every thread's TEB fits between the thread stacks and the TLS expansion pages");
 #define TLS_EXPANSION_PAGES    2  /* 8 KiB = 1024 slots x 8 bytes */
 
 /* Allocate and populate a TEB for a thread of the running user task, at the
@@ -3033,19 +3036,22 @@ static TEB *teb_alloc_for_task(uint32_t pid, uint32_t tid,
                                 void *peb_addr)
 {
     const uintptr_t tls_end = TLS_EXPANSION_VA_BASE + TLS_EXPANSION_PAGES * 4096u;
-    uintptr_t teb_virt = vmm_user_free_below(tasks[pid].cr3, tls_end, TEB_USER_BASE + 4096u, 4096u);
+    uintptr_t teb_virt = vmm_user_free_below(tasks[pid].cr3, tls_end, TEB_USER_BASE + 4096u, TEB_BYTES);
     uintptr_t teb_phys;
     TEB *teb;
 
     if (!teb_virt)
-        teb_virt = vmm_user_free_below(tasks[pid].cr3, USER_THREAD_STACK_BASE, TLS_EXPANSION_VA_BASE, 4096u);
+        teb_virt = vmm_user_free_below(tasks[pid].cr3, USER_THREAD_STACK_BASE, TLS_EXPANSION_VA_BASE, TEB_BYTES);
     if (!teb_virt)
         return (TEB *)0;
-    teb_phys = pmm_alloc_frame();
+    teb_phys = pmm_alloc_contiguous(TEB_PAGES);
     if (!teb_phys) return (TEB *)0;
+    memset(mm_phys_to_hhdm(teb_phys), 0, TEB_BYTES);
 
-    if (vmm_map_user_page(tasks[pid].cr3, teb_virt, teb_phys) != 0) {
-        pmm_free_frame(teb_phys);
+    if (vmm_map_user_range(tasks[pid].cr3, teb_virt, teb_phys, TEB_PAGES,
+                           VMM_USER_RW | VMM_FLAG_NX | VMM_FLAG_PAGE_OWNED) != 0) {
+        for (uint32_t i = 0; i < TEB_PAGES; i++)
+            pmm_free_frame(teb_phys + i * 4096u);
         return (TEB *)0;
     }
     teb = (TEB *)teb_virt;
@@ -4644,7 +4650,7 @@ static void thread_wrapper(void)
 
 /*
  * TLS expansion array VA: 2 pages (8 KiB = 1024 x 8 bytes) per task.
- * Placed below the TEB region: 0x7FFD0000 (well below TEB at 0x7FFDB000).
+ * Placed below the TEB region: 0x7FFD0000 (below the first thread's TEB at 0x7FFDA000).
  */
 
 /* tls_lock defined at top of file with other static state */

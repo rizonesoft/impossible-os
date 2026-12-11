@@ -427,6 +427,24 @@ uint16_t **CommandLineToArgvW(struct task *caller, const uint16_t *lpCmdLine,
  * header layout is width-independent. */
 void cmdline_free_argv(void *argv);
 
+/* A task's arguments and environment, put aside by SYS_EXEC until the new
+ * program is in place. `has_env`: the environment too. */
+struct exec_args {
+    char   **argv;
+    char   **environ;
+    int      argc;
+    uint32_t environ_count;
+    uint32_t environ_bytes;
+    int      has_env;
+};
+
+/* Put `t`'s aside in `kept`, leaving it none. */
+void exec_args_keep(struct task *t, struct exec_args *kept, int has_env);
+/* Give `kept` back to `t`, freeing what it has since been given. */
+void exec_args_restore(struct task *t, struct exec_args *kept);
+/* Free `kept`, if it holds anything. */
+void exec_args_drop(struct exec_args *kept);
+
 /* Pure sizing helper: EXACT number of user-stack bytes the initial argv frame
  * consumes, matching the task_exec builder byte-for-byte -- qword-rounded string
  * bytes + string-area parity pad + argc parity pad + the argv[] pointer array

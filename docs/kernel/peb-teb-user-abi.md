@@ -20,9 +20,9 @@ sequenceDiagram
     K->>U: SYSRET or IRETQ
 ```
 
-When `task_exec()` in [`task.c`](../../src/kernel/sched/task.c) starts a program, it builds the PEB, the process parameters block and the environment block at fixed user addresses (PEB at `0x7FFDE000`), and `teb_alloc_for_task()` places the first thread's TEB at `0x7FFDB000`. A minimal loader data block lists the main executable in all three Windows module lists, so `ntdll` does not fault walking an empty list. The kernel writes the new GS base before publishing the TEB pointer with release ordering, and the scheduler reads them in the opposite order, so a CPU that sees the TEB always sees its GS base; that ordering fixed an intermittent boot halt.
+When `task_exec()` in [`task.c`](../../src/kernel/sched/task.c) starts a program, it builds the PEB, the process parameters block and the environment block at fixed user addresses (PEB at `0x7FFDE000`), and `teb_alloc_for_task()` places the first thread's TEB, two pages long, at `0x7FFDA000`. A minimal loader data block lists the main executable in all three Windows module lists, so `ntdll` does not fault walking an empty list. The kernel writes the new GS base before publishing the TEB pointer with release ordering, and the scheduler reads them in the opposite order, so a CPU that sees the TEB always sees its GS base; that ordering fixed an intermittent boot halt.
 
-Additional user threads come from `uthread_create()`, which builds a real ring-3 return frame with its own kernel stack, user stack and TEB, placed one page apart per thread ID below the first TEB.
+Additional user threads come from `uthread_create()`, which builds a real ring-3 return frame with its own kernel stack, user stack and TEB, placed in the highest free addresses below the first.
 
 Thread-local storage is a per-process bitmap: 64 slots live in the TEB's `TlsSlots` array and 1024 more pointer slots are allocated on demand into an 8 KiB, two-page expansion array the first time a program needs them.
 
@@ -65,7 +65,7 @@ On boot, serial prints the PEB and TEB addresses for each user process (`PID N: 
 
 ## How does it compare with Windows 11 and Linux?
 
-Windows keeps the PEB and TEB as private `ntdll` and loader internals; Linux has no equivalent structures and uses the raw ELF stack, the C library's thread block and a per-thread `errno`. Impossible OS matches Windows on the core contract: PEB, TEB, `swapgs`, static and expansion TLS, the shared time page and per-thread TEBs for real user threads. The remaining gaps are ABI-correctness and robustness items, chiefly the x64 PEB version offsets and the two-page TEB mapping.
+Windows keeps the PEB and TEB as private `ntdll` and loader internals; Linux has no equivalent structures and uses the raw ELF stack, the C library's thread block and a per-thread `errno`. Impossible OS matches Windows on the core contract: PEB, TEB, `swapgs`, static and expansion TLS, the shared time page and per-thread TEBs for real user threads. The remaining gaps are ABI-correctness and robustness items, chiefly the x64 PEB version offsets.
 
 ## See also
 

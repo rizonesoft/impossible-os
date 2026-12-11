@@ -1063,6 +1063,54 @@ int task_set_argv(struct task *t, int argc, const char *const *argv)
     return ENV_OK;
 }
 
+/* Exchange `t`'s arguments, and its environment when they hold one, with `a`'s. */
+static void exec_args_swap(struct task *t, struct exec_args *a)
+{
+    struct exec_args was = *a;
+
+    mutex_lock(&t->environ_lock);
+    a->argv = t->argv;
+    a->argc = t->argc;
+    t->argv = was.argv;
+    t->argc = was.argc;
+    if (was.has_env) {
+        a->environ = t->environ;
+        a->environ_count = t->environ_count;
+        a->environ_bytes = t->environ_bytes;
+        t->environ = was.environ;
+        t->environ_count = was.environ_count;
+        t->environ_bytes = was.environ_bytes;
+    }
+    mutex_unlock(&t->environ_lock);
+}
+
+void exec_args_keep(struct task *t, struct exec_args *kept, int has_env)
+{
+    *kept = (struct exec_args){ .has_env = has_env };
+    exec_args_swap(t, kept);
+}
+
+void exec_args_restore(struct task *t, struct exec_args *kept)
+{
+    exec_args_swap(t, kept);
+    exec_args_drop(kept);
+}
+
+void exec_args_drop(struct exec_args *kept)
+{
+    uint32_t i;
+
+    for (i = 0; kept->argv && i < (uint32_t)kept->argc; i++)
+        if (kept->argv[i])
+            env_str_free(kept->argv[i], env_strlen(kept->argv[i]) + 1);
+    kfree(kept->argv);
+    for (i = 0; kept->environ && i < kept->environ_count; i++)
+        if (kept->environ[i])
+            env_str_free(kept->environ[i], env_strlen(kept->environ[i]) + 1);
+    kfree(kept->environ);
+    *kept = (struct exec_args){ 0 };
+}
+
 /* Is `e` a storable "KEY=VALUE" entry? Must contain '=', carry a non-empty legal
  * name, and fit the name and value byte caps. SINGLE definition of well-formedness
  * for every path that publishes an entry: the lenient exec path skips what this

@@ -507,23 +507,22 @@ Currently, all threads in a process share `tasks[pid].teb` (one TEB per task), w
 ## 16. TEB Multi-Page Mapping and User-VA Non-Overlap
 `sizeof(TEB)` is 0x2000 -- `TlsSlots` at 0x1480 and `TlsExpansionSlots` at 0x1780 push the struct into a second page -- but `teb_alloc_for_task()` allocates one frame, maps one 4 KiB page, zeroes 4096 bytes, and strides per-thread TEBs by 0x1000. Triple-confirmed by the §1 review (Codex adversarial + consistency + perf): `gs:[0x1480]`/`gs:[0x1780]` and `tls_get_value`/`tls_set_value` touch the unmapped second page, which for TID 0 aliases the env block (0x7FFDC000) and for TID N aliases TID N-1's TEB. Latent today (single-thread binaries; short env lands in the zeroed page-tail) but a real isolation/corruption defect. -> XREF: §1 (TEB struct/size), §6 (teb_alloc_for_task), §15 (per-thread TEB stride).
 
-- [ ] Define `TEB_PAGES = 2` / `TEB_STRIDE = 0x2000` in `task.c`; `_Static_assert(sizeof(TEB) <= TEB_PAGES * 0x1000)`
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q4. `teb.h` pads TEB to 0x2000 and neither constant exists.
-- [ ] `teb_alloc_for_task()`: `pmm_alloc_contiguous(TEB_PAGES)`, map both pages, zero the full `TEB_PAGES * 0x1000` (today: one frame/page/4096 bytes)
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q4. `task.c:3359-3371` still allocates, maps and zeroes one page.
-- [ ] Stride per-thread TEB VAs by `TEB_STRIDE` (`TEB_USER_BASE - tid * TEB_STRIDE`), not 0x1000
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q4. The stride is still 0x1000 (`task.c:3358`).
-- [ ] Relocate the TEB region to a design-pinned dedicated band: `TEB_USER_BASE=0x7FF88000`, band [0x7FF6A000,0x7FF8A000) below USER_THREAD_STACK_LOWEST; PEB/RTLPP/ENV/TLS-expansion/user-stacks unchanged
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q4: TEB VA-layout move, parked with the campaign. `TEB_USER_BASE` is still 0x7FFDB000 (`task.c:3349`).
-- [ ] Sequence (dep §19): create cr3 first, map both TEB pages via vmm_map_user_page(cr3), init via identity-mapped frames, set threads[0].teb/kernel_gs_base, THEN publish exec_pending
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q4. Only the mapping half is left: the publish order already holds (`task.c:4480`).
-- [ ] `task_cleanup()`: unmap `TEB_PAGES` per secondary-thread TEB
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q4. `task.c:4969-4971` unmaps one page per secondary thread.
+- [x] Define `TEB_PAGES = 2` / `TEB_STRIDE = 0x2000` in `task.c`; `_Static_assert(sizeof(TEB) <= TEB_PAGES * 0x1000)`
+  - `TEB_BYTES` and `TEB_PAGES` come from `sizeof(TEB)`. With the higher-half relocation section 6, 2026-12-11.
+- [x] Give a TEB both of its pages, zeroed
+  - Done: both pages are mapped in the process's root. With the higher-half relocation section 6, 2026-12-11.
+- [x] Stride per-thread TEB VAs by `TEB_STRIDE` (`TEB_USER_BASE - tid * TEB_STRIDE`), not 0x1000
+  - A TEB takes the highest free two pages, so no stride is needed. With the higher-half relocation section 6, 2026-12-11.
+- [x] Relocate the TEB region to a design-pinned dedicated band: `TEB_USER_BASE=0x7FF88000`, band [0x7FF6A000,0x7FF8A000) below USER_THREAD_STACK_LOWEST; PEB/RTLPP/ENV/TLS-expansion/user-stacks unchanged
+  - Decided: the TEBs stay where they are and the thread stacks move down to `0x7FFB0000`, which leaves room for all sixteen; a `_Static_assert` holds it. With the higher-half relocation section 6, 2026-12-11.
+- [x] Sequence (dep §19): create cr3 first, map both TEB pages via vmm_map_user_page(cr3), init via identity-mapped frames, set threads[0].teb/kernel_gs_base, THEN publish exec_pending
+  - Done: the process's root is made and the TEB mapped in it before `exec_pending` is set. With the higher-half relocation section 6, 2026-12-11.
+- [x] Free both pages of a secondary thread's TEB
+  - A TEB's pages are freed with the process's root. With the higher-half relocation section 6, 2026-12-11.
 - [ ] Non-overlap unit test: `sizeof(TEB)` vs stride; TID 0 + highest-TID TEB ranges vs env/RTLPP/PEB/TLS-expansion/user-stack ranges
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q4. Tests the layout the items above introduce.
-- [ ] [HIGH] teb_alloc_for_task maps via vmm_map_page (kernel PML4, GLOBAL) so all processes share the per-tid TEB VA (cross-process aliasing); cleanup uses vmm_unmap_user_page(cr3). Fix: map via vmm_map_user_page(cr3) + check return/free
-  - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q4. Still `vmm_map_page` at `task.c:3364`.
-  - The stated fix is not sufficient. `vmm_map_user_page(cr3)` reuses a present PDPT entry (`vmm.c:1238-1240`) and `vmm.c:1099-1101` copies the kernel PDPT[1..] into every user PML4, so a VA in 1-2 GiB lands in the shared kernel PD and is still not per-process. Read from the code, not run. The design must clone PDPT[1] privately or move the band.
+- [x] [HIGH] A TEB is mapped in the kernel's root, so all processes share it
+  - Done: it is mapped in the process's root, whose lower half is its own. With the higher-half relocation section 6, 2026-12-11.
 - [ ] Commit: `"kernel: peb -- map full 2-page TEB + non-overlapping per-thread VA stride"`
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: commit line for the items above.
 

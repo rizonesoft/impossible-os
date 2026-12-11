@@ -23,11 +23,14 @@ struct vfs_node;
 #define SEC_COMMIT      0x08000000u
 #define SEC_NOCACHE     0x10000000u
 
-/* Section protection flags (handle / map rights, legacy) */
-#define SECTION_MAP_READ    0x0001
-#define SECTION_MAP_WRITE   0x0002
-#define SECTION_MAP_EXECUTE 0x0004
-#define SECTION_ALL_ACCESS  (SECTION_MAP_READ | SECTION_MAP_WRITE | SECTION_MAP_EXECUTE)
+/* Section access rights: the Windows values */
+#define SECTION_QUERY       0x0001u
+#define SECTION_MAP_WRITE   0x0002u
+#define SECTION_MAP_READ    0x0004u
+#define SECTION_MAP_EXECUTE 0x0008u
+#define SECTION_EXTEND_SIZE 0x0010u
+#define SECTION_ALL_ACCESS  (0x000F0000u | SECTION_QUERY | SECTION_MAP_WRITE | SECTION_MAP_READ | \
+                             SECTION_MAP_EXECUTE | SECTION_EXTEND_SIZE)
 
 /* Maximum concurrent view mappings per section */
 #define SECTION_MAX_VIEWS   16

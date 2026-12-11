@@ -139,6 +139,22 @@ int main(void)
 {
     UTEST_BEGIN("test_process");
 
+    /* ---- Sub-test 0: the thread block is all there ---------------- *
+     * Its TLS slots are past its first page, and its last byte below the
+     * environment block, which a store through GS must leave alone. */
+    {
+        const volatile unsigned long long *env = (const volatile unsigned long long *)0x7FFDC000ULL;
+        unsigned long long teb, slot, before = env[0x480 / 8];
+
+        __asm__ volatile("movq %%gs:0x30, %0" : "=r"(teb));
+        UTEST_ASSERT(teb + 0x2000ULL <= 0x7FFDC000ULL, "the thread block ends below the environment");
+        __asm__ volatile("movq %0, %%gs:0x1480" : : "r"(0x7E5717E5717ULL));
+        __asm__ volatile("movq %%gs:0x1480, %0" : "=r"(slot));
+        UTEST_ASSERT(slot == 0x7E5717E5717ULL, "a TLS slot keeps what is stored");
+        UTEST_ASSERT(env[0x480 / 8] == before, "and the environment is as it was");
+        __asm__ volatile("movq %0, %%gs:0x1480" : : "r"(0ULL));
+    }
+
     /* ---- Sub-test 1: fork + exit-with-status ---------------------- *
      * Child exits with 42 via sys_exit (the wrapper loops forever
      * after the syscall so it never falls off the end of this
@@ -284,6 +300,16 @@ int main(void)
                     (unsigned long long)&q, (unsigned long long)&qlen);
         UTEST_ASSERT(st == STATUS_SUCCESS && q.Length == 2u && qw[0] == (unsigned short)'0',
                      "a refused exec leaves the caller's environment as it was");
+        /* One whose imports are bad is refused by its loader, after the new
+         * argv and environ are in place. */
+        rc4b = sys_exec(BAD_IMPORTS_IMAGE_NAME, dll_argv, dll_envp);
+        UTEST_ASSERT(rc4b == -1, "SYS_EXEC returns -1 for bad imports too");
+        qw[0] = 0;
+        q.Length = 0;
+        st = tp_nt3(SSDT_NtQueryEnvironmentVariable, (unsigned long long)&n,
+                    (unsigned long long)&q, (unsigned long long)&qlen);
+        UTEST_ASSERT(st == STATUS_SUCCESS && q.Length == 2u && qw[0] == (unsigned short)'0',
+                     "and a late refusal leaves the caller's environment too");
         (void)tp_nt3(SSDT_NtSetEnvironmentVariable, (unsigned long long)&n, 0ULL, 0ULL);
     }
 

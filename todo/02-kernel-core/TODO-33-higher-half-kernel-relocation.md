@@ -938,6 +938,28 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2051-2053`
   - Recommendation: Include the ELF/EIF caller-termination case in the follow-up impact note and distinguish it from the guarded-stack leak and bounded string reread.
 
+- [x] A read-only section handle can produce a writable shared view
+  - fixed: a view has the rights of the handle it is mapped by, as well as the section's protection; the `SECTION_*` rights now have the Windows values.
+  - P1, reconciliation pass at `715234b3c`, `src/kernel/ob/ob_section.c:381-395`
+- [x] The new VMM test can bugcheck the guest on fixture allocation failure
+  - fixed: it skips with no memory, and stops at a page that is not there.
+  - P1, reconciliation pass at `715234b3c`, `src/kernel/test/test_vmm.c:605-610`
+- [x] Late exec refusal returns to a caller whose arguments and environment have changed
+  - fixed: `SYS_EXEC` keeps the caller's own until the new image is in place; the bad-imports case of `test_process` gives a new environment and reads its own back.
+  - P2, reconciliation pass at `715234b3c`, `src/kernel/sched/task.c:3495-3503`
+- [x] The TLS fixture allocates a larger TEB than exec gives a program
+  - fixed: a program's TEB is two pages, below the environment; `test_process` stores to a TLS slot and reads the environment.
+  - P2, reconciliation pass at `715234b3c`, `src/kernel/sched/task.c:3035-3048`
+- [x] Section rundown coverage still bypasses successful exec
+  - rejected: a successful exec ends the thread that called it on its old stack, so a kernel test cannot return from one; one function frees the old address space, and the test runs it. The frames of a live view are not watched for an early release; that is accepted.
+  - P3, reconciliation pass at `715234b3c`, `src/kernel/test/test_ob.c:1740-1766`
+- [x] The late-refusal check permits a leak of 127 frames per exec
+  - fixed: eight refused execs may lose fewer than eight frames between them.
+  - P3, reconciliation pass at `715234b3c`, `src/kernel/test/test_exec.c:3382-3383`
+- [x] The EIF guide gives opposite outcomes for the same refusal
+  - fixed: the guide gives the order: validation of the bytes, load into a new address space, then the replacement.
+  - P3, reconciliation pass at `715234b3c`, `docs/kernel/eif-executable-format.md:10-12`
+
 ---
 
 ## 7. Retire the `0x800000` USER_BASE Ceiling + BSS Guard
