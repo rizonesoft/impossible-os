@@ -155,6 +155,7 @@ static void test_ssdt_main_count(void)
     {
         const SSDT_TABLE *t = ssdt_get_table(SSDT_TABLE_MAIN);
         SSDT_HANDLER was = t->handlers[SSDT_NtListenPort];
+        uint32_t live = t->implemented;
         int wrong;
 
         TEST_ASSERT_EQ(ssdt_check_contract(), -1, "the table is what the contract says");
@@ -162,6 +163,7 @@ static void test_ssdt_main_count(void)
         wrong = ssdt_check_contract();
         (void)ssdt_register(SSDT_NtListenPort, was, 0);
         TEST_ASSERT_EQ(wrong, SSDT_NtListenPort, "a service left out is noticed");
+        TEST_ASSERT_EQ(t->implemented, live, "the live count follows a slot out and back");
     }
 }
 

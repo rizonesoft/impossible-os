@@ -10284,8 +10284,13 @@ check("native_counts_come_from_the_handlers",
 got, errs = native(HANDLER + "ssdt_register(SSDT_ENTRY(SSDT_A, hA));\n",
                    "static NTSTATUS hA(uint64_t a1)\n{\n}\n"
                    "ssdt_register(SSDT_ENTRY(SSDT_A, hA));\n")
-check("native_refuses_two_counts_for_one_service",
-      any("with 2 and with 1 arguments" in e for e in errs))
+check("native_refuses_a_service_registered_twice",
+      any("registered twice" in e for e in errs))
+got, errs = native(HANDLER + "static NTSTATUS hB(uint64_t a1, uint64_t a2)\n{\n}\n"
+                   "ssdt_register(SSDT_ENTRY(SSDT_A, hA));\n"
+                   "ssdt_register(SSDT_ENTRY(SSDT_A, hB));\n")
+check("native_refuses_a_second_handler_of_the_same_count",
+      any("registered twice" in e for e in errs))
 got, errs = native(HANDLER + "ssdt_register(SSDT_ENTRY(SSDT_Z, hA));\n")
 check("native_refuses_an_unknown_service", any("service_numbers.h" in e for e in errs))
 got, errs = native("ssdt_register(SSDT_ENTRY(SSDT_A, hA));\n")

@@ -634,6 +634,8 @@ int ssdt_register(uint32_t service_number, SSDT_HANDLER handler, uint32_t argc)
     /* Track implemented count */
     if (table->handlers[index] == ssdt_stub_not_implemented && handler != ssdt_stub_not_implemented)
         table->implemented++;
+    else if (table->handlers[index] != ssdt_stub_not_implemented && handler == ssdt_stub_not_implemented)
+        table->implemented--;
 
     table->argc[index]     = (uint8_t)argc;
     table->handlers[index] = handler;

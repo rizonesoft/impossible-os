@@ -1579,9 +1579,10 @@ def ssdt_arities(ssdt, sources) -> tuple:
             params = lists.pop()
             count = 0 if params in ('', 'void') else params.count(',') + 1
             count = None if unbuilt else count
-            if seen.setdefault(svc, count) != count:
-                errors.append(f'{svc} is registered with {seen[svc]} and with '
-                              f'{count} arguments')
+            if svc in seen:
+                errors.append(f'{path}: {svc} is registered twice; the second '
+                              f'handler would take the place of the first')
+            seen[svc] = count
     return (sorted(seen.items()), errors)
 
 
