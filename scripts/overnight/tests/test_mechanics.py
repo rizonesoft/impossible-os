@@ -990,8 +990,8 @@ def test_a_pinned_replay_that_never_reached_its_pair_does_not_pass(tmp_path, mon
 def test_the_integrator_uses_ask_with_their_own_key_and_order(tmp_path, monkeypatch):
     """The production routes, not a stand-in: pre-read and culprit are real uses, asked with the integrator key."""
     root = setup(tmp_path, serving(SONNET), monkeypatch)
-    for use, order in (("pre-read", ["google/gemini-4-neon", "openai/gpt-6.2-astra", SONNET]),
-                       ("culprit", ["anthropic/claude-opus-5-5", "openai/gpt-6.2-astra"])):
+    for use, order in (("pre-read", ["google/gemini-4-neon", "openai/gpt-6.3-astra", SONNET]),
+                       ("culprit", ["anthropic/claude-opus-5-5", "openai/gpt-6.3-astra"])):
         answer = m.ask(use, "q", [m.excerpt("diff", "x")], SCHEMA, root=root)
         req = requests(root)[-1]
         assert req["key"] == "integrator" and req["use"] == use
@@ -1029,16 +1029,16 @@ def test_tag_lines_keep_only_the_protocol_lines():
 def test_the_tag_framer_reads_the_same_however_the_stream_is_split():
     """The framing class, not single cases: every stream is fed whole, split into two reads at every byte, and one
     byte at a time, and must give the same (pair, capped) each way."""
-    tag = b"judge: served by openai/gpt-6.2-astra (api)"
+    tag = b"judge: served by openai/gpt-6.3-astra (api)"
     cap = b"judge: daily spend cap reached (" + b"$" * (512 - 33) + b")"
     assert len(cap) == 512
     cases = [
-        (tag + b"\n", ("openai/gpt-6.2-astra", False)),
-        (tag + b"\r\n", ("openai/gpt-6.2-astra", False)),
-        (tag, ("openai/gpt-6.2-astra", False)),                        # cut by EOF, no CR
+        (tag + b"\n", ("openai/gpt-6.3-astra", False)),
+        (tag + b"\r\n", ("openai/gpt-6.3-astra", False)),
+        (tag, ("openai/gpt-6.3-astra", False)),                        # cut by EOF, no CR
         (tag + b"\r", ("", False)),                                    # a CR not ended by LF is content
-        (tag + b"\njudge: served bytes: 72\n", ("openai/gpt-6.2-astra", False)),
-        (tag + b"\njudge: served bytes " + b"z" * 600 + b"\n", ("openai/gpt-6.2-astra", False)),
+        (tag + b"\njudge: served bytes: 72\n", ("openai/gpt-6.3-astra", False)),
+        (tag + b"\njudge: served bytes " + b"z" * 600 + b"\n", ("openai/gpt-6.3-astra", False)),
         (tag + b"\njudge: served by\n", ("", False)),
         (tag + b"\njudge: served by " + b"z" * 600 + b"\n", ("", False)),
         (cap + b"\n", ("", True)),
@@ -1047,7 +1047,7 @@ def test_the_tag_framer_reads_the_same_however_the_stream_is_split():
         (b"judge: daily spend cap reached_at unavailable\n", ("", False)),
         (tag + b"\njudge: served by\r\n", ("", False)),                   # a bare claim, CRLF: the pair is unknown
         (b"judge: daily spend cap reached\r\n", ("", True)),
-        (tag + b"\njudge: diagnostic\njudge: served\n\n", ("openai/gpt-6.2-astra", False)),
+        (tag + b"\njudge: diagnostic\njudge: served\n\n", ("openai/gpt-6.3-astra", False)),
         # A later claim with another separator after `by` is still a claim: malformed, so the pair is unknown and
         # never the earlier pair's (a tab, a colon, a CR inside the line).
         (tag + b"\njudge: served by\tgoogle/gemini-4-neon (api)\n", ("", False)),
@@ -1069,7 +1069,7 @@ def test_the_tag_framer_reads_the_same_however_the_stream_is_split():
     # Without EOF an unterminated last line never counts: the last whole claim stands.
     t = m._TagLines()
     t.feed(tag + b"\njudge: served by google/gemini-4-neon (api)")
-    assert t.result() == ("openai/gpt-6.2-astra", False)
+    assert t.result() == ("openai/gpt-6.3-astra", False)
 
 
 def test_short_diagnostic_lines_cost_no_more_than_one_long_one(tmp_path):
@@ -1148,9 +1148,9 @@ def test_the_framer_frames_only_possible_protocol_lines(monkeypatch):
     real = m._TagLines._end
     monkeypatch.setattr(m._TagLines, "_end", lambda self, by_lf: calls.append(1) or real(self, by_lf))
     t = m._TagLines()
-    t.feed(b"x\n" + b"judge: diagnostic\n" * 10000 + b"judge: served by openai/gpt-6.2-astra (api)\n" + b"y\n")
+    t.feed(b"x\n" + b"judge: diagnostic\n" * 10000 + b"judge: served by openai/gpt-6.3-astra (api)\n" + b"y\n")
     t.close()
-    assert len(calls) <= 4 and t.result() == ("openai/gpt-6.2-astra", False), len(calls)
+    assert len(calls) <= 4 and t.result() == ("openai/gpt-6.3-astra", False), len(calls)
 
 
 def test_a_sigterm_during_the_post_exit_drain_ends_the_call_promptly(tmp_path):

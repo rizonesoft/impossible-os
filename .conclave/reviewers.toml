@@ -1,6 +1,6 @@
 # Reviewer pin and review schedule for Impossible OS. Same format as RasterFold's pin (schema_version 1).
 #
-# Operator decision 2026-11-10: whether Claude Code (`claude`) or Antigravity CLI (`agy`) is the writer, the reviewer is always GPT-6.2 Astra (moved from GPT-6 on 2026-11-17) through the Codex CLI.
+# Operator decision 2026-11-10: whether Claude Code (`claude`) or Antigravity CLI (`agy`) is the writer, the reviewer is always GPT-6.3 Astra (moved from GPT-6 on 2026-11-17 and from GPT-6.2 on 2026-12-11) through the Codex CLI.
 # One route, one reviewer, no fallback. An outage is never an approval.
 # Operator decision 2026-11-14: an outage is a delay, and it does not stop the run. A section built while the
 # reviewer is down is recorded as owed (scripts/overnight/review_owed.py), nothing is pushed while a debt is
@@ -28,6 +28,9 @@
 # Operator decision 2026-11-17: GPT-6.2 Astra was released and replaces GPT-6 Astra (`gpt-6.2-astra` through the
 # Codex CLI). The dispatcher holds every pass to the model in ~/.codex/config.toml, so sections already under review
 # continue on GPT-6.2 Astra.
+# Operator decision 2026-12-11: GPT-6.3 Astra was released and replaces GPT-6.2 Astra (`gpt-6.3-astra`), pinned in
+# every repository at once. A section under review when the config changed continues on GPT-6.3 Astra; its earlier
+# receipts keep the model that wrote them.
 #
 # `model` is a declaration, never a flag: the dispatcher refuses when ~/.codex/config.toml names a different model.
 # Operator decision 2026-11-23: reasoning effort is set per pass by [schedule.effort] below, by the area a section
@@ -39,7 +42,7 @@ schema_version = 1
 
 [reviewers.astra]
 cli = "codex"
-model = "gpt-6.2-astra"
+model = "gpt-6.3-astra"
 
 [routes]
 claude = ["astra"]

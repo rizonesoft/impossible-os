@@ -31,7 +31,7 @@ def _pin(text=GOOD):
 def test_the_repository_pin_holds():
     assert 'claude = ["astra"]' in GOOD and 'agy = ["astra"]' in GOOD
     pin = _pin()
-    assert (pin["reviewer"], pin["cli"], pin["model"]) == ("astra", "codex", "gpt-6.2-astra")
+    assert (pin["reviewer"], pin["cli"], pin["model"]) == ("astra", "codex", "gpt-6.3-astra")
     # No stall cap (owner, 2026-11-20): a loop ends clean or at pass_cap.
     # Convergent review (operator, 2026-11-29): 20 passes outside kernel and boot, 55 on the deep tier.
     assert (pin["pass_cap"], pin["deep_pass_cap"], pin["no_progress_cap"], pin["deep_paths"]) == (20, 55, None, None)
@@ -58,7 +58,7 @@ def test_the_repository_pin_holds():
     ('agy = ["astra"]', 'agy = ["astra"]\ncodex = ["astra"]'),
     ('claude = ["astra"]', 'claude = ["nobody"]'),
     ('cli = "codex"', 'cli = "agy"'),
-    ('model = "gpt-6.2-astra"', 'model = "gpt-6.2-astra"\neffort = "high"'),
+    ('model = "gpt-6.3-astra"', 'model = "gpt-6.3-astra"\neffort = "high"'),
     ('policy = "four-pass"', 'policy = "three-pass"'),
     ("pass_cap = 55", "pass_cap = 3"),
     ('[schedule.performance]\nlenses = ["optimization"]\n', ""),
@@ -126,7 +126,7 @@ def test_a_round_owes_one_verdict_per_lens():
 
 def test_the_codex_config_must_name_the_pinned_model(tmp_path):
     pin, config = _pin(), tmp_path / "config.toml"
-    config.write_text('model = "gpt-6.2-astra"\nmodel_reasoning_effort = "low"\n')
+    config.write_text('model = "gpt-6.3-astra"\nmodel_reasoning_effort = "low"\n')
     rp.check_codex_model(pin, config)
     for other in ("gpt-6-astra", "another-model"):
         config.write_text(f'model = "{other}"\n')

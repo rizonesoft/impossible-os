@@ -41,8 +41,8 @@ A use with a route in `mechanics.ROUTES` also names a provider order, each provi
 
 | Use | Key | Provider order |
 | --- | --- | --- |
-| `pre-read` (the worker diff read before the integrator merges) | `integrator` | Google `gemini-4-neon`, OpenAI `gpt-6.2-astra`, Anthropic `claude-sonnet-5-5` |
-| `culprit` (which handoff in a failed batch broke it) | `integrator` | Anthropic `claude-opus-5-5`, OpenAI `gpt-6.2-astra` |
+| `pre-read` (the worker diff read before the integrator merges) | `integrator` | Google `gemini-4-neon`, OpenAI `gpt-6.3-astra`, Anthropic `claude-sonnet-5-5` |
+| `culprit` (which handoff in a failed batch broke it) | `integrator` | Anthropic `claude-opus-5-5`, OpenAI `gpt-6.3-astra` |
 
 The order is a preference; the replays are the permission. A routed use acts only on an answer from a provider/model pair its own replay passed on: `replay.py <use> --record --provider <provider>/<model>` replays on that one pair, passes only if that pair itself answered (a replay that never reached it proves nothing), writes its evidence to `<use>@<provider>-<model>.json` and settles only that pair under `"pairs"` in the use's record. A routed use with approved pairs asks only those, in route order; with none it asks the whole order and only reports. `ask()` returns an answer that says which pair served it, and `decide(..., answer=)` checks that pair is still approved when the use acts, so a pair withdrawn while the judge was answering is never acted on; a decision about a routed use with no answer never acts. The uses without a route ask in the judge's default shape (no provider list, Opus 5.5), the shape their replays ran in.
 

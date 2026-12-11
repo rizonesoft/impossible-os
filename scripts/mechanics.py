@@ -57,9 +57,9 @@ KEYS = ("mechanics", "integrator")
 # passed on, so the order is a preference and the replays are the permission; a use not listed asks in the
 # judge's default shape (no provider list, the mechanics key), exactly as its replay ran.
 ROUTES = {
-    "pre-read": ("integrator", (("google", "gemini-4-neon"), ("openai", "gpt-6.2-astra"),
+    "pre-read": ("integrator", (("google", "gemini-4-neon"), ("openai", "gpt-6.3-astra"),
                                 ("anthropic", "claude-sonnet-5-5"))),
-    "culprit": ("integrator", (("anthropic", "claude-opus-5-5"), ("openai", "gpt-6.2-astra"))),
+    "culprit": ("integrator", (("anthropic", "claude-opus-5-5"), ("openai", "gpt-6.3-astra"))),
 }
 SERVED_RE = re.compile(r"^judge: served by ([a-z]+/[A-Za-z0-9._-]+) \((?:api|cache)\)$", re.M)
 CAPPED_RE = re.compile(r"^judge: daily spend cap reached(?![A-Za-z0-9_])", re.M)
