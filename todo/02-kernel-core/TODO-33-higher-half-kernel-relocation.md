@@ -64,7 +64,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 💎  |   4   | Descriptor tables + per-CPU at high addresses + AP path                                                           | §3                  |  [x]   |
 | 💎  |  23   | Private process memory and its NT calls (split from §5)                                                           | §4                  |  [x]   |
 | 💎  |   5   | `boot_info` / framebuffer handoff + identity teardown                                                             | §3, §23, D01 T01 §8 |  [x]   |
-| 💎  |   6   | Per-process PML4: kernel high shared, user low private                                                            | §3, D01 T10 §8      |  [/]   |
+| 💎  |   6   | Per-process PML4: kernel high shared, user low private                                                            | §3, D01 T10 §8      |  [x]   |
 | 💎  |  26   | A section grows while another thread maps it                                                                      | D03 T06 §15         |  [ ]   |
 | 💎  |  25   | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private -- 3 left when its review chain stopped  | §6                  |  [ ]   |
 | 💎  |   7   | Retire `0x800000` USER_BASE ceiling + BSS guard                                                                   | §6                  |  [ ]   |
@@ -1049,6 +1049,17 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - fixed: that section asks for both orders.
   - P3, reconciliation pass at `72764a8bd`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2296-2300`
   - Recommendation: Specify both legal orderings. Verify that a write completed before extension survives the copy. Separately, start a map while extension holds the mutex, allow extension to finish, and verify the waiting mapper receives the published backing.
+
+- [x] The rundown of a process takes a section's lock twice for each view
+  - rejected: one free lock for each view of an exiting process, and one way to drop a view.
+  - P3, performance pass at `dbd017820`, `src/kernel/ob/ob_section.c:680-681`
+- [x] The reduced-grant regression can pass without testing a reduced grant
+  - moved to section 25, so that the passes have read what is stamped.
+  - P3, reconciliation pass at `dbd017820`, `src/kernel/test/test_ob.c:1949-1950`
+  - Recommendation: Assert that the read/write open succeeded before the existing guard. Keep the guard so a setup failure is reported without passing an invalid source handle to the duplication call.
+
+> **Verified:** 2026-12-11 | commit `dbd017820` | all items [x] | build OK | smoke PASS (TCG and KVM boot matrix, 50/50 legs, 711 s); suite 41405 kernel + 17 user-mode PASS
+> **Quality reviewed:** 2026-12-11 | Astra: rounds until the spiral stop, which filed the rest in [§25](#25-review-follow-up-per-process-pml4-kernel-high-shared-user-low-private); at `dbd017820` performance P3 and reconciliation P3 | every P1 and P2 fixed, or declined or given to its owner with the reason in the items above | limits: a section's growth under a concurrent map is [§26](#26-a-section-grows-while-it-is-mapped); bare metal and WHPX not run
 
 ---
 
@@ -2302,6 +2313,9 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
   - Only a PE is checked before `exec` commits (`src/kernel/exec.c`, the two formats with no `admit`); the same refusal of an ELF or EIF comes after the caller's image is gone.
   - Done when: both formats have an `admit` that runs the loader's own checks, and a test execs a truncated file of each and goes on running.
 
+- [ ] The reduced-grant section test says so when it could not open the file to read and write
+  - P3, reconciliation pass at `dbd017820`, `src/kernel/test/test_ob.c:1949-1950`
+
 ---
 
 ## 26. A Section Grows While It Is Mapped
@@ -2334,7 +2348,7 @@ Who may open a named section, and what `MAXIMUM_ALLOWED` gives, is `02-kernel-co
 | 💎  | Kernel in upper canonical half    | ✅ `0xFFFF800000000000`+ | ✅ `0xffffffff80000000` (-2 GiB) | ⚠️ §1 pins `0xffffffff80000000`; §2-§3 move it                                |
 | 💎  | Direct physmap of RAM (HHDM)      | ⚠️ PFN db + dynamic PTEs | ✅ `page_offset_base` physmap    | ✅ §2 HHDM (PML4 273-400); §9 walkers + §16 scratch route through it          |
 | 💎  | 128 TB user / 128 TB kernel split | ✅ 48-bit split          | ✅ 48-bit split                  | ⚠️ §1 defines the split; §7 retires the ceiling                               |
-| 💎  | Per-process address space         | ✅ per-process           | ✅ `mm_struct` per task          | ⚠️ PML4 per task (D01 T10 §8); high-share §6                                  |
+| 💎  | Per-process address space         | ✅ per-process           | ✅ `mm_struct` per task          | ✅ §6 private lower half, shared kernel half                                  |
 | 💎  | Kernel/user page-table isolation  | ✅ KVA Shadow            | ✅ KPTI                          | ⬜ Unblocked by §6 (D02 T10 §6)                                               |
 | 💎  | KASLR                             | ✅ kernel ASLR           | ✅ KASLR                         | ⬜ Unblocked by §3 (D02 T10 §14)                                              |
 | 💎  | SMEP / SMAP clean split           | ✅ enforced              | ✅ enforced                      | ⬜ Unblocked by §6 (D02 T10 §2)                                               |
