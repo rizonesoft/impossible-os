@@ -917,6 +917,10 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - rejected: one bounded copy of 256 bytes costs less than the probe and the byte-by-byte read it replaced, and the reviewer measured no difference.
   - P3, performance pass at `19a075e85`, `src/kernel/sched/syscall.c:692-703`
 
+- [x] Exec's path name has an allocation of its own
+  - rejected: one small allocation beside an exec that reads a whole file; the argument strings use the same copy, and a second one for paths is more code to keep right.
+  - P3, performance pass at `f034a94d2`, `src/kernel/sched/syscall.c:883-886`
+
 - [x] The security ownership cross-reference contradicts both owner records
   - Fixed.
   - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:754-755`
