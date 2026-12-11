@@ -460,8 +460,13 @@ static NTSTATUS __attribute__((noinline))
 ssdt_dispatch_audited(SSDT_HANDLER handler, uint32_t argc, uint32_t service_number,
                       const uint64_t *args)
 {
-    /* A hook gets a copy of the first six, so it cannot change the call. */
-    uint64_t audit_args[6] = { args[0], args[1], args[2], args[3], args[4], args[5] };
+    /* A hook gets a copy of the first six, so it cannot change the call, and
+     * zero where the service takes no argument. */
+    uint64_t audit_args[6] = { 0 };
+    uint32_t i;
+
+    for (i = 0; i < argc && i < 6; i++)
+        audit_args[i] = args[i];
     nt_audit_session_t sess;
     NTSTATUS pre = nt_audit_begin(service_number, audit_args, &sess);
     if (pre != STATUS_SUCCESS)
@@ -565,13 +570,8 @@ ssdt_dispatch_args(uint32_t service_number, uint64_t *args, uint32_t given,
 
     /* Audited path handles its own pledge-provenance consumption + termination
      * inside ssdt_dispatch_audited (before POST hooks / after nt_audit_end). */
-    if (nt_audit_hook_count() != 0) {
-        uint32_t i;
-
-        for (i = argc > given ? argc : given; i < 6; i++)
-            args[i] = 0;
+    if (nt_audit_hook_count() != 0)
         return ssdt_dispatch_audited(handler, argc, service_number, args);
-    }
 
     /* Fast path (no audit hook): the handler returns directly here. Fine
      * handler-side pledge checks set THIS thread's pledge_pending and return

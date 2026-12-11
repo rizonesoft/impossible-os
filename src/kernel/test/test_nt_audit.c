@@ -168,16 +168,19 @@ static void test_nt_audit_unused_words(void)
 {
     int32_t h = 0;
     NTSTATUS st;
+    uint64_t words[SSDT_ARGC_MAX] = { AUDIT_MARK, 2, 3, 4, 5, 6, 7 };
 
     nt_audit_reset_for_test();
-    s_seen[4] = s_seen[5] = 1;
     nt_audit_register(audit_see, (void *)0, AUDIT_PRE_CALL, &h);
     st = ssdt_dispatch_user(SSDT_NtClose, AUDIT_MARK, 2, 3, 4, 0);
-    nt_audit_reset_for_test();
     TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_ACCESS_DENIED, "the hook refuses the call");
-    TEST_ASSERT_EQ(s_seen[3], 4ULL, "the fourth word is the caller's");
-    TEST_ASSERT_EQ(s_seen[4], 0ULL, "the fifth word is zero");
-    TEST_ASSERT_EQ(s_seen[5], 0ULL, "the sixth word is zero");
+    TEST_ASSERT_EQ(s_seen[1] | s_seen[2] | s_seen[3] | s_seen[4] | s_seen[5], 0ULL,
+                   "a one-argument call shows its handle and nothing else");
+    st = ssdt_dispatch_words(SSDT_NtQueryTimer, words);
+    TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_ACCESS_DENIED, "the hook refuses the second call");
+    TEST_ASSERT_EQ(s_seen[4], 5ULL, "a five-argument call shows its fifth word");
+    TEST_ASSERT_EQ(s_seen[5], 0ULL, "and zero for the sixth");
+    nt_audit_reset_for_test();
 }
 
 /* Recursion guard: a hook that re-enters the audit path must be invoked
