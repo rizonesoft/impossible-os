@@ -1714,6 +1714,7 @@ static void test_section_views_rundown(void)
             ob_handle_table_destroy(&ht);       /* the view alone keeps the section */
         self->cr3 = 0;
         vmm_destroy_user_pml4(root);
+        TEST_ASSERT(!pmm_frame_is_free(first), "which neither the unmap nor the root's end frees");
         ObRundownSectionViews(self->pid);
     }
     if (k < 3) {

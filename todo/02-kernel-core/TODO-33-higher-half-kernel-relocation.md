@@ -815,6 +815,11 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - P2, round pass at `118e78461`, `src/kernel/sched/task.c:3564-3572`
   - Recommendation: Give emeta the same enclosing scope as the copy loop, or copy the name while emeta is live. Verify the registered name after executing a named EIF.
 
+- [x] Check that the backing frame stays allocated while the section is live
+  - Done: the test asks after each root's end.
+  - P3, plan pass at `35027edf9`, `src/kernel/test/test_ob.c:1705-1723`
+  - Recommendation: Assert `!pmm_frame_is_free(first)` immediately after explicit unmap, after teardown while the handle survives, and after destroying the final root while the view still holds the section. Keep the existing free-state assertion after final rundown.
+
 ---
 
 ## 7. Retire the `0x800000` USER_BASE Ceiling + BSS Guard
