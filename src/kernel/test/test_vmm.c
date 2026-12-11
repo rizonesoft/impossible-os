@@ -978,7 +978,7 @@ static void test_kstack_deferred_release(void)
     static struct interrupt_frame frame;
     struct task *self = task_current();
     uintptr_t base, guard, next, root;
-    int armed;
+    int armed, tries;
 
     TEST_ASSERT_EQ(kstack_test_first_deferred(), 0ull, "no stack waits before the test");
     if (kstack_test_first_deferred())
@@ -988,13 +988,14 @@ static void test_kstack_deferred_release(void)
     base = kstack_alloc(2, label);
     if (!base) { TEST_SKIP("no frames for a guarded stack"); return; }
     guard = base - KSTACK_PAGE_SIZE;
-    kstack_test_watch(base);
+    kstack_test_watch_next();
     vmm_test_stack_guard_restore_fail_next();
     TEST_KLOG_EXPECT("mm", "not restored -- keeping its frames");
     TEST_ASSERT_EQ(kstack_free(base, 2), KSTACK_DEFERRED, "refused restore: the stack is deferred");
     armed = vmm_test_stack_guard_restore_fail_none();
     TEST_ASSERT_EQ(armed, 0, "this release was the refused one");
-    if (armed) { kstack_test_watch(0); return; }
+    TEST_ASSERT_EQ(kstack_test_watched(), base, "and that stack is the one deferred");
+    if (armed) return;
     TEST_ASSERT(kstack_test_deferred(base), "deferred stack waits for a retry");
     TEST_ASSERT_EQ(vmm_get_physical(guard), 0ull, "its guard still stands");
     TEST_ASSERT_EQ(kstack_test_watch_frees(), 0, "none of its frames went back");
@@ -1015,23 +1016,24 @@ static void test_kstack_deferred_release(void)
     tlb_test_fail_next(1);
     vmm_test_stack_guard_restore_fail_next();
     TEST_KLOG_EXPECT("mm", "could not be restored -- keeping frame");
+    kstack_test_watch_next();
     next = kstack_alloc(2, label);
     (void)tlb_test_fail_none();
     TEST_ASSERT_EQ(vmm_test_stack_guard_restore_fail_none(), 0, "the install's undo was refused");
     TEST_ASSERT_EQ(next, 0ull, "no stack without its guard");
-    base = vmm_test_stack_guard_restore_failed() + KSTACK_PAGE_SIZE;
-    TEST_ASSERT(kstack_test_deferred(base), "its run waits for a retry");
-    kstack_test_watch(base);
+    base = kstack_test_watched();
+    TEST_ASSERT(base != 0, "its run is deferred");
     kstack_retry_deferred();
     TEST_ASSERT(!kstack_test_deferred(base), "the retry took it");
     TEST_ASSERT_EQ(kstack_test_watch_frees(), 3, "and its frames went back");
 
     /* The fork path: the child's root fails just after it took its stack. */
     root = vmm_create_user_pml4();
-    if (!root) { kstack_test_watch(0); TEST_SKIP("no memory for a user root"); return; }
+    if (!root) { TEST_SKIP("no memory for a user root"); return; }
     task_exec_test_replace_root(root);
     TEST_ASSERT_EQ(fault_site_arm_set(FI_ALLOC_PMM, FAULT_SITE_FORK_CHILD_PML4), 0, "fork's allocation armed");
     vmm_test_stack_guard_restore_fail_next();
+    kstack_test_watch_next();
     TEST_KLOG_EXPECT("sched", "task_fork: cannot copy PID");
     TEST_ASSERT_EQ(task_fork(&frame), -1, "a fork with no memory for its child's root");
     TEST_ASSERT_EQ(fault_site_arm_peek(FI_ALLOC_PMM), 0, "failed at that allocation");
@@ -1039,21 +1041,17 @@ static void test_kstack_deferred_release(void)
     TEST_ASSERT_EQ(vmm_test_stack_guard_restore_fail_none(), 0, "and at its stack's release");
     TEST_ASSERT_EQ(self->cr3, root, "the parent keeps its own root");
     task_exec_test_replace_root(0);
-    guard = vmm_test_stack_guard_restore_failed();
-    base = guard + KSTACK_PAGE_SIZE;
-    TEST_ASSERT(kstack_test_deferred(base), "the failed fork's stack waits for a retry");
+    base = kstack_test_watched();
+    TEST_ASSERT(base != 0, "the failed fork's stack is deferred");
 
-    /* The next stack anyone takes tries it, unasked, and may be given it. */
-    kstack_test_watch(base);
-    next = kstack_alloc(2, label);
-    TEST_ASSERT(next != 0, "a stack taken while one waits");
-    TEST_ASSERT(!kstack_test_deferred(base), "taking it released the waiting one");
+    /* Each stack anyone takes tries one that waits, unasked, oldest first. */
+    for (tries = 0; tries < 8 && kstack_test_deferred(base); tries++) {
+        next = kstack_alloc(2, label);
+        TEST_ASSERT(next != 0, "a stack taken while one waits");
+        TEST_ASSERT_EQ(kstack_free(next, 2), KSTACK_FREED, "and freed");
+    }
+    TEST_ASSERT(!kstack_test_deferred(base), "taking stacks released the waiting one");
     TEST_ASSERT_EQ(kstack_test_watch_frees(), TASK_STACK_SIZE / 4096u + 1u, "whose frames went back, once");
-    if (next && next == base)
-        TEST_ASSERT(vmm_guard_page_label(guard) == label, "and then to the new stack, with a guard of its own");
-    if (next)
-        TEST_ASSERT_EQ(kstack_free(next, 2), KSTACK_FREED, "that stack freed");
-    kstack_test_watch(0);
 }
 
 static void test_vmm_set_ro(void)

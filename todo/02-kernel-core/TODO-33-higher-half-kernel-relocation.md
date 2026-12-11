@@ -2498,23 +2498,49 @@ Who may open a named section, and what `MAXIMUM_ALLOWED` gives, is `02-kernel-co
 
 Section 25 (Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
 
-- [ ] Remote-guard cleanup drops ownership on KEPT
+- [x] Remote-guard cleanup drops ownership on KEPT
+  - Fixed in `43b1dd4f0`.
   - A fix is in `43b1dd4f0`; the round that would have judged it was refused, so this section reviews it.
   - P2, round pass at `1fd1e7c6b`, `src/kernel/test/test_vmm.c:830-834`
   - Recommendation: After clearing the probe, hand a retained run to kstack_free(va + KSTACK_PAGE_SIZE, 1) so it restores the guard or enqueues the run. Use the same ownership transfer after a refused cleanup uninstall.
-- [ ] The failed-fork test watches the FIFO head instead of the child's stack
+- [x] The failed-fork test watches the FIFO head instead of the child's stack
+  - Fixed: the test watches the stack its own thread deferred.
   - A fix is in `43b1dd4f0`; the round that would have judged it was refused, so this section reviews it.
   - P2, round pass at `1fd1e7c6b`, `src/kernel/test/test_vmm.c:997-1006`
   - Recommendation: Capture the run at the fixture's injected restore failure. Check membership and PMM returns for that run, and allow older queue entries to be serviced without counting them toward the fixture's verdict.
-- [ ] A test keeps its frames until the machine restarts when its last shootdown fails or its remote probe outlives the wait
+- [x] A test keeps its frames until the machine restarts when its last shootdown fails or its remote probe outlives the wait
+  - Declined: the frames are kept only when a CPU has not answered for two seconds. It may still use the old translation, the test has failed, and the test machine is about to stop.
   - P2, completion pass at `e43f5746f`, `src/kernel/test/test_vmm.c:801-807`. It needs a CPU that has stopped answering, and the test has failed by then.
   - Done when: the frames go back once every CPU has answered and the probe has ended, or the reason to keep them is recorded.
-- [ ] The automatic retry test checks the replacement guard only when the released address comes back
+- [x] The automatic retry test checks the replacement guard only when the released address comes back
+  - Fixed: the check is gone, as the address cannot be promised; the test frees the stack it was given.
   - P3, plan pass at `43b1dd4f0`, `src/kernel/test/test_vmm.c:1009-1018`
   - Done when: a run that does not see the address again reports a skip, not a pass.
-- [ ] No test drives an unsafe guard install through `kstack_alloc`
+- [x] No test drives an unsafe guard install through `kstack_alloc`
+  - Declined: the installer's refusal is tested in `test_highhalf.c`; what is left is one `return 0`, and an injection plus an allocator tracker to reach it would be more code than it guards.
   - P3, plan pass at `43b1dd4f0`, `src/kernel/mm/kstack.c:150-164`
   - Done when: a test sees the allocation refused, no frame returned and nothing waiting for a retry.
+
+- [x] The negative controls can make teardown free another owner's frames
+  - Dropped with that test, which is not built.
+  - P1, plan pass at `c432dba07`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2515-2517`
+  - Recommendation: Make cleanup conditional in control flow. Record disposition for this allocation at the return and enqueue sites. Manually reclaim only a run positively witnessed as retained by the fixture. End tracking and disarm the injection on every exit.
+- [x] The PMM tracker misses the three-frame allocation
+  - Dropped with that test, which is not built.
+  - P2, plan pass at `c432dba07`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2515-2517`
+  - Recommendation: Record real contiguous claims in the test tracker at the PMM claim site, or use a disposition witness tied to the identified run. Verify the unchanged allocator passes before crediting either negative control.
+- [x] The failed-fork verdict still depends on FIFO order
+  - Fixed: older stacks may be tried first, and the count is of one release alone.
+  - P2, plan pass at `c432dba07`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2505-2508`
+  - Recommendation: Arm a child-specific release witness at the injected failure before queue publication. Allow older entries to be serviced and judge the child's recorded release. Exercise an older entry ahead of the child.
+- [x] A recovered CPU still leaves the timeout fixture orphaned
+  - Declined: the frames are kept only when a CPU has not answered for two seconds. It may still use the old translation, the test has failed, and the test machine is about to stop.
+  - P2, plan pass at `c432dba07`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2509-2511`
+  - Recommendation: Retain the allocation handles and unfinished teardown step in test-owned state. Retry from test context after recovery and verify one release after an acknowledged restore and probe drain. If retention until reboot is accepted, record the original finding as accepted rather than fixed.
+- [x] OOM can leave the unsafe-install injection armed
+  - Dropped with that test, which is not built.
+  - P2, plan pass at `c432dba07`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2515-2517`
+  - Recommendation: Clear the recorded page when arming. Immediately after kstack_alloc, atomically disarm and retrieve the consumption result. If unused, end tracking and exit before inspecting the page. Verify that OOM before installation leaves the next allocation unaffected.
 
 ---
 

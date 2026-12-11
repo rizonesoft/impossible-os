@@ -5,6 +5,7 @@
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/sched/spinlock.h"
+#include "kernel/sched/task.h"
 #include "kernel/klog.h"
 
 /* Stacks whose guard could not be restored, oldest first. The node is in the
@@ -18,6 +19,14 @@ struct kstack_deferred {
 static struct kstack_deferred *s_deferred_head, *s_deferred_tail;
 static spinlock_t s_deferred_lock = SPINLOCK_INIT;
 
+#ifdef KERNEL_TESTS
+/* The stack the armed thread last had deferred, and its frames that have gone
+ * back to the PMM since. Set before the stack can be retried by anyone. */
+static const struct thread *s_watch_thread;
+static uintptr_t s_watch_base;
+static uint32_t s_watch_frees;
+#endif
+
 static void deferred_push(uintptr_t base, uint32_t pages)
 {
     struct kstack_deferred *n = (struct kstack_deferred *)base;
@@ -25,6 +34,13 @@ static void deferred_push(uintptr_t base, uint32_t pages)
 
     n->next = (struct kstack_deferred *)0;
     n->pages = pages;
+#ifdef KERNEL_TESTS
+    if (__atomic_load_n(&s_watch_thread, __ATOMIC_ACQUIRE) == thread_current()) {
+        __atomic_store_n(&s_watch_thread, (const struct thread *)0, __ATOMIC_RELAXED);
+        __atomic_store_n(&s_watch_frees, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&s_watch_base, base, __ATOMIC_RELEASE);
+    }
+#endif
     spin_lock_irqsave(&s_deferred_lock, &flags);
     if (s_deferred_tail)
         s_deferred_tail->next = n;
@@ -49,13 +65,16 @@ static int deferred_holds(uintptr_t base)
 }
 
 #ifdef KERNEL_TESTS
-static uintptr_t s_watch_base;      /* a stack whose frames are counted as they go back to the PMM */
-static uint32_t s_watch_frees;
-
-void kstack_test_watch(uintptr_t base)
+void kstack_test_watch_next(void)
 {
-    __atomic_store_n(&s_watch_frees, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&s_watch_base, base, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_watch_base, (uintptr_t)0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_watch_thread, thread_current(), __ATOMIC_RELEASE);
+}
+
+uintptr_t kstack_test_watched(void)
+{
+    __atomic_store_n(&s_watch_thread, (const struct thread *)0, __ATOMIC_RELEASE);
+    return __atomic_load_n(&s_watch_base, __ATOMIC_ACQUIRE);
 }
 
 uint32_t kstack_test_watch_frees(void)
@@ -82,6 +101,9 @@ static int kstack_release(uintptr_t base, uint32_t pages)
     uintptr_t phys = (uintptr_t)mm_hhdm_to_phys((const void *)guard_va);
     int rc = vmm_uninstall_stack_guard(guard_va, phys);
     uint64_t freed;
+#ifdef KERNEL_TESTS
+    uintptr_t watched;
+#endif
 
     if (rc == VMM_GUARD_KEPT) {
         deferred_push(base, pages);
@@ -89,10 +111,16 @@ static int kstack_release(uintptr_t base, uint32_t pages)
     }
     if (rc != 0)
         return -1;
+#ifdef KERNEL_TESTS
+    /* This release alone: once the frames are back, another stack may be here. */
+    watched = base;
+    watched = __atomic_compare_exchange_n(&s_watch_base, &watched, (uintptr_t)0, 0,
+                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+#endif
     freed = pmm_free_contiguous(phys, pages + 1u);
 #ifdef KERNEL_TESTS
-    if (base == __atomic_load_n(&s_watch_base, __ATOMIC_ACQUIRE))
-        __atomic_add_fetch(&s_watch_frees, (uint32_t)freed, __ATOMIC_ACQ_REL);
+    if (watched)
+        __atomic_store_n(&s_watch_frees, (uint32_t)freed, __ATOMIC_RELEASE);
 #endif
     (void)freed;
     return KSTACK_FREED;
