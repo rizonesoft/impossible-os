@@ -2504,7 +2504,7 @@ Section 25 (Review follow-up: Per-Process PML4: Kernel High Shared, User Low Pri
   - P2, round pass at `1fd1e7c6b`, `src/kernel/test/test_vmm.c:830-834`
   - Recommendation: After clearing the probe, hand a retained run to kstack_free(va + KSTACK_PAGE_SIZE, 1) so it restores the guard or enqueues the run. Use the same ownership transfer after a refused cleanup uninstall.
 - [x] The failed-fork test watches the FIFO head instead of the child's stack
-  - Fixed: the test watches the stack its own thread deferred.
+  - Fixed: a test of its own counts the stacks the forking thread takes and gives back.
   - A fix is in `43b1dd4f0`; the round that would have judged it was refused, so this section reviews it.
   - P2, round pass at `1fd1e7c6b`, `src/kernel/test/test_vmm.c:997-1006`
   - Recommendation: Capture the run at the fixture's injected restore failure. Check membership and PMM returns for that run, and allow older queue entries to be serviced without counting them toward the fixture's verdict.
@@ -2513,7 +2513,7 @@ Section 25 (Review follow-up: Per-Process PML4: Kernel High Shared, User Low Pri
   - P2, completion pass at `e43f5746f`, `src/kernel/test/test_vmm.c:801-807`. It needs a CPU that has stopped answering, and the test has failed by then.
   - Done when: the frames go back once every CPU has answered and the probe has ended, or the reason to keep them is recorded.
 - [x] The automatic retry test checks the replacement guard only when the released address comes back
-  - Fixed: the check is gone, as the address cannot be promised; the test frees the stack it was given.
+  - Fixed: that check is gone, as the address cannot be promised.
   - P3, plan pass at `43b1dd4f0`, `src/kernel/test/test_vmm.c:1009-1018`
   - Done when: a run that does not see the address again reports a skip, not a pass.
 - [x] No test drives an unsafe guard install through `kstack_alloc`
@@ -2530,7 +2530,7 @@ Section 25 (Review follow-up: Per-Process PML4: Kernel High Shared, User Low Pri
   - P2, plan pass at `c432dba07`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2515-2517`
   - Recommendation: Record real contiguous claims in the test tracker at the PMM claim site, or use a disposition witness tied to the identified run. Verify the unchanged allocator passes before crediting either negative control.
 - [x] The failed-fork verdict still depends on FIFO order
-  - Fixed: older stacks may be tried first, and the count is of one release alone.
+  - Fixed: the fork test no longer looks at the queue.
   - P2, plan pass at `c432dba07`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2505-2508`
   - Recommendation: Arm a child-specific release witness at the injected failure before queue publication. Allow older entries to be serviced and judge the child's recorded release. Exercise an older entry ahead of the child.
 - [x] A recovered CPU still leaves the timeout fixture orphaned

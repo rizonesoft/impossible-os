@@ -43,11 +43,10 @@ void kstack_retry_deferred(void);
 #ifdef KERNEL_TESTS
 int kstack_test_deferred(uintptr_t base);      /* 1 while `base` waits for a retry */
 uintptr_t kstack_test_first_deferred(void);    /* the next to be tried, or 0 */
-/* Watch the next stack this thread has deferred. kstack_test_watched() names it
- * until it is released (0: none), and _frees() is what that release gave back. */
-void kstack_test_watch_next(void);
-uintptr_t kstack_test_watched(void);
+void kstack_test_watch(uintptr_t base);        /* count what the release of a stack the caller owns gives back */
 uint32_t kstack_test_watch_frees(void);
+void kstack_test_count_begin(void);            /* count the stacks this thread takes and gives back */
+int kstack_test_count_end(int *taken);         /* returns how many it gave back */
 #endif
 
 /* One past the highest usable byte: the initial RSP. */
