@@ -1653,13 +1653,17 @@ static void test_section_view_protection(void)
                           (const char *)0, SECTION_ALL_ACCESS);
     TEST_ASSERT_EQ((uint64_t)ObMapViewOfSection(&ht, h, self->pid), 0, "one of no access has no view");
     h = ObCreateSection(&ht, 8192, SECTION_ALL_ACCESS, (const char *)0);
-    (void)ObMapViewOfSection(&ht, h, self->pid);
-    TEST_ASSERT_EQ(vmm_user_leaf(root, self->next_section_view_va - 8192u, &phys, &prot), 1, "a section's frame");
-    va = self->next_section_view_va;
-    TEST_ASSERT_EQ(vmm_share_user_page(root, va + 4096u, phys, VMM_USER_RO), 0, "something else is at the second page");
-    TEST_ASSERT_EQ((uint64_t)ObMapViewOfSection(&ht, h, self->pid), 0, "so the map fails");
-    vmm_unmap_user_page(root, va + 4096u);
-    TEST_ASSERT_EQ((uint64_t)ObMapViewOfSection(&ht, h, self->pid), (uint64_t)va, "the next view starts there");
+    va = ObMapViewOfSection(&ht, h, self->pid);
+    if (va && vmm_user_leaf(root, va, &phys, &prot)) {
+        va = self->next_section_view_va;
+        TEST_ASSERT_EQ(vmm_share_user_page(root, va + 4096u, phys, VMM_USER_RO), 0,
+                       "something else is at the second page");
+        TEST_ASSERT_EQ((uint64_t)ObMapViewOfSection(&ht, h, self->pid), 0, "so the map fails");
+        vmm_unmap_user_page(root, va + 4096u);
+        TEST_ASSERT_EQ((uint64_t)ObMapViewOfSection(&ht, h, self->pid), (uint64_t)va, "the next view starts there");
+    } else {
+        TEST_SKIP("no memory for a section's view");
+    }
     self->cr3 = 0;
     vmm_destroy_user_pml4(root);
     ObRundownSectionViews(self->pid);
@@ -1673,7 +1677,7 @@ static void test_section_views_rundown(void)
 {
     struct task *self = task_current();
     uintptr_t saved_va = self->next_section_view_va;
-    uint64_t free0 = pmm_get_free_frames(), prot;
+    uint64_t prot;
     uintptr_t root, phys = 0, first = 0, va;
     HANDLE_TABLE ht;
     HANDLE h;
@@ -1691,7 +1695,13 @@ static void test_section_views_rundown(void)
             self->next_section_view_va = 0;
         va = ObMapViewOfSection(&ht, h, self->pid);
         TEST_ASSERT_EQ((uint64_t)va, (uint64_t)SECTION_VIEW_BASE, "a view at the first address, each time");
-        TEST_ASSERT_EQ(vmm_user_leaf(root, va + 4096u, &phys, &prot), 1, "its pages are the process's");
+        if (!va || !vmm_user_leaf(root, va + 4096u, &phys, &prot)) {
+            TEST_ASSERT(0, "its pages are the process's");
+            self->cr3 = 0;
+            vmm_destroy_user_pml4(root);
+            ObRundownSectionViews(self->pid);
+            break;
+        }
         if (k == 0)
             first = phys;
         TEST_ASSERT_EQ((uint64_t)phys, (uint64_t)first, "the section's own frame, so it was never freed");
@@ -1710,8 +1720,7 @@ static void test_section_views_rundown(void)
         ob_handle_table_destroy(&ht);
         TEST_SKIP("no memory for a user root");
     } else {
-        /* Other threads allocate meanwhile: a bound, inside the two lost. */
-        TEST_ASSERT(pmm_get_free_frames() + 1u >= free0, "and with the last view the section");
+        TEST_ASSERT(pmm_frame_is_free(first), "and with the last view the section");
     }
     self->next_section_view_va = saved_va;
 }

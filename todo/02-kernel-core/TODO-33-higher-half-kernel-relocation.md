@@ -807,6 +807,8 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - rejected: the PE test does not read the argument it passes, because `test_process.exe` does.
 - [x] Review round 5 at `3e612d70c` (3 P2)
   - Fixed: a PE's TEB gives the stack bounds it has; the two section tests survive running out of memory and another thread's allocation.
+- [x] Review round 6 at `399fea453` (1 P1, 1 P2, 1 P3)
+  - Fixed: a PE whose arguments fill the frame enters with its stack aligned; the section tests end where their memory does.
 
 ---
 

@@ -100,10 +100,11 @@ static volatile unsigned int s_ran = 0x5EEDu;
  * 0x7FFF0000 user ceiling. */
 static long pe_self_exec(void)
 {
-    static char *argv[2], *envp[2];     /* in the image, like the strings */
+    static char *argv[6], *envp[2];     /* in the image, like the strings */
+    static volatile char full[4096], tail[4096];
     unsigned short nw[16], got[4];
     pe_ustr name, out;
-    unsigned int len = 0;
+    unsigned int len = 0, i;
     long rc;
 
     pe_wide(&name, nw, 16u, "EXEC_SECOND");
@@ -116,13 +117,21 @@ static long pe_self_exec(void)
         return 4;
     s_ran = 1u;
     argv[0] = (char *)"test_loader_pe.exe";
-    argv[1] = (char *)0;
+    argv[1] = argv[2] = argv[3] = (char *)full;
+    argv[4] = (char *)tail;
+    argv[5] = (char *)0;
+    for (i = 0; i < sizeof(full) - 1u; i++)
+        full[i] = tail[i] = 'x';
     envp[0] = (char *)"EXEC_SECOND=1";
     envp[1] = (char *)0;
-    __asm__ volatile("int $0x80"
-                     : "=a"(rc)
-                     : "a"((long)SYS_EXEC), "D"(argv[0]), "S"(argv), "d"(envp)
-                     : "rcx", "r11", "memory");
+    /* The largest argument frame there is, found from just above it. */
+    for (i = 3744u; i > 3000u; i -= 8u) {
+        tail[i - 1u] = '\0';
+        __asm__ volatile("int $0x80"
+                         : "=a"(rc)
+                         : "a"((long)SYS_EXEC), "D"(argv[0]), "S"(argv), "d"(envp)
+                         : "rcx", "r11", "memory");
+    }
     return 3;
 }
 

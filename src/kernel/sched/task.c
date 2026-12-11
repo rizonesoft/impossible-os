@@ -3580,8 +3580,10 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
         }
     }
 
-    /* The main stack is the top of the image window. */
-    tasks[pid].user_stack_base = (uint8_t *)(USER_ELF_END - USER_STACK_SIZE);
+    /* The main stack is the top of the image window; all of it for a PE, whose
+     * image is elsewhere. */
+    const int is_pe = size >= 2 && data[0] == 'M' && data[1] == 'Z';
+    tasks[pid].user_stack_base = (uint8_t *)(is_pe ? USER_ELF_BASE : USER_ELF_END - USER_STACK_SIZE);
 
     /* ---- Build Linux x86-64 initial user stack frame ----
      *
@@ -3605,8 +3607,7 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
      * (=0), AT_HWCAP (raw CPUID 1 EDX), AT_HWCAP2 (=0).
      */
     {
-        uint64_t *ustk = (uint64_t *)((uint64_t)(
-            tasks[pid].user_stack_base + USER_STACK_SIZE) & ~0xFULL);
+        uint64_t *ustk = (uint64_t *)USER_ELF_END;
         const char *name = tasks[pid].name ? tasks[pid].name : "a.out";
         uint32_t name_len = 0;
         uint64_t user_rsp;
@@ -3764,11 +3765,9 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
          * convention, stack alignment). Entered at a 16-aligned RSP, code
          * that keeps 16-byte locals (movaps) faults on its first store. The
          * slot holds 0, so a return from the entry faults rather than runs
-         * on. It is the program's own stack, below the counted frame; only
-         * a frame that left no stack at all goes without it, and that
-         * program faults on its first push either way. */
-        if (size >= 2 && data[0] == 'M' && data[1] == 'Z' &&
-            user_rsp - 8u >= (uint64_t)(uintptr_t)tasks[pid].user_stack_base) {
+         * on. It is below the counted frame, which is a small part of a
+         * PE's stack. */
+        if (is_pe) {
             user_rsp -= 8u;
             *(uint64_t *)(uintptr_t)user_rsp = 0;
         }
@@ -3840,9 +3839,7 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
      * TEB in GS. The gate's fail-closed check cannot catch it either: that only
      * fires when the slot is exactly 0, and a stale non-zero TEB passes. */
     {
-        /* A PE's image is elsewhere, so its stack has the whole window. */
-        uintptr_t ustack = size >= 2 && data[0] == 'M' && data[1] == 'Z'
-                               ? USER_ELF_BASE : (uintptr_t)tasks[pid].user_stack_base;
+        uintptr_t ustack = (uintptr_t)tasks[pid].user_stack_base;
         TEB *teb = teb_alloc_for_task(pid, 0, ustack, (uint32_t)(USER_ELF_END - ustack),
                                        tasks[pid].peb);
         if (!teb)
