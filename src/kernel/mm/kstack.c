@@ -6,6 +6,7 @@
 #include "kernel/mm/vmm.h"
 #include "kernel/sched/spinlock.h"
 #include "kernel/sched/task.h"
+#include "kernel/smp.h"
 #include "kernel/klog.h"
 
 /* Stacks whose guard could not be restored, oldest first. The node is in the
@@ -54,6 +55,7 @@ static int deferred_holds(uintptr_t base)
  * thread does is recorded: the last stack it took, the last one it released or
  * had deferred, and the frames it gave back. */
 static const struct thread *s_test_thread;
+static uint32_t s_test_cpu;         /* thread_current() is one answer for every CPU */
 static uintptr_t s_test_taken, s_test_released;
 static uint64_t s_test_frames;
 
@@ -61,6 +63,7 @@ void kstack_test_begin(void)
 {
     s_test_taken = s_test_released = 0;
     s_test_frames = 0;
+    s_test_cpu = smp_cpu_id();
     __atomic_store_n(&s_test_thread, thread_current(), __ATOMIC_RELEASE);
 }
 
@@ -84,7 +87,7 @@ static int test_thread(void)
 {
     const struct thread *t = __atomic_load_n(&s_test_thread, __ATOMIC_ACQUIRE);
 
-    return t && t == thread_current();
+    return t && t == thread_current() && smp_cpu_id() == s_test_cpu;
 }
 
 int kstack_test_deferred(uintptr_t base)

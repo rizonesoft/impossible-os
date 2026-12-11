@@ -74,6 +74,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 💎  |  22   | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff -- 4 left when its review chain stopped      | §5                  |  [/]   |
 | 💎  |  24   | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff -- 3 left when its review chain stopped    | §22                 |  [/]   |
 | 💎  |  27   | Review follow-up 2: Per-Process PML4: Kernel High Shared, User Low Private -- 2 left when its review chain stopped | §25                 |  [ ]   |
+| 💎  |  28   | Review follow-up 3: Per-Process PML4: Kernel High Shared, User Low Private -- 1 left when its review chain stopped | §27                 |  [ ]   |
 
 > 💎 = parity work -- matches the Windows 11 and Linux memory model.
 > ⭐ = exclusive work -- LA57 5-level paging is supported by Linux but **not** Windows; Impossible OS can surpass Win11 here.
@@ -2541,6 +2542,30 @@ Section 25 (Review follow-up: Per-Process PML4: Kernel High Shared, User Low Pri
   - Dropped with that test, which is not built.
   - P2, plan pass at `c432dba07`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2515-2517`
   - Recommendation: Clear the recorded page when arming. Immediately after kstack_alloc, atomically disarm and retrieve the consumption result. If unused, end tracking and exit before inspecting the page. Verify that OOM before installation leaves the next allocation unaffected.
+
+- [x] An early fork rejection is reported as stack OOM
+  - Fixed: only the messages for a fork that ran short of memory are allowed, so any other refusal fails the suite.
+  - P2, plan pass at `aab89ebe2`, `src/kernel/test/test_vmm.c:1044-1055`
+  - Recommendation: Record whether the child stack allocation was attempted and why it failed. Use the stack-OOM skip only for a confirmed shortage, and narrow the log allowance so unrelated fork errors retain their diagnostics.
+- [x] The retry gate cannot distinguish an AP from the test thread
+  - Fixed: the test's CPU is checked with its thread. The lock part is not built: a retry admitted before the test needs a stack already waiting, and the test stops if one is.
+  - P3, plan pass at `aab89ebe2`, `src/kernel/mm/kstack.c:83-88`
+  - Recommendation: Record the fixture CPU with its thread and exclude ISR and DPC execution. Check that identity under the deferred-list lock when removing an entry, and publish the fixture owner under the same lock so a retry admitted before begin cannot later dequeue the fixture's stack.
+
+---
+
+## 28. Review follow-up 3: Per-Process PML4: Kernel High Shared, User Low Private
+
+> **Spawned-by:** section 27 (review)
+
+> **User impact:** The duplicate-free check can release another owner's stack, and the other findings below, stay in the shipped code until this section lands.
+
+Section 27 (Review follow-up 2: Per-Process PML4: Kernel High Shared, User Low Private) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [x] The duplicate-free check can release another owner's stack
+  - Fixed in `aab89ebe2`: no other thread can retry the stack while the test runs.
+  - P1, performance pass at `18f469ee7`, `src/kernel/test/test_vmm.c:1006-1010`
+  - Recommendation: Exercise duplicate rejection while the fixture controls when its entry becomes eligible for retry. Once another allocator can reclaim the run, observe release through a recorded result and never free the old base.
 
 ---
 

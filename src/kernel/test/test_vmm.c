@@ -1042,7 +1042,7 @@ static void test_fork_failure_frees_stack(void)
     if (!root) { TEST_SKIP("no memory for a user root"); return; }
     task_exec_test_replace_root(root);
     TEST_ASSERT_EQ(fault_site_arm_set(FI_ALLOC_PMM, FAULT_SITE_FORK_CHILD_PML4), 0, "fork's allocation armed");
-    klog_watch_allow("sched", "task_fork: ", __FILE__, __LINE__);
+    klog_watch_allow("sched", "task_fork: cannot ", __FILE__, __LINE__);
     kstack_test_begin();
     TEST_ASSERT_EQ(task_fork(&frame), -1, "a fork with no memory for its child's root");
     kstack_test_end();
