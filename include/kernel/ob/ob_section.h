@@ -12,6 +12,7 @@
 #include "kernel/nt/ntstatus.h"
 #include "kernel/sched/spinlock.h"
 #include "kernel/ob/handle_table.h"
+#include "kernel/sched/mutex.h"
 
 /* Forward-declare task struct */
 struct task;
@@ -58,7 +59,7 @@ typedef struct section_object {
     uint32_t          section_page_protect; /* PAGE_* at create */
     uint32_t          allocation_attributes; /* SEC_* */
     uint32_t          map_count;    /* number of active view mappings */
-    uint32_t          writers_made; /* number of views ever mapped that can write */
+    mutex_t           resize;       /* a map and an extension exclude each other; before lk */
     char              backing_path[SECTION_BACKING_PATH];
     SECTION_VIEW      views[SECTION_MAX_VIEWS];
     struct section_object *next;    /* every live section */
@@ -68,12 +69,6 @@ typedef struct section_object {
 /* --- API ----------------------------------------------------------------- */
 
 void ob_section_type_init(void);
-
-#ifdef KERNEL_TESTS
-/* Called by an extension before it looks for memory, and again when it has
- * copied the backing and not yet replaced it. */
-extern void (*ob_section_extend_hook)(SECTION_OBJECT *so, int copied);
-#endif
 
 HANDLE ObCreateSection(HANDLE_TABLE *ht, uint32_t size, uint32_t protect,
                        const char *name);

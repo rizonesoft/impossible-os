@@ -926,11 +926,11 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - P2, performance pass at `8feacb5b2`, `src/kernel/sched/task.c:3047-3052`
 
 - [x] A section cannot be mapped while memory to extend it is looked for
-  - fixed: only the copy keeps a view out.
+  - fixed: a map then waits for the extension instead of failing.
   - P2, performance pass at `92fef3f14`, `src/kernel/ob/ob_section.c:717-725`
 
 - [x] A view gone before the copy starts makes an extension fail
-  - fixed: the views are counted from the start of the copy; the test maps at both stages.
+  - fixed: no view is mapped during an extension.
   - P2 and its P3, performance pass at `1eed971c7`, `src/kernel/ob/ob_section.c:721-734`
 
 - [x] Creating a section of a file looks at the file handle twice
@@ -938,12 +938,16 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - P3, performance pass at `1eed971c7`, `src/kernel/nt/nt_section.c:117-126`
 
 - [x] A read-only view makes an extension fail
-  - fixed: only a view that can write does.
+  - fixed: no view is mapped during an extension.
   - P2, performance pass at `1b4790e59`, `src/kernel/ob/ob_section.c:753-756`
 
 - [x] The extension test unmaps its view before the allocation fails
   - rejected: an extension that finds no memory returns before it has touched the section.
   - P3, performance pass at `1b4790e59`, `src/kernel/test/test_ob.c:1834-1841`
+
+- [x] A map and an extension of one section race
+  - fixed: one mutex in the section, held across all of a map and all of an extension, replaces the flag, the counters and the retries of the fixes since `92fef3f14`. A view counts until it is unmapped.
+  - P2, performance pass at `1d4ed9672`, `src/kernel/ob/ob_section.c:740-743`
 
 - [x] The security ownership cross-reference contradicts both owner records
   - Fixed.
@@ -988,7 +992,7 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - fixed: extending and querying a section ask the handle for the right to. One test goes through every section service.
   - P1, reconciliation pass at `7d152903c`, `src/kernel/nt/nt_section.c:285-297`
 - [x] Extending a section can discard a completed view write
-  - fixed: while a section is being extended it gets no view and no second extension.
+  - fixed: a map and an extension take the section's mutex.
   - P1, reconciliation pass at `7d152903c`, `src/kernel/ob/ob_section.c:704-720`
 - [x] A section right accepted by mapping is lost on duplication
   - fixed: a section handle is given its specific rights when it is opened, and never a generic one.
@@ -1019,10 +1023,10 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - fixed: a type says what the generic rights mean for it, and an open and a duplicate read it in one place.
   - P2, reconciliation pass at `40803383a`, `src/kernel/ob/ob_section.c:127-140`
 - [x] A concurrent extension makes a valid map handle appear invalid
-  - fixed: an extension keeps no view out; it gives up its copy when one was mapped meanwhile. A view counts until it is unmapped.
+  - fixed: a map waits for the extension to end.
   - P2, reconciliation pass at `40803383a`, `src/kernel/ob/ob_section.c:425-428`
 - [x] The extension test does not exercise the allocation window
-  - fixed: the test maps, writes and unmaps inside a real extension, and reads the write back from the extended section.
+  - fixed: a second thread maps the section while it is held for an extension, and gets its view when that ends.
   - P3, reconciliation pass at `40803383a`, `src/kernel/test/test_ob.c:1803-1811`
 - [x] The TEB owner still marks fixed-stride placement as delivered
   - fixed: the owner's items give the extent and the placement that shipped.

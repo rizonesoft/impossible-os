@@ -1715,8 +1715,6 @@ static void test_section_handle_rights(void)
                           "TestHandleRights", SECTION_ALL_ACCESS);
     for (i = 0; h != INVALID_HANDLE_VALUE && i < sizeof(rights) / sizeof(rights[0]); i++) {
         HANDLE o = ObOpenSection(&ht, rights[i].access, "TestHandleRights");
-        SECTION_OBJECT *so = (SECTION_OBJECT *)ObpLookupHandle(&ht, h)->object;
-        uint32_t writers = so->writers_made;
 
         va = ObMapViewOfSection(&ht, o, self->pid);
         TEST_ASSERT_EQ(va != 0, rights[i].view, "a view needs the right to read");
@@ -1726,8 +1724,6 @@ static void test_section_handle_rights(void)
             TEST_ASSERT(0, "it has a page");
             continue;
         }
-        TEST_ASSERT_EQ(so->writers_made - writers, (rights[i].leaf & VMM_FLAG_WRITABLE) != 0,
-                       "an extension minds a view that can write");
         if (!first)
             first = phys;
         TEST_ASSERT_EQ(phys, first, "the section's");
@@ -1745,24 +1741,14 @@ static void test_section_handle_rights(void)
     self->next_section_view_va = saved_va;
 }
 
-static HANDLE s_extend_handle;
-static uint32_t s_extend_mapped;
-static int s_extend_copied;
+static HANDLE s_wait_handle;
+static volatile uintptr_t s_wait_view;
 
-/* Map the section being extended, write to it and unmap it, at one of the two
- * stages. */
-static void section_write_hook(SECTION_OBJECT *so, int copied)
+/* Map a section that is being extended. */
+static void section_wait_thread(void *arg)
 {
-    void *base = (void *)0;
-
-    if (copied != s_extend_copied)
-        return;
-    if (!NT_SUCCESS(ssdt_dispatch(SSDT_NtMapViewOfSection, (uint64_t)s_extend_handle, (uint64_t)CURRENT_PROCESS,
-                                  (uint64_t)(uintptr_t)&base, 0, 0, 0)))
-        return;
-    s_extend_mapped++;
-    *(uint32_t *)mm_phys_to_hhdm(so->phys_base) += 1;
-    ssdt_dispatch(SSDT_NtUnmapViewOfSection, (uint64_t)CURRENT_PROCESS, (uint64_t)(uintptr_t)base, 0, 0, 0, 0);
+    (void)arg;
+    s_wait_view = ObMapViewOfSection(&task_current()->handle_table, s_wait_handle, task_current()->pid);
 }
 
 /* Every service of a section asks its handle for the right, and a duplicate
@@ -1825,24 +1811,35 @@ static void test_section_service_rights(void)
     NtClose(ht, dup);
     NtClose(ht, o);
 
-    /* A view that comes and goes while the backing is copied keeps its write. */
+    /* A map waits for an extension, and an extension refuses a live view. */
     if (ObpLookupHandle(ht, h)) {
         SECTION_OBJECT *so = (SECTION_OBJECT *)ObpLookupHandle(ht, h)->object;
+        int tid;
 
-        s_extend_handle = h;
-        s_extend_mapped = 0;
-        s_extend_copied = 1;
-        ob_section_extend_hook = section_write_hook;
-        TEST_ASSERT_EQ((uint32_t)ObExtendSectionObject(so, 1u << 16), (uint32_t)STATUS_SECTION_NOT_EXTENDED,
-                       "not extended over a view's write");
-        s_extend_copied = 0;
+        s_wait_handle = h;
+        s_wait_view = 0;
+        mutex_lock(&so->resize);
+        tid = kthread_create(section_wait_thread, NULL, 0);
+        for (i = 0; tid >= 0 && i < 50; i++)
+            yield();
+        TEST_ASSERT_EQ((uint64_t)s_wait_view, 0, "no view while it grows");
+        mutex_unlock(&so->resize);
+        if (tid >= 0) {
+            thread_join((uint32_t)tid);
+            TEST_ASSERT(s_wait_view != 0, "and one when it has grown");
+        }
+        if (s_wait_view) {
+            *(uint32_t *)mm_phys_to_hhdm(so->phys_base) = 0x5EC71011u;
+            TEST_ASSERT_EQ((uint32_t)ObExtendSectionObject(so, 1u << 16), (uint32_t)STATUS_SECTION_NOT_EXTENDED,
+                           "not under a view");
+            TEST_ASSERT_EQ(ObUnmapViewOfSection(ht, h, s_wait_view), 0, "unmapped");
+        }
         pmm_alloc_fail_countdown_set(1);
         TEST_ASSERT_EQ((uint32_t)ObExtendSectionObject(so, 1u << 16), (uint32_t)STATUS_NO_MEMORY, "no memory to grow");
         pmm_alloc_fail_countdown_clear();
         TEST_ASSERT_EQ((uint32_t)ObExtendSectionObject(so, 1u << 16), (uint32_t)STATUS_SUCCESS, "it can still grow");
-        ob_section_extend_hook = NULL;
-        TEST_ASSERT_EQ(s_extend_mapped, 3, "every view was mapped");
-        TEST_ASSERT_EQ(*(uint32_t *)mm_phys_to_hhdm(so->phys_base), 3, "and its write is there");
+        if (s_wait_view)
+            TEST_ASSERT_EQ(*(uint32_t *)mm_phys_to_hhdm(so->phys_base), 0x5EC71011u, "and has what the view wrote");
     }
     NtClose(ht, h);
     test_ob_cleanup_named("TestServiceRights", ObpSectionType);
