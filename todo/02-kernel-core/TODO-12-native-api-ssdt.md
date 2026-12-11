@@ -96,7 +96,7 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  31   | Modern ALPC port syscalls                                      | §20, TODO-24 §8-§9 |  [x]   |
 | 💎  |  32   | Post-ship follow-up backfill (2026-07-31 cohort)               | --                 |  [ ]   |
 | 💎  |  33   | Legacy `SYS_*` number allocation across roadmaps               | §4                 |  [ ]   |
-| 💎  |  34   | Per-service SSDT argument counts                               | §4                 |  [/]   |
+| 💎  |  34   | Per-service SSDT argument counts                               | §4                 |  [x]   |
 | 💎  |  35   | Review follow-up: Native signatures of the NT services         | §34                |  [ ]   |
 | 💎  |  36   | Review follow-up: NT service options accepted and ignored      | §34                |  [ ]   |
 | 💎  |  37   | Review follow-up: Thread lifetime                              | §34                |  [ ]   |
@@ -1436,7 +1436,12 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
 > - **What shipped** -- each service's argument count comes from its handler's parameter list; both native entries read the fifth argument onward from the user stack by that count.
 > - **How it integrates** -- `SSDT_ENTRY` in `ssdt.h` holds a registration to the generated `ARGC_SSDT_*` count; `user/include/ntsys.h` holds a ring-3 call to the same one.
 > - **Downstream effects** -- pointers passed as the fifth or sixth argument became reachable from ring 3, so every handler that writes through one now copies out safely.
-> - **Scope boundary** -- the pointers in the first four arguments are section 6's; the packed section-view arguments are section 3's.
+> - **Review fixes** -- a token adjustment is one step under a spinlock; an audit hook sees only the words a service takes; file rights come from the same handle lookup as the file.
+> - **Scope boundary** -- the pointers in the first four arguments are section 6's; the packed section-view arguments are section 3's; what reviews found beyond argument counts is sections 35 to 40, pinning a handle is section 3 of TODO-05.
+
+> **Verified:** 2026-12-11 | code at `10117ed61`, record at HEAD | 4/4 items | build OK | tests 41621 kernel + 17 user PASS | boot matrix 50/50 legs PASS
+
+> **Quality reviewed:** 2026-12-11 | Astra, 51 passes (plan, rounds, performance, completion, reconciliation) | last round, performance and reconciliation below P2; findings outside argument counts moved to sections 35 to 40 by the operator (Q130) | scope: kernel-code-quality
 
 **Test checkpoint:** a service registered with one count and called with another fails the build or the ABI check; a seven-argument service reads its seventh argument from the user stack. Test on: WSL2 dev host.
 
@@ -1662,12 +1667,21 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - Recommendation: Move the checked disposition back to section 34, retain the open work in section 37 and refresh both plan counts.
 - [x] The registry checklist still schedules a child-handle allocation fix already present
   - Fixed: that item is closed; the second lookup by name is section 40
+  - P3, reconciliation pass at `94393a9fe`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:721`
+  - Recommendation: Close the transient-handle item with a reference to reg_query_child_full_info and point remaining enumeration work to its section 39 item.
 - [x] An event wake makes a suspended thread runnable
   - Moved: §37
   - P2, round pass at `7144c563f`, `src/kernel/nt/nt_process.c:463-467`
   - Recommendation: Track suspension independently from wait completion. A satisfied wait should remain recorded while the thread is suspended, and the last resume should make it runnable only if its wait has completed. Test both event-signal and final-resume orderings.
-  - P3, reconciliation pass at `94393a9fe`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:721`
-  - Recommendation: Close the transient-handle item with a reference to reg_query_child_full_info and point remaining enumeration work to its section 39 item.
+
+- [x] The suspension finding inherited the registry finding’s evidence
+  - Fixed: each citation sits under its own finding
+  - P3, reconciliation pass at `be6b9e9a3`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1663-1670`
+  - Recommendation: Move the P3 citation and its original recommendation immediately below the child-handle disposition at line 1664. Keep §40 as the current destination in that disposition.
+- [x] The registry roadmap still describes the retired child-handle path
+  - Fixed: the TODO-14 item names `reg_query_child_full_info` and section 40
+  - P3, reconciliation pass at `be6b9e9a3`, `todo/02-kernel-core/TODO-14-registry-completion.md:276`
+  - Recommendation: Keep the KeyNodeInformation implementation item open. Correct its description of KeyFullInformation to name the direct metadata helper and point the remaining second-lookup work to TODO-12 §40.
 
 ---
 
@@ -1757,6 +1771,9 @@ A first attempt at all of these was made and taken back in section 34 (`1fbf6c00
 - [ ] Token adjustment write-probes only the bytes of the record it will write, not the whole capacity the caller gave
 - [ ] The six-argument kernel entry `ssdt_dispatch` clears no more than six words, and `ssdt_dispatch_words` reads its caller's array instead of copying 17 words
 - [ ] Ring-3 tests: a volume query with a bad buffer and with a bad status block, a sentinel after `NtQueryTimer` ReturnLength, and `NtCreateKey` telling a new key from an opened one
+- [ ] Disabling a registration helper call leaves the ABI fingerprint unchanged
+  - P2, round pass at `7144c563f`, `scripts/gen-user-abi.py:1567-1580`
+  - Recommendation: Verify the initialized table against the generated service presence and counts before exposing it to callers, or derive registration and the published contract from one table. Add the conditional helper-call fixture alongside the existing conditional macro fixture.
 - [ ] Commit: `"nt: a native call does only the work it needs"`
 
 **Test checkpoint:** the disassembly of a two-argument checked call has no memset and no frame; group and privilege adjustment tests still pass.
