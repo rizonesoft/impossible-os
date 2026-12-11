@@ -12,7 +12,6 @@
 #include "kernel/nt/ntstatus.h"
 #include "kernel/sched/spinlock.h"
 #include "kernel/ob/handle_table.h"
-#include "kernel/sched/mutex.h"
 
 /* Forward-declare task struct */
 struct task;
@@ -59,7 +58,6 @@ typedef struct section_object {
     uint32_t          section_page_protect; /* PAGE_* at create */
     uint32_t          allocation_attributes; /* SEC_* */
     uint32_t          map_count;    /* number of active view mappings */
-    mutex_t           resize;       /* a map and an extension exclude each other; before lk */
     char              backing_path[SECTION_BACKING_PATH];
     SECTION_VIEW      views[SECTION_MAX_VIEWS];
     struct section_object *next;    /* every live section */

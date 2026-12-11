@@ -266,7 +266,6 @@ HANDLE ObCreateSectionEx(HANDLE_TABLE *ht, uint64_t max_size_bytes,
     so->size       = size_u32;
     so->page_count = page_count;
     so->map_count  = 0;
-    mutex_init(&so->resize, "section");
     memset(so->views, 0, sizeof(so->views));
     {
         uint64_t irqf;
@@ -390,18 +389,35 @@ static uint64_t section_handle_bits(uint32_t access, uint64_t bits)
     return bits;
 }
 
-/* Map a view of `so`, whose `resize` the caller holds. 0 for no view. */
-static uintptr_t section_map(SECTION_OBJECT *so, uint32_t access, uint32_t view_owner_pid,
-                             uint64_t section_offset_bytes, uint32_t view_size_bytes)
+uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
+                                 uint32_t view_owner_pid,
+                                 uint64_t section_offset_bytes,
+                                 uint32_t view_size_bytes)
 {
+    HANDLE_TABLE_ENTRY *entry;
+    OBJECT_HEADER *hdr;
+    SECTION_OBJECT *so;
     uint32_t i;
     uintptr_t map_base;
     uint32_t span;
     uint64_t irqf, bits;
 
+    if (!ht)
+        return 0;
+
+    entry = ObpLookupHandle(ht, section_handle);
+    if (!entry)
+        return 0;
+
+    hdr = OB_HEADER_FROM_BODY(entry->object);
+    if (hdr->type != ObpSectionType)
+        return 0;
+
+    so = (SECTION_OBJECT *)entry->object;
+
     spin_lock_irqsave(&so->lk, &irqf);
 
-    bits = section_handle_bits(access, ob_section_leaf_bits(so->section_page_protect));
+    bits = section_handle_bits(entry->granted_access, ob_section_leaf_bits(so->section_page_protect));
     if (!so->phys_base || !bits) {
         spin_unlock_irqrestore(&so->lk, irqf);
         return 0;
@@ -522,37 +538,6 @@ static uintptr_t section_map(SECTION_OBJECT *so, uint32_t access, uint32_t view_
 
     spin_unlock_irqrestore(&so->lk, irqf);
     return map_base;
-}
-
-uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
-                                 uint32_t view_owner_pid,
-                                 uint64_t section_offset_bytes,
-                                 uint32_t view_size_bytes)
-{
-    HANDLE_TABLE_ENTRY *entry;
-    SECTION_OBJECT *so;
-    uint32_t access;
-    uintptr_t va;
-
-    if (!ht)
-        return 0;
-
-    entry = ObpLookupHandle(ht, section_handle);
-    if (!entry)
-        return 0;
-    if (OB_HEADER_FROM_BODY(entry->object)->type != ObpSectionType)
-        return 0;
-
-    so = (SECTION_OBJECT *)entry->object;
-    access = entry->granted_access;
-
-    /* An extension ends first. The handle can be closed meanwhile. */
-    ObReferenceObject(so);
-    mutex_lock(&so->resize);
-    va = section_map(so, access, view_owner_pid, section_offset_bytes, view_size_bytes);
-    mutex_unlock(&so->resize);
-    ObDereferenceObject(so);
-    return va;
 }
 
 uintptr_t ObMapViewOfSection(HANDLE_TABLE *ht, HANDLE section_handle,
@@ -685,54 +670,15 @@ void ObRundownSectionViews(uint32_t pid)
 
 /* --- ObExtendSectionObject ----------------------------------------------- */
 
-/* Replace the backing of `so`, whose `resize` the caller holds, so no view is
- * mapped until this returns. */
-static NTSTATUS section_extend(SECTION_OBJECT *so, uint32_t new_size, uint32_t new_page_count)
-{
-    uintptr_t new_phys, old_phys;
-    uint32_t old_page_count, copy_sz, i;
-    uint64_t irqf;
-    int mapped;
-
-    spin_lock_irqsave(&so->lk, &irqf);
-    old_phys = so->phys_base;
-    old_page_count = so->page_count;
-    copy_sz = so->size;
-    mapped = so->map_count > 0;
-    spin_unlock_irqrestore(&so->lk, irqf);
-
-    if (!old_phys)
-        return STATUS_INVALID_PARAMETER;
-    if (new_size <= copy_sz)
-        return STATUS_SUCCESS;
-    /* Extending while views are mapped would strand callers on freed pages
-     * once the backing is swapped. Reject until a versioned backing handoff
-     * exists (per-process page tables + VAD). */
-    if (mapped)
-        return STATUS_SECTION_NOT_EXTENDED;
-
-    new_phys = pmm_alloc_contiguous((uint64_t)new_page_count);
-    if (!new_phys)
-        return STATUS_NO_MEMORY;
-
-    memset((void *)mm_phys_to_hhdm(new_phys), 0, (size_t)new_page_count * PMM_FRAME_SIZE);
-    memcpy((void *)mm_phys_to_hhdm(new_phys), (void *)mm_phys_to_hhdm(old_phys), (size_t)copy_sz);
-
-    spin_lock_irqsave(&so->lk, &irqf);
-    so->phys_base = new_phys;
-    so->size = new_size;
-    so->page_count = new_page_count;
-    spin_unlock_irqrestore(&so->lk, irqf);
-
-    for (i = 0; i < old_page_count; i++)
-        pmm_free_frame(old_phys + (uintptr_t)i * PMM_FRAME_SIZE);
-    return STATUS_SUCCESS;
-}
-
 NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes)
 {
+    uintptr_t new_phys;
     uint32_t new_page_count;
-    NTSTATUS st;
+    uint32_t old_page_count;
+    uintptr_t old_phys;
+    uint32_t old_size;
+    uint32_t copy_sz;
+    uint64_t irqf;
 
     if (!so)
         return STATUS_INVALID_PARAMETER;
@@ -747,12 +693,70 @@ NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes)
                                      &new_page_count) != 0)
         return STATUS_INVALID_PARAMETER;
 
-    ObReferenceObject(so);
-    mutex_lock(&so->resize);
-    st = section_extend(so, (uint32_t)new_max_bytes, new_page_count);
-    mutex_unlock(&so->resize);
-    ObDereferenceObject(so);
-    return st;
+    spin_lock_irqsave(&so->lk, &irqf);
+
+    if (!so->phys_base) {
+        spin_unlock_irqrestore(&so->lk, irqf);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (new_max_bytes <= (uint64_t)so->size) {
+        spin_unlock_irqrestore(&so->lk, irqf);
+        return STATUS_SUCCESS;
+    }
+
+    /* Extending while views are mapped would strand callers on freed pages
+     * once the backing is swapped. Reject until a versioned backing handoff
+     * exists (per-process page tables + VAD). */
+    if (so->map_count > 0) {
+        spin_unlock_irqrestore(&so->lk, irqf);
+        return STATUS_SECTION_NOT_EXTENDED;
+    }
+
+    copy_sz = so->size;
+    old_phys = so->phys_base;
+    old_page_count = so->page_count;
+    old_size = so->size;
+
+    spin_unlock_irqrestore(&so->lk, irqf);
+
+    new_phys = pmm_alloc_contiguous((uint64_t)new_page_count);
+    if (!new_phys)
+        return STATUS_NO_MEMORY;
+
+    memset((void *)mm_phys_to_hhdm(new_phys), 0, (size_t)new_page_count * PMM_FRAME_SIZE);
+    memcpy((void *)mm_phys_to_hhdm(new_phys), (void *)mm_phys_to_hhdm(old_phys), (size_t)copy_sz);
+
+    spin_lock_irqsave(&so->lk, &irqf);
+
+    /* Abort if another thread mutated phys_base/size OR installed a view
+     * during the unlocked alloc/copy window. A new view would be pinned to
+     * old_phys which we are about to free; returning STATUS_RETRY lets the
+     * caller re-attempt after the racing view is unmapped. */
+    if (so->phys_base != old_phys || so->size != old_size
+        || so->map_count != 0) {
+        spin_unlock_irqrestore(&so->lk, irqf);
+        {
+            uint32_t i;
+            for (i = 0; i < new_page_count; i++)
+                pmm_free_frame(new_phys + (uintptr_t)i * PMM_FRAME_SIZE);
+        }
+        return STATUS_SECTION_NOT_EXTENDED;
+    }
+
+    so->phys_base = new_phys;
+    so->size = (uint32_t)new_max_bytes;
+    so->page_count = new_page_count;
+
+    spin_unlock_irqrestore(&so->lk, irqf);
+
+    if (old_phys && old_page_count > 0) {
+        uint32_t i;
+        for (i = 0; i < old_page_count; i++)
+            pmm_free_frame(old_phys + (uintptr_t)i * PMM_FRAME_SIZE);
+    }
+
+    return STATUS_SUCCESS;
 }
 
 /* --- ObQuerySectionObject ------------------------------------------------ */

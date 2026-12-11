@@ -65,6 +65,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 💎  |  23   | Private process memory and its NT calls (split from §5)                                                           | §4                  |  [x]   |
 | 💎  |   5   | `boot_info` / framebuffer handoff + identity teardown                                                             | §3, §23, D01 T01 §8 |  [x]   |
 | 💎  |   6   | Per-process PML4: kernel high shared, user low private                                                            | §3, D01 T10 §8      |  [/]   |
+| 💎  |  26   | A section grows while another thread maps it                                                                      | D03 T06 §15         |  [ ]   |
 | 💎  |  25   | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private -- 3 left when its review chain stopped  | §6                  |  [ ]   |
 | 💎  |   7   | Retire `0x800000` USER_BASE ceiling + BSS guard                                                                   | §6                  |  [ ]   |
 | ⭐  |   8   | 5-level paging (LA57) support -- exceeds Win11                                                                    | §1, §3              |  [/]   |
@@ -926,11 +927,11 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - P2, performance pass at `8feacb5b2`, `src/kernel/sched/task.c:3047-3052`
 
 - [x] A section cannot be mapped while memory to extend it is looked for
-  - fixed: a map then waits for the extension instead of failing.
+  - moved to [section 26](#26-a-section-grows-while-it-is-mapped): an extension is what it was before this section.
   - P2, performance pass at `92fef3f14`, `src/kernel/ob/ob_section.c:717-725`
 
 - [x] A view gone before the copy starts makes an extension fail
-  - fixed: no view is mapped during an extension.
+  - moved to [section 26](#26-a-section-grows-while-it-is-mapped): an extension is what it was before this section.
   - P2 and its P3, performance pass at `1eed971c7`, `src/kernel/ob/ob_section.c:721-734`
 
 - [x] Creating a section of a file looks at the file handle twice
@@ -938,16 +939,16 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - P3, performance pass at `1eed971c7`, `src/kernel/nt/nt_section.c:117-126`
 
 - [x] A read-only view makes an extension fail
-  - fixed: no view is mapped during an extension.
+  - moved to [section 26](#26-a-section-grows-while-it-is-mapped): an extension is what it was before this section.
   - P2, performance pass at `1b4790e59`, `src/kernel/ob/ob_section.c:753-756`
 
 - [x] The extension test unmaps its view before the allocation fails
   - rejected: an extension that finds no memory returns before it has touched the section.
   - P3, performance pass at `1b4790e59`, `src/kernel/test/test_ob.c:1834-1841`
 
-- [x] A map and an extension of one section race
-  - fixed: one mutex in the section, held across all of a map and all of an extension, replaces the flag, the counters and the retries of the fixes since `92fef3f14`. A view counts until it is unmapped.
-  - P2, performance pass at `1d4ed9672`, `src/kernel/ob/ob_section.c:740-743`
+- [x] A map and an extension of one section race, and a killed extender would keep the section's mutex
+  - moved to [section 26](#26-a-section-grows-while-it-is-mapped): an extension is what it was before this section.
+  - P1, P2 and P2, performance passes at `1d4ed9672` and `ac86794bf`, `src/kernel/ob/ob_section.c:740-753`
 
 - [x] The security ownership cross-reference contradicts both owner records
   - Fixed.
@@ -992,7 +993,7 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - fixed: extending and querying a section ask the handle for the right to. One test goes through every section service.
   - P1, reconciliation pass at `7d152903c`, `src/kernel/nt/nt_section.c:285-297`
 - [x] Extending a section can discard a completed view write
-  - fixed: a map and an extension take the section's mutex.
+  - moved to [section 26](#26-a-section-grows-while-it-is-mapped): an extension is what it was before this section.
   - P1, reconciliation pass at `7d152903c`, `src/kernel/ob/ob_section.c:704-720`
 - [x] A section right accepted by mapping is lost on duplication
   - fixed: a section handle is given its specific rights when it is opened, and never a generic one.
@@ -1023,10 +1024,10 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - fixed: a type says what the generic rights mean for it, and an open and a duplicate read it in one place.
   - P2, reconciliation pass at `40803383a`, `src/kernel/ob/ob_section.c:127-140`
 - [x] A concurrent extension makes a valid map handle appear invalid
-  - fixed: a map waits for the extension to end.
+  - moved to [section 26](#26-a-section-grows-while-it-is-mapped): an extension is what it was before this section.
   - P2, reconciliation pass at `40803383a`, `src/kernel/ob/ob_section.c:425-428`
 - [x] The extension test does not exercise the allocation window
-  - fixed: a second thread maps the section while it is held for an extension, and gets its view when that ends.
+  - moved to [section 26](#26-a-section-grows-while-it-is-mapped): an extension is what it was before this section.
   - P3, reconciliation pass at `40803383a`, `src/kernel/test/test_ob.c:1803-1811`
 - [x] The TEB owner still marks fixed-stride placement as delivered
   - fixed: the owner's items give the extent and the placement that shipped.
@@ -2283,6 +2284,29 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
   - Fixed with section 6's import finding: the image loads before the old address space goes.
   - Only a PE is checked before `exec` commits (`src/kernel/exec.c`, the two formats with no `admit`); the same refusal of an ELF or EIF comes after the caller's image is gone.
   - Done when: both formats have an `admit` that runs the loader's own checks, and a test execs a truncated file of each and goes on running.
+
+---
+
+## 26. A Section Grows While It Is Mapped
+
+> **Spawned-by:** root
+
+`NtExtendSection` copies a section's memory to a larger run and frees the old one. It looks for views before and after the copy, and nothing keeps one from being mapped and unmapped in between. Section 6's review found this old fault; four repairs each left another, so it is designed here (2026-12-11).
+
+> **Design:** one mutex in the section, held across all of a map and all of an extension, and no flag, count or retry beside it. A thread killed by another while it holds the mutex would keep it for ever, and one killed while it waits would keep its reference, so the safe point of `D03 T06 §15` comes first.
+
+- [ ] A write through a view that is mapped and unmapped while the section is copied is kept (P1)
+  - Reconciliation pass at `7d152903c`, `src/kernel/ob/ob_section.c`, `ObExtendSectionObject`. Test: a second thread maps, writes and unmaps during an extension.
+- [ ] A map during an extension waits for it and then works: it neither fails nor is told that its handle is invalid (P2)
+- [ ] A process killed while it extends or waits to map leaves the section usable by the others, and its memory is freed with the last handle (P1)
+  - Performance pass at `ac86794bf`. -> XREF: `03-memory-concurrency/TODO-06 §15`
+- [ ] Commit: `"sections: a map and an extension take turns"`
+
+Who may open a named section, and what `MAXIMUM_ALLOWED` gives, is `02-kernel-core/TODO-15 §5`'s.
+
+**Test checkpoint:** two threads of two processes map and extend one section, and one is killed half way; the other goes on and no frame is lost. Test on: QEMU KVM + TCG, 2 CPUs.
+
+> **Test runner:** `bash scripts/test.sh SUITE=ob`
 
 ---
 
