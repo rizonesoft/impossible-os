@@ -53,12 +53,8 @@ struct elf_load_result elf_load(const uint8_t *data, uint64_t size)
         }
 
         seg_count++;
-        klog(LOG_DEBUG, "elf", "Loaded segment %u: vaddr=0x%x filesz=%u memsz=%u flags=%s%s%s",
-             (uint64_t)seg_count, phdr->p_vaddr, phdr->p_filesz, phdr->p_memsz,
-             (phdr->p_flags & PF_R) ? "R" : "-",
-             (phdr->p_flags & PF_W) ? "W" : "-",
-             (phdr->p_flags & PF_X) ? "X" : "-");
     }
+    klog(LOG_DEBUG, "elf", "Loaded %u segments", (uint64_t)seg_count);
 
     return result;
 }

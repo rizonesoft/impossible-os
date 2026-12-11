@@ -868,6 +868,14 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - Fixed: admission runs only the checks that accept a file and says nothing of one it accepts; the load warns of an executable stack once.
   - P2, performance pass at `87c80409a`, `src/kernel/exec.c:58-60`
 
+- [x] An ELF is reported once for each header and note it repeats
+  - Fixed: the load reports the stack, RELRO, CET flags and segments once each.
+  - P2, performance pass at `3a804d2d4`, `src/kernel/elf_parse.c:418-422`
+
+- [x] ELF exec derives the same auxiliary-vector metadata twice
+  - rejected: the second look reads at most 64 headers already in memory, and the loaders' shared call returns an entry point alone.
+  - P3, performance pass at `3a804d2d4`, `src/kernel/sched/task.c:3692-3696`
+
 - [x] The security ownership cross-reference contradicts both owner records
   - Fixed.
   - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:754-755`

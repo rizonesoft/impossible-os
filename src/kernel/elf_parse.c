@@ -346,7 +346,6 @@ struct elf_load_result elf_parse(const uint8_t *data, uint64_t size)
                      * drops result.nx_stack, so no stack PTE NX bit is set yet
                      * (threading of the security fields is a separate open
                      * item). Do not claim enforcement we do not perform. */
-                    klog(LOG_DEBUG, "elf", "NX stack requested (enforcement pending)");
                 }
                 break;
 
@@ -354,9 +353,6 @@ struct elf_load_result elf_parse(const uint8_t *data, uint64_t size)
                 result.has_relro = 1;
                 result.relro_start = phdr->p_vaddr;
                 result.relro_size = phdr->p_memsz;
-                klog(LOG_DEBUG, "elf", "RELRO range: 0x%x-0x%x (%u bytes)",
-                     phdr->p_vaddr, phdr->p_vaddr + phdr->p_memsz,
-                     phdr->p_memsz);
                 break;
 
             case PT_GNU_PROPERTY:
@@ -417,9 +413,6 @@ struct elf_load_result elf_parse(const uint8_t *data, uint64_t size)
                                         ((uint32_t)desc[doff+11] << 24);
                                     result.cet_ibt = (features & GNU_PROPERTY_X86_FEATURE_1_IBT) ? 1 : 0;
                                     result.cet_shstk = (features & GNU_PROPERTY_X86_FEATURE_1_SHSTK) ? 1 : 0;
-                                    if (result.cet_ibt || result.cet_shstk)
-                                        klog(LOG_DEBUG, "elf", "CET flags: IBT=%u SHSTK=%u",
-                                             (uint64_t)result.cet_ibt, (uint64_t)result.cet_shstk);
                                 }
                                 /* Advance in uint64: computing 8 + align(psize)
                                  * in uint32 wraps to 0 for psize near UINT32_MAX
@@ -442,6 +435,14 @@ struct elf_load_result elf_parse(const uint8_t *data, uint64_t size)
             }
         }
 
+        /* Reported once each, whatever the file repeats: a serial console is
+         * slow, and the file chooses how many headers and notes it has. */
+        if (result.has_relro)
+            klog(LOG_DEBUG, "elf", "RELRO range: 0x%x-0x%x (%u bytes)", result.relro_start,
+                 result.relro_start + result.relro_size, result.relro_size);
+        if (result.cet_ibt || result.cet_shstk)
+            klog(LOG_DEBUG, "elf", "CET flags: IBT=%u SHSTK=%u",
+                 (uint64_t)result.cet_ibt, (uint64_t)result.cet_shstk);
         if (!result.nx_stack)
             klog(LOG_WARN, "elf", "Executable stack requested (legacy binary)");
         if (!found_gnu_stack)
