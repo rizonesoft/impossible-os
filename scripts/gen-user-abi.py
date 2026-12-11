@@ -1623,18 +1623,22 @@ def ssdt_flavor_arities(ssdt, paths, clang) -> tuple:
         flags, reason = kernel_cpp_flags(flavor)
         if reason:
             return ([], [reason])
-        vectors.setdefault(tuple(flags), flavor)
-    jobs = [(flags, path) for flags in vectors for path in paths]
+        built, reason = make_query('print-kernel-c-srcs', flavor)
+        if reason:
+            return ([], [reason])
+        built = {os.path.join(REPO_ROOT, src) for src in built}
+        vectors.setdefault((tuple(flags), tuple(p for p in paths if p in built)), flavor)
+    jobs = [(key, path) for key in vectors for path in key[1]]
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        texts = list(pool.map(lambda j: preprocessed(j[1], j[0], clang), jobs))
+        texts = list(pool.map(lambda j: preprocessed(j[1], j[0][0], clang), jobs))
     bad = sorted({why for _t, why in texts if why})
     if bad:
         return ([], bad)
     first = None
-    for flags, flavor in vectors.items():
+    for key, flavor in vectors.items():
         got, errs = ssdt_arities(ssdt, [
             (os.path.relpath(path, REPO_ROOT), text)
-            for (f, path), (text, _why) in zip(jobs, texts) if f == flags])
+            for (f, path), (text, _why) in zip(jobs, texts) if f == key])
         if errs:
             return ([], errs)
         first = got if first is None else first

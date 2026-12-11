@@ -444,7 +444,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T12 §34` | Per-service SSDT argument counts                                                                  | none       |    45 |
+| [/]  | `D02 T12 §34` | Per-service SSDT argument counts                                                                  | none       |    46 |
 | [ ]  | `D02 T12 §35` | Review follow-up: Native signatures of the NT services                                            | none       |     8 |
 | [ ]  | `D02 T12 §36` | Review follow-up: NT service options accepted and ignored                                         | none       |     4 |
 | [ ]  | `D02 T12 §37` | Review follow-up: Thread lifetime                                                                 | none       |     4 |

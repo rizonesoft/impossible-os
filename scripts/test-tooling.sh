@@ -10306,6 +10306,21 @@ with open(os.path.join(TMP, "b.h"), "w") as f:
 got, errs = built("#include \"b.h\"\n#include \"not_generated_yet.h\"\n" + HANDLER
                   + "#ifndef HAVE_A\n" + REG_A + "#endif\n")
 check("native_counts_by_what_a_header_defines", not errs and got == {})
+_src = os.path.join(TMP, "b.c")
+with open(_src, "w") as f:
+    f.write(HANDLER + REG_A)
+_held = (gua.flavor_combinations, gua.kernel_cpp_flags, gua.make_query)
+try:
+    gua.flavor_combinations = lambda: ([{"T": "on"}, {"T": "off"}], None)
+    gua.kernel_cpp_flags = lambda flavor: ([], None)
+    gua.make_query = lambda target, flavor: ([_src], None)
+    both = gua.ssdt_flavor_arities([("SSDT_A", 0, "0")], [_src], CLANG)
+    gua.make_query = lambda target, flavor: ([_src] if flavor["T"] == "on" else ["x.c"], None)
+    one = gua.ssdt_flavor_arities([("SSDT_A", 0, "0")], [_src], CLANG)
+finally:
+    gua.flavor_combinations, gua.kernel_cpp_flags, gua.make_query = _held
+check("native_counts_a_source_every_flavor_builds", both == ([("SSDT_A", 2)], []))
+check("native_refuses_a_source_one_flavor_leaves_out", not one[0] and "SSDT_A" in one[1][0])
 check("native_ex_services_have_their_own_count", all(
       re.search(r"#define ARGC_SSDT_%s +%d\n" % row, contract) for row in (
           ("NtSaveKeyEx", 3), ("NtLoadKeyEx", 8), ("NtUnloadKeyEx", 2),

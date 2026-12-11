@@ -1614,6 +1614,11 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - P1, plan pass at `299b48dac`, `scripts/gen-user-abi.py:1593-1597`
   - Recommendation: Preserve the registrar’s actual include and macro context when selecting conditional branches. Add a regression where a real included header disables a fallback registration and assert that the generated contract omits it.
 
+- [x] The flavor sweep ignores which source files each flavor compiles
+  - Fixed: each flavor counts only the sources the Makefile builds for it
+  - P2, plan pass at `54514a7b2`, `scripts/gen-user-abi.py:1622-1627`
+  - Recommendation: Intersect registrar candidates with `make print-kernel-c-srcs` for each flavor before preprocessing. Add a regression where the Makefile omits an entire registrar in one flavor and verify that ABI generation rejects the difference.
+
 ---
 
 ## 35. Review follow-up: Native signatures of the NT services
