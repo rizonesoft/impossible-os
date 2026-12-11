@@ -71,6 +71,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 💎  |  21   | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path -- 4 left when its review chain stopped | §4                  |  [x]   |
 | 💎  |  22   | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff -- 4 left when its review chain stopped     | §5                  |  [/]   |
 | 💎  |  24   | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff -- 3 left when its review chain stopped   | §22                 |  [/]   |
+| 💎  |  25   | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private -- 3 left when its review chain stopped  | §6                  |  [ ]   |
 
 > 💎 = parity work -- matches the Windows 11 and Linux memory model.
 > ⭐ = exclusive work -- LA57 5-level paging is supported by Linux but **not** Windows; Impossible OS can surpass Win11 here.
@@ -791,7 +792,7 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - rejected: the wild path test proves nothing, because without the copy's check the kernel itself faults and the machine halts.
 - [x] Review round 3 at `118e78461` (2 P1, 2 P2, 1 P3)
   - Fixed: `NtCreateSection` refuses a protection no view can have (no access, execute-only, the two copy-on-write ones); an EIF's module name is read while its storage lives; the PE test's argument tables are in its image.
-  - rejected: a failed fork or exec loses a stack whose guard cannot be put back, because that takes no memory and a processor that stops answering at once, and what it loses is one stack's frames, which nothing then reuses.
+  - rejected: a failed fork or exec loses a stack whose guard cannot be put back, because that takes no memory and a processor that stops answering at once, and what it loses is one stack's frames, which nothing then reuses; section 25 owns it.
 
 ---
 
@@ -1998,6 +1999,28 @@ Section 22 (Review follow-up: Bootloader / `boot_info` / Framebuffer High Handof
 
 > **Verified:** 2026-12-10 | commit `81f3e265e` | no code: every item [x] but two [/] with their owners | build, suite and boot matrix as for [§22](#22-review-follow-up-bootloader--boot_info--framebuffer-high-handoff), whose tree this is
 > **Quality reviewed:** 2026-12-10 | Astra, at `81f3e265e`: round P3, performance P3, reconciliation P3 | each finding fixed, declined with its reason in the items above, or filed with its owner
+
+---
+
+## 25. Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private
+
+> **Spawned-by:** section 6 (review)
+
+> **User impact:** Almost none: a fork or exec that fails for want of memory, on a machine where a processor has also stopped answering, loses one stack's memory until this section lands.
+
+Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [x] PAGE_EXECUTE grants data reads
+  - Fixed in `4b23a0398`: `NtCreateSection` refuses it, and a test asks for it.
+  - P1, round pass at `118e78461`, `src/kernel/ob/ob_section.c:358-361`
+  - Recommendation: Reject execute-only protection at creation when the architecture cannot enforce it. Keep PAGE_EXECUTE_READ available and test that the two requests have distinct outcomes.
+- [x] A successful write-copy map terminates its writer on first write
+  - Fixed in `4b23a0398`: `NtCreateSection` refuses both modes, and a test asks for each.
+  - P1, round pass at `118e78461`, `src/kernel/ob/ob_section.c:353-361`
+  - Recommendation: Reject both write-copy modes with a protection-specific error until section write faults support private copies. Add a regression through the native section API for both modes.
+- [ ] Failed fork rollback can lose the only pointer to a guarded stack
+  - P2, round pass at `118e78461`, `src/kernel/sched/task.c:2548-2553`
+  - Recommendation: Transfer a refused stack release to a durable retry owner before returning. Exercise a failed address-space allocation followed by a refused guard restore and verify that a later retry returns the run exactly once.
 
 ---
 
