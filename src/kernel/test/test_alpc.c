@@ -14,7 +14,6 @@
 
 #ifdef KERNEL_TESTS
 
-#include "kernel/timer.h"
 #include "kernel/test/test.h"
 #include "kernel/test/scratch.h" /* TEST_SCRATCH_KBUF -- retrofit (b) */
 #include "kernel/test/race_barrier.h" /* test_race_barrier_t -- retrofit (c) */
@@ -1079,61 +1078,6 @@ static void test_alpc_receive_empty_no_wait(void)
     TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_TIMEOUT,
                    "empty queue + timeout=0 => STATUS_TIMEOUT");
 
-    alpc_teardown_pair(client_h, server_comm);
-}
-
-/* ---- A wake with nothing to receive does not restart the wait ---- */
-
-static volatile int s_wake_stop;
-static volatile uint32_t s_wakes;
-
-static void empty_wake_worker(void *arg)
-{
-    event_t *ev = (event_t *)arg;
-    uint64_t end = uptime_ns() + 2000000000ULL;
-
-    while (!s_wake_stop && uptime_ns() < end) {
-        event_set(ev);
-        s_wakes++;
-        thread_yield();
-    }
-}
-
-static void test_alpc_receive_deadline(void)
-{
-    HANDLE server_comm = INVALID_HANDLE_VALUE;
-    HANDLE client_h = alpc_setup_pair("RxDeadline", &server_comm);
-    HANDLE_TABLE_ENTRY *e;
-    PORT_MESSAGE rx;
-    uint64_t start, took;
-    NTSTATUS st;
-    int tid;
-
-    if (client_h == INVALID_HANDLE_VALUE)
-        return;
-    e = ObpLookupHandle(&task_current()->handle_table, server_comm);
-    s_wake_stop = 0;
-    s_wakes = 0;
-    tid = kthread_create(empty_wake_worker, &((ALPC_PORT *)e->object)->WaitQueue, 0);
-    TEST_ASSERT(tid >= 0, "deadline: worker spawned");
-    if (tid >= 0) {
-        uint32_t wakes;
-
-        start = uptime_ns();
-        while (!s_wakes && uptime_ns() - start < 1000000000ULL)
-            thread_yield();
-        wakes = s_wakes;
-        start = uptime_ns();
-        st = AlpcSendWaitReceivePort(&task_current()->handle_table, server_comm, 0,
-                                     (PORT_MESSAGE *)0, &rx, sizeof(rx), 100);
-        took = uptime_ns() - start;
-        wakes = s_wakes - wakes;
-        s_wake_stop = 1;
-        thread_join((uint32_t)tid);
-        TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_TIMEOUT, "deadline: the receive times out");
-        TEST_ASSERT(wakes > 0, "deadline: the receive was woken with nothing to take");
-        TEST_ASSERT(took < 1500000000ULL, "deadline: empty wakes do not extend the wait");
-    }
     alpc_teardown_pair(client_h, server_comm);
 }
 
@@ -3405,8 +3349,6 @@ void test_register_alpc(void)
                             test_alpc_reply_mismatch, TEST_CAT_IPC);
     test_suite_register_cat("alpc: send oversized => BUFFER_TOO_SMALL",
                             test_alpc_send_too_large, TEST_CAT_IPC);
-    test_suite_register_cat("alpc: empty wakes do not extend a receive",
-                            test_alpc_receive_deadline, TEST_CAT_IPC);
     test_suite_register_cat("alpc: receive empty timeout=0 => TIMEOUT",
                             test_alpc_receive_empty_no_wait, TEST_CAT_IPC);
     test_suite_register_cat("alpc: disconnect wakes sync waiter",

@@ -26,9 +26,11 @@ static void timer_on_close(void *body, uint32_t handle_count)
 
     (void)handle_count;
 
-    /* Last handle closed. Another process may open a named timer and set it as
-     * soon as this returns, so nothing of it is written here. */
+    /* Last handle closed: remove from armed list and clear state. */
     nt_timer_detach(to);
+    to->active = 0;
+    to->due_ns = 0;
+    to->period_ms = 0;
 }
 
 static void timer_on_delete(void *body)
@@ -38,6 +40,7 @@ static void timer_on_delete(void *body)
     /* Defensive: detach in case the object was freed without passing
      * through on_close (refcount path via ObDereferenceObject). */
     nt_timer_detach(to);
+    to->active = 0;
 
     /* Wake anyone waiting on the event so they do not hang. */
     event_set(&to->event);

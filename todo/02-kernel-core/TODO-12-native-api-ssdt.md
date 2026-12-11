@@ -100,6 +100,7 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  35   | Review follow-up: Native signatures of the NT services         | §34                |  [ ]   |
 | 💎  |  36   | Review follow-up: NT service options accepted and ignored      | §34                |  [ ]   |
 | 💎  |  37   | Review follow-up: Thread lifetime                              | §34                |  [ ]   |
+| 💎  |  38   | Review follow-up: ALPC waits and timer expiry                  | §34                |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both have equivalents for these categories.
 > ⭐ = exclusive -- the ZwXxx privilege layer, the audit hook, SSDT integrity protection, and the IOSB/LastError unified path go beyond what Linux offers.
@@ -1680,6 +1681,24 @@ How a thread is made, suspended and ended, beyond its argument counts. Ending on
   - Moved: §37
   - P2, round pass at `7144c563f`, `src/kernel/nt/nt_process.c:463-467`
   - Recommendation: Track suspension independently from wait completion. A satisfied wait should remain recorded while the thread is suspended, and the last resume should make it runnable only if its wait has completed. Test both event-signal and final-resume orderings.
+
+---
+
+## 38. Review follow-up: ALPC waits and timer expiry
+
+> **Spawned-by:** §34 (review)
+
+> **User impact:** a program that waits for a message with a timeout can wait far past it, and a named timer that one program closes while another sets it may never fire.
+
+A first attempt at all of these was made and taken back in section 34 (`1fbf6c00b`, `f01d72113`); its two reviews say what it missed.
+
+- [ ] An ALPC receive or accept ends at its timeout however often it is woken with nothing to take, and takes no message that came later: one end for the whole wait, looked at before the event on every retry
+- [ ] Closing the last handle of a named timer cannot cancel it after another process has opened and set it
+  - `ObpFreeHandle` (`src/kernel/ob/handle_table.c`) decides on the last close and calls `on_close` with no lock held, and `timer_on_close` writes the timer after `nt_timer_detach` has let its lock go
+- [ ] Many timers due at once do not hold the timer lock while all their waiters are woken; a timer set again or cancelled meanwhile is still signalled before that or not at all
+- [ ] Commit: `"nt: a wait ends when it should and a timer fires"`
+
+**Test checkpoint:** a receive of 100 ms on an empty port whose event another thread keeps signalling times out on time. A named timer is opened and set between the last close and its callback, and fires.
 
 ---
 

@@ -9,6 +9,8 @@
 #include "kernel/test/test.h"
 #include "kernel/nt/ntstatus.h"
 #include "kernel/nt/nt_audit.h"
+#include "kernel/nt/service_numbers.h"
+#include "kernel/nt/ssdt.h"
 
 /* Module-static observation state for the test routines. */
 static uint32_t s_pre_calls;
@@ -141,6 +143,43 @@ static void test_nt_audit_pool_full(void)
     nt_audit_reset_for_test();
 }
 
+/* A hook gets six words. Those the service does not take are zero. */
+#define AUDIT_MARK  0x7A11BAD000000001ULL
+
+static uint64_t s_seen[6];
+
+static NTSTATUS audit_see(uint32_t service_number, const uint64_t *args,
+                          void *context, uint32_t phase, NTSTATUS status)
+{
+    uint32_t i;
+
+    (void)service_number;
+    (void)context;
+    (void)phase;
+    (void)status;
+    if (args[0] != AUDIT_MARK)
+        return STATUS_SUCCESS;
+    for (i = 0; i < 6; i++)
+        s_seen[i] = args[i];
+    return STATUS_ACCESS_DENIED;
+}
+
+static void test_nt_audit_unused_words(void)
+{
+    int32_t h = 0;
+    NTSTATUS st;
+
+    nt_audit_reset_for_test();
+    s_seen[4] = s_seen[5] = 1;
+    nt_audit_register(audit_see, (void *)0, AUDIT_PRE_CALL, &h);
+    st = ssdt_dispatch_user(SSDT_NtClose, AUDIT_MARK, 2, 3, 4, 0);
+    nt_audit_reset_for_test();
+    TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_ACCESS_DENIED, "the hook refuses the call");
+    TEST_ASSERT_EQ(s_seen[3], 4ULL, "the fourth word is the caller's");
+    TEST_ASSERT_EQ(s_seen[4], 0ULL, "the fifth word is zero");
+    TEST_ASSERT_EQ(s_seen[5], 0ULL, "the sixth word is zero");
+}
+
 /* Recursion guard: a hook that re-enters the audit path must be invoked
  * exactly once (the nested dispatch returns without re-invoking). */
 static uint32_t s_recursion_depth;
@@ -256,5 +295,7 @@ void test_register_nt_audit(void)
     test_suite_register_cat("NT: audit pool full", test_nt_audit_pool_full, TEST_CAT_ABI);
     test_suite_register_cat("NT: audit recursion guard", test_nt_audit_recursion_guard, TEST_CAT_ABI);
     test_suite_register_cat("NT: audit API re-entry guard", test_nt_audit_reentry_guard, TEST_CAT_ABI);
+    test_suite_register_cat("audit: words a service does not take are zero",
+                            test_nt_audit_unused_words, TEST_CAT_ABI);
     test_suite_register_cat("NT: audit pre-deny skips later hooks", test_nt_audit_pre_deny_skips, TEST_CAT_ABI);
 }
