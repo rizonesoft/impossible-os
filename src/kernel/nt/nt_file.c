@@ -415,6 +415,8 @@ static NTSTATUS nt_file_set_info(HANDLE fh, const void *info, uint32_t length, u
         st = nt_get(&ri, info, fixed_size);
         if (!NT_SUCCESS(st))
             return st;
+        if (ri.RootDirectory)
+            return STATUS_NOT_SUPPORTED;   /* only within its own directory yet */
         fnl = ri.FileNameLength;
         if (fnl == 0)
             return STATUS_OBJECT_NAME_INVALID;
@@ -471,8 +473,9 @@ static NTSTATUS nt_file_set_info(HANDLE fh, const void *info, uint32_t length, u
          * that would also wrongly poison the handle's path below. */
         if (!node->parent || !node->parent->ops || !node->parent->ops->rename)
             return STATUS_NOT_SUPPORTED;
+        /* An open file cannot take another's place yet: one in the way stays. */
         if (node->parent->ops->rename(node->parent, node->name, ascii_name, 0) != 0)
-            return STATUS_UNSUCCESSFUL;
+            return ri.ReplaceIfExists ? STATUS_NOT_SUPPORTED : STATUS_UNSUCCESSFUL;
         /* fo->path is IMMUTABLE for this handle's life (allocated at open, freed
          * once at file_on_delete): mutating it here would reintroduce a cross-
          * handle UAF/double-free and a rename-OOM bypass. Instead, MARK the path

@@ -364,6 +364,7 @@ Core file I/O entry points routed through the Object Manager (→ XREF TODO-05).
 - [x] `NtCreateNamedPipeFile(...)`: already done in §5
 - [x] `include/kernel/nt/nt_file.h` created: CreateDisposition (FILE_OPEN..FILE_OVERWRITE_IF), CreateOptions (FILE_DELETE_ON_CLOSE etc.), FileAttributes, IOSB Information values
 - [x] 4 unit tests: NtCreateFile/NtOpenFile SSDT registration (2 checks), file I/O constant values (16 checks)
+- [ ] `FileRenameInformation` with `ReplaceIfExists` replaces the file in the way, on FAT32 and IXFS, and the renamed handle still reads, writes and closes the right file
 - [ ] [Critical] Add `nt_write_iosb(iosb,status,info)` helper (ProbeForWriteIfUser+copy_to_user every write-back, STATUS_ACCESS_VIOLATION on fail); replace all raw `iosb->` stores in the file-I/O handlers. (§6 design)
 - [ ] [Critical] NtReadFile/NtQueryDirectoryFile output via a kmalloc'd kernel bounce buffer, then copy_to_user only the bytes produced -- ProbeForWriteIfUser alone is a range check, not a TOCTOU-safe guarded copy-out. (§6 design)
   - NtWriteFile needs the same capture inbound: today both pass the user pointer through vfs_read/vfs_write to the block driver, which checks it against the kernel root, not the process's, so a span over a process guard page passes and faults in kernel mode (found by `02-kernel-core/TODO-33` section 3 review, 2026-12-09). The block layer's refusal of user-range buffers lands after this: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md` section 20 (item: "The block layer refuses a buffer outside the kernel half").
@@ -1510,6 +1511,32 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - Fixed: the block is probed first and tells of an invalid handle too.
   - P2, plan pass at `a32232f31`, `src/kernel/nt/nt_file.c:610-615`
   - Recommendation: Probe the supplied block before handle lookup and complete an invalid-handle result through nt_file_done. Verify the return value, block status and zero Information using a prefilled writable block.
+
+- [x] FileRenameInformation can rename into the wrong directory
+  - Fixed: a rename that names another directory is refused before anything moves.
+  - P2, plan pass at `3ff845638`, `src/kernel/nt/nt_file.c:469-475`
+  - Recommendation: Refuse nonzero RootDirectory before mutation until the filesystem path supports it. Test with two directories and verify both names remain unchanged on refusal.
+- [x] NtCreateThreadEx silently drops object attributes
+  - Fixed: object attributes the thread cannot have are refused, and so is another process by the older call.
+  - P2, plan pass at `3ff845638`, `src/kernel/nt/nt_process.c:287-293`
+  - Recommendation: Refuse unsupported ObjectAttributes before creating the thread, or capture and honor them. Add a named-object request to the existing refusal test and check that the thread count stays unchanged.
+- [x] Group adjustment reports success for absent SIDs
+  - Fixed: a group the token lacks is told of, and enabling a deny-only group is refused.
+  - P2, plan pass at `3ff845638`, `src/kernel/security/token.c:483-486`
+  - Recommendation: Track which requested SIDs matched and return STATUS_NOT_ALL_ASSIGNED when any are absent. Test a mixed request and verify both the status and the exact PreviousState record.
+
+- [x] FileRenameInformation drops ReplaceIfExists
+  - Fixed: no file system here can replace under an open handle, so a rename that would is refused as not supported; section 6 holds the item to build it.
+  - P2, plan pass at `3ff845638`, `src/kernel/nt/nt_file.c:474-475`
+  - Recommendation: Carry ReplaceIfExists through the VFS replacement path with its destination checks. Test the same two existing files with the flag clear and set, checking the returned status and both files' contents.
+- [x] Thread creation silently discards DesiredAccess
+  - Fixed: no change here: a thread handle is a bare TID until 02-kernel-core/TODO-05 section 9 migrates it to a handle-table entry, which owns its rights.
+  - P2, plan pass at `3ff845638`, `src/kernel/nt/nt_process.c:291`
+  - Recommendation: Pass DesiredAccess into the shared creation helper and enforce the granted mask when resolving the handle. Until restricted handles are supported, refuse unsupported masks before creating the thread. Cover both creation entry points.
+- [x] NtCreateThreadEx accepts unsupported security quality of service
+  - Fixed: no change: Windows also ignores that field when it makes a thread; it speaks of impersonation over a connection.
+  - P2, plan pass at `3ff845638`, `src/kernel/nt/nt_process.c:297-300`
+  - Recommendation: Reject non-null SecurityQualityOfService before creation until the handler supports it. In the refusal test, snapshot the thread count before the call and verify that both the count and output handle retain their original values.
 
 ---
 

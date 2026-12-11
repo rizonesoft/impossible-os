@@ -2061,6 +2061,7 @@ static void test_ob_file_offset_past_vfs(void)
              * block says what the call says. */
             IO_STATUS_BLOCK iosb = { .Status = STATUS_SUCCESS, .Information = 77 };
             FILE_ALLOCATION_INFORMATION ai = { .AllocationSize = 8192 };
+            static FILE_RENAME_INFORMATION rename;
             HANDLE dup = 0;
             uint32_t mode;
             NTSTATUS st;
@@ -2092,6 +2093,15 @@ static void test_ob_file_offset_past_vfs(void)
             TEST_ASSERT_EQ((uint64_t)fo->vfs_node->size, 4ull, "which is as long as before");
             TEST_ASSERT_EQ(ob_file_write(&task_current()->handle_table, dup, "Z", 1u), -1, "nor writes it");
             NtClose(&task_current()->handle_table, dup);
+
+            /* A rename into another directory is not one in its own. */
+            rename.RootDirectory = (uint64_t)fh;
+            rename.FileNameLength = 2;
+            rename.FileName[0] = 'q';
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtSetInformationFile, (uint64_t)fh, (uint64_t)&iosb,
+                                                   (uint64_t)&rename, sizeof(rename), FileRenameInformation, 0),
+                           (uint64_t)STATUS_NOT_SUPPORTED, "another directory's name");
+            TEST_ASSERT_EQ((uint64_t)fo->path_stale, 0ull, "and the file keeps its own");
 
             /* A lock that has no file says so in the block too. */
             iosb.Status = STATUS_SUCCESS;

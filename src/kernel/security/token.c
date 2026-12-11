@@ -441,11 +441,14 @@ static uint32_t group_adjusted(const SID_AND_ATTRIBUTES *group, int reset_to_def
 int32_t SeTokenGroupsCheck(const ACCESS_TOKEN *token, int reset_to_default,
                            const SID_AND_ATTRIBUTES *new_state, uint32_t new_count)
 {
-    uint32_t i;
+    uint32_t i, j;
 
     for (i = 0; i < token->GroupCount; i++) {
         const SID_AND_ATTRIBUTES *g = &token->Groups[i];
 
+        for (j = 0; !reset_to_default && (g->Attributes & SE_GROUP_USE_FOR_DENY_ONLY) && j < new_count; j++)
+            if ((new_state[j].Attributes & SE_GROUP_ENABLED) && RtlEqualSid(g->Sid, new_state[j].Sid))
+                return STATUS_CANT_ENABLE_DENY_ONLY;
         if ((g->Attributes & SE_GROUP_MANDATORY) && (g->Attributes & SE_GROUP_ENABLED) &&
             !(group_adjusted(g, reset_to_default, new_state, new_count) & SE_GROUP_ENABLED))
             return STATUS_CANT_DISABLE_MANDATORY;
@@ -469,7 +472,7 @@ int32_t NtAdjustGroupsToken(ACCESS_TOKEN *token, int reset_to_default,
                              const SID_AND_ATTRIBUTES *new_state,
                              uint32_t new_count)
 {
-    uint32_t i;
+    uint32_t i, j;
     int32_t st;
 
     if (!token)
@@ -483,6 +486,14 @@ int32_t NtAdjustGroupsToken(ACCESS_TOKEN *token, int reset_to_default,
     for (i = 0; i < token->GroupCount; i++)
         token->Groups[i].Attributes = group_adjusted(&token->Groups[i], reset_to_default, new_state, new_count);
     token->ModifiedId = NtAllocateLocallyUniqueId();
+
+    for (j = 0; !reset_to_default && j < new_count; j++) {
+        for (i = 0; i < token->GroupCount; i++)
+            if (RtlEqualSid(token->Groups[i].Sid, new_state[j].Sid))
+                break;
+        if (i == token->GroupCount)
+            return STATUS_NOT_ALL_ASSIGNED;
+    }
     return STATUS_SUCCESS;
 }
 

@@ -221,7 +221,9 @@ static NTSTATUS NtOpenProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
  * a3 = HANDLE ProcessHandle, a4 = thread_entry_t EntryPoint,
  * a5 = void* Argument, a6 = CreateSuspended (bool).
  * ----------------------------------------------------------------------- */
-static NTSTATUS create_thread(HANDLE *out_handle, thread_entry_t entry, void *arg,
+/* A thread handle carries no rights until it is a handle-table entry (the object
+ * manager's process and thread handle migration), so a2 narrows nothing. */
+static NTSTATUS create_thread(HANDLE *out_handle, HANDLE process, thread_entry_t entry, void *arg,
                               uint32_t stack_size, uint32_t create_suspended)
 {
     HANDLE handle;
@@ -230,6 +232,9 @@ static NTSTATUS create_thread(HANDLE *out_handle, thread_entry_t entry, void *ar
 
     if (!out_handle || !entry)
         return STATUS_INVALID_PARAMETER;
+    /* A thread in another process cannot be had yet. */
+    if (process != (HANDLE)CURRENT_PROCESS && process != (HANDLE)-1)
+        return STATUS_NOT_SUPPORTED;
 
     /* No thread is made for a caller that cannot be given its handle. */
     st = ProbeForWriteIfUser(out_handle, sizeof(*out_handle), sizeof(*out_handle));
@@ -264,8 +269,9 @@ static NTSTATUS create_thread(HANDLE *out_handle, thread_entry_t entry, void *ar
 static NTSTATUS NtCreateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
                                        uint64_t a4, uint64_t a5, uint64_t a6)
 {
-    (void)a2; (void)a3;
-    return create_thread((HANDLE *)a1, (thread_entry_t)a4, (void *)a5, THREAD_STACK_SIZE, (uint32_t)a6);
+    (void)a2;
+    return create_thread((HANDLE *)a1, (HANDLE)(int32_t)a3, (thread_entry_t)a4, (void *)a5,
+                         THREAD_STACK_SIZE, (uint32_t)a6);
 }
 
 /* ---- NtCreateThreadEx (0x0037) ------------------------------------------
@@ -280,20 +286,24 @@ static NTSTATUS NtCreateThreadEx_handler(uint64_t a1, uint64_t a2, uint64_t a3, 
                                          uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8,
                                          uint64_t a9, uint64_t a10, uint64_t a11)
 {
-    HANDLE process = (HANDLE)(int32_t)a4;
+    OBJECT_ATTRIBUTES oa = {0};
+    NTSTATUS st = a3 ? nt_get(&oa, (const void *)a3, sizeof(oa)) : STATUS_SUCCESS;
     uint64_t least = task_current()->peb ? USER_STACK_SIZE : THREAD_STACK_SIZE;
     uint64_t stack = a9 > least ? a9 : least;
 
-    (void)a2; (void)a3;
+    (void)a2;
 
-    /* A thread in another process, an attribute, a stack below an address or
-     * one that grows (all of a stack is committed) cannot be had yet. */
-    if (a8 || a10 > stack || (process != CURRENT_PROCESS && (int32_t)a4 != -1) || a11 ||
+    if (!NT_SUCCESS(st))
+        return st;
+    /* A name or other object attribute, a thread attribute, a stack below an
+     * address or one that grows (all of it is committed) cannot be had yet. */
+    if (oa.RootDirectory || oa.ObjectName || oa.Attributes || oa.SecurityDescriptor ||
+        a8 || a10 > stack || a11 ||
         (a7 & ~(uint64_t)THREAD_CREATE_FLAGS_CREATE_SUSPENDED))
         return STATUS_NOT_SUPPORTED;
     if (stack > THREAD_STACK_MAX)
         return STATUS_INVALID_PARAMETER;
-    return create_thread((HANDLE *)a1, (thread_entry_t)a5, (void *)a6,
+    return create_thread((HANDLE *)a1, (HANDLE)(int32_t)a4, (thread_entry_t)a5, (void *)a6,
                          (uint32_t)stack, (uint32_t)a7);
 }
 

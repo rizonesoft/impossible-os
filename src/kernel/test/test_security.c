@@ -768,6 +768,7 @@ static void test_nt_adjust_tells_before(void)
     const SID_AND_ATTRIBUTES *g = (const SID_AND_ATTRIBUTES *)(rec + TOKEN_GROUPS_HEADER);
     static _Alignas(8) uint8_t setbuf[sizeof(PRIVILEGE_SET) + sizeof(LUID_AND_ATTRIBUTES)];
     PRIVILEGE_SET *set = (PRIVILEGE_SET *)setbuf;
+    static const uint8_t none[12] = { 1, 1, 0, 0, 0, 0, 0, 0x5A, 99, 0, 0, 0 };   /* a SID no token has */
     uint32_t need = 0, old, mode;
     int32_t refs;
     NTSTATUS st;
@@ -859,6 +860,23 @@ static void test_nt_adjust_tells_before(void)
         TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtAdjustGroupsToken, (uint64_t)h, 0, (uint64_t)(uintptr_t)rec, 0, 0, 0),
                        STATUS_SUCCESS, "and the record puts them back");
         TEST_ASSERT_EQ(tok->Groups[0].Attributes, old, "as they were");
+        {
+            /* One of two is had: it is turned on, and the caller told of the other. */
+            struct { uint32_t n, pad; SID_AND_ATTRIBUTES g[2]; } two = { 2, 0, {
+                { tok->Groups[0].Sid, SE_GROUP_ENABLED }, { (SID *)(uintptr_t)none, SE_GROUP_ENABLED } } };
+
+            TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtAdjustGroupsToken, (uint64_t)h, 0, (uint64_t)(uintptr_t)&two,
+                                         sizeof(rec), (uint64_t)(uintptr_t)rec, (uint64_t)(uintptr_t)&need),
+                           STATUS_NOT_ALL_ASSIGNED, "one of two groups is had");
+            TEST_ASSERT_EQ(*(uint32_t *)rec, 1u, "and its old state is told");
+            TEST_ASSERT(tok->Groups[0].Attributes & SE_GROUP_ENABLED, "and it is on");
+
+            tok->Groups[0].Attributes = (tok->Groups[0].Attributes & ~SE_GROUP_ENABLED) | SE_GROUP_USE_FOR_DENY_ONLY;
+            two.n = 1;
+            TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtAdjustGroupsToken, (uint64_t)h, 0, (uint64_t)(uintptr_t)&two,
+                                         0, 0, 0), STATUS_CANT_ENABLE_DENY_ONLY, "one that only denies is not");
+            tok->Groups[0].Attributes &= ~SE_GROUP_USE_FOR_DENY_ONLY;
+        }
         ssdt_dispatch(SSDT_NtAdjustGroupsToken, (uint64_t)h, 1, 0, 0, 0, 0);
         TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtAdjustGroupsToken, (uint64_t)h, 1, 0, 8, (uint64_t)(uintptr_t)rec,
                                      (uint64_t)(uintptr_t)&need), STATUS_SUCCESS, "a reset with nothing to reset");

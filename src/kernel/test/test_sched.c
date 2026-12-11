@@ -17,6 +17,7 @@
 #include "kernel/idt.h"           /* struct interrupt_frame (exec frame handoff) */
 #include "libc/string.h"          /* memset -- zero a local frame fixture */
 #include "kernel/nt/filetime.h"   /* NS_PER_FILETIME_TICK, FILETIME_* (accounting math) */
+#include "kernel/nt/nt_types.h"
 #include "kernel/nt/zw.h"
 #include "kernel/time/wall_clock.h" /* wall_clock_time_sourced (CreateTime stamp test) */
 #include "kernel/sched/irql.h"
@@ -470,6 +471,8 @@ static void test_sched_created_suspended(void)
     uint64_t words[SSDT_ARGC_MAX] = {0};
     HANDLE h = 0;
     uint32_t tid, threads, mode;
+    UNICODE_STRING name = {0};
+    OBJECT_ATTRIBUTES oa = { .Length = sizeof(oa), .ObjectName = &name };
     NTSTATUS st;
     int i;
 
@@ -489,6 +492,14 @@ static void test_sched_created_suspended(void)
     words[7] = 12;
     TEST_ASSERT_EQ(ssdt_dispatch_words(SSDT_NtCreateThreadEx, words), STATUS_NOT_SUPPORTED, "a place for it");
     words[7] = 0;
+    words[2] = (uint64_t)(uintptr_t)&oa;
+    TEST_ASSERT_EQ(ssdt_dispatch_words(SSDT_NtCreateThreadEx, words), STATUS_NOT_SUPPORTED, "a name");
+    words[2] = 0;
+    words[3] = 1;
+    TEST_ASSERT_EQ(ssdt_dispatch_words(SSDT_NtCreateThreadEx, words), STATUS_NOT_SUPPORTED, "another process");
+    TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtCreateThread, (uint64_t)(uintptr_t)&h, 0, 1, words[4], 0, 1),
+                   STATUS_NOT_SUPPORTED, "nor by the older call");
+    words[3] = (uint64_t)-1;
     threads = task_current()->num_threads;
     mode = ssdt_previous_mode();
     ssdt_set_previous_mode(SSDT_USER_MODE);           /* whose handle cannot go in the kernel */
