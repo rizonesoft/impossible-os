@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1052 of 2929 sections complete (35%).** 121 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1052 of 2930 sections complete (35%).** 121 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -440,14 +440,21 @@ Everything later is proven by these gates, so they come first: the build and ana
 
 Nothing runs until the machine boots, and a boot defect hides every defect behind it. This phase carries the loader, the boot_info handoff, boot entries and the menu, Secure Boot and TPM measurement, diagnostics, network boot, resume and recovery. Rows that wait on later work (the installer, storage repair) sit in the phase of what they wait on. The phase opens with the higher-half kernel relocation (D02 T33 sections 2 to 7): the kernel image ends within 10 KB of the 0x800000 user base, and those six rows lead every other product row until they are done (operator, 2026-12-06; `todo-plan.py --check` refuses a plan that moves them). Behind them come the first-use rows public testers hit on 2026-12-08 (keyboard input and focus, the terminal, working window buttons, and the demo-image gate that proves them; `todo/answers.md` Q118). Then the Windows 11 desktop's base (operator, 2026-12-09, Q122): the building blocks the UI engines need (theme, render targets, clip and transform state, the core tween engine, accessibility nodes, file associations), the Impossible SDK import, then the UI framework engines (D08 T18 sections 1 to 24) in order.
 
-> **Pinned first:** `D02 T12 §34`, `D02 T12 §35`, `D02 T12 §3`, `D02 T12 §6`, `D02 T33 §20`, `D02 T33 §7`, `D02 T33 §19`, `D01 T27 §9`, `D10 T07 §5`, `D02 T33 §11`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §16`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D08 T03 §1`, `D08 T01 §1`, `D08 T01 §2`, `D08 T03 §2`, `D08 T04 §1`, `D08 T07 §1`, `D09 T02 §1`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §1`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D08 T08 §10`, `D03 T01 §1`, `D03 T01 §3`, `D03 T01 §15`, `D03 T01 §14`, `D03 T03 §2`, `D03 T04 §1`, `D03 T04 §2`, `D03 T04 §3`, `D03 T04 §4`, `D03 T04 §5`, `D03 T03 §1`, `D03 T03 §3`, `D03 T05 §8`, `D03 T05 §1`
+> **Pinned first:** `D02 T12 §34`, `D02 T12 §35`, `D02 T12 §36`, `D02 T12 §3`, `D02 T12 §6`, `D02 T05 §1`, `D02 T05 §3`, `D02 T15 §4`, `D02 T05 §9`, `D02 T12 §14`, `D02 T14 §14`, `D02 T33 §20`, `D02 T33 §7`, `D02 T33 §19`, `D01 T27 §9`, `D10 T07 §5`, `D02 T33 §11`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §16`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D08 T03 §1`, `D08 T01 §1`, `D08 T01 §2`, `D08 T03 §2`, `D08 T04 §1`, `D08 T07 §1`, `D09 T02 §1`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §1`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D08 T08 §10`, `D03 T01 §1`, `D03 T01 §3`, `D03 T01 §15`, `D03 T01 §14`, `D03 T03 §2`, `D03 T04 §1`, `D03 T04 §2`, `D03 T04 §3`, `D03 T04 §4`, `D03 T04 §5`, `D03 T03 §1`, `D03 T03 §3`, `D03 T05 §8`, `D03 T05 §1`
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T12 §34` | Per-service SSDT argument counts                                                                  | none       |    40 |
-| [ ]  | `D02 T12 §35` | Review follow-up: Native signatures and ignored options                                           | none       |     9 |
+| [/]  | `D02 T12 §34` | Per-service SSDT argument counts                                                                  | none       |    42 |
+| [ ]  | `D02 T12 §35` | Review follow-up: Native signatures of the NT services                                            | none       |     7 |
+| [ ]  | `D02 T12 §36` | Review follow-up: NT service options accepted and ignored                                         | none       |     4 |
 | [ ]  | `D02 T12 §3`  | INT 0x2E Compatibility Path                                                                       | none       |     7 |
 | [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile                                    | none       |    16 |
+| [ ]  | `D02 T05 §1`  | OBJECT_HEADER and OBJECT_TYPE Infrastructure                                                      | none       |     8 |
+| [ ]  | `D02 T05 §3`  | Per-Process Handle Table                                                                          | none       |    15 |
+| [ ]  | `D02 T15 §4`  | ACCESS_TOKEN Object                                                                               | none       |    17 |
+| [ ]  | `D02 T05 §9`  | NtClose / NtDuplicateObject / NtQueryObject                                                       | none       |     8 |
+| [ ]  | `D02 T12 §14` | Registry Syscalls (Core CRUD)                                                                     | none       |    13 |
+| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                                      | none       |    18 |
 | [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                                         | none       |     3 |
 | [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                                               | none       |    37 |
 | [ ]  | `D02 T33 §19` | Page-Table Entries and CR3 as Distinct Types -- a Raw Cast Fails to Compile                       | none       |     6 |
@@ -1041,9 +1048,7 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [ ]  | `D02 T04 §16` | Klog Assertions and Scans That Depend on Nothing Else Having Logged                               | none       |     6 |
 | [ ]  | `D02 T04 §17` | Bounded Wait Until the Sinks Have Caught Up to a Given Sequence                                   | none       |     4 |
 | [x]  | `D02 T04 §18` | The Previous Boot's Crash Region Is Claimed Before Any Allocation                                 | none       |     5 |
-| [ ]  | `D02 T05 §1`  | OBJECT_HEADER and OBJECT_TYPE Infrastructure                                                      | none       |     8 |
 | [x]  | `D02 T05 §2`  | Reference Counting and Object Lifetime                                                            | none       |     6 |
-| [ ]  | `D02 T05 §3`  | Per-Process Handle Table                                                                          | none       |    15 |
 | [ ]  | `D02 T05 §4`  | Object Namespace                                                                                  | none       |    20 |
 | [ ]  | `D02 T05 §5`  | File, Process, Thread object types                                                                | none       |     5 |
 | [ ]  | `D02 T05 §6`  | Synchronisation Object Types                                                                      | none       |    11 |
@@ -1239,8 +1244,6 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [x]  | `D02 T15 §1`  | SID & LUID Primitives                                                                             | none       |     7 |
 | [x]  | `D02 T15 §2`  | Privilege Constants & PRIVILEGE_SET                                                               | none       |     4 |
 | [x]  | `D02 T15 §3`  | SECURITY_DESCRIPTOR, ACL & ACE Types                                                              | none       |    29 |
-| [ ]  | `D02 T15 §4`  | ACCESS_TOKEN Object                                                                               | none       |    17 |
-| [ ]  | `D02 T05 §9`  | NtClose / NtDuplicateObject / NtQueryObject                                                       | none       |     8 |
 | [ ]  | `D02 T15 §5`  | SeAccessCheck Engine                                                                              | none       |    24 |
 | [x]  | `D02 T15 §6`  | Mandatory Integrity Control (MIC)                                                                 | none       |    11 |
 | [x]  | `D02 T15 §7`  | Process/Thread Token Assignment & Impersonation                                                   | none       |     9 |
@@ -1539,8 +1542,6 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [ ]  | `D02 T35 §4`  | Module Identity and ELF Unwind Registration                                                       | none       |     5 |
 | [ ]  | `D02 T35 §5`  | User-Buffer Hardening on Fault-Recoverable Usercopy                                               | none       |     5 |
 | [ ]  | `D02 T35 §6`  | Boot, Entropy, Config and SRM Leftovers                                                           | none       |    13 |
-| [ ]  | `D02 T12 §14` | Registry Syscalls (Core CRUD)                                                                     | none       |    13 |
-| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                                      | none       |    18 |
 | [ ]  | `D02 T14 §4`  | Nt/Zw Registry Syscalls                                                                           | none       |    35 |
 | [ ]  | `D02 T12 §15` | Registry Syscalls (Advanced)                                                                      | none       |     9 |
 | [ ]  | `D02 T13 §8`  | Native Atom/NLS/Locale Syscalls                                                                   | none       |     9 |

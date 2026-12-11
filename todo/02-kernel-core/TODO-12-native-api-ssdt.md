@@ -97,7 +97,8 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  32   | Post-ship follow-up backfill (2026-07-31 cohort)               | --                 |  [ ]   |
 | 💎  |  33   | Legacy `SYS_*` number allocation across roadmaps               | §4                 |  [ ]   |
 | 💎  |  34   | Per-service SSDT argument counts                               | §4                 |  [/]   |
-| 💎  |  35   | Review follow-up: SSDT options accepted and ignored            | §34                |  [ ]   |
+| 💎  |  35   | Review follow-up: Native signatures of the NT services         | §34                |  [ ]   |
+| 💎  |  36   | Review follow-up: NT service options accepted and ignored      | §34                |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both have equivalents for these categories.
 > ⭐ = exclusive -- the ZwXxx privilege layer, the audit hook, SSDT integrity protection, and the IOSB/LastError unified path go beyond what Linux offers.
@@ -1544,11 +1545,11 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - P1, plan pass at `5d42a3c77`, `src/kernel/nt/nt_timer.c:501-504`
   - Recommendation: Use uint32_t for the destination and result, and probe four bytes with ULONG alignment. Add a ring-3 query with a nonzero sentinel immediately after ReturnLength and verify both fields.
 - [x] FileBasicInformation reports success for an ignored ChangeTime
-  - Moved: section 35 holds it.
+  - Moved: section 36 holds it.
   - P2, plan pass at `5d42a3c77`, `src/kernel/nt/nt_file.c:264-272`
   - Recommendation: Support ChangeTime in the filesystem metadata operation or refuse an unsupported nonzero ChangeTime before applying any other fields. Test the return status, status block and queried timestamps.
 - [x] NtSetTimer silently drops a requested wake from sleep
-  - Moved: section 35 holds it.
+  - Moved: section 36 holds it.
   - P2, plan pass at `5d42a3c77`, `src/kernel/nt/nt_timer.c:386-388`
   - Recommendation: Report the unsupported wake request to the caller. If the ordinary timer is still armed, return the native resume-ignored status and test both that status and the resulting timer state.
 
@@ -1588,27 +1589,52 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - Fixed: the copy says how many bytes did not arrive, and the count leaves out only those.
   - P2, plan pass at `27354be80`, `src/kernel/nt/nt_memory.c:342-353`
 
+- [x] [plan] NtOpenThreadTokenEx writes only four bytes of the returned handle
+  - Moved: section 35 gives every call that returns a handle its native width.
+  - P2, plan pass at `35bf8552c`, `src/kernel/nt/nt_token.c:200-207`
+  - Recommendation: Keep the internal handle allocation at its current width. At the native Ex boundary, probe a UHANDLE-sized destination and copy out the converted UHANDLE. Add a ring-3 regression that prefills all eight bytes and verifies the complete returned value.
+
+- [x] [plan] The timer checkpoint drops the return-status assertion
+  - Fixed: section 36's test asserts the status and that the timer is armed.
+  - P3, plan pass at `35bf8552c`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1632`
+  - Recommendation: Require the section 36 test to assert that NtSetTimer returns exactly STATUS_TIMER_RESUME_IGNORED when wake support is unavailable and independently verify that the ordinary timer is armed.
+
 ---
 
-## 35. Review follow-up: Native signatures and ignored options
+## 35. Review follow-up: Native signatures of the NT services
 
 > **Spawned-by:** §34 (review)
 
 > **User impact:** a Windows program that imports one of these from ntdll passes its arguments in places the kernel does not read, so a read can report success with nothing read.
 
-Section 34 counts and delivers the arguments each handler takes. Some handlers take fewer than the native service: they were written when only registers arrived, and pack, drop or reorder the rest. Others take an option and ignore it. Not here: the section view calls (section 3), replacing a file by rename (section 6), the rights of a thread handle (-> XREF: `02-kernel-core/TODO-05-object-manager.md` section 9).
+Section 34 counts and delivers the arguments each handler takes. Some handlers take fewer than the native service: they were written when only registers arrived, and pack, drop or reorder the rest. This section builds the Windows behaviour. Not here: the section view calls (section 3), replacing a file by rename (section 6), the rights of a thread handle (-> XREF: `02-kernel-core/TODO-05-object-manager.md` section 9).
 
 - [ ] `NtReadFile` and `NtWriteFile` take the native nine arguments; a ring-3 read returns the bytes and the status block
 - [ ] `NtCreateFile` and `NtQueryDirectoryFile` take their eleven, and `NtLockFile` its ten
 - [ ] `NtQueryDirectoryObject` takes its seven; two single-entry queries return two different entries
 - [ ] `NtCreateThread` and `NtCreateProcess` take their eight
-- [ ] List every other registered service whose count differs from the native one, and give each its native signature or a line here that says why not
-- [ ] `NtSetInformationFile` with `FileBasicInformation` sets or refuses a nonzero `ChangeTime`; no file system here keeps one
-- [ ] `NtSetTimer` with `ResumeTimer` set arms the timer and returns `STATUS_TIMER_RESUME_IGNORED` until the machine can wake itself
-- [ ] `NtTraceControl` reports the bytes it wrote through `ReturnLength`
-- [ ] Commit: `"kernel: nt -- an option is honored or refused, never dropped"`
+- [ ] Every call that returns a handle writes all eight bytes the caller gave it (`NtOpenThreadTokenEx` writes four); a ring-3 test fills the place first
+- [ ] Every other registered service whose count or order differs from the native one takes the native signature
+- [ ] Commit: `"kernel: nt -- the native signatures of the NT services"`
 
-**Test checkpoint:** each call is made with the option set; the status, and what did or did not change, are asserted.
+**Test checkpoint:** each call is made from ring 3 with its native arguments; its result, its outputs and the words beside them are asserted.
+
+---
+
+## 36. Review follow-up: NT service options accepted and ignored
+
+> **Spawned-by:** §34 (review)
+
+> **User impact:** a program that asks for one of these options is told it worked when nothing was done.
+
+These handlers take an option and drop it. This section builds the Windows behaviour.
+
+- [ ] `FileBasicInformation` sets and returns `ChangeTime`: IXFS stores it and moves it with every change to a file; FAT has no field for it on disk, so there it follows the write time
+- [ ] `NtSetTimer` with `ResumeTimer` arms a timer that wakes the machine (-> XREF: `02-kernel-core/TODO-26-power-management.md` section 13); until that section is built it arms it and returns `STATUS_TIMER_RESUME_IGNORED`
+- [ ] `NtTraceControl` reports the bytes it wrote through `ReturnLength`
+- [ ] Commit: `"kernel: nt -- an option asked for is done"`
+
+**Test checkpoint:** each call is made with the option set; its status is asserted, and what it did is read back. While a timer cannot wake the machine, `NtSetTimer` returns exactly `STATUS_TIMER_RESUME_IGNORED` and the timer is armed.
 
 ---
 

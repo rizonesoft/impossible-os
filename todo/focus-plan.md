@@ -40,10 +40,17 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                      | none  |    89 |
 | [x]  | `D02 T33 §25` | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private    | none  |    41 |
 | [x]  | `D02 T33 §27` | Review follow-up 2: Per-Process PML4: Kernel High Shared, User Low Private  | none  |    18 |
-| [/]  | `D02 T12 §34` | Per-service SSDT argument counts                                            | none  |    40 |
-| [ ]  | `D02 T12 §35` | Review follow-up: Native signatures and ignored options                     | none  |     9 |
+| [/]  | `D02 T12 §34` | Per-service SSDT argument counts                                            | none  |    42 |
+| [ ]  | `D02 T12 §35` | Review follow-up: Native signatures of the NT services                      | none  |     7 |
+| [ ]  | `D02 T12 §36` | Review follow-up: NT service options accepted and ignored                   | none  |     4 |
 | [ ]  | `D02 T12 §3`  | INT 0x2E Compatibility Path                                                 | none  |     7 |
 | [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile              | none  |    16 |
+| [ ]  | `D02 T05 §1`  | OBJECT_HEADER and OBJECT_TYPE Infrastructure                                | none  |     8 |
+| [ ]  | `D02 T05 §3`  | Per-Process Handle Table                                                    | none  |    15 |
+| [ ]  | `D02 T15 §4`  | ACCESS_TOKEN Object                                                         | none  |    17 |
+| [ ]  | `D02 T05 §9`  | NtClose / NtDuplicateObject / NtQueryObject                                 | none  |     8 |
+| [ ]  | `D02 T12 §14` | Registry Syscalls (Core CRUD)                                               | none  |    13 |
+| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                | none  |    18 |
 | [ ]  | `D02 T33 §20` | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump                   | none  |     3 |
 | [ ]  | `D02 T33 §7`  | Retire the `0x800000` USER_BASE Ceiling + BSS Guard                         | none  |    37 |
 | [ ]  | `D02 T33 §19` | Page-Table Entries and CR3 as Distinct Types -- a Raw Cast Fails to Compile | none  |     6 |
