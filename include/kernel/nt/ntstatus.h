@@ -142,6 +142,7 @@ uint32_t RtlNtStatusToDosError(NTSTATUS status);
 
 /* ---- Error codes -- security --------------------------------------------- */
 
+#define STATUS_CANT_DISABLE_MANDATORY       ((NTSTATUS)0xC000005D)  /* mandatory group stays enabled */
 #define STATUS_PRIVILEGE_NOT_HELD           ((NTSTATUS)0xC0000061)  /* required privilege missing */
 #define STATUS_BAD_IMPERSONATION_LEVEL      ((NTSTATUS)0xC00000A5)  /* impersonation level too low */
 /* Customer-defined status (bit 29 set): OpenBSD pledge()/unveil() have no

@@ -814,9 +814,34 @@ static void test_nt_adjust_tells_before(void)
                                  (uint64_t)(uintptr_t)rec, 0, 0, 0), STATUS_INVALID_PARAMETER, "one too long");
     TEST_ASSERT_EQ(atomic_read(&OB_HEADER_FROM_BODY(tok)->ref_count), refs, "neither keeps the token");
 
+    /* One privilege removed, one turned on: only the second can be put back. */
+    want.p[1] = want.p[0];
+    want.p[1].Attributes = SE_PRIVILEGE_ENABLED;
+    want.p[0].Luid = SeDebugPrivilege;
+    want.p[0].Attributes = SE_PRIVILEGE_REMOVED;
+    need = 4u + sizeof(LUID_AND_ATTRIBUTES);
+    TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtAdjustPrivilegesToken, (uint64_t)h, 0, (uint64_t)(uintptr_t)&want, need,
+                                 (uint64_t)(uintptr_t)rec, (uint64_t)(uintptr_t)&need), STATUS_SUCCESS, "both done");
+    TEST_ASSERT_EQ(*(uint32_t *)rec, 1u, "one is told");
+    TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtAdjustPrivilegesToken, (uint64_t)h, 0, (uint64_t)(uintptr_t)rec, 0, 0, 0),
+                   STATUS_SUCCESS, "and is put back");
+
+    /* A mandatory group is not disabled, and nothing is written of it. */
+    if (tok->GroupCount && (tok->Groups[0].Attributes & SE_GROUP_MANDATORY)) {
+        struct { uint32_t n, pad; SID_AND_ATTRIBUTES g[1]; } off = { 1, 0, { { tok->Groups[0].Sid, 0 } } };
+
+        id = tok->ModifiedId;
+        *(uint32_t *)rec = 77;
+        TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtAdjustGroupsToken, (uint64_t)h, 0, (uint64_t)(uintptr_t)&off, sizeof(rec),
+                                     (uint64_t)(uintptr_t)rec, (uint64_t)(uintptr_t)&need),
+                       STATUS_CANT_DISABLE_MANDATORY, "a mandatory group stays");
+        TEST_ASSERT(tok->Groups[0].Attributes & SE_GROUP_ENABLED, "enabled");
+        TEST_ASSERT(RtlEqualLuid(&id, &tok->ModifiedId) && *(uint32_t *)rec == 77, "and nothing is told");
+    }
+
     if (tok->GroupCount) {
         /* As if the first group had been turned the other way since. */
-        tok->Groups[0].Attributes &= ~SE_GROUP_USE_FOR_DENY_ONLY;
+        tok->Groups[0].Attributes &= ~(SE_GROUP_USE_FOR_DENY_ONLY | SE_GROUP_MANDATORY);
         tok->Groups[0].Attributes |= SE_GROUP_ENABLED_BY_DEFAULT;
         tok->Groups[0].Attributes &= ~SE_GROUP_ENABLED;
         id = tok->ModifiedId;
@@ -826,13 +851,18 @@ static void test_nt_adjust_tells_before(void)
         TEST_ASSERT(RtlEqualLuid(&id, &tok->ModifiedId), "nothing changed");
         TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtAdjustGroupsToken, (uint64_t)h, 1, 0, need, (uint64_t)(uintptr_t)rec,
                                      (uint64_t)(uintptr_t)&need), STATUS_SUCCESS, "room for the groups");
-        TEST_ASSERT(*(uint32_t *)rec >= 1 && g[0].Attributes == old, "which are told as they were");
+        TEST_ASSERT(*(uint32_t *)rec == 1 && g[0].Attributes == old, "the one that changed is told");
+        TEST_ASSERT_EQ(need, TOKEN_GROUPS_HEADER + sizeof(g[0]) + RtlLengthSid(tok->Groups[0].Sid), "and no other");
         TEST_ASSERT((const uint8_t *)g[0].Sid > rec && (const uint8_t *)g[0].Sid < rec + need &&
                     RtlEqualSid(g[0].Sid, tok->Groups[0].Sid), "with their SIDs");
         /* The record is a request too. */
         TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtAdjustGroupsToken, (uint64_t)h, 0, (uint64_t)(uintptr_t)rec, 0, 0, 0),
                        STATUS_SUCCESS, "and the record puts them back");
         TEST_ASSERT_EQ(tok->Groups[0].Attributes, old, "as they were");
+        ssdt_dispatch(SSDT_NtAdjustGroupsToken, (uint64_t)h, 1, 0, 0, 0, 0);
+        TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtAdjustGroupsToken, (uint64_t)h, 1, 0, 8, (uint64_t)(uintptr_t)rec,
+                                     (uint64_t)(uintptr_t)&need), STATUS_SUCCESS, "a reset with nothing to reset");
+        TEST_ASSERT_EQ(*(uint32_t *)rec, 0u, "tells of none");
     }
     ssdt_dispatch(SSDT_NtClose, (uint64_t)h, 0, 0, 0, 0, 0);
     ObDereferenceObject(tok);
@@ -1353,6 +1383,36 @@ static void test_se_token_membership(void)
                    "NULL token fails closed");
     TEST_ASSERT_EQ(SeTokenIsMemberOf((struct access_token *)adm, (const SID *)0), 0,
                    "NULL SID fails closed");
+
+    /* Another's token is its own user's to open, at no lower an integrity level. */
+    cur->token = usr;
+    TEST_ASSERT_EQ(SeSubjectMayOpenToken((struct access_token *)sys, 1), 0, "SYSTEM's is not a user's");
+    TEST_ASSERT_EQ(SeSubjectMayOpenToken((struct access_token *)adm, 1), 0, "nor is the user's elevated one");
+    TEST_ASSERT_EQ(SeSubjectMayOpenToken((struct access_token *)usr, 1), 1, "its own is");
+    TEST_ASSERT_EQ(SeSubjectMayOpenToken((struct access_token *)sys, 0), 1, "the kernel's is any");
+    {
+        uint32_t pid, mode = ssdt_previous_mode();
+
+        for (pid = 1; pid < (uint32_t)task_count(); pid++) {
+            struct task *t = task_get_by_pid(pid);
+
+            if (t && t != cur && t->token)
+                break;
+        }
+        if (pid < (uint32_t)task_count()) {
+            HANDLE opened = 77;
+            NTSTATUS st;
+
+            ssdt_set_previous_mode(SSDT_USER_MODE);
+            st = ssdt_dispatch(SSDT_NtOpenProcessToken, pid, TOKEN_ADJUST_PRIVILEGES,
+                               (uint64_t)(uintptr_t)&opened, 0, 0, 0);
+            ssdt_set_previous_mode(mode);
+            TEST_ASSERT_EQ(st, STATUS_ACCESS_DENIED, "a system process's token is not opened");
+            TEST_ASSERT_EQ((uint64_t)opened, 77ull, "and no handle is given");
+        }
+    }
+    cur->token = adm;
+    TEST_ASSERT_EQ(SeSubjectMayOpenToken((struct access_token *)usr, 1), 1, "a higher level opens a lower");
 
     /* The subject form reads the effective token; KernelMode passes. */
     cur->token = usr;

@@ -15,6 +15,7 @@
 #include "kernel/fs/vfs.h"
 #include "kernel/mm/heap.h"
 #include "kernel/klog.h"
+#include "kernel/sched/spinlock.h"
 #include "kernel/printk.h"
 #include "kernel/nt/ntstatus.h"
 #include "kernel/security/default_sds.h"
@@ -367,64 +368,68 @@ void vfs_break_oplock(struct vfs_node *node, uint32_t access)
 
 /* --- Byte-range locks --- */
 
+/* Every node's locks: a check and the slot it leads to are one step. */
+static spinlock_t s_range_lock = SPINLOCK_INIT;
+
 int vfs_lock_file(struct vfs_node *node, uint32_t owner_id,
                   uint64_t offset, uint64_t length, int exclusive)
 {
+    vfs_lock_t *slot = (vfs_lock_t *)0;
+    uint64_t last = offset + length - 1;   /* a range may end at the last byte there can be */
+    uint64_t irqf;
     uint32_t i;
-    uint64_t new_end = offset + length;
+    int ret = -1;
 
-    if (!node || length == 0)
+    if (!node || length == 0 || last < offset)
         return -1;
 
-    /* Check for conflicts */
+    spin_lock_irqsave(&s_range_lock, &irqf);
     for (i = 0; i < VFS_MAX_LOCKS; i++) {
         vfs_lock_t *l = &node->locks[i];
-        uint64_t ex_end;
-        if (!l->active)
-            continue;
-        ex_end = l->offset + l->length;
-        /* Overlap test */
-        if (!(new_end <= l->offset || offset >= ex_end)) {
-            /* Overlapping -- check compatibility */
-            if (exclusive || l->exclusive)
-                return STATUS_FILE_LOCK_CONFLICT;
-            /* Both shared -- compatible */
+
+        if (!l->active) {
+            if (!slot)
+                slot = l;
+        } else if (last >= l->offset && offset <= l->offset + l->length - 1 &&
+                   (exclusive || l->exclusive)) {
+            ret = STATUS_FILE_LOCK_CONFLICT;
+            break;
         }
     }
-
-    /* Find a free slot */
-    for (i = 0; i < VFS_MAX_LOCKS; i++) {
-        if (!node->locks[i].active) {
-            node->locks[i].offset    = offset;
-            node->locks[i].length    = length;
-            node->locks[i].owner_id  = owner_id;
-            node->locks[i].exclusive = (uint8_t)exclusive;
-            node->locks[i].active    = 1;
-            return 0;
-        }
+    if (i == VFS_MAX_LOCKS && slot) {
+        slot->offset    = offset;
+        slot->length    = length;
+        slot->owner_id  = owner_id;
+        slot->exclusive = (uint8_t)exclusive;
+        slot->active    = 1;
+        ret = 0;
     }
-
-    return -1;  /* no free lock slots */
+    spin_unlock_irqrestore(&s_range_lock, irqf);
+    return ret;
 }
 
 int vfs_unlock_file(struct vfs_node *node, uint32_t owner_id,
                     uint64_t offset, uint64_t length)
 {
+    uint64_t irqf;
     uint32_t i;
+    int ret = -1;  /* STATUS_RANGE_NOT_LOCKED */
 
     if (!node)
         return -1;
 
+    spin_lock_irqsave(&s_range_lock, &irqf);
     for (i = 0; i < VFS_MAX_LOCKS; i++) {
         vfs_lock_t *l = &node->locks[i];
         if (l->active && l->owner_id == owner_id &&
             l->offset == offset && l->length == length) {
             l->active = 0;
-            return 0;
+            ret = 0;
+            break;
         }
     }
-
-    return -1;  /* STATUS_RANGE_NOT_LOCKED */
+    spin_unlock_irqrestore(&s_range_lock, irqf);
+    return ret;
 }
 
 /* --- Share-mode enforcement --- */

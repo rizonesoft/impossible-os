@@ -182,6 +182,13 @@ int SePrivilegeCheckToken(struct access_token *token, PRIVILEGE_SET *ps,
 int SeSinglePrivilegeCheck(const LUID *privilege, uint32_t access_mode);
 
 /*
+ * SeSubjectMayOpenToken -- may the current subject open another process's token?
+ * KernelMode may, a holder of SeDebugPrivilege may, and so may the token's own
+ * user at no lower an integrity level. No token on either side: no.
+ */
+int SeSubjectMayOpenToken(const struct access_token *token, uint32_t access_mode);
+
+/*
  * SeTokenIsMemberOf -- does `token` carry `sid` as its user, or as a group that
  * is ENABLED and not USE_FOR_DENY_ONLY? This is CheckTokenMembership: a
  * filtered (UAC split) administrator token, whose Administrators group is

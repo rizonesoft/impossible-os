@@ -6,6 +6,7 @@
 
 #include "kernel/security/privileges.h"
 #include "kernel/security/token.h"   /* ACCESS_TOKEN, Privileges[] */
+#include "kernel/security/mic.h"     /* SeTryGetTokenIntegrityLevel */
 #include "kernel/sched/task.h"       /* task_current / thread_current, ->token */
 
 extern int snprintf(char *buf, size_t size, const char *fmt, ...);
@@ -236,6 +237,23 @@ int SePrivilegeCheck(PRIVILEGE_SET *ps, uint32_t access_mode)
         return 1;                       /* kernel code is trusted */
     return SePrivilegeCheckToken((struct access_token *)sep_effective_token(),
                                  ps, access_mode);
+}
+
+int SeSubjectMayOpenToken(const struct access_token *token, uint32_t access_mode)
+{
+    const ACCESS_TOKEN *target = (const ACCESS_TOKEN *)token;
+    const ACCESS_TOKEN *tok = sep_effective_token();
+    uint32_t own, others;
+
+    if (access_mode == SE_KERNEL_MODE)
+        return 1;
+    if (!tok || !target)
+        return 0;
+    if (sep_token_holds(tok, &SeDebugPrivilege))
+        return 1;
+    return tok->UserSid && target->UserSid && RtlEqualSid(tok->UserSid, target->UserSid) &&
+           SeTryGetTokenIntegrityLevel(tok, &own) && SeTryGetTokenIntegrityLevel(target, &others) &&
+           own >= others;
 }
 
 int SeTokenIsMemberOf(const struct access_token *token, const SID *sid)

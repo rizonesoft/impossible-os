@@ -593,18 +593,18 @@ static NTSTATUS NtLockFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     fo = file_from_handle(fh);
     if (!fo || !fo->vfs_node)
         return STATUS_INVALID_HANDLE;
-    /* A lock its caller cannot be told of is not taken. Once it is taken, what
-     * the call returns tells of it, whatever became of the block meanwhile. */
-    st = nt_file_reply(iosb, (void *)0, (void *)0, 0, 0, STATUS_LOCK_NOT_GRANTED);
-    if (st != STATUS_LOCK_NOT_GRANTED)
+    /* A lock its caller cannot be told of is not taken. Until the call is over
+     * the block says it is pending; what the call returns tells of a lock taken,
+     * whatever became of the block meanwhile. */
+    st = nt_file_reply(iosb, (void *)0, (void *)0, 0, 0, STATUS_PENDING);
+    if (st != STATUS_PENDING)
         return st;
 
     ret = vfs_lock_file(fo->vfs_node, task_current()->pid,
                         offset, length, 1 /* exclusive */);
-    if (ret != 0)
-        return STATUS_LOCK_NOT_GRANTED;
-    (void)nt_file_reply(iosb, (void *)0, (void *)0, 0, 0, STATUS_SUCCESS);
-    return STATUS_SUCCESS;
+    st = ret == 0 ? STATUS_SUCCESS : STATUS_LOCK_NOT_GRANTED;
+    (void)nt_file_reply(iosb, (void *)0, (void *)0, 0, 0, st);
+    return st;
 }
 
 static NTSTATUS NtUnlockFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,

@@ -292,6 +292,23 @@ static void test_vfs_rename_replace_flag_bit(void)
                 "REPLACE_EXISTING fits in low 16 bits");
 }
 
+static void test_vfs_range_locks(void)
+{
+    static struct vfs_node node;
+
+    TEST_ASSERT_EQ(vfs_lock_file(&node, 1, 100, 10, 1), 0, "a range is locked");
+    TEST_ASSERT(vfs_lock_file(&node, 2, 109, 5, 1) != 0, "its last byte is another's to lock no more");
+    TEST_ASSERT(vfs_lock_file(&node, 2, 105, ~0ULL, 1) != 0, "nor is a range that wraps");
+    TEST_ASSERT(vfs_lock_file(&node, 2, 200, 0, 1) != 0, "no bytes are no range");
+    TEST_ASSERT_EQ(vfs_lock_file(&node, 2, 110, ~0ULL - 109, 1), 0, "the rest, to the last byte there can be");
+    TEST_ASSERT(vfs_lock_file(&node, 1, ~0ULL, 1, 0) != 0, "which is locked too");
+    TEST_ASSERT(vfs_unlock_file(&node, 1, 110, ~0ULL - 109) != 0, "another's lock stays");
+    TEST_ASSERT_EQ(vfs_unlock_file(&node, 2, 110, ~0ULL - 109), 0, "its own does not");
+    TEST_ASSERT_EQ(vfs_unlock_file(&node, 1, 100, 10), 0, "nor the first");
+    TEST_ASSERT_EQ(vfs_lock_file(&node, 2, 109, 5, 1), 0, "and the bytes are free again");
+    vfs_unlock_file(&node, 2, 109, 5);
+}
+
 /* Registration */
 void test_register_vfs(void)
 {
@@ -313,6 +330,7 @@ void test_register_vfs(void)
         test_vfs_rename_replace_ixfs_rejects, TEST_CAT_FS);
     test_suite_register_cat("VFS: legacy vfs_rename routes via _ex shim",
         test_vfs_rename_legacy_no_flag_ixfs, TEST_CAT_FS);
+    test_suite_register_cat("VFS: byte-range locks", test_vfs_range_locks, TEST_CAT_FS);
     test_suite_register_cat("VFS: rename REPLACE_EXISTING flag bit",
         test_vfs_rename_replace_flag_bit, TEST_CAT_FS);
 }

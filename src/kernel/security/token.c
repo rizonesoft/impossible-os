@@ -389,7 +389,8 @@ uint32_t SeTokenPrivilegesBefore(const ACCESS_TOKEN *token, int disable_all,
     for (i = 0; i < token->PrivilegeCount; i++) {
         int kept = j < left && RtlEqualLuid(&after[j].Luid, &token->Privileges[i].Luid);
 
-        if (!kept || after[j].Attributes != token->Privileges[i].Attributes)
+        /* One removed is not to be had back. */
+        if (kept && after[j].Attributes != token->Privileges[i].Attributes)
             before[n++] = token->Privileges[i];
         if (kept)
             j++;
@@ -429,11 +430,27 @@ static uint32_t group_adjusted(const SID_AND_ATTRIBUTES *group, int reset_to_def
 
     if (reset_to_default)
         return (attributes & SE_GROUP_USE_FOR_DENY_ONLY)
-                   ? attributes : group_enable(attributes, (attributes & SE_GROUP_ENABLED_BY_DEFAULT) != 0);
+                   ? attributes
+                   : group_enable(attributes, (attributes & (SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_MANDATORY)) != 0);
     for (j = 0; j < new_count; j++)
         if (RtlEqualSid(group->Sid, new_state[j].Sid))
             attributes = group_enable(attributes, (new_state[j].Attributes & SE_GROUP_ENABLED) != 0);
     return attributes;
+}
+
+int32_t SeTokenGroupsCheck(const ACCESS_TOKEN *token, int reset_to_default,
+                           const SID_AND_ATTRIBUTES *new_state, uint32_t new_count)
+{
+    uint32_t i;
+
+    for (i = 0; i < token->GroupCount; i++) {
+        const SID_AND_ATTRIBUTES *g = &token->Groups[i];
+
+        if ((g->Attributes & SE_GROUP_MANDATORY) && (g->Attributes & SE_GROUP_ENABLED) &&
+            !(group_adjusted(g, reset_to_default, new_state, new_count) & SE_GROUP_ENABLED))
+            return STATUS_CANT_DISABLE_MANDATORY;
+    }
+    return STATUS_SUCCESS;
 }
 
 uint32_t SeTokenGroupsBefore(const ACCESS_TOKEN *token, int reset_to_default,
@@ -453,11 +470,15 @@ int32_t NtAdjustGroupsToken(ACCESS_TOKEN *token, int reset_to_default,
                              uint32_t new_count)
 {
     uint32_t i;
+    int32_t st;
 
     if (!token)
         return STATUS_INVALID_HANDLE;
     if (!reset_to_default && !new_state)
         return STATUS_INVALID_PARAMETER;
+    st = SeTokenGroupsCheck(token, reset_to_default, new_state, new_count);
+    if (st != STATUS_SUCCESS)
+        return st;
 
     for (i = 0; i < token->GroupCount; i++)
         token->Groups[i].Attributes = group_adjusted(&token->Groups[i], reset_to_default, new_state, new_count);

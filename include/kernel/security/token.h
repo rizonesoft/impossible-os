@@ -157,8 +157,11 @@ ACCESS_TOKEN *NtDuplicateToken(const ACCESS_TOKEN *existing,
 /*
  * SeTokenPrivilegesBefore, SeTokenGroupsBefore -- what the adjustment of the
  * same arguments is about to change, as it is now. Returns how many entries;
- * one the adjustment leaves as it is does not count.
+ * one the adjustment leaves as it is, or removes for good, does not count.
+ * SeTokenGroupsCheck -- whether the group adjustment may be made at all.
  */
+int32_t SeTokenGroupsCheck(const ACCESS_TOKEN *token, int reset_to_default,
+                           const SID_AND_ATTRIBUTES *new_state, uint32_t new_count);
 uint32_t SeTokenPrivilegesBefore(const ACCESS_TOKEN *token, int disable_all,
                                  const LUID_AND_ATTRIBUTES *new_state, uint32_t new_count,
                                  LUID_AND_ATTRIBUTES before[TOKEN_MAX_PRIVS]);

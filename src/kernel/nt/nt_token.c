@@ -130,6 +130,9 @@ static NTSTATUS NtOpenProcessToken_handler(uint64_t a1, uint64_t a2, uint64_t a3
     tok = (ACCESS_TOKEN *)proc->token;
     if (!tok)
         return STATUS_NO_TOKEN;
+    if (proc != task_current() &&
+        !SeSubjectMayOpenToken((const struct access_token *)tok, ssdt_previous_mode()))
+        return STATUS_ACCESS_DENIED;
 
     return (NTSTATUS)NtOpenProcessToken(tok, &task_current()->handle_table,
                                         desired_access, out);
@@ -492,11 +495,13 @@ static NTSTATUS NtAdjustGroupsToken_handler(uint64_t a1, uint64_t a2, uint64_t a
         st = new_state ? group_request_read(r, new_state, &count) : STATUS_INVALID_PARAMETER;
     if (NT_SUCCESS(st)) {
         mutex_lock(&s_adjust_lock);
+        st = (NTSTATUS)SeTokenGroupsCheck(tok, reset_to_default, r->want, count);
         before = SeTokenGroupsBefore(tok, reset_to_default, r->want, count, r->prev);
         needed = TOKEN_GROUPS_HEADER + before * (uint32_t)sizeof(r->prev[0]);
         for (i = 0; i < before; i++)
             needed += RtlLengthSid(r->prev[i].Sid);
-        st = adjust_room(prev_state, buf_len, ret_len, needed);
+        if (NT_SUCCESS(st))
+            st = adjust_room(prev_state, buf_len, ret_len, needed);
         if (NT_SUCCESS(st) && prev_state)
             st = groups_put(prev_state, r->prev, before);
         if (NT_SUCCESS(st))

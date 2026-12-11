@@ -1560,6 +1560,30 @@ static void test_fat32_shrink_keeps_tail_until_cut_lands(void)
     fx_close(&fx);
 }
 
+/* A size near the largest a file can have needs its clusters counted without a
+ * wrap: a count of none would cut the chain after the first. */
+static void test_fat32_shrink_near_largest_size_keeps_chain(void)
+{
+    struct fx_volume fx;
+    struct fat32_dirent_loc loc;
+    uint32_t head;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "big.bin"), 0, "file created");
+    head = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "big.bin");
+    TEST_ASSERT_EQ(fat32_set_fat_entry(fx.vol, head, FX_FAR_CLUSTER), 0, "head links to tail");
+    TEST_ASSERT_EQ(fat32_set_fat_entry(fx.vol, FX_FAR_CLUSTER, 0x0FFFFFFFu), 0, "tail ends");
+    TEST_ASSERT_EQ(fat32_truncate(fx.vol, FX_ROOT_CLUSTER, "big.bin", 0xFFFFFFFFu), 0, "the largest size");
+    TEST_ASSERT_EQ(fat32_truncate(fx.vol, FX_ROOT_CLUSTER, "big.bin", 0xFFFFFF00u), 0, "a little less");
+    TEST_ASSERT_EQ(fat32_get_fat_entry(fx.vol, head) & 0x0FFFFFFFu, FX_FAR_CLUSTER, "the chain is whole");
+    TEST_ASSERT(fat32_get_fat_entry(fx.vol, FX_FAR_CLUSTER) != 0u, "and its tail is not freed");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "big.bin", &loc), 1, "the file remains");
+    TEST_ASSERT_EQ(loc.de.file_size, 0xFFFFFF00u, "at its new size");
+    fx_close(&fx);
+}
+
 static void test_fat32_replace_failed_removal_keeps_source(void)
 {
     struct fx_volume fx;
@@ -2256,6 +2280,8 @@ void test_register_fat32(void)
                             test_fat32_truncate_dir_write_failure_keeps_chain, TEST_CAT_FS);
     test_suite_register_cat("fat32: a shrink keeps its tail until the chain cut lands",
                             test_fat32_shrink_keeps_tail_until_cut_lands, TEST_CAT_FS);
+    test_suite_register_cat("fat32: a shrink near the largest size keeps its chain",
+                            test_fat32_shrink_near_largest_size_keeps_chain, TEST_CAT_FS);
     test_suite_register_cat("FAT32: rename into a hole survives a crash at every write",
                             test_fat32_rename_into_hole_crash_sweep, TEST_CAT_FS);
     test_suite_register_cat("FAT32: orphan run after a cleanup failure stays dead",

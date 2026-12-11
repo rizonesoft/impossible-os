@@ -480,8 +480,13 @@ static void test_sched_created_suspended(void)
     words[6] = 1;                                     /* suspended */
     words[8] = 1ULL << 32;
     TEST_ASSERT_EQ(ssdt_dispatch_words(SSDT_NtCreateThreadEx, words), STATUS_INVALID_PARAMETER, "a 4 GiB stack");
-    words[8] = 0;
-    words[9] = 2 * THREAD_STACK_SIZE;
+    words[8] = THREAD_STACK_SIZE;
+    words[9] = 1ULL << 20;
+    TEST_ASSERT_EQ(ssdt_dispatch_words(SSDT_NtCreateThreadEx, words), STATUS_NOT_SUPPORTED, "a stack that grows");
+    words[8] = words[9] = 2 * THREAD_STACK_SIZE;
+    words[7] = 12;
+    TEST_ASSERT_EQ(ssdt_dispatch_words(SSDT_NtCreateThreadEx, words), STATUS_NOT_SUPPORTED, "a place for it");
+    words[7] = 0;
     TEST_ASSERT_EQ(ssdt_dispatch_words(SSDT_NtCreateThreadEx, words), STATUS_SUCCESS, "created suspended");
     tid = (uint32_t)h;
     if (tid == 0 || tid >= THREAD_MAX)

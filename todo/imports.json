@@ -1653,6 +1653,12 @@
       "source": "impossible-sdk",
       "what": "9 more Windows function(s) of tier 1",
       "section": "todo/10-platform-services/TODO-13-program-needs.md §13"
+    },
+    {
+      "id": "impossible-sdk-tier-1-enumdisplaymonitors",
+      "source": "impossible-sdk",
+      "what": "1 more Windows function(s) of tier 1",
+      "section": "todo/10-platform-services/TODO-13-program-needs.md §14"
     }
   ],
   "removed": []

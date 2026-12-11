@@ -422,7 +422,7 @@ int fat32_truncate_by_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
 
                 if (new_size < de->file_size && new_size > 0 && fc >= 2) {
                     uint32_t clusters_needed =
-                        (new_size + bytes_per_cluster - 1) / bytes_per_cluster;
+                        (new_size - 1) / bytes_per_cluster + 1;   /* new_size > 0 */
                     uint32_t ci;
 
                     /* The checked reader: this walk decides what is freed, and

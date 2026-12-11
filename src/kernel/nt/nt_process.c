@@ -266,26 +266,26 @@ static NTSTATUS NtCreateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
  * a8 = ZeroBits, a9 = StackSize, a10 = MaximumStackSize, a11 = AttributeList.
  * ----------------------------------------------------------------------- */
 #define THREAD_CREATE_FLAGS_CREATE_SUSPENDED 0x1u
-#define THREAD_STACK_MAX                     0x40000000u   /* all of it is committed */
+#define THREAD_STACK_MAX                     0x40000000u
 
 static NTSTATUS NtCreateThreadEx_handler(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
                                          uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8,
                                          uint64_t a9, uint64_t a10, uint64_t a11)
 {
     HANDLE process = (HANDLE)(int32_t)a4;
+    uint64_t stack = a9 > THREAD_STACK_SIZE ? a9 : THREAD_STACK_SIZE;
 
-    uint64_t stack = a9 > a10 ? a9 : a10;
+    (void)a2; (void)a3;
 
-    (void)a2; (void)a3; (void)a8;
-
-    /* A thread in another process, or an attribute, cannot be had yet. */
-    if ((process != CURRENT_PROCESS && (int32_t)a4 != -1) || a11 ||
+    /* A thread in another process, an attribute, a stack below an address or
+     * one that grows (all of a stack is committed) cannot be had yet. */
+    if (a8 || a10 > stack || (process != CURRENT_PROCESS && (int32_t)a4 != -1) || a11 ||
         (a7 & ~(uint64_t)THREAD_CREATE_FLAGS_CREATE_SUSPENDED))
         return STATUS_NOT_SUPPORTED;
     if (stack > THREAD_STACK_MAX)
         return STATUS_INVALID_PARAMETER;
     return create_thread((HANDLE *)a1, (thread_entry_t)a5, (void *)a6,
-                         stack > THREAD_STACK_SIZE ? (uint32_t)stack : THREAD_STACK_SIZE, (uint32_t)a7);
+                         (uint32_t)stack, (uint32_t)a7);
 }
 
 /* ---- NtOpenThread (0x0038) ----------------------------------------------
