@@ -421,6 +421,7 @@ static NTSTATUS NtTerminateThread_handler(uint64_t a1, uint64_t a2)
         return STATUS_SUCCESS;
     }
 
+    thread_change_begin();
 #ifdef KERNEL_TESTS
     /* This path publishes THREAD_DEAD directly rather than routing through
      * thread_exit or task_terminate_remote, so it is its own death transition
@@ -434,6 +435,7 @@ static NTSTATUS NtTerminateThread_handler(uint64_t a1, uint64_t a2)
     thr->exit_status = (int32_t)exit_code;
     if (owner)
         ob_thread_mark_dead(owner->pid, thr->id);
+    thread_change_end();
     return STATUS_SUCCESS;
 }
 
@@ -457,9 +459,13 @@ static NTSTATUS NtSuspendThread_handler(uint64_t a1, uint64_t a2)
     if (thr->suspend_count >= 127)
         return STATUS_SUSPEND_COUNT_EXCEEDED;
 
+    if (thr != thread_current())
+        thread_change_begin();
     thr->suspend_count++;
     if (thr->state == TASK_READY || thr->state == TASK_RUNNING)
         thr->state = TASK_BLOCKED;
+    if (thr != thread_current())
+        thread_change_end();
 
     return STATUS_SUCCESS;
 }

@@ -10290,6 +10290,8 @@ got, errs = native(HANDLER + "ssdt_register(SSDT_ENTRY(SSDT_Z, hA));\n")
 check("native_refuses_an_unknown_service", any("service_numbers.h" in e for e in errs))
 got, errs = native("ssdt_register(SSDT_ENTRY(SSDT_A, hA));\n")
 check("native_refuses_a_handler_it_cannot_read", any("0 definitions" in e for e in errs))
+got, errs = native(HANDLER + "#if 0\nssdt_register(SSDT_ENTRY(SSDT_A, hA));\n#endif\n")
+check("native_refuses_a_registration_a_build_may_leave_out", any("inside an #if" in e for e in errs))
 check("native_ex_services_have_their_own_count", all(
       re.search(r"#define ARGC_SSDT_%s +%d\n" % row, contract) for row in (
           ("NtSaveKeyEx", 3), ("NtLoadKeyEx", 8), ("NtUnloadKeyEx", 2),

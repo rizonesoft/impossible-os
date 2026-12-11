@@ -1565,6 +1565,14 @@ def ssdt_arities(ssdt, sources) -> tuple:
     seen, errors = {}, []
     for path, raw in sources:
         text = _C_NOISE_RE.sub(' ', raw)
+        depth = 0
+        for line in text.split('\n'):
+            word = re.match(r'\s*#\s*(if|endif)', line)
+            if word:
+                depth += 1 if word.group(1) == 'if' else -1
+            elif depth and 'SSDT_ENTRY' in line:
+                errors.append(f'{path}: a service is registered inside an #if, '
+                              f'so a build may not have it: {line.strip()}')
         for unbuilt, svc, fn in SSDT_ENTRY_RE.findall(text):
             if svc not in known:
                 errors.append(f'{path}: {svc} is registered but is not in '

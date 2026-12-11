@@ -465,46 +465,53 @@ static void test_sched_cooperative_yield_fairness(void)
     thread_join((uint32_t)tid);
 }
 
-/* A thread made suspended has not run before it is resumed. */
 static volatile int s_changer_step;
 
 static void test_thread_changer(void *arg)
 {
     int i;
 
+    (void)arg;
     thread_change_begin();
     s_changer_step = 1;
-    if (arg)
-        return;                                       /* and dies at it */
     for (i = 0; i < 20; i++)
         yield();
     s_changer_step = 2;
     thread_change_end();
 }
 
-/* A thread is not made while another is being made, nor waits for a dead maker. */
+/* A thread is not made, nor one ended, while another is being made, even by a
+ * thread more urgent than its maker. */
 static void test_sched_one_thread_maker(void)
 {
-    uintptr_t dies;
+    struct task *t = task_current();
+    uint32_t self = thread_current()->id;
+    uint32_t prio = thread_current()->base_priority;
+    int end;
 
-    for (dies = 0; dies < 2; dies++) {
+    for (end = 0; end < 2; end++) {
         int worker, made, i;
 
         s_changer_step = 0;
-        worker = kthread_create(test_thread_changer, (void *)dies, 0);
-        TEST_ASSERT(worker >= 0, "a maker starts");
+        worker = kthread_create(test_thread_changer, NULL, 0);
+        TEST_ASSERT(worker > 0, "a maker starts");
         for (i = 0; i < 1000 && s_changer_step == 0; i++)
             yield();
-        for (i = 0; dies && i < 1000 && task_current()->threads[worker].state != THREAD_DEAD; i++)
-            yield();
-        made = kthread_create(test_thread_entry, NULL, 0);
-        TEST_ASSERT(made >= 0 && made != worker, "another is made");
-        TEST_ASSERT_EQ(s_changer_step, dies ? 1 : 2, "after the first is done, or dead");
-        thread_join((uint32_t)made);
+        thread_set_priority(t->pid, self, THREAD_PRIO_HIGH);
+        if (end)
+            made = ssdt_dispatch(SSDT_NtTerminateThread, (uint64_t)worker, 0, 0, 0, 0, 0) == STATUS_SUCCESS;
+        else
+            made = kthread_create(test_thread_entry, NULL, 0);
+        thread_set_priority(t->pid, self, prio);
+        TEST_ASSERT(made > 0, "it is done");
+        TEST_ASSERT_EQ(s_changer_step, 2, "after the maker is");
+        if (!end)
+            thread_join((uint32_t)made);
         thread_join((uint32_t)worker);
     }
 }
 
+/* A thread made suspended has not run before it is resumed. */
 static void test_sched_created_suspended(void)
 {
     uint64_t words[SSDT_ARGC_MAX] = {0};

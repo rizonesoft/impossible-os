@@ -1035,7 +1035,7 @@ static int task_create_internal(task_entry_t entry, const char *name,
         spin_unlock_irqrestore(&tasks[pid].threads[0].apc_lock, af);
     }
     tasks[pid].num_threads = 1;
-    tasks[pid].thread_changer = 0;
+    mutex_init(&tasks[pid].thread_lock, "threads");
     /* Primary token slot: explicit assignment doubles as the stale-slot reset
      * (a prior tenant's pointer must never survive a reused slot). Set before
      * num_tasks++ so the task is never published token-less; the slot owns the
@@ -2614,7 +2614,7 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
      * entirely. Root cause of the 2026-04-21 test_process fork-hang:
      * forked children were created but never dispatched. */
     tasks[child_pid].num_threads = 1;
-    tasks[child_pid].thread_changer = 0;
+    mutex_init(&tasks[child_pid].thread_lock, "threads");
     tasks[child_pid].threads[0].id = 0;
     tasks[child_pid].threads[0].state = THREAD_READY;
     tasks[child_pid].threads[0].stack_base = (uint8_t *)0;
@@ -4865,24 +4865,12 @@ static void thread_publish(struct thread *thr, int suspended)
 
 void thread_change_begin(void)
 {
-    struct task *t = &tasks[current_task];
-    uint32_t me = current_thread + 1;
-
-    for (;;) {
-        uint32_t owner = 0;
-
-        if (__atomic_compare_exchange_n(&t->thread_changer, &owner, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE))
-            return;
-        if (t->threads[owner - 1].state == THREAD_DEAD &&
-            __atomic_compare_exchange_n(&t->thread_changer, &owner, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE))
-            return;
-        yield();
-    }
+    mutex_lock(&tasks[current_task].thread_lock);
 }
 
 void thread_change_end(void)
 {
-    __atomic_store_n(&tasks[current_task].thread_changer, 0, __ATOMIC_RELEASE);
+    mutex_unlock(&tasks[current_task].thread_lock);
 }
 
 static int kthread_build(thread_entry_t entry, void *arg, uint32_t stack_size, int suspended)
