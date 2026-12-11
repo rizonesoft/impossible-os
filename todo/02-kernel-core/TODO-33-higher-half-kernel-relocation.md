@@ -876,6 +876,14 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - rejected: the second look reads at most 64 headers already in memory, and the loaders' shared call returns an entry point alone.
   - P3, performance pass at `3a804d2d4`, `src/kernel/sched/task.c:3692-3696`
 
+- [x] Fork finds the child's page table again for every page
+  - Fixed: the copy finds it once for each page table of the parent's.
+  - P2, performance pass at `08364fd5e`, `src/kernel/mm/vmm.c:1815-1816`
+
+- [x] A PE's load invalidates the address of every page it adds
+  - Fixed: both places that add one use `vmm_map_user_leaf()`, which adds a page where there is none.
+  - P2, performance pass at `08364fd5e`, `src/kernel/pe.c:1132`
+
 - [x] The security ownership cross-reference contradicts both owner records
   - Fixed.
   - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:754-755`

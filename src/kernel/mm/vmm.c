@@ -1785,12 +1785,26 @@ int vmm_make_user_pd(uintptr_t root, uintptr_t virt)
     return t ? 0 : -1;
 }
 
+/* The page table of `va` under `root`, made if it is not there; NULL with no
+ * memory for it. The caller alone maps anything under `root`. */
+static pte_t *user_leaf_table(uintptr_t root, uintptr_t va)
+{
+    uint64_t rflags;
+    pte_t *leaf;
+
+    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+    leaf = leaf_slot(pt_walk(root & PTE_ADDR_MASK), va, 1, VMM_FLAG_USER);
+    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    return leaf ? leaf - pt_index(va) : (pte_t *)0;
+}
+
 /* Copy every private page under `table`, whose first address is `base`, into
- * `dst`, but not one in [skip, skip_end). */
+ * `dst`, which no CPU runs in yet, but not one in [skip, skip_end). */
 static int copy_owned(uintptr_t table, int level, uintptr_t base, uintptr_t dst,
                       uintptr_t skip, uintptr_t skip_end)
 {
     const pte_t *t = pt_walk(table);
+    pte_t *to = (pte_t *)0;     /* dst's page table for this one's addresses */
     uint32_t i, n = level == 3 ? PT_ENTRIES / 2u : PT_ENTRIES;
 
     for (i = 0; i < n; i++) {
@@ -1809,14 +1823,19 @@ static int copy_owned(uintptr_t table, int level, uintptr_t base, uintptr_t dst,
             return -1;      /* its content is not in memory */
         if (!(e & VMM_FLAG_PAGE_OWNED))
             continue;
+#ifdef KERNEL_TESTS
+        if (vmm_map_fault_should_fire())
+            return -1;
+#endif
+        if (!to)
+            to = user_leaf_table(dst, va);
+        if (!to || to[i] != 0)
+            return -1;      /* no memory, or a page is there already */
         frame = pmm_alloc_frame();
         if (!frame)
             return -1;
         memcpy(mm_phys_to_hhdm(frame), mm_phys_to_hhdm(e & PTE_ADDR_MASK), VMM_PAGE_SIZE);
-        if (vmm_map_user_leaf(dst, va, frame, e & ~(PTE_ADDR_MASK | VMM_FLAG_ACCESSED | VMM_FLAG_DIRTY)) != 0) {
-            pmm_free_frame(frame);
-            return -1;
-        }
+        to[i] = frame | (e & ~(PTE_ADDR_MASK | VMM_FLAG_ACCESSED | VMM_FLAG_DIRTY));
     }
     return 0;
 }

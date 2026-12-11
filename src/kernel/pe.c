@@ -582,10 +582,10 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
      * never preempted on this CPU while its claim is held (an IRQ-off #PF on
      * the same CPU would otherwise spin on a suspended installer), while
      * keeping IRQL at PASSIVE_LEVEL during pmm_alloc_frame() and
-     * vmm_map_page(). The claim is per page: one installer allocates the data
+     * vmm_map_user_leaf(). The claim is per page: one installer allocates the data
      * frame and page tables for a given absent page, a second fault on that
      * page waits and then finds it backed, and faults on other pages of the
-     * image proceed in parallel (vmm_map_page serializes the table writes). */
+     * image proceed in parallel (vmm_map_user_leaf serializes the table writes). */
     __asm__ volatile("pushfq; pop %0; cli" : "=r"(saved_rflags) :: "memory");
 
     for (;;) {
@@ -636,7 +636,8 @@ static int pe_ensure_page_backed_pinned(uint64_t page_va, int slot,
             frame = pmm_alloc_frame();
             if (frame) {
                 memset(mm_phys_to_hhdm(frame), 0, VMM_PAGE_SIZE);
-                if (vmm_map_page((uintptr_t)page_va, frame, dz_flags | VMM_FLAG_PAGE_OWNED) == 0)
+                if (vmm_map_user_leaf(vmm_active_root(), (uintptr_t)page_va, frame,
+                                      dz_flags | VMM_FLAG_PAGE_OWNED) == 0)
                     res = PE_DZ_FAULT_HANDLED;
                 else
                     pmm_free_frame(frame);
@@ -1129,7 +1130,7 @@ static int pe_map_one_page(uint64_t va, const uint8_t *data,
     if (copied < VMM_PAGE_SIZE)
         memset(dst + copied, 0, VMM_PAGE_SIZE - copied);
 
-    if (vmm_map_page((uintptr_t)va, frame, flags | VMM_FLAG_PAGE_OWNED) != 0) {
+    if (vmm_map_user_leaf(vmm_active_root(), (uintptr_t)va, frame, flags | VMM_FLAG_PAGE_OWNED) != 0) {
         klog(LOG_ERROR, "pe", "pe_load: %s (map failed at VA 0x%x)", pe_strerror(PE_ERR_ALLOC), va);
         pmm_free_frame(frame);   /* never mapped, so rollback cannot reach it */
         return -1;
