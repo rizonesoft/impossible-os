@@ -452,16 +452,15 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
     struct task *t = (view_owner_pid < TASK_MAX) ?
                      task_get_by_pid(view_owner_pid) : (struct task *)0;
 
+    if (t && t->next_section_view_va == 0)
+        t->next_section_view_va = SECTION_VIEW_BASE;
+
     if (t && t->cr3) {
         /* User task: install the view at a bump-allocated VA. */
         uintptr_t user_va;
         uint32_t pages = (span + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
         uint32_t pi;
         uintptr_t view_end;
-
-        /* Initialize the bump pointer lazily on first view. */
-        if (t->next_section_view_va == 0)
-            t->next_section_view_va = SECTION_VIEW_BASE;
 
         /* Check we have room in the view range. */
         if (t->next_section_view_va
@@ -646,11 +645,15 @@ int ObUnmapViewOfSectionByBase(uint32_t pid, uintptr_t base)
 
 void ObRundownSectionViews(uint32_t pid)
 {
+    struct task *t = pid < TASK_MAX ? task_get_by_pid(pid) : (struct task *)0;
     SECTION_VIEW view;
     SECTION_OBJECT *so;
 
+    if (!t || t->next_section_view_va == 0)
+        return;     /* it never had one */
+    t->next_section_view_va = 0;
     while ((so = section_view_next(pid, 0, &view)) != (SECTION_OBJECT *)0)
-        section_view_release(so, &view);
+        ObDereferenceObject(so);
 }
 
 /* --- ObExtendSectionObject ----------------------------------------------- */

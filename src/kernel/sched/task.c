@@ -2310,10 +2310,11 @@ static uintptr_t fork_address_space(uintptr_t parent, const struct vm_space *mem
     uint32_t saved = fault_site_enter(FAULT_SITE_FORK_CHILD_PML4);
     uintptr_t root = parent ? vmm_create_user_pml4() : 0;
 
+    /* The records first: a full table costs no copied page. */
     if (root && (kusd_map(root) != 0 ||
+                 pe_root_clone(parent, root) != 0 || exec_root_clone(parent, root) != 0 ||
                  vmm_copy_user_pages(parent, root, USER_VM_BASE, USER_VM_LIMIT) != 0 ||
-                 user_vm_fork(memory, root) != USER_VM_OK ||
-                 pe_root_clone(parent, root) != 0 || exec_root_clone(parent, root) != 0)) {
+                 user_vm_fork(memory, root) != USER_VM_OK)) {
         vmm_destroy_user_pml4(root);
         root = 0;
     }
@@ -3194,17 +3195,17 @@ static int exec_commit_failure(uint32_t pid, const char *why,
     return TASK_EXEC_IMAGE_DESTROYED;
 }
 
-/* The address space a program starts in: zeroed pages for the whole image
- * window, the main stack at its top, and the shared system page. Read-write
- * and executable, as the loaders want them. 0 for no memory. */
-static uintptr_t exec_address_space(void)
+/* The address space a program starts in: zeroed pages from `base` to the end of
+ * the image window, the main stack at its top, and the shared system page.
+ * Read-write and executable, as the loaders want them. 0 for no memory. */
+static uintptr_t exec_address_space(uintptr_t base)
 {
     uint32_t saved = fault_site_enter(FAULT_SITE_EXEC_PRIVATE_FRAMES);
     uintptr_t root = vmm_create_user_pml4();
     int failed = !root || kusd_map(root) != 0;
     uintptr_t va;
 
-    for (va = USER_ELF_BASE; !failed && va < USER_ELF_END; va += 4096u) {
+    for (va = base; !failed && va < USER_ELF_END; va += 4096u) {
         uintptr_t frame = pmm_alloc_frame();
 
         if (!frame) {
@@ -3246,13 +3247,12 @@ static void exec_switch_root(uint32_t pid, uintptr_t root)
         tasks[pid].tls_expansion_bitmap[i] = 0;
     tasks[pid].tls_expansion_allocated = 0;
     spin_unlock_irqrestore(&tls_lock, flags);
-    ObRundownSectionViews(pid);
-    tasks[pid].next_section_view_va = 0;
 
     tasks[pid].cr3 = root;
     __asm__ volatile("mov %0, %%cr3" : : "r"(root) : "memory");
 
     vmm_destroy_user_pml4(left);
+    ObRundownSectionViews(pid);
 }
 
 /* The exec/thread-entry frame builders below write a 22-qword ring-3 iretq
@@ -3459,7 +3459,9 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
         return -1;
     }
 
-    new_root = exec_address_space();
+    /* A PE has its image elsewhere: of the window it wants only the stack. */
+    new_root = exec_address_space(size >= 2 && data[0] == 'M' && data[1] == 'Z'
+                                      ? USER_ELF_END - USER_STACK_SIZE : USER_ELF_BASE);
     if (!new_root) {
         klog(LOG_ERROR, "sched", "task_exec: no memory for the new address space -- exec refused");
         (void)task_free_kernel_stack(new_kstack);
@@ -4561,7 +4563,7 @@ void task_cleanup(uint32_t pid)
     POST16(POST16_TLS_EXPAND_CLEAN);
 
     /* Tear down the address space last: its tables and every page the process
-     * owns. A section's pages are not its own; its views go first.
+     * owns. A section's pages are not its own; its views go after.
      *
      * cr3 == 0 means a kernel task, or one that has not started its program
      * -- nothing per-process to free.
@@ -4580,7 +4582,6 @@ void task_cleanup(uint32_t pid)
      * lands with the per-CPU run queues work (SMP phase 2). Today's flat
      * single-CPU scheduler (one global current_task cursor) makes the
      * dead task off-CPU before any reaper runs, so the assumption holds. */
-    ObRundownSectionViews(pid);
     if (tasks[pid].cr3) {
         uintptr_t cur_cr3;
         __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
@@ -4590,6 +4591,7 @@ void task_cleanup(uint32_t pid)
         vmm_destroy_user_pml4(tasks[pid].cr3);
         tasks[pid].cr3 = 0;
     }
+    ObRundownSectionViews(pid);
 
     /* A reaped slot is no longer a member of anybody's output-capture tree.
      *

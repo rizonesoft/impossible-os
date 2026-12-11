@@ -1050,7 +1050,7 @@ struct task {
      * its page-rounded size; no reclaim on unmap (simple, no
      * fragmentation, bounded by SECTION_VIEW_LIMIT). Resets on
      * task_exec (fresh process image starts fresh). */
-    uintptr_t next_section_view_va;      /* 0 = uninitialized, >0 = next free VA */
+    uintptr_t next_section_view_va;      /* 0 = no view yet, >0 = next free VA */
     /* --- Per-process resource limits (POSIX rlimit model) ---
      * Process-wide, shared by every thread in threads[]. Read/written ONLY via
      * task_rlimit_get / task_rlimit_set, which snapshot/commit under rlimit_lock

@@ -100,7 +100,8 @@ uint64_t ob_section_leaf_bits(uint32_t protect);
  * is still open. 0, or -1 for none. */
 int ObUnmapViewOfSectionByBase(uint32_t pid, uintptr_t base);
 
-/* Drop every view `pid` has: its program is replaced, or it is gone. */
+/* Drop every view `pid` had, once the address space they were mapped in is
+ * destroyed: the section's frames may go with the last of them. */
 void ObRundownSectionViews(uint32_t pid);
 
 NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes);

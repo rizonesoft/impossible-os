@@ -793,6 +793,11 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
 - [x] Review round 3 at `118e78461` (2 P1, 2 P2, 1 P3)
   - Fixed: `NtCreateSection` refuses a protection no view can have (no access, execute-only, the two copy-on-write ones); an EIF's module name is read while its storage lives; the PE test's argument tables are in its image.
   - rejected: a failed fork or exec loses a stack whose guard cannot be put back, because that takes no memory and a processor that stops answering at once, and what it loses is one stack's frames, which nothing then reuses; section 25 owns it.
+- [x] Performance pass at `d5ce956d2` (8 P2, 1 P3)
+  - Fixed: a PE starts with 4 pages of the image window, not 256; a process that mapped no section walks no section list; a dead process's views are not unmapped page by page; a new page flushes nothing; `fork` skips the managed memory its own copier copies, and copies its records first.
+  - rejected: a section maps its pages with interrupts off, and a process's views are found on the list of every section, because `03-memory-concurrency/TODO-05-advanced-virtual-memory.md` section 5 owns both.
+  - rejected: a missing page table is made under the VMM's lock, because `03-memory-concurrency/TODO-05-advanced-virtual-memory.md` section 1 owns it.
+  - rejected: module records move one at a time, because the table holds 64.
 
 ---
 

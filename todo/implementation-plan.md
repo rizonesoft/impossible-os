@@ -444,7 +444,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |    18 |
+| [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |    19 |
 | [ ]  | `D02 T33 §25` | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private                          | none       |     3 |
 | [ ]  | `D02 T12 §34` | Per-service SSDT argument counts                                                                  | none       |     4 |
 | [ ]  | `D02 T12 §3`  | INT 0x2E Compatibility Path                                                                       | none       |     7 |
@@ -1589,11 +1589,11 @@ Memory protection, the allocators, paging and reclaim, the scheduler, SMP and th
 | [ ]  | `D03 T04 §4`  | Lazy File-Backed Pager + Soft/Hard Fault Resolution                                | none  |     8 |
 | [ ]  | `D03 T04 §5`  | Replacement Policy + Refault Tracking                                              | none  |     8 |
 | [ ]  | `D03 T04 §6`  | Control Surface + Observability Handoff                                            | none  |     7 |
-| [ ]  | `D03 T05 §1`  | COW `fork()`                                                                       | none  |    11 |
+| [ ]  | `D03 T05 §1`  | COW `fork()`                                                                       | none  |    12 |
 | [ ]  | `D03 T05 §2`  | Huge Pages (2 MiB)                                                                 | none  |     7 |
 | [ ]  | `D03 T05 §3`  | 1 GiB Pages (Kernel MMIO)                                                          | none  |     6 |
 | [ ]  | `D03 T05 §4`  | `madvise` / `MEM_RESET` Hints                                                      | none  |     8 |
-| [ ]  | `D03 T05 §5`  | Section Object Multi-View Mappings                                                 | none  |    11 |
+| [ ]  | `D03 T05 §5`  | Section Object Multi-View Mappings                                                 | none  |    12 |
 | [ ]  | `D03 T05 §6`  | Per-Process Memory Limits (Job Objects)                                            | none  |     7 |
 | [ ]  | `D03 T05 §7`  | Zero-Copy DMA Buffer Pool                                                          | none  |     9 |
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                     | none  |     8 |

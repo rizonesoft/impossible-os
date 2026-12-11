@@ -80,6 +80,8 @@ title: "TODO-05 -- Advanced Virtual Memory"
 - [ ] A forked child keeps its parent's inheritable section views (`ViewShare`), as Linux shared mappings do; today it has none
   - -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §6`
 - [ ] `exit()` / `task_destroy()`: walk page tables, decrement refcounts, free frames only when `ref_count == 0`
+- [ ] A page table the VMM has to make is allocated and zeroed before its lock is taken, so a full machine's search for a frame holds up nobody
+  - -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §6`
 - [ ] `fork()` of a large program leaves interrupts running: pages are copied with them off today
   - -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §6`
 - [ ] Boot test: `fork()` a process, parent and child write different pages -- verify no data mixing and no double-free
@@ -146,6 +148,8 @@ Allow callers to communicate access patterns and reclaim committed pages without
 - [ ] Implement `NtMapViewOfSection(section, process, &base, zero_bits, commit, &offset, &view_size, inherit, alloc_type, protect)` -- map section pages into `process`'s address space at `base`; install PTEs pointing to section frames
 - [ ] Implement `NtUnmapViewOfSection(process, base)` -- remove PTE mappings for the view; decrement section refcount; free frames when refcount reaches 0
 - [ ] A view is writable only when the handle's granted access and `Win32Protect` allow it, as on Windows; today the section's own page protection alone decides
+  - -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §6`
+- [ ] Mapping a view leaves interrupts running: its pages go in outside the section's lock, and a process finds its own views without walking every section
   - -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §6`
 - [ ] `NtAreMappedFilesTheSame` finds a view by its address, as unmapping does; today it needs a handle to the section still open
   - -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §6`

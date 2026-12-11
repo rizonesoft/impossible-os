@@ -1754,8 +1754,7 @@ int vmm_map_user_leaf(uintptr_t root, uintptr_t virt, uintptr_t phys, uint64_t b
     leaf = leaf_slot(pt_walk(root & PTE_ADDR_MASK), virt, 1, VMM_FLAG_USER);
     /* A page already there, accessible or not, is the caller's to unmap. */
     if (leaf && *leaf == 0) {
-        *leaf = (phys & PTE_ADDR_MASK) | bits;
-        vmm_flush_tlb(virt);
+        *leaf = (phys & PTE_ADDR_MASK) | bits;  /* no CPU caches an absent page */
         rc = 0;
     }
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
@@ -1798,6 +1797,8 @@ static int copy_owned(uintptr_t table, int level, uintptr_t base, uintptr_t dst,
         uintptr_t va = base + ((uintptr_t)i << (12 + 9 * level)), frame;
         pte_t e = __atomic_load_n(&t[i], __ATOMIC_RELAXED);
 
+        if (va >= skip && va + ((uintptr_t)1 << (12 + 9 * level)) <= skip_end)
+            continue;
         if (level > 0) {
             if ((e & VMM_FLAG_PRESENT) && !(e & VMM_FLAG_HUGE) &&
                 copy_owned(e & PTE_ADDR_MASK, level - 1, va, dst, skip, skip_end) != 0)
@@ -1806,7 +1807,7 @@ static int copy_owned(uintptr_t table, int level, uintptr_t base, uintptr_t dst,
         }
         if (SWAP_IS_SWAPPED(e))
             return -1;      /* its content is not in memory */
-        if (!(e & VMM_FLAG_PAGE_OWNED) || (va >= skip && va < skip_end))
+        if (!(e & VMM_FLAG_PAGE_OWNED))
             continue;
         frame = pmm_alloc_frame();
         if (!frame)
