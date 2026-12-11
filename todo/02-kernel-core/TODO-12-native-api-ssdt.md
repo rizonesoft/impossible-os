@@ -61,48 +61,50 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                                    | Depends On         | Status |
-| --- | :---: | -------------------------------------------------------------- | ------------------ | :----: |
-| 💎  |   1   | NTSTATUS type and canonical status codes                       | --                 |  [x]   |
-| 💎  |   2   | SYSCALL/SYSRET fast path (IA32_LSTAR)                          | TODO-11 §5–§8      |  [x]   |
-| 💎  |   3   | INT 0x2E compatibility path                                    | §2                 |  [ ]   |
-| 💎  |   4   | System Service Descriptor Table (SSDT) -- 477 entries          | §1                 |  [/]   |
-| 💎  |   5   | Nt/Zw naming and existing syscall migration                    | §1, §4             |  [x]   |
-| 💎  |   6   | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile | §5, TODO-05 §2     |  [ ]   |
-| 💎  |   7   | NtCreateProcess / NtCreateThread / process-thread lifecycle    | §5, TODO-05 §2     |  [ ]   |
-| 💎  |   8   | Sync objects + NtWaitForMultipleObjects                        | §5, TODO-05 §6     |  [x]   |
-| 💎  |   9   | Virtual memory (alloc, free, protect, lock)                    | §5                 |  [/]   |
-| 💎  |  10   | NtQuerySystemInformation / NtQueryInformationProcess           | §5                 |  [ ]   |
-| ⭐  |  11   | Extended error information (IOSB + TEB LastError)              | §5, TODO-11 §1     |  [x]   |
-| ⭐  |  12   | ZwXxx kernel-mode alias layer with privilege assertion         | §4, §5             |  [x]   |
-| 💎  |  13   | File metadata and device control                               | §6                 |  [x]   |
-| 💎  |  14   | Registry syscalls (core CRUD)                                  | §5                 |  [ ]   |
-| 💎  |  15   | Registry syscalls (advanced: flush/notify/save/hive)           | §14, TODO-14 §4    |  [ ]   |
-| 💎  |  16   | Token open/query/adjust syscalls                               | §5, TODO-15 §7     |  [ ]   |
-| 💎  |  17   | Directory and symbolic link object syscalls                    | §5, TODO-05 §3     |  [ ]   |
-| 💎  |  18   | Section and memory-mapped file syscalls                        | §5, TODO-05 §7     |  [ ]   |
-| 💎  |  19   | Timer control syscalls                                         | §5, TODO-08 §8,§9  |  [ ]   |
-| 💎  |  20   | Legacy LPC port syscalls (stubs; engine TODO-09 §7)            | §5, TODO-09 §7     |  [/]   |
-| 💎  |  21   | Exception and debug syscalls                                   | §5, TODO-23 §5     |  [/]   |
-| 💎  |  22   | Power and system control                                       | §5, TODO-26 §20    |  [/]   |
-| 💎  |  23   | Atom, locale, and miscellaneous                                | §5                 |  [x]   |
-| ⭐  |  24   | Syscall audit and tracing hook                                 | §4                 |  [ ]   |
-| 💎  |  25   | Per-process syscall filtering (seccomp / SystemCallDisable)    | §4, §7             |  [x]   |
-| 💎  |  26   | Kernel-to-user mode callback dispatch (KeUserModeCallback)     | §2, TODO-11 §9     |  [/]   |
-| ⭐  |  27   | SSDT integrity protection (hardware write-protect)             | §4                 |  [/]   |
-| 💎  |  28   | Extended directory enumeration classes                         | §6, §13            |  [x]   |
-| 💎  |  29   | Token lifecycle + SRM access check syscalls                    | §16, TODO-15 §7,§8 |  [ ]   |
-| 💎  |  30   | Generic object management (make-temp/perm, set-info, compare)  | §17, TODO-05 §1,§9 |  [/]   |
-| 💎  |  31   | Modern ALPC port syscalls                                      | §20, TODO-24 §8-§9 |  [x]   |
-| 💎  |  32   | Post-ship follow-up backfill (2026-07-31 cohort)               | --                 |  [ ]   |
-| 💎  |  33   | Legacy `SYS_*` number allocation across roadmaps               | §4                 |  [ ]   |
-| 💎  |  34   | Per-service SSDT argument counts                               | §4                 |  [x]   |
-| 💎  |  35   | Review follow-up: Native signatures of the NT services         | §34                |  [ ]   |
-| 💎  |  36   | Review follow-up: NT service options accepted and ignored      | §34                |  [ ]   |
-| 💎  |  37   | Review follow-up: Thread lifetime                              | §34                |  [ ]   |
-| 💎  |  38   | Review follow-up: ALPC waits and timer expiry                  | §34                |  [ ]   |
-| 💎  |  39   | Review follow-up: Costs of a native call and ring-3 checks     | §34                |  [ ]   |
-| 💎  |  40   | Review follow-up: Costs of a registry query                    | §34                |  [ ]   |
+| ⭐  | Order | Deliverable                                                         | Depends On         | Status |
+| --- | :---: | ------------------------------------------------------------------- | ------------------ | :----: |
+| 💎  |   1   | NTSTATUS type and canonical status codes                            | --                 |  [x]   |
+| 💎  |   2   | SYSCALL/SYSRET fast path (IA32_LSTAR)                               | TODO-11 §5–§8      |  [x]   |
+| 💎  |   3   | INT 0x2E compatibility path                                         | §2                 |  [ ]   |
+| 💎  |   4   | System Service Descriptor Table (SSDT) -- 477 entries               | §1                 |  [/]   |
+| 💎  |   5   | Nt/Zw naming and existing syscall migration                         | §1, §4             |  [x]   |
+| 💎  |   6   | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile      | §5, TODO-05 §2     |  [ ]   |
+| 💎  |   7   | NtCreateProcess / NtCreateThread / process-thread lifecycle         | §5, TODO-05 §2     |  [ ]   |
+| 💎  |   8   | Sync objects + NtWaitForMultipleObjects                             | §5, TODO-05 §6     |  [x]   |
+| 💎  |   9   | Virtual memory (alloc, free, protect, lock)                         | §5                 |  [/]   |
+| 💎  |  10   | NtQuerySystemInformation / NtQueryInformationProcess                | §5                 |  [ ]   |
+| ⭐  |  11   | Extended error information (IOSB + TEB LastError)                   | §5, TODO-11 §1     |  [x]   |
+| ⭐  |  12   | ZwXxx kernel-mode alias layer with privilege assertion              | §4, §5             |  [x]   |
+| 💎  |  13   | File metadata and device control                                    | §6                 |  [x]   |
+| 💎  |  14   | Registry syscalls (core CRUD)                                       | §5                 |  [ ]   |
+| 💎  |  15   | Registry syscalls (advanced: flush/notify/save/hive)                | §14, TODO-14 §4    |  [ ]   |
+| 💎  |  16   | Token open/query/adjust syscalls                                    | §5, TODO-15 §7     |  [ ]   |
+| 💎  |  17   | Directory and symbolic link object syscalls                         | §5, TODO-05 §3     |  [ ]   |
+| 💎  |  18   | Section and memory-mapped file syscalls                             | §5, TODO-05 §7     |  [ ]   |
+| 💎  |  19   | Timer control syscalls                                              | §5, TODO-08 §8,§9  |  [ ]   |
+| 💎  |  20   | Legacy LPC port syscalls (stubs; engine TODO-09 §7)                 | §5, TODO-09 §7     |  [/]   |
+| 💎  |  21   | Exception and debug syscalls                                        | §5, TODO-23 §5     |  [/]   |
+| 💎  |  22   | Power and system control                                            | §5, TODO-26 §20    |  [/]   |
+| 💎  |  23   | Atom, locale, and miscellaneous                                     | §5                 |  [x]   |
+| ⭐  |  24   | Syscall audit and tracing hook                                      | §4                 |  [ ]   |
+| 💎  |  25   | Per-process syscall filtering (seccomp / SystemCallDisable)         | §4, §7             |  [x]   |
+| 💎  |  26   | Kernel-to-user mode callback dispatch (KeUserModeCallback)          | §2, TODO-11 §9     |  [/]   |
+| ⭐  |  27   | SSDT integrity protection (hardware write-protect)                  | §4                 |  [/]   |
+| 💎  |  28   | Extended directory enumeration classes                              | §6, §13            |  [x]   |
+| 💎  |  29   | Token lifecycle + SRM access check syscalls                         | §16, TODO-15 §7,§8 |  [ ]   |
+| 💎  |  30   | Generic object management (make-temp/perm, set-info, compare)       | §17, TODO-05 §1,§9 |  [/]   |
+| 💎  |  31   | Modern ALPC port syscalls                                           | §20, TODO-24 §8-§9 |  [x]   |
+| 💎  |  32   | Post-ship follow-up backfill (2026-07-31 cohort)                    | --                 |  [ ]   |
+| 💎  |  33   | Legacy `SYS_*` number allocation across roadmaps                    | §4                 |  [ ]   |
+| 💎  |  34   | Per-service SSDT argument counts                                    | §4                 |  [x]   |
+| 💎  |  35   | Review follow-up: Native signatures of the file services            | §34                |  [ ]   |
+| 💎  |  36   | Review follow-up: NT service options accepted and ignored           | §34                |  [ ]   |
+| 💎  |  37   | Review follow-up: Thread lifetime                                   | §34                |  [ ]   |
+| 💎  |  38   | Review follow-up: ALPC waits and timer expiry                       | §34                |  [ ]   |
+| 💎  |  39   | Review follow-up: Costs of a native call and ring-3 checks          | §34                |  [ ]   |
+| 💎  |  40   | Review follow-up: Costs of a registry query                         | §34                |  [ ]   |
+| 💎  |  41   | Review follow-up: Native signatures of thread and process creation  | §35                |  [ ]   |
+| 💎  |  42   | Review follow-up: Handle widths and the remaining native signatures | §41                |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both have equivalents for these categories.
 > ⭐ = exclusive -- the ZwXxx privilege layer, the audit hook, SSDT integrity protection, and the IOSB/LastError unified path go beyond what Linux offers.
@@ -1685,22 +1687,21 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
 
 ---
 
-## 35. Review follow-up: Native signatures of the NT services
+## 35. Review follow-up: Native signatures of the file services
 
 > **Spawned-by:** §34 (review)
 
 > **User impact:** a Windows program that imports one of these from ntdll passes its arguments in places the kernel does not read, so a read can report success with nothing read.
 
-Section 34 counts and delivers the arguments each handler takes. Some handlers take fewer than the native service: they were written when only registers arrived, and pack, drop or reorder the rest. This section builds the Windows behaviour. Not here: the section view calls (section 3), replacing a file by rename (section 6), the rights of a thread handle (-> XREF: `02-kernel-core/TODO-05-object-manager.md` section 9).
+Section 34 counts and delivers the arguments each handler takes. Some handlers take fewer than the native service: they were written when only registers arrived, and pack, drop or reorder the rest. This section builds the Windows behaviour for the file services and the directory-object query; thread and process creation are section 41, handle widths and the other services section 42. Not here: the section view calls (section 3), replacing a file by rename (section 6), the rights of a thread handle (-> XREF: `02-kernel-core/TODO-05-object-manager.md` section 9).
 
 - [ ] `NtReadFile` and `NtWriteFile` take the native nine arguments; a ring-3 read returns the bytes and the status block
-- [ ] `NtCreateFile` and `NtQueryDirectoryFile` take their eleven, and `NtLockFile` its ten
+- [ ] `NtCreateFile` takes its eleven: `ShareAccess` is enforced (zero shares nothing), `FileAttributes` is set on a created file, and an EA buffer is refused with `STATUS_EAS_NOT_SUPPORTED`
+- [ ] `NtQueryDirectoryFile` takes its eleven and keeps the `FileName` expression of its first call (`*`, `?` and the DOS wildcards) for the handle
+- [ ] `NtLockFile` takes its ten and `NtUnlockFile` its five: shared and exclusive locks, a lock owned by process and key
+- [ ] Every one of these takes an `Event`: checked before the work, cleared, and set when the call completes; a completion APC is refused with `STATUS_NOT_SUPPORTED` until storage TODO-05 section 9 can deliver it
 - [ ] `NtQueryDirectoryObject` takes its seven; two single-entry queries return two different entries
-- [ ] `NtCreateThread` and `NtCreateProcess` take their eight
-- [ ] A PE thread routine gets its argument in RCX, on a stack with a return address and home space, and ends its thread when it returns
-- [ ] Every call that returns a handle writes all eight bytes the caller gave it (`NtOpenThreadTokenEx` writes four); a ring-3 test fills the place first
-- [ ] Every other registered service whose count or order differs from the native one takes the native signature
-- [ ] Commit: `"kernel: nt -- the native signatures of the NT services"`
+- [ ] Commit: `"kernel: nt -- the native signatures of the file services"`
 
 **Test checkpoint:** each call is made from ring 3 with its native arguments; its result, its outputs and the words beside them are asserted.
 
@@ -1717,6 +1718,7 @@ These handlers take an option and drop it. This section builds the Windows behav
 - [ ] `FileBasicInformation` sets and returns `ChangeTime`: IXFS stores it and moves it with every change to a file; FAT has no field for it on disk, so there it follows the write time
 - [ ] `NtSetTimer` with `ResumeTimer` arms a timer that wakes the machine (-> XREF: `02-kernel-core/TODO-26-power-management.md` section 13); until that section is built it arms it and returns `STATUS_TIMER_RESUME_IGNORED`
 - [ ] `NtTraceControl` reports the bytes it wrote through `ReturnLength`
+- [ ] `NtLockFile` with `FailImmediately` FALSE waits for a conflicting range to be unlocked instead of returning `STATUS_LOCK_NOT_GRANTED` (-> XREF: section 35)
 - [ ] Commit: `"kernel: nt -- an option asked for is done"`
 
 **Test checkpoint:** each call is made with the option set; its status is asserted, and what it did is read back. While a timer cannot wake the machine, `NtSetTimer` returns exactly `STATUS_TIMER_RESUME_IGNORED` and the timer is armed.
@@ -1793,6 +1795,35 @@ A first attempt at all of these was made and taken back in section 34 (`1fbf6c00
 - [ ] Commit: `"registry: enumeration answers from the index"`
 
 **Test checkpoint:** enumerating every subkey of a key with 2,000 children visits each child a bounded number of times, and the registry suites pass.
+
+---
+
+## 41. Review follow-up: Native signatures of thread and process creation
+
+> **Spawned-by:** §35 (split)
+
+`NtCreateThread` and `NtCreateProcess` were written when only registers arrived; a PE program that imports them from ntdll passes eight arguments the handlers do not read in that order.
+
+- [ ] `NtCreateThread` and `NtCreateProcess` take their eight native arguments
+- [ ] A PE thread routine gets its argument in RCX, on a stack with a return address and home space, and ends its thread when it returns
+- [ ] Commit: `"kernel: nt -- the native signatures of thread and process creation"`
+
+**Test checkpoint:** a ring-3 program creates a thread and a process with the native arguments; the thread sees its argument and its return ends it.
+
+---
+
+## 42. Review follow-up: Handle widths and the remaining native signatures
+
+> **Spawned-by:** §35 (split)
+
+A handle is eight bytes in the native ABI, and every registered service must take the argument count and order Windows gives it. Native counts come from a checked-in table generated from a permissive upstream header set, used as an oracle, not vendored.
+
+- [ ] Every call that returns a handle writes all eight bytes the caller gave it (`NtOpenThreadTokenEx` writes four); a ring-3 test fills the place first
+- [ ] A host check compares every registered service's argument count with the native table and fails on a difference that is not listed with its reason
+- [ ] Every other registered service whose count or order differs from the native one takes the native signature
+- [ ] Commit: `"kernel: nt -- handle widths and the remaining native signatures"`
+
+**Test checkpoint:** the host check passes with no unexplained difference, and a ring-3 test sees eight-byte handles from every handle-returning call it makes.
 
 ---
 

@@ -230,6 +230,8 @@ Implement `OVERLAPPED` struct, `GetOverlappedResult`, and user-mode APC queued t
 - [ ] `GetOverlappedResult(hFile, lpOverlapped, lpBytesTransferred, bWait)`: check `Internal != STATUS_PENDING`; if still pending and `bWait`: `WaitForSingleObject(hEvent, INFINITE)`; set `*lpBytesTransferred = InternalHigh`; return TRUE/FALSE
 - [ ] `KeInsertQueueApc(thread, apc, ctx, status)`: add to thread's APC queue; when thread enters alertable wait (`WaitForSingleObjectEx(INFINITE, bAlertable=TRUE)`): dequeue and call `apc(ctx, 0, status)`
 - [ ] `GetOverlappedResultEx(hFile, lpOverlapped, lpBytes, dwMs, bAlertable)`: waits up to `dwMs` ms; if `bAlertable` drains APC queue
+- [ ] The native file calls deliver their completion APC instead of refusing it with `STATUS_NOT_SUPPORTED` (-> XREF: `02-kernel-core/TODO-12-native-api-ssdt.md` section 35)
+  - `NtReadFile`, `NtWriteFile`, `NtQueryDirectoryFile` and `NtLockFile` call `ApcRoutine(ApcContext, IoStatusBlock, 0)`.
 - [ ] Commit: `"win32: OVERLAPPED async I/O -- IRP overlapped completion, hEvent signal, user-mode APC queue"`
 
 ## 10. Filter Manager Stub
