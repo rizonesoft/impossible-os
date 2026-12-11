@@ -1679,6 +1679,9 @@ static void test_section_view_protection(void)
     self->cr3 = 0;
     vmm_destroy_user_pml4(root);
     ObRundownSectionViews(self->pid);
+    if (ObpLookupHandle(&ht, h))
+        TEST_ASSERT_EQ((uint32_t)ObExtendSectionObject(ObpLookupHandle(&ht, h)->object, 16384),
+                       (uint32_t)STATUS_SUCCESS, "another holder can extend it when the process has gone");
     ob_handle_table_destroy(&ht);
     self->next_section_view_va = saved_va;
 }
@@ -1807,7 +1810,8 @@ static void test_section_service_rights(void)
         uintptr_t view = ObMapViewOfSection(ht, h, task_current()->pid);
 
         TEST_ASSERT(view != 0, "mapped");
-        *(uint32_t *)mm_phys_to_hhdm(so->phys_base) = 0x5EC71011u;
+        if (view)
+            *(volatile uint32_t *)view = 0x5EC71011u;
         TEST_ASSERT_EQ((uint32_t)ObExtendSectionObject(so, 1u << 16), (uint32_t)STATUS_SECTION_NOT_EXTENDED,
                        "not under a view");
         TEST_ASSERT_EQ(ObUnmapViewOfSection(ht, h, view), 0, "unmapped");
@@ -1815,7 +1819,12 @@ static void test_section_service_rights(void)
         TEST_ASSERT_EQ((uint32_t)ObExtendSectionObject(so, 1u << 16), (uint32_t)STATUS_NO_MEMORY, "no memory to grow");
         pmm_alloc_fail_countdown_clear();
         TEST_ASSERT_EQ((uint32_t)ObExtendSectionObject(so, 1u << 16), (uint32_t)STATUS_SUCCESS, "it can still grow");
-        TEST_ASSERT_EQ(*(uint32_t *)mm_phys_to_hhdm(so->phys_base), 0x5EC71011u, "and has what the view wrote");
+        view = ObMapViewOfSection(ht, h, task_current()->pid);
+        TEST_ASSERT(view != 0, "mapped again");
+        if (view) {
+            TEST_ASSERT_EQ(*(volatile uint32_t *)view, 0x5EC71011u, "with what the first view wrote");
+            ObUnmapViewOfSection(ht, h, view);
+        }
     }
     NtClose(ht, h);
     test_ob_cleanup_named("TestServiceRights", ObpSectionType);
@@ -1913,7 +1922,7 @@ static void test_nt_section_file_backed(void)
 {
     const char *path = "C:\\Impossible\\test_section_ssdt.txt";
     const char payload[] = "HELLO";
-    HANDLE fh;
+    HANDLE fh, rw;
     HANDLE sh = INVALID_HANDLE_VALUE;
     void *base = (void *)0;
     NTSTATUS st;
@@ -1935,7 +1944,22 @@ static void test_nt_section_file_backed(void)
         vfs_close(n);
     }
 
+    /* A file open to write, and a handle to write to one that is open for both. */
     fh = ob_create_file_handle(path, VFS_O_WRITE);
+    rw = ob_create_file_handle(path, VFS_O_READ | VFS_O_WRITE);
+    if (rw != INVALID_HANDLE_VALUE) {
+        HANDLE_TABLE *ht = &task_current()->handle_table;
+        HANDLE dup = INVALID_HANDLE_VALUE;
+
+        TEST_ASSERT_EQ(NtDuplicateObject(ht, rw, ht, &dup, VFS_O_WRITE, 0, 0), 0, "duplicated to write");
+        st = ssdt_dispatch(SSDT_NtCreateSection, (uint64_t)(uintptr_t)&sh, (uint64_t)SECTION_ALL_ACCESS, 0, 0,
+                           (uint64_t)PAGE_READONLY | ((uint64_t)SEC_COMMIT << 32), (uint64_t)dup);
+        TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_ACCESS_DENIED, "no section by a handle that cannot read");
+        TEST_ASSERT_EQ(ObCreateSectionEx(ht, 0, PAGE_READONLY, SEC_COMMIT, dup, NULL, SECTION_ALL_ACCESS),
+                       INVALID_HANDLE_VALUE, "nor from inside the kernel");
+        ssdt_dispatch(SSDT_NtClose, (uint64_t)dup, 0, 0, 0, 0, 0);
+        ssdt_dispatch(SSDT_NtClose, (uint64_t)rw, 0, 0, 0, 0, 0);
+    }
     if (fh != INVALID_HANDLE_VALUE) {
         st = ssdt_dispatch(SSDT_NtCreateSection, (uint64_t)(uintptr_t)&sh, (uint64_t)SECTION_ALL_ACCESS, 0, 0,
                            (uint64_t)PAGE_READONLY | ((uint64_t)SEC_COMMIT << 32), (uint64_t)fh);

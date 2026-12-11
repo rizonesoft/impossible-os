@@ -133,6 +133,13 @@ static int section_page_count_from_size(uint32_t sz, uint32_t *out_pc)
 
 /* --- ObCreateSectionEx --------------------------------------------------- */
 
+/* A section shows a file's bytes to whoever maps it, so the file and the handle
+ * must both be open to read. */
+int ob_section_file_readable(const HANDLE_TABLE_ENTRY *file)
+{
+    return (file->granted_access & ((const FILE_OBJECT *)file->object)->access & VFS_O_READ) != 0;
+}
+
 HANDLE ObCreateSectionEx(HANDLE_TABLE *ht, uint64_t max_size_bytes,
                          uint32_t section_page_protect,
                          uint32_t allocation_attributes, HANDLE file_handle,
@@ -202,8 +209,7 @@ HANDLE ObCreateSectionEx(HANDLE_TABLE *ht, uint64_t max_size_bytes,
             return INVALID_HANDLE_VALUE;
         }
         fo = (FILE_OBJECT *)fe->object;
-        /* The section shows the file's bytes to whoever maps it. */
-        if (!(fo->access & VFS_O_READ)) {
+        if (!ob_section_file_readable(fe)) {
             ObDereferenceObject(so);
             return INVALID_HANDLE_VALUE;
         }
@@ -559,6 +565,17 @@ static SECTION_VIEW section_view_take(SECTION_OBJECT *so, int idx)
     return view;
 }
 
+/* A taken view is gone from its address space: drop its count and reference. */
+static void section_view_drop(SECTION_OBJECT *so)
+{
+    uint64_t irqf;
+
+    spin_lock_irqsave(&so->lk, &irqf);
+    so->map_count--;
+    spin_unlock_irqrestore(&so->lk, irqf);
+    ObDereferenceObject(so);
+}
+
 /* Unmap a taken view and drop its reference. Without locks: the last
  * reference frees the section. The frames are the section's, so unmapping
  * frees none. */
@@ -566,7 +583,6 @@ static void section_view_release(SECTION_OBJECT *so, const SECTION_VIEW *view)
 {
     struct task *t = view->task_pid < TASK_MAX ? task_get_by_pid(view->task_pid)
                                                : (struct task *)0;
-    uint64_t irqf;
 
     if (t && t->cr3 && view->base_addr >= SECTION_VIEW_BASE &&
         view->base_addr < SECTION_VIEW_LIMIT) {
@@ -574,10 +590,7 @@ static void section_view_release(SECTION_OBJECT *so, const SECTION_VIEW *view)
 
         vmm_unmap_user_range(t->cr3, view->base_addr, pages);
     }
-    spin_lock_irqsave(&so->lk, &irqf);
-    so->map_count--;
-    spin_unlock_irqrestore(&so->lk, irqf);
-    ObDereferenceObject(so);
+    section_view_drop(so);
 }
 
 /* Unmap the view of `so` that `pid` has at `base`. 0, or -1 for none. */
@@ -665,7 +678,7 @@ void ObRundownSectionViews(uint32_t pid)
         return;     /* it never had one */
     t->next_section_view_va = 0;
     while ((so = section_view_next(pid, 0, &view)) != (SECTION_OBJECT *)0)
-        ObDereferenceObject(so);
+        section_view_drop(so);
 }
 
 /* --- ObExtendSectionObject ----------------------------------------------- */

@@ -118,7 +118,7 @@ static NTSTATUS NtCreateSection_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         HANDLE_TABLE_ENTRY *fe = ObpLookupHandle(&task_current()->handle_table, file_h);
 
         if (fe && OB_HEADER_FROM_BODY(fe->object)->type == ObpFileType &&
-            !(((FILE_OBJECT *)fe->object)->access & VFS_O_READ))
+            !ob_section_file_readable(fe))
             return STATUS_ACCESS_DENIED;
     }
 

@@ -1033,6 +1033,23 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - fixed: the owner's items give the extent and the placement that shipped.
   - P3, reconciliation pass at `40803383a`, `todo/02-kernel-core/TODO-11-peb-teb-user-abi.md:510-515`
 
+- [x] Section creation checks the file object's open mode instead of the handle's grant
+  - fixed: the handle and the file must both be open to read; the test asks with a duplicate that only writes.
+  - P1, reconciliation pass at `72764a8bd`, `src/kernel/ob/ob_section.c:204-209`
+  - Recommendation: Require VFS_O_READ in the handle entry's granted_access as well as the file object's mode. Propagate STATUS_ACCESS_DENIED through NtCreateSection. Test a read/write file object with a write-only duplicate through both entry points.
+- [x] Process rundown leaves a removed view counted forever
+  - fixed: an unmap and a rundown drop a view the same way; the test extends a section after its mapper is gone.
+  - P2, reconciliation pass at `72764a8bd`, `src/kernel/ob/ob_section.c:664-668`
+  - Recommendation: Share the locked count decrement and reference drop between explicit unmap and post-root-destruction rundown. Keep PTE removal specific to explicit unmap. Retain a second handle across rundown and verify that it can grow the section.
+- [x] The extension regression writes directly to the backing instead of through the view
+  - fixed: it writes through one view and reads through the next.
+  - P3, reconciliation pass at `72764a8bd`, `src/kernel/test/test_ob.c:1807-1811`
+  - Recommendation: Write through the successfully returned writable view, unmap it, exercise failed and successful extension, then remap and read the sentinel through the new view.
+- [x] Section 26 requires an ordering its proposed mutex prevents
+  - fixed: that section asks for both orders.
+  - P3, reconciliation pass at `72764a8bd`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2296-2300`
+  - Recommendation: Specify both legal orderings. Verify that a write completed before extension survives the copy. Separately, start a map while extension holds the mutex, allow extension to finish, and verify the waiting mapper receives the published backing.
+
 ---
 
 ## 7. Retire the `0x800000` USER_BASE Ceiling + BSS Guard
@@ -2295,8 +2312,8 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
 
 > **Design:** one mutex in the section, held across all of a map and all of an extension, and no flag, count or retry beside it. A thread killed by another while it holds the mutex would keep it for ever, and one killed while it waits would keep its reference, so the safe point of `D03 T06 §15` comes first.
 
-- [ ] A write through a view that is mapped and unmapped while the section is copied is kept (P1)
-  - Reconciliation pass at `7d152903c`, `src/kernel/ob/ob_section.c`, `ObExtendSectionObject`. Test: a second thread maps, writes and unmaps during an extension.
+- [ ] A write through a view is kept, whether the view came and went before an extension or was asked for during one (P1)
+  - Reconciliation pass at `7d152903c`, `src/kernel/ob/ob_section.c`, `ObExtendSectionObject`. Tests: a write by a view that is unmapped before the extension survives it; a map begun while an extension holds the mutex gets the new memory when it ends.
 - [ ] A map during an extension waits for it and then works: it neither fails nor is told that its handle is invalid (P2)
 - [ ] A process killed while it extends or waits to map leaves the section usable by the others, and its memory is freed with the last handle (P1)
   - Performance pass at `ac86794bf`. -> XREF: `03-memory-concurrency/TODO-06 §15`

@@ -108,6 +108,9 @@ int ObUnmapViewOfSectionByBase(uint32_t pid, uintptr_t base);
  * destroyed: the section's frames may go with the last of them. */
 void ObRundownSectionViews(uint32_t pid);
 
+/* A section of the file of handle entry `file` may show its bytes. */
+int ob_section_file_readable(const HANDLE_TABLE_ENTRY *file);
+
 NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes);
 
 NTSTATUS ObQuerySectionObject(SECTION_OBJECT *so, uint32_t info_class,
