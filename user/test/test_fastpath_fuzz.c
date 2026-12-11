@@ -66,7 +66,7 @@ static void test_stack_arguments(void)
 {
     static volatile unsigned int from = 1, to = 2, pair[2] = { 3, 4 };
     unsigned long long count;
-    unsigned long long timer = 0, base = 0, size = 2 * TEST_PAGE, start;
+    unsigned long long timer = 0, spare = 0, base = 0, size = 2 * TEST_PAGE, start;
     unsigned long long set[4], info[2] = {0, 0}, rsp;
     long until;
     long long due = -100000000LL;              /* ten seconds from now */
@@ -93,6 +93,18 @@ static void test_stack_arguments(void)
     UTEST_ASSERT(st == STATUS_ACCESS_VIOLATION, "INT 0x2E: a kernel stack is refused");
     st = nt_call_syscall_rsp(SSDT_NtSetTimer, set, 0xFFFFFFFFFFFFFFF0ULL);
     UTEST_ASSERT(st == STATUS_ACCESS_VIOLATION, "SYSCALL: a stack at the end of memory is refused");
+
+    /* A call whose arguments are all in registers does not read its stack. */
+    set[0] = NT_ARG(&spare);
+    set[1] = TEST_TIMER_ALL_ACCESS;
+    st = nt_call_syscall_rsp(SSDT_NtCreateTimer, set, 0x10000ULL);
+    UTEST_ASSERT(st == STATUS_SUCCESS, "SYSCALL: four arguments need no stack");
+    (void)nt_syscall(SSDT_NtClose, spare);
+    st = nt_call_int2e_rsp(SSDT_NtCreateTimer, set, 0x10000ULL);
+    UTEST_ASSERT(st == STATUS_SUCCESS, "INT 0x2E: four arguments need no stack");
+    (void)nt_syscall(SSDT_NtClose, spare);
+    set[0] = timer;
+    set[1] = NT_ARG(&due);
 
     st = nt_syscall(SSDT_NtAllocateVirtualMemory, TEST_CURRENT_PROCESS, NT_ARG(&base), 0,
                     NT_ARG(&size), TEST_MEM_COMMIT_RESERVE, TEST_PAGE_READWRITE);
