@@ -65,6 +65,8 @@ title: "TODO-04 -- FAT32 Hardening & VFS Win32 Semantics"
 | 💎  |  16   | §16 VFS rename replace-existing -- atomic temp-file durable-write primitive           | §4 (LFN write), §15 (truncate path)                |  [/]   |
 | 💎  |  17   | §17 FAT32 volume-lock hold time -- no blocking disk I/O under the `cli` `vol->lock`   | §3, §4 (FAT/dir write + delete paths)              |  [ ]   |
 | 💎  |  18   | Post-ship follow-up backfill (2026-07-31 cohort)                                      | --                                                 |  [ ]   |
+| 💎  |  19   | Create options: share access, file attributes and the create race                     | 02-kernel-core/TODO-12 §35                         |  [ ]   |
+| 💎  |  20   | Byte-range locks the Windows way                                                      | 02-kernel-core/TODO-12 §35                         |  [ ]   |
 
 > §7 (case-insensitive VFS) is `⭐` exclusive in architecture: Windows case-folds inside `NTFS.sys` / `FAT.sys` per volume type; Linux is case-sensitive by default with per-mount options. Impossible OS applies a unified case-fold in the VFS layer above all filesystem drivers -- one correct implementation that benefits NTFS, FAT32, IXFS, and any future driver equally.
 
@@ -495,6 +497,41 @@ From the TODO-10 §26 docs pass (2026-09-30), measured on the image the smoke te
   - Tests in `test_fat32.c` (`TEST_CAT_FS`): read-only fsck reports a stale mirror and leaves it; an unreadable FAT sector repairs nothing; a FAT sector failing after the compare keeps a live tail. Each failed its control (old behaviour restored, build OK).
 
 **Test checkpoint:** per moved item; each carries its original acceptance text.
+
+---
+
+## 19. Create options: share access, file attributes and the create race
+
+> **Spawned-by:** root
+
+> **User impact:** a program that opens a file to share nothing still has a writer beside it, and setting a file's attributes on IXFS rewrites its permission bits.
+
+Filed from the plan review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35, whose `NtCreateFile` takes its native `ShareAccess` and `FileAttributes` but does not act on them until this section makes the VFS able to. It extends the share-mode check of section 8 (-> XREF: section 8) and does not re-cover the per-node handle list built there.
+
+- [ ] `vfs_open` takes an explicit share mask (zero shares nothing) and `NtCreateFile` enforces `ShareAccess` through it
+- [ ] Desired access maps to read, write and delete sharing: `FILE_WRITE_DATA`, `FILE_APPEND_DATA` and `DELETE` count, an attributes-only open does not
+- [ ] A share reservation is checked and taken in one step against the node, kept with its open, and released on its close or a failed open
+- [ ] The filesystem create/open takes the disposition and reports what it did, so two `FILE_CREATE` calls give one success and one `STATUS_OBJECT_NAME_COLLISION`
+- [ ] `set_attr` takes Windows file attributes on every filesystem; IXFS stores them without touching its permission bits, and `NtCreateFile` sets them on a created file
+- [ ] Commit: `"fs: create options -- share access, attributes, one create"`
+
+**Test checkpoint:** a share-nothing open refuses a second open, a reverse close order keeps the remaining reservation, two racing `FILE_CREATE` calls give one success, and an IXFS file keeps its permissions after its attributes are set and it is reopened.
+
+---
+
+## 20. Byte-range locks the Windows way
+
+> **Spawned-by:** root
+
+> **User impact:** a program holding an exclusive lock on a record still sees another program overwrite it.
+
+Filed from the plan review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35. Section 10 built the lock list and its conflict test (-> XREF: section 10); its note that Windows enforces locks above the kernel is wrong, since the file system refuses a conflicting read or write. This section does not re-cover the lock list.
+
+- [ ] A lock is owned by its open (file object), process and key; `NtUnlockFile` and close release only that owner's locks
+- [ ] Reads and writes that overlap another owner's lock fail with `STATUS_FILE_LOCK_CONFLICT`, and a shared lock refuses its holder's own write
+- [ ] Commit: `"fs: byte-range locks owned by the open and enforced on I/O"`
+
+**Test checkpoint:** a second open in the same process cannot release the first open's lock, a conflicting write leaves the file unchanged, and the shared holder's own write is refused.
 
 ---
 

@@ -1696,14 +1696,44 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
 Section 34 counts and delivers the arguments each handler takes. Some handlers take fewer than the native service: they were written when only registers arrived, and pack, drop or reorder the rest. This section builds the Windows behaviour for the file services and the directory-object query; thread and process creation are section 41, handle widths and the other services section 42. Not here: the section view calls (section 3), replacing a file by rename (section 6), the rights of a thread handle (-> XREF: `02-kernel-core/TODO-05-object-manager.md` section 9).
 
 - [ ] `NtReadFile` and `NtWriteFile` take the native nine arguments; a ring-3 read returns the bytes and the status block
-- [ ] `NtCreateFile` takes its eleven: `ShareAccess` is enforced (zero shares nothing), `FileAttributes` is set on a created file, and an EA buffer is refused with `STATUS_EAS_NOT_SUPPORTED`
-- [ ] `NtQueryDirectoryFile` takes its eleven and keeps the `FileName` expression of its first call (`*`, `?` and the DOS wildcards) for the handle
-- [ ] `NtLockFile` takes its ten and `NtUnlockFile` its five: shared and exclusive locks, a lock owned by process and key
+- [ ] `NtCreateFile` takes its eleven and refuses an EA buffer with `STATUS_EAS_NOT_SUPPORTED`; share access and attributes are acted on by storage TODO-04 section 19
+- [ ] `NtQueryDirectoryFile` takes its eleven; the `FileName` of its first call (NULL too) is kept for the handle, restarts included, and filters with `*`, `?` and the DOS wildcards
+- [ ] `NtLockFile` takes its ten and `NtUnlockFile` its five, with shared and exclusive locks; lock ownership by open and key is storage TODO-04 section 20
+- [ ] ntdll exports `NtOpenFile`, `NtQueryDirectoryFile`, `NtLockFile` and `NtUnlockFile`; callable ntdll stubs are `12-user-platform-sdk/TODO-04` section 1
 - [ ] Every one of these takes an `Event`: checked before the work, cleared, and set when the call completes; a completion APC is refused with `STATUS_NOT_SUPPORTED` until storage TODO-05 section 9 can deliver it
 - [ ] `NtQueryDirectoryObject` takes its seven; two single-entry queries return two different entries
 - [ ] Commit: `"kernel: nt -- the native signatures of the file services"`
 
 **Test checkpoint:** each call is made from ring 3 with its native arguments; its result, its outputs and the words beside them are asserted.
+
+- [x] Passing native FileAttributes to IXFS set_attr overwrites inode permissions
+  - P1, plan pass at `70184f215`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1699`
+  - Recommendation: Define the native attribute contract at the filesystem boundary. Preserve IXFS mode bits, implement the supported attributes, and reject unsupported requests before destructive supersede work. Verify both attributes and permissions after reopening the file.
+  - Moved: storage TODO-04 section 19 owns the `set_attr` contract; section 35 does not call `set_attr`.
+- [x] A granted byte-range lock still permits conflicting writes
+  - P1, plan pass at `70184f215`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1701`
+  - Recommendation: Track file-object identity with process and key, enforce overlapping locks on actual reads and writes, and release locks when their owning open is cleaned up. Test a second open in the same process, a conflicting write with unchanged file contents, and the shared holder's own write.
+  - Moved: storage TODO-04 section 20 (lock owned by the open and key, enforced on reads and writes).
+- [x] Share reservations can be lost on close or bypassed by simultaneous opens
+  - P2, plan pass at `70184f215`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1699`
+  - Recommendation: Reserve a share slot atomically against a stable file identity, retain that exact reservation with the open, and release it on final close or rollback. Propagate STATUS_SHARING_VIOLATION through the handle helper. Test reverse close order and simultaneous exclusive opens.
+  - Moved: storage TODO-04 section 19; section 35 passes no share mask until then.
+- [x] Native desired access is mistranslated before the share check
+  - P2, plan pass at `70184f215`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1699`
+  - Recommendation: Map generic and specific desired-access rights to the native read, write and delete sharing categories. Keep metadata-only access distinct. Test FILE_WRITE_DATA, FILE_APPEND_DATA, DELETE and an attributes-only open against existing share reservations.
+  - Moved: storage TODO-04 section 19.
+- [x] A separate stat cannot determine which caller created the file
+  - P2, plan pass at `70184f215`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1699`
+  - Recommendation: Carry the disposition into the filesystem's serialized create/open operation and return the actual action taken. Use that result for IOSB.Information and attribute application. Race two FILE_CREATE calls and require one success and one STATUS_OBJECT_NAME_COLLISION.
+  - Moved: storage TODO-04 section 19; the existing probe stays as it is until then.
+- [x] RestartScan must retain the first search expression
+  - P2, plan pass at `70184f215`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1700`
+  - Recommendation: Capture the expression once per file object, including an initial NULL. Coordinate first capture with cursor initialization. Test that restarting with a different expression returns the first match of the original expression.
+  - Fixed in the plan: the first call's expression, NULL included, is kept for the handle through restarts.
+- [x] The ring-3 checkpoint bypasses the ntdll import path named in the user impact
+  - P2, plan pass at `70184f215`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1706`
+  - Recommendation: Keep the direct-call ABI tests and verify the named services through a PE import fixture. If callable ntdll imports belong to the runtime roadmap, identify that dependency and limit section 35's completion claim to the syscall boundary.
+  - Fixed in part: the four missing names join the ntdll export table; callable stubs are `12-user-platform-sdk/TODO-04` section 1, and section 35 claims the syscall boundary only.
 
 ---
 
