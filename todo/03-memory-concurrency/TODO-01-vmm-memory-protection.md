@@ -135,6 +135,10 @@ Reserve virtual address space without backing frames; commit pages on-demand wit
 - [ ] **Per-process physical isolation:** `vmm_create_user_pml4()` must allocate unique physical pages per process instead of cloning the kernel's identity-mapped frames. Currently all processes share the same physical pages at the same virtual addresses -- process A can read/write process B's data. `MEM_COMMIT` must allocate fresh zero-filled frames from PMM and map them into the per-process PML4 only. Prerequisite for multi-process Win32 and `02-kernel-core/TODO-20-eif-full-implementation.md §9` EIF dispatch-table isolation (→ XREF D10/T7§4, D10/T7§7)
   - PE images too: they live in one global page-table tree, a new root copies its top-level slots, and `vmm_set_user_range` sets User on shared leaves, so a forked child that execs keeps reach to the parent image's backed (writable) pages; the grant revoke in `task_exec_commit_cr3_grants` is software only -> XREF: `10-platform-services/TODO-07` section 4
 - [ ] **Per-process PML4 spinlock:** when multi-threaded process creation or `VirtualAlloc` from user threads calls `vmm_set_user_page()` concurrently on the same PML4, add a per-process lock to serialize PD splitting and User bit propagation. Currently safe because PML4 manipulation is task-local and single-threaded (documented in vmm.c)
+- [ ] A first touch fills up to 16 neighbouring committed pages at once, and one page when memory is short
+- [ ] Idle processors keep a supply of cleared pages, so a first touch rarely waits for clearing; every processor takes from it without a shared lock
+- [ ] Better than Windows and Linux, measured (operator, 2026-12-11): touching 256 MiB of new memory takes less time than on Linux on the same host
+  - The Windows figure is recorded beside it when a Windows machine is available; physical memory stays within 10% of what was touched
 - [ ] Commit: `"mm: demand paging -- MEM_RESERVE / MEM_COMMIT / NtAllocateVirtualMemory"`
 
 ## 4. `NtQueryVirtualMemory`
