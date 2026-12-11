@@ -14,14 +14,13 @@
 
 #define NT_CALL_ARGS_MAX  17            /* most arguments any service takes */
 
-/* Copy arguments 5 to 17 into a fresh frame below everything in use, call,
+/* Copy the RCX arguments after the fourth into a fresh frame below everything in use, call,
  * and put the stack back. The frame is 0x28 + 13 * 8 bytes. */
 #define NT_CALL_WITH_FRAME(instruction)        \
     "movq %%rsp, %%r12\n\t"                    \
     "subq $0x130, %%rsp\n\t"                   \
     "andq $-16, %%rsp\n\t"                     \
     "leaq 0x28(%%rsp), %%rdi\n\t"              \
-    "movl $13, %%ecx\n\t"                      \
     "cld\n\t"                                  \
     "rep movsq\n\t"                            \
     instruction "\n\t"                         \
@@ -31,9 +30,10 @@
  * to change. */
 #define NT_CALL_DEFINE(name, instruction)                                          \
 static inline unsigned long long name(unsigned long long svc,                      \
-                                      const unsigned long long *args)              \
+                                      const unsigned long long *args,              \
+                                      unsigned long long argc)                     \
 {                                                                                  \
-    unsigned long long ret;                                                        \
+    unsigned long long ret, on_stack = argc > 4 ? argc - 4 : 0;                    \
     const unsigned long long *stack_args = args + 4;                               \
     register unsigned long long r10 __asm__("r10") = args[0];                      \
     register unsigned long long rdx __asm__("rdx") = args[1];                      \
@@ -41,9 +41,9 @@ static inline unsigned long long name(unsigned long long svc,                   
     register unsigned long long r9  __asm__("r9")  = args[3];                      \
     __asm__ volatile(NT_CALL_WITH_FRAME(instruction)                               \
                      : "=a"(ret), "+S"(stack_args), "+r"(r10), "+r"(rdx),          \
-                       "+r"(r8), "+r"(r9)                                          \
+                       "+r"(r8), "+r"(r9), "+c"(on_stack)                          \
                      : "a"(svc)                                                    \
-                     : "rcx", "rdi", "r11", "r12", "memory", "cc");                \
+                     : "rdi", "r11", "r12", "memory", "cc");                \
     return ret;                                                                    \
 }
 
@@ -89,7 +89,7 @@ NT_CALL_RSP_DEFINE(nt_call_int2e_rsp, "int $0x2E")
                            == ARGC_##svc * sizeof(unsigned long long),             \
                        #svc " does not take that many arguments");                 \
         nt_call_syscall(svc, (const unsigned long long[NT_CALL_ARGS_MAX]){         \
-                                 __VA_ARGS__ });                                   \
+                                 __VA_ARGS__ }, ARGC_##svc);                     \
     })
 
 #define nt_int2e(svc, ...) \
@@ -98,5 +98,5 @@ NT_CALL_RSP_DEFINE(nt_call_int2e_rsp, "int $0x2E")
                            == ARGC_##svc * sizeof(unsigned long long),             \
                        #svc " does not take that many arguments");                 \
         nt_call_int2e(svc, (const unsigned long long[NT_CALL_ARGS_MAX]){           \
-                               __VA_ARGS__ });                                     \
+                               __VA_ARGS__ }, ARGC_##svc);                       \
     })

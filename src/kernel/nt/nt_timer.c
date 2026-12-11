@@ -33,6 +33,7 @@
 /* --- Armed-timer list ---------------------------------------------------- */
 
 static TIMER_OBJECT *s_armed_head = (TIMER_OBJECT *)0;
+static TIMER_OBJECT *s_due_head = (TIMER_OBJECT *)0;   /* due, not yet signalled */
 static DEFINE_SPINLOCK(s_armed_lock);
 
 /* Caller must hold s_armed_lock. */
@@ -48,17 +49,21 @@ static void armed_list_insert_locked(TIMER_OBJECT *to)
 /* Caller must hold s_armed_lock. Returns 1 if removed, 0 if not present. */
 static int armed_list_remove_locked(TIMER_OBJECT *to)
 {
+    TIMER_OBJECT **heads[2] = { &s_armed_head, &s_due_head };
     TIMER_OBJECT **pp;
+    int i;
 
     if (!to->on_queue)
         return 0;
 
-    for (pp = &s_armed_head; *pp; pp = &(*pp)->next_armed) {
-        if (*pp == to) {
-            *pp = to->next_armed;
-            to->next_armed = (TIMER_OBJECT *)0;
-            to->on_queue = 0;
-            return 1;
+    for (i = 0; i < 2; i++) {
+        for (pp = heads[i]; *pp; pp = &(*pp)->next_armed) {
+            if (*pp == to) {
+                *pp = to->next_armed;
+                to->next_armed = (TIMER_OBJECT *)0;
+                to->on_queue = 0;
+                return 1;
+            }
         }
     }
     /* Inconsistent bookkeeping: on_queue was set but we are not in list. */
@@ -69,8 +74,9 @@ static int armed_list_remove_locked(TIMER_OBJECT *to)
 
 /* --- nt_timer_tick (ISR context) ----------------------------------------
  *
- * Signals every timer that is due, under s_armed_lock: a timer set again or
- * cancelled meanwhile is either signalled before that or not at all.
+ * Moves every timer that is due to the due list, then signals them one at a
+ * time under s_armed_lock: a timer set again or cancelled meanwhile is either
+ * signalled before that or not at all, and nobody waits for a whole burst.
  * ------------------------------------------------------------------------- */
 
 void nt_timer_tick(void)
@@ -78,7 +84,7 @@ void nt_timer_tick(void)
     uint64_t now;
     uint64_t irqf;
     TIMER_OBJECT *to;
-    TIMER_OBJECT **pp;
+    TIMER_OBJECT **pp, **tail;
 
     now = uptime_ns();
     if (now == 0)
@@ -86,26 +92,40 @@ void nt_timer_tick(void)
 
     spin_lock_irqsave(&s_armed_lock, &irqf);
 
+    for (tail = &s_due_head; *tail; tail = &(*tail)->next_armed)
+        ;
     pp = &s_armed_head;
     while ((to = *pp)) {
         if (!to->active || to->due_ns > now) {
             pp = &to->next_armed;
             continue;
         }
-        if (to->period_ms > 0) {
-            uint64_t period_ns = to->period_ms * 1000000ULL;
+        *pp = to->next_armed;
+        to->next_armed = (TIMER_OBJECT *)0;
+        *tail = to;
+        tail = &to->next_armed;
+    }
 
-            to->due_ns += period_ns;
-            if (to->due_ns <= now)
-                to->due_ns = now + period_ns;
-            pp = &to->next_armed;
-        } else {
-            *pp = to->next_armed;
-            to->next_armed = (TIMER_OBJECT *)0;
-            to->on_queue = 0;
-            to->active = 0;
+    while ((to = s_due_head)) {
+        s_due_head = to->next_armed;
+        to->next_armed = (TIMER_OBJECT *)0;
+        to->on_queue = 0;
+        if (to->active && to->due_ns <= now) {
+            if (to->period_ms > 0) {
+                uint64_t period_ns = to->period_ms * 1000000ULL;
+
+                to->due_ns += period_ns;
+                if (to->due_ns <= now)
+                    to->due_ns = now + period_ns;
+            } else {
+                to->active = 0;
+            }
+            event_set(&to->event);
         }
-        event_set(&to->event);
+        if (to->active)
+            armed_list_insert_locked(to);
+        spin_unlock_irqrestore(&s_armed_lock, irqf);
+        spin_lock_irqsave(&s_armed_lock, &irqf);
     }
 
     spin_unlock_irqrestore(&s_armed_lock, irqf);
@@ -546,6 +566,7 @@ static NTSTATUS NtSetTimerEx_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 void nt_timer_register_ssdt(void)
 {
     s_armed_head = (TIMER_OBJECT *)0;
+    s_due_head = (TIMER_OBJECT *)0;
 
     ssdt_register(SSDT_ENTRY(SSDT_NtCreateTimer, NtCreateTimer_handler));
     ssdt_register(SSDT_ENTRY(SSDT_NtOpenTimer, NtOpenTimer_handler));

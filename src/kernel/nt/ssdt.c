@@ -565,8 +565,13 @@ ssdt_dispatch_args(uint32_t service_number, uint64_t *args, uint32_t given,
 
     /* Audited path handles its own pledge-provenance consumption + termination
      * inside ssdt_dispatch_audited (before POST hooks / after nt_audit_end). */
-    if (nt_audit_hook_count() != 0)
+    if (nt_audit_hook_count() != 0) {
+        uint32_t i;
+
+        for (i = argc > given ? argc : given; i < 6; i++)
+            args[i] = 0;
         return ssdt_dispatch_audited(handler, argc, service_number, args);
+    }
 
     /* Fast path (no audit hook): the handler returns directly here. Fine
      * handler-side pledge checks set THIS thread's pledge_pending and return
@@ -608,8 +613,12 @@ NTSTATUS ssdt_dispatch_user(uint32_t service_number,
                             uint64_t a1, uint64_t a2, uint64_t a3,
                             uint64_t a4, uint64_t user_rsp)
 {
-    uint64_t args[SSDT_ARGC_MAX] = { a1, a2, a3, a4 };
+    uint64_t args[SSDT_ARGC_MAX];   /* the rest is written by the copy, as far as it is read */
 
+    args[0] = a1;
+    args[1] = a2;
+    args[2] = a3;
+    args[3] = a4;
     return ssdt_dispatch_args(service_number, args, SSDT_ARGC_REGS, 1, user_rsp);
 }
 

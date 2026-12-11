@@ -18,6 +18,7 @@
 #include "kernel/sched/task.h"
 #include "kernel/mm/heap.h"
 #include "kernel/klog.h"
+#include "kernel/timer.h"
 #include "kernel/nt/nt_file.h"         /* io_completion_post, validate */
 #include "kernel/security/token.h"     /* Section 7: token capture/duplication */
 #include "kernel/security/sid.h"       /* Section 7: RequiredServerSid / OwnerSid */
@@ -854,6 +855,20 @@ NTSTATUS AlpcConnectPort(HANDLE_TABLE *ht, const char *port_name,
     return st;
 }
 
+/* A wait that is taken up again keeps the end it was given, so a receiver that
+ * loses each message to another still comes back in time. */
+static uint64_t alpc_deadline(uint32_t timeout_ms)
+{
+    return uptime_ns() + (uint64_t)timeout_ms * 1000000ULL;
+}
+
+static int alpc_wait_until(event_t *ev, uint64_t deadline)
+{
+    uint64_t now = uptime_ns(), left = now < deadline ? deadline - now : 0;
+
+    return event_wait_timeout(ev, (uint32_t)((left + 999999ULL) / 1000000ULL));
+}
+
 /* ---- AlpcAcceptConnectPort -------------------------------------------- */
 
 NTSTATUS AlpcAcceptConnectPort(HANDLE_TABLE *ht,
@@ -867,7 +882,7 @@ NTSTATUS AlpcAcceptConnectPort(HANDLE_TABLE *ht,
     ALPC_PORT *server_comm = (ALPC_PORT *)0;
     ALPC_PORT *client_comm;
     HANDLE h = INVALID_HANDLE_VALUE;
-    uint64_t irqf;
+    uint64_t irqf, deadline;
     int waited_ok;
 
     if (out_server_comm_handle)
@@ -886,6 +901,7 @@ NTSTATUS AlpcAcceptConnectPort(HANDLE_TABLE *ht,
     if (server_conn->PortType != AlpcServerConnectionPort)
         return STATUS_INVALID_PORT_HANDLE;
     ObReferenceObject(server_conn);                   /* pin across wait + accept */
+    deadline = alpc_deadline(timeout_ms);
 
     /* Dequeue a request (or wait). */
     for (;;) {
@@ -899,8 +915,7 @@ NTSTATUS AlpcAcceptConnectPort(HANDLE_TABLE *ht,
             event_wait(&server_conn->WaitQueue);
             waited_ok = 1;
         } else {
-            waited_ok = event_wait_timeout(&server_conn->WaitQueue,
-                                           timeout_ms);
+            waited_ok = alpc_wait_until(&server_conn->WaitQueue, deadline);
         }
         if (!waited_ok) {
             ObDereferenceObject(server_conn);
@@ -1786,6 +1801,7 @@ static NTSTATUS alpc_receive_only(ALPC_PORT *port, PORT_MESSAGE *recv_msg,
     int waited_ok;
     PORT_MESSAGE hdr;
     NTSTATUS st;
+    uint64_t deadline = alpc_deadline(timeout_ms);
 
     if (!recv_msg || recv_buf_len < sizeof(PORT_MESSAGE))
         return STATUS_BUFFER_TOO_SMALL;
@@ -1811,7 +1827,7 @@ static NTSTATUS alpc_receive_only(ALPC_PORT *port, PORT_MESSAGE *recv_msg,
             break;
         if (timeout_ms == 0)
             return STATUS_TIMEOUT;
-        waited_ok = event_wait_timeout(&port->WaitQueue, timeout_ms);
+        waited_ok = alpc_wait_until(&port->WaitQueue, deadline);
         if (!waited_ok)
             return STATUS_TIMEOUT;
         /* Re-check disconnect + queue under lock on next iteration. */

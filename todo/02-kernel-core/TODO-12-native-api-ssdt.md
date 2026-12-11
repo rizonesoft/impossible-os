@@ -1670,6 +1670,8 @@ How a thread is made, suspended and ended, beyond its argument counts. Ending on
 - [ ] A thread suspended while it waits stays suspended when its wait ends, and the last resume runs it only once the wait is over
   - `NtSuspendThread` and a wait both use `THREAD_BLOCKED`, and `task_wake_thread` does not look at `suspend_count`
 - [ ] A boot does not run out of task slots: the test boot now and then logs `task_create: max tasks reached` at its end, so find which ended tasks keep their slot
+- [ ] Making a thread with a large stack does not hold up the suspend, resume or end of another thread of the process
+  - the stack is found, cleared and mapped under the process thread lock (performance pass at `6bae9cc0c`, P2)
 - [ ] Commit: `"sched: a suspended thread stays suspended"`
 
 **Test checkpoint:** a thread waits on an event and is suspended; the event is signalled and the thread does not run; it is resumed and runs. A second one is resumed first, and runs only once its event is signalled.

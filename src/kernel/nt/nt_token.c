@@ -27,7 +27,7 @@
 #include "kernel/security/privileges.h"  /* SePrivilegeCheckToken, PRIVILEGE_SET */
 #include "kernel/nt/zw.h"                 /* ssdt_previous_mode */
 #include "kernel/mm/heap.h"
-#include "kernel/sched/mutex.h"
+#include "kernel/sched/spinlock.h"
 #include "kernel/klog.h"
 
 extern void *memcpy(void *dst, const void *src, size_t n);
@@ -333,18 +333,17 @@ static NTSTATUS NtSetInformationToken_handler(uint64_t a1, uint64_t a2, uint64_t
 /* a6 = uint32_t* ReturnLength (out)                                       */
 /* ======================================================================== */
 
-/* One adjustment at a time: what PreviousState says is what the call changes. */
-static mutex_t s_adjust_lock = MUTEX_INIT("token_adjust");
+/* One adjustment at a time. PreviousState is copied out with the lock free, so
+ * a thread ended meanwhile holds nothing: the token's ModifiedId shows whether
+ * it is still what the call changes, and if not the call starts again. */
+static DEFINE_SPINLOCK(s_adjust_lock);
 
 /* The caller learns how long PreviousState is, and has room for it, before the
  * token changes. */
-static NTSTATUS adjust_room(const void *prev_state, uint32_t buf_len, uint32_t *ret_len, uint32_t needed)
+static NTSTATUS adjust_room(uint32_t buf_len, uint32_t *ret_len, uint32_t needed)
 {
-    NTSTATUS st;
+    NTSTATUS st = nt_put_u32(ret_len, needed);
 
-    if (!prev_state)
-        return STATUS_SUCCESS;
-    st = nt_put_u32(ret_len, needed);
     if (NT_SUCCESS(st) && buf_len < needed)
         st = STATUS_BUFFER_TOO_SMALL;
     return st;
@@ -363,6 +362,8 @@ static NTSTATUS NtAdjustPrivilegesToken_handler(uint64_t a1, uint64_t a2, uint64
     uint32_t count = 0, before;
     LUID_AND_ATTRIBUTES want[TOKEN_MAX_PRIVS], prev[TOKEN_MAX_PRIVS];
     NTSTATUS st = STATUS_SUCCESS, got;
+    LUID was;
+    uint64_t irqf;
 
     if (!disable_all) {
         if (!new_state)
@@ -383,17 +384,24 @@ static NTSTATUS NtAdjustPrivilegesToken_handler(uint64_t a1, uint64_t a2, uint64
         return st;
     }
 
-    mutex_lock(&s_adjust_lock);
-    before = SeTokenPrivilegesBefore(tok, disable_all, want, count, prev);
-    st = adjust_room(prev_state, buf_len, ret_len,
-                     (uint32_t)(__builtin_offsetof(TOKEN_PRIVILEGES, Privileges) + before * sizeof(prev[0])));
-    if (NT_SUCCESS(st) && prev_state)
-        st = nt_put(&prev_state->PrivilegeCount, &before, sizeof(before));
-    if (NT_SUCCESS(st) && prev_state)
-        st = nt_put(prev_state->Privileges, prev, (uint64_t)before * sizeof(prev[0]));
+    spin_lock_irqsave(&s_adjust_lock, &irqf);
+    while (prev_state) {
+        was = tok->ModifiedId;
+        before = SeTokenPrivilegesBefore(tok, disable_all, want, count, prev);
+        spin_unlock_irqrestore(&s_adjust_lock, irqf);
+        st = adjust_room(buf_len, ret_len,
+                         (uint32_t)(__builtin_offsetof(TOKEN_PRIVILEGES, Privileges) + before * sizeof(prev[0])));
+        if (NT_SUCCESS(st))
+            st = nt_put(&prev_state->PrivilegeCount, &before, sizeof(before));
+        if (NT_SUCCESS(st))
+            st = nt_put(prev_state->Privileges, prev, (uint64_t)before * sizeof(prev[0]));
+        spin_lock_irqsave(&s_adjust_lock, &irqf);
+        if (!NT_SUCCESS(st) || RtlEqualLuid(&was, &tok->ModifiedId))
+            break;
+    }
     if (NT_SUCCESS(st))
         st = (NTSTATUS)NtAdjustPrivilegesToken(tok, disable_all, want, count);
-    mutex_unlock(&s_adjust_lock);
+    spin_unlock_irqrestore(&s_adjust_lock, irqf);
     ObDereferenceObject(tok);
     return st;
 }
@@ -486,6 +494,8 @@ static NTSTATUS NtAdjustGroupsToken_handler(uint64_t a1, uint64_t a2, uint64_t a
     ACCESS_TOKEN *tok;
     uint32_t count = 0, before, needed, i;
     NTSTATUS st = STATUS_SUCCESS, got;
+    LUID was;
+    uint64_t irqf;
 
     got = resolve_token_handle(token_handle, TOKEN_ADJUST_GROUPS | (prev_state ? TOKEN_QUERY : 0), &tok);
     if (!NT_SUCCESS(got))
@@ -496,19 +506,26 @@ static NTSTATUS NtAdjustGroupsToken_handler(uint64_t a1, uint64_t a2, uint64_t a
     else if (!reset_to_default)
         st = new_state ? group_request_read(r, new_state, &count) : STATUS_INVALID_PARAMETER;
     if (NT_SUCCESS(st)) {
-        mutex_lock(&s_adjust_lock);
-        st = (NTSTATUS)SeTokenGroupsCheck(tok, reset_to_default, r->want, count);
-        before = SeTokenGroupsBefore(tok, reset_to_default, r->want, count, r->prev);
-        needed = TOKEN_GROUPS_HEADER + before * (uint32_t)sizeof(r->prev[0]);
-        for (i = 0; i < before; i++)
-            needed += RtlLengthSid(r->prev[i].Sid);
-        if (NT_SUCCESS(st))
-            st = adjust_room(prev_state, buf_len, ret_len, needed);
-        if (NT_SUCCESS(st) && prev_state)
-            st = groups_put(prev_state, r->prev, before);
+        spin_lock_irqsave(&s_adjust_lock, &irqf);
+        while (prev_state) {
+            was = tok->ModifiedId;
+            st = (NTSTATUS)SeTokenGroupsCheck(tok, reset_to_default, r->want, count);
+            before = SeTokenGroupsBefore(tok, reset_to_default, r->want, count, r->prev);
+            spin_unlock_irqrestore(&s_adjust_lock, irqf);
+            needed = TOKEN_GROUPS_HEADER + before * (uint32_t)sizeof(r->prev[0]);
+            for (i = 0; i < before; i++)
+                needed += RtlLengthSid(r->prev[i].Sid);
+            if (NT_SUCCESS(st))
+                st = adjust_room(buf_len, ret_len, needed);
+            if (NT_SUCCESS(st))
+                st = groups_put(prev_state, r->prev, before);
+            spin_lock_irqsave(&s_adjust_lock, &irqf);
+            if (!NT_SUCCESS(st) || RtlEqualLuid(&was, &tok->ModifiedId))
+                break;
+        }
         if (NT_SUCCESS(st))
             st = (NTSTATUS)NtAdjustGroupsToken(tok, reset_to_default, r->want, count);
-        mutex_unlock(&s_adjust_lock);
+        spin_unlock_irqrestore(&s_adjust_lock, irqf);
     }
     if (r)
         kfree(r);
