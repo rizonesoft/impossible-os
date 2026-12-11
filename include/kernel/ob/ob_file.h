@@ -32,6 +32,10 @@ typedef struct file_object {
                                   * handle (vfs_node parent chains are unreliable on
                                   * IXFS/FAT32); NULL for pipes / on alloc failure.
                                   * Freed in file_on_delete. */
+    char            *search_expr; /* NtQueryDirectoryFile expression of the handle's
+                                   * first query (kmalloc'd, upper case, "*" for
+                                   * all); set once by compare-and-swap from NULL,
+                                   * freed in file_on_delete. */
 } FILE_OBJECT;
 
 /* --- API ----------------------------------------------------------------- */

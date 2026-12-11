@@ -15,6 +15,7 @@
 #include "kernel/nt/ntstatus.h"
 #include "kernel/nt/nt_types.h"
 #include "kernel/nt/nt_file.h"
+#include "kernel/nt/nt_sync.h"   /* NT_IO_COMPLETION: the Event of a native I/O call */
 #include "kernel/nt/service_numbers.h"
 #include "kernel/sched/syscall.h"
 #include "kernel/sched/task.h"
@@ -146,22 +147,15 @@ static uint32_t disposition_to_vfs(uint32_t disp, uint32_t access,
     return vfs;
 }
 
-/* ---- NtCreateFile -------------------------------------------------------
- * SSDT 0x0010 -- full NT file creation/open.
- * a1 = HANDLE* FileHandle (out), a2 = ACCESS_MASK DesiredAccess,
- * a3 = OBJECT_ATTRIBUTES*, a4 = IO_STATUS_BLOCK*,
- * a5 = CreateDisposition, a6 = ShareAccess | (CreateOptions << 16).
+/* ---- NtCreateFile / NtOpenFile ------------------------------------------
+ * The open both services make, once their native arguments are checked.
+ * ShareAccess and FileAttributes are checked by the services and acted on by
+ * the VFS once its create options (share reservation, file attributes) land.
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtCreateFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                     uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
+                               OBJECT_ATTRIBUTES *oa, IO_STATUS_BLOCK *iosb,
+                               uint32_t disposition, uint32_t options)
 {
-    HANDLE *out_handle = (HANDLE *)a1;
-    ACCESS_MASK access = (ACCESS_MASK)a2;
-    OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a3;
-    IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a4;
-    uint32_t disposition = (uint32_t)a5;
-    uint32_t share_access = (uint32_t)(a6 & 0xFFFF);
-    uint32_t options = (uint32_t)(a6 >> 16);
     const char *path;
     char raw_path[VFS_MAX_PATH];
     char resolved_path[VFS_MAX_PATH];
@@ -169,8 +163,6 @@ static NTSTATUS NtCreateFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     int existed;
     HANDLE h;
     NTSTATUS ep;
-
-    (void)share_access;  /* future: pass to vfs_open share mode bits */
 
     if (!out_handle)
         return STATUS_INVALID_PARAMETER;
@@ -274,31 +266,64 @@ static NTSTATUS NtCreateFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     return STATUS_SUCCESS;
 }
 
-/* ---- NtOpenFile ---------------------------------------------------------
- * SSDT 0x0011 -- subset of NtCreateFile with FILE_OPEN disposition.
- * a1 = HANDLE* FileHandle (out), a2 = ACCESS_MASK DesiredAccess,
- * a3 = OBJECT_ATTRIBUTES*, a4 = IO_STATUS_BLOCK*,
- * a5 = ShareAccess, a6 = OpenOptions.
- * ----------------------------------------------------------------------- */
+/* NtCreateFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock,
+ *              AllocationSize*, FileAttributes, ShareAccess, CreateDisposition,
+ *              CreateOptions, EaBuffer, EaLength): SSDT 0x0010.
+ * AllocationSize is a hint and is read but not applied; no file system here
+ * keeps extended attributes, so an EA buffer is refused as NTFS-less Windows
+ * volumes refuse it. */
+static NTSTATUS NtCreateFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                     uint64_t a4, uint64_t a5, uint64_t a6,
+                                     uint64_t a7, uint64_t a8, uint64_t a9,
+                                     uint64_t a10, uint64_t a11)
+{
+    uint32_t attributes = (uint32_t)a6;
+    uint32_t share = (uint32_t)a7;
+    uint32_t disposition = (uint32_t)a8;
+    uint32_t options = (uint32_t)a9;
+
+    if ((attributes & ~(uint32_t)FILE_ATTRIBUTE_VALID_FLAGS) ||
+        (share & ~(uint32_t)FILE_SHARE_VALID_FLAGS) ||
+        disposition > FILE_MAXIMUM_DISPOSITION ||
+        (options & ~(uint32_t)FILE_VALID_OPTION_FLAGS))
+        return STATUS_INVALID_PARAMETER;
+    if (a5) {
+        uint64_t hint;
+        NTSTATUS st = nt_get(&hint, (const void *)a5, sizeof(hint));
+        if (!NT_SUCCESS(st))
+            return st;
+        if ((int64_t)hint < 0)
+            return STATUS_INVALID_PARAMETER;
+    }
+    if (a10 && (uint32_t)a11)
+        return STATUS_EAS_NOT_SUPPORTED;
+    return nt_create_file((HANDLE *)a1, (ACCESS_MASK)a2, (OBJECT_ATTRIBUTES *)a3,
+                          (IO_STATUS_BLOCK *)a4, disposition, options);
+}
+
+/* NtOpenFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock,
+ *            ShareAccess, OpenOptions): SSDT 0x0011, NtCreateFile's FILE_OPEN. */
 static NTSTATUS NtOpenFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
                                    uint64_t a4, uint64_t a5, uint64_t a6)
 {
-    /* Pack share_access and options for NtCreateFile: a5=FILE_OPEN,
-     * a6 = share | (options << 16) */
     uint32_t share = (uint32_t)a5;
-    uint32_t opts = (uint32_t)a6;
-    return NtCreateFile_handler(a1, a2, a3, a4,
-                                FILE_OPEN,
-                                (uint64_t)share | ((uint64_t)opts << 16));
+    uint32_t options = (uint32_t)a6;
+
+    if ((share & ~(uint32_t)FILE_SHARE_VALID_FLAGS) ||
+        (options & ~(uint32_t)FILE_VALID_OPTION_FLAGS))
+        return STATUS_INVALID_PARAMETER;
+    return nt_create_file((HANDLE *)a1, (ACCESS_MASK)a2, (OBJECT_ATTRIBUTES *)a3,
+                          (IO_STATUS_BLOCK *)a4, FILE_OPEN, options);
 }
 
 /* ---- NtWriteFile --------------------------------------------------------
- * SSDT 0x0013 -- file/pipe/stdout write.
+ * The write of SSDT 0x0013 (file, pipe or stdout), once its Event is taken:
  * a1 = HANDLE, a2 = IO_STATUS_BLOCK*, a3 = buffer, a4 = length,
- * a5 = uint64_t* ByteOffset (NULL = use current offset).
+ * a5 = LARGE_INTEGER* ByteOffset (NULL or FILE_USE_FILE_POINTER_POSITION: the
+ * handle's position; FILE_WRITE_TO_END_OF_FILE: the end of the file).
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtWriteFile(uint64_t a1, uint64_t a2, uint64_t a3,
-                            uint64_t a4, uint64_t a5)
+static NTSTATUS nt_write_file(uint64_t a1, uint64_t a2, uint64_t a3,
+                              uint64_t a4, uint64_t a5)
 {
     HANDLE fd = (HANDLE)(int32_t)a1;
     IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
@@ -334,11 +359,18 @@ static NTSTATUS NtWriteFile(uint64_t a1, uint64_t a2, uint64_t a3,
              * succeeds, so a refused offset never sticks to the handle. */
             uint64_t pos = fo->offset;
             int may = ob_file_handle_may(entry, VFS_O_WRITE);
+            int to_end = 0;
 
             if (byte_offset) {
                 NTSTATUS st = nt_get(&pos, byte_offset, sizeof(pos));
                 if (!NT_SUCCESS(st))
                     return st;
+                if (pos == FILE_USE_FILE_POINTER_POSITION) {
+                    pos = fo->offset;
+                } else if (pos == FILE_WRITE_TO_END_OF_FILE) {
+                    pos = fo->offset;
+                    to_end = 1;
+                }
             }
 
             if (fo->pipe_id >= 0) {
@@ -365,6 +397,8 @@ static NTSTATUS NtWriteFile(uint64_t a1, uint64_t a2, uint64_t a3,
                  * access mask. Same check as ob_file_write. */
                 if (!may)
                     goto write_bad_handle;
+                if (to_end)
+                    pos = fo->vfs_node->size;
                 if (!vfs_offset_ok(pos)) {
                     if (iosb) {
                         iosb->Status = STATUS_INVALID_PARAMETER;
@@ -428,12 +462,13 @@ write_bad_handle:
 }
 
 /* ---- NtReadFile ---------------------------------------------------------
- * SSDT 0x0012 -- file/pipe/stdin read.
+ * The read of SSDT 0x0012 (file, pipe or stdin), once its Event is taken:
  * a1 = HANDLE, a2 = IO_STATUS_BLOCK*, a3 = buffer, a4 = length,
- * a5 = uint64_t* ByteOffset (NULL = use current offset).
+ * a5 = LARGE_INTEGER* ByteOffset (NULL or FILE_USE_FILE_POINTER_POSITION: the
+ * handle's position).
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtReadFile(uint64_t a1, uint64_t a2, uint64_t a3,
-                           uint64_t a4, uint64_t a5)
+static NTSTATUS nt_read_file(uint64_t a1, uint64_t a2, uint64_t a3,
+                             uint64_t a4, uint64_t a5)
 {
     HANDLE fd = (HANDLE)(int32_t)a1;
     IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
@@ -475,6 +510,8 @@ static NTSTATUS NtReadFile(uint64_t a1, uint64_t a2, uint64_t a3,
                 NTSTATUS st = nt_get(&pos, byte_offset, sizeof(pos));
                 if (!NT_SUCCESS(st))
                     return st;
+                if (pos == FILE_USE_FILE_POINTER_POSITION)
+                    pos = fo->offset;
             }
 
             if (fo->pipe_id >= 0) {
@@ -567,6 +604,46 @@ read_bad_handle:
     return STATUS_SUCCESS;
 }
 
+/* NtReadFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock,
+ *            Buffer, Length, ByteOffset*, Key): SSDT 0x0012.
+ * NtWriteFile takes the same nine: SSDT 0x0013. The call completes before it
+ * returns, so its Event is cleared before the transfer and set after it. Key
+ * names a byte-range lock the transfer may pass; the VFS does not refuse I/O
+ * on a locked range yet (lock ownership by open and key), so it has no effect. */
+static NTSTATUS NtReadFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                   uint64_t a4, uint64_t a5, uint64_t a6,
+                                   uint64_t a7, uint64_t a8, uint64_t a9)
+{
+    NT_IO_COMPLETION done;
+    NTSTATUS st;
+
+    (void)a4;
+    (void)a9;
+    st = nt_io_completion_begin(a2, a3, &done);
+    if (!NT_SUCCESS(st))
+        return st;
+    st = nt_read_file(a1, a5, a6, (uint32_t)a7, a8);
+    nt_io_completion_end(&done);
+    return st;
+}
+
+static NTSTATUS NtWriteFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                    uint64_t a4, uint64_t a5, uint64_t a6,
+                                    uint64_t a7, uint64_t a8, uint64_t a9)
+{
+    NT_IO_COMPLETION done;
+    NTSTATUS st;
+
+    (void)a4;
+    (void)a9;
+    st = nt_io_completion_begin(a2, a3, &done);
+    if (!NT_SUCCESS(st))
+        return st;
+    st = nt_write_file(a1, a5, a6, (uint32_t)a7, a8);
+    nt_io_completion_end(&done);
+    return st;
+}
+
 /* NtTerminateProcess moved to nt_process.c */
 
 /* ---- NtYieldExecution ---------------------------------------------------
@@ -615,17 +692,17 @@ static uint32_t dirq_make_short_name(const char *name, uint16_t *out)
     return len * 2;  /* byte count */
 }
 
-static NTSTATUS NtQueryDirectoryFile(uint64_t a1, uint64_t a2, uint64_t a3,
-                                     uint64_t a4, uint64_t a5, uint64_t a6)
+/* The listing of SSDT 0x0017 once its Event is taken. `user_name` is the
+ * caller's FileName (UNICODE_STRING*, 0 for none). */
+static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
+                                        uint8_t *buf, uint64_t buf_size,
+                                        uint32_t info_class, uint32_t return_single,
+                                        uint32_t restart_scan, uint64_t user_name)
 {
-    HANDLE fh = (HANDLE)(int32_t)a1;
-    IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
-    uint8_t *buf = (uint8_t *)a3;
-    uint64_t buf_size = a4;
-    uint32_t info_class = (uint32_t)a5;
-    uint32_t flags = (uint32_t)a6;
-    uint32_t return_single = flags & 1;
-    uint32_t restart_scan = (flags >> 1) & 1;
+    const char *expr;
+    char shim_expr[NT_DIR_EXPR_MAX + 1];
+    int first_query = 1;
+    uint32_t end_index = 0;
     struct vfs_node *dir_node;
     FILE_OBJECT *fo;
     uint64_t offset = 0;
@@ -719,6 +796,24 @@ static NTSTATUS NtQueryDirectoryFile(uint64_t a1, uint64_t a2, uint64_t a3,
         }
     }
 
+    /* The FileName of the handle's first query filters every later one,
+     * restarts included; a later FileName is not read. With no handle there is
+     * nothing to keep it on, so each call's own applies. */
+    {
+        NTSTATUS es;
+        if (fo) {
+            es = nt_dir_search_expr(fo, user_name, &expr, &first_query);
+        } else {
+            es = nt_dir_expr_from_user(user_name, shim_expr);
+            expr = shim_expr;
+            first_query = 0;   /* the legacy no-handle form keeps NO_MORE_FILES */
+        }
+        if (!NT_SUCCESS(es)) {
+            if (iosb) { iosb->Status = es; iosb->Information = 0; }
+            return es;
+        }
+    }
+
     /* Handle RestartScan */
     if (restart_scan && fo)
         fo->dir_enum_index = 0;
@@ -730,9 +825,13 @@ static NTSTATUS NtQueryDirectoryFile(uint64_t a1, uint64_t a2, uint64_t a3,
         /* Legacy info class 0: filename-only ASCII (original S6 behavior) */
         if (info_class == 0) {
             struct vfs_dirent *de = vfs_readdir(dir_node, start_index);
+            while (de && !nt_name_in_expression(expr, de->name))
+                de = vfs_readdir(dir_node, ++start_index);
             if (!de) {
-                if (iosb) { iosb->Status = STATUS_NO_MORE_FILES; iosb->Information = 0; }
-                return STATUS_NO_MORE_FILES;
+                NTSTATUS none = first_query ? STATUS_NO_SUCH_FILE : STATUS_NO_MORE_FILES;
+                if (fo) fo->dir_enum_index = start_index;
+                if (iosb) { iosb->Status = none; iosb->Information = 0; }
+                return none;
             }
             {
                 uint64_t i;
@@ -755,6 +854,10 @@ static NTSTATUS NtQueryDirectoryFile(uint64_t a1, uint64_t a2, uint64_t a3,
 
             if (!de)
                 break;
+            if (!nt_name_in_expression(expr, de->name)) {
+                start_index++;
+                continue;
+            }
 
             /* Get per-entry metadata via finddir + stat */
             st.size = 0; st.type = de->type; st.ctime = 0; st.mtime = 0; st.atime = 0; st.blocks = 0;
@@ -885,20 +988,27 @@ static NTSTATUS NtQueryDirectoryFile(uint64_t a1, uint64_t a2, uint64_t a3,
         /* Update cursor */
         if (fo)
             fo->dir_enum_index = start_index;
+        end_index = start_index;
     }
 
     if (entries_written == 0) {
-        /* Distinguish: buffer too small vs. directory exhausted.
-         * Check if there's a next entry at the current cursor. */
-        uint32_t check_idx = fo ? fo->dir_enum_index : 0;
-        struct vfs_dirent *check = vfs_readdir(dir_node, check_idx);
+        /* Distinguish: buffer too small vs. directory exhausted. The loop
+         * stops on the first matching entry that does not fit, or past the
+         * last entry, so an entry at its stopping index is one that did not
+         * fit. */
+        struct vfs_dirent *check = vfs_readdir(dir_node, end_index);
         if (check) {
             /* Entry exists but didn't fit -> buffer too small */
             if (iosb) { iosb->Status = STATUS_BUFFER_OVERFLOW; iosb->Information = 0; }
             return STATUS_BUFFER_OVERFLOW;
         }
-        if (iosb) { iosb->Status = STATUS_NO_MORE_FILES; iosb->Information = 0; }
-        return STATUS_NO_MORE_FILES;
+        /* A handle's first query that finds nothing says there is no such
+         * file; once something has been listed, the end is no more files. */
+        {
+            NTSTATUS none = first_query ? STATUS_NO_SUCH_FILE : STATUS_NO_MORE_FILES;
+            if (iosb) { iosb->Status = none; iosb->Information = 0; }
+            return none;
+        }
     }
 
     if (iosb) {
@@ -906,6 +1016,28 @@ static NTSTATUS NtQueryDirectoryFile(uint64_t a1, uint64_t a2, uint64_t a3,
         iosb->Information = last_entry_end;  /* actual bytes; last entry has no trailing pad */
     }
     return STATUS_SUCCESS;
+}
+
+/* NtQueryDirectoryFile(FileHandle, Event, ApcRoutine, ApcContext,
+ *     IoStatusBlock, FileInformation, Length, FileInformationClass,
+ *     ReturnSingleEntry, FileName*, RestartScan): SSDT 0x0017. */
+static NTSTATUS NtQueryDirectoryFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                             uint64_t a4, uint64_t a5, uint64_t a6,
+                                             uint64_t a7, uint64_t a8, uint64_t a9,
+                                             uint64_t a10, uint64_t a11)
+{
+    NT_IO_COMPLETION done;
+    NTSTATUS st;
+
+    (void)a4;
+    st = nt_io_completion_begin(a2, a3, &done);
+    if (!NT_SUCCESS(st))
+        return st;
+    st = nt_query_directory_file((HANDLE)(int32_t)a1, (IO_STATUS_BLOCK *)a5,
+                                 (uint8_t *)a6, (uint32_t)a7, (uint32_t)a8,
+                                 (uint8_t)a9 != 0, (uint8_t)a11 != 0, a10);
+    nt_io_completion_end(&done);
+    return st;
 }
 
 /* ---- SystemInformationClass constants ----------------------------------- */
@@ -1707,9 +1839,9 @@ void nt_syscall_register_ssdt(void)
     /* File I/O */
     ssdt_register(SSDT_ENTRY(SSDT_NtCreateFile, NtCreateFile_handler));
     ssdt_register(SSDT_ENTRY(SSDT_NtOpenFile, NtOpenFile_handler));
-    ssdt_register(SSDT_ENTRY(SSDT_NtReadFile, NtReadFile));
-    ssdt_register(SSDT_ENTRY(SSDT_NtWriteFile, NtWriteFile));
-    ssdt_register(SSDT_ENTRY(SSDT_NtQueryDirectoryFile, NtQueryDirectoryFile));
+    ssdt_register(SSDT_ENTRY(SSDT_NtReadFile, NtReadFile_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtWriteFile, NtWriteFile_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryDirectoryFile, NtQueryDirectoryFile_handler));
     ssdt_register(SSDT_ENTRY(SSDT_NtCreateNamedPipeFile, NtCreateNamedPipeFile));
 
     /* Core object operations (NtWaitForSingleObject moved to nt_sync.c) */

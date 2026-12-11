@@ -52,6 +52,10 @@ static void file_on_delete(void *body)
         kfree(fo->path);
         fo->path = NULL;
     }
+    if (fo->search_expr) {
+        kfree(fo->search_expr);
+        fo->search_expr = NULL;
+    }
 }
 
 /* --- Type registration --------------------------------------------------- */
@@ -118,6 +122,7 @@ HANDLE ob_create_file_handle(const char *path, uint32_t access)
     fo->pipe_id  = -1;
     fo->pipe_end = 0;
     fo->path_stale = 0;
+    fo->search_expr = NULL;
     /* Retain the canonical open path (exact-length allocation, not an inline
      * VFS_MAX_PATH array -- that would charge every file object + pipe endpoint
      * 512 bytes on the shared kernel heap) for later unveil re-checks. NULL on
@@ -292,6 +297,7 @@ int ob_create_pipe_handles(HANDLE_TABLE *ht, HANDLE handles[2])
     fo_read->pipe_end = PIPE_READ;
     fo_read->path     = NULL;   /* pipes carry no path (ob_alloc does not zero) */
     fo_read->path_stale = 0;
+    fo_read->search_expr = NULL;
 
     /* Create write-end file object */
     fo_write = (FILE_OBJECT *)ob_alloc_object(ObpFileType);
@@ -307,6 +313,7 @@ int ob_create_pipe_handles(HANDLE_TABLE *ht, HANDLE handles[2])
     fo_write->pipe_end = PIPE_WRITE;
     fo_write->path     = NULL;   /* pipes carry no path (ob_alloc does not zero) */
     fo_write->path_stale = 0;
+    fo_write->search_expr = NULL;
 
     /* Allocate handles */
     handles[0] = ObpAllocateHandle(ht, fo_read, 0, 0);

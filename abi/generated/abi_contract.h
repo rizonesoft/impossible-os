@@ -58,7 +58,7 @@
  * disagreement. A kernel-side renumber that slipped through review
  * but skipped this generator surfaces at process start, not at the
  * first syscall with corrupted semantics. */
-#define IMPOSSIBLE_OS_ABI_HASH   0x5AA4790C03E61CE3ULL
+#define IMPOSSIBLE_OS_ABI_HASH   0x5B9A30F72E780951ULL
 
 /* ---- Native service argument counts (ARGC_SSDT_*), read from the handlers ---------- */
 #define ARGC_SSDT_NtAddAtom                          3
@@ -82,7 +82,7 @@
 #define ARGC_SSDT_NtClose                            1
 #define ARGC_SSDT_NtCreateDirectoryObject            3
 #define ARGC_SSDT_NtCreateEvent                      5
-#define ARGC_SSDT_NtCreateFile                       6
+#define ARGC_SSDT_NtCreateFile                       11
 #define ARGC_SSDT_NtCreateIoCompletion               4
 #define ARGC_SSDT_NtCreateJobObject                  3
 #define ARGC_SSDT_NtCreateJobSet                     3
@@ -120,7 +120,7 @@
 #define ARGC_SSDT_NtIsUILanguageComitted             2
 #define ARGC_SSDT_NtLoadKey                          2
 #define ARGC_SSDT_NtLoadKeyEx                        8
-#define ARGC_SSDT_NtLockFile                         5
+#define ARGC_SSDT_NtLockFile                         10
 #define ARGC_SSDT_NtLockVirtualMemory                4
 #define ARGC_SSDT_NtMapViewOfSection                 5
 #define ARGC_SSDT_NtOpenDirectoryObject              3
@@ -148,8 +148,8 @@
 #define ARGC_SSDT_NtQueryCurrentDirectory            2
 #define ARGC_SSDT_NtQueryDefaultLocale               2
 #define ARGC_SSDT_NtQueryDefaultUILanguage           1
-#define ARGC_SSDT_NtQueryDirectoryFile               6
-#define ARGC_SSDT_NtQueryDirectoryObject             6
+#define ARGC_SSDT_NtQueryDirectoryFile               11
+#define ARGC_SSDT_NtQueryDirectoryObject             7
 #define ARGC_SSDT_NtQueryEnvironmentVariable         3
 #define ARGC_SSDT_NtQueryEvent                       4
 #define ARGC_SSDT_NtQueryInformationAtom             5
@@ -177,7 +177,7 @@
 #define ARGC_SSDT_NtQueryVirtualMemory               6
 #define ARGC_SSDT_NtQueryVolumeInformationFile       5
 #define ARGC_SSDT_NtRaiseHardError                   6
-#define ARGC_SSDT_NtReadFile                         5
+#define ARGC_SSDT_NtReadFile                         9
 #define ARGC_SSDT_NtReadVirtualMemory                5
 #define ARGC_SSDT_NtReleaseMutant                    2
 #define ARGC_SSDT_NtReleaseSemaphore                 3
@@ -219,14 +219,14 @@
 #define ARGC_SSDT_NtTraceEvent                       4
 #define ARGC_SSDT_NtUnloadKey                        1
 #define ARGC_SSDT_NtUnloadKeyEx                      2
-#define ARGC_SSDT_NtUnlockFile                       4
+#define ARGC_SSDT_NtUnlockFile                       5
 #define ARGC_SSDT_NtUnlockVirtualMemory              4
 #define ARGC_SSDT_NtUnmapViewOfSection               2
 #define ARGC_SSDT_NtUnveil                           2
 #define ARGC_SSDT_NtUpdateTrace                      3
 #define ARGC_SSDT_NtWaitForMultipleObjects           5
 #define ARGC_SSDT_NtWaitForSingleObject              3
-#define ARGC_SSDT_NtWriteFile                        5
+#define ARGC_SSDT_NtWriteFile                        9
 #define ARGC_SSDT_NtWriteVirtualMemory               5
 #define ARGC_SSDT_NtYieldExecution                   0
 /* Every service the kernel registers, and its count: 0 for an unbuilt one. */
@@ -266,7 +266,7 @@
     X(SSDT_NtConnectPort, 0) \
     X(SSDT_NtCreateDirectoryObject, 3) \
     X(SSDT_NtCreateEvent, 5) \
-    X(SSDT_NtCreateFile, 6) \
+    X(SSDT_NtCreateFile, 11) \
     X(SSDT_NtCreateIoCompletion, 4) \
     X(SSDT_NtCreateJobObject, 3) \
     X(SSDT_NtCreateJobSet, 3) \
@@ -316,7 +316,7 @@
     X(SSDT_NtListenPort, 0) \
     X(SSDT_NtLoadKey, 2) \
     X(SSDT_NtLoadKeyEx, 8) \
-    X(SSDT_NtLockFile, 5) \
+    X(SSDT_NtLockFile, 10) \
     X(SSDT_NtLockVirtualMemory, 4) \
     X(SSDT_NtMapUserPhysicalPages, 0) \
     X(SSDT_NtMapViewOfSection, 5) \
@@ -348,8 +348,8 @@
     X(SSDT_NtQueryCurrentDirectory, 2) \
     X(SSDT_NtQueryDefaultLocale, 2) \
     X(SSDT_NtQueryDefaultUILanguage, 1) \
-    X(SSDT_NtQueryDirectoryFile, 6) \
-    X(SSDT_NtQueryDirectoryObject, 6) \
+    X(SSDT_NtQueryDirectoryFile, 11) \
+    X(SSDT_NtQueryDirectoryObject, 7) \
     X(SSDT_NtQueryEnvironmentVariable, 3) \
     X(SSDT_NtQueryEvent, 4) \
     X(SSDT_NtQueryInformationAtom, 5) \
@@ -378,7 +378,7 @@
     X(SSDT_NtQueryVolumeInformationFile, 5) \
     X(SSDT_NtQueueApcThread, 0) \
     X(SSDT_NtRaiseHardError, 6) \
-    X(SSDT_NtReadFile, 5) \
+    X(SSDT_NtReadFile, 9) \
     X(SSDT_NtReadFileScatter, 0) \
     X(SSDT_NtReadRequestData, 0) \
     X(SSDT_NtReadVirtualMemory, 5) \
@@ -430,7 +430,7 @@
     X(SSDT_NtTraceEvent, 4) \
     X(SSDT_NtUnloadKey, 1) \
     X(SSDT_NtUnloadKeyEx, 2) \
-    X(SSDT_NtUnlockFile, 4) \
+    X(SSDT_NtUnlockFile, 5) \
     X(SSDT_NtUnlockVirtualMemory, 4) \
     X(SSDT_NtUnmapViewOfSection, 2) \
     X(SSDT_NtUnveil, 2) \
@@ -438,7 +438,7 @@
     X(SSDT_NtWaitForKeyedEvent, 0) \
     X(SSDT_NtWaitForMultipleObjects, 5) \
     X(SSDT_NtWaitForSingleObject, 3) \
-    X(SSDT_NtWriteFile, 5) \
+    X(SSDT_NtWriteFile, 9) \
     X(SSDT_NtWriteFileGather, 0) \
     X(SSDT_NtWriteRequestData, 0) \
     X(SSDT_NtWriteVirtualMemory, 5) \
@@ -585,6 +585,11 @@
 
 /* ---- SSDT service numbers (SSDT_*) -- fastpath probe --------------------------------------------------------- */
 #define SSDT_NtClose                     0x0000
+#define SSDT_NtCreateFile                0x0010
+#define SSDT_NtReadFile                  0x0012
+#define SSDT_NtWriteFile                 0x0013
+#define SSDT_NtLockFile                  0x001D
+#define SSDT_NtUnlockFile                0x001E
 #define SSDT_NtTerminateProcess          0x0033
 #define SSDT_NtQueryInformationProcess   0x0034
 #define SSDT_NtYieldExecution            0x0044
@@ -597,6 +602,7 @@
 #define SSDT_NtQueryTimer                0x0082
 #define SSDT_NtRemoveIoCompletion        0x008A
 #define SSDT_NtQuerySystemInformation    0x00D0
+#define SSDT_NtQueryDirectoryObject      0x0122
 #define SSDT_NtQueryEnvironmentVariable  0x03DD
 #define SSDT_NtSetEnvironmentVariable    0x03DE
 
@@ -607,6 +613,8 @@
 #define STATUS_INVALID_HANDLE            0xC0000008
 #define STATUS_INVALID_PARAMETER         0xC000000D
 #define STATUS_ACCESS_DENIED             0xC0000022
+#define STATUS_NOT_SUPPORTED             0xC00000BB
+#define STATUS_EAS_NOT_SUPPORTED         0xC000004F
 
 /* ---- Kernel exit statuses (TASK_EXIT_*) -- resolved, signed --------------------------------------------------------- */
 #define TASK_EXIT_EXEC_IMAGE_DESTROYED   (-1001)

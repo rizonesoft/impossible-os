@@ -15,6 +15,24 @@
  * Call once during Phase 3, after ssdt_init(). */
 void nt_sync_register_ssdt(void);
 
+/* ---- Completion of a native I/O call ----------------------------------
+ * The Event and ApcRoutine arguments NtReadFile and its kin take. Every such
+ * call completes before it returns, so the event is cleared before the work
+ * and set after it, whatever the status. A completion APC cannot be delivered
+ * to ring 3 yet, so asking for one is refused with STATUS_NOT_SUPPORTED
+ * (-> XREF: 05-storage-filesystems/TODO-05-win32-file-io-api.md section 9). */
+typedef struct {
+    void *event;              /* referenced EVENT_OBJECT body, or NULL */
+} NT_IO_COMPLETION;
+
+/* Check both arguments before any work: no APC routine, and an Event that is
+ * zero or a live event handle. On success the event is referenced and cleared. */
+NTSTATUS nt_io_completion_begin(uint64_t event_handle, uint64_t apc_routine,
+                                NT_IO_COMPLETION *c);
+
+/* Set the event (if any) and drop the reference begin took. */
+void nt_io_completion_end(NT_IO_COMPLETION *c);
+
 /* ---- Wait constants ----------------------------------------------------- */
 
 #define MAXIMUM_WAIT_OBJECTS  64

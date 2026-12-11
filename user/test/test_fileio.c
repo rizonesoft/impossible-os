@@ -30,6 +30,8 @@
  * ============================================================================ */
 
 #include "test.h"
+#include "ntsys.h"
+#include "abi_numbers.h"   /* SSDT_ numbers and their argument counts */
 
 UTEST_DEFINE_STATE();
 
@@ -126,6 +128,58 @@ int main(void)
             }
             UTEST_ASSERT(match == 1,
                          "hello.txt content matches 'Hello from Impossible OS!'");
+        }
+
+        /* ---- 1b. The native NtReadFile: nine arguments from ring 3 -- *
+         * (FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock,
+         * Buffer, Length, ByteOffset*, Key). Bytes 6..9 of hello.txt are
+         * "from"; the status block sits between two guard words that the
+         * kernel must not touch. */
+        {
+            unsigned long long blk[4] = { 0x5A5A5A5A5A5A5A5AULL, 0xFFFFFFFFULL, 77ULL,
+                                          0xA5A5A5A5A5A5A5A5ULL };
+            unsigned long long off = 6, lock_len = 4;
+            char nb[8] = { 0 };
+            long long st = (long long)nt_syscall(SSDT_NtReadFile, NT_ARG(fh), 0ULL, 0ULL, 0ULL,
+                                                 NT_ARG(&blk[1]), NT_ARG(nb), 4ULL, NT_ARG(&off),
+                                                 0xFFFFFFFFULL);
+            UTEST_ASSERT(st == 0, "NtReadFile with nine arguments succeeds from ring 3");
+            UTEST_ASSERT((blk[1] & 0xFFFFFFFFULL) == 0 && blk[2] == 4,
+                         "its status block says success and four bytes");
+            UTEST_ASSERT(nb[0] == 'f' && nb[3] == 'm' && nb[4] == 0, "and the bytes are \"from\"");
+            UTEST_ASSERT(blk[0] == 0x5A5A5A5A5A5A5A5AULL && blk[3] == 0xA5A5A5A5A5A5A5A5ULL,
+                         "the words around the status block are untouched");
+
+            st = (long long)nt_syscall(SSDT_NtLockFile, NT_ARG(fh), 0ULL, 0ULL, 0ULL, NT_ARG(&blk[1]),
+                                       NT_ARG(&off), NT_ARG(&lock_len), 0ULL, 1ULL, 0ULL);
+            UTEST_ASSERT(st == 0, "NtLockFile with ten arguments takes a shared lock");
+            st = (long long)nt_syscall(SSDT_NtUnlockFile, NT_ARG(fh), NT_ARG(&blk[1]), NT_ARG(&off),
+                                       NT_ARG(&lock_len), 0ULL);
+            UTEST_ASSERT(st == 0, "NtUnlockFile with five arguments releases it");
+            st = (long long)nt_syscall(SSDT_NtReadFile, NT_ARG(fh), 0ULL, 0x1000ULL, 0ULL,
+                                       NT_ARG(&blk[1]), NT_ARG(nb), 4ULL, NT_ARG(&off), 0ULL);
+            UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == (unsigned long long)(unsigned int)STATUS_NOT_SUPPORTED,
+                         "a completion APC is refused with STATUS_NOT_SUPPORTED");
+        }
+
+        /* ---- 1c. NtWriteFile and NtCreateFile from ring 3 ------------ */
+        {
+            unsigned long long wblk[4] = { 0x5A5A5A5A5A5A5A5AULL, 0xFFFFFFFFULL, 0ULL,
+                                           0xA5A5A5A5A5A5A5A5ULL };
+            static const char line[] = "test_fileio: NtWriteFile nine arguments\n";
+            unsigned long long ea = 0, h = 0;
+            long long st = (long long)nt_syscall(SSDT_NtWriteFile, (unsigned long long)STDOUT_FD, 0ULL, 0ULL,
+                                                 0ULL, NT_ARG(&wblk[1]), NT_ARG(line), sizeof(line) - 1,
+                                                 0ULL, 0ULL);
+            UTEST_ASSERT(st == 0 && wblk[2] == sizeof(line) - 1,
+                         "NtWriteFile with nine arguments writes the line to stdout");
+            UTEST_ASSERT(wblk[0] == 0x5A5A5A5A5A5A5A5AULL && wblk[3] == 0xA5A5A5A5A5A5A5A5ULL,
+                         "and leaves the words around its status block alone");
+            st = (long long)nt_syscall(SSDT_NtCreateFile, NT_ARG(&h), 0x80000000ULL, 0ULL, NT_ARG(&wblk[1]),
+                                       0ULL, 0ULL, 0ULL, 1ULL, 0ULL, NT_ARG(&ea), 8ULL);
+            UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) ==
+                             (unsigned long long)(unsigned int)STATUS_EAS_NOT_SUPPORTED && h == 0,
+                         "NtCreateFile with eleven arguments refuses an EA buffer and makes no handle");
         }
 
         /* Close the handle. Return code 0 is the only accepted success
@@ -274,6 +328,38 @@ int main(void)
                  "sys_opendirobj(\"\\\\\") returns valid HANDLE");
 
     if (dh != INVALID_HANDLE_VALUE) {
+        /* ---- 5b. The native NtQueryDirectoryObject: seven arguments --- *
+         * (DirectoryHandle, Buffer, Length, ReturnSingleEntry, RestartScan,
+         * Context*, ReturnLength*). Two single-entry queries walk two
+         * different entries. */
+        struct u_obj_dir_info one[2];
+        unsigned int octx = 0, olen = 0;
+        char firstname[64];
+        unsigned int k;
+        long long qst;
+
+        for (k = 0; k < sizeof(one); k++)
+            ((char *)one)[k] = 0;
+        qst = (long long)nt_syscall(SSDT_NtQueryDirectoryObject, NT_ARG(dh), NT_ARG(one), sizeof(one), 1ULL,
+                                    1ULL, NT_ARG(&octx), NT_ARG(&olen));
+        UTEST_ASSERT(qst == 0 && olen == 1, "NtQueryDirectoryObject with seven arguments returns one row");
+        UTEST_ASSERT(one[1].name[0] == '\0', "a single-entry query leaves the next row alone");
+        for (k = 0; k < sizeof(firstname); k++)
+            firstname[k] = one[0].name[k];
+        qst = (long long)nt_syscall(SSDT_NtQueryDirectoryObject, NT_ARG(dh), NT_ARG(one), sizeof(one), 1ULL,
+                                    0ULL, NT_ARG(&octx), NT_ARG(&olen));
+        {
+            int same = 1;
+            for (k = 0; k < sizeof(firstname) && (firstname[k] || one[0].name[k]); k++) {
+                if (firstname[k] != one[0].name[k]) {
+                    same = 0;
+                    break;
+                }
+            }
+            UTEST_ASSERT(qst == 0 && firstname[0] != '\0' && !same,
+                         "and the next single-entry query returns a different entry");
+        }
+
         struct u_obj_dir_info dbuf[8];
         uint16_t ctx = 0;
         long dcount = sys_querydirobj(dh, dbuf, 8, &ctx);

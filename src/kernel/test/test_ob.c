@@ -2050,9 +2050,10 @@ static void test_ob_file_offset_past_vfs(void)
              * position: the next sequential read still starts at byte 0. */
             IO_STATUS_BLOCK iosb;
             uint64_t bad = 0x100000000ULL;
+            const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)fh, 0, 0, 0, (uint64_t)&iosb,
+                                                (uint64_t)"Z", 1u, (uint64_t)&bad, 0 };
 
-            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtWriteFile, (uint64_t)fh, (uint64_t)&iosb,
-                                                   (uint64_t)"Z", 1u, (uint64_t)&bad, 0),
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtWriteFile, w),
                            (uint64_t)STATUS_INVALID_PARAMETER, "NtWriteFile at 4 GiB is refused");
             TEST_ASSERT_EQ(fo->offset, 0ull, "and the handle position stays where it was");
         }
@@ -2105,8 +2106,13 @@ static void test_ob_file_offset_past_vfs(void)
 
             /* A lock that has no file says so in the block too. */
             iosb.Status = STATUS_SUCCESS;
-            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtLockFile, 0x7FFFFFF0u, 0, 0, 1, (uint64_t)&iosb, 0),
-                           (uint64_t)STATUS_INVALID_HANDLE, "no file to lock");
+            {
+                uint64_t off = 0, len = 1;
+                const uint64_t lw[SSDT_ARGC_MAX] = { 0x7FFFFFF0u, 0, 0, 0, (uint64_t)&iosb,
+                                                     (uint64_t)&off, (uint64_t)&len, 0, 1, 1 };
+                TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtLockFile, lw),
+                               (uint64_t)STATUS_INVALID_HANDLE, "no file to lock");
+            }
             TEST_ASSERT_EQ((uint64_t)iosb.Status, (uint64_t)STATUS_INVALID_HANDLE, "the block says so");
         }
         TEST_ASSERT_EQ(ob_file_read(&task_current()->handle_table, fh, rb, 4u), 4, "the file reads back");

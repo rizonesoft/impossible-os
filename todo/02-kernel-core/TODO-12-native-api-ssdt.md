@@ -97,7 +97,7 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  32   | Post-ship follow-up backfill (2026-07-31 cohort)                    | --                 |  [ ]   |
 | 💎  |  33   | Legacy `SYS_*` number allocation across roadmaps                    | §4                 |  [ ]   |
 | 💎  |  34   | Per-service SSDT argument counts                                    | §4                 |  [x]   |
-| 💎  |  35   | Review follow-up: Native signatures of the file services            | §34                |  [ ]   |
+| 💎  |  35   | Review follow-up: Native signatures of the file services            | §34                |  [x]   |
 | 💎  |  36   | Review follow-up: NT service options accepted and ignored           | §34                |  [ ]   |
 | 💎  |  37   | Review follow-up: Thread lifetime                                   | §34                |  [ ]   |
 | 💎  |  38   | Review follow-up: ALPC waits and timer expiry                       | §34                |  [ ]   |
@@ -1695,16 +1695,25 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
 
 Section 34 counts and delivers the arguments each handler takes. Some handlers take fewer than the native service: they were written when only registers arrived, and pack, drop or reorder the rest. This section builds the Windows behaviour for the file services and the directory-object query; thread and process creation are section 41, handle widths and the other services section 42. Not here: the section view calls (section 3), replacing a file by rename (section 6), the rights of a thread handle (-> XREF: `02-kernel-core/TODO-05-object-manager.md` section 9).
 
-- [ ] `NtReadFile` and `NtWriteFile` take the native nine arguments; a ring-3 read returns the bytes and the status block
-- [ ] `NtCreateFile` takes its eleven and refuses an EA buffer with `STATUS_EAS_NOT_SUPPORTED`; share access and attributes are acted on by storage TODO-04 section 19
-- [ ] `NtQueryDirectoryFile` takes its eleven; the `FileName` of its first call (NULL too) is kept for the handle, restarts included, and filters with `*`, `?` and the DOS wildcards
-- [ ] `NtLockFile` takes its ten and `NtUnlockFile` its five, with shared and exclusive locks; lock ownership by open and key is storage TODO-04 section 20
-- [ ] ntdll exports `NtOpenFile`, `NtQueryDirectoryFile`, `NtLockFile` and `NtUnlockFile`; callable ntdll stubs are `12-user-platform-sdk/TODO-04` section 1
-- [ ] Every one of these takes an `Event`: checked before the work, cleared, and set when the call completes; a completion APC is refused with `STATUS_NOT_SUPPORTED` until storage TODO-05 section 9 can deliver it
-- [ ] `NtQueryDirectoryObject` takes its seven; two single-entry queries return two different entries
-- [ ] Commit: `"kernel: nt -- the native signatures of the file services"`
+- [x] `NtReadFile` and `NtWriteFile` take the native nine (`nt_syscall.c`); `ByteOffset` -2 is the handle position, -1 on a write the end; ring 3 reads and writes
+- [x] `NtCreateFile` takes its eleven, `NtOpenFile` its six; masks are checked, an EA buffer is `STATUS_EAS_NOT_SUPPORTED`; share and attributes act in storage TODO-04 section 19
+- [x] `NtQueryDirectoryFile` takes its eleven; the first call's `FileName` (NULL too) is kept on the file object through restarts and filters with `*`, `?`, `<`, `>`, `"`
+- [x] `NtLockFile` takes its ten and `NtUnlockFile` its five, shared and exclusive, negative ranges refused; ownership by open and key is storage TODO-04 section 20
+- [x] ntdll exports `NtOpenFile`, `NtQueryDirectoryFile`, `NtLockFile` and `NtUnlockFile` (`pe.c`); callable ntdll stubs are `12-user-platform-sdk/TODO-04` section 1
+- [x] Each takes an `Event` (`nt_io_completion_begin`/`_end`, `nt_sync.c`): checked, cleared, set at completion; an APC is `STATUS_NOT_SUPPORTED` until storage TODO-05 section 9
+- [x] `NtQueryDirectoryObject` takes its seven; two single-entry queries return two different entries, from ring 3 too
+- [x] Commit: `"kernel: nt -- the native signatures of the file services"`
 
 **Test checkpoint:** each call is made from ring 3 with its native arguments; its result, its outputs and the words beside them are asserted.
+
+> **Test runner:** `bash scripts/test.sh SUITE=fs` runs the eight `NT file:` suites in `src/kernel/test/test_nt_file_native.c`; `test_fileio.exe` makes the ring-3 calls (Read, Write, Create, Lock, Unlock, the APC refusal, the directory-object query).
+
+> **Notes:**
+> - The file services take Windows' native arguments; the kernel `Zw` wrappers and every kernel caller pass them through `ssdt_dispatch_words`.
+> - `nt_io_completion_begin`/`_end` own the `Event` of a native I/O call; every call completes before it returns, so the event is set on return.
+> - The directory search expression lives on `FILE_OBJECT.search_expr`, set once by compare-and-swap and freed with the file object.
+> - Decisions and their reversal costs: `todo/answers.md` Q131.
+> - Not here: share and attribute effects (storage TODO-04 section 19), lock ownership by open and key (section 20), APC delivery (storage TODO-05 section 9).
 
 - [x] Passing native FileAttributes to IXFS set_attr overwrites inode permissions
   - P1, plan pass at `70184f215`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1699`

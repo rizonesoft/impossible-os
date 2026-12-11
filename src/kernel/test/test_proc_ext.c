@@ -261,8 +261,11 @@ static void test_ntcreatefile_zero_length_name(void)
     iosb._pad = 0;
     iosb.Information = 0;
 
-    s = ssdt_dispatch(SSDT_NtCreateFile, (uint64_t)&h, GENERIC_READ,
-                      (uint64_t)&oa, (uint64_t)&iosb, FILE_OPEN, 0);
+    {
+        const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)&h, GENERIC_READ, (uint64_t)&oa, (uint64_t)&iosb,
+                                            0, 0, 0, FILE_OPEN };
+        s = ssdt_dispatch_words(SSDT_NtCreateFile, w);
+    }
     TEST_ASSERT_EQ(s, STATUS_OBJECT_NAME_NOT_FOUND,
                    "zero-Length name -> NOT_FOUND (Buffer never scanned)");
 }

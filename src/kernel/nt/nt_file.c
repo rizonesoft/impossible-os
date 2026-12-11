@@ -17,6 +17,8 @@
 #include "kernel/nt/ntstatus.h"
 #include "kernel/nt/nt_types.h"
 #include "kernel/nt/nt_file.h"
+#include "kernel/nt/nt_sync.h"   /* NT_IO_COMPLETION: the Event of a native I/O call */
+#include "libc/string.h"           /* memcpy / memset */
 #include "kernel/nt/ssdt.h"
 #include "kernel/nt/service_numbers.h"
 #include "kernel/ob/ob.h"
@@ -115,6 +117,163 @@ static NTSTATUS nt_wname_to_ascii(const uint16_t *buf, uint32_t len_bytes,
     out[chars] = '\0';
     if (out_chars)
         *out_chars = chars;
+    return STATUS_SUCCESS;
+}
+
+/* ---- The FileName expression of NtQueryDirectoryFile ------------------- */
+
+static char nt_upper_ascii(char c)
+{
+    return (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+}
+
+int nt_name_in_expression(const char *expr, const char *name)
+{
+    /* One row of reachable name positions per expression character: the
+     * expression consumed so far can end at name position p when row[p] is set.
+     * O(expression x name), no backtracking, whatever the run of stars. */
+    uint8_t rows[2][NT_DIR_EXPR_MAX + 2];
+    uint8_t *cur = rows[0], *nxt = rows[1];
+    uint32_t n, p, q, last_dot;
+    int any;
+
+    if (!expr || !name)
+        return 0;
+    if (expr[0] == '*' && expr[1] == '\0')
+        return 1;
+    for (n = 0; n <= NT_DIR_EXPR_MAX && name[n]; n++)
+        ;
+    if (n > NT_DIR_EXPR_MAX)
+        return 0;
+    last_dot = n;   /* none */
+    for (p = 0; p < n; p++)
+        if (name[p] == '.')
+            last_dot = p;
+
+    memset(cur, 0, n + 1);
+    cur[0] = 1;
+    for (; *expr; expr++) {
+        char e = *expr;
+
+        memset(nxt, 0, n + 1);
+        any = 0;
+        for (p = 0; p <= n; p++) {
+            if (!cur[p])
+                continue;
+            if (e == '*') {
+                for (q = p; q <= n; q++)
+                    nxt[q] = 1;
+                any = 1;
+                break;  /* every later start is covered by this one */
+            } else if (e == DOS_STAR) {
+                uint32_t end = (last_dot < n && last_dot >= p) ? last_dot : n;
+                for (q = p; q <= end; q++)
+                    nxt[q] = 1;
+                any = 1;
+            } else if (e == DOS_QM) {
+                if (p == n || name[p] == '.')
+                    nxt[p] = 1;
+                else
+                    nxt[p + 1] = 1;
+                any = 1;
+            } else if (e == DOS_DOT) {
+                if (p == n) {
+                    nxt[p] = 1;
+                    any = 1;
+                } else if (name[p] == '.') {
+                    nxt[p + 1] = 1;
+                    any = 1;
+                }
+            } else if (p < n && (e == '?' || nt_upper_ascii(name[p]) == e)) {
+                nxt[p + 1] = 1;
+                any = 1;
+            }
+        }
+        if (!any)
+            return 0;
+        {
+            uint8_t *t = cur;
+            cur = nxt;
+            nxt = t;
+        }
+    }
+    return cur[n];
+}
+
+NTSTATUS nt_dir_expr_from_user(uint64_t user_name, char *out)
+{
+    UNICODE_STRING us;
+    uint16_t wide[NT_DIR_EXPR_MAX];
+    uint32_t i;
+    NTSTATUS st;
+
+    if (!user_name) {
+        out[0] = '*';
+        out[1] = '\0';
+        return STATUS_SUCCESS;
+    }
+    /* One snapshot of the counted string, then of its characters. */
+    st = nt_get(&us, (const void *)user_name, sizeof(us));
+    if (!NT_SUCCESS(st))
+        return st;
+    if (us.Length == 0) {
+        out[0] = '*';
+        out[1] = '\0';
+        return STATUS_SUCCESS;
+    }
+    if ((us.Length & 1u) || us.Length > us.MaximumLength)
+        return STATUS_OBJECT_NAME_INVALID;
+    if (us.Length > sizeof(wide))
+        return STATUS_NAME_TOO_LONG;
+    if (!us.Buffer)
+        return STATUS_ACCESS_VIOLATION;
+    st = nt_get(wide, us.Buffer, us.Length);
+    if (!NT_SUCCESS(st))
+        return st;
+    st = nt_wname_to_ascii(wide, us.Length, us.Length, out, NT_DIR_EXPR_MAX + 1, (uint32_t *)0);
+    if (!NT_SUCCESS(st))
+        return st;
+    for (i = 0; out[i]; i++)
+        out[i] = nt_upper_ascii(out[i]);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS nt_dir_search_expr(FILE_OBJECT *fo, uint64_t user_name,
+                            const char **expr, int *first)
+{
+    char local[NT_DIR_EXPR_MAX + 1];
+    char *mine, *seen;
+    uint32_t len;
+    NTSTATUS st;
+
+    *first = 0;
+    seen = __atomic_load_n(&fo->search_expr, __ATOMIC_ACQUIRE);
+    if (seen) {
+        *expr = seen;
+        return STATUS_SUCCESS;
+    }
+
+    st = nt_dir_expr_from_user(user_name, local);
+    if (!NT_SUCCESS(st))
+        return st;
+    for (len = 0; local[len]; len++)
+        ;
+    mine = (char *)kmalloc(len + 1);
+    if (!mine)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    memcpy(mine, local, len + 1);
+
+    /* Two first queries racing on one handle: one expression is kept, and the
+     * call that loses takes the winner's. */
+    seen = (char *)0;
+    if (__atomic_compare_exchange_n(&fo->search_expr, &seen, mine, 0,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        *expr = mine;
+        *first = 1;
+    } else {
+        kfree(mine);
+        *expr = seen;
+    }
     return STATUS_SUCCESS;
 }
 
@@ -612,55 +771,96 @@ static NTSTATUS NtFlushBuffersFile_handler(uint64_t a1, uint64_t a2)
 
 /* ---- NtLockFile / NtUnlockFile ------------------------------------------ */
 
+/* A lock's range, read from the caller's two LARGE_INTEGERs. */
+static NTSTATUS nt_lock_range(uint64_t offset_ptr, uint64_t length_ptr,
+                              uint64_t *offset, uint64_t *length)
+{
+    NTSTATUS st;
+
+    if (!offset_ptr || !length_ptr)
+        return STATUS_ACCESS_VIOLATION;
+    st = nt_get(offset, (const void *)offset_ptr, sizeof(*offset));
+    if (NT_SUCCESS(st))
+        st = nt_get(length, (const void *)length_ptr, sizeof(*length));
+    if (!NT_SUCCESS(st))
+        return st;
+    /* Both are signed on Windows: a negative offset or length is refused. */
+    if ((int64_t)*offset < 0 || (int64_t)*length < 0)
+        return STATUS_INVALID_PARAMETER;
+    return STATUS_SUCCESS;
+}
+
+/* NtLockFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock,
+ *            ByteOffset*, Length*, Key, FailImmediately, ExclusiveLock).
+ * The lock is owned by the calling process; ownership by the open and the key
+ * is the VFS byte-range lock work, and waiting for a conflicting lock to go when
+ * FailImmediately is FALSE is the NT service options work, so a conflict is refused
+ * with STATUS_LOCK_NOT_GRANTED either way. */
 static NTSTATUS NtLockFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                   uint64_t a4, uint64_t a5)
+                                   uint64_t a4, uint64_t a5, uint64_t a6,
+                                   uint64_t a7, uint64_t a8, uint64_t a9,
+                                   uint64_t a10)
 {
     HANDLE fh = (HANDLE)(int32_t)a1;
     IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a5;
-    uint64_t offset = a3;
-    uint64_t length = a4;
+    int exclusive = (uint8_t)a10 != 0;
+    NT_IO_COMPLETION done;
+    uint64_t offset, length;
     FILE_OBJECT *fo;
     NTSTATUS st;
     int ret;
 
-    (void)a2; /* Event */
+    (void)a4; /* ApcContext: no APC is accepted */
+    (void)a8; /* Key */
+    (void)a9; /* FailImmediately */
 
     st = nt_file_probe(iosb);
+    if (!NT_SUCCESS(st))
+        return st;
+    st = nt_lock_range(a6, a7, &offset, &length);
+    if (!NT_SUCCESS(st))
+        return st;
+    st = nt_io_completion_begin(a2, a3, &done);
+    if (!NT_SUCCESS(st))
+        return st;
+
+    fo = file_from_handle(fh);
+    if (!fo || !fo->vfs_node) {
+        st = STATUS_INVALID_HANDLE;
+    } else {
+        ret = vfs_lock_file(fo->vfs_node, task_current()->pid,
+                            offset, length, exclusive);
+        st = ret == 0 ? STATUS_SUCCESS : STATUS_LOCK_NOT_GRANTED;
+    }
+    st = nt_file_done(iosb, st);
+    nt_io_completion_end(&done);
+    return st;
+}
+
+/* NtUnlockFile(FileHandle, IoStatusBlock, ByteOffset*, Length*, Key). */
+static NTSTATUS NtUnlockFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                     uint64_t a4, uint64_t a5)
+{
+    HANDLE fh = (HANDLE)(int32_t)a1;
+    IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
+    uint64_t offset, length;
+    FILE_OBJECT *fo;
+    NTSTATUS st;
+
+    (void)a5; /* Key: lock ownership by open and key is the VFS's */
+
+    st = nt_file_probe(iosb);
+    if (!NT_SUCCESS(st))
+        return st;
+    st = nt_lock_range(a3, a4, &offset, &length);
     if (!NT_SUCCESS(st))
         return st;
     fo = file_from_handle(fh);
     if (!fo || !fo->vfs_node)
         return nt_file_done(iosb, STATUS_INVALID_HANDLE);
-
-    ret = vfs_lock_file(fo->vfs_node, task_current()->pid,
-                        offset, length, 1 /* exclusive */);
-    return nt_file_done(iosb, ret == 0 ? STATUS_SUCCESS : STATUS_LOCK_NOT_GRANTED);
-}
-
-static NTSTATUS NtUnlockFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                     uint64_t a4)
-{
-    HANDLE fh = (HANDLE)(int32_t)a1;
-    IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
-    uint64_t offset = a3;
-    uint64_t length = a4;
-    FILE_OBJECT *fo;
-    int ret;
-
-    fo = file_from_handle(fh);
-    if (!fo || !fo->vfs_node)
-        return STATUS_INVALID_HANDLE;
-
-    ret = vfs_unlock_file(fo->vfs_node, task_current()->pid,
-                          offset, length);
-    if (ret != 0)
-        return STATUS_RANGE_NOT_LOCKED;
-
-    if (iosb) {
-        iosb->Status = STATUS_SUCCESS;
-        iosb->Information = 0;
-    }
-    return STATUS_SUCCESS;
+    if (vfs_unlock_file(fo->vfs_node, task_current()->pid, offset, length) != 0)
+        return nt_file_done(iosb, STATUS_RANGE_NOT_LOCKED);
+    return nt_file_done(iosb, STATUS_SUCCESS);
 }
 
 /* ---- NtDeviceIoControlFile ---------------------------------------------- */

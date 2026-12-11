@@ -154,15 +154,27 @@ static inline NTSTATUS zw_dispatch(uint32_t svc,
     return result;
 }
 
+/* The same for a service with more than six arguments: `words` in order. */
+static inline NTSTATUS zw_dispatch_words(uint32_t svc, const uint64_t words[SSDT_ARGC_MAX])
+{
+    uint32_t saved = ssdt_previous_mode();
+    NTSTATUS result;
+    ssdt_set_previous_mode(SSDT_KERNEL_MODE);
+    result = ssdt_dispatch_words(svc, words);
+    ssdt_set_previous_mode(saved);
+    return result;
+}
+
 static inline NTSTATUS ZwClose(uint64_t handle)
 {
     return zw_dispatch(SSDT_NtClose, handle, 0, 0, 0, 0, 0);
 }
 
-static inline NTSTATUS ZwCreateFile(uint64_t a1, uint64_t a2, uint64_t a3,
-                                     uint64_t a4, uint64_t a5, uint64_t a6)
+static inline NTSTATUS ZwCreateFile(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
+                                   uint64_t a6, uint64_t a7, uint64_t a8, uint64_t a9, uint64_t a10, uint64_t a11)
 {
-    return zw_dispatch(SSDT_NtCreateFile, a1, a2, a3, a4, a5, a6);
+    const uint64_t words[SSDT_ARGC_MAX] = { a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11 };
+    return zw_dispatch_words(SSDT_NtCreateFile, words);
 }
 
 static inline NTSTATUS ZwOpenFile(uint64_t a1, uint64_t a2, uint64_t a3,
@@ -171,16 +183,18 @@ static inline NTSTATUS ZwOpenFile(uint64_t a1, uint64_t a2, uint64_t a3,
     return zw_dispatch(SSDT_NtOpenFile, a1, a2, a3, a4, a5, a6);
 }
 
-static inline NTSTATUS ZwReadFile(uint64_t a1, uint64_t a2, uint64_t a3,
-                                   uint64_t a4, uint64_t a5, uint64_t a6)
+static inline NTSTATUS ZwReadFile(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
+                                   uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8, uint64_t a9)
 {
-    return zw_dispatch(SSDT_NtReadFile, a1, a2, a3, a4, a5, a6);
+    const uint64_t words[SSDT_ARGC_MAX] = { a1, a2, a3, a4, a5, a6, a7, a8, a9 };
+    return zw_dispatch_words(SSDT_NtReadFile, words);
 }
 
-static inline NTSTATUS ZwWriteFile(uint64_t a1, uint64_t a2, uint64_t a3,
-                                    uint64_t a4, uint64_t a5, uint64_t a6)
+static inline NTSTATUS ZwWriteFile(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
+                                   uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8, uint64_t a9)
 {
-    return zw_dispatch(SSDT_NtWriteFile, a1, a2, a3, a4, a5, a6);
+    const uint64_t words[SSDT_ARGC_MAX] = { a1, a2, a3, a4, a5, a6, a7, a8, a9 };
+    return zw_dispatch_words(SSDT_NtWriteFile, words);
 }
 
 static inline NTSTATUS ZwQueryInformationFile(uint64_t a1, uint64_t a2,
@@ -190,11 +204,11 @@ static inline NTSTATUS ZwQueryInformationFile(uint64_t a1, uint64_t a2,
     return zw_dispatch(SSDT_NtQueryInformationFile, a1, a2, a3, a4, a5, a6);
 }
 
-static inline NTSTATUS ZwQueryDirectoryFile(uint64_t a1, uint64_t a2,
-                                             uint64_t a3, uint64_t a4,
-                                             uint64_t a5, uint64_t a6)
+static inline NTSTATUS ZwQueryDirectoryFile(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
+                                   uint64_t a6, uint64_t a7, uint64_t a8, uint64_t a9, uint64_t a10, uint64_t a11)
 {
-    return zw_dispatch(SSDT_NtQueryDirectoryFile, a1, a2, a3, a4, a5, a6);
+    const uint64_t words[SSDT_ARGC_MAX] = { a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11 };
+    return zw_dispatch_words(SSDT_NtQueryDirectoryFile, words);
 }
 
 static inline NTSTATUS ZwCreateEvent(uint64_t a1, uint64_t a2, uint64_t a3,

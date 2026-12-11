@@ -2169,6 +2169,12 @@ SSDT_USER_ALLOWLIST = frozenset({
     'SSDT_NtAllocateVirtualMemory',
     'SSDT_NtProtectVirtualMemory',
     'SSDT_NtQueryInformationProcess',
+    'SSDT_NtReadFile',                   # test_fileio: the native file services
+    'SSDT_NtLockFile',
+    'SSDT_NtUnlockFile',
+    'SSDT_NtWriteFile',
+    'SSDT_NtCreateFile',
+    'SSDT_NtQueryDirectoryObject',
 })
 
 # Similarly: ntstatus.h is hundreds of codes; we export the subset a
@@ -2180,6 +2186,8 @@ NTSTATUS_USER_ALLOWLIST = frozenset({
     'STATUS_ACCESS_DENIED',
     'STATUS_ACCESS_VIOLATION',
     'STATUS_NOT_IMPLEMENTED',
+    'STATUS_NOT_SUPPORTED',              # test_fileio: a completion APC is refused
+    'STATUS_EAS_NOT_SUPPORTED',          # test_fileio: an EA buffer is refused
 })
 
 # Kernel exit-status constants, split into two lists on purpose.

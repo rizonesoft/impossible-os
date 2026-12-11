@@ -471,12 +471,18 @@ static void test_nt_syscall_ssdt_registered(void)
                    "NtShutdownSystem SSDT registered (invalid action)");
 
     /* NtWriteFile with NULL buffer -- should return STATUS_SUCCESS (0 bytes) */
-    s = ssdt_dispatch(SSDT_NtWriteFile, STDOUT_FD, 0, 0, 0, 0, 0);
+    {
+        const uint64_t w[SSDT_ARGC_MAX] = { STDOUT_FD };
+        s = ssdt_dispatch_words(SSDT_NtWriteFile, w);
+    }
     TEST_ASSERT_EQ(s, STATUS_SUCCESS,
                    "NtWriteFile SSDT registered (NULL buf = 0 bytes)");
 
     /* NtReadFile with NULL buffer -- should return STATUS_SUCCESS (0 bytes) */
-    s = ssdt_dispatch(SSDT_NtReadFile, STDIN_FD, 0, 0, 0, 0, 0);
+    {
+        const uint64_t w[SSDT_ARGC_MAX] = { STDIN_FD };
+        s = ssdt_dispatch_words(SSDT_NtReadFile, w);
+    }
     TEST_ASSERT_EQ(s, STATUS_SUCCESS,
                    "NtReadFile SSDT registered (NULL buf = 0 bytes)");
 
@@ -501,7 +507,10 @@ static void test_nt_syscall_ssdt_registered(void)
                    "NtQuerySystemInformation SSDT registered (bad class)");
 
     /* NtQueryDirectoryFile with NULL buffer -- INVALID_PARAMETER */
-    s = ssdt_dispatch(SSDT_NtQueryDirectoryFile, 0, 0, 0, 0, 0, 0);
+    {
+        const uint64_t w[SSDT_ARGC_MAX] = { 0 };
+        s = ssdt_dispatch_words(SSDT_NtQueryDirectoryFile, w);
+    }
     TEST_ASSERT_EQ(s, STATUS_INVALID_PARAMETER,
                    "NtQueryDirectoryFile SSDT registered (NULL buf)");
 }
@@ -542,7 +551,10 @@ static void test_nt_create_file_ssdt_registered(void)
     NTSTATUS s;
 
     /* NtCreateFile (0x0010) with NULL out_handle -- INVALID_PARAMETER */
-    s = ssdt_dispatch(SSDT_NtCreateFile, 0, 0, 0, 0, 0, 0);
+    {
+        const uint64_t w[SSDT_ARGC_MAX] = { 0, 0, 0, 0, 0, 0, 0, FILE_OPEN };
+        s = ssdt_dispatch_words(SSDT_NtCreateFile, w);
+    }
     TEST_ASSERT_EQ(s, STATUS_INVALID_PARAMETER,
                    "NtCreateFile SSDT registered (NULL out_handle)");
 
@@ -778,30 +790,35 @@ static void test_dir_enum_extended_dispatch(void)
     uint8_t buf[512];
 
     /* Class 1 (FileDirectoryInformation) -- should reach handler */
-    s = ssdt_dispatch(SSDT_NtQueryDirectoryFile,
-                      0, 0, (uint64_t)buf, 512,
-                      FileDirectoryInformation, 0);
+    {
+        const uint64_t w[SSDT_ARGC_MAX] = { 0, 0, 0, 0, 0, (uint64_t)buf, 512, FileDirectoryInformation };
+        s = ssdt_dispatch_words(SSDT_NtQueryDirectoryFile, w);
+    }
     /* Should succeed or NO_MORE_FILES (depends on C:\ contents) */
     TEST_ASSERT(s == STATUS_SUCCESS || s == STATUS_NO_MORE_FILES,
                 "FileDirectoryInformation dispatches without error");
 
     /* Class 3 (FileBothDirectoryInformation) */
-    s = ssdt_dispatch(SSDT_NtQueryDirectoryFile,
-                      0, 0, (uint64_t)buf, 512,
-                      FileBothDirectoryInformation, 0);
+    {
+        const uint64_t w[SSDT_ARGC_MAX] = { 0, 0, 0, 0, 0, (uint64_t)buf, 512, FileBothDirectoryInformation };
+        s = ssdt_dispatch_words(SSDT_NtQueryDirectoryFile, w);
+    }
     TEST_ASSERT(s == STATUS_SUCCESS || s == STATUS_NO_MORE_FILES,
                 "FileBothDirectoryInformation dispatches");
 
     /* Class 37 (FileIdBothDirectoryInformation) */
-    s = ssdt_dispatch(SSDT_NtQueryDirectoryFile,
-                      0, 0, (uint64_t)buf, 512,
-                      FileIdBothDirectoryInformation, 0);
+    {
+        const uint64_t w[SSDT_ARGC_MAX] = { 0, 0, 0, 0, 0, (uint64_t)buf, 512, FileIdBothDirectoryInformation };
+        s = ssdt_dispatch_words(SSDT_NtQueryDirectoryFile, w);
+    }
     TEST_ASSERT(s == STATUS_SUCCESS || s == STATUS_NO_MORE_FILES,
                 "FileIdBothDirectoryInformation dispatches");
 
     /* Invalid class */
-    s = ssdt_dispatch(SSDT_NtQueryDirectoryFile,
-                      0, 0, (uint64_t)buf, 512, 99, 0);
+    {
+        const uint64_t w[SSDT_ARGC_MAX] = { 0, 0, 0, 0, 0, (uint64_t)buf, 512, 99 };
+        s = ssdt_dispatch_words(SSDT_NtQueryDirectoryFile, w);
+    }
     TEST_ASSERT_EQ(s, STATUS_INVALID_INFO_CLASS,
                    "invalid dir info class returns STATUS_INVALID_INFO_CLASS");
 }
@@ -839,13 +856,15 @@ static void test_nt_file_metadata_ssdt_registered(void)
     TEST_ASSERT(s != STATUS_NOT_IMPLEMENTED,
                 "NtQueryVolumeInformationFile registered");
 
-    /* NtLockFile with bad handle */
-    s = ssdt_dispatch(SSDT_NtLockFile, 0xDEAD, 0, 0, 0, 0, 0);
-    TEST_ASSERT(s != STATUS_NOT_IMPLEMENTED, "NtLockFile registered");
-
-    /* NtUnlockFile with bad handle */
-    s = ssdt_dispatch(SSDT_NtUnlockFile, 0xDEAD, 0, 0, 0, 0, 0);
-    TEST_ASSERT(s != STATUS_NOT_IMPLEMENTED, "NtUnlockFile registered");
+    /* NtLockFile and NtUnlockFile with a bad handle and a valid range */
+    {
+        uint64_t off = 0, len = 1;
+        const uint64_t w[SSDT_ARGC_MAX] = { 0xDEAD, 0, 0, 0, 0, (uint64_t)&off, (uint64_t)&len, 0, 1, 1 };
+        s = ssdt_dispatch_words(SSDT_NtLockFile, w);
+        TEST_ASSERT_EQ(s, STATUS_INVALID_HANDLE, "NtLockFile: a bad handle");
+        s = ssdt_dispatch(SSDT_NtUnlockFile, 0xDEAD, 0, (uint64_t)&off, (uint64_t)&len, 0, 0);
+        TEST_ASSERT_EQ(s, STATUS_INVALID_HANDLE, "NtUnlockFile: a bad handle");
+    }
 
     /* NtQueryAttributesFile with NULL OBJECT_ATTRIBUTES */
     s = ssdt_dispatch(SSDT_NtQueryAttributesFile, 0, 0, 0, 0, 0, 0);

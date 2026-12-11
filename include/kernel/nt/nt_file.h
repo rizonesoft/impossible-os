@@ -304,5 +304,47 @@ NTSTATUS io_completion_validate_handle(HANDLE iocp_handle);
 #define METHOD_OUT_DIRECT  2
 #define METHOD_NEITHER     3
 
+/* ---- Native argument checks of NtCreateFile / NtOpenFile ---------------- */
+
+#define FILE_SHARE_READ             0x00000001
+#define FILE_SHARE_WRITE            0x00000002
+#define FILE_SHARE_DELETE           0x00000004
+#define FILE_SHARE_VALID_FLAGS      0x00000007
+#define FILE_ATTRIBUTE_VALID_FLAGS  0x00007FA7
+#define FILE_MAXIMUM_DISPOSITION    FILE_OVERWRITE_IF
+#define FILE_VALID_OPTION_FLAGS     0x00FFFFFF
+
+/* ByteOffset values NtReadFile and NtWriteFile give a meaning (LARGE_INTEGER
+ * with HighPart -1): the handle's position, and for a write the end of file. */
+#define FILE_USE_FILE_POINTER_POSITION  0xFFFFFFFFFFFFFFFEULL
+#define FILE_WRITE_TO_END_OF_FILE       0xFFFFFFFFFFFFFFFFULL
+
+/* ---- The FileName expression of NtQueryDirectoryFile ---------------------
+ * An expression matches names the way FsRtlIsNameInExpression does, without
+ * regard to case: '*' any run, '?' one character, and the DOS forms '<' (any
+ * run up to the name's last '.'), '>' (one character, or none at a '.' or the
+ * end) and '"' (a '.', or nothing at the end). */
+#define NT_DIR_EXPR_MAX   255u    /* characters, the longest name component */
+#define DOS_STAR          '<'
+#define DOS_QM            '>'
+#define DOS_DOT           '"'
+
+struct file_object;
+
+/* 1 if `name` is in the upper-case expression `expr`, else 0. A name longer
+ * than NT_DIR_EXPR_MAX matches nothing. */
+int nt_name_in_expression(const char *expr, const char *name);
+
+/* The expression a directory handle filters with: the FileName (a
+ * UNICODE_STRING* of the caller, 0 for none) of its first query, kept for the
+ * life of the handle whatever later calls pass. `*expr` is an upper-case string
+ * ("*" for every name); `*first` is 1 when this call set it. */
+NTSTATUS nt_dir_search_expr(struct file_object *fo, uint64_t user_name,
+                            const char **expr, int *first);
+
+/* The same for a call with no handle to keep it on: the expression goes to
+ * out[NT_DIR_EXPR_MAX + 1]. */
+NTSTATUS nt_dir_expr_from_user(uint64_t user_name, char *out);
+
 /* Registration for SSDT handlers (called from nt_syscall_register_ssdt) */
 void nt_file_register_ssdt(void);

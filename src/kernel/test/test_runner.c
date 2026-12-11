@@ -1077,6 +1077,7 @@ extern void test_register_tpm_headless_authz(void);
 extern void test_register_tpm_seal(void);
 extern void test_register_tpm_attest(void);
 extern void test_register_tpm_attest_report(void);
+extern void test_register_nt_file_native(void);
 extern void test_register_boot_device(void);
 extern void test_register_bare_metal(void);
 extern void test_register_x86(void);
@@ -1301,6 +1302,7 @@ static void test_runner_register_all(void)
     test_register_tpm_seal();
     test_register_tpm_attest();
     test_register_tpm_attest_report();
+    test_register_nt_file_native();
     test_register_boot_device();
     test_register_bare_metal();
     test_register_harness();

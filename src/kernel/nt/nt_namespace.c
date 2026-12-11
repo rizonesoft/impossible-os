@@ -265,28 +265,25 @@ static NTSTATUS NtOpenDirectoryObject_handler(uint64_t a1, uint64_t a2, uint64_t
 /* ======================================================================== */
 /* NtQueryDirectoryObject (SSDT 0x0122)                                    */
 /*                                                                          */
-/* a1 = HANDLE DirectoryHandle                                             */
-/* a2 = void* Buffer (OBJECT_DIRECTORY_INFORMATION array)                  */
-/* a3 = uint32_t Length (buffer size in bytes)                             */
-/* a4 = packed flags: bit 0 = ReturnSingleEntry, bit 8 = RestartScan       */
-/* a5 = uint32_t* Context                                                  */
-/* a6 = uint32_t* ReturnLength                                             */
-/*                                                                          */
-/* The two BOOLEAN flags are packed into the low byte and bit 8 of a4 to   */
-/* keep both Context and ReturnLength as full 64-bit pointers (they may    */
-/* live above 4 GiB in kernel heap or future user-mode mappings).          */
+/* NtQueryDirectoryObject(DirectoryHandle, Buffer, Length,                  */
+/*     BOOLEAN ReturnSingleEntry, BOOLEAN RestartScan, ULONG* Context,      */
+/*     ULONG* ReturnLength): the native seven. Context carries the index    */
+/* of the next entry between calls. The rows are the legacy                 */
+/* OBJECT_DIRECTORY_INFORMATION layout until section 17 gives them the      */
+/* native one.                                                              */
 /* ======================================================================== */
 
 static NTSTATUS NtQueryDirectoryObject_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                               uint64_t a4, uint64_t a5, uint64_t a6)
+                                               uint64_t a4, uint64_t a5, uint64_t a6,
+                                               uint64_t a7)
 {
     HANDLE dir_handle = (HANDLE)(int32_t)a1;
     OBJECT_DIRECTORY_INFORMATION *buf = (OBJECT_DIRECTORY_INFORMATION *)a2;
     uint32_t buf_len = (uint32_t)a3;
-    uint32_t single_entry = (uint32_t)(a4 & 0x1);
-    uint32_t restart = (uint32_t)((a4 >> 8) & 0x1);
-    uint32_t *context = (uint32_t *)a5;
-    uint32_t *ret_len = (uint32_t *)a6;
+    uint32_t single_entry = (uint8_t)a4 != 0;
+    uint32_t restart = (uint8_t)a5 != 0;
+    uint32_t *context = (uint32_t *)a6;
+    uint32_t *ret_len = (uint32_t *)a7;
     uint32_t buf_count;
     uint32_t next = 0;
     uint32_t filled = 0;

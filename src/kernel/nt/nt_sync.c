@@ -171,6 +171,43 @@ static NTSTATUS NtOpenEvent_handler(uint64_t a1, uint64_t a2, uint64_t a3)
     return STATUS_SUCCESS;
 }
 
+/* ---- Completion of a native I/O call ---------------------------------- */
+
+NTSTATUS nt_io_completion_begin(uint64_t event_handle, uint64_t apc_routine,
+                                NT_IO_COMPLETION *c)
+{
+    HANDLE_TABLE_ENTRY *entry;
+
+    c->event = (void *)0;
+    if (apc_routine)
+        return STATUS_NOT_SUPPORTED;
+    if (!event_handle)
+        return STATUS_SUCCESS;
+
+    /* Events carry no granted access yet (ObpAllocateHandle(.., 0, 0) in
+     * ob_event.c), so the type is the whole check, as in NtSetEvent. */
+    entry = ObpLookupHandle(&task_current()->handle_table, (HANDLE)(int32_t)event_handle);
+    if (!entry || !entry->object)
+        return STATUS_INVALID_HANDLE;
+    if (OB_HEADER_FROM_BODY(entry->object)->type != ObpEventType)
+        return STATUS_OBJECT_TYPE_MISMATCH;
+    if (ObReferenceObjectSafe(entry->object) != 0)
+        return STATUS_INVALID_HANDLE;
+
+    c->event = entry->object;
+    event_reset(&((EVENT_OBJECT *)c->event)->event);
+    return STATUS_SUCCESS;
+}
+
+void nt_io_completion_end(NT_IO_COMPLETION *c)
+{
+    if (!c->event)
+        return;
+    event_set(&((EVENT_OBJECT *)c->event)->event);
+    ObDereferenceObject(c->event);
+    c->event = (void *)0;
+}
+
 /* ---- NtSetEvent (0x0072) ------------------------------------------------
  * a1 = HANDLE, a2 = int32_t* PreviousState (out, may be NULL).
  * ----------------------------------------------------------------------- */
