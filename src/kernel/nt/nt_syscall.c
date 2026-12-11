@@ -333,6 +333,7 @@ static NTSTATUS NtWriteFile(uint64_t a1, uint64_t a2, uint64_t a3,
              * position becomes it plus the bytes moved only once the I/O
              * succeeds, so a refused offset never sticks to the handle. */
             uint64_t pos = fo->offset;
+            int may = ob_file_handle_may(entry, VFS_O_WRITE);
 
             if (byte_offset) {
                 NTSTATUS st = nt_get(&pos, byte_offset, sizeof(pos));
@@ -362,7 +363,7 @@ static NTSTATUS NtWriteFile(uint64_t a1, uint64_t a2, uint64_t a3,
             if (fo->vfs_node) {
                 /* VFS access gate: require VFS_O_WRITE in the open
                  * access mask. Same check as ob_file_write. */
-                if (!(fo->access & VFS_O_WRITE))
+                if (!may)
                     goto write_bad_handle;
                 if (!vfs_offset_ok(pos)) {
                     if (iosb) {
@@ -468,6 +469,7 @@ static NTSTATUS NtReadFile(uint64_t a1, uint64_t a2, uint64_t a3,
              * position becomes it plus the bytes moved only once the I/O
              * succeeds, so a refused offset never sticks to the handle. */
             uint64_t pos = fo->offset;
+            int may = ob_file_handle_may(entry, VFS_O_READ);
 
             if (byte_offset) {
                 NTSTATUS st = nt_get(&pos, byte_offset, sizeof(pos));
@@ -497,7 +499,7 @@ static NTSTATUS NtReadFile(uint64_t a1, uint64_t a2, uint64_t a3,
             if (fo->vfs_node) {
                 /* VFS access gate: require VFS_O_READ in the open
                  * access mask. Same check as ob_file_read. */
-                if (!(fo->access & VFS_O_READ))
+                if (!may)
                     goto read_bad_handle;
                 if (!vfs_offset_ok(pos)) {
                     if (iosb) {
@@ -696,7 +698,7 @@ static NTSTATUS NtQueryDirectoryFile(uint64_t a1, uint64_t a2, uint64_t a3,
          * FILE_LIST_DIRECTORY / default) set VFS_O_READ via disposition_to_vfs,
          * so this passes for legitimate enumeration. Inside the fh!=0 branch, so
          * fo is non-NULL (the fh==0 shim has no FILE_OBJECT). */
-        if (!(fo->access & VFS_O_READ)) {
+        if (!ob_file_handle_may(entry, VFS_O_READ)) {
             if (iosb) { iosb->Status = STATUS_ACCESS_DENIED; iosb->Information = 0; }
             return STATUS_ACCESS_DENIED;
         }

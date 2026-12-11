@@ -137,7 +137,7 @@ static int section_page_count_from_size(uint32_t sz, uint32_t *out_pc)
  * must both be open to read. */
 int ob_section_file_readable(const HANDLE_TABLE_ENTRY *file)
 {
-    return (file->granted_access & ((const FILE_OBJECT *)file->object)->access & VFS_O_READ) != 0;
+    return ob_file_handle_may(file, VFS_O_READ);
 }
 
 HANDLE ObCreateSectionEx(HANDLE_TABLE *ht, uint64_t max_size_bytes,

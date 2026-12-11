@@ -146,6 +146,11 @@ HANDLE ob_create_file_handle(const char *path, uint32_t access)
     return h;
 }
 
+int ob_file_handle_may(const HANDLE_TABLE_ENTRY *entry, uint32_t access)
+{
+    return (entry->granted_access & ((const FILE_OBJECT *)entry->object)->access & access) == access;
+}
+
 int64_t ob_file_read(HANDLE_TABLE *ht, HANDLE h, void *buf, uint32_t size)
 {
     HANDLE_TABLE_ENTRY *entry;
@@ -187,7 +192,7 @@ int64_t ob_file_read(HANDLE_TABLE *ht, HANDLE h, void *buf, uint32_t size)
      * A handle opened WRITE-only has no business reading the file. */
     if (!fo->vfs_node)
         return -1;
-    if (!(fo->access & VFS_O_READ))
+    if (!ob_file_handle_may(entry, VFS_O_READ))
         return -1;
     if (!vfs_offset_ok(fo->offset))
         return -1;   /* past the 32-bit VFS offset: never wrap to byte 0 */
@@ -241,7 +246,7 @@ int64_t ob_file_write(HANDLE_TABLE *ht, HANDLE h, const void *buf, uint32_t size
      * write handle. */
     if (!fo->vfs_node)
         return -1;
-    if (!(fo->access & VFS_O_WRITE))
+    if (!ob_file_handle_may(entry, VFS_O_WRITE))
         return -1;
     if (!vfs_offset_ok(fo->offset))
         return -1;   /* past the 32-bit VFS offset: never wrap to byte 0 */

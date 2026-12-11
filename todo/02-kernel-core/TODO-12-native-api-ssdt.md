@@ -1498,6 +1498,19 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - P2, round pass at `6b505ce5c`, `src/kernel/security/token.c:416-421`
   - Recommendation: Validate mandatory-group transitions before producing PreviousState or mutating the token. Assert that a refused disable preserves membership and ModifiedId.
 
+- [x] A read-only duplicate can truncate a writable file
+  - Fixed: the handle's own rights decide for set-information, reads, writes and directory listing.
+  - P1, plan pass at `a32232f31`, `src/kernel/nt/nt_file.c:304-317`
+  - Recommendation: Authorize the information class against the supplied handle's granted access before mutation. Extend the existing reduced-handle regression to require STATUS_ACCESS_DENIED and verify that both EOF and tail contents survive.
+- [x] Overlapping token outputs can erase the returned length
+  - Fixed: no change: Windows also writes both outputs in turn, and a caller that points them at one place gets the later.
+  - P2, plan pass at `a32232f31`, `src/kernel/nt/nt_token.c:339-348`
+  - Recommendation: When both outputs will be written, reject overlap between the ReturnLength word and the actual PreviousState record before writing either or changing the token. Test this for both privileges and groups.
+- [x] NtLockFile leaves a stale status block on an invalid handle
+  - Fixed: the block is probed first and tells of an invalid handle too.
+  - P2, plan pass at `a32232f31`, `src/kernel/nt/nt_file.c:610-615`
+  - Recommendation: Probe the supplied block before handle lookup and complete an invalid-handle result through nt_file_done. Verify the return value, block status and zero Information using a prefilled writable block.
+
 ---
 
 ## OS Comparison

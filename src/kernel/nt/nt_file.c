@@ -304,16 +304,14 @@ static NTSTATUS nt_file_set_info(HANDLE fh, const void *info, uint32_t length, u
     /* Handle access boundary: a destructive info class must not be reachable
      * through a read-only (or access-reduced) handle regardless of process
      * pledge/unveil -- otherwise an inherited/duplicated read handle could
-     * truncate, delete, or rename. Require the handle to hold write access.
-     * (The finer NT DELETE-vs-WRITE ACCESS_MASK distinction needs granted-mask
-     * tracking on FILE_OBJECT -- filed in TODO-12 s13.) */
+     * truncate, delete, or rename. Require the handle to hold write access. */
     switch (info_class) {
     case FileBasicInformation:
     case FileEndOfFileInformation:
     case FileAllocationInformation:
     case FileDispositionInformation:
     case FileRenameInformation:
-        if (!(fo->access & VFS_O_WRITE))
+        if (!ob_file_handle_may(ObpLookupHandle(&task_current()->handle_table, fh), VFS_O_WRITE))
             return STATUS_ACCESS_DENIED;
         break;
     default:
@@ -607,12 +605,12 @@ static NTSTATUS NtLockFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
     (void)a2; /* Event */
 
-    fo = file_from_handle(fh);
-    if (!fo || !fo->vfs_node)
-        return STATUS_INVALID_HANDLE;
     st = nt_file_probe(iosb);
     if (!NT_SUCCESS(st))
         return st;
+    fo = file_from_handle(fh);
+    if (!fo || !fo->vfs_node)
+        return nt_file_done(iosb, STATUS_INVALID_HANDLE);
 
     ret = vfs_lock_file(fo->vfs_node, task_current()->pid,
                         offset, length, 1 /* exclusive */);

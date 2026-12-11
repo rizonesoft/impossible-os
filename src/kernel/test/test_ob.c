@@ -2061,6 +2061,7 @@ static void test_ob_file_offset_past_vfs(void)
              * block says what the call says. */
             IO_STATUS_BLOCK iosb = { .Status = STATUS_SUCCESS, .Information = 77 };
             FILE_ALLOCATION_INFORMATION ai = { .AllocationSize = 8192 };
+            HANDLE dup = 0;
             uint32_t mode;
             NTSTATUS st;
 
@@ -2080,6 +2081,23 @@ static void test_ob_file_offset_past_vfs(void)
             ssdt_set_previous_mode(mode);
             TEST_ASSERT_EQ((uint64_t)st, (uint64_t)STATUS_ACCESS_VIOLATION, "a block in the kernel is refused");
             TEST_ASSERT_EQ((uint64_t)fo->vfs_node->size, 4ull, "and the file is no shorter");
+
+            /* A handle given less than its open does less: neither shrinks nor writes. */
+            TEST_ASSERT_EQ(NtDuplicateObject(&task_current()->handle_table, fh, &task_current()->handle_table, &dup,
+                                             VFS_O_READ, 0, 0), 0, "a handle to read by");
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtSetInformationFile, (uint64_t)dup, (uint64_t)&iosb,
+                                                   (uint64_t)&ai, sizeof(ai), FileAllocationInformation, 0),
+                           (uint64_t)STATUS_ACCESS_DENIED, "does not shrink the file");
+            TEST_ASSERT_EQ((uint64_t)iosb.Status, (uint64_t)STATUS_ACCESS_DENIED, "and says so");
+            TEST_ASSERT_EQ((uint64_t)fo->vfs_node->size, 4ull, "which is as long as before");
+            TEST_ASSERT_EQ(ob_file_write(&task_current()->handle_table, dup, "Z", 1u), -1, "nor writes it");
+            NtClose(&task_current()->handle_table, dup);
+
+            /* A lock that has no file says so in the block too. */
+            iosb.Status = STATUS_SUCCESS;
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtLockFile, 0x7FFFFFF0u, 0, 0, 1, (uint64_t)&iosb, 0),
+                           (uint64_t)STATUS_INVALID_HANDLE, "no file to lock");
+            TEST_ASSERT_EQ((uint64_t)iosb.Status, (uint64_t)STATUS_INVALID_HANDLE, "the block says so");
         }
         TEST_ASSERT_EQ(ob_file_read(&task_current()->handle_table, fh, rb, 4u), 4, "the file reads back");
         TEST_ASSERT(rb[0] == 'A' && rb[3] == 'D', "with its first bytes intact");
