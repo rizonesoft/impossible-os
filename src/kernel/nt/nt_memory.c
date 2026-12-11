@@ -357,7 +357,7 @@ static NTSTATUS nt_vm_copy_call(uint64_t a1, uint64_t mem, uint64_t buf, uint64_
 {
     uint64_t done = 0;
     uintptr_t root;
-    NTSTATUS st, put;
+    NTSTATUS st;
 
     if (!buf || size == 0)
         return STATUS_INVALID_PARAMETER;
@@ -367,11 +367,8 @@ static NTSTATUS nt_vm_copy_call(uint64_t a1, uint64_t mem, uint64_t buf, uint64_
     if (!NT_SUCCESS(st))
         return st;
     st = nt_vm_copy(mem, buf, size, write, &done);
-    if (done_ptr) {
-        put = nt_put((void *)done_ptr, &done, sizeof(done));
-        if (!NT_SUCCESS(put))
-            return put;
-    }
+    if (done_ptr)
+        (void)nt_put((void *)done_ptr, &done, sizeof(done));   /* it is copied, told or not */
     return st;
 }
 

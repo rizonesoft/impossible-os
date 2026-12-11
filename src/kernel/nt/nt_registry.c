@@ -229,7 +229,8 @@ static NTSTATUS NtCreateKey_handler(uint64_t a1, uint64_t a2, uint64_t a3, uint6
      * The caller uses this handle in subsequent NtXxx registry calls. */
     *out = (HANDLE)(uintptr_t)result_key;
 
-    return nt_put_u32((uint32_t *)a7, disp);
+    (void)nt_put_u32((uint32_t *)a7, disp);   /* the key is there, told or not */
+    return STATUS_SUCCESS;
 }
 
 /* ======================================================================== */

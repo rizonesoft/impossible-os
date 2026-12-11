@@ -1570,6 +1570,13 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - P2, plan pass at `f8dcd8736`, `src/kernel/nt/nt_namespace.c:280-289`
   - Recommendation: Accept ReturnSingleEntry and RestartScan separately, with Context and ReturnLength in slots six and seven. Regenerate the contract and exercise two successive single-entry queries through a checked seven-argument stub.
 
+- [ ] [plan] Concurrent creation can turn a persistent registry key volatile
+  - P1, plan pass at `cfd23c219`, `src/kernel/registry.c:1529-1538`
+  - Recommendation: Make the registry's synchronized find-or-create operation determine whether this call inserted the final key. Set volatility during insertion and derive Disposition from that same result. Test two creators of the same path with different volatility options and verify the persistent winner survives hive reload.
+- [ ] [plan] NtCreateKey can return a failure after publishing the key and handle
+  - P2, plan pass at `cfd23c219`, `src/kernel/nt/nt_registry.c:222-232`
+  - Recommendation: Keep the initial probe and guarded final write. Once the create succeeds and the handle is published, preserve the successful operation status if the optional Disposition write faults, consistent with the section's accepted late-copy policy. Cover that status and the published handle in a regression.
+
 ---
 
 ## 35. Review follow-up: Native signatures and ignored options

@@ -399,8 +399,9 @@ static NTSTATUS NtSetTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3, uint64
 
     prev_state = (uint8_t)nt_timer_arm(to, due_ns, (uint32_t)a6, (void *)a3, (void *)a4);
     ObDereferenceObject(to);
-    return prev_state_out ? nt_put(prev_state_out, &prev_state, sizeof(prev_state))
-                          : STATUS_SUCCESS;
+    if (prev_state_out)
+        (void)nt_put(prev_state_out, &prev_state, sizeof(prev_state));   /* it is set, told or not */
+    return STATUS_SUCCESS;
 }
 
 /* ---- NtCancelTimer (0x0081) --------------------------------------------- */
