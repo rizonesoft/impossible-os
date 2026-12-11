@@ -1764,6 +1764,18 @@ static void alpc_fill_client_id(CLIENT_ID *cid)
                               * with token capture / TEB integration */
 }
 
+/* Hand a message to its receiver. The receiver waited, so its buffer may have
+ * gone since it was checked. */
+static NTSTATUS alpc_deliver(PORT_MESSAGE *recv_msg, const PORT_MESSAGE *hdr,
+                             const void *body, uint32_t body_len)
+{
+    NTSTATUS st = nt_put(recv_msg, hdr, sizeof(*hdr));
+
+    if (NT_SUCCESS(st) && body_len)
+        st = nt_put(recv_msg + 1, body, body_len);
+    return st;
+}
+
 /* ---- Receive-only path ------------------------------------------------ */
 
 static NTSTATUS alpc_receive_only(ALPC_PORT *port, PORT_MESSAGE *recv_msg,
@@ -1773,6 +1785,7 @@ static NTSTATUS alpc_receive_only(ALPC_PORT *port, PORT_MESSAGE *recv_msg,
     uint64_t irqf;
     int waited_ok;
     uint32_t copy_len;
+    NTSTATUS st;
 
     if (!recv_msg || recv_buf_len < sizeof(PORT_MESSAGE))
         return STATUS_BUFFER_TOO_SMALL;
@@ -1795,21 +1808,18 @@ static NTSTATUS alpc_receive_only(ALPC_PORT *port, PORT_MESSAGE *recv_msg,
         /* Re-check disconnect + queue under lock on next iteration. */
     }
 
-    /* Copy header. Body bounded by the smaller of TotalLength and
-     * the caller's recv_buf_len; truncation is normal at this layer. */
-    memcpy(recv_msg, &entry->Header, sizeof(PORT_MESSAGE));
+    /* Body bounded by the smaller of TotalLength and the caller's
+     * recv_buf_len; truncation is normal at this layer. A message that cannot
+     * be delivered is consumed all the same. */
     copy_len = entry->Header.DataLength;
     {
         uint32_t avail = recv_buf_len - (uint32_t)sizeof(PORT_MESSAGE);
         if (copy_len > avail)
             copy_len = avail;
     }
-    if (copy_len > 0)
-        memcpy((uint8_t *)recv_msg + sizeof(PORT_MESSAGE),
-                    ALPC_MSG_BODY(entry), copy_len);
-
+    st = alpc_deliver(recv_msg, &entry->Header, ALPC_MSG_BODY(entry), copy_len);
     AlpcFreeMessage(port, entry);
-    return STATUS_SUCCESS;
+    return st;
 }
 
 /* ---- Datagram send path ---------------------------------------------- */
@@ -2059,11 +2069,8 @@ static NTSTATUS alpc_sync_request(ALPC_PORT *sender_port,
             hdr.DataLength  = pending->ReplyBodyLen;
             hdr.Type        = pending->ReplyType;
             hdr.MessageId   = message_id;
-            memcpy(recv_msg, &hdr, sizeof(hdr));
-            if (pending->ReplyBodyLen > 0)
-                memcpy((uint8_t *)recv_msg + sizeof(PORT_MESSAGE),
-                            pending->ReplyBody, pending->ReplyBodyLen);
-            final_status = STATUS_SUCCESS;
+            final_status = alpc_deliver(recv_msg, &hdr, pending->ReplyBody,
+                                        pending->ReplyBodyLen);
         } else {
             final_status = pending->ReplyStatus;
         }

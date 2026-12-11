@@ -152,25 +152,61 @@ static void test_ssdt_main_count(void)
     }
 }
 
-static NTSTATUS test_ssdt_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                  uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS test_ssdt_handler(uint64_t a1)
 {
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     return (NTSTATUS)a1;  /* echo first arg as status */
 }
 
+static NTSTATUS test_ssdt_sum6(uint64_t a1, uint64_t a2, uint64_t a3,
+                               uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    return (NTSTATUS)(a1 + (a2 << 4) + (a3 << 8) + (a4 << 12) + (a5 << 16) + (a6 << 20));
+}
+
+static NTSTATUS test_ssdt_seven(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
+                                uint64_t a5, uint64_t a6, uint64_t a7)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    return (NTSTATUS)a7;
+}
+
+_Static_assert(SSDT_ARGC(test_ssdt_handler) == 1, "one parameter is one argument");
+_Static_assert(SSDT_ARGC(test_ssdt_seven) == 7, "seven parameters are seven arguments");
+
 static void test_ssdt_register_and_dispatch(void)
 {
+    const SSDT_TABLE *t = ssdt_get_table(SSDT_TABLE_MAIN);
     /* Register a test handler at a high unused index */
-    int r = ssdt_register(0x03FF, test_ssdt_handler);
+    int r = ssdt_register(0x03FF, (SSDT_HANDLER)(void *)test_ssdt_handler,
+                          SSDT_ARGC(test_ssdt_handler));
     TEST_ASSERT_EQ(r, 0, "ssdt_register returns 0 on success");
+    TEST_ASSERT_EQ(t->argc[0x3FF], 1, "the table keeps the handler's argument count");
 
     NTSTATUS s = ssdt_dispatch(0x03FF, STATUS_SUCCESS, 0, 0, 0, 0, 0);
     TEST_ASSERT_EQ(s, STATUS_SUCCESS,
                    "ssdt_dispatch calls registered handler");
 
+    ssdt_register(0x03FF, (SSDT_HANDLER)(void *)test_ssdt_sum6, SSDT_ARGC(test_ssdt_sum6));
+    s = ssdt_dispatch(0x03FF, 1, 2, 3, 4, 5, 6);
+    TEST_ASSERT_EQ((uint32_t)s, 0x654321u, "six arguments reach their parameters in order");
+
+    ssdt_register(0x03FF, (SSDT_HANDLER)(void *)test_ssdt_seven, SSDT_ARGC(test_ssdt_seven));
+    s = ssdt_dispatch(0x03FF, 0, 0, 0, 0, 0, 0);
+    TEST_ASSERT_EQ((uint32_t)s, (uint32_t)STATUS_INVALID_PARAMETER,
+                   "a kernel call cannot reach a service with a seventh argument");
+    static const uint64_t words[SSDT_ARGC_MAX] = { [6] = 0x1234 };
+    TEST_ASSERT_EQ((uint32_t)ssdt_dispatch_words(0x03FF, words), 0x1234u,
+                   "the whole list reaches a seventh parameter");
+
+    r = ssdt_register(0x03FF, (SSDT_HANDLER)(void *)test_ssdt_handler, SSDT_ARGC_MAX + 1);
+    TEST_ASSERT_EQ(r, -1, "more arguments than a call can carry are refused");
+    TEST_ASSERT_EQ(t->argc[0x3FF], 7, "and the slot keeps what it had");
+
     /* Restore stub */
-    ssdt_register(0x03FF, ssdt_stub_not_implemented);
+    ssdt_register(0x03FF, ssdt_stub_not_implemented, 0);
+    s = ssdt_dispatch(0x03FF, 0, 0, 0, 0, 0, 0);
+    TEST_ASSERT_EQ((uint32_t)s, (uint32_t)STATUS_NOT_IMPLEMENTED,
+                   "an unregistered service reports it is not implemented");
 }
 
 /* ---- per_cpu_data assembly offsets ---- */

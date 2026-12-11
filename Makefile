@@ -1236,6 +1236,7 @@ $(SYSROOT)/hello.exe $(SYSROOT)/cmd.exe $(SYSROOT)/sysinfo.exe $(SYSROOT)/test_h
                                                                               user/include/test.h \
                                                                               user/include/syscall.h \
                                                                               user/include/abi_numbers.h \
+                                                                              user/include/ntsys.h \
                                                                               $(ABI_CONTRACT_H) \
                                                                               $(ABI_STAMP) \
                                                                               user/include/teb.h \

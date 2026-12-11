@@ -96,7 +96,7 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  31   | Modern ALPC port syscalls                                      | §20, TODO-24 §8-§9 |  [x]   |
 | 💎  |  32   | Post-ship follow-up backfill (2026-07-31 cohort)               | --                 |  [ ]   |
 | 💎  |  33   | Legacy `SYS_*` number allocation across roadmaps               | §4                 |  [ ]   |
-| 💎  |  34   | Per-service SSDT argument counts                               | §4                 |  [ ]   |
+| 💎  |  34   | Per-service SSDT argument counts                               | §4                 |  [/]   |
 
 > 💎 = parity -- Windows NT and Linux both have equivalents for these categories.
 > ⭐ = exclusive -- the ZwXxx privilege layer, the audit hook, SSDT integrity protection, and the IOSB/LastError unified path go beyond what Linux offers.
@@ -246,8 +246,7 @@ Windows NT's original software-interrupt syscall vector. Required for early ntdl
 - [x] INT 0x80 kept active alongside INT 0x2E (both paths coexist)
 - [x] Commit: `"kernel: nt -- INT 0x2E syscall compatibility path"`
 - [ ] **Extend INT 0x2E + SYSCALL entry to read stack arguments 5-6+**: Windows x64 ABI passes the first 4 args in `R10`/`RDX`/`R8`/`R9` and args 5+ on the user stack at `[RSP+0x28]`, `[RSP+0x30]`, ... Today `syscall_handler_2e()` in `src/kernel/sched/syscall.c` and `syscall_entry` in `src/kernel/sched/syscall_entry.asm` only populate the first 4 register slots plus whatever the dispatcher already has in `a5`/`a6`, so any `NtXxx` with more than 4 parameters has to kludge the rest through an extended-args struct at `a5` (e.g. `NT_MAPVIEW_ARGS` in `include/kernel/nt/nt_section.h`). Retrofit both entry paths to probe `[RSP+0x28..]` for the user stack frame with `ProbeForReadIfUser` and populate `a5`/`a6` directly (and any future `a7..a10` via an on-stack `SSDT_ARGS` struct passed to `ssdt_dispatch()`). Then delete `NT_MAPVIEW_ARGS` and the `NtCreateSection` packed-flags kludge at `nt_section.c:93-94`. This auto-closes TODO-12 §18 Accepted #1 (10-parameter `NtMapViewOfSection` stack ABI).
-  - Checked 2026-11-07: `syscall_entry.asm` still does `xor r9, r9` for arg5 and `syscall.c:1319` passes `0, 0`. No external blocker. s14 and `nt_timer.c:13-15` wait on this.
-  - Only a service whose count (§34) says so takes its fifth and sixth from the stack: the rest of today's callers pass four, and what lies there is not theirs.
+  - §34 (2026-12-11) built the entry half: both entries read the fifth argument onward by the service's count. Left here: the packed section arguments, the memory round trip and the firmware-variable round trip below.
   - Test from ring 3, through each entry: `NtAllocateVirtualMemory` reserves, commits, is written to and releases; read-only memory is reported so and refuses a write.
   - Also waits on this: 01-boot-platform/TODO-07 §11 (item: "Live-boot `bootcfg` native binary"). `NtSetSystemEnvironmentValueEx` takes Attributes as arg5, so a ring-3 write arrives with 0 and UEFI deletes the variable; add a ring-3 set-then-query round trip to this item's tests.
 
@@ -369,9 +368,9 @@ Core file I/O entry points routed through the Object Manager (→ XREF TODO-05).
 - [ ] [Critical] NtReadFile/NtQueryDirectoryFile output via a kmalloc'd kernel bounce buffer, then copy_to_user only the bytes produced -- ProbeForWriteIfUser alone is a range check, not a TOCTOU-safe guarded copy-out. (§6 design)
   - NtWriteFile needs the same capture inbound: today both pass the user pointer through vfs_read/vfs_write to the block driver, which checks it against the kernel root, not the process's, so a span over a process guard page passes and faults in kernel mode (found by `02-kernel-core/TODO-33` section 3 review, 2026-12-09). The block layer's refusal of user-range buffers lands after this: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md` section 20 (item: "The block layer refuses a buffer outside the kernel half").
 - [ ] [Critical] NtCreateFile: snapshot OBJECT_ATTRIBUTES + embedded UNICODE_STRING + bounded ObjectName->Buffer via copy_from_user into a kernel NUL-terminated path before `oa_extract_path`; write FileHandle/IOSB via copy_to_user. (§6 design)
-- [ ] [H] NtReadFile/NtWriteFile ByteOffset (a5): ProbeForReadIfUser + copy_from_user into a local uint64_t and use the local -- never deref a5 directly. (§6 design)
+- [x] [H] NtReadFile/NtWriteFile ByteOffset (a5): ProbeForReadIfUser + copy_from_user into a local uint64_t and use the local -- never deref a5 directly. (§6 design)
 - [ ] Length failures on Nt*Information{Process,Thread,JobObject} should return `STATUS_INFO_LENGTH_MISMATCH`, not `STATUS_BUFFER_TOO_SMALL` (NT convention); repo-wide sweep. -> XREF: `TODO-25-kernel-resource-accounting-quotas.md §8`
-- [ ] [Critical] Probe + bounce the INFORMATION-class handlers too: `job_memcpy` and every raw `*ret_length` store in the Query*Information handlers are ring-3-addressed kernel writes. -> XREF: `TODO-25-kernel-resource-accounting-quotas.md §8`
+- [ ] [Critical] Probe + bounce the INFORMATION-class handlers too: `job_memcpy` is a ring-3-addressed kernel write (§34 did every ReturnLength). -> XREF: `TODO-25-kernel-resource-accounting-quotas.md §8`
 - [x] Commit: `"kernel: nt -- NtCreateFile, NtOpenFile, NtClose, NtReadFile, NtWriteFile"`
 
 **Test checkpoint:** `NtCreateFile` on `X:\Logs\kernel.log` returns `STATUS_SUCCESS` + valid HANDLE. `NtClose(handle)` returns `STATUS_SUCCESS`; second `NtClose` returns `STATUS_INVALID_HANDLE`. `NtReadFile` populates IOSB correctly.
@@ -712,7 +711,7 @@ Extended file operations: metadata queries, attribute modification, device I/O c
 - [x] `NtEnumerateValueKey(KeyHandle, Index, KeyValueInformationClass, KeyValueInformation, Length, ResultLength)` → SSDT 0x009A
 - [x] `NtQueryKey(KeyHandle, KeyInformationClass, KeyInformation, Length, ResultLength)` → SSDT 0x009B
 - [/] Registry syscalls with 5+ args (NtSetValueKey, NtQueryValueKey, NtEnumerate*, NtQueryKey, NtCreateKey Disposition) drop a5/a6 on real ring-3 calls until the entry paths load user-stack args.
-  - Waits on s3 (item: "Extend INT 0x2E + SYSCALL entry to read stack arguments 5-6+").
+  - §34 delivers the fifth and sixth since 2026-12-11. Left: the Disposition output of NtCreateKey, its seventh.
 - [ ] `NtEnumerateKey(KeyFullInformation)` opens a transient child HKEY per entry (128-slot pool, fails under handle pressure). Add a `RegQueryInfoKeyDirect(reg_key_t*)` metadata helper to fill KEY_FULL_INFORMATION without a handle.
 - [x] Commit: `"kernel: nt -- core registry syscalls wired to SSDT (create/open/query/set/delete/enumerate)"` (6d6535d5)
 
@@ -1416,16 +1415,43 @@ Roadmaps outside this file reserve fixed legacy `INT 0x80` numbers for services 
 
 > **Spawned-by:** root
 
-Every SSDT handler takes six `uint64_t` registers and the table records no argument count per service, so nothing checks that a user stub passes what its handler reads, and a call with more than six arguments has no place to say how much of the user stack to copy. Windows keeps that count per service (`KiArgumentTable`). Found while making the INT 0x80 fingerprint cover argument counts (`00-infrastructure/TODO-08-automation-hardening.md` section 37, which covers INT 0x80 only).
+Before this section every SSDT handler took six `uint64_t` registers and the table recorded no argument count, so nothing checked that a user stub passed what its handler read, and arguments past the fourth never arrived from ring 3. Windows keeps that count per service (`KiArgumentTable`). Found while making the INT 0x80 fingerprint cover argument counts (`00-infrastructure/TODO-08-automation-hardening.md` section 37, which covers INT 0x80 only).
 
 -> XREF: `00-infrastructure/TODO-08-automation-hardening.md` §37 (the `ARGC_SYS_*` generator to extend).
 
-- [ ] Record an argument count with each `ssdt_register()` entry, taken from the handler, not typed by hand
-- [ ] Copy stack arguments past the sixth by that count on entry, with the same user-pointer checks as the register arguments
-- [ ] Hash the counts into `IMPOSSIBLE_OS_ABI_HASH` and refuse a user stub that passes another count at build time
-- [ ] Commit: `"nt: SSDT services carry their argument count"`
+- [x] Record an argument count with each registered service, taken from the handler, not typed by hand
+- [x] Copy the stack arguments, from the fifth on, by that count at both entries; a stack that cannot be read refuses the call with nothing done
+- [x] Hash the counts into `IMPOSSIBLE_OS_ABI_HASH` and refuse a user stub that passes another count at build time
+- [x] Commit: `"nt: SSDT services carry their argument count"`
+
+> **Notes:**
+> - **What shipped** -- each service's argument count comes from its handler's parameter list; both native entries read the fifth argument onward from the user stack by that count.
+> - **How it integrates** -- `SSDT_ENTRY` in `ssdt.h` holds a registration to the generated `ARGC_SSDT_*` count; `user/include/ntsys.h` holds a ring-3 call to the same one.
+> - **Downstream effects** -- pointers passed as the fifth or sixth argument became reachable from ring 3, so every handler that writes through one now copies out safely.
+> - **Scope boundary** -- the pointers in the first four arguments are section 6's; the packed section-view arguments are section 3's.
 
 **Test checkpoint:** a service registered with one count and called with another fails the build or the ABI check; a seven-argument service reads its seventh argument from the user stack. Test on: WSL2 dev host.
+
+- [x] Volume queries gain unchecked kernel writes
+  - Fixed: the file, volume, registry, token, job, process, section and directory replies are built in the kernel and copied out with a fault-safe copy.
+  - P1, plan pass at `6a6faa676`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1424`
+  - Recommendation: Build the volume result in kernel memory and use guarded copyout for both destinations, including the buffer-overflow status path. Exercise invalid output and status-block pointers independently through ring 3.
+- [x] ALPC receive writes through a user pointer after waiting
+  - Fixed: the receive and the synchronous reply deliver through a fault-safe copy after the wait; the entry is released either way.
+  - P1, plan pass at `6a6faa676`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1424`
+  - Recommendation: Keep receive and reply data in kernel-owned storage until delivery. Perform fault-recoverable copyout after the wait and define message ownership on copy failure so cleanup cannot lose or double-release the entry.
+- [x] A protection change can report success without returning the old protection
+  - Fixed: OldProtect is written before the change, and a write that fails changes nothing; the ring-3 test keeps it in the page it protects.
+  - P2, plan pass at `6a6faa676`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1424`
+  - Recommendation: Specify how the protection operation handles outputs that overlap the affected pages. Ensure a failed required copyout cannot return success, and test the overlapping OldProtect case through ring 3.
+- [x] Trimming unused parameters publishes the wrong stub contract
+  - Fixed: a parameter the service names but does not read yet is kept; the ring-3 test calls NtRemoveIoCompletion with its five.
+  - P2, plan pass at `6a6faa676`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1423-1425`
+  - Recommendation: Remove only transport padding. Retain named ABI parameters even when their behavior is deferred, and compile a five-argument NtRemoveIoCompletion stub as a positive contract test.
+- [x] The wide dispatch call has undefined C behavior
+  - Fixed: each call is made through a pointer of the handler's own parameter count.
+  - P3, plan pass at `6a6faa676`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1423-1424`
+  - Recommendation: Generate a uniform adapter per registration that accepts a captured argument array and calls the handler through its actual prototype. Use the same adapter for audited and unaudited dispatch.
 
 ---
 

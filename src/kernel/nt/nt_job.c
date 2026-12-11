@@ -40,24 +40,6 @@ static const char *job_oa_name(OBJECT_ATTRIBUTES *oa)
     return (const char *)oa->ObjectName->Buffer;
 }
 
-/* Write a ReturnLength out-parameter safely. The surrounding classes store
- * through the caller's uint32_t* directly, which is a ring-3-controlled kernel
- * write; the quota class must not extend that, and a NULL pointer is legal
- * (the caller simply does not want the length). */
-static NTSTATUS job_write_ret_len(uint32_t *ret_len, uint32_t value)
-{
-    NTSTATUS st;
-
-    if (!ret_len)
-        return STATUS_SUCCESS;
-    st = ProbeForWriteIfUser(ret_len, (uint32_t)sizeof(value), 4);
-    if (st != STATUS_SUCCESS)
-        return st;
-    if (copy_to_user(ret_len, &value, (uint32_t)sizeof(value)) != 0)
-        return STATUS_ACCESS_VIOLATION;
-    return STATUS_SUCCESS;
-}
-
 /* Resolve a job HANDLE to its JOB_OBJECT body (type-checked). Returns the body
  * WITHOUT taking a reference -- the caller's open handle keeps the object alive
  * for the duration of the syscall (the existing per-object handler contract). */
@@ -99,15 +81,14 @@ static void job_memcpy(void *dst, const void *src, uint32_t n)
 /* --- NtCreateJobObject (0x0160) -----------------------------------------
  * a1 = HANDLE* JobHandle (out), a2 = ACCESS_MASK, a3 = OBJECT_ATTRIBUTES*.
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtCreateJobObject_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                          uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtCreateJobObject_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     HANDLE *out = (HANDLE *)a1;
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a3;
     const char *name;
     HANDLE h;
 
-    (void)a2; (void)a4; (void)a5; (void)a6;
+    (void)a2;
 
     if (!out)
         return STATUS_INVALID_PARAMETER;
@@ -123,15 +104,14 @@ static NTSTATUS NtCreateJobObject_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 }
 
 /* --- NtOpenJobObject (0x0161) -------------------------------------------- */
-static NTSTATUS NtOpenJobObject_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                        uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtOpenJobObject_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     HANDLE *out = (HANDLE *)a1;
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a3;
     const char *name;
     void *body;
 
-    (void)a2; (void)a4; (void)a5; (void)a6;
+    (void)a2;
 
     if (!out)
         return STATUS_INVALID_PARAMETER;
@@ -154,15 +134,11 @@ static NTSTATUS NtOpenJobObject_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 /* --- NtAssignProcessToJobObject (0x0162) ---------------------------------
  * a1 = JobHandle, a2 = ProcessHandle.
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtAssignProcessToJobObject_handler(uint64_t a1, uint64_t a2,
-                                                   uint64_t a3, uint64_t a4,
-                                                   uint64_t a5, uint64_t a6)
+static NTSTATUS NtAssignProcessToJobObject_handler(uint64_t a1, uint64_t a2)
 {
     JOB_OBJECT *job = job_lookup((HANDLE)(int32_t)a1);
     struct task *t = proc_from_handle((HANDLE)(int32_t)a2);
     NTSTATUS st;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!job)
         return STATUS_INVALID_HANDLE;
@@ -180,13 +156,10 @@ static NTSTATUS NtAssignProcessToJobObject_handler(uint64_t a1, uint64_t a2,
 /* --- NtTerminateJobObject (0x0163) ---------------------------------------
  * a1 = JobHandle, a2 = ExitStatus.
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtTerminateJobObject_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                             uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtTerminateJobObject_handler(uint64_t a1, uint64_t a2)
 {
     JOB_OBJECT *job = job_lookup((HANDLE)(int32_t)a1);
     int32_t exit_code = (int32_t)a2;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!job)
         return STATUS_INVALID_HANDLE;
@@ -197,17 +170,14 @@ static NTSTATUS NtTerminateJobObject_handler(uint64_t a1, uint64_t a2, uint64_t 
 /* --- NtQueryInformationJobObject (0x0164) --------------------------------
  * a1 = JobHandle, a2 = InfoClass, a3 = Buffer, a4 = Length, a5 = RetLen* (out).
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtQueryInformationJobObject_handler(uint64_t a1, uint64_t a2,
-                                                    uint64_t a3, uint64_t a4,
-                                                    uint64_t a5, uint64_t a6)
+static NTSTATUS NtQueryInformationJobObject_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                                    uint64_t a4, uint64_t a5)
 {
     JOB_OBJECT *job = job_lookup((HANDLE)(int32_t)a1);
     uint32_t info_class = (uint32_t)a2;
     void *buffer = (void *)a3;
     uint32_t length = (uint32_t)a4;
     uint32_t *ret_len = (uint32_t *)a5;
-
-    (void)a6;
 
     if (!job)
         return STATUS_INVALID_HANDLE;
@@ -240,8 +210,7 @@ static NTSTATUS NtQueryInformationJobObject_handler(uint64_t a1, uint64_t a2,
         ob_job_collect_accounting(job, &acct, (IO_COUNTERS *)0);
         ObDereferenceObject(job);
         job_memcpy(buffer, &acct, sizeof(acct));
-        if (ret_len) *ret_len = sizeof(acct);
-        return STATUS_SUCCESS;
+        return nt_put_u32(ret_len, (uint32_t)sizeof(acct));
     }
     case JobObjectBasicAndIoAccountingInformation: {
         JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION both;
@@ -252,8 +221,7 @@ static NTSTATUS NtQueryInformationJobObject_handler(uint64_t a1, uint64_t a2,
         ob_job_collect_accounting(job, &both.BasicInfo, &both.IoInfo);
         ObDereferenceObject(job);
         job_memcpy(buffer, &both, sizeof(both));
-        if (ret_len) *ret_len = sizeof(both);
-        return STATUS_SUCCESS;
+        return nt_put_u32(ret_len, (uint32_t)sizeof(both));
     }
     case JobObjectBasicLimitInformation: {
         JOBOBJECT_BASIC_LIMIT_INFORMATION lim;
@@ -261,8 +229,7 @@ static NTSTATUS NtQueryInformationJobObject_handler(uint64_t a1, uint64_t a2,
             return STATUS_BUFFER_TOO_SMALL;
         ob_job_collect_limits(job, &lim);
         job_memcpy(buffer, &lim, sizeof(lim));
-        if (ret_len) *ret_len = sizeof(lim);
-        return STATUS_SUCCESS;
+        return nt_put_u32(ret_len, (uint32_t)sizeof(lim));
     }
     case JobObjectExtendedLimitInformation: {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION ext;
@@ -273,8 +240,7 @@ static NTSTATUS NtQueryInformationJobObject_handler(uint64_t a1, uint64_t a2,
             ((uint8_t *)&ext)[i] = 0;
         ob_job_collect_limits(job, &ext.BasicLimitInformation);
         job_memcpy(buffer, &ext, sizeof(ext));
-        if (ret_len) *ret_len = sizeof(ext);
-        return STATUS_SUCCESS;
+        return nt_put_u32(ret_len, (uint32_t)sizeof(ext));
     }
     case JobObjectQuotaLimitInformation: {
         /* Probe + bounce-copy, NOT the sibling classes' job_memcpy straight
@@ -290,7 +256,7 @@ static NTSTATUS NtQueryInformationJobObject_handler(uint64_t a1, uint64_t a2,
             /* Hand back the size a caller needs, like the sibling process
              * quota class does -- a probe-then-size caller has no other way
              * to learn the V1 length. */
-            (void)job_write_ret_len(ret_len, (uint32_t)sizeof(q));
+            (void)nt_put_u32(ret_len, (uint32_t)sizeof(q));
             return STATUS_BUFFER_TOO_SMALL;
         }
         ob_job_collect_quota_limits(job, &q);
@@ -299,7 +265,7 @@ static NTSTATUS NtQueryInformationJobObject_handler(uint64_t a1, uint64_t a2,
             return st;
         if (copy_to_user(buffer, &q, (uint32_t)sizeof(q)) != 0)
             return STATUS_ACCESS_VIOLATION;
-        return job_write_ret_len(ret_len, (uint32_t)sizeof(q));
+        return nt_put_u32(ret_len, (uint32_t)sizeof(q));
     }
     case JobObjectBasicProcessIdList: {
         JOBOBJECT_BASIC_PROCESS_ID_LIST *list =
@@ -321,8 +287,9 @@ static NTSTATUS NtQueryInformationJobObject_handler(uint64_t a1, uint64_t a2,
         list->NumberOfProcessIdsInList  = written;
         for (i = 0; i < written; i++)
             list->ProcessIdList[i] = pids[i];
-        if (ret_len)
-            *ret_len = header + written * (uint32_t)sizeof(uint64_t);
+        NTSTATUS st = nt_put_u32(ret_len, header + written * (uint32_t)sizeof(uint64_t));
+        if (!NT_SUCCESS(st))
+            return st;
         /* Partial result if the caller's buffer could not hold every pid. */
         return (written < assigned) ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
     }
@@ -334,16 +301,13 @@ static NTSTATUS NtQueryInformationJobObject_handler(uint64_t a1, uint64_t a2,
 /* --- NtSetInformationJobObject (0x0165) ----------------------------------
  * a1 = JobHandle, a2 = InfoClass, a3 = Buffer, a4 = Length.
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtSetInformationJobObject_handler(uint64_t a1, uint64_t a2,
-                                                  uint64_t a3, uint64_t a4,
-                                                  uint64_t a5, uint64_t a6)
+static NTSTATUS NtSetInformationJobObject_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                                  uint64_t a4)
 {
     JOB_OBJECT *job = job_lookup((HANDLE)(int32_t)a1);
     uint32_t info_class = (uint32_t)a2;
     void *buffer = (void *)a3;
     uint32_t length = (uint32_t)a4;
-
-    (void)a5; (void)a6;
 
     if (!job)
         return STATUS_INVALID_HANDLE;
@@ -398,13 +362,10 @@ static NTSTATUS NtSetInformationJobObject_handler(uint64_t a1, uint64_t a2,
  * a1 = ProcessHandle, a2 = JobHandle.
  * If JobHandle is NULL, tests membership in ANY job (Win32 semantics).
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtIsProcessInJob_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                         uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtIsProcessInJob_handler(uint64_t a1, uint64_t a2)
 {
     struct task *t = proc_from_handle((HANDLE)(int32_t)a1);
     HANDLE job_handle = (HANDLE)(int32_t)a2;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!t)
         return STATUS_INVALID_HANDLE;
@@ -431,13 +392,12 @@ static NTSTATUS NtIsProcessInJob_handler(uint64_t a1, uint64_t a2, uint64_t a3,
  * non-empty set is not implemented and is tracked for a scheduler owner. The
  * registration itself is a permanent promise (never removed).
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtCreateJobSet_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                       uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtCreateJobSet_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     uint32_t num_job = (uint32_t)a1;
     void *user_job_set = (void *)a2;
 
-    (void)a3; (void)a4; (void)a5; (void)a6;
+    (void)a3;
 
     if (num_job == 0)
         return STATUS_SUCCESS;          /* nothing to associate */
@@ -454,12 +414,12 @@ static NTSTATUS NtCreateJobSet_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
 void nt_job_register_ssdt(void)
 {
-    ssdt_register(SSDT_NtCreateJobObject,          (SSDT_HANDLER)NtCreateJobObject_handler);
-    ssdt_register(SSDT_NtOpenJobObject,            (SSDT_HANDLER)NtOpenJobObject_handler);
-    ssdt_register(SSDT_NtAssignProcessToJobObject, (SSDT_HANDLER)NtAssignProcessToJobObject_handler);
-    ssdt_register(SSDT_NtTerminateJobObject,       (SSDT_HANDLER)NtTerminateJobObject_handler);
-    ssdt_register(SSDT_NtQueryInformationJobObject,(SSDT_HANDLER)NtQueryInformationJobObject_handler);
-    ssdt_register(SSDT_NtSetInformationJobObject,  (SSDT_HANDLER)NtSetInformationJobObject_handler);
-    ssdt_register(SSDT_NtIsProcessInJob,           (SSDT_HANDLER)NtIsProcessInJob_handler);
-    ssdt_register(SSDT_NtCreateJobSet,             (SSDT_HANDLER)NtCreateJobSet_handler);
+    ssdt_register(SSDT_ENTRY(SSDT_NtCreateJobObject, NtCreateJobObject_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtOpenJobObject, NtOpenJobObject_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtAssignProcessToJobObject, NtAssignProcessToJobObject_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtTerminateJobObject, NtTerminateJobObject_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryInformationJobObject, NtQueryInformationJobObject_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSetInformationJobObject, NtSetInformationJobObject_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtIsProcessInJob, NtIsProcessInJob_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtCreateJobSet, NtCreateJobSet_handler));
 }

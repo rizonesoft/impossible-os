@@ -20,6 +20,8 @@
 #                                           constants a ring-3 test asserts on
 #   src/kernel/sched/syscall.c          -- syscall_handler(): the argument
 #                                           count each INT 0x80 case reads
+#   src/kernel/**/*.c (SSDT_ENTRY)      -- each native service's argument
+#                                           count, from its handler
 #
 # Output -- exactly ONE generated file:
 #   abi/generated/abi_contract.h  -- generated; committed; do NOT edit by hand
@@ -67,7 +69,27 @@ TASK_H    = os.path.join(REPO_ROOT, 'include', 'kernel', 'sched', 'task.h')
 # non-header input listed here must also be named there; a test pins that.
 SYSCALL_C = os.path.join(REPO_ROOT, 'src', 'kernel', 'sched', 'syscall.c')
 SYSCALL_HANDLER = 'syscall_handler'
-NON_HEADER_INPUTS = (SYSCALL_C,)
+
+
+def ssdt_sources(root: str = None) -> tuple:
+    """Every kernel source that registers a native service with SSDT_ENTRY.
+    The test directory is left out: a suite registers throwaway handlers.
+    scripts/abi-stamp-check.sh hashes the same set."""
+    top = os.path.join(root or REPO_ROOT, 'src', 'kernel')
+    found = []
+    for dirpath, dirs, files in os.walk(top):
+        if dirpath == top and 'test' in dirs:
+            dirs.remove('test')
+        for name in files:
+            path = os.path.join(dirpath, name)
+            if name.endswith('.c') and os.path.isfile(path):
+                with open(path, encoding='utf-8', errors='replace') as f:
+                    if 'SSDT_ENTRY' in f.read():
+                        found.append(path)
+    return tuple(sorted(found))
+
+
+NON_HEADER_INPUTS = (SYSCALL_C,) + ssdt_sources()
 # The SINGLE generated destination. Both former destinations
 # (user/include/abi_numbers.h, include/kernel/abi_hash.h) are now static
 # committed shims over this file -- see HEADER_TEMPLATE for why one file is
@@ -1530,6 +1552,54 @@ def syscall_arities(syscalls, clang, flavors=None, source=None,
     return ([(n, next(iter(seen[n])) if n in seen else None) for n in names], [])
 
 
+SSDT_ENTRY_RE = re.compile(r'\bSSDT_ENTRY(_UNBUILT)?\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)')
+_C_NOISE_RE = re.compile(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"', re.S)
+
+
+def ssdt_arities(ssdt, sources) -> tuple:
+    """[(SSDT_name, argument count or None)] for the registered services, read
+    from the handlers' parameter lists, and the errors. None is a service that
+    only reports it is not built. The compiler holds each count to the handler's
+    type (SSDT_ENTRY in ssdt.h), so a misread here is a build error there."""
+    known = {name for name, _v, _l in ssdt}
+    seen, errors = {}, []
+    for path, raw in sources:
+        text = _C_NOISE_RE.sub(' ', raw)
+        for unbuilt, svc, fn in SSDT_ENTRY_RE.findall(text):
+            if svc not in known:
+                errors.append(f'{path}: {svc} is registered but is not in '
+                              f'service_numbers.h')
+                continue
+            lists = {' '.join(m.split()) for m in re.findall(
+                r'\bNTSTATUS\s+' + fn + r'\s*\(([^()]*)\)\s*\{', text)}
+            if len(lists) != 1:
+                errors.append(f'{path}: {svc} is handled by {fn}, which has '
+                              f'{len(lists)} definitions there; one is needed')
+                continue
+            params = lists.pop()
+            count = 0 if params in ('', 'void') else params.count(',') + 1
+            count = None if unbuilt else count
+            if seen.setdefault(svc, count) != count:
+                errors.append(f'{svc} is registered with {seen[svc]} and with '
+                              f'{count} arguments')
+    return (sorted(seen.items()), errors)
+
+
+def read_sources(paths) -> list:
+    out = []
+    for path in paths:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            out.append((os.path.relpath(path, REPO_ROOT), f.read()))
+    return out
+
+
+def format_ssdt_arity_block(arities) -> str:
+    lines = ['/* ---- Native service argument counts (ARGC_SSDT_*), read from the '
+             'handlers ---------- */']
+    lines += [f'#define {ARGC_PREFIX + n:<44} {c}' for n, c in arities if c is not None]
+    return '\n'.join(lines) + '\n'
+
+
 def format_arity_block(arities) -> str:
     handled = [(n, c) for n, c in arities if c is not None]
     absent = [n for n, c in arities if c is None]
@@ -1559,6 +1629,7 @@ HEADER_TEMPLATE = '''\
  *   include/kernel/nt/ntstatus.h         (NTSTATUS return codes)
  *   include/kernel/sched/task.h          (TASK_EXIT_* exit statuses)
  *   src/kernel/sched/syscall.c           (ARGC_SYS_* argument counts)
+ *   src/kernel, SSDT_ENTRY lines         (ARGC_SSDT_* argument counts)
  *
  * Any kernel-side renumber that forgets to regenerate this header will
  * fail `make check-abi` before the drift leaks to runtime. User-mode
@@ -1576,8 +1647,9 @@ HEADER_TEMPLATE = '''\
  * destinations are now STATIC committed shims over this file; a shim
  * carries no generated data, so it cannot desynchronize from the source.
  *
- * TWO INDEPENDENT GUARDS, deliberately. The fingerprint is always visible;
- * the number tables appear only under ABI_CONTRACT_WANT_NUMBERS, which the
+ * TWO INDEPENDENT GUARDS, deliberately. The fingerprint and the native
+ * services' argument counts are always visible (the kernel checks each handler
+ * against its count); the number tables appear only under ABI_CONTRACT_WANT_NUMBERS, which the
  * ring-3 shim defines and the kernel shim does not -- the kernel already
  * defines SYS_* in include/kernel/sched/syscall.h and would collide. The
  * guards are separate rather than one `#pragma once` so INCLUSION ORDER
@@ -1593,6 +1665,7 @@ HEADER_TEMPLATE = '''\
 #define IMPOSSIBLE_OS_ABI_CONTRACT_H
 
 {hash_block}
+{ssdt_arity_block}
 #endif /* IMPOSSIBLE_OS_ABI_CONTRACT_H */
 
 #if defined(ABI_CONTRACT_WANT_NUMBERS) && !defined(IMPOSSIBLE_OS_ABI_NUMBERS_H)
@@ -1621,10 +1694,10 @@ def format_block(title: str, entries: list[tuple[str, int, str]], name_width: in
 
 
 def render(syscalls, ssdt, ntstatus, exit_status, abi_hash: int,
-           arities) -> str:
+           arities, ssdt_argc=()) -> str:
     hash_block = (
         '/* ---- ABI fingerprint (FNV-1a 64-bit) --------------------------------------------------------- */\n'
-        '/* Hash over the sorted tuple of (SYS_*, ARGC_SYS_*, SSDT_*, FAULT_*, exported\n'
+        '/* Hash over the sorted tuple of (SYS_*, ARGC_*, SSDT_*, FAULT_*, exported\n'
         ' * TASK_EXIT_* statuses, TEB offsets, KUSD offsets). The STATUS_* codes\n'
         ' * in the number block are NOT fingerprinted -- they mirror a stable external\n'
         ' * contract rather than a number this kernel assigns. Changing an\n'
@@ -1648,6 +1721,7 @@ def render(syscalls, ssdt, ntstatus, exit_status, abi_hash: int,
     )
     return HEADER_TEMPLATE.format(
         hash_block=hash_block,
+        ssdt_arity_block=format_ssdt_arity_block(ssdt_argc),
         syscall_block=format_block('INT 0x80 syscall numbers (SYS_*, FAULT_*)', syscalls, 24),
         arity_block=format_arity_block(arities),
         ssdt_block=format_block('SSDT service numbers (SSDT_*) -- fastpath probe', ssdt, 32),
@@ -1683,8 +1757,8 @@ def compute_abi_hash(syscalls, ssdt, exit_status, teb_layout, kusd_layout,
     Exit statuses use the EXPORTED list only -- a resolve-only helper
     symbol is not a ring-3 contract and must not version-skew binaries.
 
-    `arities` is the (SYS_name, argument count or None) list from
-    syscall_arities(). Keyword-only and required: a number alone does not
+    `arities` is the (name, argument count or None) list from
+    syscall_arities() and ssdt_arities(). Keyword-only and required: a number alone does not
     fix a call's shape, so a caller that forgot the counts would publish a
     fingerprint under which a binary passing (path, len) still agrees with a
     kernel reading (path, argv, envp).
@@ -1709,7 +1783,7 @@ def compute_abi_hash(syscalls, ssdt, exit_status, teb_layout, kusd_layout,
 # Constant families the generator owns. Any macro whose name starts with one of
 # these is an ABI number that must come from the generated contract and from
 # nowhere else.
-SHIM_OWNED_PREFIXES = ('SYS_', 'ARGC_SYS_', 'SSDT_', 'STATUS_', 'FAULT_', 'TASK_EXIT_',
+SHIM_OWNED_PREFIXES = ('SYS_', 'ARGC_SYS_', 'ARGC_SSDT_', 'SSDT_', 'STATUS_', 'FAULT_', 'TASK_EXIT_',
                        'IMPOSSIBLE_OS_ABI_HASH', 'EX_ABI_MISMATCH')
 
 def user_cpp_flags() -> tuple:
@@ -2025,6 +2099,12 @@ SSDT_USER_ALLOWLIST = frozenset({
     'SSDT_NtQuerySystemInformation',
     'SSDT_NtQueryEnvironmentVariable',   # test_process: a refused exec keeps environ
     'SSDT_NtSetEnvironmentVariable',
+    'SSDT_NtCreateTimer',                # test_fastpath_fuzz: arguments on the stack
+    'SSDT_NtSetTimer',
+    'SSDT_NtRemoveIoCompletion',
+    'SSDT_NtAllocateVirtualMemory',
+    'SSDT_NtProtectVirtualMemory',
+    'SSDT_NtQueryInformationProcess',
 })
 
 # Similarly: ntstatus.h is hundreds of codes; we export the subset a
@@ -2033,6 +2113,7 @@ NTSTATUS_USER_ALLOWLIST = frozenset({
     'STATUS_SUCCESS',
     'STATUS_INVALID_HANDLE',
     'STATUS_ACCESS_DENIED',
+    'STATUS_ACCESS_VIOLATION',
     'STATUS_NOT_IMPLEMENTED',
 })
 
@@ -2405,11 +2486,18 @@ def main() -> int:
               'teach handler_arities()', file=sys.stderr)
         return 1
 
+    ssdt_argc, ssdt_errs = ssdt_arities(ssdt_all, read_sources(ssdt_sources()))
+    if ssdt_errs:
+        for e in ssdt_errs:
+            print(f'gen-user-abi: ssdt argc: {e}', file=sys.stderr)
+        return 1
+
     abi_hash = compute_abi_hash(syscalls, ssdt_all, exit_status,
-                                TEB_LAYOUT, KUSD_LAYOUT, arities=arities)
+                                TEB_LAYOUT, KUSD_LAYOUT,
+                                arities=arities + ssdt_argc)
 
     rendered_contract = render(syscalls, ssdt, ntstatus, exit_status, abi_hash,
-                               arities)
+                               arities, ssdt_argc)
 
     if args.check:
         drift = False

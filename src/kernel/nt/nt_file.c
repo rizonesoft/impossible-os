@@ -123,9 +123,21 @@ static void nt_file_fill_stat(FILE_OBJECT *fo, struct vfs_stat *st)
     }
 }
 
-static NTSTATUS NtQueryInformationFile_handler(
-    uint64_t a1, uint64_t a2, uint64_t a3,
-    uint64_t a4, uint64_t a5, uint64_t a6)
+/* Hand a file query's record to its caller, then the status block. `n` bytes of
+ * `record` are copied; `total` is what Information reports. */
+static NTSTATUS nt_file_reply(IO_STATUS_BLOCK *iosb, void *info, const void *record,
+                              uint32_t n, uint64_t total, NTSTATUS status)
+{
+    IO_STATUS_BLOCK io = { .Status = status, .Information = total };
+    NTSTATUS st = n ? nt_put(info, record, n) : STATUS_SUCCESS;
+
+    if (NT_SUCCESS(st) && iosb)
+        st = nt_put(iosb, &io, sizeof(io));
+    return NT_SUCCESS(st) ? status : st;
+}
+
+static NTSTATUS NtQueryInformationFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                               uint64_t a4, uint64_t a5)
 {
     HANDLE fh = (HANDLE)(int32_t)a1;
     IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
@@ -134,8 +146,6 @@ static NTSTATUS NtQueryInformationFile_handler(
     uint32_t info_class = (uint32_t)a5;
     FILE_OBJECT *fo;
     struct vfs_stat st;
-
-    (void)a6;
 
     fo = file_from_handle(fh);
     if (!fo || !fo->vfs_node)
@@ -151,48 +161,36 @@ static NTSTATUS NtQueryInformationFile_handler(
      * error/cheap-query loop force allocation + disk I/O: local DoS). */
     switch (info_class) {
     case FileBasicInformation: {
-        FILE_BASIC_INFORMATION *bi;
-        if (length < sizeof(FILE_BASIC_INFORMATION))
+        FILE_BASIC_INFORMATION bi = {0};
+        if (length < sizeof(bi))
             return STATUS_BUFFER_TOO_SMALL;
         nt_file_fill_stat(fo, &st);
-        bi = (FILE_BASIC_INFORMATION *)info;
-        bi->CreationTime = vfs_seconds_to_filetime(st.ctime);
-        bi->LastAccessTime = vfs_seconds_to_filetime(st.atime);
-        bi->LastWriteTime = vfs_seconds_to_filetime(st.mtime);
-        bi->ChangeTime = vfs_seconds_to_filetime(st.mtime);
-        bi->FileAttributes = (st.type == VFS_DIRECTORY)
+        bi.CreationTime = vfs_seconds_to_filetime(st.ctime);
+        bi.LastAccessTime = vfs_seconds_to_filetime(st.atime);
+        bi.LastWriteTime = vfs_seconds_to_filetime(st.mtime);
+        bi.ChangeTime = vfs_seconds_to_filetime(st.mtime);
+        bi.FileAttributes = (st.type == VFS_DIRECTORY)
             ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
-        bi->_pad = 0;
-        if (iosb) {
-            iosb->Status = STATUS_SUCCESS;
-            iosb->Information = sizeof(FILE_BASIC_INFORMATION);
-        }
-        return STATUS_SUCCESS;
+        return nt_file_reply(iosb, info, &bi, sizeof(bi), sizeof(bi), STATUS_SUCCESS);
     }
     case FileStandardInformation: {
-        FILE_STANDARD_INFORMATION *si;
-        if (length < sizeof(FILE_STANDARD_INFORMATION))
+        FILE_STANDARD_INFORMATION si = {0};
+        if (length < sizeof(si))
             return STATUS_BUFFER_TOO_SMALL;
         nt_file_fill_stat(fo, &st);
-        si = (FILE_STANDARD_INFORMATION *)info;
-        si->AllocationSize = (st.size + 4095) & ~(uint64_t)4095;
-        si->EndOfFile = st.size;
-        si->NumberOfLinks = 1;
-        si->DeletePending = fo->vfs_node->delete_on_close;
-        si->Directory = (st.type == VFS_DIRECTORY) ? 1 : 0;
-        si->_pad = 0;
-        if (iosb) {
-            iosb->Status = STATUS_SUCCESS;
-            iosb->Information = sizeof(FILE_STANDARD_INFORMATION);
-        }
-        return STATUS_SUCCESS;
+        si.AllocationSize = (st.size + 4095) & ~(uint64_t)4095;
+        si.EndOfFile = st.size;
+        si.NumberOfLinks = 1;
+        si.DeletePending = fo->vfs_node->delete_on_close;
+        si.Directory = (st.type == VFS_DIRECTORY) ? 1 : 0;
+        return nt_file_reply(iosb, info, &si, sizeof(si), sizeof(si), STATUS_SUCCESS);
     }
     case FileNameInformation: {
-        FILE_NAME_INFORMATION *ni;
+        FILE_NAME_INFORMATION ni;
         uint32_t avail_chars, full_chars, copy_chars, full_bytes, copied;
+        NTSTATUS status;
         if (length < sizeof(uint32_t))
             return STATUS_BUFFER_TOO_SMALL;
-        ni = (FILE_NAME_INFORMATION *)info;
         /* Full required name length. Bound the scan to VFS_MAX_NAME so a
          * corrupted/unterminated node name cannot read past the fixed-size
          * name storage. */
@@ -207,52 +205,37 @@ static NTSTATUS NtQueryInformationFile_handler(
         avail_chars = (length - sizeof(uint32_t)) / sizeof(uint16_t);
         if (avail_chars > 260) avail_chars = 260;
         copy_chars = (avail_chars < full_chars) ? avail_chars : full_chars;
-        copied = ascii_to_utf16(fo->vfs_node->name, ni->FileName, copy_chars);
+        copied = ascii_to_utf16(fo->vfs_node->name, ni.FileName, copy_chars);
         /* Win11 ZwQueryInformationFile contract: FileNameLength is the FULL
          * required byte length even when the buffer only held part of it, so
          * a grow-and-retry caller learns the real size. On truncation report
          * STATUS_BUFFER_OVERFLOW, not SUCCESS. */
-        ni->FileNameLength = full_bytes;
-        if (iosb) {
-            iosb->Status = (copied < full_bytes)
-                ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
-            iosb->Information = sizeof(uint32_t) + copied;
-        }
-        return (copied < full_bytes)
-            ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
+        ni.FileNameLength = full_bytes;
+        status = (copied < full_bytes) ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
+        return nt_file_reply(iosb, info, &ni, (uint32_t)sizeof(uint32_t) + copied,
+                             sizeof(uint32_t) + copied, status);
     }
     case FilePositionInformation: {
-        FILE_POSITION_INFORMATION *pi;
-        if (length < sizeof(FILE_POSITION_INFORMATION))
+        FILE_POSITION_INFORMATION pi = {0};
+        if (length < sizeof(pi))
             return STATUS_BUFFER_TOO_SMALL;
-        pi = (FILE_POSITION_INFORMATION *)info;
-        pi->CurrentByteOffset = fo->offset;
-        if (iosb) {
-            iosb->Status = STATUS_SUCCESS;
-            iosb->Information = sizeof(FILE_POSITION_INFORMATION);
-        }
-        return STATUS_SUCCESS;
+        pi.CurrentByteOffset = fo->offset;
+        return nt_file_reply(iosb, info, &pi, sizeof(pi), sizeof(pi), STATUS_SUCCESS);
     }
     case FileNetworkOpenInformation: {
-        FILE_NETWORK_OPEN_INFORMATION *noi;
-        if (length < sizeof(FILE_NETWORK_OPEN_INFORMATION))
+        FILE_NETWORK_OPEN_INFORMATION noi = {0};
+        if (length < sizeof(noi))
             return STATUS_BUFFER_TOO_SMALL;
         nt_file_fill_stat(fo, &st);
-        noi = (FILE_NETWORK_OPEN_INFORMATION *)info;
-        noi->CreationTime = vfs_seconds_to_filetime(st.ctime);
-        noi->LastAccessTime = vfs_seconds_to_filetime(st.atime);
-        noi->LastWriteTime = vfs_seconds_to_filetime(st.mtime);
-        noi->ChangeTime = vfs_seconds_to_filetime(st.mtime);
-        noi->AllocationSize = (st.size + 4095) & ~(uint64_t)4095;
-        noi->EndOfFile = st.size;
-        noi->FileAttributes = (st.type == VFS_DIRECTORY)
+        noi.CreationTime = vfs_seconds_to_filetime(st.ctime);
+        noi.LastAccessTime = vfs_seconds_to_filetime(st.atime);
+        noi.LastWriteTime = vfs_seconds_to_filetime(st.mtime);
+        noi.ChangeTime = vfs_seconds_to_filetime(st.mtime);
+        noi.AllocationSize = (st.size + 4095) & ~(uint64_t)4095;
+        noi.EndOfFile = st.size;
+        noi.FileAttributes = (st.type == VFS_DIRECTORY)
             ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
-        noi->_pad = 0;
-        if (iosb) {
-            iosb->Status = STATUS_SUCCESS;
-            iosb->Information = sizeof(FILE_NETWORK_OPEN_INFORMATION);
-        }
-        return STATUS_SUCCESS;
+        return nt_file_reply(iosb, info, &noi, sizeof(noi), sizeof(noi), STATUS_SUCCESS);
     }
     default:
         return STATUS_INVALID_INFO_CLASS;
@@ -282,9 +265,8 @@ void nt_file_apply_basic_info(struct vfs_node *node, const FILE_BASIC_INFORMATIO
         node->ops->set_attr(node, bi->FileAttributes);
 }
 
-static NTSTATUS NtSetInformationFile_handler(
-    uint64_t a1, uint64_t a2, uint64_t a3,
-    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtSetInformationFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                             uint64_t a4, uint64_t a5)
 {
     HANDLE fh = (HANDLE)(int32_t)a1;
     IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
@@ -293,8 +275,7 @@ static NTSTATUS NtSetInformationFile_handler(
     uint32_t info_class = (uint32_t)a5;
     FILE_OBJECT *fo;
     struct vfs_node *node;
-
-    (void)a6;
+    NTSTATUS st;
 
     fo = file_from_handle(fh);
     if (!fo || !fo->vfs_node)
@@ -365,58 +346,50 @@ static NTSTATUS NtSetInformationFile_handler(
 
     switch (info_class) {
     case FileBasicInformation: {
-        FILE_BASIC_INFORMATION *bi;
+        FILE_BASIC_INFORMATION bi;
         if (length < sizeof(FILE_BASIC_INFORMATION))
             return STATUS_BUFFER_TOO_SMALL;
-        bi = (FILE_BASIC_INFORMATION *)info;
-        nt_file_apply_basic_info(node, bi);
-        if (iosb) {
-            iosb->Status = STATUS_SUCCESS;
-            iosb->Information = 0;
-        }
-        return STATUS_SUCCESS;
+        st = nt_get(&bi, info, sizeof(bi));
+        if (!NT_SUCCESS(st))
+            return st;
+        nt_file_apply_basic_info(node, &bi);
+        return nt_file_reply(iosb, info, (void *)0, 0, 0, STATUS_SUCCESS);
     }
     case FileDispositionInformation: {
-        FILE_DISPOSITION_INFORMATION *di;
+        FILE_DISPOSITION_INFORMATION di;
         if (length < sizeof(FILE_DISPOSITION_INFORMATION))
             return STATUS_BUFFER_TOO_SMALL;
-        di = (FILE_DISPOSITION_INFORMATION *)info;
-        node->delete_on_close = di->DeleteFile ? 1 : 0;
-        if (iosb) {
-            iosb->Status = STATUS_SUCCESS;
-            iosb->Information = 0;
-        }
-        return STATUS_SUCCESS;
+        st = nt_get(&di, info, sizeof(di));
+        if (!NT_SUCCESS(st))
+            return st;
+        node->delete_on_close = di.DeleteFile ? 1 : 0;
+        return nt_file_reply(iosb, info, (void *)0, 0, 0, STATUS_SUCCESS);
     }
     case FilePositionInformation: {
-        FILE_POSITION_INFORMATION *pi;
+        FILE_POSITION_INFORMATION pi;
         if (length < sizeof(FILE_POSITION_INFORMATION))
             return STATUS_BUFFER_TOO_SMALL;
-        pi = (FILE_POSITION_INFORMATION *)info;
-        fo->offset = pi->CurrentByteOffset;
-        if (iosb) {
-            iosb->Status = STATUS_SUCCESS;
-            iosb->Information = 0;
-        }
-        return STATUS_SUCCESS;
+        st = nt_get(&pi, info, sizeof(pi));
+        if (!NT_SUCCESS(st))
+            return st;
+        fo->offset = pi.CurrentByteOffset;
+        return nt_file_reply(iosb, info, (void *)0, 0, 0, STATUS_SUCCESS);
     }
     case FileEndOfFileInformation: {
-        FILE_END_OF_FILE_INFORMATION *ei;
+        FILE_END_OF_FILE_INFORMATION ei;
         if (length < sizeof(FILE_END_OF_FILE_INFORMATION))
             return STATUS_BUFFER_TOO_SMALL;
-        ei = (FILE_END_OF_FILE_INFORMATION *)info;
+        st = nt_get(&ei, info, sizeof(ei));
+        if (!NT_SUCCESS(st))
+            return st;
         if (node->ops && node->ops->truncate) {
-            if (node->ops->truncate(node, ei->EndOfFile) != 0)
+            if (node->ops->truncate(node, ei.EndOfFile) != 0)
                 return STATUS_UNSUCCESSFUL;
         }
-        if (iosb) {
-            iosb->Status = STATUS_SUCCESS;
-            iosb->Information = 0;
-        }
-        return STATUS_SUCCESS;
+        return nt_file_reply(iosb, info, (void *)0, 0, 0, STATUS_SUCCESS);
     }
     case FileRenameInformation: {
-        FILE_RENAME_INFORMATION *ri;
+        FILE_RENAME_INFORMATION ri;
         char ascii_name[260];
         uint32_t fixed_size, fnl;
         NTSTATUS rns;
@@ -424,20 +397,28 @@ static NTSTATUS NtSetInformationFile_handler(
         fixed_size = 20;
         if (length < fixed_size)
             return STATUS_BUFFER_TOO_SMALL;
-        ri = (FILE_RENAME_INFORMATION *)info;
-        /* Snapshot the caller-controlled name length ONCE (the info buffer is
-         * caller memory), reject empty, and bound it against the info buffer
-         * with subtraction (fixed_size + fnl can wrap; length >= fixed_size was
-         * checked above). */
-        fnl = ri->FileNameLength;
+        /* Snapshot the header ONCE (the info buffer is caller memory), reject
+         * an empty name, and bound it against the info buffer with subtraction
+         * (fixed_size + fnl can wrap; length >= fixed_size was checked above). */
+        st = nt_get(&ri, info, fixed_size);
+        if (!NT_SUCCESS(st))
+            return st;
+        fnl = ri.FileNameLength;
         if (fnl == 0)
             return STATUS_OBJECT_NAME_INVALID;
         if (fnl > length - fixed_size)
             return STATUS_BUFFER_TOO_SMALL;
+        if (fnl & 1)
+            return STATUS_OBJECT_NAME_INVALID;
+        if (fnl > sizeof(ri.FileName))
+            return STATUS_NAME_TOO_LONG;
+        st = nt_get(ri.FileName, (const uint8_t *)info + fixed_size, fnl);
+        if (!NT_SUCCESS(st))
+            return st;
         /* Fail-closed narrow (odd length, embedded NUL, non-ASCII, over-long all
          * rejected before any rename) -- same helper as NtDeleteFile so a rename
          * target cannot lossily alias to an unrelated path. */
-        rns = nt_wname_to_ascii(ri->FileName, fnl, fnl, ascii_name,
+        rns = nt_wname_to_ascii(ri.FileName, fnl, fnl, ascii_name,
                                 sizeof(ascii_name), (uint32_t *)0);
         if (rns != STATUS_SUCCESS)
             return rns;
@@ -488,30 +469,24 @@ static NTSTATUS NtSetInformationFile_handler(
          * the old name). Node-shared canonical-path tracking (which would let it
          * succeed correctly) is the filed TODO-12 s13 work. */
         fo->path_stale = 1;
-        if (iosb) {
-            iosb->Status = STATUS_SUCCESS;
-            iosb->Information = 0;
-        }
-        return STATUS_SUCCESS;
+        return nt_file_reply(iosb, info, (void *)0, 0, 0, STATUS_SUCCESS);
     }
     case FileAllocationInformation: {
         /* Pre-allocate disk space -- map to truncate for simplicity */
-        FILE_ALLOCATION_INFORMATION *ai;
+        FILE_ALLOCATION_INFORMATION ai;
         if (length < sizeof(FILE_ALLOCATION_INFORMATION))
             return STATUS_BUFFER_TOO_SMALL;
-        ai = (FILE_ALLOCATION_INFORMATION *)info;
+        st = nt_get(&ai, info, sizeof(ai));
+        if (!NT_SUCCESS(st))
+            return st;
         if (node->ops && node->ops->truncate) {
             /* Report a failed pre-allocation (e.g. no space) instead of
              * silently returning success -- matches FileEndOfFileInformation. */
-            if (ai->AllocationSize > node->size &&
-                node->ops->truncate(node, ai->AllocationSize) != 0)
+            if (ai.AllocationSize > node->size &&
+                node->ops->truncate(node, ai.AllocationSize) != 0)
                 return STATUS_UNSUCCESSFUL;
         }
-        if (iosb) {
-            iosb->Status = STATUS_SUCCESS;
-            iosb->Information = 0;
-        }
-        return STATUS_SUCCESS;
+        return nt_file_reply(iosb, info, (void *)0, 0, 0, STATUS_SUCCESS);
     }
     default:
         return STATUS_INVALID_INFO_CLASS;
@@ -520,9 +495,7 @@ static NTSTATUS NtSetInformationFile_handler(
 
 /* ---- NtDeleteFile ------------------------------------------------------- */
 
-static NTSTATUS NtDeleteFile_handler(
-    uint64_t a1, uint64_t a2, uint64_t a3,
-    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtDeleteFile_handler(uint64_t a1)
 {
     /* a1 = OBJECT_ATTRIBUTES* (we extract the path) */
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a1;
@@ -530,8 +503,6 @@ static NTSTATUS NtDeleteFile_handler(
     char resolved[VFS_MAX_PATH];
     int ret;
     NTSTATUS ns;
-
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!oa || !oa->ObjectName || !oa->ObjectName->Buffer)
         return STATUS_INVALID_PARAMETER;
@@ -570,15 +541,11 @@ static NTSTATUS NtDeleteFile_handler(
 
 /* ---- NtFlushBuffersFile ------------------------------------------------- */
 
-static NTSTATUS NtFlushBuffersFile_handler(
-    uint64_t a1, uint64_t a2, uint64_t a3,
-    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtFlushBuffersFile_handler(uint64_t a1, uint64_t a2)
 {
     HANDLE fh = (HANDLE)(int32_t)a1;
     IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
     FILE_OBJECT *fo;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     fo = file_from_handle(fh);
     if (!fo || !fo->vfs_node)
@@ -600,38 +567,39 @@ static NTSTATUS NtFlushBuffersFile_handler(
 
 /* ---- NtLockFile / NtUnlockFile ------------------------------------------ */
 
-static NTSTATUS NtLockFile_handler(
-    uint64_t a1, uint64_t a2, uint64_t a3,
-    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtLockFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                   uint64_t a4, uint64_t a5)
 {
     HANDLE fh = (HANDLE)(int32_t)a1;
     IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a5;
     uint64_t offset = a3;
     uint64_t length = a4;
     FILE_OBJECT *fo;
+    NTSTATUS st;
     int ret;
 
-    (void)a2; /* Event */ (void)a6;
+    (void)a2; /* Event */
 
     fo = file_from_handle(fh);
     if (!fo || !fo->vfs_node)
         return STATUS_INVALID_HANDLE;
+    /* A lock its caller cannot be told of is not taken. */
+    if (iosb) {
+        st = ProbeForWriteIfUser(iosb, sizeof(*iosb), 1);
+        if (!NT_SUCCESS(st))
+            return st;
+    }
 
     ret = vfs_lock_file(fo->vfs_node, task_current()->pid,
                         offset, length, 1 /* exclusive */);
     if (ret != 0)
         return STATUS_LOCK_NOT_GRANTED;
 
-    if (iosb) {
-        iosb->Status = STATUS_SUCCESS;
-        iosb->Information = 0;
-    }
-    return STATUS_SUCCESS;
+    return nt_file_reply(iosb, (void *)0, (void *)0, 0, 0, STATUS_SUCCESS);
 }
 
-static NTSTATUS NtUnlockFile_handler(
-    uint64_t a1, uint64_t a2, uint64_t a3,
-    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtUnlockFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                     uint64_t a4)
 {
     HANDLE fh = (HANDLE)(int32_t)a1;
     IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
@@ -639,8 +607,6 @@ static NTSTATUS NtUnlockFile_handler(
     uint64_t length = a4;
     FILE_OBJECT *fo;
     int ret;
-
-    (void)a5; (void)a6;
 
     fo = file_from_handle(fh);
     if (!fo || !fo->vfs_node)
@@ -660,14 +626,11 @@ static NTSTATUS NtUnlockFile_handler(
 
 /* ---- NtDeviceIoControlFile ---------------------------------------------- */
 
-static NTSTATUS NtDeviceIoControlFile_handler(
-    uint64_t a1, uint64_t a2, uint64_t a3,
-    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtDeviceIoControlFile_handler(void)
 {
     /* a1=Handle, a2=Event, a3=ApcRoutine, a4=ApcContext,
      * a5=IoStatusBlock, a6 encodes IoControlCode.
      * For now: route to VFS ioctl if available. */
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
 
     /* Device I/O control requires the IRP framework which is not yet
      * implemented. Return STATUS_INVALID_DEVICE_REQUEST until IRP
@@ -677,21 +640,15 @@ static NTSTATUS NtDeviceIoControlFile_handler(
 
 /* ---- NtFsControlFile ---------------------------------------------------- */
 
-static NTSTATUS NtFsControlFile_handler(
-    uint64_t a1, uint64_t a2, uint64_t a3,
-    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtFsControlFile_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     return STATUS_INVALID_DEVICE_REQUEST;
 }
 
 /* ---- NtNotifyChangeDirectoryFile ---------------------------------------- */
 
-static NTSTATUS NtNotifyChangeDirectoryFile_handler(
-    uint64_t a1, uint64_t a2, uint64_t a3,
-    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtNotifyChangeDirectoryFile_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     /* Change notifications require async I/O completion (IRP pending).
      * Return STATUS_PENDING is incorrect without actual queuing.
      * Return STATUS_INVALID_DEVICE_REQUEST for now. */
@@ -700,9 +657,8 @@ static NTSTATUS NtNotifyChangeDirectoryFile_handler(
 
 /* ---- NtQueryVolumeInformationFile --------------------------------------- */
 
-static NTSTATUS NtQueryVolumeInformationFile_handler(
-    uint64_t a1, uint64_t a2, uint64_t a3,
-    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtQueryVolumeInformationFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                                     uint64_t a4, uint64_t a5)
 {
     HANDLE fh = (HANDLE)(int32_t)a1;
     IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
@@ -710,8 +666,6 @@ static NTSTATUS NtQueryVolumeInformationFile_handler(
     uint32_t length = (uint32_t)a4;
     uint32_t fs_class = (uint32_t)a5;
     FILE_OBJECT *fo;
-
-    (void)a6;
 
     fo = file_from_handle(fh);
     if (!fo || !fo->vfs_node)
@@ -722,75 +676,48 @@ static NTSTATUS NtQueryVolumeInformationFile_handler(
 
     switch (fs_class) {
     case FileFsSizeInformation: {
-        FILE_FS_SIZE_INFORMATION *si;
-        if (length < sizeof(FILE_FS_SIZE_INFORMATION))
+        FILE_FS_SIZE_INFORMATION si = {0};
+        if (length < sizeof(si))
             return STATUS_BUFFER_TOO_SMALL;
-        si = (FILE_FS_SIZE_INFORMATION *)buf;
-        si->TotalAllocationUnits = 256 * 1024;  /* 1 GiB in 4K units */
-        si->AvailableAllocationUnits = 128 * 1024;  /* 512 MiB free */
-        si->SectorsPerAllocationUnit = 8;  /* 4K = 8 * 512 */
-        si->BytesPerSector = 512;
-        if (iosb) {
-            iosb->Status = STATUS_SUCCESS;
-            iosb->Information = sizeof(FILE_FS_SIZE_INFORMATION);
-        }
-        return STATUS_SUCCESS;
+        si.TotalAllocationUnits = 256 * 1024;  /* 1 GiB in 4K units */
+        si.AvailableAllocationUnits = 128 * 1024;  /* 512 MiB free */
+        si.SectorsPerAllocationUnit = 8;  /* 4K = 8 * 512 */
+        si.BytesPerSector = 512;
+        return nt_file_reply(iosb, buf, &si, sizeof(si), sizeof(si), STATUS_SUCCESS);
     }
     case FileFsVolumeInformation: {
-        /* Fixed header ends at VolumeLabel; the label is a variable field.
-         * The caller buffer must hold the header AND the full label or we
-         * would write past its declared Length -- report BUFFER_OVERFLOW
-         * with the required size instead of overrunning. */
-        FILE_FS_VOLUME_INFORMATION *vi;
+        /* Fixed header ends at VolumeLabel; the label is a variable field. A
+         * buffer that holds the header but not the whole label gets the header
+         * and BUFFER_OVERFLOW with the required size. */
+        FILE_FS_VOLUME_INFORMATION vi = {0};
         const uint32_t hdr =
             (uint32_t)__builtin_offsetof(FILE_FS_VOLUME_INFORMATION, VolumeLabel);
         const uint32_t label_bytes = 10 * 2;  /* "Impossible" in UTF-16 */
+        int fits = length >= hdr + label_bytes;
         if (length < hdr)
             return STATUS_BUFFER_TOO_SMALL;
-        vi = (FILE_FS_VOLUME_INFORMATION *)buf;
-        vi->VolumeCreationTime = vfs_seconds_to_filetime(0);
-        vi->VolumeSerialNumber = 0x494D5053;  /* "IMPS" */
-        vi->SupportsObjects = 1;
-        vi->_pad = 0;
-        vi->VolumeLabelLength = label_bytes;
-        if (length < hdr + label_bytes) {
-            if (iosb) {
-                iosb->Status = STATUS_BUFFER_OVERFLOW;
-                iosb->Information = hdr + label_bytes;
-            }
-            return STATUS_BUFFER_OVERFLOW;
-        }
-        (void)ascii_to_utf16("Impossible", vi->VolumeLabel, 32);
-        if (iosb) {
-            iosb->Status = STATUS_SUCCESS;
-            iosb->Information = hdr + label_bytes;
-        }
-        return STATUS_SUCCESS;
+        vi.VolumeCreationTime = vfs_seconds_to_filetime(0);
+        vi.VolumeSerialNumber = 0x494D5053;  /* "IMPS" */
+        vi.SupportsObjects = 1;
+        vi.VolumeLabelLength = label_bytes;
+        (void)ascii_to_utf16("Impossible", vi.VolumeLabel, 32);
+        return nt_file_reply(iosb, buf, &vi, fits ? hdr + label_bytes : hdr, hdr + label_bytes,
+                             fits ? STATUS_SUCCESS : STATUS_BUFFER_OVERFLOW);
     }
     case FileFsAttributeInformation: {
-        FILE_FS_ATTRIBUTE_INFORMATION *ai;
+        FILE_FS_ATTRIBUTE_INFORMATION ai = {0};
         const uint32_t hdr =
             (uint32_t)__builtin_offsetof(FILE_FS_ATTRIBUTE_INFORMATION, FileSystemName);
         const uint32_t name_bytes = 4 * 2;  /* "IXFS" in UTF-16 */
+        int fits = length >= hdr + name_bytes;
         if (length < hdr)
             return STATUS_BUFFER_TOO_SMALL;
-        ai = (FILE_FS_ATTRIBUTE_INFORMATION *)buf;
-        ai->FileSystemAttributes = 0x00000003;  /* case sensitive + case preserved */
-        ai->MaximumComponentNameLength = 255;
-        ai->FileSystemNameLength = name_bytes;
-        if (length < hdr + name_bytes) {
-            if (iosb) {
-                iosb->Status = STATUS_BUFFER_OVERFLOW;
-                iosb->Information = hdr + name_bytes;
-            }
-            return STATUS_BUFFER_OVERFLOW;
-        }
-        (void)ascii_to_utf16("IXFS", ai->FileSystemName, 16);
-        if (iosb) {
-            iosb->Status = STATUS_SUCCESS;
-            iosb->Information = hdr + name_bytes;
-        }
-        return STATUS_SUCCESS;
+        ai.FileSystemAttributes = 0x00000003;  /* case sensitive + case preserved */
+        ai.MaximumComponentNameLength = 255;
+        ai.FileSystemNameLength = name_bytes;
+        (void)ascii_to_utf16("IXFS", ai.FileSystemName, 16);
+        return nt_file_reply(iosb, buf, &ai, fits ? hdr + name_bytes : hdr, hdr + name_bytes,
+                             fits ? STATUS_SUCCESS : STATUS_BUFFER_OVERFLOW);
     }
     default:
         return STATUS_INVALID_INFO_CLASS;
@@ -799,9 +726,7 @@ static NTSTATUS NtQueryVolumeInformationFile_handler(
 
 /* ---- NtQueryAttributesFile ---------------------------------------------- */
 
-static NTSTATUS NtQueryAttributesFile_handler(
-    uint64_t a1, uint64_t a2, uint64_t a3,
-    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtQueryAttributesFile_handler(uint64_t a1, uint64_t a2)
 {
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a1;
     FILE_BASIC_INFORMATION *bi = (FILE_BASIC_INFORMATION *)a2;
@@ -810,8 +735,6 @@ static NTSTATUS NtQueryAttributesFile_handler(
     struct vfs_stat st;
     int ret;
     NTSTATUS ns;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!oa || !oa->ObjectName || !oa->ObjectName->Buffer || !bi)
         return STATUS_INVALID_PARAMETER;
@@ -853,12 +776,10 @@ static NTSTATUS NtQueryAttributesFile_handler(
 
 /* ---- NtCancelIoFile / NtCancelIoFileEx ---------------------------------- */
 
-static NTSTATUS NtCancelIoFile_handler(
-    uint64_t a1, uint64_t a2, uint64_t a3,
-    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtCancelIoFile_handler(uint64_t a1, uint64_t a2)
 {
     IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
-    (void)a1; (void)a3; (void)a4; (void)a5; (void)a6;
+    (void)a1;
     /* No async I/O queue yet -- all I/O is synchronous.
      * Return success (nothing to cancel). */
     if (iosb) {
@@ -868,12 +789,10 @@ static NTSTATUS NtCancelIoFile_handler(
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS NtCancelIoFileEx_handler(
-    uint64_t a1, uint64_t a2, uint64_t a3,
-    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtCancelIoFileEx_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
-    (void)a2; (void)a4; (void)a5;
-    return NtCancelIoFile_handler(a1, a3, 0, 0, 0, a6);
+    (void)a2;
+    return NtCancelIoFile_handler(a1, a3);
 }
 
 /* ---- I/O Completion Ports -----------------------------------------------
@@ -950,15 +869,14 @@ NTSTATUS io_completion_post(HANDLE iocp_handle, uint64_t key,
                                     status, info);
 }
 
-static NTSTATUS NtCreateIoCompletion_handler(
-    uint64_t a1, uint64_t a2, uint64_t a3,
-    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtCreateIoCompletion_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                             uint64_t a4)
 {
     HANDLE *out = (HANDLE *)a1;
     uint64_t irqf;
     uint32_t idx;
 
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    (void)a2; (void)a3; (void)a4;
 
     if (!out)
         return STATUS_INVALID_PARAMETER;
@@ -988,14 +906,12 @@ static NTSTATUS NtCreateIoCompletion_handler(
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS NtSetIoCompletion_handler(
-    uint64_t a1, uint64_t a2, uint64_t a3,
-    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtSetIoCompletion_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                          uint64_t a4, uint64_t a5)
 {
     uint32_t idx;
     NTSTATUS st;
 
-    (void)a6;
     st = iocp_index_from_handle((HANDLE)(uintptr_t)a1, &idx);
     if (!NT_SUCCESS(st))
         return st;
@@ -1004,9 +920,8 @@ static NTSTATUS NtSetIoCompletion_handler(
                                     (NTSTATUS)(int32_t)a4, a5);
 }
 
-static NTSTATUS NtRemoveIoCompletion_handler(
-    uint64_t a1, uint64_t a2, uint64_t a3,
-    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtRemoveIoCompletion_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                             uint64_t a4, uint64_t a5)
 {
     uint32_t idx;
     uint64_t *key_out = (uint64_t *)a2;
@@ -1018,7 +933,6 @@ static NTSTATUS NtRemoveIoCompletion_handler(
     NTSTATUS st;
 
     (void)a5; /* Timeout -- non-blocking for now */
-    (void)a6;
 
     st = iocp_index_from_handle((HANDLE)(uintptr_t)a1, &idx);
     if (!NT_SUCCESS(st))
@@ -1050,32 +964,23 @@ static NTSTATUS NtRemoveIoCompletion_handler(
 
 /* ---- NtCreateMailslotFile ----------------------------------------------- */
 
-static NTSTATUS NtCreateMailslotFile_handler(
-    uint64_t a1, uint64_t a2, uint64_t a3,
-    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtCreateMailslotFile_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     /* Mailslots are one-way IPC; map to named pipe with read-only end */
     return STATUS_INVALID_DEVICE_REQUEST;
 }
 
 /* ---- NtReadFileScatter / NtWriteFileGather ------------------------------ */
 
-static NTSTATUS NtReadFileScatter_handler(
-    uint64_t a1, uint64_t a2, uint64_t a3,
-    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtReadFileScatter_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     /* Scatter/gather requires page-aligned buffer segments.
      * Map to sequential reads when needed. */
     return STATUS_INVALID_DEVICE_REQUEST;
 }
 
-static NTSTATUS NtWriteFileGather_handler(
-    uint64_t a1, uint64_t a2, uint64_t a3,
-    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtWriteFileGather_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     return STATUS_INVALID_DEVICE_REQUEST;
 }
 
@@ -1083,44 +988,25 @@ static NTSTATUS NtWriteFileGather_handler(
 
 void nt_file_register_ssdt(void)
 {
-    ssdt_register(SSDT_NtQueryInformationFile,
-                  (SSDT_HANDLER)NtQueryInformationFile_handler);
-    ssdt_register(SSDT_NtSetInformationFile,
-                  (SSDT_HANDLER)NtSetInformationFile_handler);
-    ssdt_register(SSDT_NtDeleteFile,
-                  (SSDT_HANDLER)NtDeleteFile_handler);
-    ssdt_register(SSDT_NtFlushBuffersFile,
-                  (SSDT_HANDLER)NtFlushBuffersFile_handler);
-    ssdt_register(SSDT_NtDeviceIoControlFile,
-                  (SSDT_HANDLER)NtDeviceIoControlFile_handler);
-    ssdt_register(SSDT_NtFsControlFile,
-                  (SSDT_HANDLER)NtFsControlFile_handler);
-    ssdt_register(SSDT_NtLockFile,
-                  (SSDT_HANDLER)NtLockFile_handler);
-    ssdt_register(SSDT_NtUnlockFile,
-                  (SSDT_HANDLER)NtUnlockFile_handler);
-    ssdt_register(SSDT_NtNotifyChangeDirectoryFile,
-                  (SSDT_HANDLER)NtNotifyChangeDirectoryFile_handler);
-    ssdt_register(SSDT_NtQueryVolumeInformationFile,
-                  (SSDT_HANDLER)NtQueryVolumeInformationFile_handler);
-    ssdt_register(SSDT_NtQueryAttributesFile,
-                  (SSDT_HANDLER)NtQueryAttributesFile_handler);
-    ssdt_register(SSDT_NtCancelIoFile,
-                  (SSDT_HANDLER)NtCancelIoFile_handler);
-    ssdt_register(SSDT_NtCancelIoFileEx,
-                  (SSDT_HANDLER)NtCancelIoFileEx_handler);
-    ssdt_register(SSDT_NtCreateIoCompletion,
-                  (SSDT_HANDLER)NtCreateIoCompletion_handler);
-    ssdt_register(SSDT_NtSetIoCompletion,
-                  (SSDT_HANDLER)NtSetIoCompletion_handler);
-    ssdt_register(SSDT_NtRemoveIoCompletion,
-                  (SSDT_HANDLER)NtRemoveIoCompletion_handler);
-    ssdt_register(SSDT_NtCreateMailslotFile,
-                  (SSDT_HANDLER)NtCreateMailslotFile_handler);
-    ssdt_register(SSDT_NtReadFileScatter,
-                  (SSDT_HANDLER)NtReadFileScatter_handler);
-    ssdt_register(SSDT_NtWriteFileGather,
-                  (SSDT_HANDLER)NtWriteFileGather_handler);
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryInformationFile, NtQueryInformationFile_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSetInformationFile, NtSetInformationFile_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtDeleteFile, NtDeleteFile_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtFlushBuffersFile, NtFlushBuffersFile_handler));
+    ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_NtDeviceIoControlFile, NtDeviceIoControlFile_handler));
+    ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_NtFsControlFile, NtFsControlFile_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtLockFile, NtLockFile_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtUnlockFile, NtUnlockFile_handler));
+    ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_NtNotifyChangeDirectoryFile, NtNotifyChangeDirectoryFile_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryVolumeInformationFile, NtQueryVolumeInformationFile_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryAttributesFile, NtQueryAttributesFile_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtCancelIoFile, NtCancelIoFile_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtCancelIoFileEx, NtCancelIoFileEx_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtCreateIoCompletion, NtCreateIoCompletion_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSetIoCompletion, NtSetIoCompletion_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtRemoveIoCompletion, NtRemoveIoCompletion_handler));
+    ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_NtCreateMailslotFile, NtCreateMailslotFile_handler));
+    ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_NtReadFileScatter, NtReadFileScatter_handler));
+    ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_NtWriteFileGather, NtWriteFileGather_handler));
 
     klog(LOG_INFO, "nt", "NT file metadata: 19 handlers registered (S13)");
 }

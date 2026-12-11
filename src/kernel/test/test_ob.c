@@ -1524,8 +1524,6 @@ static void test_ob_symlink_cycle_bounded(void)
 static void test_nt_namespace_ssdt_registered(void)
 {
     const SSDT_TABLE *tbl = ssdt_get_table(SSDT_TABLE_MAIN);
-    extern NTSTATUS ssdt_stub_not_implemented(uint64_t, uint64_t, uint64_t,
-                                              uint64_t, uint64_t, uint64_t);
     static const struct { uint32_t svc; const char *name; } slots[] = {
         { SSDT_NtCreateDirectoryObject,  "NtCreateDirectoryObject" },
         { SSDT_NtOpenDirectoryObject,    "NtOpenDirectoryObject" },
@@ -2144,8 +2142,6 @@ static void test_nt_section_unmap_bad_base(void)
 static void test_nt_section_ssdt_registered(void)
 {
     const SSDT_TABLE *tbl = ssdt_get_table(SSDT_TABLE_MAIN);
-    extern NTSTATUS ssdt_stub_not_implemented(uint64_t, uint64_t, uint64_t,
-                                              uint64_t, uint64_t, uint64_t);
     struct { uint32_t svc; const char *name; } slots[] = {
         { SSDT_NtCreateSection,         "NtCreateSection" },
         { SSDT_NtOpenSection,           "NtOpenSection" },
@@ -2221,6 +2217,7 @@ static void test_nt_timer_set_cancel(void)
     LARGE_INTEGER due;
     uint8_t prev_state = 0xFF;
     uint8_t current_state = 0xFF;
+    uint64_t set_args[SSDT_ARGC_MAX] = {0};
 
     s17_build_oa(&oa, &us, "TimerTest19B");
 
@@ -2231,26 +2228,23 @@ static void test_nt_timer_set_cancel(void)
                        (uint64_t)TIMER_TYPE_NOTIFICATION,
                        0, 0);
     TEST_ASSERT(NT_SUCCESS(st), "NtCreateTimer set/cancel");
+    set_args[0] = (uint64_t)th;
+    set_args[1] = (uint64_t)(uintptr_t)&due;
+    set_args[6] = (uint64_t)(uintptr_t)&prev_state;
+
+    /* The six-argument form cannot say where PreviousState goes. */
+    TEST_ASSERT(ssdt_dispatch(SSDT_NtSetTimer, (uint64_t)th, 0, 0, 0, 0, 0) ==
+                STATUS_INVALID_PARAMETER, "six-argument NtSetTimer is refused");
 
     /* Arm for 1 second in the future: -10_000_000 (100-ns units). */
     due.QuadPart = -(int64_t)10000000;
-    st = ssdt_dispatch(SSDT_NtSetTimer,
-                       (uint64_t)th,
-                       (uint64_t)(uintptr_t)&due,
-                       0, 0,  /* ApcRoutine, ApcContext */
-                       NT_SETTIMER_PACK(0, 0),  /* Period=0, Resume=0 */
-                       (uint64_t)(uintptr_t)&prev_state);
+    st = ssdt_dispatch_words(SSDT_NtSetTimer, set_args);
     TEST_ASSERT(NT_SUCCESS(st), "NtSetTimer");
     TEST_ASSERT(prev_state == 0, "first set: previous state 0");
 
     /* Arm again: previous state should now be 1 (armed). */
     due.QuadPart = -(int64_t)20000000;
-    st = ssdt_dispatch(SSDT_NtSetTimer,
-                       (uint64_t)th,
-                       (uint64_t)(uintptr_t)&due,
-                       0, 0,
-                       NT_SETTIMER_PACK(0, 0),
-                       (uint64_t)(uintptr_t)&prev_state);
+    st = ssdt_dispatch_words(SSDT_NtSetTimer, set_args);
     TEST_ASSERT(NT_SUCCESS(st), "NtSetTimer re-arm");
     TEST_ASSERT(prev_state == 1, "re-arm: previous state 1");
 
@@ -2333,8 +2327,6 @@ static void test_nt_timer_wrong_type(void)
 static void test_nt_timer_ssdt_registered(void)
 {
     const SSDT_TABLE *tbl = ssdt_get_table(SSDT_TABLE_MAIN);
-    extern NTSTATUS ssdt_stub_not_implemented(uint64_t, uint64_t, uint64_t,
-                                              uint64_t, uint64_t, uint64_t);
     struct { uint32_t svc; const char *name; } slots[] = {
         { SSDT_NtCreateTimer, "NtCreateTimer" },
         { SSDT_NtOpenTimer,   "NtOpenTimer" },
@@ -2385,8 +2377,6 @@ static const struct { uint32_t svc; const char *name; } s_lpc_slots[] = {
 static void test_nt_lpc_slots_registered(void)
 {
     const SSDT_TABLE *tbl = ssdt_get_table(SSDT_TABLE_MAIN);
-    extern NTSTATUS ssdt_stub_not_implemented(uint64_t, uint64_t, uint64_t,
-                                              uint64_t, uint64_t, uint64_t);
     uint32_t i;
     char msg[96];
     TEST_ASSERT(tbl != (const SSDT_TABLE *)0, "SSDT main table exists");
@@ -2474,8 +2464,6 @@ static const struct { uint32_t svc; const char *name; } s_alpc_slots[] = {
 static void test_nt_alpc_slots_registered(void)
 {
     const SSDT_TABLE *tbl = ssdt_get_table(SSDT_TABLE_MAIN);
-    extern NTSTATUS ssdt_stub_not_implemented(uint64_t, uint64_t, uint64_t,
-                                              uint64_t, uint64_t, uint64_t);
     uint32_t i;
     char msg[96];
     TEST_ASSERT(tbl != (const SSDT_TABLE *)0, "SSDT main table exists");

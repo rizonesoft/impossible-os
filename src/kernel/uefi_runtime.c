@@ -3101,9 +3101,8 @@ static uint16_t *marshal_user_unicode_string(uint64_t user_ptr,
  * firmware path. Only the firmware call itself runs while
  * uefi_get_variable holds s_rt_mutex; user memory access happens
  * outside the lock window. */
-static NTSTATUS nt_query_env_value_ex(uint64_t name_ptr, uint64_t guid_ptr,
-                                       uint64_t value_ptr, uint64_t length_ptr,
-                                       uint64_t attrs_ptr, uint64_t a6)
+static NTSTATUS nt_query_env_value_ex(uint64_t name_ptr, uint64_t guid_ptr, uint64_t value_ptr,
+                                      uint64_t length_ptr, uint64_t attrs_ptr)
 {
     NTSTATUS s;
     uint32_t requested_len;
@@ -3115,7 +3114,6 @@ static NTSTATUS nt_query_env_value_ex(uint64_t name_ptr, uint64_t guid_ptr,
     struct boot_uefi_guid kguid;
     NTSTATUS rc;
 
-    (void)a6;
     if (!name_ptr || !guid_ptr || !value_ptr || !length_ptr)
         return STATUS_INVALID_PARAMETER;
 
@@ -3243,9 +3241,8 @@ int __attribute__((minsize)) uefi_var_is_reserved(const struct boot_uefi_guid *g
 
 /* NtSetSystemEnvironmentValueEx(Name, VendorGuid, Value, ValueLength, Attributes)
  * SSDT 0x00D5 -- Win32 SetFirmwareEnvironmentVariableExW maps here. */
-static NTSTATUS nt_set_env_value_ex(uint64_t name_ptr, uint64_t guid_ptr,
-                                     uint64_t value_ptr, uint64_t length,
-                                     uint64_t attrs, uint64_t a6)
+static NTSTATUS nt_set_env_value_ex(uint64_t name_ptr, uint64_t guid_ptr, uint64_t value_ptr,
+                                    uint64_t length, uint64_t attrs)
 {
     NTSTATUS s;
     uint16_t *kname = (uint16_t *)0;
@@ -3254,7 +3251,6 @@ static NTSTATUS nt_set_env_value_ex(uint64_t name_ptr, uint64_t guid_ptr,
     uint64_t efi_status;
     NTSTATUS rc;
 
-    (void)a6;
     if (!name_ptr || !guid_ptr)
         return STATUS_INVALID_PARAMETER;
     if (length > UEFI_VALUE_MAX_BYTES)
@@ -3314,9 +3310,8 @@ static NTSTATUS nt_set_env_value_ex(uint64_t name_ptr, uint64_t guid_ptr,
  * an OUT USHORT pointer with the actual size. Implicit
  * EFI_GLOBAL_VARIABLE_GUID namespace (legacy form predates per-variable
  * GUIDs; Win32 callers wanting the GUID parameter use the Ex variant). */
-static NTSTATUS nt_query_env_value(uint64_t name_ptr, uint64_t value_ptr,
-                                    uint64_t length, uint64_t return_length_ptr,
-                                    uint64_t a5, uint64_t a6)
+static NTSTATUS nt_query_env_value(uint64_t name_ptr, uint64_t value_ptr, uint64_t length,
+                                   uint64_t return_length_ptr)
 {
     static const struct boot_uefi_guid global_guid = EFI_GLOBAL_VARIABLE_GUID;
     NTSTATUS s;
@@ -3327,7 +3322,6 @@ static NTSTATUS nt_query_env_value(uint64_t name_ptr, uint64_t value_ptr,
     uint64_t efi_status;
     NTSTATUS rc;
 
-    (void)a5; (void)a6;
     if (!name_ptr || !return_length_ptr)
         return STATUS_INVALID_PARAMETER;
     if (length > UEFI_VALUE_MAX_BYTES || length > 0xFFFF)
@@ -3388,9 +3382,7 @@ static NTSTATUS nt_query_env_value(uint64_t name_ptr, uint64_t value_ptr,
  * Both args are PUNICODE_STRING (the value's Length carries the bytes-to-write
  * count). Legacy form uses EFI_GLOBAL_VARIABLE_GUID and NV+BS+RT attrs (per
  * Windows native NT firmware-variable defaults). */
-static NTSTATUS nt_set_env_value(uint64_t name_ptr, uint64_t value_ptr,
-                                  uint64_t a3, uint64_t a4,
-                                  uint64_t a5, uint64_t a6)
+static NTSTATUS nt_set_env_value(uint64_t name_ptr, uint64_t value_ptr)
 {
     static const struct boot_uefi_guid global_guid = EFI_GLOBAL_VARIABLE_GUID;
     /* NV (1) | BS (2) | RT (4) = 7 -- Windows native default for legacy
@@ -3403,7 +3395,6 @@ static NTSTATUS nt_set_env_value(uint64_t name_ptr, uint64_t value_ptr,
     uint64_t efi_status;
     NTSTATUS rc;
 
-    (void)a3; (void)a4; (void)a5; (void)a6;
     if (!name_ptr || !value_ptr)
         return STATUS_INVALID_PARAMETER;
 
@@ -3457,14 +3448,10 @@ static NTSTATUS nt_set_env_value(uint64_t name_ptr, uint64_t value_ptr,
 
 void uefi_register_ssdt(void)
 {
-    ssdt_register(SSDT_NtQuerySystemEnvironmentValue,
-                  (SSDT_HANDLER)nt_query_env_value);
-    ssdt_register(SSDT_NtSetSystemEnvironmentValue,
-                  (SSDT_HANDLER)nt_set_env_value);
-    ssdt_register(SSDT_NtQuerySystemEnvironmentValueEx,
-                  (SSDT_HANDLER)nt_query_env_value_ex);
-    ssdt_register(SSDT_NtSetSystemEnvironmentValueEx,
-                  (SSDT_HANDLER)nt_set_env_value_ex);
+    ssdt_register(SSDT_ENTRY(SSDT_NtQuerySystemEnvironmentValue, nt_query_env_value));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSetSystemEnvironmentValue, nt_set_env_value));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQuerySystemEnvironmentValueEx, nt_query_env_value_ex));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSetSystemEnvironmentValueEx, nt_set_env_value_ex));
 
     klog(LOG_INFO, "uefi",
          "Firmware variable syscalls registered (SSDT 0x%03X-0x%03X); "

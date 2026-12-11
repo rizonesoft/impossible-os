@@ -163,8 +163,7 @@ static NTSTATUS alpc_probe_and_split(OBJECT_ATTRIBUTES *oa,
  * on OBJECT_ATTRIBUTES) is the engine-retrofit item's responsibility; for
  * now the args are treated as kernel pointers, which is what in-kernel
  * callers (tests, CSRSS bootstrap) use today. */
-static NTSTATUS NtAlpcCreatePort_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                         uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtAlpcCreatePort_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     HANDLE *out_handle = (HANDLE *)a1;
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a2;
@@ -175,8 +174,6 @@ static NTSTATUS NtAlpcCreatePort_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     int have_name = 0;
     NTSTATUS st;
     HANDLE h;
-
-    (void)a4; (void)a5; (void)a6;
 
     if (!out_handle)
         return STATUS_INVALID_PARAMETER;
@@ -212,19 +209,7 @@ static NTSTATUS NtAlpcCreatePort_handler(uint64_t a1, uint64_t a2, uint64_t a3,
  * optional OBJECT_ATTRIBUTES.SecurityDescriptor, ConnMsg, SendMsgAttr,
  * RecvMsgAttr all deferred to later ALPC items -- the path parse plus leaf
  * extraction reuses the `alpc_probe_and_split` pattern.
- *
- * RING-3 REACHABILITY (do not mistake this for a live user-mode check): the
- * RequiredServerSid snapshot+compare below is REACHABLE ONLY from KernelMode
- * callers and direct AlpcConnectPort() calls. The SYSCALL transport carries at
- * most four caller arguments -- syscall_entry.asm zeroes r9 ("arg5 = 0") and
- * syscall_dispatch_fast passes a6 as a literal 0 (syscall_fast.c) -- so a ring-3
- * caller CANNOT deliver a5 (timeout_ms) or a6 (RequiredServerSid) at all; both
- * arrive as 0 and this branch never runs. The kernel cannot fail closed on it
- * either, because a NULL a6 is indistinguishable from "caller passed nothing".
- * Widening the 6-word SSDT_HANDLER transport is an operator-reserved ABI
- * decision -> XREF: `02-kernel-core/TODO-24` section 8 (item: "Choose the >6-arg
- * SSDT transport for ALPC"). Until that lands, no user-mode wrapper may
- * advertise RequiredServerSid as an enforced authentication check. */
+ */
 static NTSTATUS NtAlpcConnectPort_handler(uint64_t a1, uint64_t a2, uint64_t a3,
                                           uint64_t a4, uint64_t a5, uint64_t a6)
 {
@@ -361,11 +346,8 @@ static NTSTATUS NtAlpcConnectPort_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 }
 
 /* ---- 0x0111 NtAlpcConnectPortEx ----------------------------------------- */
-static NTSTATUS NtAlpcConnectPortEx_handler(uint64_t a1, uint64_t a2,
-                                            uint64_t a3, uint64_t a4,
-                                            uint64_t a5, uint64_t a6)
+static NTSTATUS NtAlpcConnectPortEx_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     ALPC_STUB_BODY(NtAlpcConnectPortEx);
 }
 
@@ -373,9 +355,8 @@ static NTSTATUS NtAlpcConnectPortEx_handler(uint64_t a1, uint64_t a2,
 /* Real implementation wired by the ALPC AcceptConnect handler. SCOPE-GAP-ALLOWED:
  * optional PortContext, ConnectionMessage, ConnMsgAttr all deferred to later
  * ALPC items. */
-static NTSTATUS NtAlpcAcceptConnectPort_handler(uint64_t a1, uint64_t a2,
-                                                uint64_t a3, uint64_t a4,
-                                                uint64_t a5, uint64_t a6)
+static NTSTATUS NtAlpcAcceptConnectPort_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                                uint64_t a4)
 {
     HANDLE *out_handle = (HANDLE *)a1;
     HANDLE conn_port_handle = (HANDLE)(int32_t)(uint32_t)a2;
@@ -383,8 +364,6 @@ static NTSTATUS NtAlpcAcceptConnectPort_handler(uint64_t a1, uint64_t a2,
     uint32_t timeout_ms = (uint32_t)a4;
     NTSTATUS st;
     HANDLE h = INVALID_HANDLE_VALUE;
-
-    (void)a5; (void)a6;
 
     if (!out_handle)
         return STATUS_INVALID_PARAMETER;
@@ -415,9 +394,8 @@ static NTSTATUS NtAlpcAcceptConnectPort_handler(uint64_t a1, uint64_t a2,
  * LARGE_INTEGER pointer convention; the sentinel 0 means "wait
  * forever" for the sync/receive paths and "no wait" for non-blocking
  * receive (matching spec). */
-static NTSTATUS NtAlpcSendWaitReceivePort_handler(uint64_t a1, uint64_t a2,
-                                                  uint64_t a3, uint64_t a4,
-                                                  uint64_t a5, uint64_t a6)
+static NTSTATUS NtAlpcSendWaitReceivePort_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                                  uint64_t a4, uint64_t a5, uint64_t a6)
 {
     HANDLE port_handle = (HANDLE)(int32_t)(uint32_t)a1;
     uint32_t flags     = (uint32_t)a2;
@@ -468,85 +446,58 @@ static NTSTATUS NtAlpcSendWaitReceivePort_handler(uint64_t a1, uint64_t a2,
 
 /* ---- 0x0114 NtAlpcDisconnectPort ---------------------------------------- */
 /* Real implementation wired by the ALPC DisconnectPort handler. Flags deferred. */
-static NTSTATUS NtAlpcDisconnectPort_handler(uint64_t a1, uint64_t a2,
-                                             uint64_t a3, uint64_t a4,
-                                             uint64_t a5, uint64_t a6)
+static NTSTATUS NtAlpcDisconnectPort_handler(uint64_t a1)
 {
     HANDLE port_handle = (HANDLE)(int32_t)(uint32_t)a1;
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
 
     return AlpcDisconnectPort(&task_current()->handle_table, port_handle);
 }
 
 /* ---- 0x0115 NtAlpcCancelMessage ----------------------------------------- */
-static NTSTATUS NtAlpcCancelMessage_handler(uint64_t a1, uint64_t a2,
-                                            uint64_t a3, uint64_t a4,
-                                            uint64_t a5, uint64_t a6)
+static NTSTATUS NtAlpcCancelMessage_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     ALPC_STUB_BODY(NtAlpcCancelMessage);
 }
 
 /* ---- 0x0116 NtAlpcCreatePortSection ------------------------------------- */
-static NTSTATUS NtAlpcCreatePortSection_handler(uint64_t a1, uint64_t a2,
-                                                uint64_t a3, uint64_t a4,
-                                                uint64_t a5, uint64_t a6)
+static NTSTATUS NtAlpcCreatePortSection_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     ALPC_STUB_BODY(NtAlpcCreatePortSection);
 }
 
 /* ---- 0x0117 NtAlpcDeletePortSection ------------------------------------- */
-static NTSTATUS NtAlpcDeletePortSection_handler(uint64_t a1, uint64_t a2,
-                                                uint64_t a3, uint64_t a4,
-                                                uint64_t a5, uint64_t a6)
+static NTSTATUS NtAlpcDeletePortSection_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     ALPC_STUB_BODY(NtAlpcDeletePortSection);
 }
 
 /* ---- 0x0118 NtAlpcCreateSectionView ------------------------------------- */
-static NTSTATUS NtAlpcCreateSectionView_handler(uint64_t a1, uint64_t a2,
-                                                uint64_t a3, uint64_t a4,
-                                                uint64_t a5, uint64_t a6)
+static NTSTATUS NtAlpcCreateSectionView_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     ALPC_STUB_BODY(NtAlpcCreateSectionView);
 }
 
 /* ---- 0x0119 NtAlpcDeleteSectionView ------------------------------------- */
-static NTSTATUS NtAlpcDeleteSectionView_handler(uint64_t a1, uint64_t a2,
-                                                uint64_t a3, uint64_t a4,
-                                                uint64_t a5, uint64_t a6)
+static NTSTATUS NtAlpcDeleteSectionView_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     ALPC_STUB_BODY(NtAlpcDeleteSectionView);
 }
 
 /* ---- 0x011A NtAlpcCreateResourceReserve --------------------------------- */
-static NTSTATUS NtAlpcCreateResourceReserve_handler(uint64_t a1, uint64_t a2,
-                                                    uint64_t a3, uint64_t a4,
-                                                    uint64_t a5, uint64_t a6)
+static NTSTATUS NtAlpcCreateResourceReserve_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     ALPC_STUB_BODY(NtAlpcCreateResourceReserve);
 }
 
 /* ---- 0x011B NtAlpcDeleteResourceReserve --------------------------------- */
-static NTSTATUS NtAlpcDeleteResourceReserve_handler(uint64_t a1, uint64_t a2,
-                                                    uint64_t a3, uint64_t a4,
-                                                    uint64_t a5, uint64_t a6)
+static NTSTATUS NtAlpcDeleteResourceReserve_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     ALPC_STUB_BODY(NtAlpcDeleteResourceReserve);
 }
 
 /* ---- 0x011C NtAlpcQueryInformation -------------------------------------- */
-static NTSTATUS NtAlpcQueryInformation_handler(uint64_t a1, uint64_t a2,
-                                               uint64_t a3, uint64_t a4,
-                                               uint64_t a5, uint64_t a6)
+static NTSTATUS NtAlpcQueryInformation_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     ALPC_STUB_BODY(NtAlpcQueryInformation);
 }
 
@@ -558,17 +509,14 @@ static NTSTATUS NtAlpcQueryInformation_handler(uint64_t a1, uint64_t a2,
  * roadmap.
  *
  * Arg layout (a1=PortHandle, a2=InfoClass, a3=Info, a4=Length). */
-static NTSTATUS NtAlpcSetInformation_handler(uint64_t a1, uint64_t a2,
-                                             uint64_t a3, uint64_t a4,
-                                             uint64_t a5, uint64_t a6)
+static NTSTATUS NtAlpcSetInformation_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                             uint64_t a4)
 {
     HANDLE port_handle = (HANDLE)(int32_t)(uint32_t)a1;
     uint32_t info_class = (uint32_t)a2;
     void *info = (void *)a3;
     uint32_t length = (uint32_t)a4;
     NTSTATUS st;
-
-    (void)a5; (void)a6;
 
     switch (info_class) {
     case AlpcAssociateCompletionPortInformation: {
@@ -595,11 +543,8 @@ static NTSTATUS NtAlpcSetInformation_handler(uint64_t a1, uint64_t a2,
 }
 
 /* ---- 0x011E NtAlpcQueryInformationMessage ------------------------------- */
-static NTSTATUS NtAlpcQueryInformationMessage_handler(uint64_t a1, uint64_t a2,
-                                                      uint64_t a3, uint64_t a4,
-                                                      uint64_t a5, uint64_t a6)
+static NTSTATUS NtAlpcQueryInformationMessage_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     ALPC_STUB_BODY(NtAlpcQueryInformationMessage);
 }
 
@@ -608,10 +553,8 @@ static NTSTATUS NtAlpcQueryInformationMessage_handler(uint64_t a1, uint64_t a2,
 /* Per-slot register-and-verify helper. Detects collision with the
  * default stub (catches double registration or conflicting claims on
  * the same SSDT index) and reports per-slot ssdt_register failures. */
-static int alpc_register_one(uint32_t svc, SSDT_HANDLER h, const char *name)
+static int alpc_register_one(uint32_t svc, SSDT_HANDLER h, uint32_t argc, const char *name)
 {
-    extern NTSTATUS ssdt_stub_not_implemented(uint64_t, uint64_t, uint64_t,
-                                              uint64_t, uint64_t, uint64_t);
     const SSDT_TABLE *tbl = ssdt_get_table(SSDT_TABLE_MAIN);
     uint32_t idx = svc & SSDT_INDEX_MASK;
 
@@ -635,7 +578,7 @@ static int alpc_register_one(uint32_t svc, SSDT_HANDLER h, const char *name)
              (uint64_t)svc, name);
         return -1;
     }
-    if (ssdt_register(svc, h) != 0) {
+    if (ssdt_register(svc, h, argc) != 0) {
         klog(LOG_ERROR, "nt/alpc",
              "ALPC register %s: ssdt_register failed", name);
         return -1;
@@ -647,53 +590,40 @@ int nt_alpc_register_ssdt(void)
 {
     int failures = 0;
 
-    failures += alpc_register_one(SSDT_NtAlpcCreatePort,
-                                  (SSDT_HANDLER)NtAlpcCreatePort_handler,
+    failures += alpc_register_one(SSDT_ENTRY(SSDT_NtAlpcCreatePort, NtAlpcCreatePort_handler),
                                   "NtAlpcCreatePort") != 0;
-    failures += alpc_register_one(SSDT_NtAlpcConnectPort,
-                                  (SSDT_HANDLER)NtAlpcConnectPort_handler,
+    failures += alpc_register_one(SSDT_ENTRY(SSDT_NtAlpcConnectPort, NtAlpcConnectPort_handler),
                                   "NtAlpcConnectPort") != 0;
-    failures += alpc_register_one(SSDT_NtAlpcConnectPortEx,
-                                  (SSDT_HANDLER)NtAlpcConnectPortEx_handler,
+    failures += alpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtAlpcConnectPortEx, NtAlpcConnectPortEx_handler),
                                   "NtAlpcConnectPortEx") != 0;
-    failures += alpc_register_one(SSDT_NtAlpcAcceptConnectPort,
-                                  (SSDT_HANDLER)NtAlpcAcceptConnectPort_handler,
+    failures += alpc_register_one(SSDT_ENTRY(SSDT_NtAlpcAcceptConnectPort, NtAlpcAcceptConnectPort_handler),
                                   "NtAlpcAcceptConnectPort") != 0;
-    failures += alpc_register_one(SSDT_NtAlpcSendWaitReceivePort,
-                                  (SSDT_HANDLER)NtAlpcSendWaitReceivePort_handler,
+    failures += alpc_register_one(SSDT_ENTRY(SSDT_NtAlpcSendWaitReceivePort, NtAlpcSendWaitReceivePort_handler),
                                   "NtAlpcSendWaitReceivePort") != 0;
-    failures += alpc_register_one(SSDT_NtAlpcDisconnectPort,
-                                  (SSDT_HANDLER)NtAlpcDisconnectPort_handler,
+    failures += alpc_register_one(SSDT_ENTRY(SSDT_NtAlpcDisconnectPort, NtAlpcDisconnectPort_handler),
                                   "NtAlpcDisconnectPort") != 0;
-    failures += alpc_register_one(SSDT_NtAlpcCancelMessage,
-                                  (SSDT_HANDLER)NtAlpcCancelMessage_handler,
+    failures += alpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtAlpcCancelMessage, NtAlpcCancelMessage_handler),
                                   "NtAlpcCancelMessage") != 0;
-    failures += alpc_register_one(SSDT_NtAlpcCreatePortSection,
-                                  (SSDT_HANDLER)NtAlpcCreatePortSection_handler,
+    failures += alpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtAlpcCreatePortSection, NtAlpcCreatePortSection_handler),
                                   "NtAlpcCreatePortSection") != 0;
-    failures += alpc_register_one(SSDT_NtAlpcDeletePortSection,
-                                  (SSDT_HANDLER)NtAlpcDeletePortSection_handler,
+    failures += alpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtAlpcDeletePortSection, NtAlpcDeletePortSection_handler),
                                   "NtAlpcDeletePortSection") != 0;
-    failures += alpc_register_one(SSDT_NtAlpcCreateSectionView,
-                                  (SSDT_HANDLER)NtAlpcCreateSectionView_handler,
+    failures += alpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtAlpcCreateSectionView, NtAlpcCreateSectionView_handler),
                                   "NtAlpcCreateSectionView") != 0;
-    failures += alpc_register_one(SSDT_NtAlpcDeleteSectionView,
-                                  (SSDT_HANDLER)NtAlpcDeleteSectionView_handler,
+    failures += alpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtAlpcDeleteSectionView, NtAlpcDeleteSectionView_handler),
                                   "NtAlpcDeleteSectionView") != 0;
-    failures += alpc_register_one(SSDT_NtAlpcCreateResourceReserve,
-                                  (SSDT_HANDLER)NtAlpcCreateResourceReserve_handler,
+    failures += alpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtAlpcCreateResourceReserve,
+                                                       NtAlpcCreateResourceReserve_handler),
                                   "NtAlpcCreateResourceReserve") != 0;
-    failures += alpc_register_one(SSDT_NtAlpcDeleteResourceReserve,
-                                  (SSDT_HANDLER)NtAlpcDeleteResourceReserve_handler,
+    failures += alpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtAlpcDeleteResourceReserve,
+                                                       NtAlpcDeleteResourceReserve_handler),
                                   "NtAlpcDeleteResourceReserve") != 0;
-    failures += alpc_register_one(SSDT_NtAlpcQueryInformation,
-                                  (SSDT_HANDLER)NtAlpcQueryInformation_handler,
+    failures += alpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtAlpcQueryInformation, NtAlpcQueryInformation_handler),
                                   "NtAlpcQueryInformation") != 0;
-    failures += alpc_register_one(SSDT_NtAlpcSetInformation,
-                                  (SSDT_HANDLER)NtAlpcSetInformation_handler,
+    failures += alpc_register_one(SSDT_ENTRY(SSDT_NtAlpcSetInformation, NtAlpcSetInformation_handler),
                                   "NtAlpcSetInformation") != 0;
-    failures += alpc_register_one(SSDT_NtAlpcQueryInformationMessage,
-                                  (SSDT_HANDLER)NtAlpcQueryInformationMessage_handler,
+    failures += alpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtAlpcQueryInformationMessage,
+                                                       NtAlpcQueryInformationMessage_handler),
                                   "NtAlpcQueryInformationMessage") != 0;
 
     if (failures != 0) {

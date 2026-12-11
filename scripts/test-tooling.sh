@@ -9992,7 +9992,7 @@ fi
 # gate refuses a contract the handler has moved away from.
 [ "$QUIET" = "0" ] && echo "" && echo -e "${DIM}[gen-user-abi syscall argument counts]${NC}"
 ARGC_OUT=$(cd "$REPO_ROOT" && python3 - <<'PYARGC'
-import contextlib, importlib.util, io, os, shlex, subprocess, sys, tempfile
+import contextlib, importlib.util, io, os, re, subprocess, sys, tempfile
 
 spec = importlib.util.spec_from_file_location("gua", "scripts/gen-user-abi.py")
 gua = importlib.util.module_from_spec(spec)
@@ -10251,7 +10251,7 @@ uflags, _r = gua.user_cpp_flags()
 def user_tu(body):
     path = os.path.join(TMP, "u.c")
     with open(path, "w") as f:
-        f.write('#include "syscall.h"\nlong probe(void) { return ' + body + '; }\n')
+        f.write('#include "syscall.h"\n#include "ntsys.h"\nlong probe(void) { return ' + body + '; }\n')
     p = subprocess.run([CLANG] + list(uflags) + ['-fsyntax-only', path],
                        cwd=gua.REPO_ROOT, capture_output=True, text=True,
                        timeout=120)
@@ -10267,12 +10267,61 @@ check("ring3_call_to_an_unhandled_number_is_a_build_error",
 rc, err = user_tu("syscall_raw3(SYS_MMAP, 0, 0, 0)")
 check("ring3_raw_call_stays_available_to_tests", rc == 0)
 
+# --- native services ------------------------------------------------------
+def native(*texts):
+    table = [("SSDT_" + n, i, str(i)) for i, n in enumerate("ABCD")]
+    got, errs = gua.ssdt_arities(table, [(f"f{i}.c", t) for i, t in enumerate(texts)])
+    return dict(got), errs
+HANDLER = "static NTSTATUS hA(uint64_t a1, /* a, b */\n  uint64_t a2)\n{\n}\n"
+got, errs = native(HANDLER + "static NTSTATUS hB(void)\n{\n}\n"
+                   "static NTSTATUS hC(uint64_t a1)\n{\n}\n"
+                   "ssdt_register(SSDT_ENTRY(SSDT_A, hA));\n"
+                   "ssdt_register(SSDT_ENTRY(SSDT_B, hB));\n"
+                   "ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_C, hC));\n"
+                   "/* ssdt_register(SSDT_ENTRY(SSDT_D, hA)); */\n")
+check("native_counts_come_from_the_handlers",
+      not errs and got == {"SSDT_A": 2, "SSDT_B": 0, "SSDT_C": None})
+got, errs = native(HANDLER + "ssdt_register(SSDT_ENTRY(SSDT_A, hA));\n",
+                   "static NTSTATUS hA(uint64_t a1)\n{\n}\n"
+                   "ssdt_register(SSDT_ENTRY(SSDT_A, hA));\n")
+check("native_refuses_two_counts_for_one_service",
+      any("with 2 and with 1 arguments" in e for e in errs))
+got, errs = native(HANDLER + "ssdt_register(SSDT_ENTRY(SSDT_Z, hA));\n")
+check("native_refuses_an_unknown_service", any("service_numbers.h" in e for e in errs))
+got, errs = native("ssdt_register(SSDT_ENTRY(SSDT_A, hA));\n")
+check("native_refuses_a_handler_it_cannot_read", any("0 definitions" in e for e in errs))
+check("native_set_timer_takes_seven", "#define ARGC_SSDT_NtSetTimer" in contract
+      and re.search(r"#define ARGC_SSDT_NtSetTimer +7\n", contract))
+rc, err = user_tu('({ __typeof__(0ULL) r = nt_syscall(SSDT_NtClose, 1); (long)r; })')
+check("ring3_native_call_with_the_handler_count_compiles", rc == 0)
+rc, err = user_tu('(long)nt_syscall(SSDT_NtClose, 1, 2)')
+check("ring3_native_call_with_another_count_is_a_build_error",
+      rc != 0 and "SSDT_NtClose does not take that many arguments" in err)
+# The kernel side: a registration whose count is not the contract's.
+kflags, _r = gua.kernel_cpp_flags()
+def kernel_tu(body):
+    path = os.path.join(TMP, "k.c")
+    with open(path, "w") as f:
+        f.write('#include "kernel/nt/ssdt.h"\n#include "kernel/nt/service_numbers.h"\n'
+                + body)
+    p = subprocess.run([CLANG] + list(kflags) + ["-fsyntax-only", path],
+                       cwd=gua.REPO_ROOT, capture_output=True, text=True, timeout=120)
+    return p.returncode, p.stderr
+REG = "void reg(void) { ssdt_register(SSDT_ENTRY(SSDT_NtClose, h)); }\n"
+rc, err = kernel_tu("static NTSTATUS h(uint64_t a) { return (NTSTATUS)a; }\n" + REG)
+check("kernel_registration_with_the_contract_count_compiles", rc == 0)
+rc, err = kernel_tu("static NTSTATUS h(uint64_t a, uint64_t b)\n"
+                    "{ return (NTSTATUS)(a + b); }\n" + REG)
+check("kernel_registration_with_another_count_is_a_build_error",
+      rc != 0 and "SSDT_NtClose" in err)
+
 # --- the stamp key --------------------------------------------------------
 stamp = open("scripts/abi-stamp-check.sh", encoding="utf-8").read()
-listed = []
-for line in stamp.splitlines():
-    if line.startswith("ABI_NON_HEADER_INPUTS=("):
-        listed = shlex.split(line[len("ABI_NON_HEADER_INPUTS=("):].rstrip(")"))
+start = stamp.index("ABI_NON_HEADER_INPUTS=(")
+end = stamp.index("\n", stamp.index("\ndone < <(", start) + 1)
+listed = subprocess.run(
+    ["bash", "-c", stamp[start:end] + '\nprintf "%s\\n" "${ABI_NON_HEADER_INPUTS[@]}"'],
+    cwd=gua.REPO_ROOT, capture_output=True, text=True, timeout=60).stdout.split()
 want = sorted(os.path.relpath(p, gua.REPO_ROOT) for p in gua.NON_HEADER_INPUTS)
 check("stamp_key_hashes_every_non_header_input", sorted(listed) == want)
 check("stamp_key_reads_the_list_it_declares",
@@ -10283,7 +10332,7 @@ shutil.rmtree(TMP, ignore_errors=True)
 PYARGC
 )
 ARGC_OK=$(grep -c "^OK " <<< "$ARGC_OUT")
-ARGC_EXPECT=46
+ARGC_EXPECT=55
 if [ "$ARGC_OK" = "$ARGC_EXPECT" ] && ! grep -q "^FAIL " <<< "$ARGC_OUT"; then
     while IFS= read -r line; do
         [ "$QUIET" = "0" ] && echo -e "  ${GREEN}PASS${NC}  gen_user_abi argc: ${line#OK }"

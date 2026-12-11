@@ -27,7 +27,7 @@
  * ============================================================================ */
 
 #include "syscall.h"
-#include "abi_numbers.h"
+#include "ntsys.h"
 #include "test.h"
 
 UTEST_DEFINE_STATE();
@@ -52,39 +52,82 @@ static uint64_t prng_next(void)
     return x;
 }
 
-/* Invoke SYSCALL with Win64 ABI. Same contract as test_fastpath.c:
- * clobber every register the kernel's SysV-ABI dispatcher may trash. */
-__attribute__((always_inline))
-static inline uint64_t do_syscall_nt(uint64_t service, uint64_t arg1)
-{
-    uint64_t ret;
-    register uint64_t r10 __asm__("r10") = arg1;
-    __asm__ volatile (
-        "syscall"
-        : "=a"(ret), "+r"(r10)
-        : "a"(service)
-        : "rcx", "r11", "rdx", "rsi", "rdi", "r8", "r9", "memory"
-    );
-    return ret;
-}
+#define TEST_CURRENT_PROCESS  0xFFFFFFFFFFFFFFFEULL
+#define TEST_TIMER_ALL_ACCESS 0x1F0003ULL
+#define TEST_PAGE             0x1000ULL
+#define TEST_PAGE_NOACCESS    0x01u
+#define TEST_PAGE_READONLY    0x02u
+#define TEST_PAGE_READWRITE   0x04u
+#define TEST_MEM_COMMIT_RESERVE 0x3000ULL
 
-/* Invoke INT 0x2E with Win64 ABI. Same register layout as SYSCALL
- * (rax = service, r10 = arg1); dispatch goes through
- * src/kernel/sched/syscall.c::syscall_handler_2e which calls into the
- * same SSDT table as the SYSCALL path, so returns must match byte-for-
- * byte. */
-__attribute__((always_inline))
-static inline uint64_t do_int2e_nt(uint64_t service, uint64_t arg1)
+/* Arguments past the fourth are on the caller's stack. NtSetTimer takes seven
+ * and answers through the last one, so the answer shows the call reached it. */
+static void test_stack_arguments(void)
 {
-    uint64_t ret;
-    register uint64_t r10 __asm__("r10") = arg1;
-    __asm__ volatile (
-        "int $0x2E"
-        : "=a"(ret), "+r"(r10)
-        : "a"(service)
-        : "rcx", "r11", "rdx", "rsi", "rdi", "r8", "r9", "memory"
-    );
-    return ret;
+    unsigned long long timer = 0, base = 0, size = 2 * TEST_PAGE, start;
+    unsigned long long set[4], rsp;
+    long long due = -100000000LL;              /* ten seconds from now */
+    unsigned int old = 0;
+    unsigned char was = 0xAA;
+    uint64_t st;
+
+    st = nt_syscall(SSDT_NtCreateTimer, NT_ARG(&timer), TEST_TIMER_ALL_ACCESS, 0, 0);
+    UTEST_ASSERT(st == STATUS_SUCCESS, "a timer is created");
+    if (st != STATUS_SUCCESS)
+        return;
+
+    /* A call whose stack cannot be read does nothing at all. */
+    set[0] = timer;
+    set[1] = NT_ARG(&due);
+    set[2] = set[3] = 0;
+    st = nt_call_syscall_rsp(SSDT_NtSetTimer, set, 0x10000ULL);
+    UTEST_ASSERT(st == STATUS_ACCESS_VIOLATION, "SYSCALL: an unmapped stack is refused");
+    st = nt_call_int2e_rsp(SSDT_NtSetTimer, set, 0x10000ULL);
+    UTEST_ASSERT(st == STATUS_ACCESS_VIOLATION, "INT 0x2E: an unmapped stack is refused");
+    st = nt_call_syscall_rsp(SSDT_NtSetTimer, set, 0xFFFF800000000000ULL);
+    UTEST_ASSERT(st == STATUS_ACCESS_VIOLATION, "SYSCALL: a kernel stack is refused");
+    st = nt_call_int2e_rsp(SSDT_NtSetTimer, set, 0xFFFF800000000000ULL);
+    UTEST_ASSERT(st == STATUS_ACCESS_VIOLATION, "INT 0x2E: a kernel stack is refused");
+    st = nt_call_syscall_rsp(SSDT_NtSetTimer, set, 0xFFFFFFFFFFFFFFF0ULL);
+    UTEST_ASSERT(st == STATUS_ACCESS_VIOLATION, "SYSCALL: a stack at the end of memory is refused");
+
+    st = nt_syscall(SSDT_NtAllocateVirtualMemory, TEST_CURRENT_PROCESS, NT_ARG(&base), 0,
+                    NT_ARG(&size), TEST_MEM_COMMIT_RESERVE, TEST_PAGE_READWRITE);
+    UTEST_ASSERT(st == STATUS_SUCCESS && base != 0, "a six-argument call allocates two pages");
+    if (st == STATUS_SUCCESS && base != 0) {
+        /* OldProtect is in the page the call makes read-only. */
+        *(volatile unsigned int *)base = 0;
+        start = base;
+        size = TEST_PAGE;
+        st = nt_syscall(SSDT_NtProtectVirtualMemory, TEST_CURRENT_PROCESS, NT_ARG(&start),
+                        NT_ARG(&size), TEST_PAGE_READONLY, base);
+        UTEST_ASSERT(st == STATUS_SUCCESS, "a page that holds OldProtect is made read-only");
+        UTEST_ASSERT(*(volatile unsigned int *)base == TEST_PAGE_READWRITE,
+                     "and OldProtect says what it was");
+
+        start = base + TEST_PAGE;
+        size = TEST_PAGE;
+        st = nt_int2e(SSDT_NtProtectVirtualMemory, TEST_CURRENT_PROCESS, NT_ARG(&start),
+                      NT_ARG(&size), TEST_PAGE_NOACCESS, NT_ARG(&old));
+        UTEST_ASSERT(st == STATUS_SUCCESS && old == TEST_PAGE_READWRITE,
+                     "a five-argument call answers through its fifth");
+        rsp = base + TEST_PAGE - 0x38;         /* only the seventh is past the page */
+        st = nt_call_syscall_rsp(SSDT_NtSetTimer, set, rsp);
+        UTEST_ASSERT(st == STATUS_ACCESS_VIOLATION, "a stack that ends at the sixth argument is refused");
+    }
+
+    st = nt_syscall(SSDT_NtSetTimer, timer, NT_ARG(&due), 0, 0, 0, 0, NT_ARG(&was));
+    UTEST_ASSERT(st == STATUS_SUCCESS, "SYSCALL: a seven-argument call succeeds");
+    UTEST_ASSERT(was == 0, "its seventh argument is written, and no refused call set the timer");
+    was = 0xAA;
+    st = nt_int2e(SSDT_NtSetTimer, timer, NT_ARG(&due), 0, 0, 0, 0, NT_ARG(&was));
+    UTEST_ASSERT(st == STATUS_SUCCESS && was == 1,
+                 "INT 0x2E: a seven-argument call sees the timer already set");
+
+    UTEST_ASSERT(nt_syscall(SSDT_NtRemoveIoCompletion, INVALID_HANDLE_U, 0, 0, 0, 0)
+                     == STATUS_INVALID_HANDLE,
+                 "NtRemoveIoCompletion takes its five arguments");
+    (void)nt_syscall(SSDT_NtClose, timer);
 }
 
 int main(void)
@@ -123,7 +166,7 @@ int main(void)
          * range (top bits stay 0xFFFFFFFF) while varying the exact value
          * so a handler caching its last arg would be exposed. */
         (void)arg;  /* current arg is the scrambled invalid handle */
-        uint64_t ret = do_syscall_nt(SSDT_NtClose, arg);
+        uint64_t ret = nt_syscall(SSDT_NtClose, arg);
         if (ret != STATUS_INVALID_HANDLE)
             syscall_fails++;
     }
@@ -135,7 +178,7 @@ int main(void)
     uint64_t int2e_first_bad = 0;
     for (int i = 0; i < FUZZ_ITERATIONS; i++) {
         uint64_t arg = INVALID_HANDLE_U ^ (prng_next() & 0xFF);
-        uint64_t ret = do_int2e_nt(SSDT_NtClose, arg);
+        uint64_t ret = nt_int2e(SSDT_NtClose, arg);
         if (ret != STATUS_INVALID_HANDLE) {
             if (int2e_fails == 0)
                 int2e_first_bad = ret;
@@ -167,10 +210,12 @@ int main(void)
      * identical NTSTATUS. A divergence here is a transport-level bug
      * -- e.g. INT 0x2E saving registers differently or SYSCALL's
      * FMASK stripping a flag the SSDT handler depended on. */
-    uint64_t via_syscall = do_syscall_nt(SSDT_NtClose, INVALID_HANDLE_U);
-    uint64_t via_int2e   = do_int2e_nt(SSDT_NtClose,   INVALID_HANDLE_U);
+    uint64_t via_syscall = nt_syscall(SSDT_NtClose, INVALID_HANDLE_U);
+    uint64_t via_int2e   = nt_int2e(SSDT_NtClose,   INVALID_HANDLE_U);
     UTEST_ASSERT(via_syscall == via_int2e,
                  "SYSCALL and INT 0x2E produce identical NTSTATUS for same call");
+
+    test_stack_arguments();
 
     UTEST_END();
     return g_fail;  /* propagate assertion failures to launcher exit code */

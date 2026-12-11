@@ -435,6 +435,10 @@ HDR_SYMLINKS="$(printf '%s\n' "$_ABI_SYMLINK_CLASSIFY" | sed -n 's/^LEAF //p')"
 # starts reading a third argument would leave the key unchanged and skip the
 # check that refuses the stale contract. A test pins the two lists together.
 ABI_NON_HEADER_INPUTS=(src/kernel/sched/syscall.c)
+# And each source that registers a native service (ssdt_sources() there).
+while IFS= read -r _abi_in; do
+    ABI_NON_HEADER_INPUTS+=("$_abi_in")
+done < <(grep -rlF --include='*.c' --exclude-dir=test SSDT_ENTRY src/kernel | LC_ALL=C sort)
 for _abi_in in "${ABI_NON_HEADER_INPUTS[@]}"; do
     [ -f "$_abi_in" ] && [ ! -L "$_abi_in" ] || {
         echo "[ABI] refusing: $_abi_in is missing or not a regular file" >&2

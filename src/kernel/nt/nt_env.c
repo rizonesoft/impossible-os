@@ -96,9 +96,7 @@ static NTSTATUS nt_env_decode_name(const UNICODE_STRING *uName, uint16_t *name_w
  * a2 = UNICODE_STRING       *Value  (out: Buffer/MaximumLength in, Length out)
  * a3 = PULONG                ValueLength (optional; required byte size, excl NUL)
  * STATUS_VARIABLE_NOT_FOUND if absent; STATUS_BUFFER_TOO_SMALL if it will not fit. */
-static NTSTATUS NtQueryEnvironmentVariable_handler(uint64_t a1, uint64_t a2,
-                                                   uint64_t a3, uint64_t a4,
-                                                   uint64_t a5, uint64_t a6)
+static NTSTATUS NtQueryEnvironmentVariable_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     const UNICODE_STRING *uName  = (const UNICODE_STRING *)a1;
     UNICODE_STRING       *uValue = (UNICODE_STRING *)a2;
@@ -114,8 +112,6 @@ static NTSTATUS NtQueryEnvironmentVariable_handler(uint64_t a1, uint64_t a2,
     uint32_t  val_len8, need_wchars, need_bytes, write_bytes, vcap;
     int cvt;
     NTSTATUS st;
-
-    (void)a4; (void)a5; (void)a6;
 
     if (!uName || !uValue)
         return STATUS_INVALID_PARAMETER;
@@ -322,9 +318,7 @@ static NTSTATUS NtQueryEnvironmentVariable_handler(uint64_t a1, uint64_t a2,
  * a1 = const UNICODE_STRING *Name
  * a2 = const UNICODE_STRING *Value  (NULL -> delete the variable)
  * Updates ONLY the kernel-authoritative task->environ. */
-static NTSTATUS NtSetEnvironmentVariable_handler(uint64_t a1, uint64_t a2,
-                                                 uint64_t a3, uint64_t a4,
-                                                 uint64_t a5, uint64_t a6)
+static NTSTATUS NtSetEnvironmentVariable_handler(uint64_t a1, uint64_t a2)
 {
     const UNICODE_STRING *uName  = (const UNICODE_STRING *)a1;
     const UNICODE_STRING *uValue = (const UNICODE_STRING *)a2;   /* NULL -> unset */
@@ -336,8 +330,6 @@ static NTSTATUS NtSetEnvironmentVariable_handler(uint64_t a1, uint64_t a2,
     uint32_t  val_wchars = 0, val_wcap, i;
     int cvt, r, val8_n;
     NTSTATUS st;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!uName)
         return STATUS_INVALID_PARAMETER;
@@ -435,11 +427,9 @@ static NTSTATUS NtSetEnvironmentVariable_handler(uint64_t a1, uint64_t a2,
 int nt_env_register_ssdt(void)
 {
     int fail = 0;
-    if (ssdt_register(SSDT_NtQueryEnvironmentVariable,
-                      (SSDT_HANDLER)NtQueryEnvironmentVariable_handler) != 0)
+    if (ssdt_register(SSDT_ENTRY(SSDT_NtQueryEnvironmentVariable, NtQueryEnvironmentVariable_handler)) != 0)
         fail++;
-    if (ssdt_register(SSDT_NtSetEnvironmentVariable,
-                      (SSDT_HANDLER)NtSetEnvironmentVariable_handler) != 0)
+    if (ssdt_register(SSDT_ENTRY(SSDT_NtSetEnvironmentVariable, NtSetEnvironmentVariable_handler)) != 0)
         fail++;
     klog(LOG_INFO, "nt", "env vars: 2 NtXxx handlers registered");
     return fail;

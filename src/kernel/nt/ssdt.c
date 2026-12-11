@@ -319,6 +319,8 @@ uint32_t RtlNtStatusToDosError(NTSTATUS status)
 
 static SSDT_HANDLER s_main_handlers[SSDT_MAIN_MAX];
 static SSDT_HANDLER s_shadow_handlers[SSDT_SHADOW_MAX];
+static uint8_t s_main_argc[SSDT_MAIN_MAX];
+static uint8_t s_shadow_argc[SSDT_SHADOW_MAX];
 
 /* Bind the service-number metadata invariants to the REAL capacity constant
  * (SSDT_MAIN_MAX) here, where both ssdt.h and service_numbers.h are visible.
@@ -331,6 +333,7 @@ _Static_assert(SSDT_LAST_MAIN_INDEX < SSDT_MAIN_MAX,
 
 static SSDT_TABLE s_main_table = {
     .handlers    = s_main_handlers,
+    .argc        = s_main_argc,
     .count       = SSDT_MAIN_COUNT,
     .max         = SSDT_MAIN_MAX,
     .implemented = 0,
@@ -339,6 +342,7 @@ static SSDT_TABLE s_main_table = {
 
 static SSDT_TABLE s_shadow_table = {
     .handlers    = s_shadow_handlers,
+    .argc        = s_shadow_argc,
     .count       = 0,          /* empty until Win32k fills it */
     .max         = SSDT_SHADOW_MAX,
     .implemented = 0,
@@ -347,11 +351,8 @@ static SSDT_TABLE s_shadow_table = {
 
 /* ---- Default stub -------------------------------------------------------- */
 
-NTSTATUS ssdt_stub_not_implemented(uint64_t a1, uint64_t a2, uint64_t a3,
-                                   uint64_t a4, uint64_t a5, uint64_t a6)
+NTSTATUS ssdt_stub_not_implemented(void)
 {
-    (void)a1; (void)a2; (void)a3;
-    (void)a4; (void)a5; (void)a6;
     return STATUS_NOT_IMPLEMENTED;
 }
 
@@ -377,22 +378,88 @@ void ssdt_init(void)
 
 /* ---- Dispatch ------------------------------------------------------------ */
 
+/* Each handler is called through its own type: a call through another one is
+ * undefined, and a compiler may rely on that. */
+typedef NTSTATUS (*ssdt_fn0_t)(void);
+typedef NTSTATUS (*ssdt_fn1_t)(SSDT_W);
+typedef NTSTATUS (*ssdt_fn2_t)(SSDT_W, SSDT_W);
+typedef NTSTATUS (*ssdt_fn3_t)(SSDT_W, SSDT_W, SSDT_W);
+typedef NTSTATUS (*ssdt_fn4_t)(SSDT_W, SSDT_W, SSDT_W, SSDT_W);
+typedef NTSTATUS (*ssdt_fn5_t)(SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W);
+typedef NTSTATUS (*ssdt_fn6_t)(SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W);
+typedef NTSTATUS (*ssdt_fn7_t)(SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W);
+typedef NTSTATUS (*ssdt_fn8_t)(SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W);
+typedef NTSTATUS (*ssdt_fn9_t)(SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W,
+                                SSDT_W);
+typedef NTSTATUS (*ssdt_fn10_t)(SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W,
+                                SSDT_W, SSDT_W);
+typedef NTSTATUS (*ssdt_fn11_t)(SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W,
+                                SSDT_W, SSDT_W, SSDT_W);
+typedef NTSTATUS (*ssdt_fn12_t)(SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W,
+                                SSDT_W, SSDT_W, SSDT_W, SSDT_W);
+typedef NTSTATUS (*ssdt_fn13_t)(SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W,
+                                SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W);
+typedef NTSTATUS (*ssdt_fn14_t)(SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W,
+                                SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W);
+typedef NTSTATUS (*ssdt_fn15_t)(SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W,
+                                SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W);
+typedef NTSTATUS (*ssdt_fn16_t)(SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W,
+                                SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W);
+typedef NTSTATUS (*ssdt_fn17_t)(SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W,
+                                SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W, SSDT_W,
+                                SSDT_W);
+
+_Static_assert(SSDT_ARGC_MAX == 17, "ssdt_call must cover every argument count");
+
+static inline NTSTATUS ssdt_call(SSDT_HANDLER handler, uint32_t argc, const uint64_t *a)
+{
+    switch (argc) {
+    case 0: return ((ssdt_fn0_t)(void *)handler)();
+    case 1: return ((ssdt_fn1_t)(void *)handler)(a[0]);
+    case 2: return ((ssdt_fn2_t)(void *)handler)(a[0], a[1]);
+    case 3: return ((ssdt_fn3_t)(void *)handler)(a[0], a[1], a[2]);
+    case 4: return ((ssdt_fn4_t)(void *)handler)(a[0], a[1], a[2], a[3]);
+    case 5: return ((ssdt_fn5_t)(void *)handler)(a[0], a[1], a[2], a[3], a[4]);
+    case 6: return ((ssdt_fn6_t)(void *)handler)(a[0], a[1], a[2], a[3], a[4], a[5]);
+    case 7: return ((ssdt_fn7_t)(void *)handler)(a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
+    case 8: return ((ssdt_fn8_t)(void *)handler)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+    case 9: return ((ssdt_fn9_t)(void *)handler)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
+    case 10: return ((ssdt_fn10_t)(void *)handler)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8],
+                                        a[9]);
+    case 11: return ((ssdt_fn11_t)(void *)handler)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8],
+                                        a[9], a[10]);
+    case 12: return ((ssdt_fn12_t)(void *)handler)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8],
+                                        a[9], a[10], a[11]);
+    case 13: return ((ssdt_fn13_t)(void *)handler)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8],
+                                        a[9], a[10], a[11], a[12]);
+    case 14: return ((ssdt_fn14_t)(void *)handler)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8],
+                                        a[9], a[10], a[11], a[12], a[13]);
+    case 15: return ((ssdt_fn15_t)(void *)handler)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8],
+                                        a[9], a[10], a[11], a[12], a[13], a[14]);
+    case 16: return ((ssdt_fn16_t)(void *)handler)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8],
+                                        a[9], a[10], a[11], a[12], a[13], a[14], a[15]);
+    case 17: return ((ssdt_fn17_t)(void *)handler)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8],
+                                        a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16]);
+    default: return STATUS_INVALID_PARAMETER;
+    }
+}
+
 /* Cold audited path: kept out-of-line so the common no-hook syscall path in
  * ssdt_dispatch reserves no session frame and makes no call -- it is just the
  * inline nt_audit_hook_count() load + branch + the handler call. One session
  * spans PRE -> handler -> POST so an AUDIT_BOTH hook cannot be unregistered
  * mid-syscall; a PRE hook returning non-SUCCESS blocks the syscall. */
 static NTSTATUS __attribute__((noinline))
-ssdt_dispatch_audited(SSDT_HANDLER handler, uint32_t service_number,
-                      uint64_t a1, uint64_t a2, uint64_t a3,
-                      uint64_t a4, uint64_t a5, uint64_t a6)
+ssdt_dispatch_audited(SSDT_HANDLER handler, uint32_t argc, uint32_t service_number,
+                      const uint64_t *args)
 {
-    uint64_t audit_args[6] = { a1, a2, a3, a4, a5, a6 };
+    /* A hook gets a copy of the first six, so it cannot change the call. */
+    uint64_t audit_args[6] = { args[0], args[1], args[2], args[3], args[4], args[5] };
     nt_audit_session_t sess;
     NTSTATUS pre = nt_audit_begin(service_number, audit_args, &sess);
     if (pre != STATUS_SUCCESS)
         return pre;
-    NTSTATUS handler_status = handler(a1, a2, a3, a4, a5, a6);
+    NTSTATUS handler_status = ssdt_call(handler, argc, args);
     /* Capture + clear this thread's pledge provenance BEFORE the POST hooks run.
      * A POST hook may issue a nested Zw call whose dispatch tail would otherwise
      * exchange this frame's flag and terminate mid-audit (stranding hook refs).
@@ -418,14 +485,19 @@ ssdt_dispatch_audited(SSDT_HANDLER handler, uint32_t service_number,
     return handler_status;
 }
 
-NTSTATUS ssdt_dispatch(uint32_t service_number,
-                       uint64_t a1, uint64_t a2, uint64_t a3,
-                       uint64_t a4, uint64_t a5, uint64_t a6)
+/* `args` holds `given` arguments and has room for SSDT_ARGC_MAX. The rest of a
+ * service's arguments are on the stack at `user_rsp`, or cannot be had when the
+ * call came from kernel code (`user` is 0). */
+static inline __attribute__((always_inline)) NTSTATUS
+ssdt_dispatch_args(uint32_t service_number, uint64_t *args, uint32_t given,
+                   int user, uint64_t user_rsp)
 {
     uint32_t table_id = (service_number >> SSDT_TABLE_SHIFT) & 0x03;
     uint32_t index    = service_number & SSDT_INDEX_MASK;
 
     SSDT_TABLE *table;
+    SSDT_HANDLER handler;
+    uint32_t argc;
 
     switch (table_id) {
     case SSDT_TABLE_MAIN:
@@ -472,11 +544,22 @@ NTSTATUS ssdt_dispatch(uint32_t service_number,
         }
     }
 
+    handler = table->handlers[index];
+    argc    = table->argc[index];
+
+    if (argc > given) {
+        if (!user)
+            return STATUS_INVALID_PARAMETER;
+        if (try_copy_from_user(&args[given],
+                               (const void *)(uintptr_t)(user_rsp + SSDT_STACK_ARGS_OFFSET),
+                               (uint64_t)(argc - given) * sizeof(args[0])) != STATUS_SUCCESS)
+            return STATUS_ACCESS_VIOLATION;
+    }
+
     /* Audited path handles its own pledge-provenance consumption + termination
      * inside ssdt_dispatch_audited (before POST hooks / after nt_audit_end). */
     if (nt_audit_hook_count() != 0)
-        return ssdt_dispatch_audited(table->handlers[index], service_number,
-                                     a1, a2, a3, a4, a5, a6);
+        return ssdt_dispatch_audited(handler, argc, service_number, args);
 
     /* Fast path (no audit hook): the handler returns directly here. Fine
      * handler-side pledge checks set THIS thread's pledge_pending and return
@@ -485,7 +568,7 @@ NTSTATUS ssdt_dispatch(uint32_t service_number,
      * immediately on violation, so the handler makes no nested call after
      * setting the flag; the tail consumes it in the same dispatch frame. */
     {
-        NTSTATUS st = table->handlers[index](a1, a2, a3, a4, a5, a6);
+        NTSTATUS st = ssdt_call(handler, argc, args);
         /* Relaxed load + conditional plain clear (thread-local flag; see the
          * audited path). No locked RMW on the common unpledged syscall. */
         struct thread *cth = thread_current();
@@ -497,9 +580,35 @@ NTSTATUS ssdt_dispatch(uint32_t service_number,
     }
 }
 
+NTSTATUS ssdt_dispatch(uint32_t service_number,
+                       uint64_t a1, uint64_t a2, uint64_t a3,
+                       uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    uint64_t args[SSDT_ARGC_MAX] = { a1, a2, a3, a4, a5, a6 };
+
+    return ssdt_dispatch_args(service_number, args, 6, 0, 0);
+}
+
+NTSTATUS ssdt_dispatch_words(uint32_t service_number, const uint64_t words[SSDT_ARGC_MAX])
+{
+    uint64_t args[SSDT_ARGC_MAX];
+
+    __builtin_memcpy(args, words, sizeof(args));
+    return ssdt_dispatch_args(service_number, args, SSDT_ARGC_MAX, 0, 0);
+}
+
+NTSTATUS ssdt_dispatch_user(uint32_t service_number,
+                            uint64_t a1, uint64_t a2, uint64_t a3,
+                            uint64_t a4, uint64_t user_rsp)
+{
+    uint64_t args[SSDT_ARGC_MAX] = { a1, a2, a3, a4 };
+
+    return ssdt_dispatch_args(service_number, args, SSDT_ARGC_REGS, 1, user_rsp);
+}
+
 /* ---- Registration -------------------------------------------------------- */
 
-int ssdt_register(uint32_t service_number, SSDT_HANDLER handler)
+int ssdt_register(uint32_t service_number, SSDT_HANDLER handler, uint32_t argc)
 {
     uint32_t table_id = (service_number >> SSDT_TABLE_SHIFT) & 0x03;
     uint32_t index    = service_number & SSDT_INDEX_MASK;
@@ -512,13 +621,14 @@ int ssdt_register(uint32_t service_number, SSDT_HANDLER handler)
     default: return -1;
     }
 
-    if (index >= table->max)
+    if (index >= table->max || argc > SSDT_ARGC_MAX)
         return -1;
 
     /* Track implemented count */
     if (table->handlers[index] == ssdt_stub_not_implemented && handler != ssdt_stub_not_implemented)
         table->implemented++;
 
+    table->argc[index]     = (uint8_t)argc;
     table->handlers[index] = handler;
 
     /* Extend count if new index is beyond current count */

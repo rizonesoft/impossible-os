@@ -19,10 +19,6 @@
 /* TIMER_SET_INFORMATION_CLASS (NtSetTimerEx) */
 #define TimerSetCoalescableTimer 0u
 
-/* NtSetTimer a5 packing: low 32 = Period (ms), high 32 = ResumeTimer flag */
-#define NT_SETTIMER_PACK(period, resume) \
-    (((uint64_t)(uint32_t)(period)) | ((uint64_t)((resume) ? 1u : 0u) << 32))
-
 /*
  * TIMER_BASIC_INFORMATION layout matches Windows SDK ntddk.h:
  *   offset 0:  LARGE_INTEGER RemainingTime;  (8B, 100-ns units; signed)

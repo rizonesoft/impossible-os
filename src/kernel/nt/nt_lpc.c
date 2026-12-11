@@ -46,146 +46,106 @@
 
 /* ---- 0x0100 NtCreatePort -------------------------------------------------
  * Server creates an LPC server port. XREF: legacy-IPC LPC engine retrofit. */
-static NTSTATUS NtCreatePort_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                     uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtCreatePort_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     LPC_STUB_BODY(NtCreatePort);
 }
 
 /* ---- 0x0101 NtCreateWaitablePort -----------------------------------------
  * Server port that acts as a waitable object (signalled on message queue). */
-static NTSTATUS NtCreateWaitablePort_handler(uint64_t a1, uint64_t a2,
-                                             uint64_t a3, uint64_t a4,
-                                             uint64_t a5, uint64_t a6)
+static NTSTATUS NtCreateWaitablePort_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     LPC_STUB_BODY(NtCreateWaitablePort);
 }
 
 /* ---- 0x0102 NtConnectPort ------------------------------------------------
  * Client connects to a named server port under \RPC Control\. */
-static NTSTATUS NtConnectPort_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                      uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtConnectPort_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     LPC_STUB_BODY(NtConnectPort);
 }
 
 /* ---- 0x0103 NtSecureConnectPort ------------------------------------------
  * NtConnectPort with SID validation via SeAccessCheck. */
-static NTSTATUS NtSecureConnectPort_handler(uint64_t a1, uint64_t a2,
-                                            uint64_t a3, uint64_t a4,
-                                            uint64_t a5, uint64_t a6)
+static NTSTATUS NtSecureConnectPort_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     LPC_STUB_BODY(NtSecureConnectPort);
 }
 
 /* ---- 0x0104 NtAcceptConnectPort ------------------------------------------
  * Server accepts or rejects a pending connection request. */
-static NTSTATUS NtAcceptConnectPort_handler(uint64_t a1, uint64_t a2,
-                                            uint64_t a3, uint64_t a4,
-                                            uint64_t a5, uint64_t a6)
+static NTSTATUS NtAcceptConnectPort_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     LPC_STUB_BODY(NtAcceptConnectPort);
 }
 
 /* ---- 0x0105 NtCompleteConnectPort ---------------------------------------
  * Second phase of the server accept handshake. */
-static NTSTATUS NtCompleteConnectPort_handler(uint64_t a1, uint64_t a2,
-                                              uint64_t a3, uint64_t a4,
-                                              uint64_t a5, uint64_t a6)
+static NTSTATUS NtCompleteConnectPort_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     LPC_STUB_BODY(NtCompleteConnectPort);
 }
 
 /* ---- 0x0106 NtListenPort -------------------------------------------------
  * Blocking server-side dequeue of the next connection request. */
-static NTSTATUS NtListenPort_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                     uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtListenPort_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     LPC_STUB_BODY(NtListenPort);
 }
 
 /* ---- 0x0107 NtReplyPort --------------------------------------------------
  * Fire-and-forget reply to a prior request (no subsequent receive). */
-static NTSTATUS NtReplyPort_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtReplyPort_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     LPC_STUB_BODY(NtReplyPort);
 }
 
 /* ---- 0x0108 NtReplyWaitReceivePort --------------------------------------
  * Send reply (if any), then block until a new message arrives. */
-static NTSTATUS NtReplyWaitReceivePort_handler(uint64_t a1, uint64_t a2,
-                                               uint64_t a3, uint64_t a4,
-                                               uint64_t a5, uint64_t a6)
+static NTSTATUS NtReplyWaitReceivePort_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     LPC_STUB_BODY(NtReplyWaitReceivePort);
 }
 
 /* ---- 0x0109 NtReplyWaitReceivePortEx ------------------------------------
  * NtReplyWaitReceivePort with an explicit Timeout parameter. */
-static NTSTATUS NtReplyWaitReceivePortEx_handler(uint64_t a1, uint64_t a2,
-                                                 uint64_t a3, uint64_t a4,
-                                                 uint64_t a5, uint64_t a6)
+static NTSTATUS NtReplyWaitReceivePortEx_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     LPC_STUB_BODY(NtReplyWaitReceivePortEx);
 }
 
 /* ---- 0x010A NtRequestPort ------------------------------------------------
  * Fire-and-forget request without waiting for a reply. */
-static NTSTATUS NtRequestPort_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                      uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtRequestPort_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     LPC_STUB_BODY(NtRequestPort);
 }
 
 /* ---- 0x010B NtRequestWaitReplyPort --------------------------------------
  * Synchronous request+wait rendezvous (the canonical LPC RPC call). */
-static NTSTATUS NtRequestWaitReplyPort_handler(uint64_t a1, uint64_t a2,
-                                               uint64_t a3, uint64_t a4,
-                                               uint64_t a5, uint64_t a6)
+static NTSTATUS NtRequestWaitReplyPort_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     LPC_STUB_BODY(NtRequestWaitReplyPort);
 }
 
 /* ---- 0x010C NtImpersonateClientOfPort -----------------------------------
  * Server impersonates the client's token for the duration of a call. */
-static NTSTATUS NtImpersonateClientOfPort_handler(uint64_t a1, uint64_t a2,
-                                                  uint64_t a3, uint64_t a4,
-                                                  uint64_t a5, uint64_t a6)
+static NTSTATUS NtImpersonateClientOfPort_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     LPC_STUB_BODY(NtImpersonateClientOfPort);
 }
 
 /* ---- 0x010D NtReadRequestData --------------------------------------------
  * Server reads an out-of-line buffer referenced by a received message. */
-static NTSTATUS NtReadRequestData_handler(uint64_t a1, uint64_t a2,
-                                          uint64_t a3, uint64_t a4,
-                                          uint64_t a5, uint64_t a6)
+static NTSTATUS NtReadRequestData_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     LPC_STUB_BODY(NtReadRequestData);
 }
 
 /* ---- 0x010E NtWriteRequestData -------------------------------------------
  * Server writes into an out-of-line client buffer. */
-static NTSTATUS NtWriteRequestData_handler(uint64_t a1, uint64_t a2,
-                                           uint64_t a3, uint64_t a4,
-                                           uint64_t a5, uint64_t a6)
+static NTSTATUS NtWriteRequestData_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     LPC_STUB_BODY(NtWriteRequestData);
 }
 
@@ -196,10 +156,8 @@ static NTSTATUS NtWriteRequestData_handler(uint64_t a1, uint64_t a2,
  * prior registration (e.g., double nt_lpc_register_ssdt call from an
  * init-ordering bug) by confirming the slot holds ssdt_stub_not_
  * implemented before we overwrite. */
-static int lpc_register_one(uint32_t svc, SSDT_HANDLER h, const char *name)
+static int lpc_register_one(uint32_t svc, SSDT_HANDLER h, uint32_t argc, const char *name)
 {
-    extern NTSTATUS ssdt_stub_not_implemented(uint64_t, uint64_t, uint64_t,
-                                              uint64_t, uint64_t, uint64_t);
     const SSDT_TABLE *tbl = ssdt_get_table(SSDT_TABLE_MAIN);
     uint32_t idx = svc & SSDT_INDEX_MASK;
 
@@ -222,7 +180,7 @@ static int lpc_register_one(uint32_t svc, SSDT_HANDLER h, const char *name)
              (uint64_t)svc, name);
         return -1;
     }
-    if (ssdt_register(svc, h) != 0) {
+    if (ssdt_register(svc, h, argc) != 0) {
         klog(LOG_ERROR, "nt/lpc", "LPC register %s: ssdt_register failed", name);
         return -1;
     }
@@ -233,50 +191,35 @@ int nt_lpc_register_ssdt(void)
 {
     int failures = 0;
 
-    failures += lpc_register_one(SSDT_NtCreatePort,
-                                 (SSDT_HANDLER)NtCreatePort_handler,
+    failures += lpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtCreatePort, NtCreatePort_handler),
                                  "NtCreatePort") != 0;
-    failures += lpc_register_one(SSDT_NtCreateWaitablePort,
-                                 (SSDT_HANDLER)NtCreateWaitablePort_handler,
+    failures += lpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtCreateWaitablePort, NtCreateWaitablePort_handler),
                                  "NtCreateWaitablePort") != 0;
-    failures += lpc_register_one(SSDT_NtConnectPort,
-                                 (SSDT_HANDLER)NtConnectPort_handler,
+    failures += lpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtConnectPort, NtConnectPort_handler),
                                  "NtConnectPort") != 0;
-    failures += lpc_register_one(SSDT_NtSecureConnectPort,
-                                 (SSDT_HANDLER)NtSecureConnectPort_handler,
+    failures += lpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtSecureConnectPort, NtSecureConnectPort_handler),
                                  "NtSecureConnectPort") != 0;
-    failures += lpc_register_one(SSDT_NtAcceptConnectPort,
-                                 (SSDT_HANDLER)NtAcceptConnectPort_handler,
+    failures += lpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtAcceptConnectPort, NtAcceptConnectPort_handler),
                                  "NtAcceptConnectPort") != 0;
-    failures += lpc_register_one(SSDT_NtCompleteConnectPort,
-                                 (SSDT_HANDLER)NtCompleteConnectPort_handler,
+    failures += lpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtCompleteConnectPort, NtCompleteConnectPort_handler),
                                  "NtCompleteConnectPort") != 0;
-    failures += lpc_register_one(SSDT_NtListenPort,
-                                 (SSDT_HANDLER)NtListenPort_handler,
+    failures += lpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtListenPort, NtListenPort_handler),
                                  "NtListenPort") != 0;
-    failures += lpc_register_one(SSDT_NtReplyPort,
-                                 (SSDT_HANDLER)NtReplyPort_handler,
+    failures += lpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtReplyPort, NtReplyPort_handler),
                                  "NtReplyPort") != 0;
-    failures += lpc_register_one(SSDT_NtReplyWaitReceivePort,
-                                 (SSDT_HANDLER)NtReplyWaitReceivePort_handler,
+    failures += lpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtReplyWaitReceivePort, NtReplyWaitReceivePort_handler),
                                  "NtReplyWaitReceivePort") != 0;
-    failures += lpc_register_one(SSDT_NtReplyWaitReceivePortEx,
-                                 (SSDT_HANDLER)NtReplyWaitReceivePortEx_handler,
+    failures += lpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtReplyWaitReceivePortEx, NtReplyWaitReceivePortEx_handler),
                                  "NtReplyWaitReceivePortEx") != 0;
-    failures += lpc_register_one(SSDT_NtRequestPort,
-                                 (SSDT_HANDLER)NtRequestPort_handler,
+    failures += lpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtRequestPort, NtRequestPort_handler),
                                  "NtRequestPort") != 0;
-    failures += lpc_register_one(SSDT_NtRequestWaitReplyPort,
-                                 (SSDT_HANDLER)NtRequestWaitReplyPort_handler,
+    failures += lpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtRequestWaitReplyPort, NtRequestWaitReplyPort_handler),
                                  "NtRequestWaitReplyPort") != 0;
-    failures += lpc_register_one(SSDT_NtImpersonateClientOfPort,
-                                 (SSDT_HANDLER)NtImpersonateClientOfPort_handler,
+    failures += lpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtImpersonateClientOfPort, NtImpersonateClientOfPort_handler),
                                  "NtImpersonateClientOfPort") != 0;
-    failures += lpc_register_one(SSDT_NtReadRequestData,
-                                 (SSDT_HANDLER)NtReadRequestData_handler,
+    failures += lpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtReadRequestData, NtReadRequestData_handler),
                                  "NtReadRequestData") != 0;
-    failures += lpc_register_one(SSDT_NtWriteRequestData,
-                                 (SSDT_HANDLER)NtWriteRequestData_handler,
+    failures += lpc_register_one(SSDT_ENTRY_UNBUILT(SSDT_NtWriteRequestData, NtWriteRequestData_handler),
                                  "NtWriteRequestData") != 0;
 
     if (failures != 0) {

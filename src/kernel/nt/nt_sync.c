@@ -11,6 +11,7 @@
 
 #include "kernel/nt/nt_sync.h"
 #include "kernel/nt/ssdt.h"
+#include "kernel/nt/zw.h"
 #include "kernel/nt/ntstatus.h"
 #include "kernel/nt/nt_types.h"
 #include "kernel/nt/service_numbers.h"
@@ -115,7 +116,7 @@ static int32_t mutant_count(MUTEX_OBJECT *mo)
  * a4 = EventType, a5 = InitialState.
  * ----------------------------------------------------------------------- */
 static NTSTATUS NtCreateEvent_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                      uint64_t a4, uint64_t a5, uint64_t a6)
+                                      uint64_t a4, uint64_t a5)
 {
     HANDLE *out = (HANDLE *)a1;
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a3;
@@ -125,7 +126,7 @@ static NTSTATUS NtCreateEvent_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     const char *name;
     HANDLE h;
 
-    (void)a2; (void)a6;
+    (void)a2;
 
     if (!out)
         return STATUS_INVALID_PARAMETER;
@@ -142,8 +143,7 @@ static NTSTATUS NtCreateEvent_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 /* ---- NtOpenEvent (0x0071) -----------------------------------------------
  * a1 = HANDLE* out, a2 = ACCESS_MASK, a3 = OBJECT_ATTRIBUTES*.
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtOpenEvent_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtOpenEvent_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     HANDLE *out = (HANDLE *)a1;
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a3;
@@ -151,7 +151,7 @@ static NTSTATUS NtOpenEvent_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     char leaf_path[OB_PATH_MAX];
     void *body;
 
-    (void)a2; (void)a4; (void)a5; (void)a6;
+    (void)a2;
 
     if (!out)
         return STATUS_INVALID_PARAMETER;
@@ -174,14 +174,11 @@ static NTSTATUS NtOpenEvent_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 /* ---- NtSetEvent (0x0072) ------------------------------------------------
  * a1 = HANDLE, a2 = int32_t* PreviousState (out, may be NULL).
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtSetEvent_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                   uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtSetEvent_handler(uint64_t a1, uint64_t a2)
 {
     HANDLE handle = (HANDLE)(int32_t)a1;
     int32_t *prev = (int32_t *)a2;
     EVENT_OBJECT *eo;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     eo = (EVENT_OBJECT *)sync_lookup(handle, ObpEventType);
     if (!eo)
@@ -195,14 +192,11 @@ static NTSTATUS NtSetEvent_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 }
 
 /* ---- NtResetEvent (0x0073) ---------------------------------------------- */
-static NTSTATUS NtResetEvent_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                     uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtResetEvent_handler(uint64_t a1, uint64_t a2)
 {
     HANDLE handle = (HANDLE)(int32_t)a1;
     int32_t *prev = (int32_t *)a2;
     EVENT_OBJECT *eo;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     eo = (EVENT_OBJECT *)sync_lookup(handle, ObpEventType);
     if (!eo)
@@ -216,14 +210,11 @@ static NTSTATUS NtResetEvent_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 }
 
 /* ---- NtPulseEvent (0x0074) ---------------------------------------------- */
-static NTSTATUS NtPulseEvent_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                     uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtPulseEvent_handler(uint64_t a1, uint64_t a2)
 {
     HANDLE handle = (HANDLE)(int32_t)a1;
     int32_t *prev = (int32_t *)a2;
     EVENT_OBJECT *eo;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     eo = (EVENT_OBJECT *)sync_lookup(handle, ObpEventType);
     if (!eo)
@@ -240,14 +231,14 @@ static NTSTATUS NtPulseEvent_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
 /* ---- NtQueryEvent (0x0075) ---------------------------------------------- */
 static NTSTATUS NtQueryEvent_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                     uint64_t a4, uint64_t a5, uint64_t a6)
+                                     uint64_t a4)
 {
     HANDLE handle = (HANDLE)(int32_t)a1;
     EVENT_BASIC_INFORMATION *info = (EVENT_BASIC_INFORMATION *)a3;
     uint32_t length = (uint32_t)a4;
     EVENT_OBJECT *eo;
 
-    (void)a2; (void)a5; (void)a6;
+    (void)a2;
 
     if (!info || length < sizeof(EVENT_BASIC_INFORMATION))
         return STATUS_BUFFER_TOO_SMALL;
@@ -271,7 +262,7 @@ static NTSTATUS NtQueryEvent_handler(uint64_t a1, uint64_t a2, uint64_t a3,
  * a4 = InitialOwner (bool).
  * ----------------------------------------------------------------------- */
 static NTSTATUS NtCreateMutant_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                       uint64_t a4, uint64_t a5, uint64_t a6)
+                                       uint64_t a4)
 {
     HANDLE *out = (HANDLE *)a1;
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a3;
@@ -279,7 +270,7 @@ static NTSTATUS NtCreateMutant_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     const char *name;
     HANDLE h;
 
-    (void)a2; (void)a5; (void)a6;
+    (void)a2;
 
     if (!out)
         return STATUS_INVALID_PARAMETER;
@@ -294,8 +285,7 @@ static NTSTATUS NtCreateMutant_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 }
 
 /* ---- NtOpenMutant (0x0077) ---------------------------------------------- */
-static NTSTATUS NtOpenMutant_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                     uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtOpenMutant_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     HANDLE *out = (HANDLE *)a1;
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a3;
@@ -303,7 +293,7 @@ static NTSTATUS NtOpenMutant_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     char leaf_path[OB_PATH_MAX];
     void *body;
 
-    (void)a2; (void)a4; (void)a5; (void)a6;
+    (void)a2;
 
     if (!out)
         return STATUS_INVALID_PARAMETER;
@@ -326,14 +316,11 @@ static NTSTATUS NtOpenMutant_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 /* ---- NtReleaseMutant (0x0078) -------------------------------------------
  * a1 = HANDLE, a2 = int32_t* PreviousCount (out, may be NULL).
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtReleaseMutant_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                        uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtReleaseMutant_handler(uint64_t a1, uint64_t a2)
 {
     HANDLE handle = (HANDLE)(int32_t)a1;
     int32_t *prev = (int32_t *)a2;
     MUTEX_OBJECT *mo;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     mo = (MUTEX_OBJECT *)sync_lookup(handle, ObpMutexType);
     if (!mo)
@@ -357,14 +344,14 @@ static NTSTATUS NtReleaseMutant_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
 /* ---- NtQueryMutant (0x0079) --------------------------------------------- */
 static NTSTATUS NtQueryMutant_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                      uint64_t a4, uint64_t a5, uint64_t a6)
+                                      uint64_t a4)
 {
     HANDLE handle = (HANDLE)(int32_t)a1;
     MUTANT_BASIC_INFORMATION *info = (MUTANT_BASIC_INFORMATION *)a3;
     uint32_t length = (uint32_t)a4;
     MUTEX_OBJECT *mo;
 
-    (void)a2; (void)a5; (void)a6;
+    (void)a2;
 
     if (!info || length < sizeof(MUTANT_BASIC_INFORMATION))
         return STATUS_BUFFER_TOO_SMALL;
@@ -392,7 +379,7 @@ static NTSTATUS NtQueryMutant_handler(uint64_t a1, uint64_t a2, uint64_t a3,
  * a4 = InitialCount, a5 = MaximumCount.
  * ----------------------------------------------------------------------- */
 static NTSTATUS NtCreateSemaphore_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                          uint64_t a4, uint64_t a5, uint64_t a6)
+                                          uint64_t a4, uint64_t a5)
 {
     HANDLE *out = (HANDLE *)a1;
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a3;
@@ -401,7 +388,7 @@ static NTSTATUS NtCreateSemaphore_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     const char *name;
     HANDLE h;
 
-    (void)a2; (void)a6;
+    (void)a2;
 
     if (!out)
         return STATUS_INVALID_PARAMETER;
@@ -418,8 +405,7 @@ static NTSTATUS NtCreateSemaphore_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 }
 
 /* ---- NtOpenSemaphore (0x007B) ------------------------------------------- */
-static NTSTATUS NtOpenSemaphore_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                        uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtOpenSemaphore_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     HANDLE *out = (HANDLE *)a1;
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a3;
@@ -427,7 +413,7 @@ static NTSTATUS NtOpenSemaphore_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     char leaf_path[OB_PATH_MAX];
     void *body;
 
-    (void)a2; (void)a4; (void)a5; (void)a6;
+    (void)a2;
 
     if (!out)
         return STATUS_INVALID_PARAMETER;
@@ -473,15 +459,12 @@ static NTSTATUS sem_release_checked(SEMAPHORE_OBJECT *so,
 /* ---- NtReleaseSemaphore (0x007C) ----------------------------------------
  * a1 = HANDLE, a2 = ReleaseCount, a3 = int32_t* PreviousCount (out).
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtReleaseSemaphore_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                           uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtReleaseSemaphore_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     HANDLE handle = (HANDLE)(int32_t)a1;
     int32_t release_count = (int32_t)a2;
     int32_t *prev = (int32_t *)a3;
     SEMAPHORE_OBJECT *so;
-
-    (void)a4; (void)a5; (void)a6;
 
     if (release_count <= 0)
         return STATUS_INVALID_PARAMETER;
@@ -495,14 +478,14 @@ static NTSTATUS NtReleaseSemaphore_handler(uint64_t a1, uint64_t a2, uint64_t a3
 
 /* ---- NtQuerySemaphore (0x007D) ------------------------------------------ */
 static NTSTATUS NtQuerySemaphore_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                         uint64_t a4, uint64_t a5, uint64_t a6)
+                                         uint64_t a4)
 {
     HANDLE handle = (HANDLE)(int32_t)a1;
     SEMAPHORE_BASIC_INFORMATION *info = (SEMAPHORE_BASIC_INFORMATION *)a3;
     uint32_t length = (uint32_t)a4;
     SEMAPHORE_OBJECT *so;
 
-    (void)a2; (void)a5; (void)a6;
+    (void)a2;
 
     if (!info || length < sizeof(SEMAPHORE_BASIC_INFORMATION))
         return STATUS_BUFFER_TOO_SMALL;
@@ -804,45 +787,50 @@ static NTSTATUS wait_on_handle(HANDLE handle, uint32_t timeout_ms)
  * absolute deadline resolves to a poll).  Without a wall-clock source an
  * absolute deadline is treated as expired rather than hanging forever,
  * and a huge finite interval clamps BELOW the infinite sentinel. */
-static uint32_t nt_timeout_to_ms(uint64_t timeout_ptr)
+static NTSTATUS nt_timeout_to_ms(uint64_t timeout_ptr, uint32_t *out_ms)
 {
-    int64_t *tp = (int64_t *)timeout_ptr;
+    int64_t t;
     FILETIME now = 0;
     uint32_t ms;
+    NTSTATUS st;
 
-    if (!tp)
-        return 0xFFFFFFFF;  /* infinite */
-    if (*tp == 0)
-        return 0;           /* poll */
-    if (*tp > 0) {
+    *out_ms = 0xFFFFFFFF;       /* infinite */
+    if (!timeout_ptr)
+        return STATUS_SUCCESS;
+    st = nt_get(&t, (const void *)timeout_ptr, sizeof(t));
+    if (!NT_SUCCESS(st))
+        return st;
+    *out_ms = 0;                /* poll */
+    if (t == 0)
+        return STATUS_SUCCESS;
+    if (t > 0) {
         /* Sourced, not merely initialized: an unsourced clock returns
          * placeholder-plus-monotonic time and a future deadline would
          * clamp to a ~49-day wait instead of polling. */
         if (!wall_clock_time_sourced())
-            return 0;
+            return STATUS_SUCCESS;
         now = KeQuerySystemTime();
         if (now == FILETIME_NOW_PLACEHOLDER)
-            return 0;
+            return STATUS_SUCCESS;
     }
-    ms = ke_delay_interval_to_ms(*tp, now);
-    if (ms == 0xFFFFFFFF)
-        ms = 0xFFFFFFFE;
-    return ms;
+    ms = ke_delay_interval_to_ms(t, now);
+    *out_ms = ms == 0xFFFFFFFF ? 0xFFFFFFFE : ms;
+    return STATUS_SUCCESS;
 }
 
 /* ---- NtWaitForSingleObject (0x0006) -- upgraded -------------------------
  * a1 = HANDLE, a2 = Alertable (bool), a3 = int64_t* Timeout.
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtWaitForSingleObject_handler(uint64_t a1, uint64_t a2,
-                                              uint64_t a3, uint64_t a4,
-                                              uint64_t a5, uint64_t a6)
+static NTSTATUS NtWaitForSingleObject_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     HANDLE handle = (HANDLE)(int32_t)a1;
     uint32_t timeout_ms;
 
-    (void)a2; (void)a4; (void)a5; (void)a6;
+    (void)a2;
 
-    timeout_ms = nt_timeout_to_ms(a3);
+    NTSTATUS st = nt_timeout_to_ms(a3, &timeout_ms);
+    if (!NT_SUCCESS(st))
+        return st;
     return wait_on_handle(handle, timeout_ms);
 }
 
@@ -850,9 +838,8 @@ static NTSTATUS NtWaitForSingleObject_handler(uint64_t a1, uint64_t a2,
  * a1 = Count, a2 = HANDLE* array, a3 = WaitType (WaitAll/WaitAny),
  * a4 = Alertable (bool), a5 = int64_t* Timeout.
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2,
-                                                 uint64_t a3, uint64_t a4,
-                                                 uint64_t a5, uint64_t a6)
+static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                                 uint64_t a4, uint64_t a5)
 {
     uint32_t count = (uint32_t)a1;
     HANDLE *handles = (HANDLE *)a2;
@@ -863,14 +850,16 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2,
     uint64_t deadline = 0;
     uint32_t i;
 
-    (void)a4; (void)a6;
+    (void)a4;
 
     if (!handles || count == 0 || count > MAXIMUM_WAIT_OBJECTS)
         return STATUS_INVALID_PARAMETER;
     if (wait_type != WaitAll && wait_type != WaitAny)
         return STATUS_INVALID_PARAMETER;
 
-    timeout_ms = nt_timeout_to_ms(a5);
+    NTSTATUS st = nt_timeout_to_ms(a5, &timeout_ms);
+    if (!NT_SUCCESS(st))
+        return st;
 
     /* Phase A: resolve every handle once, verify it is waitable, and pin
      * the body.  WaitAll additionally rejects duplicate objects (two
@@ -1004,7 +993,7 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2,
  * a3 = Alertable (bool), a4 = int64_t* Timeout.
  * ----------------------------------------------------------------------- */
 static NTSTATUS NtSignalAndWait_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                        uint64_t a4, uint64_t a5, uint64_t a6)
+                                        uint64_t a4)
 {
     HANDLE signal_h = (HANDLE)(int32_t)a1;
     HANDLE wait_h = (HANDLE)(int32_t)a2;
@@ -1015,9 +1004,11 @@ static NTSTATUS NtSignalAndWait_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     void *wait_body;
     NTSTATUS status;
 
-    (void)a3; (void)a5; (void)a6;
+    (void)a3;
 
-    timeout_ms = nt_timeout_to_ms(a4);
+    NTSTATUS st = nt_timeout_to_ms(a4, &timeout_ms);
+    if (!NT_SUCCESS(st))
+        return st;
 
     /* Resolve, validate, and pin the WAIT object BEFORE mutating the
      * signal object, so a failed call has no visible side effects. */
@@ -1079,10 +1070,8 @@ static NTSTATUS NtSignalAndWait_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 /* the futex/keyed-event work in 03-memory-concurrency/TODO-08            */
 /* ======================================================================== */
 
-static NTSTATUS NtKeyedEvent_stub(uint64_t a1, uint64_t a2, uint64_t a3,
-                                  uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtKeyedEvent_stub(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     return STATUS_NOT_IMPLEMENTED;
 }
 
@@ -1093,35 +1082,35 @@ static NTSTATUS NtKeyedEvent_stub(uint64_t a1, uint64_t a2, uint64_t a3,
 void nt_sync_register_ssdt(void)
 {
     /* Event (0x0070-0x0075) */
-    ssdt_register(SSDT_NtCreateEvent,       (SSDT_HANDLER)NtCreateEvent_handler);
-    ssdt_register(SSDT_NtOpenEvent,         (SSDT_HANDLER)NtOpenEvent_handler);
-    ssdt_register(SSDT_NtSetEvent,          (SSDT_HANDLER)NtSetEvent_handler);
-    ssdt_register(SSDT_NtResetEvent,        (SSDT_HANDLER)NtResetEvent_handler);
-    ssdt_register(SSDT_NtPulseEvent,        (SSDT_HANDLER)NtPulseEvent_handler);
-    ssdt_register(SSDT_NtQueryEvent,        (SSDT_HANDLER)NtQueryEvent_handler);
+    ssdt_register(SSDT_ENTRY(SSDT_NtCreateEvent, NtCreateEvent_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtOpenEvent, NtOpenEvent_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSetEvent, NtSetEvent_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtResetEvent, NtResetEvent_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtPulseEvent, NtPulseEvent_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryEvent, NtQueryEvent_handler));
 
     /* Mutant (0x0076-0x0079) */
-    ssdt_register(SSDT_NtCreateMutant,      (SSDT_HANDLER)NtCreateMutant_handler);
-    ssdt_register(SSDT_NtOpenMutant,        (SSDT_HANDLER)NtOpenMutant_handler);
-    ssdt_register(SSDT_NtReleaseMutant,     (SSDT_HANDLER)NtReleaseMutant_handler);
-    ssdt_register(SSDT_NtQueryMutant,       (SSDT_HANDLER)NtQueryMutant_handler);
+    ssdt_register(SSDT_ENTRY(SSDT_NtCreateMutant, NtCreateMutant_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtOpenMutant, NtOpenMutant_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtReleaseMutant, NtReleaseMutant_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryMutant, NtQueryMutant_handler));
 
     /* Semaphore (0x007A-0x007D) */
-    ssdt_register(SSDT_NtCreateSemaphore,   (SSDT_HANDLER)NtCreateSemaphore_handler);
-    ssdt_register(SSDT_NtOpenSemaphore,     (SSDT_HANDLER)NtOpenSemaphore_handler);
-    ssdt_register(SSDT_NtReleaseSemaphore,  (SSDT_HANDLER)NtReleaseSemaphore_handler);
-    ssdt_register(SSDT_NtQuerySemaphore,    (SSDT_HANDLER)NtQuerySemaphore_handler);
+    ssdt_register(SSDT_ENTRY(SSDT_NtCreateSemaphore, NtCreateSemaphore_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtOpenSemaphore, NtOpenSemaphore_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtReleaseSemaphore, NtReleaseSemaphore_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQuerySemaphore, NtQuerySemaphore_handler));
 
     /* Wait (0x0006-0x0008) -- override NtWaitForSingleObject */
-    ssdt_register(SSDT_NtWaitForSingleObject,          (SSDT_HANDLER)NtWaitForSingleObject_handler);
-    ssdt_register(SSDT_NtWaitForMultipleObjects,       (SSDT_HANDLER)NtWaitForMultipleObjects_handler);
-    ssdt_register(SSDT_NtSignalAndWaitForSingleObject, (SSDT_HANDLER)NtSignalAndWait_handler);
+    ssdt_register(SSDT_ENTRY(SSDT_NtWaitForSingleObject, NtWaitForSingleObject_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtWaitForMultipleObjects, NtWaitForMultipleObjects_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSignalAndWaitForSingleObject, NtSignalAndWait_handler));
 
     /* Keyed events (0x0084-0x0087) -- stubs; owned by 03-memory-concurrency/TODO-08 */
-    ssdt_register(SSDT_NtCreateKeyedEvent,    (SSDT_HANDLER)NtKeyedEvent_stub);
-    ssdt_register(SSDT_NtOpenKeyedEvent,      (SSDT_HANDLER)NtKeyedEvent_stub);
-    ssdt_register(SSDT_NtWaitForKeyedEvent,   (SSDT_HANDLER)NtKeyedEvent_stub);
-    ssdt_register(SSDT_NtReleaseKeyedEvent,   (SSDT_HANDLER)NtKeyedEvent_stub);
+    ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_NtCreateKeyedEvent, NtKeyedEvent_stub));
+    ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_NtOpenKeyedEvent, NtKeyedEvent_stub));
+    ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_NtWaitForKeyedEvent, NtKeyedEvent_stub));
+    ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_NtReleaseKeyedEvent, NtKeyedEvent_stub));
 
     klog(LOG_INFO, "nt", "NT sync: 21 handlers registered (SSDT 0x0070-0x0087 + 0x0006-0x0008)");
 }

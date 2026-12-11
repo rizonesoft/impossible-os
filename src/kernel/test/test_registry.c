@@ -358,8 +358,6 @@ static void test_nt_registry_ssdt_registered(void)
     if (!tbl) return;
 
     /* Verify all 10 registry slots are not the default stub */
-    extern NTSTATUS ssdt_stub_not_implemented(uint64_t, uint64_t, uint64_t,
-                                              uint64_t, uint64_t, uint64_t);
     extern int snprintf(char *buf, size_t size, const char *fmt, ...);
     static const struct { uint32_t svc; const char *name; } slots[] = {
         { SSDT_NtCreateKey,        "NtCreateKey" },
@@ -512,8 +510,6 @@ static void test_nt_unload_key_invalid(void)
 static void test_nt_registry_advanced_registered(void)
 {
     const SSDT_TABLE *tbl = ssdt_get_table(SSDT_TABLE_MAIN);
-    extern NTSTATUS ssdt_stub_not_implemented(uint64_t, uint64_t, uint64_t,
-                                              uint64_t, uint64_t, uint64_t);
     extern int snprintf(char *buf, size_t size, const char *fmt, ...);
     static const struct { uint32_t svc; const char *name; } slots[] = {
         { SSDT_NtFlushKey,        "NtFlushKey" },

@@ -133,8 +133,7 @@ static NTSTATUS NtCreateSection_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
 /* ---- NtOpenSection (0x005D) --------------------------------------------- */
 
-static NTSTATUS NtOpenSection_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                      uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtOpenSection_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     HANDLE *out_handle = (HANDLE *)a1;
     uint32_t desired_access = (uint32_t)a2;
@@ -142,8 +141,6 @@ static NTSTATUS NtOpenSection_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     const char *name = (const char *)0;
     HANDLE h;
     NTSTATUS prn;
-
-    (void)a4; (void)a5; (void)a6;
 
     if (!out_handle)
         return STATUS_INVALID_PARAMETER;
@@ -173,12 +170,13 @@ static NTSTATUS NtOpenSection_handler(uint64_t a1, uint64_t a2, uint64_t a3,
  * a6 = reserved (0).
  * ----------------------------------------------------------------------- */
 static NTSTATUS NtMapViewOfSection_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                           uint64_t a4, uint64_t a5, uint64_t a6)
+                                           uint64_t a4, uint64_t a5)
 {
     HANDLE section_handle = (HANDLE)(int32_t)a1;
     HANDLE proc_handle = (HANDLE)(int32_t)a2;
     void **base_ptr = (void **)a3;
-    NT_MAPVIEW_ARGS *ex = (NT_MAPVIEW_ARGS *)a5;
+    const NT_MAPVIEW_ARGS *ex = (const NT_MAPVIEW_ARGS *)a5;
+    NT_MAPVIEW_ARGS args = {0};
     struct task *target = task_from_process_handle(proc_handle);
     HANDLE_TABLE_ENTRY *ent;
     SECTION_OBJECT *so;
@@ -187,7 +185,7 @@ static NTSTATUS NtMapViewOfSection_handler(uint64_t a1, uint64_t a2, uint64_t a3
     uint32_t view_sz = 0;
     NTSTATUS pr;
 
-    (void)a4; (void)a6;
+    (void)a4;
 
     if (!base_ptr)
         return STATUS_INVALID_PARAMETER;
@@ -211,20 +209,21 @@ static NTSTATUS NtMapViewOfSection_handler(uint64_t a1, uint64_t a2, uint64_t a3
     so = (SECTION_OBJECT *)ent->object;
 
     if (ex) {
-        pr = ProbeForReadIfUser(ex, sizeof(NT_MAPVIEW_ARGS), 4);
+        uint64_t wanted;
+
+        pr = nt_get(&args, ex, sizeof(args));
         if (!NT_SUCCESS(pr))
             return pr;
-        if (ex->SectionOffsetQuad < 0)
+        if (args.SectionOffsetQuad < 0)
             return STATUS_INVALID_PARAMETER;
-        section_off = (uint64_t)ex->SectionOffsetQuad;
-        if (ex->ViewSize) {
-            pr = ProbeForWriteIfUser(ex->ViewSize, sizeof(uint64_t), 8);
+        section_off = (uint64_t)args.SectionOffsetQuad;
+        if (args.ViewSize) {
+            pr = ProbeForWriteIfUser(args.ViewSize, sizeof(uint64_t), 8);
+            if (NT_SUCCESS(pr))
+                pr = nt_get(&wanted, args.ViewSize, sizeof(wanted));
             if (!NT_SUCCESS(pr))
                 return pr;
-            if (*ex->ViewSize != 0)
-                view_sz = (uint32_t)(*ex->ViewSize > (uint64_t)0xFFFFFFFFu
-                                          ? 0xFFFFFFFFu
-                                          : *ex->ViewSize);
+            view_sz = wanted > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)wanted;
         }
     }
 
@@ -234,29 +233,27 @@ static NTSTATUS NtMapViewOfSection_handler(uint64_t a1, uint64_t a2, uint64_t a3
     if (addr == 0)
         return STATUS_INVALID_HANDLE;
 
-    *base_ptr = (void *)addr;
-
-    if (ex && ex->ViewSize) {
+    pr = nt_put(base_ptr, &addr, sizeof(addr));
+    if (NT_SUCCESS(pr) && args.ViewSize) {
         uint64_t span = (uint64_t)so->size - section_off;
 
         if (view_sz != 0)
             span = (uint64_t)view_sz;
-        *ex->ViewSize = span;
+        pr = nt_put(args.ViewSize, &span, sizeof(span));
     }
-    return STATUS_SUCCESS;
+    /* A caller that cannot be told where the view is does not keep it. */
+    if (!NT_SUCCESS(pr))
+        (void)ObUnmapViewOfSectionByBase(target->pid, addr);
+    return pr;
 }
 
 /* ---- NtUnmapViewOfSection (0x005F) -------------------------------------- */
 
-static NTSTATUS NtUnmapViewOfSection_handler(uint64_t a1, uint64_t a2,
-                                             uint64_t a3, uint64_t a4,
-                                             uint64_t a5, uint64_t a6)
+static NTSTATUS NtUnmapViewOfSection_handler(uint64_t a1, uint64_t a2)
 {
     HANDLE proc_handle = (HANDLE)(int32_t)a1;
     uintptr_t base = (uintptr_t)a2;
     struct task *target = task_from_process_handle(proc_handle);
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!target)
         return STATUS_INVALID_HANDLE;
@@ -274,8 +271,7 @@ static NTSTATUS NtUnmapViewOfSection_handler(uint64_t a1, uint64_t a2,
 
 /* ---- NtExtendSection (0x0060) ------------------------------------------- */
 
-static NTSTATUS NtExtendSection_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                       uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtExtendSection_handler(uint64_t a1, uint64_t a2)
 {
     HANDLE section_handle = (HANDLE)(int32_t)a1;
     LARGE_INTEGER *new_max = (LARGE_INTEGER *)a2;
@@ -283,8 +279,6 @@ static NTSTATUS NtExtendSection_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     SECTION_OBJECT *so;
     NTSTATUS pr;
     int64_t quad;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!new_max)
         return STATUS_INVALID_PARAMETER;
@@ -313,19 +307,18 @@ static NTSTATUS NtExtendSection_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 /* ---- NtQuerySection (0x0061) ------------------------------------------- */
 
 static NTSTATUS NtQuerySection_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                       uint64_t a4, uint64_t a5, uint64_t a6)
+                                       uint64_t a4, uint64_t a5)
 {
     HANDLE section_handle = (HANDLE)(int32_t)a1;
     uint32_t info_class = (uint32_t)a2;
     void *buffer = (void *)a3;
     uint64_t buf_len = a4;
     uint64_t *ret_len = (uint64_t *)a5;
+    uint64_t written = 0;
     HANDLE_TABLE_ENTRY *entry;
     SECTION_OBJECT *so;
     NTSTATUS st;
     NTSTATUS pr;
-
-    (void)a6;
 
     entry = ObpLookupHandle(&task_current()->handle_table, section_handle);
     if (!entry)
@@ -353,21 +346,19 @@ static NTSTATUS NtQuerySection_handler(uint64_t a1, uint64_t a2, uint64_t a3,
             return pr;
     }
 
-    st = ObQuerySectionObject(so, info_class, buffer, buf_len, ret_len);
+    st = ObQuerySectionObject(so, info_class, buffer, buf_len, &written);
+    if (NT_SUCCESS(st) && ret_len)
+        st = nt_put(ret_len, &written, sizeof(written));
     return st;
 }
 
 /* ---- NtAreMappedFilesTheSame (0x0062) ----------------------------------- */
 
-static NTSTATUS NtAreMappedFilesTheSame_handler(uint64_t a1, uint64_t a2,
-                                               uint64_t a3, uint64_t a4,
-                                               uint64_t a5, uint64_t a6)
+static NTSTATUS NtAreMappedFilesTheSame_handler(uint64_t a1, uint64_t a2)
 {
     uintptr_t p1 = (uintptr_t)a1;
     uintptr_t p2 = (uintptr_t)a2;
     uint32_t pid = task_current()->pid;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (p1 == 0 || p2 == 0)
         return STATUS_INVALID_PARAMETER;
@@ -381,16 +372,13 @@ static NTSTATUS NtAreMappedFilesTheSame_handler(uint64_t a1, uint64_t a2,
 
 void nt_section_register_ssdt(void)
 {
-    ssdt_register(SSDT_NtCreateSection, (SSDT_HANDLER)NtCreateSection_handler);
-    ssdt_register(SSDT_NtOpenSection, (SSDT_HANDLER)NtOpenSection_handler);
-    ssdt_register(SSDT_NtMapViewOfSection,
-                  (SSDT_HANDLER)NtMapViewOfSection_handler);
-    ssdt_register(SSDT_NtUnmapViewOfSection,
-                  (SSDT_HANDLER)NtUnmapViewOfSection_handler);
-    ssdt_register(SSDT_NtExtendSection, (SSDT_HANDLER)NtExtendSection_handler);
-    ssdt_register(SSDT_NtQuerySection, (SSDT_HANDLER)NtQuerySection_handler);
-    ssdt_register(SSDT_NtAreMappedFilesTheSame,
-                  (SSDT_HANDLER)NtAreMappedFilesTheSame_handler);
+    ssdt_register(SSDT_ENTRY(SSDT_NtCreateSection, NtCreateSection_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtOpenSection, NtOpenSection_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtMapViewOfSection, NtMapViewOfSection_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtUnmapViewOfSection, NtUnmapViewOfSection_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtExtendSection, NtExtendSection_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQuerySection, NtQuerySection_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtAreMappedFilesTheSame, NtAreMappedFilesTheSame_handler));
 
     klog(LOG_INFO, "nt", "NT section: 7 handlers registered (SSDT 0x005C-0x0062)");
 }

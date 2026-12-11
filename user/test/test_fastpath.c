@@ -41,7 +41,7 @@
  * ============================================================================ */
 
 #include "syscall.h"
-#include "abi_numbers.h"
+#include "ntsys.h"
 #include "teb.h"
 #include "kusd.h"
 
@@ -69,59 +69,6 @@ static inline void write_gs_dword(unsigned long offset, uint32_t v)
     __asm__ volatile ("movl %0, %%gs:(%1)" : : "r"(v), "r"(offset) : "memory");
 }
 
-/* Invoke the SYSCALL instruction with Win64 ABI: rax = service,
- * r10 = arg1. Returns rax (NTSTATUS).
- *
- * CLOBBER LIST (fixes the probe-5 "post-sysret #PF at CR2=0" bug):
- *  - rcx, r11: architecturally clobbered by SYSCALL/SYSRET (CPU
- *    saves user RIP -> rcx, user RFLAGS -> r11 on entry, and sysret
- *    restores them on exit, so user's old values are gone).
- *  - rdx, rsi, rdi, r8, r9: the kernel's syscall_entry.asm stub
- *    TRANSLATES Win64-ABI args into SysV-ABI slots before calling
- *    the C dispatcher:
- *        rdi = rax (service)        r8 = r9 (user arg4)
- *        rsi = r10 (user arg1)      r9 = 0  (SysV arg6)
- *        rdx already arg2           rcx = r8 (user arg3)
- *    The C call uses SysV calling convention, which treats rdi/rsi/
- *    rdx/rcx/r8/r9/r10/r11 as caller-saved. NONE of them are
- *    restored to user values before sysret -- only rcx/r11 are
- *    handled by the CPU itself. If the clobber list omits them,
- *    clang keeps treating them as live across this asm and later
- *    code reads stale-from-its-POV but actually-scratch-value
- *    registers. The original bug surfaced as user-RIP=0x800440 in
- *    format_hex64 with CR2=0, because clang thought rdi still held
- *    the &line buffer pointer from a prior assignment but it
- *    actually held whatever scratch value syscall_dispatch_fast
- *    left behind.
- *  - r10: modeled as a read-write operand (`"+r"(r10)`) so clang
- *    treats the register as dead after the asm. The local
- *    `register ... __asm__("r10")` binding alone does NOT imply that
- *    contract -- LLVM is free to keep an unrelated live value in r10
- *    across the asm, which would reproduce exactly the rdi stale-
- *    register class-of-miscompile we just fixed (Codex 2026-04-22).
- *    Using `+r` forces the compiler to treat the register as
- *    clobbered without conflicting with the `register` binding.
- *  - memory: the kernel may have mutated anything via pointer
- *    arguments.
- *
- * Callee-saved registers that SURVIVE a syscall (user code can rely
- * on them): rax (holds return), rbx, rbp, rsp, r12, r13, r14, r15.
- * The syscall_entry.asm stub pushes/pops all of these around the
- * dispatcher call, so they are guaranteed preserved. */
-__attribute__((always_inline))
-static inline uint64_t do_syscall_nt(uint64_t service, uint64_t arg1)
-{
-    uint64_t ret;
-    register uint64_t r10 __asm__("r10") = arg1;
-    __asm__ volatile (
-        "syscall"
-        : "=a"(ret), "+r"(r10)
-        : "a"(service)
-        : "rcx", "r11", "rdx", "rsi", "rdi", "r8", "r9", "memory"
-    );
-    return ret;
-}
-
 /* FAIL-bit layout -- one bit per probe, exit code is the OR of set bits. */
 #define FAIL_PROBE_1  0x01
 #define FAIL_PROBE_2  0x02
@@ -137,27 +84,6 @@ static inline uint64_t do_syscall_nt(uint64_t service, uint64_t arg1)
  * return STATUS_INVALID_HANDLE and never terminate. */
 #define NT_CURRENT_PROCESS_HANDLE ((uint64_t)(int64_t)-2)
 #define LAST_ERROR_SENTINEL     0x12345678u
-
-/* Invoke SYSCALL with 4 Win64 ABI arguments: rax=service, r10=a1, rdx=a2,
- * r8=a3, r9=a4. Used by Probe 7 and NtTerminateProcess exit. */
-__attribute__((always_inline))
-static inline uint64_t do_syscall_nt4(uint64_t service, uint64_t arg1,
-                                      uint64_t arg2, uint64_t arg3,
-                                      uint64_t arg4)
-{
-    uint64_t ret;
-    register uint64_t r10 __asm__("r10") = arg1;
-    register uint64_t rdx __asm__("rdx") = arg2;
-    register uint64_t r8  __asm__("r8")  = arg3;
-    register uint64_t r9  __asm__("r9")  = arg4;
-    __asm__ volatile (
-        "syscall"
-        : "=a"(ret), "+r"(r10), "+r"(rdx), "+r"(r8), "+r"(r9)
-        : "a"(service)
-        : "rcx", "r11", "rsi", "rdi", "memory"
-    );
-    return ret;
-}
 
 /* Wrap sys_log in a macro that prefixes "fastpath: probe N: " so the
  * launcher's serial log reads like a TAP-ish sequence even without
@@ -260,14 +186,8 @@ int main(void)
     log_line("fastpath: probe 4: PASS");
 
     /* ---- Probe 5: SYSCALL into SSDT_NtClose ----------------------- */
-    /* Root-caused + fixed 2026-04-22: the original "post-sysret #PF at
-     * CR2=0 inside format_hex64" was a clobber-list bug in
-     * do_syscall_nt -- see the 30-line comment on that function. Once
-     * rdi/rsi/rdx/r8/r9 were added to the clobber list, clang stops
-     * assuming those registers survive the asm block and the caller's
-     * stack-local pointers round-trip correctly. */
     log_line("fastpath: probe 5: ENTER syscall SSDT_NtClose(0xFFFFFFFF)");
-    uint64_t status = do_syscall_nt(SSDT_NtClose, 0xFFFFFFFFULL);
+    uint64_t status = nt_syscall(SSDT_NtClose, 0xFFFFFFFFULL);
     format_hex64(line, "fastpath: probe 5: NTSTATUS=", status);
     log_line(line);
     if (status != STATUS_INVALID_HANDLE) {
@@ -388,7 +308,7 @@ int main(void)
      * through user pointers. */
     log_line("fastpath: probe 7: ENTER 4-arg SYSCALL NtQuerySystemInformation");
     {
-        uint64_t qst = do_syscall_nt4(SSDT_NtQuerySystemInformation,
+        uint64_t qst = nt_syscall(SSDT_NtQuerySystemInformation,
                                       0ULL, /* SystemBasicInformation */
                                       0ULL, /* NULL buffer */
                                       0ULL, /* zero length */
@@ -413,8 +333,7 @@ int main(void)
     /* Exit via SYSCALL SSDT_NtTerminateProcess(CURRENT_PROCESS, fail_bits)
      * so process termination itself proves the ring-3 SYSCALL transport.
      * Fall back to crt0 INT 0x80 return with error bit if it ever returns. */
-    (void)do_syscall_nt4(SSDT_NtTerminateProcess,
-                         NT_CURRENT_PROCESS_HANDLE,
-                         (uint64_t)fail_bits, 0ULL, 0ULL);
+    (void)nt_syscall(SSDT_NtTerminateProcess,
+                     NT_CURRENT_PROCESS_HANDLE, (uint64_t)fail_bits);
     return (int)(fail_bits | 0x80);
 }

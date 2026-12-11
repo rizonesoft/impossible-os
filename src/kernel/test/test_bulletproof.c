@@ -137,7 +137,7 @@ static void test_bp_security_abi(void)
 extern NTSTATUS syscall_dispatch_fast(uint64_t number,
                                       uint64_t a1, uint64_t a2,
                                       uint64_t a3, uint64_t a4,
-                                      uint64_t a5);
+                                      uint64_t user_rsp);
 
 static void test_bp_syscall_fast(void)
 {

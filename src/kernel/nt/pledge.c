@@ -681,8 +681,7 @@ static int unveil_parse_perms(const char *s, uint8_t *out)
 }
 
 /* NtPledge(UNICODE_STRING *Promises) -- SSDT 0x03DB. Tighten-only. */
-static NTSTATUS NtPledge_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                 uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtPledge_handler(uint64_t a1)
 {
     const UNICODE_STRING *promises = (const UNICODE_STRING *)a1;
     uint32_t prev = ssdt_previous_mode();
@@ -691,8 +690,6 @@ static NTSTATUS NtPledge_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     uint32_t wchars = 0;
     uint64_t reqmask = 0;
     NTSTATUS st;
-
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!promises)
         return STATUS_INVALID_PARAMETER;
@@ -711,8 +708,7 @@ static NTSTATUS NtPledge_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
 /* NtUnveil(UNICODE_STRING *Path, UNICODE_STRING *Permissions) -- SSDT 0x03DC.
  * NtUnveil(NULL, NULL) locks the set. Irreversible once locked. */
-static NTSTATUS NtUnveil_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                 uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtUnveil_handler(uint64_t a1, uint64_t a2)
 {
     const UNICODE_STRING *upath = (const UNICODE_STRING *)a1;
     const UNICODE_STRING *uperm = (const UNICODE_STRING *)a2;
@@ -725,8 +721,6 @@ static NTSTATUS NtUnveil_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     uint32_t wc = 0, wpc = 0;
     uint8_t perms = 0;
     NTSTATUS st;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!upath && !uperm) {
         unveil_lock(task_current());   /* NtUnveil(NULL, NULL) -> lock set */
@@ -759,7 +753,7 @@ static NTSTATUS NtUnveil_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
 void pledge_register_ssdt(void)
 {
-    ssdt_register(SSDT_NtPledge, (SSDT_HANDLER)NtPledge_handler);
-    ssdt_register(SSDT_NtUnveil, (SSDT_HANDLER)NtUnveil_handler);
+    ssdt_register(SSDT_ENTRY(SSDT_NtPledge, NtPledge_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtUnveil, NtUnveil_handler));
     klog(LOG_INFO, "pledge", "pledge/unveil: 2 NtXxx handlers registered");
 }

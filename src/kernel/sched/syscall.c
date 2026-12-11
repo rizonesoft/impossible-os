@@ -1338,12 +1338,12 @@ static uint64_t syscall_handler(struct interrupt_frame *frame)
 /* --- INT 0x2E handler: NT syscall compatibility path ---
  * Uses RAX as SSDT service number, Windows x64 arg passing:
  * R10=arg1 (RCX clobbered by SYSCALL, so ntdll copies to R10),
- * RDX=arg2, R8=arg3, R9=arg4.
+ * RDX=arg2, R8=arg3, R9=arg4, the rest on the caller's stack.
  * Returns NTSTATUS in RAX via frame->rax. */
 static uint64_t syscall_handler_2e(struct interrupt_frame *frame)
 {
-    extern NTSTATUS ssdt_dispatch(uint32_t, uint64_t, uint64_t,
-                                  uint64_t, uint64_t, uint64_t, uint64_t);
+    extern NTSTATUS ssdt_dispatch_user(uint32_t, uint64_t, uint64_t,
+                                       uint64_t, uint64_t, uint64_t);
     extern void ssdt_syscall_enter(void);
     extern void ssdt_syscall_leave(void);
     extern uint32_t RtlNtStatusToDosError(NTSTATUS);
@@ -1361,13 +1361,13 @@ static uint64_t syscall_handler_2e(struct interrupt_frame *frame)
      * the evidence stays unforgeable if that ever stops holding. */
     TASK_UTEST_NOTE_USER_ENTRY(frame->cs);
     ssdt_syscall_enter();       /* UserMode + in_system_service (INT 0x2E always from ring 3) */
-    result = ssdt_dispatch(
+    result = ssdt_dispatch_user(
         (uint32_t)frame->rax,   /* service number */
         frame->r10,             /* arg1 (Windows: R10 = original RCX) */
         frame->rdx,             /* arg2 */
         frame->r8,              /* arg3 */
         frame->r9,              /* arg4 */
-        0, 0);                  /* arg5, arg6 (from user stack, future) */
+        frame->rsp);            /* arguments five on lie above it */
     ssdt_syscall_leave();       /* restore KernelMode + clear in_system_service */
     /* Propagate Win32 error code to TEB->LastErrorValue on failure via
      * fault-recovering copy_to_user so an unmapped or read-only user TEB

@@ -29,6 +29,7 @@
 #include "kernel/klog.h"
 
 extern void *memcpy(void *dst, const void *src, size_t n);
+extern void *memset(void *dst, int c, size_t n);
 
 /* ACCESS_TOKEN library entry points (defined in token.c) */
 extern int32_t NtOpenProcessToken(ACCESS_TOKEN *process_token, HANDLE_TABLE *ht,
@@ -116,17 +117,13 @@ static ACCESS_TOKEN *resolve_token_handle(HANDLE h)
 /* a3 = HANDLE* TokenHandle (out)                                          */
 /* ======================================================================== */
 
-static NTSTATUS NtOpenProcessToken_handler(uint64_t a1, uint64_t a2,
-                                           uint64_t a3, uint64_t a4,
-                                           uint64_t a5, uint64_t a6)
+static NTSTATUS NtOpenProcessToken_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     HANDLE process_handle = (HANDLE)(int32_t)a1;
     uint32_t desired_access = (uint32_t)a2;
     HANDLE *out = (HANDLE *)a3;
     struct task *proc;
     ACCESS_TOKEN *tok;
-
-    (void)a4; (void)a5; (void)a6;
 
     if (!out)
         return STATUS_INVALID_PARAMETER;
@@ -152,15 +149,14 @@ static NTSTATUS NtOpenProcessToken_handler(uint64_t a1, uint64_t a2,
 /* a4 = HANDLE* TokenHandle (out)                                          */
 /* ======================================================================== */
 
-static NTSTATUS NtOpenProcessTokenEx_handler(uint64_t a1, uint64_t a2,
-                                             uint64_t a3, uint64_t a4,
-                                             uint64_t a5, uint64_t a6)
+static NTSTATUS NtOpenProcessTokenEx_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                             uint64_t a4)
 {
     /* HandleAttributes (a3) would control inherit/audit flags; not yet
      * supported by ObpAllocateHandle's simple interface.  Delegate to the
      * plain open path which uses default attributes. */
     (void)a3;
-    return NtOpenProcessToken_handler(a1, a2, a4, 0, a5, a6);
+    return NtOpenProcessToken_handler(a1, a2, a4);
 }
 
 /* ======================================================================== */
@@ -177,9 +173,8 @@ static NTSTATUS NtOpenProcessTokenEx_handler(uint64_t a1, uint64_t a2,
 /* behavior when no impersonation is active.                               */
 /* ======================================================================== */
 
-static NTSTATUS NtOpenThreadToken_handler(uint64_t a1, uint64_t a2,
-                                          uint64_t a3, uint64_t a4,
-                                          uint64_t a5, uint64_t a6)
+static NTSTATUS NtOpenThreadToken_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                          uint64_t a4)
 {
     HANDLE thread_handle = (HANDLE)(int32_t)a1;
     uint32_t desired_access = (uint32_t)a2;
@@ -187,8 +182,10 @@ static NTSTATUS NtOpenThreadToken_handler(uint64_t a1, uint64_t a2,
     struct task *owner_task = (struct task *)0;
     struct thread *thr;
     ACCESS_TOKEN *tok;
+    HANDLE h;
+    NTSTATUS st;
 
-    (void)a3; (void)a5; (void)a6;
+    (void)a3;
 
     if (!out)
         return STATUS_INVALID_PARAMETER;
@@ -202,8 +199,17 @@ static NTSTATUS NtOpenThreadToken_handler(uint64_t a1, uint64_t a2,
     if (!tok)
         return STATUS_NO_TOKEN;
 
-    return (NTSTATUS)NtOpenThreadToken(tok, &task_current()->handle_table,
-                                       desired_access, out);
+    st = ProbeForWriteIfUser(out, sizeof(HANDLE), 1);
+    if (!NT_SUCCESS(st))
+        return st;
+    st = (NTSTATUS)NtOpenThreadToken(tok, &task_current()->handle_table,
+                                     desired_access, &h);
+    if (!NT_SUCCESS(st))
+        return st;
+    st = nt_put(out, &h, sizeof(h));
+    if (!NT_SUCCESS(st))
+        (void)ObpFreeHandle(&task_current()->handle_table, h);
+    return st;
 }
 
 /* ======================================================================== */
@@ -216,13 +222,18 @@ static NTSTATUS NtOpenThreadToken_handler(uint64_t a1, uint64_t a2,
 /* a5 = HANDLE* TokenHandle (out)                                          */
 /* ======================================================================== */
 
-static NTSTATUS NtOpenThreadTokenEx_handler(uint64_t a1, uint64_t a2,
-                                            uint64_t a3, uint64_t a4,
-                                            uint64_t a5, uint64_t a6)
+static NTSTATUS NtOpenThreadTokenEx_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                            uint64_t a4, uint64_t a5)
 {
     (void)a4;  /* HandleAttributes */
-    return NtOpenThreadToken_handler(a1, a2, a3, a5, 0, a6);
+    return NtOpenThreadToken_handler(a1, a2, a3, a5);
 }
+
+/* The largest record a token query returns: its groups or its privileges. */
+#define TOKEN_REPLY_MAX 1024
+_Static_assert(sizeof(uint64_t) + TOKEN_MAX_GROUPS * sizeof(SID_AND_ATTRIBUTES) <= TOKEN_REPLY_MAX &&
+               sizeof(uint64_t) + TOKEN_MAX_PRIVS * sizeof(LUID_AND_ATTRIBUTES) <= TOKEN_REPLY_MAX,
+               "every token record must fit TOKEN_REPLY_MAX");
 
 /* ======================================================================== */
 /* NtQueryInformationToken (SSDT 0x00B4)                                   */
@@ -234,25 +245,39 @@ static NTSTATUS NtOpenThreadTokenEx_handler(uint64_t a1, uint64_t a2,
 /* a5 = uint32_t* ReturnLength (out)                                       */
 /* ======================================================================== */
 
-static NTSTATUS NtQueryInformationToken_handler(uint64_t a1, uint64_t a2,
-                                                uint64_t a3, uint64_t a4,
-                                                uint64_t a5, uint64_t a6)
+static NTSTATUS NtQueryInformationToken_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                                uint64_t a4, uint64_t a5)
 {
     HANDLE token_handle = (HANDLE)(int32_t)a1;
     TOKEN_INFORMATION_CLASS info_class = (TOKEN_INFORMATION_CLASS)a2;
     void *buf = (void *)a3;
     uint32_t buf_len = (uint32_t)a4;
     uint32_t *ret_len = (uint32_t *)a5;
+    _Alignas(8) uint8_t out[TOKEN_REPLY_MAX];
+    uint32_t needed = 0;
     ACCESS_TOKEN *tok;
-
-    (void)a6;
+    NTSTATUS st, put;
 
     tok = resolve_token_handle(token_handle);
     if (!tok)
         return STATUS_INVALID_HANDLE;
 
-    return (NTSTATUS)NtQueryInformationToken(tok, info_class, buf, buf_len,
-                                             ret_len);
+    memset(out, 0, sizeof(out));
+    st = (NTSTATUS)NtQueryInformationToken(tok, info_class, buf ? out : (void *)0,
+                                           buf_len < sizeof(out) ? buf_len : (uint32_t)sizeof(out),
+                                           &needed);
+    if (NT_SUCCESS(st) && needed <= sizeof(out)) {
+        put = nt_put(buf, out, needed);
+        if (!NT_SUCCESS(put))
+            return put;
+    }
+    /* The length is worth having when the buffer was too small for it. */
+    if (needed) {
+        put = nt_put_u32(ret_len, needed);
+        if (!NT_SUCCESS(put))
+            return put;
+    }
+    return st;
 }
 
 /* ======================================================================== */
@@ -271,17 +296,14 @@ static NTSTATUS NtQueryInformationToken_handler(uint64_t a1, uint64_t a2,
 /* contract needs per-token heap allocation (token-mutation roadmap).      */
 /* ======================================================================== */
 
-static NTSTATUS NtSetInformationToken_handler(uint64_t a1, uint64_t a2,
-                                              uint64_t a3, uint64_t a4,
-                                              uint64_t a5, uint64_t a6)
+static NTSTATUS NtSetInformationToken_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                              uint64_t a4)
 {
     HANDLE token_handle = (HANDLE)(int32_t)a1;
     TOKEN_INFORMATION_CLASS info_class = (TOKEN_INFORMATION_CLASS)a2;
     const void *buf = (const void *)a3;
     uint32_t buf_len = (uint32_t)a4;
     ACCESS_TOKEN *tok;
-
-    (void)a5; (void)a6;
 
     if (!buf || buf_len == 0)
         return STATUS_INVALID_PARAMETER;
@@ -314,9 +336,8 @@ static NTSTATUS NtSetInformationToken_handler(uint64_t a1, uint64_t a2,
 /* a6 = uint32_t* ReturnLength (out)                                       */
 /* ======================================================================== */
 
-static NTSTATUS NtAdjustPrivilegesToken_handler(uint64_t a1, uint64_t a2,
-                                                uint64_t a3, uint64_t a4,
-                                                uint64_t a5, uint64_t a6)
+static NTSTATUS NtAdjustPrivilegesToken_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                                uint64_t a4, uint64_t a5, uint64_t a6)
 {
     HANDLE token_handle = (HANDLE)(int32_t)a1;
     int disable_all = (int)a2;
@@ -328,6 +349,8 @@ static NTSTATUS NtAdjustPrivilegesToken_handler(uint64_t a1, uint64_t a2,
     uint32_t new_count = 0;
     uint32_t prev_count = 0;
     uint32_t prev_capacity = 0;
+    LUID_AND_ATTRIBUTES prev[TOKEN_MAX_PRIVS];
+    NTSTATUS st;
     int32_t rc;
 
     tok = resolve_token_handle(token_handle);
@@ -364,28 +387,38 @@ static NTSTATUS NtAdjustPrivilegesToken_handler(uint64_t a1, uint64_t a2,
         prev_capacity = (uint32_t)capacity64;
     }
 
+    /* An output that cannot be written stops the call before it changes the
+     * token. */
+    st = prev_capacity ? ProbeForWriteIfUser(prev_state, __builtin_offsetof(TOKEN_PRIVILEGES, Privileges) +
+                                             prev_capacity * sizeof(prev[0]), 1)
+                       : STATUS_SUCCESS;
+    if (NT_SUCCESS(st) && ret_len)
+        st = ProbeForWriteIfUser(ret_len, sizeof(*ret_len), 1);
+    if (!NT_SUCCESS(st))
+        return st;
+
     /* Seed prev_count with capacity so library knows caller's slot budget */
     prev_count = prev_capacity;
 
     rc = NtAdjustPrivilegesToken(tok, disable_all,
                                  new_state ? new_state->Privileges : (LUID_AND_ATTRIBUTES *)0,
                                  new_count,
-                                 prev_state ? prev_state->Privileges : (LUID_AND_ATTRIBUTES *)0,
+                                 prev_state ? prev : (LUID_AND_ATTRIBUTES *)0,
                                  &prev_count);
 
-    if (prev_state && rc == (int32_t)STATUS_SUCCESS &&
+    if (rc == (int32_t)STATUS_SUCCESS && prev_state &&
         buf_len >= __builtin_offsetof(TOKEN_PRIVILEGES, Privileges)) {
-        /* Only write the count field when the buffer actually covers the
-         * header -- a 0-3 byte PreviousState must not take a 4-byte write. */
-        prev_state->PrivilegeCount = prev_count;
+        /* Only write the count field when the buffer covers the header. */
+        st = nt_put(&prev_state->PrivilegeCount, &prev_count, sizeof(prev_count));
+        if (NT_SUCCESS(st))
+            st = nt_put(prev_state->Privileges, prev, (uint64_t)prev_count * sizeof(prev[0]));
+        if (!NT_SUCCESS(st))
+            return st;
     }
-    if (ret_len) {
-        /* Compute required size in 64-bit then narrow */
-        uint64_t need64 =
-            (uint64_t)__builtin_offsetof(TOKEN_PRIVILEGES, Privileges) +
-            (uint64_t)prev_count * sizeof(LUID_AND_ATTRIBUTES);
-        *ret_len = need64 > 0xFFFFFFFFULL ? 0xFFFFFFFFU : (uint32_t)need64;
-    }
+    st = nt_put_u32(ret_len, (uint32_t)(__builtin_offsetof(TOKEN_PRIVILEGES, Privileges) +
+                                        prev_count * sizeof(prev[0])));
+    if (!NT_SUCCESS(st))
+        return st;
 
     return (NTSTATUS)rc;
 }
@@ -407,9 +440,8 @@ typedef struct {
     SID_AND_ATTRIBUTES Groups[1];  /* flexible */
 } TOKEN_GROUPS;
 
-static NTSTATUS NtAdjustGroupsToken_handler(uint64_t a1, uint64_t a2,
-                                            uint64_t a3, uint64_t a4,
-                                            uint64_t a5, uint64_t a6)
+static NTSTATUS NtAdjustGroupsToken_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                            uint64_t a4, uint64_t a5, uint64_t a6)
 {
     HANDLE token_handle = (HANDLE)(int32_t)a1;
     int reset_to_default = (int)a2;
@@ -421,6 +453,8 @@ static NTSTATUS NtAdjustGroupsToken_handler(uint64_t a1, uint64_t a2,
     uint32_t new_count = 0;
     uint32_t prev_count = 0;
     uint32_t prev_capacity = 0;
+    SID_AND_ATTRIBUTES prev[TOKEN_MAX_GROUPS];
+    NTSTATUS st;
     int32_t rc;
 
     tok = resolve_token_handle(token_handle);
@@ -448,26 +482,38 @@ static NTSTATUS NtAdjustGroupsToken_handler(uint64_t a1, uint64_t a2,
         prev_capacity = (uint32_t)capacity64;
     }
 
+    /* An output that cannot be written stops the call before it changes the
+     * token. */
+    st = prev_capacity ? ProbeForWriteIfUser(prev_state, __builtin_offsetof(TOKEN_GROUPS, Groups) +
+                                             prev_capacity * sizeof(prev[0]), 1)
+                       : STATUS_SUCCESS;
+    if (NT_SUCCESS(st) && ret_len)
+        st = ProbeForWriteIfUser(ret_len, sizeof(*ret_len), 1);
+    if (!NT_SUCCESS(st))
+        return st;
+
     /* Seed prev_count with capacity so library knows caller's slot budget */
     prev_count = prev_capacity;
 
     rc = NtAdjustGroupsToken(tok, reset_to_default,
                              new_state ? new_state->Groups : (SID_AND_ATTRIBUTES *)0,
                              new_count,
-                             prev_state ? prev_state->Groups : (SID_AND_ATTRIBUTES *)0,
+                             prev_state ? prev : (SID_AND_ATTRIBUTES *)0,
                              &prev_count);
 
-    if (prev_state && rc == (int32_t)STATUS_SUCCESS &&
+    if (rc == (int32_t)STATUS_SUCCESS && prev_state &&
         buf_len >= __builtin_offsetof(TOKEN_GROUPS, Groups)) {
         /* Only write the count field when the buffer covers the header. */
-        prev_state->GroupCount = prev_count;
+        st = nt_put(&prev_state->GroupCount, &prev_count, sizeof(prev_count));
+        if (NT_SUCCESS(st))
+            st = nt_put(prev_state->Groups, prev, (uint64_t)prev_count * sizeof(prev[0]));
+        if (!NT_SUCCESS(st))
+            return st;
     }
-    if (ret_len) {
-        uint64_t need64 =
-            (uint64_t)__builtin_offsetof(TOKEN_GROUPS, Groups) +
-            (uint64_t)prev_count * sizeof(SID_AND_ATTRIBUTES);
-        *ret_len = need64 > 0xFFFFFFFFULL ? 0xFFFFFFFFU : (uint32_t)need64;
-    }
+    st = nt_put_u32(ret_len, (uint32_t)(__builtin_offsetof(TOKEN_GROUPS, Groups) +
+                                        prev_count * sizeof(prev[0])));
+    if (!NT_SUCCESS(st))
+        return st;
 
     return (NTSTATUS)rc;
 }
@@ -478,13 +524,9 @@ static NTSTATUS NtAdjustGroupsToken_handler(uint64_t a1, uint64_t a2,
 /* a1 = LUID* Luid (out)                                                   */
 /* ======================================================================== */
 
-static NTSTATUS NtAllocateLocallyUniqueId_handler(uint64_t a1, uint64_t a2,
-                                                  uint64_t a3, uint64_t a4,
-                                                  uint64_t a5, uint64_t a6)
+static NTSTATUS NtAllocateLocallyUniqueId_handler(uint64_t a1)
 {
     LUID *out = (LUID *)a1;
-
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!out)
         return STATUS_INVALID_PARAMETER;
@@ -509,9 +551,7 @@ static NTSTATUS NtAllocateLocallyUniqueId_handler(uint64_t a1, uint64_t a2,
 /* boundary gap owned by TODO-12 native-api-ssdt (NT ring-3 trust boundary).  */
 /* ======================================================================== */
 
-static NTSTATUS NtPrivilegeCheck_handler(uint64_t a1, uint64_t a2,
-                                         uint64_t a3, uint64_t a4,
-                                         uint64_t a5, uint64_t a6)
+static NTSTATUS NtPrivilegeCheck_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     HANDLE client_token = (HANDLE)(int32_t)a1;
     PRIVILEGE_SET *user_ps = (PRIVILEGE_SET *)a2;
@@ -524,8 +564,6 @@ static NTSTATUS NtPrivilegeCheck_handler(uint64_t a1, uint64_t a2,
     uint8_t buf[sizeof(PRIVILEGE_SET) +
                 TOKEN_MAX_PRIVS * sizeof(LUID_AND_ATTRIBUTES)] = { 0 };
     PRIVILEGE_SET *ps = (PRIVILEGE_SET *)buf;
-
-    (void)a4; (void)a5; (void)a6;
 
     if (!user_ps || !result)
         return STATUS_INVALID_PARAMETER;
@@ -569,26 +607,16 @@ static NTSTATUS NtPrivilegeCheck_handler(uint64_t a1, uint64_t a2,
 
 void nt_token_register_ssdt(void)
 {
-    ssdt_register(SSDT_NtOpenProcessToken,
-                  (SSDT_HANDLER)NtOpenProcessToken_handler);
-    ssdt_register(SSDT_NtOpenProcessTokenEx,
-                  (SSDT_HANDLER)NtOpenProcessTokenEx_handler);
-    ssdt_register(SSDT_NtOpenThreadToken,
-                  (SSDT_HANDLER)NtOpenThreadToken_handler);
-    ssdt_register(SSDT_NtOpenThreadTokenEx,
-                  (SSDT_HANDLER)NtOpenThreadTokenEx_handler);
-    ssdt_register(SSDT_NtQueryInformationToken,
-                  (SSDT_HANDLER)NtQueryInformationToken_handler);
-    ssdt_register(SSDT_NtSetInformationToken,
-                  (SSDT_HANDLER)NtSetInformationToken_handler);
-    ssdt_register(SSDT_NtAdjustPrivilegesToken,
-                  (SSDT_HANDLER)NtAdjustPrivilegesToken_handler);
-    ssdt_register(SSDT_NtAdjustGroupsToken,
-                  (SSDT_HANDLER)NtAdjustGroupsToken_handler);
-    ssdt_register(SSDT_NtAllocateLocallyUniqueId,
-                  (SSDT_HANDLER)NtAllocateLocallyUniqueId_handler);
-    ssdt_register(SSDT_NtPrivilegeCheck,
-                  (SSDT_HANDLER)NtPrivilegeCheck_handler);
+    ssdt_register(SSDT_ENTRY(SSDT_NtOpenProcessToken, NtOpenProcessToken_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtOpenProcessTokenEx, NtOpenProcessTokenEx_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtOpenThreadToken, NtOpenThreadToken_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtOpenThreadTokenEx, NtOpenThreadTokenEx_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryInformationToken, NtQueryInformationToken_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSetInformationToken, NtSetInformationToken_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtAdjustPrivilegesToken, NtAdjustPrivilegesToken_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtAdjustGroupsToken, NtAdjustGroupsToken_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtAllocateLocallyUniqueId, NtAllocateLocallyUniqueId_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtPrivilegeCheck, NtPrivilegeCheck_handler));
 
     klog(LOG_INFO, "nt",
          "NT token: 10 handlers registered (open/query/adjust + LUID + privcheck)");

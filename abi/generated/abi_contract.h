@@ -10,6 +10,7 @@
  *   include/kernel/nt/ntstatus.h         (NTSTATUS return codes)
  *   include/kernel/sched/task.h          (TASK_EXIT_* exit statuses)
  *   src/kernel/sched/syscall.c           (ARGC_SYS_* argument counts)
+ *   src/kernel, SSDT_ENTRY lines         (ARGC_SSDT_* argument counts)
  *
  * Any kernel-side renumber that forgets to regenerate this header will
  * fail `make check-abi` before the drift leaks to runtime. User-mode
@@ -27,8 +28,9 @@
  * destinations are now STATIC committed shims over this file; a shim
  * carries no generated data, so it cannot desynchronize from the source.
  *
- * TWO INDEPENDENT GUARDS, deliberately. The fingerprint is always visible;
- * the number tables appear only under ABI_CONTRACT_WANT_NUMBERS, which the
+ * TWO INDEPENDENT GUARDS, deliberately. The fingerprint and the native
+ * services' argument counts are always visible (the kernel checks each handler
+ * against its count); the number tables appear only under ABI_CONTRACT_WANT_NUMBERS, which the
  * ring-3 shim defines and the kernel shim does not -- the kernel already
  * defines SYS_* in include/kernel/sched/syscall.h and would collide. The
  * guards are separate rather than one `#pragma once` so INCLUSION ORDER
@@ -44,7 +46,7 @@
 #define IMPOSSIBLE_OS_ABI_CONTRACT_H
 
 /* ---- ABI fingerprint (FNV-1a 64-bit) --------------------------------------------------------- */
-/* Hash over the sorted tuple of (SYS_*, ARGC_SYS_*, SSDT_*, FAULT_*, exported
+/* Hash over the sorted tuple of (SYS_*, ARGC_*, SSDT_*, FAULT_*, exported
  * TASK_EXIT_* statuses, TEB offsets, KUSD offsets). The STATUS_* codes
  * in the number block are NOT fingerprinted -- they mirror a stable external
  * contract rather than a number this kernel assigns. Changing an
@@ -56,7 +58,177 @@
  * disagreement. A kernel-side renumber that slipped through review
  * but skipped this generator surfaces at process start, not at the
  * first syscall with corrupted semantics. */
-#define IMPOSSIBLE_OS_ABI_HASH   0xF6A1FDC11DCF8493ULL
+#define IMPOSSIBLE_OS_ABI_HASH   0xB4EA0653A2E95562ULL
+
+/* ---- Native service argument counts (ARGC_SSDT_*), read from the handlers ---------- */
+#define ARGC_SSDT_NtAddAtom                          3
+#define ARGC_SSDT_NtAdjustGroupsToken                6
+#define ARGC_SSDT_NtAdjustPrivilegesToken            6
+#define ARGC_SSDT_NtAlertResumeThread                2
+#define ARGC_SSDT_NtAlertThread                      1
+#define ARGC_SSDT_NtAllocateLocallyUniqueId          1
+#define ARGC_SSDT_NtAllocateVirtualMemory            6
+#define ARGC_SSDT_NtAlpcAcceptConnectPort            4
+#define ARGC_SSDT_NtAlpcConnectPort                  6
+#define ARGC_SSDT_NtAlpcCreatePort                   3
+#define ARGC_SSDT_NtAlpcDisconnectPort               1
+#define ARGC_SSDT_NtAlpcSendWaitReceivePort          6
+#define ARGC_SSDT_NtAlpcSetInformation               4
+#define ARGC_SSDT_NtAreMappedFilesTheSame            2
+#define ARGC_SSDT_NtAssignProcessToJobObject         2
+#define ARGC_SSDT_NtCancelIoFile                     2
+#define ARGC_SSDT_NtCancelIoFileEx                   3
+#define ARGC_SSDT_NtCancelTimer                      2
+#define ARGC_SSDT_NtClose                            1
+#define ARGC_SSDT_NtCreateDirectoryObject            3
+#define ARGC_SSDT_NtCreateEvent                      5
+#define ARGC_SSDT_NtCreateFile                       6
+#define ARGC_SSDT_NtCreateIoCompletion               4
+#define ARGC_SSDT_NtCreateJobObject                  3
+#define ARGC_SSDT_NtCreateJobSet                     3
+#define ARGC_SSDT_NtCreateKey                        6
+#define ARGC_SSDT_NtCreateMutant                     4
+#define ARGC_SSDT_NtCreateNamedPipeFile              1
+#define ARGC_SSDT_NtCreateProcess                    5
+#define ARGC_SSDT_NtCreateProcessEx                  5
+#define ARGC_SSDT_NtCreateSection                    6
+#define ARGC_SSDT_NtCreateSemaphore                  5
+#define ARGC_SSDT_NtCreateSymbolicLinkObject         4
+#define ARGC_SSDT_NtCreateThread                     6
+#define ARGC_SSDT_NtCreateThreadEx                   6
+#define ARGC_SSDT_NtCreateTimer                      4
+#define ARGC_SSDT_NtCreateTrace                      4
+#define ARGC_SSDT_NtDelayExecution                   2
+#define ARGC_SSDT_NtDeleteAtom                       1
+#define ARGC_SSDT_NtDeleteFile                       1
+#define ARGC_SSDT_NtDeleteKey                        1
+#define ARGC_SSDT_NtDeleteValueKey                   2
+#define ARGC_SSDT_NtDisplayString                    1
+#define ARGC_SSDT_NtEnumerateKey                     6
+#define ARGC_SSDT_NtEnumerateValueKey                6
+#define ARGC_SSDT_NtExtendSection                    2
+#define ARGC_SSDT_NtFindAtom                         3
+#define ARGC_SSDT_NtFlushBuffersFile                 2
+#define ARGC_SSDT_NtFlushInstallUILanguage           2
+#define ARGC_SSDT_NtFlushKey                         1
+#define ARGC_SSDT_NtFlushTrace                       3
+#define ARGC_SSDT_NtFlushVirtualMemory               4
+#define ARGC_SSDT_NtFreeVirtualMemory                4
+#define ARGC_SSDT_NtGetMUIRegistryInfo               3
+#define ARGC_SSDT_NtGetRandom                        3
+#define ARGC_SSDT_NtIsProcessInJob                   2
+#define ARGC_SSDT_NtIsUILanguageComitted             2
+#define ARGC_SSDT_NtLoadKey                          2
+#define ARGC_SSDT_NtLoadKeyEx                        2
+#define ARGC_SSDT_NtLockFile                         5
+#define ARGC_SSDT_NtLockVirtualMemory                4
+#define ARGC_SSDT_NtMapViewOfSection                 5
+#define ARGC_SSDT_NtOpenDirectoryObject              3
+#define ARGC_SSDT_NtOpenEvent                        3
+#define ARGC_SSDT_NtOpenFile                         6
+#define ARGC_SSDT_NtOpenJobObject                    3
+#define ARGC_SSDT_NtOpenKey                          3
+#define ARGC_SSDT_NtOpenKeyEx                        4
+#define ARGC_SSDT_NtOpenMutant                       3
+#define ARGC_SSDT_NtOpenProcess                      4
+#define ARGC_SSDT_NtOpenProcessToken                 3
+#define ARGC_SSDT_NtOpenProcessTokenEx               4
+#define ARGC_SSDT_NtOpenSection                      3
+#define ARGC_SSDT_NtOpenSemaphore                    3
+#define ARGC_SSDT_NtOpenSymbolicLinkObject           3
+#define ARGC_SSDT_NtOpenThread                       4
+#define ARGC_SSDT_NtOpenThreadToken                  4
+#define ARGC_SSDT_NtOpenThreadTokenEx                5
+#define ARGC_SSDT_NtOpenTimer                        3
+#define ARGC_SSDT_NtPledge                           1
+#define ARGC_SSDT_NtPrivilegeCheck                   3
+#define ARGC_SSDT_NtProtectVirtualMemory             5
+#define ARGC_SSDT_NtPulseEvent                       2
+#define ARGC_SSDT_NtQueryAttributesFile              2
+#define ARGC_SSDT_NtQueryCurrentDirectory            2
+#define ARGC_SSDT_NtQueryDefaultLocale               2
+#define ARGC_SSDT_NtQueryDefaultUILanguage           1
+#define ARGC_SSDT_NtQueryDirectoryFile               6
+#define ARGC_SSDT_NtQueryDirectoryObject             6
+#define ARGC_SSDT_NtQueryEnvironmentVariable         3
+#define ARGC_SSDT_NtQueryEvent                       4
+#define ARGC_SSDT_NtQueryInformationAtom             5
+#define ARGC_SSDT_NtQueryInformationFile             5
+#define ARGC_SSDT_NtQueryInformationJobObject        5
+#define ARGC_SSDT_NtQueryInformationProcess          5
+#define ARGC_SSDT_NtQueryInformationThread           5
+#define ARGC_SSDT_NtQueryInformationToken            5
+#define ARGC_SSDT_NtQueryInstallUILanguage           1
+#define ARGC_SSDT_NtQueryKey                         5
+#define ARGC_SSDT_NtQueryMutant                      4
+#define ARGC_SSDT_NtQueryPerformanceCounter          2
+#define ARGC_SSDT_NtQuerySection                     5
+#define ARGC_SSDT_NtQuerySemaphore                   4
+#define ARGC_SSDT_NtQuerySymbolicLinkObject          3
+#define ARGC_SSDT_NtQuerySyscallAuditState           3
+#define ARGC_SSDT_NtQuerySystemEnvironmentValue      4
+#define ARGC_SSDT_NtQuerySystemEnvironmentValueEx    5
+#define ARGC_SSDT_NtQuerySystemInformation           4
+#define ARGC_SSDT_NtQuerySystemTime                  1
+#define ARGC_SSDT_NtQueryTimer                       5
+#define ARGC_SSDT_NtQueryTimerResolution             3
+#define ARGC_SSDT_NtQueryTrace                       4
+#define ARGC_SSDT_NtQueryValueKey                    6
+#define ARGC_SSDT_NtQueryVirtualMemory               6
+#define ARGC_SSDT_NtQueryVolumeInformationFile       5
+#define ARGC_SSDT_NtRaiseHardError                   6
+#define ARGC_SSDT_NtReadFile                         5
+#define ARGC_SSDT_NtReadVirtualMemory                5
+#define ARGC_SSDT_NtReleaseMutant                    2
+#define ARGC_SSDT_NtReleaseSemaphore                 3
+#define ARGC_SSDT_NtRemoveIoCompletion               5
+#define ARGC_SSDT_NtRenameKey                        2
+#define ARGC_SSDT_NtResetEvent                       2
+#define ARGC_SSDT_NtRestoreKey                       3
+#define ARGC_SSDT_NtResumeThread                     2
+#define ARGC_SSDT_NtSaveKey                          2
+#define ARGC_SSDT_NtSaveKeyEx                        2
+#define ARGC_SSDT_NtSetCurrentDirectory              1
+#define ARGC_SSDT_NtSetDefaultLocale                 2
+#define ARGC_SSDT_NtSetDefaultUILanguage             1
+#define ARGC_SSDT_NtSetEnvironmentVariable           2
+#define ARGC_SSDT_NtSetEvent                         2
+#define ARGC_SSDT_NtSetInformationFile               5
+#define ARGC_SSDT_NtSetInformationJobObject          4
+#define ARGC_SSDT_NtSetInformationProcess            4
+#define ARGC_SSDT_NtSetInformationThread             4
+#define ARGC_SSDT_NtSetInformationToken              4
+#define ARGC_SSDT_NtSetIoCompletion                  5
+#define ARGC_SSDT_NtSetSystemEnvironmentValue        2
+#define ARGC_SSDT_NtSetSystemEnvironmentValueEx      5
+#define ARGC_SSDT_NtSetSystemInformation             3
+#define ARGC_SSDT_NtSetSystemTime                    2
+#define ARGC_SSDT_NtSetTimer                         7
+#define ARGC_SSDT_NtSetTimerEx                       4
+#define ARGC_SSDT_NtSetTimerResolution               3
+#define ARGC_SSDT_NtSetValueKey                      6
+#define ARGC_SSDT_NtShutdownSystem                   1
+#define ARGC_SSDT_NtSignalAndWaitForSingleObject     4
+#define ARGC_SSDT_NtStopTrace                        3
+#define ARGC_SSDT_NtSuspendThread                    2
+#define ARGC_SSDT_NtTerminateJobObject               2
+#define ARGC_SSDT_NtTerminateProcess                 2
+#define ARGC_SSDT_NtTerminateThread                  2
+#define ARGC_SSDT_NtTestAlert                        0
+#define ARGC_SSDT_NtTraceControl                     6
+#define ARGC_SSDT_NtTraceEvent                       4
+#define ARGC_SSDT_NtUnloadKey                        1
+#define ARGC_SSDT_NtUnloadKeyEx                      1
+#define ARGC_SSDT_NtUnlockFile                       4
+#define ARGC_SSDT_NtUnlockVirtualMemory              4
+#define ARGC_SSDT_NtUnmapViewOfSection               2
+#define ARGC_SSDT_NtUnveil                           2
+#define ARGC_SSDT_NtUpdateTrace                      3
+#define ARGC_SSDT_NtWaitForMultipleObjects           5
+#define ARGC_SSDT_NtWaitForSingleObject              3
+#define ARGC_SSDT_NtWriteFile                        5
+#define ARGC_SSDT_NtWriteVirtualMemory               5
+#define ARGC_SSDT_NtYieldExecution                   0
 
 #endif /* IMPOSSIBLE_OS_ABI_CONTRACT_H */
 
@@ -199,7 +371,13 @@
 /* ---- SSDT service numbers (SSDT_*) -- fastpath probe --------------------------------------------------------- */
 #define SSDT_NtClose                     0x0000
 #define SSDT_NtTerminateProcess          0x0033
+#define SSDT_NtQueryInformationProcess   0x0034
 #define SSDT_NtYieldExecution            0x0044
+#define SSDT_NtAllocateVirtualMemory     0x0050
+#define SSDT_NtProtectVirtualMemory      0x0052
+#define SSDT_NtCreateTimer               0x007E
+#define SSDT_NtSetTimer                  0x0080
+#define SSDT_NtRemoveIoCompletion        0x008A
 #define SSDT_NtQuerySystemInformation    0x00D0
 #define SSDT_NtQueryEnvironmentVariable  0x03DD
 #define SSDT_NtSetEnvironmentVariable    0x03DE
@@ -207,6 +385,7 @@
 /* ---- NTSTATUS return codes used by user probes --------------------------------------------------------- */
 #define STATUS_SUCCESS                   0x00000000
 #define STATUS_NOT_IMPLEMENTED           0xC0000002
+#define STATUS_ACCESS_VIOLATION          0xC0000005
 #define STATUS_INVALID_HANDLE            0xC0000008
 #define STATUS_ACCESS_DENIED             0xC0000022
 

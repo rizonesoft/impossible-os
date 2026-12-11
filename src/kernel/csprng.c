@@ -483,14 +483,12 @@ NTSTATUS NtGetRandom(void *user_buf, uint64_t len, uint64_t flags)
 }
 
 /* 6-arg SSDT dispatch shape (avoids a function-type-mismatch cast). */
-static NTSTATUS nt_get_random_ssdt(uint64_t a1, uint64_t a2, uint64_t a3,
-                                   uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS nt_get_random_ssdt(uint64_t a1, uint64_t a2, uint64_t a3)
 {
-    (void)a4; (void)a5; (void)a6;
     return NtGetRandom((void *)a1, a2, a3);
 }
 
 int csprng_register_ssdt(void)
 {
-    return ssdt_register(SSDT_NtGetRandom, nt_get_random_ssdt);
+    return ssdt_register(SSDT_ENTRY(SSDT_NtGetRandom, nt_get_random_ssdt));
 }

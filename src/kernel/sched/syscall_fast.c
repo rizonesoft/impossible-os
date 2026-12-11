@@ -175,7 +175,7 @@ void syscall_bad_return_rip(uint64_t bad_rip)
 NTSTATUS syscall_dispatch_fast(uint64_t number,
                                uint64_t a1, uint64_t a2,
                                uint64_t a3, uint64_t a4,
-                               uint64_t a5)
+                               uint64_t user_rsp)
 {
     NTSTATUS result;
     /* Ring-3 execution evidence for the user-mode test launcher. This path
@@ -185,7 +185,7 @@ NTSTATUS syscall_dispatch_fast(uint64_t number,
      * with RPL 3 -- so that selector IS the caller's CS. */
     TASK_UTEST_NOTE_USER_ENTRY(GDT_USER_CODE | SEL_RPL_USER);
     ssdt_syscall_enter();   /* previous_mode=UserMode + in_system_service, one lookup */
-    result = ssdt_dispatch((uint32_t)number, a1, a2, a3, a4, a5, 0);
+    result = ssdt_dispatch_user((uint32_t)number, a1, a2, a3, a4, user_rsp);
     ssdt_syscall_leave();   /* previous_mode=KernelMode + clear in_system_service */
 
     /* Propagate Win32 error code to TEB->LastErrorValue on failure via

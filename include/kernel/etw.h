@@ -111,8 +111,7 @@ void etw_register_ssdt(void);
 
 /* 0x01D0: Write a trace event to a session */
 NTSTATUS NtTraceEvent(uint64_t trace_handle, uint64_t flags,
-                      uint64_t field_size, uint64_t fields,
-                      uint64_t a5, uint64_t a6);
+                      uint64_t field_size, uint64_t fields);
 
 /* 0x01D1: Control trace sessions (start/stop/query/update/flush) */
 NTSTATUS NtTraceControl(uint64_t function_code, uint64_t in_buffer,
@@ -121,28 +120,23 @@ NTSTATUS NtTraceControl(uint64_t function_code, uint64_t in_buffer,
 
 /* 0x01D2: Create a new trace session */
 NTSTATUS NtCreateTrace(uint64_t out_handle, uint64_t desired_access,
-                       uint64_t object_attributes, uint64_t trace_guid,
-                       uint64_t a5, uint64_t a6);
+                       uint64_t object_attributes, uint64_t trace_guid);
 
 /* 0x01D3: Query trace session information */
 NTSTATUS NtQueryTrace(uint64_t trace_handle, uint64_t info_class,
-                      uint64_t buffer, uint64_t length,
-                      uint64_t a5, uint64_t a6);
+                      uint64_t buffer, uint64_t length);
 
 /* 0x01D4: Update trace session properties */
 NTSTATUS NtUpdateTrace(uint64_t trace_handle, uint64_t instance_name,
-                       uint64_t properties, uint64_t a4,
-                       uint64_t a5, uint64_t a6);
+                       uint64_t properties);
 
 /* 0x01D5: Stop a trace session */
 NTSTATUS NtStopTrace(uint64_t trace_handle, uint64_t instance_name,
-                     uint64_t properties, uint64_t a4,
-                     uint64_t a5, uint64_t a6);
+                     uint64_t properties);
 
 /* 0x01D6: Flush trace session buffer */
 NTSTATUS NtFlushTrace(uint64_t trace_handle, uint64_t instance_name,
-                      uint64_t properties, uint64_t a4,
-                      uint64_t a5, uint64_t a6);
+                      uint64_t properties);
 
 /* ---- Kernel-local event emission ---------------------------------------- */
 

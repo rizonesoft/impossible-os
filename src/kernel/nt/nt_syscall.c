@@ -298,7 +298,7 @@ static NTSTATUS NtOpenFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
  * a5 = uint64_t* ByteOffset (NULL = use current offset).
  * ----------------------------------------------------------------------- */
 static NTSTATUS NtWriteFile(uint64_t a1, uint64_t a2, uint64_t a3,
-                            uint64_t a4, uint64_t a5, uint64_t a6)
+                            uint64_t a4, uint64_t a5)
 {
     HANDLE fd = (HANDLE)(int32_t)a1;
     IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
@@ -306,8 +306,6 @@ static NTSTATUS NtWriteFile(uint64_t a1, uint64_t a2, uint64_t a3,
     uint64_t len = a4;
     uint64_t *byte_offset = (uint64_t *)a5;
     uint64_t i;
-
-    (void)a6;
 
     if (!buf || len == 0) {
         if (iosb) {
@@ -334,7 +332,13 @@ static NTSTATUS NtWriteFile(uint64_t a1, uint64_t a2, uint64_t a3,
             /* An explicit ByteOffset is used for this call; the handle
              * position becomes it plus the bytes moved only once the I/O
              * succeeds, so a refused offset never sticks to the handle. */
-            uint64_t pos = byte_offset ? *byte_offset : fo->offset;
+            uint64_t pos = fo->offset;
+
+            if (byte_offset) {
+                NTSTATUS st = nt_get(&pos, byte_offset, sizeof(pos));
+                if (!NT_SUCCESS(st))
+                    return st;
+            }
 
             if (fo->pipe_id >= 0) {
                 /* Pipe direction gate: only the write-end may write.
@@ -428,7 +432,7 @@ write_bad_handle:
  * a5 = uint64_t* ByteOffset (NULL = use current offset).
  * ----------------------------------------------------------------------- */
 static NTSTATUS NtReadFile(uint64_t a1, uint64_t a2, uint64_t a3,
-                           uint64_t a4, uint64_t a5, uint64_t a6)
+                           uint64_t a4, uint64_t a5)
 {
     HANDLE fd = (HANDLE)(int32_t)a1;
     IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
@@ -437,8 +441,6 @@ static NTSTATUS NtReadFile(uint64_t a1, uint64_t a2, uint64_t a3,
     uint64_t *byte_offset = (uint64_t *)a5;
     uint64_t i;
     char c;
-
-    (void)a6;
 
     if (!dst || len == 0) {
         if (iosb) {
@@ -465,7 +467,13 @@ static NTSTATUS NtReadFile(uint64_t a1, uint64_t a2, uint64_t a3,
             /* An explicit ByteOffset is used for this call; the handle
              * position becomes it plus the bytes moved only once the I/O
              * succeeds, so a refused offset never sticks to the handle. */
-            uint64_t pos = byte_offset ? *byte_offset : fo->offset;
+            uint64_t pos = fo->offset;
+
+            if (byte_offset) {
+                NTSTATUS st = nt_get(&pos, byte_offset, sizeof(pos));
+                if (!NT_SUCCESS(st))
+                    return st;
+            }
 
             if (fo->pipe_id >= 0) {
                 /* Pipe direction gate: only the read-end may read.
@@ -563,10 +571,8 @@ read_bad_handle:
  * SSDT 0x0044 -- wraps SYS_YIELD.
  * No arguments. Always returns STATUS_SUCCESS.
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtYieldExecution(uint64_t a1, uint64_t a2, uint64_t a3,
-                                 uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtYieldExecution(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     yield();
     return STATUS_SUCCESS;
 }
@@ -1235,14 +1241,12 @@ static NTSTATUS nt_query_attestation_information(void *buffer, uint32_t buf_size
 }
 
 static NTSTATUS NtQuerySystemInformation(uint64_t a1, uint64_t a2, uint64_t a3,
-                                         uint64_t a4, uint64_t a5, uint64_t a6)
+                                         uint64_t a4)
 {
     uint32_t info_class = (uint32_t)a1;
     void *buffer = (void *)a2;
     uint32_t buf_size = (uint32_t)a3;
     uint32_t *return_length = (uint32_t *)a4;
-
-    (void)a5; (void)a6;
 
     switch (info_class) {
     case SystemBasicInformation: {
@@ -1619,10 +1623,9 @@ static NTSTATUS NtQuerySystemInformation(uint64_t a1, uint64_t a2, uint64_t a3,
 /* ---- NtSetSystemInformation (0x00D1) ------------------------------------
  * a1 = SystemInformationClass, a2 = buffer, a3 = length.
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtSetSystemInformation(uint64_t a1, uint64_t a2, uint64_t a3,
-                                       uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtSetSystemInformation(uint64_t a1, uint64_t a2, uint64_t a3)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    (void)a1; (void)a2; (void)a3;
     /* Privileged operation -- requires SeSystemtimePrivilege (TODO-11) */
     return STATUS_NOT_IMPLEMENTED;
 }
@@ -1635,12 +1638,9 @@ static NTSTATUS NtSetSystemInformation(uint64_t a1, uint64_t a2, uint64_t a3,
  * SSDT 0x00D7 -- wraps SYS_REBOOT and SYS_SHUTDOWN.
  * a1 = action (ShutdownReboot / ShutdownPowerOff).
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtShutdownSystem(uint64_t a1, uint64_t a2, uint64_t a3,
-                                 uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtShutdownSystem(uint64_t a1)
 {
     uint32_t action = (uint32_t)a1;
-
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
 
     /* Shutting down / rebooting requires SeShutdownPrivilege (KernelMode/Zw is
      * trusted). NtReboot is the ShutdownReboot action of this same syscall. */
@@ -1665,14 +1665,11 @@ static NTSTATUS NtShutdownSystem(uint64_t a1, uint64_t a2, uint64_t a3,
  * SSDT 0x001B -- wraps SYS_PIPE.
  * a1 = HANDLE* out array [2] (read end, write end).
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtCreateNamedPipeFile(uint64_t a1, uint64_t a2, uint64_t a3,
-                                      uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtCreateNamedPipeFile(uint64_t a1)
 {
     HANDLE *user_handles = (HANDLE *)a1;
     HANDLE pipe_handles[2];
     int ret;
-
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!user_handles)
         return STATUS_INVALID_PARAMETER;
@@ -1690,13 +1687,10 @@ static NTSTATUS NtCreateNamedPipeFile(uint64_t a1, uint64_t a2, uint64_t a3,
  * SSDT 0x0000 -- wraps SYS_CLOSEHANDLE.
  * a1 = HANDLE.
  * ----------------------------------------------------------------------- */
-static NTSTATUS Nt_Close(uint64_t a1, uint64_t a2, uint64_t a3,
-                         uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS Nt_Close(uint64_t a1)
 {
     HANDLE handle = (HANDLE)(int32_t)a1;
     int ret;
-
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
 
     ret = NtClose(&task_current()->handle_table, handle);
     if (ret != 0)
@@ -1709,25 +1703,25 @@ static NTSTATUS Nt_Close(uint64_t a1, uint64_t a2, uint64_t a3,
 void nt_syscall_register_ssdt(void)
 {
     /* File I/O */
-    ssdt_register(SSDT_NtCreateFile,            (SSDT_HANDLER)NtCreateFile_handler);
-    ssdt_register(SSDT_NtOpenFile,              (SSDT_HANDLER)NtOpenFile_handler);
-    ssdt_register(SSDT_NtReadFile,              (SSDT_HANDLER)NtReadFile);
-    ssdt_register(SSDT_NtWriteFile,             (SSDT_HANDLER)NtWriteFile);
-    ssdt_register(SSDT_NtQueryDirectoryFile,    (SSDT_HANDLER)NtQueryDirectoryFile);
-    ssdt_register(SSDT_NtCreateNamedPipeFile,   (SSDT_HANDLER)NtCreateNamedPipeFile);
+    ssdt_register(SSDT_ENTRY(SSDT_NtCreateFile, NtCreateFile_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtOpenFile, NtOpenFile_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtReadFile, NtReadFile));
+    ssdt_register(SSDT_ENTRY(SSDT_NtWriteFile, NtWriteFile));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryDirectoryFile, NtQueryDirectoryFile));
+    ssdt_register(SSDT_ENTRY(SSDT_NtCreateNamedPipeFile, NtCreateNamedPipeFile));
 
     /* Core object operations (NtWaitForSingleObject moved to nt_sync.c) */
-    ssdt_register(SSDT_NtClose,                 (SSDT_HANDLER)Nt_Close);
+    ssdt_register(SSDT_ENTRY(SSDT_NtClose, Nt_Close));
 
     /* Process and thread (NtTerminateProcess moved to nt_process.c) */
-    ssdt_register(SSDT_NtYieldExecution,        (SSDT_HANDLER)NtYieldExecution);
+    ssdt_register(SSDT_ENTRY(SSDT_NtYieldExecution, NtYieldExecution));
 
     /* System information */
-    ssdt_register(SSDT_NtQuerySystemInformation, (SSDT_HANDLER)NtQuerySystemInformation);
-    ssdt_register(SSDT_NtSetSystemInformation,   (SSDT_HANDLER)NtSetSystemInformation);
+    ssdt_register(SSDT_ENTRY(SSDT_NtQuerySystemInformation, NtQuerySystemInformation));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSetSystemInformation, NtSetSystemInformation));
 
     /* Shutdown */
-    ssdt_register(SSDT_NtShutdownSystem,        (SSDT_HANDLER)NtShutdownSystem);
+    ssdt_register(SSDT_ENTRY(SSDT_NtShutdownSystem, NtShutdownSystem));
 
     /* File metadata, device control, I/O completion (S13) */
     nt_file_register_ssdt();

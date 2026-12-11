@@ -78,14 +78,11 @@ etw_copy_out(uint64_t user_dst, const void *src, uint32_t len, uint32_t align)
 
 /* ---- NtCreateTrace (SSDT 0x01D2) ---------------------------------------- */
 
-NTSTATUS NtCreateTrace(uint64_t out_handle, uint64_t desired_access,
-                       uint64_t object_attributes, uint64_t trace_guid,
-                       uint64_t a5, uint64_t a6)
+NTSTATUS NtCreateTrace(uint64_t out_handle, uint64_t desired_access, uint64_t object_attributes,
+                       uint64_t trace_guid)
 {
     (void)desired_access;
     (void)object_attributes;
-    (void)a5;
-    (void)a6;
 
     if (!out_handle)
         return STATUS_INVALID_PARAMETER;
@@ -163,13 +160,10 @@ NTSTATUS NtCreateTrace(uint64_t out_handle, uint64_t desired_access,
 
 /* ---- NtTraceEvent (SSDT 0x01D0) ----------------------------------------- */
 
-NTSTATUS NtTraceEvent(uint64_t trace_handle, uint64_t flags,
-                      uint64_t field_size, uint64_t fields,
-                      uint64_t a5, uint64_t a6)
+NTSTATUS NtTraceEvent(uint64_t trace_handle, uint64_t flags, uint64_t field_size,
+                      uint64_t fields)
 {
     (void)flags;
-    (void)a5;
-    (void)a6;
 
     if (field_size > ETW_MAX_EVENT_SIZE)
         return STATUS_INVALID_PARAMETER;
@@ -241,9 +235,8 @@ NTSTATUS NtTraceEvent(uint64_t trace_handle, uint64_t flags,
 
 /* ---- NtTraceControl (SSDT 0x01D1) --------------------------------------- */
 
-NTSTATUS NtTraceControl(uint64_t function_code, uint64_t in_buffer,
-                        uint64_t in_len, uint64_t out_buffer,
-                        uint64_t out_len, uint64_t ret_len)
+NTSTATUS NtTraceControl(uint64_t function_code, uint64_t in_buffer, uint64_t in_len,
+                        uint64_t out_buffer, uint64_t out_len, uint64_t ret_len)
 {
     (void)ret_len;
 
@@ -373,13 +366,9 @@ NTSTATUS NtTraceControl(uint64_t function_code, uint64_t in_buffer,
 
 /* ---- NtQueryTrace (SSDT 0x01D3) ----------------------------------------- */
 
-NTSTATUS NtQueryTrace(uint64_t trace_handle, uint64_t info_class,
-                      uint64_t buffer, uint64_t length,
-                      uint64_t a5, uint64_t a6)
+NTSTATUS NtQueryTrace(uint64_t trace_handle, uint64_t info_class, uint64_t buffer,
+                      uint64_t length)
 {
-    (void)a5;
-    (void)a6;
-
     if (!buffer)
         return STATUS_INVALID_PARAMETER;
 
@@ -445,15 +434,10 @@ NTSTATUS NtQueryTrace(uint64_t trace_handle, uint64_t info_class,
 
 /* ---- NtUpdateTrace (SSDT 0x01D4) ---------------------------------------- */
 
-NTSTATUS NtUpdateTrace(uint64_t trace_handle, uint64_t instance_name,
-                       uint64_t properties, uint64_t a4,
-                       uint64_t a5, uint64_t a6)
+NTSTATUS NtUpdateTrace(uint64_t trace_handle, uint64_t instance_name, uint64_t properties)
 {
     (void)instance_name;
     (void)properties;
-    (void)a4;
-    (void)a5;
-    (void)a6;
 
     uint64_t irq_flags;
     spin_lock_irqsave(&s_etw_lock, &irq_flags);
@@ -471,15 +455,10 @@ NTSTATUS NtUpdateTrace(uint64_t trace_handle, uint64_t instance_name,
 
 /* ---- NtStopTrace (SSDT 0x01D5) ------------------------------------------ */
 
-NTSTATUS NtStopTrace(uint64_t trace_handle, uint64_t instance_name,
-                     uint64_t properties, uint64_t a4,
-                     uint64_t a5, uint64_t a6)
+NTSTATUS NtStopTrace(uint64_t trace_handle, uint64_t instance_name, uint64_t properties)
 {
     (void)instance_name;
     (void)properties;
-    (void)a4;
-    (void)a5;
-    (void)a6;
 
     uint64_t irq_flags;
     spin_lock_irqsave(&s_etw_lock, &irq_flags);
@@ -537,15 +516,10 @@ NTSTATUS NtStopTrace(uint64_t trace_handle, uint64_t instance_name,
 
 /* ---- NtFlushTrace (SSDT 0x01D6) ----------------------------------------- */
 
-NTSTATUS NtFlushTrace(uint64_t trace_handle, uint64_t instance_name,
-                      uint64_t properties, uint64_t a4,
-                      uint64_t a5, uint64_t a6)
+NTSTATUS NtFlushTrace(uint64_t trace_handle, uint64_t instance_name, uint64_t properties)
 {
     (void)instance_name;
     (void)properties;
-    (void)a4;
-    (void)a5;
-    (void)a6;
 
     uint64_t irq_flags;
     spin_lock_irqsave(&s_etw_lock, &irq_flags);
@@ -636,13 +610,13 @@ void etw_emit_wm_frame_presented(const struct wm_frame_stats *stats)
 
 void etw_register_ssdt(void)
 {
-    ssdt_register(SSDT_NtTraceEvent,   (SSDT_HANDLER)NtTraceEvent);
-    ssdt_register(SSDT_NtTraceControl, (SSDT_HANDLER)NtTraceControl);
-    ssdt_register(SSDT_NtCreateTrace,  (SSDT_HANDLER)NtCreateTrace);
-    ssdt_register(SSDT_NtQueryTrace,   (SSDT_HANDLER)NtQueryTrace);
-    ssdt_register(SSDT_NtUpdateTrace,  (SSDT_HANDLER)NtUpdateTrace);
-    ssdt_register(SSDT_NtStopTrace,    (SSDT_HANDLER)NtStopTrace);
-    ssdt_register(SSDT_NtFlushTrace,   (SSDT_HANDLER)NtFlushTrace);
+    ssdt_register(SSDT_ENTRY(SSDT_NtTraceEvent, NtTraceEvent));
+    ssdt_register(SSDT_ENTRY(SSDT_NtTraceControl, NtTraceControl));
+    ssdt_register(SSDT_ENTRY(SSDT_NtCreateTrace, NtCreateTrace));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryTrace, NtQueryTrace));
+    ssdt_register(SSDT_ENTRY(SSDT_NtUpdateTrace, NtUpdateTrace));
+    ssdt_register(SSDT_ENTRY(SSDT_NtStopTrace, NtStopTrace));
+    ssdt_register(SSDT_ENTRY(SSDT_NtFlushTrace, NtFlushTrace));
 
     klog(LOG_INFO, "etw", "ETW tracing syscalls registered (SSDT 0x01D0-0x01D6)");
 }

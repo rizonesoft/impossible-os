@@ -105,14 +105,14 @@ syscall_entry:
     sti
 
     ; Call C dispatcher (rsp % 16 == 0)
-    ; syscall_dispatch_fast(number, a1, a2, a3, a4, a5)
+    ; syscall_dispatch_fast(number, a1, a2, a3, a4, user_rsp)
     ; SysV x86-64: rdi, rsi, rdx, rcx, r8, r9
     mov rdi, rax                        ; service number
     mov rsi, r10                        ; arg1 (R10 = original RCX from ntdll)
     ; rdx = arg2 (already in place)
     mov rcx, r8                         ; arg3
     mov r8, r9                          ; arg4
-    xor r9, r9                          ; arg5 = 0 (future: from user stack)
+    mov r9, [rsp+0x58]                  ; user RSP: arguments five on lie above it
 
     call syscall_dispatch_fast
 

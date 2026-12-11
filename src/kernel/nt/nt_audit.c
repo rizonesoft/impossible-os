@@ -256,11 +256,8 @@ void nt_audit_end(nt_audit_session_t *sess, uint32_t service_number,
  * Returns hook metadata (handle/flags/invocation count) -- no function
  * pointers are exposed, but the presence/activity of audit hooks is itself a
  * TCB-sensitive signal, so the handler is kernel-mode only. */
-static NTSTATUS NtQuerySyscallAuditState_handler(uint64_t buffer, uint64_t buf_len_raw,
-                                                 uint64_t retlen_out, uint64_t a4,
-                                                 uint64_t a5, uint64_t a6)
+static NTSTATUS NtQuerySyscallAuditState_handler(uint64_t buffer, uint64_t buf_len_raw, uint64_t retlen_out)
 {
-    (void)a4; (void)a5; (void)a6;
     /* Audit state (active hooks, denial counts) is a TCB-sensitive audit-evasion
      * signal, so it is kernel-mode only. Ring-3-safe access gated on
      * SeAuditPrivilege lands with the token/SRM access-check work. */
@@ -327,6 +324,5 @@ int nt_audit_register_ssdt(void)
      * APIs. Ring-3-safe registration (a validated hook descriptor gated by
      * SeAuditPrivilege) is owned by the token/SRM access-check work. SSDT
      * 0x0150/0x0151 stay reserved stubs. */
-    return ssdt_register(SSDT_NtQuerySyscallAuditState,
-                         (SSDT_HANDLER)NtQuerySyscallAuditState_handler);
+    return ssdt_register(SSDT_ENTRY(SSDT_NtQuerySyscallAuditState, NtQuerySyscallAuditState_handler));
 }

@@ -349,7 +349,7 @@ static NTSTATUS resolve_timer_handle(HANDLE h, TIMER_OBJECT **out)
 
 /* ---- NtCreateTimer (0x007E) --------------------------------------------- */
 static NTSTATUS NtCreateTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                      uint64_t a4, uint64_t a5, uint64_t a6)
+                                      uint64_t a4)
 {
     HANDLE *out_handle = (HANDLE *)a1;
     uint32_t desired_access = (uint32_t)a2;
@@ -358,8 +358,6 @@ static NTSTATUS NtCreateTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     const char *name = (const char *)0;
     HANDLE h;
     NTSTATUS pr;
-
-    (void)a5; (void)a6;
 
     if (!out_handle)
         return STATUS_INVALID_PARAMETER;
@@ -384,8 +382,7 @@ static NTSTATUS NtCreateTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 }
 
 /* ---- NtOpenTimer (0x007F) ----------------------------------------------- */
-static NTSTATUS NtOpenTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtOpenTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     HANDLE *out_handle = (HANDLE *)a1;
     uint32_t desired_access = (uint32_t)a2;
@@ -393,8 +390,6 @@ static NTSTATUS NtOpenTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     const char *name = (const char *)0;
     HANDLE h;
     NTSTATUS pr;
-
-    (void)a4; (void)a5; (void)a6;
 
     if (!out_handle)
         return STATUS_INVALID_PARAMETER;
@@ -422,60 +417,43 @@ static NTSTATUS NtOpenTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3,
  * a2 = LARGE_INTEGER *DueTime   (100-ns: negative relative, positive abs)
  * a3 = void           *ApcRoutine (may be NULL; recorded for future APC)
  * a4 = void           *ApcContext
- * a5 = (uint64_t)Period(low 32 ms) | ((uint64_t)ResumeTimer(0/1) << 32)
- * a6 = BOOLEAN        *PreviousState (optional; 1 = was signalled/armed)
+ * a5 = BOOLEAN        ResumeTimer (no effect before ACPI sleep and resume)
+ * a6 = LONG           Period in ms
+ * a7 = BOOLEAN        *PreviousState (optional; 1 = was signalled/armed)
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtSetTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                   uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtSetTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
+                                   uint64_t a5, uint64_t a6, uint64_t a7)
 {
     HANDLE h = (HANDLE)(int32_t)a1;
-    LARGE_INTEGER *due_time = (LARGE_INTEGER *)a2;
-    void *apc_routine = (void *)a3;
-    void *apc_context = (void *)a4;
-    uint32_t period_ms = (uint32_t)a5;
-    uint8_t *prev_state_out = (uint8_t *)a6;
+    const LARGE_INTEGER *due_time = (const LARGE_INTEGER *)a2;
+    uint8_t *prev_state_out = (uint8_t *)a7;
+    LARGE_INTEGER due;
     TIMER_OBJECT *to;
     uint64_t due_ns = 0;
+    uint8_t prev_state;
     NTSTATUS st;
-    NTSTATUS pr;
-    int prev_state;
 
-    /* ResumeTimer ((a5 >> 32) & 1) is recorded but has no effect without
-     * ACPI S1-S3 sleep/resume infrastructure. */
     (void)a5;
 
     if (!due_time)
         return STATUS_INVALID_PARAMETER;
-
-    pr = ProbeForReadIfUser(due_time, sizeof(LARGE_INTEGER), 8);
-    if (!NT_SUCCESS(pr))
-        return pr;
-
-    if (prev_state_out) {
-        pr = ProbeForWriteIfUser(prev_state_out, sizeof(uint8_t), 1);
-        if (!NT_SUCCESS(pr))
-            return pr;
-    }
-
-    st = resolve_timer_handle(h, &to);
+    st = nt_get(&due, due_time, sizeof(due));
+    if (NT_SUCCESS(st) && prev_state_out)
+        st = ProbeForWriteIfUser(prev_state_out, sizeof(prev_state), 1);
+    if (NT_SUCCESS(st))
+        st = resolve_timer_handle(h, &to);
+    if (NT_SUCCESS(st))
+        st = compute_due_ns(due.QuadPart, &due_ns);
     if (!NT_SUCCESS(st))
         return st;
 
-    st = compute_due_ns(due_time->QuadPart, &due_ns);
-    if (!NT_SUCCESS(st))
-        return st;
-
-    prev_state = nt_timer_arm(to, due_ns, period_ms, apc_routine, apc_context);
-
-    if (prev_state_out)
-        *prev_state_out = (uint8_t)prev_state;
-
-    return STATUS_SUCCESS;
+    prev_state = (uint8_t)nt_timer_arm(to, due_ns, (uint32_t)a6, (void *)a3, (void *)a4);
+    return prev_state_out ? nt_put(prev_state_out, &prev_state, sizeof(prev_state))
+                          : STATUS_SUCCESS;
 }
 
 /* ---- NtCancelTimer (0x0081) --------------------------------------------- */
-static NTSTATUS NtCancelTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                      uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtCancelTimer_handler(uint64_t a1, uint64_t a2)
 {
     HANDLE h = (HANDLE)(int32_t)a1;
     uint8_t *current_state_out = (uint8_t *)a2;
@@ -483,8 +461,6 @@ static NTSTATUS NtCancelTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     NTSTATUS st;
     NTSTATUS pr;
     int was_armed;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (current_state_out) {
         pr = ProbeForWriteIfUser(current_state_out, sizeof(uint8_t), 1);
@@ -506,7 +482,7 @@ static NTSTATUS NtCancelTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
 /* ---- NtQueryTimer (0x0082) ---------------------------------------------- */
 static NTSTATUS NtQueryTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                     uint64_t a4, uint64_t a5, uint64_t a6)
+                                     uint64_t a4, uint64_t a5)
 {
     HANDLE h = (HANDLE)(int32_t)a1;
     uint32_t info_class = (uint32_t)a2;
@@ -516,8 +492,6 @@ static NTSTATUS NtQueryTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     TIMER_OBJECT *to;
     NTSTATUS st;
     NTSTATUS pr;
-
-    (void)a6;
 
     if (!buffer)
         return STATUS_INVALID_PARAMETER;
@@ -569,8 +543,11 @@ static NTSTATUS NtQueryTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         bi->_pad[0] = 0; bi->_pad[1] = 0; bi->_pad[2] = 0; bi->_pad[3] = 0;
         bi->_pad[4] = 0; bi->_pad[5] = 0; bi->_pad[6] = 0;
 
-        if (ret_len)
-            *ret_len = sizeof(TIMER_BASIC_INFORMATION);
+        if (ret_len) {
+            uint64_t n = sizeof(TIMER_BASIC_INFORMATION);
+
+            return nt_put(ret_len, &n, sizeof(n));
+        }
     }
 
     return STATUS_SUCCESS;
@@ -578,7 +555,7 @@ static NTSTATUS NtQueryTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
 /* ---- NtSetTimerEx (0x0083) ---------------------------------------------- */
 static NTSTATUS NtSetTimerEx_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                     uint64_t a4, uint64_t a5, uint64_t a6)
+                                     uint64_t a4)
 {
     HANDLE h = (HANDLE)(int32_t)a1;
     uint32_t info_class = (uint32_t)a2;
@@ -587,8 +564,6 @@ static NTSTATUS NtSetTimerEx_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     TIMER_OBJECT *to;
     NTSTATUS st;
     NTSTATUS pr;
-
-    (void)a5; (void)a6;
 
     st = resolve_timer_handle(h, &to);
     if (!NT_SUCCESS(st))
@@ -618,12 +593,12 @@ void nt_timer_register_ssdt(void)
 {
     s_armed_head = (TIMER_OBJECT *)0;
 
-    ssdt_register(SSDT_NtCreateTimer, (SSDT_HANDLER)NtCreateTimer_handler);
-    ssdt_register(SSDT_NtOpenTimer,   (SSDT_HANDLER)NtOpenTimer_handler);
-    ssdt_register(SSDT_NtSetTimer,    (SSDT_HANDLER)NtSetTimer_handler);
-    ssdt_register(SSDT_NtCancelTimer, (SSDT_HANDLER)NtCancelTimer_handler);
-    ssdt_register(SSDT_NtQueryTimer,  (SSDT_HANDLER)NtQueryTimer_handler);
-    ssdt_register(SSDT_NtSetTimerEx,  (SSDT_HANDLER)NtSetTimerEx_handler);
+    ssdt_register(SSDT_ENTRY(SSDT_NtCreateTimer, NtCreateTimer_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtOpenTimer, NtOpenTimer_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSetTimer, NtSetTimer_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtCancelTimer, NtCancelTimer_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryTimer, NtQueryTimer_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSetTimerEx, NtSetTimerEx_handler));
 
     klog(LOG_INFO, "nt", "NT timer: 6 handlers registered (SSDT 0x007E-0x0083)");
 }

@@ -92,6 +92,30 @@ static inline NTSTATUS ProbeForWriteIfUser(void *Address,
     return STATUS_SUCCESS;
 }
 
+/* Copy to or from the caller of a service by its previous mode: fault-safe for
+ * ring 3, direct for kernel code. */
+static inline NTSTATUS nt_get(void *dst, const void *src, uint64_t n)
+{
+    if (ssdt_previous_mode() == SSDT_USER_MODE)
+        return try_copy_from_user(dst, src, n);
+    __builtin_memcpy(dst, src, n);
+    return STATUS_SUCCESS;
+}
+
+static inline NTSTATUS nt_put(void *dst, const void *src, uint64_t n)
+{
+    if (ssdt_previous_mode() == SSDT_USER_MODE)
+        return try_copy_to_user(dst, src, n);
+    __builtin_memcpy(dst, src, n);
+    return STATUS_SUCCESS;
+}
+
+/* An output the caller may leave out. */
+static inline NTSTATUS nt_put_u32(uint32_t *dst, uint32_t value)
+{
+    return dst ? nt_put(dst, &value, sizeof(value)) : STATUS_SUCCESS;
+}
+
 /* ---- Kernel-only API guard ------------------------------------------------ */
 
 /* Returns STATUS_PRIVILEGE_NOT_HELD if current previous mode is UserMode.

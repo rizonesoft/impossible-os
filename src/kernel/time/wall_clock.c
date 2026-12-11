@@ -859,24 +859,18 @@ static NTSTATUS write_u64_out(uint64_t ptr, uint64_t value)
 }
 
 /* NtQuerySystemTime(SystemTime) -- SSDT 0x00F0 */
-static NTSTATUS nt_query_system_time(uint64_t out_ptr, uint64_t a2,
-                                      uint64_t a3, uint64_t a4,
-                                      uint64_t a5, uint64_t a6)
+static NTSTATUS nt_query_system_time(uint64_t out_ptr)
 {
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     if (!out_ptr)
         return STATUS_ACCESS_VIOLATION;   /* required pointer; NULL is unwritable */
     return write_u64_out(out_ptr, (uint64_t)KeQuerySystemTime());
 }
 
 /* NtSetSystemTime(NewTime, PreviousTime) -- SSDT 0x00F1 */
-static NTSTATUS nt_set_system_time(uint64_t new_ptr, uint64_t prev_ptr,
-                                    uint64_t a3, uint64_t a4,
-                                    uint64_t a5, uint64_t a6)
+static NTSTATUS nt_set_system_time(uint64_t new_ptr, uint64_t prev_ptr)
 {
     FILETIME nt;
     NTSTATUS pst;
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     /* Setting the wall clock requires SeSystemtimePrivilege. A KernelMode / Zw
      * caller is trusted (the check returns TRUE); a UserMode caller must hold
@@ -929,13 +923,10 @@ static NTSTATUS nt_set_system_time(uint64_t new_ptr, uint64_t prev_ptr,
 }
 
 /* NtQueryPerformanceCounter(Count, Frequency) -- SSDT 0x00F2 */
-static NTSTATUS nt_query_performance_counter(uint64_t count_ptr,
-                                              uint64_t freq_ptr,
-                                              uint64_t a3, uint64_t a4,
-                                              uint64_t a5, uint64_t a6)
+static NTSTATUS nt_query_performance_counter(uint64_t count_ptr, uint64_t freq_ptr)
 {
     NTSTATUS pst;
-    (void)a3; (void)a4; (void)a5; (void)a6;
+
     if (!count_ptr)
         return STATUS_ACCESS_VIOLATION;   /* required pointer; NULL is unwritable */
 
@@ -953,12 +944,9 @@ static NTSTATUS nt_query_performance_counter(uint64_t count_ptr,
 
 void wall_clock_register_ssdt(void)
 {
-    ssdt_register(SSDT_NtQuerySystemTime,
-                  (SSDT_HANDLER)nt_query_system_time);
-    ssdt_register(SSDT_NtSetSystemTime,
-                  (SSDT_HANDLER)nt_set_system_time);
-    ssdt_register(SSDT_NtQueryPerformanceCounter,
-                  (SSDT_HANDLER)nt_query_performance_counter);
+    ssdt_register(SSDT_ENTRY(SSDT_NtQuerySystemTime, nt_query_system_time));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSetSystemTime, nt_set_system_time));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryPerformanceCounter, nt_query_performance_counter));
 
     klog(LOG_INFO, "time",
          "Time syscalls registered (SSDT 0x%03X-0x%03X)",

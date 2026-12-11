@@ -130,9 +130,7 @@ static int split_path(const char *path, char *parent_buf,
 /* a3 = OBJECT_ATTRIBUTES* ObjectAttributes                                */
 /* ======================================================================== */
 
-static NTSTATUS NtCreateDirectoryObject_handler(uint64_t a1, uint64_t a2,
-                                                uint64_t a3, uint64_t a4,
-                                                uint64_t a5, uint64_t a6)
+static NTSTATUS NtCreateDirectoryObject_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     HANDLE *out = (HANDLE *)a1;
     uint32_t access = (uint32_t)a2;
@@ -143,8 +141,6 @@ static NTSTATUS NtCreateDirectoryObject_handler(uint64_t a1, uint64_t a2,
     void *parent_dir;
     void *new_dir;
     HANDLE h;
-
-    (void)a4; (void)a5; (void)a6;
 
     if (!out)
         return STATUS_INVALID_PARAMETER;
@@ -244,17 +240,13 @@ static NTSTATUS NtCreateDirectoryObject_handler(uint64_t a1, uint64_t a2,
 /* a3 = OBJECT_ATTRIBUTES* ObjectAttributes                                */
 /* ======================================================================== */
 
-static NTSTATUS NtOpenDirectoryObject_handler(uint64_t a1, uint64_t a2,
-                                              uint64_t a3, uint64_t a4,
-                                              uint64_t a5, uint64_t a6)
+static NTSTATUS NtOpenDirectoryObject_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     HANDLE *out = (HANDLE *)a1;
     uint32_t access = (uint32_t)a2;
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a3;
     const char *path;
     int rc;
-
-    (void)a4; (void)a5; (void)a6;
 
     if (!out)
         return STATUS_INVALID_PARAMETER;
@@ -285,9 +277,8 @@ static NTSTATUS NtOpenDirectoryObject_handler(uint64_t a1, uint64_t a2,
 /* live above 4 GiB in kernel heap or future user-mode mappings).          */
 /* ======================================================================== */
 
-static NTSTATUS NtQueryDirectoryObject_handler(uint64_t a1, uint64_t a2,
-                                               uint64_t a3, uint64_t a4,
-                                               uint64_t a5, uint64_t a6)
+static NTSTATUS NtQueryDirectoryObject_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                               uint64_t a4, uint64_t a5, uint64_t a6)
 {
     HANDLE dir_handle = (HANDLE)(int32_t)a1;
     OBJECT_DIRECTORY_INFORMATION *buf = (OBJECT_DIRECTORY_INFORMATION *)a2;
@@ -297,8 +288,9 @@ static NTSTATUS NtQueryDirectoryObject_handler(uint64_t a1, uint64_t a2,
     uint32_t *context = (uint32_t *)a5;
     uint32_t *ret_len = (uint32_t *)a6;
     uint32_t buf_count;
-    uint32_t local_ctx = 0;
-    uint32_t local_ret = 0;
+    uint32_t next = 0;
+    uint32_t filled = 0;
+    NTSTATUS st;
     int rc;
 
     if (!buf || buf_len < sizeof(OBJECT_DIRECTORY_INFORMATION))
@@ -312,19 +304,23 @@ static NTSTATUS NtQueryDirectoryObject_handler(uint64_t a1, uint64_t a2,
     if (single_entry && buf_count > 1)
         buf_count = 1;
 
-    if (restart && context)
-        *context = 0;
-
-    /* If caller did not provide context/ret_len, use locals */
-    if (!context) context = &local_ctx;
-    if (!ret_len) ret_len = &local_ret;
+    if (context && !restart) {
+        st = nt_get(&next, context, sizeof(next));
+        if (!NT_SUCCESS(st))
+            return st;
+    }
 
     rc = NtQueryDirectoryObject(&task_current()->handle_table, dir_handle,
-                                buf, buf_count, context, ret_len);
+                                buf, buf_count, &next, &filled);
     if (rc != 0)
         return STATUS_INVALID_HANDLE;
 
-    return *ret_len == 0 ? STATUS_NO_MORE_ENTRIES : STATUS_SUCCESS;
+    st = nt_put_u32(context, next);
+    if (NT_SUCCESS(st))
+        st = nt_put_u32(ret_len, filled);
+    if (!NT_SUCCESS(st))
+        return st;
+    return filled == 0 ? STATUS_NO_MORE_ENTRIES : STATUS_SUCCESS;
 }
 
 /* ======================================================================== */
@@ -336,9 +332,8 @@ static NTSTATUS NtQueryDirectoryObject_handler(uint64_t a1, uint64_t a2,
 /* a4 = UNICODE_STRING* LinkTarget                                         */
 /* ======================================================================== */
 
-static NTSTATUS NtCreateSymbolicLinkObject_handler(uint64_t a1, uint64_t a2,
-                                                   uint64_t a3, uint64_t a4,
-                                                   uint64_t a5, uint64_t a6)
+static NTSTATUS NtCreateSymbolicLinkObject_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                                   uint64_t a4)
 {
     HANDLE *out = (HANDLE *)a1;
     uint32_t access = (uint32_t)a2;
@@ -351,8 +346,6 @@ static NTSTATUS NtCreateSymbolicLinkObject_handler(uint64_t a1, uint64_t a2,
     void *parent_dir;
     void *new_link;
     HANDLE h;
-
-    (void)a5; (void)a6;
 
     /* Creating an object-namespace symbolic link requires
      * SeCreateSymbolicLinkPrivilege for a UserMode caller (KernelMode is
@@ -435,9 +428,7 @@ static NTSTATUS NtCreateSymbolicLinkObject_handler(uint64_t a1, uint64_t a2,
 /* NtQuerySymbolicLinkObject to read the target.                           */
 /* ======================================================================== */
 
-static NTSTATUS NtOpenSymbolicLinkObject_handler(uint64_t a1, uint64_t a2,
-                                                 uint64_t a3, uint64_t a4,
-                                                 uint64_t a5, uint64_t a6)
+static NTSTATUS NtOpenSymbolicLinkObject_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     HANDLE *out = (HANDLE *)a1;
     uint32_t access = (uint32_t)a2;
@@ -445,8 +436,6 @@ static NTSTATUS NtOpenSymbolicLinkObject_handler(uint64_t a1, uint64_t a2,
     const char *path;
     void *body = (void *)0;
     HANDLE h;
-
-    (void)a4; (void)a5; (void)a6;
 
     if (!out)
         return STATUS_INVALID_PARAMETER;
@@ -480,9 +469,7 @@ static NTSTATUS NtOpenSymbolicLinkObject_handler(uint64_t a1, uint64_t a2,
 /* a3 = uint32_t* ReturnedLength (out)                                     */
 /* ======================================================================== */
 
-static NTSTATUS NtQuerySymbolicLinkObject_handler(uint64_t a1, uint64_t a2,
-                                                  uint64_t a3, uint64_t a4,
-                                                  uint64_t a5, uint64_t a6)
+static NTSTATUS NtQuerySymbolicLinkObject_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     HANDLE link_handle = (HANDLE)(int32_t)a1;
     UNICODE_STRING *target_us = (UNICODE_STRING *)a2;
@@ -491,8 +478,6 @@ static NTSTATUS NtQuerySymbolicLinkObject_handler(uint64_t a1, uint64_t a2,
     OBJECT_HEADER *hdr;
     OBJECT_SYMBOLIC_LINK *link;
     uint32_t target_len;
-
-    (void)a4; (void)a5; (void)a6;
 
     if (!target_us)
         return STATUS_INVALID_PARAMETER;
@@ -524,18 +509,12 @@ static NTSTATUS NtQuerySymbolicLinkObject_handler(uint64_t a1, uint64_t a2,
 
 void nt_namespace_register_ssdt(void)
 {
-    ssdt_register(SSDT_NtCreateDirectoryObject,
-                  (SSDT_HANDLER)NtCreateDirectoryObject_handler);
-    ssdt_register(SSDT_NtOpenDirectoryObject,
-                  (SSDT_HANDLER)NtOpenDirectoryObject_handler);
-    ssdt_register(SSDT_NtQueryDirectoryObject,
-                  (SSDT_HANDLER)NtQueryDirectoryObject_handler);
-    ssdt_register(SSDT_NtCreateSymbolicLinkObject,
-                  (SSDT_HANDLER)NtCreateSymbolicLinkObject_handler);
-    ssdt_register(SSDT_NtOpenSymbolicLinkObject,
-                  (SSDT_HANDLER)NtOpenSymbolicLinkObject_handler);
-    ssdt_register(SSDT_NtQuerySymbolicLinkObject,
-                  (SSDT_HANDLER)NtQuerySymbolicLinkObject_handler);
+    ssdt_register(SSDT_ENTRY(SSDT_NtCreateDirectoryObject, NtCreateDirectoryObject_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtOpenDirectoryObject, NtOpenDirectoryObject_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryDirectoryObject, NtQueryDirectoryObject_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtCreateSymbolicLinkObject, NtCreateSymbolicLinkObject_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtOpenSymbolicLinkObject, NtOpenSymbolicLinkObject_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQuerySymbolicLinkObject, NtQuerySymbolicLinkObject_handler));
 
     klog(LOG_INFO, "nt",
          "NT namespace: 6 handlers registered (S17 directory + symlink)");

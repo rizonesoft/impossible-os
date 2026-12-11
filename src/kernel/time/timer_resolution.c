@@ -264,13 +264,10 @@ static NTSTATUS write_u32_out(uint64_t ptr, uint32_t value)
 }
 
 /* NtSetTimerResolution(DesiredTime, SetResolution, ActualTime) -- SSDT 0x00F4 */
-static NTSTATUS nt_set_timer_resolution(uint64_t desired, uint64_t set,
-                                         uint64_t actual_ptr, uint64_t a4,
-                                         uint64_t a5, uint64_t a6)
+static NTSTATUS nt_set_timer_resolution(uint64_t desired, uint64_t set, uint64_t actual_ptr)
 {
     uint32_t actual = 0;
     NTSTATUS st;
-    (void)a4; (void)a5; (void)a6;
 
     /* Probe the out-pointer BEFORE mutating ownership/tick rate so an invalid
      * pointer fails the syscall without leaving a dangling request set. */
@@ -297,13 +294,10 @@ static NTSTATUS nt_set_timer_resolution(uint64_t desired, uint64_t set,
 }
 
 /* NtQueryTimerResolution(MaximumTime, MinimumTime, CurrentTime) -- SSDT 0x00F3 */
-static NTSTATUS nt_query_timer_resolution(uint64_t max_ptr, uint64_t min_ptr,
-                                           uint64_t cur_ptr, uint64_t a4,
-                                           uint64_t a5, uint64_t a6)
+static NTSTATUS nt_query_timer_resolution(uint64_t max_ptr, uint64_t min_ptr, uint64_t cur_ptr)
 {
     uint32_t cur = __atomic_load_n(&s_current_resolution, __ATOMIC_SEQ_CST);
     NTSTATUS st;
-    (void)a4; (void)a5; (void)a6;
 
     st = write_u32_out(max_ptr, TIMER_RES_DEFAULT);
     if (st != STATUS_SUCCESS)
@@ -316,10 +310,8 @@ static NTSTATUS nt_query_timer_resolution(uint64_t max_ptr, uint64_t min_ptr,
 
 void timer_resolution_register_ssdt(void)
 {
-    ssdt_register(SSDT_NtSetTimerResolution,
-                  (SSDT_HANDLER)nt_set_timer_resolution);
-    ssdt_register(SSDT_NtQueryTimerResolution,
-                  (SSDT_HANDLER)nt_query_timer_resolution);
+    ssdt_register(SSDT_ENTRY(SSDT_NtSetTimerResolution, nt_set_timer_resolution));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryTimerResolution, nt_query_timer_resolution));
 
     klog(LOG_INFO, "time",
          "Timer resolution syscalls registered (SSDT 0x%03X, 0x%03X)",

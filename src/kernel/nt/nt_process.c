@@ -28,25 +28,6 @@
 #include "kernel/quota/quota_policy.h"     /* ProcessQuotaLimits projection + commit txn */
 #include "kernel/security/privileges.h"    /* SeSinglePrivilegeCheck / SeIncreaseQuotaPrivilege */
 
-/* Write a ReturnLength out-parameter safely (probe + bounce), for the quota
- * class. The older classes in this file store through the caller's pointer
- * directly, which is a ring-3-controlled kernel write; the quota class does not
- * extend that boundary. A NULL pointer is legal and succeeds silently.
- * -> XREF: TODO-12-native-api-ssdt.md section 6 (usercopy hardening). */
-static NTSTATUS quota_write_ret_length(uint32_t *ret_length, uint32_t value)
-{
-    NTSTATUS st;
-
-    if (!ret_length)
-        return STATUS_SUCCESS;
-    st = ProbeForWriteIfUser(ret_length, (uint32_t)sizeof(value), 4);
-    if (st != STATUS_SUCCESS)
-        return st;
-    if (copy_to_user(ret_length, &value, (uint32_t)sizeof(value)) != 0)
-        return STATUS_ACCESS_VIOLATION;
-    return STATUS_SUCCESS;
-}
-
 /* ---- Helper: look up task by HANDLE (currently PID) --------------------- */
 static struct task *task_from_handle(HANDLE h)
 {
@@ -85,14 +66,14 @@ static struct thread *thread_from_handle(HANDLE h, struct task **out_task)
  * a5 = InheritObjectTable (bool), a6 = 0 (reserved).
  * ----------------------------------------------------------------------- */
 static NTSTATUS NtCreateProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                        uint64_t a4, uint64_t a5, uint64_t a6)
+                                        uint64_t a4, uint64_t a5)
 {
     HANDLE *out_handle = (HANDLE *)a1;
     uint32_t inherit = (uint32_t)a5;
     struct syscall_filter *inherited_filter = (struct syscall_filter *)0;
     int pid;
 
-    (void)a2; (void)a3; (void)a4; (void)a6;
+    (void)a2; (void)a3; (void)a4;
 
     if (!out_handle)
         return STATUS_INVALID_PARAMETER;
@@ -210,7 +191,7 @@ static NTSTATUS NtCreateProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
  * a4 = CLIENT_ID* (UniqueProcess = PID).
  * ----------------------------------------------------------------------- */
 static NTSTATUS NtOpenProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                      uint64_t a4, uint64_t a5, uint64_t a6)
+                                      uint64_t a4)
 {
     HANDLE *out_handle = (HANDLE *)a1;
     ACCESS_MASK access = (ACCESS_MASK)a2;
@@ -218,7 +199,7 @@ static NTSTATUS NtOpenProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     struct task *t;
     HANDLE h;
 
-    (void)a3; (void)a5; (void)a6;
+    (void)a3;
 
     if (!out_handle || !cid)
         return STATUS_INVALID_PARAMETER;
@@ -289,13 +270,13 @@ static NTSTATUS NtCreateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
  * a4 = CLIENT_ID* (UniqueProcess + UniqueThread).
  * ----------------------------------------------------------------------- */
 static NTSTATUS NtOpenThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                     uint64_t a4, uint64_t a5, uint64_t a6)
+                                     uint64_t a4)
 {
     HANDLE *out_handle = (HANDLE *)a1;
     CLIENT_ID *cid = (CLIENT_ID *)a4;
     struct task *t;
 
-    (void)a2; (void)a3; (void)a5; (void)a6;
+    (void)a2; (void)a3;
 
     if (!out_handle || !cid)
         return STATUS_INVALID_PARAMETER;
@@ -312,14 +293,11 @@ static NTSTATUS NtOpenThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
  * Upgraded: proper handle lookup.
  * a1 = HANDLE, a2 = NTSTATUS ExitStatus.
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtTerminateProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                           uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtTerminateProcess_handler(uint64_t a1, uint64_t a2)
 {
     HANDLE handle = (HANDLE)(int32_t)a1;
     NTSTATUS exit_code = (NTSTATUS)(int32_t)a2;
     struct task *t;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     t = task_from_handle(handle);
     if (!t)
@@ -368,15 +346,12 @@ static NTSTATUS NtTerminateProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3
 /* ---- NtTerminateThread (0x0039) -----------------------------------------
  * a1 = HANDLE ThreadHandle, a2 = NTSTATUS ExitStatus.
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtTerminateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                          uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtTerminateThread_handler(uint64_t a1, uint64_t a2)
 {
     HANDLE handle = (HANDLE)(int32_t)a1;
     NTSTATUS exit_code = (NTSTATUS)(int32_t)a2;
     struct task *owner;
     struct thread *thr;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     thr = thread_from_handle(handle, &owner);
     if (!thr)
@@ -423,15 +398,12 @@ static NTSTATUS NtTerminateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 /* ---- NtSuspendThread (0x003B) -------------------------------------------
  * a1 = HANDLE ThreadHandle, a2 = uint32_t* PreviousSuspendCount (out).
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtSuspendThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                        uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtSuspendThread_handler(uint64_t a1, uint64_t a2)
 {
     HANDLE handle = (HANDLE)(int32_t)a1;
     uint32_t *prev_count = (uint32_t *)a2;
     struct task *owner;
     struct thread *thr;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     thr = thread_from_handle(handle, &owner);
     if (!thr)
@@ -453,15 +425,12 @@ static NTSTATUS NtSuspendThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 /* ---- NtResumeThread (0x003A) --------------------------------------------
  * a1 = HANDLE ThreadHandle, a2 = uint32_t* PreviousSuspendCount (out).
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtResumeThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                       uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtResumeThread_handler(uint64_t a1, uint64_t a2)
 {
     HANDLE handle = (HANDLE)(int32_t)a1;
     uint32_t *prev_count = (uint32_t *)a2;
     struct task *owner;
     struct thread *thr;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     thr = thread_from_handle(handle, &owner);
     if (!thr)
@@ -484,9 +453,8 @@ static NTSTATUS NtResumeThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
  * a1 = HANDLE, a2 = info class, a3 = buffer, a4 = length,
  * a5 = uint32_t* ReturnLength.
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtQueryInformationThread_handler(uint64_t a1, uint64_t a2,
-                                                  uint64_t a3, uint64_t a4,
-                                                  uint64_t a5, uint64_t a6)
+static NTSTATUS NtQueryInformationThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                                 uint64_t a4, uint64_t a5)
 {
     HANDLE handle = (HANDLE)(int32_t)a1;
     uint32_t info_class = (uint32_t)a2;
@@ -495,8 +463,6 @@ static NTSTATUS NtQueryInformationThread_handler(uint64_t a1, uint64_t a2,
     uint32_t *ret_length = (uint32_t *)a5;
     struct task *owner;
     struct thread *thr;
-
-    (void)a6;
 
     thr = thread_from_handle(handle, &owner);
     if (!thr || !buffer)
@@ -516,9 +482,7 @@ static NTSTATUS NtQueryInformationThread_handler(uint64_t a1, uint64_t a2,
         info->_pad1 = 0;
         info->BasePriority = thr->base_priority;
         info->Priority = thr->priority;
-        if (ret_length)
-            *ret_length = (uint32_t)sizeof(THREAD_BASIC_INFORMATION);
-        return STATUS_SUCCESS;
+        return nt_put_u32(ret_length, (uint32_t)sizeof(THREAD_BASIC_INFORMATION));
     }
     case ThreadPriority:
     case ThreadBasePriority: {
@@ -527,8 +491,7 @@ static NTSTATUS NtQueryInformationThread_handler(uint64_t a1, uint64_t a2,
             return STATUS_BUFFER_TOO_SMALL;
         *prio = (info_class == ThreadPriority)
                 ? thr->priority : thr->base_priority;
-        if (ret_length) *ret_length = sizeof(uint32_t);
-        return STATUS_SUCCESS;
+        return nt_put_u32(ret_length, sizeof(uint32_t));
     }
     default:
         return STATUS_INVALID_INFO_CLASS;
@@ -538,9 +501,8 @@ static NTSTATUS NtQueryInformationThread_handler(uint64_t a1, uint64_t a2,
 /* ---- NtSetInformationThread (0x003F) ------------------------------------
  * a1 = HANDLE, a2 = info class, a3 = buffer, a4 = length.
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtSetInformationThread_handler(uint64_t a1, uint64_t a2,
-                                                uint64_t a3, uint64_t a4,
-                                                uint64_t a5, uint64_t a6)
+static NTSTATUS NtSetInformationThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                               uint64_t a4)
 {
     HANDLE handle = (HANDLE)(int32_t)a1;
     uint32_t info_class = (uint32_t)a2;
@@ -548,8 +510,6 @@ static NTSTATUS NtSetInformationThread_handler(uint64_t a1, uint64_t a2,
     uint32_t length = (uint32_t)a4;
     struct task *owner;
     struct thread *thr;
-
-    (void)a5; (void)a6;
 
     thr = thread_from_handle(handle, &owner);
     if (!thr || !buffer)
@@ -585,9 +545,8 @@ static NTSTATUS NtSetInformationThread_handler(uint64_t a1, uint64_t a2,
  * a1 = HANDLE, a2 = info class, a3 = buffer, a4 = length,
  * a5 = uint32_t* ReturnLength.
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtQueryInformationProcess_handler(uint64_t a1, uint64_t a2,
-                                                   uint64_t a3, uint64_t a4,
-                                                   uint64_t a5, uint64_t a6)
+static NTSTATUS NtQueryInformationProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                                  uint64_t a4, uint64_t a5)
 {
     HANDLE handle = (HANDLE)(int32_t)a1;
     uint32_t info_class = (uint32_t)a2;
@@ -595,8 +554,6 @@ static NTSTATUS NtQueryInformationProcess_handler(uint64_t a1, uint64_t a2,
     uint32_t length = (uint32_t)a4;
     uint32_t *ret_length = (uint32_t *)a5;
     struct task *t;
-
-    (void)a6;
 
     t = task_from_handle(handle);
     if (!t || !buffer)
@@ -632,9 +589,7 @@ static NTSTATUS NtQueryInformationProcess_handler(uint64_t a1, uint64_t a2,
         info->UniqueProcessId = t->pid;
         info->InheritedFromUniqueProcessId = t->parent_pid;
         info->_pad1 = 0;
-        if (ret_length)
-            *ret_length = (uint32_t)sizeof(PROCESS_BASIC_INFORMATION);
-        return STATUS_SUCCESS;
+        return nt_put_u32(ret_length, (uint32_t)sizeof(PROCESS_BASIC_INFORMATION));
     }
     case ProcessTimes: {
         /* KERNEL_USER_TIMES: creation, exit, kernel, user times */
@@ -650,63 +605,57 @@ static NTSTATUS NtQueryInformationProcess_handler(uint64_t a1, uint64_t a2,
         times->ExitTime = 0;
         times->KernelTime = 0;
         times->UserTime = 0;
-        if (ret_length) *ret_length = 32;
-        return STATUS_SUCCESS;
+        return nt_put_u32(ret_length, 32);
     }
     case ProcessDebugPort: {
         uint64_t *port = (uint64_t *)buffer;
         if (length < sizeof(uint64_t))
             return STATUS_BUFFER_TOO_SMALL;
         *port = 0;  /* not being debugged */
-        if (ret_length) *ret_length = sizeof(uint64_t);
-        return STATUS_SUCCESS;
+        return nt_put_u32(ret_length, sizeof(uint64_t));
     }
     case ProcessPriorityClass: {
         uint32_t *pclass = (uint32_t *)buffer;
         if (length < sizeof(uint32_t))
             return STATUS_BUFFER_TOO_SMALL;
         *pclass = t->threads[0].base_priority;
-        if (ret_length) *ret_length = sizeof(uint32_t);
-        return STATUS_SUCCESS;
+        return nt_put_u32(ret_length, sizeof(uint32_t));
     }
     case ProcessHandleCount: {
         uint32_t *hcount = (uint32_t *)buffer;
         if (length < sizeof(uint32_t))
             return STATUS_BUFFER_TOO_SMALL;
         *hcount = t->handle_table.count;
-        if (ret_length) *ret_length = sizeof(uint32_t);
-        return STATUS_SUCCESS;
+        return nt_put_u32(ret_length, sizeof(uint32_t));
     }
     case ProcessSessionInformation: {
         uint32_t *session = (uint32_t *)buffer;
         if (length < sizeof(uint32_t))
             return STATUS_BUFFER_TOO_SMALL;
         *session = 0;  /* session 0 (console) */
-        if (ret_length) *ret_length = sizeof(uint32_t);
-        return STATUS_SUCCESS;
+        return nt_put_u32(ret_length, sizeof(uint32_t));
     }
     case ProcessWow64Information: {
         uint64_t *wow64_peb = (uint64_t *)buffer;
         if (length < sizeof(uint64_t))
             return STATUS_BUFFER_TOO_SMALL;
         *wow64_peb = 0;  /* native 64-bit, no WoW64 */
-        if (ret_length) *ret_length = sizeof(uint64_t);
-        return STATUS_SUCCESS;
+        return nt_put_u32(ret_length, sizeof(uint64_t));
     }
     case ProcessImageFileName: {
         /* Return process name as a simple string */
         char *out = (char *)buffer;
         uint32_t i;
+        if (length == 0)
+            return STATUS_BUFFER_TOO_SMALL;
         if (!t->name) {
-            if (length >= 1) out[0] = '\0';
-            if (ret_length) *ret_length = 1;
-            return STATUS_SUCCESS;
+            out[0] = '\0';
+            return nt_put_u32(ret_length, 1);
         }
         for (i = 0; i < length - 1 && t->name[i]; i++)
             out[i] = t->name[i];
         out[i] = '\0';
-        if (ret_length) *ret_length = i + 1;
-        return STATUS_SUCCESS;
+        return nt_put_u32(ret_length, i + 1);
     }
     case ProcessQuotaLimits: {
         /* Windows exposes process quotas here, as PROCESSINFOCLASS 1 -- there
@@ -736,7 +685,7 @@ static NTSTATUS NtQueryInformationProcess_handler(uint64_t a1, uint64_t a2,
              * a caller-chosen address. A probe failure does not mask the
              * BUFFER_TOO_SMALL verdict -- the caller still learns the buffer
              * was short, just without the hint. */
-            (void)quota_write_ret_length(ret_length, QUOTA_LIMITS_SIZE);
+            (void)nt_put_u32(ret_length, QUOTA_LIMITS_SIZE);
             return STATUS_BUFFER_TOO_SMALL;
         }
         st = quota_policy_query(t, &limits);
@@ -747,7 +696,7 @@ static NTSTATUS NtQueryInformationProcess_handler(uint64_t a1, uint64_t a2,
             return st;
         if (copy_to_user(buffer, &limits, out_len) != 0)
             return STATUS_ACCESS_VIOLATION;
-        return quota_write_ret_length(ret_length, out_len);
+        return nt_put_u32(ret_length, out_len);
     }
     case ProcessMitigationPolicy:
         /* Ring-3 query DEFERRED (the set path above defers for the mirror
@@ -768,17 +717,14 @@ static NTSTATUS NtQueryInformationProcess_handler(uint64_t a1, uint64_t a2,
 /* ---- NtSetInformationProcess (0x0035) -----------------------------------
  * a1 = HANDLE, a2 = info class, a3 = buffer, a4 = length.
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtSetInformationProcess_handler(uint64_t a1, uint64_t a2,
-                                                 uint64_t a3, uint64_t a4,
-                                                 uint64_t a5, uint64_t a6)
+static NTSTATUS NtSetInformationProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                                uint64_t a4)
 {
     HANDLE handle = (HANDLE)(int32_t)a1;
     uint32_t info_class = (uint32_t)a2;
     void *buffer = (void *)a3;
     uint32_t length = (uint32_t)a4;
     struct task *t;
-
-    (void)a5; (void)a6;
 
     t = task_from_handle(handle);
     if (!t || !buffer)
@@ -886,29 +832,24 @@ static NTSTATUS NtSetInformationProcess_handler(uint64_t a1, uint64_t a2,
 }
 
 /* ---- NtAlertThread (0x0040) --------------------------------------------- */
-static NTSTATUS NtAlertThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                      uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtAlertThread_handler(uint64_t a1)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    (void)a1;
     /* Alert system requires APC infrastructure */
     return STATUS_SUCCESS;
 }
 
 /* ---- NtAlertResumeThread (0x0041) --------------------------------------- */
-static NTSTATUS NtAlertResumeThread_handler(uint64_t a1, uint64_t a2,
-                                            uint64_t a3, uint64_t a4,
-                                            uint64_t a5, uint64_t a6)
+static NTSTATUS NtAlertResumeThread_handler(uint64_t a1, uint64_t a2)
 {
     /* Alert + resume: alert the thread, then resume */
-    NtAlertThread_handler(a1, 0, 0, 0, 0, 0);
-    return NtResumeThread_handler(a1, a2, a3, a4, a5, a6);
+    NtAlertThread_handler(a1);
+    return NtResumeThread_handler(a1, a2);
 }
 
 /* ---- NtTestAlert (0x0046) ----------------------------------------------- */
-static NTSTATUS NtTestAlert_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtTestAlert_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     /* Check pending APC -- requires APC infrastructure */
     return STATUS_SUCCESS;
 }
@@ -917,14 +858,13 @@ static NTSTATUS NtTestAlert_handler(uint64_t a1, uint64_t a2, uint64_t a3,
  * a1 = Alertable (bool), a2 = int64_t* DelayInterval (100-ns units,
  * negative = relative, positive = absolute).
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtDelayExecution_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                         uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtDelayExecution_handler(uint64_t a1, uint64_t a2)
 {
     int64_t *interval = (int64_t *)a2;
     uint64_t delay_ms;
     uint64_t start;
 
-    (void)a1; (void)a3; (void)a4; (void)a5; (void)a6;
+    (void)a1;
 
     if (!interval)
         return STATUS_INVALID_PARAMETER;
@@ -949,42 +889,32 @@ static NTSTATUS NtDelayExecution_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 /* ---- Stubs for blocked dependencies ------------------------------------- */
 
 /* NtGetContextThread (0x003C) -- needs CONTEXT from TODO-10 */
-static NTSTATUS NtGetContextThread_stub(uint64_t a1, uint64_t a2, uint64_t a3,
-                                        uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtGetContextThread_stub(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     return STATUS_NOT_IMPLEMENTED;
 }
 
 /* NtSetContextThread (0x003D) -- needs CONTEXT from TODO-10 */
-static NTSTATUS NtSetContextThread_stub(uint64_t a1, uint64_t a2, uint64_t a3,
-                                        uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtSetContextThread_stub(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     return STATUS_NOT_IMPLEMENTED;
 }
 
 /* NtQueueApcThread (0x0043) -- needs APC infrastructure */
-static NTSTATUS NtQueueApcThread_stub(uint64_t a1, uint64_t a2, uint64_t a3,
-                                      uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtQueueApcThread_stub(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     return STATUS_NOT_IMPLEMENTED;
 }
 
 /* NtImpersonateThread (0x0042) -- needs SRM from TODO-11 */
-static NTSTATUS NtImpersonateThread_stub(uint64_t a1, uint64_t a2, uint64_t a3,
-                                         uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtImpersonateThread_stub(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     return STATUS_NOT_IMPLEMENTED;
 }
 
 /* NtCreateUserProcess (0x0045) -- needs full PE loader from TODO-09 */
-static NTSTATUS NtCreateUserProcess_stub(uint64_t a1, uint64_t a2, uint64_t a3,
-                                         uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtCreateUserProcess_stub(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     return STATUS_NOT_IMPLEMENTED;
 }
 
@@ -995,9 +925,7 @@ static NTSTATUS NtCreateUserProcess_stub(uint64_t a1, uint64_t a2, uint64_t a3,
  * ntdll keeps in sync in user mode (kernel does not write the user PEB here --
  * that avoids maintaining a second kernel-authoritative copy, per the design
  * review). Leaves cwd unchanged on any failure. */
-static NTSTATUS NtSetCurrentDirectory_handler(uint64_t a1, uint64_t a2,
-                                              uint64_t a3, uint64_t a4,
-                                              uint64_t a5, uint64_t a6)
+static NTSTATUS NtSetCurrentDirectory_handler(uint64_t a1)
 {
     const UNICODE_STRING *path = (const UNICODE_STRING *)a1;
     uint32_t prev_mode = ssdt_previous_mode();
@@ -1008,8 +936,6 @@ static NTSTATUS NtSetCurrentDirectory_handler(uint64_t a1, uint64_t a2,
     struct task *t = task_current();
     struct vfs_node *node;
     NTSTATUS st;
-
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!path)
         return STATUS_INVALID_PARAMETER;
@@ -1082,9 +1008,7 @@ static NTSTATUS NtSetCurrentDirectory_handler(uint64_t a1, uint64_t a2,
 /* ---- NtQueryCurrentDirectory (0x03DA) -----------------------------------
  * a1 = WCHAR *Buffer (out), a2 = ULONG BufferLength (bytes). Writes the cwd as
  * a NUL-terminated UTF-16 string. STATUS_BUFFER_TOO_SMALL if it does not fit. */
-static NTSTATUS NtQueryCurrentDirectory_handler(uint64_t a1, uint64_t a2,
-                                                uint64_t a3, uint64_t a4,
-                                                uint64_t a5, uint64_t a6)
+static NTSTATUS NtQueryCurrentDirectory_handler(uint64_t a1, uint64_t a2)
 {
     uint16_t *ubuf = (uint16_t *)a1;
     uint32_t buf_bytes = (uint32_t)a2;
@@ -1092,8 +1016,6 @@ static NTSTATUS NtQueryCurrentDirectory_handler(uint64_t a1, uint64_t a2,
     char cwd[TASK_CWD_MAX];
     uint16_t wbuf[TASK_CWD_MAX];
     uint32_t clen = 0, need_bytes;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!ubuf || buf_bytes < sizeof(uint16_t))
         return STATUS_INVALID_PARAMETER;
@@ -1127,45 +1049,45 @@ static NTSTATUS NtQueryCurrentDirectory_handler(uint64_t a1, uint64_t a2,
 void nt_process_register_ssdt(void)
 {
     /* Process creation and lookup */
-    ssdt_register(SSDT_NtCreateProcess,     (SSDT_HANDLER)NtCreateProcess_handler);
-    ssdt_register(SSDT_NtCreateProcessEx,   (SSDT_HANDLER)NtCreateProcess_handler);
-    ssdt_register(SSDT_NtOpenProcess,       (SSDT_HANDLER)NtOpenProcess_handler);
-    ssdt_register(SSDT_NtTerminateProcess,  (SSDT_HANDLER)NtTerminateProcess_handler);
+    ssdt_register(SSDT_ENTRY(SSDT_NtCreateProcess, NtCreateProcess_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtCreateProcessEx, NtCreateProcess_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtOpenProcess, NtOpenProcess_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtTerminateProcess, NtTerminateProcess_handler));
 
     /* Thread creation, lookup, and control */
-    ssdt_register(SSDT_NtCreateThread,      (SSDT_HANDLER)NtCreateThread_handler);
-    ssdt_register(SSDT_NtCreateThreadEx,    (SSDT_HANDLER)NtCreateThread_handler);
-    ssdt_register(SSDT_NtOpenThread,        (SSDT_HANDLER)NtOpenThread_handler);
-    ssdt_register(SSDT_NtTerminateThread,   (SSDT_HANDLER)NtTerminateThread_handler);
-    ssdt_register(SSDT_NtResumeThread,      (SSDT_HANDLER)NtResumeThread_handler);
-    ssdt_register(SSDT_NtSuspendThread,     (SSDT_HANDLER)NtSuspendThread_handler);
+    ssdt_register(SSDT_ENTRY(SSDT_NtCreateThread, NtCreateThread_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtCreateThreadEx, NtCreateThread_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtOpenThread, NtOpenThread_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtTerminateThread, NtTerminateThread_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtResumeThread, NtResumeThread_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSuspendThread, NtSuspendThread_handler));
 
     /* Thread context (stubs -- need CONTEXT from TODO-10) */
-    ssdt_register(SSDT_NtGetContextThread,  (SSDT_HANDLER)NtGetContextThread_stub);
-    ssdt_register(SSDT_NtSetContextThread,  (SSDT_HANDLER)NtSetContextThread_stub);
+    ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_NtGetContextThread, NtGetContextThread_stub));
+    ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_NtSetContextThread, NtSetContextThread_stub));
 
     /* Information queries */
-    ssdt_register(SSDT_NtQueryInformationThread,  (SSDT_HANDLER)NtQueryInformationThread_handler);
-    ssdt_register(SSDT_NtSetInformationThread,    (SSDT_HANDLER)NtSetInformationThread_handler);
-    ssdt_register(SSDT_NtQueryInformationProcess, (SSDT_HANDLER)NtQueryInformationProcess_handler);
-    ssdt_register(SSDT_NtSetInformationProcess,   (SSDT_HANDLER)NtSetInformationProcess_handler);
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryInformationThread, NtQueryInformationThread_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSetInformationThread, NtSetInformationThread_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryInformationProcess, NtQueryInformationProcess_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSetInformationProcess, NtSetInformationProcess_handler));
 
     /* Alert, APC, impersonation */
-    ssdt_register(SSDT_NtAlertThread,       (SSDT_HANDLER)NtAlertThread_handler);
-    ssdt_register(SSDT_NtAlertResumeThread, (SSDT_HANDLER)NtAlertResumeThread_handler);
-    ssdt_register(SSDT_NtTestAlert,         (SSDT_HANDLER)NtTestAlert_handler);
-    ssdt_register(SSDT_NtQueueApcThread,    (SSDT_HANDLER)NtQueueApcThread_stub);
-    ssdt_register(SSDT_NtImpersonateThread, (SSDT_HANDLER)NtImpersonateThread_stub);
+    ssdt_register(SSDT_ENTRY(SSDT_NtAlertThread, NtAlertThread_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtAlertResumeThread, NtAlertResumeThread_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtTestAlert, NtTestAlert_handler));
+    ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_NtQueueApcThread, NtQueueApcThread_stub));
+    ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_NtImpersonateThread, NtImpersonateThread_stub));
 
     /* Combined process + thread creation */
-    ssdt_register(SSDT_NtCreateUserProcess, (SSDT_HANDLER)NtCreateUserProcess_stub);
+    ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_NtCreateUserProcess, NtCreateUserProcess_stub));
 
     /* Working directory (TODO-21 process model extensions) */
-    ssdt_register(SSDT_NtSetCurrentDirectory,   (SSDT_HANDLER)NtSetCurrentDirectory_handler);
-    ssdt_register(SSDT_NtQueryCurrentDirectory, (SSDT_HANDLER)NtQueryCurrentDirectory_handler);
+    ssdt_register(SSDT_ENTRY(SSDT_NtSetCurrentDirectory, NtSetCurrentDirectory_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryCurrentDirectory, NtQueryCurrentDirectory_handler));
 
     /* Execution control */
-    ssdt_register(SSDT_NtDelayExecution,    (SSDT_HANDLER)NtDelayExecution_handler);
+    ssdt_register(SSDT_ENTRY(SSDT_NtDelayExecution, NtDelayExecution_handler));
 
     klog(LOG_INFO, "nt", "NT process/thread: 23 handlers registered (SSDT 0x0030-0x0047)");
 }

@@ -70,23 +70,6 @@ static NTSTATUS nt_vm_status(int rc)
     }
 }
 
-/* A caller's parameter block: fault-safe for ring 3, direct for the kernel. */
-static NTSTATUS nt_vm_get(void *dst, const void *src, uint64_t n)
-{
-    if (ssdt_previous_mode() == SSDT_USER_MODE)
-        return try_copy_from_user(dst, src, n);
-    memcpy(dst, src, n);
-    return STATUS_SUCCESS;
-}
-
-static NTSTATUS nt_vm_put(void *dst, const void *src, uint64_t n)
-{
-    if (ssdt_previous_mode() == SSDT_USER_MODE)
-        return try_copy_to_user(dst, src, n);
-    memcpy(dst, src, n);
-    return STATUS_SUCCESS;
-}
-
 /* The calling process's root. Another process's memory is not reachable yet;
  * -1 is Windows' NtCurrentProcess(). */
 #ifdef KERNEL_TESTS
@@ -133,9 +116,9 @@ static NTSTATUS nt_vm_get_range(uint64_t base_ptr, uint64_t size_ptr, uint64_t *
     if (NT_SUCCESS(st))
         st = nt_vm_probe(size_ptr, sizeof(*size));
     if (NT_SUCCESS(st))
-        st = nt_vm_get(base, (const void *)base_ptr, sizeof(*base));
+        st = nt_get(base, (const void *)base_ptr, sizeof(*base));
     if (NT_SUCCESS(st))
-        st = nt_vm_get(size, (const void *)size_ptr, sizeof(*size));
+        st = nt_get(size, (const void *)size_ptr, sizeof(*size));
     return st;
 }
 
@@ -145,8 +128,8 @@ static void nt_vm_put_range(uint64_t base_ptr, uint64_t size_ptr, uint64_t base,
 {
     uint64_t size = pages * VMM_PAGE_SIZE;
 
-    (void)nt_vm_put((void *)base_ptr, &base, sizeof(base));
-    (void)nt_vm_put((void *)size_ptr, &size, sizeof(size));
+    (void)nt_put((void *)base_ptr, &base, sizeof(base));
+    (void)nt_put((void *)size_ptr, &size, sizeof(size));
 }
 
 /* The whole pages [base, base + size) touches, its start rounded down to
@@ -166,9 +149,8 @@ static NTSTATUS nt_vm_pages(uint64_t base, uint64_t size, uint64_t align,
  * a3 = uint64_t ZeroBits (ignored, like MEM_TOP_DOWN: only a wish for where),
  * a4 = uint64_t* RegionSize (in/out), a5 = AllocationType, a6 = Protect.
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtAllocateVirtualMemory_handler(uint64_t a1, uint64_t a2,
-                                                 uint64_t a3, uint64_t a4,
-                                                 uint64_t a5, uint64_t a6)
+static NTSTATUS NtAllocateVirtualMemory_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                                uint64_t a4, uint64_t a5, uint64_t a6)
 {
     uint32_t type = (uint32_t)a5;
     uint64_t base, size, start, pages, prot;
@@ -213,17 +195,14 @@ static NTSTATUS NtAllocateVirtualMemory_handler(uint64_t a1, uint64_t a2,
  * a3 = uint64_t* RegionSize (in/out), a4 = FreeType: MEM_RELEASE or
  * MEM_DECOMMIT. A RegionSize of 0 is the whole allocation at Base.
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtFreeVirtualMemory_handler(uint64_t a1, uint64_t a2,
-                                             uint64_t a3, uint64_t a4,
-                                             uint64_t a5, uint64_t a6)
+static NTSTATUS NtFreeVirtualMemory_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                            uint64_t a4)
 {
     uint32_t type = (uint32_t)a4;
     uint64_t base, size, start, pages = 0;
     uintptr_t root;
     NTSTATUS st;
     int rc;
-
-    (void)a5; (void)a6;
 
     st = nt_vm_get_range(a2, a3, &base, &size);
     if (!NT_SUCCESS(st))
@@ -253,17 +232,15 @@ static NTSTATUS NtFreeVirtualMemory_handler(uint64_t a1, uint64_t a2,
  * a3 = uint64_t* RegionSize (in/out), a4 = NewProtect,
  * a5 = uint32_t* OldProtect (out).
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtProtectVirtualMemory_handler(uint64_t a1, uint64_t a2,
-                                                uint64_t a3, uint64_t a4,
-                                                uint64_t a5, uint64_t a6)
+static NTSTATUS NtProtectVirtualMemory_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                               uint64_t a4, uint64_t a5)
 {
     uint64_t base, size, start, pages, prot, old = 0;
-    uint32_t old_page;
+    uint32_t old_page = 0;
+    struct user_vm_info info;
     uintptr_t root;
     NTSTATUS st;
     int rc;
-
-    (void)a6;
 
     if (!a5)
         return STATUS_ACCESS_VIOLATION;
@@ -280,11 +257,22 @@ static NTSTATUS NtProtectVirtualMemory_handler(uint64_t a1, uint64_t a2,
     st = nt_vm_pages(base, size, VMM_PAGE_SIZE, &start, &pages);
     if (!NT_SUCCESS(st))
         return st;
+    /* The change may cover the page OldProtect is in, so it is written while
+     * the caller can still be told that it cannot be. */
+    if (user_vm_query(root, (uintptr_t)start, &info) == USER_VM_OK && info.committed) {
+        old_page = vmm_to_page_protect(info.prot);
+        st = nt_put((void *)a5, &old_page, sizeof(old_page));
+        if (!NT_SUCCESS(st))
+            return st;
+    }
     rc = user_vm_protect(root, start, pages, prot, &old);
     if (rc != USER_VM_OK)
         return nt_vm_status(rc);
-    old_page = vmm_to_page_protect(old);
-    (void)nt_vm_put((void *)a5, &old_page, sizeof(old_page));
+    /* Another thread may have changed it since. */
+    if (vmm_to_page_protect(old) != old_page) {
+        old_page = vmm_to_page_protect(old);
+        (void)nt_put((void *)a5, &old_page, sizeof(old_page));
+    }
     nt_vm_put_range(a2, a3, start, pages);
     return STATUS_SUCCESS;
 }
@@ -294,9 +282,8 @@ static NTSTATUS NtProtectVirtualMemory_handler(uint64_t a1, uint64_t a2,
  * a3 = MemoryInformationClass, a4 = void* Buffer,
  * a5 = uint64_t Length, a6 = uint64_t* ReturnLength.
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtQueryVirtualMemory_handler(uint64_t a1, uint64_t a2,
-                                              uint64_t a3, uint64_t a4,
-                                              uint64_t a5, uint64_t a6)
+static NTSTATUS NtQueryVirtualMemory_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                             uint64_t a4, uint64_t a5, uint64_t a6)
 {
     MEMORY_BASIC_INFORMATION mbi;
     struct user_vm_info info;
@@ -341,9 +328,9 @@ static NTSTATUS NtQueryVirtualMemory_handler(uint64_t a1, uint64_t a2,
         mbi.AllocationProtect = mbi.Protect;
         mbi.Type = MEM_PRIVATE;
     }
-    st = nt_vm_put((void *)a4, &mbi, sizeof(mbi));
+    st = nt_put((void *)a4, &mbi, sizeof(mbi));
     if (NT_SUCCESS(st) && a6)
-        st = nt_vm_put((void *)a6, &n, sizeof(n));
+        st = nt_put((void *)a6, &n, sizeof(n));
     return st;
 }
 
@@ -361,9 +348,9 @@ static NTSTATUS nt_vm_copy(uint64_t mem, uint64_t buf, uint64_t size, int write,
         /* Stop at a page boundary, so a hole is reported where it starts. */
         if (n > VMM_PAGE_SIZE - ((uintptr_t)user & (VMM_PAGE_SIZE - 1)))
             n = VMM_PAGE_SIZE - ((uintptr_t)user & (VMM_PAGE_SIZE - 1));
-        st = write ? nt_vm_get(bounce, local, n) : try_copy_from_user(bounce, user, n);
+        st = write ? nt_get(bounce, local, n) : try_copy_from_user(bounce, user, n);
         if (NT_SUCCESS(st))
-            st = write ? try_copy_to_user(user, bounce, n) : nt_vm_put(local, bounce, n);
+            st = write ? try_copy_to_user(user, bounce, n) : nt_put(local, bounce, n);
         if (!NT_SUCCESS(st))
             return *done ? STATUS_PARTIAL_COPY : st;
         *done += n;
@@ -385,7 +372,7 @@ static NTSTATUS nt_vm_copy_call(uint64_t a1, uint64_t mem, uint64_t buf, uint64_
         return st;
     st = nt_vm_copy(mem, buf, size, write, &done);
     if (done_ptr) {
-        put = nt_vm_put((void *)done_ptr, &done, sizeof(done));
+        put = nt_put((void *)done_ptr, &done, sizeof(done));
         if (!NT_SUCCESS(put))
             return put;
     }
@@ -397,58 +384,49 @@ static NTSTATUS nt_vm_copy_call(uint64_t a1, uint64_t mem, uint64_t buf, uint64_
  * a3 = void* Buffer, a4 = uint64_t BufferSize,
  * a5 = uint64_t* NumberOfBytesRead.
  * ----------------------------------------------------------------------- */
-static NTSTATUS NtReadVirtualMemory_handler(uint64_t a1, uint64_t a2,
-                                             uint64_t a3, uint64_t a4,
-                                             uint64_t a5, uint64_t a6)
+static NTSTATUS NtReadVirtualMemory_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                            uint64_t a4, uint64_t a5)
 {
-    (void)a6;
     return nt_vm_copy_call(a1, a2, a3, a4, a5, 0);
 }
 
 /* ---- NtWriteVirtualMemory (0x0058) -------------------------------------- */
-static NTSTATUS NtWriteVirtualMemory_handler(uint64_t a1, uint64_t a2,
-                                              uint64_t a3, uint64_t a4,
-                                              uint64_t a5, uint64_t a6)
+static NTSTATUS NtWriteVirtualMemory_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                             uint64_t a4, uint64_t a5)
 {
-    (void)a6;
     return nt_vm_copy_call(a1, a2, a3, a4, a5, 1);
 }
 
 /* ---- NtLockVirtualMemory (0x0054) --------------------------------------- */
-static NTSTATUS NtLockVirtualMemory_handler(uint64_t a1, uint64_t a2,
-                                             uint64_t a3, uint64_t a4,
-                                             uint64_t a5, uint64_t a6)
+static NTSTATUS NtLockVirtualMemory_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                            uint64_t a4)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    (void)a1; (void)a2; (void)a3; (void)a4;
     /* All pages are already pinned (no swap yet) */
     return STATUS_SUCCESS;
 }
 
 /* ---- NtUnlockVirtualMemory (0x0055) ------------------------------------- */
-static NTSTATUS NtUnlockVirtualMemory_handler(uint64_t a1, uint64_t a2,
-                                               uint64_t a3, uint64_t a4,
-                                               uint64_t a5, uint64_t a6)
+static NTSTATUS NtUnlockVirtualMemory_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                              uint64_t a4)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    (void)a1; (void)a2; (void)a3; (void)a4;
     return STATUS_SUCCESS;
 }
 
 /* ---- NtFlushVirtualMemory (0x0056) -------------------------------------- */
-static NTSTATUS NtFlushVirtualMemory_handler(uint64_t a1, uint64_t a2,
-                                              uint64_t a3, uint64_t a4,
-                                              uint64_t a5, uint64_t a6)
+static NTSTATUS NtFlushVirtualMemory_handler(uint64_t a1, uint64_t a2, uint64_t a3,
+                                             uint64_t a4)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    (void)a1; (void)a2; (void)a3; (void)a4;
     /* No dirty page tracking or backing store yet */
     return STATUS_SUCCESS;
 }
 
 /* ---- AWE stubs (0x0059-0x005B) -- owned by advanced-virtual-memory
  * Address Windowing Extensions (needs per-process physical page windows) - */
-static NTSTATUS NtAWE_stub(uint64_t a1, uint64_t a2, uint64_t a3,
-                            uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtAWE_stub(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     return STATUS_NOT_IMPLEMENTED;
 }
 
@@ -457,20 +435,20 @@ static NTSTATUS NtAWE_stub(uint64_t a1, uint64_t a2, uint64_t a3,
 void nt_memory_register_ssdt(void)
 {
     /* Core virtual memory (0x0050-0x0058) */
-    ssdt_register(SSDT_NtAllocateVirtualMemory,  (SSDT_HANDLER)NtAllocateVirtualMemory_handler);
-    ssdt_register(SSDT_NtFreeVirtualMemory,      (SSDT_HANDLER)NtFreeVirtualMemory_handler);
-    ssdt_register(SSDT_NtProtectVirtualMemory,   (SSDT_HANDLER)NtProtectVirtualMemory_handler);
-    ssdt_register(SSDT_NtQueryVirtualMemory,     (SSDT_HANDLER)NtQueryVirtualMemory_handler);
-    ssdt_register(SSDT_NtLockVirtualMemory,      (SSDT_HANDLER)NtLockVirtualMemory_handler);
-    ssdt_register(SSDT_NtUnlockVirtualMemory,    (SSDT_HANDLER)NtUnlockVirtualMemory_handler);
-    ssdt_register(SSDT_NtFlushVirtualMemory,     (SSDT_HANDLER)NtFlushVirtualMemory_handler);
-    ssdt_register(SSDT_NtReadVirtualMemory,      (SSDT_HANDLER)NtReadVirtualMemory_handler);
-    ssdt_register(SSDT_NtWriteVirtualMemory,     (SSDT_HANDLER)NtWriteVirtualMemory_handler);
+    ssdt_register(SSDT_ENTRY(SSDT_NtAllocateVirtualMemory, NtAllocateVirtualMemory_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtFreeVirtualMemory, NtFreeVirtualMemory_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtProtectVirtualMemory, NtProtectVirtualMemory_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryVirtualMemory, NtQueryVirtualMemory_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtLockVirtualMemory, NtLockVirtualMemory_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtUnlockVirtualMemory, NtUnlockVirtualMemory_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtFlushVirtualMemory, NtFlushVirtualMemory_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtReadVirtualMemory, NtReadVirtualMemory_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtWriteVirtualMemory, NtWriteVirtualMemory_handler));
 
     /* AWE stubs (0x0059-0x005B) */
-    ssdt_register(SSDT_NtAllocateUserPhysicalPages, (SSDT_HANDLER)NtAWE_stub);
-    ssdt_register(SSDT_NtFreeUserPhysicalPages,     (SSDT_HANDLER)NtAWE_stub);
-    ssdt_register(SSDT_NtMapUserPhysicalPages,      (SSDT_HANDLER)NtAWE_stub);
+    ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_NtAllocateUserPhysicalPages, NtAWE_stub));
+    ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_NtFreeUserPhysicalPages, NtAWE_stub));
+    ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_NtMapUserPhysicalPages, NtAWE_stub));
 
     klog(LOG_INFO, "nt", "NT memory: 12 handlers registered (SSDT 0x0050-0x005B)");
 }

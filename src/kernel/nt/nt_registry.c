@@ -50,6 +50,26 @@ static void nt_reg_memset(void *dst, uint8_t val, uint32_t n)
         d[i] = val;
 }
 
+/* The largest reply a query builds: a full value record, its name and data. */
+#define REG_REPLY_MAX \
+    (sizeof(KEY_VALUE_FULL_INFORMATION) + REG_MAX_VALUE_NAME + 1 + REG_MAX_VALUE_SIZE)
+_Static_assert(REG_MAX_KEY_NAME <= REG_MAX_VALUE_NAME && REG_MAX_KEY_NAME <= 255,
+               "a key record must fit REG_REPLY_MAX");
+
+/* Hand a query's reply to its caller: the length it needs, then, when the
+ * caller's buffer holds it, the record built in `out`. */
+static NTSTATUS reg_reply(void *buffer, uint32_t buf_len, uint32_t *result_len,
+                          const void *out, uint32_t needed)
+{
+    NTSTATUS st = nt_put_u32(result_len, needed);
+
+    if (!NT_SUCCESS(st))
+        return st;
+    if (buf_len < needed)
+        return STATUS_BUFFER_TOO_SMALL;
+    return buffer ? nt_put(buffer, out, needed) : STATUS_SUCCESS;
+}
+
 /* Case-insensitive prefix match.  Returns 1 if 's' starts with 'prefix'. */
 static int nt_reg_prefix(const char *s, const char *prefix)
 {
@@ -164,11 +184,8 @@ static NTSTATUS reg_win32_to_nt(long err)
 /* a5 = UNICODE_STRING* Class (ignored)                                    */
 /* a6 = uint32_t CreateOptions                                             */
 /*                                                                          */
-/* Note: The real NT NtCreateKey has 7 parameters (Disposition is the 7th). */
-/* SSDT_HANDLER only carries 6 uint64_t arguments. Disposition is not       */
-/* supported through the SSDT dispatch path; callers that need it should    */
-/* query key existence before/after create. The Disposition output is       */
-/* available via the Zw wrapper (kernel-mode, direct call).                 */
+/* Note: The real NT NtCreateKey has 7 parameters (Disposition is the 7th,  */
+/* an output). This one does not report it yet.                             */
 /* ======================================================================== */
 
 static NTSTATUS NtCreateKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
@@ -220,8 +237,7 @@ static NTSTATUS NtCreateKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 /* a3 = OBJECT_ATTRIBUTES* ObjectAttributes                                */
 /* ======================================================================== */
 
-static NTSTATUS NtOpenKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                  uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtOpenKey_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     HANDLE *out = (HANDLE *)a1;
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a3;
@@ -230,8 +246,6 @@ static NTSTATUS NtOpenKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     HKEY root, result_key;
     uint32_t desired_access = (uint32_t)a2;
     long rc;
-
-    (void)a4; (void)a5; (void)a6;
 
     if (!out)
         return STATUS_INVALID_PARAMETER;
@@ -263,12 +277,12 @@ static NTSTATUS NtOpenKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 /* ======================================================================== */
 
 static NTSTATUS NtOpenKeyEx_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                    uint64_t a4, uint64_t a5, uint64_t a6)
+                                    uint64_t a4)
 {
     /* OpenOptions adds REG_OPTION_OPEN_LINK support; for now, delegate
      * to the same NtOpenKey path (link following is handled by reg_walk_path). */
     (void)a4;
-    return NtOpenKey_handler(a1, a2, a3, 0, a5, a6);
+    return NtOpenKey_handler(a1, a2, a3);
 }
 
 /* ======================================================================== */
@@ -277,14 +291,11 @@ static NTSTATUS NtOpenKeyEx_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 /* a1 = HANDLE KeyHandle                                                   */
 /* ======================================================================== */
 
-static NTSTATUS NtDeleteKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtDeleteKey_handler(uint64_t a1)
 {
     HKEY hkey = (HKEY)(uintptr_t)a1;
     reg_key_t *key;
     long rc;
-
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!hkey)
         return STATUS_INVALID_HANDLE;
@@ -336,7 +347,9 @@ static NTSTATUS NtSetValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     uint32_t type = (uint32_t)a4;
     const uint8_t *data = (const uint8_t *)a5;
     uint32_t data_size = (uint32_t)a6;
+    uint8_t value[REG_MAX_VALUE_SIZE];
     const char *name_str;
+    NTSTATUS st;
     long rc;
 
     (void)a3; /* TitleIndex */
@@ -346,6 +359,13 @@ static NTSTATUS NtSetValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
     name_str = (vname && vname->Buffer) ? (const char *)vname->Buffer : "";
 
+    /* An over-long value is refused before its data is read. */
+    if (data && data_size <= sizeof(value)) {
+        st = nt_get(value, data, data_size);
+        if (!NT_SUCCESS(st))
+            return st;
+        data = value;
+    }
     rc = RegSetValueEx(hkey, name_str, 0, type, data, data_size);
     return reg_win32_to_nt(rc);
 }
@@ -374,6 +394,8 @@ static NTSTATUS NtQueryValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     uint32_t type = 0;
     uint8_t data[REG_MAX_VALUE_SIZE];
     uint32_t data_size = REG_MAX_VALUE_SIZE;
+    _Alignas(8) uint8_t out[REG_REPLY_MAX];
+    char name[REG_MAX_VALUE_NAME + 1];
     long rc;
     uint32_t name_len;
 
@@ -381,39 +403,40 @@ static NTSTATUS NtQueryValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         return STATUS_INVALID_HANDLE;
 
     name_str = (vname && vname->Buffer) ? (const char *)vname->Buffer : "";
+    /* One copy, so the name that is found is the name that is reported. */
+    for (name_len = 0; name_len <= REG_MAX_VALUE_NAME; name_len++) {
+        name[name_len] = name_str[name_len];
+        if (!name[name_len])
+            break;
+    }
+    if (name_len > REG_MAX_VALUE_NAME)
+        return STATUS_INVALID_PARAMETER;
+    name_str = name;
 
     /* Query the value via Win32 API */
     rc = RegQueryValueEx(hkey, name_str, (uint32_t *)0, &type, data, &data_size);
     if (rc != ERROR_SUCCESS)
         return reg_win32_to_nt(rc);
 
-    name_len = nt_reg_strlen(name_str);
-
     switch (info_class) {
     case KeyValueBasicInformation: {
         uint32_t needed = __builtin_offsetof(KEY_VALUE_BASIC_INFORMATION, Name) + name_len;
-        if (result_len) *result_len = needed;
-        if (buf_len < needed)
-            return STATUS_BUFFER_TOO_SMALL;
-        if (buffer) {
-            KEY_VALUE_BASIC_INFORMATION *info = (KEY_VALUE_BASIC_INFORMATION *)buffer;
-            nt_reg_memset(buffer, 0, needed);
+        {
+            KEY_VALUE_BASIC_INFORMATION *info = (KEY_VALUE_BASIC_INFORMATION *)out;
+            nt_reg_memset(out, 0, needed);
             info->TitleIndex = 0;
             info->Type = type;
             info->NameLength = name_len;
             if (name_len > 0)
                 nt_reg_memcpy(info->Name, name_str, name_len);
         }
-        return STATUS_SUCCESS;
+        return reg_reply(buffer, buf_len, result_len, out, needed);
     }
     case KeyValueFullInformation: {
         uint32_t needed = __builtin_offsetof(KEY_VALUE_FULL_INFORMATION, Name) + name_len + data_size;
-        if (result_len) *result_len = needed;
-        if (buf_len < needed)
-            return STATUS_BUFFER_TOO_SMALL;
-        if (buffer) {
-            KEY_VALUE_FULL_INFORMATION *info = (KEY_VALUE_FULL_INFORMATION *)buffer;
-            nt_reg_memset(buffer, 0, needed);
+        {
+            KEY_VALUE_FULL_INFORMATION *info = (KEY_VALUE_FULL_INFORMATION *)out;
+            nt_reg_memset(out, 0, needed);
             info->TitleIndex = 0;
             info->Type = type;
             info->NameLength = name_len;
@@ -422,25 +445,22 @@ static NTSTATUS NtQueryValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
             if (name_len > 0)
                 nt_reg_memcpy(info->Name, name_str, name_len);
             if (data_size > 0)
-                nt_reg_memcpy((uint8_t *)buffer + info->DataOffset, data, data_size);
+                nt_reg_memcpy(out + info->DataOffset, data, data_size);
         }
-        return STATUS_SUCCESS;
+        return reg_reply(buffer, buf_len, result_len, out, needed);
     }
     case KeyValuePartialInformation: {
         uint32_t needed = __builtin_offsetof(KEY_VALUE_PARTIAL_INFORMATION, Data) + data_size;
-        if (result_len) *result_len = needed;
-        if (buf_len < needed)
-            return STATUS_BUFFER_TOO_SMALL;
-        if (buffer) {
-            KEY_VALUE_PARTIAL_INFORMATION *info = (KEY_VALUE_PARTIAL_INFORMATION *)buffer;
-            nt_reg_memset(buffer, 0, needed);
+        {
+            KEY_VALUE_PARTIAL_INFORMATION *info = (KEY_VALUE_PARTIAL_INFORMATION *)out;
+            nt_reg_memset(out, 0, needed);
             info->TitleIndex = 0;
             info->Type = type;
             info->DataLength = data_size;
             if (data_size > 0)
                 nt_reg_memcpy(info->Data, data, data_size);
         }
-        return STATUS_SUCCESS;
+        return reg_reply(buffer, buf_len, result_len, out, needed);
     }
     default:
         return STATUS_INVALID_PARAMETER;
@@ -454,15 +474,12 @@ static NTSTATUS NtQueryValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 /* a2 = UNICODE_STRING* ValueName                                          */
 /* ======================================================================== */
 
-static NTSTATUS NtDeleteValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                         uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtDeleteValueKey_handler(uint64_t a1, uint64_t a2)
 {
     HKEY hkey = (HKEY)(uintptr_t)a1;
     UNICODE_STRING *vname = (UNICODE_STRING *)a2;
     const char *name_str;
     long rc;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!hkey)
         return STATUS_INVALID_HANDLE;
@@ -496,6 +513,7 @@ static NTSTATUS NtEnumerateKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     char name[REG_MAX_KEY_NAME + 1];
     uint32_t name_size = REG_MAX_KEY_NAME + 1;
     uint64_t last_write = 0;
+    _Alignas(8) uint8_t out[REG_REPLY_MAX];
     long rc;
     uint32_t name_len;
 
@@ -514,55 +532,46 @@ static NTSTATUS NtEnumerateKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     switch (info_class) {
     case KeyBasicInformation: {
         uint32_t needed = __builtin_offsetof(KEY_BASIC_INFORMATION, Name) + name_len;
-        if (result_len) *result_len = needed;
-        if (buf_len < needed)
-            return STATUS_BUFFER_TOO_SMALL;
-        if (buffer) {
-            KEY_BASIC_INFORMATION *info = (KEY_BASIC_INFORMATION *)buffer;
-            nt_reg_memset(buffer, 0, needed);
+        {
+            KEY_BASIC_INFORMATION *info = (KEY_BASIC_INFORMATION *)out;
+            nt_reg_memset(out, 0, needed);
             info->LastWriteTime = last_write;
             info->TitleIndex = 0;
             info->NameLength = name_len;
             if (name_len > 0)
                 nt_reg_memcpy(info->Name, name, name_len);
         }
-        return STATUS_SUCCESS;
+        return reg_reply(buffer, buf_len, result_len, out, needed);
     }
     case KeyNameInformation: {
         uint32_t needed = __builtin_offsetof(KEY_NAME_INFORMATION, Name) + name_len;
-        if (result_len) *result_len = needed;
-        if (buf_len < needed)
-            return STATUS_BUFFER_TOO_SMALL;
-        if (buffer) {
-            KEY_NAME_INFORMATION *info = (KEY_NAME_INFORMATION *)buffer;
-            nt_reg_memset(buffer, 0, needed);
+        {
+            KEY_NAME_INFORMATION *info = (KEY_NAME_INFORMATION *)out;
+            nt_reg_memset(out, 0, needed);
             info->NameLength = name_len;
             if (name_len > 0)
                 nt_reg_memcpy(info->Name, name, name_len);
         }
-        return STATUS_SUCCESS;
+        return reg_reply(buffer, buf_len, result_len, out, needed);
     }
     case KeyFullInformation: {
         /* Read the child's metadata directly under the parent's enumeration
          * right -- an access-capped re-open of the child would spuriously fail
          * for an enumeration-only handle and would convert LastWriteTime twice. */
+        uint32_t needed = sizeof(KEY_FULL_INFORMATION);
         {
             uint32_t sub_keys = 0, child_values = 0;
             uint32_t max_subkey_len = 0, max_value_name_len = 0, max_value_data_len = 0;
             uint64_t child_last_write = 0;
-            uint32_t needed = sizeof(KEY_FULL_INFORMATION);
             long q_rc = reg_query_child_full_info(hkey, name,
                             &sub_keys, &child_values, &max_subkey_len,
                             &max_value_name_len, &max_value_data_len,
                             &child_last_write);
             if (q_rc != ERROR_SUCCESS)
                 return reg_win32_to_nt(q_rc);
-            if (result_len) *result_len = needed;
-            if (buf_len < needed)
-                return STATUS_BUFFER_TOO_SMALL;
-            if (buffer) {
-                KEY_FULL_INFORMATION *info = (KEY_FULL_INFORMATION *)buffer;
-                nt_reg_memset(buffer, 0, needed);
+            {
+                KEY_FULL_INFORMATION *info = (KEY_FULL_INFORMATION *)out;
+                nt_reg_memset(out, 0, needed);
                 info->LastWriteTime = child_last_write;
                 info->TitleIndex = 0;
                 info->ClassOffset = (uint32_t)-1;
@@ -575,7 +584,7 @@ static NTSTATUS NtEnumerateKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
                 info->MaxValueDataLen = max_value_data_len;
             }
         }
-        return STATUS_SUCCESS;
+        return reg_reply(buffer, buf_len, result_len, out, needed);
     }
     case KeyNodeInformation:
     default:
@@ -608,6 +617,7 @@ static NTSTATUS NtEnumerateValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a
     uint32_t type = 0;
     uint8_t data[REG_MAX_VALUE_SIZE];
     uint32_t data_size = REG_MAX_VALUE_SIZE;
+    _Alignas(8) uint8_t out[REG_REPLY_MAX];
     long rc;
     uint32_t name_len;
 
@@ -626,28 +636,22 @@ static NTSTATUS NtEnumerateValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a
     switch (info_class) {
     case KeyValueBasicInformation: {
         uint32_t needed = __builtin_offsetof(KEY_VALUE_BASIC_INFORMATION, Name) + name_len;
-        if (result_len) *result_len = needed;
-        if (buf_len < needed)
-            return STATUS_BUFFER_TOO_SMALL;
-        if (buffer) {
-            KEY_VALUE_BASIC_INFORMATION *info = (KEY_VALUE_BASIC_INFORMATION *)buffer;
-            nt_reg_memset(buffer, 0, needed);
+        {
+            KEY_VALUE_BASIC_INFORMATION *info = (KEY_VALUE_BASIC_INFORMATION *)out;
+            nt_reg_memset(out, 0, needed);
             info->TitleIndex = 0;
             info->Type = type;
             info->NameLength = name_len;
             if (name_len > 0)
                 nt_reg_memcpy(info->Name, vname, name_len);
         }
-        return STATUS_SUCCESS;
+        return reg_reply(buffer, buf_len, result_len, out, needed);
     }
     case KeyValueFullInformation: {
         uint32_t needed = __builtin_offsetof(KEY_VALUE_FULL_INFORMATION, Name) + name_len + data_size;
-        if (result_len) *result_len = needed;
-        if (buf_len < needed)
-            return STATUS_BUFFER_TOO_SMALL;
-        if (buffer) {
-            KEY_VALUE_FULL_INFORMATION *info = (KEY_VALUE_FULL_INFORMATION *)buffer;
-            nt_reg_memset(buffer, 0, needed);
+        {
+            KEY_VALUE_FULL_INFORMATION *info = (KEY_VALUE_FULL_INFORMATION *)out;
+            nt_reg_memset(out, 0, needed);
             info->TitleIndex = 0;
             info->Type = type;
             info->NameLength = name_len;
@@ -656,25 +660,22 @@ static NTSTATUS NtEnumerateValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a
             if (name_len > 0)
                 nt_reg_memcpy(info->Name, vname, name_len);
             if (data_size > 0)
-                nt_reg_memcpy((uint8_t *)buffer + info->DataOffset, data, data_size);
+                nt_reg_memcpy(out + info->DataOffset, data, data_size);
         }
-        return STATUS_SUCCESS;
+        return reg_reply(buffer, buf_len, result_len, out, needed);
     }
     case KeyValuePartialInformation: {
         uint32_t needed = __builtin_offsetof(KEY_VALUE_PARTIAL_INFORMATION, Data) + data_size;
-        if (result_len) *result_len = needed;
-        if (buf_len < needed)
-            return STATUS_BUFFER_TOO_SMALL;
-        if (buffer) {
-            KEY_VALUE_PARTIAL_INFORMATION *info = (KEY_VALUE_PARTIAL_INFORMATION *)buffer;
-            nt_reg_memset(buffer, 0, needed);
+        {
+            KEY_VALUE_PARTIAL_INFORMATION *info = (KEY_VALUE_PARTIAL_INFORMATION *)out;
+            nt_reg_memset(out, 0, needed);
             info->TitleIndex = 0;
             info->Type = type;
             info->DataLength = data_size;
             if (data_size > 0)
                 nt_reg_memcpy(info->Data, data, data_size);
         }
-        return STATUS_SUCCESS;
+        return reg_reply(buffer, buf_len, result_len, out, needed);
     }
     default:
         return STATUS_INVALID_PARAMETER;
@@ -692,7 +693,7 @@ static NTSTATUS NtEnumerateValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a
 /* ======================================================================== */
 
 static NTSTATUS NtQueryKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                   uint64_t a4, uint64_t a5, uint64_t a6)
+                                   uint64_t a4, uint64_t a5)
 {
     HKEY hkey = (HKEY)(uintptr_t)a1;
     KEY_INFORMATION_CLASS info_class = (KEY_INFORMATION_CLASS)a2;
@@ -702,9 +703,8 @@ static NTSTATUS NtQueryKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     uint32_t sub_keys = 0, values = 0;
     uint32_t max_subkey_len = 0, max_value_name_len = 0, max_value_data_len = 0;
     uint64_t last_write = 0;
+    _Alignas(8) uint8_t out[REG_REPLY_MAX];
     long rc;
-
-    (void)a6;
 
     if (!hkey)
         return STATUS_INVALID_HANDLE;
@@ -725,28 +725,22 @@ static NTSTATUS NtQueryKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     case KeyBasicInformation: {
         uint32_t name_len = resolved_key ? nt_reg_strlen(resolved_key->name) : 0;
         uint32_t needed = __builtin_offsetof(KEY_BASIC_INFORMATION, Name) + name_len;
-        if (result_len) *result_len = needed;
-        if (buf_len < needed)
-            return STATUS_BUFFER_TOO_SMALL;
-        if (buffer) {
-            KEY_BASIC_INFORMATION *info = (KEY_BASIC_INFORMATION *)buffer;
-            nt_reg_memset(buffer, 0, needed);
+        {
+            KEY_BASIC_INFORMATION *info = (KEY_BASIC_INFORMATION *)out;
+            nt_reg_memset(out, 0, needed);
             info->LastWriteTime = last_write;
             info->TitleIndex = 0;
             info->NameLength = name_len;
             if (name_len > 0 && resolved_key)
                 nt_reg_memcpy(info->Name, resolved_key->name, name_len);
         }
-        return STATUS_SUCCESS;
+        return reg_reply(buffer, buf_len, result_len, out, needed);
     }
     case KeyFullInformation: {
         uint32_t needed = sizeof(KEY_FULL_INFORMATION);
-        if (result_len) *result_len = needed;
-        if (buf_len < needed)
-            return STATUS_BUFFER_TOO_SMALL;
-        if (buffer) {
-            KEY_FULL_INFORMATION *info = (KEY_FULL_INFORMATION *)buffer;
-            nt_reg_memset(buffer, 0, needed);
+        {
+            KEY_FULL_INFORMATION *info = (KEY_FULL_INFORMATION *)out;
+            nt_reg_memset(out, 0, needed);
             info->LastWriteTime = last_write;
             info->TitleIndex = 0;
             info->ClassOffset = (uint32_t)-1;  /* no class string */
@@ -758,22 +752,19 @@ static NTSTATUS NtQueryKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
             info->MaxValueNameLen = max_value_name_len;
             info->MaxValueDataLen = max_value_data_len;
         }
-        return STATUS_SUCCESS;
+        return reg_reply(buffer, buf_len, result_len, out, needed);
     }
     case KeyNameInformation: {
         uint32_t name_len = resolved_key ? nt_reg_strlen(resolved_key->name) : 0;
         uint32_t needed = __builtin_offsetof(KEY_NAME_INFORMATION, Name) + name_len;
-        if (result_len) *result_len = needed;
-        if (buf_len < needed)
-            return STATUS_BUFFER_TOO_SMALL;
-        if (buffer) {
-            KEY_NAME_INFORMATION *info = (KEY_NAME_INFORMATION *)buffer;
-            nt_reg_memset(buffer, 0, needed);
+        {
+            KEY_NAME_INFORMATION *info = (KEY_NAME_INFORMATION *)out;
+            nt_reg_memset(out, 0, needed);
             info->NameLength = name_len;
             if (name_len > 0 && resolved_key)
                 nt_reg_memcpy(info->Name, resolved_key->name, name_len);
         }
-        return STATUS_SUCCESS;
+        return reg_reply(buffer, buf_len, result_len, out, needed);
     }
     default:
         return STATUS_INVALID_PARAMETER;
@@ -818,14 +809,11 @@ static reg_key_t *resolve_hkey(HKEY hkey)
 /* all dirty hives (registry_flush iterates the hive table).               */
 /* ======================================================================== */
 
-static NTSTATUS NtFlushKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                   uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtFlushKey_handler(uint64_t a1)
 {
     HKEY hkey = (HKEY)(uintptr_t)a1;
     reg_key_t *key;
     long wrc;
-
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!hkey)
         return STATUS_INVALID_HANDLE;
@@ -853,10 +841,8 @@ static NTSTATUS NtFlushKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 /* -> XREF: 02-kernel-core/TODO-14-registry-completion.md (change notifs) */
 /* ======================================================================== */
 
-static NTSTATUS NtNotifyChangeKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                          uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtNotifyChangeKey_handler(void)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     /* SCOPE-GAP-ALLOWED: blocked on registry watcher infrastructure */
     return STATUS_NOT_IMPLEMENTED;
 }
@@ -868,16 +854,13 @@ static NTSTATUS NtNotifyChangeKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 /* a2 = UNICODE_STRING* NewName                                            */
 /* ======================================================================== */
 
-static NTSTATUS NtRenameKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtRenameKey_handler(uint64_t a1, uint64_t a2)
 {
     HKEY hkey = (HKEY)(uintptr_t)a1;
     UNICODE_STRING *nn = (UNICODE_STRING *)a2;
     reg_key_t *key;
     const char *name_str;
     long rc;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!hkey)
         return STATUS_INVALID_HANDLE;
@@ -911,15 +894,12 @@ static NTSTATUS NtRenameKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 /* FileHandle must be an open handle to an empty file on a mounted drive.  */
 /* ======================================================================== */
 
-static NTSTATUS NtSaveKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                  uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtSaveKey_handler(uint64_t a1, uint64_t a2)
 {
     HKEY hkey = (HKEY)(uintptr_t)a1;
     reg_key_t *key;
 
     (void)a2;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!hkey)
         return STATUS_INVALID_HANDLE;
@@ -950,13 +930,12 @@ static NTSTATUS NtSaveKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 /* Deserializes a hive file into the key subtree.                          */
 /* ======================================================================== */
 
-static NTSTATUS NtRestoreKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                     uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtRestoreKey_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 {
     HKEY hkey = (HKEY)(uintptr_t)a1;
     reg_key_t *key;
 
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    (void)a2; (void)a3;
 
     if (!hkey)
         return STATUS_INVALID_HANDLE;
@@ -984,8 +963,7 @@ static NTSTATUS NtRestoreKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 /* a3-a6 = Flags, TrustKeyHandle, EventHandle, etc. (Ex variants; ignored) */
 /* ======================================================================== */
 
-static NTSTATUS NtLoadKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                  uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtLoadKey_handler(uint64_t a1, uint64_t a2)
 {
     OBJECT_ATTRIBUTES *target_oa = (OBJECT_ATTRIBUTES *)a1;
     OBJECT_ATTRIBUTES *source_oa = (OBJECT_ATTRIBUTES *)a2;
@@ -996,8 +974,6 @@ static NTSTATUS NtLoadKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     uint32_t disposition = 0;
     long rc;
     int values_loaded;
-
-    (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!target_oa || !target_oa->ObjectName || !target_oa->ObjectName->Buffer)
         return STATUS_INVALID_PARAMETER;
@@ -1046,8 +1022,7 @@ static NTSTATUS NtLoadKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 /* a2 = HANDLE Event (Ex only; ignored)                                    */
 /* ======================================================================== */
 
-static NTSTATUS NtUnloadKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
-                                    uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtUnloadKey_handler(uint64_t a1)
 {
     OBJECT_ATTRIBUTES *oa = (OBJECT_ATTRIBUTES *)a1;
     const char *nt_path;
@@ -1055,8 +1030,6 @@ static NTSTATUS NtUnloadKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     HKEY root, key;
     reg_key_t *rk;
     long rc;
-
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
 
     if (!oa || !oa->ObjectName || !oa->ObjectName->Buffer)
         return STATUS_INVALID_PARAMETER;
@@ -1092,28 +1065,28 @@ static NTSTATUS NtUnloadKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 void nt_registry_register_ssdt(void)
 {
     /* Core CRUD */
-    ssdt_register(SSDT_NtCreateKey,         (SSDT_HANDLER)NtCreateKey_handler);
-    ssdt_register(SSDT_NtOpenKey,           (SSDT_HANDLER)NtOpenKey_handler);
-    ssdt_register(SSDT_NtOpenKeyEx,         (SSDT_HANDLER)NtOpenKeyEx_handler);
-    ssdt_register(SSDT_NtDeleteKey,         (SSDT_HANDLER)NtDeleteKey_handler);
-    ssdt_register(SSDT_NtSetValueKey,       (SSDT_HANDLER)NtSetValueKey_handler);
-    ssdt_register(SSDT_NtQueryValueKey,     (SSDT_HANDLER)NtQueryValueKey_handler);
-    ssdt_register(SSDT_NtDeleteValueKey,    (SSDT_HANDLER)NtDeleteValueKey_handler);
-    ssdt_register(SSDT_NtEnumerateKey,      (SSDT_HANDLER)NtEnumerateKey_handler);
-    ssdt_register(SSDT_NtEnumerateValueKey, (SSDT_HANDLER)NtEnumerateValueKey_handler);
-    ssdt_register(SSDT_NtQueryKey,          (SSDT_HANDLER)NtQueryKey_handler);
+    ssdt_register(SSDT_ENTRY(SSDT_NtCreateKey, NtCreateKey_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtOpenKey, NtOpenKey_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtOpenKeyEx, NtOpenKeyEx_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtDeleteKey, NtDeleteKey_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSetValueKey, NtSetValueKey_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryValueKey, NtQueryValueKey_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtDeleteValueKey, NtDeleteValueKey_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtEnumerateKey, NtEnumerateKey_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtEnumerateValueKey, NtEnumerateValueKey_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryKey, NtQueryKey_handler));
 
     /* Advanced: flush / notify / rename / save / restore / hive load */
-    ssdt_register(SSDT_NtFlushKey,          (SSDT_HANDLER)NtFlushKey_handler);
-    ssdt_register(SSDT_NtNotifyChangeKey,   (SSDT_HANDLER)NtNotifyChangeKey_handler);
-    ssdt_register(SSDT_NtRenameKey,         (SSDT_HANDLER)NtRenameKey_handler);
-    ssdt_register(SSDT_NtSaveKey,           (SSDT_HANDLER)NtSaveKey_handler);
-    ssdt_register(SSDT_NtSaveKeyEx,         (SSDT_HANDLER)NtSaveKey_handler);
-    ssdt_register(SSDT_NtRestoreKey,        (SSDT_HANDLER)NtRestoreKey_handler);
-    ssdt_register(SSDT_NtLoadKey,           (SSDT_HANDLER)NtLoadKey_handler);
-    ssdt_register(SSDT_NtLoadKeyEx,         (SSDT_HANDLER)NtLoadKey_handler);
-    ssdt_register(SSDT_NtUnloadKey,         (SSDT_HANDLER)NtUnloadKey_handler);
-    ssdt_register(SSDT_NtUnloadKeyEx,       (SSDT_HANDLER)NtUnloadKey_handler);
+    ssdt_register(SSDT_ENTRY(SSDT_NtFlushKey, NtFlushKey_handler));
+    ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_NtNotifyChangeKey, NtNotifyChangeKey_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtRenameKey, NtRenameKey_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSaveKey, NtSaveKey_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSaveKeyEx, NtSaveKey_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtRestoreKey, NtRestoreKey_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtLoadKey, NtLoadKey_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtLoadKeyEx, NtLoadKey_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtUnloadKey, NtUnloadKey_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtUnloadKeyEx, NtUnloadKey_handler));
 
     klog(LOG_INFO, "nt",
          "NT registry: 20 handlers registered (S14 core + S15 advanced)");

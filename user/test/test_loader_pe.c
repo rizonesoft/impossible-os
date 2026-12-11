@@ -45,7 +45,7 @@
  * is one exec and no fork.
  * Numbers come from the user ABI facade over the generated contract
  * (pure defines, no ELF-only code). */
-#include "../include/abi_numbers.h"
+#include "../include/ntsys.h"
 
 typedef struct {
     unsigned short  Length;
@@ -53,21 +53,6 @@ typedef struct {
     unsigned int    pad;
     unsigned short *Buffer;
 } pe_ustr;
-
-static unsigned long long pe_nt3(unsigned long long svc, unsigned long long a1,
-                                 unsigned long long a2, unsigned long long a3)
-{
-    unsigned long long ret;
-    register unsigned long long r10 __asm__("r10") = a1;
-    register unsigned long long rdx __asm__("rdx") = a2;
-    register unsigned long long r8  __asm__("r8")  = a3;
-    register unsigned long long r9  __asm__("r9")  = 0;
-    __asm__ volatile("syscall"
-                     : "=a"(ret), "+r"(r10), "+r"(rdx), "+r"(r8), "+r"(r9)
-                     : "a"(svc)
-                     : "rcx", "r11", "memory");
-    return ret;
-}
 
 __attribute__((noreturn)) static void pe_exit(long status)
 {
@@ -112,7 +97,7 @@ static long pe_self_exec(void)
 
     pe_wide(&name, nw, 16u, "EXEC_SECOND");
     pe_wide(&out, got, 4u, "");
-    if (pe_nt3(SSDT_NtQueryEnvironmentVariable, (unsigned long long)&name,
+    if (nt_syscall(SSDT_NtQueryEnvironmentVariable, (unsigned long long)&name,
                (unsigned long long)&out, (unsigned long long)&len) == STATUS_SUCCESS)
         return (out.Length == 2u && got[0] == (unsigned short)'1' && s_ran == 0x5EEDu) ? 0 : 2;
 

@@ -393,11 +393,8 @@ static NTSTATUS write_user_atom(uint64_t out_ptr, uint16_t atom)
 
 /* NtAddAtom(PWSTR AtomName, ULONG Length(bytes), PRTL_ATOM Atom).
  * A name pointer < NT_MAXINTATOM is an integer atom (MAKEINTATOM). */
-static NTSTATUS NtAddAtom_handler(uint64_t name_ptr, uint64_t byte_len,
-                                  uint64_t atom_out, uint64_t a4,
-                                  uint64_t a5, uint64_t a6)
+static NTSTATUS NtAddAtom_handler(uint64_t name_ptr, uint64_t byte_len, uint64_t atom_out)
 {
-    (void)a4; (void)a5; (void)a6;
     if (!atom_out)
         return STATUS_INVALID_PARAMETER;
 
@@ -434,11 +431,8 @@ static NTSTATUS NtAddAtom_handler(uint64_t name_ptr, uint64_t byte_len,
 }
 
 /* NtFindAtom(PWSTR AtomName, ULONG Length(bytes), PRTL_ATOM Atom). */
-static NTSTATUS NtFindAtom_handler(uint64_t name_ptr, uint64_t byte_len,
-                                   uint64_t atom_out, uint64_t a4,
-                                   uint64_t a5, uint64_t a6)
+static NTSTATUS NtFindAtom_handler(uint64_t name_ptr, uint64_t byte_len, uint64_t atom_out)
 {
-    (void)a4; (void)a5; (void)a6;
     if (!atom_out)
         return STATUS_INVALID_PARAMETER;
 
@@ -461,20 +455,16 @@ static NTSTATUS NtFindAtom_handler(uint64_t name_ptr, uint64_t byte_len,
 }
 
 /* NtDeleteAtom(RTL_ATOM Atom). */
-static NTSTATUS NtDeleteAtom_handler(uint64_t atom, uint64_t a2, uint64_t a3,
-                                     uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtDeleteAtom_handler(uint64_t atom)
 {
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     return nt_atom_delete((uint16_t)(atom & 0xFFFFu));
 }
 
 /* NtQueryInformationAtom(RTL_ATOM Atom, ATOM_INFORMATION_CLASS Class,
  *                        PVOID Buffer, ULONG Length, PULONG ReturnLength). */
-static NTSTATUS NtQueryInformationAtom_handler(uint64_t atom, uint64_t info_class,
-                                               uint64_t buffer, uint64_t buf_len,
-                                               uint64_t retlen_out, uint64_t a6)
+static NTSTATUS NtQueryInformationAtom_handler(uint64_t atom, uint64_t info_class, uint64_t buffer,
+                                               uint64_t buf_len, uint64_t retlen_out)
 {
-    (void)a6;
     if (info_class != AtomBasicInformation)
         return STATUS_INVALID_PARAMETER;   /* AtomTableInformation: no owner yet */
 
@@ -533,11 +523,8 @@ static NTSTATUS NtQueryInformationAtom_handler(uint64_t atom, uint64_t info_clas
  * UserProfile TRUE returns the (registry-backed) user locale, FALSE the system
  * locale. Both come from the nls_locale policy (user locale is machine-wide
  * until per-user hives exist). */
-static NTSTATUS NtQueryDefaultLocale_handler(uint64_t user_profile, uint64_t lcid_out,
-                                             uint64_t a3, uint64_t a4,
-                                             uint64_t a5, uint64_t a6)
+static NTSTATUS NtQueryDefaultLocale_handler(uint64_t user_profile, uint64_t lcid_out)
 {
-    (void)a3; (void)a4; (void)a5; (void)a6;
     if (!lcid_out)
         return STATUS_INVALID_PARAMETER;
     /* UserProfile is a BOOLEAN (UCHAR): narrow before branching so high bits of
@@ -552,11 +539,9 @@ static NTSTATUS NtQueryDefaultLocale_handler(uint64_t user_profile, uint64_t lci
 }
 
 /* NtSetDefaultLocale(BOOLEAN UserProfile, LCID DefaultLocaleId). */
-static NTSTATUS NtSetDefaultLocale_handler(uint64_t user_profile, uint64_t lcid,
-                                           uint64_t a3, uint64_t a4,
-                                           uint64_t a5, uint64_t a6)
+static NTSTATUS NtSetDefaultLocale_handler(uint64_t user_profile, uint64_t lcid)
 {
-    (void)user_profile; (void)lcid; (void)a3; (void)a4; (void)a5; (void)a6;
+    (void)user_profile; (void)lcid;
     /* Fail closed: this writes a machine-wide global with no privilege check
      * or per-user hive yet, so an unprivileged caller must not corrupt
      * system locale state. Privileged/per-user locale writes are owned by
@@ -565,11 +550,8 @@ static NTSTATUS NtSetDefaultLocale_handler(uint64_t user_profile, uint64_t lcid,
 }
 
 /* NtQueryDefaultUILanguage(LANGID *DefaultUILanguageId). */
-static NTSTATUS NtQueryDefaultUILanguage_handler(uint64_t langid_out, uint64_t a2,
-                                                 uint64_t a3, uint64_t a4,
-                                                 uint64_t a5, uint64_t a6)
+static NTSTATUS NtQueryDefaultUILanguage_handler(uint64_t langid_out)
 {
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     if (!langid_out)
         return STATUS_INVALID_PARAMETER;
     uint16_t langid = nt_locale_get_ui_language();
@@ -581,22 +563,17 @@ static NTSTATUS NtQueryDefaultUILanguage_handler(uint64_t langid_out, uint64_t a
 }
 
 /* NtSetDefaultUILanguage(LANGID DefaultUILanguageId). */
-static NTSTATUS NtSetDefaultUILanguage_handler(uint64_t langid, uint64_t a2,
-                                               uint64_t a3, uint64_t a4,
-                                               uint64_t a5, uint64_t a6)
+static NTSTATUS NtSetDefaultUILanguage_handler(uint64_t langid)
 {
-    (void)langid; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    (void)langid;
     /* Fail closed: machine-wide UI-language write is privileged and has no
      * per-user hive owner yet (see NtSetDefaultLocale_handler). */
     return STATUS_PRIVILEGE_NOT_HELD;
 }
 
 /* NtQueryInstallUILanguage(LANGID *InstallUILanguageId). */
-static NTSTATUS NtQueryInstallUILanguage_handler(uint64_t langid_out, uint64_t a2,
-                                                 uint64_t a3, uint64_t a4,
-                                                 uint64_t a5, uint64_t a6)
+static NTSTATUS NtQueryInstallUILanguage_handler(uint64_t langid_out)
 {
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     if (!langid_out)
         return STATUS_INVALID_PARAMETER;
     uint16_t langid = nt_locale_get_install_ui_language();
@@ -612,11 +589,8 @@ static NTSTATUS NtQueryInstallUILanguage_handler(uint64_t langid_out, uint64_t a
 /* NtIsUILanguageComitted(LANGID LanguageId, PBOOLEAN Committed) -- reports
  * whether LanguageId is the active (committed) UI language. Read-only; the
  * active UI language is the atomic policy cache, so no lock is held. */
-static NTSTATUS NtIsUILanguageComitted_handler(uint64_t langid, uint64_t committed_out,
-                                               uint64_t a3, uint64_t a4,
-                                               uint64_t a5, uint64_t a6)
+static NTSTATUS NtIsUILanguageComitted_handler(uint64_t langid, uint64_t committed_out)
 {
-    (void)a3; (void)a4; (void)a5; (void)a6;
     if (!committed_out)
         return STATUS_INVALID_PARAMETER;
     /* Probe the output before the (lock-free) comparison so a bad user pointer
@@ -633,11 +607,9 @@ static NTSTATUS NtIsUILanguageComitted_handler(uint64_t langid, uint64_t committ
  * commits the install-time UI language machine-wide. Fail closed: this mutates
  * global boot policy with no SRM privilege check or per-user hive yet, exactly
  * like NtSetDefaultLocale/NtSetDefaultUILanguage. */
-static NTSTATUS NtFlushInstallUILanguage_handler(uint64_t langid, uint64_t flags,
-                                                 uint64_t a3, uint64_t a4,
-                                                 uint64_t a5, uint64_t a6)
+static NTSTATUS NtFlushInstallUILanguage_handler(uint64_t langid, uint64_t flags)
 {
-    (void)langid; (void)flags; (void)a3; (void)a4; (void)a5; (void)a6;
+    (void)langid; (void)flags;
     return STATUS_PRIVILEGE_NOT_HELD;
 }
 
@@ -646,11 +618,9 @@ static NTSTATUS NtFlushInstallUILanguage_handler(uint64_t langid, uint64_t flags
  * Size is an IN/OUT arg: caller buffer capacity on entry, required bytes on exit
  * (NOT the NtQuerySystemInformation ReturnLength contract -- the required size
  * must be proven against the caller's own capacity before any buffer copy). */
-static NTSTATUS NtGetMUIRegistryInfo_handler(uint64_t flags, uint64_t size_ptr,
-                                             uint64_t buffer, uint64_t a4,
-                                             uint64_t a5, uint64_t a6)
+static NTSTATUS NtGetMUIRegistryInfo_handler(uint64_t flags, uint64_t size_ptr, uint64_t buffer)
 {
-    (void)flags; (void)a4; (void)a5; (void)a6;
+    (void)flags;
     MUI_REGISTRY_INFO info;
     const uint32_t need = (uint32_t)sizeof(info);
     uint32_t cap = 0;
@@ -700,10 +670,8 @@ static NTSTATUS NtGetMUIRegistryInfo_handler(uint64_t flags, uint64_t size_ptr,
 /* NtDisplayString(PUNICODE_STRING String) -- writes text to the kernel log
  * (the boot-time text channel). UTF-16 is truncated to ASCII (high byte
  * dropped); non-printable bytes become '?'. */
-static NTSTATUS NtDisplayString_handler(uint64_t str_ptr, uint64_t a2, uint64_t a3,
-                                        uint64_t a4, uint64_t a5, uint64_t a6)
+static NTSTATUS NtDisplayString_handler(uint64_t str_ptr)
 {
-    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     /* NtDisplayString is TCB-privileged (kernel/session-manager only); an
      * unprivileged caller must not write the shared kernel log. */
     ASSERT_KERNEL_CALLER();
@@ -751,9 +719,8 @@ static NTSTATUS NtDisplayString_handler(uint64_t str_ptr, uint64_t a2, uint64_t 
  * fatal path: it must be privilege-gated (SeShutdownPrivilege) and bugcheck,
  * NOT silently answered -- until token checks are wired here it returns
  * STATUS_PRIVILEGE_NOT_HELD so an unprivileged caller cannot trigger it. */
-static NTSTATUS NtRaiseHardError_handler(uint64_t error_status, uint64_t num_params,
-                                         uint64_t param_mask, uint64_t parameters,
-                                         uint64_t valid_options, uint64_t response_out)
+static NTSTATUS NtRaiseHardError_handler(uint64_t error_status, uint64_t num_params, uint64_t param_mask,
+                                         uint64_t parameters, uint64_t valid_options, uint64_t response_out)
 {
     (void)param_mask; (void)parameters;
 
@@ -838,18 +805,18 @@ NTSTATUS nt_misc_atoms_init(void)
 
 void nt_misc_register_ssdt(void)
 {
-    ssdt_register(SSDT_NtDisplayString,          (SSDT_HANDLER)NtDisplayString_handler);
-    ssdt_register(SSDT_NtRaiseHardError,         (SSDT_HANDLER)NtRaiseHardError_handler);
-    ssdt_register(SSDT_NtQueryDefaultLocale,     (SSDT_HANDLER)NtQueryDefaultLocale_handler);
-    ssdt_register(SSDT_NtSetDefaultLocale,       (SSDT_HANDLER)NtSetDefaultLocale_handler);
-    ssdt_register(SSDT_NtQueryDefaultUILanguage, (SSDT_HANDLER)NtQueryDefaultUILanguage_handler);
-    ssdt_register(SSDT_NtSetDefaultUILanguage,   (SSDT_HANDLER)NtSetDefaultUILanguage_handler);
-    ssdt_register(SSDT_NtQueryInstallUILanguage, (SSDT_HANDLER)NtQueryInstallUILanguage_handler);
-    ssdt_register(SSDT_NtGetMUIRegistryInfo,     (SSDT_HANDLER)NtGetMUIRegistryInfo_handler);
-    ssdt_register(SSDT_NtIsUILanguageComitted,   (SSDT_HANDLER)NtIsUILanguageComitted_handler);
-    ssdt_register(SSDT_NtFlushInstallUILanguage, (SSDT_HANDLER)NtFlushInstallUILanguage_handler);
-    ssdt_register(SSDT_NtAddAtom,                (SSDT_HANDLER)NtAddAtom_handler);
-    ssdt_register(SSDT_NtFindAtom,               (SSDT_HANDLER)NtFindAtom_handler);
-    ssdt_register(SSDT_NtDeleteAtom,             (SSDT_HANDLER)NtDeleteAtom_handler);
-    ssdt_register(SSDT_NtQueryInformationAtom,   (SSDT_HANDLER)NtQueryInformationAtom_handler);
+    ssdt_register(SSDT_ENTRY(SSDT_NtDisplayString, NtDisplayString_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtRaiseHardError, NtRaiseHardError_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryDefaultLocale, NtQueryDefaultLocale_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSetDefaultLocale, NtSetDefaultLocale_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryDefaultUILanguage, NtQueryDefaultUILanguage_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSetDefaultUILanguage, NtSetDefaultUILanguage_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryInstallUILanguage, NtQueryInstallUILanguage_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtGetMUIRegistryInfo, NtGetMUIRegistryInfo_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtIsUILanguageComitted, NtIsUILanguageComitted_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtFlushInstallUILanguage, NtFlushInstallUILanguage_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtAddAtom, NtAddAtom_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtFindAtom, NtFindAtom_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtDeleteAtom, NtDeleteAtom_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtQueryInformationAtom, NtQueryInformationAtom_handler));
 }
