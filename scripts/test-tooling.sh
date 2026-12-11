@@ -10291,6 +10291,11 @@ got, errs = native(HANDLER + "static NTSTATUS hB(uint64_t a1, uint64_t a2)\n{\n}
                    "ssdt_register(SSDT_ENTRY(SSDT_A, hB));\n")
 check("native_refuses_a_second_handler_of_the_same_count",
       any("registered twice" in e for e in errs))
+_, errs = gua.ssdt_arities([("SSDT_A", 5, "5"), ("SSDT_B", 5, "5")], [
+    ("f.c", HANDLER + "ssdt_register(SSDT_ENTRY(SSDT_A, hA));\n"
+            "ssdt_register(SSDT_ENTRY(SSDT_B, hA));\n")])
+check("native_refuses_two_services_with_one_number",
+      any("SSDT_B takes the slot of SSDT_A" in e for e in errs))
 got, errs = native(HANDLER + "ssdt_register(SSDT_ENTRY(SSDT_Z, hA));\n")
 check("native_refuses_an_unknown_service", any("service_numbers.h" in e for e in errs))
 got, errs = native("ssdt_register(SSDT_ENTRY(SSDT_A, hA));\n")

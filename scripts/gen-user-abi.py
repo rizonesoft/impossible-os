@@ -1561,8 +1561,8 @@ def ssdt_arities(ssdt, sources) -> tuple:
     from the handlers' parameter lists, and the errors. None is a service that
     only reports it is not built. The compiler holds each count to the handler's
     type (SSDT_ENTRY in ssdt.h), so a misread here is a build error there."""
-    known = {name for name, _v, _l in ssdt}
-    seen, errors = {}, []
+    known = {name: number for name, number, _l in ssdt}
+    seen, slots, errors = {}, {}, []
     for path, raw in sources:
         text = _C_NOISE_RE.sub(' ', raw)
         for unbuilt, svc, fn in SSDT_ENTRY_RE.findall(text):
@@ -1579,9 +1579,10 @@ def ssdt_arities(ssdt, sources) -> tuple:
             params = lists.pop()
             count = 0 if params in ('', 'void') else params.count(',') + 1
             count = None if unbuilt else count
-            if svc in seen:
-                errors.append(f'{path}: {svc} is registered twice; the second '
-                              f'handler would take the place of the first')
+            first = slots.setdefault(known[svc], svc)
+            if svc in seen or first != svc:
+                errors.append(f'{path}: {svc} takes the slot of {first}: it is '
+                              f'registered twice')
             seen[svc] = count
     return (sorted(seen.items()), errors)
 
