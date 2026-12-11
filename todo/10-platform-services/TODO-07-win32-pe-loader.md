@@ -142,7 +142,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [x] `pe_validate()` keeps file-backed header views as `const uint8_t *` (structs only for `sizeof`/`offsetof`), so an odd `e_lfanew` never forms a misaligned typed pointer
   - Verified by `test_pe_validate_odd_lfanew` (`e_lfanew=0x81`) and `pe_validate.c` byte-pointer refactor.
 - [x] Test: `test_exec.c` covers PE load, odd `e_lfanew`, `pe_load_ex` errors/`pe_strerror`, BSS demand-zero, map-failure rollback, and 65 separated demand-zero runs
-- [x] Complete `pe_load()` rollback: `pe_map_one_page()` frees its frame on `vmm_map_page()` failure and `pe_unload()` detaches demand-zero runs + unmaps present pages (`test_pe_load_rollback_on_map_fail`)
+- [x] Complete `pe_load()` rollback: `pe_map_file_pages()` maps its pages through `vmm_fill_user_pages()`, whose frames go back on a failure and `pe_unload()` detaches demand-zero runs + unmaps present pages (`test_pe_load_rollback_on_map_fail`)
   - The other half (sections past an RVA gap surviving `pe_rollback()`) is gone: since 2026-11-11 `pe_preflight` refuses gaps, so the mapped pages are one contiguous run from `ImageBase`.
 - [x] Back zero-fill pages (BSS, alignment padding past a section's data) on first touch instead of at exec
   - Heap-sized per-image demand-zero run table (`1 + num_sections`), `pe_handle_demand_zero_fault()` wired into `vmm.c` `page_fault_handler()` with active-CR3 PDPT/PML4 sync, and recoverable `ensure_readable` backing during import walk.
@@ -178,7 +178,7 @@ Extend the authoritative `include/kernel/pe.h` (per `02-kernel-core/TODO-17-bina
 - [x] Completion on 1f883710c (2026-12-03): the VMM handoff names the two new 03-memory-concurrency/TODO-01 section 1 items (protection before BSS first touch, fixed allocations over a loaded image)
 - [x] Completion on 0b315d042 (2026-12-03): the reserved-range item now names the fixed-window refusal that exists and the allocator work that remains; the isolation reference names its item; the swap note says only production boot leaves swap off
 - [x] Completion on 0f86bf6d4 (2026-12-03): the P3 naming finding is fixed: dependency row, inputs and commit name `pe_reserve_slot`, `vmm_range_has_any_pte` and `vmm_map_page`; alternate-base placement stays section 5.
-- [x] Completion on 9e6ba24bf (2026-12-03): the P2 offset finding is fixed: `pe_load_core` computes the section file offset in 64 bits and `pe_map_one_page` takes a 64-bit offset.
+- [x] Completion on 9e6ba24bf (2026-12-03): the P2 offset finding is fixed: `pe_load_core` computes the section file offset in 64 bits and its page mapper (now `pe_map_file_pages`) takes a 64-bit offset.
 - [x] Completion on 0e5256df3 (2026-12-03): the PE tests count frames on the per-task tracker and check all 16 BSS pages; `pe_section_page_copy` carries the 64-bit copy span, with a test past 4 GiB.
 - [x] Completion on a1d3fb38d (2026-12-03): the section text names `pe_load_ex` and `PE_OK`, and the comparison row names the preferred-base reservation and PTE collision check.
 - [x] Completion on fb7ab9f6d (2026-12-03): the `pe_exec` plan calls `pe_load_ex` once, since it resolves imports itself.

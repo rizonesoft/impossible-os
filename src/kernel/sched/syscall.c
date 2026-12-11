@@ -760,11 +760,10 @@ static int exec_snapshot_vec(const char *const *user_vec, uint32_t max_entries,
         if (n >= max_entries)
             { exec_free_vec(arr, n); return EXEC_VEC_QUOTA; }
 
-        rc = exec_snapshot_str(uptr, ARG_STRING_MAX, &ks, &len);
+        /* Its NUL fits what is left, or it is refused before it is copied. */
+        rc = exec_snapshot_str(uptr, *budget < ARG_STRING_MAX ? (uint32_t)*budget : ARG_STRING_MAX, &ks, &len);
         if (rc != 0)
             { exec_free_vec(arr, n); return rc; }
-        if ((uint64_t)len + 1u > *budget)
-            { kfree(ks); exec_free_vec(arr, n); return EXEC_VEC_QUOTA; }
         arr[n] = ks;
         *budget -= (uint64_t)len + 1u;
         n++;

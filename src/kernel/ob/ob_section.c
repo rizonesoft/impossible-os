@@ -35,16 +35,14 @@ static SECTION_OBJECT *s_sections;
 static void section_on_delete(void *body)
 {
     SECTION_OBJECT *so = (SECTION_OBJECT *)body;
-    SECTION_OBJECT **link;
     uint32_t i;
     uint64_t irqf;
 
     spin_lock_irqsave(&s_sections_lock, &irqf);
-    for (link = &s_sections; *link; link = &(*link)->next) {
-        if (*link == so) {
-            *link = so->next;
-            break;
-        }
+    if (so->link) {
+        *so->link = so->next;
+        if (so->next)
+            so->next->link = so->link;
     }
     spin_unlock_irqrestore(&s_sections_lock, irqf);
 
@@ -259,6 +257,9 @@ HANDLE ObCreateSectionEx(HANDLE_TABLE *ht, uint64_t max_size_bytes,
 
         spin_lock_irqsave(&s_sections_lock, &irqf);
         so->next = s_sections;
+        so->link = &s_sections;
+        if (so->next)
+            so->next->link = &so->next;
         s_sections = so;
         spin_unlock_irqrestore(&s_sections_lock, irqf);
     }
@@ -401,7 +402,7 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
     }
 
     /* Require a page-aligned section offset (NT requires SectionOffset aligned
-     * to allocation granularity; page alignment is the floor). vmm_share_user_page
+     * to allocation granularity; page alignment is the floor). vmm_map_user_range()
      * maps page-aligned physical frames, so an unaligned offset would silently
      * map bytes BEFORE the requested offset and omit the tail -- a wrong-span /
      * out-of-bounds map of the backing frames. */
@@ -458,7 +459,6 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
         uintptr_t had = t->next_section_view_va;
         uintptr_t user_va = had ? had : SECTION_VIEW_BASE;
         uint32_t pages = (span + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-        uint32_t pi;
         uintptr_t view_end;
 
         /* Check we have room in the view range. */
@@ -475,32 +475,18 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
         view_end = user_va + (uintptr_t)pages * PMM_FRAME_SIZE;
         t->next_section_view_va = view_end;
 
-        /* Install PTEs for each page of the view in the task's cr3.
-         * vmm_share_user_page preserves existing frame content (no
-         * zero-fill) because section backing may already hold data
-         * from other mappers or named-section initialization. */
-        for (pi = 0; pi < pages; pi++) {
-            uintptr_t va_pi   = user_va   + (uintptr_t)pi * PMM_FRAME_SIZE;
-            uintptr_t phys_pi = so->phys_base
-                              + (uintptr_t)section_offset_bytes
-                              + (uintptr_t)pi * PMM_FRAME_SIZE;
-            if (vmm_share_user_page(t->cr3, va_pi, phys_pi, bits) != 0) {
-                /* Partial mapping failure -- unmap the PTEs already installed
-                 * before returning. The view is never recorded (in_use stays 0)
-                 * and the section is never pinned on this path, so nothing else
-                 * can ever tear these down; leaving them mapped would strand user
-                 * PTEs onto frames that section_on_delete is free to release ==
-                 * a cross-process use-after-free / info-leak boundary. */
-                vmm_unmap_user_range(t->cr3, user_va, pi);
-                if (t->next_section_view_va == view_end)
-                    t->next_section_view_va = had;
-                so->views[i].in_use = 0;
-                spin_unlock_irqrestore(&so->lk, irqf);
-                klog(LOG_WARN, "ob",
-                     "ObMapViewOfSection: vmm_share_user_page failed at VA 0x%x",
-                     (uint64_t)va_pi);
-                return 0;
-            }
+        /* The frames are the section's: not zeroed, they can hold data. */
+        if (vmm_map_user_range(t->cr3, user_va, so->phys_base + (uintptr_t)section_offset_bytes,
+                               pages, bits) != 0) {
+            /* It left nothing mapped, and the view is never recorded. */
+            if (t->next_section_view_va == view_end)
+                t->next_section_view_va = had;
+            so->views[i].in_use = 0;
+            spin_unlock_irqrestore(&so->lk, irqf);
+            klog(LOG_WARN, "ob",
+                 "ObMapViewOfSection: cannot map a view at 0x%x",
+                 (uint64_t)user_va);
+            return 0;
         }
 
         map_base = user_va;

@@ -3032,17 +3032,15 @@ static TEB *teb_alloc_for_task(uint32_t pid, uint32_t tid,
                                 uint32_t user_stack_size,
                                 void *peb_addr)
 {
-    uintptr_t teb_virt = TEB_USER_BASE;
+    const uintptr_t tls_end = TLS_EXPANSION_VA_BASE + TLS_EXPANSION_PAGES * 4096u;
+    uintptr_t teb_virt = vmm_user_free_below(tasks[pid].cr3, tls_end, TEB_USER_BASE + 4096u, 4096u);
     uintptr_t teb_phys;
     TEB *teb;
 
-    while ((teb_virt >= TLS_EXPANSION_VA_BASE &&
-            teb_virt < TLS_EXPANSION_VA_BASE + TLS_EXPANSION_PAGES * 4096u) ||
-           vmm_range_has_any_pte(teb_virt, 4096u, (uintptr_t *)0)) {
-        teb_virt -= 4096u;
-        if (teb_virt < USER_THREAD_STACK_BASE)
-            return (TEB *)0;
-    }
+    if (!teb_virt)
+        teb_virt = vmm_user_free_below(tasks[pid].cr3, USER_THREAD_STACK_BASE, TLS_EXPANSION_VA_BASE, 4096u);
+    if (!teb_virt)
+        return (TEB *)0;
     teb_phys = pmm_alloc_frame();
     if (!teb_phys) return (TEB *)0;
 
@@ -3205,7 +3203,7 @@ static uintptr_t exec_address_space(void)
     uint32_t saved = fault_site_enter(FAULT_SITE_EXEC_PRIVATE_FRAMES);
     uintptr_t root = vmm_create_user_pml4();
     int failed = !root || kusd_map(root) != 0 ||
-                 vmm_fill_user_pages(root, USER_ELF_BASE, USER_ELF_END, VMM_USER_RW) != 0;
+                 vmm_fill_user_pages(root, USER_ELF_BASE, USER_ELF_END, VMM_USER_RW, NULL, NULL) != 0;
 
     fault_site_restore(saved);
     if (failed) {
@@ -4651,11 +4649,19 @@ static void thread_wrapper(void)
 
 /* tls_lock defined at top of file with other static state */
 
+/* Free a contiguous PMM allocation (N pages starting at phys) */
+static void pmm_free_pages(uintptr_t phys, uint32_t count)
+{
+    uint32_t i;
+    for (i = 0; i < count; i++)
+        pmm_free_frame(phys + (uintptr_t)i * 4096);
+}
+
 /* Demand-allocate the expansion array for a task's TEB.
  *
  * Two-phase: slow PMM frame allocation OUTSIDE the spinlock, then under the
  * spinlock either commit (we won the race) or free our frames and return
- * success (someone else won; their array is usable). The mapping + zero-fill
+ * success (someone else won; their array is usable). The mapping
  * runs UNDER the lock so a race-loser can never touch the winner's PTEs.
  *
  * Returns 0 on success, -1 on failure. */
@@ -4665,16 +4671,17 @@ static int tls_expansion_demand_alloc(uint32_t pid)
     uintptr_t exp_phys;
     uint64_t flags;
     TEB *teb;
-    uint32_t mapped = 0;
+    int mapped;
 
     if (!tasks[pid].teb || !tasks[pid].cr3) return -1;
 
     /* Slow PMM allocation outside the spinlock. */
     exp_phys = pmm_alloc_contiguous(TLS_EXPANSION_PAGES);
     if (!exp_phys) return -1;
+    memset(mm_phys_to_hhdm(exp_phys), 0, TLS_EXPANSION_PAGES * 4096u);
 
     /* Lock-held commit: if we lost the race, free our frames and return.
-     * Otherwise install PTEs, zero-fill (~few us), and commit. */
+     * Otherwise install the PTEs and commit. */
     spin_lock_irqsave(&tls_lock, &flags);
     if (tasks[pid].tls_expansion_allocated) {
         spin_unlock_irqrestore(&tls_lock, flags);
@@ -4683,20 +4690,15 @@ static int tls_expansion_demand_alloc(uint32_t pid)
         return 0;
     }
 
-    /* We won. Map the pages, zeroed, as the process's own. */
-    while (mapped < TLS_EXPANSION_PAGES &&
-           vmm_map_user_page(tasks[pid].cr3, exp_virt + mapped * 4096u, exp_phys + mapped * 4096u) == 0)
-        mapped++;
+    /* We won. Map the pages as the process's own. */
+    mapped = vmm_map_user_range(tasks[pid].cr3, exp_virt, exp_phys, TLS_EXPANSION_PAGES,
+                                VMM_USER_RW | VMM_FLAG_NX | VMM_FLAG_PAGE_OWNED) == 0;
     teb = (TEB *)tasks[pid].teb;
-    if (mapped != TLS_EXPANSION_PAGES || !teb) {
-        uint32_t i;
-
-        for (i = 0; i < TLS_EXPANSION_PAGES; i++) {
-            if (i < mapped)
-                vmm_unmap_user_page(tasks[pid].cr3, exp_virt + i * 4096u);
-            else
-                pmm_free_frame(exp_phys + i * 4096u);
-        }
+    if (!mapped || !teb) {
+        if (mapped)
+            vmm_unmap_user_range(tasks[pid].cr3, exp_virt, TLS_EXPANSION_PAGES);
+        else
+            pmm_free_pages(exp_phys, TLS_EXPANSION_PAGES);
         spin_unlock_irqrestore(&tls_lock, flags);
         return -1;
     }
@@ -4980,17 +4982,9 @@ int kthread_create(thread_entry_t entry, void *arg, uint32_t stack_size)
  * uthread_create() -- create a user-mode thread in the current task.
  *
  * Builds a ring-3 iret frame with its own kernel stack (PMM, 8 KiB + guard)
- * and user stack (PMM + vmm_map_user_page, 16 KiB per thread).
+ * and user stack (PMM + vmm_map_user_range, 16 KiB per thread).
  * Requires the parent task to have a PEB (rejects kernel tasks).
  * ============================================================================ */
-
-/* Free a contiguous PMM allocation (N pages starting at phys) */
-static void pmm_free_pages(uintptr_t phys, uint32_t count)
-{
-    uint32_t i;
-    for (i = 0; i < count; i++)
-        pmm_free_frame(phys + (uintptr_t)i * 4096);
-}
 
 /* Free a per-thread kernel stack run whose FIRST page is the guard.
  *
@@ -5022,7 +5016,6 @@ int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
     uintptr_t kstack_lo, ustack_phys;
     uint8_t *kstack;
     uintptr_t ustack_va;
-    uint32_t i;
 
     /* Reject kernel tasks (no PEB) */
     if (!t->peb) {
@@ -5068,25 +5061,6 @@ int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
 
     tid = t->num_threads;
 
-    /* The highest free range below USER_THREAD_STACK_BASE: a forked child
-     * keeps the stack of the thread it was forked from, so a thread id does
-     * not name a free address. */
-    ustack_va = USER_THREAD_STACK_BASE - user_stack_size;
-    {
-        uintptr_t used;
-
-        while (ustack_va >= USER_VM_LIMIT &&
-               vmm_range_has_any_pte(ustack_va, user_stack_size, &used))
-            ustack_va = used - user_stack_size;
-    }
-    if (ustack_va < USER_VM_LIMIT) {
-        klog(LOG_ERROR, "sched", "uthread_create: no room for a user stack");
-        uthread_free_kernel_stack(kstack_lo, kstack_pages);
-        pmm_free_pages(ustack_phys, ustack_pages);
-        return -1;
-    }
-
-    /* Map user stack pages into the process's root */
     if (!t->cr3) {
         klog(LOG_ERROR, "sched",
              "uthread_create: PID %u has no per-process PML4",
@@ -5095,28 +5069,25 @@ int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
         pmm_free_pages(ustack_phys, ustack_pages);
         return -1;
     }
-    for (i = 0; i < ustack_pages; i++) {
-        uintptr_t page_va = ustack_va + (uintptr_t)i * 4096;
-        uintptr_t page_phys = ustack_phys + (uintptr_t)i * 4096;
-        if (vmm_map_user_page(t->cr3, page_va, page_phys) != 0) {
-            klog(LOG_ERROR, "sched",
-                 "uthread_create: vmm_map_user_page failed at 0x%lx",
-                 (uint64_t)page_va);
-            /* Unmap already-mapped pages (vmm_unmap_user_page frees
-             * each frame internally).  Only free the UNMAPPED tail
-             * via pmm_free_frame to avoid double-free. */
-            {
-                uint32_t j;
-                for (j = 0; j < i; j++)
-                    vmm_unmap_user_page(t->cr3,
-                        ustack_va + (uintptr_t)j * 4096);
-                /* Free the unmapped tail frames (i..ustack_pages-1) */
-                for (j = i; j < ustack_pages; j++)
-                    pmm_free_frame(ustack_phys + (uintptr_t)j * 4096);
-            }
-            uthread_free_kernel_stack(kstack_lo, kstack_pages);
-            return -1;
-        }
+    /* The highest free range below USER_THREAD_STACK_BASE: a forked child
+     * keeps the stack of the thread it was forked from, so a thread id does
+     * not name a free address. */
+    ustack_va = vmm_user_free_below(t->cr3, USER_VM_LIMIT, USER_THREAD_STACK_BASE, user_stack_size);
+    if (!ustack_va) {
+        klog(LOG_ERROR, "sched", "uthread_create: no room for a user stack");
+        uthread_free_kernel_stack(kstack_lo, kstack_pages);
+        pmm_free_pages(ustack_phys, ustack_pages);
+        return -1;
+    }
+
+    /* Map user stack pages into the process's root */
+    memset(mm_phys_to_hhdm(ustack_phys), 0, user_stack_size);
+    if (vmm_map_user_range(t->cr3, ustack_va, ustack_phys, ustack_pages,
+                           VMM_USER_RW | VMM_FLAG_NX | VMM_FLAG_PAGE_OWNED) != 0) {
+        klog(LOG_ERROR, "sched", "uthread_create: cannot map a user stack at 0x%lx", (uint64_t)ustack_va);
+        uthread_free_kernel_stack(kstack_lo, kstack_pages);
+        pmm_free_pages(ustack_phys, ustack_pages);
+        return -1;
     }
 
     /* Allocate per-thread TEB at a distinct user VA */
@@ -5128,13 +5099,7 @@ int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
             klog(LOG_ERROR, "sched",
                  "uthread_create: TEB alloc failed for PID %u TID %u",
                  (uint64_t)t->pid, (uint64_t)tid);
-            /* Roll back user stack pages */
-            {
-                uint32_t j;
-                for (j = 0; j < ustack_pages; j++)
-                    vmm_unmap_user_page(t->cr3,
-                        ustack_va + (uintptr_t)j * 4096);
-            }
+            vmm_unmap_user_range(t->cr3, ustack_va, ustack_pages);
             uthread_free_kernel_stack(kstack_lo, kstack_pages);
             return -1;
         }

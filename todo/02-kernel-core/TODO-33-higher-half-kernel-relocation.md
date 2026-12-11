@@ -896,6 +896,19 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - Fixed: `vmm_unmap_user_range()` takes it once for each 64 pages, also when a view that could not be mapped whole goes back.
   - P2, performance pass at `68ec7a052`, `src/kernel/ob/ob_section.c:565-566`
 
+- [x] A range of pages is mapped, unmapped or filled a page at a time
+  - Fixed as a class: `vmm_map_user_range()`, `vmm_unmap_user_range()` and `vmm_fill_user_pages()` find a page table once, or once for each 64 pages unmapped, and more than 32 pages of those are invalidated with one CR3 reload. A section's map, rollback and unmap, a thread's stack, the TLS expansion page pair, a PE's pages and its unload use them.
+  - rejected: the PEB's three pages, a TEB, the shared system page and a first touch are one page each at unrelated addresses, as at `a444420b9`; `vmm_protect_range()` has no caller.
+  - P2, performance passes at `d7de552f6`, `68ec7a052` and `e83feae8e`
+
+- [x] A thread's stack and TEB are placed by walking the tables for each place tried
+  - Fixed: `vmm_user_free_below()` finds the highest free range, each page table found once.
+  - P2 and P3, performance pass on the commit after `e83feae8e`, `src/kernel/sched/task.c:5073-5075` and `3039-3044`
+
+- [x] A section is searched for on the list of every section when it goes, fork and exit take the PE lock once a slot, and an argument over the budget is copied first
+  - Fixed: a section holds its place on the list; one hold scans the PE slots; the copy's limit is what is left of the budget.
+  - P2 and two P3, performance pass on the commit after `e83feae8e`, `src/kernel/ob/ob_section.c:42-49`
+
 - [x] The security ownership cross-reference contradicts both owner records
   - Fixed.
   - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:754-755`

@@ -13,7 +13,7 @@ Guard pages are unmapped 4 KiB pages recorded in a fixed table of `VMM_MAX_GUARD
 
 Device registers are mapped with `vmm_map_mmio_uc()` (uncached) or `vmm_map_mmio_wc()` (write-combining) into a bump-allocated window that starts at `MM_MMIO_BASE` (`0xffffc90000000000`), because MMIO through write-back pages misbehaves on real hardware.
 
-User address spaces are built per process: `vmm_create_user_pml4()` creates a top-level table whose lower half is empty and whose upper half is the kernel's, supervisor-only. `vmm_map_user_page()` maps a freshly zeroed private frame, `vmm_share_user_page()` a frame something else owns (a section view), and `vmm_copy_user_pages()` copies what a process owns for `fork`. `vmm_destroy_user_pml4()` frees the lower half's tables and every page marked `VMM_FLAG_PAGE_OWNED` (bit 10), and never a kernel table.
+User address spaces are built per process: `vmm_create_user_pml4()` creates a top-level table whose lower half is empty and whose upper half is the kernel's, supervisor-only. `vmm_map_user_page()` maps a freshly zeroed private frame, `vmm_map_user_range()` frames something else owns (a section view), and `vmm_copy_user_pages()` copies what a process owns for `fork`. `vmm_destroy_user_pml4()` frees the lower half's tables and every page marked `VMM_FLAG_PAGE_OWNED` (bit 10), and never a kernel table.
 
 ```mermaid
 flowchart LR

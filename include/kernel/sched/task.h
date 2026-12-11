@@ -2020,7 +2020,7 @@ int kthread_create(thread_entry_t entry, void *arg, uint32_t stack_size);
 /* Create a new user-mode thread within the current task.
  * Builds a ring-3 interrupt frame (CS=GDT_USER_CODE|3, SS=GDT_USER_DATA|3).
  * Allocates per-thread kernel stack (PMM, 8 KiB + guard) and user stack
- * (PMM + vmm_map_user_page, USER_STACK_SIZE) in the parent's per-process PML4.
+ * (PMM + vmm_map_user_range, USER_STACK_SIZE) in the parent's per-process PML4.
  * Requires the parent task to have a PEB (user task); rejects kernel tasks.
  * Returns thread ID (>= 1) or -1 on failure. */
 int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size);

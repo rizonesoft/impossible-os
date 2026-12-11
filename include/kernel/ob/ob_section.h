@@ -58,6 +58,7 @@ typedef struct section_object {
     char              backing_path[SECTION_BACKING_PATH];
     SECTION_VIEW      views[SECTION_MAX_VIEWS];
     struct section_object *next;    /* every live section */
+    struct section_object **link;   /* what points at this one; NULL when not listed */
 } SECTION_OBJECT;
 
 /* --- API ----------------------------------------------------------------- */

@@ -6,6 +6,7 @@
 
 #include "kernel/test/test.h"
 #include "kernel/mm/pmm.h"
+#include "libc/string.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/mm/user_range.h"
 #include "kernel/mm/kstack.h"
@@ -488,6 +489,93 @@ static void test_vmm_user_roots_are_apart(void)
 
 /* A copy has the source's own pages, with their content and protection, and
  * nothing it only shares; refused memory at any step, it leaves nothing. */
+static void fill_with_index(void *page, uint64_t index, void *arg)
+{
+    memset(page, (int)(index + *(const uint32_t *)arg), 4096u);
+}
+
+/* The highest free range below an address, around mapped pages. */
+static void test_vmm_user_free_below(void)
+{
+    const uintptr_t high = 0x10400000u, low = high - 0x600000u;
+    uintptr_t root = vmm_create_user_pml4(), frame = pmm_alloc_frame();
+
+    if (!root || !frame) {
+        vmm_destroy_user_pml4(root);
+        if (frame)
+            pmm_free_frame(frame);
+        TEST_SKIP("no memory");
+        return;
+    }
+    TEST_ASSERT_EQ(vmm_user_free_below(root, low, high, 0x4000), high - 0x4000u, "an empty window");
+    TEST_ASSERT_EQ(vmm_user_free_below(root, low, high, high - low), low, "all of it");
+    TEST_ASSERT_EQ(vmm_user_free_below(root, low, high, high - low + 0x1000u), 0u, "but no more");
+    TEST_ASSERT_EQ(vmm_map_user_leaf(root, high - 0x3000u, frame, VMM_USER_RO), 0, "a page near the top");
+    TEST_ASSERT_EQ(vmm_user_free_below(root, low, high, 0x2000), high - 0x2000u, "above it");
+    TEST_ASSERT_EQ(vmm_user_free_below(root, low, high, 0x3000), high - 0x6000u, "below it");
+    /* A page shut off (no Present bit) is taken too; the run crosses tables. */
+    TEST_ASSERT_EQ(vmm_map_user_leaf(root, high - 0x1FF000u, frame, 0), 0, "a page shut off");
+    TEST_ASSERT_EQ(vmm_user_free_below(root, low, high, 0x200000u), high - 0x3FF000u, "a range over two tables");
+    TEST_ASSERT_EQ(vmm_map_user_leaf(root, low, frame, VMM_USER_RO), 0, "the lowest page");
+    TEST_ASSERT_EQ(vmm_user_free_below(root, low, high, 0x400000u), low + 0x1000u, "the last place");
+    TEST_ASSERT_EQ(vmm_user_free_below(root, low, high, 0x401000u), 0u, "none");
+    vmm_destroy_user_pml4(root);
+    pmm_free_frame(frame);
+}
+
+/* Frames that follow one another, over two page tables: all of them or none. */
+static void test_vmm_map_user_range(void)
+{
+    enum { PAGES = 40 };
+    const uintptr_t base = 0x10000000u + 0x200000u - 3u * 4096u;
+    uint64_t free0 = pmm_get_free_frames(), prot;
+    uintptr_t root = vmm_create_user_pml4(), run = pmm_alloc_contiguous(PAGES), phys;
+    uint32_t i, n, bad = 0, seed = 5;
+
+    if (!root || !run) {
+        vmm_destroy_user_pml4(root);
+        for (i = 0; run && i < PAGES; i++)
+            pmm_free_frame(run + i * 4096u);
+        TEST_SKIP("no memory");
+        return;
+    }
+    /* Page 20, in the second table, is taken; then the map is refused at it. */
+    TEST_ASSERT_EQ(vmm_map_user_leaf(root, base + 20u * 4096u, run, VMM_USER_RO), 0, "one page there");
+    for (n = 0; n < 2; n++) {
+        if (n) {
+            vmm_unmap_user_page(root, base + 20u * 4096u);
+            vmm_map_fail_countdown_set(21);
+        }
+        TEST_ASSERT_EQ(vmm_map_user_range(root, base, run, PAGES, VMM_USER_RW | VMM_FLAG_PAGE_OWNED), -1,
+                       "a page that cannot be mapped refuses the range");
+        vmm_map_fail_countdown_clear();
+        for (i = 0; i < PAGES; i++)
+            bad += vmm_user_leaf(root, base + i * 4096u, &phys, &prot) != (n == 0 && i == 20);
+        TEST_ASSERT_EQ(bad, 0u, "and nothing of it is left");
+    }
+    TEST_ASSERT_EQ(vmm_map_user_range(root, MM_USER_END - 4096u, run, 2, VMM_USER_RW), -1, "past the user half");
+
+    TEST_ASSERT_EQ(vmm_map_user_range(root, base, run, PAGES, VMM_USER_RW | VMM_FLAG_PAGE_OWNED), 0, "mapped");
+    for (i = 0; i < PAGES; i++)
+        bad += vmm_user_leaf(root, base + i * 4096u, &phys, &prot) != 1 || phys != run + i * 4096u;
+    TEST_ASSERT_EQ(bad, 0u, "each address has its own frame");
+    vmm_unmap_user_range(root, base, PAGES);
+    for (i = 0; i < PAGES; i++)
+        bad += vmm_user_leaf(root, base + i * 4096u, &phys, &prot) != 0;
+    TEST_ASSERT_EQ(bad, 0u, "a long range is unmapped whole");
+
+    TEST_ASSERT_EQ(vmm_fill_user_pages(root, base, base + 4u * 4096u, VMM_USER_RW, fill_with_index, &seed), 0,
+                   "filled by the caller");
+    for (i = 0; i < 4; i++) {
+        if (vmm_user_leaf(root, base + i * 4096u, &phys, &prot) != 1 ||
+            ((const uint8_t *)mm_phys_to_hhdm(phys))[4095] != 5u + i)
+            bad++;
+    }
+    TEST_ASSERT_EQ(bad, 0u, "each page with its own index");
+    vmm_destroy_user_pml4(root);
+    TEST_ASSERT_EQ(pmm_get_free_frames(), free0, "every frame went back");
+}
+
 static void test_vmm_fill_user_pages(void)
 {
     const uintptr_t base = 0x10000000u + 0x200000u - 2u * 4096u;   /* across two tables */
@@ -507,7 +595,7 @@ static void test_vmm_fill_user_pages(void)
             vmm_map_fail_countdown_set(n / 2u + 1u);
         else
             pmm_alloc_fail_countdown_set(n / 2u + 1u);
-        TEST_ASSERT_EQ(vmm_fill_user_pages(root, base, end, VMM_USER_RW), -1, "a page that cannot be made");
+        TEST_ASSERT_EQ(vmm_fill_user_pages(root, base, end, VMM_USER_RW, NULL, NULL), -1, "a page that cannot be made");
         pmm_alloc_fail_countdown_clear();
         vmm_map_fail_countdown_clear();
         vmm_destroy_user_pml4(root);
@@ -515,7 +603,7 @@ static void test_vmm_fill_user_pages(void)
     }
 
     root = vmm_create_user_pml4();
-    TEST_ASSERT_EQ(vmm_fill_user_pages(root, base, end, VMM_USER_RW), 0, "filled");
+    TEST_ASSERT_EQ(vmm_fill_user_pages(root, base, end, VMM_USER_RW, NULL, NULL), 0, "filled");
     for (n = 0; n < 4; n++) {
         TEST_ASSERT_EQ(vmm_user_leaf(root, base + n * 4096u, &phys, &prot), 1, "a page each");
         TEST_ASSERT(phys != last, "in its own frame");
@@ -523,7 +611,7 @@ static void test_vmm_fill_user_pages(void)
         last = phys;
     }
     TEST_ASSERT_EQ(vmm_user_leaf(root, end, &phys, &prot), 0, "and none after");
-    TEST_ASSERT_EQ(vmm_fill_user_pages(root, base, end, VMM_USER_RW), -1, "not over pages already there");
+    TEST_ASSERT_EQ(vmm_fill_user_pages(root, base, end, VMM_USER_RW, NULL, NULL), -1, "not over pages already there");
 
     /* A range that starts before them and ends after them. */
     vmm_unmap_user_range(root, base + 4096u, 2);
@@ -964,6 +1052,8 @@ void test_register_vmm(void)
                             test_vmm_map_fault_inject_max_cap, TEST_CAT_MM);
     test_suite_register_cat("VMM: two user roots are apart",
                             test_vmm_user_roots_are_apart, TEST_CAT_MM);
+    test_suite_register_cat("vmm: the highest free range", test_vmm_user_free_below, TEST_CAT_MM);
+    test_suite_register_cat("vmm: a range of pages", test_vmm_map_user_range, TEST_CAT_MM);
     test_suite_register_cat("vmm: pages for a new address space", test_vmm_fill_user_pages, TEST_CAT_MM);
     test_suite_register_cat("VMM: copy of a process's pages",
                             test_vmm_copy_user_pages, TEST_CAT_MM);

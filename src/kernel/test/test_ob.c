@@ -1639,7 +1639,7 @@ static void test_section_view_protection(void)
     self->next_section_view_va = 0;
     h = ObCreateSection(&ht, 8192, SECTION_ALL_ACCESS, (const char *)0);
     phys = pmm_alloc_frame();
-    if (phys && vmm_share_user_page(root, SECTION_VIEW_BASE + 4096u, phys, VMM_USER_RO) == 0) {
+    if (phys && vmm_map_user_leaf(root, SECTION_VIEW_BASE + 4096u, phys, VMM_USER_RO) == 0) {
         TEST_ASSERT_EQ((uint64_t)ObMapViewOfSection(&ht, h, self->pid), 0, "a first map that fails");
         TEST_ASSERT_EQ((uint64_t)self->next_section_view_va, 0, "leaves the process with no view");
         vmm_unmap_user_page(root, SECTION_VIEW_BASE + 4096u);
@@ -1668,7 +1668,7 @@ static void test_section_view_protection(void)
         TEST_ASSERT_EQ(vmm_user_leaf(root, va, &phys, &prot), 1, "a view has its leaf");
     if (va && phys) {
         va = self->next_section_view_va;
-        TEST_ASSERT_EQ(vmm_share_user_page(root, va + 4096u, phys, VMM_USER_RO), 0,
+        TEST_ASSERT_EQ(vmm_map_user_leaf(root, va + 4096u, phys, VMM_USER_RO), 0,
                        "something else is at the second page");
         TEST_ASSERT_EQ((uint64_t)ObMapViewOfSection(&ht, h, self->pid), 0, "so the map fails");
         vmm_unmap_user_page(root, va + 4096u);
@@ -1680,6 +1680,35 @@ static void test_section_view_protection(void)
     vmm_destroy_user_pml4(root);
     ObRundownSectionViews(self->pid);
     ob_handle_table_destroy(&ht);
+    self->next_section_view_va = saved_va;
+}
+
+/* Whichever section goes first, the views of the others are still found. */
+static void test_section_list(void)
+{
+    struct task *self = task_current();
+    uintptr_t saved_va = self->next_section_view_va, va;
+    int32_t live0 = atomic_read(&ObpSectionType->total_objects);
+    HANDLE_TABLE ht;
+    HANDLE h[3];
+    uint32_t gone, i;
+
+    for (gone = 0; gone < 3; gone++) {
+        ob_handle_table_init(&ht);
+        for (i = 0; i < 3; i++)
+            h[i] = ObCreateSection(&ht, 4096, SECTION_ALL_ACCESS, (const char *)0);
+        TEST_ASSERT_EQ(NtClose(&ht, h[gone]), 0, "one section goes");
+        TEST_ASSERT_EQ(atomic_read(&ObpSectionType->total_objects), live0 + 2, "and only that one");
+        for (i = 0; i < 3; i++) {
+            if (i == gone)
+                continue;
+            va = ObMapViewOfSection(&ht, h[i], self->pid);
+            TEST_ASSERT(va != 0, "another is mapped");
+            TEST_ASSERT_EQ(ObUnmapViewOfSectionByBase(self->pid, va), 0, "and its view found");
+        }
+        ob_handle_table_destroy(&ht);
+        TEST_ASSERT_EQ(atomic_read(&ObpSectionType->total_objects), live0, "then all are gone");
+    }
     self->next_section_view_va = saved_va;
 }
 
@@ -2799,6 +2828,7 @@ void test_register_ob(void)
     test_suite_register_cat("OB: NT namespace SSDT registered", test_nt_namespace_ssdt_registered, TEST_CAT_OB);
     test_suite_register_cat("OB: NT section anon roundtrip", test_nt_section_anon_roundtrip, TEST_CAT_OB);
     test_suite_register_cat("OB: section view protection", test_section_view_protection, TEST_CAT_OB);
+    test_suite_register_cat("ob: the list of sections", test_section_list, TEST_CAT_OB);
     test_suite_register_cat("OB: section views go with their program", test_section_views_rundown, TEST_CAT_OB);
     test_suite_register_cat("OB: NT section file-backed", test_nt_section_file_backed, TEST_CAT_OB);
     test_suite_register_cat("OB: file position past the 32-bit VFS offset refused", test_ob_file_offset_past_vfs,

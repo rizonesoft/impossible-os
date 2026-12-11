@@ -850,8 +850,8 @@ Namespace manipulation -- create, open, and query Ob directory objects and symbo
   - `SectionImageInformation (1)`: entry point, image base, stack info (for PE sections)
 - [x] `NtAreMappedFilesTheSame(File1MappedAsAnImage, File2MappedAsFile)` → SSDT 0x0062
 - [ ] `ObUnmapViewOfSectionByBase` scans only live section handles, so closing the section handle before `NtUnmapViewOfSection` leaks the view/pages. Add a handle-independent per-task view index ((pid,base) -> referenced SECTION_OBJECT).
-- [ ] `NtMapViewOfSection` parses `Win32Protect` but `map_user_page_impl` (vmm.c) hardcodes RW+User PTE flags, so PAGE_READONLY sections map writable (no W^X). Pass section protection into `vmm_share_user_page`.
-- [ ] `ObMapViewOfSectionFull` holds the irqsave section lock across the per-page `vmm_share_user_page` loop (interrupts off, O(pages)). Snapshot view state under the lock, drop it for VMM work, reacquire to publish/rollback.
+- [ ] `NtMapViewOfSection` parses `Win32Protect` but `map_user_page_impl` (vmm.c) hardcodes RW+User PTE flags, so PAGE_READONLY sections map writable (no W^X). Pass section protection into `vmm_map_user_range`.
+- [ ] `ObMapViewOfSectionFull` holds the irqsave section lock across the `vmm_map_user_range` call (interrupts off, O(pages)). Snapshot view state under the lock, drop it for VMM work, reacquire to publish/rollback.
 - [x] Commit: `"kernel: nt -- section and memory-mapped file syscalls"`
 
 **Test checkpoint:** `NtCreateSection` with `SEC_COMMIT` creates pagefile-backed section. `NtMapViewOfSection` maps into current process; write/read round-trip. `NtUnmapViewOfSection` unmaps. File-backed section maps file contents correctly.

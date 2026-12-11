@@ -146,6 +146,10 @@ uintptr_t vmm_create_user_pml4(void);
 /* 1 if any page of [start, start + size) is mapped or holds a frame (its VA in
  * *first_va_out when non-NULL), 0 if none. */
 int  vmm_range_has_any_pte(uintptr_t start, uint64_t size, uintptr_t *first_va_out);
+
+/* The highest `size` bytes of [low, high) in the root's lower half with nothing
+ * mapped in them, or 0. All are page-aligned. Each page table is found once. */
+uintptr_t vmm_user_free_below(uintptr_t root, uintptr_t low, uintptr_t high, uint64_t size);
 /* Unmap [start, start + size), skipping what no table covers. */
 void vmm_unmap_range_sparse(uintptr_t start, uint64_t size, int free_frames);
 
@@ -155,13 +159,18 @@ void vmm_unmap_range_sparse(uintptr_t start, uint64_t size, int free_frames);
  * or something is mapped there; the frame is then still the caller's. */
 int vmm_map_user_leaf(uintptr_t root, uintptr_t virt, uintptr_t phys, uint64_t bits);
 
+/* The same for `pages` pages whose frames follow one another: all of them, or
+ * none and -1. */
+int vmm_map_user_range(uintptr_t root, uintptr_t va, uintptr_t phys, uint64_t pages, uint64_t bits);
+
 /* Make the tables down to the page directory of `virt` in `root`. 0 or -1. */
 int vmm_make_user_pd(uintptr_t root, uintptr_t virt);
 
-/* Map zeroed pages of the root's own over [va, end), with `bits`. 0, or -1 for
- * no memory or a page already there: what was mapped is the root's, freed with
- * it. Nothing may run in the root. */
-int vmm_fill_user_pages(uintptr_t root, uintptr_t va, uintptr_t end, uint64_t bits);
+/* Map pages of the root's own over [va, end), with `bits`: zeroed, or each
+ * written whole by `fill`. 0, or -1 for no memory or a page already there: what
+ * was mapped is the root's, freed with it. No one else may map in the root. */
+int vmm_fill_user_pages(uintptr_t root, uintptr_t va, uintptr_t end, uint64_t bits,
+                        void (*fill)(void *page, uint64_t index, void *arg), void *arg);
 
 /* Give `dst` a copy of every page `src` owns, at the same address and with the
  * same protection, but none in [skip, skip_end). 0, or -1 for no memory: what
@@ -172,12 +181,8 @@ int vmm_copy_user_pages(uintptr_t src, uintptr_t dst, uintptr_t skip, uintptr_t 
  * execute. Fails as vmm_map_user_leaf() does. */
 int vmm_map_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys);
 
-/* The same for a frame something else owns (a section): not zeroed, not freed
- * with the root, and with the protection in `bits` (VMM_USER_RO or _RW, NX). */
-int vmm_share_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys, uint64_t bits);
-
 /* Unmap a user page of `cr3`. Frees its frame when the process owns it; a
- * shared one (vmm_share_user_page) only loses this view. */
+ * shared one (a section's) only loses this view. */
 void vmm_unmap_user_page(uintptr_t cr3, uintptr_t virt);
 
 /* The same for `pages` pages from `va`, some of which may not be there. */

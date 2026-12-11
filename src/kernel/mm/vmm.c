@@ -1644,8 +1644,61 @@ int vmm_range_has_any_pte(uintptr_t start, uint64_t size, uintptr_t *first_va_ou
     return 0;
 }
 
+uintptr_t vmm_user_free_below(uintptr_t root, uintptr_t low, uintptr_t high, uint64_t size)
+{
+    uintptr_t va = high, top = high;    /* [va, top) is free */
+
+    if (high > MM_USER_END)
+        return 0;
+    while (va > low && top - va < size) {
+        uintptr_t page = va - VMM_PAGE_SIZE, table = root & PTE_ADDR_MASK, floor;
+        uint32_t shift = 39;
+        uint64_t rflags;
+        pte_t e;
+
+        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+        for (;;) {
+            e = pt_walk(table)[(page >> shift) & 511u];
+            if (!(e & VMM_FLAG_PRESENT) || shift == 12 || (shift < 39 && (e & VMM_FLAG_HUGE)))
+                break;
+            table = (uintptr_t)(e & PTE_ADDR_MASK);
+            shift -= 9;
+        }
+        if (shift > 12) {
+            /* A huge page, or nothing for the entry's whole span. */
+            floor = page & ~((1ULL << shift) - 1u);
+            va = floor > low ? floor : low;
+            if (e & VMM_FLAG_PRESENT)
+                top = va;
+        } else {
+            floor = page & ~(uintptr_t)0x1FFFFF;
+            while (va > floor && va > low && top - va < size) {
+                va -= VMM_PAGE_SIZE;
+                if (pt_walk(table)[pt_index(va)] != 0)
+                    top = va;
+            }
+        }
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+    }
+    return top - va >= size ? top - size : 0;
+}
+
 /* Leaves detached per lock hold by vmm_unmap_range_sparse. */
 #define VMM_SPARSE_UNMAP_BATCH 64u
+
+/* Invalidate, on this CPU, the `n` pages of the lower half whose numbers from
+ * `base` are in `at`: one CR3 reload for many. */
+static void user_pages_flush(uintptr_t base, const uint16_t *at, uint32_t n)
+{
+    uint32_t i;
+
+    if (n > TLB_SHOOTDOWN_FULL_FLUSH_PAGES) {
+        tlb_flush_local_all();
+        return;
+    }
+    for (i = 0; i < n; i++)
+        vmm_flush_tlb(base + (uintptr_t)at[i] * VMM_PAGE_SIZE);
+}
 
 void vmm_unmap_range_sparse(uintptr_t start, uint64_t size, int free_frames)
 {
@@ -1672,6 +1725,7 @@ void vmm_unmap_range_sparse(uintptr_t start, uint64_t size, int free_frames)
         pte_t *pml4, *pdpt, *pd, *pt;
         /* Leaves detached under this lock hold, released after it. */
         pte_t batch[VMM_SPARSE_UNMAP_BATCH];
+        uint16_t at[VMM_SPARSE_UNMAP_BATCH];
         uint32_t nb = 0, bi;
         uint64_t pt_base = cur & ~(pd_span - 1ULL);
         uint64_t pti_start, pti_end, bit_i;
@@ -1709,16 +1763,20 @@ void vmm_unmap_range_sparse(uintptr_t start, uint64_t size, int free_frames)
             pti_end = pti_start + ((lim - cur) / VMM_PAGE_SIZE);
             if (pti_end > PT_ENTRIES) pti_end = PT_ENTRIES;
             /* Detach occupied leaves in this one walk, a bounded batch per
-             * lock hold, each with its own invalidation, as vmm_unmap_page
-             * does for one. */
+             * lock hold. A kernel page is global, so it has an invalidation
+             * of its own. */
             for (bit_i = pti_start; bit_i < pti_end && nb < VMM_SPARSE_UNMAP_BATCH; bit_i++) {
                 pte_t raw = pt[bit_i];
                 if (raw == 0)
                     continue;
                 pt[bit_i] = 0;
-                vmm_flush_tlb((uintptr_t)(pt_base + bit_i * VMM_PAGE_SIZE));
+                if (cur >= MM_USER_END)
+                    vmm_flush_tlb((uintptr_t)(pt_base + bit_i * VMM_PAGE_SIZE));
+                at[nb] = (uint16_t)bit_i;
                 batch[nb++] = raw;
             }
+            if (cur < MM_USER_END)
+                user_pages_flush((uintptr_t)pt_base, at, nb);
             cur = (bit_i < pti_end) ? pt_base + bit_i * VMM_PAGE_SIZE : lim;
         }
         spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
@@ -1735,41 +1793,99 @@ void vmm_unmap_range_sparse(uintptr_t start, uint64_t size, int free_frames)
 
 /* --- Per-process user page mapping ---------------------------------------- */
 
-int vmm_map_user_leaf(uintptr_t root, uintptr_t virt, uintptr_t phys, uint64_t bits)
+/* What a user leaf that is gone held, when it was the process's own. */
+static void user_leaf_drop(pte_t e)
 {
-    uint64_t rflags;
-    pte_t *leaf;
-    int rc = -1;
+    if (SWAP_IS_SWAPPED(e))
+        swap_release_slot(SWAP_DECODE_PTE(e));
+    else if ((e & VMM_FLAG_PAGE_OWNED) && (e & PTE_ADDR_MASK))
+        pmm_free_frame(e & PTE_ADDR_MASK);
+}
 
-    virt &= ~((uintptr_t)0xFFF);
-    if (virt >= MM_USER_END)
+/* Take `pages` leaves from `va` out of `root`, each table's in batches of one
+ * lock hold and one invalidation; `drop` also frees what the root owned. */
+static void user_leaves_take(uintptr_t root, uintptr_t va, uint64_t pages, int drop)
+{
+    while (pages) {
+        pte_t took[VMM_SPARSE_UNMAP_BATCH];
+        uint16_t at[VMM_SPARSE_UNMAP_BATCH];
+        uint64_t rflags, n = PT_ENTRIES - pt_index(va);
+        uint32_t i, nb = 0;
+        pte_t *leaf;
+
+        if (n > pages)
+            n = pages;
+        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+        leaf = leaf_slot(pt_walk(root & PTE_ADDR_MASK), va, 0, 0);
+        if (leaf) {
+            if (n > VMM_SPARSE_UNMAP_BATCH)
+                n = VMM_SPARSE_UNMAP_BATCH;
+            for (i = 0; i < n; i++) {
+                if (leaf[i] == 0)
+                    continue;
+                at[nb] = (uint16_t)i;
+                took[nb++] = leaf[i];
+                leaf[i] = 0;
+            }
+            user_pages_flush(va, at, nb);
+        }
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+        for (i = 0; drop && i < nb; i++)
+            user_leaf_drop(took[i]);
+        va += n * VMM_PAGE_SIZE;
+        pages -= n;
+    }
+}
+
+int vmm_map_user_range(uintptr_t root, uintptr_t va, uintptr_t phys, uint64_t pages, uint64_t bits)
+{
+    uint64_t done = 0;
+
+    va &= ~((uintptr_t)0xFFF);
+    phys &= PTE_ADDR_MASK;
+    if (va >= MM_USER_END || pages > (MM_USER_END - va) / VMM_PAGE_SIZE)
         return -1;
-#ifdef KERNEL_TESTS
-    if (vmm_map_fault_should_fire())
-        return -1;
-#endif
     if (!cpu_has(CPU_FEATURE_NX))
         bits &= ~VMM_FLAG_NX;
-    spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-    leaf = leaf_slot(pt_walk(root & PTE_ADDR_MASK), virt, 1, VMM_FLAG_USER);
-    /* A page already there, accessible or not, is the caller's to unmap. */
-    if (leaf && *leaf == 0) {
-        *leaf = (phys & PTE_ADDR_MASK) | bits;  /* no CPU caches an absent page */
-        rc = 0;
+    while (done < pages) {
+        /* One page table's part under one hold. */
+        uintptr_t at = va + done * VMM_PAGE_SIZE;
+        uint64_t rflags, i = 0, n = PT_ENTRIES - pt_index(at);
+        pte_t *leaf;
+
+        if (n > pages - done)
+            n = pages - done;
+#ifdef KERNEL_TESTS
+        for (i = 0; i < n; i++)
+            if (vmm_map_fault_should_fire())
+                goto undo;
+#endif
+        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
+        leaf = leaf_slot(pt_walk(root & PTE_ADDR_MASK), at, 1, VMM_FLAG_USER);
+        /* A page already there, accessible or not, is the caller's to unmap;
+         * no CPU caches an absent one. */
+        for (i = 0; leaf && i < n && leaf[i] == 0; i++)
+            leaf[i] = (phys + (done + i) * VMM_PAGE_SIZE) | bits;
+        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
+        done += i;
+        if (i < n)
+            goto undo;
     }
-    spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-    return rc;
+    return 0;
+undo:
+    user_leaves_take(root, va, done, 0);
+    return -1;
+}
+
+int vmm_map_user_leaf(uintptr_t root, uintptr_t virt, uintptr_t phys, uint64_t bits)
+{
+    return vmm_map_user_range(root, virt, phys, 1, bits);
 }
 
 int vmm_map_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys)
 {
     zero_page(phys);
     return vmm_map_user_leaf(cr3, virt, phys, VMM_USER_RW | VMM_FLAG_NX | VMM_FLAG_PAGE_OWNED);
-}
-
-int vmm_share_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys, uint64_t bits)
-{
-    return vmm_map_user_leaf(cr3, virt, phys, bits);
 }
 
 int vmm_make_user_pd(uintptr_t root, uintptr_t virt)
@@ -1798,15 +1914,17 @@ static pte_t *user_leaf_table(uintptr_t root, uintptr_t va)
     return leaf ? leaf - pt_index(va) : (pte_t *)0;
 }
 
-int vmm_fill_user_pages(uintptr_t root, uintptr_t va, uintptr_t end, uint64_t bits)
+int vmm_fill_user_pages(uintptr_t root, uintptr_t va, uintptr_t end, uint64_t bits,
+                        void (*fill)(void *page, uint64_t index, void *arg), void *arg)
 {
+    uint64_t index = 0;
     pte_t *t = (pte_t *)0;
 
     if (end > MM_USER_END)
         return -1;
     if (!cpu_has(CPU_FEATURE_NX))
         bits &= ~VMM_FLAG_NX;
-    for (; va < end; va += VMM_PAGE_SIZE) {
+    for (; va < end; va += VMM_PAGE_SIZE, index++) {
         uintptr_t frame;
 
 #ifdef KERNEL_TESTS
@@ -1820,7 +1938,10 @@ int vmm_fill_user_pages(uintptr_t root, uintptr_t va, uintptr_t end, uint64_t bi
         frame = pmm_alloc_frame();
         if (!frame)
             return -1;
-        memset(mm_phys_to_hhdm(frame), 0, VMM_PAGE_SIZE);
+        if (fill)
+            fill(mm_phys_to_hhdm(frame), index, arg);
+        else
+            memset(mm_phys_to_hhdm(frame), 0, VMM_PAGE_SIZE);
         t[pt_index(va)] = frame | bits | VMM_FLAG_PAGE_OWNED;
     }
     return 0;
@@ -1943,15 +2064,6 @@ int vmm_caller_range_ok(uintptr_t va, uint64_t len)
     return vmm_user_range_ok(read_cr3(), va, len);
 }
 
-/* What a user leaf that is gone held, when it was the process's own. */
-static void user_leaf_drop(pte_t e)
-{
-    if (SWAP_IS_SWAPPED(e))
-        swap_release_slot(SWAP_DECODE_PTE(e));
-    else if ((e & VMM_FLAG_PAGE_OWNED) && (e & PTE_ADDR_MASK))
-        pmm_free_frame(e & PTE_ADDR_MASK);
-}
-
 void vmm_unmap_user_range(uintptr_t root, uintptr_t va, uint64_t pages)
 {
     va &= ~((uintptr_t)0xFFF);
@@ -1959,35 +2071,7 @@ void vmm_unmap_user_range(uintptr_t root, uintptr_t va, uint64_t pages)
         return;
     if (pages > (MM_USER_END - va) / VMM_PAGE_SIZE)
         pages = (MM_USER_END - va) / VMM_PAGE_SIZE;
-    while (pages) {
-        /* One page table's part of the range, or a bounded batch of it, under
-         * one hold; what it held goes back after. */
-        pte_t took[VMM_SPARSE_UNMAP_BATCH];
-        uint64_t rflags, n = PT_ENTRIES - pt_index(va);
-        uint32_t i, nb = 0;
-        pte_t *leaf;
-
-        if (n > pages)
-            n = pages;
-        spin_lock_irqsave(&s_vmm_pt_lock, &rflags);
-        leaf = leaf_slot(pt_walk(root & PTE_ADDR_MASK), va, 0, 0);
-        if (leaf) {
-            if (n > VMM_SPARSE_UNMAP_BATCH)
-                n = VMM_SPARSE_UNMAP_BATCH;
-            for (i = 0; i < n; i++) {
-                if (leaf[i] == 0)
-                    continue;
-                took[nb++] = leaf[i];
-                leaf[i] = 0;
-                vmm_flush_tlb(va + i * VMM_PAGE_SIZE);
-            }
-        }
-        spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);
-        for (i = 0; i < nb; i++)
-            user_leaf_drop(took[i]);
-        va += n * VMM_PAGE_SIZE;
-        pages -= n;
-    }
+    user_leaves_take(root, va, pages, 1);
 }
 
 void vmm_unmap_user_page(uintptr_t cr3, uintptr_t virt)

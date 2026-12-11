@@ -855,7 +855,7 @@ static void test_pe_load_rollback_on_map_fail(void)
      * header mapped) and assert exact PMM frame restoration including all
      * newly allocated intermediate page tables (PT/PD/PDPT). */
     /* One record: the error string and the failing step together. */
-    TEST_KLOG_EXPECT("pe", "address-space limit failed (map failed at VA");
+    TEST_KLOG_EXPECT("pe", "address-space limit failed (cannot map");
     pmm_test_track_begin();
     vmm_map_fail_countdown_set(2);
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_ERR_ALLOC,
@@ -1283,7 +1283,7 @@ static void test_pe_pdata_lazy_and_oom_rollback(void)
     /* A failure on an allocation the load does need (#2, .text) rolls back
      * every frame and zeroes the entry out-parameter. */
     entry = 0x1234u;
-    TEST_KLOG_EXPECT("pe", "address-space limit failed (no frame for VA");
+    TEST_KLOG_EXPECT("pe", "address-space limit failed (cannot map");
     {
         uint32_t taken = 0;
         int rc;

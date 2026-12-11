@@ -333,24 +333,24 @@ static void pe_slot_clear(uint32_t i)
 
 void pe_root_gone(uintptr_t root)
 {
-    uint32_t i;
+    pe_dz_run_t *runs[PE_MAX_ACTIVE_IMAGES];
+    uint64_t rflags;
+    uint32_t i, n = 0;
 
     root &= PTE_ADDR_MASK;
     if (!root)
         return;
+    spin_lock_irqsave(&s_pe_lock, &rflags);
     for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
-        pe_dz_run_t *runs = (pe_dz_run_t *)0;
-        uint64_t rflags;
-
-        spin_lock_irqsave(&s_pe_lock, &rflags);
         if (s_pe_images[i].in_use && s_pe_images[i].root == root) {
-            runs = s_pe_images[i].dz_runs;
+            if (s_pe_images[i].dz_runs)
+                runs[n++] = s_pe_images[i].dz_runs;
             pe_slot_clear(i);
         }
-        spin_unlock_irqrestore(&s_pe_lock, rflags);
-        if (runs)
-            kfree(runs);
     }
+    spin_unlock_irqrestore(&s_pe_lock, rflags);
+    for (i = 0; i < n; i++)
+        kfree(runs[i]);
 }
 
 int pe_root_clone(uintptr_t src, uintptr_t dst)
@@ -359,18 +359,21 @@ int pe_root_clone(uintptr_t src, uintptr_t dst)
 
     src &= PTE_ADDR_MASK;
     dst &= PTE_ADDR_MASK;
-    for (i = 0; i < PE_MAX_ACTIVE_IMAGES; i++) {
+    for (i = 0; ; i++) {
         pe_dz_run_t *runs = (pe_dz_run_t *)0;
-        const pe_active_image_t *img = &s_pe_images[i];
+        const pe_active_image_t *img;
         uint64_t rflags;
         uint32_t count;
         int rc = -1;
 
         spin_lock_irqsave(&s_pe_lock, &rflags);
-        if (!img->in_use || img->root != src) {
+        while (i < PE_MAX_ACTIVE_IMAGES && (!s_pe_images[i].in_use || s_pe_images[i].root != src))
+            i++;
+        if (i == PE_MAX_ACTIVE_IMAGES) {
             spin_unlock_irqrestore(&s_pe_lock, rflags);
-            continue;
+            return 0;
         }
+        img = &s_pe_images[i];
         count = img->dz_count;
         spin_unlock_irqrestore(&s_pe_lock, rflags);
         if (count) {
@@ -403,7 +406,6 @@ int pe_root_clone(uintptr_t src, uintptr_t dst)
             return -1;
         }
     }
-    return 0;
 }
 
 int pe_is_image_va(uintptr_t va)
@@ -1105,39 +1107,49 @@ uint32_t pe_section_page_copy(uint32_t raw_ptr, uint32_t raw_sz, uint32_t page_o
     return (uint32_t)len;
 }
 
-/* Map one file-backed page: allocate frame, copy the file bytes through the
- * HHDM, zero only the rest of the page, map at VA.
- * Increments *total_pages on success. Returns 0 or -1. */
-static int pe_map_one_page(uint64_t va, const uint8_t *data,
-                           uint64_t data_offset, uint32_t copy_len,
-                           uint64_t flags, uint32_t *total_pages)
+/* How many of `pages` pages hold file bytes; they come first. */
+static uint64_t pe_file_pages(uint32_t raw_ptr, uint32_t raw_sz, uint64_t size, uint64_t pages)
 {
-    uintptr_t frame = pmm_alloc_frame();
-    if (!frame) {
-        klog(LOG_ERROR, "pe", "pe_load: %s (no frame for VA 0x%x)", pe_strerror(PE_ERR_ALLOC), va);
+    uint64_t n = ((uint64_t)raw_sz + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE;
+
+    if ((uint64_t)raw_ptr >= size)
+        return 0;
+    if (n > (size - raw_ptr + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE)
+        n = (size - raw_ptr + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE;
+    return n < pages ? n : pages;
+}
+
+/* A run of a file's bytes that pages are filled from. */
+struct pe_file_run { const uint8_t *data; uint64_t size; uint32_t raw_ptr, raw_sz; };
+
+/* Page `index` of the run: its file bytes, then zeros. Written once. */
+static void pe_fill_page(void *page, uint64_t index, void *arg)
+{
+    const struct pe_file_run *run = (const struct pe_file_run *)arg;
+    uint64_t off;
+    uint32_t len = pe_section_page_copy(run->raw_ptr, run->raw_sz, (uint32_t)index * VMM_PAGE_SIZE,
+                                        run->size, &off);
+
+    memcpy(page, run->data + off, len);
+    if (len < VMM_PAGE_SIZE)
+        memset((uint8_t *)page + len, 0, VMM_PAGE_SIZE - len);
+}
+
+/* Map those of the `pages` pages at `va` that hold file bytes, which come
+ * first, and add them to *total_pages. Returns how many, or -1. */
+static int64_t pe_map_file_pages(uint64_t va, uint32_t pages, struct pe_file_run *run,
+                                 uint64_t flags, uint32_t *total_pages)
+{
+    uint32_t n = (uint32_t)pe_file_pages(run->raw_ptr, run->raw_sz, run->size, pages);
+
+    if (vmm_fill_user_pages(vmm_active_root(), (uintptr_t)va, (uintptr_t)va + (uintptr_t)n * VMM_PAGE_SIZE,
+                            flags, pe_fill_page, run) != 0) {
+        klog(LOG_ERROR, "pe", "pe_load: %s (cannot map %u pages at 0x%x)", pe_strerror(PE_ERR_ALLOC),
+             (uint64_t)n, va);
         return -1;
     }
-
-    uint8_t *dst = (uint8_t *)mm_phys_to_hhdm(frame);
-    uint32_t copied = (copy_len > 0 && data) ? copy_len : 0u;
-
-    if (copied > VMM_PAGE_SIZE)
-        copied = VMM_PAGE_SIZE;
-    if (copied)
-        memcpy(dst, data + data_offset, copied);
-    /* Every byte is written before the page is mapped: file bytes, then
-     * zeros for the uninitialised tail. A full page is written once. */
-    if (copied < VMM_PAGE_SIZE)
-        memset(dst + copied, 0, VMM_PAGE_SIZE - copied);
-
-    if (vmm_map_user_leaf(vmm_active_root(), (uintptr_t)va, frame, flags | VMM_FLAG_PAGE_OWNED) != 0) {
-        klog(LOG_ERROR, "pe", "pe_load: %s (map failed at VA 0x%x)", pe_strerror(PE_ERR_ALLOC), va);
-        pmm_free_frame(frame);   /* never mapped, so rollback cannot reach it */
-        return -1;
-    }
-
-    (*total_pages)++;
-    return 0;
+    *total_pages += n;
+    return n;
 }
 
 #define PE_NO_TABLE (~0ULL)   /* "no table counted yet" in pe_span_tables */
@@ -1219,12 +1231,7 @@ static uint64_t pe_footprint_frames(const pe_validate_result_t *v,
             continue;
         }
         /* PAGE_NOACCESS: only the file-backed pages take frames. */
-        eager = ((uint64_t)raw_sz + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE;
-        if ((uint64_t)raw_ptr >= size)
-            eager = 0;
-        else if (eager > (size - raw_ptr + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE)
-            eager = (size - raw_ptr + VMM_PAGE_SIZE - 1) / VMM_PAGE_SIZE;
-        eager = eager < num_pages ? eager : num_pages;
+        eager = pe_file_pages(raw_ptr, raw_sz, size, num_pages);
         total += eager;
         total += pe_span_tables(image_base + sec_rva, eager, last);
     }
@@ -1457,32 +1464,19 @@ static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_o
                                                     lay.section_alignment) /
                                         VMM_PAGE_SIZE);
         uint64_t hdr_flags = VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_NX;
-        uint32_t p;
-        for (p = 0; p < hdr_pages; p++) {
-            uint32_t offset = p * VMM_PAGE_SIZE;
-            uint32_t copy_len = VMM_PAGE_SIZE;
-            if (offset >= size_of_headers)
-                copy_len = 0;
-            else if (offset + copy_len > size_of_headers)
-                copy_len = size_of_headers - offset;
-            if (offset + copy_len > size)
-                copy_len = (offset < size) ? (uint32_t)(size - offset) : 0;
+        struct pe_file_run run = { data, size, 0, size_of_headers };
+        int64_t p = pe_map_file_pages(image_base, hdr_pages, &run, hdr_flags, &total_pages_mapped);
 
-            if (copy_len == 0) {
-                uint64_t tail_start = image_base + offset;
-                uint64_t tail_end   = image_base +
-                                      (uint64_t)hdr_pages * VMM_PAGE_SIZE;
-                pe_dz_append_range(dz_runs, &dz_count, dz_cap,
-                                   tail_start, tail_end, hdr_flags);
-                total_pages_dz += (hdr_pages - p);
-                break;
-            } else if (pe_map_one_page(image_base + offset, data, offset,
-                                       copy_len, hdr_flags,
-                                       &total_pages_mapped) != 0) {
-                kfree(dz_runs);
-                pe_unload(image_base);
-                return PE_ERR_ALLOC;
-            }
+        if (p < 0) {
+            kfree(dz_runs);
+            pe_unload(image_base);
+            return PE_ERR_ALLOC;
+        }
+        if (p < hdr_pages) {
+            pe_dz_append_range(dz_runs, &dz_count, dz_cap,
+                               image_base + (uint64_t)p * VMM_PAGE_SIZE,
+                               image_base + (uint64_t)hdr_pages * VMM_PAGE_SIZE, hdr_flags);
+            total_pages_dz += hdr_pages - (uint32_t)p;
         }
     }
 
@@ -1526,31 +1520,22 @@ static int pe_load_core(const uint8_t *data, uint64_t size, uint64_t *entry_va_o
                     flags |= VMM_FLAG_NX;
             }
 
-            uint32_t p;
-            for (p = 0; p < num_pages; p++) {
-                uint32_t page_off = p * VMM_PAGE_SIZE;
-                uint64_t file_off;
-                uint32_t copy_len = pe_section_page_copy(raw_ptr, raw_sz, page_off,
-                                                         size, &file_off);
+            struct pe_file_run run = { data, size, raw_ptr, raw_sz };
+            int64_t p = pe_map_file_pages(image_base + sec_rva, num_pages, &run, flags,
+                                          &total_pages_mapped);
 
-                if (copy_len == 0) {
-                    /* Record the entire contiguous zero-fill tail in O(1)
-                     * rather than iterating page-by-page across sparse BSS. */
-                    uint64_t tail_start = image_base + sec_rva + page_off;
-                    uint64_t tail_end   = image_base + sec_rva +
-                                          (uint64_t)num_pages * VMM_PAGE_SIZE;
-                    pe_dz_append_range(dz_runs, &dz_count, dz_cap,
-                                       tail_start, tail_end, flags);
-                    if (flags & VMM_FLAG_PRESENT)
-                        total_pages_dz += (num_pages - p);
-                    break;
-                } else if (pe_map_one_page(image_base + sec_rva + page_off,
-                                           data, file_off, copy_len,
-                                           flags, &total_pages_mapped) != 0) {
-                    kfree(dz_runs);
-                    pe_unload(image_base);
-                    return PE_ERR_ALLOC;
-                }
+            if (p < 0) {
+                kfree(dz_runs);
+                pe_unload(image_base);
+                return PE_ERR_ALLOC;
+            }
+            if (p < num_pages) {
+                /* The zero-fill tail, whole: never page by page across BSS. */
+                pe_dz_append_range(dz_runs, &dz_count, dz_cap,
+                                   image_base + sec_rva + (uint64_t)p * VMM_PAGE_SIZE,
+                                   image_base + sec_rva + (uint64_t)num_pages * VMM_PAGE_SIZE, flags);
+                if (flags & VMM_FLAG_PRESENT)
+                    total_pages_dz += num_pages - (uint32_t)p;
             }
 
             /* Log section */
