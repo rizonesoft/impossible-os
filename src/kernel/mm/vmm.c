@@ -2552,14 +2552,22 @@ int vmm_split_huge_page(uintptr_t virt)
  * injector never fires. */
 static const struct thread *s_stack_guard_restore_fail_next;   /* for this thread alone */
 
-static int stack_guard_restore_should_fail(void)
+static uintptr_t s_stack_guard_restore_failed;
+
+static int stack_guard_restore_should_fail(uintptr_t page)
 {
     const struct thread *armed = __atomic_load_n(&s_stack_guard_restore_fail_next, __ATOMIC_ACQUIRE);
 
     if (!armed || armed != thread_current())
         return 0;
+    s_stack_guard_restore_failed = page;
     __atomic_store_n(&s_stack_guard_restore_fail_next, (const struct thread *)0, __ATOMIC_RELEASE);
     return 1;
+}
+
+uintptr_t vmm_test_stack_guard_restore_failed(void)
+{
+    return s_stack_guard_restore_failed;
 }
 
 int vmm_test_stack_guard_restore_fail_none(void)
@@ -2616,7 +2624,7 @@ int vmm_install_stack_guard(uintptr_t va, uintptr_t frame, const char *label)
         int forced_fail = 0;
 
 #ifdef KERNEL_TESTS
-        forced_fail = stack_guard_restore_should_fail();
+        forced_fail = stack_guard_restore_should_fail(page);
 #endif
         spin_lock_irqsave(&guard_page_lock, &irq_flags);
         e = guard_page_find_locked(page);
@@ -2668,7 +2676,7 @@ int vmm_uninstall_stack_guard(uintptr_t va, uintptr_t frame)
     if (e && e->leaf && (e->leaf & PTE_ADDR_MASK) == (uint64_t)fpage) {
         rc = VMM_GUARD_KEPT;
 #ifdef KERNEL_TESTS
-        forced_fail = stack_guard_restore_should_fail();
+        forced_fail = stack_guard_restore_should_fail(page);
 #endif
     }
     if (rc == VMM_GUARD_KEPT && !forced_fail && !vmm_translate(page, &phys, &flags) &&

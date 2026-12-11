@@ -831,6 +831,8 @@ static void test_stack_guard_refused_remotely(void)
         tlb_test_set_remote_probe(0, (void (*)(void *))0, (void *)0);
         if (rc == VMM_GUARD_UNAVAILABLE)
             pmm_free_contiguous(phys, 2);
+        else if (rc == VMM_GUARD_KEPT)
+            (void)kstack_free(va + 4096u, 1);
         return;
     }
     TEST_ASSERT_EQ(s_guard_probe_rc, -1, "target is refused at the guard");
@@ -842,8 +844,10 @@ static void test_stack_guard_refused_remotely(void)
     TEST_ASSERT_EQ(tlb_shootdown((uintptr_t)&s_shoot_seen, 1), 0, "last round acknowledged");
     TEST_ASSERT_EQ(s_guard_probe_rc, 0, "target reads the released page");
     tlb_test_set_remote_probe(0, (void (*)(void *))0, (void *)0);
-    if (rc == 0)        /* else its frames stay out of the allocator */
+    if (rc == 0)
         pmm_free_contiguous(phys, 2);
+    else
+        (void)kstack_free(va + 4096u, 1);   /* retried with the stacks */
 }
 
 /* kstack_alloc: the stack is a direct-map address, its bottom page is a
@@ -896,6 +900,8 @@ static void test_stack_guard_failed_shootdown(void)
     TEST_ASSERT_EQ(vmm_get_physical(va), (uint64_t)phys, "released: leaf back");
     if (rc == 0)
         pmm_free_contiguous(phys, 2);
+    else
+        (void)kstack_free(va + 4096u, 1);
 }
 
 static void test_kstack_guard_lifecycle(void)
@@ -938,6 +944,8 @@ static void test_kstack_deferred_release(void)
     int armed;
 
     TEST_ASSERT_EQ(kstack_test_first_deferred(), 0ull, "no stack waits before the test");
+    if (kstack_test_first_deferred())
+        return;
 
     /* Released by its owner, and tried again. */
     base = kstack_alloc(2, label);
@@ -974,11 +982,11 @@ static void test_kstack_deferred_release(void)
     (void)tlb_test_fail_none();
     TEST_ASSERT_EQ(vmm_test_stack_guard_restore_fail_none(), 0, "the install's undo was refused");
     TEST_ASSERT_EQ(next, 0ull, "no stack without its guard");
-    base = kstack_test_first_deferred();
-    TEST_ASSERT(base != 0, "its run waits for a retry");
+    base = vmm_test_stack_guard_restore_failed() + KSTACK_PAGE_SIZE;
+    TEST_ASSERT(kstack_test_deferred(base), "its run waits for a retry");
     kstack_test_watch(base);
     kstack_retry_deferred();
-    TEST_ASSERT_EQ(kstack_test_first_deferred(), 0ull, "the retry took it");
+    TEST_ASSERT(!kstack_test_deferred(base), "the retry took it");
     TEST_ASSERT_EQ(kstack_test_watch_frees(), 3, "and its frames went back");
 
     /* The fork path: the child's root fails just after it took its stack. */
@@ -994,15 +1002,15 @@ static void test_kstack_deferred_release(void)
     TEST_ASSERT_EQ(vmm_test_stack_guard_restore_fail_none(), 0, "and at its stack's release");
     TEST_ASSERT_EQ(self->cr3, root, "the parent keeps its own root");
     task_exec_test_replace_root(0);
-    base = kstack_test_first_deferred();
-    TEST_ASSERT(base != 0, "the failed fork's stack waits for a retry");
-    guard = base - KSTACK_PAGE_SIZE;
+    guard = vmm_test_stack_guard_restore_failed();
+    base = guard + KSTACK_PAGE_SIZE;
+    TEST_ASSERT(kstack_test_deferred(base), "the failed fork's stack waits for a retry");
 
     /* The next stack anyone takes tries it, unasked, and may be given it. */
     kstack_test_watch(base);
     next = kstack_alloc(2, label);
     TEST_ASSERT(next != 0, "a stack taken while one waits");
-    TEST_ASSERT(!base || !kstack_test_deferred(base), "taking it released the waiting one");
+    TEST_ASSERT(!kstack_test_deferred(base), "taking it released the waiting one");
     TEST_ASSERT_EQ(kstack_test_watch_frees(), TASK_STACK_SIZE / 4096u + 1u, "whose frames went back, once");
     if (next && next == base)
         TEST_ASSERT(vmm_guard_page_label(guard) == label, "and then to the new stack, with a guard of its own");
