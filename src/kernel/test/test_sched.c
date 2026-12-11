@@ -17,6 +17,7 @@
 #include "kernel/idt.h"           /* struct interrupt_frame (exec frame handoff) */
 #include "libc/string.h"          /* memset -- zero a local frame fixture */
 #include "kernel/nt/filetime.h"   /* NS_PER_FILETIME_TICK, FILETIME_* (accounting math) */
+#include "kernel/nt/zw.h"
 #include "kernel/time/wall_clock.h" /* wall_clock_time_sourced (CreateTime stamp test) */
 #include "kernel/sched/irql.h"
 #include "kernel/sched/irql_store.h"
@@ -468,7 +469,8 @@ static void test_sched_created_suspended(void)
 {
     uint64_t words[SSDT_ARGC_MAX] = {0};
     HANDLE h = 0;
-    uint32_t tid;
+    uint32_t tid, threads, mode;
+    NTSTATUS st;
     int i;
 
     g_thread_ran = 0;
@@ -487,6 +489,13 @@ static void test_sched_created_suspended(void)
     words[7] = 12;
     TEST_ASSERT_EQ(ssdt_dispatch_words(SSDT_NtCreateThreadEx, words), STATUS_NOT_SUPPORTED, "a place for it");
     words[7] = 0;
+    threads = task_current()->num_threads;
+    mode = ssdt_previous_mode();
+    ssdt_set_previous_mode(SSDT_USER_MODE);           /* whose handle cannot go in the kernel */
+    st = ssdt_dispatch_words(SSDT_NtCreateThreadEx, words);
+    ssdt_set_previous_mode(mode);
+    TEST_ASSERT_EQ(st, STATUS_ACCESS_VIOLATION, "nowhere for the handle");
+    TEST_ASSERT_EQ(task_current()->num_threads, threads, "so no thread is made");
     TEST_ASSERT_EQ(ssdt_dispatch_words(SSDT_NtCreateThreadEx, words), STATUS_SUCCESS, "created suspended");
     tid = (uint32_t)h;
     if (tid == 0 || tid >= THREAD_MAX)

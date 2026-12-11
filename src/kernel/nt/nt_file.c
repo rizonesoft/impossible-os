@@ -136,6 +136,20 @@ static NTSTATUS nt_file_reply(IO_STATUS_BLOCK *iosb, void *info, const void *rec
     return NT_SUCCESS(st) ? status : st;
 }
 
+/* A call that changes something is not made if its caller could not be told of
+ * it: the block is probed first. What became of it is what the call returns,
+ * even if the block has gone meanwhile. */
+static NTSTATUS nt_file_probe(IO_STATUS_BLOCK *iosb)
+{
+    return iosb ? ProbeForWriteIfUser(iosb, sizeof(*iosb), 4) : STATUS_SUCCESS;
+}
+
+static NTSTATUS nt_file_done(IO_STATUS_BLOCK *iosb, NTSTATUS status)
+{
+    (void)nt_file_reply(iosb, (void *)0, (void *)0, 0, 0, status);
+    return status;
+}
+
 static NTSTATUS NtQueryInformationFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
                                                uint64_t a4, uint64_t a5)
 {
@@ -498,9 +512,12 @@ static NTSTATUS nt_file_set_info(HANDLE fh, const void *info, uint32_t length, u
 static NTSTATUS NtSetInformationFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
                                              uint64_t a4, uint64_t a5)
 {
-    NTSTATUS st = nt_file_set_info((HANDLE)(int32_t)a1, (const void *)a3, (uint32_t)a4, (uint32_t)a5);
+    IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
+    NTSTATUS st = nt_file_probe(iosb);
 
-    return nt_file_reply((IO_STATUS_BLOCK *)a2, (void *)0, (void *)0, 0, 0, st);
+    if (!NT_SUCCESS(st))
+        return st;
+    return nt_file_done(iosb, nt_file_set_info((HANDLE)(int32_t)a1, (const void *)a3, (uint32_t)a4, (uint32_t)a5));
 }
 
 /* ---- NtDeleteFile ------------------------------------------------------- */
@@ -593,18 +610,13 @@ static NTSTATUS NtLockFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     fo = file_from_handle(fh);
     if (!fo || !fo->vfs_node)
         return STATUS_INVALID_HANDLE;
-    /* A lock its caller cannot be told of is not taken. Until the call is over
-     * the block says it is pending; what the call returns tells of a lock taken,
-     * whatever became of the block meanwhile. */
-    st = nt_file_reply(iosb, (void *)0, (void *)0, 0, 0, STATUS_PENDING);
-    if (st != STATUS_PENDING)
+    st = nt_file_probe(iosb);
+    if (!NT_SUCCESS(st))
         return st;
 
     ret = vfs_lock_file(fo->vfs_node, task_current()->pid,
                         offset, length, 1 /* exclusive */);
-    st = ret == 0 ? STATUS_SUCCESS : STATUS_LOCK_NOT_GRANTED;
-    (void)nt_file_reply(iosb, (void *)0, (void *)0, 0, 0, st);
-    return st;
+    return nt_file_done(iosb, ret == 0 ? STATUS_SUCCESS : STATUS_LOCK_NOT_GRANTED);
 }
 
 static NTSTATUS NtUnlockFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,

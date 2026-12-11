@@ -224,10 +224,17 @@ static NTSTATUS NtOpenProcess_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 static NTSTATUS create_thread(HANDLE *out_handle, thread_entry_t entry, void *arg,
                               uint32_t stack_size, uint32_t create_suspended)
 {
+    HANDLE handle;
+    NTSTATUS st;
     int tid;
 
     if (!out_handle || !entry)
         return STATUS_INVALID_PARAMETER;
+
+    /* No thread is made for a caller that cannot be given its handle. */
+    st = ProbeForWriteIfUser(out_handle, sizeof(*out_handle), sizeof(*out_handle));
+    if (!NT_SUCCESS(st))
+        return st;
 
     tid = thread_create_state(entry, arg, stack_size, create_suspended != 0);
     if (tid < 0)
@@ -246,7 +253,8 @@ static NTSTATUS create_thread(HANDLE *out_handle, thread_entry_t entry, void *ar
     }
 
     /* Return thread ID as handle (simplified; proper OB handle allocation later) */
-    *out_handle = (HANDLE)tid;
+    handle = (HANDLE)tid;
+    (void)nt_put(out_handle, &handle, sizeof(handle));
 
     klog(LOG_DEBUG, "nt", "NtCreateThread: TID %u (suspended=%u)",
          (uint64_t)tid, (uint64_t)create_suspended);
@@ -273,7 +281,8 @@ static NTSTATUS NtCreateThreadEx_handler(uint64_t a1, uint64_t a2, uint64_t a3, 
                                          uint64_t a9, uint64_t a10, uint64_t a11)
 {
     HANDLE process = (HANDLE)(int32_t)a4;
-    uint64_t stack = a9 > THREAD_STACK_SIZE ? a9 : THREAD_STACK_SIZE;
+    uint64_t least = task_current()->peb ? USER_STACK_SIZE : THREAD_STACK_SIZE;
+    uint64_t stack = a9 > least ? a9 : least;
 
     (void)a2; (void)a3;
 

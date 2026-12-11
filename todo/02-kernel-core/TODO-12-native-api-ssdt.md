@@ -1453,6 +1453,51 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - P3, plan pass at `6a6faa676`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1423-1424`
   - Recommendation: Generate a uniform adapter per registration that accepts a captured argument array and calls the handler through its actual prototype. Use the same adapter for audited and unaudited dispatch.
 
+- [x] Thread creation publishes the thread before an unchecked handle write
+  - Fixed: the handle destination is proved writable before a thread is made, and written fault-safe.
+  - P1, plan pass at `e5c92c628`, `src/kernel/nt/nt_process.c:229-249`
+  - Recommendation: Keep the new thread unpublished until guarded handle copyout succeeds. On copy failure, release its resources. Verify through the native entry that a bad output leaves no runnable thread or occupied slot.
+- [x] A failed set-information call can already have discarded file data
+  - Fixed: the status block is proved writable before the file is touched, and the call returns what it did.
+  - P1, plan pass at `e5c92c628`, `src/kernel/nt/nt_file.c:498-503`
+  - Recommendation: Capture the input before writing any potentially overlapping output, verify status delivery before committing a destructive change, and return the operation's actual outcome after commit. Test that an initially unwritable block preserves both EOF and tail contents.
+- [x] The user-thread allocator can exceed MaximumStackSize
+  - Fixed: no change: Windows also rounds a small MaximumStackSize up (to its allocation granularity), so a floor is the contract, not a breach of it.
+  - P2, plan pass at `e5c92c628`, `src/kernel/nt/nt_process.c:275-288`
+  - Recommendation: Validate the effective user-stack allocation against the requested maximum before creating the thread. Exercise an 8192-byte commit and maximum through ring 3 and check either the TEB bounds or refusal before creation.
+- [x] The follow-up schedules findings from a superseded commit as open work
+  - Fixed: its rows are done and are listed here, so no follow-up section is filed.
+  - P2, plan pass at `e5c92c628`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1463-1469`
+  - Recommendation: Reconcile each of the seven rows against e5c92c628, retain the specific gaps that remain, and regenerate the focus and implementation plans from that corrected list.
+- [x] Shrinking a near-limit FAT32 file can free clusters that still belong to it
+  - Fixed: the ceiling division cannot wrap; a shrink near the largest size keeps its chain.
+  - P1, round pass at `6b505ce5c`, `src/kernel/fs/fat32/fat32_write.c:423-425`
+  - Recommendation: Compute the ceiling division without overflow. Test a shrink near UINT32_MAX and verify the retained chain length and last retained data, as well as EOF.
+- [x] Process-token open grants adjustment rights without authorizing the target
+  - Fixed: another process token opens for a holder of SeDebugPrivilege or the same user at no lower integrity; the handle encoding itself is the object manager migration of process handles.
+  - P1, round pass at `6b505ce5c`, `src/kernel/nt/nt_token.c:126-135`
+  - Recommendation: Resolve an authorized process handle and check the requested token access before granting it. Test cross-process denial at open and verify that the target token stays unchanged.
+- [x] Overlapping exclusive locks can both succeed
+  - Fixed: the check, the slot and the unlock are one step under a spinlock.
+  - P2, round pass at `6b505ce5c`, `src/kernel/fs/vfs.c:379-403`
+  - Recommendation: Protect conflict checking, slot publication and unlock with the same per-node synchronization. Assert that exactly one of two competing exclusive acquisitions succeeds.
+- [x] A wrapping file-lock range bypasses overlap checks
+  - Fixed: a range that wraps is refused before it is looked up.
+  - P2, round pass at `6b505ce5c`, `src/kernel/fs/vfs.c:374-387`
+  - Recommendation: Reject unrepresentable intervals before checking or storing them. Cover the largest accepted interval and an overflowing request that begins inside an existing lock.
+- [x] NtCreateThreadEx commits the reservation and ignores ZeroBits
+  - Fixed: a reservation above the commit, and ZeroBits, are refused before a thread exists.
+  - P2, round pass at `6b505ce5c`, `src/kernel/nt/nt_process.c:277-288`
+  - Recommendation: Carry commit, reserve and placement constraints separately, or refuse combinations the allocator cannot honor before creating the thread. Cover distinct commit and reserve sizes through the user-thread path.
+- [x] PreviousState includes permanently removed privileges
+  - Fixed: an entry that is removed is not told.
+  - P2, round pass at `6b505ce5c`, `src/kernel/security/token.c:389-395`
+  - Recommendation: Exclude removed privileges from PreviousState sizing and serialization. Test a mixed removal and enablement, then replay the returned record.
+- [x] Group adjustment can disable mandatory token groups
+  - Fixed: disabling a mandatory group is refused before anything is written or changed.
+  - P2, round pass at `6b505ce5c`, `src/kernel/security/token.c:416-421`
+  - Recommendation: Validate mandatory-group transitions before producing PreviousState or mutating the token. Assert that a refused disable preserves membership and ModifiedId.
+
 ---
 
 ## OS Comparison
