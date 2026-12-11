@@ -29,6 +29,7 @@
 #include "kernel/cpu_regs.h"      /* CR0_TS */
 #include "kernel/cpu_security.h"  /* cr0_write_safe (CR0 pin preservation) */
 #include "kernel/klog.h"
+#include "kernel/errno.h"
 #include "kernel/exec.h"
 #include "kernel/env.h"
 #include "kernel/eif.h"
@@ -3408,10 +3409,15 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
     /* A file its format's loader would refuse (a DLL, a malformed PE) is
      * refused here, from its bytes alone, while the caller's image is intact:
      * past the commit point the same refusal costs the caller its running
-     * image. */
-    if (!(claim && claim->admitted) && exec_admit(data, size, &exec_err) != 0) {
-        klog(LOG_ERROR, "sched", "task_exec: PID %u: the file is not a program a loader can start",
-             (uint64_t)pid);
+     * image. What the load needs that another load could take (a PE's image
+     * record) is claimed with it, before anything is allocated. A caller that
+     * claimed earlier (SYS_EXEC, before it replaced argv) keeps its claim until
+     * the commit point. exec_load_fmt_ticket consumes the claim; every
+     * pre-commit return below gives it back. */
+    if (!(claim && claim->admitted) && exec_reserve(data, size, &ticket, &exec_err) != 0) {
+        klog(LOG_ERROR, "sched", "task_exec: PID %u: %s", (uint64_t)pid,
+             exec_err == EBUSY ? "there is no place for the image"
+                               : "the file is not a program a loader can start");
         return -1;
     }
 
@@ -3431,6 +3437,7 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
             klog(LOG_ERROR, "sched",
                  "task_exec: argv frame (%u B, argc %d) exceeds user stack",
                  need, t_argc);
+            exec_release(&ticket);
             return -1;
         }
         {
@@ -3441,6 +3448,7 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
         if (!argv_addrs) {
             klog(LOG_ERROR, "sched",
                  "task_exec: OOM allocating argv address table (argc %d)", t_argc);
+            exec_release(&ticket);
             return -1;
         }
         use_argv = 1;
@@ -3456,6 +3464,7 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
          * returns -1 to a caller that can still use it. Past the commit point
          * there is no way to decline an unguarded stack. */
         klog(LOG_WARN, "sched", "task_exec: no guarded replacement kernel stack -- exec refused");
+        exec_release(&ticket);
         if (argv_addrs) kfree(argv_addrs);
         return -1;
     }
@@ -3464,28 +3473,16 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
     if (!new_root) {
         klog(LOG_ERROR, "sched", "task_exec: no memory for the new address space -- exec refused");
         (void)task_free_kernel_stack(new_kstack);
+        exec_release(&ticket);
         if (argv_addrs) kfree(argv_addrs);
         return -1;
     }
 
-    /* Claim what the load needs that another load could take (a PE's
-     * preferred span), last of the fallible work: a taken span refuses here,
-     * into a caller whose image is still its own. Past the commit point the
-     * same collision cost the caller its image. exec_load_fmt_ticket consumes
-     * the claim; every pre-commit return below gives it back. A caller that
-     * claimed earlier (SYS_EXEC, before it replaced argv) hands its claim
-     * over here instead. */
+    /* A caller's own claim is taken over once nothing can fail. */
     if (claim && claim->fmt) {
         ticket = *claim;
         claim->fmt = (const exec_format_t *)0;
         claim->token = -1;
-    } else if (exec_reserve(data, size, &ticket, &exec_err) != 0) {
-        klog(LOG_ERROR, "sched", "task_exec: PID %u: the image's address range is taken",
-             (uint64_t)pid);
-        vmm_destroy_user_pml4(new_root);
-        task_free_kernel_stack(new_kstack);
-        if (argv_addrs) kfree(argv_addrs);
-        return -1;
     }
 
     /* ================= COMMIT POINT =================

@@ -618,6 +618,7 @@ static void test_pe_validate_odd_lfanew(void)
 
 static void test_pe_load_ex_errors_and_strerror(void)
 {
+    exec_ticket_t ticket;
     uint8_t buf[1024];
     uint32_t i;
     uint64_t entry = 0xDEADULL;
@@ -682,17 +683,18 @@ static void test_pe_load_ex_errors_and_strerror(void)
      * refuse before it replaces the caller's image. */
     build_minimal_pe32plus(buf);
     TEST_ASSERT_EQ(pe_admit(buf, sizeof(buf)), 0, "a console program is admitted");
-    TEST_ASSERT_EQ(exec_admit(buf, sizeof(buf), (int *)0), 0, "and exec admits it");
+    TEST_ASSERT_EQ(exec_reserve(buf, sizeof(buf), &ticket, (int *)0), 0, "and exec admits it");
+    exec_release(&ticket);
     buf[0xDC] = 0x02;                   /* Subsystem = WINDOWS_GUI */
     TEST_ASSERT_EQ(pe_admit(buf, sizeof(buf)), 0, "a GUI program is admitted");
     buf[0x97] = 0x20;                   /* DLL */
     {
         int aerr = 0;
-        TEST_ASSERT_EQ(exec_admit(buf, sizeof(buf), &aerr), -1, "exec refuses a DLL before the commit point");
+        TEST_ASSERT_EQ(exec_reserve(buf, sizeof(buf), &ticket, &aerr), -1, "a DLL is refused");
         TEST_ASSERT_EQ(aerr, ENOEXEC, "with ENOEXEC");
     }
     for (i = 0; i < 16; i++) buf[i] = 'x';
-    TEST_ASSERT_EQ(exec_admit(buf, 16, (int *)0), 0, "a file no format matches is left to the loader");
+    TEST_ASSERT_EQ(exec_reserve(buf, 16, &ticket, (int *)0), 0, "a file no format matches is left to the loader");
 
     /* Invalid SectionAlignment -> PE_ERR_BAD_LAYOUT */
     build_minimal_pe32plus(buf);
@@ -1386,6 +1388,31 @@ static void test_pe_exec_reservation(void)
     TEST_ASSERT_EQ(pe_load_ex(buf, sizeof(buf), &entry), PE_OK, "a given-back span loads again");
     if (entry != 0)
         pe_unload(base);
+}
+
+/* A program there is no image record for is refused before its address space
+ * is made. */
+static void test_exec_refused_before_address_space(void)
+{
+    uint8_t buf[1024];
+    exec_ticket_t t[64];
+    uint32_t n;
+
+    memset(buf, 0, sizeof(buf));
+    build_minimal_pe32plus(buf);
+    for (n = 0; n < 64; n++) {
+        pe_test_set_base(buf, 0x140260000ULL + n * 0x100000ULL);
+        if (exec_reserve(buf, sizeof(buf), &t[n], (int *)0) != 0)
+            break;
+    }
+    TEST_ASSERT(n > 0 && n < 64, "each image record is claimed");
+    TEST_ASSERT_EQ(fault_site_arm_set(FI_ALLOC_PMM, FAULT_SITE_EXEC_PRIVATE_FRAMES), 0, "armed");
+    TEST_KLOG_EXPECT("sched", "there is no place for the image");
+    TEST_ASSERT_EQ(task_exec(buf, sizeof(buf), (struct task_exec_staging *)0), -1, "the exec is refused");
+    TEST_ASSERT(fault_site_arm_peek(FI_ALLOC_PMM) != 0, "with no page of a new address space asked for");
+    fault_site_arm_clear(FI_ALLOC_PMM);
+    while (n-- > 0)
+        exec_release(&t[n]);
 }
 
 static void test_pe_load_collision_preserves_existing(void)
@@ -3534,6 +3561,8 @@ void test_register_exec(void)
                             test_pe_load_collision_preserves_existing, TEST_CAT_EXEC);
     test_suite_register_cat("PE: exec claims the span before it commits",
                             test_pe_exec_reservation, TEST_CAT_EXEC);
+    test_suite_register_cat("exec: refused before its address space",
+                            test_exec_refused_before_address_space, TEST_CAT_EXEC);
     test_suite_register_cat("PE: short name no BSS overback",
                             test_pe_import_short_name_no_bss_overback, TEST_CAT_EXEC);
     test_suite_register_cat("PE: load 65 demand-zero runs", test_pe_load_many_dz_runs, TEST_CAT_EXEC);

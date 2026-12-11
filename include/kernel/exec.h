@@ -123,14 +123,8 @@ uint64_t exec_load(const uint8_t *data, uint64_t size, int *err);
 uint64_t exec_load_fmt(const uint8_t *data, uint64_t size, int *err,
                        const char **out_fmt_name);
 
-/* -1 (*err = ENOEXEC) when a registered format matches `data` and its admit
- * check refuses it as a program; 0 otherwise, including for a file no format
- * matches (exec_load_fmt refuses that one, past task_exec's commit point).
- * No side effects: task_exec calls it before it touches the caller's image. */
-int exec_admit(const uint8_t *data, uint64_t size, int *err);
-
-/* Admit `data` (as exec_admit) and take the claim its format needs before
- * task_exec commits, matching the format once: 0 with *t filled and
+/* Admit `data` as a program, from its bytes alone, and take the claim its
+ * format needs before task_exec commits, matching the format once: 0 with *t filled and
  * t->admitted set (t->fmt NULL when the format needs no claim, or no format
  * matches), or -1 holding nothing, with *err = ENOEXEC when the file is not a
  * program or EBUSY when the claim cannot be had (a PE's preferred span is

@@ -452,18 +452,17 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
     struct task *t = (view_owner_pid < TASK_MAX) ?
                      task_get_by_pid(view_owner_pid) : (struct task *)0;
 
-    if (t && t->next_section_view_va == 0)
-        t->next_section_view_va = SECTION_VIEW_BASE;
-
     if (t && t->cr3) {
-        /* User task: install the view at a bump-allocated VA. */
-        uintptr_t user_va;
+        /* User task: install the view at a bump-allocated VA. A map that
+         * fails leaves the next address as it was, 0 for no view yet. */
+        uintptr_t had = t->next_section_view_va;
+        uintptr_t user_va = had ? had : SECTION_VIEW_BASE;
         uint32_t pages = (span + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
         uint32_t pi;
         uintptr_t view_end;
 
         /* Check we have room in the view range. */
-        if (t->next_section_view_va
+        if (user_va
             + (uintptr_t)pages * PMM_FRAME_SIZE > SECTION_VIEW_LIMIT) {
             so->views[i].in_use = 0;  /* roll back the slot */
             spin_unlock_irqrestore(&so->lk, irqf);
@@ -473,7 +472,6 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
             return 0;
         }
 
-        user_va = t->next_section_view_va;
         view_end = user_va + (uintptr_t)pages * PMM_FRAME_SIZE;
         t->next_section_view_va = view_end;
 
@@ -498,7 +496,7 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
                     vmm_unmap_user_page(t->cr3,
                         user_va + (uintptr_t)pj * PMM_FRAME_SIZE);
                 if (t->next_section_view_va == view_end)
-                    t->next_section_view_va = user_va;
+                    t->next_section_view_va = had;
                 so->views[i].in_use = 0;
                 spin_unlock_irqrestore(&so->lk, irqf);
                 klog(LOG_WARN, "ob",
@@ -511,6 +509,8 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
         map_base = user_va;
     } else {
         /* Kernel consumer: the frames' direct-map address. */
+        if (t && t->next_section_view_va == 0)
+            t->next_section_view_va = SECTION_VIEW_BASE;
         map_base = (uintptr_t)mm_phys_to_hhdm(so->phys_base + (uintptr_t)section_offset_bytes);
     }
 

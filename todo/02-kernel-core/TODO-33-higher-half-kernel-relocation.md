@@ -812,6 +812,10 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
 - [x] Review round 7 at `5fd9d5b0f` (1 P2, 2 P3)
   - Fixed, all three in tests: the rundown test counts live sections and asks nothing of the frame allocator; a view with no leaf fails; the PE's full frame is one attempt.
 
+- [x] Performance pass at `c59ae4689` (3 P2)
+  - Fixed: `exec` claims a PE's image record before it makes the new address space; a first section map that fails leaves the process with no view.
+  - rejected: a late swapped page makes `fork` copy and discard, because nothing swaps a page out: `swap_out()` is called only to make room for a swapped page (`src/kernel/mm/swap.c:516`) and by tests.
+
 - [x] EIF exec reads the module name after its storage lifetime ends
   - Fixed in `4b23a0398`: the metadata lives as long as the copy.
   - P2, round pass at `118e78461`, `src/kernel/sched/task.c:3564-3572`

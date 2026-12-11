@@ -1637,6 +1637,15 @@ static void test_section_view_protection(void)
     ob_handle_table_init(&ht);
     self->cr3 = root;
     self->next_section_view_va = 0;
+    h = ObCreateSection(&ht, 8192, SECTION_ALL_ACCESS, (const char *)0);
+    phys = pmm_alloc_frame();
+    if (phys && vmm_share_user_page(root, SECTION_VIEW_BASE + 4096u, phys, VMM_USER_RO) == 0) {
+        TEST_ASSERT_EQ((uint64_t)ObMapViewOfSection(&ht, h, self->pid), 0, "a first map that fails");
+        TEST_ASSERT_EQ((uint64_t)self->next_section_view_va, 0, "leaves the process with no view");
+        vmm_unmap_user_page(root, SECTION_VIEW_BASE + 4096u);
+    }
+    if (phys)
+        pmm_free_frame(phys);
     for (w = 0; w < 4; w++) {
         h = ObCreateSectionEx(&ht, 8192, s_view_protections[w].page, SEC_COMMIT, INVALID_HANDLE_VALUE,
                               (const char *)0, SECTION_ALL_ACCESS);

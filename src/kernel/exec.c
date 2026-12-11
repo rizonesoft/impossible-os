@@ -249,26 +249,6 @@ uint64_t exec_load_fmt_ticket(const uint8_t *data, uint64_t size, exec_ticket_t 
     return entry;
 }
 
-int exec_admit(const uint8_t *data, uint64_t size, int *err)
-{
-    const exec_format_t *fmt;
-
-    if (err) *err = ENOEXEC;
-    if (!data || size == 0)
-        return -1;
-    fmt = match_format(data, size);
-    if (!fmt) {
-        if (err) *err = 0;
-        return 0;                       /* exec_load_fmt refuses it */
-    }
-    if (fmt->admit && fmt->admit(data, size) != 0) {
-        klog(LOG_DEBUG, "exec", "%s image refused before exec", fmt->name);
-        return -1;
-    }
-    if (err) *err = 0;
-    return 0;
-}
-
 int exec_reserve(const uint8_t *data, uint64_t size, exec_ticket_t *t, int *err)
 {
     const exec_format_t *fmt;
