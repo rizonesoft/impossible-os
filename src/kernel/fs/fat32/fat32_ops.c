@@ -22,6 +22,8 @@ static int fat32_file_read(struct vfs_node *node, uint32_t offset,
 static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
                                 uint32_t size, const uint8_t *buffer);
 static struct vfs_dirent *fat32_readdir(struct vfs_node *node, uint32_t index);
+static int fat32_readdir_into(struct vfs_node *node, uint32_t index,
+                              struct vfs_dirent *out);
 static struct vfs_node *fat32_finddir(struct vfs_node *node, const char *name);
 static int fat32_vfs_create(struct vfs_node *parent, const char *name,
                             uint8_t type);
@@ -92,6 +94,7 @@ struct vfs_ops fat32_dir_ops = {
     .read    = (void *)0,
     .write   = (void *)0,
     .readdir = fat32_readdir,
+    .readdir_entry = fat32_readdir_into,
     .finddir = fat32_finddir,
     .create  = fat32_vfs_create,
     .unlink  = fat32_vfs_unlink,
@@ -384,14 +387,17 @@ fc_done:
 
 /* ---- Directory operations ---- */
 
-static struct vfs_dirent *fat32_readdir(struct vfs_node *node, uint32_t index)
+/* The index-th entry of a directory into `out`, from the volume's directory
+ * cache. The cache itself is read without vol->lock (a cli-spinlock cannot
+ * cover the device read that fills it): the tracked FAT32 mutex conversion. */
+static int fat32_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_dirent *out)
 {
     struct fat32_file *f = (struct fat32_file *)node->fs_data;
     struct fat32_volume *vol = f ? f->volume : (struct fat32_volume *)0;
     uint32_t dir_cluster;
 
     if (!vol)
-        return (struct vfs_dirent *)0;
+        return VFS_DIR_ERROR;
 
     dir_cluster = (f && f->first_cluster >= 2)
                 ? f->first_cluster : vol->bpb.root_cluster;
@@ -403,14 +409,22 @@ static struct vfs_dirent *fat32_readdir(struct vfs_node *node, uint32_t index)
     }
 
     if (index >= vol->dir_file_count)
+        return VFS_DIR_END;
+
+    fat32_strcpy(out->name, vol->dir_files[index].node.name, VFS_MAX_NAME);
+    out->inode = vol->dir_files[index].node.inode;
+    out->type = vol->dir_files[index].node.type;
+    return VFS_DIR_ENTRY;
+}
+
+static struct vfs_dirent *fat32_readdir(struct vfs_node *node, uint32_t index)
+{
+    struct fat32_file *f = (struct fat32_file *)node->fs_data;
+
+    if (!f || !f->volume ||
+        fat32_readdir_into(node, index, &f->volume->dirent) != VFS_DIR_ENTRY)
         return (struct vfs_dirent *)0;
-
-    fat32_strcpy(vol->dirent.name, vol->dir_files[index].node.name,
-                  VFS_MAX_NAME);
-    vol->dirent.inode = vol->dir_files[index].node.inode;
-    vol->dirent.type = vol->dir_files[index].node.type;
-
-    return &vol->dirent;
+    return &f->volume->dirent;
 }
 
 static struct vfs_node *fat32_finddir(struct vfs_node *node, const char *name)

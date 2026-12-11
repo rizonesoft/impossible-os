@@ -58,6 +58,15 @@ static void test_nt_name_in_expression(void)
     TEST_ASSERT_EQ(nt_name_in_expression("*A", longname), 0, "a name past the component limit matches nothing");
     longname[NT_DIR_EXPR_MAX] = '\0';
     TEST_ASSERT_EQ(nt_name_in_expression("*A", longname), 1, "a name at the limit is matched");
+    {
+        /* A run of < over the longest dotless name: each row fills each
+         * position once, and the answer is still a match. */
+        char many[NT_DIR_EXPR_MAX + 1];
+        for (i = 0; i < NT_DIR_EXPR_MAX; i++)
+            many[i] = DOS_STAR;
+        many[NT_DIR_EXPR_MAX] = '\0';
+        TEST_ASSERT_EQ(nt_name_in_expression(many, longname), 1, "a full row of < matches a dotless name");
+    }
 }
 
 static void test_nt_dir_expr_from_user(void)
@@ -132,13 +141,28 @@ static void test_nt_io_completion(void)
 
 /* ---- NtReadFile / NtWriteFile ------------------------------------------- */
 
+static FILE_OBJECT *test_file_object(HANDLE fh)
+{
+    HANDLE_TABLE_ENTRY *e = ObpLookupHandle(&task_current()->handle_table, fh);
+    return e ? (FILE_OBJECT *)e->object : (FILE_OBJECT *)0;
+}
+
+static int32_t test_object_refs(HANDLE h)
+{
+    HANDLE_TABLE_ENTRY *e = ObpLookupHandle(&task_current()->handle_table, h);
+    return e && e->object ? atomic_read(&OB_HEADER_FROM_BODY(e->object)->ref_count) : -1;
+}
+
 static void test_nt_read_write_native(void)
 {
     HANDLE_TABLE *ht = &task_current()->handle_table;
     const char *path = "C:\\Impossible\\test_s35_rw.txt";
     HANDLE fh, eh;
     IO_STATUS_BLOCK iosb;
-    uint64_t at = 2, here = FILE_USE_FILE_POINTER_POSITION, end = FILE_WRITE_TO_END_OF_FILE;
+    uint64_t at = 2, zero = 0, past = 100, here = FILE_USE_FILE_POINTER_POSITION;
+    uint64_t end = FILE_WRITE_TO_END_OF_FILE, too_far = 0x100000000ull;
+    uint32_t key = 7;
+    FILE_OBJECT *fo;
     char rb[8] = {0};
 
     if (vfs_create(path, VFS_FILE) != 0) {
@@ -149,9 +173,14 @@ static void test_nt_read_write_native(void)
     eh = NtCreateEvent(ht, (const char *)0, EVENT_MANUAL_RESET, 0);
     if (fh == INVALID_HANDLE_VALUE || eh == INVALID_HANDLE_VALUE) {
         TEST_SKIP("no file or event for the read/write test");
+        if (fh != INVALID_HANDLE_VALUE)
+            NtClose(ht, fh);
+        if (eh != INVALID_HANDLE_VALUE)
+            NtClose(ht, eh);
         vfs_unlink(path);
         return;
     }
+    fo = test_file_object(fh);
     {
         const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)fh, (uint64_t)eh, 0, 0, (uint64_t)&iosb,
                                             (uint64_t)"ABCD", 4 };
@@ -162,27 +191,61 @@ static void test_nt_read_write_native(void)
         TEST_ASSERT_EQ(test_event_state(eh), 1, "and sets its event");
     }
     {
-        /* FILE_WRITE_TO_END_OF_FILE appends wherever the handle is. */
+        /* Put the handle inside the file, so an append that wrote at the
+         * handle's position would land on "CD". */
+        const uint64_t r[SSDT_ARGC_MAX] = { (uint64_t)fh, 0, 0, 0, (uint64_t)&iosb,
+                                            (uint64_t)rb, 2, (uint64_t)&zero };
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtReadFile, r), (uint64_t)STATUS_SUCCESS,
+                       "a read of the first two bytes");
+        TEST_ASSERT_EQ(fo ? fo->offset : 0, 2ull, "leaves the handle at byte 2");
+    }
+    {
         const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)fh, 0, 0, 0, (uint64_t)&iosb,
                                             (uint64_t)"EF", 2, (uint64_t)&end };
         TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtWriteFile, w), (uint64_t)STATUS_SUCCESS,
-                       "a write to the end of the file");
+                       "FILE_WRITE_TO_END_OF_FILE writes at the end, not at the handle");
+        TEST_ASSERT_EQ(fo ? fo->offset : 0, 6ull, "and leaves the handle after what it wrote");
+        TEST_ASSERT_EQ(fo && fo->vfs_node ? fo->vfs_node->size : 0, 6ull, "the file is six bytes");
     }
     {
-        /* Key is the ninth: a word there is not mistaken for anything else. */
+        /* Key is the ninth: a pointer to a ULONG, read and kept for locks. */
         const uint64_t r[SSDT_ARGC_MAX] = { (uint64_t)fh, (uint64_t)eh, 0, 0, (uint64_t)&iosb,
-                                            (uint64_t)rb, 6, (uint64_t)&at, 0xFFFFFFFFu };
+                                            (uint64_t)rb, 6, (uint64_t)&at, (uint64_t)&key };
+        memset(rb, 0, sizeof(rb));
         TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtReadFile, r), (uint64_t)STATUS_SUCCESS,
-                       "NtReadFile takes its nine");
+                       "NtReadFile takes its nine, a Key among them");
         TEST_ASSERT_EQ(iosb.Information, 4ull, "from byte 2 to the end");
-        TEST_ASSERT(rb[0] == 'C' && rb[1] == 'D' && rb[2] == 'E' && rb[3] == 'F', "the appended bytes are there");
+        TEST_ASSERT(rb[0] == 'C' && rb[1] == 'D' && rb[2] == 'E' && rb[3] == 'F', "the appended bytes follow ABCD");
     }
     {
-        /* The handle's position, after the read above, is the end. */
+        /* A read past the end fails and leaves the handle where it was. */
+        const uint64_t set[SSDT_ARGC_MAX] = { (uint64_t)fh, 0, 0, 0, (uint64_t)&iosb,
+                                              (uint64_t)rb, 2, (uint64_t)&zero };
         const uint64_t r[SSDT_ARGC_MAX] = { (uint64_t)fh, 0, 0, 0, (uint64_t)&iosb,
-                                            (uint64_t)rb, 6, (uint64_t)&here };
+                                            (uint64_t)rb, 6, (uint64_t)&past };
+        const uint64_t again[SSDT_ARGC_MAX] = { (uint64_t)fh, 0, 0, 0, (uint64_t)&iosb,
+                                                (uint64_t)rb, 6, (uint64_t)&here };
+        (void)ssdt_dispatch_words(SSDT_NtReadFile, set);
         TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtReadFile, r), (uint64_t)STATUS_END_OF_FILE,
-                       "FILE_USE_FILE_POINTER_POSITION reads from the handle's position");
+                       "a read at byte 100 of a six-byte file is the end");
+        TEST_ASSERT_EQ(fo ? fo->offset : 0, 2ull, "and does not move the handle");
+        memset(rb, 0, sizeof(rb));
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtReadFile, again), (uint64_t)STATUS_SUCCESS,
+                       "FILE_USE_FILE_POINTER_POSITION then reads from byte 2");
+        TEST_ASSERT(rb[0] == 'C' && rb[3] == 'F' && iosb.Information == 4, "CDEF");
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtReadFile, again), (uint64_t)STATUS_END_OF_FILE,
+                       "and the next read from the handle is the end");
+    }
+    {
+        /* A call that fails after taking its Event still sets it and lets it
+         * go: the event is signalled and holds no extra reference. */
+        const uint64_t r[SSDT_ARGC_MAX] = { (uint64_t)fh, (uint64_t)eh, 0, 0, (uint64_t)&iosb,
+                                            (uint64_t)rb, 6, (uint64_t)&too_far };
+        int32_t refs = test_object_refs(eh);
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtReadFile, r), (uint64_t)STATUS_INVALID_PARAMETER,
+                       "a read past the 4 GiB VFS offset is refused after the event is taken");
+        TEST_ASSERT_EQ(test_event_state(eh), 1, "and the event is set");
+        TEST_ASSERT_EQ(test_object_refs(eh), refs, "with no reference left behind");
     }
     {
         const uint64_t r[SSDT_ARGC_MAX] = { (uint64_t)fh, (uint64_t)eh, 0x1000, 0, (uint64_t)&iosb,
@@ -192,6 +255,83 @@ static void test_nt_read_write_native(void)
     }
     NtClose(ht, eh);
     NtClose(ht, fh);
+    vfs_unlink(path);
+}
+
+/* ---- Appends from two threads -------------------------------------------- */
+
+#define TEST_APPEND_CHUNKS 32u
+#define TEST_APPEND_CHUNK  8u
+
+static HANDLE test_append_handle;
+static volatile uint32_t test_append_failures;
+
+static void test_append_worker(void *arg)
+{
+    char chunk[TEST_APPEND_CHUNK];
+    uint64_t end = FILE_WRITE_TO_END_OF_FILE;
+    IO_STATUS_BLOCK iosb;
+    uint32_t i;
+
+    memset(chunk, (int)(uintptr_t)arg, sizeof(chunk));
+    for (i = 0; i < TEST_APPEND_CHUNKS; i++) {
+        const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)test_append_handle, 0, 0, 0, (uint64_t)&iosb,
+                                            (uint64_t)chunk, TEST_APPEND_CHUNK, (uint64_t)&end };
+        if (ssdt_dispatch_words(SSDT_NtWriteFile, w) != STATUS_SUCCESS ||
+            iosb.Information != TEST_APPEND_CHUNK)
+            __atomic_fetch_add(&test_append_failures, 1u, __ATOMIC_RELAXED);
+        yield();
+    }
+}
+
+static void test_nt_write_append_concurrent(void)
+{
+    HANDLE_TABLE *ht = &task_current()->handle_table;
+    const char *path = "C:\\Impossible\\test_s35_append.txt";
+    static uint8_t back[2 * TEST_APPEND_CHUNKS * TEST_APPEND_CHUNK];
+    uint32_t i, as = 0, bs = 0, torn = 0;
+    int ta, tb;
+    FILE_OBJECT *fo;
+
+    if (vfs_create(path, VFS_FILE) != 0) {
+        TEST_SKIP("vfs_create failed (C: not mounted?)");
+        return;
+    }
+    test_append_handle = ob_create_file_handle(path, VFS_O_READ | VFS_O_WRITE);
+    if (test_append_handle == INVALID_HANDLE_VALUE) {
+        TEST_SKIP("no file for the append test");
+        vfs_unlink(path);
+        return;
+    }
+    test_append_failures = 0;
+    ta = kthread_create(test_append_worker, (void *)(uintptr_t)'A', 0);
+    tb = kthread_create(test_append_worker, (void *)(uintptr_t)'B', 0);
+    TEST_ASSERT(ta >= 0 && tb >= 0, "two appending threads start");
+    if (ta >= 0)
+        thread_join((uint32_t)ta);
+    if (tb >= 0)
+        thread_join((uint32_t)tb);
+    TEST_ASSERT_EQ(test_append_failures, 0u, "every append succeeds and writes its eight bytes");
+
+    fo = test_file_object(test_append_handle);
+    TEST_ASSERT_EQ(fo && fo->vfs_node ? fo->vfs_node->size : 0, (uint64_t)sizeof(back),
+                   "no append landed on another's offset: the file holds all of them");
+    memset(back, 0, sizeof(back));
+    if (fo && fo->vfs_node)
+        (void)vfs_read(fo->vfs_node, 0, sizeof(back), back);
+    for (i = 0; i < sizeof(back); i += TEST_APPEND_CHUNK) {
+        uint32_t k;
+        for (k = 1; k < TEST_APPEND_CHUNK; k++)
+            if (back[i + k] != back[i])
+                torn++;
+        if (back[i] == 'A')
+            as++;
+        else if (back[i] == 'B')
+            bs++;
+    }
+    TEST_ASSERT(as == TEST_APPEND_CHUNKS && bs == TEST_APPEND_CHUNKS && torn == 0,
+                "each thread's chunks are all there and none is torn");
+    NtClose(ht, test_append_handle);
     vfs_unlink(path);
 }
 
@@ -319,6 +459,31 @@ static void test_nt_query_directory_native(void)
     TEST_ASSERT(s35_is(n3, n1), "and starts again from the first .txt");
     NtClose(ht, dh);
 
+    {
+        /* vfs_readdir_entry: an entry in the caller's storage, which another
+         * enumeration of the volume does not change; the end; a refusal. */
+        struct vfs_node *dn = vfs_open(S35_DIR, VFS_O_READ);
+        struct vfs_node *root = vfs_get_drive_root('C');
+        struct vfs_node *file = vfs_open(S35_DIR "\\a.txt", VFS_O_READ);
+        struct vfs_dirent e0, other;
+        char kept[VFS_MAX_NAME];
+        if (dn && root) {
+            TEST_ASSERT_EQ(vfs_readdir_entry(dn, 0, &e0), VFS_DIR_ENTRY, "the first entry of the fixture");
+            memcpy(kept, e0.name, sizeof(kept));
+            (void)vfs_readdir(root, 0);
+            (void)vfs_readdir_entry(root, 1, &other);
+            TEST_ASSERT(memcmp(kept, e0.name, sizeof(kept)) == 0,
+                        "is the caller's: reading C:\\ afterwards leaves it as it was");
+            TEST_ASSERT_EQ(vfs_readdir_entry(dn, 3, &e0), VFS_DIR_END, "three entries, then the end");
+        }
+        TEST_ASSERT_EQ(vfs_readdir_entry(file, 0, &e0), VFS_DIR_ERROR, "a file is not a directory to read");
+        TEST_ASSERT_EQ(vfs_readdir_entry(dn, 0, (struct vfs_dirent *)0), VFS_DIR_ERROR, "nor is nowhere to put it");
+        if (file)
+            vfs_close(file);
+        if (dn)
+            vfs_close(dn);
+    }
+
     dh = ob_create_file_handle(S35_DIR, VFS_O_READ);
     if (dh != INVALID_HANDLE_VALUE) {
         TEST_ASSERT_EQ((uint64_t)s35_query_one(dh, (uint64_t)&none, 0, n1), (uint64_t)STATUS_NO_SUCH_FILE,
@@ -434,6 +599,8 @@ void test_register_nt_file_native(void)
     test_suite_register_cat("NT file: the FileName of a caller", test_nt_dir_expr_from_user, TEST_CAT_FS);
     test_suite_register_cat("NT file: the Event of a native call", test_nt_io_completion, TEST_CAT_FS);
     test_suite_register_cat("NT file: NtReadFile and NtWriteFile take nine", test_nt_read_write_native,
+                            TEST_CAT_FS);
+    test_suite_register_cat("NT file: appends from two threads never overlap", test_nt_write_append_concurrent,
                             TEST_CAT_FS);
     test_suite_register_cat("NT file: NtCreateFile takes eleven", test_nt_create_file_native, TEST_CAT_FS);
     test_suite_register_cat("NT file: NtQueryDirectoryFile keeps its expression", test_nt_query_directory_native,

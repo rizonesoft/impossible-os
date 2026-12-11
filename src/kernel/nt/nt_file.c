@@ -134,7 +134,7 @@ int nt_name_in_expression(const char *expr, const char *name)
      * O(expression x name), no backtracking, whatever the run of stars. */
     uint8_t rows[2][NT_DIR_EXPR_MAX + 2];
     uint8_t *cur = rows[0], *nxt = rows[1];
-    uint32_t n, p, q, last_dot;
+    uint32_t n, p, q, last_dot, fill;
     int any;
 
     if (!expr || !name)
@@ -157,6 +157,7 @@ int nt_name_in_expression(const char *expr, const char *name)
 
         memset(nxt, 0, n + 1);
         any = 0;
+        fill = 0;
         for (p = 0; p <= n; p++) {
             if (!cur[p])
                 continue;
@@ -166,9 +167,14 @@ int nt_name_in_expression(const char *expr, const char *name)
                 any = 1;
                 break;  /* every later start is covered by this one */
             } else if (e == DOS_STAR) {
+                /* The interval ends at the last dot, or at the name's end once
+                 * past it; ends never fall as p rises, so filling from the
+                 * first unfilled position sets each position once a row. */
                 uint32_t end = (last_dot < n && last_dot >= p) ? last_dot : n;
-                for (q = p; q <= end; q++)
+                for (q = (p > fill) ? p : fill; q <= end; q++)
                     nxt[q] = 1;
+                if (end + 1 > fill)
+                    fill = end + 1;
                 any = 1;
             } else if (e == DOS_QM) {
                 if (p == n || name[p] == '.')

@@ -38,6 +38,7 @@
 #include "kernel/nt/knf_syscall_info.h" /* SYSTEM_NOTIFICATION_INFORMATION ABI */
 #include "kernel/nt/quota_pressure_info.h" /* SYSTEM_RESOURCE_PRESSURE_INFORMATION ABI */
 #include "kernel/nt/attest_syscall_info.h" /* SystemAttestationReportInformation */
+#include "kernel/sched/mutex.h"
 #include "kernel/tpm_attest_report.h"       /* tpm_attest_report_snapshot */
 #include "kernel/security/sid.h"            /* SeBuiltinAdministratorsSid */
 #include "kernel/quota/quota_stall.h"  /* stall telemetry snapshot source */
@@ -397,18 +398,27 @@ static NTSTATUS nt_write_file(uint64_t a1, uint64_t a2, uint64_t a3,
                  * access mask. Same check as ob_file_write. */
                 if (!may)
                     goto write_bad_handle;
-                if (to_end)
-                    pos = fo->vfs_node->size;
-                if (!vfs_offset_ok(pos)) {
+                /* The end is chosen and written in one step against every
+                 * other appender of the node (vfs_append), so two appends
+                 * never land on the same offset. */
+                int64_t written;
+                if (to_end) {
+                    written = vfs_append(fo->vfs_node, (uint32_t)len,
+                                         (const uint8_t *)buf, &pos);
+                } else if (!vfs_offset_ok(pos)) {
+                    written = VFS_APPEND_TOO_FAR;
+                } else {
+                    written = vfs_write(fo->vfs_node,
+                        (uint32_t)pos, (uint32_t)len,
+                        (const uint8_t *)buf);
+                }
+                if (written == VFS_APPEND_TOO_FAR) {
                     if (iosb) {
                         iosb->Status = STATUS_INVALID_PARAMETER;
                         iosb->Information = 0;
                     }
                     return STATUS_INVALID_PARAMETER;
                 }
-                int64_t written = vfs_write(fo->vfs_node,
-                    (uint32_t)pos, (uint32_t)len,
-                    (const uint8_t *)buf);
                 if (written < 0)
                     goto write_bad_handle;
                 fo->offset = pos + (uint64_t)written;
@@ -550,9 +560,13 @@ static NTSTATUS nt_read_file(uint64_t a1, uint64_t a2, uint64_t a3,
                     (uint8_t *)dst);
                 if (bytes < 0)
                     goto read_bad_handle;
-                fo->offset = pos + (uint64_t)bytes;
-                if (bytes > 0)
+                /* Only a read that moved bytes moves the handle: one that
+                 * ends in STATUS_END_OF_FILE leaves the position where the
+                 * last successful transfer put it. */
+                if (bytes > 0) {
+                    fo->offset = pos + (uint64_t)bytes;
                     task_acct_note_read_io(task_current(), (uint64_t)bytes);
+                }
                 if (iosb) {
                     iosb->Status = (bytes == 0) ? STATUS_END_OF_FILE
                                                 : STATUS_SUCCESS;
@@ -604,6 +618,19 @@ read_bad_handle:
     return STATUS_SUCCESS;
 }
 
+/* The optional ninth argument of NtReadFile and NtWriteFile, PULONG Key:
+ * fetched when present, so a bad pointer fails the call before the event is
+ * touched or a byte moves. A key has no effect until locks are owned by open
+ * and key (the VFS semantics roadmap: lock ownership by open and key). */
+static NTSTATUS nt_io_key_read(uint64_t key_ptr)
+{
+    uint32_t key;
+
+    if (!key_ptr)
+        return STATUS_SUCCESS;
+    return nt_get(&key, (const void *)(uintptr_t)key_ptr, sizeof(key));
+}
+
 /* NtReadFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock,
  *            Buffer, Length, ByteOffset*, Key): SSDT 0x0012.
  * NtWriteFile takes the same nine: SSDT 0x0013. The call completes before it
@@ -618,7 +645,9 @@ static NTSTATUS NtReadFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     NTSTATUS st;
 
     (void)a4;
-    (void)a9;
+    st = nt_io_key_read(a9);
+    if (!NT_SUCCESS(st))
+        return st;
     st = nt_io_completion_begin(a2, a3, &done);
     if (!NT_SUCCESS(st))
         return st;
@@ -635,7 +664,9 @@ static NTSTATUS NtWriteFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     NTSTATUS st;
 
     (void)a4;
-    (void)a9;
+    st = nt_io_key_read(a9);
+    if (!NT_SUCCESS(st))
+        return st;
     st = nt_io_completion_begin(a2, a3, &done);
     if (!NT_SUCCESS(st))
         return st;
@@ -694,107 +725,42 @@ static uint32_t dirq_make_short_name(const char *name, uint16_t *out)
 
 /* The listing of SSDT 0x0017 once its Event is taken. `user_name` is the
  * caller's FileName (UNICODE_STRING*, 0 for none). */
-static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
-                                        uint8_t *buf, uint64_t buf_size,
-                                        uint32_t info_class, uint32_t return_single,
-                                        uint32_t restart_scan, uint64_t user_name)
+/* Directory queries through one FILE_OBJECT are serialised by one of these,
+ * chosen by the object's address. A mutex: the listing reads the disk. */
+#define NT_DIR_QUERY_LOCKS 32u
+static mutex_t nt_dir_query_locks[NT_DIR_QUERY_LOCKS] = {
+    [0 ... NT_DIR_QUERY_LOCKS - 1] = MUTEX_INIT("nt_dir_query"),
+};
+
+static mutex_t *nt_dir_query_lock_for(const FILE_OBJECT *fo)
+{
+    uintptr_t a = (uintptr_t)fo;
+    return &nt_dir_query_locks[((a >> 4) ^ (a >> 12)) % NT_DIR_QUERY_LOCKS];
+}
+
+/* The listing itself, once the handle is resolved: the search expression,
+ * RestartScan, the entries and the cursor. Holds the handle's query lock when
+ * there is a handle. */
+static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir_node,
+                                           IO_STATUS_BLOCK *iosb, uint8_t *buf,
+                                           uint64_t buf_size, uint32_t info_class,
+                                           uint32_t return_single, uint32_t restart_scan,
+                                           uint64_t user_name)
 {
     const char *expr;
     char shim_expr[NT_DIR_EXPR_MAX + 1];
     int first_query = 1;
     uint32_t end_index = 0;
-    struct vfs_node *dir_node;
-    FILE_OBJECT *fo;
     uint64_t offset = 0;
     uint64_t last_entry_end = 0;   /* actual end of the last entry (no trailing pad) */
     uint32_t entries_written = 0;
     uint8_t *prev_entry = (uint8_t *)0;
-
-    if (!buf || buf_size == 0)
-        return STATUS_INVALID_PARAMETER;
-
-    /* Probe the output buffer + IO_STATUS_BLOCK FIRST -- before any branch
-     * writes iosb -- so an invalid class/handle combined with a kernel-range or
-     * unmapped iosb pointer is rejected with STATUS_ACCESS_VIOLATION rather than
-     * driving a raw kernel write (matches the sibling handlers' probe pattern).
-     * Fault-recoverable copy_to_user via a kernel bounce buffer is the systemic
-     * usercopy follow-up. Every error exit below sets iosb {status, 0}. */
-    {
-        NTSTATUS ps = ProbeForWriteIfUser(buf, buf_size, 1);
-        if (ps != STATUS_SUCCESS)
-            return ps;
-        if (iosb) {
-            ps = ProbeForWriteIfUser(iosb, sizeof(IO_STATUS_BLOCK), 1);
-            if (ps != STATUS_SUCCESS)
-                return ps;
-        }
-    }
-
-    /* Validate the info class up front (not inside the loop): an invalid class
-     * on an empty directory must return STATUS_INVALID_INFO_CLASS -- not
-     * STATUS_NO_MORE_FILES. */
-    if (info_class != 0 &&
-        info_class != FileDirectoryInformation &&
-        info_class != FileBothDirectoryInformation &&
-        info_class != FileIdBothDirectoryInformation) {
-        if (iosb) { iosb->Status = STATUS_INVALID_INFO_CLASS; iosb->Information = 0; }
-        return STATUS_INVALID_INFO_CLASS;
-    }
-
-    /* Resolve directory handle -> FILE_OBJECT -> vfs_node. Any nonzero handle
-     * (INCLUDING the INVALID_HANDLE_VALUE sentinel (HANDLE)-1) MUST resolve to
-     * a live File object; an invalid/closed/wrong-type handle returns
-     * STATUS_INVALID_HANDLE (never silent C:\ enumeration), and a File object
-     * whose node is not a directory returns STATUS_NOT_A_DIRECTORY. Only the
-     * explicit no-handle value fh==0 uses the C:\ root legacy shim. */
-    fo = (FILE_OBJECT *)0;
-    if (fh != 0) {
-        HANDLE_TABLE_ENTRY *entry = ObpLookupHandle(
-            &task_current()->handle_table, fh);
-        OBJECT_HEADER *hdr;
-        if (!entry || !entry->object) {
-            if (iosb) { iosb->Status = STATUS_INVALID_HANDLE; iosb->Information = 0; }
-            return STATUS_INVALID_HANDLE;
-        }
-        hdr = OB_HEADER_FROM_BODY(entry->object);
-        if (hdr->type != ObpFileType) {
-            if (iosb) { iosb->Status = STATUS_INVALID_HANDLE; iosb->Information = 0; }
-            return STATUS_INVALID_HANDLE;
-        }
-        fo = (FILE_OBJECT *)entry->object;
-        /* VFS type is a bit flag: a mounted drive root is VFS_DIRECTORY |
-         * VFS_MOUNTPOINT, so test the DIRECTORY bit, not exact equality
-         * (== would wrongly reject a real C:\ handle as not-a-directory). */
-        if (!fo->vfs_node || !(fo->vfs_node->type & VFS_DIRECTORY)) {
-            if (iosb) { iosb->Status = STATUS_NOT_A_DIRECTORY; iosb->Information = 0; }
-            return STATUS_NOT_A_DIRECTORY;
-        }
-        /* Gate enumeration on list/read access, like NtReadFile gates reads on
-         * VFS_O_READ. A directory handle opened write-only (GENERIC_WRITE with
-         * no read) must not enumerate. Normal opens (GENERIC_READ /
-         * FILE_LIST_DIRECTORY / default) set VFS_O_READ via disposition_to_vfs,
-         * so this passes for legitimate enumeration. Inside the fh!=0 branch, so
-         * fo is non-NULL (the fh==0 shim has no FILE_OBJECT). */
-        if (!ob_file_handle_may(entry, VFS_O_READ)) {
-            if (iosb) { iosb->Status = STATUS_ACCESS_DENIED; iosb->Information = 0; }
-            return STATUS_ACCESS_DENIED;
-        }
-        dir_node = fo->vfs_node;
-    } else {
-        /* Explicit no-handle legacy shape: C:\ root. This implicit open bypasses
-         * NtCreateFile's unveil check, so gate the root enumeration on unveil 'r'
-         * (a task unveiled to a child subtree must not enumerate the root). */
-        if (pledge_user_mode() &&
-            unveil_check(task_current(), "C:\\", UNVEIL_R) != STATUS_SUCCESS) {
-            if (iosb) { iosb->Status = STATUS_ACCESS_DENIED; iosb->Information = 0; }
-            return STATUS_ACCESS_DENIED;
-        }
-        dir_node = vfs_get_drive_root('C');
-        if (!dir_node) {
-            if (iosb) { iosb->Status = STATUS_OBJECT_PATH_NOT_FOUND; iosb->Information = 0; }
-            return STATUS_OBJECT_PATH_NOT_FOUND;
-        }
-    }
+    /* Each entry is copied out of the filesystem once and matched and packed
+     * from this copy, so another enumeration of the volume cannot change it
+     * between the two. */
+    struct vfs_dirent ent;
+    struct vfs_dirent *de = &ent;
+    int dir_error = 0;
 
     /* The FileName of the handle's first query filters every later one,
      * restarts included; a later FileName is not read. With no handle there is
@@ -824,10 +790,15 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
 
         /* Legacy info class 0: filename-only ASCII (original S6 behavior) */
         if (info_class == 0) {
-            struct vfs_dirent *de = vfs_readdir(dir_node, start_index);
-            while (de && !nt_name_in_expression(expr, de->name))
-                de = vfs_readdir(dir_node, ++start_index);
-            if (!de) {
+            int got = vfs_readdir_entry(dir_node, start_index, de);
+            while (got == VFS_DIR_ENTRY && !nt_name_in_expression(expr, de->name))
+                got = vfs_readdir_entry(dir_node, ++start_index, de);
+            if (got == VFS_DIR_ERROR) {
+                if (fo) fo->dir_enum_index = start_index;
+                if (iosb) { iosb->Status = STATUS_IO_DEVICE_ERROR; iosb->Information = 0; }
+                return STATUS_IO_DEVICE_ERROR;
+            }
+            if (got != VFS_DIR_ENTRY) {
                 NTSTATUS none = first_query ? STATUS_NO_SUCH_FILE : STATUS_NO_MORE_FILES;
                 if (fo) fo->dir_enum_index = start_index;
                 if (iosb) { iosb->Status = none; iosb->Information = 0; }
@@ -846,13 +817,17 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
 
         /* Extended info classes: pack entries into the output buffer */
         while (1) {
-            struct vfs_dirent *de = vfs_readdir(dir_node, start_index);
             struct vfs_stat st;
             struct vfs_node *child;
             uint32_t name_bytes, entry_size, aligned_size;
             uint32_t name_len, j;
+            int got = vfs_readdir_entry(dir_node, start_index, de);
 
-            if (!de)
+            if (got == VFS_DIR_ERROR) {
+                dir_error = 1;
+                break;
+            }
+            if (got != VFS_DIR_ENTRY)
                 break;
             if (!nt_name_in_expression(expr, de->name)) {
                 start_index++;
@@ -992,12 +967,17 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
     }
 
     if (entries_written == 0) {
-        /* Distinguish: buffer too small vs. directory exhausted. The loop
-         * stops on the first matching entry that does not fit, or past the
-         * last entry, so an entry at its stopping index is one that did not
-         * fit. */
-        struct vfs_dirent *check = vfs_readdir(dir_node, end_index);
-        if (check) {
+        /* Distinguish: buffer too small vs. directory exhausted vs. a
+         * directory that could not be read. The loop stops on the first
+         * matching entry that does not fit, past the last entry, or at a
+         * read failure, so an entry at its stopping index is one that did
+         * not fit. */
+        int check = dir_error ? VFS_DIR_ERROR : vfs_readdir_entry(dir_node, end_index, de);
+        if (check == VFS_DIR_ERROR) {
+            if (iosb) { iosb->Status = STATUS_IO_DEVICE_ERROR; iosb->Information = 0; }
+            return STATUS_IO_DEVICE_ERROR;
+        }
+        if (check == VFS_DIR_ENTRY) {
             /* Entry exists but didn't fit -> buffer too small */
             if (iosb) { iosb->Status = STATUS_BUFFER_OVERFLOW; iosb->Information = 0; }
             return STATUS_BUFFER_OVERFLOW;
@@ -1016,6 +996,116 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
         iosb->Information = last_entry_end;  /* actual bytes; last entry has no trailing pad */
     }
     return STATUS_SUCCESS;
+}
+static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
+                                        uint8_t *buf, uint64_t buf_size,
+                                        uint32_t info_class, uint32_t return_single,
+                                        uint32_t restart_scan, uint64_t user_name)
+{
+    struct vfs_node *dir_node;
+    FILE_OBJECT *fo;
+    mutex_t *m;
+    NTSTATUS st;
+
+    if (!buf || buf_size == 0)
+        return STATUS_INVALID_PARAMETER;
+
+    /* Probe the output buffer + IO_STATUS_BLOCK FIRST -- before any branch
+     * writes iosb -- so an invalid class/handle combined with a kernel-range or
+     * unmapped iosb pointer is rejected with STATUS_ACCESS_VIOLATION rather than
+     * driving a raw kernel write (matches the sibling handlers' probe pattern).
+     * Fault-recoverable copy_to_user via a kernel bounce buffer is the systemic
+     * usercopy follow-up. Every error exit below sets iosb {status, 0}. */
+    {
+        NTSTATUS ps = ProbeForWriteIfUser(buf, buf_size, 1);
+        if (ps != STATUS_SUCCESS)
+            return ps;
+        if (iosb) {
+            ps = ProbeForWriteIfUser(iosb, sizeof(IO_STATUS_BLOCK), 1);
+            if (ps != STATUS_SUCCESS)
+                return ps;
+        }
+    }
+
+    /* Validate the info class up front (not inside the loop): an invalid class
+     * on an empty directory must return STATUS_INVALID_INFO_CLASS -- not
+     * STATUS_NO_MORE_FILES. */
+    if (info_class != 0 &&
+        info_class != FileDirectoryInformation &&
+        info_class != FileBothDirectoryInformation &&
+        info_class != FileIdBothDirectoryInformation) {
+        if (iosb) { iosb->Status = STATUS_INVALID_INFO_CLASS; iosb->Information = 0; }
+        return STATUS_INVALID_INFO_CLASS;
+    }
+
+    /* Resolve directory handle -> FILE_OBJECT -> vfs_node. Any nonzero handle
+     * (INCLUDING the INVALID_HANDLE_VALUE sentinel (HANDLE)-1) MUST resolve to
+     * a live File object; an invalid/closed/wrong-type handle returns
+     * STATUS_INVALID_HANDLE (never silent C:\ enumeration), and a File object
+     * whose node is not a directory returns STATUS_NOT_A_DIRECTORY. Only the
+     * explicit no-handle value fh==0 uses the C:\ root legacy shim. */
+    fo = (FILE_OBJECT *)0;
+    if (fh != 0) {
+        HANDLE_TABLE_ENTRY *entry = ObpLookupHandle(
+            &task_current()->handle_table, fh);
+        OBJECT_HEADER *hdr;
+        if (!entry || !entry->object) {
+            if (iosb) { iosb->Status = STATUS_INVALID_HANDLE; iosb->Information = 0; }
+            return STATUS_INVALID_HANDLE;
+        }
+        hdr = OB_HEADER_FROM_BODY(entry->object);
+        if (hdr->type != ObpFileType) {
+            if (iosb) { iosb->Status = STATUS_INVALID_HANDLE; iosb->Information = 0; }
+            return STATUS_INVALID_HANDLE;
+        }
+        fo = (FILE_OBJECT *)entry->object;
+        /* VFS type is a bit flag: a mounted drive root is VFS_DIRECTORY |
+         * VFS_MOUNTPOINT, so test the DIRECTORY bit, not exact equality
+         * (== would wrongly reject a real C:\ handle as not-a-directory). */
+        if (!fo->vfs_node || !(fo->vfs_node->type & VFS_DIRECTORY)) {
+            if (iosb) { iosb->Status = STATUS_NOT_A_DIRECTORY; iosb->Information = 0; }
+            return STATUS_NOT_A_DIRECTORY;
+        }
+        /* Gate enumeration on list/read access, like NtReadFile gates reads on
+         * VFS_O_READ. A directory handle opened write-only (GENERIC_WRITE with
+         * no read) must not enumerate. Normal opens (GENERIC_READ /
+         * FILE_LIST_DIRECTORY / default) set VFS_O_READ via disposition_to_vfs,
+         * so this passes for legitimate enumeration. Inside the fh!=0 branch, so
+         * fo is non-NULL (the fh==0 shim has no FILE_OBJECT). */
+        if (!ob_file_handle_may(entry, VFS_O_READ)) {
+            if (iosb) { iosb->Status = STATUS_ACCESS_DENIED; iosb->Information = 0; }
+            return STATUS_ACCESS_DENIED;
+        }
+        dir_node = fo->vfs_node;
+    } else {
+        /* Explicit no-handle legacy shape: C:\ root. This implicit open bypasses
+         * NtCreateFile's unveil check, so gate the root enumeration on unveil 'r'
+         * (a task unveiled to a child subtree must not enumerate the root). */
+        if (pledge_user_mode() &&
+            unveil_check(task_current(), "C:\\", UNVEIL_R) != STATUS_SUCCESS) {
+            if (iosb) { iosb->Status = STATUS_ACCESS_DENIED; iosb->Information = 0; }
+            return STATUS_ACCESS_DENIED;
+        }
+        dir_node = vfs_get_drive_root('C');
+        if (!dir_node) {
+            if (iosb) { iosb->Status = STATUS_OBJECT_PATH_NOT_FOUND; iosb->Information = 0; }
+            return STATUS_OBJECT_PATH_NOT_FOUND;
+        }
+    }
+
+    /* One query of a handle at a time: its search expression, its restart and
+     * its cursor are read and moved as one step, so two queries through one
+     * handle (or two duplicates of it) never return the same entry. The
+     * no-handle form has no cursor to share. */
+    if (!fo)
+        return nt_query_directory_entries(fo, dir_node, iosb, buf, buf_size, info_class,
+                                          return_single, restart_scan, user_name);
+    m = nt_dir_query_lock_for(fo);
+    mutex_lock(m);
+    st = nt_query_directory_entries(fo, dir_node, iosb, buf, buf_size, info_class,
+                                    return_single, restart_scan, user_name);
+    mutex_unlock(m);
+    return st;
 }
 
 /* NtQueryDirectoryFile(FileHandle, Event, ApcRoutine, ApcContext,

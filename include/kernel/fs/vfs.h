@@ -108,6 +108,11 @@ struct vfs_ops {
     int      (*set_times)(struct vfs_node *node, const filetime_t *ctime,
                           const filetime_t *mtime, const filetime_t *atime);
     int      (*flush)(struct vfs_node *node);
+    /* The index-th entry of a directory, copied into the caller's storage
+     * while the filesystem holds its own lock. VFS_DIR_ENTRY, VFS_DIR_END or
+     * VFS_DIR_ERROR (the directory could not be read). */
+    int      (*readdir_entry)(struct vfs_node *node, uint32_t index,
+                              struct vfs_dirent *out);
 };
 
 /* VFS node -- represents a file, directory, or mountpoint */
@@ -174,6 +179,28 @@ int vfs_read(struct vfs_node *node, uint32_t offset, uint32_t size, uint8_t *buf
 
 /* Write to an open file */
 int vfs_write(struct vfs_node *node, uint32_t offset, uint32_t size, const uint8_t *buffer);
+
+/* Results of vfs_readdir_entry. */
+#define VFS_DIR_ENTRY   1
+#define VFS_DIR_END     0
+#define VFS_DIR_ERROR (-1)
+
+/* The index-th entry of a directory, in the caller's own storage: unlike
+ * vfs_readdir's pointer, no other enumeration of the volume can change it
+ * after the call. VFS_DIR_ENTRY, VFS_DIR_END past the last entry, or
+ * VFS_DIR_ERROR when the directory could not be read. A filesystem without
+ * the readdir_entry op answers through readdir and cannot report an error. */
+int vfs_readdir_entry(struct vfs_node *dir_node, uint32_t index, struct vfs_dirent *out);
+
+/* Write at the end of an open file. Choosing the end and writing there are
+ * one step against every other vfs_append on the same node, so two
+ * appenders never pick the same offset. On success *offset_out is where the
+ * bytes went. Returns the byte count, -1 on a write failure, and
+ * VFS_APPEND_TOO_FAR (no byte written) when the end is past
+ * VFS_OP_OFFSET_MAX. */
+#define VFS_APPEND_TOO_FAR (-2)
+int vfs_append(struct vfs_node *node, uint32_t size, const uint8_t *buffer,
+               uint64_t *offset_out);
 
 /* Flush an open file to stable storage. Returns 0 only when every cached
  * write reached the device AND the device cache was synced (FAT32:

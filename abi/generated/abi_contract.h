@@ -586,8 +586,10 @@
 /* ---- SSDT service numbers (SSDT_*) -- fastpath probe --------------------------------------------------------- */
 #define SSDT_NtClose                     0x0000
 #define SSDT_NtCreateFile                0x0010
+#define SSDT_NtOpenFile                  0x0011
 #define SSDT_NtReadFile                  0x0012
 #define SSDT_NtWriteFile                 0x0013
+#define SSDT_NtQueryDirectoryFile        0x0017
 #define SSDT_NtLockFile                  0x001D
 #define SSDT_NtUnlockFile                0x001E
 #define SSDT_NtTerminateProcess          0x0033

@@ -382,6 +382,7 @@ Shipped under the boot section's rounds 50 to 56 and reviewed here from now on: 
 - [ ] Device durability order: data and bitmap reach the medium before the inode that references them, by a flush barrier or the redo journal (Q93); test remount after a cut with reordered completions.
 - [ ] One FILE_OBJECT position across CPUs: select, check, transfer and advance the position under a per-object lock in the NT and OB paths; test two writers on one handle.
 - [ ] Caller-owned directory entries: `readdir` fills caller storage under the volume lock through VFS and `NtQueryDirectoryFile`, replacing the shared `vol->dirent`.
+  - Landed for `NtQueryDirectoryFile` (TODO-12 section 35): `vfs_readdir_entry` and the `readdir_entry` op (IXFS under the volume lock, FAT32 from its cache) with distinct entry, end and error results. Open: the other `vfs_readdir` callers still read the shared `vol->dirent`.
 - [ ] Extent-map checks: refuse overlapping runs and runs that cross metadata before a shrink frees anything; refuse an inline shrink whose new inode cannot be recorded without losing the tail.
 - [ ] Mount and fsck over damaged tables: a check-only fsck never writes an unreadable checksum table back, and scrub reports "not verified" when the table failed to load.
 - [ ] Snapshot ownership: blocks carry their live reference from allocation so truncate and unlink release only that reference, then snapshots are offered again (Q94; refused until then).

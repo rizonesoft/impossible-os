@@ -373,7 +373,10 @@ struct vfs_ops ixfs_file_ops = {
 
 /* --- VFS directory operations --- */
 
-static struct vfs_dirent *ixfs_readdir(struct vfs_node *node, uint32_t index)
+/* The index-th live entry of a directory into `out`: VFS_DIR_ENTRY,
+ * VFS_DIR_END past the last, VFS_DIR_ERROR when a block of the directory
+ * cannot be found or read or no buffer is free. Called under the volume lock. */
+static int ixfs_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_dirent *out)
 {
     struct ixfs_vnode *v = (struct ixfs_vnode *)node->fs_data;
     struct ixfs_volume *vol = v->vol;
@@ -387,12 +390,14 @@ static struct vfs_dirent *ixfs_readdir(struct vfs_node *node, uint32_t index)
     uint32_t i;
     uint8_t *data_buf;
 
-    if (!v) return (struct vfs_dirent *)0;
+    int rc = VFS_DIR_END;
+
+    if (!v) return VFS_DIR_ERROR;
 
     total_entries = v->inode.i_size / sizeof(struct ixfs_dir_entry);
 
     data_buf = (uint8_t *)kmalloc(IXFS_BLOCK_SIZE);
-    if (!data_buf) return (struct vfs_dirent *)0;
+    if (!data_buf) return VFS_DIR_ERROR;
 
     /* Walk through all entries, skipping deleted ones, until we reach index */
     for (i = 0; i < total_entries; i++) {
@@ -401,10 +406,10 @@ static struct vfs_dirent *ixfs_readdir(struct vfs_node *node, uint32_t index)
         blk_offset = byte_offset % IXFS_BLOCK_SIZE;
 
         disk_block = ixfs_get_block(vol, &v->inode, blk_index);
-        if (disk_block == 0) break;
-
-        if (ixfs_read_block(vol, disk_block, data_buf) != 0)
+        if (disk_block == 0 || ixfs_read_block(vol, disk_block, data_buf) != 0) {
+            rc = VFS_DIR_ERROR;   /* inside i_size, so a block must be there */
             break;
+        }
 
         de = (struct ixfs_dir_entry *)(data_buf + blk_offset);
 
@@ -419,22 +424,22 @@ static struct vfs_dirent *ixfs_readdir(struct vfs_node *node, uint32_t index)
             continue;
 
         if (count == index) {
-            ixfs_strcpy(vol->dirent.name, de->d_name, VFS_MAX_NAME);
-            vol->dirent.inode = de->d_inode;
+            ixfs_strcpy(out->name, de->d_name, VFS_MAX_NAME);
+            out->inode = de->d_inode;
 
             /* Look up the inode to determine type */
             {
                 struct ixfs_inode tmp;
                 if (ixfs_read_inode(vol, de->d_inode, &tmp) == 0) {
-                    vol->dirent.type = (tmp.i_mode & IXFS_S_DIR)
-                                     ? VFS_DIRECTORY : VFS_FILE;
+                    out->type = (tmp.i_mode & IXFS_S_DIR)
+                              ? VFS_DIRECTORY : VFS_FILE;
                 } else {
-                    vol->dirent.type = VFS_FILE;
+                    out->type = VFS_FILE;
                 }
             }
 
             kfree(data_buf);
-            return &vol->dirent;
+            return VFS_DIR_ENTRY;
         }
         count++;
     }
@@ -443,7 +448,17 @@ static struct vfs_dirent *ixfs_readdir(struct vfs_node *node, uint32_t index)
 
     (void)entries_per_block;
 
-    return (struct vfs_dirent *)0;
+    return rc;
+}
+
+/* The VFS readdir op: the same entry in the volume's one shared dirent. */
+static struct vfs_dirent *ixfs_readdir(struct vfs_node *node, uint32_t index)
+{
+    struct ixfs_vnode *v = (struct ixfs_vnode *)node->fs_data;
+
+    if (!v || ixfs_readdir_into(node, index, &v->vol->dirent) != VFS_DIR_ENTRY)
+        return (struct vfs_dirent *)0;
+    return &v->vol->dirent;
 }
 
 static struct vfs_node *ixfs_finddir(struct vfs_node *node, const char *name)
@@ -1171,6 +1186,13 @@ static struct vfs_dirent *ixfs_l_readdir(struct vfs_node *n, uint32_t i)
     return d;
 }
 
+static int ixfs_l_readdir_entry(struct vfs_node *n, uint32_t i, struct vfs_dirent *out)
+{
+    int rc;
+    IXFS_LOCKED(ixfs_node_vol(n), ixfs_readdir_into(n, i, out));
+    return rc;
+}
+
 static struct vfs_node *ixfs_l_finddir(struct vfs_node *n, const char *name)
 {
     struct vfs_node *r;
@@ -1238,6 +1260,7 @@ struct vfs_ops ixfs_dir_ops = {
     .read    = (void *)0,
     .write   = (void *)0,
     .readdir = ixfs_l_readdir,
+    .readdir_entry = ixfs_l_readdir_entry,
     .finddir = ixfs_l_finddir,
     .create  = ixfs_l_create,
     .unlink  = ixfs_l_unlink,

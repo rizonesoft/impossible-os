@@ -2174,6 +2174,8 @@ SSDT_USER_ALLOWLIST = frozenset({
     'SSDT_NtUnlockFile',
     'SSDT_NtWriteFile',
     'SSDT_NtCreateFile',
+    'SSDT_NtOpenFile',
+    'SSDT_NtQueryDirectoryFile',
     'SSDT_NtQueryDirectoryObject',
 })
 

@@ -16,6 +16,7 @@
 #include "kernel/mm/heap.h"
 #include "kernel/klog.h"
 #include "kernel/sched/spinlock.h"
+#include "kernel/sched/mutex.h"
 #include "kernel/printk.h"
 #include "kernel/nt/ntstatus.h"
 #include "kernel/security/default_sds.h"
@@ -650,6 +651,45 @@ int vfs_write(struct vfs_node *node, uint32_t offset, uint32_t size, const uint8
     return node->ops->write(node, offset, size, buffer);
 }
 
+/* Appends to one node are serialised by one of these, chosen by the node's
+ * address. Nodes are shared per open file (the filesystems keep one vnode per
+ * inode), so every appender of a file meets the same lock. A mutex, not a
+ * spinlock: the write it covers waits on the device. Taken before any
+ * filesystem lock and never inside one. */
+#define VFS_APPEND_LOCKS 64u
+static mutex_t vfs_append_locks[VFS_APPEND_LOCKS] = {
+    [0 ... VFS_APPEND_LOCKS - 1] = MUTEX_INIT("vfs_append"),
+};
+
+static mutex_t *vfs_append_lock_for(const struct vfs_node *node)
+{
+    uintptr_t a = (uintptr_t)node;
+    return &vfs_append_locks[((a >> 4) ^ (a >> 12)) % VFS_APPEND_LOCKS];
+}
+
+int vfs_append(struct vfs_node *node, uint32_t size, const uint8_t *buffer,
+               uint64_t *offset_out)
+{
+    mutex_t *m;
+    uint64_t pos;
+    int rc;
+
+    if (!node || !node->ops || !node->ops->write || !offset_out)
+        return -1;
+
+    m = vfs_append_lock_for(node);
+    mutex_lock(m);
+    pos = node->size;
+    if (!vfs_offset_ok(pos))
+        rc = VFS_APPEND_TOO_FAR;
+    else
+        rc = node->ops->write(node, (uint32_t)pos, size, buffer);
+    mutex_unlock(m);
+    if (rc >= 0)
+        *offset_out = pos;
+    return rc;
+}
+
 struct vfs_dirent *vfs_readdir(struct vfs_node *dir_node, uint32_t index)
 {
     if (!dir_node || !(dir_node->type & VFS_DIRECTORY))
@@ -659,6 +699,23 @@ struct vfs_dirent *vfs_readdir(struct vfs_node *dir_node, uint32_t index)
         return (struct vfs_dirent *)0;
 
     return dir_node->ops->readdir(dir_node, index);
+}
+
+int vfs_readdir_entry(struct vfs_node *dir_node, uint32_t index, struct vfs_dirent *out)
+{
+    struct vfs_dirent *d;
+
+    if (!dir_node || !out || !(dir_node->type & VFS_DIRECTORY) || !dir_node->ops)
+        return VFS_DIR_ERROR;
+    if (dir_node->ops->readdir_entry)
+        return dir_node->ops->readdir_entry(dir_node, index, out);
+    if (!dir_node->ops->readdir)
+        return VFS_DIR_ERROR;
+    d = dir_node->ops->readdir(dir_node, index);
+    if (!d)
+        return VFS_DIR_END;
+    *out = *d;
+    return VFS_DIR_ENTRY;
 }
 
 struct vfs_node *vfs_finddir(struct vfs_node *dir_node, const char *name)

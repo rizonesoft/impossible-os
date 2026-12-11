@@ -139,11 +139,12 @@ int main(void)
             unsigned long long blk[4] = { 0x5A5A5A5A5A5A5A5AULL, 0xFFFFFFFFULL, 77ULL,
                                           0xA5A5A5A5A5A5A5A5ULL };
             unsigned long long off = 6, lock_len = 4;
+            unsigned int key = 7;
             char nb[8] = { 0 };
             long long st = (long long)nt_syscall(SSDT_NtReadFile, NT_ARG(fh), 0ULL, 0ULL, 0ULL,
                                                  NT_ARG(&blk[1]), NT_ARG(nb), 4ULL, NT_ARG(&off),
-                                                 0xFFFFFFFFULL);
-            UTEST_ASSERT(st == 0, "NtReadFile with nine arguments succeeds from ring 3");
+                                                 NT_ARG(&key));
+            UTEST_ASSERT(st == 0, "NtReadFile with nine arguments, a Key among them, succeeds from ring 3");
             UTEST_ASSERT((blk[1] & 0xFFFFFFFFULL) == 0 && blk[2] == 4,
                          "its status block says success and four bytes");
             UTEST_ASSERT(nb[0] == 'f' && nb[3] == 'm' && nb[4] == 0, "and the bytes are \"from\"");
@@ -152,10 +153,19 @@ int main(void)
 
             st = (long long)nt_syscall(SSDT_NtLockFile, NT_ARG(fh), 0ULL, 0ULL, 0ULL, NT_ARG(&blk[1]),
                                        NT_ARG(&off), NT_ARG(&lock_len), 0ULL, 1ULL, 0ULL);
-            UTEST_ASSERT(st == 0, "NtLockFile with ten arguments takes a shared lock");
+            UTEST_ASSERT(st == 0 && (blk[1] & 0xFFFFFFFFULL) == 0,
+                         "NtLockFile with ten arguments takes a shared lock and says so");
+            UTEST_ASSERT(blk[0] == 0x5A5A5A5A5A5A5A5AULL && blk[3] == 0xA5A5A5A5A5A5A5A5ULL,
+                         "and leaves the words around its status block alone");
             st = (long long)nt_syscall(SSDT_NtUnlockFile, NT_ARG(fh), NT_ARG(&blk[1]), NT_ARG(&off),
                                        NT_ARG(&lock_len), 0ULL);
-            UTEST_ASSERT(st == 0, "NtUnlockFile with five arguments releases it");
+            UTEST_ASSERT(st == 0 && (blk[1] & 0xFFFFFFFFULL) == 0,
+                         "NtUnlockFile with five arguments releases it and says so");
+            st = (long long)nt_syscall(SSDT_NtReadFile, NT_ARG(fh), 0ULL, 0ULL, 0ULL,
+                                       NT_ARG(&blk[1]), NT_ARG(nb), 4ULL, NT_ARG(&off), 0x10ULL);
+            UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) ==
+                             (unsigned long long)(unsigned int)STATUS_ACCESS_VIOLATION,
+                         "a Key pointer that is not the caller's fails the read");
             st = (long long)nt_syscall(SSDT_NtReadFile, NT_ARG(fh), 0ULL, 0x1000ULL, 0ULL,
                                        NT_ARG(&blk[1]), NT_ARG(nb), 4ULL, NT_ARG(&off), 0ULL);
             UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == (unsigned long long)(unsigned int)STATUS_NOT_SUPPORTED,
@@ -180,6 +190,50 @@ int main(void)
             UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) ==
                              (unsigned long long)(unsigned int)STATUS_EAS_NOT_SUPPORTED && h == 0,
                          "NtCreateFile with eleven arguments refuses an EA buffer and makes no handle");
+        }
+
+        /* ---- 1d. NtOpenFile and NtQueryDirectoryFile from ring 3 ---- *
+         * C:\ is opened as a directory with the native six, then listed with
+         * the native eleven under the FileName HELLO.TXT: one entry, then the
+         * end. FILE_DIRECTORY_INFORMATION keeps its name at byte 64. */
+        {
+            /* The open's ObjectName is ASCII in this kernel's convention until
+             * the NT path surface decodes UTF-16 (native API roadmap); FileName is UTF-16. */
+            static char dir_w[] = { 'C', ':', '\\' };
+            static unsigned short pat_w[] = { 'H', 'E', 'L', 'L', 'O', '.', 'T', 'X', 'T' };
+            struct { unsigned short len, max; unsigned int pad; unsigned long long buf; }
+                dir_us = { sizeof(dir_w), sizeof(dir_w), 0, NT_ARG(dir_w) },
+                pat_us = { sizeof(pat_w), sizeof(pat_w), 0, NT_ARG(pat_w) };
+            struct { unsigned int len, pad; unsigned long long root, name; unsigned int attr, pad2;
+                     unsigned long long sd, qos; } oa = { 48, 0, 0, NT_ARG(&dir_us), 0x40, 0, 0, 0 };
+            unsigned long long dblk[4] = { 0x5A5A5A5A5A5A5A5AULL, 0xFFFFFFFFULL, 0ULL,
+                                           0xA5A5A5A5A5A5A5A5ULL };
+            unsigned long long dh = 0;
+            static unsigned char info[256];
+            long long st = (long long)nt_syscall(SSDT_NtOpenFile, NT_ARG(&dh), 0x80000000ULL, NT_ARG(&oa),
+                                                 NT_ARG(&dblk[1]), 1ULL, 1ULL);
+            UTEST_ASSERT(st == 0 && dh != 0, "NtOpenFile with six arguments opens C:\\ as a directory");
+            if (st == 0 && dh != 0) {
+                unsigned int name_len, k, same = 1;
+                st = (long long)nt_syscall(SSDT_NtQueryDirectoryFile, NT_ARG(dh), 0ULL, 0ULL, 0ULL,
+                                           NT_ARG(&dblk[1]), NT_ARG(info), sizeof(info), 1ULL, 1ULL,
+                                           NT_ARG(&pat_us), 0ULL);
+                name_len = *(unsigned int *)(info + 60);
+                for (k = 0; k < 9 && name_len == 18; k++)
+                    if (((unsigned short *)(info + 64))[k] != (unsigned short)"hello.txt"[k] &&
+                        ((unsigned short *)(info + 64))[k] != pat_w[k])
+                        same = 0;
+                UTEST_ASSERT(st == 0 && dblk[2] == 64 + 18 && name_len == 18 && same,
+                             "NtQueryDirectoryFile with eleven arguments lists hello.txt under HELLO.TXT");
+                UTEST_ASSERT(dblk[0] == 0x5A5A5A5A5A5A5A5AULL && dblk[3] == 0xA5A5A5A5A5A5A5A5ULL,
+                             "and leaves the words around its status block alone");
+                st = (long long)nt_syscall(SSDT_NtQueryDirectoryFile, NT_ARG(dh), 0ULL, 0ULL, 0ULL,
+                                           NT_ARG(&dblk[1]), NT_ARG(info), sizeof(info), 1ULL, 1ULL,
+                                           0ULL, 0ULL);
+                UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0x80000006ULL,
+                             "the next query keeps the first FileName and finds no more files");
+                UTEST_ASSERT(sys_closehandle((long)dh) == 0, "the directory handle closes");
+            }
         }
 
         /* Close the handle. Return code 0 is the only accepted success
