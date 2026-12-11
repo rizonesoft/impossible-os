@@ -1771,6 +1771,8 @@ struct exec_ticket;
 /* The commit of an exec alone: the calling task moves into `root` (0 = the
  * kernel's) and the address space it leaves goes, with all it had. */
 void task_exec_test_replace_root(uintptr_t root);
+/* The address space an exec builds for an image of that kind. */
+uintptr_t task_exec_test_address_space(int is_pe);
 #endif
 int task_exec_claimed(const uint8_t *data, uint64_t size,
                       struct task_exec_staging *staging, struct exec_ticket *claim);

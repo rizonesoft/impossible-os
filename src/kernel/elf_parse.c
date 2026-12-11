@@ -224,16 +224,16 @@ struct elf_load_result elf_accept(const uint8_t *data, uint64_t size)
 
         /* Segment stays within user address range. Subtraction form with an
          * explicit p_vaddr upper bound: a high p_vaddr (near UINT64_MAX) plus
-         * a small p_memsz would otherwise wrap below USER_ELF_END. This bound
+         * a small p_memsz would otherwise wrap below USER_IMAGE_END. This bound
          * also guarantees p_vaddr + p_memsz cannot wrap below. */
         if (phdr->p_vaddr < USER_ELF_BASE ||
-            phdr->p_vaddr > USER_ELF_END ||
-            phdr->p_memsz > USER_ELF_END - phdr->p_vaddr) {
+            phdr->p_vaddr > USER_IMAGE_END ||
+            phdr->p_memsz > USER_IMAGE_END - phdr->p_vaddr) {
             klog(LOG_ERROR, "elf",
                  "Segment %u outside user range: 0x%x-0x%x (allowed 0x%x-0x%x)",
                  (uint64_t)i, phdr->p_vaddr,
                  phdr->p_vaddr + phdr->p_memsz,
-                 (uint64_t)USER_ELF_BASE, (uint64_t)USER_ELF_END);
+                 (uint64_t)USER_ELF_BASE, (uint64_t)USER_IMAGE_END);
             return result;
         }
 

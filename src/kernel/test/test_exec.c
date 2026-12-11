@@ -250,6 +250,47 @@ static void test_elf_reject_overlapping_segments(void)
     TEST_ASSERT_EQ(r.success, 0, "elf_load rejects overlapping PT_LOAD segments");
 }
 
+/* An image may come up to the main thread's stack and not into it. */
+static void test_elf_reject_segment_in_stack(void)
+{
+    struct elf64_header *h = (struct elf64_header *)s_elf_buf;
+    struct elf64_phdr *p = (struct elf64_phdr *)(s_elf_buf + sizeof(struct elf64_header));
+
+    elf_test_build_valid();
+    h->e_entry = p->p_vaddr = USER_IMAGE_END - 16u;
+    TEST_ASSERT_EQ(elf_parse(s_elf_buf, sizeof(s_elf_buf)).success, 1, "a segment that ends where the stack starts");
+    TEST_KLOG_SUPPRESS("elf");
+    p->p_memsz = 17;
+    TEST_ASSERT_EQ(elf_parse(s_elf_buf, sizeof(s_elf_buf)).success, 0, "one byte into the stack");
+    h->e_entry = p->p_vaddr = USER_IMAGE_END;
+    p->p_memsz = 16;
+    TEST_ASSERT_EQ(elf_parse(s_elf_buf, sizeof(s_elf_buf)).success, 0, "all of it in the stack");
+}
+
+/* A program's stack is never executable: the top of the image window, and all
+ * of it for a PE. */
+static void test_exec_stack_no_execute(void)
+{
+    static const struct { int is_pe; uintptr_t va; int nx; } want[] = {
+        { 0, USER_ELF_BASE, 0 }, { 0, USER_IMAGE_END - 4096u, 0 },
+        { 0, USER_IMAGE_END, 1 }, { 0, USER_ELF_END - 4096u, 1 },
+        { 1, USER_ELF_BASE, 1 }, { 1, USER_ELF_END - 4096u, 1 },
+    };
+    uint32_t i;
+
+    if (!cpu_has(CPU_FEATURE_NX)) { TEST_SKIP("no NX on this CPU"); return; }
+    for (i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+        uintptr_t root = task_exec_test_address_space(want[i].is_pe), phys;
+        uint64_t prot = 0;
+
+        if (!root) { TEST_SKIP("no memory for an address space"); return; }
+        TEST_ASSERT(vmm_user_leaf(root, want[i].va, &phys, &prot), "the page is there");
+        TEST_ASSERT(prot & VMM_FLAG_WRITABLE, "and takes a write");
+        TEST_ASSERT_EQ((prot & VMM_FLAG_NX) != 0, want[i].nx, "and runs only outside the stack");
+        vmm_destroy_user_pml4(root);
+    }
+}
+
 /* ---- Module registration tests ---- */
 
 static void test_module_struct_size(void)
@@ -2627,6 +2668,34 @@ static void test_eif_reject_unsorted_segments(void)
                    "eif_load rejects non-ascending/overlapping segments");
 }
 
+static int eif_test_no_import(uint32_t id)
+{
+    (void)id;
+    return 0;
+}
+
+static void test_eif_reject_segment_in_stack(void)
+{
+    uint8_t buf[96];
+    eif_header_t *h = (eif_header_t *)buf;
+    eif_segment_t *seg = (eif_segment_t *)(buf + sizeof(eif_header_t));
+    static eif_check_result_t chk;
+
+    eif_test_build_header(buf, sizeof(buf));
+    h->segment_count = 1;
+    h->segment_offset = sizeof(eif_header_t);
+    h->entry_point = seg->vaddr = USER_IMAGE_END - 0x1000u;
+    seg->mem_size = 0x1000; seg->flags = EIF_SEG_READ | EIF_SEG_EXEC;
+    TEST_ASSERT_EQ(eif_check(buf, sizeof(buf), eif_test_no_import, &chk), 1,
+                   "a segment that ends where the stack starts");
+    TEST_KLOG_SUPPRESS("eif");
+    seg->mem_size = 0x1001;
+    TEST_ASSERT_EQ(eif_check(buf, sizeof(buf), eif_test_no_import, &chk), 0, "one byte into the stack");
+    h->entry_point = seg->vaddr = USER_IMAGE_END;
+    seg->mem_size = 0x1000;
+    TEST_ASSERT_EQ(eif_check(buf, sizeof(buf), eif_test_no_import, &chk), 0, "all of it in the stack");
+}
+
 /* Atomicity (validation precedes mutation): a file with a VALID segment but an
  * out-of-range entry point is rejected in the validation phase, before any
  * segment is copied -- so a failed exec cannot overwrite the prior image. */
@@ -3778,6 +3847,9 @@ void test_register_exec(void)
     test_suite_register_cat("ELF: reject entry outside segment", test_elf_reject_entry_outside_segment, TEST_CAT_EXEC);
     test_suite_register_cat("ELF: reject entry non-exec", test_elf_reject_entry_non_exec, TEST_CAT_EXEC);
     test_suite_register_cat("ELF: reject excessive phnum", test_elf_reject_excessive_phnum, TEST_CAT_EXEC);
+    test_suite_register_cat("ELF: reject a segment in the stack", test_elf_reject_segment_in_stack, TEST_CAT_EXEC);
+    test_suite_register_cat("EIF: reject a segment in the stack", test_eif_reject_segment_in_stack, TEST_CAT_EXEC);
+    test_suite_register_cat("exec: a stack is never executable", test_exec_stack_no_execute, TEST_CAT_EXEC);
     test_suite_register_cat("ELF: reject overlapping segments", test_elf_reject_overlapping_segments, TEST_CAT_EXEC);
 
     /* Module registration tests */

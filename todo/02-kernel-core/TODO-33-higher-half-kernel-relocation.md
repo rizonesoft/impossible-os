@@ -2335,6 +2335,9 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
   - P3, plan pass at `0cf007efc`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2289-2290`
   - Recommendation: Use a guard-restore-specific one-shot at the locked operation, following the existing failed-install rollback seam. Update the alias test for VMM_GUARD_KEPT. Drive one address-space allocation failure through task_fork(), verify that its stack reaches the queue, then observe exactly one PMM return on retry.
 
+- [x] An ELF or EIF image may not reach into the main thread's stack, and no program's stack is executable
+  - `elf_parse.c` and `eif_parse.c` end an image at `USER_IMAGE_END`; `exec_address_space` maps the stack no-execute, all of the window for a PE. Tests in `test_exec.c`.
+
 > **Test runner:** `scripts/debug/kernel/run-mm-tests.bat`, suite "kstack: a stack that cannot be released yet": all pass.
 
 > **Notes:**

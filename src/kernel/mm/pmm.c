@@ -943,6 +943,16 @@ void pmm_test_track_feed(int is_free, uint64_t frame)
     pmm_unlock(sp, flags);
 }
 
+uint32_t pmm_test_track_outstanding(void)
+{
+    struct pmm_space *sp = &s_pmm;
+    uint64_t flags = pmm_lock(sp);
+    uint32_t n = s_track.nout;
+
+    pmm_unlock(sp, flags);
+    return n;
+}
+
 int pmm_test_track_end(uint32_t *nalloc_out)
 {
     struct pmm_space *sp = &s_pmm;

@@ -1902,16 +1902,18 @@ static void test_section_views_rundown(void)
             TEST_ASSERT_EQ(vmm_user_leaf(root, va + 4096u, &phys, &prot), 0, "and the second");
         }
     }
+    pmm_test_track_begin();
+    pmm_test_track_feed(0, first / 4096u - 1u);
+    pmm_test_track_feed(0, first / 4096u);
     ob_handle_table_destroy(&ht);       /* a live view alone keeps its section */
     if (k == 3) {
+        TEST_ASSERT_EQ(pmm_test_track_outstanding(), 2, "and both its frames");
         TEST_ASSERT_EQ(atomic_read(&ObpSectionType->total_objects), live0 + 1, "the one with a view stays");
-        pmm_test_track_begin();
-        pmm_test_track_feed(0, first / 4096u - 1u);
-        pmm_test_track_feed(0, first / 4096u);
         task_exec_test_replace_root(0);
         TEST_ASSERT_EQ(pmm_test_track_end((uint32_t *)0), 1, "the end of the last view frees both its frames");
         TEST_ASSERT_EQ(atomic_read(&ObpSectionType->total_objects), live0, "and the section");
     } else {
+        (void)pmm_test_track_end((uint32_t *)0);
         task_exec_test_replace_root(0);
         TEST_SKIP("no memory for a user root");
     }

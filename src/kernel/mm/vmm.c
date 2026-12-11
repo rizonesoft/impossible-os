@@ -2550,11 +2550,27 @@ int vmm_split_huge_page(uintptr_t virt)
 /* One-shot: the next restore of a guard's leaf acts as if rewriting it failed.
  * It runs under guard_page_lock, above PASSIVE_LEVEL, where the vmm_map_page()
  * injector never fires. */
-static uint32_t s_stack_guard_restore_fail_next;
+static const struct thread *s_stack_guard_restore_fail_next;   /* for this thread alone */
+
+static int stack_guard_restore_should_fail(void)
+{
+    const struct thread *armed = __atomic_load_n(&s_stack_guard_restore_fail_next, __ATOMIC_ACQUIRE);
+
+    if (!armed || armed != thread_current())
+        return 0;
+    __atomic_store_n(&s_stack_guard_restore_fail_next, (const struct thread *)0, __ATOMIC_RELEASE);
+    return 1;
+}
+
+int vmm_test_stack_guard_restore_fail_none(void)
+{
+    return __atomic_exchange_n(&s_stack_guard_restore_fail_next, (const struct thread *)0,
+                               __ATOMIC_ACQ_REL) != (const struct thread *)0;
+}
 
 void vmm_test_stack_guard_restore_fail_next(void)
 {
-    __atomic_store_n(&s_stack_guard_restore_fail_next, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_stack_guard_restore_fail_next, thread_current(), __ATOMIC_RELEASE);
 }
 #endif
 
@@ -2600,7 +2616,7 @@ int vmm_install_stack_guard(uintptr_t va, uintptr_t frame, const char *label)
         int forced_fail = 0;
 
 #ifdef KERNEL_TESTS
-        forced_fail = (int)__atomic_exchange_n(&s_stack_guard_restore_fail_next, 0u, __ATOMIC_ACQ_REL);
+        forced_fail = stack_guard_restore_should_fail();
 #endif
         spin_lock_irqsave(&guard_page_lock, &irq_flags);
         e = guard_page_find_locked(page);
@@ -2652,7 +2668,7 @@ int vmm_uninstall_stack_guard(uintptr_t va, uintptr_t frame)
     if (e && e->leaf && (e->leaf & PTE_ADDR_MASK) == (uint64_t)fpage) {
         rc = VMM_GUARD_KEPT;
 #ifdef KERNEL_TESTS
-        forced_fail = (int)__atomic_exchange_n(&s_stack_guard_restore_fail_next, 0u, __ATOMIC_ACQ_REL);
+        forced_fail = stack_guard_restore_should_fail();
 #endif
     }
     if (rc == VMM_GUARD_KEPT && !forced_fail && !vmm_translate(page, &phys, &flags) &&

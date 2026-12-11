@@ -49,6 +49,20 @@ static int deferred_holds(uintptr_t base)
 }
 
 #ifdef KERNEL_TESTS
+static uintptr_t s_watch_base;      /* a stack whose returns to the PMM are counted */
+static uint32_t s_watch_frees;
+
+void kstack_test_watch(uintptr_t base)
+{
+    __atomic_store_n(&s_watch_frees, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_watch_base, base, __ATOMIC_RELEASE);
+}
+
+uint32_t kstack_test_watch_frees(void)
+{
+    return __atomic_load_n(&s_watch_frees, __ATOMIC_ACQUIRE);
+}
+
 int kstack_test_deferred(uintptr_t base)
 {
     return deferred_holds(base);
@@ -74,6 +88,10 @@ static int kstack_release(uintptr_t base, uint32_t pages)
     }
     if (rc != 0)
         return -1;
+#ifdef KERNEL_TESTS
+    if (base == __atomic_load_n(&s_watch_base, __ATOMIC_ACQUIRE))
+        __atomic_add_fetch(&s_watch_frees, 1u, __ATOMIC_ACQ_REL);
+#endif
     pmm_free_contiguous(phys, pages + 1u);
     return KSTACK_FREED;
 }

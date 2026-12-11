@@ -97,10 +97,11 @@ void vmm_register_page_fault_handler(void);
 void     vmm_map_fail_countdown_set(uint32_t n);
 void     vmm_map_fail_countdown_clear(void);
 void     vmm_map_fail_next(void);
-/* The next restore of a guard's leaf fails: vmm_uninstall_stack_guard(), or the
+/* The calling thread's next restore of a guard's leaf fails: vmm_uninstall_stack_guard(), or the
  * failed-round rollback of vmm_install_stack_guard(). Both hold a spinlock, so
  * vmm_map_fail_next() is inert there. */
 void     vmm_test_stack_guard_restore_fail_next(void);
+int      vmm_test_stack_guard_restore_fail_none(void);  /* disarm: 1 when it had not fired */
 uint64_t vmm_map_fail_injections_triggered(void);
 void     vmm_map_fail_task_filter_set(uint32_t task_pid);
 void     vmm_map_fail_task_filter_clear(void);

@@ -110,6 +110,8 @@ void     *pmm_test_space_hhdm_view(struct pmm_space *sp, uintptr_t phys, uint64_
  * window was released in it (and stores how many it allocated). */
 void pmm_test_track_begin(void);
 int pmm_test_track_end(uint32_t *nalloc_out);
+/* How many of them are not released yet. */
+uint32_t pmm_test_track_outstanding(void);
 /* Feed one allocation (is_free 0) or release (1) of `frame` to the record as
  * the recording task would, so a test can drive it with a known sequence. */
 void pmm_test_track_feed(int is_free, uint64_t frame);

@@ -467,7 +467,7 @@ int eif_check(const uint8_t *data, uint64_t size,
             }
 
             /* Validate vaddr computation doesn't overflow */
-            if (hdr->load_base > USER_ELF_END || seg->vaddr > USER_ELF_END - hdr->load_base) {
+            if (hdr->load_base > USER_IMAGE_END || seg->vaddr > USER_IMAGE_END - hdr->load_base) {
                 klog(LOG_ERROR, "eif", "Segment %u: vaddr overflow", (uint64_t)i);
                 return 0;
             }
@@ -475,7 +475,7 @@ int eif_check(const uint8_t *data, uint64_t size,
             /* Validate segment stays within user address range (overflow-safe)
              * and does not overlap the dispatch table region */
             if (vaddr < USER_ELF_BASE ||
-                seg->mem_size > USER_ELF_END - vaddr ||
+                seg->mem_size > USER_IMAGE_END - vaddr ||
                 (vaddr + seg->mem_size > EIF_DISPATCH_TABLE_ADDR &&
                  vaddr < EIF_DISPATCH_TABLE_ADDR +
                          EIF_DISPATCH_TABLE_MAX * sizeof(eif_dispatch_entry_t))) {
@@ -550,12 +550,12 @@ int eif_check(const uint8_t *data, uint64_t size,
         int entry_in_exec = 0;
 
         /* Overflow check */
-        if (hdr->entry_point > USER_ELF_END ||
-            hdr->load_base > USER_ELF_END - hdr->entry_point) {
+        if (hdr->entry_point > USER_IMAGE_END ||
+            hdr->load_base > USER_IMAGE_END - hdr->entry_point) {
             klog(LOG_ERROR, "eif", "Entry point overflow");
             return 0;
         }
-        if (entry_va < USER_ELF_BASE || entry_va >= USER_ELF_END) {
+        if (entry_va < USER_ELF_BASE || entry_va >= USER_IMAGE_END) {
             klog(LOG_ERROR, "eif", "Entry point 0x%x outside user range", entry_va);
             return 0;
         }

@@ -33,7 +33,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             continue;
         if (ph.p_offset > size || ph.p_filesz > size - ph.p_offset ||
             ph.p_filesz > ph.p_memsz || ph.p_vaddr < USER_ELF_BASE ||
-            ph.p_vaddr > USER_ELF_END || ph.p_memsz > USER_ELF_END - ph.p_vaddr)
+            ph.p_vaddr > USER_IMAGE_END || ph.p_memsz > USER_IMAGE_END - ph.p_vaddr)
             abort();
     }
     if (r.entry < r.load_base || r.entry >= r.load_end)

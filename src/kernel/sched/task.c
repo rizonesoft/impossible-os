@@ -3201,16 +3201,21 @@ static int exec_commit_failure(uint32_t pid, const char *why,
     return TASK_EXEC_IMAGE_DESTROYED;
 }
 
+_Static_assert(USER_MAIN_STACK_SIZE == USER_STACK_SIZE, "the main stack is a user stack");
+
 /* The address space a program starts in: zeroed pages for the whole image
- * window, the main stack at its top, and the shared system page. Read-write
- * and executable, as the loaders want them. A PE, whose image is elsewhere,
- * has the window for its stack to grow down. 0 for no memory. */
-static uintptr_t exec_address_space(void)
+ * window, the main stack at its top, and the shared system page. The image's
+ * are read-write and executable, as the loaders want them; the stack's never
+ * execute. A PE, whose image is elsewhere, has the window for its stack to
+ * grow down. 0 for no memory. */
+static uintptr_t exec_address_space(int is_pe)
 {
     uint32_t saved = fault_site_enter(FAULT_SITE_EXEC_PRIVATE_FRAMES);
     uintptr_t root = vmm_create_user_pml4();
+    uintptr_t stack = is_pe ? USER_ELF_BASE : USER_IMAGE_END;
     int failed = !root || kusd_map(root) != 0 ||
-                 vmm_fill_user_pages(root, USER_ELF_BASE, USER_ELF_END, VMM_USER_RW, NULL, NULL) != 0;
+                 vmm_fill_user_pages(root, USER_ELF_BASE, stack, VMM_USER_RW, NULL, NULL) != 0 ||
+                 vmm_fill_user_pages(root, stack, USER_ELF_END, VMM_USER_RW | VMM_FLAG_NX, NULL, NULL) != 0;
 
     fault_site_restore(saved);
     if (failed) {
@@ -3259,6 +3264,11 @@ static void exec_drop_root(uint32_t pid, uintptr_t left)
 }
 
 #ifdef KERNEL_TESTS
+uintptr_t task_exec_test_address_space(int is_pe)
+{
+    return exec_address_space(is_pe);
+}
+
 void task_exec_test_replace_root(uintptr_t root)
 {
     uint32_t pid = current_task;
@@ -3474,7 +3484,9 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
         return -1;
     }
 
-    new_root = exec_address_space();
+    const int is_pe = size >= 2 && data[0] == 'M' && data[1] == 'Z';
+
+    new_root = exec_address_space(is_pe);
     if (!new_root) {
         klog(LOG_ERROR, "sched", "task_exec: no memory for the new address space -- exec refused");
         task_free_kernel_stack(new_kstack);
@@ -3580,8 +3592,7 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
 
     /* The main stack is the top of the image window; all of it for a PE, whose
      * image is elsewhere. */
-    const int is_pe = size >= 2 && data[0] == 'M' && data[1] == 'Z';
-    tasks[pid].user_stack_base = (uint8_t *)(is_pe ? USER_ELF_BASE : USER_ELF_END - USER_STACK_SIZE);
+    tasks[pid].user_stack_base = (uint8_t *)(is_pe ? USER_ELF_BASE : USER_IMAGE_END);
 
     /* ---- Build Linux x86-64 initial user stack frame ----
      *

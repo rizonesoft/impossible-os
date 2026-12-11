@@ -43,6 +43,8 @@ void kstack_retry_deferred(void);
 #ifdef KERNEL_TESTS
 int kstack_test_deferred(uintptr_t base);      /* 1 while `base` waits for a retry */
 uintptr_t kstack_test_first_deferred(void);    /* the next to be tried, or 0 */
+void kstack_test_watch(uintptr_t base);        /* count the returns of this stack from now */
+uint32_t kstack_test_watch_frees(void);
 #endif
 
 /* One past the highest usable byte: the initial RSP. */
