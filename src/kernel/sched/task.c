@@ -3204,21 +3204,9 @@ static uintptr_t exec_address_space(void)
 {
     uint32_t saved = fault_site_enter(FAULT_SITE_EXEC_PRIVATE_FRAMES);
     uintptr_t root = vmm_create_user_pml4();
-    int failed = !root || kusd_map(root) != 0;
-    uintptr_t va;
+    int failed = !root || kusd_map(root) != 0 ||
+                 vmm_fill_user_pages(root, USER_ELF_BASE, USER_ELF_END, VMM_USER_RW) != 0;
 
-    for (va = USER_ELF_BASE; !failed && va < USER_ELF_END; va += 4096u) {
-        uintptr_t frame = pmm_alloc_frame();
-
-        if (!frame) {
-            failed = 1;
-            break;
-        }
-        memset(mm_phys_to_hhdm(frame), 0, 4096u);
-        failed = vmm_map_user_leaf(root, va, frame, VMM_USER_RW | VMM_FLAG_PAGE_OWNED) != 0;
-        if (failed)
-            pmm_free_frame(frame);
-    }
     fault_site_restore(saved);
     if (failed) {
         vmm_destroy_user_pml4(root);

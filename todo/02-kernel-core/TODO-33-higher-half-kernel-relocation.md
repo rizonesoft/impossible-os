@@ -884,6 +884,14 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - Fixed: both places that add one use `vmm_map_user_leaf()`, which adds a page where there is none.
   - P2, performance pass at `08364fd5e`, `src/kernel/pe.c:1132`
 
+- [x] A PE refused late has its pages invalidated before its address space goes
+  - rejected: it costs a refused `exec` about a tenth of a millisecond for a 4 MiB file, and `pe_unload()` is the one owner of the image's record, module and pages.
+  - P2, performance pass at `d7de552f6`, `src/kernel/pe.c:1609-1616`
+
+- [x] Every exec takes the page-table lock 256 times to fill one page table
+  - Fixed: `vmm_fill_user_pages()` finds the table once.
+  - P2, performance pass at `d7de552f6`, `src/kernel/sched/task.c:3210-3218`
+
 - [x] The security ownership cross-reference contradicts both owner records
   - Fixed.
   - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:754-755`

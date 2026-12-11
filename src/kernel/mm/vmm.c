@@ -1798,6 +1798,34 @@ static pte_t *user_leaf_table(uintptr_t root, uintptr_t va)
     return leaf ? leaf - pt_index(va) : (pte_t *)0;
 }
 
+int vmm_fill_user_pages(uintptr_t root, uintptr_t va, uintptr_t end, uint64_t bits)
+{
+    pte_t *t = (pte_t *)0;
+
+    if (end > MM_USER_END)
+        return -1;
+    if (!cpu_has(CPU_FEATURE_NX))
+        bits &= ~VMM_FLAG_NX;
+    for (; va < end; va += VMM_PAGE_SIZE) {
+        uintptr_t frame;
+
+#ifdef KERNEL_TESTS
+        if (vmm_map_fault_should_fire())
+            return -1;
+#endif
+        if (!t || pt_index(va) == 0)
+            t = user_leaf_table(root, va);
+        if (!t || t[pt_index(va)] != 0)
+            return -1;
+        frame = pmm_alloc_frame();
+        if (!frame)
+            return -1;
+        memset(mm_phys_to_hhdm(frame), 0, VMM_PAGE_SIZE);
+        t[pt_index(va)] = frame | bits | VMM_FLAG_PAGE_OWNED;
+    }
+    return 0;
+}
+
 /* Copy every private page under `table`, whose first address is `base`, into
  * `dst`, which no CPU runs in yet, but not one in [skip, skip_end). */
 static int copy_owned(uintptr_t table, int level, uintptr_t base, uintptr_t dst,

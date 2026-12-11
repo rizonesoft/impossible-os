@@ -158,6 +158,11 @@ int vmm_map_user_leaf(uintptr_t root, uintptr_t virt, uintptr_t phys, uint64_t b
 /* Make the tables down to the page directory of `virt` in `root`. 0 or -1. */
 int vmm_make_user_pd(uintptr_t root, uintptr_t virt);
 
+/* Map zeroed pages of the root's own over [va, end), with `bits`. 0, or -1 for
+ * no memory or a page already there: what was mapped is the root's, freed with
+ * it. Nothing may run in the root. */
+int vmm_fill_user_pages(uintptr_t root, uintptr_t va, uintptr_t end, uint64_t bits);
+
 /* Give `dst` a copy of every page `src` owns, at the same address and with the
  * same protection, but none in [skip, skip_end). 0, or -1 for no memory: what
  * was copied is `dst`'s, freed with it. Nothing may run in either root. */

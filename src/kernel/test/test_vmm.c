@@ -488,6 +488,46 @@ static void test_vmm_user_roots_are_apart(void)
 
 /* A copy has the source's own pages, with their content and protection, and
  * nothing it only shares; refused memory at any step, it leaves nothing. */
+static void test_vmm_fill_user_pages(void)
+{
+    const uintptr_t base = 0x10000000u + 0x200000u - 2u * 4096u;   /* across two tables */
+    const uintptr_t end = base + 4u * 4096u;
+    uint64_t free0 = pmm_get_free_frames(), prot;
+    uintptr_t root, phys, last = 0;
+    uint32_t n;
+
+    /* Each page refused in turn, as no frame and as no mapping. */
+    for (n = 0; n < 8; n++) {
+        root = vmm_create_user_pml4();
+        if (!root) {
+            TEST_SKIP("no memory");
+            return;
+        }
+        if (n & 1u)
+            vmm_map_fail_countdown_set(n / 2u + 1u);
+        else
+            pmm_alloc_fail_countdown_set(n / 2u + 1u);
+        TEST_ASSERT_EQ(vmm_fill_user_pages(root, base, end, VMM_USER_RW), -1, "a page that cannot be made");
+        pmm_alloc_fail_countdown_clear();
+        vmm_map_fail_countdown_clear();
+        vmm_destroy_user_pml4(root);
+        TEST_ASSERT_EQ(pmm_get_free_frames(), free0, "the rest went back");
+    }
+
+    root = vmm_create_user_pml4();
+    TEST_ASSERT_EQ(vmm_fill_user_pages(root, base, end, VMM_USER_RW), 0, "filled");
+    for (n = 0; n < 4; n++) {
+        TEST_ASSERT_EQ(vmm_user_leaf(root, base + n * 4096u, &phys, &prot), 1, "a page each");
+        TEST_ASSERT(phys != last, "in its own frame");
+        TEST_ASSERT_EQ(*(const uint64_t *)mm_phys_to_hhdm(phys), 0ull, "of zeros");
+        last = phys;
+    }
+    TEST_ASSERT_EQ(vmm_user_leaf(root, end, &phys, &prot), 0, "and none after");
+    TEST_ASSERT_EQ(vmm_fill_user_pages(root, base, end, VMM_USER_RW), -1, "not over pages already there");
+    vmm_destroy_user_pml4(root);
+    TEST_ASSERT_EQ(pmm_get_free_frames(), free0, "all its own");
+}
+
 static void test_vmm_copy_user_pages(void)
 {
     enum { RW = 0, RO = 1, SHARED = 2, SKIPPED = 3, PAGES = 4 };
@@ -914,6 +954,7 @@ void test_register_vmm(void)
                             test_vmm_map_fault_inject_max_cap, TEST_CAT_MM);
     test_suite_register_cat("VMM: two user roots are apart",
                             test_vmm_user_roots_are_apart, TEST_CAT_MM);
+    test_suite_register_cat("vmm: pages for a new address space", test_vmm_fill_user_pages, TEST_CAT_MM);
     test_suite_register_cat("VMM: copy of a process's pages",
                             test_vmm_copy_user_pages, TEST_CAT_MM);
     test_suite_register_cat("VMM: shootdown clears a remote cached translation",
