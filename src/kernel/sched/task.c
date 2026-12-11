@@ -3037,22 +3037,25 @@ static TEB *teb_alloc_for_task(uint32_t pid, uint32_t tid,
 {
     const uintptr_t tls_end = TLS_EXPANSION_VA_BASE + TLS_EXPANSION_PAGES * 4096u;
     uintptr_t teb_virt = vmm_user_free_below(tasks[pid].cr3, tls_end, TEB_USER_BASE + 4096u, TEB_BYTES);
-    uintptr_t teb_phys;
+    uint32_t i;
     TEB *teb;
 
     if (!teb_virt)
         teb_virt = vmm_user_free_below(tasks[pid].cr3, USER_THREAD_STACK_BASE, TLS_EXPANSION_VA_BASE, TEB_BYTES);
     if (!teb_virt)
         return (TEB *)0;
-    teb_phys = pmm_alloc_contiguous(TEB_PAGES);
-    if (!teb_phys) return (TEB *)0;
-    memset(mm_phys_to_hhdm(teb_phys), 0, TEB_BYTES);
+    for (i = 0; i < TEB_PAGES; i++) {
+        uintptr_t frame = pmm_alloc_frame();
 
-    if (vmm_map_user_range(tasks[pid].cr3, teb_virt, teb_phys, TEB_PAGES,
-                           VMM_USER_RW | VMM_FLAG_NX | VMM_FLAG_PAGE_OWNED) != 0) {
-        for (uint32_t i = 0; i < TEB_PAGES; i++)
-            pmm_free_frame(teb_phys + i * 4096u);
-        return (TEB *)0;
+        if (frame)
+            memset(mm_phys_to_hhdm(frame), 0, 4096u);
+        if (!frame || vmm_map_user_leaf(tasks[pid].cr3, teb_virt + i * 4096u, frame,
+                                        VMM_USER_RW | VMM_FLAG_NX | VMM_FLAG_PAGE_OWNED) != 0) {
+            if (frame)
+                pmm_free_frame(frame);
+            vmm_unmap_user_range(tasks[pid].cr3, teb_virt, i);
+            return (TEB *)0;
+        }
     }
     teb = (TEB *)teb_virt;
 

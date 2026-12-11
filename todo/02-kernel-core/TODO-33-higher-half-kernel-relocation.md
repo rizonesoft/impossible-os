@@ -921,6 +921,10 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - rejected: one small allocation beside an exec that reads a whole file; the argument strings use the same copy, and a second one for paths is more code to keep right.
   - P3, performance pass at `f034a94d2`, `src/kernel/sched/syscall.c:883-886`
 
+- [x] A TEB needs two physical frames side by side
+  - fixed: each of its pages has a frame of its own.
+  - P2, performance pass at `8feacb5b2`, `src/kernel/sched/task.c:3047-3052`
+
 - [x] The security ownership cross-reference contradicts both owner records
   - Fixed.
   - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:754-755`
