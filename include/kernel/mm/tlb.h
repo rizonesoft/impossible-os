@@ -65,9 +65,11 @@ uint64_t tlb_test_rounds(void);
 uint64_t tlb_test_served(void);
 /* Run fn(arg) on CPU `cpu` inside its shootdown service, after the flush and
  * before the acknowledgement, so the initiator's tlb_shootdown() returns only
- * once it has run there. fn NULL clears it. Lets a test read a VA on another
- * CPU to warm its translation and to see what that CPU now resolves. Waits for a
- * probe that is running first; -1, with none set, when one does not end. */
+ * once it has run there. Lets a test read a VA on another
+ * CPU to warm its translation and to see what that CPU now resolves. The
+ * clear waits up to `us` for a probe that is running: 0 when none is any more,
+ * -1 when one still is. The set clears first, and refuses with -1. */
+int tlb_test_clear_remote_probe(uint32_t us);
 int tlb_test_set_remote_probe(uint32_t cpu, void (*fn)(void *), void *arg);
 /* The next `rounds` tlb_shootdown()s this CPU starts flush locally and then
  * return -1, as rounds no CPU acknowledged would. Follow what should start

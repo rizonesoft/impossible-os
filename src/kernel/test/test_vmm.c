@@ -710,7 +710,7 @@ static volatile uint64_t  s_shoot_seen;
 
 static int probe_off(void)
 {
-    return tlb_test_set_remote_probe(0, (void (*)(void *))0, (void *)0);
+    return tlb_test_clear_remote_probe(TLB_SHOOTDOWN_TIMEOUT_MS * 1000u);
 }
 
 static void shoot_probe_read(void *arg)
@@ -747,6 +747,7 @@ static void test_tlb_shootdown_remote_stale(void)
     for (t = 0; t < MAX_CPUS; t++)
         if (t != me && smp_cpu_is_online(t)) { target = t; break; }
     if (target == MAX_CPUS) { TEST_SKIP("one CPU online: no remote TLB to shoot down"); return; }
+    if (probe_off() != 0) { TEST_ASSERT(0, "a probe of another test is still running"); return; }
     va = kstack_alloc(1, "GUARD: tlb shootdown test stack");
     fb = pmm_alloc_frame();
     if (!va || !fb) {
@@ -819,15 +820,16 @@ static void guard_probe_read(void *arg)
     s_guard_next_rc = __kread_u8(&b, (const void *)(s_shoot_va + 4096u));
 }
 
-static volatile uint32_t s_held_in, s_held_out;
+static volatile uint32_t s_held_in, s_held_go, s_held_out;
 
+/* Runs until told to stop, or for two seconds. */
 static void held_probe(void *arg)
 {
     uint64_t start = mono_tsc_raw();
 
     (void)arg;
     s_held_in = 1;
-    while ((uint64_t)(mono_tsc_raw() - start) < smp_ticks(50000u))
+    while (!s_held_go && (uint64_t)(mono_tsc_raw() - start) < smp_ticks(2000000u))
         __asm__ volatile("pause");
     s_held_out = 1;
 }
@@ -837,20 +839,25 @@ static void held_probe(void *arg)
 static void test_remote_probe_clear_waits(void)
 {
     uint32_t me = smp_cpu_id(), t, target = MAX_CPUS;
+    uint64_t start;
 
     for (t = 0; t < MAX_CPUS; t++)
         if (t != me && smp_cpu_is_online(t)) { target = t; break; }
     if (target == MAX_CPUS) { TEST_SKIP("one CPU online: no remote probe"); return; }
     TEST_KLOG_EXPECT("smp", "did not acknowledge");
-    s_held_in = s_held_out = 0;
+    s_held_in = s_held_go = s_held_out = 0;
     TEST_ASSERT_EQ(tlb_test_set_remote_probe(target, held_probe, (void *)0), 0, "probe set");
     tlb_test_short_round(10000u);
     TEST_ASSERT_EQ(tlb_shootdown((uintptr_t)&s_shoot_seen, 1), -1, "the round ends before the probe does");
     tlb_test_short_round(0);
+    start = mono_tsc_raw();
+    while (!s_held_in && (uint64_t)(mono_tsc_raw() - start) < smp_ticks(2000000u))
+        __asm__ volatile("pause");
     TEST_ASSERT_EQ(s_held_in, 1, "the probe is running");
-    TEST_ASSERT_EQ(s_held_out, 0, "and has not ended");
-    TEST_ASSERT_EQ(probe_off(), 0, "cleared");
-    TEST_ASSERT_EQ(s_held_out, 1, "only once it has");
+    TEST_ASSERT_EQ(tlb_test_clear_remote_probe(1000u), -1, "the clear says so");
+    s_held_go = 1;
+    TEST_ASSERT_EQ(probe_off(), 0, "cleared once it ends");
+    TEST_ASSERT_EQ(s_held_out, 1, "and it has ended");
     TEST_ASSERT_EQ(tlb_shootdown((uintptr_t)&s_shoot_seen, 1), 0, "the next round is answered");
 }
 
@@ -881,8 +888,10 @@ static void test_stack_guard_splits_region(void)
             TEST_ASSERT_EQ(vmm_uninstall_stack_guard(va + 4096u, phys + 4096u), 0, "released");
             TEST_ASSERT_EQ(vmm_get_physical(va + 4096u), (uint64_t)phys + 4096u, "and back");
         }
-        if (rc == VMM_GUARD_OK && vmm_get_physical(va + 4096u) == 0)
-            run[n - 1u] = 0;    /* not whole: it stays */
+        if (rc != VMM_GUARD_UNAVAILABLE && rc != VMM_GUARD_OK)
+            run[n - 1u] = 0;    /* its guard page is not usable: it stays */
+        if (vmm_guard_page_label(va + 4096u) || vmm_get_physical(va + 4096u) != (uint64_t)phys + 4096u)
+            run[n - 1u] = 0;
     } else {
         TEST_SKIP("no region is still one 2 MiB page");
     }
@@ -903,6 +912,7 @@ static void test_stack_guard_refused_remotely(void)
     for (t = 0; t < MAX_CPUS; t++)
         if (t != me && smp_cpu_is_online(t)) { target = t; break; }
     if (target == MAX_CPUS) { TEST_SKIP("one CPU online: no remote TLB"); return; }
+    if (probe_off() != 0) { TEST_ASSERT(0, "a probe of another test is still running"); return; }
     phys = pmm_alloc_contiguous(2);
     if (!phys) { TEST_SKIP("pmm_alloc_contiguous(2) failed"); return; }
     va = (uintptr_t)mm_phys_to_hhdm(phys);
