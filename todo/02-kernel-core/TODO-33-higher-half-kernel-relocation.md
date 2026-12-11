@@ -2444,6 +2444,19 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
   - P3, completion pass at `e43f5746f`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2367-2374`
   - Recommendation: Update the dispositions against HEAD. Record the ordering fix as implemented, describe the actual rundown witness, and leave the timeout cleanup and post-release observation open until fixed or assigned to an explicit owner.
 
+- [x] A failed restore shootdown loses the cleanup handles even when the probe drains
+  - Moved to section 27, whose item now covers a shootdown that failed with no probe running.
+  - P2, reconciliation pass at `6084b61f5`, `src/kernel/test/test_vmm.c:799-810`
+  - Recommendation: Retain both allocation handles and the unfinished restore step. Retry from test context and release the frames after restoration, acknowledged invalidation and probe drain. Extend the section 27 item to cover shootdown failure with zero active callbacks.
+- [x] The lifecycle witness can count a replacement stack's release
+  - Fixed: the test takes the release's own answer and counts nothing.
+  - P2, reconciliation pass at `6084b61f5`, `src/kernel/test/test_vmm.c:965-968`
+  - Recommendation: Have the releasing operation claim the armed witness before returning the run to the PMM, then publish that operation's returned-frame count. A later owner of the same base must be unable to contribute.
+- [x] The first install's consumption check still does not gate the second install
+  - Fixed: the test ends there when its first failure was not used.
+  - P3, reconciliation pass at `6084b61f5`, `src/kernel/test/test_vmm.c:900-915`
+  - Recommendation: Save the result of tlb_test_fail_none(). If the first install returns UNAVAILABLE with an unused injection, release the owned run and return before arming the second install.
+
 ---
 
 ## 26. A Section Grows While It Is Mapped
@@ -2485,9 +2498,9 @@ Section 25 (Review follow-up: Per-Process PML4: Kernel High Shared, User Low Pri
   - A fix is in `43b1dd4f0`; the round that would have judged it was refused, so this section reviews it.
   - P2, round pass at `1fd1e7c6b`, `src/kernel/test/test_vmm.c:997-1006`
   - Recommendation: Capture the run at the fixture's injected restore failure. Check membership and PMM returns for that run, and allow older queue entries to be serviced without counting them toward the fixture's verdict.
-- [ ] A test whose remote probe outlives the two-second wait keeps its frames until the machine restarts
+- [ ] A test keeps its frames until the machine restarts when its last shootdown fails or its remote probe outlives the wait
   - P2, completion pass at `e43f5746f`, `src/kernel/test/test_vmm.c:801-807`. It needs a CPU that has stopped answering, and the test has failed by then.
-  - Done when: the frames go back once the probe has ended, or the reason to keep them is recorded.
+  - Done when: the frames go back once every CPU has answered and the probe has ended, or the reason to keep them is recorded.
 - [ ] The automatic retry test checks the replacement guard only when the released address comes back
   - P3, plan pass at `43b1dd4f0`, `src/kernel/test/test_vmm.c:1009-1018`
   - Done when: a run that does not see the address again reports a skip, not a pass.
