@@ -1715,6 +1715,8 @@ static void test_section_handle_rights(void)
                           "TestHandleRights", SECTION_ALL_ACCESS);
     for (i = 0; h != INVALID_HANDLE_VALUE && i < sizeof(rights) / sizeof(rights[0]); i++) {
         HANDLE o = ObOpenSection(&ht, rights[i].access, "TestHandleRights");
+        SECTION_OBJECT *so = (SECTION_OBJECT *)ObpLookupHandle(&ht, h)->object;
+        uint32_t writers = so->writers_made;
 
         va = ObMapViewOfSection(&ht, o, self->pid);
         TEST_ASSERT_EQ(va != 0, rights[i].view, "a view needs the right to read");
@@ -1724,6 +1726,8 @@ static void test_section_handle_rights(void)
             TEST_ASSERT(0, "it has a page");
             continue;
         }
+        TEST_ASSERT_EQ(so->writers_made - writers, (rights[i].leaf & VMM_FLAG_WRITABLE) != 0,
+                       "an extension minds a view that can write");
         if (!first)
             first = phys;
         TEST_ASSERT_EQ(phys, first, "the section's");

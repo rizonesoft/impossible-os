@@ -58,7 +58,7 @@ typedef struct section_object {
     uint32_t          section_page_protect; /* PAGE_* at create */
     uint32_t          allocation_attributes; /* SEC_* */
     uint32_t          map_count;    /* number of active view mappings */
-    uint32_t          views_made;   /* number of views ever mapped */
+    uint32_t          writers_made; /* number of views ever mapped that can write */
     char              backing_path[SECTION_BACKING_PATH];
     SECTION_VIEW      views[SECTION_MAX_VIEWS];
     struct section_object *next;    /* every live section */

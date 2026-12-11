@@ -266,7 +266,7 @@ HANDLE ObCreateSectionEx(HANDLE_TABLE *ht, uint64_t max_size_bytes,
     so->size       = size_u32;
     so->page_count = page_count;
     so->map_count  = 0;
-    so->views_made = 0;
+    so->writers_made = 0;
     memset(so->views, 0, sizeof(so->views));
     {
         uint64_t irqf;
@@ -531,7 +531,9 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
     so->views[i].view_bytes     = span;
     so->views[i].in_use         = 1;
     so->map_count++;
-    so->views_made++;
+    /* The kernel's own view is of the direct map, which it can always write. */
+    if (!(t && t->cr3) || (bits & VMM_FLAG_WRITABLE))
+        so->writers_made++;
 
     /* Pin the section BEFORE dropping the lock -- otherwise a concurrent
      * NtClose could drive refcount to zero between unlock and
@@ -682,7 +684,7 @@ NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes)
     uint32_t new_page_count;
     uint32_t old_page_count;
     uintptr_t old_phys;
-    uint32_t copy_sz, views_made;
+    uint32_t copy_sz, writers_made;
     uint64_t irqf;
 
     if (!so)
@@ -736,7 +738,7 @@ NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes)
 
     /* What a view that is gone by now wrote, the copy has. */
     spin_lock_irqsave(&so->lk, &irqf);
-    views_made = so->views_made;
+    writers_made = so->writers_made;
     if (so->size != copy_sz || so->phys_base != old_phys || so->map_count > 0)
         goto refuse;
     spin_unlock_irqrestore(&so->lk, irqf);
@@ -747,12 +749,12 @@ NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes)
         ob_section_extend_hook(so, 1);
 #endif
 
-    /* A view mapped meanwhile can have written what the copy does not have,
-     * even one already gone, and another extension has freed what was copied:
+    /* A view mapped meanwhile that can write may have written what the copy does
+     * not have, even one already gone, and another extension has freed what was copied:
      * the copy is not used. */
     spin_lock_irqsave(&so->lk, &irqf);
     if (so->size != copy_sz || so->phys_base != old_phys || so->map_count > 0 ||
-        so->views_made != views_made)
+        so->writers_made != writers_made)
         goto refuse;
 
     so->phys_base = new_phys;

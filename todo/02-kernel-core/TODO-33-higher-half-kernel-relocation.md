@@ -937,6 +937,14 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - rejected: one array lookup in a call that reads the whole file.
   - P3, performance pass at `1eed971c7`, `src/kernel/nt/nt_section.c:117-126`
 
+- [x] A read-only view makes an extension fail
+  - fixed: only a view that can write does.
+  - P2, performance pass at `1b4790e59`, `src/kernel/ob/ob_section.c:753-756`
+
+- [x] The extension test unmaps its view before the allocation fails
+  - rejected: an extension that finds no memory returns before it has touched the section.
+  - P3, performance pass at `1b4790e59`, `src/kernel/test/test_ob.c:1834-1841`
+
 - [x] The security ownership cross-reference contradicts both owner records
   - Fixed.
   - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:754-755`
