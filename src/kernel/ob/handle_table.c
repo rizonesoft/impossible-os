@@ -15,6 +15,8 @@
 #include "kernel/mm/pmm.h"
 #include "kernel/klog.h"
 #include "kernel/sched/task.h"
+#include "kernel/nt/nt_types.h"
+#include "kernel/security/generic_mapping.h"
 
 extern void *memset(void *s, int c, size_t n);
 extern void *memcpy(void *dst, const void *src, size_t n);
@@ -144,6 +146,26 @@ static int handle_table_grow(HANDLE_TABLE *table)
     return 0;
 }
 
+uint32_t ObpMapGenericAccess(const OBJECT_TYPE *type, uint32_t access)
+{
+    const GENERIC_MAPPING *m = type ? type->generic : NULL;
+    uint32_t mapped;
+
+    if (!m)
+        return access;
+    mapped = access & ~(uint32_t)(GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL |
+                                  MAXIMUM_ALLOWED);
+    if (access & (GENERIC_ALL | MAXIMUM_ALLOWED))
+        mapped |= m->GenericAll;
+    if (access & GENERIC_READ)
+        mapped |= m->GenericRead;
+    if (access & GENERIC_WRITE)
+        mapped |= m->GenericWrite;
+    if (access & GENERIC_EXECUTE)
+        mapped |= m->GenericExecute;
+    return mapped;
+}
+
 /* --- ObpAllocateHandle --------------------------------------------------- */
 
 static HANDLE obp_allocate_handle_inner(HANDLE_TABLE *table, void *object,
@@ -162,6 +184,7 @@ static HANDLE obp_allocate_handle_inner(HANDLE_TABLE *table, void *object,
      * own HANDLE_DUPLICATE callbacks, so a CREATE-only callback must not also
      * filter the duplicate (operation mask stays authoritative). */
     hdr = OB_HEADER_FROM_BODY(object);
+    access = ObpMapGenericAccess(hdr->type, access);
     if (fire_create_cb && hdr->type) {
         if (ob_invoke_pre_callbacks(OB_OPERATION_HANDLE_CREATE,
                                     object, hdr->type, &access) != 0)

@@ -87,6 +87,7 @@ const OBJECT_TYPE *ob_create_type(const OBJECT_TYPE *tmpl)
     slot->on_delete = tmpl->on_delete;
     slot->on_open   = tmpl->on_open;
     slot->on_parse  = tmpl->on_parse;
+    slot->generic   = tmpl->generic;
     __atomic_store_n(&g_ob_type_count, g_ob_type_count + 1, __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&s_type_lock, irqf);
     return slot;
@@ -428,7 +429,7 @@ int NtDuplicateObject(HANDLE_TABLE *src_ht, HANDLE src_handle,
     else if (desired_access & MAXIMUM_ALLOWED)
         access = src_granted;
     else
-        access = desired_access & src_granted;
+        access = ObpMapGenericAccess(src_type, desired_access) & src_granted;
     request_ceiling = access;
 
     /* Pin the source object across the callbacks, allocation, and source close.

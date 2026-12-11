@@ -507,19 +507,19 @@ Currently, all threads in a process share `tasks[pid].teb` (one TEB per task), w
 ## 16. TEB Multi-Page Mapping and User-VA Non-Overlap
 `sizeof(TEB)` is 0x2000 -- `TlsSlots` at 0x1480 and `TlsExpansionSlots` at 0x1780 push the struct into a second page -- but `teb_alloc_for_task()` allocates one frame, maps one 4 KiB page, zeroes 4096 bytes, and strides per-thread TEBs by 0x1000. Triple-confirmed by the §1 review (Codex adversarial + consistency + perf): `gs:[0x1480]`/`gs:[0x1780]` and `tls_get_value`/`tls_set_value` touch the unmapped second page, which for TID 0 aliases the env block (0x7FFDC000) and for TID N aliases TID N-1's TEB. Latent today (single-thread binaries; short env lands in the zeroed page-tail) but a real isolation/corruption defect. -> XREF: §1 (TEB struct/size), §6 (teb_alloc_for_task), §15 (per-thread TEB stride).
 
-- [x] Define `TEB_PAGES = 2` / `TEB_STRIDE = 0x2000` in `task.c`; `_Static_assert(sizeof(TEB) <= TEB_PAGES * 0x1000)`
-  - `TEB_BYTES` and `TEB_PAGES` come from `sizeof(TEB)`. With the higher-half relocation section 6, 2026-12-11.
+- [x] A TEB's extent is `sizeof(TEB)` in whole pages: `TEB_BYTES` and `TEB_PAGES` in `task.c`
+  - With the higher-half relocation section 6, 2026-12-11.
 - [x] Give a TEB both of its pages, zeroed
   - Done: both pages are mapped in the process's root. With the higher-half relocation section 6, 2026-12-11.
-- [x] Stride per-thread TEB VAs by `TEB_STRIDE` (`TEB_USER_BASE - tid * TEB_STRIDE`), not 0x1000
-  - A TEB takes the highest free two pages, so no stride is needed. With the higher-half relocation section 6, 2026-12-11.
+- [x] A TEB takes the highest free two pages, not an address from its thread id
+  - With the higher-half relocation section 6, 2026-12-11.
 - [x] Give every thread's TEB a place clear of the stacks, the environment and the TLS expansion pages
   - Decided: the TEBs stay where they are and the thread stacks move down to `0x7FFB0000`, which leaves room for all sixteen; a `_Static_assert` holds it. With the higher-half relocation section 6, 2026-12-11.
 - [x] Sequence (dep §19): create cr3 first, map both TEB pages via vmm_map_user_page(cr3), init via identity-mapped frames, set threads[0].teb/kernel_gs_base, THEN publish exec_pending
   - Done: the process's root is made and the TEB mapped in it before `exec_pending` is set. With the higher-half relocation section 6, 2026-12-11.
 - [x] Free both pages of a secondary thread's TEB
   - A TEB's pages are freed with the process's root. With the higher-half relocation section 6, 2026-12-11.
-- [ ] Non-overlap unit test: `sizeof(TEB)` vs stride; TID 0 + highest-TID TEB ranges vs env/RTLPP/PEB/TLS-expansion/user-stack ranges
+- [ ] Non-overlap unit test: sixteen TEBs of `TEB_BYTES`, placed free-range, against the environment, RTLPP, PEB, TLS-expansion and thread-stack ranges
   - Unblocked 2026-11-11 (the question is answered in `todo/answers.md`). Was blocked: `todo/answers.md` Q4. Tests the layout the items above introduce.
 - [x] [HIGH] A TEB is mapped in the kernel's root, so all processes share it
   - Done: it is mapped in the process's root, whose lower half is its own. With the higher-half relocation section 6, 2026-12-11.

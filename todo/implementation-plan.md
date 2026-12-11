@@ -444,7 +444,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |    72 |
+| [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |    78 |
 | [ ]  | `D02 T33 §25` | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private                          | none       |     8 |
 | [ ]  | `D02 T12 §34` | Per-service SSDT argument counts                                                                  | none       |     4 |
 | [ ]  | `D02 T12 §3`  | INT 0x2E Compatibility Path                                                                       | none       |     7 |
@@ -1224,7 +1224,7 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [x]  | `D02 T15 §3`  | SECURITY_DESCRIPTOR, ACL & ACE Types                                                              | none       |    29 |
 | [ ]  | `D02 T15 §4`  | ACCESS_TOKEN Object                                                                               | none       |    17 |
 | [ ]  | `D02 T05 §9`  | NtClose / NtDuplicateObject / NtQueryObject                                                       | none       |     8 |
-| [ ]  | `D02 T15 §5`  | SeAccessCheck Engine                                                                              | none       |    22 |
+| [ ]  | `D02 T15 §5`  | SeAccessCheck Engine                                                                              | none       |    24 |
 | [x]  | `D02 T15 §6`  | Mandatory Integrity Control (MIC)                                                                 | none       |    11 |
 | [x]  | `D02 T15 §7`  | Process/Thread Token Assignment & Impersonation                                                   | none       |     9 |
 | [x]  | `D02 T15 §8`  | SePrivilegeCheck & Per-Privilege Enforcement                                                      | none       |    12 |

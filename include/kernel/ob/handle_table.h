@@ -62,6 +62,11 @@ void ob_handle_table_destroy(HANDLE_TABLE *table);
 /* Allocate a handle for an object. Calls ObReferenceObject and fires the
  * OB_OPERATION_HANDLE_CREATE pre/post callbacks (S13).
  * Returns HANDLE (>= 0) on success, INVALID_HANDLE_VALUE on failure. */
+/* `access` with each generic right, and MAXIMUM_ALLOWED, as the rights it
+ * means for `type`. */
+struct object_type;
+uint32_t ObpMapGenericAccess(const struct object_type *type, uint32_t access);
+
 HANDLE ObpAllocateHandle(HANDLE_TABLE *table, void *object,
                          uint32_t access, uint32_t attrs);
 

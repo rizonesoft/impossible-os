@@ -365,6 +365,9 @@ title: "TODO-15 -- Security Reference Monitor"
 - [ ] `SeReleaseSubjectContext(ctx)` -- dereferences token pointers
 - [ ] The `GENERIC_MAPPING` type already exists in `include/kernel/security/generic_mapping.h` (shipped in §6); define the per-object-type INSTANCES against it, not a second typedef.
 - [ ] Declare mappings for: File (standard Unix rwx mapping), Process, Thread, Token, Registry Key, Event, Mutex, Semaphore, Waitable Timer
+- [ ] Named section opens, and both create-existing paths, ask the section's DACL before they publish a handle (`ObOpenSection`, `ObCreateSectionEx`); today any caller gets the rights it asks for
+  - Filed by the higher-half relocation section 6 review, 2026-12-11 -> XREF: `02-kernel-core/TODO-33 §6`. Test with two principals.
+- [ ] `MAXIMUM_ALLOWED` on a named open is the rights the caller may have, not all of them (`ObpMapGenericAccess`, where a type's `generic` mapping is set)
 - [ ] `RtlMapGenericMask(access, mapping)` -- replaces `GENERIC_READ`/`WRITE`/ `EXECUTE`/`ALL` bits with type-specific masks in-place
 - [ ] Implement `SeAccessCheck(sd, ctx, ctx_locked, desired, prev_granted, privs, mapping, mode, granted, status)`:
   0. **SD-format normalize**: `ob_alloc_object` stores BOTH formats in `hdr->security` -- absolute creator SDs (`SeCreateCreatorSD`) and self-relative default SDs (`SeCreateDefaultSD`). Branch on the `SE_SELF_RELATIVE` control bit before dereferencing `Owner`/`Dacl` (self-relative fields are byte offsets, not pointers); reading one as the other is a wild access. Owned from TODO-05 §1 review.

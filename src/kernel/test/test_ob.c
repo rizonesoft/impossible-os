@@ -1741,6 +1741,22 @@ static void test_section_handle_rights(void)
     self->next_section_view_va = saved_va;
 }
 
+static HANDLE s_extend_handle;
+static uint32_t s_extend_mapped;
+
+/* Map the section being extended, write to it and unmap it. */
+static void section_write_hook(SECTION_OBJECT *so)
+{
+    void *base = (void *)0;
+
+    if (!NT_SUCCESS(ssdt_dispatch(SSDT_NtMapViewOfSection, (uint64_t)s_extend_handle, (uint64_t)CURRENT_PROCESS,
+                                  (uint64_t)(uintptr_t)&base, 0, 0, 0)))
+        return;
+    s_extend_mapped = 1;
+    *(uint32_t *)mm_phys_to_hhdm(so->phys_base) = 0x5EC71011u;
+    ssdt_dispatch(SSDT_NtUnmapViewOfSection, (uint64_t)CURRENT_PROCESS, (uint64_t)(uintptr_t)base, 0, 0, 0, 0);
+}
+
 /* Every service of a section asks its handle for the right, and a duplicate
  * has the rights its source was opened for, however they were named. */
 static void test_section_service_rights(void)
@@ -1794,21 +1810,29 @@ static void test_section_service_rights(void)
     if (ObpLookupHandle(ht, dup))
         TEST_ASSERT_EQ(ObpLookupHandle(ht, dup)->granted_access, SECTION_MAP_READ, "with the right its source has");
     NtClose(ht, dup);
+    dup = INVALID_HANDLE_VALUE;
+    TEST_ASSERT_EQ(NtDuplicateObject(ht, o, ht, &dup, GENERIC_READ, 0, 0), 0, "duplicated to read");
+    if (ObpLookupHandle(ht, dup))
+        TEST_ASSERT_EQ(ObpLookupHandle(ht, dup)->granted_access, SECTION_QUERY | SECTION_MAP_READ, "it reads");
+    NtClose(ht, dup);
     NtClose(ht, o);
 
-    /* While its backing is being replaced, a section has no new view. */
+    /* A view that comes and goes while the backing is copied keeps its write. */
     if (ObpLookupHandle(ht, h)) {
         SECTION_OBJECT *so = (SECTION_OBJECT *)ObpLookupHandle(ht, h)->object;
 
-        so->extending = 1;
-        TEST_ASSERT_EQ((uint64_t)ObMapViewOfSection(ht, h, task_current()->pid), 0, "no view while it grows");
+        s_extend_handle = h;
+        s_extend_mapped = 0;
+        ob_section_extend_hook = section_write_hook;
         TEST_ASSERT_EQ((uint32_t)ObExtendSectionObject(so, 1u << 16), (uint32_t)STATUS_SECTION_NOT_EXTENDED,
-                       "and it grows once at a time");
-        so->extending = 0;
+                       "not extended over a view's write");
+        ob_section_extend_hook = NULL;
+        TEST_ASSERT_EQ(s_extend_mapped, 1, "the view was mapped");
         pmm_alloc_fail_countdown_set(1);
         TEST_ASSERT_EQ((uint32_t)ObExtendSectionObject(so, 1u << 16), (uint32_t)STATUS_NO_MEMORY, "no memory to grow");
         pmm_alloc_fail_countdown_clear();
         TEST_ASSERT_EQ((uint32_t)ObExtendSectionObject(so, 1u << 16), (uint32_t)STATUS_SUCCESS, "it can still grow");
+        TEST_ASSERT_EQ(*(uint32_t *)mm_phys_to_hhdm(so->phys_base), 0x5EC71011u, "and has what the view wrote");
     }
     NtClose(ht, h);
     test_ob_cleanup_named("TestServiceRights", ObpSectionType);
@@ -1926,6 +1950,16 @@ static void test_nt_section_file_backed(void)
         vfs_write(n, 0, (uint32_t)sizeof(payload) - 1u,
                   (const uint8_t *)payload);
         vfs_close(n);
+    }
+
+    fh = ob_create_file_handle(path, VFS_O_WRITE);
+    if (fh != INVALID_HANDLE_VALUE) {
+        st = ssdt_dispatch(SSDT_NtCreateSection, (uint64_t)(uintptr_t)&sh, (uint64_t)SECTION_ALL_ACCESS, 0, 0,
+                           (uint64_t)PAGE_READONLY | ((uint64_t)SEC_COMMIT << 32), (uint64_t)fh);
+        TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_ACCESS_DENIED, "no section of a file that cannot be read");
+        TEST_ASSERT_EQ(ObCreateSectionEx(&task_current()->handle_table, 0, PAGE_READONLY, SEC_COMMIT, fh, NULL,
+                                         SECTION_ALL_ACCESS), INVALID_HANDLE_VALUE, "nor from inside the kernel");
+        ssdt_dispatch(SSDT_NtClose, (uint64_t)fh, 0, 0, 0, 0, 0);
     }
 
     fh = ob_create_file_handle(path, VFS_O_READ);

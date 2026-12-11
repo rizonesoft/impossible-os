@@ -993,6 +993,25 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - fixed: the owner's items give the layout that shipped.
   - P3, reconciliation pass at `7d152903c`, `todo/02-kernel-core/TODO-11-peb-teb-user-abi.md:516-517`
 
+- [x] Reopening a named section bypasses the restricted handle
+  - rejected: at `a444420b9` a named open gave the rights it was asked for, as it does now for every named object; no object has an access policy to ask until the access-check engine, `02-kernel-core/TODO-15` section 5, which now has the section's items.
+  - P1, reconciliation pass at `40803383a`, `src/kernel/ob/ob_section.c:358-361`
+- [x] File-backed section creation bypasses a write-only file handle
+  - fixed: a section of a file asks its handle for the right to read.
+  - P1, reconciliation pass at `40803383a`, `src/kernel/ob/ob_section.c:257-258`
+- [x] A generic-read duplicate loses the source's read access
+  - fixed: a type says what the generic rights mean for it, and an open and a duplicate read it in one place.
+  - P2, reconciliation pass at `40803383a`, `src/kernel/ob/ob_section.c:127-140`
+- [x] A concurrent extension makes a valid map handle appear invalid
+  - fixed: an extension keeps no view out; it gives up its copy when one was mapped meanwhile. A view counts until it is unmapped.
+  - P2, reconciliation pass at `40803383a`, `src/kernel/ob/ob_section.c:425-428`
+- [x] The extension test does not exercise the allocation window
+  - fixed: the test maps, writes and unmaps inside a real extension, and reads the write back from the extended section.
+  - P3, reconciliation pass at `40803383a`, `src/kernel/test/test_ob.c:1803-1811`
+- [x] The TEB owner still marks fixed-stride placement as delivered
+  - fixed: the owner's items give the extent and the placement that shipped.
+  - P3, reconciliation pass at `40803383a`, `todo/02-kernel-core/TODO-11-peb-teb-user-abi.md:510-515`
+
 ---
 
 ## 7. Retire the `0x800000` USER_BASE Ceiling + BSS Guard

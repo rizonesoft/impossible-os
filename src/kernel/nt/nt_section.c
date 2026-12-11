@@ -16,6 +16,8 @@
 #include "kernel/sched/task.h"
 #include "kernel/ob/ob.h"
 #include "kernel/ob/ob_section.h"
+#include "kernel/fs/vfs.h"
+#include "kernel/ob/ob_file.h"
 #include "kernel/ob/peb.h"
 #include "kernel/klog.h"
 
@@ -112,6 +114,13 @@ static NTSTATUS NtCreateSection_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         page_prot = PAGE_READWRITE;
     if (!ob_section_leaf_bits(page_prot))
         return STATUS_INVALID_PAGE_PROTECTION;
+    if (file_h != 0 && file_h != INVALID_HANDLE_VALUE) {
+        HANDLE_TABLE_ENTRY *fe = ObpLookupHandle(&task_current()->handle_table, file_h);
+
+        if (fe && OB_HEADER_FROM_BODY(fe->object)->type == ObpFileType &&
+            !(((FILE_OBJECT *)fe->object)->access & VFS_O_READ))
+            return STATUS_ACCESS_DENIED;
+    }
 
     h = ObCreateSectionEx(&task_current()->handle_table, max_size, page_prot,
                           alloc_attrs, file_h, name, desired_access);

@@ -27,6 +27,10 @@ typedef struct object_type {
     /* Namespace parse -- walk remaining path through this object */
     int (*on_parse)(void *body, const char *remaining, void **result);
 
+    /* What the generic rights mean for this type; NULL leaves them as asked. A
+     * handle of a type that has one carries none of them. */
+    const struct generic_mapping *generic;
+
     /* Per-type statistics -- SMP-safe via atomics.
      *
      * THESE COUNTERS ARE THE AUTHORITY FOR SYSTEM-WIDE PER-TYPE TOTALS. Quota is

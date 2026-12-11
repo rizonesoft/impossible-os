@@ -9,6 +9,7 @@
 
 #include "kernel/ob/ob_section.h"
 #include "kernel/nt/nt_types.h"
+#include "kernel/security/generic_mapping.h"
 #include "kernel/ob/ob.h"
 #include "kernel/ob/ob_file.h"
 #include "kernel/mm/pmm.h"
@@ -68,11 +69,19 @@ void ob_section_type_init(void)
 {
     extern const OBJECT_TYPE *ObpSectionType;
 
+    static const GENERIC_MAPPING rights = {
+        .GenericRead = SECTION_QUERY | SECTION_MAP_READ,
+        .GenericWrite = SECTION_MAP_WRITE,
+        .GenericExecute = SECTION_MAP_EXECUTE,
+        .GenericAll = SECTION_ALL_ACCESS,
+    };
+
     ObpSectionType = ob_create_type(&(OBJECT_TYPE){
         .name      = "Section",
         .body_size = sizeof(SECTION_OBJECT),
         .on_close  = NULL,
         .on_delete = section_on_delete,
+        .generic   = &rights,
         .on_open   = NULL,
         .on_parse  = NULL,
     });
@@ -122,24 +131,6 @@ static int section_page_count_from_size(uint32_t sz, uint32_t *out_pc)
     return 0;
 }
 
-/* The section's own rights a handle asked for with `desired` has: a handle
- * carries no generic ones, so that every check reads the same bits. */
-static uint32_t section_access(uint32_t desired)
-{
-    uint32_t access = desired & ~(uint32_t)(GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE |
-                                            GENERIC_ALL | MAXIMUM_ALLOWED);
-
-    if (desired & (GENERIC_ALL | MAXIMUM_ALLOWED))
-        access |= SECTION_ALL_ACCESS;
-    if (desired & GENERIC_READ)
-        access |= SECTION_QUERY | SECTION_MAP_READ;
-    if (desired & GENERIC_WRITE)
-        access |= SECTION_MAP_WRITE;
-    if (desired & GENERIC_EXECUTE)
-        access |= SECTION_MAP_EXECUTE;
-    return access;
-}
-
 /* --- ObCreateSectionEx --------------------------------------------------- */
 
 HANDLE ObCreateSectionEx(HANDLE_TABLE *ht, uint64_t max_size_bytes,
@@ -171,7 +162,7 @@ HANDLE ObCreateSectionEx(HANDLE_TABLE *ht, uint64_t max_size_bytes,
 
         if (ObLookupObjectByName(path, ObpSectionType, 0, &existing) == 0
             && existing) {
-            h = ObpAllocateHandle(ht, existing, section_access(section_desired_access), 0);
+            h = ObpAllocateHandle(ht, existing, section_desired_access, 0);
             ObDereferenceObject(existing);
             return h;
         }
@@ -211,6 +202,11 @@ HANDLE ObCreateSectionEx(HANDLE_TABLE *ht, uint64_t max_size_bytes,
             return INVALID_HANDLE_VALUE;
         }
         fo = (FILE_OBJECT *)fe->object;
+        /* The section shows the file's bytes to whoever maps it. */
+        if (!(fo->access & VFS_O_READ)) {
+            ObDereferenceObject(so);
+            return INVALID_HANDLE_VALUE;
+        }
         node = fo->vfs_node;
         if (!node || node->type != VFS_FILE) {
             ObDereferenceObject(so);
@@ -270,7 +266,7 @@ HANDLE ObCreateSectionEx(HANDLE_TABLE *ht, uint64_t max_size_bytes,
     so->size       = size_u32;
     so->page_count = page_count;
     so->map_count  = 0;
-    so->extending  = 0;
+    so->views_made = 0;
     memset(so->views, 0, sizeof(so->views));
     {
         uint64_t irqf;
@@ -298,7 +294,7 @@ HANDLE ObCreateSectionEx(HANDLE_TABLE *ht, uint64_t max_size_bytes,
                 snprintf(path, sizeof(path), "\\BaseNamedObjects\\%s", name);
                 if (ObLookupObjectByName(path, ObpSectionType, 0, &winner) == 0
                     && winner) {
-                    h = ObpAllocateHandle(ht, winner, section_access(section_desired_access), 0);
+                    h = ObpAllocateHandle(ht, winner, section_desired_access, 0);
                     ObDereferenceObject(winner);
                     ObDereferenceObject(so); /* discard our losing section */
                     klog(LOG_DEBUG, "ob",
@@ -318,7 +314,7 @@ HANDLE ObCreateSectionEx(HANDLE_TABLE *ht, uint64_t max_size_bytes,
         }
     }
 
-    h = ObpAllocateHandle(ht, so, section_access(section_desired_access), 0);
+    h = ObpAllocateHandle(ht, so, section_desired_access, 0);
     ObDereferenceObject(so);
 
     klog(LOG_DEBUG, "ob", "Section created: %u pages at 0x%x (handle=%d)",
@@ -358,7 +354,7 @@ HANDLE ObOpenSection(HANDLE_TABLE *ht, uint32_t desired_access,
     if (ObLookupObjectByName(path, ObpSectionType, 0, &body) != 0 || !body)
         return INVALID_HANDLE_VALUE;
 
-    h = ObpAllocateHandle(ht, body, section_access(desired_access), 0);
+    h = ObpAllocateHandle(ht, body, desired_access, 0);
     ObDereferenceObject(body);
     return h;
 }
@@ -423,7 +419,7 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
     spin_lock_irqsave(&so->lk, &irqf);
 
     bits = section_handle_bits(entry->granted_access, ob_section_leaf_bits(so->section_page_protect));
-    if (!so->phys_base || !bits || so->extending) {
+    if (!so->phys_base || !bits) {
         spin_unlock_irqrestore(&so->lk, irqf);
         return 0;
     }
@@ -535,6 +531,7 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
     so->views[i].view_bytes     = span;
     so->views[i].in_use         = 1;
     so->map_count++;
+    so->views_made++;
 
     /* Pin the section BEFORE dropping the lock -- otherwise a concurrent
      * NtClose could drive refcount to zero between unlock and
@@ -553,14 +550,14 @@ uintptr_t ObMapViewOfSection(HANDLE_TABLE *ht, HANDLE section_handle,
 
 /* --- Unmapping ----------------------------------------------------------- */
 
-/* Take view `idx` off the section's record. Caller holds so->lk, and owns the
+/* Take view `idx` off the section's record; it counts until it is unmapped, so
+ * that its frames are not replaced under it. Caller holds so->lk, and owns the
  * view's reference from here on. */
 static SECTION_VIEW section_view_take(SECTION_OBJECT *so, int idx)
 {
     SECTION_VIEW view = so->views[idx];
 
     so->views[idx].in_use = 0;
-    so->map_count--;
     return view;
 }
 
@@ -571,6 +568,7 @@ static void section_view_release(SECTION_OBJECT *so, const SECTION_VIEW *view)
 {
     struct task *t = view->task_pid < TASK_MAX ? task_get_by_pid(view->task_pid)
                                                : (struct task *)0;
+    uint64_t irqf;
 
     if (t && t->cr3 && view->base_addr >= SECTION_VIEW_BASE &&
         view->base_addr < SECTION_VIEW_LIMIT) {
@@ -578,6 +576,9 @@ static void section_view_release(SECTION_OBJECT *so, const SECTION_VIEW *view)
 
         vmm_unmap_user_range(t->cr3, view->base_addr, pages);
     }
+    spin_lock_irqsave(&so->lk, &irqf);
+    so->map_count--;
+    spin_unlock_irqrestore(&so->lk, irqf);
     ObDereferenceObject(so);
 }
 
@@ -671,13 +672,17 @@ void ObRundownSectionViews(uint32_t pid)
 
 /* --- ObExtendSectionObject ----------------------------------------------- */
 
+#ifdef KERNEL_TESTS
+void (*ob_section_extend_hook)(SECTION_OBJECT *so);
+#endif
+
 NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes)
 {
     uintptr_t new_phys;
     uint32_t new_page_count;
     uint32_t old_page_count;
     uintptr_t old_phys;
-    uint32_t copy_sz;
+    uint32_t copy_sz, views_made;
     uint64_t irqf;
 
     if (!so)
@@ -708,12 +713,13 @@ NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes)
     /* Extending while views are mapped would strand callers on freed pages
      * once the backing is swapped. Reject until a versioned backing handoff
      * exists (per-process page tables + VAD). */
-    if (so->map_count > 0 || so->extending) {
+    if (so->map_count > 0) {
         spin_unlock_irqrestore(&so->lk, irqf);
         return STATUS_SECTION_NOT_EXTENDED;
     }
 
     copy_sz = so->size;
+    views_made = so->views_made;
     old_phys = so->phys_base;
     old_page_count = so->page_count;
 
@@ -725,10 +731,18 @@ NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes)
 
     memset((void *)mm_phys_to_hhdm(new_phys), 0, (size_t)new_page_count * PMM_FRAME_SIZE);
 
-    /* From here no view is mapped, until the copy is the section's backing.
-     * One mapped, or another extension, since the checks above comes first. */
+    memcpy((void *)mm_phys_to_hhdm(new_phys), (void *)mm_phys_to_hhdm(old_phys), (size_t)copy_sz);
+#ifdef KERNEL_TESTS
+    if (ob_section_extend_hook)
+        ob_section_extend_hook(so);
+#endif
+
+    /* A view mapped meanwhile can have written what the copy does not have,
+     * even one already gone, and another extension has freed what was copied:
+     * the copy is not used. */
     spin_lock_irqsave(&so->lk, &irqf);
-    if (so->phys_base != old_phys || so->size != copy_sz || so->map_count > 0 || so->extending) {
+    if (so->size != copy_sz || so->phys_base != old_phys || so->map_count > 0 ||
+        so->views_made != views_made) {
         uint32_t i;
 
         spin_unlock_irqrestore(&so->lk, irqf);
@@ -736,17 +750,9 @@ NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes)
             pmm_free_frame(new_phys + (uintptr_t)i * PMM_FRAME_SIZE);
         return STATUS_SECTION_NOT_EXTENDED;
     }
-    so->extending = 1;
-    spin_unlock_irqrestore(&so->lk, irqf);
-
-    memcpy((void *)mm_phys_to_hhdm(new_phys), (void *)mm_phys_to_hhdm(old_phys), (size_t)copy_sz);
-
-    spin_lock_irqsave(&so->lk, &irqf);
-
     so->phys_base = new_phys;
     so->size = (uint32_t)new_max_bytes;
     so->page_count = new_page_count;
-    so->extending = 0;
 
     spin_unlock_irqrestore(&so->lk, irqf);
 
