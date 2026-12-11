@@ -102,6 +102,7 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  37   | Review follow-up: Thread lifetime                              | §34                |  [ ]   |
 | 💎  |  38   | Review follow-up: ALPC waits and timer expiry                  | §34                |  [ ]   |
 | 💎  |  39   | Review follow-up: Costs of a native call and ring-3 checks     | §34                |  [ ]   |
+| 💎  |  40   | Review follow-up: Costs of a registry query                    | §34                |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both have equivalents for these categories.
 > ⭐ = exclusive -- the ZwXxx privilege layer, the audit hook, SSDT integrity protection, and the IOSB/LastError unified path go beyond what Linux offers.
@@ -718,7 +719,8 @@ Extended file operations: metadata queries, attribute modification, device I/O c
 - [x] `NtQueryKey(KeyHandle, KeyInformationClass, KeyInformation, Length, ResultLength)` → SSDT 0x009B
 - [x] Registry syscalls with 5+ args (NtSetValueKey, NtQueryValueKey, NtEnumerate*, NtQueryKey, NtCreateKey Disposition) drop a5/a6 on real ring-3 calls until the entry paths load user-stack args.
   - §34 delivers them all since 2026-12-11, the Disposition output of NtCreateKey included.
-- [ ] `NtEnumerateKey(KeyFullInformation)` opens a transient child HKEY per entry (128-slot pool, fails under handle pressure). Add a `RegQueryInfoKeyDirect(reg_key_t*)` metadata helper to fill KEY_FULL_INFORMATION without a handle.
+- [x] `NtEnumerateKey(KeyFullInformation)` opens a transient child HKEY per entry (128-slot pool, fails under handle pressure). Add a `RegQueryInfoKeyDirect(reg_key_t*)` metadata helper to fill KEY_FULL_INFORMATION without a handle.
+  - Done: `reg_query_child_full_info` reads it under the parent's right with no handle; the second lookup by name is section 40
 - [x] Commit: `"kernel: nt -- core registry syscalls wired to SSDT (create/open/query/set/delete/enumerate)"` (6d6535d5)
 
 **Test checkpoint:** `NtCreateKey` under `\Registry\Machine\Software\Test` returns `STATUS_SUCCESS`. `NtSetValueKey` + `NtQueryValueKey` round-trip succeeds. `NtDeleteKey` removes the key. `NtEnumerateKey` iterates subkeys correctly.
@@ -1622,7 +1624,7 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - Recommendation: Intersect registrar candidates with `make print-kernel-c-srcs` for each flavor before preprocessing. Add a regression where the Makefile omits an entire registrar in one flavor and verify that ABI generation rejects the difference.
 
 - [x] [plan-delivery] File mutation checks rights on a second handle lookup
-  - Fixed: the rights come from the same lookup of the handle slot as the file, not a second one; holding the slot while it is used is section 3 of 02-kernel-core/TODO-05
+  - Fixed in part: the rights come from the same lookup of the handle slot as the file, not a second one; pinning the object and grant is section 3 of 02-kernel-core/TODO-05
   - P1, completion pass at `eb896cdd4`, `src/kernel/nt/nt_file.c:309-315`
   - Recommendation: Resolve the file, check its granted access, and acquire an object reference under the same handle-table synchronization. Hold the reference through the mutation. Cover close and slot reuse with a regression that verifies the original file retains its contents.
 - [x] [plan-delivery] Registry queries succeed without delivering the requested record
@@ -1641,6 +1643,31 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - Fixed: the record names the handle width section 35 holds
   - P3, completion pass at `eb896cdd4`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1546-1547`
   - Recommendation: State the verified timer width and identify the handle-width exception already assigned to section 35.
+
+- [x] File mutation still uses an unpinned object and independently sampled rights
+  - Moved: 02-kernel-core/TODO-05 section 3 (item: "Add `ObpReferenceObjectByHandle(...)` primitive"), which owns pinning a handle's object and grant for every caller; `nt_file_set_info` is named there
+  - P1, reconciliation pass at `94393a9fe`, `src/kernel/nt/nt_file.c:49-59`
+  - Recommendation: Resolve type and granted access under handle-table synchronization and acquire a reference that keeps the file backing valid through mutation. Exercise concurrent close and reuse with a restricted handle and verify that the original contents survive.
+- [x] Overlapping registry outputs can erase ResultLength on success
+  - Rejected: Windows writes ResultLength and the record in turn and does not refuse an overlap, as with ReturnLength in PreviousState
+  - P2, reconciliation pass at `94393a9fe`, `src/kernel/nt/nt_registry.c:64-71`
+  - Recommendation: When both outputs will be written, reject overlap between the four-byte length and the actual record extent before writing either. Preserve the existing short-buffer sizing path and test exact and partial overlap.
+- [x] Section 39 exceeds the recorded eight-item split
+  - Fixed: the registry query costs are section 40
+  - P3, reconciliation pass at `94393a9fe`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1733-1742`
+  - Recommendation: Split the follow-up by subject as Q130 specifies. Update the implementation order, both plan rows and the section 34 move references together.
+- [x] Section 37 records a review finding as moved to itself
+  - Fixed: the disposition is in section 34; the work stays in section 37
+  - P3, reconciliation pass at `94393a9fe`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1702-1705`
+  - Recommendation: Move the checked disposition back to section 34, retain the open work in section 37 and refresh both plan counts.
+- [x] The registry checklist still schedules a child-handle allocation fix already present
+  - Fixed: that item is closed; the second lookup by name is section 40
+- [x] An event wake makes a suspended thread runnable
+  - Moved: §37
+  - P2, round pass at `7144c563f`, `src/kernel/nt/nt_process.c:463-467`
+  - Recommendation: Track suspension independently from wait completion. A satisfied wait should remain recorded while the thread is suspended, and the last resume should make it runnable only if its wait has completed. Test both event-signal and final-resume orderings.
+  - P3, reconciliation pass at `94393a9fe`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:721`
+  - Recommendation: Close the transient-handle item with a reference to reg_query_child_full_info and point remaining enumeration work to its section 39 item.
 
 ---
 
@@ -1699,11 +1726,6 @@ How a thread is made, suspended and ended, beyond its argument counts. Ending on
 
 **Test checkpoint:** a thread waits on an event and is suspended; the event is signalled and the thread does not run; it is resumed and runs. A second one is resumed first, and runs only once its event is signalled.
 
-- [x] An event wake makes a suspended thread runnable
-  - Moved: §37
-  - P2, round pass at `7144c563f`, `src/kernel/nt/nt_process.c:463-467`
-  - Recommendation: Track suspension independently from wait completion. A satisfied wait should remain recorded while the thread is suspended, and the last resume should make it runnable only if its wait has completed. Test both event-signal and final-resume orderings.
-
 ---
 
 ## 38. Review follow-up: ALPC waits and timer expiry
@@ -1734,14 +1756,26 @@ A first attempt at all of these was made and taken back in section 34 (`1fbf6c00
 - [ ] Group adjustment checks a request once under the adjustment lock, and a reset with no PreviousState allocates nothing
 - [ ] Token adjustment write-probes only the bytes of the record it will write, not the whole capacity the caller gave
 - [ ] The six-argument kernel entry `ssdt_dispatch` clears no more than six words, and `ssdt_dispatch_words` reads its caller's array instead of copying 17 words
-- [ ] `NtEnumerateKey` does not walk the siblings before its index (`nt_registry.c:530-532` via `RegEnumKeyEx`); a full-record sizing call answers from the parent's `child_count`
-- [ ] `NtEnumerateKey` fills a full record from the child it selected, not by a second lookup by name (`nt_registry.c:578-581`, `reg_query_child_full_info`)
-- [ ] A basic key record (`nt_registry.c:530-532`, `730-734`) and a value query or enumeration that will not fit say their length before reading a time or building the record
-- [ ] A kernel test checks the exact `MaxNameLen`, `MaxValueNameLen` and `MaxValueDataLen` of a `NtQueryKey` full record
 - [ ] Ring-3 tests: a volume query with a bad buffer and with a bad status block, a sentinel after `NtQueryTimer` ReturnLength, and `NtCreateKey` telling a new key from an opened one
 - [ ] Commit: `"nt: a native call does only the work it needs"`
 
 **Test checkpoint:** the disassembly of a two-argument checked call has no memset and no frame; group and privilege adjustment tests still pass.
+
+---
+
+## 40. Review follow-up: Costs of a registry query
+
+> **Spawned-by:** §34 (review)
+
+> **User impact:** enumerating a key with thousands of subkeys, as a registry editor or an installer does, takes time that grows with the square of the count (performance passes at `13b7eae8f` and `10117ed61`).
+
+- [ ] `NtEnumerateKey` does not walk the siblings before its index (`nt_registry.c:530-532` via `RegEnumKeyEx`); a full-record sizing call answers from the parent's `child_count`
+- [ ] `NtEnumerateKey` fills a full record from the child it selected, not by a second lookup by name (`nt_registry.c:578-581`, `reg_query_child_full_info`)
+- [ ] A basic key record (`nt_registry.c:530-532`, `730-734`) and a value query or enumeration that will not fit say their length before reading a time or building the record
+- [ ] A kernel test checks the exact `MaxNameLen`, `MaxValueNameLen` and `MaxValueDataLen` of a `NtQueryKey` full record
+- [ ] Commit: `"registry: enumeration answers from the index"`
+
+**Test checkpoint:** enumerating every subkey of a key with 2,000 children visits each child a bounded number of times, and the registry suites pass.
 
 ---
 
