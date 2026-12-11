@@ -91,7 +91,7 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
 int ObUnmapViewOfSection(HANDLE_TABLE *ht, HANDLE section_handle,
                          uintptr_t base_address);
 
-/* Unmap the view `pid` has at `base`, whether or not a handle to its section
+/* Unmap the view of `pid` that `base` is in, whether or not a handle to its section
  * is still open. 0, or -1 for none. */
 int ObUnmapViewOfSectionByBase(uint32_t pid, uintptr_t base);
 

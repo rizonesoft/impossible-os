@@ -168,8 +168,8 @@ int vmm_copy_user_pages(uintptr_t src, uintptr_t dst, uintptr_t skip, uintptr_t 
 int vmm_map_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys);
 
 /* The same for a frame something else owns (a section): not zeroed, not freed
- * with the root, and read-only unless `writable`. */
-int vmm_share_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys, int writable);
+ * with the root, and with the protection in `bits` (VMM_USER_RO or _RW, NX). */
+int vmm_share_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys, uint64_t bits);
 
 /* Unmap a user page of `cr3`. Frees its frame when the process owns it; a
  * shared one (vmm_share_user_page) only loses this view. */

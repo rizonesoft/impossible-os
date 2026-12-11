@@ -1556,6 +1556,7 @@ static void test_nt_namespace_ssdt_registered(void)
 #include "kernel/ob/ob_section.h"
 #include "kernel/mm/user_range.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/cpuid.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/nt/nt_section.h"
 #include "kernel/nt/nt_memory.h"
@@ -1600,7 +1601,14 @@ static void test_nt_section_anon_roundtrip(void)
     TEST_ASSERT(NT_SUCCESS(st), "NtClose section");
 }
 
-/* A section made read-only maps read-only, and a map that fails gives back the
+static const struct { uint32_t page; uint64_t leaf; } s_view_protections[] = {
+    { PAGE_READONLY, VMM_FLAG_NX },
+    { PAGE_READWRITE, VMM_FLAG_WRITABLE | VMM_FLAG_NX },
+    { PAGE_EXECUTE_READ, 0 },
+    { PAGE_EXECUTE_READWRITE, VMM_FLAG_WRITABLE },
+};
+
+/* A view has its section's protection, and a map that fails gives back the
  * addresses it took. */
 static void test_section_view_protection(void)
 {
@@ -1619,14 +1627,26 @@ static void test_section_view_protection(void)
     ob_handle_table_init(&ht);
     self->cr3 = root;
     self->next_section_view_va = 0;
-    for (w = 0; w < 2; w++) {
-        h = ObCreateSection(&ht, 8192, SECTION_MAP_READ | (w ? SECTION_MAP_WRITE : 0u), (const char *)0);
+    for (w = 0; w < 4; w++) {
+        h = ObCreateSectionEx(&ht, 8192, s_view_protections[w].page, SEC_COMMIT, INVALID_HANDLE_VALUE,
+                              (const char *)0, SECTION_ALL_ACCESS);
         va = ObMapViewOfSection(&ht, h, self->pid);
         TEST_ASSERT_EQ(vmm_user_leaf(root, va, &phys, &prot), 1, "the view is mapped");
-        TEST_ASSERT_EQ((prot & VMM_FLAG_WRITABLE) != 0, w, "writable only when the section is");
+        TEST_ASSERT_EQ(prot & VMM_FLAG_WRITABLE, s_view_protections[w].leaf & VMM_FLAG_WRITABLE, "to write");
+        if (cpu_has(CPU_FEATURE_NX))
+            TEST_ASSERT_EQ(prot & VMM_FLAG_NX, s_view_protections[w].leaf & VMM_FLAG_NX, "to run");
     }
+    TEST_ASSERT_EQ(ObUnmapViewOfSectionByBase(self->pid, va + 8192u), (uint64_t)-1, "past it is no view");
+    TEST_ASSERT_EQ(ObUnmapViewOfSectionByBase(self->pid, va + 4097u), 0, "any address in a view unmaps it");
+    TEST_ASSERT_EQ(vmm_user_leaf(root, va, &phys, &prot), 0, "all of it");
+    h = ObCreateSectionEx(&ht, 8192, PAGE_NOACCESS, SEC_COMMIT, INVALID_HANDLE_VALUE,
+                          (const char *)0, SECTION_ALL_ACCESS);
+    TEST_ASSERT_EQ((uint64_t)ObMapViewOfSection(&ht, h, self->pid), 0, "one of no access has no view");
+    h = ObCreateSection(&ht, 8192, SECTION_ALL_ACCESS, (const char *)0);
+    (void)ObMapViewOfSection(&ht, h, self->pid);
+    TEST_ASSERT_EQ(vmm_user_leaf(root, self->next_section_view_va - 8192u, &phys, &prot), 1, "a section's frame");
     va = self->next_section_view_va;
-    TEST_ASSERT_EQ(vmm_share_user_page(root, va + 4096u, phys, 0), 0, "something else is at the second page");
+    TEST_ASSERT_EQ(vmm_share_user_page(root, va + 4096u, phys, VMM_USER_RO), 0, "something else is at the second page");
     TEST_ASSERT_EQ((uint64_t)ObMapViewOfSection(&ht, h, self->pid), 0, "so the map fails");
     vmm_unmap_user_page(root, va + 4096u);
     TEST_ASSERT_EQ((uint64_t)ObMapViewOfSection(&ht, h, self->pid), (uint64_t)va, "the next view starts there");

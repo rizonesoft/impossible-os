@@ -654,10 +654,7 @@ static void syscall_restore_entry_irql(KIRQL entry_irql, uint64_t syscall_nr)
  * kmalloc'd kernel array of kmalloc'd NUL-terminated strings, so the exec path
  * never dereferences a raw user pointer. Bounds: at most `max_entries` entries,
  * each string < ARG_STRING_MAX bytes, and the running aggregate <= *budget
- * (decremented as strings are accepted). ProbeForRead gates every user access
- * (range check only); the in-range-unmapped page fault is the kernel-wide
- * non-recoverable copy_from_user gap owned by the memory-security syscall-handler
- * retrofit, not this feature. On success *out is a NULL-terminated kernel array
+ * (decremented as strings are accepted). On success *out is a NULL-terminated kernel array
  * and *out_count is set; the caller frees via exec_free_vec. Returns 0, or:
  *   EXEC_VEC_FAULT (-1) probe/copy failure, EXEC_VEC_NOMEM (-2) allocation,
  *   EXEC_VEC_QUOTA (-3) too many entries / string too long / over budget. */
@@ -688,8 +685,9 @@ static int exec_snapshot_str(const char *uptr, uint32_t max, char **out, uint32_
     for (;;) {
         if (len >= max)
             return EXEC_VEC_QUOTA;
-        if (ProbeForRead(uptr + len, 1, 1) != STATUS_SUCCESS ||
-            copy_from_user(&c, uptr + len, 1) != 0)
+        /* Anywhere a program may have memory: a PE image is above the NT
+         * probe's ceiling. */
+        if ((uintptr_t)uptr + len >= MM_USER_END || copy_from_user(&c, uptr + len, 1) != 0)
             return EXEC_VEC_FAULT;
         if (c == '\0')
             break;
@@ -734,7 +732,7 @@ static int exec_snapshot_vec(const char *const *user_vec, uint32_t max_entries,
         int rc;
 
         /* Next slot pointer. */
-        if (ProbeForRead(&user_vec[n], sizeof(char *), 8) != STATUS_SUCCESS)
+        if ((uintptr_t)&user_vec[n] > MM_USER_END - sizeof(char *))
             { exec_free_vec(arr, n); return EXEC_VEC_FAULT; }
         if (copy_from_user(&uptr, &user_vec[n], sizeof(char *)) != 0)
             { exec_free_vec(arr, n); return EXEC_VEC_FAULT; }

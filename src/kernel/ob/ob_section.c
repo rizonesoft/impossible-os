@@ -345,6 +345,27 @@ HANDLE ObOpenSection(HANDLE_TABLE *ht, uint32_t desired_access,
 
 /* --- ObMapViewOfSectionFull ---------------------------------------------- */
 
+/* What a program may do with a page of a section made `protect`, as leaf bits;
+ * 0 for nothing. A copy-on-write one is read-only until it can be copied. */
+static uint64_t section_leaf_bits(uint32_t protect)
+{
+    switch (protect) {
+    case PAGE_READONLY:
+    case PAGE_WRITECOPY:
+        return VMM_USER_RO | VMM_FLAG_NX;
+    case PAGE_READWRITE:
+        return VMM_USER_RW | VMM_FLAG_NX;
+    case PAGE_EXECUTE:
+    case PAGE_EXECUTE_READ:
+    case PAGE_EXECUTE_WRITECOPY:
+        return VMM_USER_RO;
+    case PAGE_EXECUTE_READWRITE:
+        return VMM_USER_RW;
+    default:
+        return 0;
+    }
+}
+
 uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
                                  uint32_t view_owner_pid,
                                  uint64_t section_offset_bytes,
@@ -356,7 +377,7 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
     uint32_t i;
     uintptr_t map_base;
     uint32_t span;
-    uint64_t irqf;
+    uint64_t irqf, bits;
 
     if (!ht)
         return 0;
@@ -373,7 +394,8 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
 
     spin_lock_irqsave(&so->lk, &irqf);
 
-    if (!so->phys_base) {
+    bits = section_leaf_bits(so->section_page_protect);
+    if (!so->phys_base || !bits) {
         spin_unlock_irqrestore(&so->lk, irqf);
         return 0;
     }
@@ -441,7 +463,6 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
         uint32_t pages = (span + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
         uint32_t pi;
         uintptr_t view_end;
-        int writable = (so->section_page_protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) != 0;
 
         /* Initialize the bump pointer lazily on first view. */
         if (t->next_section_view_va == 0)
@@ -471,7 +492,7 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
             uintptr_t phys_pi = so->phys_base
                               + (uintptr_t)section_offset_bytes
                               + (uintptr_t)pi * PMM_FRAME_SIZE;
-            if (vmm_share_user_page(t->cr3, va_pi, phys_pi, writable) != 0) {
+            if (vmm_share_user_page(t->cr3, va_pi, phys_pi, bits) != 0) {
                 /* Partial mapping failure -- unmap the PTEs already installed
                  * before returning. The view is never recorded (in_use stays 0)
                  * and the section is never pinned on this path, so nothing else
@@ -588,8 +609,8 @@ int ObUnmapViewOfSection(HANDLE_TABLE *ht, HANDLE section_handle,
     return section_unmap((SECTION_OBJECT *)entry->object, task_current()->pid, base_address);
 }
 
-/* The next view of `pid` in any section, or its one at `base` when that is not
- * 0, off its record; NULL for none. A section with a view is alive: the view
+/* The next view of `pid` in any section, or its one with `base` in it when that
+ * is not 0, off its record; NULL for none. A section with a view is alive: the view
  * holds a reference. */
 static SECTION_OBJECT *section_view_next(uint32_t pid, uintptr_t base, SECTION_VIEW *view)
 {
@@ -602,7 +623,9 @@ static SECTION_OBJECT *section_view_next(uint32_t pid, uintptr_t base, SECTION_V
         spin_lock(&so->lk);
         for (i = 0; i < SECTION_MAX_VIEWS; i++) {
             if (so->views[i].in_use && so->views[i].task_pid == pid &&
-                (!base || so->views[i].base_addr == base))
+                (!base || (base >= so->views[i].base_addr &&
+                           (base - so->views[i].base_addr) / PMM_FRAME_SIZE <=
+                               (so->views[i].view_bytes - 1u) / PMM_FRAME_SIZE)))
                 break;
         }
         if (i < SECTION_MAX_VIEWS)

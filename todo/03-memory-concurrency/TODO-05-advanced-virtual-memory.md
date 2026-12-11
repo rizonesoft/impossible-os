@@ -147,6 +147,8 @@ Allow callers to communicate access patterns and reclaim committed pages without
 - [ ] Implement `NtUnmapViewOfSection(process, base)` -- remove PTE mappings for the view; decrement section refcount; free frames when refcount reaches 0
 - [ ] A view is writable only when the handle's granted access and `Win32Protect` allow it, as on Windows; today the section's own page protection alone decides
   - -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §6`
+- [ ] `NtAreMappedFilesTheSame` finds a view by its address, as unmapping does; today it needs a handle to the section still open
+  - -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §6`
 - [ ] COW view: if section is opened `PAGE_WRITECOPY`, mark pages read-only; write fault → copy frame, install in faulting process, remove from shared frame list
 - [ ] Win32 wrappers: `CreateFileMapping` → `NtCreateSection`; `MapViewOfFile` → `NtMapViewOfSection`; `UnmapViewOfFile` → `NtUnmapViewOfSection`
 - [ ] **Retrofit `src/kernel/nt/nt_section.c` once per-process page tables exist**: remove the current-process guards on map and unmap

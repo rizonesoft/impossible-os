@@ -784,6 +784,11 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - rejected: fork copies with interrupts off, because copy-on-write fork owns it (`03-memory-concurrency/TODO-05-advanced-virtual-memory.md` section 1).
   - rejected: dynamic unwind tables have one namespace, because only kernel tests register any.
   - rejected: replacing a shared kernel mapping flushes one CPU, because nothing replaces one outside the stack guards, which flush every CPU.
+- [x] Review round 2 at `32a189a94` (3 P1, 3 P2, 1 P3)
+  - Fixed: a view has the whole protection of its section, and none for no access; `exec` takes a path anywhere in the program, a PE's own image included; any address in a view unmaps it.
+  - rejected: raw user pointers in `NtMapViewOfSection`, `SYS_PIPE` and `SYS_SHMEM_CREATE`, because the audit of every handler owns them (`03-memory-concurrency/TODO-02-memory-security.md` section 4).
+  - rejected: `NtAreMappedFilesTheSame` after the handle closes, because `03-memory-concurrency/TODO-05-advanced-virtual-memory.md` section 5 owns it.
+  - rejected: the wild path test proves nothing, because without the copy's check the kernel itself faults and the machine halts.
 
 ---
 

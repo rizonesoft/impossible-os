@@ -1768,9 +1768,9 @@ int vmm_map_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys)
     return vmm_map_user_leaf(cr3, virt, phys, VMM_USER_RW | VMM_FLAG_NX | VMM_FLAG_PAGE_OWNED);
 }
 
-int vmm_share_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys, int writable)
+int vmm_share_user_page(uintptr_t cr3, uintptr_t virt, uintptr_t phys, uint64_t bits)
 {
-    return vmm_map_user_leaf(cr3, virt, phys, (writable ? VMM_USER_RW : VMM_USER_RO) | VMM_FLAG_NX);
+    return vmm_map_user_leaf(cr3, virt, phys, bits);
 }
 
 int vmm_make_user_pd(uintptr_t root, uintptr_t virt)

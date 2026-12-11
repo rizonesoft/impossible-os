@@ -93,27 +93,14 @@ static void pe_wide(pe_ustr *u, unsigned short *w, unsigned int cap, const char 
 }
 
 /* Copy `s` to the stack buffer `d` (NUL-terminated, at most cap bytes). */
-static char *pe_copy(char *d, unsigned int cap, const char *s)
-{
-    unsigned int n = 0;
-
-    while (s[n] && n + 1 < cap) {
-        d[n] = s[n];
-        n++;
-    }
-    d[n] = 0;
-    return d;
-}
-
 static volatile unsigned int s_ran = 0x5EEDu;
 
 /* 0 in the program the exec started; the first does not return unless a step
- * failed (exit statuses 2-4). Every buffer a call reads or writes is on this
- * process's stack: the NT probes refuse pointers into the PE image above the
+ * failed (exit statuses 2-4). The NT call's buffers are on this process's
+ * stack: its probes refuse pointers into the PE image above the
  * 0x7FFF0000 user ceiling. */
 static long pe_self_exec(void)
 {
-    char self[24], second[16];
     char *argv[2], *envp[2];
     unsigned short nw[16], got[4];
     pe_ustr name, out;
@@ -129,13 +116,13 @@ static long pe_self_exec(void)
     if (s_ran != 0x5EEDu)
         return 4;
     s_ran = 1u;
-    argv[0] = pe_copy(self, sizeof(self), "test_loader_pe.exe");
+    argv[0] = (char *)"test_loader_pe.exe";
     argv[1] = (char *)0;
-    envp[0] = pe_copy(second, sizeof(second), "EXEC_SECOND=1");
+    envp[0] = (char *)"EXEC_SECOND=1";
     envp[1] = (char *)0;
     __asm__ volatile("int $0x80"
                      : "=a"(rc)
-                     : "a"((long)SYS_EXEC), "D"(self), "S"(argv), "d"(envp)
+                     : "a"((long)SYS_EXEC), "D"(argv[0]), "S"(argv), "d"(envp)
                      : "rcx", "r11", "memory");
     return 3;
 }
