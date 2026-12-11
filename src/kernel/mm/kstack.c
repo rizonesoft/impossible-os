@@ -50,38 +50,39 @@ static int deferred_holds(uintptr_t base)
 }
 
 #ifdef KERNEL_TESTS
-static uintptr_t s_watch_base;                  /* a stack whose release counts its frames */
-static uint32_t s_watch_frees;
-static const struct thread *s_count_thread;     /* whose stacks are counted */
-static int s_count_taken, s_count_given;        /* pages */
+/* While a test is on, its thread alone retries deferred stacks, and what that
+ * thread does is recorded: the last stack it took, the last one it released or
+ * had deferred, and the frames it gave back. */
+static const struct thread *s_test_thread;
+static uintptr_t s_test_taken, s_test_released;
+static uint64_t s_test_frames;
 
-void kstack_test_watch(uintptr_t base)
+void kstack_test_begin(void)
 {
-    __atomic_store_n(&s_watch_frees, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&s_watch_base, base, __ATOMIC_RELEASE);
+    s_test_taken = s_test_released = 0;
+    s_test_frames = 0;
+    __atomic_store_n(&s_test_thread, thread_current(), __ATOMIC_RELEASE);
 }
 
-uint32_t kstack_test_watch_frees(void)
+void kstack_test_end(void)
 {
-    return __atomic_load_n(&s_watch_frees, __ATOMIC_ACQUIRE);
+    __atomic_store_n(&s_test_thread, (const struct thread *)0, __ATOMIC_RELEASE);
 }
 
-void kstack_test_count_begin(void)
+uintptr_t kstack_test_taken(void) { return s_test_taken; }
+uintptr_t kstack_test_released(void) { return s_test_released; }
+
+uint64_t kstack_test_frames(void)
 {
-    s_count_taken = s_count_given = 0;
-    __atomic_store_n(&s_count_thread, thread_current(), __ATOMIC_RELEASE);
+    uint64_t n = s_test_frames;
+
+    s_test_frames = 0;
+    return n;
 }
 
-int kstack_test_count_end(int *taken)
+static int test_thread(void)
 {
-    __atomic_store_n(&s_count_thread, (const struct thread *)0, __ATOMIC_RELEASE);
-    *taken = s_count_taken;
-    return s_count_given;
-}
-
-static int counted(void)
-{
-    const struct thread *t = __atomic_load_n(&s_count_thread, __ATOMIC_ACQUIRE);
+    const struct thread *t = __atomic_load_n(&s_test_thread, __ATOMIC_ACQUIRE);
 
     return t && t == thread_current();
 }
@@ -105,9 +106,6 @@ static int kstack_release(uintptr_t base, uint32_t pages)
     uintptr_t phys = (uintptr_t)mm_hhdm_to_phys((const void *)guard_va);
     int rc = vmm_uninstall_stack_guard(guard_va, phys);
     uint64_t freed;
-#ifdef KERNEL_TESTS
-    uintptr_t watched;
-#endif
 
     if (rc == VMM_GUARD_KEPT) {
         deferred_push(base, pages);
@@ -115,17 +113,10 @@ static int kstack_release(uintptr_t base, uint32_t pages)
     }
     if (rc != 0)
         return -1;
-#ifdef KERNEL_TESTS
-    /* This release alone: once the frames are back, another stack may be here. */
-    watched = base;
-    watched = base == __atomic_load_n(&s_watch_base, __ATOMIC_RELAXED) &&
-              __atomic_compare_exchange_n(&s_watch_base, &watched, (uintptr_t)0, 0,
-                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-#endif
     freed = pmm_free_contiguous(phys, pages + 1u);
 #ifdef KERNEL_TESTS
-    if (watched)
-        __atomic_store_n(&s_watch_frees, (uint32_t)freed, __ATOMIC_RELEASE);
+    if (test_thread())
+        s_test_frames += freed;
 #endif
     (void)freed;
     return KSTACK_FREED;
@@ -139,6 +130,10 @@ void kstack_retry_deferred(void)
 
     if (!__atomic_load_n(&s_deferred_head, __ATOMIC_RELAXED))
         return;
+#ifdef KERNEL_TESTS
+    if (__atomic_load_n(&s_test_thread, __ATOMIC_ACQUIRE) && !test_thread())
+        return;
+#endif
     spin_lock_irqsave(&s_deferred_lock, &flags);
     n = s_deferred_head;
     if (n) {
@@ -196,8 +191,8 @@ uintptr_t kstack_alloc(uint32_t pages, const char *label)
         return 0;
     }
 #ifdef KERNEL_TESTS
-    if (counted())
-        s_count_taken += (int)pages;
+    if (test_thread())
+        s_test_taken = va + KSTACK_PAGE_SIZE;
 #endif
     return va + KSTACK_PAGE_SIZE;
 }
@@ -222,8 +217,8 @@ int kstack_free(uintptr_t base, uint32_t pages)
     }
     rc = kstack_release(base, pages);
 #ifdef KERNEL_TESTS
-    if (rc >= 0 && counted())
-        s_count_given += (int)pages;
+    if (rc >= 0 && test_thread())
+        s_test_released = base;
 #endif
     return rc;
 }

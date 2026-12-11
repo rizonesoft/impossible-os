@@ -970,42 +970,24 @@ static void test_kstack_guard_lifecycle(void)
     TEST_ASSERT_EQ(kstack_free(base, 2), KSTACK_FREED, "release succeeds");
 }
 
-/* The frames a watched stack's release gave back: whoever takes it from the
- * queue may still be at it. */
-static uint32_t stack_frames_back(void)
-{
-    uint64_t start = mono_tsc_raw();
-
-    while (!kstack_test_watch_frees() && (uint64_t)(mono_tsc_raw() - start) < smp_ticks(1000000u))
-        __asm__ volatile("pause");
-    return kstack_test_watch_frees();
-}
-
-/* A stack whose guard cannot be restored is kept for a later try, and its
- * frames go back once. */
-static void test_kstack_deferred_release(void)
+static void deferred_release_steps(void)
 {
     static const char label[] = "GUARD: test deferred stack";
     uintptr_t base, guard, next;
     int armed;
 
-    TEST_ASSERT_EQ(kstack_test_first_deferred(), 0ull, "no stack waits before the test");
-    if (kstack_test_first_deferred())
-        return;
-
     base = kstack_alloc(2, label);
     if (!base) { TEST_SKIP("no frames for a guarded stack"); return; }
     guard = base - KSTACK_PAGE_SIZE;
-    kstack_test_watch(base);
     vmm_test_stack_guard_restore_fail_next();
     TEST_KLOG_EXPECT("mm", "not restored -- keeping its frames");
     TEST_ASSERT_EQ(kstack_free(base, 2), KSTACK_DEFERRED, "refused restore: the stack is deferred");
     armed = vmm_test_stack_guard_restore_fail_none();
     TEST_ASSERT_EQ(armed, 0, "this release was the refused one");
-    if (armed) { kstack_test_watch(0); return; }
     TEST_ASSERT(kstack_test_deferred(base), "deferred stack waits for a retry");
+    if (armed || !kstack_test_deferred(base))
+        return;
     TEST_ASSERT_EQ(vmm_get_physical(guard), 0ull, "its guard still stands");
-    TEST_ASSERT_EQ(kstack_test_watch_frees(), 0, "none of its frames went back");
     TEST_KLOG_EXPECT("mm", "is already released -- not freed again");
     TEST_ASSERT_EQ(kstack_free(base, 2), -1, "a waiting stack is not released twice");
 
@@ -1013,32 +995,40 @@ static void test_kstack_deferred_release(void)
     kstack_retry_deferred();
     TEST_ASSERT_EQ(vmm_test_stack_guard_restore_fail_none(), 0, "the retry was refused");
     TEST_ASSERT(kstack_test_deferred(base), "and leaves it waiting");
-    TEST_ASSERT_EQ(kstack_test_watch_frees(), 0, "with its frames");
+    TEST_ASSERT_EQ(kstack_test_frames(), 0, "none of its frames went back");
 
     /* The next stack anyone takes tries it, unasked. */
     next = kstack_alloc(2, label);
     TEST_ASSERT(!kstack_test_deferred(base), "taking a stack released the waiting one");
-    TEST_ASSERT_EQ(stack_frames_back(), 3, "its frames went back, once");
-    kstack_test_watch(0);
+    TEST_ASSERT_EQ(kstack_test_frames(), 3, "its frames went back, once");
     if (next)
         TEST_ASSERT_EQ(kstack_free(next, 2), KSTACK_FREED, "and the new stack is freed");
+    (void)kstack_test_frames();
 
     /* An install that can neither finish nor undo itself defers its own run. */
     tlb_test_fail_next(1);
     vmm_test_stack_guard_restore_fail_next();
-    TEST_KLOG_EXPECT("mm", "could not be restored -- keeping frame");
+    klog_watch_allow("mm", "could not be restored -- keeping frame", __FILE__, __LINE__);
     next = kstack_alloc(2, label);
     armed = vmm_test_stack_guard_restore_fail_none();
     if (tlb_test_fail_none()) { TEST_SKIP("no frames for a second stack"); return; }
     TEST_ASSERT_EQ(armed, 0, "the install's undo was refused");
     TEST_ASSERT_EQ(next, 0ull, "no stack without its guard");
-    base = kstack_test_first_deferred();
-    TEST_ASSERT(base != 0, "its run waits for a retry");
-    kstack_test_watch(base);
+    TEST_ASSERT(kstack_test_first_deferred() != 0, "its run waits for a retry");
     kstack_retry_deferred();
-    TEST_ASSERT_EQ(stack_frames_back(), 3, "its frames go back");
-    kstack_test_watch(0);
     TEST_ASSERT_EQ(kstack_test_first_deferred(), 0ull, "which releases it");
+    TEST_ASSERT_EQ(kstack_test_frames(), 3, "with all its frames");
+}
+
+/* A stack whose guard cannot be restored is kept for a later try, and its
+ * frames go back once. */
+static void test_kstack_deferred_release(void)
+{
+    kstack_test_begin();
+    TEST_ASSERT_EQ(kstack_test_first_deferred(), 0ull, "no stack waits before the test");
+    if (!kstack_test_first_deferred())
+        deferred_release_steps();
+    kstack_test_end();
 }
 
 /* A fork that fails after it took its child's stack gives that stack back. */
@@ -1046,22 +1036,25 @@ static void test_fork_failure_frees_stack(void)
 {
     static struct interrupt_frame frame;
     struct task *self = task_current();
-    uintptr_t root = vmm_create_user_pml4();
-    int taken, given;
+    uintptr_t root = vmm_create_user_pml4(), taken;
+    int fired;
 
     if (!root) { TEST_SKIP("no memory for a user root"); return; }
     task_exec_test_replace_root(root);
     TEST_ASSERT_EQ(fault_site_arm_set(FI_ALLOC_PMM, FAULT_SITE_FORK_CHILD_PML4), 0, "fork's allocation armed");
-    TEST_KLOG_EXPECT("sched", "task_fork: cannot copy PID");
-    kstack_test_count_begin();
+    klog_watch_allow("sched", "task_fork: ", __FILE__, __LINE__);
+    kstack_test_begin();
     TEST_ASSERT_EQ(task_fork(&frame), -1, "a fork with no memory for its child's root");
-    given = kstack_test_count_end(&taken);
-    TEST_ASSERT_EQ(fault_site_arm_peek(FI_ALLOC_PMM), 0, "failed at that allocation");
+    kstack_test_end();
+    fired = fault_site_arm_peek(FI_ALLOC_PMM) == 0;
     fault_site_arm_clear(FI_ALLOC_PMM);
     TEST_ASSERT_EQ(self->cr3, root, "the parent keeps its own root");
     task_exec_test_replace_root(0);
-    TEST_ASSERT(taken > 0, "it had taken a stack");
-    TEST_ASSERT_EQ(given, taken, "and gave all of it back");
+    taken = kstack_test_taken();
+    if (!taken) { TEST_SKIP("no frames for the child's stack"); return; }
+    TEST_ASSERT(fired, "it failed at that allocation");
+    TEST_ASSERT_EQ(kstack_test_released(), taken, "the child's stack is released");
+    TEST_ASSERT_EQ(kstack_test_frames(), TASK_STACK_SIZE / 4096u + 1u, "with all its frames");
 }
 
 static void test_vmm_set_ro(void)

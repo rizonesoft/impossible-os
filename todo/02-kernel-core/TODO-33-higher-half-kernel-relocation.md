@@ -2504,7 +2504,7 @@ Section 25 (Review follow-up: Per-Process PML4: Kernel High Shared, User Low Pri
   - P2, round pass at `1fd1e7c6b`, `src/kernel/test/test_vmm.c:830-834`
   - Recommendation: After clearing the probe, hand a retained run to kstack_free(va + KSTACK_PAGE_SIZE, 1) so it restores the guard or enqueues the run. Use the same ownership transfer after a refused cleanup uninstall.
 - [x] The failed-fork test watches the FIFO head instead of the child's stack
-  - Fixed: a test of its own counts the stacks the forking thread takes and gives back.
+  - Fixed: a test of its own checks that the stack the fork took is the one released.
   - A fix is in `43b1dd4f0`; the round that would have judged it was refused, so this section reviews it.
   - P2, round pass at `1fd1e7c6b`, `src/kernel/test/test_vmm.c:997-1006`
   - Recommendation: Capture the run at the fixture's injected restore failure. Check membership and PMM returns for that run, and allow older queue entries to be serviced without counting them toward the fixture's verdict.
