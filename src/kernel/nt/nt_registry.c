@@ -716,15 +716,17 @@ static NTSTATUS NtQueryKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     if (!hkey)
         return STATUS_INVALID_HANDLE;
 
-    /* Only the full record needs the longest names, which walk every child. */
+    /* Only a full record that will be written needs the longest names, which
+     * walk every child and value; a name needs no time. */
     {
-        int full = info_class == KeyFullInformation;
+        int full = info_class == KeyFullInformation && buffer &&
+                   buf_len >= (uint32_t)sizeof(KEY_FULL_INFORMATION);
 
         rc = RegQueryInfoKey(hkey, (char *)0, (uint32_t *)0, (uint32_t *)0,
                              &sub_keys, full ? &max_subkey_len : (uint32_t *)0, (uint32_t *)0,
                              &values, full ? &max_value_name_len : (uint32_t *)0,
-                             full ? &max_value_data_len : (uint32_t *)0,
-                             (uint32_t *)0, &last_write);
+                             full ? &max_value_data_len : (uint32_t *)0, (uint32_t *)0,
+                             info_class == KeyNameInformation ? (uint64_t *)0 : &last_write);
     }
     if (rc != ERROR_SUCCESS)
         return reg_win32_to_nt(rc);

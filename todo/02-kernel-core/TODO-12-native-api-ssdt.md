@@ -1735,6 +1735,7 @@ A first attempt at all of these was made and taken back in section 34 (`1fbf6c00
 - [ ] Token adjustment write-probes only the bytes of the record it will write, not the whole capacity the caller gave
 - [ ] The six-argument kernel entry `ssdt_dispatch` clears no more than six words, and `ssdt_dispatch_words` reads its caller's array instead of copying 17 words
 - [ ] A registry value query or enumeration that will not fit says how long it is before it builds the record
+- [ ] A kernel test checks the exact `MaxNameLen`, `MaxValueNameLen` and `MaxValueDataLen` of a `NtQueryKey` full record
 - [ ] Ring-3 tests: a volume query with a bad buffer and with a bad status block, a sentinel after `NtQueryTimer` ReturnLength, and `NtCreateKey` telling a new key from an opened one
 - [ ] Commit: `"nt: a native call does only the work it needs"`
 
