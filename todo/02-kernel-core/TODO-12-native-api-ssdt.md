@@ -1733,7 +1733,8 @@ A first attempt at all of these was made and taken back in section 34 (`1fbf6c00
 - [ ] A checked call of four arguments or fewer builds no 17-word array and no stack frame: `nt_syscall`/`nt_int2e` pick a register-only form from `ARGC_SSDT_*`, and a wider call's array is its own size
 - [ ] Group adjustment checks a request once under the adjustment lock, and a reset with no PreviousState allocates nothing
 - [ ] Token adjustment write-probes only the bytes of the record it will write, not the whole capacity the caller gave
-- [ ] The six-argument kernel entry `ssdt_dispatch` clears no more than six words
+- [ ] The six-argument kernel entry `ssdt_dispatch` clears no more than six words, and `ssdt_dispatch_words` reads its caller's array instead of copying 17 words
+- [ ] A registry value query or enumeration that will not fit says how long it is before it builds the record
 - [ ] Ring-3 tests: a volume query with a bad buffer and with a bad status block, a sentinel after `NtQueryTimer` ReturnLength, and `NtCreateKey` telling a new key from an opened one
 - [ ] Commit: `"nt: a native call does only the work it needs"`
 
