@@ -84,6 +84,8 @@ _Static_assert(SECTION_VIEW_BASE >= MM_USER_BASE &&
 _Static_assert(USER_VM_BASE >= SECTION_VIEW_LIMIT && USER_VM_BASE >= USER_PT_WINDOW_END &&
                USER_VM_LIMIT <= MM_USER_END,
     "Private allocations must lie in the user window, clear of the image and the section views");
+/* Fork copies a process's own pages from neither: it passes over both at once. */
+_Static_assert(USER_VM_BASE == SECTION_VIEW_LIMIT, "Private allocations must start where the section views end");
 _Static_assert(USER_VM_LIMIT <= (1ULL << 30) && (USER_VM_BASE & 0x1FFFFF) == 0 && (USER_VM_LIMIT & 0x1FFFFF) == 0,
     "Private allocations must lie in the first GiB (the root's own page directory), in whole 2 MiB steps");
 _Static_assert(USER_ELF_END <= SECTION_VIEW_BASE ||

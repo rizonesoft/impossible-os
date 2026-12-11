@@ -909,6 +909,14 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - Fixed: a section holds its place on the list; one hold scans the PE slots; the copy's limit is what is left of the budget.
   - P2 and two P3, performance pass on the commit after `e83feae8e`, `src/kernel/ob/ob_section.c:42-49`
 
+- [x] Fork reads the page tables of the section views, of which it copies nothing
+  - Fixed: the part of the address space it passes over starts at the section views. A protection change with no User bit walks the tables once.
+  - P2 and P3, performance pass at `19a075e85`, `src/kernel/sched/task.c:2317` and `src/kernel/mm/vmm.c:461-470`
+
+- [x] An exec argument is read up to 255 bytes past its end
+  - rejected: one bounded copy of 256 bytes costs less than the probe and the byte-by-byte read it replaced, and the reviewer measured no difference.
+  - P3, performance pass at `19a075e85`, `src/kernel/sched/syscall.c:692-703`
+
 - [x] The security ownership cross-reference contradicts both owner records
   - Fixed.
   - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:754-755`

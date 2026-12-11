@@ -467,7 +467,8 @@ int vmm_protect(uintptr_t virt, uint64_t new_flags)
     }
     /* Ring 3 needs the User bit at every level, and tables made for a page
      * that was inaccessible at first lack it. */
-    (void)leaf_slot(root, virt, 0, new_flags);
+    if (new_flags & VMM_FLAG_USER)
+        (void)leaf_slot(root, virt, 0, new_flags);
     *leaf = (*leaf & (PTE_ADDR_MASK | VMM_FLAG_PAGE_OWNED)) | new_flags;
     vmm_flush_tlb(virt);
     spin_unlock_irqrestore(&s_vmm_pt_lock, rflags);

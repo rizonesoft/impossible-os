@@ -2314,7 +2314,7 @@ static uintptr_t fork_address_space(uintptr_t parent, const struct vm_space *mem
     /* The records first: a full table costs no copied page. */
     if (root && (kusd_map(root) != 0 ||
                  pe_root_clone(parent, root) != 0 || exec_root_clone(parent, root) != 0 ||
-                 vmm_copy_user_pages(parent, root, USER_VM_BASE, USER_VM_LIMIT) != 0 ||
+                 vmm_copy_user_pages(parent, root, SECTION_VIEW_BASE, USER_VM_LIMIT) != 0 ||
                  user_vm_fork(memory, root) != USER_VM_OK)) {
         vmm_destroy_user_pml4(root);
         root = 0;
