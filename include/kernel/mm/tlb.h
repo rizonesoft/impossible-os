@@ -76,8 +76,6 @@ int tlb_test_set_remote_probe(uint32_t cpu, void (*fn)(void *), void *arg);
  * them with tlb_test_fail_none(), or any left over fail another caller. */
 void tlb_test_fail_next(uint32_t rounds);
 uint32_t tlb_test_fail_none(void);          /* the rounds that were left */
-/* The next round this CPU starts waits only `us` for its answers; 0 disarms. */
-void tlb_test_short_round(uint32_t us);
 #endif
 
 #endif /* KERNEL_MM_TLB_H */
