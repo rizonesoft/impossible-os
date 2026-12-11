@@ -311,6 +311,17 @@ static void test_nt_enumerate_key(void)
 
     TEST_ASSERT_EQ(found, 2, "NtEnumerateKey found 2 subkeys");
 
+    /* A full record with no room says its length, and one with room is written. */
+    result_len = 0;
+    status = ssdt_dispatch(SSDT_NtEnumerateKey, (uint64_t)(uintptr_t)parent_handle, 0,
+                           (uint64_t)KeyFullInformation, 0, 0, (uint64_t)(uintptr_t)&result_len);
+    TEST_ASSERT_EQ((uint32_t)status, (uint32_t)STATUS_BUFFER_TOO_SMALL, "NtEnumerateKey full with no room");
+    TEST_ASSERT_EQ(result_len, (uint32_t)sizeof(KEY_FULL_INFORMATION), "says the full record's length");
+    status = ssdt_dispatch(SSDT_NtEnumerateKey, (uint64_t)(uintptr_t)parent_handle, 0,
+                           (uint64_t)KeyFullInformation, (uint64_t)(uintptr_t)enum_buf,
+                           (uint64_t)sizeof(enum_buf), (uint64_t)(uintptr_t)&result_len);
+    TEST_ASSERT(NT_SUCCESS(status), "NtEnumerateKey full with room succeeds");
+
     /* Clean up: delete children then parent */
     if (child1 != INVALID_HANDLE_VALUE)
         ssdt_dispatch(SSDT_NtDeleteKey, (uint64_t)(uintptr_t)child1, 0, 0, 0, 0, 0);

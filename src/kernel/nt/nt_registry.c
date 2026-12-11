@@ -527,8 +527,9 @@ static NTSTATUS NtEnumerateKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     if (!hkey)
         return STATUS_INVALID_HANDLE;
 
-    rc = RegEnumKeyEx(hkey, index, name, &name_size,
-                      (uint32_t *)0, (char *)0, (uint32_t *)0, &last_write);
+    /* Only the basic record carries this time; the full one reads its own. */
+    rc = RegEnumKeyEx(hkey, index, name, &name_size, (uint32_t *)0, (char *)0, (uint32_t *)0,
+                      info_class == KeyBasicInformation ? &last_write : (uint64_t *)0);
     if (rc == ERROR_NO_MORE_ITEMS)
         return STATUS_NO_MORE_ENTRIES;
     if (rc != ERROR_SUCCESS)
@@ -566,6 +567,10 @@ static NTSTATUS NtEnumerateKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
          * right -- an access-capped re-open of the child would spuriously fail
          * for an enumeration-only handle and would convert LastWriteTime twice. */
         uint32_t needed = sizeof(KEY_FULL_INFORMATION);
+
+        /* A record that cannot be written needs no walk of the child. */
+        if (!buffer || buf_len < needed)
+            return reg_reply(buffer, buf_len, result_len, out, needed);
         {
             uint32_t sub_keys = 0, child_values = 0;
             uint32_t max_subkey_len = 0, max_value_name_len = 0, max_value_data_len = 0;
@@ -717,7 +722,7 @@ static NTSTATUS NtQueryKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         return STATUS_INVALID_HANDLE;
 
     /* Only a full record that will be written needs the longest names, which
-     * walk every child and value; a name needs no time. */
+     * walk every child and value; only a record that holds the time reads it. */
     {
         int full = info_class == KeyFullInformation && buffer &&
                    buf_len >= (uint32_t)sizeof(KEY_FULL_INFORMATION);
@@ -726,7 +731,7 @@ static NTSTATUS NtQueryKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
                              &sub_keys, full ? &max_subkey_len : (uint32_t *)0, (uint32_t *)0,
                              &values, full ? &max_value_name_len : (uint32_t *)0,
                              full ? &max_value_data_len : (uint32_t *)0, (uint32_t *)0,
-                             info_class == KeyNameInformation ? (uint64_t *)0 : &last_write);
+                             info_class == KeyBasicInformation || full ? &last_write : (uint64_t *)0);
     }
     if (rc != ERROR_SUCCESS)
         return reg_win32_to_nt(rc);
