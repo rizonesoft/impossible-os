@@ -2016,7 +2016,7 @@ static long reg_set_value_direct(reg_key_t *key, const char *lpValueName,
 
     if (!key)
         return ERROR_INVALID_HANDLE;
-    if (cbData > REG_MAX_VALUE_SIZE)
+    if (cbData > REG_MAX_VALUE_SIZE || (!lpData && cbData > 0))
         return ERROR_INVALID_PARAMETER;
 
     /* NULL or empty = default value (stored with empty name) */

@@ -721,6 +721,89 @@ static void test_nt_adjust_privileges_invalid(void)
                 "NtAdjustPrivilegesToken rejects invalid handle");
 }
 
+/* A record holds the SIDs it points at, never where the kernel keeps them. */
+static void test_nt_token_record_is_whole(void)
+{
+    ACCESS_TOKEN *tok = SeCreateSystemToken();
+    HANDLE h = tok ? ObpAllocateHandle(&task_current()->handle_table, tok, 0, 0) : INVALID_HANDLE_VALUE;
+    static _Alignas(8) uint8_t rec[4096];
+    uint32_t need = 0, i, n;
+    const SID_AND_ATTRIBUTES *g = (const SID_AND_ATTRIBUTES *)(rec + TOKEN_GROUPS_HEADER);
+
+    if (h == INVALID_HANDLE_VALUE) {
+        TEST_SKIP("no token");
+        return;
+    }
+    TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtQueryInformationToken, (uint64_t)h, TokenGroups, 0, 0,
+                                 (uint64_t)(uintptr_t)&need, 0), STATUS_BUFFER_TOO_SMALL, "the length is asked");
+    TEST_ASSERT(need > 8u && need <= sizeof(rec), "and told");
+    TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtQueryInformationToken, (uint64_t)h, TokenGroups, (uint64_t)(uintptr_t)rec,
+                                 need, (uint64_t)(uintptr_t)&need, 0), STATUS_SUCCESS, "the groups");
+    n = *(uint32_t *)rec;
+    TEST_ASSERT_EQ(n, tok->GroupCount, "all of them");
+    for (i = 0; i < n; i++) {
+        TEST_ASSERT((const uint8_t *)g[i].Sid > rec && (const uint8_t *)g[i].Sid < rec + need,
+                    "a SID is in the caller's record");
+        TEST_ASSERT(RtlEqualSid(g[i].Sid, tok->Groups[i].Sid), "and is the group's");
+    }
+    TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtQueryInformationToken, (uint64_t)h, TokenUser, (uint64_t)(uintptr_t)rec,
+                                 sizeof(rec), (uint64_t)(uintptr_t)&need, 0), STATUS_SUCCESS, "the user");
+    TEST_ASSERT(*(uint8_t **)rec == rec + sizeof(SID_AND_ATTRIBUTES) &&
+                RtlEqualSid(*(SID **)rec, tok->UserSid), "is in the record too");
+    TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtQueryInformationToken, (uint64_t)h, TokenDefaultDacl,
+                                 (uint64_t)(uintptr_t)rec, sizeof(rec), 0, 0), STATUS_SUCCESS, "the default DACL");
+    TEST_ASSERT(*(uint8_t **)rec == (tok->DefaultDacl ? rec + sizeof(ACL *) : NULL), "is, or is none");
+    ssdt_dispatch(SSDT_NtClose, (uint64_t)h, 0, 0, 0, 0, 0);
+    ObDereferenceObject(tok);
+}
+
+/* A token changes only when its caller has the record to undo it. */
+static void test_nt_adjust_tells_before(void)
+{
+    ACCESS_TOKEN *tok = SeCreateSystemToken();
+    HANDLE h = tok ? ObpAllocateHandle(&task_current()->handle_table, tok, 0, 0) : INVALID_HANDLE_VALUE;
+    struct { uint32_t n; LUID_AND_ATTRIBUTES p[2]; } want = { 2, { { SeShutdownPrivilege, 0 }, { { 9999, 0 }, 0 } } };
+    static _Alignas(8) uint8_t rec[4096];
+    const SID_AND_ATTRIBUTES *g = (const SID_AND_ATTRIBUTES *)(rec + TOKEN_GROUPS_HEADER);
+    uint32_t need = 0, old;
+    LUID id;
+
+    if (h == INVALID_HANDLE_VALUE) {
+        TEST_SKIP("no token");
+        return;
+    }
+    id = tok->ModifiedId;
+    TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtAdjustPrivilegesToken, (uint64_t)h, 0, (uint64_t)(uintptr_t)&want, 4,
+                                 (uint64_t)(uintptr_t)rec, (uint64_t)(uintptr_t)&need),
+                   STATUS_BUFFER_TOO_SMALL, "no room for the privilege");
+    TEST_ASSERT_EQ(need, 4u + sizeof(LUID_AND_ATTRIBUTES), "the length needed is told");
+    TEST_ASSERT(RtlEqualLuid(&id, &tok->ModifiedId), "and nothing changed");
+    TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtAdjustPrivilegesToken, (uint64_t)h, 0, (uint64_t)(uintptr_t)&want, need,
+                                 (uint64_t)(uintptr_t)rec, (uint64_t)(uintptr_t)&need),
+                   STATUS_NOT_ALL_ASSIGNED, "one of two privileges is had");
+    TEST_ASSERT_EQ(*(uint32_t *)rec, 1u, "and its old state is told");
+    TEST_ASSERT(((LUID_AND_ATTRIBUTES *)(rec + 4))->Attributes & SE_PRIVILEGE_ENABLED, "which was enabled");
+
+    if (tok->GroupCount) {
+        id = tok->ModifiedId;
+        old = tok->Groups[0].Attributes;
+        TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtAdjustGroupsToken, (uint64_t)h, 1, 0, 8, (uint64_t)(uintptr_t)rec,
+                                     (uint64_t)(uintptr_t)&need), STATUS_BUFFER_TOO_SMALL, "no room for the groups");
+        TEST_ASSERT(RtlEqualLuid(&id, &tok->ModifiedId), "nothing changed");
+        TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtAdjustGroupsToken, (uint64_t)h, 1, 0, need, (uint64_t)(uintptr_t)rec,
+                                     (uint64_t)(uintptr_t)&need), STATUS_SUCCESS, "room for the groups");
+        TEST_ASSERT(*(uint32_t *)rec == tok->GroupCount && g[0].Attributes == old, "which are told as they were");
+        TEST_ASSERT((const uint8_t *)g[0].Sid > rec && (const uint8_t *)g[0].Sid < rec + need &&
+                    RtlEqualSid(g[0].Sid, tok->Groups[0].Sid), "with their SIDs");
+        /* The record is a request too. */
+        TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtAdjustGroupsToken, (uint64_t)h, 0, (uint64_t)(uintptr_t)rec, 0, 0, 0),
+                       STATUS_SUCCESS, "and the record puts them back");
+        TEST_ASSERT_EQ(tok->Groups[0].Attributes, old, "as they were");
+    }
+    ssdt_dispatch(SSDT_NtClose, (uint64_t)h, 0, 0, 0, 0, 0);
+    ObDereferenceObject(tok);
+}
+
 /* Test: all 9 SSDT slots are registered (not default stubs) */
 static void test_nt_token_ssdt_registered(void)
 {
@@ -1415,6 +1498,8 @@ void test_register_security(void)
                             test_nt_query_token_invalid_handle, TEST_CAT_SECURITY);
     test_suite_register_cat("Security: NtSetInformationToken read-only",
                             test_nt_set_token_readonly, TEST_CAT_SECURITY);
+    test_suite_register_cat("Security: a token record is whole", test_nt_token_record_is_whole, TEST_CAT_SECURITY);
+    test_suite_register_cat("Security: an adjustment tells before", test_nt_adjust_tells_before, TEST_CAT_SECURITY);
     test_suite_register_cat("Security: NtAdjustPrivilegesToken invalid",
                             test_nt_adjust_privileges_invalid, TEST_CAT_SECURITY);
     test_suite_register_cat("Security: token SSDT slots registered", test_nt_token_ssdt_registered, TEST_CAT_SECURITY);

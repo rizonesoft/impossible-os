@@ -247,22 +247,29 @@ static NTSTATUS NtQueryInformationFile_handler(uint64_t a1, uint64_t a2, uint64_
 /* Apply FileBasicInformation. A zero time or attribute field means "leave this
  * alone" in the NT contract; each zero time reaches the filesystem as NULL, which is
  * how set_times spells that. */
-void nt_file_apply_basic_info(struct vfs_node *node, const FILE_BASIC_INFORMATION *bi)
+NTSTATUS nt_file_apply_basic_info(struct vfs_node *node, const FILE_BASIC_INFORMATION *bi)
 {
-    if (node->ops && node->ops->set_times &&
-        (bi->CreationTime || bi->LastWriteTime || bi->LastAccessTime)) {
+    int times = bi->CreationTime || bi->LastWriteTime || bi->LastAccessTime;
+
+    /* Neither is done when one of them cannot be. */
+    if ((times && (!node->ops || !node->ops->set_times)) ||
+        (bi->FileAttributes && (!node->ops || !node->ops->set_attr)))
+        return STATUS_NOT_SUPPORTED;
+    if (times) {
         filetime_t ct, mt, at;
 
         ct.seconds = (uint32_t)filetime_to_unix_seconds(bi->CreationTime);
         mt.seconds = (uint32_t)filetime_to_unix_seconds(bi->LastWriteTime);
         at.seconds = (uint32_t)filetime_to_unix_seconds(bi->LastAccessTime);
-        node->ops->set_times(node,
-                             bi->CreationTime ? &ct : (filetime_t *)0,
-                             bi->LastWriteTime ? &mt : (filetime_t *)0,
-                             bi->LastAccessTime ? &at : (filetime_t *)0);
+        if (node->ops->set_times(node,
+                                 bi->CreationTime ? &ct : (filetime_t *)0,
+                                 bi->LastWriteTime ? &mt : (filetime_t *)0,
+                                 bi->LastAccessTime ? &at : (filetime_t *)0) != 0)
+            return STATUS_UNSUCCESSFUL;
     }
-    if (bi->FileAttributes && node->ops && node->ops->set_attr)
-        node->ops->set_attr(node, bi->FileAttributes);
+    if (bi->FileAttributes && node->ops->set_attr(node, bi->FileAttributes) != 0)
+        return STATUS_UNSUCCESSFUL;
+    return STATUS_SUCCESS;
 }
 
 static NTSTATUS NtSetInformationFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
@@ -352,7 +359,9 @@ static NTSTATUS NtSetInformationFile_handler(uint64_t a1, uint64_t a2, uint64_t 
         st = nt_get(&bi, info, sizeof(bi));
         if (!NT_SUCCESS(st))
             return st;
-        nt_file_apply_basic_info(node, &bi);
+        st = nt_file_apply_basic_info(node, &bi);
+        if (!NT_SUCCESS(st))
+            return st;
         return nt_file_reply(iosb, info, (void *)0, 0, 0, STATUS_SUCCESS);
     }
     case FileDispositionInformation: {
@@ -382,10 +391,10 @@ static NTSTATUS NtSetInformationFile_handler(uint64_t a1, uint64_t a2, uint64_t 
         st = nt_get(&ei, info, sizeof(ei));
         if (!NT_SUCCESS(st))
             return st;
-        if (node->ops && node->ops->truncate) {
-            if (node->ops->truncate(node, ei.EndOfFile) != 0)
-                return STATUS_UNSUCCESSFUL;
-        }
+        if (!node->ops || !node->ops->truncate)
+            return STATUS_NOT_SUPPORTED;
+        if (node->ops->truncate(node, ei.EndOfFile) != 0)
+            return STATUS_UNSUCCESSFUL;
         return nt_file_reply(iosb, info, (void *)0, 0, 0, STATUS_SUCCESS);
     }
     case FileRenameInformation: {
@@ -479,11 +488,10 @@ static NTSTATUS NtSetInformationFile_handler(uint64_t a1, uint64_t a2, uint64_t 
         st = nt_get(&ai, info, sizeof(ai));
         if (!NT_SUCCESS(st))
             return st;
-        if (node->ops && node->ops->truncate) {
-            /* Report a failed pre-allocation (e.g. no space) instead of
-             * silently returning success -- matches FileEndOfFileInformation. */
-            if (ai.AllocationSize > node->size &&
-                node->ops->truncate(node, ai.AllocationSize) != 0)
+        if (ai.AllocationSize > node->size) {
+            if (!node->ops || !node->ops->truncate)
+                return STATUS_NOT_SUPPORTED;
+            if (node->ops->truncate(node, ai.AllocationSize) != 0)
                 return STATUS_UNSUCCESSFUL;
         }
         return nt_file_reply(iosb, info, (void *)0, 0, 0, STATUS_SUCCESS);
@@ -595,7 +603,10 @@ static NTSTATUS NtLockFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     if (ret != 0)
         return STATUS_LOCK_NOT_GRANTED;
 
-    return nt_file_reply(iosb, (void *)0, (void *)0, 0, 0, STATUS_SUCCESS);
+    st = nt_file_reply(iosb, (void *)0, (void *)0, 0, 0, STATUS_SUCCESS);
+    if (!NT_SUCCESS(st))
+        (void)vfs_unlock_file(fo->vfs_node, task_current()->pid, offset, length);
+    return st;
 }
 
 static NTSTATUS NtUnlockFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,

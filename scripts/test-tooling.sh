@@ -10290,6 +10290,10 @@ got, errs = native(HANDLER + "ssdt_register(SSDT_ENTRY(SSDT_Z, hA));\n")
 check("native_refuses_an_unknown_service", any("service_numbers.h" in e for e in errs))
 got, errs = native("ssdt_register(SSDT_ENTRY(SSDT_A, hA));\n")
 check("native_refuses_a_handler_it_cannot_read", any("0 definitions" in e for e in errs))
+check("native_ex_services_have_their_own_count", all(
+      re.search(r"#define ARGC_SSDT_%s +%d\n" % row, contract) for row in (
+          ("NtSaveKeyEx", 3), ("NtLoadKeyEx", 8), ("NtUnloadKeyEx", 2),
+          ("NtCreateProcessEx", 9), ("NtCreateThreadEx", 11))))
 check("native_set_timer_takes_seven", "#define ARGC_SSDT_NtSetTimer" in contract
       and re.search(r"#define ARGC_SSDT_NtSetTimer +7\n", contract))
 rc, err = user_tu('({ __typeof__(0ULL) r = nt_syscall(SSDT_NtClose, 1); (long)r; })')
@@ -10332,7 +10336,7 @@ shutil.rmtree(TMP, ignore_errors=True)
 PYARGC
 )
 ARGC_OK=$(grep -c "^OK " <<< "$ARGC_OUT")
-ARGC_EXPECT=55
+ARGC_EXPECT=56
 if [ "$ARGC_OK" = "$ARGC_EXPECT" ] && ! grep -q "^FAIL " <<< "$ARGC_OUT"; then
     while IFS= read -r line; do
         [ "$QUIET" = "0" ] && echo -e "  ${GREEN}PASS${NC}  gen_user_abi argc: ${line#OK }"

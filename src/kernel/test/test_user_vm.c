@@ -627,8 +627,42 @@ out:
         vmm_destroy_user_pml4(r);
 }
 
+static int uvm_tell(void *ctx, uint64_t old_prot)
+{
+    ((uint64_t *)ctx)[0]++;
+    ((uint64_t *)ctx)[1] = old_prot;
+    return ((uint64_t *)ctx)[2] ? -1 : 0;
+}
+
+/* The old protection is told before the change, and a caller that cannot be
+ * told stops it. */
+static void test_uvm_protect_tells(void)
+{
+    uintptr_t r = vmm_create_user_pml4(), at = 0;
+    uint64_t told[3] = {0}, old = 0;
+
+    if (!r || user_vm_reserve(r, &at, 2, 0, 0) != USER_VM_OK ||
+        user_vm_commit(r, at, 1, UVM_RW) != USER_VM_OK) {
+        TEST_SKIP("no memory for a root");
+        goto out;
+    }
+    TEST_ASSERT_EQ(user_vm_protect_tell(r, at, 2, VMM_FLAG_PRESENT | VMM_FLAG_NX, uvm_tell, told),
+                   USER_VM_NOT_COMMITTED,
+                   "a range with a hole is refused");
+    TEST_ASSERT_EQ(told[0], 0, "and nothing is told");
+    told[2] = 1;
+    TEST_ASSERT_EQ(user_vm_protect_tell(r, at, 1, VMM_FLAG_PRESENT | VMM_FLAG_NX, uvm_tell, told), USER_VM_UNTOLD,
+                   "a caller that cannot be told");
+    TEST_ASSERT_EQ(user_vm_protect(r, at, 1, UVM_RW, &old), USER_VM_OK, "leaves the page");
+    TEST_ASSERT_EQ(old, told[1], "as it was told it is");
+out:
+    if (r)
+        vmm_destroy_user_pml4(r);
+}
+
 void test_register_user_vm(void)
 {
+    test_suite_register_cat("UserVm: the old protection is told", test_uvm_protect_tells, TEST_CAT_MM);
     test_suite_register_cat("UserVm: roots are private", test_uvm_roots_are_private, TEST_CAT_MM);
     test_suite_register_cat("UserVm: reserve, commit, protect, free", test_uvm_lifecycle, TEST_CAT_MM);
     test_suite_register_cat("UserVm: fork copies, destroy reclaims", test_uvm_fork_and_reclaim, TEST_CAT_MM);

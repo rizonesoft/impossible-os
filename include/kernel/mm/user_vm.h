@@ -25,6 +25,7 @@
 #define USER_VM_NOT_OWNED    (-4)   /* not allocated, or not an allocation's base */
 #define USER_VM_NOT_COMMITTED (-5)
 #define USER_VM_STALE        (-6)   /* a CPU did not acknowledge the flush */
+#define USER_VM_UNTOLD       (-7)   /* the caller could not be told the old protection */
 
 /* Page protection: these VMM_FLAG_* bits; 0 is PAGE_NOACCESS. */
 #define USER_VM_PROT_MASK (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_NX)
@@ -45,6 +46,11 @@ int user_vm_decommit(uintptr_t root, uintptr_t base, uint64_t *pages);
 int user_vm_release(uintptr_t root, uintptr_t base, uint64_t *pages);
 /* Change the protection of committed pages; *old_prot is the first page's. */
 int user_vm_protect(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t prot, uint64_t *old_prot);
+/* The same, and `tell` hands the old protection on once the change is known to
+ * be allowed and before it is made: non-zero stops it. Called with the mutex
+ * held, so it may not act on this root's memory. */
+int user_vm_protect_tell(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t prot,
+                         int (*tell)(void *ctx, uint64_t old_prot), void *ctx);
 
 struct user_vm_info {
     uintptr_t base;         /* the page asked about */

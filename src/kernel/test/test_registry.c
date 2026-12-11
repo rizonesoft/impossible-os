@@ -567,6 +567,11 @@ static void test_registry_access_enforcement(void)
     if (rc != ERROR_SUCCESS) return;
     rc = RegSetValueEx(hk, "V", 0, REG_DWORD, (const uint8_t *)&val, sizeof(val));
     TEST_ASSERT(rc == ERROR_SUCCESS, "full handle can set value");
+    rc = RegSetValueEx(hk, "V", 0, REG_BINARY, NULL, sizeof(val));
+    TEST_ASSERT(rc == ERROR_INVALID_PARAMETER, "a value without its data is refused");
+    rc = RegGetValue(hk, NULL, "V", RRF_RT_REG_DWORD, NULL, &out, (cb = sizeof(out), &cb));
+    TEST_ASSERT(rc == ERROR_SUCCESS && out == 1, "and the old value stands");
+    out = 0;
     RegCloseKey(hk);
 
     /* Reopen read-only: query allowed, set/delete denied. */

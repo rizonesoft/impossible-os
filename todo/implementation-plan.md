@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1052 of 2926 sections complete (35%).** 121 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1052 of 2927 sections complete (35%).** 121 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -2522,6 +2522,7 @@ Audio, updates and packages, restore, accessibility, the Win32 PE loader and API
 | [ ]  | `D10 T01 §9`  | Volume Control Popup                                                                                                   | none  |     6 |
 | [ ]  | `D10 T08 §10` | Window Management (`user32.dll`)                                                                                       | none  |     4 |
 | [ ]  | `D10 T08 §11` | GDI Rendering (`gdi32.dll`)                                                                                            | none  |     3 |
+| [ ]  | `D10 T13 §13` | 9 more Windows function(s) of tier 1                                                                                   | none  |    12 |
 | [ ]  | `D10 T13 §2`  | Tier 1 Functions: Window                                                                                               | none  |     9 |
 | [ ]  | `D10 T08 §12` | Shell & Icon API (`shell32.dll`)                                                                                       | none  |     3 |
 | [ ]  | `D10 T13 §3`  | Tier 2 Functions: Documents                                                                                            | none  |     6 |

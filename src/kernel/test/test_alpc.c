@@ -1237,8 +1237,8 @@ static void test_alpc_receive_fifo_truncation(void)
                        "FIFO: second datagram sent");
     }
 
-    /* First receive with truncated buffer (room for only 4 body bytes).
-     * Sentinel byte at offset (header+4) verifies no overrun. */
+    /* No room for the body: the header says how long it is, and the message
+     * stays. */
     {
         uint8_t buf[sizeof(PORT_MESSAGE) + 16];
         for (uint32_t i = 0; i < sizeof(buf); i++) buf[i] = 0xCC;
@@ -1246,23 +1246,37 @@ static void test_alpc_receive_fifo_truncation(void)
         NTSTATUS st = AlpcSendWaitReceivePort(&task_current()->handle_table,
                                               server_comm, 0,
                                               (PORT_MESSAGE *)0, rx,
-                                              sizeof(PORT_MESSAGE) + 4, 0);
-        TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS,
-                       "FIFO: truncated receive SUCCESS");
-        TEST_ASSERT_EQ((uint32_t)rx->Type, (uint32_t)ALPC_MSG_TYPE_DATAGRAM,
-                       "FIFO: header preserved on truncation");
-        TEST_ASSERT_EQ((uint32_t)rx->DataLength, 32u,
-                       "FIFO: original DataLength preserved (truncation is on body only)");
-        TEST_ASSERT_EQ(((uint8_t *)rx + sizeof(PORT_MESSAGE))[0], 0xA0u,
-                       "FIFO: truncated body[0] = pattern A");
-        TEST_ASSERT_EQ(((uint8_t *)rx + sizeof(PORT_MESSAGE))[3], 0xA3u,
-                       "FIFO: truncated body[3] = pattern A");
-        TEST_ASSERT_EQ(((uint8_t *)rx + sizeof(PORT_MESSAGE))[4], 0xCCu,
-                       "FIFO: sentinel past truncation untouched");
+                                              sizeof(PORT_MESSAGE) + 31, 0);
+        TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_BUFFER_TOO_SMALL, "FIFO: one byte short is refused");
+        TEST_ASSERT_EQ((uint32_t)rx->DataLength, 32u, "FIFO: the length needed is told");
+        TEST_ASSERT_EQ(buf[sizeof(PORT_MESSAGE)], 0xCCu, "FIFO: and no body is written");
+    }
+    {
+        uint8_t buf[sizeof(PORT_MESSAGE) + 32];
+        for (uint32_t i = 0; i < sizeof(buf); i++) buf[i] = 0;
+        PORT_MESSAGE *rx = (PORT_MESSAGE *)buf;
+        NTSTATUS st = AlpcSendWaitReceivePort(&task_current()->handle_table,
+                                              server_comm, 0,
+                                              (PORT_MESSAGE *)0, rx,
+                                              sizeof(buf), 0);
+        TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_SUCCESS, "FIFO: with room, the same message");
+        TEST_ASSERT_EQ((uint32_t)rx->Type, (uint32_t)ALPC_MSG_TYPE_DATAGRAM, "FIFO: its header");
+        TEST_ASSERT_EQ(buf[sizeof(PORT_MESSAGE)], 0xA0u, "FIFO: its first byte");
+        TEST_ASSERT_EQ(buf[sizeof(PORT_MESSAGE) + 31], 0xBFu, "FIFO: its last");
     }
 
-    /* Second receive returns the SECOND datagram (FIFO), not the
-     * remainder of the first. */
+    /* A port that is none is found before the buffer is looked at. */
+    {
+        uint32_t mode = ssdt_previous_mode();
+        NTSTATUS st;
+
+        ssdt_set_previous_mode(SSDT_USER_MODE);
+        st = ssdt_dispatch(SSDT_NtAlpcSendWaitReceivePort, 0x7FFFFFF0u, 0, 0, 0x10000, 64, 0);
+        ssdt_set_previous_mode(mode);
+        TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_INVALID_HANDLE, "FIFO: the port is checked first");
+    }
+
+    /* The next receive returns the second datagram. */
     {
         uint8_t buf[sizeof(PORT_MESSAGE) + 16];
         for (uint32_t i = 0; i < sizeof(buf); i++) buf[i] = 0;

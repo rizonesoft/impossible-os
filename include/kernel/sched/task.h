@@ -2031,6 +2031,9 @@ int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size);
  * Kept for back-compat with existing test code. */
 int thread_create(thread_entry_t entry, void *arg, uint32_t stack_size);
 
+/* The same, and `suspended` leaves the thread for NtResumeThread to start. */
+int thread_create_state(thread_entry_t entry, void *arg, uint32_t stack_size, int suspended);
+
 /* Exit the current thread with a status code.
  * Wakes any thread blocked in thread_join(). */
 void thread_exit(int32_t status);

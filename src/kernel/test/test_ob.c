@@ -2191,7 +2191,7 @@ static void test_nt_timer_create_and_query(void)
     TEST_ASSERT(NT_SUCCESS(st), "NtCreateTimer");
     TEST_ASSERT(th != INVALID_HANDLE_VALUE, "timer handle valid");
 
-    /* Query before arm: TimerState should be 1 (signalled/not pending). */
+    /* A new timer is not signalled. */
     st = ssdt_dispatch(SSDT_NtQueryTimer,
                        (uint64_t)th,
                        (uint64_t)TimerBasicInformation,
@@ -2200,7 +2200,7 @@ static void test_nt_timer_create_and_query(void)
                        (uint64_t)(uintptr_t)&ret_len, 0);
     TEST_ASSERT(NT_SUCCESS(st), "NtQueryTimer basic");
     TEST_ASSERT(ret_len == sizeof(bi), "ret_len == sizeof(TIMER_BASIC_INFORMATION)");
-    TEST_ASSERT(bi.TimerState == 1, "unarmed timer reports TimerState=1");
+    TEST_ASSERT(bi.TimerState == 0, "a new timer is not signalled");
     TEST_ASSERT(bi.RemainingTime.QuadPart == 0, "unarmed RemainingTime==0");
 
     ssdt_dispatch(SSDT_NtClose, (uint64_t)th, 0, 0, 0, 0, 0);
@@ -2208,8 +2208,16 @@ static void test_nt_timer_create_and_query(void)
     test_ob_cleanup_named("TimerTest19A", ObpTimerType);
 }
 
+static int32_t timer_refs(HANDLE h)
+{
+    return atomic_read(&OB_HEADER_FROM_BODY(ObpLookupHandle(&task_current()->handle_table, h)->object)->ref_count);
+}
+
 static void test_nt_timer_set_cancel(void)
 {
+    TIMER_BASIC_INFORMATION bi = {0};
+    uint64_t until;
+    int32_t refs;
     HANDLE th = INVALID_HANDLE_VALUE;
     OBJECT_ATTRIBUTES oa;
     UNICODE_STRING us;
@@ -2242,28 +2250,54 @@ static void test_nt_timer_set_cancel(void)
     TEST_ASSERT(NT_SUCCESS(st), "NtSetTimer");
     TEST_ASSERT(prev_state == 0, "first set: previous state 0");
 
-    /* Arm again: previous state should now be 1 (armed). */
+    /* Arm again: it was armed but had not expired. */
     due.QuadPart = -(int64_t)20000000;
     st = ssdt_dispatch_words(SSDT_NtSetTimer, set_args);
     TEST_ASSERT(NT_SUCCESS(st), "NtSetTimer re-arm");
-    TEST_ASSERT(prev_state == 1, "re-arm: previous state 1");
+    TEST_ASSERT(prev_state == 0, "re-arm: an unexpired timer was not signalled");
 
-    /* Cancel: current state should be 1 (was armed). */
+    /* A negative period leaves the timer as it is. */
+    refs = timer_refs(th);
+    due.QuadPart = -1;
+    set_args[5] = 0xFFFFFFFFu;
+    TEST_ASSERT_EQ(ssdt_dispatch_words(SSDT_NtSetTimer, set_args), STATUS_INVALID_PARAMETER,
+                   "a negative period is refused");
+    set_args[5] = 0;
+    ssdt_dispatch(SSDT_NtQueryTimer, (uint64_t)th, TimerBasicInformation, (uint64_t)(uintptr_t)&bi,
+                  sizeof(bi), 0, 0);
+    TEST_ASSERT(bi.RemainingTime.QuadPart < -(int64_t)1000000, "and the due time stands");
+
+    /* Let it expire: the next set finds it signalled. */
+    st = ssdt_dispatch_words(SSDT_NtSetTimer, set_args);
+    TEST_ASSERT(NT_SUCCESS(st), "NtSetTimer, due at once");
+    until = uptime_ns() + 5000000000ULL;
+    do {
+        yield();
+        ssdt_dispatch(SSDT_NtQueryTimer, (uint64_t)th, TimerBasicInformation, (uint64_t)(uintptr_t)&bi,
+                      sizeof(bi), 0, 0);
+    } while (!bi.TimerState && uptime_ns() < until);
+    TEST_ASSERT_EQ(bi.TimerState, 1, "an expired timer is signalled");
+    due.QuadPart = -(int64_t)20000000;
+    st = ssdt_dispatch_words(SSDT_NtSetTimer, set_args);
+    TEST_ASSERT(NT_SUCCESS(st) && prev_state == 1, "a set finds it signalled, and resets it");
+    TEST_ASSERT_EQ(timer_refs(th), refs, "no call keeps a reference");
+
+    /* Cancel: armed, not signalled. */
     st = ssdt_dispatch(SSDT_NtCancelTimer,
                        (uint64_t)th,
                        (uint64_t)(uintptr_t)&current_state,
                        0, 0, 0, 0);
     TEST_ASSERT(NT_SUCCESS(st), "NtCancelTimer");
-    TEST_ASSERT(current_state == 1, "cancel: current state 1");
+    TEST_ASSERT(current_state == 0, "cancel: it had not expired");
 
-    /* Cancel again: should now report 0 (not armed). */
+    /* Cancel again. */
     current_state = 0xFF;
     st = ssdt_dispatch(SSDT_NtCancelTimer,
                        (uint64_t)th,
                        (uint64_t)(uintptr_t)&current_state,
                        0, 0, 0, 0);
     TEST_ASSERT(NT_SUCCESS(st), "NtCancelTimer idempotent");
-    TEST_ASSERT(current_state == 0, "second cancel: current state 0");
+    TEST_ASSERT(current_state == 0, "second cancel: still not signalled");
 
     ssdt_dispatch(SSDT_NtClose, (uint64_t)th, 0, 0, 0, 0, 0);
     /* -9 LEAK retrofit. */

@@ -235,7 +235,7 @@ static NTSTATUS NtCreateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     if (!out_handle || !entry)
         return STATUS_INVALID_PARAMETER;
 
-    tid = thread_create(entry, arg, THREAD_STACK_SIZE);
+    tid = thread_create_state(entry, arg, THREAD_STACK_SIZE, create_suspended != 0);
     if (tid < 0)
         return STATUS_NO_MEMORY;
 
@@ -249,12 +249,6 @@ static NTSTATUS NtCreateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
                  "NtCreateThread: TID %u has no TEB", (uint64_t)tid);
             return STATUS_NO_MEMORY;
         }
-
-        /* Handle CreateSuspended */
-        if (create_suspended && (uint32_t)tid < cur->num_threads) {
-            cur->threads[tid].suspend_count = 1;
-            cur->threads[tid].state = TASK_BLOCKED;
-        }
     }
 
     /* Return thread ID as handle (simplified; proper OB handle allocation later) */
@@ -263,6 +257,27 @@ static NTSTATUS NtCreateThread_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     klog(LOG_DEBUG, "nt", "NtCreateThread: TID %u (suspended=%u)",
          (uint64_t)tid, (uint64_t)create_suspended);
     return STATUS_SUCCESS;
+}
+
+/* ---- NtCreateThreadEx (0x0037) ------------------------------------------
+ * a1 = HANDLE* ThreadHandle (out), a2 = ACCESS_MASK, a3 = OBJECT_ATTRIBUTES*,
+ * a4 = HANDLE ProcessHandle, a5 = StartRoutine, a6 = Argument, a7 = Flags,
+ * a8 = ZeroBits, a9 = StackSize, a10 = MaximumStackSize, a11 = AttributeList.
+ * ----------------------------------------------------------------------- */
+#define THREAD_CREATE_FLAGS_CREATE_SUSPENDED 0x1u
+
+static NTSTATUS NtCreateThreadEx_handler(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
+                                         uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8,
+                                         uint64_t a9, uint64_t a10, uint64_t a11)
+{
+    HANDLE process = (HANDLE)(int32_t)a4;
+
+    (void)a3; (void)a8; (void)a9; (void)a10;
+
+    /* A thread in another process, or an attribute, cannot be had yet. */
+    if ((process != CURRENT_PROCESS && (int32_t)a4 != -1) || a11)
+        return STATUS_NOT_SUPPORTED;
+    return NtCreateThread_handler(a1, a2, a4, a5, a6, a7 & THREAD_CREATE_FLAGS_CREATE_SUSPENDED);
 }
 
 /* ---- NtOpenThread (0x0038) ----------------------------------------------
@@ -1044,19 +1059,38 @@ static NTSTATUS NtQueryCurrentDirectory_handler(uint64_t a1, uint64_t a2)
     return STATUS_SUCCESS;
 }
 
+/* ---- NtCreateProcessEx (0x0031) -----------------------------------------
+ * a1 = HANDLE* ProcessHandle (out), a2 = ACCESS_MASK, a3 = OBJECT_ATTRIBUTES*,
+ * a4 = HANDLE ParentProcess, a5 = Flags, a6 = SectionHandle, a7 = DebugPort,
+ * a8 = TokenHandle, a9 = Reserved.
+ * ----------------------------------------------------------------------- */
+#define PROCESS_CREATE_FLAGS_INHERIT_HANDLES 0x4u
+
+static NTSTATUS NtCreateProcessEx_handler(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
+                                          uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8,
+                                          uint64_t a9)
+{
+    (void)a9;
+
+    /* An image section, a debugger or a token of its own cannot be had yet. */
+    if (a6 || a7 || a8)
+        return STATUS_NOT_SUPPORTED;
+    return NtCreateProcess_handler(a1, a2, a3, a4, (a5 & PROCESS_CREATE_FLAGS_INHERIT_HANDLES) != 0);
+}
+
 /* ---- Registration ------------------------------------------------------- */
 
 void nt_process_register_ssdt(void)
 {
     /* Process creation and lookup */
     ssdt_register(SSDT_ENTRY(SSDT_NtCreateProcess, NtCreateProcess_handler));
-    ssdt_register(SSDT_ENTRY(SSDT_NtCreateProcessEx, NtCreateProcess_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtCreateProcessEx, NtCreateProcessEx_handler));
     ssdt_register(SSDT_ENTRY(SSDT_NtOpenProcess, NtOpenProcess_handler));
     ssdt_register(SSDT_ENTRY(SSDT_NtTerminateProcess, NtTerminateProcess_handler));
 
     /* Thread creation, lookup, and control */
     ssdt_register(SSDT_ENTRY(SSDT_NtCreateThread, NtCreateThread_handler));
-    ssdt_register(SSDT_ENTRY(SSDT_NtCreateThreadEx, NtCreateThread_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtCreateThreadEx, NtCreateThreadEx_handler));
     ssdt_register(SSDT_ENTRY(SSDT_NtOpenThread, NtOpenThread_handler));
     ssdt_register(SSDT_ENTRY(SSDT_NtTerminateThread, NtTerminateThread_handler));
     ssdt_register(SSDT_ENTRY(SSDT_NtResumeThread, NtResumeThread_handler));

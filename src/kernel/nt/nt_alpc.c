@@ -406,9 +406,9 @@ static NTSTATUS NtAlpcSendWaitReceivePort_handler(uint64_t a1, uint64_t a2, uint
     NTSTATUS st;
 
     /* User-mode probes. send_msg is read-only (header + inline body up
-     * to TotalLength); recv_msg is write-only (caller-supplied buffer
-     * the kernel fills on dequeue/reply wake). Each probe runs only
-     * when previous mode is UserMode (kernel callers skip). */
+     * to TotalLength). recv_msg is probed once the port is known to be
+     * one. Each probe runs only when previous mode is UserMode (kernel
+     * callers skip). */
     if (send_msg) {
         st = ProbeForReadIfUser(send_msg, sizeof(PORT_MESSAGE), 8);
         if (!NT_SUCCESS(st))
@@ -425,9 +425,6 @@ static NTSTATUS NtAlpcSendWaitReceivePort_handler(uint64_t a1, uint64_t a2, uint
     if (recv_msg) {
         if (recv_buf_len < sizeof(PORT_MESSAGE))
             return STATUS_BUFFER_TOO_SMALL;
-        st = ProbeForWriteIfUser(recv_msg, recv_buf_len, 8);
-        if (!NT_SUCCESS(st))
-            return st;
     }
     /* recv_msg may be NULL only when the call is a fire-and-forget
      * datagram or reply; receive-only and sync-request both require it. */

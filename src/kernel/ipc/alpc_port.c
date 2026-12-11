@@ -1784,7 +1784,7 @@ static NTSTATUS alpc_receive_only(ALPC_PORT *port, PORT_MESSAGE *recv_msg,
     PORT_MESSAGE_ENTRY *entry;
     uint64_t irqf;
     int waited_ok;
-    uint32_t copy_len;
+    PORT_MESSAGE hdr;
     NTSTATUS st;
 
     if (!recv_msg || recv_buf_len < sizeof(PORT_MESSAGE))
@@ -1795,6 +1795,15 @@ static NTSTATUS alpc_receive_only(ALPC_PORT *port, PORT_MESSAGE *recv_msg,
         if (port->Disconnected && port->MessageQueue.Count == 0) {
             spin_unlock_irqrestore(&port->Lock, irqf);
             return STATUS_PORT_DISCONNECTED;
+        }
+        entry = port->MessageQueue.Head;
+        if (entry && entry->Header.DataLength > recv_buf_len - (uint32_t)sizeof(PORT_MESSAGE)) {
+            /* It stays queued, and its header says how long a buffer must be. */
+            hdr = entry->Header;
+            spin_unlock_irqrestore(&port->Lock, irqf);
+            event_set(&port->WaitQueue);    /* for a receiver with room */
+            st = alpc_deliver(recv_msg, &hdr, (const void *)0, 0);
+            return NT_SUCCESS(st) ? STATUS_BUFFER_TOO_SMALL : st;
         }
         entry = msg_queue_dequeue_locked(port);
         spin_unlock_irqrestore(&port->Lock, irqf);
@@ -1808,16 +1817,8 @@ static NTSTATUS alpc_receive_only(ALPC_PORT *port, PORT_MESSAGE *recv_msg,
         /* Re-check disconnect + queue under lock on next iteration. */
     }
 
-    /* Body bounded by the smaller of TotalLength and the caller's
-     * recv_buf_len; truncation is normal at this layer. A message that cannot
-     * be delivered is consumed all the same. */
-    copy_len = entry->Header.DataLength;
-    {
-        uint32_t avail = recv_buf_len - (uint32_t)sizeof(PORT_MESSAGE);
-        if (copy_len > avail)
-            copy_len = avail;
-    }
-    st = alpc_deliver(recv_msg, &entry->Header, ALPC_MSG_BODY(entry), copy_len);
+    /* A message that cannot be delivered is consumed all the same. */
+    st = alpc_deliver(recv_msg, &entry->Header, ALPC_MSG_BODY(entry), entry->Header.DataLength);
     AlpcFreeMessage(port, entry);
     return st;
 }
@@ -2059,7 +2060,7 @@ static NTSTATUS alpc_sync_request(ALPC_PORT *sender_port,
     spin_lock_irqsave(&sender_port->Lock, &irqf);
     if (pending->Completed) {
         spin_unlock_irqrestore(&sender_port->Lock, irqf);
-        if (pending->ReplyStatus == STATUS_SUCCESS) {
+        if (pending->ReplyStatus == STATUS_SUCCESS || pending->ReplyStatus == STATUS_BUFFER_OVERFLOW) {
             /* Build a reply header at recv_msg + copy reply body. */
             PORT_MESSAGE hdr;
             uint8_t *zp = (uint8_t *)&hdr;
@@ -2071,6 +2072,8 @@ static NTSTATUS alpc_sync_request(ALPC_PORT *sender_port,
             hdr.MessageId   = message_id;
             final_status = alpc_deliver(recv_msg, &hdr, pending->ReplyBody,
                                         pending->ReplyBodyLen);
+            if (NT_SUCCESS(final_status))
+                final_status = pending->ReplyStatus;
         } else {
             final_status = pending->ReplyStatus;
         }
@@ -2132,15 +2135,17 @@ static NTSTATUS alpc_reply(ALPC_PORT *replier_port, PORT_MESSAGE *send_msg)
     pending_queue_remove(&peer->PendingQueue, pending);
 
     copy_len = send_msg->DataLength;
-    if (copy_len > pending->ReplyBodyCap)
+    pending->ReplyStatus = STATUS_SUCCESS;
+    if (copy_len > pending->ReplyBodyCap) {
         copy_len = pending->ReplyBodyCap;
+        pending->ReplyStatus = STATUS_BUFFER_OVERFLOW;  /* the requester learns that it is cut */
+    }
     if (copy_len > 0)
         memcpy(pending->ReplyBody,
                     (const uint8_t *)send_msg + sizeof(PORT_MESSAGE),
                     copy_len);
     pending->ReplyBodyLen = copy_len;
     pending->ReplyType    = ALPC_MSG_TYPE_REPLY;
-    pending->ReplyStatus  = STATUS_SUCCESS;
     pending->Completed    = 1;
     event_set(&pending->ReplyWait);
     spin_unlock_irqrestore(&peer->Lock, irqf);
@@ -2258,6 +2263,18 @@ NTSTATUS AlpcSendWaitReceivePort(HANDLE_TABLE *ht, HANDLE port_handle,
     st = resolve_alpc_port(ht, port_handle, &port);
     if (!NT_SUCCESS(st))
         return st;
+
+    /* Where an answer may go is checked before the call has done anything, and
+     * only as far as the longest message reaches. */
+    if (recv_msg) {
+        const uint32_t longest = (uint32_t)sizeof(PORT_MESSAGE) + ALPC_MAX_ALLOWED_MESSAGE_LENGTH;
+
+        st = ProbeForWriteIfUser(recv_msg, recv_buf_len < longest ? recv_buf_len : longest, 8);
+        if (!NT_SUCCESS(st)) {
+            ObDereferenceObject(port);
+            return st;
+        }
+    }
 
     /* Reply path takes precedence over the SYNC_REQUEST flag. */
     if (send_msg && (flags & ALPC_MSGFLG_REPLY_MESSAGE)) {

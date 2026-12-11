@@ -155,16 +155,24 @@ ACCESS_TOKEN *NtDuplicateToken(const ACCESS_TOKEN *existing,
                                TOKEN_TYPE new_type);
 
 /*
+ * SeTokenPrivilegesBefore, SeTokenGroupsBefore -- what the adjustment of the
+ * same arguments is about to change, as it is now. Returns how many entries.
+ */
+uint32_t SeTokenPrivilegesBefore(const ACCESS_TOKEN *token, int disable_all,
+                                 const LUID_AND_ATTRIBUTES *new_state, uint32_t new_count,
+                                 LUID_AND_ATTRIBUTES before[TOKEN_MAX_PRIVS]);
+uint32_t SeTokenGroupsBefore(const ACCESS_TOKEN *token, int reset_to_default,
+                             const SID_AND_ATTRIBUTES *new_state, uint32_t new_count,
+                             SID_AND_ATTRIBUTES before[TOKEN_MAX_GROUPS]);
+
+/*
  * NtAdjustPrivilegesToken -- enable/disable/remove privileges.
  * If disable_all, disables every privilege. Otherwise walks new_state.
  * Returns STATUS_NOT_ALL_ASSIGNED if any LUID not found in the token.
- * previous_state receives the old state (can be NULL).
  */
 int32_t NtAdjustPrivilegesToken(ACCESS_TOKEN *token, int disable_all,
                                 const LUID_AND_ATTRIBUTES *new_state,
-                                uint32_t new_count,
-                                LUID_AND_ATTRIBUTES *previous_state,
-                                uint32_t *prev_count);
+                                uint32_t new_count);
 
 /*
  * NtAdjustGroupsToken -- enable/disable group SIDs.
@@ -173,9 +181,7 @@ int32_t NtAdjustPrivilegesToken(ACCESS_TOKEN *token, int disable_all,
  */
 int32_t NtAdjustGroupsToken(ACCESS_TOKEN *token, int reset_to_default,
                              const SID_AND_ATTRIBUTES *new_state,
-                             uint32_t new_count,
-                             SID_AND_ATTRIBUTES *previous_state,
-                             uint32_t *prev_count);
+                             uint32_t new_count);
 
 /* --- Token information classes ------------------------------------------- */
 
@@ -213,7 +219,13 @@ int32_t NtOpenProcessToken(ACCESS_TOKEN *process_token, HANDLE_TABLE *ht,
 int32_t NtOpenThreadToken(ACCESS_TOKEN *impersonation_token, HANDLE_TABLE *ht,
                           uint32_t desired_access, HANDLE *out_handle);
 
+/* Where the entries of a TOKEN_GROUPS record start. */
+#define TOKEN_GROUPS_HEADER  8u
+
+/* The record is whole: each SID or ACL it points at follows in `buf`, and the
+ * pointers hold where that will be once the record is at address `base`. A NULL
+ * `buf` asks for the length. */
 int32_t NtQueryInformationToken(const ACCESS_TOKEN *token,
                                 TOKEN_INFORMATION_CLASS info_class,
-                                void *buf, uint32_t buf_len,
+                                void *buf, uint32_t buf_len, uint64_t base,
                                 uint32_t *ret_len);

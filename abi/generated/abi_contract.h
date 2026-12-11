@@ -58,7 +58,7 @@
  * disagreement. A kernel-side renumber that slipped through review
  * but skipped this generator surfaces at process start, not at the
  * first syscall with corrupted semantics. */
-#define IMPOSSIBLE_OS_ABI_HASH   0xB4EA0653A2E95562ULL
+#define IMPOSSIBLE_OS_ABI_HASH   0x3F40F0837B66A942ULL
 
 /* ---- Native service argument counts (ARGC_SSDT_*), read from the handlers ---------- */
 #define ARGC_SSDT_NtAddAtom                          3
@@ -90,12 +90,12 @@
 #define ARGC_SSDT_NtCreateMutant                     4
 #define ARGC_SSDT_NtCreateNamedPipeFile              1
 #define ARGC_SSDT_NtCreateProcess                    5
-#define ARGC_SSDT_NtCreateProcessEx                  5
+#define ARGC_SSDT_NtCreateProcessEx                  9
 #define ARGC_SSDT_NtCreateSection                    6
 #define ARGC_SSDT_NtCreateSemaphore                  5
 #define ARGC_SSDT_NtCreateSymbolicLinkObject         4
 #define ARGC_SSDT_NtCreateThread                     6
-#define ARGC_SSDT_NtCreateThreadEx                   6
+#define ARGC_SSDT_NtCreateThreadEx                   11
 #define ARGC_SSDT_NtCreateTimer                      4
 #define ARGC_SSDT_NtCreateTrace                      4
 #define ARGC_SSDT_NtDelayExecution                   2
@@ -119,7 +119,7 @@
 #define ARGC_SSDT_NtIsProcessInJob                   2
 #define ARGC_SSDT_NtIsUILanguageComitted             2
 #define ARGC_SSDT_NtLoadKey                          2
-#define ARGC_SSDT_NtLoadKeyEx                        2
+#define ARGC_SSDT_NtLoadKeyEx                        8
 #define ARGC_SSDT_NtLockFile                         5
 #define ARGC_SSDT_NtLockVirtualMemory                4
 #define ARGC_SSDT_NtMapViewOfSection                 5
@@ -187,7 +187,7 @@
 #define ARGC_SSDT_NtRestoreKey                       3
 #define ARGC_SSDT_NtResumeThread                     2
 #define ARGC_SSDT_NtSaveKey                          2
-#define ARGC_SSDT_NtSaveKeyEx                        2
+#define ARGC_SSDT_NtSaveKeyEx                        3
 #define ARGC_SSDT_NtSetCurrentDirectory              1
 #define ARGC_SSDT_NtSetDefaultLocale                 2
 #define ARGC_SSDT_NtSetDefaultUILanguage             1
@@ -218,7 +218,7 @@
 #define ARGC_SSDT_NtTraceControl                     6
 #define ARGC_SSDT_NtTraceEvent                       4
 #define ARGC_SSDT_NtUnloadKey                        1
-#define ARGC_SSDT_NtUnloadKeyEx                      1
+#define ARGC_SSDT_NtUnloadKeyEx                      2
 #define ARGC_SSDT_NtUnlockFile                       4
 #define ARGC_SSDT_NtUnlockVirtualMemory              4
 #define ARGC_SSDT_NtUnmapViewOfSection               2
@@ -377,6 +377,7 @@
 #define SSDT_NtProtectVirtualMemory      0x0052
 #define SSDT_NtCreateTimer               0x007E
 #define SSDT_NtSetTimer                  0x0080
+#define SSDT_NtQueryTimer                0x0082
 #define SSDT_NtRemoveIoCompletion        0x008A
 #define SSDT_NtQuerySystemInformation    0x00D0
 #define SSDT_NtQueryEnvironmentVariable  0x03DD
@@ -387,6 +388,7 @@
 #define STATUS_NOT_IMPLEMENTED           0xC0000002
 #define STATUS_ACCESS_VIOLATION          0xC0000005
 #define STATUS_INVALID_HANDLE            0xC0000008
+#define STATUS_INVALID_PARAMETER         0xC000000D
 #define STATUS_ACCESS_DENIED             0xC0000022
 
 /* ---- Kernel exit statuses (TASK_EXIT_*) -- resolved, signed --------------------------------------------------------- */

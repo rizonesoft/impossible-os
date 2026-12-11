@@ -4,6 +4,9 @@
 
 #ifdef KERNEL_TESTS
 
+#include "kernel/nt/service_numbers.h"
+#include "kernel/nt/ntstatus.h"
+#include "kernel/nt/ssdt.h"
 #include "kernel/sched/workqueue.h"
 #include "kernel/test/test.h"
 #include "kernel/test/race_barrier.h"
@@ -458,6 +461,32 @@ static void test_sched_cooperative_yield_fairness(void)
 
     /* Reap the worker so the thread slot is freed cleanly. */
     thread_join((uint32_t)tid);
+}
+
+/* A thread made suspended has not run before it is resumed. */
+static void test_sched_created_suspended(void)
+{
+    uint64_t words[SSDT_ARGC_MAX] = {0};
+    HANDLE h = 0;
+    uint32_t tid;
+    int i;
+
+    g_thread_ran = 0;
+    words[0] = (uint64_t)(uintptr_t)&h;
+    words[3] = (uint64_t)-1;                          /* this process */
+    words[4] = (uint64_t)(uintptr_t)test_thread_entry;
+    words[6] = 1;                                     /* suspended */
+    TEST_ASSERT_EQ(ssdt_dispatch_words(SSDT_NtCreateThreadEx, words), STATUS_SUCCESS, "created suspended");
+    tid = (uint32_t)h;
+    if (tid == 0 || tid >= THREAD_MAX)
+        return;
+    for (i = 0; i < 20; i++)
+        yield();
+    TEST_ASSERT_EQ(g_thread_ran, 0, "it has not run");
+    TEST_ASSERT_EQ(task_current()->threads[tid].suspend_count, 1u, "it is suspended once");
+    TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtResumeThread, (uint64_t)h, 0, 0, 0, 0, 0), STATUS_SUCCESS, "resumed");
+    thread_join(tid);
+    TEST_ASSERT_EQ(g_thread_ran, 1, "now it has");
 }
 
 static void test_sched_kthread_slot_reuse(void)
@@ -2723,6 +2752,7 @@ void test_register_sched(void)
                             TEST_CAT_SCHED);
     test_suite_register_cat("Sched: joined kthread slot reuse (regression)",
                             test_sched_kthread_slot_reuse, TEST_CAT_SCHED);
+    test_suite_register_cat("Sched: thread created suspended", test_sched_created_suspended, TEST_CAT_SCHED);
     test_suite_register_cat("Sched: race-barrier release(a_first=1) wins 100x",
                             test_sched_race_barrier_a_first, TEST_CAT_SCHED);
     test_suite_register_cat("Sched: race-barrier release(a_first=0) wins 100x",

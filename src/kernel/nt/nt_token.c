@@ -26,10 +26,11 @@
 #include "kernel/security/luid.h"
 #include "kernel/security/privileges.h"  /* SePrivilegeCheckToken, PRIVILEGE_SET */
 #include "kernel/nt/zw.h"                 /* ssdt_previous_mode */
+#include "kernel/mm/heap.h"
+#include "kernel/sched/mutex.h"
 #include "kernel/klog.h"
 
 extern void *memcpy(void *dst, const void *src, size_t n);
-extern void *memset(void *dst, int c, size_t n);
 
 /* ACCESS_TOKEN library entry points (defined in token.c) */
 extern int32_t NtOpenProcessToken(ACCESS_TOKEN *process_token, HANDLE_TABLE *ht,
@@ -37,21 +38,6 @@ extern int32_t NtOpenProcessToken(ACCESS_TOKEN *process_token, HANDLE_TABLE *ht,
 extern int32_t NtOpenThreadToken(ACCESS_TOKEN *impersonation_token,
                                  HANDLE_TABLE *ht, uint32_t desired_access,
                                  HANDLE *out_handle);
-extern int32_t NtQueryInformationToken(const ACCESS_TOKEN *token,
-                                       TOKEN_INFORMATION_CLASS info_class,
-                                       void *buf, uint32_t buf_len,
-                                       uint32_t *ret_len);
-extern int32_t NtAdjustPrivilegesToken(ACCESS_TOKEN *token, int disable_all,
-                                       const LUID_AND_ATTRIBUTES *new_state,
-                                       uint32_t new_count,
-                                       LUID_AND_ATTRIBUTES *previous_state,
-                                       uint32_t *prev_count);
-extern int32_t NtAdjustGroupsToken(ACCESS_TOKEN *token, int reset_to_default,
-                                   const SID_AND_ATTRIBUTES *new_state,
-                                   uint32_t new_count,
-                                   SID_AND_ATTRIBUTES *previous_state,
-                                   uint32_t *prev_count);
-
 /* OB type for tokens (registered during ob_init) */
 extern const OBJECT_TYPE *ObpTokenType;
 
@@ -89,7 +75,8 @@ static struct thread *resolve_thread_handle(HANDLE h, struct task **out_task)
 }
 
 /* Resolve a token handle from the current task's handle table.  Verifies
- * the handle is a Token object (via OB type check) before returning. */
+ * the handle is a Token object (via OB type check) before returning. The
+ * caller drops the reference with ObDereferenceObject(). */
 static ACCESS_TOKEN *resolve_token_handle(HANDLE h)
 {
     HANDLE_TABLE_ENTRY *entry;
@@ -104,6 +91,8 @@ static ACCESS_TOKEN *resolve_token_handle(HANDLE h)
 
     hdr = OB_HEADER_FROM_BODY(entry->object);
     if (hdr->type != ObpTokenType)
+        return (ACCESS_TOKEN *)0;
+    if (ObReferenceObjectSafe(entry->object) != 0)
         return (ACCESS_TOKEN *)0;
 
     return (ACCESS_TOKEN *)entry->object;
@@ -229,12 +218,6 @@ static NTSTATUS NtOpenThreadTokenEx_handler(uint64_t a1, uint64_t a2, uint64_t a
     return NtOpenThreadToken_handler(a1, a2, a3, a5);
 }
 
-/* The largest record a token query returns: its groups or its privileges. */
-#define TOKEN_REPLY_MAX 1024
-_Static_assert(sizeof(uint64_t) + TOKEN_MAX_GROUPS * sizeof(SID_AND_ATTRIBUTES) <= TOKEN_REPLY_MAX &&
-               sizeof(uint64_t) + TOKEN_MAX_PRIVS * sizeof(LUID_AND_ATTRIBUTES) <= TOKEN_REPLY_MAX,
-               "every token record must fit TOKEN_REPLY_MAX");
-
 /* ======================================================================== */
 /* NtQueryInformationToken (SSDT 0x00B4)                                   */
 /*                                                                          */
@@ -245,6 +228,8 @@ _Static_assert(sizeof(uint64_t) + TOKEN_MAX_GROUPS * sizeof(SID_AND_ATTRIBUTES) 
 /* a5 = uint32_t* ReturnLength (out)                                       */
 /* ======================================================================== */
 
+#define TOKEN_REPLY_MAX 4096u   /* what kmalloc serves */
+
 static NTSTATUS NtQueryInformationToken_handler(uint64_t a1, uint64_t a2, uint64_t a3,
                                                 uint64_t a4, uint64_t a5)
 {
@@ -253,31 +238,31 @@ static NTSTATUS NtQueryInformationToken_handler(uint64_t a1, uint64_t a2, uint64
     void *buf = (void *)a3;
     uint32_t buf_len = (uint32_t)a4;
     uint32_t *ret_len = (uint32_t *)a5;
-    _Alignas(8) uint8_t out[TOKEN_REPLY_MAX];
+    uint8_t *out = (uint8_t *)0;
     uint32_t needed = 0;
     ACCESS_TOKEN *tok;
-    NTSTATUS st, put;
+    NTSTATUS st, put = STATUS_SUCCESS;
 
     tok = resolve_token_handle(token_handle);
     if (!tok)
         return STATUS_INVALID_HANDLE;
 
-    memset(out, 0, sizeof(out));
-    st = (NTSTATUS)NtQueryInformationToken(tok, info_class, buf ? out : (void *)0,
-                                           buf_len < sizeof(out) ? buf_len : (uint32_t)sizeof(out),
-                                           &needed);
-    if (NT_SUCCESS(st) && needed <= sizeof(out)) {
+    st = (NTSTATUS)NtQueryInformationToken(tok, info_class, (void *)0, 0, 0, &needed);
+    if (st == STATUS_BUFFER_TOO_SMALL && buf && buf_len >= needed) {
+        out = needed <= TOKEN_REPLY_MAX ? kmalloc_zeroed(needed) : (void *)0;
+        st = out ? (NTSTATUS)NtQueryInformationToken(tok, info_class, out, needed,
+                                                     (uint64_t)(uintptr_t)buf, &needed)
+                 : STATUS_INSUFFICIENT_RESOURCES;
+    }
+    ObDereferenceObject(tok);
+    if (NT_SUCCESS(st))
         put = nt_put(buf, out, needed);
-        if (!NT_SUCCESS(put))
-            return put;
-    }
     /* The length is worth having when the buffer was too small for it. */
-    if (needed) {
+    if (NT_SUCCESS(put) && needed)
         put = nt_put_u32(ret_len, needed);
-        if (!NT_SUCCESS(put))
-            return put;
-    }
-    return st;
+    if (out)
+        kfree(out);
+    return NT_SUCCESS(put) ? st : put;
 }
 
 /* ======================================================================== */
@@ -311,6 +296,7 @@ static NTSTATUS NtSetInformationToken_handler(uint64_t a1, uint64_t a2, uint64_t
     tok = resolve_token_handle(token_handle);
     if (!tok)
         return STATUS_INVALID_HANDLE;
+    ObDereferenceObject(tok);
 
     /* All settable info classes (TokenOwner, TokenPrimaryGroup,
      * TokenDefaultDacl, TokenIntegrityLevel) require deep-copying the
@@ -320,7 +306,6 @@ static NTSTATUS NtSetInformationToken_handler(uint64_t a1, uint64_t a2, uint64_t
      * ACCESS_TOKEN mutation API roadmap.  All classes currently reject
      * with STATUS_INVALID_INFO_CLASS, the correct NT response
      * when a class cannot be set; readers use NtQueryInformationToken. */
-    (void)tok;
     (void)info_class;
     return STATUS_INVALID_INFO_CLASS;
 }
@@ -336,91 +321,69 @@ static NTSTATUS NtSetInformationToken_handler(uint64_t a1, uint64_t a2, uint64_t
 /* a6 = uint32_t* ReturnLength (out)                                       */
 /* ======================================================================== */
 
+/* One adjustment at a time: what PreviousState says is what the call changes. */
+static mutex_t s_adjust_lock = MUTEX_INIT("token_adjust");
+
+/* The caller learns how long PreviousState is, and has room for it, before the
+ * token changes. */
+static NTSTATUS adjust_room(const void *prev_state, uint32_t buf_len, uint32_t *ret_len, uint32_t needed)
+{
+    NTSTATUS st;
+
+    if (!prev_state)
+        return STATUS_SUCCESS;
+    st = nt_put_u32(ret_len, needed);
+    if (NT_SUCCESS(st) && buf_len < needed)
+        st = STATUS_BUFFER_TOO_SMALL;
+    return st;
+}
+
 static NTSTATUS NtAdjustPrivilegesToken_handler(uint64_t a1, uint64_t a2, uint64_t a3,
                                                 uint64_t a4, uint64_t a5, uint64_t a6)
 {
     HANDLE token_handle = (HANDLE)(int32_t)a1;
-    int disable_all = (int)a2;
+    int disable_all = (uint8_t)a2 != 0;
     const TOKEN_PRIVILEGES *new_state = (const TOKEN_PRIVILEGES *)a3;
     uint32_t buf_len = (uint32_t)a4;
     TOKEN_PRIVILEGES *prev_state = (TOKEN_PRIVILEGES *)a5;
     uint32_t *ret_len = (uint32_t *)a6;
     ACCESS_TOKEN *tok;
-    uint32_t new_count = 0;
-    uint32_t prev_count = 0;
-    uint32_t prev_capacity = 0;
-    LUID_AND_ATTRIBUTES prev[TOKEN_MAX_PRIVS];
-    NTSTATUS st;
-    int32_t rc;
+    uint32_t count = 0, before;
+    LUID_AND_ATTRIBUTES want[TOKEN_MAX_PRIVS], prev[TOKEN_MAX_PRIVS];
+    NTSTATUS st = STATUS_SUCCESS;
 
+    if (!disable_all) {
+        if (!new_state)
+            st = STATUS_INVALID_PARAMETER;
+        else
+            st = nt_get(&count, &new_state->PrivilegeCount, sizeof(count));
+        /* A token cannot hold more than TOKEN_MAX_PRIVS entries anyway. */
+        if (NT_SUCCESS(st) && count > TOKEN_MAX_PRIVS)
+            st = STATUS_INVALID_PARAMETER;
+        if (NT_SUCCESS(st))
+            st = nt_get(want, new_state->Privileges, (uint64_t)count * sizeof(want[0]));
+    }
     tok = resolve_token_handle(token_handle);
     if (!tok)
         return STATUS_INVALID_HANDLE;
-
-    if (!disable_all && !new_state)
-        return STATUS_INVALID_PARAMETER;
-
-    if (new_state) {
-        new_count = new_state->PrivilegeCount;
-        /* Bound to hard max: prevents attacker-claimed-count OOB reads.
-         * Windows token cannot hold more than TOKEN_MAX_PRIVS entries anyway. */
-        if (new_count > TOKEN_MAX_PRIVS)
-            return STATUS_INVALID_PARAMETER;
-    }
-
-    /* Compute prev_state capacity using 64-bit math to avoid wrap on large
-     * buf_len values, then narrow.  Caller-controlled buf_len must not be
-     * trusted to fit in uint32_t arithmetic without bounds. */
-    if (prev_state &&
-        buf_len >= __builtin_offsetof(TOKEN_PRIVILEGES, Privileges)) {
-        /* Capacity = (buf_len - header) / element. The header is
-         * offsetof(Privileges), NOT sizeof(TOKEN_PRIVILEGES) + one element:
-         * a header-only buffer holds ZERO entries, so the old `- sizeof + sizeof`
-         * form over-counted by one and let the library write 1 entry past the
-         * caller buffer (kernel overwrite). */
-        uint64_t capacity64 =
-            ((uint64_t)buf_len -
-             __builtin_offsetof(TOKEN_PRIVILEGES, Privileges)) /
-            sizeof(LUID_AND_ATTRIBUTES);
-        if (capacity64 > TOKEN_MAX_PRIVS)
-            capacity64 = TOKEN_MAX_PRIVS;
-        prev_capacity = (uint32_t)capacity64;
-    }
-
-    /* An output that cannot be written stops the call before it changes the
-     * token. */
-    st = prev_capacity ? ProbeForWriteIfUser(prev_state, __builtin_offsetof(TOKEN_PRIVILEGES, Privileges) +
-                                             prev_capacity * sizeof(prev[0]), 1)
-                       : STATUS_SUCCESS;
-    if (NT_SUCCESS(st) && ret_len)
-        st = ProbeForWriteIfUser(ret_len, sizeof(*ret_len), 1);
-    if (!NT_SUCCESS(st))
+    if (!NT_SUCCESS(st)) {
+        ObDereferenceObject(tok);
         return st;
-
-    /* Seed prev_count with capacity so library knows caller's slot budget */
-    prev_count = prev_capacity;
-
-    rc = NtAdjustPrivilegesToken(tok, disable_all,
-                                 new_state ? new_state->Privileges : (LUID_AND_ATTRIBUTES *)0,
-                                 new_count,
-                                 prev_state ? prev : (LUID_AND_ATTRIBUTES *)0,
-                                 &prev_count);
-
-    if (rc == (int32_t)STATUS_SUCCESS && prev_state &&
-        buf_len >= __builtin_offsetof(TOKEN_PRIVILEGES, Privileges)) {
-        /* Only write the count field when the buffer covers the header. */
-        st = nt_put(&prev_state->PrivilegeCount, &prev_count, sizeof(prev_count));
-        if (NT_SUCCESS(st))
-            st = nt_put(prev_state->Privileges, prev, (uint64_t)prev_count * sizeof(prev[0]));
-        if (!NT_SUCCESS(st))
-            return st;
     }
-    st = nt_put_u32(ret_len, (uint32_t)(__builtin_offsetof(TOKEN_PRIVILEGES, Privileges) +
-                                        prev_count * sizeof(prev[0])));
-    if (!NT_SUCCESS(st))
-        return st;
 
-    return (NTSTATUS)rc;
+    mutex_lock(&s_adjust_lock);
+    before = SeTokenPrivilegesBefore(tok, disable_all, want, count, prev);
+    st = adjust_room(prev_state, buf_len, ret_len,
+                     (uint32_t)(__builtin_offsetof(TOKEN_PRIVILEGES, Privileges) + before * sizeof(prev[0])));
+    if (NT_SUCCESS(st) && prev_state)
+        st = nt_put(&prev_state->PrivilegeCount, &before, sizeof(before));
+    if (NT_SUCCESS(st) && prev_state)
+        st = nt_put(prev_state->Privileges, prev, (uint64_t)before * sizeof(prev[0]));
+    if (NT_SUCCESS(st))
+        st = (NTSTATUS)NtAdjustPrivilegesToken(tok, disable_all, want, count);
+    mutex_unlock(&s_adjust_lock);
+    ObDereferenceObject(tok);
+    return st;
 }
 
 /* ======================================================================== */
@@ -439,83 +402,104 @@ typedef struct {
     uint32_t           GroupCount;
     SID_AND_ATTRIBUTES Groups[1];  /* flexible */
 } TOKEN_GROUPS;
+_Static_assert(__builtin_offsetof(TOKEN_GROUPS, Groups) == TOKEN_GROUPS_HEADER,
+               "TOKEN_GROUPS entries start at offset 8");
+
+/* A groups request: what is asked for, its SIDs, and what it changes. */
+struct group_request {
+    SID_AND_ATTRIBUTES want[TOKEN_MAX_GROUPS];
+    SID_AND_ATTRIBUTES prev[TOKEN_MAX_GROUPS];
+    uint32_t           sids[TOKEN_MAX_GROUPS][SID_MAX_SIZE / sizeof(uint32_t)];
+};
+
+static NTSTATUS group_request_read(struct group_request *r, const TOKEN_GROUPS *from, uint32_t *count)
+{
+    NTSTATUS st = nt_get(count, &from->GroupCount, sizeof(*count));
+    uint32_t i;
+
+    if (NT_SUCCESS(st) && *count > TOKEN_MAX_GROUPS)
+        st = STATUS_INVALID_PARAMETER;
+    if (NT_SUCCESS(st))
+        st = nt_get(r->want, from->Groups, (uint64_t)*count * sizeof(r->want[0]));
+    for (i = 0; NT_SUCCESS(st) && i < *count; i++) {
+        SID *sid = (SID *)(void *)r->sids[i];
+        const uint8_t *src = (const uint8_t *)r->want[i].Sid;
+        uint8_t subs;
+
+        if (!src)
+            return STATUS_INVALID_PARAMETER;
+        st = nt_get(sid, src, 8);
+        if (!NT_SUCCESS(st))
+            return st;
+        subs = sid->SubAuthorityCount;
+        if (sid->Revision != SID_REVISION || subs > SID_MAX_SUB_AUTHORITIES)
+            return STATUS_INVALID_PARAMETER;
+        st = nt_get(r->sids[i] + 2, src + 8, subs * sizeof(uint32_t));
+        r->want[i].Sid = sid;
+    }
+    return st;
+}
+
+/* The record of `n` entries, its SIDs after them. */
+static NTSTATUS groups_put(TOKEN_GROUPS *to, const SID_AND_ATTRIBUTES *prev, uint32_t n)
+{
+    uint32_t at = TOKEN_GROUPS_HEADER + n * (uint32_t)sizeof(prev[0]), i;
+    NTSTATUS st = nt_put(&to->GroupCount, &n, sizeof(n));
+
+    for (i = 0; NT_SUCCESS(st) && i < n; i++) {
+        SID_AND_ATTRIBUTES g;
+        uint32_t len = RtlLengthSid(prev[i].Sid);
+
+        __builtin_memset(&g, 0, sizeof(g));
+        g.Sid = (SID *)(void *)((uint8_t *)to + at);
+        g.Attributes = prev[i].Attributes;
+        st = nt_put(&to->Groups[i], &g, sizeof(g));
+        if (NT_SUCCESS(st))
+            st = nt_put(g.Sid, prev[i].Sid, len);
+        at += len;
+    }
+    return st;
+}
 
 static NTSTATUS NtAdjustGroupsToken_handler(uint64_t a1, uint64_t a2, uint64_t a3,
                                             uint64_t a4, uint64_t a5, uint64_t a6)
 {
     HANDLE token_handle = (HANDLE)(int32_t)a1;
-    int reset_to_default = (int)a2;
+    int reset_to_default = (uint8_t)a2 != 0;
     const TOKEN_GROUPS *new_state = (const TOKEN_GROUPS *)a3;
     uint32_t buf_len = (uint32_t)a4;
     TOKEN_GROUPS *prev_state = (TOKEN_GROUPS *)a5;
     uint32_t *ret_len = (uint32_t *)a6;
+    struct group_request *r;
     ACCESS_TOKEN *tok;
-    uint32_t new_count = 0;
-    uint32_t prev_count = 0;
-    uint32_t prev_capacity = 0;
-    SID_AND_ATTRIBUTES prev[TOKEN_MAX_GROUPS];
-    NTSTATUS st;
-    int32_t rc;
+    uint32_t count = 0, before, needed, i;
+    NTSTATUS st = STATUS_SUCCESS;
 
     tok = resolve_token_handle(token_handle);
     if (!tok)
         return STATUS_INVALID_HANDLE;
-
-    if (!reset_to_default && !new_state)
-        return STATUS_INVALID_PARAMETER;
-
-    if (new_state) {
-        new_count = new_state->GroupCount;
-        if (new_count > TOKEN_MAX_GROUPS)
-            return STATUS_INVALID_PARAMETER;
-    }
-
-    if (prev_state && buf_len >= __builtin_offsetof(TOKEN_GROUPS, Groups)) {
-        /* Header = offsetof(Groups); the old `- sizeof + sizeof` form
-         * over-counted by one entry and let the library write past a
-         * header-only caller buffer (kernel overwrite). */
-        uint64_t capacity64 =
-            ((uint64_t)buf_len - __builtin_offsetof(TOKEN_GROUPS, Groups)) /
-            sizeof(SID_AND_ATTRIBUTES);
-        if (capacity64 > TOKEN_MAX_GROUPS)
-            capacity64 = TOKEN_MAX_GROUPS;
-        prev_capacity = (uint32_t)capacity64;
-    }
-
-    /* An output that cannot be written stops the call before it changes the
-     * token. */
-    st = prev_capacity ? ProbeForWriteIfUser(prev_state, __builtin_offsetof(TOKEN_GROUPS, Groups) +
-                                             prev_capacity * sizeof(prev[0]), 1)
-                       : STATUS_SUCCESS;
-    if (NT_SUCCESS(st) && ret_len)
-        st = ProbeForWriteIfUser(ret_len, sizeof(*ret_len), 1);
-    if (!NT_SUCCESS(st))
-        return st;
-
-    /* Seed prev_count with capacity so library knows caller's slot budget */
-    prev_count = prev_capacity;
-
-    rc = NtAdjustGroupsToken(tok, reset_to_default,
-                             new_state ? new_state->Groups : (SID_AND_ATTRIBUTES *)0,
-                             new_count,
-                             prev_state ? prev : (SID_AND_ATTRIBUTES *)0,
-                             &prev_count);
-
-    if (rc == (int32_t)STATUS_SUCCESS && prev_state &&
-        buf_len >= __builtin_offsetof(TOKEN_GROUPS, Groups)) {
-        /* Only write the count field when the buffer covers the header. */
-        st = nt_put(&prev_state->GroupCount, &prev_count, sizeof(prev_count));
+    r = kmalloc(sizeof(*r));
+    if (!r)
+        st = STATUS_INSUFFICIENT_RESOURCES;
+    else if (!reset_to_default)
+        st = new_state ? group_request_read(r, new_state, &count) : STATUS_INVALID_PARAMETER;
+    if (NT_SUCCESS(st)) {
+        mutex_lock(&s_adjust_lock);
+        before = SeTokenGroupsBefore(tok, reset_to_default, r->want, count, r->prev);
+        needed = TOKEN_GROUPS_HEADER + before * (uint32_t)sizeof(r->prev[0]);
+        for (i = 0; i < before; i++)
+            needed += RtlLengthSid(r->prev[i].Sid);
+        st = adjust_room(prev_state, buf_len, ret_len, needed);
+        if (NT_SUCCESS(st) && prev_state)
+            st = groups_put(prev_state, r->prev, before);
         if (NT_SUCCESS(st))
-            st = nt_put(prev_state->Groups, prev, (uint64_t)prev_count * sizeof(prev[0]));
-        if (!NT_SUCCESS(st))
-            return st;
+            st = (NTSTATUS)NtAdjustGroupsToken(tok, reset_to_default, r->want, count);
+        mutex_unlock(&s_adjust_lock);
     }
-    st = nt_put_u32(ret_len, (uint32_t)(__builtin_offsetof(TOKEN_GROUPS, Groups) +
-                                        prev_count * sizeof(prev[0])));
-    if (!NT_SUCCESS(st))
-        return st;
-
-    return (NTSTATUS)rc;
+    if (r)
+        kfree(r);
+    ObDereferenceObject(tok);
+    return st;
 }
 
 /* ======================================================================== */

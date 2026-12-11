@@ -2100,6 +2100,7 @@ SSDT_USER_ALLOWLIST = frozenset({
     'SSDT_NtQueryEnvironmentVariable',   # test_process: a refused exec keeps environ
     'SSDT_NtSetEnvironmentVariable',
     'SSDT_NtCreateTimer',                # test_fastpath_fuzz: arguments on the stack
+    'SSDT_NtQueryTimer',
     'SSDT_NtSetTimer',
     'SSDT_NtRemoveIoCompletion',
     'SSDT_NtAllocateVirtualMemory',
@@ -2112,6 +2113,7 @@ SSDT_USER_ALLOWLIST = frozenset({
 NTSTATUS_USER_ALLOWLIST = frozenset({
     'STATUS_SUCCESS',
     'STATUS_INVALID_HANDLE',
+    'STATUS_INVALID_PARAMETER',
     'STATUS_ACCESS_DENIED',
     'STATUS_ACCESS_VIOLATION',
     'STATUS_NOT_IMPLEMENTED',

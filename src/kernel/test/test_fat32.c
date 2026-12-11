@@ -1945,6 +1945,13 @@ static int fx_stub_set_times(struct vfs_node *node, const filetime_t *c,
     return 0;
 }
 
+static int fx_stub_set_times_fails(struct vfs_node *node, const filetime_t *c,
+                                   const filetime_t *m, const filetime_t *a)
+{
+    (void)node; (void)c; (void)m; (void)a;
+    return -1;
+}
+
 static int fx_stub_set_attr(struct vfs_node *node, uint32_t attr)
 {
     (void)node;
@@ -2087,6 +2094,14 @@ static void test_nt_basic_info_zero_means_unchanged(void)
     TEST_ASSERT(s_seen_times[1] != (filetime_t *)0, "the given write time present");
     TEST_ASSERT(s_seen_times[2] == (filetime_t *)0, "and zero access time as NULL");
     TEST_ASSERT_EQ(s_attr_calls, 1u, "zero attributes are not applied");
+
+    bi.FileAttributes = FAT32_ATTR_HIDDEN;
+    ops.set_times = (void *)0;
+    TEST_ASSERT_EQ(nt_file_apply_basic_info(&node, &bi), STATUS_NOT_SUPPORTED,
+                   "a filesystem that keeps no times says so");
+    TEST_ASSERT_EQ(s_attr_calls, 1u, "and nothing of the request is done");
+    ops.set_times = fx_stub_set_times_fails;
+    TEST_ASSERT_EQ(nt_file_apply_basic_info(&node, &bi), STATUS_UNSUCCESSFUL, "a failed change is reported");
 }
 
 /* A removal that never reached the disk leaves a live entry there, so the chain

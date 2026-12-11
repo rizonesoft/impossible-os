@@ -4,15 +4,11 @@
  * SSDT 0x007E-0x0083:
  *   NtCreateTimer(TimerHandle, DesiredAccess, ObjectAttributes, TimerType)
  *   NtOpenTimer(TimerHandle, DesiredAccess, ObjectAttributes)
- *   NtSetTimer(TimerHandle, DueTime, ApcRoutine, ApcContext,
- *              Period | ResumeTimer<<32, PreviousState)
+ *   NtSetTimer(TimerHandle, DueTime, ApcRoutine, ApcContext, ResumeTimer,
+ *              Period, PreviousState)
  *   NtCancelTimer(TimerHandle, CurrentState)
  *   NtQueryTimer(TimerHandle, InfoClass, Buffer, Length, ReturnLength)
  *   NtSetTimerEx(TimerHandle, InfoClass, Buffer, Length)
- *
- * NtSetTimer is logically 7-parameter; Period and ResumeTimer are packed
- * into a5 as (Period | ResumeTimer << 32) until the INT 0x2E / SYSCALL
- * entry is extended to read stack args.
  *
  * The armed-timer list is a singly-linked list of TIMER_OBJECT bodies,
  * head kept in this file. nt_timer_tick() walks it from the timer ISR
@@ -228,9 +224,14 @@ static NTSTATUS compute_due_ns(int64_t due_time_100ns, uint64_t *out_due_ns)
     return STATUS_SUCCESS;
 }
 
+static int timer_signalled(const TIMER_OBJECT *to)
+{
+    return atomic_read(&to->event.state) ? 1 : 0;
+}
+
 /* Arm a timer. Called with ht_lock NOT held. Sets active/state under the
- * armed-list lock; returns the prior active (signalled) state for
- * PreviousState reporting. */
+ * armed-list lock; returns whether the timer was signalled, which is what
+ * PreviousState reports. */
 static int nt_timer_arm(TIMER_OBJECT *to, uint64_t due_ns, uint32_t period_ms,
                         void *apc_routine, void *apc_context)
 {
@@ -239,10 +240,7 @@ static int nt_timer_arm(TIMER_OBJECT *to, uint64_t due_ns, uint32_t period_ms,
 
     spin_lock_irqsave(&s_armed_lock, &irqf);
 
-    /* "PreviousState" per Windows: the prior signalled state of the
-     * timer, i.e. was the event currently set? Approximate with "active"
-     * (armed) -- once APC is wired the exact NT semantics can tighten. */
-    prev_state = to->active ? 1 : 0;
+    prev_state = timer_signalled(to);
 
     /* Reset the signal state BEFORE making the timer visible as armed.
      * Ordering matters: if we reset after unlocking, a concurrent
@@ -266,14 +264,14 @@ static int nt_timer_arm(TIMER_OBJECT *to, uint64_t due_ns, uint32_t period_ms,
     return prev_state;
 }
 
-/* Cancel a timer. Returns 1 if the timer was armed (current state), 0 otherwise. */
+/* Cancel a timer. Returns whether it is signalled, which cancelling leaves be. */
 static int nt_timer_cancel_inner(TIMER_OBJECT *to)
 {
     uint64_t irqf;
-    int was_armed;
+    int signalled;
 
     spin_lock_irqsave(&s_armed_lock, &irqf);
-    was_armed = to->active ? 1 : 0;
+    signalled = timer_signalled(to);
     armed_list_remove_locked(to);
     to->active = 0;
     to->due_ns = 0;
@@ -281,7 +279,7 @@ static int nt_timer_cancel_inner(TIMER_OBJECT *to)
     spin_unlock_irqrestore(&s_armed_lock, irqf);
 
     /* Cancel does NOT signal the event per Windows semantics. */
-    return was_armed;
+    return signalled;
 }
 
 /* --- Probe helper: ObjectAttributes ASCII name ------------------------- */
@@ -327,6 +325,7 @@ static NTSTATUS oa_probe_ascii_name(OBJECT_ATTRIBUTES *oa, const char **out)
 
 /* --- Handle resolution -------------------------------------------------- */
 
+/* The caller drops the reference with ObDereferenceObject(). */
 static NTSTATUS resolve_timer_handle(HANDLE h, TIMER_OBJECT **out)
 {
     HANDLE_TABLE_ENTRY *entry;
@@ -340,6 +339,8 @@ static NTSTATUS resolve_timer_handle(HANDLE h, TIMER_OBJECT **out)
     hdr = OB_HEADER_FROM_BODY(entry->object);
     if (hdr->type != ObpTimerType)
         return STATUS_OBJECT_TYPE_MISMATCH;
+    if (ObReferenceObjectSafe(entry->object) != 0)
+        return STATUS_INVALID_HANDLE;
 
     *out = (TIMER_OBJECT *)entry->object;
     return STATUS_SUCCESS;
@@ -418,8 +419,8 @@ static NTSTATUS NtOpenTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3)
  * a3 = void           *ApcRoutine (may be NULL; recorded for future APC)
  * a4 = void           *ApcContext
  * a5 = BOOLEAN        ResumeTimer (no effect before ACPI sleep and resume)
- * a6 = LONG           Period in ms
- * a7 = BOOLEAN        *PreviousState (optional; 1 = was signalled/armed)
+ * a6 = LONG           Period in ms, not negative
+ * a7 = BOOLEAN        *PreviousState (optional; 1 = was signalled)
  * ----------------------------------------------------------------------- */
 static NTSTATUS NtSetTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
                                    uint64_t a5, uint64_t a6, uint64_t a7)
@@ -435,19 +436,20 @@ static NTSTATUS NtSetTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3, uint64
 
     (void)a5;
 
-    if (!due_time)
+    if (!due_time || (int32_t)a6 < 0)
         return STATUS_INVALID_PARAMETER;
     st = nt_get(&due, due_time, sizeof(due));
     if (NT_SUCCESS(st) && prev_state_out)
         st = ProbeForWriteIfUser(prev_state_out, sizeof(prev_state), 1);
     if (NT_SUCCESS(st))
-        st = resolve_timer_handle(h, &to);
-    if (NT_SUCCESS(st))
         st = compute_due_ns(due.QuadPart, &due_ns);
+    if (NT_SUCCESS(st))
+        st = resolve_timer_handle(h, &to);
     if (!NT_SUCCESS(st))
         return st;
 
     prev_state = (uint8_t)nt_timer_arm(to, due_ns, (uint32_t)a6, (void *)a3, (void *)a4);
+    ObDereferenceObject(to);
     return prev_state_out ? nt_put(prev_state_out, &prev_state, sizeof(prev_state))
                           : STATUS_SUCCESS;
 }
@@ -460,7 +462,7 @@ static NTSTATUS NtCancelTimer_handler(uint64_t a1, uint64_t a2)
     TIMER_OBJECT *to;
     NTSTATUS st;
     NTSTATUS pr;
-    int was_armed;
+    int signalled;
 
     if (current_state_out) {
         pr = ProbeForWriteIfUser(current_state_out, sizeof(uint8_t), 1);
@@ -472,10 +474,11 @@ static NTSTATUS NtCancelTimer_handler(uint64_t a1, uint64_t a2)
     if (!NT_SUCCESS(st))
         return st;
 
-    was_armed = nt_timer_cancel_inner(to);
+    signalled = nt_timer_cancel_inner(to);
+    ObDereferenceObject(to);
 
     if (current_state_out)
-        *current_state_out = (uint8_t)was_armed;
+        *current_state_out = (uint8_t)signalled;
 
     return STATUS_SUCCESS;
 }
@@ -507,15 +510,15 @@ static NTSTATUS NtQueryTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3,
             return pr;
     }
 
-    st = resolve_timer_handle(h, &to);
-    if (!NT_SUCCESS(st))
-        return st;
-
     if (info_class != TimerBasicInformation)
         return STATUS_INVALID_INFO_CLASS;
 
     if (buf_len < sizeof(TIMER_BASIC_INFORMATION))
         return STATUS_BUFFER_TOO_SMALL;
+
+    st = resolve_timer_handle(h, &to);
+    if (!NT_SUCCESS(st))
+        return st;
 
     {
         TIMER_BASIC_INFORMATION *bi = (TIMER_BASIC_INFORMATION *)buffer;
@@ -523,12 +526,15 @@ static NTSTATUS NtQueryTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         uint64_t irqf;
         uint64_t due_snapshot;
         uint32_t active_snapshot;
+        int signalled;
         int64_t remaining_100ns;
 
         spin_lock_irqsave(&s_armed_lock, &irqf);
         due_snapshot = to->due_ns;
         active_snapshot = to->active;
+        signalled = timer_signalled(to);
         spin_unlock_irqrestore(&s_armed_lock, irqf);
+        ObDereferenceObject(to);
 
         if (active_snapshot && due_snapshot > now) {
             uint64_t delta_ns = due_snapshot - now;
@@ -539,7 +545,7 @@ static NTSTATUS NtQueryTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         }
 
         bi->RemainingTime.QuadPart = remaining_100ns;
-        bi->TimerState = active_snapshot ? 0 : 1; /* 0 = pending, 1 = signalled */
+        bi->TimerState = (uint8_t)signalled;
         bi->_pad[0] = 0; bi->_pad[1] = 0; bi->_pad[2] = 0; bi->_pad[3] = 0;
         bi->_pad[4] = 0; bi->_pad[5] = 0; bi->_pad[6] = 0;
 
@@ -568,6 +574,7 @@ static NTSTATUS NtSetTimerEx_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     st = resolve_timer_handle(h, &to);
     if (!NT_SUCCESS(st))
         return st;
+    ObDereferenceObject(to);
 
     if (info_class != TimerSetCoalescableTimer)
         return STATUS_INVALID_INFO_CLASS;

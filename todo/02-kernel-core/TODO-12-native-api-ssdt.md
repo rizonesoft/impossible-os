@@ -400,11 +400,11 @@ Process and thread creation, suspension, termination, and thread context access 
   - Waits on the `env_copy()` wiring item above.
 - [/] When wired `env_copy()` gives an elevated child (IL > parent) the parent env, call `env_sanitize_for_elevation(child)` before publish so blocklisted vars aren't inherited -> XREF: 02-kernel-core/TODO-22 §16 ("env_sanitize_for_elevation")
   - Waits on the `env_copy()` wiring item above. `env_sanitize_for_elevation` itself ships at `env.c:799`.
-- [x] `NtCreateProcessEx(0x0031)`: aliases NtCreateProcess (extended flags deferred to TODO-21)
+- [x] `NtCreateProcessEx(0x0031)`: nine arguments of its own; a section, debug or exception port is STATUS_NOT_SUPPORTED (TODO-21 owns them)
 - [/] `NtCreateUserProcess(0x0045)`: stub returning STATUS_NOT_IMPLEMENTED (see below)
   - Blocker was stale: `src/kernel/pe.c` ships. It now waits on the real OB PROCESS/THREAD objects item in this section.
 - [x] `NtCreateThread(0x0036)`: wraps thread_create; supports CreateSuspended via suspend_count
-- [x] `NtCreateThreadEx(0x0037)`: aliases NtCreateThread (extended flags deferred)
+- [x] `NtCreateThreadEx(0x0037)`: eleven arguments of its own, suspended start included; an attribute list is STATUS_NOT_SUPPORTED
 - [x] `NtOpenProcess(0x0032)`: lookup by CLIENT_ID.UniqueProcess; returns HANDLE
 - [x] `NtOpenThread(0x0038)`: lookup by CLIENT_ID.UniqueProcess + UniqueThread
 - [x] `NtTerminateProcess(0x0033)`: upgraded from §5 with proper handle lookup, ob_process_mark_dead

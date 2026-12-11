@@ -80,7 +80,7 @@ typedef struct {
 } FILE_BASIC_INFORMATION;
 
 struct vfs_node;
-void nt_file_apply_basic_info(struct vfs_node *node, const FILE_BASIC_INFORMATION *bi);
+NTSTATUS nt_file_apply_basic_info(struct vfs_node *node, const FILE_BASIC_INFORMATION *bi);
 
 typedef struct {
     uint64_t AllocationSize;

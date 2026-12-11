@@ -359,6 +359,8 @@ static NTSTATUS NtSetValueKey_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
     name_str = (vname && vname->Buffer) ? (const char *)vname->Buffer : "";
 
+    if (!data && data_size > 0)
+        return STATUS_ACCESS_VIOLATION;
     /* An over-long value is refused before its data is read. */
     if (data && data_size <= sizeof(value)) {
         st = nt_get(value, data, data_size);
@@ -884,11 +886,10 @@ static NTSTATUS NtRenameKey_handler(uint64_t a1, uint64_t a2)
 }
 
 /* ======================================================================== */
-/* NtSaveKey (SSDT 0x00A0) / NtSaveKeyEx (SSDT 0x00A1)                     */
+/* NtSaveKey (SSDT 0x00A0)                                                 */
 /*                                                                          */
 /* a1 = HANDLE KeyHandle                                                   */
 /* a2 = HANDLE FileHandle                                                  */
-/* a3 = uint32_t Format (Ex only; ignored)                                 */
 /*                                                                          */
 /* Serializes the key's subtree to the hive file backing FileHandle.       */
 /* FileHandle must be an open handle to an empty file on a mounted drive.  */
@@ -956,11 +957,10 @@ static NTSTATUS NtRestoreKey_handler(uint64_t a1, uint64_t a2, uint64_t a3)
 }
 
 /* ======================================================================== */
-/* NtLoadKey (SSDT 0x00A3) / NtLoadKeyEx (SSDT 0x00A4)                     */
+/* NtLoadKey (SSDT 0x00A3)                                                 */
 /*                                                                          */
 /* a1 = OBJECT_ATTRIBUTES* TargetKey (registry mountpoint)                 */
 /* a2 = OBJECT_ATTRIBUTES* SourceFile (hive file path)                     */
-/* a3-a6 = Flags, TrustKeyHandle, EventHandle, etc. (Ex variants; ignored) */
 /* ======================================================================== */
 
 static NTSTATUS NtLoadKey_handler(uint64_t a1, uint64_t a2)
@@ -1016,10 +1016,9 @@ static NTSTATUS NtLoadKey_handler(uint64_t a1, uint64_t a2)
 }
 
 /* ======================================================================== */
-/* NtUnloadKey (SSDT 0x00A5) / NtUnloadKeyEx (SSDT 0x00A6)                 */
+/* NtUnloadKey (SSDT 0x00A5)                                               */
 /*                                                                          */
 /* a1 = OBJECT_ATTRIBUTES* TargetKey                                       */
-/* a2 = HANDLE Event (Ex only; ignored)                                    */
 /* ======================================================================== */
 
 static NTSTATUS NtUnloadKey_handler(uint64_t a1)
@@ -1060,6 +1059,43 @@ static NTSTATUS NtUnloadKey_handler(uint64_t a1)
     return reg_win32_to_nt(rc);
 }
 
+/* ======================================================================== */
+/* NtSaveKeyEx (0x00A1), NtLoadKeyEx (0x00A4), NtUnloadKeyEx (0x00A6)      */
+/*                                                                          */
+/* What the base call does, with the Windows parameter list. A parameter    */
+/* that asks for what the base call does not do is refused, never ignored.  */
+/* ======================================================================== */
+
+/* a3 = Format: REG_STANDARD_FORMAT, REG_LATEST_FORMAT, REG_NO_COMPRESSION */
+static NTSTATUS NtSaveKeyEx_handler(uint64_t a1, uint64_t a2, uint64_t a3)
+{
+    uint32_t format = (uint32_t)a3;
+
+    if (format != 1 && format != 2 && format != 4)
+        return STATUS_INVALID_PARAMETER;
+    return NtSaveKey_handler(a1, a2);
+}
+
+/* a3 = Flags, a4 = TrustClassKey, a5 = Event, a6 = DesiredAccess,
+ * a7 = RootHandle (out), a8 = Reserved */
+static NTSTATUS NtLoadKeyEx_handler(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
+                                    uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8)
+{
+    (void)a6;   /* the access of a RootHandle */
+
+    if ((uint32_t)a3 || a4 || a5 || a7 || a8)
+        return STATUS_NOT_SUPPORTED;
+    return NtLoadKey_handler(a1, a2);
+}
+
+/* a2 = Event, set when the hive has gone */
+static NTSTATUS NtUnloadKeyEx_handler(uint64_t a1, uint64_t a2)
+{
+    if (a2)
+        return STATUS_NOT_SUPPORTED;
+    return NtUnloadKey_handler(a1);
+}
+
 /* ---- SSDT Registration -------------------------------------------------- */
 
 void nt_registry_register_ssdt(void)
@@ -1081,12 +1117,12 @@ void nt_registry_register_ssdt(void)
     ssdt_register(SSDT_ENTRY_UNBUILT(SSDT_NtNotifyChangeKey, NtNotifyChangeKey_handler));
     ssdt_register(SSDT_ENTRY(SSDT_NtRenameKey, NtRenameKey_handler));
     ssdt_register(SSDT_ENTRY(SSDT_NtSaveKey, NtSaveKey_handler));
-    ssdt_register(SSDT_ENTRY(SSDT_NtSaveKeyEx, NtSaveKey_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtSaveKeyEx, NtSaveKeyEx_handler));
     ssdt_register(SSDT_ENTRY(SSDT_NtRestoreKey, NtRestoreKey_handler));
     ssdt_register(SSDT_ENTRY(SSDT_NtLoadKey, NtLoadKey_handler));
-    ssdt_register(SSDT_ENTRY(SSDT_NtLoadKeyEx, NtLoadKey_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtLoadKeyEx, NtLoadKeyEx_handler));
     ssdt_register(SSDT_ENTRY(SSDT_NtUnloadKey, NtUnloadKey_handler));
-    ssdt_register(SSDT_ENTRY(SSDT_NtUnloadKeyEx, NtUnloadKey_handler));
+    ssdt_register(SSDT_ENTRY(SSDT_NtUnloadKeyEx, NtUnloadKeyEx_handler));
 
     klog(LOG_INFO, "nt",
          "NT registry: 20 handlers registered (S14 core + S15 advanced)");

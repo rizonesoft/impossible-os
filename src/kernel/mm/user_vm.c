@@ -623,7 +623,8 @@ int user_vm_release(uintptr_t root, uintptr_t base, uint64_t *pages)
     return vm_give_back(root, base, pages, 1);
 }
 
-int user_vm_protect(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t prot, uint64_t *old_prot)
+int user_vm_protect_tell(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t prot,
+                         int (*tell)(void *ctx, uint64_t old_prot), void *ctx)
 {
     struct vm_space *s;
     uintptr_t va, end;
@@ -651,8 +652,8 @@ int user_vm_protect(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t pro
                 rc = USER_VM_NOT_COMMITTED;
         }
     }
-    if (rc == USER_VM_OK && old_prot)
-        *old_prot = vm_read(root, base) & USER_VM_PROT_MASK;
+    if (rc == USER_VM_OK && tell && tell(ctx, vm_read(root, base) & USER_VM_PROT_MASK) != 0)
+        rc = USER_VM_UNTOLD;
     if (rc == USER_VM_OK && changed) {
         for (va = base; va < end;) {
             uintptr_t stop = vm_chunk_end(va, end);
@@ -676,6 +677,17 @@ int user_vm_protect(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t pro
     }
     mutex_unlock(&s->lock);
     return rc;
+}
+
+static int vm_tell_kernel(void *ctx, uint64_t old_prot)
+{
+    *(uint64_t *)ctx = old_prot;
+    return 0;
+}
+
+int user_vm_protect(uintptr_t root, uintptr_t base, uint64_t pages, uint64_t prot, uint64_t *old_prot)
+{
+    return user_vm_protect_tell(root, base, pages, prot, old_prot ? vm_tell_kernel : NULL, old_prot);
 }
 
 /* What a query reports of a leaf: an allocation's pages with equal values form

@@ -334,15 +334,29 @@ ACCESS_TOKEN *NtDuplicateToken(const ACCESS_TOKEN *existing,
     return dup;
 }
 
-/* --- NtAdjustPrivilegesToken --------------------------------------------- */
+/* --- Adjusting privileges and groups -------------------------------------- */
+
+uint32_t SeTokenPrivilegesBefore(const ACCESS_TOKEN *token, int disable_all,
+                                 const LUID_AND_ATTRIBUTES *new_state, uint32_t new_count,
+                                 LUID_AND_ATTRIBUTES before[TOKEN_MAX_PRIVS])
+{
+    uint32_t i, j, n = 0;
+
+    for (i = 0; i < token->PrivilegeCount; i++) {
+        for (j = 0; !disable_all && j < new_count; j++)
+            if (RtlEqualLuid(&token->Privileges[i].Luid, &new_state[j].Luid))
+                break;
+        if (disable_all || j < new_count)
+            before[n++] = token->Privileges[i];
+    }
+    return n;
+}
 
 int32_t NtAdjustPrivilegesToken(ACCESS_TOKEN *token, int disable_all,
                                 const LUID_AND_ATTRIBUTES *new_state,
-                                uint32_t new_count,
-                                LUID_AND_ATTRIBUTES *previous_state,
-                                uint32_t *prev_count)
+                                uint32_t new_count)
 {
-    uint32_t i, j, prev_idx = 0;
+    uint32_t i, j;
     int all_found = 1;
 
     if (!token)
@@ -350,15 +364,9 @@ int32_t NtAdjustPrivilegesToken(ACCESS_TOKEN *token, int disable_all,
 
     /* DisableAll: disable every privilege */
     if (disable_all) {
-        for (i = 0; i < token->PrivilegeCount; i++) {
-            if (previous_state && prev_idx < (prev_count ? *prev_count : 0)) {
-                previous_state[prev_idx] = token->Privileges[i];
-                prev_idx++;
-            }
+        for (i = 0; i < token->PrivilegeCount; i++)
             token->Privileges[i].Attributes &= ~SE_PRIVILEGE_ENABLED;
-        }
         token->ModifiedId = NtAllocateLocallyUniqueId();
-        if (prev_count) *prev_count = prev_idx;
         return STATUS_SUCCESS;
     }
 
@@ -370,12 +378,6 @@ int32_t NtAdjustPrivilegesToken(ACCESS_TOKEN *token, int disable_all,
         int found = 0;
         for (i = 0; i < token->PrivilegeCount; i++) {
             if (RtlEqualLuid(&token->Privileges[i].Luid, &new_state[j].Luid)) {
-                /* Save previous state */
-                if (previous_state && prev_idx < (prev_count ? *prev_count : 0)) {
-                    previous_state[prev_idx] = token->Privileges[i];
-                    prev_idx++;
-                }
-                /* Apply new attributes */
                 if (new_state[j].Attributes & SE_PRIVILEGE_REMOVED) {
                     /* Remove: shift remaining privileges down */
                     uint32_t k;
@@ -396,30 +398,44 @@ int32_t NtAdjustPrivilegesToken(ACCESS_TOKEN *token, int disable_all,
     }
 
     token->ModifiedId = NtAllocateLocallyUniqueId();
-    if (prev_count) *prev_count = prev_idx;
 
     return all_found ? STATUS_SUCCESS : STATUS_NOT_ALL_ASSIGNED;
 }
 
-/* --- NtAdjustGroupsToken ------------------------------------------------- */
+/* Whether `want` changes `group`: a deny-only group is never enabled again. */
+static int group_takes(const SID_AND_ATTRIBUTES *group, const SID_AND_ATTRIBUTES *want)
+{
+    return RtlEqualSid(group->Sid, want->Sid) &&
+           !((group->Attributes & SE_GROUP_USE_FOR_DENY_ONLY) && (want->Attributes & SE_GROUP_ENABLED));
+}
+
+uint32_t SeTokenGroupsBefore(const ACCESS_TOKEN *token, int reset_to_default,
+                             const SID_AND_ATTRIBUTES *new_state, uint32_t new_count,
+                             SID_AND_ATTRIBUTES before[TOKEN_MAX_GROUPS])
+{
+    uint32_t i, j, n = 0;
+
+    for (i = 0; i < token->GroupCount; i++) {
+        for (j = 0; !reset_to_default && j < new_count; j++)
+            if (group_takes(&token->Groups[i], &new_state[j]))
+                break;
+        if (reset_to_default || j < new_count)
+            before[n++] = token->Groups[i];
+    }
+    return n;
+}
 
 int32_t NtAdjustGroupsToken(ACCESS_TOKEN *token, int reset_to_default,
                              const SID_AND_ATTRIBUTES *new_state,
-                             uint32_t new_count,
-                             SID_AND_ATTRIBUTES *previous_state,
-                             uint32_t *prev_count)
+                             uint32_t new_count)
 {
-    uint32_t i, j, prev_idx = 0;
+    uint32_t i, j;
 
     if (!token)
         return STATUS_INVALID_HANDLE;
 
     if (reset_to_default) {
         for (i = 0; i < token->GroupCount; i++) {
-            if (previous_state && prev_idx < (prev_count ? *prev_count : 0)) {
-                previous_state[prev_idx] = token->Groups[i];
-                prev_idx++;
-            }
             /* Restore enabled-by-default state, but never re-enable deny-only */
             if (token->Groups[i].Attributes & SE_GROUP_USE_FOR_DENY_ONLY)
                 continue;
@@ -429,7 +445,6 @@ int32_t NtAdjustGroupsToken(ACCESS_TOKEN *token, int reset_to_default,
                 token->Groups[i].Attributes &= ~SE_GROUP_ENABLED;
         }
         token->ModifiedId = NtAllocateLocallyUniqueId();
-        if (prev_count) *prev_count = prev_idx;
         return STATUS_SUCCESS;
     }
 
@@ -438,19 +453,8 @@ int32_t NtAdjustGroupsToken(ACCESS_TOKEN *token, int reset_to_default,
 
     for (j = 0; j < new_count; j++) {
         for (i = 0; i < token->GroupCount; i++) {
-            if (!RtlEqualSid(token->Groups[i].Sid, new_state[j].Sid))
+            if (!group_takes(&token->Groups[i], &new_state[j]))
                 continue;
-
-            /* Cannot re-enable a deny-only group */
-            if ((token->Groups[i].Attributes & SE_GROUP_USE_FOR_DENY_ONLY) &&
-                (new_state[j].Attributes & SE_GROUP_ENABLED))
-                continue;
-
-            if (previous_state && prev_idx < (prev_count ? *prev_count : 0)) {
-                previous_state[prev_idx] = token->Groups[i];
-                prev_idx++;
-            }
-
             if (new_state[j].Attributes & SE_GROUP_ENABLED)
                 token->Groups[i].Attributes |= SE_GROUP_ENABLED;
             else
@@ -460,7 +464,6 @@ int32_t NtAdjustGroupsToken(ACCESS_TOKEN *token, int reset_to_default,
     }
 
     token->ModifiedId = NtAllocateLocallyUniqueId();
-    if (prev_count) *prev_count = prev_idx;
     return STATUS_SUCCESS;
 }
 
@@ -509,11 +512,29 @@ int32_t NtOpenThreadToken(ACCESS_TOKEN *impersonation_token, HANDLE_TABLE *ht,
     return STATUS_SUCCESS;
 }
 
+/* A record of `head` bytes that starts with a SID pointer, and the SID after it. */
+static int32_t reply_sid(const SID *sid, uint32_t head, uint32_t attributes,
+                         void *buf, uint32_t buf_len, uint64_t base, uint32_t *ret_len)
+{
+    uint32_t len = sid ? RtlLengthSid(sid) : 0;
+
+    if (ret_len)
+        *ret_len = head + len;
+    if (!buf || buf_len < head + len)
+        return STATUS_BUFFER_TOO_SMALL;
+    *(uint64_t *)buf = sid ? base + head : 0;
+    if (head == sizeof(SID_AND_ATTRIBUTES))
+        ((SID_AND_ATTRIBUTES *)buf)->Attributes = attributes;
+    if (len)
+        memcpy((uint8_t *)buf + head, sid, len);
+    return STATUS_SUCCESS;
+}
+
 /* --- NtQueryInformationToken --------------------------------------------- */
 
 int32_t NtQueryInformationToken(const ACCESS_TOKEN *token,
                                 TOKEN_INFORMATION_CLASS info_class,
-                                void *buf, uint32_t buf_len,
+                                void *buf, uint32_t buf_len, uint64_t base,
                                 uint32_t *ret_len)
 {
     uint32_t needed;
@@ -530,24 +551,37 @@ int32_t NtQueryInformationToken(const ACCESS_TOKEN *token,
 
     switch (info_class) {
 
-    case TokenUser: {
-        /* Returns SID_AND_ATTRIBUTES for the user */
-        needed = sizeof(SID_AND_ATTRIBUTES);
-        if (ret_len) *ret_len = needed;
-        if (buf_len < needed) return STATUS_BUFFER_TOO_SMALL;
-        SID_AND_ATTRIBUTES *out = (SID_AND_ATTRIBUTES *)buf;
-        out->Sid = token->UserSid;
-        out->Attributes = 0;
-        return STATUS_SUCCESS;
-    }
+    case TokenUser:
+        return reply_sid(token->UserSid, sizeof(SID_AND_ATTRIBUTES), 0, buf, buf_len, base, ret_len);
+
+    case TokenIntegrityLevel:
+        return reply_sid(token->IntegrityLevelSid, sizeof(SID_AND_ATTRIBUTES),
+                         SE_GROUP_INTEGRITY | SE_GROUP_INTEGRITY_ENABLED, buf, buf_len, base, ret_len);
+
+    case TokenOwner:
+        return reply_sid(token->UserSid, sizeof(SID *), 0, buf, buf_len, base, ret_len);
+
+    case TokenPrimaryGroup:
+        return reply_sid(token->PrimaryGroup, sizeof(SID *), 0, buf, buf_len, base, ret_len);
 
     case TokenGroups: {
-        needed = sizeof(uint32_t) + token->GroupCount * sizeof(SID_AND_ATTRIBUTES);
+        uint32_t at = TOKEN_GROUPS_HEADER + token->GroupCount * (uint32_t)sizeof(SID_AND_ATTRIBUTES);
+        uint32_t i;
+
+        for (needed = at, i = 0; i < token->GroupCount; i++)
+            needed += RtlLengthSid(token->Groups[i].Sid);
         if (ret_len) *ret_len = needed;
         if (!buf || buf_len < needed) return STATUS_BUFFER_TOO_SMALL;
         *(uint32_t *)buf = token->GroupCount;
-        memcpy((uint8_t *)buf + sizeof(uint32_t), token->Groups,
-               token->GroupCount * sizeof(SID_AND_ATTRIBUTES));
+        for (i = 0; i < token->GroupCount; i++) {
+            SID_AND_ATTRIBUTES *g = (SID_AND_ATTRIBUTES *)((uint8_t *)buf + TOKEN_GROUPS_HEADER) + i;
+            uint32_t len = RtlLengthSid(token->Groups[i].Sid);
+
+            g->Sid = (SID *)(uintptr_t)(base + at);
+            g->Attributes = token->Groups[i].Attributes;
+            memcpy((uint8_t *)buf + at, token->Groups[i].Sid, len);
+            at += len;
+        }
         return STATUS_SUCCESS;
     }
 
@@ -561,34 +595,22 @@ int32_t NtQueryInformationToken(const ACCESS_TOKEN *token,
         return STATUS_SUCCESS;
     }
 
-    case TokenOwner: {
-        needed = sizeof(SID *);
-        if (ret_len) *ret_len = needed;
-        if (buf_len < needed) return STATUS_BUFFER_TOO_SMALL;
-        *(SID **)buf = token->UserSid;
-        return STATUS_SUCCESS;
-    }
-
-    case TokenPrimaryGroup: {
-        needed = sizeof(SID *);
-        if (ret_len) *ret_len = needed;
-        if (buf_len < needed) return STATUS_BUFFER_TOO_SMALL;
-        *(SID **)buf = token->PrimaryGroup;
-        return STATUS_SUCCESS;
-    }
-
     case TokenDefaultDacl: {
-        needed = sizeof(ACL *);
+        uint32_t len = token->DefaultDacl ? token->DefaultDacl->AclSize : 0;
+
+        needed = (uint32_t)sizeof(ACL *) + len;
         if (ret_len) *ret_len = needed;
-        if (buf_len < needed) return STATUS_BUFFER_TOO_SMALL;
-        *(ACL **)buf = token->DefaultDacl;
+        if (!buf || buf_len < needed) return STATUS_BUFFER_TOO_SMALL;
+        *(uint64_t *)buf = len ? base + sizeof(ACL *) : 0;
+        if (len)
+            memcpy((uint8_t *)buf + sizeof(ACL *), token->DefaultDacl, len);
         return STATUS_SUCCESS;
     }
 
     case TokenTypeInfo: {
         needed = sizeof(TOKEN_TYPE);
         if (ret_len) *ret_len = needed;
-        if (buf_len < needed) return STATUS_BUFFER_TOO_SMALL;
+        if (!buf || buf_len < needed) return STATUS_BUFFER_TOO_SMALL;
         *(TOKEN_TYPE *)buf = token->TokenType;
         return STATUS_SUCCESS;
     }
@@ -596,7 +618,7 @@ int32_t NtQueryInformationToken(const ACCESS_TOKEN *token,
     case TokenImpersonationLevelInfo: {
         needed = sizeof(SECURITY_IMPERSONATION_LEVEL);
         if (ret_len) *ret_len = needed;
-        if (buf_len < needed) return STATUS_BUFFER_TOO_SMALL;
+        if (!buf || buf_len < needed) return STATUS_BUFFER_TOO_SMALL;
         *(SECURITY_IMPERSONATION_LEVEL *)buf = token->ImpersonationLevel;
         return STATUS_SUCCESS;
     }
@@ -605,7 +627,7 @@ int32_t NtQueryInformationToken(const ACCESS_TOKEN *token,
         /* Return TokenId, AuthenticationId, ModifiedId, GroupCount, PrivilegeCount */
         needed = 3 * sizeof(LUID) + 2 * sizeof(uint32_t);
         if (ret_len) *ret_len = needed;
-        if (buf_len < needed) return STATUS_BUFFER_TOO_SMALL;
+        if (!buf || buf_len < needed) return STATUS_BUFFER_TOO_SMALL;
         {
             uint8_t *p = (uint8_t *)buf;
             memcpy(p, &token->TokenId, sizeof(LUID)); p += sizeof(LUID);
@@ -617,20 +639,10 @@ int32_t NtQueryInformationToken(const ACCESS_TOKEN *token,
         return STATUS_SUCCESS;
     }
 
-    case TokenIntegrityLevel: {
-        needed = sizeof(SID_AND_ATTRIBUTES);
-        if (ret_len) *ret_len = needed;
-        if (buf_len < needed) return STATUS_BUFFER_TOO_SMALL;
-        SID_AND_ATTRIBUTES *out = (SID_AND_ATTRIBUTES *)buf;
-        out->Sid = token->IntegrityLevelSid;
-        out->Attributes = SE_GROUP_INTEGRITY | SE_GROUP_INTEGRITY_ENABLED;
-        return STATUS_SUCCESS;
-    }
-
     case TokenElevationTypeInfo: {
         needed = sizeof(TOKEN_ELEVATION_TYPE);
         if (ret_len) *ret_len = needed;
-        if (buf_len < needed) return STATUS_BUFFER_TOO_SMALL;
+        if (!buf || buf_len < needed) return STATUS_BUFFER_TOO_SMALL;
         *(TOKEN_ELEVATION_TYPE *)buf = token->ElevationType;
         return STATUS_SUCCESS;
     }
@@ -638,7 +650,7 @@ int32_t NtQueryInformationToken(const ACCESS_TOKEN *token,
     case TokenLinkedToken: {
         needed = sizeof(LUID);
         if (ret_len) *ret_len = needed;
-        if (buf_len < needed) return STATUS_BUFFER_TOO_SMALL;
+        if (!buf || buf_len < needed) return STATUS_BUFFER_TOO_SMALL;
         *(LUID *)buf = token->LinkedTokenId;
         return STATUS_SUCCESS;
     }
@@ -646,7 +658,7 @@ int32_t NtQueryInformationToken(const ACCESS_TOKEN *token,
     case TokenIsElevatedInfo: {
         needed = sizeof(uint32_t);
         if (ret_len) *ret_len = needed;
-        if (buf_len < needed) return STATUS_BUFFER_TOO_SMALL;
+        if (!buf || buf_len < needed) return STATUS_BUFFER_TOO_SMALL;
         *(uint32_t *)buf = token->IsElevated;
         return STATUS_SUCCESS;
     }

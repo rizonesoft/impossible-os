@@ -4860,7 +4860,15 @@ void tls_set_value(uint32_t pid, uint32_t index, uint64_t value)
     spin_unlock_irqrestore(&tls_lock, flags);
 }
 
-int kthread_create(thread_entry_t entry, void *arg, uint32_t stack_size)
+/* Make a built thread schedulable, or leave it suspended: it has not run until
+ * NtResumeThread. A reused slot must not inherit a stale suspend count. */
+static void thread_publish(struct thread *thr, int suspended)
+{
+    thr->suspend_count = suspended ? 1u : 0u;
+    thr->state = suspended ? THREAD_BLOCKED : THREAD_READY;
+}
+
+static int kthread_create_state(thread_entry_t entry, void *arg, uint32_t stack_size, int suspended)
 {
     uint32_t task_idx = current_task;
     struct task *t = &tasks[task_idx];
@@ -4973,7 +4981,7 @@ int kthread_create(thread_entry_t entry, void *arg, uint32_t stack_size)
         spin_unlock_irqrestore(&t->threads[tid].apc_lock, af);
     }
     /* APC state is now valid -- make the thread schedulable + insertable. */
-    t->threads[tid].state = THREAD_READY;
+    thread_publish(&t->threads[tid], suspended);
     /* Register thread with Object Manager */
     ob_thread_create(&t->threads[tid], t->pid);
 
@@ -4982,6 +4990,11 @@ int kthread_create(thread_entry_t entry, void *arg, uint32_t stack_size)
            t->name ? t->name : "?");
 
     return (int)tid;
+}
+
+int kthread_create(thread_entry_t entry, void *arg, uint32_t stack_size)
+{
+    return kthread_create_state(entry, arg, stack_size, 0);
 }
 
 /* ============================================================================
@@ -5011,7 +5024,7 @@ static void uthread_free_kernel_stack(uintptr_t kstack_lo, uint32_t kstack_pages
     (void)kstack_free(kstack_lo, kstack_pages);
 }
 
-int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
+static int uthread_create_state(thread_entry_t entry, void *arg, uint32_t user_stack_size, int suspended)
 {
     uint32_t task_idx = current_task;
     struct task *t = &tasks[task_idx];
@@ -5196,7 +5209,7 @@ int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
         spin_unlock_irqrestore(&t->threads[tid].apc_lock, af);
     }
     /* APC state valid -- make schedulable + insertable. */
-    t->threads[tid].state = THREAD_READY;
+    thread_publish(&t->threads[tid], suspended);
 
     t->num_threads++;
 
@@ -5214,13 +5227,22 @@ int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
     return (int)tid;
 }
 
+int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
+{
+    return uthread_create_state(entry, arg, user_stack_size, 0);
+}
+
+int thread_create_state(thread_entry_t entry, void *arg, uint32_t stack_size, int suspended)
+{
+    if (tasks[current_task].peb)
+        return uthread_create_state(entry, arg, stack_size ? stack_size : USER_STACK_SIZE, suspended);
+    return kthread_create_state(entry, arg, stack_size, suspended);
+}
+
 /* Legacy wrapper -- dispatches to uthread_create if task has PEB, else kthread_create */
 int thread_create(thread_entry_t entry, void *arg, uint32_t stack_size)
 {
-    struct task *t = &tasks[current_task];
-    if (t->peb)
-        return uthread_create(entry, arg, stack_size ? stack_size : USER_STACK_SIZE);
-    return kthread_create(entry, arg, stack_size);
+    return thread_create_state(entry, arg, stack_size, 0);
 }
 
 void thread_exit(int32_t status)

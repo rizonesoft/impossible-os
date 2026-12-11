@@ -65,7 +65,8 @@ static uint64_t prng_next(void)
 static void test_stack_arguments(void)
 {
     unsigned long long timer = 0, base = 0, size = 2 * TEST_PAGE, start;
-    unsigned long long set[4], rsp;
+    unsigned long long set[4], info[2] = {0, 0}, rsp;
+    long until;
     long long due = -100000000LL;              /* ten seconds from now */
     unsigned int old = 0;
     unsigned char was = 0xAA;
@@ -113,16 +114,47 @@ static void test_stack_arguments(void)
                      "a five-argument call answers through its fifth");
         rsp = base + TEST_PAGE - 0x38;         /* only the seventh is past the page */
         st = nt_call_syscall_rsp(SSDT_NtSetTimer, set, rsp);
-        UTEST_ASSERT(st == STATUS_ACCESS_VIOLATION, "a stack that ends at the sixth argument is refused");
+        UTEST_ASSERT(st == STATUS_ACCESS_VIOLATION, "SYSCALL: a stack that ends at the sixth argument");
+        st = nt_call_int2e_rsp(SSDT_NtSetTimer, set, rsp);
+        UTEST_ASSERT(st == STATUS_ACCESS_VIOLATION, "INT 0x2E: a stack that ends at the sixth argument");
+
+        /* The whole page again, and seven arguments that end where it does. */
+        start = base;
+        size = TEST_PAGE;
+        st = nt_syscall(SSDT_NtProtectVirtualMemory, TEST_CURRENT_PROCESS, NT_ARG(&start),
+                        NT_ARG(&size), TEST_PAGE_READWRITE, NT_ARG(&old));
+        UTEST_ASSERT(st == STATUS_SUCCESS && old == TEST_PAGE_READONLY, "the page is writable again");
+        rsp = base + TEST_PAGE - 0x40;
+        ((unsigned long long *)(base + TEST_PAGE))[-3] = 0;
+        ((unsigned long long *)(base + TEST_PAGE))[-2] = 0;
+        ((unsigned long long *)(base + TEST_PAGE))[-1] = NT_ARG(&was);
+        st = nt_call_syscall_rsp(SSDT_NtSetTimer, set, rsp);
+        UTEST_ASSERT(st == STATUS_SUCCESS && was == 0, "SYSCALL: a stack that ends at the seventh argument");
+        was = 0xAA;
+        st = nt_call_int2e_rsp(SSDT_NtSetTimer, set, rsp);
+        UTEST_ASSERT(st == STATUS_SUCCESS && was == 0, "INT 0x2E: a stack that ends at the seventh argument");
+        was = 0xAA;
     }
 
     st = nt_syscall(SSDT_NtSetTimer, timer, NT_ARG(&due), 0, 0, 0, 0, NT_ARG(&was));
     UTEST_ASSERT(st == STATUS_SUCCESS, "SYSCALL: a seven-argument call succeeds");
-    UTEST_ASSERT(was == 0, "its seventh argument is written, and no refused call set the timer");
+    UTEST_ASSERT(was == 0, "its seventh argument is written, and the timer had not expired");
+    due = -1;
     was = 0xAA;
     st = nt_int2e(SSDT_NtSetTimer, timer, NT_ARG(&due), 0, 0, 0, 0, NT_ARG(&was));
-    UTEST_ASSERT(st == STATUS_SUCCESS && was == 1,
-                 "INT 0x2E: a seven-argument call sees the timer already set");
+    UTEST_ASSERT(st == STATUS_SUCCESS && was == 0,
+                 "INT 0x2E: a seven-argument call succeeds");
+    until = sys_uptime() + 5;
+    do {
+        sys_yield();
+        (void)nt_syscall(SSDT_NtQueryTimer, timer, 0, NT_ARG(info), sizeof(info), 0);
+    } while (!(info[1] & 0xFF) && sys_uptime() < until);
+    due = -100000000LL;
+    st = nt_int2e(SSDT_NtSetTimer, timer, NT_ARG(&due), 0, 0, 0, 0, NT_ARG(&was));
+    UTEST_ASSERT(st == STATUS_SUCCESS && was == 1, "an expired timer was signalled");
+    was = 0xAA;
+    st = nt_syscall(SSDT_NtSetTimer, timer, NT_ARG(&due), 0, 0, 0, 0xFFFFFFFFu, NT_ARG(&was));
+    UTEST_ASSERT(st == STATUS_INVALID_PARAMETER && was == 0xAA, "a negative period is refused");
 
     UTEST_ASSERT(nt_syscall(SSDT_NtRemoveIoCompletion, INVALID_HANDLE_U, 0, 0, 0, 0)
                      == STATUS_INVALID_HANDLE,
