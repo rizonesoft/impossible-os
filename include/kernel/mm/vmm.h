@@ -97,8 +97,9 @@ void vmm_register_page_fault_handler(void);
 void     vmm_map_fail_countdown_set(uint32_t n);
 void     vmm_map_fail_countdown_clear(void);
 void     vmm_map_fail_next(void);
-/* The next failed-round rollback of vmm_install_stack_guard() fails its leaf
- * rewrite (that rollback holds a spinlock, so vmm_map_fail_next() is inert). */
+/* The next restore of a guard's leaf fails: vmm_uninstall_stack_guard(), or the
+ * failed-round rollback of vmm_install_stack_guard(). Both hold a spinlock, so
+ * vmm_map_fail_next() is inert there. */
 void     vmm_test_stack_guard_restore_fail_next(void);
 uint64_t vmm_map_fail_injections_triggered(void);
 void     vmm_map_fail_task_filter_set(uint32_t task_pid);
@@ -288,6 +289,7 @@ void vmm_fw_root_destroy(uintptr_t root);
 #define VMM_GUARD_OK           0    /* guarded */
 #define VMM_GUARD_UNAVAILABLE (-1)  /* table full or split failed; frame is fine */
 #define VMM_GUARD_VA_UNSAFE   (-2)  /* frame is NOT PMM-safe -- see below */
+#define VMM_GUARD_KEPT        (-3)  /* guard stays registered, frame NOT PMM-safe until released */
 
 /* Install a guard page: reserve a table slot, split the huge page holding `va`
  * and clear that one leaf, so the page fault handler can name the region on a
@@ -300,14 +302,17 @@ void vmm_fw_root_destroy(uintptr_t root);
  * An acknowledged TLB shootdown makes the clear coherent on every online CPU
  * before this returns; VMM_GUARD_UNAVAILABLE covers a full table, a failed
  * split and a shootdown that timed out, each leaving the mapping as it was.
+ * VMM_GUARD_KEPT: the shootdown failed and so did putting the leaf back, so
+ * the guard stands; vmm_uninstall_stack_guard() releases it later.
  * The cleared leaf is recorded so vmm_uninstall_stack_guard() can rewrite it
  * exactly. */
 int vmm_install_stack_guard(uintptr_t va, uintptr_t frame, const char *label);
 
 /* Reverse of vmm_install_stack_guard(): rewrite the recorded leaf mapping `va`
  * to `frame` and retire the registration. 0 only when the leaf reads back
- * present and writable at `frame`; on -1 the registration stays and the frame
- * must not go back to the PMM. */
+ * present and writable at `frame`. VMM_GUARD_KEPT: the guard is still registered
+ * and a later call may release it. -1: no such guard. On either the frame must
+ * not go back to the PMM. */
 int vmm_uninstall_stack_guard(uintptr_t va, uintptr_t frame);
 
 /* Name the registered guard page containing `fault_addr`, or NULL if that

@@ -2547,9 +2547,9 @@ int vmm_split_huge_page(uintptr_t virt)
 }
 
 #ifdef KERNEL_TESTS
-/* One-shot: the next failed-round rollback in vmm_install_stack_guard() acts
- * as if rewriting the leaf failed. That rollback runs under guard_page_lock,
- * above PASSIVE_LEVEL, where the vmm_map_page() injector never fires. */
+/* One-shot: the next restore of a guard's leaf acts as if rewriting it failed.
+ * It runs under guard_page_lock, above PASSIVE_LEVEL, where the vmm_map_page()
+ * injector never fires. */
 static uint32_t s_stack_guard_restore_fail_next;
 
 void vmm_test_stack_guard_restore_fail_next(void)
@@ -2614,10 +2614,10 @@ int vmm_install_stack_guard(uintptr_t va, uintptr_t frame, const char *label)
         if (!restored) {
             /* The leaf is still absent and the guard stays registered: the
              * frame is not usable through the direct map, so the caller must
-             * keep the run out of the PMM (VA_UNSAFE), never free it. */
+             * keep the run out of the PMM, never free it. */
             klog(LOG_ERROR, "mm", "stack guard: shootdown failed and %p could not be restored -- keeping frame %p (%s)",
                  (void *)page, (void *)fpage, label);
-            return VMM_GUARD_VA_UNSAFE;
+            return VMM_GUARD_KEPT;
         }
         rc = VMM_GUARD_UNAVAILABLE;
     }
@@ -2639,6 +2639,7 @@ int vmm_uninstall_stack_guard(uintptr_t va, uintptr_t frame)
     uint64_t flags = 0;
     uint64_t irq_flags;
     struct guard_page_entry *e;
+    int forced_fail = 0;
     int rc = -1;
 
     /* Rewrite exactly the leaf install cleared, from the record install kept,
@@ -2648,8 +2649,13 @@ int vmm_uninstall_stack_guard(uintptr_t va, uintptr_t frame)
      * needs no shootdown (tlb.h). */
     spin_lock_irqsave(&guard_page_lock, &irq_flags);
     e = page ? guard_page_find_locked(page) : (struct guard_page_entry *)0;
-    if (e && e->leaf && (e->leaf & PTE_ADDR_MASK) == (uint64_t)fpage &&
-        !vmm_translate(page, &phys, &flags) &&
+    if (e && e->leaf && (e->leaf & PTE_ADDR_MASK) == (uint64_t)fpage) {
+        rc = VMM_GUARD_KEPT;
+#ifdef KERNEL_TESTS
+        forced_fail = (int)__atomic_exchange_n(&s_stack_guard_restore_fail_next, 0u, __ATOMIC_ACQ_REL);
+#endif
+    }
+    if (rc == VMM_GUARD_KEPT && !forced_fail && !vmm_translate(page, &phys, &flags) &&
         vmm_map_page(page, fpage, e->leaf & ~PTE_ADDR_MASK) == 0 &&
         vmm_translate(page, &phys, &flags) && phys == fpage &&
         (flags & VMM_FLAG_PRESENT) && (flags & VMM_FLAG_WRITABLE)) {

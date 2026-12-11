@@ -408,7 +408,7 @@ int boot_stack_install_guard(void)
 
     rc = vmm_install_stack_guard((uintptr_t)s_stack.va, (uintptr_t)s_stack.base,
                                  "GUARD: kernel boot stack overflow");
-    if (rc == VMM_GUARD_VA_UNSAFE) {
+    if (rc == VMM_GUARD_VA_UNSAFE || rc == VMM_GUARD_KEPT) {
         /* FATAL, matching the BSP entry stack (src/kernel/gdt.c:173).
          * VA_UNSAFE means the running address is absent, read-only, or
          * ALIASED TO A DIFFERENT FRAME. The last case is not a missing

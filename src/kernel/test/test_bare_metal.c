@@ -698,9 +698,9 @@ static void test_bm_df_classifier_uses_the_guard_registry(void)
     frame = (uintptr_t)mm_phys_to_hhdm(phys);
     rc = vmm_install_stack_guard(frame, phys, "GUARD: classifier scratch");
     if (rc != VMM_GUARD_OK) {
-        /* VMM_GUARD_VA_UNSAFE means the frame is not PMM-safe: quarantine it
+        /* Only UNAVAILABLE leaves the frame PMM-safe: quarantine it otherwise
          * rather than freeing it, exactly as the production callers do. */
-        if (rc != VMM_GUARD_VA_UNSAFE)
+        if (rc == VMM_GUARD_UNAVAILABLE)
             pmm_free_frame(phys);
         TEST_SKIP("scratch guard could not be installed");
         return;

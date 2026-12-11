@@ -4,7 +4,100 @@
 #include "kernel/mm/memmap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/sched/spinlock.h"
 #include "kernel/klog.h"
+
+/* Stacks whose guard could not be restored, oldest first. The node is in the
+ * stack's lowest usable page, which nothing runs on any more, so the list needs
+ * no storage of its own and cannot fill. */
+struct kstack_deferred {
+    struct kstack_deferred *next;
+    uint64_t pages;
+};
+
+static struct kstack_deferred *s_deferred_head, *s_deferred_tail;
+static spinlock_t s_deferred_lock = SPINLOCK_INIT;
+
+static void deferred_push(uintptr_t base, uint32_t pages)
+{
+    struct kstack_deferred *n = (struct kstack_deferred *)base;
+    uint64_t flags;
+
+    n->next = (struct kstack_deferred *)0;
+    n->pages = pages;
+    spin_lock_irqsave(&s_deferred_lock, &flags);
+    if (s_deferred_tail)
+        s_deferred_tail->next = n;
+    else
+        __atomic_store_n(&s_deferred_head, n, __ATOMIC_RELAXED);
+    s_deferred_tail = n;
+    spin_unlock_irqrestore(&s_deferred_lock, flags);
+}
+
+static int deferred_holds(uintptr_t base)
+{
+    struct kstack_deferred *n;
+    uint64_t flags;
+
+    if (!__atomic_load_n(&s_deferred_head, __ATOMIC_RELAXED))
+        return 0;
+    spin_lock_irqsave(&s_deferred_lock, &flags);
+    for (n = s_deferred_head; n && (uintptr_t)n != base; n = n->next)
+        ;
+    spin_unlock_irqrestore(&s_deferred_lock, flags);
+    return n != (struct kstack_deferred *)0;
+}
+
+#ifdef KERNEL_TESTS
+int kstack_test_deferred(uintptr_t base)
+{
+    return deferred_holds(base);
+}
+
+uintptr_t kstack_test_first_deferred(void)
+{
+    return (uintptr_t)__atomic_load_n(&s_deferred_head, __ATOMIC_RELAXED);
+}
+#endif
+
+/* Restore the guard's leaf, then return the frames: nothing reaches the PMM
+ * while its direct-map address maps nothing. */
+static int kstack_release(uintptr_t base, uint32_t pages)
+{
+    uintptr_t guard_va = base - KSTACK_PAGE_SIZE;
+    uintptr_t phys = (uintptr_t)mm_hhdm_to_phys((const void *)guard_va);
+    int rc = vmm_uninstall_stack_guard(guard_va, phys);
+
+    if (rc == VMM_GUARD_KEPT) {
+        deferred_push(base, pages);
+        return KSTACK_DEFERRED;
+    }
+    if (rc != 0)
+        return -1;
+    pmm_free_contiguous(phys, pages + 1u);
+    return KSTACK_FREED;
+}
+
+void kstack_retry_deferred(void)
+{
+    struct kstack_deferred *n;
+    uint32_t pages = 0;
+    uint64_t flags;
+
+    if (!__atomic_load_n(&s_deferred_head, __ATOMIC_RELAXED))
+        return;
+    spin_lock_irqsave(&s_deferred_lock, &flags);
+    n = s_deferred_head;
+    if (n) {
+        pages = (uint32_t)n->pages;
+        __atomic_store_n(&s_deferred_head, n->next, __ATOMIC_RELAXED);
+        if (!n->next)
+            s_deferred_tail = (struct kstack_deferred *)0;
+    }
+    spin_unlock_irqrestore(&s_deferred_lock, flags);
+    if (n)
+        (void)kstack_release((uintptr_t)n, pages);
+}
 
 uintptr_t kstack_alloc(uint32_t pages, const char *label)
 {
@@ -14,6 +107,7 @@ uintptr_t kstack_alloc(uint32_t pages, const char *label)
 
     if (pages == 0u || total < pages)
         return 0;
+    kstack_retry_deferred();
     phys = pmm_alloc_contiguous(total);
     if (!phys) {
         /* Out of memory is a refusal the caller handles and reports; the
@@ -34,6 +128,10 @@ uintptr_t kstack_alloc(uint32_t pages, const char *label)
 
     rc = vmm_install_stack_guard(va, phys, label);
     if (rc != VMM_GUARD_OK) {
+        if (rc == VMM_GUARD_KEPT) {
+            deferred_push(va + KSTACK_PAGE_SIZE, pages);
+            return 0;
+        }
         if (rc == VMM_GUARD_VA_UNSAFE) {
             /* The direct map does not map this run writable: nothing about the
              * frames can be trusted, so they stay out of the PMM (logged by
@@ -60,10 +158,11 @@ int kstack_free(uintptr_t base, uint32_t pages)
              (void *)base);
         return -1;
     }
-    if (vmm_uninstall_stack_guard(guard_va, phys) != 0)
+    if (deferred_holds(base)) {
+        klog(LOG_ERROR, "mm", "kstack: %p is already released -- not freed again", (void *)base);
         return -1;
-    pmm_free_contiguous(phys, pages + 1u);
-    return 0;
+    }
+    return kstack_release(base, pages);
 }
 
 int kstack_is_direct_map(uintptr_t addr)

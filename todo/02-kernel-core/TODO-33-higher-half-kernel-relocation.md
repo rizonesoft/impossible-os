@@ -2285,7 +2285,8 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
   - Fixed in `4b23a0398`: `NtCreateSection` refuses both modes, and a test asks for each.
   - P1, round pass at `118e78461`, `src/kernel/ob/ob_section.c:353-361`
   - Recommendation: Reject both write-copy modes with a protection-specific error until section write faults support private copies. Add a regression through the native section API for both modes.
-- [ ] Failed fork rollback can lose the only pointer to a guarded stack
+- [x] Failed fork rollback can lose the only pointer to a guarded stack
+  - Fixed: `kstack_free` keeps a stack it cannot release and `kstack_alloc` retries one per call, so no caller can lose one; `test_vmm.c` fails a real fork and refuses its guard restore.
   - P2, round pass at `118e78461`, `src/kernel/sched/task.c:2548-2553`
   - Recommendation: Transfer a refused stack release to a durable retry owner before returning. Exercise a failed address-space allocation followed by a refused guard restore and verify that a later retry returns the run exactly once.
 
@@ -2313,8 +2314,34 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
   - Only a PE is checked before `exec` commits (`src/kernel/exec.c`, the two formats with no `admit`); the same refusal of an ELF or EIF comes after the caller's image is gone.
   - Done when: both formats have an `admit` that runs the loader's own checks, and a test execs a truncated file of each and goes on running.
 
-- [ ] The reduced-grant section test says so when it could not open the file to read and write
+- [x] The reduced-grant section test says so when it could not open the file to read and write
+  - Fixed: the open is asserted.
   - P3, reconciliation pass at `dbd017820`, `src/kernel/test/test_ob.c:1949-1950`
+
+- [x] A stale release can free the replacement stack
+  - Fixed: a second release is refused only while the stack waits, and the test releases a replacement only through its new owner.
+  - P1, plan pass at `0cf007efc`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2288-2290`
+  - Recommendation: Limit duplicate-release rejection to the period when the queue owns the run. Test retry and automatic allocation separately. For the automatic path, force address reuse, verify the old run was returned exactly once at the PMM boundary, and release the replacement only through its new owner. If rejection after reuse is a required API guarantee, carry a generation in the release handle.
+- [x] AP rollback would report queued stacks as reclaimed
+  - Fixed: `KSTACK_DEFERRED` reaches the AP report, which says the stack is not released yet.
+  - P2, plan pass at `0cf007efc`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2288-2290`
+  - Recommendation: Distinguish immediate reclamation from transfer to the retry queue in the release result. Both outcomes consume the caller's pointer. Propagate the deferred outcome through IST and AP teardown so the boot report describes the actual disposition.
+- [x] Allocation failure does not identify which run the queue owns
+  - Fixed: a failed install answers `VMM_GUARD_KEPT` for the guard it kept, and only that run waits.
+  - P2, plan pass at `0cf007efc`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2288-2290`
+  - Recommendation: Return a distinct retained-registration result directly from the failed install rollback. Enqueue on that result. Test both unsafe-install outcomes through kstack_alloc() and verify that only the run whose registration this install retained enters the queue.
+- [x] The proposed injector cannot exercise the fork rollback obligation
+  - Fixed: the one-shot now fires inside the guard restore, and the test calls `task_fork` itself.
+  - P3, plan pass at `0cf007efc`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2289-2290`
+  - Recommendation: Use a guard-restore-specific one-shot at the locked operation, following the existing failed-install rollback seam. Update the alias test for VMM_GUARD_KEPT. Drive one address-space allocation failure through task_fork(), verify that its stack reaches the queue, then observe exactly one PMM return on retry.
+
+> **Test runner:** `scripts/debug/kernel/run-mm-tests.bat`, suite "kstack: a stack that cannot be released yet": all pass.
+
+> **Notes:**
+> - Shipped: `kstack.c` owns a stack whose guard cannot be restored, in a list kept in the stacks themselves; the next `kstack_alloc` tries the oldest.
+> - Integrates with every stack user (task, thread, AP, IST): a pointer handed to `kstack_free` is always done with.
+> - Closes the retry owner asked for by `03-memory-concurrency/TODO-01-vmm-memory-protection.md` section 1 and `02-kernel-core/TODO-21-process-model-extensions.md` section 19.
+> - Scope boundary: a stack the direct map never mapped writable stays out of the allocator for good.
 
 ---
 

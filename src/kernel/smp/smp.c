@@ -522,8 +522,8 @@ int ap_rec_apic_in_use(const struct ap_rec *table, uint32_t n, uint32_t apic_id)
 
 #define AP_STACK_PAGES (AP_STACK_SIZE / 4096u)
 
-/* Return a guarded AP stack (its lowest usable byte); kstack_free keeps a run
- * whose guard cannot be restored. */
+/* Return a guarded AP stack (its lowest usable byte). Non-zero when it is not
+ * back in the PMM yet (kstack_free retries it). */
 static int ap_stack_release(uintptr_t stack_lo)
 {
     return kstack_free(stack_lo, AP_STACK_PAGES);
@@ -1372,7 +1372,7 @@ void smp_init(void)
                           vmm_guard_installed((uintptr_t)cpu_data[i].rsp0 - AP_STACK_SIZE - 1u);
             const char *own = has_stack && has_tss && !guarded ? "its stack and TSS stay reserved UNGUARDED"
                             : has_stack && has_tss ? "its stack and TSS stay reserved, guarded"
-                            : (release_failed >> i) & 1u ? "its stack or TSS could not be released"
+                            : (release_failed >> i) & 1u ? "its stack or TSS is not released yet"
                             : !has_stack && !has_tss ? "its stack and TSS were released"
                             : "its stack and TSS disagree";
 

@@ -130,8 +130,8 @@ static uint64_t ist_try_alloc(const char *guard_label)
     return base ? (uint64_t)kstack_top(base, IST_STACK_PAGES) : 0;
 }
 
-/* Undo ist_try_alloc for a stack that will never be used. A stack whose guard
- * cannot be restored stays allocated (kstack_free keeps it). */
+/* Undo ist_try_alloc for a stack that will never be used. Non-zero when
+ * it is not back in the PMM yet (kstack_free retries it). */
 static int ist_release(uint64_t top)
 {
     if (!top)

@@ -27,11 +27,23 @@
  * and must outlive the stack (a string literal). */
 uintptr_t kstack_alloc(uint32_t pages, const char *label);
 
-/* Return a stack kstack_alloc() produced, with the same `pages`. 0 when the
- * guard leaf was restored and every frame went back to the PMM; -1 when the
- * guard could not be restored, in which case nothing was freed and the caller
- * keeps the stack so a later call can retry. 0 for base == 0. */
+/* Return a stack kstack_alloc() produced, with the same `pages`. Either way the
+ * stack is no longer the caller's:
+ *   KSTACK_FREED     every frame went back to the PMM (also for base == 0);
+ *   KSTACK_DEFERRED  the guard's leaf could not be restored. The stack is kept
+ *                    here, and each later kstack_alloc() tries one such stack.
+ * -1: `base` is no stack to release (no guard, or already deferred). */
+#define KSTACK_FREED    0
+#define KSTACK_DEFERRED 1
 int kstack_free(uintptr_t base, uint32_t pages);
+
+/* Try the longest-waiting deferred stack again, if there is one. */
+void kstack_retry_deferred(void);
+
+#ifdef KERNEL_TESTS
+int kstack_test_deferred(uintptr_t base);      /* 1 while `base` waits for a retry */
+uintptr_t kstack_test_first_deferred(void);    /* the next to be tried, or 0 */
+#endif
 
 /* One past the highest usable byte: the initial RSP. */
 static inline uintptr_t kstack_top(uintptr_t base, uint32_t pages)

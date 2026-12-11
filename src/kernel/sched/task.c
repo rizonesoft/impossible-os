@@ -807,7 +807,7 @@ static uint8_t *task_kstack_alloc(void)
     return (uint8_t *)kstack_alloc(TASK_KSTACK_PAGES, "GUARD: kernel task stack overflow");
 }
 
-static int task_free_kernel_stack(uint8_t *stack_base);
+static void task_free_kernel_stack(uint8_t *stack_base);
 
 /* arm_capture: when non-zero (KERNEL_TESTS builds only -- release callers
  * always pass 0 via task_create()), the new task's source-level output
@@ -2551,7 +2551,7 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
     if (!root) {
         klog(LOG_ERROR, "sched", "task_fork: cannot copy PID %u's address space",
              (uint64_t)parent_pid_val);
-        (void)task_free_kernel_stack(kstack);
+        task_free_kernel_stack(kstack);
         quota_task_teardown(&tasks[child_pid]);
         if (inherited_token)
             PsDereferencePrimaryToken(inherited_token);
@@ -3156,18 +3156,16 @@ _Static_assert(VMM_MAX_GUARD_PAGES >=
 void task_test_free_kernel_stack(uint8_t *stack_base);
 #endif
 
-static int task_free_kernel_stack(uint8_t *stack_base)
+static void task_free_kernel_stack(uint8_t *stack_base)
 {
-    /* kstack_free keeps a stack whose guard cannot be restored (and logs it),
-     * so -1 tells the CALLER to keep its pointer: a later drain retries, while
-     * a cleared pointer would strand the run and its guard slot for the boot. */
-    return kstack_free((uintptr_t)stack_base, TASK_KSTACK_PAGES);
+    /* kstack_free owns the stack from here, one it cannot free yet included. */
+    (void)kstack_free((uintptr_t)stack_base, TASK_KSTACK_PAGES);
 }
 
 #ifdef KERNEL_TESTS
 void task_test_free_kernel_stack(uint8_t *stack_base)
 {
-    (void)task_free_kernel_stack(stack_base);
+    task_free_kernel_stack(stack_base);
 }
 #endif
 
@@ -3399,14 +3397,8 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
      * than at publication) is what bounds the outstanding stale stacks at one
      * per task instead of one per exec. */
     if (tasks[pid].stack_pending_free) {
-        /* Hold the pointer when the release is REFUSED, so a later drain of
-         * this same slot can retry (uninstall keeps the guard registration on
-         * failure for exactly that). This is a best effort, not a guarantee:
-         * a successful exec republishes the slot below and the retained run is
-         * then lost. A durable owner across re-exec, rollback and reap is the
-         * filed section-19 follow-up. */
-        if (task_free_kernel_stack(tasks[pid].stack_pending_free) == 0)
-            tasks[pid].stack_pending_free = (uint8_t *)0;
+        task_free_kernel_stack(tasks[pid].stack_pending_free);
+        tasks[pid].stack_pending_free = (uint8_t *)0;
     }
 
     /* The program's other threads run in the address space exec replaces.
@@ -3485,7 +3477,7 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
     new_root = exec_address_space();
     if (!new_root) {
         klog(LOG_ERROR, "sched", "task_exec: no memory for the new address space -- exec refused");
-        (void)task_free_kernel_stack(new_kstack);
+        task_free_kernel_stack(new_kstack);
         exec_release(&ticket);
         if (argv_addrs) kfree(argv_addrs);
         return -1;
@@ -3507,7 +3499,7 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
         klog(LOG_DEBUG, "sched", "exec_load failed (err=%u) -- exec refused", (uint64_t)exec_err);
         exec_enter_root(pid, old_root);
         vmm_destroy_user_pml4(new_root);
-        (void)task_free_kernel_stack(new_kstack);
+        task_free_kernel_stack(new_kstack);
         if (argv_addrs) kfree(argv_addrs);
         return -1;
     }
@@ -4421,14 +4413,8 @@ void task_cleanup(uint32_t pid)
         tasks[pid].stack_base = (uint8_t *)0;
     }
     if (tasks[pid].stack_pending_free) {
-        /* Hold the pointer when the release is REFUSED, so a later drain of
-         * this same slot can retry (uninstall keeps the guard registration on
-         * failure for exactly that). This is a best effort, not a guarantee:
-         * a successful exec republishes the slot below and the retained run is
-         * then lost. A durable owner across re-exec, rollback and reap is the
-         * filed section-19 follow-up. */
-        if (task_free_kernel_stack(tasks[pid].stack_pending_free) == 0)
-            tasks[pid].stack_pending_free = (uint8_t *)0;
+        task_free_kernel_stack(tasks[pid].stack_pending_free);
+        tasks[pid].stack_pending_free = (uint8_t *)0;
     }
     tasks[pid].threads[0].kernel_rsp = 0;
     /* Thread 0's task-owned stack is freed here (NOT via thread_free_stacks,
@@ -5009,8 +4995,8 @@ static void uthread_free_kernel_stack(uintptr_t kstack_lo, uint32_t kstack_pages
 {
     if (!kstack_lo || !kstack_pages)
         return;
-    /* kstack_free restores the guard before any frame goes back, and keeps the
-     * run (logged) when it cannot. */
+    /* kstack_free restores the guard before any frame goes back, and retries a
+     * run whose guard it cannot restore yet. */
     (void)kstack_free(kstack_lo, kstack_pages);
 }
 

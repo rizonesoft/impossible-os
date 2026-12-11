@@ -1947,6 +1947,7 @@ static void test_nt_section_file_backed(void)
     /* A file open to write, and a handle to write to one that is open for both. */
     fh = ob_create_file_handle(path, VFS_O_WRITE);
     rw = ob_create_file_handle(path, VFS_O_READ | VFS_O_WRITE);
+    TEST_ASSERT(rw != INVALID_HANDLE_VALUE, "the file opens to read and write");
     if (rw != INVALID_HANDLE_VALUE) {
         HANDLE_TABLE *ht = &task_current()->handle_table;
         HANDLE dup = INVALID_HANDLE_VALUE;
