@@ -178,7 +178,6 @@ struct elf_load_result elf_accept(const uint8_t *data, uint64_t size)
     struct elf64_phdr ph_buf;
     const struct elf64_phdr *phdr;
     uint16_t i;
-    uint32_t seg_count = 0;
     uint64_t load_base = (uint64_t)-1;
     uint64_t load_end = 0;
     int entry_ok = 0;
@@ -272,7 +271,6 @@ struct elf_load_result elf_accept(const uint8_t *data, uint64_t size)
             load_base = phdr->p_vaddr;
         if (phdr->p_vaddr + phdr->p_memsz > load_end)
             load_end = phdr->p_vaddr + phdr->p_memsz;
-        seg_count++;
     }
 
     if (load_end == 0) {
@@ -296,9 +294,6 @@ struct elf_load_result elf_accept(const uint8_t *data, uint64_t size)
     result.load_end = load_end;
     result.success = 1;
 
-    klog(LOG_DEBUG, "elf", "Validated %u PT_LOAD segments at 0x%x-0x%x, entry=0x%x%s",
-         (uint64_t)seg_count, result.load_base, result.load_end, result.entry,
-         (hdr->e_type == ET_DYN) ? " (PIE)" : "");
     return result;
 }
 
@@ -452,6 +447,10 @@ struct elf_load_result elf_parse(const uint8_t *data, uint64_t size)
         if (!found_gnu_stack)
             klog(LOG_DEBUG, "elf", "No PT_GNU_STACK -- defaulting to NX stack");
     }
+
+    klog(LOG_DEBUG, "elf", "Validated at 0x%x-0x%x, entry=0x%x%s",
+         result.load_base, result.load_end, result.entry,
+         (hdr->e_type == ET_DYN) ? " (PIE)" : "");
 
     return result;
 }

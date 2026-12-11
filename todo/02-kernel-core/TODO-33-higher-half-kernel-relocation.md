@@ -865,7 +865,7 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - P2, performance pass at `b1087849c`, `src/kernel/eif.c:81-112`
 
 - [x] ELF admission repeats the loader's warnings
-  - Fixed: admission runs only the checks that accept a file, and the load warns of an executable stack once.
+  - Fixed: admission runs only the checks that accept a file and says nothing of one it accepts; the load warns of an executable stack once.
   - P2, performance pass at `87c80409a`, `src/kernel/exec.c:58-60`
 
 - [x] The security ownership cross-reference contradicts both owner records
