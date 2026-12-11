@@ -92,7 +92,6 @@ static void pe_wide(pe_ustr *u, unsigned short *w, unsigned int cap, const char 
     u->Buffer = w;
 }
 
-/* Copy `s` to the stack buffer `d` (NUL-terminated, at most cap bytes). */
 static volatile unsigned int s_ran = 0x5EEDu;
 
 /* 0 in the program the exec started; the first does not return unless a step
@@ -101,7 +100,7 @@ static volatile unsigned int s_ran = 0x5EEDu;
  * 0x7FFF0000 user ceiling. */
 static long pe_self_exec(void)
 {
-    char *argv[2], *envp[2];
+    static char *argv[2], *envp[2];     /* in the image, like the strings */
     unsigned short nw[16], got[4];
     pe_ustr name, out;
     unsigned int len = 0;

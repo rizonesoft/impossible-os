@@ -1569,6 +1569,7 @@ static void test_nt_section_anon_roundtrip(void)
     void *base = (void *)0;
     NTSTATUS st;
     volatile uint8_t *mp;
+    uint32_t w;
 
     st = ssdt_dispatch(SSDT_NtCreateSection,
                        (uint64_t)(uintptr_t)&sh,
@@ -1578,6 +1579,15 @@ static void test_nt_section_anon_roundtrip(void)
                        (uint64_t)PAGE_READWRITE | ((uint64_t)SEC_COMMIT << 32),
                        0);
     TEST_ASSERT(NT_SUCCESS(st), "NtCreateSection SEC_COMMIT anon");
+    for (w = 0; w < 4; w++) {
+        static const uint32_t refused[] = { PAGE_NOACCESS, PAGE_EXECUTE, PAGE_WRITECOPY, PAGE_EXECUTE_WRITECOPY };
+        HANDLE none = INVALID_HANDLE_VALUE;
+
+        st = ssdt_dispatch(SSDT_NtCreateSection, (uint64_t)(uintptr_t)&none, (uint64_t)SECTION_ALL_ACCESS,
+                           0, 4096, (uint64_t)refused[w] | ((uint64_t)SEC_COMMIT << 32), 0);
+        TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_INVALID_PAGE_PROTECTION, "a protection no view can have");
+        TEST_ASSERT(none == INVALID_HANDLE_VALUE, "and no handle to it");
+    }
     TEST_ASSERT(sh != INVALID_HANDLE_VALUE, "section handle valid");
 
     st = ssdt_dispatch(SSDT_NtMapViewOfSection,

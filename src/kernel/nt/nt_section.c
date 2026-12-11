@@ -110,6 +110,8 @@ static NTSTATUS NtCreateSection_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
     if (page_prot == 0)
         page_prot = PAGE_READWRITE;
+    if (!ob_section_leaf_bits(page_prot))
+        return STATUS_INVALID_PAGE_PROTECTION;
 
     h = ObCreateSectionEx(&task_current()->handle_table, max_size, page_prot,
                           alloc_attrs, file_h, name, desired_access);

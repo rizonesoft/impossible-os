@@ -345,19 +345,14 @@ HANDLE ObOpenSection(HANDLE_TABLE *ht, uint32_t desired_access,
 
 /* --- ObMapViewOfSectionFull ---------------------------------------------- */
 
-/* What a program may do with a page of a section made `protect`, as leaf bits;
- * 0 for nothing. A copy-on-write one is read-only until it can be copied. */
-static uint64_t section_leaf_bits(uint32_t protect)
+uint64_t ob_section_leaf_bits(uint32_t protect)
 {
     switch (protect) {
     case PAGE_READONLY:
-    case PAGE_WRITECOPY:
         return VMM_USER_RO | VMM_FLAG_NX;
     case PAGE_READWRITE:
         return VMM_USER_RW | VMM_FLAG_NX;
-    case PAGE_EXECUTE:
     case PAGE_EXECUTE_READ:
-    case PAGE_EXECUTE_WRITECOPY:
         return VMM_USER_RO;
     case PAGE_EXECUTE_READWRITE:
         return VMM_USER_RW;
@@ -394,7 +389,7 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
 
     spin_lock_irqsave(&so->lk, &irqf);
 
-    bits = section_leaf_bits(so->section_page_protect);
+    bits = ob_section_leaf_bits(so->section_page_protect);
     if (!so->phys_base || !bits) {
         spin_unlock_irqrestore(&so->lk, irqf);
         return 0;

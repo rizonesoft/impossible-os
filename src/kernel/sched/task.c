@@ -3559,9 +3559,9 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
             {
                 const char *n = tasks[pid].name ? tasks[pid].name : "a.out";
                 uint32_t ni = 0;
+                eif_metadata_t emeta;
                 if (mod.format == EXEC_FMT_EIF &&
                     size >= sizeof(eif_header_t)) {
-                    eif_metadata_t emeta;
                     if (eif_parse_metadata(data, size,
                             (const eif_header_t *)data, &emeta) && emeta.name[0])
                         n = emeta.name;

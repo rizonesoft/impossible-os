@@ -789,6 +789,9 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - rejected: raw user pointers in `NtMapViewOfSection`, `SYS_PIPE` and `SYS_SHMEM_CREATE`, because the audit of every handler owns them (`03-memory-concurrency/TODO-02-memory-security.md` section 4).
   - rejected: `NtAreMappedFilesTheSame` after the handle closes, because `03-memory-concurrency/TODO-05-advanced-virtual-memory.md` section 5 owns it.
   - rejected: the wild path test proves nothing, because without the copy's check the kernel itself faults and the machine halts.
+- [x] Review round 3 at `118e78461` (2 P1, 2 P2, 1 P3)
+  - Fixed: `NtCreateSection` refuses a protection no view can have (no access, execute-only, the two copy-on-write ones); an EIF's module name is read while its storage lives; the PE test's argument tables are in its image.
+  - rejected: a failed fork or exec loses a stack whose guard cannot be put back, because that takes no memory and a processor that stops answering at once, and what it loses is one stack's frames, which nothing then reuses.
 
 ---
 

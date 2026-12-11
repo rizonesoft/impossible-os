@@ -91,6 +91,11 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
 int ObUnmapViewOfSection(HANDLE_TABLE *ht, HANDLE section_handle,
                          uintptr_t base_address);
 
+/* What a program may do with a page of a section made `protect`, as leaf bits.
+ * 0 for a protection no view can have: one the page tables cannot keep
+ * (execute-only), or one that needs a private copy at the first write. */
+uint64_t ob_section_leaf_bits(uint32_t protect);
+
 /* Unmap the view of `pid` that `base` is in, whether or not a handle to its section
  * is still open. 0, or -1 for none. */
 int ObUnmapViewOfSectionByBase(uint32_t pid, uintptr_t base);

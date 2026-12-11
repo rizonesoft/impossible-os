@@ -149,7 +149,7 @@ Allow callers to communicate access patterns and reclaim committed pages without
   - -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §6`
 - [ ] `NtAreMappedFilesTheSame` finds a view by its address, as unmapping does; today it needs a handle to the section still open
   - -> XREF: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md §6`
-- [ ] COW view: if section is opened `PAGE_WRITECOPY`, mark pages read-only; write fault → copy frame, install in faulting process, remove from shared frame list
+- [ ] COW view: `NtCreateSection` takes `PAGE_WRITECOPY` and `PAGE_EXECUTE_WRITECOPY` (refused until then); mark pages read-only; write fault → copy frame, install in faulting process, remove from shared frame list
 - [ ] Win32 wrappers: `CreateFileMapping` → `NtCreateSection`; `MapViewOfFile` → `NtMapViewOfSection`; `UnmapViewOfFile` → `NtUnmapViewOfSection`
 - [ ] **Retrofit `src/kernel/nt/nt_section.c` once per-process page tables exist**: remove the current-process guards on map and unmap
   - Today `NtMapViewOfSection_handler` returns `STATUS_ACCESS_DENIED` for a non-current `ProcessHandle` (`nt_section.c:192`) and `NtUnmapViewOfSection_handler` has a symmetric guard (`nt_section.c:255`).
