@@ -925,6 +925,10 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - fixed: each of its pages has a frame of its own.
   - P2, performance pass at `8feacb5b2`, `src/kernel/sched/task.c:3047-3052`
 
+- [x] A section cannot be mapped while memory to extend it is looked for
+  - fixed: only the copy keeps a view out.
+  - P2, performance pass at `92fef3f14`, `src/kernel/ob/ob_section.c:717-725`
+
 - [x] The security ownership cross-reference contradicts both owner records
   - Fixed.
   - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:754-755`

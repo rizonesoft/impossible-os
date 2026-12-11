@@ -713,9 +713,6 @@ NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes)
         return STATUS_SECTION_NOT_EXTENDED;
     }
 
-    /* No view is mapped, and the backing is this call's, until it is done. */
-    so->extending = 1;
-
     copy_sz = so->size;
     old_phys = so->phys_base;
     old_page_count = so->page_count;
@@ -723,12 +720,22 @@ NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes)
     spin_unlock_irqrestore(&so->lk, irqf);
 
     new_phys = pmm_alloc_contiguous((uint64_t)new_page_count);
-    if (!new_phys) {
-        spin_lock_irqsave(&so->lk, &irqf);
-        so->extending = 0;
-        spin_unlock_irqrestore(&so->lk, irqf);
+    if (!new_phys)
         return STATUS_NO_MEMORY;
+
+    /* From here no view is mapped, until the copy is the section's backing.
+     * One mapped, or another extension, since the checks above comes first. */
+    spin_lock_irqsave(&so->lk, &irqf);
+    if (so->phys_base != old_phys || so->map_count > 0 || so->extending) {
+        uint32_t i;
+
+        spin_unlock_irqrestore(&so->lk, irqf);
+        for (i = 0; i < new_page_count; i++)
+            pmm_free_frame(new_phys + (uintptr_t)i * PMM_FRAME_SIZE);
+        return STATUS_SECTION_NOT_EXTENDED;
     }
+    so->extending = 1;
+    spin_unlock_irqrestore(&so->lk, irqf);
 
     memset((void *)mm_phys_to_hhdm(new_phys), 0, (size_t)new_page_count * PMM_FRAME_SIZE);
     memcpy((void *)mm_phys_to_hhdm(new_phys), (void *)mm_phys_to_hhdm(old_phys), (size_t)copy_sz);
