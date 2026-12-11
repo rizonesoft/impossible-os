@@ -2059,6 +2059,11 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
   - P2, round pass at `399fea453`, `src/kernel/test/test_ob.c:1713-1714`
   - Recommendation: Assert release of the fixture's own section backing. If using the PMM test tracker, include contiguous allocations so it observes both section frames.
 
+- [x] Frame reuse can still fail a correct rundown
+  - Fixed in `84cb06b12`: the test counts live sections and asks nothing of the frame allocator.
+  - P2, round pass at `5fd9d5b0f`, `src/kernel/test/test_ob.c:1717-1724`
+  - Recommendation: Record successful frees of both fixture frames at the PMM release operation. Assert that neither was released before the final rundown and that each was released once during it.
+
 ---
 
 ## OS Comparison
