@@ -101,6 +101,7 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  36   | Review follow-up: NT service options accepted and ignored      | §34                |  [ ]   |
 | 💎  |  37   | Review follow-up: Thread lifetime                              | §34                |  [ ]   |
 | 💎  |  38   | Review follow-up: ALPC waits and timer expiry                  | §34                |  [ ]   |
+| 💎  |  39   | Review follow-up: Costs of a native call                       | §34                |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both have equivalents for these categories.
 > ⭐ = exclusive -- the ZwXxx privilege layer, the audit hook, SSDT integrity protection, and the IOSB/LastError unified path go beyond what Linux offers.
@@ -1699,6 +1700,22 @@ A first attempt at all of these was made and taken back in section 34 (`1fbf6c00
 - [ ] Commit: `"nt: a wait ends when it should and a timer fires"`
 
 **Test checkpoint:** a receive of 100 ms on an empty port whose event another thread keeps signalling times out on time. A named timer is opened and set between the last close and its callback, and fires.
+
+---
+
+## 39. Review follow-up: Costs of a native call
+
+> **Spawned-by:** §34 (review)
+
+> **User impact:** nothing a user sees today; each native call and token adjustment does a little more work than it needs (performance pass at `a8b7d0951`, all P3).
+
+- [ ] A checked call of four arguments or fewer builds no 17-word array and no stack frame: `nt_syscall`/`nt_int2e` pick a register-only form from `ARGC_SSDT_*`, and a wider call's array is its own size
+- [ ] Group adjustment checks a request once under the adjustment lock, and a reset with no PreviousState allocates nothing
+- [ ] Token adjustment write-probes only the bytes of the record it will write, not the whole capacity the caller gave
+- [ ] The six-argument kernel entry `ssdt_dispatch` clears no more than six words
+- [ ] Commit: `"nt: a native call does only the work it needs"`
+
+**Test checkpoint:** the disassembly of a two-argument checked call has no memset and no frame; group and privilege adjustment tests still pass.
 
 ---
 
