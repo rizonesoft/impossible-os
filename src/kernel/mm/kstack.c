@@ -53,7 +53,7 @@ static int deferred_holds(uintptr_t base)
 static uintptr_t s_watch_base;                  /* a stack whose release counts its frames */
 static uint32_t s_watch_frees;
 static const struct thread *s_count_thread;     /* whose stacks are counted */
-static int s_count_taken, s_count_given;
+static int s_count_taken, s_count_given;        /* pages */
 
 void kstack_test_watch(uintptr_t base)
 {
@@ -197,7 +197,7 @@ uintptr_t kstack_alloc(uint32_t pages, const char *label)
     }
 #ifdef KERNEL_TESTS
     if (counted())
-        s_count_taken++;
+        s_count_taken += (int)pages;
 #endif
     return va + KSTACK_PAGE_SIZE;
 }
@@ -205,6 +205,7 @@ uintptr_t kstack_alloc(uint32_t pages, const char *label)
 int kstack_free(uintptr_t base, uint32_t pages)
 {
     uintptr_t guard_va, phys;
+    int rc;
 
     if (!base)
         return 0;
@@ -219,11 +220,12 @@ int kstack_free(uintptr_t base, uint32_t pages)
         klog(LOG_ERROR, "mm", "kstack: %p is already released -- not freed again", (void *)base);
         return -1;
     }
+    rc = kstack_release(base, pages);
 #ifdef KERNEL_TESTS
-    if (counted())
-        s_count_given++;
+    if (rc >= 0 && counted())
+        s_count_given += (int)pages;
 #endif
-    return kstack_release(base, pages);
+    return rc;
 }
 
 int kstack_is_direct_map(uintptr_t addr)

@@ -1028,11 +1028,16 @@ static void test_kstack_deferred_release(void)
     vmm_test_stack_guard_restore_fail_next();
     TEST_KLOG_EXPECT("mm", "could not be restored -- keeping frame");
     next = kstack_alloc(2, label);
-    (void)tlb_test_fail_none();
-    TEST_ASSERT_EQ(vmm_test_stack_guard_restore_fail_none(), 0, "the install's undo was refused");
+    armed = vmm_test_stack_guard_restore_fail_none();
+    if (tlb_test_fail_none()) { TEST_SKIP("no frames for a second stack"); return; }
+    TEST_ASSERT_EQ(armed, 0, "the install's undo was refused");
     TEST_ASSERT_EQ(next, 0ull, "no stack without its guard");
-    TEST_ASSERT(kstack_test_first_deferred() != 0, "its run waits for a retry");
+    base = kstack_test_first_deferred();
+    TEST_ASSERT(base != 0, "its run waits for a retry");
+    kstack_test_watch(base);
     kstack_retry_deferred();
+    TEST_ASSERT_EQ(stack_frames_back(), 3, "its frames go back");
+    kstack_test_watch(0);
     TEST_ASSERT_EQ(kstack_test_first_deferred(), 0ull, "which releases it");
 }
 
@@ -1055,8 +1060,8 @@ static void test_fork_failure_frees_stack(void)
     fault_site_arm_clear(FI_ALLOC_PMM);
     TEST_ASSERT_EQ(self->cr3, root, "the parent keeps its own root");
     task_exec_test_replace_root(0);
-    TEST_ASSERT_EQ(taken, 1, "it had taken a stack");
-    TEST_ASSERT_EQ(given, 1, "and gave it back");
+    TEST_ASSERT(taken > 0, "it had taken a stack");
+    TEST_ASSERT_EQ(given, taken, "and gave all of it back");
 }
 
 static void test_vmm_set_ro(void)

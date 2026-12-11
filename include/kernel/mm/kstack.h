@@ -45,7 +45,7 @@ int kstack_test_deferred(uintptr_t base);      /* 1 while `base` waits for a ret
 uintptr_t kstack_test_first_deferred(void);    /* the next to be tried, or 0 */
 void kstack_test_watch(uintptr_t base);        /* count what the release of a stack the caller owns gives back */
 uint32_t kstack_test_watch_frees(void);
-void kstack_test_count_begin(void);            /* count the stacks this thread takes and gives back */
+void kstack_test_count_begin(void);            /* count the stack pages this thread takes and gives back */
 int kstack_test_count_end(int *taken);         /* returns how many it gave back */
 #endif
 
