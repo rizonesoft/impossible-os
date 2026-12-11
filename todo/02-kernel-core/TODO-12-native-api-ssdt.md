@@ -1561,16 +1561,30 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - P2, plan pass at `13ff42061`, `src/kernel/nt/nt_registry.c:187-192`
   - Recommendation: Add the seventh parameter, probe the optional disposition output before creating the key, and return disp with a guarded 32-bit write. Regenerate the ABI contract and verify that creating then reopening the same key reports distinct dispositions through ring 3.
 
+- [x] A native NtReadFile call can report success without reading
+  - Moved: section 35 gives every service with a signature of its own the native one.
+  - P2, plan pass at `f8dcd8736`, `src/kernel/nt/nt_syscall.c:435-451`
+  - Recommendation: Give the native entry its documented nine parameters and translate them into the internal read operation. Add a checked ring-3 read from a nonempty file that verifies the returned bytes and I/O status block.
+- [x] NtQueryDirectoryObject still packs two native arguments into one slot
+  - Moved: section 35 gives every service with a signature of its own the native one.
+  - P2, plan pass at `f8dcd8736`, `src/kernel/nt/nt_namespace.c:280-289`
+  - Recommendation: Accept ReturnSingleEntry and RestartScan separately, with Context and ReturnLength in slots six and seven. Regenerate the contract and exercise two successive single-entry queries through a checked seven-argument stub.
+
 ---
 
-## 35. Review follow-up: SSDT options accepted and ignored
+## 35. Review follow-up: Native signatures and ignored options
 
 > **Spawned-by:** §34 (review)
 
-> **User impact:** a program that asks for one of these options is told it worked when nothing was done; no shipped program asks for one yet.
+> **User impact:** a Windows program that imports one of these from ntdll passes its arguments in places the kernel does not read, so a read can report success with nothing read.
 
-Section 34 made every argument past the fourth arrive. These handlers read past it and drop what they are asked for. Not here: replacing a file by rename (section 6), the rights of a thread handle (-> XREF: `02-kernel-core/TODO-05-object-manager.md` section 9).
+Section 34 counts and delivers the arguments each handler takes. Some handlers take fewer than the native service: they were written when only registers arrived, and pack, drop or reorder the rest. Others take an option and ignore it. Not here: the section view calls (section 3), replacing a file by rename (section 6), the rights of a thread handle (-> XREF: `02-kernel-core/TODO-05-object-manager.md` section 9).
 
+- [ ] `NtReadFile` and `NtWriteFile` take the native nine arguments; a ring-3 read returns the bytes and the status block
+- [ ] `NtCreateFile` and `NtQueryDirectoryFile` take their eleven, and `NtLockFile` its ten
+- [ ] `NtQueryDirectoryObject` takes its seven; two single-entry queries return two different entries
+- [ ] `NtCreateThread` and `NtCreateProcess` take their eight
+- [ ] List every other registered service whose count differs from the native one, and give each its native signature or a line here that says why not
 - [ ] `NtSetInformationFile` with `FileBasicInformation` sets or refuses a nonzero `ChangeTime`; no file system here keeps one
 - [ ] `NtSetTimer` with `ResumeTimer` set arms the timer and returns `STATUS_TIMER_RESUME_IGNORED` until the machine can wake itself
 - [ ] `NtTraceControl` reports the bytes it wrote through `ReturnLength`
