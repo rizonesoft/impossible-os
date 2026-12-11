@@ -444,7 +444,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |    19 |
+| [/]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |    20 |
 | [ ]  | `D02 T33 §25` | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private                          | none       |     3 |
 | [ ]  | `D02 T12 §34` | Per-service SSDT argument counts                                                                  | none       |     4 |
 | [ ]  | `D02 T12 §3`  | INT 0x2E Compatibility Path                                                                       | none       |     7 |

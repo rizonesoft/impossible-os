@@ -798,6 +798,9 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - rejected: a section maps its pages with interrupts off, and a process's views are found on the list of every section, because `03-memory-concurrency/TODO-05-advanced-virtual-memory.md` section 5 owns both.
   - rejected: a missing page table is made under the VMM's lock, because `03-memory-concurrency/TODO-05-advanced-virtual-memory.md` section 1 owns it.
   - rejected: module records move one at a time, because the table holds 64.
+- [x] A read-only section requested from ring 3 is created writable
+  - P1, plan pass at `8ef00fc44`: ring 3's fifth argument never reaches the handler.
+  - Filed in `02-kernel-core/TODO-12-native-api-ssdt.md` section 3 (item: "Extend INT 0x2E + SYSCALL entry to read stack arguments 5-6+"), built right after this section, for every call.
 
 ---
 
