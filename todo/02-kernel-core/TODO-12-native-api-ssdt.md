@@ -1609,6 +1609,11 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - Fixed: `ssdt_check_contract` holds every registered service to the contract in every boot, and a boot that differs halts
   - P2, plan pass at `9962fc846`, `scripts/gen-user-abi.py:1616-1626`
 
+- [x] Removing headers before preprocessing can make a valid kernel unbootable
+  - Fixed: the generator preprocesses with the real headers; only one the build has not generated yet reads as empty
+  - P1, plan pass at `299b48dac`, `scripts/gen-user-abi.py:1593-1597`
+  - Recommendation: Preserve the registrar’s actual include and macro context when selecting conditional branches. Add a regression where a real included header disables a fallback registration and assert that the generated contract omits it.
+
 ---
 
 ## 35. Review follow-up: Native signatures of the NT services

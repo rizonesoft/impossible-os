@@ -1586,18 +1586,26 @@ def ssdt_arities(ssdt, sources) -> tuple:
 
 
 def preprocessed(path, flags, clang) -> tuple:
-    """(source text, None) with the arms this build's flags leave out gone,
-    macros not expanded and their definitions dropped; or (None, reason)."""
+    """(source text, None) with the arms this build leaves out gone, macros not
+    expanded and their definitions dropped; or (None, reason). A header that is
+    not there yet (this runs before the build generates its own) reads as empty."""
     name = os.path.relpath(path, REPO_ROOT)
-    try:
-        with open(path, encoding='utf-8', errors='replace') as f:
-            # Headers are left out: some are not generated yet when this runs.
-            text = re.sub(r'(?m)^[ \t]*#[ \t]*include\b.*$', '', f.read())
-        proc = subprocess.run([clang] + list(flags) + ['-E', '-fdirectives-only', '-x', 'c', '-'],
-                              cwd=REPO_ROOT, capture_output=True, text=True, input=text,
-                              check=False, timeout=300)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return (None, f'cannot preprocess {name}: {exc}')
+    with tempfile.TemporaryDirectory() as stubs:
+        cmd = [clang] + list(flags) + ['-I', stubs, '-E', '-fdirectives-only', path]
+        for _ in range(16):
+            try:
+                proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True,
+                                      text=True, check=False, timeout=300)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                return (None, f'cannot preprocess {name}: {exc}')
+            gone = re.search(r"fatal error: '([\w./-]+)' file not found", proc.stderr)
+            if proc.returncode == 0 or not gone or '..' in gone.group(1) \
+                    or gone.group(1).startswith('/'):
+                break
+            stub = os.path.join(stubs, gone.group(1))
+            os.makedirs(os.path.dirname(stub), exist_ok=True)
+            with open(stub, 'w', encoding='utf-8'):
+                pass
     if proc.returncode != 0:
         return (None, f'clang refused {name}: {proc.stderr.strip()[:300]}')
     return ('\n'.join(ln for ln in proc.stdout.split('\n')

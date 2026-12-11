@@ -10301,6 +10301,11 @@ got, errs = built(HANDLER + REG_A)
 check("native_counts_what_a_build_compiles", not errs and got == {"SSDT_A": 2})
 got, errs = built(HANDLER + "#if 0\n" + REG_A + "#endif\n" + DEF)
 check("native_counts_nothing_a_build_leaves_out", not errs and got == {})
+with open(os.path.join(TMP, "b.h"), "w") as f:
+    f.write("#define HAVE_A\n")
+got, errs = built("#include \"b.h\"\n#include \"not_generated_yet.h\"\n" + HANDLER
+                  + "#ifndef HAVE_A\n" + REG_A + "#endif\n")
+check("native_counts_by_what_a_header_defines", not errs and got == {})
 check("native_ex_services_have_their_own_count", all(
       re.search(r"#define ARGC_SSDT_%s +%d\n" % row, contract) for row in (
           ("NtSaveKeyEx", 3), ("NtLoadKeyEx", 8), ("NtUnloadKeyEx", 2),

@@ -40,7 +40,7 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                      | none  |    89 |
 | [x]  | `D02 T33 §25` | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private    | none  |    41 |
 | [x]  | `D02 T33 §27` | Review follow-up 2: Per-Process PML4: Kernel High Shared, User Low Private  | none  |    18 |
-| [/]  | `D02 T12 §34` | Per-service SSDT argument counts                                            | none  |    44 |
+| [/]  | `D02 T12 §34` | Per-service SSDT argument counts                                            | none  |    45 |
 | [ ]  | `D02 T12 §35` | Review follow-up: Native signatures of the NT services                      | none  |     8 |
 | [ ]  | `D02 T12 §36` | Review follow-up: NT service options accepted and ignored                   | none  |     4 |
 | [ ]  | `D02 T12 §37` | Review follow-up: Thread lifetime                                           | none  |     4 |
