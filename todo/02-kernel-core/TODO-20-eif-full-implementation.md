@@ -211,6 +211,7 @@ The spec reserves `EIF_FLAG_COMPRESSED` for LZ4-compressed segment data. This en
 > - Shipped: `eif_decompress_segment()` + compressed-segment preflight/decode in `eif_load` (`eif.c`), flag-conditional segment ABI, LZ4 via `lz4_decompress`; 5 new `TEST_CAT_EXEC` tests.
 > - Preflight (one reusable `pmm_alloc_contiguous` scratch) decompresses+verifies every compressed segment in validation, keeping the mutation phase infallible; mutation re-decodes deterministically into the user range.
 > - Design review (2 HIGH adopted): fallible-decompress-in-mutation broke atomicity -> preflight; the `file_size<=mem_size` BSS rule rejected valid compressed segments -> flag-conditional ABI.
+> - Since 2026-12-11 `exec` loads into an address space it can give up, so the preflight is gone: each stream is decoded once, in place, and a bad one refuses the `exec`.
 > - Canonical doc: `specs/eif-format.md` normative rule 9 (compressed segments).
 > - Scope: per-file LZ4 segment compression. Streaming/partial decode not needed (image fits the user range); signed+compressed ordering is a signature concern owned by §11.
 >

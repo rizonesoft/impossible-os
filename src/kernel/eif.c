@@ -2,7 +2,7 @@
  * eif.c -- Executable Impossible Format (EIF) loader
  *
  * Loads EIF binaries: validates header, copies segments to user address
- * range (identity-mapped), validates import table against SSDT.
+ * range of the caller's address space, validates import table against SSDT.
  * Spec: specs/eif-format.md
  * ============================================================================ */
 
@@ -10,7 +10,6 @@
 #include "kernel/elf.h"
 #include "kernel/errno.h"
 #include "kernel/klog.h"
-#include "kernel/mm/pmm.h"
 #include "kernel/mm/user_range.h"
 #include "kernel/nt/ssdt.h"
 #include "kernel/timer.h"
@@ -44,6 +43,15 @@ static int eif_import_available(uint32_t syscall_id)
     return tbl->handlers[syscall_id] != ssdt_stub_not_implemented;
 }
 
+/* 0 when eif_load would accept the file; a bad compressed stream is found only
+ * as it is decoded. */
+int eif_admit(const uint8_t *data, uint64_t size)
+{
+    eif_check_result_t chk;
+
+    return eif_check(data, size, eif_import_available, &chk) ? 0 : -1;
+}
+
 /* ---- Loader ------------------------------------------------------------- */
 
 uint64_t eif_load(const uint8_t *data, uint64_t size)
@@ -55,7 +63,6 @@ uint64_t eif_load(const uint8_t *data, uint64_t size)
     uint64_t start_ns, end_ns, load_us;
     eif_metadata_t meta;           /* parsed pre-mutation; logged after timing */
     int compressed;                /* EIF_FLAG_COMPRESSED: all segments LZ4 */
-    uint64_t max_decomp = 0;       /* largest mem_size among compressed segments */
 
     start_ns = uptime_ns();
 
@@ -65,62 +72,14 @@ uint64_t eif_load(const uint8_t *data, uint64_t size)
             return 0;
         hdr = (const eif_header_t *)data;
         compressed = chk.compressed;
-        max_decomp = chk.max_decomp;
         meta = chk.meta;
     }
 
-    /* ---- Compressed-segment preflight (still validation phase) ----
-     * LZ4 decompression can fail on a corrupt or size-lying stream, so it cannot
-     * run in the mutation phase without breaking that phase's "cannot be aborted
-     * partway" invariant. Decompress every compressed segment into a scratch
-     * buffer HERE and verify each produces exactly mem_size. Only if ALL preflights
-     * pass does the mutation phase decompress into the user range -- the input is
-     * immutable and LZ4 is deterministic, so that second decode cannot fail. One
-     * scratch buffer sized to the largest decompressed segment is reused across
-     * segments and freed on every path (scratch, user range, and the EIF file
-     * buffer are three distinct non-overlapping regions). */
-    if (compressed && max_decomp > 0) {
-        uint64_t pages = (max_decomp + 4095) / 4096;
-        uint32_t cap = (uint32_t)(pages * 4096);
-        uint8_t *scratch = (uint8_t *)pmm_alloc_run(pages);
-        int bad = 0;
-        uint64_t p;
-        if (!scratch) {
-            klog(LOG_ERROR, "eif", "Compressed EIF: no memory for decompress scratch");
-            return 0;
-        }
-        for (i = 0; i < hdr->segment_count && !bad; i++) {
-            const eif_segment_t *seg = (const eif_segment_t *)
-                (data + hdr->segment_offset + (uint64_t)i * sizeof(eif_segment_t));
-            if (seg->file_size == 0)
-                continue;   /* pure-BSS: zero-filled in mutation, nothing to decode */
-            if (!eif_decompress_segment(data + seg->file_offset, seg->file_size,
-                                        scratch, cap, seg->mem_size)) {
-                klog(LOG_ERROR, "eif",
-                     "Segment %u: corrupt or size-mismatched compressed stream",
-                     (uint64_t)i);
-                bad = 1;
-            }
-        }
-        for (p = 0; p < pages; p++)
-            pmm_free_frame(mm_hhdm_to_phys(scratch) + p * 4096);
-        if (bad)
-            return 0;
-    }
-
-    /* ============================================================
-     * MUTATION PHASE -- every segment, import, and the entry point
-     * passed above (compressed streams preflighted), so the copies and
-     * PMM/dispatch-table writes below cannot be aborted partway by a
-     * validation failure.
-     * ============================================================ */
-
-    /* ---- Copy segments (identity-mapped: vaddr == paddr) ----
-     * Per-segment success logging is intentionally omitted from this cold exec
-     * path: it added synchronous serial I/O (spinlock + up to 64 klog calls)
-     * inside the timed region, blowing the <10 us load budget; the single
-     * aggregate record below carries the segment count. Rejected segments still
-     * log their specific error in the validation phase. */
+    /* ---- Copy segments into the caller's address space ----
+     * Only a compressed stream can still turn out bad; exec loads into an
+     * address space it gives up then, so nothing is decoded twice to find out.
+     * Success is not logged per segment: serial output would fill the time
+     * measured here, and the one line at the end has the count. */
     for (i = 0; i < hdr->segment_count; i++) {
         const eif_segment_t *seg = (const eif_segment_t *)
             (data + hdr->segment_offset + (uint64_t)i * sizeof(eif_segment_t));
@@ -128,14 +87,11 @@ uint64_t eif_load(const uint8_t *data, uint64_t size)
 
         if (compressed) {
             if (seg->file_size > 0) {
-                /* Decompress straight into the user range. The preflight proved
-                 * this exact immutable stream decodes to mem_size, so this
-                 * deterministic decode cannot fail; the guard is defence in depth. */
                 if (!eif_decompress_segment(data + seg->file_offset, seg->file_size,
                                             (uint8_t *)vaddr, seg->mem_size,
                                             seg->mem_size)) {
                     klog(LOG_ERROR, "eif",
-                         "Segment %u: decompress failed after preflight (unreachable)",
+                         "Segment %u: corrupt or size-mismatched compressed stream",
                          (uint64_t)i);
                     return 0;
                 }
@@ -152,19 +108,11 @@ uint64_t eif_load(const uint8_t *data, uint64_t size)
                        seg->mem_size - seg->file_size);
         }
 
-        /* Reserve physical pages */
-        pmm_mark_region_used((uintptr_t)vaddr, seg->mem_size);
-
         seg_loaded++;
     }
 
     /* ---- Write the per-process import dispatch table ----
-     * Identity-mapped: kernel writes directly to the user-space address. There
-     * is NO exec-path serializing lock; safety today rests on the single shared
-     * user address space (EIF_DISPATCH_TABLE_ADDR and the user range are one
-     * fixed global region, so only one process image can exist at a time) -- NOT
-     * on task-context locality. Concurrent exec becomes safe only with the
-     * future per-process physical pages / per-process VMM prerequisite. */
+     * In the caller's own address space, as the segments are. */
     if (hdr->import_count > 0) {
         eif_dispatch_entry_t *table =
             (eif_dispatch_entry_t *)EIF_DISPATCH_TABLE_ADDR;
@@ -187,9 +135,6 @@ uint64_t eif_load(const uint8_t *data, uint64_t size)
             if (available)
                 available_count++;
         }
-
-        pmm_mark_region_used(EIF_DISPATCH_TABLE_ADDR,
-            hdr->import_count * sizeof(eif_dispatch_entry_t));
     }
 
     /* ---- Performance measurement ----

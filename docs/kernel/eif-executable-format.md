@@ -9,7 +9,7 @@ EIF (Executable Impossible Format) is the native binary format for Impossible OS
 
 `eif_load()` (`eif.c`) validates before it mutates anything. `eif_validate()` walks the header first: magic, version, architecture, the segment and import counts against `EIF_MAX_SEGMENTS` (64) and `EIF_MAX_IMPORTS` (1024), and the flag bits against `EIF_FLAG_KNOWN_MASK`: any bit outside that mask is a hard reject, so a newer producer's flag can never be silently ignored by an older loader. It then walks segment, import, metadata and signature ranges in a single ascending cursor, enforcing the spec's canonical file order (segment table, import table, segment data, metadata, signature) and rejecting any overlap in one O(n) pass. Only after every segment, import and the entry point pass does `eif_load` copy a single byte, so a rejected file leaves the loader's own targets unwritten. That does not preserve the old image through `task_exec`: by the time the loader runs, `task_exec` has already remapped the image window onto fresh frames, so a rejected binary terminates the process with `TASK_EXIT_EXEC_IMAGE_DESTROYED`.
 
-`api_version` is checked against `EIF_CURRENT_API_VERSION` (currently 1): a binary that declares a newer API than the loader provides is rejected before the segment copy. The optional metadata section is a bounded key-value walk (`eif_parse_metadata()`) capped at `EIF_MAX_METADATA_RECORDS` (64) records, decoding `name`, `version`, `author`, `min_os` and a raw `build_id` blob into `eif_metadata_t`; the parsed `name` is what a first-load `task_exec` uses for the crash-registry module name. `EIF_FLAG_COMPRESSED` segments carry an LZ4 stream: `eif_decompress_segment()` preflights every compressed segment during validation (one scratch buffer, verified length) so a corrupt stream is caught before the mutation phase re-decodes it directly into the user range. A `EIF_FLAG_SIGNED` binary is currently rejected outright: signature verification is not implemented.
+`api_version` is checked against `EIF_CURRENT_API_VERSION` (currently 1): a binary that declares a newer API than the loader provides is rejected before the segment copy. The optional metadata section is a bounded key-value walk (`eif_parse_metadata()`) capped at `EIF_MAX_METADATA_RECORDS` (64) records, decoding `name`, `version`, `author`, `min_os` and a raw `build_id` blob into `eif_metadata_t`; the parsed `name` is what a first-load `task_exec` uses for the crash-registry module name. `EIF_FLAG_COMPRESSED` segments carry an LZ4 stream: `eif_decompress_segment()` decodes each one once, straight into its place, and checks the length. `exec` refuses a file that fails validation before it makes the new address space, and gives that address space up when a stream turns out to be corrupt, so the calling program loses nothing either way. A `EIF_FLAG_SIGNED` binary is currently rejected outright: signature verification is not implemented.
 
 Once validation passes, segments are copied into the user image window and the import dispatch table is written to a fixed address inside it, `EIF_DISPATCH_TABLE_ADDR` (`0x8F0000`), one `eif_dispatch_entry_t` per import (`{syscall_id, available}`). The program reads the service number from its entry and issues `SYSCALL` itself; the table holds integers, not callable addresses. `task_exec` registers the image in the global module table tagged `EXEC_FMT_EIF` only when no module already covers its entry address, so a re-exec in the same window can leave the previous image's name and format in that table.
 
@@ -17,11 +17,7 @@ Once validation passes, segments are copied into the user image window and the i
 flowchart TD
     A["eif_load(data, size)"] --> B["eif_validate: header, flags, counts"]
     B --> C["Canonical-order + range-overlap walk"]
-    C --> D{"EIF_FLAG_COMPRESSED?"}
-    D -- yes --> E["Preflight LZ4 decompress into scratch"]
-    D -- no --> F["Validation complete"]
-    E --> F
-    F --> G["Copy segments into the user image window"]
+    C --> G["Copy or decompress segments into the user image window"]
     G --> H["Write import dispatch table at 0x8F0000"]
     H --> I["exec_register_module (generic task_exec path)"]
 ```

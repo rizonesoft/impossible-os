@@ -335,10 +335,7 @@ int eif_parse_metadata(const uint8_t *data, uint64_t size,
  * hostile input), writes only into dst, touches no user memory or global state.
  * Returns 1 on success, 0 on a corrupt stream or a decompressed size that is not
  * exactly `expect`. src_size == 0 means "no compressed payload" and succeeds iff
- * expect == 0. This is the preflight primitive: eif_load runs it against a
- * scratch buffer for every compressed segment BEFORE the mutation phase, so a
- * corrupt or size-lying stream rejects the load with no vaddr write, preserving
- * the "mutation cannot be aborted partway" invariant. */
+ * expect == 0. */
 int eif_decompress_segment(const uint8_t *src, uint32_t src_size,
                            uint8_t *dst, uint32_t dst_cap, uint32_t expect)
 {
@@ -360,7 +357,6 @@ int eif_check(const uint8_t *data, uint64_t size,
     const eif_header_t *hdr;
     uint32_t i;
     int compressed;
-    uint64_t max_decomp = 0;
 
     if (!data || size < sizeof(eif_header_t)) {
         klog(LOG_DEBUG, "eif", "Data too small");
@@ -380,9 +376,7 @@ int eif_check(const uint8_t *data, uint64_t size,
 
     /* EIF_FLAG_COMPRESSED (spec: per-file flag). When set, every segment's file
      * bytes are an LZ4 stream: file_size is the compressed length, mem_size the
-     * exact decompressed extent (no implicit BSS). Decompression is deferred to
-     * the preflight below (validation phase) so a corrupt stream rejects the load
-     * before any user-memory write. */
+     * exact decompressed extent (no implicit BSS). The load decodes them. */
     compressed = (hdr->flags & EIF_FLAG_COMPRESSED) ? 1 : 0;
 
     if (hdr->segment_count == 0) {
@@ -447,16 +441,13 @@ int eif_check(const uint8_t *data, uint64_t size,
              *    exact decompressed extent, so file_size may exceed mem_size for
              *    small/incompressible data. A non-empty compressed payload must
              *    produce output (reject mem_size == 0). A file_size==0 compressed
-             *    segment is a pure-BSS region (zero-filled, no LZ4). Track the
-             *    largest decompressed segment to size the preflight scratch. */
+             *    segment is a pure-BSS region (zero-filled, no LZ4). */
             if (compressed) {
                 if (seg->file_size > 0 && seg->mem_size == 0) {
                     klog(LOG_ERROR, "eif",
                          "Segment %u: compressed payload but mem_size 0", (uint64_t)i);
                     return 0;
                 }
-                if (seg->file_size > 0 && seg->mem_size > max_decomp)
-                    max_decomp = seg->mem_size;
             } else if (seg->file_size > seg->mem_size) {
                 klog(LOG_ERROR, "eif", "Segment %u: file_size > mem_size", (uint64_t)i);
                 return 0;
@@ -606,6 +597,5 @@ int eif_check(const uint8_t *data, uint64_t size,
     }
 
     out->compressed = compressed;
-    out->max_decomp = max_decomp;
     return 1;
 }

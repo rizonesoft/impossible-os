@@ -204,7 +204,6 @@ int eif_parse_metadata(const uint8_t *data, uint64_t size,
 /* What eif_check accepted, for the loader's write phase. */
 typedef struct eif_check_result {
     int            compressed;   /* EIF_FLAG_COMPRESSED: every segment is LZ4 */
-    uint64_t       max_decomp;   /* largest mem_size of a compressed segment */
     eif_metadata_t meta;         /* the parsed metadata records */
 } eif_check_result_t;
 
@@ -217,10 +216,14 @@ int eif_check(const uint8_t *data, uint64_t size,
               int (*import_available)(uint32_t syscall_id),
               eif_check_result_t *out);
 
+/* 0 when eif_load would accept the file, judged from its bytes alone. A
+ * compressed stream that decodes badly is found by the load itself, which then
+ * leaves part of the image written: the caller gives up the address space. */
+int eif_admit(const uint8_t *data, uint64_t size);
+
 /* Decompress one compressed segment stream into dst and confirm it produces
  * exactly `expect` bytes. Pure (LZ4_decompress_safe bounds all access). Returns
  * 1 on success, 0 on corrupt input or a size != expect. src_size == 0 succeeds
- * iff expect == 0. eif_load's preflight uses this so a corrupt compressed
- * segment rejects the load before any user-memory mutation. */
+ * iff expect == 0. */
 int eif_decompress_segment(const uint8_t *src, uint32_t src_size,
                            uint8_t *dst, uint32_t dst_cap, uint32_t expect);

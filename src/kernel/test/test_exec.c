@@ -2687,10 +2687,9 @@ static void test_eif_reject_unsigned_with_signature(void)
                    "eif_load rejects unsigned file with non-zero signature_offset");
 }
 
-/* ---- Compressed-segment decompression -- pure preflight primitive ----
- * eif_decompress_segment is the decode+verify unit eif_load runs against a
- * scratch buffer before mutation; it writes only into the caller's dst, so these
- * exercise the full compressed contract without any user-memory (0x800000) write. */
+/* ---- Compressed-segment decompression ----
+ * eif_decompress_segment decodes and checks one segment for eif_load; it writes
+ * only into the caller's dst, so these exercise the full compressed contract without any user-memory (0x800000) write. */
 
 /* A valid LZ4 stream round-trips to the exact declared size and bytes. */
 static void test_eif_decompress_roundtrip(void)
@@ -3299,8 +3298,61 @@ static void test_exec_snapshot_str(void)
     vmm_destroy_user_pml4(root);
 }
 
-/* An exec whose loader refuses the file late leaves its caller as it was. */
-static void exec_refused_whole(const uint8_t *buf, uint64_t size, const char *what)
+/* An EIF only its decoding shows to be bad: a compressed stream that is not. */
+#define EXEC_TEST_EIF_SIZE 128u
+static void exec_test_bad_stream_eif(uint8_t *buf)
+{
+    eif_header_t *h = (eif_header_t *)buf;
+    eif_segment_t *seg = (eif_segment_t *)(buf + sizeof(*h));
+
+    eif_test_build_header(buf, EXEC_TEST_EIF_SIZE);
+    h->flags = EIF_FLAG_COMPRESSED;
+    h->load_base = USER_ELF_BASE;
+    h->segment_count = 1;
+    h->segment_offset = sizeof(*h);
+    seg->file_offset = sizeof(*h) + sizeof(*seg);
+    seg->file_size = 32;
+    seg->mem_size = 4096;
+    seg->flags = EIF_SEG_READ | EIF_SEG_EXEC;
+    memset(buf + seg->file_offset, 0xFF, 32);
+}
+
+/* A compressed segment is decoded into its place. */
+static void test_eif_load_compressed(void)
+{
+    uint8_t plain[256], buf[512];
+    eif_header_t *h = (eif_header_t *)buf;
+    eif_segment_t *seg = (eif_segment_t *)(buf + sizeof(*h));
+    uintptr_t root = vmm_create_user_pml4(), frame = pmm_alloc_frame();
+    uint32_t i;
+    int n, same = 1;
+
+    if (!root || !frame || vmm_map_user_page(root, USER_ELF_BASE, frame) != 0) {
+        if (frame)
+            pmm_free_frame(frame);
+        vmm_destroy_user_pml4(root);
+        TEST_SKIP("no memory");
+        return;
+    }
+    for (i = 0; i < sizeof(plain); i++)
+        plain[i] = (uint8_t)(i / 16u);
+    exec_test_bad_stream_eif(buf);
+    n = lz4_compress(plain, sizeof(plain), buf + seg->file_offset, sizeof(buf) - seg->file_offset);
+    TEST_ASSERT(n > 0 && n < (int)sizeof(plain), "the segment compresses");
+    seg->file_size = (uint32_t)n;
+    seg->mem_size = sizeof(plain);
+    exec_test_enter_root(root);
+    TEST_ASSERT_EQ(eif_load(buf, seg->file_offset + (uint64_t)n), (uint64_t)USER_ELF_BASE, "it loads");
+    for (i = 0; i < sizeof(plain); i++)
+        same &= ((const volatile uint8_t *)USER_ELF_BASE)[i] == plain[i];
+    TEST_ASSERT(same, "with its bytes in place");
+    exec_test_enter_root(0);
+    vmm_destroy_user_pml4(root);
+}
+
+/* A refused exec leaves its caller as it was. `early`: refused with no page of
+ * a new address space asked for; else its loader refuses it. */
+static void exec_refused_whole(const uint8_t *buf, uint64_t size, int early, const char *what)
 {
     const uintptr_t va = 0x10000000u;
     struct task *self = task_current();
@@ -3317,7 +3369,13 @@ static void exec_refused_whole(const uint8_t *buf, uint64_t size, const char *wh
     exec_test_enter_root(root);
     *(volatile uint64_t *)va = 0x5AFE5AFEu;
     free0 = pmm_get_free_frames();
+    if (early)
+        TEST_ASSERT_EQ(fault_site_arm_set(FI_ALLOC_PMM, FAULT_SITE_EXEC_PRIVATE_FRAMES), 0, "armed");
     TEST_ASSERT_EQ(task_exec(buf, size, (struct task_exec_staging *)0), -1, what);
+    if (early) {
+        TEST_ASSERT(fault_site_arm_peek(FI_ALLOC_PMM) != 0, "before a new address space");
+        fault_site_arm_clear(FI_ALLOC_PMM);
+    }
     TEST_ASSERT(pmm_get_free_frames() + (USER_ELF_END - USER_ELF_BASE) / 8192u > free0,
                 "the new address space went back");
     TEST_ASSERT_EQ(self->cr3, root, "the caller has its own address space");
@@ -3335,8 +3393,9 @@ static void test_exec_late_refusal(void)
     TEST_KLOG_SUPPRESS("pe");
     TEST_KLOG_SUPPRESS("elf");
     TEST_KLOG_SUPPRESS("eif");
-    TEST_KLOG_SUPPRESS("exec");
     TEST_KLOG_SUPPRESS("sched");
+    TEST_KLOG_EXPECT("exec", "PE32+ loader failed");
+    TEST_KLOG_EXPECT("exec", "EIF loader failed");
     /* A PE whose import directory runs past its image: twice, as the first
      * must give its place back. */
     for (i = 0; i < 2; i++) {
@@ -3345,14 +3404,16 @@ static void test_exec_late_refusal(void)
         pe_test_set_base(buf, 0x1C0200000ULL);
         buf[0x110] = 0xF0; buf[0x111] = 0x1F;
         buf[0x114] = 40;
-        exec_refused_whole(buf, sizeof(buf), "a PE with a bad import directory");
+        exec_refused_whole(buf, sizeof(buf), 0, "a PE with a bad import directory");
     }
     memset(buf, 0, sizeof(buf));
     buf[0] = 0x7F; buf[1] = 'E'; buf[2] = 'L'; buf[3] = 'F';
-    exec_refused_whole(buf, 64, "a damaged ELF");
+    exec_refused_whole(buf, 64, 1, "a damaged ELF");
     eif_test_build_header(buf, 64);
     ((eif_header_t *)buf)->metadata_offset = 0x1000;
-    exec_refused_whole(buf, 64, "a damaged EIF");
+    exec_refused_whole(buf, 64, 1, "a damaged EIF");
+    exec_test_bad_stream_eif(buf);
+    exec_refused_whole(buf, EXEC_TEST_EIF_SIZE, 0, "an EIF with a bad stream");
 }
 
 /* A TEB of two pages for the calling task, with no thread switch while it has
@@ -3379,7 +3440,7 @@ static void test_exec_tls(void)
 {
     const uintptr_t teb = 0x10000000u;
     struct task *self = task_current();
-    uint8_t junk[64];
+    uint8_t junk[EXEC_TEST_EIF_SIZE];
     uintptr_t next;
     uint64_t flags, read = 0;
     int slot = 0, i;
@@ -3388,11 +3449,10 @@ static void test_exec_tls(void)
         TEST_SKIP("the calling task is a program");
         return;
     }
-    TEST_KLOG_SUPPRESS("elf");
+    TEST_KLOG_SUPPRESS("eif");
     TEST_KLOG_SUPPRESS("exec");
     TEST_KLOG_SUPPRESS("sched");
-    memset(junk, 0, sizeof(junk));
-    junk[0] = 0x7F; junk[1] = 'E'; junk[2] = 'L'; junk[3] = 'F';
+    exec_test_bad_stream_eif(junk);
     next = vmm_create_user_pml4();
     if (!next) {
         TEST_SKIP("no memory");
@@ -3761,6 +3821,7 @@ void test_register_exec(void)
                             test_pe_unwind_noaccess_and_unload_safe, TEST_CAT_EXEC);
     test_suite_register_cat("PE: exec revokes parent CR3 grants",
                             test_pe_images_are_per_process, TEST_CAT_EXEC);
+    test_suite_register_cat("EIF: a compressed segment loads", test_eif_load_compressed, TEST_CAT_EXEC);
     test_suite_register_cat("exec: a late refusal keeps the caller", test_exec_late_refusal, TEST_CAT_EXEC);
     test_suite_register_cat("exec: thread-local storage starts again", test_exec_tls, TEST_CAT_EXEC);
     test_suite_register_cat("exec: copy of a path or argument", test_exec_snapshot_str, TEST_CAT_EXEC);
@@ -3792,7 +3853,7 @@ void test_register_exec(void)
     test_suite_register_cat("EIF: absent-table offset", test_eif_reject_absent_table_nonzero_offset, TEST_CAT_EXEC);
     test_suite_register_cat("EIF: segment reserved!=0", test_eif_reject_segment_reserved_nonzero, TEST_CAT_EXEC);
     test_suite_register_cat("EIF: api_version too new", test_eif_reject_api_version_too_new, TEST_CAT_EXEC);
-    /* EIF LZ4 compressed-segment decompression (preflight primitive) */
+    /* EIF LZ4 compressed-segment decompression */
     test_suite_register_cat("EIF: decompress round-trip", test_eif_decompress_roundtrip, TEST_CAT_EXEC);
     test_suite_register_cat("EIF: decompress corrupt", test_eif_decompress_reject_corrupt, TEST_CAT_EXEC);
     test_suite_register_cat("EIF: decompress size mismatch", test_eif_decompress_reject_size_mismatch, TEST_CAT_EXEC);

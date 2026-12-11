@@ -55,6 +55,11 @@ static uint64_t elf_exec_wrapper(const uint8_t *data, uint64_t size)
     return r.entry;
 }
 
+static int elf_admit(const uint8_t *data, uint64_t size)
+{
+    return elf_parse(data, size).success ? 0 : -1;
+}
+
 /* ---- Init --------------------------------------------------------------- */
 
 boot_result_t exec_init(void)
@@ -65,6 +70,7 @@ boot_result_t exec_init(void)
         .magic_len = 4,
         .name      = "ELF",
         .loader    = elf_exec_wrapper,
+        .admit     = elf_admit,
     };
 
     /* Register built-in EIF format */
@@ -73,6 +79,7 @@ boot_result_t exec_init(void)
         .magic_len = 4,
         .name      = "EIF",
         .loader    = eif_load,
+        .admit     = eif_admit,
     };
 
     /* Register built-in PE32+ format */

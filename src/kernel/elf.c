@@ -8,7 +8,6 @@
 
 #include "kernel/elf.h"
 #include "kernel/klog.h"
-#include "kernel/mm/pmm.h"
 
 /* Segment copy/zero use the kernel scalar memcpy/memset (libc string.c).
  * This path runs at CPL=0 during load with no FPU-save context, so it must
@@ -40,8 +39,7 @@ struct elf_load_result elf_load(const uint8_t *data, uint64_t size)
         if (phdr->p_type != PT_LOAD)
             continue;
 
-        /* Copy file data to the target virtual address.
-         * Since we use identity mapping, vaddr == paddr. */
+        /* Copy file data to its address, in the caller's address space. */
         if (phdr->p_filesz > 0) {
             memcpy((void *)phdr->p_vaddr,
                    data + phdr->p_offset,
@@ -53,10 +51,6 @@ struct elf_load_result elf_load(const uint8_t *data, uint64_t size)
             memset((void *)(phdr->p_vaddr + phdr->p_filesz), 0,
                    phdr->p_memsz - phdr->p_filesz);
         }
-
-        /* Reserve these physical pages in the PMM so no later allocation
-         * (wallpaper, framebuffer, fonts) can overwrite the loaded code. */
-        pmm_mark_region_used((uintptr_t)phdr->p_vaddr, phdr->p_memsz);
 
         seg_count++;
         klog(LOG_DEBUG, "elf", "Loaded segment %u: vaddr=0x%x filesz=%u memsz=%u flags=%s%s%s",

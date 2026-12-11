@@ -856,6 +856,14 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - Fixed: `test_exec.c` fills an expansion slot, sees a refused `exec` keep it, and finds none of it in the next program.
   - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:773-776`
   - Recommendation: Use the kernel TLS API in a test fixture to allocate and populate an expansion slot, verify preservation on precommit refusal, and verify fresh allocation state after replacement.
+- [x] A damaged ELF or EIF file costs a whole new address space before it is refused
+  - Fixed: both formats have an `admit` that runs the loader's own checks; `test_exec.c` execs one of each.
+  - P2, performance pass at `b1087849c`, `src/kernel/sched/task.c:3490-3491`
+
+- [x] A compressed EIF is decoded twice, through one contiguous buffer
+  - Fixed: each segment is decoded once, into its place in the new address space.
+  - P2, performance pass at `b1087849c`, `src/kernel/eif.c:81-112`
+
 - [x] The security ownership cross-reference contradicts both owner records
   - Fixed.
   - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:754-755`

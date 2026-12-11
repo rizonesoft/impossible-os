@@ -44,14 +44,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             ((uint64_t)s.file_offset + s.file_size > size))
             abort();
         if (chk.compressed && s.file_size > 0) {
-            /* The loader's scratch: max_decomp rounded up to a page. */
-            uint32_t cap = (uint32_t)((chk.max_decomp + 4095) & ~4095ull);
-            uint8_t *scratch = malloc(cap ? cap : 1);
-            if (!scratch)
+            /* The loader decodes into the segment's own place. */
+            uint8_t *dst = malloc(s.mem_size);
+            if (!dst)
                 return 0;
             (void)eif_decompress_segment(data + s.file_offset, s.file_size,
-                                         scratch, cap, s.mem_size);
-            free(scratch);
+                                         dst, s.mem_size, s.mem_size);
+            free(dst);
         }
     }
     return 0;

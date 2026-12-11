@@ -196,7 +196,7 @@ struct elf_load_result elf_parse(const uint8_t *data, uint64_t size)
     /* --- Pass 1: validate every PT_LOAD WITHOUT mutating memory. ---
      * All fatal checks (file/user-range bounds, filesz<=memsz, no overlapping
      * segments, and e_entry inside an executable segment) run BEFORE any
-     * memcpy/memset/pmm_mark_region_used in pass 2, so a rejected malformed
+     * memcpy/memset in pass 2, so a rejected malformed
      * ELF leaves the shared user ELF frames and PMM state untouched -- a
      * failed exec is atomic rather than destructive. */
     for (i = 0; i < hdr->e_phnum; i++) {
