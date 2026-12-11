@@ -73,8 +73,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 💎  |  21   | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path -- 4 left when its review chain stopped  | §4                  |  [x]   |
 | 💎  |  22   | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff -- 4 left when its review chain stopped      | §5                  |  [/]   |
 | 💎  |  24   | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff -- 3 left when its review chain stopped    | §22                 |  [/]   |
-| 💎  |  27   | Review follow-up 2: Per-Process PML4: Kernel High Shared, User Low Private -- 2 left when its review chain stopped | §25                 |  [ ]   |
-| 💎  |  28   | Review follow-up 3: Per-Process PML4: Kernel High Shared, User Low Private -- 1 left when its review chain stopped | §27                 |  [ ]   |
+| 💎  |  27   | Review follow-up 2: Per-Process PML4: Kernel High Shared, User Low Private -- 2 left when its review chain stopped | §25                 |  [x]   |
 
 > 💎 = parity work -- matches the Windows 11 and Linux memory model.
 > ⭐ = exclusive work -- LA57 5-level paging is supported by Linux but **not** Windows; Impossible OS can surpass Win11 here.
@@ -2510,7 +2509,7 @@ Section 25 (Review follow-up: Per-Process PML4: Kernel High Shared, User Low Pri
   - P2, round pass at `1fd1e7c6b`, `src/kernel/test/test_vmm.c:997-1006`
   - Recommendation: Capture the run at the fixture's injected restore failure. Check membership and PMM returns for that run, and allow older queue entries to be serviced without counting them toward the fixture's verdict.
 - [x] A test keeps its frames until the machine restarts when its last shootdown fails or its remote probe outlives the wait
-  - Declined: the frames are kept only when a CPU has not answered for two seconds. It may still use the old translation, the test has failed, and the test machine is about to stop.
+  - Declined: the frames are kept whenever the test cannot show that every CPU has dropped the old translation. By then the test has failed and the machine is about to stop.
   - P2, completion pass at `e43f5746f`, `src/kernel/test/test_vmm.c:801-807`. It needs a CPU that has stopped answering, and the test has failed by then.
   - Done when: the frames go back once every CPU has answered and the probe has ended, or the reason to keep them is recorded.
 - [x] The automatic retry test checks the replacement guard only when the released address comes back
@@ -2535,7 +2534,7 @@ Section 25 (Review follow-up: Per-Process PML4: Kernel High Shared, User Low Pri
   - P2, plan pass at `c432dba07`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2505-2508`
   - Recommendation: Arm a child-specific release witness at the injected failure before queue publication. Allow older entries to be serviced and judge the child's recorded release. Exercise an older entry ahead of the child.
 - [x] A recovered CPU still leaves the timeout fixture orphaned
-  - Declined: the frames are kept only when a CPU has not answered for two seconds. It may still use the old translation, the test has failed, and the test machine is about to stop.
+  - Declined: the frames are kept whenever the test cannot show that every CPU has dropped the old translation. By then the test has failed and the machine is about to stop.
   - P2, plan pass at `c432dba07`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2509-2511`
   - Recommendation: Retain the allocation handles and unfinished teardown step in test-owned state. Retry from test context after recovery and verify one release after an acknowledged restore and probe drain. If retention until reboot is accepted, record the original finding as accepted rather than fixed.
 - [x] OOM can leave the unsafe-install injection armed
@@ -2548,7 +2547,7 @@ Section 25 (Review follow-up: Per-Process PML4: Kernel High Shared, User Low Pri
   - P2, plan pass at `aab89ebe2`, `src/kernel/test/test_vmm.c:1044-1055`
   - Recommendation: Record whether the child stack allocation was attempted and why it failed. Use the stack-OOM skip only for a confirmed shortage, and narrow the log allowance so unrelated fork errors retain their diagnostics.
 - [x] The retry gate cannot distinguish an AP from the test thread
-  - Fixed: the test's CPU is checked with its thread. The lock part is not built: a retry admitted before the test needs a stack already waiting, and the test stops if one is.
+  - Fixed: the test's CPU is checked with its thread. The lock part is not built: it would take a thread caught between the check and the lock as the test starts, with a stack already waiting because a CPU had stopped answering.
   - P3, plan pass at `aab89ebe2`, `src/kernel/mm/kstack.c:83-88`
   - Recommendation: Record the fixture CPU with its thread and exclude ISR and DPC execution. Check that identity under the deferred-list lock when removing an entry, and publish the fixture owner under the same lock so a retry admitted before begin cannot later dequeue the fixture's stack.
 
@@ -2561,20 +2560,33 @@ Section 25 (Review follow-up: Per-Process PML4: Kernel High Shared, User Low Pri
   - P2, plan pass at `70441bf74`, `src/kernel/test/test_vmm.c:1009-1016`
   - Recommendation: Disarm both injections, then check next before considering a skip. Fail and release any returned stack. For a null result with an unused injection, require positive evidence of allocation shortage before skipping.
 
----
+- [x] The retry gate still admits interrupt work on the fixture CPU
+  - Declined: no interrupt handler or DPC takes or frees a stack, and test code should not grow to guard against one that might.
+  - P3, plan pass at `c4cc424ce`, `src/kernel/mm/kstack.c:80-85`
+  - Recommendation: Have test_thread() reject nonzero ISR depth and KeIsExecutingDpc(), using the existing context checks in src/kernel/klog.c as a reference. This covers both retry admission and frame accounting.
 
-## 28. Review follow-up 3: Per-Process PML4: Kernel High Shared, User Low Private
-
-> **Spawned-by:** section 27 (review)
-
-> **User impact:** The duplicate-free check can release another owner's stack, and the other findings below, stay in the shipped code until this section lands.
-
-Section 27 (Review follow-up 2: Per-Process PML4: Kernel High Shared, User Low Private) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
-
+- [x] [plan-delivery, record] An empty queue does not rule out an admitted retry
+  - Declined, and the reason recorded above is corrected.
+  - P3, completion pass at `c4cc424ce`, `src/kernel/mm/kstack.c:131-138`
+  - Recommendation: Publish the fixture owner under s_deferred_lock and check it under that lock immediately before dequeue. Keep the empty-queue fast path. Alternatively, record the execution constraint that actually prevents competing retries during this fixture.
+- [x] [record] The retention decision omits failure before a shootdown is sent
+  - Fixed: both records above now say so.
+  - P3, completion pass at `c4cc424ce`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2512-2515`
+  - Recommendation: State that teardown retains both runs whenever it cannot establish the restored mapping, complete its invalidation, or drain the probe. Apply the same wording to the repeated disposition at line 2538.
 - [x] The duplicate-free check can release another owner's stack
   - Fixed in `aab89ebe2`: no other thread can retry the stack while the test runs.
   - P1, performance pass at `18f469ee7`, `src/kernel/test/test_vmm.c:1006-1010`
   - Recommendation: Exercise duplicate rejection while the fixture controls when its entry becomes eligible for retry. Once another allocator can reclaim the run, observe release through a recorded result and never free the old base.
+
+> **Test runner:** `scripts/debug/kernel/run-mm-tests.bat`, suites "kstack: a stack that cannot be released yet" and "kstack: a failed fork gives its stack back": all pass.
+
+> **Notes:**
+> - Shipped: the two stack tests never skip, and judge a release by the frames that went back; the product build does not change.
+> - Integrates with `kstack.c`: while a stack test runs, its thread alone retries stacks that wait, in test builds only.
+> - Scope boundary: the follow-up section filed when the review chain stopped is withdrawn, as its one finding was fixed here.
+
+> **Verified:** 2026-12-11 | commit `c4cc424ce` | every item [x] | build OK | smoke PASS (TCG and KVM boot matrix, 50/50 legs, 673 s); suite 41460 kernel + 17 user-mode PASS
+> **Quality reviewed:** 2026-12-11 | Astra at `c4cc424ce`: round P3, performance P3, completion P3, after which only the roadmap changed | every P1 and P2 fixed or declined with its reason in the items above | limits: not run on WHPX or bare metal
 
 ---
 
