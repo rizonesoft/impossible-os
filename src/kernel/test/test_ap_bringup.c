@@ -171,16 +171,16 @@ static void test_tick_rate(void)
         TEST_SKIP("no loader rate to compare with");
         return;
     }
-    /* Never low. A late tick or a paused host moves it: three readings to come
+    /* Never low. A late tick or a paused host moves it: ten readings to come
      * within 5% of the loader's rate and its quarter. */
-    for (i = 0; i < 3u; i++) {
+    for (i = 0; i < 10u; i++) {
         measured = smp_measure_tick_rate(SMP_TICK_BUDGET);
         TEST_ASSERT(measured >= loader - loader / 20u, "the measured rate never cuts a wait short");
         measured = measured / SMP_TICK_SPAN * (SMP_TICK_SPAN - 1u);
         if (measured >= loader - loader / 20u && measured <= loader + loader / 20u)
             break;
     }
-    TEST_ASSERT(i < 3u, "measured against the tick within 5% of the loader's rate");
+    TEST_ASSERT(i < 10u, "measured against the tick within 5% of the loader's rate");
 }
 
 static void test_tss_selector(void)

@@ -677,21 +677,29 @@ static void exec_free_vec(char **arr, uint32_t count)
  * is its length. 0, or an EXEC_VEC_ code; the caller frees it with kfree. */
 static int exec_snapshot_str(const char *uptr, uint32_t max, char **out, uint32_t *out_len)
 {
-    uint32_t len = 0;
+    uint32_t len = 0, i = 0, n = 0;
     char *ks;
-    char c;
+    char part[256];
 
-    /* A byte at a time, so the copy never reaches past the end of it. */
-    for (;;) {
+    /* In parts that each lie in one page, so the copy never asks for a page
+     * past the one it ends in. */
+    while (i == n) {
+        uintptr_t at = (uintptr_t)uptr + len;
+
         if (len >= max)
             return EXEC_VEC_QUOTA;
+        n = VMM_PAGE_SIZE - (uint32_t)(at & (VMM_PAGE_SIZE - 1));
+        if (n > sizeof(part))
+            n = sizeof(part);
+        if (n > max - len)
+            n = max - len;
         /* Anywhere a program may have memory: a PE image is above the NT
          * probe's ceiling. */
-        if ((uintptr_t)uptr + len >= MM_USER_END || copy_from_user(&c, uptr + len, 1) != 0)
+        if (at >= MM_USER_END || copy_from_user(part, (const void *)at, n) != 0)
             return EXEC_VEC_FAULT;
-        if (c == '\0')
-            break;
-        len++;
+        for (i = 0; i < n && part[i]; i++)
+            ;
+        len += i;
     }
     ks = (char *)kmalloc(len + 1u);
     if (!ks)
@@ -706,6 +714,13 @@ static int exec_snapshot_str(const char *uptr, uint32_t max, char **out, uint32_
     *out_len = len;
     return 0;
 }
+
+#ifdef KERNEL_TESTS
+int exec_test_snapshot_str(const char *uptr, uint32_t max, char **out, uint32_t *out_len)
+{
+    return exec_snapshot_str(uptr, max, out, out_len);
+}
+#endif
 
 static int exec_snapshot_vec(const char *const *user_vec, uint32_t max_entries,
                              uint64_t *budget, char ***out, uint32_t *out_count)

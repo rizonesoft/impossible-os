@@ -820,6 +820,9 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - Fixed: `exec` refuses a file no loader knows while its caller is whole; `fork` finds each page table of the child once.
   - rejected: a PE's layout is checked at its claim and again at its load, because the loader checks the bytes it loads, and that is one pass over at most 96 headers.
 
+- [x] Performance pass at `0705f0094` (1 P2, 1 P3)
+  - Fixed: `exec` copies a path or argument by the page, not by the byte; `fork` keeps the child's page table from one reservation to the next.
+
 - [x] EIF exec reads the module name after its storage lifetime ends
   - Fixed in `4b23a0398`: the metadata lives as long as the copy.
   - P2, round pass at `118e78461`, `src/kernel/sched/task.c:3564-3572`

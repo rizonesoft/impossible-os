@@ -116,6 +116,8 @@ int64_t sys_fault_inject_dispatch(uint32_t kind, uint32_t countdown);
  * instead of spawning a ring-3 binary, which the test policy forbids. */
 int64_t sys_test_report_dispatch(struct task *t, uint64_t passed,
                                  uint64_t failed, uint64_t skipped);
+/* The copy of a path or argument that SYS_EXEC takes. */
+int exec_test_snapshot_str(const char *uptr, uint32_t max, char **out, uint32_t *out_len);
 #endif /* KERNEL_TESTS */
 
 /* ---- SYS_FAULT_INJECT subcommand selectors ----

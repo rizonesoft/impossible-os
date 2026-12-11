@@ -751,20 +751,25 @@ void user_vm_drop(struct vm_space *s)
         mutex_unlock(&s->lock);
 }
 
-/* Copy the committed pages of [va, end). */
-static int vm_fork_pages(uintptr_t src, uintptr_t dst, uintptr_t va, uintptr_t end)
+/* Copy the committed pages of [va, end). *table is the child's page table for
+ * the PT_SPAN from *span, NULL for none yet: regions share one. */
+static int vm_fork_pages(uintptr_t src, uintptr_t dst, uintptr_t va, uintptr_t end, pte_t **table,
+                         uintptr_t *span)
 {
     while (va < end) {
         const pte_t *from = vm_leaf(src, va);
         uintptr_t stop = vm_chunk_end(va, end), frame;
-        pte_t *table = (pte_t *)0;      /* the child's, once a page needs it */
 
+        if (*span != (va & ~(uintptr_t)(PT_SPAN - 1))) {
+            *span = va & ~(uintptr_t)(PT_SPAN - 1);
+            *table = (pte_t *)0;        /* until a page needs it */
+        }
         for (; from && va < stop; va += VMM_PAGE_SIZE, from++) {
             if (SWAP_IS_SWAPPED(*from))
                 return USER_VM_NOMEM;   /* its content is not in memory */
             if (!vm_is_committed(*from))
                 continue;
-            if (!table) {
+            if (!*table) {
                 pte_t *leaf = vm_leaf(dst, va);
 
                 if (!leaf) {
@@ -775,13 +780,13 @@ static int vm_fork_pages(uintptr_t src, uintptr_t dst, uintptr_t va, uintptr_t e
                     vm_set_table(dst, va, frame);
                     leaf = vm_leaf(dst, va);
                 }
-                table = leaf - ((va >> 12) & 511u);
+                *table = leaf - ((va >> 12) & 511u);
             }
             frame = vm_frame_alloc();
             if (!frame)
                 return USER_VM_NOMEM;
             memcpy(mm_phys_to_hhdm(frame), mm_phys_to_hhdm(*from & PTE_ADDR_MASK), VMM_PAGE_SIZE);
-            table[(va >> 12) & 511u] = (*from & (VMM_FLAG_USER | USER_VM_PROT_MASK)) | VMM_FLAG_PAGE_OWNED | frame;
+            (*table)[(va >> 12) & 511u] = (*from & (VMM_FLAG_USER | USER_VM_PROT_MASK)) | VMM_FLAG_PAGE_OWNED | frame;
         }
         va = stop;
     }
@@ -791,6 +796,8 @@ static int vm_fork_pages(uintptr_t src, uintptr_t dst, uintptr_t va, uintptr_t e
 int user_vm_fork(const struct vm_space *from, uintptr_t dst)
 {
     struct vm_space *to;
+    pte_t *table = (pte_t *)0;
+    uintptr_t span = 0;
     int rc = USER_VM_OK;
 
     if (!vm_range_ok(dst, USER_VM_BASE, 1))
@@ -808,6 +815,6 @@ int user_vm_fork(const struct vm_space *from, uintptr_t dst)
     to->count = from->count;
     to->low = from->low;
     for (uint32_t i = 0; i < to->count && rc == USER_VM_OK; i++)
-        rc = vm_fork_pages(from->root, dst, to->r[i].base, to->r[i].end);
+        rc = vm_fork_pages(from->root, dst, to->r[i].base, to->r[i].end, &table, &span);
     return rc;
 }

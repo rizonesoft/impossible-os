@@ -3257,6 +3257,47 @@ static void exec_test_enter_root(uintptr_t root)
     __asm__ volatile("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
 }
 
+/* The path and arguments of an exec are copied up to where they end: one that
+ * ends at the end of a page asks nothing of the next, and one that does not
+ * end is refused. */
+static void test_exec_snapshot_str(void)
+{
+    const uintptr_t va = 0x10000000u;
+    uintptr_t root = vmm_create_user_pml4(), frame = pmm_alloc_frame();
+    char *page, *copy = (char *)0;
+    uint32_t len = 0, i;
+
+    if (!root || !frame || vmm_map_user_leaf(root, va, frame, VMM_USER_RW | VMM_FLAG_PAGE_OWNED) != 0) {
+        if (frame)
+            pmm_free_frame(frame);
+        vmm_destroy_user_pml4(root);
+        TEST_SKIP("no memory");
+        return;
+    }
+    page = (char *)mm_phys_to_hhdm(frame);
+    for (i = 0; i < 4096u; i++)
+        page[i] = 'a' + (char)(i % 26u);
+    exec_test_enter_root(root);
+    TEST_ASSERT(exec_test_snapshot_str((const char *)va, 8192u, &copy, &len) < 0, "no end: the next page is asked for");
+    TEST_ASSERT(exec_test_snapshot_str((const char *)va, 4096u, &copy, &len) < 0, "nor one longer than is allowed");
+    page[4095] = '\0';
+    for (i = 4094u; i < 4096u; i++) {
+        TEST_ASSERT_EQ(exec_test_snapshot_str((const char *)va + i, 8192u, &copy, &len), 0, "it ends with its page");
+        TEST_ASSERT_EQ(len, 4095u - i, "its length");
+        kfree(copy);
+    }
+    copy = (char *)0;
+    if (exec_test_snapshot_str((const char *)va, 4096u, &copy, &len) == 0) {
+        TEST_ASSERT_EQ(len, 4095u, "the longest allowed");
+        TEST_ASSERT_EQ(memcmp(copy, page, 4096u), 0, "is copied whole");
+        kfree(copy);
+    } else {
+        TEST_ASSERT(0, "the longest allowed is taken");
+    }
+    exec_test_enter_root(0);
+    vmm_destroy_user_pml4(root);
+}
+
 /* Two processes with different images at one base: each has its own code,
  * exception table and cold pages, and the end of one leaves the other's. */
 static void test_pe_images_are_per_process(void)
@@ -3571,6 +3612,7 @@ void test_register_exec(void)
                             test_pe_unwind_noaccess_and_unload_safe, TEST_CAT_EXEC);
     test_suite_register_cat("PE: exec revokes parent CR3 grants",
                             test_pe_images_are_per_process, TEST_CAT_EXEC);
+    test_suite_register_cat("exec: copy of a path or argument", test_exec_snapshot_str, TEST_CAT_EXEC);
     test_suite_register_cat("VMM: nofault copy reads image frames",
                             test_vmm_copy_active_nofault_image_frames, TEST_CAT_EXEC);
     test_suite_register_cat("PE: active nofault copy & swap replace",
