@@ -2352,7 +2352,7 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
   - P2, plan pass at `43b1dd4f0`, `src/kernel/test/test_vmm.c:876-887`
   - Recommendation: Allow the second install only after the first returns UNAVAILABLE. Send every other result directly to the common cleanup with its ownership state intact. Exercise an unexpected KEPT at the first install in the fixture regression.
 - [x] A timed-out AP can finish the probe after fixture cleanup
-  - Moved to section 27, which holds the one item for this.
+  - Fixed: clearing a probe waits for one that is running, and a test keeps its frames when one does not end.
   - P2, plan pass at `43b1dd4f0`, `src/kernel/mm/tlb.c:255-260`
   - Recommendation: Give the test-only probe a disarm operation that accounts for callbacks already admitted. Keep the run and result storage owned until the last callback exits. Exercise the timeout with a callback held after admission.
 - [x] The address-reuse regression can pass without reusing the address
@@ -2403,7 +2403,7 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
   - Recommendation: Exercise VA_UNSAFE with an identified test run and observe both the queue and PMM release point, or leave that specific coverage item open.
 
 - [x] Disarming the probe can return while the AP still owns a read
-  - Moved to section 27, which holds the one item for this.
+  - Fixed: clearing a probe waits for one that is running, and a test keeps its frames when one does not end.
   - P2, plan pass at `43b1dd4f0`, `src/kernel/mm/tlb.c:255-260`
   - Recommendation: Apply one admission and completion protocol to both probe callers. Keep the admitted callback's address, result slot and frames owned until it exits. If the wait expires, defer cleanup. Test by holding a callback after admission across disarm and checking that the frames are released exactly once after it resumes.
 - [x] UNAVAILABLE does not prove the injected shootdown ran
@@ -2464,9 +2464,6 @@ Section 25 (Review follow-up: Per-Process PML4: Kernel High Shared, User Low Pri
   - A fix is in `43b1dd4f0`; the round that would have judged it was refused, so this section reviews it.
   - P2, round pass at `1fd1e7c6b`, `src/kernel/test/test_vmm.c:997-1006`
   - Recommendation: Capture the run at the fixture's injected restore failure. Check membership and PMM returns for that run, and allow older queue entries to be serviced without counting them toward the fixture's verdict.
-- [ ] A remote probe that outlives its test may read a frame somebody else owns by then
-  - P2, plan pass at `43b1dd4f0`, `src/kernel/mm/tlb.c:255-260`. It cannot fault, but what it reads lands in the slot of a later test.
-  - Done when: `tlb_test_set_remote_probe` waits for a probe that has started, and a test holds one across the clear.
 - [ ] The automatic retry test checks the replacement guard only when the released address comes back
   - P3, plan pass at `43b1dd4f0`, `src/kernel/test/test_vmm.c:1009-1018`
   - Done when: a run that does not see the address again reports a skip, not a pass.

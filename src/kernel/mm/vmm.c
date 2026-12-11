@@ -2477,7 +2477,44 @@ void vmm_fw_root_destroy(uintptr_t root)
 
 /* --- Split 2 MiB huge page into 4 KiB pages ----------------------------- */
 
-int vmm_split_huge_page(uintptr_t virt)
+/* The frames a split takes its new tables from: the allocator, or `spare` (zero
+ * once taken) for a caller that may not allocate where it splits. */
+#define SPLIT_FRAMES_MAX 2u
+
+static uintptr_t split_frame(uintptr_t *spare)
+{
+    uint32_t i;
+
+    if (!spare)
+        return pmm_alloc_frame();
+    for (i = 0; i < SPLIT_FRAMES_MAX; i++) {
+        uintptr_t frame = spare[i];
+
+        spare[i] = 0;
+        if (frame)
+            return frame;
+    }
+    return 0;
+}
+
+/* How many frames splitting `virt` would take now. A split is never undone, so
+ * the answer only falls. */
+static uint32_t split_frames_needed(uintptr_t virt)
+{
+    pte_t e = kernel_pml4[pml4_index(virt)];
+
+    if (!(e & VMM_FLAG_PRESENT))
+        return 0;
+    e = pt_walk(e & PTE_ADDR_MASK)[pdpt_index(virt)];
+    if (!(e & VMM_FLAG_PRESENT))
+        return 0;
+    if (e & VMM_FLAG_HUGE)
+        return 2u;
+    e = pt_walk(e & PTE_ADDR_MASK)[pd_index(virt)];
+    return (e & VMM_FLAG_PRESENT) && (e & VMM_FLAG_HUGE) ? 1u : 0u;
+}
+
+static int split_huge_page(uintptr_t virt, uintptr_t *spare)
 {
     pte_t *pdpt, *pd, *pt;
     uint64_t pml4i, pdpti, pdi;
@@ -2500,7 +2537,7 @@ int vmm_split_huge_page(uintptr_t virt)
     if ((pdpt[pdpti] & VMM_FLAG_PRESENT) && (pdpt[pdpti] & VMM_FLAG_HUGE)) {
         uintptr_t gib_phys = pdpt[pdpti] & ~GIB_ALIGN_MASK & PTE_ADDR_MASK;
         uint64_t gib_flags = pdpt[pdpti] & ~(PTE_ADDR_MASK | VMM_FLAG_HUGE);
-        uintptr_t pd_frame = pmm_alloc_frame();
+        uintptr_t pd_frame = split_frame(spare);
         if (!pd_frame) return -1;
 
         pte_t *new_pd = pt_walk(pd_frame);
@@ -2528,7 +2565,7 @@ int vmm_split_huge_page(uintptr_t virt)
     old_flags = pd[pdi] & ~(PTE_ADDR_MASK | VMM_FLAG_HUGE);
 
     /* Allocate a page table to replace the huge page */
-    pt_frame = pmm_alloc_frame();
+    pt_frame = split_frame(spare);
     if (!pt_frame) return -1;
 
     pt = pt_walk(pt_frame);
@@ -2544,6 +2581,11 @@ int vmm_split_huge_page(uintptr_t virt)
     vmm_flush_tlb_all();
 
     return 0;
+}
+
+int vmm_split_huge_page(uintptr_t virt)
+{
+    return split_huge_page(virt, (uintptr_t *)0);
 }
 
 #ifdef KERNEL_TESTS
@@ -2590,19 +2632,27 @@ int vmm_install_stack_guard(uintptr_t va, uintptr_t frame, const char *label)
     uint64_t flags = 0;
     uint64_t irq_flags;
     struct guard_page_entry *e;
+    uintptr_t spare[SPLIT_FRAMES_MAX] = { 0 };
+    uint32_t need, i;
     int rc = VMM_GUARD_OK;
 
     /* The guard is the leaf at `va` ONLY: a stack or heap is used through this
      * address and nothing else, so this is the leaf an overflow walks into.
      * The split and the clear are one critical section against any other
-     * install. */
+     * install, and the frames the split may need are found before it: a search
+     * of the PMM can be long, and interrupts are off inside. */
+    if (page) {
+        need = split_frames_needed(page);
+        for (i = 0; i < need; i++)
+            spare[i] = pmm_alloc_frame();
+    }
     spin_lock_irqsave(&guard_page_lock, &irq_flags);
     if (!page || !vmm_translate(page, &phys, &flags) || phys != fpage ||
         !(flags & VMM_FLAG_PRESENT) || !(flags & VMM_FLAG_WRITABLE)) {
         rc = VMM_GUARD_VA_UNSAFE;
     } else if (!(e = guard_page_register_locked(page, label))) {
         rc = VMM_GUARD_UNAVAILABLE;
-    } else if (vmm_split_huge_page(page) != 0 ||
+    } else if (split_huge_page(page, spare) != 0 ||
                !vmm_translate(page, &phys, &flags) || phys != fpage) {
         guard_page_release_locked(e);
         rc = VMM_GUARD_UNAVAILABLE;
@@ -2613,6 +2663,9 @@ int vmm_install_stack_guard(uintptr_t va, uintptr_t frame, const char *label)
         unmap_page(page, 0, 0);
     }
     spin_unlock_irqrestore(&guard_page_lock, irq_flags);
+    for (i = 0; i < SPLIT_FRAMES_MAX; i++)
+        if (spare[i])
+            pmm_free_frame(spare[i]);       /* another install split it first */
 
     /* Coherent on every CPU before the stack is handed out: the direct map is
      * built from huge pages, so another CPU that touched anything in this

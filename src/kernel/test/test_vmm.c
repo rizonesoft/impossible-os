@@ -708,6 +708,11 @@ static void test_vmm_copy_user_pages(void)
 static volatile uintptr_t s_shoot_va;
 static volatile uint64_t  s_shoot_seen;
 
+static int probe_off(void)
+{
+    return tlb_test_set_remote_probe(0, (void (*)(void *))0, (void *)0);
+}
+
 static void shoot_probe_read(void *arg)
 {
     uint8_t b[8];
@@ -737,6 +742,7 @@ static void test_tlb_shootdown_remote_stale(void)
     uintptr_t va, fa, fb;
     uint64_t flags, rounds0;
     volatile uint64_t *pb;
+    int rc;
 
     for (t = 0; t < MAX_CPUS; t++)
         if (t != me && smp_cpu_is_online(t)) { target = t; break; }
@@ -791,7 +797,10 @@ static void test_tlb_shootdown_remote_stale(void)
     TEST_ASSERT_EQ(s_shoot_seen, 0xB0B0000000000BBBull, "and leaves no CPU with the old translation");
     TEST_ASSERT_EQ(vmm_map_page(va, fa, flags), 0, "leaf restored to frame A");
     TEST_ASSERT_EQ(tlb_shootdown(va, 1), 0, "on every CPU");
-    tlb_test_set_remote_probe(0, (void (*)(void *))0, (void *)0);
+    rc = probe_off();
+    TEST_ASSERT_EQ(rc, 0, "no probe is left running");
+    if (rc != 0)
+        return;         /* a CPU may still read the stack: it stays */
 
     TEST_ASSERT_EQ(kstack_free(va, 1), 0, "test stack released");
     pmm_free_frame(fb);
@@ -808,6 +817,78 @@ static void guard_probe_read(void *arg)
     (void)arg;
     s_guard_probe_rc = __kread_u8(&b, (const void *)s_shoot_va);
     s_guard_next_rc = __kread_u8(&b, (const void *)(s_shoot_va + 4096u));
+}
+
+static volatile uint32_t s_held_in, s_held_out;
+
+static void held_probe(void *arg)
+{
+    uint64_t start = mono_tsc_raw();
+
+    (void)arg;
+    s_held_in = 1;
+    while ((uint64_t)(mono_tsc_raw() - start) < smp_ticks(50000u))
+        __asm__ volatile("pause");
+    s_held_out = 1;
+}
+
+/* Clearing a remote probe waits for one that outlived its round, so what the
+ * probe reads is still the test's. */
+static void test_remote_probe_clear_waits(void)
+{
+    uint32_t me = smp_cpu_id(), t, target = MAX_CPUS;
+
+    for (t = 0; t < MAX_CPUS; t++)
+        if (t != me && smp_cpu_is_online(t)) { target = t; break; }
+    if (target == MAX_CPUS) { TEST_SKIP("one CPU online: no remote probe"); return; }
+    TEST_KLOG_EXPECT("smp", "did not acknowledge");
+    s_held_in = s_held_out = 0;
+    TEST_ASSERT_EQ(tlb_test_set_remote_probe(target, held_probe, (void *)0), 0, "probe set");
+    tlb_test_short_round(10000u);
+    TEST_ASSERT_EQ(tlb_shootdown((uintptr_t)&s_shoot_seen, 1), -1, "the round ends before the probe does");
+    tlb_test_short_round(0);
+    TEST_ASSERT_EQ(s_held_in, 1, "the probe is running");
+    TEST_ASSERT_EQ(s_held_out, 0, "and has not ended");
+    TEST_ASSERT_EQ(probe_off(), 0, "cleared");
+    TEST_ASSERT_EQ(s_held_out, 1, "only once it has");
+    TEST_ASSERT_EQ(tlb_shootdown((uintptr_t)&s_shoot_seen, 1), 0, "the next round is answered");
+}
+
+/* A guard in a region still mapped by a 2 MiB page: the install splits it, and
+ * only the guard's own page goes. */
+static void test_stack_guard_splits_region(void)
+{
+    uintptr_t run[8], va = 0, phys = 0;
+    uint32_t n, i;
+    int rc;
+
+    for (n = 0; n < 8u && !va; n++) {
+        run[n] = pmm_alloc_contiguous(1024);
+        if (!run[n])
+            break;
+        phys = (run[n] + 0x1FFFFFul) & ~0x1FFFFFul;
+        va = hv(phys);
+        if (vmm_query_flags(va) != 0 || vmm_get_physical(va) != (uint64_t)phys)    /* 0: no 4 KiB leaf */
+            va = 0;
+    }
+    if (va) {
+        rc = vmm_install_stack_guard(va + 4096u, phys + 4096u, "TEST: guard in a 2 MiB page");
+        TEST_ASSERT_EQ(rc, VMM_GUARD_OK, "installed");
+        if (rc == VMM_GUARD_OK) {
+            TEST_ASSERT_EQ(vmm_get_physical(va + 4096u), 0ull, "its page is gone");
+            TEST_ASSERT_EQ(vmm_get_physical(va), (uint64_t)phys, "the page below stays");
+            TEST_ASSERT_EQ(vmm_get_physical(va + 0x1FF000u), (uint64_t)phys + 0x1FF000u, "and the last one");
+            TEST_ASSERT_EQ(vmm_uninstall_stack_guard(va + 4096u, phys + 4096u), 0, "released");
+            TEST_ASSERT_EQ(vmm_get_physical(va + 4096u), (uint64_t)phys + 4096u, "and back");
+        }
+        if (rc == VMM_GUARD_OK && vmm_get_physical(va + 4096u) == 0)
+            run[n - 1u] = 0;    /* not whole: it stays */
+    } else {
+        TEST_SKIP("no region is still one 2 MiB page");
+    }
+    for (i = 0; i < n; i++)
+        if (run[i])
+            pmm_free_contiguous(run[i], 1024);
 }
 
 /* A CPU that has the future guard page's translation cached is refused there
@@ -838,7 +919,8 @@ static void test_stack_guard_refused_remotely(void)
     rc = vmm_install_stack_guard(va, phys, "TEST: remote guard");
     TEST_ASSERT_EQ(rc, VMM_GUARD_OK, "guard installed");
     if (rc != VMM_GUARD_OK) {
-        tlb_test_set_remote_probe(0, (void (*)(void *))0, (void *)0);
+        if (probe_off() != 0)
+            return;     /* a CPU may still read the run: it stays */
         if (rc == VMM_GUARD_UNAVAILABLE)
             pmm_free_contiguous(phys, 2);
         else if (rc == VMM_GUARD_KEPT)
@@ -853,7 +935,10 @@ static void test_stack_guard_refused_remotely(void)
     s_guard_probe_rc = -2;
     TEST_ASSERT_EQ(tlb_shootdown((uintptr_t)&s_shoot_seen, 1), 0, "last round acknowledged");
     TEST_ASSERT_EQ(s_guard_probe_rc, 0, "target reads the released page");
-    tlb_test_set_remote_probe(0, (void (*)(void *))0, (void *)0);
+    if (probe_off() != 0) {
+        TEST_ASSERT(0, "no probe is left running");
+        return;
+    }
     if (rc == 0)
         pmm_free_contiguous(phys, 2);
     else
@@ -1167,6 +1252,8 @@ void test_register_vmm(void)
     test_suite_register_cat("VMM: mmio_wc map/write", test_vmm_map_mmio_wc, TEST_CAT_MM);
     test_suite_register_cat("VMM: mmio map arg reject", test_vmm_map_mmio_reject, TEST_CAT_MM);
     test_suite_register_cat("VMM: split huge page", test_vmm_split_huge_page, TEST_CAT_MM);
+    test_suite_register_cat("VMM: a guard splits its own region", test_stack_guard_splits_region, TEST_CAT_MM);
+    test_suite_register_cat("TLB: clearing a probe waits for it", test_remote_probe_clear_waits, TEST_CAT_MM);
     test_suite_register_cat("VMM: set_ro clears WRITABLE", test_vmm_set_ro, TEST_CAT_MM);
     test_suite_register_cat("VMM: a store needs write at every level", test_vmm_page_writable, TEST_CAT_MM);
     test_suite_register_cat("VMM: set_nx sets NX", test_vmm_set_nx, TEST_CAT_MM);

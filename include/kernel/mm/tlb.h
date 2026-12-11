@@ -66,13 +66,16 @@ uint64_t tlb_test_served(void);
 /* Run fn(arg) on CPU `cpu` inside its shootdown service, after the flush and
  * before the acknowledgement, so the initiator's tlb_shootdown() returns only
  * once it has run there. fn NULL clears it. Lets a test read a VA on another
- * CPU to warm its translation and to see what that CPU now resolves. */
-void tlb_test_set_remote_probe(uint32_t cpu, void (*fn)(void *), void *arg);
+ * CPU to warm its translation and to see what that CPU now resolves. Waits for a
+ * probe that is running first; -1, with none set, when one does not end. */
+int tlb_test_set_remote_probe(uint32_t cpu, void (*fn)(void *), void *arg);
 /* The next `rounds` tlb_shootdown()s this CPU starts flush locally and then
  * return -1, as rounds no CPU acknowledged would. Follow what should start
  * them with tlb_test_fail_none(), or any left over fail another caller. */
 void tlb_test_fail_next(uint32_t rounds);
 uint32_t tlb_test_fail_none(void);          /* the rounds that were left */
+/* The next round this CPU starts waits only `us` for its answers; 0 disarms. */
+void tlb_test_short_round(uint32_t us);
 #endif
 
 #endif /* KERNEL_MM_TLB_H */

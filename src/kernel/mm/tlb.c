@@ -46,6 +46,9 @@ static uint64_t s_tlb_served;
 static void   (*s_tlb_probe_fn)(void *);   /* published last (release) */
 static void    *s_tlb_probe_arg;
 static uint32_t s_tlb_probe_cpu;
+static uint32_t s_tlb_probe_busy;           /* CPUs between reading the probe and leaving it */
+static uint32_t s_tlb_short_cpu;            /* CPU + 1 whose next round waits s_tlb_short_us */
+static uint32_t s_tlb_short_us;
 static uint32_t s_tlb_fail_next;            /* CPU + 1 whose next rounds report failure */
 static uint32_t s_tlb_fail_rounds;          /* how many, that CPU's own to write */
 #endif
@@ -91,9 +94,14 @@ void tlb_shootdown_service(void)
                           __atomic_load_n(&s_tlb_pages, __ATOMIC_RELAXED));
 #ifdef KERNEL_TESTS
     {
-        void (*fn)(void *) = __atomic_load_n(&s_tlb_probe_fn, __ATOMIC_ACQUIRE);
+        void (*fn)(void *);
+
+        /* Counted before the probe is read, in one order with the clear below. */
+        __atomic_fetch_add(&s_tlb_probe_busy, 1u, __ATOMIC_SEQ_CST);
+        fn = __atomic_load_n(&s_tlb_probe_fn, __ATOMIC_SEQ_CST);
         if (fn && me == s_tlb_probe_cpu)
             fn(s_tlb_probe_arg);
+        __atomic_fetch_sub(&s_tlb_probe_busy, 1u, __ATOMIC_SEQ_CST);
     }
 #endif
     __atomic_store_n(&s_tlb_ack[me], gen, __ATOMIC_RELEASE);
@@ -174,6 +182,12 @@ int tlb_shootdown(uintptr_t va, uint32_t pages)
 
     start = mono_tsc_raw();
     budget = smp_ticks(TLB_SHOOTDOWN_TIMEOUT_MS * 1000u);
+#ifdef KERNEL_TESTS
+    if (__atomic_load_n(&s_tlb_short_cpu, __ATOMIC_ACQUIRE) == self + 1u) {
+        __atomic_store_n(&s_tlb_short_cpu, 0u, __ATOMIC_RELEASE);
+        budget = smp_ticks(s_tlb_short_us);
+    }
+#endif
 
     /* Take the round with interrupts off, serving our own requests while we
      * wait, so two CPUs that start a shootdown together cannot deadlock. */
@@ -252,12 +266,26 @@ int tlb_shootdown(uintptr_t va, uint32_t pages)
 uint64_t tlb_test_rounds(void) { return __atomic_load_n(&s_tlb_rounds, __ATOMIC_RELAXED); }
 uint64_t tlb_test_served(void) { return __atomic_load_n(&s_tlb_served, __ATOMIC_RELAXED); }
 
-void tlb_test_set_remote_probe(uint32_t cpu, void (*fn)(void *), void *arg)
+int tlb_test_set_remote_probe(uint32_t cpu, void (*fn)(void *), void *arg)
 {
-    __atomic_store_n(&s_tlb_probe_fn, (void (*)(void *))0, __ATOMIC_RELEASE);
+    uint64_t start = mono_tsc_raw(), budget = smp_ticks(TLB_SHOOTDOWN_TIMEOUT_MS * 1000u);
+
+    __atomic_store_n(&s_tlb_probe_fn, (void (*)(void *))0, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&s_tlb_probe_busy, __ATOMIC_SEQ_CST)) {
+        if ((uint64_t)(mono_tsc_raw() - start) >= budget)
+            return -1;
+        __asm__ volatile("pause");
+    }
     s_tlb_probe_cpu = cpu;
     s_tlb_probe_arg = arg;
-    __atomic_store_n(&s_tlb_probe_fn, fn, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_tlb_probe_fn, fn, __ATOMIC_SEQ_CST);
+    return 0;
+}
+
+void tlb_test_short_round(uint32_t us)
+{
+    s_tlb_short_us = us;
+    __atomic_store_n(&s_tlb_short_cpu, us ? smp_cpu_id() + 1u : 0u, __ATOMIC_RELEASE);
 }
 
 void tlb_test_fail_next(uint32_t rounds)
