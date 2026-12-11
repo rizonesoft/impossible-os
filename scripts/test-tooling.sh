@@ -10377,7 +10377,7 @@ shutil.rmtree(TMP, ignore_errors=True)
 PYARGC
 )
 ARGC_OK=$(grep -c "^OK " <<< "$ARGC_OUT")
-ARGC_EXPECT=56
+ARGC_EXPECT=63
 if [ "$ARGC_OK" = "$ARGC_EXPECT" ] && ! grep -q "^FAIL " <<< "$ARGC_OUT"; then
     while IFS= read -r line; do
         [ "$QUIET" = "0" ] && echo -e "  ${GREEN}PASS${NC}  gen_user_abi argc: ${line#OK }"
