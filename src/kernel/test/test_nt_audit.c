@@ -180,6 +180,10 @@ static void test_nt_audit_unused_words(void)
     TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_ACCESS_DENIED, "the hook refuses the second call");
     TEST_ASSERT_EQ(s_seen[4], 5ULL, "a five-argument call shows its fifth word");
     TEST_ASSERT_EQ(s_seen[5], 0ULL, "and zero for the sixth");
+    st = ssdt_dispatch_words(SSDT_NtSetTimer, words);
+    TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_ACCESS_DENIED, "the hook refuses the third call");
+    TEST_ASSERT(s_seen[1] == 2 && s_seen[2] == 3 && s_seen[3] == 4 && s_seen[4] == 5 && s_seen[5] == 6,
+                "a seven-argument call shows its first six words in order");
     nt_audit_reset_for_test();
 }
 
