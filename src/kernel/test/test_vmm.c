@@ -603,9 +603,13 @@ static void test_vmm_fill_user_pages(void)
     }
 
     root = vmm_create_user_pml4();
-    if (!root || vmm_fill_user_pages(root, base, end, VMM_USER_RW, NULL, NULL) != 0) {
-        vmm_destroy_user_pml4(root);
+    if (!root) {
         TEST_SKIP("no memory");
+        return;
+    }
+    if (vmm_fill_user_pages(root, base, end, VMM_USER_RW, NULL, NULL) != 0) {
+        TEST_ASSERT(0, "filled");
+        vmm_destroy_user_pml4(root);
         return;
     }
     for (n = 0; n < 4; n++) {

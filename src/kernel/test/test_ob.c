@@ -1720,7 +1720,10 @@ static void test_section_handle_rights(void)
         TEST_ASSERT_EQ(va != 0, rights[i].view, "a view needs the right to read");
         if (!va)
             continue;
-        TEST_ASSERT_EQ(vmm_user_leaf(root, va, &phys, &prot), 1, "it has a page");
+        if (!vmm_user_leaf(root, va, &phys, &prot)) {
+            TEST_ASSERT(0, "it has a page");
+            continue;
+        }
         if (!first)
             first = phys;
         TEST_ASSERT_EQ(phys, first, "the section's");
@@ -1736,6 +1739,79 @@ static void test_section_handle_rights(void)
     ob_handle_table_destroy(&ht);
     test_ob_cleanup_named("TestHandleRights", ObpSectionType);
     self->next_section_view_va = saved_va;
+}
+
+/* Every service of a section asks its handle for the right, and a duplicate
+ * has the rights its source was opened for, however they were named. */
+static void test_section_service_rights(void)
+{
+    static const struct { uint32_t access; NTSTATUS map, extend, query; } rights[] = {
+        { SECTION_QUERY, STATUS_ACCESS_DENIED, STATUS_ACCESS_DENIED, STATUS_SUCCESS },
+        { GENERIC_READ, STATUS_SUCCESS, STATUS_ACCESS_DENIED, STATUS_SUCCESS },
+        { SECTION_MAP_READ, STATUS_SUCCESS, STATUS_ACCESS_DENIED, STATUS_ACCESS_DENIED },
+        { SECTION_EXTEND_SIZE, STATUS_ACCESS_DENIED, STATUS_SUCCESS, STATUS_ACCESS_DENIED },
+        { MAXIMUM_ALLOWED, STATUS_SUCCESS, STATUS_SUCCESS, STATUS_SUCCESS },
+    };
+    HANDLE_TABLE *ht = &task_current()->handle_table;
+    SECTION_BASIC_INFORMATION sbi;
+    LARGE_INTEGER size;
+    HANDLE h, o, dup;
+    uint32_t i;
+
+    h = ObCreateSection(ht, 4096, SECTION_ALL_ACCESS, "TestServiceRights");
+    if (h == INVALID_HANDLE_VALUE) {
+        TEST_SKIP("no memory for a section");
+        return;
+    }
+    for (i = 0; i < sizeof(rights) / sizeof(rights[0]); i++) {
+        void *base = (void *)0;
+        uint64_t len = 0;
+        NTSTATUS st;
+
+        o = ObOpenSection(ht, rights[i].access, "TestServiceRights");
+        if (o == INVALID_HANDLE_VALUE) {
+            TEST_ASSERT(0, "opened");
+            continue;
+        }
+        st = ssdt_dispatch(SSDT_NtMapViewOfSection, (uint64_t)o, (uint64_t)CURRENT_PROCESS,
+                           (uint64_t)(uintptr_t)&base, 0, 0, 0);
+        TEST_ASSERT_EQ((uint32_t)st, (uint32_t)rights[i].map, "to map");
+        if (NT_SUCCESS(st))
+            ssdt_dispatch(SSDT_NtUnmapViewOfSection, (uint64_t)CURRENT_PROCESS,
+                          (uint64_t)(uintptr_t)base, 0, 0, 0, 0);
+        size.QuadPart = (int64_t)(i + 2u) * 4096;
+        st = ssdt_dispatch(SSDT_NtExtendSection, (uint64_t)o, (uint64_t)(uintptr_t)&size, 0, 0, 0, 0);
+        TEST_ASSERT_EQ((uint32_t)st, (uint32_t)rights[i].extend, "to extend");
+        st = ssdt_dispatch(SSDT_NtQuerySection, (uint64_t)o, SectionBasicInformation,
+                           (uint64_t)(uintptr_t)&sbi, sizeof(sbi), (uint64_t)(uintptr_t)&len, 0);
+        TEST_ASSERT_EQ((uint32_t)st, (uint32_t)rights[i].query, "to query");
+        NtClose(ht, o);
+    }
+
+    o = ObOpenSection(ht, GENERIC_READ, "TestServiceRights");
+    dup = INVALID_HANDLE_VALUE;
+    TEST_ASSERT_EQ(NtDuplicateObject(ht, o, ht, &dup, SECTION_MAP_READ | SECTION_MAP_WRITE, 0, 0), 0, "duplicated");
+    if (ObpLookupHandle(ht, dup))
+        TEST_ASSERT_EQ(ObpLookupHandle(ht, dup)->granted_access, SECTION_MAP_READ, "with the right its source has");
+    NtClose(ht, dup);
+    NtClose(ht, o);
+
+    /* While its backing is being replaced, a section has no new view. */
+    if (ObpLookupHandle(ht, h)) {
+        SECTION_OBJECT *so = (SECTION_OBJECT *)ObpLookupHandle(ht, h)->object;
+
+        so->extending = 1;
+        TEST_ASSERT_EQ((uint64_t)ObMapViewOfSection(ht, h, task_current()->pid), 0, "no view while it grows");
+        TEST_ASSERT_EQ((uint32_t)ObExtendSectionObject(so, 1u << 16), (uint32_t)STATUS_SECTION_NOT_EXTENDED,
+                       "and it grows once at a time");
+        so->extending = 0;
+        pmm_alloc_fail_countdown_set(1);
+        TEST_ASSERT_EQ((uint32_t)ObExtendSectionObject(so, 1u << 16), (uint32_t)STATUS_NO_MEMORY, "no memory to grow");
+        pmm_alloc_fail_countdown_clear();
+        TEST_ASSERT_EQ((uint32_t)ObExtendSectionObject(so, 1u << 16), (uint32_t)STATUS_SUCCESS, "it can still grow");
+    }
+    NtClose(ht, h);
+    test_ob_cleanup_named("TestServiceRights", ObpSectionType);
 }
 
 /* Whichever section goes first, the views of the others are still found. */
@@ -2884,6 +2960,7 @@ void test_register_ob(void)
     test_suite_register_cat("OB: NT section anon roundtrip", test_nt_section_anon_roundtrip, TEST_CAT_OB);
     test_suite_register_cat("OB: section view protection", test_section_view_protection, TEST_CAT_OB);
     test_suite_register_cat("ob: a view has its handle's rights", test_section_handle_rights, TEST_CAT_OB);
+    test_suite_register_cat("ob: section services ask for rights", test_section_service_rights, TEST_CAT_OB);
     test_suite_register_cat("ob: the list of sections", test_section_list, TEST_CAT_OB);
     test_suite_register_cat("OB: section views go with their program", test_section_views_rundown, TEST_CAT_OB);
     test_suite_register_cat("OB: NT section file-backed", test_nt_section_file_backed, TEST_CAT_OB);

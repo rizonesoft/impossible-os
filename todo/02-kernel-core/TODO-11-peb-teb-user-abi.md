@@ -443,8 +443,8 @@ The current `thread_create()` in `src/kernel/sched/task.c:1924` builds a ring-0 
 
 - [x] Rename `thread_create()` to `kthread_create()` -- all 11 in-tree callers updated (test_ipc.c: 10, test_sched.c: 1). Legacy `thread_create()` wrapper kept for back-compat (dispatches based on `peb`).
 - [x] `uthread_create()` implemented in task.c -- ring-3 iret frame, PMM kernel stack (3 pages: guard + 8 KiB), PMM user stack (4 pages: 16 KiB) mapped via `vmm_map_user_page()`, full error rollback (Codex double-free fix applied), page-aligned size enforcement.
-- [x] `USER_THREAD_STACK_BASE` = `0x7FFCA000` defined in task.h with VA layout diagram. `USER_THREAD_STACK_LOWEST` derived constant. Per-thread user stack strides downward by `USER_STACK_SIZE * tid`.
-- [x] Static asserts: `USER_THREAD_STACK_BASE < 0x7FFCB000` (below TEB), `USER_THREAD_STACK_LOWEST > 0x1000000` (above kernel region), `USER_THREAD_STACK_LOWEST < USER_THREAD_STACK_BASE` (no wrap).
+- [x] The secondary threads' stacks are below `USER_THREAD_STACK_BASE`, `0x7FFB0000` since 2026-12-11, each in the highest free range.
+- [x] Static asserts keep the thread stacks below the TEBs and above the kernel region.
 - [x] `NtCreateThread_handler` uses `thread_create()` wrapper which dispatches to `uthread_create` (PEB present) or `kthread_create` (no PEB). No handler code change needed.
 - [x] `kthread_create` + `uthread_create` + `thread_create` declarations in task.h.
 - [x] User stack pages reclaimed at `task_cleanup()` time via `vmm_unmap_user_page()` per thread. Deferred from `thread_join()` per TLB shootdown constraint. User stack ownership tracked via `user_stack_va` + `user_stack_pages` fields on `struct thread`.
@@ -513,7 +513,7 @@ Currently, all threads in a process share `tasks[pid].teb` (one TEB per task), w
   - Done: both pages are mapped in the process's root. With the higher-half relocation section 6, 2026-12-11.
 - [x] Stride per-thread TEB VAs by `TEB_STRIDE` (`TEB_USER_BASE - tid * TEB_STRIDE`), not 0x1000
   - A TEB takes the highest free two pages, so no stride is needed. With the higher-half relocation section 6, 2026-12-11.
-- [x] Relocate the TEB region to a design-pinned dedicated band: `TEB_USER_BASE=0x7FF88000`, band [0x7FF6A000,0x7FF8A000) below USER_THREAD_STACK_LOWEST; PEB/RTLPP/ENV/TLS-expansion/user-stacks unchanged
+- [x] Give every thread's TEB a place clear of the stacks, the environment and the TLS expansion pages
   - Decided: the TEBs stay where they are and the thread stacks move down to `0x7FFB0000`, which leaves room for all sixteen; a `_Static_assert` holds it. With the higher-half relocation section 6, 2026-12-11.
 - [x] Sequence (dep §19): create cr3 first, map both TEB pages via vmm_map_user_page(cr3), init via identity-mapped frames, set threads[0].teb/kernel_gs_base, THEN publish exec_pending
   - Done: the process's root is made and the TEB mapped in it before `exec_pending` is set. With the higher-half relocation section 6, 2026-12-11.

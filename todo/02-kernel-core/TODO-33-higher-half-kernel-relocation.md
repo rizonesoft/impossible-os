@@ -964,6 +964,31 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - fixed: the guide gives the order: validation of the bytes, load into a new address space, then the replacement.
   - P3, reconciliation pass at `715234b3c`, `docs/kernel/eif-executable-format.md:10-12`
 
+- [x] A read-only section handle can still resize the shared object
+  - fixed: extending and querying a section ask the handle for the right to. One test goes through every section service.
+  - P1, reconciliation pass at `7d152903c`, `src/kernel/nt/nt_section.c:285-297`
+- [x] Extending a section can discard a completed view write
+  - fixed: while a section is being extended it gets no view and no second extension.
+  - P1, reconciliation pass at `7d152903c`, `src/kernel/ob/ob_section.c:704-720`
+- [x] A section right accepted by mapping is lost on duplication
+  - fixed: a section handle is given its specific rights when it is opened, and never a generic one.
+  - P2, reconciliation pass at `7d152903c`, `src/kernel/ob/ob_section.c:370-375`
+- [x] Mapping a valid query-only handle reports an invalid handle
+  - fixed: it is refused as access denied.
+  - P2, reconciliation pass at `7d152903c`, `src/kernel/ob/ob_section.c:407-410`
+- [x] The new handle-rights test consumes undefined leaf outputs
+  - fixed: a row with no page is recorded and passed over.
+  - P3, reconciliation pass at `7d152903c`, `src/kernel/test/test_ob.c:1723-1729`
+- [x] The VMM success case can skip a production regression
+  - fixed: a refused range fails the test.
+  - P3, reconciliation pass at `7d152903c`, `src/kernel/test/test_vmm.c:605-609`
+- [x] The refusal test still measures system-wide frame traffic
+  - rejected: the suite runs the tests one at a time, and a leak on this path happens at every refusal, which eight of them show; following each frame would test the tracker more than exec.
+  - P3, reconciliation pass at `7d152903c`, `src/kernel/test/test_exec.c:3375-3381`
+- [x] The TEB owner record marks an incompatible layout as delivered
+  - fixed: the owner's items give the layout that shipped.
+  - P3, reconciliation pass at `7d152903c`, `todo/02-kernel-core/TODO-11-peb-teb-user-abi.md:516-517`
+
 ---
 
 ## 7. Retire the `0x800000` USER_BASE Ceiling + BSS Guard

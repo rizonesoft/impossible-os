@@ -196,6 +196,8 @@ static NTSTATUS NtMapViewOfSection_handler(uint64_t a1, uint64_t a2, uint64_t a3
     ent = ObpLookupHandle(&task_current()->handle_table, section_handle);
     if (!ent || OB_HEADER_FROM_BODY(ent->object)->type != ObpSectionType)
         return STATUS_INVALID_HANDLE;
+    if (!(ent->granted_access & SECTION_MAP_READ))
+        return STATUS_ACCESS_DENIED;
 
     so = (SECTION_OBJECT *)ent->object;
 
@@ -288,6 +290,8 @@ static NTSTATUS NtExtendSection_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
     if (OB_HEADER_FROM_BODY(entry->object)->type != ObpSectionType)
         return STATUS_OBJECT_TYPE_MISMATCH;
+    if (!(entry->granted_access & SECTION_EXTEND_SIZE))
+        return STATUS_ACCESS_DENIED;
 
     so = (SECTION_OBJECT *)entry->object;
     quad = new_max->QuadPart;
@@ -320,6 +324,8 @@ static NTSTATUS NtQuerySection_handler(uint64_t a1, uint64_t a2, uint64_t a3,
 
     if (OB_HEADER_FROM_BODY(entry->object)->type != ObpSectionType)
         return STATUS_OBJECT_TYPE_MISMATCH;
+    if (!(entry->granted_access & SECTION_QUERY))
+        return STATUS_ACCESS_DENIED;
 
     so = (SECTION_OBJECT *)entry->object;
 

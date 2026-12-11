@@ -122,6 +122,24 @@ static int section_page_count_from_size(uint32_t sz, uint32_t *out_pc)
     return 0;
 }
 
+/* The section's own rights a handle asked for with `desired` has: a handle
+ * carries no generic ones, so that every check reads the same bits. */
+static uint32_t section_access(uint32_t desired)
+{
+    uint32_t access = desired & ~(uint32_t)(GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE |
+                                            GENERIC_ALL | MAXIMUM_ALLOWED);
+
+    if (desired & (GENERIC_ALL | MAXIMUM_ALLOWED))
+        access |= SECTION_ALL_ACCESS;
+    if (desired & GENERIC_READ)
+        access |= SECTION_QUERY | SECTION_MAP_READ;
+    if (desired & GENERIC_WRITE)
+        access |= SECTION_MAP_WRITE;
+    if (desired & GENERIC_EXECUTE)
+        access |= SECTION_MAP_EXECUTE;
+    return access;
+}
+
 /* --- ObCreateSectionEx --------------------------------------------------- */
 
 HANDLE ObCreateSectionEx(HANDLE_TABLE *ht, uint64_t max_size_bytes,
@@ -153,7 +171,7 @@ HANDLE ObCreateSectionEx(HANDLE_TABLE *ht, uint64_t max_size_bytes,
 
         if (ObLookupObjectByName(path, ObpSectionType, 0, &existing) == 0
             && existing) {
-            h = ObpAllocateHandle(ht, existing, section_desired_access, 0);
+            h = ObpAllocateHandle(ht, existing, section_access(section_desired_access), 0);
             ObDereferenceObject(existing);
             return h;
         }
@@ -252,6 +270,7 @@ HANDLE ObCreateSectionEx(HANDLE_TABLE *ht, uint64_t max_size_bytes,
     so->size       = size_u32;
     so->page_count = page_count;
     so->map_count  = 0;
+    so->extending  = 0;
     memset(so->views, 0, sizeof(so->views));
     {
         uint64_t irqf;
@@ -279,8 +298,7 @@ HANDLE ObCreateSectionEx(HANDLE_TABLE *ht, uint64_t max_size_bytes,
                 snprintf(path, sizeof(path), "\\BaseNamedObjects\\%s", name);
                 if (ObLookupObjectByName(path, ObpSectionType, 0, &winner) == 0
                     && winner) {
-                    h = ObpAllocateHandle(ht, winner, section_desired_access,
-                                          0);
+                    h = ObpAllocateHandle(ht, winner, section_access(section_desired_access), 0);
                     ObDereferenceObject(winner);
                     ObDereferenceObject(so); /* discard our losing section */
                     klog(LOG_DEBUG, "ob",
@@ -300,7 +318,7 @@ HANDLE ObCreateSectionEx(HANDLE_TABLE *ht, uint64_t max_size_bytes,
         }
     }
 
-    h = ObpAllocateHandle(ht, so, section_desired_access, 0);
+    h = ObpAllocateHandle(ht, so, section_access(section_desired_access), 0);
     ObDereferenceObject(so);
 
     klog(LOG_DEBUG, "ob", "Section created: %u pages at 0x%x (handle=%d)",
@@ -340,7 +358,7 @@ HANDLE ObOpenSection(HANDLE_TABLE *ht, uint32_t desired_access,
     if (ObLookupObjectByName(path, ObpSectionType, 0, &body) != 0 || !body)
         return INVALID_HANDLE_VALUE;
 
-    h = ObpAllocateHandle(ht, body, desired_access, 0);
+    h = ObpAllocateHandle(ht, body, section_access(desired_access), 0);
     ObDereferenceObject(body);
     return h;
 }
@@ -367,11 +385,11 @@ uint64_t ob_section_leaf_bits(uint32_t protect)
  * `bits` the section allows. 0 for no view. */
 static uint64_t section_handle_bits(uint32_t access, uint64_t bits)
 {
-    if (!bits || !(access & (SECTION_MAP_READ | GENERIC_READ | GENERIC_ALL | MAXIMUM_ALLOWED)))
+    if (!bits || !(access & SECTION_MAP_READ))
         return 0;
-    if (!(access & (SECTION_MAP_WRITE | GENERIC_WRITE | GENERIC_ALL | MAXIMUM_ALLOWED)))
+    if (!(access & SECTION_MAP_WRITE))
         bits &= ~(uint64_t)VMM_FLAG_WRITABLE;
-    if (!(access & (SECTION_MAP_EXECUTE | GENERIC_EXECUTE | GENERIC_ALL | MAXIMUM_ALLOWED)))
+    if (!(access & SECTION_MAP_EXECUTE))
         bits |= VMM_FLAG_NX;
     return bits;
 }
@@ -405,7 +423,7 @@ uintptr_t ObMapViewOfSectionFull(HANDLE_TABLE *ht, HANDLE section_handle,
     spin_lock_irqsave(&so->lk, &irqf);
 
     bits = section_handle_bits(entry->granted_access, ob_section_leaf_bits(so->section_page_protect));
-    if (!so->phys_base || !bits) {
+    if (!so->phys_base || !bits || so->extending) {
         spin_unlock_irqrestore(&so->lk, irqf);
         return 0;
     }
@@ -659,7 +677,6 @@ NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes)
     uint32_t new_page_count;
     uint32_t old_page_count;
     uintptr_t old_phys;
-    uint32_t old_size;
     uint32_t copy_sz;
     uint64_t irqf;
 
@@ -691,45 +708,37 @@ NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes)
     /* Extending while views are mapped would strand callers on freed pages
      * once the backing is swapped. Reject until a versioned backing handoff
      * exists (per-process page tables + VAD). */
-    if (so->map_count > 0) {
+    if (so->map_count > 0 || so->extending) {
         spin_unlock_irqrestore(&so->lk, irqf);
         return STATUS_SECTION_NOT_EXTENDED;
     }
 
+    /* No view is mapped, and the backing is this call's, until it is done. */
+    so->extending = 1;
+
     copy_sz = so->size;
     old_phys = so->phys_base;
     old_page_count = so->page_count;
-    old_size = so->size;
 
     spin_unlock_irqrestore(&so->lk, irqf);
 
     new_phys = pmm_alloc_contiguous((uint64_t)new_page_count);
-    if (!new_phys)
+    if (!new_phys) {
+        spin_lock_irqsave(&so->lk, &irqf);
+        so->extending = 0;
+        spin_unlock_irqrestore(&so->lk, irqf);
         return STATUS_NO_MEMORY;
+    }
 
     memset((void *)mm_phys_to_hhdm(new_phys), 0, (size_t)new_page_count * PMM_FRAME_SIZE);
     memcpy((void *)mm_phys_to_hhdm(new_phys), (void *)mm_phys_to_hhdm(old_phys), (size_t)copy_sz);
 
     spin_lock_irqsave(&so->lk, &irqf);
 
-    /* Abort if another thread mutated phys_base/size OR installed a view
-     * during the unlocked alloc/copy window. A new view would be pinned to
-     * old_phys which we are about to free; returning STATUS_RETRY lets the
-     * caller re-attempt after the racing view is unmapped. */
-    if (so->phys_base != old_phys || so->size != old_size
-        || so->map_count != 0) {
-        spin_unlock_irqrestore(&so->lk, irqf);
-        {
-            uint32_t i;
-            for (i = 0; i < new_page_count; i++)
-                pmm_free_frame(new_phys + (uintptr_t)i * PMM_FRAME_SIZE);
-        }
-        return STATUS_SECTION_NOT_EXTENDED;
-    }
-
     so->phys_base = new_phys;
     so->size = (uint32_t)new_max_bytes;
     so->page_count = new_page_count;
+    so->extending = 0;
 
     spin_unlock_irqrestore(&so->lk, irqf);
 
