@@ -1580,9 +1580,13 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - Recommendation: Keep the initial probe and guarded final write. Once the create succeeds and the handle is published, preserve the successful operation status if the optional Disposition write faults, consistent with the section's accepted late-copy policy. Cover that status and the published handle in a regression.
 
 - [x] NtReadVirtualMemory undercounts a partial copy
-  - Fixed: a piece ends at the page boundary of either side; a ring-3 test counts a part.
+  - Fixed: the count is of the bytes that arrived; a ring-3 test counts a part.
   - P2, plan pass at `e05e02d30`, `src/kernel/nt/nt_memory.c:342-350`
   - Recommendation: Preserve the guarded destination copy’s remaining-byte count, add the bytes actually written to done, and return STATUS_PARTIAL_COPY when any bytes reached the destination. Add a ring-3 regression with a destination spanning writable and read-only pages that checks the prefix, status, and fifth-argument count together.
+
+- [x] [plan] A fault within one page can undercount a partial transfer
+  - Fixed: the copy says how many bytes did not arrive, and the count leaves out only those.
+  - P2, plan pass at `27354be80`, `src/kernel/nt/nt_memory.c:342-353`
 
 ---
 

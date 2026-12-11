@@ -205,8 +205,16 @@ NTSTATUS try_copy_from_user(void *dst, const void *user_src, uint64_t n)
 
 NTSTATUS try_copy_to_user(void *user_dst, const void *src, uint64_t n)
 {
+    uint64_t left;
+
+    return try_copy_to_user_left(user_dst, src, n, &left);
+}
+
+NTSTATUS try_copy_to_user_left(void *user_dst, const void *src, uint64_t n, uint64_t *left)
+{
     NTSTATUS st;
 
+    *left = n;
     if (n == 0)
         return STATUS_SUCCESS;
 
@@ -220,11 +228,10 @@ NTSTATUS try_copy_to_user(void *user_dst, const void *src, uint64_t n)
         return st;
 
     {
-        uint64_t rem;
         KERNEL_ACCESS_USER_BEGIN();   /* STAC under SMAP; CLAC always runs below */
-        rem = __uaccess_copy_to(user_dst, src, n);
+        *left = __uaccess_copy_to(user_dst, src, n);
         KERNEL_ACCESS_USER_END();
-        if (rem != 0)
+        if (*left != 0)
             return STATUS_ACCESS_VIOLATION;
     }
     return STATUS_SUCCESS;
