@@ -1208,9 +1208,9 @@ USER_CFLAGS := --target=x86_64-elf \
                -mno-mmx -mno-sse -mno-sse2 -std=gnu11 -O2 -g \
                -MMD -MP
 
-userland: $(SYSROOT)/hello.exe $(SYSROOT)/cmd.exe $(SYSROOT)/sysinfo.exe $(SYSROOT)/test_harness_smoke.exe $(SYSROOT)/test_syscall.exe $(SYSROOT)/test_faultinject.exe $(SYSROOT)/test_smoke_boot.exe $(SYSROOT)/test_optin_smoke_abort.exe $(SYSROOT)/test_optin_swap.exe $(SYSROOT)/test_stress_libc.exe $(SYSROOT)/test_perf_syscall.exe $(SYSROOT)/test_libc.exe $(SYSROOT)/test_ipc.exe $(SYSROOT)/test_process.exe $(SYSROOT)/test_fileio.exe $(SYSROOT)/test_win32.exe $(SYSROOT)/test_loader_elf.exe $(SYSROOT)/test_loader_pe.exe $(SYSROOT)/notprog.dll $(SYSROOT)/test_loader_eif.exe $(SYSROOT)/test_fastpath.exe $(SYSROOT)/test_fastpath_fuzz.exe $(SYSROOT)/test_forge.exe
+userland: $(SYSROOT)/hello.exe $(SYSROOT)/cmd.exe $(SYSROOT)/sysinfo.exe $(SYSROOT)/test_harness_smoke.exe $(SYSROOT)/test_syscall.exe $(SYSROOT)/test_faultinject.exe $(SYSROOT)/test_smoke_boot.exe $(SYSROOT)/test_optin_smoke_abort.exe $(SYSROOT)/test_optin_swap.exe $(SYSROOT)/test_stress_libc.exe $(SYSROOT)/test_perf_syscall.exe $(SYSROOT)/test_libc.exe $(SYSROOT)/test_ipc.exe $(SYSROOT)/test_process.exe $(SYSROOT)/test_fileio.exe $(SYSROOT)/test_win32.exe $(SYSROOT)/test_loader_elf.exe $(SYSROOT)/test_loader_pe.exe $(SYSROOT)/notprog.dll $(SYSROOT)/badimp.exe $(SYSROOT)/test_loader_eif.exe $(SYSROOT)/test_fastpath.exe $(SYSROOT)/test_fastpath_fuzz.exe $(SYSROOT)/test_forge.exe
 
-$(SYSROOT)/hello.exe $(SYSROOT)/cmd.exe $(SYSROOT)/sysinfo.exe $(SYSROOT)/test_harness_smoke.exe $(SYSROOT)/test_syscall.exe $(SYSROOT)/test_faultinject.exe $(SYSROOT)/test_smoke_boot.exe $(SYSROOT)/test_optin_smoke_abort.exe $(SYSROOT)/test_optin_swap.exe $(SYSROOT)/test_stress_libc.exe $(SYSROOT)/test_perf_syscall.exe $(SYSROOT)/test_libc.exe $(SYSROOT)/test_ipc.exe $(SYSROOT)/test_process.exe $(SYSROOT)/test_fileio.exe $(SYSROOT)/test_win32.exe $(SYSROOT)/test_loader_elf.exe $(SYSROOT)/test_loader_pe.exe $(SYSROOT)/notprog.dll $(SYSROOT)/test_loader_eif.exe $(SYSROOT)/test_fastpath.exe $(SYSROOT)/test_fastpath_fuzz.exe $(SYSROOT)/test_forge.exe &: sysroot user/hello.c user/cmd.c user/sysinfo/sysinfo.c \
+$(SYSROOT)/hello.exe $(SYSROOT)/cmd.exe $(SYSROOT)/sysinfo.exe $(SYSROOT)/test_harness_smoke.exe $(SYSROOT)/test_syscall.exe $(SYSROOT)/test_faultinject.exe $(SYSROOT)/test_smoke_boot.exe $(SYSROOT)/test_optin_smoke_abort.exe $(SYSROOT)/test_optin_swap.exe $(SYSROOT)/test_stress_libc.exe $(SYSROOT)/test_perf_syscall.exe $(SYSROOT)/test_libc.exe $(SYSROOT)/test_ipc.exe $(SYSROOT)/test_process.exe $(SYSROOT)/test_fileio.exe $(SYSROOT)/test_win32.exe $(SYSROOT)/test_loader_elf.exe $(SYSROOT)/test_loader_pe.exe $(SYSROOT)/notprog.dll $(SYSROOT)/badimp.exe $(SYSROOT)/test_loader_eif.exe $(SYSROOT)/test_fastpath.exe $(SYSROOT)/test_fastpath_fuzz.exe $(SYSROOT)/test_forge.exe &: sysroot user/hello.c user/cmd.c user/sysinfo/sysinfo.c \
                                                                               user/test/test_harness_smoke.c \
                                                                               user/test/test_forge.c \
                                                                               user/test/test_syscall.c \
@@ -1343,6 +1343,10 @@ $(SYSROOT)/hello.exe $(SYSROOT)/cmd.exe $(SYSROOT)/sysinfo.exe $(SYSROOT)/test_h
 		-fuse-ld=lld-link -Wl,/dll -Wl,/entry:_start -Wl,/subsystem:console \
 		-Wl,/nodefaultlib -o $(BUILD_DIR)/user/test/notprog.dll \
 		user/test/test_loader_pe.c
+	@# The same program with an import directory that runs past its image: its
+	@# loader refuses it late (test_process.c sub-test 4c).
+	python3 scripts/build-badimp.py $(BUILD_DIR)/user/test/test_loader_pe.exe \
+		$(BUILD_DIR)/user/test/badimp.exe
 	@# EIF: NASM -f bin emits raw x86-64 code, then scripts/build-eif.py
 	@# wraps it in a 64-byte EIF header + 32-byte segment descriptor.
 	@# No CRT, no linker -- the EIF format is its own container.
@@ -1382,6 +1386,7 @@ $(SYSROOT)/hello.exe $(SYSROOT)/cmd.exe $(SYSROOT)/sysinfo.exe $(SYSROOT)/test_h
 	@cp -f $(BUILD_DIR)/user/test/test_loader_elf.exe $(SYSROOT)/test_loader_elf.exe
 	@cp -f $(BUILD_DIR)/user/test/test_loader_pe.exe  $(SYSROOT)/test_loader_pe.exe
 	@cp -f $(BUILD_DIR)/user/test/notprog.dll $(SYSROOT)/notprog.dll
+	@cp -f $(BUILD_DIR)/user/test/badimp.exe $(SYSROOT)/badimp.exe
 	@cp -f $(BUILD_DIR)/user/test/test_loader_eif.exe $(SYSROOT)/test_loader_eif.exe
 	@cp -f $(BUILD_DIR)/user/test/test_fastpath.exe $(SYSROOT)/test_fastpath.exe
 	@cp -f $(BUILD_DIR)/user/test/test_fastpath_fuzz.exe $(SYSROOT)/test_fastpath_fuzz.exe

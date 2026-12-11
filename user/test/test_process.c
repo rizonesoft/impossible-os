@@ -49,6 +49,8 @@ UTEST_DEFINE_STATE();
 
 /* A real file that is no program: exec refuses it, and its caller runs on. */
 #define GARBAGE_IMAGE_NAME "hello.txt"
+/* A PE its loader refuses late, at its imports. */
+#define BAD_IMPORTS_IMAGE_NAME "badimp.exe"
 /* A PE linked as a DLL: a format the loader knows, refused as not a program. */
 #define DLL_IMAGE_NAME "notprog.dll"
 
@@ -283,6 +285,18 @@ int main(void)
         UTEST_ASSERT(st == STATUS_SUCCESS && q.Length == 2u && qw[0] == (unsigned short)'0',
                      "a refused exec leaves the caller's environment as it was");
         (void)tp_nt3(SSDT_NtSetEnvironmentVariable, (unsigned long long)&n, 0ULL, 0ULL);
+    }
+
+    /* ---- Sub-test 4c: a file refused as late as its imports ------------- *
+     * The loader is well into this one, in the new address space, when it
+     * refuses it; this process, which execs it itself, runs on with its own. */
+    {
+        char *const bad_argv[] = { (char *)BAD_IMPORTS_IMAGE_NAME, (char *)0 };
+        static volatile unsigned int kept = 0x5AFEu;
+
+        UTEST_ASSERT(sys_exec(BAD_IMPORTS_IMAGE_NAME, bad_argv, (char *const *)0) == -1,
+                     "exec of a PE with bad imports returns -1");
+        UTEST_ASSERT(kept == 0x5AFEu, "and leaves the caller its data");
     }
 
     /* ---- Sub-test 5: injected OOM refusal leaves the OLD image intact ---- *

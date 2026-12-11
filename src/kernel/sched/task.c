@@ -3227,11 +3227,22 @@ static uintptr_t exec_address_space(void)
     return root;
 }
 
-/* Move the running task into `root` and free the address space it leaves, with
- * everything the kernel recorded about it. */
-static void exec_switch_root(uint32_t pid, uintptr_t root)
+/* Run the calling task in `root`, 0 for the kernel's. */
+static void exec_enter_root(uint32_t pid, uintptr_t root)
 {
-    uintptr_t left = tasks[pid].cr3;
+    uint64_t flags;
+    uintptr_t cr3 = root ? root : vmm_get_kernel_cr3();
+
+    flags = local_irq_save();
+    tasks[pid].cr3 = root;
+    __asm__ volatile("mov %0, %%cr3" : : "r"(cr3) : "memory");
+    local_irq_restore(flags);
+}
+
+/* Free the address space the calling task has left, with everything the
+ * kernel recorded about it. */
+static void exec_drop_root(uint32_t pid, uintptr_t left)
+{
     uint64_t flags;
     uint32_t i;
 
@@ -3250,12 +3261,20 @@ static void exec_switch_root(uint32_t pid, uintptr_t root)
     tasks[pid].tls_expansion_allocated = 0;
     spin_unlock_irqrestore(&tls_lock, flags);
 
-    tasks[pid].cr3 = root;
-    __asm__ volatile("mov %0, %%cr3" : : "r"(root) : "memory");
-
     vmm_destroy_user_pml4(left);
     ObRundownSectionViews(pid);
 }
+
+#ifdef KERNEL_TESTS
+void task_exec_test_replace_root(uintptr_t root)
+{
+    uint32_t pid = current_task;
+    uintptr_t left = tasks[pid].cr3;
+
+    exec_enter_root(pid, root);
+    exec_drop_root(pid, left);
+}
+#endif
 
 /* The exec/thread-entry frame builders below write a 22-qword ring-3 iretq
  * frame through a raw uint64_t *sp, and task_exec_take_pending_frame() hands
@@ -3354,7 +3373,8 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
     uint64_t *argv_addrs = (uint64_t *)0;
     int       use_argv = 0;
     /* The new program's address space, complete before the commit point. */
-    uintptr_t new_root;
+    uintptr_t new_root, old_root;
+    const char *fmt_name = (const char *)0;
     uint32_t i;
     /* New thread-0 TEB. Held here from its (fallible) allocation until the
      * publication window wires it into GS -- see the TEB block for why the
@@ -3407,13 +3427,11 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
     }
 
     /* A file its format's loader would refuse (a DLL, a malformed PE) is
-     * refused here, from its bytes alone, while the caller's image is intact:
-     * past the commit point the same refusal costs the caller its running
-     * image. What the load needs that another load could take (a PE's image
-     * record) is claimed with it, before anything is allocated. A caller that
-     * claimed earlier (SYS_EXEC, before it replaced argv) keeps its claim until
-     * the commit point. exec_load_fmt_ticket consumes the claim; every
-     * pre-commit return below gives it back. */
+     * refused here from its bytes alone, before anything is allocated. What
+     * the load needs that another load could take (a PE's image record) is
+     * claimed with it. A caller that claimed earlier (SYS_EXEC, before it
+     * replaced argv) keeps its claim until the load. exec_load_fmt_ticket
+     * consumes it; every return before that gives it back. */
     if (!(claim && claim->admitted) && exec_reserve(data, size, &ticket, &exec_err) != 0) {
         klog(LOG_ERROR, "sched", "task_exec: PID %u: %s", (uint64_t)pid,
              exec_err == EBUSY ? "there is no place for the image"
@@ -3478,11 +3496,25 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
         return -1;
     }
 
-    /* A caller's own claim is taken over once nothing can fail. */
+    /* The load consumes the claim, the caller's own when it brought one. */
     if (claim && claim->fmt) {
         ticket = *claim;
         claim->fmt = (const exec_format_t *)0;
         claim->token = -1;
+    }
+
+    /* Load the image into the new address space while the old one stands, so a
+     * file its loader refuses, or has no memory for, costs the caller nothing. */
+    old_root = tasks[pid].cr3;
+    exec_enter_root(pid, new_root);
+    entry = exec_load_fmt_ticket(data, size, &ticket, &exec_err, &fmt_name);
+    if (entry == 0) {
+        klog(LOG_DEBUG, "sched", "exec_load failed (err=%u) -- exec refused", (uint64_t)exec_err);
+        exec_enter_root(pid, old_root);
+        vmm_destroy_user_pml4(new_root);
+        (void)task_free_kernel_stack(new_kstack);
+        if (argv_addrs) kfree(argv_addrs);
+        return -1;
     }
 
     /* ================= COMMIT POINT =================
@@ -3490,34 +3522,16 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
      * The old address space is freed here, so past this line the task cannot
      * be returned to its caller: every failure goes through
      * exec_commit_failure(). Keep new fallible work ABOVE this line. */
-    exec_switch_root(pid, new_root);
+    exec_drop_root(pid, old_root);
 
-    /* Load the binary via multi-format dispatcher (ELF, PE32+, EIF).
-     * exec_load_fmt also publishes the matched format name (pointer
-     * into the static format-registry table) which we stash on the
-     * task so the launcher can log which loader picked this binary.
-     * Cleared FIRST so a failing re-exec on an already-exec'd task
-     * does not leave the previous image's format name behind --
-     * readers of loaded_format must see NULL on failure, not stale
-     * state from the last successful exec. */
-    tasks[pid].loaded_format = (const char *)0;
-    /* Same reason, same moment: exec replaces the process IMAGE, and a
-     * test report is per-image. The three task CONSTRUCTORS reset this,
-     * but exec is the constructor-equivalent that was missed -- without
-     * it a task that reported and then exec'd would make the new image's
-     * UTEST_END read as a forbidden SECOND submission (sticky INVALID,
-     * so the launcher fails a binary that did nothing wrong), and in the
-     * other direction the pre-exec image's counts would be reconciled
-     * against the post-exec image's exit status. */
-    TASK_UTEST_REPORT_RESET(&tasks[pid]);
-    const char *fmt_name = (const char *)0;
-    entry = exec_load_fmt_ticket(data, size, &ticket, &exec_err, &fmt_name);
-    if (entry == 0) {
-        klog(LOG_DEBUG, "sched", "exec_load failed (err=%u)", (uint64_t)exec_err);
-        return exec_commit_failure(pid, "image load failed",
-                                   new_kstack, argv_addrs);
-    }
+    /* Which loader took it (a static string), for the launcher's log. */
     tasks[pid].loaded_format = fmt_name;
+    /* A test report is per image, and the three task CONSTRUCTORS reset it;
+     * exec starts an image too. Without this a task that reported and then
+     * exec'd would make the new image's UTEST_END read as a forbidden second
+     * submission, and the old image's counts would be reconciled against the
+     * new one's exit status. */
+    TASK_UTEST_REPORT_RESET(&tasks[pid]);
 
     /* Mark the process as having exec'd (monotonic). Done under the job-control
      * lock (pgroup_note_exec) so it is mutually EXCLUSIVE with a concurrent

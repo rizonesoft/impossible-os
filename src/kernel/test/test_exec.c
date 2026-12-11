@@ -23,6 +23,7 @@
 #include "kernel/mm/user_range.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/cpuid.h"
+#include "kernel/sched/spinlock.h"
 #include "kernel/cpu_security.h"
 #include "kernel/test/klog_suppress.h"
 #include "kernel/mm/pmm.h"
@@ -3298,6 +3299,154 @@ static void test_exec_snapshot_str(void)
     vmm_destroy_user_pml4(root);
 }
 
+/* An exec whose loader refuses the file late leaves its caller as it was. */
+static void exec_refused_whole(const uint8_t *buf, uint64_t size, const char *what)
+{
+    const uintptr_t va = 0x10000000u;
+    struct task *self = task_current();
+    uintptr_t root = vmm_create_user_pml4(), frame = pmm_alloc_frame();
+    uint64_t free0;
+
+    if (!root || !frame || vmm_map_user_page(root, va, frame) != 0) {
+        if (frame)
+            pmm_free_frame(frame);
+        vmm_destroy_user_pml4(root);
+        TEST_SKIP("no memory");
+        return;
+    }
+    exec_test_enter_root(root);
+    *(volatile uint64_t *)va = 0x5AFE5AFEu;
+    free0 = pmm_get_free_frames();
+    TEST_ASSERT_EQ(task_exec(buf, size, (struct task_exec_staging *)0), -1, what);
+    TEST_ASSERT(pmm_get_free_frames() + (USER_ELF_END - USER_ELF_BASE) / 8192u > free0,
+                "the new address space went back");
+    TEST_ASSERT_EQ(self->cr3, root, "the caller has its own address space");
+    TEST_ASSERT_EQ(vmm_active_root(), root, "and runs in it");
+    TEST_ASSERT_EQ(*(volatile uint64_t *)va, 0x5AFE5AFEull, "with its data");
+    exec_test_enter_root(0);
+    vmm_destroy_user_pml4(root);
+}
+
+static void test_exec_late_refusal(void)
+{
+    uint8_t buf[1024];
+    uint32_t i;
+
+    TEST_KLOG_SUPPRESS("pe");
+    TEST_KLOG_SUPPRESS("elf");
+    TEST_KLOG_SUPPRESS("eif");
+    TEST_KLOG_SUPPRESS("exec");
+    TEST_KLOG_SUPPRESS("sched");
+    /* A PE whose import directory runs past its image: twice, as the first
+     * must give its place back. */
+    for (i = 0; i < 2; i++) {
+        memset(buf, 0, sizeof(buf));
+        build_minimal_pe32plus(buf);
+        pe_test_set_base(buf, 0x1C0200000ULL);
+        buf[0x110] = 0xF0; buf[0x111] = 0x1F;
+        buf[0x114] = 40;
+        exec_refused_whole(buf, sizeof(buf), "a PE with a bad import directory");
+    }
+    memset(buf, 0, sizeof(buf));
+    buf[0] = 0x7F; buf[1] = 'E'; buf[2] = 'L'; buf[3] = 'F';
+    exec_refused_whole(buf, 64, "a damaged ELF");
+    eif_test_build_header(buf, 64);
+    ((eif_header_t *)buf)->metadata_offset = 0x1000;
+    exec_refused_whole(buf, 64, "a damaged EIF");
+}
+
+/* A TEB of two pages for the calling task, with no thread switch while it has
+ * it: the scheduler expects a program's. 0, or -1 with no memory. */
+static int exec_test_tls_begin(uintptr_t va)
+{
+    uint32_t i;
+
+    for (i = 0; i < 2u; i++) {
+        uintptr_t frame = pmm_alloc_frame();
+
+        if (!frame || vmm_map_user_page(task_current()->cr3, va + i * 4096u, frame) != 0) {
+            if (frame)
+                pmm_free_frame(frame);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* Thread-local storage goes with the program it was made by: a refused exec
+ * leaves it, and the next program starts with none. */
+static void test_exec_tls(void)
+{
+    const uintptr_t teb = 0x10000000u;
+    struct task *self = task_current();
+    uint8_t junk[64];
+    uintptr_t next;
+    uint64_t flags, read = 0;
+    int slot = 0, i;
+
+    if (self->teb) {
+        TEST_SKIP("the calling task is a program");
+        return;
+    }
+    TEST_KLOG_SUPPRESS("elf");
+    TEST_KLOG_SUPPRESS("exec");
+    TEST_KLOG_SUPPRESS("sched");
+    memset(junk, 0, sizeof(junk));
+    junk[0] = 0x7F; junk[1] = 'E'; junk[2] = 'L'; junk[3] = 'F';
+    next = vmm_create_user_pml4();
+    if (!next) {
+        TEST_SKIP("no memory");
+        return;
+    }
+    exec_test_enter_root(next);
+    if (exec_test_tls_begin(teb) != 0) {
+        TEST_SKIP("no memory");
+        goto done;
+    }
+    flags = local_irq_save();
+    self->teb = (void *)teb;
+    for (i = 0; i < 65; i++)
+        slot = tls_alloc(self->pid);
+    if (slot == 64)
+        tls_set_value(self->pid, 64u, 0xCAFEBABEu);
+    self->teb = (void *)0;
+    local_irq_restore(flags);
+    TEST_ASSERT_EQ(slot, 64, "the 65th slot is an expansion slot");
+
+    TEST_ASSERT_EQ(task_exec(junk, sizeof(junk), (struct task_exec_staging *)0), -1, "an exec is refused");
+    flags = local_irq_save();
+    self->teb = (void *)teb;
+    read = tls_get_value(self->pid, 64u);
+    self->teb = (void *)0;
+    local_irq_restore(flags);
+    TEST_ASSERT_EQ(read, 0xCAFEBABEull, "and the slot keeps its value");
+
+    next = vmm_create_user_pml4();
+    if (!next) {
+        TEST_SKIP("no memory");
+        goto done;
+    }
+    task_exec_test_replace_root(next);
+    if (exec_test_tls_begin(teb) != 0) {
+        TEST_SKIP("no memory");
+        goto done;
+    }
+    flags = local_irq_save();
+    self->teb = (void *)teb;
+    slot = tls_alloc(self->pid);
+    for (i = 1; i < 65; i++)
+        if (tls_alloc(self->pid) != i)
+            break;
+    read = tls_get_value(self->pid, 64u);
+    self->teb = (void *)0;
+    local_irq_restore(flags);
+    TEST_ASSERT_EQ(slot, 0, "the next program's first slot is the first");
+    TEST_ASSERT_EQ(i, 65, "and it has all of them");
+    TEST_ASSERT_EQ(read, 0ull, "empty");
+done:
+    task_exec_test_replace_root(0);
+}
+
 /* Two processes with different images at one base: each has its own code,
  * exception table and cold pages, and the end of one leaves the other's. */
 static void test_pe_images_are_per_process(void)
@@ -3612,6 +3761,8 @@ void test_register_exec(void)
                             test_pe_unwind_noaccess_and_unload_safe, TEST_CAT_EXEC);
     test_suite_register_cat("PE: exec revokes parent CR3 grants",
                             test_pe_images_are_per_process, TEST_CAT_EXEC);
+    test_suite_register_cat("exec: a late refusal keeps the caller", test_exec_late_refusal, TEST_CAT_EXEC);
+    test_suite_register_cat("exec: thread-local storage starts again", test_exec_tls, TEST_CAT_EXEC);
     test_suite_register_cat("exec: copy of a path or argument", test_exec_snapshot_str, TEST_CAT_EXEC);
     test_suite_register_cat("VMM: nofault copy reads image frames",
                             test_vmm_copy_active_nofault_image_frames, TEST_CAT_EXEC);

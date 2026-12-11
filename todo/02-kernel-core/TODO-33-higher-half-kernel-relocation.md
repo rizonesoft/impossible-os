@@ -41,7 +41,7 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 - Kernel text/data/bss live in the upper canonical half (Windows-style `0xFFFF800000000000` region / Linux-style `0xffffffff80000000`), mapped shared into every process.
 - User space owns the entire private lower half; the `0x800000` ceiling, the `user_range.h` constants, the `0x900000` guard, and the `scripts/build.sh` BSS-collision guard are retired.
 - A direct/physical map lets the kernel reach physical memory at a fixed high offset (HHDM-style) without identity-mapping low memory.
-- KASLR, SMEP/SMAP, KPTI, and PCID are unblocked; this TODO is their prerequisite. The LIVE owner is `02-kernel-core/TODO-10-kernel-security-hardening` (§2 SMEP/SMAP, §4-§6 KPTI, §7 PCID, §14 KASLR -- all `[/]` + Deferred-stamped on this TODO); `03-memory-concurrency/TODO-02` carries a parallel all-`[ ]` plan for the same features. See the ownership note under §6.
+- KASLR, SMEP/SMAP, KPTI, and PCID are unblocked; this TODO is their prerequisite. The LIVE owner is `02-kernel-core/TODO-10-kernel-security-hardening` (§2 SMEP/SMAP, §4-§6 KPTI, §7 PCID, §14 KASLR -- all `[/]` + Deferred-stamped on this TODO); `03-memory-concurrency/TODO-02` marks its own copies superseded.
 
 ## Implementation Order
 
@@ -65,13 +65,13 @@ title: "TODO-33 -- Higher-Half Kernel Relocation"
 | 💎  |  23   | Private process memory and its NT calls (split from §5)                                                           | §4                  |  [x]   |
 | 💎  |   5   | `boot_info` / framebuffer handoff + identity teardown                                                             | §3, §23, D01 T01 §8 |  [x]   |
 | 💎  |   6   | Per-process PML4: kernel high shared, user low private                                                            | §3, D01 T10 §8      |  [/]   |
+| 💎  |  25   | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private -- 3 left when its review chain stopped  | §6                  |  [ ]   |
 | 💎  |   7   | Retire `0x800000` USER_BASE ceiling + BSS guard                                                                   | §6                  |  [ ]   |
 | ⭐  |   8   | 5-level paging (LA57) support -- exceeds Win11                                                                    | §1, §3              |  [/]   |
 | 💎  |  20   | Review follow-up: Linker VMA/LMA Split + Higher-Half Jump -- 1 left when its review chain stopped                 | §3, T12 §6          |  [ ]   |
 | 💎  |  21   | Review follow-up: Descriptor Tables + Per-CPU at High Addresses + AP Path -- 4 left when its review chain stopped | §4                  |  [x]   |
 | 💎  |  22   | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff -- 4 left when its review chain stopped     | §5                  |  [/]   |
 | 💎  |  24   | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff -- 3 left when its review chain stopped   | §22                 |  [/]   |
-| 💎  |  25   | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private -- 3 left when its review chain stopped  | §6                  |  [ ]   |
 
 > 💎 = parity work -- matches the Windows 11 and Linux memory model.
 > ⭐ = exclusive work -- LA57 5-level paging is supported by Linux but **not** Windows; Impossible OS can surpass Win11 here.
@@ -732,7 +732,7 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
 - [x] On PML4 creation (`TODO-10 §8` path), copy/alias the kernel's upper-half PML4 entries into every new process PML4 (shared, supervisor-only).
   - `vmm_create_user_pml4()` makes one frame: lower half empty, upper half copied from the kernel's root without the User bit.
 - [x] Prepopulate + permanently own the kernel upper-half hierarchy so a later kernel mapping never needs a NEW top-level entry propagated into live PML4s; otherwise implement synchronized propagation to every process PML4
-  - Every upper top-level entry is made in `vmm_init()`; `vmm_map_page()` refuses a kernel address whose entry is missing.
+  - The kernel's windows come with the loader's root and `vmm_init()` adds the device window's entry; `vmm_map_page()` refuses a kernel address whose entry is missing.
 - [x] Pin shared-frame ownership: process PML4 teardown must never free kernel upper-half tables; require a cross-CPU TLB-shootdown test for a kernel mapping added after processes exist
   - `vmm_destroy_user_pml4()` walks the lower half alone. The shootdown proof is the stack guard tests, primed on another CPU; `test_highhalf.c` sees a later kernel mapping and guard through an existing root.
 - [x] User mappings go in the lower half only; remove the assumption that user pages live just above the kernel.
@@ -752,7 +752,7 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
 > [!NOTE]
 > **Unblocks:** with the kernel high (supervisor-only) and user low (user-only), the whole Meltdown/ret2user isolation stack becomes implementable. This section is its structural prerequisite.
 > → XREF: `02-kernel-core/TODO-10-kernel-security-hardening.md` -- the LIVE owner, whose sections are Deferred-stamped on this TODO: §2 (item: "Commit: `kernel/security: CR4 SMEP/SMAP live, IDT clac/SMAP entry path`"), §6 (item: "Commit: `\"kernel/security: KPTI dual page tables, user_cr3 allocation, Meltdown isolation active\"`"), §7 (item: "Commit: `\"kernel/security: PCID TLB tagging, NOFLUSH CR3 writes, INVPCID for targeted flush\"`"), §14 (item: "Commit: `\"kernel/security: KASLR: bootloader RDRAND slide, ELF relocation, kaslr_slide in boot_info\"`").
-> → XREF: `03-memory-concurrency/TODO-02-memory-security.md §3/§4` (SMEP / SMAP) + `§6` (KPTI) -- a PARALLEL all-`[ ]` plan for the same features, with no cross-reference to D02 T10 in either direction. Ownership is FORKED; resolving it is a cross-domain call filed for the operator (`overnight-todo.md`), not this TODO's to make. PCID is already owned by D02 T10 §7 -- do not re-file it here.
+> → XREF: `03-memory-concurrency/TODO-02-memory-security.md §3/§4/§6` -- superseded: `02-kernel-core/TODO-10-kernel-security-hardening.md` is the sole owner of SMEP/SMAP, KPTI and KASLR (resolved 2026-07-16).
 
 - [x] Check mapping failures before writing through a new user VA
   - P1, plan pass at `a444420b9`, `src/kernel/sched/task.c:3325-3339`
@@ -780,7 +780,7 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - Done by the existing tests of `vmm_install_stack_guard()`: primed on another CPU, and a refused flush keeps the frame.
 - [x] Review round 1 at `754b83442` (4 P1, 4 P2, 3 P3)
   - Fixed: a program's page fault ends that program, not the machine; `exec` copies its path from user memory; a read-only section maps read-only; a view is unmapped by address after its handle closes; a failed map gives back its addresses; views run down in the root they were mapped in.
-  - rejected: exec commits before loading the image, because a file its loader would refuse is refused before the commit, and only running out of memory is left after it; Linux ends the program there too.
+  - rejected then, fixed after the completion pass: `exec` commits before loading the image.
   - rejected: a refused exec leaves the new environment, because the transactional commit is the open follow-up of `02-kernel-core/TODO-22-environment-variables.md` section 4.
   - rejected: fork copies with interrupts off, because copy-on-write fork owns it (`03-memory-concurrency/TODO-05-advanced-virtual-memory.md` section 1).
   - rejected: dynamic unwind tables have one namespace, because only kernel tests register any.
@@ -801,7 +801,7 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - rejected: module records move one at a time, because the table holds 64.
 - [x] A read-only section requested from ring 3 is created writable
   - P1, plan pass at `8ef00fc44`: ring 3's fifth argument never reaches the handler.
-  - Filed in `02-kernel-core/TODO-12-native-api-ssdt.md` section 3 (item: "Extend INT 0x2E + SYSCALL entry to read stack arguments 5-6+"), built right after this section, for every call.
+  - Filed in `02-kernel-core/TODO-12-native-api-ssdt.md` section 3 (item: "Extend INT 0x2E + SYSCALL entry to read stack arguments 5-6+"), for every call; `todo/focus-plan.md` has its place in the order.
 - [x] Review round 4 at `4eb1a2dd8` (2 P1, 3 P3)
   - Fixed: a PE has its stack's room again; a test that runs out of memory ends; `fork` refuses a swapped page of managed memory.
   - rejected: the PE test does not read the argument it passes, because `test_process.exe` does.
@@ -835,6 +835,43 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - Done: the test asks after each root's end.
   - P3, plan pass at `35027edf9`, `src/kernel/test/test_ob.c:1705-1723`
   - Recommendation: Assert `!pmm_frame_is_free(first)` immediately after explicit unmap, after teardown while the handle survives, and after destroying the final root while the view still holds the section. Keep the existing free-state assertion after final rundown.
+
+- [x] A PE import error destroys the caller after exec admission
+  - Fixed for every format: `exec` loads the image in the new address space while the old one stands, and gives the old one up only then. `test_process.exe` execs a PE with bad imports and runs on; `test_exec.c` does it for each format.
+  - P1, completion pass at `b0a23f22c`, `src/kernel/pe.c:1602-1615`
+  - Recommendation: Complete fallible import validation or loading in the candidate address space while the old root is recoverable. Exercise the existing malformed-import fixture through sys_exec and assert that it returns failure with the caller's data intact.
+- [x] The later kernel mapping test can pass without installing a mapping
+  - Fixed: a refused mapping fails the test.
+  - P3, completion pass at `b0a23f22c`, `src/kernel/test/test_highhalf.c:821-828`
+  - Recommendation: Handle fixture allocation failure explicitly, then assert that the production map succeeds before checking visibility and removal through the existing process root.
+- [x] The checked section-view test does not prove exec rundown or backing-frame lifetime
+  - Fixed: the test replaces the address space as `exec` does, reuses the address for another section, and checks that the last view's end frees both frames.
+  - P3, completion pass at `b0a23f22c`, `src/kernel/test/test_ob.c:1718-1737`
+  - Recommendation: Exercise exec with a live view and reuse its VA for a different section. Observe release of the fixture's own backing frames and verify each is released exactly once at final rundown.
+- [x] Exec fault injection misses failure after data-frame allocation
+  - rejected: that mapping takes no memory, so nothing can fail it. The PEB, its two pages and the shared-data page `exec` mapped before its commit point are in one 2 MiB span, whose table is already there.
+  - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:757-760`
+  - Recommendation: Inject a mapping failure after the data frames exist, including after one successful install. Verify the exec failure outcome and release of both attached and unattached fixture frames.
+- [x] Fresh image data does not exercise TLS allocation state across exec
+  - Fixed: `test_exec.c` fills an expansion slot, sees a refused `exec` keep it, and finds none of it in the next program.
+  - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:773-776`
+  - Recommendation: Use the kernel TLS API in a test fixture to allocate and populate an expansion slot, verify preservation on precommit refusal, and verify fresh allocation state after replacement.
+- [x] The security ownership cross-reference contradicts both owner records
+  - Fixed.
+  - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:754-755`
+  - Recommendation: Point both summaries to the recorded ownership resolution. Keep enforcement in the existing owner sections.
+- [x] The PML4 initialization record overstates the populated range
+  - Fixed.
+  - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:734-735`
+  - Recommendation: Name the inherited windows and the MMIO slot created at initialization, and document that mappings outside the established slots are refused.
+- [x] The recorded build order disagrees with the active plans
+  - Fixed.
+  - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:802-804`
+  - Recommendation: Retain the section 3 ownership link, correct its sequencing note, and align the local table with section 25 as the next build.
+- [x] The section 25 impact note omits process termination
+  - Fixed at its cause: a damaged ELF or EIF no longer ends its caller.
+  - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:2051-2053`
+  - Recommendation: Include the ELF/EIF caller-termination case in the follow-up impact note and distinguish it from the guarded-stack leak and bounded string reread.
 
 ---
 
@@ -2078,11 +2115,13 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
   - P2, round pass at `5fd9d5b0f`, `src/kernel/test/test_ob.c:1717-1724`
   - Recommendation: Record successful frees of both fixture frames at the PMM release operation. Assert that neither was released before the final rundown and that each was released once during it.
 
-- [ ] Exec rereads short strings already present in its scratch buffer
+- [x] Exec rereads short strings already present in its scratch buffer
+  - Fixed.
   - P3, performance pass at `e78d5055b`, `src/kernel/sched/syscall.c:698-708`
   - Done when: a string that ends in its first part is taken from there.
 
-- [ ] A damaged ELF or EIF file ends the program that execs it
+- [x] A damaged ELF or EIF file ends the program that execs it
+  - Fixed with section 6's import finding: the image loads before the old address space goes.
   - Only a PE is checked before `exec` commits (`src/kernel/exec.c`, the two formats with no `admit`); the same refusal of an ELF or EIF comes after the caller's image is gone.
   - Done when: both formats have an `admit` that runs the loader's own checks, and a test execs a truncated file of each and goes on running.
 

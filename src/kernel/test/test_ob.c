@@ -1693,48 +1693,51 @@ static void test_section_views_rundown(void)
     uint64_t prot;
     uintptr_t root, phys = 0, first = 0, va;
     HANDLE_TABLE ht;
-    HANDLE h;
+    HANDLE h, other;
     int k;
 
     ob_handle_table_init(&ht);
     h = ObCreateSection(&ht, 8192, SECTION_ALL_ACCESS, (const char *)0);
-    TEST_ASSERT(h != INVALID_HANDLE_VALUE, "a section of two pages");
+    other = ObCreateSection(&ht, 8192, SECTION_ALL_ACCESS, (const char *)0);
+    if (h == INVALID_HANDLE_VALUE || other == INVALID_HANDLE_VALUE) {
+        ob_handle_table_destroy(&ht);
+        TEST_SKIP("no memory for two sections");
+        return;
+    }
     for (k = 0; k < 3; k++) {
         root = vmm_create_user_pml4();
         if (!root)
             break;
-        self->cr3 = root;
+        task_exec_test_replace_root(root);      /* the last program's views go here */
         if (k == 0)
             self->next_section_view_va = 0;
-        va = ObMapViewOfSection(&ht, h, self->pid);
+        va = ObMapViewOfSection(&ht, k == 1 ? other : h, self->pid);
         TEST_ASSERT_EQ((uint64_t)va, (uint64_t)SECTION_VIEW_BASE, "a view at the first address, each time");
         if (!va || !vmm_user_leaf(root, va + 4096u, &phys, &prot)) {
             TEST_ASSERT(0, "its pages are the process's");
-            self->cr3 = 0;
-            vmm_destroy_user_pml4(root);
-            ObRundownSectionViews(self->pid);
             break;
         }
         if (k == 0)
             first = phys;
-        TEST_ASSERT_EQ((uint64_t)phys, (uint64_t)first, "the section's own frame, so it was never freed");
+        TEST_ASSERT_EQ(phys == first, k != 1, "of the section it asked for");
         if (k == 0) {
             TEST_ASSERT_EQ(ObUnmapViewOfSection(&ht, h, va), 0, "unmapped by the process");
             TEST_ASSERT_EQ(vmm_user_leaf(root, va, &phys, &prot), 0, "the first page went");
             TEST_ASSERT_EQ(vmm_user_leaf(root, va + 4096u, &phys, &prot), 0, "and the second");
         }
-        if (k == 2)
-            ob_handle_table_destroy(&ht);       /* the view alone keeps the section */
-        self->cr3 = 0;
-        vmm_destroy_user_pml4(root);
-        TEST_ASSERT_EQ(atomic_read(&ObpSectionType->total_objects), live0 + 1, "it outlives each root");
-        ObRundownSectionViews(self->pid);
     }
-    if (k < 3) {
-        ob_handle_table_destroy(&ht);
-        TEST_SKIP("no memory for a user root");
+    ob_handle_table_destroy(&ht);       /* a live view alone keeps its section */
+    if (k == 3) {
+        TEST_ASSERT_EQ(atomic_read(&ObpSectionType->total_objects), live0 + 1, "the one with a view stays");
+        pmm_test_track_begin();
+        pmm_test_track_feed(0, first / 4096u - 1u);
+        pmm_test_track_feed(0, first / 4096u);
+        task_exec_test_replace_root(0);
+        TEST_ASSERT_EQ(pmm_test_track_end((uint32_t *)0), 1, "the end of the last view frees both its frames");
+        TEST_ASSERT_EQ(atomic_read(&ObpSectionType->total_objects), live0, "and the section");
     } else {
-        TEST_ASSERT_EQ(atomic_read(&ObpSectionType->total_objects), live0, "and goes with the last view");
+        task_exec_test_replace_root(0);
+        TEST_SKIP("no memory for a user root");
     }
     self->next_section_view_va = saved_va;
 }

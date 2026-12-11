@@ -85,7 +85,7 @@ test_ipc.exe
 # step with the TASK-SLOT BUDGET comment at the top of test_process.c: a stale
 # value here reports capacity the run does not have, and the binary then
 # exhausts TASK_MAX and destabilises whatever runs after it.
-test_process.exe expects_tasks=8 allows_klog=sys:exec:%20short%20read
+test_process.exe expects_tasks=8 expects_klog=pe:pe_load:%20import%20resolution%20failed expects_klog=exec:PE32+%20loader%20failed allows_klog=sys:exec:%20short%20read
 test_fileio.exe
 test_win32.exe
 # §15 binary-format loader coverage: one binary per registered format.

@@ -821,7 +821,11 @@ static void test_hh_user_root_shares_the_kernel(void)
     /* What the kernel maps or unmaps while a process exists, it sees. */
     root = vmm_create_user_pml4();
     frame = pmm_alloc_frame();
-    if (root && frame && vmm_map_page(va, frame, VMM_KERNEL_RW) == 0) {
+    if (!root || !frame) {
+        TEST_SKIP("no memory for a kernel mapping");
+    } else if (vmm_map_page(va, frame, VMM_KERNEL_RW) != 0) {
+        TEST_ASSERT(0, "the kernel maps a page");
+    } else {
         TEST_ASSERT_EQ(hh_leaf(root, va) & PTE_ADDR_MASK, (uint64_t)frame, "a later kernel mapping is there");
         vmm_unmap_page(va, 0);
         TEST_ASSERT_EQ(hh_leaf(root, va), 0ULL, "until it goes");

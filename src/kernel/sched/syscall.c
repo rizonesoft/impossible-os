@@ -31,6 +31,7 @@
 #include "kernel/exec.h"       /* EXEC_KMALLOC_STAGE_MAX -- heap staging cap */
 #include "kernel/fs/vfs.h"
 #include "kernel/mm/heap.h"
+#include "libc/string.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/cpu_security.h"
@@ -704,8 +705,11 @@ static int exec_snapshot_str(const char *uptr, uint32_t max, char **out, uint32_
     ks = (char *)kmalloc(len + 1u);
     if (!ks)
         return EXEC_VEC_NOMEM;
-    /* Another thread may have changed it since: the NUL is ours. */
-    if (copy_from_user(ks, uptr, len + 1u) != 0) {
+    /* One that ended in its first part is in hand. Another thread may have
+     * changed a longer one since: the NUL is ours. */
+    if (i == len) {
+        memcpy(ks, part, len);
+    } else if (copy_from_user(ks, uptr, len + 1u) != 0) {
         kfree(ks);
         return EXEC_VEC_FAULT;
     }
