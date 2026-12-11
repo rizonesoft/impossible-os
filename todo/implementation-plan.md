@@ -444,7 +444,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T12 §34` | Per-service SSDT argument counts                                                                  | none       |    38 |
+| [/]  | `D02 T12 §34` | Per-service SSDT argument counts                                                                  | none       |    39 |
 | [ ]  | `D02 T12 §35` | Review follow-up: Native signatures and ignored options                                           | none       |     9 |
 | [ ]  | `D02 T12 §3`  | INT 0x2E Compatibility Path                                                                       | none       |     7 |
 | [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile                                    | none       |    16 |
@@ -1540,7 +1540,7 @@ The kernel's own model comes straight after boot because every driver, filesyste
 | [ ]  | `D02 T35 §5`  | User-Buffer Hardening on Fault-Recoverable Usercopy                                               | none       |     5 |
 | [ ]  | `D02 T35 §6`  | Boot, Entropy, Config and SRM Leftovers                                                           | none       |    13 |
 | [ ]  | `D02 T12 §14` | Registry Syscalls (Core CRUD)                                                                     | none       |    13 |
-| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                                      | none       |    17 |
+| [ ]  | `D02 T14 §14` | Registry SMP Synchronization                                                                      | none       |    18 |
 | [ ]  | `D02 T14 §4`  | Nt/Zw Registry Syscalls                                                                           | none       |    35 |
 | [ ]  | `D02 T12 §15` | Registry Syscalls (Advanced)                                                                      | none       |     9 |
 | [ ]  | `D02 T13 §8`  | Native Atom/NLS/Locale Syscalls                                                                   | none       |     9 |

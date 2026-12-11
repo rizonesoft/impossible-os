@@ -339,9 +339,12 @@ static NTSTATUS nt_vm_copy(uint64_t mem, uint64_t buf, uint64_t size, int write,
         uint64_t n = size - *done < sizeof(bounce) ? size - *done : sizeof(bounce);
         void *user = (void *)(mem + *done), *local = (void *)(buf + *done);
 
-        /* Stop at a page boundary, so a hole is reported where it starts. */
+        /* Stop at a page boundary of either side, so a piece is copied whole or
+         * not at all and a hole is reported where it starts. */
         if (n > VMM_PAGE_SIZE - ((uintptr_t)user & (VMM_PAGE_SIZE - 1)))
             n = VMM_PAGE_SIZE - ((uintptr_t)user & (VMM_PAGE_SIZE - 1));
+        if (n > VMM_PAGE_SIZE - ((uintptr_t)local & (VMM_PAGE_SIZE - 1)))
+            n = VMM_PAGE_SIZE - ((uintptr_t)local & (VMM_PAGE_SIZE - 1));
         st = write ? nt_get(bounce, local, n) : try_copy_from_user(bounce, user, n);
         if (NT_SUCCESS(st))
             st = write ? try_copy_to_user(user, bounce, n) : nt_put(local, bounce, n);

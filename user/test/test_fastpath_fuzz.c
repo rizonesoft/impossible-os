@@ -64,7 +64,8 @@ static uint64_t prng_next(void)
  * and answers through the last one, so the answer shows the call reached it. */
 static void test_stack_arguments(void)
 {
-    static volatile unsigned int from = 1, to = 2;
+    static volatile unsigned int from = 1, to = 2, pair[2] = { 3, 4 };
+    unsigned long long count;
     unsigned long long timer = 0, base = 0, size = 2 * TEST_PAGE, start;
     unsigned long long set[4], info[2] = {0, 0}, rsp;
     long until;
@@ -147,6 +148,12 @@ static void test_stack_arguments(void)
         st = nt_call_int2e_rsp(SSDT_NtSetTimer, set, rsp);
         UTEST_ASSERT(st == STATUS_SUCCESS && was == 0, "INT 0x2E: a stack that ends at the seventh argument");
         was = 0xAA;
+
+        /* The next page takes nothing: the count is what the first one took. */
+        count = 0;
+        st = nt_syscall(SSDT_NtReadVirtualMemory, TEST_CURRENT_PROCESS, NT_ARG(pair),
+                        base + TEST_PAGE - sizeof(pair[0]), sizeof(pair), NT_ARG(&count));
+        UTEST_ASSERT(st != STATUS_SUCCESS && count == sizeof(pair[0]), "a copy that stops part way counts its part");
     }
 
     st = nt_syscall(SSDT_NtSetTimer, timer, NT_ARG(&due), 0, 0, 0, 0, NT_ARG(&was));

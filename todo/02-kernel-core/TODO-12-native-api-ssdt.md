@@ -1570,12 +1570,19 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - P2, plan pass at `f8dcd8736`, `src/kernel/nt/nt_namespace.c:280-289`
   - Recommendation: Accept ReturnSingleEntry and RestartScan separately, with Context and ReturnLength in slots six and seven. Regenerate the contract and exercise two successive single-entry queries through a checked seven-argument stub.
 
-- [ ] [plan] Concurrent creation can turn a persistent registry key volatile
+- [x] [plan] Concurrent creation can turn a persistent registry key volatile
+  - Moved: the registry has no lock for any caller; 02-kernel-core/TODO-14 section 14 owns it and holds this case.
   - P1, plan pass at `cfd23c219`, `src/kernel/registry.c:1529-1538`
   - Recommendation: Make the registry's synchronized find-or-create operation determine whether this call inserted the final key. Set volatility during insertion and derive Disposition from that same result. Test two creators of the same path with different volatility options and verify the persistent winner survives hive reload.
-- [ ] [plan] NtCreateKey can return a failure after publishing the key and handle
+- [x] [plan] NtCreateKey can return a failure after publishing the key and handle
+  - Fixed: a call that has made its change succeeds though a late result cannot be written; the timer and the memory copies too.
   - P2, plan pass at `cfd23c219`, `src/kernel/nt/nt_registry.c:222-232`
   - Recommendation: Keep the initial probe and guarded final write. Once the create succeeds and the handle is published, preserve the successful operation status if the optional Disposition write faults, consistent with the section's accepted late-copy policy. Cover that status and the published handle in a regression.
+
+- [x] NtReadVirtualMemory undercounts a partial copy
+  - Fixed: a piece ends at the page boundary of either side; a ring-3 test counts a part.
+  - P2, plan pass at `e05e02d30`, `src/kernel/nt/nt_memory.c:342-350`
+  - Recommendation: Preserve the guarded destination copy’s remaining-byte count, add the bytes actually written to done, and return STATUS_PARTIAL_COPY when any bytes reached the destination. Add a ring-3 regression with a destination spanning writable and read-only pages that checks the prefix, status, and fifth-argument count together.
 
 ---
 
