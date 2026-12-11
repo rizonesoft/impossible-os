@@ -440,7 +440,7 @@ static NTSTATUS NtQueryTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     uint32_t info_class = (uint32_t)a2;
     void *buffer = (void *)a3;
     uint64_t buf_len = a4;
-    uint64_t *ret_len = (uint64_t *)a5;
+    uint32_t *ret_len = (uint32_t *)a5;
     TIMER_OBJECT *to;
     NTSTATUS st;
     NTSTATUS pr;
@@ -454,7 +454,7 @@ static NTSTATUS NtQueryTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3,
             return pr;
     }
     if (ret_len) {
-        pr = ProbeForWriteIfUser(ret_len, sizeof(uint64_t), 8);
+        pr = ProbeForWriteIfUser(ret_len, sizeof(uint32_t), 4);
         if (!NT_SUCCESS(pr))
             return pr;
     }
@@ -498,11 +498,8 @@ static NTSTATUS NtQueryTimer_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         bi->_pad[0] = 0; bi->_pad[1] = 0; bi->_pad[2] = 0; bi->_pad[3] = 0;
         bi->_pad[4] = 0; bi->_pad[5] = 0; bi->_pad[6] = 0;
 
-        if (ret_len) {
-            uint64_t n = sizeof(TIMER_BASIC_INFORMATION);
-
-            return nt_put(ret_len, &n, sizeof(n));
-        }
+        if (ret_len)
+            return nt_put_u32(ret_len, (uint32_t)sizeof(TIMER_BASIC_INFORMATION));
     }
 
     return STATUS_SUCCESS;

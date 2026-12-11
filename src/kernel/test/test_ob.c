@@ -2233,7 +2233,7 @@ static void test_nt_timer_create_and_query(void)
     UNICODE_STRING us;
     NTSTATUS st;
     TIMER_BASIC_INFORMATION bi;
-    uint64_t ret_len = 0;
+    struct { uint32_t len, after; } ret = { 0, 0xA5A5A5A5u };   /* ReturnLength is 32 bits wide */
 
     s17_build_oa(&oa, &us, "TimerTest19A");
 
@@ -2252,9 +2252,10 @@ static void test_nt_timer_create_and_query(void)
                        (uint64_t)TimerBasicInformation,
                        (uint64_t)(uintptr_t)&bi,
                        sizeof(bi),
-                       (uint64_t)(uintptr_t)&ret_len, 0);
+                       (uint64_t)(uintptr_t)&ret.len, 0);
     TEST_ASSERT(NT_SUCCESS(st), "NtQueryTimer basic");
-    TEST_ASSERT(ret_len == sizeof(bi), "ret_len == sizeof(TIMER_BASIC_INFORMATION)");
+    TEST_ASSERT_EQ(ret.len, sizeof(bi), "the length of TIMER_BASIC_INFORMATION");
+    TEST_ASSERT_EQ(ret.after, 0xA5A5A5A5u, "and the word after it stands");
     TEST_ASSERT(bi.TimerState == 0, "a new timer is not signalled");
     TEST_ASSERT(bi.RemainingTime.QuadPart == 0, "unarmed RemainingTime==0");
 

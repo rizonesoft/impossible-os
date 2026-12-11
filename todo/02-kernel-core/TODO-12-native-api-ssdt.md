@@ -97,6 +97,7 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  32   | Post-ship follow-up backfill (2026-07-31 cohort)               | --                 |  [ ]   |
 | 💎  |  33   | Legacy `SYS_*` number allocation across roadmaps               | §4                 |  [ ]   |
 | 💎  |  34   | Per-service SSDT argument counts                               | §4                 |  [/]   |
+| 💎  |  35   | Review follow-up: SSDT options accepted and ignored            | §34                |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both have equivalents for these categories.
 > ⭐ = exclusive -- the ZwXxx privilege layer, the audit hook, SSDT integrity protection, and the IOSB/LastError unified path go beyond what Linux offers.
@@ -898,7 +899,7 @@ Namespace manipulation -- create, open, and query Ob directory objects and symbo
   - The "time-subsystem XREF" in `nt_timer.c:224` is over: `wall_clock_time_sourced` ships (`wall_clock.c:340`).
 - [ ] `NtSetTimerEx(TimerSetCoalescableTimer)` returns SUCCESS without reading DueTime/Period or calling `nt_timer_arm`, so the timer never fires. Parse the info struct + arm (ignore only the coalescing tolerance).
 - [ ] Timer PreviousState/CurrentState/TimerState derive from `active` (armed) not the event signal state, so a fired one-shot / consumed sync timer reports wrong state. Base state on the event signal state.
-- [ ] `NtQueryTimer` ReturnLength is `uint64_t*` (probes 8 bytes) but the Win ABI is `PULONG` (uint32_t); a 4-byte-ULONG caller can fault or overwrite the adjacent stack slot. Change to `uint32_t*` + 4-byte probe/write.
+- [x] `NtQueryTimer` ReturnLength is `uint64_t*` (probes 8 bytes) but the Win ABI is `PULONG` (uint32_t); a 4-byte-ULONG caller can fault or overwrite the adjacent stack slot. Change to `uint32_t*` + 4-byte probe/write.
 - [ ] `nt_timer_tick` walks EVERY armed timer per tick under `s_armed_lock` irqsave (O(total armed), not O(expired)) and signals periodic timers under the lock. Add a timing wheel/heap + move periodic signalling to the unlocked phase.
 - [ ] `nt_timer_tick` Phase B calls `ObDereferenceObject` from the tick ISR; the final one-shot deref can run `timer_on_delete` -> `kfree` from ISR context (IRQL violation). Queue the final deref to DPC/thread context.
 - [x] Commit: `"kernel: nt -- timer control and time query syscalls"`
@@ -1537,6 +1538,36 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - Fixed: no change: Windows also ignores that field when it makes a thread; it speaks of impersonation over a connection.
   - P2, plan pass at `3ff845638`, `src/kernel/nt/nt_process.c:297-300`
   - Recommendation: Reject non-null SecurityQualityOfService before creation until the handler supports it. In the refusal test, snapshot the thread count before the call and verify that both the count and output handle retain their original values.
+
+- [x] NtQueryTimer overwrites the word after ReturnLength
+  - Fixed: it writes 32 bits. Every other output past the fourth argument was checked against its Windows width; this was the only wrong one.
+  - P1, plan pass at `5d42a3c77`, `src/kernel/nt/nt_timer.c:501-504`
+  - Recommendation: Use uint32_t for the destination and result, and probe four bytes with ULONG alignment. Add a ring-3 query with a nonzero sentinel immediately after ReturnLength and verify both fields.
+- [x] FileBasicInformation reports success for an ignored ChangeTime
+  - Moved: section 35 holds it.
+  - P2, plan pass at `5d42a3c77`, `src/kernel/nt/nt_file.c:264-272`
+  - Recommendation: Support ChangeTime in the filesystem metadata operation or refuse an unsupported nonzero ChangeTime before applying any other fields. Test the return status, status block and queried timestamps.
+- [x] NtSetTimer silently drops a requested wake from sleep
+  - Moved: section 35 holds it.
+  - P2, plan pass at `5d42a3c77`, `src/kernel/nt/nt_timer.c:386-388`
+  - Recommendation: Report the unsupported wake request to the caller. If the ordinary timer is still armed, return the native resume-ignored status and test both that status and the resulting timer state.
+
+---
+
+## 35. Review follow-up: SSDT options accepted and ignored
+
+> **Spawned-by:** §34 (review)
+
+> **User impact:** a program that asks for one of these options is told it worked when nothing was done; no shipped program asks for one yet.
+
+Section 34 made every argument past the fourth arrive. These handlers read past it and drop what they are asked for. Not here: replacing a file by rename (section 6), the rights of a thread handle (-> XREF: `02-kernel-core/TODO-05-object-manager.md` section 9).
+
+- [ ] `NtSetInformationFile` with `FileBasicInformation` sets or refuses a nonzero `ChangeTime`; no file system here keeps one
+- [ ] `NtSetTimer` with `ResumeTimer` set arms the timer and returns `STATUS_TIMER_RESUME_IGNORED` until the machine can wake itself
+- [ ] `NtTraceControl` reports the bytes it wrote through `ReturnLength`
+- [ ] Commit: `"kernel: nt -- an option is honored or refused, never dropped"`
+
+**Test checkpoint:** each call is made with the option set; the status, and what did or did not change, are asserted.
 
 ---
 
