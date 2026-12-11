@@ -229,6 +229,8 @@
 #define ARGC_SSDT_NtWriteFile                        5
 #define ARGC_SSDT_NtWriteVirtualMemory               5
 #define ARGC_SSDT_NtYieldExecution                   0
+/* Services the kernel registers, unbuilt ones too. */
+#define ABI_SSDT_REGISTERED 212
 
 #endif /* IMPOSSIBLE_OS_ABI_CONTRACT_H */
 

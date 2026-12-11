@@ -99,6 +99,7 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  34   | Per-service SSDT argument counts                               | §4                 |  [/]   |
 | 💎  |  35   | Review follow-up: Native signatures of the NT services         | §34                |  [ ]   |
 | 💎  |  36   | Review follow-up: NT service options accepted and ignored      | §34                |  [ ]   |
+| 💎  |  37   | Review follow-up: Thread lifetime                              | §34                |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both have equivalents for these categories.
 > ⭐ = exclusive -- the ZwXxx privilege layer, the audit hook, SSDT integrity protection, and the IOSB/LastError unified path go beyond what Linux offers.
@@ -1636,6 +1637,23 @@ These handlers take an option and drop it. This section builds the Windows behav
 - [ ] Commit: `"kernel: nt -- an option asked for is done"`
 
 **Test checkpoint:** each call is made with the option set; its status is asserted, and what it did is read back. While a timer cannot wake the machine, `NtSetTimer` returns exactly `STATUS_TIMER_RESUME_IGNORED` and the timer is armed.
+
+---
+
+## 37. Review follow-up: Thread lifetime
+
+> **Spawned-by:** §34 (review)
+
+> **User impact:** a thread that a debugger or a program has suspended runs anyway, as soon as what it was waiting for happens.
+
+How a thread is made, suspended and ended, beyond its argument counts. Ending one inside a kernel call is `todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md` section 15.
+
+- [ ] A thread suspended while it waits stays suspended when its wait ends, and the last resume runs it only once the wait is over
+  - `NtSuspendThread` and a wait both use `THREAD_BLOCKED`, and `task_wake_thread` does not look at `suspend_count`
+- [ ] A boot does not run out of task slots: the test boot now and then logs `task_create: max tasks reached` at its end, so find which ended tasks keep their slot
+- [ ] Commit: `"sched: a suspended thread stays suspended"`
+
+**Test checkpoint:** a thread waits on an event and is suspended; the event is signalled and the thread does not run; it is resumed and runs. A second one is resumed first, and runs only once its event is signalled.
 
 ---
 

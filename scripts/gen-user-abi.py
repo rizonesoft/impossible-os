@@ -1565,18 +1565,6 @@ def ssdt_arities(ssdt, sources) -> tuple:
     seen, errors = {}, []
     for path, raw in sources:
         text = _C_NOISE_RE.sub(' ', raw)
-        depth = 0
-        for line in text.split('\n'):
-            word = re.match(r'\s*#\s*(if|endif)', line)
-            if word:
-                depth += 1 if word.group(1) == 'if' else -1
-            elif depth and 'SSDT_ENTRY' in line:
-                errors.append(f'{path}: a service is registered inside an #if, '
-                              f'so a build may not have it: {line.strip()}')
-        for body in re.findall(r'^\s*#\s*define\b(?:[^\n]*\\\n)*[^\n]*', text, re.M):
-            if 'SSDT_ENTRY' in body:
-                errors.append(f'{path}: a service is registered in a macro, so '
-                              f'a build may not have it: {body.split()[1]}')
         for unbuilt, svc, fn in SSDT_ENTRY_RE.findall(text):
             if svc not in known:
                 errors.append(f'{path}: {svc} is registered but is not in '
@@ -1597,18 +1585,61 @@ def ssdt_arities(ssdt, sources) -> tuple:
     return (sorted(seen.items()), errors)
 
 
-def read_sources(paths) -> list:
-    out = []
-    for path in paths:
-        with open(path, encoding='utf-8', errors='replace') as f:
-            out.append((os.path.relpath(path, REPO_ROOT), f.read()))
-    return out
+def preprocessed(path, flags, clang) -> tuple:
+    """(source text, None) with the arms this build leaves out gone, macros not
+    expanded and their definitions dropped; or (None, reason)."""
+    name = os.path.relpath(path, REPO_ROOT)
+    try:
+        proc = subprocess.run([clang] + list(flags) + ['-E', '-fdirectives-only', path],
+                              cwd=REPO_ROOT, capture_output=True, text=True,
+                              check=False, timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return (None, f'cannot preprocess {name}: {exc}')
+    if proc.returncode != 0:
+        return (None, f'clang refused {name}: {proc.stderr.strip()[:300]}')
+    return ('\n'.join(ln for ln in proc.stdout.split('\n')
+                      if not ln.startswith('#')), None)
+
+
+def ssdt_flavor_arities(ssdt, paths, clang) -> tuple:
+    """ssdt_arities over what each build flavor compiles. One contract serves
+    them all, so a service only some of them register is refused."""
+    flavors, reason = flavor_combinations()
+    if reason:
+        return ([], [reason])
+    vectors = {}
+    for flavor in flavors:
+        flags, reason = kernel_cpp_flags(flavor)
+        if reason:
+            return ([], [reason])
+        vectors.setdefault(tuple(flags), flavor)
+    jobs = [(flags, path) for flags in vectors for path in paths]
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        texts = list(pool.map(lambda j: preprocessed(j[1], j[0], clang), jobs))
+    bad = sorted({why for _t, why in texts if why})
+    if bad:
+        return ([], bad)
+    first = None
+    for flags, flavor in vectors.items():
+        got, errs = ssdt_arities(ssdt, [
+            (os.path.relpath(path, REPO_ROOT), text)
+            for (f, path), (text, _why) in zip(jobs, texts) if f == flags])
+        if errs:
+            return ([], errs)
+        first = got if first is None else first
+        odd = sorted({n for n, _c in set(got) ^ set(first)})
+        if odd:
+            return ([], [f'{", ".join(odd)}: not registered alike in every '
+                         f'build flavor ({flavor})'])
+    return (first or [], [])
 
 
 def format_ssdt_arity_block(arities) -> str:
     lines = ['/* ---- Native service argument counts (ARGC_SSDT_*), read from the '
              'handlers ---------- */']
     lines += [f'#define {ARGC_PREFIX + n:<44} {c}' for n, c in arities if c is not None]
+    lines += ['/* Services the kernel registers, unbuilt ones too. */',
+              f'#define ABI_SSDT_REGISTERED {len(arities)}']
     return '\n'.join(lines) + '\n'
 
 
@@ -2502,7 +2533,7 @@ def main() -> int:
               'teach handler_arities()', file=sys.stderr)
         return 1
 
-    ssdt_argc, ssdt_errs = ssdt_arities(ssdt_all, read_sources(ssdt_sources()))
+    ssdt_argc, ssdt_errs = ssdt_flavor_arities(ssdt_all, ssdt_sources(), clang)
     if ssdt_errs:
         for e in ssdt_errs:
             print(f'gen-user-abi: ssdt argc: {e}', file=sys.stderr)

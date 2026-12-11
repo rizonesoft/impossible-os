@@ -10290,10 +10290,17 @@ got, errs = native(HANDLER + "ssdt_register(SSDT_ENTRY(SSDT_Z, hA));\n")
 check("native_refuses_an_unknown_service", any("service_numbers.h" in e for e in errs))
 got, errs = native("ssdt_register(SSDT_ENTRY(SSDT_A, hA));\n")
 check("native_refuses_a_handler_it_cannot_read", any("0 definitions" in e for e in errs))
-got, errs = native(HANDLER + "#if 0\nssdt_register(SSDT_ENTRY(SSDT_A, hA));\n#endif\n")
-check("native_refuses_a_registration_a_build_may_leave_out", any("inside an #if" in e for e in errs))
-got, errs = native(HANDLER + "#define REG() \\\n  ssdt_register(SSDT_ENTRY(SSDT_A, hA))\n#if 0\nREG();\n#endif\n")
-check("native_refuses_a_registration_in_a_macro", any("in a macro" in e for e in errs))
+def built(text):
+    path = os.path.join(TMP, "b.c")
+    with open(path, "w") as f:
+        f.write(text)
+    return native(gua.preprocessed(path, [], CLANG)[0])
+REG_A = "void r(void) { ssdt_register(SSDT_ENTRY(SSDT_A, hA)); }\n"
+DEF = "#define REG() \\\n  ssdt_register(SSDT_ENTRY(SSDT_A, hA))\n#if 0\nvoid r(void) { REG(); }\n#endif\n"
+got, errs = built(HANDLER + REG_A)
+check("native_counts_what_a_build_compiles", not errs and got == {"SSDT_A": 2})
+got, errs = built(HANDLER + "#if 0\n" + REG_A + "#endif\n" + DEF)
+check("native_counts_nothing_a_build_leaves_out", not errs and got == {})
 check("native_ex_services_have_their_own_count", all(
       re.search(r"#define ARGC_SSDT_%s +%d\n" % row, contract) for row in (
           ("NtSaveKeyEx", 3), ("NtLoadKeyEx", 8), ("NtUnloadKeyEx", 2),

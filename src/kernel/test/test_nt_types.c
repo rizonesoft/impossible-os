@@ -150,6 +150,16 @@ static void test_ssdt_main_count(void)
             TEST_ASSERT(t->count >= SSDT_MAIN_COUNT,
                         "table->count >= SSDT_MAIN_COUNT (grows as handlers register)");
     }
+
+    /* The services the contract counts are the ones this boot registered. */
+    {
+        uint32_t id, i, n = 0;
+
+        for (id = SSDT_TABLE_MAIN; id <= SSDT_TABLE_SHADOW; id++)
+            for (i = 0; i < ssdt_get_table(id)->count; i++)
+                n += ssdt_get_table(id)->handlers[i] != ssdt_stub_not_implemented;
+        TEST_ASSERT_EQ(n, ABI_SSDT_REGISTERED, "every service the contract counts is registered");
+    }
 }
 
 static NTSTATUS test_ssdt_handler(uint64_t a1)
