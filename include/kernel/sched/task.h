@@ -642,6 +642,7 @@ struct task {
     /* --- Per-task thread list --- */
     struct thread threads[THREAD_MAX];   /* thread pool for this task */
     uint32_t     num_threads;            /* number of threads (>= 1, thread 0 = main) */
+    uint32_t     thread_changer;         /* 1 + the thread making or reaping one, 0: none */
     /* --- FPU/SIMD state (lazy XSAVE) --- */
     void       *xsave_area;     /* 64-byte-aligned XSAVE buffer; NULL = not yet allocated */
     uint8_t     fpu_used;       /* 1 = this thread has touched FP/SIMD registers */
@@ -2033,6 +2034,11 @@ int thread_create(thread_entry_t entry, void *arg, uint32_t stack_size);
 
 /* The same, and `suspended` leaves the thread for NtResumeThread to start. */
 int thread_create_state(thread_entry_t entry, void *arg, uint32_t stack_size, int suspended);
+
+/* One thread at a time makes or reaps a thread of the current process. The
+ * others wait for it, and one that dies at it is waited for no more. */
+void thread_change_begin(void);
+void thread_change_end(void);
 
 /* Exit the current thread with a status code.
  * Wakes any thread blocked in thread_join(). */

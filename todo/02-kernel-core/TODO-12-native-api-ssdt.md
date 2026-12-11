@@ -1613,6 +1613,7 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
 - [ ] `NtCreateFile` and `NtQueryDirectoryFile` take their eleven, and `NtLockFile` its ten
 - [ ] `NtQueryDirectoryObject` takes its seven; two single-entry queries return two different entries
 - [ ] `NtCreateThread` and `NtCreateProcess` take their eight
+- [ ] A PE thread routine gets its argument in RCX, on a stack with a return address and home space, and ends its thread when it returns
 - [ ] Every call that returns a handle writes all eight bytes the caller gave it (`NtOpenThreadTokenEx` writes four); a ring-3 test fills the place first
 - [ ] Every other registered service whose count or order differs from the native one takes the native signature
 - [ ] Commit: `"kernel: nt -- the native signatures of the NT services"`

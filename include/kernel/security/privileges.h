@@ -184,9 +184,10 @@ int SeSinglePrivilegeCheck(const LUID *privilege, uint32_t access_mode);
 /*
  * SeSubjectMayOpenToken -- may the current subject open another process's token?
  * KernelMode may, a holder of SeDebugPrivilege may, and so may the token's own
- * user at no lower an integrity level. No token on either side: no.
+ * user at no lower an integrity level, to read it only: a handle that changes or
+ * copies it would undo what a caller dropped. No token on either side: no.
  */
-int SeSubjectMayOpenToken(const struct access_token *token, uint32_t access_mode);
+int SeSubjectMayOpenToken(const struct access_token *token, uint32_t access, uint32_t access_mode);
 
 /*
  * SeTokenIsMemberOf -- does `token` carry `sid` as its user, or as a group that

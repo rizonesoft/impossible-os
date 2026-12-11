@@ -119,6 +119,7 @@ static NTSTATUS NtOpenProcessToken_handler(uint64_t a1, uint64_t a2, uint64_t a3
     HANDLE *out = (HANDLE *)a3;
     struct task *proc;
     ACCESS_TOKEN *tok;
+    NTSTATUS st;
 
     if (!out)
         return STATUS_INVALID_PARAMETER;
@@ -127,15 +128,16 @@ static NTSTATUS NtOpenProcessToken_handler(uint64_t a1, uint64_t a2, uint64_t a3
     if (!proc)
         return STATUS_INVALID_HANDLE;
 
-    tok = (ACCESS_TOKEN *)proc->token;
+    tok = PsReferencePrimaryToken(proc);
     if (!tok)
         return STATUS_NO_TOKEN;
     if (proc != task_current() &&
-        !SeSubjectMayOpenToken((const struct access_token *)tok, ssdt_previous_mode()))
-        return STATUS_ACCESS_DENIED;
-
-    return (NTSTATUS)NtOpenProcessToken(tok, &task_current()->handle_table,
-                                        desired_access, out);
+        !SeSubjectMayOpenToken((const struct access_token *)tok, desired_access, ssdt_previous_mode()))
+        st = STATUS_ACCESS_DENIED;
+    else
+        st = (NTSTATUS)NtOpenProcessToken(tok, &task_current()->handle_table, desired_access, out);
+    PsDereferencePrimaryToken(tok);
+    return st;
 }
 
 /* ======================================================================== */

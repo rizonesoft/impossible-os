@@ -289,6 +289,7 @@ title: "TODO-15 -- Security Reference Monitor"
 
 ## 4. ACCESS_TOKEN Object
 
+- [ ] Another process's token opens for what its security descriptor grants; until then its user gets `TOKEN_QUERY` only (`SeSubjectMayOpenToken`). A caller that dropped a privilege must not change or copy a token that has it
 - [x] Define `struct ACCESS_TOKEN` in `include/kernel/security/token.h` (Win32 token ABI; field layout is the contract):
   <!-- spec-block-ok: Win32 ACCESS_TOKEN ABI layout is the contract -->
   ```c

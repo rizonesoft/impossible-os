@@ -239,7 +239,7 @@ int SePrivilegeCheck(PRIVILEGE_SET *ps, uint32_t access_mode)
                                  ps, access_mode);
 }
 
-int SeSubjectMayOpenToken(const struct access_token *token, uint32_t access_mode)
+int SeSubjectMayOpenToken(const struct access_token *token, uint32_t access, uint32_t access_mode)
 {
     const ACCESS_TOKEN *target = (const ACCESS_TOKEN *)token;
     const ACCESS_TOKEN *tok = sep_effective_token();
@@ -251,6 +251,10 @@ int SeSubjectMayOpenToken(const struct access_token *token, uint32_t access_mode
         return 0;
     if (sep_token_holds(tok, &SeDebugPrivilege))
         return 1;
+    /* A handle that changes or copies the token would give back what the caller
+     * dropped from its own. */
+    if (access & ~(uint32_t)(TOKEN_QUERY | READ_CONTROL))
+        return 0;
     return tok->UserSid && target->UserSid && RtlEqualSid(tok->UserSid, target->UserSid) &&
            SeTryGetTokenIntegrityLevel(tok, &own) && SeTryGetTokenIntegrityLevel(target, &others) &&
            own >= others;

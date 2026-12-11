@@ -1035,6 +1035,7 @@ static int task_create_internal(task_entry_t entry, const char *name,
         spin_unlock_irqrestore(&tasks[pid].threads[0].apc_lock, af);
     }
     tasks[pid].num_threads = 1;
+    tasks[pid].thread_changer = 0;
     /* Primary token slot: explicit assignment doubles as the stale-slot reset
      * (a prior tenant's pointer must never survive a reused slot). Set before
      * num_tasks++ so the task is never published token-less; the slot owns the
@@ -2613,6 +2614,7 @@ static int task_fork_held(struct interrupt_frame *frame, const struct vm_space *
      * entirely. Root cause of the 2026-04-21 test_process fork-hang:
      * forked children were created but never dispatched. */
     tasks[child_pid].num_threads = 1;
+    tasks[child_pid].thread_changer = 0;
     tasks[child_pid].threads[0].id = 0;
     tasks[child_pid].threads[0].state = THREAD_READY;
     tasks[child_pid].threads[0].stack_base = (uint8_t *)0;
@@ -4508,17 +4510,10 @@ void task_cleanup(uint32_t pid)
                 PsDereferencePrimaryToken(imp);
         }
         {
-            /* Exchange-to-NULL BEFORE the deref, same discipline as the
-             * impersonation tokens above: clear the published slot pointer
-             * before dropping the last Ob reference so a reader that loads the
-             * slot after this point sees NULL, never a freed pointer. (Full
-             * reader/teardown mutual exclusion is the deferred per-token-lock
-             * protocol -- safe today on the single-cursor scheduler, which
-             * reaps only off-CPU DEAD tasks.) */
-            ACCESS_TOKEN *pt = (ACCESS_TOKEN *)__atomic_exchange_n(
-                &tasks[pid].token, (void *)0, __ATOMIC_ACQ_REL);
-            if (pt)
-                PsDereferencePrimaryToken(pt);
+            /* Out of the slot before the reference is dropped, under the lock
+             * PsReferencePrimaryToken takes: a reader gets a token it holds or
+             * none. */
+            PsDereferencePrimaryToken(PsDetachPrimaryToken(&tasks[pid]));
         }
     }
 
@@ -4868,7 +4863,29 @@ static void thread_publish(struct thread *thr, int suspended)
     thr->state = suspended ? THREAD_BLOCKED : THREAD_READY;
 }
 
-static int kthread_create_state(thread_entry_t entry, void *arg, uint32_t stack_size, int suspended)
+void thread_change_begin(void)
+{
+    struct task *t = &tasks[current_task];
+    uint32_t me = current_thread + 1;
+
+    for (;;) {
+        uint32_t owner = 0;
+
+        if (__atomic_compare_exchange_n(&t->thread_changer, &owner, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE))
+            return;
+        if (t->threads[owner - 1].state == THREAD_DEAD &&
+            __atomic_compare_exchange_n(&t->thread_changer, &owner, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE))
+            return;
+        yield();
+    }
+}
+
+void thread_change_end(void)
+{
+    __atomic_store_n(&tasks[current_task].thread_changer, 0, __ATOMIC_RELEASE);
+}
+
+static int kthread_build(thread_entry_t entry, void *arg, uint32_t stack_size, int suspended)
 {
     uint32_t task_idx = current_task;
     struct task *t = &tasks[task_idx];
@@ -4900,9 +4917,6 @@ static int kthread_create_state(thread_entry_t entry, void *arg, uint32_t stack_
         klog(LOG_ERROR, "sched", "thread_create: cannot allocate a guarded stack");
         return -1;
     }
-
-    if (tid == t->num_threads)
-        t->num_threads++;
 
     /* Build initial interrupt frame on thread stack.
      * Same layout as task_create: 22 qwords for ISR stub restore + iretq. */
@@ -4984,12 +4998,25 @@ static int kthread_create_state(thread_entry_t entry, void *arg, uint32_t stack_
     thread_publish(&t->threads[tid], suspended);
     /* Register thread with Object Manager */
     ob_thread_create(&t->threads[tid], t->pid);
+    /* Counted last: until then nothing runs it or finds it. */
+    if (tid == t->num_threads)
+        __atomic_store_n(&t->num_threads, tid + 1, __ATOMIC_RELEASE);
 
     klog(LOG_DEBUG, "sched", "Thread %u created in task %u (\"%s\")",
            (uint64_t)tid, (uint64_t)t->pid,
            t->name ? t->name : "?");
 
     return (int)tid;
+}
+
+static int kthread_create_state(thread_entry_t entry, void *arg, uint32_t stack_size, int suspended)
+{
+    int tid;
+
+    thread_change_begin();
+    tid = kthread_build(entry, arg, stack_size, suspended);
+    thread_change_end();
+    return tid;
 }
 
 int kthread_create(thread_entry_t entry, void *arg, uint32_t stack_size)
@@ -5024,7 +5051,7 @@ static void uthread_free_kernel_stack(uintptr_t kstack_lo, uint32_t kstack_pages
     (void)kstack_free(kstack_lo, kstack_pages);
 }
 
-static int uthread_create_state(thread_entry_t entry, void *arg, uint32_t user_stack_size, int suspended)
+static int uthread_build(thread_entry_t entry, void *arg, uint32_t user_stack_size, int suspended)
 {
     uint32_t task_idx = current_task;
     struct task *t = &tasks[task_idx];
@@ -5211,10 +5238,10 @@ static int uthread_create_state(thread_entry_t entry, void *arg, uint32_t user_s
     /* APC state valid -- make schedulable + insertable. */
     thread_publish(&t->threads[tid], suspended);
 
-    t->num_threads++;
-
     /* Register thread with Object Manager */
     ob_thread_create(&t->threads[tid], t->pid);
+    /* Counted last: until then nothing runs it or finds it. */
+    __atomic_store_n(&t->num_threads, tid + 1, __ATOMIC_RELEASE);
 
     klog(LOG_INFO, "sched",
          "uthread %u created in PID %u: kstack=0x%lx ustack=0x%lx-0x%lx teb=%p",
@@ -5225,6 +5252,16 @@ static int uthread_create_state(thread_entry_t entry, void *arg, uint32_t user_s
          (uint64_t)(uintptr_t)t->threads[tid].teb);
 
     return (int)tid;
+}
+
+static int uthread_create_state(thread_entry_t entry, void *arg, uint32_t user_stack_size, int suspended)
+{
+    int tid;
+
+    thread_change_begin();
+    tid = uthread_build(entry, arg, user_stack_size, suspended);
+    thread_change_end();
+    return tid;
 }
 
 int uthread_create(thread_entry_t entry, void *arg, uint32_t user_stack_size)
@@ -5409,6 +5446,13 @@ static void thread_reap_kernel_slot(struct task *t, uint32_t thread_id)
         t->num_threads--;
 }
 
+static void thread_join_reap(struct task *t, uint32_t thread_id)
+{
+    thread_change_begin();
+    thread_reap_kernel_slot(t, thread_id);
+    thread_change_end();
+}
+
 int32_t thread_join(uint32_t thread_id)
 {
     struct task *t = &tasks[current_task];
@@ -5426,7 +5470,7 @@ int32_t thread_join(uint32_t thread_id)
         int32_t status = t->threads[thread_id].exit_status;
         if (t->threads[thread_id].user_stack_pages == 0 &&
             t->threads[thread_id].teb == (void *)0)
-            thread_reap_kernel_slot(t, thread_id);
+            thread_join_reap(t, thread_id);
         else
             thread_free_stacks(&t->threads[thread_id]);
         return status;
@@ -5461,7 +5505,7 @@ int32_t thread_join(uint32_t thread_id)
         int32_t status = t->threads[thread_id].exit_status;
         if (t->threads[thread_id].user_stack_pages == 0 &&
             t->threads[thread_id].teb == (void *)0)
-            thread_reap_kernel_slot(t, thread_id);
+            thread_join_reap(t, thread_id);
         else
             thread_free_stacks(&t->threads[thread_id]);
         return status;

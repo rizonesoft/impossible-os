@@ -124,6 +124,9 @@ struct task;   /* forward decl -- primary-token API takes a task pointer */
  */
 ACCESS_TOKEN *PsReferencePrimaryToken(struct task *task);
 
+/* PsDetachPrimaryToken -- take a task's token and its reference out of the task. */
+ACCESS_TOKEN *PsDetachPrimaryToken(struct task *task);
+
 /* PsDereferencePrimaryToken -- drop a reference taken by PsReferencePrimaryToken
  * (or by a self-impersonation swap). NULL-safe. */
 void PsDereferencePrimaryToken(ACCESS_TOKEN *token);

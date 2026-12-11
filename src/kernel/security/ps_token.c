@@ -12,19 +12,39 @@
  * ============================================================================ */
 
 #include "kernel/security/token.h"
+#include "kernel/sched/spinlock.h"
 #include "kernel/sched/task.h"
 #include "kernel/ob/ob.h"
 #include "kernel/klog.h"
 
+/* Between reading a task's token and holding it, teardown must not drop it. */
+static spinlock_t s_primary_token_lock = SPINLOCK_INIT;
+
 ACCESS_TOKEN *PsReferencePrimaryToken(struct task *task)
 {
     ACCESS_TOKEN *tok;
+    uint64_t flags;
 
-    if (!task || !task->token)
+    if (!task)
         return (ACCESS_TOKEN *)0;
 
+    spin_lock_irqsave(&s_primary_token_lock, &flags);
     tok = (ACCESS_TOKEN *)task->token;
-    ObReferenceObject(tok);   /* pin: caller balances with PsDereferencePrimaryToken */
+    if (tok)
+        ObReferenceObject(tok);   /* pin: caller balances with PsDereferencePrimaryToken */
+    spin_unlock_irqrestore(&s_primary_token_lock, flags);
+    return tok;
+}
+
+ACCESS_TOKEN *PsDetachPrimaryToken(struct task *task)
+{
+    ACCESS_TOKEN *tok;
+    uint64_t flags;
+
+    spin_lock_irqsave(&s_primary_token_lock, &flags);
+    tok = (ACCESS_TOKEN *)task->token;
+    task->token = (void *)0;
+    spin_unlock_irqrestore(&s_primary_token_lock, flags);
     return tok;
 }
 

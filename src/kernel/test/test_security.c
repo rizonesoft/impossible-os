@@ -1168,6 +1168,8 @@ static void test_token_assignment(void)
     {
         ACCESS_TOKEN *pinned = PsReferencePrimaryToken(cur);
         TEST_ASSERT(pinned == systok, "PsReferencePrimaryToken returns the task's token");
+        TEST_ASSERT(PsDetachPrimaryToken(cur) == systok, "teardown takes it out of the task");
+        TEST_ASSERT(cur->token == (void *)0 && pinned->PrivilegeCount != 0, "and one that is held stays");
         PsDereferencePrimaryToken(pinned);   /* balance the pin (refcount back to 1) */
     }
 
@@ -1404,10 +1406,13 @@ static void test_se_token_membership(void)
 
     /* Another's token is its own user's to open, at no lower an integrity level. */
     cur->token = usr;
-    TEST_ASSERT_EQ(SeSubjectMayOpenToken((struct access_token *)sys, 1), 0, "SYSTEM's is not a user's");
-    TEST_ASSERT_EQ(SeSubjectMayOpenToken((struct access_token *)adm, 1), 0, "nor is the user's elevated one");
-    TEST_ASSERT_EQ(SeSubjectMayOpenToken((struct access_token *)usr, 1), 1, "its own is");
-    TEST_ASSERT_EQ(SeSubjectMayOpenToken((struct access_token *)sys, 0), 1, "the kernel's is any");
+    TEST_ASSERT_EQ(SeSubjectMayOpenToken((struct access_token *)sys, TOKEN_QUERY, 1), 0, "SYSTEM's is not a user's");
+    TEST_ASSERT_EQ(SeSubjectMayOpenToken((struct access_token *)adm, TOKEN_QUERY, 1), 0,
+                   "nor is the user's elevated one");
+    TEST_ASSERT_EQ(SeSubjectMayOpenToken((struct access_token *)usr, TOKEN_QUERY, 1), 1, "its own is");
+    TEST_ASSERT_EQ(SeSubjectMayOpenToken((struct access_token *)usr, TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES, 1), 0,
+                   "but not to change it");
+    TEST_ASSERT_EQ(SeSubjectMayOpenToken((struct access_token *)sys, TOKEN_QUERY, 0), 1, "the kernel's is any");
     {
         uint32_t pid, mode = ssdt_previous_mode();
 
@@ -1430,7 +1435,8 @@ static void test_se_token_membership(void)
         }
     }
     cur->token = adm;
-    TEST_ASSERT_EQ(SeSubjectMayOpenToken((struct access_token *)usr, 1), 1, "a higher level opens a lower");
+    TEST_ASSERT_EQ(SeSubjectMayOpenToken((struct access_token *)usr, TOKEN_QUERY, 1), 1,
+                   "a higher level opens a lower");
 
     /* The subject form reads the effective token; KernelMode passes. */
     cur->token = usr;
