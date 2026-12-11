@@ -260,11 +260,12 @@ int exec_reserve(const uint8_t *data, uint64_t size, exec_ticket_t *t, int *err)
     if (err) *err = ENOEXEC;
     if (!data || size == 0)
         return -1;
-    if (err) *err = 0;
     /* One format match and one validation: a format's reserve admits the
      * bytes as its admit would, so a token proves both. */
     fmt = match_format(data, size);
-    if (fmt && fmt->reserve) {
+    if (!fmt)
+        return -1;
+    if (fmt->reserve) {
         token = fmt->reserve(data, size);
         if (token < 0) {
             int busy = token == EXEC_RESERVE_BUSY;
@@ -275,12 +276,12 @@ int exec_reserve(const uint8_t *data, uint64_t size, exec_ticket_t *t, int *err)
         }
         t->fmt = fmt;
         t->token = token;
-    } else if (fmt && fmt->admit && fmt->admit(data, size) != 0) {
+    } else if (fmt->admit && fmt->admit(data, size) != 0) {
         klog(LOG_DEBUG, "exec", "%s image refused before exec", fmt->name);
-        if (err) *err = ENOEXEC;
         return -1;
     }
-    t->admitted = 1;                    /* no format matched: exec_load_fmt refuses it */
+    if (err) *err = 0;
+    t->admitted = 1;
     return 0;
 }
 

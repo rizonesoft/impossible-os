@@ -694,7 +694,7 @@ static void test_pe_load_ex_errors_and_strerror(void)
         TEST_ASSERT_EQ(aerr, ENOEXEC, "with ENOEXEC");
     }
     for (i = 0; i < 16; i++) buf[i] = 'x';
-    TEST_ASSERT_EQ(exec_reserve(buf, 16, &ticket, (int *)0), 0, "a file no format matches is left to the loader");
+    TEST_ASSERT_EQ(exec_reserve(buf, 16, &ticket, (int *)0), -1, "and a file no format matches");
 
     /* Invalid SectionAlignment -> PE_ERR_BAD_LAYOUT */
     build_minimal_pe32plus(buf);

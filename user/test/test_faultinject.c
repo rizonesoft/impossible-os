@@ -32,6 +32,7 @@
  * ============================================================================ */
 
 #include "test.h"
+#include "abi_numbers.h"   /* TASK_EXIT_EXEC_IMAGE_DESTROYED */
 
 UTEST_DEFINE_STATE();
 
@@ -45,14 +46,14 @@ UTEST_DEFINE_STATE();
 #define FI_SENTINEL_FORK_UNEXPECTED_OK 75 /* fork did not fail closed    */
 #define FI_SENTINEL_WILD_POINTER_OK   76  /* a wild pointer was no fault  */
 
+#define FI_SENTINEL_LATE_EXEC_RETURNED 78  /* a late exec failure returned */
+
 /* An address no program has anything at. */
 #define FI_WILD_ADDRESS 0x700000000000ull
 
 /* The exec sites before the commit point, both reached by an exec carrying argv from
- * a forked child. FAULT_SITE_PEB_FRAMES is deliberately absent: it is a
- * pmm site that fails AFTER the exec commit point, so its refusal
- * terminates the child instead of returning, and asserting on it needs the
- * generated exec-destroyed exit status that section 23 is filed to add. */
+ * a forked child. FAULT_SITE_PEB_FRAMES fails after the commit point, which
+ * ends the child instead: it has a probe of its own below. */
 static const struct {
     unsigned int arm, site, alloc;
 } fi_site_probes[] = {
@@ -256,6 +257,28 @@ int main(void)
         } else {
             UTEST_ASSERT(pid_probe > 0, "fork for the site probe succeeded");
         }
+    }
+
+    /* Past its commit point an exec has no image to return to, so one that
+     * fails there ends its program, with the status that says so. */
+    {
+        long pid_late = sys_fork();
+
+        if (pid_late == 0) {
+            char *const late_argv[] = { (char *)"hello.exe", (char *)0 };
+
+            if (utest_fault_inject(FAULT_PMM_SITE, FAULT_SITE_PEB_FRAMES) != 0) {
+                sys_exit(FI_SENTINEL_ARM_FAILED);
+                for (;;) sys_yield();
+            }
+            (void)sys_exec("hello.exe", late_argv, (char *const *)0);
+            sys_exit(FI_SENTINEL_LATE_EXEC_RETURNED);
+            for (;;) sys_yield();
+        }
+        UTEST_ASSERT(pid_late > 0, "fork for the late exec failure succeeded");
+        if (pid_late > 0)
+            UTEST_ASSERT(sys_waitpid((int)pid_late) == TASK_EXIT_EXEC_IMAGE_DESTROYED,
+                         "an exec that fails past its commit point ends its program");
     }
 
     UTEST_ASSERT(utest_fault_inject(FAULT_CLEAR_ALL, 0) == 0,

@@ -77,15 +77,15 @@ test_forge.exe
 test_syscall.exe
 test_libc.exe
 test_ipc.exe
-# test_process.exe forks eight children: three for fork/exec/kill and five for
-# the exec commit-point lifecycle (post-commit termination, injected kmalloc
+# test_process.exe forks seven children: three for fork/exec/kill and four for
+# the exec commit-point lifecycle (injected kmalloc
 # OOM, oversized argv, the allocation-depth sweep, injected PMM OOM).
 # Tell the launcher's pre-flight budget check so fork-heavy binaries
-# count for 1 (launcher task) + 8 (forked children) = 9 slots. Keep this in
+# count for 1 (launcher task) + 7 (forked children) = 8 slots. Keep this in
 # step with the TASK-SLOT BUDGET comment at the top of test_process.c: a stale
 # value here reports capacity the run does not have, and the binary then
 # exhausts TASK_MAX and destabilises whatever runs after it.
-test_process.exe expects_tasks=9 expects_klog=sched:exec:%20post-commit%20failure allows_klog=sys:exec:%20short%20read
+test_process.exe expects_tasks=8 allows_klog=sys:exec:%20short%20read
 test_fileio.exe
 test_win32.exe
 # §15 binary-format loader coverage: one binary per registered format.
@@ -100,14 +100,15 @@ test_win32.exe
 test_loader_elf.exe
 test_loader_pe.exe
 test_loader_eif.exe
-# Forks one child per exec site probe (2), one disarmed
+# Forks one child per exec site probe (2), one for an exec that fails past its
+# commit point (1), one disarmed
 # control fork for the fork-PML4 site probe (1), plus itself. The fork that
 # the PML4 site REFUSES consumes no slot, because task_fork now fails closed
 # before num_tasks++ publishes the child. PIDs are allocated monotonically
-# and task_cleanup does not return slots, so the budget must name all four or
+# and task_cleanup does not return slots, so the budget must name all five or
 # the launcher's TASK_MAX pre-flight undercounts and a later stress test
 # fails without the capacity warning.
-test_faultinject.exe expects_tasks=4 expects_klog=sched:task_exec:%20OOM%20allocating%20argv%20address%20table expects_klog=sched:task_exec:%20no%20memory%20for%20the%20new%20address%20space expects_klog=sched:task_fork:%20cannot%20copy%20PID
+test_faultinject.exe expects_tasks=5 expects_klog=sched:exec:%20post-commit%20failure expects_klog=sched:task_exec:%20OOM%20allocating%20argv%20address%20table expects_klog=sched:task_exec:%20no%20memory%20for%20the%20new%20address%20space expects_klog=sched:task_fork:%20cannot%20copy%20PID
 
 # §8 stress + perf phase -- run after all correctness passes.
 test_stress_libc.exe

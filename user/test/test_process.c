@@ -6,7 +6,7 @@
  * old image intact, a post-commit failure terminates rather than returning).
  *
  * TASK-SLOT BUDGET: every sub-test spawns exactly ONE child, so a run consumes
- * 8 slots. That is a hard design constraint, not a style note: TASK_MAX is 32
+ * 7 slots. That is a hard design constraint, not a style note: TASK_MAX is 32
  * and a reaped slot is NOT reused yet (TODO-06 slot reuse), so slots consumed
  * here are gone for the rest of the boot. A sub-test that wants to probe N
  * variations must loop INSIDE one child (see sub-test 7) rather than fork per
@@ -47,11 +47,7 @@ UTEST_DEFINE_STATE();
 /* Literal file name for sys_exec (resolved under C:\ by the kernel). */
 #define HELLO_EXE_NAME    "hello.exe"
 
-/* A real file that is NOT a loadable image. Nothing in task_exec's pre-commit
- * phase inspects the image bytes, so the format rejection happens in the loader
- * PAST the commit point -- which is exactly the failure class sub-test 4 needs,
- * with no fault injection and no platform dependence. Shipped to the sysroot by
- * the Makefile alongside hello.exe. */
+/* A real file that is no program: exec refuses it, and its caller runs on. */
 #define GARBAGE_IMAGE_NAME "hello.txt"
 /* A PE linked as a DLL: a format the loader knows, refused as not a program. */
 #define DLL_IMAGE_NAME "notprog.dll"
@@ -65,7 +61,6 @@ UTEST_DEFINE_STATE();
 
 /* Child exit codes. Deliberately clear of 77, which the harness reserves for
  * SKIP, and of hello.exe's own 40+argc range. */
-#define SENTINEL_EXEC_RETURNED      61  /* post-commit failure wrongly returned */
 #define SENTINEL_PRECOMMIT_OK       62  /* refused, image intact */
 #define SENTINEL_EXEC_UNEXPECTED_OK 63  /* exec succeeded when it must not have */
 #define SENTINEL_INJECT_UNAVAILABLE 64  /* boot.conf test=0, injection refused */
@@ -84,8 +79,8 @@ UTEST_DEFINE_STATE();
 /* Depth bound for the allocation-countdown sweep in sub-test 7: the sweep fails
  * the 1st, then 2nd, ... Nth allocation of the exec path in turn. A runaway
  * guard, not a tuning knob -- which depth a given failure lands on is a property
- * of the exec path's allocation order and deliberately not asserted (sub-test 4
- * owns the post-commit case deterministically instead). Iterations are LOOP
+ * of the exec path's allocation order and deliberately not asserted
+ * (test_faultinject.c owns the post-commit case). Iterations are LOOP
  * iterations in one child, not forks, so raising it costs no task slots. */
 #define EXEC_FAULT_SWEEP_MAX 20
 
@@ -245,37 +240,16 @@ int main(void)
     UTEST_ASSERT(wait3 == -1,
                  "sys_waitpid(killed child) returns -1 (kill-forced exit_status)");
 
-    /* ---- Sub-test 4: post-commit exec failure TERMINATES the child ----- *
-     * task_exec has a commit point: past it the process image has been
-     * replaced with zeroed private frames, so a failure there cannot return
-     * -1 to a caller that would iretq back into an image that no longer
-     * exists. The contract is that such a failure terminates the task
-     * instead (TASK_EXEC_IMAGE_DESTROYED -> task_exit).
-     *
-     * hello.txt drives exactly that: the format rejection happens in the
-     * loader, past the commit point. No fault injection, so this runs
-     * identically on a test=0 boot and on every platform.
-     *
-     * If the contract ever regresses to "return -1", the child survives and
-     * exits SENTINEL_EXEC_RETURNED, and the assertion below names it. */
-    long pid4 = sys_fork();
-    UTEST_ASSERT(pid4 >= 0, "sys_fork before post-commit exec returns >= 0");
-
-    if (pid4 == 0) {
+    /* ---- Sub-test 4: a file that is no program is refused -------------- *
+     * No loader knows hello.txt, so the exec fails and its caller runs on.
+     * This process execs it itself: were the refusal to come past the commit
+     * point, the binary would die here. */
+    {
         char *const bad_argv[] = { (char *)GARBAGE_IMAGE_NAME, (char *)0 };
-        (void)sys_exec(GARBAGE_IMAGE_NAME, bad_argv, (char *const *)0);
-        /* Reached ONLY if a post-commit failure wrongly returned to us. */
-        sys_exit(SENTINEL_EXEC_RETURNED);
-        for (;;) sys_yield();
-    }
 
-    long wait4 = sys_waitpid((int)pid4);
-    UTEST_ASSERT(wait4 != SENTINEL_EXEC_RETURNED,
-                 "post-commit exec failure never returns into the destroyed image");
-    /* The EXACT status, not merely "died": a generic -1 would also match a
-     * kill or a crash, so it could not prove the commit point was the cause. */
-    UTEST_ASSERT(wait4 == TASK_EXIT_EXEC_IMAGE_DESTROYED,
-                 "post-commit exec failure terminates the child with the exec-destroyed status");
+        UTEST_ASSERT(sys_exec(GARBAGE_IMAGE_NAME, bad_argv, (char *const *)0) == -1,
+                     "exec of a file that is no program returns -1");
+    }
 
     /* ---- Sub-test 4b: a DLL is refused BEFORE the commit point ---------- *
      * The loader refuses a DLL as a process image, and exec checks that from
@@ -482,13 +456,13 @@ int main(void)
          * What is deliberately NOT asserted is WHICH depth does what: that is a
          * property of allocation order, and pinning it is how the earlier
          * stricter version broke when SYS_EXEC was hardened to reject a short
-         * read pre-commit. Post-commit reach is pinned by sub-test 4 (no
-         * injection, cannot drift); that injection actually FIRES is pinned by
+         * read pre-commit. Post-commit reach is pinned by test_faultinject.c,
+         * at a named allocation; that injection actually FIRES is pinned by
          * sub-test 5, which observes a refusal directly. */
         /* Both outcomes are legal, and that is NOT the vacuity hole it looks
-         * like, because post-commit REACH is pinned deterministically elsewhere:
-         * sub-test 4 crosses the commit point with no fault injection at all, so
-         * no allocation-order change can move it. This sweep owns the other half
+         * like, because post-commit REACH is pinned elsewhere: test_faultinject.c
+         * fails a named allocation past the commit point, which no change of
+         * allocation order can move. This sweep owns the other half
          * -- the UNIVERSAL claim that no injected failure depth anywhere on the
          * exec path returns into a destroyed image.
          *

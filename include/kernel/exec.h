@@ -125,8 +125,8 @@ uint64_t exec_load_fmt(const uint8_t *data, uint64_t size, int *err,
 
 /* Admit `data` as a program, from its bytes alone, and take the claim its
  * format needs before task_exec commits, matching the format once: 0 with *t filled and
- * t->admitted set (t->fmt NULL when the format needs no claim, or no format
- * matches), or -1 holding nothing, with *err = ENOEXEC when the file is not a
+ * t->admitted set (t->fmt NULL when the format needs no claim), or -1 holding
+ * nothing, with *err = ENOEXEC when no format matches or the file is not a
  * program or EBUSY when the claim cannot be had (a PE's preferred span is
  * taken), so the exec is refused while the caller is intact. */
 int exec_reserve(const uint8_t *data, uint64_t size, exec_ticket_t *t, int *err);

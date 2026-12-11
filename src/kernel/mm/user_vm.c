@@ -757,27 +757,31 @@ static int vm_fork_pages(uintptr_t src, uintptr_t dst, uintptr_t va, uintptr_t e
     while (va < end) {
         const pte_t *from = vm_leaf(src, va);
         uintptr_t stop = vm_chunk_end(va, end), frame;
-        pte_t *to;
+        pte_t *table = (pte_t *)0;      /* the child's, once a page needs it */
 
         for (; from && va < stop; va += VMM_PAGE_SIZE, from++) {
             if (SWAP_IS_SWAPPED(*from))
                 return USER_VM_NOMEM;   /* its content is not in memory */
             if (!vm_is_committed(*from))
                 continue;
-            to = vm_leaf(dst, va);
-            if (!to) {
-                frame = vm_frame_alloc();
-                if (!frame)
-                    return USER_VM_NOMEM;
-                memset(pt_walk(frame), 0, VMM_PAGE_SIZE);
-                vm_set_table(dst, va, frame);
-                to = vm_leaf(dst, va);
+            if (!table) {
+                pte_t *leaf = vm_leaf(dst, va);
+
+                if (!leaf) {
+                    frame = vm_frame_alloc();
+                    if (!frame)
+                        return USER_VM_NOMEM;
+                    memset(pt_walk(frame), 0, VMM_PAGE_SIZE);
+                    vm_set_table(dst, va, frame);
+                    leaf = vm_leaf(dst, va);
+                }
+                table = leaf - ((va >> 12) & 511u);
             }
             frame = vm_frame_alloc();
             if (!frame)
                 return USER_VM_NOMEM;
             memcpy(mm_phys_to_hhdm(frame), mm_phys_to_hhdm(*from & PTE_ADDR_MASK), VMM_PAGE_SIZE);
-            *to = (*from & (VMM_FLAG_USER | USER_VM_PROT_MASK)) | VMM_FLAG_PAGE_OWNED | frame;
+            table[(va >> 12) & 511u] = (*from & (VMM_FLAG_USER | USER_VM_PROT_MASK)) | VMM_FLAG_PAGE_OWNED | frame;
         }
         va = stop;
     }

@@ -816,6 +816,10 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - Fixed: `exec` claims a PE's image record before it makes the new address space; a first section map that fails leaves the process with no view.
   - rejected: a late swapped page makes `fork` copy and discard, because nothing swaps a page out: `swap_out()` is called only to make room for a swapped page (`src/kernel/mm/swap.c:516`) and by tests.
 
+- [x] Performance pass at `2ee1abda0` (1 P1, 2 P3)
+  - Fixed: `exec` refuses a file no loader knows while its caller is whole; `fork` finds each page table of the child once.
+  - rejected: a PE's layout is checked at its claim and again at its load, because the loader checks the bytes it loads, and that is one pass over at most 96 headers.
+
 - [x] EIF exec reads the module name after its storage lifetime ends
   - Fixed in `4b23a0398`: the metadata lives as long as the copy.
   - P2, round pass at `118e78461`, `src/kernel/sched/task.c:3564-3572`
@@ -2067,6 +2071,10 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
   - Fixed in `84cb06b12`: the test counts live sections and asks nothing of the frame allocator.
   - P2, round pass at `5fd9d5b0f`, `src/kernel/test/test_ob.c:1717-1724`
   - Recommendation: Record successful frees of both fixture frames at the PMM release operation. Assert that neither was released before the final rundown and that each was released once during it.
+
+- [ ] A damaged ELF or EIF file ends the program that execs it
+  - Only a PE is checked before `exec` commits (`src/kernel/exec.c`, the two formats with no `admit`); the same refusal of an ELF or EIF comes after the caller's image is gone.
+  - Done when: both formats have an `admit` that runs the loader's own checks, and a test execs a truncated file of each and goes on running.
 
 ---
 
