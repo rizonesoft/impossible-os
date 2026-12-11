@@ -556,7 +556,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D02 T33 §27` | Review follow-up 2: Per-Process PML4: Kernel High Shared, User Low Private                        | none       |    18 |
 | [x]  | `D02 T33 §25` | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private                          | none       |    41 |
 | [x]  | `D02 T33 §6`  | Per-Process PML4: Kernel High Shared, User Low Private                                            | none       |    89 |
-| [ ]  | `D03 T06 §15` | Wait/Wake Transaction Locking (Lost-Wakeup Class)                                                 | none       |    10 |
+| [ ]  | `D03 T06 §15` | Wait/Wake Transaction Locking (Lost-Wakeup Class)                                                 | none       |    11 |
 | [ ]  | `D02 T33 §26` | A Section Grows While It Is Mapped                                                                | none       |     4 |
 | [x]  | `D02 T33 §24` | Review follow-up 2: Bootloader / `boot_info` / Framebuffer High Handoff                           | none       |     7 |
 | [x]  | `D02 T33 §22` | Review follow-up: Bootloader / `boot_info` / Framebuffer High Handoff                             | none       |    61 |

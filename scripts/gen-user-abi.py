@@ -1573,6 +1573,10 @@ def ssdt_arities(ssdt, sources) -> tuple:
             elif depth and 'SSDT_ENTRY' in line:
                 errors.append(f'{path}: a service is registered inside an #if, '
                               f'so a build may not have it: {line.strip()}')
+        for body in re.findall(r'^\s*#\s*define\b(?:[^\n]*\\\n)*[^\n]*', text, re.M):
+            if 'SSDT_ENTRY' in body:
+                errors.append(f'{path}: a service is registered in a macro, so '
+                              f'a build may not have it: {body.split()[1]}')
         for unbuilt, svc, fn in SSDT_ENTRY_RE.findall(text):
             if svc not in known:
                 errors.append(f'{path}: {svc} is registered but is not in '

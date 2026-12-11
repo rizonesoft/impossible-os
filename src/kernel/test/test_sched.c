@@ -562,6 +562,14 @@ static void test_sched_created_suspended(void)
     TEST_ASSERT_EQ(g_thread_ran, 0, "it has not run");
     TEST_ASSERT_EQ(task_current()->threads[tid].stack_size, 2 * THREAD_STACK_SIZE, "it has the stack asked for");
     TEST_ASSERT_EQ(task_current()->threads[tid].suspend_count, 1u, "it is suspended once");
+    task_current()->threads[tid].suspend_count = 126;
+    TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtSuspendThread, (uint64_t)h, (uint64_t)(uintptr_t)&mode, 0, 0, 0, 0),
+                   STATUS_SUCCESS, "the last suspension there is");
+    TEST_ASSERT_EQ(mode, 126u, "one more than before");
+    TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtSuspendThread, (uint64_t)h, 0, 0, 0, 0, 0), STATUS_SUSPEND_COUNT_EXCEEDED,
+                   "and no more");
+    TEST_ASSERT_EQ(task_current()->threads[tid].suspend_count, 127u, "nor is it counted");
+    task_current()->threads[tid].suspend_count = 1;
     TEST_ASSERT_EQ(ssdt_dispatch(SSDT_NtResumeThread, (uint64_t)h, 0, 0, 0, 0, 0), STATUS_SUCCESS, "resumed");
     thread_join(tid);
     TEST_ASSERT_EQ(g_thread_ran, 1, "now it has");
