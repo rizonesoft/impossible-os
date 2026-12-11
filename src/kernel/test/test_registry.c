@@ -353,6 +353,11 @@ static void test_nt_query_key(void)
         /* SOFTWARE should have at least Classes as a subkey */
         TEST_ASSERT(info->SubKeys >= 1, "NtQueryKey reports at least 1 subkey");
     }
+
+    /* Room for the record and nowhere to put it is no success. */
+    status = ssdt_dispatch(SSDT_NtQueryKey, (uint64_t)(uintptr_t)key_handle, (uint64_t)KeyFullInformation,
+                           0, (uint64_t)sizeof(buf), (uint64_t)(uintptr_t)&result_len, 0);
+    TEST_ASSERT_EQ((uint32_t)status, (uint32_t)STATUS_ACCESS_VIOLATION, "NtQueryKey with no buffer fails");
 }
 
 /* Test: SSDT slots are registered (not stubs) */

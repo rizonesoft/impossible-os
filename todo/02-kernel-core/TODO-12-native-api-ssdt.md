@@ -101,7 +101,7 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  36   | Review follow-up: NT service options accepted and ignored      | §34                |  [ ]   |
 | 💎  |  37   | Review follow-up: Thread lifetime                              | §34                |  [ ]   |
 | 💎  |  38   | Review follow-up: ALPC waits and timer expiry                  | §34                |  [ ]   |
-| 💎  |  39   | Review follow-up: Costs of a native call                       | §34                |  [ ]   |
+| 💎  |  39   | Review follow-up: Costs of a native call and ring-3 checks     | §34                |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both have equivalents for these categories.
 > ⭐ = exclusive -- the ZwXxx privilege layer, the audit hook, SSDT integrity protection, and the IOSB/LastError unified path go beyond what Linux offers.
@@ -1439,7 +1439,7 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
 **Test checkpoint:** a service registered with one count and called with another fails the build or the ABI check; a seven-argument service reads its seventh argument from the user stack. Test on: WSL2 dev host.
 
 - [x] Volume queries gain unchecked kernel writes
-  - Fixed: the file, volume, registry, token, job, process, section and directory replies are built in the kernel and copied out with a fault-safe copy.
+  - Fixed: the file, volume, registry, token, process, section and directory replies are built in the kernel and copied out with a fault-safe copy; a job reply's ReturnLength is too, and its payload is section 6's.
   - P1, plan pass at `6a6faa676`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1424`
   - Recommendation: Build the volume result in kernel memory and use guarded copyout for both destinations, including the buffer-overflow status path. Exercise invalid output and status-block pointers independently through ring 3.
 - [x] ALPC receive writes through a user pointer after waiting
@@ -1544,7 +1544,7 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - Recommendation: Reject non-null SecurityQualityOfService before creation until the handler supports it. In the refusal test, snapshot the thread count before the call and verify that both the count and output handle retain their original values.
 
 - [x] NtQueryTimer overwrites the word after ReturnLength
-  - Fixed: it writes 32 bits. Every other output past the fourth argument was checked against its Windows width; this was the only wrong one.
+  - Fixed: it writes 32 bits. The other outputs past the fourth argument were checked against their Windows width; the one other that is wrong, the handle `NtOpenThreadTokenEx` returns, is section 35's.
   - P1, plan pass at `5d42a3c77`, `src/kernel/nt/nt_timer.c:501-504`
   - Recommendation: Use uint32_t for the destination and result, and probe four bytes with ULONG alignment. Add a ring-3 query with a nonzero sentinel immediately after ReturnLength and verify both fields.
 - [x] FileBasicInformation reports success for an ignored ChangeTime
@@ -1620,6 +1620,27 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - Fixed: each flavor counts only the sources the Makefile builds for it
   - P2, plan pass at `54514a7b2`, `scripts/gen-user-abi.py:1622-1627`
   - Recommendation: Intersect registrar candidates with `make print-kernel-c-srcs` for each flavor before preprocessing. Add a regression where the Makefile omits an entire registrar in one flavor and verify that ABI generation rejects the difference.
+
+- [x] [plan-delivery] File mutation checks rights on a second handle lookup
+  - Fixed: the rights come from the same read of the handle slot as the file; holding the slot while it is used is section 3 of 02-kernel-core/TODO-05
+  - P1, completion pass at `eb896cdd4`, `src/kernel/nt/nt_file.c:309-315`
+  - Recommendation: Resolve the file, check its granted access, and acquire an object reference under the same handle-table synchronization. Hold the reference through the mutation. Cover close and slot reuse with a regression that verifies the original file retains its contents.
+- [x] [plan-delivery] Registry queries succeed without delivering the requested record
+  - Fixed: no buffer where the record fits is an access violation, as Windows's probe makes it
+  - P2, completion pass at `eb896cdd4`, `src/kernel/nt/nt_registry.c:64-70`
+  - Recommendation: When the supplied capacity can hold the record, require a valid destination and return the guarded copy result. Cover both a zero-capacity sizing request and a null destination with sufficient capacity.
+- [x] [plan-delivery] Three specified ring-3 checks are missing
+  - Moved: section 39
+  - P3, completion pass at `eb896cdd4`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1546-1549`
+  - Recommendation: Add the three service-specific cases to the ring-3 suite and expose the volume-query and key-create service numbers through the existing user ABI allowlist.
+- [x] [record] The closeout claims fault-safe delivery for job replies that still use raw copies
+  - Fixed: the record says the job payload is section 6's
+  - P3, completion pass at `eb896cdd4`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1441-1442`
+  - Recommendation: Narrow the job claim to the fifth-argument ReturnLength and cross-reference section 6 for the remaining payload copies.
+- [x] [record] The timer closeout contradicts the recorded handle-width deferral
+  - Fixed: the record names the handle width section 35 holds
+  - P3, completion pass at `eb896cdd4`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1546-1547`
+  - Recommendation: State the verified timer width and identify the handle-width exception already assigned to section 35.
 
 ---
 
@@ -1703,7 +1724,7 @@ A first attempt at all of these was made and taken back in section 34 (`1fbf6c00
 
 ---
 
-## 39. Review follow-up: Costs of a native call
+## 39. Review follow-up: Costs of a native call and ring-3 checks
 
 > **Spawned-by:** §34 (review)
 
@@ -1713,6 +1734,7 @@ A first attempt at all of these was made and taken back in section 34 (`1fbf6c00
 - [ ] Group adjustment checks a request once under the adjustment lock, and a reset with no PreviousState allocates nothing
 - [ ] Token adjustment write-probes only the bytes of the record it will write, not the whole capacity the caller gave
 - [ ] The six-argument kernel entry `ssdt_dispatch` clears no more than six words
+- [ ] Ring-3 tests: a volume query with a bad buffer and with a bad status block, a sentinel after `NtQueryTimer` ReturnLength, and `NtCreateKey` telling a new key from an opened one
 - [ ] Commit: `"nt: a native call does only the work it needs"`
 
 **Test checkpoint:** the disassembly of a two-argument checked call has no memset and no frame; group and privilege adjustment tests still pass.

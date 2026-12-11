@@ -67,7 +67,8 @@ static NTSTATUS reg_reply(void *buffer, uint32_t buf_len, uint32_t *result_len,
         return st;
     if (buf_len < needed)
         return STATUS_BUFFER_TOO_SMALL;
-    return buffer ? nt_put(buffer, out, needed) : STATUS_SUCCESS;
+    /* Windows probes the buffer for its length, so none where one fits is a fault. */
+    return buffer ? nt_put(buffer, out, needed) : STATUS_ACCESS_VIOLATION;
 }
 
 /* Case-insensitive prefix match.  Returns 1 if 's' starts with 'prefix'. */

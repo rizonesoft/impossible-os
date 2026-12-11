@@ -444,12 +444,12 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T12 §34` | Per-service SSDT argument counts                                                                  | none       |    46 |
+| [/]  | `D02 T12 §34` | Per-service SSDT argument counts                                                                  | none       |    51 |
 | [ ]  | `D02 T12 §35` | Review follow-up: Native signatures of the NT services                                            | none       |     8 |
 | [ ]  | `D02 T12 §36` | Review follow-up: NT service options accepted and ignored                                         | none       |     4 |
 | [ ]  | `D02 T12 §37` | Review follow-up: Thread lifetime                                                                 | none       |     5 |
 | [ ]  | `D02 T12 §38` | Review follow-up: ALPC waits and timer expiry                                                     | none       |     4 |
-| [ ]  | `D02 T12 §39` | Review follow-up: Costs of a native call                                                          | none       |     5 |
+| [ ]  | `D02 T12 §39` | Review follow-up: Costs of a native call and ring-3 checks                                        | none       |     6 |
 | [ ]  | `D02 T12 §3`  | INT 0x2E Compatibility Path                                                                       | none       |     7 |
 | [ ]  | `D02 T12 §6`  | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile                                    | none       |    16 |
 | [ ]  | `D02 T05 §1`  | OBJECT_HEADER and OBJECT_TYPE Infrastructure                                                      | none       |     8 |

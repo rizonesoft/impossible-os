@@ -35,18 +35,33 @@
 /* ---- Helpers ------------------------------------------------------------ */
 
 /* Look up a file handle -> FILE_OBJECT, validating type. */
-static FILE_OBJECT *file_from_handle(HANDLE h)
+/* The file a handle names, and the rights that handle grants: one read of its
+ * slot, so the rights are those of the file returned. */
+static FILE_OBJECT *file_from_handle_entry(HANDLE h, HANDLE_TABLE_ENTRY *seen)
 {
     HANDLE_TABLE_ENTRY *entry = ObpLookupHandle(
         &task_current()->handle_table, h);
-    if (!entry || !entry->object)
+    HANDLE_TABLE_ENTRY e;
+
+    if (!entry)
+        return (FILE_OBJECT *)0;
+    e.object = __atomic_load_n(&entry->object, __ATOMIC_ACQUIRE);
+    e.granted_access = entry->granted_access;
+    if (!e.object)
         return (FILE_OBJECT *)0;
 
-    OBJECT_HEADER *hdr = OB_HEADER_FROM_BODY(entry->object);
+    OBJECT_HEADER *hdr = OB_HEADER_FROM_BODY(e.object);
     if (hdr->type != ObpFileType)
         return (FILE_OBJECT *)0;
 
-    return (FILE_OBJECT *)entry->object;
+    if (seen)
+        *seen = e;
+    return (FILE_OBJECT *)e.object;
+}
+
+static FILE_OBJECT *file_from_handle(HANDLE h)
+{
+    return file_from_handle_entry(h, (HANDLE_TABLE_ENTRY *)0);
 }
 
 /* Convert VFS seconds-since-boot to FILETIME (100-ns ticks since 1601).
@@ -289,10 +304,11 @@ NTSTATUS nt_file_apply_basic_info(struct vfs_node *node, const FILE_BASIC_INFORM
 static NTSTATUS nt_file_set_info(HANDLE fh, const void *info, uint32_t length, uint32_t info_class)
 {
     FILE_OBJECT *fo;
+    HANDLE_TABLE_ENTRY seen;
     struct vfs_node *node;
     NTSTATUS st;
 
-    fo = file_from_handle(fh);
+    fo = file_from_handle_entry(fh, &seen);
     if (!fo || !fo->vfs_node)
         return STATUS_INVALID_HANDLE;
 
@@ -311,7 +327,7 @@ static NTSTATUS nt_file_set_info(HANDLE fh, const void *info, uint32_t length, u
     case FileAllocationInformation:
     case FileDispositionInformation:
     case FileRenameInformation:
-        if (!ob_file_handle_may(ObpLookupHandle(&task_current()->handle_table, fh), VFS_O_WRITE))
+        if (!ob_file_handle_may(&seen, VFS_O_WRITE))
             return STATUS_ACCESS_DENIED;
         break;
     default:
