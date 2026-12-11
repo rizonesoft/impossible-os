@@ -3195,17 +3195,18 @@ static int exec_commit_failure(uint32_t pid, const char *why,
     return TASK_EXEC_IMAGE_DESTROYED;
 }
 
-/* The address space a program starts in: zeroed pages from `base` to the end of
- * the image window, the main stack at its top, and the shared system page.
- * Read-write and executable, as the loaders want them. 0 for no memory. */
-static uintptr_t exec_address_space(uintptr_t base)
+/* The address space a program starts in: zeroed pages for the whole image
+ * window, the main stack at its top, and the shared system page. Read-write
+ * and executable, as the loaders want them. A PE, whose image is elsewhere,
+ * has the window for its stack to grow down. 0 for no memory. */
+static uintptr_t exec_address_space(void)
 {
     uint32_t saved = fault_site_enter(FAULT_SITE_EXEC_PRIVATE_FRAMES);
     uintptr_t root = vmm_create_user_pml4();
     int failed = !root || kusd_map(root) != 0;
     uintptr_t va;
 
-    for (va = base; !failed && va < USER_ELF_END; va += 4096u) {
+    for (va = USER_ELF_BASE; !failed && va < USER_ELF_END; va += 4096u) {
         uintptr_t frame = pmm_alloc_frame();
 
         if (!frame) {
@@ -3459,9 +3460,7 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
         return -1;
     }
 
-    /* A PE has its image elsewhere: of the window it wants only the stack. */
-    new_root = exec_address_space(size >= 2 && data[0] == 'M' && data[1] == 'Z'
-                                      ? USER_ELF_END - USER_STACK_SIZE : USER_ELF_BASE);
+    new_root = exec_address_space();
     if (!new_root) {
         klog(LOG_ERROR, "sched", "task_exec: no memory for the new address space -- exec refused");
         (void)task_free_kernel_stack(new_kstack);

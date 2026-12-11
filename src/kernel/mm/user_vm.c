@@ -9,6 +9,7 @@
 
 #include "kernel/bugcheck.h"
 #include "kernel/mm/user_vm.h"
+#include "kernel/mm/swap.h"
 #include "kernel/mm/user_range.h"
 #include "kernel/mm/heap.h"
 #include "kernel/mm/vmm.h"
@@ -759,6 +760,8 @@ static int vm_fork_pages(uintptr_t src, uintptr_t dst, uintptr_t va, uintptr_t e
         pte_t *to;
 
         for (; from && va < stop; va += VMM_PAGE_SIZE, from++) {
+            if (SWAP_IS_SWAPPED(*from))
+                return USER_VM_NOMEM;   /* its content is not in memory */
             if (!vm_is_committed(*from))
                 continue;
             to = vm_leaf(dst, va);

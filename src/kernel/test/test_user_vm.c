@@ -12,6 +12,7 @@
 #include "kernel/mm/memmap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/vmm.h"
+#include "kernel/mm/swap.h"
 #include "kernel/nt/nt_memory.h"         /* MEM_RELEASE */
 #include "kernel/nt/ssdt.h"
 #include "kernel/nt/zw.h"                /* ssdt_set_previous_mode */
@@ -212,6 +213,17 @@ static void test_uvm_lifecycle(void)
     vmm_destroy_user_pml4(r);
 }
 
+/* The leaf of `va`, which is mapped in `root`. */
+static pte_t *uvm_leaf(uintptr_t root, uintptr_t va)
+{
+    pte_t *t = mm_phys_to_hhdm(root);
+    int shift;
+
+    for (shift = 39; shift > 12; shift -= 9)
+        t = mm_phys_to_hhdm(t[(va >> shift) & 511u] & PTE_ADDR_MASK);
+    return &t[(va >> 12) & 511u];
+}
+
 /* A fork copies; a destroyed root gives every frame back, pages
  * with no access included. */
 static void test_uvm_fork_and_reclaim(void)
@@ -222,6 +234,7 @@ static void test_uvm_fork_and_reclaim(void)
     if (a && b && user_vm_reserve(a, &at, 64, 1, UVM_RW) == USER_VM_OK && uvm_word(a, at)) {
         uint32_t taken = 0;
         uintptr_t c;
+        pte_t *leaf, was;
 
         *uvm_word(a, at) = 0x77u;
         /* A fork that runs out half way: the child's teardown frees it all. */
@@ -235,6 +248,16 @@ static void test_uvm_fork_and_reclaim(void)
         TEST_ASSERT_EQ(pmm_test_track_end(&taken), 1, "so every frame it took goes back");
         TEST_ASSERT(taken >= 9u, "and it took some");
         TEST_ASSERT_EQ(*uvm_word(a, at), 0x77ULL, "the parent has its own still");
+
+        /* Nor can a child have a page whose content is out on a disk. */
+        c = vmm_create_user_pml4();
+        leaf = uvm_leaf(a, at + VMM_PAGE_SIZE);
+        was = *leaf;
+        *leaf = SWAP_ENCODE_PTE(1);
+        TEST_ASSERT(c && uvm_fork(a, c) == USER_VM_NOMEM, "a swapped page is not copied");
+        *leaf = was;
+        if (c)
+            vmm_destroy_user_pml4(c);
 
         TEST_ASSERT_EQ(uvm_fork(a, b), USER_VM_OK, "the child gets the memory");
         TEST_ASSERT(uvm_word(b, at) && *uvm_word(b, at) == 0x77u, "with its contents");
