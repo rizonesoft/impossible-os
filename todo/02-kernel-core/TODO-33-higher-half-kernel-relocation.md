@@ -805,6 +805,8 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
 - [x] Review round 4 at `4eb1a2dd8` (2 P1, 3 P3)
   - Fixed: a PE has its stack's room again; a test that runs out of memory ends; `fork` refuses a swapped page of managed memory.
   - rejected: the PE test does not read the argument it passes, because `test_process.exe` does.
+- [x] Review round 5 at `3e612d70c` (3 P2)
+  - Fixed: a PE's TEB gives the stack bounds it has; the two section tests survive running out of memory and another thread's allocation.
 
 ---
 

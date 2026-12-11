@@ -126,6 +126,23 @@ static long pe_self_exec(void)
     return 3;
 }
 
+/* Stack `calls` calls of 2 KiB deep, all of it between the bounds the TEB
+ * gives. */
+__attribute__((noinline))
+static int pe_stack_holds(unsigned int calls)
+{
+    volatile unsigned char deep[2048];
+    unsigned long long base, limit;
+    int held;
+
+    deep[0] = 1u;
+    __asm__("mov %%gs:8, %0" : "=r"(base));
+    __asm__("mov %%gs:16, %0" : "=r"(limit));
+    held = (unsigned long long)&deep[0] >= limit && (unsigned long long)&deep[sizeof(deep)] <= base &&
+           (calls == 0 || pe_stack_holds(calls - 1u));
+    return held && deep[0] == 1u;
+}
+
 __attribute__((noreturn))
 void _start(void)
 {
@@ -133,6 +150,8 @@ void _start(void)
 
     if (st != 0)
         pe_exit(st);
+    if (!pe_stack_holds(10u))   /* more than an ELF's main stack */
+        pe_exit(5);
     /* SYS_EXIT = 3, arg = exit status (0 = success).
      * Windows x64 ABI clobbers RCX/R11 across function boundaries,
      * and the INT 0x80 handler clobbers them per our x86-64 syscall

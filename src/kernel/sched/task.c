@@ -3840,8 +3840,10 @@ int task_exec_claimed(const uint8_t *data, uint64_t size,
      * TEB in GS. The gate's fail-closed check cannot catch it either: that only
      * fires when the slot is exactly 0, and a stale non-zero TEB passes. */
     {
-        uintptr_t ustack = (uintptr_t)tasks[pid].user_stack_base;
-        TEB *teb = teb_alloc_for_task(pid, 0, ustack, USER_STACK_SIZE,
+        /* A PE's image is elsewhere, so its stack has the whole window. */
+        uintptr_t ustack = size >= 2 && data[0] == 'M' && data[1] == 'Z'
+                               ? USER_ELF_BASE : (uintptr_t)tasks[pid].user_stack_base;
+        TEB *teb = teb_alloc_for_task(pid, 0, ustack, (uint32_t)(USER_ELF_END - ustack),
                                        tasks[pid].peb);
         if (!teb)
             return exec_commit_failure(pid, "TEB allocation failed",
