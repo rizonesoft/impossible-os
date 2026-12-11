@@ -1654,7 +1654,10 @@ static void test_section_view_protection(void)
     TEST_ASSERT_EQ((uint64_t)ObMapViewOfSection(&ht, h, self->pid), 0, "one of no access has no view");
     h = ObCreateSection(&ht, 8192, SECTION_ALL_ACCESS, (const char *)0);
     va = ObMapViewOfSection(&ht, h, self->pid);
-    if (va && vmm_user_leaf(root, va, &phys, &prot)) {
+    phys = 0;
+    if (va)
+        TEST_ASSERT_EQ(vmm_user_leaf(root, va, &phys, &prot), 1, "a view has its leaf");
+    if (va && phys) {
         va = self->next_section_view_va;
         TEST_ASSERT_EQ(vmm_share_user_page(root, va + 4096u, phys, VMM_USER_RO), 0,
                        "something else is at the second page");
@@ -1677,6 +1680,7 @@ static void test_section_views_rundown(void)
 {
     struct task *self = task_current();
     uintptr_t saved_va = self->next_section_view_va;
+    int32_t live0 = atomic_read(&ObpSectionType->total_objects);
     uint64_t prot;
     uintptr_t root, phys = 0, first = 0, va;
     HANDLE_TABLE ht;
@@ -1714,14 +1718,14 @@ static void test_section_views_rundown(void)
             ob_handle_table_destroy(&ht);       /* the view alone keeps the section */
         self->cr3 = 0;
         vmm_destroy_user_pml4(root);
-        TEST_ASSERT(!pmm_frame_is_free(first), "which neither the unmap nor the root's end frees");
+        TEST_ASSERT_EQ(atomic_read(&ObpSectionType->total_objects), live0 + 1, "it outlives each root");
         ObRundownSectionViews(self->pid);
     }
     if (k < 3) {
         ob_handle_table_destroy(&ht);
         TEST_SKIP("no memory for a user root");
     } else {
-        TEST_ASSERT(pmm_frame_is_free(first), "and with the last view the section");
+        TEST_ASSERT_EQ(atomic_read(&ObpSectionType->total_objects), live0, "and goes with the last view");
     }
     self->next_section_view_va = saved_va;
 }

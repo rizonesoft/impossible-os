@@ -809,6 +809,8 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - Fixed: a PE's TEB gives the stack bounds it has; the two section tests survive running out of memory and another thread's allocation.
 - [x] Review round 6 at `399fea453` (1 P1, 1 P2, 1 P3)
   - Fixed: a PE whose arguments fill the frame enters with its stack aligned; the section tests end where their memory does.
+- [x] Review round 7 at `5fd9d5b0f` (1 P2, 2 P3)
+  - Fixed, all three in tests: the rundown test counts live sections and asks nothing of the frame allocator; a view with no leaf fails; the PE's full frame is one attempt.
 
 - [x] EIF exec reads the module name after its storage lifetime ends
   - Fixed in `4b23a0398`: the metadata lives as long as the copy.

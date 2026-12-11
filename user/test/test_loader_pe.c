@@ -92,6 +92,9 @@ static void pe_wide(pe_ustr *u, unsigned short *w, unsigned int cap, const char 
     u->Buffer = w;
 }
 
+/* Characters in the last argument when the arguments fill the frame. */
+#define PE_EXACT_FIT_TAIL 3735
+
 static volatile unsigned int s_ran = 0x5EEDu;
 
 /* 0 in the program the exec started; the first does not return unless a step
@@ -124,14 +127,13 @@ static long pe_self_exec(void)
         full[i] = tail[i] = 'x';
     envp[0] = (char *)"EXEC_SECOND=1";
     envp[1] = (char *)0;
-    /* The largest argument frame there is, found from just above it. */
-    for (i = 3744u; i > 3000u; i -= 8u) {
-        tail[i - 1u] = '\0';
-        __asm__ volatile("int $0x80"
-                         : "=a"(rc)
-                         : "a"((long)SYS_EXEC), "D"(argv[0]), "S"(argv), "d"(envp)
-                         : "rcx", "r11", "memory");
-    }
+    /* The largest argument frame there is, 16 KiB to the byte: 8 more in the
+     * last argument would be refused. */
+    tail[PE_EXACT_FIT_TAIL] = '\0';
+    __asm__ volatile("int $0x80"
+                     : "=a"(rc)
+                     : "a"((long)SYS_EXEC), "D"(argv[0]), "S"(argv), "d"(envp)
+                     : "rcx", "r11", "memory");
     return 3;
 }
 
