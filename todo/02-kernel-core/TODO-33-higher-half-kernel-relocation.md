@@ -810,6 +810,11 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
 - [x] Review round 6 at `399fea453` (1 P1, 1 P2, 1 P3)
   - Fixed: a PE whose arguments fill the frame enters with its stack aligned; the section tests end where their memory does.
 
+- [x] EIF exec reads the module name after its storage lifetime ends
+  - Fixed in `4b23a0398`: the metadata lives as long as the copy.
+  - P2, round pass at `118e78461`, `src/kernel/sched/task.c:3564-3572`
+  - Recommendation: Give emeta the same enclosing scope as the copy loop, or copy the name while emeta is live. Verify the registered name after executing a named EIF.
+
 ---
 
 ## 7. Retire the `0x800000` USER_BASE Ceiling + BSS Guard
@@ -2037,6 +2042,15 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
 - [ ] Failed fork rollback can lose the only pointer to a guarded stack
   - P2, round pass at `118e78461`, `src/kernel/sched/task.c:2548-2553`
   - Recommendation: Transfer a refused stack release to a durable retry owner before returning. Exercise a failed address-space allocation followed by a refused guard restore and verify that a later retry returns the run exactly once.
+
+- [x] An exact-fit argument frame can crash a PE at entry
+  - Fixed in `66193aad9`, with the largest frame there is as its test.
+  - P1, round pass at `399fea453`, `src/kernel/sched/task.c:3770-3773`
+  - Recommendation: Use the same PE stack limit for entry-frame construction and TEB publication. Add an exact-fit argv regression that enters the PE and verifies Win64 entry alignment.
+- [x] Unrelated frame activity can still reverse the rundown verdict
+  - Fixed in `66193aad9`: the test asks about the section's own frame.
+  - P2, round pass at `399fea453`, `src/kernel/test/test_ob.c:1713-1714`
+  - Recommendation: Assert release of the fixture's own section backing. If using the PMM test tracker, include contiguous allocations so it observes both section frames.
 
 ---
 
