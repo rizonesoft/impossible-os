@@ -864,6 +864,10 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
   - Fixed: each segment is decoded once, into its place in the new address space.
   - P2, performance pass at `b1087849c`, `src/kernel/eif.c:81-112`
 
+- [x] ELF admission repeats the loader's warnings
+  - Fixed: admission runs only the checks that accept a file, and the load warns of an executable stack once.
+  - P2, performance pass at `87c80409a`, `src/kernel/exec.c:58-60`
+
 - [x] The security ownership cross-reference contradicts both owner records
   - Fixed.
   - P3, completion pass at `b0a23f22c`, `todo/02-kernel-core/TODO-33-higher-half-kernel-relocation.md:754-755`

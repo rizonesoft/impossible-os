@@ -57,7 +57,7 @@ static uint64_t elf_exec_wrapper(const uint8_t *data, uint64_t size)
 
 static int elf_admit(const uint8_t *data, uint64_t size)
 {
-    return elf_parse(data, size).success ? 0 : -1;
+    return elf_accept(data, size).success ? 0 : -1;
 }
 
 /* ---- Init --------------------------------------------------------------- */

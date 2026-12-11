@@ -145,6 +145,10 @@ struct elf_load_result {
  * its return value. */
 struct elf_load_result elf_parse(const uint8_t *data, uint64_t size);
 
+/* The checks of elf_parse that accept or refuse the file, and no others: the
+ * entry, the load range and success are filled, the rest left at its default. */
+struct elf_load_result elf_accept(const uint8_t *data, uint64_t size);
+
 /* Copy program header I out of the file. The table sits at an offset the file
  * chooses, so it is never read in place (misaligned struct access). The caller
  * has checked I < e_phnum against a validated header. */

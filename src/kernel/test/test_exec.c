@@ -128,6 +128,9 @@ static void test_elf_property_note_namesz_wrap(void)
     r = elf_parse(s_elf_buf, sizeof(s_elf_buf));
     TEST_ASSERT_EQ(r.success, 1, "an image with a property note parses");
     TEST_ASSERT_EQ(r.cet_ibt, 1, "control: a well-formed note is read");
+    r = elf_accept(s_elf_buf, sizeof(s_elf_buf));
+    TEST_ASSERT_EQ(r.success, 1, "it is accepted");
+    TEST_ASSERT_EQ(r.cet_ibt, 0, "without its notes being read");
 
     elf_test_put32(n + 0, 0xFFFFFFF9u);               /* rounds to 2^32 */
     r = elf_parse(s_elf_buf, sizeof(s_elf_buf));
@@ -2689,7 +2692,7 @@ static void test_eif_reject_unsigned_with_signature(void)
 
 /* ---- Compressed-segment decompression ----
  * eif_decompress_segment decodes and checks one segment for eif_load; it writes
- * only into the caller's dst, so these exercise the full compressed contract without any user-memory (0x800000) write. */
+ * only into the caller's dst, so these write no user memory. */
 
 /* A valid LZ4 stream round-trips to the exact declared size and bytes. */
 static void test_eif_decompress_roundtrip(void)

@@ -163,7 +163,7 @@ static int elf_validate(const struct elf64_header *hdr, uint64_t size)
     return 1;
 }
 
-struct elf_load_result elf_parse(const uint8_t *data, uint64_t size)
+struct elf_load_result elf_accept(const uint8_t *data, uint64_t size)
 {
     struct elf_load_result result;
     /* Zero all fields, then set defaults */
@@ -296,7 +296,26 @@ struct elf_load_result elf_parse(const uint8_t *data, uint64_t size)
     result.load_end = load_end;
     result.success = 1;
 
-    /*: derive auxv phdr metadata from the parsed program headers.
+    klog(LOG_DEBUG, "elf", "Validated %u PT_LOAD segments at 0x%x-0x%x, entry=0x%x%s",
+         (uint64_t)seg_count, result.load_base, result.load_end, result.entry,
+         (hdr->e_type == ET_DYN) ? " (PIE)" : "");
+    return result;
+}
+
+struct elf_load_result elf_parse(const uint8_t *data, uint64_t size)
+{
+    struct elf_load_result result = elf_accept(data, size);
+    struct elf64_header hdr_buf;
+    const struct elf64_header *hdr = &hdr_buf;
+    struct elf64_phdr ph_buf;
+    const struct elf64_phdr *phdr;
+    uint16_t i;
+
+    if (!result.success)
+        return result;
+    __builtin_memcpy(&hdr_buf, data, sizeof(hdr_buf));
+
+    /* Derive auxv phdr metadata from the parsed program headers.
      * Failure here is non-fatal -- the binary still runs, but AT_PHDR will
      * be 0 in the auxv (dynamic linker can't use it). */
     if (!elf_compute_phdr_info(hdr, data,
@@ -326,7 +345,6 @@ struct elf_load_result elf_parse(const uint8_t *data, uint64_t size)
                 found_gnu_stack = 1;
                 if (phdr->p_flags & PF_X) {
                     result.nx_stack = 0;
-                    klog(LOG_WARN, "elf", "Executable stack requested (legacy binary)");
                 } else {
                     result.nx_stack = 1;
                     /* "requested", not "enforced": elf_exec_wrapper currently
@@ -429,13 +447,11 @@ struct elf_load_result elf_parse(const uint8_t *data, uint64_t size)
             }
         }
 
+        if (!result.nx_stack)
+            klog(LOG_WARN, "elf", "Executable stack requested (legacy binary)");
         if (!found_gnu_stack)
             klog(LOG_DEBUG, "elf", "No PT_GNU_STACK -- defaulting to NX stack");
     }
-
-    klog(LOG_DEBUG, "elf", "Validated %u PT_LOAD segments at 0x%x-0x%x, entry=0x%x%s",
-         (uint64_t)seg_count, result.load_base, result.load_end, result.entry,
-         (hdr->e_type == ET_DYN) ? " (PIE)" : "");
 
     return result;
 }
