@@ -823,6 +823,9 @@ Layer the high-half kernel onto the existing per-process page tables: every proc
 - [x] Performance pass at `0705f0094` (1 P2, 1 P3)
   - Fixed: `exec` copies a path or argument by the page, not by the byte; `fork` keeps the child's page table from one reservation to the next.
 
+- [x] Performance pass at `e78d5055b` (1 P3)
+  - Filed in section 25: a short argument is read twice.
+
 - [x] EIF exec reads the module name after its storage lifetime ends
   - Fixed in `4b23a0398`: the metadata lives as long as the copy.
   - P2, round pass at `118e78461`, `src/kernel/sched/task.c:3564-3572`
@@ -2074,6 +2077,10 @@ Section 6 (Per-Process PML4: Kernel High Shared, User Low Private) stopped its r
   - Fixed in `84cb06b12`: the test counts live sections and asks nothing of the frame allocator.
   - P2, round pass at `5fd9d5b0f`, `src/kernel/test/test_ob.c:1717-1724`
   - Recommendation: Record successful frees of both fixture frames at the PMM release operation. Assert that neither was released before the final rundown and that each was released once during it.
+
+- [ ] Exec rereads short strings already present in its scratch buffer
+  - P3, performance pass at `e78d5055b`, `src/kernel/sched/syscall.c:698-708`
+  - Done when: a string that ends in its first part is taken from there.
 
 - [ ] A damaged ELF or EIF file ends the program that execs it
   - Only a PE is checked before `exec` commits (`src/kernel/exec.c`, the two formats with no `admit`); the same refusal of an ELF or EIF comes after the caller's image is gone.
