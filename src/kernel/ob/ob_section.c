@@ -723,10 +723,12 @@ NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes)
     if (!new_phys)
         return STATUS_NO_MEMORY;
 
+    memset((void *)mm_phys_to_hhdm(new_phys), 0, (size_t)new_page_count * PMM_FRAME_SIZE);
+
     /* From here no view is mapped, until the copy is the section's backing.
      * One mapped, or another extension, since the checks above comes first. */
     spin_lock_irqsave(&so->lk, &irqf);
-    if (so->phys_base != old_phys || so->map_count > 0 || so->extending) {
+    if (so->phys_base != old_phys || so->size != copy_sz || so->map_count > 0 || so->extending) {
         uint32_t i;
 
         spin_unlock_irqrestore(&so->lk, irqf);
@@ -737,7 +739,6 @@ NTSTATUS ObExtendSectionObject(SECTION_OBJECT *so, uint64_t new_max_bytes)
     so->extending = 1;
     spin_unlock_irqrestore(&so->lk, irqf);
 
-    memset((void *)mm_phys_to_hhdm(new_phys), 0, (size_t)new_page_count * PMM_FRAME_SIZE);
     memcpy((void *)mm_phys_to_hhdm(new_phys), (void *)mm_phys_to_hhdm(old_phys), (size_t)copy_sz);
 
     spin_lock_irqsave(&so->lk, &irqf);
