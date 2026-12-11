@@ -1085,6 +1085,7 @@ static void test_alpc_receive_empty_no_wait(void)
 /* ---- A wake with nothing to receive does not restart the wait ---- */
 
 static volatile int s_wake_stop;
+static volatile uint32_t s_wakes;
 
 static void empty_wake_worker(void *arg)
 {
@@ -1093,6 +1094,7 @@ static void empty_wake_worker(void *arg)
 
     while (!s_wake_stop && uptime_ns() < end) {
         event_set(ev);
+        s_wakes++;
         thread_yield();
     }
 }
@@ -1111,16 +1113,25 @@ static void test_alpc_receive_deadline(void)
         return;
     e = ObpLookupHandle(&task_current()->handle_table, server_comm);
     s_wake_stop = 0;
+    s_wakes = 0;
     tid = kthread_create(empty_wake_worker, &((ALPC_PORT *)e->object)->WaitQueue, 0);
     TEST_ASSERT(tid >= 0, "deadline: worker spawned");
     if (tid >= 0) {
+        uint32_t wakes;
+
+        start = uptime_ns();
+        while (!s_wakes && uptime_ns() - start < 1000000000ULL)
+            thread_yield();
+        wakes = s_wakes;
         start = uptime_ns();
         st = AlpcSendWaitReceivePort(&task_current()->handle_table, server_comm, 0,
                                      (PORT_MESSAGE *)0, &rx, sizeof(rx), 100);
         took = uptime_ns() - start;
+        wakes = s_wakes - wakes;
         s_wake_stop = 1;
         thread_join((uint32_t)tid);
         TEST_ASSERT_EQ((uint32_t)st, (uint32_t)STATUS_TIMEOUT, "deadline: the receive times out");
+        TEST_ASSERT(wakes > 0, "deadline: the receive was woken with nothing to take");
         TEST_ASSERT(took < 1500000000ULL, "deadline: empty wakes do not extend the wait");
     }
     alpc_teardown_pair(client_h, server_comm);

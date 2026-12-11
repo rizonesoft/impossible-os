@@ -143,6 +143,8 @@ void nt_timer_detach(TIMER_OBJECT *to)
     spin_lock_irqsave(&s_armed_lock, &irqf);
     armed_list_remove_locked(to);
     to->active = 0;
+    to->due_ns = 0;
+    to->period_ms = 0;
     spin_unlock_irqrestore(&s_armed_lock, irqf);
 }
 

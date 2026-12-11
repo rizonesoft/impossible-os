@@ -864,9 +864,8 @@ static uint64_t alpc_deadline(uint32_t timeout_ms)
 
 static int alpc_wait_until(event_t *ev, uint64_t deadline)
 {
-    uint64_t now = uptime_ns(), left = now < deadline ? deadline - now : 0;
-
-    return event_wait_timeout(ev, (uint32_t)((left + 999999ULL) / 1000000ULL));
+    /* Once it is over, another wake with nothing in it is not taken. */
+    return uptime_ns() < deadline && event_wait_until(ev, deadline);
 }
 
 /* ---- AlpcAcceptConnectPort -------------------------------------------- */
