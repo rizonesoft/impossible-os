@@ -141,6 +141,9 @@ NTSTATUS ssdt_dispatch_user(uint32_t service_number,
  * Returns 0 on success, -1 if the index or the count is out of range. */
 int ssdt_register(uint32_t service_number, SSDT_HANDLER handler, uint32_t argc);
 
+/* The first service not registered with the count the contract has for it, or -1. */
+int ssdt_check_contract(void);
+
 /* Get the SSDT table struct for inspection (e.g., for NtQuerySystemInformation). */
 const SSDT_TABLE *ssdt_get_table(uint32_t table_id);
 

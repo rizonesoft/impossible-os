@@ -151,14 +151,17 @@ static void test_ssdt_main_count(void)
                         "table->count >= SSDT_MAIN_COUNT (grows as handlers register)");
     }
 
-    /* The services the contract counts are the ones this boot registered. */
+    /* A service the contract counts and the table has not is noticed. */
     {
-        uint32_t id, i, n = 0;
+        const SSDT_TABLE *t = ssdt_get_table(SSDT_TABLE_MAIN);
+        SSDT_HANDLER was = t->handlers[SSDT_NtListenPort];
+        int wrong;
 
-        for (id = SSDT_TABLE_MAIN; id <= SSDT_TABLE_SHADOW; id++)
-            for (i = 0; i < ssdt_get_table(id)->count; i++)
-                n += ssdt_get_table(id)->handlers[i] != ssdt_stub_not_implemented;
-        TEST_ASSERT_EQ(n, ABI_SSDT_REGISTERED, "every service the contract counts is registered");
+        TEST_ASSERT_EQ(ssdt_check_contract(), -1, "the table is what the contract says");
+        (void)ssdt_register(SSDT_NtListenPort, ssdt_stub_not_implemented, 0);
+        wrong = ssdt_check_contract();
+        (void)ssdt_register(SSDT_NtListenPort, was, 0);
+        TEST_ASSERT_EQ(wrong, SSDT_NtListenPort, "a service left out is noticed");
     }
 }
 

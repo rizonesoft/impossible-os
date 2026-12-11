@@ -647,6 +647,24 @@ int ssdt_register(uint32_t service_number, SSDT_HANDLER handler, uint32_t argc)
 
 /* ---- Inspection ---------------------------------------------------------- */
 
+int ssdt_check_contract(void)
+{
+#define SSDT_CONTRACT_ROW(svc, n) { (svc), (n) },
+    static const struct { uint16_t svc, argc; } rows[] = { ABI_SSDT_SERVICES(SSDT_CONTRACT_ROW) };
+    uint32_t i;
+
+    for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        const SSDT_TABLE *t = ssdt_get_table((uint32_t)(rows[i].svc >> SSDT_TABLE_SHIFT));
+        uint32_t index = rows[i].svc & SSDT_INDEX_MASK;
+
+        if (t && index < t->max && t->handlers[index] != ssdt_stub_not_implemented &&
+            t->argc[index] == rows[i].argc)
+            continue;
+        return rows[i].svc;
+    }
+    return -1;
+}
+
 const SSDT_TABLE *ssdt_get_table(uint32_t table_id)
 {
     switch (table_id) {

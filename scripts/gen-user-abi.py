@@ -1586,12 +1586,15 @@ def ssdt_arities(ssdt, sources) -> tuple:
 
 
 def preprocessed(path, flags, clang) -> tuple:
-    """(source text, None) with the arms this build leaves out gone, macros not
-    expanded and their definitions dropped; or (None, reason)."""
+    """(source text, None) with the arms this build's flags leave out gone,
+    macros not expanded and their definitions dropped; or (None, reason)."""
     name = os.path.relpath(path, REPO_ROOT)
     try:
-        proc = subprocess.run([clang] + list(flags) + ['-E', '-fdirectives-only', path],
-                              cwd=REPO_ROOT, capture_output=True, text=True,
+        with open(path, encoding='utf-8', errors='replace') as f:
+            # Headers are left out: some are not generated yet when this runs.
+            text = re.sub(r'(?m)^[ \t]*#[ \t]*include\b.*$', '', f.read())
+        proc = subprocess.run([clang] + list(flags) + ['-E', '-fdirectives-only', '-x', 'c', '-'],
+                              cwd=REPO_ROOT, capture_output=True, text=True, input=text,
                               check=False, timeout=300)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return (None, f'cannot preprocess {name}: {exc}')
@@ -1638,8 +1641,9 @@ def format_ssdt_arity_block(arities) -> str:
     lines = ['/* ---- Native service argument counts (ARGC_SSDT_*), read from the '
              'handlers ---------- */']
     lines += [f'#define {ARGC_PREFIX + n:<44} {c}' for n, c in arities if c is not None]
-    lines += ['/* Services the kernel registers, unbuilt ones too. */',
-              f'#define ABI_SSDT_REGISTERED {len(arities)}']
+    lines += ['/* Every service the kernel registers, and its count: 0 for an unbuilt one. */',
+              '#define ABI_SSDT_SERVICES(X) \\']
+    lines += [f'    X({n}, {c or 0}) \\' for n, c in arities] + ['']
     return '\n'.join(lines) + '\n'
 
 

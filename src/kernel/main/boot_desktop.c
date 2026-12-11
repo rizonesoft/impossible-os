@@ -375,6 +375,17 @@ void boot_phase3(void)
         uefi_register_ssdt();
     }
 
+    /* The last registrar has run. A program built on the published contract
+     * must not find one of its services missing. */
+    {
+        int svc = ssdt_check_contract();
+
+        if (svc >= 0) {
+            klog(LOG_ERROR, "boot", "service 0x%x is not registered as the contract says", (uint64_t)svc);
+            boot_halt("SSDT does not match the ABI contract");
+        }
+    }
+
     /* --- Exec loader (ELF/PE/EIF format handlers) --- */
     /* Entry POST before init so a fault inside exec_init attributes to the
      * EXEC stage. ELF-registration failure is fatal (no native loader = no

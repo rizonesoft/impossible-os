@@ -1600,6 +1600,15 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - P3, plan pass at `35bf8552c`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1632`
   - Recommendation: Require the section 36 test to assert that NtSetTimer returns exactly STATUS_TIMER_RESUME_IGNORED when wake support is unavailable and independently verify that the ordinary timer is armed.
 
+- [x] A successful file lock can leave the status block reporting failure
+  - Rejected: the status block is probed before the lock and written after it; Windows ignores a write that fails then, and so does this
+  - P2, round pass at `6b505ce5c`, `src/kernel/nt/nt_file.c:598-607`
+  - Recommendation: Make status delivery and acquisition agree, for example by retaining a writable output mapping through completion. Test a protection change between the initial copy and acquisition, checking both the status block and ownership.
+
+- [x] A release-only omission can pass both registration checks
+  - Fixed: `ssdt_check_contract` holds every registered service to the contract in every boot, and a boot that differs halts
+  - P2, plan pass at `9962fc846`, `scripts/gen-user-abi.py:1616-1626`
+
 ---
 
 ## 35. Review follow-up: Native signatures of the NT services
@@ -1654,6 +1663,11 @@ How a thread is made, suspended and ended, beyond its argument counts. Ending on
 - [ ] Commit: `"sched: a suspended thread stays suspended"`
 
 **Test checkpoint:** a thread waits on an event and is suspended; the event is signalled and the thread does not run; it is resumed and runs. A second one is resumed first, and runs only once its event is signalled.
+
+- [x] An event wake makes a suspended thread runnable
+  - Moved: §37
+  - P2, round pass at `7144c563f`, `src/kernel/nt/nt_process.c:463-467`
+  - Recommendation: Track suspension independently from wait completion. A satisfied wait should remain recorded while the thread is suspended, and the last resume should make it runnable only if its wait has completed. Test both event-signal and final-resume orderings.
 
 ---
 
