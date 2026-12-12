@@ -2056,3 +2056,24 @@ def test_claim_next_refuses_a_path_main_routed_to_itself_since_the_command_began
         bus.main(["--repo-root", str(wt1), "claim-next", "lane-1", "--candidates-json", str(cfile)])
     out = capsys.readouterr().out
     assert '"claimed"' not in out and "routed to the Claude Orchestrator" in out, out
+
+
+def test_a_bare_file_name_resolves_through_main_s_current_routing(four_repo, monkeypatch, capsys):
+    """A section naming only `k.c` resolves to the routed path through the routing map alone: with main's current map
+    the lease covers src/kernel/k.c and is refused; a worker's older map would infer nothing routed."""
+    import os
+    primary, wt1, tmp = four_repo["primary"], four_repo["lane-1"], four_repo["tmp"]
+    mp = primary / ".conclave" / "lanes.toml"
+    mp.write_text(mp.read_text() + '\n[routing]\nclaude = ["src/kernel/k.c"]\n')
+    todo = primary / TODO
+    todo.write_text(todo.read_text() + "\n## 2. Later sched\n\n- [ ] Tidy `k.c`\n")
+    git(primary, "add", "-A")
+    git(primary, "commit", "-qm", "main routes k.c to itself; the row names it bare")
+    cfile = tmp / "candidates-bare.json"
+    cfile.write_text(json.dumps([{"todo_file": TODO, "section": 2}]))
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
+    monkeypatch.chdir(wt1)
+    with contextlib.suppress(SystemExit):
+        bus.main(["--repo-root", str(wt1), "claim-next", "lane-1", "--candidates-json", str(cfile)])
+    out = capsys.readouterr().out
+    assert '"claimed"' not in out and "routed to the Claude Orchestrator" in out, out
