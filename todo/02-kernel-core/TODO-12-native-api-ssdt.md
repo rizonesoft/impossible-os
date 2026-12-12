@@ -2308,6 +2308,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: the end cut cannot wrap; size 0 returns 0; a fresh cluster is written once, data and zeros, then linked; the first link records the size in the same sector write
 - [x] A first FAT32 link could reach disk before its allocation, and aligned appends, failed links and missing FSInfo cost I/O (performance pass at `ac2920096`, P1 + 3 P2 + P3)
   - Fixed: the FAT is flushed before an entry names a new cluster; the last skip step takes a fresh cluster; an unwritten link frees it; the allocator always uses its hint; a full fresh cluster is written from the caller
+- [x] A retried append could publish its size before an earlier failed flush, and an unreadable FAT sector was read once per entry (performance pass at `4bcc625b0`, P1 + P2 + P3)
+  - Fixed: every size extension flushes the FAT cache first; allocation stops at the first unreadable FAT sector; a fresh cluster is built in the caller scratch
 
 
 

@@ -307,7 +307,6 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
     int fresh = FRESH_NONE;
     uint32_t prev = 0;
     uint32_t unlinked = 0;   /* a first cluster the entry could not be pointed at */
-    int chain_grew = 0;      /* a cluster was linked after another: the FAT must land first */
     uint32_t span_bytes;     /* scratch for the sectors one cluster's share spans */
 
     if (!f || !buffer || size == 0 || !f->volume || f->volume->read_only)
@@ -390,8 +389,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
              * may still name the next cluster, and linking a fresh one over
              * it would cut the file's tail away. */
             if (fat32_next_cluster_checked(vol, cluster, &next) != 0 ||
-                ((next < 2 || next >= FAT32_EOC) &&
-                 (chain_grew = 1, (next = fat32_extend_chain(vol, cluster)) == 0))) {
+                ((next < 2 || next >= FAT32_EOC) && (next = fat32_extend_chain(vol, cluster)) == 0)) {
                 spin_unlock(&vol->lock);
                 kfree(cluster_buf);
                 return -1;
@@ -413,7 +411,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
             /* Data and zeros in one transfer before anything reaches the
              * cluster, so it is never zeroed and then written again. */
             if (fat32_fill_fresh_cluster(vol, cluster, cluster_offset, buffer + bytes_written,
-                                         to_write) != 0) {
+                                         to_write, cluster_buf, span_bytes) != 0) {
                 fat32_free_chain(vol, cluster);
                 break;
             }
@@ -447,8 +445,6 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
                 }
             } else if (fat32_link_fresh(vol, prev, cluster) != 0) {
                 break;
-            } else {
-                chain_grew = 1;
             }
             fresh = FRESH_NONE;
             bytes_written += to_write;
@@ -502,9 +498,11 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
          * stored nothing leaves the size as it was. */
         if (bytes_written != 0 && end_pos > f->file_size) {
             entry_touched = 1;
-            /* A size that covers clusters the chain just grew by is published
-             * only once their links are on disk. */
-            if ((!chain_grew || scache_flush(vol) == 0) && fat32_update_dir_size(vol, f, end_pos) == 0) {
+            /* A larger size is published only once every link the FAT cache
+             * holds is on disk: those of this write, and those an earlier
+             * write left dirty when its own flush failed. With nothing dirty
+             * the flush is a walk of the cache slots and no I/O. */
+            if (scache_flush(vol) == 0 && fat32_update_dir_size(vol, f, end_pos) == 0) {
                 f->file_size = end_pos;
                 node->size = end_pos;
             } else {

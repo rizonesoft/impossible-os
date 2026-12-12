@@ -2918,6 +2918,86 @@ static void test_fat32_failed_write_past_end_keeps_size(void)
     fx_close(&fx);
 }
 
+/* A size is published only after every FAT link it covers is on disk, even
+ * when the link was made by an earlier write whose flush failed: the retry
+ * follows the cached link and grows nothing itself. */
+static void test_fat32_size_waits_for_links_of_failed_write(void)
+{
+    struct fx_volume fx;
+    struct fat32_file f;
+    static uint8_t blk[512];
+    const uint32_t *disk_fat;
+    uint32_t a, b;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    disk_fat = (const uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "grow.bin"), 0, "file created");
+    fx_file_from_entry(&fx, "grow.bin", &f);
+    memset(blk, 'g', sizeof(blk));
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, 512, blk), 512, "the first cluster is written");
+    a = f.first_cluster;
+
+    fx.fail_write_lba = FX_RESERVED + (a * 4u) / 512u;     /* the FAT sector the link lands in */
+    (void)fat32_file_ops.write(&f.node, 512, 512, blk);
+    fx.fail_write_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fx_size_on_disk(&fx, "grow.bin"), 512u, "a failed flush publishes no larger size");
+
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 512, 512, blk), 512, "the retry lands");
+    b = disk_fat[a] & 0x0FFFFFFFu;
+    TEST_ASSERT_EQ(fx_size_on_disk(&fx, "grow.bin"), 1024u, "and publishes the size");
+    TEST_ASSERT(b >= 2u && b < 0x0FFFFFF8u, "only after the FAT on disk links the second cluster");
+    if (b >= 2u && b < 0x0FFFFFF8u)
+        TEST_ASSERT_EQ(disk_fat[b] & 0x0FFFFFFFu, 0x0FFFFFFFu, "and ends the chain there");
+    fx_close(&fx);
+}
+
+/* A FAT sector that cannot be read ends an allocation at once: retried for
+ * each of its entries, it cost one device read per cluster under the lock. */
+static void test_fat32_alloc_stops_on_unreadable_fat(void)
+{
+    struct fx_volume fx;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx.vol->fsinfo_next_free = 3u;
+    scache_invalidate(fx.vol);
+    fx.watch_lo = FX_RESERVED;
+    fx.watch_hi = FX_RESERVED + 2u * FX_FAT_SECTORS;
+    fx.watch_sectors = 0;
+    fx.fail_read_lba = FX_RESERVED;
+    TEST_ASSERT_EQ(fat32_alloc_cluster(fx.vol), 0u, "no cluster comes from an unreadable FAT");
+    fx.fail_read_lba = FX_NO_FAULT;
+    TEST_ASSERT(fx.watch_sectors <= 2u, "and the FAT sector is tried once, not once per entry");
+    fx_close(&fx);
+}
+
+/* A fresh cluster built in the caller's scratch zeros only what the data
+ * leaves uncovered, and lands whole. */
+static void test_fat32_fill_fresh_cluster_in_scratch(void)
+{
+    struct fx_volume fx;
+    static uint8_t scratch[4096];
+    const uint8_t *disk;
+    uint32_t k, bad = 0;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx.vol->bpb.sectors_per_cluster = 8u;
+    memset(scratch, 0xEE, sizeof(scratch));
+    TEST_ASSERT_EQ(fat32_fill_fresh_cluster(fx.vol, FX_ROOT_CLUSTER + 1u, 100u, (const uint8_t *)"data", 4u,
+                                            scratch, sizeof(scratch)), 0, "the cluster is filled");
+    disk = fx.disk + (uint64_t)cluster_to_sector(fx.vol, FX_ROOT_CLUSTER + 1u) * 512u;
+    for (k = 0; k < sizeof(scratch); k++) {
+        uint8_t want = (k >= 100u && k < 104u) ? (uint8_t)"data"[k - 100u] : 0u;
+
+        if (disk[k] != want || scratch[k] != want)
+            bad++;
+    }
+    TEST_ASSERT_EQ(bad, 0u, "the scratch was the buffer: data at its place, zeros around it");
+    fx_close(&fx);
+}
+
 /* A directory listing that cannot follow its chain is an error, not a shorter
  * directory: the partial listing used to be cached as the whole one. */
 static void test_fat32_listing_unreadable_fat_is_error(void)
@@ -3174,6 +3254,12 @@ void test_register_fat32(void)
                             test_fat32_read_cut_near_4gib, TEST_CAT_FS);
     test_suite_register_cat("FAT32: the allocator keeps its hint without FSInfo",
                             test_fat32_alloc_uses_hint_without_fsinfo, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a size waits for the links of a failed write",
+                            test_fat32_size_waits_for_links_of_failed_write, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an unreadable FAT sector ends an allocation",
+                            test_fat32_alloc_stops_on_unreadable_fat, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a fresh cluster is built in the caller's scratch",
+                            test_fat32_fill_fresh_cluster_in_scratch, TEST_CAT_FS);
     test_suite_register_cat("FAT32: alias tails come from one walk of the directory",
                             test_fat32_alias_tails_from_one_walk, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a base with its own tilde still sees its taken aliases",

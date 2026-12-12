@@ -262,7 +262,8 @@ void     fat32_free_chain(struct fat32_volume *vol, uint32_t cluster);
 uint32_t fat32_extend_chain(struct fat32_volume *vol, uint32_t last);
 int      fat32_zero_cluster(struct fat32_volume *vol, uint32_t cluster);
 int      fat32_fill_fresh_cluster(struct fat32_volume *vol, uint32_t cluster, uint32_t off,
-                                  const uint8_t *data, uint32_t len);
+                                  const uint8_t *data, uint32_t len, uint8_t *scratch,
+                                  uint32_t scratch_len);
 int      fat32_link_fresh(struct fat32_volume *vol, uint32_t last, uint32_t next);
 
 /* ---- fat32_dir.c: Directory operations ---- */

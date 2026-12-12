@@ -545,7 +545,14 @@ uint32_t fat32_alloc_cluster(struct fat32_volume *vol)
         uint32_t end   = (pass == 0) ? max_cluster : start;
 
         for (cluster = begin; cluster < end; cluster++) {
-            if (fat32_get_fat_entry(vol, cluster) == FAT32_FREE) {
+            uint32_t val;
+
+            /* A FAT sector that cannot be read ends the allocation: retried
+             * for each of its 128 entries, one bad sector cost 128 device
+             * reads under the volume lock, and a dead device a whole scan. */
+            if (fat32_read_fat_entry(vol, cluster, &val) != 0)
+                return 0;
+            if (val == FAT32_FREE) {
                 if (fat32_set_fat_entry(vol, cluster, 0x0FFFFFFF) != 0)
                     return 0;
 
@@ -583,28 +590,36 @@ void fat32_free_chain(struct fat32_volume *vol, uint32_t cluster)
 
 /* Write the whole of `cluster`, which no file reaches yet, in one transfer:
  * `len` bytes of `data` at `off` and zeros everywhere else. 0 on success. A
- * fresh cluster filled this way is written once, not zeroed and then written. */
+ * fresh cluster filled this way is written once, not zeroed and then written.
+ * `scratch`, when it holds a cluster, is used instead of a new buffer; only
+ * the bytes the data does not cover are zeroed. */
 int fat32_fill_fresh_cluster(struct fat32_volume *vol, uint32_t cluster, uint32_t off,
-                             const uint8_t *data, uint32_t len)
+                             const uint8_t *data, uint32_t len, uint8_t *scratch, uint32_t scratch_len)
 {
     uint32_t bpc = vol->bpb.sectors_per_cluster * 512u;
-    uint8_t *buf;
+    uint32_t sector = cluster_to_sector(vol, cluster);
+    uint8_t *buf = scratch;
     uint32_t k;
     int rc;
 
     if (off > bpc || len > bpc - off)
         return -1;
     if (len == bpc)     /* the data covers the cluster: no copy, no zeros */
-        return fat32_write_sectors_multi(vol, cluster_to_sector(vol, cluster), vol->bpb.sectors_per_cluster, data);
-    buf = (uint8_t *)kmalloc(bpc);
-    if (!buf)
-        return -1;
-    for (k = 0; k < bpc; k++)
+        return fat32_write_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster, data);
+    if (!buf || scratch_len < bpc) {
+        buf = (uint8_t *)kmalloc(bpc);
+        if (!buf)
+            return -1;
+    }
+    for (k = 0; k < off; k++)
         buf[k] = 0;
     for (k = 0; k < len; k++)
         buf[off + k] = data[k];
-    rc = fat32_write_sectors_multi(vol, cluster_to_sector(vol, cluster), vol->bpb.sectors_per_cluster, buf);
-    kfree(buf);
+    for (k = off + len; k < bpc; k++)
+        buf[k] = 0;
+    rc = fat32_write_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster, buf);
+    if (buf != scratch)
+        kfree(buf);
     return rc;
 }
 
@@ -617,7 +632,7 @@ int fat32_zero_cluster(struct fat32_volume *vol, uint32_t cluster)
 
     /* One transfer for the cluster; a sector at a time only when no
      * cluster-sized buffer can be had. */
-    if (fat32_fill_fresh_cluster(vol, cluster, 0, (const uint8_t *)0, 0) == 0)
+    if (fat32_fill_fresh_cluster(vol, cluster, 0, (const uint8_t *)0, 0, (uint8_t *)0, 0) == 0)
         return 0;
 
     for (k = 0; k < 512; k++)
