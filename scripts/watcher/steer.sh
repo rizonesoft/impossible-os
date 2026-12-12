@@ -101,15 +101,18 @@ if [ "$typed" != held ]; then
 fi
 # Each Enter follows a capture that showed the box holding exactly the steer, never an older observation: if an
 # earlier Enter took effect meanwhile (a dialog, a draft), the retry would answer or send that instead.
-state=held
+state=held entered=0
 for _ in 1 2 3 4 5; do
   tm send-keys -t "$PANE" Enter || { state=failed; break; }
+  entered=1
   sleep 1
   # Once an Enter went in, the steer may be submitted: a screen that cannot be read now is unverified, not undelivered.
   screen=$(capture) && [ -n "$screen" ] || { state=unreadable; break; }
   now=$(box "$screen")
   case "$now" in held) state=held ;; empty) state=sent; break ;; *) state=unreadable; break ;; esac
 done
+# Any Enter that went in may have submitted the steer: an end that is not a confirmed delivery is then unverified.
+[ "$state" != sent ] && [ "$entered" -eq 1 ] && state=unreadable
 case "$state" in
   sent) log "" "$2"; echo "delivered to $NAME ($PANE)" ;;
   unreadable) log "(submitted, unverified) " "$2"; echo "Enter sent to $NAME ($PANE), but its input box cannot be confirmed empty now: submitted, unverified" >&2; exit 3 ;;

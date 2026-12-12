@@ -40,6 +40,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import unicodedata
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
@@ -410,8 +411,13 @@ def box_state(screen, message):
     pairs = [(line.rstrip(), line.strip()) for line in raw if line.strip()]
     if not pairs:
         return EMPTY
-    width = len(lines[rules[-1]].rstrip())           # the rule lines span the box
+    width = _cols(lines[rules[-1]].rstrip())         # the rule lines span the box
     return HELD if _wrapped_equal(pairs, message.strip(), width) else OTHER
+
+
+def _cols(text):
+    """The terminal columns TEXT takes: wide and full-width characters take two, combining marks none."""
+    return sum(0 if unicodedata.combining(ch) else 2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text)
 
 
 def _wrapped_equal(pairs, want, width):
@@ -426,7 +432,7 @@ def _wrapped_equal(pairs, want, width):
             return False
         pos += len(row)
         if i < len(pairs) - 1:
-            if len(drawn) >= width - 3:
+            if _cols(drawn) >= width - 3:
                 return False                         # a row that reaches the edge may have been cut or wrapped: unknown
             if pos >= len(want) or want[pos] != " ":
                 return False                         # a shorter row is a word wrap, which takes exactly one space

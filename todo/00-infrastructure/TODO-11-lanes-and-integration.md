@@ -2207,6 +2207,16 @@ One registry names every lane by number, and the integrator and the watcher both
   - P2, completion pass at `740c5920c`, `scripts/lanes.py:3753-3757`
   - Recommendation: Construct the tmux argument list with the actual pane ID in target positions only. Add literal delivery regressions for `{pane}` and `{pane};`.
 
+- [x] [plan-delivery, record] Wide characters defeat the wrapped-input safeguard: the edge is measured in terminal columns (`panes._cols`)
+  - P2, completion pass at `aed1fb14b`, `scripts/watcher/panes.py:428-432`
+  - Recommendation: Measure terminal display columns or refuse ambiguous non-ASCII wrapping. Add a regression with a full-width Unicode row and both candidate instructions.
+- [x] [plan-delivery] Exhausted Enter retries report an uncertain submission as undelivered: any Enter that went in makes the end submitted, unverified
+  - P2, completion pass at `aed1fb14b`, `scripts/watcher/steer.sh:104-116`
+  - Recommendation: Track whether any Enter succeeded. Log and return submitted, unverified with exit 3 whenever delivery subsequently remains uncertain. Test retry exhaustion and failure of a subsequent Enter.
+- [x] [plan-delivery, record] A blank live pane consumes the next digest row: every row ends (`scripts/watcher/digest-rows.sh`, tested)
+  - P2, completion pass at `aed1fb14b`, `scripts/watcher/check.sh:27-34`
+  - Recommendation: Always terminate each live row, using an explicit empty-pane status when filtering leaves no text. Exercise check.sh with a blank live pane followed by a retired or unavailable lane and assert separate rows for all sixteen numbers.
+
 ## 40. Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look
 
 > **Spawned-by:** section 38 (split)

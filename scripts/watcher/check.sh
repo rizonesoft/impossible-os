@@ -17,18 +17,4 @@ timeout 30 python3 scripts/lane_bus.py status | grep -E 'lane-|ready'
 # Each writer's own pane on its own socket, never the selected pane of a session on the default server: a
 # custom-socket run, or an operator split, must not hide the writer's last line.
 rows=$(python3 "$HERE/panes.py" --status) || echo "ALERT panes.py --status failed: the registered lanes cannot be listed"
-stalled=""
-while IFS=$'\t' read -r num name kind state sock pane; do
-  [ -n "$num" ] || continue
-  if [ "$state" != live ]; then
-    printf '%s %s (%s): %s\n' "$num" "$name" "$kind" "$state"
-    continue
-  fi
-  printf '%s %s: ' "$num" "$name"
-  # A server that timed out once in this digest is not asked again (one stalled server costs one timeout).
-  case " $stalled " in *" $sock "*) echo "(server $sock did not answer earlier in this check)"; continue ;; esac
-  line=$(timeout 10 tmux -S "$sock" capture-pane -p -t "$pane" 2>/dev/null); rc=$?
-  [ "$rc" -eq 124 ] && stalled="$stalled $sock"
-  [ "$rc" -eq 0 ] || { echo "(pane $pane could not be captured)"; continue; }
-  printf '%s\n' "$line" | grep -vE '^\s*$|Tip:|Auto mode|^[─❯>]|esc to|shortcuts|bypass perm|CTX|queued messages' | tail -1 | cut -c1-150
-done <<< "$rows"
+printf '%s\n' "$rows" | bash "$HERE/digest-rows.sh"

@@ -8,7 +8,7 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 | :--: | ------------- | ---------------------------------------------------------------------------------------- | ----- | ----: |
 | [ ]  | `D00 T11 §43` | New SDK needs never block a commit                                                       | none  |     4 |
 | [x]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins                           | none  |    34 |
-| [/]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                          | none  |    18 |
+| [/]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                          | none  |    21 |
 | [ ]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look | none  |     6 |
 | [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                           | none  |    51 |
 | [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                     | none  |     3 |
@@ -25,4 +25,4 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 | [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                     | none  |     4 |
 | [ ]  | `D00 T11 §44` | The SDK import runs itself                                                               | none  |     8 |
 
-<!-- track: end sha256=e9cc2f8b4339d4a961e78f01b571b102f13f4f4992deba84fcb5ebef1ade859c -->
+<!-- track: end sha256=86a9a80d9f5f256f42ef5f209a151df01ec2aae9bba77c8a3ffdc309da6644cc -->

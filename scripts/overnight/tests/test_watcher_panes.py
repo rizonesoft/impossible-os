@@ -403,6 +403,8 @@ FAKE_BOX_SLOW = FAKE_BOX.replace('buf = "" if c in "\\r\\n" else buf + c',
                                  '    buf = "" if c in "\\r\\n" else buf + c', 1)    # the first Enter is ignored
 FAKE_BOX_TO_MENU = FAKE_BOX.replace('buf = "" if c in "\\r\\n" else buf + c',
                                     'buf = "1. Yes" if c in "\\r\\n" else buf + c', 1)  # Enter opens a menu
+FAKE_BOX_STUCK = FAKE_BOX.replace('buf = "" if c in "\\r\\n" else buf + c',
+                                  'buf = buf if c in "\\r\\n" else buf + c', 1)    # busy: Enter never clears it
 FAKE_BOX_DRAFT = FAKE_BOX.replace('buf = ""', 'buf = "my own draft"', 1)
 FAKE_BOX_TRUNCATING = FAKE_BOX.replace('else buf + c', 'else (buf + c)[:12]', 1)   # keeps only part of the steer
 FAKE_MENU = """import os, sys, tty
@@ -829,3 +831,28 @@ def test_a_capture_that_fails_after_enter_is_submitted_unverified(tmp_path, serv
     assert r.returncode == 3 and "submitted, unverified" in r.stderr, r.stderr + r.stdout
     assert sum(k.rstrip().endswith("Enter") for k in _keys(tmp_path)) == 1
     assert "mechanics: (submitted, unverified) hello" in (root / ".claude/overnight/watcher/steering.log").read_text()
+
+
+def test_wide_characters_count_as_two_columns_at_the_box_edge():
+    wide = "\u6f22" * 14                                                # 28 columns, 14 characters
+    row = "\u276f " + wide + " lane-1"                                  # reaches the 40-column edge only in columns
+    assert panes._cols(row) >= 37 and len(row) < 37
+    screen = "\n".join([RULE, row, "  2", RULE])
+    for steer in (wide + " lane-12", wide + " lane-1 2"):
+        assert panes.box_state(screen, steer) == panes.OTHER, steer
+
+
+def test_enter_retries_that_run_out_are_submitted_unverified(tmp_path, servers):
+    root = _fake_claude(tmp_path, servers("stuck"), FAKE_BOX_STUCK)
+    r = _steer(tmp_path, root)
+    assert r.returncode == 3 and "submitted, unverified" in r.stderr, r.stderr + r.stdout
+    assert "mechanics: (submitted, unverified) hello" in (root / ".claude/overnight/watcher/steering.log").read_text()
+
+
+def test_every_digest_row_ends_even_for_a_blank_live_pane(tmp_path, servers):
+    sock = servers("blank")
+    pane = _session(sock, "blank", ["sleep", "600"])                   # a live pane with nothing on its screen
+    rows = f"10\tmechanics\tsession\tlive\t{sock}\t{pane}\n11\t-\t-\tretired\t\t\n"
+    r = subprocess.run(["bash", str(SCRIPTS / "watcher/digest-rows.sh")], input=rows, capture_output=True,
+                       text=True, timeout=60)
+    assert r.stdout.splitlines() == ["10 mechanics: (no text on screen)", "11 - (-): retired"], r.stdout
