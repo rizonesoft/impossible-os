@@ -43,6 +43,7 @@ struct fx_volume {
     uint32_t             data_reads;        /* of them, reads of the data area */
     uint64_t             watch_lo, watch_hi; /* sectors [lo, hi) whose reads are counted, */
     uint32_t             watch_sectors;     /* failed ones too */
+    uint32_t             watch_writes;      /* sectors written in [lo, hi), failed ones too */
     uint32_t             crash_after;       /* FX_NO_CRASH when disarmed */
 };
 
@@ -69,6 +70,9 @@ static int fx_read(uint64_t lba, uint32_t count, void *buf, void *data)
 static int fx_write(uint64_t lba, uint32_t count, const void *buf, void *data)
 {
     struct fx_volume *fx = (struct fx_volume *)data;
+
+    if (lba < fx->watch_hi && lba + count > fx->watch_lo)
+        fx->watch_writes += count;
 
     if (lba + count > FX_SECTORS)
         return -1;
@@ -697,20 +701,35 @@ static void test_fat32_size_update_moves_one_sector(void)
     fx.watch_lo = dir_sector;
     fx.watch_hi = dir_sector + 8u;
     fx.watch_sectors = 0;
+    fx.watch_writes = 0;
+    fx.fail_write_lba = dir_sector + 6u;                  /* a directory sector the entry is not in */
     for (k = 0; k < 3u; k++)
         TEST_ASSERT_EQ(fat32_file_ops.write(log, k * 4u, 4, (const uint8_t *)"line"), 4, "an append lands");
+    fx.fail_write_lba = FX_NO_FAULT;
     TEST_ASSERT_EQ(fx.watch_sectors, 3u, "each size update reads the entry's sector alone");
+    TEST_ASSERT_EQ(fx.watch_writes, 3u, "and writes it alone");
     TEST_ASSERT_EQ(de[e].file_size, 12u, "and the entry holds the final size");
 
+    fx.watch_lo = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER + 1u);
+    fx.watch_hi = fx.watch_lo + 8u;
+    fx.watch_sectors = 0;
+    fx.watch_writes = 0;
+    TEST_ASSERT_EQ(fat32_file_ops.write(log, 12u, 4, (const uint8_t *)"line"), 4, "a small append lands");
+    TEST_ASSERT_EQ(fx.watch_sectors, 1u, "reading one data sector, not the cluster");
+    TEST_ASSERT_EQ(fx.watch_writes, 1u, "and writing one");
+
+    fx.watch_lo = dir_sector;
+    fx.watch_hi = dir_sector + 8u;
     fx.fail_read_lba = dir_sector + 5u;
     fx.watch_sectors = 0;
-    for (k = 3; k < 5u; k++)
-        (void)fat32_file_ops.write(log, k * 4u, 4, (const uint8_t *)"line");
+    for (k = 4; k < 6u; k++)
+        TEST_ASSERT_EQ(fat32_file_ops.write(log, k * 4u, 4, (const uint8_t *)"line"), -1,
+                       "an append whose size cannot be recorded fails");
     fx.fail_read_lba = FX_NO_FAULT;
     TEST_ASSERT_EQ(fx.watch_sectors, 2u, "a failed read of the entry is not followed by a walk");
     TEST_ASSERT_EQ(((struct fat32_file *)log->fs_data)->dirent_cluster, FX_ROOT_CLUSTER,
                    "and the entry's place is kept");
-    TEST_ASSERT_EQ(de[e].file_size, 12u, "the entry keeps the size it had");
+    TEST_ASSERT_EQ(de[e].file_size, 16u, "the entry keeps the size it had");
     fx_close(&fx);
 }
 

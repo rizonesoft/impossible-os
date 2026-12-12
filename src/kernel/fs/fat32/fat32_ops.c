@@ -374,23 +374,28 @@ fc_done:
     cluster_offset = offset % bytes_per_cluster;
 
     while (bytes_written < size) {
-        uint32_t sector = cluster_to_sector(vol, cluster);
         uint32_t to_write;
-        uint32_t ci;
-
-        if (fat32_read_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster,
-                                     cluster_buf) != 0)
-            break;
+        uint32_t ci, first, count, span_off;
 
         to_write = bytes_per_cluster - cluster_offset;
         if (to_write > size - bytes_written)
             to_write = size - bytes_written;
 
+        /* Only the sectors the write touches move: a 4-byte append transfers
+         * one sector, not the cluster. Sectors it covers whole need no read. */
+        first = cluster_offset / 512u;
+        count = (cluster_offset + to_write - 1u) / 512u - first + 1u;
+        span_off = first * 512u;
+        if (((cluster_offset | to_write) & 511u) != 0 &&
+            fat32_read_sectors_multi(vol, cluster_to_sector(vol, cluster) + first, count,
+                                     cluster_buf + span_off) != 0)
+            break;
+
         for (ci = 0; ci < to_write; ci++)
             cluster_buf[cluster_offset + ci] = buffer[bytes_written + ci];
 
-        if (fat32_write_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster,
-                                      cluster_buf) != 0)
+        if (fat32_write_sectors_multi(vol, cluster_to_sector(vol, cluster) + first, count,
+                                      cluster_buf + span_off) != 0)
             break;
 
         bytes_written += to_write;

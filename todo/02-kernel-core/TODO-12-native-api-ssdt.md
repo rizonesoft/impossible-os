@@ -2298,6 +2298,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: the node records where its entry is (`dirent_cluster`, `dirent_offset`), checked by short name and first cluster before use; a stale place falls back to the walk
 - [x] The size update moved a whole cluster, and a failed read of the recorded place fell back to a walk (performance pass at `05d37dfbf`, P2 x2)
   - Fixed: the update reads and writes the one sector holding the entry; a failed read fails the update and keeps the place
+- [x] A small FAT32 write moved its whole data cluster, and the size update allocated a cluster buffer (performance pass at `fd25f47fc`, P2 + 2 P3)
+  - Fixed: a write reads and writes only the sectors it touches (no read for whole sectors); the recorded-place update uses 512 bytes; the test counts writes and return values
 
 
 

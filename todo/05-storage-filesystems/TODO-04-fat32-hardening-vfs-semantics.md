@@ -578,6 +578,7 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 - [ ] A FAT32 transfer keeps its cluster position across 64 KiB chunks instead of walking the chain from `first_cluster` for each one
   - Read and write paths; the cursor is dropped whenever the chain changes. Done when a sequential transfer reads each FAT link once.
 - [ ] A write that replaces a whole block (IXFS) or cluster (FAT32) does not read the old contents first
+  - FAT32 half delivered by 02-kernel-core/TODO-12 section 43: a write moves only the sectors it touches and reads none it covers whole. IXFS remains.
   - IXFS work is owned by 05-storage-filesystems/TODO-06; done when a cold aligned overwrite issues no device reads for the replaced blocks.
 - [ ] FAT32 rename leaves delete-on-close targeting the old name
   - P1, 02-kernel-core/TODO-12 section 43 plan pass at `2e50fcfa3`, `src/kernel/fs/fat32/fat32_ops.c:654-659`
