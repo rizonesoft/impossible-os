@@ -610,6 +610,8 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 - [ ] The read-only file attribute holds: queries report it, a write, overwrite or supersede open is STATUS_ACCESS_DENIED, delete-on-close and a delete disposition STATUS_CANNOT_DELETE (XREF: 02-kernel-core/TODO-12 section 43)
 - [ ] Directory opens honour native ShareAccess: share accounting with no 4-slot limit per node, so a directory many processes open is not refused (XREF: 02-kernel-core/TODO-12 section 43)
 - [ ] A create walks the parent once: the driver create returns the new child, so `vfs_open_node` neither re-walks nor has FAT32 flush its cache for that walk (XREF: 02-kernel-core/TODO-12 section 43)
+- [ ] A FAT32 lookup finds a name past the 128th entry of a directory: `fat32_finddir` searches the directory on disk when the cached listing is full
+  - Found in 02-kernel-core/TODO-12 section 43 (performance pass). Today a folder with more files than the cache holds hides the rest from every open. Done when the 200th file of a 200-file folder opens.
 
 **Test checkpoint:** `FAT32: a half-linked cluster stays allocated`, `FAT32: an open node keeps its directory`, `VFS: a truncate publishes the size under its lock` and `ntfs: a listing needs no node per entry` pass, and each fails with its fix removed.
 

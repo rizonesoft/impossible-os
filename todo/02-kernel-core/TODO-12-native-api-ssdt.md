@@ -2286,6 +2286,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: `fat32_chain_visit` bounds each directory walk by the volume's cluster count; listing, size update, stat and short-name probe fail on a loop
 - [x] A one-cluster directory cycle still cost a pass over the whole volume (performance pass at `d9c5633fb`, P2)
   - Fixed: `fat32_chain_visit` adds Brent's cycle check (a few reads, asserted); truncate-by-name, first-cluster attach and the empty-directory check use it too (P3)
+- [x] A full FAT32 listing still read every later directory cluster (performance pass at `82161c7a9`, P2)
+  - Fixed: the listing stops once its cache is full; a name past the cache is filed in 05-storage-filesystems/TODO-04 section 22
 
 
 

@@ -455,6 +455,41 @@ static void fx_dir_walk_cycle_case(uint32_t second)
     fx_close(&fx);
 }
 
+/* A directory longer than the listing cache: the listing stops reading once
+ * the cache is full instead of reading and dropping every later cluster. */
+static void test_fat32_full_listing_stops_reading(void)
+{
+    struct fx_volume fx;
+    uint32_t *fat;
+    uint32_t c, e, n = 0;
+    const uint32_t clusters = 20u;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+
+    fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    for (c = 0; c < clusters; c++) {
+        uint32_t cl = FX_ROOT_CLUSTER + c;
+        struct fat32_dir_entry *de = (struct fat32_dir_entry *)
+            (fx.disk + (uint64_t)cluster_to_sector(fx.vol, cl) * 512u);
+
+        for (e = 0; e < 512u / sizeof(*de); e++, n++) {
+            memcpy(de[e].name, "F000    TXT", 11);
+            de[e].name[1] = (uint8_t)('0' + n / 100u);
+            de[e].name[2] = (uint8_t)('0' + (n / 10u) % 10u);
+            de[e].name[3] = (uint8_t)('0' + n % 10u);
+            de[e].attr = FAT32_ATTR_ARCHIVE;
+        }
+        fat[cl] = (c + 1u < clusters) ? cl + 1u : 0x0FFFFFFFu;
+    }
+
+    fx.reads = 0;
+    TEST_ASSERT_EQ(fat32_read_dir(fx.vol, FX_ROOT_CLUSTER), 0, "a long directory lists");
+    TEST_ASSERT_EQ(fx.vol->dir_file_count, (uint32_t)FAT32_MAX_DIR_ENTRIES, "and fills the cache");
+    TEST_ASSERT(fx.reads <= 12u, "reading only the clusters the cache holds");
+    fx_close(&fx);
+}
+
 static void test_fat32_dir_walk_self_loop(void)    { fx_dir_walk_cycle_case(0u); }
 static void test_fat32_dir_walk_two_clusters(void) { fx_dir_walk_cycle_case(3u); }
 
@@ -2650,6 +2685,8 @@ void test_register_fat32(void)
                             test_fat32_dir_walk_self_loop, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a two-cluster directory cycle ends them too",
                             test_fat32_dir_walk_two_clusters, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a full listing stops reading the directory",
+                            test_fat32_full_listing_stops_reading, TEST_CAT_FS);
     test_suite_register_cat("FAT32: out-of-range directory chain is refused intact",
                             test_fat32_chain_out_of_range, TEST_CAT_FS);
     test_suite_register_cat("FAT32: last cluster takes the tightest bound",

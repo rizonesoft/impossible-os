@@ -777,8 +777,11 @@ int fat32_read_dir(struct fat32_volume *vol, uint32_t cluster)
             char name[FAT32_MAX_NAME];
             uint32_t fc;
 
+            /* The cache is full: the rest of the directory would only be
+             * read and dropped, so the walk ends here. Names past a full
+             * cache are a known lookup limit of the FAT32 backend. */
             if (vol->dir_file_count >= FAT32_MAX_DIR_ENTRIES)
-                break;
+                goto done;
 
             de = (struct fat32_dir_entry *)&cluster_buf[i];
 
