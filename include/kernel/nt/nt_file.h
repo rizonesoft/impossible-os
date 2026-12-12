@@ -335,14 +335,32 @@ struct file_object;
  * than NT_DIR_EXPR_MAX matches nothing. */
 int nt_name_in_expression(const char *expr, const char *name);
 
+/* A caller's FileName (a UNICODE_STRING*, 0 for none), captured before the
+ * call takes its Event. Only memory the caller cannot give fails the capture;
+ * a malformed or too-long name is kept as `defer`, reported only by a query
+ * that would set the expression from it. */
+typedef struct nt_dir_name {
+    uint16_t wide[NT_DIR_EXPR_MAX];
+    uint32_t bytes;       /* bytes of wide held */
+    NTSTATUS defer;       /* a format error, for the query that converts it */
+    uint8_t  present;     /* a FileName was passed */
+} NT_DIR_NAME;
+
+NTSTATUS nt_dir_name_capture(uint64_t user_name, NT_DIR_NAME *n);
+
+/* The upper-case expression of a captured FileName into out[NT_DIR_EXPR_MAX +
+ * 1]: "*" for none or an empty one, else its conversion or `defer`. */
+NTSTATUS nt_dir_name_expr(const NT_DIR_NAME *n, char *out);
+
 /* The expression a directory handle filters with: the FileName of its first
- * query, captured by nt_dir_expr_from_user before the call took its Event, kept
- * for the life of the handle whatever later calls pass. `*expr` is an
- * upper-case string ("*" for every name); `*first` is 1 when this call set it. */
-NTSTATUS nt_dir_search_expr(struct file_object *fo, const char *captured,
+ * query, kept for the life of the handle whatever later calls pass; a later
+ * call's FileName is captured but never converted. `*expr` is an upper-case
+ * string ("*" for every name); `*first` is 1 when this call set it. Called
+ * under the handle's directory query lock. */
+NTSTATUS nt_dir_search_expr(struct file_object *fo, const NT_DIR_NAME *name,
                             const char **expr, int *first);
 
-/* The same for a call with no handle to keep it on: the expression goes to
+/* Capture and convert in one step: the expression goes to
  * out[NT_DIR_EXPR_MAX + 1]. */
 NTSTATUS nt_dir_expr_from_user(uint64_t user_name, char *out);
 

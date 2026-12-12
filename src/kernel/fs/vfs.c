@@ -729,6 +729,7 @@ int vfs_readdir_entry(struct vfs_node *dir_node, uint32_t index, struct vfs_dire
     if (!dir_node || !out || !(dir_node->type & VFS_DIRECTORY) ||
         !dir_node->ops || !dir_node->ops->readdir_entry)
         return VFS_DIR_ERROR;
+    out->has_stat = 0;
     return dir_node->ops->readdir_entry(dir_node, index, out);
 }
 

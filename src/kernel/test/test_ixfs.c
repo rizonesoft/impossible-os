@@ -21,6 +21,11 @@
 #include "kernel/drivers/blkdev.h"
 #include "kernel/test/scratch.h"
 #include "kernel/test/klog_suppress.h"
+#include "kernel/nt/nt_file.h"
+#include "kernel/nt/nt_syscall.h"
+#include "kernel/nt/ntstatus.h"
+#include "kernel/ob/ob_file.h"
+#include "kernel/mm/heap.h"
 
 extern int fat32_validate_bpb(struct fat32_volume *vol);
 extern void fat32_validate_set_quiet(int q);
@@ -812,6 +817,68 @@ static void test_ixfs_readdir_unreadable_inode(void)
     TEST_ASSERT_EQ(vfs_readdir_entry(&v->node, 1, &ent), VFS_DIR_END, "then the end");
 }
 
+/* A listing takes no vnode for each child: the entry carries its inode's
+ * metadata, so a directory lists with its real sizes when the vnode table is
+ * full. The NT listing used to look every child up and, with no slot free,
+ * failed on a healthy entry. */
+static void test_ixfs_listing_takes_no_vnodes(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_vnode *v = (struct ixfs_vnode *)vn_mem;
+    struct ixfs_dir_entry de;
+    struct ixfs_inode in;
+    struct vfs_dirent ent;
+    FILE_OBJECT fo;
+    static uint8_t buf[512];
+    uint64_t info = 0;
+    uint8_t bm[32];
+    struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, (void *)0);
+    uint32_t ino, saved, i;
+
+    ixfs_t_writable(vol, &d, bm, v);
+    ino = vol->sb.s_total_inodes - 1u;
+    __builtin_memset(&in, 0, sizeof(in));
+    in.i_size = 1234;
+    TEST_ASSERT_EQ(ixfs_write_inode(vol, ino, &in), 0, "the child's inode records 1234 bytes");
+    __builtin_memset(&de, 0, sizeof(de));
+    de.d_inode = ino;
+    de.d_name[0] = 'x';
+    TEST_ASSERT_EQ(ixfs_file_ops.write(&v->node, 0u, (uint32_t)sizeof(de), (const uint8_t *)&de),
+                   (int)sizeof(de), "one directory entry is written");
+    v->inode.i_mode = IXFS_S_DIR;
+    v->node.type = VFS_DIRECTORY;
+    v->node.ops = &ixfs_dir_ops;
+
+    /* Every vnode slot live and held, as after many files were opened. */
+    saved = vol->vnode_count;
+    for (i = 0; i < IXFS_MAX_OPEN_NODES; i++) {
+        vol->vnodes[i].ino = 100000u + i;
+        vol->vnodes[i].node.ref_count = 1;
+    }
+    vol->vnode_count = IXFS_MAX_OPEN_NODES;
+
+    TEST_ASSERT_EQ(vfs_readdir_entry(&v->node, 0, &ent), VFS_DIR_ENTRY, "the entry lists");
+    TEST_ASSERT(ent.has_stat && ent.st.size == 1234, "with its inode's size");
+    __builtin_memset(&fo, 0, sizeof(fo));
+    fo.vfs_node = &v->node;
+    TEST_ASSERT_EQ((uint64_t)nt_dir_query_test(&fo, &v->node, buf, sizeof(buf), &info,
+                                               FileDirectoryInformation, 0),
+                   (uint64_t)STATUS_SUCCESS, "a native listing succeeds with the vnode table full");
+    TEST_ASSERT(info == 66 && *(const uint16_t *)(buf + 64) == 'x' && *(const uint64_t *)(buf + 40) == 1234,
+                "and reports x with its 1234 bytes");
+    TEST_ASSERT_EQ(vol->vnode_count, IXFS_MAX_OPEN_NODES, "without a vnode taken");
+    if (fo.search_expr)
+        kfree(fo.search_expr);
+
+    for (i = 0; i < IXFS_MAX_OPEN_NODES; i++) {
+        vol->vnodes[i].ino = 0;
+        vol->vnodes[i].node.ref_count = 0;
+    }
+    vol->vnode_count = saved;
+}
+
 /* Creating and deleting files never uses up the vnode table: a slot unlink
  * retired is taken again, unless it is still open or still some live slot's
  * parent. */
@@ -1011,6 +1078,8 @@ void test_register_ixfs(void)
                             test_ixfs_shrink_keeps_old_bytes, TEST_CAT_FS);
     test_suite_register_cat("IXFS: an unreadable entry inode fails the listing",
                             test_ixfs_readdir_unreadable_inode, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a listing takes no vnode for each child", test_ixfs_listing_takes_no_vnodes,
+                            TEST_CAT_FS);
     test_suite_register_cat("IXFS: deleted files give their vnode slots back", test_ixfs_vnode_slots_reused,
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: bitmap geometry checked before mount",

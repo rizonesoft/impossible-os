@@ -558,14 +558,22 @@ static int s35_is(const char *a, const char *b)
 static void test_nt_query_directory_native(void)
 {
     HANDLE_TABLE *ht = &task_current()->handle_table;
-    uint16_t wtxt[8], wdoc[8], wnone[8];
-    UNICODE_STRING txt, doc, none;
+    uint16_t wtxt[8], wnone[8];
+    static uint16_t wwide[3] = { '*', 0x00E9, 'x' };
+    UNICODE_STRING txt, none, wide, odd;
     char n1[16], n2[16], n3[16];
     HANDLE dh;
 
     s35_ustr(&txt, wtxt, "*.txt");
-    s35_ustr(&doc, wdoc, "*.doc");
     s35_ustr(&none, wnone, "*.zip");
+    /* Later FileNames that could never set an expression: a non-ASCII one, and
+     * one of an odd length. They are the caller's readable memory, so a later
+     * query captures them, and it never converts them. */
+    wide.Length = wide.MaximumLength = sizeof(wwide);
+    wide.Buffer = wwide;
+    odd.Length = 3;
+    odd.MaximumLength = 4;
+    odd.Buffer = wwide;
     if (vfs_create(S35_DIR, VFS_DIRECTORY) != 0 ||
         vfs_create(S35_DIR "\\a.txt", VFS_FILE) != 0 ||
         vfs_create(S35_DIR "\\b.txt", VFS_FILE) != 0 ||
@@ -580,14 +588,14 @@ static void test_nt_query_directory_native(void)
         goto out;
     }
     TEST_ASSERT_EQ((uint64_t)s35_query_one(dh, (uint64_t)&txt, 0, n1), (uint64_t)STATUS_SUCCESS, "the first .txt");
-    TEST_ASSERT_EQ((uint64_t)s35_query_one(dh, (uint64_t)&doc, 0, n2), (uint64_t)STATUS_SUCCESS,
-                   "a later FileName is not read");
+    TEST_ASSERT_EQ((uint64_t)s35_query_one(dh, (uint64_t)&wide, 0, n2), (uint64_t)STATUS_SUCCESS,
+                   "a later non-ASCII FileName is not converted");
     TEST_ASSERT((s35_is(n1, "a.txt") && s35_is(n2, "b.txt")) || (s35_is(n1, "b.txt") && s35_is(n2, "a.txt")),
                 "two single-entry queries give the two .txt files");
     TEST_ASSERT_EQ((uint64_t)s35_query_one(dh, 0, 0, n3), (uint64_t)STATUS_NO_MORE_FILES,
                    "and then no more files: c.doc is never listed");
-    TEST_ASSERT_EQ((uint64_t)s35_query_one(dh, (uint64_t)&doc, 1, n3), (uint64_t)STATUS_SUCCESS,
-                   "a restart keeps the first expression");
+    TEST_ASSERT_EQ((uint64_t)s35_query_one(dh, (uint64_t)&odd, 1, n3), (uint64_t)STATUS_SUCCESS,
+                   "a restart with an odd-length FileName keeps the first expression");
     TEST_ASSERT(s35_is(n3, n1), "and starts again from the first .txt");
     NtClose(ht, dh);
 

@@ -441,6 +441,12 @@ static int fat32_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_
     fat32_strcpy(out->name, vol->dir_files[index].node.name, VFS_MAX_NAME);
     out->inode = vol->dir_files[index].node.inode;
     out->type = vol->dir_files[index].node.type;
+    /* What fat32_vfs_stat reports, from the directory record just read: a
+     * listing takes no open-file slot for each child. */
+    __builtin_memset(&out->st, 0, sizeof(out->st));
+    out->st.size = (uint64_t)vol->dir_files[index].file_size;
+    out->st.type = out->type;
+    out->has_stat = 1;
     return VFS_DIR_ENTRY;
 }
 

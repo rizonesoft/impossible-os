@@ -239,37 +239,54 @@ int nt_name_in_expression(const char *expr, const char *name)
     return cur[n];
 }
 
-NTSTATUS nt_dir_expr_from_user(uint64_t user_name, char *out)
+NTSTATUS nt_dir_name_capture(uint64_t user_name, NT_DIR_NAME *n)
 {
     UNICODE_STRING us;
-    uint16_t wide[NT_DIR_EXPR_MAX];
-    uint32_t i;
     NTSTATUS st;
 
-    if (!user_name) {
-        out[0] = '*';
-        out[1] = '\0';
+    n->bytes = 0;
+    n->defer = STATUS_SUCCESS;
+    n->present = 0;
+    if (!user_name)
         return STATUS_SUCCESS;
-    }
+    n->present = 1;
     /* One snapshot of the counted string, then of its characters. */
     st = nt_get(&us, (const void *)user_name, sizeof(us));
     if (!NT_SUCCESS(st))
         return st;
-    if (us.Length == 0) {
+    if (us.Length == 0)
+        return STATUS_SUCCESS;
+    if ((us.Length & 1) || us.Length > us.MaximumLength) {
+        n->defer = STATUS_OBJECT_NAME_INVALID;
+        return STATUS_SUCCESS;
+    }
+    if (!us.Buffer)
+        return STATUS_ACCESS_VIOLATION;
+    if (us.Length > sizeof(n->wide)) {
+        /* Too long to keep, but still the caller's memory to prove. */
+        n->defer = STATUS_NAME_TOO_LONG;
+        return ProbeForReadTouchIfUser(us.Buffer, us.Length, 1);
+    }
+    st = nt_get(n->wide, us.Buffer, us.Length);
+    if (!NT_SUCCESS(st))
+        return st;
+    n->bytes = us.Length;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS nt_dir_name_expr(const NT_DIR_NAME *n, char *out)
+{
+    uint32_t i;
+    NTSTATUS st;
+
+    if (!n || !n->present || (!n->bytes && n->defer == STATUS_SUCCESS)) {
         out[0] = '*';
         out[1] = '\0';
         return STATUS_SUCCESS;
     }
-    if ((us.Length & 1u) || us.Length > us.MaximumLength)
-        return STATUS_OBJECT_NAME_INVALID;
-    if (us.Length > sizeof(wide))
-        return STATUS_NAME_TOO_LONG;
-    if (!us.Buffer)
-        return STATUS_ACCESS_VIOLATION;
-    st = nt_get(wide, us.Buffer, us.Length);
-    if (!NT_SUCCESS(st))
-        return st;
-    st = nt_wname_to_ascii(wide, us.Length, us.Length, out, NT_DIR_EXPR_MAX + 1, (uint32_t *)0);
+    if (n->defer != STATUS_SUCCESS)
+        return n->defer;
+    st = nt_wname_to_ascii(n->wide, n->bytes, n->bytes, out, NT_DIR_EXPR_MAX + 1, (uint32_t *)0);
     if (!NT_SUCCESS(st))
         return st;
     for (i = 0; out[i]; i++)
@@ -277,11 +294,21 @@ NTSTATUS nt_dir_expr_from_user(uint64_t user_name, char *out)
     return STATUS_SUCCESS;
 }
 
-NTSTATUS nt_dir_search_expr(FILE_OBJECT *fo, const char *captured,
+NTSTATUS nt_dir_expr_from_user(uint64_t user_name, char *out)
+{
+    NT_DIR_NAME n;
+    NTSTATUS st = nt_dir_name_capture(user_name, &n);
+
+    return NT_SUCCESS(st) ? nt_dir_name_expr(&n, out) : st;
+}
+
+NTSTATUS nt_dir_search_expr(FILE_OBJECT *fo, const NT_DIR_NAME *name,
                             const char **expr, int *first)
 {
+    char captured[NT_DIR_EXPR_MAX + 1];
     char *mine, *seen;
     uint32_t len;
+    NTSTATUS st;
 
     *first = 0;
     seen = __atomic_load_n(&fo->search_expr, __ATOMIC_ACQUIRE);
@@ -290,6 +317,11 @@ NTSTATUS nt_dir_search_expr(FILE_OBJECT *fo, const char *captured,
         return STATUS_SUCCESS;
     }
 
+    /* Only the query that sets the expression converts its FileName; a later
+     * one's is not read past its capture. */
+    st = nt_dir_name_expr(name, captured);
+    if (!NT_SUCCESS(st))
+        return st;
     for (len = 0; captured[len]; len++)
         ;
     mine = (char *)kmalloc(len + 1);

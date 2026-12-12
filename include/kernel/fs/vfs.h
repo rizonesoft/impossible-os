@@ -68,12 +68,6 @@ typedef struct {
 struct vfs_node;
 
 /* Directory entry (filled by vfs_readdir_entry) */
-struct vfs_dirent {
-    char     name[VFS_MAX_NAME];
-    uint32_t inode;
-    uint8_t  type;   /* VFS_FILE or VFS_DIRECTORY */
-};
-
 /* File metadata (returned by vfs_stat) */
 struct vfs_stat {
     uint64_t size;       /* file size in bytes */
@@ -82,6 +76,18 @@ struct vfs_stat {
     uint32_t mtime;      /* modification time */
     uint32_t atime;      /* access time */
     uint32_t blocks;     /* number of disk blocks used */
+};
+
+/* One directory entry. A filesystem that reads the entry's metadata while
+ * listing it (the inode, the directory record) hands it over in `st` and sets
+ * `has_stat`, so a listing needs no node for every child; vfs_readdir_entry
+ * clears `has_stat` before asking. */
+struct vfs_dirent {
+    char     name[VFS_MAX_NAME];
+    uint32_t inode;
+    uint8_t  type;   /* VFS_FILE or VFS_DIRECTORY */
+    uint8_t  has_stat;
+    struct vfs_stat st;
 };
 
 /* Timestamp for set_times callback (NULL = don't change) */

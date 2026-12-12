@@ -426,8 +426,10 @@ static int ixfs_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_d
             ixfs_strcpy(out->name, de->d_name, VFS_MAX_NAME);
             out->inode = de->d_inode;
 
-            /* The entry's type is its inode's: an inode that cannot be read
-             * is a directory that cannot be read, never a guessed file. */
+            /* The entry's type and metadata are its inode's: an inode that
+             * cannot be read is a directory that cannot be read, never a
+             * guessed file. The metadata goes with the entry, so a listing
+             * takes no vnode for each child. */
             {
                 struct ixfs_inode tmp;
                 if (ixfs_read_inode(vol, de->d_inode, &tmp) != 0) {
@@ -435,6 +437,13 @@ static int ixfs_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_d
                     return VFS_DIR_ERROR;
                 }
                 out->type = (tmp.i_mode & IXFS_S_DIR) ? VFS_DIRECTORY : VFS_FILE;
+                out->st.size = tmp.i_size;
+                out->st.type = out->type;
+                out->st.ctime = tmp.i_ctime;
+                out->st.mtime = tmp.i_mtime;
+                out->st.atime = tmp.i_atime;
+                out->st.blocks = ixfs_inode_alloc_blocks(&tmp);
+                out->has_stat = 1;
             }
 
             kfree(data_buf);

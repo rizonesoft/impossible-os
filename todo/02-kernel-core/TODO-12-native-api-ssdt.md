@@ -1810,10 +1810,11 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
   - P1, plan pass at `d3e27ea96`, `src/kernel/nt/nt_syscall.c:259-265`
   - Recommendation: Require and write-probe the status block before any open or create side effect. Add a ring-3 regression that attempts FILE_OVERWRITE with a null status block and verifies refusal, an unchanged handle slot and intact original contents.
   - Fixed: every file service requires its status block (nt_file_probe, nt_create_file), as on NT; ring-3 FILE_OVERWRITE and query with none are refused, file intact (red-first 5 FAIL).
-- [ ] Healthy IXFS directories can permanently stall enumeration at the vnode limit
+- [x] Healthy IXFS directories can permanently stall enumeration at the vnode limit
   - P2, plan pass at `d3e27ea96`, `src/kernel/nt/nt_syscall.c:998-1004`
   - Recommendation: Return checked metadata from the IXFS enumeration operation using the inode it already reads, without allocating a persistent vnode for every listed child. Exercise an IXFS directory exceeding 128 live entries and verify complete enumeration, while retaining the injected read-failure tests.
-- [ ] Later FileName values can incorrectly reject an established directory search
+  - Fixed: struct vfs_dirent carries the entry's stat (has_stat); IXFS fills it from the inode it reads, FAT32 from its record; the NT listing takes no vnode. Tested with all 128 slots held (red-first).
+- [x] Later FileName values can incorrectly reject an established directory search
   - P2, plan pass at `d3e27ea96`, `src/kernel/nt/nt_syscall.c:1299-1304`
   - Recommendation: Separate caller-memory validation from expression conversion. Apply conversion only when establishing the first search expression, coordinated with the directory query lock. Test a readable non-ASCII replacement on both continuation and restart, retaining the original filter.
 
@@ -1827,6 +1828,7 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
 
 These handlers take an option and drop it. This section builds the Windows behaviour.
 
+  - Fixed: nt_dir_name_capture proves the memory before the Event; only the query that sets the expression converts it. Non-ASCII and odd-length later names tested (red-first 5 FAIL).
 - [ ] `FileBasicInformation` sets and returns `ChangeTime`: IXFS stores it and moves it with every change to a file; FAT has no field for it on disk, so there it follows the write time
 - [ ] `NtSetTimer` with `ResumeTimer` arms a timer that wakes the machine (-> XREF: `02-kernel-core/TODO-26-power-management.md` section 13); until that section is built it arms it and returns `STATUS_TIMER_RESUME_IGNORED`
 - [ ] `NtTraceControl` reports the bytes it wrote through `ReturnLength`

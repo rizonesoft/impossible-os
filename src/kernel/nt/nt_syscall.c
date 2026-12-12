@@ -897,9 +897,10 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
                                            uint8_t *buf, uint64_t buf_size,
                                            uint64_t *info_out, uint32_t info_class,
                                            uint32_t return_single, uint32_t restart_scan,
-                                           const char *captured)
+                                           const NT_DIR_NAME *name)
 {
     const char *expr;
+    char shim_expr[NT_DIR_EXPR_MAX + 1];
     int first_query = 1;
     uint64_t offset = 0;
     uint64_t last_entry_end = 0;   /* actual end of the last entry (no trailing pad) */
@@ -916,15 +917,16 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
     *info_out = 0;
 
     /* The FileName of the handle's first query filters every later one,
-     * restarts included; a later call's is captured and checked, not kept.
+     * restarts included; a later call's is captured, never converted or kept.
      * With no handle there is nothing to keep it on, so each call's own
      * applies. */
     {
         NTSTATUS es = STATUS_SUCCESS;
         if (fo) {
-            es = nt_dir_search_expr(fo, captured, &expr, &first_query);
+            es = nt_dir_search_expr(fo, name, &expr, &first_query);
         } else {
-            expr = captured;
+            es = nt_dir_name_expr(name, shim_expr);
+            expr = shim_expr;
             first_query = 0;   /* the legacy no-handle form keeps NO_MORE_FILES */
         }
         if (!NT_SUCCESS(es)) {
@@ -991,20 +993,24 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
                 continue;
             }
 
-            /* The entry's metadata, through finddir and stat. A lookup or
-             * stat that fails is a read failure like a failed entry read: the
-             * batch stops before this entry, which is not consumed, so it is
-             * listed or reported by the next call, never packed with made-up
-             * sizes. */
+            /* The entry's metadata: the filesystem's own, read with the entry,
+             * else through finddir and stat. A lookup or stat that fails is a
+             * read failure like a failed entry read: the batch stops before
+             * this entry, which is not consumed, so it is listed or reported
+             * by the next call, never packed with made-up sizes. */
             st.size = 0; st.type = de->type; st.ctime = 0; st.mtime = 0; st.atime = 0; st.blocks = 0;
-            child = vfs_finddir(dir_node, de->name);
-            if (!child ||
-                (child->ops && child->ops->stat && child->ops->stat(child, &st) != 0)) {
-                dir_error = 1;
-                break;
+            if (de->has_stat) {
+                st = de->st;
+            } else {
+                child = vfs_finddir(dir_node, de->name);
+                if (!child ||
+                    (child->ops && child->ops->stat && child->ops->stat(child, &st) != 0)) {
+                    dir_error = 1;
+                    break;
+                }
+                if (!child->ops || !child->ops->stat)
+                    st.size = child->size;
             }
-            if (!child->ops || !child->ops->stat)
-                st.size = child->size;
 
             /* Compute filename length in bytes (UTF-16). Capped at 255, the
              * Windows max path-component length; a disk-sourced name longer
@@ -1157,12 +1163,15 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
 NTSTATUS nt_dir_query_test(FILE_OBJECT *fo, struct vfs_node *dir, uint8_t *buf, uint64_t len,
                            uint64_t *info, uint32_t info_class, int single)
 {
-    char expr[2] = { '*', '\0' };
+    NT_DIR_NAME none;
     mutex_t *m = nt_dir_query_lock_for(fo);
     NTSTATUS st;
 
+    none.bytes = 0;
+    none.defer = STATUS_SUCCESS;
+    none.present = 0;
     mutex_lock(m);
-    st = nt_query_directory_entries(fo, dir, buf, len, info, info_class, (uint32_t)single, 0, expr);
+    st = nt_query_directory_entries(fo, dir, buf, len, info, info_class, (uint32_t)single, 0, &none);
     mutex_unlock(m);
     return st;
 }
@@ -1171,7 +1180,7 @@ NTSTATUS nt_dir_query_test(FILE_OBJECT *fo, struct vfs_node *dir, uint8_t *buf, 
 static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
                                         uint8_t *buf, uint64_t buf_size,
                                         uint32_t info_class, uint32_t return_single,
-                                        uint32_t restart_scan, const char *captured)
+                                        uint32_t restart_scan, const NT_DIR_NAME *name)
 {
     struct vfs_node *dir_node;
     FILE_OBJECT *fo;
@@ -1267,7 +1276,7 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
         mutex_lock(m);
     }
     st = nt_query_directory_entries(fo, dir_node, kb, kn, &info, info_class,
-                                    return_single, restart_scan, captured);
+                                    return_single, restart_scan, name);
     if (m)
         mutex_unlock(m);
     if (NT_SUCCESS(st)) {
@@ -1289,7 +1298,7 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
 /* What a directory query needs of its caller, proved before it takes its
  * Event, as for a read or write (nt_io_prepare): a buffer, a status block it
  * can write, an output buffer it can write, and its FileName captured. */
-static NTSTATUS nt_dir_prepare(uint64_t iosb, uint64_t buf, uint32_t len, uint64_t name, char *captured)
+static NTSTATUS nt_dir_prepare(uint64_t iosb, uint64_t buf, uint32_t len, uint64_t name, NT_DIR_NAME *captured)
 {
     NTSTATUS st;
 
@@ -1301,7 +1310,7 @@ static NTSTATUS nt_dir_prepare(uint64_t iosb, uint64_t buf, uint32_t len, uint64
     if (NT_SUCCESS(st))
         st = ProbeForWriteIfUser((void *)(uintptr_t)buf, len, 1);
     if (NT_SUCCESS(st))
-        st = nt_dir_expr_from_user(name, captured);
+        st = nt_dir_name_capture(name, captured);
     return st;
 }
 
@@ -1311,11 +1320,11 @@ static NTSTATUS NtQueryDirectoryFile_handler(uint64_t a1, uint64_t a2, uint64_t 
                                              uint64_t a10, uint64_t a11)
 {
     NT_IO_COMPLETION done;
-    char captured[NT_DIR_EXPR_MAX + 1];
+    NT_DIR_NAME captured;
     NTSTATUS st;
 
     (void)a4;
-    st = nt_dir_prepare(a5, a6, (uint32_t)a7, a10, captured);
+    st = nt_dir_prepare(a5, a6, (uint32_t)a7, a10, &captured);
     if (!NT_SUCCESS(st))
         return st;
     st = nt_io_completion_begin(a2, a3, &done);
@@ -1323,7 +1332,7 @@ static NTSTATUS NtQueryDirectoryFile_handler(uint64_t a1, uint64_t a2, uint64_t 
         return st;
     st = nt_query_directory_file((HANDLE)(int32_t)a1, (IO_STATUS_BLOCK *)a5,
                                  (uint8_t *)a6, (uint32_t)a7, (uint32_t)a8,
-                                 (uint8_t)a9 != 0, (uint8_t)a11 != 0, captured);
+                                 (uint8_t)a9 != 0, (uint8_t)a11 != 0, &captured);
     nt_io_completion_end(&done);
     return st;
 }
