@@ -314,18 +314,23 @@ int main(void)
                     /* A buffer in kernel memory with a status block the caller
                      * can write: refused before the Event is taken or the
                      * status block written, and the file is unchanged. */
-                    unsigned long long ev = 0;
+                    unsigned long long ev = 0, pos0 = file_pos(ch[1]);
                     st = (long long)nt_syscall(SSDT_NtCreateEvent, NT_ARG(&ev), 0x1F0003ULL, 0ULL, 0ULL, 0ULL);
-                    UTEST_ASSERT(st == 0 && ev != 0, "a clear notification Event is made");
+                    UTEST_ASSERT(st == 0 && ev != 0 && pos0 != ~0ULL,
+                                 "a clear notification Event is made, and the position read");
                     cblk[1] = 0xFFFFFFFFULL;
                     cblk[2] = 0x77ULL;
+                    /* At the handle's position (no ByteOffset), so a refusal
+                     * that moved it would show after each call. */
                     st = (long long)nt_syscall(SSDT_NtWriteFile, ch[1], ev, 0ULL, 0ULL, NT_ARG(&cblk[1]),
-                                               0xFFFF800000001000ULL, 5ULL, NT_ARG(&zero), 0ULL);
-                    UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL,
-                                 "NtWriteFile from a kernel buffer is refused");
+                                               0xFFFF800000001000ULL, 5ULL, 0ULL, 0ULL);
+                    UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL &&
+                                     file_pos(ch[1]) == pos0,
+                                 "NtWriteFile from a kernel buffer is refused, the position kept");
                     st = (long long)nt_syscall(SSDT_NtReadFile, ch[1], ev, 0ULL, 0ULL, NT_ARG(&cblk[1]),
-                                               0xFFFF800000001000ULL, 5ULL, NT_ARG(&zero), 0ULL);
-                    UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL,
+                                               0xFFFF800000001000ULL, 5ULL, 0ULL, 0ULL);
+                    UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL &&
+                                     file_pos(ch[1]) == pos0,
                                  "and NtReadFile into one");
                     UTEST_ASSERT(cblk[1] == 0xFFFFFFFFULL && cblk[2] == 0x77ULL,
                                  "neither writes the status block");
@@ -336,28 +341,23 @@ int main(void)
                          * taken, with nothing written and nothing moved. */
                         unsigned long long tail = noaccess_tail(), off = 0, one = 1;
                         unsigned long long bad = tail + (U_TAIL_PAGES - 1) * U_PAGE;
-                        unsigned long long pos0 = file_pos(ch[1]);
-                        UTEST_ASSERT(tail != 0 && pos0 != ~0ULL,
-                                     "a buffer whose last page cannot be read is made, and the position read");
+                        UTEST_ASSERT(tail != 0, "a buffer whose last page cannot be read is made");
                         if (tail) {
-                            /* At the handle's position (no ByteOffset), so a
-                             * refusal that moved it would show. */
                             st = (long long)nt_syscall(SSDT_NtWriteFile, ch[1], ev, 0ULL, 0ULL, NT_ARG(&cblk[1]),
                                                        tail, U_TAIL_PAGES * U_PAGE, 0ULL, 0ULL);
                             UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL &&
-                                             event_clear(ev),
+                                             event_clear(ev) && file_pos(ch[1]) == pos0,
                                          "a write whose source ends in an unreadable page is refused first");
                             st = (long long)nt_syscall(SSDT_NtWriteFile, ch[1], ev, 0ULL, 0ULL, NT_ARG(&cblk[1]),
                                                        bad, 5ULL, 0ULL, 0ULL);
                             UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL &&
-                                             event_clear(ev),
+                                             event_clear(ev) && file_pos(ch[1]) == pos0,
                                          "and so is one whose source starts in it");
                             st = (long long)nt_syscall(SSDT_NtReadFile, ch[1], ev, 0ULL, 0ULL, NT_ARG(&cblk[1]),
                                                        tail, U_TAIL_PAGES * U_PAGE, 0ULL, 0ULL);
                             UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL &&
-                                             event_clear(ev),
+                                             event_clear(ev) && file_pos(ch[1]) == pos0,
                                          "a read into it is refused first");
-                            UTEST_ASSERT(file_pos(ch[1]) == pos0, "and none of them moves the handle's position");
                         }
                         st = (long long)nt_syscall(SSDT_NtLockFile, ch[1], ev, 0ULL, 0ULL, 0ULL, NT_ARG(&off),
                                                    NT_ARG(&one), 0ULL, 1ULL, 1ULL);
@@ -377,6 +377,16 @@ int main(void)
                                  rb[3] == 'd' && rb[4] == 'e',
                              "and the file still holds its five bytes");
                 UTEST_ASSERT(sys_closehandle((long)ch[1]) == 0, "the new file's handle closes");
+                /* Nothing to move is still a request on a handle: a closed one
+                 * is refused, a zero-length read or write included. */
+                st = (long long)nt_syscall(SSDT_NtReadFile, ch[1], 0ULL, 0ULL, 0ULL, NT_ARG(&cblk[1]),
+                                           NT_ARG(rb), 0ULL, 0ULL, 0ULL);
+                UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000008ULL,
+                             "a zero-length read on the closed handle is refused");
+                st = (long long)nt_syscall(SSDT_NtWriteFile, ch[1], 0ULL, 0ULL, 0ULL, NT_ARG(&cblk[1]),
+                                           NT_ARG(rb), 0ULL, 0ULL, 0ULL);
+                UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000008ULL,
+                             "and so is a zero-length write");
             }
             st = (long long)nt_syscall(SSDT_NtDeleteFile, NT_ARG(&doa));
             UTEST_ASSERT(st == 0, "NtDeleteFile removes it");

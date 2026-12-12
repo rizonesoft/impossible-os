@@ -1836,6 +1836,15 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
   - Recommendation: Query FilePositionInformation before and after each refused transfer with a valid status block, and compare all five original bytes after the refusal cases.
   - Fixed: the refused transfers run at the handle position (no ByteOffset), FilePositionInformation is compared before and after, and all five bytes are checked.
 
+- [x] Zero-length transfers report success before validating the handle
+  - P2, plan pass at `33dab0e97`, `src/kernel/nt/nt_syscall.c:448-451`
+  - Recommendation: Resolve the handle and validate the operation before the zero-length success path in both handlers. Retain the optional buffer for zero-length transfers and add closed-handle regressions for reads and writes.
+  - Fixed: nt_read_file and nt_write_file check the handle and its access before the zero-length success; kernel (Event handle) and ring-3 (closed handle) tests (red-first 2 + 2 FAIL).
+- [x] Refusal regression checks position only after the group of transfers
+  - P3, plan pass at `33dab0e97`, `user/test/test_fileio.c:322-360`
+  - Recommendation: Capture a known position before the first refusal and assert it immediately after each refused read and write with a valid status block. Keep the final five-byte content check.
+  - Fixed: the position is read before the first refusal and compared after each refused read and write, all at the handle position.
+
 ---
 
 ## 36. Review follow-up: NT service options accepted and ignored

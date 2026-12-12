@@ -1129,6 +1129,16 @@ static void test_nt_failed_calls_complete_event(void)
         TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtWriteFile, zero), (uint64_t)STATUS_SUCCESS,
                        "a zero-length write needs no buffer");
         TEST_ASSERT_EQ(iosb.Information, 0ull, "and reports no bytes");
+        {
+            /* Nothing to move is still a request on a handle: one that is not
+             * a file is refused, a zero-length read or write included. */
+            const uint64_t notfile[SSDT_ARGC_MAX] = { (uint64_t)eh, 0, 0, 0, (uint64_t)&iosb, 0, 0 };
+
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtWriteFile, notfile), (uint64_t)STATUS_INVALID_HANDLE,
+                           "a zero-length write on an Event handle is refused");
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtReadFile, notfile), (uint64_t)STATUS_INVALID_HANDLE,
+                           "and so is a zero-length read");
+        }
     }
 out:
     if (eh != INVALID_HANDLE_VALUE)

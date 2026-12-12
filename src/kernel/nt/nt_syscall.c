@@ -445,7 +445,9 @@ static NTSTATUS nt_write_file(uint64_t a1, uint64_t a2, uint64_t a3,
     uint32_t kn;
     NTSTATUS st = STATUS_SUCCESS;
 
-    if (!ubuf || len == 0) {
+    /* A zero-length write still needs a handle that may write: the check
+     * comes first, and only then does nothing succeed. */
+    if ((!ubuf || len == 0) && fd == (HANDLE)STDOUT_FD) {
         nt_iosb(iosb, STATUS_SUCCESS, 0);
         return STATUS_SUCCESS;
     }
@@ -464,6 +466,10 @@ static NTSTATUS nt_write_file(uint64_t a1, uint64_t a2, uint64_t a3,
         if (fo->pipe_id >= 0 ? fo->pipe_end != PIPE_WRITE
                              : !ob_file_handle_may(entry, VFS_O_WRITE))
             goto bad_handle;
+        if (!ubuf || len == 0) {
+            nt_iosb(iosb, STATUS_SUCCESS, 0);
+            return STATUS_SUCCESS;
+        }
         kb = nt_io_buf_get(len, &kn);
         if (!kb) {
             nt_iosb(iosb, STATUS_INSUFFICIENT_RESOURCES, 0);
@@ -612,7 +618,9 @@ static NTSTATUS nt_read_file(uint64_t a1, uint64_t a2, uint64_t a3,
     uint32_t kn;
     NTSTATUS st = STATUS_SUCCESS;
 
-    if (!ubuf || len == 0) {
+    /* A zero-length read still needs a handle that may read: the check comes
+     * first, and only then does nothing succeed. */
+    if ((!ubuf || len == 0) && fd == (HANDLE)STDIN_FD) {
         nt_iosb(iosb, STATUS_SUCCESS, 0);
         return STATUS_SUCCESS;
     }
@@ -627,6 +635,10 @@ static NTSTATUS nt_read_file(uint64_t a1, uint64_t a2, uint64_t a3,
         if (fo->pipe_id >= 0 ? fo->pipe_end != PIPE_READ
                              : !ob_file_handle_may(entry, VFS_O_READ))
             goto bad_handle;
+        if (!ubuf || len == 0) {
+            nt_iosb(iosb, STATUS_SUCCESS, 0);
+            return STATUS_SUCCESS;
+        }
         kb = nt_io_buf_get(len, &kn);
         if (!kb) {
             nt_iosb(iosb, STATUS_INSUFFICIENT_RESOURCES, 0);
