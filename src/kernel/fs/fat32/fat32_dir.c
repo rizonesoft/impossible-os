@@ -986,12 +986,14 @@ static int dirent_is_file(const uint8_t *buf, uint32_t off, const struct fat32_f
     return 1;
 }
 
-/* Point `f`'s entry at its first data cluster `cluster` (the file had none): at
- * the recorded place when the entry there is still `f`'s, else by a walk that
- * matches the short name and records the place. Only the entry's sector is
- * written. 0 when the entry now names `cluster`; -1 otherwise, and a failed
- * read of the recorded place keeps the place. */
-int fat32_link_first_cluster(struct fat32_volume *vol, struct fat32_file *f, uint32_t cluster)
+/* Point `f`'s entry at its first data cluster `cluster` (the file had none),
+ * and when `new_size` is not 0 record that size in the same sector write, so
+ * a first write that fits its cluster publishes both at once: at the recorded
+ * place when the entry there is still `f`'s, else by a walk that matches the
+ * short name and records the place. 0 when the entry now names `cluster`; -1
+ * otherwise, and a failed read of the recorded place keeps the place. */
+int fat32_link_first_cluster(struct fat32_volume *vol, struct fat32_file *f, uint32_t cluster,
+                             uint32_t new_size)
 {
     uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
     uint32_t dc = f->dir_cluster;
@@ -1016,6 +1018,10 @@ int fat32_link_first_cluster(struct fat32_volume *vol, struct fat32_file *f, uin
 
             de->first_cluster_hi = (uint16_t)(cluster >> 16);
             de->first_cluster_lo = (uint16_t)(cluster & 0xFFFF);
+            if (new_size != 0) {
+                de->file_size = new_size;
+                fat32_stamp_modify(de);
+            }
             rc = fat32_write_sectors_multi(vol, sector, 1, buf) == 0 ? 0 : -1;
             kfree(buf);
             return rc;
@@ -1051,6 +1057,10 @@ int fat32_link_first_cluster(struct fat32_volume *vol, struct fat32_file *f, uin
                 continue;
             de->first_cluster_hi = (uint16_t)(cluster >> 16);
             de->first_cluster_lo = (uint16_t)(cluster & 0xFFFF);
+            if (new_size != 0) {
+                de->file_size = new_size;
+                fat32_stamp_modify(de);
+            }
             f->dirent_cluster = dc;
             f->dirent_offset = di;
             rc = fat32_write_sectors_multi(vol, sec + di / 512u, 1, buf + (di / 512u) * 512u) == 0 ? 0 : -1;

@@ -579,12 +579,42 @@ void fat32_free_chain(struct fat32_volume *vol, uint32_t cluster)
     }
 }
 
+/* Write the whole of `cluster`, which no file reaches yet, in one transfer:
+ * `len` bytes of `data` at `off` and zeros everywhere else. 0 on success. A
+ * fresh cluster filled this way is written once, not zeroed and then written. */
+int fat32_fill_fresh_cluster(struct fat32_volume *vol, uint32_t cluster, uint32_t off,
+                             const uint8_t *data, uint32_t len)
+{
+    uint32_t bpc = vol->bpb.sectors_per_cluster * 512u;
+    uint8_t *buf;
+    uint32_t k;
+    int rc;
+
+    if (off > bpc || len > bpc - off)
+        return -1;
+    buf = (uint8_t *)kmalloc(bpc);
+    if (!buf)
+        return -1;
+    for (k = 0; k < bpc; k++)
+        buf[k] = 0;
+    for (k = 0; k < len; k++)
+        buf[off + k] = data[k];
+    rc = fat32_write_sectors_multi(vol, cluster_to_sector(vol, cluster), vol->bpb.sectors_per_cluster, buf);
+    kfree(buf);
+    return rc;
+}
+
 int fat32_zero_cluster(struct fat32_volume *vol, uint32_t cluster)
 {
     uint32_t sector = cluster_to_sector(vol, cluster);
     uint8_t zero[512];
     uint32_t si;
     uint32_t k;
+
+    /* One transfer for the cluster; a sector at a time only when no
+     * cluster-sized buffer can be had. */
+    if (fat32_fill_fresh_cluster(vol, cluster, 0, (const uint8_t *)0, 0) == 0)
+        return 0;
 
     for (k = 0; k < 512; k++)
         zero[k] = 0;

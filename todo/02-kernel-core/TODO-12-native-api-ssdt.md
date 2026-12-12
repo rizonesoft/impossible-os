@@ -2304,6 +2304,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: only a partly covered boundary sector is read; the scratch buffer is sized to the sectors the request spans
 - [x] FAT32 reads and first-cluster links still moved whole clusters or walked the directory (performance pass at `d95a27785`, 2 P2 + 2 P3)
   - Fixed as one class: reads fetch the sectors they need; `fat32_link_first_cluster` links at the recorded place, one sector; scratch fits the span; adjacent partial sectors read once
+- [x] A FAT32 read near 4 GiB passed its end, a zero-length read failed, and fresh clusters were zeroed then written (performance pass at `4de5f7f43`, 3 P2 + P3)
+  - Fixed: the end cut cannot wrap; size 0 returns 0; a fresh cluster is written once, data and zeros, then linked; the first link records the size in the same sector write
 
 
 

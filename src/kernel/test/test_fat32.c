@@ -770,16 +770,104 @@ static void test_fat32_size_update_moves_one_sector(void)
                    "and the entry's place is kept");
     TEST_ASSERT_EQ(de[e].file_size, 2100u, "the entry keeps the size it had");
 
-    /* After a truncation to nothing, the first write links its cluster at the
-     * entry's place: one directory sector for the link and one for the size. */
+    /* After a truncation to nothing, the first write fills its fresh cluster
+     * once, then links it and records the size in one write of the entry's
+     * sector. */
     TEST_ASSERT_EQ(fat32_file_ops.truncate(log, 0), 0, "the log is truncated");
     fx.watch_sectors = 0;
     fx.watch_writes = 0;
-    TEST_ASSERT_EQ(fat32_file_ops.write(log, 0, 4, (const uint8_t *)"next"), 4, "the first write after it lands");
-    TEST_ASSERT_EQ(fx.watch_sectors, 2u, "reading the entry's sector for the link and the size");
-    TEST_ASSERT_EQ(fx.watch_writes, 2u, "and writing it for each");
-    TEST_ASSERT_EQ(de[e].file_size, 4u, "the entry holds the new size");
-    TEST_ASSERT(de[e].first_cluster_lo != 0, "and names a first cluster");
+    {
+        uint32_t data_writes = 0;
+        uint64_t lo = fx.watch_lo, hi = fx.watch_hi;
+
+        TEST_ASSERT_EQ(fat32_file_ops.write(log, 0, 4, (const uint8_t *)"next"), 4, "the first write after it lands");
+        TEST_ASSERT_EQ(fx.watch_sectors, 1u, "reading the entry's sector once");
+        TEST_ASSERT_EQ(fx.watch_writes, 1u, "and writing it once for the link and the size");
+        TEST_ASSERT_EQ(de[e].file_size, 4u, "the entry holds the new size");
+        TEST_ASSERT(de[e].first_cluster_lo != 0, "and names a first cluster");
+
+        /* Two clusters' worth into an empty file: each fresh cluster is written
+         * once, never zeroed first. */
+        TEST_ASSERT_EQ(fat32_file_ops.truncate(log, 0), 0, "the log is truncated again");
+        fx.watch_lo = hi;
+        fx.watch_hi = FX_SECTORS;
+        fx.watch_writes = 0;
+        {
+            static uint8_t two[8192];
+
+            memset(two, 'q', sizeof(two));
+            TEST_ASSERT_EQ(fat32_file_ops.write(log, 0, sizeof(two), two), (int)sizeof(two),
+                           "a two-cluster write lands");
+        }
+        data_writes = fx.watch_writes;
+        TEST_ASSERT_EQ(data_writes, 16u, "writing each fresh cluster's 8 sectors once");
+        {
+            uint32_t slots = 0;
+            int i;
+
+            for (i = 0; i < SCACHE_SLOTS; i++)
+                if (fx.vol->cache[i].valid && fx.vol->cache[i].sector >= hi)
+                    slots++;
+            TEST_ASSERT_EQ(slots, 0u, "with no zeroed sector taking a cache slot first");
+        }
+        TEST_ASSERT_EQ(de[e].file_size, 8192u, "and the entry holds the size");
+        fx.watch_lo = lo;
+        fx.watch_hi = hi;
+    }
+
+    /* A zero-length read reads nothing and fails nothing. */
+    {
+        uint8_t z[1];
+
+        fx.watch_lo = 0;
+        fx.watch_hi = FX_SECTORS;
+        fx.watch_sectors = 0;
+        TEST_ASSERT_EQ(fat32_file_ops.read(log, 0, 0, z), 0, "an aligned zero-length read returns 0");
+        TEST_ASSERT_EQ(fat32_file_ops.read(log, 1, 0, z), 0, "an unaligned one too");
+        TEST_ASSERT_EQ(fx.watch_sectors, 0u, "with no device read");
+    }
+    fx_close(&fx);
+}
+
+/* A read near 4 GiB is cut at the end of the file: offset + size wraps in
+ * 32 bits, and the cut must not wrap with it. */
+static void test_fat32_read_cut_near_4gib(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct fat32_dir_entry *de;
+    struct vfs_node *big;
+    uint32_t *fat;
+    static uint8_t out[512];
+    uint32_t k, dir_sector, c;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx.vol->bpb.sectors_per_cluster = 128u;     /* 64 KiB: 65,535 steps to the end */
+
+    fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    dir_sector = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+    de = (struct fat32_dir_entry *)(fx.disk + (uint64_t)dir_sector * 512u);
+    c = FX_ROOT_CLUSTER + 1u;
+    memcpy(de[0].name, "BIG     BIN", 11);
+    de[0].attr = FAT32_ATTR_ARCHIVE;
+    de[0].first_cluster_lo = (uint16_t)c;
+    de[0].file_size = 0xFFFFFE01u;
+    fat[FX_ROOT_CLUSTER] = 0x0FFFFFFFu;
+    fat[c] = c;                                   /* every step lands on the same cluster */
+    fx_root_dir(&fx, &root);
+
+    big = fat32_dir_ops.finddir(&root.node, "BIG.BIN");
+    TEST_ASSERT(big != NULL, "the big file is found");
+    if (!big) { fx_close(&fx); return; }
+    for (k = 0; k < sizeof(out); k++)
+        out[k] = 0xAA;
+    TEST_ASSERT_EQ(fat32_file_ops.read(big, 0xFFFFFE00u, sizeof(out), out), 1,
+                   "a read one byte from the end returns that byte");
+    for (k = 1; k < sizeof(out); k++)
+        if (out[k] != 0xAA)
+            break;
+    TEST_ASSERT_EQ(k, (uint32_t)sizeof(out), "and nothing past the end of the file");
     fx_close(&fx);
 }
 
@@ -3018,6 +3106,8 @@ void test_register_fat32(void)
                             test_fat32_append_updates_size_in_place, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a size update moves the one sector holding the entry",
                             test_fat32_size_update_moves_one_sector, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a read near 4 GiB is cut at the end of the file",
+                            test_fat32_read_cut_near_4gib, TEST_CAT_FS);
     test_suite_register_cat("FAT32: alias tails come from one walk of the directory",
                             test_fat32_alias_tails_from_one_walk, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a base with its own tilde still sees its taken aliases",
