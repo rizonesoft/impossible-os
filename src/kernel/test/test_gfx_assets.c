@@ -378,17 +378,22 @@ static void test_pmm_frost(void)
         TEST_ASSERT_EQ(memcmp(local.result.surface.pixels, screen.pixels, 1025 * 4),
                        0, "local frost equals full recomputation");
     desktop_rect_t damage = {0};
-    desktop_take_glass_damage(GLASS_TASKBAR, &damage);
+    desktop_take_layer_damage(GLASS_TASKBAR, 0, &damage);
     gfx_clear(&screen, 0xff808080u);
     desktop_draw_glass(&screen, GLASS_TASKBAR, 0, 0, 1025, 1);
-    desktop_take_glass_damage(GLASS_TASKBAR, &damage);
+    desktop_take_layer_damage(GLASS_TASKBAR, 0, &damage);
     gfx_clear(&screen, 0xff808080u);
     screen.pixels[512] = 0xffffffffu;
     desktop_draw_glass(&screen, GLASS_TASKBAR, 0, 0, 1025, 1);
-    TEST_ASSERT(desktop_take_glass_damage(GLASS_TASKBAR, &damage) &&
+    TEST_ASSERT(desktop_take_layer_damage(GLASS_TASKBAR, 0, &damage) &&
                 damage.x == 422 && damage.w == 181, "present only three radii around change");
+    gfx_clear(&screen, 0xff808080u);
+    screen.pixels[512] = 0xffffffffu;
+    TEST_ASSERT_EQ(desktop_draw_glass(&screen, GLASS_TASKBAR, 0, 0, 1025, 1), 1, "unchanged taskbar");
+    TEST_ASSERT(desktop_take_layer_damage(GLASS_TASKBAR, 1, &damage) && damage.x + damage.w == 1025,
+                "clock at the far edge updates independently of left-side drag damage");
     desktop_release_glass(GLASS_TASKBAR);
-    TEST_ASSERT(desktop_take_glass_damage(GLASS_TASKBAR, &damage) &&
+    TEST_ASSERT(desktop_take_layer_damage(GLASS_TASKBAR, 0, &damage) &&
                 damage.x == 0 && damage.w == 1025, "release covers whole layer");
     gfx_cache_destroy(&local);
     gfx_cache_destroy(&full);
@@ -497,27 +502,30 @@ static void test_window_surface(void)
     uint32_t w, h, pixels[64];
     gfx_surface_t screen = {.pixels = pixels, .width = 8, .height = 8, .stride = 8};
     desktop_rect_t damage = {0};
-    desktop_take_glass_damage(GLASS_TASKBAR, &damage);
+    desktop_take_layer_damage(GLASS_TASKBAR, 0, &damage);
     wm_handle_mouse(10, 10, 1);
     wm_handle_mouse(15, 15, 1);
     gfx_clear(&screen, 0xff808080u);
     desktop_draw_glass(&screen, GLASS_TASKBAR, 0, 0, 8, 8);
     TEST_ASSERT_EQ(wm_get_drag_dirty_rect(&x, &y, &w, &h), 1, "new glass keeps drag swap bounded");
-    TEST_ASSERT(desktop_take_glass_damage(GLASS_TASKBAR, &damage) && damage.x == 0 &&
+    TEST_ASSERT(desktop_take_layer_damage(GLASS_TASKBAR, 0, &damage) && damage.x == 0 &&
                 damage.y == 0 && damage.w == 8 && damage.h == 8, "separate overlay damage");
     gfx_clear(&screen, 0xff808080u);
     desktop_draw_glass(&screen, GLASS_TASKBAR, 0, 0, 8, 8);
     TEST_ASSERT_EQ(wm_get_drag_dirty_rect(&x, &y, &w, &h), 1, "cache hit allows partial swap");
     gfx_clear(&screen, 0xff808080u);
-    TEST_ASSERT_EQ(desktop_take_glass_damage(GLASS_TASKBAR, &damage), 0, "no extra swap on hit");
+    TEST_ASSERT_EQ(desktop_take_layer_damage(GLASS_TASKBAR, 0, &damage), 0, "no extra swap on hit");
+    TEST_ASSERT(desktop_take_layer_damage(GLASS_TASKBAR, 1, &damage) &&
+                damage.w == 8 && damage.h == 8, "clock tick presents foreground during drag");
+    TEST_ASSERT_EQ(desktop_take_layer_damage(GLASS_TASKBAR, 0, &damage), 0, "consume clock damage once");
     pixels[63] = 0xff000000u;
     desktop_draw_glass(&screen, GLASS_TASKBAR, 0, 0, 8, 8);
     TEST_ASSERT_EQ(wm_get_drag_dirty_rect(&x, &y, &w, &h), 1, "changed glass keeps drag swap bounded");
-    TEST_ASSERT(desktop_take_glass_damage(GLASS_TASKBAR, &damage) && damage.x == 0 &&
+    TEST_ASSERT(desktop_take_layer_damage(GLASS_TASKBAR, 0, &damage) && damage.x == 0 &&
                 damage.y == 0 && damage.w == 8 && damage.h == 8, "separate overlay damage");
     desktop_release_glass(GLASS_TASKBAR);
     TEST_ASSERT_EQ(wm_get_drag_dirty_rect(&x, &y, &w, &h), 1, "removed glass keeps drag swap bounded");
-    TEST_ASSERT(desktop_take_glass_damage(GLASS_TASKBAR, &damage) && damage.x == 0 &&
+    TEST_ASSERT(desktop_take_layer_damage(GLASS_TASKBAR, 0, &damage) && damage.x == 0 &&
                 damage.y == 0 && damage.w == 8 && damage.h == 8, "separate overlay damage");
     wm_close_focused_window();
     TEST_ASSERT_EQ(wm_process_pending_closes(), 1, "close while moving");

@@ -70,7 +70,7 @@ int desktop_draw_glass(gfx_surface_t *dst, desktop_glass_t kind,
                        int32_t x, int32_t y, uint32_t w, uint32_t h);
 /* Consume once per presentation on the compositor thread. */
 typedef struct { uint32_t x, y, w, h; } desktop_rect_t;
-int desktop_take_glass_damage(desktop_glass_t kind, desktop_rect_t *out);
+int desktop_take_layer_damage(desktop_glass_t kind, int foreground_changed, desktop_rect_t *out);
 void desktop_release_glass(desktop_glass_t kind);
 
 /* Check if the start menu is open and draw it if so */

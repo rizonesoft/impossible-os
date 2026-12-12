@@ -380,7 +380,7 @@ void compositor_run(void)
                 int partial = wm_get_drag_dirty_rect(&drx, &dry, &drw, &drh);
                 for (unsigned i = 0; i < GLASS_COUNT; ++i) {
                     desktop_rect_t rect;
-                    if (desktop_take_glass_damage(i, &rect) && partial)
+                    if (desktop_take_layer_damage(i, i == GLASS_TASKBAR && clock_tick, &rect) && partial)
                         fb_swap_rect(rect.x, rect.y, rect.w, rect.h);
                 }
                 if (partial) {

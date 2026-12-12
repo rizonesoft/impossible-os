@@ -459,9 +459,12 @@ static void damage_glass(desktop_glass_t kind, desktop_rect_t rect)
     d->h = bottom - d->y;
 }
 
-int desktop_take_glass_damage(desktop_glass_t kind, desktop_rect_t *out)
+int desktop_take_layer_damage(desktop_glass_t kind, int foreground_changed, desktop_rect_t *out)
 {
-    if (!out || (unsigned)kind >= GLASS_COUNT || !damaged[kind].w) return 0;
+    if (!out || (unsigned)kind >= GLASS_COUNT) return 0;
+    /* Text can change even when the backdrop is an exact cache hit. */
+    if (foreground_changed) damage_glass(kind, visible[kind]);
+    if (!damaged[kind].w) return 0;
     *out = damaged[kind];
     damaged[kind] = (desktop_rect_t){0};
     return 1;
