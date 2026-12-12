@@ -16,6 +16,10 @@ You share the machine, the lane bus and `main` with the run. Two sessions that p
 - **Never touch the primary tree** (`~/impossible/OS`): no edits, no git verbs there. Your worktree is yours alone.
 - **One push per section**, after its stamp, then `python3 scripts/overnight/ci-wait.py .` until CI is green for your commit (exit 124 means still running: ask again). Fix a red CI with a test before anything else.
 
+## Keep going
+
+Build the track's rows one after another without stopping between sections: when a section is stamped, pushed and green, start the next ready row at once. Never end a turn just to report progress. Stop only when no row of the track is ready (say which rows wait and on what) or for the halt class in CLAUDE.md. On 2026-12-12 this session stamped section 38, reported, and sat idle for 50 minutes until the watcher nudged it.
+
 ## Boundaries
 
 Lanes 1 to 3 are the operator's to start; never start, stop or steer them. Never start or stop the run. The watcher may type a steer into your pane: it is information from the watcher, weigh it against the evidence and act on it when it holds.
