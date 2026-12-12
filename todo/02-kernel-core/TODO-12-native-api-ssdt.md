@@ -2296,6 +2296,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: the tail is read from the right; growth drops only its own directory's listing. Per-directory listings filed in 05-storage-filesystems/TODO-04 section 22
 - [x] Every FAT32 append walked the parent directory to update the size (performance pass at `6d39d5026`, P2)
   - Fixed: the node records where its entry is (`dirent_cluster`, `dirent_offset`), checked by short name and first cluster before use; a stale place falls back to the walk
+- [x] The size update moved a whole cluster, and a failed read of the recorded place fell back to a walk (performance pass at `05d37dfbf`, P2 x2)
+  - Fixed: the update reads and writes the one sector holding the entry; a failed read fails the update and keeps the place
 
 
 

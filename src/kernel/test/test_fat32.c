@@ -41,6 +41,8 @@ struct fx_volume {
     uint32_t             writes;            /* device writes that landed */
     uint32_t             reads;             /* device reads served */
     uint32_t             data_reads;        /* of them, reads of the data area */
+    uint64_t             watch_lo, watch_hi; /* sectors [lo, hi) whose reads are counted, */
+    uint32_t             watch_sectors;     /* failed ones too */
     uint32_t             crash_after;       /* FX_NO_CRASH when disarmed */
 };
 
@@ -50,6 +52,8 @@ static int fx_read(uint64_t lba, uint32_t count, void *buf, void *data)
 
     if (lba + count > FX_SECTORS)
         return -1;
+    if (lba < fx->watch_hi && lba + count > fx->watch_lo)
+        fx->watch_sectors += count;
     if (fx->fail_read_lba >= lba && fx->fail_read_lba < lba + count) {
         if (fx->fail_read_skip == 0)
             return -1;
@@ -656,6 +660,57 @@ static void test_fat32_append_updates_size_in_place(void)
         TEST_ASSERT_EQ(fat32_file_ops.write(log, k * 4u, 4, (const uint8_t *)"line"), 4, "an append lands");
     TEST_ASSERT(fx.data_reads <= 9u, "each append reads its entry's cluster, not the directory");
     TEST_ASSERT_EQ(de[0].file_size, 12u, "and the entry holds the final size");
+    fx_close(&fx);
+}
+
+/* With clusters of several sectors, a size update moves the one sector that
+ * holds the entry, and a read of it that fails fails the update without a walk
+ * of the directory and without forgetting where the entry is. */
+static void test_fat32_size_update_moves_one_sector(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct fat32_dir_entry *de;
+    struct vfs_node *log;
+    uint32_t *fat;
+    uint32_t e, k, dir_sector;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx.vol->bpb.sectors_per_cluster = 8u;
+
+    fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    dir_sector = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+    de = (struct fat32_dir_entry *)(fx.disk + (uint64_t)dir_sector * 512u);
+    for (e = 0; e < 5u * 16u + 3u; e++)
+        de[e].name[0] = 0xE5;
+    memcpy(de[e].name, "LOG     TXT", 11);           /* sector 5 of the cluster, entry 3 */
+    de[e].attr = FAT32_ATTR_ARCHIVE;
+    de[e].first_cluster_lo = (uint16_t)(FX_ROOT_CLUSTER + 1u);
+    fat[FX_ROOT_CLUSTER] = 0x0FFFFFFFu;
+    fat[FX_ROOT_CLUSTER + 1u] = 0x0FFFFFFFu;
+    fx_root_dir(&fx, &root);
+
+    log = fat32_dir_ops.finddir(&root.node, "LOG.TXT");
+    TEST_ASSERT(log != NULL, "the log is found");
+    if (!log) { fx_close(&fx); return; }
+    fx.watch_lo = dir_sector;
+    fx.watch_hi = dir_sector + 8u;
+    fx.watch_sectors = 0;
+    for (k = 0; k < 3u; k++)
+        TEST_ASSERT_EQ(fat32_file_ops.write(log, k * 4u, 4, (const uint8_t *)"line"), 4, "an append lands");
+    TEST_ASSERT_EQ(fx.watch_sectors, 3u, "each size update reads the entry's sector alone");
+    TEST_ASSERT_EQ(de[e].file_size, 12u, "and the entry holds the final size");
+
+    fx.fail_read_lba = dir_sector + 5u;
+    fx.watch_sectors = 0;
+    for (k = 3; k < 5u; k++)
+        (void)fat32_file_ops.write(log, k * 4u, 4, (const uint8_t *)"line");
+    fx.fail_read_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fx.watch_sectors, 2u, "a failed read of the entry is not followed by a walk");
+    TEST_ASSERT_EQ(((struct fat32_file *)log->fs_data)->dirent_cluster, FX_ROOT_CLUSTER,
+                   "and the entry's place is kept");
+    TEST_ASSERT_EQ(de[e].file_size, 12u, "the entry keeps the size it had");
     fx_close(&fx);
 }
 
@@ -2892,6 +2947,8 @@ void test_register_fat32(void)
                             test_fat32_overwrite_keeps_listing, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an append updates the size where the entry is",
                             test_fat32_append_updates_size_in_place, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a size update moves the one sector holding the entry",
+                            test_fat32_size_update_moves_one_sector, TEST_CAT_FS);
     test_suite_register_cat("FAT32: alias tails come from one walk of the directory",
                             test_fat32_alias_tails_from_one_walk, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a base with its own tilde still sees its taken aliases",

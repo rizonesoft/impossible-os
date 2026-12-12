@@ -998,23 +998,30 @@ int fat32_update_dir_size(struct fat32_volume *vol, struct fat32_file *f, uint32
     if (!cbuf)
         return -1;
 
-    /* The recorded place first: one read instead of a walk of the directory. */
+    /* The recorded place first: the one sector that holds the entry, instead
+     * of a walk of the directory. A read that fails says nothing about the
+     * place, so it fails the update and keeps it; only an entry read back as
+     * another file's sends the update to the walk. */
     if (f->dirent_cluster >= 2 && f->dirent_cluster <= fat32_last_cluster(vol) &&
         f->dirent_offset < bytes_per_cluster && (f->dirent_offset & 31u) == 0) {
-        uint32_t sector = cluster_to_sector(vol, f->dirent_cluster);
+        uint32_t sector = cluster_to_sector(vol, f->dirent_cluster) + f->dirent_offset / 512u;
+        uint32_t off = f->dirent_offset % 512u;
 
-        if (fat32_read_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster, cbuf) == 0 &&
-            dirent_is_file(cbuf, f->dirent_offset, f)) {
-            struct fat32_dir_entry *de = (struct fat32_dir_entry *)&cbuf[f->dirent_offset];
+        if (fat32_read_sectors_multi(vol, sector, 1, cbuf) != 0) {
+            kfree(cbuf);
+            return -1;
+        }
+        if (dirent_is_file(cbuf, off, f)) {
+            struct fat32_dir_entry *de = (struct fat32_dir_entry *)&cbuf[off];
             int wr;
 
             de->file_size = new_size;
             fat32_stamp_modify(de);
-            wr = fat32_write_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster, cbuf);
+            wr = fat32_write_sectors_multi(vol, sector, 1, cbuf);
             kfree(cbuf);
             return (wr == 0) ? 0 : -1;
         }
-        f->dirent_cluster = 0;    /* stale: the walk below finds it again */
+        f->dirent_cluster = 0;    /* another file's now: the walk below finds this one */
     }
 
     while (cur_cluster >= 2 && cur_cluster < FAT32_EOC) {
@@ -1046,8 +1053,8 @@ int fat32_update_dir_size(struct fat32_volume *vol, struct fat32_file *f, uint32
                 f->dirent_offset = i;
                 de->file_size = new_size;
                 fat32_stamp_modify(de);
-                int wr = fat32_write_sectors_multi(vol, sector,
-                                                   vol->bpb.sectors_per_cluster, cbuf);
+                /* Only the sector holding the entry changed: write that one. */
+                int wr = fat32_write_sectors_multi(vol, sector + i / 512u, 1, cbuf + (i / 512u) * 512u);
                 kfree(cbuf);
                 /* The size is what makes written bytes part of the file: a
                  * caller told "0" here would report data the disk does not
