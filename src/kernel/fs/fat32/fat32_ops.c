@@ -1096,8 +1096,10 @@ void fat32_load_fsinfo(struct fat32_volume *vol, int trust_count, uint32_t count
             }
         }
     }
+    vol->fsinfo_count_exact = 0;   /* a count read from FSInfo is a hint */
     if (!trust_count) {
         vol->fsinfo_free_count = counted;
+        vol->fsinfo_count_exact = counted != FSINFO_UNKNOWN;
         vol->fsinfo_dirty = vol->fsinfo_valid && counted != FSINFO_UNKNOWN;
     }
 
@@ -1107,6 +1109,7 @@ void fat32_load_fsinfo(struct fat32_volume *vol, int trust_count, uint32_t count
         /* A scan that could not read the FAT leaves the count unknown and
          * writes nothing back. */
         vol->fsinfo_dirty = vol->fsinfo_free_count != FSINFO_UNKNOWN;
+        vol->fsinfo_count_exact = vol->fsinfo_free_count != FSINFO_UNKNOWN;
         klog(LOG_INFO, "fat32",
              "FSInfo: FreeCount %s -- scanned: %u free clusters",
              trust_count ? "was unknown" : "not trusted after an unclean unmount",
@@ -1119,6 +1122,7 @@ struct fat32_volume *fat32_init(const struct blkdev *dev)
     struct fat32_volume *vol;
     uint32_t pages_needed;
     int was_dirty;
+    int mirrors_checked = 0;
 
     if (!dev) {
         klog(LOG_ERROR, "fat32", "FAT32: null block device");
@@ -1173,6 +1177,7 @@ struct fat32_volume *fat32_init(const struct blkdev *dev)
 
     /* Check dirty volume marker via FAT[1] bit 27 */
     vol->fsinfo_free_count = FSINFO_UNKNOWN;   /* until fsck or FSInfo says */
+    vol->fsinfo_count_exact = 0;
     fat32_read_dirty_marker(vol);
     was_dirty = vol->volume_dirty;
 
@@ -1196,6 +1201,7 @@ struct fat32_volume *fat32_init(const struct blkdev *dev)
             klog(LOG_INFO, "fat32",
                  "auto-fsck: repair completed; volume now clean");
             vol->volume_dirty = 0;
+            mirrors_checked = 1;   /* fsck compared and repaired them */
         } else {
             /* Fail-safe: refuse to expose a writable volume that fsck
              * could not fully repair (traversal failed -- partial walk
@@ -1219,9 +1225,10 @@ struct fat32_volume *fat32_init(const struct blkdev *dev)
     }
 
     /* Compare FAT1 vs FAT2; repair FAT2 if they differ. Runs on every
-     * mount as defense in depth -- fsck above already includes a FAT
-     * compare on dirty volumes; this catches drift on clean volumes. */
-    if (fat32_compare_repair_fats(vol, 1) != 0)
+     * mount fsck did not repair, as defense in depth: it catches drift on
+     * clean volumes. A repair that succeeded already compared every FAT
+     * sector of both copies, and a second pass would read them all again. */
+    if (!mirrors_checked && fat32_compare_repair_fats(vol, 1) != 0)
         klog(LOG_WARN, "fat32", "mount: FAT mirror could not be fully compared or repaired");
 
     /* Set up root node */
@@ -1296,6 +1303,7 @@ int fat32_get_free_bytes(struct fat32_volume *vol, uint64_t *out)
         free_cl = fat32_count_free_clusters(vol);
         if (free_cl != FSINFO_UNKNOWN) {
             vol->fsinfo_free_count = free_cl;
+            vol->fsinfo_count_exact = 1;
             if (vol->fsinfo_valid)
                 vol->fsinfo_dirty = 1;
         }
@@ -1316,11 +1324,18 @@ int fat32_count_free_bytes(struct fat32_volume *vol, uint64_t *out)
     if (!vol || !out)
         return -1;
     spin_lock(&vol->lock);
-    free_cl = fat32_count_free_clusters(vol);
-    if (free_cl != FSINFO_UNKNOWN) {
-        if (free_cl != vol->fsinfo_free_count && vol->fsinfo_valid)
-            vol->fsinfo_dirty = 1;
-        vol->fsinfo_free_count = free_cl;   /* corrects a stale hint */
+    /* A count already taken from the FAT (and kept by every allocation and
+     * release since) is the count: only a hint read from FSInfo is counted. */
+    if (vol->fsinfo_count_exact && vol->fsinfo_free_count != FSINFO_UNKNOWN) {
+        free_cl = vol->fsinfo_free_count;
+    } else {
+        free_cl = fat32_count_free_clusters(vol);
+        if (free_cl != FSINFO_UNKNOWN) {
+            if (free_cl != vol->fsinfo_free_count && vol->fsinfo_valid)
+                vol->fsinfo_dirty = 1;
+            vol->fsinfo_free_count = free_cl;   /* corrects a stale hint */
+            vol->fsinfo_count_exact = 1;
+        }
     }
     spin_unlock(&vol->lock);
     if (free_cl == FSINFO_UNKNOWN)

@@ -24,6 +24,7 @@
 #define FAT32_EOC       0x0FFFFFF8   /* end of chain (>= this value) */
 #define FAT32_FREE      0x00000000
 #define FAT32_BAD       0x0FFFFFF7
+#define FAT32_RESERVED_LO 0x0FFFFFF0 /* 0x0FFFFFF0..6 reserved, 7 bad: never in a chain */
 #define FAT32_MAX_DATA_CLUSTER 0x0FFFFFEFu /* values above are reserved or BAD */
 #define FAT32_ENTRIES_PER_SECTOR 128u      /* 512-byte sector / 4-byte entry */
 
@@ -145,6 +146,10 @@ struct fat32_volume {
     /* FSInfo state */
     uint32_t            fsinfo_sector;
     uint32_t            fsinfo_free_count;
+    /* 1 while fsinfo_free_count was counted from the FAT (a scan or fsck) and
+     * kept by allocation and release since; 0 for a count read from FSInfo,
+     * a hint that a decision destroying data must confirm by counting. */
+    int                 fsinfo_count_exact;
     uint32_t            fsinfo_next_free;
     int                 fsinfo_valid;
     int                 fsinfo_dirty;
@@ -264,9 +269,30 @@ struct fat32_run {
     uint32_t start;
     uint32_t len;
 };
-#define FAT32_TRUNC_RUNS 256u   /* 2 KiB of runs; a longer tail is walked again */
+/* Runs kept in kmalloc'd chunks of one page, chained, so the list grows with
+ * the tail (8 bytes a fragment) instead of stopping at a fixed count. */
+#define FAT32_RUN_CHUNK ((4096u - 16u) / sizeof(struct fat32_run))
+struct fat32_run_chunk {
+    struct fat32_run_chunk *next;
+    uint32_t                n;
+    uint32_t                pad;
+    struct fat32_run        runs[FAT32_RUN_CHUNK];
+};
+_Static_assert(sizeof(struct fat32_run_chunk) <= 4096u, "a run chunk is one kmalloc page");
+struct fat32_run_list {
+    struct fat32_run_chunk *head;
+    struct fat32_run_chunk *tail;
+    int                     failed;   /* a chunk could not be had: the list is partial */
+};
+#define FAT32_RUN_LIST_INIT { (struct fat32_run_chunk *)0, (struct fat32_run_chunk *)0, 0 }
+void     fat32_run_list_add(struct fat32_run_list *list, uint32_t cluster);
+void     fat32_run_list_free(struct fat32_run_list *list);
 void     fat32_release_tail(struct fat32_volume *vol, uint32_t tail,
-                            const struct fat32_run *runs, uint32_t nruns);
+                            const struct fat32_run_list *runs);
+/* The kept free count no longer says what the FAT does (an update changed one
+ * FAT copy and not the other): unknown in memory and, at the next FSInfo
+ * flush, on disk, so no later mount trusts the old number. */
+void     fat32_free_count_lost(struct fat32_volume *vol);
 
 /* Cluster allocation */
 uint32_t fat32_alloc_cluster(struct fat32_volume *vol);

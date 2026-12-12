@@ -425,10 +425,9 @@ int fat32_truncate_by_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
                 uint32_t keep_last = 0;   /* last kept cluster of a shrink, 0 = none */
                 /* The validated tail as runs of consecutive clusters, so the
                  * release frees it without walking the chain a second time.
-                 * NULL or overflowed: the release walks the chain instead. */
-                struct fat32_run *runs = (struct fat32_run *)0;
-                uint32_t nruns = 0;
-                int runs_full = 0;
+                 * It grows with the tail; one that could not grow makes the
+                 * release walk the chain instead. */
+                struct fat32_run_list runs = FAT32_RUN_LIST_INIT;
 
                 if (new_size < de->file_size && new_size > 0 && fc >= 2) {
                     uint32_t clusters_needed =
@@ -460,8 +459,6 @@ int fat32_truncate_by_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
                      * and the entry would name a cluster the allocator hands out
                      * again. A chain that does not end cleanly is cut by size
                      * only, and nothing is freed (fsck owns a corrupt chain). */
-                    if (!ended && keep_last >= 2)
-                        runs = (struct fat32_run *)kmalloc(FAT32_TRUNC_RUNS * sizeof(*runs));
                     for (c = keep_last; !ended && c >= 2 && c < FAT32_EOC; c = next) {
                         if (fat32_chain_visit(vol, c, &cut_walk) != 0 ||
                             fat32_read_fat_entry(vol, c, &next) != 0 || next == FAT32_FREE) {
@@ -470,14 +467,8 @@ int fat32_truncate_by_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
                             keep_last = 0;
                             break;
                         }
-                        if (c == keep_last || !runs || runs_full)
-                            continue;
-                        if (nruns > 0 && runs[nruns - 1].start + runs[nruns - 1].len == c)
-                            runs[nruns - 1].len++;
-                        else if (nruns < FAT32_TRUNC_RUNS)
-                            runs[nruns++] = (struct fat32_run){ c, 1u };
-                        else
-                            runs_full = 1;
+                        if (c != keep_last)
+                            fat32_run_list_add(&runs, c);
                     }
                 }
 
@@ -496,7 +487,7 @@ int fat32_truncate_by_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
                 de->file_size = new_size;
                 if (fat32_write_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster,
                                               cluster_buf) != 0) {
-                    kfree(runs);
+                    fat32_run_list_free(&runs);
                     kfree(cluster_buf);
                     return -1;
                 }
@@ -517,7 +508,7 @@ int fat32_truncate_by_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
                     if (tail >= 2 && tail < FAT32_EOC) {
                         if (fat32_set_fat_entry(vol, keep_last, 0x0FFFFFFF) == 0 &&
                             scache_flush(vol) == 0)
-                            fat32_release_tail(vol, tail, runs, runs_full ? 0u : nruns);
+                            fat32_release_tail(vol, tail, &runs);
                         else
                             klog(LOG_WARN, "fat32", "truncate: chain cut not durable; "
                                  "tail at cluster %u left allocated", (uint64_t)tail);
@@ -525,7 +516,7 @@ int fat32_truncate_by_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
                 }
 
                 fat32_dir_cache_invalidate(vol);
-                kfree(runs);
+                fat32_run_list_free(&runs);
                 kfree(cluster_buf);
                 return 0;
             }

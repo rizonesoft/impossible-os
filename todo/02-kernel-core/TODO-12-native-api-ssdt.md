@@ -2318,6 +2318,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: an unclean mount recounts the free count; a shrink frees nothing from a chain that does not end; release stops at a free entry; one post-cleanup count, a scan is kept under the lock
 - [x] An unreadable dirty marker or a pre-prune count could still delete BlackBox logs; mirror failures, double scans and a double tail walk (performance at `25c463077`, 2 P1 + 3 P2 + P3)
   - Fixed: cleanup prunes WER first and decides on a FAT count; unreadable marker is dirty; partial FAT updates unknown the count; fsck count kept; tail freed from recorded runs
+- [x] fsck freed bad clusters and recursed forever on a directory cycle; half-done updates left FSInfo stale; repeat FAT scans and mirror compares (performance at `d013befa1`, 2 P1 + 4 P2)
+  - Fixed: bad and reserved entries kept; the walk is iterative and drops a second path to a walked directory; lost counts persist as unknown; counted values trusted; one mirror compare; runs grow in chunks
 
 
 

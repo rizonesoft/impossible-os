@@ -604,7 +604,7 @@ uint32_t fat32_alloc_cluster(struct fat32_volume *vol)
                  * leaves the free count not saying what the FAT does. */
                 if (rc != 0) {
                     if (rc == FAT32_SET_PARTIAL)
-                        vol->fsinfo_free_count = FSINFO_UNKNOWN;
+                        fat32_free_count_lost(vol);
                     return 0;
                 }
 
@@ -641,7 +641,7 @@ int fat32_release_cluster(struct fat32_volume *vol, uint32_t cluster)
 
     if (rc != 0) {
         if (rc == FAT32_SET_PARTIAL)
-            vol->fsinfo_free_count = FSINFO_UNKNOWN;
+            fat32_free_count_lost(vol);
         return -1;
     }
     if (vol->fsinfo_free_count != FSINFO_UNKNOWN)
@@ -652,23 +652,78 @@ int fat32_release_cluster(struct fat32_volume *vol, uint32_t cluster)
     return 0;
 }
 
-/* Free a tail that a walk already validated (it ends, and links back to
- * nothing kept): from its `nruns` runs when it recorded them, which reads no
- * FAT entry, else by walking it from `tail`. Stops at the first cluster it
- * cannot free (the rest stays allocated: lost clusters fsck reclaims). */
-void fat32_release_tail(struct fat32_volume *vol, uint32_t tail,
-                        const struct fat32_run *runs, uint32_t nruns)
+void fat32_free_count_lost(struct fat32_volume *vol)
 {
+    vol->fsinfo_free_count = FSINFO_UNKNOWN;
+    vol->fsinfo_count_exact = 0;
+    if (vol->fsinfo_valid)
+        vol->fsinfo_dirty = 1;
+}
+
+void fat32_run_list_add(struct fat32_run_list *list, uint32_t cluster)
+{
+    struct fat32_run_chunk *t = list->tail;
+
+    if (list->failed)
+        return;
+    if (t && t->n > 0 && t->runs[t->n - 1].start + t->runs[t->n - 1].len == cluster) {
+        t->runs[t->n - 1].len++;
+        return;
+    }
+    if (!t || t->n == FAT32_RUN_CHUNK) {
+        struct fat32_run_chunk *c = (struct fat32_run_chunk *)kmalloc(sizeof(*c));
+
+        if (!c) {
+            list->failed = 1;
+            return;
+        }
+        c->next = (struct fat32_run_chunk *)0;
+        c->n = 0;
+        if (t)
+            t->next = c;
+        else
+            list->head = c;
+        list->tail = t = c;
+    }
+    t->runs[t->n].start = cluster;
+    t->runs[t->n].len = 1u;
+    t->n++;
+}
+
+void fat32_run_list_free(struct fat32_run_list *list)
+{
+    struct fat32_run_chunk *c = list->head;
+
+    while (c) {
+        struct fat32_run_chunk *next = c->next;
+
+        kfree(c);
+        c = next;
+    }
+    list->head = list->tail = (struct fat32_run_chunk *)0;
+}
+
+/* Free a tail that a walk already validated (it ends, and links back to
+ * nothing kept): from the runs it recorded, which reads no chain link, else
+ * (a list that could not grow) by walking it from `tail`. Consecutive
+ * clusters share FAT sectors, so a run frees through one cached sector.
+ * Stops at the first cluster it cannot free (the rest stays allocated: lost
+ * clusters fsck reclaims). */
+void fat32_release_tail(struct fat32_volume *vol, uint32_t tail,
+                        const struct fat32_run_list *runs)
+{
+    const struct fat32_run_chunk *c;
     uint32_t r, k;
 
-    if (!runs || nruns == 0 || runs[0].start != tail) {
+    if (!runs || runs->failed || !runs->head || runs->head->runs[0].start != tail) {
         fat32_free_chain(vol, tail);
         return;
     }
-    for (r = 0; r < nruns; r++)
-        for (k = 0; k < runs[r].len; k++)
-            if (fat32_release_cluster(vol, runs[r].start + k) != 0)
-                return;
+    for (c = runs->head; c; c = c->next)
+        for (r = 0; r < c->n; r++)
+            for (k = 0; k < c->runs[r].len; k++)
+                if (fat32_release_cluster(vol, c->runs[r].start + k) != 0)
+                    return;
 }
 
 void fat32_free_chain(struct fat32_volume *vol, uint32_t cluster)

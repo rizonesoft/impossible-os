@@ -3290,6 +3290,222 @@ static void test_fat32_count_free_bytes_corrects_hint(void)
     fx_close(&fx);
 }
 
+/* fsck leaves a cluster marked bad where it is, and does not count it free. */
+static void test_fat32_fsck_keeps_bad_clusters(void)
+{
+    struct fx_volume fx;
+    uint32_t *disk_fat;
+    uint32_t real;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    disk_fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    disk_fat[400] = FAT32_BAD;
+    disk_fat[FX_FAT_SECTORS * 128u + 400u] = FAT32_BAD;
+    scache_invalidate(fx.vol);
+    real = fat32_count_free_clusters(fx.vol);
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), 0, "the repair pass completes");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "its writes are on disk");
+    TEST_ASSERT_EQ(disk_fat[400] & 0x0FFFFFFFu, (uint32_t)FAT32_BAD, "the bad mark stays in FAT1");
+    TEST_ASSERT_EQ(disk_fat[FX_FAT_SECTORS * 128u + 400u] & 0x0FFFFFFFu, (uint32_t)FAT32_BAD,
+                   "and in FAT2");
+    TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, real, "and it is not counted free");
+    fx_close(&fx);
+}
+
+/* Put a directory entry for `target` in the second free slot of `dir`, the way
+ * corruption would, straight on the disk. */
+static void fx_plant_dir_entry(struct fx_volume *fx, uint32_t dir, const char *name83,
+                               uint32_t target)
+{
+    struct fat32_dir_entry *de;
+    uint32_t i;
+
+    TEST_ASSERT_EQ(scache_flush(fx->vol), 0, "the cache is on disk first");
+    scache_invalidate(fx->vol);
+    de = (struct fat32_dir_entry *)(fx->disk + cluster_to_sector(fx->vol, dir) * 512u);
+    for (i = 0; i < 16u && de[i].name[0] != 0x00; i++)
+        ;
+    TEST_ASSERT(i < 15u, "the directory has a free slot");
+    if (i >= 15u)
+        return;
+    memcpy(de[i].name, name83, 11);
+    de[i].attr = FAT32_ATTR_DIRECTORY;
+    de[i].first_cluster_hi = (uint16_t)(target >> 16);
+    de[i].first_cluster_lo = (uint16_t)target;
+    de[i].file_size = 0;
+    fat32_dir_cache_invalidate(fx->vol);
+}
+
+/* A directory entry that leads back to the root, or to a grandparent, ends the
+ * walk: neither has an earlier owner in its own directory (the ".." there
+ * names the parent), so only the walk's own record of directories already
+ * walked can stop it. fsck reports both, repair drops them, and the tree
+ * under the first path stays whole. */
+static void test_fat32_fsck_directory_cycle_ends(void)
+{
+    struct fx_volume fx;
+    struct fat32_dirent_loc loc;
+    uint32_t d1, d2, d3;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "D1"), 0, "D1 created");
+    d1 = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "D1");
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, d1, "D2"), 0, "D2 created");
+    d2 = fx_cluster_of(fx.vol, d1, "D2");
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, d2, "D3"), 0, "D3 created");
+    d3 = fx_cluster_of(fx.vol, d2, "D3");
+    TEST_ASSERT(d1 >= 2u && d2 >= 2u && d3 >= 2u, "the directories have clusters");
+    fx_plant_dir_entry(&fx, d2, "ROOT       ", FX_ROOT_CLUSTER);
+    fx_plant_dir_entry(&fx, d3, "LOOP       ", d1);
+    TEST_ASSERT(fat32_fsck(fx.vol, 0) != 0, "a read-only pass reports the loops and returns");
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), 0, "a repair pass drops them");
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "and the volume reads clean");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, d2, "ROOT", &loc), 0, "the entry back to the root is gone");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, d3, "LOOP", &loc), 0, "and so is the loop");
+    TEST_ASSERT_EQ(fx_cluster_of(fx.vol, d2, "D3"), d3, "while D3 stays where it was");
+    fx_close(&fx);
+}
+
+/* A half-done FAT update writes the unknown count to FSInfo at the next flush,
+ * so a later clean mount cannot trust the number from before it. */
+static void test_fat32_partial_update_unknowns_fsinfo_on_disk(void)
+{
+    struct fx_volume fx;
+    uint32_t *disk_fat;
+    uint8_t *fsi;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx.vol->bpb.fs_info_sector = 1u;
+    fsi = fx.disk + 512u;
+    *(uint32_t *)(fsi + 0) = FSINFO_LEAD_SIG;
+    *(uint32_t *)(fsi + 484) = FSINFO_STRUCT_SIG;
+    *(uint32_t *)(fsi + 488) = 100u;
+    *(uint32_t *)(fsi + 492) = 3u;
+    *(uint32_t *)(fsi + 508) = FSINFO_TRAIL_SIG;
+    disk_fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    disk_fat[300] = 0x0FFFFFFFu;
+    disk_fat[FX_FAT_SECTORS * 128u + 300u] = 0x0FFFFFFFu;
+    scache_invalidate(fx.vol);
+    fat32_load_fsinfo(fx.vol, 1, FSINFO_UNKNOWN);
+    TEST_ASSERT_EQ(fx.vol->fsinfo_dirty, 0, "a trusted count needs no write-back");
+    fx.fail_read_lba = FX_RESERVED + FX_FAT_SECTORS + 300u / 128u;
+    fat32_free_chain(fx.vol, 300u);
+    fx.fail_read_lba = FX_NO_FAULT;
+    fat32_fsinfo_flush(fx.vol);
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "FSInfo on disk");
+    TEST_ASSERT_EQ(*(uint32_t *)(fsi + 488), (uint32_t)FSINFO_UNKNOWN, "the stale count is replaced by unknown");
+    fx_close(&fx);
+}
+
+/* A count taken from the FAT is the count: confirming it reads nothing. */
+static void test_fat32_count_free_bytes_trusts_a_counted_value(void)
+{
+    struct fx_volume fx;
+    uint64_t first = 0, second = 0;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_get_free_bytes(fx.vol, &first), 0, "the first query counts the FAT");
+    scache_invalidate(fx.vol);
+    fx.watch_lo = FX_RESERVED;
+    fx.watch_hi = FX_RESERVED + 2u * FX_FAT_SECTORS;
+    fx.watch_sectors = 0;
+    TEST_ASSERT_EQ(fat32_count_free_bytes(fx.vol, &second), 0, "the confirmation answers");
+    TEST_ASSERT_EQ(second, first, "with the same count");
+    TEST_ASSERT_EQ(fx.watch_sectors, 0u, "without reading the FAT again");
+    fx_close(&fx);
+}
+
+/* A shrink of a tail fragmented past one page of recorded runs frees all of it,
+ * and counts each cluster once. */
+static void test_fat32_shrink_frees_fragmented_tail(void)
+{
+    struct fx_volume fx;
+    struct fat32_dirent_loc loc;
+    struct fat32_dir_entry *de;
+    uint32_t *disk_fat;
+    uint32_t c, left = 0;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "frag.bin"), 0, "file created");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "frag.bin", &loc), 1, "and found");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "the cache is on disk first");
+    scache_invalidate(fx.vol);
+    disk_fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    for (c = 1000u; c < 2200u; c += 2u) {            /* 600 clusters, no two adjacent */
+        uint32_t v = (c + 2u < 2200u) ? c + 2u : 0x0FFFFFFFu;
+
+        disk_fat[c] = v;
+        disk_fat[FX_FAT_SECTORS * 128u + c] = v;
+    }
+    de = (struct fat32_dir_entry *)(fx.disk + cluster_to_sector(fx.vol, loc.cluster) * 512u
+                                    + loc.byte_offset);
+    de->first_cluster_hi = 0;
+    de->first_cluster_lo = 1000u;
+    de->file_size = 600u * 512u;
+    fat32_dir_cache_invalidate(fx.vol);
+    fx.vol->fsinfo_free_count = 100u;
+    TEST_ASSERT_EQ(fat32_truncate(fx.vol, FX_ROOT_CLUSTER, "frag.bin", 512u), 0, "shrunk to one cluster");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "and on disk");
+    TEST_ASSERT_EQ(disk_fat[1000] & 0x0FFFFFFFu, 0x0FFFFFFFu, "the kept cluster ends the chain");
+    for (c = 1002u; c < 2200u; c += 2u)
+        if ((disk_fat[c] & 0x0FFFFFFFu) != 0u)
+            left++;
+    TEST_ASSERT_EQ(left, 0u, "every fragment of the tail is free");
+    TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, 100u + 599u, "and each is counted once");
+    fx_close(&fx);
+}
+
+/* Write a boot sector that describes the fixture, so fat32_init can mount it. */
+static void fx_write_boot_sector(struct fx_volume *fx)
+{
+    uint8_t *b = fx->disk;
+
+    b[0] = 0xEB; b[1] = 0x58; b[2] = 0x90;
+    *(uint16_t *)(b + 11) = 512u;
+    b[13] = 1u;
+    *(uint16_t *)(b + 14) = FX_RESERVED;
+    b[16] = 2u;
+    b[21] = 0xF8;
+    *(uint32_t *)(b + 32) = FX_SECTORS;
+    *(uint32_t *)(b + 36) = FX_FAT_SECTORS;
+    *(uint32_t *)(b + 44) = FX_ROOT_CLUSTER;
+    *(uint16_t *)(b + 48) = 0u;
+    *(uint16_t *)(b + 50) = 0u;
+    b[66] = 0x29;
+    memcpy(b + 71, "FIXTURE    ", 11);
+    memcpy(b + 82, "FAT32   ", 8);
+    b[510] = 0x55; b[511] = 0xAA;
+}
+
+/* A dirty mount compares the two FATs once (in the repair), not twice. */
+static void test_fat32_dirty_mount_compares_mirrors_once(void)
+{
+    struct fx_volume fx;
+    struct fat32_volume *mounted;
+    uint32_t *disk_fat;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx_write_boot_sector(&fx);
+    disk_fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    disk_fat[1] &= ~0x08000000u;          /* bit 27 clear: not cleanly unmounted */
+    disk_fat[FX_FAT_SECTORS * 128u + 1u] &= ~0x08000000u;
+    fx.watch_lo = FX_RESERVED + FX_FAT_SECTORS;        /* the second FAT */
+    fx.watch_hi = FX_RESERVED + 2u * FX_FAT_SECTORS;
+    fx.watch_sectors = 0;
+    mounted = fat32_init(&fx.dev);
+    TEST_ASSERT(mounted != (struct fat32_volume *)0, "the dirty volume mounts after its repair");
+    TEST_ASSERT(fx.watch_sectors <= FX_FAT_SECTORS + 2u, "the second FAT is read about once");
+    if (mounted)
+        pmm_free_run(mounted, (sizeof(struct fat32_volume) + 4095u) / 4096u);
+    fx_close(&fx);
+}
+
 /* A fresh cluster built in the caller's scratch zeros only what the data
  * leaves uncovered, and lands whole. */
 static void test_fat32_fill_fresh_cluster_in_scratch(void)
@@ -3604,6 +3820,18 @@ void test_register_fat32(void)
                             test_fat32_shrink_frees_recorded_tail, TEST_CAT_FS);
     test_suite_register_cat("FAT32: counting free space corrects a stale hint",
                             test_fat32_count_free_bytes_corrects_hint, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: fsck keeps bad clusters",
+                            test_fat32_fsck_keeps_bad_clusters, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: fsck ends on a directory cycle",
+                            test_fat32_fsck_directory_cycle_ends, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a half-done update unknowns FSInfo on disk",
+                            test_fat32_partial_update_unknowns_fsinfo_on_disk, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a counted free count is not counted again",
+                            test_fat32_count_free_bytes_trusts_a_counted_value, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a dirty mount compares the FATs once",
+                            test_fat32_dirty_mount_compares_mirrors_once, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a shrink frees a fragmented tail",
+                            test_fat32_shrink_frees_fragmented_tail, TEST_CAT_FS);
     test_suite_register_cat("FAT32: alias tails come from one walk of the directory",
                             test_fat32_alias_tails_from_one_walk, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a base with its own tilde still sees its taken aliases",
