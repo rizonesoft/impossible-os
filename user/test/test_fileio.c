@@ -197,16 +197,16 @@ int main(void)
             blk[2] = 0x77ULL;
             st = (long long)nt_syscall(SSDT_NtLockFile, NT_ARG(fh), 0ULL, 0ULL, 0ULL, NT_ARG(&blk[1]),
                                        NT_ARG(&off), NT_ARG(&lock_len), 0ULL, 1ULL, 0ULL);
-            UTEST_ASSERT(st == 0 && (blk[1] & 0xFFFFFFFFULL) == 0,
-                         "NtLockFile with ten arguments takes a shared lock and says so");
+            UTEST_ASSERT(st == 0 && (blk[1] & 0xFFFFFFFFULL) == 0 && blk[2] == 0,
+                         "NtLockFile with ten arguments takes a shared lock and says so, Information 0");
             UTEST_ASSERT(blk[0] == 0x5A5A5A5A5A5A5A5AULL && blk[3] == 0xA5A5A5A5A5A5A5A5ULL,
                          "and leaves the words around its status block alone");
             blk[1] = 0xFFFFFFFFULL;
             blk[2] = 0x77ULL;
             st = (long long)nt_syscall(SSDT_NtUnlockFile, NT_ARG(fh), NT_ARG(&blk[1]), NT_ARG(&off),
                                        NT_ARG(&lock_len), 0ULL);
-            UTEST_ASSERT(st == 0 && (blk[1] & 0xFFFFFFFFULL) == 0,
-                         "NtUnlockFile with five arguments releases it and says so");
+            UTEST_ASSERT(st == 0 && (blk[1] & 0xFFFFFFFFULL) == 0 && blk[2] == 0,
+                         "NtUnlockFile with five arguments releases it and says so, Information 0");
             UTEST_ASSERT(blk[0] == 0x5A5A5A5A5A5A5A5AULL && blk[3] == 0xA5A5A5A5A5A5A5A5ULL,
                          "and leaves the words around its status block alone");
             st = (long long)nt_syscall(SSDT_NtReadFile, NT_ARG(fh), 0ULL, 0ULL, 0ULL,
@@ -470,7 +470,8 @@ int main(void)
                     if (((unsigned short *)(info + 64))[k] != (unsigned short)"hello.txt"[k] &&
                         ((unsigned short *)(info + 64))[k] != pat_w[k])
                         same = 0;
-                UTEST_ASSERT(st == 0 && dblk[2] == 64 + 18 && name_len == 18 && same,
+                UTEST_ASSERT(st == 0 && (dblk[1] & 0xFFFFFFFFULL) == 0 && dblk[2] == 64 + 18 && name_len == 18 &&
+                                 same,
                              "NtQueryDirectoryFile with eleven arguments lists hello.txt under HELLO.TXT");
                 UTEST_ASSERT(dblk[0] == 0x5A5A5A5A5A5A5A5AULL && dblk[3] == 0xA5A5A5A5A5A5A5A5ULL,
                              "and leaves the words around its status block alone");
@@ -648,7 +649,8 @@ int main(void)
          * Context*, ReturnLength*). Two single-entry queries walk two
          * different entries. */
         struct u_obj_dir_info one[2];
-        unsigned int octx = 0, olen = 0;
+        /* Context and ReturnLength, each between guard words. */
+        unsigned int og[6] = { 0xA1A1A1A1u, 0x77u, 0xB2B2B2B2u, 0xC3C3C3C3u, 0x77u, 0xD4D4D4D4u };
         char firstname[64];
         unsigned int k;
         long long qst;
@@ -656,13 +658,20 @@ int main(void)
         for (k = 0; k < sizeof(one); k++)
             ((char *)one)[k] = 0;
         qst = (long long)nt_syscall(SSDT_NtQueryDirectoryObject, NT_ARG(dh), NT_ARG(one), sizeof(one), 1ULL,
-                                    1ULL, NT_ARG(&octx), NT_ARG(&olen));
-        UTEST_ASSERT(qst == 0 && olen == 1, "NtQueryDirectoryObject with seven arguments returns one row");
+                                    1ULL, NT_ARG(&og[1]), NT_ARG(&og[4]));
+        UTEST_ASSERT(qst == 0 && og[4] == 1, "NtQueryDirectoryObject with seven arguments returns one row");
+        UTEST_ASSERT(og[1] == 1, "and its Context names the next row");
+        UTEST_ASSERT(og[0] == 0xA1A1A1A1u && og[2] == 0xB2B2B2B2u && og[3] == 0xC3C3C3C3u && og[5] == 0xD4D4D4D4u,
+                     "writing only its Context and ReturnLength");
         UTEST_ASSERT(one[1].name[0] == '\0', "a single-entry query leaves the next row alone");
         for (k = 0; k < sizeof(firstname); k++)
             firstname[k] = one[0].name[k];
+        og[4] = 0x77u;
         qst = (long long)nt_syscall(SSDT_NtQueryDirectoryObject, NT_ARG(dh), NT_ARG(one), sizeof(one), 1ULL,
-                                    0ULL, NT_ARG(&octx), NT_ARG(&olen));
+                                    0ULL, NT_ARG(&og[1]), NT_ARG(&og[4]));
+        UTEST_ASSERT(og[4] == 1 && og[1] == 2, "the next query returns one row and moves Context on");
+        UTEST_ASSERT(og[0] == 0xA1A1A1A1u && og[2] == 0xB2B2B2B2u && og[3] == 0xC3C3C3C3u && og[5] == 0xD4D4D4D4u,
+                     "again writing only its outputs");
         {
             int same = 1;
             for (k = 0; k < sizeof(firstname) && (firstname[k] || one[0].name[k]); k++) {

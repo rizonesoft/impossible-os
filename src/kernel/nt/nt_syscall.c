@@ -936,6 +936,12 @@ static uint32_t dirq_min_record(uint32_t info_class, uint32_t chars)
 
 #ifdef KERNEL_TESTS
 static void (*volatile s_dir_query_test_pause)(void);
+static int s_dir_query_test_fail_put;
+
+void nt_dir_query_test_fail_delivery(void)
+{
+    __atomic_store_n(&s_dir_query_test_fail_put, 1, __ATOMIC_RELEASE);
+}
 
 void nt_dir_query_test_pause(void (*fn)(void))
 {
@@ -1251,6 +1257,7 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
     struct vfs_node *dir_node;
     FILE_OBJECT *fo;
     mutex_t *m = (mutex_t *)0;
+    uint32_t before = 0;
     NTSTATUS st;
     uint8_t *kb;
     uint32_t kn;
@@ -1331,7 +1338,8 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
      * its cursor are read and moved as one step, so two queries through one
      * handle (or two duplicates of it) never return the same entry. The
      * no-handle form has no cursor to share. The entries are packed in a
-     * kernel buffer and reach the caller after the lock is released. */
+     * kernel buffer and copied to the caller under the same lock: a copy that
+     * fails puts the cursor back, so a retry lists the entries it lost. */
     /* One record (the legacy class's NUL-terminated name, or a single entry)
      * needs no more than the largest record a 255-character name makes. */
     kb = nt_io_buf_get(buf_size < nt_dir_query_cap(info_class, return_single)
@@ -1343,19 +1351,28 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
     if (fo) {
         m = nt_dir_query_lock_for(fo);
         mutex_lock(m);
+        before = fo->dir_enum_index;
     }
     st = nt_query_directory_entries(fo, dir_node, kb, kn, &info, info_class,
                                     return_single, restart_scan, name);
-    if (m)
-        mutex_unlock(m);
     if (NT_SUCCESS(st)) {
         /* The legacy class 0 hands back a NUL-terminated name. */
-        NTSTATUS put = nt_put(buf, kb, info_class == 0 ? info + 1 : info);
+        NTSTATUS put;
+#ifdef KERNEL_TESTS
+        if (__atomic_exchange_n(&s_dir_query_test_fail_put, 0, __ATOMIC_ACQ_REL))
+            put = STATUS_ACCESS_VIOLATION;
+        else
+#endif
+            put = nt_put(buf, kb, info_class == 0 ? info + 1 : info);
         if (!NT_SUCCESS(put)) {
             st = put;
             info = 0;
+            if (fo)
+                fo->dir_enum_index = before;
         }
     }
+    if (m)
+        mutex_unlock(m);
     nt_io_buf_put(kb, kn);
     nt_iosb(iosb, st, NT_SUCCESS(st) ? info : 0);
     return st;

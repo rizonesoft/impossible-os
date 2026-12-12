@@ -105,7 +105,7 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  40   | Review follow-up: Costs of a registry query                                                        | §34                |  [ ]   |
 | 💎  |  41   | Review follow-up: Native signatures of thread and process creation                                 | §35                |  [ ]   |
 | 💎  |  42   | Review follow-up: Handle widths and the remaining native signatures                                | §41                |  [ ]   |
-| 💎  |  43   | Review follow-up 2: Native signatures of the file services -- 6 left when its review chain stopped | §35                |  [ ]   |
+| 💎  |  43   | Review follow-up 2: Native signatures of the file services -- 6 left when its review chain stopped | §35                |  [/]   |
 
 > 💎 = parity -- Windows NT and Linux both have equivalents for these categories.
 > ⭐ = exclusive -- the ZwXxx privilege layer, the audit hook, SSDT integrity protection, and the IOSB/LastError unified path go beyond what Linux offers.
@@ -317,8 +317,8 @@ The SSDT is a flat array of function pointers indexed by the 12-bit service numb
 ## 5. Nt/Zw Naming and Existing Syscall Migration
 Rename / wrap the existing 22 `SYS_*` implementations to their `NtXxx` equivalents, change return types to `NTSTATUS`, and register them in the SSDT at the indices defined in §4.
 
-- [x] Add `NtWriteFile(HANDLE, PIOSB, buf, len)` wrapping `SYS_WRITE` logic → SSDT 0x0013
-- [x] Add `NtReadFile(HANDLE, PIOSB, buf, len)` wrapping `SYS_READ` logic → SSDT 0x0012
+- [x] Add `NtWriteFile` wrapping `SYS_WRITE` logic → SSDT 0x0013 (its nine native arguments since section 35)
+- [x] Add `NtReadFile` wrapping `SYS_READ` logic → SSDT 0x0012 (its nine native arguments since section 35)
 - [x] Add `NtTerminateProcess(HANDLE, NTSTATUS)` replacing `SYS_EXIT` → SSDT 0x0033
 - [x] Add `NtYieldExecution()` replacing `SYS_YIELD` → SSDT 0x0044; returns `STATUS_SUCCESS`
 - [x] Add `NtCreateProcess`/`NtCreateThread` wrapping task/thread create paths → SSDT 0x0030/0x0036 (§7)
@@ -363,21 +363,24 @@ Core file I/O entry points routed through the Object Manager (→ XREF TODO-05).
   - Map `CreateDisposition` (`FILE_OPEN`, `FILE_CREATE`, `FILE_SUPERSEDE`, `FILE_OPEN_IF`, `FILE_OVERWRITE`, `FILE_OVERWRITE_IF`) to VFS flags via `disposition_to_vfs()`
   - Call `ob_create_file_handle()` → allocates FILE_OBJECT + HANDLE via ObpAllocateHandle
   - Populate `IoStatusBlock->Status` and `IoStatusBlock->Information` (`FILE_CREATED` / `FILE_OPENED` / `FILE_OVERWRITTEN` / `FILE_SUPERSEDED`)
-  - SSDT 0x0010: a1=HANDLE* out, a2=ACCESS_MASK, a3=OBJECT_ATTRIBUTES*, a4=IO_STATUS_BLOCK*, a5=CreateDisposition, a6=ShareAccess|(CreateOptions<<16)
+  - SSDT 0x0010: the eleven native arguments (FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock, AllocationSize, FileAttributes, ShareAccess, CreateDisposition, CreateOptions, EaBuffer, EaLength), section 35
 - [x] `NtOpenFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock, ShareAccess, OpenOptions)`:
   - Delegates to NtCreateFile_handler with `CreateDisposition = FILE_OPEN`
   - SSDT 0x0011: a1=HANDLE* out, a2=ACCESS_MASK, a3=OBJECT_ATTRIBUTES*, a4=IO_STATUS_BLOCK*, a5=ShareAccess, a6=OpenOptions
 - [x] `NtClose(Handle)`: already done in §5 -- calls `ObpFreeHandle` via `NtClose()` in ob.c
-- [x] `NtReadFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, Buffer, Length, ByteOffset, Key)`: upgraded from §5 -- now supports ByteOffset (a5), direct FILE_OBJECT lookup via ObpLookupHandle, STATUS_END_OF_FILE detection
-- [x] `NtWriteFile(...)`: upgraded from §5 -- now supports ByteOffset (a5), direct FILE_OBJECT lookup, advances file offset after write
+- [x] `NtReadFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, Buffer, Length, ByteOffset, Key)`: upgraded from §5 -- ByteOffset (eighth argument since section 35), FILE_OBJECT lookup, STATUS_END_OF_FILE
+- [x] `NtWriteFile(...)`: upgraded from §5 -- now supports ByteOffset (the eighth argument since section 35), direct FILE_OBJECT lookup, advances file offset after write
 - [x] `NtCreateNamedPipeFile(...)`: already done in §5
 - [x] `include/kernel/nt/nt_file.h` created: CreateDisposition (FILE_OPEN..FILE_OVERWRITE_IF), CreateOptions (FILE_DELETE_ON_CLOSE etc.), FileAttributes, IOSB Information values
 - [x] 4 unit tests: NtCreateFile/NtOpenFile SSDT registration (2 checks), file I/O constant values (16 checks)
 - [ ] `FileRenameInformation` with `ReplaceIfExists` replaces the file in the way, on FAT32 and IXFS, and the renamed handle still reads, writes and closes the right file
-- [ ] [Critical] Add `nt_write_iosb(iosb,status,info)` helper (ProbeForWriteIfUser+copy_to_user every write-back, STATUS_ACCESS_VIOLATION on fail); replace all raw `iosb->` stores in the file-I/O handlers. (§6 design)
-- [ ] [Critical] NtReadFile/NtQueryDirectoryFile output via a kmalloc'd kernel bounce buffer, then copy_to_user only the bytes produced -- ProbeForWriteIfUser alone is a range check, not a TOCTOU-safe guarded copy-out. (§6 design)
+- [x] [Critical] Add `nt_write_iosb(iosb,status,info)` helper (ProbeForWriteIfUser+copy_to_user every write-back, STATUS_ACCESS_VIOLATION on fail); replace all raw `iosb->` stores in the file-I/O handlers. (§6 design)
+  - Fixed: section 35's `nt_iosb` writes every status block by previous mode through `nt_put`, probed before any effect.
+- [x] [Critical] NtReadFile/NtQueryDirectoryFile output via a kmalloc'd kernel bounce buffer, then copy_to_user only the bytes produced -- ProbeForWriteIfUser alone is a range check, not a TOCTOU-safe guarded copy-out. (§6 design)
+  - Fixed: section 35, read, write and the directory query move caller bytes through `nt_io_buf_get` buffers of at most 64 KiB a chunk, by previous mode.
   - NtWriteFile needs the same capture inbound: today both pass the user pointer through vfs_read/vfs_write to the block driver, which checks it against the kernel root, not the process's, so a span over a process guard page passes and faults in kernel mode (found by `02-kernel-core/TODO-33` section 3 review, 2026-12-09). The block layer's refusal of user-range buffers lands after this: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md` section 20 (item: "The block layer refuses a buffer outside the kernel half").
-- [ ] [Critical] NtCreateFile: snapshot OBJECT_ATTRIBUTES + embedded UNICODE_STRING + bounded ObjectName->Buffer via copy_from_user into a kernel NUL-terminated path before `oa_extract_path`; write FileHandle/IOSB via copy_to_user. (§6 design)
+- [x] [Critical] NtCreateFile: snapshot OBJECT_ATTRIBUTES + embedded UNICODE_STRING + bounded ObjectName->Buffer via copy_from_user into a kernel NUL-terminated path before `oa_extract_path`; write FileHandle/IOSB via copy_to_user. (§6 design)
+  - Fixed: section 35, `oa_extract_path` copies the attributes, the name and its bytes once by previous mode; the handle and status block go out through `nt_put`.
 - [x] [H] NtReadFile/NtWriteFile ByteOffset (a5): ProbeForReadIfUser + copy_from_user into a local uint64_t and use the local -- never deref a5 directly. (§6 design)
 - [ ] Length failures on Nt*Information{Process,Thread,JobObject} should return `STATUS_INFO_LENGTH_MISMATCH`, not `STATUS_BUFFER_TOO_SMALL` (NT convention); repo-wide sweep. -> XREF: `TODO-25-kernel-resource-accounting-quotas.md §8`
 - [ ] [Critical] Probe + bounce the INFORMATION-class handlers too: `job_memcpy` is a ring-3-addressed kernel write (§34 did every ReturnLength). -> XREF: `TODO-25-kernel-resource-accounting-quotas.md §8`
@@ -678,7 +681,7 @@ Extended file operations: metadata queries, attribute modification, device I/O c
 - [x] `NtDeviceIoControlFile` (SSDT 0x0019): registered, returns STATUS_INVALID_DEVICE_REQUEST until IRP framework (driver model prerequisite). METHOD_* constants defined.
 - [x] `NtFsControlFile` (SSDT 0x001A): registered, returns STATUS_INVALID_DEVICE_REQUEST (requires FS-specific control codes).
 - [x] `NtFlushBuffersFile` (SSDT 0x0018): calls VFS flush op on the file's vfs_node.
-- [x] `NtLockFile` (SSDT 0x001D): calls vfs_lock_file() with exclusive lock.
+- [x] `NtLockFile` (SSDT 0x001D): calls vfs_lock_file(), shared or exclusive by its ExclusiveLock argument (section 35).
 - [x] `NtUnlockFile` (SSDT 0x001E): calls vfs_unlock_file().
 - [x] `NtNotifyChangeDirectoryFile` (SSDT 0x001F): registered, returns STATUS_INVALID_DEVICE_REQUEST (requires async I/O / IRP pending infrastructure).
 - [x] `NtQueryVolumeInformationFile` (SSDT 0x0020): FileFsSizeInformation, FileFsVolumeInformation ("Impossible", serial 0x494D5053), FileFsAttributeInformation ("IXFS", case-sensitive).
@@ -815,7 +818,7 @@ Namespace manipulation -- create, open, and query Ob directory objects and symbo
 
 - [x] `NtCreateDirectoryObject(DirectoryHandle, DesiredAccess, ObjectAttributes)` → SSDT 0x0120 (nt_namespace.c -- ob_ns_create_directory + ObInsertObject + ObpAllocateHandle; rejects duplicate via ObLookupObjectByName)
 - [x] `NtOpenDirectoryObject(DirectoryHandle, DesiredAccess, ObjectAttributes)` → SSDT 0x0121 (nt_namespace.c -- thin wrapper around library NtOpenDirectoryObject in ob.c)
-- [x] `NtQueryDirectoryObject(DirHandle, Buffer, Length, SingleEntry, Restart, Context, ReturnLength)` → SSDT 0x0122 (nt_namespace.c -- a4 packs Restart<<8|SingleEntry; a5=Context*, a6=ReturnLength*)
+- [x] `NtQueryDirectoryObject(DirHandle, Buffer, Length, SingleEntry, Restart, Context, ReturnLength)` → SSDT 0x0122 (nt_namespace.c -- its seven native arguments since section 35: a4=ReturnSingleEntry, a5=RestartScan, a6=Context*, a7=ReturnLength*)
 - [x] `NtCreateSymbolicLinkObject(LinkHandle, DesiredAccess, ObjectAttributes, LinkTarget)` → SSDT 0x0123 (nt_namespace.c -- ob_ns_create_symlink + ObInsertObject; bounded target length)
 - [x] `NtOpenSymbolicLinkObject(LinkHandle, DesiredAccess, ObjectAttributes)` → SSDT 0x0124 (nt_namespace.c -- ObLookupObjectByName with ObpSymlinkType to stop at the link itself)
 - [x] `NtQuerySymbolicLinkObject(LinkHandle, LinkTarget, ReturnedLength)` → SSDT 0x0125 (nt_namespace.c -- ObpLookupHandle + type-check against ObpSymlinkType + bounded copy of target string)
@@ -1554,7 +1557,7 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - Recommendation: Reject non-null SecurityQualityOfService before creation until the handler supports it. In the refusal test, snapshot the thread count before the call and verify that both the count and output handle retain their original values.
 
 - [x] NtQueryTimer overwrites the word after ReturnLength
-  - Fixed: it writes 32 bits. The other outputs past the fourth argument were checked against their Windows width; the one other that is wrong, the handle `NtOpenThreadTokenEx` returns, is section 35's.
+  - Fixed: it writes 32 bits. The other outputs past the fourth argument were checked against their Windows width; the one other that is wrong, the handle `NtOpenThreadTokenEx` returns, is section 42's.
   - P1, plan pass at `5d42a3c77`, `src/kernel/nt/nt_timer.c:501-504`
   - Recommendation: Use uint32_t for the destination and result, and probe four bytes with ULONG alignment. Add a ring-3 query with a nonzero sentinel immediately after ReturnLength and verify both fields.
 - [x] FileBasicInformation reports success for an ignored ChangeTime
@@ -1603,7 +1606,7 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - P2, plan pass at `27354be80`, `src/kernel/nt/nt_memory.c:342-353`
 
 - [x] [plan] NtOpenThreadTokenEx writes only four bytes of the returned handle
-  - Moved: section 35 gives every call that returns a handle its native width.
+  - Moved: section 42 gives every call that returns a handle its native width.
   - P2, plan pass at `35bf8552c`, `src/kernel/nt/nt_token.c:200-207`
   - Recommendation: Keep the internal handle allocation at its current width. At the native Ex boundary, probe a UHANDLE-sized destination and copy out the converted UHANDLE. Add a ring-3 regression that prefills all eight bytes and verifies the complete returned value.
 
@@ -1707,10 +1710,10 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
 
 **Test checkpoint:** each call is made from ring 3 with its native arguments; its result, its outputs and the words beside them are asserted.
 
-> **Test runner:** `bash scripts/test.sh SUITE=fs` runs the thirteen `NT file:` suites in `src/kernel/test/test_nt_file_native.c`; `test_fileio.exe` makes the ring-3 calls (Read with a Key, Write, Create, a file made, written, read and deleted, Open, the directory query, Lock, Unlock, the APC and bad-Key refusals, the directory-object query).
+> **Test runner:** `bash scripts/test.sh SUITE=fs` runs the seventeen `NT file:` suites in `src/kernel/test/test_nt_file_native.c`; `test_fileio.exe` makes the ring-3 calls (Read with a Key, Write, Create, a file made, written, read and deleted, Open, the directory query, Lock, Unlock, the APC and bad-Key refusals, the directory-object query).
 
 > **Notes:**
-> - The file services take Windows' native arguments; the kernel `Zw` wrappers and every kernel caller pass them through `ssdt_dispatch_words`.
+> - The file services take Windows' native arguments; the kernel `Zw` wrappers pass them through `zw_dispatch_words` (`zw_dispatch` for six or fewer), the kernel tests through `ssdt_dispatch_words` or `ssdt_dispatch`.
 > - `nt_io_completion_begin`/`_end` own the `Event` of a native I/O call; every call completes before it returns, so the event is set on return.
 > - The directory search expression lives on `FILE_OBJECT.search_expr`, set once by compare-and-swap and freed with the file object.
 > - Every write, append and truncate of a node holds its `write_lock` (`vfs_write_begin`/`_held`/`_end` for a multi-chunk write), so an append and an extending write never share an offset; a read that ends in `STATUS_END_OF_FILE` leaves the handle where it was.
@@ -1770,7 +1773,7 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
   - Fixed: the pool never reuses a held node, the searched directory or a held node's parent; storage TODO-02 section 7.
 - [x] Read and write completion can succeed without delivering the status block
   - P2, round pass at `ebf42ac5a`, `src/kernel/nt/nt_syscall.c:201-217`
-  - Fixed: `nt_io_prepare` checks the status block and buffer before the Event is taken.
+  - Fixed: `nt_io_prepare` checks the status block and buffer before the Event is taken. A block another thread unmaps during the transfer is not written and the call returns what it did, as NT's I/O completion does.
 - [x] A failed FAT32 write past EOF can still extend the file
   - P2, round pass at `ebf42ac5a`, `src/kernel/fs/fat32/fat32_ops.c:358-364`
   - Fixed: the size grows only by bytes stored; storage TODO-04 section 21.
@@ -1783,7 +1786,7 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
 - [x] Concurrent FILE_CREATE calls can both report creation
   - P2, plan pass at `7ca2a9a19`, `src/kernel/nt/nt_syscall.c:297-341`
   - Recommendation: Carry the exclusive-create disposition into the serialized filesystem operation and return its actual action. Race two FILE_CREATE calls and require exactly one creation and one STATUS_OBJECT_NAME_COLLISION.
-  - Moved: storage TODO-04 section 19 (item: "The filesystem create/open takes the disposition and reports what it did" at line 516); the VFS has no exclusive create to carry it yet.
+  - Moved: storage TODO-04 section 19 (item: "The filesystem create/open takes the disposition and reports what it did" at line 517); the VFS has no exclusive create to carry it yet.
 - [x] The Event regression never independently tests buffer refusal
   - P3, plan pass at `7ca2a9a19`, `src/kernel/test/test_nt_file_native.c:974-989`
   - Recommendation: Exercise read and write with a valid writable user-mode status block, an invalid non-null buffer and an initially clear Event. Assert refusal, unchanged Event state, unchanged position and unchanged file contents independently for each call.
@@ -1818,6 +1821,7 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
 - [x] Later FileName values can incorrectly reject an established directory search
   - P2, plan pass at `d3e27ea96`, `src/kernel/nt/nt_syscall.c:1299-1304`
   - Recommendation: Separate caller-memory validation from expression conversion. Apply conversion only when establishing the first search expression, coordinated with the directory query lock. Test a readable non-ASCII replacement on both continuation and restart, retaining the original filter.
+  - Fixed: a later FileName is captured as caller memory and converted only when it sets the first expression; the NT file tests pass a non-ASCII and an odd-length one and keep `*.txt`.
 
 - [x] Malformed FileName bypasses the pre-Event memory check
   - P2, plan pass at `d4e8f4d4f`, `src/kernel/nt/nt_file.c:259-268`
@@ -1855,6 +1859,31 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
   - P3, plan pass at `85d0ad2ae`, `user/test/test_fileio.c:412-418`
   - Recommendation: Immediately after NtOpenFile, assert the status block reports STATUS_SUCCESS and FILE_OPENED, verify both surrounding guard words, and guard the returned handle independently.
   - Fixed: test_fileio asserts NtOpenFile status block (SUCCESS, FILE_OPENED), its guard words and guard words around the handle.
+
+- [x] [plan-delivery] Successful transfers can still lose their status block
+  - P2, completion pass at `c4a6ee52a`, `src/kernel/nt/nt_syscall.c:199-218`
+  - Recommendation: Propagate final status-block copy failures through the completion helpers, preserve actual transfer progress, and add a regression covering a status block that becomes unavailable after preparation.
+  - Rejected: NT's I/O completion writes the status block under an exception handler and the call keeps its status when that write faults; a block unmapped mid-transfer changes nothing the call did. Recorded on the earlier finding and in `nt_iosb`.
+- [x] [plan-delivery] Directory enumeration consumes entries before delivering them
+  - P2, completion pass at `c4a6ee52a`, `src/kernel/nt/nt_syscall.c:1343-1361`
+  - Recommendation: Keep the proposed cursor separate from the committed cursor and publish it under the query lock only after successful output delivery. Test a failed delivery followed by a retry through the same file object.
+  - Fixed: the copy to the caller runs under the query lock and a failed copy puts the cursor back; red-first, a retry after a failed delivery returns the lost entry.
+- [x] [plan-delivery] Ring-3 assertions do not cover every promised output
+  - P3, completion pass at `c4a6ee52a`, `user/test/test_fileio.c:646-675`
+  - Recommendation: Guard each independent output, reset sentinels before each call, and assert both directory-object outputs on both calls, lock and unlock Information, and directory-file IOSB.Status.
+  - Fixed: `test_fileio` guards Context and ReturnLength of both directory-object queries, asserts lock and unlock Information and the directory query's Status.
+- [x] [record] Section 35 is marked complete without matching verification or review stamps
+  - P3, completion pass at `c4a6ee52a`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:100-108`
+  - Recommendation: Reconcile the section statuses with the actual completion evidence, update the suite count to sixteen, and record candidate-bound verification and review results when available.
+  - Fixed: the stamps come with this section's review commit, as for every section; the runner note counts seventeen suites; section 43's row is `[/]` until its review.
+- [x] [record] The master service registry still describes superseded argument layouts
+  - P3, completion pass at `c4a6ee52a`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:366-381`
+  - Recommendation: Synchronize the registry with the native argument positions and shared-lock support. Reconcile the earlier caller-memory items against the implemented helpers while retaining genuinely unresolved completion work.
+  - Fixed: sections 5, 6, 13 and 17 describe the native arguments and shared locks; the three caller-memory items of section 6 are done by section 35.
+- [x] [record] Follow-up ownership and dispatch references are stale
+  - P3, completion pass at `c4a6ee52a`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1713-1722`
+  - Recommendation: Describe the two dispatch paths accurately, correct the disposition and handle-width references, and record the implemented first-expression conversion fix alongside its finding.
+  - Fixed: the notes name both dispatch paths, the disposition item is at line 517, handle widths are section 42's, and the later-FileName finding records its fix.
 
 ---
 

@@ -753,6 +753,38 @@ static void s35_conc_worker(void *arg)
     }
 }
 
+/* A batch the caller never received is not consumed: the cursor moved before
+ * the copy to the caller, so a failed copy lost its entries for good. */
+#define S35_DELIVER_DIR "C:\\Impossible\\test_s35_deliver"
+static void test_nt_query_directory_failed_delivery(void)
+{
+    char n1[16], n2[16];
+    HANDLE dh;
+
+    if (vfs_create(S35_DELIVER_DIR, VFS_DIRECTORY) != 0 || vfs_create(S35_DELIVER_DIR "\\a.txt", VFS_FILE) != 0 ||
+        vfs_create(S35_DELIVER_DIR "\\b.txt", VFS_FILE) != 0) {
+        TEST_SKIP("could not build the directory fixture");
+        return;
+    }
+    dh = ob_create_file_handle(S35_DELIVER_DIR, VFS_O_READ);
+    if (dh == INVALID_HANDLE_VALUE) {
+        TEST_SKIP("could not open the directory");
+        goto out;
+    }
+    TEST_ASSERT_EQ((uint64_t)s35_query_one(dh, 0, 1, n1), (uint64_t)STATUS_SUCCESS, "the first entry is listed");
+    nt_dir_query_test_fail_delivery();
+    TEST_ASSERT_EQ((uint64_t)s35_query_one(dh, 0, 0, n2), (uint64_t)STATUS_ACCESS_VIOLATION,
+                   "a query whose copy to the caller fails reports it");
+    TEST_ASSERT_EQ((uint64_t)s35_query_one(dh, 0, 0, n2), (uint64_t)STATUS_SUCCESS, "the retry succeeds");
+    TEST_ASSERT(!s35_is(n1, n2) && (s35_is(n2, "a.txt") || s35_is(n2, "b.txt")),
+                "with the entry the failed copy did not deliver");
+    NtClose(&task_current()->handle_table, dh);
+out:
+    vfs_unlink(S35_DELIVER_DIR "\\a.txt");
+    vfs_unlink(S35_DELIVER_DIR "\\b.txt");
+    vfs_unlink(S35_DELIVER_DIR);
+}
+
 static void test_nt_query_directory_concurrent(void)
 {
     HANDLE_TABLE *ht = &task_current()->handle_table;
@@ -1393,6 +1425,8 @@ void test_register_nt_file_native(void)
     test_suite_register_cat("NT file: the FileName expression", test_nt_name_in_expression, TEST_CAT_FS);
     test_suite_register_cat("NT file: the FileName of a caller", test_nt_dir_expr_from_user, TEST_CAT_FS);
     test_suite_register_cat("NT file: the Event of a native call", test_nt_io_completion, TEST_CAT_FS);
+    test_suite_register_cat("NT file: a listing the caller never received is not consumed",
+                            test_nt_query_directory_failed_delivery, TEST_CAT_FS);
     test_suite_register_cat("NT file: a full directory batch stops", test_nt_dir_full_batch_stops, TEST_CAT_FS);
     test_suite_register_cat("NT file: directory queries on different objects are independent",
                             test_nt_dir_queries_independent, TEST_CAT_FS);
