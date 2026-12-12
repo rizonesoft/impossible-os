@@ -101,7 +101,7 @@ Static global `theme_t g_theme` in `theme.c`. `theme_get()` returns `const theme
 
 **Implementation notes**
 
-> The inline accessor loads a constant pointer to the file-private object. The desktop initializes it once. The host test links a separate translation unit and repeats initialization with in-memory HKCU fixtures to check fallback, precedence, channel order, Q146 and handle cleanup. Boot currently populates factory defaults. Persisted-profile boot verification depends on [D02 T35 §1](../02-kernel-core/TODO-35-unblocked-deferral-backfill.md#1-registry-tree-smp-synchronization-and-hive-durability).
+> The inline accessor loads a constant pointer to the file-private object. The desktop initializes it once. The host test links a separate translation unit and repeats initialization with in-memory HKCU fixtures to check fallback, precedence, channel order, Q146 and handle cleanup. Boot currently populates factory defaults. The saved-profile reboot item in [§4](#4-registry-load) depends on [D02 T35 §1](../02-kernel-core/TODO-35-unblocked-deferral-backfill.md#1-registry-tree-smp-synchronization-and-hive-durability).
 >
 > §2 ships the preset and preference code it needs from §3 through §5. Those sections retain their own verification and review. Microsoft personalization and DWM values take priority per field, with legacy Mode and AccentColor used only for missing or invalid preferences until §9 retires the old keys.
 
@@ -138,9 +138,10 @@ Two `const theme_t` constants: `THEME_DARK` and `THEME_LIGHT`, built entirely fr
   - [ ] Open `HKCU\Software\Impossible\Theme` with `RegOpenKeyEx()`
   - [ ] Read `Mode` DWORD → select `THEME_DARK` or `THEME_LIGHT` as base; `g_theme = base_preset`
   - [ ] Read `AccentColor` DWORD → if present: `g_theme.colors.accent = value` and recompute hover/pressed (§5)
-  - [ ] On any `RegOpenKeyEx` failure: `g_theme = THEME_DARK`; log and return
+  - [ ] Treat missing keys as absent preferences. On any operational open error, discard the entire snapshot, log the error and restore the dark preset.
   - [ ] `RegCloseKey()` after all reads
 - [ ] Registry paths above are superseded by the Win11 personalization contract in §9: read the Microsoft keys first, `HKCU\Software\Impossible\Theme\*` only for Impossible-specific overrides
+- [ ] Saved-profile reboot after D02 T35 §1. Save light mode and a custom DWM accent. Reboot with that hive and record the commit and serial mode and RGB before wallpaper and first frame. Recheck factory dark on a clean boot.
 - [ ] Log: `[theme] loaded mode=%s accent=#%06X`
 - [ ] Commit: `"desktop/theme: theme_load() -- Registry HKCU read, preset selection, field overrides"`
 
