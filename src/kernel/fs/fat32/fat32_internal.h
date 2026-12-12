@@ -110,6 +110,8 @@ struct fat32_file {
                                     * tail cannot be derived from the
                                     * name: lowercase "postcode.log" is
                                     * POSTCO~1LOG on disk, or ~2 if taken. */
+    uint32_t dirent_cluster;       /* where its entry was last seen (0: unknown); a hint, */
+    uint32_t dirent_offset;        /* checked against sfn and first_cluster before use */
     uint8_t  in_use;               /* open-node slot holds a file (open_files[] only) */
     struct fat32_volume *volume;   /* back-pointer to owning volume */
     uint64_t last_use;             /* open-node slot's last lookup (open_files[] only) */
@@ -319,8 +321,10 @@ int      fat32_write_dir_entry(struct fat32_volume *vol, uint32_t sector,
                                 uint32_t offset,
                                 const struct fat32_dir_entry *entry);
 int      fat32_read_dir(struct fat32_volume *vol, uint32_t cluster);
-int      fat32_update_dir_size(struct fat32_volume *vol, uint32_t search_dir,
-                                uint32_t target_fc, uint32_t new_size);
+/* Set the size of the file whose entry starts at `f->first_cluster`: at the
+ * entry's recorded place when it still holds that file, else by a walk of its
+ * directory, which records the place for the next update. */
+int      fat32_update_dir_size(struct fat32_volume *vol, struct fat32_file *f, uint32_t new_size);
 void     fat32_stamp_create(struct fat32_dir_entry *de);
 void     fat32_stamp_modify(struct fat32_dir_entry *de);
 

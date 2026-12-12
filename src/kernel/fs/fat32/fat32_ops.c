@@ -413,8 +413,7 @@ fc_done:
          * stored nothing leaves the size as it was. */
         if (bytes_written != 0 && end_pos > f->file_size) {
             entry_touched = 1;
-            if (fat32_update_dir_size(vol, f->dir_cluster, f->first_cluster,
-                                      end_pos) == 0) {
+            if (fat32_update_dir_size(vol, f, end_pos) == 0) {
                 f->file_size = end_pos;
                 node->size = end_pos;
             } else {
@@ -558,6 +557,8 @@ static struct vfs_node *fat32_open_node(struct fat32_volume *vol, uint32_t dir_c
         slot->node.size = src->node.size;
         slot->first_cluster = src->first_cluster;
         slot->file_size = src->file_size;
+        slot->dirent_cluster = src->dirent_cluster;
+        slot->dirent_offset = src->dirent_offset;
         /* The directory it was found in, for delete-on-close; a held node
          * keeps that directory's slot (fat32_is_held_parent). */
         slot->node.parent = (struct vfs_node *)dir;

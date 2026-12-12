@@ -505,6 +505,7 @@ static void fx_dir_walk_cycle_case(uint32_t second)
     struct fx_volume fx;
     struct fat32_dir_entry *root;
     struct fat32_stat_info info;
+    struct fat32_file missing;
     uint32_t *fat;
     uint32_t i;
 
@@ -532,7 +533,10 @@ static void fx_dir_walk_cycle_case(uint32_t second)
     TEST_ASSERT(fx.reads <= 16u, "after a few reads");
     TEST_ASSERT_EQ(fx.vol->dir_cached_cluster, (uint32_t)FAT32_DIR_CACHE_NONE, "and caches nothing");
     fx.reads = 0;
-    TEST_ASSERT(fat32_update_dir_size(fx.vol, FX_ROOT_CLUSTER, 99u, 1u) != 0, "a size update in it fails");
+    memset(&missing, 0, sizeof(missing));
+    missing.dir_cluster = FX_ROOT_CLUSTER;
+    missing.first_cluster = 99u;
+    TEST_ASSERT(fat32_update_dir_size(fx.vol, &missing, 1u) != 0, "a size update in it fails");
     TEST_ASSERT(fx.reads <= 16u, "after a few reads");
     fx.reads = 0;
     TEST_ASSERT(fat32_stat(fx.vol, "MISSING.TXT", &info) != 0, "a lookup in it fails");
@@ -611,6 +615,47 @@ static void test_fat32_empty_listing_is_cached(void)
     fx.data_reads = 0;
     TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "MISSING.TXT") == NULL, "nor the second time");
     TEST_ASSERT_EQ(fx.data_reads, 0u, "which reads no directory cluster");
+    fx_close(&fx);
+}
+
+/* An append updates the size at the entry's recorded place, not by a walk of
+ * its directory from the first cluster on every write. */
+static void test_fat32_append_updates_size_in_place(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct fat32_dir_entry *de;
+    struct vfs_node *log;
+    uint32_t *fat;
+    uint32_t c, e, k;
+    const uint32_t deleted = 16u;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+
+    fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    for (c = 0; c <= deleted; c++) {
+        uint32_t cl = FX_ROOT_CLUSTER + c;
+
+        de = (struct fat32_dir_entry *)(fx.disk + (uint64_t)cluster_to_sector(fx.vol, cl) * 512u);
+        for (e = 0; c < deleted && e < 512u / sizeof(*de); e++)
+            de[e].name[0] = 0xE5;
+        fat[cl] = (c < deleted) ? cl + 1u : 0x0FFFFFFFu;
+    }
+    memcpy(de[0].name, "LOG     TXT", 11);           /* the last cluster: the file, then the end */
+    de[0].attr = FAT32_ATTR_ARCHIVE;
+    de[0].first_cluster_lo = (uint16_t)FX_FAR_CLUSTER;
+    fat[FX_FAR_CLUSTER] = 0x0FFFFFFFu;
+    fx_root_dir(&fx, &root);
+
+    log = fat32_dir_ops.finddir(&root.node, "LOG.TXT");
+    TEST_ASSERT(log != NULL, "the log is found");
+    if (!log) { fx_close(&fx); return; }
+    fx.data_reads = 0;
+    for (k = 0; k < 3u; k++)
+        TEST_ASSERT_EQ(fat32_file_ops.write(log, k * 4u, 4, (const uint8_t *)"line"), 4, "an append lands");
+    TEST_ASSERT(fx.data_reads <= 9u, "each append reads its entry's cluster, not the directory");
+    TEST_ASSERT_EQ(de[0].file_size, 12u, "and the entry holds the final size");
     fx_close(&fx);
 }
 
@@ -2845,6 +2890,8 @@ void test_register_fat32(void)
                             test_fat32_empty_listing_is_cached, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an overwrite inside a file keeps the listing",
                             test_fat32_overwrite_keeps_listing, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an append updates the size where the entry is",
+                            test_fat32_append_updates_size_in_place, TEST_CAT_FS);
     test_suite_register_cat("FAT32: alias tails come from one walk of the directory",
                             test_fat32_alias_tails_from_one_walk, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a base with its own tilde still sees its taken aliases",

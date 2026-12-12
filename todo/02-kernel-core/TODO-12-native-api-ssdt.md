@@ -2294,6 +2294,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: a write drops the listing only when it touches the entry; `sfn_scan_tails` finds every taken tail in one walk
 - [x] The one-walk alias scan missed a taken tail behind a literal tilde, and growth dropped another directory's listing (performance pass at `f358ff39d`, P1 + P2)
   - Fixed: the tail is read from the right; growth drops only its own directory's listing. Per-directory listings filed in 05-storage-filesystems/TODO-04 section 22
+- [x] Every FAT32 append walked the parent directory to update the size (performance pass at `6d39d5026`, P2)
+  - Fixed: the node records where its entry is (`dirent_cluster`, `dirent_offset`), checked by short name and first cluster before use; a stale place falls back to the walk
 
 
 
