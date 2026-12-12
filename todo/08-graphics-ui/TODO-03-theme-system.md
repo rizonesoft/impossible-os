@@ -70,10 +70,10 @@ Define `theme_t` so it carries every theme-dependent token of the design (`docs/
 
 **Test checkpoint:** `python3 scripts/site/tests/test_build.py Pure` must reject a missing palette or renamed key and compile every colour and material member against its declared type with no system headers.
 
-> **Test runner:** Host C11 compile check and generator tests in `scripts/site/tests/test_build.py` (25 Pure tests passed).
+> **Test runner:** Host C11 compile check and generator tests in `scripts/site/tests/test_build.py` (26 Pure tests passed).
 > **Notes:**
 > - `include/desktop/theme.h` defines the ARGB palette, five glass materials, mode and transparency.
-> - `scripts/site/gen_theme_header.py` emits `THEME_COLOR_TOKEN_COUNT` from `docs/design/tokens.json`. The generator checks all five surfaces, tint and byte ranges. The size assertion catches count drift and the host compile test checks names and types.
+> - `scripts/site/gen_theme_header.py` emits `THEME_COLOR_TOKEN_COUNT` from `docs/design/tokens.json`. The generator checks all five surfaces, RGB tints, percentage opacities and byte ranges. The size assertion catches count drift and the host compile test checks names and types.
 > - The accessor belongs to §2 and the preset values to §3. This header allocates no state and changes no rendering.
 
 ## 2. `theme_get()` Singleton

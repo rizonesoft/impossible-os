@@ -268,6 +268,21 @@ class Pure(unittest.TestCase):
                 tokens["material"]["light"]["menu"][field] = value
                 self.assert_invalid_theme(tokens, field)
 
+    def test_theme_material_opacity_percentages(self):
+        for field in ("edge", "noise"):
+            with self.subTest(field=field):
+                tokens = json.loads(G.TOKENS.read_text(encoding="utf-8"))
+                menu = tokens["material"]["dark"]["menu"]
+                menu[field] = 100
+                menu["saturate"] = 125
+                with patch.object(G, "TOKENS") as path:
+                    path.read_text.return_value = json.dumps(tokens)
+                    header = G.generate()
+                    self.assertRegex(header, rf"THEME_MAT_DARK_MENU_{field.upper()} +100\n")
+                    self.assertRegex(header, r"THEME_MAT_DARK_MENU_SATURATE +125\n")
+                menu[field] = 101
+                self.assert_invalid_theme(tokens, field)
+
     def test_theme_runtime_fields(self):
         tokens = json.loads(G.TOKENS.read_text(encoding="utf-8"))
         colours = tokens["color"]["themes"]["dark"]

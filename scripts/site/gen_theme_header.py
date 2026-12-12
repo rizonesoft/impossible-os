@@ -85,10 +85,11 @@ def generate() -> str:
                     if not isinstance(val, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", val):
                         raise ValueError(f"{theme}.{surface}.tint must be #RRGGBB, got {val!r}")
                     v = argb(val)
-                elif type(val) is int and 0 <= val <= 255:
-                    v = str(val)
                 else:
-                    raise ValueError(f"{theme}.{surface}.{field} must be a byte, got {val!r}")
+                    maximum = 100 if field in ("edge", "noise") else 255
+                    if type(val) is not int or not 0 <= val <= maximum:
+                        raise ValueError(f"{theme}.{surface}.{field} must be an integer in 0..{maximum}, got {val!r}")
+                    v = str(val)
                 out.append(f"#define {ident('THEME_MAT', theme, surface, field):<44} {v}")
         out.append("")
     out.append("/* ---- glass strength: adjustments to the balanced materials above ---- */")
