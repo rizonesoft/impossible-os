@@ -85,6 +85,17 @@ static void test_shared_mapping(void)
             assert(!memcmp(expected, dst.pixels, sizeof expected));
         }
     }
+    /* The later virtual destination folds back over unread low source
+     * pixels. Cover every split from just touching to a full-page wrap. */
+    uint32_t preserved[600];
+    gfx_surface_init(&src, base + 1024, 600, 1, 600);
+    for (unsigned shift = 424; shift <= 1024; ++shift) {
+        gfx_surface_init(&dst, base + 1024 + shift, 600, 1, 600);
+        for (unsigned i = 0; i < 600; ++i)
+            preserved[i] = src.pixels[i] = 0xff000000 + i;
+        gfx_blit_alpha(&dst, 0, 0, &src, 255);
+        assert(!memcmp(preserved, dst.pixels, sizeof preserved));
+    }
     munmap(base, 12288);
     munmap(a, 4096);
     munmap(b, 4096);
@@ -148,6 +159,13 @@ static void test_shared_views(void)
     for (unsigned i = 0; i < 256; ++i)
         assert(view.pixels[i] == 0xff000000 + i);
 
+    gfx_dirty_tracker_t dirty = {0};
+    assert(!gfx_state_init(&dc, &s, &dirty));
+    gfx_draw_line(&dc.target, -8388608, 8388608, -8388608, 8388608, rows, 1);
+    assert(dirty.count == 1 && dirty.rects[0].h == 1 && p[8388608] == 1);
+    gfx_draw_line(&dc.target, -8388608, 8388608, -8388608, 8388609, rows, 2);
+    assert(dirty.count == 2 && dirty.rects[1].h == 2 && p[8388609] == 2);
+
     gfx_surface_init(&s, p, 4, 1024, 6);
     for (unsigned i = 0; i < 6144; ++i) p[i] = 0xff000000 + i;
     assert(!gfx_surface_view(&view, &s, 0, 1, 4, 1023));
@@ -167,6 +185,35 @@ static void test_shared_views(void)
     assert(!memcmp(p, p + 256, 256 * 4));
     fail = 0;
     munmap(p, rows * 4);
+}
+
+/* Independent pixel oracle for both span orientations, both directions,
+ * clipped caps, coincident endpoints and empty intervals. */
+static void test_strokes(void)
+{
+    uint32_t pixels[35];
+    gfx_surface_t s;
+    gfx_surface_init(&s, pixels, 7, 5, 7);
+    for (int x = -2; x <= 8; ++x)
+    for (int y = -2; y <= 6; ++y)
+    for (int end_x = -2; end_x <= 8; ++end_x)
+    for (int end_y = -2; end_y <= 6; ++end_y)
+    for (int r = 1; r <= 3; ++r) {
+        memset(pixels, 0, sizeof pixels);
+        gfx_draw_line(&s, x, y, end_x, end_y, r * 2, 1);
+        int dx = end_x - x, dy = end_y - y;
+        int length = dx * dx + dy * dy;
+        for (int i = 0; i < 35; ++i) {
+            int a = i % 7 - x, b = i / 7 - y;
+            int along = a * dx + b * dy;
+            int inside;
+            if (along <= 0) inside = a * a + b * b <= r * r;
+            else if (along >= length)
+                inside = (a-dx)*(a-dx) + (b-dy)*(b-dy) <= r * r;
+            else inside = (a*a + b*b - r*r) * length <= along * along;
+            assert(pixels[i] == (uint32_t)inside);
+        }
+    }
 }
 
 int main(void)
@@ -220,9 +267,24 @@ int main(void)
     gfx_dirty_reset(&dirty);
     assert(!gfx_state_init(&dc, &s, &dirty));
     gfx_draw_line(&dc.target, -6000, -6000, -6000, -6000, 16384, 0);
+    gfx_draw_line(&dc.target, -6000, -6000, -5999, -6000, 16384, 0);
     assert(!dirty.count);
     gfx_draw_line(&dc.target, -3, -4, -3, -4, 10, 0);
     assert(dirty.count == 1 && !column[0] && column[1] && column[16]);
+    gfx_surface_init(&s, column, 1, 64, 1);
+    assert(!gfx_state_init(&dc, &s, &dirty));
+    assert(!gfx_scale_q16(&dc, 64 * GFX_ONE, 64 * GFX_ONE));
+    for (int rev = 0; rev < 2; ++rev) {
+        int a = rev ? 2147483647 : -2147483647 - 1;
+        int b = rev ? -2147483647 - 1 : 2147483647;
+        gfx_dirty_reset(&dirty);
+        memset(column, 0, sizeof column);
+        gfx_draw_line(&dc.target, a, a, b, b, 1, 1);
+        for (unsigned i = 0; i < 64; ++i) assert(column[i] == (i * i <= 2 * 32 * 32));
+        assert(dirty.count == 1 && !dirty.rects[0].x && !dirty.rects[0].y &&
+               dirty.rects[0].w == 1 && dirty.rects[0].h == 46);
+    }
+    test_strokes();
     test_shared_mapping();
     test_shared_views();
     test_coverage();

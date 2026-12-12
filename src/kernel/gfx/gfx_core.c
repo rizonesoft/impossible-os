@@ -425,37 +425,83 @@ static uint64_t line_start(uint64_t step, uint64_t minor, uint64_t major, uint64
     return q;
 }
 
-static int in_stroke(int64_t u, int64_t v, int64_t major, int64_t minor,
-                     wide_t length_sq, uint64_t reach, uint64_t radius_sq)
+/* A round stroke is convex. At fixed v the distance to its center
+ * segment decreases, then increases. Return -1 before the covered
+ * interval, 0 inside, +1 after. For an empty interval the signs
+ * still split at the minimum. No division or endpoint rounding. */
+typedef struct {
+    int64_t u, v, du, dv, radius_sq;
+    wide_t length_sq;
+    uint64_t reach;
+} stroke_t;
+
+static int stroke_side(const stroke_t *line, int64_t u, int64_t v)
 {
-    __int128 dot = (__int128)u * major + (__int128)v * minor;
-    if (dot > 0 && (wide_t)dot < length_sq) {
-        __int128 cross = (__int128)u * minor - (__int128)v * major;
-        return cross >= -(__int128)reach && cross <= reach;
+    u -= line->u;
+    v -= line->v;
+    __int128 dot = (__int128)u * line->du + (__int128)v * line->dv;
+    if (dot > 0 && (wide_t)dot < line->length_sq) {
+        __int128 cross = (__int128)u * line->dv - (__int128)v * line->du;
+        if (line->dv < 0) cross = -cross;
+        if (cross < -(__int128)line->reach) return -1;
+        if (cross > line->reach) return 1;
+        return 0;
     }
     if (dot > 0) {
-        u -= major;
-        v -= minor;
+        u -= line->du;
+        v -= line->dv;
     }
-    return (__int128)u * u + (__int128)v * v <= radius_sq;
+    if ((__int128)u * u + (__int128)v * v <= line->radius_sq) return 0;
+    return u < 0 ? -1 : 1;
 }
 
-/* A collapsed segment is a disk. Reject by distance to the nearest
- * clipped pixel, then solve each visible span once. */
-static void draw_disk(gfx_surface_t *s, gfx_box_t clip, int64_t x, int64_t y,
-                      int64_t r, gfx_color_t color)
+static int64_t stroke_bound(const stroke_t *line, int64_t v, int64_t lo, int64_t hi, int side)
 {
-    int64_t dx = x - gfx_max(clip.x0, gfx_min(x, clip.x1 - 1));
-    int64_t dy = y - gfx_max(clip.y0, gfx_min(y, clip.y1 - 1));
-    if ((__int128)dx * dx + (__int128)dy * dy > r * r) return;
-    gfx_box_t damage = {clip.x1, clip.y1, 0, 0};
-    int64_t end = gfx_min(clip.y1, y + r + 1);
-    for (int64_t py = gfx_max(clip.y0, y - r); py < end; ++py) {
-        int64_t half = wide_root(r * r - (py - y) * (py - y));
-        int64_t left = gfx_max(clip.x0, x - half), right = gfx_min(clip.x1, x + half + 1);
-        if (left >= right) continue;
-        mem_set32(s->pixels + py * s->stride + left, color, right - left);
-        gfx_extend(&damage, left, right, py);
+    while (lo < hi) {
+        int64_t mid = lo + (hi - lo) / 2;
+        if (stroke_side(line, mid, v) < side) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+static void draw_stroke(gfx_surface_t *s, gfx_box_t clip, int64_t x, int64_t y,
+                        int64_t dx, int64_t dy, int64_t r, gfx_color_t color)
+{
+    int64_t left = gfx_min(x, x + dx), right = gfx_max(x, x + dx);
+    int64_t top = gfx_min(y, y + dy), bottom = gfx_max(y, y + dy);
+    int64_t gap_x = gfx_max(0, gfx_max(clip.x0 - right, left - (clip.x1 - 1)));
+    int64_t gap_y = gfx_max(0, gfx_max(clip.y0 - bottom, top - (clip.y1 - 1)));
+    if ((__int128)gap_x * gap_x + (__int128)gap_y * gap_y > r * r) return;
+
+    /* Account for the distance to the opposite axis before scanning.
+     * In particular a disk tangent to a long thin view visits one pixel. */
+    int64_t rx = gap_y ? wide_root(r * r - gap_y * gap_y) : r;
+    int64_t ry = gap_x ? wide_root(r * r - gap_x * gap_x) : r;
+    gfx_box_t b = gfx_intersection(clip, (gfx_box_t){left - rx, top - ry,
+                                                    right + rx + 1, bottom + ry + 1});
+    if (gfx_empty(b)) return;
+    /* Search along the longer axis, iterating only the shorter side
+     * of the clipped box. Misses never walk the area of the box. */
+    int vertical = b.y1 - b.y0 > b.x1 - b.x0;
+    int64_t lo = vertical ? b.y0 : b.x0, hi = vertical ? b.y1 : b.x1;
+    int64_t first = vertical ? b.x0 : b.y0, end = vertical ? b.x1 : b.y1;
+    stroke_t line = {vertical ? y : x, vertical ? x : y, vertical ? dy : dx,
+                     vertical ? dx : dy, r * r, (__int128)dx * dx + (__int128)dy * dy, 0};
+    line.reach = wide_root(line.length_sq * line.radius_sq);
+    gfx_box_t damage = {b.x1, b.y1, 0, 0};
+    for (int64_t v = first; v < end; ++v) {
+        int64_t begin = stroke_bound(&line, v, lo, hi, 0);
+        if (begin == hi || stroke_side(&line, begin, v)) continue;
+        int64_t stop = stroke_bound(&line, v, begin + 1, hi, 1);
+        if (vertical) {
+            for (int64_t u = begin; u < stop; ++u) s->pixels[u * s->stride + v] = color;
+            gfx_extend(&damage, v, v + 1, begin);
+            gfx_extend(&damage, v, v + 1, stop - 1);
+        } else {
+            mem_set32(s->pixels + v * s->stride + begin, color, stop - begin);
+            gfx_extend(&damage, begin, stop, v);
+        }
     }
     gfx_damage(s, damage);
 }
@@ -473,12 +519,11 @@ void gfx_draw_line(gfx_surface_t *s, int32_t x0, int32_t y0,
         klog(LOG_ERROR, "GFX", "line radius exceeds device limit");
         return;
     }
-    if (!ax && !ay) {
-        draw_disk(s, m.clip, x, y, r, color);
+    if (r || (!ax && !ay)) {
+        draw_stroke(s, m.clip, x, y, dx, dy, r, color);
         return;
     }
-    /* Normalize to a positive major axis. Visit only clipped columns
-     * and their pen neighborhoods, never the offscreen prefix. */
+    /* Thin Bresenham path. Skip the offscreen prefix without losing phase. */
     int steep = ay > ax;
     int64_t major = steep ? ay : ax, minor = steep ? ax : ay;
     int64_t u0 = steep ? y : x, v0 = steep ? x : y;
@@ -486,25 +531,17 @@ void gfx_draw_line(gfx_surface_t *s, int32_t x0, int32_t y0,
     int64_t dv = (steep ? dx : dy) < 0 ? -1 : 1;
     int64_t lo = steep ? m.clip.y0 : m.clip.x0, hi = steep ? m.clip.y1 : m.clip.x1;
     int64_t bottom = steep ? m.clip.x0 : m.clip.y0, top = steep ? m.clip.x1 : m.clip.y1;
-    int64_t start = gfx_max(-r, du > 0 ? lo - u0 : u0 - hi + 1);
-    int64_t end = gfx_min(major + r, du > 0 ? hi - u0 - 1 : u0 - lo);
-    if (start > end || gfx_max(v0, v0 + dv * minor) + r < bottom ||
-        gfx_min(v0, v0 + dv * minor) - r >= top) return;
+    int64_t start = gfx_max(0, du > 0 ? lo - u0 : u0 - hi + 1);
+    int64_t end = gfx_min(major, du > 0 ? hi - u0 - 1 : u0 - lo);
+    if (start > end || gfx_max(v0, v0 + dv * minor) < bottom ||
+        gfx_min(v0, v0 + dv * minor) >= top) return;
 
     uint64_t phase;
-    int64_t offset = line_start(gfx_min(major, gfx_max(0, start)), minor, major, &phase);
-    wide_t length_sq = (wide_t)major * major + (wide_t)minor * minor;
-    uint64_t reach = r ? wide_root(length_sq * r * r) : 0;
+    int64_t offset = line_start(start, minor, major, &phase);
     gfx_box_t damage = {s->width, s->height, 0, 0};
     for (int64_t step = start; step <= end; ++step) {
-        int64_t u = u0 + du * step, center = v0 + dv * offset;
-        /* Slope <= 1, so every covered sample lies within 2r of
-         * the rounded center on this column, including the caps. */
-        int64_t first = gfx_max(bottom, center - 2 * r);
-        int64_t last = gfx_min(top - 1, center + 2 * r);
-        for (int64_t v = first; v <= last; ++v) {
-            if (r && !in_stroke(step, (v - v0) * dv, major, minor, length_sq, reach, r * r))
-                continue;
+        int64_t u = u0 + du * step, v = v0 + dv * offset;
+        if (v >= bottom && v < top) {
             int64_t px = steep ? v : u, py = steep ? u : v;
             s->pixels[py * s->stride + px] = color;
             gfx_extend(&damage, px, px + 1, py);
