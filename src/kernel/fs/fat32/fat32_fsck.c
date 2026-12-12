@@ -196,20 +196,26 @@ static int dirq_push(struct fsck_dirq *q, uint32_t cluster)
  * keeps a cyclic tree from walking forever; repair drops the entry, since the
  * directory and everything under it stay reachable through the first path. */
 static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
-                               uint32_t dir_cluster, uint32_t max_cluster,
-                               int fix, int *traversal_failed,
+                               uint8_t *dir_seen, uint32_t dir_cluster,
+                               uint32_t max_cluster, int fix, int *traversal_failed,
                                int *repair_failed, struct fsck_dirq *q,
                                uint8_t *cluster_buf)
 {
     uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
     uint32_t cur_cluster = dir_cluster;
     uint32_t cross_links = 0;
-    uint32_t steps = 0;
+    struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
     struct fsck_run run = { 0, 0, 0, 0, -1 };
 
-    while (cur_cluster >= 2 && cur_cluster < max_cluster && steps++ < max_cluster) {
+    while (cur_cluster >= 2 && cur_cluster < max_cluster) {
         uint32_t sector = cluster_to_sector(vol, cur_cluster);
         uint32_t i;
+
+        /* A directory chain that comes back round (walk_chain reported it,
+         * and a repair that could not cut it left it) is scanned once, not
+         * once per cluster of the volume. */
+        if (fat32_chain_visit(vol, cur_cluster, &walk) != 0)
+            break;
 
         if (fat32_read_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster,
                                      cluster_buf) != 0) {
@@ -272,6 +278,16 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
              * reached again must not count as its children's second owner. */
             owner = 0;
             again = bitset_test(visited, fc);
+            if (again && !(de->attr & FAT32_ATTR_DIRECTORY) && bitset_test(dir_seen, fc)) {
+                /* A file claims a walked directory's first cluster: which of
+                 * the two owns it cannot be told, and dropping either could
+                 * orphan live data. Nothing is freed on such a walk. */
+                klog(LOG_WARN, "fsck", "a file and a directory claim cluster %u", (uint64_t)fc);
+                cross_links++;
+                *traversal_failed = 1;
+                run.next_seq = -1;
+                continue;
+            }
             if (again) {
                 owner = fat32_fsck_earlier_owner(vol, dir_cluster,
                                                  cur_cluster, i, fc,
@@ -279,6 +295,19 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
             }
             if (owner < 0)
                 *traversal_failed = 1;
+            if (owner == 0 && again && (de->attr & FAT32_ATTR_DIRECTORY) &&
+                !bitset_test(dir_seen, fc)) {
+                /* A directory whose first cluster another chain (a file, or
+                 * a directory's later cluster) already holds: no other path
+                 * is known to keep its subtree, so it is neither dropped nor
+                 * walked, and nothing is freed on such a walk. */
+                klog(LOG_WARN, "fsck", "directory at cluster %u collides with another chain",
+                     (uint64_t)fc);
+                cross_links++;
+                *traversal_failed = 1;
+                run.next_seq = -1;
+                continue;
+            }
             if (owner > 0 || (owner == 0 && again && (de->attr & FAT32_ATTR_DIRECTORY))) {
                 cross_links++;
                 if (owner > 0)
@@ -312,9 +341,15 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
              * are scanned when it comes off the stack. */
             cross_links += walk_chain(vol, visited, fc, max_cluster, fix,
                                       traversal_failed, repair_failed);
-            if ((de->attr & FAT32_ATTR_DIRECTORY) && !again && dirq_push(q, fc) != 0) {
-                klog(LOG_ERROR, "fsck", "cannot grow the directory stack");
-                *traversal_failed = 1;
+            /* Only a directory whose first cluster the chain walk marked is
+             * scanned: one it could not read is unseen, and queueing it again
+             * on every pass would never end. */
+            if ((de->attr & FAT32_ATTR_DIRECTORY) && !again && bitset_test(visited, fc)) {
+                bitset_set(dir_seen, fc);
+                if (dirq_push(q, fc) != 0) {
+                    klog(LOG_ERROR, "fsck", "cannot grow the directory stack");
+                    *traversal_failed = 1;
+                }
             }
         }
 
@@ -348,9 +383,20 @@ static uint32_t walk_directory(struct fat32_volume *vol, uint8_t *visited,
 {
     uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
     uint8_t *cluster_buf;
+    uint8_t *dir_seen;   /* first clusters of the directories walked */
+    uint32_t seen_pages = ((max_cluster + 7u) / 8u + 4095u) / 4096u;
     uint32_t pmm_pages = 0;
     uint32_t cross_links = 0;
+    uint32_t i;
     struct fsck_dirq q = { (uint32_t *)0, 0, 0, 0 };
+
+    dir_seen = (uint8_t *)pmm_alloc_run(seen_pages);
+    if (!dir_seen) {
+        *traversal_failed = 1;
+        return 0;
+    }
+    for (i = 0; i < seen_pages * 4096u; i++)
+        dir_seen[i] = 0;
 
     if (bytes_per_cluster <= 4096u) {
         cluster_buf = (uint8_t *)kmalloc(bytes_per_cluster);
@@ -359,22 +405,27 @@ static uint32_t walk_directory(struct fat32_volume *vol, uint8_t *visited,
         cluster_buf = (uint8_t *)pmm_alloc_run(pmm_pages);
     }
     if (!cluster_buf) {
+        pmm_free_run(dir_seen, seen_pages);
         *traversal_failed = 1;
         return 0;
     }
 
-    /* Mark the root's own chain, then scan directories until none is left. */
+    /* Mark the root's own chain, then scan directories until none is left.
+     * A walk that failed anywhere frees nothing and reports failure, so the
+     * rest of the tree is not read. */
     cross_links += walk_chain(vol, visited, root, max_cluster, fix,
                               traversal_failed, repair_failed);
+    bitset_set(dir_seen, root);
     if (dirq_push(&q, root) != 0)
         *traversal_failed = 1;
-    while (q.count > 0) {
+    while (q.count > 0 && !*traversal_failed) {
         uint32_t dir = q.items[--q.count];
 
-        cross_links += scan_directory(vol, visited, dir, max_cluster, fix,
+        cross_links += scan_directory(vol, visited, dir_seen, dir, max_cluster, fix,
                                       traversal_failed, repair_failed, &q, cluster_buf);
     }
     dirq_release(&q);
+    pmm_free_run(dir_seen, seen_pages);
 
     if (pmm_pages > 0) {
         uintptr_t base = mm_hhdm_to_phys(cluster_buf);
@@ -460,6 +511,9 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
     int repair_failed = 0;
     uint32_t free_counted = 0;   /* free entries after this pass */
     int count_exact = 1;
+    uint8_t snap[512];
+    uint32_t snap_sector = 0;
+    int have_snap = 0;
     cross_links = walk_directory(vol, visited, vol->bpb.root_cluster,
                                  max_cluster, fix, &traversal_failed,
                                  &repair_failed);
@@ -481,10 +535,13 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
     }
     for (cluster = 2; cluster < max_cluster; cluster++) {
         uint32_t fat_val;
-        if (fat32_read_fat_entry(vol, cluster, &fat_val) != 0) {
-            /* Unknown, so never freed; the walk result is not trustworthy. */
+        /* One checked read per FAT sector, as the free count takes it. */
+        if (fat32_fat_entry_snap(vol, cluster, snap, &snap_sector, &have_snap, &fat_val) != 0) {
+            /* Unknown, so never freed; the walk result is not trustworthy.
+             * The rest of the sector is skipped: it would fail the same way. */
             traversal_failed = 1;
             count_exact = 0;
+            cluster |= FAT32_ENTRIES_PER_SECTOR - 1u;
             continue;
         }
         if (fat_val == FAT32_FREE)

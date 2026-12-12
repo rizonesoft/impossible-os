@@ -259,7 +259,13 @@ void     fat32_set_dirty_marker(struct fat32_volume *vol);
 void     fat32_set_clean_marker(struct fat32_volume *vol);
 
 /* FSInfo flush and free cluster scan */
-void     fat32_fsinfo_flush(struct fat32_volume *vol);
+/* 0 when the FSInfo sector holds the kept count (or there is none to keep);
+ * -1 when it could not be written, and it stays dirty for the next flush. */
+int      fat32_fsinfo_flush(struct fat32_volume *vol);
+/* The FAT1 entry of `cluster` from a one-sector snapshot (`snap`, 512 bytes)
+ * read once per FAT sector; 0, or -1 when that sector cannot be read. */
+int      fat32_fat_entry_snap(struct fat32_volume *vol, uint32_t cluster, uint8_t *snap,
+                              uint32_t *snap_sector, int *have, uint32_t *out);
 uint32_t fat32_count_free_clusters(struct fat32_volume *vol);
 void     fat32_load_fsinfo(struct fat32_volume *vol, int trust_count, uint32_t counted);
 int      fat32_release_cluster(struct fat32_volume *vol, uint32_t cluster);
@@ -287,6 +293,7 @@ struct fat32_run_list {
 #define FAT32_RUN_LIST_INIT { (struct fat32_run_chunk *)0, (struct fat32_run_chunk *)0, 0 }
 void     fat32_run_list_add(struct fat32_run_list *list, uint32_t cluster);
 void     fat32_run_list_free(struct fat32_run_list *list);
+void     fat32_runs_sort(struct fat32_run *a, uint32_t n);
 void     fat32_release_tail(struct fat32_volume *vol, uint32_t tail,
                             const struct fat32_run_list *runs);
 /* The kept free count no longer says what the FAT does (an update changed one

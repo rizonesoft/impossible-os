@@ -10,6 +10,7 @@
 
 #include "fat32_internal.h"
 #include "libc/string.h"
+#include "kernel/mm/pmm.h"
 
 /* The string helpers, name decoders and BPB checks live in fat32_parse.c: every decision
  * made from on-disk bytes, in one file the host fuzzer builds. */
@@ -480,35 +481,39 @@ uint32_t cluster_to_sector(struct fat32_volume *vol, uint32_t cluster)
 
 /* ---- FSInfo sector I/O ---- */
 
-void fat32_fsinfo_flush(struct fat32_volume *vol)
+int fat32_fsinfo_flush(struct fat32_volume *vol)
 {
     uint8_t buf[512];
 
     if (!vol->fsinfo_valid || !vol->fsinfo_dirty)
-        return;
+        return 0;
 
+    /* A failure keeps the count dirty: it is written at the next flush, and
+     * fat32_mark_clean withholds the clean marker until it is. */
     if (fat32_read_sector(vol, vol->fsinfo_sector, buf) != 0)
-        return;
+        return -1;
 
     if (*(uint32_t *)&buf[0] != FSINFO_LEAD_SIG)
-        return;
+        return -1;
 
     *(uint32_t *)&buf[488] = vol->fsinfo_free_count;
     *(uint32_t *)&buf[492] = vol->fsinfo_next_free;
 
-    fat32_write_sector(vol, vol->fsinfo_sector, buf);
+    if (fat32_write_sector(vol, vol->fsinfo_sector, buf) != 0)
+        return -1;
 
     if (vol->fsinfo_sector + 6 < vol->bpb.reserved_sectors) {
         if (fat32_read_sector(vol, vol->fsinfo_sector + 6, buf) == 0) {
             if (*(uint32_t *)&buf[0] == FSINFO_LEAD_SIG) {
                 *(uint32_t *)&buf[488] = vol->fsinfo_free_count;
                 *(uint32_t *)&buf[492] = vol->fsinfo_next_free;
-                fat32_write_sector(vol, vol->fsinfo_sector + 6, buf);
+                (void)fat32_write_sector(vol, vol->fsinfo_sector + 6, buf);   /* the backup */
             }
         }
     }
 
     vol->fsinfo_dirty = 0;
+    return 0;
 }
 
 /* ---- Full FAT scan for free cluster count ---- */
@@ -518,8 +523,8 @@ void fat32_fsinfo_flush(struct fat32_volume *vol)
  * one `*snap_sector` names. A scan therefore reads each FAT sector once, whatever the sector
  * cache does: entry by entry, a sector that cannot be cached (a failed read,
  * a failed eviction) was paid for 128 times. 0, or -1 when it cannot be read. */
-static int fat32_fat_entry_snap(struct fat32_volume *vol, uint32_t cluster, uint8_t *snap,
-                                uint32_t *snap_sector, int *have, uint32_t *out)
+int fat32_fat_entry_snap(struct fat32_volume *vol, uint32_t cluster, uint8_t *snap,
+                         uint32_t *snap_sector, int *have, uint32_t *out)
 {
     uint32_t fs = vol->bpb.first_fat_sector + (cluster * 4u) / 512u;
 
@@ -703,23 +708,89 @@ void fat32_run_list_free(struct fat32_run_list *list)
     list->head = list->tail = (struct fat32_run_chunk *)0;
 }
 
+/* Sort runs by first cluster (heapsort: in place, no recursion, n log n). */
+void fat32_runs_sort(struct fat32_run *a, uint32_t n)
+{
+    uint32_t start, end;
+
+    if (n < 2)
+        return;
+    for (start = n / 2u; start-- > 0;) {
+        uint32_t root = start;
+
+        for (;;) {
+            uint32_t child = 2u * root + 1u;
+            struct fat32_run t;
+
+            if (child >= n)
+                break;
+            if (child + 1u < n && a[child + 1u].start > a[child].start)
+                child++;
+            if (a[root].start >= a[child].start)
+                break;
+            t = a[root]; a[root] = a[child]; a[child] = t;
+            root = child;
+        }
+    }
+    for (end = n - 1u; end > 0; end--) {
+        struct fat32_run t = a[0];
+        uint32_t root = 0;
+
+        a[0] = a[end]; a[end] = t;
+        for (;;) {
+            uint32_t child = 2u * root + 1u;
+
+            if (child >= end)
+                break;
+            if (child + 1u < end && a[child + 1u].start > a[child].start)
+                child++;
+            if (a[root].start >= a[child].start)
+                break;
+            t = a[root]; a[root] = a[child]; a[child] = t;
+            root = child;
+        }
+    }
+}
+
 /* Free a tail that a walk already validated (it ends, and links back to
  * nothing kept): from the runs it recorded, which reads no chain link, else
- * (a list that could not grow) by walking it from `tail`. Consecutive
- * clusters share FAT sectors, so a run frees through one cached sector.
- * Stops at the first cluster it cannot free (the rest stays allocated: lost
- * clusters fsck reclaims). */
+ * (a list that could not grow) by walking it from `tail`. The runs are freed
+ * in cluster order, so each FAT sector (in each copy) is loaded once however
+ * the chain wandered between sectors; freeing in chain order made a tail
+ * spread over more FAT sectors than the cache holds evict and reload them
+ * once per fragment. Stops at the first cluster it cannot free (the rest
+ * stays allocated: lost clusters fsck reclaims). */
 void fat32_release_tail(struct fat32_volume *vol, uint32_t tail,
                         const struct fat32_run_list *runs)
 {
     const struct fat32_run_chunk *c;
-    uint32_t r, k;
+    struct fat32_run *sorted;
+    uint32_t r, k, total = 0, pages;
 
     if (!runs || runs->failed || !runs->head || runs->head->runs[0].start != tail) {
         fat32_free_chain(vol, tail);
         return;
     }
     for (c = runs->head; c; c = c->next)
+        total += c->n;
+    pages = (uint32_t)(((uint64_t)total * sizeof(struct fat32_run) + 4095u) / 4096u);
+    sorted = (total > 1u) ? (struct fat32_run *)pmm_alloc_run(pages) : (struct fat32_run *)0;
+    if (sorted) {
+        uint32_t n = 0;
+
+        for (c = runs->head; c; c = c->next)
+            for (r = 0; r < c->n; r++)
+                sorted[n++] = c->runs[r];
+        fat32_runs_sort(sorted, n);
+        for (r = 0; r < n; r++)
+            for (k = 0; k < sorted[r].len; k++)
+                if (fat32_release_cluster(vol, sorted[r].start + k) != 0)
+                    goto out;
+out:
+        pmm_free_run(sorted, pages);
+        return;
+    }
+    for (c = runs->head; c; c = c->next)   /* one run, or no memory to sort in */
         for (r = 0; r < c->n; r++)
             for (k = 0; k < c->runs[r].len; k++)
                 if (fat32_release_cluster(vol, c->runs[r].start + k) != 0)

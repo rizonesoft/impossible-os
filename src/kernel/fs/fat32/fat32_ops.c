@@ -1376,10 +1376,19 @@ void fat32_mark_dirty(struct fat32_volume *vol)
 
 void fat32_mark_clean(struct fat32_volume *vol)
 {
-    if (vol) {
+    if (!vol)
+        return;
+    /* The clean marker vouches for everything a mount would otherwise check:
+     * the FAT, the directories and the FSInfo free count. They reach the
+     * device first; a volume whose metadata did not land stays dirty, so the
+     * next mount repairs it and counts its free space instead of trusting a
+     * count that may be stale. */
+    spin_lock(&vol->lock);
+    if (fat32_fsinfo_flush(vol) == 0 && scache_flush(vol) == 0)
         fat32_set_clean_marker(vol);
-        fat32_fsinfo_flush(vol);
-    }
+    else
+        klog(LOG_WARN, "fat32", "clean marker withheld: volume metadata did not reach the device");
+    spin_unlock(&vol->lock);
 }
 
 int fat32_run_fsck(struct fat32_volume *vol, int fix)

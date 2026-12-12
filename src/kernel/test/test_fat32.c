@@ -3315,8 +3315,8 @@ static void test_fat32_fsck_keeps_bad_clusters(void)
 
 /* Put a directory entry for `target` in the second free slot of `dir`, the way
  * corruption would, straight on the disk. */
-static void fx_plant_dir_entry(struct fx_volume *fx, uint32_t dir, const char *name83,
-                               uint32_t target)
+static void fx_plant_entry(struct fx_volume *fx, uint32_t dir, const char *name83,
+                           uint32_t target, uint8_t attr)
 {
     struct fat32_dir_entry *de;
     uint32_t i;
@@ -3330,11 +3330,17 @@ static void fx_plant_dir_entry(struct fx_volume *fx, uint32_t dir, const char *n
     if (i >= 15u)
         return;
     memcpy(de[i].name, name83, 11);
-    de[i].attr = FAT32_ATTR_DIRECTORY;
+    de[i].attr = attr;
     de[i].first_cluster_hi = (uint16_t)(target >> 16);
     de[i].first_cluster_lo = (uint16_t)target;
     de[i].file_size = 0;
     fat32_dir_cache_invalidate(fx->vol);
+}
+
+static void fx_plant_dir_entry(struct fx_volume *fx, uint32_t dir, const char *name83,
+                               uint32_t target)
+{
+    fx_plant_entry(fx, dir, name83, target, FAT32_ATTR_DIRECTORY);
 }
 
 /* A directory entry that leads back to the root, or to a grandparent, ends the
@@ -3458,6 +3464,190 @@ static void test_fat32_shrink_frees_fragmented_tail(void)
     TEST_ASSERT_EQ(left, 0u, "every fragment of the tail is free");
     TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, 100u + 599u, "and each is counted once");
     fx_close(&fx);
+}
+
+/* A directory whose FAT sector cannot be read is not walked, and is not queued
+ * again and again: on a self-referencing directory the walk used to loop. */
+static void test_fat32_fsck_unreadable_directory_chain_ends(void)
+{
+    TEST_KLOG_EXPECT("fsck", "FAT entry for cluster 300 unreadable");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster freeing pass");
+    struct fx_volume fx;
+    struct fat32_dir_entry *de;
+    uint32_t *disk_fat;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx.vol->bpb.num_fats = 1u;
+    disk_fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    disk_fat[300] = 0x0FFFFFFFu;
+    de = (struct fat32_dir_entry *)(fx.disk + cluster_to_sector(fx.vol, 300u) * 512u);
+    memcpy(de[0].name, ".          ", 11);
+    de[0].attr = FAT32_ATTR_DIRECTORY;
+    de[0].first_cluster_lo = 300u;
+    memcpy(de[1].name, "..         ", 11);
+    de[1].attr = FAT32_ATTR_DIRECTORY;
+    fx_plant_dir_entry(&fx, FX_ROOT_CLUSTER, "D1         ", 300u);
+    fx_plant_dir_entry(&fx, 300u, "SELF       ", 300u);
+    scache_invalidate(fx.vol);
+    fx.fail_read_lba = FX_RESERVED + 300u / 128u;
+    TEST_ASSERT(fat32_fsck(fx.vol, 1) != 0, "fsck reports the unreadable chain and returns");
+    fx.fail_read_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(disk_fat[300], 0x0FFFFFFFu, "and frees nothing");
+    fx_close(&fx);
+}
+
+/* A file and a directory starting at the same cluster, met in either order:
+ * fsck cannot tell which owns it, so it drops neither and frees nothing. */
+static void test_fat32_fsck_file_directory_collision_refused(void)
+{
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster freeing pass");
+    struct fx_volume fx;
+    struct fat32_dirent_loc loc;
+    struct fat32_file f;
+    static uint8_t blk[512];
+    uint32_t x, d1, d2;
+
+    /* The file first: a directory in another parent claims its cluster. */
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "F.BIN"), 0, "file created");
+    fx_file_from_entry(&fx, "F.BIN", &f);
+    memset(blk, 'f', sizeof(blk));
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, sizeof(blk), blk), (int)sizeof(blk), "file written");
+    x = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "F.BIN");
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "D1"), 0, "D1 created");
+    d1 = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "D1");
+    fx_plant_dir_entry(&fx, d1, "DX         ", x);
+    TEST_ASSERT(fat32_fsck(fx.vol, 1) != 0, "fsck refuses the collision");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, d1, "DX", &loc), 1, "and drops no directory entry");
+    TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "F.BIN"), x, "nor the file");
+    fx_close(&fx);
+
+    /* The directory first: a file in another parent claims its first cluster. */
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "D1"), 0, "D1 created");
+    d1 = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "D1");
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "D2"), 0, "D2 created");
+    d2 = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "D2");
+    fx_plant_entry(&fx, d2, "FX      BIN", d1, 0x20u);
+    TEST_ASSERT(fat32_fsck(fx.vol, 1) != 0, "fsck refuses the collision");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, d2, "FX.BIN", &loc), 1, "and drops no file entry");
+    TEST_ASSERT_EQ(fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "D1"), d1, "nor the directory");
+    fx_close(&fx);
+}
+
+/* A directory whose chain links to itself is scanned a few times, not once
+ * per cluster of the volume. */
+static void test_fat32_fsck_self_linked_directory_scan_bounded(void)
+{
+    struct fx_volume fx;
+    uint32_t *disk_fat;
+    uint32_t d1, lba;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "D1"), 0, "D1 created");
+    d1 = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "D1");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    scache_invalidate(fx.vol);
+    disk_fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    disk_fat[d1] = d1;
+    disk_fat[FX_FAT_SECTORS * 128u + d1] = d1;
+    lba = cluster_to_sector(fx.vol, d1);
+    {
+        /* A full cluster (no end marker), so the scan follows the chain. */
+        struct fat32_dir_entry *de = (struct fat32_dir_entry *)(fx.disk + lba * 512u);
+        uint32_t i;
+
+        for (i = 2; i < 16u; i++) {
+            memcpy(de[i].name, "FILLER  BIN", 11);
+            de[i].name[6] = (uint8_t)('A' + i);
+            de[i].attr = 0x20u;
+        }
+    }
+    fx.watch_lo = lba;
+    fx.watch_hi = lba + 1u;
+    fx.watch_sectors = 0;
+    TEST_ASSERT(fat32_fsck(fx.vol, 0) != 0, "a read-only pass reports the loop");
+    TEST_ASSERT(fx.watch_sectors <= 4u, "and reads the directory a few times, not thousands");
+    fx_close(&fx);
+}
+
+/* fsck's lost-cluster pass reads an unreadable FAT sector once, not once for
+ * each of its 128 entries. */
+static void test_fat32_fsck_unreadable_fat_sector_read_once(void)
+{
+    struct fx_volume fx;
+    uint32_t lba;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx.vol->bpb.num_fats = 1u;
+    scache_invalidate(fx.vol);
+    lba = FX_RESERVED + 5u;                          /* clusters 640..767: no chain */
+    fx.fail_read_lba = lba;
+    fx.watch_lo = lba;
+    fx.watch_hi = lba + 1u;
+    fx.watch_sectors = 0;
+    TEST_ASSERT(fat32_fsck(fx.vol, 1) != 0, "the unreadable sector fails the pass");
+    fx.fail_read_lba = FX_NO_FAULT;
+    TEST_ASSERT(fx.watch_sectors <= 2u, "after reading it once");
+    TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, (uint32_t)FSINFO_UNKNOWN, "and the count is unknown");
+    fx_close(&fx);
+}
+
+/* The clean marker waits for the FSInfo count to reach the device: a volume
+ * whose count did not land stays dirty, so its next mount counts again. */
+static void test_fat32_clean_marker_waits_for_fsinfo(void)
+{
+    struct fx_volume fx;
+    uint32_t *disk_fat;
+    uint8_t *fsi;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx.vol->bpb.fs_info_sector = 1u;
+    fsi = fx.disk + 512u;
+    *(uint32_t *)(fsi + 0) = FSINFO_LEAD_SIG;
+    *(uint32_t *)(fsi + 484) = FSINFO_STRUCT_SIG;
+    *(uint32_t *)(fsi + 488) = 100u;
+    *(uint32_t *)(fsi + 492) = 3u;
+    *(uint32_t *)(fsi + 508) = FSINFO_TRAIL_SIG;
+    disk_fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    disk_fat[1] &= ~0x08000000u;                     /* in use: not clean */
+    disk_fat[FX_FAT_SECTORS * 128u + 1u] &= ~0x08000000u;
+    scache_invalidate(fx.vol);
+    fat32_load_fsinfo(fx.vol, 1, FSINFO_UNKNOWN);
+    fat32_free_count_lost(fx.vol);                   /* the count must be rewritten */
+    fx.fail_write_lba = 1u;
+    fat32_mark_clean(fx.vol);
+    fx.fail_write_lba = FX_NO_FAULT;
+    (void)scache_flush(fx.vol);
+    TEST_ASSERT_EQ(disk_fat[1] & 0x08000000u, 0u, "the volume is not marked clean");
+    TEST_ASSERT_EQ(*(uint32_t *)(fsi + 488), (uint32_t)FSINFO_UNKNOWN, "and the count lands later");
+    fx_close(&fx);
+}
+
+/* fat32_runs_sort orders runs by first cluster, so a tail frees sector by
+ * sector whatever order its chain took. */
+static void test_fat32_runs_sort_orders_by_cluster(void)
+{
+    static struct fat32_run runs[300];
+    uint32_t i, ordered = 1;
+
+    for (i = 0; i < 300u; i++) {
+        runs[i].start = ((i * 7919u) % 300u) * 128u + 64u;   /* each sector, scattered */
+        runs[i].len = 1u;
+    }
+    fat32_runs_sort(runs, 300u);
+    for (i = 1; i < 300u; i++)
+        if (runs[i - 1].start > runs[i].start)
+            ordered = 0;
+    TEST_ASSERT_EQ(ordered, 1u, "the runs come out in cluster order");
+    TEST_ASSERT_EQ(runs[0].start, 64u, "from the lowest");
+    TEST_ASSERT_EQ(runs[299].start, 299u * 128u + 64u, "to the highest");
 }
 
 /* Write a boot sector that describes the fixture, so fat32_init can mount it. */
@@ -3832,6 +4022,18 @@ void test_register_fat32(void)
                             test_fat32_dirty_mount_compares_mirrors_once, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a shrink frees a fragmented tail",
                             test_fat32_shrink_frees_fragmented_tail, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: fsck ends on an unreadable directory chain",
+                            test_fat32_fsck_unreadable_directory_chain_ends, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: fsck refuses a file and directory collision",
+                            test_fat32_fsck_file_directory_collision_refused, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: fsck scans a self-linked directory a few times",
+                            test_fat32_fsck_self_linked_directory_scan_bounded, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: fsck reads an unreadable FAT sector once",
+                            test_fat32_fsck_unreadable_fat_sector_read_once, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: the clean marker waits for FSInfo",
+                            test_fat32_clean_marker_waits_for_fsinfo, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: runs sort by cluster",
+                            test_fat32_runs_sort_orders_by_cluster, TEST_CAT_FS);
     test_suite_register_cat("FAT32: alias tails come from one walk of the directory",
                             test_fat32_alias_tails_from_one_walk, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a base with its own tilde still sees its taken aliases",

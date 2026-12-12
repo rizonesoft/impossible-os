@@ -2320,6 +2320,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: cleanup prunes WER first and decides on a FAT count; unreadable marker is dirty; partial FAT updates unknown the count; fsck count kept; tail freed from recorded runs
 - [x] fsck freed bad clusters and recursed forever on a directory cycle; half-done updates left FSInfo stale; repeat FAT scans and mirror compares (performance at `d013befa1`, 2 P1 + 4 P2)
   - Fixed: bad and reserved entries kept; the walk is iterative and drops a second path to a walked directory; lost counts persist as unknown; counted values trusted; one mirror compare; runs grow in chunks
+- [x] fsck looped on an unreadable directory chain and dropped a live directory on a file collision; cycles, failed FAT sectors, shrinks and FSInfo still repeated I/O (performance at `78d77e3f8`, 2 P1 + 4 P2)
+  - Fixed: only marked directories are queued and a failed walk stops; collisions are refused; directory scans use the cycle guard; one read per FAT sector; runs freed in cluster order; clean marker waits for FSInfo
 
 
 
