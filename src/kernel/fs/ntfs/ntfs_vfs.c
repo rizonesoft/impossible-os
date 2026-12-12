@@ -202,6 +202,10 @@ static int ntfs_vfs_read(struct vfs_node *node, uint32_t offset,
     return (bytes_read >= 0) ? (int)bytes_read : -1;
 }
 
+static int ntfs_readdir_entry_full(struct ntfs_volume *vol, uint64_t dir_inode, uint32_t index,
+                                   char *out_name, int out_name_max, uint64_t *out_inode,
+                                   int *out_is_dir, uint64_t *out_size, struct ntfs_dir_entry *out_entry);
+
 /* ---- readdir: enumerate by index ---- */
 
 /* The index-th entry of a directory into the caller's `out`: VFS_DIR_ENTRY,
@@ -210,6 +214,7 @@ static int ntfs_vfs_readdir_entry(struct vfs_node *node, uint32_t index,
                                   struct vfs_dirent *out)
 {
     struct ntfs_node_data *nd;
+    struct ntfs_dir_entry full;
     uint64_t entry_inode;
     int is_dir;
     uint64_t entry_size;
@@ -222,9 +227,8 @@ static int ntfs_vfs_readdir_entry(struct vfs_node *node, uint32_t index,
     if (!nd || !nd->vol || !nd->is_directory)
         return VFS_DIR_ERROR;
 
-    rc = ntfs_readdir_entry(nd->vol, nd->inode, index,
-                             out->name, VFS_MAX_NAME,
-                             &entry_inode, &is_dir, &entry_size);
+    rc = ntfs_readdir_entry_full(nd->vol, nd->inode, index, out->name, VFS_MAX_NAME,
+                                 &entry_inode, &is_dir, &entry_size, &full);
     if (rc == NTFS_ERR_NOT_FOUND)
         return VFS_DIR_END;
     if (rc != NTFS_OK)
@@ -232,6 +236,15 @@ static int ntfs_vfs_readdir_entry(struct vfs_node *node, uint32_t index,
 
     out->inode = (uint32_t)(entry_inode & 0xFFFFFFFF);
     out->type = is_dir ? VFS_DIRECTORY : VFS_FILE;
+    /* The size and times the index's $FILE_NAME records for the entry, as NT
+     * lists them: a listing takes no node from the pool for each child. */
+    __builtin_memset(&out->st, 0, sizeof(out->st));
+    out->st.size = is_dir ? 0 : entry_size;
+    out->st.type = out->type;
+    out->st.ctime = (uint32_t)ntfs_filetime_to_unix(full.creation_time);
+    out->st.mtime = (uint32_t)ntfs_filetime_to_unix(full.modification_time);
+    out->st.atime = (uint32_t)ntfs_filetime_to_unix(full.access_time);
+    out->has_stat = 1;
     return VFS_DIR_ENTRY;
 }
 
@@ -330,6 +343,22 @@ struct vfs_node *ntfs_node_publish_test(struct ntfs_volume *vol, uint64_t inode,
 
     return ntfs_node_publish(vol, inode, dir, name, &nd);
 }
+
+struct vfs_node *ntfs_dir_node_test(struct ntfs_volume *vol, uint64_t inode)
+{
+    static struct vfs_node n;
+    static struct ntfs_node_data nd;
+
+    __builtin_memset(&n, 0, sizeof(n));
+    nd.vol = vol;
+    nd.inode = inode;
+    nd.file_size = 0;
+    nd.is_directory = 1;
+    n.type = VFS_DIRECTORY;
+    n.ops = &ntfs_dir_ops;
+    n.fs_data = &nd;
+    return &n;
+}
 #endif
 
 static struct vfs_node *ntfs_vfs_finddir(struct vfs_node *node,
@@ -364,15 +393,19 @@ static struct vfs_node *ntfs_vfs_finddir(struct vfs_node *node,
     child_nd->file_size = 0;
     child_nd->is_directory = 0;
 
-    /* Read the child's MFT record to determine type and size */
+    /* Read the child's MFT record to determine type and size. A record that
+     * cannot be read fails the lookup: a node with a made-up size of 0
+     * would be reported as the file. */
     {
         uintptr_t rec_phys = pmm_alloc_contiguous(1);
+        int have_record = 0;
         if (rec_phys) {
             uint8_t *rec_buf = (uint8_t *)mm_phys_to_hhdm(rec_phys);
             struct ntfs_mft_header hdr;
 
             if (ntfs_read_mft_record(parent_nd->vol, child_inode,
                                       rec_buf, &hdr) == NTFS_OK) {
+                have_record = 1;
                 if (hdr.flags & NTFS_MFT_FLAG_DIRECTORY) {
                     child_nd->is_directory = 1;
                 } else {
@@ -415,9 +448,9 @@ static struct vfs_node *ntfs_vfs_finddir(struct vfs_node *node,
                 }
             }
             pmm_free_frame(rec_phys);
-        } else {
-            ntfs_vfs_strcpy(child->name, name, VFS_MAX_NAME);
         }
+        if (!have_record)
+            return (struct vfs_node *)0;
     }
 
     return ntfs_node_publish(parent_nd->vol, child_inode, node, scratch.name, &scratch_nd);
@@ -495,6 +528,7 @@ struct readdir_by_index_ctx {
     uint64_t *out_inode;
     int     *out_is_dir;
     uint64_t *out_size;
+    struct ntfs_dir_entry *out_entry;   /* the whole entry, when asked for */
     int      found;
 };
 
@@ -509,6 +543,8 @@ static int readdir_by_index_cb(const struct ntfs_dir_entry *entry,
         *ctx->out_inode = entry->inode;
         *ctx->out_size = entry->file_size;
         *ctx->out_is_dir = entry->is_directory;
+        if (ctx->out_entry)
+            *ctx->out_entry = *entry;
         ctx->found = 1;
         return 1;  /* Stop enumeration */
     }
@@ -516,10 +552,22 @@ static int readdir_by_index_cb(const struct ntfs_dir_entry *entry,
     return 0;  /* Continue */
 }
 
+static int ntfs_readdir_entry_full(struct ntfs_volume *vol, uint64_t dir_inode, uint32_t index,
+                                   char *out_name, int out_name_max, uint64_t *out_inode,
+                                   int *out_is_dir, uint64_t *out_size, struct ntfs_dir_entry *out_entry);
+
 int ntfs_readdir_entry(struct ntfs_volume *vol, uint64_t dir_inode,
                        uint32_t index, char *out_name, int out_name_max,
                        uint64_t *out_inode, int *out_is_dir,
                        uint64_t *out_size)
+{
+    return ntfs_readdir_entry_full(vol, dir_inode, index, out_name, out_name_max, out_inode, out_is_dir,
+                                   out_size, (struct ntfs_dir_entry *)0);
+}
+
+static int ntfs_readdir_entry_full(struct ntfs_volume *vol, uint64_t dir_inode, uint32_t index,
+                                   char *out_name, int out_name_max, uint64_t *out_inode,
+                                   int *out_is_dir, uint64_t *out_size, struct ntfs_dir_entry *out_entry)
 {
     struct readdir_by_index_ctx ctx;
 
@@ -533,6 +581,7 @@ int ntfs_readdir_entry(struct ntfs_volume *vol, uint64_t dir_inode,
     ctx.out_inode = out_inode;
     ctx.out_is_dir = out_is_dir;
     ctx.out_size = out_size;
+    ctx.out_entry = out_entry;
     ctx.found = 0;
 
     /* A walk that failed anywhere has no trustworthy index: an unread block's

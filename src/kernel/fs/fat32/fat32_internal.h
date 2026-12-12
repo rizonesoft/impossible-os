@@ -237,6 +237,7 @@ uint32_t fat32_count_free_clusters(struct fat32_volume *vol);
 /* Cluster allocation */
 uint32_t fat32_alloc_cluster(struct fat32_volume *vol);
 void     fat32_free_chain(struct fat32_volume *vol, uint32_t cluster);
+uint32_t fat32_extend_chain(struct fat32_volume *vol, uint32_t last);
 int      fat32_zero_cluster(struct fat32_volume *vol, uint32_t cluster);
 
 /* ---- fat32_dir.c: Directory operations ---- */

@@ -68,6 +68,7 @@ title: "TODO-04 -- FAT32 Hardening & VFS Win32 Semantics"
 | 💎  |  19   | Create options: share access, file attributes and the create race                     | 02-kernel-core/TODO-12 §35                         |  [ ]   |
 | 💎  |  20   | Byte-range locks the Windows way                                                      | 02-kernel-core/TODO-12 §35                         |  [ ]   |
 | 💎  |  21   | FAT32 chain reads that fail, and nodes a handle holds                                 | --                                                 |  [/]   |
+| 💎  |  22   | Backend findings of the native file services review                                   | 02-kernel-core/TODO-12 §35                         |  [/]   |
 
 > §7 (case-insensitive VFS) is `⭐` exclusive in architecture: Windows case-folds inside `NTFS.sys` / `FAT.sys` per volume type; Linux is case-sensitive by default with per-mount options. Impossible OS applies a unified case-fold in the VFS layer above all filesystem drivers -- one correct implementation that benefits NTFS, FAT32, IXFS, and any future driver equally.
 
@@ -552,6 +553,27 @@ Filed from round 3 of the `02-kernel-core/TODO-12-native-api-ssdt.md` section 35
 - [ ] Commit: `"fs/fat32: chain reads that fail are errors; nodes a handle holds keep their slot"`
 
 **Test checkpoint:** `FAT32: an unreadable FAT keeps the chain`, `a failed write past the end keeps the size`, `a listing past an unreadable FAT is an error` and `an open node survives another listing` pass, and each fails with its fix removed.
+
+---
+
+## 22. Backend findings of the native file services review
+
+> **Spawned-by:** root
+
+> **User impact:** a failed FAT mirror write cross-linked two files, a delete-on-close temporary file on FAT32 stayed on disk, a truncating open could lose a concurrent write, and an NTFS folder listing stalled or showed a size of 0.
+
+Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35, whose findings in the VFS and filesystem drivers are built and recorded here rather than in the native call layer (-> XREF: 02-kernel-core/TODO-12 section 35). IXFS findings belong to `05-storage-filesystems/TODO-06` and NTFS ones to `05-storage-filesystems/TODO-02`; they are listed here so the review's backend work has one record.
+
+- [x] A block or chain that cannot be read is an error, never end of file: IXFS and FAT32 reads (7e13ee3c6), a FAT32 chain that ends inside the file (85d0ad2ae)
+- [x] A failed IXFS cache refill names no block on half-written bytes (33dab0e97)
+- [x] A directory listing takes no node per child: IXFS, FAT32 and NTFS fill `vfs_dirent.st` (d4e8f4d4f; NTFS size and times from the index)
+- [x] `fat32_extend_chain` frees a new cluster only once every FAT copy ends the chain again; otherwise it stays allocated
+- [x] FAT32 `finddir` chooses and fills a slot under `vol->lock`, names the node's directory, and keeps the directory slot of a held node
+- [x] `vfs_truncate_node` publishes the new size under the node's write lock; `vfs_open` no longer sets it after the unlock
+- [x] NTFS `finddir` fails when the child's MFT record cannot be read, instead of a node of size 0
+- [ ] A node a lookup returns holds no reference until `vfs_open` counts it: take the reference inside the FAT32 and NTFS lookup, released on a failed open
+
+**Test checkpoint:** `FAT32: a half-linked cluster stays allocated`, `FAT32: an open node keeps its directory`, `VFS: a truncate publishes the size under its lock` and `ntfs: a listing needs no node per entry` pass, and each fails with its fix removed.
 
 ---
 

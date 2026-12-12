@@ -311,6 +311,39 @@ static void test_vfs_range_locks(void)
     vfs_unlock_file(&node, 2, 109, 5);
 }
 
+/* A truncate publishes the node's new size under the node's write lock: the
+ * open path used to set the size after the lock was dropped, so a write that
+ * extended the file in between was lost and the next append overwrote it.
+ * The op here changes nothing but the stored bytes, as a driver's may. */
+static int test_tr_rc;
+static int test_tr_truncate(struct vfs_node *node, uint64_t new_size)
+{
+    (void)node;
+    (void)new_size;
+    return test_tr_rc;
+}
+
+static void test_vfs_truncate_publishes_size(void)
+{
+    static struct vfs_ops ops;
+    struct vfs_node node;
+
+    memset(&ops, 0, sizeof(ops));
+    ops.truncate = test_tr_truncate;
+    memset(&node, 0, sizeof(node));
+    node.type = VFS_FILE;
+    node.ops = &ops;
+    node.size = 100;
+    test_tr_rc = 0;
+    TEST_ASSERT_EQ(vfs_truncate_node(&node, 0), 0, "a truncate to zero succeeds");
+    TEST_ASSERT_EQ(node.size, 0u, "and the node's size is zero when it returns");
+    TEST_ASSERT_EQ(vfs_truncate_node(&node, 40), 0, "a truncate that extends succeeds");
+    TEST_ASSERT_EQ(node.size, 40u, "and the size is the new one");
+    test_tr_rc = -1;
+    TEST_ASSERT(vfs_truncate_node(&node, 7) != 0, "a truncate the driver refuses fails");
+    TEST_ASSERT_EQ(node.size, 40u, "and leaves the size");
+}
+
 /* ---- One write at a time per node ------------------------------------------
  * A node of the test's own whose write and truncate ops yield while inside,
  * so any second write, append or truncate of the node that the VFS let in
@@ -444,6 +477,8 @@ void test_register_vfs(void)
     test_suite_register_cat("VFS: legacy vfs_rename routes via _ex shim",
         test_vfs_rename_legacy_no_flag_ixfs, TEST_CAT_FS);
     test_suite_register_cat("VFS: byte-range locks", test_vfs_range_locks, TEST_CAT_FS);
+    test_suite_register_cat("VFS: a truncate publishes the size under its lock",
+                            test_vfs_truncate_publishes_size, TEST_CAT_FS);
     test_suite_register_cat("VFS: rename REPLACE_EXISTING flag bit",
         test_vfs_rename_replace_flag_bit, TEST_CAT_FS);
 }

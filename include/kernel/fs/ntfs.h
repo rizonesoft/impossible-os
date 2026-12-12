@@ -979,6 +979,8 @@ void ntfs_run_self_test(struct ntfs_volume *vol, struct vfs_node *root);
 /* finddir's node choice for a file already read: the unit tests' seam. */
 struct vfs_node *ntfs_node_publish_test(struct ntfs_volume *vol, uint64_t inode, struct vfs_node *dir,
                                         const char *name);
+/* A directory node for MFT record `inode` of `vol`, with the driver's ops. */
+struct vfs_node *ntfs_dir_node_test(struct ntfs_volume *vol, uint64_t inode);
 #endif
 
 /* Enumerate a directory entry by index (for VFS readdir).

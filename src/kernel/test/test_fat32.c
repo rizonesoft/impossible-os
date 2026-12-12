@@ -2424,6 +2424,76 @@ static void test_fat32_open_node_survives_other_listing(void)
     fx_close(&fx);
 }
 
+/* A link the FAT mirror did not take leaves no cluster free that a copy still
+ * links to: the new cluster used to go back to the free pool even when the
+ * primary FAT already named it, so the next allocation cross-linked files. */
+static void test_fat32_half_linked_cluster_stays_allocated(void)
+{
+    struct fx_volume fx;
+    uint32_t c, link;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    c = FX_FAR_CLUSTER;                              /* its FAT entry sits apart from the free ones */
+    TEST_ASSERT_EQ(fat32_set_fat_entry(fx.vol, c, 0x0FFFFFFFu), 0, "a cluster ends a one-cluster chain");
+    fx_cold(&fx);
+    fx.fail_read_lba = fx.vol->bpb.first_fat_sector + fx.vol->bpb.fat_size_sectors + (c * 4u) / 512u;
+    TEST_ASSERT_EQ(fat32_extend_chain(fx.vol, c), 0u, "a link the mirror cannot take fails the extension");
+    fx.fail_read_lba = FX_NO_FAULT;
+    fx_cold(&fx);
+    link = fat32_get_fat_entry(fx.vol, c);
+    TEST_ASSERT(link >= 0x0FFFFFF8u || fat32_get_fat_entry(fx.vol, link) != 0u,
+                "a cluster the primary FAT links to is never free");
+    fx_close(&fx);
+}
+
+/* A node finddir hands out names the directory it was found in, so a file
+ * marked delete-on-close is deleted when its last handle closes; and that
+ * directory's node keeps its slot while the file is held. */
+static void test_fat32_open_node_keeps_its_directory(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *a, *sub, *x, *b;
+    uint8_t pinned[FAT32_MAX_OPEN_FILES];
+    uint32_t sub_cluster, i;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "a.txt"), 0, "file created");
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "b.txt"), 0, "second file created");
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "SUB"), 0, "directory created");
+    sub_cluster = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "SUB");
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, sub_cluster, "x.txt"), 0, "file in it created");
+    fx_root_dir(&fx, &root);
+
+    a = fat32_dir_ops.finddir(&root.node, "a.txt");
+    TEST_ASSERT(a != NULL && a->parent == &root.node, "a file in the root names the root");
+    sub = fat32_dir_ops.finddir(&root.node, "SUB");
+    x = sub ? fat32_dir_ops.finddir(sub, "x.txt") : NULL;
+    TEST_ASSERT(x != NULL && x->parent == sub, "a file in SUB names SUB");
+    if (!x || !sub) { fx_close(&fx); return; }
+    x->ref_count = 1;                                  /* as an open handle holds it */
+
+    /* Every other slot held: a new lookup must not take SUB's. */
+    for (i = 0; i < FAT32_MAX_OPEN_FILES; i++) {
+        struct fat32_file *o = &fx.vol->open_files[i];
+        pinned[i] = (uint8_t)(&o->node != sub && &o->node != x && o->node.ref_count == 0);
+        if (pinned[i]) { o->in_use = 1; o->node.ref_count = 1; }
+    }
+    b = fat32_dir_ops.finddir(&root.node, "b.txt");
+    TEST_ASSERT(b != sub, "a lookup never takes the directory of a held file");
+    TEST_ASSERT_EQ(((struct fat32_file *)sub->fs_data)->first_cluster, sub_cluster, "which is still SUB");
+    for (i = 0; i < FAT32_MAX_OPEN_FILES; i++)
+        if (pinned[i]) fx.vol->open_files[i].node.ref_count = 0;
+
+    x->delete_on_close = 1;
+    TEST_ASSERT_EQ(vfs_close(x), 0, "the last handle closes");
+    fx.vol->dir_file_count = 0;
+    TEST_ASSERT(fat32_dir_ops.finddir(sub, "x.txt") == NULL, "and the file marked delete-on-close is gone");
+    fx_close(&fx);
+}
+
 static void test_fat32_replace_crash_sweep(void)   { fx_rename_crash_sweep(1); }
 static void test_fat32_rename_crash_sweep(void)    { fx_rename_crash_sweep(0); }
 
@@ -2437,6 +2507,10 @@ void test_register_fat32(void)
                             test_fat32_listing_unreadable_fat_is_error, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an open node survives another listing",
                             test_fat32_open_node_survives_other_listing, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a half-linked cluster stays allocated",
+                            test_fat32_half_linked_cluster_stays_allocated, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an open node keeps its directory",
+                            test_fat32_open_node_keeps_its_directory, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an unreadable directory is an error",
                             test_fat32_unreadable_dir_is_error, TEST_CAT_FS);
     test_suite_register_cat("FAT32: LFN run crossing a directory cluster",

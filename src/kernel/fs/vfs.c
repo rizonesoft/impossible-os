@@ -594,7 +594,6 @@ struct vfs_node *vfs_open(const char *path, uint32_t flags)
             vfs_remove_handle_at(node, slot_idx);
             return (struct vfs_node *)0;
         }
-        node->size = 0;
     }
 
     node->ref_count++;
@@ -720,6 +719,11 @@ int vfs_truncate_node(struct vfs_node *node, uint64_t new_size)
         return -1;
     held = vfs_write_lock(node);
     rc = node->ops->truncate(node, new_size);
+    /* The size is published under the same lock as the cut: set after the
+     * unlock, a write that extended the file in between would be lost and
+     * the next append would land on top of it. */
+    if (rc == 0)
+        node->size = new_size;
     vfs_write_unlock(node, held);
     return rc ? -1 : 0;
 }

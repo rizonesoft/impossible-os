@@ -14,9 +14,12 @@
 #include "kernel/mm/pmm.h"
 
 /* Grow a chain whose last cluster is `last` by one zeroed cluster. The new
- * cluster, or 0 when none could be allocated or linked (an unlinked one goes
- * back to the free pool). */
-static uint32_t fat32_extend_chain(struct fat32_volume *vol, uint32_t last)
+ * cluster, or 0 when none could be allocated or linked. A link the FAT copies
+ * took only in part may already name the new cluster, so it goes back to the
+ * free pool only once `last` is marked the end again in every copy; if that
+ * cannot be done it stays allocated (a lost cluster fsck reclaims), never
+ * free while a copy links to it. */
+uint32_t fat32_extend_chain(struct fat32_volume *vol, uint32_t last)
 {
     uint32_t next = fat32_alloc_cluster(vol);
 
@@ -24,7 +27,11 @@ static uint32_t fat32_extend_chain(struct fat32_volume *vol, uint32_t last)
         return 0;
     fat32_zero_cluster(vol, next);
     if (fat32_set_fat_entry(vol, last, next) != 0) {
-        fat32_free_chain(vol, next);
+        if (fat32_set_fat_entry(vol, last, 0x0FFFFFFF) == 0)
+            fat32_free_chain(vol, next);
+        else
+            klog(LOG_WARN, "fat32", "extend: link of cluster %u half written; kept allocated",
+                 (uint64_t)next);
         return 0;
     }
     return next;
@@ -467,6 +474,30 @@ static int fat32_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_
  * free slot. A node nobody holds open is refreshed from the listing; an open
  * one keeps what its own writes made of it. Never the slot of `dir`, the
  * directory the caller is reading. NULL when every slot is open. */
+_Static_assert(FAT32_MAX_OPEN_FILES <= 64, "the held-directory mask is one 64-bit word");
+
+/* The slots that are the directory of a node a handle holds, one bit each: a
+ * held node can still be deleted on close through its directory, so that
+ * slot keeps its directory. Called under vol->lock. */
+static uint64_t fat32_held_parents(const struct fat32_volume *vol)
+{
+    const struct fat32_file *base = &vol->open_files[0];
+    uint64_t mask = 0;
+    uint32_t k;
+
+    for (k = 0; k < FAT32_MAX_OPEN_FILES; k++) {
+        const struct fat32_file *c = &vol->open_files[k];
+        const struct fat32_file *p;
+
+        if (!c->in_use || c->node.ref_count == 0 || !c->node.parent)
+            continue;
+        p = (const struct fat32_file *)c->node.parent->fs_data;
+        if (p >= base && p < base + FAT32_MAX_OPEN_FILES && &p->node == c->node.parent)
+            mask |= 1ULL << (uint32_t)(p - base);
+    }
+    return mask;
+}
+
 static struct vfs_node *fat32_open_node(struct fat32_volume *vol, uint32_t dir_cluster,
                                         const struct fat32_file *src, const struct vfs_node *dir)
 {
@@ -474,6 +505,9 @@ static struct vfs_node *fat32_open_node(struct fat32_volume *vol, uint32_t dir_c
     struct fat32_file *o;
     uint32_t i;
 
+    /* The slot is chosen and filled under vol->lock (no device I/O here), so
+     * two lookups never fill one slot with two files. */
+    spin_lock(&vol->lock);
     for (i = 0; i < FAT32_MAX_OPEN_FILES; i++) {
         o = &vol->open_files[i];
         if (o->in_use && o->dir_cluster == dir_cluster && __builtin_memcmp(o->sfn, src->sfn, 11) == 0) {
@@ -482,9 +516,11 @@ static struct vfs_node *fat32_open_node(struct fat32_volume *vol, uint32_t dir_c
         }
     }
     if (!slot) {
+        uint64_t held_dirs = fat32_held_parents(vol);
+
         for (i = 0; i < FAT32_MAX_OPEN_FILES; i++) {
             o = &vol->open_files[i];
-            if (&o->node == dir || (o->in_use && o->node.ref_count != 0))
+            if (&o->node == dir || (o->in_use && o->node.ref_count != 0) || (held_dirs & (1ULL << i)))
                 continue;
             if (!o->in_use) {
                 slot = o;
@@ -493,8 +529,10 @@ static struct vfs_node *fat32_open_node(struct fat32_volume *vol, uint32_t dir_c
             if (!slot || o->last_use < slot->last_use)
                 slot = o;
         }
-        if (!slot)
+        if (!slot) {
+            spin_unlock(&vol->lock);
             return (struct vfs_node *)0;
+        }
         __builtin_memset(slot, 0, sizeof(*slot));
         slot->in_use = 1;
         slot->dir_cluster = dir_cluster;
@@ -507,11 +545,15 @@ static struct vfs_node *fat32_open_node(struct fat32_volume *vol, uint32_t dir_c
         slot->node.size = src->node.size;
         slot->first_cluster = src->first_cluster;
         slot->file_size = src->file_size;
+        /* The directory it was found in, for delete-on-close; a held node
+         * keeps that directory's slot (fat32_is_held_parent). */
+        slot->node.parent = (struct vfs_node *)dir;
     }
     slot->node.ops = (slot->node.type & VFS_DIRECTORY) ? &fat32_dir_ops : &fat32_file_ops;
     slot->node.fs_data = slot;
     slot->volume = vol;
     slot->last_use = ++vol->open_tick;
+    spin_unlock(&vol->lock);
     return &slot->node;
 }
 

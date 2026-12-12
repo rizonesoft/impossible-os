@@ -11,6 +11,8 @@
 #include "kernel/fs/ntfs.h"
 #include "kernel/drivers/blkdev.h"
 #include "kernel/fs/vfs.h"
+#include "libc/string.h"
+#include "kernel/fs/vfs.h"
 
 /* An index entry header with the given stream length and flags, no payload. */
 static void ntfs_entry_fixture(uint8_t e[0x60], uint16_t stream_len, uint8_t flags)
@@ -232,6 +234,40 @@ static void ntfs_dir_record(uint8_t node_flags)
     ntfs_put32(a + 0x58, 0xFFFFFFFFu);               /* $END */
 }
 
+/* Record 0 as above, with one file "a" (MFT record 1, real size 1234) indexed
+ * before the closing entry. Record 1 cannot be read: the fixture holds only
+ * record 0. */
+static void ntfs_dir_record_with_file(void)
+{
+    uint8_t *a, *n, *e, *k;
+
+    ntfs_dir_record(0x00);
+    a = g_ntfs_dir_rec + 0x38;
+    n = a + 0x30;
+    for (uint32_t i = 0x10; i < 0x100u; i++)
+        n[i] = 0u;
+    ntfs_put32(g_ntfs_dir_rec + 0x18, 0xF0);         /* used */
+    ntfs_put32(a + 0x04, 0xB0);                      /* attribute length */
+    ntfs_put32(a + 0x10, 0x90);                      /* content length */
+    ntfs_put32(n + 0x04, 0x80);                      /* entries end */
+    ntfs_put32(n + 0x08, 0x80);
+    e = n + 0x10;                                    /* the file's entry */
+    ntfs_put32(e + 0x00, 1);                         /* MFT record 1 */
+    ntfs_put16(e + 0x08, 0x58);                      /* entry length */
+    ntfs_put16(e + 0x0A, 0x44);                      /* $FILE_NAME length */
+    k = e + 0x10;
+    ntfs_put32(k + 0x30, 1234);                      /* real size */
+    ntfs_put32(k + 0x10, 0x10D94A00u);               /* modified: 1970-01-01 plus 100 s, as FILETIME */
+    ntfs_put32(k + 0x14, 0x019DB1DFu);
+    k[0x40] = 1;                                     /* name length */
+    k[0x41] = 1;                                     /* Win32 name */
+    k[0x42] = 'a';
+    e += 0x58;                                       /* the closing entry */
+    ntfs_put16(e + 0x08, 0x18);
+    e[0x0C] = NTFS_INDEX_ENTRY_LAST;
+    ntfs_put32(a + 0xB0, 0xFFFFFFFFu);               /* $END */
+}
+
 static int ntfs_dir_count_cb(const struct ntfs_dir_entry *entry, void *user_data)
 {
     (void)entry;
@@ -294,12 +330,52 @@ static void test_ntfs_held_nodes_keep_their_slot(void)
     a->ref_count = 0;
 }
 
+/* A listing reports each entry's size from the index, taking no node from the
+ * pool (a full pool stalled the listing), and finddir fails when the child's
+ * record cannot be read instead of handing out a node that says size 0. */
+static void test_ntfs_listing_metadata_without_nodes(void)
+{
+    static struct blkdev dev;
+    static struct ntfs_volume vol;
+    struct vfs_node *held[16], *dir;
+    struct vfs_dirent de;
+    uint32_t i, nheld = 0;
+    char name[8] = "h00";
+
+    dev.sector_size = 512;
+    dev.read = ntfs_dir_fixture_read;
+    dev.active = 1;
+    vol.dev = &dev;
+    vol.bytes_per_sector = 512;
+    vol.frs_size = 1024;
+    ntfs_dir_record_with_file();
+
+    for (i = 0; i < 16u; i++) {                      /* every node the pool has, held */
+        name[1] = (char)('0' + i / 10u);
+        name[2] = (char)('0' + i % 10u);
+        held[nheld] = ntfs_node_publish_test(&vol, 5000u + i, NULL, name);
+        if (held[nheld]) held[nheld++]->ref_count = 1;
+    }
+    dir = ntfs_dir_node_test(&vol, 0);
+    memset(&de, 0, sizeof(de));
+    TEST_ASSERT_EQ(vfs_readdir_entry(dir, 0, &de), VFS_DIR_ENTRY, "the listing reads its entry with the pool full");
+    TEST_ASSERT_EQ(strcmp(de.name, "a"), 0, "named as indexed");
+    TEST_ASSERT(de.has_stat && de.st.size == 1234u, "with the size the index records");
+    TEST_ASSERT_EQ(de.st.mtime, 100u, "and the time it was last written");
+    TEST_ASSERT_EQ(vfs_readdir_entry(dir, 1, &de), VFS_DIR_END, "then the end");
+    for (i = 0; i < nheld; i++)
+        held[i]->ref_count = 0;
+    TEST_ASSERT(vfs_finddir(dir, "a") == NULL, "a child whose record cannot be read is not found");
+}
+
 void test_register_ntfs_parse(void)
 {
     test_suite_register_cat("ntfs: lost child blocks fail the walk",
                             test_ntfs_lost_child_blocks_fail_walk, TEST_CAT_FS);
     test_suite_register_cat("ntfs: held nodes keep their slot",
                             test_ntfs_held_nodes_keep_their_slot, TEST_CAT_FS);
+    test_suite_register_cat("ntfs: a listing needs no node per entry",
+                            test_ntfs_listing_metadata_without_nodes, TEST_CAT_FS);
     test_suite_register_cat("ntfs: extension lookup without an owner",
                             test_ntfs_attr_find_ext_without_owner, TEST_CAT_FS);
     test_suite_register_cat("ntfs: index entry short stream",
