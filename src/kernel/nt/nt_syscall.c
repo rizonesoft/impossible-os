@@ -241,8 +241,8 @@ static FILE_OBJECT *nt_io_file(HANDLE fd, HANDLE_TABLE_ENTRY **entry_out)
 
 /* ---- NtCreateFile / NtOpenFile ------------------------------------------
  * The open both services make, once their native arguments are checked.
- * ShareAccess and FileAttributes are checked by the services and acted on by
- * the VFS once its create options (share reservation, file attributes) land.
+ * ShareAccess is the open's share reservation; FileAttributes are checked by
+ * the services and applied once the VFS create takes them.
  * ----------------------------------------------------------------------- */
 #ifdef KERNEL_TESTS
 static int s_create_test_fail_put;
@@ -255,7 +255,7 @@ void nt_create_test_fail_delivery(int on)
 
 static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
                                OBJECT_ATTRIBUTES *oa, IO_STATUS_BLOCK *iosb,
-                               uint32_t disposition, uint32_t options)
+                               uint32_t share, uint32_t disposition, uint32_t options)
 {
     const char *path;
     char raw_path[VFS_MAX_PATH];
@@ -290,6 +290,9 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
     path = resolved_path;
 
     vfs_flags = disposition_to_vfs(disposition, access, options);
+    _Static_assert(FILE_SHARE_READ == VFS_SHARE_READ && FILE_SHARE_WRITE == VFS_SHARE_WRITE &&
+                   FILE_SHARE_DELETE == VFS_SHARE_DELETE, "native and VFS share bits agree");
+    vfs_flags |= ((share & 0x07u) << 8) | VFS_O_SHARE_EXACT;
 
     /* pledge/unveil gate (user-originated calls only), BEFORE any side effect.
      * pledge_check_file returns STATUS_PLEDGE_VIOLATION -> the SSDT dispatcher
@@ -330,6 +333,13 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
      * or makes it delete-pending, so a call that fails changes neither. */
     h = ob_file_open_uncommitted(path, vfs_flags, &fo);
     if (h == INVALID_HANDLE_VALUE) {
+        struct vfs_stat lst;
+
+        /* A FILE_CREATE another creator won since the probe collides. */
+        if (disposition == FILE_CREATE && vfs_stat(path, &lst) == 0) {
+            nt_iosb(iosb, STATUS_OBJECT_NAME_COLLISION, FILE_EXISTS);
+            return STATUS_OBJECT_NAME_COLLISION;
+        }
         nt_iosb(iosb, STATUS_UNSUCCESSFUL, 0);
         return STATUS_UNSUCCESSFUL;
     }
@@ -418,7 +428,7 @@ static NTSTATUS NtCreateFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     if (a10 && (uint32_t)a11)
         return STATUS_EAS_NOT_SUPPORTED;
     return nt_create_file((HANDLE *)a1, (ACCESS_MASK)a2, (OBJECT_ATTRIBUTES *)a3,
-                          (IO_STATUS_BLOCK *)a4, disposition, options);
+                          (IO_STATUS_BLOCK *)a4, share, disposition, options);
 }
 
 /* NtOpenFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock,
@@ -433,7 +443,7 @@ static NTSTATUS NtOpenFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
         (options & ~(uint32_t)FILE_VALID_OPTION_FLAGS))
         return STATUS_INVALID_PARAMETER;
     return nt_create_file((HANDLE *)a1, (ACCESS_MASK)a2, (OBJECT_ATTRIBUTES *)a3,
-                          (IO_STATUS_BLOCK *)a4, FILE_OPEN, options);
+                          (IO_STATUS_BLOCK *)a4, share, FILE_OPEN, options);
 }
 
 #ifdef KERNEL_TESTS

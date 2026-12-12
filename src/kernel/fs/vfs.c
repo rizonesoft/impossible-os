@@ -514,8 +514,9 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot)
 
     if (slot)
         *slot = -1;
-    /* Default share mode: share everything (compatible with existing callers) */
-    if (share == 0)
+    /* Default share mode: share everything (compatible with existing callers);
+     * a native open gives its ShareAccess exactly, 0 included. */
+    if (share == 0 && !(flags & VFS_O_SHARE_EXACT))
         share = VFS_SHARE_READ | VFS_SHARE_WRITE | VFS_SHARE_DELETE;
 
     idx = parse_drive(path, &rest);
@@ -651,8 +652,10 @@ static int vfs_release(struct vfs_node *node)
      * open is gone, so nothing is pending any more, and the close fails. */
     if ((node->delete_on_close || node->delete_disposition) && node->ref_count <= 1) {
         if (!node->parent || !node->parent->ops || !node->parent->ops->unlink ||
-            node->parent->ops->unlink(node->parent, node->name) != 0)
+            node->parent->ops->unlink(node->parent, node->name) != 0) {
             urc = -1;
+            klog(LOG_WARN, "vfs", "delete on close of '%s' failed; the file stays", node->name);
+        }
         node->delete_on_close = 0;
         node->delete_disposition = 0;
     }
@@ -660,11 +663,7 @@ static int vfs_release(struct vfs_node *node)
         rc = node->ops->close(node);
     if (node->ref_count > 0)
         node->ref_count--;
-    if (urc != 0) {
-        klog(LOG_WARN, "vfs: delete on close of '%s' failed; the file stays", node->name);
-        return urc;
-    }
-    return rc;
+    return urc != 0 ? urc : rc;
 }
 
 int vfs_close_slot(struct vfs_node *node, int slot)

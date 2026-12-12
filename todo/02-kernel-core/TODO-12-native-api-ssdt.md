@@ -2081,6 +2081,7 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Recommendation: Keep the child and its directory identity reserved through final unlink and backend close. Coordinate final release with FAT32 slot selection and exercise concurrent directory-slot eviction during close.
   - Fixed: `vfs_close` unlinks while the closing handle still holds the node, then drops the reference (red-first, same test)
 - [x] FAT32 rename and listing-ownership (P1) and three backend test findings (P3) of the plan pass moved to 05-storage-filesystems/TODO-04 section 22
+- [x] Mixed-access raw closes stranding share slots (P2, plan pass 5) moved to 05-storage-filesystems/TODO-04 section 22
 
 - [x] Failed native handle allocation still deletes the file
   - P1, plan pass at `dc4894731`, `src/kernel/fs/vfs.c:595-600`
@@ -2140,6 +2141,23 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - P3, plan pass at `c56504b02`, `src/kernel/test/test_nt_file_native.c:858-898`
   - Recommendation: Inject object allocation failure and exhaust the task handle table independently. Verify original file contents, pending disposition, surviving share restrictions and complete slot reuse after each failure.
   - Fixed: handle-table exhaustion is injected through `handle_limit`; object allocation failure releases through the same uncommitted slot
+
+- [x] Native final close still reports success after a refused unlink
+  - P2, plan pass at `ed1584065`, `src/kernel/ob/ob_file.c:22-27`
+  - Recommendation: Propagate the final file-close result through the object manager and native close handler while still releasing the handle. Exercise a refused unlink through SSDT NtClose and verify the returned failure and surviving file.
+  - Rejected: NtClose succeeds for a valid handle on Windows; a delete refused at cleanup is not its result (the I/O manager ignores the cleanup and close IRP status). The refusal is logged
+- [x] Native ShareAccess never reaches the protected share slots
+  - P2, plan pass at `ed1584065`, `src/kernel/nt/nt_syscall.c:420-436`
+  - Recommendation: Carry ShareAccess through both native handlers into the VFS reservation, explicitly distinguishing zero sharing from the legacy default. Test restrictive and exclusive native opens through SSDT.
+  - Fixed: NtCreateFile and NtOpenFile pass ShareAccess as the exact share mode (`VFS_O_SHARE_EXACT`, 0 shares nothing)
+- [x] Competing creators still receive incorrect native results
+  - P2, plan pass at `ed1584065`, `src/kernel/nt/nt_syscall.c:308-334`
+  - Recommendation: Return an explicit created, opened, collision or failure outcome from the namespace operation and use it for NTSTATUS and IOSB.Information. Add a deterministic competing-creator regression.
+  - Fixed: a FILE_CREATE that loses the race reports the collision; FILE_OPEN_IF's outcome needs the backend create result, moved to 05-storage-filesystems/TODO-04 section 22
+- [x] The new unlink warning passes the filename as the log format
+  - P2, plan pass at `ed1584065`, `src/kernel/fs/vfs.c:661-665`
+  - Recommendation: Emit the warning while the closing reference still protects the node. Pass "vfs" as the subsystem, a fixed message format and the filename as its argument.
+  - Fixed: the warning is logged with subsystem "vfs" while the closing reference holds the node
 
 ---
 

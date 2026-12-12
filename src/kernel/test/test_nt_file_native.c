@@ -772,6 +772,8 @@ static void s35_conc_worker(void *arg)
  * drive's driver does. */
 static struct vfs_node s43_root, s43_file;
 static uint32_t s43_unlinks, s43_truncates;
+static uint32_t s43_share = 7;  /* the ShareAccess s43_create passes */
+static int s43_hide_once;       /* the next lookup of "F" misses once */
 
 static int s43_truncate(struct vfs_node *node, uint64_t size)
 {
@@ -787,7 +789,7 @@ static NTSTATUS s43_create(OBJECT_ATTRIBUTES *oa, uint32_t access, uint32_t disp
                            int deliver_fails, HANDLE *out)
 {
     IO_STATUS_BLOCK iosb;
-    const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)out, access, (uint64_t)oa, (uint64_t)&iosb, 0, 0, 7,
+    const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)out, access, (uint64_t)oa, (uint64_t)&iosb, 0, 0, s43_share,
                                         disposition, options };
     NTSTATUS st;
 
@@ -800,6 +802,10 @@ static NTSTATUS s43_create(OBJECT_ATTRIBUTES *oa, uint32_t access, uint32_t disp
 static struct vfs_node *s43_finddir(struct vfs_node *dir, const char *name)
 {
     (void)dir;
+    if (name[0] == 'F' && name[1] == '\0' && s43_hide_once) {
+        s43_hide_once = 0;
+        return (struct vfs_node *)0;
+    }
     return (name[0] == 'F' && name[1] == '\0') ? &s43_file : (struct vfs_node *)0;
 }
 
@@ -1000,6 +1006,47 @@ static void test_nt_create_failed_delivery_keeps_file(void)
                          "a read-only create-and-truncate open fails");
         TEST_ASSERT_EQ(s43_creates, 0u, "and creates nothing");
     }
+
+    /* The native ShareAccess is the open's reservation: a reader sharing
+     * only reading refuses a writer, and one sharing nothing refuses a
+     * second reader. */
+    {
+        HANDLE r1 = 0, r2 = 0;
+
+        s43_share = FILE_SHARE_READ;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN, 0, 0, &r1), (uint64_t)STATUS_SUCCESS,
+                       "a reader sharing only reading opens");
+        s43_share = 7;
+        TEST_ASSERT(s43_create(&oa, GENERIC_WRITE, FILE_OPEN, 0, 0, &r2) != STATUS_SUCCESS,
+                    "and a writer is refused while it is open");
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN, 0, 0, &r2), (uint64_t)STATUS_SUCCESS,
+                       "while a second reader opens");
+        if (r2)
+            NtClose(&task_current()->handle_table, r2);
+        if (r1)
+            NtClose(&task_current()->handle_table, r1);
+        r1 = r2 = 0;
+        s43_share = 0;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN, 0, 0, &r1), (uint64_t)STATUS_SUCCESS,
+                       "a reader sharing nothing opens");
+        s43_share = 7;
+        TEST_ASSERT(s43_create(&oa, GENERIC_READ, FILE_OPEN, 0, 0, &r2) != STATUS_SUCCESS,
+                    "and a second reader is refused");
+        if (r2)
+            NtClose(&task_current()->handle_table, r2);
+        if (r1)
+            NtClose(&task_current()->handle_table, r1);
+    }
+
+    /* A FILE_CREATE that loses to another creator after its existence
+     * check reports the collision. */
+    s43_hide_once = 1;
+    kh = 0;
+    TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_WRITE, FILE_CREATE, 0, 0, &kh),
+                   (uint64_t)STATUS_OBJECT_NAME_COLLISION, "a FILE_CREATE that loses the race collides");
+    s43_hide_once = 0;
+    if (kh)
+        NtClose(&task_current()->handle_table, kh);
 
     /* A delete the driver refuses at the last close is reported. */
     raw = vfs_open(path, VFS_O_READ | VFS_O_DELETE_ON_CLOSE);

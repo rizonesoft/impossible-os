@@ -32,6 +32,8 @@ _Static_assert(VFS_MAX_DRIVES == 26, "VFS drive letters must be A-Z (26)");
 #define VFS_O_TRUNC      0x10
 #define VFS_O_DELETE_ON_CLOSE  0x20
 #define VFS_O_EXCL       0x40   /* with VFS_O_CREATE: fail if the name exists */
+#define VFS_O_SHARE_EXACT 0x800 /* bits 10:8 are the share mode as given: 0
+                                 * shares nothing (a native ShareAccess) */
 
 /* Flags for vfs_rename_ex / vfs_node_ops::rename. */
 #define VFS_RENAME_REPLACE_EXISTING  0x01
