@@ -414,9 +414,6 @@ int      fat32_rename_vol(struct fat32_volume *vol, uint32_t dir_cluster,
 /* ---- fat32_fsck.c: Filesystem consistency checker ---- */
 
 int      fat32_fsck(struct fat32_volume *vol, int fix);
-int      fat32_fsck_earlier_owner(struct fat32_volume *vol, uint32_t dir_cluster,
-                                  uint32_t stop_cluster, uint32_t stop_offset,
-                                  uint32_t first, uint8_t attr, uint32_t max_cluster);
 
 /* ---- fat32_ops.c: VFS ops tables ---- */
 

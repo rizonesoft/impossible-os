@@ -484,6 +484,7 @@ uint32_t cluster_to_sector(struct fat32_volume *vol, uint32_t cluster)
 int fat32_fsinfo_flush(struct fat32_volume *vol)
 {
     uint8_t buf[512];
+    int have = 0;   /* buf holds the primary sector already */
 
     if (!vol->fsinfo_valid) {
         uint32_t ignored_count, ignored_next;
@@ -501,13 +502,14 @@ int fat32_fsinfo_flush(struct fat32_volume *vol)
             return 0;
         vol->fsinfo_valid = 1;
         vol->fsinfo_dirty = 1;
+        have = 1;
     }
     if (!vol->fsinfo_dirty)
         return 0;
 
     /* A failure keeps the count dirty: it is written at the next flush, and
      * fat32_mark_clean withholds the clean marker until it is. */
-    if (fat32_read_sector(vol, vol->fsinfo_sector, buf) != 0)
+    if (!have && fat32_read_sector(vol, vol->fsinfo_sector, buf) != 0)
         return -1;
 
     if (*(uint32_t *)&buf[0] != FSINFO_LEAD_SIG)

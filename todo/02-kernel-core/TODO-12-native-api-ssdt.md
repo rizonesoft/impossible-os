@@ -2324,6 +2324,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: only marked directories are queued and a failed walk stops; collisions are refused; directory scans use the cycle guard; one read per FAT sector; runs freed in cluster order; clean marker waits for FSInfo
 - [x] fsck cut a directory chain at a file's cluster and passed two files on one chain; failed walks and FSInfo flushes retried reads (performance at `ebb681d94`, 2 P1 + 3 P2)
   - Fixed: walk_chain refuses every directory or first-cluster intersection (nothing cut or freed, repair fails); a failed walk stops; an unread FSInfo is retried before the clean marker; flush reports FSInfo
+- [x] A failed loop cut let fsck rescan into a live name, free-marked live clusters passed repair, and alias and collision checks re-read FAT and directories (performance at `0fd56c755`, 2 P1 + 2 P2 + 2 P3)
+  - Fixed: a failed cut stops the walk; a free or off-volume link ends the chain; chain_holds only for directories; a per-directory name set replaces the owner rescan; the scan stops before its next link
 
 
 
