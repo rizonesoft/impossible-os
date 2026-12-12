@@ -2299,6 +2299,8 @@ Section 38 (Temporary lanes 11 to 13 for focus-plan work, with strict pins) stop
   - P2, completion pass at `72579c319`, `scripts/lanes.py:172-175`
   - Recommendation: Reject lane-9 and lane-10 in map validation and add negative tests for both reserved names. This does not require implementing the section 39 registry.
   - Fix landed in `b088914a6`, unreviewed until the owed pass below reads it: parse_map refuses lane-9 and lane-10 (test_lanes_9_and_10_are_reserved_and_never_in_the_map)
+- [ ] Lane 10 and lane 14 restarts keep unpushed commits: a clean detached HEAD moves to origin/main only when origin/main contains it (XREF: 02-kernel-core/TODO-12 section 43)
+- [ ] `steer.sh` logs a delivery only on a confirmed submit: a failed pane capture or inspector error is indeterminate (XREF: 02-kernel-core/TODO-12 section 43)
 
 ---
 

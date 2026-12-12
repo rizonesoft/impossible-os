@@ -368,8 +368,29 @@ static void test_ntfs_listing_metadata_without_nodes(void)
     TEST_ASSERT(vfs_finddir(dir, "a") == NULL, "a child whose record cannot be read is not found");
 }
 
+/* NTFS is mounted read-only: an open that would change the file in any way
+ * (write, append, create, truncate, delete, delete-on-close) is refused, so
+ * it never holds a writer's or a deleter's share slot it cannot use. */
+static void test_ntfs_read_only_open_policy(void)
+{
+    const struct vfs_ops *ops = ntfs_test_file_ops();
+    static const uint32_t refused[] = { VFS_O_WRITE, VFS_O_APPEND, VFS_O_CREATE, VFS_O_TRUNC,
+                                        VFS_O_DELETE, VFS_O_DELETE_ON_CLOSE };
+    struct vfs_node node;
+
+    memset(&node, 0, sizeof(node));
+    TEST_ASSERT(ops && ops->open, "NTFS files have an open policy");
+    if (!ops || !ops->open)
+        return;
+    TEST_ASSERT_EQ(ops->open(&node, VFS_O_READ), 0, "a read-only open is allowed");
+    for (uint32_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++)
+        TEST_ASSERT(ops->open(&node, VFS_O_READ | refused[i]) != 0, "an open that would change the file is refused");
+}
+
 void test_register_ntfs_parse(void)
 {
+    test_suite_register_cat("ntfs: a read-only volume refuses every changing open",
+                            test_ntfs_read_only_open_policy, TEST_CAT_FS);
     test_suite_register_cat("ntfs: lost child blocks fail the walk",
                             test_ntfs_lost_child_blocks_fail_walk, TEST_CAT_FS);
     test_suite_register_cat("ntfs: held nodes keep their slot",

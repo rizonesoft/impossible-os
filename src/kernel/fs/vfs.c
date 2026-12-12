@@ -581,8 +581,9 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int 
     if (node->type & VFS_FILE)
         vfs_break_oplock(node, flags);
 
-    /* Delete-pending check: reject new openers on marked nodes */
-    if ((node->delete_on_close || node->delete_disposition) && !(flags & VFS_O_DELETE_ON_CLOSE))
+    /* Delete-pending check: a file marked for deletion takes no new open,
+     * one asking for delete-on-close included (Windows: STATUS_DELETE_PENDING). */
+    if (node->delete_on_close || node->delete_disposition)
         VFS_OPEN_FAIL(VFS_OPEN_EDELETE);
 
     /* Share-mode check: only for files, not directories */

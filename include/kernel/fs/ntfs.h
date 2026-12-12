@@ -981,6 +981,9 @@ struct vfs_node *ntfs_node_publish_test(struct ntfs_volume *vol, uint64_t inode,
                                         const char *name);
 /* A directory node for MFT record `inode` of `vol`, with the driver's ops. */
 struct vfs_node *ntfs_dir_node_test(struct ntfs_volume *vol, uint64_t inode);
+/* The ops table NTFS gives its file nodes, for the open-policy tests. */
+struct vfs_ops;
+const struct vfs_ops *ntfs_test_file_ops(void);
 #endif
 
 /* Enumerate a directory entry by index (for VFS readdir).

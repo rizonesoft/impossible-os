@@ -77,6 +77,10 @@ HANDLE ob_create_file_handle(const char *path, uint32_t access);
  * object or a handle. */
 HANDLE ob_file_open_uncommitted(const char *path, uint32_t access, FILE_OBJECT **fo, int *vfs_err);
 int ob_file_commit(FILE_OBJECT *fo);
+#ifdef KERNEL_TESTS
+/* The next file object allocation of an open fails (on != 0), once. */
+void ob_file_test_fail_alloc(int on);
+#endif
 
 /* A handle to a file may do (VFS_O_READ, VFS_O_WRITE) what both it and the open
  * it came from may: a duplicate can have been given less. */

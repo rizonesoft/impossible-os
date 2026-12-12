@@ -88,6 +88,15 @@ void ob_file_type_init(void)
 
 /* --- Handle-based file operations ---------------------------------------- */
 
+#ifdef KERNEL_TESTS
+static int s_file_test_fail_alloc;
+
+void ob_file_test_fail_alloc(int on)
+{
+    __atomic_store_n(&s_file_test_fail_alloc, on ? 1 : 0, __ATOMIC_RELEASE);
+}
+#endif
+
 HANDLE ob_file_open_uncommitted(const char *path, uint32_t access, FILE_OBJECT **fo_out, int *vfs_err)
 {
     struct vfs_node *node;
@@ -125,7 +134,12 @@ HANDLE ob_file_open_uncommitted(const char *path, uint32_t access, FILE_OBJECT *
     if (!node)
         return INVALID_HANDLE_VALUE;
 
-    fo = (FILE_OBJECT *)ob_alloc_object(ObpFileType);
+#ifdef KERNEL_TESTS
+    if (__atomic_exchange_n(&s_file_test_fail_alloc, 0, __ATOMIC_ACQ_REL))
+        fo = NULL;
+    else
+#endif
+        fo = (FILE_OBJECT *)ob_alloc_object(ObpFileType);
     if (!fo) {
         (void)vfs_close_slot(node, slot);
         return INVALID_HANDLE_VALUE;

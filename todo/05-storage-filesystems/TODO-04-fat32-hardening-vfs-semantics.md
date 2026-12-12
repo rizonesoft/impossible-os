@@ -601,6 +601,11 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 - [ ] Raw `vfs_open`/`vfs_close` keep an open identity: two raw opens of one file with different access close their own share slots in either order (XREF: 02-kernel-core/TODO-12 section 43).
 - [ ] Delete-on-close deletes on IXFS, the system drive: IXFS nodes name no directory (`node.parent` is NULL), so `vfs_close_as` cannot unlink them
   - Found in 02-kernel-core/TODO-12 section 43. Done when a delete-on-close file on C: is gone after its last handle closes.
+- [ ] One final closer: two closes of a delete-pending file cannot both skip the unlink; the last reference is chosen once and pins the node through unlink and driver close (XREF: 02-kernel-core/TODO-12 section 43)
+- [ ] A FAT32 name recreated between unlink and close gets a node of its own: a deleted node gives up its directory slot identity under the volume lock (XREF: 02-kernel-core/TODO-12 section 43)
+- [ ] FAT32 links a new cluster only after it is zeroed (`fat32_zero_cluster` result checked in extend, first write and create) and after its allocation reached disk (XREF: 02-kernel-core/TODO-12 section 43)
+- [ ] A failed IXFS overwrite of an inline file keeps its bytes: the truncated inode is built in a copy and published only after it is written (XREF: 02-kernel-core/TODO-12 section 43)
+- [ ] NTFS stat fails, not zeroes, when the MFT record cannot be read, and a data attribute in an extension record gives the true size (XREF: 02-kernel-core/TODO-12 section 43)
 
 **Test checkpoint:** `FAT32: a half-linked cluster stays allocated`, `FAT32: an open node keeps its directory`, `VFS: a truncate publishes the size under its lock` and `ntfs: a listing needs no node per entry` pass, and each fails with its fix removed.
 

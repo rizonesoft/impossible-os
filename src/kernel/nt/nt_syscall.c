@@ -378,9 +378,11 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
 #endif
             ep = nt_put(out_handle, &h, sizeof(h));
         if (!NT_SUCCESS(ep)) {
-            /* The caller never learned the handle: it is closed, not left. */
+            /* The caller never learned the handle: it is closed, not left,
+             * and the status block says so. */
             (void)ObpFreeHandle(&task_current()->handle_table, h);
             ObDereferenceObject(fo);
+            nt_iosb(iosb, ep, 0);
             return ep;
         }
         if (ob_file_commit(fo) != 0) {

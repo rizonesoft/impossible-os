@@ -142,11 +142,19 @@ static struct vfs_fs_driver ntfs_driver = {
 static int ntfs_vfs_open(struct vfs_node *node, uint32_t flags)
 {
     (void)node;
-    /* Read-only: reject write flags */
-    if (flags & (VFS_O_WRITE | VFS_O_CREATE | VFS_O_TRUNC))
+    /* Read-only: refuse every open that would change the file -- writing,
+     * appending, creating, truncating and deleting, delete-on-close too. */
+    if (flags & (VFS_O_WRITE | VFS_O_APPEND | VFS_O_CREATE | VFS_O_TRUNC | VFS_O_DELETE | VFS_O_DELETE_ON_CLOSE))
         return -1;
     return 0;
 }
+
+#ifdef KERNEL_TESTS
+const struct vfs_ops *ntfs_test_file_ops(void)
+{
+    return &ntfs_file_ops;
+}
+#endif
 
 static int ntfs_vfs_close(struct vfs_node *node)
 {

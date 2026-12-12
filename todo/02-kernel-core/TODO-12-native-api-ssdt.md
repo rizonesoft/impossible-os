@@ -2207,6 +2207,12 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - P2, plan pass at `433541e54`, `src/kernel/nt/nt_syscall.c:360-367`
   - Recommendation: Map VFS_OPEN_ENOENT to FILE_DOES_NOT_EXIST alongside its native status, and add a deterministic regression where the first lookup succeeds and the open lookup misses. Assert both NTSTATUS and IOSB.Information.
   - Fixed: a refusal for want of the file reports FILE_DOES_NOT_EXIST, as the probe does
+- [x] A second delete-on-close open of a delete-pending file is refused with STATUS_DELETE_PENDING (round 1)
+- [x] NTFS, mounted read-only, refuses append, delete and delete-on-close opens as it does writes (round 1)
+- [x] A handle that cannot be delivered reports its status in the IOSB (round 1)
+- [x] Tests: an open with no file object and an overwrite the driver cannot truncate change nothing (round 1)
+- [x] Round 1 storage findings (FAT32 recreate during close, cluster zeroing and FAT ordering, IXFS inline overwrite, NTFS metadata, concurrent final close) moved to 05-storage-filesystems/TODO-04 section 22
+- [x] Round 1 lane script findings (lane 10 and 14 restart over unpushed commits, steer delivery on a failed capture) moved to 00-infrastructure/TODO-11 section 38
 
 
 ---

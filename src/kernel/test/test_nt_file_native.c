@@ -773,6 +773,7 @@ static void s35_conc_worker(void *arg)
  * drive's driver does. */
 static struct vfs_node s43_root, s43_file;
 static uint32_t s43_unlinks, s43_truncates;
+static int s43_truncate_fails;  /* the driver refuses every truncate */
 static uint32_t s43_share = 7;  /* the ShareAccess s43_create passes */
 static int s43_hide_once;       /* the next lookup of "F" misses once */
 static uint32_t s43_miss_mask;  /* lookup k of "F" (from 0) misses when bit k is set */
@@ -784,6 +785,8 @@ static int s43_truncate(struct vfs_node *node, uint64_t size)
 {
     (void)node;
     (void)size;
+    if (s43_truncate_fails)
+        return -1;
     s43_truncates++;
     return 0;
 }
@@ -801,6 +804,8 @@ static NTSTATUS s43_create(OBJECT_ATTRIBUTES *oa, uint32_t access, uint32_t disp
     NTSTATUS st;
 
     memset(&iosb, 0, sizeof(iosb));
+    iosb.Status = (NTSTATUS)0x5A5A5A5Au;     /* a sentinel the call must replace */
+    iosb.Information = 0x5A5Au;
     nt_create_test_fail_delivery(deliver_fails);
     st = ssdt_dispatch_words(SSDT_NtCreateFile, w);
     nt_create_test_fail_delivery(0);
@@ -904,6 +909,9 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     oa.ObjectName = &name;
     TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ | 0x00010000u, FILE_OPEN, FILE_DELETE_ON_CLOSE, 1, &kh),
                    (uint64_t)STATUS_ACCESS_VIOLATION, "a delete-on-close open whose handle cannot be delivered fails");
+    TEST_ASSERT_EQ((uint64_t)s43_iosb.Status, (uint64_t)STATUS_ACCESS_VIOLATION,
+                   "and its status block says so");
+    TEST_ASSERT_EQ(s43_iosb.Information, 0u, "with no information");
     TEST_ASSERT_EQ(s43_file.delete_on_close, 0u, "and leaves the file not delete-pending");
     TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_WRITE, FILE_OVERWRITE, 0, 1, &kh),
                    (uint64_t)STATUS_ACCESS_VIOLATION, "an overwrite whose handle cannot be delivered fails");
@@ -1262,8 +1270,46 @@ static void test_nt_create_failed_delivery_keeps_file(void)
                        (uint64_t)STATUS_DELETE_PENDING, "and an ordinary open of it is delete-pending");
         if (x1)
             NtClose(&task_current()->handle_table, x1);
+        x1 = 0;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ | DELETE, FILE_OPEN, FILE_DELETE_ON_CLOSE, 0, &x1),
+                       (uint64_t)STATUS_DELETE_PENDING, "so is a second delete-on-close open, however it shares");
+        if (x1)
+            NtClose(&task_current()->handle_table, x1);
         if (dc)
             NtClose(&task_current()->handle_table, dc);
+    }
+
+    /* An open with no file object to give, and an overwrite whose truncate
+     * the driver refuses, each fail and leave the file as it was: no handle,
+     * no truncate, no pending delete, and no share slot kept. */
+    {
+        HANDLE x1 = 0, ex = 0;
+
+        ob_file_test_fail_alloc(1);
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ | DELETE, FILE_OPEN, FILE_DELETE_ON_CLOSE, 0, &x1),
+                       (uint64_t)STATUS_INSUFFICIENT_RESOURCES, "an open with no file object fails");
+        ob_file_test_fail_alloc(0);
+        TEST_ASSERT_EQ(x1, (HANDLE)0, "and gives no handle");
+        TEST_ASSERT_EQ((uint64_t)s43_iosb.Status, (uint64_t)STATUS_INSUFFICIENT_RESOURCES, "as its status block says");
+        TEST_ASSERT(!s43_file.delete_on_close && !s43_file.delete_disposition, "and nothing is delete-pending");
+        if (x1)
+            NtClose(&task_current()->handle_table, x1);
+        x1 = 0;
+        s43_truncates = 0;
+        s43_truncate_fails = 1;
+        TEST_ASSERT(!NT_SUCCESS(s43_create(&oa, GENERIC_WRITE, FILE_OVERWRITE, 0, 0, &x1)),
+                    "an overwrite the driver cannot truncate fails");
+        s43_truncate_fails = 0;
+        TEST_ASSERT_EQ(x1, (HANDLE)0, "with no handle given");
+        TEST_ASSERT_EQ(s43_truncates, 0u, "and nothing truncated");
+        if (x1)
+            NtClose(&task_current()->handle_table, x1);
+        s43_share = 0;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ | GENERIC_WRITE | DELETE, FILE_OPEN, 0, 0, &ex),
+                       (uint64_t)STATUS_SUCCESS, "and neither failed open kept a share slot");
+        s43_share = 7;
+        if (ex)
+            NtClose(&task_current()->handle_table, ex);
     }
 
     /* A delete the driver refuses at the last close is reported. */
