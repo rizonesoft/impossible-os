@@ -1671,6 +1671,12 @@
       "source": "impossible-sdk",
       "what": "3 more Windows function(s) of tier 1",
       "section": "todo/10-platform-services/TODO-13-program-needs.md §16"
+    },
+    {
+      "id": "impossible-sdk-tier-1-getpointerinfo",
+      "source": "impossible-sdk",
+      "what": "4 more Windows function(s) of tier 1",
+      "section": "todo/10-platform-services/TODO-13-program-needs.md §17"
     }
   ],
   "removed": []
