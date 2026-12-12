@@ -152,6 +152,7 @@ struct fat32_volume {
     int                 fsinfo_count_exact;
     uint32_t            fsinfo_next_free;
     int                 fsinfo_valid;
+    int                 fsinfo_unread;   /* FSInfo sector configured, mount could not read it */
     int                 fsinfo_dirty;
     /* 1 when any sector reached blkdev_write since the last successful
      * blkdev_sync -- lets fat32_vfs_flush skip the (millisecond-class)

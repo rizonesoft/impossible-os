@@ -485,7 +485,24 @@ int fat32_fsinfo_flush(struct fat32_volume *vol)
 {
     uint8_t buf[512];
 
-    if (!vol->fsinfo_valid || !vol->fsinfo_dirty)
+    if (!vol->fsinfo_valid) {
+        uint32_t ignored_count, ignored_next;
+
+        /* No FSInfo structure: nothing to keep. A configured sector the mount
+         * could not read is not that: its old count may still be on disk, so
+         * it is read again and the kept count (or "unknown") written over it,
+         * or the flush fails and the clean marker is withheld. */
+        if (!vol->fsinfo_unread)
+            return 0;
+        if (fat32_read_sector(vol, vol->fsinfo_sector, buf) != 0)
+            return -1;
+        vol->fsinfo_unread = 0;
+        if (!fat32_parse_fsinfo(buf, &vol->bpb, &ignored_count, &ignored_next))
+            return 0;
+        vol->fsinfo_valid = 1;
+        vol->fsinfo_dirty = 1;
+    }
+    if (!vol->fsinfo_dirty)
         return 0;
 
     /* A failure keeps the count dirty: it is written at the next flush, and
@@ -872,7 +889,8 @@ int fat32_zero_cluster(struct fat32_volume *vol, uint32_t cluster)
 int fat32_flush_disk(struct fat32_volume *vol)
 {
     int rc = 0;
-    fat32_fsinfo_flush(vol);
+    if (fat32_fsinfo_flush(vol) != 0)
+        rc = -1;    /* the rest is still written */
     /* NOTE: deliberately NO fat32_set_clean_marker here. This runs on
      * every vfs_flush of a mounted, still-mutable volume; marking the
      * FAT clean mid-session would let a later crash skip dirty-volume

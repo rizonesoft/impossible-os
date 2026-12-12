@@ -902,8 +902,7 @@ static int fat32_vfs_flush(struct vfs_node *node)
     if (!vol) return -1;
     if (vol->read_only) return -1;
     spin_lock(&vol->lock);
-    fat32_fsinfo_flush(vol);
-    rc = fat32_flush_disk(vol);
+    rc = fat32_flush_disk(vol);   /* FSInfo, then the cache; either failing fails */
     spin_unlock(&vol->lock);
     /* Device-cache sync OUTSIDE the spinlock: driver flush paths can
      * sleep (VirtIO waits on an event with interrupts enabled). Our
@@ -1073,6 +1072,7 @@ stat_not_found:
 void fat32_load_fsinfo(struct fat32_volume *vol, int trust_count, uint32_t counted)
 {
     vol->fsinfo_valid = 0;
+    vol->fsinfo_unread = 0;
     vol->fsinfo_dirty = 0;
     vol->fsinfo_free_count = FSINFO_UNKNOWN;
     vol->fsinfo_next_free = 2;
@@ -1094,6 +1094,8 @@ void fat32_load_fsinfo(struct fat32_volume *vol, int trust_count, uint32_t count
                 klog(LOG_WARN, "fat32",
                      "FSInfo: invalid signatures, full FAT scan mode");
             }
+        } else {
+            vol->fsinfo_unread = 1;   /* written at the next flush, or no clean marker */
         }
     }
     vol->fsinfo_count_exact = 0;   /* a count read from FSInfo is a hint */
