@@ -114,7 +114,7 @@ The shell modelled on Windows 11 (Q122). Its art, wallpapers and cursors come fr
 | :--: | ------------- | ----------------------------------------------------------------- | -------- | ----: |
 | [x]  | `D08 T03 §1`  | `theme_t` Struct                                                  | none     |     5 |
 | [x]  | `D08 T01 §1`  | Render-Target Allocator, Views, and Cached Layers                 | none     |    12 |
-| [ ]  | `D08 T01 §18` | Avoid duplicate display writes during drags                       | none     |     6 |
+| [x]  | `D08 T01 §18` | Avoid duplicate display writes during drags                       | none     |     6 |
 | [ ]  | `D08 T01 §2`  | Clip, Transform, and State Stack                                  | none     |     7 |
 | [ ]  | `D08 T03 §2`  | `theme_get()` Singleton                                           | none     |     5 |
 | [ ]  | `D08 T04 §1`  | Core Tween Engine                                                 | none     |     7 |
@@ -216,4 +216,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                      | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                        | none  |    13 |
 
-<!-- track: end sha256=c6bdbde0ae029d7f9cf65d2832278bdbd3f411dcb5291e834a727e61814a63ae -->
+<!-- track: end sha256=4343104e2a25656adcd0f67b29b2d28e1c2d35a38531f0327c1225cb2e34976a -->

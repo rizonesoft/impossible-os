@@ -62,7 +62,7 @@ title: "TODO-01 -- Advanced 2D Graphics and Visual Asset Foundation"
 | 💎  |  15   | §15 Asset loader and packer integrity -- validated, fuzzed, fail-loud build              | --           |  [ ]   |
 | ⭐  |  16   | §16 Verified icon render and install pipeline on the contract                            | §11          |  [ ]   |
 | ⭐  |  17   | §17 Compiler-evaluated brand contract inputs                                             | §11          |  [ ]   |
-| 💎  |  18   | §18 Avoid duplicate display writes during drags                                          | §1           |  [ ]   |
+| 💎  |  18   | §18 Avoid duplicate display writes during drags                                          | §1           |  [x]   |
 
 > 💎 = parity work -- matches the reusable graphics and asset layers that Windows 11 and Linux already have.
 > ⭐ = exclusive work -- Impossible OS goes beyond both with a simpler and more deterministic foundation.
@@ -549,6 +549,8 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
 **Implementation notes**
 - The compositor consumes glass damage even on a full flip. In partial mode it emits at most four exposed strips per layer before copying the drag once. Cursor damage remains independent.
 - The original swap loop failed 12 assertions across six overlapping cases. TCG and WHPX each passed 577 desktop and 17 user tests after subtraction, including the clock-only cache hit. KVM and TCG smoke passed on one and two CPUs in the 50/50 matrix.
+> **Verified:** 2026-12-12 | commit `cea0cb67f` | 6/6 items | build OK | 42342 kernel + 17 user tests OK | KVM and TCG smoke OK
+> **Quality reviewed:** 2026-12-12 | Codex 6x (plan, round 3x, performance, completion) | 5L fixed, 0 open | scope: kernel-code-quality
 
 ## OS Comparison
 
