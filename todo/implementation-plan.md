@@ -561,7 +561,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D00 T11 §37` | A handoff that changes an item count still carries its review chain                               | none       |     5 |
 | [x]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins                                    | none       |    34 |
 | [ ]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                                   | none       |     6 |
-| [ ]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look          | none       |     5 |
+| [ ]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look          | none       |     6 |
 | [ ]  | `D00 T11 §41` | Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins                  | none       |    10 |
 | [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated              | none       |     4 |
 | [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                              | none       |     4 |

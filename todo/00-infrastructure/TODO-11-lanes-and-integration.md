@@ -2169,6 +2169,8 @@ Lane 14 runs today as a standalone Codex session (`scripts/lane14/lane14.sh`). T
 - [ ] Lane 14 runs Codex as its writer under the lane lifecycle (start, stop, idle, recovery, steer); the session beside the run becomes that worker
 - [ ] Shortcut "Impossible OS Lane 14" with its number badge and the Codex runner mark; `scripts/lane14/` and its prompt retire into the lane system
 - [ ] Regression: lane 14 starts, claims a pinned row, hands off and lands through main
+- [ ] Lane 5 joins the same way: its permanent role (`scripts/lane5/pile.py`, then the ready rows best suited to Codex) runs on Codex while Codex has quota, with the Gemini helper engine as its fallback, never both at once
+  - The session beside the run (`scripts/codex-lane/codex-lane.sh 5`) becomes that worker; the engine is one line of the lane map
 - [ ] Commit: `"lanes: lane 14 writes with Codex in the lane system"`
 
 **Test checkpoint:** `test_four_lanes.py`, `test_lane_lifecycle.py`, `test_lane_bus_integrator.py` and `test_watcher_panes.py` pass through `bosun run --`.

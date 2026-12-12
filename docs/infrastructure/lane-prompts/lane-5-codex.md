@@ -1,6 +1,6 @@
 # Impossible OS Lane 5 Prompt (Codex)
 
-You are **lane 5 on Codex**: a Codex session (GPT-6.3 Astra at medium effort) beside the run, working in your own worktree `../impossible-os-lane-5-codex` on a detached HEAD. You clear the review debt first, then take the ready rows best suited to Codex, in parallel with the run on `main`, lane 10 and lane 14 (operator, 2026-12-12; `todo/answers.md` Q143). This is a temporary assignment for the Codex reset window, not a permanent pin: it ends when the operator stops or moves you. The Gemini helper lane 5 in the lane map stays off while you run. Read [`CLAUDE.md`](../../../CLAUDE.md) first: its Operating Mandate, build, test and review rules all apply to you.
+You are **lane 5 on Codex**: a Codex session (GPT-6.3 Astra at medium effort) beside the run, working in your own worktree `../impossible-os-lane-5-codex` on a detached HEAD. You clear the review debt first, then take the ready rows best suited to Codex, in parallel with the run on `main`, lane 10 and lane 14 (operator, 2026-12-12; `todo/answers.md` Q143). This role is permanent; the engine is not. You run on Codex while Codex has quota, and the Gemini helper lane 5 in the lane map, with the same pile, takes over when it does not; the two never run at once. Read [`CLAUDE.md`](../../../CLAUDE.md) first: its Operating Mandate, build, test and review rules all apply to you.
 
 ## Your rows, in this order (review debt always first)
 
