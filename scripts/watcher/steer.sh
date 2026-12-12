@@ -15,7 +15,7 @@
 # engine) comes from one scripts/watcher/panes.py read; lanes go through `lane.sh send --now`, which routes to the
 # lane's recorded writer under its lock; any other writer is checked again, unchanged, immediately before typing.
 set -u
-T=${1:?target}; MSG="[Watcher] ${2:?message}"
+T=${1:?target}; TEXT=${2:?message}; MSG="[Watcher] $TEXT"
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 ROOT=$(cd "$HERE" && git rev-parse --path-format=absolute --git-common-dir); ROOT=${ROOT%/.git}
 ROOT=${WATCHER_ROOT:-$ROOT}                          # a test's private primary checkout (panes.py honours it too)
@@ -29,7 +29,22 @@ type_text() {
   [ -z "$body" ] || tm send-keys -t "$PANE" -l -- "$body" || return 1
   for ((i = 0; i < ${#semis}; i++)); do tm send-keys -t "$PANE" -H 3b || return 1; done
 }
-log() { mkdir -p "$D"; printf '%s %s: %s%s\n' "$(date -Is)" "$NAME" "$1" "$2" >> "$D/steering.log"; }
+# Every outcome is logged once, with the steer's own text (TEXT), whatever function is running when it is decided.
+logged=0
+log() {   # the flag is set after the write: a stop between the two can log twice, never lose the record
+  [ "$logged" -eq 0 ] || return 0
+  mkdir -p "$D"; printf '%s %s: %s%s\n' "$(date -Is)" "${NAME:-$T}" "$1" "$TEXT" >> "$D/steering.log"; logged=1
+}
+# From the moment an Enter (or a lane send) is dispatched the steer may be submitted: a steer stopped from then on
+# (inside the Enter itself, a retry, a capture or the final log) records that once and exits 3; before, nothing went in.
+entered=0
+on_stop() {
+  if [ "$entered" -eq 1 ]; then
+    log "(submitted, unverified) "; echo "stopped after Enter to ${NAME:-$T}: submitted, unverified" >&2; exit 3
+  fi
+  exit 1
+}
+trap on_stop TERM INT HUP
 
 # Every step of a delivery (resolving the writer, waiting for its lock, checking it again, every tmux call, a lane's
 # send) shares one deadline: a server or resolver that stops answering ends the delivery as failed, and a steer
@@ -52,8 +67,9 @@ if [ "$KIND" = lane ]; then
   # Typed, Enter, then Alt+M (Antigravity queues typed text until its step ends) on the lane's own locked route,
   # to the writer resolved above and no other.
   # --expect: lane.sh sends nothing unless, under the lane lock, the lane's writer is still this one.
+  entered=1
   out=$(cd "$ROOT" && bounded bash scripts/lane.sh send "$NAME" "$MSG" --now --expect "$SOCK:$SESS:$PANE" 2>&1) || { echo "delivery to $NAME failed: $out" >&2; exit 1; }
-  log "(sent, unverified) " "$2"
+  log "(sent, unverified) "
   echo "$out; its input box cannot be read: unverified" >&2
   exit 3
 fi
@@ -71,12 +87,13 @@ if [ "$ENGINE" != claude ]; then
   # honest "unverified": an unreadable box proves nothing either way.
   type_text || { echo "delivery to $NAME ($SESS $PANE) failed" >&2; exit 1; }
   sleep 1
+  entered=1
   tm send-keys -t "$PANE" Enter || { echo "Enter to $NAME ($SESS $PANE) failed; not delivered" >&2; exit 1; }
   # Antigravity queues typed text until its step ends; Alt+M sends it now (as lane.sh send --now does for lanes).
   if [ "$ENGINE" = agy ]; then
     tm send-keys -t "$PANE" M-m || { echo "typed into $NAME ($PANE), but sending it now (Alt+M) failed; not delivered" >&2; exit 1; }
   fi
-  log "(typed, unverified) " "$2"
+  log "(typed, unverified) "
   echo "typed and submitted into $NAME ($PANE), ${ENGINE:-unknown engine} input not readable: unverified" >&2
   exit 3
 fi
@@ -95,20 +112,16 @@ sleep 1
 screen=$(capture) && [ -n "$screen" ] || { echo "steer typed into $NAME ($SESS $PANE) but its screen cannot be read; not delivered" >&2; exit 1; }
 typed=$(box "$screen")
 if [ "$typed" != held ]; then
-  log "(typed, not submitted) " "$2"
+  log "(typed, not submitted) "
   echo "typed into $NAME ($PANE), but its input box is ${typed:-not checkable}, not exactly the steer: left unsubmitted (no Enter), unverified" >&2
   exit 3
 fi
 # Each Enter follows a capture that showed the box holding exactly the steer, never an older observation: if an
 # earlier Enter took effect meanwhile (a dialog, a draft), the retry would answer or send that instead.
-state=held entered=0
+state=held
 for _ in 1 2 3 4 5; do
+  entered=1
   tm send-keys -t "$PANE" Enter || { state=failed; break; }
-  if [ "$entered" -eq 0 ]; then
-    entered=1
-    # From the first Enter on, the steer may be submitted: a steer stopped from now on records that, once.
-    trap 'log "(submitted, unverified) " "$2"; echo "stopped after Enter to $NAME ($PANE): submitted, unverified" >&2; exit 3' TERM INT HUP
-  fi
   sleep 1
   # Once an Enter went in, the steer may be submitted: a screen that cannot be read now is unverified, not undelivered.
   screen=$(capture) && [ -n "$screen" ] || { state=unreadable; break; }
@@ -116,10 +129,9 @@ for _ in 1 2 3 4 5; do
   case "$now" in held) state=held ;; empty) state=sent; break ;; *) state=unreadable; break ;; esac
 done
 # Any Enter that went in may have submitted the steer: an end that is not a confirmed delivery is then unverified.
-trap - TERM INT HUP
 [ "$state" != sent ] && [ "$entered" -eq 1 ] && state=unreadable
 case "$state" in
-  sent) log "" "$2"; echo "delivered to $NAME ($PANE)" ;;
-  unreadable) log "(submitted, unverified) " "$2"; echo "Enter sent to $NAME ($PANE), but its input box cannot be confirmed empty now: submitted, unverified" >&2; exit 3 ;;
+  sent) log ""; echo "delivered to $NAME ($PANE)" ;;
+  unreadable) log "(submitted, unverified) "; echo "Enter sent to $NAME ($PANE), but its input box cannot be confirmed empty now: submitted, unverified" >&2; exit 3 ;;
   *) echo "steer typed into $NAME ($SESS $PANE) but not confirmed sent ($state); not delivered" >&2; exit 1 ;;
 esac

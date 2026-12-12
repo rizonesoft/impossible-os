@@ -886,3 +886,45 @@ def test_a_steer_stopped_after_its_enter_records_submitted_unverified(tmp_path, 
             p.kill()
     assert p.returncode == 3 and "submitted, unverified" in err, (p.returncode, err)
     assert "mechanics: (submitted, unverified) hello" in (root / ".claude/overnight/watcher/steering.log").read_text()
+
+
+def _stop_during(tmp_path, servers, source, slow_enter_from, label):
+    """Run a steer whose Enter number SLOW_ENTER_FROM (1-based) hangs in flight, stop it there, return (rc, err, log)."""
+    import signal
+    import time
+    root = _fake_claude(tmp_path, servers(label), source)
+    shim = tmp_path / "slowshim"
+    shim.mkdir()
+    real = shutil.which("tmux")
+    (shim / "tmux").write_text(
+        "#!/bin/sh\n"
+        f'case " $* " in *" Enter "*) n=$(($(cat "{tmp_path}/enters" 2>/dev/null || echo 0) + 1)); '
+        f'echo $n > "{tmp_path}/enters"; [ "$n" -ge {slow_enter_from} ] && exec sleep 30 ;; esac\n'
+        f'exec "{real}" "$@"\n')
+    (shim / "tmux").chmod(0o755)
+    env = {**_steer_env(tmp_path, root), "PATH": f"{shim}:{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    p = subprocess.Popen(["bash", str(SCRIPTS / "watcher/steer.sh"), "mechanics", "hello there"], env=env,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        for _ in range(300):
+            if (tmp_path / "enters").exists() and int((tmp_path / "enters").read_text() or 0) >= slow_enter_from:
+                break
+            time.sleep(0.05)
+        time.sleep(0.3)
+        p.send_signal(signal.SIGTERM)
+        _, err = p.communicate(timeout=60)
+    finally:
+        if p.poll() is None:
+            p.kill()
+    log = root / ".claude/overnight/watcher/steering.log"
+    return p.returncode, err, log.read_text() if log.exists() else ""
+
+
+def test_a_steer_stopped_inside_its_first_enter_records_its_own_text(tmp_path, servers):
+    rc, err, log = _stop_during(tmp_path, servers, FAKE_BOX_STUCK, 1, "inflight")
+    assert rc == 3 and log.splitlines()[-1].endswith("mechanics: (submitted, unverified) hello there"), (rc, err, log)
+
+
+def test_a_steer_stopped_inside_a_retry_records_its_own_text(tmp_path, servers):
+    rc, err, log = _stop_during(tmp_path, servers, FAKE_BOX_STUCK, 2, "retry")
+    assert rc == 3 and log.splitlines()[-1].endswith("mechanics: (submitted, unverified) hello there"), (rc, err, log)

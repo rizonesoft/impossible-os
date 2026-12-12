@@ -63,7 +63,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  41   |   §41   | Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins -- 10 left after its review chain stopped | §38                                       |  [ ]   |
 | ⭐  |  42   |   §42   | Review follow-up: Every lane, 1 to 16, is known to the integrator and the watcher -- 4 left when its review chain stopped  | §39                                       |  [ ]   |
 | ⭐  |  43   |   §43   | New SDK needs never block a commit                                                                                         | --                                        |  [ ]   |
-| ⭐  |  44   |   §44   | The SDK import runs itself                                                                                                 | §43, §21                                  |  [ ]   |
+| ⭐  |  44   |   §44   | Every imported source updates itself                                                                                       | §43, §21                                  |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -2224,6 +2224,13 @@ One registry names every lane by number, and the integrator and the watcher both
   - P2, reconciliation pass at `39cd3f646`, `scripts/watcher/steer.sh:104-118`
   - Recommendation: Handle catchable termination signals during submission and verification through a shared finalizer that records an uncertain submission exactly once and returns exit 3 after Enter succeeds. Add a cancellation regression.
 
+- [x] Cancellation still bypasses submission logging: the stop trap is set from the start and a dispatched Enter counts, so a stop inside it or after records once
+  - P2, reconciliation pass at `4582a43a1`, `scripts/watcher/steer.sh:106-123`
+  - Recommendation: Install cancellation handling before dispatching Enter, track an in-flight submission, and route cancellation and normal completion through one guarded finalizer. Test cancellation during dispatch and finalization.
+- [x] A signal during an Enter retry logs the wrong instruction: every outcome logs the saved steer text (`TEXT`), never a function's argument
+  - P2, reconciliation pass at `4582a43a1`, `scripts/watcher/steer.sh:110`
+  - Recommendation: Save the original instruction in a named variable before entering any delivery function and use it in the shared finalizer. Assert the exact logged instruction when cancelling a retry.
+
 ## 40. Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look
 
 > **Spawned-by:** section 38 (split)
@@ -2324,20 +2331,22 @@ Section 39 (Every lane, 1 to 16, is known to the integrator and the watcher) sto
 
 **Test checkpoint:** a fixture SDK need not yet filed leaves `scripts/lint.sh` at exit 0 with a warning, and one job run files it as a section with its import and plan rows.
 
-## 44. The SDK import runs itself
+## 44. Every imported source updates itself
 
 > **Spawned-by:** root
 
-> **User impact:** today an SDK release reaches the OS only when a person runs the import, checks it and pushes it, so the OS falls behind the SDK unseen (operator, 2026-12-12, `todo/answers.md` Q144).
+> **User impact:** today an SDK or Brand release reaches the OS only when a person runs the import, checks it and pushes it, so the OS falls behind its sources unseen (operator, 2026-12-12, `todo/answers.md` Q144 and Q145).
 
-- [ ] A new SDK release tag, or a Heliograph release message from `impossible/apps`, starts an import of that tag in a throwaway worktree
-- [ ] The import runs the full build, the boot matrix and the SDK tests; all green lands it on main under the push lock, with no person
+Every source in `todo/imports.json` is covered, not only the SDK (Q145): Impossible Brand comes in through the `brand` import kind, which the [graphics asset foundation](../08-graphics-ui/TODO-01-graphics-asset-foundation.md) sections 11 to 15 build.
+
+- [ ] A new release tag of any imported source, or its Heliograph release message (`impossible/apps` for the SDK, Brand's own for the asset pack, or new assets in the pack), starts an import of that tag in a throwaway worktree
+- [ ] The import runs the full build, the boot matrix and the source's own checks (the SDK tests, the brand asset checks); all green lands it on main under the push lock, with no person
 - [ ] A red import files a section naming what broke, and the pin stays where it was
 - [ ] Every import commit carries the ABI manifest diff between the old and the new pin
-- [ ] The watcher digest shows one drift line per imported source: pinned versus latest release, commits and days behind, ABI change pending
+- [ ] The watcher digest shows one drift line per imported source: pinned versus latest release, commits and days behind, ABI change pending; for Brand, the new icons, wallpapers and cursor sets waiting
 - [ ] Every `--propose` pull request is tracked until merged, with an alert after a few days open
 - [ ] Heliograph handshake: the SDK announces a release, the OS answers with the pin it took
-- [ ] Commit: `"imports: the SDK import runs itself, end to end"`
+- [ ] Commit: `"imports: every imported source updates itself, end to end"`
 
-**Test checkpoint:** a fixture SDK tag is imported in a throwaway worktree, a green run lands it with its ABI diff, a red run files a section and leaves the pin, and the watcher digest shows the drift line.
+**Test checkpoint:** a fixture SDK tag and a fixture Brand release are each imported in a throwaway worktree, a green run lands it (with its ABI diff, or its asset list), a red run files a section and leaves the pin, and the watcher digest shows each source's drift line.
 
