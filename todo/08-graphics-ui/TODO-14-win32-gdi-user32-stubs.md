@@ -193,7 +193,7 @@ Windows DLL icon indices are zero-based positions, distinct from negative resour
 
 **Design:** [`shell.md#window-chrome`](../../docs/design/shell.md#window-chrome), [`icons.md#system-icons`](../../docs/design/icons.md#system-icons)
 
-`LoadCursor(NULL, IDC_ARROW/IDC_WAIT/IDC_IBEAM/IDC_HAND/IDC_SIZEALL/etc.)` → `CURSOR_*` enum. `SetCursor(hCursor)` → `cursor_set_shape()`. `LoadIcon(NULL, IDI_*)` → `win32_shell_icon` lookup. `GetSystemMetrics(SM_*)` → WM/display state.
+`LoadCursor(NULL, IDC_ARROW/IDC_WAIT/IDC_IBEAM/IDC_HAND/IDC_SIZEALL/etc.)` → `CURSOR_*` enum. `SetCursor(hCursor)` → `cursor_set_shape()`. `LoadIcon(NULL, IDI_*)` → `win32_idi_to_sysicon()` lookup. `GetSystemMetrics(SM_*)` → WM/display state.
 
 **Files:** `src/desktop/win32/user32_sys.c` (new), `include/desktop/win32/user32.h` (extend)
 
