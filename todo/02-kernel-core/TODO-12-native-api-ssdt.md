@@ -106,7 +106,9 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  41   | Review follow-up: Native signatures of thread and process creation                                 | §35                |  [ ]   |
 | 💎  |  42   | Review follow-up: Handle widths and the remaining native signatures                                | §41                |  [ ]   |
 | 💎  |  43   | Review follow-up 2: Native signatures of the file services -- 6 left when its review chain stopped | §35                |  [x]   |
-| 💎  |  44   | Review follow-up 3: Native signatures of the file services -- 1 left when its review chain stopped | §43                |  [ ]   |
+| 💎  |  44   | Review follow-up 3: Native signatures of the file services                                         | §43                |  [ ]   |
+| 💎  |  45   | FAT32 chain trust: one repair rule and checked successors                                          | §44                |  [ ]   |
+| 💎  |  46   | FAT32 write-path performance: growth, gaps and first clusters                                      | §45                |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both have equivalents for these categories.
 > ⭐ = exclusive -- the ZwXxx privilege layer, the audit hook, SSDT integrity protection, and the IOSB/LastError unified path go beyond what Linux offers.
@@ -2355,7 +2357,7 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
 
 > **User impact:** Supersede destroys hidden and system FAT32 files without matching attributes, and the other findings below, stay in the shipped code until this section lands.
 
-Section 43 (Review follow-up 2: Native signatures of the file services) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+Section 43 (Review follow-up 2: Native signatures of the file services) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case. Split 2026-12-13 (20 items): the FAT32 chain-trust items moved to section 45 and the FAT32 write-path performance items to section 46.
 
 - [ ] Supersede destroys hidden and system FAT32 files without matching attributes
   - P1, round pass at `28f6d800b`, `src/kernel/nt/nt_syscall.c:469-470`
@@ -2363,9 +2365,34 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
   - Builds on the VFS attribute model in 05-storage-filesystems/TODO-04 section 22 (item: "The read-only file attribute holds"); this section carries FileAttributes from NtCreateFile.
 - [ ] FAT32 directory delete-on-close through a mounted FAT32 volume: open an empty and a nonempty directory with delete-on-close, close them, only the empty one goes (XREF: section 43)
 - [ ] A DELETE-only native open through user-mode dispatch: refused under a stdio pledge and an unveil without create, opened for an allowed task (XREF: section 43)
+- [ ] Read-only IXFS still grants changing opens
+  - Check first: section 43 round 5 claims this fixed ("IXFS on a read-only volume refuses changing opens and creates as write-protected").
+- [ ] Read-only directory replacement reports the wrong native status
+  - Check first: section 43 round 5 claims this fixed ("An overwrite or supersede of a directory collides (VFS_O_NONDIR) before a read-only driver's open policy").
+- [x] [record] The closing handoff omits three outstanding performance findings
+  - Done: the three are filed in this section.
+
+## 45. FAT32 chain trust: one repair rule and checked successors
+
+> **Spawned-by:** §44 (split)
+
+The chain-correctness half of section 44: fsck stops repairing case by case, and reads and growth trust only successors the volume map can prove.
+
 - [ ] Replace case-by-case FAT32 chain repair with one rule: fsck repairs a chain only when the whole volume map proves it consistent; otherwise it reports it and changes nothing
   - Why: section 43's last 25 commits each closed one repair case the previous fix opened (watcher steer, 2026-12-12); the class closes only with the rule.
   - Done when: one volume-wide cluster-owner map decides every repair, the per-case repair branches in `src/kernel/fs/fat32/fat32_fsck.c` are gone, and a regression covers an ambiguous map (two owners, a cycle, a short chain) changing nothing on disk.
+- [ ] [plan-delivery] FAT32 reads still accept cluster 1 as a chain successor
+  - P2, completion pass at `3ecd3cf4a`, `src/kernel/fs/fat32/fat32_core.c:501-507`
+  - Recommendation: Reject cluster 1 as a successor and add a regression covering both a read starting in the affected cluster and a read spanning the preceding cluster.
+- [ ] [plan-delivery] Failed FAT32 growth leaves the first-cluster cache stale
+  - P2, completion pass at `f9da0d054`, `src/kernel/fs/fat32/fat32_ops.c:1052-1063`
+  - Recommendation: Invalidate the affected directory listing when first-cluster publication succeeds or has an uncertain outcome. Add a regression starting with a zero-cluster file, failing the subsequent size update, closing and reopening, then verifying retry reuses the allocation and fsck finds no lost chain.
+
+## 46. FAT32 write-path performance: growth, gaps and first clusters
+
+> **Spawned-by:** §44 (split)
+
+The performance half of section 44: each item names the redundant FAT lookup or data-sector write to remove, and the duplicates close with the item they name.
 
 - [ ] Incremental growth through surplus clusters still walks from the beginning
   - P2, performance pass at `4eec68e14`, `src/kernel/fs/fat32/fat32_ops.c:985-1012`
@@ -2376,10 +2403,6 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [ ] Alternating header updates and appends repeatedly traverse the entire file
   - P2, performance pass at `4eec68e14`, `src/kernel/fs/fat32/fat32_ops.c:466-480`
   - Recommendation: When the requested index reaches or exceeds the proven tail index, start from chain_tail instead of an earlier cursor and follow checked successors as needed. Measure FAT lookups while alternating header overwrites with single-cluster appends.
-- [ ] [plan-delivery] Failed FAT32 growth leaves the first-cluster cache stale
-  - P2, completion pass at `f9da0d054`, `src/kernel/fs/fat32/fat32_ops.c:1052-1063`
-  - Recommendation: Invalidate the affected directory listing when first-cluster publication succeeds or has an uncertain outcome. Add a regression starting with a zero-cluster file, failing the subsequent size update, closing and reopening, then verifying retry reuses the allocation and fsck finds no lost chain.
-
 - [ ] Creating and filling a FAT32 file still writes its first cluster twice
   - P2, performance pass at `3ecd3cf4a`, `src/kernel/fs/fat32/fat32_write.c:79-95`
   - Recommendation: Publish empty regular files with first_cluster zero and defer allocation to the existing fresh-cluster write path. Add a create-through-VFS regression that counts data-sector writes across creation and the first aligned write.
@@ -2389,14 +2412,6 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [ ] Small gapped writes perform two read-modify-write cycles on the same sector
   - P2, performance pass at `3ecd3cf4a`, `src/kernel/fs/fat32/fat32_ops.c:912-917`
   - Recommendation: Defer zeroing the gap portion of the payload's first sector to the payload read-modify-write operation. Test repeated padded records within existing clusters and assert one data-sector read and write per record.
-- [ ] [plan-delivery] FAT32 reads still accept cluster 1 as a chain successor
-  - P2, completion pass at `3ecd3cf4a`, `src/kernel/fs/fat32/fat32_core.c:501-507`
-  - Recommendation: Reject cluster 1 as a successor and add a regression covering both a read starting in the affected cluster and a read spanning the preceding cluster.
-
-- [ ] Read-only IXFS still grants changing opens
-  - Check first: section 43 round 5 claims this fixed ("IXFS on a read-only volume refuses changing opens and creates as write-protected").
-- [ ] Read-only directory replacement reports the wrong native status
-  - Check first: section 43 round 5 claims this fixed ("An overwrite or supersede of a directory collides (VFS_O_NONDIR) before a read-only driver's open policy").
 - [ ] Creating and filling a FAT32 file writes its first cluster twice
   - Close with: same finding as "Creating and filling a FAT32 file still writes its first cluster twice" in this section.
 - [ ] Creating and filling a file writes its first cluster twice
@@ -2407,8 +2422,6 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
   - Close with: same finding as "Writes beyond EOF zero and rewrite the newly allocated destination cluster" in this section.
 - [ ] Small gapped writes perform two read-modify-write cycles per sector
   - Close with: same finding as "Small gapped writes perform two read-modify-write cycles on the same sector" in this section.
-- [ ] [record] The closing handoff omits three outstanding performance findings
-  - Done: the three are filed in this section.
 
 ---
 
