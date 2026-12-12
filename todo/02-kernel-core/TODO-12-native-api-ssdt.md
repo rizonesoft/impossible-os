@@ -2274,6 +2274,15 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Recommendation: Assert STATUS_SUCCESS from both unveil_add calls before evaluating the corresponding gate results.
   - Fixed: both `unveil_add` calls are asserted STATUS_SUCCESS before the gate is asked
 
+- [x] FAT32 directory deletion regression still bypasses open and commit
+  - P3, plan pass at `39c7bc652`, `src/kernel/test/test_fat32.c:2442-2458`
+  - Recommendation: Mount the FAT32 fixture and open both directories through the actual delete-on-close path. Close them and verify that the empty directory disappears and the nonempty directory retains its child.
+  - Moved: section 44 (item: "FAT32 directory delete-on-close through a mounted FAT32 volume"); needs a mounted FAT32 fixture
+- [x] DELETE-only pledge regression still bypasses user-mode dispatch
+  - P3, plan pass at `39c7bc652`, `src/kernel/test/test_nt_file_native.c:1240-1271`
+  - Recommendation: Exercise a DELETE-only native open through user-mode dispatch with restricted pledge permissions, an unveil rule lacking create permission, and an authorized control. Verify the expected refusal or successful handle acquisition.
+  - Moved: section 44 (item: "A DELETE-only native open through user-mode dispatch"); needs a ring-3 test harness
+
 
 
 ---
@@ -2290,6 +2299,8 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
   - P1, round pass at `28f6d800b`, `src/kernel/nt/nt_syscall.c:469-470`
   - Recommendation: Carry requested attributes through the destructive open and enforce the stored hidden and system bits under the FAT32 volume lock before truncation. Test mismatched and matching attributes against populated files.
   - Builds on the VFS attribute model in 05-storage-filesystems/TODO-04 section 22 (item: "The read-only file attribute holds"); this section carries FileAttributes from NtCreateFile.
+- [ ] FAT32 directory delete-on-close through a mounted FAT32 volume: open an empty and a nonempty directory with delete-on-close, close them, only the empty one goes (XREF: section 43)
+- [ ] A DELETE-only native open through user-mode dispatch: refused under a stdio pledge and an unveil without create, opened for an allowed task (XREF: section 43)
 
 ---
 

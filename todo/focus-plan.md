@@ -42,8 +42,8 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T33 §27` | Review follow-up 2: Per-Process PML4: Kernel High Shared, User Low Private  | none  |    18 |
 | [x]  | `D02 T12 §34` | Per-service SSDT argument counts                                            | none  |    59 |
 | [x]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                    | none  |    51 |
-| [/]  | `D02 T12 §43` | Review follow-up 2: Native signatures of the file services                  | none  |    75 |
-| [ ]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                  | none  |     1 |
+| [/]  | `D02 T12 §43` | Review follow-up 2: Native signatures of the file services                  | none  |    77 |
+| [ ]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                  | none  |     3 |
 | [ ]  | `D05 T04 §19` | Create options: share access, file attributes and the create race           | none  |     6 |
 | [ ]  | `D05 T04 §20` | Byte-range locks the Windows way                                            | none  |     3 |
 | [ ]  | `D02 T12 §41` | Review follow-up: Native signatures of thread and process creation          | none  |     3 |
@@ -209,4 +209,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                      | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                        | none  |    13 |
 
-<!-- track: end sha256=f77ae77c5c23b6a789e62dc460f5ced1e10815c7323695dc1c2548f378884f9e -->
+<!-- track: end sha256=aefe713fa35812e730e2f3f68b8650d9ee7f299666f08a043901b6729b848cf3 -->
