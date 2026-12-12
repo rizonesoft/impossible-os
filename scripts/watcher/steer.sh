@@ -104,7 +104,11 @@ fi
 state=held entered=0
 for _ in 1 2 3 4 5; do
   tm send-keys -t "$PANE" Enter || { state=failed; break; }
-  entered=1
+  if [ "$entered" -eq 0 ]; then
+    entered=1
+    # From the first Enter on, the steer may be submitted: a steer stopped from now on records that, once.
+    trap 'log "(submitted, unverified) " "$2"; echo "stopped after Enter to $NAME ($PANE): submitted, unverified" >&2; exit 3' TERM INT HUP
+  fi
   sleep 1
   # Once an Enter went in, the steer may be submitted: a screen that cannot be read now is unverified, not undelivered.
   screen=$(capture) && [ -n "$screen" ] || { state=unreadable; break; }
@@ -112,6 +116,7 @@ for _ in 1 2 3 4 5; do
   case "$now" in held) state=held ;; empty) state=sent; break ;; *) state=unreadable; break ;; esac
 done
 # Any Enter that went in may have submitted the steer: an end that is not a confirmed delivery is then unverified.
+trap - TERM INT HUP
 [ "$state" != sent ] && [ "$entered" -eq 1 ] && state=unreadable
 case "$state" in
   sent) log "" "$2"; echo "delivered to $NAME ($PANE)" ;;

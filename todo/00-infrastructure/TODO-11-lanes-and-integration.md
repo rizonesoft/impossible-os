@@ -2217,6 +2217,13 @@ One registry names every lane by number, and the integrator and the watcher both
   - P2, completion pass at `aed1fb14b`, `scripts/watcher/check.sh:27-34`
   - Recommendation: Always terminate each live row, using an explicit empty-pane status when filtering leaves no text. Exercise check.sh with a blank live pane followed by a retired or unavailable lane and assert separate rows for all sixteen numbers.
 
+- [x] Unicode width undercount still permits false delivery acknowledgement: a wrapped row with any non-ASCII character never matches
+  - P2, reconciliation pass at `39cd3f646`, `scripts/watcher/panes.py:418-420`
+  - Recommendation: Use terminal-compatible display widths or conservatively reject ambiguous Unicode wrapping. Add a regression covering the reproduced row and both candidate instructions.
+- [x] Cancellation after Enter loses the uncertain submission record: a signal after the first Enter records submitted, unverified (exit 3)
+  - P2, reconciliation pass at `39cd3f646`, `scripts/watcher/steer.sh:104-118`
+  - Recommendation: Handle catchable termination signals during submission and verification through a shared finalizer that records an uncertain submission exactly once and returns exit 3 after Enter succeeds. Add a cancellation regression.
+
 ## 40. Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look
 
 > **Spawned-by:** section 38 (split)

@@ -856,3 +856,33 @@ def test_every_digest_row_ends_even_for_a_blank_live_pane(tmp_path, servers):
     r = subprocess.run(["bash", str(SCRIPTS / "watcher/digest-rows.sh")], input=rows, capture_output=True,
                        text=True, timeout=60)
     assert r.stdout.splitlines() == ["10 mechanics: (no text on screen)", "11 - (-): retired"], r.stdout
+
+
+def test_a_wrapped_row_with_any_non_ascii_character_never_matches():
+    row = "❯ " + "".join(chr(c) for c in range(0x3248, 0x3250)) + " check lane-1"
+    screen = "\n".join([RULE, row, "  2", RULE])
+    for steer in (row[2:] + "2", row[2:] + " 2"):
+        assert panes.box_state(screen, steer) == panes.OTHER, steer
+    one_row = "\n".join([RULE, "❯ café lane-12", RULE])                 # one row: no wrap to doubt
+    assert panes.box_state(one_row, "café lane-12") == panes.HELD
+
+
+def test_a_steer_stopped_after_its_enter_records_submitted_unverified(tmp_path, servers):
+    import signal
+    import time
+    root = _fake_claude(tmp_path, servers("sigterm"), FAKE_BOX_STUCK)
+    env = {**_steer_env(tmp_path, root), "PATH": f"{_shim(tmp_path, 99)}:{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    p = subprocess.Popen(["bash", str(SCRIPTS / "watcher/steer.sh"), "mechanics", "hello"], env=env,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        for _ in range(200):
+            if any(k.rstrip().endswith("Enter") for k in _keys(tmp_path)):
+                break
+            time.sleep(0.05)
+        p.send_signal(signal.SIGTERM)
+        _, err = p.communicate(timeout=30)
+    finally:
+        if p.poll() is None:
+            p.kill()
+    assert p.returncode == 3 and "submitted, unverified" in err, (p.returncode, err)
+    assert "mechanics: (submitted, unverified) hello" in (root / ".claude/overnight/watcher/steering.log").read_text()

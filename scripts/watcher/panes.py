@@ -425,13 +425,16 @@ def _wrapped_equal(pairs, want, width):
     included. A row that ends short of the box's right edge was word-wrapped, so the break took exactly one space of
     WANT ("inspect lane-1" over "2" is "inspect lane-1 2", never "lane-12"). A row that reaches the edge may have been
     cut inside a word or wrapped at a space, and the screen cannot say which: never a match, so the steer is left
-    unsubmitted rather than risk sending different text."""
+    unsubmitted rather than risk sending different text. A wrapped row with any non-ASCII character is never a match
+    either: terminals disagree on how wide some characters are, so where its edge lies cannot be told."""
     pos = 0
     for i, (drawn, row) in enumerate(pairs):
         if want[pos:pos + len(row)] != row:
             return False
         pos += len(row)
         if i < len(pairs) - 1:
+            if not drawn.isascii():
+                return False                         # a wrapped row's width cannot be told for every character: unknown
             if _cols(drawn) >= width - 3:
                 return False                         # a row that reaches the edge may have been cut or wrapped: unknown
             if pos >= len(want) or want[pos] != " ":
