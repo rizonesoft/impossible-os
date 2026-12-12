@@ -35,12 +35,21 @@ log() {   # the flag is set after the write: a stop between the two can log twic
   [ "$logged" -eq 0 ] || return 0
   exec 8>&-                                         # the steer is over: its lock is released before any write
   mkdir -p "$D"
-  # Only a regular file (or none yet) is appended to: an append there cannot block, a FIFO or device could.
-  if [ -e "$D/steering.log" ] && [ ! -f "$D/steering.log" ]; then
-    echo "steering.log is not a regular file; this steer was not logged" >&2
-  else
-    printf '%s %s: %s%s\n' "$(date -Is)" "${NAME:-$T}" "$1" "$TEXT" >> "$D/steering.log"
-  fi
+  # One open, without blocking, and the write goes through that same descriptor only when it is a regular file: a
+  # FIFO or device at the path, even one swapped in mid-way, can never block the steer.
+  python3 -c '
+import os, stat, sys, time
+try:
+    fd = os.open(sys.argv[1], os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK | os.O_CLOEXEC, 0o644)
+except OSError as exc:      # a FIFO with no reader (ENXIO) and anything else that cannot be opened at once
+    sys.exit(f"steering.log is not a regular file that can be opened ({exc.strerror}); this steer was not logged")
+try:
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        sys.exit("steering.log is not a regular file; this steer was not logged")
+    os.write(fd, (time.strftime("%Y-%m-%dT%H:%M:%S%z") + " " + " ".join(sys.argv[2:4]) + sys.argv[4] + "\n").encode())
+finally:
+    os.close(fd)
+' "$D/steering.log" "${NAME:-$T}:" "$1" "$TEXT" || true
   logged=1
 }
 # From the moment an Enter (or a lane send) is dispatched the steer may be submitted: a steer stopped from then on

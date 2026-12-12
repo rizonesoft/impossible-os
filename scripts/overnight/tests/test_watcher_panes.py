@@ -941,3 +941,21 @@ def test_a_fifo_at_the_steering_log_never_holds_the_steer_or_its_lock(tmp_path, 
     assert r.returncode == 0 and "not a regular file" in r.stderr and time.monotonic() - t < 30, r.stderr
     with open(root / ".claude/overnight/watcher/locks/steer-mechanics.lock", "w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_a_fifo_swapped_in_with_a_reader_never_blocks_the_steer_log(tmp_path, servers):
+    """A FIFO that has a reader opens fine without blocking; the opened descriptor is not a regular file, so nothing
+    is written to it, and a full pipe can never hold the steer."""
+    import time
+    root = _fake_claude(tmp_path, servers("logswap"), FAKE_BOX)
+    d = root / ".claude/overnight/watcher"
+    d.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(d / "steering.log")
+    reader = os.open(d / "steering.log", os.O_RDONLY | os.O_NONBLOCK)              # a reader that never reads
+    try:
+        t = time.monotonic()
+        r = _steer(tmp_path, root)
+        assert r.returncode == 0 and "not a regular file" in r.stderr and time.monotonic() - t < 30, r.stderr
+        assert os.read(reader, 4096) == b""                                          # nothing went into the pipe
+    finally:
+        os.close(reader)
