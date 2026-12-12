@@ -2170,3 +2170,42 @@ def test_a_section_the_primary_checkout_cannot_read_admits_no_worker(four_repo, 
     claims = four_repo["state"] / "impossible-os" / "lanes" / "bus" / "claims.json"
     held = json.loads(claims.read_text())["claims"] if claims.exists() else {}
     assert not any(c.get("owner") == "lane-1" for c in held.values()), held
+
+
+def test_admission_reads_sections_the_way_the_planner_does(four_repo):
+    """A section's text comes from the roadmap's one splitter (todo_fence.section_blocks): an indented heading still
+    opens the row, so its protected file is seen; a heading in a code fence is an example and opens nothing."""
+    primary = four_repo["primary"]
+    todo = primary / TODO
+    todo.write_text(todo.read_text() + "\n  ## 2. Indented\n\n- [ ] Record the import in `todo/imports.json`\n"
+                    "\n## 3. Fenced example\n\n```\n## 4. Not a row\n```\n\n- [ ] Plain\n"
+                    "\n## 4. Real four\n\n- [ ] Record the import in `todo/imports.json`\n")
+    bus._SECTIONS.clear()
+    assert "orchestrator-only" in (bus._protected_row(primary, TODO, 2) or "")
+    assert bus._protected_row(primary, TODO, 3) is None
+    assert "orchestrator-only" in (bus._protected_row(primary, TODO, 4) or "")   # the fenced copy never shadows it
+
+
+def test_main_infers_no_lease_from_a_todo_it_cannot_read(four_repo, monkeypatch, capsys):
+    """Main's inferred lease reads the section strictly: an unreadable TODO publishes no claim (a TODO-only lease
+    would leave the files main meant to edit open to another lane)."""
+    primary = four_repo["primary"]
+    real_index = bus._section_index
+
+    def unreadable(root, tf):
+        if tf == TODO:
+            raise PermissionError(13, "simulated", tf)
+        return real_index(root, tf)
+    monkeypatch.setattr(bus, "_section_index", unreadable)
+    monkeypatch.chdir(primary)
+    with contextlib.suppress(SystemExit):
+        rc = bus.main(["--repo-root", str(primary), "claim-section", "main", "--todo", TODO, "--section", "1"])
+        assert rc != 0
+    out = capsys.readouterr()
+    assert '"claimed"' not in out.out and "cannot be read to infer the lease" in out.out + out.err, out
+    cfile = four_repo["tmp"] / "candidates-main-unreadable.json"
+    cfile.write_text(json.dumps([{"todo_file": TODO, "section": 1}]))
+    with contextlib.suppress(SystemExit):
+        bus.main(["--repo-root", str(primary), "claim-next", "main", "--candidates-json", str(cfile)])
+    out = capsys.readouterr()
+    assert '"claimed"' not in out.out and "cannot be read to infer the lease" in out.out + out.err, out

@@ -50,6 +50,7 @@ def run(argv, env, cwd, check=False, timeout=120):
 def lane_env(tmp_path):
     primary = tmp_path / "primary"
     for rel in ("scripts/lanes.py", "scripts/lane_bus.py", "scripts/lane.sh", "scripts/review_pin.py", "scripts/lane_registry.py",
+                "scripts/todo_fence.py", "scripts/todo-graph/cache_schema.py",   # the bus reads sections with these
                 "scripts/agy-hook-bridge.py", "scripts/overnight/lane-heartbeat.sh",
                 "docs/infrastructure/lane-prompts/orchestrator.md", "docs/infrastructure/lane-prompts/worker.md",
                 ".agents/hooks.json", ".agents/skills.json"):
@@ -2225,9 +2226,7 @@ def test_lane_14_starts_as_a_codex_lane_and_claims_its_phase_4_row(lane_env):
     (primary / sched).write_text("## 1. Sched\n\n- [ ] Change `src/kernel/k.c`\n\n"
                                  "## 2. Shell row\n\n- [ ] Change `src/kernel/k.c`\n")
     (primary / "src/kernel/k.c").write_text("int k(void) { return 0; }\n")
-    for helper in ("todo-plan.py", "todo_fence.py", "todo-graph/cache_schema.py"):   # the plan writer's track grammar
-        (primary / "scripts" / helper).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(REPO / "scripts" / helper, primary / "scripts" / helper)
+    shutil.copy(REPO / "scripts/todo-plan.py", primary / "scripts/todo-plan.py")     # the plan writer's track grammar
     mp = primary / ".conclave/lanes.toml"
     mp.write_text(mp.read_text() + '\n[lane.lane-14]\nengine = "codex"\nmodel = "gpt-6.3-astra"\neffort = "medium"\n'
                   'worktree = "../impossible-os-lane-14"\npaths = []\noutput = "commits"\nrole = "worker"\n'

@@ -71,6 +71,12 @@ def _load_review_pin():
 
 
 @functools.lru_cache(maxsize=1)
+@functools.lru_cache(maxsize=1)
+def _todo_fence():
+    """scripts/todo_fence.py, loaded once per process."""
+    return _load_todo_fence()
+
+
 def _load_todo_fence():
     """scripts/todo_fence.py by path, as this script loads its other siblings (a pin narrowed to files reads their
     successors the way the todo tools do)."""
@@ -145,7 +151,6 @@ KNOWN_CODE_PREFIXES = (
     ".agents/",
     ".githooks/",
 )
-SECTION_HEADING_RE = re.compile(r"^##\s+(\d+)\.\s+(.*)$")
 
 
 class BusError(RuntimeError):
@@ -882,28 +887,28 @@ def _section_index(repo_root: Path, todo_file: str) -> dict[int, str]:
     key = (str(p), st.st_ino, st.st_mtime_ns, st.st_size)
     got = _SECTIONS.get(key)
     if got is None:
-        got, num, lines = {}, None, []
-        for ln in p.read_text(encoding="utf-8").splitlines():
-            m = SECTION_HEADING_RE.match(ln)
-            if m:
-                if num is not None and num not in got:
-                    got[num] = "\n".join(lines)
-                num, lines = int(m.group(1)), [ln]
-            elif num is not None:
-                lines.append(ln)
-        if num is not None and num not in got:
-            got[num] = "\n".join(lines)
+        got = {}
+        # The roadmap's one section splitter (todo_fence.section_blocks): an indented heading is a section, a
+        # heading inside a code fence (an example) is not, exactly as the planner and the todo tools read them.
+        for n, _title, lines in _todo_fence().section_blocks(p.read_text(encoding="utf-8")):
+            got.setdefault(n, "\n".join(lines))
         if len(_SECTIONS) > 256:
             _SECTIONS.clear()
         _SECTIONS[key] = got
     return got
 
 
+def _section_text(repo_root: Path, todo_file: str, section_n: int) -> str:
+    """The section's text, strictly: "" when the file was read and holds no such section, and an OSError or
+    UnicodeDecodeError when it could not be read. What a lease is inferred from, never a guess."""
+    return _section_index(repo_root, todo_file).get(int(section_n), "")
+
+
 def _infer_section_text(repo_root: Path, todo_file: str, section_n: int) -> str:
-    """The section's text, or "" when it cannot be read (a hint only: admission decides by _protected_row, which
-    refuses a worker when the primary checkout's section cannot be established)."""
+    """The section's text, or "" when it cannot be read: a candidate's descriptive text only. A lease is inferred
+    from _section_text and admission decided by _protected_row, both of which refuse on a failed read."""
     try:
-        return _section_index(repo_root, todo_file).get(int(section_n), "")
+        return _section_text(repo_root, todo_file, section_n)
     except (OSError, UnicodeDecodeError):
         return ""
 
@@ -1699,7 +1704,7 @@ def _pin_files(root: Path, pin: list[str]) -> set[str]:
     key = (str(root), tuple(pin))
     if key in _PIN_FILES:
         return _PIN_FILES[key]
-    todo_fence = _load_todo_fence()                  # loaded only when a pin narrows to files
+    todo_fence = _todo_fence()                       # loaded only when a pin narrows to files
     todo_dir = root / "todo"
     out: set[str] = set()
     queue: list[tuple[str, int]] = []
@@ -2014,8 +2019,13 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                     # The section as the primary checkout (pin_root, whatever checkout runs this) holds it now, not the
                     # text read when the candidate was listed: main may have tied the row to an orchestrator-only file
                     # since (todo/answers.md Q146).
-                    c_paths, why = _infer_leased_paths(pin_root, tf, _infer_section_text(pin_root, tf, int(sec)),
-                                                       allow_orchestrator=is_main, lane_map=now_map)
+                    try:
+                        text = _section_text(pin_root, tf, int(sec))
+                    except (OSError, UnicodeDecodeError) as exc:     # no lease is inferred from a failed read
+                        skipped.append({"claim": key, "reason": f"{tf} cannot be read to infer the lease: {exc}"})
+                        continue
+                    c_paths, why = _infer_leased_paths(pin_root, tf, text, allow_orchestrator=is_main,
+                                                       lane_map=now_map)
                     if why:
                         skipped.append({"claim": key, "reason": why})
                         continue
@@ -2105,10 +2115,11 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
     if args.paths:
         paths = _validate_paths([todo_file, *args.paths.split(",")], allow_orchestrator=is_main)
     else:
-        paths, why = _infer_leased_paths(
-            repo_root, todo_file, _infer_section_text(repo_root, todo_file, sec), allow_orchestrator=is_main,
-            lane_map=lane_map,
-        )
+        try:
+            text = _section_text(repo_root, todo_file, sec)
+        except (OSError, UnicodeDecodeError) as exc:      # no lease is inferred from a failed read
+            raise BusError(f"{todo_file} cannot be read to infer the lease: {exc}") from exc
+        paths, why = _infer_leased_paths(repo_root, todo_file, text, allow_orchestrator=is_main, lane_map=lane_map)
         if why:
             raise BusError(why)
     routed = _refuse_claude_routed(lane_map, paths, is_main)
