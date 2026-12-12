@@ -787,9 +787,12 @@ static uint32_t s43_active_slots(void)
     return n;
 }
 
+static uint32_t s43_open_calls;
+
 static int s43_open(struct vfs_node *node, uint32_t flags)
 {
     (void)node;
+    s43_open_calls++;
     /* VFS_O_CREATE too: the driver must never be asked to create here */
     if (s43_read_only && (flags & (VFS_O_WRITE | VFS_O_APPEND | VFS_O_CREATE | VFS_O_TRUNC | VFS_O_DELETE |
                                    VFS_O_DELETE_ON_CLOSE)))
@@ -867,13 +870,13 @@ static int s43_create_ro;        /* the create op refuses as a read-only volume 
 static int s43_create_op(struct vfs_node *dir, const char *name, uint8_t type)
 {
     (void)dir;
-    (void)type;
     s43_creates++;
     if (s43_create_ro)
         return -VFS_OPEN_EROFS;
     if (!s43_create_ok || name[0] != 'N' || name[1] != '\0')
         return -1;
     s43_new_exists = 1;
+    s43_new.type = type;            /* what the open asked to make */
     return 0;
 }
 
@@ -889,7 +892,7 @@ static int s43_unlink(struct vfs_node *dir, const char *name)
 
 static void test_nt_create_failed_delivery_keeps_file(void)
 {
-    static struct vfs_ops ops, file_ops;
+    static struct vfs_ops ops, file_ops, dir_ops;
     static struct vfs_fs_driver drv;
     static char path[] = "?:\\F";
     static UNICODE_STRING name;
@@ -907,8 +910,10 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     file_ops.truncate = s43_truncate;
     file_ops.open = s43_open;
     memset(&s43_dir, 0, sizeof(s43_dir));
+    dir_ops = ops;
+    dir_ops.open = s43_open;      /* the read-only policy reaches the directory */
     s43_dir.type = VFS_DIRECTORY;
-    s43_dir.ops = &ops;
+    s43_dir.ops = &dir_ops;
     s43_dir.parent = &s43_root;
     s43_dir.name[0] = 'D';
     drv.name = "test-s43";
@@ -1517,6 +1522,7 @@ static void test_nt_create_failed_delivery_keeps_file(void)
         dname.Buffer = (uint16_t *)(uintptr_t)dpath;
         doa = oa;
         doa.ObjectName = &dname;
+        s43_open_calls = 0;
         for (i = 0; i < 6; i++) {
             dh = 0;
             s43_read_only = i >= 3;   /* on a read-only volume too: a collision first */
@@ -1529,11 +1535,63 @@ static void test_nt_create_failed_delivery_keeps_file(void)
             if (dh)
                 NtClose(&task_current()->handle_table, dh);
         }
+        TEST_ASSERT_EQ(s43_open_calls, 0u, "before the driver's open policy is asked");
         dh = 0;
         TEST_ASSERT_EQ((uint64_t)s43_create(&doa, GENERIC_READ, FILE_OPEN, 0, 0, &dh), (uint64_t)STATUS_SUCCESS,
                        "while opening the directory opens");
+        TEST_ASSERT_EQ(s43_open_calls, 1u, "through the driver's open");
         if (dh)
             NtClose(&task_current()->handle_table, dh);
+
+        /* The object type asked for: a file is not a directory, a directory
+         * is not a file, and a directory is only opened or created. */
+        dh = 0;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &dh),
+                       (uint64_t)STATUS_NOT_A_DIRECTORY, "a directory open of a file is refused");
+        TEST_ASSERT_EQ(dh, (HANDLE)0, "with no handle");
+        TEST_ASSERT_EQ((uint64_t)s43_create(&doa, GENERIC_READ, FILE_OPEN, FILE_NON_DIRECTORY_FILE, 0, &dh),
+                       (uint64_t)STATUS_FILE_IS_A_DIRECTORY, "a file open of a directory is refused");
+        TEST_ASSERT_EQ(dh, (HANDLE)0, "with no handle");
+        TEST_ASSERT_EQ(s43_dir.ref_count, 0u, "and holds nothing");
+        TEST_ASSERT_EQ((uint64_t)s43_create(&doa, GENERIC_READ, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &dh),
+                       (uint64_t)STATUS_SUCCESS, "a directory open of a directory opens");
+        if (dh)
+            NtClose(&task_current()->handle_table, dh);
+        dh = 0;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN, FILE_NON_DIRECTORY_FILE, 0, &dh),
+                       (uint64_t)STATUS_SUCCESS, "a file open of a file opens");
+        if (dh)
+            NtClose(&task_current()->handle_table, dh);
+        dh = 0;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&doa, GENERIC_READ, FILE_OPEN,
+                                            FILE_DIRECTORY_FILE | FILE_NON_DIRECTORY_FILE, 0, &dh),
+                       (uint64_t)STATUS_INVALID_PARAMETER, "both types at once are refused");
+        TEST_ASSERT_EQ((uint64_t)s43_create(&doa, GENERIC_WRITE, FILE_OVERWRITE_IF, FILE_DIRECTORY_FILE, 0, &dh),
+                       (uint64_t)STATUS_INVALID_PARAMETER, "and so is a directory overwrite");
+        TEST_ASSERT_EQ(dh, (HANDLE)0, "with no handle");
+        {
+            static char mpath[] = "?:\\N";
+            static UNICODE_STRING mname;
+            OBJECT_ATTRIBUTES moa = oa;
+
+            mpath[0] = letter;
+            mname.Length = sizeof(mpath) - 1;
+            mname.MaximumLength = sizeof(mpath);
+            mname.Buffer = (uint16_t *)(uintptr_t)mpath;
+            moa.ObjectName = &mname;
+            s43_new_exists = 0;
+            s43_create_ok = 1;
+            dh = 0;
+            TEST_ASSERT_EQ((uint64_t)s43_create(&moa, GENERIC_READ, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &dh),
+                           (uint64_t)STATUS_SUCCESS, "a directory create makes a directory");
+            s43_create_ok = 0;
+            TEST_ASSERT_EQ(s43_new.type, (uint8_t)VFS_DIRECTORY, "of the directory type");
+            TEST_ASSERT_EQ(s43_iosb.Information, (uint64_t)FILE_CREATED, "as FILE_CREATED");
+            if (dh)
+                NtClose(&task_current()->handle_table, dh);
+            s43_new_exists = 0;
+            s43_new.type = VFS_FILE;
+        }
     }
 
     /* A delete the driver refuses at the last close is reported. */

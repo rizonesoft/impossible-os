@@ -558,7 +558,7 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int 
 
             if ((flags & VFS_O_TRUNC) && !(flags & (VFS_O_WRITE | VFS_O_SUPERSEDE)))
                 VFS_OPEN_FAIL(VFS_OPEN_EACCES);
-            crc = vfs_create(path, VFS_FILE);
+            crc = vfs_create(path, (flags & VFS_O_DIRECTORY) ? VFS_DIRECTORY : VFS_FILE);
             if (crc == -VFS_OPEN_EROFS)
                 VFS_OPEN_FAIL(VFS_OPEN_EROFS);
             node = walk_path(mounts[idx].root, rest);
@@ -602,8 +602,13 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int 
      * one asking for delete-on-close included (Windows: STATUS_DELETE_PENDING). */
     if (node->delete_on_close || node->delete_disposition)
         VFS_OPEN_FAIL(VFS_OPEN_EDELETE);
-    /* A file-replacing open of a directory collides before the driver's
-     * open policy (a read-only volume) is consulted. */
+    /* The object type the open asked for, then a file-replacing open of a
+     * directory (a collision), all before the driver's open policy (a
+     * read-only volume) is consulted. */
+    if ((flags & VFS_O_DIRECTORY) && !(node->type & VFS_DIRECTORY))
+        VFS_OPEN_FAIL(VFS_OPEN_ENOTDIR);
+    if ((flags & VFS_O_NOTDIR) && (node->type & VFS_DIRECTORY))
+        VFS_OPEN_FAIL(VFS_OPEN_EISDIR);
     if ((flags & VFS_O_NONDIR) && !(node->type & VFS_FILE))
         VFS_OPEN_FAIL(VFS_OPEN_EEXIST);
 

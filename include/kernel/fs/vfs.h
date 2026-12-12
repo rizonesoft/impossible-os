@@ -38,6 +38,9 @@ _Static_assert(VFS_MAX_DRIVES == 26, "VFS drive letters must be A-Z (26)");
 #define VFS_O_NONDIR     0x4000 /* the open replaces a file (a native overwrite
                                  * or supersede): a directory collides, refused
                                  * before its driver is asked */
+#define VFS_O_DIRECTORY  0x8000 /* the open is of a directory only: a file is
+                                 * refused, and a create makes a directory */
+#define VFS_O_NOTDIR     0x10000 /* the open is of a file only: a directory is refused */
 #define VFS_O_DELETE     0x1000 /* the open may delete the file (a native
                                  * DELETE right): shared only by FILE_SHARE_DELETE */
 #define VFS_O_SHARE_EXACT 0x800 /* bits 10:8 are the share mode as given: 0
@@ -209,6 +212,8 @@ struct vfs_node *vfs_open(const char *path, uint32_t flags);
 #define VFS_OPEN_ESHARE        5   /* another open's sharing refuses it */
 #define VFS_OPEN_ENOSLOT       6   /* every share slot of the file is taken */
 #define VFS_OPEN_EIO           7   /* the driver's create or open failed */
+#define VFS_OPEN_ENOTDIR       9   /* VFS_O_DIRECTORY: the name is a file */
+#define VFS_OPEN_EISDIR       10   /* VFS_O_NOTDIR: the name is a directory */
 #define VFS_OPEN_EROFS         8   /* the volume is read-only: a driver's open
                                     * returns -VFS_OPEN_EROFS to say so */
 /* *created (optional) is 1 when this open made the file, so it is new and

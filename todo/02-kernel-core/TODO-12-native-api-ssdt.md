@@ -2090,15 +2090,15 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
 - [x] Failed native handle allocation still deletes the file
   - P1, plan pass at `dc4894731`, `src/kernel/fs/vfs.c:595-600`
   - Recommendation: Commit the delete disposition only after successful handle acquisition and delivery, or provide a rollback close that cancels this request while preserving any earlier disposition. Test object allocation failure, handle-table exhaustion and failed handle delivery.
-  - Fixed: delete-on-close is the handle's, applied by `vfs_close_as` at its close; a failed allocation or delivery withdraws it first (red-first: "NT file: an undelivered delete-on-close open deletes nothing")
+  - Fixed: delete-on-close is the handle's, applied by `vfs_close_as` at its close; a failed allocation or delivery withdraws it first (red-first: "NT file: an undelivered delete-on-close open deletes nothing"). Superseded by the two-step open: `vfs_commit_open` applies it after delivery and `vfs_close_slot` releases the exact slot.
 - [x] Failed truncate-on-open leaves an existing handle's share entry stranded
   - P2, plan pass at `dc4894731`, `src/kernel/fs/vfs.c:574-591`
   - Recommendation: Preserve existing handle bookkeeping across failed backend opens and truncations. Associate close with the acquired slot or restore the previous flags on rollback. Add a regression that repeats the mixed-access failure and verifies all slots are reusable.
-  - Fixed: a failed open restores the node's flags, and a native handle closes its own entry by its access (red-first, "VFS: a failed delete-on-close open deletes nothing")
+  - Fixed: a failed open restores the node's flags, and a native handle closes its own entry by its access (red-first, "VFS: a failed delete-on-close open deletes nothing"). Superseded by the two-step open: `vfs_commit_open` applies it after delivery and `vfs_close_slot` releases the exact slot.
 - [x] FAT32 slot can be recycled before backend close
   - P2, plan pass at `dc4894731`, `src/kernel/fs/vfs.c:630-634`
   - Recommendation: Keep the closing reference until the backend close callback returns, save its result, then release the reference. Exercise slot eviction between unlink and backend close and verify that the original callback runs exactly once.
-  - Fixed: `vfs_close_as` drops the reference after the driver's close returns (red-first, same VFS test)
+  - Fixed: `vfs_close_as` drops the reference after the driver's close returns (red-first, same VFS test). Now `vfs_release` does it.
 
 - [x] Failed native handle allocation still truncates existing files
   - P1, plan pass at `2e2e98fbc`, `src/kernel/ob/ob_file.c:109-115`
@@ -2229,6 +2229,19 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
 - [x] Performance driver findings filed: FAT32 create under the lock (TODO-04 section 17), one parent walk (TODO-04 section 22), IXFS create costs (TODO-07 section 16)
 - [x] Round 1 storage findings (FAT32 recreate during close, cluster zeroing and FAT ordering, IXFS inline overwrite, NTFS metadata, concurrent final close) moved to 05-storage-filesystems/TODO-04 section 22
 - [x] Round 1 lane script findings (lane 10 and 14 restart over unpushed commits, steer delivery on a failed capture) moved to 00-infrastructure/TODO-11 section 38
+
+- [x] [plan-delivery] Native opens ignore the requested object type
+  - P2, completion pass at `80563a569`, `src/kernel/nt/nt_syscall.c:153-176`
+  - Recommendation: Carry the requested object type through open and creation, reject contradictory options, and return the appropriate native type-mismatch status. Add SSDT regressions for both handlers and both mismatches.
+  - Fixed: `VFS_O_DIRECTORY` and `VFS_O_NOTDIR` give STATUS_NOT_A_DIRECTORY and STATUS_FILE_IS_A_DIRECTORY before the driver, a directory create makes a directory, contradictory options are STATUS_INVALID_PARAMETER
+- [x] [plan-delivery] Read-only directory regression never invokes the read-only policy
+  - P3, completion pass at `80563a569`, `src/kernel/test/test_nt_file_native.c:1520-1528`
+  - Recommendation: Install the read-only open callback on the directory operations table and verify that replacement collisions occur without invoking it. Include an ordinary directory open that proves the callback is connected.
+  - Fixed: the directory's ops carry the counted read-only open; collisions call it 0 times, the plain open once
+- [x] [record] Completed rollback notes describe mechanisms removed by the redesign
+  - P3, completion pass at `80563a569`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2093-2101`
+  - Recommendation: Identify these entries as superseded intermediate fixes or update them to reference the final two-step commit and exact-slot release implementation.
+  - Fixed: the three entries name what replaced them
 
 
 ---

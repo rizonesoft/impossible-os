@@ -172,6 +172,10 @@ static uint32_t disposition_to_vfs(uint32_t disp, uint32_t access,
 
     if (options & FILE_DELETE_ON_CLOSE)
         vfs |= VFS_O_DELETE_ON_CLOSE;
+    if (options & FILE_DIRECTORY_FILE)
+        vfs |= VFS_O_DIRECTORY;
+    if (options & FILE_NON_DIRECTORY_FILE)
+        vfs |= VFS_O_NOTDIR;
 
     return vfs;
 }
@@ -275,6 +279,8 @@ static NTSTATUS nt_open_refusal_status(int vfs_err)
     case VFS_OPEN_ESHARE:   return STATUS_SHARING_VIOLATION;
     case VFS_OPEN_ENOSLOT:  return STATUS_INSUFFICIENT_RESOURCES;
     case VFS_OPEN_EROFS:    return STATUS_MEDIA_WRITE_PROTECTED;
+    case VFS_OPEN_ENOTDIR:  return STATUS_NOT_A_DIRECTORY;
+    case VFS_OPEN_EISDIR:   return STATUS_FILE_IS_A_DIRECTORY;
     default:                return STATUS_UNSUCCESSFUL;
     }
 }
@@ -306,6 +312,12 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
     /* Delete-on-close is a delete: the caller must ask for DELETE (NT
      * refuses the parameters before any file is looked at). */
     if ((options & FILE_DELETE_ON_CLOSE) && !(access & (DELETE | GENERIC_ALL)))
+        return STATUS_INVALID_PARAMETER;
+    /* A directory is asked for only to open or create one, never as a file
+     * as well, as IoCreateFile checks. */
+    if ((options & FILE_DIRECTORY_FILE) &&
+        ((options & FILE_NON_DIRECTORY_FILE) ||
+         (disposition != FILE_CREATE && disposition != FILE_OPEN && disposition != FILE_OPEN_IF)))
         return STATUS_INVALID_PARAMETER;
 
     ep = oa_extract_path(oa, raw_path, sizeof(raw_path));
