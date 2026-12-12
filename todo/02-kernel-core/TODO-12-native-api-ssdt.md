@@ -2338,7 +2338,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: writes walk a chain proven clean from a per-file cursor kept by a FAT generation; growth reuses surplus, zeros only exposed bytes and flushes its link first (round 50).
 - [x] A retried growth could publish its size before a failed link reached disk, and every growth walked the whole chain
   - Fixed: the reuse path flushes; the proof keeps the chain length and tail, checked by one FAT read (round 51).
-
+- [x] Section 44 holds every finding this section's last passes left open
+  - Done: `review_spawn.py --cap` filed the three performance findings and the completion pass's stale first-cluster cache in section 44 (moved there, not fixed here: watcher steer, 2026-12-12).
 
 
 ---
@@ -2360,6 +2361,24 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [ ] Replace case-by-case FAT32 chain repair with one rule: fsck repairs a chain only when the whole volume map proves it consistent; otherwise it reports it and changes nothing
   - Why: section 43's last 25 commits each closed one repair case the previous fix opened (watcher steer, 2026-12-12); the class closes only with the rule.
   - Done when: one volume-wide cluster-owner map decides every repair, the per-case repair branches in `src/kernel/fs/fat32/fat32_fsck.c` are gone, and a regression covers an ambiguous map (two owners, a cycle, a short chain) changing nothing on disk.
+
+- [ ] Read-only IXFS still grants changing opens
+  - P2, round pass at `28f6d800b`, `src/kernel/fs/ixfs/ixfs_ops.c:9-12`
+  - Recommendation: Apply the read-only open policy to IXFS and return -VFS_OPEN_EROFS from its read-only create path. Exercise native changing opens and creation on a read-only IXFS fixture, including reservation cleanup.
+- [ ] Read-only directory replacement reports the wrong native status
+  - P2, round pass at `28f6d800b`, `src/kernel/nt/nt_syscall.c:365-381`
+- [ ] Incremental growth through surplus clusters still walks from the beginning
+  - P2, performance pass at `4eec68e14`, `src/kernel/fs/fat32/fat32_ops.c:985-1012`
+  - Recommendation: Keep the cursor at the last cluster actually zeroed when reusing surplus capacity. Preserve the physical tail separately. Add a regression that fails size publication after a large growth, then measures successor lookups during incremental recovery.
+- [ ] A failed cached-tail read triggers a full-chain retry
+  - P2, performance pass at `4eec68e14`, `src/kernel/fs/fat32/fat32_ops.c:318-328`
+  - Recommendation: Return distinct results for a usable extent, a stale or absent extent, and an I/O failure. Fail growth immediately on the I/O failure. Test a cold cache with an unreadable proven tail and assert bounded FAT reads.
+- [ ] Alternating header updates and appends repeatedly traverse the entire file
+  - P2, performance pass at `4eec68e14`, `src/kernel/fs/fat32/fat32_ops.c:466-480`
+  - Recommendation: When the requested index reaches or exceeds the proven tail index, start from chain_tail instead of an earlier cursor and follow checked successors as needed. Measure FAT lookups while alternating header overwrites with single-cluster appends.
+- [ ] [plan-delivery] Failed FAT32 growth leaves the first-cluster cache stale
+  - P2, completion pass at `f9da0d054`, `src/kernel/fs/fat32/fat32_ops.c:1052-1063`
+  - Recommendation: Invalidate the affected directory listing when first-cluster publication succeeds or has an uncertain outcome. Add a regression starting with a zero-cluster file, failing the subsequent size update, closing and reopening, then verifying retry reuses the allocation and fsck finds no lost chain.
 
 ---
 
