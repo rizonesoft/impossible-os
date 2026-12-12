@@ -27,11 +27,19 @@ else
   echo "icon could not be made (needs rsvg-convert): using the WSL icon" >&2
 fi
 rm -rf "$tmp"
+# The shortcut starts the launcher from the lane's own worktree, made here at origin/main when it is missing, so it
+# never waits for the run to pull a new launcher into the primary tree.
+wt=$(cd "$ROOT/.." && pwd -P)/impossible-os-lane-$N-codex
+if [ ! -e "$wt/.git" ]; then
+  if ! { git -C "$ROOT" fetch -q origin main && git -C "$ROOT" worktree add -q --detach "$wt" origin/main; }; then
+    echo "could not make the lane $N worktree: $wt" >&2; exit 1
+  fi
+fi
 name="Impossible OS Lane $N Codex"
 # shellcheck disable=SC2016  # PowerShell source: its $env: names are PowerShell's
 SC_PATH="$desktop\\$name.lnk" SC_TARGET="$wt" SC_ICON="$icon" \
 SC_TIP="Start or attach lane $N on Codex (detach: Ctrl-b d)" \
-SC_ARGS="--title \"$name\" wsl.exe -d $distro --cd $ROOT -- bash -l scripts/codex-lane/codex-lane.sh $N start" \
+SC_ARGS="--title \"$name\" wsl.exe -d $distro --cd $wt -- bash -l scripts/codex-lane/codex-lane.sh $N start" \
 WSLENV="SC_PATH/w:SC_TARGET/w:SC_ARGS/w:SC_TIP/w:SC_ICON/w" \
   powershell.exe -NoProfile -Command '
     $s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:SC_PATH)

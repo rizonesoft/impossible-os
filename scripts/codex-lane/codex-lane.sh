@@ -8,10 +8,18 @@
 set -uo pipefail
 N=${1:?usage: codex-lane.sh <lane number> start|attach|stop|status|install}; CMD=${2:-}
 case "$N" in ''|*[!0-9]*) echo "lane number must be digits" >&2; exit 2 ;; esac
-HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+# The shortcut starts this script from the lane's own worktree, which start moves to origin/main, so a lane can
+# start as soon as its commit is on main, never waiting for the run to pull it into the primary tree (2026-12-12:
+# lanes 10, 14 and 5 each waited on that). bash reads a script as it runs, so it runs from a copy, never the file
+# the checkout replaces.
+if [ -z "${CODEX_LANE_COPY:-}" ]; then
+  copy=$(mktemp) && cp "${BASH_SOURCE[0]}" "$copy" || exit 1
+  CODEX_LANE_COPY=$copy CODEX_LANE_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) exec bash "$copy" "$@"
+fi
+trap 'rm -f "$CODEX_LANE_COPY"' EXIT
+HERE=$CODEX_LANE_HERE
 ROOT=$(cd "$HERE" && git rev-parse --path-format=absolute --git-common-dir); ROOT=${ROOT%/.git}
 BRIEF=docs/infrastructure/lane-prompts/lane-$N-codex.md
-[ -f "$ROOT/$BRIEF" ] || { echo "no brief for lane $N: $BRIEF" >&2; exit 2; }
 WT=$(cd "$ROOT/.." && pwd -P)/impossible-os-lane-$N-codex
 SESSION=impossible-os-lane-$N-codex
 S=/tmp/tmux-$(id -u)/default
@@ -34,6 +42,7 @@ case "$CMD" in
   start)
     if ! T has-session -t "$SESSION" 2>/dev/null; then
       worktree || exit 1
+      [ -f "$WT/$BRIEF" ] || { echo "no brief for lane $N in its worktree: $BRIEF" >&2; exit 2; }
       T new-session -d -s "$SESSION" -x 200 -y 50 -c "$WT" -e RUN_ENGINE=codex \
         "codex 'Read $BRIEF and work as it says.'"
     fi
