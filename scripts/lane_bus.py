@@ -1753,14 +1753,14 @@ def _pin_match(root: Path, cfg: dict, cand: dict, rows: dict[int, set[tuple[str,
         return False
     # A pin owns only rows a worker's lease can hold: a row that names an orchestrator-only file (the SDK import, the
     # Brand contract) is main's until the handoff for it exists, so the pinned lane never waits on it and the pin
-    # never keeps main or another lane off it (todo/answers.md Q146).
+    # never keeps main or another lane off it (todo/answers.md Q147).
     return _worker_leasable(root, key)               # main's current section, never a worker's older copy
 
 
 def _protected_row(root: Path, todo_file: str, section: int) -> str | None:
     """Why no worker may hold the row: its section, as the primary checkout ROOT holds it now, names an
     orchestrator-only file. Every worker admission (claim-next, claim-section, assign) asks this whatever paths it
-    was given: an explicit lease that leaves the file out still holds a row only main can finish (Q146)."""
+    was given: an explicit lease that leaves the file out still holds a row only main can finish (Q147)."""
     try:
         # The index raises when the file cannot be stat-ed, read or decoded (no evidence); a readable file without
         # the section is evidence too: main holds no text for that row, protected or not.
@@ -1771,7 +1771,7 @@ def _protected_row(root: Path, todo_file: str, section: int) -> str | None:
     named = _names_orchestrator_only(todo_file, text)
     if named:
         return (f"{todo_file} {SEC_SIGN}{section} names the orchestrator-only file {named}; main takes it "
-                "(todo/answers.md Q146)")
+                "(todo/answers.md Q147)")
     return None
 
 
@@ -2031,7 +2031,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                 else:
                     # The section as the primary checkout (pin_root, whatever checkout runs this) holds it now, not the
                     # text read when the candidate was listed: main may have tied the row to an orchestrator-only file
-                    # since (todo/answers.md Q146).
+                    # since (todo/answers.md Q147).
                     try:
                         text = _section_text(pin_root, tf, int(sec))
                     except (OSError, UnicodeDecodeError) as exc:     # no lease is inferred from a failed read
@@ -2131,7 +2131,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
     def admit() -> list[str]:
         """The lease, decided inside each locked attempt from one current view (the primary checkout and its lane
         map now, whatever checkout runs this and however stale it is): a lane that went live, a map, focus plan or
-        section that changed since an earlier read is what decides (todo/answers.md Q146)."""
+        section that changed since an earlier read is what decides (todo/answers.md Q147)."""
         root, now_map, live, rows = _admission_view(repo_root, args.lane)
         why = _retired_refusal(now_map, args.lane) or (None if is_main else _protected_row(root, todo_file, sec))
         if why:

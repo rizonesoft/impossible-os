@@ -60,32 +60,4 @@ The judge uses and their open follow-ups ([TODO-12](00-infrastructure/TODO-12-sm
 | [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                  | none     |    40 |
 | [ ]  | `D00 T12 §10` | Spiral detector threshold: rebase, redesign and legacy stop handling                 | none     |     9 |
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-<<<<<<< HEAD
-=======
->>>>>>> 88fa91d9e (review: lanes and integration section 40 -- completion fixes)
-
-=======
->>>>>>> 8ffe749ef (review: lanes and integration section 40 -- reconciliation fixes)
-
-=======
->>>>>>> 0f01d8d13 (review: lanes and integration section 40 -- reconciliation 2 fix)
-
-=======
->>>>>>> 53253a532 (review: lanes and integration section 40 -- reconciliation 3 test fix)
-
-=======
->>>>>>> 1bc0a9403 (review: lanes and integration section 40 -- closing pass 1 fixes)
-
-=======
->>>>>>> 1ce13639f (review: lanes and integration section 40 -- closing pass 2 fix)
-
-=======
->>>>>>> a9c07b2fe (review: lanes and integration section 40 -- stamp)
-
-<!-- track: end sha256=daec953f0b28ae504c20c5b57839cd01f8c90056c602735bdf1b0269f0277bdf -->
+<!-- track: end sha256=dacb37a2878076ba057b95dbf9c669990d80938844fea44d63fe7d261a437503 -->

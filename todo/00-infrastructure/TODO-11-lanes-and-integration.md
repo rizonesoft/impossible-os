@@ -2244,12 +2244,12 @@ One registry names every lane by number, and the integrator and the watcher both
 
 > **Spawned-by:** section 38 (split)
 
-> **User impact:** lane 14 builds focus phase 4 as a lane-system worker, handing off through main instead of pushing beside it (operator, 2026-12-12, `todo/answers.md` Q141); phase 5, the SDK import, stays with main until section 46 (Q146).
+> **User impact:** lane 14 builds focus phase 4 as a lane-system worker, handing off through main instead of pushing beside it (operator, 2026-12-12, `todo/answers.md` Q141); phase 5, the SDK import, stays with main until section 46 (Q147).
 
 Lane 14 ran as a standalone Codex session (`scripts/lane14/lane14.sh`, now retired); this section moved it into the lane system on the support section 38 builds. It writes with Codex (`gpt-6.3-astra`, medium effort, workspace-write in its own worktree), is reviewed by Astra like every section, and `plan-advice.sh` gives it the Neon plan look (operator, 2026-12-12). The Codex writer was tried on 2026-12-04 and removed (2531384d1, reverting 85ae2af5f and 8ce38a173): start from that code and record what differs this time.
 
 - [x] Lane 14's map entry, a temporary lane pinned to phase 4 (`08-graphics-ui/TODO-01`, `TODO-03`, `TODO-04`, `TODO-07`, `09-desktop-shell/TODO-02`)
-  - Phase 5, the SDK import, edits orchestrator-only files and stays with main until section 46 (`todo/answers.md` Q146)
+  - Phase 5, the SDK import, edits orchestrator-only files and stays with main until section 46 (`todo/answers.md` Q147)
 - [x] Lane 14 runs Codex as its writer under the lane lifecycle (start, stop, idle, recovery, steer): `lanes.py` engine `codex`, recorded at start, idle by its own pane, no Alt+M; a start refuses while the standalone session runs
 - [x] Shortcut "Impossible OS Lane 14" with its number badge and the Codex runner mark (`lane-desktop.sh` reads the engine); `scripts/lane14/` and its prompt retire into the lane system
 - [x] Regression: lane 14 starts, claims a pinned row, hands off and lands through main
@@ -2273,7 +2273,7 @@ Lane 14 ran as a standalone Codex session (`scripts/lane14/lane14.sh`, now retir
 
 - [x] Every worker admission (claim-next, claim-section, assign) refuses a row whose section names an orchestrator-only file, whatever paths it was given (`_protected_row`; completion pass)
 - [x] Lane 14's regression runs through integrate-done: the landed record, its claim released and its `landed` message (completion pass)
-- [x] Section 40's overview names phase 4 only, the phase 5 deferral (Q146) and the retired standalone launcher (completion pass)
+- [x] Section 40's overview names phase 4 only, the phase 5 deferral (Q147) and the retired standalone launcher (completion pass)
 
 - [x] A worker is refused a row whose TODO file the primary checkout cannot read (`_protected_row` fails closed; a readable file without the section holds no protected text; reconciliation pass)
 - [x] Lane 14 starts through the lifecycle with the fake Codex writer and claims its phase 4 row (`test_lane_14_starts_as_a_codex_lane_and_claims_its_phase_4_row`; reconciliation pass)
@@ -2292,7 +2292,7 @@ Lane 14 ran as a standalone Codex session (`scripts/lane14/lane14.sh`, now retir
 > **Notes:**
 > - Lane 14 is a lane-system worker writing with Codex (`engine = "codex"` in `.conclave/lanes.toml`), pinned to focus phase 4; `lane.sh start lane-14` starts it, `scripts/lane14/` retired.
 > - `lanes.py` records the engine at start, runs Codex in its workspace-write sandbox, judges idleness by its own pane and sends Alt+M only to agy; a start refuses while the standalone session runs or the worktree holds unpublished commits.
-> - Every admission (claim-next, claim-section, assign) decides inside its locked attempt from one current view of the primary checkout and lane map: protected rows refused (`_protected_row`, Q146), leases inferred strictly through `todo_fence`, the published branch and worktree the ones verified.
+> - Every admission (claim-next, claim-section, assign) decides inside its locked attempt from one current view of the primary checkout and lane map: protected rows refused (`_protected_row`, Q147), leases inferred strictly through `todo_fence`, the published branch and worktree the ones verified.
 > - Phase 5 (the SDK import) stays with main until section 46; lane 5's engine and claims are section 45.
 > **Verified:** 2026-12-13 | commit `1ce13639f` | 20/20 items, 2 plan findings moved to section 45 | build N/A (scripts and TODO only; lane 10 runs no OS build) | tests 484 passed on `1ce13639f` (bosun: watcher panes, integrator, lifecycle, four-lane, stop recovery, registry)
 > **Deferred:** [M] Lane 5 keeps the wrong model when only its engine switches (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "A lane may name a model per engine" at line 2420)
@@ -2431,7 +2431,7 @@ Section 40 made a Codex writer a lane-system lane (lane 14). Lane 5 keeps its ma
 
 > **Spawned-by:** section 40 (review)
 
-> **User impact:** a focus row that edits `todo/imports.json`, the Brand contract or the imported-programs TODO can never be claimed by a worker lane, so lane 14 cannot take phase 5 (the SDK import) or several phase 4 Brand rows, and those rows wait for main (`todo/answers.md` Q146).
+> **User impact:** a focus row that edits `todo/imports.json`, the Brand contract or the imported-programs TODO can never be claimed by a worker lane, so lane 14 cannot take phase 5 (the SDK import) or several phase 4 Brand rows, and those rows wait for main (`todo/answers.md` Q147).
 
 - [ ] A worker's claim of such a row leases its non-protected paths, and the protected edits travel with the handoff as a request main applies when it integrates
 - [ ] The lane's pin admits the row only when this path exists, and a test proves the protected files are still written only by main

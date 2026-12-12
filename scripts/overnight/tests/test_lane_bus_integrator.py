@@ -1977,7 +1977,7 @@ def test_a_codex_lane_claims_its_pinned_row_hands_off_and_lands_through_main(fou
 
 def test_a_pin_never_owns_a_row_that_names_an_orchestrator_only_file(four_repo):
     """A pinned row whose section names todo/imports.json (an import or Brand row) is main's: the pin neither waits
-    on it nor keeps another lane off it (todo/answers.md Q146)."""
+    on it nor keeps another lane off it (todo/answers.md Q147)."""
     import shutil
     primary = four_repo["primary"]
     (primary / ".conclave" / "lanes.toml").write_text(fl.FOUR_LANE_MAP + CODEX_14)
@@ -2113,7 +2113,7 @@ def test_pin_eligibility_is_cheap_and_reads_each_file_once_per_version(four_repo
 
 def test_explicit_paths_never_admit_a_worker_to_a_protected_row(four_repo, monkeypatch, capsys):
     """A row whose section names an orchestrator-only file is main's, however a worker's lease is spelled: claim-next
-    with explicit paths, claim-section with --paths, and assign all refuse it (Q146)."""
+    with explicit paths, claim-section with --paths, and assign all refuse it (Q147)."""
     import os
     primary, tmp = four_repo["primary"], four_repo["tmp"]
     todo = primary / TODO
