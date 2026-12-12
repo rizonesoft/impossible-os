@@ -67,7 +67,6 @@ branch = "main"
 affinity = []
 limits = { memory = "16G", cpu = "400%" }
 
-# Focus plan phase 3, what the critics hit first (operator, 2026-12-12): its TODO files come first, then any row.
 [lane.lane-1]
 engine = "agy"
 model = "gemini-4-neon-medium"
@@ -78,18 +77,16 @@ output = "commits"
 role = "worker"
 branch = "lane/lane-1"
 affinity = [
-    "todo/03-memory-concurrency/TODO-06-scheduler-enhancement.md",
-    "todo/03-memory-concurrency/TODO-07-smp-phase2.md",
-    "todo/06-desktop-foundation/TODO-03-input-system.md",
-    "todo/08-graphics-ui/TODO-08-window-manager.md",
-    "todo/02-kernel-core/TODO-08-time-filetime-management.md",
-    "todo/04-drivers-hardware/TODO-02-apic-interrupt-routing.md",
-    "todo/09-desktop-shell/TODO-08-terminal.md",
-    "todo/15-installer-release/TODO-04-release-qa.md",
+    "01-boot-platform",
+    "02-kernel-core",
+    "03-memory-concurrency",
+    "04-drivers-hardware",
+    "05-storage-filesystems",
+    "07-networking",
+    "16-architecture-ports",
 ]
 limits = { memory = "6G", cpu = "200%" }
 
-# Focus plan phases 4 and 5, the Windows 11 desktop base and the SDK import (operator, 2026-12-12).
 [lane.lane-2]
 engine = "agy"
 model = "gemini-4-neon-medium"
@@ -100,16 +97,14 @@ output = "commits"
 role = "worker"
 branch = "lane/lane-2"
 affinity = [
-    "todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md",
-    "todo/08-graphics-ui/TODO-03-theme-system.md",
-    "todo/08-graphics-ui/TODO-04-animation-engine.md",
-    "todo/08-graphics-ui/TODO-07-ui-accessibility-automation-ime.md",
-    "todo/09-desktop-shell/TODO-02-file-associations-resources.md",
-    "todo/11-apps/TODO-15-imported-programs.md",
+    "09-desktop-shell",
+    "10-platform-services",
+    "11-apps",
+    "12-user-platform-sdk",
+    "13-tools-accessories",
 ]
 limits = { memory = "6G", cpu = "200%" }
 
-# Focus plan phase 8, memory faster than Windows and Linux (operator, 2026-12-12).
 [lane.lane-3]
 engine = "agy"
 model = "gemini-4-neon-medium"
@@ -120,10 +115,13 @@ output = "commits"
 role = "worker"
 branch = "lane/lane-3"
 affinity = [
-    "todo/03-memory-concurrency/TODO-01-vmm-memory-protection.md",
-    "todo/03-memory-concurrency/TODO-03-advanced-allocator.md",
-    "todo/03-memory-concurrency/TODO-04-pager-reclaim-working-set.md",
-    "todo/03-memory-concurrency/TODO-05-advanced-virtual-memory.md",
+    "00-infrastructure",
+    "06-desktop-foundation",
+    "08-graphics-ui",
+    "14-host-tools",
+    "15-installer-release",
+    "17-polish-hardening",
+    "18-future-research",
 ]
 limits = { memory = "6G", cpu = "200%" }
 
