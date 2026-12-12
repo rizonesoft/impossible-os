@@ -917,21 +917,22 @@ def _infer_section_text(repo_root: Path, todo_file: str, section_n: int) -> str:
         return ""
 
 
-def _names_orchestrator_only(todo_file: str, section_text: str) -> bool:
-    """Whether a row edits an orchestrator-only file: its TODO file is one, or its section names one (by path, or by a
+def _names_orchestrator_only(todo_file: str, section_text: str) -> str | None:
+    """The orchestrator-only file a row edits, or None: its TODO file, or one its section names (by path, or by a
     file name only one such file has). Stops at the first; no existence checks and no path collapsing, so a pin can
     ask it for every focus row under the bus lock."""
     if lanes.covers_orchestrator_only(todo_file):
-        return True
+        return todo_file
     folder = posixpath.dirname(todo_file)
     by_name = _guarded_by_name(None)
-    if any(w in by_name for w in lanes._paths_named(section_text, folder, bare=True) if "/" not in w):
-        return True
+    for w in lanes._paths_named(section_text, folder, bare=True):
+        if "/" not in w and w in by_name:
+            return by_name[w]
     for tok in lanes._paths_named(section_text, folder, bare=False):
         tok = tok.strip()
         if tok and lanes._canonical(tok) and lanes.covers_orchestrator_only(tok):
-            return True
-    return False
+            return tok
+    return None
 
 
 def _has_unacked_kind(lane: str, kind: str) -> bool:
@@ -1763,8 +1764,9 @@ def _protected_row(root: Path, todo_file: str, section: int) -> str | None:
     except (OSError, UnicodeDecodeError):
         return (f"{todo_file} {SEC_SIGN}{section} cannot be read from the primary checkout; no worker takes a row "
                 "whose section cannot be established")
-    if _names_orchestrator_only(todo_file, text):
-        return (f"{todo_file} {SEC_SIGN}{section} names an orchestrator-only file; main takes it "
+    named = _names_orchestrator_only(todo_file, text)
+    if named:
+        return (f"{todo_file} {SEC_SIGN}{section} names the orchestrator-only file {named}; main takes it "
                 "(todo/answers.md Q146)")
     return None
 
