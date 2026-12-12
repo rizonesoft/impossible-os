@@ -296,8 +296,10 @@ NTSTATUS nt_dir_name_expr(const NT_DIR_NAME *n, char *out)
         out[1] = '\0';
         return STATUS_SUCCESS;
     }
+    /* A kept format error is always a failure: a success-class status here
+     * would hand back an expression that was never written. */
     if (n->defer != STATUS_SUCCESS)
-        return n->defer;
+        return NT_SUCCESS(n->defer) ? STATUS_OBJECT_NAME_INVALID : n->defer;
     st = nt_wname_to_ascii(n->wide, n->bytes, n->bytes, out, NT_DIR_EXPR_MAX + 1, (uint32_t *)0);
     if (!NT_SUCCESS(st))
         return st;

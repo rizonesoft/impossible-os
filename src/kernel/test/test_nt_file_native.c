@@ -36,6 +36,19 @@ static void test_nt_name_in_expression(void)
 
     TEST_ASSERT_EQ(nt_name_in_expression("*", "anything.at.all"), 1, "* matches every name");
     {
+        /* A kept status that is not an error still fails the conversion. */
+        NT_DIR_NAME dn;
+        char dx[NT_DIR_EXPR_MAX + 1];
+
+        memset(&dn, 0, sizeof(dn));
+        dn.present = 1;
+        dn.bytes = 2;
+        dn.wide[0] = 'A';
+        dn.defer = (NTSTATUS)0x00000103; /* STATUS_PENDING */
+        TEST_ASSERT_EQ((uint64_t)nt_dir_name_expr(&dn, dx), (uint64_t)STATUS_OBJECT_NAME_INVALID,
+                       "a kept success-class status is reported as a failure");
+    }
+    {
         /* A fixed-width expression (literals and '?') matches in one pass. */
         static char fx_expr[242], fx_name[242];
         uint32_t k;

@@ -2070,6 +2070,7 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - P3, reconciliation pass at `f4322608e`, `src/kernel/test/test_nt_file_native.c:788-794`
   - Recommendation: Check each attempted removal, continue cleanup after failures, and report any failed removal through the test harness.
   - Fixed: each removal the test makes is asserted to succeed.
+- [x] A kept FileName format status is always reported as a failure (`nt_dir_name_expr`; clang-analyzer, push gate)
 
 ---
 
