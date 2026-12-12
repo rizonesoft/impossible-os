@@ -1024,8 +1024,29 @@ static void test_nt_dir_full_batch_stops(void)
                        (uint64_t)STATUS_SUCCESS, "a filtered batch fills what fits");
         TEST_ASSERT_EQ(s35_fx_reads, 1u, "and reads no entry a matching name could not follow");
         TEST_ASSERT_EQ(ff.dir_enum_index, 1u, "the cursor stands on the next entry");
-        s35_fx_txt = 0;
         kfree(ff.search_expr);
+
+        /* A*"TXT: the DOS dot before TXT must match the dot, so a match needs
+         * 74 bytes and 72 are left after A.TXT. */
+        {
+            static uint8_t dbuf[80u + 72u];
+
+            memset(&ff, 0, sizeof(ff));
+            mutex_init(&ff.dir_lock, "nt_dir_query");
+            ff.vfs_node = &s35_fx_dir;
+            ff.search_expr = (char *)kmalloc(7);
+            if (!ff.search_expr) { s35_fx_txt = 0; TEST_SKIP("no memory for the expression"); return; }
+            memcpy(ff.search_expr, "A*\"TXT", 7);
+            s35_fx_reads = 0;
+            TEST_ASSERT_EQ((uint64_t)nt_dir_query_test(&ff, &s35_fx_dir, dbuf, sizeof(dbuf), &info,
+                                                       FileDirectoryInformation, 0),
+                           (uint64_t)STATUS_SUCCESS, "a DOS-dot batch fills what fits");
+            TEST_ASSERT(s35_fx_names(dbuf, info, names, sizes) == 1 && names[0] == 'A', "with A.TXT");
+            TEST_ASSERT_EQ(s35_fx_reads, 1u, "and reads no entry after it");
+            TEST_ASSERT_EQ(ff.dir_enum_index, 1u, "the cursor stands on the next entry");
+            kfree(ff.search_expr);
+        }
+        s35_fx_txt = 0;
     }
 
     /* One record needs a buffer of one record, whatever the caller offers. */

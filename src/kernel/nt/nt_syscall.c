@@ -899,16 +899,26 @@ static uint64_t nt_dir_query_cap(uint32_t info_class, uint32_t single)
     return ~(uint64_t)0;
 }
 
-/* The fewest characters a name matching `expr` can have: every character
- * but the wildcards that may match nothing ('*', '<', and the DOS '>' and
- * '"'), and never fewer than one. */
+/* The fewest characters a name matching `expr` can have, never fewer than
+ * one. '*', '<' and the DOS '>' may match nothing anywhere; the DOS '"' may
+ * match nothing only at the end of the name, so it counts as its dot once a
+ * character that must be matched follows it. Scanned from the end. */
 static uint32_t dirq_expr_min_chars(const char *expr)
 {
-    uint32_t n = 0;
+    uint32_t n = 0, len = 0;
+    int required_after = 0;
 
-    for (; *expr; expr++)
-        if (*expr != '*' && *expr != '<' && *expr != '>' && *expr != '"')
-            n++;
+    while (expr[len])
+        len++;
+    while (len--) {
+        char c = expr[len];
+        if (c == '*' || c == '<' || c == '>')
+            continue;
+        if (c == '"' && !required_after)
+            continue;
+        n++;
+        required_after = 1;
+    }
     return n ? n : 1u;
 }
 
