@@ -774,6 +774,26 @@ static void s35_conc_worker(void *arg)
 static struct vfs_node s43_root, s43_file;
 static uint32_t s43_unlinks, s43_truncates;
 static int s43_truncate_fails;  /* the driver refuses every truncate */
+static uint32_t s43_truncate_calls;
+static int s43_read_only;       /* the driver's open refuses every changing open */
+static struct vfs_node s43_dir;  /* "D", a directory */
+
+static uint32_t s43_active_slots(void)
+{
+    uint32_t n = 0;
+
+    for (uint32_t i = 0; i < VFS_MAX_HANDLES; i++)
+        n += s43_file.open_handles[i].active;
+    return n;
+}
+
+static int s43_open(struct vfs_node *node, uint32_t flags)
+{
+    (void)node;
+    if (s43_read_only && (flags & (VFS_O_WRITE | VFS_O_APPEND | VFS_O_TRUNC | VFS_O_DELETE | VFS_O_DELETE_ON_CLOSE)))
+        return -VFS_OPEN_EROFS;
+    return 0;
+}
 static uint32_t s43_share = 7;  /* the ShareAccess s43_create passes */
 static int s43_hide_once;       /* the next lookup of "F" misses once */
 static uint32_t s43_miss_mask;  /* lookup k of "F" (from 0) misses when bit k is set */
@@ -785,6 +805,7 @@ static int s43_truncate(struct vfs_node *node, uint64_t size)
 {
     (void)node;
     (void)size;
+    s43_truncate_calls++;
     if (s43_truncate_fails)
         return -1;
     s43_truncates++;
@@ -816,6 +837,8 @@ static NTSTATUS s43_create(OBJECT_ATTRIBUTES *oa, uint32_t access, uint32_t disp
 static struct vfs_node *s43_finddir(struct vfs_node *dir, const char *name)
 {
     (void)dir;
+    if (name[0] == 'D' && name[1] == '\0')
+        return &s43_dir;
     if (name[0] == 'N' && name[1] == '\0')
         return s43_new_exists ? &s43_new : (struct vfs_node *)0;
     if (name[0] == 'F' && name[1] == '\0' && s43_miss_mask) {
@@ -873,6 +896,12 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     ops.unlink = s43_unlink;
     ops.create = s43_create_op;
     file_ops.truncate = s43_truncate;
+    file_ops.open = s43_open;
+    memset(&s43_dir, 0, sizeof(s43_dir));
+    s43_dir.type = VFS_DIRECTORY;
+    s43_dir.ops = &ops;
+    s43_dir.parent = &s43_root;
+    s43_dir.name[0] = 'D';
     drv.name = "test-s43";
     drv.ops = &ops;
     drv.priv_data = (void *)0;
@@ -1292,16 +1321,39 @@ static void test_nt_create_failed_delivery_keeps_file(void)
         TEST_ASSERT_EQ(x1, (HANDLE)0, "and gives no handle");
         TEST_ASSERT_EQ((uint64_t)s43_iosb.Status, (uint64_t)STATUS_INSUFFICIENT_RESOURCES, "as its status block says");
         TEST_ASSERT(!s43_file.delete_on_close && !s43_file.delete_disposition, "and nothing is delete-pending");
+        TEST_ASSERT_EQ(s43_file.ref_count, 0u, "and the file is not held");
+        TEST_ASSERT_EQ(s43_active_slots(), 0u, "nor any share slot kept");
         if (x1)
             NtClose(&task_current()->handle_table, x1);
         x1 = 0;
         s43_truncates = 0;
+        s43_truncate_calls = 0;
         s43_truncate_fails = 1;
-        TEST_ASSERT(!NT_SUCCESS(s43_create(&oa, GENERIC_WRITE, FILE_OVERWRITE, 0, 0, &x1)),
-                    "an overwrite the driver cannot truncate fails");
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_WRITE, FILE_OVERWRITE, 0, 0, &x1),
+                       (uint64_t)STATUS_UNSUCCESSFUL, "an overwrite the driver cannot truncate fails");
         s43_truncate_fails = 0;
+        TEST_ASSERT_EQ(s43_truncate_calls, 1u, "at its one truncate");
+        TEST_ASSERT_EQ((uint64_t)s43_iosb.Status, (uint64_t)STATUS_UNSUCCESSFUL, "as its status block says");
         TEST_ASSERT_EQ(x1, (HANDLE)0, "with no handle given");
         TEST_ASSERT_EQ(s43_truncates, 0u, "and nothing truncated");
+        TEST_ASSERT_EQ(s43_file.ref_count, 0u, "and the file is not held");
+        TEST_ASSERT_EQ(s43_active_slots(), 0u, "nor any share slot kept");
+        if (x1)
+            NtClose(&task_current()->handle_table, x1);
+        /* A read-only volume refuses a changing open as write-protected,
+         * keeping nothing; a read-only open still opens. */
+        x1 = 0;
+        s43_read_only = 1;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_WRITE, FILE_OPEN, 0, 0, &x1),
+                       (uint64_t)STATUS_MEDIA_WRITE_PROTECTED, "a write open of a read-only volume is write-protected");
+        TEST_ASSERT_EQ((uint64_t)s43_iosb.Status, (uint64_t)STATUS_MEDIA_WRITE_PROTECTED, "as its status block says");
+        TEST_ASSERT_EQ(s43_active_slots(), 0u, "and keeps no share slot");
+        if (x1)
+            NtClose(&task_current()->handle_table, x1);
+        x1 = 0;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN, 0, 0, &x1), (uint64_t)STATUS_SUCCESS,
+                       "while a read open of it opens");
+        s43_read_only = 0;
         if (x1)
             NtClose(&task_current()->handle_table, x1);
         s43_share = 0;
@@ -1310,6 +1362,37 @@ static void test_nt_create_failed_delivery_keeps_file(void)
         s43_share = 7;
         if (ex)
             NtClose(&task_current()->handle_table, ex);
+    }
+
+    /* A directory is never overwritten or superseded: each such open of one
+     * collides and keeps no hold on it; opening it still opens. */
+    {
+        static char dpath[] = "?:\\D";
+        static UNICODE_STRING dname;
+        OBJECT_ATTRIBUTES doa;
+        static const uint32_t dispositions[] = { FILE_OVERWRITE, FILE_OVERWRITE_IF, FILE_SUPERSEDE };
+        HANDLE dh;
+
+        dpath[0] = letter;
+        dname.Length = sizeof(dpath) - 1;
+        dname.MaximumLength = sizeof(dpath);
+        dname.Buffer = (uint16_t *)(uintptr_t)dpath;
+        doa = oa;
+        doa.ObjectName = &dname;
+        for (i = 0; i < 3; i++) {
+            dh = 0;
+            TEST_ASSERT_EQ((uint64_t)s43_create(&doa, GENERIC_WRITE, dispositions[i], 0, 0, &dh),
+                           (uint64_t)STATUS_OBJECT_NAME_COLLISION, "a directory is not overwritten or superseded");
+            TEST_ASSERT_EQ(dh, (HANDLE)0, "and gives no handle");
+            TEST_ASSERT_EQ(s43_dir.ref_count, 0u, "nor keeps the directory held");
+            if (dh)
+                NtClose(&task_current()->handle_table, dh);
+        }
+        dh = 0;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&doa, GENERIC_READ, FILE_OPEN, 0, 0, &dh), (uint64_t)STATUS_SUCCESS,
+                       "while opening the directory opens");
+        if (dh)
+            NtClose(&task_current()->handle_table, dh);
     }
 
     /* A delete the driver refuses at the last close is reported. */

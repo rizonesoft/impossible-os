@@ -2211,6 +2211,9 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
 - [x] NTFS, mounted read-only, refuses append, delete and delete-on-close opens as it does writes (round 1)
 - [x] A handle that cannot be delivered reports its status in the IOSB (round 1)
 - [x] Tests: an open with no file object and an overwrite the driver cannot truncate change nothing (round 1)
+- [x] An overwrite or supersede of a directory collides (STATUS_OBJECT_NAME_COLLISION, as FastFAT) and keeps no hold on it (round 2)
+- [x] A read-only volume refuses a changing open as STATUS_MEDIA_WRITE_PROTECTED: a driver open returns `-VFS_OPEN_EROFS` (round 2)
+- [x] The rollback tests count the one truncate attempt and check the file is not held and no share slot is kept (round 2)
 - [x] Round 1 storage findings (FAT32 recreate during close, cluster zeroing and FAT ordering, IXFS inline overwrite, NTFS metadata, concurrent final close) moved to 05-storage-filesystems/TODO-04 section 22
 - [x] Round 1 lane script findings (lane 10 and 14 restart over unpushed commits, steer delivery on a failed capture) moved to 00-infrastructure/TODO-11 section 38
 

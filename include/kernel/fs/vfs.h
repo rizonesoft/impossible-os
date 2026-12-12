@@ -201,6 +201,8 @@ struct vfs_node *vfs_open(const char *path, uint32_t flags);
 #define VFS_OPEN_ESHARE        5   /* another open's sharing refuses it */
 #define VFS_OPEN_ENOSLOT       6   /* every share slot of the file is taken */
 #define VFS_OPEN_EIO           7   /* the driver's create or open failed */
+#define VFS_OPEN_EROFS         8   /* the volume is read-only: a driver's open
+                                    * returns -VFS_OPEN_EROFS to say so */
 struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int *err);
 int vfs_commit_open(struct vfs_node *node, uint32_t flags);
 

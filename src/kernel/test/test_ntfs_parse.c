@@ -384,7 +384,8 @@ static void test_ntfs_read_only_open_policy(void)
         return;
     TEST_ASSERT_EQ(ops->open(&node, VFS_O_READ), 0, "a read-only open is allowed");
     for (uint32_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++)
-        TEST_ASSERT(ops->open(&node, VFS_O_READ | refused[i]) != 0, "an open that would change the file is refused");
+        TEST_ASSERT_EQ(ops->open(&node, VFS_O_READ | refused[i]), -VFS_OPEN_EROFS,
+                       "an open that would change the file is refused as read-only");
 }
 
 void test_register_ntfs_parse(void)

@@ -605,9 +605,11 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int 
      * marked here: that is vfs_commit_open's, once the opener can keep what
      * it opened. */
     if (node->ops && node->ops->open) {
-        if (node->ops->open(node, flags) != 0) {
+        int orc = node->ops->open(node, flags);
+
+        if (orc != 0) {
             vfs_remove_handle_at(node, slot_idx);
-            VFS_OPEN_FAIL(VFS_OPEN_EIO);
+            VFS_OPEN_FAIL(orc == -VFS_OPEN_EROFS ? VFS_OPEN_EROFS : VFS_OPEN_EIO);
         }
     }
 

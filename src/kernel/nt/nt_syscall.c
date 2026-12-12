@@ -274,6 +274,7 @@ static NTSTATUS nt_open_refusal_status(int vfs_err)
     case VFS_OPEN_EDELETE:  return STATUS_DELETE_PENDING;
     case VFS_OPEN_ESHARE:   return STATUS_SHARING_VIOLATION;
     case VFS_OPEN_ENOSLOT:  return STATUS_INSUFFICIENT_RESOURCES;
+    case VFS_OPEN_EROFS:    return STATUS_MEDIA_WRITE_PROTECTED;
     default:                return STATUS_UNSUCCESSFUL;
     }
 }
@@ -366,6 +367,14 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
         nt_iosb(iosb, fst, fst == STATUS_OBJECT_NAME_COLLISION ? FILE_EXISTS
                            : fst == STATUS_OBJECT_NAME_NOT_FOUND ? FILE_DOES_NOT_EXIST : 0);
         return fst;
+    }
+    if (!(fo->vfs_node->type & VFS_FILE) && disposition != FILE_OPEN && disposition != FILE_OPEN_IF) {
+        /* A directory is never overwritten or superseded: the open collides,
+         * as FastFAT's open of an existing directory does. */
+        (void)ObpFreeHandle(&task_current()->handle_table, h);
+        ObDereferenceObject(fo);
+        nt_iosb(iosb, STATUS_OBJECT_NAME_COLLISION, FILE_EXISTS);
+        return STATUS_OBJECT_NAME_COLLISION;
     }
 
     {
