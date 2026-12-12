@@ -2357,6 +2357,9 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
   - Builds on the VFS attribute model in 05-storage-filesystems/TODO-04 section 22 (item: "The read-only file attribute holds"); this section carries FileAttributes from NtCreateFile.
 - [ ] FAT32 directory delete-on-close through a mounted FAT32 volume: open an empty and a nonempty directory with delete-on-close, close them, only the empty one goes (XREF: section 43)
 - [ ] A DELETE-only native open through user-mode dispatch: refused under a stdio pledge and an unveil without create, opened for an allowed task (XREF: section 43)
+- [ ] Replace case-by-case FAT32 chain repair with one rule: fsck repairs a chain only when the whole volume map proves it consistent; otherwise it reports it and changes nothing
+  - Why: section 43's last 25 commits each closed one repair case the previous fix opened (watcher steer, 2026-12-12); the class closes only with the rule.
+  - Done when: one volume-wide cluster-owner map decides every repair, the per-case repair branches in `src/kernel/fs/fat32/fat32_fsck.c` are gone, and a regression covers an ambiguous map (two owners, a cycle, a short chain) changing nothing on disk.
 
 ---
 
