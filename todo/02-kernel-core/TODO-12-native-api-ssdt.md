@@ -2282,6 +2282,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - P3, plan pass at `39c7bc652`, `src/kernel/test/test_nt_file_native.c:1240-1271`
   - Recommendation: Exercise a DELETE-only native open through user-mode dispatch with restricted pledge permissions, an unveil rule lacking create permission, and an authorized control. Verify the expected refusal or successful handle acquisition.
   - Moved: section 44 (item: "A DELETE-only native open through user-mode dispatch"); needs a ring-3 test harness
+- [x] A cyclic FAT32 directory chain hangs every open through it (performance pass at `caa01de87`, P1)
+  - Fixed: `fat32_chain_visit` bounds each directory walk by the volume's cluster count; listing, size update, stat and short-name probe fail on a loop
 
 
 

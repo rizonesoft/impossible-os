@@ -406,6 +406,44 @@ static void fx_cycle_case(uint32_t second)
 static void test_fat32_cycle_self_loop(void)      { fx_cycle_case(0u); }
 static void test_fat32_cycle_two_clusters(void)   { fx_cycle_case(3u); }
 
+/* A directory whose chain loops back and holds no end-of-directory entry ends
+ * every walk over it: the listing, the size update and a path lookup each fail
+ * instead of following the loop forever. */
+static void fx_dir_walk_cycle_case(uint32_t second)
+{
+    struct fx_volume fx;
+    struct fat32_dir_entry *root;
+    struct fat32_stat_info info;
+    uint32_t *fat;
+    uint32_t i;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+
+    fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    root = (struct fat32_dir_entry *)
+        (fx.disk + (uint64_t)cluster_to_sector(fx.vol, FX_ROOT_CLUSTER) * 512u);
+    for (i = 0; i < 512u / sizeof(*root); i++)
+        root[i].name[0] = 0xE5;           /* deleted: no end marker anywhere */
+    if (second) {
+        uint32_t *sec = (uint32_t *)(fx.disk + (uint64_t)cluster_to_sector(fx.vol, second) * 512u);
+        memcpy(sec, root, 512u);
+        fat[FX_ROOT_CLUSTER] = second;
+        fat[second] = FX_ROOT_CLUSTER;
+    } else {
+        fat[FX_ROOT_CLUSTER] = FX_ROOT_CLUSTER;
+    }
+
+    TEST_ASSERT(fat32_read_dir(fx.vol, FX_ROOT_CLUSTER) != 0, "the listing of a cyclic directory fails");
+    TEST_ASSERT_EQ(fx.vol->dir_cached_cluster, (uint32_t)FAT32_DIR_CACHE_NONE, "and caches nothing");
+    TEST_ASSERT(fat32_update_dir_size(fx.vol, FX_ROOT_CLUSTER, 99u, 1u) != 0, "a size update in it fails");
+    TEST_ASSERT(fat32_stat(fx.vol, "MISSING.TXT", &info) != 0, "and a lookup in it fails");
+    fx_close(&fx);
+}
+
+static void test_fat32_dir_walk_self_loop(void)    { fx_dir_walk_cycle_case(0u); }
+static void test_fat32_dir_walk_two_clusters(void) { fx_dir_walk_cycle_case(3u); }
+
 /* A chain pointing out of the data area must be refused the same way. */
 static void test_fat32_chain_out_of_range(void)
 {
@@ -2594,6 +2632,10 @@ void test_register_fat32(void)
                             test_fat32_cycle_self_loop, TEST_CAT_FS);
     test_suite_register_cat("FAT32: two-cluster directory cycle is refused intact",
                             test_fat32_cycle_two_clusters, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a cyclic directory chain ends the listing, size update and lookup",
+                            test_fat32_dir_walk_self_loop, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a two-cluster directory cycle ends them too",
+                            test_fat32_dir_walk_two_clusters, TEST_CAT_FS);
     test_suite_register_cat("FAT32: out-of-range directory chain is refused intact",
                             test_fat32_chain_out_of_range, TEST_CAT_FS);
     test_suite_register_cat("FAT32: last cluster takes the tightest bound",

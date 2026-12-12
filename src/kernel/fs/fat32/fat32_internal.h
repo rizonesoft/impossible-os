@@ -220,6 +220,7 @@ int      fat32_dirent_name(fat32_lfn_run_t *r, const struct fat32_dir_entry *de,
                            char out[FAT32_MAX_NAME]);
 /* Highest cluster number that has data, a FAT entry, and a non-reserved value. */
 uint32_t fat32_last_cluster(const struct fat32_volume *vol);
+int fat32_chain_visit(const struct fat32_volume *vol, uint32_t cluster, uint32_t *steps);
 void     fat32_validate_set_quiet(int q);  /* test code wraps to silence klog */
 
 /* Dual-FAT compare and repair */

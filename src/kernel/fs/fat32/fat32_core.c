@@ -29,6 +29,19 @@ uint32_t fat32_last_cluster(const struct fat32_volume *vol)
     return (last > FAT32_MAX_DATA_CLUSTER) ? FAT32_MAX_DATA_CLUSTER : (uint32_t)last;
 }
 
+/* A chain walk about to read `cluster`: 0 when it is a data cluster and the
+ * walk has visited no more clusters than the volume holds, -1 when it is out
+ * of range or the walk must be repeating one, so a cyclic chain on disk ends
+ * the walk instead of hanging it. */
+int fat32_chain_visit(const struct fat32_volume *vol, uint32_t cluster, uint32_t *steps)
+{
+    uint32_t last = fat32_last_cluster(vol);
+
+    if (cluster < 2 || cluster > last || ++*steps > last - 1u)
+        return -1;
+    return 0;
+}
+
 /* ---- Dirty volume marker (FAT[1] bit 27) ---- */
 
 #define FAT32_CLEAN_SHUTDOWN_BIT  0x08000000  /* bit 27 of FAT[1] */

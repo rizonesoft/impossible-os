@@ -100,6 +100,7 @@ static int sfn_exists_in_dir(struct fat32_volume *vol, uint32_t dir_cluster,
     uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
     uint8_t *cluster_buf;
     uint32_t cur_cluster = dir_cluster;
+    uint32_t steps = 0;
     int result = 1;
 
     cluster_buf = (uint8_t *)kmalloc(bytes_per_cluster);
@@ -107,8 +108,12 @@ static int sfn_exists_in_dir(struct fat32_volume *vol, uint32_t dir_cluster,
         return 1;
 
     while (cur_cluster >= 2 && cur_cluster < FAT32_EOC) {
-        uint32_t sector = cluster_to_sector(vol, cur_cluster);
+        uint32_t sector;
         uint32_t i;
+
+        if (fat32_chain_visit(vol, cur_cluster, &steps) != 0)
+            goto out;     /* a cyclic or out-of-range chain: unknown, so taken */
+        sector = cluster_to_sector(vol, cur_cluster);
 
         if (fat32_read_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster,
                                      cluster_buf) != 0)
@@ -227,12 +232,10 @@ static int dir_mark_deleted(struct fat32_volume *vol, uint32_t cluster,
  * one. */
 static int dir_chain_valid(struct fat32_volume *vol, uint32_t cluster)
 {
-    uint32_t last_cluster = fat32_last_cluster(vol);
-    uint32_t data_clusters = last_cluster - 1u;
     uint32_t steps = 0;
 
     while (cluster < FAT32_EOC) {
-        if (cluster < 2 || cluster > last_cluster || ++steps > data_clusters)
+        if (fat32_chain_visit(vol, cluster, &steps) != 0)
             return -1;
         if (fat32_next_cluster_checked(vol, cluster, &cluster) != 0)
             return -1;
@@ -734,6 +737,7 @@ int fat32_write_dir_entry(struct fat32_volume *vol, uint32_t sector,
 int fat32_read_dir(struct fat32_volume *vol, uint32_t cluster)
 {
     int rc = 0;
+    uint32_t steps = 0;
     uint32_t bytes_per_cluster;
     uint8_t *cluster_buf;
     uint32_t i;
@@ -753,7 +757,13 @@ int fat32_read_dir(struct fat32_volume *vol, uint32_t cluster)
     fat32_lfn_run_reset(&run);
 
     while (cluster < FAT32_EOC && cluster != FAT32_FREE) {
-        uint32_t sector = cluster_to_sector(vol, cluster);
+        uint32_t sector;
+
+        if (fat32_chain_visit(vol, cluster, &steps) != 0) {
+            rc = -1;      /* a cyclic or out-of-range chain fails the listing */
+            goto done;
+        }
+        sector = cluster_to_sector(vol, cluster);
 
         if (fat32_read_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster,
                                      cluster_buf) != 0) {
@@ -879,14 +889,19 @@ int fat32_update_dir_size(struct fat32_volume *vol, uint32_t search_dir,
     uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
     uint8_t *cbuf;
     uint32_t cur_cluster = search_dir;
+    uint32_t steps = 0;
 
     cbuf = (uint8_t *)kmalloc(bytes_per_cluster);
     if (!cbuf)
         return -1;
 
     while (cur_cluster >= 2 && cur_cluster < FAT32_EOC) {
-        uint32_t sector = cluster_to_sector(vol, cur_cluster);
+        uint32_t sector;
         uint32_t i;
+
+        if (fat32_chain_visit(vol, cur_cluster, &steps) != 0)
+            break;
+        sector = cluster_to_sector(vol, cur_cluster);
 
         if (fat32_read_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster,
                                      cbuf) != 0)

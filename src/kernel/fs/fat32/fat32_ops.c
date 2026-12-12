@@ -870,12 +870,17 @@ int fat32_stat(struct fat32_volume *vol, const char *path,
         found = 0;
         {
             uint32_t cur_cluster = cluster;
+            uint32_t steps = 0;
             fat32_lfn_run_t run;
 
             fat32_lfn_run_reset(&run);
 
             while (cur_cluster < FAT32_EOC && cur_cluster != FAT32_FREE) {
-                uint32_t sector = cluster_to_sector(vol, cur_cluster);
+                uint32_t sector;
+
+                if (fat32_chain_visit(vol, cur_cluster, &steps) != 0)
+                    goto stat_not_found;
+                sector = cluster_to_sector(vol, cur_cluster);
 
                 if (fat32_read_sectors_multi(vol, sector,
                         vol->bpb.sectors_per_cluster, cluster_buf) != 0)
