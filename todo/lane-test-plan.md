@@ -11,6 +11,7 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 | [x]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                          | none  |    25 |
 | [/]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look | none  |    10 |
 | [ ]  | `D00 T11 §45` | Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise       | none  |     5 |
+| [ ]  | `D00 T11 §46` | A worker builds a row that touches an orchestrator-only file; main lands that file       | none  |     4 |
 | [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                           | none  |    51 |
 | [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                     | none  |     3 |
 | [ ]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes                  | none  |    13 |
@@ -26,4 +27,4 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 | [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                     | none  |     4 |
 | [ ]  | `D00 T11 §44` | Every imported source updates itself                                                     | none  |     8 |
 
-<!-- track: end sha256=3a7385f313e9c109e703b23ab514d872516261d69d5e1c96e3cccaac281f690e -->
+<!-- track: end sha256=b36da6e5880a0db57dabf4065a2f6c61ba176e6cfc6dc52452b55fba7b8078bb -->

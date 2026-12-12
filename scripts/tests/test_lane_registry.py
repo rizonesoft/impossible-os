@@ -35,7 +35,9 @@ def test_the_shipped_registry_lists_every_number_and_none_is_missing():
     names = {w["name"] for r in rows for w in r["writers"]}
     assert {"watcher", "mechanics", "sdk", "brand", "lane-5-codex"} <= names
     assert {w["kind"] for w in rows[4]["writers"]} == {"lane", "session"}       # lane 5: helper and Codex writer
-    assert [(w["kind"], w["engine"]) for w in rows[13]["writers"]] == [("lane", "codex")]   # lane 14: one Codex lane
+    # Lane 14: a Codex map lane (and its standalone session until it moves), or retired with no writer at all.
+    lane14 = [(w["kind"], w["engine"]) for w in rows[13]["writers"] if w["kind"] == "lane"]
+    assert lane14 == [("lane", "codex")] or (rows[13]["state"] == "retired" and not lane14)
     assert reg.number_of(SCRIPTS.parent, "mechanics") == 10 and reg.number_of(SCRIPTS.parent, "brand") == 16
 
 
@@ -60,3 +62,17 @@ def test_a_fifo_at_the_registry_path_refuses_at_once(tmp_path):
 
 def test_a_name_with_no_definition_has_no_number(tmp_path):
     assert reg.number_of(SCRIPTS.parent, "lane-9") is None                       # lane-shaped, never registered
+
+
+def test_every_row_the_shipped_lane_14_pin_reaches_is_one_a_worker_can_claim():
+    """A pinned lane waits on its pin: a pinned row only the orchestrator may edit would hold lane 14 forever."""
+    import lanes
+    bus = importlib.import_module("lane_bus")
+    root = SCRIPTS.parent
+    cfg = lanes.working_map(root)["lanes"].get("lane-14")
+    if cfg is None:
+        return                                                                    # retired
+    rows = bus._focus_rows(root)
+    reached = [(f, n) for ph in rows for (f, n) in rows[ph] if bus._pin_match(root, cfg, {"todo_file": f, "section": n}, rows)]
+    assert reached
+    assert not [f for f, _ in reached if lanes.covers_orchestrator_only(f)], reached

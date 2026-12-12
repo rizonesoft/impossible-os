@@ -65,6 +65,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  43   |   §43   | New SDK needs never block a commit                                                                                         | --                                        |  [ ]   |
 | ⭐  |  44   |   §44   | Every imported source updates itself                                                                                       | §43, §21                                  |  [ ]   |
 | ⭐  |  45   |   §45   | Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise                                         | §40                                       |  [ ]   |
+| ⭐  |  46   |   §46   | A worker builds a row that touches an orchestrator-only file; main lands that file                                         | §40                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -2247,7 +2248,8 @@ One registry names every lane by number, and the integrator and the watcher both
 
 Lane 14 runs today as a standalone Codex session (`scripts/lane14/lane14.sh`). This section moves it into the lane system on the support section 38 builds. It writes with Codex (`gpt-6.3-astra`, medium effort, workspace-write in its own worktree), is reviewed by Astra like every section, and `plan-advice.sh` gives it the Neon plan look (operator, 2026-12-12). The Codex writer was tried on 2026-12-04 and removed (2531384d1, reverting 85ae2af5f and 8ce38a173): start from that code and record what differs this time.
 
-- [x] Lane 14's map entry, a temporary lane pinned to phases 4 and 5 (`08-graphics-ui/TODO-01`, `TODO-03`, `TODO-04`, `TODO-07`, `09-desktop-shell/TODO-02`, `11-apps/TODO-15`)
+- [x] Lane 14's map entry, a temporary lane pinned to phase 4 (`08-graphics-ui/TODO-01`, `TODO-03`, `TODO-04`, `TODO-07`, `09-desktop-shell/TODO-02`)
+  - Phase 5, the SDK import, edits orchestrator-only files and stays with main until section 46 (`todo/answers.md` Q146)
 - [x] Lane 14 runs Codex as its writer under the lane lifecycle (start, stop, idle, recovery, steer): `lanes.py` engine `codex`, recorded at start, idle by its own pane, no Alt+M; a start refuses while the standalone session runs
 - [x] Shortcut "Impossible OS Lane 14" with its number badge and the Codex runner mark (`lane-desktop.sh` reads the engine); `scripts/lane14/` and its prompt retire into the lane system
 - [x] Regression: lane 14 starts, claims a pinned row, hands off and lands through main
@@ -2396,4 +2398,17 @@ Section 40 made a Codex writer a lane-system lane (lane 14). Lane 5 keeps its ma
 - [ ] Commit: `"lanes: lane 5's engine is one line of the map"`
 
 **Test checkpoint:** `test_lane_lifecycle.py`, `test_four_lanes.py` and `test_lane_registry.py` pass through `bosun run --`.
+
+## 46. A worker builds a row that touches an orchestrator-only file; main lands that file
+
+> **Spawned-by:** section 40 (review)
+
+> **User impact:** a focus row that edits `todo/imports.json`, the Brand contract or the imported-programs TODO can never be claimed by a worker lane, so lane 14 cannot take phase 5 (the SDK import) or several phase 4 Brand rows, and those rows wait for main (`todo/answers.md` Q146).
+
+- [ ] A worker's claim of such a row leases its non-protected paths, and the protected edits travel with the handoff as a request main applies when it integrates
+- [ ] The lane's pin admits the row only when this path exists, and a test proves the protected files are still written only by main
+- [ ] Phase 5 returns to lane 14's pin in `.conclave/lanes.toml`
+- [ ] Commit: `"lanes: a worker builds a row that touches an orchestrator-only file, and main lands that file"`
+
+**Test checkpoint:** `test_four_lanes.py` and `test_lane_bus_integrator.py` pass through `bosun run --`, with a phase 5 row claimed by a pinned worker and its `todo/imports.json` change landed by main.
 

@@ -265,8 +265,9 @@ pin = [
 ]
 limits = { memory = "6G", cpu = "200%" }
 
-# Phases 4 and 5: the desktop base and its apps, written by Codex (gpt-6.3-astra, medium) in the workspace-write
-# sandbox of its own worktree, reviewed by Astra like every lane, with Gemini's plan look (operator 2026-12-12, Q141).
+# Phase 4: the desktop base, written by Codex (gpt-6.3-astra, medium) in the workspace-write sandbox of its own
+# worktree, reviewed by Astra like every lane, with Gemini's plan look (operator 2026-12-12, Q141). Phase 5, the SDK
+# import, edits orchestrator-only files and stays with main (todo/answers.md Q146).
 [lane.lane-14]
 engine = "codex"
 model = "gpt-6.3-astra"
@@ -279,12 +280,10 @@ branch = "lane/lane-14"
 temporary = true
 pin = [
     "phase 4",
-    "phase 5",
     "todo/08-graphics-ui/TODO-01",
     "todo/08-graphics-ui/TODO-03",
     "todo/08-graphics-ui/TODO-04",
     "todo/08-graphics-ui/TODO-07",
     "todo/09-desktop-shell/TODO-02",
-    "todo/11-apps/TODO-15",
 ]
 limits = { memory = "6G", cpu = "200%" }

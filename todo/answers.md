@@ -1115,3 +1115,8 @@ A (also, 00-infrastructure/TODO-11 section 44): (operator, 2026-12-12) Every imp
 ## Q146 (08-graphics-ui/TODO-03 sections 2, 4 and 5): which accent colors does the desktop use for hover and pressed states?
 
 A: (run decision, 2026-12-12) Keep each preset's authored accent, hover and pressed tokens together, including when a saved accent matches the active preset. Apply the per-channel formulas only to a different custom accent. The light pressed formula gives #337FC6 while the authored token is #2C77BF. Verify the preset against its exact tokens and custom colors against the formulas. Reversal would require changing the selection rule and its tests, then checking both themes for visible changes to controls. No saved settings would need migration.
+
+## Q147 (00-infrastructure/TODO-11 section 40): which focus phases does lane 14 take as a lane-system worker?
+
+A: (lane 10, 2026-12-12, deciding under the Operating Mandate) Phase 4 only. Phase 5 is the SDK import (`todo/11-apps/TODO-15-imported-programs.md`), a file the lane map reserves for the orchestrator, and several phase 4 rows touch protected import or Brand files too; a worker lease can never hold them, so a pin on them would leave lane 14 waiting on rows it can never claim. The SDK import stays with main, as CLAUDE.md keeps cross-repo bridging there. Section 46 adds the handoff that lets a worker build such a row while main lands the protected change; then phase 5 can return to lane 14's pin. Reversal cost: one pin line in `.conclave/lanes.toml` once section 46 lands.
+

@@ -185,9 +185,7 @@ install_shortcuts() {
   for old in "${ORCHESTRATOR_NAMES[@]}"; do         # a renamed orchestrator shortcut leaves no stale twin
     [ "$old" = "$current" ] || rm -f "$desk_wsl_dir/$old.lnk"
   done
-  # Lane 14's shortcuts from before it joined the lane system (its standalone launcher's and an earlier name).
-  rm -f "$desk_wsl_dir/Impossible OS Lane 14 Codex.lnk" "$desk_wsl_dir/Impossible OS Lane 14 Focus desktop base.lnk" \
-        "$icon_wsl_dir"/impossible-os-lane-14-codex*.ico
+  remove_legacy_lane14 "$desk_wsl_dir" "$icon_wsl_dir" || return 1
   for old in impossible-os-gemini-orchestrator.ico impossible-os-orchestrator-claude.ico impossible-os-orchestrator-agy.ico; do
     [ "$old" = "$(icon_name_for orchestrator)" ] || rm -f "$icon_wsl_dir/$old" "$icon_wsl_dir/${old%.ico}"-????????.ico
   done
@@ -220,6 +218,19 @@ install_shortcuts() {
 
 # remove_shortcuts [lane...]: 0 when every shortcut and icon is gone, 3 when there is no Windows desktop (nothing
 # to remove), 1 when one could not be removed (lane.sh retire then keeps the lane retiring for a retry).
+# Lane 14's shortcuts from before it joined the lane system (its standalone launcher's and an earlier name); removed
+# by install and by removing lane 14's shortcut, and checked gone: a shortcut that survives points at a deleted script.
+remove_legacy_lane14() {
+  local desk="$1" icons="$2" f
+  rm -f "$desk/Impossible OS Lane 14 Codex.lnk" "$desk/Impossible OS Lane 14 Focus desktop base.lnk" \
+        "$icons"/impossible-os-lane-14-codex*.ico
+  for f in "$desk/Impossible OS Lane 14 Codex.lnk" "$desk/Impossible OS Lane 14 Focus desktop base.lnk" \
+           "$icons"/impossible-os-lane-14-codex*.ico; do
+    [ -e "$f" ] && { echo "could not remove the old lane 14 shortcut or icon: $f" >&2; return 1; }
+  done
+  return 0
+}
+
 remove_shortcuts() {
   local appdata desktop icon_wsl_dir desk_wsl_dir lane name ico targets=("$@") failed=0
   [ "$#" -gt 0 ] || targets=("${SHORTCUT_LANES[@]}")
@@ -239,6 +250,7 @@ remove_shortcuts() {
   desk_wsl_dir="$(wslpath -u "$desktop")" || return 1
   icon_wsl_dir="$(wslpath -u "$appdata\\ImpossibleOS")" || return 1
   for lane in "${targets[@]}"; do
+    if [ "$lane" = lane-14 ]; then remove_legacy_lane14 "$desk_wsl_dir" "$icon_wsl_dir" || failed=1; fi
     name="$(shortcut_name_for "$lane")"
     ico="$icon_wsl_dir/$(icon_name_for "$lane")"
     rm -f "$desk_wsl_dir/$name.lnk" "$ico" "${ico%.ico}"-????????.ico

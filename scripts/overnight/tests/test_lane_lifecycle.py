@@ -2075,7 +2075,7 @@ def test_a_codex_lane_starts_codex_in_its_sandbox_and_records_its_engine(lane_en
     _codex_lane_1(lane_env)
     try:
         r = lane(lane_env, "start", "lane-1")
-        assert r.returncode == 0, r.stdout + r.stderr
+        assert r.returncode == 0 and "started lane-1 (codex/gpt-6.3-astra)" in r.stdout, r.stdout + r.stderr
         argv_file = tmp_path / "codex-argv"
         for _ in range(100):
             if argv_file.exists():
@@ -2109,6 +2109,8 @@ def test_send_gives_alt_m_to_antigravity_only(lane_env, tmp_path):
 
 def test_a_codex_lane_is_idle_by_its_own_pane_and_never_nudged_when_unreadable(lane_env, monkeypatch):
     mod = _module(lane_env, "lanes_codex_idle")
+    monkeypatch.setenv("XDG_STATE_HOME", lane_env["env"]["XDG_STATE_HOME"])     # the fixture's state, never the user's
+    assert str(mod.life_dir("lane-1")).startswith(str(lane_env["state"]))
     monkeypatch.setattr(mod, "_route_of", lambda lane, life: ("/s", "%7"))
     screens = iter(["one", "one", "two"])
     monkeypatch.setattr(mod, "_tmux", lambda *a, **k: subprocess.CompletedProcess(a, 0, next(screens), ""))
@@ -2123,6 +2125,13 @@ def test_a_codex_lane_is_idle_by_its_own_pane_and_never_nudged_when_unreadable(l
     monkeypatch.setattr(mod, "_tmux", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "no pane"))
     monkeypatch.setenv("LANE_IDLE_SECS", "0")
     assert mod._idle_secs("lane-1", life) is None and not mod._nudge_due("lane-1", life, mod.ALIVE)
+    # A damaged or future timestamp in the activity record restarts the count; it never aborts the tick.
+    monkeypatch.setattr(mod, "_tmux", lambda *a, **k: subprocess.CompletedProcess(a, 0, "same", ""))
+    rec = mod.life_dir("lane-1") / "codex-activity.json"
+    seen = mod.hashlib.sha256(b"same").hexdigest()
+    for since in ("NaN", "1e400", str(t[0] + 999)):
+        rec.write_text(f'{{"pane": "%7", "hash": "{seen}", "since": {since}}}')
+        assert mod._idle_secs("lane-1", life) == 0, since
 
 
 def test_a_lane_does_not_start_while_its_standalone_session_runs(lane_env):
@@ -2148,3 +2157,36 @@ def test_a_detached_checkout_with_unpublished_commits_is_never_switched(lane_env
     r = lane(lane_env, "start", "lane-1")
     assert r.returncode != 0 and "commits no branch or remote holds" in r.stdout + r.stderr, r.stdout + r.stderr
     assert run(["git", "-C", str(wt), "symbolic-ref", "-q", "HEAD"], lane_env["env"], primary).returncode != 0
+
+
+def test_setup_worktrees_leaves_a_running_standalone_session_s_checkout_alone(lane_env):
+    primary = lane_env["primary"]
+    run(["tmux", "new-session", "-d", "-s", "impossible-os-lane-1", "--", "sleep", "600"], lane_env["env"], primary,
+        check=True)
+    try:
+        r = lane(lane_env, "setup-worktrees")
+        assert r.returncode == 0 and "skipped lane-1: standalone lane-1 is running" in r.stdout, r.stdout + r.stderr
+    finally:
+        run(["tmux", "kill-session", "-t", "impossible-os-lane-1"], lane_env["env"], primary)
+
+
+def test_send_never_refuses_after_it_has_sent(lane_env, monkeypatch):
+    """The engine comes from the reconciled record before the first key: a lane map that breaks between the routing
+    and the send (an edit in progress) can no longer turn a delivered steer into a refusal, and an Antigravity
+    writer still gets Alt+M."""
+    import contextlib as _cl
+    mod = _module(lane_env, "lanes_send_engines")
+    sent, calls = [], {"map": 0}
+    monkeypatch.setattr(mod, "_caller_refuses", lambda mode: None)
+    monkeypatch.setattr(mod, "_bus_owner", lambda bind=False: None)
+    monkeypatch.setattr(mod, "lane_lock", lambda lane, timeout=10.0: _cl.nullcontext())
+    monkeypatch.setattr(mod, "reconcile", lambda lane, supervise=False: {"engine": "agy", "writer": {"session": "s"}})
+    monkeypatch.setattr(mod, "_route_of", lambda lane, life: ("/sock", "%3"))
+
+    def broken_map(root):
+        calls["map"] += 1
+        raise mod.LaneError("the lane map is being edited")
+    monkeypatch.setattr(mod, "working_map", broken_map)
+    monkeypatch.setattr(mod, "_tmux", lambda sock, *a, **k: sent.append(a) or subprocess.CompletedProcess(a, 0, "", ""))
+    assert mod.life_send("lane-2", "hi", now=True) == 0
+    assert any("M-m" in a for a in sent) and calls["map"] == 0, (sent, calls)

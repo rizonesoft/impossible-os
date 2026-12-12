@@ -2946,7 +2946,7 @@ def life_start(lane: str, mode: str, began: int | None = None) -> int:
                 write_life(lane, life)
                 _finish_stop(lane, life)
                 raise
-            print(f"started {lane} (agy/{model}). Attach: bash scripts/lane.sh attach {lane}")
+            print(f"started {lane} ({_engine_of(lane_map, lane, life)}/{model}). Attach: bash scripts/lane.sh attach {lane}")
         try:
             _ensure_heartbeat(lane, life)
         except LifeError:
@@ -3770,12 +3770,14 @@ def life_send(lane: str, msg: str, now: bool = False, expect: str = "") -> int:
     with contextlib.ExitStack() as stack:
         for one in lanes_to:                         # every lock, in fixed order, until delivery is done
             stack.enter_context(lane_lock(one))
-        routes, sessions = [], []
+        routes, sessions, engines = [], [], {}
         for one in lanes_to:
             try:
                 life = reconcile(one, supervise=True)
                 routes.append((one, *_route_of(one, life)))
                 sessions.append(str((life.get("writer") or {}).get("session") or ""))
+                # The engine the start recorded, settled before anything is sent: nothing fallible runs after a send.
+                engines[one] = str(life.get("engine") or _lane_cfg(working_map(LIFE_ROOT), one).get("engine") or "")
             except LifeError as exc:
                 if lane == "all" and exc.code == 3:
                     print(f"skipped {one}: no running writer")
@@ -3803,8 +3805,7 @@ def life_send(lane: str, msg: str, now: bool = False, expect: str = "") -> int:
                 raise LifeError(f"delivery to {one} ({pane}) failed")
             # `now`: Antigravity queues typed text until its step ends; Alt+M sends it at once, to the same pane
             # on the same route, under the same lock.
-            if now and _engine_of(working_map(LIFE_ROOT), one, read_life(one)[0]) == "agy" \
-                    and _tmux(socket, "send-keys", "-t", pane, "M-m").returncode != 0:
+            if now and engines.get(one) == "agy" and _tmux(socket, "send-keys", "-t", pane, "M-m").returncode != 0:
                 raise LifeError(f"typed into {one} ({pane}), but sending it now failed")
             print(f"sent to {one} ({pane})")
     return 0
@@ -4013,7 +4014,7 @@ def _codex_idle_secs(lane: str, life: dict) -> int | None:
     with contextlib.suppress(OSError, ValueError):
         last = json.loads(_read_record(path).decode("utf-8"))
     if not isinstance(last, dict) or last.get("pane") != route[1] or last.get("hash") != seen \
-            or not isinstance(last.get("since"), (int, float)):
+            or not _is_time(last.get("since")) or last["since"] > now:
         last = {"pane": route[1], "hash": seen, "since": now}
         with contextlib.suppress(OSError):
             _atomic_write(path, json.dumps(last))
@@ -4149,6 +4150,10 @@ def lane_main(argv: list[str]) -> int:
                 with lane_lock(one):                 # retire holds it: a retired lane's checkout is never remade
                     lane_map = working_map(LIFE_ROOT)
                     if one in lane_map["lanes"] and not _retiring(one):
+                        other = _registered_writer_running(one)
+                        if other:                    # a writer outside the lane system owns that checkout today
+                            print(f"skipped {one}: {other} is running in its checkout")
+                            continue
                         _prepare_checkout(lane_map, one, agents=False)
             return 0
         print(LANE_USAGE, file=sys.stderr)
