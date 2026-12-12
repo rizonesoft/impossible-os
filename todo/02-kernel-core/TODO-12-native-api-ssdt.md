@@ -2328,6 +2328,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: a failed cut stops the walk; a free or off-volume link ends the chain; chain_holds only for directories; a per-directory name set replaces the owner rescan; the scan stops before its next link
 - [x] fsck ended a multi-cluster file at a free link and freed its tail, and passed bad or reserved links a write took for clusters (performance at `78efa3d16`, 2 P1 + 1 P2 + 1 P3)
   - Fixed: a chain end is repaired only where the size says the file ends; short chains and bad, reserved or broken directory links are refused; checked successors reject non-clusters; a failed drop stops
+- [x] Loop cuts and duplicate drops could lose a file's sized clusters, and an entry naming cluster 1 or a bad marker was read or written (performance at `0ee91cdfc`, 3 P1 + 2 P2)
+  - Fixed: file cuts and duplicate drops require the size's clusters; fsck and file read/write refuse invalid first clusters; the lost pass and fsck's mirror compare stop at the first failure
 
 
 

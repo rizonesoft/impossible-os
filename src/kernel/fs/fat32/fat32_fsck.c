@@ -63,6 +63,9 @@ static int chain_holds(struct fat32_volume *vol, uint32_t start, uint32_t marked
  *     Nothing is cut, the walk counts as failed so no cluster is freed, and
  *     a repair reports failure, so a dirty mount refuses the volume.
  *
+ * A file cut there keeps the clusters before it, so a cut that would leave
+ * fewer than its size needs is refused too.
+ *
  * Where the chain ends, its length decides. `need` is the clusters the
  * owner's size requires (a file), or FSCK_NEED_UNKNOWN (a directory, which
  * has no size). A chain ending in an end marker at or past `need` is whole.
@@ -73,6 +76,25 @@ static int chain_holds(struct fat32_volume *vol, uint32_t start, uint32_t marked
  * cluster) cannot be repaired without guessing where the rest went, and is
  * refused as above. */
 #define FSCK_NEED_UNKNOWN 0xFFFFFFFFu
+
+/* Whether the chain from `start` holds `need` clusters before it ends: 1 yes,
+ * 0 no, -1 a FAT read failed. At most `need` entries are read. */
+static int chain_reaches(struct fat32_volume *vol, uint32_t start, uint32_t need,
+                         uint32_t max_cluster)
+{
+    uint32_t c = start;
+    uint32_t n;
+
+    for (n = 1; n <= need; n++) {
+        if (c < 2 || c >= max_cluster)
+            return 0;
+        if (n == need)
+            break;
+        if (fat32_read_fat_entry(vol, c, &c) != 0)
+            return -1;
+    }
+    return 1;
+}
 
 static uint32_t walk_refuse(int fix, int *traversal_failed, int *repair_failed)
 {
@@ -99,7 +121,8 @@ static uint32_t walk_chain(struct fat32_volume *vol, uint8_t *visited, uint8_t *
              * prev whether the cluster is its own (a loop) or another file's,
              * so only a directory chain needs to know which. */
             int ambiguous = is_dir ? !chain_holds(vol, start_cluster, marked, cluster)
-                                   : (!prev || bitset_test(dir_chain, cluster));
+                                   : (!prev || bitset_test(dir_chain, cluster) ||
+                                      (need != FSCK_NEED_UNKNOWN && marked < need));
 
             /* Cross-link detected */
             cross_links++;
@@ -331,9 +354,20 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
             fc = ((uint32_t)de->first_cluster_hi << 16)
                | (uint32_t)de->first_cluster_lo;
 
-            if (fc < 2 || fc >= max_cluster) {
+            if (fc == 0 || fc >= FAT32_EOC) {
                 run.next_seq = -1;
-                continue;
+                continue;   /* no chain: an empty file */
+            }
+            if (fc < 2 || fc >= max_cluster) {
+                /* Cluster 1, a bad or reserved marker, or past the volume:
+                 * not a chain, and a read or write would turn it into a
+                 * sector outside the data area. */
+                klog(LOG_WARN, "fsck", "an entry names cluster %x, outside the data area; "
+                     "nothing is repaired", (uint64_t)fc);
+                *traversal_failed = 1;
+                if (fix)
+                    *repair_failed = 1;
+                return cross_links;
             }
 
             /* A second entry in one directory claiming a chain from its very first
@@ -360,8 +394,23 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
                     klog(LOG_WARN, "fsck", "a file and a directory share cluster %u",
                          (uint64_t)fc);
             }
+            /* The name dropped below must lose nothing: the chain the kept
+             * name walked has to hold every cluster this one's size needs,
+             * whichever of the two came first in the directory. */
+            if (owner > 0 && !(de->attr & FAT32_ATTR_DIRECTORY)) {
+                uint32_t need2 = (uint32_t)(((uint64_t)de->file_size + bytes_per_cluster - 1u) /
+                                            bytes_per_cluster);
+
+                if (chain_reaches(vol, fc, need2, max_cluster) != 1) {
+                    klog(LOG_WARN, "fsck", "a second name of cluster %u needs more of the chain "
+                         "than it holds; nothing is dropped", (uint64_t)fc);
+                    owner = -1;
+                }
+            }
             if (owner < 0) {
                 *traversal_failed = 1;
+                if (fix)
+                    *repair_failed = 1;
                 return cross_links;
             }
             /* Only a second path to a directory already walked (its first
@@ -566,7 +615,7 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
 
     /* Step 2: Compare FAT1 vs FAT2. Read-only mode reports a stale mirror
      * as an error and leaves it on disk; repair mode rewrites FAT2. */
-    fat_mirror = fat32_compare_repair_fats(vol, fix);
+    fat_mirror = fat32_compare_repair_fats(vol, (fix ? FAT32_CMP_FIX : 0) | FAT32_CMP_STOP);
     if (fat_mirror < 0) {
         /* An unreadable FAT sector reads as end-of-chain in the walk below, so
          * a live file's tail would look lost and the freeing pass would clear
@@ -661,6 +710,7 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
                          (uint64_t)cluster);
                     repair_failed = 1;
                     count_exact = 0;
+                    break;   /* the mount fails: no more writes to a failing FAT */
                 } else {
                     free_counted++;
                 }

@@ -3953,6 +3953,169 @@ static void test_fat32_fsck_failed_drop_stops(void)
     fx_close(&fx);
 }
 
+/* A two-cluster file whose first cluster links to itself: cutting the loop
+ * would leave one cluster of the two its size needs, and free the second. */
+static void test_fat32_fsck_short_loop_cut_refused(void)
+{
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster freeing pass");
+    struct fx_volume fx;
+    struct fat32_file f;
+    static uint8_t blk[1024];
+    uint32_t *disk_fat;
+    uint32_t x, y;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "F.BIN"), 0, "file created");
+    fx_file_from_entry(&fx, "F.BIN", &f);
+    memset(blk, 'f', sizeof(blk));
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, sizeof(blk), blk), (int)sizeof(blk), "file written");
+    x = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "F.BIN");
+    y = fat32_get_fat_entry(fx.vol, x);
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    scache_invalidate(fx.vol);
+    disk_fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    disk_fat[x] = x;
+    disk_fat[FX_FAT_SECTORS * 128u + x] = x;
+    TEST_ASSERT(fat32_fsck(fx.vol, 1) != 0, "the repair fails");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "flushed");
+    TEST_ASSERT_EQ(disk_fat[x], x, "the loop is not cut short of the size");
+    TEST_ASSERT_EQ(disk_fat[y] & 0x0FFFFFFFu, 0x0FFFFFFFu, "and the second cluster is kept");
+    fx_close(&fx);
+}
+
+/* Two names of one first cluster with different sizes, the first link read
+ * free: neither order may drop the longer name or free its second cluster. */
+static void fx_two_sizes_case(int shorter_first)
+{
+    struct fx_volume fx;
+    struct fat32_file f;
+    struct fat32_dirent_loc a, b;
+    static uint8_t blk[1024];
+    uint32_t *disk_fat;
+    uint32_t x, y;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "A.BIN"), 0, "A created");
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "B.BIN"), 0, "B created");
+    fx_file_from_entry(&fx, "A.BIN", &f);
+    memset(blk, 'a', sizeof(blk));
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, sizeof(blk), blk), (int)sizeof(blk), "A written");
+    x = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "A.BIN");
+    y = fat32_get_fat_entry(fx.vol, x);
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "A.BIN", &a), 1, "A found");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "B.BIN", &b), 1, "B found");
+    fat32_free_chain(fx.vol, fx_first_cluster(&b));
+    a.de.file_size = shorter_first ? 512u : 1024u;
+    b.de.file_size = shorter_first ? 1024u : 512u;
+    b.de.first_cluster_hi = a.de.first_cluster_hi;
+    b.de.first_cluster_lo = a.de.first_cluster_lo;
+    TEST_ASSERT_EQ(fat32_dir_rewrite_entry(fx.vol, &a), 0, "A resized");
+    TEST_ASSERT_EQ(fat32_dir_rewrite_entry(fx.vol, &b), 0, "B shares A's chain");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    scache_invalidate(fx.vol);
+    disk_fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    disk_fat[x] = 0u;
+    disk_fat[FX_FAT_SECTORS * 128u + x] = 0u;
+    TEST_ASSERT(fat32_fsck(fx.vol, 1) != 0, "the repair fails");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "flushed");
+    TEST_ASSERT_EQ(disk_fat[y] & 0x0FFFFFFFu, 0x0FFFFFFFu, "the second cluster is not freed");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "A.BIN", &a), 1, "A keeps its name");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "B.BIN", &b), 1, "B keeps its name");
+    fx_close(&fx);
+}
+
+static void test_fat32_fsck_duplicate_shorter_first(void)
+{
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster freeing pass");
+    fx_two_sizes_case(1);
+}
+
+static void test_fat32_fsck_duplicate_longer_first(void)
+{
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster freeing pass");
+    fx_two_sizes_case(0);
+}
+
+/* An entry naming cluster 1 (whose sector is the last of the FAT) or a bad
+ * marker: fsck refuses it, and the file's data path does not read or write it. */
+static void test_fat32_invalid_first_cluster_refused(void)
+{
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster freeing pass");
+    struct fx_volume fx;
+    struct fat32_file f;
+    struct fat32_dirent_loc loc;
+    static uint8_t blk[512];
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "F.BIN"), 0, "file created");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "F.BIN", &loc), 1, "found");
+    fat32_free_chain(fx.vol, fx_first_cluster(&loc));
+    loc.de.first_cluster_hi = 0;
+    loc.de.first_cluster_lo = 1;
+    loc.de.file_size = 512u;
+    TEST_ASSERT_EQ(fat32_dir_rewrite_entry(fx.vol, &loc), 0, "entry names cluster 1");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    scache_invalidate(fx.vol);
+    TEST_ASSERT(fat32_fsck(fx.vol, 1) != 0, "fsck refuses cluster 1");
+    fx_file_from_entry(&fx, "F.BIN", &f);
+    TEST_ASSERT_EQ(fat32_file_ops.read(&f.node, 0, sizeof(blk), blk), -1, "a read does not read the FAT");
+    fx_close(&fx);
+}
+
+/* A failed free in the lost-cluster pass ends it: the failing FAT sector is
+ * not retried for every later lost cluster. */
+static void test_fat32_fsck_lost_pass_stops_on_failed_free(void)
+{
+    TEST_KLOG_EXPECT("fsck", "free FAT write failed at cluster 500");
+    struct fx_volume fx;
+    uint32_t *disk_fat;
+    uint32_t c, lba;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    scache_invalidate(fx.vol);
+    disk_fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    for (c = 500u; c < 506u; c++) {               /* six lost clusters */
+        disk_fat[c] = 0x0FFFFFFFu;
+        disk_fat[FX_FAT_SECTORS * 128u + c] = 0x0FFFFFFFu;
+    }
+    lba = FX_RESERVED + FX_FAT_SECTORS + 500u / 128u;
+    fx.fail_read_lba = lba;
+    fx.fail_read_skip = 1u;                       /* the mirror compare reads it */
+    fx.watch_lo = lba;
+    fx.watch_hi = lba + 1u;
+    fx.watch_sectors = 0;
+    TEST_ASSERT(fat32_fsck(fx.vol, 1) != 0, "the repair fails");
+    fx.fail_read_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fx.watch_sectors, 2u, "compared once, freed once, then stopped");
+    fx_close(&fx);
+}
+
+/* fsck refuses an incomplete mirror compare, so the compare stops at the
+ * first unreadable sector instead of reading the rest of the FAT. */
+static void test_fat32_fsck_compare_stops_on_unreadable(void)
+{
+    TEST_KLOG_EXPECT("fsck", "FAT unreadable; refusing to walk or repair");
+    struct fx_volume fx;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    scache_invalidate(fx.vol);
+    fx.fail_read_lba = FX_RESERVED;
+    fx.watch_lo = FX_RESERVED;
+    fx.watch_hi = FX_RESERVED + FX_FAT_SECTORS;
+    fx.watch_sectors = 0;
+    TEST_ASSERT(fat32_fsck(fx.vol, 1) != 0, "fsck refuses");
+    fx.fail_read_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fx.watch_sectors, 1u, "only the failing FAT sector is read");
+    fx_close(&fx);
+}
+
 /* fat32_runs_sort orders runs by first cluster, so a tail frees sector by
  * sector whatever order its chain took. */
 static void test_fat32_runs_sort_orders_by_cluster(void)
@@ -4377,6 +4540,18 @@ void test_register_fat32(void)
                             test_fat32_bad_link_refused, TEST_CAT_FS);
     test_suite_register_cat("FAT32: fsck stops when a drop cannot be written",
                             test_fat32_fsck_failed_drop_stops, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: fsck refuses a loop cut short of the size",
+                            test_fat32_fsck_short_loop_cut_refused, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: fsck keeps a longer second name (shorter first)",
+                            test_fat32_fsck_duplicate_shorter_first, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: fsck keeps a longer second name (longer first)",
+                            test_fat32_fsck_duplicate_longer_first, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an invalid first cluster is refused",
+                            test_fat32_invalid_first_cluster_refused, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: fsck lost pass stops on a failed free",
+                            test_fat32_fsck_lost_pass_stops_on_failed_free, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: fsck compare stops on an unreadable sector",
+                            test_fat32_fsck_compare_stops_on_unreadable, TEST_CAT_FS);
     test_suite_register_cat("FAT32: alias tails come from one walk of the directory",
                             test_fat32_alias_tails_from_one_walk, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a base with its own tilde still sees its taken aliases",

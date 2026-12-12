@@ -252,7 +252,9 @@ int fat32_chain_visit(const struct fat32_volume *vol, uint32_t cluster, struct f
 void     fat32_validate_set_quiet(int q);  /* test code wraps to silence klog */
 
 /* Dual-FAT compare and repair */
-int      fat32_compare_repair_fats(struct fat32_volume *vol, int fix);
+#define FAT32_CMP_FIX  1   /* rewrite a mismatched FAT2 sector from FAT1 */
+#define FAT32_CMP_STOP 2   /* stop at the first unreadable sector */
+int      fat32_compare_repair_fats(struct fat32_volume *vol, int flags);
 
 /* Dirty volume marker -- reads/writes FAT[1] bit 27 */
 void     fat32_read_dirty_marker(struct fat32_volume *vol);

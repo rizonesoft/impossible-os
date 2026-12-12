@@ -138,9 +138,12 @@ void fat32_set_clean_marker(struct fat32_volume *vol)
  * rewritten from FAT1; without it nothing is written. Returns -1 when a sector
  * could not be read (the comparison is incomplete), otherwise the number of
  * mismatched sectors still wrong afterwards: every mismatch without `fix`, or
- * each repair write that failed. */
-int fat32_compare_repair_fats(struct fat32_volume *vol, int fix)
+ * each repair write that failed. `flags` is FAT32_CMP_FIX (repair) and
+ * FAT32_CMP_STOP: a caller that refuses an incomplete comparison anyway (fsck)
+ * stops at the first unreadable sector instead of reading the rest. */
+int fat32_compare_repair_fats(struct fat32_volume *vol, int flags)
 {
+    int fix = (flags & FAT32_CMP_FIX) != 0;
     uint32_t fat_size = vol->bpb.fat_size_sectors;
     uint32_t fat1_base = vol->bpb.first_fat_sector;
     uint32_t fat2_base = fat1_base + fat_size;
@@ -162,6 +165,8 @@ int fat32_compare_repair_fats(struct fat32_volume *vol, int fix)
             blkdev_read(vol->dev, fat2_base + s, 1, buf2) != 0) {
             klog(LOG_WARN, "fat32", "FAT compare: sector %u unreadable", (uint64_t)s);
             unreadable = 1;
+            if (flags & FAT32_CMP_STOP)
+                return -1;
             continue;
         }
 

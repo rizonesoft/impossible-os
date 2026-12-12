@@ -208,6 +208,12 @@ static int fat32_file_read(struct vfs_node *node, uint32_t offset,
      * across device I/O (same violation, opposite direction); the fix
      * is the FAT32 mutex conversion, not more spinlock coverage. */
     cluster = f->first_cluster;
+    /* An entry naming cluster 1 or a cluster past the volume has no chain:
+     * read as one, it would read a FAT sector or past the disk. */
+    if (cluster == 1u || (cluster > fat32_last_cluster(vol) && cluster < FAT32_EOC)) {
+        kfree(cluster_buf);
+        return -1;
+    }
     {
         uint32_t skip = offset / bytes_per_cluster;
         uint32_t s;
@@ -367,6 +373,12 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
             f->first_cluster = cluster;
             node->inode = cluster;
         }
+    } else if (cluster > fat32_last_cluster(vol)) {
+        /* A bad or reserved marker or a cluster past the volume: writing to
+         * it would land outside the data area. */
+        spin_unlock(&vol->lock);
+        kfree(cluster_buf);
+        return -1;
     }
 
     {
@@ -1230,7 +1242,7 @@ struct fat32_volume *fat32_init(const struct blkdev *dev)
      * mount fsck did not repair, as defense in depth: it catches drift on
      * clean volumes. A repair that succeeded already compared every FAT
      * sector of both copies, and a second pass would read them all again. */
-    if (!mirrors_checked && fat32_compare_repair_fats(vol, 1) != 0)
+    if (!mirrors_checked && fat32_compare_repair_fats(vol, FAT32_CMP_FIX) != 0)
         klog(LOG_WARN, "fat32", "mount: FAT mirror could not be fully compared or repaired");
 
     /* Set up root node */
