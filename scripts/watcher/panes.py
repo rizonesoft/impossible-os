@@ -70,6 +70,15 @@ def _root():
 
 
 _STALLED = None          # while status_rows takes a snapshot: sockets whose server did not answer in it
+_SNAP = None             # while a snapshot is taken: the registry rows and each writer's resolution, read once
+
+
+def _rows(root):
+    if _SNAP is None:
+        return lane_registry.rows(pathlib.Path(root))
+    if "rows" not in _SNAP:
+        _SNAP["rows"] = lane_registry.rows(pathlib.Path(root))
+    return _SNAP["rows"]
 
 
 def _query(sock, *args):
@@ -280,7 +289,7 @@ def identify(target, root=None):
         got, why = resolve_main(root)
         return ({"name": "main", "kind": "run", "engine": main_engine(root), "socket": got[0], "session": got[1],
                  "pane": got[2]}, "") if got else (None, why)
-    reg = lane_registry.rows(pathlib.Path(root))
+    reg = _rows(root)
     if target.isdigit() and 1 <= int(target) <= 16:
         row = reg[int(target) - 1]
     else:
@@ -322,22 +331,31 @@ def resolve(target, root=None):
 
 
 def _resolve_one(w, root):
-    """One registered writer's pane: (socket, session, pane[, engine]) or None, and why not."""
+    """One registered writer's pane: (socket, session, pane[, engine]) or None, and why not (once per snapshot)."""
+    if _SNAP is not None:
+        key = ("w", w["name"])
+        if key not in _SNAP:
+            _SNAP[key] = _resolve_writer(w, root)
+        return _SNAP[key]
+    return _resolve_writer(w, root)
+
+
+def _resolve_writer(w, root):
     if w["kind"] == "lane":
         return resolve_lane(w["name"])
     return resolve_entry(w, root)
 
 
 def status_rows(root):
-    global _STALLED
-    _STALLED = set()
+    global _STALLED, _SNAP
+    _STALLED, _SNAP = set(), {}
     try:
         rows = _status_rows(root)
         # A server that stalled after an earlier row on it resolved: that row's pane cannot be read either.
         return [(*r[:3], f"unresolved: tmux on {r[4]} stopped answering during this check", "", "")
                 if r[3] == "live" and r[4] in _STALLED else r for r in rows]
     finally:
-        _STALLED = None
+        _STALLED, _SNAP = None, None
 
 
 def _status_rows(root):
@@ -350,7 +368,7 @@ def _status_rows(root):
     except Exception as exc:                         # noqa: BLE001  main's fault never hides the numbered rows
         got, why = None, f"cannot tell whether the run is live ({type(exc).__name__}: {exc})"
     out.append(("main", "main", "run", "live" if got else f"unresolved: {why}", *(got[:1] + got[2:] if got else ("", ""))))
-    for row in lane_registry.rows(pathlib.Path(root)):
+    for row in _rows(root):
         n = str(row["number"])
         if row["state"] != "defined":
             out.append((n, "-", "-", row["state"], "", ""))
@@ -415,7 +433,7 @@ def _wrapped_equal(pairs, want, width):
 
 
 def main(argv=None):
-    global _STALLED
+    global _STALLED, _SNAP
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["--box"] and len(argv) == 2:
         print(box_state(sys.stdin.read(), argv[1]))   # the state as a word: an error prints none, so it is never a state
@@ -438,9 +456,9 @@ def main(argv=None):
                 print("\t".join(row))
             return 0
         named = bool(argv)
-        targets = argv or ["main"] + [w["name"] for r in lane_registry.rows(pathlib.Path(root)) for w in r["writers"]]
         if not named:
-            _STALLED = set()                          # the whole listing is one snapshot: a stalled server, once
+            _STALLED, _SNAP = set(), {}
+        targets = argv or ["main"] + [w["name"] for r in _rows(root) for w in r["writers"]]                          # the whole listing is one snapshot: a stalled server, once
         rc = 0
         for t in targets:
             try:
@@ -458,7 +476,7 @@ def main(argv=None):
         print(f"panes: {exc}", file=sys.stderr)
         return 2
     finally:
-        _STALLED = None                              # steering probes stay fresh
+        _STALLED, _SNAP = None, None                 # steering probes stay fresh
 
 
 if __name__ == "__main__":

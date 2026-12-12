@@ -799,3 +799,17 @@ def test_the_default_listing_asks_a_stalled_server_once_and_a_later_stall_unseat
     monkeypatch.setattr(panes, "_status_rows", lambda r: (panes._STALLED.add(sock),
                                                            [("9", "a", "session", "live", sock, "%1")])[1])
     assert panes.status_rows(root)[0][3].startswith("unresolved: tmux on")
+
+
+def test_a_listing_reads_the_registry_and_each_writer_once(tmp_path, monkeypatch):
+    root = _registry_root(tmp_path, [{"number": 5, "name": "lane-5-codex", "kind": "session", "engine": "codex",
+                                      "repository": "../c", "session": "c5", "server": str(tmp_path / "s.sock")}])
+    monkeypatch.setattr(panes, "_root", lambda: root)
+    monkeypatch.setattr(panes.lanes, "read_life", lambda ln: ({}, False))
+    loads, resolved = [], []
+    real_rows, real_writer = panes.lane_registry.rows, panes._resolve_writer
+    monkeypatch.setattr(panes.lane_registry, "rows", lambda r: loads.append(1) or real_rows(r))
+    monkeypatch.setattr(panes, "_resolve_writer", lambda w, r: resolved.append(w["name"]) or real_writer(w, r))
+    panes.main([])
+    assert len(loads) == 1 and len(resolved) == len(set(resolved)), (len(loads), resolved)
+    assert panes._SNAP is None and panes._STALLED is None
