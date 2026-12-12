@@ -2083,6 +2083,7 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
 - [x] FAT32 rename and listing-ownership (P1) and three backend test findings (P3) of the plan pass moved to 05-storage-filesystems/TODO-04 section 22
 - [x] Mixed-access raw closes stranding share slots (P2, plan pass 5) moved to 05-storage-filesystems/TODO-04 section 22
 - [x] Exclusive creation acquiring a replacement made between create and lookup (P1, plan pass 6, SMP) moved to 05-storage-filesystems/TODO-04 section 22
+- [x] A backend lookup failure reported as a missing file (P2, plan pass 11) moved to 05-storage-filesystems/TODO-04 section 22
 
 - [x] Failed native handle allocation still deletes the file
   - P1, plan pass at `dc4894731`, `src/kernel/fs/vfs.c:595-600`
@@ -2200,6 +2201,11 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - P2, plan pass at `5a2a9581f`, `src/kernel/nt/nt_syscall.c:353-359`
   - Recommendation: Propagate the exclusive-create collision detected by the VFS through ob_file_open_uncommitted as a distinct outcome. Return that outcome without another namespace lookup and add a regression where the winning name disappears before native error reporting.
   - Fixed: `vfs_open_node` says why it refused (`VFS_OPEN_E*`), carried through `ob_file_open_uncommitted`; NtCreateFile maps it with no second lookup (collision, sharing violation, delete pending)
+
+- [x] Concurrent disappearance returns inconsistent IOSB.Information
+  - P2, plan pass at `433541e54`, `src/kernel/nt/nt_syscall.c:360-367`
+  - Recommendation: Map VFS_OPEN_ENOENT to FILE_DOES_NOT_EXIST alongside its native status, and add a deterministic regression where the first lookup succeeds and the open lookup misses. Assert both NTSTATUS and IOSB.Information.
+  - Fixed: a refusal for want of the file reports FILE_DOES_NOT_EXIST, as the probe does
 
 ---
 

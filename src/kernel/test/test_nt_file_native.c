@@ -790,6 +790,8 @@ static int s43_truncate(struct vfs_node *node, uint64_t size)
 
 /* NtCreateFile on the test drive's file "F"; `deliver_fails` makes the copy
  * of its handle to the caller fail. */
+static IO_STATUS_BLOCK s43_iosb;   /* the block of the last s43_create */
+
 static NTSTATUS s43_create(OBJECT_ATTRIBUTES *oa, uint32_t access, uint32_t disposition, uint32_t options,
                            int deliver_fails, HANDLE *out)
 {
@@ -798,9 +800,11 @@ static NTSTATUS s43_create(OBJECT_ATTRIBUTES *oa, uint32_t access, uint32_t disp
                                         disposition, options };
     NTSTATUS st;
 
+    memset(&iosb, 0, sizeof(iosb));
     nt_create_test_fail_delivery(deliver_fails);
     st = ssdt_dispatch_words(SSDT_NtCreateFile, w);
     nt_create_test_fail_delivery(0);
+    s43_iosb = iosb;
     return st;
 }
 
@@ -1225,6 +1229,17 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_WRITE, FILE_CREATE, 0, 0, &kh),
                    (uint64_t)STATUS_OBJECT_NAME_COLLISION, "a FILE_CREATE whose winner is gone again collides");
     s43_miss_mask = 0;
+    if (kh)
+        NtClose(&task_current()->handle_table, kh);
+    /* A file found by the probe and gone by the open reports what a file
+     * absent at the probe does. */
+    s43_lookup_n = 0;
+    s43_miss_mask = 2u;
+    kh = 0;
+    TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN, 0, 0, &kh),
+                   (uint64_t)STATUS_OBJECT_NAME_NOT_FOUND, "a file gone between the probe and the open is not found");
+    s43_miss_mask = 0;
+    TEST_ASSERT_EQ(s43_iosb.Information, (uint64_t)FILE_DOES_NOT_EXIST, "with FILE_DOES_NOT_EXIST, as at the probe");
     if (kh)
         NtClose(&task_current()->handle_table, kh);
     {

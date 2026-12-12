@@ -363,7 +363,8 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
 
         /* The VFS says why, so a FILE_CREATE another creator won since the
          * probe collides even if that file is gone again by now. */
-        nt_iosb(iosb, fst, fst == STATUS_OBJECT_NAME_COLLISION ? FILE_EXISTS : 0);
+        nt_iosb(iosb, fst, fst == STATUS_OBJECT_NAME_COLLISION ? FILE_EXISTS
+                           : fst == STATUS_OBJECT_NAME_NOT_FOUND ? FILE_DOES_NOT_EXIST : 0);
         return fst;
     }
 
