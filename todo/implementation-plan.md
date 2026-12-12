@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1053 of 2940 sections complete (35%).** 121 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1053 of 2942 sections complete (35%).** 123 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -1941,6 +1941,7 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 | [ ]  | `D05 T02 §4`  | `$Secure` Security Stream                                                       | none  |     7 |
 | [ ]  | `D05 T02 §5`  | Dirty Volume Recovery Wiring                                                    | none  |     6 |
 | [ ]  | `D05 T02 §6`  | NTFS Format + Crash + Replay Test                                               | none  |     8 |
+| [/]  | `D05 T02 §7`  | NTFS directory walks that lose blocks, and nodes a handle holds                 | none  |     3 |
 | [ ]  | `D05 T03 §1`  | Filesystem Probe Chain + Drive-Letter Assignment                                | none  |     8 |
 | [ ]  | `D05 T03 §2`  | Boot Mount Sequence Rewrite                                                     | none  |     8 |
 | [ ]  | `D05 T03 §6`  | Win32 Volume Query APIs                                                         | none  |     6 |
@@ -1963,6 +1964,7 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 | [x]  | `D05 T04 §16` | VFS Rename Replace-Existing -- Atomic Temp-File Durable-Write Primitive         | none  |    12 |
 | [ ]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock` | none  |     2 |
 | [ ]  | `D05 T04 §18` | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                         | none  |    14 |
+| [/]  | `D05 T04 §21` | FAT32 chain reads that fail, and nodes a handle holds                           | none  |     5 |
 | [ ]  | `D05 T05 §1`  | IRP Engine                                                                      | none  |     8 |
 | [ ]  | `D05 T05 §2`  | MDL -- Memory Descriptor List                                                   | none  |     7 |
 | [ ]  | `D05 T05 §3`  | File Handle Table                                                               | none  |     9 |

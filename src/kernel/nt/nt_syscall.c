@@ -196,8 +196,9 @@ static void nt_io_buf_put(uint8_t *b, uint32_t n)
         pmm_free_run(b, (n + NT_IO_PAGE - 1u) / NT_IO_PAGE);
 }
 
-/* The caller's status block, written by previous mode. A block that has gone
- * meanwhile does not change what the call did, so the call returns that. */
+/* The caller's status block, written by previous mode. It was probed before
+ * the call took its Event (nt_io_prepare); one unmapped meanwhile by another
+ * thread does not change what the call did, so the call returns that. */
 static void nt_iosb(IO_STATUS_BLOCK *iosb, NTSTATUS status, uint64_t info)
 {
     IO_STATUS_BLOCK io = { .Status = status, .Information = info };
@@ -404,6 +405,25 @@ static NTSTATUS NtOpenFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
                           (IO_STATUS_BLOCK *)a4, FILE_OPEN, options);
 }
 
+#ifdef KERNEL_TESTS
+static void (*volatile s_file_io_test_pause)(void);
+
+void nt_file_io_test_pause(void (*fn)(void))
+{
+    __atomic_store_n(&s_file_io_test_pause, fn, __ATOMIC_RELEASE);
+}
+
+static void nt_file_io_pause(void)
+{
+    void (*pause)(void) = __atomic_load_n(&s_file_io_test_pause, __ATOMIC_ACQUIRE);
+
+    if (pause)
+        pause();
+}
+#else
+static inline void nt_file_io_pause(void) {}
+#endif
+
 /* ---- NtWriteFile --------------------------------------------------------
  * The write of SSDT 0x0013 (file, pipe or stdout), once its Event is taken:
  * a1 = HANDLE, a2 = IO_STATUS_BLOCK*, a3 = buffer, a4 = length,
@@ -413,50 +433,30 @@ static NTSTATUS NtOpenFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
  * chosen and every chunk written under its write_lock (vfs_write_begin).
  * ----------------------------------------------------------------------- */
 static NTSTATUS nt_write_file(uint64_t a1, uint64_t a2, uint64_t a3,
-                              uint64_t a4, uint64_t a5)
+                              uint64_t a4, const uint64_t *byte_offset)
 {
     HANDLE fd = (HANDLE)(int32_t)a1;
     IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
     const uint8_t *ubuf = (const uint8_t *)a3;
     uint64_t len = a4;
-    uint64_t *byte_offset = (uint64_t *)a5;
     uint64_t done = 0;
     uint8_t *kb;
     uint32_t kn;
-    NTSTATUS st;
+    NTSTATUS st = STATUS_SUCCESS;
 
     if (!ubuf || len == 0) {
         nt_iosb(iosb, STATUS_SUCCESS, 0);
         return STATUS_SUCCESS;
     }
-    /* A buffer outside the caller's half fails before a byte is written. */
-    st = ProbeForReadIfUser(ubuf, len, 1);
-    if (!NT_SUCCESS(st))
-        return st;
 
     if (fd != (HANDLE)STDOUT_FD) {
         HANDLE_TABLE_ENTRY *entry = (HANDLE_TABLE_ENTRY *)0;
         FILE_OBJECT *fo = nt_io_file(fd, &entry);
-        uint64_t pos;
+        uint64_t pos = 0;
         int to_end = 0;
 
         if (!fo || (fo->pipe_id < 0 && !fo->vfs_node))
             goto bad_handle;
-        /* An explicit ByteOffset is used for this call; the handle position
-         * becomes where the bytes went only once they are written, so a
-         * refused offset never sticks to the handle. */
-        pos = fo->offset;
-        if (byte_offset) {
-            st = nt_get(&pos, byte_offset, sizeof(pos));
-            if (!NT_SUCCESS(st))
-                return st;
-            if (pos == FILE_USE_FILE_POINTER_POSITION) {
-                pos = fo->offset;
-            } else if (pos == FILE_WRITE_TO_END_OF_FILE) {
-                pos = fo->offset;
-                to_end = 1;
-            }
-        }
 
         /* Pipe direction and VFS access gates, as in ob_file_write: only the
          * write end of a pipe writes, and a file needs VFS_O_WRITE. */
@@ -488,10 +488,23 @@ static NTSTATUS nt_write_file(uint64_t a1, uint64_t a2, uint64_t a3,
             }
         } else {
             struct vfs_node *node = fo->vfs_node;
-            int held = vfs_write_begin(node);
+            int held;
 
+            /* The position is chosen, written at and moved as one step of
+             * this file object (pos_lock), then of the node (write_lock).
+             * An explicit ByteOffset is used for this call; the handle
+             * position becomes where the bytes went only once they are
+             * written, so a refused offset never sticks to the handle. */
+            mutex_lock(&fo->pos_lock);
+            held = vfs_write_begin(node);
+            pos = fo->offset;
+            if (byte_offset && *byte_offset == FILE_WRITE_TO_END_OF_FILE)
+                to_end = 1;
+            else if (byte_offset && *byte_offset != FILE_USE_FILE_POINTER_POSITION)
+                pos = *byte_offset;
             if (to_end)
                 pos = node->size;
+            nt_file_io_pause();
             while (done < len) {
                 uint32_t n = (len - done < kn) ? (uint32_t)(len - done) : kn;
                 int w;
@@ -515,6 +528,7 @@ static NTSTATUS nt_write_file(uint64_t a1, uint64_t a2, uint64_t a3,
             vfs_write_end(node, held);
             if (done)
                 fo->offset = pos + done;
+            mutex_unlock(&fo->pos_lock);
         }
         nt_io_buf_put(kb, kn);
         if (done)
@@ -586,26 +600,21 @@ static char nt_stdin_trygetchar(void)
  * handle's position).
  * ----------------------------------------------------------------------- */
 static NTSTATUS nt_read_file(uint64_t a1, uint64_t a2, uint64_t a3,
-                             uint64_t a4, uint64_t a5)
+                             uint64_t a4, const uint64_t *byte_offset)
 {
     HANDLE fd = (HANDLE)(int32_t)a1;
     IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
     uint8_t *ubuf = (uint8_t *)a3;
     uint64_t len = a4;
-    uint64_t *byte_offset = (uint64_t *)a5;
     uint64_t done = 0;
     uint8_t *kb;
     uint32_t kn;
-    NTSTATUS st;
+    NTSTATUS st = STATUS_SUCCESS;
 
     if (!ubuf || len == 0) {
         nt_iosb(iosb, STATUS_SUCCESS, 0);
         return STATUS_SUCCESS;
     }
-    /* A buffer outside the caller's half fails before a byte is consumed. */
-    st = ProbeForWriteIfUser(ubuf, len, 1);
-    if (!NT_SUCCESS(st))
-        return st;
 
     if (fd != (HANDLE)STDIN_FD) {
         HANDLE_TABLE_ENTRY *entry = (HANDLE_TABLE_ENTRY *)0;
@@ -614,23 +623,9 @@ static NTSTATUS nt_read_file(uint64_t a1, uint64_t a2, uint64_t a3,
 
         if (!fo || (fo->pipe_id < 0 && !fo->vfs_node))
             goto bad_handle;
-        /* An explicit ByteOffset is used for this call; the handle position
-         * moves only by bytes the caller received. */
-        pos = fo->offset;
-        if (byte_offset) {
-            st = nt_get(&pos, byte_offset, sizeof(pos));
-            if (!NT_SUCCESS(st))
-                return st;
-            if (pos == FILE_USE_FILE_POINTER_POSITION)
-                pos = fo->offset;
-        }
         if (fo->pipe_id >= 0 ? fo->pipe_end != PIPE_READ
                              : !ob_file_handle_may(entry, VFS_O_READ))
             goto bad_handle;
-        if (fo->pipe_id < 0 && !vfs_offset_ok(pos)) {
-            nt_iosb(iosb, STATUS_INVALID_PARAMETER, 0);
-            return STATUS_INVALID_PARAMETER;
-        }
         kb = nt_io_buf_get(len, &kn);
         if (!kb) {
             nt_iosb(iosb, STATUS_INSUFFICIENT_RESOURCES, 0);
@@ -652,7 +647,18 @@ static NTSTATUS nt_read_file(uint64_t a1, uint64_t a2, uint64_t a3,
         } else {
             struct vfs_node *node = fo->vfs_node;
 
-            while (done < len && vfs_offset_ok(pos + done)) {
+            /* Choosing the position, reading and moving it are one step of
+             * the file object (pos_lock). An explicit ByteOffset is used
+             * for this call; the handle moves only by bytes the caller
+             * received. */
+            mutex_lock(&fo->pos_lock);
+            pos = fo->offset;
+            if (byte_offset && *byte_offset != FILE_USE_FILE_POINTER_POSITION)
+                pos = *byte_offset;
+            if (!vfs_offset_ok(pos))
+                st = STATUS_INVALID_PARAMETER;
+            nt_file_io_pause();
+            while (NT_SUCCESS(st) && done < len && vfs_offset_ok(pos + done)) {
                 uint32_t n = (len - done < kn) ? (uint32_t)(len - done) : kn;
                 int r = vfs_read(node, (uint32_t)(pos + done), n, kb);
 
@@ -675,6 +681,7 @@ static NTSTATUS nt_read_file(uint64_t a1, uint64_t a2, uint64_t a3,
                 fo->offset = pos + done;
             else if (NT_SUCCESS(st))
                 st = STATUS_END_OF_FILE;
+            mutex_unlock(&fo->pos_lock);
         }
         nt_io_buf_put(kb, kn);
         if (done)
@@ -730,6 +737,30 @@ static NTSTATUS nt_io_key_read(uint64_t key_ptr)
     return nt_get(&key, (const void *)(uintptr_t)key_ptr, sizeof(key));
 }
 
+/* What a native read or write checks before its Event is taken, as Windows
+ * does: the status block and the buffer are the caller's to write and to
+ * read (or write), and ByteOffset is copied in once. A call refused here
+ * touches neither the Event nor the status block. *pos_ptr is NULL without
+ * a ByteOffset, else `pos`. */
+static NTSTATUS nt_io_prepare(uint64_t iosb, uint64_t buf, uint32_t len, uint64_t byte_offset,
+                              int is_write, uint64_t *pos, const uint64_t **pos_ptr)
+{
+    NTSTATUS st = STATUS_SUCCESS;
+
+    *pos_ptr = (const uint64_t *)0;
+    if (iosb)
+        st = ProbeForWriteIfUser((void *)(uintptr_t)iosb, sizeof(IO_STATUS_BLOCK), 4);
+    if (NT_SUCCESS(st) && buf && len)
+        st = is_write ? ProbeForReadIfUser((const void *)(uintptr_t)buf, len, 1)
+                      : ProbeForWriteIfUser((void *)(uintptr_t)buf, len, 1);
+    if (NT_SUCCESS(st) && byte_offset) {
+        st = nt_get(pos, (const void *)(uintptr_t)byte_offset, sizeof(*pos));
+        if (NT_SUCCESS(st))
+            *pos_ptr = pos;
+    }
+    return st;
+}
+
 /* NtReadFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock,
  *            Buffer, Length, ByteOffset*, Key): SSDT 0x0012.
  * NtWriteFile takes the same nine: SSDT 0x0013. The call completes before it
@@ -743,14 +774,19 @@ static NTSTATUS NtReadFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     NT_IO_COMPLETION done;
     NTSTATUS st;
 
+    uint64_t pos;
+    const uint64_t *pos_ptr;
+
     (void)a4;
     st = nt_io_key_read(a9);
+    if (NT_SUCCESS(st))
+        st = nt_io_prepare(a5, a6, (uint32_t)a7, a8, 0, &pos, &pos_ptr);
     if (!NT_SUCCESS(st))
         return st;
     st = nt_io_completion_begin(a2, a3, &done);
     if (!NT_SUCCESS(st))
         return st;
-    st = nt_read_file(a1, a5, a6, (uint32_t)a7, a8);
+    st = nt_read_file(a1, a5, a6, (uint32_t)a7, pos_ptr);
     nt_io_completion_end(&done);
     return st;
 }
@@ -762,14 +798,19 @@ static NTSTATUS NtWriteFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     NT_IO_COMPLETION done;
     NTSTATUS st;
 
+    uint64_t pos;
+    const uint64_t *pos_ptr;
+
     (void)a4;
     st = nt_io_key_read(a9);
+    if (NT_SUCCESS(st))
+        st = nt_io_prepare(a5, a6, (uint32_t)a7, a8, 1, &pos, &pos_ptr);
     if (!NT_SUCCESS(st))
         return st;
     st = nt_io_completion_begin(a2, a3, &done);
     if (!NT_SUCCESS(st))
         return st;
-    st = nt_write_file(a1, a5, a6, (uint32_t)a7, a8);
+    st = nt_write_file(a1, a5, a6, (uint32_t)a7, pos_ptr);
     nt_io_completion_end(&done);
     return st;
 }

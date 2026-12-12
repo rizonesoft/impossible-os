@@ -13,6 +13,23 @@
 #include "fat32_internal.h"
 #include "kernel/mm/pmm.h"
 
+/* Grow a chain whose last cluster is `last` by one zeroed cluster. The new
+ * cluster, or 0 when none could be allocated or linked (an unlinked one goes
+ * back to the free pool). */
+static uint32_t fat32_extend_chain(struct fat32_volume *vol, uint32_t last)
+{
+    uint32_t next = fat32_alloc_cluster(vol);
+
+    if (next == 0)
+        return 0;
+    fat32_zero_cluster(vol, next);
+    if (fat32_set_fat_entry(vol, last, next) != 0) {
+        fat32_free_chain(vol, next);
+        return 0;
+    }
+    return next;
+}
+
 /* ---- Forward declarations for VFS ops tables ---- */
 
 static int fat32_file_open(struct vfs_node *node, uint32_t flags);
@@ -159,7 +176,7 @@ static int fat32_file_read(struct vfs_node *node, uint32_t offset,
 
     /* LOCKING GAP (tracked, storage domain): this read path touches the
      * shared sector cache (overlay in fat32_read_sectors_multi, FAT
-     * walks via fat32_next_cluster) WITHOUT vol->lock. Taking vol->lock
+     * walks via fat32_next_cluster_checked) WITHOUT vol->lock. Taking vol->lock
      * here deadlocks: it is a cli-spinlock and blkdev_read can wait on
      * an IRQ-driven completion. The write path already holds vol->lock
      * across device I/O (same violation, opposite direction); the fix
@@ -168,8 +185,14 @@ static int fat32_file_read(struct vfs_node *node, uint32_t offset,
     {
         uint32_t skip = offset / bytes_per_cluster;
         uint32_t s;
-        for (s = 0; s < skip && cluster < FAT32_EOC; s++)
-            cluster = fat32_next_cluster(vol, cluster);
+        /* A FAT that cannot be read is an error, never the end of the
+         * file: a read that reached no byte for that reason fails. */
+        for (s = 0; s < skip && cluster < FAT32_EOC; s++) {
+            if (fat32_next_cluster_checked(vol, cluster, &cluster) != 0) {
+                kfree(cluster_buf);
+                return -1;
+            }
+        }
     }
     cluster_offset = offset % bytes_per_cluster;
 
@@ -190,7 +213,8 @@ static int fat32_file_read(struct vfs_node *node, uint32_t offset,
 
         bytes_read += to_read;
         cluster_offset = 0;
-        cluster = fat32_next_cluster(vol, cluster);
+        if (bytes_read < size && fat32_next_cluster_checked(vol, cluster, &cluster) != 0)
+            break;
     }
 
     kfree(cluster_buf);
@@ -303,16 +327,16 @@ fc_done:
         uint32_t skip = offset / bytes_per_cluster;
         uint32_t s;
         for (s = 0; s < skip; s++) {
-            uint32_t next = fat32_next_cluster(vol, cluster);
-            if (next < 2 || next >= FAT32_EOC) {
-                next = fat32_alloc_cluster(vol);
-                if (next == 0) {
-                    spin_unlock(&vol->lock);
-                    kfree(cluster_buf);
-                    return -1;
-                }
-                fat32_zero_cluster(vol, next);
-                fat32_set_fat_entry(vol, cluster, next);
+            uint32_t next;
+
+            /* Only a chain that truly ends grows: a FAT that cannot be read
+             * may still name the next cluster, and linking a fresh one over
+             * it would cut the file's tail away. */
+            if (fat32_next_cluster_checked(vol, cluster, &next) != 0 ||
+                ((next < 2 || next >= FAT32_EOC) && (next = fat32_extend_chain(vol, cluster)) == 0)) {
+                spin_unlock(&vol->lock);
+                kfree(cluster_buf);
+                return -1;
             }
             cluster = next;
         }
@@ -343,21 +367,21 @@ fc_done:
         cluster_offset = 0;
 
         if (bytes_written < size) {
-            uint32_t next = fat32_next_cluster(vol, cluster);
-            if (next < 2 || next >= FAT32_EOC) {
-                next = fat32_alloc_cluster(vol);
-                if (next == 0)
-                    break;
-                fat32_zero_cluster(vol, next);
-                fat32_set_fat_entry(vol, cluster, next);
-            }
+            uint32_t next;
+
+            if (fat32_next_cluster_checked(vol, cluster, &next) != 0)
+                break;
+            if ((next < 2 || next >= FAT32_EOC) && (next = fat32_extend_chain(vol, cluster)) == 0)
+                break;
             cluster = next;
         }
     }
 
     {
         uint32_t end_pos = offset + bytes_written;
-        if (end_pos > f->file_size) {
+        /* Only bytes that landed move the end: a write past the end that
+         * stored nothing leaves the size as it was. */
+        if (bytes_written != 0 && end_pos > f->file_size) {
             if (fat32_update_dir_size(vol, f->dir_cluster, f->first_cluster,
                                       end_pos) == 0) {
                 f->file_size = end_pos;
@@ -420,6 +444,59 @@ static int fat32_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_
     return VFS_DIR_ENTRY;
 }
 
+/* The node for the file `src` describes in directory `dir_cluster`: the one
+ * already handed out for it (same directory, same on-disk short name), else a
+ * free slot. A node nobody holds open is refreshed from the listing; an open
+ * one keeps what its own writes made of it. Never the slot of `dir`, the
+ * directory the caller is reading. NULL when every slot is open. */
+static struct vfs_node *fat32_open_node(struct fat32_volume *vol, uint32_t dir_cluster,
+                                        const struct fat32_file *src, const struct vfs_node *dir)
+{
+    struct fat32_file *slot = (struct fat32_file *)0;
+    struct fat32_file *o;
+    uint32_t i;
+
+    for (i = 0; i < FAT32_MAX_OPEN_FILES; i++) {
+        o = &vol->open_files[i];
+        if (o->in_use && o->dir_cluster == dir_cluster && __builtin_memcmp(o->sfn, src->sfn, 11) == 0) {
+            slot = o;
+            break;
+        }
+    }
+    if (!slot) {
+        for (i = 0; i < FAT32_MAX_OPEN_FILES; i++) {
+            o = &vol->open_files[i];
+            if (&o->node == dir || (o->in_use && o->node.ref_count != 0))
+                continue;
+            if (!o->in_use) {
+                slot = o;
+                break;
+            }
+            if (!slot || o->last_use < slot->last_use)
+                slot = o;
+        }
+        if (!slot)
+            return (struct vfs_node *)0;
+        __builtin_memset(slot, 0, sizeof(*slot));
+        slot->in_use = 1;
+        slot->dir_cluster = dir_cluster;
+        __builtin_memcpy(slot->sfn, src->sfn, sizeof(slot->sfn));
+    }
+    if (slot->node.ref_count == 0) {
+        fat32_strcpy(slot->node.name, src->node.name, VFS_MAX_NAME);
+        slot->node.type = src->node.type;
+        slot->node.inode = src->node.inode;
+        slot->node.size = src->node.size;
+        slot->first_cluster = src->first_cluster;
+        slot->file_size = src->file_size;
+    }
+    slot->node.ops = (slot->node.type & VFS_DIRECTORY) ? &fat32_dir_ops : &fat32_file_ops;
+    slot->node.fs_data = slot;
+    slot->volume = vol;
+    slot->last_use = ++vol->open_tick;
+    return &slot->node;
+}
+
 static struct vfs_node *fat32_finddir(struct vfs_node *node, const char *name)
 {
     struct fat32_file *f = (struct fat32_file *)node->fs_data;
@@ -444,16 +521,8 @@ static struct vfs_node *fat32_finddir(struct vfs_node *node, const char *name)
     }
 
     for (i = 0; i < vol->dir_file_count; i++) {
-        if (fat32_strcasecmp(vol->dir_files[i].node.name, name)) {
-            if (vol->dir_files[i].node.type & VFS_DIRECTORY)
-                vol->dir_files[i].node.ops = &fat32_dir_ops;
-            else
-                vol->dir_files[i].node.ops = &fat32_file_ops;
-            vol->dir_files[i].node.fs_data = &vol->dir_files[i];
-            vol->dir_files[i].dir_cluster = dir_cluster;
-            vol->dir_files[i].volume = vol;
-            return &vol->dir_files[i].node;
-        }
+        if (fat32_strcasecmp(vol->dir_files[i].node.name, name))
+            return fat32_open_node(vol, dir_cluster, &vol->dir_files[i], node);
     }
 
     return (struct vfs_node *)0;
@@ -794,7 +863,10 @@ int fat32_stat(struct fat32_volume *vol, const char *path,
                     }
                 }
 
-                cur_cluster = fat32_next_cluster(vol, cur_cluster);
+                /* stat has one failure value: an unreadable FAT fails the
+                 * lookup rather than ending it early. */
+                if (fat32_next_cluster_checked(vol, cur_cluster, &cur_cluster) != 0)
+                    goto stat_not_found;
             }
         }
 

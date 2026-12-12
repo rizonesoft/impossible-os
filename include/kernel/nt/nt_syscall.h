@@ -25,4 +25,7 @@ void nt_syscall_register_ssdt(void);
  * directory position and advancing it, so a test can hold one query there
  * while another runs. NULL removes it. */
 void nt_dir_query_test_pause(void (*fn)(void));
+/* Test seam: run `fn` inside a native file read or write, between choosing
+ * the handle's position and moving bytes at it. NULL removes it. */
+void nt_file_io_test_pause(void (*fn)(void));
 #endif

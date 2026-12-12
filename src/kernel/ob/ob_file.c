@@ -119,6 +119,7 @@ HANDLE ob_create_file_handle(const char *path, uint32_t access)
     fo->vfs_node = node;
     fo->access   = access;
     fo->offset   = 0;
+    mutex_init(&fo->pos_lock, "file_pos");
     fo->pipe_id  = -1;
     fo->pipe_end = 0;
     fo->path_stale = 0;
@@ -199,14 +200,18 @@ int64_t ob_file_read(HANDLE_TABLE *ht, HANDLE h, void *buf, uint32_t size)
         return -1;
     if (!ob_file_handle_may(entry, VFS_O_READ))
         return -1;
-    if (!vfs_offset_ok(fo->offset))
-        return -1;   /* past the 32-bit VFS offset: never wrap to byte 0 */
 
-    bytes = vfs_read(fo->vfs_node, (uint32_t)fo->offset, size, (uint8_t *)buf);
-    if (bytes > 0) {
-        fo->offset += (uint64_t)bytes;
-        task_acct_note_read_io(task_current(), (uint64_t)bytes);
+    mutex_lock(&fo->pos_lock);
+    if (!vfs_offset_ok(fo->offset)) {
+        mutex_unlock(&fo->pos_lock);
+        return -1;   /* past the 32-bit VFS offset: never wrap to byte 0 */
     }
+    bytes = vfs_read(fo->vfs_node, (uint32_t)fo->offset, size, (uint8_t *)buf);
+    if (bytes > 0)
+        fo->offset += (uint64_t)bytes;
+    mutex_unlock(&fo->pos_lock);
+    if (bytes > 0)
+        task_acct_note_read_io(task_current(), (uint64_t)bytes);
 
     return (int64_t)bytes;
 }
@@ -253,19 +258,23 @@ int64_t ob_file_write(HANDLE_TABLE *ht, HANDLE h, const void *buf, uint32_t size
         return -1;
     if (!ob_file_handle_may(entry, VFS_O_WRITE))
         return -1;
-    if (!vfs_offset_ok(fo->offset))
-        return -1;   /* past the 32-bit VFS offset: never wrap to byte 0 */
 
+    /* Advance the file offset on a positive write so repeated
+     * sys_writehandle calls stream instead of overwriting byte 0; the
+     * position is read, written at and moved under pos_lock, as NtWriteFile
+     * does, so two writers through one object never share an offset. */
+    mutex_lock(&fo->pos_lock);
+    if (!vfs_offset_ok(fo->offset)) {
+        mutex_unlock(&fo->pos_lock);
+        return -1;   /* past the 32-bit VFS offset: never wrap to byte 0 */
+    }
     bytes = (int64_t)vfs_write(fo->vfs_node, (uint32_t)fo->offset, size,
                                (const uint8_t *)buf);
-    /* Advance the file offset on a positive write so repeated
-     * sys_writehandle calls stream instead of overwriting byte 0.
-     * Mirrors ob_file_read's post-read offset bump and the NT-path
-     * NtWriteFile semantics. */
-    if (bytes > 0) {
+    if (bytes > 0)
         fo->offset += (uint64_t)bytes;
+    mutex_unlock(&fo->pos_lock);
+    if (bytes > 0)
         task_acct_note_write_io(task_current(), (uint64_t)bytes);
-    }
 
     return bytes;
 }
@@ -293,6 +302,7 @@ int ob_create_pipe_handles(HANDLE_TABLE *ht, HANDLE handles[2])
     fo_read->vfs_node = NULL;
     fo_read->access   = 0;
     fo_read->offset   = 0;
+    mutex_init(&fo_read->pos_lock, "file_pos");
     fo_read->pipe_id  = pipe_fds[0];
     fo_read->pipe_end = PIPE_READ;
     fo_read->path     = NULL;   /* pipes carry no path (ob_alloc does not zero) */
@@ -309,6 +319,7 @@ int ob_create_pipe_handles(HANDLE_TABLE *ht, HANDLE handles[2])
     fo_write->vfs_node = NULL;
     fo_write->access   = 0;
     fo_write->offset   = 0;
+    mutex_init(&fo_write->pos_lock, "file_pos");
     fo_write->pipe_id  = pipe_fds[1];
     fo_write->pipe_end = PIPE_WRITE;
     fo_write->path     = NULL;   /* pipes carry no path (ob_alloc does not zero) */

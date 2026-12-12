@@ -789,6 +789,124 @@ out:
     vfs_unlink(S35_CONC_DIR);
 }
 
+/* ---- One position for every handle of a file object ----------------------
+ * Duplicated handles share their FILE_OBJECT and its position. Two threads
+ * that write and then read through them, with no ByteOffset, each pause after
+ * choosing the position: every record lands once, and is read once. */
+#define S35_POS_FILE  "C:\\Impossible\\test_s35_pos.txt"
+#define S35_POS_EACH  6u
+
+static HANDLE s35_pos_handle[2];
+static volatile uint32_t s35_pos_bad[2];
+static uint8_t s35_pos_read[2][S35_POS_EACH * 2u][4];
+static volatile uint32_t s35_pos_count[2];
+
+static void s35_pos_writer(void *arg)
+{
+    uint32_t me = (uint32_t)(uintptr_t)arg;
+
+    for (uint32_t i = 0; i < S35_POS_EACH; i++) {
+        IO_STATUS_BLOCK iosb;
+        uint8_t rec[4] = { 'w', (uint8_t)('0' + me), (uint8_t)('0' + i), '\n' };
+        const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)s35_pos_handle[me], 0, 0, 0, (uint64_t)&iosb,
+                                            (uint64_t)rec, sizeof(rec) };
+        if (ssdt_dispatch_words(SSDT_NtWriteFile, w) != STATUS_SUCCESS || iosb.Information != 4)
+            s35_pos_bad[me]++;
+        yield();
+    }
+}
+
+static void s35_pos_reader(void *arg)
+{
+    uint32_t me = (uint32_t)(uintptr_t)arg;
+
+    for (;;) {
+        IO_STATUS_BLOCK iosb;
+        uint8_t rec[4];
+        const uint64_t r[SSDT_ARGC_MAX] = { (uint64_t)s35_pos_handle[me], 0, 0, 0, (uint64_t)&iosb,
+                                            (uint64_t)rec, sizeof(rec) };
+        NTSTATUS st = ssdt_dispatch_words(SSDT_NtReadFile, r);
+
+        if (st == STATUS_END_OF_FILE)
+            return;
+        if (st != STATUS_SUCCESS || iosb.Information != 4 || s35_pos_count[me] >= S35_POS_EACH * 2u) {
+            s35_pos_bad[me]++;
+            return;
+        }
+        memcpy(s35_pos_read[me][s35_pos_count[me]], rec, 4);
+        s35_pos_count[me]++;
+        yield();
+    }
+}
+
+static void s35_pos_run(void (*fn)(void *))
+{
+    int t0 = kthread_create(fn, (void *)(uintptr_t)0, 0);
+    int t1 = kthread_create(fn, (void *)(uintptr_t)1, 0);
+
+    TEST_ASSERT(t0 >= 0 && t1 >= 0, "two threads start");
+    if (t0 >= 0)
+        thread_join((uint32_t)t0);
+    if (t1 >= 0)
+        thread_join((uint32_t)t1);
+}
+
+static void test_nt_shared_position_concurrent(void)
+{
+    HANDLE_TABLE *ht = &task_current()->handle_table;
+    FILE_OBJECT *fo;
+    uint32_t w, i, j, missing = 0, dupes = 0;
+
+    s35_pos_bad[0] = s35_pos_bad[1] = 0;
+    s35_pos_count[0] = s35_pos_count[1] = 0;
+    s35_pos_handle[0] = s35_pos_handle[1] = INVALID_HANDLE_VALUE;
+    if (vfs_create(S35_POS_FILE, VFS_FILE) != 0) {
+        TEST_SKIP("vfs_create failed (C: not mounted?)");
+        return;
+    }
+    s35_pos_handle[0] = ob_create_file_handle(S35_POS_FILE, VFS_O_READ | VFS_O_WRITE);
+    if (s35_pos_handle[0] == INVALID_HANDLE_VALUE ||
+        NtDuplicateObject(ht, s35_pos_handle[0], ht, &s35_pos_handle[1], 0, 0, DUPLICATE_SAME_ACCESS) != 0) {
+        TEST_SKIP("could not open the file twice");
+        goto out;
+    }
+    fo = test_file_object(s35_pos_handle[0]);
+    nt_file_io_test_pause(s35_conc_pause);
+    s35_pos_run(s35_pos_writer);
+    TEST_ASSERT_EQ(s35_pos_bad[0] + s35_pos_bad[1], 0u, "every write succeeds whole");
+    TEST_ASSERT_EQ(fo && fo->vfs_node ? fo->vfs_node->size : 0, (uint64_t)S35_POS_EACH * 2u * 4u,
+                   "and lands at its own position: no record overwrites another");
+    if (fo)
+        fo->offset = 0;
+    s35_pos_run(s35_pos_reader);
+    nt_file_io_test_pause((void (*)(void))0);
+    TEST_ASSERT_EQ(s35_pos_bad[0] + s35_pos_bad[1], 0u, "every read returns one whole record");
+    TEST_ASSERT_EQ(s35_pos_count[0] + s35_pos_count[1], S35_POS_EACH * 2u,
+                   "the two readers read every record once between them");
+    for (w = 0; w < 2u; w++) {
+        for (i = 0; i < S35_POS_EACH; i++) {
+            uint32_t hits = 0;
+            for (uint32_t r = 0; r < 2u; r++)
+                for (j = 0; j < s35_pos_count[r]; j++)
+                    hits += (s35_pos_read[r][j][1] == (uint8_t)('0' + w) &&
+                             s35_pos_read[r][j][2] == (uint8_t)('0' + i)) ? 1u : 0u;
+            if (hits == 0)
+                missing++;
+            else if (hits > 1)
+                dupes++;
+        }
+    }
+    TEST_ASSERT_EQ(dupes, 0u, "no record is read twice");
+    TEST_ASSERT_EQ(missing, 0u, "and none is lost");
+out:
+    nt_file_io_test_pause((void (*)(void))0);
+    if (s35_pos_handle[1] != INVALID_HANDLE_VALUE)
+        NtClose(ht, s35_pos_handle[1]);
+    if (s35_pos_handle[0] != INVALID_HANDLE_VALUE)
+        NtClose(ht, s35_pos_handle[0]);
+    vfs_unlink(S35_POS_FILE);
+}
+
 /* ---- A failed lock or directory query completes its Event ----------------
  * The Event is cleared when the call takes it, so a call that then fails must
  * set it again and drop its reference, or a waiter on it never wakes. */
@@ -843,6 +961,32 @@ static void test_nt_failed_calls_complete_event(void)
                        "a directory query that matches nothing fails after taking the Event");
         TEST_ASSERT_EQ(test_event_state(eh), 1, "and sets it");
         TEST_ASSERT_EQ(test_object_refs(eh), refs, "with no reference left behind");
+    }
+    {
+        /* A call whose status block or buffer the caller cannot write is
+         * refused before it takes the Event, as on Windows: the Event is left
+         * as it was. It used to be cleared and then set. */
+        HANDLE_TABLE_ENTRY *e = ObpLookupHandle(ht, eh);
+        IO_STATUS_BLOCK kiosb;
+        uint32_t mode = ssdt_previous_mode();
+        NTSTATUS rst, wst;
+
+        if (e && e->object)
+            event_reset(&((EVENT_OBJECT *)e->object)->event);
+        ssdt_set_previous_mode(SSDT_USER_MODE);
+        {
+            const uint64_t r[SSDT_ARGC_MAX] = { (uint64_t)fh, (uint64_t)eh, 0, 0, (uint64_t)&kiosb,
+                                                (uint64_t)test_kernel_bytes, 4 };
+            const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)fh, (uint64_t)eh, 0, 0, (uint64_t)&kiosb,
+                                                (uint64_t)test_kernel_bytes, 4 };
+            rst = ssdt_dispatch_words(SSDT_NtReadFile, r);
+            wst = ssdt_dispatch_words(SSDT_NtWriteFile, w);
+        }
+        ssdt_set_previous_mode(mode);
+        TEST_ASSERT_EQ((uint64_t)rst, (uint64_t)STATUS_ACCESS_VIOLATION, "a read into kernel memory is refused");
+        TEST_ASSERT_EQ((uint64_t)wst, (uint64_t)STATUS_ACCESS_VIOLATION, "and so is a write from it");
+        TEST_ASSERT_EQ(test_event_state(eh), 0, "and neither takes the Event");
+        TEST_ASSERT_EQ(test_object_refs(eh), refs, "nor keeps a reference to it");
     }
 out:
     if (eh != INVALID_HANDLE_VALUE)
@@ -916,6 +1060,8 @@ void test_register_nt_file_native(void)
     test_suite_register_cat("NT file: NtLockFile takes ten, NtUnlockFile five", test_nt_lock_native, TEST_CAT_FS);
     test_suite_register_cat("NT file: two handles of one directory list it once", test_nt_query_directory_concurrent,
                             TEST_CAT_FS);
+    test_suite_register_cat("NT file: two handles of one file share one position",
+                            test_nt_shared_position_concurrent, TEST_CAT_FS);
     test_suite_register_cat("NT file: a failed lock or query completes its Event", test_nt_failed_calls_complete_event,
                             TEST_CAT_FS);
     test_suite_register_cat("NT file: NtQueryDirectoryObject takes seven", test_nt_query_directory_object_native,

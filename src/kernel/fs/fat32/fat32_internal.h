@@ -42,6 +42,7 @@
 
 /* Maximum directory entries we'll track per volume */
 #define FAT32_MAX_DIR_ENTRIES 128
+#define FAT32_MAX_OPEN_FILES  64   /* nodes handed out by finddir, apart from the listing */
 #define FAT32_MAX_NAME        256   /* Support long filenames */
 #define FAT32_LFN_CHARS       13    /* Characters per LFN entry */
 #define FAT32_LFN_MAX_ENTRIES 20    /* Max LFN entries (260 chars / 13) */
@@ -109,8 +110,9 @@ struct fat32_file {
                                     * tail cannot be derived from the
                                     * name: lowercase "postcode.log" is
                                     * POSTCO~1LOG on disk, or ~2 if taken. */
-    uint8_t  _pad[1];
+    uint8_t  in_use;               /* open-node slot holds a file (open_files[] only) */
     struct fat32_volume *volume;   /* back-pointer to owning volume */
+    uint64_t last_use;             /* open-node slot's last lookup (open_files[] only) */
 };
 
 /* Per-volume state -- one for each mounted FAT32 partition.
@@ -125,6 +127,13 @@ struct fat32_volume {
     struct fat32_file   dir_files[FAT32_MAX_DIR_ENTRIES];
     uint32_t            dir_file_count;
     uint32_t            dir_cached_cluster;  /* cluster whose entries are in dir_files[] */
+    /* The nodes finddir returns. dir_files[] is the listing of one directory
+     * and is rebuilt for every other directory listed, so a node a handle
+     * holds must not live there: it would become another file's node. A
+     * file keeps its slot while open (ref_count); a free slot is reused
+     * least recently looked up first. */
+    struct fat32_file   open_files[FAT32_MAX_OPEN_FILES];
+    uint64_t            open_tick;
 #define FAT32_DIR_CACHE_NONE 0u   /* no listing cached: cluster 0 is never a directory */
     uint8_t             sector_buf[512];
     /* Sector cache */
@@ -183,7 +192,6 @@ uint32_t fat32_get_fat_entry(struct fat32_volume *vol, uint32_t cluster);
 int      fat32_read_fat_entry(struct fat32_volume *vol, uint32_t cluster, uint32_t *out);
 int      fat32_set_fat_entry(struct fat32_volume *vol, uint32_t cluster,
                               uint32_t value);
-uint32_t fat32_next_cluster(struct fat32_volume *vol, uint32_t cluster);
 int      fat32_next_cluster_checked(struct fat32_volume *vol, uint32_t cluster,
                                      uint32_t *out);
 uint32_t cluster_to_sector(struct fat32_volume *vol, uint32_t cluster);

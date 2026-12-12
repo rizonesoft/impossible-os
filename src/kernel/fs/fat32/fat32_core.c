@@ -439,22 +439,6 @@ int fat32_next_cluster_checked(struct fat32_volume *vol, uint32_t cluster,
     return 0;
 }
 
-uint32_t fat32_next_cluster(struct fat32_volume *vol, uint32_t cluster)
-{
-    uint32_t fat_offset = cluster * 4;
-    uint32_t fat_sector = vol->bpb.first_fat_sector + (fat_offset / 512);
-    uint32_t entry_offset = fat_offset % 512;
-    uint32_t next;
-
-    if (fat32_read_sector(vol, fat_sector, vol->sector_buf) != 0)
-        return FAT32_EOC;
-
-    next = *(uint32_t *)&vol->sector_buf[entry_offset];
-    next &= 0x0FFFFFFF;
-
-    return next;
-}
-
 uint32_t cluster_to_sector(struct fat32_volume *vol, uint32_t cluster)
 {
     return vol->bpb.first_data_sector

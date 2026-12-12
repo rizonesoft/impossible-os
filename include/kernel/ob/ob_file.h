@@ -9,6 +9,7 @@
 
 #include "kernel/types.h"
 #include "kernel/ob/handle_table.h"
+#include "kernel/sched/mutex.h"
 
 /* Forward-declare VFS node (avoids pulling in the full VFS header) */
 struct vfs_node;
@@ -18,7 +19,12 @@ struct vfs_node;
 typedef struct file_object {
     struct vfs_node *vfs_node;   /* VFS node pointer (owned by VFS); NULL for pipes */
     uint32_t         access;     /* granted access flags */
-    uint64_t         offset;     /* current file position */
+    uint64_t         offset;     /* current file position, under pos_lock */
+    mutex_t          pos_lock;   /* one transfer of a file at a time through this
+                                  * object: the position is chosen, the bytes moved
+                                  * and the new position published as one step, so
+                                  * duplicated handles never share an offset. Taken
+                                  * before the node's write_lock. */
     int32_t          pipe_id;    /* pipe index (-1 if not a pipe) */
     int32_t          pipe_end;   /* PIPE_READ (0) or PIPE_WRITE (1) */
     uint32_t         dir_enum_index;  /* directory enumeration cursor (S27) */

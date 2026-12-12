@@ -853,7 +853,12 @@ int fat32_read_dir(struct fat32_volume *vol, uint32_t cluster)
             vol->dir_file_count++;
         }
 
-        cluster = fat32_next_cluster(vol, cluster);
+        /* An unreadable FAT is a failed listing, never its end: a partial
+         * listing cached as whole would hide every later entry. */
+        if (fat32_next_cluster_checked(vol, cluster, &cluster) != 0) {
+            rc = -1;
+            goto done;
+        }
     }
 
 done:

@@ -67,6 +67,7 @@ title: "TODO-04 -- FAT32 Hardening & VFS Win32 Semantics"
 | 💎  |  18   | Post-ship follow-up backfill (2026-07-31 cohort)                                      | --                                                 |  [ ]   |
 | 💎  |  19   | Create options: share access, file attributes and the create race                     | 02-kernel-core/TODO-12 §35                         |  [ ]   |
 | 💎  |  20   | Byte-range locks the Windows way                                                      | 02-kernel-core/TODO-12 §35                         |  [ ]   |
+| 💎  |  21   | FAT32 chain reads that fail, and nodes a handle holds                                 | --                                                 |  [/]   |
 
 > §7 (case-insensitive VFS) is `⭐` exclusive in architecture: Windows case-folds inside `NTFS.sys` / `FAT.sys` per volume type; Linux is case-sensitive by default with per-mount options. Impossible OS applies a unified case-fold in the VFS layer above all filesystem drivers -- one correct implementation that benefits NTFS, FAT32, IXFS, and any future driver equally.
 
@@ -461,7 +462,8 @@ Items moved here VERBATIM from their original, already-stamped sections, where t
 From the stamped section 15:
 - [ ] **VFS per-vnode share-mode locking** -- unlocked window between `vfs_add_handle` and `ref_count++` lets concurrent opens skip the share check; TRUNC dispatch lengthens it. Dormant on BSP-only Phase-3.
   - Security consequence found 2026-09-03 (Codex design review of `02-kernel-core/TODO-12-native-api-ssdt.md` §32, items 1-2): this same missing lock is why `FILE_OBJECT.path` cannot safely become a shared canonical path across aliased handles on rename -- an opener can race a concurrent rename and re-authorize `NtSetInformationFile` unveil checks against a stale or wrong name. A namespace-lock design spanning open resolution through rename publication (not a caller-local lock in `nt_file.c`) closes both gaps at once. -> XREF: `02-kernel-core/TODO-12-native-api-ssdt.md` §32 (items 1-2, blocked on this)
-- [ ] **FAT32 cache-slot stability for live handles** -- rebuilds can reassign a `dir_files` slot a live handle aims at. TODO-12 §6 shipped identity-preserving reset (same dir + SFN keeps state); full fix = per-open vnode alloc or pinning.
+- [/] **FAT32 cache-slot stability for live handles** -- built in section 21 (finddir nodes held apart from the listing); closes with its review
+  - rebuilds can reassign a `dir_files` slot a live handle aims at. TODO-12 §6 shipped identity-preserving reset (same dir + SFN keeps state); full fix = per-open vnode alloc or pinning.
   - Confirmed 2026-09-03 (same review): `fat32_dir.c:544-574`'s own comment says a slot reassigned to a DIFFERENT occupant is "a tracked node-lifetime gap" -- this is why `vfs_node` cannot be treated as a stable security-authority object for a canonical path until this lands. -> XREF: `02-kernel-core/TODO-12-native-api-ssdt.md` §32 (items 1-2, blocked on this)
 - [ ] **FAT32 vol->lock concurrency overhaul** -- cli-spinlock held across blkdev I/O on writes, while reads/finddir touch the cache unlocked (locking them deadlocks). Convert to a sleepable mutex + one cache-access discipline.
 - [ ] **vfs_unmount filesystem hook** -- `vfs_unmount()` only clears the mount table; add a per-FS unmount op so FAT32 can flush + `fat32_mark_clean` + `blkdev_sync` on clean unmount (today only the ACPI shutdown path clean-marks X:).
@@ -532,6 +534,24 @@ Filed from the plan review of `02-kernel-core/TODO-12-native-api-ssdt.md` sectio
 - [ ] Commit: `"fs: byte-range locks owned by the open and enforced on I/O"`
 
 **Test checkpoint:** a second open in the same process cannot release the first open's lock, a conflicting write leaves the file unchanged, and the shared holder's own write is refused.
+
+---
+
+## 21. FAT32 chain reads that fail, and nodes a handle holds
+
+> **Spawned-by:** root
+
+> **User impact:** one unreadable FAT sector cut a file's tail away on its next write, and listing a second folder turned an open file's handle into another file.
+
+Filed from round 3 of the `02-kernel-core/TODO-12-native-api-ssdt.md` section 35 review, whose findings landed in this driver and not in the native call layer, so they are built and reviewed here (-> XREF: 02-kernel-core/TODO-12 section 35). It closes the "FAT32 cache-slot stability for live handles" item of section 18.
+
+- [x] A FAT that cannot be read is an error, never the end of a chain: read, write, stat and listing walks use `fat32_next_cluster_checked`, and `fat32_next_cluster` is gone
+- [x] A chain grows only where it truly ends: `fat32_extend_chain` allocates, zeroes and links one cluster, and frees it when the link fails
+- [x] A write past the end that stores no byte leaves the file's size
+- [x] `finddir` hands out nodes from `open_files[]`, apart from the listing: a held node keeps its slot, the same file found again gets the node it has, a free slot is reused least recently looked up first
+- [ ] Commit: `"fs/fat32: chain reads that fail are errors; nodes a handle holds keep their slot"`
+
+**Test checkpoint:** `FAT32: an unreadable FAT keeps the chain`, `a failed write past the end keeps the size`, `a listing past an unreadable FAT is an error` and `an open node survives another listing` pass, and each fails with its fix removed.
 
 ---
 

@@ -44,6 +44,7 @@ title: "TODO-02 -- NTFS Read/Write Driver"
 | 💎  |   4   | §4 `$Secure` security stream -- `$SDS`/`$SDH`/`$SII`, default descriptor on create   | §3 (system file creation baseline), §2 (write path)  |  [ ]   |
 | 💎  |   5   | §5 Dirty volume recovery wiring -- `vol->volume_dirty` → `ntfs_recovery_replay()` at mount | `ntfs_recovery_replay()` exists (ntfs_recovery.c) |  [ ]   |
 | 💎  |   6   | §6 Format + crash + replay test -- 64 MiB image, 100 files, dirty crash, fsck verify  | §1–5 all complete                                    |  [ ]   |
+| 💎  |   7   | NTFS directory walks that lose blocks, and nodes a handle holds                       | --                                                   |  [/]   |
 
 > All six sections are `💎` parity: they bring NTFS to the same read/write level as `ntfs3.ko` on Linux and `NTFS.sys` on Windows. There is no `⭐` exclusive claim here -- the goal is correctness and reliability, not architectural differentiation.
 
@@ -160,6 +161,22 @@ Extend `ntfs_test.c` with an end-to-end scenario: format a 64 MiB in-memory imag
 - [ ] fsck walk: `ntfs_fsck(vol)` -- traverse every MFT record: verify `FILE` magic, attribute chain integrity, run list cluster ranges within volume bounds, directory index sorted order; return 0 on clean, negative on corruption
 - [ ] Log: `[NTFS-TEST] format+rw+crash+replay: PASS` or `FAIL: <reason>`
 - [ ] Commit: `"fs/ntfs: test -- format+rw+crash+replay, 100 files, fsck walk, dirty recovery verify"`
+
+---
+
+## 7. NTFS directory walks that lose blocks, and nodes a handle holds
+
+> **Spawned-by:** root
+
+> **User impact:** a large folder whose index blocks could not be read listed as empty, and the seventeenth file looked up reused the node of a file still open.
+
+Filed from round 3 of the `02-kernel-core/TODO-12-native-api-ssdt.md` section 35 review, whose findings landed in this driver and not in the native call layer (-> XREF: 02-kernel-core/TODO-12 section 35).
+
+- [x] `ntfs_readdir` fails when the root says its entries live in child blocks and the allocation, its run map or an INDX buffer is missing
+- [x] `finddir`'s node pool keeps a held node, the directory being searched and the parent of a held node; the same file found again gets its node; slots are chosen under `ntfs_pool_lock` with no device I/O inside it
+- [ ] Commit: `"fs/ntfs: lost index blocks fail the walk; nodes a handle holds keep their slot"`
+
+**Test checkpoint:** `ntfs: lost child blocks fail the walk` and `ntfs: held nodes keep their slot` pass, and each fails with its fix removed.
 
 ---
 

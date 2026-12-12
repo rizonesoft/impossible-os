@@ -10,6 +10,7 @@
 #include "kernel/test/test.h"
 #include "kernel/fs/ntfs.h"
 #include "kernel/drivers/blkdev.h"
+#include "kernel/fs/vfs.h"
 
 /* An index entry header with the given stream length and flags, no payload. */
 static void ntfs_entry_fixture(uint8_t e[0x60], uint16_t stream_len, uint8_t flags)
@@ -169,8 +170,136 @@ static void test_ntfs_attr_find_ext_without_owner(void)
     TEST_ASSERT(ext == 0, "a failed extension read hands back no frame");
 }
 
+/* ---- A one-record volume: inode 0 is a directory ---- */
+static uint8_t g_ntfs_dir_rec[1024];
+
+static int ntfs_dir_fixture_read(uint64_t lba, uint32_t count, void *buf, void *ctx)
+{
+    (void)ctx;
+    if (lba + count > 2u)
+        return -1;
+    for (uint32_t i = 0; i < count * 512u; i++)
+        ((uint8_t *)buf)[i] = g_ntfs_dir_rec[lba * 512u + i];
+    return 0;
+}
+
+static void ntfs_put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void ntfs_put32(uint8_t *p, uint32_t v)
+{
+    ntfs_put16(p, (uint16_t)v);
+    ntfs_put16(p + 2, (uint16_t)(v >> 16));
+}
+
+/* Record 0: a directory with one resident $INDEX_ROOT "$I30" holding only the
+ * closing entry, and a node flag that says whether child blocks exist. There
+ * is no $INDEX_ALLOCATION, so a node that says it has children has lost them. */
+static void ntfs_dir_record(uint8_t node_flags)
+{
+    static const char name[4] = { '$', 'I', '3', '0' };
+    uint8_t *r = g_ntfs_dir_rec, *a = r + 0x38, *c, *n, *e;
+
+    for (uint32_t i = 0; i < sizeof(g_ntfs_dir_rec); i++)
+        r[i] = 0u;
+    ntfs_put32(r + 0x00, NTFS_MAGIC_FILE);
+    ntfs_put16(r + 0x04, 0x30);                      /* USA offset */
+    ntfs_put16(r + 0x06, 3);                         /* USN + 2 sectors */
+    ntfs_put16(r + 0x14, 0x38);                      /* first attribute */
+    ntfs_put16(r + 0x16, NTFS_MFT_FLAG_IN_USE | NTFS_MFT_FLAG_DIRECTORY);
+    ntfs_put32(r + 0x18, 0x98);                      /* used */
+    ntfs_put32(r + 0x1C, 1024);                      /* allocated */
+
+    ntfs_put32(a + 0x00, NTFS_ATTR_INDEX_ROOT);
+    ntfs_put32(a + 0x04, 0x58);                      /* attribute length */
+    a[0x09] = 4;                                     /* name length */
+    ntfs_put16(a + 0x0A, 0x18);                      /* name offset */
+    ntfs_put32(a + 0x10, 0x38);                      /* content length */
+    ntfs_put16(a + 0x14, 0x20);                      /* content offset */
+    for (uint32_t i = 0; i < 4u; i++)
+        a[0x18 + 2u * i] = (uint8_t)name[i];
+    c = a + 0x20;
+    ntfs_put32(c + 0x00, 0x30);                      /* indexes $FILE_NAME */
+    ntfs_put32(c + 0x04, 1);                         /* filename collation */
+    ntfs_put32(c + 0x08, 4096);                      /* child block size */
+    c[0x0C] = 1;
+    n = c + 0x10;                                    /* node header */
+    ntfs_put32(n + 0x00, 0x10);                      /* entries offset */
+    ntfs_put32(n + 0x04, 0x28);                      /* entries end */
+    ntfs_put32(n + 0x08, 0x28);
+    n[0x0C] = node_flags;
+    e = n + 0x10;                                    /* the closing entry */
+    ntfs_put16(e + 0x08, 0x18);
+    e[0x0C] = (uint8_t)(NTFS_INDEX_ENTRY_LAST | (node_flags ? NTFS_INDEX_ENTRY_SUBNODE : 0));
+    ntfs_put32(a + 0x58, 0xFFFFFFFFu);               /* $END */
+}
+
+static int ntfs_dir_count_cb(const struct ntfs_dir_entry *entry, void *user_data)
+{
+    (void)entry;
+    (*(uint32_t *)user_data)++;
+    return 0;
+}
+
+/* A directory whose root says its entries live in child blocks, with nothing
+ * that holds them, is a failed walk: it used to read as an empty directory. */
+static void test_ntfs_lost_child_blocks_fail_walk(void)
+{
+    static struct blkdev dev;
+    static struct ntfs_volume vol;
+    uint32_t seen = 0;
+
+    dev.sector_size = 512;
+    dev.read = ntfs_dir_fixture_read;
+    dev.active = 1;
+    vol.dev = &dev;
+    vol.bytes_per_sector = 512;
+    vol.frs_size = 1024;
+
+    ntfs_dir_record(0x00);
+    TEST_ASSERT_EQ(ntfs_readdir(&vol, 0, ntfs_dir_count_cb, &seen), NTFS_OK,
+                   "control: an index that fits its root is walked whole");
+    ntfs_dir_record(0x01);
+    TEST_ASSERT(ntfs_readdir(&vol, 0, ntfs_dir_count_cb, &seen) != NTFS_OK,
+                "an index whose child blocks have no allocation fails the walk");
+    TEST_ASSERT_EQ(seen, 0u, "and reports no entry");
+}
+
+/* finddir's nodes: one a handle holds, and the directory a held node was found
+ * in, keep their slot however many other files are looked up; the pool used to
+ * rotate through every slot and hand a held node to another file. */
+static void test_ntfs_held_nodes_keep_their_slot(void)
+{
+    static struct ntfs_volume vol;
+    struct vfs_node *dir, *a, *n, *again;
+    char name[8] = "f000";
+
+    dir = ntfs_node_publish_test(&vol, 5, NULL, "dir");
+    TEST_ASSERT(dir != NULL, "the directory has a node");
+    if (!dir) return;
+    a = ntfs_node_publish_test(&vol, 100, dir, "a.txt");
+    TEST_ASSERT(a != NULL && a != dir, "the file has a node of its own");
+    if (!a) return;
+    a->ref_count = 1;                                /* as an open handle holds it */
+
+    for (uint32_t i = 0; i < 40u; i++) {
+        name[2] = (char)('0' + i / 10u);
+        name[3] = (char)('0' + i % 10u);
+        n = ntfs_node_publish_test(&vol, 1000u + i, NULL, name);
+        TEST_ASSERT(n != a && n != dir, "another file never takes a held node or its directory");
+    }
+    TEST_ASSERT_EQ(a->inode, 100u, "the held node is still the file");
+    TEST_ASSERT_EQ(dir->inode, 5u, "and its directory is still the directory");
+    TEST_ASSERT(a->parent == dir, "which the held node still names");
+    again = ntfs_node_publish_test(&vol, 100, dir, "a.txt");
+    TEST_ASSERT(again == a, "finding the file again gives the node already held");
+    a->ref_count = 0;
+}
+
 void test_register_ntfs_parse(void)
 {
+    test_suite_register_cat("ntfs: lost child blocks fail the walk",
+                            test_ntfs_lost_child_blocks_fail_walk, TEST_CAT_FS);
+    test_suite_register_cat("ntfs: held nodes keep their slot",
+                            test_ntfs_held_nodes_keep_their_slot, TEST_CAT_FS);
     test_suite_register_cat("ntfs: extension lookup without an owner",
                             test_ntfs_attr_find_ext_without_owner, TEST_CAT_FS);
     test_suite_register_cat("ntfs: index entry short stream",

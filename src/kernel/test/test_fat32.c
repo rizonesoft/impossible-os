@@ -2232,11 +2232,174 @@ static void test_fat32_fsck_drops_duplicate_name(void)
     fx_close(&fx);
 }
 
+/* A directory node over the fixture's root, as the VFS holds one. */
+static void fx_root_dir(struct fx_volume *fx, struct fat32_file *dir)
+{
+    memset(dir, 0, sizeof(*dir));
+    dir->volume = fx->vol;
+    dir->first_cluster = FX_ROOT_CLUSTER;
+    dir->node.fs_data = dir;
+    dir->node.type = VFS_DIRECTORY;
+    dir->node.ops = &fat32_dir_ops;
+}
+
+/* Drop every cached sector and listing, so the next access reads the device. */
+static void fx_cold(struct fx_volume *fx)
+{
+    scache_flush(fx->vol);
+    scache_invalidate(fx->vol);
+    fx->vol->dir_file_count = 0;
+    fx->vol->dir_cached_cluster = FAT32_DIR_CACHE_NONE;
+}
+
+/* A FAT that cannot be read is an error, never the end of a chain. An
+ * overwrite inside a three-cluster file used to read the failure as the end,
+ * link a fresh cluster after the first one and cut the file's tail away; a
+ * read used to report the end of the file. */
+static void test_fat32_unreadable_fat_keeps_chain(void)
+{
+    struct fx_volume fx;
+    struct fat32_file f;
+    static uint8_t data[1536];
+    uint8_t out[4];
+    uint32_t c0, c1, c2, free_before;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "big.bin"), 0, "file created");
+    fx_file_from_entry(&fx, "big.bin", &f);
+    for (uint32_t i = 0; i < sizeof(data); i++)
+        data[i] = (uint8_t)i;
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, sizeof(data), data), (int)sizeof(data),
+                   "three clusters written");
+    c0 = f.first_cluster;
+    c1 = fat32_get_fat_entry(fx.vol, c0);
+    c2 = fat32_get_fat_entry(fx.vol, c1);
+    TEST_ASSERT(c1 >= 2 && c1 < FAT32_EOC && c2 >= 2 && c2 < FAT32_EOC, "the file has three clusters");
+    free_before = fx_free_clusters(&fx);
+
+    fx_cold(&fx);
+    fx.fail_read_lba = FX_RESERVED;     /* the FAT sector naming the file's clusters */
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 600, 2, (const uint8_t *)"zz"), -1,
+                   "an overwrite past an unreadable FAT fails");
+    TEST_ASSERT_EQ(fat32_file_ops.read(&f.node, 600, 2, out), -1,
+                   "a read past an unreadable FAT fails, not the end of the file");
+    fx.fail_read_lba = FX_NO_FAULT;
+    fx_cold(&fx);
+    TEST_ASSERT_EQ(fat32_get_fat_entry(fx.vol, c0), c1, "the first link is unchanged");
+    TEST_ASSERT_EQ(fat32_get_fat_entry(fx.vol, c1), c2, "and the second");
+    TEST_ASSERT_EQ(fx_free_clusters(&fx), free_before, "no cluster was taken");
+    TEST_ASSERT_EQ(fat32_file_ops.read(&f.node, 1534, 2, out), 2, "the tail reads back");
+    TEST_ASSERT_EQ(out[0], (uint8_t)1534u, "with its bytes");
+    fx_close(&fx);
+}
+
+/* A write past the end that stores no byte leaves the size: it used to record
+ * the write's offset as the new end, so the file grew by a hole it never had. */
+static void test_fat32_failed_write_past_end_keeps_size(void)
+{
+    struct fx_volume fx;
+    struct fat32_file f;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "small.txt"), 0, "file created");
+    fx_file_from_entry(&fx, "small.txt", &f);
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, 3, (const uint8_t *)"abc"), 3, "three bytes");
+
+    fx.vol->fsinfo_valid = 1;
+    fx.vol->fsinfo_next_free = FX_FAR_CLUSTER;     /* the cluster the extension takes */
+    scache_invalidate(fx.vol);
+    fx.fail_read_lba = cluster_to_sector(fx.vol, FX_FAR_CLUSTER);
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 1000, 2, (const uint8_t *)"zz"), -1,
+                   "a write past the end that stores nothing fails");
+    fx.fail_read_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(f.file_size, 3u, "the size is unchanged");
+    TEST_ASSERT_EQ(fx_size_on_disk(&fx, "small.txt"), 3u, "on disk too");
+    fx_close(&fx);
+}
+
+/* A directory listing that cannot follow its chain is an error, not a shorter
+ * directory: the partial listing used to be cached as the whole one. */
+static void test_fat32_listing_unreadable_fat_is_error(void)
+{
+    struct fx_volume fx;
+    struct fat32_file dir;
+    struct vfs_dirent ent;
+    char name[12] = "f00.txt";
+    uint32_t n;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    for (n = 0; n < FX_DIR_ENTRIES + 4u; n++) {
+        name[1] = (char)('0' + n / 10u);
+        name[2] = (char)('0' + n % 10u);
+        TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, name), 0, "file created");
+    }
+    TEST_ASSERT(fat32_get_fat_entry(fx.vol, FX_ROOT_CLUSTER) < FAT32_EOC, "the root spans two clusters");
+    fx_root_dir(&fx, &dir);
+    fx_cold(&fx);
+    fx.fail_read_lba = FX_RESERVED;
+    TEST_ASSERT_EQ(vfs_readdir_entry(&dir.node, 0, &ent), VFS_DIR_ERROR,
+                   "a listing that cannot follow its chain is an error");
+    TEST_ASSERT_EQ(fx.vol->dir_cached_cluster, FAT32_DIR_CACHE_NONE, "and is not cached");
+    fx.fail_read_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(vfs_readdir_entry(&dir.node, FX_DIR_ENTRIES + 3u, &ent), VFS_DIR_ENTRY,
+                   "the retry reaches the last file");
+    TEST_ASSERT_EQ(vfs_readdir_entry(&dir.node, FX_DIR_ENTRIES + 4u, &ent), VFS_DIR_END, "then the end");
+    fx_close(&fx);
+}
+
+/* A node finddir handed out stays that file's while it is held: nodes used to
+ * point into the listing of one directory, so listing another directory turned
+ * an open handle's node into a different file. */
+static void test_fat32_open_node_survives_other_listing(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *a, *sub, *x, *again;
+    uint32_t a_cluster, sub_cluster;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "a.txt"), 0, "file created");
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "SUB"), 0, "directory created");
+    sub_cluster = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "SUB");
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, sub_cluster, "x.txt"), 0, "file in it created");
+    fx_root_dir(&fx, &root);
+
+    a = fat32_dir_ops.finddir(&root.node, "a.txt");
+    TEST_ASSERT(a != NULL, "a.txt found");
+    if (!a) { fx_close(&fx); return; }
+    a->ref_count = 1;                                  /* as an open handle holds it */
+    a_cluster = ((struct fat32_file *)a->fs_data)->first_cluster;
+
+    sub = fat32_dir_ops.finddir(&root.node, "SUB");
+    TEST_ASSERT(sub != NULL && sub != a, "SUB found, in a node of its own");
+    x = sub ? fat32_dir_ops.finddir(sub, "x.txt") : NULL;
+    TEST_ASSERT(x != NULL && x != a && x != sub, "x.txt found after listing SUB");
+    TEST_ASSERT_EQ(strcmp(a->name, "a.txt"), 0, "the held node is still a.txt");
+    TEST_ASSERT_EQ(((struct fat32_file *)a->fs_data)->first_cluster, a_cluster, "with its own chain");
+    TEST_ASSERT_EQ(((struct fat32_file *)a->fs_data)->dir_cluster, FX_ROOT_CLUSTER, "in its own directory");
+    again = fat32_dir_ops.finddir(&root.node, "a.txt");
+    TEST_ASSERT(again == a, "finding a.txt again gives the node already held");
+    a->ref_count = 0;
+    fx_close(&fx);
+}
+
 static void test_fat32_replace_crash_sweep(void)   { fx_rename_crash_sweep(1); }
 static void test_fat32_rename_crash_sweep(void)    { fx_rename_crash_sweep(0); }
 
 void test_register_fat32(void)
 {
+    test_suite_register_cat("FAT32: an unreadable FAT keeps the chain",
+                            test_fat32_unreadable_fat_keeps_chain, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a failed write past the end keeps the size",
+                            test_fat32_failed_write_past_end_keeps_size, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a listing past an unreadable FAT is an error",
+                            test_fat32_listing_unreadable_fat_is_error, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an open node survives another listing",
+                            test_fat32_open_node_survives_other_listing, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an unreadable directory is an error",
                             test_fat32_unreadable_dir_is_error, TEST_CAT_FS);
     test_suite_register_cat("FAT32: LFN run crossing a directory cluster",

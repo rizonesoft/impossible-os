@@ -955,6 +955,10 @@ int ntfs_readdir(struct ntfs_volume *vol, uint64_t dir_inode,
                 ia_ext_phys = 0;
             }
 
+            /* The root says entries live in child blocks: a map that
+             * cannot be decoded loses them all. */
+            if (ia_run_count <= 0 && walk_err == NTFS_OK)
+                walk_err = NTFS_ERR_BAD_RECORD;
             if (ia_run_count > 0) {
                 uint32_t indx_size = root_hdr.index_record_size;
                 uintptr_t indx_phys;
@@ -1116,6 +1120,8 @@ int ntfs_readdir(struct ntfs_volume *vol, uint64_t dir_inode,
                     }
 
                     pmm_free_frame(indx_phys);
+                } else if (walk_err == NTFS_OK) {
+                    walk_err = NTFS_ERR_IO;   /* no buffer: no child block walked */
                 }
 
                 if (bm_phys)
@@ -1124,6 +1130,8 @@ int ntfs_readdir(struct ntfs_volume *vol, uint64_t dir_inode,
                     pmm_free_frame(bm_ext_phys);
             }
         }
+        else if (walk_err == NTFS_OK)
+            walk_err = NTFS_ERR_BAD_RECORD;   /* children, but no allocation to hold them */
         if (ia_ext_phys)
             pmm_free_frame(ia_ext_phys);
     }

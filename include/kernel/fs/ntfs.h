@@ -976,6 +976,9 @@ struct vfs_node *ntfs_get_root(struct ntfs_volume *vol);
  * image must not carry this destructive self-test reachable via mount. */
 #ifdef KERNEL_TESTS
 void ntfs_run_self_test(struct ntfs_volume *vol, struct vfs_node *root);
+/* finddir's node choice for a file already read: the unit tests' seam. */
+struct vfs_node *ntfs_node_publish_test(struct ntfs_volume *vol, uint64_t inode, struct vfs_node *dir,
+                                        const char *name);
 #endif
 
 /* Enumerate a directory entry by index (for VFS readdir).

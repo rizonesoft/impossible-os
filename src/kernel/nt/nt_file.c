@@ -447,7 +447,9 @@ static NTSTATUS NtQueryInformationFile_handler(uint64_t a1, uint64_t a2, uint64_
         FILE_POSITION_INFORMATION pi = {0};
         if (length < sizeof(pi))
             return STATUS_BUFFER_TOO_SMALL;
+        mutex_lock(&fo->pos_lock);
         pi.CurrentByteOffset = fo->offset;
+        mutex_unlock(&fo->pos_lock);
         return nt_file_reply(iosb, info, &pi, sizeof(pi), sizeof(pi), STATUS_SUCCESS);
     }
     case FileNetworkOpenInformation: {
@@ -599,7 +601,9 @@ static NTSTATUS nt_file_set_info(HANDLE fh, const void *info, uint32_t length, u
         st = nt_get(&pi, info, sizeof(pi));
         if (!NT_SUCCESS(st))
             return st;
+        mutex_lock(&fo->pos_lock);
         fo->offset = pi.CurrentByteOffset;
+        mutex_unlock(&fo->pos_lock);
         return STATUS_SUCCESS;
     }
     case FileEndOfFileInformation: {

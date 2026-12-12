@@ -14,6 +14,7 @@
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/klog.h"
+#include "kernel/sched/mutex.h"
 
 /* ---- Per-node filesystem data ---- */
 
@@ -236,20 +237,100 @@ static int ntfs_vfs_readdir_entry(struct vfs_node *node, uint32_t index,
 
 /* ---- finddir: name lookup ---- */
 
-/* Static node for finddir return.  We keep a small pool to allow
- * multiple outstanding nodes (e.g., during path resolution). */
+/* The nodes finddir hands out. A node a handle holds (ref_count), the
+ * directory being searched, and the parent of a held node keep their slot;
+ * the same file found again gets the node it already has. A free slot is
+ * reused least recently looked up first. */
 #define NTFS_NODE_POOL_SIZE  16
 
 static struct vfs_node ntfs_node_pool[NTFS_NODE_POOL_SIZE];
 static struct ntfs_node_data ntfs_nd_pool[NTFS_NODE_POOL_SIZE];
-static int ntfs_pool_idx;
+static uint64_t ntfs_pool_use[NTFS_NODE_POOL_SIZE];  /* 0: slot never used */
+static uint64_t ntfs_pool_tick;
+static mutex_t ntfs_pool_lock = MUTEX_INIT("ntfs_nodes");
 
-static struct vfs_node *alloc_ntfs_node(void)
+/* Under ntfs_pool_lock. Whether slot i may be given to another file. */
+static int ntfs_slot_reusable(int i, const struct vfs_node *dir)
 {
-    int idx = ntfs_pool_idx;
-    ntfs_pool_idx = (ntfs_pool_idx + 1) % NTFS_NODE_POOL_SIZE;
-    return &ntfs_node_pool[idx];
+    int j;
+
+    if (&ntfs_node_pool[i] == dir || ntfs_node_pool[i].ref_count != 0)
+        return 0;
+    for (j = 0; j < NTFS_NODE_POOL_SIZE; j++) {
+        if (ntfs_pool_use[j] && ntfs_node_pool[j].parent == &ntfs_node_pool[i] &&
+            (ntfs_node_pool[j].ref_count != 0 || &ntfs_node_pool[j] == dir))
+            return 0;
+    }
+    return 1;
 }
+
+/* Under ntfs_pool_lock. The node for `inode` of `vol`: the one already
+ * handed out, else a reusable slot (*fresh = 1). NULL when every slot is held. */
+static int ntfs_node_slot(struct ntfs_volume *vol, uint64_t inode, const struct vfs_node *dir, int *fresh)
+{
+    int i, pick = -1;
+
+    *fresh = 0;
+    for (i = 0; i < NTFS_NODE_POOL_SIZE; i++) {
+        if (ntfs_pool_use[i] && ntfs_nd_pool[i].vol == vol && ntfs_nd_pool[i].inode == inode)
+            return i;
+    }
+    for (i = 0; i < NTFS_NODE_POOL_SIZE; i++) {
+        if (!ntfs_slot_reusable(i, dir))
+            continue;
+        if (pick < 0 || ntfs_pool_use[i] < ntfs_pool_use[pick])
+            pick = i;
+    }
+    *fresh = 1;
+    return pick;
+}
+
+/* The node finddir returns for `inode` of `vol`, found in directory `dir`,
+ * described by `name` and `nd` (read before the call, with no lock held).
+ * NULL when every slot is held. */
+static struct vfs_node *ntfs_node_publish(struct ntfs_volume *vol, uint64_t inode, struct vfs_node *dir,
+                                          const char *name, const struct ntfs_node_data *nd)
+{
+    struct vfs_node *child;
+    int slot, fresh;
+
+    mutex_lock(&ntfs_pool_lock);
+    slot = ntfs_node_slot(vol, inode, dir, &fresh);
+    if (slot < 0) {
+        mutex_unlock(&ntfs_pool_lock);
+        klog(LOG_WARN, "ntfs", "finddir: all %u nodes held open", (uint64_t)NTFS_NODE_POOL_SIZE);
+        return (struct vfs_node *)0;
+    }
+    child = &ntfs_node_pool[slot];
+    if (fresh)
+        __builtin_memset(child, 0, sizeof(*child));
+    /* A node a handle holds keeps what its handle sees; a free one is
+     * refreshed from the record just read. */
+    if (child->ref_count == 0) {
+        ntfs_nd_pool[slot] = *nd;
+        ntfs_vfs_strcpy(child->name, name, VFS_MAX_NAME);
+        child->type = nd->is_directory ? (VFS_DIRECTORY) : (VFS_FILE);
+        child->inode = (uint32_t)(inode & 0xFFFFFFFF);
+        child->size = nd->file_size;
+        child->flags = 0;
+        child->ops = nd->is_directory ? &ntfs_dir_ops : &ntfs_file_ops;
+        child->fs_data = &ntfs_nd_pool[slot];
+        child->parent = dir;
+    }
+    ntfs_pool_use[slot] = ++ntfs_pool_tick;
+    mutex_unlock(&ntfs_pool_lock);
+    return child;
+}
+
+#ifdef KERNEL_TESTS
+struct vfs_node *ntfs_node_publish_test(struct ntfs_volume *vol, uint64_t inode, struct vfs_node *dir,
+                                        const char *name)
+{
+    struct ntfs_node_data nd = { vol, inode, 0, 0 };
+
+    return ntfs_node_publish(vol, inode, dir, name, &nd);
+}
+#endif
 
 static struct vfs_node *ntfs_vfs_finddir(struct vfs_node *node,
                                           const char *name)
@@ -257,6 +338,8 @@ static struct vfs_node *ntfs_vfs_finddir(struct vfs_node *node,
     struct ntfs_node_data *parent_nd;
     struct vfs_node *child;
     struct ntfs_node_data *child_nd;
+    struct vfs_node scratch;
+    struct ntfs_node_data scratch_nd;
     uint64_t child_inode;
     int rc;
 
@@ -271,11 +354,11 @@ static struct vfs_node *ntfs_vfs_finddir(struct vfs_node *node,
     if (rc != NTFS_OK)
         return (struct vfs_node *)0;
 
-    /* Build a VFS node for the child */
-    child = alloc_ntfs_node();
-    child_nd = &ntfs_nd_pool[((ntfs_pool_idx - 1 + NTFS_NODE_POOL_SIZE)
-                               % NTFS_NODE_POOL_SIZE)];
-
+    /* What the child is, read before a slot is chosen: the slot is chosen
+     * and filled under ntfs_pool_lock, with no device I/O inside it. */
+    child = &scratch;
+    child_nd = &scratch_nd;
+    __builtin_memset(&scratch, 0, sizeof(scratch));
     child_nd->vol = parent_nd->vol;
     child_nd->inode = child_inode;
     child_nd->file_size = 0;
@@ -337,17 +420,7 @@ static struct vfs_node *ntfs_vfs_finddir(struct vfs_node *node,
         }
     }
 
-    child->type = child_nd->is_directory
-                  ? (VFS_DIRECTORY) : (VFS_FILE);
-    child->inode = (uint32_t)(child_inode & 0xFFFFFFFF);
-    child->size = child_nd->file_size;
-    child->flags = 0;
-    child->ref_count = 0;
-    child->ops = child_nd->is_directory ? &ntfs_dir_ops : &ntfs_file_ops;
-    child->fs_data = child_nd;
-    child->parent = node;
-
-    return child;
+    return ntfs_node_publish(parent_nd->vol, child_inode, node, scratch.name, &scratch_nd);
 }
 
 /* ---- stat ---- */

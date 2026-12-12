@@ -1706,7 +1706,7 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
 
 **Test checkpoint:** each call is made from ring 3 with its native arguments; its result, its outputs and the words beside them are asserted.
 
-> **Test runner:** `bash scripts/test.sh SUITE=fs` runs the twelve `NT file:` suites in `src/kernel/test/test_nt_file_native.c`; `test_fileio.exe` makes the ring-3 calls (Read with a Key, Write, Create, a file made, written, read and deleted, Open, the directory query, Lock, Unlock, the APC and bad-Key refusals, the directory-object query).
+> **Test runner:** `bash scripts/test.sh SUITE=fs` runs the thirteen `NT file:` suites in `src/kernel/test/test_nt_file_native.c`; `test_fileio.exe` makes the ring-3 calls (Read with a Key, Write, Create, a file made, written, read and deleted, Open, the directory query, Lock, Unlock, the APC and bad-Key refusals, the directory-object query).
 
 > **Notes:**
 > - The file services take Windows' native arguments; the kernel `Zw` wrappers and every kernel caller pass them through `ssdt_dispatch_words`.
@@ -1715,8 +1715,9 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
 > - Every write, append and truncate of a node holds its `write_lock` (`vfs_write_begin`/`_held`/`_end` for a multi-chunk write), so an append and an extending write never share an offset; a read that ends in `STATUS_END_OF_FILE` leaves the handle where it was.
 > - Caller memory is copied by previous mode (`nt_get`/`nt_put`) through a kernel bounce buffer of at most 64 KiB a chunk; `IoStatusBlock`, handles, `OBJECT_ATTRIBUTES` and names are never dereferenced in place, by-name services included.
 > - Queries through one directory handle are serialised (`nt_dir_query_lock_for`), and each entry is copied once through `vfs_readdir_entry` (IXFS under its volume lock), which tells a read failure (`STATUS_IO_DEVICE_ERROR`) from the end.
-> - Decisions and their reversal costs: `todo/answers.md` Q131 and Q133 to Q136.
-> - Not here: share and attribute effects (storage TODO-04 section 19), lock ownership by open and key (section 20), APC delivery (storage TODO-05 section 9).
+> - A handle's position is chosen, used and advanced under its file object's `pos_lock` (taken before the node's `write_lock`); the status block, buffer and ByteOffset are checked (`nt_io_prepare`) before the Event is taken.
+> - Decisions and their reversal costs: `todo/answers.md` Q131 and Q133 to Q137.
+> - Not here: share and attribute effects (storage TODO-04 section 19), lock ownership by open and key (section 20), APC delivery (storage TODO-05 section 9), the FAT32 and NTFS driver fixes of round 3 (storage TODO-04 section 21, storage TODO-02 section 7, Q138).
 
 - [x] Passing native FileAttributes to IXFS set_attr overwrites inode permissions
   - P1, plan pass at `70184f215`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1699`

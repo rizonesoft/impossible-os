@@ -1073,3 +1073,12 @@ A: (run decision, 2026-12-12) Through a kernel buffer of at most 64 KiB per step
 ## Q136 (operator via watcher, 2026-12-12): what stops writer-side defect classes from recurring?
 
 A: (operator direction, recorded by the run 2026-12-12) Three rules. kernel-code-quality Gate 5 gains "publish a handle, offset or out-param only after the operation succeeded" and "never hand out storage a lock owns". Every regression test runs red first: revert the fix, rebuild, see the new assertion fail, and say so in the commit body (`Red-first:` lines, implement-todo-section step 8). A script that runs that control from the staged diff is filed as 00-infrastructure/TODO-03 section 14. Reversal: the rules are text; the script is a section not yet built.
+
+## Q137 (02-kernel-core/TODO-12 section 35): how is a handle's file position kept when several threads use it?
+
+A: (run decision, 2026-12-12) One `mutex_t pos_lock` per `FILE_OBJECT`, held across choosing the position, the transfer and storing the new position, as NT does for a synchronous file object. NtReadFile, NtWriteFile, `ob_file_read` / `ob_file_write` and FilePositionInformation take it. Lock order: `pos_lock` before the node's `write_lock`. The caller's status block, buffer and ByteOffset are checked before the call takes its Event, so a refused call leaves the Event as it was. Reversal: drop the lock and the order rule; about 40 lines in three files, and duplicated handles lose or repeat records again.
+
+## Q138 (02-kernel-core/TODO-12 section 35 round 3): who fixes the FAT32 and NTFS defects the native file review found?
+
+A: (watcher direction, recorded by the run 2026-12-12) The storage drivers own them: `05-storage-filesystems/TODO-04` section 21 (FAT32 chain reads and held nodes) and `05-storage-filesystems/TODO-02` section 7 (NTFS walks and held nodes), reviewed there, so section 35 stays on the native call layer. FAT32 gives `finddir` nodes their own table of 64 (`open_files`) apart from the listing; NTFS keeps 16 pool slots and never reuses a held node, the directory being searched or a held node's parent. Reversal: move the items back under section 35; the code is the same either way.
+
