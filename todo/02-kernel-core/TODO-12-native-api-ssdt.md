@@ -1850,6 +1850,11 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
   - Recommendation: Treat premature EOC or a free cluster inside the recorded file length as an I/O failure when no bytes were transferred. Preserve partial progress otherwise. Extend the existing two-cluster regression with a premature EOC and verify the native status, zero Information and unchanged position.
   - Fixed: a FAT32 read inside the recorded size that moved no byte (chain ended or free) returns -1, which NtReadFile reports as IO_DEVICE_ERROR with the position kept (tested via IXFS); premature-EOC regression (red-first 1 FAIL).
 
+- [x] NtOpenFile regression discards its status-block result
+  - P3, plan pass at `85d0ad2ae`, `user/test/test_fileio.c:412-418`
+  - Recommendation: Immediately after NtOpenFile, assert the status block reports STATUS_SUCCESS and FILE_OPENED, verify both surrounding guard words, and guard the returned handle independently.
+  - Fixed: test_fileio asserts NtOpenFile status block (SUCCESS, FILE_OPENED), its guard words and guard words around the handle.
+
 ---
 
 ## 36. Review follow-up: NT service options accepted and ignored

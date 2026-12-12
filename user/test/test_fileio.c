@@ -411,11 +411,17 @@ int main(void)
                      unsigned long long sd, qos; } oa = { 48, 0, 0, NT_ARG(&dir_us), 0x40, 0, 0, 0 };
             unsigned long long dblk[4] = { 0x5A5A5A5A5A5A5A5AULL, 0xFFFFFFFFULL, 0ULL,
                                            0xA5A5A5A5A5A5A5A5ULL };
-            unsigned long long dh = 0;
+            unsigned long long dh = 0, dhg[3] = { 0x1111ULL, 0ULL, 0x2222ULL };
             static unsigned char info[256];
-            long long st = (long long)nt_syscall(SSDT_NtOpenFile, NT_ARG(&dh), 0x80000000ULL, NT_ARG(&oa),
+            long long st = (long long)nt_syscall(SSDT_NtOpenFile, NT_ARG(&dhg[1]), 0x80000000ULL, NT_ARG(&oa),
                                                  NT_ARG(&dblk[1]), 1ULL, 1ULL);
+            dh = dhg[1];
             UTEST_ASSERT(st == 0 && dh != 0, "NtOpenFile with six arguments opens C:\\ as a directory");
+            UTEST_ASSERT((dblk[1] & 0xFFFFFFFFULL) == 0 && dblk[2] == 1ULL,
+                         "and its status block says STATUS_SUCCESS and FILE_OPENED");
+            UTEST_ASSERT(dblk[0] == 0x5A5A5A5A5A5A5A5AULL && dblk[3] == 0xA5A5A5A5A5A5A5A5ULL &&
+                             dhg[0] == 0x1111ULL && dhg[2] == 0x2222ULL,
+                         "writing only the handle and the status block");
             if (st == 0 && dh != 0) {
                 unsigned int name_len, k, same = 1;
                 unsigned long long ev = 0, tail = noaccess_tail();
