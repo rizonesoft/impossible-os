@@ -20,7 +20,7 @@ title: "TODO-14 -- Worker Hosts"
 
 | ⭐  | Order | Section | Deliverable                                                         | Depends On                   | Status |
 | --- | :---: | :-----: | ------------------------------------------------------------------- | ---------------------------- | :----: |
-| ⭐  |   1   |   §1    | bosun-srv: Ubuntu Server install and tailnet join                   | none                         |  [ ]   |
+| ⭐  |   1   |   §1    | bosun-srv: Ubuntu Server install and tailnet join                   | none                         |  [x]   |
 | ⭐  |   2   |   §2    | bosun-srv: provisioning, zram and the toolchain                     | §1                           |  [ ]   |
 | ⭐  |   3   |   §3    | conclave-srv: zram, toolchain and a memory fence around Conclave    | none                         |  [ ]   |
 | ⭐  |   4   |   §4    | Suites run on a worker host through a remote runner                 | §2                           |  [ ]   |
@@ -33,17 +33,20 @@ title: "TODO-14 -- Worker Hosts"
 
 > **Spawned-by:** root
 
-**Needs:** operator
+> **User impact:** The main host can now provision the laptop over the tailnet. Lane work stays on its current hosts until the measured move in section 7.
 
-> **User impact:** with six lanes on one host, the main host ran at 100% CPU on 2026-12-08 and one lane section landed in six hours.
+- [x] The operator confirmed that Windows data was saved or unnecessary. All eight logical CPUs expose VT-x and the kernel provides `/dev/kvm`.
+- [x] Ubuntu Server 24.04.5 LTS runs as `bosun-srv` with account `bosun`, an LVM root on `ubuntu-vg/ubuntu-lv` and active OpenSSH.
+- [x] APT refreshed its indexes and completed the full upgrade. The follow-up simulation reported zero pending changes and `dpkg --audit` was clean. `visudo -c` validated `/etc/sudoers.d/bosun` and `sudo -n id -u` returned 0.
+- [x] Tailscale joined as `bosun-srv.tail24b926.ts.net`. The operator removed the Windows device. The admin inventory and Windows peer list showed the Linux host and no `bosun-pc`.
+- [x] The main host reused its authorized SSH key. Its WSL alias resolves to the full tailnet name and both strict batch login and `ssh bosun-srv true` succeeded without a password.
 
-The operator's steps at the laptop (phase 0 of the plan). The session takes over once ssh works.
-
-- [ ] Data worth keeping is copied off the Windows install, and VT-x is enabled in the firmware setup
-- [ ] Ubuntu 24.04 LTS Server is installed: hostname `bosun-srv`, user `bosun`, LVM, OpenSSH server ticked
-- [ ] `sudo apt update && sudo apt full-upgrade` has run, and `bosun` has passwordless sudo for provisioning (`/etc/sudoers.d/bosun`)
-- [ ] Tailscale is installed and joined as `bosun-srv`; the old Windows `bosun-pc` device is removed from the admin console
-- [ ] `ssh-copy-id bosun@bosun-srv.tail24b926.ts.net` from the main host; `ssh bosun-srv true` succeeds with no password
+> **Test runner:** `test "$(ssh -G bosun-srv 2>/dev/null | awk '$1=="hostname"{print $2}')" = bosun-srv.tail24b926.ts.net && ssh -o BatchMode=yes -o StrictHostKeyChecking=yes bosun-srv 'test "$(hostname)" = bosun-srv && test "$(id -un)" = bosun && test "$(findmnt -no SOURCE /)" = /dev/mapper/ubuntu--vg-ubuntu--lv && test -c /dev/kvm && sudo -n true && systemctl is-active ssh && systemctl is-active tailscaled && test "$(tailscale status --json | jq -r .Self.DNSName)" = bosun-srv.tail24b926.ts.net.'`
+> **Notes:**
+>
+> - On 2026-12-12 the main host verified the same SSH host key over the LAN and tailnet. The Windows shortcut retains LAN access.
+> - For `bosun`, `sshd -T` reported public key and password login enabled on wildcard IPv4 and IPv6 listeners. UFW was inactive. The account has unrestricted passwordless sudo for provisioning.
+> - Automatic power-on after AC loss remains unverified. See phase 0 of the [worker-host plan](../../docs/specs/2026-12-08-bosun-pc-offload-design.md). Section 2 owns lid handling and the toolchain.
 
 ## 2. bosun-srv: provisioning, zram and the toolchain
 
