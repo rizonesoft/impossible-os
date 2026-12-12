@@ -640,19 +640,30 @@ void gfx_draw_line(gfx_surface_t *s, int32_t x0, int32_t y0,
     uint64_t phase;
     int64_t offset = line_start(start, minor, major, &phase);
     gfx_box_t damage = {s->width, s->height, 0, 0};
-    for (int64_t step = start; step <= end; ++step) {
+    /* Advance by runs of equal minor offset. The next carry determines
+     * the whole visible run, even when clipping hides the only turn. */
+    for (int64_t step = start; step <= end;) {
         int64_t u = u0 + du * step, v = v0 + dv * offset;
-        if (v >= bottom && v < top) {
+        int64_t n = 1;
+        if (phase + 2 * minor < (uint64_t)major) {
+            n = gfx_min(end - step + 1, 1 + (major - 1 - phase) / minor);
+            int64_t last = u + du * (n - 1);
+            int64_t lo_u = gfx_min(u, last), hi_u = gfx_max(u, last) + 1;
+            gfx_box_t run = steep ? (gfx_box_t){v, lo_u, v + 1, hi_u}
+                                  : (gfx_box_t){lo_u, v, hi_u, v + 1};
+            solid_band(s, run, color);
+            gfx_extend(&damage, run.x0, run.x1, run.y0);
+            gfx_extend(&damage, run.x0, run.x1, run.y1 - 1);
+        } else {
             int64_t px = steep ? v : u, py = steep ? u : v;
             s->pixels[py * s->stride + px] = color;
             gfx_extend(&damage, px, px + 1, py);
         }
-        if (step >= 0 && step < major) {
-            phase += minor;
-            if (phase >= (uint64_t)major) {
-                ++offset;
-                phase -= major;
-            }
+        step += n;
+        phase += n * minor;
+        if (phase >= (uint64_t)major) {
+            ++offset;
+            phase -= major;
         }
     }
     gfx_damage(s, damage);

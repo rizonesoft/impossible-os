@@ -190,6 +190,14 @@ static void test_shared_views(void)
             for (unsigned i = 0; i < rows; ++i) assert(p[i] == rev + 4);
         }
         gfx_dirty_reset(&dirty);
+        for (unsigned rev = 0; rev < 2; ++rev) {
+            int x = vertical ? 1 : 2 * rows, y = vertical ? 2 * rows : 1;
+            gfx_dirty_reset(&dirty);
+            gfx_draw_line(&dc.target, rev ? x : 0, rev ? y : 0, rev ? 0 : x, rev ? 0 : y, 1, rev + 9);
+            assert(dirty.count == 1 && dirty.rects[0].w == width && dirty.rects[0].h == height);
+            for (unsigned i = 0; i < rows; ++i) assert(p[i] == rev + 9);
+        }
+        gfx_dirty_reset(&dirty);
         gfx_fill_rect(&dc.target, 0, 0, width, height, 7);
         assert(dirty.count == 1 && dirty.rects[0].w == width && dirty.rects[0].h == height);
         for (unsigned i = 0; i < rows; ++i) assert(p[i] == 7);
