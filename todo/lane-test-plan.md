@@ -9,7 +9,7 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 | [ ]  | `D00 T11 §43` | New SDK needs never block a commit                                                       | none  |     4 |
 | [x]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins                           | none  |    34 |
 | [x]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                          | none  |    25 |
-| [/]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look | none  |    15 |
+| [/]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look | none  |    16 |
 | [ ]  | `D00 T11 §45` | Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise       | none  |     5 |
 | [ ]  | `D00 T11 §46` | A worker builds a row that touches an orchestrator-only file; main lands that file       | none  |     4 |
 | [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                           | none  |    51 |
@@ -27,4 +27,4 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 | [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                     | none  |     4 |
 | [ ]  | `D00 T11 §44` | Every imported source updates itself                                                     | none  |     8 |
 
-<!-- track: end sha256=25425588b95e4835e299492956c2d1836737bfc412304f25b55620c3f9e8f06a -->
+<!-- track: end sha256=4d18fc22afbfb44668d3d4428a2725fac6a49df6208d37f313c2ed07b4732f54 -->

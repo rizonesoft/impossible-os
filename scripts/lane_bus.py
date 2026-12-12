@@ -40,6 +40,7 @@ import re
 import signal
 import select
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -871,14 +872,13 @@ _SECTIONS: dict[tuple, dict[int, str]] = {}
 
 def _section_index(repo_root: Path, todo_file: str) -> dict[int, str]:
     """Every section of TODO_FILE by number (the first section of each number), read and split once per version of
-    the file: the cache is keyed by its identity, modification time and size, so an edit is always read again."""
+    the file: the cache is keyed by its identity, modification time and size, so an edit is always read again.
+    A file that cannot be stat-ed, is not a regular file, or cannot be read or decoded raises (OSError or
+    UnicodeDecodeError): an empty mapping always means the file was read and holds no sections."""
     p = repo_root / todo_file
-    try:
-        st = p.stat()
-    except OSError:
-        return {}
-    if not p.is_file():
-        return {}
+    st = p.stat()
+    if not stat.S_ISREG(st.st_mode):
+        raise OSError(f"{todo_file} is not a regular file")
     key = (str(p), st.st_ino, st.st_mtime_ns, st.st_size)
     got = _SECTIONS.get(key)
     if got is None:
@@ -1748,9 +1748,8 @@ def _protected_row(root: Path, todo_file: str, section: int) -> str | None:
     orchestrator-only file. Every worker admission (claim-next, claim-section, assign) asks this whatever paths it
     was given: an explicit lease that leaves the file out still holds a row only main can finish (Q146)."""
     try:
-        if not (root / todo_file).is_file():    # missing or unstatable: no evidence, as much as an unreadable one
-            raise OSError(f"{todo_file} is not a readable file")
-        # A readable file without the section is evidence too: main holds no text for that row, protected or not.
+        # The index raises when the file cannot be stat-ed, read or decoded (no evidence); a readable file without
+        # the section is evidence too: main holds no text for that row, protected or not.
         text = _section_index(root, todo_file).get(int(section), "")
     except (OSError, UnicodeDecodeError):
         return (f"{todo_file} {SEC_SIGN}{section} cannot be read from the primary checkout; no worker takes a row "

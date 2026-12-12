@@ -2141,9 +2141,14 @@ def test_a_section_the_primary_checkout_cannot_read_admits_no_worker(four_repo, 
     primary, tmp = four_repo["primary"], four_repo["tmp"]
     bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
 
-    def unreadable(root, tf):
-        raise OSError("simulated stat failure")
-    monkeypatch.setattr(bus, "_section_index", unreadable)
+    real_stat = Path.stat
+
+    def failing_stat(self, *a, **k):              # the real index meets the failure, not a stand-in for it
+        if self.name == Path(TODO).name:
+            raise OSError("simulated stat failure")
+        return real_stat(self, *a, **k)
+    monkeypatch.setattr(Path, "stat", failing_stat)
+    bus._SECTIONS.clear()
     monkeypatch.chdir(primary)
     cfile = tmp / "candidates-unreadable.json"
     cfile.write_text(json.dumps([{"todo_file": TODO, "section": 1}]))
