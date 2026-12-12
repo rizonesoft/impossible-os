@@ -344,6 +344,91 @@ static void test_vfs_truncate_publishes_size(void)
     TEST_ASSERT_EQ(node.size, 40u, "and leaves the size");
 }
 
+/* A delete-on-close request that cannot open (every handle slot taken)
+ * leaves the file in place when the others close. A drive of the test's own:
+ * its root finds one file "F" and counts the unlinks the VFS asks of it. */
+static struct vfs_node test_doc_root, test_doc_file;
+static uint32_t test_doc_unlinks;
+static uint32_t test_doc_ref_at_unlink;
+
+static struct vfs_node *test_doc_finddir(struct vfs_node *dir, const char *name)
+{
+    (void)dir;
+    return (name[0] == 'F' && name[1] == '\0') ? &test_doc_file : (struct vfs_node *)0;
+}
+
+static int test_doc_unlink(struct vfs_node *dir, const char *name)
+{
+    (void)dir;
+    (void)name;
+    test_doc_unlinks++;
+    test_doc_ref_at_unlink = test_doc_file.ref_count;
+    return 0;
+}
+
+static void test_vfs_failed_delete_on_close_open(void)
+{
+    static struct vfs_ops ops;
+    static struct vfs_fs_driver drv;
+    static const struct vfs_ops file_ops;
+    struct vfs_node *h[VFS_MAX_HANDLES];
+    char path[4] = { 0, ':', '\\', 0 }, fpath[5];
+    char letter = 0, c;
+    uint32_t i, opened = 0;
+
+    memset(&ops, 0, sizeof(ops));
+    ops.finddir = test_doc_finddir;
+    ops.unlink = test_doc_unlink;
+    drv.name = "test-doc";
+    drv.ops = &ops;
+    drv.priv_data = (void *)0;
+    memset(&test_doc_root, 0, sizeof(test_doc_root));
+    memset(&test_doc_file, 0, sizeof(test_doc_file));
+    test_doc_file.type = VFS_FILE;
+    test_doc_file.ops = (struct vfs_ops *)&file_ops;
+    test_doc_file.parent = &test_doc_root;
+    memcpy(test_doc_file.name, "F", 2);
+    test_doc_unlinks = 0;
+    for (c = 'Z'; c > 'C' && !letter; c--)
+        if (vfs_mount(c, &drv, &test_doc_root) == 0)
+            letter = c;
+    if (!letter) {
+        TEST_SKIP("no free drive letter");
+        return;
+    }
+    path[0] = letter;
+    fpath[0] = letter;
+    fpath[1] = ':';
+    fpath[2] = '\\';
+    fpath[3] = 'F';
+    fpath[4] = 0;
+    for (i = 0; i < VFS_MAX_HANDLES; i++) {
+        h[i] = vfs_open(fpath, VFS_O_READ);
+        if (h[i])
+            opened++;
+    }
+    TEST_ASSERT_EQ(opened, VFS_MAX_HANDLES, "every handle slot opens");
+    TEST_ASSERT_NULL(vfs_open(fpath, VFS_O_READ | VFS_O_DELETE_ON_CLOSE),
+                     "a delete-on-close open past the handle limit fails");
+    TEST_ASSERT_EQ(test_doc_file.delete_on_close, 0u, "and marks nothing");
+    for (i = 0; i < VFS_MAX_HANDLES; i++)
+        if (h[i])
+            vfs_close(h[i]);
+    TEST_ASSERT_EQ(test_doc_unlinks, 0u, "so the last close deletes nothing");
+
+    /* A delete-on-close open that succeeds unlinks on its last close, while
+     * the node is still held. */
+    h[0] = vfs_open(fpath, VFS_O_READ | VFS_O_DELETE_ON_CLOSE);
+    TEST_ASSERT_NOT_NULL(h[0], "a delete-on-close open with a free slot succeeds");
+    if (h[0])
+        vfs_close(h[0]);
+    TEST_ASSERT_EQ(test_doc_unlinks, 1u, "its last close unlinks the file");
+    TEST_ASSERT_EQ(test_doc_ref_at_unlink, 1u, "while the closing handle still holds the node");
+    TEST_ASSERT_EQ(test_doc_file.ref_count, 0u, "and the node is released after");
+    (void)path;
+    (void)vfs_unmount(letter);
+}
+
 /* ---- One write at a time per node ------------------------------------------
  * A node of the test's own whose write and truncate ops yield while inside,
  * so any second write, append or truncate of the node that the VFS let in
@@ -477,6 +562,8 @@ void test_register_vfs(void)
     test_suite_register_cat("VFS: legacy vfs_rename routes via _ex shim",
         test_vfs_rename_legacy_no_flag_ixfs, TEST_CAT_FS);
     test_suite_register_cat("VFS: byte-range locks", test_vfs_range_locks, TEST_CAT_FS);
+    test_suite_register_cat("VFS: a failed delete-on-close open deletes nothing",
+                            test_vfs_failed_delete_on_close_open, TEST_CAT_FS);
     test_suite_register_cat("VFS: a truncate publishes the size under its lock",
                             test_vfs_truncate_publishes_size, TEST_CAT_FS);
     test_suite_register_cat("VFS: rename REPLACE_EXISTING flag bit",

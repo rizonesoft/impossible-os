@@ -2072,6 +2072,16 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: each removal the test makes is asserted to succeed.
 - [x] A kept FileName format status is always reported as a failure (`nt_dir_name_expr`; clang-analyzer, push gate)
 
+- [x] A failed delete-on-close open can delete an existing file
+  - P1, plan pass at `2e50fcfa3`, `src/kernel/fs/vfs.c:564-574`
+  - Recommendation: Publish delete-on-close only after the open succeeds, with synchronized rollback for every subsequent acquisition failure. Test a fifth open against the four-slot limit and verify the file survives.
+  - Fixed: `vfs_open` marks the node only once the open has succeeded (red-first: "VFS: a failed delete-on-close open deletes nothing")
+- [x] Final close releases the FAT32 parent before unlinking
+  - P1, plan pass at `2e50fcfa3`, `src/kernel/fs/vfs.c:617-628`
+  - Recommendation: Keep the child and its directory identity reserved through final unlink and backend close. Coordinate final release with FAT32 slot selection and exercise concurrent directory-slot eviction during close.
+  - Fixed: `vfs_close` unlinks while the closing handle still holds the node, then drops the reference (red-first, same test)
+- [x] FAT32 rename and listing-ownership (P1) and three backend test findings (P3) of the plan pass moved to 05-storage-filesystems/TODO-04 section 22
+
 ---
 
 ## OS Comparison

@@ -1,6 +1,6 @@
 {
-  "total_suites": 4043,
-  "total_assertions": 20952,
+  "total_suites": 4032,
+  "total_assertions": 20805,
   "files": [
     {"file": "test_ab_boot.c", "suites": 60, "assertions": 165},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -46,13 +46,12 @@
     {"file": "test_error_screen_wrap.c", "suites": 35, "assertions": 131},
     {"file": "test_ex.c", "suites": 42, "assertions": 247},
     {"file": "test_except.c", "suites": 63, "assertions": 269},
-    {"file": "test_exec.c", "suites": 91, "assertions": 590},
+    {"file": "test_exec.c", "suites": 91, "assertions": 589},
     {"file": "test_fastpath_hardening.c", "suites": 6, "assertions": 15},
     {"file": "test_fat32.c", "suites": 67, "assertions": 479},
     {"file": "test_firmware_advisor.c", "suites": 5, "assertions": 17},
     {"file": "test_firmware_platform.c", "suites": 15, "assertions": 35},
     {"file": "test_firmware_tables.c", "suites": 54, "assertions": 196},
-    {"file": "test_gfx_assets.c", "suites": 12, "assertions": 154},
     {"file": "test_harness.c", "suites": 63, "assertions": 357},
     {"file": "test_heap.c", "suites": 17, "assertions": 62},
     {"file": "test_hibernate_image.c", "suites": 22, "assertions": 191},
@@ -134,7 +133,7 @@
     {"file": "test_user_vm.c", "suites": 12, "assertions": 156},
     {"file": "test_usermode.c", "suites": 0, "assertions": 0},
     {"file": "test_usermode_launcher.c", "suites": 224, "assertions": 1078},
-    {"file": "test_vfs.c", "suites": 15, "assertions": 59},
+    {"file": "test_vfs.c", "suites": 16, "assertions": 67},
     {"file": "test_vmm.c", "suites": 30, "assertions": 233},
     {"file": "test_vpd.c", "suites": 2, "assertions": 22},
     {"file": "test_watchdog.c", "suites": 16, "assertions": 17}

@@ -578,6 +578,21 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
   - Read and write paths; the cursor is dropped whenever the chain changes. Done when a sequential transfer reads each FAT link once.
 - [ ] A write that replaces a whole block (IXFS) or cluster (FAT32) does not read the old contents first
   - IXFS work is owned by 05-storage-filesystems/TODO-06; done when a cold aligned overwrite issues no device reads for the replaced blocks.
+- [ ] FAT32 rename leaves delete-on-close targeting the old name
+  - P1, 02-kernel-core/TODO-12 section 43 plan pass at `2e50fcfa3`, `src/kernel/fs/fat32/fat32_ops.c:654-659`
+  - Recommendation: Update the retained node's name and authoritative SFN as part of the locked rename, or perform final deletion by validated retained directory-entry identity. Test rename, old-name reuse and final close together.
+- [ ] The slot lock does not protect the directory entry being published
+  - P1, 02-kernel-core/TODO-12 section 43 plan pass at `2e50fcfa3`, `src/kernel/fs/fat32/fat32_ops.c:573-585`
+  - Recommendation: Protect listing rebuild, matching and publication with a common sleep-capable ownership mechanism, or use caller-owned directory snapshots. Add a concurrent two-directory lookup and write regression that checks both files independently.
+- [ ] The mirror regression checks only the primary FAT
+  - P3, 02-kernel-core/TODO-12 section 43 plan pass at `2e50fcfa3`, `src/kernel/test/test_fat32.c:2439-2446`
+  - Recommendation: Inject transient and persistent secondary-FAT failures, including device write failure during cache flush. Read both FAT copies independently after recovery and verify that neither points to a free cluster.
+- [ ] The truncate regression cannot detect the original race
+  - P3, 02-kernel-core/TODO-12 section 43 plan pass at `2e50fcfa3`, `src/kernel/test/test_vfs.c:326-345`
+  - Recommendation: Exercise truncate-on-open with a controlled concurrent extending write and subsequent append, then verify the complete contents and final size.
+- [ ] NTFS recovery and extended enumeration remain unverified
+  - P3, 02-kernel-core/TODO-12 section 43 plan pass at `2e50fcfa3`, `src/kernel/test/test_ntfs_parse.c:336-372`
+  - Recommendation: Make the child record readable after an injected failure and assert its recovered size. Exercise native extended enumeration with the pool held full, including exhaustion and restart.
 
 **Test checkpoint:** `FAT32: a half-linked cluster stays allocated`, `FAT32: an open node keeps its directory`, `VFS: a truncate publishes the size under its lock` and `ntfs: a listing needs no node per entry` pass, and each fails with its fix removed.
 

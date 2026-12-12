@@ -561,10 +561,6 @@ struct vfs_node *vfs_open(const char *path, uint32_t flags)
             return (struct vfs_node *)0;
     }
 
-    /* Mark for delete-on-close */
-    if (flags & VFS_O_DELETE_ON_CLOSE)
-        node->delete_on_close = 1;
-
     /* Track this open handle. Capture the exact slot index so failure
      * paths below clear the slot they created -- by-access remove can
      * delete a pre-existing compatible handle's share entry. */
@@ -596,6 +592,10 @@ struct vfs_node *vfs_open(const char *path, uint32_t flags)
         }
     }
 
+    /* Delete-on-close belongs to an open that succeeded: a request that
+     * failed above leaves the file as it was. */
+    if (flags & VFS_O_DELETE_ON_CLOSE)
+        node->delete_on_close = 1;
     node->ref_count++;
     return node;
 }
@@ -614,19 +614,21 @@ int vfs_close(struct vfs_node *node)
     if (!node)
         return -1;
 
-    if (node->ref_count > 0)
-        node->ref_count--;
-
     /* Remove one handle tracking entry */
     if (node->type & VFS_FILE)
         vfs_remove_handle(node, node->flags);
 
-    /* Delete-on-close: if last handle and marked, trigger delete */
-    if (node->delete_on_close && node->ref_count == 0) {
+    /* Delete-on-close: the last handle unlinks the file while it still holds
+     * the node, so the driver keeps the node's directory until the unlink is
+     * done (FAT32 frees a directory slot only once no held node names it). */
+    if (node->delete_on_close && node->ref_count <= 1) {
         if (node->parent && node->parent->ops && node->parent->ops->unlink)
             node->parent->ops->unlink(node->parent, node->name);
         node->delete_on_close = 0;
     }
+
+    if (node->ref_count > 0)
+        node->ref_count--;
 
     if (node->ops && node->ops->close)
         return node->ops->close(node);
