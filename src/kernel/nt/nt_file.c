@@ -178,6 +178,19 @@ int nt_name_in_expression(const char *expr, const char *name)
         ;
     if (n > NT_DIR_EXPR_MAX)
         return 0;
+    /* Literals and '?' alone match one name position each: one pass, not a
+     * row per character. */
+    for (p = 0; expr[p]; p++)
+        if (expr[p] == '*' || expr[p] == DOS_STAR || expr[p] == DOS_QM || expr[p] == DOS_DOT)
+            break;
+    if (!expr[p]) {
+        if (p != n)
+            return 0;
+        for (p = 0; p < n; p++)
+            if (expr[p] != '?' && nt_upper_ascii(name[p]) != expr[p])
+                return 0;
+        return 1;
+    }
     last_dot = n;   /* none */
     for (p = 0; p < n; p++)
         if (name[p] == '.')

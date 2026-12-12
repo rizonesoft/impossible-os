@@ -35,6 +35,27 @@ static void test_nt_name_in_expression(void)
     uint32_t i;
 
     TEST_ASSERT_EQ(nt_name_in_expression("*", "anything.at.all"), 1, "* matches every name");
+    {
+        /* A fixed-width expression (literals and '?') matches in one pass. */
+        static char fx_expr[242], fx_name[242];
+        uint32_t k;
+
+        for (k = 0; k < 240u; k++) {
+            fx_expr[k] = '?';
+            fx_name[k] = (char)('a' + k % 26u);
+        }
+        fx_expr[240] = 'Z';
+        fx_expr[241] = '\0';
+        fx_name[240] = 'z';
+        fx_name[241] = '\0';
+        TEST_ASSERT_EQ(nt_name_in_expression(fx_expr, fx_name), 1, "240 '?' and Z match a 241-character name ending z");
+        fx_name[240] = 'y';
+        TEST_ASSERT_EQ(nt_name_in_expression(fx_expr, fx_name), 0, "and not one ending y");
+        fx_name[240] = '\0';
+        TEST_ASSERT_EQ(nt_name_in_expression(fx_expr, fx_name), 0, "nor a name one character short");
+        TEST_ASSERT_EQ(nt_name_in_expression("A?C.TXT", "abc.txt"), 1, "literals and '?' case aside");
+        TEST_ASSERT_EQ(nt_name_in_expression("A?C.TXT", "abc.txtx"), 0, "a longer name does not match");
+    }
     TEST_ASSERT_EQ(nt_name_in_expression("*.TXT", "hello.txt"), 1, "*.TXT matches hello.txt, case aside");
     TEST_ASSERT_EQ(nt_name_in_expression("*.TXT", "hello.doc"), 0, "*.TXT does not match hello.doc");
     TEST_ASSERT_EQ(nt_name_in_expression("*.TXT", "txt"), 0, "nor a name with no dot");
