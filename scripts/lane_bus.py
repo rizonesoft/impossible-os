@@ -888,9 +888,13 @@ def _section_index(repo_root: Path, todo_file: str) -> dict[int, str]:
     got = _SECTIONS.get(key)
     if got is None:
         got = {}
+        fence, text = _todo_fence(), p.read_text(encoding="utf-8")
+        reason = fence.scan_text(text).unclosed_reason()
+        if reason:       # an unfinished fence or comment hides every section after it: no evidence, like a failed read
+            raise OSError(f"{todo_file} is not well-formed ({reason})")
         # The roadmap's one section splitter (todo_fence.section_blocks): an indented heading is a section, a
         # heading inside a code fence (an example) is not, exactly as the planner and the todo tools read them.
-        for n, _title, lines in _todo_fence().section_blocks(p.read_text(encoding="utf-8")):
+        for n, _title, lines in fence.section_blocks(text):
             got.setdefault(n, "\n".join(lines))
         if len(_SECTIONS) > 256:
             _SECTIONS.clear()
@@ -2112,34 +2116,38 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
         raise BusError(f"path {todo_file!r} belongs exclusively to the orchestrator (main)")
     sec = int(args.section)
     key = f"{todo_file} {SEC_SIGN}{sec}"
-    if args.paths:
-        paths = _validate_paths([todo_file, *args.paths.split(",")], allow_orchestrator=is_main)
-    else:
-        try:
-            text = _section_text(repo_root, todo_file, sec)
-        except (OSError, UnicodeDecodeError) as exc:      # no lease is inferred from a failed read
-            raise BusError(f"{todo_file} cannot be read to infer the lease: {exc}") from exc
-        paths, why = _infer_leased_paths(repo_root, todo_file, text, allow_orchestrator=is_main, lane_map=lane_map)
+    explicit = (_validate_paths([todo_file, *args.paths.split(",")], allow_orchestrator=is_main)
+                if args.paths else None)
+
+    def admit() -> list[str]:
+        """The lease, decided inside each locked attempt from one current view (the primary checkout and its lane
+        map now, whatever checkout runs this and however stale it is): a lane that went live, a map, focus plan or
+        section that changed since an earlier read is what decides (todo/answers.md Q146)."""
+        root, now_map, live, rows = _admission_view(repo_root, args.lane)
+        why = _retired_refusal(now_map, args.lane) or (None if is_main else _protected_row(root, todo_file, sec))
         if why:
             raise BusError(why)
-    routed = _refuse_claude_routed(lane_map, paths, is_main)
-    if routed:
-        raise BusError(routed)
-    cand = {"todo_file": todo_file, "section": sec, "text": _infer_section_text(repo_root, todo_file, sec)}
-
-    def lane_refusal() -> str | None:
-        # Read again inside each locked attempt, from one current view: a lane that went live, or a map or focus
-        # plan that changed, after an earlier read is what decides.
-        root, now_map, live, rows = _admission_view(repo_root, args.lane)
-        return (_retired_refusal(now_map, args.lane) or (None if is_main else _protected_row(root, todo_file, sec))
-                or _helper_refusal(now_map, args.lane, cand, live, root, rows))
+        if explicit is not None:
+            paths = explicit
+        else:
+            try:
+                text = _section_text(root, todo_file, sec)
+            except (OSError, UnicodeDecodeError) as exc:      # no lease is inferred from a failed read
+                raise BusError(f"{todo_file} cannot be read to infer the lease: {exc}") from exc
+            paths, why = _infer_leased_paths(root, todo_file, text, allow_orchestrator=is_main, lane_map=now_map)
+            if why:
+                raise BusError(why)
+        why = _refuse_claude_routed(now_map, paths, is_main)
+        cand = {"todo_file": todo_file, "section": sec, "text": _infer_section_text(root, todo_file, sec)}
+        why = why or _helper_refusal(now_map, args.lane, cand, live, root, rows)
+        if why:
+            raise BusError(why)
+        return paths
 
     _warm_primary_root(repo_root)                  # git runs here, never under the bus lock
     def attempt(prep: _WorkerPrep | None) -> int | None:
         with lanes.bus_lock():
-            why = lane_refusal()
-            if why:
-                raise BusError(why)
+            paths = admit()
             claims_data = _load_claims()
             claims = claims_data["claims"]
             handoffs_data = _load_handoffs()
@@ -2344,9 +2352,6 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
     if lanes.covers_orchestrator_only(todo_file):
         raise BusError(f"path {todo_file!r} belongs exclusively to the orchestrator (main)")
     paths = _validate_paths([todo_file, *args.paths.split(",")])
-    routed = _refuse_claude_routed(lane_map, paths, False)
-    if routed:
-        raise BusError(routed)
     sec = int(args.section)
     key = f"{todo_file} {SEC_SIGN}{sec}"
     cand = {"todo_file": todo_file, "section": sec, "text": _infer_section_text(repo_root, todo_file, sec)}
@@ -2356,6 +2361,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
         # plan that changed, after an earlier read is what decides.
         root, now_map, live, rows = _admission_view(repo_root, args.lane)
         return (_retired_refusal(now_map, args.lane) or _protected_row(root, todo_file, sec)
+                or _refuse_claude_routed(now_map, paths, False)       # the map as it is now, not at the command's start
                 or _helper_refusal(now_map, args.lane, cand, live, root, rows))
 
     _warm_primary_root(repo_root)                  # git runs here, never under the bus lock

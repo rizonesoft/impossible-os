@@ -2209,3 +2209,57 @@ def test_main_infers_no_lease_from_a_todo_it_cannot_read(four_repo, monkeypatch,
         bus.main(["--repo-root", str(primary), "claim-next", "main", "--candidates-json", str(cfile)])
     out = capsys.readouterr()
     assert '"claimed"' not in out.out and "cannot be read to infer the lease" in out.out + out.err, out
+
+
+def test_an_unclosed_document_is_no_evidence_for_admission_or_a_lease(four_repo, monkeypatch, capsys):
+    """An unfinished code fence (or comment) hides every section after it from the shared splitter, so the file
+    is no evidence: a worker is refused and main infers no lease from it."""
+    primary = four_repo["primary"]
+    todo = primary / TODO
+    for opener in ("```\n", "<!-- an unfinished comment\n"):
+        todo.write_text("## 1. Sched\n- [ ] work `src/kernel/k.c`\n\n" + opener
+                        + "\n## 2. Later\n\n- [ ] Record the import in `todo/imports.json`\n")
+        bus._SECTIONS.clear()
+        assert "cannot be read" in (bus._protected_row(primary, TODO, 2) or ""), opener
+        monkeypatch.chdir(primary)
+        with contextlib.suppress(SystemExit):
+            bus.main(["--repo-root", str(primary), "claim-section", "main", "--todo", TODO, "--section", "2"])
+        out = capsys.readouterr()
+        assert '"claimed"' not in out.out and "not well-formed" in out.out + out.err, (opener, out)
+
+
+
+def _stale_worker_claim(four_repo, monkeypatch, capsys, todo_file: str):
+    import os
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
+    monkeypatch.chdir(wt1)
+    bus.main(["--repo-root", str(wt1), "claim-section", "lane-1", "--todo", todo_file, "--section", "1"])
+    return json.loads(capsys.readouterr().out)
+
+
+def test_claim_section_from_a_stale_worker_reads_a_todo_main_added_since(four_repo, monkeypatch, capsys):
+    """claim-section run from a worker checkout that predates a TODO main added infers its lease from the
+    primary checkout inside the locked attempt, not from the worker's copy (which lacks the file)."""
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    newer = "todo/02-kernel-core/TODO-07-newer.md"
+    (primary / newer).write_text("## 1. Newer\n\n- [ ] Change `src/kernel/k.c`\n")
+    git(primary, "add", "-A")
+    git(primary, "commit", "-qm", "main adds a TODO")
+    assert not (wt1 / newer).exists()
+    out = _stale_worker_claim(four_repo, monkeypatch, capsys, newer)
+    assert out["status"] == "claimed" and "src/kernel/k.c" in out["claim"]["leased_paths"], out
+
+
+def test_claim_section_from_a_stale_worker_leases_the_path_main_changed_to(four_repo, monkeypatch, capsys):
+    """A row main moved to another source file since the worker synced is leased on main's file, not the
+    worker's stale one, so a competing claim on the new file is kept off."""
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    todo = primary / TODO
+    todo.write_text(todo.read_text().replace("work `src/kernel/k.c`", "work `user/u.c`"))
+    git(primary, "add", "-A")
+    git(primary, "commit", "-qm", "main moves the row to user/u.c")
+    assert "src/kernel/k.c" in (wt1 / TODO).read_text()
+    out = _stale_worker_claim(four_repo, monkeypatch, capsys, TODO)
+    assert out["status"] == "claimed" and "user/u.c" in out["claim"]["leased_paths"], out
+    assert "src/kernel/k.c" not in out["claim"]["leased_paths"], out
