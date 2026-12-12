@@ -27,21 +27,21 @@ The remote runner and remote lanes, the Azure reference VM for lane 8, then the 
 
 Lane 10 builds this part (the [lane test plan](lane-test-plan.md) is its order): first the temporary lanes 11 to 14 and the registry of every lane, then the runner hands integration over and the integrator starts with the lanes, its open review follow-ups are closed, then it runs its shadow trial and goes live.
 
-| Done | Section       | Deliverable                                                                  | Needs | Items |
-| :--: | ------------- | ---------------------------------------------------------------------------- | ----- | ----: |
-| [ ]  | `D00 T11 §38` | Temporary lanes 11 to 14 for focus-plan work, with a Codex writer on lane 14 | none  |     8 |
-| [ ]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher              | none  |     6 |
-| [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                               | none  |    51 |
-| [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes         | none  |     3 |
-| [ ]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes      | none  |    13 |
-| [ ]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks    | none  |    22 |
-| [ ]  | `D00 T11 §31` | Shadow report: bounded line alignment                                        | none  |     2 |
-| [ ]  | `D00 T11 §32` | Integrator checkout: symbolic targets and Git metadata trust                 | none  |     3 |
-| [x]  | `D00 T11 §33` | Live candidates: ambiguous handoff records and stamp cost                    | none  |    18 |
-| [ ]  | `D00 T11 §34` | Scripted integrator: interrupted returns, rollback classing and push target  | none  |     8 |
-| [ ]  | `D00 T11 §35` | Scripted integrator: rollback and polling performance                        | none  |    15 |
-| [ ]  | `D00 T11 §36` | Live candidates: Git read failures and deadline misclassification            | none  |     2 |
-| [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                         | none  |     4 |
+| Done | Section       | Deliverable                                                                 | Needs | Items |
+| :--: | ------------- | --------------------------------------------------------------------------- | ----- | ----: |
+| [ ]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins              | none  |    13 |
+| [ ]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher             | none  |     6 |
+| [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                              | none  |    51 |
+| [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes        | none  |     3 |
+| [ ]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes     | none  |    13 |
+| [ ]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks   | none  |    22 |
+| [ ]  | `D00 T11 §31` | Shadow report: bounded line alignment                                       | none  |     2 |
+| [ ]  | `D00 T11 §32` | Integrator checkout: symbolic targets and Git metadata trust                | none  |     3 |
+| [x]  | `D00 T11 §33` | Live candidates: ambiguous handoff records and stamp cost                   | none  |    18 |
+| [ ]  | `D00 T11 §34` | Scripted integrator: interrupted returns, rollback classing and push target | none  |     8 |
+| [ ]  | `D00 T11 §35` | Scripted integrator: rollback and polling performance                       | none  |    15 |
+| [ ]  | `D00 T11 §36` | Live candidates: Git read failures and deadline misclassification           | none  |     2 |
+| [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                        | none  |     4 |
 
 ## 4. Smart mechanics
 

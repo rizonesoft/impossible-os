@@ -57,8 +57,9 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  35   |   §35   | Scripted integrator: rollback and polling performance -- 8 left at the review cap                                       | §24                                       |  [ ]   |
 | ⭐  |  36   |   §36   | Live candidates: Git read failures and deadline misclassification -- 2 left when its review chain stopped               | §33                                       |  [ ]   |
 | ⭐  |  37   |   §37   | A handoff that changes an item count still carries its review chain                                                     | §21, §33                                  |  [ ]   |
-| ⭐  |  38   |   §38   | Temporary lanes 11 to 14 for focus-plan work, with a Codex writer on lane 14                                            | §21                                       |  [ ]   |
+| ⭐  |  38   |   §38   | Temporary lanes 11 to 13 for focus-plan work, with strict pins                                                          | §16                                       |  [ ]   |
 | ⭐  |  39   |   §39   | Every lane, 1 to 16, is known to the integrator and the watcher                                                         | §38                                       |  [ ]   |
+| ⭐  |  40   |   §40   | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look                                | §38                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -2007,29 +2008,49 @@ Section 33 (Live candidates: ambiguous handoff records and stamp cost) stopped i
 
 **Test checkpoint:** the regression passes, and `test_lane_bus_integrator.py` and `test_four_lanes.py` pass from a shell outside the run.
 
-## 38. Temporary lanes 11 to 14 for focus-plan work, with a Codex writer on lane 14
+## 38. Temporary lanes 11 to 13 for focus-plan work, with strict pins
 
 > **Spawned-by:** root
 
-> **User impact:** the run builds one focus-plan row at a time while phases 3, 4, 5 and 8 wait on nothing; four extra lanes take them in parallel (operator, 2026-12-12, `todo/answers.md` Q141).
+> **User impact:** the run builds one focus-plan row at a time while phases 3 and 8 wait on nothing; three extra lanes take them in parallel (operator, 2026-12-12, `todo/answers.md` Q141).
 
-Temporary: they exist for the focus plan and are removed when its independent phases are done. Lanes 11 to 13 are agy workers on Gemini 4 Neon at medium effort, exactly as lanes 1 to 3. Lane 14 writes with Codex (`gpt-6.3-astra`, medium effort, workspace-write in its own worktree) and is reviewed by Astra like every section, with Gemini 4 Neon giving its one advisory plan look (operator, 2026-12-12: Codex reviewing Codex did well on lane 14's first section, and the Gemini plan look keeps a second model in the loop). The Codex writer was tried on 2026-12-04 and removed (2531384d1, reverting 85ae2af5f and 8ce38a173): start from that code and record what differs this time.
+Temporary: they exist for the focus plan and are removed when its independent phases are done. Lanes 11 to 13 are agy workers on Gemini 4 Neon at medium effort, exactly as lanes 1 to 3. This section builds the lane-system support every temporary lane shares (names, pins, shortcuts, retire); lane 14, the Codex writer for phases 4 and 5, joins on it in section 40. Split on 2026-12-12 because the manifest recommended it (seven work items over two surfaces). Depends on section 16, not 21: a worker's handoff lands through main's integration today, as lanes 1 to 3 do.
 
-- [ ] The lane map, the lane scripts, the integrator and the watcher accept lane-11 to lane-14
+- [ ] The lane map, the lane scripts, the integrator and the watcher accept lane-11 to lane-14 (`temporary = true` in the map)
   - Lanes 9 and 10 stay outside the lane system: 9 is the watcher's badge, 10 the mechanics session
 - [ ] Lanes 11 to 13 run `agy --model=gemini-4-neon-medium --effort=medium`, each in `../impossible-os-lane-N` on `lane/lane-N`
 - [ ] Strict pins: a temporary lane claims only its own focus rows and their review follow-ups, and waits when none is ready (a `pin` list in its lane map entry, never the soft `affinity`)
+  - A pin names focus-plan phases, narrowed by TODO files: a row is in it when `todo/focus-plan.md` lists it under a pinned phase
+  - claim-next, claim-section and assign all refuse a row outside the pin; no other worker takes a live pinned lane's rows
   - 11: phase 3 kernel (`03-memory-concurrency/TODO-06`, `TODO-07`, `02-kernel-core/TODO-08`, `04-drivers-hardware/TODO-02`)
   - 12: phase 3 desktop (`06-desktop-foundation/TODO-03`, `08-graphics-ui/TODO-08`, `09-desktop-shell/TODO-08`, `15-installer-release/TODO-04`)
   - 13: phase 8 (`03-memory-concurrency/TODO-01`, `TODO-03`, `TODO-04`, `TODO-05`)
-  - 14: phases 4 and 5 (`08-graphics-ui/TODO-01`, `TODO-03`, `TODO-04`, `TODO-07`, `09-desktop-shell/TODO-02`, `11-apps/TODO-15`)
-- [ ] Lane 14 runs Codex as its writer in the lane system (the session beside the run, `scripts/lane14/lane14.sh`, becomes that worker); Astra reviews it and `plan-advice.sh` gives it the Neon look
-- [ ] Desktop shortcuts "Impossible OS Lane 11..14" with number badges (`campaign-icon.py number`), Neon or Codex runner mark
-- [ ] Removal is one command: `lane.sh retire lane-11..lane-14` stops them, removes worktrees, branches, shortcuts and map entries
-- [ ] Regression: each lane starts, claims a row in its pin, refuses a ready row outside it, hands off and lands through main
-- [ ] Commit: `"lanes: temporary lanes 11 to 14 for focus-plan work"`
+- [ ] Desktop shortcuts "Impossible OS Lane 11..13" with number badges (`campaign-icon.py number`) and the Neon runner mark
+- [ ] Removal is one command: `lane.sh retire lane-11..lane-14` stops them, removes clean worktrees and merged branches, shortcuts and map entries
+  - Refused while main has the lane's work unsettled; a dirty worktree or a branch main lacks is kept and reported
+- [ ] Regression: each lane claims a row in its pin, refuses a ready row outside it and waits; retire removes a clean lane and keeps an unlanded one
+- [ ] Commit: `"lanes: temporary lanes 11 to 13 for focus-plan work"`
 
-**Test checkpoint:** `test_four_lanes.py`, `test_lane_lifecycle.py`, `test_lane_bus_integrator.py` and `test_watcher_panes.py` pass through `bosun run --`, and one live start of each lane claims a focus row.
+**Test checkpoint:** `test_four_lanes.py`, `test_lane_lifecycle.py`, `test_lane_bus_integrator.py` and `test_watcher_panes.py` pass through `bosun run --`, and one live start of each lane claims a focus row (the operator starts the lanes).
+
+- [ ] Retirement can delete the only review transcripts for a pending handoff
+  - P1, plan pass at `2e2b3b0a9`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2027`
+  - Recommendation: Refuse destructive retirement while a handoff or recovery operation remains outstanding. Preserve the map, checkout and review evidence until settlement. Test retirement between handoff and receipt import, followed by successful integration.
+- [ ] File prefixes cannot enforce the assigned focus phases
+  - P2, plan pass at `2e2b3b0a9`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2021-2025`
+  - Recommendation: Resolve pins to explicit focus-plan section identities and follow their Spawned-by ancestry across continuation files. Test that D08 T08 section 2 remains available to builders while lane 12 is live and is refused by lane 12 through all three claim paths.
+- [ ] Direct claims and assignments can use stale lane liveness
+  - P2, plan pass at `2e2b3b0a9`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2022`
+  - Recommendation: Recompute live ownership and enforce the pin inside each locked claim attempt immediately before admission, including the retry after worker preparation. Test a lane becoming live between preparation and the final claim.
+- [ ] Retirement leaves a restart window after stop
+  - P2, plan pass at `2e2b3b0a9`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2027`
+  - Recommendation: Serialize retirement with start and recovery through the lifecycle protocol. Publish retirement intent before stopping, revalidate map membership under the start lock, and retain recoverable state until cleanup completes. Test both restart orderings and interrupted retirement.
+- [ ] The proposed branch deletion does not establish merger into main
+  - P2, plan pass at `2e2b3b0a9`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2027`
+  - Recommendation: Verify the exact branch tip is an ancestor of refs/heads/main before deletion, preserve it on any lookup failure, and ensure the tip has not changed at deletion. Cover an upstream containing commits absent from main.
+- [ ] Optional map keys allow an unrestricted temporary worker
+  - P2, plan pass at `2e2b3b0a9`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2018-2021`
+  - Recommendation: Require every defined lane 11 through 14 to be a temporary worker with a valid nonempty pin. Reject missing keys, false temporary values and conflicting routing fields. Keep undefined lanes optional.
 
 ## 39. Every lane, 1 to 16, is known to the integrator and the watcher
 
@@ -2049,3 +2070,19 @@ One registry names every lane by number, and the integrator and the watcher both
 - [ ] Commit: `"lanes: every lane, 1 to 16, is known to the integrator and the watcher"`
 
 **Test checkpoint:** `test_watcher_panes.py`, `scripts/watcher/tests/test_record.py` and `test_lane_bus_integrator.py` pass through `bosun run --`, and the watcher's digest lists all sixteen numbers.
+
+## 40. Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look
+
+> **Spawned-by:** section 38 (split)
+
+> **User impact:** lane 14 builds focus phases 4 and 5 as a lane-system worker, handing off through main instead of pushing beside it (operator, 2026-12-12, `todo/answers.md` Q141).
+
+Lane 14 runs today as a standalone Codex session (`scripts/lane14/lane14.sh`). This section moves it into the lane system on the support section 38 builds. It writes with Codex (`gpt-6.3-astra`, medium effort, workspace-write in its own worktree), is reviewed by Astra like every section, and `plan-advice.sh` gives it the Neon plan look (operator, 2026-12-12). The Codex writer was tried on 2026-12-04 and removed (2531384d1, reverting 85ae2af5f and 8ce38a173): start from that code and record what differs this time.
+
+- [ ] Lane 14's map entry, a temporary lane pinned to phases 4 and 5 (`08-graphics-ui/TODO-01`, `TODO-03`, `TODO-04`, `TODO-07`, `09-desktop-shell/TODO-02`, `11-apps/TODO-15`)
+- [ ] Lane 14 runs Codex as its writer under the lane lifecycle (start, stop, idle, recovery, steer); the session beside the run becomes that worker
+- [ ] Shortcut "Impossible OS Lane 14" with its number badge and the Codex runner mark; `scripts/lane14/` and its prompt retire into the lane system
+- [ ] Regression: lane 14 starts, claims a pinned row, hands off and lands through main
+- [ ] Commit: `"lanes: lane 14 writes with Codex in the lane system"`
+
+**Test checkpoint:** `test_four_lanes.py`, `test_lane_lifecycle.py`, `test_lane_bus_integrator.py` and `test_watcher_panes.py` pass through `bosun run --`.
