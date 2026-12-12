@@ -1,12 +1,13 @@
 # Lane Test Plan: the integrator, so the lanes can be tested (2026-12-12)
 
-The rows lanes 1 to 3 need before they are tested properly: the runner hands integration to the scripted integrator, its open review follow-ups close, the judge pre-reads each worker diff, and the integrator runs its trial and goes live. They are part 3 of [the weekend plan](weekend-plan.md) and one smart-mechanics row; the hosts and the rest of smart mechanics stay there, unpinned. First, the temporary lanes 11 to 14 that take the focus plan's independent phases (section 38). Lane 10, the mechanics lane (`scripts/mechanics/mechanics.sh`, a Claude session beside the run), builds these rows in this order, so the run on main stays on product; it is not a Builds-first track. The operator starts every lane (operator, 2026-12-12). The boxes, titles, Needs and Items are written by `python3 scripts/todo-plan.py --sync`; edit only the order and the prose.
+The rows lanes 1 to 3 need before they are tested properly: the runner hands integration to the scripted integrator, its open review follow-ups close, the judge pre-reads each worker diff, and the integrator runs its trial and goes live. They are part 3 of [the weekend plan](weekend-plan.md) and one smart-mechanics row; the hosts and the rest of smart mechanics stay there, unpinned. First, the temporary lanes 11 to 14 that take the focus plan's independent phases, with the Neon reviewer lane 14 switches to (section 38), then one registry of every lane, 1 to 16, for the integrator and the watcher (section 39). Lane 10, the mechanics lane (`scripts/mechanics/mechanics.sh`, a Claude session beside the run), builds these rows in this order, so the run on main stays on product; it is not a Builds-first track. The operator starts every lane (operator, 2026-12-12). The boxes, titles, Needs and Items are written by `python3 scripts/todo-plan.py --sync`; edit only the order and the prose.
 
 ## 1. The integrator and its judge
 
 | Done | Section       | Deliverable                                                                                      | Needs | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------ | ----- | ----: |
 | [ ]  | `D00 T11 §38` | Temporary lanes 11 to 14 for focus-plan work, and a Codex writer with a Neon reviewer on lane 14 | none  |     8 |
+| [ ]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                                  | none  |     6 |
 | [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                                   | none  |    51 |
 | [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                             | none  |     3 |
 | [ ]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes                          | none  |    13 |

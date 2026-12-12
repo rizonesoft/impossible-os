@@ -58,6 +58,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  36   |   §36   | Live candidates: Git read failures and deadline misclassification -- 2 left when its review chain stopped               | §33                                       |  [ ]   |
 | ⭐  |  37   |   §37   | A handoff that changes an item count still carries its review chain                                                     | §21, §33                                  |  [ ]   |
 | ⭐  |  38   |   §38   | Temporary lanes 11 to 14 for focus-plan work, and a Codex writer with a Neon reviewer on lane 14                        | §21                                       |  [ ]   |
+| ⭐  |  39   |   §39   | Every lane, 1 to 16, is known to the integrator and the watcher                                                         | §38                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -2029,3 +2030,22 @@ Temporary: they exist for the focus plan and are removed when its independent ph
 - [ ] Commit: `"lanes: temporary lanes 11 to 14 for focus-plan work"`
 
 **Test checkpoint:** `test_four_lanes.py`, `test_lane_lifecycle.py`, `test_lane_bus_integrator.py` and `test_watcher_panes.py` pass through `bosun run --`, and one live start of each lane claims a focus row.
+
+## 39. Every lane, 1 to 16, is known to the integrator and the watcher
+
+> **Spawned-by:** root
+
+> **User impact:** today the watcher sees only main and lanes 1 to 8, and the integrator lands only lane-system handoffs, so lane 10, lane 14's session and the SDK and Brand campaigns run unwatched (operator, 2026-12-12, `todo/answers.md` Q142).
+
+One registry names every lane by number, and the integrator and the watcher both read it. The numbers: 1 to 8 and 11 to 14 are OS lane-system lanes, 9 is the watcher, 10 the mechanics session, 15 the Impossible SDK campaign and 16 the Impossible Brand campaign, each of which commits to its own repository.
+
+- [ ] One registry (the lane map, or a file beside it) lists lanes 1 to 16 with their kind, engine, repository and tmux session
+- [ ] The watcher records and steers every registered lane (`record.py`, `check.sh`, `panes.py`, `steer.sh`), including lane 10, lane 14's session and lanes 15 and 16
+  - 15 and 16 are read from their own repositories' run state; the watcher never commits there
+- [ ] The integrator lands handoffs from every OS lane-system lane, 1 to 8 and 11 to 14
+  - Lane 10 and lane 14's session register as handoff sources once they hand off instead of pushing
+- [ ] Desktop shortcut badges follow the registry's numbers
+- [ ] Regression: a lane added to the registry shows in the watcher's digest and can be steered; an unregistered session is refused by `steer.sh`
+- [ ] Commit: `"lanes: every lane, 1 to 16, is known to the integrator and the watcher"`
+
+**Test checkpoint:** `test_watcher_panes.py`, `scripts/watcher/tests/test_record.py` and `test_lane_bus_integrator.py` pass through `bosun run --`, and the watcher's digest lists all sixteen numbers.
