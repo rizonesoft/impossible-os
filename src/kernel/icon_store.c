@@ -370,7 +370,7 @@ static void free_pixels(icon_bitmap_t *bmp)
     if (!bmp->pixels) return;
     gfx_owner_t owner = bmp->ownership == ICON_PX_PMM ? GFX_PMM :
                         bmp->ownership == ICON_PX_HEAP ? GFX_HEAP : GFX_BORROWED;
-    gfx_surface_t target = {bmp->pixels, bmp->width, bmp->height, bmp->width, owner};
+    gfx_surface_t target = {bmp->pixels, bmp->width, bmp->height, bmp->width, owner, NULL};
     gfx_surface_destroy_ex(&target);
     bmp->pixels = (uint32_t *)0;
 }

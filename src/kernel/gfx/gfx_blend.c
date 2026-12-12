@@ -11,7 +11,10 @@
  * approximated with the fast formula: (x + 1 + (x >> 8)) >> 8.
  * ============================================================================ */
 
-#include "gfx.h"
+#include "gfx_internal.h"
+#include "kernel/klog.h"
+#include "kernel/mm/memmap.h"
+#include "kernel/mm/pmm.h"
 #include "kernel/types.h"
 
 /* ---- Fast divide-by-255 ---- */
@@ -23,198 +26,157 @@ static inline uint32_t div255(uint32_t n)
     return (n + 1 + (n >> 8)) >> 8;
 }
 
-/* ---- Clamp helper ---- */
+/* A clipped inverse sampler. Keep the phase between pixels without dividing
+ * in the inner loop. One-to-one copies reduce to a unit step. */
+typedef struct {
+    int64_t index;
+    uint32_t phase, scale, step, remainder;
+} sampler_t;
 
-static inline int32_t clamp_i(int32_t v, int32_t lo, int32_t hi)
+static sampler_t sampler(int64_t first, int64_t origin, int64_t shift, uint32_t scale)
 {
-    if (v < lo) return lo;
-    if (v > hi) return hi;
-    return v;
+    if (scale == GFX_ONE)
+        return (sampler_t){first - (shift >> 16) + origin, 0, scale, 1, 0};
+    int64_t logical = gfx_sample(first, shift, scale);
+    int64_t phase = (first + 1) * GFX_ONE - shift - 1 - logical * scale;
+    return (sampler_t){logical + origin, phase, scale, GFX_ONE / scale, GFX_ONE % scale};
 }
 
-/* ---- Per-pixel alpha blit ---- */
-
-void gfx_blit(gfx_surface_t *dst, int32_t dx, int32_t dy,
-              const gfx_surface_t *src, int32_t sx, int32_t sy,
-              uint32_t w, uint32_t h)
+static inline void advance(sampler_t *a)
 {
-    int32_t src_x0, src_y0, dst_x0, dst_y0;
-    int32_t copy_w, copy_h;
-    int32_t row;
-
-    /* Clip source region to source surface */
-    src_x0 = clamp_i(sx, 0, (int32_t)src->width);
-    src_y0 = clamp_i(sy, 0, (int32_t)src->height);
-
-    copy_w = (int32_t)w;
-    copy_h = (int32_t)h;
-
-    /* Adjust for source clipping */
-    if (sx < 0) { dx -= sx; copy_w += sx; src_x0 = 0; }
-    if (sy < 0) { dy -= sy; copy_h += sy; src_y0 = 0; }
-    if (src_x0 + copy_w > (int32_t)src->width)
-        copy_w = (int32_t)src->width - src_x0;
-    if (src_y0 + copy_h > (int32_t)src->height)
-        copy_h = (int32_t)src->height - src_y0;
-
-    /* Clip destination region */
-    dst_x0 = dx;
-    dst_y0 = dy;
-
-    if (dst_x0 < 0) { src_x0 -= dst_x0; copy_w += dst_x0; dst_x0 = 0; }
-    if (dst_y0 < 0) { src_y0 -= dst_y0; copy_h += dst_y0; dst_y0 = 0; }
-    if (dst_x0 + copy_w > (int32_t)dst->width)
-        copy_w = (int32_t)dst->width - dst_x0;
-    if (dst_y0 + copy_h > (int32_t)dst->height)
-        copy_h = (int32_t)dst->height - dst_y0;
-
-    if (copy_w <= 0 || copy_h <= 0)
-        return;
-
-    /* Blit with per-pixel alpha blending (pre-multiplied alpha path) */
-    for (row = 0; row < copy_h; row++) {
-        const uint32_t *sp = src->pixels +
-            (uint32_t)(src_y0 + row) * src->stride + (uint32_t)src_x0;
-        uint32_t *dp = dst->pixels +
-            (uint32_t)(dst_y0 + row) * dst->stride + (uint32_t)dst_x0;
-        int32_t col;
-
-        for (col = 0; col < copy_w; col++) {
-            uint32_t s = sp[col];
-            uint32_t sa = (s >> 24) & 0xFF;
-
-            if (sa == 0xFF) {
-                /* Fully opaque -- direct copy (fast path) */
-                dp[col] = s;
-            } else if (sa == 0x00) {
-                /* Fully transparent -- skip */
-            } else {
-                /* Alpha blend: out = src + dst * (1 - src_a) */
-                uint32_t d = dp[col];
-                uint32_t inv_a = 255 - sa;
-
-                uint32_t sr = (s >> 16) & 0xFF;
-                uint32_t sg = (s >> 8)  & 0xFF;
-                uint32_t sb =  s        & 0xFF;
-
-                uint32_t dr = (d >> 16) & 0xFF;
-                uint32_t dg = (d >> 8)  & 0xFF;
-                uint32_t db =  d        & 0xFF;
-                uint32_t da = (d >> 24) & 0xFF;
-
-                /* Pre-multiplied alpha blend */
-                uint32_t or_ = sr + div255(dr * inv_a);
-                uint32_t og  = sg + div255(dg * inv_a);
-                uint32_t ob  = sb + div255(db * inv_a);
-                uint32_t oa  = sa + div255(da * inv_a);
-
-                /* Clamp to 255 (shouldn't exceed if src is truly pre-mult) */
-                if (or_ > 255) or_ = 255;
-                if (og  > 255) og  = 255;
-                if (ob  > 255) ob  = 255;
-                if (oa  > 255) oa  = 255;
-
-                dp[col] = (oa << 24) | (or_ << 16) | (og << 8) | ob;
-            }
-        }
+    a->index += a->step;
+    a->phase += a->remainder;
+    if (a->phase >= a->scale) {
+        a->phase -= a->scale;
+        ++a->index;
     }
 }
 
-/* ---- Blit with global alpha ---- */
+static int overlaps(const gfx_surface_t *a, gfx_box_t r, const gfx_surface_t *b, gfx_box_t t)
+{
+    uintptr_t p = (uintptr_t)(a->pixels + r.y0 * a->stride + r.x0);
+    uintptr_t q = (uintptr_t)(b->pixels + t.y0 * b->stride + t.x0);
+    uint64_t pw = (r.x1 - r.x0) * 4, qw = (t.x1 - t.x0) * 4;
+    uint64_t ps = (uint64_t)a->stride * 4, qs = (uint64_t)b->stride * 4;
+    uintptr_t pend = p + (r.y1 - r.y0 - 1) * ps + pw;
+    uintptr_t qend = q + (t.y1 - t.y0 - 1) * qs + qw;
+    /* Only direct-map addresses have a unique system-wide offset.
+     * Within a single virtual page the offsets are also unambiguous.
+     * Otherwise borrowed descriptors can alias via separate mappings. */
+    if (!(mm_virt_in_hhdm(p) && mm_virt_in_hhdm(pend - 1) &&
+          mm_virt_in_hhdm(q) && mm_virt_in_hhdm(qend - 1)) &&
+        (p / PMM_FRAME_SIZE != q / PMM_FRAME_SIZE ||
+         p / PMM_FRAME_SIZE != (pend - 1) / PMM_FRAME_SIZE ||
+         q / PMM_FRAME_SIZE != (qend - 1) / PMM_FRAME_SIZE)) return 1;
+    if (pend <= q || qend <= p) return 0;
+    /* Spans can interleave in padded or adjacent views. */
+    while (r.y0 < r.y1 && t.y0 < t.y1) {
+        if (p + pw <= q) { p += ps; ++r.y0; }
+        else if (q + qw <= p) { q += qs; ++t.y0; }
+        else return 1;
+    }
+    return 0;
+}
+
+/* One source-over equation for all four premultiplied components.
+ * Keep source alpha times global opacity in units of 1/65025 through
+ * destination attenuation. Only quantize after adding both terms. */
+static inline uint32_t blend_channel(uint32_t src, uint32_t dst, unsigned shift,
+                                     uint32_t weight, uint32_t remaining)
+{
+    uint32_t sum = ((src >> shift) & 255) * weight + ((dst >> shift) & 255) * remaining;
+    uint32_t value = sum / (255 * 255);
+    return (value > 255 ? 255 : value) << shift;
+}
+
+static inline void composite(uint32_t *out, uint32_t src, uint32_t coverage, uint8_t alpha)
+{
+    if (coverage == 255 * 255) {
+        *out = src;
+        return;
+    }
+    uint32_t d = *out, weight = alpha * 255u, remaining = 255 * 255 - coverage;
+    *out = blend_channel(src, d, 24, weight, remaining) |
+           blend_channel(src, d, 16, weight, remaining) |
+           blend_channel(src, d, 8, weight, remaining) |
+           blend_channel(src, d, 0, weight, remaining);
+}
+
+static void blit(gfx_surface_t *dst, int32_t dx, int32_t dy, const gfx_surface_t *src,
+                 int32_t sx, int32_t sy, uint32_t w, uint32_t h, uint8_t alpha)
+{
+    if (!alpha || !w || !h) return;
+    int64_t ox = (int64_t)sx - dx, oy = (int64_t)sy - dy;
+    gfx_box_t from = gfx_intersection((gfx_box_t){sx, sy, (int64_t)sx + w, (int64_t)sy + h},
+                                      (gfx_box_t){0, 0, src->width, src->height});
+    if (gfx_empty(from)) return;
+    gfx_transform_t m = gfx_mapping(dst);
+    gfx_box_t to = gfx_intersection(m.clip, gfx_map_box(&m, from.x0 - ox, from.y0 - oy,
+                                                        from.x1 - from.x0, from.y1 - from.y0));
+    if (gfx_empty(to)) return;
+
+    sampler_t first = sampler(to.x0, ox, m.tx, m.sx), row = sampler(to.y0, oy, m.ty, m.sy);
+    gfx_surface_t copy = {0};
+    from = (gfx_box_t){first.index, row.index, gfx_sample(to.x1 - 1, m.tx, m.sx) + ox + 1,
+                       gfx_sample(to.y1 - 1, m.ty, m.sy) + oy + 1};
+    if (overlaps(src, from, dst, to)) {
+        /* Save only the sampled footprint. Collapse skipped rows/columns
+         * on downscale and store repeated samples once on upscale. */
+        uint32_t cw = gfx_min(from.x1 - from.x0, to.x1 - to.x0);
+        uint32_t ch = gfx_min(from.y1 - from.y0, to.y1 - to.y0);
+        if (gfx_surface_create_ex(&copy, cw, ch)) {
+            klog(LOG_ERROR, "GFX", "overlapping blit snapshot allocation failed");
+            return;
+        }
+        sampler_t sy0 = row;
+        for (unsigned y = 0; y < ch; ++y) {
+            int64_t iy = m.sy < GFX_ONE ? sy0.index : from.y0 + y;
+            sampler_t sx0 = first;
+            for (unsigned x = 0; x < cw; ++x) {
+                int64_t ix = m.sx < GFX_ONE ? sx0.index : from.x0 + x;
+                copy.pixels[y * cw + x] = src->pixels[iy * src->stride + ix];
+                advance(&sx0);
+            }
+            advance(&sy0);
+        }
+        src = &copy;
+        if (m.sx < GFX_ONE) first = sampler(0, 0, 0, GFX_ONE);
+        if (m.sy < GFX_ONE) row = sampler(0, 0, 0, GFX_ONE);
+        first.index = row.index = 0;
+    }
+    gfx_box_t damage = {to.x1, to.y1, 0, 0};
+    for (int64_t y = to.y0; y < to.y1; ++y) {
+        const uint32_t *sp = src->pixels + row.index * src->stride;
+        uint32_t *dp = dst->pixels + y * dst->stride;
+        sampler_t col = first;
+        int64_t left = to.x1, right = 0;
+        for (int64_t x = to.x0; x < to.x1; ++x) {
+            uint32_t pixel = sp[col.index];
+            uint32_t coverage = (pixel >> 24) * alpha;
+            if (coverage >= 255) {
+                composite(dp + x, pixel, coverage, alpha);
+                if (x < left) left = x;
+                right = x + 1;
+            }
+            advance(&col);
+        }
+        if (left < right) gfx_extend(&damage, left, right, y);
+        advance(&row);
+    }
+    gfx_damage(dst, damage);
+    if (copy.pixels) gfx_surface_destroy_ex(&copy);
+}
+
+void gfx_blit(gfx_surface_t *dst, int32_t dx, int32_t dy,
+              const gfx_surface_t *src, int32_t sx, int32_t sy, uint32_t w, uint32_t h)
+{
+    blit(dst, dx, dy, src, sx, sy, w, h, 255);
+}
 
 void gfx_blit_alpha(gfx_surface_t *dst, int32_t dx, int32_t dy,
                     const gfx_surface_t *src, uint8_t alpha)
 {
-    int32_t dst_x0, dst_y0;
-    int32_t copy_w, copy_h;
-    int32_t row;
-
-    if (alpha == 0)
-        return;  /* Completely invisible */
-
-    /* Clip to destination */
-    dst_x0 = dx;
-    dst_y0 = dy;
-    copy_w = (int32_t)src->width;
-    copy_h = (int32_t)src->height;
-
-    if (dst_x0 < 0) { copy_w += dst_x0; dst_x0 = 0; }
-    if (dst_y0 < 0) { copy_h += dst_y0; dst_y0 = 0; }
-    if (dst_x0 + copy_w > (int32_t)dst->width)
-        copy_w = (int32_t)dst->width - dst_x0;
-    if (dst_y0 + copy_h > (int32_t)dst->height)
-        copy_h = (int32_t)dst->height - dst_y0;
-
-    if (copy_w <= 0 || copy_h <= 0)
-        return;
-
-    for (row = 0; row < copy_h; row++) {
-        int32_t src_row = row + (dy < 0 ? -dy : 0);
-        int32_t src_col_start = (dx < 0 ? -dx : 0);
-        const uint32_t *sp = src->pixels +
-            (uint32_t)src_row * src->stride + (uint32_t)src_col_start;
-        uint32_t *dp = dst->pixels +
-            (uint32_t)(dst_y0 + row) * dst->stride + (uint32_t)dst_x0;
-        int32_t col;
-
-        if (alpha == 0xFF) {
-            /* Global alpha is opaque -- use per-pixel alpha only */
-            for (col = 0; col < copy_w; col++) {
-                uint32_t s = sp[col];
-                uint32_t sa = (s >> 24) & 0xFF;
-
-                if (sa == 0xFF) {
-                    dp[col] = s;
-                } else if (sa > 0) {
-                    uint32_t d = dp[col];
-                    uint32_t inv_a = 255 - sa;
-                    uint32_t or_ = ((s >> 16) & 0xFF) + div255(((d >> 16) & 0xFF) * inv_a);
-                    uint32_t og  = ((s >> 8)  & 0xFF) + div255(((d >> 8)  & 0xFF) * inv_a);
-                    uint32_t ob  = ( s        & 0xFF) + div255(( d        & 0xFF) * inv_a);
-                    uint32_t oa  = sa + div255(((d >> 24) & 0xFF) * inv_a);
-                    if (or_ > 255) or_ = 255;
-                    if (og  > 255) og  = 255;
-                    if (ob  > 255) ob  = 255;
-                    if (oa  > 255) oa  = 255;
-                    dp[col] = (oa << 24) | (or_ << 16) | (og << 8) | ob;
-                }
-            }
-        } else {
-            /* Multiply src alpha by global alpha */
-            for (col = 0; col < copy_w; col++) {
-                uint32_t s = sp[col];
-                uint32_t sa = (s >> 24) & 0xFF;
-
-                /* Combined alpha = pixel_alpha * global_alpha / 255 */
-                uint32_t combined_a = div255(sa * (uint32_t)alpha);
-
-                if (combined_a == 0)
-                    continue;
-
-                {
-                    uint32_t d = dp[col];
-                    uint32_t inv_a = 255 - combined_a;
-
-                    /* Scale source channels by combined alpha ratio */
-                    uint32_t sr = div255(((s >> 16) & 0xFF) * combined_a);
-                    uint32_t sg = div255(((s >> 8)  & 0xFF) * combined_a);
-                    uint32_t sb = div255(( s        & 0xFF) * combined_a);
-
-                    uint32_t or_ = sr + div255(((d >> 16) & 0xFF) * inv_a);
-                    uint32_t og  = sg + div255(((d >> 8)  & 0xFF) * inv_a);
-                    uint32_t ob  = sb + div255(( d        & 0xFF) * inv_a);
-                    uint32_t oa  = combined_a + div255(((d >> 24) & 0xFF) * inv_a);
-
-                    if (or_ > 255) or_ = 255;
-                    if (og  > 255) og  = 255;
-                    if (ob  > 255) ob  = 255;
-                    if (oa  > 255) oa  = 255;
-
-                    dp[col] = (oa << 24) | (or_ << 16) | (og << 8) | ob;
-                }
-            }
-        }
-    }
+    blit(dst, dx, dy, src, 0, 0, src->width, src->height, alpha);
 }
 
 /* ---- Alpha-filled rectangle ---- */
@@ -237,20 +199,20 @@ void gfx_fill_rect_alpha(gfx_surface_t *s, int32_t x, int32_t y,
         return;
     }
 
-    /* Pre-multiply the source color channels */
-    sr = div255(GFX_RED(color)   * sa);
-    sg = div255(GFX_GREEN(color) * sa);
-    sb = div255(GFX_BLUE(color)  * sa);
+    /* Retain both products until the final division. */
+    sr = GFX_RED(color) * sa;
+    sg = GFX_GREEN(color) * sa;
+    sb = GFX_BLUE(color) * sa;
     inv_a = 255 - sa;
 
-    /* Clip to surface */
-    x0 = clamp_i(x, 0, (int32_t)s->width);
-    y0 = clamp_i(y, 0, (int32_t)s->height);
-    x1 = clamp_i(x + (int32_t)w, 0, (int32_t)s->width);
-    y1 = clamp_i(y + (int32_t)h, 0, (int32_t)s->height);
-
-    if (x0 >= x1 || y0 >= y1)
-        return;
+    gfx_transform_t m = gfx_mapping(s);
+    gfx_box_t b = gfx_intersection(m.clip, gfx_map_box(&m, x, y, w, h));
+    if (gfx_empty(b)) return;
+    gfx_damage(s, b);
+    x0 = b.x0;
+    y0 = b.y0;
+    x1 = b.x1;
+    y1 = b.y1;
 
     /* Blend each pixel: out = premult_src + dst * (1 - src_a) */
     for (row = y0; row < y1; row++) {
@@ -262,9 +224,9 @@ void gfx_fill_rect_alpha(gfx_surface_t *s, int32_t x, int32_t y,
             uint32_t db =  d        & 0xFF;
             uint32_t da = (d >> 24) & 0xFF;
 
-            uint32_t or_ = sr + div255(dr * inv_a);
-            uint32_t og  = sg + div255(dg * inv_a);
-            uint32_t ob  = sb + div255(db * inv_a);
+            uint32_t or_ = div255(sr + dr * inv_a);
+            uint32_t og  = div255(sg + dg * inv_a);
+            uint32_t ob  = div255(sb + db * inv_a);
             uint32_t oa  = sa + div255(da * inv_a);
 
             dp[col] = (oa << 24) | (or_ << 16) | (og << 8) | ob;

@@ -12,21 +12,13 @@
  *   - Anti-aliased rounded corners use sub-pixel distance blending
  * ============================================================================ */
 
-#include "gfx.h"
+#include "gfx_internal.h"
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/klog.h"
 #include "kernel/types.h"
 
 /* ---- Helpers ---- */
-
-/* Clamp a value to [lo, hi] */
-static inline int32_t clamp_i(int32_t v, int32_t lo, int32_t hi)
-{
-    if (v < lo) return lo;
-    if (v > hi) return hi;
-    return v;
-}
 
 /* Integer square root (Newton's method) */
 static uint32_t isqrt(uint32_t n)
@@ -42,12 +34,6 @@ static uint32_t isqrt(uint32_t n)
         x1 = (x + n / x) / 2;
     }
     return x;
-}
-
-/* Absolute value */
-static inline int32_t abs_i(int32_t v)
-{
-    return v < 0 ? -v : v;
 }
 
 /* Fast memset for uint32_t */
@@ -74,7 +60,7 @@ void gfx_surface_init(gfx_surface_t *s, uint32_t *pixels,
     if (!s) return;
     *s = (gfx_surface_t){0};
     if (!pixels || ((uintptr_t)pixels & 3u) || !layout_ok(w, h, stride)) return;
-    *s = (gfx_surface_t){pixels, w, h, stride, GFX_BORROWED};
+    *s = (gfx_surface_t){pixels, w, h, stride, GFX_BORROWED, NULL};
 }
 
 int gfx_surface_view(gfx_surface_t *out, const gfx_surface_t *parent,
@@ -104,6 +90,7 @@ int64_t gfx_test_pending_runs(void)
 
 void gfx_surface_report(void)
 {
+    gfx_state_report();
     uint64_t allocs = __atomic_exchange_n(&allocated_runs, 0, __ATOMIC_RELAXED);
     uint64_t frees = __atomic_exchange_n(&released_runs, 0, __ATOMIC_RELAXED);
     if (allocs) klog(LOG_INFO, "GFX", "surface_ex alloc %u PMM runs", allocs);
@@ -119,7 +106,7 @@ int gfx_surface_create_ex(gfx_surface_t *out, uint32_t w, uint32_t h)
     gfx_owner_t owner = bytes <= GFX_HEAP_LIMIT ? GFX_HEAP : GFX_PMM;
     uint32_t *pixels = owner == GFX_HEAP ? kmalloc(bytes) : pmm_alloc_run(pmm_frames_for_bytes(bytes));
     if (!pixels) return -1;
-    *out = (gfx_surface_t){pixels, w, h, w, owner};
+    *out = (gfx_surface_t){pixels, w, h, w, owner, NULL};
     if (owner == GFX_PMM)
         __atomic_fetch_add(&allocated_runs, 1, __ATOMIC_RELAXED);
     return 0;
@@ -207,161 +194,99 @@ void gfx_blend_pixel(gfx_surface_t *s, int32_t x, int32_t y, gfx_color_t color)
 
 /* ---- Filled rectangle ---- */
 
-void gfx_fill_rect(gfx_surface_t *s, int32_t x, int32_t y,
-                    uint32_t w, uint32_t h, gfx_color_t color)
+static void fill(gfx_surface_t *s, const gfx_transform_t *m, int64_t x, int64_t y,
+                 uint32_t w, uint32_t h, gfx_color_t color)
 {
-    int32_t x0, y0, x1, y1;
-    int32_t row;
-
-    /* Clip to surface bounds */
-    x0 = clamp_i(x, 0, (int32_t)s->width);
-    y0 = clamp_i(y, 0, (int32_t)s->height);
-    x1 = clamp_i(x + (int32_t)w, 0, (int32_t)s->width);
-    y1 = clamp_i(y + (int32_t)h, 0, (int32_t)s->height);
-
-    if (x0 >= x1 || y0 >= y1)
-        return;
-
-    for (row = y0; row < y1; row++)
-        mem_set32(s->pixels + (uint32_t)row * s->stride + (uint32_t)x0,
-                  color, (uint32_t)(x1 - x0));
+    gfx_box_t b = gfx_intersection(m->clip, gfx_map_box(m, x, y, w, h));
+    if (gfx_empty(b)) return;
+    for (int64_t row = b.y0; row < b.y1; ++row)
+        mem_set32(s->pixels + row * s->stride + b.x0, color, b.x1 - b.x0);
+    gfx_damage(s, b);
 }
 
-/* ---- Outline rectangle ---- */
+void gfx_fill_rect(gfx_surface_t *s, int32_t x, int32_t y,
+                   uint32_t w, uint32_t h, gfx_color_t color)
+{
+    gfx_transform_t m = gfx_mapping(s);
+    fill(s, &m, x, y, w, h, color);
+}
 
 void gfx_draw_rect(gfx_surface_t *s, int32_t x, int32_t y,
-                    uint32_t w, uint32_t h, uint32_t thickness,
-                    gfx_color_t color)
+                   uint32_t w, uint32_t h, uint32_t t, gfx_color_t color)
 {
-    uint32_t t;
-
-    if (w == 0 || h == 0 || thickness == 0)
+    if (!w || !h || !t) return;
+    gfx_transform_t m = gfx_mapping(s);
+    if (t > (w - 1) / 2 || t > (h - 1) / 2) {
+        fill(s, &m, x, y, w, h, color);
         return;
-
-    /* Clamp thickness to half the smallest dimension */
-    t = thickness;
-    if (t > w / 2) t = w / 2;
-    if (t > h / 2) t = h / 2;
-
-    /* Top edge */
-    gfx_fill_rect(s, x, y, w, t, color);
-    /* Bottom edge */
-    gfx_fill_rect(s, x, y + (int32_t)(h - t), w, t, color);
-    /* Left edge */
-    gfx_fill_rect(s, x, y + (int32_t)t, t, h - 2 * t, color);
-    /* Right edge */
-    gfx_fill_rect(s, x + (int32_t)(w - t), y + (int32_t)t, t, h - 2 * t, color);
+    }
+    fill(s, &m, x, y, w, t, color);
+    fill(s, &m, x, (int64_t)y + h - t, w, t, color);
+    fill(s, &m, x, (int64_t)y + t, t, h - 2 * t, color);
+    fill(s, &m, (int64_t)x + w - t, (int64_t)y + t, t, h - 2 * t, color);
 }
 
-/* ---- Filled rounded rectangle ---- */
+/* Restoring square root. No compiler runtime for 128-bit division. */
+typedef unsigned __int128 wide_t;
+static uint64_t wide_root(wide_t n)
+{
+    if (!n) return 0;
+    uint64_t high = n >> 64;
+    unsigned top = high ? 127 - __builtin_clzl(high) : 63 - __builtin_clzl((uint64_t)n);
+    wide_t bit = (wide_t)1 << (top & ~1u), root = 0;
+    while (bit) {
+        if (n >= root + bit) {
+            n -= root + bit;
+            root = (root >> 1) + bit;
+        } else root >>= 1;
+        bit >>= 2;
+    }
+    return root;
+}
+
+static void rounded_span(gfx_surface_t *s, const gfx_transform_t *m, gfx_box_t *damage,
+                         int64_t y, int64_t left, int64_t right, gfx_color_t color)
+{
+    int64_t x0 = gfx_max(m->clip.x0, gfx_edge(left, m->tx, m->sx));
+    int64_t x1 = gfx_min(m->clip.x1, gfx_edge(right, m->tx, m->sx));
+    if (x0 >= x1 || !GFX_ALPHA(color)) return;
+    if (GFX_ALPHA(color) == 255)
+        mem_set32(s->pixels + y * s->stride + x0, color, x1 - x0);
+    else
+        for (int64_t x = x0; x < x1; ++x) gfx_blend_pixel(s, x, y, color);
+    gfx_extend(damage, x0, x1, y);
+}
 
 void gfx_fill_rounded_rect(gfx_surface_t *s, int32_t x, int32_t y,
-                            uint32_t w, uint32_t h, uint32_t radius,
-                            gfx_color_t color)
+                           uint32_t w, uint32_t h, uint32_t radius, gfx_color_t color)
 {
-    int32_t row;
-    uint32_t r;
-    uint32_t sa;
-    uint32_t sr;
-    uint32_t sg;
-    uint32_t sb;
-
-    if (w == 0 || h == 0)
-        return;
-
-    r = radius;
-    if (r > w / 2) r = w / 2;
-    if (r > h / 2) r = h / 2;
-
-    sa = GFX_ALPHA(color);
-    sr = GFX_RED(color);
-    sg = GFX_GREEN(color);
-    sb = GFX_BLUE(color);
-
-    for (row = 0; row < (int32_t)h; row++) {
-        int32_t fill_x0 = x;
-        int32_t fill_x1 = x + (int32_t)w;
-        uint32_t edge_alpha = 0;
-        int is_corner_row = 0;
-
-        /* Apply corner rounding using half-pixel centered circle.
-         * Uses 2x fixed-point coordinates for sub-pixel accuracy.
-         * Circle center is at (r-0.5, r-0.5) from corner, which
-         * produces smoother curves than integer centering. */
-        if ((uint32_t)row < r) {
-            /* Top corners */
-            uint32_t r2 = r * 2;        /* radius in 2x coords */
-            uint32_t dy2 = r2 - (uint32_t)row * 2 - 1;  /* half-pixel offset */
-            uint32_t r2_sq = r2 * r2;
-            uint32_t dx2_sq = (r2_sq > dy2 * dy2) ? (r2_sq - dy2 * dy2) : 0;
-            uint32_t dx2 = isqrt(dx2_sq);
-            uint32_t inset = r - dx2 / 2;
-
-            /* AA: fractional coverage from 2x-precision remainder */
-            {
-                uint32_t frac = dx2 % 2;  /* 0 or 1 in 2x coords */
-                /* For better AA, compute at higher precision */
-                uint32_t dx16_sq = dx2_sq * 64;  /* 16x precision (2x * 8x) */
-                uint32_t dx16 = isqrt(dx16_sq);
-                uint32_t dx_whole_16 = (dx2 / 2) * 16;
-                uint32_t subfrac = dx16 - dx_whole_16;
-                if (subfrac > 15) subfrac = 15;
-                edge_alpha = (sa * subfrac) / 16;
-                (void)frac;
-            }
-
-            fill_x0 = x + (int32_t)inset;
-            fill_x1 = x + (int32_t)(w - inset);
-            is_corner_row = 1;
-        } else if ((uint32_t)row >= h - r) {
-            /* Bottom corners */
-            uint32_t bot_row = (uint32_t)row - (h - r);  /* 0-based from bottom zone start */
-            uint32_t r2 = r * 2;
-            uint32_t dy2 = bot_row * 2 + 1;  /* half-pixel offset from bottom */
-            uint32_t r2_sq = r2 * r2;
-            uint32_t dx2_sq = (r2_sq > dy2 * dy2) ? (r2_sq - dy2 * dy2) : 0;
-            uint32_t dx2 = isqrt(dx2_sq);
-            uint32_t inset = r - dx2 / 2;
-
-            /* AA for bottom corners */
-            {
-                uint32_t dx16_sq = dx2_sq * 64;
-                uint32_t dx16 = isqrt(dx16_sq);
-                uint32_t dx_whole_16 = (dx2 / 2) * 16;
-                uint32_t subfrac = dx16 - dx_whole_16;
-                if (subfrac > 15) subfrac = 15;
-                edge_alpha = (sa * subfrac) / 16;
-            }
-
-            fill_x0 = x + (int32_t)inset;
-            fill_x1 = x + (int32_t)(w - inset);
-            is_corner_row = 1;
-        }
-
-        /* Fill the scanline */
-        if (fill_x0 < fill_x1) {
-            if (sa == 0xFF) {
-                gfx_fill_rect(s, fill_x0, y + row, (uint32_t)(fill_x1 - fill_x0), 1, color);
-            } else {
-                /* Alpha-blended fill */
-                int32_t px;
-                gfx_color_t c = GFX_RGBA(sr, sg, sb, sa);
-                for (px = fill_x0; px < fill_x1; px++)
-                    gfx_blend_pixel(s, px, y + row, c);
-            }
-
-            /* Anti-alias: blend the edge pixels just outside the fill area */
-            if (is_corner_row && edge_alpha > 0 && edge_alpha < sa) {
-                gfx_color_t aa_color = GFX_RGBA(sr, sg, sb, edge_alpha);
-                /* Left edge pixel */
-                if (fill_x0 > x)
-                    gfx_blend_pixel(s, fill_x0 - 1, y + row, aa_color);
-                /* Right edge pixel */
-                if (fill_x1 < x + (int32_t)w)
-                    gfx_blend_pixel(s, fill_x1, y + row, aa_color);
+    gfx_transform_t m = gfx_mapping(s);
+    gfx_box_t b = gfx_intersection(m.clip, gfx_map_box(&m, x, y, w, h));
+    if (gfx_empty(b) || !GFX_ALPHA(color)) return;
+    uint64_t r = gfx_min(radius, gfx_min(w, h) / 2);
+    gfx_box_t damage = {b.x1, b.y1, 0, 0};
+    for (int64_t py = b.y0; py < b.y1; ++py) {
+        int64_t row = (m.sy == GFX_ONE ? py - (m.ty >> 16) : gfx_sample(py, m.ty, m.sy)) - y;
+        uint64_t edge = gfx_min(row, h - 1 - row);
+        int64_t left = x, right = (int64_t)x + w;
+        if (edge < r) {
+            /* Half-pixel centers, expressed in sixteenths for coverage.
+             * 2*r fits uint32. Widen before applying the extra precision. */
+            uint64_t dy = 2 * (r - edge) - 1;
+            uint64_t dx = wide_root((wide_t)(4 * r * r - dy * dy) << 6);
+            int64_t inset = r - dx / 16;
+            left += inset;
+            right -= inset;
+            uint32_t a = GFX_ALPHA(color) * (dx % 16) / 16;
+            if (a) {
+                gfx_color_t aa = (color & 0xffffffu) | (a << 24);
+                rounded_span(s, &m, &damage, py, left - 1, left, aa);
+                rounded_span(s, &m, &damage, py, right, right + 1, aa);
             }
         }
+        rounded_span(s, &m, &damage, py, left, right, color);
     }
+    gfx_damage(s, damage);
 }
 
 /* ---- Outline rounded rectangle ----
@@ -470,37 +395,100 @@ void gfx_fill_circle(gfx_surface_t *s, int32_t cx, int32_t cy,
 
 /* ---- Line (Bresenham with thickness) ---- */
 
-void gfx_draw_line(gfx_surface_t *s, int32_t x0, int32_t y0,
-                    int32_t x1, int32_t y1, uint32_t thickness,
-                    gfx_color_t color)
+/* Start at the same Bresenham phase as an unclipped line. The quotient
+ * is at most minor (under 2^38), but the numerator can exceed 64 bits. */
+static uint64_t line_start(uint64_t step, uint64_t minor, uint64_t major, uint64_t *phase)
 {
-    int32_t dx = abs_i(x1 - x0);
-    int32_t dy = -abs_i(y1 - y0);
-    int32_t sx = x0 < x1 ? 1 : -1;
-    int32_t sy = y0 < y1 ? 1 : -1;
-    int32_t err = dx + dy;
-    int32_t e2;
-
-    if (thickness <= 1) {
-        /* Standard Bresenham -- single pixel width */
-        for (;;) {
-            gfx_put_pixel(s, x0, y0, color);
-            if (x0 == x1 && y0 == y1) break;
-            e2 = 2 * err;
-            if (e2 >= dy) { err += dy; x0 += sx; }
-            if (e2 <= dx) { err += dx; y0 += sy; }
-        }
-    } else {
-        /* Thick line: draw a filled circle at each point along the line */
-        int32_t half_t = (int32_t)(thickness / 2);
-        for (;;) {
-            gfx_fill_circle(s, x0, y0, half_t, color);
-            if (x0 == x1 && y0 == y1) break;
-            e2 = 2 * err;
-            if (e2 >= dy) { err += dy; x0 += sx; }
-            if (e2 <= dx) { err += dx; y0 += sy; }
+    wide_t n = (wide_t)step * minor + major / 2;
+    if (n <= (uint64_t)-1) {
+        *phase = (uint64_t)n % major;
+        return (uint64_t)n / major;
+    }
+    uint64_t q = 0;
+    for (int bit = 37; bit >= 0; --bit) {
+        wide_t d = (wide_t)major << bit;
+        if (d <= n) {
+            n -= d;
+            q |= 1UL << bit;
         }
     }
+    *phase = n;
+    return q;
+}
+
+static int in_stroke(int64_t u, int64_t v, int64_t major, int64_t minor,
+                     wide_t length_sq, uint64_t reach, uint64_t radius_sq)
+{
+    __int128 dot = (__int128)u * major + (__int128)v * minor;
+    if (dot > 0 && (wide_t)dot < length_sq) {
+        __int128 cross = (__int128)u * minor - (__int128)v * major;
+        return cross >= -(__int128)reach && cross <= reach;
+    }
+    if (dot > 0) {
+        u -= major;
+        v -= minor;
+    }
+    return (__int128)u * u + (__int128)v * v <= radius_sq;
+}
+
+void gfx_draw_line(gfx_surface_t *s, int32_t x0, int32_t y0,
+                   int32_t x1, int32_t y1, uint32_t thickness, gfx_color_t color)
+{
+    gfx_transform_t m = gfx_mapping(s);
+    if (gfx_empty(m.clip)) return;
+    int64_t x = gfx_edge(x0, m.tx, m.sx), y = gfx_edge(y0, m.ty, m.sy);
+    int64_t dx = gfx_edge(x1, m.tx, m.sx) - x, dy = gfx_edge(y1, m.ty, m.sy) - y;
+    int64_t ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+    int64_t r = ((int64_t)thickness * gfx_max(m.sx, m.sy)) >> 17;
+    if (r > (1 << 24)) {
+        klog(LOG_ERROR, "GFX", "line radius exceeds device limit");
+        return;
+    }
+    /* Normalize to a positive major axis. Visit only clipped columns
+     * and their pen neighborhoods, never the offscreen prefix. */
+    int steep = ay > ax;
+    int64_t major = steep ? ay : ax, minor = steep ? ax : ay;
+    int64_t u0 = steep ? y : x, v0 = steep ? x : y;
+    int64_t du = (steep ? dy : dx) < 0 ? -1 : 1;
+    int64_t dv = (steep ? dx : dy) < 0 ? -1 : 1;
+    int64_t lo = steep ? m.clip.y0 : m.clip.x0, hi = steep ? m.clip.y1 : m.clip.x1;
+    int64_t bottom = steep ? m.clip.x0 : m.clip.y0, top = steep ? m.clip.x1 : m.clip.y1;
+    int64_t start = gfx_max(-r, du > 0 ? lo - u0 : u0 - hi + 1);
+    int64_t end = gfx_min(major + r, du > 0 ? hi - u0 - 1 : u0 - lo);
+    if (start > end || gfx_max(v0, v0 + dv * minor) + r < bottom ||
+        gfx_min(v0, v0 + dv * minor) - r >= top) return;
+
+    uint64_t phase = 0;
+    int64_t offset = 0;
+    /* Coincident endpoints use the origin for every column, yielding
+     * one pixel or a disk without dividing by a zero segment length. */
+    if (major)
+        offset = line_start(gfx_min(major, gfx_max(0, start)), minor, major, &phase);
+    wide_t length_sq = (wide_t)major * major + (wide_t)minor * minor;
+    uint64_t reach = r ? wide_root(length_sq * r * r) : 0;
+    gfx_box_t damage = {s->width, s->height, 0, 0};
+    for (int64_t step = start; step <= end; ++step) {
+        int64_t u = u0 + du * step, center = v0 + dv * offset;
+        /* Slope <= 1, so every covered sample lies within 2r of
+         * the rounded center on this column, including the caps. */
+        int64_t first = gfx_max(bottom, center - 2 * r);
+        int64_t last = gfx_min(top - 1, center + 2 * r);
+        for (int64_t v = first; v <= last; ++v) {
+            if (r && !in_stroke(step, (v - v0) * dv, major, minor, length_sq, reach, r * r))
+                continue;
+            int64_t px = steep ? v : u, py = steep ? u : v;
+            s->pixels[py * s->stride + px] = color;
+            gfx_extend(&damage, px, px + 1, py);
+        }
+        if (step >= 0 && step < major) {
+            phase += minor;
+            if (phase >= (uint64_t)major) {
+                ++offset;
+                phase -= major;
+            }
+        }
+    }
+    gfx_damage(s, damage);
 }
 
 /* ---- Dirty Rectangle Tracker ---- */

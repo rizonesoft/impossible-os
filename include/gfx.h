@@ -56,6 +56,7 @@ typedef struct gfx_surface {
     uint32_t    height;   /* surface height in pixels */
     uint32_t    stride;   /* pixels per row (may be > width for alignment) */
     gfx_owner_t owner;
+    struct gfx_state *state; /* NULL for plain surfaces and storage views. */
 } gfx_surface_t;
 
 /* Pass an unused output descriptor. Never copy an owner to share pixels.
@@ -139,7 +140,10 @@ void gfx_blend_pixel(gfx_surface_t *s, int32_t x, int32_t y, gfx_color_t color);
 
 /* ---- Alpha blending & compositing ---- */
 
-/* Blit a region from src surface to dst surface with per-pixel alpha blending.
+/* Blits expect premultiplied ARGB. Snapshot possible overlap before writing,
+ * including borrowed mappings whose physical independence is unknown.
+ * A snapshot allocation failure logs an error without drawing.
+ * Blit a region from src surface to dst surface with per-pixel alpha blending.
  * Copies src region (sx,sy,w,h) to dst at (dx,dy). */
 void gfx_blit(gfx_surface_t *dst, int32_t dx, int32_t dy,
               const gfx_surface_t *src, int32_t sx, int32_t sy,

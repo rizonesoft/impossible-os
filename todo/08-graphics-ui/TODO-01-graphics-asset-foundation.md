@@ -113,15 +113,61 @@ Use explicit render targets for frame-sized assets and reusable off-screen compo
 
 Add the missing drawing state model so reusable UI and Win32 code can clip, nest, and reposition primitives without hard-coded coordinate math.
 
-- [ ] Create `gfx_state_t` with clip rect, translation, scale, and save/restore depth in a new `include/gfx_state.h` plus `src/kernel/gfx/gfx_state.c`
-- [ ] Implement `gfx_push_state()`, `gfx_pop_state()`, `gfx_set_clip_rect()`, `gfx_intersect_clip_rect()`, `gfx_translate()`, and `gfx_scale_q16()` using integer or fixed-point math only
-- [ ] Wire primitive entry points (`gfx_fill_rect`, `gfx_draw_rect`, `gfx_fill_rounded_rect`, `gfx_draw_line`, `gfx_blit`, `gfx_blit_alpha`) through the active clip and transform state
-- [ ] Add a "cheap save/restore" contract for nested widgets, popups, and Win32k DC state so consumers do not have to duplicate clipping logic
-- [ ] Define failure semantics for stack overflow/underflow with explicit `klog(LOG_ERROR, "GFX", ...)` diagnostics instead of silent misrender
-- [ ] Document how the state stack interoperates with the dirty-region tracker so clipped draws dirty only the intersected region
-- [ ] Commit: `"gfx: state stack -- clip rects, transforms, save/restore, primitive integration"`
+- [x] Create `gfx_state_t` with clip rect, translation, scale, and save/restore depth in a new `include/gfx_state.h` plus `src/kernel/gfx/gfx_state.c`
+- [x] Implement `gfx_push_state()`, `gfx_pop_state()`, `gfx_set_clip_rect()`, `gfx_intersect_clip_rect()`, `gfx_translate()`, and `gfx_scale_q16()` in `src/kernel/gfx/gfx_state.c` using integer or fixed-point math only
+- [x] Wire primitive entry points (`gfx_fill_rect`, `gfx_draw_rect`, `gfx_fill_rounded_rect`, `gfx_draw_line`, `gfx_blit`, `gfx_blit_alpha`) through the active clip and transform state
+- [x] Add a "cheap save/restore" contract for nested widgets, popups, and Win32k DC state so consumers do not have to duplicate clipping logic
+- [x] Define failure semantics for stack overflow/underflow with explicit `klog(LOG_ERROR, "GFX", ...)` diagnostics instead of silent misrender
+- [x] Document how the state stack interoperates with the dirty-region tracker so clipped draws dirty only the intersected region
+- [x] Commit: `"gfx: state stack -- clip rects, transforms, save/restore, primitive integration"`
 
 **Test checkpoint:** A translated and clipped draw affects only the expected pixels; nested push/pop returns the prior state exactly; serial shows `"GFX: state push depth=N"` and no underflow/overflow warnings. Test on: QEMU WHPX + TCG; bare metal.
+
+- [x] Identity blits retain overflowing destination bounds
+  - P1, plan pass at `687bc4cb6`, `src/kernel/gfx/gfx_blend.c:62-80`
+  - Recommendation: Use checked wide clipping before either identity or transformed dispatch. Retain the existing pixel loops only after proving both spans are in bounds. Test extreme source and destination coordinates on both entry points with guarded buffers.
+- [x] Borrowed descriptors can overwrite unread blit samples
+  - P2, plan pass at `687bc4cb6`, `src/kernel/gfx/gfx_blend.c:75-91`
+  - Recommendation: Define overlap semantics for both blits. Detect shared backing ranges including strided views, use safe traversal where sufficient, and preserve unread source samples for transformed copies. Test overlapping original, borrowed and offset-view descriptors.
+- [x] Independent drawing states do not establish dirty-tracker ownership on SMP
+  - P3, plan pass at `687bc4cb6`, `src/kernel/gfx/gfx_core.c:513-523`
+  - Recommendation: Specify single-writer ownership for each state and tracker, including synchronization with reset and bounds reads. Use separate trackers and merge after rendering, or serialize shared tracker access. Include an independent-context test covering the chosen contract.
+
+- [x] Rounded-corner coverage can overflow even with 64-bit edge mapping
+  - P2, plan pass at `687bc4cb6`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:118`
+  - Recommendation: Specify an overflow-safe integer square-root and fractional-coverage calculation across the full supported radius range. Test a huge translated rounded rectangle against independently calculated edge coverage on a small guarded surface.
+- [x] Bounded Bresenham traversal needs an overflow-safe initial error calculation
+  - P3, plan pass at `687bc4cb6`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:118`
+  - Recommendation: Specify a freestanding-safe quotient/remainder calculation for the clipped starting step. Test extreme scaled diagonals in both directions against a reference raster, including a thick line whose center lies outside the clip.
+
+- [x] Collapsed device-space lines invalidate both stroke calculations
+  - P2, plan pass at `687bc4cb6`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:118`
+  - Recommendation: Handle coincident mapped endpoints before either arithmetic path. Draw one clipped pixel for thin lines and a clipped disk for thick lines. Test identical logical endpoints and distinct endpoints collapsed by downscaling.
+- [x] Overlap snapshots lack an allocation-failure contract
+  - P3, plan pass at `687bc4cb6`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:129-131`
+  - Recommendation: Specify that snapshot allocation failure leaves destination pixels and dirty state unchanged, emits a diagnostic and releases any scratch storage. Inject allocation failure in an overlapping transformed blit and verify successful retry.
+
+- [x] Fractional-scale inverse sampling can select the wrong source pixel
+  - P2, plan pass at `687bc4cb6`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:126-131`
+  - Recommendation: Define inverse sampling as the source interval containing the device pixel under the specified forward edge mapping. For positive scale, use ceil(((device+1)*65536-translation)/scale)-1 with signed mathematical rounding and the original transform phase. Test combined versus adjacent blits at 1.5x and 0.5x, including negative translations, clipping and overlapping views.
+
+- [x] Empty interior spans suppress valid antialiased coverage
+  - P2, plan pass at `687bc4cb6`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:136-138`
+  - Recommendation: Require independent mapping and clipping of interior and antialiased edge spans. Add a 2x2 radius-1 regression and a clip containing only edge coverage, checking pixels and dirty bounds at identity and fractional scales.
+
+- [x] Partition equivalence conflicts with overlapping per-call snapshots
+  - P2, plan pass at `687bc4cb6`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:148-152`
+  - Recommendation: Specify partition equivalence against an immutable source shared by all partitions. Test overlapping calls separately against per-call snapshot semantics, or provide a batch operation that snapshots the complete source before any partition writes if cross-call equivalence is required.
+
+- [x] Independent DCs still need a shared pixel-storage ownership contract
+  - P3, plan pass at `687bc4cb6`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:129-134`
+  - Recommendation: Require callers to serialize conflicting accesses to shared pixel ranges for the entire draw, including snapshot acquisition. Permit concurrent independent contexts on disjoint ranges and document the owner lifetime requirement.
+
+> **Test runner:** `test_register_gfx_state()` in `src/kernel/test/test_gfx_state.c`, TEST_CAT_DESKTOP. QEMU TCG and WHPX each reported 613 desktop and 17 user tests passed, one existing pending WCAG check and no leaks. Both logged `GFX: state push depth=1` after presentation without stack errors. WHPX reached the desktop and idled until the host watchdog ended it. Bare metal was unavailable.
+> **Implementation notes**
+> - The drawing context borrows its target. Eight inline saves preserve the device clip, Q16 translation and independent positive scales through 64x. Serialize shared pixel access for the whole call. A pop restores drawing parameters and retains accumulated device damage.
+> - Adjacent draws agree for immutable sources. Each overlapping blit snapshots its own input before the first write. The host test in `scripts/tests/gfx_state_host.c` injects stack faults and allocation failure outside boot, checks diagnostics, and retries the overlap. The original forward copy corrupted unread pixels and UBSan caught signed overflow at the destination edge.
+> - Before the alpha and alias fixes, the kernel suite passed 42388 assertions and 17 user tests. The smoke matrix passed all 50 legs before those fixes. Both desktop reruns and the UBSan host test passed after the first fixes. The subsequent single-rounding change passed targeted host tests for translucent destinations and repeated composition.
 
 ## 3. Path, Stroke, Fill, and SVG-Ready Vector Raster Contract
 
@@ -571,10 +617,10 @@ After §1-§5, Impossible OS reaches parity with the reusable graphics and asset
 
 ## Unit Tests
 
-> Wire into `test_runner_init()` via `test_register_gfx_assets()` -- register in `src/kernel/test/test_runner.c`.
+> Wire into `test_runner_init()` via `test_register_gfx_assets()` and `test_register_gfx_state()` -- register in `src/kernel/test/test_runner.c`.
 > Use the existing `TEST_CAT_DESKTOP` category and `bash scripts/test.sh SUITE=desktop`.
 
-- [/] Extend `src/kernel/test/test_gfx_assets.c` with each section:
+- [/] Extend `src/kernel/test/test_gfx_assets.c` and `src/kernel/test/test_gfx_state.c` with each section:
   - `gfx_surface_create_ex()` allocates and frees both small and large surfaces with the expected ownership flags
   - clip and transform state return the expected rects and pixel coordinates after push/pop
   - a known `gfx_path_t` stroke/fill raster produces the expected bounding box and sample pixels
