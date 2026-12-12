@@ -4805,6 +4805,23 @@ def test_a_claim_never_publishes_a_branch_its_checkout_was_not_verified_on(four_
     assert '"claimed"' not in r.stdout
 
 
+def test_a_claim_never_publishes_for_a_worktree_the_lane_moved_from(four_repo):
+    """main moves lane 1's worktree (same branch) while lane 1 is offline: a claim from the old checkout was
+    prepared there, so it is refused rather than published for a checkout the lane no longer works in."""
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    mp = primary / ".conclave" / "lanes.toml"
+    text = mp.read_text()
+    assert 'worktree = "../impossible-os-lane-1"' in text
+    mp.write_text(text.replace('worktree = "../impossible-os-lane-1"', 'worktree = "../impossible-os-lane-1-moved"', 1))
+    git(primary, "commit", "-qam", "lane 1 moves to another worktree")
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
+    r = run([sys.executable, str(wt1 / "scripts" / "lane_bus.py"), "--repo-root", str(wt1), "claim-section", "lane-1",
+             "--todo", "todo/02-kernel-core/TODO-01-sched.md", "--section", "1", "--paths", "src/kernel/k.c"],
+            cwd=wt1, env=os.environ.copy(), check=False)
+    assert r.returncode != 0 and "worktree moved" in (r.stdout + r.stderr), r.stdout + r.stderr
+    assert '"claimed"' not in r.stdout
+
+
 def _main_commit(primary: Path, path: str, text: str) -> str:
     """A commit on main the worker did not make (no lane hooks: main is moving on under the worker)."""
     (primary / path).parent.mkdir(parents=True, exist_ok=True)

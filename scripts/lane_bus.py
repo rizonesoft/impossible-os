@@ -2077,7 +2077,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                 "todo_file": chosen["todo_file"],
                 "section": chosen["section"],
                 "title": chosen["title"],
-                "branch": _prepared_branch(prep, cur_cfg, args.lane),
+                "branch": _prepared_branch(prep, repo_root, cur_map, args.lane),
                 "base_sha": base_sha,
                 "head_sha": base_sha,
                 "leased_paths": chosen_paths,
@@ -2205,7 +2205,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
                 "todo_file": todo_file,
                 "section": sec,
                 "title": key,
-                "branch": _prepared_branch(prep, cur_cfg, args.lane),
+                "branch": _prepared_branch(prep, repo_root, cur_map, args.lane),
                 "base_sha": base_sha,
                 "head_sha": base_sha,
                 "leased_paths": paths,
@@ -2242,6 +2242,7 @@ class _WorkerPrep(NamedTuple):
     pending: dict | None
     landed: list
     branch: str            # the branch the checkout was verified on, the one a claim publishes
+    worktree: str          # the checkout that was verified ("" for main, which works in the primary checkout)
 
 
 @contextlib.contextmanager
@@ -2281,20 +2282,27 @@ def _prepare_worker(
         repo_root, lane_map, lane, lcfg, requested_base=requested_base,
     )
     branch = _lane_branch(lane, lcfg)
-    return _WorkerPrep(base, pending, _landed_handoffs(handoffs_data, lane), branch)
+    worktree = "" if lane == lanes.MAIN else str(_worktree_path(repo_root, lane_map, lane))
+    return _WorkerPrep(base, pending, _landed_handoffs(handoffs_data, lane), branch, worktree)
 
 
 def _lane_branch(lane: str, cfg: dict) -> str:
     return str(cfg.get("branch") or ("main" if lane == lanes.MAIN else f"lane/{lane}"))
 
 
-def _prepared_branch(prep: _WorkerPrep, cur_cfg: dict, lane: str) -> str:
+def _prepared_branch(prep: _WorkerPrep, repo_root: Path, cur_map: dict, lane: str) -> str:
     """The branch a claim publishes: the one its checkout was verified on, provided main's lane map still names
-    it now. A branch the map changed meanwhile was never verified, so the claim is refused, not mislabelled."""
-    now = _lane_branch(lane, cur_cfg)
+    that branch and that checkout now. A branch or worktree the map changed meanwhile was never verified, so the
+    claim is refused, not published for a checkout the lane no longer works in."""
+    now = _lane_branch(lane, _check_lane(cur_map, lane))
     if now != prep.branch:
         raise BusError(f"lane {lane}'s branch changed from {prep.branch!r} to {now!r} while its checkout was "
                        "prepared; set the lane up on the new branch, then claim again")
+    if lane != lanes.MAIN:
+        wt = str(_worktree_path(repo_root, cur_map, lane))
+        if wt != prep.worktree:
+            raise BusError(f"lane {lane}'s worktree moved from {prep.worktree} to {wt} while its checkout was "
+                           "prepared; set the lane up in the new worktree, then claim again")
     return prep.branch
 
 
@@ -2439,7 +2447,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
                 "todo_file": todo_file,
                 "section": sec,
                 "title": key,
-                "branch": _prepared_branch(prep, cur_cfg, args.lane),
+                "branch": _prepared_branch(prep, repo_root, cur_map, args.lane),
                 "base_sha": base_sha,
                 "head_sha": base_sha,
                 "leased_paths": paths,
