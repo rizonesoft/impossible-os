@@ -47,7 +47,7 @@ title: "TODO-14 -- Win32 GDI / USER32 Desktop API Stubs"
 
 | ⭐  | Order | Deliverable                                                                                  | Depends On                                                                  | Status |
 | --- | :---: | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | :----: |
-| 💎  |   1   | §1 Shell icon index map -- `shell32_icon_map[]`, `imageres_icon_map[]`, `win32_shell_icon()` | `icon_get()`, `system_icon_t` (both exist)                                 |  [ ]   |
+| 💎  |   1   | §1 Shell icon index map -- `shell32_icon_map[]`, `imageres_icon_map[]`, `win32_shell_icon()` | `icon_get()`, `system_icon_t` (both exist)                                 |  [/]   |
 | 💎  |   2   | §2 GDI device context stubs -- handle types, 256-slot object table, `GetDC/CreateCompatibleDC` | `gfx_surface_create()`, `pmm_alloc_contiguous()` (exist)               |  [ ]   |
 | 💎  |   3   | §3 GDI drawing -- `SetPixel/LineTo/Rectangle/Ellipse/FillRect/BitBlt/StretchBlt`            | §2 DC table (all drawing ops take `HDC` first)                              |  [ ]   |
 | 💎  |   4   | §4 GDI text -- `TextOutA/DrawTextA/CreateFontA/GetTextMetricsA`                              | §2 DC table; `ttf_draw_string/ttf_get` (exist)                             |  [ ]   |
@@ -62,20 +62,23 @@ title: "TODO-14 -- Win32 GDI / USER32 Desktop API Stubs"
 
 **Design:** [`icons.md#system-icons`](../../docs/design/icons.md#system-icons), [`icons.md#the-set`](../../docs/design/icons.md#the-set)
 
-`shell32_icon_map[]` and `imageres_icon_map[]` tables mapping Windows shell32.dll / imageres.dll icon indices to `system_icon_t`. `icon_bitmap_t *win32_shell_icon(int dll, int index)`. Used by `LoadIcon(NULL, MAKEINTRESOURCE(...))` and any Win32 app that hardcodes shell icon indices.
+Windows DLL icon indices are zero-based positions, distinct from negative resource numbers and the stock integer resources used by `LoadIcon` in §7. The compatibility tables target Windows 11 build 26300. They identify the native artwork to request from the icon store and contain no Windows pixels.
 
-**Files:** `src/desktop/win32/win32_icons.c` (new), `include/desktop/win32/win32_icons.h` (new)
+**Files:** `src/desktop/win32/win32_icons.c`, `include/desktop/win32/win32_icons.h`, `src/kernel/test/test_win32_icons.c`
 
-> [!NOTE]
-> Shell32 icon indices are documented in MSDN. Common ones: 0=generic app, 1=document, 2=window, 3=open folder, 4=closed folder, 8=disk drive, 13=music note, 23=video, 28=trash empty, 29=trash full, 51=network, 160=text file, 165=image file. Imageres.dll: 1=computer, 15=folder, 54=user, 97=network. Define two static arrays `shell32_map[]` and `imageres_map[]` of `{ int index; system_icon_t icon; }` pairs; look up with linear search (small table, cache-friendly). `#define WIN32_DLL_SHELL32 1`, `#define WIN32_DLL_IMAGERES 2`. For unmapped indices: return `icon_get(ICON_EXE_DEFAULT, 16)`.
+**Reference:** Compare the ordinal images from [ExtractIconExW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-extracticonexw) with the locations returned by [SHGetStockIconInfo](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shgetstockiconinfo) for the [stock IDs](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ne-shellapi-shstockiconid). Several slots share artwork. Shell32 positions 3 and 4 designate closed and open folders. Positions 28 and 29 are the share and shortcut overlays. The empty and full bins are 31 and 32 in Shell32, 50 and 49 in Imageres. The [graphics asset foundation](TODO-01-graphics-asset-foundation.md) owns additional colour icon wiring in §4, the inventory contract in §11 and missing artwork requests in §13.
 
-- [ ] `typedef struct { int index; system_icon_t icon; } win32_icon_map_entry_t;` in `win32_icons.h`
-- [ ] `#define WIN32_DLL_SHELL32 1`, `#define WIN32_DLL_IMAGERES 2`
-- [ ] `static const win32_icon_map_entry_t shell32_icon_map[]` -- ~30 entries covering the most common shell32 indices
-- [ ] `static const win32_icon_map_entry_t imageres_icon_map[]` -- ~15 entries for imageres.dll
-- [ ] `icon_bitmap_t *win32_shell_icon(int dll, int index)` -- linear search; fallback to `icon_get(ICON_EXE_DEFAULT, 16)`
-- [ ] `system_icon_t win32_idi_to_sysicon(uintptr_t idi)` -- maps Win32 `IDI_APPLICATION=32512`, `IDI_ERROR=32513`, `IDI_QUESTION=32514`, `IDI_WARNING=32515`, `IDI_INFORMATION=32516` to corresponding `system_icon_t` values
+- [x] Define `win32_icon_map_entry_t` with an integer index and native icon ID in `include/desktop/win32/win32_icons.h`
+- [x] Assign `WIN32_DLL_SHELL32` value 1 and `WIN32_DLL_IMAGERES` value 2 in `include/desktop/win32/win32_icons.h`
+- [x] Map 30 Shell32 positions in `shell32_icon_map[]` in `src/desktop/win32/win32_icons.c`
+- [x] Map 16 Imageres positions in `imageres_icon_map[]` in `src/desktop/win32/win32_icons.c`
+- [x] Resolve the index by linear search in `win32_shell_icon_id()` and borrow its 16 px bitmap in `win32_shell_icon()` in `src/desktop/win32/win32_icons.c`. Unknown libraries and indices select the default executable.
+- [x] Map IDI values 32512 through 32516 to application, error, question, warning and information in `win32_idi_to_sysicon()` in `src/desktop/win32/win32_icons.c`. Compare the full pointer-sized value.
 - [ ] Commit: `"win32: shell icon index map -- shell32/imageres tables, win32_shell_icon(), IDI_* mapping"`
+
+**Test checkpoint:** The open-folder bitmap must be the injected 16 px cache entry, distinct from the default executable. A pointer with the low bits of an IDI must still select the default.
+
+> **Test runner:** `scripts\debug\kernel\run-desktop-tests.bat` (SUITE=desktop) | 3 Win32 icon suites, 14 assertions, 0 failures
 
 ## 2. GDI Device Context Stubs
 
@@ -235,7 +238,7 @@ title: "TODO-14 -- Win32 GDI / USER32 Desktop API Stubs"
 
 | ⭐  | Feature                    | 🪟 Win11                                                             | 🐧 Linux                                          | 🚀 Impossible OS                                                      |
 | --- | -------------------------- | -------------------------------------------------------------------- | ------------------------------------------------- | --------------------------------------------------------------------- |
-| 💎  | Shell icon index map       | ✅ shell32.dll + imageres.dll; full icon                             | ✅ XDG icon theme; `gtk_icon_theme_load_icon`; no | ⬜ §1 -- ~45 mapped entries; `win32_shell_icon(dll, index)`           |
+| 💎  | Shell icon index map       | ✅ shell32.dll + imageres.dll; full icon                             | ✅ XDG icon theme; `gtk_icon_theme_load_icon`; no | ✅ §1 30 Shell32 and 16 Imageres indices, five stock IDIs             |
 | 💎  | GDI device context         | ✅ Win32 GDI DC; GDI object                                          | ✅ Xlib `XCreateGC`; Cairo device contexts;       | ⬜ §2 -- 256-slot object table; `gfx_surface_t` backing               |
 | 💎  | GDI drawing                | ✅ Full GDI drawing API; ROP3                                        | ✅ Cairo/Xlib; Wine GDI drawing; full             | ⬜ §3 -- SRCCOPY+PATCOPY BitBlt; all wired to                         |
 | 💎  | GDI text                   | ✅ Win32 GDI text; font selection;                                   | ✅ Pango/Cairo text; Wine GDI text                | ⬜ §4 -- `ttf_draw_string` backend; `CreateFontA` maps weight/size    |
@@ -249,7 +252,7 @@ title: "TODO-14 -- Win32 GDI / USER32 Desktop API Stubs"
 ## Verification
 
 - [ ] `bash scripts/build.sh clean` → `tail -1 build/build.log` → `=== BUILD OK ===`
-- [ ] `win32_shell_icon(WIN32_DLL_SHELL32, 4)` → returns valid folder icon bitmap (non-NULL, non-zero pixels)
+- [x] `win32_shell_icon(WIN32_DLL_SHELL32, 4)` → returns valid folder icon bitmap (non-NULL, non-zero pixels)
 - [ ] `HDC hdc = CreateCompatibleDC(NULL); HBITMAP bmp = CreateCompatibleBitmap(hdc, 100, 100)` → non-zero handles; `DeleteObject(bmp); DeleteDC(hdc)` → no memory leak (PMM free confirmed via serial log)
 - [ ] `HDC hdc = GetDC(hwnd); Rectangle(hdc, 10, 10, 90, 90); ReleaseDC(hwnd, hdc)` → rectangle visible in QEMU window
 - [ ] `TextOutA(hdc, 10, 10, "Hello Win32", 11)` → text visible; `CreateFontA(-16, 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 0, 0, "Segoe UI")` → bold font selected

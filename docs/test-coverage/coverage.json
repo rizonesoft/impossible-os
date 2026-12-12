@@ -1,6 +1,6 @@
 {
-  "total_suites": 4125,
-  "total_assertions": 21671,
+  "total_suites": 4128,
+  "total_assertions": 21685,
   "files": [
     {"file": "test_ab_boot.c", "suites": 60, "assertions": 165},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -138,6 +138,7 @@
     {"file": "test_vfs.c", "suites": 16, "assertions": 74},
     {"file": "test_vmm.c", "suites": 30, "assertions": 233},
     {"file": "test_vpd.c", "suites": 2, "assertions": 22},
-    {"file": "test_watchdog.c", "suites": 16, "assertions": 17}
+    {"file": "test_watchdog.c", "suites": 16, "assertions": 17},
+    {"file": "test_win32_icons.c", "suites": 3, "assertions": 14}
   ]
 }
