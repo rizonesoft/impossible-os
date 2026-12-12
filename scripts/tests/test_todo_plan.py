@@ -6,6 +6,7 @@ own graph from it with the repository's builder and classifier, so these tests
 cover the whole path a real sync takes.
 """
 import importlib.util
+import hashlib
 import json
 import os
 import pathlib
@@ -619,6 +620,24 @@ def test_a_follow_up_of_a_track_section_joins_the_track_after_it():
         assert run(root, "--check").returncode == 0
 
 
+def test_a_follow_up_filed_in_a_continuation_file_joins_the_track_after_its_parent():
+    """A review past a file's cap files its follow-up in the file the parent continues in, with a provenance line
+    that names the parent file (scripts/review_spawn.py). The track takes it after its parent like any follow-up, so a
+    temporary lane pinned to the parent's phase gets it (2026-12-12, lanes section 38 round 1)."""
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d, beta_rows=[(1, "b1", "--", " ")], beta_bodies={1: ("Beta 1", "")})
+        (root / "todo" / "01-beta" / "TODO-02-more.md").write_text(todo(
+            "more", "01-beta", "TODO-02 -- More", [(1, "m1", "--", " ")],
+            {1: ("More 1", "\n> **Spawned-by:** section 1 (review) of [TODO-01-beta section 1]"
+                           "(TODO-01-beta.md#1-beta-1)\n")}))
+        assert run(root, "--seed").returncode == 0, run(root, "--seed").stderr
+        builds_first(root, f"D01 T01 {S}1")
+        assert run(root, "--sync").returncode == 0, run(root, "--check").stderr
+        rows_ = [ln.split("`")[1] for ln in (root / TRACK).read_text().splitlines() if ln.startswith("| [")]
+        assert rows_ == [f"D01 T01 {S}1", f"D01 T02 {S}1"], rows_
+        assert run(root, "--check").returncode == 0
+
+
 def test_a_track_with_a_lower_order_builds_before_one_named_earlier():
     """2026-12-12: the operator put the weekend plan ahead of the focus plan; file-name order put the focus plan first."""
     with tempfile.TemporaryDirectory() as d:
@@ -661,3 +680,221 @@ def test_a_track_row_that_names_no_section_fails_the_check():
                                   f"| [ ] | `D00 T01 {S}9` | Gone | none | 1 |\n")
         r = run(root, "--check")
         assert r.returncode == 1 and f"names D00 T01 {S}9, which is no section" in r.stderr, r.stderr
+
+
+def test_every_track_ends_with_the_writers_end_mark():
+    """A pinned lane reads the focus plan and refuses one without the mark: a save cut at a row boundary has none."""
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d)
+        assert run(root, "--seed").returncode == 0
+        builds_first(root, f"D01 T01 {S}1")
+        assert run(root, "--sync").returncode == 0
+        text = (root / TRACK).read_text()
+        lines = text.rstrip("\n").split("\n")
+        body = "\n".join(lines[:-1]).rstrip("\n") + "\n"
+        assert lines[-1] == f"<!-- track: end sha256={hashlib.sha256(body.encode()).hexdigest()} -->"
+        assert run(root, "--sync").returncode == 0 and run(root, "--check").returncode == 0
+        assert (root / TRACK).read_text() == text                         # a second sync certifies the same bytes
+        (root / TRACK).write_text(text.replace("| [ ]", "|  [ ]", 1))     # an edit after the sync
+        assert run(root, "--check").returncode == 1                       # the mark no longer certifies it: stale
+
+
+def test_a_track_that_lost_its_committed_end_mark_is_refused_not_marked_whole():
+    """Round 7: a sync after a cut save must not put the mark back and pass the cut file off as whole."""
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d)
+        assert run(root, "--seed").returncode == 0
+        builds_first(root, f"D01 T01 {S}1")
+        assert run(root, "--sync").returncode == 0
+        git = ["git", "-C", str(root), "-c", "user.email=t@e", "-c", "user.name=T", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "init", "-q"], check=True, timeout=30)
+        subprocess.run([*git, "add", "-A"], check=True, timeout=30)
+        subprocess.run([*git, "commit", "-qm", "seed"], check=True, timeout=30)
+        track = root / TRACK
+        whole = track.read_text()
+        track.write_text(whole[:whole.index("<!-- track: end")].rstrip("\n").rsplit("\n", 1)[0] + "\n")
+        r = run(root, "--sync")
+        assert r.returncode != 0 and "lost its end mark" in r.stderr, r.stderr
+        assert "<!-- track: end" not in track.read_text()
+
+
+def test_a_git_failure_never_lets_the_sync_mark_a_cut_track_whole():
+    """Round 8: a failed read of the committed copy cannot be told from "never committed"; the sync refuses."""
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d)
+        assert run(root, "--seed").returncode == 0
+        builds_first(root, f"D01 T01 {S}1")
+        assert run(root, "--sync").returncode == 0
+        git = ["git", "-C", str(root), "-c", "user.email=t@e", "-c", "user.name=T", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "init", "-q"], check=True, timeout=30)
+        subprocess.run([*git, "add", "-A"], check=True, timeout=30)
+        subprocess.run([*git, "commit", "-qm", "seed"], check=True, timeout=30)
+        track = root / TRACK
+        whole = track.read_text()
+        track.write_text(whole[:whole.index("<!-- track: end")].rstrip("\n").rsplit("\n", 1)[0] + "\n")
+        blob = subprocess.run([*git, "rev-parse", f"HEAD:{TRACK}"], capture_output=True, text=True, timeout=30,
+                              check=True).stdout.strip()
+        loose = root / ".git" / "objects" / blob[:2]
+        loose.chmod(0)                                # the committed copy cannot be read
+        try:
+            r = run(root, "--sync")
+        finally:
+            loose.chmod(0o755)
+        assert r.returncode != 0 and "<!-- track: end" not in track.read_text(), r.stderr
+
+
+def test_an_unresolvable_head_in_a_repository_with_commits_refuses_the_sync():
+    """Round 9: only a repository with no ref at all is unborn; a HEAD that fails to resolve otherwise is a failure."""
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d)
+        assert run(root, "--seed").returncode == 0
+        builds_first(root, f"D01 T01 {S}1")
+        assert run(root, "--sync").returncode == 0
+        git = ["git", "-C", str(root), "-c", "user.email=t@e", "-c", "user.name=T", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "init", "-q"], check=True, timeout=30)
+        subprocess.run([*git, "add", "-A"], check=True, timeout=30)
+        subprocess.run([*git, "commit", "-qm", "seed"], check=True, timeout=30)
+        track = root / TRACK
+        whole = track.read_text()
+        track.write_text(whole[:whole.index("<!-- track: end")].rstrip("\n").rsplit("\n", 1)[0] + "\n")
+        (root / ".git" / "HEAD").write_text("ref: refs/heads/elsewhere\n")   # HEAD resolves to nothing; refs exist
+        r = run(root, "--sync")
+        assert r.returncode != 0 and "<!-- track: end" not in track.read_text(), r.stderr
+
+
+def test_the_sync_refuses_to_certify_a_row_edited_out_of_shape():
+    """Redesign plan pass: a row without its leading pipe would drop out of the track (and a lane's pins) once the
+    sync certified the file; the sync refuses it instead."""
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d)
+        assert run(root, "--seed").returncode == 0
+        builds_first(root, f"D01 T01 {S}1")
+        assert run(root, "--sync").returncode == 0
+        track = root / TRACK
+        text = track.read_text()
+        row = [ln for ln in text.split("\n") if ln.startswith("| [")][0]
+        track.write_text(text.replace(row, row[1:]))
+        r = run(root, "--sync")
+        assert r.returncode != 0 and "cannot read" in r.stderr, r.stderr
+        assert run(root, "--check").returncode != 0
+
+
+def test_every_line_of_a_track_table_must_be_a_row_the_sync_reads():
+    """Redesign pass 2: a three-cell row with its leading pipe dropped has too few bars to look like a row; inside a
+    table it is still refused, never certified away."""
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d)
+        assert run(root, "--seed").returncode == 0
+        (root / TRACK).write_text("# Track\n\n| Done | Section | Deliverable |\n| :--: | --- | --- |\n"
+                                  f"| [ ] | `D01 T01 {S}1` | x |\n[ ] | `D01 T01 {S}2` | y |\n")
+        r = run(root, "--sync")
+        assert r.returncode != 0 and "cannot read" in r.stderr, r.stderr
+
+
+def test_a_track_naming_no_section_is_never_certified():
+    """Redesign pass 2: a failed sync must not publish a certificate for the row it refused."""
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d)
+        assert run(root, "--seed").returncode == 0
+        builds_first(root, f"D01 T01 {S}1")
+        assert run(root, "--sync").returncode == 0
+        track = root / TRACK
+        before = track.read_text()
+        track.write_text(before.replace(f"`D01 T01 {S}1`", f"`D01 T01 {S}999`"))
+        edited = track.read_text()
+        r = run(root, "--sync")
+        assert r.returncode != 0 and track.read_text() == edited       # left as edited: its old mark no longer fits
+
+
+def test_a_row_split_from_its_table_by_a_newline_is_refused():
+    """Redesign pass 3: a damaged row outside its table (its leading pipe turned into a newline) is still refused."""
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d)
+        assert run(root, "--seed").returncode == 0
+        (root / TRACK).write_text("# Track\n\n| Done | Section | Deliverable |\n| :--: | --- | --- |\n"
+                                  f"| [ ] | `D01 T01 {S}1` | x |\n\n[ ] | `D01 T01 {S}2` | y |\n")
+        r = run(root, "--sync")
+        assert r.returncode != 0 and "cannot read" in r.stderr, r.stderr
+
+
+def test_a_row_pasted_onto_a_table_header_is_refused():
+    """Redesign pass 4: a header line is a header only when nothing of a row rides on it."""
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d)
+        assert run(root, "--seed").returncode == 0
+        (root / TRACK).write_text("# Track\n\n| Done | Section | Deliverable | Needs | Items | [ ] | "
+                                  f"`D01 T01 {S}2` | y | none | 0 |\n| :--: | --- | --- | --- | ---: |\n"
+                                  f"| [ ] | `D01 T01 {S}1` | x | none | 0 |\n")
+        r = run(root, "--sync")
+        assert r.returncode != 0 and "cannot read" in r.stderr, r.stderr
+
+
+def test_a_row_fragment_beside_a_cell_bar_outside_a_table_is_refused():
+    """Redesign pass 5: a legacy row whose whole box cell became a newline leaves its address and title behind two
+    bars, outside the table; a section address beside a cell bar is refused anywhere."""
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d)
+        assert run(root, "--seed").returncode == 0
+        (root / TRACK).write_text("# Track\n\n| Done | Section | Deliverable |\n| :--: | --- | --- |\n"
+                                  f"| [ ] | `D01 T01 {S}1` | x |\n\n `D01 T01 {S}2` | y |\n")
+        r = run(root, "--sync")
+        assert r.returncode != 0 and "cannot read" in r.stderr, r.stderr
+
+
+def test_a_phase_heading_with_extra_spaces_is_the_same_phase_to_writer_and_reader():
+    """Redesign pass 5: the reader uses the writer's grammar (track_grammar), so Markdown whitespace in a heading
+    never moves rows to another phase on one side only."""
+    spec = importlib.util.spec_from_file_location("todo_plan_grammar", SCRIPT)
+    plan = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(plan)
+    text = (f"## 3.  Phase\n\n| Done | Section | Deliverable |\n| :--: | --- | --- |\n| [ ] | `D01 T01 {S}1` | x |\n"
+            f"\n##  7. Later\n\n| Done | Section | Deliverable |\n| :--: | --- | --- |\n| [ ] | `D01 T01 {S}2` | y |\n")
+    phases, bad = plan.track_grammar(text)
+    assert not bad and phases == {3: [f"D01 T01 {S}1"], 7: [f"D01 T01 {S}2"]}
+
+
+def test_a_phase_heading_carries_nothing_of_a_row_and_may_be_indented():
+    """Redesign pass 6: a row joined to its phase heading is refused; a heading indented up to three spaces is the
+    same phase; a heading that looks like a phase but is not one is refused."""
+    spec = importlib.util.spec_from_file_location("todo_plan_heading", SCRIPT)
+    plan = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(plan)
+    table = "| Done | Section | Deliverable |\n| :--: | --- | --- |\n"
+    joined = f"## 3. Phase | [ ] | `D01 T01 {S}1` | x |\n\n" + table + f"| [ ] | `D01 T01 {S}2` | y |\n"
+    assert plan.track_grammar(joined)[1]
+    indented = f"## 7. Seven\n\n{table}| [ ] | `D01 T01 {S}1` | x |\n\n   ## 8. Eight\n\n{table}| [ ] | `D01 T01 {S}2` | y |\n"
+    phases, bad = plan.track_grammar(indented)
+    assert not bad and phases == {7: [f"D01 T01 {S}1"], 8: [f"D01 T01 {S}2"]}
+    assert plan.track_grammar(f"###8. Not a phase\n\n{table}| [ ] | `D01 T01 {S}2` | y |\n")[1]
+    assert plan.track_grammar(f"## 8 No dot\n\n{table}| [ ] | `D01 T01 {S}2` | y |\n")[1]   # redesign pass 7
+
+
+def test_the_sync_never_certifies_a_focus_plan_that_lost_a_pinned_phase():
+    """Redesign pass 8: `## Phase 8. ...` is no phase heading, so phase 8's rows fall into phase 7; with phase 8
+    pinned in the lane map, the sync refuses instead of certifying a plan that would block every worker."""
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d)
+        assert run(root, "--seed").returncode == 0
+        (root / ".conclave").mkdir()
+        (root / ".conclave" / "lanes.toml").write_text('[lane.lane-13]\ntemporary = true\npin = ["phase 8"]\n')
+        table = "| Done | Section | Deliverable | Needs | Items |\n| :--: | --- | --- | --- | ---: |\n"
+        focus = root / "todo" / "focus-plan.md"
+        focus.write_text(f"# Focus\n\n## 7. Seven\n\n{table}| [ ] | `D01 T01 {S}1` | x | none | 0 |\n\n"
+                         f"## 8. Eight\n\n{table}| [ ] | `D01 T01 {S}2` | y | none | 0 |\n")
+        assert run(root, "--sync").returncode == 0, run(root, "--sync").stderr
+        focus.write_text(focus.read_text().replace("## 8. Eight", "## Phase 8. Eight"))
+        r = run(root, "--sync")
+        assert r.returncode != 0 and "phase 8" in r.stderr, r.stderr
+
+
+def test_a_fifo_in_place_of_the_lane_map_fails_the_sync_at_once():
+    """Performance pass: the focus plan's pin check never waits on a FIFO while the sync holds its lock."""
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d)
+        assert run(root, "--seed").returncode == 0
+        (root / ".conclave").mkdir()
+        os.mkfifo(root / ".conclave" / "lanes.toml")
+        table = "| Done | Section | Deliverable | Needs | Items |\n| :--: | --- | --- | --- | ---: |\n"
+        (root / "todo" / "focus-plan.md").write_text(f"# Focus\n\n## 7. Seven\n\n{table}| [ ] | `D01 T01 {S}1` | x | none | 0 |\n")
+        r = run(root, "--sync")                       # run() bounds it at 300 s; a blocking read would hit that
+        assert r.returncode != 0 and "lanes.toml" in r.stderr, r.stderr

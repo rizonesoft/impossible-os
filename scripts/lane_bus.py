@@ -69,6 +69,16 @@ def _load_review_pin():
 
 
 
+@functools.lru_cache(maxsize=1)
+def _load_todo_fence():
+    """scripts/todo_fence.py by path, as this script loads its other siblings (a pin narrowed to files reads their
+    successors the way the todo tools do)."""
+    spec = importlib.util.spec_from_file_location("todo_fence_bus", HERE / "todo_fence.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _load_review_scope():
     path = HERE / "review_scope.py"
     if not path.is_file():
@@ -1543,12 +1553,244 @@ def _admission_refusal(lane_map: dict, handoffs_data: dict) -> str | None:
     return None
 
 
-def _helper_refusal(lane_map: dict, lane: str, cand: dict, live: set[str]) -> str | None:
-    """Why LANE may not take CAND by a direct claim or an assignment, or None: a helper takes only pile
-    sections, a builder never a live helper's."""
+# Temporary lanes' pins. A pin names phases of the focus plan, so it resolves to that plan's rows: the plan sync files
+# every open review follow-up of a focus section under its parent (one filed in a continuation file too), so
+# follow-ups are rows as well. A "todo/<NN-domain>/TODO-<NN>" entry narrows the rows to that file and the successors it
+# declares. Both are read from the primary checkout, the one the lane records name, never a worker's older copy.
+FOCUS_PLAN = "todo/focus-plan.md"
+# scripts/todo-plan.py ends every track with `<!-- track: end sha256=<hex> -->`, the hash of everything above it.
+_TRACK_END_RE = re.compile(r"^<!-- track: end sha256=([0-9a-f]{64}) -->$")
+FOCUS_MAX = 1024 * 1024
+_FOCUS_REF_RE = re.compile(r"D(\d{2}) T([0-9A-Za-z]+) \u00a7(\d+)")   # a ref the writer's grammar returns
+
+
+@functools.lru_cache(maxsize=1)
+def _load_todo_plan():
+    """scripts/todo-plan.py by path: its track grammar is the one the sync certified the focus plan with."""
+    spec = importlib.util.spec_from_file_location("todo_plan_bus", HERE / "todo-plan.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+
+
+class PinUnreadable(BusError):
+    """The focus plan or a pinned file cannot be read: who owns a row cannot be told."""
+
+
+_PRIMARY: dict[str, Path | str] = {}                 # repo_root -> its primary checkout, or why it cannot be had
+
+
+def _primary_root(repo_root: Path) -> Path:
+    """The primary checkout of REPO_ROOT's repository (its git common directory's parent). Resolved once per admission
+    and passed to every read; when git cannot say, pins cannot be told and the admission refuses. Cached for the
+    command, and resolved before any lock is taken (_warm_primary_root), so no git call runs under the bus lock."""
+    key = str(repo_root)
+    if key not in _PRIMARY:                           # one git call per command, its failure remembered too
+        common = lanes._common_dir(repo_root)
+        _PRIMARY[key] = Path(common).parent if common else \
+            f"the primary checkout of {repo_root} cannot be resolved; which rows are pinned cannot be told"
+    got = _PRIMARY[key]
+    if isinstance(got, str):
+        raise PinUnreadable(got)
+    return got
+
+
+def _read_small(path: Path) -> str:
+    """A bounded, nonblocking read of a TODO input: a FIFO or an oversized file in its place never holds the bus lock."""
+    return lanes._read_record(path, FOCUS_MAX).decode("utf-8")
+
+
+def _focus_rows(root: Path) -> dict[int, set[tuple[str, int]]]:
+    """The focus plan's rows by phase: {phase: {(todo_file, section)}}, from ROOT, the primary checkout. A plan that
+    is missing, unreadable or holds no row (a delete-and-replace or a truncated write in progress) raises
+    PinUnreadable, so ownership is never guessed."""
+    try:
+        text = _read_small(root / FOCUS_PLAN)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PinUnreadable(f"{FOCUS_PLAN} cannot be read ({exc}); which rows are pinned cannot be told") from None
+    # Only the plan the sync certified is read: its end mark carries the hash of everything above it, so a save cut
+    # short, or any edit made since the last sync (an indented or reshaped row included), is refused, not guessed.
+    lines = text.replace("\r\n", "\n").split("\n")          # the writer hashes the text with LF line ends
+    marks = [i for i, ln in enumerate(lines) if _TRACK_END_RE.match(ln.strip())]
+    body = "\n".join(lines[:marks[-1]]).rstrip("\n") + "\n" if marks else ""
+    if not marks or any(ln.strip() for ln in lines[marks[-1] + 1:]) or len(marks) != 1 or \
+            hashlib.sha256(body.encode("utf-8")).hexdigest() != _TRACK_END_RE.match(lines[marks[-1]].strip()).group(1):
+        raise PinUnreadable(f"{FOCUS_PLAN} is not the plan the last sync certified (cut short, or edited since: run "
+                            "python3 scripts/todo-plan.py --sync); pins cannot be told")
+    text = body
+    # The writer's own grammar (scripts/todo-plan.py track_grammar): the sync certified exactly what it reads.
+    plan = _load_todo_plan()
+    phases, bad = plan.track_grammar(text)
+    if bad:
+        raise PinUnreadable(f"{FOCUS_PLAN} has a line that is no row ({bad[0][:60]!r}); pins cannot be told")
+    files: dict[tuple[str, str], str | None] = {}
+    rows: dict[int, set[tuple[str, int]]] = {}
+    for phase, refs in phases.items():
+        if phase is None:
+            continue
+        for ref in refs:
+            m = _FOCUS_REF_RE.fullmatch(ref)
+            if not m:
+                raise PinUnreadable(f"{FOCUS_PLAN} names {ref!r}, which is no section address; pins cannot be told")
+            dom, tok, sec = m.group(1), m.group(2), int(m.group(3))
+            if (dom, tok) not in files:
+                hits = sorted(p for d in (root / "todo").glob(f"{dom}-*") if d.is_dir()
+                              for p in d.glob(f"TODO-{tok}-*.md"))
+                files[(dom, tok)] = hits[0].relative_to(root).as_posix() if len(hits) == 1 else None
+            tf = files[(dom, tok)]
+            if not tf:                                # a row that names no one file: the plan is not whole
+                raise PinUnreadable(f"{FOCUS_PLAN} names D{dom} T{tok}, which is not one TODO file; pins cannot be told")
+            rows.setdefault(phase, set()).add((tf, sec))
+    if not rows:
+        raise PinUnreadable(f"{FOCUS_PLAN} holds no focus row; which rows are pinned cannot be told")
+    return rows
+
+
+PIN_SUCCESSOR_DEPTH = 20                             # continuation generations followed from one pinned file
+
+
+_PIN_FILES: dict[tuple[str, tuple[str, ...]], set[str]] = {}   # one admission view's closures (_admission_view clears)
+
+
+def _pin_files(root: Path, pin: list[str]) -> set[str]:
+    """The TODO files a pin's file entries admit: each entry's file and every file it continues in, transitively (a
+    continuation that fills names its own successor), read the way the todo tools read them (todo_fence.successors:
+    linked or plain, never a fenced example)."""
+    key = (str(root), tuple(pin))
+    if key in _PIN_FILES:
+        return _PIN_FILES[key]
+    todo_fence = _load_todo_fence()                  # loaded only when a pin narrows to files
+    todo_dir = root / "todo"
+    out: set[str] = set()
+    queue: list[tuple[str, int]] = []
+    for entry in pin:
+        if lanes.PIN_FILE_RE.fullmatch(entry):
+            d, stem = entry.rsplit("/", 1)
+            queue += [(p.relative_to(root).as_posix(), 0) for p in sorted((root / d).glob(f"{stem}-*.md"))]
+    while queue:
+        rel, depth = queue.pop()
+        if rel in out:
+            continue
+        out.add(rel)
+        path = root / rel
+        if not path.exists() or todo_dir not in path.parents:
+            continue
+        if depth >= PIN_SUCCESSOR_DEPTH:
+            raise PinUnreadable(f"{rel} is more than {PIN_SUCCESSOR_DEPTH} continuations from its pinned file; "
+                                "which rows are pinned cannot be told")
+        try:
+            text = _read_small(path)
+        except (OSError, UnicodeDecodeError) as exc:
+            raise PinUnreadable(f"{rel} cannot be read ({exc}); its successors cannot be told") from None
+        queue += [(succ, depth + 1) for succ, _title, _linked in todo_fence.successors(text, rel)]
+    _PIN_FILES[key] = out
+    return out
+
+
+def _pin_match(root: Path, cfg: dict, cand: dict, rows: dict[int, set[tuple[str, int]]]) -> bool:
+    """Whether CAND is in a temporary lane's pin (CFG): a row of a pinned phase, in a pinned file when any is named."""
+    pin = cfg.get("pin") or []
+    key = (cand["todo_file"], int(cand["section"]))
+    phases = {int(m.group(1)) for r in pin for m in [lanes.PIN_PHASE_RE.fullmatch(r)] if m}
+    if not any(key in rows.get(ph, ()) for ph in phases):
+        return False
+    files = [r for r in pin if lanes.PIN_FILE_RE.fullmatch(r)]
+    return not files or key[0] in _pin_files(root, files)
+
+
+def _pin_owner(root: Path, lane_map: dict, cand: dict, live: set[str],
+               rows: dict[int, set[tuple[str, int]]], but: str | None = None) -> str | None:
+    """The live temporary lane (other than BUT) whose pin holds CAND, or None: a pinned row returns to the others
+    when its lane stops."""
+    for name, cfg in lane_map["lanes"].items():
+        if name != but and cfg.get("temporary") and name in live and _pin_match(root, cfg, cand, rows):
+            return name
+    return None
+
+
+def _warm_primary_root(repo_root: Path) -> None:
+    """Resolve the primary checkout before the bus lock (the cache serves every locked attempt). A failure is
+    left for the locked attempt to report, where it refuses the admission."""
+    try:
+        _primary_root(repo_root)
+    except PinUnreadable:
+        pass  # fail-direction: the locked attempt calls it again and refuses on the same failure
+
+
+def _admission_view(repo_root: Path, lane: str) -> tuple[Path, dict, set[str], dict[int, set[tuple[str, int]]] | None]:
+    """One current view for a locked admission, every part from one resolved primary checkout: its root, its lane
+    map, the live lanes, and the focus rows (None when the plan cannot be read)."""
+    root = _primary_root(repo_root)
+    lane_map = _load_map(root)
+    live = {n for n, st in lanes.states(lane_map).items() if st == lanes.LIVE}
+    _PIN_FILES.clear()                              # files may have changed since the last attempt: read afresh
+    me = lane_map["lanes"].get(lane) or {}
+    if lane == lanes.MAIN or (not me.get("temporary")
+                              and not any(lane_map["lanes"][n].get("temporary") for n in live if n in lane_map["lanes"])):
+        return root, lane_map, live, {}            # no pin can decide this admission: nothing to read
+    try:
+        rows = _focus_rows(root)
+        # Every phase a pin names must be in the plan: a plan cut short before one is not a plan without its rows.
+        named = {int(m.group(1)) for cfg in lane_map["lanes"].values() for r in cfg.get("pin") or ()
+                 for m in [lanes.PIN_PHASE_RE.fullmatch(r)] if m}
+        if named - set(rows):
+            raise PinUnreadable(f"{FOCUS_PLAN} lacks pinned phase(s) {sorted(named - set(rows))}")
+        # Pins are disjoint as written (parse_map); a row reached through a continuation file must be too, or two
+        # live lanes would each refuse it as the other's.
+        owner: dict[tuple[str, int], str] = {}
+        for name, cfg in lane_map["lanes"].items():
+            if not cfg.get("temporary"):
+                continue
+            for key in {k for ph in rows for k in rows[ph]}:
+                if _pin_match(root, cfg, {"todo_file": key[0], "section": key[1]}, rows):
+                    if key in owner:
+                        raise PinUnreadable(f"{key[0]} section {key[1]} is in both {owner[key]}'s and {name}'s pins; "
+                                            "fix the pins in the lane map")
+                    owner[key] = name
+    except PinUnreadable:
+        rows = None
+    return root, lane_map, live, rows
+
+
+def _todo_file_ok(tf) -> bool:
+    """A TODO file named the one way a reservation key and a pin both spell it: a canonical repository path to a
+    `.md` file, never a directory spelling (`x.md/`), which pathlib would read as the same file under another key."""
+    return isinstance(tf, str) and lanes._canonical(tf) and tf.endswith(".md") and tf.startswith("todo/")
+
+
+def _retired_refusal(lane_map: dict, lane: str) -> str | None:
+    """Why LANE may not publish a claim now because it is being retired or no longer in LANE_MAP (the attempt's
+    current view of the primary checkout's map), or None. Read inside each locked attempt: lane.sh retire holds the
+    lane's worker-operation lock for its final bus check."""
     if lane == lanes.MAIN:
         return None
-    if lane_map["lanes"][lane].get("helper"):
+    if lanes._retiring(lane):
+        return f"{lane} is being retired (lane.sh retire); it takes no work"
+    if lane not in lane_map["lanes"]:
+        return f"{lane} is no longer in the lane map"
+    return None
+
+
+def _helper_refusal(lane_map: dict, lane: str, cand: dict, live: set[str], root: Path,
+                    rows: dict[int, set[tuple[str, int]]] | None) -> str | None:
+    """Why LANE may not take CAND by a direct claim or an assignment, or None: a temporary lane takes only its pin,
+    a helper only pile sections, and no worker a row another live temporary lane pins or a live helper's pile. With
+    the focus plan unreadable (ROWS None) no worker is admitted while a temporary lane is live or LANE is one."""
+    if lane == lanes.MAIN:
+        return None
+    cfg = lane_map["lanes"][lane]
+    if rows is None and (cfg.get("temporary") or any(lane_map["lanes"][n].get("temporary") for n in live)):
+        return f"{FOCUS_PLAN} cannot be read, so which rows are pinned cannot be told; try again"
+    rows = rows or {}
+    pinned = _pin_owner(root, lane_map, cand, live, rows, but=lane)
+    if pinned:
+        return f"the section is pinned to live temporary lane {pinned}"
+    if cfg.get("temporary"):
+        return None if _pin_match(root, cfg, cand, rows) else \
+            f"{lane} is a temporary lane pinned to {', '.join(cfg.get('pin', []))} and the section is outside its pin"
+    if cfg.get("helper"):
         return None if _pile_home(lane_map, cand) else f"{lane} is a helper lane and takes only pile sections"
     owner = _pile_owner(lane_map, cand, live)
     return f"the section is in live helper {owner}'s pile" if owner and owner != lane else None
@@ -1562,13 +1804,19 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
         _assert_orchestrator_caller(repo_root, lane_map)
     else:
         if lcfg.get("role") != "worker":
-            raise BusError("claim-next targets main or worker lanes (lane-1 to lane-8)")
+            raise BusError("claim-next targets main or worker lanes (lane-1 to lane-8, lane-11 to lane-14)")
         _assert_worker_caller(repo_root, lane_map, args.lane)
     candidates = _load_ready_candidates(repo_root, Path(args.candidates_json) if args.candidates_json else None)
     explicit_paths = _validate_paths(args.paths.split(","), allow_orchestrator=is_main) if args.paths else None
+    _warm_primary_root(repo_root)                  # git runs here, never under the bus lock
 
     def attempt(prep: _WorkerPrep | None) -> int | None:
         with lanes.bus_lock():
+            # One current view (the primary checkout's map and focus plan, the live lanes) for this whole attempt.
+            pin_root, now_map, live, rows = _admission_view(repo_root, args.lane)
+            retired = _retired_refusal(now_map, args.lane)
+            if retired:
+                raise BusError(retired)
             claims_data = _load_claims()
             claims = claims_data["claims"]
             handoffs_data = _load_handoffs()
@@ -1624,20 +1872,31 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
             other_paths = _other_reserved_paths(lane_map, claims_data, args.lane,
                                                 handoffs_data.get("handoffs", {}) if is_main else None)
             affinities = list(lcfg.get("affinity") or [])
-            live = {n for n, st in lanes.states(lane_map).items() if st == lanes.LIVE}
+            pin_cfg = lcfg if is_main else now_map["lanes"][args.lane]
+            if rows is None and not is_main and (pin_cfg.get("temporary") or any(
+                    now_map["lanes"][n].get("temporary") for n in live)):
+                print(json.dumps({"status": "waiting-for-pin", "lane": args.lane,
+                                  "reason": f"{FOCUS_PLAN} cannot be read, so which rows are pinned cannot be told"}))
+                return WAIT_OFFLINE_EXIT
+            rows = rows or {}
 
             def is_affinity(cand: dict) -> bool:
                 tf = cand["todo_file"]
                 return any(tf.startswith(f"todo/{dom}/") or tf.startswith(dom) for dom in affinities)
 
-            if lcfg.get("helper"):
+            if pin_cfg.get("temporary"):
+                # A temporary lane takes only its pin, and waits when none of it is claimable.
+                ordered = [c for c in candidates if _pin_match(pin_root, pin_cfg, c, rows)
+                           and _pin_owner(pin_root, now_map, c, live, rows, but=args.lane) is None]
+            elif lcfg.get("helper"):
                 # A helper never takes a plan row: its own pile first, then any other helper's pile (general).
                 why = _admission_refusal(lane_map, handoffs_data)
                 if why:
                     print(json.dumps({"status": "waiting-for-admission", "lane": args.lane, "reason": why}))
                     return WAIT_OFFLINE_EXIT
-                own = [c for c in candidates if _pile_home(lane_map, c) == args.lane]
-                piled = [c for c in candidates if c not in own and _pile_home(lane_map, c)]
+                unpinned = [c for c in candidates if _pin_owner(pin_root, now_map, c, live, rows) is None]
+                own = [c for c in unpinned if _pile_home(lane_map, c) == args.lane]
+                piled = [c for c in unpinned if c not in own and _pile_home(lane_map, c)]
                 # General: piles whose helper is off first, then a live helper's unclaimed sections.
                 general = [c for c in piled if _pile_owner(lane_map, c, live) is None] + \
                     [c for c in piled if _pile_owner(lane_map, c, live) is not None]
@@ -1646,14 +1905,17 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                     sorted(general, key=lambda c: c["todo_file"].startswith("todo/00-"))
             else:
                 # A section in a live helper's pile is that helper's; it returns to the builders when it stops.
-                mine = [c for c in candidates if is_main or _pile_owner(lane_map, c, live) is None]
+                # A live temporary lane's pinned row is that lane's; main is never kept off (the claim stops a
+                # double take).
+                mine = [c for c in candidates if is_main or (_pile_owner(lane_map, c, live) is None
+                                                              and _pin_owner(pin_root, now_map, c, live, rows) is None)]
                 ordered = [c for c in mine if is_affinity(c)] + [c for c in mine if not is_affinity(c)]
             chosen = None
             chosen_paths: list[str] = []
             skipped: list[dict] = []
             for cand in ordered:
                 tf, sec = cand["todo_file"], cand["section"]
-                if not lanes._canonical(tf):
+                if not _todo_file_ok(tf):
                     skipped.append({"claim": f"{tf} {SEC_SIGN}{sec}", "reason": "invalid todo path"})
                     continue
                 key = f"{tf} {SEC_SIGN}{sec}"
@@ -1698,6 +1960,11 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                 chosen_paths = c_paths
                 break
 
+            if chosen is None and pin_cfg.get("temporary"):
+                print(json.dumps({"status": "waiting-for-pin", "lane": args.lane,
+                                  "reason": f"nothing in the pin ({', '.join(pin_cfg.get('pin', []))}) is claimable",
+                                  "skipped": skipped[:10]}))
+                return WAIT_OFFLINE_EXIT
             if chosen is None:
                 print(json.dumps({"status": "no-disjoint-candidate", "lane": args.lane, "skipped": skipped[:10]}))
                 return 1
@@ -1754,7 +2021,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
             raise BusError("claim-section targets main or worker lanes")
         _assert_worker_caller(repo_root, lane_map, args.lane)
     todo_file = args.todo.strip()
-    if not lanes._canonical(todo_file):
+    if not _todo_file_ok(todo_file):
         raise BusError(f"invalid --todo path {todo_file!r}")
     if not is_main and lanes.covers_orchestrator_only(todo_file):
         raise BusError(f"path {todo_file!r} belongs exclusively to the orchestrator (main)")
@@ -1772,13 +2039,20 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
     routed = _refuse_claude_routed(lane_map, paths, is_main)
     if routed:
         raise BusError(routed)
-    live = {n for n, st in lanes.states(lane_map).items() if st == lanes.LIVE}
     cand = {"todo_file": todo_file, "section": sec, "text": _infer_section_text(repo_root, todo_file, sec)}
-    why = _helper_refusal(lane_map, args.lane, cand, live)
-    if why:
-        raise BusError(why)
+
+    def lane_refusal() -> str | None:
+        # Read again inside each locked attempt, from one current view: a lane that went live, or a map or focus
+        # plan that changed, after an earlier read is what decides.
+        root, now_map, live, rows = _admission_view(repo_root, args.lane)
+        return _retired_refusal(now_map, args.lane) or _helper_refusal(now_map, args.lane, cand, live, root, rows)
+
+    _warm_primary_root(repo_root)                  # git runs here, never under the bus lock
     def attempt(prep: _WorkerPrep | None) -> int | None:
         with lanes.bus_lock():
+            why = lane_refusal()
+            if why:
+                raise BusError(why)
             claims_data = _load_claims()
             claims = claims_data["claims"]
             handoffs_data = _load_handoffs()
@@ -1978,7 +2252,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
     if args.lane == lanes.MAIN or lcfg.get("role") != "worker":
         raise BusError("assign targets a worker lane")
     todo_file = args.todo.strip()
-    if not lanes._canonical(todo_file):
+    if not _todo_file_ok(todo_file):
         raise BusError(f"invalid --todo path {todo_file!r}")
     if lanes.covers_orchestrator_only(todo_file):
         raise BusError(f"path {todo_file!r} belongs exclusively to the orchestrator (main)")
@@ -1988,15 +2262,21 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
         raise BusError(routed)
     sec = int(args.section)
     key = f"{todo_file} {SEC_SIGN}{sec}"
-    live = {n for n, st in lanes.states(lane_map).items() if st == lanes.LIVE}
-    why = _helper_refusal(lane_map, args.lane,
-                          {"todo_file": todo_file, "section": sec, "text": _infer_section_text(repo_root, todo_file, sec)},
-                          live)
-    if why:
-        raise BusError(why)
+    cand = {"todo_file": todo_file, "section": sec, "text": _infer_section_text(repo_root, todo_file, sec)}
+
+    def lane_refusal() -> str | None:
+        # Read again inside each locked attempt, from one current view: a lane that went live, or a map or focus
+        # plan that changed, after an earlier read is what decides.
+        root, now_map, live, rows = _admission_view(repo_root, args.lane)
+        return _retired_refusal(now_map, args.lane) or _helper_refusal(now_map, args.lane, cand, live, root, rows)
+
+    _warm_primary_root(repo_root)                  # git runs here, never under the bus lock
 
     def attempt(prep: _WorkerPrep | None) -> int | None:
         with lanes.bus_lock():
+            why = lane_refusal()
+            if why:
+                raise BusError(why)
             claims_data = _load_claims()
             claims = claims_data["claims"]
             handoffs_data = _load_handoffs()
@@ -5595,6 +5875,7 @@ def cmd_status(args: argparse.Namespace, repo_root: Path) -> int:
                 "state": st,
                 "branch": lane_map["lanes"][name].get("branch", ""),
                 "affinity": lane_map["lanes"][name].get("affinity", []),
+                "pin": lane_map["lanes"][name].get("pin", []),
                 "leased_paths": leases.get(name, []),
                 "section": (rec or {}).get("section", ""),
                 "status": (rec or {}).get("status", "off"),

@@ -44,11 +44,13 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import heapq
 import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -76,6 +78,8 @@ def builds_first_order(lines: list) -> int:
             m = BUILDS_FIRST_ORDER_RE.search(line)
             return int(m.group(1)) if m else 100
     return 100
+# The parent file a follow-up filed in a continuation names (scripts/review_spawn.py _provenance).
+SPAWNED_FROM_RE = re.compile(r"\) of \[[^\]]*\]\(([^)#]+\.md)")  # parser-allow: own provenance line
 SPAWNED_RE = re.compile(r"^>\s*\*\*Spawned-by:\*\*\s*(?:\u00a7|section)\s*0*(?P<n>\d+)\b", re.I)
 TRACK_GLOB = "*-plan.md"  # in todo/, beside PLAN_REL, which is not a track
 SIGN = "§"
@@ -126,7 +130,7 @@ def row_title(raw: str) -> str:
 
 class Section:
     __slots__ = ("ref", "path", "n", "title", "box", "deps", "wait", "unmet", "blocked", "domain", "sort", "label", "selfdep", "dead",
-                 "needs", "items", "needs_fault", "needs_seen", "spawned")
+                 "needs", "items", "needs_fault", "needs_seen", "spawned", "spawned_path")
 
     def __init__(self, ref, path, n, title, box, domain, sort):
         self.ref, self.path, self.n, self.title, self.box = ref, path, n, title, box
@@ -141,7 +145,8 @@ class Section:
         self.needs = []     # the values of its **Needs:** line, in the order written
         self.items = 0      # its checklist items
         self.needs_seen = False
-        self.spawned = None  # the section of the same file its **Spawned-by:** line names, if any
+        self.spawned = None  # the section its **Spawned-by:** line names, if any
+        self.spawned_path = None  # that section's file when it is another one (a follow-up filed past the cap)
         self.needs_fault = None  # why its **Needs:** line cannot be read, if it cannot
 
 
@@ -292,6 +297,11 @@ def read_bodies(sections: dict, root: Path) -> None:
                 m = SPAWNED_RE.match(line)
                 if m and not todo_fence.spawned_from_elsewhere(line):
                     cur.spawned = int(m.group("n"))
+                elif m:      # `... (review) of [..](TODO-NN-x.md#..)`: the parent is in the file this one continues
+                    link = SPAWNED_FROM_RE.search(line)
+                    if link:
+                        cur.spawned = int(m.group("n"))
+                        cur.spawned_path = os.path.normpath(os.path.join(os.path.dirname(path), link.group(1)))
 
 
 def _read_needs(s: Section, value: str) -> None:
@@ -827,6 +837,141 @@ def staged_tree(root: Path):
     return tmp
 
 
+TRACK_END = "<!-- track: end -->"                    # the mark's prefix; the sync writes it with the body's hash
+TRACK_END_RE = re.compile(r"^<!-- track: end(?: sha256=[0-9a-f]{64})? -->$")
+
+
+BOX_FRAGMENT_RE = re.compile(r"\[[ x/]\]\s*\|")        # a row's box cell, wherever a damaged row left it
+# A track's table lines that are not rows: its header and separator.
+TABLE_FRAME_RE = re.compile(r"^\|\s*Done\s*\|\s*Section\s*\||^\|[\s:|-]+\|\s*$")
+
+
+TRACK_PHASE_RE = re.compile(r"^ {0,3}##\s+(\d{1,2})\.\s")   # a phase heading, `## 3. Title` (0 to 3 spaces before)
+PHASE_LIKE_RE = re.compile(r"^\s*#+\s*\d")                 # a heading opening with a number: a phase, or refused
+TRACK_REF_RE = re.compile("`(" + REF_PATTERN + ")`")
+
+
+def track_grammar(text: str) -> tuple:
+    """A track read the one way both its writer and scripts/lane_bus.py read it: ({phase: [ref, ...]}, [bad line]).
+    Rows under no phase heading are under phase None. A bad line is one that is neither a row the sync reads nor a
+    table frame while it sits in a table (from a header line to the first blank line), or that carries part of a
+    row (four or more cell bars, a box cell, or a section address beside a cell bar) outside one: a row edited out
+    of shape would otherwise drop silently out of the track and out of a temporary lane's pins."""
+    phases: dict = {}
+    bad, in_table, phase = [], False, None
+    for ln in text.replace("\r\n", "\n").split("\n"):
+        if not ln.strip():
+            in_table = False
+            continue
+        m = TRACK_PHASE_RE.match(ln)
+        if m or PHASE_LIKE_RE.match(ln):
+            # A heading carries nothing of a row, and one that looks like a phase is exactly one: otherwise rows
+            # would move to another phase, or a row joined to a heading would drop out unseen.
+            if not m or "|" in ln or BOX_FRAGMENT_RE.search(ln) or TRACK_REF_RE.search(ln):
+                bad.append(ln)
+            if m:
+                phase = int(m.group(1))
+            in_table = False
+            continue
+        frame = TABLE_FRAME_RE.match(ln) and not BOX_FRAGMENT_RE.search(ln) and "`" not in ln   # no row inside
+        if frame and ln.lstrip().startswith("|") and "Section" in ln:
+            in_table = True
+        row = ROW_RE.match(ln)
+        if row:
+            phases.setdefault(phase, []).append(row.group("ref"))
+            continue
+        if frame:
+            continue
+        if in_table or ln.count("|") >= 4 or BOX_FRAGMENT_RE.search(ln) or ("|" in ln and TRACK_REF_RE.search(ln)):
+            bad.append(ln)
+    return phases, bad
+
+
+FOCUS_TRACK = "todo/focus-plan.md"                    # the track temporary lanes' pins are read from
+
+
+def _read_regular(path: Path, cap: int) -> str:
+    """A small regular file's text, read without blocking: a FIFO or a device in its place is an OSError at once,
+    never a read that waits for a writer while the sync holds its lock."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+    with open(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_size > cap:
+            raise OSError(f"{path} is not a regular file of at most {cap} bytes")
+        return f.read(cap).decode("utf-8")
+
+
+def missing_pinned_phases(root: Path, track: Path, phases: dict) -> list:
+    """The phases the lane map's temporary pins name that the focus plan holds no row under: the sync never
+    certifies a focus plan whose pinned phase vanished (a heading reworded so its rows fell into another phase)."""
+    if track.relative_to(root).as_posix() != FOCUS_TRACK:
+        return []
+    try:
+        import tomllib
+        lanes_map = tomllib.loads(_read_regular(root / ".conclave" / "lanes.toml", 128 * 1024)).get("lane", {})
+    except FileNotFoundError:
+        return []                                     # no lane map: no pins to keep
+    except (OSError, ValueError) as exc:
+        raise PlanError(f".conclave/lanes.toml cannot be read ({exc}); the focus plan's pinned phases cannot be "
+                        "checked") from None
+    named = {int(m.group(1)) for cfg in lanes_map.values() if isinstance(cfg, dict)
+             for r in cfg.get("pin") or () if isinstance(r, str) for m in [re.fullmatch(r"phase (\d{1,2})", r)] if m}
+    return sorted(ph for ph in named if not phases.get(ph))
+
+
+def malformed_table_lines(text: str) -> list:
+    """The bad lines of a track (track_grammar): the sync refuses to certify a track that has any."""
+    return track_grammar(text)[1]
+
+
+def track_body(text: str) -> str:
+    """A track's text without its end mark: what the mark's hash certifies (lane_bus.py reads it the same way)."""
+    lines = [ln for ln in text.replace("\r\n", "\n").split("\n") if not TRACK_END_RE.match(ln.strip())]
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def certified(text: str) -> str:
+    """TEXT ending with the end mark that certifies it: the sha256 of its body. A reader that finds the mark and a
+    matching hash knows the file is exactly what the sync wrote, so a save cut short or edited since is never taken
+    for a whole plan (scripts/lane_bus.py reads a temporary lane's pins from the focus plan this way)."""
+    body = track_body(text)
+    return f"{body}\n<!-- track: end sha256={hashlib.sha256(body.encode('utf-8')).hexdigest()} -->\n"
+
+
+def _committed_with_end(root: Path, track: Path) -> bool:
+    """Whether the track's committed copy (HEAD) carries the end mark. A tree that is not a repository, a repository
+    with no commit yet, or a track git does not have, has no committed copy: the sync marks a new track itself. Any
+    other git failure cannot be told apart from a cut file and refuses the sync."""
+    rel = track.relative_to(root).as_posix()
+
+    def git(*args):
+        try:
+            return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise PlanError(f"git could not be asked about {rel}'s committed copy ({exc}); sync again") from None
+
+    top = git("rev-parse", "--is-inside-work-tree")
+    if top.returncode != 0:
+        if "not a git repository" in top.stderr:
+            return False
+        raise PlanError(f"git cannot say whether {rel} is committed ({top.stderr.strip()}); sync again")
+    head = git("rev-parse", "--verify", "-q", "HEAD")
+    if head.returncode != 0:
+        refs = git("for-each-ref", "--count=1")
+        if refs.returncode == 0 and not refs.stdout.strip():
+            return False                              # an unborn repository: nothing is committed yet
+        raise PlanError(f"git cannot resolve HEAD ({head.stderr.strip()}); sync again")
+    listed = git("ls-tree", "HEAD", "--", rel)
+    if listed.returncode != 0:
+        raise PlanError(f"git cannot list {rel} in HEAD ({listed.stderr.strip()}); sync again")
+    if not listed.stdout.strip():
+        return False                                  # a track HEAD does not have
+    shown = git("show", f"HEAD:{rel}")
+    if shown.returncode != 0:
+        raise PlanError(f"git cannot read {rel} from HEAD ({shown.stderr.strip()}); sync again")
+    return any(TRACK_END_RE.match(ln.strip()) for ln in shown.stdout.split("\n"))
+
+
 def synced_track(text: str, sections: dict) -> tuple:
     """A track's text with every row rewritten from its section, and the rows that name no section."""
     lines = text.split("\n")
@@ -857,7 +1002,7 @@ def with_follow_ups(lines: list, sections: dict) -> list:
     def ancestors(s):
         out = []
         while s is not None and s.spawned is not None:
-            s = by_place.get((s.path, s.spawned))
+            s = by_place.get((s.spawned_path or s.path, s.spawned))
             if s is None or s.ref in out:
                 break
             out.append(s.ref)
@@ -977,8 +1122,21 @@ def main(argv=None) -> int:
             tracks = []
             for tp in track_paths(root):
                 told = tp.read_text(encoding="utf-8")
+                if not any(TRACK_END_RE.match(ln.strip()) for ln in told.split("\n")) and _committed_with_end(root, tp):
+                    raise PlanError(f"{tp.relative_to(root)} has lost its end mark ({TRACK_END}), which its committed "
+                                    "copy has: a save was cut short. Restore the file (git checkout or the editor's "
+                                    "copy), then sync; the sync never marks a cut file whole")
+                phases, bad = track_grammar(told)            # one parse serves both checks
+                lost = missing_pinned_phases(root, tp, phases)
+                if lost:
+                    raise PlanError(f"{tp.relative_to(root)} has no rows under phase {', '.join(map(str, lost))}, which "
+                                    "a temporary lane's pin in .conclave/lanes.toml names: restore the phase heading "
+                                    "(`## N. Title`) or change the pin, then sync")
+                if bad:
+                    raise PlanError(f"{tp.relative_to(root)} has a table line the sync cannot read ({bad[0][:60]!r}); "
+                                    "fix the row (`| [ ] | `Dnn Tnn \u00a7n` | ... |`), then sync")
                 tnew, dead = synced_track(told, sections)
-                tracks.append((tp, told, aligned(tnew), dead))
+                tracks.append((tp, told, certified(aligned(tnew)), dead))
             leading = sorted((t[2].split("\n") for t in tracks if any(map(BUILDS_FIRST_RE.match, t[2].split("\n")))),
                              key=builds_first_order)
             if leading:
@@ -1000,6 +1158,9 @@ def main(argv=None) -> int:
                 rel = tp.relative_to(root).as_posix()
                 problems += [f"{rel} names {r}, which is no section: correct the row" for r in dead]
                 if args.sync:
+                    if dead:                         # never certify a track that names no section: left as it is
+                        say(f"todo-plan: {rel} not written (a row names no section)")
+                        continue
                     if tnew != told:
                         write_atomic(tp, tnew, told)
                     say(f"todo-plan: {rel} {'updated' if tnew != told else 'already current'}")

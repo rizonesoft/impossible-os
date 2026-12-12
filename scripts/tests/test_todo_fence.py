@@ -4396,3 +4396,21 @@ def check(name, cond):                                   # noqa: F811
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def test_a_successor_line_of_unclosed_brackets_is_read_in_linear_time():
+    """A malformed declaration (thousands of `[`) must not stall the readers that hold a lock while they read it
+    (scripts/lane_bus.py follows a pinned file's successors under the bus lock; 80,000 brackets took 17 s)."""
+    import time as _time
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+    import todo_fence
+    text = "> **Continued in:** " + "[" * 80000 + "\n\n## 1. One\n"
+    start = _time.monotonic()
+    assert todo_fence.successors(text, "todo/02-kernel-core/TODO-01-x.md") == []
+    assert _time.monotonic() - start < 2.0
+    start = _time.monotonic()
+    assert todo_fence.successors("> **Continued in:** " + "TODO-11-" * 60000 + "\n\n## 1. One\n",
+                                 "todo/02-kernel-core/TODO-01-x.md") == []
+    assert _time.monotonic() - start < 2.0                    # repeated bare prefixes: linear too
+    linked = "> **Continued in:** [TODO-09 -- More](TODO-09-more.md)\n\n## 1. One\n"
+    assert todo_fence.successors(linked, "todo/02-kernel-core/TODO-01-x.md")[0][0] == "todo/02-kernel-core/TODO-09-more.md"

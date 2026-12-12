@@ -62,7 +62,7 @@ def loop_alerts(name: str, subjects: list[str]) -> list[str]:
 
 ROOT = Path(sh("git", "-C", str(HERE), "rev-parse", "--path-format=absolute", "--git-common-dir").strip()).parent
 D = ROOT / ".claude/overnight/watcher"
-LANES = tuple(f"lane-{n}" for n in range(1, 9))   # 4 to 8 are the optional helpers
+LANES = tuple(f"lane-{n}" for n in (*range(1, 9), *range(11, 15)))   # 4 to 8 helpers, 11 to 14 temporary
 
 
 def git(*a: str) -> str:

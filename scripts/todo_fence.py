@@ -173,8 +173,10 @@ def section_blocks(text: str, unmasked: bool = False) -> list:
 
 CONTINUED_PREFIX = "> **Continued in:** "
 # A successor is named with the repository's two-digit TODO number (`TODO-11-`), so one number has one spelling.
-_SUCCESSOR = re.compile(r"\[(?P<title>[^\]]+)\]\((?P<link>TODO-\d\d-[A-Za-z0-9-]+\.md)\)"   # parser-allow: own pointer
-                        r"|(?P<bare>TODO-\d\d-[A-Za-z0-9-]+\.md)(?:\s*\((?P<named>[^)]+)\))?")
+# Every repeat is bounded (a title 200 characters, a file name 120, a plain-text name 200), so each match attempt
+# scans a fixed span and a malformed line (thousands of `[`, or of `TODO-11-`) reads in linear time.
+_SUCCESSOR = re.compile(r"\[(?P<title>[^\]\[]{1,200})\]\((?P<link>TODO-\d\d-[A-Za-z0-9-]{1,120}\.md)\)"   # parser-allow: own pointer
+                        r"|(?P<bare>TODO-\d\d-[A-Za-z0-9-]{1,120}\.md)(?:\s*\((?P<named>[^)(]{1,200})\))?")
 
 
 def successors(text: str, todo: str, with_line: bool = False) -> list:

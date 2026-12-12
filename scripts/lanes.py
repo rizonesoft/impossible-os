@@ -28,10 +28,12 @@ import os
 import posixpath
 import re
 import secrets
+import shutil
 import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 from pathlib import Path
@@ -41,13 +43,19 @@ OUTPUTS = ("commits", "reports")
 ROLES = ("orchestrator", "worker")
 STATUSES = ("idle", "working", "waiting-integration", "integrating")
 LANE_KEYS = {"engine", "model", "worktree", "paths", "output", "limits"}
-OPTIONAL_LANE_KEYS = {"role", "branch", "affinity", "effort", "helper", "pile"}
+OPTIONAL_LANE_KEYS = {"role", "branch", "affinity", "effort", "helper", "pile", "temporary", "pin"}
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 TOP_KEYS = {"stale_secs", "generated", "lane", "routing", "helpers"}
 # A helper lane's pile is a list of rules over claimable sections (docs/specs/2026-12-02-helper-lanes-design.md):
 # "spawned-by:<domain>" (a follow-up section in that todo/ domain), "spawned-by:*" (any follow-up section) and
 # "file:<todo path>" (every section of that TODO file).
 PILE_RULE_RE = re.compile(r"(?:spawned-by:(?:\*|\d\d-[a-z0-9-]+)|file:todo/\d\d-[a-z0-9-]+/[A-Za-z0-9._-]+\.md)")
+# A temporary lane's pin: "phase <N>" names a phase of todo/focus-plan.md, whose rows (and the
+# review follow-ups the plan sync files under them) the lane may claim; "todo/<NN-domain>/TODO-<NN>" narrows those
+# rows to one TODO file. A pin holds at least one phase, so it can never name rows outside the focus plan.
+PIN_PHASE_RE = re.compile(r"phase ([1-9]\d?|0)")      # one spelling per phase: never "phase 03"
+PIN_FILE_RE = re.compile(r"todo/\d\d-[a-z0-9-]+/TODO-\d\d")
+TEMP_LANE_NAMES = ("lane-11", "lane-12", "lane-13", "lane-14")
 LIVE, OFF, DAMAGED = "live", "off", "damaged"
 GIT_SECS = 10
 CHECKOUT_DIRS = (".conclave", "scripts")           # the map and this script live in every checkout
@@ -201,6 +209,21 @@ def parse_map(text: str) -> dict:
                   f"[lane.{name}] a helper needs a pile of rules (spawned-by:<domain>, spawned-by:*, file:<todo path>)")
         else:
             _need("pile" not in lane, f"[lane.{name}] pile is only for a helper lane")
+        _need(("temporary" in lane) == (name in TEMP_LANE_NAMES),
+              f"[lane.{name}] temporary = true belongs on lanes 11 to 14 and only there")
+        if "temporary" in lane:
+            _need(lane["temporary"] is True and lane.get("role") == "worker"
+                  and not {"helper", "pile", "affinity"} & set(lane) and lane.get("branch") == f"lane/{name}",
+                  f"[lane.{name}] a temporary lane is a worker on branch lane/{name} with temporary = true and no "
+                  "helper, pile or affinity")
+            pin = lane.get("pin")
+            _need(isinstance(pin, list) and all(isinstance(r, str) and (PIN_PHASE_RE.fullmatch(r) or PIN_FILE_RE.fullmatch(r))
+                                                for r in pin)
+                  and any(PIN_PHASE_RE.fullmatch(r) for r in pin),
+                  f"[lane.{name}] a temporary lane needs a pin: one or more \"phase <N>\" and optional "
+                  "\"todo/<NN-domain>/TODO-<NN>\" entries")
+        else:
+            _need("pin" not in lane, f"[lane.{name}] pin is only for a temporary lane")
         if name == MAIN:
             _need(not lane["paths"] and lane["worktree"] == ".",
                   "[lane.main] owns the remainder: paths = [] and worktree = \".\"")
@@ -212,6 +235,16 @@ def parse_map(text: str) -> dict:
             _need(len(p) <= ENTRY_MAX, f"[lane.{name}] path {p[:40]!r}... is longer than {ENTRY_MAX} characters")
             _need(p.count("/") <= DEPTH_MAX, f"[lane.{name}] path {p!r} is more than {DEPTH_MAX} directories deep")
             owned.append((p, name))
+    # Two temporary lanes may not pin one row: pins overlap when they share a phase and either names no file or
+    # both name one file (a row has one owner, decided by the map, not by which lane happens to be live).
+    pins = [(n, lane["pin"]) for n, lane in lanes.items() if "pin" in lane]
+    for i, (a, pa) in enumerate(pins):
+        for b, pb in pins[i + 1:]:
+            fa, fb = {r for r in pa if PIN_FILE_RE.fullmatch(r)}, {r for r in pb if PIN_FILE_RE.fullmatch(r)}
+            shared = {int(m.group(1)) for r in pa for m in [PIN_PHASE_RE.fullmatch(r)] if m} & \
+                {int(m.group(1)) for r in pb for m in [PIN_PHASE_RE.fullmatch(r)] if m}
+            _need(not shared or (fa and fb and not fa & fb),
+                  f"[lane.{a}] and [lane.{b}] pin the same rows (phase {', '.join(map(str, sorted(shared)))})")
     # Sorted, whatever a directory prefix holds comes straight after it, so neighbours are the only overlaps.
     owned.sort()
     for (p, name), (q, other) in zip(owned, owned[1:]):
@@ -1351,7 +1384,8 @@ def _assert_lanes_cli_caller(root: Path, cmd: str, target_lane: str) -> None:
 # -------------------------------------------------------------------------------------------------
 CORE_LANES = (MAIN, "lane-1", "lane-2", "lane-3")       # what `start all` starts: the runner and the builders
 HELPER_LANES = ("lane-4", "lane-5", "lane-6", "lane-7", "lane-8")   # optional, each started by hand
-LIFE_LANES = CORE_LANES + HELPER_LANES
+TEMP_LANES = TEMP_LANE_NAMES                                     # temporary focus-plan lanes, started by hand
+LIFE_LANES = CORE_LANES + HELPER_LANES + TEMP_LANES
 
 
 def _mapped_lanes(names: tuple[str, ...]) -> tuple[str, ...]:
@@ -1365,7 +1399,7 @@ def _mapped_lanes(names: tuple[str, ...]) -> tuple[str, ...]:
 LIFE_TAG = "IMPOSSIBLE_OS_LANE_PROC"
 LIFE_SESSION_TAG = "IMPOSSIBLE_OS_LANE_SESSION_NAME"
 LIFE_ROOT = Path(__file__).resolve().parent.parent
-_LIFE_SESSION_RE = re.compile(r"^impossible-os-(?:orchestrator|lane-[1-8])(?:-heartbeat)?-\d{14}-[0-9a-f]{4,8}$")
+_LIFE_SESSION_RE = re.compile(r"^impossible-os-(?:orchestrator|lane-(?:[1-8]|1[1-4]))(?:-heartbeat)?-\d{14}-[0-9a-f]{4,8}$")
 STOPPED = 10                                         # tick: the lane is disarmed, the heartbeat ends
 ALIVE, DEAD, UNKNOWN = "alive", "dead", "unknown"
 
@@ -2148,6 +2182,11 @@ def _prompt(lane_map: dict, lane: str, mode: str) -> str:
                   f"({', '.join(cfg.get('pile', []))}), then other helpers' piles, never an ordinary plan row. "
                   "When it answers waiting-for-admission, main's integration queue or the host's memory is full: "
                   "wait and try again later, do not work around it.")
+    if cfg.get("temporary"):
+        extra += (f" You are {lane}, a TEMPORARY focus-plan lane pinned to {', '.join(cfg.get('pin', []))} of "
+                  "todo/focus-plan.md: claim-next, claim-section and assign give you only those rows and their review "
+                  "follow-ups. When claim-next answers waiting-for-pin, nothing in your pin is ready: wait and poll "
+                  "again, never take another row.")
     return f"{role_text}\n\n{extra}"
 
 
@@ -2156,13 +2195,22 @@ def _git_ok(cwd: Path, *args: str) -> subprocess.CompletedProcess:
                         capture_output=True, text=True, cwd=LIFE_ROOT)
 
 
+_COMMON: dict[str, str] = {}                          # paths whose common directory git has named, this command
+
+
 def _common_dir(path: Path) -> str:
     """PATH's git common directory, resolved; "" when git cannot say. Read as bytes and decoded the way the
-    OS names files: a directory name need not be UTF-8 (section 75 round 5)."""
+    OS names files: a directory name need not be UTF-8 (section 75 round 5). A name once given is kept for the
+    command, so a caller that resolved it before taking a lock never runs git under it; "" is never kept."""
+    if str(path) in _COMMON:
+        return _COMMON[str(path)]
     r = _run_bounded(["git", "-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir"], 30,
                      "git rev-parse", capture_output=True, cwd=LIFE_ROOT)
     out = r.stdout.removesuffix(b"\n")
-    return os.path.realpath(os.fsdecode(out)) if r.returncode == 0 and out else ""
+    got = os.path.realpath(os.fsdecode(out)) if r.returncode == 0 and out else ""
+    if got:
+        _COMMON[str(path)] = got
+    return got
 
 
 def _prepare_checkout(lane_map: dict, lane: str, agents: bool = True) -> Path:
@@ -2791,6 +2839,12 @@ def life_start(lane: str, mode: str, began: int | None = None) -> int:
         raise LifeError(f"agy is not on PATH ({os.environ.get('PATH')}). Start from a login shell.")
     with _runner_lock_settled(), lane_lock(lane):       # the order run.sh uses: main runner, then lane
         _step("start:locked")
+        # Under the lock retire takes too: a lane being retired never starts again, and a
+        # map entry retire removed while this start waited is read here, not from before the lock.
+        if _retiring(lane):
+            raise LifeError(f"{lane} is being retired (lane.sh retire {lane}); it does not start again")
+        lane_map = working_map(LIFE_ROOT)
+        _lane_cfg(lane_map, lane)
         _bus_owner(bind=False)                        # refuse another clone's bus, without binding one yet
         _single_lane_conflict(lane)
         _prepare_checkout(lane_map, lane)
@@ -2842,6 +2896,255 @@ def life_start(lane: str, mode: str, began: int | None = None) -> int:
             write_life(lane, life)
             _finish_stop(lane, life)
             raise
+    return 0
+
+
+def _retiring(lane: str) -> bool:
+    return (life_dir(lane) / "retiring").exists()
+
+
+BUS_STATE_MAX = 64 * 1024 * 1024                     # claims.json / handoffs.json, read without blocking
+# Handoff states a retired lane may not leave behind: main still imports their receipts from the lane's checkout.
+_RETIRE_OUTSTANDING = ("ready", "integrating", "rolling-back")
+
+
+def _retire_outstanding(lane: str) -> list[str]:
+    """The lane's work main has not settled: handoffs it still imports or rolls back, and claims a stop kept."""
+    out: list[str] = []
+    with bus_lock(shared=True):
+        for name, key in (("handoffs.json", "handoffs"), ("claims.json", "claims")):
+            try:
+                data = json.loads(_read_record(bus_dir() / name, BUS_STATE_MAX).decode("utf-8"))
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError) as exc:
+                raise LifeError(f"cannot read {bus_dir() / name} ({exc}); nothing was retired") from None
+            for rid, rec in (data.get(key) or {}).items():
+                if not isinstance(rec, dict):
+                    continue
+                if key == "handoffs" and rec.get("lane") == lane and rec.get("state") in _RETIRE_OUTSTANDING:
+                    out.append(f"handoff {rid} is {rec.get('state')}")
+                if key == "claims" and rec.get("owner") == lane and rec.get("state") != "landed":
+                    out.append(f"claim {rid} is {rec.get('state')}")
+    return out
+
+
+def _map_without(text: str, lane: str) -> str:
+    """The lane map's text without LANE's table: from its `[lane.<name>]` header (a trailing comment allowed) to the next
+    table header, less the comment and blank lines just before that header, which describe the next table. The
+    caller checks the result parses to the old map less exactly that lane."""
+    lines = text.splitlines(keepends=True)
+    head = re.compile(r"^\s*\[\s*lane\s*\.\s*" + re.escape(lane) + r"\s*\]\s*(?:#.*)?$")
+    table = re.compile(r"^\s*\[\[?\s*[A-Za-z0-9_.\"' -]+\]\]?\s*(?:#.*)?$")
+    at = next((i for i, ln in enumerate(lines) if head.match(ln.rstrip("\n"))), None)
+    if at is None:
+        return text
+    end = next((i for i in range(at + 1, len(lines)) if table.match(lines[i].rstrip("\n"))), len(lines))
+    while end > at + 1 and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith("#")) \
+            and end < len(lines):
+        end -= 1                                     # the next table's own comment block and separating blank
+    return "".join(lines[:at] + lines[end:])
+
+
+# lane-desktop.sh remove-one's exit status when there is no Windows desktop (no PowerShell): nothing to remove.
+NO_DESKTOP = 3
+
+
+def _branch_worktrees(branch: str) -> list[str] | None:
+    """The checkouts that have BRANCH checked out (git worktree list), or None when git cannot say."""
+    r = _git_ok(LIFE_ROOT, "worktree", "list", "--porcelain")
+    if r.returncode != 0:
+        return None
+    out, cur = [], None
+    for line in r.stdout.splitlines():
+        if line.startswith("worktree "):
+            cur = os.path.realpath(line[len("worktree "):])
+        elif line == f"branch refs/heads/{branch}" and cur:
+            out.append(cur)
+    return out
+
+
+def _retire_checkout(lane_map: dict, lane: str, cfg: dict) -> list[str]:
+    """Remove a stopped temporary lane's checkout and branch, or say what is kept. Nothing is removed unless the
+    lane's checkout has its branch checked out (never a detached or other HEAD, nor a checkout elsewhere), and main
+    holds that branch's tip; the branch is deleted only at the tip that was checked, and never main's."""
+    kept: list[str] = []
+    tree = _worktree(lane_map, lane)
+    branch = cfg.get("branch") or f"lane/{lane}"
+    main_branch = str(lane_map["lanes"][MAIN].get("branch") or "main")
+    if branch in ("main", main_branch) or branch != f"lane/{lane}":
+        return [f"branch {branch} (not this lane's own lane/{lane})"]
+    there = _git_ok(LIFE_ROOT, "show-ref", "--verify", "-q", f"refs/heads/{branch}")
+    if there.returncode not in (0, 1):
+        return [f"branch {branch} (git cannot say whether it exists)"]
+    sym = _git_ok(LIFE_ROOT, "symbolic-ref", "-q", f"refs/heads/{branch}")
+    if sym.returncode == 0:                          # a symbolic ref names another branch: never this lane's to delete
+        return [f"branch {branch} (a symbolic ref to {sym.stdout.strip()})"]
+    if sym.returncode != 1:
+        return [f"branch {branch} (git cannot say whether it is a symbolic ref)"]
+    sha = ""
+    if there.returncode == 0:
+        tip = _git_ok(LIFE_ROOT, "rev-parse", "--verify", "-q", f"refs/heads/{branch}^{{commit}}")
+        if tip.returncode != 0:
+            return [f"branch {branch} (its tip cannot be read)"]
+        sha = tip.stdout.strip()
+    users = _branch_worktrees(branch)               # never pruned here: another worktree's registration is not ours
+    if users is None:
+        return [f"branch {branch} (git cannot list the checkouts that use it)"]
+    if any(u != str(tree) for u in users):
+        kept.append(f"branch {branch} (checked out at {', '.join(u for u in users if u != str(tree))})")
+    if str(tree) in users and not tree.exists():
+        kept.append(f"worktree {tree} (registered but missing: repair or prune it by hand)")
+    if tree.exists():
+        head = _git_ok(tree, "symbolic-ref", "-q", "HEAD")
+        at = _git_ok(tree, "rev-parse", "--verify", "-q", "HEAD^{commit}")
+        if head.returncode != 0 or head.stdout.strip() != f"refs/heads/{branch}":
+            kept.append(f"worktree {tree} (its HEAD is not {branch}: "
+                        f"{head.stdout.strip() or 'detached at ' + at.stdout.strip()[:12]})")
+        elif at.returncode != 0 or at.stdout.strip() != sha:
+            kept.append(f"worktree {tree} (its HEAD cannot be matched to {branch})")
+    if not kept and sha and _git_ok(LIFE_ROOT, "merge-base", "--is-ancestor", sha, "refs/heads/main").returncode != 0:
+        kept.append(f"branch {branch} at {sha[:12]} (main does not hold it)")
+    if not kept and tree.exists():
+        rm = _git_ok(LIFE_ROOT, "worktree", "remove", str(tree))
+        if rm.returncode != 0:
+            kept.append(f"worktree {tree} ({(rm.stderr or '').strip() or 'git refused'})")
+    if not kept and sha and _git_ok(LIFE_ROOT, "update-ref", "--no-deref", "-d", f"refs/heads/{branch}",
+                                    sha).returncode != 0:
+        kept.append(f"branch {branch} (it moved while being retired)")
+    return kept
+
+
+def _settled(lane: str) -> bool:
+    """LANE is stopped, from what exists (reconcile reads the tagged processes and sessions), not only its record.
+    The caller holds the lane lock."""
+    life = reconcile(lane)
+    return not (life.get("armed") or life.get("stopping") or lane in _stop_request()
+                or any(_running(life, k) != DEAD for k in ("writer", "heartbeat")))
+
+
+def _exchange(a: Path, b: Path) -> None:
+    """Swap two paths atomically (Linux renameat2 RENAME_EXCHANGE): neither name is ever missing or overwritten."""
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renameat2(-100, os.fsencode(a), -100, os.fsencode(b), 2) != 0:   # AT_FDCWD, RENAME_EXCHANGE
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), str(a))
+
+
+def _replace_map(path: Path, old: str, new: str, lane: str) -> None:
+    """Install NEW as the map only if the map it displaces is OLD. The swap is one atomic exchange with a file in the
+    git directory (same filesystem, outside the tree), so the map path always holds a whole file, and the displaced
+    one is never deleted: an editor still writing through a descriptor it opened before the swap writes into that
+    kept copy. A displaced map that is not OLD (an edit saved meanwhile) is swapped back; whatever the second swap
+    displaces is kept too. Each attempt has its own file, so no version is ever overwritten or lost."""
+    common = _common_dir(LIFE_ROOT)
+    if not common:
+        raise LifeError(f"the git directory of {LIFE_ROOT} cannot be resolved; [lane.{lane}] stays mapped")
+    keep = Path(common) / "lane-retire"
+    keep.mkdir(exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=f"lanes-{lane}-{time.strftime('%Y%m%d-%H%M%S')}-", suffix=".toml", dir=keep)
+    side = Path(name)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(new)
+    try:
+        _exchange(side, path)
+    except OSError as exc:                           # nothing moved: the map is as it was
+        side.unlink(missing_ok=True)
+        raise LifeError(f"{MAP} could not be swapped ({exc}); [lane.{lane}] is still mapped and {lane} stays "
+                        f"retiring: remove the table by hand") from None
+    try:
+        displaced = _read_record(side, MAP_MAX).decode("utf-8")   # never a FIFO's open: bounded and nonblocking
+    except (OSError, UnicodeDecodeError):
+        displaced = None
+    if displaced == old:
+        print(f"the map before the retire is kept at {side}")
+        return
+    try:
+        _exchange(side, path)                        # undo: the displaced map goes back, this one goes aside again
+    except OSError as exc:
+        raise LifeError(f"{MAP} changed while {lane} was being retired and could not be swapped back ({exc}); "
+                        f"the map that was there is {side}: compare and restore it by hand") from None
+    raise LifeError(f"{MAP} changed while {lane} was being retired; it is restored, and {side} holds what the "
+                    f"restore displaced (the new map, or a save made in between): run lane.sh retire {lane} again")
+
+
+def life_retire(lane: str) -> int:
+    """Retire a temporary lane: stop it, then remove its worktree, branch, shortcut, map entry and records. Refused
+    while main has its work unsettled or the bus is another clone's; whatever cannot be removed safely is kept and
+    reported, and the lane stays mapped and retiring (no start, recovery, claim or setup) until a later retire."""
+    if lane not in TEMP_LANES:
+        raise LifeError(f"only a temporary lane (lane-11 to lane-14) is retired; {lane} is not one", 2)
+    _caller_refuses("stop")
+    if not _common_dir(LIFE_ROOT):                    # resolved here, so no git runs under the runner lock below
+        raise LifeError(f"{LIFE_ROOT} has no git directory git can name; nothing was retired")
+    _bus_owner(bind=False)                           # another clone's bus: refused before anything is written
+    prior, _ = read_life(lane)
+    if prior.get("root") not in (None, str(LIFE_ROOT)):
+        raise LifeError(f"{lane}'s lifecycle record belongs to {prior.get('root')}, not {LIFE_ROOT}")
+    path = LIFE_ROOT / MAP
+    try:                                             # the whole map: any edit to it while this runs refuses the retire
+        old_map = _read_record(path, MAP_MAX).decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise LifeError(f"{MAP} cannot be read ({exc}); nothing was retired") from None
+    lane_map = parse_map(old_map)
+    cfg = lane_map["lanes"].get(lane)
+    new_map = None
+    if cfg:                                          # the map edit is proven before anything is removed
+        new_map = _map_without(old_map, lane)
+        left = parse_map(new_map)["lanes"]
+        if set(left) != set(lane_map["lanes"]) - {lane} or any(left[n] != lane_map["lanes"][n] for n in left):
+            raise LifeError(f"{MAP}: [lane.{lane}] cannot be removed on its own; edit the map by hand", 2)
+    open_work = _retire_outstanding(lane)
+    if open_work:
+        raise LifeError(f"{lane} has work main has not settled ({'; '.join(open_work)}); land or reject it first")
+    with _runner_lock_settled(), lane_lock(lane):
+        _bus_owner(bind=True)                        # this repository's bus from here on: no other clone binds it
+        prior, _ = read_life(lane)
+        if prior.get("root") not in (None, str(LIFE_ROOT)):
+            raise LifeError(f"{lane}'s lifecycle record belongs to {prior.get('root')}, not {LIFE_ROOT}")
+        life_dir(lane).mkdir(parents=True, exist_ok=True)
+        (life_dir(lane) / "retiring").write_text(f"{time.time()}\n", encoding="utf-8")
+    life_stop(lane)                                  # always: a missing or damaged record still has its processes found
+    # The worker-operation lock too (lane_bus._worker_op_lock): a claim or an assignment prepared before this
+    # point either published already, and the bus check below sees it, or publishes after, and its locked
+    # attempt refuses a retiring lane.
+    # Only this lane's locks: the slow cleanup (git, the desktop helper) never holds the main-runner lock other lanes'
+    # starts and recoveries wait on; a start of this lane takes its lane lock and finds the retiring mark.
+    with lane_lock(lane), _flock(bus_dir() / f"worker-{lane}.lock", 10.0, f"the {lane} worker-operation lock"):
+        _bus_owner(bind=False)
+        if not _settled(lane):
+            raise LifeError(f"{lane}'s stop is still finishing; run lane.sh retire {lane} again")
+        open_work = _retire_outstanding(lane)
+        if open_work:                                # handed off while it stopped: it stays stopped, not retired
+            (life_dir(lane) / "retiring").unlink(missing_ok=True)
+            raise LifeError(f"{lane} handed off work while stopping ({'; '.join(open_work)}); it is stopped, "
+                            "not retired: land or reject it, then retire again")
+        try:
+            now_map = _read_record(path, MAP_MAX).decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            now_map = None                           # fail-direction: unreadable counts as changed, so nothing is removed
+        if now_map != old_map:
+            raise LifeError(f"{MAP} changed while {lane} was being retired; run lane.sh retire {lane} again")
+        kept = _retire_checkout(lane_map, lane, cfg) if cfg else []
+        if kept:
+            for k in kept:
+                print(f"kept: {k}")
+            raise LifeError(f"{lane} is stopped and stays retiring: land or remove what was kept, then retire again")
+        sc = _run_bounded(["bash", str(LIFE_ROOT / "scripts/lane-desktop.sh"), "remove-one", lane], 60,
+                          "lane-desktop.sh remove-one", capture_output=True, text=True)
+        if sc.returncode == NO_DESKTOP:
+            print(f"no Windows desktop here: {lane} has no shortcut to remove")
+        elif sc.returncode != 0:                     # retried by the next retire: the lane stays mapped and retiring
+            raise LifeError(f"{lane}'s shortcut could not be removed ({(sc.stderr or '').strip() or 'failed'}); "
+                            f"it stays retiring: run lane.sh retire {lane} again")
+        if new_map is not None:
+            _replace_map(path, old_map, new_map, lane)
+            print(f"removed [lane.{lane}] from {MAP}: commit it")
+        clear(lane)
+        shutil.rmtree(life_dir(lane), ignore_errors=True)
+    print(f"retired {lane}")
     return 0
 
 
@@ -3407,9 +3710,9 @@ def life_tick(lane: str) -> int:
             life = reconcile(lane, finish_stop=False)   # again: the lock was let go to take them in order
             ended = not life.get("armed") or life.get("stopping") or lane in _stop_request()
             pending = lane in _stop_request()
-            if not ended and _running(life, "writer") == DEAD \
+            if not ended and _running(life, "writer") == DEAD and not _retiring(lane) \
                     and time.time() >= float((life.get("recovery") or {}).get("wait_until") or 0):
-                _recover(lane_map, lane, life)
+                _recover(lane_map, lane, life)          # a lane being retired is never relaunched
             if not ended:
                 _tick_alive(lane, life)
         if ended:
@@ -3541,10 +3844,11 @@ def _canon_lane(raw: str, allow_all: bool) -> str:
     lane = {"orchestrator": MAIN}.get(raw, raw)
     if lane in LIFE_LANES or (allow_all and lane == "all"):
         return lane
-    raise LifeError(f"unknown lane {raw!r} (orchestrator, lane-1 to lane-8{', all' if allow_all else ''})", 2)
+    raise LifeError(f"unknown lane {raw!r} (orchestrator, lane-1 to lane-8, lane-11 to lane-14"
+                    f"{', all' if allow_all else ''})", 2)
 
 
-LANE_USAGE = "usage: lane.sh setup-worktrees|start|attach|watch|send|stop|status ..."
+LANE_USAGE = "usage: lane.sh setup-worktrees|start|attach|watch|send|stop|status|retire ..."
 
 
 def _primary_only() -> None:
@@ -3567,11 +3871,11 @@ def lane_main(argv: list[str]) -> int:
             if any(a.startswith("--effort") for a in rest[1:]):
                 raise LifeError("lane.sh start rejects --effort: a lane's effort comes from .conclave/lanes.toml", 2)
             if set(rest[1:]) - {"--fresh"}:
-                raise LifeError("usage: lane.sh start <orchestrator|lane-1..lane-8|all> [--fresh]", 2)
+                raise LifeError("usage: lane.sh start <orchestrator|lane-1..lane-8|lane-11..lane-14|all> [--fresh]", 2)
             mode = "fresh" if "--fresh" in rest[1:] else "resume"
             lane = _canon_lane(rest[0], True)
             began = _stop_gen()                      # one read for every target (the single-transaction lane lifecycle)
-            for one in CORE_LANES if lane == "all" else (lane,):   # a helper lane starts only by name
+            for one in CORE_LANES if lane == "all" else (lane,):   # a helper or temporary lane starts only by name
                 life_start(one, mode, began)
             return 0
         if cmd == "stop" and len(rest) == 1:
@@ -3602,10 +3906,19 @@ def lane_main(argv: list[str]) -> int:
             return life_finish(_canon_lane(rest[0], True))
         if cmd == "exec" and len(rest) >= 4 and rest[2] == "--":
             return life_exec(_canon_lane(rest[0], False), rest[1], rest[3:])
+        if cmd == "retire" and rest:
+            targets = list(dict.fromkeys(_canon_lane(r, False) for r in rest))
+            # Each target may need a whole stop and its cleanup (git, the shortcut helper): its own budget.
+            _set_deadline(len(targets) * (_command_secs("stop") + 120))
+            for one in targets:
+                life_retire(one)
+            return 0
         if cmd == "setup-worktrees":
-            lane_map = working_map(LIFE_ROOT)
             for one in _mapped_lanes(LIFE_LANES[1:]):
-                _prepare_checkout(lane_map, one, agents=False)
+                with lane_lock(one):                 # retire holds it: a retired lane's checkout is never remade
+                    lane_map = working_map(LIFE_ROOT)
+                    if one in lane_map["lanes"] and not _retiring(one):
+                        _prepare_checkout(lane_map, one, agents=False)
             return 0
         print(LANE_USAGE, file=sys.stderr)
         return 2

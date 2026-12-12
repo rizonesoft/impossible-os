@@ -207,3 +207,5 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator             | none  |     7 |
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                      | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                        | none  |    13 |
+
+<!-- track: end sha256=a82ab86ee3866340074820dbc514be15e00f073f58b4b6de554a354fdeeac4c6 -->

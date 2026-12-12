@@ -200,3 +200,67 @@ branch = "lane/lane-8"
 helper = true
 pile = ["file:todo/08-graphics-ui/TODO-17-win11-parity-inventory.md"]
 limits = { memory = "6G", cpu = "200%" }
+
+# Temporary focus-plan lanes (temporary = true; operator 2026-12-12, todo/answers.md Q141): agy
+# workers like lanes 1 to 3, each started by hand and strictly pinned to focus-plan rows (a `pin` of "phase <N>",
+# narrowed by "todo/<NN-domain>/TODO-<NN>" files). A pinned lane claims only its pin and waits when none of it is
+# ready; while it is live no other worker takes its pinned rows. Removed with `lane.sh retire lane-11 lane-12 lane-13`.
+# Phase 3 kernel: scheduler, SMP, APIC and time.
+[lane.lane-11]
+engine = "agy"
+model = "gemini-4-neon-medium"
+effort = "medium"
+worktree = "../impossible-os-lane-11"
+paths = []
+output = "commits"
+role = "worker"
+branch = "lane/lane-11"
+temporary = true
+pin = [
+    "phase 3",
+    "todo/03-memory-concurrency/TODO-06",
+    "todo/03-memory-concurrency/TODO-07",
+    "todo/02-kernel-core/TODO-08",
+    "todo/04-drivers-hardware/TODO-02",
+]
+limits = { memory = "6G", cpu = "200%" }
+
+# Phase 3 desktop: input, window manager, terminal and release QA.
+[lane.lane-12]
+engine = "agy"
+model = "gemini-4-neon-medium"
+effort = "medium"
+worktree = "../impossible-os-lane-12"
+paths = []
+output = "commits"
+role = "worker"
+branch = "lane/lane-12"
+temporary = true
+pin = [
+    "phase 3",
+    "todo/06-desktop-foundation/TODO-03",
+    "todo/08-graphics-ui/TODO-08",
+    "todo/09-desktop-shell/TODO-08",
+    "todo/15-installer-release/TODO-04",
+]
+limits = { memory = "6G", cpu = "200%" }
+
+# Phase 8: memory faster than Windows and Linux.
+[lane.lane-13]
+engine = "agy"
+model = "gemini-4-neon-medium"
+effort = "medium"
+worktree = "../impossible-os-lane-13"
+paths = []
+output = "commits"
+role = "worker"
+branch = "lane/lane-13"
+temporary = true
+pin = [
+    "phase 8",
+    "todo/03-memory-concurrency/TODO-01",
+    "todo/03-memory-concurrency/TODO-03",
+    "todo/03-memory-concurrency/TODO-04",
+    "todo/03-memory-concurrency/TODO-05",
+]
+limits = { memory = "6G", cpu = "200%" }

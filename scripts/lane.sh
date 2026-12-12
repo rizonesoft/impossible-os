@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # lane.sh -- the four Antigravity CLI (`agy`) lanes of Impossible OS.
 #
-#   bash scripts/lane.sh start <orchestrator|lane-1..lane-8|all> [--fresh]
-#   bash scripts/lane.sh attach|watch <orchestrator|lane-1..lane-8>
-#   bash scripts/lane.sh send <orchestrator|lane-1..lane-8|all> "<instruction>"
+#   bash scripts/lane.sh start <orchestrator|lane-1..lane-8|lane-11..lane-14|all> [--fresh]
+#   bash scripts/lane.sh attach|watch <orchestrator|lane-1..lane-8|lane-11..lane-14>
+#   bash scripts/lane.sh send <orchestrator|lane-1..lane-8|lane-11..lane-14|all> "<instruction>"
 #   bash scripts/lane.sh status [lane]
-#   bash scripts/lane.sh stop <orchestrator|lane-1..lane-8|all>
+#   bash scripts/lane.sh stop <orchestrator|lane-1..lane-8|lane-11..lane-14|all>
+#   bash scripts/lane.sh retire <lane-11..lane-14> ...
 #   bash scripts/lane.sh setup-worktrees
 #
 # The lanes' lifecycle (records, reconcile, launch, stop, routing) lives in scripts/lanes.py, under

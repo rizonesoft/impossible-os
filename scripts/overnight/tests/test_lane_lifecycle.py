@@ -1623,3 +1623,223 @@ def test_an_open_lane_window_does_not_hold_a_nudge_back_but_typing_does(monkeypa
     assert lanes._attached("sock", "s") is True             # cannot tell: never "nobody is there"
     out.update(rc=1, stdout="")
     assert lanes._attached("sock", "s") is True
+
+
+# --- retiring a temporary focus-plan lane (lane.sh retire) ---------------------------------------------------------
+def _temp_table() -> str:
+    mod = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(mod)
+    return mod.TEMP_TABLE
+
+
+def _desktop_stub(ctx, rc: int) -> None:
+    """scripts/lane-desktop.sh as retire runs it: exit 3 is "no Windows desktop", anything else a failed removal."""
+    stub = ctx["primary"] / "scripts/lane-desktop.sh"
+    stub.write_text(f"#!/bin/sh\nexit {rc}\n")
+    stub.chmod(0o755)
+
+
+@pytest.fixture
+def temp_env(lane_env):
+    primary = lane_env["primary"]
+    path = primary / ".conclave/lanes.toml"
+    path.write_text(path.read_text() + _temp_table())
+    _desktop_stub(lane_env, 3)
+    subprocess.run([*GIT, "-C", str(primary), "add", "-A"], check=True, timeout=30)
+    subprocess.run([*GIT, "-C", str(primary), "commit", "-qm", "lane-11"], check=True, timeout=30)
+    lane(lane_env, "setup-worktrees")
+    tree = primary.parent / "impossible-os-lane-11"
+    assert tree.is_dir()
+    return {**lane_env, "tree": tree}
+
+
+def _branch(ctx, name: str = "lane/lane-11") -> bool:
+    return subprocess.run([*GIT, "-C", str(ctx["primary"]), "rev-parse", "--verify", "-q", f"refs/heads/{name}"],
+                          capture_output=True, timeout=30).returncode == 0
+
+
+def _mapped(ctx) -> bool:
+    return "[lane.lane-11]" in (ctx["primary"] / ".conclave/lanes.toml").read_text()
+
+
+def test_retire_removes_a_started_clean_lane(temp_env):
+    r = lane(temp_env, "start", "lane-11")
+    assert r.returncode == 0, r.stdout + r.stderr
+    r = lane(temp_env, "retire", "lane-11")
+    assert r.returncode == 0 and "retired lane-11" in r.stdout, r.stdout + r.stderr
+    assert not temp_env["tree"].exists() and not _branch(temp_env) and not _mapped(temp_env)
+    assert not (temp_env["state"] / "impossible-os/lanes/sessions/lane-11").exists()
+    assert _tagged(temp_env, "lane-11") == {"writer": [], "heartbeat": []}
+    assert _branch(temp_env, "lane/lane-1")                      # only the retired lane is touched
+
+
+def test_retire_keeps_a_branch_main_does_not_hold_and_the_lane_stays_retiring(temp_env):
+    (temp_env["tree"] / "work.c").write_text("int w;\n")
+    subprocess.run([*GIT, "-C", str(temp_env["tree"]), "add", "work.c"], check=True, timeout=30)
+    subprocess.run([*GIT, "-C", str(temp_env["tree"]), "commit", "-qm", "unlanded"], check=True, timeout=30)
+    r = lane(temp_env, "retire", "lane-11")
+    assert r.returncode != 0 and "main does not hold it" in r.stdout + r.stderr
+    assert temp_env["tree"].is_dir() and _branch(temp_env) and _mapped(temp_env)
+    r = lane(temp_env, "start", "lane-11")
+    assert r.returncode != 0 and "being retired" in r.stdout + r.stderr
+    shutil.rmtree(temp_env["tree"])                              # the checkout is gone, but the branch still is not
+    subprocess.run([*GIT, "-C", str(temp_env["primary"]), "worktree", "prune"], check=True, timeout=30)
+    lane(temp_env, "setup-worktrees")                            # a retiring lane's checkout is never made again
+    assert not temp_env["tree"].exists()
+
+
+def test_retire_keeps_a_detached_checkout_with_unlanded_work(temp_env):
+    tree = temp_env["tree"]
+    subprocess.run([*GIT, "-C", str(tree), "checkout", "-q", "--detach"], check=True, timeout=30)
+    (tree / "work.c").write_text("int w;\n")
+    subprocess.run([*GIT, "-C", str(tree), "add", "work.c"], check=True, timeout=30)
+    subprocess.run([*GIT, "-C", str(tree), "commit", "-qm", "detached"], check=True, timeout=30)
+    r = lane(temp_env, "retire", "lane-11")
+    assert r.returncode != 0 and "is not lane/lane-11" in r.stdout + r.stderr
+    assert tree.is_dir() and (tree / "work.c").exists() and _mapped(temp_env)
+
+
+def test_retire_is_refused_while_main_has_the_lanes_work_unsettled(temp_env):
+    r = lane(temp_env, "start", "lane-11")
+    assert r.returncode == 0, r.stdout + r.stderr
+    bus = temp_env["state"] / "impossible-os/lanes/bus"
+    bus.mkdir(parents=True, exist_ok=True)
+    (bus / "handoffs.json").write_text(json.dumps({"handoffs": {"h1": {"lane": "lane-11", "state": "ready"}}}))
+    r = lane(temp_env, "retire", "lane-11")
+    assert r.returncode != 0 and "handoff h1 is ready" in r.stdout + r.stderr
+    assert temp_env["tree"].is_dir() and _branch(temp_env) and _mapped(temp_env)
+    assert not (temp_env["state"] / "impossible-os/lanes/sessions/lane-11/retiring").exists()
+    assert _life(temp_env, "lane-11").get("armed") is True       # refused before anything: the lane still runs
+
+
+def test_a_failed_shortcut_removal_keeps_the_lane_retiring_until_a_retry(temp_env):
+    _desktop_stub(temp_env, 1)
+    r = lane(temp_env, "retire", "lane-11")
+    assert r.returncode != 0 and "shortcut could not be removed" in r.stdout + r.stderr
+    assert _mapped(temp_env) and (temp_env["state"] / "impossible-os/lanes/sessions/lane-11/retiring").exists()
+    _desktop_stub(temp_env, 0)
+    r = lane(temp_env, "retire", "lane-11")
+    assert r.returncode == 0 and not _mapped(temp_env), r.stdout + r.stderr
+
+
+def test_only_a_temporary_lane_is_retired(temp_env):
+    r = lane(temp_env, "retire", "lane-1")
+    assert r.returncode != 0 and "only a temporary lane" in r.stdout + r.stderr
+    assert _branch(temp_env, "lane/lane-1")
+
+
+def test_retire_stops_a_writer_whose_record_is_damaged(temp_env):
+    r = lane(temp_env, "start", "lane-11")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _tagged(temp_env, "lane-11")["writer"]
+    (temp_env["state"] / "impossible-os/lanes/sessions/lane-11/life.json").write_text("{not json")
+    r = lane(temp_env, "retire", "lane-11")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _tagged(temp_env, "lane-11") == {"writer": [], "heartbeat": []} and not temp_env["tree"].exists()
+
+
+def test_retire_refuses_another_clones_bus_and_writes_nothing(temp_env):
+    bus = temp_env["state"] / "impossible-os/lanes/bus"
+    bus.mkdir(parents=True, exist_ok=True)
+    (bus / "repo.json").write_text(json.dumps({"common_dir": "/somewhere/else/.git"}))
+    r = lane(temp_env, "retire", "lane-11")
+    assert r.returncode != 0 and "belong to" in r.stdout + r.stderr
+    assert not (temp_env["state"] / "impossible-os/lanes/sessions/lane-11/retiring").exists()
+    assert temp_env["tree"].is_dir() and _mapped(temp_env)
+
+
+def test_a_retiring_lanes_dead_writer_is_not_relaunched(temp_env):
+    r = lane(temp_env, "start", "lane-11")
+    assert r.returncode == 0, r.stdout + r.stderr
+    (temp_env["state"] / "impossible-os/lanes/sessions/lane-11/retiring").write_text("0\n")   # an interrupted retire
+    for pid in _tagged(temp_env, "lane-11")["writer"]:
+        os.kill(pid, signal.SIGKILL)
+    deadline = time.time() + 10
+    while _tagged(temp_env, "lane-11")["writer"] and time.time() < deadline:
+        time.sleep(0.1)
+    lane(temp_env, "tick", "lane-11")
+    assert _tagged(temp_env, "lane-11")["writer"] == []
+
+
+def test_retire_keeps_a_moved_checkout_of_its_branch(temp_env):
+    moved = temp_env["primary"].parent / "moved-lane-11"
+    subprocess.run([*GIT, "-C", str(temp_env["primary"]), "worktree", "move", str(temp_env["tree"]), str(moved)],
+                   check=True, timeout=30)
+    r = lane(temp_env, "retire", "lane-11")
+    assert r.returncode != 0 and "checked out at" in r.stdout + r.stderr
+    assert moved.is_dir() and _branch(temp_env) and _mapped(temp_env)
+
+
+def test_retire_never_deletes_main_through_a_symbolic_lane_ref(temp_env):
+    primary = temp_env["primary"]
+    subprocess.run([*GIT, "-C", str(primary), "worktree", "remove", str(temp_env["tree"])], check=True, timeout=30)
+    subprocess.run([*GIT, "-C", str(primary), "update-ref", "-d", "refs/heads/lane/lane-11"], check=True, timeout=30)
+    subprocess.run([*GIT, "-C", str(primary), "symbolic-ref", "refs/heads/lane/lane-11", "refs/heads/main"],
+                   check=True, timeout=30)
+    r = lane(temp_env, "retire", "lane-11")
+    assert r.returncode != 0 and "symbolic ref" in r.stdout + r.stderr
+    assert _branch(temp_env, "main") and _mapped(temp_env)
+
+
+def test_retire_refuses_when_the_map_changes_while_it_runs(temp_env):
+    stub = temp_env["primary"] / "scripts/lane-desktop.sh"
+    stub.write_text("#!/bin/sh\necho '# edited while retiring' >> .conclave/lanes.toml\nexit 3\n")
+    stub.chmod(0o755)
+    r = lane(temp_env, "retire", "lane-11")
+    assert r.returncode != 0 and "changed while" in r.stdout + r.stderr
+    assert _mapped(temp_env) and "# edited while retiring" in (temp_env["primary"] / ".conclave/lanes.toml").read_text()
+
+
+def test_retire_leaves_other_worktree_registrations_and_binds_the_bus(temp_env):
+    primary = temp_env["primary"]
+    other = primary.parent / "unrelated"
+    subprocess.run([*GIT, "-C", str(primary), "worktree", "add", "-q", "--detach", str(other), "main"],
+                   check=True, timeout=30)
+    os.rename(other, primary.parent / "unrelated-moved")      # moved by hand: git still has its registration
+    r = lane(temp_env, "retire", "lane-11")
+    assert r.returncode == 0, r.stdout + r.stderr
+    listing = subprocess.run([*GIT, "-C", str(primary), "worktree", "list", "--porcelain"], capture_output=True,
+                             text=True, timeout=30).stdout
+    assert f"worktree {other}" in listing                     # never pruned by a retire
+    owner = json.loads((temp_env["state"] / "impossible-os/lanes/bus/repo.json").read_text())
+    assert owner["repo_root"] == str(primary)
+
+
+def test_a_setup_waiting_on_the_lane_lock_sees_a_retire_that_held_it(temp_env):
+    """Setup and retire serialise on the lane lock: a setup that waits while retire holds it, and finds the retiring
+    mark when it gets the lock, never makes the checkout again (round P3: setup against retire)."""
+    primary = temp_env["primary"]
+    subprocess.run([*GIT, "-C", str(primary), "worktree", "remove", str(temp_env["tree"])], check=True, timeout=30)
+    lock = temp_env["state"] / "impossible-os/lanes/locks/lane-11.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+    import fcntl
+    fcntl.flock(fd, fcntl.LOCK_EX)                   # retire holds the lane lock
+    setup = subprocess.Popen(["bash", str(primary / "scripts/lane.sh"), "setup-worktrees"], env=temp_env["env"],
+                             cwd=primary, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(1.0)
+    mark = temp_env["state"] / "impossible-os/lanes/sessions/lane-11/retiring"
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    mark.write_text("0\n")                           # ... and marks the lane before letting go
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    os.close(fd)
+    out, err = setup.communicate(timeout=60)
+    assert setup.returncode == 0, out + err
+    assert not temp_env["tree"].exists()
+
+
+def test_lane_desktop_remove_one_never_reads_a_damaged_map(tmp_path):
+    """Performance pass: only install, remove and check list the lanes; remove-one and start never open the map,
+    so a FIFO in its place cannot hang them."""
+    root = tmp_path / "repo"
+    (root / "scripts").mkdir(parents=True)
+    (root / ".conclave").mkdir()
+    shutil.copy(REPO / "scripts/lane-desktop.sh", root / "scripts/lane-desktop.sh")
+    os.mkfifo(root / ".conclave" / "lanes.toml")
+    env = {**os.environ, "LANE_DESKTOP_NO_PWSH": "1"}   # no Windows desktop: remove-one answers 3
+    r = subprocess.run(["bash", str(root / "scripts/lane-desktop.sh"), "remove-one", "lane-11"], env=env,
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 3, r.stdout + r.stderr
+    r = subprocess.run(["bash", str(root / "scripts/lane-desktop.sh"), "check"], env=env, capture_output=True,
+                       text=True, timeout=30)
+    assert r.returncode != 0 and "cannot read" in r.stderr

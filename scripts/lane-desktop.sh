@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# lane-desktop.sh -- Windows desktop launchers for the lanes: the orchestrator (main, badged for its engine), the agy lanes 1 to 3 and helpers 4 to 8.
+# lane-desktop.sh -- Windows desktop launchers for the lanes: the orchestrator (main, badged for its engine), the agy lanes 1 to 3,
+# helpers 4 to 8 and the temporary focus-plan lanes 11 to 14 the map defines.
 #
-#   bash scripts/lane-desktop.sh start <orchestrator|lane-1..lane-8>
+#   bash scripts/lane-desktop.sh start <orchestrator|lane-1..lane-8|lane-11..lane-14>
 #   bash scripts/lane-desktop.sh install   # create the lane shortcuts + icons
 #   bash scripts/lane-desktop.sh remove    # remove only the lane shortcuts + icons
+#   bash scripts/lane-desktop.sh remove-one <lane>   # remove one lane's shortcut + icon (lane.sh retire runs it)
 #   bash scripts/lane-desktop.sh check     # verify the lane shortcuts and icons exist
 #
 # Follows the Gemini campaign launcher design (`Impossible SDK Gemini campaign.lnk`):
@@ -15,6 +17,28 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT" || exit 1
 
 SHORTCUT_LANES=(orchestrator lane-1 lane-2 lane-3 lane-4 lane-5 lane-6 lane-7 lane-8)   # 4 to 8: optional helpers
+TEMP_LANES=(lane-11 lane-12 lane-13 lane-14)
+
+# The temporary lanes the map defines get shortcuts; a retired one (no map entry) has none. Read only by the
+# commands that list every lane (install, remove, check), with a nonblocking read of a small regular file, so a
+# damaged map (a FIFO in its place) fails at once instead of hanging a start or a remove-one.
+mapped_temp_lanes() {
+  timeout 10 python3 -c 'import os, stat, sys, tomllib
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+with open(fd, "rb") as f:
+    st = os.fstat(f.fileno())
+    if not stat.S_ISREG(st.st_mode) or st.st_size > 128 * 1024:
+        sys.exit("the lane map is not a small regular file")
+    lanes = tomllib.loads(f.read().decode()).get("lane", {})
+print(" ".join(n for n in sys.argv[2:] if lanes.get(n, {}).get("temporary") is True), end="")' \
+    "$ROOT/.conclave/lanes.toml" "${TEMP_LANES[@]}"
+}
+add_mapped_temp_lanes() {
+  local temp
+  temp="$(mapped_temp_lanes)" || { echo "cannot read the temporary lanes from .conclave/lanes.toml" >&2; return 1; }
+  # shellcheck disable=SC2206  # lane names hold no whitespace
+  SHORTCUT_LANES+=($temp)
+}
 
 # main's engine in the lane map ("claude" since 2026-11-30): the orchestrator shortcut's name and badge follow it.
 main_engine() {
@@ -38,6 +62,10 @@ shortcut_name_for() {
     lane-6)       printf 'Impossible OS Lane 6 Drivers helper' ;;
     lane-7)       printf 'Impossible OS Lane 7 Docs helper' ;;
     lane-8)       printf 'Impossible OS Lane 8 Inventory helper' ;;
+    lane-11)      printf 'Impossible OS Lane 11 Focus kernel' ;;
+    lane-12)      printf 'Impossible OS Lane 12 Focus desktop' ;;
+    lane-13)      printf 'Impossible OS Lane 13 Focus memory' ;;
+    lane-14)      printf 'Impossible OS Lane 14 Focus desktop base' ;;
     *) return 1 ;;
   esac
 }
@@ -71,6 +99,7 @@ stamped_icon() {
 }
 
 find_pwsh() {
+  [ "${LANE_DESKTOP_NO_PWSH:-}" = 1 ] && return 1    # tests: no Windows desktop, whatever the host has
   local pw7="/mnt/c/Program Files/PowerShell/7/pwsh.exe"
   if [ -x "$pw7" ]; then
     printf '%s' "$pw7"
@@ -105,7 +134,13 @@ make_lane_icons() {
   for lane in "${SHORTCUT_LANES[@]}"; do
     runner="agy"
     [ "$lane" = "orchestrator" ] && runner="$(main_engine)"
-    python3 "$icon" lane-badge "$tmp/base.ico" "$lane" "$target_dir/$(icon_name_for "$lane")" "$runner" || {
+    case "$lane" in
+      lane-1[1-4])                                  # the Neon mark and a number pill, as lane 14's own shortcut
+        python3 "$icon" badge "$tmp/base.ico" "$runner" "$tmp/runner.ico" \
+          && python3 "$icon" number "$tmp/runner.ico" "$runner" "${lane#lane-}" "$target_dir/$(icon_name_for "$lane")" ;;
+      *)
+        python3 "$icon" lane-badge "$tmp/base.ico" "$lane" "$target_dir/$(icon_name_for "$lane")" "$runner" ;;
+    esac || {
       rm -rf "$tmp"
       return 1
     }
@@ -173,18 +208,28 @@ install_shortcuts() {
   done
 }
 
+# remove_shortcuts [lane...]: 0 when every shortcut and icon is gone, 3 when there is no Windows desktop (nothing
+# to remove), 1 when one could not be removed (lane.sh retire then keeps the lane retiring for a retry).
 remove_shortcuts() {
-  local appdata desktop icon_wsl_dir desk_wsl_dir lane name ico
+  local appdata desktop icon_wsl_dir desk_wsl_dir lane name ico targets=("$@") failed=0
+  [ "$#" -gt 0 ] || targets=("${SHORTCUT_LANES[@]}")
+  find_pwsh >/dev/null || { echo "no Windows desktop (pwsh.exe / powershell.exe not found)" >&2; return 3; }
   appdata="$(run_ps '[Environment]::GetFolderPath("LocalApplicationData")' | tr -d '\r')" || return 1
   desktop="$(run_ps '[Environment]::GetFolderPath("Desktop")' | tr -d '\r')" || return 1
   desk_wsl_dir="$(wslpath -u "$desktop")" || return 1
   icon_wsl_dir="$(wslpath -u "$appdata\\ImpossibleOS")" || return 1
-  for lane in "${SHORTCUT_LANES[@]}"; do
+  for lane in "${targets[@]}"; do
     name="$(shortcut_name_for "$lane")"
     ico="$icon_wsl_dir/$(icon_name_for "$lane")"
     rm -f "$desk_wsl_dir/$name.lnk" "$ico" "${ico%.ico}"-????????.ico
+    if [ -e "$desk_wsl_dir/$name.lnk" ] || [ -e "$ico" ] || compgen -G "${ico%.ico}-????????.ico" >/dev/null; then
+      echo "could not remove: $name.lnk or its icon" >&2
+      failed=1
+      continue
+    fi
     echo "removed: $name.lnk"
   done
+  return "$failed"
 }
 
 check_shortcuts() {
@@ -235,21 +280,30 @@ PY
 case "${1:-}" in
   start)
     lane="${2:-}"
-    [ -n "$lane" ] || { echo "usage: lane-desktop.sh start <orchestrator|lane-1..lane-8>" >&2; exit 2; }
+    [ -n "$lane" ] || { echo "usage: lane-desktop.sh start <orchestrator|lane-1..lane-8|lane-11..lane-14>" >&2; exit 2; }
     bash "$ROOT/scripts/lane.sh" start "$lane" || { pause_prompt; exit 1; }
     bash "$ROOT/scripts/lane.sh" attach "$lane" || { pause_prompt; exit 1; }
     ;;
   install)
+    add_mapped_temp_lanes || exit 1
     install_shortcuts
     ;;
   remove)
+    add_mapped_temp_lanes || exit 1
     remove_shortcuts
     ;;
+  remove-one)
+    case "${2:-}" in
+      lane-1[1-4]) remove_shortcuts "$2"; exit $? ;;
+      *) echo "usage: lane-desktop.sh remove-one <lane-11..lane-14>" >&2; exit 2 ;;
+    esac
+    ;;
   check)
+    add_mapped_temp_lanes || exit 1
     check_shortcuts
     ;;
   *)
-    echo "usage: lane-desktop.sh start|install|remove|check" >&2
+    echo "usage: lane-desktop.sh start|install|remove|remove-one|check" >&2
     exit 2
     ;;
 esac

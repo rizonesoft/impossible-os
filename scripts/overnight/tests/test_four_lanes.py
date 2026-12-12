@@ -178,6 +178,9 @@ def four_repo(tmp_path, monkeypatch):
         (REPO / "scripts" / "review_pin.py", "scripts/review_pin.py"),
         (REPO / "scripts" / "staged_dash_check.py", "scripts/staged_dash_check.py"),
         (REPO / "scripts" / "bounded_run.py", "scripts/bounded_run.py"),
+        # A pin narrowed to files reads their successors the way the todo tools do.
+        (REPO / "scripts" / "todo_fence.py", "scripts/todo_fence.py"),
+        (REPO / "scripts" / "todo-graph" / "cache_schema.py", "scripts/todo-graph/cache_schema.py"),
         # review_pin's receipt predicate reads it (the handoff's section-start lookup).
         (REPO / "scripts" / "overnight" / "review_result.py", "scripts/overnight/review_result.py"),
         # review_pin reads the never-narrow path list (DEEP_PATHS) from it.
@@ -366,7 +369,14 @@ def write_astra_receipts(
 
 def test_repo_lanes_toml_validates_claude_main_and_three_agy_workers():
     lane_map = lanes.working_map(REPO)
-    assert set(lane_map["lanes"]) == {"main", *(f"lane-{n}" for n in range(1, 9))}
+    temporary = {n for n in lane_map["lanes"] if n in lanes.TEMP_LANES}
+    # The temporary focus-plan lanes come and go (lane.sh retire removes them), so any subset is shipped.
+    assert set(lane_map["lanes"]) - temporary == {"main", *(f"lane-{n}" for n in range(1, 9))}
+    for name in temporary:
+        cfg = lane_map["lanes"][name]
+        assert cfg["temporary"] is True and cfg["role"] == "worker" and cfg["branch"] == f"lane/{name}"
+        assert cfg["model"] == "gemini-4-neon-medium" and cfg["effort"] == "medium"
+        assert any(r.startswith("phase ") for r in cfg["pin"]) and "affinity" not in cfg
     assert lane_map["helpers"] == {"max_queue": 3, "min_free_gib": 3}
     for n in range(4, 9):                           # the optional helper lanes (operator 2026-12-02)
         cfg = lane_map["lanes"][f"lane-{n}"]
@@ -5281,3 +5291,655 @@ def test_an_imported_reconciliation_is_stamped_beside_its_completion(four_repo):
     assert _judge(gate)(primary, "1", receipts, readable, picked, todo=todo) == []
     alone = {k: v for k, v in receipts.items() if k != "reconciliation"}     # the blocking completion alone
     assert _judge(gate)(primary, "1", alone, readable, picked, todo=todo) != []
+
+
+# Temporary focus-plan lanes: strict pins resolved through todo/focus-plan.md.
+TEMP_TABLE = """
+[lane.lane-11]
+engine = "agy"
+model = "gemini-pro-orchestrator-neon"
+worktree = "../impossible-os-lane-11"
+paths = []
+output = "commits"
+role = "worker"
+branch = "lane/lane-11"
+temporary = true
+pin = ["phase 3", "todo/02-kernel-core/TODO-01"]
+limits = { memory = "6G", cpu = "200%" }
+"""
+
+def _focus_row(dom: str, num: str, sec: int, title: str) -> str:
+    """A focus-plan row; the address is assembled so the fixture never spells a numeric reference itself."""
+    return f"| [ ]  | `{'D' + dom} {'T' + num} \u00a7{sec}` | {title} | none | 1 |\n"
+
+
+_TABLE_HEAD = "| Done | Section | Deliverable | Needs | Items |\n| :--: | ------- | ----------- | ----- | ----: |\n"
+FOCUS_PLAN = ("# Focus Plan\n\n## 3. What the critics hit first\n\n" + _TABLE_HEAD
+              + _focus_row("02", "01", 1, "Sched") + _focus_row("02", "01", 3, "Sched follow-up")
+              + _focus_row("11", "02", 1, "App") + _focus_row("02", "09", 1, "More follow-up")
+              + "\n## 7. The desktop in the picture\n\n" + _TABLE_HEAD + _focus_row("02", "01", 2, "Later sched"))
+FOCUS_PLAN = FOCUS_PLAN + f"\n<!-- track: end sha256={hashlib.sha256(FOCUS_PLAN.encode()).hexdigest()} -->\n"
+# ^ certified the way scripts/todo-plan.py --sync certifies a track: the hash of everything above the mark
+
+
+@pytest.fixture
+def temp_repo(four_repo):
+    """four_repo plus temporary lane-11 pinned to phase 3 of the kernel sched file, a focus plan with its sections 1 and 3
+    in phase 3 and section 2 in phase 7, and a successor file the sched file declares."""
+    primary, tmp = four_repo["primary"], four_repo["tmp"]
+    (primary / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP + TEMP_TABLE)
+    # The focus plan is read with the plan writer's own track grammar (only pinned admissions load it, so the
+    # other four-lane fixtures keep having no planner).
+    shutil.copy(REPO / "scripts" / "todo-plan.py", primary / "scripts" / "todo-plan.py")
+    for name in ("a.c", "b.c", "c.c", "d.c"):
+        (primary / "src" / "kernel" / name).write_text("int x(void) { return 0; }\n")
+    (primary / "todo" / "02-kernel-core" / "TODO-01-sched.md").write_text(
+        "> **Continued in:** TODO-09-sched-more.md (More)\n\n"
+        "## 1. Sched\n- [ ] work `src/kernel/k.c`\n\n## 2. Later sched\n- [ ] work `src/kernel/a.c`\n\n"
+        "## 3. Sched follow-up\n\n> **Spawned-by:** section 1 (review)\n\n- [ ] work `src/kernel/b.c`\n")
+    (primary / "todo" / "02-kernel-core" / "TODO-09-sched-more.md").write_text(
+        "## 1. More follow-up\n\n> **Spawned-by:** section 1 (review)\n\n- [ ] work `src/kernel/c.c`\n")
+    (primary / "todo" / "focus-plan.md").write_text(FOCUS_PLAN)
+    git(primary, "add", "-A")
+    git(primary, "commit", "-qm", "temporary lane")
+    git(primary, "worktree", "add", "-q", "-b", "lane/lane-11", str(tmp / "impossible-os-lane-11"), "main")
+    cfile = tmp / "temp_candidates.json"
+    cfile.write_text(json.dumps([
+        {"todo_file": "todo/02-kernel-core/TODO-01-sched.md", "section": 2, "paths": ["src/kernel/a.c"]},
+        {"todo_file": "todo/11-apps/TODO-02-app.md", "section": 1, "paths": ["user/u.c"]},
+        {"todo_file": "todo/02-kernel-core/TODO-01-sched.md", "section": 1, "paths": ["src/kernel/k.c"]},
+    ]))
+    bus_cmd(primary, "beat", "main", "--pid", str(os.getpid()), "--task", "orch")
+    return {**four_repo, "cfile": cfile, "lane-11": tmp / "impossible-os-lane-11"}
+
+
+def test_temporary_lane_claims_only_its_pin(temp_repo):
+    primary = temp_repo["primary"]
+    bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "t11")
+    _, out = _claim(temp_repo, "lane-11")
+    # Section 2 is in the pinned file but in phase 7, and the app row is phase 3 but outside the pinned file.
+    assert out["claim"]["todo_file"] == "todo/02-kernel-core/TODO-01-sched.md" and out["claim"]["section"] == 1
+
+
+def test_temporary_lane_waits_when_nothing_in_its_pin_is_ready(temp_repo):
+    primary = temp_repo["primary"]
+    temp_repo["cfile"].write_text(json.dumps([
+        {"todo_file": "todo/02-kernel-core/TODO-01-sched.md", "section": 2, "paths": ["src/kernel/a.c"]},
+        {"todo_file": "todo/11-apps/TODO-02-app.md", "section": 1, "paths": ["user/u.c"]},
+    ]))
+    bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "t11")
+    rc, out = _claim(temp_repo, "lane-11", check=False)
+    assert rc == 3 and out["status"] == "waiting-for-pin"
+
+
+def test_temporary_lane_refuses_a_row_outside_its_pin_by_claim_and_assignment(temp_repo):
+    primary = temp_repo["primary"]
+    bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "t11")
+    r = bus_cmd(primary, "claim-section", "lane-11", "--todo", "todo/02-kernel-core/TODO-01-sched.md",
+                "--section", "2", "--paths", "src/kernel/a.c", check=False)
+    assert r.returncode != 0 and "outside its pin" in (r.stdout + r.stderr)
+    r = bus_cmd(primary, "assign", "lane-11", "--todo", "todo/11-apps/TODO-02-app.md", "--section", "1",
+                "--paths", "user/u.c", check=False)
+    assert r.returncode != 0 and "outside its pin" in (r.stdout + r.stderr)
+
+
+def test_a_follow_up_in_the_pinned_files_successor_is_in_the_pin(temp_repo):
+    primary = temp_repo["primary"]
+    temp_repo["cfile"].write_text(json.dumps([
+        {"todo_file": "todo/02-kernel-core/TODO-09-sched-more.md", "section": 1, "paths": ["src/kernel/c.c"]}]))
+    bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "t11")
+    _, out = _claim(temp_repo, "lane-11")
+    assert out["claim"]["todo_file"] == "todo/02-kernel-core/TODO-09-sched-more.md"
+
+
+def test_a_builder_skips_a_live_temporary_lanes_pinned_row(temp_repo):
+    primary = temp_repo["primary"]
+    temp_repo["cfile"].write_text(json.dumps([
+        {"todo_file": "todo/02-kernel-core/TODO-01-sched.md", "section": 1, "paths": ["src/kernel/k.c"]},
+        {"todo_file": "todo/02-kernel-core/TODO-01-sched.md", "section": 2, "paths": ["src/kernel/a.c"]},
+    ]))
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
+    bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "t11")
+    _, out = _claim(temp_repo, "lane-1")
+    assert out["claim"]["section"] == 2           # phase 7 of the pinned file stays the builders'
+
+
+def test_a_pinned_row_returns_to_the_builders_when_its_lane_stops(temp_repo):
+    primary = temp_repo["primary"]
+    bus_cmd(primary, "beat", "lane-2", "--pid", str(os.getpid()), "--task", "w2")
+    bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "t11")
+    args = ("--todo", "todo/02-kernel-core/TODO-01-sched.md", "--section", "1", "--paths", "src/kernel/k.c")
+    r = bus_cmd(primary, "claim-section", "lane-2", *args, check=False)
+    assert r.returncode != 0 and "lane-11" in (r.stdout + r.stderr)
+    r = bus_cmd(primary, "assign", "lane-2", *args, check=False)
+    assert r.returncode != 0 and "lane-11" in (r.stdout + r.stderr)
+    lanes_py = primary / "scripts" / "lanes.py"
+    run([sys.executable, str(lanes_py), "clear", "lane-11"], cwd=primary, env=os.environ.copy(), check=False)
+    r = bus_cmd(primary, "claim-section", "lane-2", *args)
+    assert json.loads(r.stdout)["status"] == "claimed"
+
+
+def test_a_pin_check_runs_again_under_the_bus_lock(temp_repo, monkeypatch, capsys):
+    """A lane that goes live after the early read still owns its pin at the locked claim (plan pass P2)."""
+    primary = temp_repo["primary"]
+    bus_cmd(primary, "beat", "lane-2", "--pid", str(os.getpid()), "--task", "w2")
+    spec = importlib.util.spec_from_file_location("lane_bus_pin_lock", primary / "scripts" / "lane_bus.py")
+    bus = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bus)
+    real, calls = bus.lanes.states, {"n": 0}
+
+    def states(lane_map):
+        calls["n"] += 1
+        out = real(lane_map)
+        out["lane-11"] = bus.lanes.LIVE if calls["n"] > 1 else bus.lanes.OFF   # live from the locked attempt on
+        return out
+
+    monkeypatch.setattr(bus.lanes, "states", states)
+    monkeypatch.chdir(primary)
+    rc = bus.main(["--repo-root", str(primary), "claim-section", "lane-2", "--todo",
+                   "todo/02-kernel-core/TODO-01-sched.md", "--section", "1", "--paths", "src/kernel/k.c"])
+    err = capsys.readouterr()
+    assert rc != 0 and "lane-11" in (err.out + err.err) and calls["n"] > 1
+
+
+def test_temporary_and_pin_belong_together_on_lanes_11_to_14_only():
+    base = FOUR_LANE_MAP + TEMP_TABLE
+    lanes.parse_map(base)
+    for bad in (
+        base.replace('pin = ["phase 3", "todo/02-kernel-core/TODO-01"]\n', ""),          # temporary without a pin
+        base.replace("temporary = true\n", ""),                                         # lane-11 not temporary
+        base.replace('pin = ["phase 3", "todo/02-kernel-core/TODO-01"]', 'pin = ["todo/02-kernel-core/TODO-01"]'),
+        base.replace('pin = ["phase 3", "todo/02-kernel-core/TODO-01"]', "pin = []"),
+        base.replace("temporary = true", "temporary = false"),
+        base.replace("temporary = true", 'temporary = true\naffinity = ["02-kernel-core"]'),
+        FOUR_LANE_MAP.replace('branch = "lane/lane-1"', 'branch = "lane/lane-1"\ntemporary = true\npin = ["phase 3"]'),
+    ):
+        with pytest.raises(lanes.LaneError):
+            lanes.parse_map(bad)
+
+
+def test_the_shipped_map_stays_valid_with_any_temporary_lane_retired():
+    text = (REPO / ".conclave" / "lanes.toml").read_text()
+    temps = [n for n in lanes.TEMP_LANES if f"[lane.{n}]" in text]
+    for k in range(len(temps) + 1):
+        out = text
+        for name in temps[:k]:
+            out = lanes._map_without(out, name)
+            assert f"[lane.{name}]" not in out
+        left = lanes.parse_map(out)
+        assert set(temps[k:]) <= set(left["lanes"]) and not set(temps[:k]) & set(left["lanes"])
+
+
+def test_a_lane_being_retired_takes_no_claim_or_assignment(temp_repo):
+    """lane.sh retire marks the lane before its final bus check; every locked attempt reads the mark (plan pass P2)."""
+    primary, state = temp_repo["primary"], temp_repo["state"]
+    bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "t11")
+    mark = state / "impossible-os" / "lanes" / "sessions" / "lane-11" / "retiring"
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    mark.write_text("0\n")
+    args = ("--todo", "todo/02-kernel-core/TODO-01-sched.md", "--section", "1", "--paths", "src/kernel/k.c")
+    for verb in ("claim-section", "assign"):
+        r = bus_cmd(primary, verb, "lane-11", *args, check=False)
+        assert r.returncode != 0 and "being retired" in (r.stdout + r.stderr), verb
+    r = bus_cmd(primary, "claim-next", "lane-11", "--candidates-json", str(temp_repo["cfile"]), check=False)
+    assert "being retired" in (r.stdout + r.stderr)
+
+
+def test_a_temporary_lane_is_on_its_own_branch_and_pins_never_overlap():
+    base = FOUR_LANE_MAP + TEMP_TABLE
+    with pytest.raises(lanes.LaneError):           # round P1: a temporary lane on main's branch could delete it
+        lanes.parse_map(base.replace('branch = "lane/lane-11"', 'branch = "lane/elsewhere"'))
+    twin = TEMP_TABLE.replace("lane-11", "lane-12")
+    with pytest.raises(lanes.LaneError):           # the same file and phase
+        lanes.parse_map(base + twin)
+    with pytest.raises(lanes.LaneError):           # a phase-only pin over a narrower one
+        lanes.parse_map(base + twin.replace('pin = ["phase 3", "todo/02-kernel-core/TODO-01"]', 'pin = ["phase 3"]'))
+    lanes.parse_map(base + twin.replace("todo/02-kernel-core/TODO-01", "todo/11-apps/TODO-02"))   # disjoint files
+
+
+def test_the_shipped_pins_resolve_to_disjoint_focus_rows():
+    """Lanes 11 to 13 against the real focus plan: each has rows, and no row belongs to two."""
+    spec = importlib.util.spec_from_file_location("lane_bus_shipped", BUS_PY)
+    bus = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bus)
+    lane_map = lanes.working_map(REPO)
+    rows = bus._focus_rows(REPO)
+    every = {k for v in rows.values() for k in v}
+    owned: dict = {}
+    for name in sorted(n for n in lane_map["lanes"] if n in lanes.TEMP_LANES):
+        mine = {k for k in every if bus._pin_match(REPO, lane_map["lanes"][name],
+                                                     {"todo_file": k[0], "section": k[1]}, rows)}
+        assert mine, f"{name}'s pin holds no focus row"
+        assert not mine & set(owned), f"{name} shares rows with {[owned[k] for k in mine & set(owned)]}"
+        owned.update(dict.fromkeys(mine, name))
+
+
+def test_a_linked_successor_is_in_the_pin_and_a_fenced_example_is_not(temp_repo):
+    primary = temp_repo["primary"]
+    sched = primary / "todo" / "02-kernel-core" / "TODO-01-sched.md"
+    sched.write_text(sched.read_text().replace(
+        "> **Continued in:** TODO-09-sched-more.md (More)",
+        "```\n> **Continued in:** TODO-08-example.md (Example)\n```\n\n"
+        "> **Continued in:** [TODO-09 -- More](TODO-09-sched-more.md)"))
+    (primary / "todo" / "02-kernel-core" / "TODO-08-example.md").write_text("## 1. Example\n")
+    spec = importlib.util.spec_from_file_location("lane_bus_succ", primary / "scripts" / "lane_bus.py")
+    bus = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bus)
+    files = bus._pin_files(primary, ["todo/02-kernel-core/TODO-01"])
+    assert "todo/02-kernel-core/TODO-09-sched-more.md" in files
+    assert "todo/02-kernel-core/TODO-08-example.md" not in files
+
+
+def test_an_unreadable_focus_plan_admits_no_worker_while_a_temporary_lane_is_live(temp_repo):
+    primary = temp_repo["primary"]
+    bus_cmd(primary, "beat", "lane-2", "--pid", str(os.getpid()), "--task", "w2")
+    bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "t11")
+    plan = primary / "todo" / "focus-plan.md"
+    plan.unlink()
+    os.mkfifo(plan)                                 # neither readable as a plan nor safe to open blocking
+    args = ("--todo", "todo/02-kernel-core/TODO-01-sched.md", "--section", "1", "--paths", "src/kernel/k.c")
+    r = bus_cmd(primary, "claim-section", "lane-2", *args, check=False)
+    assert r.returncode != 0 and "cannot be read" in (r.stdout + r.stderr)
+    rc, out = _claim(temp_repo, "lane-11", check=False)
+    assert rc == 3 and out["status"] == "waiting-for-pin"
+
+
+def test_the_retire_map_edit_takes_the_whole_table_and_only_it():
+    base = FOUR_LANE_MAP + TEMP_TABLE.replace("[lane.lane-11]", "[lane.lane-11]   # focus kernel") + \
+        "\n# The next table's own comment.\n[lane.lane-12]\n" + TEMP_TABLE.split("[lane.lane-11]\n", 1)[1].replace(
+            "lane-11", "lane-12").replace("todo/02-kernel-core/TODO-01", "todo/11-apps/TODO-02")
+    before = lanes.parse_map(base)["lanes"]
+    out = lanes._map_without(base, "lane-11")
+    after = lanes.parse_map(out)["lanes"]
+    assert set(after) == set(before) - {"lane-11"} and all(after[n] == before[n] for n in after)
+    assert "# The next table's own comment." in out
+
+
+SHIPPED_PINS = {   # the section's own list (operator, 2026-12-12, todo/answers.md Q141)
+    "lane-11": ["phase 3", "todo/03-memory-concurrency/TODO-06", "todo/03-memory-concurrency/TODO-07",
+                "todo/02-kernel-core/TODO-08", "todo/04-drivers-hardware/TODO-02"],
+    "lane-12": ["phase 3", "todo/06-desktop-foundation/TODO-03", "todo/08-graphics-ui/TODO-08",
+                "todo/09-desktop-shell/TODO-08", "todo/15-installer-release/TODO-04"],
+    "lane-13": ["phase 8", "todo/03-memory-concurrency/TODO-01", "todo/03-memory-concurrency/TODO-03",
+                "todo/03-memory-concurrency/TODO-04", "todo/03-memory-concurrency/TODO-05"],
+}
+
+
+def test_each_shipped_temporary_lane_carries_its_specified_pin():
+    lane_map = lanes.working_map(REPO)
+    for name, cfg in lane_map["lanes"].items():
+        if name in lanes.TEMP_LANES and name in SHIPPED_PINS:
+            assert cfg["pin"] == SHIPPED_PINS[name], name
+
+
+def test_a_missing_or_empty_focus_plan_is_unreadable_not_empty(temp_repo):
+    primary = temp_repo["primary"]
+    bus_cmd(primary, "beat", "lane-2", "--pid", str(os.getpid()), "--task", "w2")
+    bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "t11")
+    plan = primary / "todo" / "focus-plan.md"
+    args = ("--todo", "todo/02-kernel-core/TODO-01-sched.md", "--section", "1", "--paths", "src/kernel/k.c")
+    for state in ("missing", "empty", "truncated"):
+        if state == "missing":
+            plan.unlink()
+        else:
+            plan.write_text("" if state == "empty" else "# Focus Plan\n\n## 3. What the critics hit first\n")
+        for verb in ("claim-section", "assign"):
+            r = bus_cmd(primary, verb, "lane-2", *args, check=False)
+            assert r.returncode != 0 and "cannot be told" in (r.stdout + r.stderr), (state, verb)
+
+
+def test_a_pin_follows_a_chain_of_continuation_files(temp_repo):
+    primary = temp_repo["primary"]
+    more = primary / "todo" / "02-kernel-core" / "TODO-09-sched-more.md"
+    more.write_text("> **Continued in:** TODO-07-sched-last.md (Last)\n\n" + more.read_text())
+    (primary / "todo" / "02-kernel-core" / "TODO-07-sched-last.md").write_text("## 1. Last\n")
+    spec = importlib.util.spec_from_file_location("lane_bus_chain", primary / "scripts" / "lane_bus.py")
+    bus = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bus)
+    assert "todo/02-kernel-core/TODO-07-sched-last.md" in bus._pin_files(primary, ["todo/02-kernel-core/TODO-01"])
+
+
+def test_admission_refuses_when_the_primary_checkout_cannot_be_resolved(tmp_path):
+    spec = importlib.util.spec_from_file_location("lane_bus_primary", BUS_PY)
+    bus = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bus)
+    with pytest.raises(bus.PinUnreadable):
+        bus._primary_root(tmp_path)               # not a checkout: never a fallback to the caller's own copy
+
+
+def test_an_assignment_prepared_before_a_retire_does_not_publish_after_it(temp_repo, monkeypatch, capsys):
+    """Main prepares an assignment to lane-11; lane.sh retire marks the lane while the preparation runs; the locked
+    publishing attempt refuses (round P2: an assignment suspended during preparation)."""
+    primary, state = temp_repo["primary"], temp_repo["state"]
+    bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "t11")
+    spec = importlib.util.spec_from_file_location("lane_bus_prep", primary / "scripts" / "lane_bus.py")
+    bus = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bus)
+    real = bus._prepare_worker
+    mark = state / "impossible-os" / "lanes" / "sessions" / "lane-11" / "retiring"
+
+    def prepare(*a, **k):
+        out = real(*a, **k)
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text("0\n")                       # the retire publishes its intent while this one prepares
+        return out
+
+    monkeypatch.setattr(bus, "_prepare_worker", prepare)
+    monkeypatch.chdir(primary)
+    rc = bus.main(["--repo-root", str(primary), "assign", "lane-11", "--todo", "todo/02-kernel-core/TODO-01-sched.md",
+                   "--section", "1", "--paths", "src/kernel/k.c"])
+    err = capsys.readouterr()
+    assert rc != 0 and "being retired" in (err.out + err.err)
+    assert "lane-11" not in json.dumps(json.loads((state / "impossible-os" / "lanes" / "bus" / "claims.json").read_text())
+                                       if (state / "impossible-os" / "lanes" / "bus" / "claims.json").exists() else {})
+
+
+def test_a_focus_plan_cut_short_before_a_pinned_phase_is_unreadable(temp_repo):
+    primary = temp_repo["primary"]
+    bus_cmd(primary, "beat", "lane-2", "--pid", str(os.getpid()), "--task", "w2")
+    bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "t11")
+    plan = primary / "todo" / "focus-plan.md"
+    text = plan.read_text()
+    plan.write_text(text[:text.index("## 3.")] + text[text.index("## 7."):])   # phase 7 only: phase 3 is gone
+    args = ("--todo", "todo/02-kernel-core/TODO-01-sched.md", "--section", "1", "--paths", "src/kernel/k.c")
+    for verb in ("claim-section", "assign"):
+        r = bus_cmd(primary, verb, "lane-2", *args, check=False)
+        assert r.returncode != 0 and "cannot be told" in (r.stdout + r.stderr), verb
+
+
+def test_a_continuation_chain_past_the_bound_is_unreadable_not_released(temp_repo):
+    primary = temp_repo["primary"]
+    d = primary / "todo" / "02-kernel-core"
+    more = d / "TODO-09-sched-more.md"
+    more.write_text("> **Continued in:** TODO-10-c.md (C)\n\n" + more.read_text())
+    for n in range(10, 40):
+        (d / f"TODO-{n}-c.md").write_text(f"> **Continued in:** TODO-{n + 1}-c.md (C)\n\n## 1. C\n")
+    spec = importlib.util.spec_from_file_location("lane_bus_bound", primary / "scripts" / "lane_bus.py")
+    bus = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bus)
+    with pytest.raises(bus.PinUnreadable):
+        bus._pin_files(primary, ["todo/02-kernel-core/TODO-01"])
+
+
+def _swap_env(tmp_path, monkeypatch):
+    git_dir = tmp_path / "git"
+    git_dir.mkdir()
+    monkeypatch.setattr(lanes, "_common_dir", lambda _root: str(git_dir))
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    return tree / "lanes.toml", git_dir / "lane-retire"
+
+
+def test_the_retire_map_swap_never_loses_an_edit_saved_meanwhile(tmp_path, monkeypatch):
+    path, keep = _swap_env(tmp_path, monkeypatch)
+    path.write_text("old\n")
+    lanes._replace_map(path, "old\n", "new\n", "lane-11")                # the plain case: swapped, the old one kept
+    assert path.read_text() == "new\n" and [p.read_text() for p in keep.iterdir()] == ["old\n"]
+    assert [p.name for p in path.parent.iterdir()] == ["lanes.toml"]
+    path.write_text("saved before\n")                                     # an edit the snapshot did not see
+    with pytest.raises(lanes.LifeError):
+        lanes._replace_map(path, "new\n", "newer\n", "lane-11")
+    assert path.read_text() == "saved before\n"                           # restored
+    assert sorted(p.read_text() for p in keep.iterdir()) == ["newer\n", "old\n"]
+    real = lanes._exchange
+    calls = {"n": 0}
+
+    def exchange(a, b):                              # a save lands between the two swaps of a conflict
+        calls["n"] += 1
+        if calls["n"] == 2:
+            Path(b).write_text("saved in between\n")
+        return real(a, b)
+
+    monkeypatch.setattr(lanes, "_exchange", exchange)
+    path.write_text("saved again\n")
+    with pytest.raises(lanes.LifeError):
+        lanes._replace_map(path, "old\n", "x\n", "lane-11")
+    texts = sorted([path.read_text()] + [p.read_text() for p in keep.iterdir()])
+    assert "saved again\n" in texts and "saved in between\n" in texts     # every version survives
+
+
+def test_an_editor_writing_through_an_old_descriptor_keeps_its_save(tmp_path, monkeypatch):
+    """Round 5 P1: a descriptor opened before the swap writes into the displaced file, which is never deleted."""
+    path, keep = _swap_env(tmp_path, monkeypatch)
+    path.write_text("old\n")
+    with open(path, "r+", encoding="utf-8") as editor:
+        lanes._replace_map(path, "old\n", "new\n", "lane-11")
+        editor.seek(0)
+        editor.write("edited\n")
+    assert path.read_text() == "new\n" and [p.read_text() for p in keep.iterdir()] == ["edited\n"]
+
+
+def test_a_failed_map_swap_leaves_the_map_in_place(tmp_path, monkeypatch):
+    path, keep = _swap_env(tmp_path, monkeypatch)
+    path.write_text("old\n")
+
+    def broken(a, b):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(lanes, "_exchange", broken)
+    with pytest.raises(lanes.LifeError):
+        lanes._replace_map(path, "old\n", "new\n", "lane-11")
+    assert path.read_text() == "old\n" and list(keep.iterdir()) == []
+
+
+def test_one_phase_has_one_spelling_and_equal_phases_overlap():
+    base = FOUR_LANE_MAP + TEMP_TABLE
+    with pytest.raises(lanes.LaneError):
+        lanes.parse_map(base.replace('"phase 3"', '"phase 03"'))
+    twin = TEMP_TABLE.replace("lane-11", "lane-12").replace("todo/02-kernel-core/TODO-01", "todo/11-apps/TODO-02")
+    lanes.parse_map(base + twin)
+    with pytest.raises(lanes.LaneError):           # the same phase without files on one side overlaps
+        lanes.parse_map(base + twin.replace(', "todo/11-apps/TODO-02"', ""))
+
+
+def test_the_specified_lanes_12_and_13_admit_their_rows_and_refuse_the_others():
+    spec = importlib.util.spec_from_file_location("lane_bus_spec_admit", BUS_PY)
+    bus = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bus)
+    rows = bus._focus_rows(REPO)
+    lane_map = {"lanes": {"main": {}, "lane-1": {"role": "worker"},
+                          **{n: {"temporary": True, "pin": p} for n, p in SHIPPED_PINS.items()}}}
+    mine = {n: sorted(k for k in rows.get(3, set()) | rows.get(8, set())
+                      if bus._pin_match(REPO, lane_map["lanes"][n], {"todo_file": k[0], "section": k[1]}, rows))
+            for n in SHIPPED_PINS}
+    live = set(SHIPPED_PINS)
+    for name in ("lane-12", "lane-13"):
+        tf, sec = mine[name][0]
+        cand = {"todo_file": tf, "section": sec, "text": ""}
+        assert bus._helper_refusal(lane_map, name, cand, live, REPO, rows) is None
+        assert "pinned to live temporary lane " + name in bus._helper_refusal(lane_map, "lane-1", cand, live, REPO, rows)
+        other = "lane-13" if name == "lane-12" else "lane-12"
+        assert bus._helper_refusal(lane_map, other, cand, live, REPO, rows)
+    rc_wait = bus._helper_refusal(lane_map, "lane-13", {"todo_file": mine["lane-11"][0][0],
+                                                        "section": mine["lane-11"][0][1], "text": ""}, {"lane-13"}, REPO,
+                                  rows)
+    assert "outside its pin" in rc_wait
+
+
+def test_a_focus_plan_with_a_cut_row_is_unreadable(temp_repo):
+    primary = temp_repo["primary"]
+    bus_cmd(primary, "beat", "lane-2", "--pid", str(os.getpid()), "--task", "w2")
+    bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "t11")
+    plan = primary / "todo" / "focus-plan.md"
+    row = _focus_row("02", "09", 1, "More follow-up")
+    plan.write_text(plan.read_text().replace(row, row[:12] + "\n"))   # one row cut short: every phase is still there
+    args = ("--todo", "todo/02-kernel-core/TODO-09-sched-more.md", "--section", "1", "--paths", "src/kernel/c.c")
+    for cut in (row[:12] + "\n", "| \n", "|"):
+        plan.write_text(FOCUS_PLAN.replace(row, cut) if cut != "|" else FOCUS_PLAN + "|")
+        for verb in ("claim-section", "assign"):
+            r = bus_cmd(primary, verb, "lane-2", *args, check=False)
+            assert r.returncode != 0 and "cannot be told" in (r.stdout + r.stderr), (cut, verb)
+    args = ("--todo", "todo/02-kernel-core/TODO-09-sched-more.md", "--section", "1", "--paths", "src/kernel/c.c")
+    for verb in ("claim-section", "assign"):
+        r = bus_cmd(primary, verb, "lane-2", *args, check=False)
+        assert r.returncode != 0 and "cannot be told" in (r.stdout + r.stderr), verb
+
+
+def test_the_specified_pins_hold_disjoint_rows_of_the_real_focus_plan():
+    """The section's three pins, independent of which lanes the mutable map still holds."""
+    spec = importlib.util.spec_from_file_location("lane_bus_spec_pins", BUS_PY)
+    bus = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bus)
+    rows = bus._focus_rows(REPO)
+    every = {k for v in rows.values() for k in v}
+    got = {name: {k for k in every if bus._pin_match(REPO, {"pin": pin}, {"todo_file": k[0], "section": k[1]}, rows)}
+           for name, pin in SHIPPED_PINS.items()}
+    assert all(got.values()), {n: len(v) for n, v in got.items()}
+    assert not got["lane-11"] & got["lane-12"] and not got["lane-11"] & got["lane-13"] and not got["lane-12"] & got["lane-13"]
+    assert got["lane-11"] | got["lane-12"] == rows[3]          # phase 3 is split between 11 and 12, nothing left out
+    assert got["lane-13"] == rows[8]
+
+def test_a_focus_plan_cut_at_a_row_boundary_is_unreadable(temp_repo):
+    """Round 6: a save that ends cleanly after a whole row still lacks the writer's end mark."""
+    primary = temp_repo["primary"]
+    bus_cmd(primary, "beat", "lane-2", "--pid", str(os.getpid()), "--task", "w2")
+    bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "t11")
+    plan = primary / "todo" / "focus-plan.md"
+    plan.write_text(FOCUS_PLAN[:FOCUS_PLAN.index("\n## 7.") + 1])     # phase 3 whole, the rest and the mark gone
+    args = ("--todo", "todo/02-kernel-core/TODO-01-sched.md", "--section", "1", "--paths", "src/kernel/k.c")
+    for verb in ("claim-section", "assign"):
+        r = bus_cmd(primary, verb, "lane-2", *args, check=False)
+        assert r.returncode != 0 and "cannot be told" in (r.stdout + r.stderr), verb
+    rc, out = _claim(temp_repo, "lane-11", check=False)
+    assert rc == 3 and out["status"] == "waiting-for-pin"
+
+
+def test_pins_that_overlap_through_a_continuation_file_refuse_admission(temp_repo):
+    """Round 6: lane-11 pins the sched file, whose successor lane-12 pins in the same phase."""
+    primary = temp_repo["primary"]
+    twin = TEMP_TABLE.replace("lane-11", "lane-12").replace("todo/02-kernel-core/TODO-01", "todo/02-kernel-core/TODO-09")
+    (primary / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP + TEMP_TABLE + twin)
+    lanes.parse_map(FOUR_LANE_MAP + TEMP_TABLE + twin)        # the literal files differ: the map itself parses
+    bus_cmd(primary, "beat", "lane-2", "--pid", str(os.getpid()), "--task", "w2")
+    bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "t11")
+    r = bus_cmd(primary, "claim-section", "lane-2", "--todo", "todo/02-kernel-core/TODO-09-sched-more.md",
+                "--section", "1", "--paths", "src/kernel/c.c", check=False)
+    assert r.returncode != 0 and "cannot be told" in (r.stdout + r.stderr)
+
+
+def test_a_todo_path_spelled_as_a_directory_is_refused(temp_repo):
+    """Round 7: `x.md/` reads the same file through pathlib under another reservation key, past a live pin."""
+    primary = temp_repo["primary"]
+    bus_cmd(primary, "beat", "lane-2", "--pid", str(os.getpid()), "--task", "w2")
+    bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "t11")
+    for verb in ("claim-section", "assign"):
+        r = bus_cmd(primary, verb, "lane-2", "--todo", "todo/02-kernel-core/TODO-01-sched.md/", "--section", "1",
+                    "--paths", "src/kernel/k.c", check=False)
+        assert r.returncode != 0 and "invalid --todo path" in (r.stdout + r.stderr), verb
+
+
+THREE_TEMP = TEMP_TABLE + TEMP_TABLE.replace("lane-11", "lane-12").replace(
+    "todo/02-kernel-core/TODO-01", "todo/11-apps/TODO-02") + TEMP_TABLE.replace("lane-11", "lane-13").replace(
+    '"phase 3", "todo/02-kernel-core/TODO-01"', '"phase 7"')
+THREE_ROWS = {   # lane: (its row, a row of another lane)
+    "lane-11": (("todo/02-kernel-core/TODO-01-sched.md", 1, "src/kernel/k.c"), ("todo/11-apps/TODO-02-app.md", 1, "user/u.c")),
+    "lane-12": (("todo/11-apps/TODO-02-app.md", 1, "user/u.c"), ("todo/02-kernel-core/TODO-01-sched.md", 2, "src/kernel/a.c")),
+    "lane-13": (("todo/02-kernel-core/TODO-01-sched.md", 2, "src/kernel/a.c"), ("todo/02-kernel-core/TODO-01-sched.md", 1, "src/kernel/k.c")),
+}
+
+
+@pytest.mark.parametrize("name", sorted(THREE_ROWS))
+def test_each_of_three_temporary_lanes_claims_refuses_and_waits(temp_repo, name):
+    """Lanes 11 to 13 side by side (round P3): each claims its row by claim-next, is refused another lane's row, and
+    waits with exit 3 when nothing in its pin is claimable."""
+    primary, tmp = temp_repo["primary"], temp_repo["tmp"]
+    (primary / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP + THREE_TEMP)
+    git(primary, "commit", "-qam", "three temporary lanes")
+    for n in ("lane-12", "lane-13"):
+        git(primary, "worktree", "add", "-q", "-b", f"lane/{n}", str(tmp / f"impossible-os-{n}"), "main")
+    for n in THREE_ROWS:
+        bus_cmd(primary, "beat", n, "--pid", str(os.getpid()), "--task", n)
+    (mine, other) = THREE_ROWS[name]
+    r = bus_cmd(primary, "claim-section", name, "--todo", other[0], "--section", str(other[1]), "--paths", other[2],
+                check=False)
+    assert r.returncode != 0 and ("outside its pin" in r.stdout + r.stderr or "pinned to" in r.stdout + r.stderr)
+    temp_repo["cfile"].write_text(json.dumps([{"todo_file": other[0], "section": other[1], "paths": [other[2]]}]))
+    rc, out = _claim(temp_repo, name, check=False)
+    assert rc == 3 and out["status"] == "waiting-for-pin"
+    temp_repo["cfile"].write_text(json.dumps([{"todo_file": other[0], "section": other[1], "paths": [other[2]]},
+                                              {"todo_file": mine[0], "section": mine[1], "paths": [mine[2]]}]))
+    _, out = _claim(temp_repo, name)
+    assert (out["claim"]["todo_file"], out["claim"]["section"]) == mine[:2]
+
+
+def test_an_indented_focus_row_is_unreadable_not_released(temp_repo):
+    primary = temp_repo["primary"]
+    bus_cmd(primary, "beat", "lane-2", "--pid", str(os.getpid()), "--task", "w2")
+    bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "t11")
+    row = _focus_row("02", "01", 1, "Sched")
+    (primary / "todo" / "focus-plan.md").write_text(FOCUS_PLAN.replace(row, " " + row))
+    r = bus_cmd(primary, "claim-section", "lane-2", "--todo", "todo/02-kernel-core/TODO-01-sched.md", "--section", "1",
+                "--paths", "src/kernel/k.c", check=False)
+    assert r.returncode != 0 and "cannot be told" in (r.stdout + r.stderr)
+
+
+def test_any_edit_since_the_sync_makes_the_focus_plan_unreadable(temp_repo):
+    """Round 9: a row without its leading pipe is still a row to a reader of the Markdown; the plan's certification
+    (the sync's hash) is what decides, so any edit since the last sync is refused, whatever its shape."""
+    primary = temp_repo["primary"]
+    bus_cmd(primary, "beat", "lane-2", "--pid", str(os.getpid()), "--task", "w2")
+    bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "t11")
+    row = _focus_row("02", "01", 1, "Sched")
+    (primary / "todo" / "focus-plan.md").write_text(FOCUS_PLAN.replace(row, row[1:]))
+    r = bus_cmd(primary, "claim-section", "lane-2", "--todo", "todo/02-kernel-core/TODO-01-sched.md", "--section", "1",
+                "--paths", "src/kernel/k.c", check=False)
+    assert r.returncode != 0 and "cannot be told" in (r.stdout + r.stderr)
+
+
+def test_a_crlf_checkout_of_a_certified_plan_still_reads(temp_repo):
+    """Redesign plan pass: the writer hashes LF text; a CRLF checkout of the same plan is the same plan."""
+    primary = temp_repo["primary"]
+    bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "t11")
+    (primary / "todo" / "focus-plan.md").write_bytes(FOCUS_PLAN.replace("\n", "\r\n").encode())
+    _, out = _claim(temp_repo, "lane-11")
+    assert out["claim"]["section"] == 1
+
+
+def test_a_certified_plan_with_a_lettered_todo_row_still_reads(temp_repo):
+    """Redesign pass 3: the reader takes the writer's grammar, so `D11 TA` (todo/11-apps/TODO-A-*.md) is a row."""
+    primary = temp_repo["primary"]
+    (primary / "todo" / "11-apps" / "TODO-A-table.md").write_text("## 1. Table\n- [ ] work `user/u.c`\n")
+    raw = FOCUS_PLAN[:FOCUS_PLAN.index("\n<!-- track: end")]
+    raw = raw.replace("\n\n## 7.", "\n" + _focus_row("11", "A", 1, "Table") + "\n## 7.", 1)
+    (primary / "todo" / "focus-plan.md").write_text(
+        raw + f"\n<!-- track: end sha256={hashlib.sha256(raw.encode()).hexdigest()} -->\n")
+    spec = importlib.util.spec_from_file_location("lane_bus_lettered", primary / "scripts" / "lane_bus.py")
+    bus = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bus)
+    assert ("todo/11-apps/TODO-A-table.md", 1) in bus._focus_rows(primary)[3]
+
+
+def test_a_failed_primary_checkout_lookup_is_never_retried_under_the_lock(tmp_path, monkeypatch):
+    """Performance pass 2: the lookup runs once per command, before any lock; its failure is remembered too, so the
+    locked attempt refuses without running git again."""
+    spec = importlib.util.spec_from_file_location("lane_bus_primary_cache", BUS_PY)
+    bus = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bus)
+    calls = {"n": 0}
+
+    def common_dir(_path):
+        calls["n"] += 1
+        return ""
+
+    monkeypatch.setattr(bus.lanes, "_common_dir", common_dir)
+    bus._warm_primary_root(tmp_path)
+    with pytest.raises(bus.PinUnreadable):
+        bus._primary_root(tmp_path)
+    assert calls["n"] == 1
+
+
+def test_a_named_common_directory_is_kept_for_the_command_and_a_failure_is_not(tmp_path, monkeypatch):
+    """Performance pass 2: retire resolves the common directory before its runner-locked step, and the cache serves
+    that step, so no git runs under the main-runner lock; an empty answer is asked again, never kept."""
+    calls = {"n": 0}
+    real = lanes._run_bounded
+
+    def bounded(cmd, *a, **k):
+        if cmd[:2] == ["git", "-C"] and "--git-common-dir" in cmd:
+            calls["n"] += 1
+        return real(cmd, *a, **k)
+
+    monkeypatch.setattr(lanes, "_run_bounded", bounded)
+    monkeypatch.setattr(lanes, "_COMMON", {})
+    assert lanes._common_dir(REPO) and lanes._common_dir(REPO) and calls["n"] == 1
+    assert lanes._common_dir(tmp_path) == "" and lanes._common_dir(tmp_path) == "" and calls["n"] == 3
