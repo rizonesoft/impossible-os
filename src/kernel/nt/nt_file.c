@@ -256,15 +256,14 @@ NTSTATUS nt_dir_name_capture(uint64_t user_name, NT_DIR_NAME *n)
         return st;
     if (us.Length == 0)
         return STATUS_SUCCESS;
-    if ((us.Length & 1) || us.Length > us.MaximumLength) {
-        n->defer = STATUS_OBJECT_NAME_INVALID;
-        return STATUS_SUCCESS;
-    }
     if (!us.Buffer)
         return STATUS_ACCESS_VIOLATION;
-    if (us.Length > sizeof(n->wide)) {
-        /* Too long to keep, but still the caller's memory to prove. */
-        n->defer = STATUS_NAME_TOO_LONG;
+    if ((us.Length & 1) || us.Length > us.MaximumLength || us.Length > sizeof(n->wide)) {
+        /* Malformed or too long to keep: rejected only by a query that would
+         * use it, but its declared characters are still the caller's memory
+         * to prove before the Event. */
+        n->defer = (us.Length > sizeof(n->wide) && !(us.Length & 1) && us.Length <= us.MaximumLength)
+                 ? STATUS_NAME_TOO_LONG : STATUS_OBJECT_NAME_INVALID;
         return ProbeForReadTouchIfUser(us.Buffer, us.Length, 1);
     }
     st = nt_get(n->wide, us.Buffer, us.Length);

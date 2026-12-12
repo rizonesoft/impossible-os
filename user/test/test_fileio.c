@@ -392,13 +392,17 @@ int main(void)
             UTEST_ASSERT(st == 0 && dh != 0, "NtOpenFile with six arguments opens C:\\ as a directory");
             if (st == 0 && dh != 0) {
                 unsigned int name_len, k, same = 1;
+                unsigned long long ev = 0, tail = noaccess_tail();
+                unsigned long long bad = tail + (U_TAIL_PAGES - 1) * U_PAGE;
+                /* A malformed FileName (odd length) whose characters cannot
+                 * be read: its memory is proved like any other. */
+                struct { unsigned short len, max; unsigned int pad; unsigned long long buf; }
+                    odd_us = { 3, 4, 0, bad };
                 {
                     /* Queries refused for their caller memory, before the
                      * Event is taken and before the handle keeps a FileName
                      * or moves its cursor: the query below still finds the
                      * first entry under its own FileName. */
-                    unsigned long long ev = 0, tail = noaccess_tail();
-                    unsigned long long bad = tail + (U_TAIL_PAGES - 1) * U_PAGE;
                     st = (long long)nt_syscall(SSDT_NtCreateEvent, NT_ARG(&ev), 0x1F0003ULL, 0ULL, 0ULL, 0ULL);
                     UTEST_ASSERT(st == 0 && ev != 0 && tail != 0, "an Event and an unreadable page for the queries");
                     if (ev && tail) {
@@ -417,11 +421,14 @@ int main(void)
                                                    bad, 0ULL);
                         UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL && event_clear(ev),
                                      "and one whose FileName cannot be read");
+                        st = (long long)nt_syscall(SSDT_NtQueryDirectoryFile, NT_ARG(dh), ev, 0ULL, 0ULL,
+                                                   NT_ARG(&dblk[1]), NT_ARG(info), sizeof(info), 1ULL, 1ULL,
+                                                   NT_ARG(&odd_us), 0ULL);
+                        UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL && event_clear(ev),
+                                     "and one whose odd-length FileName cannot be read");
                         UTEST_ASSERT(dblk[1] == 0xFFFFFFFFULL && dblk[2] == 0x77ULL,
                                      "none of them writes the status block");
                     }
-                    if (ev)
-                        (void)sys_closehandle((long)ev);
                 }
                 st = (long long)nt_syscall(SSDT_NtQueryDirectoryFile, NT_ARG(dh), 0ULL, 0ULL, 0ULL,
                                            NT_ARG(&dblk[1]), NT_ARG(info), sizeof(info), 1ULL, 1ULL,
@@ -435,6 +442,20 @@ int main(void)
                              "NtQueryDirectoryFile with eleven arguments lists hello.txt under HELLO.TXT");
                 UTEST_ASSERT(dblk[0] == 0x5A5A5A5A5A5A5A5AULL && dblk[3] == 0xA5A5A5A5A5A5A5A5ULL,
                              "and leaves the words around its status block alone");
+                if (ev && tail) {
+                    /* On an established search too: the FileName is never
+                     * used, but its memory is still the caller's to prove. */
+                    dblk[1] = 0xFFFFFFFFULL;
+                    dblk[2] = 0x77ULL;
+                    st = (long long)nt_syscall(SSDT_NtQueryDirectoryFile, NT_ARG(dh), ev, 0ULL, 0ULL,
+                                               NT_ARG(&dblk[1]), NT_ARG(info), sizeof(info), 1ULL, 0ULL,
+                                               NT_ARG(&odd_us), 1ULL);
+                    UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL && event_clear(ev) &&
+                                     dblk[1] == 0xFFFFFFFFULL && dblk[2] == 0x77ULL,
+                                 "a restart with an unreadable odd-length FileName is refused untouched");
+                }
+                if (ev)
+                    (void)sys_closehandle((long)ev);
                 st = (long long)nt_syscall(SSDT_NtQueryDirectoryFile, NT_ARG(dh), 0ULL, 0ULL, 0ULL,
                                            NT_ARG(&dblk[1]), NT_ARG(info), sizeof(info), 1ULL, 1ULL,
                                            0ULL, 0ULL);

@@ -1818,6 +1818,11 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
   - P2, plan pass at `d3e27ea96`, `src/kernel/nt/nt_syscall.c:1299-1304`
   - Recommendation: Separate caller-memory validation from expression conversion. Apply conversion only when establishing the first search expression, coordinated with the directory query lock. Test a readable non-ASCII replacement on both continuation and restart, retaining the original filter.
 
+- [x] Malformed FileName bypasses the pre-Event memory check
+  - P2, plan pass at `d4e8f4d4f`, `src/kernel/nt/nt_file.c:259-268`
+  - Recommendation: Separate memory validation from deferred format rejection for malformed nonempty names. Prove the declared character range before returning successful capture while preserving the established expression for readable malformed replacements. Add ring-3 first-query and continuation regressions with an unreadable odd-length Buffer, asserting refusal, unchanged Event and status block, and unchanged enumeration position.
+  - Fixed: nt_dir_name_capture proves the declared characters of a malformed or too-long name before the Event; ring-3 first-query and restart with an unreadable odd-length FileName refused untouched (red-first 3 FAIL).
+
 ---
 
 ## 36. Review follow-up: NT service options accepted and ignored
