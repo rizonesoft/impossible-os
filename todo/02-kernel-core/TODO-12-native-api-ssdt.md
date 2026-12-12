@@ -2263,7 +2263,7 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
 - [x] [plan-delivery] DELETE-only pledge regression tests helpers without exercising the native gate
   - P3, completion pass at `c69cb9bee`, `src/kernel/test/test_nt_file_native.c:1227-1228`
   - Recommendation: Exercise a DELETE-only native open under a restricted user-mode task and verify the pledge refusal, an unveil refusal without create permission, and an authorized control.
-  - Fixed: `nt_file_open_gate` is the gate NtCreateFile runs; a DELETE-only open's flags meet a stdio pledge, an unveil without create, and an allowed task
+  - Fixed: `nt_file_open_gate`, the gate NtCreateFile runs, refuses a DELETE-only open's flags under a stdio pledge, a pledge without cpath and an unveil without create; not run through user-mode dispatch
 - [x] [record] Storage section 19 still says ShareAccess has no effect
   - P3, completion pass at `c69cb9bee`, `todo/05-storage-filesystems/TODO-04-fat32-hardening-vfs-semantics.md:511-515`
   - Recommendation: Update the introduction and user-impact statement to distinguish delivered explicit share masks from outstanding atomic reservation, metadata-only access and attribute work.

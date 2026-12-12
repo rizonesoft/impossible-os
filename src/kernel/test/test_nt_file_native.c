@@ -1244,10 +1244,17 @@ static void test_nt_create_failed_delivery_keeps_file(void)
             memset(&gt, 0, sizeof(gt));
             gt.unveil_lock = init;
             TEST_ASSERT((df & VFS_O_DELETE) != 0, "a DELETE-only open carries the delete flag");
+            TEST_ASSERT((pledge_file_categories(df) & PLEDGE_CPATH) != 0, "which needs cpath");
             gt.pledge_mask = PLEDGE_PLEDGED | PLEDGE_STDIO;
             TEST_ASSERT_EQ((uint64_t)nt_file_open_gate(&gt, "C:\\P\\F", df), (uint64_t)STATUS_PLEDGE_VIOLATION,
                            "a stdio-only pledge refuses it");
             if (thread_current())   /* the violation marks this thread for the SSDT tail */
+                thread_current()->pledge_pending = 0;
+            gt.pledge_mask = 0;
+            gt.pledge_mask = PLEDGE_PLEDGED | PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_WPATH;
+            TEST_ASSERT_EQ((uint64_t)nt_file_open_gate(&gt, "C:\\P\\F", df), (uint64_t)STATUS_PLEDGE_VIOLATION,
+                           "so does a pledge of every path category but cpath");
+            if (thread_current())
                 thread_current()->pledge_pending = 0;
             gt.pledge_mask = 0;
             unveil_add(&gt, "C:\\P", UNVEIL_R | UNVEIL_W);
