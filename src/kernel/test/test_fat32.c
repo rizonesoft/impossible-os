@@ -44,6 +44,7 @@ struct fx_volume {
     uint64_t             watch_lo, watch_hi; /* sectors [lo, hi) whose reads are counted, */
     uint32_t             watch_sectors;     /* failed ones too */
     uint32_t             watch_writes;      /* sectors written in [lo, hi), failed ones too */
+    uint32_t             watch_calls;       /* read calls reaching [lo, hi) */
     uint32_t             crash_after;       /* FX_NO_CRASH when disarmed */
 };
 
@@ -53,8 +54,10 @@ static int fx_read(uint64_t lba, uint32_t count, void *buf, void *data)
 
     if (lba + count > FX_SECTORS)
         return -1;
-    if (lba < fx->watch_hi && lba + count > fx->watch_lo)
+    if (lba < fx->watch_hi && lba + count > fx->watch_lo) {
         fx->watch_sectors += count;
+        fx->watch_calls++;
+    }
     if (fx->fail_read_lba >= lba && fx->fail_read_lba < lba + count) {
         if (fx->fail_read_skip == 0)
             return -1;
@@ -736,6 +739,22 @@ static void test_fat32_size_update_moves_one_sector(void)
         TEST_ASSERT_EQ(fx.watch_writes, 5u, "and writing the five it touches");
         TEST_ASSERT_EQ(fat32_file_ops.read(log, 0, 4, head), 4, "the head reads back");
         TEST_ASSERT(memcmp(head, "line", 4) == 0, "with the bytes before the write kept");
+
+        /* A read fetches the sectors it needs, and a bad sector outside it
+         * does not fail it. */
+        fx.watch_sectors = 0;
+        fx.fail_read_lba = fx.watch_lo + 5u;
+        TEST_ASSERT_EQ(fat32_file_ops.read(log, 600u, 4, head), 4, "a small read lands");
+        fx.fail_read_lba = FX_NO_FAULT;
+        TEST_ASSERT_EQ(fx.watch_sectors, 1u, "reading one sector, not the cluster");
+        TEST_ASSERT(memcmp(head, "zzzz", 4) == 0, "and the bytes are the ones written");
+
+        /* Two partial boundary sectors with nothing between: one read. */
+        fx.watch_sectors = 0;
+        fx.watch_calls = 0;
+        TEST_ASSERT_EQ(fat32_file_ops.write(log, 1u, 512u, big), 512, "a write across two sectors lands");
+        TEST_ASSERT_EQ(fx.watch_calls, 1u, "with its two partial sectors in one read");
+        TEST_ASSERT_EQ(fx.watch_sectors, 2u, "of both");
     }
 
     fx.watch_lo = dir_sector;
@@ -750,6 +769,17 @@ static void test_fat32_size_update_moves_one_sector(void)
     TEST_ASSERT_EQ(((struct fat32_file *)log->fs_data)->dirent_cluster, FX_ROOT_CLUSTER,
                    "and the entry's place is kept");
     TEST_ASSERT_EQ(de[e].file_size, 2100u, "the entry keeps the size it had");
+
+    /* After a truncation to nothing, the first write links its cluster at the
+     * entry's place: one directory sector for the link and one for the size. */
+    TEST_ASSERT_EQ(fat32_file_ops.truncate(log, 0), 0, "the log is truncated");
+    fx.watch_sectors = 0;
+    fx.watch_writes = 0;
+    TEST_ASSERT_EQ(fat32_file_ops.write(log, 0, 4, (const uint8_t *)"next"), 4, "the first write after it lands");
+    TEST_ASSERT_EQ(fx.watch_sectors, 2u, "reading the entry's sector for the link and the size");
+    TEST_ASSERT_EQ(fx.watch_writes, 2u, "and writing it for each");
+    TEST_ASSERT_EQ(de[e].file_size, 4u, "the entry holds the new size");
+    TEST_ASSERT(de[e].first_cluster_lo != 0, "and names a first cluster");
     fx_close(&fx);
 }
 

@@ -171,6 +171,7 @@ static int fat32_file_read(struct vfs_node *node, uint32_t offset,
     uint32_t bytes_read = 0;
     uint32_t cluster_offset;
     uint32_t to_read;
+    uint32_t span_bytes;
     uint8_t *cluster_buf;
 
     if (!f) return 0;
@@ -182,7 +183,12 @@ static int fat32_file_read(struct vfs_node *node, uint32_t offset,
         size = f->file_size - offset;
 
     bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
-    cluster_buf = (uint8_t *)kmalloc(bytes_per_cluster);
+    /* Scratch for the sectors the request spans, not the cluster. */
+    {
+        uint64_t span = ((uint64_t)(offset & 511u) + size + 511u) / 512u * 512u;
+        span_bytes = (span < bytes_per_cluster) ? (uint32_t)span : bytes_per_cluster;
+    }
+    cluster_buf = (uint8_t *)kmalloc(span_bytes);
     if (!cluster_buf)
         return -1;
 
@@ -209,10 +215,17 @@ static int fat32_file_read(struct vfs_node *node, uint32_t offset,
     cluster_offset = offset % bytes_per_cluster;
 
     while (bytes_read < size && cluster < FAT32_EOC && cluster != FAT32_FREE) {
-        uint32_t sector = cluster_to_sector(vol, cluster);
-        uint32_t ci;
+        uint32_t ci, first, count;
 
-        if (fat32_read_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster,
+        /* Only the sectors this read needs are fetched: four bytes read one
+         * sector, and a bad sector outside the request does not fail it. */
+        to_read = bytes_per_cluster - cluster_offset;
+        if (to_read > size - bytes_read)
+            to_read = size - bytes_read;
+        first = cluster_offset / 512u;
+        count = (cluster_offset + to_read - 1u) / 512u - first + 1u;
+
+        if (fat32_read_sectors_multi(vol, cluster_to_sector(vol, cluster) + first, count,
                                      cluster_buf) != 0) {
             /* A cluster inside the file that cannot be read is an error,
              * never the end of the file: the bytes before it are returned,
@@ -224,12 +237,8 @@ static int fat32_file_read(struct vfs_node *node, uint32_t offset,
             break;
         }
 
-        to_read = bytes_per_cluster - cluster_offset;
-        if (to_read > size - bytes_read)
-            to_read = size - bytes_read;
-
         for (ci = 0; ci < to_read; ci++)
-            buffer[bytes_read + ci] = cluster_buf[cluster_offset + ci];
+            buffer[bytes_read + ci] = cluster_buf[cluster_offset - first * 512u + ci];
 
         bytes_read += to_read;
         cluster_offset = 0;
@@ -276,7 +285,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
     /* The sectors one cluster's share of this write can span, not the
      * cluster: a 4-byte append needs one sector of scratch. */
     {
-        uint64_t span = ((uint64_t)size + 511u) / 512u * 512u + 512u;
+        uint64_t span = ((uint64_t)(offset & 511u) + size + 511u) / 512u * 512u;
         span_bytes = (span < bytes_per_cluster) ? (uint32_t)span : bytes_per_cluster;
     }
     cluster_buf = (uint8_t *)kmalloc(span_bytes);
@@ -302,53 +311,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
          * landed, and freeing a cluster the disk references would hand it to
          * a second file. Left allocated, it is at worst a lost cluster that
          * fsck reclaims; the next write allocates and links a fresh one. */
-        int linked = 0;
-        {
-            uint32_t bpc = vol->bpb.sectors_per_cluster * 512;
-            uint8_t *dbuf = (uint8_t *)kmalloc(bpc);
-            if (dbuf) {
-                uint32_t dc = f->dir_cluster;
-                struct fat32_chain_walk dwalk = FAT32_CHAIN_WALK_INIT;
-                /* Match dirent by cached on-disk SFN: a numeric tail cannot be
-                 * derived from the name. */
-                const uint8_t *short_name = f->sfn;
-
-                while (dc >= 2 && dc < FAT32_EOC) {
-                    uint32_t sec;
-                    uint32_t di;
-                    if (fat32_chain_visit(vol, dc, &dwalk) != 0)
-                        break;     /* a cyclic or out-of-range chain: not linked */
-                    sec = cluster_to_sector(vol, dc);
-                    if (fat32_read_sectors_multi(vol, sec,
-                            vol->bpb.sectors_per_cluster, dbuf) != 0)
-                        break;
-                    for (di = 0; di < bpc; di += 32) {
-                        struct fat32_dir_entry *de =
-                            (struct fat32_dir_entry *)&dbuf[di];
-                        int j, match;
-                        if (de->name[0] == 0x00) goto fc_done;
-                        if (de->name[0] == 0xE5) continue;
-                        if (de->attr == FAT32_ATTR_LFN) continue;
-                        match = 1;
-                        for (j = 0; j < 11; j++) {
-                            if (de->name[j] != short_name[j]) {
-                                match = 0; break;
-                            }
-                        }
-                        if (match) {
-                            de->first_cluster_hi = (uint16_t)(cluster >> 16);
-                            de->first_cluster_lo = (uint16_t)(cluster & 0xFFFF);
-                            linked = fat32_write_sectors_multi(vol, sec,
-                                vol->bpb.sectors_per_cluster, dbuf) == 0;
-                            goto fc_done;
-                        }
-                    }
-                    dc = fat32_get_fat_entry(vol, dc);
-                }
-fc_done:
-                kfree(dbuf);
-            }
-        }
+        int linked = fat32_link_first_cluster(vol, f, cluster) == 0;
         if (!linked) {
             spin_unlock(&vol->lock);
             kfree(cluster_buf);
@@ -399,11 +362,17 @@ fc_done:
             int head = (cluster_offset & 511u) != 0;
             int tail = ((cluster_offset + to_write) & 511u) != 0;
 
-            if (head && fat32_read_sectors_multi(vol, sec0, 1, cluster_buf) != 0)
-                break;
-            if (tail && (count > 1u || !head) &&
-                fat32_read_sectors_multi(vol, sec0 + count - 1u, 1, cluster_buf + (count - 1u) * 512u) != 0)
-                break;
+            if (head && tail && count <= 2u) {
+                /* Both ends partial and nothing between: one read of both. */
+                if (fat32_read_sectors_multi(vol, sec0, count, cluster_buf) != 0)
+                    break;
+            } else {
+                if (head && fat32_read_sectors_multi(vol, sec0, 1, cluster_buf) != 0)
+                    break;
+                if (tail && fat32_read_sectors_multi(vol, sec0 + count - 1u, 1,
+                                                     cluster_buf + (count - 1u) * 512u) != 0)
+                    break;
+            }
         }
 
         for (ci = 0; ci < to_write; ci++)

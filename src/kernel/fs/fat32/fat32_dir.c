@@ -986,6 +986,83 @@ static int dirent_is_file(const uint8_t *buf, uint32_t off, const struct fat32_f
     return 1;
 }
 
+/* Point `f`'s entry at its first data cluster `cluster` (the file had none): at
+ * the recorded place when the entry there is still `f`'s, else by a walk that
+ * matches the short name and records the place. Only the entry's sector is
+ * written. 0 when the entry now names `cluster`; -1 otherwise, and a failed
+ * read of the recorded place keeps the place. */
+int fat32_link_first_cluster(struct fat32_volume *vol, struct fat32_file *f, uint32_t cluster)
+{
+    uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
+    uint32_t dc = f->dir_cluster;
+    struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
+    uint8_t *buf;
+    int rc = -1;
+
+    if (f->dirent_cluster >= 2 && f->dirent_cluster <= fat32_last_cluster(vol) &&
+        f->dirent_offset < bytes_per_cluster && (f->dirent_offset & 31u) == 0) {
+        uint32_t sector = cluster_to_sector(vol, f->dirent_cluster) + f->dirent_offset / 512u;
+        uint32_t off = f->dirent_offset % 512u;
+
+        buf = (uint8_t *)kmalloc(512);
+        if (!buf)
+            return -1;
+        if (fat32_read_sectors_multi(vol, sector, 1, buf) != 0) {
+            kfree(buf);
+            return -1;
+        }
+        if (dirent_is_file(buf, off, f)) {
+            struct fat32_dir_entry *de = (struct fat32_dir_entry *)&buf[off];
+
+            de->first_cluster_hi = (uint16_t)(cluster >> 16);
+            de->first_cluster_lo = (uint16_t)(cluster & 0xFFFF);
+            rc = fat32_write_sectors_multi(vol, sector, 1, buf) == 0 ? 0 : -1;
+            kfree(buf);
+            return rc;
+        }
+        kfree(buf);
+        f->dirent_cluster = 0;    /* another file's now: the walk below finds this one */
+    }
+
+    buf = (uint8_t *)kmalloc(bytes_per_cluster);
+    if (!buf)
+        return -1;
+    /* Match the entry by its on-disk short name: a numeric tail cannot be
+     * derived from the long name. */
+    while (dc >= 2 && dc < FAT32_EOC) {
+        uint32_t sec, di;
+
+        if (fat32_chain_visit(vol, dc, &walk) != 0)
+            break;     /* a cyclic or out-of-range chain: not linked */
+        sec = cluster_to_sector(vol, dc);
+        if (fat32_read_sectors_multi(vol, sec, vol->bpb.sectors_per_cluster, buf) != 0)
+            break;
+        for (di = 0; di < bytes_per_cluster; di += 32) {
+            struct fat32_dir_entry *de = (struct fat32_dir_entry *)&buf[di];
+            int j;
+
+            if (de->name[0] == 0x00)
+                goto out;
+            if (de->name[0] == 0xE5 || de->attr == FAT32_ATTR_LFN)
+                continue;
+            for (j = 0; j < 11 && de->name[j] == f->sfn[j]; j++)
+                ;
+            if (j < 11)
+                continue;
+            de->first_cluster_hi = (uint16_t)(cluster >> 16);
+            de->first_cluster_lo = (uint16_t)(cluster & 0xFFFF);
+            f->dirent_cluster = dc;
+            f->dirent_offset = di;
+            rc = fat32_write_sectors_multi(vol, sec + di / 512u, 1, buf + (di / 512u) * 512u) == 0 ? 0 : -1;
+            goto out;
+        }
+        dc = fat32_get_fat_entry(vol, dc);
+    }
+out:
+    kfree(buf);
+    return rc;
+}
+
 int fat32_update_dir_size(struct fat32_volume *vol, struct fat32_file *f, uint32_t new_size)
 {
     uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;

@@ -325,6 +325,7 @@ int      fat32_read_dir(struct fat32_volume *vol, uint32_t cluster);
  * entry's recorded place when it still holds that file, else by a walk of its
  * directory, which records the place for the next update. */
 int      fat32_update_dir_size(struct fat32_volume *vol, struct fat32_file *f, uint32_t new_size);
+int      fat32_link_first_cluster(struct fat32_volume *vol, struct fat32_file *f, uint32_t cluster);
 void     fat32_stamp_create(struct fat32_dir_entry *de);
 void     fat32_stamp_modify(struct fat32_dir_entry *de);
 

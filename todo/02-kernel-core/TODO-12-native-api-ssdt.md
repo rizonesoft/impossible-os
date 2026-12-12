@@ -2302,6 +2302,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: a write reads and writes only the sectors it touches (no read for whole sectors); the recorded-place update uses 512 bytes; the test counts writes and return values
 - [x] An unaligned FAT32 write read every sector it overwrote, and a small write took a cluster-sized buffer (performance pass at `7d98beb6f`, P2 + P3)
   - Fixed: only a partly covered boundary sector is read; the scratch buffer is sized to the sectors the request spans
+- [x] FAT32 reads and first-cluster links still moved whole clusters or walked the directory (performance pass at `d95a27785`, 2 P2 + 2 P3)
+  - Fixed as one class: reads fetch the sectors they need; `fat32_link_first_cluster` links at the recorded place, one sector; scratch fits the span; adjacent partial sectors read once
 
 
 
