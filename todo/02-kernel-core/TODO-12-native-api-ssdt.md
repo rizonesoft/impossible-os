@@ -1806,6 +1806,17 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
   - Recommendation: Handle dir_error independently of entries_written. Preserve a retryable cursor and define consistent output and Information semantics for a failed batch. Add a multi-entry regression that injects a read failure after the first matching record.
   - Kept by design, now tested: the batch returns the entries before the failure and the cursor stays on it, so the next call reports it (NT returns what fits); same test.
 
+- [x] NtCreateFile can truncate a file without a status block
+  - P1, plan pass at `d3e27ea96`, `src/kernel/nt/nt_syscall.c:259-265`
+  - Recommendation: Require and write-probe the status block before any open or create side effect. Add a ring-3 regression that attempts FILE_OVERWRITE with a null status block and verifies refusal, an unchanged handle slot and intact original contents.
+  - Fixed: every file service requires its status block (nt_file_probe, nt_create_file), as on NT; ring-3 FILE_OVERWRITE and query with none are refused, file intact (red-first 5 FAIL).
+- [ ] Healthy IXFS directories can permanently stall enumeration at the vnode limit
+  - P2, plan pass at `d3e27ea96`, `src/kernel/nt/nt_syscall.c:998-1004`
+  - Recommendation: Return checked metadata from the IXFS enumeration operation using the inode it already reads, without allocating a persistent vnode for every listed child. Exercise an IXFS directory exceeding 128 live entries and verify complete enumeration, while retaining the injected read-failure tests.
+- [ ] Later FileName values can incorrectly reject an established directory search
+  - P2, plan pass at `d3e27ea96`, `src/kernel/nt/nt_syscall.c:1299-1304`
+  - Recommendation: Separate caller-memory validation from expression conversion. Apply conversion only when establishing the first search expression, coordinated with the directory query lock. Test a readable non-ASCII replacement on both continuation and restart, retaining the original filter.
+
 ---
 
 ## 36. Review follow-up: NT service options accepted and ignored

@@ -258,11 +258,12 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
 
     if (!out_handle || !oa)
         return STATUS_INVALID_PARAMETER;
-    /* The handle and the status block are probed before anything is opened
-     * or created, so a caller that cannot be told is refused untouched. */
+    /* The handle and the status block (required, as on NT) are probed
+     * before anything is opened, created or truncated, so a caller that
+     * cannot be told is refused untouched. */
     ep = ProbeForWriteIfUser(out_handle, sizeof(*out_handle), 1);
-    if (NT_SUCCESS(ep) && iosb)
-        ep = ProbeForWriteIfUser(iosb, sizeof(*iosb), 1);
+    if (NT_SUCCESS(ep))
+        ep = iosb ? ProbeForWriteIfUser(iosb, sizeof(*iosb), 1) : STATUS_ACCESS_VIOLATION;
     if (!NT_SUCCESS(ep))
         return ep;
 

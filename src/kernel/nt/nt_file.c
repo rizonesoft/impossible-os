@@ -348,9 +348,12 @@ static NTSTATUS nt_file_reply(IO_STATUS_BLOCK *iosb, void *info, const void *rec
 /* A call that changes something is not made if its caller could not be told of
  * it: the block is probed first. What became of it is what the call returns,
  * even if the block has gone meanwhile. */
+/* Every file service needs its status block, as on NT, in either mode, and
+ * proves it before any effect: a call that could not be told what it did is
+ * refused untouched. */
 static NTSTATUS nt_file_probe(IO_STATUS_BLOCK *iosb)
 {
-    return iosb ? ProbeForWriteIfUser(iosb, sizeof(*iosb), 4) : STATUS_SUCCESS;
+    return iosb ? ProbeForWriteIfUser(iosb, sizeof(*iosb), 4) : STATUS_ACCESS_VIOLATION;
 }
 
 static NTSTATUS nt_file_done(IO_STATUS_BLOCK *iosb, NTSTATUS status)
@@ -369,7 +372,10 @@ static NTSTATUS NtQueryInformationFile_handler(uint64_t a1, uint64_t a2, uint64_
     uint32_t info_class = (uint32_t)a5;
     FILE_OBJECT *fo;
     struct vfs_stat st;
+    NTSTATUS ps = nt_file_probe(iosb);
 
+    if (!NT_SUCCESS(ps))
+        return ps;
     fo = file_from_handle(fh);
     if (!fo || !fo->vfs_node)
         return STATUS_INVALID_HANDLE;
@@ -841,9 +847,8 @@ static NTSTATUS NtLockFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     (void)a8; /* Key */
     (void)a9; /* FailImmediately */
 
-    /* Its status block is required and proved before the Event, as for a
-     * read or write. */
-    st = iosb ? nt_file_probe(iosb) : STATUS_ACCESS_VIOLATION;
+    /* Its status block is proved before the Event, as for a read or write. */
+    st = nt_file_probe(iosb);
     if (!NT_SUCCESS(st))
         return st;
     st = nt_lock_range(a6, a7, &offset, &length);
@@ -934,7 +939,10 @@ static NTSTATUS NtQueryVolumeInformationFile_handler(uint64_t a1, uint64_t a2, u
     uint32_t length = (uint32_t)a4;
     uint32_t fs_class = (uint32_t)a5;
     FILE_OBJECT *fo;
+    NTSTATUS ps = nt_file_probe(iosb);
 
+    if (!NT_SUCCESS(ps))
+        return ps;
     fo = file_from_handle(fh);
     if (!fo || !fo->vfs_node)
         return STATUS_INVALID_HANDLE;
@@ -1046,7 +1054,11 @@ static NTSTATUS NtQueryAttributesFile_handler(uint64_t a1, uint64_t a2)
 static NTSTATUS NtCancelIoFile_handler(uint64_t a1, uint64_t a2)
 {
     IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
+    NTSTATUS ps = nt_file_probe(iosb);
+
     (void)a1;
+    if (!NT_SUCCESS(ps))
+        return ps;
     /* No async I/O queue yet -- all I/O is synchronous.
      * Return success (nothing to cancel). */
     return nt_file_done(iosb, STATUS_SUCCESS);

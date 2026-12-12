@@ -871,7 +871,7 @@ static void test_nt_file_metadata_ssdt_registered(void)
                                             0, 1, 1 };
         s = ssdt_dispatch_words(SSDT_NtLockFile, w);
         TEST_ASSERT_EQ(s, STATUS_INVALID_HANDLE, "NtLockFile: a bad handle");
-        s = ssdt_dispatch(SSDT_NtUnlockFile, 0xDEAD, 0, (uint64_t)&off, (uint64_t)&len, 0, 0);
+        s = ssdt_dispatch(SSDT_NtUnlockFile, 0xDEAD, (uint64_t)&iosb, (uint64_t)&off, (uint64_t)&len, 0, 0);
         TEST_ASSERT_EQ(s, STATUS_INVALID_HANDLE, "NtUnlockFile: a bad handle");
     }
 

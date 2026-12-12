@@ -188,9 +188,12 @@ static void test_stack_arguments(void)
     st = nt_syscall(SSDT_NtSetTimer, timer, NT_ARG(&due), 0, 0, 0, 0xFFFFFFFFu, NT_ARG(&was));
     UTEST_ASSERT(st == STATUS_INVALID_PARAMETER && was == 0xAA, "a negative period is refused");
 
-    UTEST_ASSERT(nt_syscall(SSDT_NtRemoveIoCompletion, INVALID_HANDLE_U, 0, 0, 0, 0)
-                     == STATUS_INVALID_HANDLE,
-                 "NtRemoveIoCompletion takes its five arguments");
+    {
+        unsigned long long key = 0, apc = 0, iosb[2] = { 0, 0 };
+        UTEST_ASSERT(nt_syscall(SSDT_NtRemoveIoCompletion, INVALID_HANDLE_U, NT_ARG(&key), NT_ARG(&apc),
+                                NT_ARG(iosb), 0) == STATUS_INVALID_HANDLE,
+                     "NtRemoveIoCompletion takes its five arguments");
+    }
     (void)nt_syscall(SSDT_NtClose, timer);
 }
 

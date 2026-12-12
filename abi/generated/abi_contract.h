@@ -591,6 +591,7 @@
 #define SSDT_NtReadFile                  0x0012
 #define SSDT_NtWriteFile                 0x0013
 #define SSDT_NtDeleteFile                0x0014
+#define SSDT_NtQueryInformationFile      0x0015
 #define SSDT_NtQueryDirectoryFile        0x0017
 #define SSDT_NtLockFile                  0x001D
 #define SSDT_NtUnlockFile                0x001E

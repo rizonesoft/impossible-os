@@ -271,6 +271,25 @@ int main(void)
                              "NtReadFile reads them back");
                 UTEST_ASSERT(cblk[0] == 0x5A5A5A5A5A5A5A5AULL && cblk[3] == 0xA5A5A5A5A5A5A5A5ULL,
                              "and neither touches the words around the status block");
+                {
+                    /* An overwrite with no status block is refused before it
+                     * opens or truncates anything: no handle, and the five
+                     * bytes are still there. */
+                    unsigned long long oh = 0x3333ULL, info[3] = { 0, 0, 0 };
+                    st = (long long)nt_syscall(SSDT_NtCreateFile, NT_ARG(&oh), 0x40000000ULL, NT_ARG(&coa),
+                                               0ULL, 0ULL, 0ULL, 0ULL, 4ULL, 0ULL, 0ULL, 0ULL);
+                    UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL && oh == 0x3333ULL,
+                                 "FILE_OVERWRITE with no status block is refused and makes no handle");
+                    rb[0] = 0;
+                    st = (long long)nt_syscall(SSDT_NtReadFile, ch[1], 0ULL, 0ULL, 0ULL, NT_ARG(&cblk[1]),
+                                               NT_ARG(rb), 5ULL, NT_ARG(&zero), 0ULL);
+                    UTEST_ASSERT(st == 0 && cblk[2] == 5 && rb[0] == 'a' && rb[4] == 'e',
+                                 "and the file still holds its five bytes");
+                    st = (long long)nt_syscall(SSDT_NtQueryInformationFile, ch[1], 0ULL, NT_ARG(info),
+                                               sizeof(info), 5ULL);
+                    UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL,
+                                 "a query with no status block is refused too");
+                }
                 /* A status block the caller cannot write fails the call before
                  * a byte moves: the write used to land, and its status went nowhere. */
                 st = (long long)nt_syscall(SSDT_NtWriteFile, ch[1], 0ULL, 0ULL, 0ULL, 0xFFFF800000001000ULL,
