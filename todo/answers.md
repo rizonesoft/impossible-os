@@ -1076,7 +1076,7 @@ A: (operator direction, recorded by the run 2026-12-12) Three rules. kernel-code
 
 ## Q137 (02-kernel-core/TODO-12 section 35): how is a handle's file position kept when several threads use it?
 
-A: (run decision, 2026-12-12) One `mutex_t pos_lock` per `FILE_OBJECT`, held across choosing the position, the transfer and storing the new position, as NT does for a synchronous file object. NtReadFile, NtWriteFile, `ob_file_read` / `ob_file_write` and FilePositionInformation take it. Lock order: `pos_lock` before the node's `write_lock`. The caller's status block, buffer and ByteOffset are checked before the call takes its Event, so a refused call leaves the Event as it was. Reversal: drop the lock and the order rule; about 40 lines in three files, and duplicated handles lose or repeat records again.
+A: (run decision, 2026-12-12) One `mutex_t pos_lock` per `FILE_OBJECT`, held across choosing the position, the transfer and storing the new position, as NT does for a synchronous file object. NtReadFile, NtWriteFile, `ob_file_read` / `ob_file_write` and FilePositionInformation take it. Lock order: `pos_lock` before the node's `write_lock`. Every call that takes an Event (NtReadFile, NtWriteFile, NtQueryDirectoryFile, NtLockFile) proves all of its caller memory before taking it: the status block is required, a source buffer is read-touched page by page (`ProbeForReadTouch`), a destination write-touched, ByteOffset and FileName captured, so a refused call leaves the Event and the status block as they were. Reversal: drop the lock and the order rule; about 40 lines in three files, and duplicated handles lose or repeat records again.
 
 ## Q138 (02-kernel-core/TODO-12 section 35 round 3): who fixes the FAT32 and NTFS defects the native file review found?
 

@@ -66,6 +66,8 @@ void ssdt_syscall_leave(void);
  * Returns STATUS_SUCCESS or STATUS_ACCESS_VIOLATION. */
 NTSTATUS ProbeForRead(const void *Address, uint64_t Length, uint32_t Alignment);
 NTSTATUS ProbeForWrite(void *Address, uint64_t Length, uint32_t Alignment);
+/* ProbeForRead plus a guarded read of every page: refuses an unreadable source. */
+NTSTATUS ProbeForReadTouch(const void *Address, uint64_t Length, uint32_t Alignment);
 
 /* Fault-recoverable user copies: probe the range, then copy behind the static
  * exception table so a #PF on the user operand returns STATUS_ACCESS_VIOLATION
@@ -83,6 +85,14 @@ static inline NTSTATUS ProbeForReadIfUser(const void *Address,
 {
     if (ssdt_previous_mode() == SSDT_USER_MODE)
         return ProbeForRead(Address, Length, Alignment);
+    return STATUS_SUCCESS;
+}
+
+static inline NTSTATUS ProbeForReadTouchIfUser(const void *Address,
+                                               uint64_t Length, uint32_t Alignment)
+{
+    if (ssdt_previous_mode() == SSDT_USER_MODE)
+        return ProbeForReadTouch(Address, Length, Alignment);
     return STATUS_SUCCESS;
 }
 

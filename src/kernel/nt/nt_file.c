@@ -277,13 +277,11 @@ NTSTATUS nt_dir_expr_from_user(uint64_t user_name, char *out)
     return STATUS_SUCCESS;
 }
 
-NTSTATUS nt_dir_search_expr(FILE_OBJECT *fo, uint64_t user_name,
+NTSTATUS nt_dir_search_expr(FILE_OBJECT *fo, const char *captured,
                             const char **expr, int *first)
 {
-    char local[NT_DIR_EXPR_MAX + 1];
     char *mine, *seen;
     uint32_t len;
-    NTSTATUS st;
 
     *first = 0;
     seen = __atomic_load_n(&fo->search_expr, __ATOMIC_ACQUIRE);
@@ -292,15 +290,12 @@ NTSTATUS nt_dir_search_expr(FILE_OBJECT *fo, uint64_t user_name,
         return STATUS_SUCCESS;
     }
 
-    st = nt_dir_expr_from_user(user_name, local);
-    if (!NT_SUCCESS(st))
-        return st;
-    for (len = 0; local[len]; len++)
+    for (len = 0; captured[len]; len++)
         ;
     mine = (char *)kmalloc(len + 1);
     if (!mine)
         return STATUS_INSUFFICIENT_RESOURCES;
-    memcpy(mine, local, len + 1);
+    memcpy(mine, captured, len + 1);
 
     /* Two first queries racing on one handle: one expression is kept, and the
      * call that loses takes the winner's. */
@@ -846,7 +841,9 @@ static NTSTATUS NtLockFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
     (void)a8; /* Key */
     (void)a9; /* FailImmediately */
 
-    st = nt_file_probe(iosb);
+    /* Its status block is required and proved before the Event, as for a
+     * read or write. */
+    st = iosb ? nt_file_probe(iosb) : STATUS_ACCESS_VIOLATION;
     if (!NT_SUCCESS(st))
         return st;
     st = nt_lock_range(a6, a7, &offset, &length);

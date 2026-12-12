@@ -335,11 +335,11 @@ struct file_object;
  * than NT_DIR_EXPR_MAX matches nothing. */
 int nt_name_in_expression(const char *expr, const char *name);
 
-/* The expression a directory handle filters with: the FileName (a
- * UNICODE_STRING* of the caller, 0 for none) of its first query, kept for the
- * life of the handle whatever later calls pass. `*expr` is an upper-case string
- * ("*" for every name); `*first` is 1 when this call set it. */
-NTSTATUS nt_dir_search_expr(struct file_object *fo, uint64_t user_name,
+/* The expression a directory handle filters with: the FileName of its first
+ * query, captured by nt_dir_expr_from_user before the call took its Event, kept
+ * for the life of the handle whatever later calls pass. `*expr` is an
+ * upper-case string ("*" for every name); `*first` is 1 when this call set it. */
+NTSTATUS nt_dir_search_expr(struct file_object *fo, const char *captured,
                             const char **expr, int *first);
 
 /* The same for a call with no handle to keep it on: the expression goes to

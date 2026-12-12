@@ -755,7 +755,7 @@ static NTSTATUS nt_io_prepare(uint64_t iosb, uint64_t buf, uint32_t len, uint64_
         return STATUS_ACCESS_VIOLATION;
     st = ProbeForWriteIfUser((void *)(uintptr_t)iosb, sizeof(IO_STATUS_BLOCK), 4);
     if (NT_SUCCESS(st) && len)
-        st = is_write ? ProbeForReadIfUser((const void *)(uintptr_t)buf, len, 1)
+        st = is_write ? ProbeForReadTouchIfUser((const void *)(uintptr_t)buf, len, 1)
                       : ProbeForWriteIfUser((void *)(uintptr_t)buf, len, 1);
     if (NT_SUCCESS(st) && byte_offset) {
         st = nt_get(pos, (const void *)(uintptr_t)byte_offset, sizeof(*pos));
@@ -867,8 +867,6 @@ static uint32_t dirq_make_short_name(const char *name, uint16_t *out)
     return len * 2;  /* byte count */
 }
 
-/* The listing of SSDT 0x0017 once its Event is taken. `user_name` is the
- * caller's FileName (UNICODE_STRING*, 0 for none). */
 /* Directory queries through one FILE_OBJECT are serialised by one of these,
  * chosen by the object's address. A mutex: the listing reads the disk. */
 #define NT_DIR_QUERY_LOCKS 32u
@@ -898,10 +896,9 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
                                            uint8_t *buf, uint64_t buf_size,
                                            uint64_t *info_out, uint32_t info_class,
                                            uint32_t return_single, uint32_t restart_scan,
-                                           uint64_t user_name)
+                                           const char *captured)
 {
     const char *expr;
-    char shim_expr[NT_DIR_EXPR_MAX + 1];
     int first_query = 1;
     uint64_t offset = 0;
     uint64_t last_entry_end = 0;   /* actual end of the last entry (no trailing pad) */
@@ -918,15 +915,15 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
     *info_out = 0;
 
     /* The FileName of the handle's first query filters every later one,
-     * restarts included; a later FileName is not read. With no handle there is
-     * nothing to keep it on, so each call's own applies. */
+     * restarts included; a later call's is captured and checked, not kept.
+     * With no handle there is nothing to keep it on, so each call's own
+     * applies. */
     {
-        NTSTATUS es;
+        NTSTATUS es = STATUS_SUCCESS;
         if (fo) {
-            es = nt_dir_search_expr(fo, user_name, &expr, &first_query);
+            es = nt_dir_search_expr(fo, captured, &expr, &first_query);
         } else {
-            es = nt_dir_expr_from_user(user_name, shim_expr);
-            expr = shim_expr;
+            expr = captured;
             first_query = 0;   /* the legacy no-handle form keeps NO_MORE_FILES */
         }
         if (!NT_SUCCESS(es)) {
@@ -1144,7 +1141,7 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
 static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
                                         uint8_t *buf, uint64_t buf_size,
                                         uint32_t info_class, uint32_t return_single,
-                                        uint32_t restart_scan, uint64_t user_name)
+                                        uint32_t restart_scan, const char *captured)
 {
     struct vfs_node *dir_node;
     FILE_OBJECT *fo;
@@ -1154,26 +1151,10 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
     uint32_t kn;
     uint64_t info = 0;
 
-    if (!buf || buf_size == 0)
-        return STATUS_INVALID_PARAMETER;
-
-    /* Probe the output buffer + IO_STATUS_BLOCK FIRST -- before any branch
-     * writes iosb -- so an invalid class/handle combined with a kernel-range or
-     * unmapped iosb pointer is rejected with STATUS_ACCESS_VIOLATION rather than
-     * driving a raw kernel write (matches the sibling handlers' probe pattern).
-     * The entries are packed in a kernel buffer and copied out by previous
-     * mode once the query lock is released. Every error exit below sets iosb
-     * {status, 0}. */
-    {
-        NTSTATUS ps = ProbeForWriteIfUser(buf, buf_size, 1);
-        if (ps != STATUS_SUCCESS)
-            return ps;
-        if (iosb) {
-            ps = ProbeForWriteIfUser(iosb, sizeof(IO_STATUS_BLOCK), 1);
-            if (ps != STATUS_SUCCESS)
-                return ps;
-        }
-    }
+    /* The output buffer, the status block and the FileName were proved and
+     * captured before the call took its Event (nt_dir_prepare). The entries
+     * are packed in a kernel buffer and copied out by previous mode once the
+     * query lock is released. Every error exit below sets iosb {status, 0}. */
 
     /* Validate the info class up front (not inside the loop): an invalid class
      * on an empty directory must return STATUS_INVALID_INFO_CLASS -- not
@@ -1256,7 +1237,7 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
         mutex_lock(m);
     }
     st = nt_query_directory_entries(fo, dir_node, kb, kn, &info, info_class,
-                                    return_single, restart_scan, user_name);
+                                    return_single, restart_scan, captured);
     if (m)
         mutex_unlock(m);
     if (NT_SUCCESS(st)) {
@@ -1275,21 +1256,44 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
 /* NtQueryDirectoryFile(FileHandle, Event, ApcRoutine, ApcContext,
  *     IoStatusBlock, FileInformation, Length, FileInformationClass,
  *     ReturnSingleEntry, FileName*, RestartScan): SSDT 0x0017. */
+/* What a directory query needs of its caller, proved before it takes its
+ * Event, as for a read or write (nt_io_prepare): a buffer, a status block it
+ * can write, an output buffer it can write, and its FileName captured. */
+static NTSTATUS nt_dir_prepare(uint64_t iosb, uint64_t buf, uint32_t len, uint64_t name, char *captured)
+{
+    NTSTATUS st;
+
+    if (!buf || len == 0)
+        return STATUS_INVALID_PARAMETER;
+    if (!iosb)
+        return STATUS_ACCESS_VIOLATION;
+    st = ProbeForWriteIfUser((void *)(uintptr_t)iosb, sizeof(IO_STATUS_BLOCK), 4);
+    if (NT_SUCCESS(st))
+        st = ProbeForWriteIfUser((void *)(uintptr_t)buf, len, 1);
+    if (NT_SUCCESS(st))
+        st = nt_dir_expr_from_user(name, captured);
+    return st;
+}
+
 static NTSTATUS NtQueryDirectoryFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
                                              uint64_t a4, uint64_t a5, uint64_t a6,
                                              uint64_t a7, uint64_t a8, uint64_t a9,
                                              uint64_t a10, uint64_t a11)
 {
     NT_IO_COMPLETION done;
+    char captured[NT_DIR_EXPR_MAX + 1];
     NTSTATUS st;
 
     (void)a4;
+    st = nt_dir_prepare(a5, a6, (uint32_t)a7, a10, captured);
+    if (!NT_SUCCESS(st))
+        return st;
     st = nt_io_completion_begin(a2, a3, &done);
     if (!NT_SUCCESS(st))
         return st;
     st = nt_query_directory_file((HANDLE)(int32_t)a1, (IO_STATUS_BLOCK *)a5,
                                  (uint8_t *)a6, (uint32_t)a7, (uint32_t)a8,
-                                 (uint8_t)a9 != 0, (uint8_t)a11 != 0, a10);
+                                 (uint8_t)a9 != 0, (uint8_t)a11 != 0, captured);
     nt_io_completion_end(&done);
     return st;
 }

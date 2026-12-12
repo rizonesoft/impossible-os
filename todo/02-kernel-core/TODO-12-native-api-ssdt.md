@@ -1715,7 +1715,8 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
 > - Every write, append and truncate of a node holds its `write_lock` (`vfs_write_begin`/`_held`/`_end` for a multi-chunk write), so an append and an extending write never share an offset; a read that ends in `STATUS_END_OF_FILE` leaves the handle where it was.
 > - Caller memory is copied by previous mode (`nt_get`/`nt_put`) through a kernel bounce buffer of at most 64 KiB a chunk; `IoStatusBlock`, handles, `OBJECT_ATTRIBUTES` and names are never dereferenced in place, by-name services included.
 > - Queries through one directory handle are serialised (`nt_dir_query_lock_for`), and each entry is copied once through `vfs_readdir_entry` (IXFS under its volume lock), which tells a read failure (`STATUS_IO_DEVICE_ERROR`) from the end.
-> - A handle's position is chosen, used and advanced under its file object's `pos_lock` (taken before the node's `write_lock`); the status block, buffer and ByteOffset are checked (`nt_io_prepare`) before the Event is taken.
+> - A handle's position is chosen, used and advanced under its file object's `pos_lock` (taken before the node's `write_lock`).
+> - A call that takes an Event proves all of its caller memory first (`nt_io_prepare`, `nt_dir_prepare`, NtLockFile): a status block is required, a source is read-touched (`ProbeForReadTouch`), a destination write-touched, FileName captured.
 > - Decisions and their reversal costs: `todo/answers.md` Q131 and Q133 to Q137.
 > - Not here: share and attribute effects (storage TODO-04 section 19), lock ownership by open and key (section 20), APC delivery (storage TODO-05 section 9), the FAT32 and NTFS driver fixes of round 3 (storage TODO-04 section 21, storage TODO-02 section 7, Q138).
 
@@ -1786,6 +1787,15 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
   - P3, plan pass at `7ca2a9a19`, `src/kernel/test/test_nt_file_native.c:974-989`
   - Recommendation: Exercise read and write with a valid writable user-mode status block, an invalid non-null buffer and an initially clear Event. Assert refusal, unchanged Event state, unchanged position and unchanged file contents independently for each call.
   - Fixed: `test_fileio` makes a clear Event and refuses a write from, and a read into, a kernel buffer with a writable status block; the Event stays clear (red-first: fails with the Event taken first).
+
+- [x] An unmapped write source passes preparation and signals the Event
+  - P2, plan pass at `52d1dcf05`, `src/kernel/nt/nt_syscall.c:756-759`
+  - Recommendation: Establish readability of every source page with fault-recoverable user reads before taking the Event, retaining guarded copies during transfer. Add ring-3 regressions for an unmapped first page and an unmapped later chunk, checking the Event, status block, position and file contents.
+  - Fixed: `ProbeForReadTouch` reads one byte of every source page through the guarded copy before the Event; ring-3 tests refuse a source that ends in, or starts in, a NOACCESS page.
+- [x] Directory queries take the Event before validating their outputs
+  - P2, plan pass at `52d1dcf05`, `src/kernel/nt/nt_syscall.c:1287-1293`
+  - Recommendation: Require and probe the directory query status block and output buffer before taking the Event. Add independent ring-3 refusal tests with a clear Event and verify that the next valid query still returns the original first entry.
+  - Fixed: `nt_dir_prepare` requires and proves the status block and output buffer and captures FileName before the Event; ring-3 tests refuse each, and the next query still finds the first entry.
 
 ---
 

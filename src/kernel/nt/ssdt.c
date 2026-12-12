@@ -176,6 +176,28 @@ NTSTATUS ProbeForWrite(void *Address, uint64_t Length, uint32_t Alignment)
     return STATUS_SUCCESS;
 }
 
+/* ProbeForRead, then a fault-recoverable read of one byte of every page, so a
+ * source that is unmapped, PAGE_NOACCESS or otherwise unresolvable is refused
+ * here rather than part way through a transfer. Like ProbeForWrite, it proves
+ * the range at probe time only; the transfer still copies through a guarded
+ * copy. O(pages) of the length the caller asked for. */
+NTSTATUS ProbeForReadTouch(const void *Address, uint64_t Length, uint32_t Alignment)
+{
+    NTSTATUS st = ProbeForRead(Address, Length, Alignment);
+    uintptr_t a, end, p;
+    uint8_t b;
+
+    if (st != STATUS_SUCCESS || Length == 0)
+        return st;
+    a = (uintptr_t)Address;
+    end = a + Length;
+    for (p = a; p < end; p = (p & ~(uintptr_t)0xFFF) + 0x1000) {
+        if (try_copy_from_user(&b, (const void *)p, 1) != STATUS_SUCCESS)
+            return STATUS_ACCESS_VIOLATION;
+    }
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS try_copy_from_user(void *dst, const void *user_src, uint64_t n)
 {
     NTSTATUS st;

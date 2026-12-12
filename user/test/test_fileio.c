@@ -86,6 +86,38 @@ _Static_assert(sizeof(struct u_obj_dir_info) == 96,
 _Static_assert(__builtin_offsetof(struct u_obj_dir_info, type_name) == 64,
     "u_obj_dir_info.type_name at offset 64 matches kernel layout");
 
+#define U_CURRENT_PROCESS  0xFFFFFFFFFFFFFFFEULL
+#define U_PAGE             0x1000ULL
+#define U_TAIL_PAGES       17ULL   /* a 64 KiB transfer chunk and one page more */
+
+/* Seventeen read-write pages whose last is PAGE_NOACCESS: a buffer that is
+ * readable where it starts and not where it ends. 0 when it cannot be made. */
+static unsigned long long noaccess_tail(void)
+{
+    unsigned long long base = 0, size = U_TAIL_PAGES * U_PAGE, start, len, old = 0, i;
+    long long st = (long long)nt_syscall(SSDT_NtAllocateVirtualMemory, U_CURRENT_PROCESS, NT_ARG(&base), 0ULL,
+                                         NT_ARG(&size), 0x3000ULL, 0x04ULL);
+
+    if (st != 0 || base == 0)
+        return 0;
+    for (i = 0; i < (U_TAIL_PAGES - 1) * U_PAGE; i++)
+        ((volatile unsigned char *)base)[i] = 'Q';
+    start = base + (U_TAIL_PAGES - 1) * U_PAGE;
+    len = U_PAGE;
+    st = (long long)nt_syscall(SSDT_NtProtectVirtualMemory, U_CURRENT_PROCESS, NT_ARG(&start), NT_ARG(&len),
+                               0x01ULL, NT_ARG(&old));
+    return st == 0 ? base : 0;
+}
+
+/* 1 when the Event is still clear: a zero-timeout wait times out. */
+static int event_clear(unsigned long long ev)
+{
+    long long poll = 0;
+    long long st = (long long)nt_syscall(SSDT_NtWaitForSingleObject, ev, 0ULL, NT_ARG(&poll));
+
+    return ((unsigned long long)st & 0xFFFFFFFFULL) == 0x102ULL;
+}
+
 int main(void)
 {
     UTEST_BEGIN("test_fileio");
@@ -253,7 +285,7 @@ int main(void)
                     /* A buffer in kernel memory with a status block the caller
                      * can write: refused before the Event is taken or the
                      * status block written, and the file is unchanged. */
-                    unsigned long long ev = 0, poll = 0;
+                    unsigned long long ev = 0;
                     st = (long long)nt_syscall(SSDT_NtCreateEvent, NT_ARG(&ev), 0x1F0003ULL, 0ULL, 0ULL, 0ULL);
                     UTEST_ASSERT(st == 0 && ev != 0, "a clear notification Event is made");
                     cblk[1] = 0xFFFFFFFFULL;
@@ -268,9 +300,38 @@ int main(void)
                                  "and NtReadFile into one");
                     UTEST_ASSERT(cblk[1] == 0xFFFFFFFFULL && cblk[2] == 0x77ULL,
                                  "neither writes the status block");
-                    st = (long long)nt_syscall(SSDT_NtWaitForSingleObject, ev, 0ULL, NT_ARG(&poll));
-                    UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0x102ULL,
-                                 "nor takes the Event, which stays clear");
+                    UTEST_ASSERT(event_clear(ev), "nor takes the Event, which stays clear");
+                    {
+                        /* Every bad piece of caller memory, one at a time, for
+                         * each call that takes an Event: refused before it is
+                         * taken, with nothing written and nothing moved. */
+                        unsigned long long tail = noaccess_tail(), off = 0, one = 1;
+                        unsigned long long bad = tail + (U_TAIL_PAGES - 1) * U_PAGE;
+                        UTEST_ASSERT(tail != 0, "a buffer whose last page cannot be read is made");
+                        if (tail) {
+                            st = (long long)nt_syscall(SSDT_NtWriteFile, ch[1], ev, 0ULL, 0ULL, NT_ARG(&cblk[1]),
+                                                       tail, U_TAIL_PAGES * U_PAGE, NT_ARG(&zero), 0ULL);
+                            UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL &&
+                                             event_clear(ev),
+                                         "a write whose source ends in an unreadable page is refused first");
+                            st = (long long)nt_syscall(SSDT_NtWriteFile, ch[1], ev, 0ULL, 0ULL, NT_ARG(&cblk[1]),
+                                                       bad, 5ULL, NT_ARG(&zero), 0ULL);
+                            UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL &&
+                                             event_clear(ev),
+                                         "and so is one whose source starts in it");
+                            st = (long long)nt_syscall(SSDT_NtReadFile, ch[1], ev, 0ULL, 0ULL, NT_ARG(&cblk[1]),
+                                                       tail, U_TAIL_PAGES * U_PAGE, NT_ARG(&zero), 0ULL);
+                            UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL &&
+                                             event_clear(ev),
+                                         "a read into it is refused first");
+                        }
+                        st = (long long)nt_syscall(SSDT_NtLockFile, ch[1], ev, 0ULL, 0ULL, 0ULL, NT_ARG(&off),
+                                                   NT_ARG(&one), 0ULL, 1ULL, 1ULL);
+                        UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL && event_clear(ev),
+                                     "a lock with no status block is refused first");
+                        UTEST_ASSERT(cblk[1] == 0xFFFFFFFFULL && cblk[2] == 0x77ULL,
+                                     "and none of them writes the status block");
+                    }
                     if (ev)
                         (void)sys_closehandle((long)ev);
                 }
@@ -312,6 +373,37 @@ int main(void)
             UTEST_ASSERT(st == 0 && dh != 0, "NtOpenFile with six arguments opens C:\\ as a directory");
             if (st == 0 && dh != 0) {
                 unsigned int name_len, k, same = 1;
+                {
+                    /* Queries refused for their caller memory, before the
+                     * Event is taken and before the handle keeps a FileName
+                     * or moves its cursor: the query below still finds the
+                     * first entry under its own FileName. */
+                    unsigned long long ev = 0, tail = noaccess_tail();
+                    unsigned long long bad = tail + (U_TAIL_PAGES - 1) * U_PAGE;
+                    st = (long long)nt_syscall(SSDT_NtCreateEvent, NT_ARG(&ev), 0x1F0003ULL, 0ULL, 0ULL, 0ULL);
+                    UTEST_ASSERT(st == 0 && ev != 0 && tail != 0, "an Event and an unreadable page for the queries");
+                    if (ev && tail) {
+                        dblk[1] = 0xFFFFFFFFULL;
+                        dblk[2] = 0x77ULL;
+                        st = (long long)nt_syscall(SSDT_NtQueryDirectoryFile, NT_ARG(dh), ev, 0ULL, 0ULL, 0ULL,
+                                                   NT_ARG(info), sizeof(info), 1ULL, 1ULL, 0ULL, 0ULL);
+                        UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL && event_clear(ev),
+                                     "a directory query with no status block is refused first");
+                        st = (long long)nt_syscall(SSDT_NtQueryDirectoryFile, NT_ARG(dh), ev, 0ULL, 0ULL,
+                                                   NT_ARG(&dblk[1]), bad, 256ULL, 1ULL, 1ULL, 0ULL, 0ULL);
+                        UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL && event_clear(ev),
+                                     "and so is one whose output cannot be written");
+                        st = (long long)nt_syscall(SSDT_NtQueryDirectoryFile, NT_ARG(dh), ev, 0ULL, 0ULL,
+                                                   NT_ARG(&dblk[1]), NT_ARG(info), sizeof(info), 1ULL, 1ULL,
+                                                   bad, 0ULL);
+                        UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL && event_clear(ev),
+                                     "and one whose FileName cannot be read");
+                        UTEST_ASSERT(dblk[1] == 0xFFFFFFFFULL && dblk[2] == 0x77ULL,
+                                     "none of them writes the status block");
+                    }
+                    if (ev)
+                        (void)sys_closehandle((long)ev);
+                }
                 st = (long long)nt_syscall(SSDT_NtQueryDirectoryFile, NT_ARG(dh), 0ULL, 0ULL, 0ULL,
                                            NT_ARG(&dblk[1]), NT_ARG(info), sizeof(info), 1ULL, 1ULL,
                                            NT_ARG(&pat_us), 0ULL);
