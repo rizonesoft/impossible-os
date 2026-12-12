@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# mechanics.sh -- lane 10, the mechanics lane: a Claude session beside the run that builds the lane and
-# integrator machinery (todo/lane-test-plan.md) in its own worktree, so the run on main stays on product.
+# mechanics.sh -- lane 10, the mechanics lane: a session beside the run that builds the lane and integrator
+# machinery (todo/lane-test-plan.md) in its own worktree, so the run on main stays on product.
 #
-#   bash scripts/mechanics/mechanics.sh start      # worktree + session (tmux), then attach
+#   bash scripts/mechanics/mechanics.sh start [--engine agy|claude]   # worktree + session (tmux), then attach
 #   bash scripts/mechanics/mechanics.sh attach     # attach to the live session
 #   bash scripts/mechanics/mechanics.sh stop       # stop the session (the worktree and its work stay)
 #   bash scripts/mechanics/mechanics.sh status
-#   bash scripts/mechanics/mechanics.sh install    # the "Impossible OS Lane 10 Mechanics (Claude)" shortcut
+#   bash scripts/mechanics/mechanics.sh install    # the "Impossible OS Lane 10 Mechanics (Neon)" shortcut
+#
+# The writer is Antigravity on Gemini 4 Neon at medium effort, as lanes 1 to 3 (operator, 2026-12-12: lane 10 moved
+# from Claude to Neon); --engine claude starts Claude Code on Opus instead. The engine only picks the writer: the
+# brief, the gates and Astra's review are the same for both (CLAUDE.md, Two engines, one gate set).
 #
 # Operator, 2026-12-12 (todo/answers.md Q140): a session beside the run, not a lane-system worker. It works in
 # ../impossible-os-mechanics on a detached HEAD, commits there and pushes to main itself (CLAUDE.md, The Run:
@@ -34,15 +38,32 @@ worktree() {
   fi
 }
 
+BRIEF='Read docs/infrastructure/lane-prompts/mechanics.md and work as it says.'
+# writer <engine>: the command line that starts lane 10's writer, printed for tmux (scripts/tests/test_mechanics_launcher.py).
+writer() {
+  case "$1" in
+    agy) printf '%s' "env RUN_ENGINE=agy RUN_MODEL=gemini-4-neon-medium agy --model=gemini-4-neon-medium --effort=medium --dangerously-skip-permissions --prompt-interactive='$BRIEF'" ;;
+    claude) printf '%s' "env RUN_ENGINE=claude claude --dangerously-skip-permissions --model opus '$BRIEF'" ;;
+    *) echo "unknown engine '$1' (agy or claude)" >&2; return 2 ;;
+  esac
+}
+
 case "${1:-}" in
+  writer) writer "${2:-agy}" ;;
   start)
+    engine=agy
+    [ "${2:-}" = --engine ] && engine=${3:-}
+    cmd=$(writer "$engine") || exit 2
+    if [ "$engine" = agy ] && ! command -v agy >/dev/null 2>&1; then
+      echo "REFUSED: agy is not on PATH ($PATH). Start from a login shell (bash -l)." >&2; exit 1
+    fi
     Tb has-session -t "=$SESSION" 2>/dev/null; up=$?
     [ "$up" -eq 124 ] && { echo "tmux did not answer within 10 s; $SESSION not started (status shows it later)" >&2; exit 1; }
     if [ "$up" -ne 0 ]; then
       worktree || exit 1
       # The writer's pane is recorded in the session (scripts/watcher/panes.py reads it), as the run records its own.
       P=$(Tb new-session -d -P -F '#{pane_id}' -s "$SESSION" -x 200 -y 50 -c "$WT" \
-        "claude --dangerously-skip-permissions --model opus 'Read docs/infrastructure/lane-prompts/mechanics.md and work as it says.'" \
+        "$cmd" \
         \; set-environment -t "=$SESSION" -F IMPOSSIBLE_OS_WRITER_PANE '#{pane_id}')
       [[ "$P" =~ ^%[0-9]+$ ]] || { echo "$SESSION could not be made, or tmux did not answer (it may already exist: status shows it); not started" >&2; exit 1; }
       # Recorded by the same tmux command that made the session, so there is no window for an unrecorded writer;
@@ -57,5 +78,5 @@ case "${1:-}" in
     Tb has-session -t "=$SESSION" 2>/dev/null && echo "session: alive" || echo "session: dead or not answering"
     [ -e "$WT" ] && echo "worktree: $WT at $(git -C "$WT" log --oneline -1 2>/dev/null)" || echo "worktree: none" ;;
   install) bash "$HERE/shortcut.sh" ;;
-  *) sed -n 2,14p "$0"; exit 2 ;;
+  *) sed -n 2,22p "$0"; exit 2 ;;
 esac

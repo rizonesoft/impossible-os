@@ -29,7 +29,7 @@ session = "impossible-os-watcher"
 number = 10
 name = "mechanics"
 kind = "session"
-engine = "claude"
+engine = "agy"   # Gemini 4 Neon since 2026-12-12 evening; mechanics.sh start --engine claude for Claude
 repository = "../impossible-os-mechanics"
 session = "impossible-os-mechanics"
 

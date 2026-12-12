@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# shortcut.sh: create the "Impossible OS Lane 10 Mechanics (Claude)" desktop shortcut (Windows Terminal -> WSL ->
+# shortcut.sh: create the "Impossible OS Lane 10 Mechanics (Neon)" desktop shortcut (Windows Terminal -> WSL ->
 # mechanics.sh start). Same shape as the watcher's (scripts/watcher/shortcut.sh); its icon is the Impossible OS
-# logo with the Claude badge and a "10" pill (operator, 2026-12-12).
+# logo with the Antigravity badge and a "10" pill (operator, 2026-12-12; Neon since that evening). The old Claude
+# shortcut is removed.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 ROOT=$(cd "$HERE" && git rev-parse --path-format=absolute --git-common-dir); ROOT=${ROOT%/.git}
@@ -16,8 +17,8 @@ icodir="$(wslpath -u "$appdata\\ImpossibleOS")"; icon='%SystemRoot%\System32\wsl
 svg="$ROOT/resources/brand/logo.svg"; tmp=$(mktemp -d); ci="$HERE/../campaign-icon.py"
 if command -v rsvg-convert >/dev/null && mkdir -p "$icodir" && rsvg-convert -w 512 -h 512 "$svg" -o "$tmp/logo.png" \
    && python3 "$ci" frames "$tmp/logo.png" "$tmp/logo.png" "$tmp/base.ico" \
-   && python3 "$ci" badge "$tmp/base.ico" claude "$tmp/claude.ico" \
-   && python3 "$ci" number "$tmp/claude.ico" claude "$(python3 "$ROOT/scripts/lane_registry.py" number mechanics)" "$tmp/lane10.ico"; then
+   && python3 "$ci" badge "$tmp/base.ico" agy "$tmp/agy.ico" \
+   && python3 "$ci" number "$tmp/agy.ico" agy "$(python3 "$ROOT/scripts/lane_registry.py" number mechanics)" "$tmp/lane10.ico"; then
   # Windows caches a shortcut's icon by its path, so the icon is named for its content: a changed one shows.
   ico="impossible-os-lane-10-mechanics-$(sha256sum "$tmp/lane10.ico" | cut -c1-8).ico"
   rm -f "$icodir"/impossible-os-lane-10-mechanics*.ico && mv "$tmp/lane10.ico" "$icodir/$ico"
@@ -26,7 +27,8 @@ else
   echo "icon could not be made (needs rsvg-convert): using the WSL icon" >&2
 fi
 rm -rf "$tmp"
-name="Impossible OS Lane 10 Mechanics (Claude)"
+name="Impossible OS Lane 10 Mechanics (Neon)"
+rm -f "$(wslpath -u "$desktop")/Impossible OS Lane 10 Mechanics (Claude).lnk"
 # shellcheck disable=SC2016  # PowerShell source: its $env: names are PowerShell's
 SC_PATH="$desktop\\$name.lnk" SC_TARGET="$wt" SC_ICON="$icon" \
 SC_TIP="Start or attach lane 10, the mechanics lane (builds the integrator and lane machinery; detach: Ctrl-b d)" \
