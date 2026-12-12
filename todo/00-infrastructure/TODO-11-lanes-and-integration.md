@@ -2286,6 +2286,18 @@ Lane 14 ran as a standalone Codex session (`scripts/lane14/lane14.sh`, now retir
 - [x] `_prepare_worker` resolves the worktree once and uses that path for the reset check, the verification and the record (closing reconciliation passes 1 and 2)
 
 - [x] The landed-reset check reads the same primary-relative worktree the claim verifies and records (`_pending_worker_reset`; closing reconciliation pass 2)
+
+> **Test runner:** `bosun run -- python3 -m pytest -q scripts/overnight/tests/test_watcher_panes.py scripts/overnight/tests/test_lane_bus_integrator.py scripts/overnight/tests/test_lane_lifecycle.py scripts/overnight/tests/test_four_lanes.py scripts/overnight/tests/test_lane_stop_recovery.py scripts/tests/test_lane_registry.py` (all pass)
+
+> **Notes:**
+> - Lane 14 is a lane-system worker writing with Codex (`engine = "codex"` in `.conclave/lanes.toml`), pinned to focus phase 4; `lane.sh start lane-14` starts it, `scripts/lane14/` retired.
+> - `lanes.py` records the engine at start, runs Codex in its workspace-write sandbox, judges idleness by its own pane and sends Alt+M only to agy; a start refuses while the standalone session runs or the worktree holds unpublished commits.
+> - Every admission (claim-next, claim-section, assign) decides inside its locked attempt from one current view of the primary checkout and lane map: protected rows refused (`_protected_row`, Q146), leases inferred strictly through `todo_fence`, the published branch and worktree the ones verified.
+> - Phase 5 (the SDK import) stays with main until section 46; lane 5's engine and claims are section 45.
+> **Verified:** 2026-12-13 | commit `1ce13639f` | 20/20 items, 2 plan findings moved to section 45 | build N/A (scripts and TODO only; lane 10 runs no OS build) | tests 484 passed on `1ce13639f` (bosun: watcher panes, integrator, lifecycle, four-lane, stop recovery, registry)
+> **Deferred:** [M] Lane 5 keeps the wrong model when only its engine switches (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "A lane may name a model per engine" at line 2420)
+> **Deferred:** [M] Lane 5 cannot claim ready rows after its review debt (reason: lane 5 is its own section) -> XREF: 00-infrastructure/TODO-11 §45 (item: "Lane 5's claims: its pile" at line 2421)
+> **Quality reviewed:** 2026-12-13 | Codex 22x (1 plan, 12 round, 1 performance, 1 completion, 7 reconciliation, the last 3 closing passes after the cap) | 44 of 46 findings fixed, 2 moved to section 45; the last closing reconciliation clean on `1ce13639f`; the one performance pass read `06b4105ab` (its five findings fixed), and the later admission fixes were read by rounds 8 to 12 and the closing passes, not by a second performance pass (caps spent) | scope: N/A (lane tooling; no kernel, boot or UI surface)
 ## 41. Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins
 
 > **Spawned-by:** section 38 (review)
