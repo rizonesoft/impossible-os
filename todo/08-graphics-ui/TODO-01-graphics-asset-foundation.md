@@ -63,6 +63,7 @@ title: "TODO-01 -- Advanced 2D Graphics and Visual Asset Foundation"
 | ⭐  |  16   | §16 Verified icon render and install pipeline on the contract                            | §11          |  [ ]   |
 | ⭐  |  17   | §17 Compiler-evaluated brand contract inputs                                             | §11          |  [ ]   |
 | 💎  |  18   | §18 Avoid duplicate display writes during drags                                          | §1           |  [x]   |
+| 💎  |  19   | §19 Physical acceptance of drawing state                                                 | §2           |  [ ]   |
 
 > 💎 = parity work -- matches the reusable graphics and asset layers that Windows 11 and Linux already have.
 > ⭐ = exclusive work -- Impossible OS goes beyond both with a simpler and more deterministic foundation.
@@ -170,6 +171,8 @@ Add the missing drawing state model so reusable UI and Win32 code can clip, nest
 > - Blit damage follows a single RGBA source-over calculation with full fractional coverage. A host oracle verifies 262144 opacity combinations. A sparse 16-million-row source verifies a 256-row downscale into an unsampled gap with allocation disabled. Rounded fills compute edge coverage once per visible logical row.
 > - Stroke rasterization clips both axes before traversal. Thick strokes use contiguous horizontal spans. The 2047 and 2048 pixel wide disk benchmark measured 1.65 and 1.81 ms per draw on the host, down from 21.54 ms on the narrower target. A thin line crossing a one-pixel-wide view visits only its visible steps. Packed solid bands use one contiguous fill. The tall column dropped from 123.48 to 7.50 ms and the clipped corner miss from 1594 ms to 0.001 ms.
 > - Before the alpha and alias fixes, the kernel suite passed 42388 assertions and 17 user tests. The smoke matrix passed all 50 legs before those fixes. Both desktop reruns and the UBSan host test passed after the first fixes. The subsequent source-over and layout changes passed both desktop suites. The host harness checks the span raster against 29403 strokes and exercises 16-million-row tangent cases.
+
+> Physical acceptance is outstanding and tracked in §19. TCG and WHPX each passed 617 desktop assertions and 17 user tests on the final implementation, including the push trace without stack errors. Neither run establishes hardware acceptance.
 
 ## 3. Path, Stroke, Fill, and SVG-Ready Vector Raster Contract
 
@@ -601,6 +604,19 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
 - The original swap loop failed 12 assertions across six overlapping cases. TCG and WHPX each passed 577 desktop and 17 user tests after subtraction, including the clock-only cache hit. KVM and TCG smoke passed on one and two CPUs in the 50/50 matrix.
 > **Verified:** 2026-12-12 | commit `cea0cb67f` | 6/6 items | build OK | 42342 kernel + 17 user tests OK | KVM and TCG smoke OK
 > **Quality reviewed:** 2026-12-12 | Codex 6x (plan, round 3x, performance, completion) | 5L fixed, 0 open | scope: kernel-code-quality
+
+## 19. Physical acceptance of drawing state
+
+> **Spawned-by:** section 2 (review)
+> **User impact:** A hardware-only clipping error could leave stale pixels or paint over a neighbouring control on a physical display.
+
+**Needs:** bare-metal
+
+- [ ] Bare-metal acceptance remains unverified
+  - P3, completion pass at `ddfbbec17`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:124`
+  - Recommendation: Run the desktop graphics tests on supported physical hardware and retain candidate-bound evidence of translated clipping, nested restoration, the push trace and absence of GFX stack errors before claiming full acceptance.
+
+**Test checkpoint:** Boot the desktop test image on a supported physical machine. Record the commit, image hash, machine and display mode with the serial log. Confirm the clipped pixel bounds and restored nested state tests pass, capture `GFX: state push depth=1` and check the log for stack overflow or underflow. Keep the physical result separate from the two virtual runs in §2.
 
 ## OS Comparison
 
