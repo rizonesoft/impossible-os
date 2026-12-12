@@ -718,18 +718,38 @@ static void test_fat32_size_update_moves_one_sector(void)
     TEST_ASSERT_EQ(fx.watch_sectors, 1u, "reading one data sector, not the cluster");
     TEST_ASSERT_EQ(fx.watch_writes, 1u, "and writing one");
 
+    /* Bytes 100..2099 span data sectors 0..4: only the two boundary sectors are
+     * read, an interior one that cannot be read is never asked for, and the
+     * bytes before the write survive. */
+    {
+        static uint8_t big[2000];
+        uint8_t head[4];
+
+        memset(big, 'z', sizeof(big));
+        fx.watch_sectors = 0;
+        fx.watch_writes = 0;
+        fx.fail_read_lba = fx.watch_lo + 2u;
+        TEST_ASSERT_EQ(fat32_file_ops.write(log, 100u, sizeof(big), big), (int)sizeof(big),
+                       "an unaligned write over five sectors lands");
+        fx.fail_read_lba = FX_NO_FAULT;
+        TEST_ASSERT_EQ(fx.watch_sectors, 2u, "reading only its two boundary sectors");
+        TEST_ASSERT_EQ(fx.watch_writes, 5u, "and writing the five it touches");
+        TEST_ASSERT_EQ(fat32_file_ops.read(log, 0, 4, head), 4, "the head reads back");
+        TEST_ASSERT(memcmp(head, "line", 4) == 0, "with the bytes before the write kept");
+    }
+
     fx.watch_lo = dir_sector;
     fx.watch_hi = dir_sector + 8u;
     fx.fail_read_lba = dir_sector + 5u;
     fx.watch_sectors = 0;
-    for (k = 4; k < 6u; k++)
-        TEST_ASSERT_EQ(fat32_file_ops.write(log, k * 4u, 4, (const uint8_t *)"line"), -1,
+    for (k = 0; k < 2u; k++)
+        TEST_ASSERT_EQ(fat32_file_ops.write(log, 2100u + k * 4u, 4, (const uint8_t *)"line"), -1,
                        "an append whose size cannot be recorded fails");
     fx.fail_read_lba = FX_NO_FAULT;
     TEST_ASSERT_EQ(fx.watch_sectors, 2u, "a failed read of the entry is not followed by a walk");
     TEST_ASSERT_EQ(((struct fat32_file *)log->fs_data)->dirent_cluster, FX_ROOT_CLUSTER,
                    "and the entry's place is kept");
-    TEST_ASSERT_EQ(de[e].file_size, 16u, "the entry keeps the size it had");
+    TEST_ASSERT_EQ(de[e].file_size, 2100u, "the entry keeps the size it had");
     fx_close(&fx);
 }
 

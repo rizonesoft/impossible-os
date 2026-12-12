@@ -257,6 +257,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
     uint8_t *cluster_buf;
     int size_lost = 0;
     int entry_touched = 0;   /* the directory entry may have changed: the listing is stale */
+    uint32_t span_bytes;     /* scratch for the sectors one cluster's share spans */
 
     if (!f || !buffer || size == 0 || !f->volume || f->volume->read_only)
         return -1;
@@ -272,7 +273,13 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
         return -1;
 
     bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
-    cluster_buf = (uint8_t *)kmalloc(bytes_per_cluster);
+    /* The sectors one cluster's share of this write can span, not the
+     * cluster: a 4-byte append needs one sector of scratch. */
+    {
+        uint64_t span = ((uint64_t)size + 511u) / 512u * 512u + 512u;
+        span_bytes = (span < bytes_per_cluster) ? (uint32_t)span : bytes_per_cluster;
+    }
+    cluster_buf = (uint8_t *)kmalloc(span_bytes);
     if (!cluster_buf)
         return -1;
 
@@ -382,20 +389,28 @@ fc_done:
             to_write = size - bytes_written;
 
         /* Only the sectors the write touches move: a 4-byte append transfers
-         * one sector, not the cluster. Sectors it covers whole need no read. */
+         * one sector, not the cluster. Of those, only a boundary sector the
+         * write covers in part is read, to keep its other bytes. */
         first = cluster_offset / 512u;
         count = (cluster_offset + to_write - 1u) / 512u - first + 1u;
         span_off = first * 512u;
-        if (((cluster_offset | to_write) & 511u) != 0 &&
-            fat32_read_sectors_multi(vol, cluster_to_sector(vol, cluster) + first, count,
-                                     cluster_buf + span_off) != 0)
-            break;
+        {
+            uint32_t sec0 = cluster_to_sector(vol, cluster) + first;
+            int head = (cluster_offset & 511u) != 0;
+            int tail = ((cluster_offset + to_write) & 511u) != 0;
+
+            if (head && fat32_read_sectors_multi(vol, sec0, 1, cluster_buf) != 0)
+                break;
+            if (tail && (count > 1u || !head) &&
+                fat32_read_sectors_multi(vol, sec0 + count - 1u, 1, cluster_buf + (count - 1u) * 512u) != 0)
+                break;
+        }
 
         for (ci = 0; ci < to_write; ci++)
-            cluster_buf[cluster_offset + ci] = buffer[bytes_written + ci];
+            cluster_buf[cluster_offset - span_off + ci] = buffer[bytes_written + ci];
 
         if (fat32_write_sectors_multi(vol, cluster_to_sector(vol, cluster) + first, count,
-                                      cluster_buf + span_off) != 0)
+                                      cluster_buf) != 0)
             break;
 
         bytes_written += to_write;

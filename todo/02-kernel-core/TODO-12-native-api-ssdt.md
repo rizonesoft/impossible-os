@@ -2300,6 +2300,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: the update reads and writes the one sector holding the entry; a failed read fails the update and keeps the place
 - [x] A small FAT32 write moved its whole data cluster, and the size update allocated a cluster buffer (performance pass at `fd25f47fc`, P2 + 2 P3)
   - Fixed: a write reads and writes only the sectors it touches (no read for whole sectors); the recorded-place update uses 512 bytes; the test counts writes and return values
+- [x] An unaligned FAT32 write read every sector it overwrote, and a small write took a cluster-sized buffer (performance pass at `7d98beb6f`, P2 + P3)
+  - Fixed: only a partly covered boundary sector is read; the scratch buffer is sized to the sectors the request spans
 
 
 
