@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import collections
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -80,12 +82,15 @@ def number_rows(reg: list[dict], root: Path) -> list[dict]:
     missing), so the snapshot always lists all sixteen. A session's or campaign's row carries its checkout's last
     commit; a campaign's whether its run marker exists (read only: the watcher never writes another repository)."""
     out = []
+    end = time.monotonic() + 20                       # every checkout probe together: the snapshot must still be saved
     for r in reg:
         for w in r["writers"] or [{"name": "-", "kind": "-", "repository": ""}]:
             row = {"number": r["number"], "state": r["state"], "name": w["name"], "kind": w["kind"]}
             if w["kind"] in ("session", "watcher", "campaign"):
                 repo = (root / w["repository"]).resolve()
-                row["head"] = sh("git", "-C", str(repo), "log", "-1", "--format=%h %s").strip()[:120]
+                left = int(end - time.monotonic())
+                row["head"] = (sh("git", "-C", str(repo), "log", "-1", "--format=%h %s", timeout=min(5, left))
+                               .strip()[:120] if left > 0 else "")
                 if w["kind"] == "campaign":
                     row["run_marker"] = (repo / "build/unattended-run.json").exists()
             out.append(row)
@@ -120,6 +125,22 @@ def commit_split(since: str) -> dict:
             "integrations": sum(("integrat" in s) or s.startswith("merge: ") for s in subj)}
 
 
+def _manifest_lines(path: Path) -> list[str]:
+    """A manifest's lines, opened without blocking (a FIFO never holds the snapshot) and only as a regular file.
+    fail-direction: a missing, odd or unreadable manifest has no passes."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return []
+    with open(fd, "rb") as f:
+        try:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return []
+            return f.read().decode("utf-8", "replace").splitlines()
+        except OSError:
+            return []
+
+
 def review_passes(since: int) -> dict:
     """Review passes per section since SINCE, across main and every lane worktree's manifest.
 
@@ -132,10 +153,7 @@ def review_passes(since: int) -> dict:
                   for r in REGISTRY for w in r["writers"] if w["kind"] == "session"]
     seen = set()
     for m in manifests:
-        try:
-            lines = m.read_text(errors="replace").splitlines()
-        except OSError:
-            continue  # fail-direction: a missing manifest has no passes
+        lines = _manifest_lines(m)
         for line in lines:
             try:
                 r = json.loads(line)

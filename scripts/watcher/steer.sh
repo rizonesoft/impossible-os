@@ -21,13 +21,17 @@ ROOT=$(cd "$HERE" && git rev-parse --path-format=absolute --git-common-dir); ROO
 ROOT=${WATCHER_ROOT:-$ROOT}                          # a test's private primary checkout (panes.py honours it too)
 D=$ROOT/.claude/overnight/watcher
 MSG=${MSG//$'\n'/ }
+# Every tmux call of a delivery shares one deadline (45 s, inside the 60 s other steers wait for the lock): a server
+# that stops answering ends the delivery as failed, never holds the lock. Exit 124 from timeout reads as failed.
+DEADLINE=$((SECONDS + ${STEER_DEADLINE_SECS:-45}))    # STEER_DEADLINE_SECS: tests shorten it
+tm() { local left=$((DEADLINE - SECONDS)); [ "$left" -gt 0 ] || return 124; timeout "$left" tmux -S "$SOCK" "$@"; }
 # Types MSG into the writer's pane exactly: tmux reads a trailing ";" of an argument as a command separator (and "\;"
 # as an escape that also eats a backslash), so trailing semicolons go as hex keys, which tmux never parses.
 type_text() {
   local body=${MSG%"${MSG##*[!;]}"} semis i
   semis=${MSG#"$body"}
-  [ -z "$body" ] || tmux -S "$SOCK" send-keys -t "$PANE" -l -- "$body" || return 1
-  for ((i = 0; i < ${#semis}; i++)); do tmux -S "$SOCK" send-keys -t "$PANE" -H 3b || return 1; done
+  [ -z "$body" ] || tm send-keys -t "$PANE" -l -- "$body" || return 1
+  for ((i = 0; i < ${#semis}; i++)); do tm send-keys -t "$PANE" -H 3b || return 1; done
 }
 log() { mkdir -p "$D"; printf '%s %s: %s%s\n' "$(date -Is)" "$NAME" "$1" "$2" >> "$D/steering.log"; }
 
@@ -61,10 +65,10 @@ if [ "$ENGINE" != claude ]; then
   # honest "unverified": an unreadable box proves nothing either way.
   type_text || { echo "delivery to $NAME ($SESS $PANE) failed" >&2; exit 1; }
   sleep 1
-  tmux -S "$SOCK" send-keys -t "$PANE" Enter || { echo "Enter to $NAME ($SESS $PANE) failed; not delivered" >&2; exit 1; }
+  tm send-keys -t "$PANE" Enter || { echo "Enter to $NAME ($SESS $PANE) failed; not delivered" >&2; exit 1; }
   # Antigravity queues typed text until its step ends; Alt+M sends it now (as lane.sh send --now does for lanes).
   if [ "$ENGINE" = agy ]; then
-    tmux -S "$SOCK" send-keys -t "$PANE" M-m || { echo "typed into $NAME ($PANE), but sending it now (Alt+M) failed; not delivered" >&2; exit 1; }
+    tm send-keys -t "$PANE" M-m || { echo "typed into $NAME ($PANE), but sending it now (Alt+M) failed; not delivered" >&2; exit 1; }
   fi
   log "(typed, unverified) " "$2"
   echo "typed and submitted into $NAME ($PANE), ${ENGINE:-unknown engine} input not readable: unverified" >&2
@@ -75,7 +79,7 @@ fi
 # nothing typed; one not holding exactly the steer once typed (a dialog, a menu, a draft it joined) gets no Enter,
 # which would answer it or send the wrong text; a box unreadable after Enter is unverified. A capture that fails, or
 # a check that prints no state, is not delivered.
-capture() { tmux -S "$SOCK" capture-pane -p -t "$PANE" 2>/dev/null; }
+capture() { tm capture-pane -p -t "$PANE" 2>/dev/null; }
 box() { printf '%s' "$1" | python3 "$HERE/panes.py" --box "$MSG" 2>/dev/null; }   # held, empty, other or unreadable
 screen=$(capture) && [ -n "$screen" ] || { echo "the screen of $NAME ($SESS $PANE) cannot be read; nothing typed, not delivered" >&2; exit 1; }
 before=$(box "$screen")
@@ -93,7 +97,7 @@ fi
 # earlier Enter took effect meanwhile (a dialog, a draft), the retry would answer or send that instead.
 state=held
 for _ in 1 2 3 4 5; do
-  tmux -S "$SOCK" send-keys -t "$PANE" Enter || { state=failed; break; }
+  tm send-keys -t "$PANE" Enter || { state=failed; break; }
   sleep 1
   screen=$(capture) && [ -n "$screen" ] || { state=failed; break; }
   now=$(box "$screen")

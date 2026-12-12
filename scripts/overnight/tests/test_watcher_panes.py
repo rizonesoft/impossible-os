@@ -719,3 +719,43 @@ def test_a_steer_ending_in_a_semicolon_reaches_the_pane_whole(tmp_path, servers)
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 3, r.stderr + r.stdout
     assert "[Watcher] use a\\;;" in _tmux(sock, "capture-pane", "-p", "-t", writer), _tmux(sock, "capture-pane", "-p", "-t", writer)
+
+
+def test_a_stalled_server_ends_the_delivery_and_frees_the_lock(tmp_path, servers):
+    import time
+    root = _fake_claude(tmp_path, servers("stall"), FAKE_BOX)
+    shim = tmp_path / "stallshim"
+    shim.mkdir()
+    real = shutil.which("tmux")
+    (shim / "tmux").write_text(f'#!/bin/sh\ncase " $* " in *" capture-pane "*) exec sleep 600 ;; esac\nexec "{real}" "$@"\n')
+    (shim / "tmux").chmod(0o755)
+    env = {**_steer_env(tmp_path, root), "PATH": f"{shim}:{tmp_path / 'bin'}:{os.environ['PATH']}",
+           "STEER_DEADLINE_SECS": "3"}
+    t = time.monotonic()
+    r = subprocess.run(["bash", str(SCRIPTS / "watcher/steer.sh"), "mechanics", "hello"], env=env,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 1 and time.monotonic() - t < 20, (r.stderr, time.monotonic() - t)
+    import fcntl
+    with open(root / ".claude/overnight/watcher/locks/steer-mechanics.lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)                 # free again
+
+
+def test_one_stalled_server_costs_one_timeout_per_snapshot(tmp_path, monkeypatch):
+    sock = str(tmp_path / "stalled.sock")
+    root = _registry_root(tmp_path, [
+        {"number": 9, "name": "a", "kind": "session", "engine": "codex", "repository": "../a", "session": "sa", "server": sock},
+        {"number": 10, "name": "b", "kind": "session", "engine": "codex", "repository": "../b", "session": "sb", "server": sock}])
+    monkeypatch.setattr(panes.lanes, "read_life", lambda ln: ({}, False))
+    calls = []
+    real = subprocess.run
+
+    def fake_run(cmd, *a, **kw):
+        if cmd[:3] == ["tmux", "-S", sock]:
+            calls.append(cmd)
+            raise subprocess.TimeoutExpired(cmd, 10)
+        return real(cmd, *a, **kw)
+    monkeypatch.setattr(panes.subprocess, "run", fake_run)
+    rows = {r[1]: r for r in panes.status_rows(root)}
+    assert len(calls) == 1, calls
+    assert rows["a"][3].startswith("unresolved") and rows["b"][3].startswith("unresolved")
+    assert panes._STALLED is None                                     # steering probes stay fresh

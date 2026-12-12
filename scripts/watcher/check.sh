@@ -24,6 +24,6 @@ printf '%s\n' "$rows" | while IFS=$'\t' read -r num name kind state sock pane; d
     continue
   fi
   printf '%s %s: ' "$num" "$name"
-  line=$(tmux -S "$sock" capture-pane -p -t "$pane" 2>/dev/null) || { echo "(pane $pane could not be captured)"; continue; }
+  line=$(timeout 10 tmux -S "$sock" capture-pane -p -t "$pane" 2>/dev/null) || { echo "(pane $pane could not be captured)"; continue; }
   printf '%s\n' "$line" | grep -vE '^\s*$|Tip:|Auto mode|^[─❯>]|esc to|shortcuts|bypass perm|CTX|queued messages' | tail -1 | cut -c1-150
 done

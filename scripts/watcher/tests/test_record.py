@@ -152,5 +152,30 @@ class ReviewPasses(unittest.TestCase):
                 record.ROOT, record.LANES, record.REGISTRY = orig_root, orig_lanes, orig_reg
 
 
+class Budgets(unittest.TestCase):
+    def test_a_fifo_manifest_is_skipped_at_once(self):
+        import os
+        import tempfile
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            fifo = Path(d) / "manifest.jsonl"
+            os.mkfifo(fifo)
+            t = time.monotonic()
+            self.assertEqual(record._manifest_lines(fifo), [])
+            self.assertLess(time.monotonic() - t, 5)
+
+    def test_checkout_probes_are_short_and_share_one_budget(self):
+        seen = []
+        orig = record.sh
+        try:
+            record.sh = lambda *cmd, timeout=40, **kw: seen.append(timeout) or "abc subject"
+            reg = [{"number": n, "state": "defined",
+                    "writers": [{"name": f"s{n}", "kind": "session", "repository": f"../s{n}"}]} for n in range(1, 17)]
+            record.number_rows(reg, Path("/tmp"))
+        finally:
+            record.sh = orig
+        self.assertTrue(seen and max(seen) <= 5, seen)
+
+
 if __name__ == "__main__":
     unittest.main()

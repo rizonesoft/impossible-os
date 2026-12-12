@@ -69,13 +69,20 @@ def _root():
     return pathlib.Path(r.stdout.strip()).parent
 
 
+_STALLED = None          # while status_rows takes a snapshot: sockets whose server did not answer in it
+
+
 def _query(sock, *args):
     """(stdout, state): state "ok", "absent" (tmux itself said the server or session is not there) or "unknown: why"
     (a permission or transport error, a timeout): only "absent" may read as a stopped writer."""
+    if _STALLED is not None and sock in _STALLED:
+        return None, f"unknown: tmux on {sock} did not answer earlier in this snapshot"
     try:
         # deadline: 10 s, a local tmux query
         r = subprocess.run(["tmux", "-S", sock, *args], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired) as exc:
+        if _STALLED is not None and isinstance(exc, subprocess.TimeoutExpired):
+            _STALLED.add(sock)                        # one stalled server costs one timeout per snapshot, not one a row
         return None, f"unknown: tmux on {sock} did not answer ({type(exc).__name__})"
     if r.returncode == 0:
         return r.stdout, "ok"
@@ -322,6 +329,15 @@ def _resolve_one(w, root):
 
 
 def status_rows(root):
+    global _STALLED
+    _STALLED = set()
+    try:
+        return _status_rows(root)
+    finally:
+        _STALLED = None
+
+
+def _status_rows(root):
     """One row for main and every number, from one registry snapshot: number, name, kind, state (`live` or why there
     is none), socket, pane. A permanent number that lost its definition gets a `missing` row even when another
     writer still holds it (lane 5's Codex session left after its mapped lane went)."""
