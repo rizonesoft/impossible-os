@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1053 of 2942 sections complete (35%).** 123 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1053 of 2943 sections complete (35%).** 123 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -445,7 +445,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                                          | none       |    24 |
+| [/]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                                          | none       |    26 |
 | [ ]  | `D05 T04 §19` | Create options: share access, file attributes and the create race                                 | none       |     6 |
 | [ ]  | `D05 T04 §20` | Byte-range locks the Windows way                                                                  | none       |     3 |
 | [ ]  | `D02 T12 §41` | Review follow-up: Native signatures of thread and process creation                                | none       |     3 |
@@ -2537,6 +2537,7 @@ Audio, updates and packages, restore, accessibility, the Win32 PE loader and API
 | [ ]  | `D10 T08 §11` | GDI Rendering (`gdi32.dll`)                                                                                            | none  |     3 |
 | [ ]  | `D10 T13 §13` | 9 more Windows function(s) of tier 1                                                                                   | none  |    12 |
 | [ ]  | `D10 T13 §14` | 1 more Windows function(s) of tier 1                                                                                   | none  |     4 |
+| [ ]  | `D10 T13 §16` | 3 more Windows function(s) of tier 1                                                                                   | none  |     6 |
 | [ ]  | `D10 T13 §2`  | Tier 1 Functions: Window                                                                                               | none  |     9 |
 | [ ]  | `D10 T08 §12` | Shell & Icon API (`shell32.dll`)                                                                                       | none  |     3 |
 | [ ]  | `D10 T13 §15` | 7 more Windows function(s) of tier 2                                                                                   | none  |    10 |

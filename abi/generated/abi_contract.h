@@ -585,6 +585,7 @@
 
 /* ---- SSDT service numbers (SSDT_*) -- fastpath probe --------------------------------------------------------- */
 #define SSDT_NtClose                     0x0000
+#define SSDT_NtWaitForSingleObject       0x0006
 #define SSDT_NtCreateFile                0x0010
 #define SSDT_NtOpenFile                  0x0011
 #define SSDT_NtReadFile                  0x0012
@@ -600,6 +601,7 @@
 #define SSDT_NtProtectVirtualMemory      0x0052
 #define SSDT_NtReadVirtualMemory         0x0057
 #define SSDT_NtWriteVirtualMemory        0x0058
+#define SSDT_NtCreateEvent               0x0070
 #define SSDT_NtCreateTimer               0x007E
 #define SSDT_NtSetTimer                  0x0080
 #define SSDT_NtQueryTimer                0x0082

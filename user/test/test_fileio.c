@@ -249,6 +249,31 @@ int main(void)
                                            NT_ARG(rb), 5ULL, NT_ARG(&zero), 0ULL);
                 UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL,
                              "and so is NtReadFile");
+                {
+                    /* A buffer in kernel memory with a status block the caller
+                     * can write: refused before the Event is taken or the
+                     * status block written, and the file is unchanged. */
+                    unsigned long long ev = 0, poll = 0;
+                    st = (long long)nt_syscall(SSDT_NtCreateEvent, NT_ARG(&ev), 0x1F0003ULL, 0ULL, 0ULL, 0ULL);
+                    UTEST_ASSERT(st == 0 && ev != 0, "a clear notification Event is made");
+                    cblk[1] = 0xFFFFFFFFULL;
+                    cblk[2] = 0x77ULL;
+                    st = (long long)nt_syscall(SSDT_NtWriteFile, ch[1], ev, 0ULL, 0ULL, NT_ARG(&cblk[1]),
+                                               0xFFFF800000001000ULL, 5ULL, NT_ARG(&zero), 0ULL);
+                    UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL,
+                                 "NtWriteFile from a kernel buffer is refused");
+                    st = (long long)nt_syscall(SSDT_NtReadFile, ch[1], ev, 0ULL, 0ULL, NT_ARG(&cblk[1]),
+                                               0xFFFF800000001000ULL, 5ULL, NT_ARG(&zero), 0ULL);
+                    UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL,
+                                 "and NtReadFile into one");
+                    UTEST_ASSERT(cblk[1] == 0xFFFFFFFFULL && cblk[2] == 0x77ULL,
+                                 "neither writes the status block");
+                    st = (long long)nt_syscall(SSDT_NtWaitForSingleObject, ev, 0ULL, NT_ARG(&poll));
+                    UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0x102ULL,
+                                 "nor takes the Event, which stays clear");
+                    if (ev)
+                        (void)sys_closehandle((long)ev);
+                }
                 cblk[1] = 0xFFFFFFFFULL;
                 cblk[2] = 0x77ULL;
                 st = (long long)nt_syscall(SSDT_NtReadFile, ch[1], 0ULL, 0ULL, 0ULL, NT_ARG(&cblk[1]),

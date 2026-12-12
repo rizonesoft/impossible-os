@@ -1665,6 +1665,12 @@
       "source": "impossible-sdk",
       "what": "7 more Windows function(s) of tier 2",
       "section": "todo/10-platform-services/TODO-13-program-needs.md §15"
+    },
+    {
+      "id": "impossible-sdk-tier-1-getcaretblinktime",
+      "source": "impossible-sdk",
+      "what": "3 more Windows function(s) of tier 1",
+      "section": "todo/10-platform-services/TODO-13-program-needs.md §16"
     }
   ],
   "removed": []

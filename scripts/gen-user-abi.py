@@ -2178,6 +2178,8 @@ SSDT_USER_ALLOWLIST = frozenset({
     'SSDT_NtOpenFile',
     'SSDT_NtQueryDirectoryFile',
     'SSDT_NtQueryDirectoryObject',
+    'SSDT_NtCreateEvent',                # test_fileio: a refused read or write leaves its Event clear
+    'SSDT_NtWaitForSingleObject',
 })
 
 # Similarly: ntstatus.h is hundreds of codes; we export the subset a

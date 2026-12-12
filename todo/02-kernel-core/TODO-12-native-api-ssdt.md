@@ -1778,6 +1778,15 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
   - Recommendation: Enforce the required native read/write arguments in nt_io_prepare before taking the Event. Add independent regression cases for a missing status block and a missing nonzero-length buffer, asserting failure, unchanged Event state and unchanged file position.
   - Fixed: `nt_io_prepare` refuses a missing status block, or a missing buffer for a nonzero Length, before the Event is taken; a zero Length needs none.
 
+- [x] Concurrent FILE_CREATE calls can both report creation
+  - P2, plan pass at `7ca2a9a19`, `src/kernel/nt/nt_syscall.c:297-341`
+  - Recommendation: Carry the exclusive-create disposition into the serialized filesystem operation and return its actual action. Race two FILE_CREATE calls and require exactly one creation and one STATUS_OBJECT_NAME_COLLISION.
+  - Moved: storage TODO-04 section 19 (item: "The filesystem create/open takes the disposition and reports what it did" at line 516); the VFS has no exclusive create to carry it yet.
+- [x] The Event regression never independently tests buffer refusal
+  - P3, plan pass at `7ca2a9a19`, `src/kernel/test/test_nt_file_native.c:974-989`
+  - Recommendation: Exercise read and write with a valid writable user-mode status block, an invalid non-null buffer and an initially clear Event. Assert refusal, unchanged Event state, unchanged position and unchanged file contents independently for each call.
+  - Fixed: `test_fileio` makes a clear Event and refuses a write from, and a read into, a kernel buffer with a writable status block; the Event stays clear (red-first: fails with the Event taken first).
+
 ---
 
 ## 36. Review follow-up: NT service options accepted and ignored
