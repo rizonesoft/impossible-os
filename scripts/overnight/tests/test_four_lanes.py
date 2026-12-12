@@ -377,7 +377,9 @@ def test_repo_lanes_toml_validates_claude_main_and_three_agy_workers():
     for name in temporary:
         cfg = lane_map["lanes"][name]
         assert cfg["temporary"] is True and cfg["role"] == "worker" and cfg["branch"] == f"lane/{name}"
-        assert cfg["model"] == "gemini-4-neon-medium" and cfg["effort"] == "medium"
+        # Lanes 11 to 13 write with Gemini 4 Neon; lane 14 with Codex on Astra (Q141). Both at medium effort.
+        want = {"agy": "gemini-4-neon-medium", "codex": "gpt-6.3-astra"}[cfg.get("engine", "agy")]
+        assert cfg["model"] == want and cfg["effort"] == "medium", (name, cfg)
         assert any(r.startswith("phase ") for r in cfg["pin"]) and "affinity" not in cfg
     assert lane_map["helpers"] == {"max_queue": 3, "min_free_gib": 3}
     for n in range(4, 9):                           # the optional helper lanes (operator 2026-12-02)
@@ -2197,6 +2199,11 @@ def test_rollback_state_machine_and_revert_bypass_protection(four_repo):
 
     # 4. Worker commit gate: wrong worker checkout, wrong branch, SKIP_LANE_CHECK refusal, and /proc ancestry sticky identity.
     bus_cmd(primary, "beat", "lane-2", "--pid", str(os.getpid()), "--task", "w2-lease")
+    mm = primary / "todo" / "02-kernel-core" / "TODO-02-mm.md"      # a worker is admitted only to a row main can read
+    if not mm.exists():
+        mm.write_text("# MM\n\n## 1. One\n\n- [ ] work `user/u.c`\n")
+        git(primary, "add", "todo/02-kernel-core/TODO-02-mm.md")
+        git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "the mm row")
     bus_cmd(primary, "assign", "lane-2", "--todo", "todo/02-kernel-core/TODO-02-mm.md", "--section", "1", "--paths", "user/u.c")
     # lane-1 worker env trying to commit inside lane-2's checkout must be refused.
     (wt2 / "user" / "u.c").write_text("int u(void) { return 11; }\n")

@@ -2274,6 +2274,9 @@ Lane 14 ran as a standalone Codex session (`scripts/lane14/lane14.sh`, now retir
 - [x] Every worker admission (claim-next, claim-section, assign) refuses a row whose section names an orchestrator-only file, whatever paths it was given (`_protected_row`; completion pass)
 - [x] Lane 14's regression runs through integrate-done: the landed record, its claim released and its `landed` message (completion pass)
 - [x] Section 40's overview names phase 4 only, the phase 5 deferral (Q146) and the retired standalone launcher (completion pass)
+
+- [x] A worker is refused a row whose TODO file the primary checkout cannot read (`_protected_row` fails closed; a readable file without the section holds no protected text; reconciliation pass)
+- [x] Lane 14 starts through the lifecycle with the fake Codex writer and claims its phase 4 row (`test_lane_14_starts_as_a_codex_lane_and_claims_its_phase_4_row`; reconciliation pass)
 ## 41. Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins
 
 > **Spawned-by:** section 38 (review)

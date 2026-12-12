@@ -900,7 +900,12 @@ def _section_index(repo_root: Path, todo_file: str) -> dict[int, str]:
 
 
 def _infer_section_text(repo_root: Path, todo_file: str, section_n: int) -> str:
-    return _section_index(repo_root, todo_file).get(int(section_n), "")
+    """The section's text, or "" when it cannot be read (a hint only: admission decides by _protected_row, which
+    refuses a worker when the primary checkout's section cannot be established)."""
+    try:
+        return _section_index(repo_root, todo_file).get(int(section_n), "")
+    except (OSError, UnicodeDecodeError):
+        return ""
 
 
 def _names_orchestrator_only(todo_file: str, section_text: str) -> bool:
@@ -1742,7 +1747,15 @@ def _protected_row(root: Path, todo_file: str, section: int) -> str | None:
     """Why no worker may hold the row: its section, as the primary checkout ROOT holds it now, names an
     orchestrator-only file. Every worker admission (claim-next, claim-section, assign) asks this whatever paths it
     was given: an explicit lease that leaves the file out still holds a row only main can finish (Q146)."""
-    if _names_orchestrator_only(todo_file, _infer_section_text(root, todo_file, section)):
+    try:
+        if not (root / todo_file).is_file():    # missing or unstatable: no evidence, as much as an unreadable one
+            raise OSError(f"{todo_file} is not a readable file")
+        # A readable file without the section is evidence too: main holds no text for that row, protected or not.
+        text = _section_index(root, todo_file).get(int(section), "")
+    except (OSError, UnicodeDecodeError):
+        return (f"{todo_file} {SEC_SIGN}{section} cannot be read from the primary checkout; no worker takes a row "
+                "whose section cannot be established")
+    if _names_orchestrator_only(todo_file, text):
         return (f"{todo_file} {SEC_SIGN}{section} names an orchestrator-only file; main takes it "
                 "(todo/answers.md Q146)")
     return None
@@ -1751,7 +1764,7 @@ def _protected_row(root: Path, todo_file: str, section: int) -> str | None:
 def _worker_leasable(root: Path, key: tuple[str, int]) -> bool:
     """Whether a worker's lease could hold the row KEY: its section, as the primary checkout ROOT holds it now (read
     through the per-version section index), names no orchestrator-only file."""
-    return not _names_orchestrator_only(key[0], _infer_section_text(root, key[0], key[1]))
+    return _protected_row(root, key[0], key[1]) is None
 
 
 def _pin_owner(root: Path, lane_map: dict, cand: dict, live: set[str],

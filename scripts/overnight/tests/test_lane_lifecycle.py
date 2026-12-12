@@ -2206,3 +2206,49 @@ def test_one_session_under_two_names_is_probed_once(lane_env, monkeypatch):
     assert mod._registered_writer_running("lane-1") == ""
     sessions = [a[-1] for _, a in asked]
     assert len(sessions) == len(set(zip([s for s, _ in asked], sessions))), asked
+
+
+def test_lane_14_starts_as_a_codex_lane_and_claims_its_phase_4_row(lane_env):
+    """Lane 14's own start through the lifecycle (fake Codex writer), then a claim from its worktree: its phase 4 row
+    is admitted, a row outside its pin is refused. Its handoff and landing through main are the integrator suite's
+    test_a_codex_lane_claims_its_pinned_row_hands_off_and_lands_through_main."""
+    primary = lane_env["primary"]
+    head = "| Done | Section | Deliverable | Needs | Items |\n| :--: | ------- | ----------- | ----- | ----: |\n"
+
+    def row(sec, title):
+        return f"| [ ]  | `{'D' + '02'} {'T' + '01'} §{sec}` | {title} | none | 1 |\n"
+    plan = ("# Focus Plan\n\n## 3. What the critics hit first\n\n" + head + row(1, "Sched")
+            + "\n## 4. The desktop shell\n\n" + head + row(2, "Shell row"))
+    plan += f"\n<!-- track: end sha256={hashlib.sha256(plan.encode()).hexdigest()} -->\n"
+    (primary / "todo/focus-plan.md").write_text(plan)
+    sched = "todo/02-kernel-core/TODO-01-sched.md"
+    (primary / sched).write_text("## 1. Sched\n\n- [ ] Change `src/kernel/k.c`\n\n"
+                                 "## 2. Shell row\n\n- [ ] Change `src/kernel/k.c`\n")
+    (primary / "src/kernel/k.c").write_text("int k(void) { return 0; }\n")
+    for helper in ("todo-plan.py", "todo_fence.py", "todo-graph/cache_schema.py"):   # the plan writer's track grammar
+        (primary / "scripts" / helper).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / "scripts" / helper, primary / "scripts" / helper)
+    mp = primary / ".conclave/lanes.toml"
+    mp.write_text(mp.read_text() + '\n[lane.lane-14]\nengine = "codex"\nmodel = "gpt-6.3-astra"\neffort = "medium"\n'
+                  'worktree = "../impossible-os-lane-14"\npaths = []\noutput = "commits"\nrole = "worker"\n'
+                  'branch = "lane/lane-14"\ntemporary = true\npin = ["phase 4", "todo/02-kernel-core/TODO-01"]\n'
+                  'limits = { memory = "6G", cpu = "200%" }\n')
+    subprocess.run([*GIT, "-C", str(primary), "add", "-A"], check=True, timeout=30)
+    subprocess.run([*GIT, "-C", str(primary), "commit", "-qm", "lane 14 on codex, pinned to phase 4"], check=True,
+                   timeout=30)
+    try:
+        r = lane(lane_env, "start", "lane-14")
+        assert r.returncode == 0 and "started lane-14 (codex/gpt-6.3-astra)" in r.stdout, r.stdout + r.stderr
+        assert _life(lane_env, "lane-14")["engine"] == "codex"
+        wt = primary.parent / "impossible-os-lane-14"
+        env = {**lane_env["env"], "IMPOSSIBLE_OS_LANE": "lane-14", "IMPOSSIBLE_OS_LANE_ROLE": "worker"}
+
+        def claim(sec):
+            return run([sys.executable, str(wt / "scripts/lane_bus.py"), "claim-section", "lane-14", "--todo", sched,
+                        "--section", str(sec), "--paths", "src/kernel/k.c"], env, wt)
+        out = claim(1)
+        assert out.returncode != 0, out.stdout                 # phase 3: outside lane 14's pin
+        out = claim(2)
+        assert out.returncode == 0 and '"claimed"' in out.stdout, out.stdout + out.stderr
+    finally:
+        lane(lane_env, "stop", "lane-14")

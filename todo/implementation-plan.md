@@ -563,7 +563,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D00 T11 §37` | A handoff that changes an item count still carries its review chain                               | none       |     5 |
 | [x]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins                                    | none       |    34 |
 | [x]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                                   | none       |    25 |
-| [/]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look          | none       |    13 |
+| [/]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look          | none       |    15 |
 | [ ]  | `D00 T11 §41` | Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins                  | none       |    12 |
 | [ ]  | `D00 T11 §42` | Review follow-up: Every lane, 1 to 16, is known to the integrator and the watcher                 | none       |     7 |
 | [ ]  | `D00 T11 §43` | New SDK needs never block a commit                                                                | none       |     4 |

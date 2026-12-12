@@ -1931,6 +1931,8 @@ def test_a_codex_lane_claims_its_pinned_row_hands_off_and_lands_through_main(fou
     (primary / ".conclave" / "lanes.toml").write_text(fl.FOUR_LANE_MAP + CODEX_14)
     (primary / "todo" / "focus-plan.md").write_text(fl.FOCUS_PLAN)
     (primary / "todo" / "02-kernel-core" / "TODO-09-sched-more.md").write_text("## 1. More\n")
+    todo = primary / TODO                                  # the pinned row lane 14 builds, as main holds it
+    todo.write_text(todo.read_text() + "\n## 2. Later sched\n\n- [ ] Change `src/kernel/k.c`\n")
     shutil.copy(REPO / "scripts" / "todo-plan.py", primary / "scripts" / "todo-plan.py")
     git(primary, "add", "-A")
     git(primary, "commit", "-qm", "lane-14 on codex")
@@ -2130,3 +2132,28 @@ def test_explicit_paths_never_admit_a_worker_to_a_protected_row(four_repo, monke
     r = bus_cmd(primary, "claim-next", "lane-1", "--candidates-json", str(cfile), "--paths", "src/kernel/k.c",
                 check=False)
     assert '"claimed"' not in r.stdout and "orchestrator-only" in r.stdout, r.stdout + r.stderr
+
+
+def test_a_section_the_primary_checkout_cannot_read_admits_no_worker(four_repo, monkeypatch, capsys):
+    """No evidence is not a clean row: when the primary checkout's TODO file cannot be read, claim-next,
+    claim-section and assign all refuse a worker rather than admit it to what may be main's row."""
+    import os
+    primary, tmp = four_repo["primary"], four_repo["tmp"]
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
+
+    def unreadable(root, tf):
+        raise OSError("simulated stat failure")
+    monkeypatch.setattr(bus, "_section_index", unreadable)
+    monkeypatch.chdir(primary)
+    cfile = tmp / "candidates-unreadable.json"
+    cfile.write_text(json.dumps([{"todo_file": TODO, "section": 1}]))
+    for argv in (["claim-section", "lane-1", "--todo", TODO, "--section", "1", "--paths", "src/kernel/k.c"],
+                 ["assign", "lane-1", "--todo", TODO, "--section", "1", "--paths", "src/kernel/k.c"],
+                 ["claim-next", "lane-1", "--candidates-json", str(cfile), "--paths", "src/kernel/k.c"]):
+        with contextlib.suppress(SystemExit):
+            bus.main(["--repo-root", str(primary), *argv])
+        out = capsys.readouterr()
+        assert '"claimed"' not in out.out and "cannot be read" in out.out + out.err, (argv, out)
+    claims = four_repo["state"] / "impossible-os" / "lanes" / "bus" / "claims.json"
+    held = json.loads(claims.read_text())["claims"] if claims.exists() else {}
+    assert not any(c.get("owner") == "lane-1" for c in held.values()), held
