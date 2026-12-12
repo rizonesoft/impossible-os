@@ -2033,3 +2033,26 @@ def test_claim_next_from_a_worker_checkout_reads_main_s_section(four_repo, monke
         bus.main(["--repo-root", str(wt1), "claim-next", "lane-1", "--candidates-json", str(cfile)])
     out = capsys.readouterr().out
     assert '"claimed"' not in out and "orchestrator-only" in out, out
+
+
+def test_claim_next_refuses_a_path_main_routed_to_itself_since_the_command_began(four_repo, monkeypatch, capsys):
+    """A worker runs claim-next from its own checkout, whose lane map predates main routing src/kernel/k.c to the
+    Claude Orchestrator: the lease and the routing refusal use the map as main holds it now, so nothing is claimed."""
+    import os
+    primary, wt1, tmp = four_repo["primary"], four_repo["lane-1"], four_repo["tmp"]
+    mp = primary / ".conclave" / "lanes.toml"
+    text = mp.read_text()
+    assert "[routing]" not in text
+    mp.write_text(text + '\n[routing]\nclaude = ["src/kernel/k.c"]\n')
+    todo = primary / TODO
+    todo.write_text(todo.read_text() + "\n## 2. Later sched\n\n- [ ] Change `src/kernel/k.c`\n")
+    git(primary, "add", "-A")
+    git(primary, "commit", "-qm", "main routes src/kernel/k.c to itself")      # the worker's map still lacks it
+    cfile = tmp / "candidates-route.json"
+    cfile.write_text(json.dumps([{"todo_file": TODO, "section": 2}]))
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
+    monkeypatch.chdir(wt1)
+    with contextlib.suppress(SystemExit):
+        bus.main(["--repo-root", str(wt1), "claim-next", "lane-1", "--candidates-json", str(cfile)])
+    out = capsys.readouterr().out
+    assert '"claimed"' not in out and "routed to the Claude Orchestrator" in out, out

@@ -1967,15 +1967,17 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                     # The section as the primary checkout (pin_root, whatever checkout runs this) holds it now, not the
                     # text read when the candidate was listed: main may have tied the row to an orchestrator-only file
                     # since (todo/answers.md Q146).
-                    c_paths, why = _infer_leased_paths(repo_root, tf, _infer_section_text(pin_root, tf, int(sec)),
-                                                       allow_orchestrator=is_main, lane_map=lane_map)
+                    c_paths, why = _infer_leased_paths(pin_root, tf, _infer_section_text(pin_root, tf, int(sec)),
+                                                       allow_orchestrator=is_main, lane_map=now_map)
                     if why:
                         skipped.append({"claim": key, "reason": why})
                         continue
                 if not is_main and any(lanes.covers_orchestrator_only(p) for p in c_paths):
                     skipped.append({"claim": key, "reason": "touches orchestrator-only path"})
                     continue
-                routed = _refuse_claude_routed(lane_map, c_paths, is_main)
+                # The map as it is now (this attempt's view), not as it was when the command started: main may have
+                # routed a path to itself since.
+                routed = _refuse_claude_routed(now_map, c_paths, is_main)
                 if routed:
                     skipped.append({"claim": key, "reason": routed})
                     continue
