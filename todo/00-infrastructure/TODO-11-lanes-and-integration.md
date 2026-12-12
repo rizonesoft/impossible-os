@@ -2026,6 +2026,8 @@ Temporary: they exist for the focus plan and are removed when its independent ph
 - [ ] Lane 14 moves to Neon review automatically, while it runs
   - `codex-dispatch.sh` routes a review from the lane-14 checkout to Neon; lane 14's session needs no restart and picks the route up at its next rebase onto main
   - A section whose chain began on Astra finishes on Astra; the next one starts on Neon
+- [ ] Astra is the fallback when Neon cannot review (Gemini quota spent, agy down): the dispatcher runs that pass on Astra and records the fallback on the receipt
+  - A section that fell back stays on Astra for the rest of its chain, never back to Neon; the next section tries Neon again
 - [ ] Lane 14 runs Codex as its writer; its review passes run Neon through `agy`, and its receipts name that reviewer so the stamp gate and `integrate-import` accept them for lane 14's sections and nowhere else
 - [ ] Desktop shortcuts "Impossible OS Lane 11..14" with number badges (`campaign-icon.py number`), Neon or Codex runner mark
 - [ ] Removal is one command: `lane.sh retire lane-11..lane-14` stops them, removes worktrees, branches, shortcuts and map entries

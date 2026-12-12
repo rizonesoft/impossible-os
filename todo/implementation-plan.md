@@ -559,7 +559,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D00 T11 §35` | Scripted integrator: rollback and polling performance                                             | none       |    15 |
 | [ ]  | `D00 T11 §36` | Live candidates: Git read failures and deadline misclassification                                 | none       |     2 |
 | [ ]  | `D00 T11 §37` | A handoff that changes an item count still carries its review chain                               | none       |     5 |
-| [ ]  | `D00 T11 §38` | Temporary lanes 11 to 14 for focus-plan work, and a Codex writer with a Neon reviewer on lane 14  | none       |     9 |
+| [ ]  | `D00 T11 §38` | Temporary lanes 11 to 14 for focus-plan work, and a Codex writer with a Neon reviewer on lane 14  | none       |    10 |
 | [ ]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                                   | none       |     6 |
 | [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated              | none       |     4 |
 | [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                              | none       |     4 |
