@@ -2284,6 +2284,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Moved: section 44 (item: "A DELETE-only native open through user-mode dispatch"); needs a ring-3 test harness
 - [x] A cyclic FAT32 directory chain hangs every open through it (performance pass at `caa01de87`, P1)
   - Fixed: `fat32_chain_visit` bounds each directory walk by the volume's cluster count; listing, size update, stat and short-name probe fail on a loop
+- [x] A one-cluster directory cycle still cost a pass over the whole volume (performance pass at `d9c5633fb`, P2)
+  - Fixed: `fat32_chain_visit` adds Brent's cycle check (a few reads, asserted); truncate-by-name, first-cluster attach and the empty-directory check use it too (P3)
 
 
 

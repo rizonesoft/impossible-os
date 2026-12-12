@@ -29,16 +29,24 @@ uint32_t fat32_last_cluster(const struct fat32_volume *vol)
     return (last > FAT32_MAX_DATA_CLUSTER) ? FAT32_MAX_DATA_CLUSTER : (uint32_t)last;
 }
 
-/* A chain walk about to read `cluster`: 0 when it is a data cluster and the
- * walk has visited no more clusters than the volume holds, -1 when it is out
- * of range or the walk must be repeating one, so a cyclic chain on disk ends
- * the walk instead of hanging it. */
-int fat32_chain_visit(const struct fat32_volume *vol, uint32_t cluster, uint32_t *steps)
+/* A chain walk about to read `cluster`: 0 when it is a data cluster the walk
+ * has not seen come round again, -1 when it is out of range, repeats the mark
+ * (Brent: a cycle of length L entered after M links is found within about
+ * 2(M + L) visits), or the walk has visited more clusters than the volume
+ * holds. A cyclic chain on disk ends the walk after a few reads, never after
+ * a pass over the whole volume. */
+int fat32_chain_visit(const struct fat32_volume *vol, uint32_t cluster, struct fat32_chain_walk *w)
 {
     uint32_t last = fat32_last_cluster(vol);
 
-    if (cluster < 2 || cluster > last || ++*steps > last - 1u)
+    if (cluster < 2 || cluster > last || ++w->steps > last - 1u || cluster == w->mark)
         return -1;
+    if (w->lam == w->power) {
+        w->mark = cluster;
+        w->power = (w->power <= 0x7FFFFFFFu) ? w->power * 2u : w->power;
+        w->lam = 0;
+    }
+    w->lam++;
     return 0;
 }
 

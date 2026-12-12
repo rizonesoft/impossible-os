@@ -39,6 +39,7 @@ struct fx_volume {
     uint32_t             fail_read_skip;    /* reads of that LBA to let through first */
     uint64_t             fail_write_lba;    /* FX_NO_FAULT when disarmed */
     uint32_t             writes;            /* device writes that landed */
+    uint32_t             reads;             /* device reads served */
     uint32_t             crash_after;       /* FX_NO_CRASH when disarmed */
 };
 
@@ -54,6 +55,7 @@ static int fx_read(uint64_t lba, uint32_t count, void *buf, void *data)
         fx->fail_read_skip--;
     }
     memcpy(buf, fx->disk + lba * 512u, (size_t)count * 512u);
+    fx->reads++;
     return 0;
 }
 
@@ -434,10 +436,22 @@ static void fx_dir_walk_cycle_case(uint32_t second)
         fat[FX_ROOT_CLUSTER] = FX_ROOT_CLUSTER;
     }
 
+    /* Each walk ends within a few visits of the loop (Brent), not after a
+     * pass over every cluster of the volume. */
+    fx.reads = 0;
     TEST_ASSERT(fat32_read_dir(fx.vol, FX_ROOT_CLUSTER) != 0, "the listing of a cyclic directory fails");
+    TEST_ASSERT(fx.reads <= 16u, "after a few reads");
     TEST_ASSERT_EQ(fx.vol->dir_cached_cluster, (uint32_t)FAT32_DIR_CACHE_NONE, "and caches nothing");
+    fx.reads = 0;
     TEST_ASSERT(fat32_update_dir_size(fx.vol, FX_ROOT_CLUSTER, 99u, 1u) != 0, "a size update in it fails");
-    TEST_ASSERT(fat32_stat(fx.vol, "MISSING.TXT", &info) != 0, "and a lookup in it fails");
+    TEST_ASSERT(fx.reads <= 16u, "after a few reads");
+    fx.reads = 0;
+    TEST_ASSERT(fat32_stat(fx.vol, "MISSING.TXT", &info) != 0, "a lookup in it fails");
+    TEST_ASSERT(fx.reads <= 16u, "after a few reads");
+    fx.reads = 0;
+    TEST_ASSERT(fat32_truncate_by_sfn(fx.vol, FX_ROOT_CLUSTER, (const uint8_t *)"MISSING TXT", 0u) != 0,
+                "and so does a truncate of a name not in it");
+    TEST_ASSERT(fx.reads <= 16u, "after a few reads");
     fx_close(&fx);
 }
 

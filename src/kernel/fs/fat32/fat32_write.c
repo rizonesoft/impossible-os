@@ -382,6 +382,7 @@ int fat32_truncate_by_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
     uint8_t *cluster_buf;
     uint8_t short_name[11];
     uint32_t cur_cluster = dir_cluster;
+    struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
     int sk;
 
     cluster_buf = (uint8_t *)kmalloc(bytes_per_cluster);
@@ -393,9 +394,12 @@ int fat32_truncate_by_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
     for (sk = 0; sk < 11; sk++) short_name[sk] = sfn[sk];
 
     while (cur_cluster >= 2 && cur_cluster < FAT32_EOC) {
-        uint32_t sector = cluster_to_sector(vol, cur_cluster);
+        uint32_t sector;
         uint32_t i;
 
+        if (fat32_chain_visit(vol, cur_cluster, &walk) != 0)
+            break;        /* a cyclic or out-of-range chain: not found */
+        sector = cluster_to_sector(vol, cur_cluster);
         if (fat32_read_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster,
                                      cluster_buf) != 0)
             break;
@@ -502,7 +506,7 @@ trunc_not_found:
 static int fat32_dir_is_empty(struct fat32_volume *vol, uint32_t cluster)
 {
     uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
-    uint32_t steps = 0;
+    struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
     uint8_t *buf = (uint8_t *)kmalloc(bytes_per_cluster);
     int result = -1;
 
@@ -512,8 +516,7 @@ static int fat32_dir_is_empty(struct fat32_volume *vol, uint32_t cluster)
     while (cluster < FAT32_EOC) {
         uint32_t i;
 
-        if (cluster < 2 || cluster > fat32_last_cluster(vol) ||
-            ++steps > fat32_last_cluster(vol) ||
+        if (fat32_chain_visit(vol, cluster, &walk) != 0 ||
             fat32_read_sectors_multi(vol, cluster_to_sector(vol, cluster),
                                      vol->bpb.sectors_per_cluster, buf) != 0)
             goto out;

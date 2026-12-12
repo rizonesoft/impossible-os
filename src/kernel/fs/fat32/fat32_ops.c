@@ -299,13 +299,17 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
             uint8_t *dbuf = (uint8_t *)kmalloc(bpc);
             if (dbuf) {
                 uint32_t dc = f->dir_cluster;
+                struct fat32_chain_walk dwalk = FAT32_CHAIN_WALK_INIT;
                 /* Match dirent by cached on-disk SFN: a numeric tail cannot be
                  * derived from the name. */
                 const uint8_t *short_name = f->sfn;
 
                 while (dc >= 2 && dc < FAT32_EOC) {
-                    uint32_t sec = cluster_to_sector(vol, dc);
+                    uint32_t sec;
                     uint32_t di;
+                    if (fat32_chain_visit(vol, dc, &dwalk) != 0)
+                        break;     /* a cyclic or out-of-range chain: not linked */
+                    sec = cluster_to_sector(vol, dc);
                     if (fat32_read_sectors_multi(vol, sec,
                             vol->bpb.sectors_per_cluster, dbuf) != 0)
                         break;
@@ -870,7 +874,7 @@ int fat32_stat(struct fat32_volume *vol, const char *path,
         found = 0;
         {
             uint32_t cur_cluster = cluster;
-            uint32_t steps = 0;
+            struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
             fat32_lfn_run_t run;
 
             fat32_lfn_run_reset(&run);
@@ -878,7 +882,7 @@ int fat32_stat(struct fat32_volume *vol, const char *path,
             while (cur_cluster < FAT32_EOC && cur_cluster != FAT32_FREE) {
                 uint32_t sector;
 
-                if (fat32_chain_visit(vol, cur_cluster, &steps) != 0)
+                if (fat32_chain_visit(vol, cur_cluster, &walk) != 0)
                     goto stat_not_found;
                 sector = cluster_to_sector(vol, cur_cluster);
 

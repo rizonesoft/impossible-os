@@ -220,7 +220,17 @@ int      fat32_dirent_name(fat32_lfn_run_t *r, const struct fat32_dir_entry *de,
                            char out[FAT32_MAX_NAME]);
 /* Highest cluster number that has data, a FAT entry, and a non-reserved value. */
 uint32_t fat32_last_cluster(const struct fat32_volume *vol);
-int fat32_chain_visit(const struct fat32_volume *vol, uint32_t cluster, uint32_t *steps);
+/* The guard of one chain walk (fat32_chain_visit): the volume's cluster count
+ * bounds it, and Brent's cycle check ends a loop within a few visits of the
+ * walk entering it, in constant space. */
+struct fat32_chain_walk {
+    uint32_t steps;     /* clusters visited */
+    uint32_t mark;      /* the cluster later visits are compared with (0: none yet) */
+    uint32_t power;     /* the length of the current comparison window */
+    uint32_t lam;       /* visits since the mark was taken */
+};
+#define FAT32_CHAIN_WALK_INIT { 0u, 0u, 1u, 0u }
+int fat32_chain_visit(const struct fat32_volume *vol, uint32_t cluster, struct fat32_chain_walk *w);
 void     fat32_validate_set_quiet(int q);  /* test code wraps to silence klog */
 
 /* Dual-FAT compare and repair */
