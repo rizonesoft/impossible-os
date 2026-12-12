@@ -17,7 +17,7 @@ This is the drawing layer under the whole desktop: pixel surfaces and primitives
 
 **Icons.** [`icon_store.c`](../../src/kernel/icon_store.c) has two back ends. Monochrome UI glyphs are rasterised from the bundled Fluent System Icons fonts and tinted. Colour icons come from `icons.ires`, a pack built by [`irespack`](../../tools/irespack.c) from PNGs in nine sizes (16, 24, 32, 48, 64, 72, 96, 128 and 256 pixels); a request picks the nearest size. Rendered bitmaps sit in a 128-entry cache keyed by icon, size and colour. Only 10 of the 26 colour designs in `resources/icons/src` are wired to icon IDs.
 
-**Cursors.** [`cursor.c`](../../src/kernel/drivers/cursor.c) loads 11 cursor shapes from the Adwaita X cursor files under `C:\Impossible\System\Cursors`, keeping one image per shape nearest 24 pixels, with built-in fallback sprites. The first frame nearest nominal size 24 wins, using unsigned distances. Its actual dimensions must fit the 48x48 saved area and its hotspot must lie inside. Each shape owns its own target. It draws straight to the screen, saving the pixels underneath.
+**Cursors.** [`cursor.c`](../../src/kernel/drivers/cursor.c) loads 11 cursor shapes from the Adwaita X cursor files under `C:\Impossible\System\Cursors`, keeping one image per shape nearest 24 pixels, with built-in fallback sprites. The first frame nearest nominal size 24 wins, using unsigned distances. Its actual dimensions must fit the 48x48 saved area and its hotspot must lie inside. Each shape owns its own target. The compositor saves the pixels underneath and presents the previous and current cursor rectangles separately during drag and pointer movement.
 
 ```mermaid
 flowchart LR

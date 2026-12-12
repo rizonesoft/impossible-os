@@ -82,6 +82,17 @@ void cursor_draw(int32_t x, int32_t y);
  * Call before compositing to undo the previous cursor blit. */
 void cursor_restore(void);
 
+/* Capture before restore and after drawing. Invisible cursors have zero
+ * extent. Partial presentation must copy both clipped footprints. */
+typedef struct {
+    int32_t x, y;
+    uint32_t w, h;
+} cursor_rect_t;
+
+cursor_rect_t cursor_capture(void);
+void cursor_present_damage(cursor_rect_t old, cursor_rect_t current,
+                           void (*swap)(uint32_t, uint32_t, uint32_t, uint32_t));
+
 /* Get the bounding rectangle of the last drawn cursor.
  * Returns 0 if no cursor is visible, 1 otherwise. */
 int cursor_get_rect(int32_t *rx, int32_t *ry, uint32_t *rw, uint32_t *rh);

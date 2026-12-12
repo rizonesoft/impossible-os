@@ -374,6 +374,38 @@ static void test_pixel_boundaries(void)
     TEST_ASSERT_EQ(gfx_test_pending_runs(), balance, "DIB release counted");
 }
 
+static cursor_rect_t swaps[2];
+static unsigned swap_count;
+
+static void capture_swap(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    if (swap_count < 2) swaps[swap_count] = (cursor_rect_t){x, y, w, h};
+    ++swap_count;
+}
+
+static void test_cursor_damage(void)
+{
+    /* Start one pixel inside a dragged window at x=60. A move cursor
+     * with hotspot 47 extends three pixels beyond the shadow margin. */
+    cursor_rect_t old = {61 - 47, 20, 48, 48};
+    cursor_rect_t next = {135 - 47, 20, 48, 48};
+    swap_count = 0;
+    cursor_present_damage(old, next, capture_swap);
+    TEST_ASSERT_EQ(swap_count, 2, "present restored and new cursor");
+    TEST_ASSERT_EQ(swaps[0].x, 14, "restore beyond window shadow");
+    TEST_ASSERT_EQ(swaps[0].w, 48, "entire previous cursor");
+    TEST_ASSERT_EQ(swaps[1].x, 88, "new cursor after drag");
+    swap_count = 0;
+    cursor_present_damage((cursor_rect_t){0}, (cursor_rect_t){-47, -46, 48, 48}, capture_swap);
+    TEST_ASSERT_EQ(swap_count, 1, "hidden cursor needs no restore");
+    TEST_ASSERT(swaps[0].x == 0 && swaps[0].y == 0 && swaps[0].w == 1 && swaps[0].h == 2,
+                "clip hotspot at top left before unsigned swap");
+    swap_count = 0;
+    cursor_present_damage(old, (cursor_rect_t){0}, capture_swap);
+    TEST_ASSERT_EQ(swap_count, 1, "hidden replacement still restores old cursor");
+    TEST_ASSERT_EQ(swaps[0].x, 14, "restore original bounds");
+}
+
 static void test_window_surface(void)
 {
     wm_test_reset();
@@ -442,6 +474,7 @@ void test_register_gfx_assets(void)
     test_suite_register_cat("Graphics: PMM frost", test_pmm_frost, TEST_CAT_DESKTOP);
     test_suite_register_cat("Graphics: pixel boundaries", test_pixel_boundaries, TEST_CAT_DESKTOP);
     test_suite_register_cat("Graphics: window surfaces", test_window_surface, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Graphics: cursor damage", test_cursor_damage, TEST_CAT_DESKTOP);
     test_suite_register_cat("Graphics: cursor storage", test_cursor_storage, TEST_CAT_DESKTOP);
     test_suite_register_cat("Graphics: target ownership and views", test_targets, TEST_CAT_DESKTOP);
     test_suite_register_cat("Graphics: cached glass", test_frost, TEST_CAT_DESKTOP);

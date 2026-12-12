@@ -667,3 +667,24 @@ int cursor_get_rect(int32_t *rx, int32_t *ry, uint32_t *rw, uint32_t *rh)
     if (rh) *rh = saved_h;
     return 1;
 }
+
+cursor_rect_t cursor_capture(void)
+{
+    cursor_rect_t r = {0};
+    cursor_get_rect(&r.x, &r.y, &r.w, &r.h);
+    return r;
+}
+
+void cursor_present_damage(cursor_rect_t old, cursor_rect_t current,
+                           void (*swap)(uint32_t, uint32_t, uint32_t, uint32_t))
+{
+    const cursor_rect_t rects[] = {old, current};
+    for (unsigned i = 0; i < 2; ++i) {
+        cursor_rect_t r = rects[i];
+        int64_t left = r.x < 0 ? 0 : r.x, top = r.y < 0 ? 0 : r.y;
+        int64_t right = (int64_t)r.x + r.w, bottom = (int64_t)r.y + r.h;
+        /* fb_swap_rect clips the far edges to the framebuffer extent. */
+        if (right > left && bottom > top)
+            swap(left, top, right - left, bottom - top);
+    }
+}
