@@ -274,23 +274,78 @@ static int fat32_file_read(struct vfs_node *node, uint32_t offset,
 #define FRESH_ENTRY 1
 #define FRESH_CHAIN 2
 
+/* What a write knows of the chain it walks: the cycle check, the index of the
+ * current cluster, how many clusters the old size covers, and whether the
+ * chain has been seen to end. */
+struct fat32_write_walk {
+    struct fat32_chain_walk walk;
+    uint32_t first;      /* the file's first cluster */
+    uint32_t index;      /* the current cluster's place in the chain */
+    uint32_t need_old;   /* clusters the size before this write covers */
+    int      ended;      /* the whole chain was walked to its end marker */
+};
+
+/* The chain from `first` reaches an end marker without coming back and with
+ * no free, bad or off-volume link. 0 yes, -1 no or a FAT read failed. */
+static int fat32_chain_ends(struct fat32_volume *vol, uint32_t first)
+{
+    struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
+    uint32_t c = first;
+    uint32_t next;
+
+    for (;;) {
+        if (fat32_chain_visit(vol, c, &walk) != 0 || fat32_next_cluster_checked(vol, c, &next) != 0)
+            return -1;
+        if (next >= FAT32_EOC)
+            return 0;
+        if (next < 2)
+            return -1;
+        c = next;
+    }
+}
+
+/* A write steps from one cluster of the chain to `next`, which the FAT names.
+ * A link that reads free or 1 is not an end (the end is the end marker): a
+ * cluster after it may be live, and allocating there could hand out the file's
+ * own cluster. A write past the old size into clusters that already exist
+ * first checks the whole chain ends, so a cycle cannot alias the new bytes onto
+ * the file's earlier ones. 0 to go on, -1 to stop. */
+static int fat32_write_step(struct fat32_volume *vol, struct fat32_write_walk *ww, uint32_t next)
+{
+    if (next < 2 || fat32_chain_visit(vol, next, &ww->walk) != 0)
+        return -1;
+    ww->index++;
+    if (ww->index >= ww->need_old && !ww->ended) {
+        if (fat32_chain_ends(vol, ww->first) != 0) {
+            klog(LOG_WARN, "fat32", "write: the chain from cluster %u does not end cleanly; "
+                 "write refused", (uint64_t)ww->first);
+            return -1;
+        }
+        ww->ended = 1;
+    }
+    return 0;
+}
+
 /* Step a write to the cluster after `*cluster`. Where the chain ends, the next
  * cluster is allocated but not linked: `*fresh` asks the write to fill it and
  * then link it after `*prev`. Only a chain that truly ends grows: a FAT that
  * cannot be read may still name the next cluster. 1 to go on, 0 to stop. */
-static int fat32_next_cluster_or_fresh(struct fat32_volume *vol, uint32_t *cluster, uint32_t *prev,
-                                       int *fresh)
+static int fat32_next_cluster_or_fresh(struct fat32_volume *vol, struct fat32_write_walk *ww,
+                                       uint32_t *cluster, uint32_t *prev, int *fresh)
 {
     uint32_t next;
 
     if (fat32_next_cluster_checked(vol, *cluster, &next) != 0)
         return 0;
-    if (next < 2 || next >= FAT32_EOC) {
+    if (next >= FAT32_EOC) {
         next = fat32_alloc_cluster(vol);
         if (next == 0)
             return 0;
         *prev = *cluster;
         *fresh = FRESH_CHAIN;
+        ww->index++;
+    } else if (fat32_write_step(vol, ww, next) != 0) {
+        return 0;
     }
     *cluster = next;
     return 1;
@@ -314,6 +369,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
     uint32_t prev = 0;
     uint32_t unlinked = 0;   /* a first cluster the entry could not be pointed at */
     uint32_t span_bytes;     /* scratch for the sectors one cluster's share spans */
+    struct fat32_write_walk ww = { FAT32_CHAIN_WALK_INIT, 0, 0, 0, 0 };
 
     if (!f || !buffer || size == 0 || !f->volume || f->volume->read_only)
         return -1;
@@ -342,13 +398,15 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
     spin_lock(&vol->lock);
 
     cluster = f->first_cluster;
-    if (cluster == 1u) {
-        /* Not a chain and not an empty file: changing it would hide what
-         * the entry's size says is there (fsck refuses it too). */
+    if (cluster == 1u || ((cluster == 0 || cluster >= FAT32_EOC) && f->file_size != 0)) {
+        /* Only an empty file names no chain: an entry with a size and no
+         * chain (or cluster 1) has its data somewhere, and a fresh chain
+         * would hide it under the old size (fsck refuses it too). */
         spin_unlock(&vol->lock);
         kfree(cluster_buf);
         return -1;
     }
+    ww.need_old = (uint32_t)(((uint64_t)f->file_size + bytes_per_cluster - 1u) / bytes_per_cluster);
     if (cluster < 2 || cluster >= FAT32_EOC) {
         cluster = fat32_alloc_cluster(vol);
         if (cluster == 0) {
@@ -387,6 +445,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
         kfree(cluster_buf);
         return -1;
     }
+    ww.first = cluster;
 
     {
         uint32_t skip = offset / bytes_per_cluster;
@@ -397,7 +456,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
             if (s + 1 == skip) {
                 /* The step that reaches the write's cluster: a fresh one is
                  * filled by the write itself, never zeroed first. */
-                if (!fat32_next_cluster_or_fresh(vol, &cluster, &prev, &fresh)) {
+                if (!fat32_next_cluster_or_fresh(vol, &ww, &cluster, &prev, &fresh)) {
                     spin_unlock(&vol->lock);
                     kfree(cluster_buf);
                     return -1;
@@ -408,7 +467,9 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
              * may still name the next cluster, and linking a fresh one over
              * it would cut the file's tail away. */
             if (fat32_next_cluster_checked(vol, cluster, &next) != 0 ||
-                ((next < 2 || next >= FAT32_EOC) && (next = fat32_extend_chain(vol, cluster)) == 0)) {
+                (next >= FAT32_EOC ? ((next = fat32_extend_chain(vol, cluster)) == 0 ||
+                                      (ww.index++, 0))
+                                   : fat32_write_step(vol, &ww, next) != 0)) {
                 spin_unlock(&vol->lock);
                 kfree(cluster_buf);
                 return -1;
@@ -481,7 +542,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
             fresh = FRESH_NONE;
             bytes_written += to_write;
             cluster_offset = 0;
-            if (bytes_written < size && !fat32_next_cluster_or_fresh(vol, &cluster, &prev, &fresh))
+            if (bytes_written < size && !fat32_next_cluster_or_fresh(vol, &ww, &cluster, &prev, &fresh))
                 break;
             continue;
         }
@@ -520,7 +581,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
         bytes_written += to_write;
         cluster_offset = 0;
 
-        if (bytes_written < size && !fat32_next_cluster_or_fresh(vol, &cluster, &prev, &fresh))
+        if (bytes_written < size && !fat32_next_cluster_or_fresh(vol, &ww, &cluster, &prev, &fresh))
             break;
     }
 
@@ -811,6 +872,116 @@ static int fat32_vfs_stat(struct vfs_node *node, struct vfs_stat *st)
     return 0;
 }
 
+/* Grow `f` to `new_size` (larger than its size) with zeros: the bytes of its
+ * last cluster past the old size are zeroed, and the clusters the new size
+ * needs are allocated, zeroed and chained apart from the file, then hung on
+ * its end in one link. The caller records the size. Called with vol->lock
+ * held. 0 on success; on failure the file's chain and size are as they were
+ * (a link that half reached the FAT keeps its clusters for fsck). */
+static int fat32_grow_zero(struct fat32_volume *vol, struct fat32_file *f, struct vfs_node *node,
+                           uint32_t new_size)
+{
+    uint32_t bpc = vol->bpb.sectors_per_cluster * 512u;
+    uint32_t last = fat32_last_cluster(vol);
+    uint32_t have = (uint32_t)(((uint64_t)f->file_size + bpc - 1u) / bpc);
+    uint32_t want = (uint32_t)(((uint64_t)new_size + bpc - 1u) / bpc);
+    uint32_t c = f->first_cluster;
+    uint32_t tail = 0;          /* the file's last cluster, 0 = it has none */
+    uint32_t head = 0, prev = 0;
+    uint32_t next;
+
+    if (c >= 2 && c <= last) {
+        struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
+        uint32_t i;
+
+        /* The chain must hold the old size and end there: grown past a
+         * longer or broken chain, the new bytes would land on whatever the
+         * FAT names next. */
+        tail = c;
+        for (i = 1; ; i++) {
+            if (fat32_chain_visit(vol, tail, &walk) != 0 ||
+                fat32_next_cluster_checked(vol, tail, &next) != 0)
+                return -1;
+            if (i >= have)
+                break;
+            if (next < 2 || next >= FAT32_EOC)
+                return -1;
+            tail = next;
+        }
+        if (next < FAT32_EOC)
+            return -1;
+        if (f->file_size == 0) {
+            if (fat32_zero_cluster(vol, tail) != 0)
+                return -1;
+        } else if (f->file_size % bpc != 0) {
+            uint8_t buf[512];
+            uint32_t off = f->file_size % bpc;
+            uint32_t sec = cluster_to_sector(vol, tail) + off / 512u;
+            uint32_t end = cluster_to_sector(vol, tail) + vol->bpb.sectors_per_cluster;
+            uint32_t k;
+
+            if ((off & 511u) != 0) {
+                if (fat32_read_sectors_multi(vol, sec, 1, buf) != 0)
+                    return -1;
+                for (k = off & 511u; k < 512u; k++)
+                    buf[k] = 0;
+                if (fat32_write_sectors_multi(vol, sec, 1, buf) != 0)
+                    return -1;
+                sec++;
+            }
+            for (k = 0; k < 512u; k++)
+                buf[k] = 0;
+            for (; sec < end; sec++)
+                if (fat32_write_sectors_multi(vol, sec, 1, buf) != 0)
+                    return -1;
+        }
+        if (have == 0)
+            have = 1;
+    } else if (c != 0 && c < FAT32_EOC) {
+        return -1;              /* cluster 1 or off the volume */
+    } else if (f->file_size != 0) {
+        return -1;              /* a size with no chain */
+    }
+
+    while (have < want) {
+        uint32_t n = fat32_alloc_cluster(vol);
+
+        if (n == 0 || fat32_zero_cluster(vol, n) != 0 ||
+            (prev && fat32_set_fat_entry(vol, prev, n) != 0)) {
+            if (n != 0 && (prev == 0 || fat32_get_fat_entry(vol, prev) != n))
+                fat32_free_chain(vol, n);
+            if (head)
+                fat32_free_chain(vol, head);
+            return -1;
+        }
+        if (!head)
+            head = n;
+        prev = n;
+        have++;
+    }
+    if (!head)
+        return 0;
+    /* The zeros reach the device before any link names them. */
+    if (scache_flush(vol) != 0) {
+        fat32_free_chain(vol, head);
+        return -1;
+    }
+    if (tail)
+        return fat32_link_fresh(vol, tail, head);
+    {
+        int lrc = fat32_link_first_cluster(vol, f, head, 0);
+
+        if (lrc != 0) {
+            if (lrc != FAT32_LINK_UNSURE)
+                fat32_free_chain(vol, head);
+            return -1;
+        }
+    }
+    f->first_cluster = head;
+    node->inode = head;
+    return 0;
+}
+
 static int fat32_vfs_truncate(struct vfs_node *node, uint64_t new_size)
 {
     struct fat32_file *f = (struct fat32_file *)node->fs_data;
@@ -835,8 +1006,12 @@ static int fat32_vfs_truncate(struct vfs_node *node, uint64_t new_size)
         uint32_t dir_cluster = (f->dir_cluster >= 2)
                              ? f->dir_cluster : vol->bpb.root_cluster;
         spin_lock(&vol->lock);
-        rc = fat32_truncate_by_sfn(vol, dir_cluster, f->sfn,
-                                   (uint32_t)new_size);
+        /* A larger size is zeros the file holds on disk, as on Windows and
+         * Linux: an entry whose size outruns its chain is corrupt. */
+        rc = (new_size > f->file_size) ? fat32_grow_zero(vol, f, node, (uint32_t)new_size) : 0;
+        if (rc == 0)
+            rc = fat32_truncate_by_sfn(vol, dir_cluster, f->sfn,
+                                       (uint32_t)new_size);
         if (rc == 0) {
             /* Refresh cached state: post-truncate writes consult
              * f->file_size + f->first_cluster directly. Without this

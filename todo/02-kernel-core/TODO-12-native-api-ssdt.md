@@ -2332,6 +2332,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: file cuts and duplicate drops require the size's clusters; fsck and file read/write refuse invalid first clusters; the lost pass and fsck's mirror compare stop at the first failure
 - [x] Duplicates of different sizes and data entries with no first cluster could lose data; chain re-walks, mirror retries and cluster-1 writes remained (performance at `44aaab153`, 2 P1 + 3 P2)
   - Fixed: a duplicate is dropped only when both names record one size (no re-walk); a data entry without a cluster is refused; the mirror compare stops on a failed write; writes refuse cluster 1
+- [x] A write over a free or looping link, or into a size with no chain, could overwrite data, and fsck matched names in quadratic time
+  - Fixed: only an end marker grows a chain, a write past the old size checks the chain ends, truncate grows with zeros, fsck keys names in a hash (performance pass, round 49).
 
 
 

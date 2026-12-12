@@ -4112,6 +4112,149 @@ static void test_fat32_fsck_failed_mirror_write_stops(void)
     fx_close(&fx);
 }
 
+/* A one-cluster file of 'a' whose FAT entry is `link`: an append past it must
+ * fail and leave the data, the FAT entry and the size as they were. */
+static void fx_append_over_link(int self_link)
+{
+    struct fx_volume fx;
+    struct fat32_file f;
+    static uint8_t blk[512], back[512];
+    uint32_t c, link;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "F.BIN"), 0, "file created");
+    fx_file_from_entry(&fx, "F.BIN", &f);
+    memset(blk, 'a', sizeof(blk));
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, 512u, blk), 512, "one cluster written");
+    c = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "F.BIN");
+    link = self_link ? c : 0u;
+    TEST_ASSERT_EQ(fat32_set_fat_entry(fx.vol, c, link), 0, "the link is corrupted");
+    memset(blk, 'b', sizeof(blk));
+    TEST_ASSERT(fat32_file_ops.write(&f.node, 512u, 512u, blk) != 512, "the append is refused");
+    TEST_ASSERT_EQ(fat32_get_fat_entry(fx.vol, c), link, "the FAT entry is unchanged");
+    TEST_ASSERT_EQ(f.file_size, 512u, "and so is the size");
+    TEST_ASSERT_EQ(fat32_file_ops.read(&f.node, 0, 512u, back), 512, "the data reads");
+    TEST_ASSERT_EQ(back[0], (uint8_t)'a', "unchanged at its start");
+    TEST_ASSERT_EQ(back[511], (uint8_t)'a', "and its end");
+    fx_close(&fx);
+}
+
+static void test_fat32_append_over_free_link_refused(void)
+{
+    fx_append_over_link(0);
+}
+
+static void test_fat32_append_over_self_link_refused(void)
+{
+    fx_append_over_link(1);
+}
+
+/* A two-cluster file whose second cluster links back to the first: an append
+ * would write onto the first cluster's bytes. */
+static void test_fat32_append_over_cycle_refused(void)
+{
+    struct fx_volume fx;
+    struct fat32_file f;
+    static uint8_t blk[1024], back[1024];
+    uint32_t x, y;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "F.BIN"), 0, "file created");
+    fx_file_from_entry(&fx, "F.BIN", &f);
+    memset(blk, 'a', sizeof(blk));
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, 1024u, blk), 1024, "two clusters written");
+    x = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "F.BIN");
+    y = fat32_get_fat_entry(fx.vol, x);
+    TEST_ASSERT_EQ(fat32_set_fat_entry(fx.vol, y, x), 0, "the chain loops");
+    memset(blk, 'b', sizeof(blk));
+    TEST_ASSERT(fat32_file_ops.write(&f.node, 1024u, 512u, blk) != 512, "the append is refused");
+    TEST_ASSERT_EQ(f.file_size, 1024u, "the size is unchanged");
+    TEST_ASSERT_EQ(fat32_file_ops.read(&f.node, 0, 512u, back), 512, "the first cluster reads");
+    TEST_ASSERT_EQ(back[0], (uint8_t)'a', "unchanged");
+    fx_close(&fx);
+}
+
+/* Growing a file by its size gives it the clusters and the zeros: the bytes
+ * past the old size read 0 (not what the cluster held), and fsck finds the
+ * chain whole. */
+static void test_fat32_grow_allocates_zeros(void)
+{
+    struct fx_volume fx;
+    struct fat32_file f;
+    static uint8_t blk[512], back[1500];
+    uint32_t k, bad = 0;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "F.BIN"), 0, "file created");
+    fx_file_from_entry(&fx, "F.BIN", &f);
+    memset(blk, 'x', sizeof(blk));
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, 512u, blk), 512, "a cluster of x");
+    TEST_ASSERT_EQ(fat32_file_ops.truncate(&f.node, 100u), 0, "cut to 100 bytes");
+    TEST_ASSERT_EQ(fat32_file_ops.truncate(&f.node, 1500u), 0, "grown to 1500 bytes");
+    TEST_ASSERT_EQ(fat32_file_ops.read(&f.node, 0, 1500u, back), 1500, "every byte reads");
+    for (k = 100u; k < 1500u; k++)
+        bad += back[k] != 0;
+    TEST_ASSERT_EQ(bad, 0u, "the grown bytes are zeros");
+    TEST_ASSERT_EQ(back[99], (uint8_t)'x', "the kept bytes are not");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "fsck finds the chain whole");
+
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "E.BIN"), 0, "an empty file");
+    fx_file_from_entry(&fx, "E.BIN", &f);
+    TEST_ASSERT_EQ(fat32_file_ops.truncate(&f.node, 1100u), 0, "grown from empty");
+    TEST_ASSERT_EQ(fat32_file_ops.read(&f.node, 0, 1100u, back), 1100, "every byte reads");
+    bad = 0;
+    for (k = 0; k < 1100u; k++)
+        bad += back[k] != 0;
+    TEST_ASSERT_EQ(bad, 0u, "all zeros");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "fsck finds both chains whole");
+    fx_close(&fx);
+}
+
+/* A directory with more names than the name table starts with: the table
+ * grows and still finds an interrupted rename's second name at the end. */
+static void test_fat32_fsck_names_table_grows(void)
+{
+    struct fx_volume fx;
+    struct fat32_dirent_loc first, last;
+    char name[13];
+    uint32_t k;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "D"), 0, "D created");
+    {
+        uint32_t d = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "D");
+
+        for (k = 0; k < 300u; k++) {
+            name[0] = 'F';
+            name[1] = (char)('0' + k / 100u);
+            name[2] = (char)('0' + (k / 10u) % 10u);
+            name[3] = (char)('0' + k % 10u);
+            memcpy(name + 4, ".BIN", 5);
+            if (fat32_create_file_vol(fx.vol, d, name) != 0)
+                break;
+        }
+        TEST_ASSERT_EQ(k, 300u, "300 names created");
+        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, d, "F000.BIN", &first), 1, "the first found");
+        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, d, "F299.BIN", &last), 1, "the last found");
+        fat32_free_chain(fx.vol, fx_first_cluster(&last));
+        last.de.first_cluster_hi = first.de.first_cluster_hi;
+        last.de.first_cluster_lo = first.de.first_cluster_lo;
+        TEST_ASSERT_EQ(fat32_dir_rewrite_entry(fx.vol, &last), 0, "the last names the first's chain");
+        TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+        scache_invalidate(fx.vol);
+        TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), 0, "the repair succeeds");
+        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, d, "F299.BIN", &last), 0, "the second name is dropped");
+        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, d, "F000.BIN", &first), 1, "the first is kept");
+    }
+    fx_close(&fx);
+}
+
 /* An entry naming cluster 1 (whose sector is the last of the FAT) or a bad
  * marker: fsck refuses it, and the file's data path does not read or write it. */
 static void test_fat32_invalid_first_cluster_refused(void)
@@ -4140,6 +4283,12 @@ static void test_fat32_invalid_first_cluster_refused(void)
     TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "F.BIN", &loc), 1, "still listed");
     TEST_ASSERT_EQ(fx_first_cluster(&loc), 1u, "the entry is unchanged");
     TEST_ASSERT_EQ(loc.de.file_size, 512u, "and so is its size");
+    loc.de.first_cluster_lo = 0;                     /* a size with no chain */
+    TEST_ASSERT_EQ(fat32_dir_rewrite_entry(fx.vol, &loc), 0, "entry names no cluster");
+    fx_file_from_entry(&fx, "F.BIN", &f);
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, sizeof(blk), blk), -1, "a write keeps the size's data");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "F.BIN", &loc), 1, "still listed");
+    TEST_ASSERT_EQ(fx_first_cluster(&loc), 0u, "with no chain hung on it");
     fx_close(&fx);
 }
 
@@ -4632,6 +4781,16 @@ void test_register_fat32(void)
                             test_fat32_fsck_data_without_first_cluster_refused, TEST_CAT_FS);
     test_suite_register_cat("FAT32: fsck stops on a failed mirror write",
                             test_fat32_fsck_failed_mirror_write_stops, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an append over a free link is refused",
+                            test_fat32_append_over_free_link_refused, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an append over a self link is refused",
+                            test_fat32_append_over_self_link_refused, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an append over a cycle is refused",
+                            test_fat32_append_over_cycle_refused, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: growing a file allocates zeros",
+                            test_fat32_grow_allocates_zeros, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: fsck name table grows",
+                            test_fat32_fsck_names_table_grows, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an invalid first cluster is refused",
                             test_fat32_invalid_first_cluster_refused, TEST_CAT_FS);
     test_suite_register_cat("FAT32: fsck lost pass stops on a failed free",

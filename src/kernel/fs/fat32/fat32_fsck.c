@@ -18,11 +18,6 @@ static inline void bitset_set(uint8_t *bits, uint32_t idx)
     bits[idx / 8] |= (uint8_t)(1 << (idx % 8));
 }
 
-static inline void bitset_clear(uint8_t *bits, uint32_t idx)
-{
-    bits[idx / 8] &= (uint8_t)~(1u << (idx % 8));
-}
-
 static inline int bitset_test(const uint8_t *bits, uint32_t idx)
 {
     return (bits[idx / 8] >> (idx % 8)) & 1;
@@ -251,16 +246,87 @@ static int dirq_push(struct fsck_dirq *q, uint32_t cluster)
     return 0;
 }
 
-/* The size the first name of `fc` in this directory recorded. `here_list`
- * holds (first cluster, size) pairs; read only for a duplicate name. */
-static uint32_t here_size(const struct fsck_dirq *here_list, uint32_t fc)
-{
-    uint32_t i;
+/* The first clusters the directory being scanned has named so far, with the
+ * size each name recorded: an open-addressed table of (cluster, size, gen)
+ * triples. A slot is live only in the current generation, so moving on to the
+ * next directory is one increment, and lookups and inserts are O(1) however
+ * many names a directory holds. */
+struct fsck_names {
+    uint32_t *slots;
+    uint32_t  cap;      /* slots, a power of two; 0 = none allocated */
+    uint32_t  pages;
+    uint32_t  used;     /* live slots in this generation */
+    uint32_t  gen;      /* never 0: a zeroed slot is not live */
+};
 
-    for (i = 0; i + 1u < here_list->count; i += 2u)
-        if (here_list->items[i] == fc)
-            return here_list->items[i + 1u];
-    return 0xFFFFFFFFu;
+static uint32_t names_hash(uint32_t fc, uint32_t cap)
+{
+    uint32_t h = fc * 0x9E3779B1u;
+
+    return (h ^ (h >> 15)) & (cap - 1u);
+}
+
+/* The slot holding `fc` in this generation, or -1. */
+static int32_t names_find(const struct fsck_names *n, uint32_t fc)
+{
+    uint32_t k;
+
+    if (n->cap == 0)
+        return -1;
+    for (k = names_hash(fc, n->cap); n->slots[3u * k + 2u] == n->gen; k = (k + 1u) & (n->cap - 1u))
+        if (n->slots[3u * k] == fc)
+            return (int32_t)k;
+    return -1;
+}
+
+static void names_put(struct fsck_names *n, uint32_t fc, uint32_t size)
+{
+    uint32_t k = names_hash(fc, n->cap);
+
+    while (n->slots[3u * k + 2u] == n->gen)
+        k = (k + 1u) & (n->cap - 1u);
+    n->slots[3u * k] = fc;
+    n->slots[3u * k + 1u] = size;
+    n->slots[3u * k + 2u] = n->gen;
+    n->used++;
+}
+
+/* Record `fc` (not yet in the table) with its size. -1 when the table could
+ * not grow. Kept at most half full, so every probe ends at a free slot. */
+static int names_add(struct fsck_names *n, uint32_t fc, uint32_t size)
+{
+    if ((n->used + 1u) * 2u > n->cap) {
+        struct fsck_names grown = { (uint32_t *)0, n->cap ? n->cap * 2u : 256u, 0, 0, n->gen };
+        uint32_t k;
+
+        grown.pages = (grown.cap * 12u + 4095u) / 4096u;
+        grown.slots = (uint32_t *)pmm_alloc_run(grown.pages);
+        if (!grown.slots)
+            return -1;
+        for (k = 0; k < grown.cap * 3u; k++)
+            grown.slots[k] = 0;
+        for (k = 0; k < n->cap; k++)
+            if (n->slots[3u * k + 2u] == n->gen)
+                names_put(&grown, n->slots[3u * k], n->slots[3u * k + 1u]);
+        if (n->slots)
+            pmm_free_run(n->slots, n->pages);
+        *n = grown;
+    }
+    names_put(n, fc, size);
+    return 0;
+}
+
+/* Forget every name: the next directory starts empty. */
+static void names_next_dir(struct fsck_names *n)
+{
+    uint32_t k;
+
+    n->used = 0;
+    if (++n->gen == 0) {        /* wrapped: no stale slot may read as live */
+        for (k = 0; k < n->cap * 3u; k++)
+            n->slots[k] = 0;
+        n->gen = 1;
+    }
 }
 
 /* scan_directory: read one directory's entries (its own chain is already
@@ -276,8 +342,8 @@ static uint32_t here_size(const struct fsck_dirq *here_list, uint32_t fc)
  * keeps a cyclic tree from walking forever; repair drops the entry, since the
  * directory and everything under it stay reachable through the first path. */
 static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
-                               uint8_t *dir_seen, uint8_t *dir_chain, uint8_t *here,
-                               struct fsck_dirq *here_list, uint32_t dir_cluster,
+                               uint8_t *dir_seen, uint8_t *dir_chain,
+                               struct fsck_names *names, uint32_t dir_cluster,
                                uint32_t max_cluster, int fix, int *traversal_failed,
                                int *repair_failed, struct fsck_dirq *q,
                                uint8_t *cluster_buf)
@@ -313,6 +379,7 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
             uint32_t fc;
             int owner;
             int again;
+            int32_t slot;
 
             /* A failed walk frees nothing and is already reported: the rest
              * of the tree is not read (each entry could retry the same
@@ -383,12 +450,13 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
              * reached again must not count as its children's second owner. */
             owner = 0;
             again = bitset_test(visited, fc);
-            /* `here` holds the first clusters this directory's earlier entries
-             * named, so a second name in the same directory is known without
-             * reading the directory again. An earlier entry of the other kind
-             * (a directory's first cluster under a file's name, or the
-             * reverse) cannot be told apart from live data: refused. */
-            if (again && bitset_test(here, fc)) {
+            /* `names` holds the first clusters this directory's earlier
+             * entries named, so a second name in the same directory is known
+             * without reading the directory again. An earlier entry of the
+             * other kind (a directory's first cluster under a file's name, or
+             * the reverse) cannot be told apart from live data: refused. */
+            slot = again ? names_find(names, fc) : -1;
+            if (slot >= 0) {
                 int earlier_dir = bitset_test(dir_seen, fc);
 
                 owner = (earlier_dir == ((de->attr & FAT32_ATTR_DIRECTORY) != 0)) ? 1 : -1;
@@ -402,7 +470,7 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
              * refused. The kept name's walk already proved the chain holds
              * that size, so nothing is read again. */
             if (owner > 0 && !(de->attr & FAT32_ATTR_DIRECTORY) &&
-                here_size(here_list, fc) != de->file_size) {
+                names->slots[3u * (uint32_t)slot + 1u] != de->file_size) {
                 klog(LOG_WARN, "fsck", "two names of cluster %u record different sizes; "
                      "nothing is dropped", (uint64_t)fc);
                 owner = -1;
@@ -451,9 +519,7 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
             run.next_seq = -1;
 
             if (!again) {
-                bitset_set(here, fc);
-                if (dirq_push(here_list, fc) != 0 ||
-                    dirq_push(here_list, de->file_size) != 0) {
+                if (names_add(names, fc, de->file_size) != 0) {
                     klog(LOG_ERROR, "fsck", "cannot grow the directory's name list");
                     *traversal_failed = 1;
                     return cross_links;
@@ -516,23 +582,21 @@ static uint32_t walk_directory(struct fat32_volume *vol, uint8_t *visited,
     uint8_t *cluster_buf;
     uint8_t *dir_seen;   /* first clusters of the directories walked */
     uint8_t *dir_chain;  /* every cluster of the directory chains walked */
-    uint8_t *here;       /* first clusters named in the directory being scanned */
-    struct fsck_dirq here_list = { (uint32_t *)0, 0, 0, 0 };
+    struct fsck_names names = { (uint32_t *)0, 0, 0, 0, 1u };
     uint32_t seen_pages = ((max_cluster + 7u) / 8u + 4095u) / 4096u;
     uint32_t pmm_pages = 0;
     uint32_t cross_links = 0;
     uint32_t i;
     struct fsck_dirq q = { (uint32_t *)0, 0, 0, 0 };
 
-    dir_seen = (uint8_t *)pmm_alloc_run(seen_pages * 3u);
+    dir_seen = (uint8_t *)pmm_alloc_run(seen_pages * 2u);
     if (!dir_seen) {
         *traversal_failed = 1;
         return 0;
     }
-    for (i = 0; i < seen_pages * 3u * 4096u; i++)
+    for (i = 0; i < seen_pages * 2u * 4096u; i++)
         dir_seen[i] = 0;
     dir_chain = dir_seen + seen_pages * 4096u;
-    here = dir_chain + seen_pages * 4096u;
 
     if (bytes_per_cluster <= 4096u) {
         cluster_buf = (uint8_t *)kmalloc(bytes_per_cluster);
@@ -541,7 +605,7 @@ static uint32_t walk_directory(struct fat32_volume *vol, uint8_t *visited,
         cluster_buf = (uint8_t *)pmm_alloc_run(pmm_pages);
     }
     if (!cluster_buf) {
-        pmm_free_run(dir_seen, seen_pages * 3u);
+        pmm_free_run(dir_seen, seen_pages * 2u);
         *traversal_failed = 1;
         return 0;
     }
@@ -557,17 +621,15 @@ static uint32_t walk_directory(struct fat32_volume *vol, uint8_t *visited,
     while (q.count > 0 && !*traversal_failed) {
         uint32_t dir = q.items[--q.count];
 
-        cross_links += scan_directory(vol, visited, dir_seen, dir_chain, here, &here_list, dir,
+        cross_links += scan_directory(vol, visited, dir_seen, dir_chain, &names, dir,
                                       max_cluster, fix, traversal_failed, repair_failed, &q,
                                       cluster_buf);
-        /* Clear only the bits this directory set: one pass per name. */
-        for (i = 0; i + 1u < here_list.count; i += 2u)
-            bitset_clear(here, here_list.items[i]);
-        here_list.count = 0;
+        names_next_dir(&names);
     }
-    dirq_release(&here_list);
+    if (names.slots)
+        pmm_free_run(names.slots, names.pages);
     dirq_release(&q);
-    pmm_free_run(dir_seen, seen_pages * 3u);
+    pmm_free_run(dir_seen, seen_pages * 2u);
 
     if (pmm_pages > 0) {
         uintptr_t base = mm_hhdm_to_phys(cluster_buf);
