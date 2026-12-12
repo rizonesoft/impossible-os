@@ -177,6 +177,7 @@ NTSTATUS nt_io_completion_begin(uint64_t event_handle, uint64_t apc_routine,
                                 NT_IO_COMPLETION *c)
 {
     HANDLE_TABLE_ENTRY *entry;
+    void *body;
 
     c->event = (void *)0;
     if (apc_routine)
@@ -185,16 +186,20 @@ NTSTATUS nt_io_completion_begin(uint64_t event_handle, uint64_t apc_routine,
         return STATUS_SUCCESS;
 
     /* Events carry no granted access yet (ObpAllocateHandle(.., 0, 0) in
-     * ob_event.c), so the type is the whole check, as in NtSetEvent. */
+     * ob_event.c), so the type is the whole check, as in NtSetEvent. The
+     * slot's object is read once: the type check, the reference and the
+     * event kept are of the same body, even if the slot is reused between
+     * them. */
     entry = ObpLookupHandle(&task_current()->handle_table, (HANDLE)(int32_t)event_handle);
-    if (!entry || !entry->object)
+    body = entry ? __atomic_load_n(&entry->object, __ATOMIC_ACQUIRE) : (void *)0;
+    if (!body)
         return STATUS_INVALID_HANDLE;
-    if (OB_HEADER_FROM_BODY(entry->object)->type != ObpEventType)
+    if (OB_HEADER_FROM_BODY(body)->type != ObpEventType)
         return STATUS_OBJECT_TYPE_MISMATCH;
-    if (ObReferenceObjectSafe(entry->object) != 0)
+    if (ObReferenceObjectSafe(body) != 0)
         return STATUS_INVALID_HANDLE;
 
-    c->event = entry->object;
+    c->event = body;
     event_reset(&((EVENT_OBJECT *)c->event)->event);
     return STATUS_SUCCESS;
 }

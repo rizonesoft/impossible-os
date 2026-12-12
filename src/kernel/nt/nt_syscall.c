@@ -66,6 +66,7 @@ extern void *memset(void *s, int c, uint64_t n);
 #include "kernel/ob/ob_file.h"
 #include "kernel/mm/vmm.h"
 #include "kernel/mm/pmm.h"
+#include "kernel/mm/heap.h"
 #include "kernel/smp.h"
 #include "kernel/drivers/keyboard.h"
 #include "kernel/drivers/serial.h"
@@ -77,27 +78,45 @@ extern void *memset(void *s, int c, uint64_t n);
  * by BOTH the declared Length and the output buffer so a non-NUL-terminated or
  * oversized Buffer cannot overread. The full UTF-16-vs-ASCII decode-convention
  * unification across the NT file-path surface is tracked in TODO-12. */
-static NTSTATUS oa_extract_path(OBJECT_ATTRIBUTES *oa, char *out, uint32_t out_size)
+static NTSTATUS oa_extract_path(OBJECT_ATTRIBUTES *uoa, char *out, uint32_t out_size)
 {
+    OBJECT_ATTRIBUTES oa;
+    UNICODE_STRING name;
     const char *src;
     uint32_t max, i;
+    NTSTATUS st;
 
-    if (!oa || !oa->ObjectName || !oa->ObjectName->Buffer || !out || out_size == 0)
+    if (!uoa || !out || out_size == 0)
+        return STATUS_INVALID_PARAMETER;
+    /* The attributes, the name and its bytes are the caller's: each is copied
+     * once, by previous mode, and only the copy is read. */
+    st = nt_get(&oa, uoa, sizeof(oa));
+    if (!NT_SUCCESS(st))
+        return st;
+    if (!oa.ObjectName)
+        return STATUS_INVALID_PARAMETER;
+    st = nt_get(&name, oa.ObjectName, sizeof(name));
+    if (!NT_SUCCESS(st))
+        return st;
+    if (!name.Buffer)
         return STATUS_INVALID_PARAMETER;
 
-    src = (const char *)oa->ObjectName->Buffer;
+    src = (const char *)name.Buffer;
     /* Length is the authoritative declared byte count. Validate it against
      * MaximumLength, then REJECT (never truncate) a name that will not fit --
      * a silent truncation would alias an overlong name to a shorter existing
      * object. A zero Length is an empty name (Buffer never scanned) -> caller
      * maps that to OBJECT_NAME_NOT_FOUND. */
-    max = (uint32_t)oa->ObjectName->Length;
-    if (max > (uint32_t)oa->ObjectName->MaximumLength)
+    max = (uint32_t)name.Length;
+    if (max > (uint32_t)name.MaximumLength)
         return STATUS_OBJECT_NAME_INVALID;
     if (max > out_size - 1)
         return STATUS_NAME_TOO_LONG;
-    for (i = 0; i < max && src[i]; i++)
-        out[i] = src[i];
+    st = nt_get(out, src, max);
+    if (!NT_SUCCESS(st))
+        return st;
+    for (i = 0; i < max && out[i]; i++)
+        ;
     out[i] = '\0';
 
     /* Strip \??\ prefix (NT device namespace -> drive letter) in place. */
@@ -148,6 +167,77 @@ static uint32_t disposition_to_vfs(uint32_t disp, uint32_t access,
     return vfs;
 }
 
+/* ---- Native I/O through a kernel buffer ----------------------------------
+ * The caller's buffer is never handed to a filesystem, a pipe or a console:
+ * each call moves its bytes through a kernel buffer of at most NT_IO_CHUNK,
+ * copied by previous mode (nt_get / nt_put), so a caller's bad or vanishing
+ * page costs that call STATUS_ACCESS_VIOLATION and never faults a lock holder.
+ * ----------------------------------------------------------------------- */
+#define NT_IO_CHUNK (64u * 1024u)
+#define NT_IO_PAGE  4096u   /* kmalloc serves up to one page; pmm_alloc_run beyond */
+
+static uint8_t *nt_io_buf_get(uint64_t len, uint32_t *size_out)
+{
+    uint32_t n = len < NT_IO_CHUNK ? (uint32_t)len : NT_IO_CHUNK;
+    uint8_t *b = (n <= NT_IO_PAGE) ? (uint8_t *)kmalloc(n)
+                                  : (uint8_t *)pmm_alloc_run((n + NT_IO_PAGE - 1u) / NT_IO_PAGE);
+
+    *size_out = b ? n : 0;
+    return b;
+}
+
+static void nt_io_buf_put(uint8_t *b, uint32_t n)
+{
+    if (!b)
+        return;
+    if (n <= NT_IO_PAGE)
+        kfree(b);
+    else
+        pmm_free_run(b, (n + NT_IO_PAGE - 1u) / NT_IO_PAGE);
+}
+
+/* The caller's status block, written by previous mode. A block that has gone
+ * meanwhile does not change what the call did, so the call returns that. */
+static void nt_iosb(IO_STATUS_BLOCK *iosb, NTSTATUS status, uint64_t info)
+{
+    IO_STATUS_BLOCK io = { .Status = status, .Information = info };
+
+    if (iosb)
+        (void)nt_put(iosb, &io, sizeof(io));
+}
+
+/* What a transfer that moved `done` bytes and then stopped on `st` reports:
+ * the stop, when nothing moved; when bytes moved, success, unless the stop was
+ * the caller's own buffer, which it is told of with the count that did move. */
+static NTSTATUS nt_io_result(IO_STATUS_BLOCK *iosb, NTSTATUS st, uint64_t done)
+{
+    if (done && st != STATUS_ACCESS_VIOLATION)
+        st = STATUS_SUCCESS;
+    nt_iosb(iosb, st, done);
+    return st;
+}
+
+/* A VFS transfer's failure: a node that cannot do it is the wrong kind of
+ * file, any other failure is the device's. */
+static NTSTATUS nt_io_vfs_error(const struct vfs_node *node, int writing)
+{
+    if (!node->ops || !(writing ? (void *)node->ops->write : (void *)node->ops->read))
+        return STATUS_INVALID_DEVICE_REQUEST;
+    return STATUS_IO_DEVICE_ERROR;
+}
+
+/* The FILE_OBJECT of a handle, or NULL. */
+static FILE_OBJECT *nt_io_file(HANDLE fd, HANDLE_TABLE_ENTRY **entry_out)
+{
+    HANDLE_TABLE_ENTRY *entry = ObpLookupHandle(&task_current()->handle_table, fd);
+    void *body = entry ? __atomic_load_n(&entry->object, __ATOMIC_ACQUIRE) : (void *)0;
+
+    if (!body || OB_HEADER_FROM_BODY(body)->type != ObpFileType)
+        return (FILE_OBJECT *)0;
+    *entry_out = entry;
+    return (FILE_OBJECT *)body;
+}
+
 /* ---- NtCreateFile / NtOpenFile ------------------------------------------
  * The open both services make, once their native arguments are checked.
  * ShareAccess and FileAttributes are checked by the services and acted on by
@@ -165,10 +255,15 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
     HANDLE h;
     NTSTATUS ep;
 
-    if (!out_handle)
+    if (!out_handle || !oa)
         return STATUS_INVALID_PARAMETER;
-    if (!oa || !oa->ObjectName)
-        return STATUS_INVALID_PARAMETER;
+    /* The handle and the status block are probed before anything is opened
+     * or created, so a caller that cannot be told is refused untouched. */
+    ep = ProbeForWriteIfUser(out_handle, sizeof(*out_handle), 1);
+    if (NT_SUCCESS(ep) && iosb)
+        ep = ProbeForWriteIfUser(iosb, sizeof(*iosb), 1);
+    if (!NT_SUCCESS(ep))
+        return ep;
 
     ep = oa_extract_path(oa, raw_path, sizeof(raw_path));
     if (ep != STATUS_SUCCESS)
@@ -208,62 +303,54 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
 
     /* FILE_CREATE requires file not to exist */
     if (disposition == FILE_CREATE && existed) {
-        if (iosb) {
-            iosb->Status = STATUS_OBJECT_NAME_COLLISION;
-            iosb->Information = FILE_EXISTS;
-        }
+        nt_iosb(iosb, STATUS_OBJECT_NAME_COLLISION, FILE_EXISTS);
         return STATUS_OBJECT_NAME_COLLISION;
     }
 
     /* FILE_OPEN and FILE_OVERWRITE require file to exist */
     if ((disposition == FILE_OPEN || disposition == FILE_OVERWRITE) && !existed) {
-        if (iosb) {
-            iosb->Status = STATUS_OBJECT_NAME_NOT_FOUND;
-            iosb->Information = FILE_DOES_NOT_EXIST;
-        }
+        nt_iosb(iosb, STATUS_OBJECT_NAME_NOT_FOUND, FILE_DOES_NOT_EXIST);
         return STATUS_OBJECT_NAME_NOT_FOUND;
     }
 
     /* Use ob_create_file_handle for the open+wrap+handle allocation */
     h = ob_create_file_handle(path, vfs_flags);
     if (h == INVALID_HANDLE_VALUE) {
-        if (iosb) {
-            iosb->Status = STATUS_UNSUCCESSFUL;
-            iosb->Information = 0;
-        }
+        nt_iosb(iosb, STATUS_UNSUCCESSFUL, 0);
         return STATUS_UNSUCCESSFUL;
     }
 
-    *out_handle = h;
+    {
+        uint64_t info;
 
-    /* Populate IOSB Information */
-    if (iosb) {
-        iosb->Status = STATUS_SUCCESS;
+        ep = nt_put(out_handle, &h, sizeof(h));
+        if (!NT_SUCCESS(ep)) {
+            /* The caller never learned the handle: it is closed, not left. */
+            (void)ObpFreeHandle(&task_current()->handle_table, h);
+            return ep;
+        }
         switch (disposition) {
         case FILE_SUPERSEDE:
-            iosb->Information = existed ? FILE_SUPERSEDED : FILE_CREATED;
-            break;
-        case FILE_OPEN:
-            iosb->Information = FILE_OPENED;
+            info = existed ? FILE_SUPERSEDED : FILE_CREATED;
             break;
         case FILE_CREATE:
-            iosb->Information = FILE_CREATED;
+            info = FILE_CREATED;
             break;
         case FILE_OPEN_IF:
-            iosb->Information = existed ? FILE_OPENED : FILE_CREATED;
+            info = existed ? FILE_OPENED : FILE_CREATED;
             break;
         case FILE_OVERWRITE:
-            iosb->Information = FILE_OVERWRITTEN;
+            info = FILE_OVERWRITTEN;
             break;
         case FILE_OVERWRITE_IF:
-            iosb->Information = existed ? FILE_OVERWRITTEN : FILE_CREATED;
+            info = existed ? FILE_OVERWRITTEN : FILE_CREATED;
             break;
-        default:
-            iosb->Information = FILE_OPENED;
+        default:   /* FILE_OPEN */
+            info = FILE_OPENED;
             break;
         }
+        nt_iosb(iosb, STATUS_SUCCESS, info);
     }
-
     return STATUS_SUCCESS;
 }
 
@@ -322,153 +409,174 @@ static NTSTATUS NtOpenFile_handler(uint64_t a1, uint64_t a2, uint64_t a3,
  * a1 = HANDLE, a2 = IO_STATUS_BLOCK*, a3 = buffer, a4 = length,
  * a5 = LARGE_INTEGER* ByteOffset (NULL or FILE_USE_FILE_POINTER_POSITION: the
  * handle's position; FILE_WRITE_TO_END_OF_FILE: the end of the file).
+ * A file write is one step against every other write of the node: the end is
+ * chosen and every chunk written under its write_lock (vfs_write_begin).
  * ----------------------------------------------------------------------- */
 static NTSTATUS nt_write_file(uint64_t a1, uint64_t a2, uint64_t a3,
                               uint64_t a4, uint64_t a5)
 {
     HANDLE fd = (HANDLE)(int32_t)a1;
     IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
-    const char *buf = (const char *)a3;
+    const uint8_t *ubuf = (const uint8_t *)a3;
     uint64_t len = a4;
     uint64_t *byte_offset = (uint64_t *)a5;
-    uint64_t i;
+    uint64_t done = 0;
+    uint8_t *kb;
+    uint32_t kn;
+    NTSTATUS st;
 
-    if (!buf || len == 0) {
-        if (iosb) {
-            iosb->Status = STATUS_SUCCESS;
-            iosb->Information = 0;
-        }
+    if (!ubuf || len == 0) {
+        nt_iosb(iosb, STATUS_SUCCESS, 0);
         return STATUS_SUCCESS;
     }
+    /* A buffer outside the caller's half fails before a byte is written. */
+    st = ProbeForReadIfUser(ubuf, len, 1);
+    if (!NT_SUCCESS(st))
+        return st;
 
-    /* Handle-based file/pipe write */
     if (fd != (HANDLE)STDOUT_FD) {
-        HANDLE_TABLE_ENTRY *entry = ObpLookupHandle(
-            &task_current()->handle_table, fd);
-        if (!entry || !entry->object)
-            goto write_bad_handle;
+        HANDLE_TABLE_ENTRY *entry = (HANDLE_TABLE_ENTRY *)0;
+        FILE_OBJECT *fo = nt_io_file(fd, &entry);
+        uint64_t pos;
+        int to_end = 0;
 
-        {
-            OBJECT_HEADER *hdr = OB_HEADER_FROM_BODY(entry->object);
-            FILE_OBJECT *fo = (FILE_OBJECT *)entry->object;
+        if (!fo || (fo->pipe_id < 0 && !fo->vfs_node))
+            goto bad_handle;
+        /* An explicit ByteOffset is used for this call; the handle position
+         * becomes where the bytes went only once they are written, so a
+         * refused offset never sticks to the handle. */
+        pos = fo->offset;
+        if (byte_offset) {
+            st = nt_get(&pos, byte_offset, sizeof(pos));
+            if (!NT_SUCCESS(st))
+                return st;
+            if (pos == FILE_USE_FILE_POINTER_POSITION) {
+                pos = fo->offset;
+            } else if (pos == FILE_WRITE_TO_END_OF_FILE) {
+                pos = fo->offset;
+                to_end = 1;
+            }
+        }
 
-            if (hdr->type != ObpFileType)
-                goto write_bad_handle;
+        /* Pipe direction and VFS access gates, as in ob_file_write: only the
+         * write end of a pipe writes, and a file needs VFS_O_WRITE. */
+        if (fo->pipe_id >= 0 ? fo->pipe_end != PIPE_WRITE
+                             : !ob_file_handle_may(entry, VFS_O_WRITE))
+            goto bad_handle;
+        kb = nt_io_buf_get(len, &kn);
+        if (!kb) {
+            nt_iosb(iosb, STATUS_INSUFFICIENT_RESOURCES, 0);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
 
-            /* An explicit ByteOffset is used for this call; the handle
-             * position becomes it plus the bytes moved only once the I/O
-             * succeeds, so a refused offset never sticks to the handle. */
-            uint64_t pos = fo->offset;
-            int may = ob_file_handle_may(entry, VFS_O_WRITE);
-            int to_end = 0;
+        if (fo->pipe_id >= 0) {
+            while (done < len) {
+                uint32_t n = (len - done < kn) ? (uint32_t)(len - done) : kn;
+                int32_t w;
 
-            if (byte_offset) {
-                NTSTATUS st = nt_get(&pos, byte_offset, sizeof(pos));
+                st = nt_get(kb, ubuf + done, n);
                 if (!NT_SUCCESS(st))
-                    return st;
-                if (pos == FILE_USE_FILE_POINTER_POSITION) {
-                    pos = fo->offset;
-                } else if (pos == FILE_WRITE_TO_END_OF_FILE) {
-                    pos = fo->offset;
-                    to_end = 1;
+                    break;
+                w = pipe_write(fo->pipe_id, kb, n);
+                if (w < 0) {
+                    st = STATUS_PIPE_BROKEN;
+                    break;
                 }
+                done += (uint64_t)w;
+                if ((uint32_t)w < n)
+                    break;
             }
+        } else {
+            struct vfs_node *node = fo->vfs_node;
+            int held = vfs_write_begin(node);
 
-            if (fo->pipe_id >= 0) {
-                /* Pipe direction gate: only the write-end may write.
-                 * Mirror of the INT 0x80 SYS_WRITEHANDLE gate in
-                 * ob_file_write. Codex quality 2026-04-21 H1. */
-                if (fo->pipe_end != PIPE_WRITE)
-                    goto write_bad_handle;
-                int64_t written = pipe_write(fo->pipe_id, buf, (uint32_t)len);
-                if (written < 0)
-                    goto write_bad_handle;
-                /* Same counters as the file path: a pipe write is a write. */
-                if (written > 0)
-                    task_acct_note_write_io(task_current(), (uint64_t)written);
-                if (iosb) {
-                    iosb->Status = STATUS_SUCCESS;
-                    iosb->Information = (uint64_t)written;
-                }
-                return STATUS_SUCCESS;
-            }
+            if (to_end)
+                pos = node->size;
+            while (done < len) {
+                uint32_t n = (len - done < kn) ? (uint32_t)(len - done) : kn;
+                int w;
 
-            if (fo->vfs_node) {
-                /* VFS access gate: require VFS_O_WRITE in the open
-                 * access mask. Same check as ob_file_write. */
-                if (!may)
-                    goto write_bad_handle;
-                /* The end is chosen and written in one step against every
-                 * other appender of the node (vfs_append), so two appends
-                 * never land on the same offset. */
-                int64_t written;
-                if (to_end) {
-                    written = vfs_append(fo->vfs_node, (uint32_t)len,
-                                         (const uint8_t *)buf, &pos);
-                } else if (!vfs_offset_ok(pos)) {
-                    written = VFS_APPEND_TOO_FAR;
-                } else {
-                    written = vfs_write(fo->vfs_node,
-                        (uint32_t)pos, (uint32_t)len,
-                        (const uint8_t *)buf);
+                if (!vfs_offset_ok(pos + done)) {
+                    st = STATUS_INVALID_PARAMETER;
+                    break;
                 }
-                if (written == VFS_APPEND_TOO_FAR) {
-                    if (iosb) {
-                        iosb->Status = STATUS_INVALID_PARAMETER;
-                        iosb->Information = 0;
-                    }
-                    return STATUS_INVALID_PARAMETER;
+                st = nt_get(kb, ubuf + done, n);
+                if (!NT_SUCCESS(st))
+                    break;
+                w = vfs_write_held(node, (uint32_t)(pos + done), n, kb);
+                if (w < 0) {
+                    st = nt_io_vfs_error(node, 1);
+                    break;
                 }
-                if (written < 0)
-                    goto write_bad_handle;
-                fo->offset = pos + (uint64_t)written;
-                if (written > 0)
-                    task_acct_note_write_io(task_current(), (uint64_t)written);
-                if (iosb) {
-                    iosb->Status = STATUS_SUCCESS;
-                    iosb->Information = (uint64_t)written;
-                }
-                return STATUS_SUCCESS;
+                done += (uint64_t)w;
+                if ((uint32_t)w < n)
+                    break;
             }
+            vfs_write_end(node, held);
+            if (done)
+                fo->offset = pos + done;
         }
-write_bad_handle:
-        if (iosb) {
-            iosb->Status = STATUS_INVALID_HANDLE;
-            iosb->Information = 0;
-        }
+        nt_io_buf_put(kb, kn);
+        if (done)
+            task_acct_note_write_io(task_current(), done);
+        return nt_io_result(iosb, st, done);
+bad_handle:
+        nt_iosb(iosb, STATUS_INVALID_HANDLE, 0);
         return STATUS_INVALID_HANDLE;
     }
 
     /* stdout: echo to serial + terminal. Mirrors the legacy INT 0x80
-     * SYS_WRITE path in syscall.c exactly (single fetch of `c`, capture
-     * pipeline first, raw serial fallback only when capture declines) so
-     * a test binary reaching stdout through EITHER ABI gets the same
-     * source-level framing -- a binary using only this SSDT path would
-     * otherwise bypass the capture entirely. cap_ctx is a local on this
-     * call's own stack; see test_usermode.h for why it is not on struct
-     * task. */
+     * SYS_WRITE path in syscall.c exactly (capture pipeline first, raw serial
+     * fallback only when capture declines) so a test binary reaching stdout
+     * through EITHER ABI gets the same source-level framing. cap_ctx is a
+     * local on this call's own stack; see test_usermode.h for why it is not
+     * on struct task. The text ends at its first NUL. */
+    kb = nt_io_buf_get(len, &kn);
+    if (!kb) {
+        nt_iosb(iosb, STATUS_INSUFFICIENT_RESOURCES, 0);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
     {
         struct utest_capture_ctx cap_ctx;
+        int end = 0;
+
         test_usermode_capture_start(&cap_ctx);
+        while (done < len && !end) {
+            uint32_t n = (len - done < kn) ? (uint32_t)(len - done) : kn;
+            uint32_t i;
 
-        for (i = 0; i < len; i++) {
-            char c = buf[i];
-
-            if (c == '\0')
+            st = nt_get(kb, ubuf + done, n);
+            if (!NT_SUCCESS(st))
                 break;
-            if (terminal_is_open())
-                terminal_putchar(c);
-            if (!test_usermode_capture_byte(&cap_ctx, c))
-                serial_putchar(c);
+            for (i = 0; i < n; i++) {
+                char c = (char)kb[i];
+
+                if (c == '\0') {
+                    end = 1;
+                    break;
+                }
+                if (terminal_is_open())
+                    terminal_putchar(c);
+                if (!test_usermode_capture_byte(&cap_ctx, c))
+                    serial_putchar(c);
+            }
+            done += i;
         }
         test_usermode_capture_end(&cap_ctx);
     }
+    nt_io_buf_put(kb, kn);
+    return nt_io_result(iosb, st, done);
+}
 
-    if (iosb) {
-        iosb->Status = STATUS_SUCCESS;
-        iosb->Information = i;
-    }
-    return STATUS_SUCCESS;
+/* One character of console input, or 0 when none is waiting. */
+static char nt_stdin_trygetchar(void)
+{
+    char c;
+
+    if (terminal_is_open())
+        return terminal_trygetchar();
+    c = keyboard_trygetchar();
+    return c ? c : serial_trygetchar();
 }
 
 /* ---- NtReadFile ---------------------------------------------------------
@@ -482,139 +590,130 @@ static NTSTATUS nt_read_file(uint64_t a1, uint64_t a2, uint64_t a3,
 {
     HANDLE fd = (HANDLE)(int32_t)a1;
     IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
-    char *dst = (char *)a3;
+    uint8_t *ubuf = (uint8_t *)a3;
     uint64_t len = a4;
     uint64_t *byte_offset = (uint64_t *)a5;
-    uint64_t i;
-    char c;
+    uint64_t done = 0;
+    uint8_t *kb;
+    uint32_t kn;
+    NTSTATUS st;
 
-    if (!dst || len == 0) {
-        if (iosb) {
-            iosb->Status = STATUS_SUCCESS;
-            iosb->Information = 0;
-        }
+    if (!ubuf || len == 0) {
+        nt_iosb(iosb, STATUS_SUCCESS, 0);
         return STATUS_SUCCESS;
     }
+    /* A buffer outside the caller's half fails before a byte is consumed. */
+    st = ProbeForWriteIfUser(ubuf, len, 1);
+    if (!NT_SUCCESS(st))
+        return st;
 
-    /* Handle-based file/pipe read */
     if (fd != (HANDLE)STDIN_FD) {
-        HANDLE_TABLE_ENTRY *entry = ObpLookupHandle(
-            &task_current()->handle_table, fd);
-        if (!entry || !entry->object)
-            goto read_bad_handle;
+        HANDLE_TABLE_ENTRY *entry = (HANDLE_TABLE_ENTRY *)0;
+        FILE_OBJECT *fo = nt_io_file(fd, &entry);
+        uint64_t pos;
 
-        {
-            OBJECT_HEADER *hdr = OB_HEADER_FROM_BODY(entry->object);
-            FILE_OBJECT *fo = (FILE_OBJECT *)entry->object;
+        if (!fo || (fo->pipe_id < 0 && !fo->vfs_node))
+            goto bad_handle;
+        /* An explicit ByteOffset is used for this call; the handle position
+         * moves only by bytes the caller received. */
+        pos = fo->offset;
+        if (byte_offset) {
+            st = nt_get(&pos, byte_offset, sizeof(pos));
+            if (!NT_SUCCESS(st))
+                return st;
+            if (pos == FILE_USE_FILE_POINTER_POSITION)
+                pos = fo->offset;
+        }
+        if (fo->pipe_id >= 0 ? fo->pipe_end != PIPE_READ
+                             : !ob_file_handle_may(entry, VFS_O_READ))
+            goto bad_handle;
+        if (fo->pipe_id < 0 && !vfs_offset_ok(pos)) {
+            nt_iosb(iosb, STATUS_INVALID_PARAMETER, 0);
+            return STATUS_INVALID_PARAMETER;
+        }
+        kb = nt_io_buf_get(len, &kn);
+        if (!kb) {
+            nt_iosb(iosb, STATUS_INSUFFICIENT_RESOURCES, 0);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
 
-            if (hdr->type != ObpFileType)
-                goto read_bad_handle;
+        if (fo->pipe_id >= 0) {
+            /* A pipe read returns what is there once the first byte is: one
+             * buffer's worth. */
+            int32_t r = pipe_read(fo->pipe_id, kb, kn);
 
-            /* An explicit ByteOffset is used for this call; the handle
-             * position becomes it plus the bytes moved only once the I/O
-             * succeeds, so a refused offset never sticks to the handle. */
-            uint64_t pos = fo->offset;
-            int may = ob_file_handle_may(entry, VFS_O_READ);
+            if (r < 0) {
+                st = STATUS_PIPE_BROKEN;
+            } else if (r > 0) {
+                st = nt_put(ubuf, kb, (uint32_t)r);
+                if (NT_SUCCESS(st))
+                    done = (uint64_t)r;
+            }
+        } else {
+            struct vfs_node *node = fo->vfs_node;
 
-            if (byte_offset) {
-                NTSTATUS st = nt_get(&pos, byte_offset, sizeof(pos));
+            while (done < len && vfs_offset_ok(pos + done)) {
+                uint32_t n = (len - done < kn) ? (uint32_t)(len - done) : kn;
+                int r = vfs_read(node, (uint32_t)(pos + done), n, kb);
+
+                if (r < 0) {
+                    st = nt_io_vfs_error(node, 0);
+                    break;
+                }
+                if (r == 0)
+                    break;
+                st = nt_put(ubuf + done, kb, (uint32_t)r);
                 if (!NT_SUCCESS(st))
-                    return st;
-                if (pos == FILE_USE_FILE_POINTER_POSITION)
-                    pos = fo->offset;
+                    break;
+                done += (uint64_t)r;
+                if ((uint32_t)r < n)
+                    break;
             }
-
-            if (fo->pipe_id >= 0) {
-                /* Pipe direction gate: only the read-end may read.
-                 * Mirror of the ob_file_read gate. Codex quality
-                 * 2026-04-21 H1. */
-                if (fo->pipe_end != PIPE_READ)
-                    goto read_bad_handle;
-                int64_t bytes = pipe_read(fo->pipe_id, dst, (uint32_t)len);
-                if (bytes < 0)
-                    goto read_bad_handle;
-                /* Same counters as the file path: a pipe read is a read. */
-                if (bytes > 0)
-                    task_acct_note_read_io(task_current(), (uint64_t)bytes);
-                if (iosb) {
-                    iosb->Status = STATUS_SUCCESS;
-                    iosb->Information = (uint64_t)bytes;
-                }
-                return STATUS_SUCCESS;
-            }
-
-            if (fo->vfs_node) {
-                /* VFS access gate: require VFS_O_READ in the open
-                 * access mask. Same check as ob_file_read. */
-                if (!may)
-                    goto read_bad_handle;
-                if (!vfs_offset_ok(pos)) {
-                    if (iosb) {
-                        iosb->Status = STATUS_INVALID_PARAMETER;
-                        iosb->Information = 0;
-                    }
-                    return STATUS_INVALID_PARAMETER;
-                }
-                int64_t bytes = vfs_read(fo->vfs_node,
-                    (uint32_t)pos, (uint32_t)len,
-                    (uint8_t *)dst);
-                if (bytes < 0)
-                    goto read_bad_handle;
-                /* Only a read that moved bytes moves the handle: one that
-                 * ends in STATUS_END_OF_FILE leaves the position where the
-                 * last successful transfer put it. */
-                if (bytes > 0) {
-                    fo->offset = pos + (uint64_t)bytes;
-                    task_acct_note_read_io(task_current(), (uint64_t)bytes);
-                }
-                if (iosb) {
-                    iosb->Status = (bytes == 0) ? STATUS_END_OF_FILE
-                                                : STATUS_SUCCESS;
-                    iosb->Information = (uint64_t)bytes;
-                }
-                return (bytes == 0) ? STATUS_END_OF_FILE : STATUS_SUCCESS;
-            }
+            /* Only bytes the caller received move the handle: a read that
+             * ends in STATUS_END_OF_FILE leaves it where it was. */
+            if (done)
+                fo->offset = pos + done;
+            else if (NT_SUCCESS(st))
+                st = STATUS_END_OF_FILE;
         }
-read_bad_handle:
-        if (iosb) {
-            iosb->Status = STATUS_INVALID_HANDLE;
-            iosb->Information = 0;
-        }
+        nt_io_buf_put(kb, kn);
+        if (done)
+            task_acct_note_read_io(task_current(), done);
+        return nt_io_result(iosb, st, done);
+bad_handle:
+        nt_iosb(iosb, STATUS_INVALID_HANDLE, 0);
         return STATUS_INVALID_HANDLE;
     }
 
-    /* stdin: blocking read from keyboard/serial/terminal */
+    /* stdin: block for the first character, then take what is waiting. */
+    kb = nt_io_buf_get(len, &kn);
+    if (!kb) {
+        nt_iosb(iosb, STATUS_INSUFFICIENT_RESOURCES, 0);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
     for (;;) {
-        if (terminal_is_open())
-            c = terminal_trygetchar();
-        else {
-            c = keyboard_trygetchar();
-            if (!c)
-                c = serial_trygetchar();
-        }
-        if (c != 0)
+        char c = nt_stdin_trygetchar();
+
+        if (c != 0) {
+            kb[done++] = (uint8_t)c;
             break;
+        }
         yield();
     }
-    dst[0] = c;
+    while (done < kn) {
+        char c = nt_stdin_trygetchar();
 
-    for (i = 1; i < len; i++) {
-        if (terminal_is_open())
-            c = terminal_trygetchar();
-        else {
-            c = keyboard_trygetchar();
-            if (!c)
-                c = serial_trygetchar();
-        }
         if (c == 0)
             break;
-        dst[i] = c;
+        kb[done++] = (uint8_t)c;
     }
-
-    if (iosb) {
-        iosb->Status = STATUS_SUCCESS;
-        iosb->Information = i;
+    st = nt_put(ubuf, kb, done);
+    nt_io_buf_put(kb, kn);
+    if (!NT_SUCCESS(st)) {
+        nt_iosb(iosb, st, 0);
+        return st;
     }
+    nt_iosb(iosb, STATUS_SUCCESS, done);
     return STATUS_SUCCESS;
 }
 
@@ -738,19 +837,27 @@ static mutex_t *nt_dir_query_lock_for(const FILE_OBJECT *fo)
     return &nt_dir_query_locks[((a >> 4) ^ (a >> 12)) % NT_DIR_QUERY_LOCKS];
 }
 
+#ifdef KERNEL_TESTS
+static void (*volatile s_dir_query_test_pause)(void);
+
+void nt_dir_query_test_pause(void (*fn)(void))
+{
+    __atomic_store_n(&s_dir_query_test_pause, fn, __ATOMIC_RELEASE);
+}
+#endif
+
 /* The listing itself, once the handle is resolved: the search expression,
  * RestartScan, the entries and the cursor. Holds the handle's query lock when
  * there is a handle. */
 static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir_node,
-                                           IO_STATUS_BLOCK *iosb, uint8_t *buf,
-                                           uint64_t buf_size, uint32_t info_class,
+                                           uint8_t *buf, uint64_t buf_size,
+                                           uint64_t *info_out, uint32_t info_class,
                                            uint32_t return_single, uint32_t restart_scan,
                                            uint64_t user_name)
 {
     const char *expr;
     char shim_expr[NT_DIR_EXPR_MAX + 1];
     int first_query = 1;
-    uint32_t end_index = 0;
     uint64_t offset = 0;
     uint64_t last_entry_end = 0;   /* actual end of the last entry (no trailing pad) */
     uint32_t entries_written = 0;
@@ -761,6 +868,9 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
     struct vfs_dirent ent;
     struct vfs_dirent *de = &ent;
     int dir_error = 0;
+    int no_fit = 0;     /* the loop stopped at an entry the buffer cannot hold */
+
+    *info_out = 0;
 
     /* The FileName of the handle's first query filters every later one,
      * restarts included; a later FileName is not read. With no handle there is
@@ -775,7 +885,6 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
             first_query = 0;   /* the legacy no-handle form keeps NO_MORE_FILES */
         }
         if (!NT_SUCCESS(es)) {
-            if (iosb) { iosb->Status = es; iosb->Information = 0; }
             return es;
         }
     }
@@ -787,6 +896,13 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
     /* Get starting index */
     {
         uint32_t start_index = fo ? fo->dir_enum_index : 0;
+#ifdef KERNEL_TESTS
+        {
+            void (*pause)(void) = __atomic_load_n(&s_dir_query_test_pause, __ATOMIC_ACQUIRE);
+            if (pause)
+                pause();
+        }
+#endif
 
         /* Legacy info class 0: filename-only ASCII (original S6 behavior) */
         if (info_class == 0) {
@@ -795,13 +911,11 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
                 got = vfs_readdir_entry(dir_node, ++start_index, de);
             if (got == VFS_DIR_ERROR) {
                 if (fo) fo->dir_enum_index = start_index;
-                if (iosb) { iosb->Status = STATUS_IO_DEVICE_ERROR; iosb->Information = 0; }
                 return STATUS_IO_DEVICE_ERROR;
             }
             if (got != VFS_DIR_ENTRY) {
                 NTSTATUS none = first_query ? STATUS_NO_SUCH_FILE : STATUS_NO_MORE_FILES;
                 if (fo) fo->dir_enum_index = start_index;
-                if (iosb) { iosb->Status = none; iosb->Information = 0; }
                 return none;
             }
             {
@@ -810,7 +924,7 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
                     buf[i] = (uint8_t)de->name[i];
                 buf[i] = '\0';
                 if (fo) fo->dir_enum_index = start_index + 1;
-                if (iosb) { iosb->Status = STATUS_SUCCESS; iosb->Information = i; }
+                *info_out = i;
             }
             return STATUS_SUCCESS;
         }
@@ -871,8 +985,10 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
              * when another entry follows (the last entry keeps NextEntryOffset
              * 0 and no pad). Checking aligned_size here would wrongly reject an
              * exact-size single-entry / ReturnSingleEntry buffer. */
-            if (offset + entry_size > buf_size)
+            if (offset + entry_size > buf_size) {
+                no_fit = 1;
                 break;
+            }
 
             /* Fill the entry */
             {
@@ -963,38 +1079,21 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
         /* Update cursor */
         if (fo)
             fo->dir_enum_index = start_index;
-        end_index = start_index;
     }
 
     if (entries_written == 0) {
-        /* Distinguish: buffer too small vs. directory exhausted vs. a
-         * directory that could not be read. The loop stops on the first
-         * matching entry that does not fit, past the last entry, or at a
-         * read failure, so an entry at its stopping index is one that did
-         * not fit. */
-        int check = dir_error ? VFS_DIR_ERROR : vfs_readdir_entry(dir_node, end_index, de);
-        if (check == VFS_DIR_ERROR) {
-            if (iosb) { iosb->Status = STATUS_IO_DEVICE_ERROR; iosb->Information = 0; }
+        /* The loop's own stop says which: a read failure, an entry the
+         * buffer cannot hold, or the end of the directory. */
+        if (dir_error)
             return STATUS_IO_DEVICE_ERROR;
-        }
-        if (check == VFS_DIR_ENTRY) {
-            /* Entry exists but didn't fit -> buffer too small */
-            if (iosb) { iosb->Status = STATUS_BUFFER_OVERFLOW; iosb->Information = 0; }
+        if (no_fit)
             return STATUS_BUFFER_OVERFLOW;
-        }
         /* A handle's first query that finds nothing says there is no such
          * file; once something has been listed, the end is no more files. */
-        {
-            NTSTATUS none = first_query ? STATUS_NO_SUCH_FILE : STATUS_NO_MORE_FILES;
-            if (iosb) { iosb->Status = none; iosb->Information = 0; }
-            return none;
-        }
+        return first_query ? STATUS_NO_SUCH_FILE : STATUS_NO_MORE_FILES;
     }
 
-    if (iosb) {
-        iosb->Status = STATUS_SUCCESS;
-        iosb->Information = last_entry_end;  /* actual bytes; last entry has no trailing pad */
-    }
+    *info_out = last_entry_end;  /* actual bytes; last entry has no trailing pad */
     return STATUS_SUCCESS;
 }
 static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
@@ -1004,8 +1103,11 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
 {
     struct vfs_node *dir_node;
     FILE_OBJECT *fo;
-    mutex_t *m;
+    mutex_t *m = (mutex_t *)0;
     NTSTATUS st;
+    uint8_t *kb;
+    uint32_t kn;
+    uint64_t info = 0;
 
     if (!buf || buf_size == 0)
         return STATUS_INVALID_PARAMETER;
@@ -1014,8 +1116,9 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
      * writes iosb -- so an invalid class/handle combined with a kernel-range or
      * unmapped iosb pointer is rejected with STATUS_ACCESS_VIOLATION rather than
      * driving a raw kernel write (matches the sibling handlers' probe pattern).
-     * Fault-recoverable copy_to_user via a kernel bounce buffer is the systemic
-     * usercopy follow-up. Every error exit below sets iosb {status, 0}. */
+     * The entries are packed in a kernel buffer and copied out by previous
+     * mode once the query lock is released. Every error exit below sets iosb
+     * {status, 0}. */
     {
         NTSTATUS ps = ProbeForWriteIfUser(buf, buf_size, 1);
         if (ps != STATUS_SUCCESS)
@@ -1034,7 +1137,7 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
         info_class != FileDirectoryInformation &&
         info_class != FileBothDirectoryInformation &&
         info_class != FileIdBothDirectoryInformation) {
-        if (iosb) { iosb->Status = STATUS_INVALID_INFO_CLASS; iosb->Information = 0; }
+        nt_iosb(iosb, STATUS_INVALID_INFO_CLASS, 0);
         return STATUS_INVALID_INFO_CLASS;
     }
 
@@ -1050,12 +1153,12 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
             &task_current()->handle_table, fh);
         OBJECT_HEADER *hdr;
         if (!entry || !entry->object) {
-            if (iosb) { iosb->Status = STATUS_INVALID_HANDLE; iosb->Information = 0; }
+            nt_iosb(iosb, STATUS_INVALID_HANDLE, 0);
             return STATUS_INVALID_HANDLE;
         }
         hdr = OB_HEADER_FROM_BODY(entry->object);
         if (hdr->type != ObpFileType) {
-            if (iosb) { iosb->Status = STATUS_INVALID_HANDLE; iosb->Information = 0; }
+            nt_iosb(iosb, STATUS_INVALID_HANDLE, 0);
             return STATUS_INVALID_HANDLE;
         }
         fo = (FILE_OBJECT *)entry->object;
@@ -1063,7 +1166,7 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
          * VFS_MOUNTPOINT, so test the DIRECTORY bit, not exact equality
          * (== would wrongly reject a real C:\ handle as not-a-directory). */
         if (!fo->vfs_node || !(fo->vfs_node->type & VFS_DIRECTORY)) {
-            if (iosb) { iosb->Status = STATUS_NOT_A_DIRECTORY; iosb->Information = 0; }
+            nt_iosb(iosb, STATUS_NOT_A_DIRECTORY, 0);
             return STATUS_NOT_A_DIRECTORY;
         }
         /* Gate enumeration on list/read access, like NtReadFile gates reads on
@@ -1073,7 +1176,7 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
          * so this passes for legitimate enumeration. Inside the fh!=0 branch, so
          * fo is non-NULL (the fh==0 shim has no FILE_OBJECT). */
         if (!ob_file_handle_may(entry, VFS_O_READ)) {
-            if (iosb) { iosb->Status = STATUS_ACCESS_DENIED; iosb->Information = 0; }
+            nt_iosb(iosb, STATUS_ACCESS_DENIED, 0);
             return STATUS_ACCESS_DENIED;
         }
         dir_node = fo->vfs_node;
@@ -1083,12 +1186,12 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
          * (a task unveiled to a child subtree must not enumerate the root). */
         if (pledge_user_mode() &&
             unveil_check(task_current(), "C:\\", UNVEIL_R) != STATUS_SUCCESS) {
-            if (iosb) { iosb->Status = STATUS_ACCESS_DENIED; iosb->Information = 0; }
+            nt_iosb(iosb, STATUS_ACCESS_DENIED, 0);
             return STATUS_ACCESS_DENIED;
         }
         dir_node = vfs_get_drive_root('C');
         if (!dir_node) {
-            if (iosb) { iosb->Status = STATUS_OBJECT_PATH_NOT_FOUND; iosb->Information = 0; }
+            nt_iosb(iosb, STATUS_OBJECT_PATH_NOT_FOUND, 0);
             return STATUS_OBJECT_PATH_NOT_FOUND;
         }
     }
@@ -1096,15 +1199,31 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
     /* One query of a handle at a time: its search expression, its restart and
      * its cursor are read and moved as one step, so two queries through one
      * handle (or two duplicates of it) never return the same entry. The
-     * no-handle form has no cursor to share. */
-    if (!fo)
-        return nt_query_directory_entries(fo, dir_node, iosb, buf, buf_size, info_class,
-                                          return_single, restart_scan, user_name);
-    m = nt_dir_query_lock_for(fo);
-    mutex_lock(m);
-    st = nt_query_directory_entries(fo, dir_node, iosb, buf, buf_size, info_class,
+     * no-handle form has no cursor to share. The entries are packed in a
+     * kernel buffer and reach the caller after the lock is released. */
+    kb = nt_io_buf_get(buf_size, &kn);
+    if (!kb) {
+        nt_iosb(iosb, STATUS_INSUFFICIENT_RESOURCES, 0);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    if (fo) {
+        m = nt_dir_query_lock_for(fo);
+        mutex_lock(m);
+    }
+    st = nt_query_directory_entries(fo, dir_node, kb, kn, &info, info_class,
                                     return_single, restart_scan, user_name);
-    mutex_unlock(m);
+    if (m)
+        mutex_unlock(m);
+    if (NT_SUCCESS(st)) {
+        /* The legacy class 0 hands back a NUL-terminated name. */
+        NTSTATUS put = nt_put(buf, kb, info_class == 0 ? info + 1 : info);
+        if (!NT_SUCCESS(put)) {
+            st = put;
+            info = 0;
+        }
+    }
+    nt_io_buf_put(kb, kn);
+    nt_iosb(iosb, st, NT_SUCCESS(st) ? info : 0);
     return st;
 }
 

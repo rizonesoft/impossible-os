@@ -37,7 +37,7 @@ title: "TODO-11 -- Photos (Image Viewer)"
 - `include/gfx.h` -- `gfx_blit()`, `gfx_fill_rect()`, `gfx_scale_blit()`, `gfx_surface_create()` -- §1 §2 §3 §5
 - `include/desktop/wm.h` -- `wm_create_window()`, `wm_mark_dirty()`, `wm_set_fullscreen()` -- §1 §4
 - `include/desktop/controls.h` -- `CTRL_BUTTON`, `CTRL_SCROLLBAR_HORIZ`, `CTRL_STATUSBAR`, `CTRL_LISTVIEW` -- §3 §4
-- `include/kernel/fs/vfs.h` -- `vfs_open`, `vfs_readdir`, `vfs_stat`, `vfs_get_name` -- §3 folder scan
+- `include/kernel/fs/vfs.h` -- `vfs_open`, `vfs_readdir_entry`, `vfs_stat`, `vfs_get_name` -- §3 folder scan
 - `include/registry.h` -- `RegGetString`, `RegSetString` -- §4 Set as Wallpaper, §5 interval, §8 recent files
 - `08-graphics-ui/TODO-09-desktop-shell-features.md §3` -- `wallpaper_set(path, mode)` (planned) -- §4 wallpaper reload after set
 - `include/desktop/file_assoc.h` (→ XREF `09-desktop-shell/TODO-02 §1`) -- `file_assoc_set()` -- §8
@@ -214,7 +214,7 @@ Photos is developed in its own repository and proved on Windows. This section br
 | 💎  | JPEG/PNG/BMP/GIF image display                    | ✅ Photos (stb_image-like decoders) | ✅ eog / gwenview                     | ⬜ §1 -- `image_load` + `gfx_blit` shipped; no viewer yet |
 | 💎  | Fit-to-window with aspect-ratio letterbox         | ✅ Photos (auto-fit on open)        | ✅ eog / feh                          | ⬜ §1 -- `IMAGE_FIT_FIT` + centered blit on               |
 | 💎  | Smooth mouse-wheel zoom with cursor pivot         | ✅ Photos                           | ✅ gwenview                           | ⬜ §2 -- pivot math keeps cursor pixel                    |
-| 💎  | Folder navigation                                 | ✅ Photos                           | ✅ eog                                | ⬜ §3 -- `vfs_readdir` alphabetic sort, wrap-around       |
+| 💎  | Folder navigation                                 | ✅ Photos                           | ✅ eog                                | ⬜ §3 -- `vfs_readdir_entry` alphabetic sort, wrap-around |
 | 💎  | Thumbnail strip                                   | ✅ Photos (film-strip view)         | ✅ gwenview                           | ⬜ §3 -- 80×60 lazy-cached thumbs, LRU eviction           |
 | 💎  | Set image as desktop wallpaper                    | ✅ Photos (right-click)             | ✅ feh / Nautilus                     | ⬜ §4 -- `RegSetString` + `wallpaper_set()` reload        |
 | 💎  | Slideshow with crossfade                          | ✅ Photos (slideshow view)          | ✅ eog / feh                          | ⬜ §5 -- `system_get_ticks` timer, alpha-blend crossfade  |

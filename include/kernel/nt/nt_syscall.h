@@ -19,3 +19,10 @@
 /* Register all NtXxx syscall wrappers with the SSDT.
  * Call once during Phase 3, after ssdt_init(). */
 void nt_syscall_register_ssdt(void);
+
+#ifdef KERNEL_TESTS
+/* Test seam: run `fn` inside a directory query, between reading the handle's
+ * directory position and advancing it, so a test can hold one query there
+ * while another runs. NULL removes it. */
+void nt_dir_query_test_pause(void (*fn)(void));
+#endif

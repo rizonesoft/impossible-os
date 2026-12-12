@@ -637,7 +637,7 @@ static int u_identity_matches(const uint8_t *expect, const uint8_t *actual);
  * text and u_run_one concatenates `C:\<name>` before vfs_open+task_exec,
  * so entries must stay in the C:\ root and must not contain path
  * separators, drive-letter colons, or upwards traversal components.
- * The glob-discovery path is already implicitly safe because vfs_readdir
+ * The glob-discovery path is already implicitly safe because vfs_readdir_entry
  * returns one directory entry at a time, but the manifest path has no
  * such guard.
  *
@@ -1034,7 +1034,7 @@ static int u_rmtree(const char *path, uint32_t depth)
          * infinite-loop cleanup. */
         for (pass = 0; pass <= UTEST_RMTREE_MAX_ENTRIES; pass++) {
             struct vfs_node *dir;
-            struct vfs_dirent *de;
+            struct vfs_dirent ent, *de = &ent;
             uint32_t idx;
             int found_real;
             char child_path[VFS_MAX_NAME + 64];
@@ -1056,20 +1056,19 @@ static int u_rmtree(const char *path, uint32_t depth)
             }
 
             dir = vfs_open(path, VFS_O_READ);
-            if (!dir || !dir->ops || !dir->ops->readdir) {
+            if (!dir || !dir->ops || !dir->ops->readdir_entry) {
                 if (dir) vfs_close(dir);
                 break;
             }
 
             found_real = 0;
-            for (idx = 0; (de = dir->ops->readdir(dir, idx)) != (struct vfs_dirent *)0;
-                 idx++) {
+            for (idx = 0; vfs_readdir_entry(dir, idx, de) == VFS_DIR_ENTRY; idx++) {
                 /* Skip "." and ".." which some VFS backends include. */
                 if (de->name[0] == '.' &&
                     (de->name[1] == '\0' ||
                      (de->name[1] == '.' && de->name[2] == '\0')))
                     continue;
-                /* Snapshot the name (shared dirent storage). */
+                /* Snapshot the name (the entry is reused for the next index). */
                 for (ci = 0; de->name[ci] && ci < sizeof(child_name) - 1; ci++)
                     child_name[ci] = de->name[ci];
                 child_name[ci] = '\0';
@@ -1491,7 +1490,7 @@ static void u_cleanup_manifest_apply(void)
  *   - manifest-sourced names point into the manifest arena, which lives
  *     until u_manifest_free() at the end of the run;
  *   - glob-sourced names are COPIED into this plan's own arena, because
- *     vfs_readdir returns shared dirent storage that the next call reuses;
+ *     the glob reads each entry into one reused vfs_dirent;
  *   - aggregate records carry string literals.
  * Both arenas are released at the same point in test_usermode_run(), after
  * execution, so no plan entry can outlive the bytes it points at.
@@ -8135,9 +8134,9 @@ static void u_plan_free(struct plan_state *ps)
 
 /* Copy a name into the plan's own arena.
  *
- * Only glob-sourced names need this: vfs_readdir hands back shared dirent
- * storage that the next call reuses, so a plan entry pointing at it would
- * read a different file's name by the time execution consumed it.
+ * Only glob-sourced names need this: the glob reads every entry into one
+ * reused vfs_dirent, so a plan entry pointing at it would read a different
+ * file's name by the time execution consumed it.
  * Manifest names are already stable in the manifest arena and are stored
  * by pointer.
  *
@@ -9651,9 +9650,9 @@ static const char *u_glob_next(struct glob_state *gs,
                                char *out_name, uint32_t out_cap,
                                utest_name_verdict_t *out_verdict)
 {
-    struct vfs_dirent *de;
+    struct vfs_dirent ent, *de = &ent;
 
-    while ((de = vfs_readdir(gs->root, gs->idx)) != (struct vfs_dirent *)0) {
+    while (vfs_readdir_entry(gs->root, gs->idx, de) == VFS_DIR_ENTRY) {
         utest_name_verdict_t v;
 
         gs->idx++;
@@ -9816,7 +9815,7 @@ static void u_run_plan(void)
     }
 
     root = vfs_get_drive_root('C');
-    if (!root || !root->ops || !root->ops->readdir) {
+    if (!root || !root->ops || !root->ops->readdir_entry) {
         klog(LOG_DEBUG, "UTEST", "C:\\ root has no readdir -- skipping");
         return;
     }

@@ -169,7 +169,7 @@ Walk `APFS_TYPE_DIR_REC` items in the fstree for a given directory OID. Decode h
 - [ ] `apfs_readdir(fsvol, dir_oid, callback, ctx)`: `apfs_fstree_walk(dir_oid, APFS_TYPE_DIR_REC, ...)`; for each item: extract name from key, apply NFD→NFC, extract `file_id`; call `callback(ctx, name, name_len, child_oid, type)`; stop when key OID ≠ `dir_oid`
 - [ ] VFS `finddir` callback: `apfs_vfs_finddir(vfs_node, name)` → `apfs_dir_lookup()` → `apfs_read_inode()` → `apfs_inode_to_vfs_node()`
   - Name comparison must be case-insensitive (APFS uses NFD normalization + case-fold) -- VFS passes names verbatim
-- [ ] VFS `readdir` callback: `apfs_vfs_readdir(vfs_node, index)` → `apfs_readdir()` counting to `index`-th entry; return `vfs_dirent`
+- [ ] VFS `readdir` callback: `apfs_vfs_readdir_entry(vfs_node, index, &ent)` → `apfs_readdir()` counting to `index`-th entry; return `vfs_dirent`
 - [ ] Commit: `"fs/apfs: directory reader -- j_drec_hashed_key, CRC32c hash, NFD→NFC normalization, VFS callbacks"`
 
 ## 8. APFS Symlinks + XAttrs
@@ -220,7 +220,7 @@ Walk the HFS+ Catalog B-tree. Search by `(parentCNID, filename)` key. Decode `HF
 - [ ] `hfsplus_readdir(vol, dir_cnid, callback, ctx)`: start from `firstLeafNode`; iterate leaf records; for each `HFSPlusCatalogKey` where `parentID == dir_cnid`: extract filename via `hfsplus_str_to_utf8()`; get child CNID from record value; call `callback`; advance to next record or next leaf node via `fLink`
 - [ ] HFSX case-folding: if `vol->is_hfsx` and `kHFSCaseFolded` attribute set: apply Apple's HFS+ Unicode case-folding table (2-byte table, 33 KiB) during key comparison; otherwise binary compare
 - [ ] VFS `finddir`: `hfsplus_vfs_finddir(vfs_node, name)` → `hfsplus_btree_search()` → build VFS node from catalog record
-- [ ] VFS `readdir`: `hfsplus_vfs_readdir(vfs_node, index)` → `hfsplus_readdir()` counting to `index`-th entry
+- [ ] VFS `readdir`: `hfsplus_vfs_readdir_entry(vfs_node, index, &ent)` → `hfsplus_readdir()` counting to `index`-th entry
 - [ ] Commit: `"fs/hfsplus: Catalog B-tree -- header node, key compare, leaf search, readdir, UTF-16BE decode"`
 
 ## 11. HFS+ File Read + Extents Overflow B-Tree

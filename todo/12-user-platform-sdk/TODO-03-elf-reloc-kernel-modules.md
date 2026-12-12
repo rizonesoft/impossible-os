@@ -233,7 +233,7 @@ title: "TODO-03 -- ELF Relocations & Kernel Module System"
   - `pmm_alloc_contiguous`, `pmm_free_contiguous`
   - `kmalloc`, `kfree`
   - `vmm_map_page`
-  - `vfs_open`, `vfs_read`, `vfs_write`, `vfs_close`, `vfs_readdir`, `vfs_stat`
+  - `vfs_open`, `vfs_read`, `vfs_write`, `vfs_close`, `vfs_readdir_entry`, `vfs_stat`
   - `klog`
   - `pci_find_device`, `pci_read_config`, `pci_write_config`
   - `task_create`, `task_get_by_pid`

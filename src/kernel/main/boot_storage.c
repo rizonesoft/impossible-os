@@ -885,17 +885,17 @@ void boot_phase2(void)
                 boot_dir = vfs_open("X:\\Boot", VFS_O_READ);
                 if (boot_dir) {
                     uint32_t file_count = 0;
-                    struct vfs_dirent *de;
+                    struct vfs_dirent ent, *de = &ent;
                     uint32_t idx = 0;
 
                     /* Count files */
-                    while ((de = vfs_readdir(boot_dir, idx++)) != 0)
+                    while (vfs_readdir_entry(boot_dir, idx++, de) == VFS_DIR_ENTRY)
                         if (de->type == VFS_FILE) file_count++;
 
                     /* Delete oldest if over limit */
                     if (file_count > max_sessions) {
                         idx = 0;
-                        while ((de = vfs_readdir(boot_dir, idx)) != 0
+                        while (vfs_readdir_entry(boot_dir, idx, de) == VFS_DIR_ENTRY
                                && file_count > max_sessions) {
                             if (de->type == VFS_FILE) {
                                 char path[VFS_MAX_PATH];
@@ -921,8 +921,8 @@ void boot_phase2(void)
                     struct vfs_node *logs_dir = vfs_open("X:\\Logs", VFS_O_READ);
                     if (logs_dir) {
                         uint32_t idx2 = 0;
-                        struct vfs_dirent *de2;
-                        while ((de2 = vfs_readdir(logs_dir, idx2)) != 0) {
+                        struct vfs_dirent ent2, *de2 = &ent2;
+                        while (vfs_readdir_entry(logs_dir, idx2, de2) == VFS_DIR_ENTRY) {
                             /* Match only actual rotated logs: a regular file
                              * named *.log.N or *.jsonl.N (the rotate_log_file
                              * naming). Requiring VFS_FILE + the .log/.jsonl

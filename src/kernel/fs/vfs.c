@@ -17,6 +17,7 @@
 #include "kernel/klog.h"
 #include "kernel/sched/spinlock.h"
 #include "kernel/sched/mutex.h"
+#include "kernel/panic.h"
 #include "kernel/printk.h"
 #include "kernel/nt/ntstatus.h"
 #include "kernel/security/default_sds.h"
@@ -587,8 +588,7 @@ struct vfs_node *vfs_open(const char *path, uint32_t flags)
      * already had TRUNC masked above. NULL truncate op or non-zero
      * return fails the open and clears the exact handle slot. */
     if ((flags & VFS_O_TRUNC) && (node->type & VFS_FILE)) {
-        if (!node->ops || !node->ops->truncate ||
-            node->ops->truncate(node, 0) != 0) {
+        if (vfs_truncate_node(node, 0) != 0) {
             if (node->ops && node->ops->close)
                 node->ops->close(node);
             vfs_remove_handle_at(node, slot_idx);
@@ -643,79 +643,93 @@ int vfs_read(struct vfs_node *node, uint32_t offset, uint32_t size, uint8_t *buf
     return node->ops->read(node, offset, size, buffer);
 }
 
+/* The node's write_lock. A panic writes its dump with the scheduler stopped
+ * and may have interrupted the holder, so it writes without the lock. */
+static int vfs_write_lock(struct vfs_node *node)
+{
+    if (panic_in_progress())
+        return 0;
+    mutex_lock(&node->write_lock);
+    return 1;
+}
+
+static void vfs_write_unlock(struct vfs_node *node, int held)
+{
+    if (held)
+        mutex_unlock(&node->write_lock);
+}
+
 int vfs_write(struct vfs_node *node, uint32_t offset, uint32_t size, const uint8_t *buffer)
 {
+    int held, rc;
+
     if (!node || !node->ops || !node->ops->write)
         return -1;
 
-    return node->ops->write(node, offset, size, buffer);
-}
-
-/* Appends to one node are serialised by one of these, chosen by the node's
- * address. Nodes are shared per open file (the filesystems keep one vnode per
- * inode), so every appender of a file meets the same lock. A mutex, not a
- * spinlock: the write it covers waits on the device. Taken before any
- * filesystem lock and never inside one. */
-#define VFS_APPEND_LOCKS 64u
-static mutex_t vfs_append_locks[VFS_APPEND_LOCKS] = {
-    [0 ... VFS_APPEND_LOCKS - 1] = MUTEX_INIT("vfs_append"),
-};
-
-static mutex_t *vfs_append_lock_for(const struct vfs_node *node)
-{
-    uintptr_t a = (uintptr_t)node;
-    return &vfs_append_locks[((a >> 4) ^ (a >> 12)) % VFS_APPEND_LOCKS];
+    held = vfs_write_lock(node);
+    rc = node->ops->write(node, offset, size, buffer);
+    vfs_write_unlock(node, held);
+    return rc;
 }
 
 int vfs_append(struct vfs_node *node, uint32_t size, const uint8_t *buffer,
                uint64_t *offset_out)
 {
-    mutex_t *m;
     uint64_t pos;
-    int rc;
+    int held, rc;
 
     if (!node || !node->ops || !node->ops->write || !offset_out)
         return -1;
 
-    m = vfs_append_lock_for(node);
-    mutex_lock(m);
+    held = vfs_write_lock(node);
     pos = node->size;
     if (!vfs_offset_ok(pos))
         rc = VFS_APPEND_TOO_FAR;
     else
         rc = node->ops->write(node, (uint32_t)pos, size, buffer);
-    mutex_unlock(m);
+    vfs_write_unlock(node, held);
     if (rc >= 0)
         *offset_out = pos;
     return rc;
 }
 
-struct vfs_dirent *vfs_readdir(struct vfs_node *dir_node, uint32_t index)
+int vfs_write_begin(struct vfs_node *node)
 {
-    if (!dir_node || !(dir_node->type & VFS_DIRECTORY))
-        return (struct vfs_dirent *)0;
+    return node ? vfs_write_lock(node) : 0;
+}
 
-    if (!dir_node->ops || !dir_node->ops->readdir)
-        return (struct vfs_dirent *)0;
+int vfs_write_held(struct vfs_node *node, uint32_t offset, uint32_t size,
+                   const uint8_t *buffer)
+{
+    if (!node || !node->ops || !node->ops->write)
+        return -1;
+    return node->ops->write(node, offset, size, buffer);
+}
 
-    return dir_node->ops->readdir(dir_node, index);
+void vfs_write_end(struct vfs_node *node, int held)
+{
+    if (node)
+        vfs_write_unlock(node, held);
+}
+
+int vfs_truncate_node(struct vfs_node *node, uint64_t new_size)
+{
+    int held, rc;
+
+    if (!node || !node->ops || !node->ops->truncate)
+        return -1;
+    held = vfs_write_lock(node);
+    rc = node->ops->truncate(node, new_size);
+    vfs_write_unlock(node, held);
+    return rc ? -1 : 0;
 }
 
 int vfs_readdir_entry(struct vfs_node *dir_node, uint32_t index, struct vfs_dirent *out)
 {
-    struct vfs_dirent *d;
-
-    if (!dir_node || !out || !(dir_node->type & VFS_DIRECTORY) || !dir_node->ops)
+    if (!dir_node || !out || !(dir_node->type & VFS_DIRECTORY) ||
+        !dir_node->ops || !dir_node->ops->readdir_entry)
         return VFS_DIR_ERROR;
-    if (dir_node->ops->readdir_entry)
-        return dir_node->ops->readdir_entry(dir_node, index, out);
-    if (!dir_node->ops->readdir)
-        return VFS_DIR_ERROR;
-    d = dir_node->ops->readdir(dir_node, index);
-    if (!d)
-        return VFS_DIR_END;
-    *out = *d;
-    return VFS_DIR_ENTRY;
+    return dir_node->ops->readdir_entry(dir_node, index, out);
 }
 
 struct vfs_node *vfs_finddir(struct vfs_node *dir_node, const char *name)
@@ -965,10 +979,7 @@ int vfs_truncate(const char *path, uint64_t new_size)
     if (node->type & VFS_DIRECTORY)
         return -1;
 
-    if (!node->ops || !node->ops->truncate)
-        return -1;
-
-    return node->ops->truncate(node, new_size);
+    return vfs_truncate_node(node, new_size);
 }
 
 struct vfs_node *vfs_get_drive_root(char drive_letter)

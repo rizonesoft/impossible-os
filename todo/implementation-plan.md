@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1053 of 2939 sections complete (35%).** 121 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1053 of 2940 sections complete (35%).** 121 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -115,6 +115,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 | [x]  | `D00 T03 §11` | A Read One Byte Past a Buffer Is Invisible to Every Test We Can Write                                                 | none        |     4 |
 | [x]  | `D00 T03 §12` | Assert or Fix the 55 Test-Phase [FAIL] Lines                                                                          | none        |     5 |
 | [x]  | `D00 T03 §13` | Expect or Attribute Kernel Errors per User-Mode Binary                                                                | none        |     8 |
+| [ ]  | `D00 T03 §14` | Run Every New Regression Test Red First                                                                               | none        |     5 |
 | [x]  | `D00 T04 §1`  | User-Mode Test Assertion Macro                                                                                        | none        |     6 |
 | [x]  | `D00 T04 §2`  | Userland syscall.h Parity with Kernel INT 0x80 ABI                                                                    | none        |     6 |
 | [x]  | `D00 T04 §3`  | Kernel Test Launcher                                                                                                  | none        |     9 |
@@ -2001,7 +2002,7 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 | [ ]  | `D05 T07 §13` | Filesystem-Native Storage Tiering                                               | none  |     8 |
 | [ ]  | `D05 T07 §14` | Volume Health Dashboard                                                         | none  |     5 |
 | [ ]  | `D05 T07 §15` | Comprehensive Test Suite                                                        | none  |     6 |
-| [ ]  | `D05 T07 §16` | Inode-Table + On-Disk-Layout Hardening                                          | none  |     8 |
+| [ ]  | `D05 T07 §16` | Inode-Table + On-Disk-Layout Hardening                                          | none  |     9 |
 | [ ]  | `D05 T07 §17` | Write, Truncate, Snapshot, Checksum and Mount Durability                        | none  |     8 |
 | [ ]  | `D05 T08 §1`  | VBR Parser + Boot Checksum                                                      | none  |     8 |
 | [ ]  | `D05 T08 §2`  | Allocation Bitmap                                                               | none  |     7 |

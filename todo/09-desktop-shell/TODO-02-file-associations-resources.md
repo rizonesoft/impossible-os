@@ -17,7 +17,7 @@ title: "TODO-02 -- File Associations, Shortcuts & System Resources"
 
 - `include/icon_store.h` -- `icon_for_extension(ext)`, `icon_get()`, `ICON_RECYCLE_BIN_EMPTY/FULL` (the `recycle_bin_empty` / `recycle_bin_full` icons of `docs/design/icons.md`) -- used by §1 and §6 Recycle Bin icon state
 - `include/registry.h` -- `RegOpenKeyEx`, `RegSetValueEx`, `RegGetValue`, `HKCR` macros -- used by §1 HKCR reads and §2 first-boot writes
-- `include/kernel/fs/vfs.h` -- `vfs_open`, `vfs_read`, `vfs_write`, `vfs_create`, `vfs_readdir` -- used by §4 .lnk parsing, §8 font scan
+- `include/kernel/fs/vfs.h` -- `vfs_open`, `vfs_read`, `vfs_write`, `vfs_create`, `vfs_readdir_entry` -- used by §4 .lnk parsing, §8 font scan
 - `include/kernel/sched/task.h` -- `task_exec(data, size)` -- used by §1 `file_assoc_open()` and §4 `shortcut_execute()`
 - `include/desktop/context_menu.h` (08-graphics-ui/TODO-09 §1) -- `context_menu_show()` -- used by §6 recycle bin right-click and §3 Open With
 - -> XREF: `D08 T18 §20` -- the app model builds registration and default-app resolution on §1, §3 and §4
@@ -52,7 +52,7 @@ title: "TODO-02 -- File Associations, Shortcuts & System Resources"
 | 💎  |   5   | §5 Desktop shortcut integration -- .lnk detection, arrow overlay, Start Menu, first-boot defaults | §4 shortcut parse; D08 T08 §4 desktop icon rendering                                                                                        |  [ ]   |
 | 💎  |   6   | §6 Recycle Bin icon states -- `trash_count()`, ICON_RECYCLE_BIN_EMPTY/FULL, right-click menu      | §1 `file_assoc_open()` for double-click "Open Recycle Bin"; `context_menu_show()` (08-graphics-ui/TODO-09 §1); `trash_count()` (TODO-04 §1) |  [ ]   |
 | 💎  |   7   | §7 System sounds -- WAV parser, PCM → audio stub, Registry enable, startup chime                  | §2 (first-boot associations must be stable); audio driver 04-drivers-hardware/TODO-18 forward ref                                           |  [ ]   |
-| 💎  |   8   | §8 Font manager app -- list/preview/install/remove TTF, set default                               | §7 stable; `ttf_get()` + `vfs_readdir()` (both exist)                                                                                       |  [/]   |
+| 💎  |   8   | §8 Font manager app -- list/preview/install/remove TTF, set default                               | §7 stable; `ttf_get()` + `vfs_readdir_entry()` (both exist)                                                                                 |  [/]   |
 | 💎  |   9   | §9 Icon extraction -- EIF SVG and PE ICO resources at any size                                    | §1                                                                                                                                          |  [ ]   |
 
 ---

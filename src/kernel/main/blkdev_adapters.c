@@ -16,6 +16,7 @@
 #include "kernel/drivers/nvme.h"
 #include "kernel/drivers/blkdev.h"
 #include "kernel/sched/spinlock.h"
+#include "kernel/mm/heap.h"
 #include "kernel/klog.h"
 #include "kernel/boot_init.h"
 #include "kernel/fs/vfs.h"
@@ -224,8 +225,12 @@ uint32_t dump_dir_tree(const char *parent_path, struct vfs_node *node,
     struct vfs_dirent *de;
 
     if (depth > 20) return 0;
+    /* The entry lives on the heap: up to 20 frames of this walk already hold
+     * a path and a line each on the kernel stack. */
+    de = (struct vfs_dirent *)kmalloc(sizeof(*de));
+    if (!de) return 0;
 
-    while ((de = vfs_readdir(node, idx)) != 0) {
+    while (vfs_readdir_entry(node, idx, de) == VFS_DIR_ENTRY) {
         char full_path[256];
         uint32_t pi = 0, ni = 0;
         const char *pp = parent_path;
@@ -301,6 +306,7 @@ uint32_t dump_dir_tree(const char *parent_path, struct vfs_node *node,
         total++;
         idx++;
     }
+    kfree(de);
     return total;
 }
 

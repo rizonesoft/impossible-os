@@ -130,7 +130,7 @@ Walk the htree index for fast name lookup. Fall back to linear scan for small di
 - [ ] `ext4_dir_entry_scan(block_buf, block_size, name, name_len, &result_ino)`: linear scan a single 4 KiB block for a matching `ext4_dir_entry_2` entry; skip deleted entries (`inode == 0`)
 - [ ] `ext4_readdir(sb, dir_inode, callback, ctx)`: walk all data blocks of directory via `ext4_extent_lookup`; for each block: scan all `ext4_dir_entry_2` entries; skip deleted; call `callback(ctx, name, name_len, ino, file_type)` per valid entry
 - [ ] VFS `finddir` callback: `ext4_vfs_finddir(vfs_node, name)` → `ext4_htree_lookup()` → `ext4_read_inode()` → `ext4_inode_to_vfs_node()`
-- [ ] VFS `readdir` callback: `ext4_vfs_readdir(vfs_node, index)` → `ext4_readdir()` counting to `index`-th entry; return `vfs_dirent`
+- [ ] VFS `readdir` callback: `ext4_vfs_readdir_entry(vfs_node, index, &ent)` → `ext4_readdir()` counting to `index`-th entry; return `vfs_dirent`
 - [ ] Commit: `"fs/ext4: directory htree -- half_md4/tea hash, htree descent, linear fallback, readdir VFS callbacks"`
 
 ## 5. File Read

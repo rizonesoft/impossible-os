@@ -80,7 +80,8 @@ Define `struct IRP` and implement the core dispatch lifecycle: `IoAllocateIrp`, 
 - [ ] `IoFreeIrp(irp)` → `kfree(irp)`
 - [ ] `IoCompleteRequest(irp, priority_boost)`: call `irp->CompletionRoutine(irp, irp->CompletionContext)` if non-NULL; set completion event if synchronous wait pending
 - [ ] `IoCallDriver(device_obj, irp)`: look up `device_obj->DriverObject->MajorFunction[irp->MajorFunction]`; call it; return NTSTATUS
-- [ ] FS driver adapter: `vfs_irp_dispatch(irp)` -- switch on `MajorFunction`; `CREATE` → `vfs_open()`; `READ` → `vfs_read()`; `WRITE` → `vfs_write()`; `CLOSE` → `vfs_close()`; `QUERY_INFORMATION` → `vfs_stat()`; `DIR_CONTROL` → `vfs_readdir()`; call `IoCompleteRequest()` in each
+- [ ] FS driver adapter: `vfs_irp_dispatch(irp)` switches on `MajorFunction` and calls `IoCompleteRequest()` in each case
+  - `CREATE` → `vfs_open()`; `READ` → `vfs_read()`; `WRITE` → `vfs_write()`; `CLOSE` → `vfs_close()`; `QUERY_INFORMATION` → `vfs_stat()`; `DIR_CONTROL` → `vfs_readdir_entry()`
 - [ ] Log: `[IRP] %s MajorFn=0x%02x → NTSTATUS 0x%x` (debug only, gated by `klog_level >= LOG_DEBUG`)
 - [ ] Commit: `"io: IRP engine -- struct IRP, IoAllocateIrp/Complete/CallDriver, vfs_irp_dispatch"`
 
@@ -175,7 +176,7 @@ Implement `FindFirstFileW`/`FindNextFileW`/`FindClose`, `CreateDirectoryW`/`Remo
 - [ ] `RemoveDirectoryW(lpPathName)` → `vfs_rmdir(path)`; if empty check fails return `ERROR_DIR_NOT_EMPTY`
 - [ ] Per-process CWD wrappers over the shipped kernel syscalls: `GetCurrentDirectoryW` → `NtQueryCurrentDirectory`; `SetCurrentDirectoryW` → `NtSetCurrentDirectory` (→ XREF: `02-kernel-core/TODO-21-process-model-extensions.md §1`)
 - [ ] `SetCurrentDirectoryW` must also sync `PEB->ProcessParameters->CurrentDirectoryDosPath` (RtlSetCurrentDirectory_U): kernel keeps `task->cwd` authoritative and does NOT write the user PEB on set (→ XREF: TODO-21 §1 F2)
-- [ ] **VFS dir-enum cursor** (`NtQueryDirectoryFile`/FindNextFileW): O(1) `FILE_OBJECT` cursor + metadata in `vfs_dirent`, replacing O(n^2) `vfs_readdir`+`vfs_finddir`; serialize vs concurrent shared-handle enum (`dir_enum_index` raced).
+- [ ] **VFS dir-enum cursor** (`NtQueryDirectoryFile`/FindNextFileW): O(1) `FILE_OBJECT` cursor + metadata in `vfs_dirent`, replacing O(n^2) `vfs_readdir_entry`+`vfs_finddir`; serialize vs concurrent shared-handle enum (`dir_enum_index` raced).
   - `readdir` returns a pointer to one dirent the filesystem owns (`struct vfs_dirent *(*readdir)`, `vfs.h`), so two enumerations of one IXFS volume overwrite each other's entry; the cursor API returns entries into caller storage (found 2026-12-03, IXFS review).
 - [ ] **Retire the `NtQueryDirectoryFile` fh==0 C:\ shim** (`nt_syscall.c`): once `CreateFile(LIST_DIR)` yields a real dir handle + the ABI test opens `C:\`, require a valid handle (fh==0 -> `STATUS_INVALID_HANDLE`, parity).
 - [ ] **Per-handle granted-access enum gate** (`nt_syscall.c`): gate dir/read/write on the handle's `granted_access` (`ObReferenceObjectByHandle`) not object-wide `FILE_OBJECT.access`; a read-stripped duplicate handle still passes.

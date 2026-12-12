@@ -144,7 +144,7 @@ Expose per-device `blkdev_stats_t` via a `/sys/ioqueue` VFS virtual file. Implem
 
 ## 6. VFS Hot-Path Profiler
 
-Wrap `vfs_read`, `vfs_write`, and `vfs_readdir` with TSC-delta measurement. Per-filesystem per-op running average. Expose via `/sys/fsperfstats`. Highlight slowest driver.
+Wrap `vfs_read`, `vfs_write`, and `vfs_readdir_entry` with TSC-delta measurement. Per-filesystem per-op running average. Expose via `/sys/fsperfstats`. Highlight slowest driver.
 
 **Files:** `src/kernel/fs/vfs.c` (extend), `src/kernel/fs/vfs_perf.c` (new), `include/kernel/fs/vfs_perf.h` (new)
 
@@ -153,7 +153,7 @@ Wrap `vfs_read`, `vfs_write`, and `vfs_readdir` with TSC-delta measurement. Per-
 
 - [ ] `vfs_fs_perf_t` struct + `vfs_perf_table[16]` keyed by `vfs_fs_driver*` pointer
 - [ ] `vfs_perf_record_op(driver, op_type, delta_ns)`: update the appropriate EMA field; increment count; mark `slowest_driver` if `delta_ns > current_max_ema_across_all_drivers`
-- [ ] Wrap `vfs_read()`: if `vfs_perf_enabled`: `t0 = rdtsc_read()`; call driver; `vfs_perf_record_op(driver, VFS_OP_READ, rdtsc_read()-t0)`; same for `vfs_write()` and `vfs_readdir()`
+- [ ] Wrap `vfs_read()`: if `vfs_perf_enabled`: `t0 = rdtsc_read()`; call driver; `vfs_perf_record_op(driver, VFS_OP_READ, rdtsc_read()-t0)`; same for `vfs_write()` and `vfs_readdir_entry()`
 - [ ] `/sys/fsperfstats` file: `sysfs_add_file("fsperfstats", sysfs_fsperfstats_read_cb)`; callback prints a table: `fs_name read_avg_us write_avg_us readdir_avg_us read_count write_count slowest_op`; highlight slowest row with `***`
 - [ ] `vfs_perf_reset()`: zero all EMA fields and counts; callable from shell: `sysctl vfs_perf reset`
 - [ ] `sysctl vfs_perf [0|1|reset]` shell command: read/write `vfs_perf_enabled`; print current stats; reset

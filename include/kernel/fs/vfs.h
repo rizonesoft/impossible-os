@@ -9,6 +9,7 @@
 #pragma once
 
 #include "kernel/types.h"
+#include "kernel/sched/mutex.h"
 
 /* Maximum limits */
 #define VFS_MAX_NAME     256
@@ -66,7 +67,7 @@ typedef struct {
 /* Forward declarations */
 struct vfs_node;
 
-/* Directory entry (returned by readdir) */
+/* Directory entry (filled by vfs_readdir_entry) */
 struct vfs_dirent {
     char     name[VFS_MAX_NAME];
     uint32_t inode;
@@ -94,7 +95,6 @@ struct vfs_ops {
     int      (*close)(struct vfs_node *node);
     int      (*read)(struct vfs_node *node, uint32_t offset, uint32_t size, uint8_t *buffer);
     int      (*write)(struct vfs_node *node, uint32_t offset, uint32_t size, const uint8_t *buffer);
-    struct vfs_dirent *(*readdir)(struct vfs_node *node, uint32_t index);
     struct vfs_node *(*finddir)(struct vfs_node *node, const char *name);
     int      (*create)(struct vfs_node *parent, const char *name, uint8_t type);
     int      (*unlink)(struct vfs_node *parent, const char *name);
@@ -110,7 +110,8 @@ struct vfs_ops {
     int      (*flush)(struct vfs_node *node);
     /* The index-th entry of a directory, copied into the caller's storage
      * while the filesystem holds its own lock. VFS_DIR_ENTRY, VFS_DIR_END or
-     * VFS_DIR_ERROR (the directory could not be read). */
+     * VFS_DIR_ERROR (the directory could not be read). The only way to list a
+     * directory: no op hands out storage the filesystem owns. */
     int      (*readdir_entry)(struct vfs_node *node, uint32_t index,
                               struct vfs_dirent *out);
 };
@@ -134,6 +135,12 @@ struct vfs_node {
     /* Opportunistic locks */
     uint8_t          oplock_level;   /* VFS_OPLOCK_NONE/LEVEL1/LEVEL2 */
     uint32_t         oplock_owner;   /* owner_id of exclusive oplock holder */
+    /* Every change to the file's bytes or size through the VFS (vfs_write,
+     * vfs_append, vfs_truncate_node) holds this, so an append's choice of the
+     * end and its write are one step against every other writer of the node.
+     * Taken before any filesystem lock, never inside one. All-zero is an
+     * unlocked mutex, so a node a filesystem zero-fills needs no init. */
+    mutex_t          write_lock;
 };
 
 /* Filesystem driver descriptor -- registered by each FS implementation */
@@ -185,22 +192,32 @@ int vfs_write(struct vfs_node *node, uint32_t offset, uint32_t size, const uint8
 #define VFS_DIR_END     0
 #define VFS_DIR_ERROR (-1)
 
-/* The index-th entry of a directory, in the caller's own storage: unlike
- * vfs_readdir's pointer, no other enumeration of the volume can change it
- * after the call. VFS_DIR_ENTRY, VFS_DIR_END past the last entry, or
- * VFS_DIR_ERROR when the directory could not be read. A filesystem without
- * the readdir_entry op answers through readdir and cannot report an error. */
+/* The index-th entry of a directory, in the caller's own storage, so no other
+ * enumeration can change it after the call. VFS_DIR_ENTRY, VFS_DIR_END past
+ * the last entry, or VFS_DIR_ERROR when the directory could not be read (or
+ * dir_node is not a directory with the readdir_entry op). */
 int vfs_readdir_entry(struct vfs_node *dir_node, uint32_t index, struct vfs_dirent *out);
 
 /* Write at the end of an open file. Choosing the end and writing there are
- * one step against every other vfs_append on the same node, so two
- * appenders never pick the same offset. On success *offset_out is where the
+ * one step against every other write, append and truncate of the same node
+ * (its write_lock), so no other writer can move the end in between. On success *offset_out is where the
  * bytes went. Returns the byte count, -1 on a write failure, and
  * VFS_APPEND_TOO_FAR (no byte written) when the end is past
  * VFS_OP_OFFSET_MAX. */
 #define VFS_APPEND_TOO_FAR (-2)
 int vfs_append(struct vfs_node *node, uint32_t size, const uint8_t *buffer,
                uint64_t *offset_out);
+
+/* One write request made of several writes, as one step against every other
+ * write, append and truncate of the node: vfs_write_begin takes the node's
+ * write_lock and returns the token vfs_write_end gives back; between them the
+ * caller writes with vfs_write_held and may read node->size as the end of the
+ * file. The lock is a mutex, so the caller may copy from user memory and take
+ * a page fault while it holds it; it never holds a filesystem lock. */
+int vfs_write_begin(struct vfs_node *node);
+int vfs_write_held(struct vfs_node *node, uint32_t offset, uint32_t size,
+                   const uint8_t *buffer);
+void vfs_write_end(struct vfs_node *node, int held);
 
 /* Flush an open file to stable storage. Returns 0 only when every cached
  * write reached the device AND the device cache was synced (FAT32:
@@ -209,8 +226,9 @@ int vfs_append(struct vfs_node *node, uint32_t size, const uint8_t *buffer,
  * write-through: success. */
 int vfs_flush(struct vfs_node *node);
 
-/* Read a directory entry at index */
-struct vfs_dirent *vfs_readdir(struct vfs_node *dir_node, uint32_t index);
+/* Set an open file's size, under the node's write_lock. 0, or -1 when the
+ * filesystem has no truncate op or refused the size. */
+int vfs_truncate_node(struct vfs_node *node, uint64_t new_size);
 
 /* Find a named entry in a directory */
 struct vfs_node *vfs_finddir(struct vfs_node *dir_node, const char *name);

@@ -11,12 +11,12 @@ title: "TODO-09 -- File Manager"
 > **Goal:** Build the primary file browsing application -- a production-quality File Manager with four-zone window layout, sidebar quick access + drives, icon and detail views with column sort, full file operations (copy/cut/paste/delete/rename/new folder), context menus, inline search, drag-and-drop, and stretch advanced features (preview pane, tabs, breadcrumb) that rival Windows Explorer.
 
 > [!IMPORTANT]
-> **Already exists**: `icon_for_extension(ext)` + `icon_draw()` + `icon_draw_scaled()` in `icon_store.h`. `vfs_readdir(dir_node, idx)`, `vfs_finddir(dir_node, name)`, `vfs_stat(path, stat)`, `vfs_rename(old, new)`, `vfs_create(path, type)`, `vfs_open/read/write`, `vfs_unlink` in `vfs.h`. New folders via `vfs_create(path, VFS_DIRECTORY)` (there is no public `vfs_mkdir()`; `mkdir` is a per-filesystem node op). **No `src/apps/` directory** -- create `src/apps/filemgr/filemgr.c`. **No `vfs_copy()`** -- implement `filemgr_copy_file(src, dst)` as a read+write loop with a PMM 64 KiB copy buffer. **Forward dependencies** (must be completed before the stated sections): `context_menu_show()` (08-graphics-ui/TODO-09 §1), `CTRL_LISTVIEW` (08-graphics-ui/TODO-06 §1) / `CTRL_TABSTRIP` (08-graphics-ui/TODO-05 §6), `clipboard_set/get(CLIP_FILES)` (TODO-01 §1), `file_assoc_open()` (TODO-02 §1), `trash_delete/restore()` (TODO-04 §2), `search_query_scoped()` (TODO-05 §4), `wm_drag_start()` (08-graphics-ui/TODO-08 §7 drag-drop). Complete sections in order: core layout → sidebar → view modes → file operations → context menus → file search → drag-and-drop → advanced features.
+> **Already exists**: `icon_for_extension(ext)` + `icon_draw()` + `icon_draw_scaled()` in `icon_store.h`. `vfs_readdir_entry(dir_node, idx, &ent)`, `vfs_finddir(dir_node, name)`, `vfs_stat(path, stat)`, `vfs_rename(old, new)`, `vfs_create(path, type)`, `vfs_open/read/write`, `vfs_unlink` in `vfs.h`. New folders via `vfs_create(path, VFS_DIRECTORY)` (there is no public `vfs_mkdir()`; `mkdir` is a per-filesystem node op). **No `src/apps/` directory** -- create `src/apps/filemgr/filemgr.c`. **No `vfs_copy()`** -- implement `filemgr_copy_file(src, dst)` as a read+write loop with a PMM 64 KiB copy buffer. **Forward dependencies** (must be completed before the stated sections): `context_menu_show()` (08-graphics-ui/TODO-09 §1), `CTRL_LISTVIEW` (08-graphics-ui/TODO-06 §1) / `CTRL_TABSTRIP` (08-graphics-ui/TODO-05 §6), `clipboard_set/get(CLIP_FILES)` (TODO-01 §1), `file_assoc_open()` (TODO-02 §1), `trash_delete/restore()` (TODO-04 §2), `search_query_scoped()` (TODO-05 §4), `wm_drag_start()` (08-graphics-ui/TODO-08 §7 drag-drop). Complete sections in order: core layout → sidebar → view modes → file operations → context menus → file search → drag-and-drop → advanced features.
 
 ## Inputs
 
 - [`TODO-13-explorer-shell-host.md`](TODO-13-explorer-shell-host.md) (XREF) shell host process model + `ShellExecute` wiring; this file stays the deep four-zone file manager UX
-- `include/kernel/fs/vfs.h` -- `vfs_readdir`, `vfs_stat`, `vfs_rename`, `vfs_create`, `vfs_unlink`, `vfs_open/read/write` -- all file operations (folders via `vfs_create(path, VFS_DIRECTORY)`) and directory listing
+- `include/kernel/fs/vfs.h` -- `vfs_readdir_entry`, `vfs_stat`, `vfs_rename`, `vfs_create`, `vfs_unlink`, `vfs_open/read/write` -- all file operations (folders via `vfs_create(path, VFS_DIRECTORY)`) and directory listing
 - `include/icon_store.h` -- `icon_for_extension()`, `icon_draw()`, `icon_draw_scaled()` -- icon grid rendering
 - `include/gfx.h` -- `gfx_fill_rect()`, `gfx_surface_t`, `ttf_draw_string()` -- cell and label rendering
 - `include/font_mgr.h` -- `ttf_get(FONT_UI, px)`, `ttf_draw_string()` -- filename labels, status bar
@@ -52,7 +52,7 @@ title: "TODO-09 -- File Manager"
 
 | ⭐  | Order | Deliverable                                                                                            | Depends On                                                                                    | Status |
 | --- | :---: | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- | :----: |
-| 💎  |   1   | §1 File Explorer frame -- title bar, address row, command bar, nav history, `vfs_readdir` listing      | `vfs_readdir`, `icon_for_extension`, `file_assoc_open` (TODO-02 §1), `wm_create_window` (exist)  |  [ ]   |
+| 💎  |   1   | §1 File Explorer frame -- title bar, address row, command bar, nav history, `vfs_readdir_entry` listing      | `vfs_readdir_entry`, `icon_for_extension`, `file_assoc_open` (TODO-02 §1), `wm_create_window` (exist)  |  [ ]   |
 | 💎  |   2   | §2 Navigation pane -- design-order folders, This PC, drives, Network, accent selection bar             | §1 core layout; `vfs_stat` (exists); drive letter enumeration via VFS                         |  [ ]   |
 | 💎  |   3   | §3 View modes -- Icon grid (48 px), Detail table (sortable columns), multi-select, Registry persist    | §1+§2; `time_format()` (D08 T12 §2); uses the list view control when it is available; `icon_draw_scaled()` (exists) |  [ ]   |
 | 💎  |   4   | §4 File operations -- copy/cut/paste, delete (trash), rename (F2 inline), new folder, progress, Ctrl+Z | §3 selection; `clipboard_set(CLIP_FILES)` (TODO-01); `trash_delete()` (TODO-04)               |  [ ]   |
@@ -67,18 +67,18 @@ title: "TODO-09 -- File Manager"
 
 **Design:** [`shell.md#file-explorer`](../../docs/design/shell.md#file-explorer)
 
-The Windows 11 File Explorer frame of `docs/design/shell.md#file-explorer`: a 40 px tabbed title bar, a 48 px address row (Back/Forward/Up/Refresh, breadcrumb, search), a 48 px command bar, a 220 px navigation pane beside the file area, and a 24 px status bar. `vfs_readdir()` to populate file area. `icon_for_extension()` + `icon_draw()` per entry. Double-click file → `file_assoc_open()`; folder → navigate. Navigation history stack (16 entries).
+The Windows 11 File Explorer frame of `docs/design/shell.md#file-explorer`: a 40 px tabbed title bar, a 48 px address row (Back/Forward/Up/Refresh, breadcrumb, search), a 48 px command bar, a 220 px navigation pane beside the file area, and a 24 px status bar. `vfs_readdir_entry()` to populate file area. `icon_for_extension()` + `icon_draw()` per entry. Double-click file → `file_assoc_open()`; folder → navigate. Navigation history stack (16 entries).
 
 **Files:** `src/apps/filemgr/filemgr.c` (new), `include/apps/filemgr.h` (new), `Makefile` (extend)
 
 > [!NOTE]
-> Window dimensions: default 980×560 px (the mockup size). Bands, top to bottom: title bar with tabs = 40 px (`THEME_SIZE_TAB_HEIGHT` tabs, the `frame` glass when active); address row = 48 px; command bar = 48 px with a 1 px `stroke_divider` below; body = navigation pane `220` px + file area; status bar = 24 px. **Address row buttons** (36×32 subtle buttons): Back disabled at history start; Forward disabled at end (`text_disabled`); Up disabled at drive root; Refresh; then the breadcrumb field (location icon + path segments with chevrons; click-to-edit as a text box; Enter → `filemgr_navigate(typed_path)`) and a 260 px search box. **Navigation history**: `char g_history[16][256]`; `g_hist_pos` index; `filemgr_navigate(path)` pushes to history; Back = `g_hist_pos--`; Forward = `g_hist_pos++`. **Directory listing**: `filemgr_refresh()` -- open dir node via `vfs_finddir_path(path)` (helper to walk path components); iterate `vfs_readdir(node, i)` until NULL; `vfs_stat(entry_path, &st)` per entry; fill `g_entries[]` (name, path, size, type, mtime, icon_id). **Render file area**: initially Icon view (§3). **Status bar**: "N items" or "N items selected, total X KB". `mkdir("src/apps/filemgr/")` needed in `Makefile`.
+> Window dimensions: default 980×560 px (the mockup size). Bands, top to bottom: title bar with tabs = 40 px (`THEME_SIZE_TAB_HEIGHT` tabs, the `frame` glass when active); address row = 48 px; command bar = 48 px with a 1 px `stroke_divider` below; body = navigation pane `220` px + file area; status bar = 24 px. **Address row buttons** (36×32 subtle buttons): Back disabled at history start; Forward disabled at end (`text_disabled`); Up disabled at drive root; Refresh; then the breadcrumb field (location icon + path segments with chevrons; click-to-edit as a text box; Enter → `filemgr_navigate(typed_path)`) and a 260 px search box. **Navigation history**: `char g_history[16][256]`; `g_hist_pos` index; `filemgr_navigate(path)` pushes to history; Back = `g_hist_pos--`; Forward = `g_hist_pos++`. **Directory listing**: `filemgr_refresh()` -- open dir node via `vfs_finddir_path(path)` (helper to walk path components); iterate `vfs_readdir_entry(node, i, &ent)` until NULL; `vfs_stat(entry_path, &st)` per entry; fill `g_entries[]` (name, path, size, type, mtime, icon_id). **Render file area**: initially Icon view (§3). **Status bar**: "N items" or "N items selected, total X KB". `mkdir("src/apps/filemgr/")` needed in `Makefile`.
 
 - [ ] `mkdir -p src/apps/filemgr/` + `include/apps/` + add to Makefile compile rules
 - [ ] `typedef struct { char name[64]; char full_path[256]; uint8_t is_dir; uint64_t size; int64_t mtime; int icon_id; } fm_entry_t;`
 - [ ] `fm_entry_t g_entries[4096]` + `int g_entry_count` as module globals
 - [ ] `void filemgr_navigate(const char *path)` -- push to history; `filemgr_refresh()`
-- [ ] `void filemgr_refresh(void)` -- `vfs_readdir` loop; `vfs_stat` each; fill `g_entries`; sort by name; redraw
+- [ ] `void filemgr_refresh(void)` -- `vfs_readdir_entry` loop; `vfs_stat` each; fill `g_entries`; sort by name; redraw
 - [ ] `void filemgr_open(void)` -- `wm_create_window(..., 980, 560, "File Explorer", ...)`; render the five bands
 - [ ] Address row: Back/Forward/Up (check history/root); Refresh; breadcrumb field; search box. Command bar: accent New, then cut/copy/paste/rename/share/delete, Sort, View, overflow
 - [ ] Status bar: render "N items" or "N items selected, total X KB" via `ttf_draw_string()`
@@ -89,7 +89,7 @@ The Windows 11 File Explorer frame of `docs/design/shell.md#file-explorer`: a 40
   - Address row: back, forward, up, refresh (36x32), breadcrumb with the location icon, 260 px search field; command bar: accent New, cut/copy/paste/rename/share/delete, Sort, View, overflow
   - Nav pane: Desktop, Downloads, Documents, Pictures, Music, Videos, separator, This PC, drives, Network; the selected item gets a 3 px accent bar
   - Content: "Devices and drives" with 48 px drive icons and 6 px accent usage bars, then "Folders" as 48 px folder tiles
-- [ ] Commit: `"filemgr: File Explorer frame -- tabbed title bar, address row, command bar, nav pane, status bar, vfs_readdir listing, history"`
+- [ ] Commit: `"filemgr: File Explorer frame -- tabbed title bar, address row, command bar, nav pane, status bar, vfs_readdir_entry listing, history"`
 
 ## 2. Sidebar
 

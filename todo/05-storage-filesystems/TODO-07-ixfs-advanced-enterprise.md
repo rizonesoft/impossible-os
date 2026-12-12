@@ -351,6 +351,9 @@ Six findings verified at file:line while fixing the unrelated `ixfs_finddir` UAF
   - `ixfs_get_vnode`/`ixfs_finddir`/`ixfs_read_inode`/`ixfs_write_inode` ARE reachable from ordinary post-boot syscalls (`sys_read`/`sys_write`/`sys_readfile` -> VFS) on any CPU. Two threads opening different new files concurrently can collide on the same `vol->vnodes[]` slot or lose an increment of `vol->vnode_count`.
   - Serialize the vnode-cache read-modify-write (a per-volume spinlock is the natural fit, matching the pattern `src/kernel/mm/heap.c` §11 already established for `kmalloc`/`kfree`); audit whether `ixfs_unlink`'s slot-retire (`.ino = 0`) needs the same lock against a concurrent `ixfs_get_vnode` scan
   - This is IXFS's first documented SMP gap in its live (post-mount) path; the existing "boot-serialized" comment describes only the table-allocation step and should be corrected to say so explicitly once this item ships, so a future reader does not read it as covering the whole file
+- [ ] **The vnode table never evicts an unreferenced live vnode.** `ixfs_get_vnode` (`src/kernel/fs/ixfs/ixfs_inode.c`) fails once 128 distinct inodes were looked up
+  - Retired (unlinked) slots are reused since 2026-12-12 (`02-kernel-core/TODO-12` §35 found the leak: the desktop wallpaper failed to open after the test suite's file churn). Live slots stay forever, so a folder of 128+ files opened in one boot exhausts C:.
+  - Evict the least recently used slot with `ref_count == 0` that is not the root and not any held slot's `parent`; first audit every place the VFS keeps a `struct vfs_node *` without a reference. Test: open 300 distinct files on a fixture volume, every open succeeds.
 - [ ] **`ixfs_unlink` ignores `ixfs_write_inode`'s return.** `src/kernel/fs/ixfs/ixfs_ops.c:720`
   - Frees the inode's extents, zeroes it in memory, then calls `ixfs_write_inode(vol, target_ino, &target)` without checking the result before incrementing `s_free_inodes` and clearing the directory entry.
   - If that write fails (allocation failure, a read-block failure, or now also `ixfs_ino_in_table` rejecting `target_ino`), the on-disk inode still references the just-freed blocks while the filesystem believes them free and reusable -- a cross-link corruption path once another file claims the same block.
@@ -381,8 +384,7 @@ Shipped under the boot section's rounds 50 to 56 and reviewed here from now on: 
 
 - [ ] Device durability order: data and bitmap reach the medium before the inode that references them, by a flush barrier or the redo journal (Q93); test remount after a cut with reordered completions.
 - [ ] One FILE_OBJECT position across CPUs: select, check, transfer and advance the position under a per-object lock in the NT and OB paths; test two writers on one handle.
-- [ ] Caller-owned directory entries: `readdir` fills caller storage under the volume lock through VFS and `NtQueryDirectoryFile`, replacing the shared `vol->dirent`.
-  - Landed for `NtQueryDirectoryFile` (TODO-12 section 35): `vfs_readdir_entry` and the `readdir_entry` op (IXFS under the volume lock, FAT32 from its cache) with distinct entry, end and error results. Open: the other `vfs_readdir` callers still read the shared `vol->dirent`.
+- [x] Caller-owned directory entries: every caller reads through `vfs_readdir_entry`; the pointer `readdir` op and the shared `vol->dirent` are gone (TODO-12 section 35, 2026-12-12).
 - [ ] Extent-map checks: refuse overlapping runs and runs that cross metadata before a shrink frees anything; refuse an inline shrink whose new inode cannot be recorded without losing the tail.
 - [ ] Mount and fsck over damaged tables: a check-only fsck never writes an unreadable checksum table back, and scrub reports "not verified" when the table failed to load.
 - [ ] Snapshot ownership: blocks carry their live reference from allocation so truncate and unlink release only that reference, then snapshots are offered again (Q94; refused until then).

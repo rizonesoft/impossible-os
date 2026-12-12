@@ -21,7 +21,6 @@ static int fat32_file_read(struct vfs_node *node, uint32_t offset,
                            uint32_t size, uint8_t *buffer);
 static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
                                 uint32_t size, const uint8_t *buffer);
-static struct vfs_dirent *fat32_readdir(struct vfs_node *node, uint32_t index);
 static int fat32_readdir_into(struct vfs_node *node, uint32_t index,
                               struct vfs_dirent *out);
 static struct vfs_node *fat32_finddir(struct vfs_node *node, const char *name);
@@ -74,7 +73,6 @@ struct vfs_ops fat32_file_ops = {
     .close   = fat32_file_close,
     .read    = fat32_file_read,
     .write   = fat32_file_write_vfs,
-    .readdir = (void *)0,
     .finddir = (void *)0,
     .create  = (void *)0,
     .unlink  = (void *)0,
@@ -93,7 +91,6 @@ struct vfs_ops fat32_dir_ops = {
     .close   = (void *)0,
     .read    = (void *)0,
     .write   = (void *)0,
-    .readdir = fat32_readdir,
     .readdir_entry = fat32_readdir_into,
     .finddir = fat32_finddir,
     .create  = fat32_vfs_create,
@@ -382,6 +379,11 @@ fc_done:
     if (size_lost)
         klog(LOG_WARN, "fat32", "size update failed for %s; write cut to the recorded size",
              (uint64_t)(uintptr_t)node->name);
+    /* A write that stored none of its bytes failed: 0 would read as a
+     * success that wrote nothing, and an appender would be told its data
+     * landed. A partial write reports what is part of the file. */
+    if (size != 0 && bytes_written == 0)
+        return -1;
     return (int)bytes_written;
 }
 
@@ -404,7 +406,8 @@ static int fat32_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_
 
     if (vol->dir_file_count == 0 || vol->dir_cached_cluster != dir_cluster) {
         vol->dir_file_count = 0;
-        fat32_read_dir(vol, dir_cluster);
+        if (fat32_read_dir(vol, dir_cluster) != 0)
+            return VFS_DIR_ERROR;
         vol->dir_cached_cluster = dir_cluster;
     }
 
@@ -415,16 +418,6 @@ static int fat32_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_
     out->inode = vol->dir_files[index].node.inode;
     out->type = vol->dir_files[index].node.type;
     return VFS_DIR_ENTRY;
-}
-
-static struct vfs_dirent *fat32_readdir(struct vfs_node *node, uint32_t index)
-{
-    struct fat32_file *f = (struct fat32_file *)node->fs_data;
-
-    if (!f || !f->volume ||
-        fat32_readdir_into(node, index, &f->volume->dirent) != VFS_DIR_ENTRY)
-        return (struct vfs_dirent *)0;
-    return &f->volume->dirent;
 }
 
 static struct vfs_node *fat32_finddir(struct vfs_node *node, const char *name)
@@ -445,7 +438,8 @@ static struct vfs_node *fat32_finddir(struct vfs_node *node, const char *name)
      * does device I/O) -- part of the tracked FAT32 locking gap. */
     if (vol->dir_file_count == 0 || vol->dir_cached_cluster != dir_cluster) {
         vol->dir_file_count = 0;
-        fat32_read_dir(vol, dir_cluster);
+        if (fat32_read_dir(vol, dir_cluster) != 0)
+            return (struct vfs_node *)0;
         vol->dir_cached_cluster = dir_cluster;
     }
 

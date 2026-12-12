@@ -1706,15 +1706,16 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
 
 **Test checkpoint:** each call is made from ring 3 with its native arguments; its result, its outputs and the words beside them are asserted.
 
-> **Test runner:** `bash scripts/test.sh SUITE=fs` runs the nine `NT file:` suites in `src/kernel/test/test_nt_file_native.c`; `test_fileio.exe` makes the ring-3 calls (Read with a Key, Write, Create, Open, the directory query, Lock, Unlock, the APC and bad-Key refusals, the directory-object query).
+> **Test runner:** `bash scripts/test.sh SUITE=fs` runs the twelve `NT file:` suites in `src/kernel/test/test_nt_file_native.c`; `test_fileio.exe` makes the ring-3 calls (Read with a Key, Write, Create, a file made, written, read and deleted, Open, the directory query, Lock, Unlock, the APC and bad-Key refusals, the directory-object query).
 
 > **Notes:**
 > - The file services take Windows' native arguments; the kernel `Zw` wrappers and every kernel caller pass them through `ssdt_dispatch_words`.
 > - `nt_io_completion_begin`/`_end` own the `Event` of a native I/O call; every call completes before it returns, so the event is set on return.
 > - The directory search expression lives on `FILE_OBJECT.search_expr`, set once by compare-and-swap and freed with the file object.
-> - A write to the end goes through `vfs_append`, which chooses the end and writes under one per-node lock, so concurrent appends never share an offset; a read that ends in `STATUS_END_OF_FILE` leaves the handle where it was.
+> - Every write, append and truncate of a node holds its `write_lock` (`vfs_write_begin`/`_held`/`_end` for a multi-chunk write), so an append and an extending write never share an offset; a read that ends in `STATUS_END_OF_FILE` leaves the handle where it was.
+> - Caller memory is copied by previous mode (`nt_get`/`nt_put`) through a kernel bounce buffer of at most 64 KiB a chunk; `IoStatusBlock`, handles, `OBJECT_ATTRIBUTES` and names are never dereferenced in place, by-name services included.
 > - Queries through one directory handle are serialised (`nt_dir_query_lock_for`), and each entry is copied once through `vfs_readdir_entry` (IXFS under its volume lock), which tells a read failure (`STATUS_IO_DEVICE_ERROR`) from the end.
-> - Decisions and their reversal costs: `todo/answers.md` Q131.
+> - Decisions and their reversal costs: `todo/answers.md` Q131 and Q133 to Q136.
 > - Not here: share and attribute effects (storage TODO-04 section 19), lock ownership by open and key (section 20), APC delivery (storage TODO-05 section 9).
 
 - [x] Passing native FileAttributes to IXFS set_attr overwrites inode permissions

@@ -1001,8 +1001,8 @@ static void pick_log_number(void)
     /* Enumerate Serial directory to find all log files */
     {
         uint32_t dir_idx = 0;
-        struct vfs_dirent *de;
-        while ((de = vfs_readdir(x_root, dir_idx)) != 0) {
+        struct vfs_dirent ent, *de = &ent;
+        while (vfs_readdir_entry(x_root, dir_idx, de) == VFS_DIR_ENTRY) {
             uint8_t yy, mm, dd, seq;
             if (parse_log_filename(de->name, &yy, &mm, &dd, &seq)) {
                 count++;

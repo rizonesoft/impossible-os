@@ -27,6 +27,14 @@
 
 #include "test.h"
 
+/* An address in the kernel half: every user buffer check must refuse it. */
+#define U_KERNEL_ADDR 0xFFFFFFFF80100000ull
+
+static int sys_pipe_ok(const HANDLE fds[2])
+{
+    return fds[0] != INVALID_HANDLE_VALUE && fds[1] != INVALID_HANDLE_VALUE;
+}
+
 UTEST_DEFINE_STATE();
 
 /* Mirror of kernel OBJECT_DIRECTORY_INFORMATION -- kept inline here so
@@ -125,7 +133,13 @@ int main(void)
          * whole file in one call. A short read (0) would indicate the
          * handle is a directory or the ob_file_read path broke. */
         char fbuf[64];
-        long nread = sys_readhandle(fh, fbuf, sizeof(fbuf));
+        long nread;
+
+        /* A kernel address as the buffer is refused before any byte is
+         * read: the read after it still starts at byte 0. */
+        UTEST_ASSERT(sys_readhandle(fh, (void *)U_KERNEL_ADDR, 16) == -1,
+                     "sys_readhandle into a kernel address is refused");
+        nread = sys_readhandle(fh, fbuf, sizeof(fbuf));
         UTEST_ASSERT(nread > 0,
                      "sys_readhandle reads > 0 bytes from C:\\hello.txt");
 
@@ -139,6 +153,26 @@ int main(void)
 
         UTEST_ASSERT(sys_closehandle(fh) == 0,
                      "sys_closehandle(file) returns 0");
+    }
+
+    /* ---- SYS_WRITEHANDLE: a kernel source is refused --------------- *
+     * Through a pipe, so the refusal is not the access gate: a write
+     * from a kernel address queues nothing, and the next byte read is
+     * the one written after it. */
+    {
+        HANDLE pfd[2];
+        char c = 0;
+
+        UTEST_ASSERT(sys_pipe(pfd) == 0, "sys_pipe for the writehandle check");
+        if (sys_pipe_ok(pfd)) {
+            UTEST_ASSERT(sys_writehandle(pfd[1], (const void *)U_KERNEL_ADDR, 16) == -1,
+                         "sys_writehandle from a kernel address is refused");
+            UTEST_ASSERT(sys_writehandle(pfd[1], "z", 1) == 1, "a user byte is written");
+            UTEST_ASSERT(sys_readhandle(pfd[0], &c, 1) == 1 && c == 'z',
+                         "and is the first byte in the pipe");
+            sys_closehandle(pfd[0]);
+            sys_closehandle(pfd[1]);
+        }
     }
 
     /* ---- SYS_LOG: LOG_INFO returns 0 ------------------------------- *

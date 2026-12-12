@@ -774,6 +774,88 @@ static void test_ixfs_failed_shrink_and_eof(void)
     d.read = ixfs_t_read;
 }
 
+/* A directory entry takes its type from its inode. When that inode cannot be
+ * read the listing fails: it used to report the entry as a regular file. */
+static void test_ixfs_readdir_unreadable_inode(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_vnode *v = (struct ixfs_vnode *)vn_mem;
+    struct ixfs_dir_entry de;
+    struct vfs_dirent ent;
+    uint8_t bm[32];
+    struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, (void *)0);
+    uint32_t far_ino;
+
+    ixfs_t_writable(vol, &d, bm, v);
+    /* The last inode of the table: in the table, and in a block other than
+     * the directory's own inode, so nothing has cached it. */
+    far_ino = vol->sb.s_total_inodes - 1u;
+    TEST_ASSERT(far_ino / (uint32_t)IXFS_INODES_PER_BLOCK != v->ino / (uint32_t)IXFS_INODES_PER_BLOCK,
+                "the entry's inode is in another inode-table block");
+    __builtin_memset(&de, 0, sizeof(de));
+    de.d_inode = far_ino;
+    de.d_name[0] = 'x';
+    TEST_ASSERT_EQ(ixfs_file_ops.write(&v->node, 0u, (uint32_t)sizeof(de), (const uint8_t *)&de),
+                   (int)sizeof(de), "one directory entry is written");
+    v->inode.i_mode = IXFS_S_DIR;
+    v->node.type = VFS_DIRECTORY;
+    v->node.ops = &ixfs_dir_ops;
+
+    d.read = ixfs_t_read_fail;
+    TEST_ASSERT_EQ(vfs_readdir_entry(&v->node, 0, &ent), VFS_DIR_ERROR,
+                   "an entry whose inode cannot be read fails the listing");
+    d.read = ixfs_t_read;
+    TEST_ASSERT_EQ(vfs_readdir_entry(&v->node, 0, &ent), VFS_DIR_ENTRY, "a readable inode lists");
+    TEST_ASSERT_EQ(ent.type, (uint8_t)VFS_FILE, "as the type its inode records");
+    TEST_ASSERT_EQ(vfs_readdir_entry(&v->node, 1, &ent), VFS_DIR_END, "then the end");
+}
+
+/* Creating and deleting files never uses up the vnode table: a slot unlink
+ * retired is taken again, unless it is still open or still some live slot's
+ * parent. */
+static void test_ixfs_vnode_slots_reused(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_vnode *v = (struct ixfs_vnode *)vn_mem;
+    struct ixfs_vnode *got;
+    uint8_t bm[32];
+    struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, (void *)0);
+    uint32_t i;
+
+    ixfs_t_writable(vol, &d, bm, v);
+    /* Every slot used once and retired, as after 128 files made and deleted. */
+    vol->vnode_count = IXFS_MAX_OPEN_NODES;
+    for (i = 0; i < IXFS_MAX_OPEN_NODES; i++) {
+        vol->vnodes[i].ino = 0;
+        vol->vnodes[i].vol = vol;
+    }
+    vol->vnodes[0].node.ref_count = 1;                        /* deleted while open */
+    vol->vnodes[2].ino = 9u;                                  /* a live child ... */
+    vol->vnodes[2].node.parent = &vol->vnodes[1].node;        /* ... of retired slot 1 */
+
+    got = ixfs_get_vnode(vol, 6u);
+    TEST_ASSERT(got != (struct ixfs_vnode *)0, "a full table of retired slots still gives a vnode");
+    TEST_ASSERT(got == &vol->vnodes[3], "the first slot nothing refers to");
+    if (got) {
+        TEST_ASSERT_EQ(got->ino, 6u, "now holding the new inode");
+        TEST_ASSERT_EQ(got->node.ref_count, 0u, "with none of the old node's state");
+        TEST_ASSERT(got->node.fs_data == got && got->node.parent == (struct vfs_node *)0, "and its own node");
+    }
+    TEST_ASSERT_EQ(vol->vnode_count, (uint32_t)IXFS_MAX_OPEN_NODES, "the table does not grow");
+    TEST_ASSERT(ixfs_get_vnode(vol, 6u) == got, "the same inode finds the same slot");
+    TEST_ASSERT_EQ(vol->vnodes[0].node.ref_count, 1u, "the open deleted file keeps its slot");
+    TEST_ASSERT_EQ(vol->vnodes[1].ino, 0u, "and so does the live child's parent");
+
+    for (i = 3; i < IXFS_MAX_OPEN_NODES; i++)
+        vol->vnodes[i].ino = 10u + i;
+    TEST_ASSERT(ixfs_get_vnode(vol, 8u) == (struct ixfs_vnode *)0,
+                "with no free or reusable slot the lookup fails");
+}
+
 /* A shrink never touches a byte inside the old file: the cut tail is cleared
  * only when EOF later moves past it. A damaged extent map is not shrunk at
  * all, and a write that moves no byte changes nothing. */
@@ -927,6 +1009,10 @@ void test_register_ixfs(void)
                             test_ixfs_failed_shrink_and_eof, TEST_CAT_FS);
     test_suite_register_cat("IXFS: shrink keeps old bytes, damaged map refused, empty write inert",
                             test_ixfs_shrink_keeps_old_bytes, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: an unreadable entry inode fails the listing",
+                            test_ixfs_readdir_unreadable_inode, TEST_CAT_FS);
+    test_suite_register_cat("IXFS: deleted files give their vnode slots back", test_ixfs_vnode_slots_reused,
+                            TEST_CAT_FS);
     test_suite_register_cat("IXFS: bitmap geometry checked before mount",
                             test_ixfs_bitmap_geometry, TEST_CAT_FS);
     test_suite_register_cat("IXFS: cache never drops an unwritten block",

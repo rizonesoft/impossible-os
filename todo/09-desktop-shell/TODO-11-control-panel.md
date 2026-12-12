@@ -14,7 +14,7 @@ title: "TODO-11 -- Control Panel & Settings"
 > **Settings is the one home (operator decision 2026-11-14).** The program is Settings and it holds every setting, the Control Panel-only ones included; no separate Control Panel window is built. The Control Panel name, `control.exe`, each `.cpl` name and the Start and search entries open the matching Settings page, and an applet another vendor installs is listed in Settings and opens in its own window. The rule and each applet's page are recorded by the `settings-home` entry of [the consistency ledger](../08-graphics-ui/TODO-17-win11-parity-inventory.md#6-record-dispositions-and-consistency-ledger); where a section below disagrees, the ledger wins.
 
 > [!IMPORTANT]
-> **Already exists**: `cpuid_get()->brand` (49-char brand string) + `cpuid_get()->vendor` in `cpuid.h`. `pmm_get_total_frames()` in `pmm.h` (total RAM = frames × 4096). `acpi_get_cpu_count()` + `smp_cpu_count()`. `uptime()` → uint64 seconds in `timer.h`. `vfs_readdir` for `.cpl` file scanning. `RegGetValue()` / `RegSetValueEx()` (`include/registry.h`) for all per-applet settings. `icon_draw_scaled()` for sidebar icons. **Forward deps (must exist before respective applet)**: `wallpaper_set()` (08-graphics-ui/TODO-09 §3), `g_dpi_pct`/`DPI_SCALE` (08-graphics-ui/TODO-09 §4), `CTRL_SLIDER` (08-graphics-ui/TODO-05 §3), `CTRL_CHECKBOX` (08-graphics-ui/TODO-05 §1), `ntp_sync()` (TODO-04 §1 scheduled task), `auth_create/delete_user/change_password()` (TODO-06 §1), `firewall_enable/rule_add()` (07-networking/TODO-05), `audio_set_volume()` (future audio TODO), `shortcut_execute()` (TODO-02 §5). **Missing**: `cpl.h` entirely, `src/apps/control/`, all applet `.c` files. Complete sections in order: CPL framework → host app → core applets → additional applets → settings search.
+> **Already exists**: `cpuid_get()->brand` (49-char brand string) + `cpuid_get()->vendor` in `cpuid.h`. `pmm_get_total_frames()` in `pmm.h` (total RAM = frames × 4096). `acpi_get_cpu_count()` + `smp_cpu_count()`. `uptime()` → uint64 seconds in `timer.h`. `vfs_readdir_entry` for `.cpl` file scanning. `RegGetValue()` / `RegSetValueEx()` (`include/registry.h`) for all per-applet settings. `icon_draw_scaled()` for sidebar icons. **Forward deps (must exist before respective applet)**: `wallpaper_set()` (08-graphics-ui/TODO-09 §3), `g_dpi_pct`/`DPI_SCALE` (08-graphics-ui/TODO-09 §4), `CTRL_SLIDER` (08-graphics-ui/TODO-05 §3), `CTRL_CHECKBOX` (08-graphics-ui/TODO-05 §1), `ntp_sync()` (TODO-04 §1 scheduled task), `auth_create/delete_user/change_password()` (TODO-06 §1), `firewall_enable/rule_add()` (07-networking/TODO-05), `audio_set_volume()` (future audio TODO), `shortcut_execute()` (TODO-02 §5). **Missing**: `cpl.h` entirely, `src/apps/control/`, all applet `.c` files. Complete sections in order: CPL framework → host app → core applets → additional applets → settings search.
 
 ## Inputs
 
@@ -23,7 +23,7 @@ title: "TODO-11 -- Control Panel & Settings"
 - `include/kernel/acpi.h` -- `acpi_get_cpu_count()` -- `sysdm.cpl` CPU count
 - `include/kernel/timer.h` -- `uptime()` seconds -- `sysdm.cpl` system uptime
 - `include/registry.h` -- all Registry read/write for applet settings persistence
-- `include/kernel/fs/vfs.h` -- `vfs_readdir()` for `.cpl` file scanning in `C:\Impossible\System32\`
+- `include/kernel/fs/vfs.h` -- `vfs_readdir_entry()` for `.cpl` file scanning in `C:\Impossible\System32\`
 - `include/icon_store.h` -- `icon_draw_scaled()` -- sidebar applet icons
 - `include/gfx.h` -- `gfx_fill_rect()`, `gfx_draw_circle()`, accent color wheel in `desk.cpl`
 - `include/font_mgr.h` -- `ttf_draw_string()`, `ttf_measure_width()` -- all applet labels
@@ -49,13 +49,13 @@ title: "TODO-11 -- Control Panel & Settings"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                                                            | Depends On                                                                      | Status |
-| --- | :---: | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | :----: |
-| 💎  |   1   | §1 CPL framework -- `cpl.h`, `CPL_*` messages, `NEWCPLINFO`, `CPlApplet` fn ptr        | no deps (pure interface definition)                                             |  [ ]   |
-| 💎  |   2   | §2 Host app -- Settings frame: 280 px nav pane, settings rows, `.cpl` scan, Win+I      | §1 CPL framework; `vfs_readdir`, `icon_draw_scaled`, `wm_create_window` (exist) |  [ ]   |
-| 💎  |   3   | §3 Core applets -- `sysdm/desk/ncpa/mmsys/timedate/powercfg/main/intl/taskbar.cpl`     | §1 CPL; §2 host; all forward dep APIs (see notes per applet)                    |  [ ]   |
-| 💎  |   4   | §4 Additional applets -- `nusrmgr/appwiz/firewall/datetime.cpl`                        | §1 CPL; §2 host; TODO-06 auth (nusrmgr); TODO-05-firewall.md (firewall.cpl)     |  [ ]   |
-| ⭐  |   5   | §5 Settings search -- search bar, in-process name+desc filter, Enter opens first match | §2 host (applet registry in memory); all applets registered                     |  [ ]   |
+| ⭐  | Order | Deliverable                                                                            | Depends On                                                                            | Status |
+| --- | :---: | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | :----: |
+| 💎  |   1   | §1 CPL framework -- `cpl.h`, `CPL_*` messages, `NEWCPLINFO`, `CPlApplet` fn ptr        | no deps (pure interface definition)                                                   |  [ ]   |
+| 💎  |   2   | §2 Host app -- Settings frame: 280 px nav pane, settings rows, `.cpl` scan, Win+I      | §1 CPL framework; `vfs_readdir_entry`, `icon_draw_scaled`, `wm_create_window` (exist) |  [ ]   |
+| 💎  |   3   | §3 Core applets -- `sysdm/desk/ncpa/mmsys/timedate/powercfg/main/intl/taskbar.cpl`     | §1 CPL; §2 host; all forward dep APIs (see notes per applet)                          |  [ ]   |
+| 💎  |   4   | §4 Additional applets -- `nusrmgr/appwiz/firewall/datetime.cpl`                        | §1 CPL; §2 host; TODO-06 auth (nusrmgr); TODO-05-firewall.md (firewall.cpl)           |  [ ]   |
+| ⭐  |   5   | §5 Settings search -- search bar, in-process name+desc filter, Enter opens first match | §2 host (applet registry in memory); all applets registered                           |  [ ]   |
 
 ---
 

@@ -154,7 +154,7 @@ Runs when `HKLM\SYSTEM\FirstBoot=1`. 6 pages: Welcome, Timezone/Region, Keyboard
 - [ ] Page 2: `CTRL_DROPDOWN` timezone (30+ TZ entries) + region → Registry
 - [ ] Page 3: keyboard layout dropdown + `CTRL_TEXTBOX` test area
 - [ ] Page 4: `CTRL_TEXTBOX` username + password + confirm; `auth_create_user()` on [Next]; show error if mismatch
-- [ ] Page 5: wallpaper thumbnails from `vfs_readdir("C:\\Impossible\\Web\\Wallpaper\\")`; `image_scale()` for 120×80 px previews; click → `wallpaper_set()`
+- [ ] Page 5: wallpaper thumbnails from `vfs_readdir_entry("C:\\Impossible\\Web\\Wallpaper\\")`; `image_scale()` for 120×80 px previews; click → `wallpaper_set()`
 - [ ] Page 6: auto-update toggle switch; background `update_check()` task; [Finish] (accent)
 - [ ] Finish: `registry_set("HKLM\\SYSTEM\\FirstBoot", "0")`; `kevent_log()`; close OOBE; show desktop
 - [ ] Commit: `"oobe: first-boot setup wizard -- timezone, keyboard, user create, wallpaper, update check"`
@@ -170,9 +170,9 @@ On next boot after crash (dump file present in `X:\Crash\`): `notify_send()` pro
 **Files:** `src/apps/crashview/crashview.c` (new)
 
 > [!NOTE]
-> -> XREF: `02-kernel-core/TODO-27` -- crash dump generation (raw `.dmp` format, registers + stack + PMM stats + serial buffer); §6 here only adds the on-boot trigger + viewer UI. **On-boot check** (in kernel init, before desktop starts): `vfs_readdir("X:\\Crash\\")` (BlackBox, -> XREF: TODO-17 §8) -> if any `.dmp` newer than `HKLM\SYSTEM\LastBoot`: `notify_send("Unexpected Shutdown", ...)`. **[View] opens crash viewer**: window 700x520 px; `CTRL_TABSTRIP` tabs: Summary / Registers / Stack Trace / Drivers / Memory. On [Dismiss]: move `.dmp` to `X:\Crash\Archived\` (keep for 30 days).
+> -> XREF: `02-kernel-core/TODO-27` -- crash dump generation (raw `.dmp` format, registers + stack + PMM stats + serial buffer); §6 here only adds the on-boot trigger + viewer UI. **On-boot check** (in kernel init, before desktop starts): `vfs_readdir_entry("X:\\Crash\\")` (BlackBox, -> XREF: TODO-17 §8) -> if any `.dmp` newer than `HKLM\SYSTEM\LastBoot`: `notify_send("Unexpected Shutdown", ...)`. **[View] opens crash viewer**: window 700x520 px; `CTRL_TABSTRIP` tabs: Summary / Registers / Stack Trace / Drivers / Memory. On [Dismiss]: move `.dmp` to `X:\Crash\Archived\` (keep for 30 days).
 
-- [ ] On-boot check: `vfs_readdir("X:\\Crash\\")` -> find unread `.dmp` files (-> XREF: TODO-17 §8)
+- [ ] On-boot check: `vfs_readdir_entry("X:\\Crash\\")` -> find unread `.dmp` files (-> XREF: TODO-17 §8)
 - [ ] "Unread" detection: `.dmp` mtime > `HKLM\SYSTEM\LastBoot` value; update `LastBoot` on each clean boot
 - [ ] `notify_send("Unexpected Shutdown", ..., NOTIFY_PERSISTENT)` with [View] + [Dismiss] action buttons
 - [ ] `crashview_open(const char *dmp_path)` -- `wm_create_window()`; `CTRL_TABSTRIP` 5 tabs
@@ -191,7 +191,7 @@ Text-mode boot menu (intercept F8 before scheduler): Normal / Safe / Recovery Sh
 **Files:** `src/kernel/recovery.c` (new), `include/kernel/recovery.h` (new)
 
 > [!NOTE]
-> → XREF: `08-graphics-ui/TODO-03 §3` -- F8 keyboard polling at early boot (before APIC/scheduler up); that section wires the key detection; §8 here implements the menu + shell loop. **Rendering**: the F8 menu itself is owned by `08-graphics-ui/TODO-13 §5` (boot framebuffer + `boot_font`, no WM); this section supplies the options it dispatches to and the recovery shell. The shell renders on the boot framebuffer with `boot_font` (UEFI GOP only: no VGA text mode, `0xB8000` does not exist on UEFI systems) and mirrors to serial (`COM1`). **Recovery shell**: small read-eval loop: `recovery_readline(buf, 256)` (PS/2 poll via `inb(0x60)` + PS/2 scancode decode); parse first token → dispatch table. **Commands**: `ls [path]` → `vfs_readdir()`; `cd path` → update cwd; `cat path` → `vfs_open/read/close()`; `cp src dst`; `mv src dst`; `rm path`; `pwd`; `fsck [drive:]` → `ixfs_fsck()` (TODO-fs); `fdisk` → print GPT partition table via `gpt_read()`; `reg-reset` → overwrite `SYSTEM` hive with `SYSTEM.bak` fallback; `reg-query key` → `registry_get()` + print; `reg-set key val` → `registry_set()`; `backup src dst` → `vfs_copy()` (chunked via kmalloc 4 KiB); `restore ts` → `restore_rollback(ts)`; `reboot` → `EFI_ResetSystem(RESET_COLD)`. **Safe mode** option: set `HKLM\SYSTEM\Boot\SafeMode=1` → `EFI_ResetSystem(RESET_WARM)` → kernel init reads flag → skip non-critical drivers.
+> → XREF: `08-graphics-ui/TODO-03 §3` -- F8 keyboard polling at early boot (before APIC/scheduler up); that section wires the key detection; §8 here implements the menu + shell loop. **Rendering**: the F8 menu itself is owned by `08-graphics-ui/TODO-13 §5` (boot framebuffer + `boot_font`, no WM); this section supplies the options it dispatches to and the recovery shell. The shell renders on the boot framebuffer with `boot_font` (UEFI GOP only: no VGA text mode, `0xB8000` does not exist on UEFI systems) and mirrors to serial (`COM1`). **Recovery shell**: small read-eval loop: `recovery_readline(buf, 256)` (PS/2 poll via `inb(0x60)` + PS/2 scancode decode); parse first token → dispatch table. **Commands**: `ls [path]` → `vfs_readdir_entry()`; `cd path` → update cwd; `cat path` → `vfs_open/read/close()`; `cp src dst`; `mv src dst`; `rm path`; `pwd`; `fsck [drive:]` → `ixfs_fsck()` (TODO-fs); `fdisk` → print GPT partition table via `gpt_read()`; `reg-reset` → overwrite `SYSTEM` hive with `SYSTEM.bak` fallback; `reg-query key` → `registry_get()` + print; `reg-set key val` → `registry_set()`; `backup src dst` → `vfs_copy()` (chunked via kmalloc 4 KiB); `restore ts` → `restore_rollback(ts)`; `reboot` → `EFI_ResetSystem(RESET_COLD)`. **Safe mode** option: set `HKLM\SYSTEM\Boot\SafeMode=1` → `EFI_ResetSystem(RESET_WARM)` → kernel init reads flag → skip non-critical drivers.
 
 - [/] Superseded: the F8 menu is implemented by `08-graphics-ui/TODO-13-boot-splash-recovery.md §5`
   - Do not build a second menu. This section provides `recovery_dispatch(option)` for the options below, which that menu must list (System Restore, Factory Reset and Startup Repair in addition to its own)
@@ -249,10 +249,10 @@ Rewrite UEFI boot entry, recompute GPT header CRCs, verify kernel ELF SHA-256 vs
 
 > [!NOTE]
 > Window: 480×400 px. **Categories** (checkbox + label + size):
-> - **Temp files** (`C:\Temp\*`): `vfs_readdir()` sum sizes
+> - **Temp files** (`C:\Temp\*`): `vfs_readdir_entry()` sum sizes
 > - **Recycle Bin** (`C:\Recycle\*`): `trash_size()` (09-desktop-shell/TODO-04)
 > - **Old restore points** (keep 3 newest): `restore_list()` → sum sizes of entries beyond 3
-> - **Cached update packages** (`C:\Temp\*.ipkg`): `vfs_readdir()` filter by `.ipkg`
+> - **Cached update packages** (`C:\Temp\*.ipkg`): `vfs_readdir_entry()` filter by `.ipkg`
 > - **Crash dumps** (`X:\Crash\Archived\*`): sum sizes (-> XREF: TODO-17 §8)
 > - **App logs** (`X:\Logs\events.*.log`): sum rotated log files (not current)
 > Total space at bottom: "Total: {N} MB will be freed". [Clean up system files] button: for each checked category → delete files; show `CTRL_PROGRESSBAR` during deletion; refresh sizes. **Weekly task**: `sched_task_add("disk_cleanup", disk_cleanup_auto, 7*86400, 1)` -- runs silently, clears Temp + archived dumps in `X:\Crash\` + old logs (> 7 days); `kevent_log(LOG_INFO, "cleanup", "Auto disk cleanup: freed %llu KB")`.

@@ -59,7 +59,7 @@ void wer_write_crash_report(struct interrupt_frame *frame, uint32_t exception,
 
 /* Prune the WER report directory toward at most `max` JSON reports, deleting
  * oldest-first by 14-digit timestamp (malformed names sort oldest). Best-effort,
- * not exact: vfs_readdir exposes only the first FAT32_MAX_DIR_ENTRIES live
+ * not exact: vfs_readdir_entry exposes only the first FAT32_MAX_DIR_ENTRIES live
  * entries with no truncation signal, so a directory padded with that many
  * foreign (non-report) files ahead of real reports can converge above `max`.
  * In practice X:\Crash\WER holds only PID_*.json reports, so the loop drives

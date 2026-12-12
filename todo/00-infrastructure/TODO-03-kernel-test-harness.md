@@ -68,6 +68,7 @@ title: "TODO-03 -- Kernel Test Harness"
 | 💎  |  11   |   §11   | Poisoned-boundary fixture so an overread fails a test    | §10          |  [x]   |
 | 💎  |  12   |   §12   | Assert or fix the 55 test-phase [FAIL] lines             | §5           |  [x]   |
 | 💎  |  13   |   §13   | Expect or attribute kernel errors per user-mode binary   | §12          |  [x]   |
+|     |  14   |   §14   | Red-first control for every staged regression test       | --           |  [ ]   |
 
 > 💎 = parity work -- Linux kernel self-test framework has `lib/fault-inject.c` (multi-allocator fault injection), `kunit_add_action` (test-scoped cleanup registry), `kcsan`/`kasan` fences, `kunit_kzalloc()` scratch helpers, and `kmemleak` leak detection. This TODO brings the same floor to the Impossible OS kernel test runner without requiring the Driver Verifier / WDK workflow Windows leans on.
 > **Order vs section-number:** Implementation Order is execution sequence; section numbers (§N) preserve file stability. §7 (action registry) ships at Order 2 because §3, §5, and §8 all consume it.
@@ -528,6 +529,22 @@ Section 12 brought the kernel unit-test phase to zero `[FAIL]` lines, but the us
 > **Verified:** 2026-11-11 | commit `402663245` | 8/8 items | build OK | tests 37618 kernel + 17 user-mode PASS; smoke PASS; lint 0 errors
 > **Accepted:** [L] the error window owns an error only on its owner's CPU, so a captured task dispatched on an AP would fail its binary once dispatch is per-CPU (reason: per-CPU dispatch is SMP phase-2 work) -> XREF: 03-memory-concurrency/TODO-07 §3 (item: "Keep the user-mode kernel error window correct once a captured task can run on an AP" at line 141)
 > **Quality reviewed:** 2026-11-11 | Codex 11x (design, adversarial x3, test-coverage x2, consistency, perf, re-adversarial x3) | 0H+6M+1L fixed, 0 open | scope: kernel-code-quality
+
+## 14. Run Every New Regression Test Red First
+
+> **Spawned-by:** root
+
+The native file services round 1 shipped an append test that opened the file at its end, where an overwrite and an append write the same bytes, so it passed with the bug present (02-kernel-core/TODO-12 section 35). The writer-side rule now covers every regression test (`implement-todo-section` step 8, `kernel-code-quality` Gate 8): revert the guarded hunk, rebuild, see the new assertion fail. This section makes that a script, so the control is run, not remembered.
+
+**Files:** `scripts/red-first.py` (new), its test under `scripts/tests/`, `.claude/skills/implement-todo-section/SKILL.md` step 8
+
+- [ ] `scripts/red-first.py` reads the staged diff, splits source hunks from test hunks, and lists each new or changed `TEST_ASSERT*` with the suite that registers it
+- [ ] For each source hunk it reverse-applies the hunk in a scratch worktree, builds through `run-artifact.sh`, runs the owning suite and records which new assertions failed
+- [ ] It reports a new assertion that stayed green under every reverted hunk as `NOT RED-FIRST` and exits 1; it never touches the primary tree or the index
+- [ ] It prints a `Red-first:` block ready for the commit body, and step 8 calls it in place of the manual revert
+- [ ] A fixture repository under `scripts/tests/` proves both verdicts: a test that guards its hunk, and one that passes with the hunk reverted
+
+**Test checkpoint:** run on this section's own fixture, the script names the test that cannot fail and exits 1; on the guarded fixture it exits 0 and prints the `Red-first:` block.
 
 ## OS Comparison
 

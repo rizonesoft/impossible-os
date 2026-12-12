@@ -40,8 +40,8 @@ static int ntfs_vfs_open(struct vfs_node *node, uint32_t flags);
 static int ntfs_vfs_close(struct vfs_node *node);
 static int ntfs_vfs_read(struct vfs_node *node, uint32_t offset,
                           uint32_t size, uint8_t *buffer);
-static struct vfs_dirent *ntfs_vfs_readdir(struct vfs_node *node,
-                                            uint32_t index);
+static int ntfs_vfs_readdir_entry(struct vfs_node *node, uint32_t index,
+                                  struct vfs_dirent *out);
 static struct vfs_node *ntfs_vfs_finddir(struct vfs_node *node,
                                           const char *name);
 static int ntfs_vfs_stat(struct vfs_node *node, struct vfs_stat *st);
@@ -98,7 +98,6 @@ static struct vfs_ops ntfs_file_ops = {
     .close     = ntfs_vfs_close,
     .read      = ntfs_vfs_read,
     .write     = ntfs_vfs_write_ro,
-    .readdir   = (void *)0,
     .finddir   = (void *)0,
     .create    = (void *)0,
     .unlink    = (void *)0,
@@ -117,7 +116,7 @@ static struct vfs_ops ntfs_dir_ops = {
     .close     = ntfs_vfs_close,
     .read      = (void *)0,
     .write     = (void *)0,
-    .readdir   = ntfs_vfs_readdir,
+    .readdir_entry = ntfs_vfs_readdir_entry,
     .finddir   = ntfs_vfs_finddir,
     .create    = ntfs_vfs_create_ro,
     .unlink    = ntfs_vfs_unlink_ro,
@@ -204,11 +203,10 @@ static int ntfs_vfs_read(struct vfs_node *node, uint32_t offset,
 
 /* ---- readdir: enumerate by index ---- */
 
-/* Static dirent for readdir return (single-threaded kernel) */
-static struct vfs_dirent ntfs_dirent;
-
-static struct vfs_dirent *ntfs_vfs_readdir(struct vfs_node *node,
-                                            uint32_t index)
+/* The index-th entry of a directory into the caller's `out`: VFS_DIR_ENTRY,
+ * VFS_DIR_END past the last, VFS_DIR_ERROR when the walk failed. */
+static int ntfs_vfs_readdir_entry(struct vfs_node *node, uint32_t index,
+                                  struct vfs_dirent *out)
 {
     struct ntfs_node_data *nd;
     uint64_t entry_inode;
@@ -216,23 +214,24 @@ static struct vfs_dirent *ntfs_vfs_readdir(struct vfs_node *node,
     uint64_t entry_size;
     int rc;
 
-    if (!node)
-        return (struct vfs_dirent *)0;
+    if (!node || !out)
+        return VFS_DIR_ERROR;
 
     nd = (struct ntfs_node_data *)node->fs_data;
     if (!nd || !nd->vol || !nd->is_directory)
-        return (struct vfs_dirent *)0;
+        return VFS_DIR_ERROR;
 
     rc = ntfs_readdir_entry(nd->vol, nd->inode, index,
-                             ntfs_dirent.name, VFS_MAX_NAME,
+                             out->name, VFS_MAX_NAME,
                              &entry_inode, &is_dir, &entry_size);
+    if (rc == NTFS_ERR_NOT_FOUND)
+        return VFS_DIR_END;
     if (rc != NTFS_OK)
-        return (struct vfs_dirent *)0;
+        return VFS_DIR_ERROR;
 
-    ntfs_dirent.inode = (uint32_t)(entry_inode & 0xFFFFFFFF);
-    ntfs_dirent.type = is_dir ? VFS_DIRECTORY : VFS_FILE;
-
-    return &ntfs_dirent;
+    out->inode = (uint32_t)(entry_inode & 0xFFFFFFFF);
+    out->type = is_dir ? VFS_DIRECTORY : VFS_FILE;
+    return VFS_DIR_ENTRY;
 }
 
 /* ---- finddir: name lookup ---- */
@@ -463,8 +462,10 @@ int ntfs_readdir_entry(struct ntfs_volume *vol, uint64_t dir_inode,
     ctx.out_size = out_size;
     ctx.found = 0;
 
-    ntfs_readdir(vol, dir_inode, readdir_by_index_cb, &ctx);
-
+    /* A walk that failed anywhere has no trustworthy index: an unread block's
+     * entries are missing, so the entry found at `index` may be the wrong one. */
+    if (ntfs_readdir(vol, dir_inode, readdir_by_index_cb, &ctx) != NTFS_OK)
+        return NTFS_ERR_IO;
     return ctx.found ? NTFS_OK : NTFS_ERR_NOT_FOUND;
 }
 

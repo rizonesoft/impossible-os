@@ -188,6 +188,91 @@ static void sys_exit(uint64_t code)
     task_exit((int32_t)code);
 }
 
+/* ---- SYS_READHANDLE / SYS_WRITEHANDLE ------------------------------------
+ * The object layer reads and writes kernel memory; the caller's buffer is
+ * ring-3 memory. Copy through a kernel buffer with the range-checked,
+ * fault-recovering try_copy helpers, so a kernel address is refused and a page
+ * that goes away mid-call fails the call instead of faulting the kernel. A
+ * read moves at most one buffer per call (a short read, as from any read); a
+ * write moves all of it, a buffer at a time, and stops at the first short
+ * write. Every caller of these numbers is ring 3. */
+#define SYS_HANDLE_IO_CHUNK (64u * 1024u)
+#define SYS_HANDLE_IO_PAGE  4096u
+
+static uint8_t *sys_handle_io_buf(uint32_t len, uint32_t *size_out)
+{
+    uint32_t n = len < SYS_HANDLE_IO_CHUNK ? len : SYS_HANDLE_IO_CHUNK;
+    uint8_t *b = (n <= SYS_HANDLE_IO_PAGE)
+               ? (uint8_t *)kmalloc(n)
+               : (uint8_t *)pmm_alloc_run((n + SYS_HANDLE_IO_PAGE - 1u) / SYS_HANDLE_IO_PAGE);
+
+    *size_out = b ? n : 0;
+    return b;
+}
+
+static void sys_handle_io_free(uint8_t *b, uint32_t n)
+{
+    if (n <= SYS_HANDLE_IO_PAGE)
+        kfree(b);
+    else
+        pmm_free_run(b, (n + SYS_HANDLE_IO_PAGE - 1u) / SYS_HANDLE_IO_PAGE);
+}
+
+static int64_t sys_readhandle(HANDLE handle, void *ubuf, uint32_t size)
+{
+    uint32_t kn;
+    uint8_t *kb;
+    int64_t got;
+
+    if (!ubuf || size == 0)
+        return -1;
+    if (ProbeForWrite(ubuf, size, 1) != STATUS_SUCCESS)
+        return -1;
+    kb = sys_handle_io_buf(size, &kn);
+    if (!kb)
+        return -1;
+    got = ob_file_read(&task_current()->handle_table, handle, kb, kn);
+    if (got > 0 && try_copy_to_user(ubuf, kb, (uint64_t)got) != STATUS_SUCCESS)
+        got = -1;   /* the bytes were consumed but the caller cannot take them */
+    sys_handle_io_free(kb, kn);
+    return got;
+}
+
+static int64_t sys_writehandle(HANDLE handle, const void *ubuf, uint32_t size)
+{
+    const uint8_t *src = (const uint8_t *)ubuf;
+    uint32_t kn, done = 0;
+    uint8_t *kb;
+    int64_t err = 0;
+
+    if (!ubuf || size == 0)
+        return -1;
+    if (ProbeForRead(ubuf, size, 1) != STATUS_SUCCESS)
+        return -1;
+    kb = sys_handle_io_buf(size, &kn);
+    if (!kb)
+        return -1;
+    while (done < size) {
+        uint32_t n = (size - done < kn) ? size - done : kn;
+        int64_t w;
+
+        if (try_copy_from_user(kb, src + done, n) != STATUS_SUCCESS) {
+            err = -1;
+            break;
+        }
+        w = ob_file_write(&task_current()->handle_table, handle, kb, n);
+        if (w < 0) {
+            err = -1;
+            break;
+        }
+        done += (uint32_t)w;
+        if ((uint32_t)w < n)
+            break;
+    }
+    sys_handle_io_free(kb, kn);
+    return done ? (int64_t)done : err;
+}
+
 /* SYS_READFILE: read a file from C:\ by name. Returns bytes via *bytes_out. */
 static NTSTATUS sys_readfile(uint64_t name_ptr, uint64_t buf_ptr,
                              uint64_t buf_size, uint64_t *bytes_out)
@@ -246,8 +331,9 @@ static NTSTATUS sys_readdir(uint64_t buf_ptr, uint64_t buf_size,
 {
     char *buf = (char *)buf_ptr;
     struct vfs_node *root = vfs_get_drive_root('C');
-    struct vfs_dirent *entry;
+    struct vfs_dirent ent, *entry = &ent;
     uint64_t i;
+    int got;
 
     if (!root || !buf || buf_size == 0)
         return STATUS_INVALID_PARAMETER;
@@ -261,8 +347,10 @@ static NTSTATUS sys_readdir(uint64_t buf_ptr, uint64_t buf_size,
             return STATUS_ACCESS_DENIED;
     }
 
-    entry = vfs_readdir(root, (uint32_t)index);
-    if (!entry)
+    got = vfs_readdir_entry(root, (uint32_t)index, entry);
+    if (got == VFS_DIR_ERROR)
+        return STATUS_IO_DEVICE_ERROR;
+    if (got != VFS_DIR_ENTRY)
         return STATUS_NO_MORE_FILES;
 
     for (i = 0; i < buf_size - 1 && entry->name[i]; i++)
@@ -1241,20 +1329,12 @@ static uint64_t syscall_handler(struct interrupt_frame *frame)
         ret = (int64_t)NtClose(&task_current()->handle_table, handle);
         break;
     }
-    case SYS_READHANDLE: {
-        HANDLE handle = (HANDLE)(int32_t)arg1;
-        void *buf = (void *)arg2;
-        uint32_t size = (uint32_t)arg3;
-        ret = ob_file_read(&task_current()->handle_table, handle, buf, size);
+    case SYS_READHANDLE:
+        ret = sys_readhandle((HANDLE)(int32_t)arg1, (void *)arg2, (uint32_t)arg3);
         break;
-    }
-    case SYS_WRITEHANDLE: {
-        HANDLE handle = (HANDLE)(int32_t)arg1;
-        const void *buf = (const void *)arg2;
-        uint32_t size = (uint32_t)arg3;
-        ret = ob_file_write(&task_current()->handle_table, handle, buf, size);
+    case SYS_WRITEHANDLE:
+        ret = sys_writehandle((HANDLE)(int32_t)arg1, (const void *)arg2, (uint32_t)arg3);
         break;
-    }
     case SYS_UNMAPVIEW: {
         uintptr_t base = (uintptr_t)arg1;
         ret = (int64_t)ObUnmapViewOfSectionByBase(task_current()->pid, base);

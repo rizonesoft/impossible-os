@@ -11,7 +11,7 @@ title: "TODO-03 -- Service Manager & Core Daemons"
 > **Goal:** Build the kernel service lifecycle manager -- a 32-slot static service table with Registry-backed definitions, start/stop/restart/status operations, PIT-ticked crash monitor with exponential backoff, critical-service BSOD gate, built-in daemons (netd/ntpd/registryd/indexd), a kernel notification queue, autostart program scanning, Win32 system-info stubs, and a minimal user account stub.
 
 > [!IMPORTANT]
-> **Already exists**: `task_create(entry, name)`, `task_create_user(entry, name)`, `task_exec(data, size)`, `task_fork()`, `task_waitpid(pid)` in `task.h`. `signal_send(pid, SIGTERM/SIGKILL)` in `signal.h`. `smp_cpu_count()` in `smp.h` + `acpi_get_cpu_count()` in `acpi.h`. `RegOpenKeyEx/RegSetValueEx/RegGetValue` for `HKLM\SYSTEM\Services` + per-user Registry. `vfs_readdir/vfs_finddir/vfs_mkdir/vfs_create` for home dir + startup scan. `shortcut_execute()` (TODO-02 §5) for autostart `.lnk` files. `notify_send()` (TODO-09 §6) for service failure toasts. `system_get_ticks()` for PIT-ticked monitor. **Missing**: all service manager infrastructure, `knotify_send`, `GetSystemInfo`, user account struct. Complete sections in order: user account stub → service manager core → auto-restart monitor → graceful degradation → `sc` shell command → built-in services → notification service → autostart programs → Win32 system info stubs.
+> **Already exists**: `task_create(entry, name)`, `task_create_user(entry, name)`, `task_exec(data, size)`, `task_fork()`, `task_waitpid(pid)` in `task.h`. `signal_send(pid, SIGTERM/SIGKILL)` in `signal.h`. `smp_cpu_count()` in `smp.h` + `acpi_get_cpu_count()` in `acpi.h`. `RegOpenKeyEx/RegSetValueEx/RegGetValue` for `HKLM\SYSTEM\Services` + per-user Registry. `vfs_readdir_entry/vfs_finddir/vfs_mkdir/vfs_create` for home dir + startup scan. `shortcut_execute()` (TODO-02 §5) for autostart `.lnk` files. `notify_send()` (TODO-09 §6) for service failure toasts. `system_get_ticks()` for PIT-ticked monitor. **Missing**: all service manager infrastructure, `knotify_send`, `GetSystemInfo`, user account struct. Complete sections in order: user account stub → service manager core → auto-restart monitor → graceful degradation → `sc` shell command → built-in services → notification service → autostart programs → Win32 system info stubs.
 
 ## Inputs
 
@@ -19,7 +19,7 @@ title: "TODO-03 -- Service Manager & Core Daemons"
 - `include/kernel/ipc/signal.h` -- `signal_send(pid, SIGTERM/SIGKILL)` -- used by §1 `svc_stop()` sequence
 - `include/kernel/drivers/pit.h` -- `system_get_ticks()`, `PIT_TARGET_FREQ` -- used by §3 `svc_monitor_tick()` timing and backoff
 - `include/registry.h` -- `RegGetValue/RegSetValueEx/RegOpenKeyEx` -- used by §1 service Registry definitions, §9 user Registry hive, §7 RunOnce/Run
-- `include/kernel/fs/vfs.h` -- `vfs_readdir`, `vfs_mkdir`, `vfs_create` -- used by §9 home dir creation, §7 startup scan
+- `include/kernel/fs/vfs.h` -- `vfs_readdir_entry`, `vfs_mkdir`, `vfs_create` -- used by §9 home dir creation, §7 startup scan
 - `include/kernel/smp.h` -- `smp_cpu_count()` -- used by §8 `GetSystemInfo.dwNumberOfProcessors`
 - `include/desktop/notify.h` (08-graphics-ui/TODO-11 §5) -- `notify_send()` -- used by §4 service failure toast and §7 `knotify_send()` drain
 - `include/desktop/shortcut.h` (TODO-02 §5) -- `shortcut_execute()` -- used by §7 autostart `.lnk` execution
@@ -192,10 +192,10 @@ Scan `C:\Users\Default\AppData\Startup\` for `.lnk` files after desktop fully in
 **Files:** `src/desktop/autostart.c` (new), `include/desktop/autostart.h` (new)
 
 > [!NOTE]
-> Autostart runs after `desktop_init()` completes and all built-in services are RUNNING -- ensures that autostart apps have the full desktop available. **Startup folder scan**: `vfs_finddir(vfs_root, "C:\\Users\\Default\\AppData\\Startup\\")` → `vfs_readdir()` loop; for each `.lnk` file: `shortcut_execute(path)`. Failure: if `shortcut_execute()` returns -1: `knotify_send("autostart", "Failed: {name}", KNOTIFY_WARN)`. **RunOnce**: `RegGetValue(HKLM, "SYSTEM\\Boot\\RunOnce\\", NULL)` → enumerate subkeys; for each: execute command string; delete key after execution. **Run**: same but do not delete key. **Order**: Run first, then RunOnce (matches Windows behavior), then Startup folder.
+> Autostart runs after `desktop_init()` completes and all built-in services are RUNNING -- ensures that autostart apps have the full desktop available. **Startup folder scan**: `vfs_finddir(vfs_root, "C:\\Users\\Default\\AppData\\Startup\\")` → `vfs_readdir_entry()` loop; for each `.lnk` file: `shortcut_execute(path)`. Failure: if `shortcut_execute()` returns -1: `knotify_send("autostart", "Failed: {name}", KNOTIFY_WARN)`. **RunOnce**: `RegGetValue(HKLM, "SYSTEM\\Boot\\RunOnce\\", NULL)` → enumerate subkeys; for each: execute command string; delete key after execution. **Run**: same but do not delete key. **Order**: Run first, then RunOnce (matches Windows behavior), then Startup folder.
 
 - [ ] `void autostart_run(void)` -- called from `desktop_init()` after services are RUNNING
-- [ ] `autostart_run_startup_folder()`: `vfs_readdir("C:\\Users\\Default\\AppData\\Startup\\")` loop; filter `.lnk`; `shortcut_execute()`; `knotify_send()` on error
+- [ ] `autostart_run_startup_folder()`: `vfs_readdir_entry("C:\\Users\\Default\\AppData\\Startup\\")` loop; filter `.lnk`; `shortcut_execute()`; `knotify_send()` on error
 - [ ] `autostart_run_registry()`: enumerate `HKLM\SYSTEM\Boot\Run` subkeys; execute each value as a command string via `file_assoc_open()` or `shortcut_execute()`
 - [ ] `autostart_run_once()`: enumerate `HKLM\SYSTEM\Boot\RunOnce`; execute; `RegDeleteKey()` after each
 - [ ] Execution order: `autostart_run_registry()` → `autostart_run_once()` → `autostart_run_startup_folder()`

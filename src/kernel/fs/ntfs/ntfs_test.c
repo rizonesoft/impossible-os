@@ -168,22 +168,21 @@ static int read_file_via_vfs(struct vfs_node *root, const char *path,
 
 static void test_root_listing(struct vfs_node *root)
 {
-    struct vfs_dirent *de;
+    struct vfs_dirent ent, *de = &ent;
     int count = 0;
     int found_test = 0;
     int found_empty = 0;
     int found_large = 0;
     uint32_t idx;
 
-    if (!root->ops || !root->ops->readdir) {
+    if (!root->ops || !root->ops->readdir_entry) {
         test_fail("root_listing", "readdir not supported");
         return;
     }
 
     /* Enumerate root directory entries */
     for (idx = 0; idx < 200; idx++) {
-        de = root->ops->readdir(root, idx);
-        if (!de) break;
+        if (vfs_readdir_entry(root, idx, de) != VFS_DIR_ENTRY) break;
 
         count++;
         if (test_strcmp(de->name, "test.txt") == 0) found_test = 1;
@@ -469,7 +468,7 @@ static void test_deep_dir(struct vfs_node *root)
 static void test_many_files(struct vfs_node *root)
 {
     struct vfs_node *dir;
-    struct vfs_dirent *de;
+    struct vfs_dirent ent, *de = &ent;
     int count = 0;
     uint32_t idx;
 
@@ -484,15 +483,14 @@ static void test_many_files(struct vfs_node *root)
         return;
     }
 
-    if (!dir->ops || !dir->ops->readdir) {
+    if (!dir->ops || !dir->ops->readdir_entry) {
         test_fail("many_files", "readdir not supported on dir");
         return;
     }
 
     /* Count entries */
     for (idx = 0; idx < 200; idx++) {
-        de = dir->ops->readdir(dir, idx);
-        if (!de) break;
+        if (vfs_readdir_entry(dir, idx, de) != VFS_DIR_ENTRY) break;
         count++;
     }
 
@@ -513,16 +511,16 @@ static void test_long_filename(struct vfs_node *root)
     /* The test image has a file with a 200+ character name.
      * Search root for any entry with name length > 100 characters.
      * This verifies UTF-16LE -> ASCII decoding and length handling. */
-    struct vfs_dirent *de;
+    struct vfs_dirent ent, *de = &ent;
     uint32_t idx = 0;
     int found = 0;
 
-    if (!root || !root->ops || !root->ops->readdir) {
+    if (!root || !root->ops || !root->ops->readdir_entry) {
         test_fail("long_filename", "root readdir unavailable");
         return;
     }
 
-    while ((de = root->ops->readdir(root, idx)) != NULL) {
+    while (vfs_readdir_entry(root, idx, de) == VFS_DIR_ENTRY) {
         uint32_t len = test_strlen(de->name);
         if (len > 100) {
             found = 1;
@@ -3158,7 +3156,7 @@ static void test_max_filename(struct ntfs_volume *vol, struct vfs_node *root)
 {
     /* The test disk script creates a file with 200+ char UTF-16LE name.
      * We scan the root directory for any entry with name_len > 100. */
-    struct vfs_dirent *de;
+    struct vfs_dirent ent, *de = &ent;
     uint32_t idx = 0;
     int found_long = 0;
     (void)vol;
@@ -3167,7 +3165,7 @@ static void test_max_filename(struct ntfs_volume *vol, struct vfs_node *root)
         test_fail("max_filename", "no root"); return;
     }
 
-    while ((de = vfs_readdir(root, idx)) != NULL) {
+    while (vfs_readdir_entry(root, idx, de) == VFS_DIR_ENTRY) {
         int len = 0;
         const char *p = de->name;
         while (*p) { len++; p++; }

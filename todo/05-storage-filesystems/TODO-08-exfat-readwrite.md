@@ -137,7 +137,7 @@ Walk directory cluster chains. Assemble entry sets. Emit `vfs_dirent` per valid 
 - [ ] End-of-directory: entry type `0x00` means no more entries after this point; break loop
 - [ ] `exfat_dir_lookup(vol, dir_inode, name_utf8, &result)`: `exfat_readdir()` with a name-compare callback using `exfat_name_cmp()`; return the first matching `exfat_inode_t`
 - [ ] VFS `finddir` callback: `exfat_vfs_finddir(vfs_node, name)` → `exfat_dir_lookup()` → return `vfs_node_t*`
-- [ ] VFS `readdir` callback: `exfat_vfs_readdir(vfs_node, index)` → walk to `index`-th entry; return `vfs_dirent`
+- [ ] VFS `readdir` callback: `exfat_vfs_readdir_entry(vfs_node, index, &ent)` → walk to `index`-th entry; return `vfs_dirent`
 - [ ] Commit: `"fs/exfat: directory read -- cluster chain walk, entry set scan, finddir, readdir VFS callbacks"`
 
 ## 6. File Read

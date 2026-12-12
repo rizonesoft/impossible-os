@@ -1057,3 +1057,19 @@ A: (run decision, 2026-12-11) The handlers take Windows' native arguments now an
 ## Q132 (reviewer pin): which model is Astra after the operator moved Codex to GPT-6.3 Astra?
 
 A: (operator decision 2026-12-11, applied by the run 2026-12-12) `gpt-6.3-astra`. `~/.codex/config.toml` already named it while `.conclave/reviewers.toml` still pinned `gpt-6.2-astra`, so `review_pin.check_codex_model` refused every pass. The move made in the `../impossible-os-astra63` worktree (pin, Codex config policy, docs, judge routing in `scripts/mechanics.py`, their tests) was cherry-picked onto main rather than redone. Passes already returned on 6.2 keep their receipts; the TODO-12 section 35 round the move interrupted (rc 143, no verdict, not counted) is re-dispatched on 6.3. Reversal: point the config and the pin back at `gpt-6.2-astra`.
+
+## Q133 (02-kernel-core/TODO-12 section 35, watcher class fixes): how does a filesystem hand out a directory entry?
+
+A: (run decision, 2026-12-12) Only by copying it into the caller's storage: `vfs_readdir_entry()` returns VFS_DIR_ENTRY, VFS_DIR_END or VFS_DIR_ERROR, and the pointer `readdir` op and `vfs_readdir()` are deleted from every filesystem and caller (NTFS, FAT32, IXFS, WER, boot storage, klog, the legacy syscall). An unreadable directory is an error, never its end. Reversal: re-adding a pointer op is one header line, but every caller would again read storage a lock owns after the lock is gone.
+
+## Q134 (02-kernel-core/TODO-12 section 35): how are writes to one file kept from overwriting each other?
+
+A: (run decision, 2026-12-12) One `mutex_t write_lock` per `vfs_node`, taken by `vfs_write`, `vfs_append`, `vfs_truncate_node` and the held-write API (`vfs_write_begin` / `vfs_write_held` / `vfs_write_end`) that NtWriteFile uses to choose end-of-file and write under one hold. The lock is skipped while a panic is in progress, so the crash path can still write. It may be held across a copy from the caller (as Linux holds i_rwsem). Reversal: per-call, the lock is local to vfs.c; removing it reopens the lost-append race the regression test measures.
+
+## Q135 (02-kernel-core/TODO-12 section 35): how do the file services touch the caller's memory?
+
+A: (run decision, 2026-12-12) Through a kernel buffer of at most 64 KiB per step (kmalloc up to 4 KiB, a page run above), filled and drained with `nt_get` / `nt_put` by previous mode, after a probe of the whole buffer before any side effect; the IO_STATUS_BLOCK, handle and Key out-parameters are written the same way and only after the operation succeeded. A partial transfer returns success with the count moved, except when the caller's memory faulted. New statuses: STATUS_PIPE_BROKEN for a closed pipe, STATUS_IO_DEVICE_ERROR or STATUS_INVALID_DEVICE_REQUEST for a failed or unsupported filesystem write (it was STATUS_INVALID_HANDLE). The legacy SYS_READHANDLE / SYS_WRITEHANDLE copy the same way at the syscall entry, and a FAT32 write that stores none of its bytes returns -1 instead of 0. Reversal: the chunk size is one constant; the statuses are ABI and would need every caller checked.
+
+## Q136 (operator via watcher, 2026-12-12): what stops writer-side defect classes from recurring?
+
+A: (operator direction, recorded by the run 2026-12-12) Three rules. kernel-code-quality Gate 5 gains "publish a handle, offset or out-param only after the operation succeeded" and "never hand out storage a lock owns". Every regression test runs red first: revert the fix, rebuild, see the new assertion fail, and say so in the commit body (`Red-first:` lines, implement-todo-section step 8). A script that runs that control from the staged diff is filed as 00-infrastructure/TODO-03 section 14. Reversal: the rules are text; the script is a section not yet built.

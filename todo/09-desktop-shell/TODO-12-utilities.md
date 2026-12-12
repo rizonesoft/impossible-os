@@ -24,7 +24,7 @@ title: "TODO-12 -- Task Manager, Device Manager & Core Utilities"
 - `include/kernel/acpi.h` -- `acpi_get_cpu_count()` -- §9 system info
 - `include/kernel/timer.h` -- `uptime()`, `system_get_ticks()` -- §1 CPU% rolling sample
 - `include/registry.h` -- `HKCU\...\Calendar\Events\*`, `HKLM\...\Uninstall\*` -- §8 calendar events, §9 software env
-- `include/kernel/fs/vfs.h` -- `vfs_readdir`, `vfs_stat` -- §5 next/prev image in folder, §8 scan
+- `include/kernel/fs/vfs.h` -- `vfs_readdir_entry`, `vfs_stat` -- §5 next/prev image in folder, §8 scan
 - `include/desktop/controls.h` (08-graphics-ui/TODO-05, TODO-06) -- `CTRL_TREEVIEW`, `CTRL_TABSTRIP`, `dialog_file_open()` -- §4 device tree, §7 archive, §9 tabs
 - `include/kernel/zip.h` (TODO-04 §6) -- `zip_open/extract/list/add_file()` -- §1 archive manager
 - `include/kernel/time.h` (TODO-10) -- `time_now()`, `time_to_datetime()`, `time_format()` -- §9 calendar, §1 CPU%
@@ -51,7 +51,7 @@ title: "TODO-12 -- Task Manager, Device Manager & Core Utilities"
 | --- | :---: | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | :----: |
 | 💎  |   1   | §1 Shell commands -- `cd/pwd/mkdir/rmdir/cp/mv/rm/touch/whoami/date/free`, `>`/`>>`         | `vfs_create/rename/unlink` (exist; directories via `vfs_create`); `auth_get_current_user()` (TODO-06)                                                 |  [ ]   |
 | 💎  |   2   | §2 Calculator -- button grid, two-operand, memory, division-by-zero, keyboard               | `kmath_sqrt/pow` (exist); `sin/cos/tan/log` in `include/libc/math.h` (exist); `gfx_fill_rounded_rect()` (exists)                                      |  [/]   |
-| 💎  |   3   | §3 Image Viewer -- `image_load/scale`, fit/zoom/pan, prev/next folder, slideshow            | `image_load/scale` (exist); `vfs_readdir` (exists); `wallpaper_set()` (D08 T09 §3)                                                                    |  [/]   |
+| 💎  |   3   | §3 Image Viewer -- `image_load/scale`, fit/zoom/pan, prev/next folder, slideshow            | `image_load/scale` (exist); `vfs_readdir_entry` (exists); `wallpaper_set()` (D08 T09 §3)                                                                    |  [/]   |
 | ⭐  |   4   | §4 Screenshot enhancements -- Win+Shift+S region select, dim overlay, rubber-band, escape   | D08 T09 §5 screenshot module; `image_save_bmp()` (exists); `clipboard_set()` (TODO-01)                                                                |  [/]   |
 | 💎  |   5   | §5 Archive Manager -- browse `.zip`, Extract All, Add Files, New archive                    | `zip_open/extract/list/add_file()` (TODO-04 §4); `dialog_file_open()` (D08 T06 §8)                                                                    |  [/]   |
 | ⭐  |   6   | §6 Calendar -- month grid, events pane, Registry events, taskbar clock integration          | `time_now/to_datetime()` (08-graphics-ui/TODO-12 §1); Registry (exists); 08-graphics-ui/TODO-12 §3 taskbar clock                                      |  [/]   |
@@ -70,7 +70,7 @@ title: "TODO-12 -- Task Manager, Device Manager & Core Utilities"
 **Files:** `user/cmd.c` (extend; the shell is the user-mode `cmd.exe`, so directory and file commands need syscalls, not direct VFS calls)
 
 > [!NOTE]
-> **`cd <path>`**: `vfs_finddir_path(path)` → update `g_cwd`; handle relative paths (prepend `g_cwd`). **`pwd`**: print `g_cwd`. **`mkdir <path>`**: `vfs_mkdir(abs_path)`. **`rmdir <path>`**: `vfs_unlink(path)` if directory and empty (check `vfs_readdir()` returns NULL on first call). **`cp <src> <dst>`**: use `filemgr_copy_file()` pattern (PMM 64 KiB buffer). **`mv <src> <dst>`**: `vfs_rename(src, dst)`. **`rm <path>`**: `vfs_unlink(path)` (warn: no trash). **`touch <path>`**: `vfs_stat()` → if exists: update mtime (via `ixfs_set_mtime()` stub); else: `vfs_create(path, VFS_TYPE_FILE)`. **`whoami`**: `auth_get_current_user()->username` (TODO-06). **`date`**: `time_now()` → `time_format()`. **`free`**: `pmm_get_total_frames() * 4096` total; `pmm_get_free_frames() * 4096` free; print in KiB. **Output redirect**: in shell line parser: if token `>` found: open file for write (truncate); route `kprintf` fd to file node. `>>` appends. **Tab completion stretch**: on Tab: scan `g_cwd` via `vfs_readdir()`; filter by prefix; complete unique match or print ambiguous list. **Pipe `|` stretch**: split command at `|`; `pipe_create(fds)`; left side `>` to fds[1]; right side reads from fds[0]. **`&&` stretch**: run left; if exit code 0 → run right.
+> **`cd <path>`**: `vfs_finddir_path(path)` → update `g_cwd`; handle relative paths (prepend `g_cwd`). **`pwd`**: print `g_cwd`. **`mkdir <path>`**: `vfs_mkdir(abs_path)`. **`rmdir <path>`**: `vfs_unlink(path)` if directory and empty (check `vfs_readdir_entry()` returns NULL on first call). **`cp <src> <dst>`**: use `filemgr_copy_file()` pattern (PMM 64 KiB buffer). **`mv <src> <dst>`**: `vfs_rename(src, dst)`. **`rm <path>`**: `vfs_unlink(path)` (warn: no trash). **`touch <path>`**: `vfs_stat()` → if exists: update mtime (via `ixfs_set_mtime()` stub); else: `vfs_create(path, VFS_TYPE_FILE)`. **`whoami`**: `auth_get_current_user()->username` (TODO-06). **`date`**: `time_now()` → `time_format()`. **`free`**: `pmm_get_total_frames() * 4096` total; `pmm_get_free_frames() * 4096` free; print in KiB. **Output redirect**: in shell line parser: if token `>` found: open file for write (truncate); route `kprintf` fd to file node. `>>` appends. **Tab completion stretch**: on Tab: scan `g_cwd` via `vfs_readdir_entry()`; filter by prefix; complete unique match or print ambiguous list. **Pipe `|` stretch**: split command at `|`; `pipe_create(fds)`; left side `>` to fds[1]; right side reads from fds[0]. **`&&` stretch**: run left; if exit code 0 → run right.
 
 - [ ] `void cmd_cd(int argc, char **argv)` -- `vfs_finddir_path()`; update `g_cwd`; relative path resolution
 - [ ] `void cmd_pwd(int argc, char **argv)` -- print `g_cwd`
@@ -79,7 +79,7 @@ title: "TODO-12 -- Task Manager, Device Manager & Core Utilities"
 - [ ] `void cmd_mv(int argc, char **argv)` -- `vfs_rename()`
 - [ ] `void cmd_whoami(...)`, `cmd_date(...)`, `cmd_free(...)`
 - [ ] Output redirect: `>` and `>>` token detection in shell line parser; file-node redirect
-- [ ] Stretch: Tab completion: `vfs_readdir()` prefix match; fill command buffer
+- [ ] Stretch: Tab completion: `vfs_readdir_entry()` prefix match; fill command buffer
 - [ ] Stretch: `|` pipe: `pipe_create()`; fork two command evaluations; connect stdio
 - [ ] Kernel diagnostic commands: `irq list` (print GSI/vector/handler/fire-count/shared/quarantined table from the `irq.c` registry) and `boot-timeline` (render `X:\Perf\boot-timeline.json`) -- deferred from `01-boot-platform/TODO-11-interrupt-timer-arch.md` §5, §9
 - [ ] Register all in command dispatch table with usage strings

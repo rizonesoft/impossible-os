@@ -125,7 +125,7 @@ struct fat32_volume {
     struct fat32_file   dir_files[FAT32_MAX_DIR_ENTRIES];
     uint32_t            dir_file_count;
     uint32_t            dir_cached_cluster;  /* cluster whose entries are in dir_files[] */
-    struct vfs_dirent   dirent;
+#define FAT32_DIR_CACHE_NONE 0u   /* no listing cached: cluster 0 is never a directory */
     uint8_t             sector_buf[512];
     /* Sector cache */
     scache_entry_t      cache[SCACHE_SLOTS];
@@ -289,7 +289,7 @@ int      fat32_find_free_dir_slot(struct fat32_volume *vol,
 int      fat32_write_dir_entry(struct fat32_volume *vol, uint32_t sector,
                                 uint32_t offset,
                                 const struct fat32_dir_entry *entry);
-void     fat32_read_dir(struct fat32_volume *vol, uint32_t cluster);
+int      fat32_read_dir(struct fat32_volume *vol, uint32_t cluster);
 int      fat32_update_dir_size(struct fat32_volume *vol, uint32_t search_dir,
                                 uint32_t target_fc, uint32_t new_size);
 void     fat32_stamp_create(struct fat32_dir_entry *de);

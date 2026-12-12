@@ -266,11 +266,35 @@ uint32_t ixfs_hash_lookup(struct ixfs_volume *vol, struct ixfs_vnode *v, const c
     return IXFS_HASH_CHAIN_END;
 }
 
-/* Get or create a vnode for an inode number */
+/* Whether a retired slot (`ixfs_unlink` set its ino to 0) can take another
+ * inode: nobody holds it open, and no slot still in use names it as its
+ * parent (a renamed or deleted-while-open child keeps that pointer, and
+ * delete-on-close unlinks through it). */
+static int ixfs_vnode_reusable(const struct ixfs_volume *vol, uint32_t slot)
+{
+    const struct ixfs_vnode *s = &vol->vnodes[slot];
+    uint32_t k;
+
+    if (s->ino != 0 || s->node.ref_count != 0)
+        return 0;
+    for (k = 0; k < vol->vnode_count; k++) {
+        const struct ixfs_vnode *o = &vol->vnodes[k];
+        if (k != slot && o->node.parent == &s->node && (o->ino != 0 || o->node.ref_count != 0))
+            return 0;
+    }
+    return 1;
+}
+
+/* Get or create a vnode for an inode number. The table never forgets a slot
+ * by appending past it: a slot `ixfs_unlink` retired is taken again once
+ * nothing refers to it, so creating and deleting files does not use the
+ * table up. */
 struct ixfs_vnode *ixfs_get_vnode(struct ixfs_volume *vol, uint32_t ino)
 {
     uint32_t i;
+    uint32_t reuse = IXFS_MAX_OPEN_NODES;
     struct ixfs_vnode *v;
+    struct ixfs_inode inode;
 
     /* Reject before the CACHE SCAN, which is the part `ixfs_read_inode`'s
      * boundary cannot cover: `ixfs_unlink` retires a slot by writing
@@ -289,17 +313,30 @@ struct ixfs_vnode *ixfs_get_vnode(struct ixfs_volume *vol, uint32_t ino)
             return &vol->vnodes[i];
     }
 
-    /* Create new */
-    if (vol->vnode_count >= IXFS_MAX_OPEN_NODES)
+    /* A retired slot first, then the next unused one. The inode is read
+     * before any slot is touched, so a failed read leaves the table as it
+     * was. */
+    for (i = 0; i < vol->vnode_count && reuse == IXFS_MAX_OPEN_NODES; i++) {
+        if (ixfs_vnode_reusable(vol, i))
+            reuse = i;
+    }
+    if (reuse == IXFS_MAX_OPEN_NODES && vol->vnode_count >= IXFS_MAX_OPEN_NODES)
+        return (struct ixfs_vnode *)0;
+    if (ixfs_read_inode(vol, ino, &inode) != 0)
         return (struct ixfs_vnode *)0;
 
-    v = &vol->vnodes[vol->vnode_count];
+    if (reuse != IXFS_MAX_OPEN_NODES) {
+        v = &vol->vnodes[reuse];
+        ixfs_hash_free(v);
+    } else {
+        v = &vol->vnodes[vol->vnode_count];
+        vol->vnode_count++;
+    }
+    __builtin_memset(&v->node, 0, sizeof(v->node));
     v->ino = ino;
     v->vol = vol;
     v->dir_hash = (struct ixfs_dir_hash *)0;
-
-    if (ixfs_read_inode(vol, ino, &v->inode) != 0)
-        return (struct ixfs_vnode *)0;
+    v->inode = inode;
 
     v->node.inode = ino;
     v->node.size = v->inode.i_size;
@@ -314,7 +351,5 @@ struct ixfs_vnode *ixfs_get_vnode(struct ixfs_volume *vol, uint32_t ino)
         v->node.type = VFS_FILE;
         v->node.ops = &ixfs_file_ops;
     }
-
-    vol->vnode_count++;
     return v;
 }

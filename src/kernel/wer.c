@@ -27,7 +27,7 @@
  * reports are deleted per directory enumeration: each unlink invalidates the
  * FAT32 per-directory readdir cache, so batching amortizes the cache rebuild.
  * WER_PRUNE_SCAN_GUARD bounds dirents walked per pass and is deliberately NOT
- * tied to any filesystem cache size -- vfs_readdir returning NULL is the real
+ * tied to any filesystem cache size -- vfs_readdir_entry returning END is the real
  * end-of-enumeration signal; this is only a runaway backstop. */
 #define WER_PRUNE_BATCH         8u
 #define WER_PRUNE_SCAN_GUARD    8192u
@@ -112,7 +112,7 @@ static void wer_victim_insert(char vict[][VFS_MAX_NAME], uint64_t *vkey,
  * reports, unlinks them, then re-enumerates until a full pass sees <= max
  * reports. Batching bounds the FAT32 dir-cache rebuilds an unlink forces.
  *
- * Best-effort, not exact: FAT32 vfs_readdir surfaces only the first
+ * Best-effort, not exact: FAT32 vfs_readdir_entry surfaces only the first
  * FAT32_MAX_DIR_ENTRIES live entries with no truncation signal, so a WER
  * directory padded with that many *foreign* (non-report) files ahead of real
  * reports can hide reports past the window and converge above the cap. In
@@ -144,7 +144,7 @@ uint32_t wer_prune_reports(const char *dir, uint32_t max)
 
     for (;;) {
         struct vfs_node *dnode;
-        struct vfs_dirent *de;
+        struct vfs_dirent ent, *de = &ent;
         uint32_t idx = 0, count = 0;
         char vict[WER_PRUNE_BATCH][VFS_MAX_NAME];
         uint64_t vkey[WER_PRUNE_BATCH];
@@ -157,7 +157,7 @@ uint32_t wer_prune_reports(const char *dir, uint32_t max)
         dnode = vfs_open(dirpath, VFS_O_READ);
         if (!dnode) break;
 
-        while ((de = vfs_readdir(dnode, idx++)) != 0) {
+        while (vfs_readdir_entry(dnode, idx++, de) == VFS_DIR_ENTRY) {
             uint64_t ts, key;
             uint32_t h;
             int fi, skip = 0;

@@ -883,6 +883,7 @@ static int walk_node_entries(const uint8_t *entries_base,
 int ntfs_readdir(struct ntfs_volume *vol, uint64_t dir_inode,
                  ntfs_readdir_cb callback, void *user_data)
 {
+    int walk_err = NTFS_OK;
     uintptr_t rec_phys = 0;
     uint8_t *rec_buf = NULL;
     struct ntfs_mft_header hdr;
@@ -1083,6 +1084,8 @@ int ntfs_readdir(struct ntfs_volume *vol, uint64_t dir_inode,
                             klog(LOG_DEBUG, "ntfs",
                                  "readdir: VCN %u read_indx err %d",
                                  (uint64_t)vcn, (uint64_t)rc);
+                            if (walk_err == NTFS_OK)
+                                walk_err = rc;
                             indx_index++;
                             continue;
                         }
@@ -1090,6 +1093,8 @@ int ntfs_readdir(struct ntfs_volume *vol, uint64_t dir_inode,
                         rc = ntfs_parse_indx_entries(indx_buf, &indx_nh,
                                                       &indx_entries);
                         if (rc != NTFS_OK) {
+                            if (walk_err == NTFS_OK)
+                                walk_err = rc;
                             indx_index++;
                             continue;
                         }
@@ -1124,5 +1129,7 @@ int ntfs_readdir(struct ntfs_volume *vol, uint64_t dir_inode,
     }
 
     pmm_free_frame(rec_phys);
-    return NTFS_OK;
+    /* A block of the index that could not be read or parsed is reported once
+     * the walk ends: the entries it held are missing from what was walked. */
+    return walk_err;
 }

@@ -219,9 +219,10 @@ Recursive directory size walker. CLI tree output. GUI treemap (rectangles sized 
 **Files:** `src/shell/cmd_diskuse.c` (new), `src/desktop/dlg_diskuse.c` (new)
 
 > [!NOTE]
-> Treemap algorithm: squarified treemap -- recursively divide the rectangle proportional to subdirectory sizes; assign a color per top-level subdirectory (hue rotated); label each cell when wide enough (> 40 px). Walker: BFS over the VFS using `vfs_readdir()` + `vfs_stat()`; accumulate `total_bytes` per directory; sort children by size descending; stop at symlinks to avoid cycles. CLI output format: similar to `du -sh --max-depth=2` on Linux; column-aligned tree with size + percentage of parent.
+> Treemap algorithm: squarified treemap -- recursively divide the rectangle proportional to subdirectory sizes; assign a color per top-level subdirectory (hue rotated); label each cell when wide enough (> 40 px). Walker: BFS over the VFS using `vfs_readdir_entry()` + `vfs_stat()`; accumulate `total_bytes` per directory; sort children by size descending; stop at symlinks to avoid cycles. CLI output format: similar to `du -sh --max-depth=2` on Linux; column-aligned tree with size + percentage of parent.
 
-- [ ] `diskuse_walk(path, max_depth, &node_tree, progress_cb)`: BFS via `vfs_readdir`/`vfs_stat`; build `du_node_t { name[256], path[1024], size_bytes, child_count, children[] }`; follow `GetFileSizeEx` for files; skip mountpoints and symlinks to avoid loops
+- [ ] `diskuse_walk(path, max_depth, &node_tree, progress_cb)`: BFS via `vfs_readdir_entry`/`vfs_stat`, skipping mountpoints and symlinks to avoid loops
+  - Build `du_node_t { name[256], path[1024], size_bytes, child_count, children[] }`; follow `GetFileSizeEx` for files
 - [ ] CLI: `diskuse <path> [/depth=N] [/sort=size|name] [/top=N]`; default depth = 2; tree output with size prefixes; `/top=N` prints largest N files flat
 - [ ] GUI `dlg_diskuse_open(path)`: header: drive letter + total/used/free; tab 1 "Treemap": squarified rectangles; click → drill in; breadcrumb nav; hover tooltip with size + %; tab 2 "Largest Files": sortable table (name, path, size, last modified); tab 3 "Tree": collapsible directory tree with size column; right-click on any item: `Open`, `Delete`, `Properties`
 - [ ] Delete from diskuse: `DeleteFileW` / `RemoveDirectoryW` → refresh treemap

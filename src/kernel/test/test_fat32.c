@@ -2047,10 +2047,15 @@ static void test_fat32_write_reports_only_recorded_bytes(void)
                    "a failed size update reports only the bytes below the recorded size");
     TEST_ASSERT_EQ((uint32_t)f.node.size, 3u, "the in-memory size stays the disk's");
     TEST_ASSERT_EQ(f.file_size, 3u, "and so does the driver's");
-    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 3, 2, (const uint8_t *)"9\n"), 0,
-                   "an append whose size cannot be recorded reports nothing");
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 3, 2, (const uint8_t *)"9\n"), -1,
+                   "an append whose size cannot be recorded fails, not a zero-byte success");
     fx.fail_write_lba = FX_NO_FAULT;
     TEST_ASSERT_EQ(fx_size_on_disk(&fx, "seq.txt"), 3u, "the entry still records 3 bytes");
+
+    fx.fail_read_lba = cluster_to_sector(fx.vol, f.first_cluster);
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, 2, (const uint8_t *)"77"), -1,
+                   "a write whose cluster cannot be read stores nothing and fails");
+    fx.fail_read_lba = FX_NO_FAULT;
     fx_close(&fx);
 }
 
@@ -2085,6 +2090,43 @@ static void test_fat32_unlinked_first_cluster_fails_write(void)
     TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, 3, (const uint8_t *)"42\n"), 3,
                    "the write succeeds once the device recovers");
     TEST_ASSERT_EQ(fx_size_on_disk(&fx, "empty.txt"), 3u, "and the entry records it");
+    fx_close(&fx);
+}
+
+/* A directory whose cluster cannot be read is an error, never an empty listing:
+ * the enumeration used to report the end of a directory it never read, so a
+ * caller saw "no files" and the empty cache was then trusted as current. */
+static void test_fat32_unreadable_dir_is_error(void)
+{
+    struct fx_volume fx;
+    struct fat32_file dir;
+    struct vfs_dirent ent;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "a.txt"), 0, "file created");
+    scache_flush(fx.vol);
+    scache_invalidate(fx.vol);
+    fx.vol->dir_file_count = 0;
+    fx.vol->dir_cached_cluster = FAT32_DIR_CACHE_NONE;
+
+    memset(&dir, 0, sizeof(dir));
+    dir.volume = fx.vol;
+    dir.first_cluster = FX_ROOT_CLUSTER;
+    dir.node.fs_data = &dir;
+    dir.node.type = VFS_DIRECTORY;
+    dir.node.ops = &fat32_dir_ops;
+
+    fx.fail_read_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);
+    TEST_ASSERT_EQ(vfs_readdir_entry(&dir.node, 0, &ent), VFS_DIR_ERROR,
+                   "an unreadable directory is an error, not its end");
+    TEST_ASSERT_EQ(fx.vol->dir_cached_cluster, FAT32_DIR_CACHE_NONE,
+                   "and leaves no listing cached");
+    fx.fail_read_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(vfs_readdir_entry(&dir.node, 0, &ent), VFS_DIR_ENTRY,
+                   "the next read reads the directory again");
+    TEST_ASSERT_EQ(strcmp(ent.name, "a.txt"), 0, "and finds the file");
+    TEST_ASSERT_EQ(vfs_readdir_entry(&dir.node, 1, &ent), VFS_DIR_END, "then the end");
     fx_close(&fx);
 }
 
@@ -2195,6 +2237,8 @@ static void test_fat32_rename_crash_sweep(void)    { fx_rename_crash_sweep(0); }
 
 void test_register_fat32(void)
 {
+    test_suite_register_cat("FAT32: an unreadable directory is an error",
+                            test_fat32_unreadable_dir_is_error, TEST_CAT_FS);
     test_suite_register_cat("FAT32: LFN run crossing a directory cluster",
                             test_fat32_lfn_run_crossing_cluster, TEST_CAT_FS);
     test_suite_register_cat("FAT32: LFN run longer than one cluster",

@@ -38,7 +38,7 @@ title: "TODO-02 -- Unattended Installation & Deployment"
 - `09-desktop-shell/TODO-06-security-accounts.md` (→ XREF) -- `auth_create_user(username, password, privilege)` -- §2 §3
 - `12-user-platform-sdk/TODO-06-sdk-distribution.md §1` (→ XREF) -- `ipkg_create.exe` for OEM package format -- §4
 - `include/kernel/boot_info.h` -- `boot_info->cmdline` -- §2 `answer=<path>` kernel cmdline token
-- `include/kernel/fs/vfs.h` -- `vfs_open`, `vfs_read`, `vfs_readdir`, `vfs_unlink` -- §1 §2 §4 §5
+- `include/kernel/fs/vfs.h` -- `vfs_open`, `vfs_read`, `vfs_readdir_entry`, `vfs_unlink` -- §1 §2 §4 §5
 - `include/kernel/ipc/` -- `SYS_SHMEM_CREATE/MAP` -- §6 TFTP/DHCP server IPC
 - `include/libs/monocypher.h` -- `csprng_fill()` for machine SID generation -- §3
 - `include/kernel/net/` -- UDP socket for TFTP server (§6)
@@ -53,16 +53,16 @@ A machine booted from the release ISO with an `answer.ini` on the same media ins
 
 ## Implementation Order
 
-| Step | Section                                | 💎/⭐ | Dependency                                                        |
-| ---- | -------------------------------------- | ----- | ----------------------------------------------------------------- |
-| 1    | Answer file format + INI parser        | ⭐    | `vfs_read`; `boot_info->cmdline`                                  |
-| 2    | Unattended install mode                | 💎    | §1; `D10T11` installer pipeline; `auth_create_user`               |
-| 3    | `sysprep.exe` (generalize + SID clear) | 💎    | `auth_create_user` (`D09T06`); `csprng_fill` for SID              |
-| 4    | OEM customization (`$OEM$` layout)     | ⭐    | §1 answer file; `ipkg_create.exe` (D12T06 §1)                     |
-| 5    | WIM / image capture (`imagex.exe`)     | 💎    | `vfs_readdir` full tree; `monocypher` SHA-1 for single-instancing |
-| 6    | Network boot (PXE + TFTP server)       | 💎    | §2 unattended; UDP sockets; DHCP proxy                            |
-| 7    | VM provisioning templates              | ⭐    | §2 unattended; release ISO (TODO-01 §4)                           |
-| 8    | Enterprise deployment guide            | ⭐    | §1–§7 all done                                                    |
+| Step | Section                                | 💎/⭐ | Dependency                                                              |
+| ---- | -------------------------------------- | ----- | ----------------------------------------------------------------------- |
+| 1    | Answer file format + INI parser        | ⭐    | `vfs_read`; `boot_info->cmdline`                                        |
+| 2    | Unattended install mode                | 💎    | §1; `D10T11` installer pipeline; `auth_create_user`                     |
+| 3    | `sysprep.exe` (generalize + SID clear) | 💎    | `auth_create_user` (`D09T06`); `csprng_fill` for SID                    |
+| 4    | OEM customization (`$OEM$` layout)     | ⭐    | §1 answer file; `ipkg_create.exe` (D12T06 §1)                           |
+| 5    | WIM / image capture (`imagex.exe`)     | 💎    | `vfs_readdir_entry` full tree; `monocypher` SHA-1 for single-instancing |
+| 6    | Network boot (PXE + TFTP server)       | 💎    | §2 unattended; UDP sockets; DHCP proxy                                  |
+| 7    | VM provisioning templates              | ⭐    | §2 unattended; release ISO (TODO-01 §4)                                 |
+| 8    | Enterprise deployment guide            | ⭐    | §1–§7 all done                                                          |
 
 ---
 
@@ -209,7 +209,7 @@ A machine booted from the release ISO with an `answer.ini` on the same media ins
   - Metadata: recursive directory tree (dir entries with file hash + size + attributes)
   - Blob pool: SHA-1 (via `cng_sha256` fallback using BLAKE2b truncated -- note: true SHA-1 needs adding to `TODO-07 §2` if WIM compatibility required; use BLAKE2b-160 as Impossible OS native)
 - [ ] **`imagex.exe /capture <src> <dst.iim> <name> [/compress fast|max|none]`**:
-  1. Walk `src` directory tree via `vfs_readdir` recursively; build in-memory dir tree
+  1. Walk `src` directory tree via `vfs_readdir_entry` recursively; build in-memory dir tree
   2. For each file: read content; compute BLAKE2b-160 hash; check blob pool map for existing entry
   3. If new hash: write blob to pool at current offset; add `hash → offset` to pool index
   4. Build metadata tree with `{name, hash, size, attribs, mtime}` per file

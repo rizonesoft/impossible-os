@@ -14,6 +14,8 @@
 #include "kernel/nt/nt_types.h"
 #include "kernel/nt/nt_file.h"
 #include "kernel/nt/nt_sync.h"
+#include "kernel/nt/zw.h"
+#include "kernel/nt/nt_syscall.h"
 #include "kernel/nt/service_numbers.h"
 #include "kernel/ob/ob.h"
 #include "kernel/ob/ob_event.h"
@@ -335,6 +337,135 @@ static void test_nt_write_append_concurrent(void)
     vfs_unlink(path);
 }
 
+/* ---- A caller's buffer outside its half ----------------------------------
+ * A user-mode caller that names kernel memory as its buffer is refused with
+ * STATUS_ACCESS_VIOLATION before a byte moves: the file, the handle position
+ * and the kernel memory are as they were. The services copy through a kernel
+ * buffer by previous mode, so no filesystem or pipe ever sees the pointer. */
+static uint8_t test_kernel_bytes[16] = "kernel-private!";
+
+static void test_nt_io_user_buffer_refused(void)
+{
+    HANDLE_TABLE *ht = &task_current()->handle_table;
+    const char *path = "C:\\Impossible\\test_s35_av.txt";
+    static const char dir_name[] = "C:\\Impossible\\test_s35_av_new.txt";
+    IO_STATUS_BLOCK iosb;
+    FILE_OBJECT *fo;
+    HANDLE fh;
+    uint32_t mode;
+    NTSTATUS st;
+    uint8_t snap[sizeof(test_kernel_bytes)];
+
+    if (vfs_create(path, VFS_FILE) != 0) {
+        TEST_SKIP("vfs_create failed (C: not mounted?)");
+        return;
+    }
+    fh = ob_create_file_handle(path, VFS_O_READ | VFS_O_WRITE);
+    if (fh == INVALID_HANDLE_VALUE) {
+        TEST_SKIP("no file for the user-buffer test");
+        vfs_unlink(path);
+        return;
+    }
+    fo = test_file_object(fh);
+    {
+        const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)fh, 0, 0, 0, (uint64_t)&iosb,
+                                            (uint64_t)"ABCD", 4 };
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtWriteFile, w), (uint64_t)STATUS_SUCCESS,
+                       "a kernel caller writes four bytes");
+    }
+    memcpy(snap, test_kernel_bytes, sizeof(snap));
+    mode = ssdt_previous_mode();
+    ssdt_set_previous_mode(SSDT_USER_MODE);
+    {
+        /* Write FROM kernel memory: would disclose it into the file. */
+        const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)fh, 0, 0, 0, 0,
+                                            (uint64_t)test_kernel_bytes, sizeof(test_kernel_bytes) };
+        st = ssdt_dispatch_words(SSDT_NtWriteFile, w);
+    }
+    ssdt_set_previous_mode(mode);
+    TEST_ASSERT_EQ((uint64_t)st, (uint64_t)STATUS_ACCESS_VIOLATION,
+                   "a user caller's write from a kernel address is refused");
+    TEST_ASSERT_EQ(fo && fo->vfs_node ? fo->vfs_node->size : 0, 4ull, "and the file did not grow");
+    TEST_ASSERT_EQ(fo ? fo->offset : 0, 4ull, "nor did the handle move");
+
+    fo->offset = 0;
+    ssdt_set_previous_mode(SSDT_USER_MODE);
+    {
+        /* Read INTO kernel memory: would overwrite it with file bytes. */
+        const uint64_t r[SSDT_ARGC_MAX] = { (uint64_t)fh, 0, 0, 0, 0,
+                                            (uint64_t)test_kernel_bytes, 4 };
+        st = ssdt_dispatch_words(SSDT_NtReadFile, r);
+    }
+    ssdt_set_previous_mode(mode);
+    TEST_ASSERT_EQ((uint64_t)st, (uint64_t)STATUS_ACCESS_VIOLATION,
+                   "a user caller's read into a kernel address is refused");
+    TEST_ASSERT(memcmp(snap, test_kernel_bytes, sizeof(snap)) == 0, "and the kernel bytes are untouched");
+    TEST_ASSERT_EQ(fo ? fo->offset : 1, 0ull, "nor did the handle move");
+
+    {
+        /* A handle out-parameter in the kernel: nothing is created. */
+        static const UNICODE_STRING kname = { .Length = sizeof(dir_name) - 1,
+                                              .MaximumLength = sizeof(dir_name),
+                                              .Buffer = (uint16_t *)(uintptr_t)dir_name };
+        OBJECT_ATTRIBUTES koa;
+        HANDLE kh = 0;
+        memset(&koa, 0, sizeof(koa));
+        koa.Length = sizeof(koa);
+        koa.ObjectName = (UNICODE_STRING *)(uintptr_t)&kname;
+        ssdt_set_previous_mode(SSDT_USER_MODE);
+        {
+            const uint64_t c[SSDT_ARGC_MAX] = { (uint64_t)&kh, GENERIC_WRITE, (uint64_t)&koa, 0,
+                                                0, 0, 0, FILE_CREATE };
+            st = ssdt_dispatch_words(SSDT_NtCreateFile, c);
+        }
+        ssdt_set_previous_mode(mode);
+        TEST_ASSERT_EQ((uint64_t)st, (uint64_t)STATUS_ACCESS_VIOLATION,
+                       "a user caller's NtCreateFile into a kernel handle slot is refused");
+        TEST_ASSERT(kh == 0, "the slot is untouched");
+        {
+            struct vfs_node *n = vfs_open(dir_name, VFS_O_READ);
+            TEST_ASSERT(n == (struct vfs_node *)0, "and no file was created");
+            if (n) {
+                vfs_close(n);
+                vfs_unlink(dir_name);
+            }
+        }
+    }
+    {
+        /* By-name services: attributes or an output in the kernel are
+         * refused before the file is touched. */
+        static const uint16_t wpath[] = { 'C', ':', '\\', 'I', 'm', 'p', 'o', 's', 's', 'i', 'b', 'l', 'e',
+                                          '\\', 't', 'e', 's', 't', '_', 's', '3', '5', '_', 'a', 'v', '.',
+                                          't', 'x', 't' };
+        static UNICODE_STRING wname = { .Length = sizeof(wpath), .MaximumLength = sizeof(wpath),
+                                        .Buffer = (uint16_t *)(uintptr_t)wpath };
+        static OBJECT_ATTRIBUTES koa = { .Length = sizeof(OBJECT_ATTRIBUTES), .ObjectName = &wname };
+        static FILE_BASIC_INFORMATION kbi;
+        struct vfs_node *n;
+
+        memset(&kbi, 0x5A, sizeof(kbi));
+        ssdt_set_previous_mode(SSDT_USER_MODE);
+        st = ssdt_dispatch(SSDT_NtQueryAttributesFile, (uint64_t)&koa, (uint64_t)&kbi, 0, 0, 0, 0);
+        ssdt_set_previous_mode(mode);
+        TEST_ASSERT_EQ((uint64_t)st, (uint64_t)STATUS_ACCESS_VIOLATION,
+                       "a user caller's NtQueryAttributesFile with kernel attributes is refused");
+        TEST_ASSERT_EQ(kbi.FileAttributes, 0x5A5A5A5Au, "and writes nothing");
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtQueryAttributesFile, (uint64_t)&koa, (uint64_t)&kbi, 0, 0, 0, 0),
+                       (uint64_t)STATUS_SUCCESS, "the same call from the kernel reads the file");
+        ssdt_set_previous_mode(SSDT_USER_MODE);
+        st = ssdt_dispatch(SSDT_NtDeleteFile, (uint64_t)&koa, 0, 0, 0, 0, 0);
+        ssdt_set_previous_mode(mode);
+        TEST_ASSERT_EQ((uint64_t)st, (uint64_t)STATUS_ACCESS_VIOLATION,
+                       "a user caller's NtDeleteFile with kernel attributes is refused");
+        n = vfs_open(path, VFS_O_READ);
+        TEST_ASSERT(n != (struct vfs_node *)0, "and the file is still there");
+        if (n)
+            vfs_close(n);
+    }
+    NtClose(ht, fh);
+    vfs_unlink(path);
+}
+
 /* ---- NtCreateFile / NtOpenFile ------------------------------------------ */
 
 static void test_nt_create_file_native(void)
@@ -460,20 +591,13 @@ static void test_nt_query_directory_native(void)
     NtClose(ht, dh);
 
     {
-        /* vfs_readdir_entry: an entry in the caller's storage, which another
-         * enumeration of the volume does not change; the end; a refusal. */
+        /* vfs_readdir_entry: three entries, then the end; a refusal. */
         struct vfs_node *dn = vfs_open(S35_DIR, VFS_O_READ);
-        struct vfs_node *root = vfs_get_drive_root('C');
         struct vfs_node *file = vfs_open(S35_DIR "\\a.txt", VFS_O_READ);
-        struct vfs_dirent e0, other;
-        char kept[VFS_MAX_NAME];
-        if (dn && root) {
+        struct vfs_dirent e0;
+        if (dn) {
             TEST_ASSERT_EQ(vfs_readdir_entry(dn, 0, &e0), VFS_DIR_ENTRY, "the first entry of the fixture");
-            memcpy(kept, e0.name, sizeof(kept));
-            (void)vfs_readdir(root, 0);
-            (void)vfs_readdir_entry(root, 1, &other);
-            TEST_ASSERT(memcmp(kept, e0.name, sizeof(kept)) == 0,
-                        "is the caller's: reading C:\\ afterwards leaves it as it was");
+            TEST_ASSERT_EQ(vfs_readdir_entry(dn, 2, &e0), VFS_DIR_ENTRY, "the third");
             TEST_ASSERT_EQ(vfs_readdir_entry(dn, 3, &e0), VFS_DIR_END, "three entries, then the end");
         }
         TEST_ASSERT_EQ(vfs_readdir_entry(file, 0, &e0), VFS_DIR_ERROR, "a file is not a directory to read");
@@ -548,6 +672,188 @@ static void test_nt_lock_native(void)
     vfs_unlink(path);
 }
 
+/* ---- Directory queries through two handles of one open --------------------
+ * Duplicated handles share one file object and its directory position. Two
+ * threads listing through their own handle and their own buffer must between
+ * them see every entry exactly once: a position read and advanced outside the
+ * per-object query lock would list one twice and skip another. */
+#define S35_CONC_DIR   "C:\\Impossible\\test_s35_conc"
+#define S35_CONC_FILES 6u
+
+static HANDLE s35_conc_handle[2];
+static char s35_conc_seen[2][S35_CONC_FILES + 2u][16];
+static volatile uint32_t s35_conc_count[2];
+static volatile uint32_t s35_conc_bad[2];
+
+/* Held inside the query, after the position is read: the other thread gets
+ * many turns here, so without the lock it would read the same position. */
+static void s35_conc_pause(void)
+{
+    uint32_t k;
+
+    for (k = 0; k < 8u; k++)
+        yield();
+}
+
+static void s35_conc_worker(void *arg)
+{
+    uint32_t me = (uint32_t)(uintptr_t)arg;
+    uint8_t buf[256];
+
+    for (;;) {
+        IO_STATUS_BLOCK iosb;
+        const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)s35_conc_handle[me], 0, 0, 0, (uint64_t)&iosb,
+                                            (uint64_t)buf, sizeof(buf), FileDirectoryInformation, 1, 0, 0 };
+        NTSTATUS st = ssdt_dispatch_words(SSDT_NtQueryDirectoryFile, w);
+        FILE_DIRECTORY_INFORMATION *di = (FILE_DIRECTORY_INFORMATION *)buf;
+        uint32_t i, n;
+
+        if (st == STATUS_NO_MORE_FILES || st == STATUS_NO_SUCH_FILE)
+            return;
+        if (st != STATUS_SUCCESS || s35_conc_count[me] >= S35_CONC_FILES + 2u) {
+            s35_conc_bad[me]++;
+            return;
+        }
+        n = di->FileNameLength / 2;
+        for (i = 0; i < n && i < 15; i++)
+            s35_conc_seen[me][s35_conc_count[me]][i] = (char)di->FileName[i];
+        s35_conc_seen[me][s35_conc_count[me]][i] = '\0';
+        s35_conc_count[me]++;
+        yield();
+    }
+}
+
+static void test_nt_query_directory_concurrent(void)
+{
+    HANDLE_TABLE *ht = &task_current()->handle_table;
+    char path[64];
+    uint32_t i, j, total, dupes = 0, missing = 0;
+    int t0, t1;
+
+    memset(s35_conc_seen, 0, sizeof(s35_conc_seen));
+    s35_conc_count[0] = s35_conc_count[1] = 0;
+    s35_conc_bad[0] = s35_conc_bad[1] = 0;
+    s35_conc_handle[0] = s35_conc_handle[1] = INVALID_HANDLE_VALUE;
+    if (vfs_create(S35_CONC_DIR, VFS_DIRECTORY) != 0) {
+        TEST_SKIP("could not build the directory fixture");
+        return;
+    }
+    for (i = 0; i < S35_CONC_FILES; i++) {
+        memcpy(path, S35_CONC_DIR "\\f0.txt", sizeof(S35_CONC_DIR "\\f0.txt"));
+        path[sizeof(S35_CONC_DIR "\\f") - 1u] = (char)('0' + i);
+        (void)vfs_create(path, VFS_FILE);
+    }
+    s35_conc_handle[0] = ob_create_file_handle(S35_CONC_DIR, VFS_O_READ);
+    if (s35_conc_handle[0] == INVALID_HANDLE_VALUE ||
+        NtDuplicateObject(ht, s35_conc_handle[0], ht, &s35_conc_handle[1], 0, 0, DUPLICATE_SAME_ACCESS) != 0) {
+        TEST_SKIP("could not open the directory twice");
+        goto out;
+    }
+    nt_dir_query_test_pause(s35_conc_pause);
+    t0 = kthread_create(s35_conc_worker, (void *)(uintptr_t)0, 0);
+    t1 = kthread_create(s35_conc_worker, (void *)(uintptr_t)1, 0);
+    TEST_ASSERT(t0 >= 0 && t1 >= 0, "two listing threads start");
+    if (t0 >= 0)
+        thread_join((uint32_t)t0);
+    if (t1 >= 0)
+        thread_join((uint32_t)t1);
+    nt_dir_query_test_pause((void (*)(void))0);
+    TEST_ASSERT_EQ(s35_conc_bad[0] + s35_conc_bad[1], 0u, "every query succeeds or ends the listing");
+    total = s35_conc_count[0] + s35_conc_count[1];
+    TEST_ASSERT_EQ(total, S35_CONC_FILES, "the two threads list every entry once between them");
+    for (i = 0; i < S35_CONC_FILES; i++) {
+        uint32_t hits = 0;
+        char want[8] = "f0.txt";
+        want[1] = (char)('0' + i);
+        for (j = 0; j < s35_conc_count[0]; j++)
+            hits += (uint32_t)s35_is(s35_conc_seen[0][j], want);
+        for (j = 0; j < s35_conc_count[1]; j++)
+            hits += (uint32_t)s35_is(s35_conc_seen[1][j], want);
+        if (hits == 0)
+            missing++;
+        else if (hits > 1)
+            dupes++;
+    }
+    TEST_ASSERT_EQ(dupes, 0u, "no entry is listed twice");
+    TEST_ASSERT_EQ(missing, 0u, "and none is skipped");
+out:
+    if (s35_conc_handle[1] != INVALID_HANDLE_VALUE)
+        NtClose(ht, s35_conc_handle[1]);
+    if (s35_conc_handle[0] != INVALID_HANDLE_VALUE)
+        NtClose(ht, s35_conc_handle[0]);
+    for (i = 0; i < S35_CONC_FILES; i++) {
+        memcpy(path, S35_CONC_DIR "\\f0.txt", sizeof(S35_CONC_DIR "\\f0.txt"));
+        path[sizeof(S35_CONC_DIR "\\f") - 1u] = (char)('0' + i);
+        vfs_unlink(path);
+    }
+    vfs_unlink(S35_CONC_DIR);
+}
+
+/* ---- A failed lock or directory query completes its Event ----------------
+ * The Event is cleared when the call takes it, so a call that then fails must
+ * set it again and drop its reference, or a waiter on it never wakes. */
+static void test_nt_failed_calls_complete_event(void)
+{
+    HANDLE_TABLE *ht = &task_current()->handle_table;
+    const char *path = "C:\\Impossible\\test_s35_evfail.txt";
+    uint16_t wnone[8];
+    UNICODE_STRING none;
+    HANDLE fh, dh, eh;
+    int32_t refs;
+
+    s35_ustr(&none, wnone, "*.zip");
+    if (vfs_create(path, VFS_FILE) != 0) {
+        TEST_SKIP("vfs_create failed (C: not mounted?)");
+        return;
+    }
+    fh = ob_create_file_handle(path, VFS_O_READ | VFS_O_WRITE);
+    dh = ob_create_file_handle("C:\\Impossible", VFS_O_READ);
+    eh = NtCreateEvent(ht, (const char *)0, EVENT_MANUAL_RESET, 0);
+    if (fh == INVALID_HANDLE_VALUE || dh == INVALID_HANDLE_VALUE || eh == INVALID_HANDLE_VALUE) {
+        TEST_SKIP("no file, directory or event for the completion test");
+        goto out;
+    }
+    refs = test_object_refs(eh);
+    TEST_ASSERT_EQ((uint64_t)s35_lock(fh, 0, 10, 1), (uint64_t)STATUS_SUCCESS, "an exclusive lock");
+    {
+        IO_STATUS_BLOCK iosb;
+        uint64_t off = 2, len = 2;
+        const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)fh, (uint64_t)eh, 0, 0, (uint64_t)&iosb, (uint64_t)&off,
+                                            (uint64_t)&len, 0, 1, 0 };
+        iosb.Status = -1;
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtLockFile, w), (uint64_t)STATUS_LOCK_NOT_GRANTED,
+                       "a lock over it fails after taking the Event");
+        TEST_ASSERT_EQ(test_event_state(eh), 1, "and sets the Event");
+        TEST_ASSERT_EQ((uint64_t)iosb.Status, (uint64_t)STATUS_LOCK_NOT_GRANTED, "with the status in its block");
+        TEST_ASSERT_EQ(test_object_refs(eh), refs, "and no reference left behind");
+    }
+    (void)s35_unlock(fh, 0, 10);
+    {
+        HANDLE_TABLE_ENTRY *e = ObpLookupHandle(ht, eh);
+        if (e && e->object)
+            event_reset(&((EVENT_OBJECT *)e->object)->event);
+    }
+    {
+        static uint8_t buf[256];
+        IO_STATUS_BLOCK iosb;
+        const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)dh, (uint64_t)eh, 0, 0, (uint64_t)&iosb, (uint64_t)buf,
+                                            sizeof(buf), FileDirectoryInformation, 1, (uint64_t)&none, 0 };
+        TEST_ASSERT_EQ(test_event_state(eh), 0, "the Event starts clear");
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtQueryDirectoryFile, w), (uint64_t)STATUS_NO_SUCH_FILE,
+                       "a directory query that matches nothing fails after taking the Event");
+        TEST_ASSERT_EQ(test_event_state(eh), 1, "and sets it");
+        TEST_ASSERT_EQ(test_object_refs(eh), refs, "with no reference left behind");
+    }
+out:
+    if (eh != INVALID_HANDLE_VALUE)
+        NtClose(ht, eh);
+    if (dh != INVALID_HANDLE_VALUE)
+        NtClose(ht, dh);
+    if (fh != INVALID_HANDLE_VALUE)
+        NtClose(ht, fh);
+    vfs_unlink(path);
+}
+
 /* ---- NtQueryDirectoryObject -------------------------------------------- */
 
 static int s35_strcmp(const char *a, const char *b)
@@ -603,9 +909,15 @@ void test_register_nt_file_native(void)
     test_suite_register_cat("NT file: appends from two threads never overlap", test_nt_write_append_concurrent,
                             TEST_CAT_FS);
     test_suite_register_cat("NT file: NtCreateFile takes eleven", test_nt_create_file_native, TEST_CAT_FS);
+    test_suite_register_cat("NT file: a user caller's kernel buffer is refused", test_nt_io_user_buffer_refused,
+                            TEST_CAT_FS);
     test_suite_register_cat("NT file: NtQueryDirectoryFile keeps its expression", test_nt_query_directory_native,
                             TEST_CAT_FS);
     test_suite_register_cat("NT file: NtLockFile takes ten, NtUnlockFile five", test_nt_lock_native, TEST_CAT_FS);
+    test_suite_register_cat("NT file: two handles of one directory list it once", test_nt_query_directory_concurrent,
+                            TEST_CAT_FS);
+    test_suite_register_cat("NT file: a failed lock or query completes its Event", test_nt_failed_calls_complete_event,
+                            TEST_CAT_FS);
     test_suite_register_cat("NT file: NtQueryDirectoryObject takes seven", test_nt_query_directory_object_native,
                             TEST_CAT_FS);
 }

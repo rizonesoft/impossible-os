@@ -120,6 +120,39 @@ static NTSTATUS nt_wname_to_ascii(const uint16_t *buf, uint32_t len_bytes,
     return STATUS_SUCCESS;
 }
 
+/* The ASCII path a caller's OBJECT_ATTRIBUTES names. The attributes, the
+ * UNICODE_STRING and the name's bytes are each copied in by previous mode
+ * before they are read, so a user pointer is never dereferenced in place and
+ * each field is read once. */
+static NTSTATUS nt_file_oa_name(const OBJECT_ATTRIBUTES *uoa, char *out, uint32_t cap)
+{
+    OBJECT_ATTRIBUTES koa;
+    UNICODE_STRING kus;
+    uint16_t wname[260];
+    NTSTATUS st;
+
+    if (!uoa)
+        return STATUS_INVALID_PARAMETER;
+    st = nt_get(&koa, uoa, sizeof(koa));
+    if (!NT_SUCCESS(st))
+        return st;
+    if (!koa.ObjectName)
+        return STATUS_INVALID_PARAMETER;
+    st = nt_get(&kus, koa.ObjectName, sizeof(kus));
+    if (!NT_SUCCESS(st))
+        return st;
+    if (!kus.Buffer)
+        return STATUS_INVALID_PARAMETER;
+    if ((kus.Length & 1u) || kus.Length > kus.MaximumLength)
+        return STATUS_OBJECT_NAME_INVALID;
+    if (kus.Length > sizeof(wname) || (uint32_t)kus.Length / 2u + 1u > cap)
+        return STATUS_NAME_TOO_LONG;
+    st = nt_get(wname, kus.Buffer, kus.Length);
+    if (!NT_SUCCESS(st))
+        return st;
+    return nt_wname_to_ascii(wname, kus.Length, kus.MaximumLength, out, cap, (uint32_t *)0);
+}
+
 /* ---- The FileName expression of NtQueryDirectoryFile ------------------- */
 
 static char nt_upper_ascii(char c)
@@ -578,7 +611,7 @@ static NTSTATUS nt_file_set_info(HANDLE fh, const void *info, uint32_t length, u
             return st;
         if (!node->ops || !node->ops->truncate)
             return STATUS_NOT_SUPPORTED;
-        if (node->ops->truncate(node, ei.EndOfFile) != 0)
+        if (vfs_truncate_node(node, ei.EndOfFile) != 0)
             return STATUS_UNSUCCESSFUL;
         return STATUS_SUCCESS;
     }
@@ -682,7 +715,7 @@ static NTSTATUS nt_file_set_info(HANDLE fh, const void *info, uint32_t length, u
         if (ai.AllocationSize < node->size) {
             if (!node->ops || !node->ops->truncate)
                 return STATUS_NOT_SUPPORTED;
-            if (node->ops->truncate(node, ai.AllocationSize) != 0)
+            if (vfs_truncate_node(node, ai.AllocationSize) != 0)
                 return STATUS_UNSUCCESSFUL;
         }
         return STATUS_SUCCESS;
@@ -714,19 +747,9 @@ static NTSTATUS NtDeleteFile_handler(uint64_t a1)
     int ret;
     NTSTATUS ns;
 
-    if (!oa || !oa->ObjectName || !oa->ObjectName->Buffer)
-        return STATUS_INVALID_PARAMETER;
-
-    /* Snapshot the mutable UNICODE_STRING fields ONCE, then validate + narrow
-     * only the snapshot via the fail-closed helper (no TOCTOU re-read). */
-    {
-        const uint16_t *buf = oa->ObjectName->Buffer;
-        uint32_t nlen = oa->ObjectName->Length;
-        uint32_t nmax = oa->ObjectName->MaximumLength;
-        ns = nt_wname_to_ascii(buf, nlen, nmax, path, sizeof(path), (uint32_t *)0);
-        if (ns != STATUS_SUCCESS)
-            return ns;
-    }
+    ns = nt_file_oa_name(oa, path, sizeof(path));
+    if (ns != STATUS_SUCCESS)
+        return ns;
 
     /* Resolve relative paths against the caller's cwd before the VFS call. */
     if (task_resolve_path(path, resolved, sizeof(resolved)) != 0)
@@ -756,7 +779,10 @@ static NTSTATUS NtFlushBuffersFile_handler(uint64_t a1, uint64_t a2)
     HANDLE fh = (HANDLE)(int32_t)a1;
     IO_STATUS_BLOCK *iosb = (IO_STATUS_BLOCK *)a2;
     FILE_OBJECT *fo;
+    NTSTATUS ps = nt_file_probe(iosb);
 
+    if (!NT_SUCCESS(ps))
+        return ps;
     fo = file_from_handle(fh);
     if (!fo || !fo->vfs_node)
         return STATUS_INVALID_HANDLE;
@@ -767,11 +793,7 @@ static NTSTATUS NtFlushBuffersFile_handler(uint64_t a1, uint64_t a2)
     {
         NTSTATUS st = (vfs_flush(fo->vfs_node) == 0)
                       ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
-        if (iosb) {
-            iosb->Status = st;
-            iosb->Information = 0;
-        }
-        return st;
+        return nt_file_done(iosb, st);
     }
 }
 
@@ -981,19 +1003,14 @@ static NTSTATUS NtQueryAttributesFile_handler(uint64_t a1, uint64_t a2)
     int ret;
     NTSTATUS ns;
 
-    if (!oa || !oa->ObjectName || !oa->ObjectName->Buffer || !bi)
+    if (!bi)
         return STATUS_INVALID_PARAMETER;
-
-    /* Snapshot the mutable UNICODE_STRING fields ONCE, then validate + narrow
-     * only the snapshot via the fail-closed helper (no TOCTOU re-read). */
-    {
-        const uint16_t *buf = oa->ObjectName->Buffer;
-        uint32_t nlen = oa->ObjectName->Length;
-        uint32_t nmax = oa->ObjectName->MaximumLength;
-        ns = nt_wname_to_ascii(buf, nlen, nmax, path, sizeof(path), (uint32_t *)0);
-        if (ns != STATUS_SUCCESS)
-            return ns;
-    }
+    ns = ProbeForWriteIfUser(bi, sizeof(*bi), 1);
+    if (ns != STATUS_SUCCESS)
+        return ns;
+    ns = nt_file_oa_name(oa, path, sizeof(path));
+    if (ns != STATUS_SUCCESS)
+        return ns;
 
     /* Resolve relative paths against the caller's cwd before the VFS call. */
     if (task_resolve_path(path, resolved, sizeof(resolved)) != 0)
@@ -1009,14 +1026,18 @@ static NTSTATUS NtQueryAttributesFile_handler(uint64_t a1, uint64_t a2)
     if (ret != 0)
         return STATUS_OBJECT_NAME_NOT_FOUND;
 
-    bi->CreationTime = vfs_seconds_to_filetime(st.ctime);
-    bi->LastAccessTime = vfs_seconds_to_filetime(st.atime);
-    bi->LastWriteTime = vfs_seconds_to_filetime(st.mtime);
-    bi->ChangeTime = vfs_seconds_to_filetime(st.mtime);
-    bi->FileAttributes = (st.type == VFS_DIRECTORY)
-        ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
-    bi->_pad = 0;
-    return STATUS_SUCCESS;
+    {
+        FILE_BASIC_INFORMATION kbi;
+
+        kbi.CreationTime = vfs_seconds_to_filetime(st.ctime);
+        kbi.LastAccessTime = vfs_seconds_to_filetime(st.atime);
+        kbi.LastWriteTime = vfs_seconds_to_filetime(st.mtime);
+        kbi.ChangeTime = vfs_seconds_to_filetime(st.mtime);
+        kbi.FileAttributes = (st.type == VFS_DIRECTORY)
+            ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+        kbi._pad = 0;
+        return nt_put(bi, &kbi, sizeof(kbi));
+    }
 }
 
 /* ---- NtCancelIoFile / NtCancelIoFileEx ---------------------------------- */
@@ -1027,11 +1048,7 @@ static NTSTATUS NtCancelIoFile_handler(uint64_t a1, uint64_t a2)
     (void)a1;
     /* No async I/O queue yet -- all I/O is synchronous.
      * Return success (nothing to cancel). */
-    if (iosb) {
-        iosb->Status = STATUS_SUCCESS;
-        iosb->Information = 0;
-    }
-    return STATUS_SUCCESS;
+    return nt_file_done(iosb, STATUS_SUCCESS);
 }
 
 static NTSTATUS NtCancelIoFileEx_handler(uint64_t a1, uint64_t a2, uint64_t a3)
@@ -1179,6 +1196,15 @@ static NTSTATUS NtRemoveIoCompletion_handler(uint64_t a1, uint64_t a2, uint64_t 
 
     (void)a5; /* Timeout -- non-blocking for now */
 
+    /* A completion is taken off the port only once its caller can be told
+     * of it: the three outputs are probed before the dequeue. */
+    st = nt_file_probe(iosb);
+    if (NT_SUCCESS(st) && key_out)
+        st = ProbeForWriteIfUser(key_out, sizeof(*key_out), 1);
+    if (NT_SUCCESS(st) && apc_out)
+        st = ProbeForWriteIfUser(apc_out, sizeof(*apc_out), 1);
+    if (!NT_SUCCESS(st))
+        return st;
     st = iocp_index_from_handle((HANDLE)(uintptr_t)a1, &idx);
     if (!NT_SUCCESS(st))
         return st;
@@ -1198,12 +1224,11 @@ static NTSTATUS NtRemoveIoCompletion_handler(uint64_t a1, uint64_t a2, uint64_t 
     port->count--;
     spin_unlock_irqrestore(&port->lock, irqf);
 
-    if (key_out) *key_out = e_key;
-    if (apc_out) *apc_out = e_apc;
-    if (iosb) {
-        iosb->Status = e_st;
-        iosb->Information = e_info;
-    }
+    if (key_out)
+        (void)nt_put(key_out, &e_key, sizeof(e_key));
+    if (apc_out)
+        (void)nt_put(apc_out, &e_apc, sizeof(e_apc));
+    (void)nt_file_reply(iosb, (void *)0, (void *)0, 0, e_info, e_st);
     return STATUS_SUCCESS;
 }
 

@@ -209,11 +209,11 @@ Read `HKLM\SOFTWARE\{name}\InstallPath`, reverse install: delete files, remove r
 **Files:** extend `src/apps/installer/installer.c`
 
 > [!NOTE]
-> `void uninstaller_run(const char *app_name)`: read `HKLM\SOFTWARE\{name}\InstallPath` + `UninstallCmd`. `dialog_confirm("Uninstall {name}?", "This will remove the application and all its files.", YES/NO)` → if NO: return. Steps: (1) delete all files in `install_path` (re-parse `install.ini` from remaining install dir if available, else scan `InstallPath` dir with `vfs_readdir()`); (2) `registry_delete("HKLM\\SOFTWARE\\{name}")` subtree; (3) delete Start Menu shortcut + Desktop shortcut if present; (4) `vfs_rmdir_empty(install_path)` -- remove dir only if empty (do not delete dirs with user files). (5) clean file associations from `HKCR\{ext}` if registered by this app. Notify: `notify_send("{name} has been uninstalled.", ...)`. If `appwiz.cpl` is open: refresh its list.
+> `void uninstaller_run(const char *app_name)`: read `HKLM\SOFTWARE\{name}\InstallPath` + `UninstallCmd`. `dialog_confirm("Uninstall {name}?", "This will remove the application and all its files.", YES/NO)` → if NO: return. Steps: (1) delete all files in `install_path` (re-parse `install.ini` from remaining install dir if available, else scan `InstallPath` dir with `vfs_readdir_entry()`); (2) `registry_delete("HKLM\\SOFTWARE\\{name}")` subtree; (3) delete Start Menu shortcut + Desktop shortcut if present; (4) `vfs_rmdir_empty(install_path)` -- remove dir only if empty (do not delete dirs with user files). (5) clean file associations from `HKCR\{ext}` if registered by this app. Notify: `notify_send("{name} has been uninstalled.", ...)`. If `appwiz.cpl` is open: refresh its list.
 
 - [ ] `void uninstaller_run(const char *app_name)` -- confirmation dialog → delete files → reg subtree delete → shortcut delete → empty dir cleanup → file assoc cleanup
 - [ ] Re-parse `install.ini` from `install_path\install.ini` (if preserved during install) for precise file list
-- [ ] Fallback: `vfs_readdir(install_path)` scan if `install.ini` missing
+- [ ] Fallback: `vfs_readdir_entry(install_path)` scan if `install.ini` missing
 - [ ] `registry_delete_tree("HKLM\\SOFTWARE\\{name}")` -- delete all subkeys recursively
 - [ ] Shortcut delete: `vfs_unlink(start_menu_path)` + `vfs_unlink(desktop_path)` if exist
 - [ ] `vfs_rmdir_empty(dir)` -- only if empty; preserve dirs with user-created files

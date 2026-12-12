@@ -72,7 +72,6 @@ struct ixfs_volume {
     uint32_t                 cache_tick;
     struct ixfs_vnode        vnodes[IXFS_MAX_OPEN_NODES];
     uint32_t                 vnode_count;
-    struct vfs_dirent        dirent;
 
     /* WAL journal state */
     uint32_t                 j_head;       /* next free journal slot (1-based) */

@@ -2174,6 +2174,7 @@ SSDT_USER_ALLOWLIST = frozenset({
     'SSDT_NtUnlockFile',
     'SSDT_NtWriteFile',
     'SSDT_NtCreateFile',
+    'SSDT_NtDeleteFile',                 # test_fileio: a file made and removed from ring 3
     'SSDT_NtOpenFile',
     'SSDT_NtQueryDirectoryFile',
     'SSDT_NtQueryDirectoryObject',

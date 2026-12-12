@@ -1,4 +1,4 @@
-<!-- docs: covers=todo/09-desktop-shell/TODO-05-file-search.md sources=include/kernel/fs/vfs.h,src/kernel/nt/nt_syscall.c,src/kernel/nt/nt_file.c,src/desktop/desktop.c,user/cmd.c reviewed=2026-09-29 order=11 -->
+<!-- docs: covers=todo/09-desktop-shell/TODO-05-file-search.md sources=include/kernel/fs/vfs.h,src/kernel/nt/nt_syscall.c,src/kernel/nt/nt_file.c,src/desktop/desktop.c,user/cmd.c reviewed=2026-12-12 order=11 -->
 # File Search and Indexing
 
 ## What is it?
@@ -9,7 +9,7 @@ File search finds files by name without walking the whole disk each time. This r
 
 **Today.**
 
-- **Directory listing.** Programs can list one directory at a time. `vfs_readdir()` returns entries by index ([`vfs.h`](../../include/kernel/fs/vfs.h)), and the native `NtQueryDirectoryFile` call returns directory information to user programs ([`nt_syscall.c`](../../src/kernel/nt/nt_syscall.c)). It takes no file name pattern, so there is no wildcard filtering in the kernel.
+- **Directory listing.** Programs can list one directory at a time. `vfs_readdir_entry()` copies the entry at an index into the caller's storage and reports a directory it cannot read as an error, not as its end ([`vfs.h`](../../include/kernel/fs/vfs.h)). The native `NtQueryDirectoryFile` call returns directory information to user programs and filters by its FileName expression, with `*` and `?` ([`nt_syscall.c`](../../src/kernel/nt/nt_syscall.c)).
 - **Change notification.** `NtNotifyChangeDirectoryFile` is registered but returns `STATUS_INVALID_DEVICE_REQUEST` ([`nt_file.c`](../../src/kernel/nt/nt_file.c)), so nothing can watch a folder for changes.
 - **Shell.** The shell's `dir` lists the root of `C:` only, and there is no `find` ([`cmd.c`](../../user/cmd.c)).
 - **Start menu.** The menu draws a "Search programs and files" box, but typing into it does nothing ([`desktop.c`](../../src/desktop/desktop.c)).
@@ -38,7 +38,7 @@ flowchart LR
 
 | Interface | Status |
 | --- | --- |
-| `vfs_readdir()`, `vfs_finddir()`, `vfs_stat()` | Shipped VFS calls the index walk will use |
+| `vfs_readdir_entry()`, `vfs_finddir()`, `vfs_stat()` | Shipped VFS calls the index walk will use |
 | `NtQueryDirectoryFile` | Shipped: one directory, no pattern filter ([Win32 File I/O](../storage/win32-file-io.md)) |
 | `NtNotifyChangeDirectoryFile` | Registered stub |
 | `search_query()`, `search_query_scoped()`, search syscall | Planned |

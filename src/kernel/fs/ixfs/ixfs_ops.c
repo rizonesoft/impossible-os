@@ -357,7 +357,6 @@ struct vfs_ops ixfs_file_ops = {
     .close   = ixfs_file_close,
     .read    = ixfs_l_read,
     .write   = ixfs_l_write,
-    .readdir = (void *)0,
     .finddir = (void *)0,
     .create  = (void *)0,
     .unlink  = (void *)0,
@@ -427,15 +426,15 @@ static int ixfs_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_d
             ixfs_strcpy(out->name, de->d_name, VFS_MAX_NAME);
             out->inode = de->d_inode;
 
-            /* Look up the inode to determine type */
+            /* The entry's type is its inode's: an inode that cannot be read
+             * is a directory that cannot be read, never a guessed file. */
             {
                 struct ixfs_inode tmp;
-                if (ixfs_read_inode(vol, de->d_inode, &tmp) == 0) {
-                    out->type = (tmp.i_mode & IXFS_S_DIR)
-                              ? VFS_DIRECTORY : VFS_FILE;
-                } else {
-                    out->type = VFS_FILE;
+                if (ixfs_read_inode(vol, de->d_inode, &tmp) != 0) {
+                    kfree(data_buf);
+                    return VFS_DIR_ERROR;
                 }
+                out->type = (tmp.i_mode & IXFS_S_DIR) ? VFS_DIRECTORY : VFS_FILE;
             }
 
             kfree(data_buf);
@@ -449,16 +448,6 @@ static int ixfs_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_d
     (void)entries_per_block;
 
     return rc;
-}
-
-/* The VFS readdir op: the same entry in the volume's one shared dirent. */
-static struct vfs_dirent *ixfs_readdir(struct vfs_node *node, uint32_t index)
-{
-    struct ixfs_vnode *v = (struct ixfs_vnode *)node->fs_data;
-
-    if (!v || ixfs_readdir_into(node, index, &v->vol->dirent) != VFS_DIR_ENTRY)
-        return (struct vfs_dirent *)0;
-    return &v->vol->dirent;
 }
 
 static struct vfs_node *ixfs_finddir(struct vfs_node *node, const char *name)
@@ -1175,17 +1164,6 @@ static int ixfs_vfs_flush(struct vfs_node *node)
     }
 }
 
-static struct vfs_dirent *ixfs_l_readdir(struct vfs_node *n, uint32_t i)
-{
-    struct vfs_dirent *d;
-    struct ixfs_volume *vol = ixfs_node_vol(n);
-
-    ixfs_vol_lock(vol);
-    d = ixfs_readdir(n, i);
-    ixfs_vol_unlock(vol);
-    return d;
-}
-
 static int ixfs_l_readdir_entry(struct vfs_node *n, uint32_t i, struct vfs_dirent *out)
 {
     int rc;
@@ -1259,7 +1237,6 @@ struct vfs_ops ixfs_dir_ops = {
     .close   = ixfs_file_close,
     .read    = (void *)0,
     .write   = (void *)0,
-    .readdir = ixfs_l_readdir,
     .readdir_entry = ixfs_l_readdir_entry,
     .finddir = ixfs_l_finddir,
     .create  = ixfs_l_create,

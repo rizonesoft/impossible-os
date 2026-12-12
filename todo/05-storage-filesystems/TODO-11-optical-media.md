@@ -82,7 +82,7 @@ Scan sectors 16–31 for the Primary Volume Descriptor. Parse the root directory
 - [ ] `iso9660_readdir(vol, dir_lba, dir_len, callback, ctx)`: read all sectors in range `[dir_lba, dir_lba + ceil(dir_len/2048))`; for each sector: walk records by `LEN_DR`; skip padding entries (`LEN_DR == 0`); skip `.` and `..`; call `callback(ctx, &record)`
 - [ ] `iso9660_file_read(vol, extent_lba, data_len, offset, buf, len)`: compute starting sector; `atapi_read_cd()` loop; handle partial first/last sectors
 - [ ] VFS `finddir` callback: `iso9660_vfs_finddir(vfs_node, name)` → `iso9660_readdir()` + name compare (case-insensitive for base ISO 9660 names; uppercase compare)
-- [ ] VFS `readdir` callback: `iso9660_vfs_readdir(vfs_node, index)` → `iso9660_readdir()` counting to `index`-th entry
+- [ ] VFS `readdir` callback: `iso9660_vfs_readdir_entry(vfs_node, index, &ent)` → `iso9660_readdir()` counting to `index`-th entry
 - [ ] VFS `read` callback: `iso9660_vfs_read(vfs_node, buf, offset, len)` → `iso9660_file_read()`
 - [ ] `iso9660_probe(atapi_idx)`: read sector 16; check standard identifier `"CD001"` at offset 1 and version `0x01`; return 1 or 0
 - [ ] All write VFS callbacks: return `STATUS_MEDIA_WRITE_PROTECTED`
@@ -142,7 +142,7 @@ Read the AVDP at sector 256. Parse the Volume Descriptor Sequence (Partition + L
 - [ ] `udf_cs0_to_utf8(cs0_buf, cs0_len, utf8_out, out_max)`: CS0 byte 0 = compression ID: 8=UTF-8 bytes direct, 16=UTF-16BE (convert); decode accordingly
 - [ ] `udf_file_read(atapi_idx, vol, icb_lba, part, offset, buf, len)`: read ICB; walk ADs; map to physical sectors; for Short ADs with inline data (`L_EA > 0`): memcpy from ICB extended attribute area; for allocated extents: `atapi_read_cd()` loop; for unallocated (sparse): memset 0
 - [ ] `udf_probe(atapi_idx)`: try `udf_parse_avdp()`; return 1 if tag `0x0002` found and CRC valid, 0 otherwise
-- [ ] VFS callbacks: `udf_vfs_finddir`, `udf_vfs_readdir`, `udf_vfs_read`, `udf_vfs_stat`, `udf_vfs_readlink` (symlink ICB: inline Short AD with text target)
+- [ ] VFS callbacks: `udf_vfs_finddir`, `udf_vfs_readdir_entry`, `udf_vfs_read`, `udf_vfs_stat`, `udf_vfs_readlink` (symlink ICB: inline Short AD with text target)
 - [ ] Commit: `"fs/udf: AVDP, VDS parse, Partition+LV+FileSet, ICB read, directory + file walk, CS0→UTF-8"`
 
 ## 6. Auto-Probe Priority

@@ -64,6 +64,8 @@ Every create/modify of `.c`, `.h`, `.asm` under `src/kernel/` or
 - [ ] **Check every allocation** (`kmalloc`, `pmm_alloc_frame`, `pmm_alloc_contiguous` return NULL/0).
 - [ ] **Severity:** `LOG_FATAL`+`boot_halt` unrecoverable / `LOG_ERROR` degraded-continue / `LOG_WARN` handled-unexpected / `LOG_INFO` milestones / `LOG_DEBUG` tracing.
 - [ ] **No silent failure.** Fallible functions return an error code or log; bare `return;` after a failed check is a bug.
+- [ ] **Publish a handle, offset or out-param only after the operation succeeded.** A file position, a returned handle, an out-parameter or an IOSB moves on the success path, from the result of the operation, never before it (`fo->offset = pos` ahead of an EOF status shipped in the native file services, 2026-12-12). A failed or refused call leaves every caller-visible value as it was.
+- [ ] **Never hand out storage a lock owns.** A function that fills a result returns it in caller storage, copied while the owner's lock is held; a pointer into a volume-, cache- or static-owned buffer outlives the lock and is rewritten by the next caller (the shared `vfs_readdir` dirent, removed 2026-12-12).
 - [ ] **Escape structured output.** JSON/config writers escape `\ " \n \r \t` + control chars in variable strings; never snprintf raw strings into JSON.
 
 ### Gate 6: Bare Metal Correctness
@@ -97,6 +99,7 @@ Every create/modify of `.c`, `.h`, `.asm` under `src/kernel/` or
 - [ ] **New invariant?** `TEST_ASSERT_EQ` (Layer 3).
 - [ ] **Register with category:** `test_suite_register_cat("name", fn, TEST_CAT_XX)`.
 - [ ] **Concrete assertions** -- numeric expected values, never "verify it works".
+- [ ] **A regression test must be able to fail.** Before committing it, revert the source hunk it guards, rebuild, and see the new assertion fail; record that in the commit body (`Red-first: <test> failed with the fix reverted`). A test that starts from a state the bug cannot reach (an append test that opens at EOF) passes either way and proves nothing.
 - [ ] **NEVER call live boot infrastructure from a test** (3 incidents; hook-enforced). Forbidden: `boot_progress`, `boot_post_write16`, `post_display16`, `vpd_*`, `boot_splash_*`, `boot_halt`, `panic`, `KeBugCheckEx`, any subsystem `_init(`. Allowed: pure constant checks, save/restore wrappers, PURE data helpers (`boot_timing_record_step` OK; `boot_progress` NOT), read-only oracle queries. If Codex recommends testing a forbidden function, REJECT with code evidence (test the pure helper or accept the gap with a `**Note:**`). Opt-out for controlled fault-recovery tests: `/* TEST-SIDE-EFFECT-ALLOWED: <reason> */`. Full table: docs/infrastructure/test-policy.md.
 
 ### Gate 9: Documentation Sync

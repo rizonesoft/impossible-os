@@ -9,6 +9,8 @@
 #include "kernel/fs/mbr.h"
 #include "kernel/fs/gpt.h"
 #include "kernel/types.h"
+#include "kernel/sched/task.h"
+#include "libc/string.h"
 
 /* Test: create, write, read, close a file */
 static void test_vfs_file_roundtrip(void)
@@ -309,6 +311,115 @@ static void test_vfs_range_locks(void)
     vfs_unlock_file(&node, 2, 109, 5);
 }
 
+/* ---- One write at a time per node ------------------------------------------
+ * A node of the test's own whose write and truncate ops yield while inside,
+ * so any second write, append or truncate of the node that the VFS let in
+ * would run inside the first and be counted. vfs_write extends the file from
+ * one thread while vfs_append and vfs_truncate_node work on the other. */
+#define TEST_WL_ROUNDS 24u
+#define TEST_WL_CHUNK  8u
+
+static struct vfs_node test_wl_node;
+static volatile uint32_t test_wl_inside;
+static volatile uint32_t test_wl_overlaps;
+static volatile uint32_t test_wl_failures;
+
+static void test_wl_enter(void)
+{
+    uint32_t k;
+
+    if (__atomic_add_fetch(&test_wl_inside, 1u, __ATOMIC_ACQ_REL) > 1u)
+        __atomic_fetch_add(&test_wl_overlaps, 1u, __ATOMIC_RELAXED);
+    for (k = 0; k < 4u; k++)
+        yield();
+}
+
+static void test_wl_leave(void)
+{
+    __atomic_sub_fetch(&test_wl_inside, 1u, __ATOMIC_ACQ_REL);
+}
+
+static int test_wl_write(struct vfs_node *node, uint32_t offset, uint32_t size,
+                         const uint8_t *buffer)
+{
+    uint64_t end = (uint64_t)offset + size;
+
+    (void)buffer;
+    test_wl_enter();
+    if (end > node->size)
+        node->size = end;
+    test_wl_leave();
+    return (int)size;
+}
+
+static int test_wl_truncate(struct vfs_node *node, uint64_t new_size)
+{
+    test_wl_enter();
+    if (new_size > node->size)
+        node->size = new_size;
+    test_wl_leave();
+    return 0;
+}
+
+static struct vfs_ops test_wl_ops = {
+    .write = test_wl_write,
+    .truncate = test_wl_truncate,
+};
+
+static void test_wl_extender(void *arg)
+{
+    static const uint8_t chunk[TEST_WL_CHUNK];
+    uint32_t i;
+
+    (void)arg;
+    for (i = 0; i < TEST_WL_ROUNDS; i++) {
+        /* An extending write: one chunk past the end it last saw. */
+        uint32_t at = (uint32_t)test_wl_node.size;
+        if (vfs_write(&test_wl_node, at, TEST_WL_CHUNK, chunk) != (int)TEST_WL_CHUNK)
+            __atomic_fetch_add(&test_wl_failures, 1u, __ATOMIC_RELAXED);
+        yield();
+    }
+}
+
+static void test_wl_appender(void *arg)
+{
+    static const uint8_t chunk[TEST_WL_CHUNK];
+    uint32_t i;
+
+    (void)arg;
+    for (i = 0; i < TEST_WL_ROUNDS; i++) {
+        uint64_t at = 0;
+        if (vfs_append(&test_wl_node, TEST_WL_CHUNK, chunk, &at) != (int)TEST_WL_CHUNK)
+            __atomic_fetch_add(&test_wl_failures, 1u, __ATOMIC_RELAXED);
+        if (vfs_truncate_node(&test_wl_node, test_wl_node.size) != 0)
+            __atomic_fetch_add(&test_wl_failures, 1u, __ATOMIC_RELAXED);
+        yield();
+    }
+}
+
+static void test_vfs_node_writes_one_at_a_time(void)
+{
+    int ta, tb;
+
+    memset(&test_wl_node, 0, sizeof(test_wl_node));
+    test_wl_node.type = VFS_FILE;
+    test_wl_node.ops = &test_wl_ops;
+    test_wl_inside = 0;
+    test_wl_overlaps = 0;
+    test_wl_failures = 0;
+
+    ta = kthread_create(test_wl_extender, (void *)0, 0);
+    tb = kthread_create(test_wl_appender, (void *)0, 0);
+    TEST_ASSERT(ta >= 0 && tb >= 0, "an extending writer and an appender start");
+    if (ta >= 0)
+        thread_join((uint32_t)ta);
+    if (tb >= 0)
+        thread_join((uint32_t)tb);
+    TEST_ASSERT_EQ(test_wl_failures, 0u, "every write, append and truncate succeeds");
+    TEST_ASSERT_EQ(test_wl_overlaps, 0u,
+                   "no append or truncate ran inside an extending write of the same node");
+}
+
 /* Registration */
 void test_register_vfs(void)
 {
@@ -316,6 +427,8 @@ void test_register_vfs(void)
     test_suite_register_cat("VFS: open nonexistent", test_vfs_open_nonexistent, TEST_CAT_FS);
     test_suite_register_cat("VFS: mkdir+rmdir", test_vfs_mkdir_rmdir, TEST_CAT_FS);
     test_suite_register_cat("VFS: drive letter range", test_vfs_drive_constants, TEST_CAT_FS);
+    test_suite_register_cat("VFS: one write, append or truncate of a node at a time",
+        test_vfs_node_writes_one_at_a_time, TEST_CAT_FS);
     test_suite_register_cat("VFS: O_TRUNC shrinks (IXFS, no stale tail)",
         test_vfs_o_trunc_ixfs_shrinks, TEST_CAT_FS);
     test_suite_register_cat("VFS: O_TRUNC without O_WRITE rejected",

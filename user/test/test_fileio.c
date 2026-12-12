@@ -151,16 +151,22 @@ int main(void)
             UTEST_ASSERT(blk[0] == 0x5A5A5A5A5A5A5A5AULL && blk[3] == 0xA5A5A5A5A5A5A5A5ULL,
                          "the words around the status block are untouched");
 
+            blk[1] = 0xFFFFFFFFULL;
+            blk[2] = 0x77ULL;
             st = (long long)nt_syscall(SSDT_NtLockFile, NT_ARG(fh), 0ULL, 0ULL, 0ULL, NT_ARG(&blk[1]),
                                        NT_ARG(&off), NT_ARG(&lock_len), 0ULL, 1ULL, 0ULL);
             UTEST_ASSERT(st == 0 && (blk[1] & 0xFFFFFFFFULL) == 0,
                          "NtLockFile with ten arguments takes a shared lock and says so");
             UTEST_ASSERT(blk[0] == 0x5A5A5A5A5A5A5A5AULL && blk[3] == 0xA5A5A5A5A5A5A5A5ULL,
                          "and leaves the words around its status block alone");
+            blk[1] = 0xFFFFFFFFULL;
+            blk[2] = 0x77ULL;
             st = (long long)nt_syscall(SSDT_NtUnlockFile, NT_ARG(fh), NT_ARG(&blk[1]), NT_ARG(&off),
                                        NT_ARG(&lock_len), 0ULL);
             UTEST_ASSERT(st == 0 && (blk[1] & 0xFFFFFFFFULL) == 0,
                          "NtUnlockFile with five arguments releases it and says so");
+            UTEST_ASSERT(blk[0] == 0x5A5A5A5A5A5A5A5AULL && blk[3] == 0xA5A5A5A5A5A5A5A5ULL,
+                         "and leaves the words around its status block alone");
             st = (long long)nt_syscall(SSDT_NtReadFile, NT_ARG(fh), 0ULL, 0ULL, 0ULL,
                                        NT_ARG(&blk[1]), NT_ARG(nb), 4ULL, NT_ARG(&off), 0x10ULL);
             UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) ==
@@ -190,6 +196,56 @@ int main(void)
             UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) ==
                              (unsigned long long)(unsigned int)STATUS_EAS_NOT_SUPPORTED && h == 0,
                          "NtCreateFile with eleven arguments refuses an EA buffer and makes no handle");
+        }
+
+        /* ---- 1c2. A file made, written, read and removed from ring 3 --- *
+         * NtCreateFile (FILE_CREATE), NtWriteFile, NtReadFile, close and
+         * NtDeleteFile, each with its outputs set to sentinels first and the
+         * words around its status block checked after. */
+        {
+            static char cname[] = { 'C', ':', '\\', 's', '3', '5', 'u', '.', 't', 'x', 't' };
+            static unsigned short dname[] = { 'C', ':', '\\', 's', '3', '5', 'u', '.', 't', 'x', 't' };
+            struct { unsigned short len, max; unsigned int pad; unsigned long long buf; }
+                cus = { sizeof(cname), sizeof(cname), 0, NT_ARG(cname) },
+                dus = { sizeof(dname), sizeof(dname), 0, NT_ARG(dname) };
+            struct { unsigned int len, pad; unsigned long long root, name; unsigned int attr, pad2;
+                     unsigned long long sd, qos; }
+                coa = { 48, 0, 0, NT_ARG(&cus), 0x40, 0, 0, 0 },
+                doa = { 48, 0, 0, NT_ARG(&dus), 0x40, 0, 0, 0 };
+            unsigned long long cblk[4] = { 0x5A5A5A5A5A5A5A5AULL, 0xFFFFFFFFULL, 0x77ULL,
+                                           0xA5A5A5A5A5A5A5A5ULL };
+            unsigned long long ch[3] = { 0x1111ULL, 0ULL, 0x2222ULL };
+            unsigned long long zero = 0;
+            char rb[8] = { 0 };
+            long long st = (long long)nt_syscall(SSDT_NtCreateFile, NT_ARG(&ch[1]), 0xC0000000ULL, NT_ARG(&coa),
+                                                 NT_ARG(&cblk[1]), 0ULL, 0ULL, 0ULL, 2ULL, 0ULL, 0ULL, 0ULL);
+            UTEST_ASSERT(st == 0 && ch[1] != 0 && (cblk[1] & 0xFFFFFFFFULL) == 0 && cblk[2] == 2,
+                         "NtCreateFile FILE_CREATE makes C:\\s35u.txt and says FILE_CREATED");
+            UTEST_ASSERT(ch[0] == 0x1111ULL && ch[2] == 0x2222ULL && cblk[0] == 0x5A5A5A5A5A5A5A5AULL &&
+                             cblk[3] == 0xA5A5A5A5A5A5A5A5ULL,
+                         "and writes only its handle and status block");
+            if (st == 0 && ch[1] != 0) {
+                cblk[1] = 0xFFFFFFFFULL;
+                cblk[2] = 0x77ULL;
+                st = (long long)nt_syscall(SSDT_NtWriteFile, ch[1], 0ULL, 0ULL, 0ULL, NT_ARG(&cblk[1]),
+                                           NT_ARG("abcde"), 5ULL, NT_ARG(&zero), 0ULL);
+                UTEST_ASSERT(st == 0 && (cblk[1] & 0xFFFFFFFFULL) == 0 && cblk[2] == 5,
+                             "NtWriteFile writes five bytes to the new file");
+                cblk[1] = 0xFFFFFFFFULL;
+                cblk[2] = 0x77ULL;
+                st = (long long)nt_syscall(SSDT_NtReadFile, ch[1], 0ULL, 0ULL, 0ULL, NT_ARG(&cblk[1]),
+                                           NT_ARG(rb), 5ULL, NT_ARG(&zero), 0ULL);
+                UTEST_ASSERT(st == 0 && cblk[2] == 5 && rb[0] == 'a' && rb[4] == 'e' && rb[5] == 0,
+                             "NtReadFile reads them back");
+                UTEST_ASSERT(cblk[0] == 0x5A5A5A5A5A5A5A5AULL && cblk[3] == 0xA5A5A5A5A5A5A5A5ULL,
+                             "and neither touches the words around the status block");
+                UTEST_ASSERT(sys_closehandle((long)ch[1]) == 0, "the new file's handle closes");
+            }
+            st = (long long)nt_syscall(SSDT_NtDeleteFile, NT_ARG(&doa));
+            UTEST_ASSERT(st == 0, "NtDeleteFile removes it");
+            st = (long long)nt_syscall(SSDT_NtDeleteFile, NT_ARG(&doa));
+            UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000034ULL,
+                         "and a second delete finds no such name");
         }
 
         /* ---- 1d. NtOpenFile and NtQueryDirectoryFile from ring 3 ---- *

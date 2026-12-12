@@ -727,8 +727,13 @@ int fat32_write_dir_entry(struct fat32_volume *vol, uint32_t sector,
 
 /* ---- Directory reading with LFN support ---- */
 
-void fat32_read_dir(struct fat32_volume *vol, uint32_t cluster)
+/* Fill the volume's directory cache from the chain at `cluster`: 0, or -1 when
+ * no buffer was free or a cluster of the chain could not be read. On -1 the
+ * cache holds no listing (dir_file_count 0, no cached cluster), so the next
+ * lookup reads the directory again instead of trusting a partial fill. */
+int fat32_read_dir(struct fat32_volume *vol, uint32_t cluster)
 {
+    int rc = 0;
     uint32_t bytes_per_cluster;
     uint8_t *cluster_buf;
     uint32_t i;
@@ -740,8 +745,10 @@ void fat32_read_dir(struct fat32_volume *vol, uint32_t cluster)
     vol->dir_file_count = 0;
     bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
     cluster_buf = (uint8_t *)kmalloc(bytes_per_cluster);
-    if (!cluster_buf)
-        return;
+    if (!cluster_buf) {
+        vol->dir_cached_cluster = FAT32_DIR_CACHE_NONE;
+        return -1;
+    }
 
     fat32_lfn_run_reset(&run);
 
@@ -749,8 +756,10 @@ void fat32_read_dir(struct fat32_volume *vol, uint32_t cluster)
         uint32_t sector = cluster_to_sector(vol, cluster);
 
         if (fat32_read_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster,
-                                     cluster_buf) != 0)
+                                     cluster_buf) != 0) {
+            rc = -1;
             break;
+        }
 
         for (i = 0; i < bytes_per_cluster; i += 32) {
             struct fat32_dir_entry *de;
@@ -849,6 +858,11 @@ void fat32_read_dir(struct fat32_volume *vol, uint32_t cluster)
 
 done:
     kfree(cluster_buf);
+    if (rc != 0) {
+        vol->dir_file_count = 0;
+        vol->dir_cached_cluster = FAT32_DIR_CACHE_NONE;
+    }
+    return rc;
 }
 
 /* ---- Helper: update file_size in the on-disk directory entry ---- */

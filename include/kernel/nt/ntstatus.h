@@ -110,6 +110,7 @@ uint32_t RtlNtStatusToDosError(NTSTATUS status);
 #define STATUS_INSUFFICIENT_RESOURCES       ((NTSTATUS)0xC000009A)  /* pool/resource exhausted */
 #define STATUS_DELETE_PENDING               ((NTSTATUS)0xC0000056)  /* file marked for deletion */
 #define STATUS_RANGE_NOT_LOCKED             ((NTSTATUS)0xC000007E)  /* unlock on non-locked range */
+#define STATUS_PIPE_BROKEN                  ((NTSTATUS)0xC000014B)  /* other end of the pipe closed */
 #define STATUS_FILE_IS_A_DIRECTORY          ((NTSTATUS)0xC00000BA)  /* file op on a directory */
 #define STATUS_DIRECTORY_NOT_EMPTY          ((NTSTATUS)0xC0000101)  /* rmdir on non-empty dir */
 #define STATUS_VARIABLE_NOT_FOUND           ((NTSTATUS)0xC0000100)  /* env variable does not exist */
