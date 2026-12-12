@@ -2326,6 +2326,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: walk_chain refuses every directory or first-cluster intersection (nothing cut or freed, repair fails); a failed walk stops; an unread FSInfo is retried before the clean marker; flush reports FSInfo
 - [x] A failed loop cut let fsck rescan into a live name, free-marked live clusters passed repair, and alias and collision checks re-read FAT and directories (performance at `0fd56c755`, 2 P1 + 2 P2 + 2 P3)
   - Fixed: a failed cut stops the walk; a free or off-volume link ends the chain; chain_holds only for directories; a per-directory name set replaces the owner rescan; the scan stops before its next link
+- [x] fsck ended a multi-cluster file at a free link and freed its tail, and passed bad or reserved links a write took for clusters (performance at `78efa3d16`, 2 P1 + 1 P2 + 1 P3)
+  - Fixed: a chain end is repaired only where the size says the file ends; short chains and bad, reserved or broken directory links are refused; checked successors reject non-clusters; a failed drop stops
 
 
 

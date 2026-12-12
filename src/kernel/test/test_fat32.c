@@ -1858,6 +1858,7 @@ static void test_fat32_dot_names_are_refused(void)
 static void test_fat32_fsck_owner_scan_failure_is_not_clean(void)
 {
     TEST_KLOG_EXPECT("fsck", "could not drop the second name");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster freeing pass");
     struct fx_volume fx;
     struct fat32_dirent_loc first, second;
 
@@ -3852,6 +3853,106 @@ static void test_fat32_fsck_last_slot_failure_stops(void)
     fx_close(&fx);
 }
 
+/* A two-cluster file whose first link reads free: the end marker would cut
+ * off its second cluster, which the size says is live, so nothing is
+ * repaired or freed and the repair fails. */
+static void test_fat32_fsck_short_chain_refused(void)
+{
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster freeing pass");
+    struct fx_volume fx;
+    struct fat32_file f;
+    static uint8_t blk[1024];
+    uint32_t *disk_fat;
+    uint32_t x, y;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "F.BIN"), 0, "file created");
+    fx_file_from_entry(&fx, "F.BIN", &f);
+    memset(blk, 'f', sizeof(blk));
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, sizeof(blk), blk), (int)sizeof(blk), "file written");
+    x = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "F.BIN");
+    y = fat32_get_fat_entry(fx.vol, x);
+    TEST_ASSERT(y >= 2u && y < FAT32_EOC, "two clusters");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    scache_invalidate(fx.vol);
+    disk_fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    disk_fat[x] = 0u;                                /* the link to the second cluster is gone */
+    disk_fat[FX_FAT_SECTORS * 128u + x] = 0u;
+    TEST_ASSERT(fat32_fsck(fx.vol, 1) != 0, "the repair fails");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "flushed");
+    TEST_ASSERT_EQ(disk_fat[x], 0u, "no end marker cuts the file short");
+    TEST_ASSERT_EQ(disk_fat[y] & 0x0FFFFFFFu, 0x0FFFFFFFu, "and its second cluster is not freed");
+    fx_close(&fx);
+}
+
+/* A file whose link is a bad or reserved marker: repair refuses it, and a
+ * write does not take the marker for a cluster. */
+static void test_fat32_bad_link_refused(void)
+{
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster freeing pass");
+    struct fx_volume fx;
+    struct fat32_file f;
+    static uint8_t blk[1024];
+    uint32_t *disk_fat;
+    uint32_t x, out;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "F.BIN"), 0, "file created");
+    fx_file_from_entry(&fx, "F.BIN", &f);
+    memset(blk, 'f', sizeof(blk));
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, 512u, blk), 512, "one cluster written");
+    x = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "F.BIN");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    scache_invalidate(fx.vol);
+    disk_fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    disk_fat[x] = FAT32_BAD;
+    disk_fat[FX_FAT_SECTORS * 128u + x] = FAT32_BAD;
+    TEST_ASSERT(fat32_fsck(fx.vol, 1) != 0, "repair refuses the bad link");
+    TEST_ASSERT(fat32_next_cluster_checked(fx.vol, x, &out) != 0, "a bad marker is no successor");
+    disk_fat[x] = 0x0FFFFFF0u;
+    scache_invalidate(fx.vol);
+    TEST_ASSERT(fat32_next_cluster_checked(fx.vol, x, &out) != 0, "nor is a reserved value");
+    disk_fat[x] = 0x0FFFFFFFu;
+    scache_invalidate(fx.vol);
+    TEST_ASSERT_EQ(fat32_next_cluster_checked(fx.vol, x, &out), 0, "an end marker reads");
+    TEST_ASSERT_EQ(out, 0x0FFFFFFFu, "as the end");
+    disk_fat[x] = FAT32_BAD;
+    scache_invalidate(fx.vol);
+    TEST_ASSERT(fat32_file_ops.write(&f.node, 512u, 512u, blk) != 512, "an append stops at the bad link");
+    fx_close(&fx);
+}
+
+/* A drop that cannot be written stops the repair: the directory after it is
+ * not read. */
+static void test_fat32_fsck_failed_drop_stops(void)
+{
+    TEST_KLOG_EXPECT("fsck", "could not drop the second name");
+    TEST_KLOG_EXPECT("fsck", "directory traversal incomplete; SKIPPING lost-cluster freeing pass");
+    struct fx_volume fx;
+    uint32_t d1, d2, lba;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "D1"), 0, "D1 created");
+    d1 = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "D1");
+    fx_plant_dir_entry(&fx, FX_ROOT_CLUSTER, "ALIAS      ", d1);
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "D2"), 0, "D2 created");
+    d2 = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "D2");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    scache_invalidate(fx.vol);
+    lba = cluster_to_sector(fx.vol, d2);
+    fx.watch_lo = lba;
+    fx.watch_hi = lba + 1u;
+    fx.watch_sectors = 0;
+    fx.vol->read_only = 1;                           /* the drop cannot be written */
+    TEST_ASSERT(fat32_fsck(fx.vol, 1) != 0, "the repair fails");
+    fx.vol->read_only = 0;
+    TEST_ASSERT_EQ(fx.watch_sectors, 0u, "and stops before the next directory");
+    fx_close(&fx);
+}
+
 /* fat32_runs_sort orders runs by first cluster, so a tail frees sector by
  * sector whatever order its chain took. */
 static void test_fat32_runs_sort_orders_by_cluster(void)
@@ -4270,6 +4371,12 @@ void test_register_fat32(void)
                             test_fat32_fsck_ends_chain_on_free_entry, TEST_CAT_FS);
     test_suite_register_cat("FAT32: fsck stops at a failing last slot",
                             test_fat32_fsck_last_slot_failure_stops, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: fsck refuses a chain shorter than its size",
+                            test_fat32_fsck_short_chain_refused, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a bad or reserved link is refused",
+                            test_fat32_bad_link_refused, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: fsck stops when a drop cannot be written",
+                            test_fat32_fsck_failed_drop_stops, TEST_CAT_FS);
     test_suite_register_cat("FAT32: alias tails come from one walk of the directory",
                             test_fat32_alias_tails_from_one_walk, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a base with its own tilde still sees its taken aliases",

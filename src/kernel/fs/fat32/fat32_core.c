@@ -470,6 +470,12 @@ int fat32_next_cluster_checked(struct fat32_volume *vol, uint32_t cluster,
     if (fat32_read_sector(vol, fat_sector, vol->sector_buf) != 0)
         return -1;
     *out = (*(uint32_t *)&vol->sector_buf[entry_offset]) & 0x0FFFFFFF;
+    /* A link that is neither a data cluster nor an end of chain (a bad or
+     * reserved marker, a cluster past the volume) is no successor: a caller
+     * turning it into a sector would wrap into the FAT or past the disk. Free
+     * and 1 stay what they always read as, the end of a chain. */
+    if (*out > fat32_last_cluster(vol) && *out < FAT32_EOC)
+        return -1;
     return 0;
 }
 

@@ -61,10 +61,30 @@ static int chain_holds(struct fat32_volume *vol, uint32_t start, uint32_t marked
  *     their first cluster on): which one owns the clusters cannot be told,
  *     and cutting either could orphan live data or a directory's entries.
  *     Nothing is cut, the walk counts as failed so no cluster is freed, and
- *     a repair reports failure, so a dirty mount refuses the volume. */
+ *     a repair reports failure, so a dirty mount refuses the volume.
+ *
+ * Where the chain ends, its length decides. `need` is the clusters the
+ * owner's size requires (a file), or FSCK_NEED_UNKNOWN (a directory, which
+ * has no size). A chain ending in an end marker at or past `need` is whole.
+ * A last cluster whose entry reads free or links off the volume, at or past
+ * `need`, is repaired to an end marker: nothing of the file is lost. Every
+ * other end (too short for the size, a directory's broken link, or a link
+ * to a bad or reserved value, which a later write would take for a
+ * cluster) cannot be repaired without guessing where the rest went, and is
+ * refused as above. */
+#define FSCK_NEED_UNKNOWN 0xFFFFFFFFu
+
+static uint32_t walk_refuse(int fix, int *traversal_failed, int *repair_failed)
+{
+    *traversal_failed = 1;
+    if (fix)
+        *repair_failed = 1;
+    return 1;
+}
+
 static uint32_t walk_chain(struct fat32_volume *vol, uint8_t *visited, uint8_t *dir_chain,
                            uint32_t start_cluster, uint32_t max_cluster, int is_dir,
-                           int fix, int *traversal_failed, int *repair_failed)
+                           uint32_t need, int fix, int *traversal_failed, int *repair_failed)
 {
     uint32_t cluster = start_cluster;
     uint32_t prev = 0;
@@ -73,12 +93,6 @@ static uint32_t walk_chain(struct fat32_volume *vol, uint8_t *visited, uint8_t *
 
     while (cluster >= 2 && cluster < max_cluster) {
         uint32_t fat_val;
-
-        if (fat32_read_fat_entry(vol, cluster, &fat_val) != 0) {
-            klog(LOG_ERROR, "fsck", "FAT entry for cluster %u unreadable", (uint64_t)cluster);
-            *traversal_failed = 1;
-            break;
-        }
 
         if (bitset_test(visited, cluster)) {
             /* A file meeting a marked file cluster past its first is cut at
@@ -120,20 +134,46 @@ static uint32_t walk_chain(struct fat32_volume *vol, uint8_t *visited, uint8_t *
             break;
         }
 
+        /* Read only now: a cluster already marked is decided above without
+         * its entry. */
+        if (fat32_read_fat_entry(vol, cluster, &fat_val) != 0) {
+            klog(LOG_ERROR, "fsck", "FAT entry for cluster %u unreadable", (uint64_t)cluster);
+            *traversal_failed = 1;
+            break;
+        }
+
         bitset_set(visited, cluster);
         if (is_dir)
             bitset_set(dir_chain, cluster);
         marked++;
         prev = cluster;
 
-        if (fat_val >= 0x0FFFFFF8)
+        if (fat_val >= FAT32_EOC) {
+            if (need != FSCK_NEED_UNKNOWN && marked < need) {
+                klog(LOG_WARN, "fsck", "chain at cluster %u ends after %u of the %u clusters "
+                     "its size needs; nothing is freed", (uint64_t)start_cluster,
+                     (uint64_t)marked, (uint64_t)need);
+                cross_links += walk_refuse(fix, traversal_failed, repair_failed);
+            }
             break;  /* end of chain */
-        if (fat_val == FAT32_BAD)
-            break;  /* bad cluster */
-        if (fat_val < 2 || (fat_val >= max_cluster && fat_val < FAT32_RESERVED_LO)) {
-            /* A cluster this chain reaches whose entry reads free (or links
-             * off the volume): left so, the allocator would hand out a live
-             * cluster. Its chain ends here, so repair marks it end of chain. */
+        }
+        if (fat_val >= FAT32_RESERVED_LO) {
+            /* Bad or reserved: not a cluster, and a write would take it for one. */
+            klog(LOG_WARN, "fsck", "chain cluster %u links to %x; nothing is freed",
+                 (uint64_t)cluster, (uint64_t)fat_val);
+            cross_links += walk_refuse(fix, traversal_failed, repair_failed);
+            break;
+        }
+        if (fat_val < 2 || fat_val >= max_cluster) {
+            /* A live cluster whose entry reads free (or links off the volume):
+             * left so, the allocator would hand it out. Only where the size
+             * shows the file ends here is the end marker a repair. */
+            if (need == FSCK_NEED_UNKNOWN || marked < need) {
+                klog(LOG_WARN, "fsck", "chain cluster %u has entry %x before its end; "
+                     "nothing is freed", (uint64_t)cluster, (uint64_t)fat_val);
+                cross_links += walk_refuse(fix, traversal_failed, repair_failed);
+                break;
+            }
             cross_links++;
             klog(LOG_WARN, "fsck", "chain cluster %u has entry %x; ending the chain there",
                  (uint64_t)cluster, (uint64_t)fat_val);
@@ -348,8 +388,12 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
                     loc.run_offset = bound ? run.offset : i;
                     loc.run_entries = bound ? run.entries : 1u;
                     if (fat32_dir_remove_entries(vol, &loc) != 0) {
+                        /* The mount fails either way: stop repairing (each
+                         * further drop would wait on the same device). */
                         klog(LOG_ERROR, "fsck", "could not drop the second name");
                         *repair_failed = 1;
+                        *traversal_failed = 1;
+                        return cross_links;
                     }
                 }
                 run.next_seq = -1;
@@ -367,9 +411,15 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
             }
             /* Mark the chain now (directory or file); a directory's entries
              * are scanned when it comes off the stack. */
-            cross_links += walk_chain(vol, visited, dir_chain, fc, max_cluster,
-                                      (de->attr & FAT32_ATTR_DIRECTORY) != 0, fix,
-                                      traversal_failed, repair_failed);
+            {
+                int is_dir = (de->attr & FAT32_ATTR_DIRECTORY) != 0;
+                uint32_t need = is_dir ? FSCK_NEED_UNKNOWN :
+                    (uint32_t)(((uint64_t)de->file_size + bytes_per_cluster - 1u) /
+                               bytes_per_cluster);
+
+                cross_links += walk_chain(vol, visited, dir_chain, fc, max_cluster, is_dir,
+                                          need, fix, traversal_failed, repair_failed);
+            }
             /* Only a directory whose first cluster the chain walk marked is
              * scanned: one it could not read is unseen, and queueing it again
              * on every pass would never end. */
@@ -449,8 +499,8 @@ static uint32_t walk_directory(struct fat32_volume *vol, uint8_t *visited,
     /* Mark the root's own chain, then scan directories until none is left.
      * A walk that failed anywhere frees nothing and reports failure, so the
      * rest of the tree is not read. */
-    cross_links += walk_chain(vol, visited, dir_chain, root, max_cluster, 1, fix,
-                              traversal_failed, repair_failed);
+    cross_links += walk_chain(vol, visited, dir_chain, root, max_cluster, 1,
+                              FSCK_NEED_UNKNOWN, fix, traversal_failed, repair_failed);
     bitset_set(dir_seen, root);
     if (dirq_push(&q, root) != 0)
         *traversal_failed = 1;
