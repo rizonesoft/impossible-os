@@ -106,6 +106,7 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 | 💎  |  41   | Review follow-up: Native signatures of thread and process creation                                 | §35                |  [ ]   |
 | 💎  |  42   | Review follow-up: Handle widths and the remaining native signatures                                | §41                |  [ ]   |
 | 💎  |  43   | Review follow-up 2: Native signatures of the file services -- 6 left when its review chain stopped | §35                |  [/]   |
+| 💎  |  44   | Review follow-up 3: Native signatures of the file services -- 1 left when its review chain stopped | §43                |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both have equivalents for these categories.
 > ⭐ = exclusive -- the ZwXxx privilege layer, the audit hook, SSDT integrity protection, and the IOSB/LastError unified path go beyond what Linux offers.
@@ -2222,10 +2223,28 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
 - [x] Round 4 findings moved to 05-storage-filesystems/TODO-04 section 22: the read-only file attribute (P1) and directory sharing (P2)
 - [x] IXFS on a read-only volume refuses changing opens and creates as write-protected (round 5)
 - [x] An overwrite or supersede of a directory collides (VFS_O_NONDIR) before a read-only driver's open policy (round 5)
-- [x] Round 5 finding moved to 05-storage-filesystems/TODO-04 section 22: FileAttributes matching the hidden and system bits on replace (P1)
+- [x] Round 5 finding filed in section 44 when the review chain stopped: FileAttributes matching the hidden and system bits on replace (P1)
+- [x] An open walks its path once: no lookup before it, and the IOSB says created from what the open did (performance)
+- [x] A supersede or overwrite-if that creates the file truncates nothing; a create lost to another creator collides or opens theirs (performance)
+- [x] Performance driver findings filed: FAT32 create under the lock (TODO-04 section 17), one parent walk (TODO-04 section 22), IXFS create costs (TODO-07 section 16)
 - [x] Round 1 storage findings (FAT32 recreate during close, cluster zeroing and FAT ordering, IXFS inline overwrite, NTFS metadata, concurrent final close) moved to 05-storage-filesystems/TODO-04 section 22
 - [x] Round 1 lane script findings (lane 10 and 14 restart over unpushed commits, steer delivery on a failed capture) moved to 00-infrastructure/TODO-11 section 38
 
+
+---
+
+## 44. Review follow-up 3: Native signatures of the file services
+
+> **Spawned-by:** section 43 (review)
+
+> **User impact:** Supersede destroys hidden and system FAT32 files without matching attributes, and the other findings below, stay in the shipped code until this section lands.
+
+Section 43 (Review follow-up 2: Native signatures of the file services) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] Supersede destroys hidden and system FAT32 files without matching attributes
+  - P1, round pass at `28f6d800b`, `src/kernel/nt/nt_syscall.c:469-470`
+  - Recommendation: Carry requested attributes through the destructive open and enforce the stored hidden and system bits under the FAT32 volume lock before truncation. Test mismatched and matching attributes against populated files.
+  - Builds on the VFS attribute model in 05-storage-filesystems/TODO-04 section 22 (item: "The read-only file attribute holds"); this section carries FileAttributes from NtCreateFile.
 
 ---
 

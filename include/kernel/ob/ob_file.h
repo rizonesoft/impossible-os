@@ -75,7 +75,8 @@ HANDLE ob_create_file_handle(const char *path, uint32_t access);
  * delivery or the commit failed. *vfs_err (optional) is the VFS_OPEN_E*
  * reason when the VFS refused the open, 0 when it failed for want of an
  * object or a handle. */
-HANDLE ob_file_open_uncommitted(const char *path, uint32_t access, FILE_OBJECT **fo, int *vfs_err);
+HANDLE ob_file_open_uncommitted(const char *path, uint32_t access, FILE_OBJECT **fo, int *vfs_err,
+                                 int *created);
 int ob_file_commit(FILE_OBJECT *fo);
 #ifdef KERNEL_TESTS
 /* The next file object allocation of an open fails (on != 0), once. */

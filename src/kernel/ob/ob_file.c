@@ -97,10 +97,11 @@ void ob_file_test_fail_alloc(int on)
 }
 #endif
 
-HANDLE ob_file_open_uncommitted(const char *path, uint32_t access, FILE_OBJECT **fo_out, int *vfs_err)
+HANDLE ob_file_open_uncommitted(const char *path, uint32_t access, FILE_OBJECT **fo_out, int *vfs_err,
+                                 int *created_out)
 {
     struct vfs_node *node;
-    int slot;
+    int slot, created;
     FILE_OBJECT *fo;
     HANDLE h;
     char kpath[VFS_MAX_PATH];
@@ -109,6 +110,8 @@ HANDLE ob_file_open_uncommitted(const char *path, uint32_t access, FILE_OBJECT *
     *fo_out = (FILE_OBJECT *)0;
     if (vfs_err)
         *vfs_err = 0;
+    if (created_out)
+        *created_out = 0;
     if (!path)
         return INVALID_HANDLE_VALUE;
 
@@ -130,9 +133,12 @@ HANDLE ob_file_open_uncommitted(const char *path, uint32_t access, FILE_OBJECT *
 
     /* Nothing is truncated or marked until the commit: every failure below
      * only releases what the open reserved. */
-    node = vfs_open_node(kpath, access, &slot, vfs_err);
+    node = vfs_open_node(kpath, access, &slot, vfs_err, &created);
     if (!node)
         return INVALID_HANDLE_VALUE;
+    /* A file this open made is empty: the commit has nothing to truncate. */
+    if (created)
+        access &= ~VFS_O_TRUNC;
 
 #ifdef KERNEL_TESTS
     if (__atomic_exchange_n(&s_file_test_fail_alloc, 0, __ATOMIC_ACQ_REL))
@@ -180,6 +186,8 @@ HANDLE ob_file_open_uncommitted(const char *path, uint32_t access, FILE_OBJECT *
     }
     /* The creation ref is the caller's until it has committed. */
     *fo_out = fo;
+    if (created_out)
+        *created_out = created;
     return h;
 }
 
@@ -191,7 +199,7 @@ int ob_file_commit(FILE_OBJECT *fo)
 HANDLE ob_create_file_handle(const char *path, uint32_t access)
 {
     FILE_OBJECT *fo;
-    HANDLE h = ob_file_open_uncommitted(path, access, &fo, (int *)0);
+    HANDLE h = ob_file_open_uncommitted(path, access, &fo, (int *)0, (int *)0);
 
     if (h == INVALID_HANDLE_VALUE)
         return h;

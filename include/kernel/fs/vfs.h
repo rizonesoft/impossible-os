@@ -211,7 +211,9 @@ struct vfs_node *vfs_open(const char *path, uint32_t flags);
 #define VFS_OPEN_EIO           7   /* the driver's create or open failed */
 #define VFS_OPEN_EROFS         8   /* the volume is read-only: a driver's open
                                     * returns -VFS_OPEN_EROFS to say so */
-struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int *err);
+/* *created (optional) is 1 when this open made the file, so it is new and
+ * empty and a VFS_O_TRUNC has nothing to do; 0 when it found it. */
+struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int *err, int *created);
 int vfs_commit_open(struct vfs_node *node, int slot, uint32_t flags);
 
 /* Close one open. vfs_close_slot releases the exact share slot its open

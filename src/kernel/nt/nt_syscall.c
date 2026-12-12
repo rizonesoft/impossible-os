@@ -287,7 +287,7 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
     char raw_path[VFS_MAX_PATH];
     char resolved_path[VFS_MAX_PATH];
     uint32_t vfs_flags;
-    int existed;
+    int existed, created;
     HANDLE h;
     FILE_OBJECT *fo;
     int vfs_err;
@@ -339,30 +339,16 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
             return pr;
     }
 
-    /* Check if file exists before open (for IOSB Information) */
-    {
-        /* A lookup, not an open: a name another handle's sharing refuses
-         * to readers still exists. */
-        struct vfs_stat pst;
-        existed = vfs_stat(path, &pst) == 0;
-    }
-
-    /* FILE_CREATE requires file not to exist */
-    if (disposition == FILE_CREATE && existed) {
-        nt_iosb(iosb, STATUS_OBJECT_NAME_COLLISION, FILE_EXISTS);
-        return STATUS_OBJECT_NAME_COLLISION;
-    }
-
-    /* FILE_OPEN and FILE_OVERWRITE require file to exist */
-    if ((disposition == FILE_OPEN || disposition == FILE_OVERWRITE) && !existed) {
-        nt_iosb(iosb, STATUS_OBJECT_NAME_NOT_FOUND, FILE_DOES_NOT_EXIST);
-        return STATUS_OBJECT_NAME_NOT_FOUND;
-    }
+    /* One walk decides it: the open reports whether it made the file (for
+     * IOSB Information), a FILE_CREATE of an existing name collides
+     * (VFS_O_EXCL) and a FILE_OPEN or FILE_OVERWRITE of a missing one is
+     * not found, with no separate lookup first. */
 
     /* Use ob_create_file_handle for the open+wrap+handle allocation */
     /* The handle is made and delivered before the open truncates the file
      * or makes it delete-pending, so a call that fails changes neither. */
-    h = ob_file_open_uncommitted(path, vfs_flags, &fo, &vfs_err);
+    h = ob_file_open_uncommitted(path, vfs_flags, &fo, &vfs_err, &created);
+    existed = !created;
     if (h == INVALID_HANDLE_VALUE) {
         NTSTATUS fst = nt_open_refusal_status(vfs_err);
 

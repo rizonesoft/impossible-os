@@ -451,6 +451,7 @@ Windows file system drivers support opportunistic locks that allow clients to ca
 
 - [ ] Restructure FAT32 unlink/rename/write/fsck so the `cli` `vol->lock` covers only in-memory FAT/dirent/cache mutation; sector read/write + `scache_flush()` run with interrupts enabled (sleepable fs mutex, or stage I/O outside the spinlock).
 - [ ] Commit: `"fs/fat32: drop blocking disk I/O out of the cli vol->lock window"`
+- [ ] Create and replace leave the `cli` lock too: `fat32_vfs_create` (one directory scan for every numeric-tail candidate) and the overwrite truncate by short name do their I/O outside it (XREF: 02-kernel-core/TODO-12 section 43)
 
 **Test checkpoint:** Delete a large directory on a FAT32 volume and confirm interrupts (timer tick / WDAT pet) keep firing during the operation; no watchdog reset on a full-volume BlackBox cleanup. Test on: QEMU TCG (device emulation), bare metal.
 
@@ -608,7 +609,7 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 - [ ] NTFS stat fails, not zeroes, when the MFT record cannot be read, and a data attribute in an extension record gives the true size (XREF: 02-kernel-core/TODO-12 section 43)
 - [ ] The read-only file attribute holds: queries report it, a write, overwrite or supersede open is STATUS_ACCESS_DENIED, delete-on-close and a delete disposition STATUS_CANNOT_DELETE (XREF: 02-kernel-core/TODO-12 section 43)
 - [ ] Directory opens honour native ShareAccess: share accounting with no 4-slot limit per node, so a directory many processes open is not refused (XREF: 02-kernel-core/TODO-12 section 43)
-- [ ] A supersede or overwrite carries NtCreateFile's FileAttributes: replacing a hidden or system file without those bits is STATUS_ACCESS_DENIED, under the volume lock (XREF: 02-kernel-core/TODO-12 section 43)
+- [ ] A create walks the parent once: the driver create returns the new child, so `vfs_open_node` neither re-walks nor has FAT32 flush its cache for that walk (XREF: 02-kernel-core/TODO-12 section 43)
 
 **Test checkpoint:** `FAT32: a half-linked cluster stays allocated`, `FAT32: an open node keeps its directory`, `VFS: a truncate publishes the size under its lock` and `ntfs: a listing needs no node per entry` pass, and each fails with its fix removed.
 

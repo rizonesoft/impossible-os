@@ -520,7 +520,7 @@ static void vfs_remove_handle(struct vfs_node *node, uint32_t access)
 
 #define VFS_OPEN_FAIL(code) do { if (err) *err = (code); return (struct vfs_node *)0; } while (0)
 
-struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int *err)
+struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int *err, int *created)
 {
     const char *rest;
     int idx;
@@ -533,6 +533,8 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int 
         *slot = -1;
     if (err)
         *err = 0;
+    if (created)
+        *created = 0;
     /* Default share mode: share everything (compatible with existing callers);
      * a native open gives its ShareAccess exactly, 0 included. */
     if (share == 0 && !(flags & VFS_O_SHARE_EXACT))
@@ -557,9 +559,20 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int 
             if ((flags & VFS_O_TRUNC) && !(flags & (VFS_O_WRITE | VFS_O_SUPERSEDE)))
                 VFS_OPEN_FAIL(VFS_OPEN_EACCES);
             crc = vfs_create(path, VFS_FILE);
-            if (crc != 0)
-                VFS_OPEN_FAIL(crc == -VFS_OPEN_EROFS ? VFS_OPEN_EROFS : VFS_OPEN_EIO);
+            if (crc == -VFS_OPEN_EROFS)
+                VFS_OPEN_FAIL(VFS_OPEN_EROFS);
             node = walk_path(mounts[idx].root, rest);
+            if (crc != 0) {
+                /* Another creator may have made the name since the walk:
+                 * then an exclusive create collides and any other opens
+                 * that file; with no name it is the driver's failure. */
+                if (!node)
+                    VFS_OPEN_FAIL(VFS_OPEN_EIO);
+                if (flags & VFS_O_EXCL)
+                    VFS_OPEN_FAIL(VFS_OPEN_EEXIST);
+            } else if (node && created) {
+                *created = 1;   /* new and empty: nothing for a truncate to do */
+            }
         }
         if (!node)
             VFS_OPEN_FAIL(VFS_OPEN_ENOENT);
@@ -656,10 +669,13 @@ int vfs_commit_open(struct vfs_node *node, int slot, uint32_t flags)
 struct vfs_node *vfs_open(const char *path, uint32_t flags)
 {
     int slot;
-    struct vfs_node *node = vfs_open_node(path, flags, &slot, (int *)0);
+    int created;
+    struct vfs_node *node = vfs_open_node(path, flags, &slot, (int *)0, &created);
 
     if (!node)
         return (struct vfs_node *)0;
+    if (created)
+        flags &= ~VFS_O_TRUNC;   /* the file this open made is empty */
     if (vfs_commit_open(node, slot, flags) != 0) {
         (void)vfs_close_slot(node, slot);
         return (struct vfs_node *)0;

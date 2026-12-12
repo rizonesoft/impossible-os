@@ -836,9 +836,13 @@ static NTSTATUS s43_create(OBJECT_ATTRIBUTES *oa, uint32_t access, uint32_t disp
     return st;
 }
 
+static uint32_t s43_walks_f;      /* lookups of "F" */
+
 static struct vfs_node *s43_finddir(struct vfs_node *dir, const char *name)
 {
     (void)dir;
+    if (name[0] == 'F' && name[1] == '\0')
+        s43_walks_f++;
     if (name[0] == 'D' && name[1] == '\0')
         return &s43_dir;
     if (name[0] == 'N' && name[1] == '\0')
@@ -972,7 +976,7 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     TEST_ASSERT_NOT_NULL(raw, "a raw reader opens");
     {
         FILE_OBJECT *fo;
-        HANDLE wh = ob_file_open_uncommitted(path, VFS_O_WRITE, &fo, (int *)0);
+        HANDLE wh = ob_file_open_uncommitted(path, VFS_O_WRITE, &fo, (int *)0, (int *)0);
 
         TEST_ASSERT(wh != INVALID_HANDLE_VALUE, "a native writer is made");
         if (wh != INVALID_HANDLE_VALUE) {
@@ -1252,8 +1256,8 @@ static void test_nt_create_failed_delivery_keeps_file(void)
         s43_new_exists = 0;
     }
 
-    /* A FILE_CREATE that loses to another creator after its existence
-     * check reports the collision. */
+    /* A FILE_CREATE that loses to another creator after its lookup (the
+     * driver's create fails, the name is there now) reports the collision. */
     s43_hide_once = 1;
     kh = 0;
     TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_WRITE, FILE_CREATE, 0, 0, &kh),
@@ -1262,9 +1266,20 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     if (kh)
         NtClose(&task_current()->handle_table, kh);
 
+    /* A FILE_OPEN_IF that loses the same race opens the winner's file. */
+    s43_hide_once = 1;
+    kh = 0;
+    TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN_IF, 0, 0, &kh), (uint64_t)STATUS_SUCCESS,
+                   "a FILE_OPEN_IF that loses the race opens the file");
+    TEST_ASSERT_EQ(s43_iosb.Information, (uint64_t)FILE_OPENED, "as FILE_OPENED");
+    s43_hide_once = 0;
+    if (kh)
+        NtClose(&task_current()->handle_table, kh);
+
     /* The VFS says why an open was refused, so a FILE_CREATE whose winner
      * is gone again by the time the error is reported still collides (the
-     * probe misses, the open finds the name, any later lookup misses). */
+     * walk misses, the look after the failed create finds the name, any
+     * later lookup misses). */
     s43_lookup_n = 0;
     s43_miss_mask = ~2u;
     kh = 0;
@@ -1273,15 +1288,15 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     s43_miss_mask = 0;
     if (kh)
         NtClose(&task_current()->handle_table, kh);
-    /* A file found by the probe and gone by the open reports what a file
-     * absent at the probe does. */
+    /* A file the open's one lookup misses is not found. */
     s43_lookup_n = 0;
-    s43_miss_mask = 2u;
+    s43_miss_mask = 1u;
     kh = 0;
     TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN, 0, 0, &kh),
-                   (uint64_t)STATUS_OBJECT_NAME_NOT_FOUND, "a file gone between the probe and the open is not found");
+                   (uint64_t)STATUS_OBJECT_NAME_NOT_FOUND, "a file the open does not find is not found");
     s43_miss_mask = 0;
-    TEST_ASSERT_EQ(s43_iosb.Information, (uint64_t)FILE_DOES_NOT_EXIST, "with FILE_DOES_NOT_EXIST, as at the probe");
+    TEST_ASSERT_EQ(s43_lookup_n, 1u, "after one lookup");
+    TEST_ASSERT_EQ(s43_iosb.Information, (uint64_t)FILE_DOES_NOT_EXIST, "with FILE_DOES_NOT_EXIST");
     if (kh)
         NtClose(&task_current()->handle_table, kh);
     {
@@ -1449,6 +1464,42 @@ static void test_nt_create_failed_delivery_keeps_file(void)
             NtClose(&task_current()->handle_table, rd);
         if (sx)
             NtClose(&task_current()->handle_table, sx);
+    }
+
+    /* An open walks its path once: no lookup before the open. A replace of
+     * a name the open creates has nothing to truncate. */
+    {
+        static char cpath[] = "?:\\N";
+        static UNICODE_STRING cname;
+        OBJECT_ATTRIBUTES coa = oa;
+        static const uint32_t make[] = { FILE_SUPERSEDE, FILE_OVERWRITE_IF };
+        HANDLE ch = 0;
+
+        s43_walks_f = 0;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN, 0, 0, &ch), (uint64_t)STATUS_SUCCESS,
+                       "an existing file opens");
+        TEST_ASSERT_EQ(s43_walks_f, 1u, "with one lookup of its name");
+        if (ch)
+            NtClose(&task_current()->handle_table, ch);
+        cpath[0] = letter;
+        cname.Length = sizeof(cpath) - 1;
+        cname.MaximumLength = sizeof(cpath);
+        cname.Buffer = (uint16_t *)(uintptr_t)cpath;
+        coa.ObjectName = &cname;
+        for (i = 0; i < 2; i++) {
+            ch = 0;
+            s43_new_exists = 0;
+            s43_create_ok = 1;
+            s43_truncate_calls = 0;
+            TEST_ASSERT_EQ((uint64_t)s43_create(&coa, GENERIC_WRITE, make[i], 0, 0, &ch), (uint64_t)STATUS_SUCCESS,
+                           "a supersede or overwrite-if of a missing name creates it");
+            s43_create_ok = 0;
+            TEST_ASSERT_EQ(s43_iosb.Information, (uint64_t)FILE_CREATED, "as FILE_CREATED");
+            TEST_ASSERT_EQ(s43_truncate_calls, 0u, "and truncates nothing it just made");
+            if (ch)
+                NtClose(&task_current()->handle_table, ch);
+        }
+        s43_new_exists = 0;
     }
 
     /* A directory is never overwritten or superseded: each such open of one

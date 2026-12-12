@@ -367,6 +367,10 @@ Six findings verified at file:line while fixing the unrelated `ixfs_finddir` UAF
   - Snapshot restore with an injected block-write failure leaves the vnode cache and disk state consistent (not merely non-crashing); snapshot create on a fragmented volume does not corrupt live data in the unreserved range.
   - Unlink with an injected `ixfs_write_inode` failure leaves no block both marked free and still referenced; concurrent opens of two different new files do not collide on `vol->vnode_count`.
 - [ ] Commit: `"ixfs: mount-time layout validation + failure-atomic snapshot restore and unlink"`
+- [ ] Create costs stop growing with the volume and directory (XREF: 02-kernel-core/TODO-12 section 43)
+  - A free-inode hint or bitmap replaces the inode scan from 2 (`ixfs_create`), reading each inode block once.
+  - Only dirty bitmap blocks are written, and the superblock flush does not repeat the cache flush.
+  - The directory hash takes the new entry in place of a rebuild; lookups reuse the block they already read.
 
 **Test checkpoint:** the six hostile-volume/failure-injection/concurrency cases above all pass; existing `ixfs` and `vfs` suites stay green; `bash scripts/test-smoke.sh` boots to `C:\>` on an ordinary, non-crafted volume (a validation gate that rejects a legitimate volume is a regression, not hardening). Scope: this section owns validation, failure-atomicity, and vnode-cache locking for the paths named above; it does not re-open `TODO-10` §32's `ixfs_finddir` fix or build new snapshot/journal features (`TODO-07` §6-§9 own those). Platforms: QEMU KVM + TCG.
 
