@@ -57,6 +57,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  35   |   §35   | Scripted integrator: rollback and polling performance -- 8 left at the review cap                                       | §24                                       |  [ ]   |
 | ⭐  |  36   |   §36   | Live candidates: Git read failures and deadline misclassification -- 2 left when its review chain stopped               | §33                                       |  [ ]   |
 | ⭐  |  37   |   §37   | A handoff that changes an item count still carries its review chain                                                     | §21, §33                                  |  [ ]   |
+| ⭐  |  38   |   §38   | Temporary lanes 11 to 14 for focus-plan work, and a Codex writer with a Neon reviewer on lane 14                        | §21                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -2004,3 +2005,27 @@ Section 33 (Live candidates: ambiguous handoff records and stamp cost) stopped i
 - [ ] Commit: `"lanes: a handoff that changes an item count still carries its review chain"`
 
 **Test checkpoint:** the regression passes, and `test_lane_bus_integrator.py` and `test_four_lanes.py` pass from a shell outside the run.
+
+## 38. Temporary lanes 11 to 14 for focus-plan work, and a Codex writer with a Neon reviewer on lane 14
+
+> **Spawned-by:** root
+
+> **User impact:** the run builds one focus-plan row at a time while phases 3, 4, 5 and 8 wait on nothing; four extra lanes take them in parallel (operator, 2026-12-12, `todo/answers.md` Q141).
+
+Temporary: they exist for the focus plan and are removed when its independent phases are done. Lanes 11 to 13 are agy workers on Gemini 4 Neon at medium effort, exactly as lanes 1 to 3. Lane 14 writes with Codex (`gpt-6.3-astra`, medium effort, workspace-write in its own worktree) and is reviewed by Gemini 4 Neon at medium through `agy`, an exception to "Astra reviews every section" for lane 14's sections only. The Codex writer was tried on 2026-12-04 and removed (2531384d1, reverting 85ae2af5f and 8ce38a173): start from that code and record what differs this time.
+
+- [ ] The lane map, the lane scripts, the integrator and the watcher accept lane-11 to lane-14
+  - Lanes 9 and 10 stay outside the lane system: 9 is the watcher's badge, 10 the mechanics session
+- [ ] Lanes 11 to 13 run `agy --model=gemini-4-neon-medium --effort=medium`, each in `../impossible-os-lane-N` on `lane/lane-N`
+- [ ] Strict pins: a temporary lane claims only its own focus rows and their review follow-ups, and waits when none is ready (a `pin` list in its lane map entry, never the soft `affinity`)
+  - 11: phase 3 kernel (`03-memory-concurrency/TODO-06`, `TODO-07`, `02-kernel-core/TODO-08`, `04-drivers-hardware/TODO-02`)
+  - 12: phase 3 desktop (`06-desktop-foundation/TODO-03`, `08-graphics-ui/TODO-08`, `09-desktop-shell/TODO-08`, `15-installer-release/TODO-04`)
+  - 13: phase 8 (`03-memory-concurrency/TODO-01`, `TODO-03`, `TODO-04`, `TODO-05`)
+  - 14: phases 4 and 5 (`08-graphics-ui/TODO-01`, `TODO-03`, `TODO-04`, `TODO-07`, `09-desktop-shell/TODO-02`, `11-apps/TODO-15`)
+- [ ] Lane 14 runs Codex as its writer; its review passes run Neon through `agy`, and its receipts name that reviewer so the stamp gate and `integrate-import` accept them for lane 14's sections and nowhere else
+- [ ] Desktop shortcuts "Impossible OS Lane 11..14" with number badges (`campaign-icon.py number`), Neon or Codex runner mark
+- [ ] Removal is one command: `lane.sh retire lane-11..lane-14` stops them, removes worktrees, branches, shortcuts and map entries
+- [ ] Regression: each lane starts, claims a row in its pin, refuses a ready row outside it, hands off and lands through main; lane 14's Neon receipt is refused for a non-lane-14 section
+- [ ] Commit: `"lanes: temporary lanes 11 to 14 for focus-plan work"`
+
+**Test checkpoint:** `test_four_lanes.py`, `test_lane_lifecycle.py`, `test_lane_bus_integrator.py` and `test_watcher_panes.py` pass through `bosun run --`, and one live start of each lane claims a focus row.
