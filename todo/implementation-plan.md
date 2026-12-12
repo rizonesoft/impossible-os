@@ -493,7 +493,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D08 T01 §12` | Brand Import Kind -- Explicit Resource Mappings                                                   | none       |     5 |
 | [ ]  | `D08 T01 §13` | Switch-over to the Brand Pack                                                                     | none       |     8 |
 | [ ]  | `D08 T01 §15` | Asset Loader and Packer Integrity                                                                 | none       |     9 |
-| [ ]  | `D08 T01 §14` | Adopt Redesigned Defaults from the Brand Pack                                                     | none       |     8 |
+| [ ]  | `D08 T01 §14` | Adopt Redesigned Defaults from the Brand Pack                                                     | none       |     9 |
 | [ ]  | `D11 T15 §1`  | Import Impossible SDK                                                                             | none       |     6 |
 | [ ]  | `D08 T18 §1`  | Element Tree and Property System                                                                  | none       |     2 |
 | [ ]  | `D08 T18 §2`  | Layout Engine: Measure and Arrange                                                                | none       |     2 |

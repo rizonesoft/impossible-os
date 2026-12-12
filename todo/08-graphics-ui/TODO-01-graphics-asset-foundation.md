@@ -435,6 +435,8 @@ The pinned Impossible Brand pack names which of its assets are the shipped defau
 - [ ] Upgrade keeps an explicit user choice: only an unset value or a fresh install takes the new default
   - A value the user set (wallpaper or cursor theme) is never overwritten by a pin move
 - [ ] Settings > Personalization lists every pack wallpaper pair and every cursor theme, so earlier defaults stay selectable
+- [ ] Cursor themes in this order: Windows 11 (the pack default), Mac (pack), then the current Adwaita set as a third built-in theme named Linux
+  - Adwaita stays in `resources/cursors` with its LGPL v3 or CC-BY-SA 3.0 credit; the Brand pack holds only original art (operator, 2026-12-12, Q145)
   - -> XREF: `09-desktop-shell/TODO-11-control-panel.md` `desk.cpl` wallpaper picker and `main.cpl` cursor theme picker
 - [ ] Unit tests: a fixture pack with a new default wallpaper changes the shipped default, leaves an explicit choice alone, and keeps the old wallpaper in the picker list; a missing default asset fails the import
 - [ ] Commit: `"brand: shipped defaults follow the pack's defaults map"`
