@@ -41,7 +41,7 @@ title: "TODO-14 -- Worker Hosts"
 - [x] Tailscale joined as `bosun-srv.tail24b926.ts.net`. The operator removed the Windows device. The admin inventory and Windows peer list showed the Linux host and no `bosun-pc`.
 - [x] The main host reused its authorized SSH key. Its WSL alias resolves to the full tailnet name and both strict batch login and `ssh bosun-srv true` succeeded without a password.
 
-> **Test runner:** `test "$(ssh -G bosun-srv 2>/dev/null | awk '$1=="hostname"{print $2}')" = bosun-srv.tail24b926.ts.net && ssh -o BatchMode=yes -o StrictHostKeyChecking=yes bosun-srv 'test "$(hostname)" = bosun-srv && test "$(id -un)" = bosun && test "$(findmnt -no SOURCE /)" = /dev/mapper/ubuntu--vg-ubuntu--lv && test -c /dev/kvm && sudo -n true && systemctl is-active ssh && systemctl is-active tailscaled && test "$(tailscale status --json | jq -r .Self.DNSName)" = bosun-srv.tail24b926.ts.net.'`
+> **Test runner:** `timeout -k 3s 30s bash -ec 'set -o pipefail; ssh -G bosun-srv 2>/dev/null | grep -Fx "hostname bosun-srv.tail24b926.ts.net"; exec ssh -o ConnectTimeout=8 -o BatchMode=yes -o StrictHostKeyChecking=yes bosun-srv "$1"' check 'test "$(hostname)" = bosun-srv && test "$(id -un)" = bosun && test "$(findmnt -no SOURCE /)" = /dev/mapper/ubuntu--vg-ubuntu--lv && test -c /dev/kvm && test "$(sudo -kn id -u)" = 0 && systemctl is-active ssh && systemctl is-active tailscaled && tailscale status --json | jq -e ".BackendState == \"Running\" and .Self.DNSName == \"bosun-srv.tail24b926.ts.net.\""'`
 > **Notes:**
 >
 > - On 2026-12-12 the main host verified the same SSH host key over the LAN and tailnet. The Windows shortcut retains LAN access.
