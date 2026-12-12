@@ -1064,10 +1064,58 @@ stat_not_found:
 
 /* ---- Public API ---- */
 
+/* Read the FSInfo sector into the volume. Its free count is a hint: it is
+ * used only when `trust_count` is set, and otherwise (a volume that was not
+ * cleanly unmounted, whose count missed the allocations and the repair since)
+ * it is recounted from the FAT and written back. A count that cannot be
+ * recounted stays unknown and is written nowhere. */
+void fat32_load_fsinfo(struct fat32_volume *vol, int trust_count)
+{
+    vol->fsinfo_valid = 0;
+    vol->fsinfo_dirty = 0;
+    vol->fsinfo_free_count = FSINFO_UNKNOWN;
+    vol->fsinfo_next_free = 2;
+    vol->fsinfo_sector = vol->bpb.fs_info_sector;
+
+    if (vol->fsinfo_sector >= 1 &&
+        vol->fsinfo_sector < vol->bpb.reserved_sectors) {
+        uint8_t fsi[512];
+        if (fat32_read_sector(vol, vol->fsinfo_sector, fsi) == 0) {
+            if (fat32_parse_fsinfo(fsi, &vol->bpb, &vol->fsinfo_free_count,
+                                   &vol->fsinfo_next_free)) {
+                vol->fsinfo_valid = 1;
+
+                klog(LOG_DEBUG, "fat32",
+                     "FSInfo: %u free clusters, hint cluster %u",
+                     (uint64_t)vol->fsinfo_free_count,
+                     (uint64_t)vol->fsinfo_next_free);
+            } else {
+                klog(LOG_WARN, "fat32",
+                     "FSInfo: invalid signatures, full FAT scan mode");
+            }
+        }
+    }
+    if (!trust_count)
+        vol->fsinfo_free_count = FSINFO_UNKNOWN;
+
+    /* FSInfo FreeCount fallback: if unknown (0xFFFFFFFF), do a full FAT scan */
+    if (vol->fsinfo_valid && vol->fsinfo_free_count == FSINFO_UNKNOWN) {
+        vol->fsinfo_free_count = fat32_count_free_clusters(vol);
+        /* A scan that could not read the FAT leaves the count unknown and
+         * writes nothing back. */
+        vol->fsinfo_dirty = vol->fsinfo_free_count != FSINFO_UNKNOWN;
+        klog(LOG_INFO, "fat32",
+             "FSInfo: FreeCount %s -- scanned: %u free clusters",
+             trust_count ? "was unknown" : "not trusted after an unclean unmount",
+             (uint64_t)vol->fsinfo_free_count);
+    }
+}
+
 struct fat32_volume *fat32_init(const struct blkdev *dev)
 {
     struct fat32_volume *vol;
     uint32_t pages_needed;
+    int was_dirty;
 
     if (!dev) {
         klog(LOG_ERROR, "fat32", "FAT32: null block device");
@@ -1122,6 +1170,7 @@ struct fat32_volume *fat32_init(const struct blkdev *dev)
 
     /* Check dirty volume marker via FAT[1] bit 27 */
     fat32_read_dirty_marker(vol);
+    was_dirty = vol->volume_dirty;
 
     /* Auto-run fsck on dirty mount BEFORE exposing the volume to VFS.
      * Without this, a power-loss-corrupted FAT32 volume would mount
@@ -1193,42 +1242,7 @@ struct fat32_volume *fat32_init(const struct blkdev *dev)
                (uint64_t)vol->bpb.root_cluster);
     }
 
-    /* ---- Read FSInfo sector ---- */
-    vol->fsinfo_valid = 0;
-    vol->fsinfo_dirty = 0;
-    vol->fsinfo_free_count = FSINFO_UNKNOWN;
-    vol->fsinfo_next_free = 2;
-    vol->fsinfo_sector = vol->bpb.fs_info_sector;
-
-    if (vol->fsinfo_sector >= 1 &&
-        vol->fsinfo_sector < vol->bpb.reserved_sectors) {
-        uint8_t fsi[512];
-        if (fat32_read_sector(vol, vol->fsinfo_sector, fsi) == 0) {
-            if (fat32_parse_fsinfo(fsi, &vol->bpb, &vol->fsinfo_free_count,
-                                   &vol->fsinfo_next_free)) {
-                vol->fsinfo_valid = 1;
-
-                klog(LOG_DEBUG, "fat32",
-                     "FSInfo: %u free clusters, hint cluster %u",
-                     (uint64_t)vol->fsinfo_free_count,
-                     (uint64_t)vol->fsinfo_next_free);
-            } else {
-                klog(LOG_WARN, "fat32",
-                     "FSInfo: invalid signatures, full FAT scan mode");
-            }
-        }
-    }
-
-    /* FSInfo FreeCount fallback: if unknown (0xFFFFFFFF), do a full FAT scan */
-    if (vol->fsinfo_valid && vol->fsinfo_free_count == FSINFO_UNKNOWN) {
-        vol->fsinfo_free_count = fat32_count_free_clusters(vol);
-        /* A scan that could not read the FAT leaves the count unknown and
-         * writes nothing back. */
-        vol->fsinfo_dirty = vol->fsinfo_free_count != FSINFO_UNKNOWN;
-        klog(LOG_INFO, "fat32",
-             "FSInfo: FreeCount was unknown -- scanned: %u free clusters",
-             (uint64_t)vol->fsinfo_free_count);
-    }
+    fat32_load_fsinfo(vol, !was_dirty);
 
     return vol;
 
@@ -1267,9 +1281,21 @@ int fat32_get_free_bytes(struct fat32_volume *vol, uint64_t *out)
         *out = 0;
     if (!vol || !out)
         return -1;
+    /* Under the volume lock: a scan reads through the sector cache, which
+     * every writer of the volume changes. A scan's count is kept, and
+     * allocation and release maintain it from then on, so the next query
+     * reads it instead of scanning again. */
+    spin_lock(&vol->lock);
     free_cl = vol->fsinfo_free_count;
-    if (free_cl == FSINFO_UNKNOWN)
+    if (free_cl == FSINFO_UNKNOWN) {
         free_cl = fat32_count_free_clusters(vol);
+        if (free_cl != FSINFO_UNKNOWN) {
+            vol->fsinfo_free_count = free_cl;
+            if (vol->fsinfo_valid)
+                vol->fsinfo_dirty = 1;
+        }
+    }
+    spin_unlock(&vol->lock);
     if (free_cl == FSINFO_UNKNOWN)   /* the FAT could not be read: unknown, not full */
         return -1;
     *out = (uint64_t)free_cl * vol->bpb.sectors_per_cluster * 512;

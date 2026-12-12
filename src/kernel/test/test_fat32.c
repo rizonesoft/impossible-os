@@ -3070,6 +3070,103 @@ static void test_fat32_free_chain_cycle_with_stuck_cache_ends(void)
     fx_close(&fx);
 }
 
+/* After an unclean unmount the FSInfo free count missed what happened since
+ * (and what fsck freed): the mount recounts it instead of trusting it. */
+static void test_fat32_untrusted_fsinfo_count_is_recounted(void)
+{
+    struct fx_volume fx;
+    uint8_t *fsi;
+    uint32_t real;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx.vol->bpb.fs_info_sector = 1u;
+    fsi = fx.disk + 512u;
+    *(uint32_t *)(fsi + 0) = FSINFO_LEAD_SIG;
+    *(uint32_t *)(fsi + 484) = FSINFO_STRUCT_SIG;
+    *(uint32_t *)(fsi + 488) = 5u;                   /* stale: the volume is nearly empty */
+    *(uint32_t *)(fsi + 492) = 3u;
+    *(uint32_t *)(fsi + 508) = FSINFO_TRAIL_SIG;
+    real = fat32_count_free_clusters(fx.vol);
+    scache_invalidate(fx.vol);
+    fat32_load_fsinfo(fx.vol, 1);
+    TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, 5u, "a clean mount takes the FSInfo count");
+    scache_invalidate(fx.vol);
+    fat32_load_fsinfo(fx.vol, 0);
+    TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, real, "an unclean one counts the FAT instead");
+    TEST_ASSERT_EQ(fx.vol->fsinfo_dirty, 1, "and writes the count back");
+    fx_close(&fx);
+}
+
+/* Shrinking a file whose chain loops back frees none of it: the tail would
+ * have freed the cluster the entry keeps. */
+static void test_fat32_shrink_cyclic_chain_frees_nothing(void)
+{
+    struct fx_volume fx;
+    struct fat32_file f;
+    static uint8_t blk[1024];
+    uint32_t *disk_fat;
+    uint32_t a, b;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    disk_fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "cyc.bin"), 0, "file created");
+    fx_file_from_entry(&fx, "cyc.bin", &f);
+    memset(blk, 'c', sizeof(blk));
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, sizeof(blk), blk), (int)sizeof(blk), "two clusters written");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "FAT on disk");
+    a = f.first_cluster;
+    b = disk_fat[a] & 0x0FFFFFFFu;
+    TEST_ASSERT(b >= 2u && b < 0x0FFFFFF8u, "the file has a second cluster");
+    if (b < 2u || b >= 0x0FFFFFF8u) { fx_close(&fx); return; }
+    disk_fat[b] = a;                                  /* the tail loops back to the head */
+    scache_invalidate(fx.vol);
+    (void)fat32_truncate(fx.vol, FX_ROOT_CLUSTER, "cyc.bin", 512u);
+    (void)scache_flush(fx.vol);
+    TEST_ASSERT((disk_fat[a] & 0x0FFFFFFFu) != 0u, "the kept cluster stays allocated");
+    TEST_ASSERT((disk_fat[b] & 0x0FFFFFFFu) != 0u, "and nothing of the corrupt chain is freed");
+    fx_close(&fx);
+}
+
+/* Releasing a chain that loops back counts each cluster once. */
+static void test_fat32_free_chain_cycle_counts_once(void)
+{
+    struct fx_volume fx;
+    uint32_t *disk_fat;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    disk_fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    disk_fat[300] = 301u;
+    disk_fat[301] = 300u;
+    scache_invalidate(fx.vol);
+    fx.vol->fsinfo_free_count = 100u;
+    fat32_free_chain(fx.vol, 300u);
+    TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, 102u, "two clusters released, two counted");
+    fx_close(&fx);
+}
+
+/* A free count found by a scan is kept: the next query reads no FAT. */
+static void test_fat32_free_bytes_keeps_a_scan(void)
+{
+    struct fx_volume fx;
+    uint64_t first = 0, second = 0;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx.vol->fsinfo_free_count = FSINFO_UNKNOWN;
+    TEST_ASSERT_EQ(fat32_get_free_bytes(fx.vol, &first), 0, "the first query scans");
+    scache_invalidate(fx.vol);
+    fx.watch_lo = FX_RESERVED;
+    fx.watch_hi = FX_RESERVED + 2u * FX_FAT_SECTORS;
+    fx.watch_sectors = 0;
+    TEST_ASSERT_EQ(fat32_get_free_bytes(fx.vol, &second), 0, "the second query answers");
+    TEST_ASSERT_EQ(second, first, "with the same amount");
+    TEST_ASSERT_EQ(fx.watch_sectors, 0u, "without reading the FAT again");
+    fx_close(&fx);
+}
+
 /* A fresh cluster built in the caller's scratch zeros only what the data
  * leaves uncovered, and lands whole. */
 static void test_fat32_fill_fresh_cluster_in_scratch(void)
@@ -3366,6 +3463,14 @@ void test_register_fat32(void)
                             test_fat32_free_bytes_unknown_is_not_full, TEST_CAT_FS);
     test_suite_register_cat("FAT32: freeing a cyclic chain through a stuck cache ends",
                             test_fat32_free_chain_cycle_with_stuck_cache_ends, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an unclean mount recounts the FSInfo free count",
+                            test_fat32_untrusted_fsinfo_count_is_recounted, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: shrinking a cyclic chain frees nothing",
+                            test_fat32_shrink_cyclic_chain_frees_nothing, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a cyclic release counts each cluster once",
+                            test_fat32_free_chain_cycle_counts_once, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a free-space scan is kept",
+                            test_fat32_free_bytes_keeps_a_scan, TEST_CAT_FS);
     test_suite_register_cat("FAT32: alias tails come from one walk of the directory",
                             test_fat32_alias_tails_from_one_walk, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a base with its own tilde still sees its taken aliases",

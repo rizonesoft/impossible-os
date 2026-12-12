@@ -429,18 +429,39 @@ int fat32_truncate_by_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
                         (new_size - 1) / bytes_per_cluster + 1;   /* new_size > 0 */
                     uint32_t ci;
 
+                    struct fat32_chain_walk cut_walk = FAT32_CHAIN_WALK_INIT;
+                    uint32_t c, next = FAT32_EOC;
+                    int ended = 0;   /* the kept part already ends the chain */
+
                     /* The checked reader: this walk decides what is freed, and
                      * the unchecked one reads a failed sector as end of chain,
                      * which would cut the file short. A failed read cuts nothing. */
                     keep_last = fc;
                     for (ci = 1; ci < clusters_needed; ci++) {
-                        uint32_t next;
-                        if (fat32_read_fat_entry(vol, keep_last, &next) != 0) {
+                        if (fat32_chain_visit(vol, keep_last, &cut_walk) != 0 ||
+                            fat32_read_fat_entry(vol, keep_last, &next) != 0) {
                             keep_last = 0;
                             break;
                         }
-                        if (next < 2 || next >= FAT32_EOC) break;
+                        if (next < 2 || next >= FAT32_EOC) {
+                            ended = 1;
+                            break;
+                        }
                         keep_last = next;
+                    }
+                    /* The rest of the chain must end without coming back: a tail
+                     * that links into the kept clusters would free them with it,
+                     * and the entry would name a cluster the allocator hands out
+                     * again. A chain that does not end cleanly is cut by size
+                     * only, and nothing is freed (fsck owns a corrupt chain). */
+                    for (c = keep_last; !ended && c >= 2 && c < FAT32_EOC; c = next) {
+                        if (fat32_chain_visit(vol, c, &cut_walk) != 0 ||
+                            fat32_read_fat_entry(vol, c, &next) != 0 || next == FAT32_FREE) {
+                            klog(LOG_WARN, "fat32", "truncate: chain from cluster %u does not end "
+                                 "cleanly; nothing freed", (uint64_t)fc);
+                            keep_last = 0;
+                            break;
+                        }
                     }
                 }
 

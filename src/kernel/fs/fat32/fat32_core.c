@@ -608,8 +608,10 @@ uint32_t fat32_alloc_cluster(struct fat32_volume *vol)
 /* Free the chain from `cluster`. The walk is bounded like every chain walk
  * (a cycle or an out-of-range link ends it), reads each link checked, and
  * stops at the first entry it cannot clear: an unchanged entry followed
- * again would loop forever on a cyclic chain. The free count moves only for
- * an entry actually cleared. */
+ * again would loop forever on a cyclic chain. An entry already free ends it
+ * too: a cycle has led back to a cluster this walk cleared, and counting it
+ * again would overstate the free space. The free count moves only for an
+ * entry actually cleared. */
 void fat32_free_chain(struct fat32_volume *vol, uint32_t cluster)
 {
     struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
@@ -618,7 +620,7 @@ void fat32_free_chain(struct fat32_volume *vol, uint32_t cluster)
         uint32_t next;
 
         if (fat32_chain_visit(vol, cluster, &walk) != 0 ||
-            fat32_read_fat_entry(vol, cluster, &next) != 0 ||
+            fat32_read_fat_entry(vol, cluster, &next) != 0 || next == FAT32_FREE ||
             fat32_set_fat_entry(vol, cluster, FAT32_FREE) != 0)
             break;
 

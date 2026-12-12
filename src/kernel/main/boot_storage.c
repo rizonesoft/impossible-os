@@ -497,30 +497,31 @@ static void boot_blackbox_manage_space(void)
                  * cap above usually already satisfied this). */
                 deleted += wer_prune_reports("X:\\Crash\\WER", WER_MAX_REPORTS);
 
-                if (deleted > 0) {
-                    uint64_t new_free = 0;
-                    (void)fat32_get_free_bytes(bb_vol, &new_free);
-                    /* Clamp: concurrent klog writes to X:\Logs can consume
-                     * space during cleanup, so new_free may dip below the
-                     * pre-cleanup value -- avoid a uint64 underflow that
-                     * would report a nonsense freed amount. */
-                    uint64_t freed = (new_free >= free_bytes)
-                                   ? new_free - free_bytes : 0;
-                    klog(LOG_WARN, "boot",
-                         "BlackBox: cleanup freed %u KiB (%u files removed)",
-                         (uint64_t)(freed / 1024), (uint64_t)deleted);
-                }
-
-                /* If still critically low, fall back to C:\ */
+                /* One count after the cleanup serves the report and the
+                 * fallback: without FSInfo each query was a scan of the FAT. */
                 {
-                    uint64_t recheck = 0;
-                    int recheck_known = fat32_get_free_bytes(bb_vol, &recheck) == 0;
+                    uint64_t now_free = 0;
+                    int now_known = fat32_get_free_bytes(bb_vol, &now_free) == 0;
                     uint32_t min_free_mib = 16;  /* TODO: registry HKLM\SYSTEM\BlackBox\MinFreeMiB */
-                    if (recheck_known && recheck < (uint64_t)min_free_mib * 1024 * 1024) {
+
+                    if (deleted > 0 && now_known) {
+                        /* Clamp: concurrent klog writes to X:\Logs can consume
+                         * space during cleanup, so now_free may dip below the
+                         * pre-cleanup value -- avoid a uint64 underflow that
+                         * would report a nonsense freed amount. */
+                        uint64_t freed = (now_free >= free_bytes)
+                                       ? now_free - free_bytes : 0;
+                        klog(LOG_WARN, "boot",
+                             "BlackBox: cleanup freed %u KiB (%u files removed)",
+                             (uint64_t)(freed / 1024), (uint64_t)deleted);
+                    }
+
+                    /* If still critically low, fall back to C:\ */
+                    if (now_known && now_free < (uint64_t)min_free_mib * 1024 * 1024) {
                         klog(LOG_ERROR, "boot",
                              "BlackBox: critically low (%u MiB free, min %u) "
                              "-- falling back to C:\\ for this session",
-                             (uint32_t)(recheck / (1024*1024)),
+                             (uint32_t)(now_free / (1024*1024)),
                              (uint64_t)min_free_mib);
                         /* Force klog to C:\ by marking X:\ unavailable
                          * for log resolution */

@@ -428,6 +428,9 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
                          (uint64_t)cluster);
                     repair_failed = 1;
                 }
+                /* The free count did not include this cluster: it is
+                 * unknown until a scan counts it again. */
+                vol->fsinfo_free_count = FSINFO_UNKNOWN;
             }
         }
     }
