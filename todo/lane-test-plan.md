@@ -6,7 +6,7 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 
 | Done | Section       | Deliverable                                                                                      | Needs | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------ | ----- | ----: |
-| [ ]  | `D00 T11 §38` | Temporary lanes 11 to 14 for focus-plan work, and a Codex writer with a Neon reviewer on lane 14 | none  |     8 |
+| [ ]  | `D00 T11 §38` | Temporary lanes 11 to 14 for focus-plan work, and a Codex writer with a Neon reviewer on lane 14 | none  |     9 |
 | [ ]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                                  | none  |     6 |
 | [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                                   | none  |    51 |
 | [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                             | none  |     3 |

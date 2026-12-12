@@ -2023,6 +2023,9 @@ Temporary: they exist for the focus plan and are removed when its independent ph
   - 12: phase 3 desktop (`06-desktop-foundation/TODO-03`, `08-graphics-ui/TODO-08`, `09-desktop-shell/TODO-08`, `15-installer-release/TODO-04`)
   - 13: phase 8 (`03-memory-concurrency/TODO-01`, `TODO-03`, `TODO-04`, `TODO-05`)
   - 14: phases 4 and 5 (`08-graphics-ui/TODO-01`, `TODO-03`, `TODO-04`, `TODO-07`, `09-desktop-shell/TODO-02`, `11-apps/TODO-15`)
+- [ ] Lane 14 moves to Neon review automatically, while it runs
+  - `codex-dispatch.sh` routes a review from the lane-14 checkout to Neon; lane 14's session needs no restart and picks the route up at its next rebase onto main
+  - A section whose chain began on Astra finishes on Astra; the next one starts on Neon
 - [ ] Lane 14 runs Codex as its writer; its review passes run Neon through `agy`, and its receipts name that reviewer so the stamp gate and `integrate-import` accept them for lane 14's sections and nowhere else
 - [ ] Desktop shortcuts "Impossible OS Lane 11..14" with number badges (`campaign-icon.py number`), Neon or Codex runner mark
 - [ ] Removal is one command: `lane.sh retire lane-11..lane-14` stops them, removes worktrees, branches, shortcuts and map entries
