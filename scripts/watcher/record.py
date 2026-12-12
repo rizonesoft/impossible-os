@@ -216,6 +216,52 @@ def pin_alerts(pin_path: Path, config_path: Path) -> list[str]:
     return []
 
 
+# A writer that waits for someone else to decide (CLAUDE.md Operating Mandate: decide, record, build). 2026-12-12: lane 14
+# wrote "I'll check main and Helio for a decision on the accent calculation" and waited; the watcher read only its last
+# line ("Waiting for background terminal") and the operator caught it. Steer text is skipped: steers quote these words.
+_PARK = re.compile(r"\b(for|on|awaiting|await|wait(ing)? (for|on)) (a|an|the|your|operator|owner)?[ -]?(decision|approval|confirmation|sign-off|go-ahead)"
+                   r"|decision (for you|from (main|the operator|helio))|shall i (proceed|continue)|should i (proceed|continue)"
+                   r"|waiting (for|on) (the )?(operator|owner|you)\b", re.IGNORECASE)
+
+
+def park_alerts(name: str, screen: str) -> list[str]:
+    """ALERT when the last 40 lines of a writer's screen say it waits for someone to decide or approve."""
+    lines = [ln.strip() for ln in screen.splitlines() if ln.strip()][-40:]
+    hits = [ln for ln in lines if "[Watcher" not in ln and _PARK.search(ln)]
+    return [f"ALERT parked? {name} waits for a decision: {hits[-1][:110]}"] if hits else []
+
+
+_NO_PANE = re.compile(r"session (\S+) recorded no writer pane")
+
+
+def pane_screens(root: Path) -> dict[str, str]:
+    """name -> the last 60 lines of each live writer's screen. A resolved writer is read from its own pane
+    (scripts/watcher/panes.py --status); a session started before its launcher recorded a pane is read from its
+    session, since reading moves nothing (steers still go only to a resolved pane)."""
+    out = {}
+    for row in sh("python3", "scripts/watcher/panes.py", "--status", cwd=root, timeout=20).splitlines():
+        f = row.split("\t")
+        if len(f) < 6 or f[2] == "watcher":         # the watcher's own screen quotes what it caught
+            continue
+        if f[3] == "live" and f[5]:
+            out[f[1]] = sh("tmux", "-S", f[4], "capture-pane", "-p", "-S", "-60", "-t", f[5], timeout=5)
+        elif (m := _NO_PANE.search(f[3])):
+            out[f[1]] = sh("tmux", "capture-pane", "-p", "-S", "-60", "-t", f"={m.group(1)}:", timeout=5)
+    return out
+
+
+def stash_alerts(listing: str, now: int, max_age: int = 3600) -> list[str]:
+    """ALERT for each stash older than MAX_AGE: refs/stash is shared by every worktree, so one listing covers every
+    lane and session. 2026-12-12: lane 14 left its clip and transform work in a stash after two queue cut-offs, and the
+    watcher did not see it. LISTING is `git stash list --format=%ct%x09%gs`."""
+    out = []
+    for line in listing.splitlines():
+        t, _, subject = line.partition("\t")
+        if t.isdigit() and now - int(t) > max_age:
+            out.append(f"ALERT stash left {(now - int(t)) // 60} min: {subject[:100]}")
+    return out
+
+
 def infra_share_alerts(passes: dict) -> list[str]:
     """Product first (CLAUDE.md Operating Mandate): machinery waits while it takes over a third of the passes."""
     total = sum(passes.values())
@@ -302,6 +348,11 @@ def main() -> int:
             print(f"ALERT main run {line.strip()}")
     for a in pin_alerts(ROOT / ".conclave/reviewers.toml", Path.home() / ".codex/config.toml"):
         print(a)
+    for a in stash_alerts(git("stash", "list", "--format=%ct%x09%gs"), now):
+        print(a)
+    for name, screen in pane_screens(ROOT).items():
+        for a in park_alerts(name, screen):
+            print(a)
     a = image_alert(img)
     if a:
         print(a)

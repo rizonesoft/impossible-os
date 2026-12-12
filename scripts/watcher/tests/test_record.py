@@ -135,6 +135,40 @@ class NumberRows(unittest.TestCase):
         self.assertTrue(by[15]["run_marker"])
 
 
+class ParkAlerts(unittest.TestCase):
+    LANE14 = """  Recommendation: Preserve authored default colors and apply the formulas exclusively to custom
+  accents.
+\u2022 I'll check main and Helio for a decision on the accent calculation and verify the saved graphics
+  work before resuming.
+\u2022 Waiting for background terminal (1h 57m 03s \u2022 esc to interrupt)
+"""
+
+    def test_a_writer_waiting_for_a_decision_alerts_even_above_its_last_line(self):
+        self.assertEqual(record.park_alerts("lane-14", self.LANE14),
+                         ["ALERT parked? lane-14 waits for a decision: \u2022 I'll check main and Helio for a decision "
+                          "on the accent calculation and verify the saved graphics"])
+
+    def test_other_waiting_phrasings_alert(self):
+        for line in ("Shall I proceed with the stamp?", "Waiting on the operator to pick a palette.",
+                     "Parked: awaiting approval for the ABI change.", "Decision for you: which cursor theme"):
+            self.assertTrue(record.park_alerts("x", line), line)
+
+    def test_ordinary_work_and_a_watcher_steer_are_silent(self):
+        screen = ("\u2022 Waiting for background terminal (2h)\n"
+                  "\u203a [Watcher] No decision is coming from main: the decision on the accent is yours\n"
+                  "Recorded the decision in todo/answers.md and built it.\n"
+                  "keep the work moving through the review and CI gates and make routine implementation decisions\n")
+        self.assertEqual(record.park_alerts("lane-14", screen), [])
+
+
+class StashAlerts(unittest.TestCase):
+    def test_a_stash_older_than_an_hour_alerts_and_a_fresh_one_does_not(self):
+        listing = "1000\tOn (no branch): lane-14 section 2 after round 8\n9000\tOn (no branch): fresh\n"
+        self.assertEqual(record.stash_alerts(listing, 10000),
+                         ["ALERT stash left 150 min: On (no branch): lane-14 section 2 after round 8"])
+        self.assertEqual(record.stash_alerts("", 10000), [])
+
+
 class ReviewPasses(unittest.TestCase):
     def test_rows_of_the_wrong_shape_are_skipped_not_fatal(self):
         import tempfile

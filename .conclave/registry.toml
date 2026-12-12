@@ -59,3 +59,11 @@ engine = "claude"
 repository = "../Brand"
 session = "impossible-brand-run"
 server = "-L conclave-unattended"
+
+[[entry]]
+number = 16
+name = "brand-codex"
+kind = "session"
+engine = "codex"
+repository = "../Brand-codex"
+session = "impossible-brand-codex"
