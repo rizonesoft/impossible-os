@@ -78,7 +78,7 @@ Windows DLL icon indices are zero-based positions, distinct from negative resour
 
 **Test checkpoint:** The open-folder bitmap must be the injected 16 px cache entry, distinct from the default executable. A pointer with the low bits of an IDI must still select the default.
 
-> **Test runner:** `scripts\debug\kernel\run-desktop-tests.bat` (SUITE=desktop) | 3 Win32 icon suites, 14 assertions, 0 failures
+> **Test runner:** `scripts\debug\kernel\run-desktop-tests.bat` (SUITE=desktop) | 3 Win32 icon suites, 23 run-time assertions, 0 failures
 
 ## 2. GDI Device Context Stubs
 

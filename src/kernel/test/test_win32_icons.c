@@ -46,21 +46,43 @@ static void test_stock_resources(void)
 
 static void test_shell_bitmaps(void)
 {
-    static uint32_t folder[16 * 16] = {0xff234567};
-    static uint32_t app[16 * 16] = {0xff345678};
-    int ready = icon_store_test_force_ready(1);
-    int ok = icon_cache_insert_borrowed_for_test(ICON_FOLDER_OPEN, 16, folder, 16, 16) == 0 &&
-             icon_cache_insert_borrowed_for_test(ICON_EXE_DEFAULT, 16, app, 16, 16) == 0;
-    icon_store_test_force_ready(0);
+    /* Distinct borrowed images let the test observe the entire lookup,
+     * including the DLL, ordinal, requested size and fallback, in one call. */
+    enum { APP, FILE_ICON, OPEN, EMPTY, FULL, IMAGES };
+    static const system_icon_t ids[IMAGES] = {
+        ICON_EXE_DEFAULT, ICON_FILE_DEFAULT, ICON_FOLDER_OPEN,
+        ICON_RECYCLE_BIN_EMPTY, ICON_RECYCLE_BIN_FULL
+    };
+    static uint32_t pixels[IMAGES][16 * 16];
+    static const struct { int dll, index, image; } cases[] = {
+        {WIN32_DLL_SHELL32, 2, APP},
+        {WIN32_DLL_IMAGERES, 2, FILE_ICON},
+        {WIN32_DLL_SHELL32, 4, OPEN},
+        {WIN32_DLL_IMAGERES, 4, OPEN},
+        {WIN32_DLL_SHELL32, 31, EMPTY},
+        {WIN32_DLL_SHELL32, 32, FULL},
+        {WIN32_DLL_IMAGERES, 49, FULL},
+        {WIN32_DLL_IMAGERES, 50, EMPTY},
+        {WIN32_DLL_IMAGERES, -1, APP},
+        {0, 4, APP},
+    };
+    int ready = icon_store_test_force_ready(0);
+    int ok = 1;
+    for (int i = 0; i < IMAGES; ++i) {
+        pixels[i][0] = 0xff123400u + (uint32_t)i;
+        if (icon_cache_insert_borrowed_for_test(ids[i], 16, pixels[i], 16, 16) != 0)
+            ok = 0;
+    }
+    TEST_ASSERT(ok, "all distinct native bitmaps inserted");
     TEST_ASSERT(!win32_shell_icon(WIN32_DLL_SHELL32, 4), "unready store hides even a cached icon");
     icon_store_test_force_ready(1);
-    /* The unit-test boot has no IRES pack. Only our two entries are present. */
+    /* The unit-test boot has no IRES pack. Closed folder was not injected. */
     TEST_ASSERT(!win32_shell_icon(WIN32_DLL_SHELL32, 3), "missing asset stays unavailable");
-    icon_bitmap_t *hit = win32_shell_icon(WIN32_DLL_SHELL32, 4);
-    TEST_ASSERT(ok && hit && hit->pixels == folder && hit->pixels[0] &&
-                hit->width == 16 && hit->height == 16, "shell32 4 returns the open folder bitmap");
-    icon_bitmap_t *miss = win32_shell_icon(WIN32_DLL_IMAGERES, -1);
-    TEST_ASSERT(ok && miss && miss->pixels == app, "lookup miss returns cached executable bitmap");
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        icon_bitmap_t *hit = win32_shell_icon(cases[i].dll, cases[i].index);
+        TEST_ASSERT(hit && hit->pixels == pixels[cases[i].image] && hit->pixels[0] &&
+                    hit->width == 16 && hit->height == 16, "DLL and index select the expected 16 px image");
+    }
     icon_cache_reset_for_test();
     icon_store_test_force_ready(ready);
 }
