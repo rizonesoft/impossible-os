@@ -178,6 +178,12 @@ static void test_shared_views(void)
     gfx_draw_line(&dc.target, 0, 0, 0, rows - 1, 2, 7);
     assert(dirty.count == 1 && dirty.rects[0].h == rows);
     for (unsigned i = 0; i < rows; ++i) assert(p[i] == 7);
+    gfx_surface_init(&s, p, 2, rows / 2, 2);
+    assert(!gfx_state_init(&dc, &s, &dirty));
+    gfx_dirty_reset(&dirty);
+    gfx_draw_line(&dc.target, 0, 1, 0, rows / 2 - 2, 2, 8);
+    assert(dirty.count == 1 && dirty.rects[0].w == 2 && dirty.rects[0].h == rows / 2);
+    for (unsigned i = 0; i < rows; ++i) assert(p[i] == (i == 1 || i == rows - 1 ? 7u : 8u));
     for (unsigned w = 2047; w <= 2048; ++w) {
         gfx_surface_init(&s, p, w, 2048, 2048);
         for (unsigned i = 0; i < 2048; ++i) p[i*2048 + 2047] = 0;
@@ -389,6 +395,18 @@ int main(void)
             assert(dirty.rects[0].y == (int)first && dirty.rects[0].h == 14 - 2 * first);
         }
     }
+    gfx_surface_init(&s, column, 6, 6, 8);
+    for (unsigned i = 0; i < 48; ++i) column[i] = 0xff0000ff;
+    gfx_dirty_reset(&dirty);
+    assert(!gfx_state_init(&dc, &s, &dirty));
+    gfx_set_clip_rect(&dc, 1, 2, 4, 2);
+    gfx_fill_rounded_rect(&dc.target, 0, 0, 6, 6, 2, 0x80ff0000);
+    for (unsigned i = 0; i < 48; ++i) {
+        int inside = i % 8 >= 1 && i % 8 < 5 && i / 8 >= 2 && i / 8 < 4;
+        assert(column[i] == (inside ? 0xff80007f : 0xff0000ff));
+    }
+    assert(dirty.count == 1 && dirty.rects[0].x == 1 && dirty.rects[0].y == 2 &&
+           dirty.rects[0].w == 4 && dirty.rects[0].h == 2);
     test_thin_clipping();
     test_strokes();
     test_shared_mapping();

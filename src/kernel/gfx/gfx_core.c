@@ -561,22 +561,33 @@ static void draw_stroke(gfx_surface_t *s, gfx_box_t clip, int64_t x, int64_t y,
     int64_t first = stroke_bound(&columns, upper, b.y0, b.y1, 0);
     int64_t end = stroke_bound(&columns, lower, b.y0, b.y1, 1);
     if (first >= end) return;
-    /* A convex stroke containing the four corners covers the band.
-     * This includes a full-height one-pixel column at stride one. */
-    if (!stroke_side(&line, b.x0, first) && !stroke_side(&line, b.x1 - 1, first) &&
-        !stroke_side(&line, b.x0, end - 1) && !stroke_side(&line, b.x1 - 1, end - 1)) {
-        gfx_box_t band = {b.x0, first, b.x1, end};
-        solid_band(s, band, color);
-        gfx_damage(s, band);
-        return;
-    }
     gfx_box_t damage = {b.x1, b.y1, 0, 0};
-    for (int64_t v = first; v < end; ++v) {
+    for (int64_t v = first; v < end;) {
         int64_t begin = stroke_bound(&line, v, b.x0, b.x1, 0);
-        if (begin == b.x1 || stroke_side(&line, begin, v)) continue;
+        if (begin == b.x1 || stroke_side(&line, begin, v)) {
+            ++v;
+            continue;
+        }
         int64_t stop = stroke_bound(&line, v, begin + 1, b.x1, 1);
-        mem_set32(s->pixels + v * s->stride + begin, color, stop - begin);
+        /* Coalesce identical consecutive spans. Convexity guarantees
+         * that the first change either loses an endpoint or acquires
+         * a neighboring column. A partial cap cannot split the interior. */
+        int64_t next = v + 1;
+        if (next < end && !stroke_side(&line, begin, next) &&
+            !stroke_side(&line, stop - 1, next) &&
+            (begin == b.x0 || stroke_side(&line, begin - 1, next)) &&
+            (stop == b.x1 || stroke_side(&line, stop, next))) {
+            next = stroke_bound(&columns, begin, v + 1, end, 1);
+            next = stroke_bound(&columns, stop - 1, v + 1, next, 1);
+            if (begin > b.x0 && stroke_side(&columns, v, begin - 1) < 0)
+                next = stroke_bound(&columns, begin - 1, v + 1, next, 0);
+            if (stop < b.x1 && stroke_side(&columns, v, stop) < 0)
+                next = stroke_bound(&columns, stop, v + 1, next, 0);
+        }
+        solid_band(s, (gfx_box_t){begin, v, stop, next}, color);
         gfx_extend(&damage, begin, stop, v);
+        gfx_extend(&damage, begin, stop, next - 1);
+        v = next;
     }
     gfx_damage(s, damage);
 }
