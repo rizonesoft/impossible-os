@@ -5943,3 +5943,11 @@ def test_a_named_common_directory_is_kept_for_the_command_and_a_failure_is_not(t
     monkeypatch.setattr(lanes, "_COMMON", {})
     assert lanes._common_dir(REPO) and lanes._common_dir(REPO) and calls["n"] == 1
     assert lanes._common_dir(tmp_path) == "" and lanes._common_dir(tmp_path) == "" and calls["n"] == 3
+
+
+def test_lanes_9_and_10_are_reserved_and_never_in_the_map():
+    """Completion pass: 9 is the watcher's number and 10 the mechanics session; neither is a lane-system lane."""
+    for name in ("lane-9", "lane-10"):
+        bad = FOUR_LANE_MAP.replace("[lane.lane-3]", f"[lane.{name}]").replace("lane/lane-3", f"lane/{name}")
+        with pytest.raises(lanes.LaneError):
+            lanes.parse_map(bad)

@@ -56,6 +56,7 @@ PILE_RULE_RE = re.compile(r"(?:spawned-by:(?:\*|\d\d-[a-z0-9-]+)|file:todo/\d\d-
 PIN_PHASE_RE = re.compile(r"phase ([1-9]\d?|0)")      # one spelling per phase: never "phase 03"
 PIN_FILE_RE = re.compile(r"todo/\d\d-[a-z0-9-]+/TODO-\d\d")
 TEMP_LANE_NAMES = ("lane-11", "lane-12", "lane-13", "lane-14")
+RESERVED_LANE_NAMES = ("lane-9", "lane-10")             # numbers of sessions outside the lane system
 LIVE, OFF, DAMAGED = "live", "off", "damaged"
 GIT_SECS = 10
 CHECKOUT_DIRS = (".conclave", "scripts")           # the map and this script live in every checkout
@@ -171,6 +172,8 @@ def parse_map(text: str) -> dict:
     allowed_keys = LANE_KEYS | OPTIONAL_LANE_KEYS
     for name, lane in lanes.items():
         _need(re.fullmatch(r"[a-z][a-z0-9-]*", name) is not None, f"lane name {name!r} is not lower-case-with-dashes")
+        _need(name not in RESERVED_LANE_NAMES, f"{name} is reserved (9 is the watcher's number, 10 the mechanics "
+                                               "session) and is no lane in the map")
         _need(len(name) <= NAME_MAX, f"lane name {name[:20]!r}... is longer than {NAME_MAX} characters")
         _need(isinstance(lane, dict) and LANE_KEYS <= set(lane) <= allowed_keys,
               f"[lane.{name}] needs {sorted(LANE_KEYS)} (optional: {sorted(OPTIONAL_LANE_KEYS)})")

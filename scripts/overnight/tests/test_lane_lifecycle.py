@@ -1836,10 +1836,15 @@ def test_lane_desktop_remove_one_never_reads_a_damaged_map(tmp_path):
     (root / ".conclave").mkdir()
     shutil.copy(REPO / "scripts/lane-desktop.sh", root / "scripts/lane-desktop.sh")
     os.mkfifo(root / ".conclave" / "lanes.toml")
-    env = {**os.environ, "LANE_DESKTOP_NO_PWSH": "1"}   # no Windows desktop: remove-one answers 3
+    env = {**os.environ, "LANE_DESKTOP_NO_PWSH": "1", "LANE_DESKTOP_HOST": "linux"}   # no desktop: remove-one says 3
     r = subprocess.run(["bash", str(root / "scripts/lane-desktop.sh"), "remove-one", "lane-11"], env=env,
                        capture_output=True, text=True, timeout=30)
     assert r.returncode == 3, r.stdout + r.stderr
+    # On WSL, PowerShell out of reach is not "no desktop": a shortcut may be installed, so the removal fails and
+    # retire keeps the lane retiring for a retry (completion pass P2).
+    r = subprocess.run(["bash", str(root / "scripts/lane-desktop.sh"), "remove-one", "lane-11"],
+                       env={**env, "LANE_DESKTOP_HOST": "wsl"}, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 1, r.stdout + r.stderr
     r = subprocess.run(["bash", str(root / "scripts/lane-desktop.sh"), "check"], env=env, capture_output=True,
                        text=True, timeout=30)
     assert r.returncode != 0 and "cannot read" in r.stderr

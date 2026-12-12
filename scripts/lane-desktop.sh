@@ -213,7 +213,17 @@ install_shortcuts() {
 remove_shortcuts() {
   local appdata desktop icon_wsl_dir desk_wsl_dir lane name ico targets=("$@") failed=0
   [ "$#" -gt 0 ] || targets=("${SHORTCUT_LANES[@]}")
-  find_pwsh >/dev/null || { echo "no Windows desktop (pwsh.exe / powershell.exe not found)" >&2; return 3; }
+  if ! find_pwsh >/dev/null; then
+    # 3 only where no Windows desktop can exist (not WSL); on WSL a missing PowerShell cannot prove a shortcut is
+    # gone, so it is a failure retire keeps retrying, never "nothing to remove".
+    if [ "${LANE_DESKTOP_HOST:-}" = linux ] || { [ "${LANE_DESKTOP_HOST:-}" != wsl ] && [ -z "${WSL_DISTRO_NAME:-}" ] \
+         && [ ! -e /proc/sys/fs/binfmt_misc/WSLInterop ]; }; then
+      echo "no Windows desktop on this host" >&2
+      return 3
+    fi
+    echo "PowerShell is not reachable from WSL: the shortcuts cannot be removed now" >&2
+    return 1
+  fi
   appdata="$(run_ps '[Environment]::GetFolderPath("LocalApplicationData")' | tr -d '\r')" || return 1
   desktop="$(run_ps '[Environment]::GetFolderPath("Desktop")' | tr -d '\r')" || return 1
   desk_wsl_dir="$(wslpath -u "$desktop")" || return 1
