@@ -33,7 +33,15 @@ type_text() {
 logged=0
 log() {   # the flag is set after the write: a stop between the two can log twice, never lose the record
   [ "$logged" -eq 0 ] || return 0
-  mkdir -p "$D"; printf '%s %s: %s%s\n' "$(date -Is)" "${NAME:-$T}" "$1" "$TEXT" >> "$D/steering.log"; logged=1
+  exec 8>&-                                         # the steer is over: its lock is released before any write
+  mkdir -p "$D"
+  # Only a regular file (or none yet) is appended to: an append there cannot block, a FIFO or device could.
+  if [ -e "$D/steering.log" ] && [ ! -f "$D/steering.log" ]; then
+    echo "steering.log is not a regular file; this steer was not logged" >&2
+  else
+    printf '%s %s: %s%s\n' "$(date -Is)" "${NAME:-$T}" "$1" "$TEXT" >> "$D/steering.log"
+  fi
+  logged=1
 }
 # From the moment an Enter (or a lane send) is dispatched the steer may be submitted: a steer stopped from then on
 # (inside the Enter itself, a retry, a capture or the final log) records that once and exits 3; before, nothing went in.

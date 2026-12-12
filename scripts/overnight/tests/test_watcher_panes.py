@@ -928,3 +928,16 @@ def test_a_steer_stopped_inside_its_first_enter_records_its_own_text(tmp_path, s
 def test_a_steer_stopped_inside_a_retry_records_its_own_text(tmp_path, servers):
     rc, err, log = _stop_during(tmp_path, servers, FAKE_BOX_STUCK, 2, "retry")
     assert rc == 3 and log.splitlines()[-1].endswith("mechanics: (submitted, unverified) hello there"), (rc, err, log)
+
+
+def test_a_fifo_at_the_steering_log_never_holds_the_steer_or_its_lock(tmp_path, servers):
+    import fcntl
+    import time
+    root = _fake_claude(tmp_path, servers("logfifo"), FAKE_BOX)
+    (root / ".claude/overnight/watcher").mkdir(parents=True, exist_ok=True)
+    os.mkfifo(root / ".claude/overnight/watcher/steering.log")
+    t = time.monotonic()
+    r = _steer(tmp_path, root)
+    assert r.returncode == 0 and "not a regular file" in r.stderr and time.monotonic() - t < 30, r.stderr
+    with open(root / ".claude/overnight/watcher/locks/steer-mechanics.lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
