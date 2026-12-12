@@ -53,7 +53,7 @@ title: "TODO-07 -- Native Win32 Execution & PE Loader"
 | ⭐  |   7   | §7 PE execution -- `pe_exec(path)`: TEB/PEB setup, ring-3 switch at PE entry point                    | §4+§5+§6; `task_create_user()` (exists); VFS file load                                   |  [ ]   |
 | 💎  |   8   | §8 Format precedence -- `exec_load()` tries PE first, ELF fallback; file assoc routing                 | §7; `elf_load()` (exists); `task_exec()`                                                  |  [ ]   |
 | 💎  |   9   | §9 User CRT -- `crt0_pe.asm` Windows `_start`; `kernel32_stub.c` thin wrappers; `libcrt.a`            | §2 ABI; §7 working PE execution; `user/lib/` (exists)                                    |  [ ]   |
-| 💎  |  10   | §10 Section 3's open findings -- shared import names; the owed plan, round and reconciliation passes | §3                                                                                         |  [/]   |
+| 💎  |  10   | §10 Section 3's open findings -- shared import names; the owed plan, round and reconciliation passes | §3                                                                                         |  [x]   |
 
 ---
 
@@ -323,7 +323,7 @@ Section 3 reached its then-current limit of 23 passes; what its last passes foun
   - `5d55ceb7d` replaced the budget and cache with a map of bytes scanned. Today `pe_check_func_name` uses pages supplied by `ops->name_seen_page`. The scan stops at an already checked suffix, while each DLL still resolves the name independently.
 - [x] Retrospective plan review of section 3 and the follow-up at `7a2d14df8` (2026-12-12, `direct:20261212-183423-1770930`). The two coverage findings are addressed below.
 - [x] Round `direct:20261212-184138-1906389` checked section 3's final-byte test and thunk budget in `3078a2ee8..797c36ca1` against the current walk. Both thunk kinds count toward the limit.
-- [ ] Reconcile section 3's completion at `797c36ca1` against the reviewed candidate, including shared-name scan and binding checks.
+- [x] Reconciliation `direct:20261212-192011-2761538` closed section 3's completion finding at `797c36ca1` against `cc47375e4`, including shared-name scanning, DLL bindings and ordinal replay limits.
 - [x] Check all eight 64-bit IAT slots and their zero terminators in `test_pe_walk_imports`. With one mock index for both DLLs the four kernelbase slots failed (66 instead of 323). With distinct indices all eight passed.
   - The shared name spans two pages. The one-page control gave nine checks instead of ten. With the name at `0xC00`, eight DLL checks and two name-page checks passed. Rescanning the name would revisit the first page.
 - [x] Verify the section 3 checkpoint on `test_exec.c` blob `586eac1f1` (2026-12-12).
@@ -340,6 +340,9 @@ Section 3 reached its then-current limit of 23 passes; what its last passes foun
 > - This covers section 3's shared-name finding against section 4's scanner.
 > - [Win32 PE loader](../../docs/services/win32-pe-loader.md) describes the import walk.
 > - Section 6 owns the built-in DLL export tables and runtime import resolution.
+
+> **Verified:** 2026-12-12 | commit `cc47375e4` | 6/6 items | build OK | CI parity 42,281 kernel + 17 user-mode PASS | same test blob before plan rebase: KVM 42,303 + 17, matrix 50/50, WHPX DESKTOP_READY with two baselined timing misses
+> **Quality reviewed:** 2026-12-12 | Codex 8x (plan, 4 rounds, performance, completion, reconciliation) | 5L fixed, 0 open | scope: kernel-code-quality
 
 ---
 
