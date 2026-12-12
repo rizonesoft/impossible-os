@@ -14,7 +14,6 @@
 #include "gfx_internal.h"
 #include "kernel/klog.h"
 #include "kernel/mm/memmap.h"
-#include "kernel/mm/pmm.h"
 #include "kernel/types.h"
 
 /* ---- Fast divide-by-255 ---- */
@@ -52,7 +51,10 @@ static inline void advance(sampler_t *a)
     }
 }
 
-static int overlaps(const gfx_surface_t *a, gfx_box_t r, const gfx_surface_t *b, gfx_box_t t)
+typedef enum { FORWARD, BACKWARD, SNAPSHOT } copy_order_t;
+
+static copy_order_t copy_order(const gfx_surface_t *a, gfx_box_t r, const gfx_surface_t *b,
+                               gfx_box_t t, sampler_t row, int translation)
 {
     uintptr_t p = (uintptr_t)(a->pixels + r.y0 * a->stride + r.x0);
     uintptr_t q = (uintptr_t)(b->pixels + t.y0 * b->stride + t.x0);
@@ -60,22 +62,33 @@ static int overlaps(const gfx_surface_t *a, gfx_box_t r, const gfx_surface_t *b,
     uint64_t ps = (uint64_t)a->stride * 4, qs = (uint64_t)b->stride * 4;
     uintptr_t pend = p + (r.y1 - r.y0 - 1) * ps + pw;
     uintptr_t qend = q + (t.y1 - t.y0 - 1) * qs + qw;
-    /* Only direct-map addresses have a unique system-wide offset.
-     * Within a single virtual page the offsets are also unambiguous.
-     * Otherwise borrowed descriptors can alias via separate mappings. */
-    if (!(mm_virt_in_hhdm(p) && mm_virt_in_hhdm(pend - 1) &&
-          mm_virt_in_hhdm(q) && mm_virt_in_hhdm(qend - 1)) &&
-        (p / PMM_FRAME_SIZE != q / PMM_FRAME_SIZE ||
-         p / PMM_FRAME_SIZE != (pend - 1) / PMM_FRAME_SIZE ||
-         q / PMM_FRAME_SIZE != (qend - 1) / PMM_FRAME_SIZE)) return 1;
-    if (pend <= q || qend <= p) return 0;
-    /* Spans can interleave in padded or adjacent views. */
-    while (r.y0 < r.y1 && t.y0 < t.y1) {
-        if (p + pw <= q) { p += ps; ++r.y0; }
-        else if (q + qw <= p) { q += qs; ++t.y0; }
-        else return 1;
+    /* Address order is reliable within one mapping or the direct map.
+     * Distinct borrowed mappings can alias at arbitrary page offsets. */
+    const uint32_t *root_a = a->storage ? a->storage : a->pixels;
+    const uint32_t *root_b = b->storage ? b->storage : b->pixels;
+    int common = root_a == root_b && a->stride == b->stride &&
+                 (a->storage ? a->storage_width : a->width) ==
+                 (b->storage ? b->storage_width : b->width) &&
+                 (a->storage ? a->storage_height : a->height) ==
+                 (b->storage ? b->storage_height : b->height);
+    if (!common && !(mm_virt_in_hhdm(p) && mm_virt_in_hhdm(pend - 1) &&
+                     mm_virt_in_hhdm(q) && mm_virt_in_hhdm(qend - 1)))
+        return SNAPSHOT;
+    if (pend <= q || qend <= p) return FORWARD;
+    if (translation && ps == qs) return q > p ? BACKWARD : FORWARD;
+
+    /* Each sampled source row can intersect only the destination row
+     * containing its first byte or the next row if it crosses padding.
+     * Jump directly by output samples, never scan skipped source rows. */
+    for (int64_t y = t.y0; y < t.y1; ++y) {
+        uintptr_t begin = p + (row.index - r.y0) * ps;
+        if (begin >= qend) break;
+        uintptr_t candidate = begin <= q ? q : q + ((begin - q) / qs) * qs;
+        if (candidate + qw <= begin) candidate += qs;
+        if (candidate < qend && candidate < begin + pw) return SNAPSHOT;
+        advance(&row);
     }
-    return 0;
+    return FORWARD;
 }
 
 /* One source-over equation for all four premultiplied components.
@@ -118,7 +131,8 @@ static void blit(gfx_surface_t *dst, int32_t dx, int32_t dy, const gfx_surface_t
     gfx_surface_t copy = {0};
     from = (gfx_box_t){first.index, row.index, gfx_sample(to.x1 - 1, m.tx, m.sx) + ox + 1,
                        gfx_sample(to.y1 - 1, m.ty, m.sy) + oy + 1};
-    if (overlaps(src, from, dst, to)) {
+    copy_order_t order = copy_order(src, from, dst, to, row, m.sx == GFX_ONE && m.sy == GFX_ONE);
+    if (order == SNAPSHOT) {
         /* Save only the sampled footprint. Collapse skipped rows/columns
          * on downscale and store repeated samples once on upscale. */
         uint32_t cw = gfx_min(from.x1 - from.x0, to.x1 - to.x0);
@@ -144,17 +158,24 @@ static void blit(gfx_surface_t *dst, int32_t dx, int32_t dy, const gfx_surface_t
         first.index = row.index = 0;
     }
     gfx_box_t damage = {to.x1, to.y1, 0, 0};
-    for (int64_t y = to.y0; y < to.y1; ++y) {
-        const uint32_t *sp = src->pixels + row.index * src->stride;
+    /* Equal-stride translations have one constant address delta. Walk
+     * high to low for a positive delta so no unread source is clobbered. */
+    int reverse = order == BACKWARD;
+    for (int64_t j = 0; j < to.y1 - to.y0; ++j) {
+        int64_t y = reverse ? to.y1 - 1 - j : to.y0 + j;
+        int64_t iy = reverse ? from.y1 - 1 - j : row.index;
+        const uint32_t *sp = src->pixels + iy * src->stride;
         uint32_t *dp = dst->pixels + y * dst->stride;
         sampler_t col = first;
         int64_t left = to.x1, right = 0;
-        for (int64_t x = to.x0; x < to.x1; ++x) {
-            uint32_t result = source_over(dp[x], sp[col.index], alpha);
+        for (int64_t i = 0; i < to.x1 - to.x0; ++i) {
+            int64_t x = reverse ? to.x1 - 1 - i : to.x0 + i;
+            int64_t ix = reverse ? from.x1 - 1 - i : col.index;
+            uint32_t result = source_over(dp[x], sp[ix], alpha);
             if (result != dp[x]) {
                 dp[x] = result;
                 if (x < left) left = x;
-                right = x + 1;
+                if (x >= right) right = x + 1;
             }
             advance(&col);
         }

@@ -60,7 +60,7 @@ void gfx_surface_init(gfx_surface_t *s, uint32_t *pixels,
     if (!s) return;
     *s = (gfx_surface_t){0};
     if (!pixels || ((uintptr_t)pixels & 3u) || !layout_ok(w, h, stride)) return;
-    *s = (gfx_surface_t){pixels, w, h, stride, GFX_BORROWED, NULL};
+    *s = (gfx_surface_t){pixels, w, h, stride, GFX_BORROWED, pixels, w, h, NULL};
 }
 
 int gfx_surface_view(gfx_surface_t *out, const gfx_surface_t *parent,
@@ -73,6 +73,9 @@ int gfx_surface_view(gfx_surface_t *out, const gfx_surface_t *parent,
         !w || !h || x >= parent->width || y >= parent->height ||
         w > parent->width - x || h > parent->height - y) return -1;
     gfx_surface_init(out, parent->pixels + y * parent->stride + x, w, h, parent->stride);
+    out->storage = parent->storage ? parent->storage : parent->pixels;
+    out->storage_width = parent->storage ? parent->storage_width : parent->width;
+    out->storage_height = parent->storage ? parent->storage_height : parent->height;
     return 0;
 }
 
@@ -106,7 +109,7 @@ int gfx_surface_create_ex(gfx_surface_t *out, uint32_t w, uint32_t h)
     gfx_owner_t owner = bytes <= GFX_HEAP_LIMIT ? GFX_HEAP : GFX_PMM;
     uint32_t *pixels = owner == GFX_HEAP ? kmalloc(bytes) : pmm_alloc_run(pmm_frames_for_bytes(bytes));
     if (!pixels) return -1;
-    *out = (gfx_surface_t){pixels, w, h, w, owner, NULL};
+    *out = (gfx_surface_t){pixels, w, h, w, owner, pixels, w, h, NULL};
     if (owner == GFX_PMM)
         __atomic_fetch_add(&allocated_runs, 1, __ATOMIC_RELAXED);
     return 0;
@@ -265,10 +268,11 @@ void gfx_fill_rounded_rect(gfx_surface_t *s, int32_t x, int32_t y,
     if (gfx_empty(b) || !GFX_ALPHA(color)) return;
     uint64_t r = gfx_min(radius, gfx_min(w, h) / 2);
     gfx_box_t damage = {b.x1, b.y1, 0, 0};
-    for (int64_t py = b.y0; py < b.y1; ++py) {
+    for (int64_t py = b.y0; py < b.y1;) {
         int64_t row = (m.sy == GFX_ONE ? py - (m.ty >> 16) : gfx_sample(py, m.ty, m.sy)) - y;
         uint64_t edge = gfx_min(row, h - 1 - row);
         int64_t left = x, right = (int64_t)x + w;
+        uint32_t a = 0;
         if (edge < r) {
             /* Half-pixel centers, expressed in sixteenths for coverage.
              * 2*r fits uint32. Widen before applying the extra precision. */
@@ -277,14 +281,19 @@ void gfx_fill_rounded_rect(gfx_surface_t *s, int32_t x, int32_t y,
             int64_t inset = r - dx / 16;
             left += inset;
             right -= inset;
-            uint32_t a = GFX_ALPHA(color) * (dx % 16) / 16;
+            a = GFX_ALPHA(color) * (dx % 16) / 16;
+        }
+        /* Compute the circle once per visible logical row. */
+        int64_t end = m.sy <= GFX_ONE ? py + 1 :
+                      gfx_min(b.y1, gfx_edge(row + y + 1, m.ty, m.sy));
+        for (; py < end; ++py) {
             if (a) {
                 gfx_color_t aa = (color & 0xffffffu) | (a << 24);
                 rounded_span(s, &m, &damage, py, left - 1, left, aa);
                 rounded_span(s, &m, &damage, py, right, right + 1, aa);
             }
+            rounded_span(s, &m, &damage, py, left, right, color);
         }
-        rounded_span(s, &m, &damage, py, left, right, color);
     }
     gfx_damage(s, damage);
 }

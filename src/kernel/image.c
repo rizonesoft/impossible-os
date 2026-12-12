@@ -324,7 +324,7 @@ void image_free(image_t *img)
 
     if (img->from_surface) {
         gfx_surface_t surface = {img->pixels, img->width, img->height, img->width,
-                                 img->from_pmm ? GFX_PMM : GFX_HEAP, NULL};
+                                 img->from_pmm ? GFX_PMM : GFX_HEAP, NULL, 0, 0, NULL};
         gfx_surface_destroy_ex(&surface);
     } else if (img->from_pmm) {
         pmm_free_run(img->pixels, pmm_frames_for_bytes(img->alloc_size));

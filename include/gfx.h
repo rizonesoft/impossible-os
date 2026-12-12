@@ -56,10 +56,17 @@ typedef struct gfx_surface {
     uint32_t    height;   /* surface height in pixels */
     uint32_t    stride;   /* pixels per row (may be > width for alignment) */
     gfx_owner_t owner;
+    /* Views inherit the complete root layout, including unchanged stride.
+     * The base alone cannot identify which pages a strided layout maps. */
+    const uint32_t *storage;
+    uint32_t storage_width, storage_height;
     struct gfx_state *state; /* NULL for plain surfaces and storage views. */
 } gfx_surface_t;
 
-/* Pass an unused output descriptor. Never copy an owner to share pixels.
+/* Within one target each pixel must have distinct storage. Different mappings
+ * of the same backing may be used as separate targets. Blits between them
+ * preserve source samples even when virtual address ranges differ.
+ * Pass an unused output descriptor. Never copy an owner to share pixels.
  * Views are borrowed and their parent storage must outlive them.
  * Creation and view return zero on success, -1 for invalid input or OOM. */
 int gfx_surface_create_ex(gfx_surface_t *out, uint32_t w, uint32_t h);

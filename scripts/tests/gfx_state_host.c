@@ -37,7 +37,6 @@ static void test_shared_mapping(void)
     uint32_t *a = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     uint32_t *b = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     assert(a != MAP_FAILED && b != MAP_FAILED && a != b);
-    close(fd);
     gfx_surface_t src, dst;
     gfx_surface_init(&src, a, 8, 1, 8);
     gfx_surface_init(&dst, b, 8, 1, 8);
@@ -49,6 +48,30 @@ static void test_shared_mapping(void)
     assert(!gfx_scale_q16(&dc, GFX_ONE * 2, GFX_ONE));
     gfx_blit_alpha(&dc.target, 0, 0, &src, 255);
     assert(b[7] == 0xff000002 && !live);
+    /* Same origin, but the second logical rows resolve to different
+     * virtual addresses for the same page. Each layout is injective. */
+    uint32_t *base = mmap(NULL, 12288, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(base != MAP_FAILED);
+    assert(!mprotect(base, 4096, PROT_READ | PROT_WRITE));
+    for (int i = 1; i <= 2; ++i)
+        assert(mmap(base + 1024 * i, 4096, PROT_READ | PROT_WRITE,
+                    MAP_SHARED | MAP_FIXED, fd, 0) == base + 1024 * i);
+    close(fd);
+    gfx_surface_init(&src, base, 4, 2, 1024);
+    gfx_surface_init(&dst, base, 4, 2, 2048);
+    for (unsigned i = 0; i < 4; ++i) a[i] = 0xff000001 + i;
+    gfx_blit(&dst, 1, 1, &src, 0, 1, 3, 1);
+    assert(b[3] == 0xff000003 && !live);
+    /* Equal stride and view dimensions, but one root spans two pages
+     * horizontally while the other skips the middle page. */
+    gfx_surface_t left, right;
+    gfx_surface_init(&src, base, 1028, 1, 2048);
+    assert(!gfx_surface_view(&left, &src, 1024, 0, 4, 1));
+    assert(!gfx_surface_view(&right, &dst, 0, 1, 4, 1));
+    for (unsigned i = 0; i < 4; ++i) a[i] = 0xff000001 + i;
+    gfx_blit(&right, 1, 0, &left, 0, 0, 3, 1);
+    for (unsigned i = 1; i < 4; ++i) assert(b[i] == 0xff000000 + i);
+    munmap(base, 12288);
     munmap(a, 4096);
     munmap(b, 4096);
 }
@@ -90,6 +113,42 @@ static void test_coverage(void)
     assert(out == 0xff000000 && !live);
 }
 
+static void test_shared_views(void)
+{
+    /* Sparse VM backing: the source spans 16M rows, only 256 are sampled.
+     * Destination is in the gap just before the last sample. */
+    const unsigned rows = 1u << 24;
+    uint32_t *p = mmap(NULL, rows * 4, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(p != MAP_FAILED);
+    gfx_surface_t s, view;
+    gfx_surface_init(&s, p, 1, rows, 1);
+    assert(!gfx_surface_view(&view, &s, 0, rows - 257, 1, 256));
+    gfx_state_t dc;
+    assert(!gfx_state_init(&dc, &view, NULL));
+    assert(!gfx_scale_q16(&dc, GFX_ONE, 1));
+    for (unsigned i = 0; i < 256; ++i)
+        p[(i + 1) * 65536 - 1] = 0xff000000 + i;
+    fail = 1;
+    gfx_blit_alpha(&dc.target, 0, 0, &s, 255);
+    for (unsigned i = 0; i < 256; ++i)
+        assert(view.pixels[i] == 0xff000000 + i);
+
+    gfx_surface_init(&s, p, 4, 1024, 6);
+    for (unsigned i = 0; i < 6144; ++i) p[i] = 0xff000000 + i;
+    assert(!gfx_surface_view(&view, &s, 0, 1, 4, 1023));
+    gfx_blit_alpha(&view, 0, 0, &s, 255);
+    assert(p[6141] == 0xff000000 + 6135);
+    gfx_blit(&s, 0, 0, &view, 0, 0, 4, 1023);
+    for (unsigned i = 0; i < 6138; ++i) assert(p[i] == 0xff000000 + i);
+    gfx_blit(&s, 1, 0, &s, 0, 0, 3, 1);
+    assert(p[3] == 0xff000002);
+    gfx_blit(&s, 0, 0, &s, 1, 0, 3, 1);
+    assert(p[2] == 0xff000002 && !live);
+    fail = 0;
+    munmap(p, rows * 4);
+}
+
 int main(void)
 {
     uint32_t row[] = {0xff000001, 0xff000002, 0xff000003, 0xff000004};
@@ -125,7 +184,15 @@ int main(void)
     fail = 0;
     gfx_blit_alpha(&dc.target, 0, 0, &s, 255);
     assert(!live && dirty.count == 1 && row[2] == before[1] && row[3] == before[1]);
+    uint32_t column[128] = {0};
+    gfx_surface_init(&s, column, 1, 128, 1);
+    assert(!gfx_state_init(&dc, &s, NULL));
+    assert(!gfx_scale_q16(&dc, GFX_ONE, GFX_ONE * 64));
+    gfx_set_clip_rect(&dc, 0, 0, 1, 2);
+    gfx_fill_rounded_rect(&dc.target, 0, 0, 2, 2, 1, 0xffffffff);
+    for (unsigned i = 0; i < 128; ++i) assert(column[i] == 0xcfcfcfcf);
     test_shared_mapping();
+    test_shared_views();
     test_coverage();
     return 0;
 }
