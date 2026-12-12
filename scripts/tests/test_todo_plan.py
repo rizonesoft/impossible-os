@@ -619,6 +619,27 @@ def test_a_follow_up_of_a_track_section_joins_the_track_after_it():
         assert run(root, "--check").returncode == 0
 
 
+def test_a_track_with_a_lower_order_builds_before_one_named_earlier():
+    """2026-12-12: the operator put the weekend plan ahead of the focus plan; file-name order put the focus plan first."""
+    with tempfile.TemporaryDirectory() as d:
+        root = make_repo(d, beta_rows=[(n, f"b{n}", "--", " ") for n in (1, 2, 3)],
+                         beta_bodies={n: (f"Beta {n}", "") for n in (1, 2, 3)})
+        assert run(root, "--seed").returncode == 0
+        builds_first(root, f"D01 T01 {S}3")                               # todo/weekend-plan.md, no order: 100
+        (root / "todo" / "focus-plan.md").write_text(
+            "# Focus\n\n> **Builds first:** in this order.\n\n| Done | Section | Deliverable | Needs | Items |\n"
+            f"| :--: | --- | --- | --- | ---: |\n| [ ] | `D01 T01 {S}2` | x | none | 0 |\n")
+        assert run(root, "--sync").returncode == 0, run(root, "--check").stderr
+        assert next_refs(root)[:2] == [f"D01 T01 {S}2", f"D01 T01 {S}3"]   # file-name order without one
+        track = root / TRACK
+        track.write_text(track.read_text().replace("> **Builds first:** in this order.",
+                                                   "> **Builds first:** order 1, in this order."))
+        assert run(root, "--sync").returncode == 0, run(root, "--check").stderr
+        assert next_refs(root)[:2] == [f"D01 T01 {S}3", f"D01 T01 {S}2"], next_refs(root)
+        assert f"> **Pinned first:** `D01 T01 {S}3`, `D01 T01 {S}2`\n" in (root / PLAN).read_text()
+        assert run(root, "--check").returncode == 0
+
+
 def test_a_plain_track_pins_nothing():
     with tempfile.TemporaryDirectory() as d:
         root = make_repo(d)

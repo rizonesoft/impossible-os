@@ -1,0 +1,23 @@
+# Lane Test Plan: the integrator, so the lanes can be tested (2026-12-12)
+
+The rows lanes 1 to 3 need before they are tested properly: the runner hands integration to the scripted integrator, its open review follow-ups close, the judge pre-reads each worker diff, and the integrator runs its trial and goes live. They are part 3 of [the weekend plan](weekend-plan.md) and one smart-mechanics row; the hosts and the rest of smart mechanics stay there, unpinned. Each lane then prefers an independent phase of [the focus plan](focus-plan.md) by its affinity in `.conclave/lanes.toml`, and the operator starts the lanes (operator, 2026-12-12). The boxes, titles, Needs and Items are written by `python3 scripts/todo-plan.py --sync`; edit only the order and the prose.
+
+> **Builds first:** order 1, ahead of the focus plan: the run builds the open rows below before any other, in this order (operator, 2026-12-12).
+
+## 1. The integrator and its judge
+
+| Done | Section       | Deliverable                                                                          | Needs | Items |
+| :--: | ------------- | ------------------------------------------------------------------------------------ | ----- | ----: |
+| [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                       | none  |    51 |
+| [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                 | none  |     3 |
+| [ ]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes              | none  |    13 |
+| [ ]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks            | none  |    22 |
+| [ ]  | `D00 T11 §31` | Shadow report: bounded line alignment                                                | none  |     2 |
+| [ ]  | `D00 T11 §32` | Integrator checkout: symbolic targets and Git metadata trust                         | none  |     3 |
+| [x]  | `D00 T11 §33` | Live candidates: ambiguous handoff records and stamp cost                            | none  |    18 |
+| [ ]  | `D00 T11 §34` | Scripted integrator: interrupted returns, rollback classing and push target          | none  |     8 |
+| [ ]  | `D00 T11 §35` | Scripted integrator: rollback and polling performance                                | none  |    15 |
+| [ ]  | `D00 T11 §36` | Live candidates: Git read failures and deadline misclassification                    | none  |     2 |
+| [ ]  | `D00 T11 §37` | A handoff that changes an item count still carries its review chain                  | none  |     5 |
+| [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated | none  |     4 |
+| [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                 | none  |     4 |

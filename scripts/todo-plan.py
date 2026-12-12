@@ -63,6 +63,19 @@ PLAN_REL = "todo/implementation-plan.md"
 # A track with a `> **Builds first:**` line is the run's build order: --sync adds the open follow-ups of its
 # sections after their parents, and writes the plan's Pinned first line and row order from its open rows.
 BUILDS_FIRST_RE = re.compile(r"^> \*\*Builds first:\*\*")
+# Two tracks that both build first run in the order their lines give as `order N` (lowest first; a line without it
+# is order 100), then by file name: on 2026-12-12 the operator put the weekend plan ahead of the focus plan, which
+# file-name order alone would have put second.
+BUILDS_FIRST_ORDER_RE = re.compile(r"\border\s+(\d+)\b")
+
+
+def builds_first_order(lines: list) -> int:
+    """The `order N` of a track's Builds first line; 100 when it names none."""
+    for line in lines:
+        if BUILDS_FIRST_RE.match(line):
+            m = BUILDS_FIRST_ORDER_RE.search(line)
+            return int(m.group(1)) if m else 100
+    return 100
 SPAWNED_RE = re.compile(r"^>\s*\*\*Spawned-by:\*\*\s*(?:\u00a7|section)\s*0*(?P<n>\d+)\b", re.I)
 TRACK_GLOB = "*-plan.md"  # in todo/, beside PLAN_REL, which is not a track
 SIGN = "§"
@@ -966,7 +979,8 @@ def main(argv=None) -> int:
                 told = tp.read_text(encoding="utf-8")
                 tnew, dead = synced_track(told, sections)
                 tracks.append((tp, told, aligned(tnew), dead))
-            leading = [t[2].split("\n") for t in tracks if any(map(BUILDS_FIRST_RE.match, t[2].split("\n")))]
+            leading = sorted((t[2].split("\n") for t in tracks if any(map(BUILDS_FIRST_RE.match, t[2].split("\n")))),
+                             key=builds_first_order)
             if leading:
                 new = pinned_text(new, list(dict.fromkeys(r for ls in leading for r in track_refs(ls)
                                                           if r in sections and sections[r].box != "x")))
