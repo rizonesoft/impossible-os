@@ -1724,6 +1724,9 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
 > - Not here: share and attribute effects (storage TODO-04 section 19), lock ownership by open and key (section 20), APC delivery (storage TODO-05 section 9), the FAT32 and NTFS driver fixes of round 3 (storage TODO-04 section 21, storage TODO-02 section 7, Q138).
 
 
+> **Verified:** 2026-12-12 | code and record at `f4322608e` | 51/51 items | build OK | tests 42012 kernel + 17 user PASS | boot matrix 50/50 legs PASS
+> **Quality reviewed:** 2026-12-12 | Astra, 25 passes (plan, round, performance, completion, reconciliation) | performance clean at `f4322608e`; last reconciliation P3, its two test findings and the round's in section 43 | scope: kernel-code-quality
+
 - [x] Passing native FileAttributes to IXFS set_attr overwrites inode permissions
   - P1, plan pass at `70184f215`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1699`
   - Recommendation: Define the native attribute contract at the filesystem boundary. Preserve IXFS mode bits, implement the supported attributes, and reject unsupported requests before destructive supersede work. Verify both attributes and permissions after reopening the file.
@@ -1902,6 +1905,7 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
   - Recommendation: Track successful fixture creation and route partial setup failures through cleanup that removes only entries created by this invocation.
   - Fixed: the test removes exactly what it made, on every path.
 
+
 ---
 
 ## 36. Review follow-up: NT service options accepted and ignored
@@ -2057,6 +2061,13 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - P2, round pass at `1a67edaaa`, `src/kernel/fs/ntfs/ntfs_vfs.c:297-303`
   - Recommendation: Populate checked NTFS directory metadata without consuming an open-node slot. Hold all pool slots during a real extended directory query and verify enumeration through exhaustion and restart.
   - Fixed: aeecf0772, readdir fills vfs_dirent.st from the index, no pool node (recorded in 05-storage-filesystems/TODO-04 section 22)
+
+- [ ] [P3, section 35 reconciliation] Adjacent-row assertions cannot detect zero-filled overwrites
+  - P3, reconciliation pass at `f4322608e`, `user/test/test_fileio.c:658-674`
+  - Recommendation: Initialize the adjacent row with a nonzero pattern before each query and verify every byte remains unchanged afterward.
+- [ ] [P3, section 35 reconciliation] Fixture cleanup failures remain silent
+  - P3, reconciliation pass at `f4322608e`, `src/kernel/test/test_nt_file_native.c:788-794`
+  - Recommendation: Check each attempted removal, continue cleanup after failures, and report any failed removal through the test harness.
 
 ---
 
