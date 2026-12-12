@@ -673,7 +673,7 @@ int fat32_dir_remove_entries(struct fat32_volume *vol,
         return -1;
     }
     (void)dir_mark_run_deleted(vol, loc);
-    vol->dir_file_count = 0;
+    fat32_dir_cache_invalidate(vol);
     return 0;
 }
 
@@ -682,7 +682,7 @@ int fat32_dir_drop_long_name(struct fat32_volume *vol,
 {
     int rc = dir_mark_run_deleted(vol, loc);
 
-    vol->dir_file_count = 0;
+    fat32_dir_cache_invalidate(vol);
     return rc;
 }
 
@@ -695,7 +695,7 @@ int fat32_dir_discard_entries(struct fat32_volume *vol,
     if (dir_mark_deleted(vol, loc->cluster, loc->byte_offset) != 0)
         return -1;
     (void)dir_mark_run_deleted(vol, loc);
-    vol->dir_file_count = 0;
+    fat32_dir_cache_invalidate(vol);
     return 0;
 }
 
@@ -736,6 +736,7 @@ int fat32_write_dir_entry(struct fat32_volume *vol, uint32_t sector,
  * lookup reads the directory again instead of trusting a partial fill. */
 int fat32_read_dir(struct fat32_volume *vol, uint32_t cluster)
 {
+    const uint32_t dir_cluster = cluster;   /* `cluster` walks the chain */
     int rc = 0;
     struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
     uint32_t bytes_per_cluster;
@@ -747,6 +748,7 @@ int fat32_read_dir(struct fat32_volume *vol, uint32_t cluster)
     int same_dir = (vol->dir_cached_cluster == cluster);
 
     vol->dir_file_count = 0;
+    vol->dir_cache_valid = 0;
     bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
     cluster_buf = (uint8_t *)kmalloc(bytes_per_cluster);
     if (!cluster_buf) {
@@ -865,6 +867,8 @@ int fat32_read_dir(struct fat32_volume *vol, uint32_t cluster)
             }
 
             vol->dir_file_count++;
+            if (vol->dir_file_count >= FAT32_MAX_DIR_ENTRIES)
+                goto done;   /* full: no FAT link or cluster after the last slot */
         }
 
         /* An unreadable FAT is a failed listing, never its end: a partial
@@ -880,6 +884,9 @@ done:
     if (rc != 0) {
         vol->dir_file_count = 0;
         vol->dir_cached_cluster = FAT32_DIR_CACHE_NONE;
+    } else {
+        vol->dir_cached_cluster = dir_cluster;
+        vol->dir_cache_valid = 1;
     }
     return rc;
 }

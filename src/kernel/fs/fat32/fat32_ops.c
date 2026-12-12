@@ -424,7 +424,7 @@ fc_done:
         }
     }
 
-    vol->dir_file_count = 0;
+    fat32_dir_cache_invalidate(vol);
     spin_unlock(&vol->lock);
 
     kfree(cluster_buf);
@@ -456,11 +456,9 @@ static int fat32_readdir_into(struct vfs_node *node, uint32_t index, struct vfs_
     dir_cluster = (f && f->first_cluster >= 2)
                 ? f->first_cluster : vol->bpb.root_cluster;
 
-    if (vol->dir_file_count == 0 || vol->dir_cached_cluster != dir_cluster) {
-        vol->dir_file_count = 0;
+    if (!vol->dir_cache_valid || vol->dir_cached_cluster != dir_cluster) {
         if (fat32_read_dir(vol, dir_cluster) != 0)
             return VFS_DIR_ERROR;
-        vol->dir_cached_cluster = dir_cluster;
     }
 
     if (index >= vol->dir_file_count)
@@ -582,11 +580,9 @@ static struct vfs_node *fat32_finddir(struct vfs_node *node, const char *name)
     /* Re-read if cache is empty or holds a different directory.
      * Unlocked by necessity (vol->lock is a cli-spinlock; the rebuild
      * does device I/O) -- part of the tracked FAT32 locking gap. */
-    if (vol->dir_file_count == 0 || vol->dir_cached_cluster != dir_cluster) {
-        vol->dir_file_count = 0;
+    if (!vol->dir_cache_valid || vol->dir_cached_cluster != dir_cluster) {
         if (fat32_read_dir(vol, dir_cluster) != 0)
             return (struct vfs_node *)0;
-        vol->dir_cached_cluster = dir_cluster;
     }
 
     for (i = 0; i < vol->dir_file_count; i++) {
@@ -618,7 +614,7 @@ static int fat32_vfs_create(struct vfs_node *parent, const char *name,
         /* Invalidate the dir cache (parent walks during vfs_create may
          * have repopulated dir_cached_cluster with a sibling's cluster;
          * cheapest correct fix is unconditional). */
-        vol->dir_file_count = 0;
+        fat32_dir_cache_invalidate(vol);
         vol->dir_cached_cluster = 0;
         /* Flush scache so the new dirent reaches disk before any
          * subsequent fat32_read_sectors_multi (which bypasses scache
@@ -642,7 +638,7 @@ static int fat32_vfs_unlink(struct vfs_node *parent, const char *name)
     spin_lock(&vol->lock);
     rc = fat32_delete_file_vol(vol, dir_cluster, name);
     if (rc == 0) {
-        vol->dir_file_count = 0;
+        fat32_dir_cache_invalidate(vol);
         vol->dir_cached_cluster = 0;
         scache_flush(vol);
     }
@@ -664,7 +660,7 @@ static int fat32_vfs_rename(struct vfs_node *parent,
     rc = fat32_rename_vol(vol, dir_cluster, old_name, new_name, flags);
     spin_unlock(&vol->lock);
     if (rc == 0)
-        vol->dir_file_count = 0;
+        fat32_dir_cache_invalidate(vol);
     return rc;
 }
 

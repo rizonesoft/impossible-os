@@ -100,7 +100,7 @@ int fat32_create_file_vol(struct fat32_volume *vol, uint32_t dir_cluster,
         return -1;
     }
 
-    vol->dir_file_count = 0;
+    fat32_dir_cache_invalidate(vol);
     return 0;
 }
 
@@ -177,7 +177,7 @@ int fat32_create_dir_vol(struct fat32_volume *vol, uint32_t parent_cluster,
         return -1;
     }
 
-    vol->dir_file_count = 0;
+    fat32_dir_cache_invalidate(vol);
     return 0;
 }
 
@@ -272,7 +272,7 @@ static int fat32_rename_replace(struct fat32_volume *vol,
         fat32_free_chain(vol, old_first);
         scache_flush(vol);
     }
-    vol->dir_file_count = 0;
+    fat32_dir_cache_invalidate(vol);
     return 0;
 }
 
@@ -486,7 +486,7 @@ int fat32_truncate_by_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
                     }
                 }
 
-                vol->dir_file_count = 0;
+                fat32_dir_cache_invalidate(vol);
                 kfree(cluster_buf);
                 return 0;
             }
@@ -585,7 +585,7 @@ int fat32_set_attr(struct fat32_volume *vol, uint32_t dir_cluster,
                                          FAT32_ATTR_ARCHIVE)));
     rc = fat32_dir_rewrite_entry(vol, &loc);
     scache_flush(vol);
-    vol->dir_file_count = 0;
+    fat32_dir_cache_invalidate(vol);
     return rc;
 }
 

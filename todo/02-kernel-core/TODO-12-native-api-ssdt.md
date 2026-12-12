@@ -2288,6 +2288,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: `fat32_chain_visit` adds Brent's cycle check (a few reads, asserted); truncate-by-name, first-cluster attach and the empty-directory check use it too (P3)
 - [x] A full FAT32 listing still read every later directory cluster (performance pass at `82161c7a9`, P2)
   - Fixed: the listing stops once its cache is full; a name past the cache is filed in 05-storage-filesystems/TODO-04 section 22
+- [x] An empty FAT32 listing was re-read on every lookup, and a full one read one cluster too many (performance pass at `2ce1c073f`, P2 + P3)
+  - Fixed: `dir_cache_valid` marks a listing whatever its count (`fat32_dir_cache_invalidate`); the walk ends at the slot that fills the cache
 
 
 

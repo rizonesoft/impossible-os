@@ -127,6 +127,7 @@ struct fat32_volume {
     struct fat32_file   dir_files[FAT32_MAX_DIR_ENTRIES];
     uint32_t            dir_file_count;
     uint32_t            dir_cached_cluster;  /* cluster whose entries are in dir_files[] */
+    int                 dir_cache_valid;     /* dir_files[] is that directory's listing, even when empty */
     /* The nodes finddir returns. dir_files[] is the listing of one directory
      * and is rebuilt for every other directory listed, so a node a handle
      * holds must not live there: it would become another file's node. A
@@ -230,6 +231,14 @@ struct fat32_chain_walk {
     uint32_t lam;       /* visits since the mark was taken */
 };
 #define FAT32_CHAIN_WALK_INIT { 0u, 0u, 1u, 0u }
+/* A change to a directory makes the cached listing stale. dir_cached_cluster
+ * stays, so a rebuild of the same directory keeps the live state of its slots. */
+static inline void fat32_dir_cache_invalidate(struct fat32_volume *vol)
+{
+    vol->dir_file_count = 0;
+    vol->dir_cache_valid = 0;
+}
+
 int fat32_chain_visit(const struct fat32_volume *vol, uint32_t cluster, struct fat32_chain_walk *w);
 void     fat32_validate_set_quiet(int q);  /* test code wraps to silence klog */
 

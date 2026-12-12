@@ -40,6 +40,7 @@ struct fx_volume {
     uint64_t             fail_write_lba;    /* FX_NO_FAULT when disarmed */
     uint32_t             writes;            /* device writes that landed */
     uint32_t             reads;             /* device reads served */
+    uint32_t             data_reads;        /* of them, reads of the data area */
     uint32_t             crash_after;       /* FX_NO_CRASH when disarmed */
 };
 
@@ -56,6 +57,8 @@ static int fx_read(uint64_t lba, uint32_t count, void *buf, void *data)
     }
     memcpy(buf, fx->disk + lba * 512u, (size_t)count * 512u);
     fx->reads++;
+    if (lba >= FX_RESERVED + 2u * FX_FAT_SECTORS)
+        fx->data_reads++;
     return 0;
 }
 
@@ -484,9 +487,46 @@ static void test_fat32_full_listing_stops_reading(void)
     }
 
     fx.reads = 0;
+    fx.data_reads = 0;
     TEST_ASSERT_EQ(fat32_read_dir(fx.vol, FX_ROOT_CLUSTER), 0, "a long directory lists");
     TEST_ASSERT_EQ(fx.vol->dir_file_count, (uint32_t)FAT32_MAX_DIR_ENTRIES, "and fills the cache");
-    TEST_ASSERT(fx.reads <= 12u, "reading only the clusters the cache holds");
+    TEST_ASSERT_EQ(fx.data_reads, FAT32_MAX_DIR_ENTRIES / 16u, "reading only the clusters the cache holds");
+    TEST_ASSERT(fx.reads <= 12u, "and few FAT sectors");
+    fx_close(&fx);
+}
+
+static void fx_root_dir(struct fx_volume *fx, struct fat32_file *dir);
+
+/* A listed directory with no live entry is still a listing: a second lookup of
+ * a missing name in a long run of deleted entries reads nothing again. */
+static void test_fat32_empty_listing_is_cached(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    uint32_t *fat;
+    uint32_t c, e;
+    const uint32_t clusters = 20u;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+
+    fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    for (c = 0; c < clusters; c++) {
+        uint32_t cl = FX_ROOT_CLUSTER + c;
+        struct fat32_dir_entry *de = (struct fat32_dir_entry *)
+            (fx.disk + (uint64_t)cluster_to_sector(fx.vol, cl) * 512u);
+
+        for (e = 0; e < 512u / sizeof(*de); e++)
+            de[e].name[0] = 0xE5;
+        fat[cl] = (c + 1u < clusters) ? cl + 1u : 0x0FFFFFFFu;
+    }
+    fx_root_dir(&fx, &root);
+
+    TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "MISSING.TXT") == NULL, "a missing name is not found");
+    TEST_ASSERT_EQ(fx.vol->dir_cached_cluster, FX_ROOT_CLUSTER, "the listing names the directory listed");
+    fx.data_reads = 0;
+    TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "MISSING.TXT") == NULL, "nor the second time");
+    TEST_ASSERT_EQ(fx.data_reads, 0u, "which reads no directory cluster");
     fx_close(&fx);
 }
 
@@ -2231,7 +2271,7 @@ static void test_fat32_unreadable_dir_is_error(void)
     TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "a.txt"), 0, "file created");
     scache_flush(fx.vol);
     scache_invalidate(fx.vol);
-    fx.vol->dir_file_count = 0;
+    fat32_dir_cache_invalidate(fx.vol);
     fx.vol->dir_cached_cluster = FAT32_DIR_CACHE_NONE;
 
     memset(&dir, 0, sizeof(dir));
@@ -2372,7 +2412,7 @@ static void fx_cold(struct fx_volume *fx)
 {
     scache_flush(fx->vol);
     scache_invalidate(fx->vol);
-    fx->vol->dir_file_count = 0;
+    fat32_dir_cache_invalidate(fx->vol);
     fx->vol->dir_cached_cluster = FAT32_DIR_CACHE_NONE;
 }
 
@@ -2532,7 +2572,7 @@ static void test_fat32_directory_delete_on_close(void)
         e->ref_count = 1;
         e->delete_on_close = 1;
         TEST_ASSERT_EQ(vfs_close(e), 0, "its last close deletes it");
-        fx.vol->dir_file_count = 0;
+        fat32_dir_cache_invalidate(fx.vol);
         TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "EMPTY") == NULL, "and it is gone");
     }
     f = fat32_dir_ops.finddir(&root.node, "FULL");
@@ -2541,7 +2581,7 @@ static void test_fat32_directory_delete_on_close(void)
         f->ref_count = 1;
         f->delete_on_close = 1;
         TEST_ASSERT(vfs_close(f) != 0, "its delete fails at the last close");
-        fx.vol->dir_file_count = 0;
+        fat32_dir_cache_invalidate(fx.vol);
         TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "FULL") != NULL, "and it stays");
     }
     fx_close(&fx);
@@ -2640,7 +2680,7 @@ static void test_fat32_open_node_keeps_its_directory(void)
 
     x->delete_on_close = 1;
     TEST_ASSERT_EQ(vfs_close(x), 0, "the last handle closes");
-    fx.vol->dir_file_count = 0;
+    fat32_dir_cache_invalidate(fx.vol);
     TEST_ASSERT(fat32_dir_ops.finddir(sub, "x.txt") == NULL, "and the file marked delete-on-close is gone");
     fx_close(&fx);
 }
@@ -2687,6 +2727,8 @@ void test_register_fat32(void)
                             test_fat32_dir_walk_two_clusters, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a full listing stops reading the directory",
                             test_fat32_full_listing_stops_reading, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an empty listing is cached like any other",
+                            test_fat32_empty_listing_is_cached, TEST_CAT_FS);
     test_suite_register_cat("FAT32: out-of-range directory chain is refused intact",
                             test_fat32_chain_out_of_range, TEST_CAT_FS);
     test_suite_register_cat("FAT32: last cluster takes the tightest bound",
