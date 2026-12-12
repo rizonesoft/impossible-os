@@ -307,6 +307,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
     int fresh = FRESH_NONE;
     uint32_t prev = 0;
     uint32_t unlinked = 0;   /* a first cluster the entry could not be pointed at */
+    int chain_grew = 0;      /* a cluster was linked after another: the FAT must land first */
     uint32_t span_bytes;     /* scratch for the sectors one cluster's share spans */
 
     if (!f || !buffer || size == 0 || !f->volume || f->volume->read_only)
@@ -347,11 +348,16 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
         if (offset < bytes_per_cluster) {
             fresh = FRESH_ENTRY;     /* the write lands here: filled, then linked */
         } else {
-            /* A hole before the write: zero it and point the entry at it. A
-             * failed link fails the write; the cluster is NOT freed (see the
+            /* A hole before the write: zero it and point the entry at it once
+             * the allocation is on disk. A failed link fails the write; the
+             * cluster is freed only when the entry was not written (see the
              * link in the loop below). */
-            fat32_zero_cluster(vol, cluster);
-            if (fat32_link_first_cluster(vol, f, cluster, 0) != 0) {
+            int lrc = (fat32_zero_cluster(vol, cluster) == 0 && scache_flush(vol) == 0)
+                    ? fat32_link_first_cluster(vol, f, cluster, 0) : -1;
+
+            if (lrc != 0) {
+                if (lrc != FAT32_LINK_UNSURE)
+                    fat32_free_chain(vol, cluster);
                 spin_unlock(&vol->lock);
                 kfree(cluster_buf);
                 klog(LOG_WARN, "fat32",
@@ -370,11 +376,22 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
         for (s = 0; s < skip; s++) {
             uint32_t next;
 
+            if (s + 1 == skip) {
+                /* The step that reaches the write's cluster: a fresh one is
+                 * filled by the write itself, never zeroed first. */
+                if (!fat32_next_cluster_or_fresh(vol, &cluster, &prev, &fresh)) {
+                    spin_unlock(&vol->lock);
+                    kfree(cluster_buf);
+                    return -1;
+                }
+                continue;
+            }
             /* Only a chain that truly ends grows: a FAT that cannot be read
              * may still name the next cluster, and linking a fresh one over
              * it would cut the file's tail away. */
             if (fat32_next_cluster_checked(vol, cluster, &next) != 0 ||
-                ((next < 2 || next >= FAT32_EOC) && (next = fat32_extend_chain(vol, cluster)) == 0)) {
+                ((next < 2 || next >= FAT32_EOC) &&
+                 (chain_grew = 1, (next = fat32_extend_chain(vol, cluster)) == 0))) {
                 spin_unlock(&vol->lock);
                 kfree(cluster_buf);
                 return -1;
@@ -404,13 +421,22 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
                 uint32_t end = offset + bytes_written + to_write;
 
                 /* The entry takes the cluster and the size in one sector write.
-                 * A failed write is NOT followed by a free: a multi-sector
-                 * write can fail after the entry's sector landed, and freeing
-                 * a cluster the disk references would hand it to a second
-                 * file. Left allocated, it is at worst a lost cluster fsck
-                 * reclaims; the next write allocates and links a fresh one. */
-                if (fat32_link_first_cluster(vol, f, cluster, end > f->file_size ? end : 0) != 0) {
-                    unlinked = cluster;
+                 * A failed WRITE of it is NOT followed by a free: it can fail
+                 * after the entry's sector landed, and freeing a cluster the
+                 * disk references would hand it to a second file. Left
+                 * allocated, it is at worst a lost cluster fsck reclaims; a
+                 * failure before any write frees it. */
+                int lrc = (scache_flush(vol) == 0)
+                        ? fat32_link_first_cluster(vol, f, cluster, end > f->file_size ? end : 0) : -1;
+
+                /* The allocation reaches the disk before the entry names the
+                 * cluster: otherwise a crash leaves a live entry pointing at a
+                 * cluster the FAT on disk still calls free. */
+                if (lrc != 0) {
+                    if (lrc == FAT32_LINK_UNSURE)
+                        unlinked = cluster;
+                    else
+                        fat32_free_chain(vol, cluster);   /* the entry was not written */
                     break;
                 }
                 f->first_cluster = cluster;
@@ -421,6 +447,8 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
                 }
             } else if (fat32_link_fresh(vol, prev, cluster) != 0) {
                 break;
+            } else {
+                chain_grew = 1;
             }
             fresh = FRESH_NONE;
             bytes_written += to_write;
@@ -474,7 +502,9 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
          * stored nothing leaves the size as it was. */
         if (bytes_written != 0 && end_pos > f->file_size) {
             entry_touched = 1;
-            if (fat32_update_dir_size(vol, f, end_pos) == 0) {
+            /* A size that covers clusters the chain just grew by is published
+             * only once their links are on disk. */
+            if ((!chain_grew || scache_flush(vol) == 0) && fat32_update_dir_size(vol, f, end_pos) == 0) {
                 f->file_size = end_pos;
                 node->size = end_pos;
             } else {

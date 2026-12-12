@@ -785,6 +785,8 @@ static void test_fat32_size_update_moves_one_sector(void)
         TEST_ASSERT_EQ(fx.watch_writes, 1u, "and writing it once for the link and the size");
         TEST_ASSERT_EQ(de[e].file_size, 4u, "the entry holds the new size");
         TEST_ASSERT(de[e].first_cluster_lo != 0, "and names a first cluster");
+        TEST_ASSERT_EQ(fat[de[e].first_cluster_lo] & 0x0FFFFFFFu, 0x0FFFFFFFu,
+                       "which the FAT on disk already holds as allocated");
 
         /* Two clusters' worth into an empty file: each fresh cluster is written
          * once, never zeroed first. */
@@ -811,6 +813,51 @@ static void test_fat32_size_update_moves_one_sector(void)
             TEST_ASSERT_EQ(slots, 0u, "with no zeroed sector taking a cache slot first");
         }
         TEST_ASSERT_EQ(de[e].file_size, 8192u, "and the entry holds the size");
+        {
+            uint32_t c1 = de[e].first_cluster_lo;
+            uint32_t c2 = fat[c1] & 0x0FFFFFFFu;
+
+            TEST_ASSERT(c2 >= 2u && c2 < 0x0FFFFFF8u, "the FAT on disk links the second cluster");
+            if (c2 >= 2u && c2 < FX_SECTORS)
+                TEST_ASSERT_EQ(fat[c2] & 0x0FFFFFFFu, 0x0FFFFFFFu, "and ends the chain there");
+        }
+
+        /* An append that starts a cluster fills it once too. */
+        TEST_ASSERT_EQ(fat32_file_ops.truncate(log, 0), 0, "the log is truncated for appends");
+        {
+            static uint8_t one[4096];
+            uint32_t slots = 0;
+            int i;
+
+            memset(one, 'r', sizeof(one));
+            TEST_ASSERT_EQ(fat32_file_ops.write(log, 0, sizeof(one), one), (int)sizeof(one), "a first cluster lands");
+            fx.watch_writes = 0;
+            TEST_ASSERT_EQ(fat32_file_ops.write(log, 4096u, sizeof(one), one), (int)sizeof(one),
+                           "an append at the cluster boundary lands");
+            TEST_ASSERT_EQ(fx.watch_writes, 8u, "writing its fresh cluster's 8 sectors once");
+            for (i = 0; i < SCACHE_SLOTS; i++)
+                if (fx.vol->cache[i].valid && fx.vol->cache[i].sector >= hi)
+                    slots++;
+            TEST_ASSERT_EQ(slots, 0u, "with no zeroed sector taking a cache slot");
+        }
+
+        /* A first write whose entry cannot even be read leaves no cluster
+         * behind, however often it is retried. */
+        TEST_ASSERT_EQ(fat32_file_ops.truncate(log, 0), 0, "the log is truncated for the failure case");
+        {
+            uint32_t before = 0, after = 0, c, last = fat32_last_cluster(fx.vol);
+
+            for (c = 2; c <= last; c++)
+                before += fat32_get_fat_entry(fx.vol, c) == 0u;
+            fx.fail_read_lba = lo + 5u;
+            for (c = 0; c < 3u; c++)
+                TEST_ASSERT_EQ(fat32_file_ops.write(log, 0, 4, (const uint8_t *)"lost"), -1,
+                               "a first write whose entry cannot be read fails");
+            fx.fail_read_lba = FX_NO_FAULT;
+            for (c = 2; c <= last; c++)
+                after += fat32_get_fat_entry(fx.vol, c) == 0u;
+            TEST_ASSERT_EQ(after, before, "and every cluster it took is free again");
+        }
         fx.watch_lo = lo;
         fx.watch_hi = hi;
     }
@@ -826,6 +873,21 @@ static void test_fat32_size_update_moves_one_sector(void)
         TEST_ASSERT_EQ(fat32_file_ops.read(log, 1, 0, z), 0, "an unaligned one too");
         TEST_ASSERT_EQ(fx.watch_sectors, 0u, "with no device read");
     }
+    fx_close(&fx);
+}
+
+/* Without a usable FSInfo sector the allocator still starts from its own
+ * next-free hint, instead of rescanning the FAT from cluster 2 every time. */
+static void test_fat32_alloc_uses_hint_without_fsinfo(void)
+{
+    struct fx_volume fx;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx.vol->fsinfo_valid = 0;
+    fx.vol->fsinfo_next_free = 10u;
+    TEST_ASSERT_EQ(fat32_alloc_cluster(fx.vol), 10u, "the allocation starts at the hint");
+    TEST_ASSERT_EQ(fat32_alloc_cluster(fx.vol), 11u, "and the next one after it");
     fx_close(&fx);
 }
 
@@ -2845,10 +2907,12 @@ static void test_fat32_failed_write_past_end_keeps_size(void)
     fx.vol->fsinfo_valid = 1;
     fx.vol->fsinfo_next_free = FX_FAR_CLUSTER;     /* the cluster the extension takes */
     scache_invalidate(fx.vol);
-    fx.fail_read_lba = cluster_to_sector(fx.vol, FX_FAR_CLUSTER);
+    /* The fresh cluster is written whole and never read, so the transfer that
+     * fails is its write. */
+    fx.fail_write_lba = cluster_to_sector(fx.vol, FX_FAR_CLUSTER);
     TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 1000, 2, (const uint8_t *)"zz"), -1,
                    "a write past the end that stores nothing fails");
-    fx.fail_read_lba = FX_NO_FAULT;
+    fx.fail_write_lba = FX_NO_FAULT;
     TEST_ASSERT_EQ(f.file_size, 3u, "the size is unchanged");
     TEST_ASSERT_EQ(fx_size_on_disk(&fx, "small.txt"), 3u, "on disk too");
     fx_close(&fx);
@@ -3108,6 +3172,8 @@ void test_register_fat32(void)
                             test_fat32_size_update_moves_one_sector, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a read near 4 GiB is cut at the end of the file",
                             test_fat32_read_cut_near_4gib, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: the allocator keeps its hint without FSInfo",
+                            test_fat32_alloc_uses_hint_without_fsinfo, TEST_CAT_FS);
     test_suite_register_cat("FAT32: alias tails come from one walk of the directory",
                             test_fat32_alias_tails_from_one_walk, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a base with its own tilde still sees its taken aliases",

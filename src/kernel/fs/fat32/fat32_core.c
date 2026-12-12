@@ -534,8 +534,10 @@ uint32_t fat32_alloc_cluster(struct fat32_volume *vol)
                         / vol->bpb.sectors_per_cluster;
     max_cluster = total_data_clusters + 2;
 
-    start = (vol->fsinfo_valid && vol->fsinfo_next_free >= 2
-             && vol->fsinfo_next_free < max_cluster)
+    /* The in-memory hint is kept by every allocation and free whether or not
+     * the volume has a usable FSInfo sector, so it is used either way: without
+     * it, growth on such a volume rescans the allocated prefix every time. */
+    start = (vol->fsinfo_next_free >= 2 && vol->fsinfo_next_free < max_cluster)
           ? vol->fsinfo_next_free : 2;
 
     for (pass = 0; pass < 2; pass++) {
@@ -592,6 +594,8 @@ int fat32_fill_fresh_cluster(struct fat32_volume *vol, uint32_t cluster, uint32_
 
     if (off > bpc || len > bpc - off)
         return -1;
+    if (len == bpc)     /* the data covers the cluster: no copy, no zeros */
+        return fat32_write_sectors_multi(vol, cluster_to_sector(vol, cluster), vol->bpb.sectors_per_cluster, data);
     buf = (uint8_t *)kmalloc(bpc);
     if (!buf)
         return -1;
