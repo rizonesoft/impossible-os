@@ -37,7 +37,7 @@ title: "TODO-03 -- Theme System"
 | ⭐  | Order | Deliverable                                                                                   | Depends On                                                              | Status |
 | --- | :---: | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | :----: |
 | 💎  |   1   | §1 `theme_t` struct -- design colour tokens + materials in `include/desktop/theme.h`           | Nothing; standalone header                                              |  [x]   |
-| 💎  |   2   | §2 `theme_get()` singleton -- static global + inline accessor; opaque to callers              | §1 struct definition                                                    |  [ ]   |
+| 💎  |   2   | §2 `theme_get()` singleton -- static global + inline accessor; opaque to callers              | §1 struct definition                                                    |  [x]   |
 | 💎  |   3   | §3 Built-in presets -- `THEME_DARK` + `THEME_LIGHT` `const theme_t` constants               | §1 struct                                                               |  [ ]   |
 | 💎  |   4   | §4 Registry load -- `theme_load()` reads `HKCU\Software\Impossible\Theme\*`, selects preset  | §3 presets (load picks one then overrides individual fields)            |  [ ]   |
 | 💎  |   5   | §5 Custom accent -- computed `accent_hover` + `accent_pressed` derived at load time           | §4 (accent DWORD is the load-time input)                                |  [ ]   |
@@ -108,6 +108,9 @@ Static global `theme_t g_theme` in `theme.c`. `theme_get()` returns `const theme
 > §2 ships the preset and preference code it needs from §3 through §5. Those sections retain their own verification and review. Microsoft personalization and DWM values take priority per field, with legacy Mode and AccentColor used only for missing or invalid preferences until §9 retires the old keys.
 
 > The desktop smoke leg checks for exactly one startup theme message before wallpaper completion. TCG and WHPX each passed 617 desktop checks and 17 user tests with dark #60CDFF loaded first. The full suite passed 43284 kernel checks and 17 user tests before the diagnostic correction. The linked fixture distinguishes a missing preference from an unavailable Registry and checks handle identity on every close.
+
+> **Verified:** 2026-12-13 | commit `1b3ddc306` | 6/6 items | build OK | 43389 kernel + 17 user tests OK | 640 desktop + 17 user on TCG and WHPX | 27 host tests OK | desktop smoke OK | smoke matrix 50/50
+> **Quality reviewed:** 2026-12-13 | Codex 7x (plan, round 4x, performance, completion) | 4L fixed, 2L tracked in §10 and §11 | scope: desktop-code-quality
 
 ## 3. Built-in Presets
 
