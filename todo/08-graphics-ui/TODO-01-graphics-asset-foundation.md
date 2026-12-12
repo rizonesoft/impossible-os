@@ -62,6 +62,7 @@ title: "TODO-01 -- Advanced 2D Graphics and Visual Asset Foundation"
 | 💎  |  15   | §15 Asset loader and packer integrity -- validated, fuzzed, fail-loud build              | --           |  [ ]   |
 | ⭐  |  16   | §16 Verified icon render and install pipeline on the contract                            | §11          |  [ ]   |
 | ⭐  |  17   | §17 Compiler-evaluated brand contract inputs                                             | §11          |  [ ]   |
+| 💎  |  18   | §18 Avoid duplicate display writes during drags                                          | §1           |  [ ]   |
 
 > 💎 = parity work -- matches the reusable graphics and asset layers that Windows 11 and Linux already have.
 > ⭐ = exclusive work -- Impossible OS goes beyond both with a simpler and more deterministic foundation.
@@ -95,7 +96,11 @@ Use explicit render targets for frame-sized assets and reusable off-screen compo
   - P2, plan pass at `faf47edb1`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:90-92`
   - `test_fit` checks both 3x3 box averages and bilinear output between black margins.
 
-> **Test runner:** `test_register_gfx_assets()` in `src/kernel/test/test_gfx_assets.c`, TEST_CAT_DESKTOP. TCG reported 523 desktop assertions passed. WHPX reported 519 before the clock tests. Both reported zero failures, one pre-existing pending WCAG check and zero leaks, then 17 user tests passed. WHPX continued into the desktop until the host watchdog stopped the VM.
+- [x] Update §4 and §15 for owned cursor frames and the 48x48 saved area
+  - P3, completion pass at `b0b327fa2`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:454-472`
+  - Recommendation: Reconcile the cursor items in sections 4 and 15 with dynamically owned pixels and the 48x48 saved-area limit. Retain the outstanding validator, alternate-frame selection, fuzzing and short-read tests.
+
+> **Test runner:** `test_register_gfx_assets()` in `src/kernel/test/test_gfx_assets.c`, TEST_CAT_DESKTOP. TCG and WHPX each reported 523 desktop assertions passed, zero failures, one pre-existing pending WCAG check and zero leaks, then 17 user tests passed. WHPX continued into the desktop until the host watchdog stopped the VM.
 > **Notes:**
 > - `gfx_surface_create_ex()` owns packed pixels. Views borrow their parent stride and storage. The 3840x2160 test writes the final pixel and checks that all 8100 frames return. PMM diagnostics are batched after presentation.
 > - Cursor storage supersedes the fixed-slot assumptions in §4 and §15. The selected frame owns its actual dimensions within the 48x48 saved area. Selection still ranks nominal sizes before checking the winning frame. The Brand contract and mutation tests follow these rules.
@@ -150,13 +155,8 @@ Unify the current image, icon, and cursor code into one size-selection and theme
 - [ ] SVG-first (decided 2026-09-28): system icons, cursors and shell glyphs ship as SVG and are rasterised on demand at the exact size, scale and theme through §7
   - `icons.ires` shrinks to a small PNG fallback for contexts that run before the SVG renderer (boot splash, BSOD, early desktop); PNG, ICO, BMP and JPEG stay fully supported for Win32 apps and user images
 - [ ] Runtime theming: icon colours are `var(--<token>)` names from `docs/design/tokens.json` (§11 profile), so light, dark, accent and high contrast re-tint one source instead of shipping separate files
-- [ ] Fix the Xcursor loader's temp-buffer release (`cursor.c:485,493`): it passes a frame number to `pmm_free_frame()`, which takes an address, so it frees low frames and leaks the buffer
-  - Release the buffer with `pmm_free_contiguous()` on both the short-read and the normal path
-  - Found while writing the docs pages (`00-infrastructure/TODO-10-documentation-site.md` §16); verified at source, not reproduced at runtime
-- [ ] Bound each decoded Xcursor image to its 24x24 pool slot (`cursor.c:418-438`, `:519-525`): the size nearest 24 is copied whatever its dimensions, up to 256x256
-  - A cursor file without a 24 px image overflows into the next shape's slot and later past the 48x48 `saved_under` buffer in `cursor_draw()`
-  - Reject or downscale oversize images; a unit test feeds a 32 px-only file
-  - Found while writing the docs pages (`00-infrastructure/TODO-10-documentation-site.md` §16); verified at source, not reproduced at runtime
+- [ ] Verify themed cursors retain the per-shape ownership and 48x48 saved-area bound delivered in §1. Keep the 32 px-only and 48 px cases in the theme-selection tests.
+  - §1 replaced the fixed pool with a target sized to the selected image. The temporary file buffer is a PMM run. §15 exercises its short-read lifetime.
 - [ ] Bounds-check the ICO and `icons.ires` parsers against the file size: `ico.c:242` computes `offset + dsize` in 32 bits (wraps), and `icon_store.c:186-195` trusts `icon_count` and `name_offset`
   - `decode_bmp_dib()` also never checks the pixel rows and AND mask against the entry size
   - Both parse files read from disk; `ico.c` has no callers yet, `icons.ires` loads at every desktop start
@@ -442,7 +442,7 @@ The pinned Impossible Brand pack names which of its assets are the shipped defau
 ## 15. Asset Loader and Packer Integrity
 
 > **Spawned-by:** section 11 (review)
-> **User impact:** Every desktop boot, the cursor loader frees an unrelated physical frame (it passes a frame number to pmm_free_frame) and leaks its own buffer, so memory still in use can be handed out again and crash or corrupt the system unpredictably.
+> **User impact:** A cursor with an unusable nearest frame can fall back to a built-in shape even when another frame would fit. §1 already released the temporary buffer through the PMM run API.
 
 **Design:** [`icons.md#how-are-icons-rendered`](../../docs/design/icons.md#how-are-icons-rendered)
 
@@ -452,13 +452,11 @@ The plan review of §11 (2026-11-25, eight passes) found that every boundary an 
 
 - [ ] Xcursor parser as a pure validator `xcur_validate` in `src/kernel/drivers/cursor.c`, fuzzed by `tools/fuzz/fuzz_xcursor.c`
   - Header span first, then `toc_count <= (file_size - header_size) / 12`, then every chunk and payload by remaining length, never wrapping `a + b > size`
-  - Only frames with `w * h` within the slot capacity and the hotspot inside the frame are ranked; the nominal size closest to `XCUR_TARGET_SIZE` wins
+  - Only frames with both axes inside the 48x48 saved area and a hotspot inside the frame are ranked; the nominal size closest to `XCUR_TARGET_SIZE` wins
   - A file with no fitting frame returns -1 and the shape keeps its built-in cursor
-  - Distance by defined unsigned arithmetic (today `(int32_t)subtype` lets high-bit nominals rank as near sizes)
-  - Same commit: §11's published `cursors.rules.selection` becomes `closest_fitting` and its nominal ceiling is lifted
-- [ ] Cursor buffers through `pmm_alloc_pages_hhdm` and `pmm_free_contiguous(phys, pages)` on every exit of `xcur_load`
-  - Replaces `pmm_free_frame(((uintptr_t)buf / 4096) + p)`, which passed a frame number where a byte address is expected
-  - That clears an unrelated frame's bit and leaks the buffer on every desktop boot
+  - Preserve the unsigned nominal distance from §1, including high-bit values
+  - Same commit: §11's published `cursors.rules.selection` becomes `closest_fitting` and its unsigned nominal range stays unchanged
+- [ ] Exercise the §1 `pmm_alloc_run` and `pmm_free_run` lifetime on success, short reads and parser rejection, including the built-in fallback.
 - [ ] IRES loader validation as a pure `ires_validate` in `src/kernel/icon_store.c`, fuzzed by `tools/fuzz/fuzz_ires.c`
   - The read must match the header's `file_size`; size table, index, terminated names and every pixel span are checked against those bytes
   - Loader state is published only after validation succeeds; the 32 MiB bound becomes the named `IRES_MAX_FILE_BYTES`
@@ -467,7 +465,7 @@ The plan review of §11 (2026-11-25, eight passes) found that every boundary an 
   - Refuses a discovered PNG that fails to decode or whose dimensions differ from its size directory; an absent variant stays legal
   - `_Static_assert(SIZE_COUNT <= MAX_SIZES)`; refuses an archive over `IRES_MAX_FILE_BYTES` and a name table of 65536 bytes or more
 - [ ] `tools/mkfs-ixfs.c` copies each file through one descriptor: `open`, `fstat` on it, read exactly that length, fail on a short read (today `stat(path)` then `fopen(path)`)
-- [ ] Unit tests (kernel, desktop category): a 32x32-only cursor with a 576-pixel slot is refused and a sentinel past the slot is unchanged; a 32 frame listed before a 24 frame picks 24; an out-of-range hotspot picks the valid alternate
+- [ ] Unit tests (kernel, desktop category): accept a 32x32-only cursor and reject a 49x49-only cursor. Pick 24 when a 32 frame precedes a 24 frame. Pick the valid alternate when the nearest frame exceeds the saved area or has an out-of-range hotspot
 - [ ] More unit tests: an out-of-range `toc_count`, a header past the end and a chunk near `UINT32_MAX` refused; `xcur_load` frees its extent on success and on a short file; a truncated IRES index and a truncated final payload refused
 - [ ] Host tests (pytest, `tools/irespack.c` built into tmp_path): write failure keeps the old archive and exits non-zero; corrupt PNG, wrong-size PNG and over-limit archive refused (the `sysroot-icons` recipe itself is §16's)
 - [ ] Commit: `"assets: cursor and IRES loaders validated and fuzzed; irespack fails loudly"`
@@ -521,6 +519,20 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
 - [ ] Commit: `"brand: contract inputs come from the compiler, not from source text"`
 
 **Test checkpoint:** `python3 scripts/brand_contract.py --check` exits 0 with the extractor in place, and the §11 mutation suite passes with the whitelist grammar removed. Test on: WSL2 dev host.
+
+## 18. Avoid duplicate display writes during drags
+
+> **Spawned-by:** section 1 (review)
+> **User impact:** Dragging a window across frosted glass copies some pixels to video memory twice while interrupts are disabled.
+
+**Design:** [Shell materials](../../docs/design/shell.md#materials)
+
+- [ ] Subtract the drag rectangle from each glass damage rectangle before presentation. Skip covered areas and keep the exposed blur halo, including disjoint strips.
+  - P3, performance review at `b0b327fa2`, `src/kernel/main/compositor.c:380-389`
+- [ ] Compare the presented pixels with a full frame for disjoint, overlapping, contained and edge-touching rectangles. Count writes so the intersection is copied once.
+- [ ] Commit: `desktop: avoid duplicate glass writes during window drags`
+
+**Test checkpoint:** Desktop tests verify identical pixels and no duplicate glass and window writes. Boot on QEMU TCG and KVM.
 
 ## OS Comparison
 

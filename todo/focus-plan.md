@@ -110,15 +110,16 @@ The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md 
 
 The shell modelled on Windows 11 (Q122).
 
-| Done | Section      | Deliverable                                                       | Needs | Items |
-| :--: | ------------ | ----------------------------------------------------------------- | ----- | ----: |
-| [x]  | `D08 T03 §1` | `theme_t` Struct                                                  | none  |     5 |
-| [/]  | `D08 T01 §1` | Render-Target Allocator, Views, and Cached Layers                 | none  |    11 |
-| [ ]  | `D08 T01 §2` | Clip, Transform, and State Stack                                  | none  |     7 |
-| [ ]  | `D08 T03 §2` | `theme_get()` Singleton                                           | none  |     5 |
-| [ ]  | `D08 T04 §1` | Core Tween Engine                                                 | none  |     7 |
-| [ ]  | `D08 T07 §1` | Semantic Node Tree, Roles, States, Values, and Action Descriptors | none  |     8 |
-| [ ]  | `D09 T02 §1` | Extension-to-App Mapping                                          | none  |     7 |
+| Done | Section       | Deliverable                                                       | Needs | Items |
+| :--: | ------------- | ----------------------------------------------------------------- | ----- | ----: |
+| [x]  | `D08 T03 §1`  | `theme_t` Struct                                                  | none  |     5 |
+| [/]  | `D08 T01 §1`  | Render-Target Allocator, Views, and Cached Layers                 | none  |    12 |
+| [ ]  | `D08 T01 §18` | Avoid duplicate display writes during drags                       | none  |     3 |
+| [ ]  | `D08 T01 §2`  | Clip, Transform, and State Stack                                  | none  |     7 |
+| [ ]  | `D08 T03 §2`  | `theme_get()` Singleton                                           | none  |     5 |
+| [ ]  | `D08 T04 §1`  | Core Tween Engine                                                 | none  |     7 |
+| [ ]  | `D08 T07 §1`  | Semantic Node Tree, Roles, States, Values, and Action Descriptors | none  |     8 |
+| [ ]  | `D09 T02 §1`  | Extension-to-App Mapping                                          | none  |     7 |
 
 ## 5. The SDK comes in
 
@@ -208,4 +209,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                      | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                        | none  |    13 |
 
-<!-- track: end sha256=92b149be28356d48f16e4d8ec3bf7dc6150ed124e0fd6ab60afc85981669514b -->
+<!-- track: end sha256=b041742c5dc226f5e06f847aeef9a2bc004ce0e088b93c8e54369fe69539d3ae -->
