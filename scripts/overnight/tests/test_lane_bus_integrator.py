@@ -1959,6 +1959,18 @@ def test_a_codex_lane_claims_its_pinned_row_hands_off_and_lands_through_main(fou
     bus_cmd(primary, "integrate-record", hid, "--shas", picked, "--tree", str(wt), "--attempt", "a1")
     out = json.loads(bus_cmd(primary, "integrate-import", hid, "--tree", str(wt), "--attempt", "a1").stdout)
     assert out["status"] == "imported" and out["moved_to"] == picked
+    # main finishes the landing, and lane 14 hears of it on the bus like any lane (its launcher start with the fake
+    # Codex writer is test_lane_lifecycle's codex start test).
+    git(primary, "merge", "-q", "--ff-only", picked)                  # the push lands: main moves to the pick
+    git(primary, "update-ref", "refs/remotes/origin/main", picked)
+    out = json.loads(bus_cmd(primary, "integrate-done", hid, "--main-sha", picked, "--tree", str(wt),
+                             "--attempt", "a1").stdout)
+    assert out["status"] == "landed" and out["handoff"]["landing_commits"] == [picked]
+    hos, claims = _records(four_repo)
+    assert hos[hid]["state"] == "landed" and hos[hid]["notified_at"]
+    assert not any(c.get("owner") == "lane-14" for c in claims.values()), claims
+    landed = [m for m in bus._read_messages("lane-14") if m.get("kind") == "landed"]
+    assert len(landed) == 1 and landed[0]["payload"]["main_sha"] == picked, landed
 
 
 def test_a_pin_never_owns_a_row_that_names_an_orchestrator_only_file(four_repo):
@@ -2095,3 +2107,26 @@ def test_pin_eligibility_is_cheap_and_reads_each_file_once_per_version(four_repo
     assert reads.count(Path(TODO).name) == 1, reads
     todo.write_text(todo.read_text() + "\n- [ ] Record it in `todo/imports.json`\n")   # a new version is read again
     assert not bus._worker_leasable(primary, (TODO, 3))
+
+
+def test_explicit_paths_never_admit_a_worker_to_a_protected_row(four_repo, monkeypatch, capsys):
+    """A row whose section names an orchestrator-only file is main's, however a worker's lease is spelled: claim-next
+    with explicit paths, claim-section with --paths, and assign all refuse it (Q146)."""
+    import os
+    primary, tmp = four_repo["primary"], four_repo["tmp"]
+    todo = primary / TODO
+    todo.write_text(todo.read_text() + "\n## 2. Brand import\n\n- [ ] Record the release in `todo/imports.json`\n")
+    git(primary, "add", "-A")
+    git(primary, "commit", "-qm", "row 2 names an orchestrator-only file")
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
+    r = bus_cmd(primary, "claim-section", "lane-1", "--todo", TODO, "--section", "2", "--paths", "src/kernel/k.c",
+                check=False)
+    assert r.returncode != 0 and "orchestrator-only" in (r.stdout + r.stderr), r.stdout + r.stderr
+    r = bus_cmd(primary, "assign", "lane-1", "--todo", TODO, "--section", "2", "--paths", "src/kernel/k.c",
+                check=False)
+    assert r.returncode != 0 and "orchestrator-only" in (r.stdout + r.stderr), r.stdout + r.stderr
+    cfile = tmp / "candidates-explicit.json"
+    cfile.write_text(json.dumps([{"todo_file": TODO, "section": 2}]))
+    r = bus_cmd(primary, "claim-next", "lane-1", "--candidates-json", str(cfile), "--paths", "src/kernel/k.c",
+                check=False)
+    assert '"claimed"' not in r.stdout and "orchestrator-only" in r.stdout, r.stdout + r.stderr

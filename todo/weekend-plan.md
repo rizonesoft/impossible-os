@@ -31,7 +31,7 @@ Lane 10 builds this part (the [lane test plan](lane-test-plan.md) is its order):
 | :--: | ------------- | ---------------------------------------------------------------------------------------- | ----- | ----: |
 | [x]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins                           | none  |    34 |
 | [x]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                          | none  |    25 |
-| [/]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look | none  |    10 |
+| [/]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look | none  |    13 |
 | [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                           | none  |    51 |
 | [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                     | none  |     3 |
 | [ ]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes                  | none  |    13 |
@@ -60,4 +60,8 @@ The judge uses and their open follow-ups ([TODO-12](00-infrastructure/TODO-12-sm
 | [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                  | none     |    40 |
 | [ ]  | `D00 T12 §10` | Spiral detector threshold: rebase, redesign and legacy stop handling                 | none     |     9 |
 
-<!-- track: end sha256=1183415d34d27ab904b9d29b3f013715bb3951e56e1b241dd6b4e07cf63c5b1d -->
+<<<<<<< HEAD
+=======
+>>>>>>> 88fa91d9e (review: lanes and integration section 40 -- completion fixes)
+
+<!-- track: end sha256=a1e6716b8639c1bd109184a48af8e64c4c2505be4b772abcec961fda62287779 -->

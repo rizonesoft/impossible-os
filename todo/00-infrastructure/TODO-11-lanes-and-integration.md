@@ -2244,9 +2244,9 @@ One registry names every lane by number, and the integrator and the watcher both
 
 > **Spawned-by:** section 38 (split)
 
-> **User impact:** lane 14 builds focus phases 4 and 5 as a lane-system worker, handing off through main instead of pushing beside it (operator, 2026-12-12, `todo/answers.md` Q141).
+> **User impact:** lane 14 builds focus phase 4 as a lane-system worker, handing off through main instead of pushing beside it (operator, 2026-12-12, `todo/answers.md` Q141); phase 5, the SDK import, stays with main until section 46 (Q146).
 
-Lane 14 runs today as a standalone Codex session (`scripts/lane14/lane14.sh`). This section moves it into the lane system on the support section 38 builds. It writes with Codex (`gpt-6.3-astra`, medium effort, workspace-write in its own worktree), is reviewed by Astra like every section, and `plan-advice.sh` gives it the Neon plan look (operator, 2026-12-12). The Codex writer was tried on 2026-12-04 and removed (2531384d1, reverting 85ae2af5f and 8ce38a173): start from that code and record what differs this time.
+Lane 14 ran as a standalone Codex session (`scripts/lane14/lane14.sh`, now retired); this section moved it into the lane system on the support section 38 builds. It writes with Codex (`gpt-6.3-astra`, medium effort, workspace-write in its own worktree), is reviewed by Astra like every section, and `plan-advice.sh` gives it the Neon plan look (operator, 2026-12-12). The Codex writer was tried on 2026-12-04 and removed (2531384d1, reverting 85ae2af5f and 8ce38a173): start from that code and record what differs this time.
 
 - [x] Lane 14's map entry, a temporary lane pinned to phase 4 (`08-graphics-ui/TODO-01`, `TODO-03`, `TODO-04`, `TODO-07`, `09-desktop-shell/TODO-02`)
   - Phase 5, the SDK import, edits orchestrator-only files and stays with main until section 46 (`todo/answers.md` Q146)
@@ -2270,6 +2270,10 @@ Lane 14 runs today as a standalone Codex session (`scripts/lane14/lane14.sh`). T
 - [x] The proposed registry migration leaves a shipped regression test failing: `test_lane_registry.py` asserts lane 14 is one Codex lane
   - P3, plan pass at `4686766ae`, `scripts/tests/test_lane_registry.py:31-38`
   - Recommendation: Update the shipped-registry assertions to require one mapped writer each for lanes 5 and 14, retain the generic duplicate-session coverage, and include this suite in the checkpoint.
+
+- [x] Every worker admission (claim-next, claim-section, assign) refuses a row whose section names an orchestrator-only file, whatever paths it was given (`_protected_row`; completion pass)
+- [x] Lane 14's regression runs through integrate-done: the landed record, its claim released and its `landed` message (completion pass)
+- [x] Section 40's overview names phase 4 only, the phase 5 deferral (Q146) and the retired standalone launcher (completion pass)
 ## 41. Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins
 
 > **Spawned-by:** section 38 (review)

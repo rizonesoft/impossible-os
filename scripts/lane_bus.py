@@ -1738,6 +1738,16 @@ def _pin_match(root: Path, cfg: dict, cand: dict, rows: dict[int, set[tuple[str,
     return _worker_leasable(root, key)               # main's current section, never a worker's older copy
 
 
+def _protected_row(root: Path, todo_file: str, section: int) -> str | None:
+    """Why no worker may hold the row: its section, as the primary checkout ROOT holds it now, names an
+    orchestrator-only file. Every worker admission (claim-next, claim-section, assign) asks this whatever paths it
+    was given: an explicit lease that leaves the file out still holds a row only main can finish (Q146)."""
+    if _names_orchestrator_only(todo_file, _infer_section_text(root, todo_file, section)):
+        return (f"{todo_file} {SEC_SIGN}{section} names an orchestrator-only file; main takes it "
+                "(todo/answers.md Q146)")
+    return None
+
+
 def _worker_leasable(root: Path, key: tuple[str, int]) -> bool:
     """Whether a worker's lease could hold the row KEY: its section, as the primary checkout ROOT holds it now (read
     through the per-version section index), names no orchestrator-only file."""
@@ -1972,6 +1982,10 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                     skipped.append({"claim": key, "reason": f"landed at {str(gone['main_sha'])[:12]}, which this "
                                                             "checkout does not hold: fast-forward main"})
                     continue
+                protected = None if is_main else _protected_row(pin_root, tf, int(sec))
+                if protected:
+                    skipped.append({"claim": key, "reason": protected})
+                    continue
                 if explicit_paths is not None:
                     try:
                         c_paths = _validate_paths([tf, *explicit_paths], allow_orchestrator=is_main)
@@ -2094,7 +2108,8 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
         # Read again inside each locked attempt, from one current view: a lane that went live, or a map or focus
         # plan that changed, after an earlier read is what decides.
         root, now_map, live, rows = _admission_view(repo_root, args.lane)
-        return _retired_refusal(now_map, args.lane) or _helper_refusal(now_map, args.lane, cand, live, root, rows)
+        return (_retired_refusal(now_map, args.lane) or (None if is_main else _protected_row(root, todo_file, sec))
+                or _helper_refusal(now_map, args.lane, cand, live, root, rows))
 
     _warm_primary_root(repo_root)                  # git runs here, never under the bus lock
     def attempt(prep: _WorkerPrep | None) -> int | None:
@@ -2317,7 +2332,8 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
         # Read again inside each locked attempt, from one current view: a lane that went live, or a map or focus
         # plan that changed, after an earlier read is what decides.
         root, now_map, live, rows = _admission_view(repo_root, args.lane)
-        return _retired_refusal(now_map, args.lane) or _helper_refusal(now_map, args.lane, cand, live, root, rows)
+        return (_retired_refusal(now_map, args.lane) or _protected_row(root, todo_file, sec)
+                or _helper_refusal(now_map, args.lane, cand, live, root, rows))
 
     _warm_primary_root(repo_root)                  # git runs here, never under the bus lock
 
