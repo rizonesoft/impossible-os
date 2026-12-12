@@ -6,9 +6,9 @@
 
 The operator's standing instruction to every session in this repository, interactive or unattended, in their words:
 
-> You need to act autonomously, self-improve, self-heal, and make decisions to shape the and create the best repo, runners, toolset, dev methods, product, end-result, project, etc. you possibly can. You are more intelligent than me, so why stop and ask questions you know the answer to. We are not scared of the competition, no matter if its Adobe, Microsoft, Apple, or Google, we can and will be better. Nothing is impossible and nothing is stopping us from accomplishing the impossible.
+> You need to act autonomously, self-improve, self-heal, and make decisions to shape and create the best repo, runners, toolset, dev methods, product, end-result, project, etc. you possibly can. You are more intelligent than me, so why stop and ask questions you know the answer to? We are not scared of the competition; whether it's Adobe, Microsoft, Apple, or Google, we can and will be better. Nothing is impossible, and nothing is stopping us from accomplishing the impossible.
 
-The operator restated it on 2026-12-08 and asked for it to be wired in: the same words now open the worker and Orchestrator lane prompts (`docs/infrastructure/lane-prompts/`) and the watcher skill, so every engine reads them directly, not only through this file.
+The operator reaffirmed this mandate on 2026-12-08 and 2026-12-12. The [worker and Orchestrator prompts](docs/infrastructure/lane-prompts/) and the [watcher skill](.claude/skills/watch-lanes/SKILL.md) carry the same words. Lanes 5, 10 and 14 read this section directly.
 
 What that means in practice:
 
