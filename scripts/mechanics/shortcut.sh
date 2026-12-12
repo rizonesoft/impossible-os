@@ -18,7 +18,7 @@ svg="$ROOT/resources/brand/logo.svg"; tmp=$(mktemp -d); ci="$HERE/../campaign-ic
 if command -v rsvg-convert >/dev/null && mkdir -p "$icodir" && rsvg-convert -w 512 -h 512 "$svg" -o "$tmp/logo.png" \
    && python3 "$ci" frames "$tmp/logo.png" "$tmp/logo.png" "$tmp/base.ico" \
    && python3 "$ci" badge "$tmp/base.ico" agy "$tmp/agy.ico" \
-   && python3 "$ci" number "$tmp/agy.ico" agy "$(python3 "$ROOT/scripts/lane_registry.py" number mechanics)" "$tmp/lane10.ico"; then
+   && python3 "$ci" number "$tmp/agy.ico" agy "$(python3 "$HERE/../lane_registry.py" number mechanics)" "$tmp/lane10.ico"; then
   # Windows caches a shortcut's icon by its path, so the icon is named for its content: a changed one shows.
   ico="impossible-os-lane-10-mechanics-$(sha256sum "$tmp/lane10.ico" | cut -c1-8).ico"
   rm -f "$icodir"/impossible-os-lane-10-mechanics*.ico && mv "$tmp/lane10.ico" "$icodir/$ico"
@@ -29,10 +29,17 @@ fi
 rm -rf "$tmp"
 name="Impossible OS Lane 10 Mechanics (Neon)"
 rm -f "$(wslpath -u "$desktop")/Impossible OS Lane 10 Mechanics (Claude).lnk"
+# The launcher is run from lane 10's own worktree, moved to origin/main first when it is clean: the primary tree's copy
+# is only as new as the run's last rebase, so a launcher change would otherwise wait on the run (2026-12-12, the move
+# to Neon). No semicolon or double quote in it: Windows Terminal splits its command line at a semicolon.
+wtdir=$(cd "$ROOT/.." && pwd -P)/impossible-os-mechanics
+[ -d "$wtdir" ] || git -C "$ROOT" worktree add -q --detach "$wtdir" origin/main || { echo "no worktree at $wtdir" >&2; exit 1; }
+# shellcheck disable=SC2016  # bash source for the shortcut, expanded when it runs
+start='(git fetch -q origin main && (git status --porcelain | grep -q . || git checkout -q --detach origin/main) || true) && exec bash scripts/mechanics/mechanics.sh start'
 # shellcheck disable=SC2016  # PowerShell source: its $env: names are PowerShell's
 SC_PATH="$desktop\\$name.lnk" SC_TARGET="$wt" SC_ICON="$icon" \
 SC_TIP="Start or attach lane 10, the mechanics lane (builds the integrator and lane machinery; detach: Ctrl-b d)" \
-SC_ARGS="--title \"$name\" wsl.exe -d $distro --cd $ROOT -- bash -l scripts/mechanics/mechanics.sh start" \
+SC_ARGS="--title \"$name\" wsl.exe -d $distro --cd $wtdir -- bash -lc '$start'" \
 WSLENV="SC_PATH/w:SC_TARGET/w:SC_ARGS/w:SC_TIP/w:SC_ICON/w" \
   powershell.exe -NoProfile -Command '
     $s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:SC_PATH)
