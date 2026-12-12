@@ -1071,6 +1071,36 @@ static void test_nt_create_failed_delivery_keeps_file(void)
         TEST_ASSERT_EQ(s43_unlinks, before, "so the file is not deleted");
     }
 
+    /* A DELETE-only open reserves deleting alone, so it opens beside a
+     * handle that shares only deleting. GENERIC_ALL reads, writes and
+     * deletes: its overwrite truncates, and a reader that will not share
+     * writing is refused beside it. */
+    {
+        HANDLE d1 = 0, d2 = 0, ga = 0, r1 = 0;
+
+        s43_share = FILE_SHARE_DELETE;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, DELETE, FILE_OPEN, 0, 0, &d1), (uint64_t)STATUS_SUCCESS,
+                       "a DELETE-only open sharing only deleting opens");
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, DELETE, FILE_OPEN, 0, 0, &d2), (uint64_t)STATUS_SUCCESS,
+                       "and a second DELETE-only open opens beside it");
+        if (d2)
+            NtClose(&task_current()->handle_table, d2);
+        if (d1)
+            NtClose(&task_current()->handle_table, d1);
+        s43_truncates = 0;
+        s43_share = FILE_SHARE_READ;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_ALL, FILE_OVERWRITE, 0, 0, &ga), (uint64_t)STATUS_SUCCESS,
+                       "a GENERIC_ALL overwrite opens");
+        TEST_ASSERT_EQ(s43_truncates, 1u, "and truncates the file");
+        TEST_ASSERT(s43_create(&oa, GENERIC_READ, FILE_OPEN, 0, 0, &r1) != STATUS_SUCCESS,
+                    "a reader that will not share writing is refused beside it");
+        s43_share = 7;
+        if (r1)
+            NtClose(&task_current()->handle_table, r1);
+        if (ga)
+            NtClose(&task_current()->handle_table, ga);
+    }
+
     /* A FILE_CREATE that makes its file and then has no handle to give
      * reports the shortage, not a collision. */
     {

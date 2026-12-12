@@ -135,10 +135,15 @@ static uint32_t disposition_to_vfs(uint32_t disp, uint32_t access,
 {
     uint32_t vfs = 0;
 
-    if (access & GENERIC_READ)  vfs |= VFS_O_READ;
-    if (access & GENERIC_WRITE) vfs |= VFS_O_WRITE;
-    /* If neither generic flag set, default to read */
-    if (!(vfs & (VFS_O_READ | VFS_O_WRITE)))
+    /* Reading, writing and deleting, by generic or specific right; an open
+     * that asks for none of them (attributes only) reads. */
+    if (access & (GENERIC_READ | GENERIC_ALL | FILE_READ_DATA))
+        vfs |= VFS_O_READ;
+    if (access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA))
+        vfs |= VFS_O_WRITE;
+    if (access & (DELETE | GENERIC_ALL))
+        vfs |= VFS_O_DELETE;
+    if (!(vfs & (VFS_O_READ | VFS_O_WRITE | VFS_O_DELETE)))
         vfs |= VFS_O_READ;
 
     switch (disp) {
@@ -163,8 +168,6 @@ static uint32_t disposition_to_vfs(uint32_t disp, uint32_t access,
 
     if (options & FILE_DELETE_ON_CLOSE)
         vfs |= VFS_O_DELETE_ON_CLOSE;
-    if (access & (DELETE | GENERIC_ALL))
-        vfs |= VFS_O_DELETE;
 
     return vfs;
 }

@@ -306,6 +306,11 @@ NTSTATUS io_completion_validate_handle(HANDLE iocp_handle);
 
 /* ---- Native argument checks of NtCreateFile / NtOpenFile ---------------- */
 
+/* File-specific access rights (winnt.h values) */
+#define FILE_READ_DATA              0x00000001
+#define FILE_WRITE_DATA             0x00000002
+#define FILE_APPEND_DATA            0x00000004
+
 #define FILE_SHARE_READ             0x00000001
 #define FILE_SHARE_WRITE            0x00000002
 #define FILE_SHARE_DELETE           0x00000004

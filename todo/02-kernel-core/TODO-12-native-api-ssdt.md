@@ -2169,6 +2169,15 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Recommendation: Propagate an explicit exclusive-create collision result from the namespace operation through the object manager. Preserve allocation failures separately and test FILE_CREATE against an absent name with an exhausted handle table.
   - Fixed: `ob_file_open_uncommitted` says whether the VFS refused the open; no object or handle is STATUS_INSUFFICIENT_RESOURCES
 
+- [x] DELETE-only opens acquire an unintended read reservation
+  - P2, plan pass at `adabfac46`, `src/kernel/nt/nt_syscall.c:138-142`
+  - Recommendation: Map DELETE-only access without an implicit read right. Add a native regression with an existing handle sharing delete alone and verify compatible opens in both orders.
+  - Fixed: an open reads only when it asks for reading or for nothing at all; DELETE alone reserves deleting alone
+- [x] GENERIC_ALL still omits write access
+  - P2, plan pass at `adabfac46`, `src/kernel/nt/nt_syscall.c:138-167`
+  - Recommendation: Expand GENERIC_ALL into read, write and delete before constructing the VFS flags. Exercise successful overwrite and write-sharing conflicts using GENERIC_ALL alone.
+  - Fixed: GENERIC_ALL reads, writes and deletes; FILE_READ_DATA, FILE_WRITE_DATA and FILE_APPEND_DATA map too
+
 ---
 
 ## OS Comparison
