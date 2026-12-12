@@ -129,9 +129,20 @@ static NTSTATUS oa_extract_path(OBJECT_ATTRIBUTES *uoa, char *out, uint32_t out_
     return STATUS_SUCCESS;
 }
 
+/* The pledge and unveil gate of a native open, on the VFS flags the open
+ * will use: a pledge violation, then an unveiled path missing a needed
+ * permission. */
+NTSTATUS nt_file_open_gate(struct task *t, const char *path, uint32_t vfs_flags)
+{
+    NTSTATUS pr = pledge_check_file(t, vfs_flags);
+
+    if (pr != STATUS_SUCCESS)
+        return pr;
+    return unveil_check(t, path, unveil_perms_for_vfs(vfs_flags));
+}
+
 /* ---- Helper: map CreateDisposition to VFS flags ------------------------ */
-static uint32_t disposition_to_vfs(uint32_t disp, uint32_t access,
-                                   uint32_t options)
+uint32_t nt_file_disposition_to_vfs(uint32_t disp, uint32_t access, uint32_t options)
 {
     uint32_t vfs = 0;
 
@@ -332,7 +343,7 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
         return STATUS_OBJECT_PATH_INVALID;
     path = resolved_path;
 
-    vfs_flags = disposition_to_vfs(disposition, access, options);
+    vfs_flags = nt_file_disposition_to_vfs(disposition, access, options);
     _Static_assert(FILE_SHARE_READ == VFS_SHARE_READ && FILE_SHARE_WRITE == VFS_SHARE_WRITE &&
                    FILE_SHARE_DELETE == VFS_SHARE_DELETE, "native and VFS share bits agree");
     vfs_flags |= ((share & 0x07u) << 8) | VFS_O_SHARE_EXACT;
@@ -342,11 +353,7 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
      * terminates the process after this handler returns; unveil_check returns
      * STATUS_ACCESS_DENIED (no termination). */
     if (pledge_user_mode()) {
-        struct task *t = task_current();
-        NTSTATUS pr = pledge_check_file(t, vfs_flags);
-        if (pr != STATUS_SUCCESS)
-            return pr;
-        pr = unveil_check(t, path, unveil_perms_for_vfs(vfs_flags));
+        NTSTATUS pr = nt_file_open_gate(task_current(), path, vfs_flags);
         if (pr != STATUS_SUCCESS)
             return pr;
     }

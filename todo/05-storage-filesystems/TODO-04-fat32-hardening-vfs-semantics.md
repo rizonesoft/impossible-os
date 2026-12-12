@@ -508,9 +508,9 @@ From the TODO-10 §26 docs pass (2026-09-30), measured on the image the smoke te
 
 > **Spawned-by:** root
 
-> **User impact:** a program that opens a file to share nothing still has a writer beside it, and setting a file's attributes on IXFS rewrites its permission bits.
+> **User impact:** two opens that each check sharing can both pass before either takes its slot, and setting a file's attributes on IXFS rewrites its permission bits.
 
-Filed from the plan review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35, whose `NtCreateFile` takes its native `ShareAccess` and `FileAttributes` but does not act on them until this section makes the VFS able to. It extends the share-mode check of section 8 (-> XREF: section 8) and does not re-cover the per-node handle list built there.
+Filed from the plan review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35, whose `NtCreateFile` took its native `ShareAccess` and `FileAttributes` without acting on them. Section 43 of that file now passes the explicit share mask through; this section keeps the one-step reservation, metadata-only access and file attributes. It extends the share-mode check of section 8 (-> XREF: section 8) and does not re-cover the per-node handle list built there.
 
 - [x] `vfs_open` takes an explicit share mask (zero shares nothing) and `NtCreateFile` enforces `ShareAccess` through it (delivered by 02-kernel-core/TODO-12 section 43, `VFS_O_SHARE_EXACT`)
 - [ ] Desired access maps to read, write and delete sharing: `FILE_WRITE_DATA`, `FILE_APPEND_DATA` and `DELETE` count, an attributes-only open does not

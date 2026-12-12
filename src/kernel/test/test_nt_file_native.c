@@ -772,7 +772,7 @@ static void s35_conc_worker(void *arg)
  * the unlinks the VFS asks of it, so a deletion is seen whatever the system
  * drive's driver does. */
 static struct vfs_node s43_root, s43_file;
-static uint32_t s43_unlinks, s43_truncates;
+static uint32_t s43_unlinks, s43_truncates, s43_rmdirs;
 static int s43_truncate_fails;  /* the driver refuses every truncate */
 static uint32_t s43_truncate_calls;
 static int s43_read_only;       /* the driver's open refuses every changing open */
@@ -890,6 +890,14 @@ static int s43_unlink(struct vfs_node *dir, const char *name)
     return s43_unlink_fails ? -1 : 0;
 }
 
+static int s43_rmdir(struct vfs_node *dir, const char *name)
+{
+    (void)dir;
+    (void)name;
+    s43_rmdirs++;
+    return 0;
+}
+
 static void test_nt_create_failed_delivery_keeps_file(void)
 {
     static struct vfs_ops ops, file_ops, dir_ops;
@@ -906,6 +914,7 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     memset(&file_ops, 0, sizeof(file_ops));
     ops.finddir = s43_finddir;
     ops.unlink = s43_unlink;
+    ops.rmdir = s43_rmdir;
     ops.create = s43_create_op;
     file_ops.truncate = s43_truncate;
     file_ops.open = s43_open;
@@ -1224,8 +1233,35 @@ static void test_nt_create_failed_delivery_keeps_file(void)
             if (ap)
                 NtClose(&task_current()->handle_table, ap);
         }
-        TEST_ASSERT((pledge_file_categories(VFS_O_DELETE) & PLEDGE_CPATH) != 0, "deleting needs cpath");
-        TEST_ASSERT((unveil_perms_for_vfs(VFS_O_DELETE) & UNVEIL_C) != 0, "and an unveiled create path");
+        {
+            /* A DELETE-only native open, through the flags and the gate
+             * NtCreateFile uses: a stdio-only pledge refuses it, an unveil
+             * without create refuses it, and an unveil with create opens. */
+            static struct task gt;
+            spinlock_t init = SPINLOCK_INIT;
+            uint32_t df = nt_file_disposition_to_vfs(FILE_OPEN, DELETE, 0);
+
+            memset(&gt, 0, sizeof(gt));
+            gt.unveil_lock = init;
+            TEST_ASSERT((df & VFS_O_DELETE) != 0, "a DELETE-only open carries the delete flag");
+            gt.pledge_mask = PLEDGE_PLEDGED | PLEDGE_STDIO;
+            TEST_ASSERT_EQ((uint64_t)nt_file_open_gate(&gt, "C:\\P\\F", df), (uint64_t)STATUS_PLEDGE_VIOLATION,
+                           "a stdio-only pledge refuses it");
+            if (thread_current())   /* the violation marks this thread for the SSDT tail */
+                thread_current()->pledge_pending = 0;
+            gt.pledge_mask = 0;
+            unveil_add(&gt, "C:\\P", UNVEIL_R | UNVEIL_W);
+            TEST_ASSERT_EQ((uint64_t)nt_file_open_gate(&gt, "C:\\P\\F", df), (uint64_t)STATUS_ACCESS_DENIED,
+                           "an unveil without create refuses it");
+            pledge_unveil_teardown(&gt);
+            memset(&gt, 0, sizeof(gt));
+            gt.unveil_lock = init;
+            gt.pledge_mask = PLEDGE_PLEDGED | PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_WPATH | PLEDGE_CPATH;
+            unveil_add(&gt, "C:\\P", UNVEIL_R | UNVEIL_W | UNVEIL_C);
+            TEST_ASSERT_EQ((uint64_t)nt_file_open_gate(&gt, "C:\\P\\F", df), (uint64_t)STATUS_SUCCESS,
+                           "and a task allowed to delete there passes");
+            pledge_unveil_teardown(&gt);
+        }
     }
 
     /* A FILE_CREATE that makes its file and then has no handle to give
@@ -1592,6 +1628,23 @@ static void test_nt_create_failed_delivery_keeps_file(void)
                            (uint64_t)STATUS_SUCCESS, "while NtOpenFile of the directory as one opens");
             if (dh)
                 NtClose(&task_current()->handle_table, dh);
+        }
+        {
+            /* Delete-on-close of a directory, through the native open and
+             * its commit: the last close removes it with rmdir, not unlink. */
+            uint32_t unl = s43_unlinks;
+
+            s43_read_only = 0;
+            s43_rmdirs = 0;
+            dh = 0;
+            TEST_ASSERT_EQ((uint64_t)s43_create(&doa, DELETE, FILE_OPEN, FILE_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE,
+                                                0, &dh),
+                           (uint64_t)STATUS_SUCCESS, "a directory opens to be deleted on close");
+            TEST_ASSERT_EQ(s43_rmdirs, 0u, "and stays while open");
+            if (dh)
+                NtClose(&task_current()->handle_table, dh);
+            TEST_ASSERT_EQ(s43_rmdirs, 1u, "its last close removes it with rmdir");
+            TEST_ASSERT_EQ(s43_unlinks, unl, "never with unlink");
         }
         {
             static char mpath[] = "?:\\N";

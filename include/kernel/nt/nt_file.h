@@ -369,5 +369,12 @@ NTSTATUS nt_dir_search_expr(struct file_object *fo, const NT_DIR_NAME *name,
  * out[NT_DIR_EXPR_MAX + 1]. */
 NTSTATUS nt_dir_expr_from_user(uint64_t user_name, char *out);
 
+/* The VFS open flags of a native CreateDisposition, DesiredAccess and
+ * CreateOptions, and the pledge and unveil gate a user-mode open passes on
+ * them (nt_syscall.c). */
+struct task;
+uint32_t nt_file_disposition_to_vfs(uint32_t disp, uint32_t access, uint32_t options);
+NTSTATUS nt_file_open_gate(struct task *t, const char *path, uint32_t vfs_flags);
+
 /* Registration for SSDT handlers (called from nt_syscall_register_ssdt) */
 void nt_file_register_ssdt(void);

@@ -2256,6 +2256,19 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Recommendation: Mark the explicit share-mask plumbing as delivered by section 43 in both records. Keep atomic reservation, metadata-only access and other unfinished storage work open.
   - Fixed: section 35's note and storage section 19's first item say section 43 delivered the explicit mask
 
+- [x] [plan-delivery] Directory deletion regression bypasses the open and commit path
+  - P3, completion pass at `c69cb9bee`, `src/kernel/test/test_fat32.c:2442-2458`
+  - Recommendation: Open both fixture directories through the actual open and commit path with delete-on-close, then close them and verify that only the empty directory disappears.
+  - Fixed: a native DELETE open of a directory with FILE_DELETE_ON_CLOSE closes through rmdir, not unlink (`test_nt_file_native.c`)
+- [x] [plan-delivery] DELETE-only pledge regression tests helpers without exercising the native gate
+  - P3, completion pass at `c69cb9bee`, `src/kernel/test/test_nt_file_native.c:1227-1228`
+  - Recommendation: Exercise a DELETE-only native open under a restricted user-mode task and verify the pledge refusal, an unveil refusal without create permission, and an authorized control.
+  - Fixed: `nt_file_open_gate` is the gate NtCreateFile runs; a DELETE-only open's flags meet a stdio pledge, an unveil without create, and an allowed task
+- [x] [record] Storage section 19 still says ShareAccess has no effect
+  - P3, completion pass at `c69cb9bee`, `todo/05-storage-filesystems/TODO-04-fat32-hardening-vfs-semantics.md:511-515`
+  - Recommendation: Update the introduction and user-impact statement to distinguish delivered explicit share masks from outstanding atomic reservation, metadata-only access and attribute work.
+  - Fixed: section 19's introduction and user impact name what section 43 delivered and what stays
+
 
 ---
 
