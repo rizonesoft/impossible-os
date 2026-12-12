@@ -1889,8 +1889,10 @@ static uint64_t s_walk_last;
 static const void *walk_find_dll(void *ctx, const char *n) { (void)ctx; return n[0] == 'k' ? n : (const char *)0; }
 static uint32_t walk_lookup(void *ctx, const void *d, const char *f)
 {
-    (void)ctx; (void)d;
-    return (f[0] == 'E') ? 0x42u : (uint32_t)-1;
+    (void)ctx;
+    if (f[0] != 'E') return (uint32_t)-1;
+    /* The same name can resolve to a different index in each DLL. */
+    return strcmp((const char *)d, "kernelbase.dll") == 0 ? 0x143u : 0x42u;
 }
 static uint32_t s_walk_fail_at = 0xFFFFFFFFu;   /* write number that reports an unmapped page */
 static int walk_write(void *ctx, uint32_t rva, uint64_t val)
@@ -2131,19 +2133,19 @@ static void test_pe_walk_imports(void)
 
     /* And when the entries naming it sit under descriptors that alternate
      * between two DLLs: eight descriptors, each with its own IAT slot, name
-     * one 2,000-character record. Charged per DLL change it would cost more
-     * than the image holds; it is read once and looked up in each DLL. */
+     * one 2,000-character record. It crosses a page boundary so the
+     * last-page cache alone cannot hide a repeated scan. */
     for (i = 0; i < IMG_BYTES; i++) img[i] = 0;
     memcpy(img + 0x2180, "kernel32.dll", 13);
     memcpy(img + 0x2190, "kernelbase.dll", 15);
-    img[0x100] = 'E';
-    for (i = 1; i < 2000; i++) img[0x100 + i] = 'q';  /* hint at 0xFE */
+    img[0xC00] = 'E';
+    for (i = 1; i < 2000; i++) img[0xC00 + i] = 'q';  /* hint at 0xBFE */
     for (i = 0; i < 8; i++) {
         uint8_t *di = d + i * 20;
         uint32_t ft = 0x2200 + i * 16, name = (i & 1) ? 0x2190 : 0x2180;
         di[0x0C] = (uint8_t)name; di[0x0D] = (uint8_t)(name >> 8);
         di[0x10] = (uint8_t)ft;   di[0x11] = (uint8_t)(ft >> 8);
-        img[ft] = 0xFE;                       /* one entry, then the zero terminator */
+        img[ft] = 0xFE; img[ft + 1] = 0x0B;  /* one entry, then the zero terminator */
     }
     s_walk_writes = 0;
     s_walk_name_calls = 0;
@@ -2151,8 +2153,13 @@ static void test_pe_walk_imports(void)
                    "alternating DLLs naming one long record all resolve");
     TEST_ASSERT_EQ(dlls, 8u, "every descriptor is walked");
     TEST_ASSERT_EQ(s_walk_writes, 8u, "every IAT slot is written");
-    TEST_ASSERT_EQ(img[0x2270], 0x42, "the last slot holds the export");
-    TEST_ASSERT_EQ(s_walk_name_calls, 9u, "eight DLL names and the shared record, read once");
+    for (i = 0; i < 8; i++) {
+        uint32_t ft = 0x2200 + i * 16;
+        TEST_ASSERT_EQ(le64_at(img + ft), (i & 1) ? 0x143u : 0x42u,
+                       "each IAT slot holds its own DLL's export");
+        TEST_ASSERT_EQ(le64_at(img + ft + 8), 0u, "the IAT terminator stays zero");
+    }
+    TEST_ASSERT_EQ(s_walk_name_calls, 10u, "eight DLL names and both shared name pages, each checked once");
 
     /* Two descriptors with their own lookup tables and one IAT: the first
      * installs an export, the second a stub over it. The second write would

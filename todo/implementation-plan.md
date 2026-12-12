@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1057 of 2951 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1057 of 2951 sections complete (35%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -2567,7 +2567,7 @@ Audio, updates and packages, restore, accessibility, the Win32 PE loader and API
 | [ ]  | `D10 T05 §2`  | Screensaver → Lock Screen                                                                                              | none  |     5 |
 | [ ]  | `D10 T07 §8`  | EXE Format Precedence                                                                                                  | none  |     6 |
 | [ ]  | `D10 T07 §9`  | Minimal User-Mode Runtime                                                                                              | none  |     7 |
-| [ ]  | `D10 T07 §10` | Section 3's open findings                                                                                              | none  |     4 |
+| [/]  | `D10 T07 §10` | Section 3's open findings                                                                                              | none  |     6 |
 | [ ]  | `D10 T06 §4`  | Large Cursor                                                                                                           | none  |     6 |
 | [ ]  | `D10 T08 §3`  | C Runtime (`msvcrt.dll`)                                                                                               | none  |    13 |
 | [ ]  | `D10 T08 §4`  | NT Runtime Stubs (`ntdll.dll`)                                                                                         | none  |     8 |
