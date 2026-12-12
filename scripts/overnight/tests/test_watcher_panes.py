@@ -138,3 +138,31 @@ def test_steer_and_check_use_the_resolver():
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
+
+
+RULE = "─" * 40
+
+
+def test_unsent_sees_a_steer_left_in_the_input_box():
+    """2026-12-12: the steer stayed typed in main's input box for 25 minutes and was logged as delivered."""
+    screen = "\n".join(["● Running a build", "✽ Working (1h 8m)", RULE,
+                        "❯ [Watcher] move the backend fixes out", "  second line of it", RULE,
+                        "   OS · Opus 5.5"])
+    assert panes.unsent(screen, "[Watcher]")
+
+
+def test_unsent_ignores_a_sent_steer_drawn_above_the_box():
+    screen = "\n".join(["❯ [Watcher] move the backend fixes out", "● Taking the steer",
+                        RULE, "❯ ", RULE, "   OS · Opus 5.5"])
+    assert not panes.unsent(screen, "[Watcher]")
+    assert not panes.unsent("no box drawn here", "[Watcher]")
+
+
+def test_unsent_cli_exit_codes():
+    held = f"{RULE}\n❯ [Watcher] x\n{RULE}\n"
+
+    def run(screen):
+        return subprocess.run([sys.executable, str(SCRIPTS / "watcher" / "panes.py"), "--unsent", "[Watcher]"],
+                              input=screen, text=True, capture_output=True, timeout=10).returncode
+    assert run(held) == 0
+    assert run(f"{RULE}\n❯ \n{RULE}\n") == 1

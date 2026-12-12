@@ -21,10 +21,18 @@ MSG=${MSG//$'\n'/ }
 LINE=$(python3 "$HERE/panes.py" "$T") || { echo "no live writer pane for $T; not delivered" >&2; exit 1; }
 IFS=$'\t' read -r _ SOCK SESS PANE <<< "$LINE"
 if [ "$T" = main ]; then
-  tmux -S "$SOCK" send-keys -t "$PANE" -l -- "$MSG" && tmux -S "$SOCK" send-keys -t "$PANE" Enter \
-    || { echo "delivery to main ($SESS $PANE) failed" >&2; exit 1; }
-  sleep 2
-  tmux -S "$SOCK" capture-pane -p -t "$PANE" | grep -q 'Pasted text' && tmux -S "$SOCK" send-keys -t "$PANE" Enter
+  tmux -S "$SOCK" send-keys -t "$PANE" -l -- "$MSG" || { echo "delivery to main ($SESS $PANE) failed" >&2; exit 1; }
+  # An Enter typed straight behind the text is read as part of the paste and leaves the steer in the input
+  # box (2026-12-12: 25 minutes unsent), so let the paste settle, press Enter, and repeat it until the box
+  # no longer holds the steer. Not sent after five tries is not delivered.
+  sent=
+  for _ in 1 2 3 4 5; do
+    sleep 1
+    tmux -S "$SOCK" send-keys -t "$PANE" Enter || break
+    sleep 1
+    tmux -S "$SOCK" capture-pane -p -t "$PANE" | python3 "$HERE/panes.py" --unsent '[Watcher]' || { sent=1; break; }
+  done
+  [ -n "$sent" ] || { echo "steer typed into main ($SESS $PANE) but not sent; not delivered" >&2; exit 1; }
 else
   # lane.sh send routes to the lane's registered writer pane under the lane lock.
   out=$(cd "$ROOT" && bash scripts/lane.sh send "$T" "$MSG" 2>&1) || { echo "delivery to $T failed: $out" >&2; exit 1; }

@@ -93,8 +93,24 @@ def resolve(target, root=None):
     return resolve_main(root or _root()) if target == "main" else resolve_lane(target)
 
 
+def unsent(screen, marker):
+    """True when the writer's input box still holds a line with marker, so the steer was typed but not sent.
+
+    Claude Code draws its input box between the last two rule lines (all U+2500) of the screen; a submitted or
+    queued message is drawn above them. On 2026-12-12 a steer stayed in the box for 25 minutes of a busy turn:
+    the Enter typed right behind the text was taken as part of the paste, and the delivery was logged anyway.
+    """
+    lines = screen.splitlines()
+    rules = [i for i, line in enumerate(lines) if line.strip() and set(line.strip()) == {"\u2500"}]
+    if len(rules) < 2:
+        return False
+    return any(marker in line for line in lines[rules[-2] + 1:rules[-1]])
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--unsent"] and len(argv) == 2:
+        return 0 if unsent(sys.stdin.read(), argv[1]) else 1
     root = _root()
     named = bool(argv)
     targets = argv or ["main"] + [n for n in lanes.working_map(root)["lanes"] if n != "main"]
