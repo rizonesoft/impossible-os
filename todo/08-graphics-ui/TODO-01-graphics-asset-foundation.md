@@ -46,7 +46,7 @@ title: "TODO-01 -- Advanced 2D Graphics and Visual Asset Foundation"
 | ⭐  | Order | Deliverable                                                                              | Depends On   | Status |
 | --- | :---: | ---------------------------------------------------------------------------------------- | ------------ | :----: |
 | 💎  |   1   | §1 Render-target allocator, views, and cached layers                                     | --           |  [x]   |
-| 💎  |   2   | §2 Clip, transform, and state stack                                                      | §1           |  [ ]   |
+| 💎  |   2   | §2 Clip, transform, and state stack                                                      | §1           |  [x]   |
 | 💎  |   3   | §3 Path, stroke, fill, and SVG-ready vector raster contract                              | §2           |  [ ]   |
 | 💎  |   4   | §4 Theme-aware icon, cursor, and scalable asset pipeline                                 | §1, §3       |  [ ]   |
 | 💎  |   5   | §5 Thumbnail, preview, and multi-size asset cache                                        | §4           |  [ ]   |
@@ -173,6 +173,9 @@ Add the missing drawing state model so reusable UI and Win32 code can clip, nest
 > - Before the alpha and alias fixes, the kernel suite passed 42388 assertions and 17 user tests. The smoke matrix passed all 50 legs before those fixes. Both desktop reruns and the UBSan host test passed after the first fixes. The subsequent source-over and layout changes passed both desktop suites. The host harness checks the span raster against 29403 strokes and exercises 16-million-row tangent cases.
 
 > Physical acceptance is outstanding and tracked in §19. TCG and WHPX each passed 617 desktop assertions and 17 user tests on the final implementation, including the push trace without stack errors. Neither run establishes hardware acceptance.
+
+> **Verified:** 2026-12-12 | commit `ddfbbec17` | 18/18 items | build OK | 617 desktop + 17 user tests OK on TCG and WHPX | UBSan host OK | physical acceptance pending in §19
+> **Quality reviewed:** 2026-12-12 | Codex 40x (plan 7x, round 22x, performance 9x, completion, reconciliation) | 1H+26M+18L fixed, 1L tracked in §19 | scope: kernel-code-quality
 
 ## 3. Path, Stroke, Fill, and SVG-Ready Vector Raster Contract
 
@@ -623,7 +626,7 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
 | ⭐  | Feature                            | 🪟 Win11                    | 🐧 Linux                     | 🚀 Impossible OS                    |
 | --- | ---------------------------------- | --------------------------- | ---------------------------- | ----------------------------------- |
 | 💎  | PMM-safe render targets            | ✅ DComp/D2D surfaces       | ✅ Cairo/Skia surfaces       | ✅ Views, PMM and glass caches (§1) |
-| 💎  | Clip + transform state             | ✅ GDI/D2D state            | ✅ Cairo/Qt painter          | ⬜ Planned - §2                     |
+| 💎  | Clip + transform state             | ✅ GDI/D2D state            | ✅ Cairo/Qt painter          | ✅ Clip and Q16 stack (§2)          |
 | 💎  | Vector path + SVG-ready raster     | ✅ Direct2D/SVG paths       | ✅ Cairo + SVG loaders       | ⬜ Planned - §3                     |
 | 💎  | Theme-aware icon/cursor pipeline   | ✅ ICO/CUR + shell DPI      | ✅ Freedesktop themes        | ⬜ Planned - §4                     |
 | 💎  | Shared thumbnail service           | ✅ Shell thumbnails         | ✅ Tracker/GIO previews      | ⬜ Planned - §5                     |
