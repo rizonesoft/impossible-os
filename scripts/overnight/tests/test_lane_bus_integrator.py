@@ -2007,3 +2007,29 @@ def test_claim_next_infers_a_lease_from_main_s_section_not_the_listed_text(four_
         bus.main(["--repo-root", str(primary), "claim-next", "lane-1", "--candidates-json", str(cfile)])
     out = capsys.readouterr().out
     assert '"claimed"' not in out and "orchestrator-only" in out, out
+
+
+def test_claim_next_from_a_worker_checkout_reads_main_s_section(four_repo, monkeypatch, capsys):
+    """claim-next run from a worker's own checkout infers the lease from the section as the primary checkout holds
+    it: a worker's older copy (read before main tied the row to an orchestrator-only file) never decides."""
+    import os
+    primary, wt1, tmp = four_repo["primary"], four_repo["lane-1"], four_repo["tmp"]
+    todo = primary / TODO
+    todo.write_text(todo.read_text() + "\n## 2. Later sched\n\n- [ ] Record the import in `todo/imports.json`\n")
+    git(primary, "add", "-A")
+    git(primary, "commit", "-qm", "row 2 names an orchestrator-only file")
+    cfile = tmp / "candidates-wt.json"
+    cfile.write_text(json.dumps([{"todo_file": TODO, "section": 2}]))
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
+    real = bus._infer_section_text
+
+    def by_checkout(root, tf, n):                      # the worker's checkout still holds the row's older text
+        if Path(root).resolve() == wt1.resolve():
+            return "## 2. Later sched\n\n- [ ] Change `src/kernel/k.c`\n"
+        return real(root, tf, n)
+    monkeypatch.setattr(bus, "_infer_section_text", by_checkout)
+    monkeypatch.chdir(wt1)
+    with contextlib.suppress(SystemExit):
+        bus.main(["--repo-root", str(wt1), "claim-next", "lane-1", "--candidates-json", str(cfile)])
+    out = capsys.readouterr().out
+    assert '"claimed"' not in out and "orchestrator-only" in out, out
