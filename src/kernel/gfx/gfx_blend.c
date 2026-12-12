@@ -14,6 +14,7 @@
 #include "gfx_internal.h"
 #include "kernel/klog.h"
 #include "kernel/mm/memmap.h"
+#include "kernel/mm/pmm.h"
 #include "kernel/types.h"
 
 /* ---- Fast divide-by-255 ---- */
@@ -54,7 +55,7 @@ static inline void advance(sampler_t *a)
 typedef enum { FORWARD, BACKWARD, SNAPSHOT } copy_order_t;
 
 static copy_order_t copy_order(const gfx_surface_t *a, gfx_box_t r, const gfx_surface_t *b,
-                               gfx_box_t t, sampler_t row, int translation)
+                               gfx_box_t t, sampler_t row)
 {
     uintptr_t p = (uintptr_t)(a->pixels + r.y0 * a->stride + r.x0);
     uintptr_t q = (uintptr_t)(b->pixels + t.y0 * b->stride + t.x0);
@@ -71,11 +72,18 @@ static copy_order_t copy_order(const gfx_surface_t *a, gfx_box_t r, const gfx_su
                  (b->storage ? b->storage_width : b->width) &&
                  (a->storage ? a->storage_height : a->height) ==
                  (b->storage ? b->storage_height : b->height);
-    if (!common && !(mm_virt_in_hhdm(p) && mm_virt_in_hhdm(pend - 1) &&
-                     mm_virt_in_hhdm(q) && mm_virt_in_hhdm(qend - 1)))
-        return SNAPSHOT;
+    int direct = mm_virt_in_hhdm(p) && mm_virt_in_hhdm(pend - 1) &&
+                 mm_virt_in_hhdm(q) && mm_virt_in_hhdm(qend - 1);
+    uintptr_t page = p / PMM_FRAME_SIZE;
+    int one_page = page == (pend - 1) / PMM_FRAME_SIZE &&
+                   page == q / PMM_FRAME_SIZE && page == (qend - 1) / PMM_FRAME_SIZE;
+    if (!common && !direct && !one_page) return SNAPSHOT;
     if (pend <= q || qend <= p) return FORWARD;
-    if (translation && ps == qs) return q > p ? BACKWARD : FORWARD;
+    /* Positive affine sampling has either no repeats or no skips on
+     * each axis. Matching extents therefore prove unit steps throughout
+     * the visible footprint, regardless of nominal scale and phase. */
+    if (ps == qs && pw == qw && r.y1 - r.y0 == t.y1 - t.y0)
+        return q > p ? BACKWARD : FORWARD;
 
     /* Each sampled source row can intersect only the destination row
      * containing its first byte or the next row if it crosses padding.
@@ -131,7 +139,7 @@ static void blit(gfx_surface_t *dst, int32_t dx, int32_t dy, const gfx_surface_t
     gfx_surface_t copy = {0};
     from = (gfx_box_t){first.index, row.index, gfx_sample(to.x1 - 1, m.tx, m.sx) + ox + 1,
                        gfx_sample(to.y1 - 1, m.ty, m.sy) + oy + 1};
-    copy_order_t order = copy_order(src, from, dst, to, row, m.sx == GFX_ONE && m.sy == GFX_ONE);
+    copy_order_t order = copy_order(src, from, dst, to, row);
     if (order == SNAPSHOT) {
         /* Save only the sampled footprint. Collapse skipped rows/columns
          * on downscale and store repeated samples once on upscale. */

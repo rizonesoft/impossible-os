@@ -440,6 +440,26 @@ static int in_stroke(int64_t u, int64_t v, int64_t major, int64_t minor,
     return (__int128)u * u + (__int128)v * v <= radius_sq;
 }
 
+/* A collapsed segment is a disk. Reject by distance to the nearest
+ * clipped pixel, then solve each visible span once. */
+static void draw_disk(gfx_surface_t *s, gfx_box_t clip, int64_t x, int64_t y,
+                      int64_t r, gfx_color_t color)
+{
+    int64_t dx = x - gfx_max(clip.x0, gfx_min(x, clip.x1 - 1));
+    int64_t dy = y - gfx_max(clip.y0, gfx_min(y, clip.y1 - 1));
+    if ((__int128)dx * dx + (__int128)dy * dy > r * r) return;
+    gfx_box_t damage = {clip.x1, clip.y1, 0, 0};
+    int64_t end = gfx_min(clip.y1, y + r + 1);
+    for (int64_t py = gfx_max(clip.y0, y - r); py < end; ++py) {
+        int64_t half = wide_root(r * r - (py - y) * (py - y));
+        int64_t left = gfx_max(clip.x0, x - half), right = gfx_min(clip.x1, x + half + 1);
+        if (left >= right) continue;
+        mem_set32(s->pixels + py * s->stride + left, color, right - left);
+        gfx_extend(&damage, left, right, py);
+    }
+    gfx_damage(s, damage);
+}
+
 void gfx_draw_line(gfx_surface_t *s, int32_t x0, int32_t y0,
                    int32_t x1, int32_t y1, uint32_t thickness, gfx_color_t color)
 {
@@ -451,6 +471,10 @@ void gfx_draw_line(gfx_surface_t *s, int32_t x0, int32_t y0,
     int64_t r = ((int64_t)thickness * gfx_max(m.sx, m.sy)) >> 17;
     if (r > (1 << 24)) {
         klog(LOG_ERROR, "GFX", "line radius exceeds device limit");
+        return;
+    }
+    if (!ax && !ay) {
+        draw_disk(s, m.clip, x, y, r, color);
         return;
     }
     /* Normalize to a positive major axis. Visit only clipped columns
@@ -467,12 +491,8 @@ void gfx_draw_line(gfx_surface_t *s, int32_t x0, int32_t y0,
     if (start > end || gfx_max(v0, v0 + dv * minor) + r < bottom ||
         gfx_min(v0, v0 + dv * minor) - r >= top) return;
 
-    uint64_t phase = 0;
-    int64_t offset = 0;
-    /* Coincident endpoints use the origin for every column, yielding
-     * one pixel or a disk without dividing by a zero segment length. */
-    if (major)
-        offset = line_start(gfx_min(major, gfx_max(0, start)), minor, major, &phase);
+    uint64_t phase;
+    int64_t offset = line_start(gfx_min(major, gfx_max(0, start)), minor, major, &phase);
     wide_t length_sq = (wide_t)major * major + (wide_t)minor * minor;
     uint64_t reach = r ? wide_root(length_sq * r * r) : 0;
     gfx_box_t damage = {s->width, s->height, 0, 0};

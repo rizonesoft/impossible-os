@@ -71,6 +71,20 @@ static void test_shared_mapping(void)
     for (unsigned i = 0; i < 4; ++i) a[i] = 0xff000001 + i;
     gfx_blit(&right, 1, 0, &left, 0, 0, 3, 1);
     for (unsigned i = 1; i < 4; ++i) assert(b[i] == 0xff000000 + i);
+    /* Straddle every interior boundary of the eight-pixel footprint,
+     * alternating which side crosses between the two mapped pages. */
+    for (unsigned cut = 1; cut < 8; ++cut) {
+        for (unsigned rev = 0; rev < 2; ++rev) {
+            uint32_t *crossing = base + 2048 - cut;
+            gfx_surface_init(&src, rev ? base + 1024 : crossing, 8, 1, 8);
+            gfx_surface_init(&dst, rev ? crossing : base + 1024, 8, 1, 8);
+            uint32_t expected[8];
+            for (unsigned i = 0; i < 8; ++i)
+                expected[i] = src.pixels[i] = 0xff000010 + i;
+            gfx_blit_alpha(&dst, 0, 0, &src, 255);
+            assert(!memcmp(expected, dst.pixels, sizeof expected));
+        }
+    }
     munmap(base, 12288);
     munmap(a, 4096);
     munmap(b, 4096);
@@ -137,7 +151,9 @@ static void test_shared_views(void)
     gfx_surface_init(&s, p, 4, 1024, 6);
     for (unsigned i = 0; i < 6144; ++i) p[i] = 0xff000000 + i;
     assert(!gfx_surface_view(&view, &s, 0, 1, 4, 1023));
-    gfx_blit_alpha(&view, 0, 0, &s, 255);
+    assert(!gfx_state_init(&dc, &view, NULL));
+    assert(!gfx_scale_q16(&dc, GFX_ONE + 1, GFX_ONE + 1));
+    gfx_blit_alpha(&dc.target, 0, 0, &s, 255);
     assert(p[6141] == 0xff000000 + 6135);
     gfx_blit(&s, 0, 0, &view, 0, 0, 4, 1023);
     for (unsigned i = 0; i < 6138; ++i) assert(p[i] == 0xff000000 + i);
@@ -145,6 +161,10 @@ static void test_shared_views(void)
     assert(p[3] == 0xff000002);
     gfx_blit(&s, 0, 0, &s, 1, 0, 3, 1);
     assert(p[2] == 0xff000002 && !live);
+    gfx_surface_init(&s, p, 16, 16, 16);
+    gfx_surface_init(&view, p + 256, 16, 16, 16);
+    gfx_blit_alpha(&view, 0, 0, &s, 255);
+    assert(!memcmp(p, p + 256, 256 * 4));
     fail = 0;
     munmap(p, rows * 4);
 }
@@ -184,13 +204,25 @@ int main(void)
     fail = 0;
     gfx_blit_alpha(&dc.target, 0, 0, &s, 255);
     assert(!live && dirty.count == 1 && row[2] == before[1] && row[3] == before[1]);
-    uint32_t column[128] = {0};
-    gfx_surface_init(&s, column, 1, 128, 1);
+    uint32_t column[256] = {0};
+    gfx_surface_init(&s, column, 1, 256, 1);
     assert(!gfx_state_init(&dc, &s, NULL));
     assert(!gfx_scale_q16(&dc, GFX_ONE, GFX_ONE * 64));
     gfx_set_clip_rect(&dc, 0, 0, 1, 2);
     gfx_fill_rounded_rect(&dc.target, 0, 0, 2, 2, 1, 0xffffffff);
     for (unsigned i = 0; i < 128; ++i) assert(column[i] == 0xcfcfcfcf);
+    memset(column, 0, sizeof column);
+    gfx_set_clip_rect(&dc, 0, 0, 1, 4);
+    gfx_fill_rounded_rect(&dc.target, 0, 0, 2, 4, 1, 0xffffffff);
+    for (unsigned i = 0; i < 256; ++i)
+        assert(column[i] == (i < 64 || i >= 192 ? 0xcfcfcfcf : 0xffffffff));
+    gfx_surface_init(&s, column, 16, 16, 16);
+    gfx_dirty_reset(&dirty);
+    assert(!gfx_state_init(&dc, &s, &dirty));
+    gfx_draw_line(&dc.target, -6000, -6000, -6000, -6000, 16384, 0);
+    assert(!dirty.count);
+    gfx_draw_line(&dc.target, -3, -4, -3, -4, 10, 0);
+    assert(dirty.count == 1 && !column[0] && column[1] && column[16]);
     test_shared_mapping();
     test_shared_views();
     test_coverage();
