@@ -197,14 +197,31 @@ void gfx_blend_pixel(gfx_surface_t *s, int32_t x, int32_t y, gfx_color_t color)
 
 /* ---- Filled rectangle ---- */
 
+/* Emit a rectangular band as one run when the rows are packed.
+ * Damage stays in device coordinates even for a strided subview. */
+static void solid_band(gfx_surface_t *s, gfx_box_t b, uint32_t color)
+{
+    int64_t width = b.x1 - b.x0;
+    if (width == s->stride) {
+        mem_set32(s->pixels + b.y0 * s->stride, color, width * (b.y1 - b.y0));
+        return;
+    }
+    for (int64_t y = b.y0; y < b.y1; ++y)
+        mem_set32(s->pixels + y * s->stride + b.x0, color, width);
+}
+
+static void solid_clipped(gfx_surface_t *s, gfx_box_t clip, gfx_box_t rect, uint32_t color)
+{
+    gfx_box_t b = gfx_intersection(clip, rect);
+    if (gfx_empty(b)) return;
+    solid_band(s, b, color);
+    gfx_damage(s, b);
+}
+
 static void fill(gfx_surface_t *s, const gfx_transform_t *m, int64_t x, int64_t y,
                  uint32_t w, uint32_t h, gfx_color_t color)
 {
-    gfx_box_t b = gfx_intersection(m->clip, gfx_map_box(m, x, y, w, h));
-    if (gfx_empty(b)) return;
-    for (int64_t row = b.y0; row < b.y1; ++row)
-        mem_set32(s->pixels + row * s->stride + b.x0, color, b.x1 - b.x0);
-    gfx_damage(s, b);
+    solid_clipped(s, m->clip, gfx_map_box(m, x, y, w, h), color);
 }
 
 void gfx_fill_rect(gfx_surface_t *s, int32_t x, int32_t y,
@@ -245,19 +262,6 @@ static uint64_t wide_root(wide_t n)
         bit >>= 2;
     }
     return root;
-}
-
-/* Emit a rectangular band as one run when the rows are packed.
- * Damage stays in device coordinates even for a strided subview. */
-static void solid_band(gfx_surface_t *s, gfx_box_t b, uint32_t color)
-{
-    int64_t width = b.x1 - b.x0;
-    if (width == s->stride) {
-        mem_set32(s->pixels + b.y0 * s->stride, color, width * (b.y1 - b.y0));
-        return;
-    }
-    for (int64_t y = b.y0; y < b.y1; ++y)
-        mem_set32(s->pixels + y * s->stride + b.x0, color, width);
 }
 
 /* First logical row where the circle reaches a given horizontal
@@ -605,7 +609,15 @@ void gfx_draw_line(gfx_surface_t *s, int32_t x0, int32_t y0,
         klog(LOG_ERROR, "GFX", "line radius exceeds device limit");
         return;
     }
-    if (r || (!ax && !ay)) {
+    /* Axis-aligned hairlines are solid device rectangles with inclusive
+     * endpoints, including coincident points after downscaling. */
+    if (!r && (!ax || !ay)) {
+        gfx_box_t rect = {gfx_min(x, x + dx), gfx_min(y, y + dy),
+                          gfx_max(x, x + dx) + 1, gfx_max(y, y + dy) + 1};
+        solid_clipped(s, m.clip, rect, color);
+        return;
+    }
+    if (r) {
         draw_stroke(s, m.clip, x, y, dx, dy, r, color);
         return;
     }

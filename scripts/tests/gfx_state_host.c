@@ -178,6 +178,22 @@ static void test_shared_views(void)
     gfx_draw_line(&dc.target, 0, 0, 0, rows - 1, 2, 7);
     assert(dirty.count == 1 && dirty.rects[0].h == rows);
     for (unsigned i = 0; i < rows; ++i) assert(p[i] == 7);
+    for (unsigned vertical = 0; vertical <= 1; ++vertical) {
+        unsigned width = vertical ? 1 : rows, height = vertical ? rows : 1;
+        gfx_surface_init(&s, p, width, height, width);
+        assert(!gfx_state_init(&dc, &s, &dirty));
+        for (unsigned rev = 0; rev < 2; ++rev) {
+            gfx_dirty_reset(&dirty);
+            int x = width - 1, y = height - 1;
+            gfx_draw_line(&dc.target, rev ? x : 0, rev ? y : 0, rev ? 0 : x, rev ? 0 : y, 1, rev + 4);
+            assert(dirty.count == 1 && dirty.rects[0].w == width && dirty.rects[0].h == height);
+            for (unsigned i = 0; i < rows; ++i) assert(p[i] == rev + 4);
+        }
+        gfx_dirty_reset(&dirty);
+        gfx_fill_rect(&dc.target, 0, 0, width, height, 7);
+        assert(dirty.count == 1 && dirty.rects[0].w == width && dirty.rects[0].h == height);
+        for (unsigned i = 0; i < rows; ++i) assert(p[i] == 7);
+    }
     gfx_surface_init(&s, p, 2, rows / 2, 2);
     assert(!gfx_state_init(&dc, &s, &dirty));
     gfx_dirty_reset(&dirty);
@@ -407,6 +423,22 @@ int main(void)
     }
     assert(dirty.count == 1 && dirty.rects[0].x == 1 && dirty.rects[0].y == 2 &&
            dirty.rects[0].w == 4 && dirty.rects[0].h == 2);
+    gfx_dirty_reset(&dirty);
+    memset(column, 0, sizeof column);
+    gfx_set_clip_rect(&dc, 1, 1, 4, 4);
+    assert(!gfx_translate(&dc, 1, 1));
+    assert(!gfx_scale_q16(&dc, 2 * GFX_ONE, 2 * GFX_ONE));
+    gfx_fill_rect(&dc.target, 0, 0, 2, 2, 1);
+    gfx_draw_line(&dc.target, 1, 3, 1, -2, 0, 2);
+    gfx_draw_line(&dc.target, -2, 1, 3, 1, 0, 3);
+    for (unsigned i = 0; i < 48; ++i) {
+        unsigned x = i % 8, y = i / 8;
+        int inside = x >= 1 && x < 5 && y >= 1 && y < 5;
+        assert(column[i] == (!inside ? 0u : y == 3 ? 3u : x == 3 ? 2u : 1u));
+    }
+    assert(dirty.count == 3 && dirty.rects[1].x == 3 && dirty.rects[1].w == 1 &&
+           dirty.rects[1].h == 4 && dirty.rects[2].y == 3 &&
+           dirty.rects[2].w == 4 && dirty.rects[2].h == 1);
     test_thin_clipping();
     test_strokes();
     test_shared_mapping();
