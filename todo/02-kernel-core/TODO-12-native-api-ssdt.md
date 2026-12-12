@@ -2196,6 +2196,11 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Recommendation: Represent append access separately from unrestricted write permission, count it as write access for sharing, and prevent the read fallback. Test compatible writer and append-only opens in both orders.
   - Fixed: FILE_APPEND_DATA maps to `VFS_O_APPEND`, which shares as writing and never reads
 
+- [x] A competing creator can disappear before its collision is reported
+  - P2, plan pass at `5a2a9581f`, `src/kernel/nt/nt_syscall.c:353-359`
+  - Recommendation: Propagate the exclusive-create collision detected by the VFS through ob_file_open_uncommitted as a distinct outcome. Return that outcome without another namespace lookup and add a regression where the winning name disappears before native error reporting.
+  - Fixed: `vfs_open_node` says why it refused (`VFS_OPEN_E*`), carried through `ob_file_open_uncommitted`; NtCreateFile maps it with no second lookup (collision, sharing violation, delete pending)
+
 ---
 
 ## OS Comparison

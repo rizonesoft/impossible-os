@@ -775,6 +775,8 @@ static struct vfs_node s43_root, s43_file;
 static uint32_t s43_unlinks, s43_truncates;
 static uint32_t s43_share = 7;  /* the ShareAccess s43_create passes */
 static int s43_hide_once;       /* the next lookup of "F" misses once */
+static uint32_t s43_miss_mask;  /* lookup k of "F" (from 0) misses when bit k is set */
+static uint32_t s43_lookup_n;
 static struct vfs_node s43_new;  /* "N", once made */
 static int s43_new_exists;
 
@@ -807,6 +809,12 @@ static struct vfs_node *s43_finddir(struct vfs_node *dir, const char *name)
     (void)dir;
     if (name[0] == 'N' && name[1] == '\0')
         return s43_new_exists ? &s43_new : (struct vfs_node *)0;
+    if (name[0] == 'F' && name[1] == '\0' && s43_miss_mask) {
+        uint32_t k = s43_lookup_n++;
+
+        if (k < 32 && (s43_miss_mask & (1u << k)))
+            return (struct vfs_node *)0;
+    }
     if (name[0] == 'F' && name[1] == '\0' && s43_hide_once) {
         s43_hide_once = 0;
         return (struct vfs_node *)0;
@@ -1207,6 +1215,41 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     s43_hide_once = 0;
     if (kh)
         NtClose(&task_current()->handle_table, kh);
+
+    /* The VFS says why an open was refused, so a FILE_CREATE whose winner
+     * is gone again by the time the error is reported still collides (the
+     * probe misses, the open finds the name, any later lookup misses). */
+    s43_lookup_n = 0;
+    s43_miss_mask = ~2u;
+    kh = 0;
+    TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_WRITE, FILE_CREATE, 0, 0, &kh),
+                   (uint64_t)STATUS_OBJECT_NAME_COLLISION, "a FILE_CREATE whose winner is gone again collides");
+    s43_miss_mask = 0;
+    if (kh)
+        NtClose(&task_current()->handle_table, kh);
+    {
+        HANDLE x1 = 0, x2 = 0, dc = 0;
+
+        s43_share = 0;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN, 0, 0, &x1), (uint64_t)STATUS_SUCCESS,
+                       "an exclusive reader opens");
+        s43_share = 7;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN, 0, 0, &x2),
+                       (uint64_t)STATUS_SHARING_VIOLATION, "and a second open is a sharing violation");
+        if (x2)
+            NtClose(&task_current()->handle_table, x2);
+        if (x1)
+            NtClose(&task_current()->handle_table, x1);
+        x1 = x2 = 0;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ | DELETE, FILE_OPEN, FILE_DELETE_ON_CLOSE, 0, &dc),
+                       (uint64_t)STATUS_SUCCESS, "a delete-on-close open makes the file delete-pending");
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN, 0, 0, &x1),
+                       (uint64_t)STATUS_DELETE_PENDING, "and an ordinary open of it is delete-pending");
+        if (x1)
+            NtClose(&task_current()->handle_table, x1);
+        if (dc)
+            NtClose(&task_current()->handle_table, dc);
+    }
 
     /* A delete the driver refuses at the last close is reported. */
     raw = vfs_open(path, VFS_O_READ | VFS_O_DELETE_ON_CLOSE);

@@ -518,7 +518,9 @@ static void vfs_remove_handle(struct vfs_node *node, uint32_t access)
     }
 }
 
-struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot)
+#define VFS_OPEN_FAIL(code) do { if (err) *err = (code); return (struct vfs_node *)0; } while (0)
+
+struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int *err)
 {
     const char *rest;
     int idx;
@@ -529,6 +531,8 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot)
 
     if (slot)
         *slot = -1;
+    if (err)
+        *err = 0;
     /* Default share mode: share everything (compatible with existing callers);
      * a native open gives its ShareAccess exactly, 0 included. */
     if (share == 0 && !(flags & VFS_O_SHARE_EXACT))
@@ -536,12 +540,12 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot)
 
     idx = parse_drive(path, &rest);
     if (idx < 0 || !mounts[idx].mounted)
-        return (struct vfs_node *)0;
+        VFS_OPEN_FAIL(VFS_OPEN_ENOENT);
 
     /* Walk the path to find the node */
     node = walk_path(mounts[idx].root, rest);
     if (node && (flags & VFS_O_CREATE) && (flags & VFS_O_EXCL))
-        return (struct vfs_node *)0;   /* exclusive create: the name exists */
+        VFS_OPEN_FAIL(VFS_OPEN_EEXIST);   /* exclusive create: the name exists */
     if (!node) {
         /* VFS_O_CREATE: create the file if it doesn't exist, then re-walk.
          * An open that would fail anyway creates nothing: a new file is a
@@ -549,13 +553,13 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot)
          * another creator made first fails here (vfs_create refuses it). */
         if (flags & VFS_O_CREATE) {
             if ((flags & VFS_O_TRUNC) && !(flags & VFS_O_WRITE))
-                return (struct vfs_node *)0;
+                VFS_OPEN_FAIL(VFS_OPEN_EACCES);
             if (vfs_create(path, VFS_FILE) != 0)
-                return (struct vfs_node *)0;
+                VFS_OPEN_FAIL(VFS_OPEN_EIO);
             node = walk_path(mounts[idx].root, rest);
         }
         if (!node)
-            return (struct vfs_node *)0;
+            VFS_OPEN_FAIL(VFS_OPEN_ENOENT);
     }
 
     /* VFS-level policy: VFS_O_TRUNC on a directory is silently masked
@@ -571,7 +575,7 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot)
      * (TRUNC stripped) rather than rejected. */
     if ((node->type & VFS_FILE) &&
         (flags & VFS_O_TRUNC) && !(flags & VFS_O_WRITE))
-        return (struct vfs_node *)0;
+        VFS_OPEN_FAIL(VFS_OPEN_EACCES);
 
     /* Oplock break: break existing oplock before share-mode check */
     if (node->type & VFS_FILE)
@@ -579,12 +583,12 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot)
 
     /* Delete-pending check: reject new openers on marked nodes */
     if ((node->delete_on_close || node->delete_disposition) && !(flags & VFS_O_DELETE_ON_CLOSE))
-        return (struct vfs_node *)0;  /* STATUS_DELETE_PENDING */
+        VFS_OPEN_FAIL(VFS_OPEN_EDELETE);
 
     /* Share-mode check: only for files, not directories */
     if ((node->type & VFS_FILE) && node->ref_count > 0) {
         if (vfs_check_sharing(node, flags, share) != 0)
-            return (struct vfs_node *)0;
+            VFS_OPEN_FAIL(VFS_OPEN_ESHARE);
     }
 
     /* Track this open handle. Capture the exact slot index so failure
@@ -593,7 +597,7 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot)
     if (node->type & VFS_FILE) {
         slot_idx = vfs_add_handle(node, flags, share);
         if (slot_idx < 0)
-            return (struct vfs_node *)0;  /* handle table full */
+            VFS_OPEN_FAIL(VFS_OPEN_ENOSLOT);
     }
 
     /* Call the FS-specific open if available. Nothing is truncated or
@@ -602,7 +606,7 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot)
     if (node->ops && node->ops->open) {
         if (node->ops->open(node, flags) != 0) {
             vfs_remove_handle_at(node, slot_idx);
-            return (struct vfs_node *)0;
+            VFS_OPEN_FAIL(VFS_OPEN_EIO);
         }
     }
 
@@ -611,6 +615,8 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot)
         *slot = slot_idx;
     return node;
 }
+
+#undef VFS_OPEN_FAIL
 
 int vfs_commit_open(struct vfs_node *node, uint32_t flags)
 {
@@ -630,7 +636,7 @@ int vfs_commit_open(struct vfs_node *node, uint32_t flags)
 struct vfs_node *vfs_open(const char *path, uint32_t flags)
 {
     int slot;
-    struct vfs_node *node = vfs_open_node(path, flags, &slot);
+    struct vfs_node *node = vfs_open_node(path, flags, &slot, (int *)0);
 
     if (!node)
         return (struct vfs_node *)0;

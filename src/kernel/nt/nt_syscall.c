@@ -262,6 +262,22 @@ void nt_create_test_fail_delivery(int on)
 }
 #endif
 
+/* The status of an open the VFS refused (vfs_err, VFS_OPEN_E*), or of one
+ * that had no object or handle to give (0). */
+static NTSTATUS nt_open_refusal_status(int vfs_err)
+{
+    switch (vfs_err) {
+    case 0:                 return STATUS_INSUFFICIENT_RESOURCES;
+    case VFS_OPEN_ENOENT:   return STATUS_OBJECT_NAME_NOT_FOUND;
+    case VFS_OPEN_EEXIST:   return STATUS_OBJECT_NAME_COLLISION;
+    case VFS_OPEN_EACCES:   return STATUS_ACCESS_DENIED;
+    case VFS_OPEN_EDELETE:  return STATUS_DELETE_PENDING;
+    case VFS_OPEN_ESHARE:   return STATUS_SHARING_VIOLATION;
+    case VFS_OPEN_ENOSLOT:  return STATUS_INSUFFICIENT_RESOURCES;
+    default:                return STATUS_UNSUCCESSFUL;
+    }
+}
+
 static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
                                OBJECT_ATTRIBUTES *oa, IO_STATUS_BLOCK *iosb,
                                uint32_t share, uint32_t disposition, uint32_t options)
@@ -273,7 +289,7 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
     int existed;
     HANDLE h;
     FILE_OBJECT *fo;
-    int refused;
+    int vfs_err;
     NTSTATUS ep;
 
     if (!out_handle || !oa)
@@ -341,22 +357,14 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
     /* Use ob_create_file_handle for the open+wrap+handle allocation */
     /* The handle is made and delivered before the open truncates the file
      * or makes it delete-pending, so a call that fails changes neither. */
-    h = ob_file_open_uncommitted(path, vfs_flags, &fo, &refused);
+    h = ob_file_open_uncommitted(path, vfs_flags, &fo, &vfs_err);
     if (h == INVALID_HANDLE_VALUE) {
-        struct vfs_stat lst;
+        NTSTATUS fst = nt_open_refusal_status(vfs_err);
 
-        /* No object or handle to give: the open itself was not refused. */
-        if (!refused) {
-            nt_iosb(iosb, STATUS_INSUFFICIENT_RESOURCES, 0);
-            return STATUS_INSUFFICIENT_RESOURCES;
-        }
-        /* A FILE_CREATE another creator won since the probe collides. */
-        if (disposition == FILE_CREATE && vfs_stat(path, &lst) == 0) {
-            nt_iosb(iosb, STATUS_OBJECT_NAME_COLLISION, FILE_EXISTS);
-            return STATUS_OBJECT_NAME_COLLISION;
-        }
-        nt_iosb(iosb, STATUS_UNSUCCESSFUL, 0);
-        return STATUS_UNSUCCESSFUL;
+        /* The VFS says why, so a FILE_CREATE another creator won since the
+         * probe collides even if that file is gone again by now. */
+        nt_iosb(iosb, fst, fst == STATUS_OBJECT_NAME_COLLISION ? FILE_EXISTS : 0);
+        return fst;
     }
 
     {

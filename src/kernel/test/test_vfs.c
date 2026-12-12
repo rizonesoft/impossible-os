@@ -462,20 +462,20 @@ static void test_vfs_failed_delete_on_close_open(void)
      * own slot, so a writer is still refused. */
     {
         int s1, s2, sw;
-        struct vfs_node *r1 = vfs_open_node(fpath, VFS_O_READ | ((uint32_t)VFS_SHARE_READ << 8), &s1);
-        struct vfs_node *r2 = vfs_open_node(fpath, VFS_O_READ, &s2);
+        struct vfs_node *r1 = vfs_open_node(fpath, VFS_O_READ | ((uint32_t)VFS_SHARE_READ << 8), &s1, (int *)0);
+        struct vfs_node *r2 = vfs_open_node(fpath, VFS_O_READ, &s2, (int *)0);
         struct vfs_node *w;
 
         TEST_ASSERT(r1 && r2, "two readers open");
         if (r2)
             vfs_close_slot(r2, s2);
-        w = vfs_open_node(fpath, VFS_O_WRITE, &sw);
+        w = vfs_open_node(fpath, VFS_O_WRITE, &sw, (int *)0);
         TEST_ASSERT_NULL(w, "a writer is refused while the read-only-sharing reader is open");
         if (w)
             vfs_close_slot(w, sw);
         if (r1)
             vfs_close_slot(r1, s1);
-        w = vfs_open_node(fpath, VFS_O_WRITE, &sw);
+        w = vfs_open_node(fpath, VFS_O_WRITE, &sw, (int *)0);
         TEST_ASSERT_NOT_NULL(w, "and admitted once it closes");
         if (w)
             vfs_close_slot(w, sw);

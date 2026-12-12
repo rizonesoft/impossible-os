@@ -72,9 +72,10 @@ HANDLE ob_create_file_handle(const char *path, uint32_t access);
  * object for the caller (*fo). ob_file_commit then truncates or marks
  * delete-pending as the open asked. Either way the caller drops *fo's
  * reference with ObDereferenceObject, after freeing the handle if the
- * delivery or the commit failed. *vfs_refused (optional) is 1 when the VFS
- * refused the open, 0 when it failed for want of an object or a handle. */
-HANDLE ob_file_open_uncommitted(const char *path, uint32_t access, FILE_OBJECT **fo, int *vfs_refused);
+ * delivery or the commit failed. *vfs_err (optional) is the VFS_OPEN_E*
+ * reason when the VFS refused the open, 0 when it failed for want of an
+ * object or a handle. */
+HANDLE ob_file_open_uncommitted(const char *path, uint32_t access, FILE_OBJECT **fo, int *vfs_err);
 int ob_file_commit(FILE_OBJECT *fo);
 
 /* A handle to a file may do (VFS_O_READ, VFS_O_WRITE) what both it and the open
