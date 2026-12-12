@@ -2168,6 +2168,12 @@ One registry names every lane by number, and the integrator and the watcher both
 > - Launchers and `lane.sh session-start` record the writer pane in the command that makes the session; lane 5's two writers refuse to run together under the lane lock.
 > - Campaign heartbeat nudges in the SDK and Brand repositories are not serialized with steers: section 42.
 
+> **Verified:** 2026-12-12 | commit `1d6d1b41a` | 18/18 items, 2 findings moved to section 42 | build N/A (scripts and TODO only; lane 10 runs no OS build) | tests 469 passed on `0626365e6` (bosun: watcher panes, recorder, integrator, lifecycle, four-lane, stop recovery, registry); watcher panes 52 passed on `1d6d1b41a`
+> **Deferred:** [M] A stop during the final log can write two conflicting records (reason: found after the pass cap) -> XREF: 00-infrastructure/TODO-11 §42 (item: "Cancellation during final logging produces conflicting records")
+> **Deferred:** [M] An expired deadline reports an Enter that never ran (reason: found after the pass cap) -> XREF: 00-infrastructure/TODO-11 §42 (item: "An expired deadline reports an Enter that never ran")
+> **Accepted:** [M] Campaign heartbeat nudges bypass the steering lock (reason: the nudges live in the SDK and Brand repositories) -> XREF: 00-infrastructure/TODO-11 §42 (item: "Campaign heartbeat nudges bypass the steering lock")
+> **Quality reviewed:** 2026-12-12 | Codex 24x (2 plan, 11 round, 6 performance, 2 completion, 3 reconciliation) | 86 of 89 findings fixed, 3 open (section 42); the last fix (`1d6d1b41a`, one open for the steering log) came after the caps were spent and is reviewed in section 42 | scope: N/A (lane tooling; no kernel, boot or UI surface)
+
 - [x] Brand runs on a different tmux server
   - P2, plan pass at `e50eb84ac`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2150-2151`
   - Recommendation: Resolve each campaign using its own launcher socket and recorded tmux_session. Test Brand on its named server with a same-named decoy on the default server.
@@ -2230,6 +2236,7 @@ One registry names every lane by number, and the integrator and the watcher both
 - [x] A signal during an Enter retry logs the wrong instruction: every outcome logs the saved steer text (`TEXT`), never a function's argument
   - P2, reconciliation pass at `4582a43a1`, `scripts/watcher/steer.sh:110`
   - Recommendation: Save the original instruction in a named variable before entering any delivery function and use it in the shared finalizer. Assert the exact logged instruction when cancelling a retry.
+
 
 ## 40. Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look
 
@@ -2315,6 +2322,15 @@ Section 39 (Every lane, 1 to 16, is known to the integrator and the watcher) sto
 - [x] A trailing semicolon changes the submitted instruction: trailing semicolons go as hex keys in `steer.sh` and `lane.sh send`, fixed with section 39
   - P2, round pass at `10a29ae25`, `scripts/watcher/steer.sh:54-56`
   - Recommendation: Escape trailing semicolons for tmux's own command parser on every literal delivery path, preserving existing backslashes. Verify the exact received bytes with a real tmux pane regression.
+
+- [ ] Cancellation during final logging produces conflicting records
+  - P2, reconciliation pass at `0626365e6`, `scripts/watcher/steer.sh:34-43`
+  - Recommendation: Serialize finalization by deferring cancellation while committing the chosen outcome. Check the append result and add a regression that interrupts timestamp lookup and asserts exactly one consistent record.
+- [ ] An expired deadline reports an Enter that never ran
+  - P2, reconciliation pass at `0626365e6`, `scripts/watcher/steer.sh:123-132`
+  - Recommendation: Mark submission in flight after the deadline check and immediately before dispatch. Preserve uncertainty once an earlier Enter was attempted. Add a regression for deadline exhaustion immediately before the first Enter.
+- [ ] Review the steering-log fix made after the caps were spent
+  - `1d6d1b41a`: `steer.sh` opens `steering.log` once without blocking and writes only to a regular file; it has a regression but no Astra pass
 
 ---
 
