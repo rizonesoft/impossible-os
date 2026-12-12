@@ -25,6 +25,9 @@ typedef struct file_object {
                                   * and the new position published as one step, so
                                   * duplicated handles never share an offset. Taken
                                   * before the node's write_lock. */
+    mutex_t          dir_lock;   /* one directory query at a time through this
+                                  * object: the listing reads the disk, so a
+                                  * query never waits on another object's */
     int32_t          pipe_id;    /* pipe index (-1 if not a pipe) */
     int32_t          pipe_end;   /* PIPE_READ (0) or PIPE_WRITE (1) */
     uint32_t         dir_enum_index;  /* directory enumeration cursor (S27) */

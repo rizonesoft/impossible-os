@@ -866,9 +866,12 @@ static struct vfs_node s35_fx_dir, s35_fx_kids[3];
 static int s35_fx_bad_index = -1;
 static char s35_fx_bad_name;
 
+static uint32_t s35_fx_reads;
+
 static int s35_fx_readdir(struct vfs_node *node, uint32_t index, struct vfs_dirent *out)
 {
     (void)node;
+    s35_fx_reads++;
     if ((int)index == s35_fx_bad_index)
         return VFS_DIR_ERROR;
     if (index >= 3)
@@ -928,6 +931,7 @@ static void test_nt_dir_read_failures(void)
     }
     for (pass = 0; pass < 2; pass++) {
         memset(&fo, 0, sizeof(fo));
+        mutex_init(&fo.dir_lock, "nt_dir_query");
         fo.vfs_node = &s35_fx_dir;
         /* pass 0: the lookup of B fails; pass 1: the read of entry 1 does. */
         s35_fx_bad_name = pass == 0 ? 'B' : 0;
@@ -955,6 +959,7 @@ static void test_nt_dir_read_failures(void)
     }
     /* A single-entry query whose first lookup fails reports it at once. */
     memset(&fo, 0, sizeof(fo));
+    mutex_init(&fo.dir_lock, "nt_dir_query");
     fo.vfs_node = &s35_fx_dir;
     s35_fx_bad_name = 'A';
     TEST_ASSERT_EQ((uint64_t)nt_dir_query_test(&fo, &s35_fx_dir, buf, sizeof(buf), &info,
@@ -964,6 +969,117 @@ static void test_nt_dir_read_failures(void)
     s35_fx_bad_name = 0;
     if (fo.search_expr)
         kfree(fo.search_expr);
+}
+
+/* A batch whose buffer is full ends without reading the next entry: a full
+ * buffer used to read and match every remaining entry first. */
+static void test_nt_dir_full_batch_stops(void)
+{
+    FILE_OBJECT fo;
+    static uint8_t buf[FILE_DIR_INFO_FIXED_SIZE + 2u];
+    uint64_t info = 0, sizes[3];
+    char names[4];
+
+    memset(&s35_fx_dir, 0, sizeof(s35_fx_dir));
+    s35_fx_dir.type = VFS_DIRECTORY;
+    s35_fx_dir.ops = &s35_fx_ops;
+    for (uint32_t i = 0; i < 3; i++) {
+        memset(&s35_fx_kids[i], 0, sizeof(s35_fx_kids[i]));
+        s35_fx_kids[i].type = VFS_FILE;
+    }
+    memset(&fo, 0, sizeof(fo));
+    mutex_init(&fo.dir_lock, "nt_dir_query");
+    fo.vfs_node = &s35_fx_dir;
+    s35_fx_reads = 0;
+    TEST_ASSERT_EQ((uint64_t)nt_dir_query_test(&fo, &s35_fx_dir, buf, sizeof(buf), &info,
+                                               FileDirectoryInformation, 0),
+                   (uint64_t)STATUS_SUCCESS, "a buffer that fits one record is filled");
+    TEST_ASSERT(s35_fx_names(buf, info, names, sizes) == 1 && names[0] == 'A', "with A");
+    TEST_ASSERT_EQ(s35_fx_reads, 1u, "and the next entry is not read");
+    TEST_ASSERT_EQ(fo.dir_enum_index, 1u, "the cursor stands on B");
+    if (fo.search_expr)
+        kfree(fo.search_expr);
+}
+
+/* Queries through different FILE_OBJECTs never wait on each other: the query
+ * lock was one of 32 chosen by address, so a slow listing held up every
+ * object that hashed with it. Two objects that shared a lock that way are
+ * used: one query is held inside its listing while the other runs. */
+#define S35_IND_OBJS 33u
+static FILE_OBJECT s35_ind_fo[S35_IND_OBJS];
+static volatile uint32_t s35_ind_armed, s35_ind_paused, s35_ind_release;
+static uint32_t s35_ind_slow;
+
+static void s35_ind_pause(void)
+{
+    uint32_t k;
+
+    if (!__atomic_exchange_n(&s35_ind_armed, 0u, __ATOMIC_ACQ_REL))
+        return;
+    __atomic_store_n(&s35_ind_paused, 1u, __ATOMIC_RELEASE);
+    for (k = 0; k < 20000u && !__atomic_load_n(&s35_ind_release, __ATOMIC_ACQUIRE); k++)
+        yield();
+    __atomic_store_n(&s35_ind_paused, 0u, __ATOMIC_RELEASE);
+}
+
+static void s35_ind_worker(void *arg)
+{
+    static uint8_t b[256];
+    uint64_t info;
+
+    (void)arg;
+    nt_dir_query_test(&s35_ind_fo[s35_ind_slow], &s35_fx_dir, b, sizeof(b), &info, FileDirectoryInformation, 0);
+}
+
+static void test_nt_dir_queries_independent(void)
+{
+    static uint8_t b[256];
+    uint64_t info = 0;
+    uint32_t i, j, fast = S35_IND_OBJS, still_paused;
+    int t;
+
+    memset(&s35_fx_dir, 0, sizeof(s35_fx_dir));
+    s35_fx_dir.type = VFS_DIRECTORY;
+    s35_fx_dir.ops = &s35_fx_ops;
+    for (i = 0; i < S35_IND_OBJS; i++) {
+        memset(&s35_ind_fo[i], 0, sizeof(s35_ind_fo[i]));
+        mutex_init(&s35_ind_fo[i].dir_lock, "nt_dir_query");
+        s35_ind_fo[i].vfs_node = &s35_fx_dir;
+    }
+    for (i = 0; i < S35_IND_OBJS && fast == S35_IND_OBJS; i++)
+        for (j = i + 1; j < S35_IND_OBJS; j++) {
+            uintptr_t a = (uintptr_t)&s35_ind_fo[i], c = (uintptr_t)&s35_ind_fo[j];
+            if ((((a >> 4) ^ (a >> 12)) % 32u) == (((c >> 4) ^ (c >> 12)) % 32u)) {
+                s35_ind_slow = i;
+                fast = j;
+                break;
+            }
+        }
+    TEST_ASSERT(fast < S35_IND_OBJS, "two objects shared a query lock under the old address hash");
+    if (fast == S35_IND_OBJS)
+        return;
+    s35_ind_paused = 0;
+    s35_ind_release = 0;
+    s35_ind_armed = 1;
+    nt_dir_query_test_pause(s35_ind_pause);
+    t = kthread_create(s35_ind_worker, (void *)0, 0);
+    TEST_ASSERT(t >= 0, "the slow query starts");
+    for (i = 0; i < 20000u && !__atomic_load_n(&s35_ind_paused, __ATOMIC_ACQUIRE); i++)
+        yield();
+    TEST_ASSERT_EQ(nt_dir_query_test(&s35_ind_fo[fast], &s35_fx_dir, b, sizeof(b), &info,
+                                     FileDirectoryInformation, 0),
+                   (uint64_t)STATUS_SUCCESS, "a query through the other object succeeds");
+    still_paused = __atomic_load_n(&s35_ind_paused, __ATOMIC_ACQUIRE);
+    __atomic_store_n(&s35_ind_release, 1u, __ATOMIC_RELEASE);
+    if (t >= 0)
+        thread_join((uint32_t)t);
+    nt_dir_query_test_pause((void (*)(void))0);
+    TEST_ASSERT_EQ(still_paused, 1u, "while the slow query is still inside its listing");
+    for (i = 0; i < S35_IND_OBJS; i++)
+        if (s35_ind_fo[i].search_expr) {
+            kfree(s35_ind_fo[i].search_expr);
+            s35_ind_fo[i].search_expr = (char *)0;
+        }
 }
 
 static void test_nt_shared_position_concurrent(void)
@@ -1200,6 +1316,9 @@ void test_register_nt_file_native(void)
     test_suite_register_cat("NT file: the FileName expression", test_nt_name_in_expression, TEST_CAT_FS);
     test_suite_register_cat("NT file: the FileName of a caller", test_nt_dir_expr_from_user, TEST_CAT_FS);
     test_suite_register_cat("NT file: the Event of a native call", test_nt_io_completion, TEST_CAT_FS);
+    test_suite_register_cat("NT file: a full directory batch stops", test_nt_dir_full_batch_stops, TEST_CAT_FS);
+    test_suite_register_cat("NT file: directory queries on different objects are independent",
+                            test_nt_dir_queries_independent, TEST_CAT_FS);
     test_suite_register_cat("NT file: a directory read failure is never a record", test_nt_dir_read_failures,
                             TEST_CAT_FS);
     test_suite_register_cat("NT file: NtReadFile and NtWriteFile take nine", test_nt_read_write_native,

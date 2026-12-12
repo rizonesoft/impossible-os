@@ -880,17 +880,24 @@ static uint32_t dirq_make_short_name(const char *name, uint16_t *out)
     return len * 2;  /* byte count */
 }
 
-/* Directory queries through one FILE_OBJECT are serialised by one of these,
- * chosen by the object's address. A mutex: the listing reads the disk. */
-#define NT_DIR_QUERY_LOCKS 32u
-static mutex_t nt_dir_query_locks[NT_DIR_QUERY_LOCKS] = {
-    [0 ... NT_DIR_QUERY_LOCKS - 1] = MUTEX_INIT("nt_dir_query"),
-};
-
-static mutex_t *nt_dir_query_lock_for(const FILE_OBJECT *fo)
+/* Directory queries through one FILE_OBJECT are serialised by its own
+ * dir_lock, a mutex because the listing reads the disk; queries through
+ * different objects never wait on each other. */
+static mutex_t *nt_dir_query_lock_for(FILE_OBJECT *fo)
 {
-    uintptr_t a = (uintptr_t)fo;
-    return &nt_dir_query_locks[((a >> 4) ^ (a >> 12)) % NT_DIR_QUERY_LOCKS];
+    return &fo->dir_lock;
+}
+
+/* The smallest record `info_class` can hold (a one-character name), or 0 for
+ * a class whose records are not sized here. */
+static uint32_t dirq_min_record(uint32_t info_class)
+{
+    switch (info_class) {
+    case FileDirectoryInformation:       return FILE_DIR_INFO_FIXED_SIZE + 2u;
+    case FileBothDirectoryInformation:   return FILE_BOTH_DIR_INFO_FIXED_SIZE + 2u;
+    case FileIdBothDirectoryInformation: return FILE_ID_BOTH_DIR_INFO_FIXED_SIZE + 2u;
+    default:                             return 0;
+    }
 }
 
 #ifdef KERNEL_TESTS
@@ -1141,6 +1148,10 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
             }
 
             if (return_single)
+                break;
+            /* A buffer that cannot hold another record ends the batch here,
+             * before the next entry is read and matched. */
+            if ((uint64_t)offset + dirq_min_record(info_class) > buf_size)
                 break;
         }
 

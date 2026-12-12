@@ -120,6 +120,7 @@ HANDLE ob_create_file_handle(const char *path, uint32_t access)
     fo->access   = access;
     fo->offset   = 0;
     mutex_init(&fo->pos_lock, "file_pos");
+    mutex_init(&fo->dir_lock, "nt_dir_query");
     fo->pipe_id  = -1;
     fo->pipe_end = 0;
     fo->path_stale = 0;
@@ -303,6 +304,7 @@ int ob_create_pipe_handles(HANDLE_TABLE *ht, HANDLE handles[2])
     fo_read->access   = 0;
     fo_read->offset   = 0;
     mutex_init(&fo_read->pos_lock, "file_pos");
+    mutex_init(&fo_read->dir_lock, "nt_dir_query");
     fo_read->pipe_id  = pipe_fds[0];
     fo_read->pipe_end = PIPE_READ;
     fo_read->path     = NULL;   /* pipes carry no path (ob_alloc does not zero) */
@@ -320,6 +322,7 @@ int ob_create_pipe_handles(HANDLE_TABLE *ht, HANDLE handles[2])
     fo_write->access   = 0;
     fo_write->offset   = 0;
     mutex_init(&fo_write->pos_lock, "file_pos");
+    mutex_init(&fo_write->dir_lock, "nt_dir_query");
     fo_write->pipe_id  = pipe_fds[1];
     fo_write->pipe_end = PIPE_WRITE;
     fo_write->path     = NULL;   /* pipes carry no path (ob_alloc does not zero) */
