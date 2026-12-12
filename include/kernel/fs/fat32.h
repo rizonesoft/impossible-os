@@ -66,6 +66,11 @@ struct vfs_node *fat32_get_root(struct fat32_volume *vol);
  * read as "the volume is full". */
 int fat32_get_free_bytes(struct fat32_volume *vol, uint64_t *out);
 
+/* The same, counted from the FAT itself rather than the kept count (which
+ * after an unclean unmount or a failed update can be stale), and kept as the
+ * new count. For a decision that destroys data; a full scan of the FAT. */
+int fat32_count_free_bytes(struct fat32_volume *vol, uint64_t *out);
+
 /* Get total partition size in bytes. */
 uint64_t fat32_get_total_bytes(struct fat32_volume *vol);
 

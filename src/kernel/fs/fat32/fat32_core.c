@@ -56,7 +56,16 @@ int fat32_chain_visit(const struct fat32_volume *vol, uint32_t cluster, struct f
 
 void fat32_read_dirty_marker(struct fat32_volume *vol)
 {
-    uint32_t fat1_entry = fat32_get_fat_entry(vol, 1);
+    uint32_t fat1_entry;
+
+    /* A marker that cannot be read is not a clean one: the unchecked reader
+     * turned a failed read into end of chain, whose bit 27 is set, so the
+     * volume skipped its repair and its FSInfo count was trusted. */
+    if (fat32_read_fat_entry(vol, 1, &fat1_entry) != 0) {
+        vol->volume_dirty = 1;
+        klog(LOG_WARN, "fat32", "Dirty marker unreadable -- treated as not cleanly unmounted");
+        return;
+    }
 
     /* If bit 27 is CLEAR, the volume was not cleanly unmounted */
     if ((fat1_entry & FAT32_CLEAN_SHUTDOWN_BIT) == 0) {
@@ -413,6 +422,9 @@ uint32_t fat32_get_fat_entry(struct fat32_volume *vol, uint32_t cluster)
     return val;
 }
 
+/* Write `value` into every FAT copy. 0 on success; -1 when nothing changed
+ * (the first copy failed); FAT32_SET_PARTIAL when an earlier copy changed and
+ * a later one failed, so the copies now disagree. */
 int fat32_set_fat_entry(struct fat32_volume *vol, uint32_t cluster,
                          uint32_t value)
 {
@@ -428,14 +440,14 @@ int fat32_set_fat_entry(struct fat32_volume *vol, uint32_t cluster,
                             + fat_relative_sector;
 
         if (fat32_read_sector(vol, fat_sector, vol->sector_buf) != 0)
-            return -1;
+            return fi ? FAT32_SET_PARTIAL : -1;
 
         existing = *(uint32_t *)&vol->sector_buf[entry_offset];
         existing = (existing & 0xF0000000) | (value & 0x0FFFFFFF);
         *(uint32_t *)&vol->sector_buf[entry_offset] = existing;
 
         if (fat32_write_sector(vol, fat_sector, vol->sector_buf) != 0)
-            return -1;
+            return fi ? FAT32_SET_PARTIAL : -1;
     }
 
     return 0;
@@ -586,8 +598,15 @@ uint32_t fat32_alloc_cluster(struct fat32_volume *vol)
             if (fat32_fat_entry_snap(vol, cluster, snap, &snap_sector, &have, &val) != 0)
                 return 0;
             if (val == FAT32_FREE) {
-                if (fat32_set_fat_entry(vol, cluster, 0x0FFFFFFF) != 0)
+                int rc = fat32_set_fat_entry(vol, cluster, 0x0FFFFFFF);
+
+                /* An update that changed one FAT copy and not the other
+                 * leaves the free count not saying what the FAT does. */
+                if (rc != 0) {
+                    if (rc == FAT32_SET_PARTIAL)
+                        vol->fsinfo_free_count = FSINFO_UNKNOWN;
                     return 0;
+                }
 
                 vol->fsinfo_next_free = cluster + 1;
                 if (vol->fsinfo_next_free >= max_cluster)
@@ -612,6 +631,46 @@ uint32_t fat32_alloc_cluster(struct fat32_volume *vol)
  * too: a cycle has led back to a cluster this walk cleared, and counting it
  * again would overstate the free space. The free count moves only for an
  * entry actually cleared. */
+/* Return one allocated cluster to the free pool and count it. An update
+ * that freed it in one FAT copy and not the other leaves the free count
+ * unknown (the next query counts the FAT); one that changed nothing leaves
+ * it as it was. 0 or -1. */
+int fat32_release_cluster(struct fat32_volume *vol, uint32_t cluster)
+{
+    int rc = fat32_set_fat_entry(vol, cluster, FAT32_FREE);
+
+    if (rc != 0) {
+        if (rc == FAT32_SET_PARTIAL)
+            vol->fsinfo_free_count = FSINFO_UNKNOWN;
+        return -1;
+    }
+    if (vol->fsinfo_free_count != FSINFO_UNKNOWN)
+        vol->fsinfo_free_count++;
+    if (cluster < vol->fsinfo_next_free)
+        vol->fsinfo_next_free = cluster;
+    vol->fsinfo_dirty = 1;
+    return 0;
+}
+
+/* Free a tail that a walk already validated (it ends, and links back to
+ * nothing kept): from its `nruns` runs when it recorded them, which reads no
+ * FAT entry, else by walking it from `tail`. Stops at the first cluster it
+ * cannot free (the rest stays allocated: lost clusters fsck reclaims). */
+void fat32_release_tail(struct fat32_volume *vol, uint32_t tail,
+                        const struct fat32_run *runs, uint32_t nruns)
+{
+    uint32_t r, k;
+
+    if (!runs || nruns == 0 || runs[0].start != tail) {
+        fat32_free_chain(vol, tail);
+        return;
+    }
+    for (r = 0; r < nruns; r++)
+        for (k = 0; k < runs[r].len; k++)
+            if (fat32_release_cluster(vol, runs[r].start + k) != 0)
+                return;
+}
+
 void fat32_free_chain(struct fat32_volume *vol, uint32_t cluster)
 {
     struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
@@ -621,15 +680,8 @@ void fat32_free_chain(struct fat32_volume *vol, uint32_t cluster)
 
         if (fat32_chain_visit(vol, cluster, &walk) != 0 ||
             fat32_read_fat_entry(vol, cluster, &next) != 0 || next == FAT32_FREE ||
-            fat32_set_fat_entry(vol, cluster, FAT32_FREE) != 0)
+            fat32_release_cluster(vol, cluster) != 0)
             break;
-
-        if (vol->fsinfo_free_count != FSINFO_UNKNOWN)
-            vol->fsinfo_free_count++;
-        if (cluster < vol->fsinfo_next_free)
-            vol->fsinfo_next_free = cluster;
-        vol->fsinfo_dirty = 1;
-
         cluster = next;
     }
 }

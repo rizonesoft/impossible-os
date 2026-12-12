@@ -396,11 +396,32 @@ static void boot_blackbox_manage_space(void)
 
         if (bb_vol) {
             uint64_t free_bytes = 0;
-            int free_known = fat32_get_free_bytes(bb_vol, &free_bytes) == 0;
             uint64_t total_bytes = fat32_get_total_bytes(bb_vol);
-            uint32_t pct = total_bytes > 0
-                         ? (uint32_t)((free_bytes * 100) / total_bytes) : 0;
+            int free_known;
+            uint32_t pct;
+
+            /* WER retention: always-enforced cap once per boot at mount
+             * (Win11 MaxArchiveCount style). Runs outside the low-space gate
+             * so a crash loop cannot accumulate reports between low-space
+             * events, and BEFORE the space is measured, so what it frees
+             * counts against the cleanup below. Self-logs the pruned count. */
+            wer_prune_reports("X:\\Crash\\WER", WER_MAX_REPORTS);
+
+            /* The kept count is a hint (FSInfo, maintained since mount). It
+             * decides nothing destructive: a hint that says the volume is
+             * low is confirmed by counting the FAT itself before any log is
+             * deleted, so a stale count after an unclean unmount or a failed
+             * update cannot cost the user their logs. */
+            free_known = fat32_get_free_bytes(bb_vol, &free_bytes) == 0;
+            pct = (free_known && total_bytes > 0)
+                ? (uint32_t)((free_bytes * 100) / total_bytes) : 100;
             if (pct > 100) pct = 100;  /* clamp: FSInfo can over-report */
+            if (free_known && pct < 10) {
+                free_known = fat32_count_free_bytes(bb_vol, &free_bytes) == 0;
+                pct = (free_known && total_bytes > 0)
+                    ? (uint32_t)((free_bytes * 100) / total_bytes) : 100;
+                if (pct > 100) pct = 100;
+            }
 
             if (free_known)
                 klog(LOG_INFO, "boot", "BlackBox: %u MiB free (%u%%)",
@@ -408,14 +429,9 @@ static void boot_blackbox_manage_space(void)
             else
                 klog(LOG_WARN, "boot", "BlackBox: free space unknown (FAT unreadable); no space cleanup");
 
-            /* WER retention: always-enforced cap once per boot at mount
-             * (Win11 MaxArchiveCount style). Runs outside the low-space gate
-             * so a crash loop cannot accumulate reports between low-space
-             * events. Self-logs the pruned count. */
-            wer_prune_reports("X:\\Crash\\WER", WER_MAX_REPORTS);
-
-            /* Cleanup if < 10% free. An unknown free space is not a full volume:
-             * the cleanup deletes logs, so it runs only on a known count. */
+            /* Cleanup if < 10% free, on a count taken from the FAT. An
+             * unknown free space is not a full volume: the cleanup deletes
+             * logs, so it runs only on a known count. */
             if (free_known && pct < 10) {
                 uint32_t deleted = 0;
                 uint32_t max_sessions = 10;  /* TODO: registry HKLM\SYSTEM\BlackBox\MaxBootSessions */
@@ -492,10 +508,6 @@ static void boot_blackbox_manage_space(void)
                         vfs_close(logs_dir);
                     }
                 }
-
-                /* Emergency WER prune in the low-space path (the mount-time
-                 * cap above usually already satisfied this). */
-                deleted += wer_prune_reports("X:\\Crash\\WER", WER_MAX_REPORTS);
 
                 /* One count after the cleanup serves the report and the
                  * fallback: without FSInfo each query was a scan of the FAT. */

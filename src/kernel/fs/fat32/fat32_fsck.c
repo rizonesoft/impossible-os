@@ -50,7 +50,7 @@ static uint32_t walk_chain(struct fat32_volume *vol, uint8_t *visited,
                  "cross-linked chain at cluster %u", (uint64_t)cluster);
             if (fix && prev) {
                 /* Truncate the chain at the previous cluster.
-                 * fat32_set_fat_entry returns -1 on FAT sector R/W
+                 * fat32_set_fat_entry returns nonzero on FAT sector R/W
                  * failure; without propagating, a torn truncate would
                  * declare the FS clean while the chain still aliases. */
                 if (fat32_set_fat_entry(vol, prev, 0x0FFFFFFF) != 0) {
@@ -389,6 +389,8 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
     /* Walk from root directory */
     int traversal_failed = 0;
     int repair_failed = 0;
+    uint32_t free_counted = 0;   /* free entries after this pass */
+    int count_exact = 1;
     cross_links = walk_directory(vol, visited, vol->bpb.root_cluster,
                                  max_cluster, fix, &traversal_failed,
                                  &repair_failed);
@@ -413,13 +415,16 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
         if (fat32_read_fat_entry(vol, cluster, &fat_val) != 0) {
             /* Unknown, so never freed; the walk result is not trustworthy. */
             traversal_failed = 1;
+            count_exact = 0;
             continue;
         }
+        if (fat_val == FAT32_FREE)
+            free_counted++;
         if (fat_val != FAT32_FREE && !bitset_test(visited, cluster)) {
             lost_clusters++;
             if (fix && !traversal_failed) {
                 /* Free the lost cluster. fat32_set_fat_entry returns
-                 * -1 on FAT R/W error -- propagate so the auto-fsck-
+                 * nonzero on FAT R/W error -- propagate so the auto-fsck-
                  * on-mount path does NOT clear the dirty bit and
                  * expose a still-corrupted FAT. */
                 if (fat32_set_fat_entry(vol, cluster, FAT32_FREE) != 0) {
@@ -427,13 +432,20 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
                          "free FAT write failed at cluster %u",
                          (uint64_t)cluster);
                     repair_failed = 1;
+                    count_exact = 0;
+                } else {
+                    free_counted++;
                 }
-                /* The free count did not include this cluster: it is
-                 * unknown until a scan counts it again. */
-                vol->fsinfo_free_count = FSINFO_UNKNOWN;
             }
         }
     }
+
+    /* This pass read every FAT entry: its count is the volume's free count,
+     * so the mount (and the next query) need not scan the FAT again. A read
+     * or a free that failed leaves the count unknown. */
+    vol->fsinfo_free_count = count_exact ? free_counted : FSINFO_UNKNOWN;
+    if (vol->fsinfo_valid)
+        vol->fsinfo_dirty = 1;
 
     /* Free the bitset */
     {

@@ -193,6 +193,7 @@ int      fat32_write_sectors_multi(struct fat32_volume *vol, uint32_t sector,
 /* FAT entry manipulation */
 uint32_t fat32_get_fat_entry(struct fat32_volume *vol, uint32_t cluster);
 int      fat32_read_fat_entry(struct fat32_volume *vol, uint32_t cluster, uint32_t *out);
+#define FAT32_SET_PARTIAL (-2)   /* fat32_set_fat_entry: the FAT copies now disagree */
 int      fat32_set_fat_entry(struct fat32_volume *vol, uint32_t cluster,
                               uint32_t value);
 int      fat32_next_cluster_checked(struct fat32_volume *vol, uint32_t cluster,
@@ -255,7 +256,17 @@ void     fat32_set_clean_marker(struct fat32_volume *vol);
 /* FSInfo flush and free cluster scan */
 void     fat32_fsinfo_flush(struct fat32_volume *vol);
 uint32_t fat32_count_free_clusters(struct fat32_volume *vol);
-void     fat32_load_fsinfo(struct fat32_volume *vol, int trust_count);
+void     fat32_load_fsinfo(struct fat32_volume *vol, int trust_count, uint32_t counted);
+int      fat32_release_cluster(struct fat32_volume *vol, uint32_t cluster);
+
+/* A run of consecutive clusters of one chain, as a shrink records its tail. */
+struct fat32_run {
+    uint32_t start;
+    uint32_t len;
+};
+#define FAT32_TRUNC_RUNS 256u   /* 2 KiB of runs; a longer tail is walked again */
+void     fat32_release_tail(struct fat32_volume *vol, uint32_t tail,
+                            const struct fat32_run *runs, uint32_t nruns);
 
 /* Cluster allocation */
 uint32_t fat32_alloc_cluster(struct fat32_volume *vol);

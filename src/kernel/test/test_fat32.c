@@ -3089,10 +3089,10 @@ static void test_fat32_untrusted_fsinfo_count_is_recounted(void)
     *(uint32_t *)(fsi + 508) = FSINFO_TRAIL_SIG;
     real = fat32_count_free_clusters(fx.vol);
     scache_invalidate(fx.vol);
-    fat32_load_fsinfo(fx.vol, 1);
+    fat32_load_fsinfo(fx.vol, 1, FSINFO_UNKNOWN);
     TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, 5u, "a clean mount takes the FSInfo count");
     scache_invalidate(fx.vol);
-    fat32_load_fsinfo(fx.vol, 0);
+    fat32_load_fsinfo(fx.vol, 0, FSINFO_UNKNOWN);
     TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, real, "an unclean one counts the FAT instead");
     TEST_ASSERT_EQ(fx.vol->fsinfo_dirty, 1, "and writes the count back");
     fx_close(&fx);
@@ -3122,10 +3122,18 @@ static void test_fat32_shrink_cyclic_chain_frees_nothing(void)
     if (b < 2u || b >= 0x0FFFFFF8u) { fx_close(&fx); return; }
     disk_fat[b] = a;                                  /* the tail loops back to the head */
     scache_invalidate(fx.vol);
-    (void)fat32_truncate(fx.vol, FX_ROOT_CLUSTER, "cyc.bin", 512u);
-    (void)scache_flush(fx.vol);
-    TEST_ASSERT((disk_fat[a] & 0x0FFFFFFFu) != 0u, "the kept cluster stays allocated");
-    TEST_ASSERT((disk_fat[b] & 0x0FFFFFFFu) != 0u, "and nothing of the corrupt chain is freed");
+    TEST_ASSERT_EQ(fat32_truncate(fx.vol, FX_ROOT_CLUSTER, "cyc.bin", 512u), 0, "the shrink is committed");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "and its FAT is on disk");
+    {
+        struct fat32_dirent_loc loc;
+
+        TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "cyc.bin", &loc), 1, "the file remains");
+        TEST_ASSERT_EQ(loc.de.file_size, 512u, "at its new size");
+        TEST_ASSERT_EQ(((uint32_t)loc.de.first_cluster_hi << 16) | loc.de.first_cluster_lo, a,
+                       "on its first cluster");
+    }
+    TEST_ASSERT_EQ(disk_fat[a] & 0x0FFFFFFFu, b, "the kept cluster still links as it did");
+    TEST_ASSERT_EQ(disk_fat[b] & 0x0FFFFFFFu, a, "and nothing of the corrupt chain is freed");
     fx_close(&fx);
 }
 
@@ -3164,6 +3172,121 @@ static void test_fat32_free_bytes_keeps_a_scan(void)
     TEST_ASSERT_EQ(fat32_get_free_bytes(fx.vol, &second), 0, "the second query answers");
     TEST_ASSERT_EQ(second, first, "with the same amount");
     TEST_ASSERT_EQ(fx.watch_sectors, 0u, "without reading the FAT again");
+    fx_close(&fx);
+}
+
+/* A dirty marker that cannot be read is not a clean one. */
+static void test_fat32_unreadable_dirty_marker_is_dirty(void)
+{
+    struct fx_volume fx;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    scache_invalidate(fx.vol);
+    fx.fail_read_lba = FX_RESERVED;                  /* the FAT sector holding FAT[1] */
+    fat32_read_dirty_marker(fx.vol);
+    fx.fail_read_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fx.vol->volume_dirty, 1, "the volume is repaired, not trusted");
+    fx_close(&fx);
+}
+
+/* A FAT update that changed one copy and failed on the other leaves the free
+ * count unknown, on release and on allocation alike. */
+static void test_fat32_partial_fat_update_unknowns_count(void)
+{
+    struct fx_volume fx;
+    uint32_t *disk_fat;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    disk_fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    disk_fat[300] = 0x0FFFFFFFu;
+    disk_fat[FX_FAT_SECTORS * 128u + 300u] = 0x0FFFFFFFu;
+    scache_invalidate(fx.vol);
+    fx.vol->fsinfo_free_count = 100u;
+    fx.fail_read_lba = FX_RESERVED + FX_FAT_SECTORS + 300u / 128u;   /* the second FAT's copy */
+    fat32_free_chain(fx.vol, 300u);
+    fx.fail_read_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, (uint32_t)FSINFO_UNKNOWN, "a half-done release leaves it unknown");
+
+    scache_invalidate(fx.vol);
+    fx.vol->fsinfo_free_count = 100u;
+    fx.vol->fsinfo_next_free = 400u;
+    fx.fail_read_lba = FX_RESERVED + FX_FAT_SECTORS + 400u / 128u;
+    TEST_ASSERT_EQ(fat32_alloc_cluster(fx.vol), 0u, "the allocation fails");
+    fx.fail_read_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, (uint32_t)FSINFO_UNKNOWN, "and leaves the count unknown");
+    fx_close(&fx);
+}
+
+/* fsck reads every FAT entry, so its count is the free count, and a mount
+ * after a repair takes it without counting the FAT again. */
+static void test_fat32_fsck_count_is_kept_for_mount(void)
+{
+    struct fx_volume fx;
+    uint32_t real;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    real = fat32_count_free_clusters(fx.vol);
+    fx.vol->fsinfo_free_count = FSINFO_UNKNOWN;
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 1), 0, "the repair pass completes");
+    TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, real, "with the free count of the FAT");
+    scache_invalidate(fx.vol);
+    fx.watch_lo = FX_RESERVED;
+    fx.watch_hi = FX_RESERVED + 2u * FX_FAT_SECTORS;
+    fx.watch_sectors = 0;
+    fat32_load_fsinfo(fx.vol, 0, 1234u);
+    TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, 1234u, "the mount takes the count it is given");
+    TEST_ASSERT_EQ(fx.watch_sectors, 0u, "without reading the FAT");
+    fx_close(&fx);
+}
+
+/* A shrink frees exactly the tail it validated, and counts it. */
+static void test_fat32_shrink_frees_recorded_tail(void)
+{
+    struct fx_volume fx;
+    struct fat32_file f;
+    static uint8_t blk[2048];
+    uint32_t *disk_fat;
+    uint32_t a, c, n = 0, before;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    disk_fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "four.bin"), 0, "file created");
+    fx_file_from_entry(&fx, "four.bin", &f);
+    memset(blk, 'f', sizeof(blk));
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, sizeof(blk), blk), (int)sizeof(blk), "four clusters written");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "FAT on disk");
+    a = f.first_cluster;
+    fx.vol->fsinfo_free_count = 100u;
+    before = fx.vol->fsinfo_free_count;
+    TEST_ASSERT_EQ(fat32_truncate(fx.vol, FX_ROOT_CLUSTER, "four.bin", 512u), 0, "shrunk to one cluster");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "and on disk");
+    TEST_ASSERT_EQ(disk_fat[a] & 0x0FFFFFFFu, 0x0FFFFFFFu, "the kept cluster ends the chain");
+    for (c = 2; c < 400u; c++)
+        if (c != a && c != FX_ROOT_CLUSTER && (disk_fat[c] & 0x0FFFFFFFu) != 0u)
+            n++;
+    TEST_ASSERT_EQ(n, 0u, "every other cluster is free");
+    TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, before + 3u, "and the three are counted");
+    fx_close(&fx);
+}
+
+/* A destructive decision counts the FAT: a stale low hint is corrected. */
+static void test_fat32_count_free_bytes_corrects_hint(void)
+{
+    struct fx_volume fx;
+    uint64_t bytes = 0;
+    uint32_t real;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    real = fat32_count_free_clusters(fx.vol);
+    fx.vol->fsinfo_free_count = 1u;                  /* stale: says the volume is full */
+    TEST_ASSERT_EQ(fat32_count_free_bytes(fx.vol, &bytes), 0, "the FAT is counted");
+    TEST_ASSERT_EQ(bytes, (uint64_t)real * 512u, "to its real free space");
+    TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, real, "and the hint is corrected");
     fx_close(&fx);
 }
 
@@ -3471,6 +3594,16 @@ void test_register_fat32(void)
                             test_fat32_free_chain_cycle_counts_once, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a free-space scan is kept",
                             test_fat32_free_bytes_keeps_a_scan, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an unreadable dirty marker is dirty",
+                            test_fat32_unreadable_dirty_marker_is_dirty, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a half-done FAT update leaves the count unknown",
+                            test_fat32_partial_fat_update_unknowns_count, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a mount after a repair takes fsck's count",
+                            test_fat32_fsck_count_is_kept_for_mount, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a shrink frees exactly its recorded tail",
+                            test_fat32_shrink_frees_recorded_tail, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: counting free space corrects a stale hint",
+                            test_fat32_count_free_bytes_corrects_hint, TEST_CAT_FS);
     test_suite_register_cat("FAT32: alias tails come from one walk of the directory",
                             test_fat32_alias_tails_from_one_walk, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a base with its own tilde still sees its taken aliases",

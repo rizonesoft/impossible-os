@@ -2316,6 +2316,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: free space returns a status, and cleanup runs only on a known count; fat32_free_chain is bounded and stops at an entry it cannot clear; fresh scratch is freed before it grows
 - [x] A stale FSInfo count after repair could still trigger log deletion, a cyclic shrink freed a kept cluster, and free space was counted twice and scanned thrice (performance at `2d9fd50ad`, 2 P1 + 2 P2)
   - Fixed: an unclean mount recounts the free count; a shrink frees nothing from a chain that does not end; release stops at a free entry; one post-cleanup count, a scan is kept under the lock
+- [x] An unreadable dirty marker or a pre-prune count could still delete BlackBox logs; mirror failures, double scans and a double tail walk (performance at `25c463077`, 2 P1 + 3 P2 + P3)
+  - Fixed: cleanup prunes WER first and decides on a FAT count; unreadable marker is dirty; partial FAT updates unknown the count; fsck count kept; tail freed from recorded runs
 
 
 

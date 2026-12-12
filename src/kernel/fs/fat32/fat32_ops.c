@@ -1067,9 +1067,10 @@ stat_not_found:
 /* Read the FSInfo sector into the volume. Its free count is a hint: it is
  * used only when `trust_count` is set, and otherwise (a volume that was not
  * cleanly unmounted, whose count missed the allocations and the repair since)
- * it is recounted from the FAT and written back. A count that cannot be
- * recounted stays unknown and is written nowhere. */
-void fat32_load_fsinfo(struct fat32_volume *vol, int trust_count)
+ * `counted` replaces it (the count a repair took), or when that is unknown the
+ * FAT is counted; either is written back. A count that cannot be had stays
+ * unknown and is written nowhere. */
+void fat32_load_fsinfo(struct fat32_volume *vol, int trust_count, uint32_t counted)
 {
     vol->fsinfo_valid = 0;
     vol->fsinfo_dirty = 0;
@@ -1095,8 +1096,10 @@ void fat32_load_fsinfo(struct fat32_volume *vol, int trust_count)
             }
         }
     }
-    if (!trust_count)
-        vol->fsinfo_free_count = FSINFO_UNKNOWN;
+    if (!trust_count) {
+        vol->fsinfo_free_count = counted;
+        vol->fsinfo_dirty = vol->fsinfo_valid && counted != FSINFO_UNKNOWN;
+    }
 
     /* FSInfo FreeCount fallback: if unknown (0xFFFFFFFF), do a full FAT scan */
     if (vol->fsinfo_valid && vol->fsinfo_free_count == FSINFO_UNKNOWN) {
@@ -1169,6 +1172,7 @@ struct fat32_volume *fat32_init(const struct blkdev *dev)
         goto fail;
 
     /* Check dirty volume marker via FAT[1] bit 27 */
+    vol->fsinfo_free_count = FSINFO_UNKNOWN;   /* until fsck or FSInfo says */
     fat32_read_dirty_marker(vol);
     was_dirty = vol->volume_dirty;
 
@@ -1242,7 +1246,8 @@ struct fat32_volume *fat32_init(const struct blkdev *dev)
                (uint64_t)vol->bpb.root_cluster);
     }
 
-    fat32_load_fsinfo(vol, !was_dirty);
+    /* After a repair the count is the one fsck took from the whole FAT. */
+    fat32_load_fsinfo(vol, !was_dirty, vol->fsinfo_free_count);
 
     return vol;
 
@@ -1297,6 +1302,28 @@ int fat32_get_free_bytes(struct fat32_volume *vol, uint64_t *out)
     }
     spin_unlock(&vol->lock);
     if (free_cl == FSINFO_UNKNOWN)   /* the FAT could not be read: unknown, not full */
+        return -1;
+    *out = (uint64_t)free_cl * vol->bpb.sectors_per_cluster * 512;
+    return 0;
+}
+
+int fat32_count_free_bytes(struct fat32_volume *vol, uint64_t *out)
+{
+    uint32_t free_cl;
+
+    if (out)
+        *out = 0;
+    if (!vol || !out)
+        return -1;
+    spin_lock(&vol->lock);
+    free_cl = fat32_count_free_clusters(vol);
+    if (free_cl != FSINFO_UNKNOWN) {
+        if (free_cl != vol->fsinfo_free_count && vol->fsinfo_valid)
+            vol->fsinfo_dirty = 1;
+        vol->fsinfo_free_count = free_cl;   /* corrects a stale hint */
+    }
+    spin_unlock(&vol->lock);
+    if (free_cl == FSINFO_UNKNOWN)
         return -1;
     *out = (uint64_t)free_cl * vol->bpb.sectors_per_cluster * 512;
     return 0;
