@@ -760,11 +760,17 @@ static void test_nt_query_directory_failed_delivery(void)
 {
     char n1[16], n2[16];
     HANDLE dh;
+    int made_dir, made_a = 0, made_b = 0;
 
-    if (vfs_create(S35_DELIVER_DIR, VFS_DIRECTORY) != 0 || vfs_create(S35_DELIVER_DIR "\\a.txt", VFS_FILE) != 0 ||
-        vfs_create(S35_DELIVER_DIR "\\b.txt", VFS_FILE) != 0) {
+    /* Only what this run made is removed, so a failed setup leaves nothing. */
+    made_dir = vfs_create(S35_DELIVER_DIR, VFS_DIRECTORY) == 0;
+    if (made_dir)
+        made_a = vfs_create(S35_DELIVER_DIR "\\a.txt", VFS_FILE) == 0;
+    if (made_a)
+        made_b = vfs_create(S35_DELIVER_DIR "\\b.txt", VFS_FILE) == 0;
+    if (!made_b) {
         TEST_SKIP("could not build the directory fixture");
-        return;
+        goto out;
     }
     dh = ob_create_file_handle(S35_DELIVER_DIR, VFS_O_READ);
     if (dh == INVALID_HANDLE_VALUE) {
@@ -780,9 +786,12 @@ static void test_nt_query_directory_failed_delivery(void)
                 "with the entry the failed copy did not deliver");
     NtClose(&task_current()->handle_table, dh);
 out:
-    vfs_unlink(S35_DELIVER_DIR "\\a.txt");
-    vfs_unlink(S35_DELIVER_DIR "\\b.txt");
-    vfs_unlink(S35_DELIVER_DIR);
+    if (made_a)
+        vfs_unlink(S35_DELIVER_DIR "\\a.txt");
+    if (made_b)
+        vfs_unlink(S35_DELIVER_DIR "\\b.txt");
+    if (made_dir)
+        vfs_unlink(S35_DELIVER_DIR);
 }
 
 static void test_nt_query_directory_concurrent(void)

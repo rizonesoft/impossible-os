@@ -378,10 +378,10 @@ Core file I/O entry points routed through the Object Manager (→ XREF TODO-05).
   - Fixed: section 35's `nt_iosb` writes every status block by previous mode through `nt_put`, probed before any effect.
 - [x] [Critical] NtReadFile/NtQueryDirectoryFile output via a kmalloc'd kernel bounce buffer, then copy_to_user only the bytes produced -- ProbeForWriteIfUser alone is a range check, not a TOCTOU-safe guarded copy-out. (§6 design)
   - Fixed: section 35, read, write and the directory query move caller bytes through `nt_io_buf_get` buffers of at most 64 KiB a chunk, by previous mode.
-  - NtWriteFile needs the same capture inbound: today both pass the user pointer through vfs_read/vfs_write to the block driver, which checks it against the kernel root, not the process's, so a span over a process guard page passes and faults in kernel mode (found by `02-kernel-core/TODO-33` section 3 review, 2026-12-09). The block layer's refusal of user-range buffers lands after this: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md` section 20 (item: "The block layer refuses a buffer outside the kernel half").
+  - NtWriteFile needs the same capture inbound (done in section 35; this note records the state before it): both passed the user pointer through vfs_read/vfs_write to the block driver, which checks it against the kernel root, not the process's, so a span over a process guard page passes and faults in kernel mode (found by `02-kernel-core/TODO-33` section 3 review, 2026-12-09). The block layer's refusal of user-range buffers lands after this: `02-kernel-core/TODO-33-higher-half-kernel-relocation.md` section 20 (item: "The block layer refuses a buffer outside the kernel half").
 - [x] [Critical] NtCreateFile: snapshot OBJECT_ATTRIBUTES + embedded UNICODE_STRING + bounded ObjectName->Buffer via copy_from_user into a kernel NUL-terminated path before `oa_extract_path`; write FileHandle/IOSB via copy_to_user. (§6 design)
   - Fixed: section 35, `oa_extract_path` copies the attributes, the name and its bytes once by previous mode; the handle and status block go out through `nt_put`.
-- [x] [H] NtReadFile/NtWriteFile ByteOffset (a5): ProbeForReadIfUser + copy_from_user into a local uint64_t and use the local -- never deref a5 directly. (§6 design)
+- [x] [H] NtReadFile/NtWriteFile ByteOffset (the eighth argument since section 35, a5 before): ProbeForReadIfUser + copy_from_user into a local uint64_t and use the local -- never deref a5 directly. (§6 design)
 - [ ] Length failures on Nt*Information{Process,Thread,JobObject} should return `STATUS_INFO_LENGTH_MISMATCH`, not `STATUS_BUFFER_TOO_SMALL` (NT convention); repo-wide sweep. -> XREF: `TODO-25-kernel-resource-accounting-quotas.md §8`
 - [ ] [Critical] Probe + bounce the INFORMATION-class handlers too: `job_memcpy` is a ring-3-addressed kernel write (§34 did every ReturnLength). -> XREF: `TODO-25-kernel-resource-accounting-quotas.md §8`
 - [x] Commit: `"kernel: nt -- NtCreateFile, NtOpenFile, NtClose, NtReadFile, NtWriteFile"`
@@ -392,8 +392,7 @@ Core file I/O entry points routed through the Object Manager (→ XREF TODO-05).
 
 > **Notes:**
 > - Core file I/O is shipped + working: NtCreateFile/NtOpenFile (OB-backed FILE_OBJECT + handle), NtReadFile/NtWriteFile (ByteOffset, EOF), NtClose, NtCreateNamedPipeFile, routed through the Object Manager + VFS.
-> - Trust boundary on these handlers NOT yet hardened: the 4 design-reviewed [Critical]/[H] items (nt_write_iosb, bounce buffers, OBJECT_ATTRIBUTES snapshot, ByteOffset capture) deferred to the NT trust-boundary campaign with §29.
-> - Not live-exploitable in the current dev stage (no per-process isolation, SMAP off, identity-mapped shared frames) -- see the `project_nt_syscall_trust_boundary` analysis.
+> - Trust boundary: the 4 design-reviewed [Critical]/[H] items (status block, bounce buffers, OBJECT_ATTRIBUTES snapshot, ByteOffset capture) are done, the first three by section 35.
 
 > **Notes:** Reopened 2026-11-07, was Deferred: [Critical] §6 file-I/O user-pointer hardening (nt_write_iosb + kernel bounce buffers + OBJECT_ATTRIBUTES copy_from_user snapshot + ByteOffset capture) is a design-reviewed ~300-line security refactor; core file I/O ships, trust-boundary enforcement deferred
 
@@ -1242,8 +1241,8 @@ NtQueryDirectoryFile (§6) currently returns `FileNamesInformation` only (name +
 - [x] Extended NtQueryDirectoryFile handler dispatches on FileInformationClass: class 0 = legacy ASCII (S6 compat), class 1 = FILE_DIRECTORY_INFORMATION, class 3 = FILE_BOTH_DIR_INFORMATION, class 37 = FILE_ID_BOTH_DIR_INFORMATION. Invalid class returns STATUS_INVALID_INFO_CLASS.
 - [x] Per-entry metadata via `vfs_finddir(dir, name)` -> `child->ops->stat(child, &st)` for each entry. Falls back to `child->size` if no stat op.
 - [x] Entries packed sequentially in output buffer with 8-byte aligned NextEntryOffset. Last entry has NextEntryOffset = 0. Stops when buffer is full.
-- [x] ReturnSingleEntry flag (a6 bit 0): returns exactly 1 entry per call. Enumeration cursor stored in `FILE_OBJECT.dir_enum_index`.
-- [x] RestartScan flag (a6 bit 1): resets `FILE_OBJECT.dir_enum_index` to 0 before enumeration.
+- [x] ReturnSingleEntry flag (the ninth argument since section 35; a6 bit 0 before): returns exactly 1 entry per call. Enumeration cursor stored in `FILE_OBJECT.dir_enum_index`.
+- [x] RestartScan flag (the eleventh argument since section 35; a6 bit 1 before): resets `FILE_OBJECT.dir_enum_index` to 0 before enumeration.
 - [x] Commit: `"kernel: nt -- extended directory enumeration (FileDirectoryInfo, FileBothDir, FileIdBothDir)"` (7338e0a4)
 
 **Test checkpoint:** `NtQueryDirectoryFile(FileBothDirectoryInformation)` on `C:\` returns entries with valid timestamps and sizes. Entry names match VFS readdir output. 8.3 ShortName is populated (uppercase truncated). ReturnSingleEntry returns exactly 1 entry per call. RestartScan re-reads from the beginning.
@@ -1651,7 +1650,7 @@ Before this section every SSDT handler took six `uint64_t` registers and the tab
   - P3, completion pass at `eb896cdd4`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1441-1442`
   - Recommendation: Narrow the job claim to the fifth-argument ReturnLength and cross-reference section 6 for the remaining payload copies.
 - [x] [record] The timer closeout contradicts the recorded handle-width deferral
-  - Fixed: the record names the handle width section 35 holds
+  - Fixed: the record names the handle width, held by section 42 since the split
   - P3, completion pass at `eb896cdd4`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1546-1547`
   - Recommendation: State the verified timer width and identify the handle-width exception already assigned to section 35.
 
@@ -1721,8 +1720,9 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
 > - Queries through one directory handle are serialised (`nt_dir_query_lock_for`), and each entry is copied once through `vfs_readdir_entry` (IXFS under its volume lock), which tells a read failure (`STATUS_IO_DEVICE_ERROR`) from the end.
 > - A handle's position is chosen, used and advanced under its file object's `pos_lock` (taken before the node's `write_lock`).
 > - A call that takes an Event proves all of its caller memory first (`nt_io_prepare`, `nt_dir_prepare`, NtLockFile): a status block is required, a source is read-touched (`ProbeForReadTouch`), a destination write-touched, FileName captured.
-> - Decisions and their reversal costs: `todo/answers.md` Q131 and Q133 to Q137.
+> - Decisions and their reversal costs: `todo/answers.md` Q131, Q133 to Q137 and Q139.
 > - Not here: share and attribute effects (storage TODO-04 section 19), lock ownership by open and key (section 20), APC delivery (storage TODO-05 section 9), the FAT32 and NTFS driver fixes of round 3 (storage TODO-04 section 21, storage TODO-02 section 7, Q138).
+
 
 - [x] Passing native FileAttributes to IXFS set_attr overwrites inode permissions
   - P1, plan pass at `70184f215`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1699`
@@ -1884,6 +1884,23 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
   - P3, completion pass at `c4a6ee52a`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1713-1722`
   - Recommendation: Describe the two dispatch paths accurately, correct the disposition and handle-width references, and record the implemented first-expression conversion fix alongside its finding.
   - Fixed: the notes name both dispatch paths, the disposition item is at line 517, handle widths are section 42's, and the later-FileName finding records its fix.
+
+- [x] The directory-object regression accepts an empty second entry
+  - P3, reconciliation pass at `f19e0a9d3`, `user/test/test_fileio.c:666-684`
+  - Recommendation: Require both returned names to be nonempty and distinct. Reset and verify the adjacent row sentinel on both queries.
+  - Fixed: both names must be non-empty and differ, and the second query is also checked to leave the next row alone.
+- [x] Section 6 still contradicts the repaired native argument registry
+  - P3, reconciliation pass at `f19e0a9d3`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:377-395`
+  - Recommendation: Update the remaining ByteOffset reference to argument eight, distinguish historical behavior from current behavior, and reconcile the deferral note with the completed items and documented completion exception.
+  - Fixed: ByteOffset is the eighth argument, the bounce-buffer note is marked as the state before section 35, and the notes say the four items are done.
+- [x] Directory flags and handle-width ownership still have stale references
+  - P3, reconciliation pass at `f19e0a9d3`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1245-1246`
+  - Recommendation: Correct the directory argument positions and the remaining section 34 resolution note at line 1654. Preserve historical review recommendations verbatim.
+  - Fixed: ReturnSingleEntry and RestartScan are the ninth and eleventh arguments; the timer note names section 42 for the handle width.
+- [x] Failed fixture creation bypasses cleanup in the new retry regression
+  - P3, reconciliation pass at `f19e0a9d3`, `src/kernel/test/test_nt_file_native.c:764-768`
+  - Recommendation: Track successful fixture creation and route partial setup failures through cleanup that removes only entries created by this invocation.
+  - Fixed: the test removes exactly what it made, on every path.
 
 ---
 

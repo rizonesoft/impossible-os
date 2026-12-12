@@ -445,7 +445,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                                          | none       |    47 |
+| [/]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                                          | none       |    51 |
 | [/]  | `D02 T12 §43` | Review follow-up 2: Native signatures of the file services                                        | none       |     6 |
 | [ ]  | `D05 T04 §19` | Create options: share access, file attributes and the create race                                 | none       |     6 |
 | [ ]  | `D05 T04 §20` | Byte-range locks the Windows way                                                                  | none       |     3 |

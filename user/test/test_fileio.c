@@ -667,8 +667,11 @@ int main(void)
         for (k = 0; k < sizeof(firstname); k++)
             firstname[k] = one[0].name[k];
         og[4] = 0x77u;
+        for (k = 0; k < sizeof(one); k++)
+            ((char *)one)[k] = 0;
         qst = (long long)nt_syscall(SSDT_NtQueryDirectoryObject, NT_ARG(dh), NT_ARG(one), sizeof(one), 1ULL,
                                     0ULL, NT_ARG(&og[1]), NT_ARG(&og[4]));
+        UTEST_ASSERT(one[1].name[0] == '\0', "the second query leaves the next row alone too");
         UTEST_ASSERT(og[4] == 1 && og[1] == 2, "the next query returns one row and moves Context on");
         UTEST_ASSERT(og[0] == 0xA1A1A1A1u && og[2] == 0xB2B2B2B2u && og[3] == 0xC3C3C3C3u && og[5] == 0xD4D4D4D4u,
                      "again writing only its outputs");
@@ -680,7 +683,7 @@ int main(void)
                     break;
                 }
             }
-            UTEST_ASSERT(qst == 0 && firstname[0] != '\0' && !same,
+            UTEST_ASSERT(qst == 0 && firstname[0] != '\0' && one[0].name[0] != '\0' && !same,
                          "and the next single-entry query returns a different entry");
         }
 
