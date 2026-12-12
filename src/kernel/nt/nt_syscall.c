@@ -160,13 +160,13 @@ static uint32_t disposition_to_vfs(uint32_t disp, uint32_t access,
         vfs |= VFS_O_CREATE;
         break;
     case FILE_SUPERSEDE:    /* replace or create: as a delete, not a write */
-        vfs |= VFS_O_CREATE | VFS_O_TRUNC | VFS_O_SUPERSEDE;
+        vfs |= VFS_O_CREATE | VFS_O_TRUNC | VFS_O_SUPERSEDE | VFS_O_NONDIR;
         break;
     case FILE_OVERWRITE:    /* must exist, truncate */
-        vfs |= VFS_O_TRUNC;
+        vfs |= VFS_O_TRUNC | VFS_O_NONDIR;
         break;
     case FILE_OVERWRITE_IF: /* truncate or create */
-        vfs |= VFS_O_CREATE | VFS_O_TRUNC;
+        vfs |= VFS_O_CREATE | VFS_O_TRUNC | VFS_O_NONDIR;
         break;
     }
 
@@ -372,14 +372,9 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
                            : fst == STATUS_OBJECT_NAME_NOT_FOUND ? FILE_DOES_NOT_EXIST : 0);
         return fst;
     }
-    if (!(fo->vfs_node->type & VFS_FILE) && disposition != FILE_OPEN && disposition != FILE_OPEN_IF) {
-        /* A directory is never overwritten or superseded: the open collides,
-         * as FastFAT's open of an existing directory does. */
-        (void)ObpFreeHandle(&task_current()->handle_table, h);
-        ObDereferenceObject(fo);
-        nt_iosb(iosb, STATUS_OBJECT_NAME_COLLISION, FILE_EXISTS);
-        return STATUS_OBJECT_NAME_COLLISION;
-    }
+    /* A directory is never overwritten or superseded: VFS_O_NONDIR makes
+     * the VFS refuse it as a collision (FILE_EXISTS above), as FastFAT's
+     * open of an existing directory does, before a driver's open policy. */
 
     {
         uint64_t info;

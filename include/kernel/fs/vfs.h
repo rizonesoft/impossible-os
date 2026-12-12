@@ -35,6 +35,9 @@ _Static_assert(VFS_MAX_DRIVES == 26, "VFS drive letters must be A-Z (26)");
 #define VFS_O_SUPERSEDE  0x2000 /* with VFS_O_TRUNC: the open replaces the file,
                                  * which needs the delete reservation (others
                                  * must share delete) rather than write access */
+#define VFS_O_NONDIR     0x4000 /* the open replaces a file (a native overwrite
+                                 * or supersede): a directory collides, refused
+                                 * before its driver is asked */
 #define VFS_O_DELETE     0x1000 /* the open may delete the file (a native
                                  * DELETE right): shared only by FILE_SHARE_DELETE */
 #define VFS_O_SHARE_EXACT 0x800 /* bits 10:8 are the share mode as given: 0
@@ -200,7 +203,7 @@ struct vfs_node *vfs_open(const char *path, uint32_t flags);
  * VFS_O_CREATE: the VFS creates, then opens. */
 /* Why vfs_open_node refused an open (*err; 0 when it opened). */
 #define VFS_OPEN_ENOENT        1   /* no such file, or no drive */
-#define VFS_OPEN_EEXIST        2   /* VFS_O_EXCL: the name exists */
+#define VFS_OPEN_EEXIST        2   /* VFS_O_EXCL: the name exists; VFS_O_NONDIR: a directory */
 #define VFS_OPEN_EACCES        3   /* a truncate without write access */
 #define VFS_OPEN_EDELETE       4   /* the file is delete-pending */
 #define VFS_OPEN_ESHARE        5   /* another open's sharing refuses it */

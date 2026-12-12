@@ -356,6 +356,33 @@ static void test_ixfs_bitmap_geometry(void)
                    "a volume past 32-bit block addresses refused before sizing");
 }
 
+/* A read-only IXFS volume refuses, as read-only (-VFS_OPEN_EROFS), every
+ * open that would change a file and every create; a read open still opens. */
+static void test_ixfs_read_only_refuses_changing_opens(void)
+{
+    static const uint32_t refused[] = { VFS_O_WRITE, VFS_O_APPEND, VFS_O_TRUNC, VFS_O_SUPERSEDE, VFS_O_DELETE,
+                                        VFS_O_DELETE_ON_CLOSE };
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_vnode *vn = (struct ixfs_vnode *)vn_mem;
+
+    __builtin_memset(vol, 0, sizeof(*vol));
+    __builtin_memset(vn, 0, sizeof(*vn));
+    vn->vol = vol;
+    vn->node.fs_data = vn;
+    vn->node.type = VFS_FILE;
+    vol->read_only = 1;
+    TEST_ASSERT_EQ(ixfs_file_ops.open(&vn->node, VFS_O_READ), 0, "a read open of a read-only volume opens");
+    for (uint32_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++)
+        TEST_ASSERT_EQ(ixfs_file_ops.open(&vn->node, VFS_O_READ | refused[i]), -VFS_OPEN_EROFS,
+                       "a changing open of a read-only volume is refused as read-only");
+    vn->node.type = VFS_DIRECTORY;
+    TEST_ASSERT_EQ(ixfs_dir_ops.create(&vn->node, "N", VFS_FILE), -VFS_OPEN_EROFS, "and so is a create");
+    vol->read_only = 0;
+    TEST_ASSERT_EQ(ixfs_file_ops.open(&vn->node, VFS_O_READ | VFS_O_WRITE), 0, "a writable volume opens for writing");
+}
+
 /* A read-only volume takes no write into its cache, and a dirty block whose
  * eviction write fails stays cached rather than being dropped. */
 static void test_ixfs_cache_keeps_unwritten(void)
@@ -1194,6 +1221,8 @@ static void test_ixfs_promotion_rollback(void)
 
 void test_register_ixfs(void)
 {
+    test_suite_register_cat("IXFS: a read-only volume refuses changing opens",
+                            test_ixfs_read_only_refuses_changing_opens, TEST_CAT_FS);
     test_suite_register_cat("IXFS: journal head outside its slots refused",
                             test_ixfs_journal_bad_head, TEST_CAT_FS);
     test_suite_register_cat("IXFS: failed promotion and read-only truncate change nothing",

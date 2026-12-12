@@ -608,6 +608,7 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 - [ ] NTFS stat fails, not zeroes, when the MFT record cannot be read, and a data attribute in an extension record gives the true size (XREF: 02-kernel-core/TODO-12 section 43)
 - [ ] The read-only file attribute holds: queries report it, a write, overwrite or supersede open is STATUS_ACCESS_DENIED, delete-on-close and a delete disposition STATUS_CANNOT_DELETE (XREF: 02-kernel-core/TODO-12 section 43)
 - [ ] Directory opens honour native ShareAccess: share accounting with no 4-slot limit per node, so a directory many processes open is not refused (XREF: 02-kernel-core/TODO-12 section 43)
+- [ ] A supersede or overwrite carries NtCreateFile's FileAttributes: replacing a hidden or system file without those bits is STATUS_ACCESS_DENIED, under the volume lock (XREF: 02-kernel-core/TODO-12 section 43)
 
 **Test checkpoint:** `FAT32: a half-linked cluster stays allocated`, `FAT32: an open node keeps its directory`, `VFS: a truncate publishes the size under its lock` and `ntfs: a listing needs no node per entry` pass, and each fails with its fix removed.
 

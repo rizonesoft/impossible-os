@@ -589,6 +589,10 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int 
      * one asking for delete-on-close included (Windows: STATUS_DELETE_PENDING). */
     if (node->delete_on_close || node->delete_disposition)
         VFS_OPEN_FAIL(VFS_OPEN_EDELETE);
+    /* A file-replacing open of a directory collides before the driver's
+     * open policy (a read-only volume) is consulted. */
+    if ((flags & VFS_O_NONDIR) && !(node->type & VFS_FILE))
+        VFS_OPEN_FAIL(VFS_OPEN_EEXIST);
 
     /* The node exists now (found, or just created): the driver is asked to
      * open it, never to create it, so a read-only volume opens an existing

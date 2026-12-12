@@ -1466,10 +1466,13 @@ static void test_nt_create_failed_delivery_keeps_file(void)
         dname.Buffer = (uint16_t *)(uintptr_t)dpath;
         doa = oa;
         doa.ObjectName = &dname;
-        for (i = 0; i < 3; i++) {
+        for (i = 0; i < 6; i++) {
             dh = 0;
-            TEST_ASSERT_EQ((uint64_t)s43_create(&doa, GENERIC_WRITE, dispositions[i], 0, 0, &dh),
+            s43_read_only = i >= 3;   /* on a read-only volume too: a collision first */
+            TEST_ASSERT_EQ((uint64_t)s43_create(&doa, GENERIC_WRITE, dispositions[i % 3], 0, 0, &dh),
                            (uint64_t)STATUS_OBJECT_NAME_COLLISION, "a directory is not overwritten or superseded");
+            s43_read_only = 0;
+            TEST_ASSERT_EQ(s43_iosb.Information, (uint64_t)FILE_EXISTS, "as FILE_EXISTS");
             TEST_ASSERT_EQ(dh, (HANDLE)0, "and gives no handle");
             TEST_ASSERT_EQ(s43_dir.ref_count, 0u, "nor keeps the directory held");
             if (dh)

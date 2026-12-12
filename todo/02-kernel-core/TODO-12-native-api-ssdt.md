@@ -2220,6 +2220,9 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
 - [x] A supersede's delete reservation lasts only through the replacement: the slot keeps the handle's own access after (round 4)
 - [x] FILE_OPEN_IF of an existing file opens on a read-only volume: the VFS creates, then asks the driver only to open (round 4)
 - [x] Round 4 findings moved to 05-storage-filesystems/TODO-04 section 22: the read-only file attribute (P1) and directory sharing (P2)
+- [x] IXFS on a read-only volume refuses changing opens and creates as write-protected (round 5)
+- [x] An overwrite or supersede of a directory collides (VFS_O_NONDIR) before a read-only driver's open policy (round 5)
+- [x] Round 5 finding moved to 05-storage-filesystems/TODO-04 section 22: FileAttributes matching the hidden and system bits on replace (P1)
 - [x] Round 1 storage findings (FAT32 recreate during close, cluster zeroing and FAT ordering, IXFS inline overwrite, NTFS metadata, concurrent final close) moved to 05-storage-filesystems/TODO-04 section 22
 - [x] Round 1 lane script findings (lane 10 and 14 restart over unpushed commits, steer delivery on a failed capture) moved to 00-infrastructure/TODO-11 section 38
 

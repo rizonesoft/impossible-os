@@ -8,7 +8,14 @@
 
 static int ixfs_file_open(struct vfs_node *node, uint32_t flags)
 {
-    (void)node; (void)flags;
+    struct ixfs_vnode *v = node ? (struct ixfs_vnode *)node->fs_data : (struct ixfs_vnode *)0;
+
+    /* A read-only volume (an old format, a device with no write path, an
+     * unreadable snapshot or checksum table) refuses every changing open. */
+    if (v && v->vol && v->vol->read_only &&
+        (flags & (VFS_O_WRITE | VFS_O_APPEND | VFS_O_TRUNC | VFS_O_SUPERSEDE | VFS_O_DELETE |
+                  VFS_O_DELETE_ON_CLOSE)))
+        return -VFS_OPEN_EROFS;
     return 0;
 }
 
@@ -562,7 +569,7 @@ static int ixfs_create(struct vfs_node *parent, const char *name, uint8_t type)
     struct ixfs_volume *vol = pv->vol;
     uint32_t new_ino;
 
-    if (vol->read_only) return -1;
+    if (vol->read_only) return -VFS_OPEN_EROFS;
     struct ixfs_inode new_inode;
     uint32_t dir_block;
     uint8_t *data_buf;
