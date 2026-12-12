@@ -888,14 +888,38 @@ static mutex_t *nt_dir_query_lock_for(FILE_OBJECT *fo)
     return &fo->dir_lock;
 }
 
-/* The smallest record `info_class` can hold (a one-character name), or 0 for
- * a class whose records are not sized here. */
-static uint32_t dirq_min_record(uint32_t info_class)
+/* The kernel buffer a query needs: one record for the legacy class 0 and for
+ * a single-entry query, the caller's whole buffer otherwise. */
+static uint64_t nt_dir_query_cap(uint32_t info_class, uint32_t single)
+{
+    if (info_class == 0)
+        return 256u;
+    if (single)
+        return FILE_ID_BOTH_DIR_INFO_FIXED_SIZE + 2u * 255u;
+    return ~(uint64_t)0;
+}
+
+/* The fewest characters a name matching `expr` can have: every character
+ * but the wildcards that may match nothing ('*', '<', and the DOS '>' and
+ * '"'), and never fewer than one. */
+static uint32_t dirq_expr_min_chars(const char *expr)
+{
+    uint32_t n = 0;
+
+    for (; *expr; expr++)
+        if (*expr != '*' && *expr != '<' && *expr != '>' && *expr != '"')
+            n++;
+    return n ? n : 1u;
+}
+
+/* The smallest record of `info_class` holding a name of `chars` characters,
+ * or 0 for a class whose records are not sized here. */
+static uint32_t dirq_min_record(uint32_t info_class, uint32_t chars)
 {
     switch (info_class) {
-    case FileDirectoryInformation:       return FILE_DIR_INFO_FIXED_SIZE + 2u;
-    case FileBothDirectoryInformation:   return FILE_BOTH_DIR_INFO_FIXED_SIZE + 2u;
-    case FileIdBothDirectoryInformation: return FILE_ID_BOTH_DIR_INFO_FIXED_SIZE + 2u;
+    case FileDirectoryInformation:       return FILE_DIR_INFO_FIXED_SIZE + 2u * chars;
+    case FileBothDirectoryInformation:   return FILE_BOTH_DIR_INFO_FIXED_SIZE + 2u * chars;
+    case FileIdBothDirectoryInformation: return FILE_ID_BOTH_DIR_INFO_FIXED_SIZE + 2u * chars;
     default:                             return 0;
     }
 }
@@ -960,6 +984,7 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
     /* Get starting index */
     {
         uint32_t start_index = fo ? fo->dir_enum_index : 0;
+        uint32_t min_record;
 #ifdef KERNEL_TESTS
         {
             void (*pause)(void) = __atomic_load_n(&s_dir_query_test_pause, __ATOMIC_ACQUIRE);
@@ -993,7 +1018,10 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
             return STATUS_SUCCESS;
         }
 
-        /* Extended info classes: pack entries into the output buffer */
+        /* Extended info classes: pack entries into the output buffer. A
+         * batch ends once the space left cannot hold the smallest record a
+         * matching name needs. */
+        min_record = dirq_min_record(info_class, dirq_expr_min_chars(expr));
         while (1) {
             struct vfs_stat st;
             struct vfs_node *child;
@@ -1151,7 +1179,7 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
                 break;
             /* A buffer that cannot hold another record ends the batch here,
              * before the next entry is read and matched. */
-            if ((uint64_t)offset + dirq_min_record(info_class) > buf_size)
+            if ((uint64_t)offset + min_record > buf_size)
                 break;
         }
 
@@ -1180,6 +1208,11 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
     return STATUS_SUCCESS;
 }
 #ifdef KERNEL_TESTS
+uint64_t nt_dir_query_cap_test(uint32_t info_class, uint32_t single)
+{
+    return nt_dir_query_cap(info_class, single);
+}
+
 /* The listing of a directory node through a file object the test made, under
  * the handle's query lock, so a fixture directory can fail an entry read or a
  * lookup on demand. */
@@ -1289,7 +1322,10 @@ static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
      * handle (or two duplicates of it) never return the same entry. The
      * no-handle form has no cursor to share. The entries are packed in a
      * kernel buffer and reach the caller after the lock is released. */
-    kb = nt_io_buf_get(buf_size, &kn);
+    /* One record (the legacy class's NUL-terminated name, or a single entry)
+     * needs no more than the largest record a 255-character name makes. */
+    kb = nt_io_buf_get(buf_size < nt_dir_query_cap(info_class, return_single)
+                       ? buf_size : nt_dir_query_cap(info_class, return_single), &kn);
     if (!kb) {
         nt_iosb(iosb, STATUS_INSUFFICIENT_RESOURCES, 0);
         return STATUS_INSUFFICIENT_RESOURCES;

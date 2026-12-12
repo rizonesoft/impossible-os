@@ -865,6 +865,7 @@ static void s35_pos_run(void (*fn)(void *))
 static struct vfs_node s35_fx_dir, s35_fx_kids[3];
 static int s35_fx_bad_index = -1;
 static char s35_fx_bad_name;
+static int s35_fx_txt;                               /* names are "A.TXT" and so on */
 
 static uint32_t s35_fx_reads;
 
@@ -878,6 +879,8 @@ static int s35_fx_readdir(struct vfs_node *node, uint32_t index, struct vfs_dire
         return VFS_DIR_END;
     memset(out, 0, sizeof(*out));
     out->name[0] = (char)('A' + index);
+    if (s35_fx_txt)
+        memcpy(out->name + 1, ".TXT", 5);
     out->type = VFS_FILE;
     return VFS_DIR_ENTRY;
 }
@@ -885,7 +888,8 @@ static int s35_fx_readdir(struct vfs_node *node, uint32_t index, struct vfs_dire
 static struct vfs_node *s35_fx_finddir(struct vfs_node *node, const char *name)
 {
     (void)node;
-    if (name[0] == s35_fx_bad_name || name[0] < 'A' || name[0] > 'C' || name[1])
+    if (name[0] == s35_fx_bad_name || name[0] < 'A' || name[0] > 'C' ||
+        (s35_fx_txt ? strcmp(name + 1, ".TXT") != 0 : name[1] != 0))
         return (struct vfs_node *)0;
     return &s35_fx_kids[name[0] - 'A'];
 }
@@ -999,6 +1003,37 @@ static void test_nt_dir_full_batch_stops(void)
     TEST_ASSERT_EQ(fo.dir_enum_index, 1u, "the cursor stands on B");
     if (fo.search_expr)
         kfree(fo.search_expr);
+
+    /* Filtered by "*.TXT": 68 bytes are left after A.TXT, more than a one-letter
+     * record needs and less than any matching name's (72). */
+    {
+        static uint8_t fbuf[80u + 68u];
+        FILE_OBJECT ff;
+
+        TEST_ASSERT_EQ(FILE_DIR_INFO_FIXED_SIZE, 64u, "a FileDirectoryInformation header is 64 bytes");
+        memset(&ff, 0, sizeof(ff));
+        mutex_init(&ff.dir_lock, "nt_dir_query");
+        ff.vfs_node = &s35_fx_dir;
+        ff.search_expr = (char *)kmalloc(6);
+        if (!ff.search_expr) { TEST_SKIP("no memory for the expression"); return; }
+        memcpy(ff.search_expr, "*.TXT", 6);
+        s35_fx_txt = 1;
+        s35_fx_reads = 0;
+        TEST_ASSERT_EQ((uint64_t)nt_dir_query_test(&ff, &s35_fx_dir, fbuf, sizeof(fbuf), &info,
+                                                   FileDirectoryInformation, 0),
+                       (uint64_t)STATUS_SUCCESS, "a filtered batch fills what fits");
+        TEST_ASSERT_EQ(s35_fx_reads, 1u, "and reads no entry a matching name could not follow");
+        TEST_ASSERT_EQ(ff.dir_enum_index, 1u, "the cursor stands on the next entry");
+        s35_fx_txt = 0;
+        kfree(ff.search_expr);
+    }
+
+    /* One record needs a buffer of one record, whatever the caller offers. */
+    TEST_ASSERT_EQ(nt_dir_query_cap_test(0, 1), 256u, "the legacy class asks for one name");
+    TEST_ASSERT_EQ(nt_dir_query_cap_test(FileIdBothDirectoryInformation, 1),
+                   (uint64_t)FILE_ID_BOTH_DIR_INFO_FIXED_SIZE + 510u, "a single entry for the largest record");
+    TEST_ASSERT_EQ(nt_dir_query_cap_test(FileDirectoryInformation, 0), ~(uint64_t)0,
+                   "and a batch for the caller's buffer");
 }
 
 /* Queries through different FILE_OBJECTs never wait on each other: the query
