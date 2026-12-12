@@ -175,7 +175,11 @@ void vfs_path_fold(const char *in, char *out, uint32_t max);
 /* Open a file/directory by path (e.g. "C:\\Users\\file.txt") */
 struct vfs_node *vfs_open(const char *path, uint32_t flags);
 
-/* Close a file/directory */
+/* Close a file/directory. vfs_close_as closes one handle opened with `flags`:
+ * its own handle entry, and VFS_O_DELETE_ON_CLOSE in `flags` marks the file
+ * for deletion as this handle closes (the last handle unlinks it). vfs_close
+ * closes with the node's last open flags, without delete-on-close. */
+int vfs_close_as(struct vfs_node *node, uint32_t flags);
 int vfs_close(struct vfs_node *node);
 
 /* The VFS read and write operations take a 32-bit offset. A handle position

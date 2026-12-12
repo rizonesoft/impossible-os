@@ -350,6 +350,22 @@ static void test_vfs_truncate_publishes_size(void)
 static struct vfs_node test_doc_root, test_doc_file;
 static uint32_t test_doc_unlinks;
 static uint32_t test_doc_ref_at_unlink;
+static uint32_t test_doc_ref_at_close;
+
+/* The file's close records whether its handle still held it; its truncate
+ * fails, as a read-only volume's does. */
+static int test_doc_close(struct vfs_node *node)
+{
+    test_doc_ref_at_close = node->ref_count;
+    return 0;
+}
+
+static int test_doc_truncate(struct vfs_node *node, uint64_t size)
+{
+    (void)node;
+    (void)size;
+    return -1;
+}
 
 static struct vfs_node *test_doc_finddir(struct vfs_node *dir, const char *name)
 {
@@ -370,13 +386,16 @@ static void test_vfs_failed_delete_on_close_open(void)
 {
     static struct vfs_ops ops;
     static struct vfs_fs_driver drv;
-    static const struct vfs_ops file_ops;
+    static struct vfs_ops file_ops;
     struct vfs_node *h[VFS_MAX_HANDLES];
     char path[4] = { 0, ':', '\\', 0 }, fpath[5];
     char letter = 0, c;
     uint32_t i, opened = 0;
 
     memset(&ops, 0, sizeof(ops));
+    memset(&file_ops, 0, sizeof(file_ops));
+    file_ops.close = test_doc_close;
+    file_ops.truncate = test_doc_truncate;
     ops.finddir = test_doc_finddir;
     ops.unlink = test_doc_unlink;
     drv.name = "test-doc";
@@ -385,7 +404,7 @@ static void test_vfs_failed_delete_on_close_open(void)
     memset(&test_doc_root, 0, sizeof(test_doc_root));
     memset(&test_doc_file, 0, sizeof(test_doc_file));
     test_doc_file.type = VFS_FILE;
-    test_doc_file.ops = (struct vfs_ops *)&file_ops;
+    test_doc_file.ops = &file_ops;
     test_doc_file.parent = &test_doc_root;
     memcpy(test_doc_file.name, "F", 2);
     test_doc_unlinks = 0;
@@ -421,10 +440,23 @@ static void test_vfs_failed_delete_on_close_open(void)
     h[0] = vfs_open(fpath, VFS_O_READ | VFS_O_DELETE_ON_CLOSE);
     TEST_ASSERT_NOT_NULL(h[0], "a delete-on-close open with a free slot succeeds");
     if (h[0])
-        vfs_close(h[0]);
+        vfs_close_as(h[0], VFS_O_READ | VFS_O_DELETE_ON_CLOSE);
     TEST_ASSERT_EQ(test_doc_unlinks, 1u, "its last close unlinks the file");
     TEST_ASSERT_EQ(test_doc_ref_at_unlink, 1u, "while the closing handle still holds the node");
+    TEST_ASSERT_EQ(test_doc_ref_at_close, 1u, "and the driver's close runs before the node is released");
     TEST_ASSERT_EQ(test_doc_file.ref_count, 0u, "and the node is released after");
+
+    /* A truncating open that fails leaves the reader's handle entry closable:
+     * every slot is free once the reader closes. */
+    h[0] = vfs_open(fpath, VFS_O_READ);
+    TEST_ASSERT_NULL(vfs_open(fpath, VFS_O_WRITE | VFS_O_TRUNC), "a truncating open the driver refuses fails");
+    TEST_ASSERT_EQ(test_doc_file.flags, (uint32_t)VFS_O_READ, "and leaves the node's open flags as they were");
+    if (h[0])
+        vfs_close(h[0]);
+    opened = 0;
+    for (i = 0; i < VFS_MAX_HANDLES; i++)
+        opened += test_doc_file.open_handles[i].active;
+    TEST_ASSERT_EQ(opened, 0u, "so the reader's close frees its slot and none is left behind");
     (void)path;
     (void)vfs_unmount(letter);
 }

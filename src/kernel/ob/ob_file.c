@@ -28,7 +28,7 @@ static void file_on_close(void *body, uint32_t handle_count)
         pipe_close(fo->pipe_id, fo->pipe_end);
         fo->pipe_id = -1;
     } else if (fo->vfs_node) {
-        vfs_close(fo->vfs_node);
+        vfs_close_as(fo->vfs_node, __atomic_load_n(&fo->access, __ATOMIC_ACQUIRE));
         fo->vfs_node = NULL;
     }
 }
@@ -45,7 +45,7 @@ static void file_on_delete(void *body)
         pipe_close(fo->pipe_id, fo->pipe_end);
         fo->pipe_id = -1;
     } else if (fo->vfs_node) {
-        vfs_close(fo->vfs_node);
+        vfs_close_as(fo->vfs_node, __atomic_load_n(&fo->access, __ATOMIC_ACQUIRE));
         fo->vfs_node = NULL;
     }
     if (fo->path) {
@@ -112,7 +112,7 @@ HANDLE ob_create_file_handle(const char *path, uint32_t access)
 
     fo = (FILE_OBJECT *)ob_alloc_object(ObpFileType);
     if (!fo) {
-        vfs_close(node);
+        vfs_close_as(node, access & ~(uint32_t)VFS_O_DELETE_ON_CLOSE);
         return INVALID_HANDLE_VALUE;
     }
 
@@ -142,15 +142,26 @@ HANDLE ob_create_file_handle(const char *path, uint32_t access)
     }
 
     h = ObpAllocateHandle(&task_current()->handle_table, fo, access, 0);
-    /* Drop the creation ref -- the handle holds its own */
-    ObDereferenceObject(fo);
-
     if (h == INVALID_HANDLE_VALUE) {
-        /* Handle alloc failed; deref already triggered on_delete -> vfs_close */
+        /* No handle: the open's delete-on-close is withdrawn before the
+         * creation ref's drop closes the node (on_delete). */
+        __atomic_and_fetch(&fo->access, ~(uint32_t)VFS_O_DELETE_ON_CLOSE, __ATOMIC_RELEASE);
+        ObDereferenceObject(fo);
         return INVALID_HANDLE_VALUE;
     }
-
+    /* Drop the creation ref -- the handle holds its own */
+    ObDereferenceObject(fo);
     return h;
+}
+
+void ob_file_withdraw_delete(HANDLE h)
+{
+    HANDLE_TABLE_ENTRY *entry = ObpLookupHandle(&task_current()->handle_table, h);
+    void *obj = entry ? __atomic_load_n(&entry->object, __ATOMIC_ACQUIRE) : (void *)0;
+
+    if (obj && OB_HEADER_FROM_BODY(obj)->type == ObpFileType)
+        __atomic_and_fetch(&((FILE_OBJECT *)obj)->access, ~(uint32_t)VFS_O_DELETE_ON_CLOSE,
+                           __ATOMIC_RELEASE);
 }
 
 int ob_file_handle_may(const HANDLE_TABLE_ENTRY *entry, uint32_t access)

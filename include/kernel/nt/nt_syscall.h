@@ -27,6 +27,9 @@ void nt_syscall_register_ssdt(void);
 void nt_dir_query_test_pause(void (*fn)(void));
 /* The next directory query's copy to its caller fails, once. */
 void nt_dir_query_test_fail_delivery(void);
+/* With `on`, the next NtCreateFile or NtOpenFile's copy of its handle to the
+ * caller fails, once; 0 disarms it. */
+void nt_create_test_fail_delivery(int on);
 /* Test seam: run `fn` inside a native file read or write, between choosing
  * the handle's position and moving bytes at it. NULL removes it. */
 void nt_file_io_test_pause(void (*fn)(void));

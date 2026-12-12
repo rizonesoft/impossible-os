@@ -376,7 +376,25 @@ int main(void)
                 UTEST_ASSERT(st == 0 && cblk[2] == 5 && rb[0] == 'a' && rb[1] == 'b' && rb[2] == 'c' &&
                                  rb[3] == 'd' && rb[4] == 'e',
                              "and the file still holds its five bytes");
+                {
+                    /* A delete-on-close open whose handle cannot be delivered
+                     * fails, and deletes nothing: the file outlives its last
+                     * handle below. */
+                    st = (long long)nt_syscall(SSDT_NtCreateFile, 0xFFFF800000001000ULL, 0x80010000ULL,
+                                               NT_ARG(&coa), NT_ARG(&cblk[1]), 0ULL, 0ULL, 7ULL, 1ULL,
+                                               0x1000ULL, 0ULL, 0ULL);
+                    UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL,
+                                 "a delete-on-close open with an undeliverable handle is refused");
+                }
                 UTEST_ASSERT(sys_closehandle((long)ch[1]) == 0, "the new file's handle closes");
+                {
+                    unsigned long long rh = 0;
+                    st = (long long)nt_syscall(SSDT_NtCreateFile, NT_ARG(&rh), 0x80000000ULL, NT_ARG(&coa),
+                                               NT_ARG(&cblk[1]), 0ULL, 0ULL, 7ULL, 1ULL, 0ULL, 0ULL, 0ULL);
+                    UTEST_ASSERT(st == 0 && rh != 0, "so the file is still there after its last handle closed");
+                    if (st == 0 && rh != 0)
+                        (void)sys_closehandle((long)rh);
+                }
                 /* Nothing to move is still a request on a handle: a closed one
                  * is refused, a zero-length read or write included. */
                 st = (long long)nt_syscall(SSDT_NtReadFile, ch[1], 0ULL, 0ULL, 0ULL, NT_ARG(&cblk[1]),

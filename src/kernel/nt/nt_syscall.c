@@ -244,6 +244,15 @@ static FILE_OBJECT *nt_io_file(HANDLE fd, HANDLE_TABLE_ENTRY **entry_out)
  * ShareAccess and FileAttributes are checked by the services and acted on by
  * the VFS once its create options (share reservation, file attributes) land.
  * ----------------------------------------------------------------------- */
+#ifdef KERNEL_TESTS
+static int s_create_test_fail_put;
+
+void nt_create_test_fail_delivery(int on)
+{
+    __atomic_store_n(&s_create_test_fail_put, on ? 1 : 0, __ATOMIC_RELEASE);
+}
+#endif
+
 static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
                                OBJECT_ATTRIBUTES *oa, IO_STATUS_BLOCK *iosb,
                                uint32_t disposition, uint32_t options)
@@ -325,9 +334,16 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
     {
         uint64_t info;
 
-        ep = nt_put(out_handle, &h, sizeof(h));
+#ifdef KERNEL_TESTS
+        if (__atomic_exchange_n(&s_create_test_fail_put, 0, __ATOMIC_ACQ_REL))
+            ep = STATUS_ACCESS_VIOLATION;
+        else
+#endif
+            ep = nt_put(out_handle, &h, sizeof(h));
         if (!NT_SUCCESS(ep)) {
-            /* The caller never learned the handle: it is closed, not left. */
+            /* The caller never learned the handle: it is closed, not left,
+             * and its open's delete-on-close is withdrawn first. */
+            ob_file_withdraw_delete(h);
             (void)ObpFreeHandle(&task_current()->handle_table, h);
             return ep;
         }

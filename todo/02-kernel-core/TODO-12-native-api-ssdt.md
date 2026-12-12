@@ -2082,6 +2082,19 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: `vfs_close` unlinks while the closing handle still holds the node, then drops the reference (red-first, same test)
 - [x] FAT32 rename and listing-ownership (P1) and three backend test findings (P3) of the plan pass moved to 05-storage-filesystems/TODO-04 section 22
 
+- [x] Failed native handle allocation still deletes the file
+  - P1, plan pass at `dc4894731`, `src/kernel/fs/vfs.c:595-600`
+  - Recommendation: Commit the delete disposition only after successful handle acquisition and delivery, or provide a rollback close that cancels this request while preserving any earlier disposition. Test object allocation failure, handle-table exhaustion and failed handle delivery.
+  - Fixed: delete-on-close is the handle's, applied by `vfs_close_as` at its close; a failed allocation or delivery withdraws it first (red-first: "NT file: an undelivered delete-on-close open deletes nothing")
+- [x] Failed truncate-on-open leaves an existing handle's share entry stranded
+  - P2, plan pass at `dc4894731`, `src/kernel/fs/vfs.c:574-591`
+  - Recommendation: Preserve existing handle bookkeeping across failed backend opens and truncations. Associate close with the acquired slot or restore the previous flags on rollback. Add a regression that repeats the mixed-access failure and verifies all slots are reusable.
+  - Fixed: a failed open restores the node's flags, and a native handle closes its own entry by its access (red-first, "VFS: a failed delete-on-close open deletes nothing")
+- [x] FAT32 slot can be recycled before backend close
+  - P2, plan pass at `dc4894731`, `src/kernel/fs/vfs.c:630-634`
+  - Recommendation: Keep the closing reference until the backend close callback returns, save its result, then release the reference. Exercise slot eviction between unlink and backend close and verify that the original callback runs exactly once.
+  - Fixed: `vfs_close_as` drops the reference after the driver's close returns (red-first, same VFS test)
+
 ---
 
 ## OS Comparison

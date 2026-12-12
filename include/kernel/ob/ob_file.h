@@ -64,6 +64,11 @@ void ob_file_type_init(void);
  */
 HANDLE ob_create_file_handle(const char *path, uint32_t access);
 
+/* The open behind handle `h` asked for delete-on-close, and its caller never
+ * received the handle: its close deletes nothing. Called before the handle is
+ * freed on a failed delivery. */
+void ob_file_withdraw_delete(HANDLE h);
+
 /* A handle to a file may do (VFS_O_READ, VFS_O_WRITE) what both it and the open
  * it came from may: a duplicate can have been given less. */
 int ob_file_handle_may(const HANDLE_TABLE_ENTRY *entry, uint32_t access);

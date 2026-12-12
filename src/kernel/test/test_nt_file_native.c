@@ -766,6 +766,83 @@ static void s35_conc_worker(void *arg)
     }
 }
 
+/* A delete-on-close open whose handle never reaches its caller deletes
+ * nothing. A drive of the test's own: its root finds one file "F" and counts
+ * the unlinks the VFS asks of it, so a deletion is seen whatever the system
+ * drive's driver does. */
+static struct vfs_node s43_root, s43_file;
+static uint32_t s43_unlinks;
+
+static struct vfs_node *s43_finddir(struct vfs_node *dir, const char *name)
+{
+    (void)dir;
+    return (name[0] == 'F' && name[1] == '\0') ? &s43_file : (struct vfs_node *)0;
+}
+
+static int s43_unlink(struct vfs_node *dir, const char *name)
+{
+    (void)dir;
+    (void)name;
+    s43_unlinks++;
+    return 0;
+}
+
+static void test_nt_create_failed_delivery_keeps_file(void)
+{
+    static struct vfs_ops ops, file_ops;
+    static struct vfs_fs_driver drv;
+    static char path[] = "?:\\F";
+    static UNICODE_STRING name;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK iosb;
+    HANDLE holder, kh = 0;
+    char letter = 0, c;
+
+    memset(&ops, 0, sizeof(ops));
+    memset(&file_ops, 0, sizeof(file_ops));
+    ops.finddir = s43_finddir;
+    ops.unlink = s43_unlink;
+    drv.name = "test-s43";
+    drv.ops = &ops;
+    drv.priv_data = (void *)0;
+    memset(&s43_root, 0, sizeof(s43_root));
+    memset(&s43_file, 0, sizeof(s43_file));
+    s43_file.type = VFS_FILE;
+    s43_file.ops = &file_ops;
+    s43_file.parent = &s43_root;
+    s43_file.name[0] = 'F';
+    s43_unlinks = 0;
+    for (c = 'Z'; c > 'C' && !letter; c--)
+        if (vfs_mount(c, &drv, &s43_root) == 0)
+            letter = c;
+    if (!letter) {
+        TEST_SKIP("no free drive letter");
+        return;
+    }
+    path[0] = letter;
+    name.Length = sizeof(path) - 1;
+    name.MaximumLength = sizeof(path);
+    name.Buffer = (uint16_t *)(uintptr_t)path;
+    holder = ob_create_file_handle(path, VFS_O_READ);
+    TEST_ASSERT(holder != INVALID_HANDLE_VALUE, "the file opens");
+    memset(&oa, 0, sizeof(oa));
+    oa.Length = sizeof(oa);
+    oa.ObjectName = &name;
+    nt_create_test_fail_delivery(1);
+    {
+        const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)&kh, GENERIC_READ | 0x00010000u, (uint64_t)&oa,
+                                            (uint64_t)&iosb, 0, 0, 7, FILE_OPEN, FILE_DELETE_ON_CLOSE };
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtCreateFile, w), (uint64_t)STATUS_ACCESS_VIOLATION,
+                       "a delete-on-close open whose handle cannot be delivered fails");
+    }
+    nt_create_test_fail_delivery(0);
+    if (holder != INVALID_HANDLE_VALUE)
+        NtClose(&task_current()->handle_table, holder);
+    TEST_ASSERT_EQ(s43_unlinks, 0u, "and the file outlives its last handle");
+    TEST_ASSERT_EQ(s43_file.ref_count, 0u, "every handle released the file");
+    (void)vfs_unmount(letter);
+}
+
 /* A batch the caller never received is not consumed: the cursor moved before
  * the copy to the caller, so a failed copy lost its entries for good. */
 #define S35_DELIVER_DIR "C:\\Impossible\\test_s35_deliver"
@@ -1457,6 +1534,8 @@ void test_register_nt_file_native(void)
     test_suite_register_cat("NT file: the Event of a native call", test_nt_io_completion, TEST_CAT_FS);
     test_suite_register_cat("NT file: a listing the caller never received is not consumed",
                             test_nt_query_directory_failed_delivery, TEST_CAT_FS);
+    test_suite_register_cat("NT file: an undelivered delete-on-close open deletes nothing",
+                            test_nt_create_failed_delivery_keeps_file, TEST_CAT_FS);
     test_suite_register_cat("NT file: a full directory batch stops", test_nt_dir_full_batch_stops, TEST_CAT_FS);
     test_suite_register_cat("NT file: directory queries on different objects are independent",
                             test_nt_dir_queries_independent, TEST_CAT_FS);

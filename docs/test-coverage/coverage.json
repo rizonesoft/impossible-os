@@ -1,6 +1,6 @@
 {
-  "total_suites": 4032,
-  "total_assertions": 20805,
+  "total_suites": 4033,
+  "total_assertions": 20813,
   "files": [
     {"file": "test_ab_boot.c", "suites": 60, "assertions": 165},
     {"file": "test_acpi_ec.c", "suites": 42, "assertions": 168},
@@ -73,7 +73,7 @@
     {"file": "test_mmap.c", "suites": 1, "assertions": 2},
     {"file": "test_nls.c", "suites": 96, "assertions": 331},
     {"file": "test_nt_audit.c", "suites": 9, "assertions": 34},
-    {"file": "test_nt_file_native.c", "suites": 17, "assertions": 190},
+    {"file": "test_nt_file_native.c", "suites": 18, "assertions": 194},
     {"file": "test_nt_misc.c", "suites": 10, "assertions": 40},
     {"file": "test_nt_sync.c", "suites": 14, "assertions": 89},
     {"file": "test_nt_types.c", "suites": 51, "assertions": 210},
@@ -133,7 +133,7 @@
     {"file": "test_user_vm.c", "suites": 12, "assertions": 156},
     {"file": "test_usermode.c", "suites": 0, "assertions": 0},
     {"file": "test_usermode_launcher.c", "suites": 224, "assertions": 1078},
-    {"file": "test_vfs.c", "suites": 16, "assertions": 67},
+    {"file": "test_vfs.c", "suites": 16, "assertions": 71},
     {"file": "test_vmm.c", "suites": 30, "assertions": 233},
     {"file": "test_vpd.c", "suites": 2, "assertions": 22},
     {"file": "test_watchdog.c", "suites": 16, "assertions": 17}

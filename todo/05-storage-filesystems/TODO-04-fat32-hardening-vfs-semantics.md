@@ -593,6 +593,8 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 - [ ] NTFS recovery and extended enumeration remain unverified
   - P3, 02-kernel-core/TODO-12 section 43 plan pass at `2e50fcfa3`, `src/kernel/test/test_ntfs_parse.c:336-372`
   - Recommendation: Make the child record readable after an injected failure and assert its recovered size. Exercise native extended enumeration with the pool held full, including exhaustion and restart.
+- [ ] Delete-on-close deletes on IXFS, the system drive: IXFS nodes name no directory (`node.parent` is NULL), so `vfs_close_as` cannot unlink them
+  - Found in 02-kernel-core/TODO-12 section 43. Done when a delete-on-close file on C: is gone after its last handle closes.
 
 **Test checkpoint:** `FAT32: a half-linked cluster stays allocated`, `FAT32: an open node keeps its directory`, `VFS: a truncate publishes the size under its lock` and `ntfs: a listing needs no node per entry` pass, and each fails with its fix removed.
 
