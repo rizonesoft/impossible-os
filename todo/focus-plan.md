@@ -109,25 +109,17 @@ The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md 
 
 ## 4. The Windows 11 desktop base
 
-The shell modelled on Windows 11 (Q122). Its art, wallpapers and cursors come from Impossible Brand: the brand import kind, the switch-over to the pack, then the pack's defaults (the Silk wallpaper pair and the Windows 11 cursor theme, with the Mac set selectable), operator 2026-12-12, Q145.
+The shell modelled on Windows 11 (Q122).
 
-| Done | Section       | Deliverable                                                       | Needs    | Items |
-| :--: | ------------- | ----------------------------------------------------------------- | -------- | ----: |
-| [x]  | `D08 T03 §1`  | `theme_t` Struct                                                  | none     |     5 |
-| [x]  | `D08 T01 §1`  | Render-Target Allocator, Views, and Cached Layers                 | none     |    12 |
-| [x]  | `D08 T01 §18` | Avoid duplicate display writes during drags                       | none     |     6 |
-| [ ]  | `D08 T01 §2`  | Clip, Transform, and State Stack                                  | none     |     7 |
-| [ ]  | `D08 T03 §2`  | `theme_get()` Singleton                                           | none     |     5 |
-| [ ]  | `D08 T04 §1`  | Core Tween Engine                                                 | none     |     7 |
-| [ ]  | `D08 T07 §1`  | Semantic Node Tree, Roles, States, Values, and Action Descriptors | none     |     8 |
-| [ ]  | `D09 T02 §1`  | Extension-to-App Mapping                                          | none     |     7 |
-| [/]  | `D08 T01 §11` | Icon and Cursor Contract for Impossible Brand                     | none     |     9 |
-| [ ]  | `D08 T01 §16` | Verified Icon Render and Install Pipeline on the Contract         | operator |    10 |
-| [ ]  | `D08 T01 §17` | Compiler-Evaluated Brand Contract Inputs                          | none     |     4 |
-| [ ]  | `D08 T01 §12` | Brand Import Kind -- Explicit Resource Mappings                   | none     |     5 |
-| [ ]  | `D08 T01 §13` | Switch-over to the Brand Pack                                     | none     |     8 |
-| [ ]  | `D08 T01 §15` | Asset Loader and Packer Integrity                                 | none     |     9 |
-| [ ]  | `D08 T01 §14` | Adopt Redesigned Defaults from the Brand Pack                     | none     |     9 |
+| Done | Section      | Deliverable                                                       | Needs | Items |
+| :--: | ------------ | ----------------------------------------------------------------- | ----- | ----: |
+| [x]  | `D08 T03 §1` | `theme_t` Struct                                                  | none  |     5 |
+| [ ]  | `D08 T01 §1` | Render-Target Allocator, Views, and Cached Layers                 | none  |     8 |
+| [ ]  | `D08 T01 §2` | Clip, Transform, and State Stack                                  | none  |     7 |
+| [ ]  | `D08 T03 §2` | `theme_get()` Singleton                                           | none  |     5 |
+| [ ]  | `D08 T04 §1` | Core Tween Engine                                                 | none  |     7 |
+| [ ]  | `D08 T07 §1` | Semantic Node Tree, Roles, States, Values, and Action Descriptors | none  |     8 |
+| [ ]  | `D09 T02 §1` | Extension-to-App Mapping                                          | none  |     7 |
 
 ## 5. The SDK comes in
 
@@ -217,4 +209,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                      | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                        | none  |    13 |
 
-<!-- track: end sha256=24139755aa3c4152e3854374f89c3e1ee1736035357d85b0ad90fdac439b2372 -->
+<!-- track: end sha256=89436a858cd9c4338359afb037a569851e38d11467277a031a87c3aab1d2c126 -->

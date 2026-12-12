@@ -2228,7 +2228,7 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
 - [x] A supersede or overwrite-if that creates the file truncates nothing; a create lost to another creator collides or opens theirs (performance)
 - [x] Performance driver findings filed: FAT32 create under the lock (TODO-04 section 17), one parent walk (TODO-04 section 22), IXFS create costs (TODO-07 section 16)
 - [x] Round 1 storage findings (FAT32 recreate during close, cluster zeroing and FAT ordering, IXFS inline overwrite, NTFS metadata, concurrent final close) moved to 05-storage-filesystems/TODO-04 section 22
-- [x] Round 1 lane script findings (lane 10 and 14 restart over unpushed commits, steer delivery on a failed capture) moved to 00-infrastructure/TODO-11 section 38
+- [x] Round 1 lane script findings (lane 10 and 14 restart over unpushed commits, steer delivery on a failed capture) moved to 00-infrastructure/TODO-11 section 41
 
 - [x] [plan-delivery] Native opens ignore the requested object type
   - P2, completion pass at `80563a569`, `src/kernel/nt/nt_syscall.c:153-176`
