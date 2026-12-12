@@ -75,6 +75,8 @@ Define `theme_t` so it carries every theme-dependent token of the design (`docs/
 > - `include/desktop/theme.h` defines the ARGB palette, five glass materials, mode and transparency.
 > - `scripts/site/gen_theme_header.py` emits `THEME_COLOR_TOKEN_COUNT` from `docs/design/tokens.json`. The generator checks all five surfaces, RGB tints, percentage opacities and byte ranges. The size assertion catches count drift and the host compile test checks names and types.
 > - The accessor belongs to §2 and the preset values to §3. This header allocates no state and changes no rendering.
+> **Verified:** 2026-12-12 | commit `420663d9b` | 5/5 items | build OK | 26 host tests OK
+> **Quality reviewed:** 2026-12-12 | Codex 10x (plan, round 7x, performance, completion) | 1M+3L fixed, 0 open | scope: desktop-code-quality
 
 ## 2. `theme_get()` Singleton
 
