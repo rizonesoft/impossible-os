@@ -291,3 +291,33 @@ class OverlayTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NumberPillTest(unittest.TestCase):
+    """2026-12-12: lane 10 (the mechanics lane) and the SDK and Brand campaign links at 15 and 16 need a two-digit
+    number pill; number_pill held one glyph, so nothing above 9 could be drawn."""
+
+    def test_two_digits_draw_white_ink_on_both_sides_of_the_pill_in_the_runner_colour(self):
+        size = 128
+        frame = solid(size)
+        icon.number_pill_digits(frame, size, icon.RUNNERS["claude"][0], "10")
+        radius, margin = size * 0.20, max(0.25, size * 0.01)
+        cx, cy = int(size - radius - margin), int(radius + margin)
+        row = [pixel(frame, size, x, cy) for x in range(int(cx - radius) + 4, int(cx + radius) - 4)]
+        whites = [i for i, p in enumerate(row) if close(p, (255, 255, 255, 255), 40)]
+        self.assertTrue(whites and whites[0] < len(row) // 2 < whites[-1], "ink on both halves: two digits")
+        self.assertTrue(any(close(p, (*icon.hex_colour(icon.RUNNERS["claude"][0]), 255), 12) for p in row))
+        self.assertEqual(pixel(frame, size, 10, size - 10), (*TILE, 255), "nothing drawn outside the pill")
+
+    def test_the_command_writes_an_icon_and_refuses_numbers_out_of_range(self):
+        with tempfile.TemporaryDirectory() as d:
+            base, out = Path(d) / "base.png", Path(d) / "out.ico"
+            base.write_bytes(icon.write_png(64, 64, solid(64)))
+            ok = subprocess.run([sys.executable, str(SCRIPT), "number", str(base), "claude", "16", str(out)],
+                                capture_output=True, timeout=120, creationflags=windowless())
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertTrue(out.read_bytes().startswith(b"\x00\x00\x01\x00"))
+            for bad in ("0", "100", "07", "x"):
+                r = subprocess.run([sys.executable, str(SCRIPT), "number", str(base), "claude", bad, str(out)],
+                                   capture_output=True, timeout=120, creationflags=windowless())
+                self.assertNotEqual(r.returncode, 0, bad)

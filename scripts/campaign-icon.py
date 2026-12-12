@@ -36,6 +36,7 @@ import zlib
 
 USAGE = ("usage: campaign-icon.py badge <base.png or .ico> <claude|agy|codex|watch|stop|watcher> <target.ico>\n"
          "       campaign-icon.py lane-badge <base.png or .ico> <orchestrator|lane-1..lane-8> <target.ico> [claude|agy]\n"
+         "       campaign-icon.py number <badged base.png or .ico> <claude|agy|codex> <1 to 99> <target.ico>\n"
          "       campaign-icon.py overlay <base.png or .ico> <claude|agy|codex|wordpress|site> <target.ico>\n"
          "       campaign-icon.py frames <large.png> <small.png> <target.ico>")
 SIZES = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)
@@ -608,6 +609,54 @@ def number_pill(out: bytearray, size: int, fill: str, mark: str) -> None:
         blend(out, size, coverage(polys, size, scale, left, top), (255, 255, 255))
 
 
+# The glyph each digit of a number pill draws: the lane digits, the watcher's 9, and the orchestrator's round O
+# narrowed to a zero.
+DIGIT_MARKS = {**{str(n): f"lane-{n}" for n in range(1, 9)}, "9": "digit-9", "0": "lane-o"}
+ZERO_SQUASH = 0.78
+
+
+def number_pill_digits(out: bytearray, size: int, fill: str, number: str) -> None:
+    """A top-right number pill holding one or two digits side by side (lane 10 and the other projects' campaign
+    links at 15 and 16, operator 2026-12-12), in the same ring and place as number_pill."""
+    radius = size * 0.20
+    margin = max(0.25, size * 0.01)
+    cx = size - radius - margin
+    cy = radius + margin
+    ring = max(1.0, size * 0.025)
+    blend(out, size, coverage([circle(cx, cy, radius)], size, 1, 0, 0), (255, 255, 255))
+    blend(out, size, coverage([circle(cx, cy, radius - ring)], size, 1, 0, 0), hex_colour(fill))
+    if size < MARK_FROM:
+        return
+    glyphs = []
+    for d in number:
+        box, path = MARKS[DIGIT_MARKS[d]]
+        bx, by, bw, bh = (float(v) for v in box.split())
+        squash = ZERO_SQUASH if d == "0" else 1.0
+        ink = (bw + 2 * bx) * squash             # the glyph's own width: its box is centred with padding bx
+        glyphs.append((flatten_path(path), squash, ink, bh))
+    height = max(g[3] for g in glyphs)
+    gap = height * 0.08
+    total = sum(g[2] for g in glyphs) + gap * (len(glyphs) - 1)
+    scale = min(radius * 0.95 / height, radius * 1.22 / total)
+    x = cx - total * scale / 2
+    top = cy - height * scale / 2
+    for polys, squash, ink, _ in glyphs:
+        moved = [[(px * squash * scale + x, py * scale + top) for px, py in poly] for poly in polys]
+        blend(out, size, coverage(moved, size, 1, 0, 0), (255, 255, 255))
+        x += (ink + gap) * scale
+
+
+def number(source: Path, runner: str, digits: str, target: Path) -> None:
+    """`source` (a campaign icon that already carries its runner badge) with a number pill in the runner's colour."""
+    frames = base_frames(source)
+    out = []
+    for size in SIZES:
+        frame = bytearray(frame_at(frames, size))
+        number_pill_digits(frame, size, RUNNERS[runner][0], digits)
+        out.append((size, write_png(size, size, frame)))
+    write_atomic(target, pack_ico(out))
+
+
 def lane_badge_frame(size: int, rgba: bytearray, lane: str, runner: str = "agy") -> bytearray:
     """`rgba` with the lane's runner badge (Gemini for the agy lanes, a helper lane's job mark instead; the
     orchestrator's follows main's engine) in the bottom right and the distinct lane pill in the top right."""
@@ -676,6 +725,10 @@ def main(argv: list[str]) -> int:
         if len(argv) in (4, 5) and argv[0] == "lane-badge" and argv[2] in LANES \
                 and (len(argv) == 4 or argv[4] in ("claude", "agy")):
             lane_badge(Path(argv[1]), argv[2], Path(argv[3]), argv[4] if len(argv) == 5 else "agy")
+            return 0
+        if len(argv) == 5 and argv[0] == "number" and argv[2] in RUNNERS and argv[3].isdigit() \
+                and 1 <= int(argv[3]) <= 99 and argv[3] == str(int(argv[3])):
+            number(Path(argv[1]), argv[2], argv[3], Path(argv[4]))
             return 0
         if len(argv) == 4 and argv[0] == "overlay" and argv[2] in OVERLAYS and argv[3].lower().endswith(".ico"):
             overlay(Path(argv[1]), argv[2], Path(argv[3]))

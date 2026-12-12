@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# mechanics.sh -- lane 10, the mechanics lane: a Claude session beside the run that builds the lane and
+# integrator machinery (todo/lane-test-plan.md) in its own worktree, so the run on main stays on product.
+#
+#   bash scripts/mechanics/mechanics.sh start      # worktree + session (tmux), then attach
+#   bash scripts/mechanics/mechanics.sh attach     # attach to the live session
+#   bash scripts/mechanics/mechanics.sh stop       # stop the session (the worktree and its work stay)
+#   bash scripts/mechanics/mechanics.sh status
+#   bash scripts/mechanics/mechanics.sh install    # the "Impossible OS Lane 10 Mechanics (Claude)" shortcut
+#
+# Operator, 2026-12-12 (todo/answers.md Q140): a session beside the run, not a lane-system worker. It works in
+# ../impossible-os-mechanics on a detached HEAD, commits there and pushes to main itself (CLAUDE.md, The Run:
+# another session beside the run). Its brief is docs/infrastructure/lane-prompts/mechanics.md. Only the operator
+# starts it; nothing restarts it.
+set -uo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+ROOT=$(cd "$HERE" && git rev-parse --path-format=absolute --git-common-dir); ROOT=${ROOT%/.git}
+WT=$(cd "$ROOT/.." && pwd -P)/impossible-os-mechanics
+SESSION=impossible-os-mechanics
+S=/tmp/tmux-$(id -u)/default
+T() { tmux -S "$S" "$@"; }
+
+# The worktree is kept between sessions. A clean one is moved to origin/main at start; one with work in it is
+# left as it is and reported, never reset.
+worktree() {
+  git -C "$ROOT" fetch -q origin main || { echo "could not fetch origin/main" >&2; return 1; }
+  if [ ! -d "$WT/.git" ] && [ ! -f "$WT/.git" ]; then
+    git -C "$ROOT" worktree add -q --detach "$WT" origin/main || return 1
+  elif [ -z "$(git -C "$WT" status --porcelain)" ]; then
+    git -C "$WT" checkout -q --detach origin/main || return 1
+  else
+    echo "mechanics worktree has work in it; left as it is:"; git -C "$WT" status --short | head -10
+  fi
+}
+
+case "${1:-}" in
+  start)
+    if ! T has-session -t "$SESSION" 2>/dev/null; then
+      worktree || exit 1
+      T new-session -d -s "$SESSION" -x 200 -y 50 -c "$WT" \
+        "claude --dangerously-skip-permissions --model opus 'Read docs/infrastructure/lane-prompts/mechanics.md and work as it says.'"
+    fi
+    T attach -t "$SESSION" ;;
+  attach) T attach -t "$SESSION" ;;
+  stop) T kill-session -t "$SESSION" 2>/dev/null; echo "mechanics lane stopped (its worktree stays: $WT)" ;;
+  status)
+    T has-session -t "$SESSION" 2>/dev/null && echo "session: alive" || echo "session: dead"
+    [ -e "$WT" ] && echo "worktree: $WT at $(git -C "$WT" log --oneline -1 2>/dev/null)" || echo "worktree: none" ;;
+  install) bash "$HERE/shortcut.sh" ;;
+  *) sed -n 2,14p "$0"; exit 2 ;;
+esac
