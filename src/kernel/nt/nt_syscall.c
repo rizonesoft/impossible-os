@@ -748,9 +748,13 @@ static NTSTATUS nt_io_prepare(uint64_t iosb, uint64_t buf, uint32_t len, uint64_
     NTSTATUS st = STATUS_SUCCESS;
 
     *pos_ptr = (const uint64_t *)0;
-    if (iosb)
-        st = ProbeForWriteIfUser((void *)(uintptr_t)iosb, sizeof(IO_STATUS_BLOCK), 4);
-    if (NT_SUCCESS(st) && buf && len)
+    /* The status block is required, and a buffer is whenever Length is not
+     * zero, as on Windows: a call that could not report its result, or that
+     * names no bytes to move, is refused before it takes the Event. */
+    if (!iosb || (len && !buf))
+        return STATUS_ACCESS_VIOLATION;
+    st = ProbeForWriteIfUser((void *)(uintptr_t)iosb, sizeof(IO_STATUS_BLOCK), 4);
+    if (NT_SUCCESS(st) && len)
         st = is_write ? ProbeForReadIfUser((const void *)(uintptr_t)buf, len, 1)
                       : ProbeForWriteIfUser((void *)(uintptr_t)buf, len, 1);
     if (NT_SUCCESS(st) && byte_offset) {

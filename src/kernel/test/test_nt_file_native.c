@@ -988,6 +988,33 @@ static void test_nt_failed_calls_complete_event(void)
         TEST_ASSERT_EQ(test_event_state(eh), 0, "and neither takes the Event");
         TEST_ASSERT_EQ(test_object_refs(eh), refs, "nor keeps a reference to it");
     }
+    {
+        /* No status block, or no buffer for a nonzero Length: refused before
+         * the Event is taken, the file and the position left as they were.
+         * A zero Length needs no buffer. */
+        FILE_OBJECT *fo = test_file_object(fh);
+        uint64_t size = fo && fo->vfs_node ? fo->vfs_node->size : 0, at = fo ? fo->offset : 0;
+        IO_STATUS_BLOCK iosb;
+        const uint64_t noblk[SSDT_ARGC_MAX] = { (uint64_t)fh, (uint64_t)eh, 0, 0, 0, (uint64_t)"wxyz", 4 };
+        const uint64_t nobuf[SSDT_ARGC_MAX] = { (uint64_t)fh, (uint64_t)eh, 0, 0, (uint64_t)&iosb, 0, 4 };
+        const uint64_t zero[SSDT_ARGC_MAX] = { (uint64_t)fh, 0, 0, 0, (uint64_t)&iosb, 0, 0 };
+
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtWriteFile, noblk), (uint64_t)STATUS_ACCESS_VIOLATION,
+                       "a write with no status block is refused");
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtReadFile, noblk), (uint64_t)STATUS_ACCESS_VIOLATION,
+                       "and so is a read");
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtWriteFile, nobuf), (uint64_t)STATUS_ACCESS_VIOLATION,
+                       "a write of four bytes from no buffer is refused");
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtReadFile, nobuf), (uint64_t)STATUS_ACCESS_VIOLATION,
+                       "and so is a read into none");
+        TEST_ASSERT_EQ(test_event_state(eh), 0, "none of them takes the Event");
+        TEST_ASSERT_EQ(fo && fo->vfs_node ? fo->vfs_node->size : 0, size, "the file keeps its size");
+        TEST_ASSERT_EQ(fo ? fo->offset : 0, at, "and the handle its position");
+        iosb.Information = 77;
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtWriteFile, zero), (uint64_t)STATUS_SUCCESS,
+                       "a zero-length write needs no buffer");
+        TEST_ASSERT_EQ(iosb.Information, 0ull, "and reports no bytes");
+    }
 out:
     if (eh != INVALID_HANDLE_VALUE)
         NtClose(ht, eh);

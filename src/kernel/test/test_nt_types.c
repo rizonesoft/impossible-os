@@ -472,19 +472,21 @@ static void test_nt_syscall_ssdt_registered(void)
 
     /* NtWriteFile with NULL buffer -- should return STATUS_SUCCESS (0 bytes) */
     {
-        const uint64_t w[SSDT_ARGC_MAX] = { STDOUT_FD };
+        IO_STATUS_BLOCK iosb;
+        const uint64_t w[SSDT_ARGC_MAX] = { STDOUT_FD, 0, 0, 0, (uint64_t)&iosb };
         s = ssdt_dispatch_words(SSDT_NtWriteFile, w);
     }
     TEST_ASSERT_EQ(s, STATUS_SUCCESS,
-                   "NtWriteFile SSDT registered (NULL buf = 0 bytes)");
+                   "NtWriteFile SSDT registered (no buffer, 0 bytes)");
 
     /* NtReadFile with NULL buffer -- should return STATUS_SUCCESS (0 bytes) */
     {
-        const uint64_t w[SSDT_ARGC_MAX] = { STDIN_FD };
+        IO_STATUS_BLOCK iosb;
+        const uint64_t w[SSDT_ARGC_MAX] = { STDIN_FD, 0, 0, 0, (uint64_t)&iosb };
         s = ssdt_dispatch_words(SSDT_NtReadFile, w);
     }
     TEST_ASSERT_EQ(s, STATUS_SUCCESS,
-                   "NtReadFile SSDT registered (NULL buf = 0 bytes)");
+                   "NtReadFile SSDT registered (no buffer, 0 bytes)");
 
     /* NtCreateNamedPipeFile with NULL handles -- INVALID_PARAMETER */
     s = ssdt_dispatch(SSDT_NtCreateNamedPipeFile, 0, 0, 0, 0, 0, 0);

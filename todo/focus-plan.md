@@ -41,7 +41,7 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T33 §25` | Review follow-up: Per-Process PML4: Kernel High Shared, User Low Private    | none  |    41 |
 | [x]  | `D02 T33 §27` | Review follow-up 2: Per-Process PML4: Kernel High Shared, User Low Private  | none  |    18 |
 | [x]  | `D02 T12 §34` | Per-service SSDT argument counts                                            | none  |    59 |
-| [/]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                    | none  |    15 |
+| [/]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                    | none  |    24 |
 | [ ]  | `D05 T04 §19` | Create options: share access, file attributes and the create race           | none  |     6 |
 | [ ]  | `D05 T04 §20` | Byte-range locks the Windows way                                            | none  |     3 |
 | [ ]  | `D02 T12 §41` | Review follow-up: Native signatures of thread and process creation          | none  |     3 |

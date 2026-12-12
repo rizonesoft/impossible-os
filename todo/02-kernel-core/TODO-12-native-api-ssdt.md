@@ -1748,6 +1748,36 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
   - Recommendation: Keep the direct-call ABI tests and verify the named services through a PE import fixture. If callable ntdll imports belong to the runtime roadmap, identify that dependency and limit section 35's completion claim to the syscall boundary.
   - Fixed in part: the four missing names join the ntdll export table; callable stubs are `12-user-platform-sdk/TODO-04` section 1, and section 35 claims the syscall boundary only.
 
+- [x] Shared-handle writes still select the same offset
+  - P1, round pass at `ebf42ac5a`, `src/kernel/nt/nt_syscall.c:448-456`
+  - Fixed: `FILE_OBJECT.pos_lock` held across choosing, using and storing the position (Q137); test `two handles of one file share one position`.
+- [x] FAT32 can replace a live cluster chain after a transient read failure
+  - P1, round pass at `ebf42ac5a`, `src/kernel/fs/fat32/fat32_ops.c:305-317`
+  - Fixed: checked chain walks and `fat32_extend_chain`; owned by storage TODO-04 section 21 (Q138).
+- [x] FAT32 directory refresh can redirect an existing file handle
+  - P1, round pass at `ebf42ac5a`, `src/kernel/fs/fat32/fat32_dir.c:804-843`
+  - Fixed: `finddir` nodes live in `open_files[]`, apart from the listing; storage TODO-04 section 21.
+- [x] FAT32 still converts failed directory chain reads into exhaustion
+  - P2, round pass at `ebf42ac5a`, `src/kernel/fs/fat32/fat32_dir.c:856-865`
+  - Fixed: the listing walk returns an error on an unreadable FAT; storage TODO-04 section 21.
+- [x] NTFS still reports an incomplete index walk as successful
+  - P2, round pass at `ebf42ac5a`, `src/kernel/fs/ntfs/ntfs_io.c:1037-1040`
+  - Fixed: a missing allocation, run map or INDX buffer fails the walk; storage TODO-02 section 7.
+- [x] NTFS metadata lookup can overwrite the directory being enumerated
+  - P2, round pass at `ebf42ac5a`, `src/kernel/fs/ntfs/ntfs_vfs.c:239-251`
+  - Fixed: the pool never reuses a held node, the searched directory or a held node's parent; storage TODO-02 section 7.
+- [x] Read and write completion can succeed without delivering the status block
+  - P2, round pass at `ebf42ac5a`, `src/kernel/nt/nt_syscall.c:201-217`
+  - Fixed: `nt_io_prepare` checks the status block and buffer before the Event is taken.
+- [x] A failed FAT32 write past EOF can still extend the file
+  - P2, round pass at `ebf42ac5a`, `src/kernel/fs/fat32/fat32_ops.c:358-364`
+  - Fixed: the size grows only by bytes stored; storage TODO-04 section 21.
+
+- [x] Missing transfer arguments still produce successful completion
+  - P2, plan pass at `443d68c8b`, `src/kernel/nt/nt_syscall.c:751-755`
+  - Recommendation: Enforce the required native read/write arguments in nt_io_prepare before taking the Event. Add independent regression cases for a missing status block and a missing nonzero-length buffer, asserting failure, unchanged Event state and unchanged file position.
+  - Fixed: `nt_io_prepare` refuses a missing status block, or a missing buffer for a nonzero Length, before the Event is taken; a zero Length needs none.
+
 ---
 
 ## 36. Review follow-up: NT service options accepted and ignored
