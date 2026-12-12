@@ -1964,8 +1964,10 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                         skipped.append({"claim": key, "reason": str(exc)})
                         continue
                 else:
-                    c_paths, why = _infer_leased_paths(repo_root, tf, cand.get("text") or "", allow_orchestrator=is_main,
-                                                       lane_map=lane_map)
+                    # The section as the primary checkout holds it now, not the text read when the candidate was
+                    # listed: main may have tied the row to an orchestrator-only file since (todo/answers.md Q146).
+                    c_paths, why = _infer_leased_paths(repo_root, tf, _infer_section_text(repo_root, tf, int(sec)),
+                                                       allow_orchestrator=is_main, lane_map=lane_map)
                     if why:
                         skipped.append({"claim": key, "reason": why})
                         continue

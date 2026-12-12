@@ -1982,3 +1982,28 @@ def test_a_pin_never_owns_a_row_that_names_an_orchestrator_only_file(four_repo):
     assert not bus._pin_match(primary, cfg, stale, rows)
     plain = dict(cfg, pin=["phase 3", TODO])
     assert bus._pin_match(primary, plain, {"todo_file": TODO, "section": 1}, rows)
+
+
+def test_claim_next_infers_a_lease_from_main_s_section_not_the_listed_text(four_repo, monkeypatch, capsys):
+    """Main ties a row to an orchestrator-only file between claim-next listing its candidates and inferring a lease:
+    the lease is inferred from the section as main holds it then, so an ordinary worker never claims main's row."""
+    import os
+    primary, tmp = four_repo["primary"], four_repo["tmp"]
+    todo = primary / TODO
+    todo.write_text(todo.read_text() + "\n## 2. Later sched\n\n- [ ] Record the import in `todo/imports.json`\n")
+    git(primary, "add", "-A")
+    git(primary, "commit", "-qm", "row 2 names an orchestrator-only file")
+    cfile = tmp / "candidates.json"
+    cfile.write_text(json.dumps([{"todo_file": TODO, "section": 2}]))
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
+    real, calls = bus._infer_section_text, []
+
+    def text_then_current(root, tf, n):                # the listing read sees the row before main changed it
+        calls.append(n)
+        return "## 2. Later sched\n\n- [ ] Change `src/kernel/k.c`\n" if len(calls) == 1 else real(root, tf, n)
+    monkeypatch.setattr(bus, "_infer_section_text", text_then_current)
+    monkeypatch.chdir(primary)
+    with contextlib.suppress(SystemExit):
+        bus.main(["--repo-root", str(primary), "claim-next", "lane-1", "--candidates-json", str(cfile)])
+    out = capsys.readouterr().out
+    assert '"claimed"' not in out and "orchestrator-only" in out, out
