@@ -47,6 +47,8 @@ title: "TODO-14 -- Worker Hosts"
 > - On 2026-12-12 the main host verified the same SSH host key over the LAN and tailnet. The Windows shortcut retains LAN access.
 > - For `bosun`, `sshd -T` reported public key and password login enabled on wildcard IPv4 and IPv6 listeners. UFW was inactive. The account has unrestricted passwordless sudo for provisioning.
 > - Automatic power-on after AC loss remains unverified. See phase 0 of the [worker-host plan](../../docs/specs/2026-12-08-bosun-pc-offload-design.md). Section 2 owns lid handling and the toolchain.
+> **Verified:** 2026-12-12 | commit `e6c8069e1` | 5/5 items | live SSH and uncached sudo passed | stalled proxy exited 124 | lint 0 errors
+> **Quality reviewed:** 2026-12-12 | Codex 8x (plan, round 4x, performance 2x, completion) | 1 P1 + 1 P2 + 4 P3 resolved, 0 open | scope: N/A (operator installation and host verification)
 
 ## 2. bosun-srv: provisioning, zram and the toolchain
 

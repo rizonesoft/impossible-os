@@ -8,7 +8,7 @@ Install and provision `bosun-srv` and `conclave-srv`, with zram on both ([the pl
 
 | Done | Section      | Deliverable                                                      | Needs    | Items |
 | :--: | ------------ | ---------------------------------------------------------------- | -------- | ----: |
-| [/]  | `D00 T14 §1` | bosun-srv: Ubuntu Server install and tailnet join                | none     |     5 |
+| [x]  | `D00 T14 §1` | bosun-srv: Ubuntu Server install and tailnet join                | none     |     5 |
 | [ ]  | `D00 T14 §2` | bosun-srv: provisioning, zram and the toolchain                  | none     |     7 |
 | [ ]  | `D00 T14 §3` | conclave-srv: zram, toolchain and a memory fence around Conclave | operator |     4 |
 
@@ -60,4 +60,4 @@ The judge uses and their open follow-ups ([TODO-12](00-infrastructure/TODO-12-sm
 | [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                  | none     |    40 |
 | [ ]  | `D00 T12 §10` | Spiral detector threshold: rebase, redesign and legacy stop handling                 | none     |     9 |
 
-<!-- track: end sha256=5c94e5e9e3c63ab191151839cbfef90b11ad4a064eb14ccf23bc0eab646f896a -->
+<!-- track: end sha256=5b3f431f0d556ec8f2b2e43ec94b20cd574e619e371bd08c8d11726ccebe3da1 -->
