@@ -95,6 +95,40 @@ static void initialize(void)
     CHECK(!handles);
 }
 
+/* Q146 depends on the active mode, not membership in the set of preset colors.
+ * Cross both modes with both accents and every input byte in each channel. */
+static void check_accents(void)
+{
+    const theme_t *presets[] = { &THEME_DARK, &THEME_LIGHT };
+    available = 1u << LEGACY;
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        values[5].value = mode;
+        const theme_colors_t *base = &presets[mode]->colors;
+        for (unsigned i = 0; i < 258; ++i) {
+            uint32_t rgb = i < 256 ? (i << 16) | ((255 - i) << 8) | (i ^ 85)
+                                   : presets[i - 256]->colors.accent;
+            values[6].value = rgb;
+            initialize();
+            const theme_t *t = theme_get();
+            CHECK(t->mode == mode && t->colors.accent == (rgb | 0xff000000u));
+            if (t->colors.accent == base->accent) {
+                CHECK(t->colors.accent_hover == base->accent_hover);
+                CHECK(t->colors.accent_pressed == base->accent_pressed);
+                continue;
+            }
+            for (unsigned step = 1; step <= 2; ++step) {
+                uint32_t actual = step == 1 ? t->colors.accent_hover : t->colors.accent_pressed;
+                CHECK((actual >> 24) == 255);
+                for (unsigned shift = 0; shift < 24; shift += 8) {
+                    unsigned byte = (rgb >> shift) & 255;
+                    unsigned expected = (byte * (10 - step) + mode * 255 * step) / 10;
+                    CHECK(((actual >> shift) & 255) == expected);
+                }
+            }
+        }
+    }
+}
+
 int main(void)
 {
     initialize();
@@ -168,5 +202,6 @@ int main(void)
     available = 0;
     initialize();
     CHECK(t->colors.accent == THEME_DARK_ACCENT && !handles);
+    check_accents();
     return 0;
 }
