@@ -150,7 +150,8 @@ class ParkAlerts(unittest.TestCase):
 
     def test_other_waiting_phrasings_alert(self):
         for line in ("Shall I proceed with the stamp?", "Waiting on the operator to pick a palette.",
-                     "Parked: awaiting approval for the ABI change.", "Decision for you: which cursor theme"):
+                     "Parked: awaiting approval for the ABI change.", "Decision for you: which cursor theme",
+                     "I'm holding for your run.sh stop and not taking section 44."):
             self.assertTrue(record.park_alerts("x", line), line)
 
     def test_ordinary_work_and_a_watcher_steer_are_silent(self):

@@ -221,7 +221,7 @@ def pin_alerts(pin_path: Path, config_path: Path) -> list[str]:
 # line ("Waiting for background terminal") and the operator caught it. Steer text is skipped: steers quote these words.
 _PARK = re.compile(r"\b(for|on|awaiting|await|wait(ing)? (for|on)) (a|an|the|your|operator|owner)?[ -]?(decision|approval|confirmation|sign-off|go-ahead)"
                    r"|decision (for you|from (main|the operator|helio))|shall i (proceed|continue)|should i (proceed|continue)"
-                   r"|waiting (for|on) (the )?(operator|owner|you)\b", re.IGNORECASE)
+                   r"|waiting (for|on) (the )?(operator|owner|you)\b|holding for (your|the|an?) |run\.sh stop", re.IGNORECASE)
 
 
 def park_alerts(name: str, screen: str) -> list[str]:

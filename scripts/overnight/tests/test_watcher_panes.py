@@ -959,3 +959,18 @@ def test_a_fifo_swapped_in_with_a_reader_never_blocks_the_steer_log(tmp_path, se
         assert os.read(reader, 4096) == b""                                          # nothing went into the pipe
     finally:
         os.close(reader)
+
+
+def test_a_stop_steer_to_main_is_refused_unless_the_operator_named_main(tmp_path):
+    steer = str(SCRIPTS / "watcher/steer.sh")
+    env = {**os.environ, "WATCHER_ROOT": str(tmp_path)}
+    env.pop("STEER_OPERATOR_NAMED", None)
+    r = subprocess.run(["bash", steer, "main", "Finish section 43, take no next section, then stop."], env=env,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 1 and "needs the operator to have named main" in r.stderr, r.stderr
+    r = subprocess.run(["bash", steer, "main", "Finish section 43, take no next section, then stop."],
+                       env={**env, "STEER_OPERATOR_NAMED": "main"}, capture_output=True, text=True, timeout=60)
+    assert "needs the operator to have named main" not in r.stderr
+    r = subprocess.run(["bash", steer, "main", "Stop patching cases: replace the mechanism."], env=env,
+                       capture_output=True, text=True, timeout=60)
+    assert "needs the operator to have named main" not in r.stderr        # an ordinary steer is never refused

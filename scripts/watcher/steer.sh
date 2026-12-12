@@ -16,6 +16,14 @@
 # lane's recorded writer under its lock; any other writer is checked again, unchanged, immediately before typing.
 set -u
 T=${1:?target}; TEXT=${2:?message}; MSG="[Watcher] $TEXT"
+# A steer that stops or ends the run goes to main only when the operator named main for it: 2026-12-13 the watcher read
+# "the current Claude runner" as main when the operator meant lane 10, and the run idled two hours waiting for a stop.
+# STEER_OPERATOR_NAMED=main is set only when the operator's own words name main (or the run) as the one to stop.
+if [ "$T" = main ] && [ "${STEER_OPERATOR_NAMED:-}" != main ] \
+   && printf '%s' "$TEXT" | grep -qiE 'run\.sh stop|exit cleanly|then exit|then stop\b|and stop\b|end the session|take no next (section|row)'; then
+  echo "refused: a stop or exit steer to main needs the operator to have named main (STEER_OPERATOR_NAMED=main); nothing typed" >&2
+  exit 1
+fi
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 ROOT=$(cd "$HERE" && git rev-parse --path-format=absolute --git-common-dir); ROOT=${ROOT%/.git}
 ROOT=${WATCHER_ROOT:-$ROOT}                          # a test's private primary checkout (panes.py honours it too)
