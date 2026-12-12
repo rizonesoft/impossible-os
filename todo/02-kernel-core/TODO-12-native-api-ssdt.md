@@ -2062,12 +2062,14 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Recommendation: Populate checked NTFS directory metadata without consuming an open-node slot. Hold all pool slots during a real extended directory query and verify enumeration through exhaustion and restart.
   - Fixed: aeecf0772, readdir fills vfs_dirent.st from the index, no pool node (recorded in 05-storage-filesystems/TODO-04 section 22)
 
-- [ ] [P3, section 35 reconciliation] Adjacent-row assertions cannot detect zero-filled overwrites
+- [x] [P3, section 35 reconciliation] Adjacent-row assertions cannot detect zero-filled overwrites
   - P3, reconciliation pass at `f4322608e`, `user/test/test_fileio.c:658-674`
   - Recommendation: Initialize the adjacent row with a nonzero pattern before each query and verify every byte remains unchanged afterward.
-- [ ] [P3, section 35 reconciliation] Fixture cleanup failures remain silent
+  - Fixed: the next row is filled with 0x5C before both queries and every byte is checked after each.
+- [x] [P3, section 35 reconciliation] Fixture cleanup failures remain silent
   - P3, reconciliation pass at `f4322608e`, `src/kernel/test/test_nt_file_native.c:788-794`
   - Recommendation: Check each attempted removal, continue cleanup after failures, and report any failed removal through the test harness.
+  - Fixed: each removal the test makes is asserted to succeed.
 
 ---
 

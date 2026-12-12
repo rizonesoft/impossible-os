@@ -786,12 +786,20 @@ static void test_nt_query_directory_failed_delivery(void)
                 "with the entry the failed copy did not deliver");
     NtClose(&task_current()->handle_table, dh);
 out:
-    if (made_a)
-        vfs_unlink(S35_DELIVER_DIR "\\a.txt");
-    if (made_b)
-        vfs_unlink(S35_DELIVER_DIR "\\b.txt");
-    if (made_dir)
-        vfs_unlink(S35_DELIVER_DIR);
+    /* Every removal is tried and checked: a fixture left behind would make
+     * the next run skip. */
+    if (made_a) {
+        int rc = vfs_unlink(S35_DELIVER_DIR "\\a.txt");
+        TEST_ASSERT_EQ(rc, 0, "a.txt is removed");
+    }
+    if (made_b) {
+        int rc = vfs_unlink(S35_DELIVER_DIR "\\b.txt");
+        TEST_ASSERT_EQ(rc, 0, "b.txt is removed");
+    }
+    if (made_dir) {
+        int rc = vfs_unlink(S35_DELIVER_DIR);
+        TEST_ASSERT_EQ(rc, 0, "the directory is removed");
+    }
 }
 
 static void test_nt_query_directory_concurrent(void)

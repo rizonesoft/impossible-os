@@ -656,22 +656,34 @@ int main(void)
         long long qst;
 
         for (k = 0; k < sizeof(one); k++)
-            ((char *)one)[k] = 0;
+            ((char *)one)[k] = k < sizeof(one[0]) ? 0 : 0x5C;
         qst = (long long)nt_syscall(SSDT_NtQueryDirectoryObject, NT_ARG(dh), NT_ARG(one), sizeof(one), 1ULL,
                                     1ULL, NT_ARG(&og[1]), NT_ARG(&og[4]));
         UTEST_ASSERT(qst == 0 && og[4] == 1, "NtQueryDirectoryObject with seven arguments returns one row");
         UTEST_ASSERT(og[1] == 1, "and its Context names the next row");
         UTEST_ASSERT(og[0] == 0xA1A1A1A1u && og[2] == 0xB2B2B2B2u && og[3] == 0xC3C3C3C3u && og[5] == 0xD4D4D4D4u,
                      "writing only its Context and ReturnLength");
-        UTEST_ASSERT(one[1].name[0] == '\0', "a single-entry query leaves the next row alone");
+        {
+            int row_kept = 1;
+            for (k = 0; k < sizeof(one[1]); k++)
+                if (((unsigned char *)&one[1])[k] != 0x5C)
+                    row_kept = 0;
+            UTEST_ASSERT(row_kept, "a single-entry query leaves every byte of the next row alone");
+        }
         for (k = 0; k < sizeof(firstname); k++)
             firstname[k] = one[0].name[k];
         og[4] = 0x77u;
         for (k = 0; k < sizeof(one); k++)
-            ((char *)one)[k] = 0;
+            ((char *)one)[k] = k < sizeof(one[0]) ? 0 : 0x5C;
         qst = (long long)nt_syscall(SSDT_NtQueryDirectoryObject, NT_ARG(dh), NT_ARG(one), sizeof(one), 1ULL,
                                     0ULL, NT_ARG(&og[1]), NT_ARG(&og[4]));
-        UTEST_ASSERT(one[1].name[0] == '\0', "the second query leaves the next row alone too");
+        {
+            int row_kept = 1;
+            for (k = 0; k < sizeof(one[1]); k++)
+                if (((unsigned char *)&one[1])[k] != 0x5C)
+                    row_kept = 0;
+            UTEST_ASSERT(row_kept, "the second query leaves every byte of the next row alone too");
+        }
         UTEST_ASSERT(og[4] == 1 && og[1] == 2, "the next query returns one row and moves Context on");
         UTEST_ASSERT(og[0] == 0xA1A1A1A1u && og[2] == 0xB2B2B2B2u && og[3] == 0xC3C3C3C3u && og[5] == 0xD4D4D4D4u,
                      "again writing only its outputs");
