@@ -163,6 +163,8 @@ static uint32_t disposition_to_vfs(uint32_t disp, uint32_t access,
 
     if (options & FILE_DELETE_ON_CLOSE)
         vfs |= VFS_O_DELETE_ON_CLOSE;
+    if (access & (DELETE | GENERIC_ALL))
+        vfs |= VFS_O_DELETE;
 
     return vfs;
 }
@@ -264,6 +266,7 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
     int existed;
     HANDLE h;
     FILE_OBJECT *fo;
+    int refused;
     NTSTATUS ep;
 
     if (!out_handle || !oa)
@@ -331,10 +334,15 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
     /* Use ob_create_file_handle for the open+wrap+handle allocation */
     /* The handle is made and delivered before the open truncates the file
      * or makes it delete-pending, so a call that fails changes neither. */
-    h = ob_file_open_uncommitted(path, vfs_flags, &fo);
+    h = ob_file_open_uncommitted(path, vfs_flags, &fo, &refused);
     if (h == INVALID_HANDLE_VALUE) {
         struct vfs_stat lst;
 
+        /* No object or handle to give: the open itself was not refused. */
+        if (!refused) {
+            nt_iosb(iosb, STATUS_INSUFFICIENT_RESOURCES, 0);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
         /* A FILE_CREATE another creator won since the probe collides. */
         if (disposition == FILE_CREATE && vfs_stat(path, &lst) == 0) {
             nt_iosb(iosb, STATUS_OBJECT_NAME_COLLISION, FILE_EXISTS);

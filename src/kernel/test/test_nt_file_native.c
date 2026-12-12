@@ -774,6 +774,8 @@ static struct vfs_node s43_root, s43_file;
 static uint32_t s43_unlinks, s43_truncates;
 static uint32_t s43_share = 7;  /* the ShareAccess s43_create passes */
 static int s43_hide_once;       /* the next lookup of "F" misses once */
+static struct vfs_node s43_new;  /* "N", once made */
+static int s43_new_exists;
 
 static int s43_truncate(struct vfs_node *node, uint64_t size)
 {
@@ -802,6 +804,8 @@ static NTSTATUS s43_create(OBJECT_ATTRIBUTES *oa, uint32_t access, uint32_t disp
 static struct vfs_node *s43_finddir(struct vfs_node *dir, const char *name)
 {
     (void)dir;
+    if (name[0] == 'N' && name[1] == '\0')
+        return s43_new_exists ? &s43_new : (struct vfs_node *)0;
     if (name[0] == 'F' && name[1] == '\0' && s43_hide_once) {
         s43_hide_once = 0;
         return (struct vfs_node *)0;
@@ -810,14 +814,17 @@ static struct vfs_node *s43_finddir(struct vfs_node *dir, const char *name)
 }
 
 static uint32_t s43_creates;
+static int s43_create_ok;        /* the create op makes "N" */
 
 static int s43_create_op(struct vfs_node *dir, const char *name, uint8_t type)
 {
     (void)dir;
-    (void)name;
     (void)type;
     s43_creates++;
-    return -1;
+    if (!s43_create_ok || name[0] != 'N' || name[1] != '\0')
+        return -1;
+    s43_new_exists = 1;
+    return 0;
 }
 
 static int s43_unlink_fails;
@@ -857,6 +864,13 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     s43_file.ops = &file_ops;
     s43_file.parent = &s43_root;
     s43_file.name[0] = 'F';
+    memset(&s43_new, 0, sizeof(s43_new));
+    s43_new.type = VFS_FILE;
+    s43_new.ops = &file_ops;
+    s43_new.parent = &s43_root;
+    s43_new.name[0] = 'N';
+    s43_new_exists = 0;
+    s43_create_ok = 0;
     s43_unlinks = 0;
     s43_truncates = 0;
     for (c = 'Z'; c > 'C' && !letter; c--)
@@ -903,7 +917,7 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     TEST_ASSERT_NOT_NULL(raw, "a raw reader opens");
     {
         FILE_OBJECT *fo;
-        HANDLE wh = ob_file_open_uncommitted(path, VFS_O_WRITE, &fo);
+        HANDLE wh = ob_file_open_uncommitted(path, VFS_O_WRITE, &fo, (int *)0);
 
         TEST_ASSERT(wh != INVALID_HANDLE_VALUE, "a native writer is made");
         if (wh != INVALID_HANDLE_VALUE) {
@@ -1036,6 +1050,58 @@ static void test_nt_create_failed_delivery_keeps_file(void)
             NtClose(&task_current()->handle_table, r2);
         if (r1)
             NtClose(&task_current()->handle_table, r1);
+    }
+
+    /* A reader that withholds FILE_SHARE_DELETE refuses an open that would
+     * delete the file, so the file outlives both. */
+    {
+        HANDLE r1 = 0, d1 = 0;
+        uint32_t before = s43_unlinks;
+
+        s43_share = FILE_SHARE_READ;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN, 0, 0, &r1), (uint64_t)STATUS_SUCCESS,
+                       "a reader withholding delete sharing opens");
+        s43_share = 7;
+        TEST_ASSERT(s43_create(&oa, GENERIC_READ | DELETE, FILE_OPEN, FILE_DELETE_ON_CLOSE, 0, &d1) != STATUS_SUCCESS,
+                    "and a delete-on-close open is refused");
+        if (d1)
+            NtClose(&task_current()->handle_table, d1);
+        if (r1)
+            NtClose(&task_current()->handle_table, r1);
+        TEST_ASSERT_EQ(s43_unlinks, before, "so the file is not deleted");
+    }
+
+    /* A FILE_CREATE that makes its file and then has no handle to give
+     * reports the shortage, not a collision. */
+    {
+        static char npath[] = "?:\\N";
+        static UNICODE_STRING nname;
+        OBJECT_ATTRIBUTES noa;
+        HANDLE_TABLE *ht = &task_current()->handle_table;
+        uint32_t limit = ht->handle_limit;
+        HANDLE hold, nh = 0;
+        NTSTATUS st;
+
+        npath[0] = letter;
+        nname.Length = sizeof(npath) - 1;
+        nname.MaximumLength = sizeof(npath);
+        nname.Buffer = (uint16_t *)(uintptr_t)npath;
+        memset(&noa, 0, sizeof(noa));
+        noa.Length = sizeof(noa);
+        noa.ObjectName = &nname;
+        hold = ob_create_file_handle(path, VFS_O_READ);
+        s43_create_ok = 1;
+        ht->handle_limit = ht->count;
+        st = s43_create(&noa, GENERIC_WRITE, FILE_CREATE, 0, 0, &nh);
+        ht->handle_limit = limit;
+        s43_create_ok = 0;
+        TEST_ASSERT_EQ((uint64_t)st, (uint64_t)STATUS_INSUFFICIENT_RESOURCES,
+                       "a FILE_CREATE with no handle to give reports the shortage");
+        if (st == STATUS_SUCCESS && nh)
+            NtClose(ht, nh);
+        if (hold != INVALID_HANDLE_VALUE)
+            NtClose(ht, hold);
+        s43_new_exists = 0;
     }
 
     /* A FILE_CREATE that loses to another creator after its existence

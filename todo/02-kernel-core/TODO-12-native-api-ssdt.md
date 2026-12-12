@@ -2082,6 +2082,7 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: `vfs_close` unlinks while the closing handle still holds the node, then drops the reference (red-first, same test)
 - [x] FAT32 rename and listing-ownership (P1) and three backend test findings (P3) of the plan pass moved to 05-storage-filesystems/TODO-04 section 22
 - [x] Mixed-access raw closes stranding share slots (P2, plan pass 5) moved to 05-storage-filesystems/TODO-04 section 22
+- [x] Exclusive creation acquiring a replacement made between create and lookup (P1, plan pass 6, SMP) moved to 05-storage-filesystems/TODO-04 section 22
 
 - [x] Failed native handle allocation still deletes the file
   - P1, plan pass at `dc4894731`, `src/kernel/fs/vfs.c:595-600`
@@ -2158,6 +2159,15 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - P2, plan pass at `ed1584065`, `src/kernel/fs/vfs.c:661-665`
   - Recommendation: Emit the warning while the closing reference still protects the node. Pass "vfs" as the subsystem, a fixed message format and the filename as its argument.
   - Fixed: the warning is logged with subsystem "vfs" while the closing reference holds the node
+
+- [x] FILE_SHARE_DELETE restrictions do not prevent delete-on-close
+  - P1, plan pass at `77248a35d`, `src/kernel/fs/vfs.c:439-455`
+  - Recommendation: Map native delete access and delete-on-close into a distinct sharing access bit, retain it in each reservation and enforce it in both directions. Test that a reader withholding FILE_SHARE_DELETE preserves the file.
+  - Fixed: a DELETE right or delete-on-close is the open's delete access (`VFS_O_DELETE`, `vfs_share_access`), shared only by FILE_SHARE_DELETE, both ways
+- [x] FILE_CREATE reports a collision after its own handle allocation fails
+  - P2, plan pass at `77248a35d`, `src/kernel/nt/nt_syscall.c:334-342`
+  - Recommendation: Propagate an explicit exclusive-create collision result from the namespace operation through the object manager. Preserve allocation failures separately and test FILE_CREATE against an absent name with an exhausted handle table.
+  - Fixed: `ob_file_open_uncommitted` says whether the VFS refused the open; no object or handle is STATUS_INSUFFICIENT_RESOURCES
 
 ---
 

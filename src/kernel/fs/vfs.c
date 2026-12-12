@@ -436,10 +436,23 @@ int vfs_unlock_file(struct vfs_node *node, uint32_t owner_id,
 
 /* --- Share-mode enforcement --- */
 
+/* What an open with `flags` does, in share-mode bits: reading, writing, and
+ * deleting (a DELETE right or delete-on-close). */
+static uint32_t vfs_share_access(uint32_t flags)
+{
+    uint32_t a = flags & (VFS_O_READ | VFS_O_WRITE);
+
+    _Static_assert(VFS_O_READ == VFS_SHARE_READ && VFS_O_WRITE == VFS_SHARE_WRITE,
+                   "read and write are the same bits in both");
+    if (flags & (VFS_O_DELETE | VFS_O_DELETE_ON_CLOSE))
+        a |= VFS_SHARE_DELETE;
+    return a;
+}
+
 int vfs_check_sharing(struct vfs_node *node, uint32_t access, uint32_t share)
 {
     uint32_t i;
-    uint32_t new_access = access & (VFS_O_READ | VFS_O_WRITE);
+    uint32_t new_access = vfs_share_access(access);
     uint32_t new_share  = share;
 
     for (i = 0; i < VFS_MAX_HANDLES; i++) {
@@ -467,7 +480,7 @@ static int vfs_add_handle(struct vfs_node *node, uint32_t access, uint32_t share
     uint32_t i;
     for (i = 0; i < VFS_MAX_HANDLES; i++) {
         if (!node->open_handles[i].active) {
-            node->open_handles[i].access_mode = access & (VFS_O_READ | VFS_O_WRITE);
+            node->open_handles[i].access_mode = vfs_share_access(access);
             node->open_handles[i].share_mode  = share;
             node->open_handles[i].owned       = 1;
             node->open_handles[i].active      = 1;
@@ -496,7 +509,7 @@ static void vfs_remove_handle(struct vfs_node *node, uint32_t access)
     /* Remove first matching handle (LIFO-ish) */
     for (i = 0; i < VFS_MAX_HANDLES; i++) {
         if (node->open_handles[i].active && !node->open_handles[i].owned &&
-            node->open_handles[i].access_mode == (access & (VFS_O_READ | VFS_O_WRITE))) {
+            node->open_handles[i].access_mode == vfs_share_access(access)) {
             node->open_handles[i].active = 0;
             return;
         }

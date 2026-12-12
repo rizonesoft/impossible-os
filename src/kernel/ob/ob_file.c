@@ -88,7 +88,7 @@ void ob_file_type_init(void)
 
 /* --- Handle-based file operations ---------------------------------------- */
 
-HANDLE ob_file_open_uncommitted(const char *path, uint32_t access, FILE_OBJECT **fo_out)
+HANDLE ob_file_open_uncommitted(const char *path, uint32_t access, FILE_OBJECT **fo_out, int *vfs_refused)
 {
     struct vfs_node *node;
     int slot;
@@ -98,6 +98,8 @@ HANDLE ob_file_open_uncommitted(const char *path, uint32_t access, FILE_OBJECT *
     uint32_t plen = 0;
 
     *fo_out = (FILE_OBJECT *)0;
+    if (vfs_refused)
+        *vfs_refused = 0;
     if (!path)
         return INVALID_HANDLE_VALUE;
 
@@ -120,8 +122,11 @@ HANDLE ob_file_open_uncommitted(const char *path, uint32_t access, FILE_OBJECT *
     /* Nothing is truncated or marked until the commit: every failure below
      * only releases what the open reserved. */
     node = vfs_open_node(kpath, access, &slot);
-    if (!node)
+    if (!node) {
+        if (vfs_refused)
+            *vfs_refused = 1;
         return INVALID_HANDLE_VALUE;
+    }
 
     fo = (FILE_OBJECT *)ob_alloc_object(ObpFileType);
     if (!fo) {
@@ -175,7 +180,7 @@ int ob_file_commit(FILE_OBJECT *fo)
 HANDLE ob_create_file_handle(const char *path, uint32_t access)
 {
     FILE_OBJECT *fo;
-    HANDLE h = ob_file_open_uncommitted(path, access, &fo);
+    HANDLE h = ob_file_open_uncommitted(path, access, &fo, (int *)0);
 
     if (h == INVALID_HANDLE_VALUE)
         return h;
