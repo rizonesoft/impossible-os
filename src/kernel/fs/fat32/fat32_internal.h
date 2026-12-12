@@ -118,14 +118,18 @@ struct fat32_file {
     uint64_t last_use;             /* open-node slot's last lookup (open_files[] only) */
     /* The chain from chain_first was proven to reach its end marker with no
      * free, bad or repeated cluster while the volume's fat_gen was chain_gen,
-     * and cluster cur_cluster is its cur_index-th. Valid only while all three
-     * still match (fat32_chain_known): a write then starts from the cursor
-     * and needs no cycle check, so sequential appends walk no chain. */
+     * and cluster cur_cluster is its cur_index-th; it held chain_len clusters
+     * ending at chain_tail. Valid only while chain_ok, chain_first and
+     * chain_gen still match (fat32_chain_known): a write then starts from the
+     * cursor and needs no cycle check, so sequential appends walk no chain.
+     * The length and tail hold while the tail still reads as the end. */
     uint8_t  chain_ok;
     uint32_t chain_first;
     uint64_t chain_gen;
     uint32_t cur_index;
     uint32_t cur_cluster;
+    uint32_t chain_len;
+    uint32_t chain_tail;
 };
 
 /* Per-volume state -- one for each mounted FAT32 partition.

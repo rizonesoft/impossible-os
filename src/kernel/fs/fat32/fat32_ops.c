@@ -263,18 +263,29 @@ static int fat32_file_read(struct vfs_node *node, uint32_t offset,
 #define FRESH_CHAIN 2
 
 /* The chain from `first` reaches an end marker without coming back and with
- * no free, bad or off-volume link. 0 yes, -1 no or a FAT read failed. */
-static int fat32_chain_ends(struct fat32_volume *vol, uint32_t first)
+ * no free, bad or off-volume link. 0 yes, with *len its clusters, *tail its
+ * last and *at its `want`-th (0 when it is shorter); -1 no or a FAT read
+ * failed. One walk gives the proof and the place a write starts. */
+static int fat32_chain_ends(struct fat32_volume *vol, uint32_t first, uint32_t want, uint32_t *at,
+                            uint32_t *len, uint32_t *tail)
 {
     struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
     uint32_t c = first;
+    uint32_t n = 0;
     uint32_t next;
 
+    *at = 0;
     for (;;) {
         if (fat32_chain_visit(vol, c, &walk) != 0 || fat32_next_cluster_checked(vol, c, &next) != 0)
             return -1;
-        if (next >= FAT32_EOC)
+        if (n == want)
+            *at = c;
+        n++;
+        if (next >= FAT32_EOC) {
+            *len = n;
+            *tail = c;
             return 0;
+        }
         if (next < 2)
             return -1;
         c = next;
@@ -287,15 +298,34 @@ static int fat32_chain_known(const struct fat32_volume *vol, const struct fat32_
     return f->chain_ok && f->chain_gen == vol->fat_gen && f->chain_first == f->first_cluster;
 }
 
-/* Record `f`'s chain as proven clean now, with `cluster` its index-th. */
+/* Record `f`'s chain as proven clean now: `len` clusters ending at `tail`,
+ * with `cluster` its index-th. */
 static void fat32_chain_mark(struct fat32_volume *vol, struct fat32_file *f, uint32_t index,
-                             uint32_t cluster)
+                             uint32_t cluster, uint32_t len, uint32_t tail)
 {
     f->chain_ok = 1;
     f->chain_first = f->first_cluster;
     f->chain_gen = vol->fat_gen;
     f->cur_index = index;
     f->cur_cluster = cluster;
+    f->chain_len = len;
+    f->chain_tail = tail;
+}
+
+/* The length and tail of `f`'s proven chain, without walking it: the proof
+ * holds, and its tail still ends the chain (nothing was hung on it since,
+ * through another handle). 0 with *len and *tail set; -1 to walk instead. */
+static int fat32_chain_extent(struct fat32_volume *vol, const struct fat32_file *f, uint32_t *len,
+                              uint32_t *tail)
+{
+    uint32_t next;
+
+    if (!fat32_chain_known(vol, f) || f->chain_len == 0 ||
+        fat32_next_cluster_checked(vol, f->chain_tail, &next) != 0 || next < FAT32_EOC)
+        return -1;
+    *len = f->chain_len;
+    *tail = f->chain_tail;
+    return 0;
 }
 
 /* Step a write from `*cluster`, the `*index`-th of a chain proven clean, to
@@ -418,14 +448,20 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
          * that could break it (fat_gen), so a file written again and again is
          * checked once, and the cursor spares re-walking it from the start. */
         if (!fat32_chain_known(vol, f)) {
-            if (fat32_chain_ends(vol, cluster) != 0) {
+            uint32_t at, len, tail;
+
+            if (fat32_chain_ends(vol, cluster, skip, &at, &len, &tail) != 0) {
                 spin_unlock(&vol->lock);
                 kfree(cluster_buf);
                 klog(LOG_WARN, "fat32", "write: the chain of %s does not end cleanly; write refused",
                      (uint64_t)(uintptr_t)node->name);
                 return -1;
             }
-            fat32_chain_mark(vol, f, 0, cluster);
+            /* The proving walk passed the write's cluster: start there. */
+            if (at)
+                fat32_chain_mark(vol, f, skip, at, len, tail);
+            else
+                fat32_chain_mark(vol, f, len - 1u, tail, len, tail);
         }
         if (f->cur_index <= skip) {
             s = index = f->cur_index;
@@ -508,13 +544,16 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
                 }
                 f->first_cluster = cluster;
                 node->inode = cluster;
-                fat32_chain_mark(vol, f, 0, cluster);
+                fat32_chain_mark(vol, f, 0, cluster, 1u, cluster);
                 if (end > f->file_size) {
                     f->file_size = end;
                     node->size = end;
                 }
             } else if (fat32_link_fresh(vol, prev, cluster) != 0) {
                 break;
+            } else if (fat32_chain_known(vol, f) && f->chain_tail == prev) {
+                f->chain_len = index + 1u;      /* the proven chain grew by its new tail */
+                f->chain_tail = cluster;
             }
             fresh = FRESH_NONE;
             bytes_written += to_write;
@@ -934,30 +973,35 @@ static int fat32_grow_zero(struct fat32_volume *vol, struct fat32_file *f, struc
     uint32_t tail = 0;          /* its last, 0 = it has none */
     uint32_t c = f->first_cluster;
     uint32_t head = 0, prev = 0;
-    uint32_t next, i;
+    uint32_t i;
 
     if (c >= 2 && c <= lastc) {
-        struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
         uint32_t at_s0 = 0;
 
         /* The whole chain, to its end marker: grown past a broken or looping
-         * chain, the new bytes would land on whatever the FAT names next. */
-        for (;;) {
-            if (fat32_chain_visit(vol, c, &walk) != 0 || fat32_next_cluster_checked(vol, c, &next) != 0)
-                return -1;
-            if (len == s0)
+         * chain, the new bytes would land on whatever the FAT names next. A
+         * chain proven since needs no walk, only its tail checked; its
+         * cluster s0 is then reached from the cursor. */
+        if (fat32_chain_extent(vol, f, &len, &tail) == 0) {
+            if (s0 < len) {
+                uint32_t k = 0;
+
+                c = f->first_cluster;
+                if (f->cur_index <= s0) {
+                    k = f->cur_index;
+                    c = f->cur_cluster;
+                }
+                for (; k < s0; k++)
+                    if (fat32_next_cluster_checked(vol, c, &c) != 0 || c < 2 || c >= FAT32_EOC)
+                        return -1;
                 at_s0 = c;
-            len++;
-            if (next >= FAT32_EOC)
-                break;
-            if (next < 2)
-                return -1;
-            c = next;
+            }
+        } else if (fat32_chain_ends(vol, c, s0, &at_s0, &len, &tail) != 0) {
+            return -1;
         }
-        tail = c;
         if ((uint64_t)len * bpc < size)
             return -1;          /* shorter than its size */
-        fat32_chain_mark(vol, f, len - 1u, tail);
+        fat32_chain_mark(vol, f, len - 1u, tail, len, tail);
         c = at_s0;
         for (i = s0; i < len && i < want; i++) {
             uint32_t from = (i == s0) ? size - s0 * bpc : 0u;
@@ -989,8 +1033,11 @@ static int fat32_grow_zero(struct fat32_volume *vol, struct fat32_file *f, struc
             head = n;
         prev = n;
     }
+    /* Reusing the chain past the size: a link an earlier attempt left in the
+     * cache (its flush failed) reaches the disk before the caller records
+     * the size, or the growth fails again. */
     if (!head)
-        return 0;
+        return scache_flush(vol) == 0 ? 0 : -1;
     /* The zeros and the new chain reach the device before any link names
      * them, and the link before the caller records the size: a size that
      * reached the disk ahead of its link would outrun the chain. */
@@ -1014,7 +1061,7 @@ static int fat32_grow_zero(struct fat32_volume *vol, struct fat32_file *f, struc
     }
     if (scache_flush(vol) != 0)
         return -1;
-    fat32_chain_mark(vol, f, want - 1u, prev);
+    fat32_chain_mark(vol, f, want - 1u, prev, want, prev);
     return 0;
 }
 

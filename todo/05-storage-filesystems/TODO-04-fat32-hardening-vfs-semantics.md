@@ -452,6 +452,7 @@ Windows file system drivers support opportunistic locks that allow clients to ca
 - [ ] Restructure FAT32 unlink/rename/write/fsck so the `cli` `vol->lock` covers only in-memory FAT/dirent/cache mutation; sector read/write + `scache_flush()` run with interrupts enabled (sleepable fs mutex, or stage I/O outside the spinlock).
 - [ ] Commit: `"fs/fat32: drop blocking disk I/O out of the cli vol->lock window"`
 - [ ] Create and replace leave the `cli` lock too: `fat32_vfs_create` (one directory scan for every numeric-tail candidate) and the overwrite truncate by short name do their I/O outside it (XREF: 02-kernel-core/TODO-12 section 43)
+- [ ] A file's chain proof survives frees of other chains: invalidate per chain (a cluster-owner map or chain epochs), not by the volume-wide `fat_gen`, so an appender beside deletes walks no chain (XREF: 02-kernel-core/TODO-12 section 43)
 
 **Test checkpoint:** Delete a large directory on a FAT32 volume and confirm interrupts (timer tick / WDAT pet) keep firing during the operation; no watchdog reset on a full-volume BlackBox cleanup. Test on: QEMU TCG (device emulation), bare metal.
 

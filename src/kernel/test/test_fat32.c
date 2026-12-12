@@ -4229,6 +4229,7 @@ static void test_fat32_grow_link_before_size(void)
     fx.vol->fsinfo_next_free = 300u;                 /* the new cluster's entry is in another sector */
     fx.fail_write_lba = fx.vol->bpb.first_fat_sector + (c * 4u) / 512u;
     TEST_ASSERT(fat32_file_ops.truncate(&f.node, 1000u) != 0, "the growth fails with its link");
+    TEST_ASSERT(fat32_file_ops.truncate(&f.node, 1000u) != 0, "and so does a retry while the sector fails");
     fx.fail_write_lba = FX_NO_FAULT;
     TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "F.BIN", &loc), 1, "the entry is found");
     TEST_ASSERT_EQ(loc.de.file_size, 512u, "and keeps its size");
@@ -4324,6 +4325,64 @@ static void test_fat32_append_starts_at_cursor(void)
     fx.watch_sectors = 0;
     TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, sizeof(blk), 1u, (const uint8_t *)"b"), 1, "a byte appended");
     TEST_ASSERT(fx.watch_sectors <= 2u, "reading the FAT near the end only");
+    fx_close(&fx);
+}
+
+/* Growing a long file whose chain a write proved reads the FAT at its end
+ * only, not every sector the chain crosses. */
+static void test_fat32_grow_reads_fat_at_end(void)
+{
+    struct fx_volume fx;
+    struct fat32_file f;
+    static uint8_t blk[300u * 512u];
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "F.BIN"), 0, "file created");
+    fx_file_from_entry(&fx, "F.BIN", &f);
+    memset(blk, 'a', sizeof(blk));
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, sizeof(blk), blk), (int)sizeof(blk),
+                   "300 clusters written (three FAT sectors of links)");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    scache_invalidate(fx.vol);
+    fx.watch_lo = fx.vol->bpb.first_fat_sector;
+    fx.watch_hi = fx.watch_lo + FX_FAT_SECTORS;
+    fx.watch_sectors = 0;
+    TEST_ASSERT_EQ(fat32_file_ops.truncate(&f.node, sizeof(blk) + 512u), 0, "grown by a cluster");
+    TEST_ASSERT(fx.watch_sectors <= 2u, "reading the FAT near the end only");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "fsck finds the chain whole");
+    fx_close(&fx);
+}
+
+/* Appends beside another file's create, write and delete stay correct: the
+ * delete makes the appender prove its chain again. */
+static void test_fat32_append_beside_delete(void)
+{
+    struct fx_volume fx;
+    struct fat32_file f, g;
+    static uint8_t blk[512], back[512];
+    uint32_t k, bad = 0;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "F.BIN"), 0, "file created");
+    fx_file_from_entry(&fx, "F.BIN", &f);
+    for (k = 0; k < 4u; k++) {
+        memset(blk, 'a' + (int)k, sizeof(blk));
+        TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, k * 512u, 512u, blk), 512, "a cluster appended");
+        TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "G.BIN"), 0, "another file");
+        fx_file_from_entry(&fx, "G.BIN", &g);
+        TEST_ASSERT_EQ(fat32_file_ops.write(&g.node, 0, 512u, blk), 512, "written");
+        TEST_ASSERT_EQ(fat32_delete_file_vol(fx.vol, FX_ROOT_CLUSTER, "G.BIN"), 0, "and deleted");
+    }
+    for (k = 0; k < 4u; k++) {
+        TEST_ASSERT_EQ(fat32_file_ops.read(&f.node, k * 512u, 512u, back), 512, "a cluster reads");
+        bad += back[0] != (uint8_t)('a' + (int)k) || back[511] != (uint8_t)('a' + (int)k);
+    }
+    TEST_ASSERT_EQ(bad, 0u, "every cluster holds its own bytes");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "fsck finds the volume clean");
     fx_close(&fx);
 }
 
@@ -4976,6 +5035,10 @@ void test_register_fat32(void)
                             test_fat32_small_grow_writes_one_sector, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an append starts at the cursor",
                             test_fat32_append_starts_at_cursor, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a growth reads the FAT at the end",
+                            test_fat32_grow_reads_fat_at_end, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: appends beside a delete",
+                            test_fat32_append_beside_delete, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an append over a cycle is refused",
                             test_fat32_append_over_cycle_refused, TEST_CAT_FS);
     test_suite_register_cat("FAT32: growing a file allocates zeros",

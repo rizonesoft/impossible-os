@@ -433,7 +433,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
-| [/]  | `D02 T12 §43` | Review follow-up 2: Native signatures of the file services                                        | none       |   104 |
+| [/]  | `D02 T12 §43` | Review follow-up 2: Native signatures of the file services                                        | none       |   105 |
 | [ ]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                        | none       |     3 |
 | [ ]  | `D05 T04 §19` | Create options: share access, file attributes and the create race                                 | none       |     6 |
 | [ ]  | `D05 T04 §20` | Byte-range locks the Windows way                                                                  | none       |     3 |
@@ -1968,7 +1968,7 @@ Disks need the driver model of Phase 4, and everything from the registry hives t
 | [/]  | `D05 T04 §14` | VFS Opportunistic Locks (Oplocks)                                               | none  |     6 |
 | [x]  | `D05 T04 §15` | VFS_O_TRUNC End-to-End                                                          | none  |    11 |
 | [x]  | `D05 T04 §16` | VFS Rename Replace-Existing -- Atomic Temp-File Durable-Write Primitive         | none  |    12 |
-| [ ]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock` | none  |     3 |
+| [ ]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock` | none  |     4 |
 | [ ]  | `D05 T04 §18` | Post-Ship Follow-Up Backfill (orphan cohort 2026-07-31)                         | none  |    14 |
 | [/]  | `D05 T04 §21` | FAT32 chain reads that fail, and nodes a handle holds                           | none  |     5 |
 | [/]  | `D05 T04 §22` | Backend findings of the native file services review                             | none  |    33 |
