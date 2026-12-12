@@ -1134,6 +1134,33 @@ static void test_nt_create_failed_delivery_keeps_file(void)
         if (a1)
             NtClose(&task_current()->handle_table, a1);
         TEST_ASSERT_EQ(s43_truncates, 0u, "and truncates nothing");
+        /* Appending shares as writing, never as reading: it opens beside a
+         * writer that shares only writing, in either order, and a reader
+         * that will not share writing is refused beside it. */
+        {
+            HANDLE w = 0, ap = 0, rr = 0;
+
+            s43_share = FILE_SHARE_WRITE;
+            TEST_ASSERT_EQ((uint64_t)s43_create(&oa, FILE_WRITE_DATA, FILE_OPEN, 0, 0, &w),
+                           (uint64_t)STATUS_SUCCESS, "a writer sharing only writing opens");
+            TEST_ASSERT_EQ((uint64_t)s43_create(&oa, FILE_APPEND_DATA, FILE_OPEN, 0, 0, &ap),
+                           (uint64_t)STATUS_SUCCESS, "and an appender sharing only writing opens beside it");
+            if (w)
+                NtClose(&task_current()->handle_table, w);
+            w = 0;
+            TEST_ASSERT_EQ((uint64_t)s43_create(&oa, FILE_WRITE_DATA, FILE_OPEN, 0, 0, &w),
+                           (uint64_t)STATUS_SUCCESS, "and a writer opens beside the appender");
+            if (w)
+                NtClose(&task_current()->handle_table, w);
+            s43_share = FILE_SHARE_READ;
+            TEST_ASSERT(s43_create(&oa, GENERIC_READ, FILE_OPEN, 0, 0, &rr) != STATUS_SUCCESS,
+                        "and with the appender alone, a reader that will not share writing is refused");
+            s43_share = 7;
+            if (rr)
+                NtClose(&task_current()->handle_table, rr);
+            if (ap)
+                NtClose(&task_current()->handle_table, ap);
+        }
         TEST_ASSERT((pledge_file_categories(VFS_O_DELETE) & PLEDGE_CPATH) != 0, "deleting needs cpath");
         TEST_ASSERT((unveil_perms_for_vfs(VFS_O_DELETE) & UNVEIL_C) != 0, "and an unveiled create path");
     }

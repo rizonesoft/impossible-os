@@ -436,14 +436,16 @@ int vfs_unlock_file(struct vfs_node *node, uint32_t owner_id,
 
 /* --- Share-mode enforcement --- */
 
-/* What an open with `flags` does, in share-mode bits: reading, writing, and
- * deleting (a DELETE right or delete-on-close). */
+/* What an open with `flags` does, in share-mode bits: reading, writing
+ * (appending included), and deleting (a DELETE right or delete-on-close). */
 static uint32_t vfs_share_access(uint32_t flags)
 {
     uint32_t a = flags & (VFS_O_READ | VFS_O_WRITE);
 
     _Static_assert(VFS_O_READ == VFS_SHARE_READ && VFS_O_WRITE == VFS_SHARE_WRITE,
                    "read and write are the same bits in both");
+    if (flags & VFS_O_APPEND)
+        a |= VFS_SHARE_WRITE;
     if (flags & (VFS_O_DELETE | VFS_O_DELETE_ON_CLOSE))
         a |= VFS_SHARE_DELETE;
     return a;

@@ -2191,6 +2191,11 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Recommendation: Map VFS_O_DELETE into the appropriate pledge and unveil path permission categories independently of the sharing mask. Test DELETE-only opens from a stdio-only task and verify that compatible delete-sharing opens still succeed for authorized callers.
   - Fixed: deleting needs `cpath` and an unveiled create path (`pledge_file_categories`, `unveil_perms_for_vfs`)
 
+- [x] Append-only opens acquire an unintended read reservation
+  - P2, plan pass at `5399841eb`, `src/kernel/nt/nt_syscall.c:143-148`
+  - Recommendation: Represent append access separately from unrestricted write permission, count it as write access for sharing, and prevent the read fallback. Test compatible writer and append-only opens in both orders.
+  - Fixed: FILE_APPEND_DATA maps to `VFS_O_APPEND`, which shares as writing and never reads
+
 ---
 
 ## OS Comparison
