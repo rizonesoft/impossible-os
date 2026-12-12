@@ -572,6 +572,12 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 - [x] `vfs_truncate_node` publishes the new size under the node's write lock; `vfs_open` no longer sets it after the unlock
 - [x] NTFS `finddir` fails when the child's MFT record cannot be read, instead of a node of size 0
 - [ ] A node a lookup returns holds no reference until `vfs_open` counts it: take the reference inside the FAT32 and NTFS lookup, released on a failed open
+- [ ] A listing walks each directory block once per batch: a resumable VFS directory cursor replaces the per-index restart in IXFS and NTFS
+  - Performance pass of 02-kernel-core/TODO-12 section 35: a 1,024-entry IXFS listing copies about 2 GiB of directory blocks; done when block reads are linear in entries.
+- [ ] A FAT32 transfer keeps its cluster position across 64 KiB chunks instead of walking the chain from `first_cluster` for each one
+  - Read and write paths; the cursor is dropped whenever the chain changes. Done when a sequential transfer reads each FAT link once.
+- [ ] A write that replaces a whole block (IXFS) or cluster (FAT32) does not read the old contents first
+  - IXFS work is owned by 05-storage-filesystems/TODO-06; done when a cold aligned overwrite issues no device reads for the replaced blocks.
 
 **Test checkpoint:** `FAT32: a half-linked cluster stays allocated`, `FAT32: an open node keeps its directory`, `VFS: a truncate publishes the size under its lock` and `ntfs: a listing needs no node per entry` pass, and each fails with its fix removed.
 
