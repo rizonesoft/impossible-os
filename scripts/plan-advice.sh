@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # plan-advice.sh <todo-path> <section> -- one look at a section's plan before it is built, by the other engine:
-# Gemini 4 Neon for a section Claude builds, Claude Opus 5.5 for one a Gemini lane builds. High effort, always.
+# Gemini 4 Neon for a section Claude or Codex builds, Claude Opus 5.5 for one a Gemini lane builds. High effort, always.
 # Both run through agy on the Antigravity allowance; Opus falls back to the Claude subscription.
 #
 # Advice only (operator, 2026-12-10; todo/answers.md Q129): it is no review pass, writes no receipt, and always
@@ -10,7 +10,8 @@ set -u
 TODO=${1:?todo path}; N=${2:?section number}
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 0
 SECS=${PLAN_ADVICE_SECS:-1800}
-if [ -n "${CLAUDECODE:-}" ] && [ "${RUN_ENGINE:-claude}" = claude ]; then
+# A Codex writer (lane 14, RUN_ENGINE=codex from scripts/lane14/lane14.sh) gets Gemini too (operator, 2026-12-12).
+if { [ -n "${CLAUDECODE:-}" ] && [ "${RUN_ENGINE:-claude}" = claude ]; } || [ "${RUN_ENGINE:-}" = codex ]; then
     MODEL=gemini-4-neon POOL='Gemini Models'
 else
     MODEL=claude-opus-5-5 POOL='Claude and GPT models'

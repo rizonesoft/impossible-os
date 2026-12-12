@@ -37,7 +37,7 @@ case "${1:-}" in
   start)
     if ! T has-session -t "$SESSION" 2>/dev/null; then
       worktree || exit 1
-      T new-session -d -s "$SESSION" -x 200 -y 50 -c "$WT" \
+      T new-session -d -s "$SESSION" -x 200 -y 50 -c "$WT" -e RUN_ENGINE=codex \
         "codex 'Read docs/infrastructure/lane-prompts/lane-14.md and work as it says.'"
     fi
     T attach -t "$SESSION" ;;

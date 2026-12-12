@@ -98,7 +98,8 @@ def test_no_agy_is_no_advice():
 
 def test_the_other_engine_gives_the_advice_at_high_effort():
     """A writer never advises on its own plan: Gemini looks at Claude's, Opus at a Gemini lane's."""
-    for env, model in (({}, "gemini-4-neon"), ({"CLAUDECODE": None}, "claude-opus-5-5"), ({"RUN_ENGINE": "agy"}, "claude-opus-5-5")):
+    for env, model in (({}, "gemini-4-neon"), ({"CLAUDECODE": None}, "claude-opus-5-5"), ({"RUN_ENGINE": "agy"}, "claude-opus-5-5"),
+                       ({"CLAUDECODE": None, "RUN_ENGINE": "codex"}, "gemini-4-neon")):
         with tempfile.TemporaryDirectory() as tmp:
             r = Repo(tmp, "echo finding")
             assert r.run(**env) == (0, "finding\n")
