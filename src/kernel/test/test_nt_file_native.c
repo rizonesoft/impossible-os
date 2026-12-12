@@ -22,6 +22,7 @@
 #include "kernel/ob/ob_file.h"
 #include "kernel/ob/peb.h"
 #include "kernel/fs/vfs.h"
+#include "kernel/nt/pledge.h"
 #include "kernel/mm/heap.h"
 #include "kernel/sched/task.h"
 #include "kernel/atomic.h"
@@ -962,7 +963,7 @@ static void test_nt_create_failed_delivery_keeps_file(void)
 
     /* Another handle's DeleteFile FALSE does not cancel a committed
      * delete-on-close open. */
-    holder = ob_create_file_handle(path, VFS_O_READ | VFS_O_WRITE);
+    holder = ob_create_file_handle(path, VFS_O_READ | VFS_O_WRITE | VFS_O_DELETE);
     kh = 0;
     TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ | 0x00010000u, FILE_OPEN, FILE_DELETE_ON_CLOSE, 0, &kh),
                    (uint64_t)STATUS_SUCCESS, "a delete-on-close open succeeds beside a writer");
@@ -1099,6 +1100,42 @@ static void test_nt_create_failed_delivery_keeps_file(void)
             NtClose(&task_current()->handle_table, r1);
         if (ga)
             NtClose(&task_current()->handle_table, ga);
+    }
+
+    /* A writer without the DELETE right cannot mark the file for deletion,
+     * so a reader that shares writing but not deleting keeps it. An
+     * append-only open neither truncates nor writes. Deleting needs the
+     * create-path category of pledge and unveil. */
+    {
+        HANDLE r1 = 0, w1 = 0, a1 = 0;
+        uint32_t before = s43_unlinks;
+        FILE_DISPOSITION_INFORMATION di;
+        IO_STATUS_BLOCK iosb;
+
+        s43_share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN, 0, 0, &r1), (uint64_t)STATUS_SUCCESS,
+                       "a reader sharing writing but not deleting opens");
+        s43_share = 7;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, FILE_WRITE_DATA, FILE_OPEN, 0, 0, &w1), (uint64_t)STATUS_SUCCESS,
+                       "a write-data writer opens beside it");
+        memset(&di, 0, sizeof(di));
+        di.DeleteFile = 1;
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtSetInformationFile, (uint64_t)w1, (uint64_t)&iosb,
+                                               (uint64_t)&di, sizeof(di), FileDispositionInformation, 0),
+                       (uint64_t)STATUS_ACCESS_DENIED, "and cannot mark the file for deletion");
+        if (w1)
+            NtClose(&task_current()->handle_table, w1);
+        if (r1)
+            NtClose(&task_current()->handle_table, r1);
+        TEST_ASSERT_EQ(s43_unlinks, before, "so the file is not deleted");
+        s43_truncates = 0;
+        TEST_ASSERT(s43_create(&oa, FILE_APPEND_DATA, FILE_OVERWRITE, 0, 0, &a1) != STATUS_SUCCESS,
+                    "an append-only overwrite is refused");
+        if (a1)
+            NtClose(&task_current()->handle_table, a1);
+        TEST_ASSERT_EQ(s43_truncates, 0u, "and truncates nothing");
+        TEST_ASSERT((pledge_file_categories(VFS_O_DELETE) & PLEDGE_CPATH) != 0, "deleting needs cpath");
+        TEST_ASSERT((unveil_perms_for_vfs(VFS_O_DELETE) & UNVEIL_C) != 0, "and an unveiled create path");
     }
 
     /* A FILE_CREATE that makes its file and then has no handle to give

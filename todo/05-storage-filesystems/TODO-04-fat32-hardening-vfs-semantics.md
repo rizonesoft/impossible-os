@@ -594,6 +594,7 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
   - P3, 02-kernel-core/TODO-12 section 43 plan pass at `2e50fcfa3`, `src/kernel/test/test_ntfs_parse.c:336-372`
   - Recommendation: Make the child record readable after an injected failure and assert its recovered size. Exercise native extended enumeration with the pool held full, including exhaustion and restart.
 - [ ] A driver create returns the node it made, held: `vfs_open_node` opens it (no re-lookup a replacement can win), withdraws it on a given-up open, and FILE_OPEN_IF reports FILE_CREATED only for it (XREF: 02-kernel-core/TODO-12 section 43).
+- [ ] An append-only open (FILE_APPEND_DATA alone) writes, each write at the end of the file under the node's write lock, and never truncates (XREF: 02-kernel-core/TODO-12 section 43).
 - [ ] A refused open says why: a share conflict is STATUS_SHARING_VIOLATION and a pending delete STATUS_DELETE_PENDING through NtCreateFile, not STATUS_UNSUCCESSFUL (XREF: 02-kernel-core/TODO-12 section 43).
 - [ ] Raw `vfs_open`/`vfs_close` keep an open identity: two raw opens of one file with different access close their own share slots in either order (XREF: 02-kernel-core/TODO-12 section 43).
 - [ ] Delete-on-close deletes on IXFS, the system drive: IXFS nodes name no directory (`node.parent` is NULL), so `vfs_close_as` cannot unlink them

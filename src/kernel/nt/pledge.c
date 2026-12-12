@@ -205,7 +205,7 @@ uint64_t pledge_file_categories(uint32_t vfs_flags)
         need |= PLEDGE_RPATH;
     if (vfs_flags & (VFS_O_WRITE | VFS_O_TRUNC | VFS_O_APPEND))
         need |= PLEDGE_WPATH;
-    if (vfs_flags & (VFS_O_CREATE | VFS_O_DELETE_ON_CLOSE))
+    if (vfs_flags & (VFS_O_CREATE | VFS_O_DELETE_ON_CLOSE | VFS_O_DELETE))
         need |= PLEDGE_CPATH;
     return need;
 }
@@ -251,7 +251,7 @@ uint8_t unveil_perms_for_vfs(uint32_t vfs_flags)
         w |= UNVEIL_R;
     if (vfs_flags & (VFS_O_WRITE | VFS_O_TRUNC | VFS_O_APPEND))
         w |= UNVEIL_W;
-    if (vfs_flags & (VFS_O_CREATE | VFS_O_DELETE_ON_CLOSE))
+    if (vfs_flags & (VFS_O_CREATE | VFS_O_DELETE_ON_CLOSE | VFS_O_DELETE))
         w |= UNVEIL_C;
     return w;
 }

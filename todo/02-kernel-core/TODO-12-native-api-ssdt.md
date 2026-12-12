@@ -2178,6 +2178,19 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Recommendation: Expand GENERIC_ALL into read, write and delete before constructing the VFS flags. Exercise successful overwrite and write-sharing conflicts using GENERIC_ALL alone.
   - Fixed: GENERIC_ALL reads, writes and deletes; FILE_READ_DATA, FILE_WRITE_DATA and FILE_APPEND_DATA map too
 
+- [x] Append-only access permits truncation and arbitrary overwrites
+  - P1, plan pass at `8ba2bbc6d`, `src/kernel/nt/nt_syscall.c:142-143`
+  - Recommendation: Preserve append-only access separately from unrestricted writing while counting both for sharing. Reject destructive dispositions without write-data access and force append-only writes to EOF under the node write lock. Test both cases against existing contents.
+  - Fixed: FILE_APPEND_DATA alone is not writing, so it neither truncates nor overwrites; a true append-only handle is filed in 05-storage-filesystems/TODO-04 section 22
+- [x] Write-data handles can bypass delete-sharing restrictions
+  - P1, plan pass at `8ba2bbc6d`, `src/kernel/nt/nt_file.c:568-579`
+  - Recommendation: Require granted DELETE access for FileDispositionInformation and retain the corresponding delete reservation. Add a native regression where a reader shares writing but refuses deletion and a write-data-only handle attempts to mark the file for deletion.
+  - Fixed: FileDispositionInformation takes the DELETE right (`VFS_O_DELETE`), whose open holds the delete reservation
+- [x] DELETE-only opens bypass pledge path permissions
+  - P1, plan pass at `8ba2bbc6d`, `src/kernel/nt/nt_syscall.c:144-147`
+  - Recommendation: Map VFS_O_DELETE into the appropriate pledge and unveil path permission categories independently of the sharing mask. Test DELETE-only opens from a stdio-only task and verify that compatible delete-sharing opens still succeed for authorized callers.
+  - Fixed: deleting needs `cpath` and an unveiled create path (`pledge_file_categories`, `unveil_perms_for_vfs`)
+
 ---
 
 ## OS Comparison

@@ -573,9 +573,14 @@ static NTSTATUS nt_file_set_info(HANDLE fh, const void *info, uint32_t length, u
     case FileBasicInformation:
     case FileEndOfFileInformation:
     case FileAllocationInformation:
-    case FileDispositionInformation:
     case FileRenameInformation:
         if (!ob_file_handle_may(&seen, VFS_O_WRITE))
+            return STATUS_ACCESS_DENIED;
+        break;
+    case FileDispositionInformation:
+        /* Deleting takes the DELETE right, as on Windows: the open then
+         * holds the delete reservation other handles' sharing can refuse. */
+        if (!ob_file_handle_may(&seen, VFS_O_DELETE))
             return STATUS_ACCESS_DENIED;
         break;
     default:

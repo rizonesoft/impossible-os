@@ -136,10 +136,11 @@ static uint32_t disposition_to_vfs(uint32_t disp, uint32_t access,
     uint32_t vfs = 0;
 
     /* Reading, writing and deleting, by generic or specific right; an open
-     * that asks for none of them (attributes only) reads. */
+     * that asks for none of them (attributes only) reads. FILE_APPEND_DATA
+     * alone is not writing: it may not replace or truncate a byte. */
     if (access & (GENERIC_READ | GENERIC_ALL | FILE_READ_DATA))
         vfs |= VFS_O_READ;
-    if (access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA))
+    if (access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA))
         vfs |= VFS_O_WRITE;
     if (access & (DELETE | GENERIC_ALL))
         vfs |= VFS_O_DELETE;
