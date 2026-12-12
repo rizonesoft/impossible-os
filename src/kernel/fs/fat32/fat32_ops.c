@@ -226,6 +226,10 @@ static int fat32_file_read(struct vfs_node *node, uint32_t offset,
     }
 
     kfree(cluster_buf);
+    /* size was cut to the recorded length, so a chain that ends (or reaches a
+     * free cluster) before any byte arrived is a damaged file, not its end. */
+    if (bytes_read == 0 && size != 0)
+        return -1;
     return (int)bytes_read;
 }
 

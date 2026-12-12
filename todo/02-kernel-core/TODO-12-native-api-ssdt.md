@@ -1845,6 +1845,11 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
   - Recommendation: Capture a known position before the first refusal and assert it immediately after each refused read and write with a valid status block. Keep the final five-byte content check.
   - Fixed: the position is read before the first refusal and compared after each refused read and write, all at the handle position.
 
+- [x] Premature FAT32 chain termination still appears as normal EOF
+  - P2, plan pass at `1327f602f`, `src/kernel/fs/fat32/fat32_ops.c:190-199`
+  - Recommendation: Treat premature EOC or a free cluster inside the recorded file length as an I/O failure when no bytes were transferred. Preserve partial progress otherwise. Extend the existing two-cluster regression with a premature EOC and verify the native status, zero Information and unchanged position.
+  - Fixed: a FAT32 read inside the recorded size that moved no byte (chain ended or free) returns -1, which NtReadFile reports as IO_DEVICE_ERROR with the position kept (tested via IXFS); premature-EOC regression (red-first 1 FAIL).
+
 ---
 
 ## 36. Review follow-up: NT service options accepted and ignored

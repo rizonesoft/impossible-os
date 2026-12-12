@@ -1414,6 +1414,11 @@ static void test_fat32_read_failure_is_not_eof(void)
     TEST_ASSERT_EQ(vfs_read(&f.node, 0u, 1024u, buf), 512, "a read across it returns the cluster before it");
     fx.fail_read_lba = FX_NO_FAULT;
     TEST_ASSERT_EQ(vfs_read(&f.node, 512u, 512u, buf), 512, "and the cluster reads once the device does");
+    /* A chain that ends inside the recorded length is damage, not the end. */
+    TEST_ASSERT_EQ(fat32_set_fat_entry(fx.vol, c1, 0x0FFFFFFFu), 0, "the chain now ends after one cluster");
+    TEST_ASSERT_EQ(vfs_read(&f.node, 512u, 512u, buf), -1, "a read past the chain's end inside the file fails");
+    TEST_ASSERT_EQ(vfs_read(&f.node, 0u, 1024u, buf), 512, "a read across it returns the cluster there is");
+    TEST_ASSERT_EQ(vfs_read(&f.node, 1024u, 512u, buf), 0, "and a read at the recorded end is the end");
     fx_close(&fx);
 }
 
