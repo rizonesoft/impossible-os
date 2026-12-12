@@ -4769,6 +4769,23 @@ def test_a_stale_helper_checkout_is_held_to_main_s_current_limits(helper_repo):
     assert r.returncode != 0 and "memory" in (r.stdout + r.stderr) and '"claimed"' not in r.stdout, r.stdout + r.stderr
 
 
+def test_a_claim_never_publishes_a_branch_its_checkout_was_not_verified_on(four_repo):
+    """main renames lane 1's branch while lane 1 is offline: a claim from lane 1's stale checkout is prepared on the
+    old branch, so it is refused rather than published under a branch nobody verified."""
+    primary, wt1 = four_repo["primary"], four_repo["lane-1"]
+    mp = primary / ".conclave" / "lanes.toml"
+    text = mp.read_text()
+    assert 'branch = "lane/lane-1"' in text
+    mp.write_text(text.replace('branch = "lane/lane-1"', 'branch = "lane/lane-1-next"', 1))
+    git(primary, "commit", "-qam", "lane 1 moves to another branch")
+    bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
+    r = run([sys.executable, str(wt1 / "scripts" / "lane_bus.py"), "--repo-root", str(wt1), "claim-section", "lane-1",
+             "--todo", "todo/02-kernel-core/TODO-01-sched.md", "--section", "1", "--paths", "src/kernel/k.c"],
+            cwd=wt1, env=os.environ.copy(), check=False)
+    assert r.returncode != 0 and "branch changed" in (r.stdout + r.stderr), r.stdout + r.stderr
+    assert '"claimed"' not in r.stdout
+
+
 def _main_commit(primary: Path, path: str, text: str) -> str:
     """A commit on main the worker did not make (no lane hooks: main is moving on under the worker)."""
     (primary / path).parent.mkdir(parents=True, exist_ok=True)
