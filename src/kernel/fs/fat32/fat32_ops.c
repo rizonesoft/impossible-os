@@ -427,8 +427,9 @@ fc_done:
         }
     }
 
-    /* An overwrite inside the file changes no entry, so the listing stays. */
-    if (entry_touched)
+    /* An overwrite inside the file changes no entry, and a changed entry is
+     * stale only in the listing of the directory that holds it. */
+    if (entry_touched && vol->dir_cached_cluster == f->dir_cluster)
         fat32_dir_cache_invalidate(vol);
     spin_unlock(&vol->lock);
 

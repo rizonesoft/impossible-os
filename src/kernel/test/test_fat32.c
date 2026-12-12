@@ -291,6 +291,8 @@ static void test_fat32_short_tail_follows_base(void)
     fx_close(&fx);
 }
 
+static void fx_root_dir(struct fx_volume *fx, struct fat32_file *dir);
+
 /* A long name whose first 98 aliases are taken gets ~99 from one walk of the
  * directory, not one walk per tail tried; a directory that cannot be read
  * gives no alias at all. */
@@ -340,6 +342,38 @@ static void test_fat32_alias_tails_from_one_walk(void)
     TEST_ASSERT(fat32_generate_sfn(fx.vol, FX_ROOT_CLUSTER, "longnamefile.txt", sfn) != 0,
                 "an unreadable directory gives no alias");
     fx.fail_read_lba = FX_NO_FAULT;
+    fx_close(&fx);
+}
+
+/* A base with a '~' of its own still sees its taken tails: two long names that
+ * reduce to the same base get different aliases, and each keeps its bytes. */
+static void test_fat32_alias_with_literal_tilde(void)
+{
+    struct fx_volume fx;
+    struct fat32_dirent_loc la, lb;
+    struct fat32_file root;
+    struct vfs_node *a, *b;
+    uint8_t buf[4];
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "a~bcdeone.txt"), 0, "first created");
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "a~bcdetwo.txt"), 0, "second created");
+    scache_flush(fx.vol);
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "a~bcdeone.txt", &la), 1, "first found");
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "a~bcdetwo.txt", &lb), 1, "second found");
+    TEST_ASSERT(memcmp(la.de.name, lb.de.name, 11) != 0, "the two get different aliases");
+
+    fx_root_dir(&fx, &root);
+    a = fat32_dir_ops.finddir(&root.node, "a~bcdeone.txt");
+    b = fat32_dir_ops.finddir(&root.node, "a~bcdetwo.txt");
+    TEST_ASSERT(a != NULL && b != NULL && a != b, "each opens as its own node");
+    if (a && b && a != b) {
+        TEST_ASSERT_EQ(fat32_file_ops.write(a, 0, 4, (const uint8_t *)"one!"), 4, "first written");
+        TEST_ASSERT_EQ(fat32_file_ops.write(b, 0, 4, (const uint8_t *)"two!"), 4, "second written");
+        TEST_ASSERT_EQ(fat32_file_ops.read(a, 0, 4, buf), 4, "first read back");
+        TEST_ASSERT(memcmp(buf, "one!", 4) == 0, "and it keeps its own bytes");
+    }
     fx_close(&fx);
 }
 
@@ -547,8 +581,6 @@ static void test_fat32_full_listing_stops_reading(void)
     fx_close(&fx);
 }
 
-static void fx_root_dir(struct fx_volume *fx, struct fat32_file *dir);
-
 /* A listed directory with no live entry is still a listing: a second lookup of
  * a missing name in a long run of deleted entries reads nothing again. */
 static void test_fat32_empty_listing_is_cached(void)
@@ -603,8 +635,12 @@ static void test_fat32_overwrite_keeps_listing(void)
     TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "MISSING.TXT") == NULL, "a missing name is listed once");
     TEST_ASSERT_EQ(fat32_file_ops.write(a, 1, 2, (const uint8_t *)"XY"), 2, "an overwrite inside it");
     TEST_ASSERT_EQ(fx.vol->dir_cache_valid, 1, "keeps the listing");
+    fx.vol->dir_cached_cluster = FX_ROOT_CLUSTER + 7u;     /* another directory's listing */
     TEST_ASSERT_EQ(fat32_file_ops.write(a, 4, 2, (const uint8_t *)"ef"), 2, "a write past its end");
-    TEST_ASSERT_EQ(fx.vol->dir_cache_valid, 0, "drops it");
+    TEST_ASSERT_EQ(fx.vol->dir_cache_valid, 1, "keeps another directory's listing");
+    fx.vol->dir_cached_cluster = FX_ROOT_CLUSTER;
+    TEST_ASSERT_EQ(fat32_file_ops.write(a, 6, 2, (const uint8_t *)"gh"), 2, "a write past its end");
+    TEST_ASSERT_EQ(fx.vol->dir_cache_valid, 0, "drops its own directory's");
     fx_close(&fx);
 }
 
@@ -2811,6 +2847,8 @@ void test_register_fat32(void)
                             test_fat32_overwrite_keeps_listing, TEST_CAT_FS);
     test_suite_register_cat("FAT32: alias tails come from one walk of the directory",
                             test_fat32_alias_tails_from_one_walk, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a base with its own tilde still sees its taken aliases",
+                            test_fat32_alias_with_literal_tilde, TEST_CAT_FS);
     test_suite_register_cat("FAT32: out-of-range directory chain is refused intact",
                             test_fat32_chain_out_of_range, TEST_CAT_FS);
     test_suite_register_cat("FAT32: last cluster takes the tightest bound",

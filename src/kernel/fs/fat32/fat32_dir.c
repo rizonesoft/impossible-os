@@ -193,16 +193,23 @@ static int sfn_scan_tails(struct fat32_volume *vol, uint32_t dir_cluster, const 
         for (i = 0; i < bytes_per_cluster; i += 32) {
             const struct fat32_dir_entry *de = (const struct fat32_dir_entry *)&cluster_buf[i];
             uint8_t cand[11];
-            int p = 0, t = 0, k;
+            int end = 8, p, t = 0, k;
 
             if (de->name[0] == 0x00) { result = 0; goto out; }
             if (de->name[0] == 0xE5 || de->attr == FAT32_ATTR_LFN || (de->attr & FAT32_ATTR_VOLUME_ID))
                 continue;
-            while (p < 8 && de->name[p] != '~')
-                p++;
-            for (k = p + 1; k < 8 && de->name[k] >= '0' && de->name[k] <= '9' && t <= FAT32_SFN_MAX_TAIL; k++)
+            /* The tail is the LAST '~' and the digits after it, read from the
+             * right: a base may hold a literal '~' of its own ("A~BCDE~1"). */
+            while (end > 0 && de->name[end - 1] == ' ')
+                end--;
+            p = end;
+            while (p > 0 && de->name[p - 1] >= '0' && de->name[p - 1] <= '9')
+                p--;
+            if (p == end || end - p > 2 || p == 0 || de->name[p - 1] != '~')
+                continue;
+            for (k = p; k < end; k++)
                 t = t * 10 + (de->name[k] - '0');
-            if (p >= 8 || t < 1 || t > FAT32_SFN_MAX_TAIL)
+            if (t < 1 || t > FAT32_SFN_MAX_TAIL)
                 continue;
             for (k = 0; k < 11; k++)
                 cand[k] = base[k];
