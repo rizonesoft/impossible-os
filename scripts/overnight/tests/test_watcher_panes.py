@@ -775,3 +775,27 @@ def test_a_hung_resolver_ends_the_steer_at_the_delivery_deadline(tmp_path, serve
     r = subprocess.run(["bash", str(SCRIPTS / "watcher/steer.sh"), "mechanics", "hello"], env=env,
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 1 and "deadline" in r.stderr and time.monotonic() - t < 15, (r.stderr, time.monotonic() - t)
+
+
+def test_the_default_listing_asks_a_stalled_server_once_and_a_later_stall_unseats_a_live_row(tmp_path, monkeypatch, capsys):
+    sock = str(tmp_path / "stalled.sock")
+    root = _registry_root(tmp_path, [
+        {"number": 9, "name": "a", "kind": "session", "engine": "codex", "repository": "../a", "session": "sa", "server": sock},
+        {"number": 10, "name": "b", "kind": "session", "engine": "codex", "repository": "../b", "session": "sb", "server": sock}])
+    monkeypatch.setattr(panes, "_root", lambda: root)
+    monkeypatch.setattr(panes.lanes, "read_life", lambda ln: ({}, False))
+    calls = []
+    real = subprocess.run
+
+    def fake_run(cmd, *a, **kw):
+        if cmd[:3] == ["tmux", "-S", sock]:
+            calls.append(cmd)
+            raise subprocess.TimeoutExpired(cmd, 10)
+        return real(cmd, *a, **kw)
+    monkeypatch.setattr(panes.subprocess, "run", fake_run)
+    panes.main([])
+    assert len(calls) == 1 and panes._STALLED is None, calls
+    # A row that resolved live before its server stalled is reported unresolved, not handed to check.sh to capture.
+    monkeypatch.setattr(panes, "_status_rows", lambda r: (panes._STALLED.add(sock),
+                                                           [("9", "a", "session", "live", sock, "%1")])[1])
+    assert panes.status_rows(root)[0][3].startswith("unresolved: tmux on")

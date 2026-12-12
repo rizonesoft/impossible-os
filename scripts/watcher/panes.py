@@ -332,7 +332,10 @@ def status_rows(root):
     global _STALLED
     _STALLED = set()
     try:
-        return _status_rows(root)
+        rows = _status_rows(root)
+        # A server that stalled after an earlier row on it resolved: that row's pane cannot be read either.
+        return [(*r[:3], f"unresolved: tmux on {r[4]} stopped answering during this check", "", "")
+                if r[3] == "live" and r[4] in _STALLED else r for r in rows]
     finally:
         _STALLED = None
 
@@ -412,6 +415,7 @@ def _wrapped_equal(pairs, want, width):
 
 
 def main(argv=None):
+    global _STALLED
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["--box"] and len(argv) == 2:
         print(box_state(sys.stdin.read(), argv[1]))   # the state as a word: an error prints none, so it is never a state
@@ -435,6 +439,8 @@ def main(argv=None):
             return 0
         named = bool(argv)
         targets = argv or ["main"] + [w["name"] for r in lane_registry.rows(pathlib.Path(root)) for w in r["writers"]]
+        if not named:
+            _STALLED = set()                          # the whole listing is one snapshot: a stalled server, once
         rc = 0
         for t in targets:
             try:
@@ -451,6 +457,8 @@ def main(argv=None):
     except (lane_registry.RegistryError, lanes.LaneError) as exc:
         print(f"panes: {exc}", file=sys.stderr)
         return 2
+    finally:
+        _STALLED = None                              # steering probes stay fresh
 
 
 if __name__ == "__main__":

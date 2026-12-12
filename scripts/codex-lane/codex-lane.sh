@@ -24,6 +24,7 @@ WT=$(cd "$ROOT/.." && pwd -P)/impossible-os-lane-$N-codex
 SESSION=impossible-os-lane-$N-codex
 S=/tmp/tmux-$(id -u)/default
 T() { tmux -S "$S" "$@"; }
+Tb() { timeout 10 tmux -S "$S" "$@"; }   # start-up queries: a stalled server never hangs the start
 
 # The worktree is kept between sessions. A clean one is moved to origin/main at start; one with work in it is
 # left as it is and reported, never reset.
@@ -42,7 +43,9 @@ case "$CMD" in
   start)
     # Always through session-start: it makes the session, or checks that a running one still has its writer pane
     # recorded (a session without one is reported, never attached to as if the watcher could reach it).
-    if ! T has-session -t "$SESSION" 2>/dev/null; then
+    Tb has-session -t "=$SESSION" 2>/dev/null; up=$?
+    [ "$up" -eq 124 ] && { echo "tmux did not answer within 10 s; $SESSION not started (status shows it later)" >&2; exit 1; }
+    if [ "$up" -ne 0 ]; then
       worktree || exit 1
       [ -f "$WT/$BRIEF" ] || { echo "no brief for lane $N in its worktree: $BRIEF" >&2; exit 2; }
     fi
@@ -57,7 +60,7 @@ case "$CMD" in
   attach) T attach -t "$SESSION" ;;
   stop) T kill-session -t "$SESSION" 2>/dev/null; echo "lane $N (Codex) stopped (its worktree stays: $WT)" ;;
   status)
-    T has-session -t "$SESSION" 2>/dev/null && echo "session: alive" || echo "session: dead"
+    Tb has-session -t "=$SESSION" 2>/dev/null && echo "session: alive" || echo "session: dead or not answering"
     [ -e "$WT" ] && echo "worktree: $WT at $(git -C "$WT" log --oneline -1 2>/dev/null)" || echo "worktree: none" ;;
   install) bash "$HERE/shortcut.sh" "$N" ;;
   *) sed -n 2,8p "$0"; exit 2 ;;

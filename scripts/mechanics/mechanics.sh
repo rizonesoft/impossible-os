@@ -36,7 +36,9 @@ worktree() {
 
 case "${1:-}" in
   start)
-    if ! T has-session -t "$SESSION" 2>/dev/null; then
+    Tb has-session -t "=$SESSION" 2>/dev/null; up=$?
+    [ "$up" -eq 124 ] && { echo "tmux did not answer within 10 s; $SESSION not started (status shows it later)" >&2; exit 1; }
+    if [ "$up" -ne 0 ]; then
       worktree || exit 1
       # The writer's pane is recorded in the session (scripts/watcher/panes.py reads it), as the run records its own.
       P=$(Tb new-session -d -P -F '#{pane_id}' -s "$SESSION" -x 200 -y 50 -c "$WT" \
@@ -52,7 +54,7 @@ case "${1:-}" in
   attach) T attach -t "$SESSION" ;;
   stop) T kill-session -t "$SESSION" 2>/dev/null; echo "mechanics lane stopped (its worktree stays: $WT)" ;;
   status)
-    T has-session -t "$SESSION" 2>/dev/null && echo "session: alive" || echo "session: dead"
+    Tb has-session -t "=$SESSION" 2>/dev/null && echo "session: alive" || echo "session: dead or not answering"
     [ -e "$WT" ] && echo "worktree: $WT at $(git -C "$WT" log --oneline -1 2>/dev/null)" || echo "worktree: none" ;;
   install) bash "$HERE/shortcut.sh" ;;
   *) sed -n 2,14p "$0"; exit 2 ;;

@@ -45,7 +45,9 @@ UNITEOF
 case "${1:-}" in
   start)
     systemctl --user is-active -q "$UNIT" || install_recorder
-    if ! T has-session -t "$SESSION" 2>/dev/null; then
+    Tb has-session -t "=$SESSION" 2>/dev/null; up=$?
+    [ "$up" -eq 124 ] && { echo "tmux did not answer within 10 s; $SESSION not started (status shows it later)" >&2; exit 1; }
+    if [ "$up" -ne 0 ]; then
       # The writer's pane is recorded in the session (scripts/watcher/panes.py reads it), as the run records its own.
       P=$(Tb new-session -d -P -F '#{pane_id}' -s "$SESSION" -x 200 -y 50 -c "$ROOT" \
         "claude --dangerously-skip-permissions --model opus --effort medium '/loop /watch-lanes'" \
@@ -61,7 +63,7 @@ case "${1:-}" in
   stop)
     T kill-session -t "$SESSION" 2>/dev/null; echo "watcher stopped (the recorder keeps running)" ;;
   status)
-    T has-session -t "$SESSION" 2>/dev/null && echo "session: alive" || echo "session: dead"
+    Tb has-session -t "=$SESSION" 2>/dev/null && echo "session: alive" || echo "session: dead or not answering"
     echo "recorder: $(systemctl --user is-active "$UNIT")"
     tail -3 "$D/steering.log" 2>/dev/null ;;
   install) install_recorder && bash "$HERE/shortcut.sh" ;;
