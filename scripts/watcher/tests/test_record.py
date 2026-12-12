@@ -151,7 +151,9 @@ class ParkAlerts(unittest.TestCase):
     def test_other_waiting_phrasings_alert(self):
         for line in ("Shall I proceed with the stamp?", "Waiting on the operator to pick a palette.",
                      "Parked: awaiting approval for the ABI change.", "Decision for you: which cursor theme",
-                     "I'm holding for your run.sh stop and not taking section 44."):
+                     "I'm holding for your run.sh stop and not taking section 44.",
+                     "Work can resume once the orchestrator restores lane 14.",
+                     "  \u2190 for agents \u00b7 ? for shortcuts            Goal stalled (/goal resume)"):
             self.assertTrue(record.park_alerts("x", line), line)
 
     def test_ordinary_work_and_a_watcher_steer_are_silent(self):
