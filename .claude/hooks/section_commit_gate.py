@@ -3175,6 +3175,34 @@ def _skill_entry_finished(skill: str, entry: dict) -> bool:
 _ARGS_SECTION_RE = re.compile(r"(?:\bsection\b[\s_:-]*|§\s*)(\d+)", re.IGNORECASE)
 
 
+def _staged_todo_section(root: Path, todo: str) -> str:
+    """The one `## N.` section of `todo` every staged change of it falls in, or "" when it cannot be told.
+
+    A writer without Claude's skill state (lane 14 runs Codex, operator 2026-12-12) names no section in flight;
+    the commit itself does. Read from the index: the staged file's headings and the new-side lines of its staged
+    hunks. A change under an unnumbered heading (front matter, the Implementation Order table, OS Comparison,
+    Verification) is the file's, not a section's, and is set aside; the rest must all fall in one numbered
+    section. Changes in two sections, none in any, or a diff that cannot be read identify nothing."""
+    try:
+        text = _proc.check_output(["git", "show", f":{todo}"], cwd=str(root), text=True, timeout=10,
+                                  stderr=subprocess.DEVNULL)
+        diff = _proc.check_output(["git", "diff", "--cached", "-U0", "--no-color", "--", todo], cwd=str(root),
+                                  text=True, timeout=10, stderr=subprocess.DEVNULL)
+    except Exception:
+        return ""
+    heads = [(i + 1, m.group(1) if m else None) for i, line in enumerate(text.splitlines())
+             if line.startswith("## ") for m in [re.match(r"^## (\d+)\.", line)]]
+    found = set()
+    for m in re.finditer(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", diff, re.M):
+        start, count = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+        lines = range(start, start + count) if count else range(start, start + 1)
+        for n in lines:
+            owner = [sec for at, sec in heads if at <= n]
+            if owner and owner[-1] is not None:
+                found.add(owner[-1])
+    return found.pop() if len(found) == 1 else ""
+
+
 def _active_section_todo(root: Path) -> str:
     """The TODO path of the in-flight implement/review-todo-section skill, or ""."""
     return _active_section(root)[0]
@@ -3369,6 +3397,9 @@ def _re_adversarial_trigger_check(
         return (True, "")
 
     active_todo, active_section = _active_section(root)
+    if not active_todo:
+        # No skill state at all (a Codex writer): the staged TODO diff names the section, or nothing does.
+        active_todo, active_section = todo, _staged_todo_section(root, todo)
     if active_section and active_todo == todo and any(
             _receipt_complete(receipt)
             for receipt, _age in _pass_receipts(root, todo, active_section)[0].values()):

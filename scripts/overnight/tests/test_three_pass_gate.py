@@ -556,6 +556,47 @@ def test_refusal_another_sections_receipt_does_not_lift_the_fix_commit_hold(tmp_
     assert not ok and "re-adversarial" in why, why
 
 
+def test_without_skill_state_the_staged_todo_diff_names_the_section(tmp_path):
+    """2026-12-12: lane 14 (Codex) had complete plan and round receipts for its section, but no Claude skill state
+    named a section in flight, so a fix commit was held for the old re-adversarial pass. The staged TODO diff
+    names the section; changes in two sections, or receipts for another section, still keep the hold."""
+    root, h = _history(tmp_path)
+    manifest = root / gate._PASS_MANIFEST
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(json.dumps(_receipt("plan", h["plan"], 1, "7")) + "\n")
+    (root / ".claude/state").mkdir(parents=True, exist_ok=True)
+    (root / ".claude/state/last-review-stamps.json").write_text("{}")
+    assert not (root / ".claude/state/skill-progress.json").exists()
+
+    def hold(body):
+        (root / "src/kernel/a.c").write_text("int a = 1;\nspinlock_t sa_lock;\n")
+        (root / TODO).write_text(body)
+        _git(root, "add", "src/kernel/a.c", TODO)
+        try:
+            return gate._re_adversarial_trigger_check(root, ["src/kernel/a.c"], [TODO])
+        finally:
+            _git(root, "reset", "-q", "--hard", "HEAD")
+
+    in_seven = BODY.replace("## 7. Seven\n\n- [x] item\n", "## 7. Seven\n\n- [x] item\n- [x] another\n") + "\n"
+    assert hold(in_seven) == (True, "")
+    in_eight = BODY.replace("## 8. Eight\n\n- [ ] item\n", "## 8. Eight\n\n- [x] item\n") + "\n"
+    ok, why = hold(in_eight)
+    assert not ok and "re-adversarial" in why, "receipts for section 7 do not release section 8"
+    both = in_seven.replace("## 8. Eight\n\n- [ ] item\n", "## 8. Eight\n\n- [x] item\n")
+    ok, why = hold(both)
+    assert not ok and "re-adversarial" in why, "a commit across two sections names none"
+    # The file's own matter (an order table above the sections, a comparison after them) names no section.
+    framed = "# X\n\n## Implementation Order\n\n| 7 | [ ] |\n\n" + BODY[len("# X\n\n"):] + "\n## OS Comparison\n\nold\n"
+    (root / TODO).write_text(framed)
+    _git(root, "commit", "-qam", "framed")
+    manifest.write_text(json.dumps(_receipt("plan", _git(root, "rev-parse", "HEAD"), 1, "7")) + "\n")
+    ship = framed.replace("| 7 | [ ] |", "| 7 | [x] |").replace("- [x] item\n\n## 8.", "- [x] item\n- [x] another\n\n## 8.") \
+        .replace("\nold\n", "\nnew\n")
+    assert hold(ship) == (True, "")
+    ok, _why = hold(framed.replace("| 7 | [ ] |", "| 7 | [x] |").replace("\nold\n", "\nnew\n"))
+    assert not ok, "the file's own matter alone names no section"
+
+
 def test_one_comparison_of_two_commits_is_run_once_and_given_a_short_wait(tmp_path, monkeypatch):
     root, h = _history(tmp_path)
     gate._commit_diffs.clear()
