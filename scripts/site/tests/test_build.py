@@ -283,6 +283,14 @@ class Pure(unittest.TestCase):
                 menu[field] = 101
                 self.assert_invalid_theme(tokens, field)
 
+    def test_theme_startup(self):
+        with tempfile.TemporaryDirectory() as work:
+            exe = str(Path(work) / "theme")
+            subprocess.run(["cc", "-std=c11", "-ffreestanding", "-nostdinc", "-I", str(G.ROOT / "include"),
+                            str(HERE / "theme_runtime.c"), str(G.ROOT / "src/desktop/theme.c"), "-o", exe],
+                           check=True)
+            subprocess.run([exe], check=True)
+
     def test_theme_runtime_fields(self):
         tokens = json.loads(G.TOKENS.read_text(encoding="utf-8"))
         colours = tokens["color"]["themes"]["dark"]

@@ -82,18 +82,30 @@ Define `theme_t` so it carries every theme-dependent token of the design (`docs/
 
 **Design:** [`index.md#how-does-this-relate-to-the-theme-system`](../../docs/design/index.md#how-does-this-relate-to-the-theme-system)
 
-Static global `theme_t g_theme` in `theme.c`. `theme_get()` returns `const theme_t*`. `theme_init()` called once from desktop startup before any drawing occurs.
+Static global `theme_t g_theme` in `theme.c`. `theme_get()` returns `const theme_t*`. `theme_init()` called once from desktop startup before wallpaper loading and the first shell frame.
 
-**Files:** `src/desktop/theme.c` (new), `include/desktop/theme.h` (extend)
+**Files:** `src/desktop/theme.c`, `include/desktop/theme.h`, `src/desktop/desktop.c`, `scripts/site/gen_theme_header.py`, `include/desktop/theme_tokens.h` (generated), `scripts/site/tests/test_build.py`, `scripts/site/tests/theme_runtime.c`, `scripts/test-smoke.sh`
 
 > [!NOTE]
 > Desktop is single-threaded -- no spinlock needed on `g_theme`. `theme_get()` is a one-liner; mark `static inline` in the header so call sites compile to a single register load. `theme_init()` is called once from `desktop_init()` (before any window is drawn); it calls `theme_load()` (§4) and falls back to `THEME_DARK` if Registry is unavailable.
 
-- [ ] `static theme_t g_theme;` in `src/desktop/theme.c`
-- [ ] `void theme_init(void)` -- calls `theme_load()` (§4); if load fails: `g_theme = THEME_DARK`
-- [ ] `static inline const theme_t* theme_get(void)` in `include/desktop/theme.h` -- returns `&g_theme`
-- [ ] Call `theme_init()` from `desktop_init()` before first compositor frame
-- [ ] Commit: `"desktop/theme: theme_get() singleton, theme_init() called from desktop_init()"`
+- [x] `static theme_t g_theme;` in `src/desktop/theme.c`
+- [x] In `src/desktop/theme.c`, `void theme_init(void)` calls `theme_load()` (§4); if load fails: `g_theme = THEME_DARK`
+- [x] `static inline const theme_t* theme_get(void)` in `include/desktop/theme.h` -- returns `&g_theme` through the read-only pointer `theme_current`
+- [x] In `src/desktop/desktop.c`, call `theme_init` from `desktop_init()` before wallpaper loading and the first compositor frame
+- [x] Commit: `"desktop/theme: theme_get() singleton, theme_init() called from desktop_init()"`
+
+- [x] Boot tests cannot demonstrate persisted preference selection
+  - P3, plan pass at `35688c5f1`, `todo/08-graphics-ui/TODO-03-theme-system.md:90-95`
+  - Recommendation: Test preference selection using populated in-memory registry fixtures and independently verify startup ordering and dark fallback on boot. Record persisted-profile boot verification against D02 T35 section 1 without enabling hive loading in this section.
+
+**Implementation notes**
+
+> The inline accessor loads a constant pointer to the file-private object. The desktop initializes it once. The host test links a separate translation unit and repeats initialization with in-memory HKCU fixtures to check fallback, precedence, channel order, Q146 and handle cleanup. Boot currently populates factory defaults. Persisted-profile boot verification depends on [D02 T35 §1](../02-kernel-core/TODO-35-unblocked-deferral-backfill.md#1-registry-tree-smp-synchronization-and-hive-durability).
+>
+> §2 ships the preset and preference code it needs from §3 through §5. Those sections retain their own verification and review. Microsoft personalization and DWM values take priority per field, with legacy Mode and AccentColor used only for missing or invalid preferences until §9 retires the old keys.
+
+> The desktop smoke leg checks for exactly one startup theme message before wallpaper completion. TCG and WHPX each passed 617 desktop checks and 17 user tests with dark #60CDFF loaded first. The full suite passed 43284 kernel checks and 17 user tests before the diagnostic correction. The linked fixture distinguishes a missing preference from an unavailable Registry and checks handle identity on every close.
 
 ## 3. Built-in Presets
 

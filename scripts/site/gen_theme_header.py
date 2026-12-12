@@ -92,6 +92,14 @@ def generate() -> str:
                     v = str(val)
                 out.append(f"#define {ident('THEME_MAT', theme, surface, field):<44} {v}")
         out.append("")
+    for name in ("dark", "light"):
+        # Designated members keep the preset tied to the token names across reordering.
+        members = [f".colors.{key} = {ident('THEME', name, key)}" for key in sorted(colours)]
+        members.extend(f".mat.{surface}.{field} = {ident('THEME_MAT', name, surface, field)}"
+                       for surface in sorted(surfaces) for field in sorted(fields))
+        out.append(f"#define THEME_{name.upper()}_MEMBERS " + "\\")
+        out.append((", " + "\\\n").join("    " + member for member in members))
+        out.append("")
     out.append("/* ---- glass strength: adjustments to the balanced materials above ---- */")
     glass = t["glass"]
     out.append(f"#define {'THEME_GLASS_DEFAULT':<44} {int(glass['strengths'][glass['default']]['setting'])}")

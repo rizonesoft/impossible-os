@@ -27,7 +27,7 @@
 #include "kernel/image.h"        /* runtime JPEG/PNG decoding + scaling */
 #include "registry.h"           /* Registry for wallpaper settings */
 #include "icon_store.h"          /* Color icon rendering from IRES */
-#include "desktop/theme_tokens.h"
+#include "desktop/theme.h"
 #include <kernel/os_logo.h>      /* Pre-built OS logo arrays (all sizes, no scaling needed) */
 #include <kernel/main/shell_loader.h>  /* shell_loader_func -- cmd.exe Terminal launcher */
 
@@ -129,6 +129,7 @@ static uint32_t slen(const char *s)
 
 void desktop_init(void)
 {
+    theme_init();
     /* Load wallpaper from Registry path (JPEG/PNG, runtime decoded) */
     load_wallpaper();
 }

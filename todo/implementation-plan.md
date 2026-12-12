@@ -483,7 +483,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D04 T02 §7`  | Interrupts Spread Across Processors                                                                  | none       |     5 |
 | [ ]  | `D08 T08 §12` | The Window in Use Comes First                                                                        | none       |     6 |
 | [ ]  | `D08 T01 §19` | Physical acceptance of drawing state                                                                 | bare-metal |     1 |
-| [ ]  | `D08 T03 §2`  | `theme_get()` Singleton                                                                              | none       |     5 |
+| [ ]  | `D08 T03 §2`  | `theme_get()` Singleton                                                                              | none       |     6 |
 | [ ]  | `D08 T04 §1`  | Core Tween Engine                                                                                    | none       |     7 |
 | [ ]  | `D08 T07 §1`  | Semantic Node Tree, Roles, States, Values, and Action Descriptors                                    | none       |     8 |
 | [ ]  | `D09 T02 §1`  | Extension-to-App Mapping                                                                             | none       |     7 |

@@ -2176,6 +2176,17 @@ echo -e "  ${DIM}Serial log: $SERIAL_LOG ($LOG_LINES lines; ANSI-stripped: $STRI
 # this loop just checks serial output.
 PATTERN_FAIL=false
 POST16_MISSING_COUNT=0
+if [ "${SMOKE_DESKTOP:-0}" = "1" ]; then
+    if ! awk '
+        /theme: loaded / { loaded++ }
+        /theme: loaded mode=dark accent=#60CDFF\r?$/ { factory = 1 }
+        /DESKTOP: wallpaper loaded/ && !wallpaper { wallpaper = 1; ready = loaded }
+        END { exit !(ready == 1 && loaded == 1 && factory) }
+    ' "$STRIPPED_LOG"; then
+        echo -e "  ${RED}MISSING:${NC} expected one dark #60CDFF theme initialization before wallpaper"
+        PATTERN_FAIL=true
+    fi
+fi
 # A UKI-direct boot takes a different, equally exact path: the cmdline comes
 # from the signed .cmdline section, so the split-path boot.conf filesystem step
 # (BOOT_FS / BOOT_FS_OK) never runs and the UKI probe (UKI_DETECT / _OK) must

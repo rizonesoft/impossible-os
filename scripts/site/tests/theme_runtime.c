@@ -1,0 +1,172 @@
+/* Link the public accessor against the real desktop implementation. */
+#include "desktop/theme.h"
+#include "kernel/klog.h"
+#include "registry.h"
+
+extern _Noreturn void exit(int status);
+#define CHECK(expr) do { if (!(expr)) exit(__LINE__); } while (0)
+_Static_assert(_Generic(theme_get(), const theme_t *: 1, default: 0), "read-only theme");
+
+static const char *paths[] = {
+    "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+    "Software\\Microsoft\\Windows\\DWM",
+    "Software\\Impossible\\Theme"
+};
+enum { PERSONALIZE, DWM, LEGACY };
+static struct {
+    unsigned key;
+    const char *name;
+    uint32_t value, type, bytes;
+} values[] = {
+    {PERSONALIZE, "AppsUseLightTheme", 1, REG_DWORD, 4},
+    {PERSONALIZE, "SystemUsesLightTheme", 0, REG_DWORD, 4},
+    {PERSONALIZE, "EnableTransparency", 0, REG_DWORD, 4},
+    {DWM, "AccentColor", 0xffb85f00, REG_DWORD, 4},
+    {DWM, "ColorizationColor", 0x991464fa, REG_DWORD, 4},
+    {LEGACY, "Mode", 0, REG_DWORD, 4},
+    {LEGACY, "AccentColor", 0xff1464fa, REG_DWORD, 4},
+};
+static unsigned available, handles;
+static long missing = ERROR_FILE_NOT_FOUND;
+static unsigned handle_bit(HKEY key)
+{
+    for (unsigned i = 0; i < 3; ++i)
+        if (key == (HKEY)&paths[i]) return 1u << i;
+    exit(__LINE__);
+}
+
+long RegOpenKeyEx(HKEY root, const char *path, uint32_t options, uint32_t access, HKEY *out)
+{
+    CHECK(root == HKEY_CURRENT_USER && !options && access == KEY_READ);
+    for (unsigned i = 0; i < 3; ++i) {
+        if ((available & (1u << i)) && !__builtin_strcmp(path, paths[i])) {
+            *out = (HKEY)&paths[i];
+            CHECK(!(handles & handle_bit(*out)));
+            handles |= handle_bit(*out);
+            return ERROR_SUCCESS;
+        }
+    }
+    return missing;
+}
+
+long RegCloseKey(HKEY key)
+{
+    CHECK(handles & handle_bit(key));
+    handles &= ~handle_bit(key);
+    return ERROR_SUCCESS;
+}
+
+long RegGetValue(HKEY key, const char *sub, const char *name, uint32_t flags,
+                 uint32_t *type, void *data, uint32_t *bytes)
+{
+    CHECK((handles & handle_bit(key)) && !sub && flags == RRF_RT_REG_DWORD && *bytes == 4);
+    for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
+        if (key != (HKEY)&paths[values[i].key] || __builtin_strcmp(name, values[i].name))
+            continue;
+        if (values[i].type != REG_DWORD) return ERROR_FILE_NOT_FOUND;
+        *type = values[i].type;
+        *bytes = values[i].bytes;
+        *(uint32_t *)data = values[i].value;
+        return ERROR_SUCCESS;
+    }
+    return ERROR_FILE_NOT_FOUND;
+}
+
+static int loaded, unavailable;
+void klog(log_level_t level, const char *tag, const char *fmt, ...)
+{
+    (void)level;
+    if (!__builtin_strcmp(fmt, "registry unavailable, using dark preset"))
+        ++unavailable;
+    if (!__builtin_strcmp(tag, "theme") && !__builtin_strcmp(fmt, "loaded mode=%s accent=#%s")) {
+        __builtin_va_list args;
+        __builtin_va_start(args, fmt);
+        const char *mode = __builtin_va_arg(args, const char *);
+        const char *rgb = __builtin_va_arg(args, const char *);
+        loaded = !__builtin_strcmp(mode, "dark") && !__builtin_strcmp(rgb, "60CDFF");
+        __builtin_va_end(args);
+    }
+}
+
+static void initialize(void)
+{
+    unavailable = loaded = 0;
+    theme_init();
+    CHECK(!handles);
+}
+
+int main(void)
+{
+    initialize();
+    CHECK(loaded && !unavailable);
+    const theme_t *t = theme_get();
+    CHECK(!t->mode && t->transparency && t->colors.accent == THEME_DARK_ACCENT);
+    CHECK(t->colors.accent_hover == THEME_DARK_ACCENT_HOVER);
+    CHECK(t->colors.accent_pressed == THEME_DARK_ACCENT_PRESSED);
+    available = 7;
+    initialize();
+    CHECK(t == theme_get() && t->mode == 1 && !t->transparency);
+    CHECK(t->colors.accent == THEME_LIGHT_ACCENT);
+    CHECK(t->colors.accent_hover == THEME_LIGHT_ACCENT_HOVER);
+    CHECK(t->colors.accent_pressed == THEME_LIGHT_ACCENT_PRESSED);
+    values[6].value = 0xffab1234;
+    values[3].bytes = 2;
+    initialize();
+    CHECK(t->colors.accent == 0xff1464fa && t->colors.accent_hover == 0xff2b73fa);
+    CHECK(t->colors.accent_pressed == 0xff4383fb);
+    CHECK(t->mode == 1 && !t->transparency);
+    available = 0;
+    missing = ERROR_INVALID_HANDLE;
+    initialize();
+    CHECK(loaded && unavailable == 1 && !t->mode && t->transparency == 1);
+    CHECK(t->colors.accent == THEME_DARK_ACCENT);
+    CHECK(t->colors.accent_hover == THEME_DARK_ACCENT_HOVER);
+    CHECK(t->colors.accent_pressed == THEME_DARK_ACCENT_PRESSED);
+    missing = ERROR_FILE_NOT_FOUND;
+
+    /* Cross all three key sources, including each partial migration. */
+    values[0].value = 0;
+    values[5].value = 1;
+    values[3].bytes = 4;
+    values[3].value = 0xfffacd60;
+    for (available = 0; available < 8; ++available) {
+        initialize();
+        int personal = available & 1, dwm = available & 2, legacy = available & 4;
+        int light = !personal && legacy;
+        uint32_t expected = dwm ? 0xff60cdfa : legacy ? 0xffab1234 : THEME_DARK_ACCENT;
+        CHECK(t == theme_get() && t->mode == light && t->transparency == !personal);
+        CHECK(t->colors.accent == expected && !unavailable);
+    }
+    available = 7;
+    values[5].value = 0;
+    values[0].type = REG_SZ;
+    values[3].bytes = 4;
+    values[3].value = 0xfffacd60;
+    initialize();
+    CHECK(!t->mode && t->colors.accent == 0xff60cdfa);
+    values[3].value = 0xffffcd60;
+    initialize();
+    CHECK(t->colors.accent_hover == THEME_DARK_ACCENT_HOVER);
+    values[1].value = 1;
+    values[2].value = 2;
+    available = 5;
+    initialize();
+    CHECK(t->mode == 1 && t->transparency == 1 && t->colors.accent == 0xffab1234);
+    values[0].type = REG_DWORD;
+    values[0].value = 2;
+    initialize();
+    CHECK(t->mode == 1);
+    available = 4;
+    values[5].value = 1;
+    initialize();
+    CHECK(t->mode == 1);
+    values[5].value = 0;
+    values[6].value = 0xff1464fa;
+    initialize();
+    CHECK(!t->mode && t->transparency && t->colors.accent == 0xff1464fa);
+    CHECK(t->colors.accent_hover == 0xff125ae1 && t->colors.accent_pressed == 0xff1050c8);
+    available = 0;
+    initialize();
+    CHECK(t->colors.accent == THEME_DARK_ACCENT && !handles);
+    return 0;
+}

@@ -98,3 +98,15 @@ typedef struct theme_t {
     uint8_t mode;          /* 0 dark, 1 light */
     uint8_t transparency;  /* EnableTransparency */
 } theme_t;
+
+extern const theme_t THEME_DARK;
+extern const theme_t THEME_LIGHT;
+
+/* One desktop writer. Readers borrow the same object for the life of the shell. */
+extern const theme_t *const theme_current;
+static inline const theme_t *theme_get(void)
+{
+    return theme_current;
+}
+
+void theme_init(void);
