@@ -112,7 +112,7 @@ The shell modelled on Windows 11 (Q122).
 
 | Done | Section      | Deliverable                                                       | Needs | Items |
 | :--: | ------------ | ----------------------------------------------------------------- | ----- | ----: |
-| [ ]  | `D08 T03 §1` | `theme_t` Struct                                                  | none  |     5 |
+| [/]  | `D08 T03 §1` | `theme_t` Struct                                                  | none  |     5 |
 | [ ]  | `D08 T01 §1` | Render-Target Allocator, Views, and Cached Layers                 | none  |     8 |
 | [ ]  | `D08 T01 §2` | Clip, Transform, and State Stack                                  | none  |     7 |
 | [ ]  | `D08 T03 §2` | `theme_get()` Singleton                                           | none  |     5 |

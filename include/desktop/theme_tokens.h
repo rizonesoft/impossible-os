@@ -6,6 +6,8 @@
 #ifndef DESKTOP_THEME_TOKENS_H
 #define DESKTOP_THEME_TOKENS_H
 
+#define THEME_COLOR_TOKEN_COUNT 74
+
 /* ---- colour: dark ---- */
 #define THEME_DARK_ACCENT                            0xFF60CDFFu
 #define THEME_DARK_ACCENT_HOVER                      0xFF5AB9E6u

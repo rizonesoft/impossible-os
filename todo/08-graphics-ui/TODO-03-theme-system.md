@@ -36,7 +36,7 @@ title: "TODO-03 -- Theme System"
 
 | ⭐  | Order | Deliverable                                                                                   | Depends On                                                              | Status |
 | --- | :---: | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | :----: |
-| 💎  |   1   | §1 `theme_t` struct -- design colour tokens + materials in `include/desktop/theme.h`           | Nothing; standalone header                                              |  [ ]   |
+| 💎  |   1   | §1 `theme_t` struct -- design colour tokens + materials in `include/desktop/theme.h`           | Nothing; standalone header                                              |  [x]   |
 | 💎  |   2   | §2 `theme_get()` singleton -- static global + inline accessor; opaque to callers              | §1 struct definition                                                    |  [ ]   |
 | 💎  |   3   | §3 Built-in presets -- `THEME_DARK` + `THEME_LIGHT` `const theme_t` constants               | §1 struct                                                               |  [ ]   |
 | 💎  |   4   | §4 Registry load -- `theme_load()` reads `HKCU\Software\Impossible\Theme\*`, selects preset  | §3 presets (load picks one then overrides individual fields)            |  [ ]   |
@@ -54,22 +54,27 @@ title: "TODO-03 -- Theme System"
 
 Define `theme_t` so it carries every theme-dependent token of the design (`docs/design/tokens.json`): one colour field per key of `color.themes.<theme>` with the SAME name, plus the glass material parameters per surface. Theme-independent tokens (sizes, radii, spacing, type ramp, elevation, motion) stay compile-time `THEME_SIZE_*` / `THEME_RADIUS_*` / `THEME_SPACE_*` / `THEME_TYPE_*` / `THEME_ELEV_*` / `THEME_MOTION_*` constants from the generated `include/desktop/theme_tokens.h` and are NOT duplicated in the struct. Store in `include/desktop/theme.h`. Colours are `uint32_t` ARGB32 (`0xAARRGGBB`).
 
-**Files:** `include/desktop/theme.h` (new)
+**Files:** `include/desktop/theme.h`, `scripts/site/gen_theme_header.py`, `include/desktop/theme_tokens.h` (generated), `scripts/site/tests/test_build.py`
 
 > [!NOTE]
-> Keep the struct a plain POD -- no function pointers. Field names mirror the token keys exactly so a grep for a token finds every use (e.g. `theme_get()->colors.window_bg`, `theme_get()->colors.caption_close_hover`, `theme_get()->mat.flyout.blur`). When a colour token is added to `tokens.json`, the struct gains the field in the same commit (the presets in §3 read the generated constants, so a missing field is a compile error there). All other desktop files `#include "desktop/theme.h"`.
+> Keep the struct a plain POD -- no function pointers. Field names mirror the token keys exactly so a grep for a token finds every use (e.g. `theme_get()->colors.window_bg`, `theme_get()->colors.caption_close_hover`, `theme_get()->mat.flyout.blur`). Update the struct and presets with any palette change. The host test checks each field name and type. Preset coverage needs separate verification in §3 because C zeroes omitted initializers. All other desktop files `#include "desktop/theme.h"`.
 
-- [ ] `typedef struct theme_colors_t { ... } theme_colors_t;` with one `uint32_t` per colour token, named as in `tokens.json`
-  - Accent: `accent, accent_hover, accent_pressed, text_on_accent`; text: `text_primary, text_secondary, text_tertiary, text_disabled`
-  - Surfaces: `window_bg, window_bg_inactive, card_bg, layer_bg, smoke`; controls: `control_fill, control_fill_hover, control_fill_pressed, control_fill_disabled, control_fill_input_active, subtle_fill_hover, subtle_fill_pressed`
-  - Strokes: `stroke_card, stroke_control, stroke_surface, stroke_divider, control_strong_stroke, control_underline`; focus: `focus_outer, focus_inner`
-  - Shell: `caption_close_hover, caption_close_pressed, taskbar_indicator, taskbar_indicator_idle, desktop_label, desktop_label_shadow, selection_fill, selection_stroke, toggle_knob_off`
-- [ ] `typedef struct { uint32_t tint; uint8_t tint_opacity, luminosity_opacity, blur, noise, saturate, edge; } theme_material_t;`
-- [ ] `theme_t` in `include/desktop/theme.h` (`#pragma once`): colours, per-surface materials, mode and transparency
+- [x] `typedef struct theme_colors_t { ... } theme_colors_t;` with one `uint32_t` per colour token, named as in `tokens.json`
+  - All 74 names in both palettes, including terminal, status and shell colours. The generator rejects missing palettes and differing key sets.
+- [x] `typedef struct { uint32_t tint; uint8_t tint_opacity, luminosity_opacity, blur, noise, saturate, edge; } theme_material_t;`
+- [x] `theme_t` in `include/desktop/theme.h` (`#pragma once`): colours, per-surface materials, mode and transparency
   - `typedef struct theme_t { theme_colors_t colors; struct { theme_material_t taskbar, start, flyout, menu, frame; } mat; uint8_t mode; uint8_t transparency; } theme_t;`
   - `mode` 0=dark 1=light; `transparency` mirrors `EnableTransparency`
-- [ ] `_Static_assert` that `theme_colors_t` has exactly as many fields as there are colour tokens (count emitted by `gen_theme_header.py` as `THEME_COLOR_TOKEN_COUNT`, add that define to the generator)
-- [ ] Commit: `"desktop/theme: theme_t struct -- colour tokens + materials per theme, named after docs/design/tokens.json"`
+- [x] `_Static_assert` that `theme_colors_t` has exactly as many fields as there are colour tokens (count emitted by `gen_theme_header.py` as `THEME_COLOR_TOKEN_COUNT`, derived from the shared keys)
+- [x] Commit: `"desktop/theme: theme_t struct -- colour tokens + materials per theme, named after docs/design/tokens.json"`
+
+**Test checkpoint:** `python3 scripts/site/tests/test_build.py Pure` must reject a missing palette or renamed key and compile every colour and material member against its declared type with no system headers.
+
+> **Test runner:** Host C11 compile check and generator tests in `scripts/site/tests/test_build.py` (25 Pure tests passed).
+> **Notes:**
+> - `include/desktop/theme.h` defines the ARGB palette, five glass materials, mode and transparency.
+> - `scripts/site/gen_theme_header.py` emits `THEME_COLOR_TOKEN_COUNT` from `docs/design/tokens.json`. The generator checks all five surfaces, tint and byte ranges. The size assertion catches count drift and the host compile test checks names and types.
+> - The accessor belongs to §2 and the preset values to §3. This header allocates no state and changes no rendering.
 
 ## 2. `theme_get()` Singleton
 
@@ -258,7 +263,7 @@ Two things make the desktop read as Windows 11 rather than merely Fluent-shaped:
 
 | ⭐  | Feature                                                         | 🪟 Win11                                                               | 🐧 Linux                                          | 🚀 Impossible OS                                                             |
 | --- | --------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------- | ---------------------------------------------------------------------------- |
-| 💎  | Semantic color token struct                                     | ✅ `COLORREF` + `GetSysColor()` + WinUI3                               | ✅ GTK `GtkStyleContext`; CSS custom properties   | ⬜ §1 -- `theme_t` mirrors the design tokens; inline `theme_get()`           |
+| 💎  | Semantic color token struct                                     | ✅ `COLORREF` + `GetSysColor()` + WinUI3                               | ✅ GTK `GtkStyleContext`; CSS custom properties   | ✅ §1 `theme_t` holds 74 colours and five materials. Accessor in §2.         |
 | 💎  | Dark + Light built-in presets                                   | ✅ Dark/Light system theme; auto-switches at                           | ✅ GTK prefers-color-scheme; GNOME night mode     | ⬜ §3 -- `THEME_DARK` + `THEME_LIGHT` `const theme_t`                        |
 | 💎  | Registry-backed persistence                                     | ✅ `HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize` | ✅ `dconf`/`gsettings` key-value store; INI files | ⬜ §4 -- `HKCU\Software\Impossible\Theme\Mode` + `AccentColor` + titlebar    |
 | 💎  | Custom accent color                                             | ✅ Settings → Personalization → Accent                                 | ✅ KDE/GNOME accent color pickers; GTK            | ⬜ §5 -- hover/pressed derived like the design tokens)                       |

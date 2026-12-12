@@ -20,6 +20,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 A11Y = HERE.parent / "a11y"                     # the browser audit (npm ci --prefix scripts/site/a11y)
@@ -236,6 +237,57 @@ class Pure(unittest.TestCase):
 
     def test_committed_theme_header_is_current(self):
         self.assertEqual(G.check(), [])
+
+    def assert_invalid_theme(self, tokens, message):
+        with patch.object(G, "TOKENS") as path, self.assertRaisesRegex(ValueError, message):
+            path.read_text.return_value = json.dumps(tokens)
+            G.generate()
+
+    def test_theme_rejects_different_colour_keys(self):
+        tokens = json.loads(G.TOKENS.read_text(encoding="utf-8"))
+        light = tokens["color"]["themes"]["light"]
+        light["different_name"] = light.pop("accent")
+        self.assert_invalid_theme(tokens, "accent")
+        del tokens["color"]["themes"]["light"]
+        self.assert_invalid_theme(tokens, "light")
+
+    def test_theme_rejects_incomplete_material(self):
+        tokens = json.loads(G.TOKENS.read_text(encoding="utf-8"))
+        light = tokens["material"]["light"]
+        del light["menu"]["luminosity_opacity"]
+        self.assert_invalid_theme(tokens, "luminosity_opacity")
+        del light["menu"]
+        self.assert_invalid_theme(tokens, "menu")
+
+    def test_theme_rejects_invalid_material_values(self):
+        for field, value in [("luminosity_opacity", x) for x in (-1, 256, 1.5, True, "#123456")] + [
+            ("tint", "#80112233"), ("tint", 42), ("tint", "##123456"), ("tint", "bad")
+        ]:
+            with self.subTest(field=field, value=value):
+                tokens = json.loads(G.TOKENS.read_text(encoding="utf-8"))
+                tokens["material"]["light"]["menu"][field] = value
+                self.assert_invalid_theme(tokens, field)
+
+    def test_theme_runtime_fields(self):
+        tokens = json.loads(G.TOKENS.read_text(encoding="utf-8"))
+        colours = tokens["color"]["themes"]["dark"]
+        source = ['#include "desktop/theme.h"', 'extern theme_t theme;',
+                  f'_Static_assert(THEME_COLOR_TOKEN_COUNT == {len(colours)}, "colour count");']
+
+        def check(member, expected):
+            source.append(f'_Static_assert(_Generic(&theme.{member}, {expected} *: 1, default: 0), "{member}");')
+
+        for key in colours:
+            check(f"colors.{key}", "uint32_t")
+        for name in tokens["color"]["themes"]:
+            for surface, fields in tokens["material"][name].items():
+                check(f"mat.{surface}", "theme_material_t")
+                for field in fields:
+                    check(f"mat.{surface}.{field}", "uint32_t" if field == "tint" else "uint8_t")
+        check("mode", "uint8_t")
+        check("transparency", "uint8_t")
+        subprocess.run(["cc", "-std=c11", "-ffreestanding", "-nostdinc", "-I", str(G.ROOT / "include"),
+                        "-fsyntax-only", "-x", "c", "-"], input="\n".join(source), text=True, check=True)
 
 
 class Links(unittest.TestCase):

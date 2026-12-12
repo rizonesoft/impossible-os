@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -25,7 +26,9 @@ HEADER = ROOT / "include" / "desktop" / "theme_tokens.h"
 
 
 def argb(value: str) -> str:
-    v = value.lstrip("#").upper()
+    if not isinstance(value, str):
+        raise ValueError(f"bad colour token: {value}")
+    v = value.removeprefix("#").upper()
     if len(v) == 6:
         v = "FF" + v
     if len(v) != 8 or any(c not in "0123456789ABCDEF" for c in v):
@@ -50,16 +53,42 @@ def generate() -> str:
         "",
     ]
     themes = t["color"]["themes"]
+    missing = {"dark", "light"} - themes.keys()
+    if missing:
+        raise ValueError(f"missing colour themes: {sorted(missing)}")
+    colours = themes["dark"].keys()
+    for name, palette in themes.items():
+        different = colours ^ palette.keys()
+        if different:
+            raise ValueError(f"{name} colour keys differ from dark: {sorted(different)}")
+    out.extend([f"#define THEME_COLOR_TOKEN_COUNT {len(colours)}", ""])
     for name in sorted(themes):
         out.append(f"/* ---- colour: {name} ---- */")
         for key in sorted(themes[name]):
             out.append(f"#define {ident('THEME', name, key):<44} {argb(themes[name][key])}")
         out.append("")
-    for theme in sorted(k for k in t["material"] if not k.startswith("_")):
+    materials = {k: v for k, v in t["material"].items() if not k.startswith("_")}
+    if materials.keys() != themes.keys():
+        raise ValueError(f"material themes differ from palettes: {sorted(materials.keys() ^ themes.keys())}")
+    surfaces = {"taskbar", "start", "flyout", "menu", "frame"}
+    fields = {"tint", "tint_opacity", "luminosity_opacity", "blur", "noise", "saturate", "edge"}
+    for theme, entries in sorted(materials.items()):
         out.append(f"/* ---- material: {theme} ---- */")
-        for surface in sorted(t["material"][theme]):
-            for field, val in sorted(t["material"][theme][surface].items()):
-                v = argb(val) if isinstance(val, str) else f"{int(val)}"
+        if entries.keys() != surfaces:
+            raise ValueError(f"{theme} material surfaces differ: {sorted(entries.keys() ^ surfaces)}")
+        for surface, params in sorted(entries.items()):
+            if params.keys() != fields:
+                raise ValueError(f"{theme}.{surface} fields differ: {sorted(params.keys() ^ fields)}")
+            for field, val in sorted(params.items()):
+                if field == "tint":
+                    # The mockup reads RGB and applies tint_opacity separately.
+                    if not isinstance(val, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", val):
+                        raise ValueError(f"{theme}.{surface}.tint must be #RRGGBB, got {val!r}")
+                    v = argb(val)
+                elif type(val) is int and 0 <= val <= 255:
+                    v = str(val)
+                else:
+                    raise ValueError(f"{theme}.{surface}.{field} must be a byte, got {val!r}")
                 out.append(f"#define {ident('THEME_MAT', theme, surface, field):<44} {v}")
         out.append("")
     out.append("/* ---- glass strength: adjustments to the balanced materials above ---- */")
