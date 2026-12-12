@@ -160,16 +160,23 @@ int main(void)
     CHECK(t->colors.accent_pressed == THEME_DARK_ACCENT_PRESSED);
     missing = ERROR_FILE_NOT_FOUND;
 
-    for (unsigned key = 0; key < 3; ++key) {
-        available = 7;
-        initialize();
-        CHECK(t->mode && !t->transparency);
-        if (key == LEGACY) available = 5;
-        exhausted = 1u << key;
-        initialize();
-        CHECK(loaded && unavailable == 1 && !t->mode && t->transparency == 1);
-        CHECK(t->colors.accent_hover == THEME_DARK_ACCENT_HOVER);
-        exhausted = 0;
+    /* Fail each reachable open for every combination of preceding successes.
+     * Seed a non-default snapshot so stale state cannot look like fallback. */
+    for (unsigned sources = 0; sources < 8; ++sources) {
+        for (unsigned key = 0; key < 3; ++key) {
+            if (key == LEGACY && (sources & 3) == 3) continue;
+            available = 7;
+            initialize();
+            CHECK(t->mode && !t->transparency && t->colors.accent == 0xff1464fa);
+            available = sources;
+            exhausted = 1u << key;
+            initialize();
+            CHECK(loaded && unavailable == 1 && !t->mode && t->transparency == 1);
+            CHECK(t->colors.accent == THEME_DARK_ACCENT);
+            CHECK(t->colors.accent_hover == THEME_DARK_ACCENT_HOVER);
+            CHECK(t->colors.accent_pressed == THEME_DARK_ACCENT_PRESSED);
+            exhausted = 0;
+        }
     }
 
     /* Cross all three key sources, including each partial migration. */
