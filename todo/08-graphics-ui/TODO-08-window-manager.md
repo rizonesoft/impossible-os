@@ -161,6 +161,9 @@ Per `docs/design/shell.md#snap-layouts`: hovering the maximize button for `THEME
 - [ ] `desktop_icon_launch(icon)`: `task_create_user(NULL, icon->path)` -- spawns process with `icon->path` as argv[0]
 - [ ] Drag: mouse-down on icon → set `dragging = 1`; mouse-move → update `icon->x/y` + redraw; mouse-up → snap to the nearest free 76 x 86 cell (`col = (x - 8 + 38) / 76`, `row = (y - 8 + 43) / 86`); save `col,row` to Registry
 - [ ] Initial layout: column-major from the top-left, `x = 8 + col*76`, `y = 8 + row*86`, filling each column down to the taskbar before starting the next
+- [ ] Desktop icon labels stay readable on every shipped wallpaper: white text reaches at least 4.5:1 against what is behind it, light and dark, at every pack wallpaper and common resolution
+  - A contrasting label backing (the Windows 11 approach) instead of the one-pixel offset shadow in `src/desktop/desktop.c:421-436`
+  - Found by Impossible Brand on 2026-12-13 (Heliograph 1797115999814187-e3c36b): 48 of 70 pack views fail, all 35 light ones (Control Panel on Silk Light 1.43:1); verify with Brand's `tools/wallpaper_quality.py --check --verify-os`
 - [ ] Commit: `"desktop: icons -- load from Desktop/, 76x86 column-major grid, select/launch, drag cell snap, Registry"`
 
 ## 5. Keyboard Shortcuts & Task Switching

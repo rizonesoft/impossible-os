@@ -514,7 +514,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D08 T18 §24` | Automation Peers and Inventory Ids                                                                | none       |     8 |
 | [ ]  | `D08 T08 §2`  | Window Decorations                                                                                | none       |    11 |
 | [ ]  | `D08 T09 §3`  | Wallpaper Engine                                                                                  | none       |     9 |
-| [ ]  | `D08 T08 §4`  | Desktop Icons                                                                                     | none       |     8 |
+| [ ]  | `D08 T08 §4`  | Desktop Icons                                                                                     | none       |     9 |
 | [ ]  | `D06 T06 §2`  | Special Folder Icons (Always Present)                                                             | none       |     8 |
 | [ ]  | `D08 T10 §1`  | Taskbar Window List                                                                               | none       |    12 |
 | [ ]  | `D08 T10 §5`  | Pinned Apps                                                                                       | none       |    10 |
@@ -2267,7 +2267,7 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [ ]  | `D08 T01 §9`  | Missing Icons -- Detect, Draft-Generate, and Queue for Polish           | none     |     9 |
 | [ ]  | `D08 T01 §10` | Automatic Icon Polish and Promotion                                     | none     |    10 |
 | [ ]  | `D08 T01 §13` | Switch-over to the Brand Pack                                           | none     |     8 |
-| [ ]  | `D08 T01 §14` | Adopt Redesigned Defaults from the Brand Pack                           | none     |     9 |
+| [ ]  | `D08 T01 §14` | Adopt Redesigned Defaults from the Brand Pack                           | none     |    11 |
 | [ ]  | `D08 T01 §16` | Verified Icon Render and Install Pipeline on the Contract               | operator |    10 |
 | [ ]  | `D08 T01 §17` | Compiler-Evaluated Brand Contract Inputs                                | none     |     4 |
 | [x]  | `D08 T01 §18` | Avoid duplicate display writes during drags                             | none     |     6 |

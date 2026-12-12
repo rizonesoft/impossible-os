@@ -169,7 +169,7 @@ The Start menu, taskbar, desktop icons and File Explorer of the [interactive moc
 | :--: | ------------- | ------------------------------------------ | ----- | ----: |
 | [ ]  | `D08 T08 §2`  | Window Decorations                         | none  |    11 |
 | [ ]  | `D08 T09 §3`  | Wallpaper Engine                           | none  |     9 |
-| [ ]  | `D08 T08 §4`  | Desktop Icons                              | none  |     8 |
+| [ ]  | `D08 T08 §4`  | Desktop Icons                              | none  |     9 |
 | [ ]  | `D06 T06 §2`  | Special Folder Icons (Always Present)      | none  |     8 |
 | [ ]  | `D08 T10 §1`  | Taskbar Window List                        | none  |    12 |
 | [ ]  | `D08 T10 §5`  | Pinned Apps                                | none  |    10 |
@@ -210,4 +210,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                      | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                        | none  |    13 |
 
-<!-- track: end sha256=fa33a4311a247efbbfd4f98aa9ce04f35908341a2475c4b79829145e8c13c16c -->
+<!-- track: end sha256=d066c830a39fbaf6ea43ae17da4c60fed65a0b8c22ffaa2a3737638c79b7fe49 -->

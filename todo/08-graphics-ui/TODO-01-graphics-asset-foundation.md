@@ -492,6 +492,10 @@ The pinned Impossible Brand pack names which of its assets are the shipped defau
 - [ ] Cursor themes in this order: Windows 11 (the pack default), Mac (pack), then the current Adwaita set as a third built-in theme named Linux
   - Adwaita stays in `resources/cursors` with its LGPL v3 or CC-BY-SA 3.0 credit; the Brand pack holds only original art (operator, 2026-12-12, Q145)
   - -> XREF: `09-desktop-shell/TODO-11-control-panel.md` `desk.cpl` wallpaper picker and `main.cpl` cursor theme picker
+- [ ] Every installed cursor copy carries its licence notice: `make sysroot-cursors` installs `resources/cursors/COPYING` beside the Adwaita cursors, and each pack theme's notice beside its folder
+  - Found by Impossible Brand on 2026-12-13 at 35688c5f (Heliograph 1797116345912989-447b6a): 11 binaries copied, `COPYING` omitted
+- [ ] Cursor blending treats premultiplied BGRA as premultiplied, blending it once: the 24 px edge pixel (65,65,65,73) over black gives 65, not 18
+  - `src/kernel/drivers/cursor.c:437` keeps premultiplied pixels and the blender at `:646` weights them again (Brand, same message); verify source-over on light and dark and keep the fallback sprites intact
 - [ ] Unit tests: a fixture pack with a new default wallpaper changes the shipped default, leaves an explicit choice alone, and keeps the old wallpaper in the picker list; a missing default asset fails the import
 - [ ] Commit: `"brand: shipped defaults follow the pack's defaults map"`
 
