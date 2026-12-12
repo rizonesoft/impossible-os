@@ -1977,5 +1977,8 @@ def test_a_pin_never_owns_a_row_that_names_an_orchestrator_only_file(four_repo):
     rows = bus._focus_rows(primary)
     cfg = lanes.parse_map((primary / ".conclave" / "lanes.toml").read_text())["lanes"]["lane-14"]
     assert not bus._pin_match(primary, cfg, {"todo_file": TODO, "section": 2}, rows)
+    # A worker's older copy of the row (before main named the protected file) never decides: main's text does.
+    stale = {"todo_file": TODO, "section": 2, "text": "## 2. Later sched\n\n- [ ] Nothing protected\n"}
+    assert not bus._pin_match(primary, cfg, stale, rows)
     plain = dict(cfg, pin=["phase 3", TODO])
     assert bus._pin_match(primary, plain, {"todo_file": TODO, "section": 1}, rows)

@@ -79,15 +79,21 @@ def test_every_row_the_shipped_lane_14_pin_reaches_is_one_a_worker_can_claim():
 
 
 def test_retiring_a_lane_retires_the_session_migrating_into_it(tmp_path):
-    import shutil
+    """A self-contained map with a temporary lane 14 and a registry entry migrating into it; retiring the lane (the
+    lifecycle's own map rewrite) leaves number 14 retired and empty."""
+    import lanes
+    sys.path.insert(0, str(SCRIPTS / "overnight" / "tests"))
+    import test_four_lanes as fl
     (tmp_path / ".conclave").mkdir()
-    shutil.copy(SCRIPTS.parent / ".conclave/registry.toml", tmp_path / reg.REGISTRY)
-    text = (SCRIPTS.parent / ".conclave/lanes.toml").read_text()
-    shutil.copy(SCRIPTS.parent / ".conclave/lanes.toml", tmp_path / ".conclave/lanes.toml")
-    assert any(w["name"] == "lane-14-standalone" for w in reg.rows(tmp_path)[13]["writers"])
-    i = text.index("[lane.lane-14]")
-    j = text.find("\n[", i + 1)
-    (tmp_path / ".conclave/lanes.toml").write_text(text[:i] + (text[j + 1:] if j != -1 else ""))
+    lane14 = ('\n[lane.lane-14]\nengine = "codex"\nmodel = "gpt-6.3-astra"\nworktree = "../l14"\npaths = []\n'
+              'output = "commits"\nrole = "worker"\nbranch = "lane/lane-14"\ntemporary = true\npin = ["phase 4"]\nlimits = { memory = "6G", cpu = "200%" }\n')
+    mapped = fl.FOUR_LANE_MAP + lane14
+    (tmp_path / ".conclave/lanes.toml").write_text(mapped)
+    (tmp_path / reg.REGISTRY).write_text('[[entry]]\nnumber = 14\nname = "lane-14-standalone"\nkind = "session"\n'
+                                         'engine = "codex"\nrepository = "../l14"\nsession = "s14"\n'
+                                         'migrating_to = "lane-14"\n')
+    assert {w["name"] for w in reg.rows(tmp_path)[13]["writers"]} == {"lane-14", "lane-14-standalone"}
+    (tmp_path / ".conclave/lanes.toml").write_text(lanes._map_without(mapped, "lane-14"))
     row = reg.rows(tmp_path)[13]
     assert row["state"] == "retired" and row["writers"] == [], row
     _bad("[[entry]]\n" + ENTRY + 'migrating_to = "lane-9"\n')                    # not its own number
