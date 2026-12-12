@@ -446,7 +446,7 @@ static uint32_t vfs_share_access(uint32_t flags)
                    "read and write are the same bits in both");
     if (flags & VFS_O_APPEND)
         a |= VFS_SHARE_WRITE;
-    if (flags & (VFS_O_DELETE | VFS_O_DELETE_ON_CLOSE))
+    if (flags & (VFS_O_DELETE | VFS_O_DELETE_ON_CLOSE | VFS_O_SUPERSEDE))
         a |= VFS_SHARE_DELETE;
     return a;
 }
@@ -552,10 +552,13 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int 
          * file, so a truncate needs write access. With VFS_O_EXCL a name
          * another creator made first fails here (vfs_create refuses it). */
         if (flags & VFS_O_CREATE) {
-            if ((flags & VFS_O_TRUNC) && !(flags & VFS_O_WRITE))
+            int crc;
+
+            if ((flags & VFS_O_TRUNC) && !(flags & (VFS_O_WRITE | VFS_O_SUPERSEDE)))
                 VFS_OPEN_FAIL(VFS_OPEN_EACCES);
-            if (vfs_create(path, VFS_FILE) != 0)
-                VFS_OPEN_FAIL(VFS_OPEN_EIO);
+            crc = vfs_create(path, VFS_FILE);
+            if (crc != 0)
+                VFS_OPEN_FAIL(crc == -VFS_OPEN_EROFS ? VFS_OPEN_EROFS : VFS_OPEN_EIO);
             node = walk_path(mounts[idx].root, rest);
         }
         if (!node)
@@ -569,12 +572,13 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int 
     if (!(node->type & VFS_FILE) && (flags & VFS_O_TRUNC))
         flags &= ~VFS_O_TRUNC;
 
-    /* VFS_O_TRUNC requires VFS_O_WRITE on FILES (truncating a read-only
+    /* VFS_O_TRUNC requires VFS_O_WRITE on FILES, or VFS_O_SUPERSEDE, which
+     * replaces the file under the delete reservation instead (truncating a read-only
      * file handle is contradictory). Run AFTER the directory mask so a
      * read-only directory open with a stray TRUNC bit is normalized
      * (TRUNC stripped) rather than rejected. */
     if ((node->type & VFS_FILE) &&
-        (flags & VFS_O_TRUNC) && !(flags & VFS_O_WRITE))
+        (flags & VFS_O_TRUNC) && !(flags & (VFS_O_WRITE | VFS_O_SUPERSEDE)))
         VFS_OPEN_FAIL(VFS_OPEN_EACCES);
 
     /* Oplock break: break existing oplock before share-mode check */

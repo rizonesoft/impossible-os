@@ -159,8 +159,8 @@ static uint32_t disposition_to_vfs(uint32_t disp, uint32_t access,
     case FILE_OPEN_IF:      /* open or create */
         vfs |= VFS_O_CREATE;
         break;
-    case FILE_SUPERSEDE:    /* replace or create */
-        vfs |= VFS_O_CREATE | VFS_O_TRUNC;
+    case FILE_SUPERSEDE:    /* replace or create: as a delete, not a write */
+        vfs |= VFS_O_CREATE | VFS_O_TRUNC | VFS_O_SUPERSEDE;
         break;
     case FILE_OVERWRITE:    /* must exist, truncate */
         vfs |= VFS_O_TRUNC;
@@ -303,6 +303,10 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
         ep = iosb ? ProbeForWriteIfUser(iosb, sizeof(*iosb), 1) : STATUS_ACCESS_VIOLATION;
     if (!NT_SUCCESS(ep))
         return ep;
+    /* Delete-on-close is a delete: the caller must ask for DELETE (NT
+     * refuses the parameters before any file is looked at). */
+    if ((options & FILE_DELETE_ON_CLOSE) && !(access & (DELETE | GENERIC_ALL)))
+        return STATUS_INVALID_PARAMETER;
 
     ep = oa_extract_path(oa, raw_path, sizeof(raw_path));
     if (ep != STATUS_SUCCESS)

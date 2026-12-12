@@ -2424,6 +2424,34 @@ static void test_fat32_open_node_survives_other_listing(void)
     fx_close(&fx);
 }
 
+/* A read-only FAT32 volume refuses, as read-only (-VFS_OPEN_EROFS), every
+ * open that would change a file and every create; a read open still opens. */
+static void test_fat32_read_only_refuses_changing_opens(void)
+{
+    static const uint32_t refused[] = { VFS_O_WRITE, VFS_O_APPEND, VFS_O_CREATE, VFS_O_TRUNC, VFS_O_SUPERSEDE,
+                                        VFS_O_DELETE, VFS_O_DELETE_ON_CLOSE };
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *a;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "a.txt"), 0, "file created");
+    fx_root_dir(&fx, &root);
+    a = fat32_dir_ops.finddir(&root.node, "a.txt");
+    TEST_ASSERT(a != NULL && a->ops && a->ops->open, "the file has a node with an open policy");
+    if (!a || !a->ops || !a->ops->open) { fx_close(&fx); return; }
+    fx.vol->read_only = 1;
+    TEST_ASSERT_EQ(a->ops->open(a, VFS_O_READ), 0, "a read open of a read-only volume opens");
+    for (uint32_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++)
+        TEST_ASSERT_EQ(a->ops->open(a, VFS_O_READ | refused[i]), -VFS_OPEN_EROFS,
+                       "a changing open of a read-only volume is refused as read-only");
+    TEST_ASSERT_EQ(fat32_dir_ops.create(&root.node, "b.txt", VFS_FILE), -VFS_OPEN_EROFS,
+                   "and so is a create");
+    fx.vol->read_only = 0;
+    fx_close(&fx);
+}
+
 /* A link the FAT mirror did not take leaves no cluster free that a copy still
  * links to: the new cluster used to go back to the free pool even when the
  * primary FAT already named it, so the next allocation cross-linked files. */
@@ -2572,6 +2600,8 @@ void test_register_fat32(void)
                             test_fat32_create_refuses_existing_name, TEST_CAT_FS);
     test_suite_register_cat("FAT32: failed rename rolls back",
                             test_fat32_failed_rename_rolls_back, TEST_CAT_FS);
+    test_suite_register_cat("fat32: a read-only volume refuses changing opens",
+                            test_fat32_read_only_refuses_changing_opens, TEST_CAT_FS);
     test_suite_register_cat("fat32: write reports only recorded bytes",
                             test_fat32_write_reports_only_recorded_bytes, TEST_CAT_FS);
     test_suite_register_cat("fat32: unlinked first cluster fails the write",

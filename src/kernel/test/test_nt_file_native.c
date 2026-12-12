@@ -856,12 +856,15 @@ static struct vfs_node *s43_finddir(struct vfs_node *dir, const char *name)
 
 static uint32_t s43_creates;
 static int s43_create_ok;        /* the create op makes "N" */
+static int s43_create_ro;        /* the create op refuses as a read-only volume */
 
 static int s43_create_op(struct vfs_node *dir, const char *name, uint8_t type)
 {
     (void)dir;
     (void)type;
     s43_creates++;
+    if (s43_create_ro)
+        return -VFS_OPEN_EROFS;
     if (!s43_create_ok || name[0] != 'N' || name[1] != '\0')
         return -1;
     s43_new_exists = 1;
@@ -987,7 +990,7 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     holder = ob_create_file_handle(path, VFS_O_WRITE | ((uint32_t)VFS_SHARE_WRITE << 8));
     TEST_ASSERT(holder != INVALID_HANDLE_VALUE, "a writer that shares only writing opens");
     kh = 0;
-    TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_WRITE, FILE_CREATE, FILE_DELETE_ON_CLOSE, 0, &kh),
+    TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_WRITE | DELETE, FILE_CREATE, FILE_DELETE_ON_CLOSE, 0, &kh),
                    (uint64_t)STATUS_OBJECT_NAME_COLLISION, "FILE_CREATE on the existing name collides");
     TEST_ASSERT_NULL(vfs_open(path, VFS_O_WRITE | VFS_O_CREATE | VFS_O_EXCL),
                      "and an exclusive create of it fails in the VFS too");
@@ -1356,12 +1359,70 @@ static void test_nt_create_failed_delivery_keeps_file(void)
         s43_read_only = 0;
         if (x1)
             NtClose(&task_current()->handle_table, x1);
+        /* A create the driver refuses as read-only is write-protected too. */
+        {
+            static char rpath[] = "?:\\N";
+            static UNICODE_STRING rname;
+            OBJECT_ATTRIBUTES roa = oa;
+
+            rpath[0] = letter;
+            rname.Length = sizeof(rpath) - 1;
+            rname.MaximumLength = sizeof(rpath);
+            rname.Buffer = (uint16_t *)(uintptr_t)rpath;
+            roa.ObjectName = &rname;
+            s43_new_exists = 0;
+            x1 = 0;
+            s43_create_ro = 1;
+            TEST_ASSERT_EQ((uint64_t)s43_create(&roa, GENERIC_WRITE, FILE_CREATE, 0, 0, &x1),
+                           (uint64_t)STATUS_MEDIA_WRITE_PROTECTED, "a create on a read-only volume is write-protected");
+            s43_create_ro = 0;
+            TEST_ASSERT_EQ((uint64_t)s43_iosb.Status, (uint64_t)STATUS_MEDIA_WRITE_PROTECTED,
+                           "as its status block says");
+        }
+        if (x1)
+            NtClose(&task_current()->handle_table, x1);
         s43_share = 0;
         TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ | GENERIC_WRITE | DELETE, FILE_OPEN, 0, 0, &ex),
                        (uint64_t)STATUS_SUCCESS, "and neither failed open kept a share slot");
         s43_share = 7;
         if (ex)
             NtClose(&task_current()->handle_table, ex);
+    }
+
+    /* Delete-on-close is a delete: without DELETE the parameters are
+     * refused and the file is untouched. */
+    kh = 0;
+    TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ | GENERIC_WRITE, FILE_OPEN, FILE_DELETE_ON_CLOSE, 0, &kh),
+                   (uint64_t)STATUS_INVALID_PARAMETER, "delete-on-close without DELETE is refused");
+    TEST_ASSERT_EQ(kh, (HANDLE)0, "with no handle");
+    TEST_ASSERT(!s43_file.delete_on_close && s43_file.ref_count == 0, "and the file is neither pending nor held");
+    if (kh)
+        NtClose(&task_current()->handle_table, kh);
+
+    /* A supersede replaces the file as a delete: it needs no write access,
+     * and a reader that does not share delete refuses it, the bytes kept. */
+    {
+        HANDLE rd = 0, sx = 0;
+
+        s43_share = VFS_SHARE_READ | VFS_SHARE_WRITE;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN, 0, 0, &rd), (uint64_t)STATUS_SUCCESS,
+                       "a reader that shares reading and writing, not deleting, opens");
+        s43_share = 7;
+        s43_truncate_calls = 0;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_WRITE, FILE_SUPERSEDE, 0, 0, &sx),
+                       (uint64_t)STATUS_SHARING_VIOLATION, "a supersede of it is a sharing violation");
+        TEST_ASSERT_EQ(s43_truncate_calls, 0u, "and the file is not truncated");
+        if (sx)
+            NtClose(&task_current()->handle_table, sx);
+        if (rd)
+            NtClose(&task_current()->handle_table, rd);
+        sx = 0;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_SUPERSEDE, 0, 0, &sx), (uint64_t)STATUS_SUCCESS,
+                       "with no other open, a supersede needs no write access");
+        TEST_ASSERT_EQ(s43_truncate_calls, 1u, "and replaces the file");
+        TEST_ASSERT_EQ(s43_iosb.Information, (uint64_t)FILE_SUPERSEDED, "as FILE_SUPERSEDED");
+        if (sx)
+            NtClose(&task_current()->handle_table, sx);
     }
 
     /* A directory is never overwritten or superseded: each such open of one

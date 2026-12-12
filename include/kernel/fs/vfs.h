@@ -32,6 +32,9 @@ _Static_assert(VFS_MAX_DRIVES == 26, "VFS drive letters must be A-Z (26)");
 #define VFS_O_TRUNC      0x10
 #define VFS_O_DELETE_ON_CLOSE  0x20
 #define VFS_O_EXCL       0x40   /* with VFS_O_CREATE: fail if the name exists */
+#define VFS_O_SUPERSEDE  0x2000 /* with VFS_O_TRUNC: the open replaces the file,
+                                 * which needs the delete reservation (others
+                                 * must share delete) rather than write access */
 #define VFS_O_DELETE     0x1000 /* the open may delete the file (a native
                                  * DELETE right): shared only by FILE_SHARE_DELETE */
 #define VFS_O_SHARE_EXACT 0x800 /* bits 10:8 are the share mode as given: 0

@@ -139,8 +139,13 @@ static struct vfs_fs_driver fat32_driver = {
 
 static int fat32_file_open(struct vfs_node *node, uint32_t flags)
 {
-    (void)node;
-    (void)flags;
+    struct fat32_volume *vol = vol_from_node(node);
+
+    /* A read-only volume refuses every open that would change the file. */
+    if (vol && vol->read_only &&
+        (flags & (VFS_O_WRITE | VFS_O_APPEND | VFS_O_CREATE | VFS_O_TRUNC | VFS_O_SUPERSEDE |
+                  VFS_O_DELETE | VFS_O_DELETE_ON_CLOSE)))
+        return -VFS_OPEN_EROFS;
     return 0;
 }
 
@@ -598,7 +603,7 @@ static int fat32_vfs_create(struct vfs_node *parent, const char *name,
     int rc;
 
     if (!vol) return -1;
-    if (vol->read_only) return -1;
+    if (vol->read_only) return -VFS_OPEN_EROFS;
 
     spin_lock(&vol->lock);
     if (type & VFS_DIRECTORY)

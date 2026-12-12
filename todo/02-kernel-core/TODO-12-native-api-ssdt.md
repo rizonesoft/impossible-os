@@ -2214,6 +2214,9 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
 - [x] An overwrite or supersede of a directory collides (STATUS_OBJECT_NAME_COLLISION, as FastFAT) and keeps no hold on it (round 2)
 - [x] A read-only volume refuses a changing open as STATUS_MEDIA_WRITE_PROTECTED: a driver open returns `-VFS_OPEN_EROFS` (round 2)
 - [x] The rollback tests count the one truncate attempt and check the file is not held and no share slot is kept (round 2)
+- [x] FILE_SUPERSEDE replaces the file as a delete: it reserves delete (`VFS_O_SUPERSEDE`), so a reader not sharing delete refuses it, and needs no write access (round 3)
+- [x] FILE_DELETE_ON_CLOSE without DELETE (or GENERIC_ALL) is STATUS_INVALID_PARAMETER before any file is looked at (round 3)
+- [x] FAT32 on a read-only volume refuses changing opens and creates, and a create refused as read-only is STATUS_MEDIA_WRITE_PROTECTED (round 3)
 - [x] Round 1 storage findings (FAT32 recreate during close, cluster zeroing and FAT ordering, IXFS inline overwrite, NTFS metadata, concurrent final close) moved to 05-storage-filesystems/TODO-04 section 22
 - [x] Round 1 lane script findings (lane 10 and 14 restart over unpushed commits, steer delivery on a failed capture) moved to 00-infrastructure/TODO-11 section 38
 
