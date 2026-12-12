@@ -1,13 +1,14 @@
 # Lane Test Plan: the integrator, so the lanes can be tested (2026-12-12)
 
-The rows lanes 1 to 3 need before they are tested properly: the runner hands integration to the scripted integrator, its open review follow-ups close, the judge pre-reads each worker diff, and the integrator runs its trial and goes live. They are part 3 of [the weekend plan](weekend-plan.md) and one smart-mechanics row; the hosts and the rest of smart mechanics stay there, unpinned. First, the temporary lanes 11 to 14 that take the focus plan's independent phases (section 38), then one registry of every lane, 1 to 16, for the integrator and the watcher (section 39). Lane 10, the mechanics lane (`scripts/mechanics/mechanics.sh`, a Claude session beside the run), builds these rows in this order, so the run on main stays on product; it is not a Builds-first track. The operator starts every lane (operator, 2026-12-12). The boxes, titles, Needs and Items are written by `python3 scripts/todo-plan.py --sync`; edit only the order and the prose.
+The rows lanes 1 to 3 need before they are tested properly: the runner hands integration to the scripted integrator, its open review follow-ups close, the judge pre-reads each worker diff, and the integrator runs its trial and goes live; after the integrator rows, the SDK import runs itself (section 44). They are part 3 of [the weekend plan](weekend-plan.md) and one smart-mechanics row; the hosts and the rest of smart mechanics stay there, unpinned. First, new SDK needs never block a commit again (section 43, operator 2026-12-12, Q144); then the temporary lanes 11 to 14 that take the focus plan's independent phases (section 38), then one registry of every lane, 1 to 16, for the integrator and the watcher (section 39). Lane 10, the mechanics lane (`scripts/mechanics/mechanics.sh`, a Claude session beside the run), builds these rows in this order, so the run on main stays on product; it is not a Builds-first track. The operator starts every lane (operator, 2026-12-12). The boxes, titles, Needs and Items are written by `python3 scripts/todo-plan.py --sync`; edit only the order and the prose.
 
 ## 1. The integrator and its judge
 
 | Done | Section       | Deliverable                                                                              | Needs | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------- | ----- | ----: |
+| [ ]  | `D00 T11 §43` | New SDK needs never block a commit                                                       | none  |     4 |
 | [x]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins                           | none  |    34 |
-| [/]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                          | none  |    15 |
+| [/]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                          | none  |    18 |
 | [ ]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look | none  |     6 |
 | [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                           | none  |    51 |
 | [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                     | none  |     3 |
@@ -22,5 +23,6 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 | [ ]  | `D00 T11 §37` | A handoff that changes an item count still carries its review chain                      | none  |     5 |
 | [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated     | none  |     4 |
 | [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                     | none  |     4 |
+| [ ]  | `D00 T11 §44` | The SDK import runs itself                                                               | none  |     8 |
 
-<!-- track: end sha256=e5554b52ac9b4021cc2aec54815d460e5fd743f20127ea00f7a8a0f0aae5c3fd -->
+<!-- track: end sha256=e9cc2f8b4339d4a961e78f01b571b102f13f4f4992deba84fcb5ebef1ade859c -->

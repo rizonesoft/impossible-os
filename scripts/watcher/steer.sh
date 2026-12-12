@@ -105,9 +105,10 @@ state=held
 for _ in 1 2 3 4 5; do
   tm send-keys -t "$PANE" Enter || { state=failed; break; }
   sleep 1
-  screen=$(capture) && [ -n "$screen" ] || { state=failed; break; }
+  # Once an Enter went in, the steer may be submitted: a screen that cannot be read now is unverified, not undelivered.
+  screen=$(capture) && [ -n "$screen" ] || { state=unreadable; break; }
   now=$(box "$screen")
-  case "$now" in held) state=held ;; empty) state=sent; break ;; unreadable|other) state=unreadable; break ;; *) state=failed; break ;; esac
+  case "$now" in held) state=held ;; empty) state=sent; break ;; *) state=unreadable; break ;; esac
 done
 case "$state" in
   sent) log "" "$2"; echo "delivered to $NAME ($PANE)" ;;

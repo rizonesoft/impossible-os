@@ -154,11 +154,17 @@ def test_box_state_reads_the_whole_input_box():
     assert panes.box_state("no box drawn here", msg) == panes.UNREADABLE
     lanes12 = "[Watcher] inspect lane-1 2"
     assert panes.box_state("\n".join([RULE, "\u276f [Watcher] inspect lane-12", RULE]), lanes12) == panes.OTHER
-    # A break inside a word only at the box's edge (RULE is 40 wide): the row is cut there, not word-wrapped.
+    # A row reaching the box's edge (RULE is 40 wide) may be cut inside a word or wrapped at a space: never a match.
     long = "[Watcher] check aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa done"
     cut = "\u276f " + long[:38]
     assert len(cut) == 40
-    assert panes.box_state("\n".join([RULE, cut, "  " + long[38:], RULE]), long) == panes.HELD
+    assert panes.box_state("\n".join([RULE, cut, "  " + long[38:], RULE]), long) == panes.OTHER
+    full = "\u276f [Watcher] please check progress lane-1"
+    full = full + " " * 0
+    edge = "\n".join([RULE, full[:40], "  " + full[40:] + "2" if len(full) > 40 else "  2", RULE])
+    for steer in ("[Watcher] please check progress lane-12", "[Watcher] please check progress lane-1 2"):
+        if len(full) >= 37:
+            assert panes.box_state(edge, steer) == panes.OTHER, steer
     # The same screen never acknowledges two different steers: "inspect lane-1" over "2" is "lane-1 2" only.
     screen = "\n".join([RULE, "\u276f [Watcher] inspect lane-1", "  2", RULE])
     assert panes.box_state(screen, lanes12) == panes.HELD
@@ -554,7 +560,7 @@ def _shim(tmp_path, fail_from):
 
 
 def test_a_failed_capture_is_not_delivered(tmp_path, servers):
-    for fail_from, enters in ((1, 0), (2, 0), (3, 1)):  # before typing, once typed, after the first Enter
+    for fail_from, enters in ((1, 0), (2, 0)):        # before typing, once typed: nothing went in
         case = tmp_path / f"c{fail_from}"
         case.mkdir()
         root = _fake_claude(case, servers(f"steerf{fail_from}"), FAKE_BOX, session=f"w{fail_from}")
@@ -596,7 +602,7 @@ def test_a_steer_that_does_not_land_whole_is_left_unsubmitted(tmp_path, servers)
     assert "mechanics: (typed, not submitted) hello" in (root / ".claude/overnight/watcher/steering.log").read_text()
 
 
-def test_a_box_check_that_crashes_after_enter_is_not_delivered(tmp_path, servers):
+def test_a_box_check_that_crashes_after_enter_is_submitted_unverified(tmp_path, servers):
     root = _fake_claude(tmp_path, servers("steerv"), FAKE_BOX)
     shim = tmp_path / "pyshim"
     shim.mkdir()
@@ -610,8 +616,8 @@ def test_a_box_check_that_crashes_after_enter_is_not_delivered(tmp_path, servers
     env = {**_steer_env(tmp_path, root), "PATH": f"{shim}:{tmp_path / 'bin'}:{os.environ['PATH']}"}
     r = subprocess.run(["bash", str(SCRIPTS / "watcher/steer.sh"), "mechanics", "hello"], env=env,
                        capture_output=True, text=True, timeout=60)
-    assert r.returncode == 1 and "not delivered" in r.stderr, r.stderr + r.stdout
-    assert not (root / ".claude/overnight/watcher/steering.log").exists()
+    assert r.returncode == 3 and "submitted, unverified" in r.stderr, r.stderr + r.stdout   # an Enter went in
+    assert "mechanics: (submitted, unverified) hello" in (root / ".claude/overnight/watcher/steering.log").read_text()
 
 
 def _keys(case):
@@ -813,3 +819,13 @@ def test_a_listing_reads_the_registry_and_each_writer_once(tmp_path, monkeypatch
     panes.main([])
     assert len(loads) == 1 and len(resolved) == len(set(resolved)), (len(loads), resolved)
     assert panes._SNAP is None and panes._STALLED is None
+
+
+def test_a_capture_that_fails_after_enter_is_submitted_unverified(tmp_path, servers):
+    root = _fake_claude(tmp_path, servers("steerafter"), FAKE_BOX)
+    env = {**_steer_env(tmp_path, root), "PATH": f"{_shim(tmp_path, 3)}:{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    r = subprocess.run(["bash", str(SCRIPTS / "watcher/steer.sh"), "mechanics", "hello"], env=env,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 3 and "submitted, unverified" in r.stderr, r.stderr + r.stdout
+    assert sum(k.rstrip().endswith("Enter") for k in _keys(tmp_path)) == 1
+    assert "mechanics: (submitted, unverified) hello" in (root / ".claude/overnight/watcher/steering.log").read_text()

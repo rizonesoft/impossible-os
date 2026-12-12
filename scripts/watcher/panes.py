@@ -416,19 +416,21 @@ def box_state(screen, message):
 
 def _wrapped_equal(pairs, want, width):
     """Whether the box rows (each as drawn, and stripped) are WANT wrapped. Spaces inside a row count, repeated ones
-    included. At a break the wrap may have taken one space (a word wrap); a break inside a word is accepted only at
-    the box's right edge, where a word too long for the line is cut, so "inspect lane-1" over "2" reads as
-    "inspect lane-1 2", never "lane-12"."""
+    included. A row that ends short of the box's right edge was word-wrapped, so the break took exactly one space of
+    WANT ("inspect lane-1" over "2" is "inspect lane-1 2", never "lane-12"). A row that reaches the edge may have been
+    cut inside a word or wrapped at a space, and the screen cannot say which: never a match, so the steer is left
+    unsubmitted rather than risk sending different text."""
     pos = 0
     for i, (drawn, row) in enumerate(pairs):
         if want[pos:pos + len(row)] != row:
             return False
         pos += len(row)
         if i < len(pairs) - 1:
-            if pos < len(want) and want[pos] == " ":
-                pos += 1
-            elif len(drawn) < width - 3:
-                return False
+            if len(drawn) >= width - 3:
+                return False                         # a row that reaches the edge may have been cut or wrapped: unknown
+            if pos >= len(want) or want[pos] != " ":
+                return False                         # a shorter row is a word wrap, which takes exactly one space
+            pos += 1
     return pos == len(want)
 
 

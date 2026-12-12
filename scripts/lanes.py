@@ -3751,10 +3751,11 @@ def life_send(lane: str, msg: str, now: bool = False, expect: str = "") -> int:
         # The text exactly: tmux reads a trailing ";" of an argument as a command separator, so trailing semicolons
         # go as hex keys (send-keys -H 3b), which tmux never parses.
         body = msg.rstrip(";")
-        keys = (["send-keys", "-t", "{pane}", "-l", "--", body, ";"] if body else []) \
-            + ["send-keys", "-t", "{pane}", "-H", "3b", ";"] * (len(msg) - len(body)) + ["send-keys", "-t", "{pane}", "Enter"]
         for one, socket, pane in routes:
-            if _tmux(socket, *[pane if k == "{pane}" else k for k in keys]).returncode != 0:
+            # The pane goes only into target positions; the message is never rewritten.
+            keys = (["send-keys", "-t", pane, "-l", "--", body, ";"] if body else []) \
+                + ["send-keys", "-t", pane, "-H", "3b", ";"] * (len(msg) - len(body)) + ["send-keys", "-t", pane, "Enter"]
+            if _tmux(socket, *keys).returncode != 0:
                 raise LifeError(f"delivery to {one} ({pane}) failed")
             # `now`: Antigravity queues typed text until its step ends; Alt+M sends it at once, to the same pane
             # on the same route, under the same lock.

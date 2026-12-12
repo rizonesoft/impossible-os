@@ -62,6 +62,8 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  40   |   §40   | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look                                   | §38                                       |  [ ]   |
 | ⭐  |  41   |   §41   | Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins -- 10 left after its review chain stopped | §38                                       |  [ ]   |
 | ⭐  |  42   |   §42   | Review follow-up: Every lane, 1 to 16, is known to the integrator and the watcher -- 4 left when its review chain stopped  | §39                                       |  [ ]   |
+| ⭐  |  43   |   §43   | New SDK needs never block a commit                                                                                         | --                                        |  [ ]   |
+| ⭐  |  44   |   §44   | The SDK import runs itself                                                                                                 | §43, §21                                  |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -2195,6 +2197,16 @@ One registry names every lane by number, and the integrator and the watcher both
   - P2, plan pass at `e50eb84ac`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2149-2151`
   - Recommendation: Limit implicit retirement to eligible temporary lanes. Report missing required registrations as configuration errors or unresolved rows while preserving monitoring of valid entries. Test omission of a permanent campaign alongside legitimate temporary-lane retirement.
 
+- [x] [plan-delivery, record] A wrapped screen still acknowledges two different instructions: a row reaching the box edge is never a match (`panes._wrapped_equal`)
+  - P2, completion pass at `740c5920c`, `scripts/watcher/panes.py:427-431`
+  - Recommendation: Preserve reliable wrap information or refuse ambiguous boundaries. Add a negative regression using the same full-width screen for both messages and reopen the section 42 item until it passes.
+- [x] [plan-delivery] A failed capture after Enter reports an already submitted steer as undelivered: it is now submitted, unverified (exit 3, logged)
+  - P2, completion pass at `740c5920c`, `scripts/watcher/steer.sh:106-115`
+  - Recommendation: Once Enter succeeds, classify subsequent capture or box-parser failures as submitted, unverified. Log the outcome, return 3 and update the regression to distinguish pre-submission failures.
+- [x] [plan-delivery] Literal lane messages matching the pane placeholder are silently changed: `life_send` puts the pane only in target positions
+  - P2, completion pass at `740c5920c`, `scripts/lanes.py:3753-3757`
+  - Recommendation: Construct the tmux argument list with the actual pane ID in target positions only. Add literal delivery regressions for `{pane}` and `{pane};`.
+
 ## 40. Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look
 
 > **Spawned-by:** section 38 (split)
@@ -2270,7 +2282,7 @@ Section 39 (Every lane, 1 to 16, is known to the integrator and the watcher) sto
 - [ ] Campaign heartbeat nudges bypass the steering lock
   - P2, round pass at `10a29ae25`, `scripts/watcher/steer.sh:47-59`
   - Recommendation: Coordinate watcher steering and campaign heartbeat nudges through a shared per-writer delivery lock. Recheck eligibility after acquiring it and exercise both callers concurrently.
-- [x] Wrapped input still accepts two different instructions as identical: a break reads as a word wrap only where the steer has a space, inside a word only at the box edge (`panes._wrapped_equal`), fixed with section 39
+- [x] Wrapped input still accepts two different instructions as identical: a shorter row is a word wrap taking one space, a row at the box edge is never a match (`panes._wrapped_equal`), fixed with section 39
   - P2, round pass at `10a29ae25`, `scripts/watcher/panes.py:371-379`
   - Recommendation: Preserve actual wrapping information during capture or refuse ambiguous boundaries. Add negative assertions that the same wrapped screen cannot acknowledge two different requested messages.
 - [x] A timed-out session creation can conceal a running writer: a lost reply asks for absence and reports the writer may run; a running session needs its recorded pane (`lanes.life_session_start`), fixed with section 39
@@ -2281,4 +2293,34 @@ Section 39 (Every lane, 1 to 16, is known to the integrator and the watcher) sto
   - Recommendation: Escape trailing semicolons for tmux's own command parser on every literal delivery path, preserving existing backslashes. Verify the exact received bytes with a real tmux pane regression.
 
 ---
+
+## 43. New SDK needs never block a commit
+
+> **Spawned-by:** root
+
+> **User impact:** on 2026-12-12 every commit on main was refused twice, until a person filed the SDK's new needs by hand (operator, 2026-12-12, `todo/answers.md` Q144).
+
+- [ ] Lint Check 42 (needs) warns on a need no section builds instead of failing the commit
+- [ ] A job runs `scripts/imports.py --file-needs` within minutes of the SDK adding a need, and commits and pushes the filing under the push lock
+- [ ] Regression: a new SDK need leaves `scripts/lint.sh` passing, and the job files it once (no second filing when one exists)
+- [ ] Commit: `"imports: new SDK needs never block a commit; a job files them"`
+
+**Test checkpoint:** a fixture SDK need not yet filed leaves `scripts/lint.sh` at exit 0 with a warning, and one job run files it as a section with its import and plan rows.
+
+## 44. The SDK import runs itself
+
+> **Spawned-by:** root
+
+> **User impact:** today an SDK release reaches the OS only when a person runs the import, checks it and pushes it, so the OS falls behind the SDK unseen (operator, 2026-12-12, `todo/answers.md` Q144).
+
+- [ ] A new SDK release tag, or a Heliograph release message from `impossible/apps`, starts an import of that tag in a throwaway worktree
+- [ ] The import runs the full build, the boot matrix and the SDK tests; all green lands it on main under the push lock, with no person
+- [ ] A red import files a section naming what broke, and the pin stays where it was
+- [ ] Every import commit carries the ABI manifest diff between the old and the new pin
+- [ ] The watcher digest shows one drift line per imported source: pinned versus latest release, commits and days behind, ABI change pending
+- [ ] Every `--propose` pull request is tracked until merged, with an alert after a few days open
+- [ ] Heliograph handshake: the SDK announces a release, the OS answers with the pin it took
+- [ ] Commit: `"imports: the SDK import runs itself, end to end"`
+
+**Test checkpoint:** a fixture SDK tag is imported in a throwaway worktree, a green run lands it with its ABI diff, a red run files a section and leaves the pin, and the watcher digest shows the drift line.
 

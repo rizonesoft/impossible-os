@@ -2038,5 +2038,10 @@ def test_send_keeps_a_trailing_semicolon(lane_env, tmp_path):
         assert r.returncode == 0, r.stdout + r.stderr
         sent = [k.split("\t")[1] for k in keys.read_text().splitlines()]
         assert sent == ["return 0", "-H 3b", "Enter"], sent
+        keys.unlink()
+        for literal in ("{pane}", "{pane};"):                         # a message is never rewritten
+            assert lane(lane_env, "send", "lane-1", literal, FAKE_TMUX_KEYS_LOG=str(keys)).returncode == 0
+        sent = [k.split("\t")[1] for k in keys.read_text().splitlines()]
+        assert sent == ["{pane}", "Enter", "{pane}", "-H 3b", "Enter"], sent
     finally:
         lane(lane_env, "stop", "lane-1")

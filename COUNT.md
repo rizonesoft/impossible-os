@@ -32,37 +32,37 @@
 
 |                                   |   Files |      Lines |
 | --------------------------------- | ------: | ---------: |
-| **Shell scripts** (`.sh`)         |     154 |     115182 |
+| **Shell scripts** (`.sh`)         |     154 |     115183 |
 | **Batch scripts** (`.bat`)        |      74 |       1054 |
 | **PowerShell** (`.ps1`)           |      29 |       7494 |
-| **Python** (`.py`)                |     463 |     253679 |
+| **Python** (`.py`)                |     463 |     253703 |
 | **JavaScript** (`.js`)            |       5 |       2096 |
 | **Include fragments** (`.inc`)    |       7 |       3259 |
 | **Makefile**                      |       3 |       2449 |
 | **Linker scripts** (`.ld`/`.lds`) |       3 |        219 |
-| **Subtotal**                      | **738** | **385432** |
+| **Subtotal**                      | **738** | **385457** |
 
 ## Documentation & Project Metadata
 
 |                             |   Files |      Lines |
 | --------------------------- | ------: | ---------: |
-| **Markdown** (`.md`)        |     733 |     181812 |
+| **Markdown** (`.md`)        |     733 |     181862 |
 | **JSON** (`.json`)          |      94 |      31880 |
 | **YAML** (`.yml`/`.yaml`)   |      18 |       2480 |
 | **HTML** (`.html`)          |      22 |       3545 |
 | **CSS** (`.css`)            |       1 |        491 |
 | **Config** (`.cfg`/`.conf`) |       2 |        113 |
-| **Subtotal**                | **870** | **220321** |
+| **Subtotal**                | **870** | **220371** |
 
 ## Grand Total
 
 |                                                      |    Files |       Lines |
 | ---------------------------------------------------- | -------: | ----------: |
-| **Core code + tooling**                              | **1690** |  **927495** |
-| **Supporting text + metadata**                       |  **870** |  **220321** |
-| **Written here**                                     | **2560** | **1147816** |
+| **Core code + tooling**                              | **1690** |  **927520** |
+| **Supporting text + metadata**                       |  **870** |  **220371** |
+| **Written here**                                     | **2560** | **1147891** |
 | **Vendored ([third-party](src/libs/PROVENANCE.md))** |      615 |      490511 |
-| **All lines in tree**                                | **3175** | **1638327** |
+| **All lines in tree**                                | **3175** | **1638402** |
 
 > Binary assets such as fonts, images, certificates, EFI blobs, and cursor resources are not line-counted.
 
@@ -77,15 +77,15 @@
 
 |                       |         Linux |     Windows |         Impossible OS |
 | --------------------- | ------------: | ----------: | --------------------: |
-| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,638,327 |
+| **All lines in tree** |   ~28,000,000 | ~50,000,000 |             1,638,402 |
 | **Developers**        | ~1,000 active | ~5,000 peak |                     1 |
 | **Time span**         |      33 years |    40 years | 9 month(s), 11 day(s) |
 
-> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 927,495 lines
+> At industry rates (10,000 LOC/developer/year -- COCOMO II), the 927,520 lines
 > written here imply **120 developers** working for **9 month(s), 11 day(s)**.
 >
 > *The "impossible" in Impossible OS was supposed to be the name, not the development method.*
 
 ---
 
-*Last updated: 2026-12-12 19:57 · commit `d5be8b56f`*
+*Last updated: 2026-12-12 19:58 · commit `ee703fca8`*
