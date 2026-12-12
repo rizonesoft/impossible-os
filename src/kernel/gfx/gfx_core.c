@@ -425,6 +425,22 @@ static uint64_t line_start(uint64_t step, uint64_t minor, uint64_t major, uint64
     return q;
 }
 
+/* Seek the first Bresenham step reaching a minor-axis offset. The
+ * rounded offset is monotonic. Compare full numerators to keep phase. */
+static int64_t line_bound(int64_t major, int64_t minor, int64_t offset)
+{
+    if (offset <= 0) return 0;
+    if (offset > minor) return major + 1;
+    wide_t target = (wide_t)offset * major - major / 2;
+    int64_t lo = 0, hi = major;
+    while (lo < hi) {
+        int64_t mid = (lo + hi) / 2;
+        if ((wide_t)mid * minor < target) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
 /* A round stroke is convex. At fixed v the distance to its center
  * segment decreases, then increases. Return -1 before the covered
  * interval, 0 inside, +1 after. For an empty interval the signs
@@ -481,27 +497,25 @@ static void draw_stroke(gfx_surface_t *s, gfx_box_t clip, int64_t x, int64_t y,
     gfx_box_t b = gfx_intersection(clip, (gfx_box_t){left - rx, top - ry,
                                                     right + rx + 1, bottom + ry + 1});
     if (gfx_empty(b)) return;
-    /* Search along the longer axis, iterating only the shorter side
-     * of the clipped box. Misses never walk the area of the box. */
-    int vertical = b.y1 - b.y0 > b.x1 - b.x0;
-    int64_t lo = vertical ? b.y0 : b.x0, hi = vertical ? b.y1 : b.x1;
-    int64_t first = vertical ? b.x0 : b.y0, end = vertical ? b.x1 : b.y1;
-    stroke_t line = {vertical ? y : x, vertical ? x : y, vertical ? dy : dx,
-                     vertical ? dx : dy, r * r, (__int128)dx * dx + (__int128)dy * dy, 0};
+    stroke_t line = {x, y, dx, dy, r * r, (__int128)dx * dx + (__int128)dy * dy, 0};
     line.reach = wide_root(line.length_sq * line.radius_sq);
+
+    /* The upper boundary of a convex stroke has its minimum over the
+     * top endpoint. When clipped horizontally that extremum moves to
+     * the nearest clip edge. The lower boundary is symmetric. Search
+     * those two columns first, then always store contiguous row spans. */
+    stroke_t columns = {y, x, dy, dx, line.radius_sq, line.length_sq, line.reach};
+    int64_t upper = gfx_max(b.x0, gfx_min(b.x1 - 1, dy < 0 ? x + dx : x));
+    int64_t lower = gfx_max(b.x0, gfx_min(b.x1 - 1, dy < 0 ? x : x + dx));
+    int64_t first = stroke_bound(&columns, upper, b.y0, b.y1, 0);
+    int64_t end = stroke_bound(&columns, lower, b.y0, b.y1, 1);
     gfx_box_t damage = {b.x1, b.y1, 0, 0};
     for (int64_t v = first; v < end; ++v) {
-        int64_t begin = stroke_bound(&line, v, lo, hi, 0);
-        if (begin == hi || stroke_side(&line, begin, v)) continue;
-        int64_t stop = stroke_bound(&line, v, begin + 1, hi, 1);
-        if (vertical) {
-            for (int64_t u = begin; u < stop; ++u) s->pixels[u * s->stride + v] = color;
-            gfx_extend(&damage, v, v + 1, begin);
-            gfx_extend(&damage, v, v + 1, stop - 1);
-        } else {
-            mem_set32(s->pixels + v * s->stride + begin, color, stop - begin);
-            gfx_extend(&damage, begin, stop, v);
-        }
+        int64_t begin = stroke_bound(&line, v, b.x0, b.x1, 0);
+        if (begin == b.x1 || stroke_side(&line, begin, v)) continue;
+        int64_t stop = stroke_bound(&line, v, begin + 1, b.x1, 1);
+        mem_set32(s->pixels + v * s->stride + begin, color, stop - begin);
+        gfx_extend(&damage, begin, stop, v);
     }
     gfx_damage(s, damage);
 }
@@ -533,8 +547,11 @@ void gfx_draw_line(gfx_surface_t *s, int32_t x0, int32_t y0,
     int64_t bottom = steep ? m.clip.x0 : m.clip.y0, top = steep ? m.clip.x1 : m.clip.y1;
     int64_t start = gfx_max(0, du > 0 ? lo - u0 : u0 - hi + 1);
     int64_t end = gfx_min(major, du > 0 ? hi - u0 - 1 : u0 - lo);
-    if (start > end || gfx_max(v0, v0 + dv * minor) < bottom ||
-        gfx_min(v0, v0 + dv * minor) >= top) return;
+    int64_t min_offset = dv > 0 ? bottom - v0 : v0 - top + 1;
+    int64_t max_offset = dv > 0 ? top - v0 : v0 - bottom + 1;
+    start = gfx_max(start, line_bound(major, minor, min_offset));
+    end = gfx_min(end, line_bound(major, minor, max_offset) - 1);
+    if (start > end) return;
 
     uint64_t phase;
     int64_t offset = line_start(start, minor, major, &phase);

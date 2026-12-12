@@ -166,6 +166,19 @@ static void test_shared_views(void)
     gfx_draw_line(&dc.target, -8388608, 8388608, -8388608, 8388609, rows, 2);
     assert(dirty.count == 2 && dirty.rects[1].h == 2 && p[8388609] == 2);
 
+    for (unsigned rev = 0; rev < 2; ++rev) {
+        gfx_dirty_reset(&dirty);
+        int x = rev ? rows / 2 : 0, y = rev ? rows - 1 : 0;
+        gfx_draw_line(&dc.target, x, y, rows / 2 - x, rows - 1 - y, 1, 3 + rev);
+        assert(dirty.count == 1 && dirty.rects[0].h == 1 && p[0] == 3 + rev);
+    }
+    for (unsigned w = 2047; w <= 2048; ++w) {
+        gfx_surface_init(&s, p, w, 2048, 2048);
+        for (unsigned i = 0; i < 2048; ++i) p[i*2048 + 2047] = 0;
+        gfx_draw_line(&s, 1024, 1024, 1024, 1024, 4096, 1);
+        for (unsigned i = 0; i < 2048; ++i)
+            assert(p[i*2048] && p[i*2048 + w-1] && p[i*2048 + 2047] == (w == 2048));
+    }
     gfx_surface_init(&s, p, 4, 1024, 6);
     for (unsigned i = 0; i < 6144; ++i) p[i] = 0xff000000 + i;
     assert(!gfx_surface_view(&view, &s, 0, 1, 4, 1023));
@@ -212,6 +225,50 @@ static void test_strokes(void)
                 inside = (a-dx)*(a-dx) + (b-dy)*(b-dy) <= r * r;
             else inside = (a*a + b*b - r*r) * length <= along * along;
             assert(pixels[i] == (uint32_t)inside);
+        }
+    }
+}
+
+/* Compare the clipped walk against the original step-by-step raster.
+ * Reversing a half-step tie can legitimately choose a different pixel. */
+static void test_thin_clipping(void)
+{
+    gfx_surface_t s;
+    gfx_state_t dc;
+    gfx_dirty_tracker_t d;
+    uint32_t pixels[35];
+    gfx_surface_init(&s, pixels, 7, 5, 7);
+    assert(!gfx_state_init(&dc, &s, &d));
+    gfx_set_clip_rect(&dc, 1, 1, 5, 3);
+    for (int x = -2; x <= 8; ++x)
+    for (int y = -2; y <= 6; ++y)
+    for (int ex = -2; ex <= 8; ++ex)
+    for (int ey = -2; ey <= 6; ++ey) {
+        uint32_t expected[35] = {0};
+        int dx = abs(ex - x), dy = -abs(ey - y), err = dx + dy;
+        int left = 7, top = 5, right = 0, bottom = 0;
+        int a = x, b = y;
+        for (;;) {
+            if (a >= 1 && a < 6 && b >= 1 && b < 4) {
+                expected[b * 7 + a] = 1;
+                if (a < left) left = a;
+                if (a >= right) right = a + 1;
+                if (b < top) top = b;
+                if (b >= bottom) bottom = b + 1;
+            }
+            if (a == ex && b == ey) break;
+            int twice = 2 * err;
+            if (twice >= dy) { err += dy; a += x < ex ? 1 : -1; }
+            if (twice <= dx) { err += dx; b += y < ey ? 1 : -1; }
+        }
+        memset(pixels, 0, sizeof pixels);
+        gfx_dirty_reset(&d);
+        gfx_draw_line(&dc.target, x, y, ex, ey, 1, 1);
+        assert(!memcmp(pixels, expected, sizeof pixels));
+        assert(d.count == (right != 0));
+        if (d.count) {
+            assert(d.rects[0].x == left && d.rects[0].y == top);
+            assert(d.rects[0].w == (unsigned)(right-left) && d.rects[0].h == (unsigned)(bottom-top));
         }
     }
 }
@@ -284,6 +341,13 @@ int main(void)
         assert(dirty.count == 1 && !dirty.rects[0].x && !dirty.rects[0].y &&
                dirty.rects[0].w == 1 && dirty.rects[0].h == 46);
     }
+    int prior = errors;
+    gfx_draw_line(&dc.target, 0, 0, 0, 0, 524288, 5);
+    assert(column[0] == 5 && column[63] == 5 && errors == prior);
+    gfx_dirty_reset(&dirty);
+    gfx_draw_line(&dc.target, 0, 0, 0, 0, 524289, 6);
+    assert(errors == prior + 1 && !dirty.count && column[0] == 5 && column[63] == 5);
+    test_thin_clipping();
     test_strokes();
     test_shared_mapping();
     test_shared_views();
