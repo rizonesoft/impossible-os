@@ -2269,6 +2269,12 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Recommendation: Update the introduction and user-impact statement to distinguish delivered explicit share masks from outstanding atomic reservation, metadata-only access and attribute work.
   - Fixed: section 19's introduction and user impact name what section 43 delivered and what stays
 
+- [x] Authorized unveil control can pass without installing its rule
+  - P3, reconciliation pass at `422e9edd1`, `src/kernel/test/test_nt_file_native.c:1260-1269`
+  - Recommendation: Assert STATUS_SUCCESS from both unveil_add calls before evaluating the corresponding gate results.
+  - Fixed: both `unveil_add` calls are asserted STATUS_SUCCESS before the gate is asked
+
+
 
 ---
 

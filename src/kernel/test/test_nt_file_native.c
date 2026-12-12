@@ -1257,14 +1257,16 @@ static void test_nt_create_failed_delivery_keeps_file(void)
             if (thread_current())
                 thread_current()->pledge_pending = 0;
             gt.pledge_mask = 0;
-            unveil_add(&gt, "C:\\P", UNVEIL_R | UNVEIL_W);
+            TEST_ASSERT_EQ((uint64_t)unveil_add(&gt, "C:\\P", UNVEIL_R | UNVEIL_W), (uint64_t)STATUS_SUCCESS,
+                           "the read-write unveil is installed");
             TEST_ASSERT_EQ((uint64_t)nt_file_open_gate(&gt, "C:\\P\\F", df), (uint64_t)STATUS_ACCESS_DENIED,
                            "an unveil without create refuses it");
             pledge_unveil_teardown(&gt);
             memset(&gt, 0, sizeof(gt));
             gt.unveil_lock = init;
             gt.pledge_mask = PLEDGE_PLEDGED | PLEDGE_STDIO | PLEDGE_RPATH | PLEDGE_WPATH | PLEDGE_CPATH;
-            unveil_add(&gt, "C:\\P", UNVEIL_R | UNVEIL_W | UNVEIL_C);
+            TEST_ASSERT_EQ((uint64_t)unveil_add(&gt, "C:\\P", UNVEIL_R | UNVEIL_W | UNVEIL_C),
+                           (uint64_t)STATUS_SUCCESS, "the create unveil is installed");
             TEST_ASSERT_EQ((uint64_t)nt_file_open_gate(&gt, "C:\\P\\F", df), (uint64_t)STATUS_SUCCESS,
                            "and a task allowed to delete there passes");
             pledge_unveil_teardown(&gt);
