@@ -71,7 +71,10 @@ def lane_env(tmp_path):
     bindir.mkdir()
     (bindir / "tmux").write_text(f"#!/bin/sh\nexec {sys.executable} {HERE / 'fake_tmux.py'} \"$@\"\n")
     (bindir / "agy").write_text(f"#!/bin/sh\nwhile kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done\n")
-    for f in ("tmux", "agy"):
+    # A Codex writer: records the arguments it was started with, then waits like the agy fake.
+    (bindir / "codex").write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{tmp_path}/codex-argv\"\n"
+                                  f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done\n")
+    for f in ("tmux", "agy", "codex"):
         (bindir / f).chmod(0o755)
     fake = tmp_path / "tmux-server"
     env = {**{k: v for k, v in os.environ.items() if not k.startswith(("IMPOSSIBLE_OS_", "OVERNIGHT_", "TMUX", "GIT_"))},
@@ -2045,3 +2048,103 @@ def test_send_keeps_a_trailing_semicolon(lane_env, tmp_path):
         assert sent == ["{pane}", "Enter", "{pane}", "-H 3b", "Enter"], sent
     finally:
         lane(lane_env, "stop", "lane-1")
+
+
+def _module(ctx, name: str):
+    """scripts/lanes.py of the fixture's checkout, imported with the fixture's environment."""
+    spec = importlib.util.spec_from_file_location(name, ctx["primary"] / "scripts/lanes.py")
+    mod = importlib.util.module_from_spec(spec)
+    old = dict(os.environ)
+    os.environ.update(ctx["env"])
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        os.environ.clear()
+        os.environ.update(old)
+    return mod
+
+
+def _codex_lane_1(ctx):
+    """Switch lane-1 of the fixture map to the codex engine (a Codex writer in the lane system)."""
+    p = ctx["primary"] / ".conclave/lanes.toml"
+    p.write_text(p.read_text().replace('[lane.lane-1]\nengine = "agy"\nmodel = "gemini-pro-orchestrator-neon"',
+                                       '[lane.lane-1]\nengine = "codex"\nmodel = "gpt-6.3-astra"', 1))
+
+
+def test_a_codex_lane_starts_codex_in_its_sandbox_and_records_its_engine(lane_env, tmp_path):
+    _codex_lane_1(lane_env)
+    try:
+        r = lane(lane_env, "start", "lane-1")
+        assert r.returncode == 0, r.stdout + r.stderr
+        argv_file = tmp_path / "codex-argv"
+        for _ in range(100):
+            if argv_file.exists():
+                break
+            time.sleep(0.05)
+        argv = argv_file.read_text().splitlines()
+        assert argv[:2] == ["-m", "gpt-6.3-astra"] and "workspace-write" in argv and "never" in argv, argv
+        roots = next(a for a in argv if a.startswith("sandbox_workspace_write.writable_roots="))
+        assert ".git" in roots and "impossible-os" in roots, roots
+        assert "sandbox_workspace_write.network_access=true" in argv
+        assert any("Codex lane" in a and "poll lane-1 --ack" in a for a in argv)     # it polls the bus itself
+        assert _life(lane_env, "lane-1")["engine"] == "codex"
+    finally:
+        lane(lane_env, "stop", "lane-1")
+
+
+def test_send_gives_alt_m_to_antigravity_only(lane_env, tmp_path):
+    keys = tmp_path / "keys.log"
+    _codex_lane_1(lane_env)
+    try:
+        assert lane(lane_env, "start", "lane-1").returncode == 0
+        assert lane(lane_env, "start", "lane-2").returncode == 0
+        for one in ("lane-1", "lane-2"):
+            assert lane(lane_env, "send", one, "hello", "--now", FAKE_TMUX_KEYS_LOG=str(keys)).returncode == 0
+        sent = [ln.split("\t")[1] for ln in keys.read_text().splitlines()]
+        assert sent == ["hello", "Enter", "hello", "Enter", "M-m"], sent          # lane-1 (codex) gets no Alt+M
+    finally:
+        lane(lane_env, "stop", "lane-1")
+        lane(lane_env, "stop", "lane-2")
+
+
+def test_a_codex_lane_is_idle_by_its_own_pane_and_never_nudged_when_unreadable(lane_env, monkeypatch):
+    mod = _module(lane_env, "lanes_codex_idle")
+    monkeypatch.setattr(mod, "_route_of", lambda lane, life: ("/s", "%7"))
+    screens = iter(["one", "one", "two"])
+    monkeypatch.setattr(mod, "_tmux", lambda *a, **k: subprocess.CompletedProcess(a, 0, next(screens), ""))
+    life = {"engine": "codex"}
+    t = [1000.0]
+    monkeypatch.setattr(mod.time, "time", lambda: t[0])
+    assert mod._idle_secs("lane-1", life) == 0
+    t[0] += 50
+    assert mod._idle_secs("lane-1", life) == 50                                 # same screen: idle grows
+    t[0] += 10
+    assert mod._idle_secs("lane-1", life) == 0                                  # it changed: active again
+    monkeypatch.setattr(mod, "_tmux", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "no pane"))
+    monkeypatch.setenv("LANE_IDLE_SECS", "0")
+    assert mod._idle_secs("lane-1", life) is None and not mod._nudge_due("lane-1", life, mod.ALIVE)
+
+
+def test_a_lane_does_not_start_while_its_standalone_session_runs(lane_env):
+    primary = lane_env["primary"]
+    run(["tmux", "new-session", "-d", "-s", "impossible-os-lane-1", "--", "sleep", "600"], lane_env["env"], primary,
+        check=True)
+    try:
+        r = lane(lane_env, "start", "lane-1")
+        assert r.returncode != 0 and "standalone lane-1 is running" in r.stdout + r.stderr, r.stdout + r.stderr
+    finally:
+        run(["tmux", "kill-session", "-t", "impossible-os-lane-1"], lane_env["env"], primary)
+
+
+def test_a_detached_checkout_with_unpublished_commits_is_never_switched(lane_env, tmp_path):
+    primary = lane_env["primary"]
+    wt = tmp_path / "impossible-os-lane-1"
+    run(["git", "-C", str(primary), "worktree", "add", "-q", "--detach", str(wt), "main"], lane_env["env"], primary,
+        check=True)
+    (wt / "loose.txt").write_text("work\n")
+    run(["git", "-C", str(wt), "add", "loose.txt"], lane_env["env"], primary, check=True)
+    run(["git", "-C", str(wt), "-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@t",
+         "commit", "-qm", "loose"], lane_env["env"], primary, check=True)
+    r = lane(lane_env, "start", "lane-1")
+    assert r.returncode != 0 and "commits no branch or remote holds" in r.stdout + r.stderr, r.stdout + r.stderr
+    assert run(["git", "-C", str(wt), "symbolic-ref", "-q", "HEAD"], lane_env["env"], primary).returncode != 0

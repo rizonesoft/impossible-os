@@ -47,6 +47,13 @@ engine = tomllib.load(open(sys.argv[1], "rb")).get("lane", {}).get("main", {}).g
 print("claude" if engine == "claude" else "agy", end="")' "$ROOT/.conclave/lanes.toml" 2>/dev/null || printf 'agy'
 }
 
+# A lane's engine in the lane map (agy or codex): its shortcut's runner mark follows it.
+lane_engine() {
+  python3 -c 'import sys, tomllib
+engine = tomllib.load(open(sys.argv[1], "rb")).get("lane", {}).get(sys.argv[2], {}).get("engine")
+print(engine if engine in ("agy", "codex") else "agy", end="")' "$ROOT/.conclave/lanes.toml" "$1" 2>/dev/null || printf 'agy'
+}
+
 # Orchestrator shortcut names an earlier install may have left; install removes the ones not current.
 ORCHESTRATOR_NAMES=('Impossible OS Orchestrator Gemini campaign' 'Impossible OS Orchestrator (Claude)' 'Impossible OS Orchestrator (Gemini)')
 
@@ -65,7 +72,7 @@ shortcut_name_for() {
     lane-11)      printf 'Impossible OS Lane 11 Focus kernel' ;;
     lane-12)      printf 'Impossible OS Lane 12 Focus desktop' ;;
     lane-13)      printf 'Impossible OS Lane 13 Focus memory' ;;
-    lane-14)      printf 'Impossible OS Lane 14 Focus desktop base' ;;
+    lane-14)      printf 'Impossible OS Lane 14' ;;
     *) return 1 ;;
   esac
 }
@@ -132,10 +139,10 @@ make_lane_icons() {
     return 1
   fi
   for lane in "${SHORTCUT_LANES[@]}"; do
-    runner="agy"
+    runner="$(lane_engine "$lane")"
     [ "$lane" = "orchestrator" ] && runner="$(main_engine)"
     case "$lane" in
-      lane-1[1-4])                                  # the Neon mark and a number pill, as lane 14's own shortcut
+      lane-1[1-4])                                  # the engine's mark (Neon, or Codex for lane 14) and a number pill
         python3 "$icon" badge "$tmp/base.ico" "$runner" "$tmp/runner.ico" \
           && python3 "$icon" number "$tmp/runner.ico" "$runner" "$(python3 "$ROOT/scripts/lane_registry.py" number "$lane")" "$target_dir/$(icon_name_for "$lane")" ;;
       *)
@@ -178,6 +185,9 @@ install_shortcuts() {
   for old in "${ORCHESTRATOR_NAMES[@]}"; do         # a renamed orchestrator shortcut leaves no stale twin
     [ "$old" = "$current" ] || rm -f "$desk_wsl_dir/$old.lnk"
   done
+  # Lane 14's shortcuts from before it joined the lane system (its standalone launcher's and an earlier name).
+  rm -f "$desk_wsl_dir/Impossible OS Lane 14 Codex.lnk" "$desk_wsl_dir/Impossible OS Lane 14 Focus desktop base.lnk" \
+        "$icon_wsl_dir"/impossible-os-lane-14-codex*.ico
   for old in impossible-os-gemini-orchestrator.ico impossible-os-orchestrator-claude.ico impossible-os-orchestrator-agy.ico; do
     [ "$old" = "$(icon_name_for orchestrator)" ] || rm -f "$icon_wsl_dir/$old" "$icon_wsl_dir/${old%.ico}"-????????.ico
   done

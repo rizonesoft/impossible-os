@@ -35,6 +35,7 @@ def test_the_shipped_registry_lists_every_number_and_none_is_missing():
     names = {w["name"] for r in rows for w in r["writers"]}
     assert {"watcher", "mechanics", "sdk", "brand", "lane-5-codex"} <= names
     assert {w["kind"] for w in rows[4]["writers"]} == {"lane", "session"}       # lane 5: helper and Codex writer
+    assert [(w["kind"], w["engine"]) for w in rows[13]["writers"]] == [("lane", "codex")]   # lane 14: one Codex lane
     assert reg.number_of(SCRIPTS.parent, "mechanics") == 10 and reg.number_of(SCRIPTS.parent, "brand") == 16
 
 

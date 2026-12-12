@@ -1904,3 +1904,58 @@ def test_a_temporary_lane_s_handoff_lands_through_the_same_import(four_repo):
     bus_cmd(primary, "integrate-record", hid, "--shas", picked, "--tree", str(wt), "--attempt", "a1")
     out = json.loads(bus_cmd(primary, "integrate-import", hid, "--tree", str(wt), "--attempt", "a1").stdout)
     assert out["status"] == "imported" and out["moved_to"] == picked
+
+
+CODEX_14 = '''
+[lane.lane-14]
+engine = "codex"
+model = "gpt-6.3-astra"
+effort = "medium"
+worktree = "../impossible-os-lane-14"
+paths = []
+output = "commits"
+role = "worker"
+branch = "lane/lane-14"
+temporary = true
+pin = ["phase 7", "todo/02-kernel-core/TODO-01"]
+limits = { memory = "6G", cpu = "200%" }
+'''
+
+
+def test_a_codex_lane_claims_its_pinned_row_hands_off_and_lands_through_main(four_repo):
+    """Lane 14 joins the lane system as a Codex writer: it claims only its pinned focus row, hands off with its Astra
+    receipts and lands through main's import, as any lane does (the engine changes the writer, not the bus)."""
+    import os
+    import shutil
+    primary, tmp = four_repo["primary"], four_repo["tmp"]
+    (primary / ".conclave" / "lanes.toml").write_text(fl.FOUR_LANE_MAP + CODEX_14)
+    (primary / "todo" / "focus-plan.md").write_text(fl.FOCUS_PLAN)
+    (primary / "todo" / "02-kernel-core" / "TODO-09-sched-more.md").write_text("## 1. More\n")
+    shutil.copy(REPO / "scripts" / "todo-plan.py", primary / "scripts" / "todo-plan.py")
+    git(primary, "add", "-A")
+    git(primary, "commit", "-qm", "lane-14 on codex")
+    wt14 = tmp / "impossible-os-lane-14"
+    git(primary, "worktree", "add", "-q", "-b", "lane/lane-14", str(wt14), "main")
+    bus_cmd(primary, "beat", "lane-14", "--pid", str(os.getpid()), "--task", "w14")
+    # Its pin admits the phase 7 row and refuses the phase 3 one: the engine changes nothing about the pin.
+    r = bus_cmd(primary, "claim-section", "lane-14", "--todo", TODO, "--section", "1", "--paths", "src/kernel/k.c",
+                check=False)
+    assert r.returncode != 0, r.stdout
+    bus_cmd(primary, "claim-section", "lane-14", "--todo", TODO, "--section", "2", "--paths", "src/kernel/k.c")
+    base = git(wt14, "rev-parse", "HEAD").stdout.strip()
+    (wt14 / "src/kernel/k.c").write_text("int k(void) { return 14; }\n")
+    git(wt14, "add", "src/kernel/k.c")
+    git(wt14, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "codex work")
+    head = git(wt14, "rev-parse", "HEAD").stdout.strip()
+    rec = fl.write_astra_receipts(wt14, TODO, 2, base, head, prefix="cx", absolute_logs=True)
+    r = bus_cmd(primary, "handoff", "lane-14", "--base", base, "--head", head, "--astra-receipts", rec,
+                "--summary", "ready", check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    hid = json.loads(r.stdout)["handoff"]["handoff_id"]
+    wt = _integrator_tree(four_repo)
+    main_tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", main_tip)
+    picked = _pick(wt, head)
+    bus_cmd(primary, "integrate-record", hid, "--shas", picked, "--tree", str(wt), "--attempt", "a1")
+    out = json.loads(bus_cmd(primary, "integrate-import", hid, "--tree", str(wt), "--attempt", "a1").stdout)
+    assert out["status"] == "imported" and out["moved_to"] == picked

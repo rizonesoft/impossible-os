@@ -34,14 +34,6 @@ repository = "../impossible-os-mechanics"
 session = "impossible-os-mechanics"
 
 [[entry]]
-number = 14
-name = "lane-14"
-kind = "session"
-engine = "codex"
-repository = "../impossible-os-lane-14"
-session = "impossible-os-lane-14"
-
-[[entry]]
 number = 15
 name = "sdk"
 kind = "campaign"

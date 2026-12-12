@@ -204,7 +204,7 @@ limits = { memory = "6G", cpu = "200%" }
 # Temporary focus-plan lanes (temporary = true; operator 2026-12-12, todo/answers.md Q141): agy
 # workers like lanes 1 to 3, each started by hand and strictly pinned to focus-plan rows (a `pin` of "phase <N>",
 # narrowed by "todo/<NN-domain>/TODO-<NN>" files). A pinned lane claims only its pin and waits when none of it is
-# ready; while it is live no other worker takes its pinned rows. Removed with `lane.sh retire lane-11 lane-12 lane-13`.
+# ready; while it is live no other worker takes its pinned rows. Removed with `lane.sh retire lane-11 lane-12 lane-13 lane-14`.
 # Phase 3 kernel: scheduler, SMP, APIC and time.
 [lane.lane-11]
 engine = "agy"
@@ -262,5 +262,29 @@ pin = [
     "todo/03-memory-concurrency/TODO-03",
     "todo/03-memory-concurrency/TODO-04",
     "todo/03-memory-concurrency/TODO-05",
+]
+limits = { memory = "6G", cpu = "200%" }
+
+# Phases 4 and 5: the desktop base and its apps, written by Codex (gpt-6.3-astra, medium) in the workspace-write
+# sandbox of its own worktree, reviewed by Astra like every lane, with Gemini's plan look (operator 2026-12-12, Q141).
+[lane.lane-14]
+engine = "codex"
+model = "gpt-6.3-astra"
+effort = "medium"
+worktree = "../impossible-os-lane-14"
+paths = []
+output = "commits"
+role = "worker"
+branch = "lane/lane-14"
+temporary = true
+pin = [
+    "phase 4",
+    "phase 5",
+    "todo/08-graphics-ui/TODO-01",
+    "todo/08-graphics-ui/TODO-03",
+    "todo/08-graphics-ui/TODO-04",
+    "todo/08-graphics-ui/TODO-07",
+    "todo/09-desktop-shell/TODO-02",
+    "todo/11-apps/TODO-15",
 ]
 limits = { memory = "6G", cpu = "200%" }

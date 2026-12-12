@@ -4,7 +4,7 @@
 # ~/.codex/config.toml), in ../impossible-os-lane-N-codex on a detached HEAD, with the brief
 # docs/infrastructure/lane-prompts/lane-N-codex.md. It commits there and pushes to main itself under the push lock;
 # Astra reviews every section through codex-dispatch.sh. Only the operator starts it; nothing restarts it. Lane 14
-# keeps its own launcher (scripts/lane14/lane14.sh).
+# writes with Codex inside the lane system (`lane.sh start lane-14`, engine codex in the lane map).
 set -uo pipefail
 N=${1:?usage: codex-lane.sh <lane number> start|attach|stop|status|install}; CMD=${2:-}
 case "$N" in ''|*[!0-9]*) echo "lane number must be digits" >&2; exit 2 ;; esac
