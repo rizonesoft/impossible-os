@@ -26,7 +26,7 @@ static struct {
     {LEGACY, "Mode", 0, REG_DWORD, 4},
     {LEGACY, "AccentColor", 0xff1464fa, REG_DWORD, 4},
 };
-static unsigned available, handles;
+static unsigned available, handles, exhausted;
 static long missing = ERROR_FILE_NOT_FOUND;
 static unsigned handle_bit(HKEY key)
 {
@@ -39,7 +39,9 @@ long RegOpenKeyEx(HKEY root, const char *path, uint32_t options, uint32_t access
 {
     CHECK(root == HKEY_CURRENT_USER && !options && access == KEY_READ);
     for (unsigned i = 0; i < 3; ++i) {
-        if ((available & (1u << i)) && !__builtin_strcmp(path, paths[i])) {
+        if (__builtin_strcmp(path, paths[i])) continue;
+        if (exhausted & (1u << i)) return ERROR_OUTOFMEMORY;
+        if (available & (1u << i)) {
             *out = (HKEY)&paths[i];
             CHECK(!(handles & handle_bit(*out)));
             handles |= handle_bit(*out);
@@ -157,6 +159,18 @@ int main(void)
     CHECK(t->colors.accent_hover == THEME_DARK_ACCENT_HOVER);
     CHECK(t->colors.accent_pressed == THEME_DARK_ACCENT_PRESSED);
     missing = ERROR_FILE_NOT_FOUND;
+
+    for (unsigned key = 0; key < 3; ++key) {
+        available = 7;
+        initialize();
+        CHECK(t->mode && !t->transparency);
+        if (key == LEGACY) available = 5;
+        exhausted = 1u << key;
+        initialize();
+        CHECK(loaded && unavailable == 1 && !t->mode && t->transparency == 1);
+        CHECK(t->colors.accent_hover == THEME_DARK_ACCENT_HOVER);
+        exhausted = 0;
+    }
 
     /* Cross all three key sources, including each partial migration. */
     values[0].value = 0;

@@ -49,19 +49,17 @@ static void theme_load(void)
     long rc = RegOpenKeyEx(HKEY_CURRENT_USER,
                            "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                            0, KEY_READ, &key);
-    if (rc == ERROR_INVALID_HANDLE) {
-        g_theme = THEME_DARK;
-        klog(LOG_DEBUG, "theme", "registry unavailable, using dark preset");
-        return;
-    }
     if (rc == ERROR_SUCCESS) {
         have_mode = read_switch(key, "AppsUseLightTheme", &light) ||
                     read_switch(key, "SystemUsesLightTheme", &light);
         read_switch(key, "EnableTransparency", &transparent);
         RegCloseKey(key);
+    } else if (rc != ERROR_FILE_NOT_FOUND) {
+        goto unavailable;
     }
-    if (RegOpenKeyEx(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\DWM",
-                     0, KEY_READ, &key) == ERROR_SUCCESS) {
+    rc = RegOpenKeyEx(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\DWM",
+                      0, KEY_READ, &key);
+    if (rc == ERROR_SUCCESS) {
         if (read_dword(key, "AccentColor", &accent)) {
             /* DWM AccentColor stores ABGR. ColorizationColor already stores ARGB. */
             accent = ((accent & 255u) << 16) | (accent & (255u << 8)) | ((accent >> 16) & 255u);
@@ -70,13 +68,18 @@ static void theme_load(void)
             have_accent = read_dword(key, "ColorizationColor", &accent);
         }
         RegCloseKey(key);
+    } else if (rc != ERROR_FILE_NOT_FOUND) {
+        goto unavailable;
     }
-    if ((!have_mode || !have_accent) &&
-        RegOpenKeyEx(HKEY_CURRENT_USER, "Software\\Impossible\\Theme",
-                     0, KEY_READ, &key) == ERROR_SUCCESS) {
-        if (!have_mode) have_mode = read_switch(key, "Mode", &light);
-        if (!have_accent) have_accent = read_dword(key, "AccentColor", &accent);
-        RegCloseKey(key);
+    if (!have_mode || !have_accent) {
+        rc = RegOpenKeyEx(HKEY_CURRENT_USER, "Software\\Impossible\\Theme", 0, KEY_READ, &key);
+        if (rc == ERROR_SUCCESS) {
+            if (!have_mode) read_switch(key, "Mode", &light);
+            if (!have_accent) have_accent = read_dword(key, "AccentColor", &accent);
+            RegCloseKey(key);
+        } else if (rc != ERROR_FILE_NOT_FOUND) {
+            goto unavailable;
+        }
     }
 
     g_theme = light ? THEME_LIGHT : THEME_DARK;
@@ -87,6 +90,12 @@ static void theme_load(void)
         g_theme.colors.accent = accent;
         theme_compute_accent_variants();
     }
+    return;
+
+unavailable:
+    /* A failed open invalidates the entire snapshot, including prior successful reads. */
+    g_theme = THEME_DARK;
+    klog(LOG_DEBUG, "theme", "registry unavailable, using dark preset");
 }
 
 void theme_init(void)
