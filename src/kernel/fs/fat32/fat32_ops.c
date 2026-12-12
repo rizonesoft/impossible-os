@@ -409,7 +409,18 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
 
         if (fresh != FRESH_NONE) {
             /* Data and zeros in one transfer before anything reaches the
-             * cluster, so it is never zeroed and then written again. */
+             * cluster, so it is never zeroed and then written again. The
+             * scratch grows to a cluster here, rather than a second buffer
+             * being taken beside it. */
+            if (span_bytes < bytes_per_cluster && to_write < bytes_per_cluster) {
+                uint8_t *whole = (uint8_t *)kmalloc(bytes_per_cluster);
+
+                if (whole) {
+                    kfree(cluster_buf);
+                    cluster_buf = whole;
+                    span_bytes = bytes_per_cluster;
+                }
+            }
             if (fat32_fill_fresh_cluster(vol, cluster, cluster_offset, buffer + bytes_written,
                                          to_write, cluster_buf, span_bytes) != 0) {
                 fat32_free_chain(vol, cluster);
@@ -1209,7 +1220,9 @@ struct fat32_volume *fat32_init(const struct blkdev *dev)
     /* FSInfo FreeCount fallback: if unknown (0xFFFFFFFF), do a full FAT scan */
     if (vol->fsinfo_valid && vol->fsinfo_free_count == FSINFO_UNKNOWN) {
         vol->fsinfo_free_count = fat32_count_free_clusters(vol);
-        vol->fsinfo_dirty = 1;
+        /* A scan that could not read the FAT leaves the count unknown and
+         * writes nothing back. */
+        vol->fsinfo_dirty = vol->fsinfo_free_count != FSINFO_UNKNOWN;
         klog(LOG_INFO, "fat32",
              "FSInfo: FreeCount was unknown -- scanned: %u free clusters",
              (uint64_t)vol->fsinfo_free_count);
@@ -1251,6 +1264,8 @@ uint64_t fat32_get_free_bytes(struct fat32_volume *vol)
     uint32_t free_cl = vol->fsinfo_free_count;
     if (free_cl == 0xFFFFFFFF)  /* FSINFO_UNKNOWN */
         free_cl = fat32_count_free_clusters(vol);
+    if (free_cl == 0xFFFFFFFF)  /* the FAT could not be read: claim no space */
+        return 0;
     return (uint64_t)free_cl * vol->bpb.sectors_per_cluster * 512;
 }
 

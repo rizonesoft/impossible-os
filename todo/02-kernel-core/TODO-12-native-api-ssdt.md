@@ -2310,6 +2310,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: the FAT is flushed before an entry names a new cluster; the last skip step takes a fresh cluster; an unwritten link frees it; the allocator always uses its hint; a full fresh cluster is written from the caller
 - [x] A retried append could publish its size before an earlier failed flush, and an unreadable FAT sector was read once per entry (performance pass at `4bcc625b0`, P1 + P2 + P3)
   - Fixed: every size extension flushes the FAT cache first; allocation stops at the first unreadable FAT sector; a fresh cluster is built in the caller scratch
+- [x] FAT scans read the FAT an entry at a time, and a free count over a bad sector was published short (performance pass at `60844c505`, 2 P2 + P3)
+  - Fixed as one class: allocation and the free count read each FAT sector once from a checked snapshot; an unreadable FAT leaves the count unknown; a fresh write grows its scratch
 
 
 

@@ -501,19 +501,49 @@ void fat32_fsinfo_flush(struct fat32_volume *vol)
 
 /* ---- Full FAT scan for free cluster count ---- */
 
+/* The FAT1 entry of `cluster` from a snapshot of its FAT sector in `snap`,
+ * read (checked) only when `*have` is clear or the cluster's sector is not the
+ * one `*snap_sector` names. A scan therefore reads each FAT sector once, whatever the sector
+ * cache does: entry by entry, a sector that cannot be cached (a failed read,
+ * a failed eviction) was paid for 128 times. 0, or -1 when it cannot be read. */
+static int fat32_fat_entry_snap(struct fat32_volume *vol, uint32_t cluster, uint8_t *snap,
+                                uint32_t *snap_sector, int *have, uint32_t *out)
+{
+    uint32_t fs = vol->bpb.first_fat_sector + (cluster * 4u) / 512u;
+
+    if (!*have || fs != *snap_sector) {
+        *have = 0;
+        if (fat32_read_sector(vol, fs, snap) != 0)
+            return -1;
+        *snap_sector = fs;
+        *have = 1;
+    }
+    *out = *(const uint32_t *)&snap[(cluster * 4u) % 512u] & 0x0FFFFFFF;
+    return 0;
+}
+
+/* The number of free clusters, or FSINFO_UNKNOWN when a FAT sector cannot be
+ * read: a count that skipped one would be wrong, and FSInfo would keep it. */
 uint32_t fat32_count_free_clusters(struct fat32_volume *vol)
 {
     uint32_t total_data_clusters;
     uint32_t max_cluster;
     uint32_t cluster;
     uint32_t free_count = 0;
+    uint8_t snap[512];
+    uint32_t snap_sector = 0;
+    int have = 0;
 
     total_data_clusters = (vol->bpb.total_sectors - vol->bpb.first_data_sector)
                         / vol->bpb.sectors_per_cluster;
     max_cluster = total_data_clusters + 2;
 
     for (cluster = 2; cluster < max_cluster; cluster++) {
-        if (fat32_get_fat_entry(vol, cluster) == FAT32_FREE)
+        uint32_t val;
+
+        if (fat32_fat_entry_snap(vol, cluster, snap, &snap_sector, &have, &val) != 0)
+            return FSINFO_UNKNOWN;
+        if (val == FAT32_FREE)
             free_count++;
     }
 
@@ -529,6 +559,9 @@ uint32_t fat32_alloc_cluster(struct fat32_volume *vol)
     uint32_t start;
     uint32_t cluster;
     int pass;
+    uint8_t snap[512];
+    uint32_t snap_sector = 0;
+    int have = 0;
 
     total_data_clusters = (vol->bpb.total_sectors - vol->bpb.first_data_sector)
                         / vol->bpb.sectors_per_cluster;
@@ -547,10 +580,10 @@ uint32_t fat32_alloc_cluster(struct fat32_volume *vol)
         for (cluster = begin; cluster < end; cluster++) {
             uint32_t val;
 
-            /* A FAT sector that cannot be read ends the allocation: retried
-             * for each of its 128 entries, one bad sector cost 128 device
-             * reads under the volume lock, and a dead device a whole scan. */
-            if (fat32_read_fat_entry(vol, cluster, &val) != 0)
+            /* Each FAT sector is read once, and one that cannot be read ends
+             * the allocation: entry by entry, one bad or uncacheable sector
+             * cost 128 device reads (and failed write-backs) under the lock. */
+            if (fat32_fat_entry_snap(vol, cluster, snap, &snap_sector, &have, &val) != 0)
                 return 0;
             if (val == FAT32_FREE) {
                 if (fat32_set_fat_entry(vol, cluster, 0x0FFFFFFF) != 0)
