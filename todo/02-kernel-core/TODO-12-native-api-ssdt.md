@@ -1828,6 +1828,14 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
   - Recommendation: Preserve the block-read failure in ixfs_file_read and return a negative error when no bytes were transferred. Preserve valid partial progress when appropriate. Add a fault-injection regression using the existing IXFS failing-read fixture and verify NtReadFile returns STATUS_IO_DEVICE_ERROR, reports zero bytes and leaves the handle position unchanged.
   - Fixed: IXFS and FAT32 reads return -1 when the first block or cluster cannot be read (bytes before it still arrive); NtReadFile then gives IO_DEVICE_ERROR, 0 bytes, position kept (red-first 3 + 1 FAIL). NTFS already did.
 
+- [x] A failed IXFS cache refill can corrupt an unrelated cached block
+  - P1, plan pass at `7e13ee3c6`, `src/kernel/fs/ixfs/ixfs_core.c:152-157`
+  - Fixed: ixfs_read_block unnames the victim slot before the disk read and names the new block only after it arrived; test with a full cache and a device that copies a sector then fails (red-first 1 FAIL).
+- [x] Ring-3 refusal regressions do not verify the shared file position
+  - P3, plan pass at `7e13ee3c6`, `user/test/test_fileio.c:312-361`
+  - Recommendation: Query FilePositionInformation before and after each refused transfer with a valid status block, and compare all five original bytes after the refusal cases.
+  - Fixed: the refused transfers run at the handle position (no ByteOffset), FilePositionInformation is compared before and after, and all five bytes are checked.
+
 ---
 
 ## 36. Review follow-up: NT service options accepted and ignored

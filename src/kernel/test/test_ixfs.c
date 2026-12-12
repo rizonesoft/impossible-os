@@ -831,6 +831,59 @@ static int ixfs_t_read_fail_from(uint64_t lba, uint32_t count, void *buf, void *
     return ixfs_t_read(lba, count, buf, data);
 }
 
+/* A device whose every byte of block B reads as (B & 0xFF); a read of the
+ * block in driver_data copies one sector of 0xEE and then fails. */
+static int ixfs_t_read_partial(uint64_t lba, uint32_t count, void *buf, void *data)
+{
+    uint8_t *b = (uint8_t *)buf;
+    uint64_t bad = *(const uint64_t *)data * IXFS_SECTORS_PER_BLK, i;
+
+    if (lba <= bad && bad < lba + count) {
+        for (i = 0; i < 512u; i++)
+            b[(bad - lba) * 512u + i] = 0xEE;
+        return -1;
+    }
+    for (i = 0; i < (uint64_t)count * 512u; i++)
+        b[i] = (uint8_t)((lba + i / 512u) / IXFS_SECTORS_PER_BLK);
+    return 0;
+}
+
+/* A cache refill that fails part way leaves no block named on its bytes:
+ * the evicted block used to keep its name on half-overwritten data and was
+ * then served from the cache as if it were intact. */
+static void test_ixfs_failed_refill_keeps_cache_true(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_vnode *v = (struct ixfs_vnode *)vn_mem;
+    static uint8_t buf[IXFS_BLOCK_SIZE];
+    uint64_t bad_block = 200u;
+    uint8_t bm[32];
+    struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, &bad_block);
+    uint32_t b, i, intact = 1;
+
+    ixfs_t_writable(vol, &d, bm, v);
+    d.read = ixfs_t_read_partial;
+    /* Fill the cache; block 100 is the least recently used. */
+    for (b = 100u; b < 100u + IXFS_CACHE_SIZE; b++)
+        if (ixfs_read_block(vol, b, buf) != 0)
+            intact = 0;
+    TEST_ASSERT(intact && ixfs_cache_find(vol, 100u) != (struct ixfs_cache_entry *)0, "the cache is full");
+    /* ixfs_cache_find made 100 the most recent; age it again. */
+    for (i = 0; i < IXFS_CACHE_SIZE; i++)
+        if (vol->cache[i].block == 100u)
+            vol->cache[i].lru_tick = 0;
+    TEST_ASSERT_EQ(ixfs_read_block(vol, (uint32_t)bad_block, buf), -1, "a refill the device fails part way fails");
+    TEST_ASSERT(ixfs_cache_find(vol, (uint32_t)bad_block) == (struct ixfs_cache_entry *)0,
+                "and caches nothing under the new block");
+    TEST_ASSERT_EQ(ixfs_read_block(vol, 100u, buf), 0, "the evicted block reads again");
+    for (i = 0; i < IXFS_BLOCK_SIZE; i++)
+        if (buf[i] != 100u)
+            intact = 0;
+    TEST_ASSERT(intact, "with its own bytes, not the failed refill's");
+}
+
 /* A data block that cannot be read is a device error, never the end of the
  * file: IXFS returned 0 for it, and NtReadFile reported STATUS_END_OF_FILE
  * for a file that had more. The bytes before the bad block still arrive. */
@@ -1166,6 +1219,8 @@ void test_register_ixfs(void)
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: a read failure is not the end of the file", test_ixfs_read_failure_is_not_eof,
                             TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a failed cache refill leaves no block named on its bytes",
+                            test_ixfs_failed_refill_keeps_cache_true, TEST_CAT_FS);
     test_suite_register_cat("IXFS: deleted files give their vnode slots back", test_ixfs_vnode_slots_reused,
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: bitmap geometry checked before mount",

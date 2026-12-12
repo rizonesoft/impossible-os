@@ -149,7 +149,11 @@ int ixfs_read_block(struct ixfs_volume *vol, uint32_t block, void *buf)
         ce->dirty = 0;
     }
 
-    /* Read from disk into cache */
+    /* The slot stops naming its old block before the read overwrites it: a
+     * device can copy part of a block and then fail, and the old name on
+     * those bytes would serve them as that block. The new name goes on only
+     * after the whole block arrived. */
+    ce->block = 0xFFFFFFFF;
     if (ixfs_disk_read(vol, block, ce->data) != 0)
         return -1;
 

@@ -118,6 +118,16 @@ static int event_clear(unsigned long long ev)
     return ((unsigned long long)st & 0xFFFFFFFFULL) == 0x102ULL;
 }
 
+/* The handle's current position (FilePositionInformation), or ~0 when the
+ * query fails. */
+static unsigned long long file_pos(unsigned long long h)
+{
+    unsigned long long blk[2] = { 0, 0 }, pos = ~0ULL;
+    long long st = (long long)nt_syscall(SSDT_NtQueryInformationFile, h, NT_ARG(blk), NT_ARG(&pos), 8ULL, 14ULL);
+
+    return st == 0 ? pos : ~0ULL;
+}
+
 int main(void)
 {
     UTEST_BEGIN("test_fileio");
@@ -326,23 +336,28 @@ int main(void)
                          * taken, with nothing written and nothing moved. */
                         unsigned long long tail = noaccess_tail(), off = 0, one = 1;
                         unsigned long long bad = tail + (U_TAIL_PAGES - 1) * U_PAGE;
-                        UTEST_ASSERT(tail != 0, "a buffer whose last page cannot be read is made");
+                        unsigned long long pos0 = file_pos(ch[1]);
+                        UTEST_ASSERT(tail != 0 && pos0 != ~0ULL,
+                                     "a buffer whose last page cannot be read is made, and the position read");
                         if (tail) {
+                            /* At the handle's position (no ByteOffset), so a
+                             * refusal that moved it would show. */
                             st = (long long)nt_syscall(SSDT_NtWriteFile, ch[1], ev, 0ULL, 0ULL, NT_ARG(&cblk[1]),
-                                                       tail, U_TAIL_PAGES * U_PAGE, NT_ARG(&zero), 0ULL);
+                                                       tail, U_TAIL_PAGES * U_PAGE, 0ULL, 0ULL);
                             UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL &&
                                              event_clear(ev),
                                          "a write whose source ends in an unreadable page is refused first");
                             st = (long long)nt_syscall(SSDT_NtWriteFile, ch[1], ev, 0ULL, 0ULL, NT_ARG(&cblk[1]),
-                                                       bad, 5ULL, NT_ARG(&zero), 0ULL);
+                                                       bad, 5ULL, 0ULL, 0ULL);
                             UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL &&
                                              event_clear(ev),
                                          "and so is one whose source starts in it");
                             st = (long long)nt_syscall(SSDT_NtReadFile, ch[1], ev, 0ULL, 0ULL, NT_ARG(&cblk[1]),
-                                                       tail, U_TAIL_PAGES * U_PAGE, NT_ARG(&zero), 0ULL);
+                                                       tail, U_TAIL_PAGES * U_PAGE, 0ULL, 0ULL);
                             UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL &&
                                              event_clear(ev),
                                          "a read into it is refused first");
+                            UTEST_ASSERT(file_pos(ch[1]) == pos0, "and none of them moves the handle's position");
                         }
                         st = (long long)nt_syscall(SSDT_NtLockFile, ch[1], ev, 0ULL, 0ULL, 0ULL, NT_ARG(&off),
                                                    NT_ARG(&one), 0ULL, 1ULL, 1ULL);
@@ -358,7 +373,8 @@ int main(void)
                 cblk[2] = 0x77ULL;
                 st = (long long)nt_syscall(SSDT_NtReadFile, ch[1], 0ULL, 0ULL, 0ULL, NT_ARG(&cblk[1]),
                                            NT_ARG(rb), 8ULL, NT_ARG(&zero), 0ULL);
-                UTEST_ASSERT(st == 0 && cblk[2] == 5 && rb[0] == 'a',
+                UTEST_ASSERT(st == 0 && cblk[2] == 5 && rb[0] == 'a' && rb[1] == 'b' && rb[2] == 'c' &&
+                                 rb[3] == 'd' && rb[4] == 'e',
                              "and the file still holds its five bytes");
                 UTEST_ASSERT(sys_closehandle((long)ch[1]) == 0, "the new file's handle closes");
             }
