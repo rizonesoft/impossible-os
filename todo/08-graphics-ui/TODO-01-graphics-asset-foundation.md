@@ -106,6 +106,8 @@ Use explicit render targets for frame-sized assets and reusable off-screen compo
 > - Cursor storage supersedes the fixed-slot assumptions in §4 and §15. The selected frame owns its actual dimensions within the 48x48 saved area. Selection still ranks nominal sizes before checking the winning frame. The Brand contract and mutation tests follow these rules.
 > - The compositor compares each backdrop row before reusing a glass layer. The compositor presents changed glass bounds separately during drag and reuses a compact shadow mask when moving windows. Frost refreshes use a bounded region and one scratch scanline across all three passes. Start and the taskbar draw their contents after glass. Flyout and menu rendering is exercised through the shared API pending those shell callers.
 > - [Graphics documentation](../../docs/graphics/graphics-assets.md) describes ownership, image scaling and cache invalidation. Physical hardware was unavailable.
+> **Verified:** 2026-12-12 | commit `aa77d5404` | 12/12 items | build OK | 42288 kernel + 17 user tests OK | KVM smoke OK | 84 Brand contract tests OK
+> **Quality reviewed:** 2026-12-12 | Codex 21x (plan 3x, round 13x, performance 3x, completion 2x) | 16M+14L fixed, 1L tracked in §18 | scope: kernel-code-quality
 
 ## 2. Clip, Transform, and State Stack
 
