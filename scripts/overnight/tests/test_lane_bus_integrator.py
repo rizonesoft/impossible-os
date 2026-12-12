@@ -2141,13 +2141,21 @@ def test_a_section_the_primary_checkout_cannot_read_admits_no_worker(four_repo, 
     primary, tmp = four_repo["primary"], four_repo["tmp"]
     bus_cmd(primary, "beat", "lane-1", "--pid", str(os.getpid()), "--task", "w1")
 
-    real_stat = Path.stat
+    real_stat, real_index, inside = Path.stat, bus._section_index, []
 
     def failing_stat(self, *a, **k):              # the real index meets the failure, not a stand-in for it
-        if self.name == Path(TODO).name:
+        if inside and self.name == Path(TODO).name:
             raise OSError("simulated stat failure")
         return real_stat(self, *a, **k)
+
+    def index(root, tf):                         # only the index's own stat fails: candidate loading (whose
+        inside.append(1)                         # is_file() lets the error through on Python 3.11 and 3.12)
+        try:                                     # still reaches admission on every supported Python
+            return real_index(root, tf)
+        finally:
+            inside.pop()
     monkeypatch.setattr(Path, "stat", failing_stat)
+    monkeypatch.setattr(bus, "_section_index", index)
     bus._SECTIONS.clear()
     monkeypatch.chdir(primary)
     cfile = tmp / "candidates-unreadable.json"

@@ -31,7 +31,7 @@ Lane 10 builds this part (the [lane test plan](lane-test-plan.md) is its order):
 | :--: | ------------- | ---------------------------------------------------------------------------------------- | ----- | ----: |
 | [x]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins                           | none  |    34 |
 | [x]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                          | none  |    25 |
-| [/]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look | none  |    16 |
+| [/]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look | none  |    17 |
 | [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                           | none  |    51 |
 | [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                     | none  |     3 |
 | [ ]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes                  | none  |    13 |
@@ -63,6 +63,7 @@ The judge uses and their open follow-ups ([TODO-12](00-infrastructure/TODO-12-sm
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> 88fa91d9e (review: lanes and integration section 40 -- completion fixes)
 
@@ -72,4 +73,7 @@ The judge uses and their open follow-ups ([TODO-12](00-infrastructure/TODO-12-sm
 =======
 >>>>>>> 0f01d8d13 (review: lanes and integration section 40 -- reconciliation 2 fix)
 
-<!-- track: end sha256=d45f883105424c0ebd963a383925baa3d64b699845702c052f25d0ccd049fbba -->
+=======
+>>>>>>> 53253a532 (review: lanes and integration section 40 -- reconciliation 3 test fix)
+
+<!-- track: end sha256=57149dff9467d46241a77caa14291de4e97f216cc95010c833aaf8fd3b0a2c00 -->
