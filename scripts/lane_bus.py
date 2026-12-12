@@ -866,25 +866,58 @@ def _sync_worker_record(lane_map: dict, lane: str, *, leased_paths: list[str], s
     return path
 
 
-def _infer_section_text(repo_root: Path, todo_file: str, section_n: int) -> str:
+_SECTIONS: dict[tuple, dict[int, str]] = {}
+
+
+def _section_index(repo_root: Path, todo_file: str) -> dict[int, str]:
+    """Every section of TODO_FILE by number (the first section of each number), read and split once per version of
+    the file: the cache is keyed by its identity, modification time and size, so an edit is always read again."""
     p = repo_root / todo_file
+    try:
+        st = p.stat()
+    except OSError:
+        return {}
     if not p.is_file():
-        return ""
-    lines = p.read_text(encoding="utf-8").splitlines()
-    capturing = False
-    collected: list[str] = []
-    for ln in lines:
-        m = SECTION_HEADING_RE.match(ln)
-        if m:
-            num = int(m.group(1))
-            if capturing:
-                break
-            if num == section_n:
-                capturing = True
-                collected.append(ln)
-        elif capturing:
-            collected.append(ln)
-    return "\n".join(collected)
+        return {}
+    key = (str(p), st.st_ino, st.st_mtime_ns, st.st_size)
+    got = _SECTIONS.get(key)
+    if got is None:
+        got, num, lines = {}, None, []
+        for ln in p.read_text(encoding="utf-8").splitlines():
+            m = SECTION_HEADING_RE.match(ln)
+            if m:
+                if num is not None and num not in got:
+                    got[num] = "\n".join(lines)
+                num, lines = int(m.group(1)), [ln]
+            elif num is not None:
+                lines.append(ln)
+        if num is not None and num not in got:
+            got[num] = "\n".join(lines)
+        if len(_SECTIONS) > 256:
+            _SECTIONS.clear()
+        _SECTIONS[key] = got
+    return got
+
+
+def _infer_section_text(repo_root: Path, todo_file: str, section_n: int) -> str:
+    return _section_index(repo_root, todo_file).get(int(section_n), "")
+
+
+def _names_orchestrator_only(todo_file: str, section_text: str) -> bool:
+    """Whether a row edits an orchestrator-only file: its TODO file is one, or its section names one (by path, or by a
+    file name only one such file has). Stops at the first; no existence checks and no path collapsing, so a pin can
+    ask it for every focus row under the bus lock."""
+    if lanes.covers_orchestrator_only(todo_file):
+        return True
+    folder = posixpath.dirname(todo_file)
+    by_name = _guarded_by_name(None)
+    if any(w in by_name for w in lanes._paths_named(section_text, folder, bare=True) if "/" not in w):
+        return True
+    for tok in lanes._paths_named(section_text, folder, bare=False):
+        tok = tok.strip()
+        if tok and lanes._canonical(tok) and lanes.covers_orchestrator_only(tok):
+            return True
+    return False
 
 
 def _has_unacked_kind(lane: str, kind: str) -> bool:
@@ -1705,22 +1738,10 @@ def _pin_match(root: Path, cfg: dict, cand: dict, rows: dict[int, set[tuple[str,
     return _worker_leasable(root, key)               # main's current section, never a worker's older copy
 
 
-_LEASABLE: dict[tuple, bool] = {}
-
-
 def _worker_leasable(root: Path, key: tuple[str, int]) -> bool:
-    """Whether a worker's lease could hold the row KEY (its section, as the primary checkout ROOT holds it now, names
-    no orchestrator-only file). Cached by the TODO file's identity and modification time, so an edit is read again."""
-    try:
-        st = (root / key[0]).stat()
-        stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
-    except OSError:
-        stamp = None
-    ck = (str(root), *key, stamp)
-    if ck not in _LEASABLE:
-        _paths, why = _infer_leased_paths(root, key[0], _infer_section_text(root, key[0], key[1]))
-        _LEASABLE[ck] = not why
-    return _LEASABLE[ck]
+    """Whether a worker's lease could hold the row KEY: its section, as the primary checkout ROOT holds it now (read
+    through the per-version section index), names no orchestrator-only file."""
+    return not _names_orchestrator_only(key[0], _infer_section_text(root, key[0], key[1]))
 
 
 def _pin_owner(root: Path, lane_map: dict, cand: dict, live: set[str],

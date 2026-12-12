@@ -2190,3 +2190,19 @@ def test_send_never_refuses_after_it_has_sent(lane_env, monkeypatch):
     monkeypatch.setattr(mod, "_tmux", lambda sock, *a, **k: sent.append(a) or subprocess.CompletedProcess(a, 0, "", ""))
     assert mod.life_send("lane-2", "hi", now=True) == 0
     assert any("M-m" in a for a in sent) and calls["map"] == 0, (sent, calls)
+
+
+def test_one_session_under_two_names_is_probed_once(lane_env, monkeypatch):
+    mod = _module(lane_env, "lanes_probe_once")
+    monkeypatch.setenv("XDG_STATE_HOME", lane_env["env"]["XDG_STATE_HOME"])
+    monkeypatch.syspath_prepend(str(lane_env["primary"] / "scripts"))
+    monkeypatch.setattr(mod, "LIFE_ROOT", lane_env["primary"])
+    (lane_env["primary"] / ".conclave/registry.toml").write_text(
+        '[[entry]]\nnumber = 1\nname = "lane-1-standalone"\nkind = "session"\nengine = "codex"\n'
+        'repository = "../c"\nsession = "impossible-os-lane-1"\nmigrating_to = "lane-1"\n')
+    asked = []
+    monkeypatch.setattr(mod, "_tmux", lambda sock, *a, **k: asked.append((sock, a)) or
+                        subprocess.CompletedProcess(a, 1, "", "can't find session: x"))
+    assert mod._registered_writer_running("lane-1") == ""
+    sessions = [a[-1] for _, a in asked]
+    assert len(sessions) == len(set(zip([s for s, _ in asked], sessions))), asked

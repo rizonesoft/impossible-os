@@ -47,11 +47,17 @@ engine = tomllib.load(open(sys.argv[1], "rb")).get("lane", {}).get("main", {}).g
 print("claude" if engine == "claude" else "agy", end="")' "$ROOT/.conclave/lanes.toml" 2>/dev/null || printf 'agy'
 }
 
-# A lane's engine in the lane map (agy or codex): its shortcut's runner mark follows it.
+# Each lane's engine in the lane map (agy or codex), read once: its shortcut's runner mark follows it.
+declare -A LANE_ENGINE_OF=()
 lane_engine() {
-  python3 -c 'import sys, tomllib
-engine = tomllib.load(open(sys.argv[1], "rb")).get("lane", {}).get(sys.argv[2], {}).get("engine")
-print(engine if engine in ("agy", "codex") else "agy", end="")' "$ROOT/.conclave/lanes.toml" "$1" 2>/dev/null || printf 'agy'
+  if [ "${#LANE_ENGINE_OF[@]}" -eq 0 ]; then
+    local lane engine
+    while read -r lane engine; do LANE_ENGINE_OF[$lane]=$engine; done < <(python3 -c 'import sys, tomllib
+for name, cfg in tomllib.load(open(sys.argv[1], "rb")).get("lane", {}).items():
+    print(name, cfg.get("engine") if cfg.get("engine") in ("agy", "codex") else "agy")' "$ROOT/.conclave/lanes.toml" 2>/dev/null)
+    LANE_ENGINE_OF[-]=agy                           # read once even when the map names no lane
+  fi
+  printf '%s' "${LANE_ENGINE_OF[$1]:-agy}"
 }
 
 # Orchestrator shortcut names an earlier install may have left; install removes the ones not current.
@@ -139,8 +145,7 @@ make_lane_icons() {
     return 1
   fi
   for lane in "${SHORTCUT_LANES[@]}"; do
-    runner="$(lane_engine "$lane")"
-    [ "$lane" = "orchestrator" ] && runner="$(main_engine)"
+    if [ "$lane" = "orchestrator" ]; then runner="$(main_engine)"; else lane_engine "$lane" >/dev/null; runner="${LANE_ENGINE_OF[$lane]:-agy}"; fi
     case "$lane" in
       lane-1[1-4])                                  # the engine's mark (Neon, or Codex for lane 14) and a number pill
         python3 "$icon" badge "$tmp/base.ico" "$runner" "$tmp/runner.ico" \

@@ -2077,3 +2077,21 @@ def test_a_bare_file_name_resolves_through_main_s_current_routing(four_repo, mon
         bus.main(["--repo-root", str(wt1), "claim-next", "lane-1", "--candidates-json", str(cfile)])
     out = capsys.readouterr().out
     assert '"claimed"' not in out and "routed to the Claude Orchestrator" in out, out
+
+
+def test_pin_eligibility_is_cheap_and_reads_each_file_once_per_version(four_repo, monkeypatch):
+    """The pin asks only whether a row names an orchestrator-only file: it never runs the lease's path collapsing
+    (quadratic in the paths a section names), and every section of a TODO file comes from one read of that version."""
+    primary = four_repo["primary"]
+    todo = primary / TODO
+    many = " ".join(f"`src/kernel/f{i}.c`" for i in range(400))
+    todo.write_text(todo.read_text() + f"\n## 2. Later sched\n\n- [ ] Touch {many}\n\n## 3. More\n\n- [ ] Plain\n")
+    monkeypatch.setattr(bus, "_collapse_paths", lambda paths: (_ for _ in ()).throw(AssertionError("collapsed")))
+    reads = []
+    real = Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: reads.append(self.name) or real(self, *a, **k))
+    bus._SECTIONS.clear()
+    assert bus._worker_leasable(primary, (TODO, 2)) and bus._worker_leasable(primary, (TODO, 3))
+    assert reads.count(Path(TODO).name) == 1, reads
+    todo.write_text(todo.read_text() + "\n- [ ] Record it in `todo/imports.json`\n")   # a new version is read again
+    assert not bus._worker_leasable(primary, (TODO, 3))

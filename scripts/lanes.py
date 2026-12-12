@@ -2977,7 +2977,10 @@ def _registered_writer_running(lane: str) -> str:
     probes.append((f"{lane}-codex", lane_registry.socket_of(""), codex_session_name(int(m.group(1)))))
     # The standalone session a lane ran as before it joined the lane system (lane 14's `impossible-os-lane-14`).
     probes.append((f"standalone {lane}", lane_registry.socket_of(""), f"impossible-os-{lane}"))
-    for name, sock, session in dict.fromkeys(probes):
+    endpoints: dict[tuple[str, str], str] = {}
+    for name, sock, session in probes:               # one probe per socket and session (the first name reports it)
+        endpoints.setdefault((sock, session), name)
+    for (sock, session), name in endpoints.items():
         r = _tmux(sock, "has-session", "-t", f"={session}")
         if r.returncode == 0:
             return name
