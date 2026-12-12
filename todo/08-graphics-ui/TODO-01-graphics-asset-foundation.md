@@ -529,12 +529,26 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
 
 **Design:** [Shell materials](../../docs/design/shell.md#materials)
 
-- [ ] Subtract the drag rectangle from each glass damage rectangle before presentation. Skip covered areas and keep the exposed blur halo, including disjoint strips.
+- [x] Subtract the drag rectangle from each glass damage rectangle before presentation. Skip covered areas and keep the exposed blur halo, including disjoint strips.
   - P3, performance review at `b0b327fa2`, `src/kernel/main/compositor.c:380-389`
-- [ ] Compare the presented pixels with a full frame for disjoint, overlapping, contained and edge-touching rectangles. Count writes so the intersection is copied once.
-- [ ] Commit: `desktop: avoid duplicate glass writes during window drags`
+- [x] Compare the presented pixels with a full frame for disjoint, overlapping, contained and edge-touching rectangles. Count writes so the intersection is copied once.
+- [x] Commit: `desktop: avoid duplicate glass writes during window drags`
 
 **Test checkpoint:** Desktop tests verify identical pixels and no duplicate glass and window writes. Boot on QEMU TCG and KVM.
+
+- [x] Glass and drag intersections are still presented twice
+  - P3, plan pass at `7a2d14df8`, `src/kernel/main/compositor.c:381-388`
+  - Recommendation: Implement the proposed half-open subtraction, emit only nonempty exposed strips, and present the drag rectangle once. Preserve unconditional damage consumption during full swaps.
+- [x] The presentation regression omits clock-only damage on a cache hit
+  - P3, plan pass at `7a2d14df8`, `src/kernel/main/compositor.c:381-384`
+  - Recommendation: Add a captured-presentation case with a drained, unchanged taskbar, clock_tick set, and a partially overlapping drag. Verify complete foreground coverage, single writes and no remaining damage.
+- [x] The verification plan does not guarantee both required boot engines
+  - P3, plan pass at `7a2d14df8`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:537`
+  - Recommendation: Explicitly require TCG and KVM smoke legs, including SMP coverage, using the existing smoke matrix or pinned SMOKE_ENGINE runs. Record unavailable hardware coverage separately.
+
+**Implementation notes**
+- The compositor consumes glass damage even on a full flip. In partial mode it emits at most four exposed strips per layer before copying the drag once. Cursor damage remains independent.
+- The original swap loop failed 12 assertions across six overlapping cases. TCG and WHPX each passed 577 desktop and 17 user tests after subtraction, including the clock-only cache hit. KVM and TCG smoke passed on one and two CPUs in the 50/50 matrix.
 
 ## OS Comparison
 

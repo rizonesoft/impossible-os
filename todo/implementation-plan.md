@@ -482,7 +482,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D03 T07 §4`  | Work-Stealing Load Balancer                                                                       | none       |     6 |
 | [ ]  | `D04 T02 §7`  | Interrupts Spread Across Processors                                                               | none       |     5 |
 | [ ]  | `D08 T08 §12` | The Window in Use Comes First                                                                     | none       |     6 |
-| [ ]  | `D08 T01 §18` | Avoid duplicate display writes during drags                                                       | none       |     3 |
+| [ ]  | `D08 T01 §18` | Avoid duplicate display writes during drags                                                       | none       |     6 |
 | [ ]  | `D08 T01 §2`  | Clip, Transform, and State Stack                                                                  | none       |     7 |
 | [ ]  | `D08 T03 §2`  | `theme_get()` Singleton                                                                           | none       |     5 |
 | [ ]  | `D08 T04 §1`  | Core Tween Engine                                                                                 | none       |     7 |

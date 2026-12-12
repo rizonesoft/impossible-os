@@ -33,6 +33,34 @@
 #include "kernel/panic.h"        /* panic_screen -- declared, not re-externed locally */
 #include "kernel/pm.h"
 
+void desktop_present_drag(desktop_rect_t drag, int clock_tick, desktop_swap_fn swap)
+{
+    for (unsigned i = 0; i < GLASS_COUNT; ++i) {
+        desktop_rect_t rect;
+        if (!desktop_take_layer_damage(i, i == GLASS_TASKBAR && clock_tick, &rect) ||
+            !drag.w || !drag.h)
+            continue;
+
+        /* Both inputs are screen-clipped. Use half-open bounds so touching
+         * edges need no split and the drag owns every intersection pixel. */
+        uint32_t right = rect.x + rect.w, bottom = rect.y + rect.h;
+        uint32_t x0 = rect.x > drag.x ? rect.x : drag.x;
+        uint32_t y0 = rect.y > drag.y ? rect.y : drag.y;
+        uint32_t x1 = right < drag.x + drag.w ? right : drag.x + drag.w;
+        uint32_t y1 = bottom < drag.y + drag.h ? bottom : drag.y + drag.h;
+        if (x0 >= x1 || y0 >= y1) {
+            swap(rect.x, rect.y, rect.w, rect.h);
+            continue;
+        }
+        /* Full-width caps, then only the middle rows at either side. */
+        if (rect.y < y0) swap(rect.x, rect.y, rect.w, y0 - rect.y);
+        if (y1 < bottom) swap(rect.x, y1, rect.w, bottom - y1);
+        if (rect.x < x0) swap(rect.x, y0, x0 - rect.x, y1 - y0);
+        if (x1 < right) swap(x1, y0, right - x1, y1 - y0);
+    }
+    if (drag.w && drag.h) swap(drag.x, drag.y, drag.w, drag.h);
+}
+
 /* Headless state + test seed. All reads/writes are plain volatile
  * because tests + compositor thread never race on them today:
  * `compositor_set_headless` is called from boot_desktop.c BEFORE the
@@ -378,14 +406,10 @@ void compositor_run(void)
                 int32_t  drx, dry;
                 uint32_t drw, drh;
                 int partial = wm_get_drag_dirty_rect(&drx, &dry, &drw, &drh);
-                for (unsigned i = 0; i < GLASS_COUNT; ++i) {
-                    desktop_rect_t rect;
-                    if (desktop_take_layer_damage(i, i == GLASS_TASKBAR && clock_tick, &rect) && partial)
-                        fb_swap_rect(rect.x, rect.y, rect.w, rect.h);
-                }
+                desktop_rect_t drag = partial ? (desktop_rect_t){drx, dry, drw, drh}
+                                              : (desktop_rect_t){0};
+                desktop_present_drag(drag, clock_tick, fb_swap_rect);
                 if (partial) {
-                    fb_swap_rect((uint32_t)drx, (uint32_t)dry,
-                                 drw, drh);
                     cursor_present_damage(old_cursor, cursor_capture(), fb_swap_rect);
                 } else {
                     fb_swap();

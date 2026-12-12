@@ -538,8 +538,81 @@ done:
     TEST_ASSERT_EQ(pmm_get_used_frames(), before, "all client frames released");
 }
 
+static uint32_t frame[100], display[100];
+static uint8_t writes[100];
+static unsigned drag_calls;
+
+static void copy_damage(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    ++drag_calls;
+    if (!w || !h || x >= 10 || y >= 10 || w > 10 - x || h > 10 - y) {
+        TEST_ASSERT(0, "invalid damage strip");
+        return;
+    }
+    for (unsigned row = y; row < y + h; ++row)
+        for (unsigned col = x; col < x + w; ++col) {
+            unsigned pos = row * 10 + col;
+            display[pos] = frame[pos];
+            ++writes[pos];
+        }
+}
+
+static void test_drag_present(void)
+{
+    static const struct {
+        desktop_rect_t drag;
+        unsigned calls;
+    } cases[] = {
+        /* First draw, then a cache hit without a clock tick. */
+        {{0, 0, 5, 5}, 3}, {{0, 0, 5, 5}, 1},
+        {{0, 0, 1, 1}, 2}, {{0, 2, 2, 6}, 2}, {{0, 0, 5, 5}, 3},
+        {{1, 1, 8, 8}, 1}, {{2, 2, 6, 6}, 1}, {{4, 4, 2, 2}, 5},
+        {{4, 0, 2, 10}, 3}, {{0, 4, 10, 2}, 3}
+    };
+    gfx_surface_t screen;
+    gfx_surface_init(&screen, frame, 10, 10, 10);
+    desktop_rect_t pending;
+    desktop_release_glass(GLASS_TASKBAR);
+    desktop_present_drag((desktop_rect_t){0}, 0, copy_damage);
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        desktop_rect_t d = cases[i].drag;
+        memset(frame, 0, sizeof frame);
+        memset(display, 0, sizeof display);
+        memset(writes, 0, sizeof writes);
+        drag_calls = 0;
+        int tick = i >= 2;
+        TEST_ASSERT_EQ(desktop_draw_glass(&screen, GLASS_TASKBAR, 2, 2, 6, 6), i != 0,
+                       "first draw then cache hits");
+        /* Use zero for unchanged pixels in both buffers. */
+        int counts_ok = 1;
+        memset(frame, 0, sizeof frame);
+        for (unsigned pos = 0; pos < 100; ++pos) {
+            unsigned x = pos % 10, y = pos / 10;
+            if ((i != 1 && x >= 2 && x < 8 && y >= 2 && y < 8) ||
+                (x >= d.x && x < d.x + d.w && y >= d.y && y < d.y + d.h))
+                frame[pos] = 0xff000000u + pos;
+        }
+        desktop_present_drag(d, tick, copy_damage);
+        for (unsigned pos = 0; pos < 100; ++pos)
+            if (writes[pos] != (frame[pos] != 0)) counts_ok = 0;
+        TEST_ASSERT_EQ(memcmp(frame, display, sizeof frame), 0, "drag matches full frame");
+        TEST_ASSERT(counts_ok, "glass and drag union copied exactly once");
+        TEST_ASSERT_EQ(drag_calls, cases[i].calls, "only exposed strips and one drag");
+        TEST_ASSERT_EQ(desktop_take_layer_damage(GLASS_TASKBAR, 0, &pending), 0, "damage consumed");
+    }
+    desktop_release_glass(GLASS_TASKBAR);
+    TEST_ASSERT(desktop_draw_glass(&screen, GLASS_MENU, 0, 0, 4, 4) >= 0, "queue later layer");
+    desktop_release_glass(GLASS_MENU);
+    drag_calls = 0;
+    desktop_present_drag((desktop_rect_t){0}, 0, copy_damage);
+    TEST_ASSERT_EQ(drag_calls, 0, "full flip needs no partial swaps");
+    TEST_ASSERT_EQ(desktop_take_layer_damage(GLASS_TASKBAR, 0, &pending), 0, "full flip drained");
+    TEST_ASSERT_EQ(desktop_take_layer_damage(GLASS_MENU, 0, &pending), 0, "last layer drained");
+}
+
 void test_register_gfx_assets(void)
 {
+    test_suite_register_cat("Graphics: drag presentation", test_drag_present, TEST_CAT_DESKTOP);
     test_suite_register_cat("Graphics: mixed-axis scale", test_mixed_scale, TEST_CAT_DESKTOP);
     test_suite_register_cat("Graphics: shadow reuse", test_shadow_reuse, TEST_CAT_DESKTOP);
     test_suite_register_cat("Graphics: frost regions", test_frost_regions, TEST_CAT_DESKTOP);

@@ -71,6 +71,10 @@ int desktop_draw_glass(gfx_surface_t *dst, desktop_glass_t kind,
 /* Consume once per presentation on the compositor thread. */
 typedef struct { uint32_t x, y, w, h; } desktop_rect_t;
 int desktop_take_layer_damage(desktop_glass_t kind, int foreground_changed, desktop_rect_t *out);
+/* Consume pending glass damage. Supply a screen-clipped drag rectangle
+ * for partial presentation or an empty one before a full flip. */
+typedef void (*desktop_swap_fn)(uint32_t, uint32_t, uint32_t, uint32_t);
+void desktop_present_drag(desktop_rect_t drag, int clock_tick, desktop_swap_fn swap);
 void desktop_release_glass(desktop_glass_t kind);
 
 /* Check if the start menu is open and draw it if so */
