@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """The recorder's loop detector: a numbered chain of the same commit reads as one repeated subject."""
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -71,6 +72,40 @@ class ImageAlertTest(unittest.TestCase):
 
     def test_unreadable_size_is_silent(self):
         self.assertIsNone(record.image_alert("n/a"))
+
+class PinAlert(unittest.TestCase):
+    """The pin and ~/.codex/config.toml name different models: the dispatcher refuses every pass (2026-12-12, the
+    GPT-6.3 Astra move left the pin on 6.2 and nothing said so until the operator asked)."""
+
+    def _files(self, d, pin_model, config_text):
+        real = Path(record.HERE).parents[1] / ".conclave" / "reviewers.toml"
+        pin = Path(d) / "reviewers.toml"
+        pin.write_text(re.sub(r'(?m)^model = "[^"]+"', f'model = "{pin_model}"', real.read_text(), count=1))
+        config = Path(d) / "config.toml"
+        config.write_text(config_text)
+        return pin, config
+
+    def test_a_pin_on_another_model_than_codex_alerts(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            pin, config = self._files(d, "gpt-6.2-astra", 'model = "gpt-6.3-astra"\n')
+            alerts = record.pin_alerts(pin, config)
+            self.assertEqual(len(alerts), 1)
+            self.assertIn("gpt-6.2-astra", alerts[0])
+            self.assertIn("gpt-6.3-astra", alerts[0])
+
+    def test_a_matching_pin_is_silent(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            pin, config = self._files(d, "gpt-6.3-astra", 'model = "gpt-6.3-astra"\n')
+            self.assertEqual(record.pin_alerts(pin, config), [])
+
+    def test_an_unreadable_config_alerts(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            pin, config = self._files(d, "gpt-6.3-astra", "model = [\n")
+            self.assertEqual(len(record.pin_alerts(pin, config)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

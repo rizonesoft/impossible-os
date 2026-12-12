@@ -145,6 +145,18 @@ def integrator_state() -> Path | None:
         return None
 
 
+def pin_alerts(pin_path: Path, config_path: Path) -> list[str]:
+    """ALERT when the reviewer pin and ~/.codex/config.toml name different models, or either cannot be read: the
+    dispatcher then refuses every review pass. Judged by the dispatcher's own check (review_pin), never a copy of it."""
+    sys.path.insert(0, str(HERE.parent))
+    import review_pin
+    try:
+        review_pin.check_codex_model(review_pin.load_pin(pin_path), config_path)
+    except review_pin.Refused as exc:
+        return [f"ALERT reviewer pin: {exc}"]
+    return []
+
+
 def infra_share_alerts(passes: dict) -> list[str]:
     """Product first (CLAUDE.md Operating Mandate): machinery waits while it takes over a third of the passes."""
     total = sum(passes.values())
@@ -223,6 +235,8 @@ def main() -> int:
     for line in run.splitlines():
         if line.startswith(("session:", "heartbeat:")) and "alive" not in line:
             print(f"ALERT main run {line.strip()}")
+    for a in pin_alerts(ROOT / ".conclave/reviewers.toml", Path.home() / ".codex/config.toml"):
+        print(a)
     a = image_alert(img)
     if a:
         print(a)
