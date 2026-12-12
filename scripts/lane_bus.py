@@ -1892,10 +1892,13 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
             retired = _retired_refusal(now_map, args.lane)
             if retired:
                 raise BusError(retired)
+            # One current view decides the whole attempt: the map and this lane's entry as main holds them now
+            # (helper limits, piles, record checks and the published branch alike), never the command's first read.
+            cur_map, cur_cfg = now_map, _check_lane(now_map, args.lane)
             claims_data = _load_claims()
             claims = claims_data["claims"]
             handoffs_data = _load_handoffs()
-            _reap_stale_locked(lane_map, claims_data, apply=True, handoffs_data=handoffs_data)
+            _reap_stale_locked(cur_map, claims_data, apply=True, handoffs_data=handoffs_data)
 
             if not is_main:
                 in_flight = [h for h in handoffs_data.get("handoffs", {}).values()
@@ -1925,12 +1928,12 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                         "expected_worker_head": pending_reset["head_sha"],
                     }))
                     return WAIT_OFFLINE_EXIT
-                st, _old = lanes.read_lane_record(lane_map, args.lane)
+                st, _old = lanes.read_lane_record(cur_map, args.lane)
                 if st == lanes.DAMAGED:
                     raise BusError(f"lane {args.lane} has a damaged record; inspect or clear it first")
 
             my_claims = [c for c in claims.values() if c.get("owner") == args.lane and c.get("state") != "landed"]
-            orch_state, _ = _orchestrator_state(lane_map)
+            orch_state, _ = _orchestrator_state(cur_map)
             if my_claims and not is_main:
                 if orch_state != lanes.LIVE:
                     print(json.dumps({
@@ -1944,10 +1947,10 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
 
             # Main's claims follow claim-section's two rules: paths an integrator attempt holds are another
             # reservation, and a section landed past this checkout is never taken again.
-            other_paths = _other_reserved_paths(lane_map, claims_data, args.lane,
+            other_paths = _other_reserved_paths(cur_map, claims_data, args.lane,
                                                 handoffs_data.get("handoffs", {}) if is_main else None)
-            affinities = list(lcfg.get("affinity") or [])
-            pin_cfg = lcfg if is_main else now_map["lanes"][args.lane]
+            affinities = list(cur_cfg.get("affinity") or [])
+            pin_cfg = cur_cfg
             if rows is None and not is_main and (pin_cfg.get("temporary") or any(
                     now_map["lanes"][n].get("temporary") for n in live)):
                 print(json.dumps({"status": "waiting-for-pin", "lane": args.lane,
@@ -1963,18 +1966,18 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                 # A temporary lane takes only its pin, and waits when none of it is claimable.
                 ordered = [c for c in candidates if _pin_match(pin_root, pin_cfg, c, rows)
                            and _pin_owner(pin_root, now_map, c, live, rows, but=args.lane) is None]
-            elif lcfg.get("helper"):
+            elif cur_cfg.get("helper"):
                 # A helper never takes a plan row: its own pile first, then any other helper's pile (general).
-                why = _admission_refusal(lane_map, handoffs_data)
+                why = _admission_refusal(cur_map, handoffs_data)
                 if why:
                     print(json.dumps({"status": "waiting-for-admission", "lane": args.lane, "reason": why}))
                     return WAIT_OFFLINE_EXIT
                 unpinned = [c for c in candidates if _pin_owner(pin_root, now_map, c, live, rows) is None]
-                own = [c for c in unpinned if _pile_home(lane_map, c) == args.lane]
-                piled = [c for c in unpinned if c not in own and _pile_home(lane_map, c)]
+                own = [c for c in unpinned if _pile_home(cur_map, c) == args.lane]
+                piled = [c for c in unpinned if c not in own and _pile_home(cur_map, c)]
                 # General: piles whose helper is off first, then a live helper's unclaimed sections.
-                general = [c for c in piled if _pile_owner(lane_map, c, live) is None] + \
-                    [c for c in piled if _pile_owner(lane_map, c, live) is not None]
+                general = [c for c in piled if _pile_owner(cur_map, c, live) is None] + \
+                    [c for c in piled if _pile_owner(cur_map, c, live) is not None]
                 # Product before machinery (Operating Mandate): infrastructure follow-ups come last.
                 ordered = sorted(own, key=lambda c: c["todo_file"].startswith("todo/00-")) + \
                     sorted(general, key=lambda c: c["todo_file"].startswith("todo/00-"))
@@ -1982,7 +1985,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                 # A section in a live helper's pile is that helper's; it returns to the builders when it stops.
                 # A live temporary lane's pinned row is that lane's; main is never kept off (the claim stops a
                 # double take).
-                mine = [c for c in candidates if is_main or (_pile_owner(lane_map, c, live) is None
+                mine = [c for c in candidates if is_main or (_pile_owner(cur_map, c, live) is None
                                                               and _pin_owner(pin_root, now_map, c, live, rows) is None)]
                 ordered = [c for c in mine if is_affinity(c)] + [c for c in mine if not is_affinity(c)]
             chosen = None
@@ -2029,7 +2032,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                         skipped.append({"claim": key, "reason": f"{tf} cannot be read to infer the lease: {exc}"})
                         continue
                     c_paths, why = _infer_leased_paths(pin_root, tf, text, allow_orchestrator=is_main,
-                                                       lane_map=now_map)
+                                                       cur_map=now_map)
                     if why:
                         skipped.append({"claim": key, "reason": why})
                         continue
@@ -2063,7 +2066,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
             base_sha = prep.base_sha
             key = f"{chosen['todo_file']} {SEC_SIGN}{chosen['section']}"
             _assert_worker_record_ready(
-                lane_map, args.lane,
+                cur_map, args.lane,
                 leased_paths=chosen_paths, section=key, todo_file=chosen["todo_file"], status="working",
             )
             claim = {
@@ -2072,7 +2075,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
                 "todo_file": chosen["todo_file"],
                 "section": chosen["section"],
                 "title": chosen["title"],
-                "branch": lcfg.get("branch", "main" if is_main else f"lane/{args.lane}"),
+                "branch": cur_cfg.get("branch", "main" if is_main else f"lane/{args.lane}"),
                 "base_sha": base_sha,
                 "head_sha": base_sha,
                 "leased_paths": chosen_paths,
@@ -2086,7 +2089,7 @@ def cmd_claim_next(args: argparse.Namespace, repo_root: Path) -> int:
             _atomic_write_json(_claims_path(), claims_data)
             if not is_main:
                 _sync_worker_record(
-                    lane_map, args.lane,
+                    cur_map, args.lane,
                     leased_paths=chosen_paths, section=key, todo_file=chosen["todo_file"], status="working",
                 )
         print(json.dumps({"status": "claimed", "lane": args.lane, "claim": claim, "orchestrator": orch_state}))
@@ -2142,17 +2145,20 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
         why = why or _helper_refusal(now_map, args.lane, cand, live, root, rows)
         if why:
             raise BusError(why)
-        return paths
+        return paths, now_map
 
     _warm_primary_root(repo_root)                  # git runs here, never under the bus lock
     def attempt(prep: _WorkerPrep | None) -> int | None:
         with lanes.bus_lock():
-            paths = admit()
+            # One current view decides the whole attempt: the map and this lane's entry as main holds them now
+            # (limits, routing, record checks and the published branch alike), never the command's first read.
+            paths, cur_map = admit()
+            cur_cfg = _check_lane(cur_map, args.lane)
             claims_data = _load_claims()
             claims = claims_data["claims"]
             handoffs_data = _load_handoffs()
-            _reap_stale_locked(lane_map, claims_data, apply=True, handoffs_data=handoffs_data)
-            why = _admission_refusal(lane_map, handoffs_data) if lcfg.get("helper") else None
+            _reap_stale_locked(cur_map, claims_data, apply=True, handoffs_data=handoffs_data)
+            why = _admission_refusal(cur_map, handoffs_data) if cur_cfg.get("helper") else None
             if why:
                 raise BusError(f"waiting-for-admission: {why}")
             if not is_main:
@@ -2167,7 +2173,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
                     raise BusError(
                         f"lane {args.lane} has not reset onto landed main commit {pending_reset['main_sha'][:12]} yet; run git reset --hard {pending_reset['main_sha']}"
                     )
-                st, _old = lanes.read_lane_record(lane_map, args.lane)
+                st, _old = lanes.read_lane_record(cur_map, args.lane)
                 if st == lanes.DAMAGED:
                     raise BusError(f"lane {args.lane} has a damaged record; inspect or clear it first")
                 my_claims = [c for c in claims.values() if c.get("owner") == args.lane and c.get("state") != "landed"]
@@ -2180,7 +2186,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
                 if gone:
                     raise BusError(f"{key} landed at {str(gone['main_sha'])[:12]} (handoff {gone.get('handoff_id')}), "
                                    "which this checkout does not hold: fast-forward main, then triage again")
-            other_paths = _other_reserved_paths(lane_map, claims_data, args.lane,
+            other_paths = _other_reserved_paths(cur_map, claims_data, args.lane,
                                                 handoffs_data.get("handoffs", {}) if is_main else None)
             if _lists_overlap(paths, other_paths):
                 raise BusError(f"requested paths {paths} overlap another active lane reservation")
@@ -2188,7 +2194,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
                 return None
             base_sha = prep.base_sha
             _assert_worker_record_ready(
-                lane_map, args.lane,
+                cur_map, args.lane,
                 leased_paths=paths, section=key, todo_file=todo_file, status="working",
             )
             claim = {
@@ -2197,7 +2203,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
                 "todo_file": todo_file,
                 "section": sec,
                 "title": key,
-                "branch": lcfg.get("branch", "main" if is_main else f"lane/{args.lane}"),
+                "branch": cur_cfg.get("branch", "main" if is_main else f"lane/{args.lane}"),
                 "base_sha": base_sha,
                 "head_sha": base_sha,
                 "leased_paths": paths,
@@ -2211,7 +2217,7 @@ def cmd_claim_section(args: argparse.Namespace, repo_root: Path) -> int:
             _atomic_write_json(_claims_path(), claims_data)
             if not is_main:
                 _sync_worker_record(
-                    lane_map, args.lane,
+                    cur_map, args.lane,
                     leased_paths=paths, section=key, todo_file=todo_file, status="working",
                 )
         print(json.dumps({"status": "claimed", "lane": args.lane, "claim": claim}))
@@ -2356,25 +2362,27 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
     key = f"{todo_file} {SEC_SIGN}{sec}"
     cand = {"todo_file": todo_file, "section": sec, "text": _infer_section_text(repo_root, todo_file, sec)}
 
-    def lane_refusal() -> str | None:
+    def lane_refusal() -> tuple[str | None, dict]:
         # Read again inside each locked attempt, from one current view: a lane that went live, or a map or focus
         # plan that changed, after an earlier read is what decides.
         root, now_map, live, rows = _admission_view(repo_root, args.lane)
         return (_retired_refusal(now_map, args.lane) or _protected_row(root, todo_file, sec)
                 or _refuse_claude_routed(now_map, paths, False)       # the map as it is now, not at the command's start
-                or _helper_refusal(now_map, args.lane, cand, live, root, rows))
+                or _helper_refusal(now_map, args.lane, cand, live, root, rows)), now_map
 
     _warm_primary_root(repo_root)                  # git runs here, never under the bus lock
 
     def attempt(prep: _WorkerPrep | None) -> int | None:
         with lanes.bus_lock():
-            why = lane_refusal()
+            # One current view decides the whole attempt (see claim-section): limits, record checks, the branch.
+            why, cur_map = lane_refusal()
+            cur_cfg = None if why else _check_lane(cur_map, args.lane)
             if why:
                 raise BusError(why)
             claims_data = _load_claims()
             claims = claims_data["claims"]
             handoffs_data = _load_handoffs()
-            why = _admission_refusal(lane_map, handoffs_data) if lcfg.get("helper") else None
+            why = _admission_refusal(cur_map, handoffs_data) if cur_cfg.get("helper") else None
             if why:
                 raise BusError(f"waiting-for-admission: {why}")
             in_flight = [h for h in handoffs_data.get("handoffs", {}).values()
@@ -2388,7 +2396,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
                 raise BusError(
                     f"lane {args.lane} has not reset onto landed main commit {pending_reset['main_sha'][:12]} yet; worker must reset before assign"
                 )
-            st, _old = lanes.read_lane_record(lane_map, args.lane)
+            st, _old = lanes.read_lane_record(cur_map, args.lane)
             if st == lanes.DAMAGED:
                 raise BusError(f"lane {args.lane} has a damaged record; inspect or clear it first")
             for existing in claims.values():
@@ -2396,7 +2404,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
                     raise BusError(f"lane {args.lane} already has active claim {existing['todo_file']} {SEC_SIGN}{existing['section']}")
             if key in claims and claims[key].get("state") != "landed":
                 raise BusError(f"{key} is already claimed by {claims[key].get('owner')}")
-            other_paths = _other_reserved_paths(lane_map, claims_data, args.lane)
+            other_paths = _other_reserved_paths(cur_map, claims_data, args.lane)
             if _lists_overlap(paths, other_paths):
                 raise BusError(f"requested paths {paths} overlap another active lane reservation")
 
@@ -2404,7 +2412,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
                 return None
             base_sha = prep.base_sha
             _assert_worker_record_ready(
-                lane_map, args.lane,
+                cur_map, args.lane,
                 leased_paths=paths, section=key, todo_file=todo_file, status="working",
             )
             claim = {
@@ -2413,7 +2421,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
                 "todo_file": todo_file,
                 "section": sec,
                 "title": key,
-                "branch": lcfg.get("branch", f"lane/{args.lane}"),
+                "branch": cur_cfg.get("branch", f"lane/{args.lane}"),
                 "base_sha": base_sha,
                 "head_sha": base_sha,
                 "leased_paths": paths,
@@ -2427,7 +2435,7 @@ def cmd_assign(args: argparse.Namespace, repo_root: Path) -> int:
             claims[key] = claim
             _atomic_write_json(_claims_path(), claims_data)
             _sync_worker_record(
-                lane_map, args.lane,
+                cur_map, args.lane,
                 leased_paths=paths, section=key, todo_file=todo_file, status="working",
             )
             _post_message_once(args.lane, lanes.MAIN, "assign", {

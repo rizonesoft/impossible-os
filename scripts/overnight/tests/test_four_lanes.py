@@ -4753,6 +4753,22 @@ def test_helper_admission_refuses_on_low_memory(helper_repo):
     assert rc == 3 and out["status"] == "waiting-for-admission" and "memory" in out["reason"]
 
 
+def test_a_stale_helper_checkout_is_held_to_main_s_current_limits(helper_repo):
+    """claim-section run from a helper's own checkout, whose lane map predates main tightening the helper limits,
+    is admitted by the limits main holds now: the whole locked attempt reads one current view (section 40)."""
+    primary, tmp = helper_repo["primary"], helper_repo["tmp"]
+    wt4 = tmp / "impossible-os-lane-4"
+    text = (primary / ".conclave" / "lanes.toml").read_text().replace("min_free_gib = 0", "min_free_gib = 100000")
+    (primary / ".conclave" / "lanes.toml").write_text(text)
+    git(primary, "commit", "-qam", "tight")
+    assert "min_free_gib = 0" in (wt4 / ".conclave" / "lanes.toml").read_text()      # the helper's copy is stale
+    bus_cmd(primary, "beat", "lane-4", "--pid", str(os.getpid()), "--task", "h4")
+    r = run([sys.executable, str(wt4 / "scripts" / "lane_bus.py"), "--repo-root", str(wt4), "claim-section", "lane-4",
+             "--todo", "todo/02-kernel-core/TODO-01-sched.md", "--section", "2", "--paths", "src/kernel/f.c"],
+            cwd=wt4, env=os.environ.copy(), check=False)
+    assert r.returncode != 0 and "memory" in (r.stdout + r.stderr) and '"claimed"' not in r.stdout, r.stdout + r.stderr
+
+
 def _main_commit(primary: Path, path: str, text: str) -> str:
     """A commit on main the worker did not make (no lane hooks: main is moving on under the worker)."""
     (primary / path).parent.mkdir(parents=True, exist_ok=True)
