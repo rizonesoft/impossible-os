@@ -990,12 +990,19 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
                 continue;
             }
 
-            /* Get per-entry metadata via finddir + stat */
+            /* The entry's metadata, through finddir and stat. A lookup or
+             * stat that fails is a read failure like a failed entry read: the
+             * batch stops before this entry, which is not consumed, so it is
+             * listed or reported by the next call, never packed with made-up
+             * sizes. */
             st.size = 0; st.type = de->type; st.ctime = 0; st.mtime = 0; st.atime = 0; st.blocks = 0;
             child = vfs_finddir(dir_node, de->name);
-            if (child && child->ops && child->ops->stat)
-                child->ops->stat(child, &st);
-            else if (child)
+            if (!child ||
+                (child->ops && child->ops->stat && child->ops->stat(child, &st) != 0)) {
+                dir_error = 1;
+                break;
+            }
+            if (!child->ops || !child->ops->stat)
                 st.size = child->size;
 
             /* Compute filename length in bytes (UTF-16). Capped at 255, the
@@ -1123,6 +1130,10 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
             fo->dir_enum_index = start_index;
     }
 
+    /* A batch that a read failure stopped after some entries returns them;
+     * the cursor stays on the entry that failed, so the next call reads it
+     * again and reports the failure if it persists (as NT returns the
+     * entries that fit and leaves the rest to the next call). */
     if (entries_written == 0) {
         /* The loop's own stop says which: a read failure, an entry the
          * buffer cannot hold, or the end of the directory. */
@@ -1138,6 +1149,24 @@ static NTSTATUS nt_query_directory_entries(FILE_OBJECT *fo, struct vfs_node *dir
     *info_out = last_entry_end;  /* actual bytes; last entry has no trailing pad */
     return STATUS_SUCCESS;
 }
+#ifdef KERNEL_TESTS
+/* The listing of a directory node through a file object the test made, under
+ * the handle's query lock, so a fixture directory can fail an entry read or a
+ * lookup on demand. */
+NTSTATUS nt_dir_query_test(FILE_OBJECT *fo, struct vfs_node *dir, uint8_t *buf, uint64_t len,
+                           uint64_t *info, uint32_t info_class, int single)
+{
+    char expr[2] = { '*', '\0' };
+    mutex_t *m = nt_dir_query_lock_for(fo);
+    NTSTATUS st;
+
+    mutex_lock(m);
+    st = nt_query_directory_entries(fo, dir, buf, len, info, info_class, (uint32_t)single, 0, expr);
+    mutex_unlock(m);
+    return st;
+}
+#endif
+
 static NTSTATUS nt_query_directory_file(HANDLE fh, IO_STATUS_BLOCK *iosb,
                                         uint8_t *buf, uint64_t buf_size,
                                         uint32_t info_class, uint32_t return_single,

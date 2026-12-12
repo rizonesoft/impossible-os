@@ -22,6 +22,7 @@
 #include "kernel/ob/ob_file.h"
 #include "kernel/ob/peb.h"
 #include "kernel/fs/vfs.h"
+#include "kernel/mm/heap.h"
 #include "kernel/sched/task.h"
 #include "kernel/atomic.h"
 #include "libc/string.h"
@@ -851,6 +852,112 @@ static void s35_pos_run(void (*fn)(void *))
         thread_join((uint32_t)t1);
 }
 
+/* A directory of three files, A, B and C (100 bytes each), whose entry read
+ * at one index or lookup of one name fails on demand. */
+static struct vfs_node s35_fx_dir, s35_fx_kids[3];
+static int s35_fx_bad_index = -1;
+static char s35_fx_bad_name;
+
+static int s35_fx_readdir(struct vfs_node *node, uint32_t index, struct vfs_dirent *out)
+{
+    (void)node;
+    if ((int)index == s35_fx_bad_index)
+        return VFS_DIR_ERROR;
+    if (index >= 3)
+        return VFS_DIR_END;
+    memset(out, 0, sizeof(*out));
+    out->name[0] = (char)('A' + index);
+    out->type = VFS_FILE;
+    return VFS_DIR_ENTRY;
+}
+
+static struct vfs_node *s35_fx_finddir(struct vfs_node *node, const char *name)
+{
+    (void)node;
+    if (name[0] == s35_fx_bad_name || name[0] < 'A' || name[0] > 'C' || name[1])
+        return (struct vfs_node *)0;
+    return &s35_fx_kids[name[0] - 'A'];
+}
+
+static struct vfs_ops s35_fx_ops = { .finddir = s35_fx_finddir, .readdir_entry = s35_fx_readdir };
+
+/* The names a FileDirectoryInformation buffer holds, as one letter each. */
+static uint32_t s35_fx_names(const uint8_t *buf, uint64_t info, char *out, uint64_t *sizes)
+{
+    uint32_t n = 0, off = 0, next;
+
+    if (!info)
+        return 0;
+    do {
+        out[n] = (char)*(const uint16_t *)(buf + off + 64);
+        sizes[n++] = *(const uint64_t *)(buf + off + 40);
+        next = *(const uint32_t *)(buf + off);
+        off += next;
+    } while (next && n < 3);
+    return n;
+}
+
+/* A read failure in a directory listing is never made into a record: a failed
+ * entry read or a failed lookup of an entry's metadata stops the batch before
+ * that entry, the entries before it are returned, and the next call reports
+ * the failure while it lasts and lists the entry once it clears. */
+static void test_nt_dir_read_failures(void)
+{
+    FILE_OBJECT fo;
+    static uint8_t buf[512];
+    uint64_t info, sizes[3];
+    char names[4];
+    uint32_t i, n;
+    int pass;
+
+    memset(&s35_fx_dir, 0, sizeof(s35_fx_dir));
+    s35_fx_dir.type = VFS_DIRECTORY;
+    s35_fx_dir.ops = &s35_fx_ops;
+    for (i = 0; i < 3; i++) {
+        memset(&s35_fx_kids[i], 0, sizeof(s35_fx_kids[i]));
+        s35_fx_kids[i].type = VFS_FILE;
+        s35_fx_kids[i].size = 100;
+    }
+    for (pass = 0; pass < 2; pass++) {
+        memset(&fo, 0, sizeof(fo));
+        fo.vfs_node = &s35_fx_dir;
+        /* pass 0: the lookup of B fails; pass 1: the read of entry 1 does. */
+        s35_fx_bad_name = pass == 0 ? 'B' : 0;
+        s35_fx_bad_index = pass == 1 ? 1 : -1;
+        TEST_ASSERT_EQ((uint64_t)nt_dir_query_test(&fo, &s35_fx_dir, buf, sizeof(buf), &info,
+                                                   FileDirectoryInformation, 0),
+                       (uint64_t)STATUS_SUCCESS, "a batch stopped by a read failure returns what came before it");
+        n = s35_fx_names(buf, info, names, sizes);
+        TEST_ASSERT(n == 1 && names[0] == 'A' && sizes[0] == 100, "only A, with its own size");
+        TEST_ASSERT_EQ(fo.dir_enum_index, 1, "and the cursor stays on the entry that failed");
+        TEST_ASSERT_EQ((uint64_t)nt_dir_query_test(&fo, &s35_fx_dir, buf, sizeof(buf), &info,
+                                                   FileDirectoryInformation, 0),
+                       (uint64_t)STATUS_IO_DEVICE_ERROR, "the next call reports the failure");
+        TEST_ASSERT_EQ(fo.dir_enum_index, 1, "without consuming the entry");
+        s35_fx_bad_name = 0;
+        s35_fx_bad_index = -1;
+        TEST_ASSERT_EQ((uint64_t)nt_dir_query_test(&fo, &s35_fx_dir, buf, sizeof(buf), &info,
+                                                   FileDirectoryInformation, 0),
+                       (uint64_t)STATUS_SUCCESS, "once it clears the listing goes on");
+        n = s35_fx_names(buf, info, names, sizes);
+        TEST_ASSERT(n == 2 && names[0] == 'B' && names[1] == 'C' && sizes[0] == 100 && sizes[1] == 100,
+                    "with B and C, each listed once with its size");
+        if (fo.search_expr)
+            kfree(fo.search_expr);
+    }
+    /* A single-entry query whose first lookup fails reports it at once. */
+    memset(&fo, 0, sizeof(fo));
+    fo.vfs_node = &s35_fx_dir;
+    s35_fx_bad_name = 'A';
+    TEST_ASSERT_EQ((uint64_t)nt_dir_query_test(&fo, &s35_fx_dir, buf, sizeof(buf), &info,
+                                               FileDirectoryInformation, 1),
+                   (uint64_t)STATUS_IO_DEVICE_ERROR, "a single query whose lookup fails reports it");
+    TEST_ASSERT(fo.dir_enum_index == 0 && info == 0, "and lists nothing");
+    s35_fx_bad_name = 0;
+    if (fo.search_expr)
+        kfree(fo.search_expr);
+}
+
 static void test_nt_shared_position_concurrent(void)
 {
     HANDLE_TABLE *ht = &task_current()->handle_table;
@@ -1075,6 +1182,8 @@ void test_register_nt_file_native(void)
     test_suite_register_cat("NT file: the FileName expression", test_nt_name_in_expression, TEST_CAT_FS);
     test_suite_register_cat("NT file: the FileName of a caller", test_nt_dir_expr_from_user, TEST_CAT_FS);
     test_suite_register_cat("NT file: the Event of a native call", test_nt_io_completion, TEST_CAT_FS);
+    test_suite_register_cat("NT file: a directory read failure is never a record", test_nt_dir_read_failures,
+                            TEST_CAT_FS);
     test_suite_register_cat("NT file: NtReadFile and NtWriteFile take nine", test_nt_read_write_native,
                             TEST_CAT_FS);
     test_suite_register_cat("NT file: appends from two threads never overlap", test_nt_write_append_concurrent,

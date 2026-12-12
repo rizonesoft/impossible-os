@@ -28,4 +28,9 @@ void nt_dir_query_test_pause(void (*fn)(void));
 /* Test seam: run `fn` inside a native file read or write, between choosing
  * the handle's position and moving bytes at it. NULL removes it. */
 void nt_file_io_test_pause(void (*fn)(void));
+struct file_object;
+struct vfs_node;
+/* A directory listing of `dir` through `fo` (the extended classes), for tests. */
+NTSTATUS nt_dir_query_test(struct file_object *fo, struct vfs_node *dir, uint8_t *buf, uint64_t len,
+                           uint64_t *info, uint32_t info_class, int single);
 #endif

@@ -1797,6 +1797,15 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
   - Recommendation: Require and probe the directory query status block and output buffer before taking the Event. Add independent ring-3 refusal tests with a clear Event and verify that the next valid query still returns the original first entry.
   - Fixed: `nt_dir_prepare` requires and proves the status block and output buffer and captures FileName before the Event; ring-3 tests refuse each, and the next query still finds the first entry.
 
+- [x] Directory metadata read failures produce successful records with fabricated zero sizes
+  - P2, plan pass at `a43d54314`, `src/kernel/nt/nt_syscall.c:993-999`
+  - Recommendation: Return checked metadata with the directory entry under the filesystem's enumeration lock, or provide a status-bearing metadata lookup. Propagate storage failures without consuming the affected entry. Add a regression that fails the metadata read after successful entry retrieval.
+  - Fixed: a failed finddir or stat stops the batch before the entry, which is not consumed; "a directory read failure is never a record" (red-first 8 FAIL).
+- [x] Multi-entry enumeration suppresses a later directory read failure
+  - P2, plan pass at `a43d54314`, `src/kernel/nt/nt_syscall.c:1126-1139`
+  - Recommendation: Handle dir_error independently of entries_written. Preserve a retryable cursor and define consistent output and Information semantics for a failed batch. Add a multi-entry regression that injects a read failure after the first matching record.
+  - Kept by design, now tested: the batch returns the entries before the failure and the cursor stays on it, so the next call reports it (NT returns what fits); same test.
+
 ---
 
 ## 36. Review follow-up: NT service options accepted and ignored
