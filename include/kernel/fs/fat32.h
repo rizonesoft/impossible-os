@@ -60,9 +60,11 @@ struct vfs_fs_driver *fat32_get_driver(void);
 /* Get the root VFS node for a specific volume */
 struct vfs_node *fat32_get_root(struct fat32_volume *vol);
 
-/* Get free space in bytes for a volume.
- * Returns cached FSInfo free count * cluster size. */
-uint64_t fat32_get_free_bytes(struct fat32_volume *vol);
+/* Free space of a volume in bytes into *out: the cached FSInfo free count,
+ * or a scan of the FAT when that is unknown. 0, or -1 when the free space
+ * cannot be known (the FAT cannot be read); *out is then 0 and must not be
+ * read as "the volume is full". */
+int fat32_get_free_bytes(struct fat32_volume *vol, uint64_t *out);
 
 /* Get total partition size in bytes. */
 uint64_t fat32_get_total_bytes(struct fat32_volume *vol);

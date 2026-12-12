@@ -384,6 +384,157 @@ static void storage_probe_sequential(void)
     POST16(POST16_NVME_OK);
 }
 
+/* BlackBox disk space management: the once-per-boot WER cap, and on a volume
+ * known to be under 10% free, the cleanup of old boot sessions and rotated
+ * logs, then the C:\ fallback when space stays critically low. */
+static void boot_blackbox_manage_space(void)
+{
+    if (vfs_is_mounted('X')) {
+        struct vfs_node *x_root = vfs_get_drive_root('X');
+        struct fat32_volume *bb_vol = x_root ?
+            fat32_volume_from_root(x_root) : (struct fat32_volume *)0;
+
+        if (bb_vol) {
+            uint64_t free_bytes = 0;
+            int free_known = fat32_get_free_bytes(bb_vol, &free_bytes) == 0;
+            uint64_t total_bytes = fat32_get_total_bytes(bb_vol);
+            uint32_t pct = total_bytes > 0
+                         ? (uint32_t)((free_bytes * 100) / total_bytes) : 0;
+            if (pct > 100) pct = 100;  /* clamp: FSInfo can over-report */
+
+            if (free_known)
+                klog(LOG_INFO, "boot", "BlackBox: %u MiB free (%u%%)",
+                     (uint32_t)(free_bytes / (1024 * 1024)), (uint64_t)pct);
+            else
+                klog(LOG_WARN, "boot", "BlackBox: free space unknown (FAT unreadable); no space cleanup");
+
+            /* WER retention: always-enforced cap once per boot at mount
+             * (Win11 MaxArchiveCount style). Runs outside the low-space gate
+             * so a crash loop cannot accumulate reports between low-space
+             * events. Self-logs the pruned count. */
+            wer_prune_reports("X:\\Crash\\WER", WER_MAX_REPORTS);
+
+            /* Cleanup if < 10% free. An unknown free space is not a full volume:
+             * the cleanup deletes logs, so it runs only on a known count. */
+            if (free_known && pct < 10) {
+                uint32_t deleted = 0;
+                uint32_t max_sessions = 10;  /* TODO: registry HKLM\SYSTEM\BlackBox\MaxBootSessions */
+                struct vfs_node *boot_dir;
+
+                /* Delete oldest files in Boot\ beyond max_sessions */
+                boot_dir = vfs_open("X:\\Boot", VFS_O_READ);
+                if (boot_dir) {
+                    uint32_t file_count = 0;
+                    struct vfs_dirent ent, *de = &ent;
+                    uint32_t idx = 0;
+
+                    /* Count files */
+                    while (vfs_readdir_entry(boot_dir, idx++, de) == VFS_DIR_ENTRY)
+                        if (de->type == VFS_FILE) file_count++;
+
+                    /* Delete oldest if over limit */
+                    if (file_count > max_sessions) {
+                        idx = 0;
+                        while (vfs_readdir_entry(boot_dir, idx, de) == VFS_DIR_ENTRY
+                               && file_count > max_sessions) {
+                            if (de->type == VFS_FILE) {
+                                char path[VFS_MAX_PATH];
+                                if (!boot_blackbox_cleanup_path(path, sizeof(path),
+                                                                "X:\\Boot\\",
+                                                                de->name)) {
+                                    klog(LOG_WARN, "boot",
+                                         "BlackBox: cleanup skipped an over-long Boot\\ name");
+                                } else if (vfs_unlink(path) == 0) {
+                                    deleted++;
+                                    file_count--;
+                                    continue;  /* re-read same index */
+                                }
+                            }
+                            idx++;
+                        }
+                    }
+                    vfs_close(boot_dir);
+                }
+
+                /* Delete rotated logs (.1, .2, .3) in Logs\ */
+                {
+                    struct vfs_node *logs_dir = vfs_open("X:\\Logs", VFS_O_READ);
+                    if (logs_dir) {
+                        uint32_t idx2 = 0;
+                        struct vfs_dirent ent2, *de2 = &ent2;
+                        while (vfs_readdir_entry(logs_dir, idx2, de2) == VFS_DIR_ENTRY) {
+                            /* Match only actual rotated logs: a regular file
+                             * named *.log.N or *.jsonl.N (the rotate_log_file
+                             * naming). Requiring VFS_FILE + the .log/.jsonl
+                             * infix avoids deleting unrelated artifacts (or a
+                             * directory) that merely end in ".<digit>". */
+                            int len = 0;
+                            while (de2->name[len]) len++;
+                            if (de2->type == VFS_FILE
+                                && len >= 2 && de2->name[len-2] == '.'
+                                && de2->name[len-1] >= '1'
+                                && de2->name[len-1] <= '9'
+                                && (bb_name_contains(de2->name, ".log")
+                                    || bb_name_contains(de2->name, ".jsonl"))) {
+                                char path[VFS_MAX_PATH];
+                                if (!boot_blackbox_cleanup_path(path, sizeof(path),
+                                                                "X:\\Logs\\",
+                                                                de2->name)) {
+                                    klog(LOG_WARN, "boot",
+                                         "BlackBox: cleanup skipped an over-long Logs\\ name");
+                                } else if (vfs_unlink(path) == 0) {
+                                    deleted++;
+                                    continue;
+                                }
+                            }
+                            idx2++;
+                        }
+                        vfs_close(logs_dir);
+                    }
+                }
+
+                /* Emergency WER prune in the low-space path (the mount-time
+                 * cap above usually already satisfied this). */
+                deleted += wer_prune_reports("X:\\Crash\\WER", WER_MAX_REPORTS);
+
+                if (deleted > 0) {
+                    uint64_t new_free = 0;
+                    (void)fat32_get_free_bytes(bb_vol, &new_free);
+                    /* Clamp: concurrent klog writes to X:\Logs can consume
+                     * space during cleanup, so new_free may dip below the
+                     * pre-cleanup value -- avoid a uint64 underflow that
+                     * would report a nonsense freed amount. */
+                    uint64_t freed = (new_free >= free_bytes)
+                                   ? new_free - free_bytes : 0;
+                    klog(LOG_WARN, "boot",
+                         "BlackBox: cleanup freed %u KiB (%u files removed)",
+                         (uint64_t)(freed / 1024), (uint64_t)deleted);
+                }
+
+                /* If still critically low, fall back to C:\ */
+                {
+                    uint64_t recheck = 0;
+                    int recheck_known = fat32_get_free_bytes(bb_vol, &recheck) == 0;
+                    uint32_t min_free_mib = 16;  /* TODO: registry HKLM\SYSTEM\BlackBox\MinFreeMiB */
+                    if (recheck_known && recheck < (uint64_t)min_free_mib * 1024 * 1024) {
+                        klog(LOG_ERROR, "boot",
+                             "BlackBox: critically low (%u MiB free, min %u) "
+                             "-- falling back to C:\\ for this session",
+                             (uint32_t)(recheck / (1024*1024)),
+                             (uint64_t)min_free_mib);
+                        /* Force klog to C:\ by marking X:\ unavailable
+                         * for log resolution */
+                        extern int klog_using_blackbox;
+                        extern const char *klog_dir;
+                        klog_using_blackbox = 0;
+                        klog_dir = KLOG_DIR_FALLBACK;
+                    }
+                }
+            }
+        }
+    }
+}
+
 void boot_phase2(void)
 {
     uint32_t i;
@@ -853,144 +1004,7 @@ void boot_phase2(void)
         }
     }
 
-    /* --- BlackBox disk space management --- */
-    if (vfs_is_mounted('X')) {
-        struct vfs_node *x_root = vfs_get_drive_root('X');
-        struct fat32_volume *bb_vol = x_root ?
-            fat32_volume_from_root(x_root) : (struct fat32_volume *)0;
-
-        if (bb_vol) {
-            uint64_t free_bytes = fat32_get_free_bytes(bb_vol);
-            uint64_t total_bytes = fat32_get_total_bytes(bb_vol);
-            uint32_t pct = total_bytes > 0
-                         ? (uint32_t)((free_bytes * 100) / total_bytes) : 0;
-            if (pct > 100) pct = 100;  /* clamp: FSInfo can over-report */
-
-            klog(LOG_INFO, "boot", "BlackBox: %u MiB free (%u%%)",
-                 (uint32_t)(free_bytes / (1024 * 1024)), (uint64_t)pct);
-
-            /* WER retention: always-enforced cap once per boot at mount
-             * (Win11 MaxArchiveCount style). Runs outside the low-space gate
-             * so a crash loop cannot accumulate reports between low-space
-             * events. Self-logs the pruned count. */
-            wer_prune_reports("X:\\Crash\\WER", WER_MAX_REPORTS);
-
-            /* Cleanup if < 10% free */
-            if (pct < 10) {
-                uint32_t deleted = 0;
-                uint32_t max_sessions = 10;  /* TODO: registry HKLM\SYSTEM\BlackBox\MaxBootSessions */
-                struct vfs_node *boot_dir;
-
-                /* Delete oldest files in Boot\ beyond max_sessions */
-                boot_dir = vfs_open("X:\\Boot", VFS_O_READ);
-                if (boot_dir) {
-                    uint32_t file_count = 0;
-                    struct vfs_dirent ent, *de = &ent;
-                    uint32_t idx = 0;
-
-                    /* Count files */
-                    while (vfs_readdir_entry(boot_dir, idx++, de) == VFS_DIR_ENTRY)
-                        if (de->type == VFS_FILE) file_count++;
-
-                    /* Delete oldest if over limit */
-                    if (file_count > max_sessions) {
-                        idx = 0;
-                        while (vfs_readdir_entry(boot_dir, idx, de) == VFS_DIR_ENTRY
-                               && file_count > max_sessions) {
-                            if (de->type == VFS_FILE) {
-                                char path[VFS_MAX_PATH];
-                                if (!boot_blackbox_cleanup_path(path, sizeof(path),
-                                                                "X:\\Boot\\",
-                                                                de->name)) {
-                                    klog(LOG_WARN, "boot",
-                                         "BlackBox: cleanup skipped an over-long Boot\\ name");
-                                } else if (vfs_unlink(path) == 0) {
-                                    deleted++;
-                                    file_count--;
-                                    continue;  /* re-read same index */
-                                }
-                            }
-                            idx++;
-                        }
-                    }
-                    vfs_close(boot_dir);
-                }
-
-                /* Delete rotated logs (.1, .2, .3) in Logs\ */
-                {
-                    struct vfs_node *logs_dir = vfs_open("X:\\Logs", VFS_O_READ);
-                    if (logs_dir) {
-                        uint32_t idx2 = 0;
-                        struct vfs_dirent ent2, *de2 = &ent2;
-                        while (vfs_readdir_entry(logs_dir, idx2, de2) == VFS_DIR_ENTRY) {
-                            /* Match only actual rotated logs: a regular file
-                             * named *.log.N or *.jsonl.N (the rotate_log_file
-                             * naming). Requiring VFS_FILE + the .log/.jsonl
-                             * infix avoids deleting unrelated artifacts (or a
-                             * directory) that merely end in ".<digit>". */
-                            int len = 0;
-                            while (de2->name[len]) len++;
-                            if (de2->type == VFS_FILE
-                                && len >= 2 && de2->name[len-2] == '.'
-                                && de2->name[len-1] >= '1'
-                                && de2->name[len-1] <= '9'
-                                && (bb_name_contains(de2->name, ".log")
-                                    || bb_name_contains(de2->name, ".jsonl"))) {
-                                char path[VFS_MAX_PATH];
-                                if (!boot_blackbox_cleanup_path(path, sizeof(path),
-                                                                "X:\\Logs\\",
-                                                                de2->name)) {
-                                    klog(LOG_WARN, "boot",
-                                         "BlackBox: cleanup skipped an over-long Logs\\ name");
-                                } else if (vfs_unlink(path) == 0) {
-                                    deleted++;
-                                    continue;
-                                }
-                            }
-                            idx2++;
-                        }
-                        vfs_close(logs_dir);
-                    }
-                }
-
-                /* Emergency WER prune in the low-space path (the mount-time
-                 * cap above usually already satisfied this). */
-                deleted += wer_prune_reports("X:\\Crash\\WER", WER_MAX_REPORTS);
-
-                if (deleted > 0) {
-                    uint64_t new_free = fat32_get_free_bytes(bb_vol);
-                    /* Clamp: concurrent klog writes to X:\Logs can consume
-                     * space during cleanup, so new_free may dip below the
-                     * pre-cleanup value -- avoid a uint64 underflow that
-                     * would report a nonsense freed amount. */
-                    uint64_t freed = (new_free >= free_bytes)
-                                   ? new_free - free_bytes : 0;
-                    klog(LOG_WARN, "boot",
-                         "BlackBox: cleanup freed %u KiB (%u files removed)",
-                         (uint64_t)(freed / 1024), (uint64_t)deleted);
-                }
-
-                /* If still critically low, fall back to C:\ */
-                {
-                    uint64_t recheck = fat32_get_free_bytes(bb_vol);
-                    uint32_t min_free_mib = 16;  /* TODO: registry HKLM\SYSTEM\BlackBox\MinFreeMiB */
-                    if (recheck < (uint64_t)min_free_mib * 1024 * 1024) {
-                        klog(LOG_ERROR, "boot",
-                             "BlackBox: critically low (%u MiB free, min %u) "
-                             "-- falling back to C:\\ for this session",
-                             (uint32_t)(recheck / (1024*1024)),
-                             (uint64_t)min_free_mib);
-                        /* Force klog to C:\ by marking X:\ unavailable
-                         * for log resolution */
-                        extern int klog_using_blackbox;
-                        extern const char *klog_dir;
-                        klog_using_blackbox = 0;
-                        klog_dir = KLOG_DIR_FALLBACK;
-                    }
-                }
-            }
-        }
-    }
+    boot_blackbox_manage_space();
 
     /* End of the BlackBox X:\ skeleton + cleanup window -- pet the watchdog
      * (boot_progress supersets the raw POST16 port-0x80 write with a WDAT pet

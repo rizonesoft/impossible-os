@@ -174,7 +174,7 @@ static void test_bb_free_space(void)
     vol = fat32_volume_from_root(root);
     if (!vol) { TEST_SKIP("not FAT32"); return; }
 
-    free_bytes = fat32_get_free_bytes(vol);
+    TEST_ASSERT_EQ(fat32_get_free_bytes(vol, &free_bytes), 0, "BlackBox free space is known");
     TEST_ASSERT(free_bytes > 0, "BlackBox free space > 0");
 }
 

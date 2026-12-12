@@ -2312,6 +2312,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: every size extension flushes the FAT cache first; allocation stops at the first unreadable FAT sector; a fresh cluster is built in the caller scratch
 - [x] FAT scans read the FAT an entry at a time, and a free count over a bad sector was published short (performance pass at `60844c505`, 2 P2 + P3)
   - Fixed as one class: allocation and the free count read each FAT sector once from a checked snapshot; an unreadable FAT leaves the count unknown; a fresh write grows its scratch
+- [x] An unreadable FAT read as a full volume and could delete BlackBox logs, and a cyclic chain could hang its release (performance pass at `9c58e5b0f`, 2 P1 + P3)
+  - Fixed: free space returns a status, and cleanup runs only on a known count; fat32_free_chain is bounded and stops at an entry it cannot clear; fresh scratch is freed before it grows
 
 
 

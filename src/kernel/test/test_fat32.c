@@ -3023,6 +3023,53 @@ static void test_fat32_free_count_unknown_on_unreadable_fat(void)
     fx_close(&fx);
 }
 
+/* Free space that cannot be counted is reported unknown, never as a full
+ * volume: the boot-time BlackBox cleanup deletes logs on a full one. */
+static void test_fat32_free_bytes_unknown_is_not_full(void)
+{
+    struct fx_volume fx;
+    uint64_t bytes = 1;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx.vol->fsinfo_free_count = FSINFO_UNKNOWN;
+    scache_invalidate(fx.vol);
+    fx.fail_read_lba = FX_RESERVED + 1u;
+    TEST_ASSERT_EQ(fat32_get_free_bytes(fx.vol, &bytes), -1, "free space over an unreadable FAT is unknown");
+    fx.fail_read_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(bytes, 0u, "with nothing to read as a size");
+    TEST_ASSERT_EQ(fat32_get_free_bytes(fx.vol, &bytes), 0, "and known again once the FAT reads");
+    TEST_ASSERT(bytes > 0u, "as a real amount");
+    fx_close(&fx);
+}
+
+/* Freeing a cyclic chain whose entries cannot be cleared (the FAT cache is
+ * stuck behind a failed write-back) ends, and counts nothing as freed. */
+static void test_fat32_free_chain_cycle_with_stuck_cache_ends(void)
+{
+    struct fx_volume fx;
+    static uint8_t blk[512];
+    uint32_t *disk_fat;
+    uint32_t k, before;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    disk_fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    disk_fat[200] = 200u;                          /* a chain that loops on itself */
+    scache_invalidate(fx.vol);
+    memset(blk, 'd', sizeof(blk));
+    for (k = 0; k < SCACHE_SLOTS; k++)
+        (void)fat32_write_sector(fx.vol, FX_SECTORS - 1u - k, blk);
+    fx.fail_write_lba = FX_SECTORS - 1u;
+    fx.vol->fsinfo_free_count = 100u;
+    before = fx.vol->fsinfo_free_count;
+    TEST_KLOG_EXPECT("fat32", "Write-back of sector 4095 failed");
+    fat32_free_chain(fx.vol, 200u);
+    fx.fail_write_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fx.vol->fsinfo_free_count, before, "the release ends, counting nothing it could not clear");
+    fx_close(&fx);
+}
+
 /* A fresh cluster built in the caller's scratch zeros only what the data
  * leaves uncovered, and lands whole. */
 static void test_fat32_fill_fresh_cluster_in_scratch(void)
@@ -3315,6 +3362,10 @@ void test_register_fat32(void)
                             test_fat32_alloc_reads_fat_sector_once_uncached, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a free count over an unreadable FAT is unknown",
                             test_fat32_free_count_unknown_on_unreadable_fat, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: unknown free space is not a full volume",
+                            test_fat32_free_bytes_unknown_is_not_full, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: freeing a cyclic chain through a stuck cache ends",
+                            test_fat32_free_chain_cycle_with_stuck_cache_ends, TEST_CAT_FS);
     test_suite_register_cat("FAT32: alias tails come from one walk of the directory",
                             test_fat32_alias_tails_from_one_walk, TEST_CAT_FS);
     test_suite_register_cat("FAT32: a base with its own tilde still sees its taken aliases",

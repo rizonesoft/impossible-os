@@ -413,12 +413,14 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
              * scratch grows to a cluster here, rather than a second buffer
              * being taken beside it. */
             if (span_bytes < bytes_per_cluster && to_write < bytes_per_cluster) {
-                uint8_t *whole = (uint8_t *)kmalloc(bytes_per_cluster);
-
-                if (whole) {
-                    kfree(cluster_buf);
-                    cluster_buf = whole;
-                    span_bytes = bytes_per_cluster;
+                /* The small scratch goes first, so the two are never live
+                 * together; no cluster buffer fails the write here. */
+                kfree(cluster_buf);
+                span_bytes = bytes_per_cluster;
+                cluster_buf = (uint8_t *)kmalloc(bytes_per_cluster);
+                if (!cluster_buf) {
+                    fat32_free_chain(vol, cluster);
+                    break;
                 }
             }
             if (fat32_fill_fresh_cluster(vol, cluster, cluster_offset, buffer + bytes_written,
@@ -1257,16 +1259,21 @@ struct vfs_node *fat32_get_root(struct fat32_volume *vol)
     return &vol->root_file.node;
 }
 
-uint64_t fat32_get_free_bytes(struct fat32_volume *vol)
+int fat32_get_free_bytes(struct fat32_volume *vol, uint64_t *out)
 {
-    if (!vol)
-        return 0;
-    uint32_t free_cl = vol->fsinfo_free_count;
-    if (free_cl == 0xFFFFFFFF)  /* FSINFO_UNKNOWN */
+    uint32_t free_cl;
+
+    if (out)
+        *out = 0;
+    if (!vol || !out)
+        return -1;
+    free_cl = vol->fsinfo_free_count;
+    if (free_cl == FSINFO_UNKNOWN)
         free_cl = fat32_count_free_clusters(vol);
-    if (free_cl == 0xFFFFFFFF)  /* the FAT could not be read: claim no space */
-        return 0;
-    return (uint64_t)free_cl * vol->bpb.sectors_per_cluster * 512;
+    if (free_cl == FSINFO_UNKNOWN)   /* the FAT could not be read: unknown, not full */
+        return -1;
+    *out = (uint64_t)free_cl * vol->bpb.sectors_per_cluster * 512;
+    return 0;
 }
 
 uint64_t fat32_get_total_bytes(struct fat32_volume *vol)
