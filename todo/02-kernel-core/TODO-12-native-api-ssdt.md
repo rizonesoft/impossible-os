@@ -2334,6 +2334,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: a duplicate is dropped only when both names record one size (no re-walk); a data entry without a cluster is refused; the mirror compare stops on a failed write; writes refuse cluster 1
 - [x] A write over a free or looping link, or into a size with no chain, could overwrite data, and fsck matched names in quadratic time
   - Fixed: only an end marker grows a chain, a write past the old size checks the chain ends, truncate grows with zeros, fsck keys names in a hash (performance pass, round 49).
+- [x] A cycle inside the size, a growth publishing its size before its link, and whole-chain walks per write could corrupt data or cost quadratic time
+  - Fixed: writes walk a chain proven clean from a per-file cursor kept by a FAT generation; growth reuses surplus, zeros only exposed bytes and flushes its link first (round 50).
 
 
 

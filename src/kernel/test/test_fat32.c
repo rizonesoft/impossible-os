@@ -723,7 +723,8 @@ static void test_fat32_size_update_moves_one_sector(void)
 
     /* Bytes 100..2099 span data sectors 0..4: only the two boundary sectors are
      * read, an interior one that cannot be read is never asked for, and the
-     * bytes before the write survive. */
+     * bytes before the write survive. The gap from the old end (16) to 100 is
+     * zeroed first: one more read and write of sector 0. */
     {
         static uint8_t big[2000];
         uint8_t head[4];
@@ -735,10 +736,12 @@ static void test_fat32_size_update_moves_one_sector(void)
         TEST_ASSERT_EQ(fat32_file_ops.write(log, 100u, sizeof(big), big), (int)sizeof(big),
                        "an unaligned write over five sectors lands");
         fx.fail_read_lba = FX_NO_FAULT;
-        TEST_ASSERT_EQ(fx.watch_sectors, 2u, "reading only its two boundary sectors");
-        TEST_ASSERT_EQ(fx.watch_writes, 5u, "and writing the five it touches");
+        TEST_ASSERT_EQ(fx.watch_sectors, 3u, "reading the gap's sector and the two boundary sectors");
+        TEST_ASSERT_EQ(fx.watch_writes, 6u, "and writing the gap and the five it touches");
         TEST_ASSERT_EQ(fat32_file_ops.read(log, 0, 4, head), 4, "the head reads back");
         TEST_ASSERT(memcmp(head, "line", 4) == 0, "with the bytes before the write kept");
+        TEST_ASSERT_EQ(fat32_file_ops.read(log, 96, 4, head), 4, "the gap reads back");
+        TEST_ASSERT(head[0] == 0 && head[3] == 0, "as zeros");
 
         /* A read fetches the sectors it needs, and a bad sector outside it
          * does not fail it. */
@@ -4150,6 +4153,180 @@ static void test_fat32_append_over_self_link_refused(void)
     fx_append_over_link(1);
 }
 
+/* A 513-byte file whose first cluster links to itself: an append at 513 would
+ * land on byte 1 of the first cluster, inside the recorded size. */
+static void test_fat32_append_inside_self_loop_refused(void)
+{
+    struct fx_volume fx;
+    struct fat32_file f;
+    static uint8_t blk[513], back[4];
+    uint32_t c;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "F.BIN"), 0, "file created");
+    fx_file_from_entry(&fx, "F.BIN", &f);
+    memset(blk, 'a', sizeof(blk));
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, 513u, blk), 513, "513 bytes written");
+    c = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "F.BIN");
+    fat32_free_chain(fx.vol, fat32_get_fat_entry(fx.vol, c));
+    TEST_ASSERT_EQ(fat32_set_fat_entry(fx.vol, c, c), 0, "the first cluster links to itself");
+    TEST_ASSERT(fat32_file_ops.write(&f.node, 513u, 1u, (const uint8_t *)"b") != 1, "the append is refused");
+    TEST_ASSERT_EQ(f.file_size, 513u, "the size is unchanged");
+    TEST_ASSERT_EQ(fat32_file_ops.read(&f.node, 0, 4u, back), 4, "the start reads");
+    TEST_ASSERT_EQ(back[1], (uint8_t)'a', "byte 1 is unchanged");
+    fx_close(&fx);
+}
+
+/* A three-cluster file whose second cluster links back to the first, after a
+ * write proved the chain: an overwrite at its third cluster (inside the size)
+ * would land on the first. */
+static void test_fat32_overwrite_inside_cycle_refused(void)
+{
+    struct fx_volume fx;
+    struct fat32_file f;
+    static uint8_t blk[1536], back[512];
+    uint32_t x, y;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "F.BIN"), 0, "file created");
+    fx_file_from_entry(&fx, "F.BIN", &f);
+    memset(blk, 'a', sizeof(blk));
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, 1536u, blk), 1536, "three clusters written");
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 1100u, 1u, (const uint8_t *)"a"), 1, "a write proves the chain");
+    x = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "F.BIN");
+    y = fat32_get_fat_entry(fx.vol, x);
+    fat32_free_chain(fx.vol, fat32_get_fat_entry(fx.vol, y));
+    TEST_ASSERT_EQ(fat32_set_fat_entry(fx.vol, y, x), 0, "the second cluster links back to the first");
+    memset(blk, 'b', 512u);
+    TEST_ASSERT(fat32_file_ops.write(&f.node, 1024u, 512u, blk) != 512, "the overwrite is refused");
+    TEST_ASSERT_EQ(fat32_file_ops.read(&f.node, 0, 512u, back), 512, "the first cluster reads");
+    TEST_ASSERT_EQ(back[0], (uint8_t)'a', "unchanged");
+    fx_close(&fx);
+}
+
+/* A one-cluster file grown to two: the link reaches the disk before the size.
+ * With the link's FAT sector failing to write, the growth fails and the entry
+ * keeps its size; a retry once the device recovers succeeds and reads zeros. */
+static void test_fat32_grow_link_before_size(void)
+{
+    struct fx_volume fx;
+    struct fat32_file f;
+    struct fat32_dirent_loc loc;
+    static uint8_t blk[512], back[1000];
+    uint32_t c, k, bad = 0;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "F.BIN"), 0, "file created");
+    fx_file_from_entry(&fx, "F.BIN", &f);
+    memset(blk, 'x', sizeof(blk));
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, 512u, blk), 512, "one cluster written");
+    c = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "F.BIN");
+    TEST_ASSERT(c < 128u, "its FAT entry is in the first FAT sector");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    fx.vol->fsinfo_next_free = 300u;                 /* the new cluster's entry is in another sector */
+    fx.fail_write_lba = fx.vol->bpb.first_fat_sector + (c * 4u) / 512u;
+    TEST_ASSERT(fat32_file_ops.truncate(&f.node, 1000u) != 0, "the growth fails with its link");
+    fx.fail_write_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(fat32_dir_lookup(fx.vol, FX_ROOT_CLUSTER, "F.BIN", &loc), 1, "the entry is found");
+    TEST_ASSERT_EQ(loc.de.file_size, 512u, "and keeps its size");
+    TEST_ASSERT_EQ(fat32_file_ops.truncate(&f.node, 1000u), 0, "the retry succeeds");
+    TEST_ASSERT_EQ(fat32_file_ops.read(&f.node, 0, 1000u, back), 1000, "every byte reads");
+    for (k = 512u; k < 1000u; k++)
+        bad += back[k] != 0;
+    TEST_ASSERT_EQ(bad, 0u, "the grown bytes are zeros");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "fsck finds the chain whole");
+    fx_close(&fx);
+}
+
+/* A growth whose size update failed leaves a longer chain under the old size;
+ * the same growth again reuses it. */
+static void test_fat32_grow_retry_after_failed_size(void)
+{
+    struct fx_volume fx;
+    struct fat32_file f;
+    static uint8_t blk[512], back[1000];
+    uint32_t k, bad = 0;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "F.BIN"), 0, "file created");
+    fx_file_from_entry(&fx, "F.BIN", &f);
+    memset(blk, 'x', sizeof(blk));
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, 512u, blk), 512, "one cluster written");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    fx.fail_write_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER);   /* the entry's sector */
+    TEST_ASSERT(fat32_file_ops.truncate(&f.node, 1000u) != 0, "the size update fails");
+    fx.fail_write_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(f.file_size, 512u, "the size is unchanged");
+    TEST_ASSERT_EQ(fat32_file_ops.truncate(&f.node, 1000u), 0, "the same growth succeeds");
+    TEST_ASSERT_EQ(fat32_file_ops.read(&f.node, 0, 1000u, back), 1000, "every byte reads");
+    for (k = 512u; k < 1000u; k++)
+        bad += back[k] != 0;
+    TEST_ASSERT_EQ(bad, 0u, "the grown bytes are zeros");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    TEST_ASSERT_EQ(fat32_fsck(fx.vol, 0), 0, "fsck finds the chain whole");
+    fx_close(&fx);
+}
+
+/* Growing a one-byte file to two bytes on an eight-sector cluster reads and
+ * writes one sector, not the rest of the cluster. */
+static void test_fat32_small_grow_writes_one_sector(void)
+{
+    struct fx_volume fx;
+    struct fat32_file f;
+    uint8_t back[2];
+    uint32_t c;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    fx.vol->bpb.sectors_per_cluster = 8u;
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "F.BIN"), 0, "file created");
+    fx_file_from_entry(&fx, "F.BIN", &f);
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, 1u, (const uint8_t *)"x"), 1, "one byte written");
+    c = fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "F.BIN");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    fx.watch_lo = cluster_to_sector(fx.vol, c);
+    fx.watch_hi = fx.watch_lo + 8u;
+    fx.watch_sectors = 0;
+    fx.watch_writes = 0;
+    TEST_ASSERT_EQ(fat32_file_ops.truncate(&f.node, 2u), 0, "grown by one byte");
+    TEST_ASSERT_EQ(fx.watch_writes, 1u, "writing one data sector");
+    TEST_ASSERT_EQ(fx.watch_sectors, 1u, "after reading it");
+    TEST_ASSERT_EQ(fat32_file_ops.read(&f.node, 0, 2u, back), 2, "both bytes read");
+    TEST_ASSERT(back[0] == 'x' && back[1] == 0, "the old byte and a zero");
+    fx_close(&fx);
+}
+
+/* An append after a long write starts where that write ended: with the cache
+ * cold, it reads the FAT sector of the chain's end, not every sector the chain
+ * crosses from its start. */
+static void test_fat32_append_starts_at_cursor(void)
+{
+    struct fx_volume fx;
+    struct fat32_file f;
+    static uint8_t blk[300u * 512u];
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "F.BIN"), 0, "file created");
+    fx_file_from_entry(&fx, "F.BIN", &f);
+    memset(blk, 'a', sizeof(blk));
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, 0, sizeof(blk), blk), (int)sizeof(blk),
+                   "300 clusters written (three FAT sectors of links)");
+    TEST_ASSERT_EQ(scache_flush(fx.vol), 0, "on disk");
+    scache_invalidate(fx.vol);
+    fx.watch_lo = fx.vol->bpb.first_fat_sector;
+    fx.watch_hi = fx.watch_lo + FX_FAT_SECTORS;
+    fx.watch_sectors = 0;
+    TEST_ASSERT_EQ(fat32_file_ops.write(&f.node, sizeof(blk), 1u, (const uint8_t *)"b"), 1, "a byte appended");
+    TEST_ASSERT(fx.watch_sectors <= 2u, "reading the FAT near the end only");
+    fx_close(&fx);
+}
+
 /* A two-cluster file whose second cluster links back to the first: an append
  * would write onto the first cluster's bytes. */
 static void test_fat32_append_over_cycle_refused(void)
@@ -4573,15 +4750,17 @@ static void test_fat32_read_only_refuses_changing_opens(void)
 static void test_fat32_half_linked_cluster_stays_allocated(void)
 {
     struct fx_volume fx;
-    uint32_t c, link;
+    uint32_t c, n, link;
 
     TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
     if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
     c = FX_FAR_CLUSTER;                              /* its FAT entry sits apart from the free ones */
     TEST_ASSERT_EQ(fat32_set_fat_entry(fx.vol, c, 0x0FFFFFFFu), 0, "a cluster ends a one-cluster chain");
+    n = fat32_alloc_cluster(fx.vol);
+    TEST_ASSERT(n >= 2u && n != c, "a cluster to link is allocated");
     fx_cold(&fx);
     fx.fail_read_lba = fx.vol->bpb.first_fat_sector + fx.vol->bpb.fat_size_sectors + (c * 4u) / 512u;
-    TEST_ASSERT_EQ(fat32_extend_chain(fx.vol, c), 0u, "a link the mirror cannot take fails the extension");
+    TEST_ASSERT(fat32_link_fresh(fx.vol, c, n) != 0, "a link the mirror cannot take fails the extension");
     fx.fail_read_lba = FX_NO_FAULT;
     fx_cold(&fx);
     link = fat32_get_fat_entry(fx.vol, c);
@@ -4785,6 +4964,18 @@ void test_register_fat32(void)
                             test_fat32_append_over_free_link_refused, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an append over a self link is refused",
                             test_fat32_append_over_self_link_refused, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an append inside a self loop is refused",
+                            test_fat32_append_inside_self_loop_refused, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an overwrite inside a cycle is refused",
+                            test_fat32_overwrite_inside_cycle_refused, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a growth links before its size",
+                            test_fat32_grow_link_before_size, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a growth retried after a failed size",
+                            test_fat32_grow_retry_after_failed_size, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a small growth writes one sector",
+                            test_fat32_small_grow_writes_one_sector, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an append starts at the cursor",
+                            test_fat32_append_starts_at_cursor, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an append over a cycle is refused",
                             test_fat32_append_over_cycle_refused, TEST_CAT_FS);
     test_suite_register_cat("FAT32: growing a file allocates zeros",

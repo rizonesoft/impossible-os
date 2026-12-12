@@ -157,6 +157,8 @@ int fat32_compare_repair_fats(struct fat32_volume *vol, int flags)
 
     if (vol->bpb.num_fats < 2)
         return 0;
+    if (fix)
+        vol->fat_gen++;     /* a repair may rewrite the first FAT */
 
     for (s = 0; s < fat_size; s++) {
         uint32_t i;
@@ -434,8 +436,22 @@ uint32_t fat32_get_fat_entry(struct fat32_volume *vol, uint32_t cluster)
 /* Write `value` into every FAT copy. 0 on success; -1 when nothing changed
  * (the first copy failed); FAT32_SET_PARTIAL when an earlier copy changed and
  * a later one failed, so the copies now disagree. */
+static int fat32_set_fat_entry_gen(struct fat32_volume *vol, uint32_t cluster,
+                                   uint32_t value, int keep_gen);
+
 int fat32_set_fat_entry(struct fat32_volume *vol, uint32_t cluster,
                          uint32_t value)
+{
+    return fat32_set_fat_entry_gen(vol, cluster, value, 0);
+}
+
+int fat32_set_fat_link(struct fat32_volume *vol, uint32_t cluster, uint32_t value)
+{
+    return fat32_set_fat_entry_gen(vol, cluster, value, 1);
+}
+
+static int fat32_set_fat_entry_gen(struct fat32_volume *vol, uint32_t cluster,
+                                   uint32_t value, int keep_gen)
 {
     uint32_t fat_offset = cluster * 4;
     uint32_t entry_offset = fat_offset % 512;
@@ -452,6 +468,10 @@ int fat32_set_fat_entry(struct fat32_volume *vol, uint32_t cluster,
             return fi ? FAT32_SET_PARTIAL : -1;
 
         existing = *(uint32_t *)&vol->sector_buf[entry_offset];
+        /* Marking a free cluster allocated changes no chain; anything else
+         * may, so every proven chain is checked again (fat32_file). */
+        if (fi == 0 && !keep_gen && (existing & 0x0FFFFFFF) != FAT32_FREE)
+            vol->fat_gen++;
         existing = (existing & 0xF0000000) | (value & 0x0FFFFFFF);
         *(uint32_t *)&vol->sector_buf[entry_offset] = existing;
 

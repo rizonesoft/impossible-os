@@ -116,6 +116,16 @@ struct fat32_file {
     uint8_t  in_use;               /* open-node slot holds a file (open_files[] only) */
     struct fat32_volume *volume;   /* back-pointer to owning volume */
     uint64_t last_use;             /* open-node slot's last lookup (open_files[] only) */
+    /* The chain from chain_first was proven to reach its end marker with no
+     * free, bad or repeated cluster while the volume's fat_gen was chain_gen,
+     * and cluster cur_cluster is its cur_index-th. Valid only while all three
+     * still match (fat32_chain_known): a write then starts from the cursor
+     * and needs no cycle check, so sequential appends walk no chain. */
+    uint8_t  chain_ok;
+    uint32_t chain_first;
+    uint64_t chain_gen;
+    uint32_t cur_index;
+    uint32_t cur_cluster;
 };
 
 /* Per-volume state -- one for each mounted FAT32 partition.
@@ -168,6 +178,11 @@ struct fat32_volume {
     mutex_t             sync_mutex;
     /* Volume health */
     uint8_t             volume_dirty;   /* 1 if FAT[1] dirty bit was clear on mount */
+    /* Moves on every FAT change that can shorten, cut, free or relink a chain
+     * (any change to an entry that was not free, except fat32_link_fresh's link
+     * of a just-allocated cluster after a chain's end), and around fsck. A
+     * chain proven clean stays clean while it does not move. Under vol->lock. */
+    uint64_t            fat_gen;
 };
 
 /* ---- fat32_core.c: String helpers, sector I/O, cache, FAT ops ---- */
@@ -307,12 +322,15 @@ void     fat32_free_count_lost(struct fat32_volume *vol);
 /* Cluster allocation */
 uint32_t fat32_alloc_cluster(struct fat32_volume *vol);
 void     fat32_free_chain(struct fat32_volume *vol, uint32_t cluster);
-uint32_t fat32_extend_chain(struct fat32_volume *vol, uint32_t last);
 int      fat32_zero_cluster(struct fat32_volume *vol, uint32_t cluster);
 int      fat32_fill_fresh_cluster(struct fat32_volume *vol, uint32_t cluster, uint32_t off,
                                   const uint8_t *data, uint32_t len, uint8_t *scratch,
                                   uint32_t scratch_len);
 int      fat32_link_fresh(struct fat32_volume *vol, uint32_t last, uint32_t next);
+/* fat32_set_fat_entry that leaves fat_gen alone: only for linking `value`, a
+ * cluster just allocated (its entry an end marker), after `cluster`, the end of
+ * a chain. That link cannot shorten a chain or close a cycle. */
+int      fat32_set_fat_link(struct fat32_volume *vol, uint32_t cluster, uint32_t value);
 
 /* ---- fat32_dir.c: Directory operations ---- */
 

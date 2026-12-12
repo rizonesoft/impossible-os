@@ -657,6 +657,7 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
     uint32_t i;
 
     if (!vol) return -1;
+    vol->fat_gen++;         /* fsck's repairs reach chains any open file has proven */
 
     klog(LOG_INFO, "fsck", "FAT32 fsck starting (%s mode)",
          fix ? "repair" : "read-only");

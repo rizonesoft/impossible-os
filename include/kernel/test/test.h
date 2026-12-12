@@ -31,12 +31,14 @@
  * raised 2026-05-10 from 1024 to 2048 after the cap was hit again
  * (1024 + 42 dropped on the 2026-05-10 boot-suite run); raised 2026-07-14
  * from 2048 to 4096 after the ABI suite crossed 2048 (TODO-22 s12 drive-cwd
- * tests). Each slot is 24 bytes, so 4096 is ~96 KiB of PMM frames. When
+ * tests); raised 2026-12-12 from 4096 to 8192 when the full suite reached
+ * 4096 (FAT32 write-path tests). Each slot is 24 bytes, so 8192 is ~192 KiB
+ * of PMM frames, taken at runner init and never in the kernel image. When
  * suite_count approaches TEST_MAX_SUITES again, revisit the testing
  * infrastructure: consider kunit-style conditional compilation,
  * parallel execution on SMP, or splitting into loadable test modules.
  * Current growth rate: ~5 suites per TODO section. */
-#define TEST_MAX_SUITES     4096
+#define TEST_MAX_SUITES     8192
 #define TEST_MAX_NAME_LEN   32
 
 /* ---- Test categories for selective execution ---- */
@@ -125,7 +127,7 @@ typedef struct {
     uint32_t suites_passed;
     uint32_t suites_failed;
     const char *current_suite;
-    /* TEST_MAX_SUITES slots (about 96 KiB) in whole PMM frames reached
+    /* TEST_MAX_SUITES slots (about 192 KiB) in whole PMM frames reached
      * through the direct map, taken by test_runner_init() and kept for the
      * boot, never in the kernel image: the image must end below USER_BASE.
      * NULL until then, and a registration with no table is refused. */
