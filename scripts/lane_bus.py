@@ -2278,12 +2278,19 @@ def _prepare_worker(
     with lanes.bus_lock():
         handoffs_data = _load_handoffs()
     pending = _pending_worker_reset(repo_root, lane_map, lane, handoffs_data)
+    # The worktree is resolved once, against the primary checkout the map's paths are relative to, and that one
+    # path is both verified and recorded: a link redirected between the two can never record an unverified checkout.
+    wt = None if lane == lanes.MAIN else _lane_worktree(repo_root, lane_map, lane)
     base = "" if pending else _verify_and_prepare_worker_base(
-        repo_root, lane_map, lane, lcfg, requested_base=requested_base,
+        repo_root, lane_map, lane, lcfg, requested_base=requested_base, wt=wt,
     )
     branch = _lane_branch(lane, lcfg)
-    worktree = "" if lane == lanes.MAIN else str(_worktree_path(repo_root, lane_map, lane))
-    return _WorkerPrep(base, pending, _landed_handoffs(handoffs_data, lane), branch, worktree)
+    return _WorkerPrep(base, pending, _landed_handoffs(handoffs_data, lane), branch, str(wt or ""))
+
+
+def _lane_worktree(repo_root: Path, lane_map: dict, lane: str) -> Path:
+    """LANE's worktree as the map names it: relative to the primary checkout, whatever checkout runs this."""
+    return _worktree_path(_primary_root(repo_root), lane_map, lane)
 
 
 def _lane_branch(lane: str, cfg: dict) -> str:
@@ -2299,7 +2306,7 @@ def _prepared_branch(prep: _WorkerPrep, repo_root: Path, cur_map: dict, lane: st
         raise BusError(f"lane {lane}'s branch changed from {prep.branch!r} to {now!r} while its checkout was "
                        "prepared; set the lane up on the new branch, then claim again")
     if lane != lanes.MAIN:
-        wt = str(_worktree_path(repo_root, cur_map, lane))
+        wt = str(_lane_worktree(repo_root, cur_map, lane))
         if wt != prep.worktree:
             raise BusError(f"lane {lane}'s worktree moved from {prep.worktree} to {wt} while its checkout was "
                            "prepared; set the lane up in the new worktree, then claim again")
@@ -2323,11 +2330,14 @@ def _verify_and_prepare_worker_base(
     lcfg: dict,
     *,
     requested_base: str | None = None,
+    wt: Path | None = None,
 ) -> str:
-    """Validate checkout identity/branch/cleanliness and synchronize worker HEAD to a verified main base."""
+    """Validate checkout identity/branch/cleanliness and synchronize worker HEAD to a verified main base. WT, when
+    given, is the worktree already resolved by the caller, verified exactly as the caller will record it."""
     if lane == lanes.MAIN:
         return _git_output(repo_root, "rev-parse", "--verify", "HEAD^{commit}")
-    wt = _worktree_path(repo_root, lane_map, lane)
+    if wt is None:
+        wt = _lane_worktree(repo_root, lane_map, lane)
     if not (wt / ".git").exists():
         raise BusError(f"worker worktree {wt} is missing; run bash scripts/lane.sh setup-worktrees first")
     wt_common = lanes._rev_path(wt, "--path-format=absolute", "--git-common-dir").resolve()

@@ -2263,3 +2263,37 @@ def test_claim_section_from_a_stale_worker_leases_the_path_main_changed_to(four_
     out = _stale_worker_claim(four_repo, monkeypatch, capsys, TODO)
     assert out["status"] == "claimed" and "user/u.c" in out["claim"]["leased_paths"], out
     assert "src/kernel/k.c" not in out["claim"]["leased_paths"], out
+
+
+def test_the_published_worktree_resolves_against_the_primary_checkout(tmp_path, monkeypatch):
+    """The map's worktree paths are relative to the primary checkout: a worker at another depth whose own resolution
+    of `../worker` happens to land on its old checkout is still refused once main points the lane elsewhere."""
+    primary, worker_root = tmp_path / "primary", tmp_path / "x" / "y"
+    for d in (primary, worker_root, tmp_path / "x" / "worker", tmp_path / "worker"):
+        d.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(bus, "_primary_root", lambda _root: primary)
+    cur_map = {"lanes": {"lane-1": {"worktree": "../worker", "branch": "lane/lane-1", "role": "worker"}}}
+    prep = bus._WorkerPrep("a" * 40, None, [], "lane/lane-1", str((tmp_path / "x" / "worker").resolve()))
+    with pytest.raises(bus.BusError, match="worktree moved"):
+        bus._prepared_branch(prep, worker_root, cur_map, "lane-1")
+    prep = prep._replace(worktree=str((tmp_path / "worker").resolve()))
+    assert bus._prepared_branch(prep, worker_root, cur_map, "lane-1") == "lane/lane-1"
+
+
+def test_the_recorded_worktree_is_the_one_verified(tmp_path, monkeypatch):
+    """_prepare_worker resolves the worktree once and records exactly the path it verified, so a link redirected
+    between verification and recording can never put an unverified checkout in the claim."""
+    primary = tmp_path / "primary"
+    primary.mkdir()
+    monkeypatch.setattr(bus, "_primary_root", lambda _root: primary)
+    monkeypatch.setattr(bus, "_load_handoffs", lambda: {"handoffs": {}})
+    monkeypatch.setattr(bus, "_pending_worker_reset", lambda *a, **k: None)
+    verified = []
+
+    def verify(repo_root, lane_map, lane, lcfg, *, requested_base=None, wt=None):
+        verified.append(wt)
+        return "b" * 40
+    monkeypatch.setattr(bus, "_verify_and_prepare_worker_base", verify)
+    lane_map = {"lanes": {"lane-1": {"worktree": "../wt1", "branch": "lane/lane-1", "role": "worker"}}}
+    prep = bus._prepare_worker(tmp_path / "elsewhere", lane_map, "lane-1", lane_map["lanes"]["lane-1"])
+    assert verified and verified[0] is not None and prep.worktree == str(verified[0]), (verified, prep)

@@ -2281,6 +2281,9 @@ Lane 14 ran as a standalone Codex session (`scripts/lane14/lane14.sh`, now retir
 - [x] The section index raises when the file cannot be stat-ed, read or decoded, so an empty index always means a file read (`_section_index`; reconciliation pass)
 
 - [x] The unreadable-file regression fails only the index's own stat, so claim-next reaches admission on Python 3.11, 3.12 and 3.14 (reconciliation pass)
+
+- [x] A claim's worktree check resolves the lane's worktree against the primary checkout, as the map defines it (`_lane_worktree`; closing reconciliation pass)
+- [x] `_prepare_worker` resolves the worktree once and records exactly the path it verified (closing reconciliation pass)
 ## 41. Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins
 
 > **Spawned-by:** section 38 (review)
