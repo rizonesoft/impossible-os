@@ -140,7 +140,8 @@ void fat32_set_clean_marker(struct fat32_volume *vol)
  * mismatched sectors still wrong afterwards: every mismatch without `fix`, or
  * each repair write that failed. `flags` is FAT32_CMP_FIX (repair) and
  * FAT32_CMP_STOP: a caller that refuses an incomplete comparison anyway (fsck)
- * stops at the first unreadable sector instead of reading the rest. */
+ * stops at the first unreadable sector or failed repair write, with -1,
+ * instead of going through the rest. */
 int fat32_compare_repair_fats(struct fat32_volume *vol, int flags)
 {
     int fix = (flags & FAT32_CMP_FIX) != 0;
@@ -192,6 +193,8 @@ int fat32_compare_repair_fats(struct fat32_volume *vol, int flags)
                      "FAT2 repair write failed at sector %u",
                      (uint64_t)s);
                 unrepaired++;
+                if (flags & FAT32_CMP_STOP)
+                    return -1;
             } else {
                 __atomic_store_n(&vol->dirty_since_sync, 1,
                                  __ATOMIC_RELEASE);

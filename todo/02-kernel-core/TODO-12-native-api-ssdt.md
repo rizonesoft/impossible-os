@@ -2330,6 +2330,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: a chain end is repaired only where the size says the file ends; short chains and bad, reserved or broken directory links are refused; checked successors reject non-clusters; a failed drop stops
 - [x] Loop cuts and duplicate drops could lose a file's sized clusters, and an entry naming cluster 1 or a bad marker was read or written (performance at `0ee91cdfc`, 3 P1 + 2 P2)
   - Fixed: file cuts and duplicate drops require the size's clusters; fsck and file read/write refuse invalid first clusters; the lost pass and fsck's mirror compare stop at the first failure
+- [x] Duplicates of different sizes and data entries with no first cluster could lose data; chain re-walks, mirror retries and cluster-1 writes remained (performance at `44aaab153`, 2 P1 + 3 P2)
+  - Fixed: a duplicate is dropped only when both names record one size (no re-walk); a data entry without a cluster is refused; the mirror compare stops on a failed write; writes refuse cluster 1
 
 
 

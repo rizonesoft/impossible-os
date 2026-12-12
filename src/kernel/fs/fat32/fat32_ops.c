@@ -342,6 +342,13 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
     spin_lock(&vol->lock);
 
     cluster = f->first_cluster;
+    if (cluster == 1u) {
+        /* Not a chain and not an empty file: changing it would hide what
+         * the entry's size says is there (fsck refuses it too). */
+        spin_unlock(&vol->lock);
+        kfree(cluster_buf);
+        return -1;
+    }
     if (cluster < 2 || cluster >= FAT32_EOC) {
         cluster = fat32_alloc_cluster(vol);
         if (cluster == 0) {

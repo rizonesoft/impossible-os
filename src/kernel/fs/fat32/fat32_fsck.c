@@ -77,25 +77,6 @@ static int chain_holds(struct fat32_volume *vol, uint32_t start, uint32_t marked
  * refused as above. */
 #define FSCK_NEED_UNKNOWN 0xFFFFFFFFu
 
-/* Whether the chain from `start` holds `need` clusters before it ends: 1 yes,
- * 0 no, -1 a FAT read failed. At most `need` entries are read. */
-static int chain_reaches(struct fat32_volume *vol, uint32_t start, uint32_t need,
-                         uint32_t max_cluster)
-{
-    uint32_t c = start;
-    uint32_t n;
-
-    for (n = 1; n <= need; n++) {
-        if (c < 2 || c >= max_cluster)
-            return 0;
-        if (n == need)
-            break;
-        if (fat32_read_fat_entry(vol, c, &c) != 0)
-            return -1;
-    }
-    return 1;
-}
-
 static uint32_t walk_refuse(int fix, int *traversal_failed, int *repair_failed)
 {
     *traversal_failed = 1;
@@ -270,6 +251,18 @@ static int dirq_push(struct fsck_dirq *q, uint32_t cluster)
     return 0;
 }
 
+/* The size the first name of `fc` in this directory recorded. `here_list`
+ * holds (first cluster, size) pairs; read only for a duplicate name. */
+static uint32_t here_size(const struct fsck_dirq *here_list, uint32_t fc)
+{
+    uint32_t i;
+
+    for (i = 0; i + 1u < here_list->count; i += 2u)
+        if (here_list->items[i] == fc)
+            return here_list->items[i + 1u];
+    return 0xFFFFFFFFu;
+}
+
 /* scan_directory: read one directory's entries (its own chain is already
  * marked in `visited`), marking every file chain it names and putting each
  * subdirectory reached for the first time on `q`. Returns the count of
@@ -356,7 +349,16 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
 
             if (fc == 0 || fc >= FAT32_EOC) {
                 run.next_seq = -1;
-                continue;   /* no chain: an empty file */
+                if (!(de->attr & FAT32_ATTR_DIRECTORY) && de->file_size == 0)
+                    continue;   /* no chain: an empty file */
+                /* A file with bytes, or a directory, has a chain somewhere:
+                 * left unmarked, the lost pass would free it. */
+                klog(LOG_WARN, "fsck", "an entry with data names no first cluster; "
+                     "nothing is repaired");
+                *traversal_failed = 1;
+                if (fix)
+                    *repair_failed = 1;
+                return cross_links;
             }
             if (fc < 2 || fc >= max_cluster) {
                 /* Cluster 1, a bad or reserved marker, or past the volume:
@@ -394,18 +396,16 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
                     klog(LOG_WARN, "fsck", "a file and a directory share cluster %u",
                          (uint64_t)fc);
             }
-            /* The name dropped below must lose nothing: the chain the kept
-             * name walked has to hold every cluster this one's size needs,
-             * whichever of the two came first in the directory. */
-            if (owner > 0 && !(de->attr & FAT32_ATTR_DIRECTORY)) {
-                uint32_t need2 = (uint32_t)(((uint64_t)de->file_size + bytes_per_cluster - 1u) /
-                                            bytes_per_cluster);
-
-                if (chain_reaches(vol, fc, need2, max_cluster) != 1) {
-                    klog(LOG_WARN, "fsck", "a second name of cluster %u needs more of the chain "
-                         "than it holds; nothing is dropped", (uint64_t)fc);
-                    owner = -1;
-                }
+            /* An interrupted rename leaves two names of one size. A second
+             * file name of another size cannot be told from the first (which
+             * length is the file's?), and dropping either could hide data:
+             * refused. The kept name's walk already proved the chain holds
+             * that size, so nothing is read again. */
+            if (owner > 0 && !(de->attr & FAT32_ATTR_DIRECTORY) &&
+                here_size(here_list, fc) != de->file_size) {
+                klog(LOG_WARN, "fsck", "two names of cluster %u record different sizes; "
+                     "nothing is dropped", (uint64_t)fc);
+                owner = -1;
             }
             if (owner < 0) {
                 *traversal_failed = 1;
@@ -452,7 +452,8 @@ static uint32_t scan_directory(struct fat32_volume *vol, uint8_t *visited,
 
             if (!again) {
                 bitset_set(here, fc);
-                if (dirq_push(here_list, fc) != 0) {
+                if (dirq_push(here_list, fc) != 0 ||
+                    dirq_push(here_list, de->file_size) != 0) {
                     klog(LOG_ERROR, "fsck", "cannot grow the directory's name list");
                     *traversal_failed = 1;
                     return cross_links;
@@ -560,7 +561,7 @@ static uint32_t walk_directory(struct fat32_volume *vol, uint8_t *visited,
                                       max_cluster, fix, traversal_failed, repair_failed, &q,
                                       cluster_buf);
         /* Clear only the bits this directory set: one pass per name. */
-        for (i = 0; i < here_list.count; i++)
+        for (i = 0; i + 1u < here_list.count; i += 2u)
             bitset_clear(here, here_list.items[i]);
         here_list.count = 0;
     }
@@ -620,7 +621,7 @@ int fat32_fsck(struct fat32_volume *vol, int fix)
         /* An unreadable FAT sector reads as end-of-chain in the walk below, so
          * a live file's tail would look lost and the freeing pass would clear
          * it. Stop before any repair touches the volume. */
-        klog(LOG_ERROR, "fsck", "FAT unreadable; refusing to walk or repair");
+        klog(LOG_ERROR, "fsck", "FAT mirror unreadable or unrepairable; refusing to walk or repair");
         return -1;
     }
 
