@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1055 of 2949 sections complete (35%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1056 of 2949 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -559,10 +559,10 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D00 T11 §35` | Scripted integrator: rollback and polling performance                                             | none       |    15 |
 | [ ]  | `D00 T11 §36` | Live candidates: Git read failures and deadline misclassification                                 | none       |     2 |
 | [ ]  | `D00 T11 §37` | A handoff that changes an item count still carries its review chain                               | none       |     5 |
-| [/]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins                                    | none       |    31 |
+| [x]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins                                    | none       |    34 |
 | [ ]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                                   | none       |     6 |
 | [ ]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look          | none       |     5 |
-| [ ]  | `D00 T11 §41` | Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins                  | none       |     3 |
+| [ ]  | `D00 T11 §41` | Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins                  | none       |    10 |
 | [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated              | none       |     4 |
 | [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                              | none       |     4 |
 | [x]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                                          | none       |    51 |

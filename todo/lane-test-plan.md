@@ -6,7 +6,7 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 
 | Done | Section       | Deliverable                                                                              | Needs | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------- | ----- | ----: |
-| [/]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins                           | none  |    31 |
+| [x]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins                           | none  |    34 |
 | [ ]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                          | none  |     6 |
 | [ ]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look | none  |     5 |
 | [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                           | none  |    51 |
@@ -23,4 +23,4 @@ The rows lanes 1 to 3 need before they are tested properly: the runner hands int
 | [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated     | none  |     4 |
 | [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                     | none  |     4 |
 
-<!-- track: end sha256=84c4c70bb505f88905af4eb8b9547823fcd3de343ee94ac283045eed67405d53 -->
+<!-- track: end sha256=2a08293b691028af7e7814774e36ce4912dc9d1b5c6bda1ef3a586d58bb11dbe -->

@@ -29,7 +29,7 @@ Lane 10 builds this part (the [lane test plan](lane-test-plan.md) is its order):
 
 | Done | Section       | Deliverable                                                                 | Needs | Items |
 | :--: | ------------- | --------------------------------------------------------------------------- | ----- | ----: |
-| [/]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins              | none  |    31 |
+| [x]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins              | none  |    34 |
 | [ ]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher             | none  |     6 |
 | [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                              | none  |    51 |
 | [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes        | none  |     3 |
@@ -59,4 +59,4 @@ The judge uses and their open follow-ups ([TODO-12](00-infrastructure/TODO-12-sm
 | [ ]  | `D00 T12 §9`  | The smart exit sorts nit-picking well enough to act                                  | none     |    40 |
 | [ ]  | `D00 T12 §10` | Spiral detector threshold: rebase, redesign and legacy stop handling                 | none     |     9 |
 
-<!-- track: end sha256=5549f3c4e0693d2e42e0777a4da792e7ea86c6c81097ed0e3819597f2ba894db -->
+<!-- track: end sha256=9c56a4f285a26c540950f8b57ad07d12c4f248ee0618a50ff658651fb6424e52 -->

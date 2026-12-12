@@ -18,49 +18,49 @@ title: "TODO-11 -- Lanes and Integration"
 
 ## Implementation Order
 
-| ⭐  | Order | Section | Deliverable                                                                                                              | Depends On                                | Status |
-| --- | :---: | :-----: | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------- | :----: |
-| ⭐  |   1   |   §1    | Two engines, one gate set: the lane policy                                                                               | --                                        |  [x]   |
-| ⭐  |   2   |   §2    | The lane map and the commit check                                                                                        | §1                                        |  [x]   |
-| ⭐  |   3   |   §3    | Section claims on origin                                                                                                 | §2                                        |  [/]   |
-| ⭐  |   4   |   §4    | One push queue for every lane                                                                                            | §2                                        |  [/]   |
-| ⭐  |   5   |   §5    | Extra lanes stay light                                                                                                   | §4                                        |  [/]   |
-| ⭐  |   6   |   §6    | The lane command and the userland lane                                                                                   | §3, §4, §5                                |  [/]   |
-| ⭐  |   7   |   §7    | The run knows its lanes                                                                                                  | §6                                        |  [/]   |
-| ⭐  |   8   |   §8    | The Neon driver and its task queue                                                                                       | §6                                        |  [/]   |
-| ⭐  |   9   |   §9    | No lane fault is silent                                                                                                  | §6, §8                                    |  [/]   |
-| ⭐  |  10   |   §10   | Desktop shortcuts for the lanes                                                                                          | §6                                        |  [/]   |
-| ⭐  |  11   |   §11   | Ready UI surfaces go to Neon                                                                                             | §8                                        |  [/]   |
-| ⭐  |  12   |   §12   | Lanes pilot                                                                                                              | §7, §9, §10                               |  [/]   |
-| ⭐  |  13   |   §13   | A lane's ship is judged by its Astra receipt                                                                             | §2                                        |  [/]   |
-| ⭐  |  14   |   §14   | Four-lane Antigravity workflow and parallel test runner                                                                  | §2                                        |  [x]   |
-| ⭐  |  15   |   §15   | Single-transaction lane lifecycle redesign                                                                               | §14                                       |  [x]   |
-| ⭐  |  16   |   §16   | The Claude Orchestrator switch: the runner on main, three agy worker lanes                                               | §15, TODO-08 §77, TODO-12 §3, TODO-08 §82 |  [ ]   |
-| ⭐  |  17   |   §17   | The lane lifecycle's recurring costs                                                                                     | §15                                       |  [ ]   |
-| ⭐  |  18   |   §18   | Review receipts bind to the diff, and workers run the whole chain                                                        | §16                                       |  [x]   |
-| ⭐  |  19   |   §19   | Integration checks follow the paths a batch touches                                                                      | --                                        |  [x]   |
-| ⭐  |  20   |   §20   | The scripted integrator's shadow cycle                                                                                   | §18, §19, TODO-12 §5                      |  [x]   |
-| ⭐  |  21   |   §21   | The runner hands integration to the integrator                                                                           | §24                                       |  [ ]   |
-| ⭐  |  22   |   §22   | Receipt binding and worker handoff: transcript, lock and manifest fixes                                                  | §18                                       |  [ ]   |
-| ⭐  |  23   |   §23   | Integration check scope: path equivalence, stalled checks and guest locks                                                | §19                                       |  [ ]   |
-| ⭐  |  24   |   §24   | The scripted integrator lands live batches                                                                               | §28                                       |  [x]   |
-| ⭐  |  25   |   §25   | The integrator names a red batch's culprit and starts with the lanes                                                     | §24, TODO-12 §8                           |  [ ]   |
-| ⭐  |  26   |   §26   | Shadow cycle: Git config isolation and rollback reporting                                                                | §20                                       |  [x]   |
-| ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                                                               | §20                                       |  [x]   |
-| ⭐  |  28   |   §28   | The integrator builds stamped live candidates                                                                            | §27                                       |  [x]   |
-| ⭐  |  29   |   §29   | Shadow report: landing survival check and rollback detection -- 5 left when its review chain stopped                     | §26, §27                                  |  [x]   |
-| ⭐  |  30   |   §30   | Lane bus: stale calls must not overwrite newer landing receipts -- 13 left when its review chain stopped                 | §27                                       |  [x]   |
-| ⭐  |  31   |   §31   | Shadow report: bounded line alignment -- 2 left when its review chain stopped                                            | §29                                       |  [ ]   |
-| ⭐  |  32   |   §32   | Integrator checkout: symbolic targets and Git metadata trust -- 3 left when its tip-hold class reopened                  | §30                                       |  [ ]   |
-| ⭐  |  33   |   §33   | Live candidates: ambiguous handoff records and stamp cost -- 11 left at the review cap                                   | §28                                       |  [x]   |
-| ⭐  |  34   |   §34   | Scripted integrator: interrupted returns, rollback classing and push target -- 8 left when its landing classes reopened  | §24                                       |  [ ]   |
-| ⭐  |  35   |   §35   | Scripted integrator: rollback and polling performance -- 8 left at the review cap                                        | §24                                       |  [ ]   |
-| ⭐  |  36   |   §36   | Live candidates: Git read failures and deadline misclassification -- 2 left when its review chain stopped                | §33                                       |  [ ]   |
-| ⭐  |  37   |   §37   | A handoff that changes an item count still carries its review chain                                                      | §21, §33                                  |  [ ]   |
-| ⭐  |  38   |   §38   | Temporary lanes 11 to 13 for focus-plan work, with strict pins                                                           | §16                                       |  [x]   |
-| ⭐  |  39   |   §39   | Every lane, 1 to 16, is known to the integrator and the watcher                                                          | §38                                       |  [ ]   |
-| ⭐  |  40   |   §40   | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look                                 | §38                                       |  [ ]   |
-| ⭐  |  41   |   §41   | Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins -- 2 left when its review chain stopped | §38                                       |  [ ]   |
+| ⭐  | Order | Section | Deliverable                                                                                                                | Depends On                                | Status |
+| --- | :---: | :-----: | -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | :----: |
+| ⭐  |   1   |   §1    | Two engines, one gate set: the lane policy                                                                                 | --                                        |  [x]   |
+| ⭐  |   2   |   §2    | The lane map and the commit check                                                                                          | §1                                        |  [x]   |
+| ⭐  |   3   |   §3    | Section claims on origin                                                                                                   | §2                                        |  [/]   |
+| ⭐  |   4   |   §4    | One push queue for every lane                                                                                              | §2                                        |  [/]   |
+| ⭐  |   5   |   §5    | Extra lanes stay light                                                                                                     | §4                                        |  [/]   |
+| ⭐  |   6   |   §6    | The lane command and the userland lane                                                                                     | §3, §4, §5                                |  [/]   |
+| ⭐  |   7   |   §7    | The run knows its lanes                                                                                                    | §6                                        |  [/]   |
+| ⭐  |   8   |   §8    | The Neon driver and its task queue                                                                                         | §6                                        |  [/]   |
+| ⭐  |   9   |   §9    | No lane fault is silent                                                                                                    | §6, §8                                    |  [/]   |
+| ⭐  |  10   |   §10   | Desktop shortcuts for the lanes                                                                                            | §6                                        |  [/]   |
+| ⭐  |  11   |   §11   | Ready UI surfaces go to Neon                                                                                               | §8                                        |  [/]   |
+| ⭐  |  12   |   §12   | Lanes pilot                                                                                                                | §7, §9, §10                               |  [/]   |
+| ⭐  |  13   |   §13   | A lane's ship is judged by its Astra receipt                                                                               | §2                                        |  [/]   |
+| ⭐  |  14   |   §14   | Four-lane Antigravity workflow and parallel test runner                                                                    | §2                                        |  [x]   |
+| ⭐  |  15   |   §15   | Single-transaction lane lifecycle redesign                                                                                 | §14                                       |  [x]   |
+| ⭐  |  16   |   §16   | The Claude Orchestrator switch: the runner on main, three agy worker lanes                                                 | §15, TODO-08 §77, TODO-12 §3, TODO-08 §82 |  [ ]   |
+| ⭐  |  17   |   §17   | The lane lifecycle's recurring costs                                                                                       | §15                                       |  [ ]   |
+| ⭐  |  18   |   §18   | Review receipts bind to the diff, and workers run the whole chain                                                          | §16                                       |  [x]   |
+| ⭐  |  19   |   §19   | Integration checks follow the paths a batch touches                                                                        | --                                        |  [x]   |
+| ⭐  |  20   |   §20   | The scripted integrator's shadow cycle                                                                                     | §18, §19, TODO-12 §5                      |  [x]   |
+| ⭐  |  21   |   §21   | The runner hands integration to the integrator                                                                             | §24                                       |  [ ]   |
+| ⭐  |  22   |   §22   | Receipt binding and worker handoff: transcript, lock and manifest fixes                                                    | §18                                       |  [ ]   |
+| ⭐  |  23   |   §23   | Integration check scope: path equivalence, stalled checks and guest locks                                                  | §19                                       |  [ ]   |
+| ⭐  |  24   |   §24   | The scripted integrator lands live batches                                                                                 | §28                                       |  [x]   |
+| ⭐  |  25   |   §25   | The integrator names a red batch's culprit and starts with the lanes                                                       | §24, TODO-12 §8                           |  [ ]   |
+| ⭐  |  26   |   §26   | Shadow cycle: Git config isolation and rollback reporting                                                                  | §20                                       |  [x]   |
+| ⭐  |  27   |   §27   | The lane bus serves an integrator checkout                                                                                 | §20                                       |  [x]   |
+| ⭐  |  28   |   §28   | The integrator builds stamped live candidates                                                                              | §27                                       |  [x]   |
+| ⭐  |  29   |   §29   | Shadow report: landing survival check and rollback detection -- 5 left when its review chain stopped                       | §26, §27                                  |  [x]   |
+| ⭐  |  30   |   §30   | Lane bus: stale calls must not overwrite newer landing receipts -- 13 left when its review chain stopped                   | §27                                       |  [x]   |
+| ⭐  |  31   |   §31   | Shadow report: bounded line alignment -- 2 left when its review chain stopped                                              | §29                                       |  [ ]   |
+| ⭐  |  32   |   §32   | Integrator checkout: symbolic targets and Git metadata trust -- 3 left when its tip-hold class reopened                    | §30                                       |  [ ]   |
+| ⭐  |  33   |   §33   | Live candidates: ambiguous handoff records and stamp cost -- 11 left at the review cap                                     | §28                                       |  [x]   |
+| ⭐  |  34   |   §34   | Scripted integrator: interrupted returns, rollback classing and push target -- 8 left when its landing classes reopened    | §24                                       |  [ ]   |
+| ⭐  |  35   |   §35   | Scripted integrator: rollback and polling performance -- 8 left at the review cap                                          | §24                                       |  [ ]   |
+| ⭐  |  36   |   §36   | Live candidates: Git read failures and deadline misclassification -- 2 left when its review chain stopped                  | §33                                       |  [ ]   |
+| ⭐  |  37   |   §37   | A handoff that changes an item count still carries its review chain                                                        | §21, §33                                  |  [ ]   |
+| ⭐  |  38   |   §38   | Temporary lanes 11 to 13 for focus-plan work, with strict pins                                                             | §16                                       |  [x]   |
+| ⭐  |  39   |   §39   | Every lane, 1 to 16, is known to the integrator and the watcher                                                            | §38                                       |  [ ]   |
+| ⭐  |  40   |   §40   | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look                                   | §38                                       |  [ ]   |
+| ⭐  |  41   |   §41   | Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins -- 10 left after its review chain stopped | §38                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -2042,6 +2042,10 @@ Temporary: they exist for the focus plan and are removed when its independent ph
 > - `todo-plan.py --sync` now certifies every track, refuses malformed table lines, phase-like headings, dead rows, a lost end mark and a lost pinned phase, and places cross-file review follow-ups after their parents.
 > - Retire keeps every displaced map (renameat2 exchange into the git directory), never deletes main or a branch main lacks, and holds only the lane's locks for its slow cleanup.
 > - Canonical doc: [the parallel lanes guide](../../docs/infrastructure/parallel-lanes.md); lane 14 is section 40, the lane registry section 39, the deleted-section follow-up section 41.
+> **Verified:** 2026-12-12 | commit `72579c319` | 34/34 items | build N/A (scripts and TODO only; lane 10 runs no OS build) | tests 406 passed (bosun: four-lane, lifecycle, integrator, watcher, recorder, todo-plan, todo_fence)
+> **Deferred:** [M] An assignment can name a section its TODO file no longer holds (reason: bus-wide, not a pin) -> XREF: 00-infrastructure/TODO-11 §41 (item: "Removing a referenced section leaves its old certificate valid")
+> **Deferred:** [L] Retire and focus-plan regressions narrower than the review asked (reason: found after the pass cap) -> XREF: 00-infrastructure/TODO-11 §41 (item: "The pending-handoff regression stops before receipt import and integration")
+> **Quality reviewed:** 2026-12-12 | Codex 23x (plan, round, performance, completion) | 14 P1 + 59 P2 + 12 P3 fixed, 4 open (section 41) | scope: N/A (lane tooling; no kernel, boot or UI surface)
 
 - [x] Retirement can delete the only review transcripts for a pending handoff
   - P1, plan pass at `2e2b3b0a9`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2027`
@@ -2124,6 +2128,16 @@ Temporary: they exist for the focus plan and are removed when its independent ph
 - [x] Sync certifies a missing pinned phase when its heading gains a label
   - P2, plan pass at `4e56c0ff7`, `scripts/todo-plan.py:865-874`
   - Recommendation: Validate the configured pinned phases against the parsed focus plan before certification and during --check. Share that validation with admission. Add a regression using the labelled phase 8 heading and verify sync refuses to certify it.
+
+- [x] [plan-delivery] Retirement can report success while leaving a desktop shortcut installed
+  - P2, completion pass at `72579c319`, `scripts/lanes.py:3134-3145`
+  - Recommendation: Distinguish a host with no Windows desktop from an unavailable desktop dependency. Keep retirement retryable when removal cannot be verified, and test PowerShell becoming unavailable after installation.
+- [x] [plan-delivery] Reserved lanes 9 and 10 remain admissible as workers
+  - P2, completion pass at `72579c319`, `scripts/lanes.py:172-175`
+  - Recommendation: Reject lane-9 and lane-10 in map validation and add negative tests for both reserved names. This does not require implementing the section 39 registry.
+- [x] [record] Section 41 still describes resolved findings as outstanding
+  - P3, completion pass at `72579c319`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2165-2179`
+  - Recommendation: Update the current impact and scope to identify the one remaining deleted-section issue. Preserve the historical spiral-stop count separately.
 ## 39. Every lane, 1 to 16, is known to the integrator and the watcher
 
 > **Spawned-by:** root
@@ -2162,22 +2176,46 @@ Lane 14 runs today as a standalone Codex session (`scripts/lane14/lane14.sh`). T
 
 > **Spawned-by:** section 38 (review)
 
-> **User impact:** Failed HEAD resolution still permits sync to certify a truncated track, and the other findings below, stay in the shipped code until this section lands.
+> **User impact:** an assignment can name a section its TODO file no longer holds, and the retire and focus-plan regressions are narrower than section 38's review asked, until this section lands.
 
-Section 38 (Temporary lanes 11 to 13 for focus-plan work, with strict pins) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+Section 38 (Temporary lanes 11 to 13 for focus-plan work, with strict pins) stopped its review chain (the spiral detector) with findings open after its last passes. Five of them have fixes that landed after the passes ran (each says where); the owed round and performance pass confirms them. The rest: the deleted-section assignment and three test-depth items from the completion pass.
 
-- [x] Failed HEAD resolution still permits sync to certify a truncated track
+- [ ] Failed HEAD resolution still permits sync to certify a truncated track
   - P2, round pass at `4e56c0ff7`, `scripts/todo-plan.py:858-859`
   - Recommendation: Confirm that HEAD names an unborn branch before allowing initialization. Refuse indeterminate HEAD resolution and add a regression for a fatal HEAD probe against a truncated committed track.
-  - Fixed in section 38's candidate: only a repository with no ref is unborn; any other HEAD failure refuses the sync
-- [x] A Markdown row without its optional leading pipe silently loses its pin
+  - Fix landed in section 38 (`72579c319`): only a repository with no ref is unborn; unreviewed until the owed pass below reads it
+- [ ] A Markdown row without its optional leading pipe silently loses its pin
   - P2, round pass at `4e56c0ff7`, `scripts/lane_bus.py:1607-1613`
   - Recommendation: Parse focus table rows consistently with the track writer, or reject unrecognized nonblank lines within a focus table. Add a regression for a row missing its leading pipe.
-
+  - Fix landed in section 38 (`72579c319`): one certified grammar; unreviewed until the owed pass below reads it
 - [ ] Removing a referenced section leaves its old certificate valid
   - P2, plan pass at `4e56c0ff7`, `scripts/todo-plan.py:1093-1096`
   - Recommendation: Make admission verify that certified references still resolve to current sections, or bind certification to the relevant section inventory and invalidate it when that inventory changes. Test deleting a referenced section without editing the certified track, then running sync and attempting assignment.
   - Moved from section 38: an assignment naming a section that no longer exists is the bus's behaviour for any section, not a pin's; `assign` and `claim-section` should refuse a section the TODO file does not hold
+- [ ] [plan-delivery] The pending-handoff regression stops before receipt import and integration
+  - P3, completion pass at `72579c319`, `scripts/overnight/tests/test_lane_lifecycle.py:1702-1712`
+  - Recommendation: Exercise an actual handoff with review evidence, attempt retirement, then complete receipt import and integration and verify that the original evidence survives.
+- [ ] [plan-delivery] Retirement regressions omit the promised upstream and restart orderings
+  - P3, completion pass at `72579c319`, `scripts/overnight/tests/test_lane_lifecycle.py:1676-1688`
+  - Recommendation: Add the upstream-ahead-of-main case and deterministic lifecycle tests for a start waiting behind retirement and retirement waiting behind a start, including interruption after publishing retirement intent.
+- [ ] [record] Checked certification regressions overstate end-to-end coverage
+  - P3, completion pass at `72579c319`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2081-2126`
+  - Recommendation: Add a shared sync-to-admission regression covering malformed rows, heading edits, CRLF and the existing lettered TODO reference, or accurately record which narrower checks were performed.
+- [ ] A round and a performance pass are owed on section 38's completion fixes (`b088914a6`: the retire shortcut exit on WSL, the reserved lane names)
+  - Section 38 spent its pass cap and closing passes; review these two changes here before anything else in this section
+
+- [ ] Repeated bare TODO prefixes still monopolize the bus lock
+  - P2, performance pass at `4e56c0ff7`, `scripts/todo_fence.py:177-178`
+  - Recommendation: Bound filename matching in both successor alternatives or tokenize declarations in a single linear scan. Add a regression covering repeated bare TODO prefixes without a .md suffix.
+  - Fix landed in section 38 (`72579c319`), unreviewed until the owed pass below reads it: every repeat in the successor pattern is bounded (test_a_successor_line_of_unclosed_brackets_is_read_in_linear_time)
+- [ ] [plan-delivery] Retirement can report success while leaving a desktop shortcut installed
+  - P2, completion pass at `72579c319`, `scripts/lanes.py:3134-3145`
+  - Recommendation: Distinguish a host with no Windows desktop from an unavailable desktop dependency. Keep retirement retryable when removal cannot be verified, and test PowerShell becoming unavailable after installation.
+  - Fix landed in `b088914a6`, unreviewed until the owed pass below reads it: on WSL a missing PowerShell is a failed removal, so retire retries (test_lane_desktop_remove_one_never_reads_a_damaged_map)
+- [ ] [plan-delivery] Reserved lanes 9 and 10 remain admissible as workers
+  - P2, completion pass at `72579c319`, `scripts/lanes.py:172-175`
+  - Recommendation: Reject lane-9 and lane-10 in map validation and add negative tests for both reserved names. This does not require implementing the section 39 registry.
+  - Fix landed in `b088914a6`, unreviewed until the owed pass below reads it: parse_map refuses lane-9 and lane-10 (test_lanes_9_and_10_are_reserved_and_never_in_the_map)
 
 ---
 
