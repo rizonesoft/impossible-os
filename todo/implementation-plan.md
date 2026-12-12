@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1058 of 2951 sections complete (35%).** 123 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1062 of 2955 sections complete (35%).** 123 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -429,7 +429,7 @@ Everything later is proven by these gates, so they come first: the build and ana
 
 Nothing runs until the machine boots, and a boot defect hides every defect behind it. This phase carries the loader, the boot_info handoff, boot entries and the menu, Secure Boot and TPM measurement, diagnostics, network boot, resume and recovery. Rows that wait on later work (the installer, storage repair) sit in the phase of what they wait on. The phase opens with the higher-half kernel relocation (D02 T33 sections 2 to 7): the kernel image ends within 10 KB of the 0x800000 user base, and those six rows lead every other product row until they are done (operator, 2026-12-06; `todo-plan.py --check` refuses a plan that moves them). Behind them come the first-use rows public testers hit on 2026-12-08 (keyboard input and focus, the terminal, working window buttons, and the demo-image gate that proves them; `todo/answers.md` Q118). Then the Windows 11 desktop's base (operator, 2026-12-09, Q122): the building blocks the UI engines need (theme, render targets, clip and transform state, the core tween engine, accessibility nodes, file associations), the Impossible SDK import, then the UI framework engines (D08 T18 sections 1 to 24) in order.
 
-> **Pinned first:** `D02 T12 §44`, `D05 T04 §19`, `D05 T04 §20`, `D02 T12 §41`, `D02 T12 §42`, `D02 T12 §36`, `D02 T12 §37`, `D02 T12 §38`, `D02 T12 §39`, `D02 T12 §40`, `D02 T12 §3`, `D02 T12 §6`, `D02 T05 §1`, `D02 T05 §3`, `D02 T15 §4`, `D02 T05 §9`, `D02 T12 §14`, `D02 T14 §14`, `D02 T33 §20`, `D02 T33 §7`, `D02 T33 §19`, `D01 T27 §9`, `D10 T07 §5`, `D02 T33 §11`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §16`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D08 T01 §1`, `D08 T01 §2`, `D08 T03 §2`, `D08 T04 §1`, `D08 T07 §1`, `D09 T02 §1`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §1`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D08 T08 §10`, `D03 T01 §1`, `D03 T01 §3`, `D03 T01 §15`, `D03 T01 §14`, `D03 T03 §2`, `D03 T04 §1`, `D03 T04 §2`, `D03 T04 §3`, `D03 T04 §4`, `D03 T04 §5`, `D03 T03 §1`, `D03 T03 §3`, `D03 T05 §8`, `D03 T05 §1`
+> **Pinned first:** `D02 T12 §44`, `D05 T04 §19`, `D05 T04 §20`, `D02 T12 §41`, `D02 T12 §42`, `D02 T12 §36`, `D02 T12 §37`, `D02 T12 §38`, `D02 T12 §39`, `D02 T12 §40`, `D02 T12 §3`, `D02 T12 §6`, `D02 T05 §1`, `D02 T05 §3`, `D02 T15 §4`, `D02 T05 §9`, `D02 T12 §14`, `D02 T14 §14`, `D02 T33 §20`, `D02 T33 §7`, `D02 T33 §19`, `D01 T27 §9`, `D10 T07 §5`, `D02 T33 §11`, `D06 T03 §1`, `D06 T03 §2`, `D06 T03 §3`, `D06 T03 §5`, `D09 T08 §1`, `D08 T08 §1`, `D08 T08 §8`, `D08 T08 §9`, `D08 T08 §11`, `D15 T04 §9`, `D03 T06 §1`, `D03 T06 §2`, `D02 T08 §23`, `D03 T06 §8`, `D03 T06 §3`, `D03 T06 §16`, `D03 T06 §6`, `D03 T07 §8`, `D03 T07 §1`, `D03 T07 §9`, `D03 T07 §3`, `D03 T07 §6`, `D03 T07 §4`, `D04 T02 §7`, `D08 T08 §12`, `D08 T01 §2`, `D08 T03 §2`, `D08 T04 §1`, `D08 T07 §1`, `D09 T02 §1`, `D11 T15 §1`, `D08 T18 §1`, `D08 T18 §2`, `D08 T18 §3`, `D08 T18 §4`, `D08 T18 §5`, `D08 T18 §6`, `D08 T18 §7`, `D08 T18 §8`, `D08 T18 §9`, `D08 T18 §10`, `D08 T18 §11`, `D08 T18 §12`, `D08 T18 §13`, `D08 T18 §14`, `D08 T18 §15`, `D08 T18 §16`, `D08 T18 §17`, `D08 T18 §18`, `D08 T18 §19`, `D08 T18 §20`, `D08 T18 §21`, `D08 T18 §22`, `D08 T18 §23`, `D08 T18 §24`, `D08 T08 §2`, `D08 T09 §3`, `D08 T08 §4`, `D06 T06 §2`, `D08 T10 §1`, `D08 T10 §5`, `D08 T04 §2`, `D08 T04 §3`, `D08 T11 §1`, `D08 T11 §2`, `D08 T11 §3`, `D08 T11 §8`, `D08 T11 §4`, `D08 T12 §1`, `D08 T12 §2`, `D08 T12 §5`, `D08 T12 §3`, `D09 T09 §1`, `D09 T09 §2`, `D09 T09 §3`, `D08 T08 §10`, `D03 T01 §1`, `D03 T01 §3`, `D03 T01 §15`, `D03 T01 §14`, `D03 T03 §2`, `D03 T04 §1`, `D03 T04 §2`, `D03 T04 §3`, `D03 T04 §4`, `D03 T04 §5`, `D03 T03 §1`, `D03 T03 §3`, `D03 T05 §8`, `D03 T05 §1`
 
 | Done | Section       | Deliverable                                                                                       | Needs      | Items |
 | :--: | ------------- | ------------------------------------------------------------------------------------------------- | ---------- | ----: |
@@ -482,7 +482,6 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D03 T07 §4`  | Work-Stealing Load Balancer                                                                       | none       |     6 |
 | [ ]  | `D04 T02 §7`  | Interrupts Spread Across Processors                                                               | none       |     5 |
 | [ ]  | `D08 T08 §12` | The Window in Use Comes First                                                                     | none       |     6 |
-| [ ]  | `D08 T01 §1`  | Render-Target Allocator, Views, and Cached Layers                                                 | none       |     8 |
 | [ ]  | `D08 T01 §2`  | Clip, Transform, and State Stack                                                                  | none       |     7 |
 | [ ]  | `D08 T03 §2`  | `theme_get()` Singleton                                                                           | none       |     5 |
 | [ ]  | `D08 T04 §1`  | Core Tween Engine                                                                                 | none       |     7 |
@@ -548,6 +547,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D03 T03 §3`  | vmalloc -- Virtual Contiguous Allocator                                                           | none       |     7 |
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                                                                    | none       |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                                                                      | none       |    13 |
+| [x]  | `D08 T01 §1`  | Render-Target Allocator, Views, and Cached Layers                                                 | none       |    12 |
 | [x]  | `D02 T12 §43` | Review follow-up 2: Native signatures of the file services                                        | none       |   107 |
 | [x]  | `D08 T03 §1`  | `theme_t` Struct                                                                                  | none       |     5 |
 | [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                                    | none       |    51 |
@@ -561,9 +561,12 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D00 T11 §36` | Live candidates: Git read failures and deadline misclassification                                 | none       |     2 |
 | [ ]  | `D00 T11 §37` | A handoff that changes an item count still carries its review chain                               | none       |     5 |
 | [x]  | `D00 T11 §38` | Temporary lanes 11 to 13 for focus-plan work, with strict pins                                    | none       |    34 |
-| [ ]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                                   | none       |     6 |
-| [ ]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look          | none       |     5 |
+| [x]  | `D00 T11 §39` | Every lane, 1 to 16, is known to the integrator and the watcher                                   | none       |    25 |
+| [ ]  | `D00 T11 §40` | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look          | none       |     6 |
 | [ ]  | `D00 T11 §41` | Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins                  | none       |    12 |
+| [ ]  | `D00 T11 §42` | Review follow-up: Every lane, 1 to 16, is known to the integrator and the watcher                 | none       |     7 |
+| [ ]  | `D00 T11 §43` | New SDK needs never block a commit                                                                | none       |     4 |
+| [ ]  | `D00 T11 §44` | Every imported source updates itself                                                              | none       |     8 |
 | [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated              | none       |     4 |
 | [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                              | none       |     4 |
 | [x]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                                          | none       |    51 |
@@ -2244,7 +2247,7 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | Done | Section       | Deliverable                                                             | Needs    | Items |
 | :--: | ------------- | ----------------------------------------------------------------------- | -------- | ----: |
 | [ ]  | `D08 T01 §3`  | Path, Stroke, Fill, and SVG-Ready Vector Raster Contract                | none     |     8 |
-| [ ]  | `D08 T01 §4`  | Theme-Aware Icon, Cursor, and Scalable Asset Pipeline                   | none     |    13 |
+| [ ]  | `D08 T01 §4`  | Theme-Aware Icon, Cursor, and Scalable Asset Pipeline                   | none     |    12 |
 | [ ]  | `D08 T01 §5`  | Thumbnail, Preview, and Multi-Size Asset Cache                          | none     |     9 |
 | [ ]  | `D07 T07 §5`  | Image Loading in Browser                                                | none     |     2 |
 | [x]  | `D07 T10 §6`  | Image Rendering                                                         | none     |     1 |
@@ -2261,9 +2264,10 @@ GDI, the compositor, fonts, text and the controls sit on the desktop foundation 
 | [ ]  | `D08 T01 §9`  | Missing Icons -- Detect, Draft-Generate, and Queue for Polish           | none     |     9 |
 | [ ]  | `D08 T01 §10` | Automatic Icon Polish and Promotion                                     | none     |    10 |
 | [ ]  | `D08 T01 §13` | Switch-over to the Brand Pack                                           | none     |     8 |
-| [ ]  | `D08 T01 §14` | Adopt Redesigned Defaults from the Brand Pack                           | none     |     8 |
+| [ ]  | `D08 T01 §14` | Adopt Redesigned Defaults from the Brand Pack                           | none     |     9 |
 | [ ]  | `D08 T01 §16` | Verified Icon Render and Install Pipeline on the Contract               | operator |    10 |
 | [ ]  | `D08 T01 §17` | Compiler-Evaluated Brand Contract Inputs                                | none     |     4 |
+| [x]  | `D08 T01 §18` | Avoid duplicate display writes during drags                             | none     |     6 |
 | [ ]  | `D08 T02 §1`  | Font Catalog, Enumeration, Install/Remove, and Default Stacks           | none     |    10 |
 | [ ]  | `D08 T02 §2`  | Fallback Chains, Emoji, and Color-Font Support                          | none     |     7 |
 | [ ]  | `D08 T02 §3`  | Shaping, Bidi, Line-Break, and Paragraph Layout Engine                  | none     |     7 |
@@ -2567,7 +2571,7 @@ Audio, updates and packages, restore, accessibility, the Win32 PE loader and API
 | [ ]  | `D10 T05 §2`  | Screensaver → Lock Screen                                                                                              | none  |     5 |
 | [ ]  | `D10 T07 §8`  | EXE Format Precedence                                                                                                  | none  |     6 |
 | [ ]  | `D10 T07 §9`  | Minimal User-Mode Runtime                                                                                              | none  |     7 |
-| [ ]  | `D10 T07 §10` | Section 3's open findings                                                                                              | none  |     4 |
+| [x]  | `D10 T07 §10` | Section 3's open findings                                                                                              | none  |     6 |
 | [ ]  | `D10 T06 §4`  | Large Cursor                                                                                                           | none  |     6 |
 | [ ]  | `D10 T08 §3`  | C Runtime (`msvcrt.dll`)                                                                                               | none  |    13 |
 | [ ]  | `D10 T08 §4`  | NT Runtime Stubs (`ntdll.dll`)                                                                                         | none  |     8 |
