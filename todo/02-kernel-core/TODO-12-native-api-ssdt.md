@@ -61,50 +61,51 @@ title: "TODO-12 -- Native API Layer (Nt/Zw)"
 
 ## Implementation Order
 
-| ⭐  | Order | Deliverable                                                         | Depends On         | Status |
-| --- | :---: | ------------------------------------------------------------------- | ------------------ | :----: |
-| 💎  |   1   | NTSTATUS type and canonical status codes                            | --                 |  [x]   |
-| 💎  |   2   | SYSCALL/SYSRET fast path (IA32_LSTAR)                               | TODO-11 §5–§8      |  [x]   |
-| 💎  |   3   | INT 0x2E compatibility path                                         | §2                 |  [ ]   |
-| 💎  |   4   | System Service Descriptor Table (SSDT) -- 477 entries               | §1                 |  [/]   |
-| 💎  |   5   | Nt/Zw naming and existing syscall migration                         | §1, §4             |  [x]   |
-| 💎  |   6   | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile      | §5, TODO-05 §2     |  [ ]   |
-| 💎  |   7   | NtCreateProcess / NtCreateThread / process-thread lifecycle         | §5, TODO-05 §2     |  [ ]   |
-| 💎  |   8   | Sync objects + NtWaitForMultipleObjects                             | §5, TODO-05 §6     |  [x]   |
-| 💎  |   9   | Virtual memory (alloc, free, protect, lock)                         | §5                 |  [/]   |
-| 💎  |  10   | NtQuerySystemInformation / NtQueryInformationProcess                | §5                 |  [ ]   |
-| ⭐  |  11   | Extended error information (IOSB + TEB LastError)                   | §5, TODO-11 §1     |  [x]   |
-| ⭐  |  12   | ZwXxx kernel-mode alias layer with privilege assertion              | §4, §5             |  [x]   |
-| 💎  |  13   | File metadata and device control                                    | §6                 |  [x]   |
-| 💎  |  14   | Registry syscalls (core CRUD)                                       | §5                 |  [ ]   |
-| 💎  |  15   | Registry syscalls (advanced: flush/notify/save/hive)                | §14, TODO-14 §4    |  [ ]   |
-| 💎  |  16   | Token open/query/adjust syscalls                                    | §5, TODO-15 §7     |  [ ]   |
-| 💎  |  17   | Directory and symbolic link object syscalls                         | §5, TODO-05 §3     |  [ ]   |
-| 💎  |  18   | Section and memory-mapped file syscalls                             | §5, TODO-05 §7     |  [ ]   |
-| 💎  |  19   | Timer control syscalls                                              | §5, TODO-08 §8,§9  |  [ ]   |
-| 💎  |  20   | Legacy LPC port syscalls (stubs; engine TODO-09 §7)                 | §5, TODO-09 §7     |  [/]   |
-| 💎  |  21   | Exception and debug syscalls                                        | §5, TODO-23 §5     |  [/]   |
-| 💎  |  22   | Power and system control                                            | §5, TODO-26 §20    |  [/]   |
-| 💎  |  23   | Atom, locale, and miscellaneous                                     | §5                 |  [x]   |
-| ⭐  |  24   | Syscall audit and tracing hook                                      | §4                 |  [ ]   |
-| 💎  |  25   | Per-process syscall filtering (seccomp / SystemCallDisable)         | §4, §7             |  [x]   |
-| 💎  |  26   | Kernel-to-user mode callback dispatch (KeUserModeCallback)          | §2, TODO-11 §9     |  [/]   |
-| ⭐  |  27   | SSDT integrity protection (hardware write-protect)                  | §4                 |  [/]   |
-| 💎  |  28   | Extended directory enumeration classes                              | §6, §13            |  [x]   |
-| 💎  |  29   | Token lifecycle + SRM access check syscalls                         | §16, TODO-15 §7,§8 |  [ ]   |
-| 💎  |  30   | Generic object management (make-temp/perm, set-info, compare)       | §17, TODO-05 §1,§9 |  [/]   |
-| 💎  |  31   | Modern ALPC port syscalls                                           | §20, TODO-24 §8-§9 |  [x]   |
-| 💎  |  32   | Post-ship follow-up backfill (2026-07-31 cohort)                    | --                 |  [ ]   |
-| 💎  |  33   | Legacy `SYS_*` number allocation across roadmaps                    | §4                 |  [ ]   |
-| 💎  |  34   | Per-service SSDT argument counts                                    | §4                 |  [x]   |
-| 💎  |  35   | Review follow-up: Native signatures of the file services            | §34                |  [x]   |
-| 💎  |  36   | Review follow-up: NT service options accepted and ignored           | §34                |  [ ]   |
-| 💎  |  37   | Review follow-up: Thread lifetime                                   | §34                |  [ ]   |
-| 💎  |  38   | Review follow-up: ALPC waits and timer expiry                       | §34                |  [ ]   |
-| 💎  |  39   | Review follow-up: Costs of a native call and ring-3 checks          | §34                |  [ ]   |
-| 💎  |  40   | Review follow-up: Costs of a registry query                         | §34                |  [ ]   |
-| 💎  |  41   | Review follow-up: Native signatures of thread and process creation  | §35                |  [ ]   |
-| 💎  |  42   | Review follow-up: Handle widths and the remaining native signatures | §41                |  [ ]   |
+| ⭐  | Order | Deliverable                                                                                        | Depends On         | Status |
+| --- | :---: | -------------------------------------------------------------------------------------------------- | ------------------ | :----: |
+| 💎  |   1   | NTSTATUS type and canonical status codes                                                           | --                 |  [x]   |
+| 💎  |   2   | SYSCALL/SYSRET fast path (IA32_LSTAR)                                                              | TODO-11 §5–§8      |  [x]   |
+| 💎  |   3   | INT 0x2E compatibility path                                                                        | §2                 |  [ ]   |
+| 💎  |   4   | System Service Descriptor Table (SSDT) -- 477 entries                                              | §1                 |  [/]   |
+| 💎  |   5   | Nt/Zw naming and existing syscall migration                                                        | §1, §4             |  [x]   |
+| 💎  |   6   | NtCreateFile / NtOpenFile / NtClose / NtReadFile / NtWriteFile                                     | §5, TODO-05 §2     |  [ ]   |
+| 💎  |   7   | NtCreateProcess / NtCreateThread / process-thread lifecycle                                        | §5, TODO-05 §2     |  [ ]   |
+| 💎  |   8   | Sync objects + NtWaitForMultipleObjects                                                            | §5, TODO-05 §6     |  [x]   |
+| 💎  |   9   | Virtual memory (alloc, free, protect, lock)                                                        | §5                 |  [/]   |
+| 💎  |  10   | NtQuerySystemInformation / NtQueryInformationProcess                                               | §5                 |  [ ]   |
+| ⭐  |  11   | Extended error information (IOSB + TEB LastError)                                                  | §5, TODO-11 §1     |  [x]   |
+| ⭐  |  12   | ZwXxx kernel-mode alias layer with privilege assertion                                             | §4, §5             |  [x]   |
+| 💎  |  13   | File metadata and device control                                                                   | §6                 |  [x]   |
+| 💎  |  14   | Registry syscalls (core CRUD)                                                                      | §5                 |  [ ]   |
+| 💎  |  15   | Registry syscalls (advanced: flush/notify/save/hive)                                               | §14, TODO-14 §4    |  [ ]   |
+| 💎  |  16   | Token open/query/adjust syscalls                                                                   | §5, TODO-15 §7     |  [ ]   |
+| 💎  |  17   | Directory and symbolic link object syscalls                                                        | §5, TODO-05 §3     |  [ ]   |
+| 💎  |  18   | Section and memory-mapped file syscalls                                                            | §5, TODO-05 §7     |  [ ]   |
+| 💎  |  19   | Timer control syscalls                                                                             | §5, TODO-08 §8,§9  |  [ ]   |
+| 💎  |  20   | Legacy LPC port syscalls (stubs; engine TODO-09 §7)                                                | §5, TODO-09 §7     |  [/]   |
+| 💎  |  21   | Exception and debug syscalls                                                                       | §5, TODO-23 §5     |  [/]   |
+| 💎  |  22   | Power and system control                                                                           | §5, TODO-26 §20    |  [/]   |
+| 💎  |  23   | Atom, locale, and miscellaneous                                                                    | §5                 |  [x]   |
+| ⭐  |  24   | Syscall audit and tracing hook                                                                     | §4                 |  [ ]   |
+| 💎  |  25   | Per-process syscall filtering (seccomp / SystemCallDisable)                                        | §4, §7             |  [x]   |
+| 💎  |  26   | Kernel-to-user mode callback dispatch (KeUserModeCallback)                                         | §2, TODO-11 §9     |  [/]   |
+| ⭐  |  27   | SSDT integrity protection (hardware write-protect)                                                 | §4                 |  [/]   |
+| 💎  |  28   | Extended directory enumeration classes                                                             | §6, §13            |  [x]   |
+| 💎  |  29   | Token lifecycle + SRM access check syscalls                                                        | §16, TODO-15 §7,§8 |  [ ]   |
+| 💎  |  30   | Generic object management (make-temp/perm, set-info, compare)                                      | §17, TODO-05 §1,§9 |  [/]   |
+| 💎  |  31   | Modern ALPC port syscalls                                                                          | §20, TODO-24 §8-§9 |  [x]   |
+| 💎  |  32   | Post-ship follow-up backfill (2026-07-31 cohort)                                                   | --                 |  [ ]   |
+| 💎  |  33   | Legacy `SYS_*` number allocation across roadmaps                                                   | §4                 |  [ ]   |
+| 💎  |  34   | Per-service SSDT argument counts                                                                   | §4                 |  [x]   |
+| 💎  |  35   | Review follow-up: Native signatures of the file services                                           | §34                |  [x]   |
+| 💎  |  36   | Review follow-up: NT service options accepted and ignored                                          | §34                |  [ ]   |
+| 💎  |  37   | Review follow-up: Thread lifetime                                                                  | §34                |  [ ]   |
+| 💎  |  38   | Review follow-up: ALPC waits and timer expiry                                                      | §34                |  [ ]   |
+| 💎  |  39   | Review follow-up: Costs of a native call and ring-3 checks                                         | §34                |  [ ]   |
+| 💎  |  40   | Review follow-up: Costs of a registry query                                                        | §34                |  [ ]   |
+| 💎  |  41   | Review follow-up: Native signatures of thread and process creation                                 | §35                |  [ ]   |
+| 💎  |  42   | Review follow-up: Handle widths and the remaining native signatures                                | §41                |  [ ]   |
+| 💎  |  43   | Review follow-up 2: Native signatures of the file services -- 6 left when its review chain stopped | §35                |  [ ]   |
 
 > 💎 = parity -- Windows NT and Linux both have equivalents for these categories.
 > ⭐ = exclusive -- the ZwXxx privilege layer, the audit hook, SSDT integrity protection, and the IOSB/LastError unified path go beyond what Linux offers.
@@ -1975,6 +1976,41 @@ A handle is eight bytes in the native ABI, and every registered service must tak
 - [ ] Commit: `"kernel: nt -- handle widths and the remaining native signatures"`
 
 **Test checkpoint:** the host check passes with no unexplained difference, and a ring-3 test sees eight-byte handles from every handle-returning call it makes.
+
+---
+
+## 43. Review follow-up 2: Native signatures of the file services
+
+> **Spawned-by:** section 35 (review)
+
+> **User impact:** Failed FAT mirror update can free a cluster already linked into a file, and the other findings below, stay in the shipped code until this section lands.
+
+Section 35 (Review follow-up: Native signatures of the file services) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [x] Failed FAT mirror update can free a cluster already linked into a file
+  - P1, round pass at `1a67edaaa`, `src/kernel/fs/fat32/fat32_ops.c:25-28`
+  - Recommendation: Make link publication distinguish an untouched chain from a partially updated chain. Restore and verify the original link before freeing the allocation, or retain the allocation when rollback cannot be established. Inject a secondary-FAT failure and verify both chains after recovery.
+  - Fixed: aeecf0772, fat32_extend_chain frees the cluster only once every FAT copy ends the chain again (recorded in 05-storage-filesystems/TODO-04 section 22)
+- [x] Concurrent FAT32 lookups can claim the same open-node slot
+  - P1, round pass at `1a67edaaa`, `src/kernel/fs/fat32/fat32_ops.c:477-515`
+  - Recommendation: Serialize slot selection, initialization and acquisition of a retained node reference. Coordinate release with the same ownership mechanism. Add a concurrent two-file open regression that verifies independent contents after both writes.
+  - Fixed: aeecf0772, slot chosen and filled under vol->lock; the lookup-to-open reference window is the open item of 05-storage-filesystems/TODO-04 section 22 (recorded in 05-storage-filesystems/TODO-04 section 22)
+- [x] Truncate-on-open resets the file size after releasing the write lock
+  - P1, round pass at `1a67edaaa`, `src/kernel/fs/vfs.c:590-597`
+  - Recommendation: Publish the final size inside the locked truncate operation and remove the unlocked assignment. Exercise an actual truncate-on-open racing an extending write followed by an append, verifying the complete resulting contents.
+  - Fixed: aeecf0772, vfs_truncate_node publishes the size under the write lock (recorded in 05-storage-filesystems/TODO-04 section 22)
+- [x] NTFS still publishes fabricated metadata after a failed child record read
+  - P2, round pass at `1a67edaaa`, `src/kernel/fs/ntfs/ntfs_vfs.c:364-423`
+  - Recommendation: Return a failed lookup when required child metadata cannot be acquired, or supply checked metadata directly from the directory entry. Inject an MFT read failure for a nonempty child and verify that retry returns that same child with its actual size.
+  - Fixed: aeecf0772, finddir fails when the child record cannot be read (recorded in 05-storage-filesystems/TODO-04 section 22)
+- [x] FAT32 open nodes lose the parent required for delete-on-close
+  - P2, round pass at `1a67edaaa`, `src/kernel/fs/fat32/fat32_ops.c:498-515`
+  - Recommendation: Retain a stable parent for the lifetime of the open node or implement final deletion through its retained directory identity. Test final-close deletion in both the root and a nested directory after unrelated directory lookups.
+  - Fixed: aeecf0772, node.parent set; a held node keeps its directory slot (recorded in 05-storage-filesystems/TODO-04 section 22)
+- [x] A full NTFS node pool stalls an otherwise healthy directory listing
+  - P2, round pass at `1a67edaaa`, `src/kernel/fs/ntfs/ntfs_vfs.c:297-303`
+  - Recommendation: Populate checked NTFS directory metadata without consuming an open-node slot. Hold all pool slots during a real extended directory query and verify enumeration through exhaustion and restart.
+  - Fixed: aeecf0772, readdir fills vfs_dirent.st from the index, no pool node (recorded in 05-storage-filesystems/TODO-04 section 22)
 
 ---
 
