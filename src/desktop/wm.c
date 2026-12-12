@@ -1369,8 +1369,6 @@ int wm_is_dragging(void)
 int wm_get_drag_dirty_rect(int32_t *out_x, int32_t *out_y,
                             uint32_t *out_w, uint32_t *out_h)
 {
-    /* Recomputed frost can extend beyond the moving window and shadow. */
-    if (desktop_take_glass_damage()) return 0;
     if (!drag_active || drag_dirty_w == 0 || drag_dirty_h == 0)
         return 0;
     *out_x = drag_dirty_x;

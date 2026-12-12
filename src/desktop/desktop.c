@@ -440,21 +440,38 @@ void desktop_draw_icons(void)
 /* Composed on the back buffer after windows, before overlay contents.
  * The cached result excludes text, icons, border and interaction states. */
 static gfx_cached_layer_t glass[GLASS_COUNT];
-static int glass_changed;
-static uint8_t glass_visible[GLASS_COUNT];
+static desktop_rect_t visible[GLASS_COUNT], damaged[GLASS_COUNT];
 
-int desktop_take_glass_damage(void)
+static void damage_glass(desktop_glass_t kind, desktop_rect_t rect)
 {
-    int changed = glass_changed;
-    glass_changed = 0;
-    return changed;
+    if (!rect.w || !rect.h) return;
+    desktop_rect_t *d = &damaged[kind];
+    if (!d->w) {
+        *d = rect;
+        return;
+    }
+    uint32_t right = d->x + d->w, bottom = d->y + d->h;
+    if (rect.x < d->x) d->x = rect.x;
+    if (rect.y < d->y) d->y = rect.y;
+    if (rect.x + rect.w > right) right = rect.x + rect.w;
+    if (rect.y + rect.h > bottom) bottom = rect.y + rect.h;
+    d->w = right - d->x;
+    d->h = bottom - d->y;
+}
+
+int desktop_take_glass_damage(desktop_glass_t kind, desktop_rect_t *out)
+{
+    if (!out || (unsigned)kind >= GLASS_COUNT || !damaged[kind].w) return 0;
+    *out = damaged[kind];
+    damaged[kind] = (desktop_rect_t){0};
+    return 1;
 }
 
 void desktop_release_glass(desktop_glass_t kind)
 {
     if ((unsigned)kind >= GLASS_COUNT) return;
-    if (glass_visible[kind]) glass_changed = 1;
-    glass_visible[kind] = 0;
+    damage_glass(kind, visible[kind]);
+    visible[kind] = (desktop_rect_t){0};
     gfx_cache_destroy(&glass[kind]);
 }
 
@@ -471,12 +488,24 @@ int desktop_draw_glass(gfx_surface_t *dst, desktop_glass_t kind,
 #undef GLASS_ROW
     };
     if ((unsigned)kind >= GLASS_COUNT) return -1;
-    if (glass[kind].result.x != (x < 0 ? 0 : x) || glass[kind].result.y != (y < 0 ? 0 : y))
-        glass_changed = 1;
+    if (!dst || !dst->pixels) return -1;
+    int64_t left = x < 0 ? 0 : x, top = y < 0 ? 0 : y;
+    int64_t right = (int64_t)x + w, bottom = (int64_t)y + h;
+    if (right > dst->width) right = dst->width;
+    if (bottom > dst->height) bottom = dst->height;
+    if (left >= right || top >= bottom) {
+        desktop_release_glass(kind);
+        return -1;
+    }
+    desktop_rect_t rect = {left, top, right - left, bottom - top};
     int rc = gfx_cached_acrylic(&glass[kind], dst, x, y, w, h, material[kind].tint,
                                 material[kind].opacity, material[kind].blur, material[kind].noise);
-    if (rc != 1) glass_changed = 1;
-    glass_visible[kind] = 1;
+    desktop_rect_t prev = visible[kind];
+    if (rc != 1 || prev.x != rect.x || prev.y != rect.y || prev.w != rect.w || prev.h != rect.h) {
+        damage_glass(kind, prev);
+        damage_glass(kind, rect);
+        visible[kind] = rect;
+    }
     return rc;
 }
 

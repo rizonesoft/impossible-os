@@ -376,7 +376,13 @@ void compositor_run(void)
             {
                 int32_t  drx, dry;
                 uint32_t drw, drh;
-                if (wm_get_drag_dirty_rect(&drx, &dry, &drw, &drh)) {
+                int partial = wm_get_drag_dirty_rect(&drx, &dry, &drw, &drh);
+                for (unsigned i = 0; i < GLASS_COUNT; ++i) {
+                    desktop_rect_t rect;
+                    if (desktop_take_glass_damage(i, &rect) && partial)
+                        fb_swap_rect(rect.x, rect.y, rect.w, rect.h);
+                }
+                if (partial) {
                     fb_swap_rect((uint32_t)drx, (uint32_t)dry,
                                  drw, drh);
                     /* Also swap cursor area */

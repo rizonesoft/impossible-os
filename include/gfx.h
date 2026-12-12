@@ -188,6 +188,7 @@ void gfx_fill_radial_gradient(gfx_surface_t *s, int32_t cx, int32_t cy,
 /* ---- Blur & Material Effects ---- */
 
 /* Separable box blur. Returns -1 on allocation failure without writing. */
+int gfx_blur_passes(gfx_surface_t *s, uint32_t radius, unsigned passes);
 int gfx_blur_rect(gfx_surface_t *s, int32_t x, int32_t y,
                     uint32_t w, uint32_t h, uint32_t radius);
 

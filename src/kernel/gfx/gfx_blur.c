@@ -28,35 +28,11 @@ static inline uint32_t min_u(uint32_t a, uint32_t b)
 
 /* ---- 2-pass box blur ---- */
 
-int gfx_blur_rect(gfx_surface_t *s, int32_t x, int32_t y,
-                    uint32_t w, uint32_t h, uint32_t radius)
+static void blur_pass(gfx_surface_t *s, uint32_t radius, uint32_t *tmp)
 {
-    int32_t x0, y0, x1, y1;
+    int32_t x0 = 0, y0 = 0, x1 = s->width, y1 = s->height;
+    uint32_t region_w = s->width, region_h = s->height;
     int32_t row, col;
-    uint32_t *tmp;
-    uint32_t region_w, region_h;
-    gfx_surface_t scratch;
-
-    if (!s || !s->pixels) return -1;
-    if (radius == 0 || w == 0 || h == 0)
-        return 0;
-
-    /* Clip to surface */
-    x0 = clamp_i(x, 0, (int32_t)s->width);
-    y0 = clamp_i(y, 0, (int32_t)s->height);
-    x1 = clamp_i((int64_t)x + w, 0, (int32_t)s->width);
-    y1 = clamp_i((int64_t)y + h, 0, (int32_t)s->height);
-
-    if (x0 >= x1 || y0 >= y1)
-        return 0;
-
-    region_w = (uint32_t)(x1 - x0);
-    region_h = (uint32_t)(y1 - y0);
-    uint32_t max_dim = region_w > region_h ? region_w : region_h;
-    radius = min_u(radius, max_dim);
-    if (gfx_surface_create_ex(&scratch, max_dim, 1)) return -1;
-    tmp = scratch.pixels;
-
     /* --- Pass 1: Horizontal blur --- */
     for (row = y0; row < y1; row++) {
         uint32_t *dp = s->pixels + (uint32_t)row * s->stride;
@@ -184,7 +160,30 @@ int gfx_blur_rect(gfx_surface_t *s, int32_t x, int32_t y,
                 s->pixels[(uint32_t)(y0 + (int32_t)i) * s->stride + (uint32_t)col] = tmp[i];
         }
     }
+}
 
+int gfx_blur_passes(gfx_surface_t *s, uint32_t radius, unsigned passes)
+{
+    if (!s || !s->pixels) return -1;
+    if (!radius || !passes) return 0;
+    uint32_t max_dim = s->width > s->height ? s->width : s->height;
+    gfx_surface_t scratch;
+    if (gfx_surface_create_ex(&scratch, max_dim, 1)) return -1;
+    while (passes--) blur_pass(s, min_u(radius, max_dim), scratch.pixels);
     gfx_surface_destroy_ex(&scratch);
     return 0;
+}
+
+int gfx_blur_rect(gfx_surface_t *s, int32_t x, int32_t y,
+                  uint32_t w, uint32_t h, uint32_t radius)
+{
+    if (!s || !s->pixels) return -1;
+    if (!radius || !w || !h) return 0;
+    int32_t x0 = clamp_i(x, 0, s->width), y0 = clamp_i(y, 0, s->height);
+    int32_t x1 = clamp_i((int64_t)x + w, 0, s->width);
+    int32_t y1 = clamp_i((int64_t)y + h, 0, s->height);
+    if (x0 >= x1 || y0 >= y1) return 0;
+    gfx_surface_t view;
+    if (gfx_surface_view(&view, s, x0, y0, x1 - x0, y1 - y0)) return -1;
+    return gfx_blur_passes(&view, radius, 1);
 }

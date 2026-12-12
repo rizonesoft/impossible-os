@@ -189,6 +189,11 @@ static void test_frost(void)
             kmalloc_fail_countdown_set(fail);
             rc = gfx_cached_acrylic(&cache, &screen, 1, 0, 8, 8, 0xff202020u, 128, 2, 6);
             kmalloc_fail_countdown_clear();
+            if (fail > (warm ? 1u : 3u)) {
+                TEST_ASSERT_EQ(rc, 0, "three passes share one scratch allocation");
+                gfx_cache_destroy(&cache);
+                continue;
+            }
             TEST_ASSERT_EQ(rc, -1, "backing or scratch OOM");
             TEST_ASSERT_EQ(cache.valid, 0, "failed render is never published");
             TEST_ASSERT_EQ(pixels[1], 0xff202020u, "solid fallback");
@@ -247,6 +252,34 @@ static void test_frost(void)
     }
 }
 
+static void test_frost_regions(void)
+{
+    gfx_surface_t screen;
+    int rc = gfx_surface_create_ex(&screen, 75, 63);
+    TEST_ASSERT_EQ(rc, 0, "strided backdrop");
+    if (rc) return;
+    gfx_cached_layer_t cache = {0};
+    for (unsigned step = 0; step < 4; ++step) {
+        gfx_cached_layer_t reference = {0};
+        for (unsigned i = 0; i < 75 * 63; ++i)
+            screen.pixels[i] = 0xff000000u | (i * 31501u);
+        if (step) screen.pixels[30 * 75 + 31] = 0xffffffffu;
+        if (step > 1) screen.pixels[34 * 75 + 43] = 0xff000000u;
+        if (step > 2) screen.pixels[75 + 2] = 0xffffffffu;
+        rc = gfx_cached_acrylic(&reference, &screen, 2, 1, 70, 60, 0xff102030u, 91, 3, 6);
+        TEST_ASSERT_EQ(rc, 0, "cold reference");
+        if (!rc) {
+            rc = gfx_cached_acrylic(&cache, &reference.backdrop, 0, 0, 70, 60, 0xff102030u, 91, 3, 6);
+            TEST_ASSERT_EQ(rc, 0, "update edge or interior");
+            TEST_ASSERT_EQ(memcmp(reference.backdrop.pixels, reference.result.surface.pixels,
+                                  70 * 60 * 4), 0, "local grain and blur match full render");
+        }
+        gfx_cache_destroy(&reference);
+    }
+    gfx_cache_destroy(&cache);
+    gfx_surface_destroy_ex(&screen);
+}
+
 static void test_pmm_frost(void)
 {
     uint64_t before = pmm_get_used_frames();
@@ -260,6 +293,12 @@ static void test_pmm_frost(void)
         pmm_alloc_fail_countdown_set(fail);
         rc = gfx_cached_acrylic(&cache, &screen, 0, 0, 1025, 1, 0xff202020u, 128, 2, 6);
         pmm_alloc_fail_countdown_clear();
+        if (fail > 3) {
+            TEST_ASSERT_EQ(rc, 0, "one PMM scratch allocation per miss");
+            gfx_cache_destroy(&cache);
+            TEST_ASSERT_EQ(pmm_get_used_frames(), before + 2, "PMM scratch released");
+            continue;
+        }
         TEST_ASSERT_EQ(rc, -1, "PMM backing or scratch OOM");
         TEST_ASSERT_EQ(cache.valid, 0, "no stale result");
         TEST_ASSERT_EQ(screen.pixels[1024], 0xff202020u, "solid PMM fallback");
@@ -272,6 +311,25 @@ static void test_pmm_frost(void)
         gfx_cache_destroy(&cache);
         TEST_ASSERT_EQ(pmm_get_used_frames(), before + 2, "cache frames released");
     }
+    gfx_cached_layer_t local = {0}, full = {0};
+    gfx_clear(&screen, 0xff101010u);
+    TEST_ASSERT_EQ(gfx_cached_acrylic(&local, &screen, 0, 0, 1025, 1, 0xff202020u, 128, 2, 6),
+                   0, "prime wide cache");
+    gfx_clear(&screen, 0xff101010u);
+    screen.pixels[515] = 0xffffffffu;
+    pmm_alloc_fail_next();
+    rc = gfx_cached_acrylic(&local, &screen, 0, 0, 1025, 1, 0xff202020u, 128, 2, 6);
+    pmm_alloc_fail_countdown_clear();
+    TEST_ASSERT_EQ(rc, 0, "local refresh needs only a short scanline");
+    gfx_clear(&screen, 0xff101010u);
+    screen.pixels[515] = 0xffffffffu;
+    TEST_ASSERT_EQ(gfx_cached_acrylic(&full, &screen, 0, 0, 1025, 1, 0xff202020u, 128, 2, 6),
+                   0, "full reference");
+    if (local.valid && full.valid)
+        TEST_ASSERT_EQ(memcmp(local.result.surface.pixels, screen.pixels, 1025 * 4),
+                       0, "local frost equals full recomputation");
+    gfx_cache_destroy(&local);
+    gfx_cache_destroy(&full);
     gfx_surface_destroy_ex(&screen);
     TEST_ASSERT_EQ(pmm_get_used_frames(), before, "strip frames released");
 }
@@ -344,20 +402,29 @@ static void test_window_surface(void)
     int32_t x, y;
     uint32_t w, h, pixels[64];
     gfx_surface_t screen = {.pixels = pixels, .width = 8, .height = 8, .stride = 8};
+    desktop_rect_t damage = {0};
+    desktop_take_glass_damage(GLASS_TASKBAR, &damage);
     wm_handle_mouse(10, 10, 1);
     wm_handle_mouse(15, 15, 1);
     gfx_clear(&screen, 0xff808080u);
     desktop_draw_glass(&screen, GLASS_TASKBAR, 0, 0, 8, 8);
-    TEST_ASSERT_EQ(wm_get_drag_dirty_rect(&x, &y, &w, &h), 0, "new glass needs full swap");
+    TEST_ASSERT_EQ(wm_get_drag_dirty_rect(&x, &y, &w, &h), 1, "new glass keeps drag swap bounded");
+    TEST_ASSERT(desktop_take_glass_damage(GLASS_TASKBAR, &damage) && damage.x == 0 &&
+                damage.y == 0 && damage.w == 8 && damage.h == 8, "separate overlay damage");
     gfx_clear(&screen, 0xff808080u);
     desktop_draw_glass(&screen, GLASS_TASKBAR, 0, 0, 8, 8);
     TEST_ASSERT_EQ(wm_get_drag_dirty_rect(&x, &y, &w, &h), 1, "cache hit allows partial swap");
     gfx_clear(&screen, 0xff808080u);
+    TEST_ASSERT_EQ(desktop_take_glass_damage(GLASS_TASKBAR, &damage), 0, "no extra swap on hit");
     pixels[63] = 0xff000000u;
     desktop_draw_glass(&screen, GLASS_TASKBAR, 0, 0, 8, 8);
-    TEST_ASSERT_EQ(wm_get_drag_dirty_rect(&x, &y, &w, &h), 0, "changed glass needs full swap");
+    TEST_ASSERT_EQ(wm_get_drag_dirty_rect(&x, &y, &w, &h), 1, "changed glass keeps drag swap bounded");
+    TEST_ASSERT(desktop_take_glass_damage(GLASS_TASKBAR, &damage) && damage.x == 0 &&
+                damage.y == 0 && damage.w == 8 && damage.h == 8, "separate overlay damage");
     desktop_release_glass(GLASS_TASKBAR);
-    TEST_ASSERT_EQ(wm_get_drag_dirty_rect(&x, &y, &w, &h), 0, "removed glass needs full swap");
+    TEST_ASSERT_EQ(wm_get_drag_dirty_rect(&x, &y, &w, &h), 1, "removed glass keeps drag swap bounded");
+    TEST_ASSERT(desktop_take_glass_damage(GLASS_TASKBAR, &damage) && damage.x == 0 &&
+                damage.y == 0 && damage.w == 8 && damage.h == 8, "separate overlay damage");
     wm_close_focused_window();
     TEST_ASSERT_EQ(wm_process_pending_closes(), 1, "close while moving");
     TEST_ASSERT_EQ(wm_is_dragging(), 0, "close ends drag");
@@ -371,6 +438,7 @@ done:
 
 void test_register_gfx_assets(void)
 {
+    test_suite_register_cat("Graphics: frost regions", test_frost_regions, TEST_CAT_DESKTOP);
     test_suite_register_cat("Graphics: PMM frost", test_pmm_frost, TEST_CAT_DESKTOP);
     test_suite_register_cat("Graphics: pixel boundaries", test_pixel_boundaries, TEST_CAT_DESKTOP);
     test_suite_register_cat("Graphics: window surfaces", test_window_surface, TEST_CAT_DESKTOP);

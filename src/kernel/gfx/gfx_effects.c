@@ -77,17 +77,16 @@ static int backdrop_view(gfx_surface_t *view, gfx_surface_t *s, int32_t x, int32
 }
 
 static int frost(gfx_surface_t *view, gfx_color_t tint, uint8_t opacity,
-                 uint32_t radius, uint8_t noise)
+                 uint32_t radius, uint8_t noise, uint32_t ox, uint32_t oy)
 {
-    for (int pass = 0; pass < 3; ++pass)
-        if (gfx_blur_rect(view, 0, 0, view->width, view->height, radius)) return -1;
+    if (gfx_blur_passes(view, radius, 3)) return -1;
 
     uint32_t inv = 255u - opacity;
     for (uint32_t y = 0; y < view->height; ++y) {
         uint32_t *row = view->pixels + y * view->stride;
         for (uint32_t x = 0; x < view->width; ++x) {
             uint32_t p = row[x];
-            int32_t delta = grain[y & 7][x & 7] * noise / 100;
+            int32_t delta = grain[(y + oy) & 7][(x + ox) & 7] * noise / 100;
             int32_t r = div255(GFX_RED(p) * inv + GFX_RED(tint) * opacity);
             int32_t g = div255(GFX_GREEN(p) * inv + GFX_GREEN(tint) * opacity);
             int32_t b = div255(GFX_BLUE(p) * inv + GFX_BLUE(tint) * opacity);
@@ -102,7 +101,7 @@ void gfx_acrylic(gfx_surface_t *s, int32_t x, int32_t y, uint32_t w, uint32_t h,
 {
     gfx_surface_t view;
     if (!backdrop_view(&view, s, x, y, w, h) &&
-        frost(&view, tint, opacity, radius, THEME_MAT_DARK_FRAME_NOISE))
+        frost(&view, tint, opacity, radius, THEME_MAT_DARK_FRAME_NOISE, 0, 0))
         gfx_clear(&view, tint | 0xff000000u);
 }
 
@@ -121,6 +120,37 @@ static void copy_rows(gfx_surface_t *dst, const gfx_surface_t *src)
                src->width * sizeof(uint32_t));
 }
 
+/* Half-open bounds relative to the visible layer. */
+typedef struct { uint32_t left, top, right, bottom; } frost_rect_t;
+
+static frost_rect_t changed_pixels(const gfx_surface_t *view, gfx_surface_t *bg)
+{
+    frost_rect_t box = {view->width, view->height, 0, 0};
+    for (uint32_t y = 0; y < view->height; ++y) {
+        const uint32_t *src = view->pixels + y * view->stride;
+        uint32_t *old = bg->pixels + y * bg->stride;
+        if (!memcmp(src, old, view->width * sizeof(*src))) continue;
+        uint32_t left = 0, right = view->width;
+        while (left < box.left && src[left] == old[left]) ++left;
+        while (right > box.right && src[right - 1] == old[right - 1]) --right;
+        box.left = left;
+        box.right = right;
+        if (!box.bottom) box.top = y;
+        box.bottom = y + 1;
+        memcpy(old + left, src + left, (right - left) * sizeof(*src));
+    }
+    return box;
+}
+
+static frost_rect_t expand_frost(frost_rect_t box, const gfx_surface_t *s, uint32_t margin)
+{
+    box.left = box.left > margin ? box.left - margin : 0;
+    box.top = box.top > margin ? box.top - margin : 0;
+    box.right = clamp_i(box.right + margin, 0, s->width);
+    box.bottom = clamp_i(box.bottom + margin, 0, s->height);
+    return box;
+}
+
 int gfx_cached_acrylic(gfx_cached_layer_t *cache, gfx_surface_t *dst,
                        int32_t x, int32_t y, uint32_t w, uint32_t h,
                        gfx_color_t tint, uint8_t opacity, uint8_t radius, uint8_t noise)
@@ -136,16 +166,31 @@ int gfx_cached_acrylic(gfx_cached_layer_t *cache, gfx_surface_t *dst,
             goto fallback;
         }
     }
-    int hit = cache->valid && cache->tint == tint && cache->opacity == opacity &&
-              cache->radius == radius && cache->noise == noise;
-    for (uint32_t row = 0; hit && row < view.height; ++row)
-        hit = !memcmp(view.pixels + row * view.stride, bg->pixels + row * bg->stride,
-                      view.width * sizeof(uint32_t));
-    if (!hit) {
-        cache->valid = 0;
+    frost_rect_t changed = {0, 0, view.width, view.height};
+    if (cache->valid && cache->tint == tint && cache->opacity == opacity &&
+        cache->radius == radius && cache->noise == noise)
+        changed = changed_pixels(&view, bg);
+    else
         copy_rows(bg, &view);
-        copy_rows(out, bg);
-        if (frost(out, tint, opacity, radius, noise)) goto fallback;
+    int hit = !changed.bottom;
+    int restore = hit;
+    if (!hit) {
+        /* Three passes spread changes by 3r. A further 3r of input makes
+         * the output independent of artificial edges in the work view.
+         * Render in the destination and restore the halo from the cache. */
+        cache->valid = 0;
+        frost_rect_t dirty = expand_frost(changed, &view, 3u * radius);
+        frost_rect_t work = expand_frost(dirty, &view, 3u * radius);
+        restore = dirty.left || dirty.top || dirty.right != view.width || dirty.bottom != view.height;
+        gfx_surface_t patch;
+        if (gfx_surface_view(&patch, &view, work.left, work.top,
+                             work.right - work.left, work.bottom - work.top) ||
+            frost(&patch, tint, opacity, radius, noise, work.left, work.top))
+            goto fallback;
+        for (uint32_t row = dirty.top; row < dirty.bottom; ++row)
+            memcpy(out->pixels + row * out->stride + dirty.left,
+                   view.pixels + row * view.stride + dirty.left,
+                   (dirty.right - dirty.left) * sizeof(uint32_t));
         cache->tint = tint;
         cache->opacity = opacity;
         cache->radius = radius;
@@ -154,7 +199,7 @@ int gfx_cached_acrylic(gfx_cached_layer_t *cache, gfx_surface_t *dst,
     }
     cache->result.x = x < 0 ? 0 : x;
     cache->result.y = y < 0 ? 0 : y;
-    copy_rows(&view, out);
+    if (restore) copy_rows(&view, out);
     return hit;
 
 fallback:
@@ -261,8 +306,7 @@ void gfx_drop_shadow(gfx_surface_t *s, int32_t x, int32_t y,
                           w, h, corner_radius, 0xFFFFFFFF);
 
     /* Double blur pass for smoother Gaussian-like falloff */
-    if (gfx_blur_rect(&shadow, 0, 0, shadow_w, shadow_h, radius) ||
-        gfx_blur_rect(&shadow, 0, 0, shadow_w, shadow_h, radius)) {
+    if (gfx_blur_passes(&shadow, radius, 2)) {
         gfx_surface_destroy_ex(&shadow);
         return;
     }

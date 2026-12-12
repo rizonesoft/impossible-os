@@ -276,7 +276,7 @@ cursor_shape_t wm_get_cursor_context(int32_t mx, int32_t my);
 int wm_is_dragging(void);
 
 /* Get the dirty rect (union of old + new window positions) for the current drag.
- * Call once per presentation. Returns 0 for a full swap on glass damage
- * or outside a drag, 1 with the partial rectangle otherwise. */
+ * Returns 1 with the partial rectangle during a drag. The compositor
+ * presents overlay damage separately. */
 int wm_get_drag_dirty_rect(int32_t *out_x, int32_t *out_y,
                             uint32_t *out_w, uint32_t *out_h);
