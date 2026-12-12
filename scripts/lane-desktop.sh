@@ -137,7 +137,7 @@ make_lane_icons() {
     case "$lane" in
       lane-1[1-4])                                  # the Neon mark and a number pill, as lane 14's own shortcut
         python3 "$icon" badge "$tmp/base.ico" "$runner" "$tmp/runner.ico" \
-          && python3 "$icon" number "$tmp/runner.ico" "$runner" "${lane#lane-}" "$target_dir/$(icon_name_for "$lane")" ;;
+          && python3 "$icon" number "$tmp/runner.ico" "$runner" "$(python3 "$ROOT/scripts/lane_registry.py" number "$lane")" "$target_dir/$(icon_name_for "$lane")" ;;
       *)
         python3 "$icon" lane-badge "$tmp/base.ico" "$lane" "$target_dir/$(icon_name_for "$lane")" "$runner" ;;
     esac || {

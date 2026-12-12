@@ -58,9 +58,10 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  36   |   §36   | Live candidates: Git read failures and deadline misclassification -- 2 left when its review chain stopped                  | §33                                       |  [ ]   |
 | ⭐  |  37   |   §37   | A handoff that changes an item count still carries its review chain                                                        | §21, §33                                  |  [ ]   |
 | ⭐  |  38   |   §38   | Temporary lanes 11 to 13 for focus-plan work, with strict pins                                                             | §16                                       |  [x]   |
-| ⭐  |  39   |   §39   | Every lane, 1 to 16, is known to the integrator and the watcher                                                            | §38                                       |  [ ]   |
+| ⭐  |  39   |   §39   | Every lane, 1 to 16, is known to the integrator and the watcher                                                            | §38                                       |  [x]   |
 | ⭐  |  40   |   §40   | Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look                                   | §38                                       |  [ ]   |
 | ⭐  |  41   |   §41   | Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins -- 10 left after its review chain stopped | §38                                       |  [ ]   |
+| ⭐  |  42   |   §42   | Review follow-up: Every lane, 1 to 16, is known to the integrator and the watcher -- 4 left when its review chain stopped  | §39                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -2146,16 +2147,53 @@ Temporary: they exist for the focus plan and are removed when its independent ph
 
 One registry names every lane by number, and the integrator and the watcher both read it. The numbers: 1 to 8 and 11 to 14 are OS lane-system lanes, 9 is the watcher, 10 the mechanics session, 15 the Impossible SDK campaign and 16 the Impossible Brand campaign, each of which commits to its own repository.
 
-- [ ] One registry (the lane map, or a file beside it) lists lanes 1 to 16 with their kind, engine, repository and tmux session
-- [ ] The watcher records and steers every registered lane (`record.py`, `check.sh`, `panes.py`, `steer.sh`), including lane 10, lane 14's session and lanes 15 and 16
+- [x] One registry lists lanes 1 to 16 with their kind, engine, repository and tmux session: `scripts/lane_registry.py` merges the lane map with `.conclave/registry.toml`
+- [x] The watcher records and steers every registered lane (`record.py`, `check.sh`, `panes.py`, `steer.sh`), including lane 10, lane 14's session and lanes 15 and 16
   - 15 and 16 are read from their own repositories' run state; the watcher never commits there
-- [ ] The integrator lands handoffs from every OS lane-system lane, 1 to 8 and 11 to 14
+- [x] The integrator lands handoffs from every OS lane-system lane, 1 to 8 and 11 to 14 (it follows the lane map; lane 14 joins the map in section 40)
   - Lane 10 and lane 14's session register as handoff sources once they hand off instead of pushing
-- [ ] Desktop shortcut badges follow the registry's numbers
-- [ ] Regression: a lane added to the registry shows in the watcher's digest and can be steered; an unregistered session is refused by `steer.sh`
-- [ ] Commit: `"lanes: every lane, 1 to 16, is known to the integrator and the watcher"`
+- [x] Desktop shortcut badges follow the registry's numbers
+- [x] Regression: a lane added to the registry shows in the watcher's digest and can be steered; an unregistered session is refused by `steer.sh`
+- [x] Commit: `"lanes: every lane, 1 to 16, is known to the integrator and the watcher"`
 
 **Test checkpoint:** `test_watcher_panes.py`, `scripts/watcher/tests/test_record.py` and `test_lane_bus_integrator.py` pass through `bosun run --`, and the watcher's digest lists all sixteen numbers.
+
+> **Test runner:** `bosun run -- python3 -m pytest -q scripts/overnight/tests/test_watcher_panes.py scripts/watcher/tests/test_record.py scripts/overnight/tests/test_lane_bus_integrator.py scripts/overnight/tests/test_lane_lifecycle.py scripts/tests/test_lane_registry.py` (all pass)
+
+> **Notes:**
+> - Shipped `.conclave/registry.toml` and `scripts/lane_registry.py`: one row per number 1 to 16 from the lane map and the registry; retired and missing numbers show.
+> - The watcher resolves each writer's whole identity once (`panes.py --resolve`), and `steer.sh` counts a Claude delivery only when the box read empty, then exactly the steer, then empty.
+> - Launchers and `lane.sh session-start` record the writer pane in the command that makes the session; lane 5's two writers refuse to run together under the lane lock.
+> - Campaign heartbeat nudges in the SDK and Brand repositories are not serialized with steers: section 42.
+
+- [x] Brand runs on a different tmux server
+  - P2, plan pass at `e50eb84ac`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2150-2151`
+  - Recommendation: Resolve each campaign using its own launcher socket and recorded tmux_session. Test Brand on its named server with a same-named decoy on the default server.
+- [x] Retiring a temporary lane invalidates the entire registry
+  - P2, plan pass at `e50eb84ac`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2149`
+  - Recommendation: Represent retired numbers explicitly or permit absent temporary lanes after retirement. Test retirement followed by registry listing, digest generation and steering of a surviving lane.
+- [x] The current Codex lane 5 is excluded from monitoring
+  - P2, plan pass at `e50eb84ac`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2150`
+  - Recommendation: Model the current alternative execution modes under one lane number, select the active writer and its worktree consistently, and refuse ambiguous simultaneous ownership. Cover Codex and Gemini fallback separately.
+- [x] Session name and process allowlist do not identify the writer
+  - P2, plan pass at `e50eb84ac`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2150`
+  - Recommendation: Record the writer pane at launch for standalone sessions and resolve campaign writers through their launcher-owned identity. Refuse missing or ambiguous ownership. Test an eligible operator split surviving the original writer.
+- [x] The actual watcher digest still omits inactive and unresolved entries
+  - P2, plan pass at `e50eb84ac`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2155-2158`
+  - Recommendation: Render one status row per registry entry in check.sh, including stopped, unavailable and unresolved states. Exercise the actual digest with missing sessions and unavailable campaign state.
+- [x] The watcher instructions still restrict steering to three workers
+  - P2, plan pass at `e50eb84ac`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2150-2151`
+  - Recommendation: Update the watcher skill to consume registered targets and distinguish OS workers, standalone sessions, the watcher itself and external campaigns. Keep campaign steering within each campaign's own work source.
+
+- [x] Claude-specific delivery verification can falsely acknowledge Codex steers
+  - P2, plan pass at `e50eb84ac`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2150-2151`
+  - Recommendation: Define engine-specific delivery verification with separate sent, unsent and unknown outcomes. Refuse to acknowledge failed captures or unrecognised screens. Test retained and submitted Codex input and a failed capture.
+- [x] Lane 5 ownership can change between resolution and delivery
+  - P2, plan pass at `e50eb84ac`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2166-2168`
+  - Recommendation: Coordinate both launch paths and delivery through the same lane-5 ownership lock. Recheck both identities under that lock immediately before sending, and test a writer transition between initial resolution and delivery.
+- [x] Missing permanent entries are silently classified as retired
+  - P2, plan pass at `e50eb84ac`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:2149-2151`
+  - Recommendation: Limit implicit retirement to eligible temporary lanes. Report missing required registrations as configuration errors or unresolved rows while preserving monitoring of valid entries. Test omission of a permanent campaign alongside legitimate temporary-lane retirement.
 
 ## 40. Lane 14 joins the lane system: a Codex writer reviewed by Astra, with the Neon plan look
 
@@ -2218,6 +2256,29 @@ Section 38 (Temporary lanes 11 to 13 for focus-plan work, with strict pins) stop
   - P2, completion pass at `72579c319`, `scripts/lanes.py:172-175`
   - Recommendation: Reject lane-9 and lane-10 in map validation and add negative tests for both reserved names. This does not require implementing the section 39 registry.
   - Fix landed in `b088914a6`, unreviewed until the owed pass below reads it: parse_map refuses lane-9 and lane-10 (test_lanes_9_and_10_are_reserved_and_never_in_the_map)
+
+---
+
+## 42. Review follow-up: Every lane, 1 to 16, is known to the integrator and the watcher
+
+> **Spawned-by:** section 39 (review)
+
+> **User impact:** Campaign heartbeat nudges bypass the steering lock, and the other findings below, stay in the shipped code until this section lands.
+
+Section 39 (Every lane, 1 to 16, is known to the integrator and the watcher) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] Campaign heartbeat nudges bypass the steering lock
+  - P2, round pass at `10a29ae25`, `scripts/watcher/steer.sh:47-59`
+  - Recommendation: Coordinate watcher steering and campaign heartbeat nudges through a shared per-writer delivery lock. Recheck eligibility after acquiring it and exercise both callers concurrently.
+- [x] Wrapped input still accepts two different instructions as identical: a break reads as a word wrap only where the steer has a space, inside a word only at the box edge (`panes._wrapped_equal`), fixed with section 39
+  - P2, round pass at `10a29ae25`, `scripts/watcher/panes.py:371-379`
+  - Recommendation: Preserve actual wrapping information during capture or refuse ambiguous boundaries. Add negative assertions that the same wrapped screen cannot acknowledge two different requested messages.
+- [x] A timed-out session creation can conceal a running writer: a lost reply asks for absence and reports the writer may run; a running session needs its recorded pane (`lanes.life_session_start`), fixed with section 39
+  - P2, round pass at `10a29ae25`, `scripts/lanes.py:2980-2997`
+  - Recommendation: Treat an inconclusive creation result as unknown ownership, report the stop-and-restart recovery explicitly, and validate registration on the existing-session path. Test a timeout after server-side creation while preserving the lifecycle deadline.
+- [x] A trailing semicolon changes the submitted instruction: trailing semicolons go as hex keys in `steer.sh` and `lane.sh send`, fixed with section 39
+  - P2, round pass at `10a29ae25`, `scripts/watcher/steer.sh:54-56`
+  - Recommendation: Escape trailing semicolons for tmux's own command parser on every literal delivery path, preserving existing backslashes. Verify the exact received bytes with a real tmux pane regression.
 
 ---
 

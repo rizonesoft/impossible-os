@@ -45,8 +45,15 @@ case "${1:-}" in
   start)
     systemctl --user is-active -q "$UNIT" || install_recorder
     if ! T has-session -t "$SESSION" 2>/dev/null; then
-      T new-session -d -s "$SESSION" -x 200 -y 50 -c "$ROOT" \
-        "claude --dangerously-skip-permissions --model opus --effort medium '/loop /watch-lanes'"
+      # The writer's pane is recorded in the session (scripts/watcher/panes.py reads it), as the run records its own.
+      P=$(T new-session -d -P -F '#{pane_id}' -s "$SESSION" -x 200 -y 50 -c "$ROOT" \
+        "claude --dangerously-skip-permissions --model opus --effort medium '/loop /watch-lanes'" \
+        \; set-environment -t "=$SESSION" -F IMPOSSIBLE_OS_WRITER_PANE '#{pane_id}')
+      [[ "$P" =~ ^%[0-9]+$ ]] || { echo "$SESSION could not be made (another start beat this one?); not started" >&2; exit 1; }
+      # Recorded by the same tmux command that made the session, so there is no window for an unrecorded writer;
+      # the record is read back, and a writer started without it is reported, never called removed.
+      [ "$(T show-environment -t "=$SESSION" IMPOSSIBLE_OS_WRITER_PANE 2>/dev/null)" = "IMPOSSIBLE_OS_WRITER_PANE=$P" ] \
+        || { echo "$SESSION started but its writer pane is not recorded: stop it (stop) and start it again" >&2; exit 1; }
     fi
     T attach -t "$SESSION" ;;
   attach) T attach -t "$SESSION" ;;

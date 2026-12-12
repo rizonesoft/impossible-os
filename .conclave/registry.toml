@@ -1,0 +1,61 @@
+# Every lane by number, 1 to 16 (operator 2026-12-12, todo/answers.md Q142). Lane-system lanes
+# (1 to 8, 11 to 14 while temporary) are defined in .conclave/lanes.toml; this file lists the sessions beside them:
+# the watcher, the mechanics session, standalone writers and the campaigns of the other repositories. Read through
+# scripts/lane_registry.py, which merges both files and refuses one it cannot fully validate.
+#
+# Each [[entry]]: number (1 to 16), name, kind (watcher | session | campaign), engine, repository (relative to the
+# primary checkout), session (its tmux session), server (optional: a tmux socket path, or "-L <label>" for a named
+# server; default the per-user default socket). A session records its writer pane in the session as
+# IMPOSSIBLE_OS_WRITER_PANE when its launcher starts it; a campaign's writer is the pane whose process matches the
+# pid or process group in its run marker (build/unattended-run.json in its repository).
+
+[[entry]]
+number = 5
+name = "lane-5-codex"
+kind = "session"
+engine = "codex"
+repository = "../impossible-os-lane-5-codex"
+session = "impossible-os-lane-5-codex"
+
+[[entry]]
+number = 9
+name = "watcher"
+kind = "watcher"
+engine = "claude"
+repository = "."
+session = "impossible-os-watcher"
+
+[[entry]]
+number = 10
+name = "mechanics"
+kind = "session"
+engine = "claude"
+repository = "../impossible-os-mechanics"
+session = "impossible-os-mechanics"
+
+[[entry]]
+number = 14
+name = "lane-14"
+kind = "session"
+engine = "codex"
+repository = "../impossible-os-lane-14"
+session = "impossible-os-lane-14"
+
+[[entry]]
+number = 15
+name = "sdk"
+kind = "campaign"
+engine = "claude"
+repository = "../SDK"
+session = "impossible-sdk-run"
+# Its launcher runs plain tmux, whose default socket follows $TMUX_TMPDIR: "-L default" resolves the same way.
+server = "-L default"
+
+[[entry]]
+number = 16
+name = "brand"
+kind = "campaign"
+engine = "claude"
+repository = "../Brand"
+session = "impossible-brand-run"
+server = "-L conclave-unattended"

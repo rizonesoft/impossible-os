@@ -1,44 +1,106 @@
 #!/usr/bin/env bash
-# steer.sh <main|lane-1..lane-8|lane-11..lane-14> '<one-line instruction>'
+# steer.sh <main|registered name|number 1-16> '<one-line instruction>'
+#
+# Targets come from the lane registry (scripts/lane_registry.py: the lane map and .conclave/registry.toml); a
+# number steers its one live writer. Exit 0: delivered (Claude Code's input box read empty, then holding exactly the
+# steer, then empty after Enter). Exit 3, two outcomes the message names: "submitted, unverified" (a writer whose box
+# cannot be read, Codex or Antigravity, or a Claude box not confirmed empty after Enter) or "left unsubmitted" (typed
+# into a Claude box that then did not hold exactly the steer, so no Enter was pressed): check that pane at the next
+# check. Exit 2: the target is not registered. Exit 1: not delivered (nothing typed, or typed and failed).
+# Nothing is logged as delivered unless it was.
 #
 # Types the instruction into the writer's own pane so it lands mid-turn. A lane_bus message alone does
 # not: main reads its inbox only when a turn starts, and a run turn can last hours (measured 2026-12-02:
-# two steers sat unread through a 3 h 20 m turn). Lanes go through `lane.sh send`, which routes to the
-# lane's registered writer pane; main goes to the pane in the run's recorded session whose process is
-# the writer, never the active pane of whatever the operator split there. Exits non-zero, and logs
-# nothing, when the steer was not delivered.
+# two steers sat unread through a 3 h 20 m turn). The writer's whole identity (name, socket, session, pane, kind,
+# engine) comes from one scripts/watcher/panes.py read; lanes go through `lane.sh send --now`, which routes to the
+# lane's recorded writer under its lock; any other writer is checked again, unchanged, immediately before typing.
 set -u
 T=${1:?target}; MSG="[Watcher] ${2:?message}"
-case "$T" in main|lane-[1-8]|lane-1[1-4]) ;; *) echo "target must be main, lane-1 to lane-8 or lane-11 to lane-14" >&2; exit 2 ;; esac
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 ROOT=$(cd "$HERE" && git rev-parse --path-format=absolute --git-common-dir); ROOT=${ROOT%/.git}
+ROOT=${WATCHER_ROOT:-$ROOT}                          # a test's private primary checkout (panes.py honours it too)
 D=$ROOT/.claude/overnight/watcher
 MSG=${MSG//$'\n'/ }
+# Types MSG into the writer's pane exactly: tmux reads a trailing ";" of an argument as a command separator (and "\;"
+# as an escape that also eats a backslash), so trailing semicolons go as hex keys, which tmux never parses.
+type_text() {
+  local body=${MSG%"${MSG##*[!;]}"} semis i
+  semis=${MSG#"$body"}
+  [ -z "$body" ] || tmux -S "$SOCK" send-keys -t "$PANE" -l -- "$body" || return 1
+  for ((i = 0; i < ${#semis}; i++)); do tmux -S "$SOCK" send-keys -t "$PANE" -H 3b || return 1; done
+}
+log() { mkdir -p "$D"; printf '%s %s: %s%s\n' "$(date -Is)" "$NAME" "$1" "$2" >> "$D/steering.log"; }
 
 # The writer's pane comes from its own record, checked alive in its session and running the writer
 # (scripts/watcher/panes.py), never the first pane that looks like a writer: an operator split or a dead
 # writer pane must not take a steer the log then calls delivered (Astra, 2026-12-02).
-LINE=$(python3 "$HERE/panes.py" "$T") || { echo "no live writer pane for $T; not delivered" >&2; exit 1; }
-IFS=$'\t' read -r _ SOCK SESS PANE <<< "$LINE"
-if [ "$T" = main ]; then
-  tmux -S "$SOCK" send-keys -t "$PANE" -l -- "$MSG" || { echo "delivery to main ($SESS $PANE) failed" >&2; exit 1; }
-  # An Enter typed straight behind the text is read as part of the paste and leaves the steer in the input
-  # box (2026-12-12: 25 minutes unsent), so let the paste settle, press Enter, and repeat it until the box
-  # no longer holds the steer. Not sent after five tries is not delivered.
-  sent=
-  for _ in 1 2 3 4 5; do
-    sleep 1
-    tmux -S "$SOCK" send-keys -t "$PANE" Enter || break
-    sleep 1
-    tmux -S "$SOCK" capture-pane -p -t "$PANE" | python3 "$HERE/panes.py" --unsent '[Watcher]' || { sent=1; break; }
-  done
-  [ -n "$sent" ] || { echo "steer typed into main ($SESS $PANE) but not sent; not delivered" >&2; exit 1; }
-else
-  # lane.sh send routes to the lane's registered writer pane under the lane lock.
-  out=$(cd "$ROOT" && bash scripts/lane.sh send "$T" "$MSG" 2>&1) || { echo "delivery to $T failed: $out" >&2; exit 1; }
-  # agy queues typed text until its current step ends; Alt+M sends it now, to the same recorded pane.
-  sleep 1
-  tmux -S "$SOCK" send-keys -t "$PANE" M-m
+LINE=$(python3 "$HERE/panes.py" --resolve "$T"); rc=$?
+[ "$rc" -eq 2 ] && { echo "$T is not a registered target; not delivered" >&2; exit 2; }
+[ "$rc" -eq 0 ] || { echo "no live writer for $T; not delivered" >&2; exit 1; }
+IFS=$'\t' read -r NAME SOCK SESS PANE KIND ENGINE <<< "$LINE"
+
+if [ "$KIND" = lane ]; then
+  # Typed, Enter, then Alt+M (Antigravity queues typed text until its step ends) on the lane's own locked route,
+  # to the writer resolved above and no other.
+  # --expect: lane.sh sends nothing unless, under the lane lock, the lane's writer is still this one.
+  out=$(cd "$ROOT" && bash scripts/lane.sh send "$NAME" "$MSG" --now --expect "$SOCK:$SESS:$PANE" 2>&1) || { echo "delivery to $NAME failed: $out" >&2; exit 1; }
+  log "(sent, unverified) " "$2"
+  echo "$out; its input box cannot be read: unverified" >&2
+  exit 3
 fi
-mkdir -p "$D"; printf '%s %s: %s\n' "$(date -Is)" "$T" "$2" >> "$D/steering.log"
-echo "delivered to $T${PANE:+ ($PANE)}"
+
+# Any other writer has no lifecycle lock, so steers to it take the watcher's own lock for it, held through typing
+# and submission (two steers never interleave into one input); its identity is then read again and must be
+# unchanged.
+mkdir -p "$D/locks" && exec 8>"$D/locks/steer-$NAME.lock" && flock -w 60 8 \
+  || { echo "another steer to $NAME is still being delivered; not delivered" >&2; exit 1; }
+[ "$(python3 "$HERE/panes.py" --resolve "$NAME" 2>/dev/null)" = "$LINE" ] \
+  || { echo "the writer of $NAME changed since it was resolved; not delivered" >&2; exit 1; }
+if [ "$ENGINE" != claude ]; then
+  # Only Claude Code's input box can be read (panes.py --box). Any other engine gets the text, one Enter and an
+  # honest "unverified": an unreadable box proves nothing either way.
+  type_text || { echo "delivery to $NAME ($SESS $PANE) failed" >&2; exit 1; }
+  sleep 1
+  tmux -S "$SOCK" send-keys -t "$PANE" Enter || { echo "Enter to $NAME ($SESS $PANE) failed; not delivered" >&2; exit 1; }
+  # Antigravity queues typed text until its step ends; Alt+M sends it now (as lane.sh send --now does for lanes).
+  if [ "$ENGINE" = agy ]; then
+    tmux -S "$SOCK" send-keys -t "$PANE" M-m || { echo "typed into $NAME ($PANE), but sending it now (Alt+M) failed; not delivered" >&2; exit 1; }
+  fi
+  log "(typed, unverified) " "$2"
+  echo "typed and submitted into $NAME ($PANE), ${ENGINE:-unknown engine} input not readable: unverified" >&2
+  exit 3
+fi
+# Delivered means seen (panes.py --box): the input box read empty before typing, then holding exactly this steer,
+# then empty again after Enter. A box holding anything before typing (an operator's draft) or not readable gets
+# nothing typed; one not holding exactly the steer once typed (a dialog, a menu, a draft it joined) gets no Enter,
+# which would answer it or send the wrong text; a box unreadable after Enter is unverified. A capture that fails, or
+# a check that prints no state, is not delivered.
+capture() { tmux -S "$SOCK" capture-pane -p -t "$PANE" 2>/dev/null; }
+box() { printf '%s' "$1" | python3 "$HERE/panes.py" --box "$MSG" 2>/dev/null; }   # held, empty, other or unreadable
+screen=$(capture) && [ -n "$screen" ] || { echo "the screen of $NAME ($SESS $PANE) cannot be read; nothing typed, not delivered" >&2; exit 1; }
+before=$(box "$screen")
+[ "$before" = empty ] || { echo "the input box of $NAME ($PANE) is ${before:-not checkable} (a draft or a dialog?); nothing typed, not delivered" >&2; exit 1; }
+type_text || { echo "delivery to $NAME ($SESS $PANE) failed" >&2; exit 1; }
+sleep 1
+screen=$(capture) && [ -n "$screen" ] || { echo "steer typed into $NAME ($SESS $PANE) but its screen cannot be read; not delivered" >&2; exit 1; }
+typed=$(box "$screen")
+if [ "$typed" != held ]; then
+  log "(typed, not submitted) " "$2"
+  echo "typed into $NAME ($PANE), but its input box is ${typed:-not checkable}, not exactly the steer: left unsubmitted (no Enter), unverified" >&2
+  exit 3
+fi
+# Each Enter follows a capture that showed the box holding exactly the steer, never an older observation: if an
+# earlier Enter took effect meanwhile (a dialog, a draft), the retry would answer or send that instead.
+state=held
+for _ in 1 2 3 4 5; do
+  tmux -S "$SOCK" send-keys -t "$PANE" Enter || { state=failed; break; }
+  sleep 1
+  screen=$(capture) && [ -n "$screen" ] || { state=failed; break; }
+  now=$(box "$screen")
+  case "$now" in held) state=held ;; empty) state=sent; break ;; unreadable|other) state=unreadable; break ;; *) state=failed; break ;; esac
+done
+case "$state" in
+  sent) log "" "$2"; echo "delivered to $NAME ($PANE)" ;;
+  unreadable) log "(submitted, unverified) " "$2"; echo "Enter sent to $NAME ($PANE), but its input box cannot be confirmed empty now: submitted, unverified" >&2; exit 3 ;;
+  *) echo "steer typed into $NAME ($SESS $PANE) but not confirmed sent ($state); not delivered" >&2; exit 1 ;;
+esac

@@ -49,7 +49,7 @@ def run(argv, env, cwd, check=False, timeout=120):
 @pytest.fixture
 def lane_env(tmp_path):
     primary = tmp_path / "primary"
-    for rel in ("scripts/lanes.py", "scripts/lane_bus.py", "scripts/lane.sh", "scripts/review_pin.py",
+    for rel in ("scripts/lanes.py", "scripts/lane_bus.py", "scripts/lane.sh", "scripts/review_pin.py", "scripts/lane_registry.py",
                 "scripts/agy-hook-bridge.py", "scripts/overnight/lane-heartbeat.sh",
                 "docs/infrastructure/lane-prompts/orchestrator.md", "docs/infrastructure/lane-prompts/worker.md",
                 ".agents/hooks.json", ".agents/skills.json"):
@@ -59,6 +59,7 @@ def lane_env(tmp_path):
     # A long liveness deadline, so the fixture's hour-long heartbeat interval (no automatic ticks during
     # a test) stays inside it, as the lifecycle requires.
     (primary / ".conclave/lanes.toml").write_text(_four_lane_map().replace("stale_secs = 180", "stale_secs = 7200", 1))
+    (primary / ".conclave/registry.toml").write_text("")      # the lane registry: no session beside any lane
     for d in ("src/kernel", "user", "docs/design", "todo/02-kernel-core"):
         (primary / d).mkdir(parents=True, exist_ok=True)
     (primary / "COUNT.md").write_text("0\n")
@@ -1848,3 +1849,194 @@ def test_lane_desktop_remove_one_never_reads_a_damaged_map(tmp_path):
     r = subprocess.run(["bash", str(root / "scripts/lane-desktop.sh"), "check"], env=env, capture_output=True,
                        text=True, timeout=30)
     assert r.returncode != 0 and "cannot read" in r.stderr
+
+
+def test_a_lane_does_not_start_while_its_registered_session_runs(lane_env, tmp_path):
+    """One writer per lane number (the lane registry): lane-1 refuses to start while a session the registry lists
+    under number 1 runs (lane 5's Codex writer beside the mapped helper is the real case)."""
+    primary = lane_env["primary"]
+    sock = str(tmp_path / "other.sock")
+    run(["tmux", "-S", sock, "new-session", "-d", "-s", "lane-1-codex", "--", "sleep", "600"], lane_env["env"],
+        primary, check=True)                         # the lifecycle's own (fake) tmux, which the start asks
+    try:
+        (primary / ".conclave/registry.toml").write_text(
+            '[[entry]]\nnumber = 1\nname = "lane-1-codex"\nkind = "session"\nengine = "codex"\n'
+            f'repository = "../c"\nsession = "lane-1-codex"\nserver = "{sock}"\n')
+        r = lane(lane_env, "start", "lane-1")
+        assert r.returncode != 0 and "lane-1-codex is running" in r.stdout + r.stderr, r.stdout + r.stderr
+        assert _tagged(lane_env, "lane-1")["writer"] == []
+    finally:
+        run(["tmux", "-S", sock, "kill-session", "-t", "lane-1-codex"], lane_env["env"], primary)
+
+
+def test_a_lane_does_not_start_without_a_readable_registry(lane_env):
+    (lane_env["primary"] / ".conclave/registry.toml").unlink()
+    r = lane(lane_env, "start", "lane-1")
+    assert r.returncode != 0 and "registry cannot be read" in r.stdout + r.stderr, r.stdout + r.stderr
+    assert _tagged(lane_env, "lane-1")["writer"] == []
+
+
+def _codex_entry(sock):
+    return ('[[entry]]\nnumber = 1\nname = "lane-1-codex"\nkind = "session"\nengine = "codex"\n'
+            f'repository = "../c"\nsession = "lane-1-codex"\nserver = "{sock}"\n')
+
+
+def test_a_registered_session_starts_only_while_its_mapped_lane_has_no_writer(lane_env, tmp_path):
+    """lane.sh session-start (codex-lane.sh's start): refused while the mapped lane is armed or its record is
+    damaged; otherwise the session is made with its writer pane recorded in it."""
+    primary = lane_env["primary"]
+    sock = str(tmp_path / "codex.sock")
+    (primary / ".conclave/registry.toml").write_text(_codex_entry(sock))
+    try:
+        assert lane(lane_env, "start", "lane-1").returncode == 0
+        r = lane(lane_env, "session-start", "lane-1", "lane-1-codex", str(tmp_path), "--", "sleep 600")
+        assert r.returncode != 0 and "armed" in r.stderr, r.stdout + r.stderr
+        assert lane(lane_env, "stop", "lane-1").returncode == 0
+        life = lane_env["state"] / "impossible-os/lanes/sessions/lane-1/life.json"
+        life.write_text("{")                                   # a damaged record: who runs cannot be told
+        r = lane(lane_env, "session-start", "lane-1", "lane-1-codex", str(tmp_path), "--", "sleep 600")
+        assert r.returncode != 0 and "damaged" in r.stderr, r.stdout + r.stderr
+        life.unlink()
+        r = lane(lane_env, "session-start", "lane-1", "lane-1-codex", str(tmp_path), "--", "sleep 600")
+        assert r.returncode == 0 and r.stdout.strip().startswith("%"), r.stdout + r.stderr
+        pane = run(["tmux", "-S", sock, "show-environment", "-t", "=lane-1-codex", "IMPOSSIBLE_OS_WRITER_PANE"],
+                   lane_env["env"], primary).stdout.strip()
+        assert pane == f"IMPOSSIBLE_OS_WRITER_PANE={r.stdout.strip()}"
+        r = lane(lane_env, "start", "lane-1")                  # and the other direction refuses in turn
+        assert r.returncode != 0 and "lane-1-codex is running" in r.stdout + r.stderr
+    finally:
+        run(["tmux", "-S", sock, "kill-server"], lane_env["env"], primary)
+
+
+def test_an_inconclusive_tmux_answer_refuses_the_start(lane_env, tmp_path):
+    sock = str(tmp_path / "unreachable.sock")
+    (lane_env["primary"] / ".conclave/registry.toml").write_text(_codex_entry(sock))
+    r = lane(lane_env, "start", "lane-1", FAKE_TMUX_REFUSE_SOCKET=sock)
+    assert r.returncode != 0 and "cannot tell whether lane-1-codex runs" in r.stdout + r.stderr, r.stdout + r.stderr
+    assert _tagged(lane_env, "lane-1")["writer"] == []
+
+
+def test_a_codex_lane_session_blocks_the_start_even_when_the_registry_no_longer_lists_it(lane_env):
+    """Emptying the registry while lane 1's Codex session runs never lets lane 1 start beside it."""
+    primary = lane_env["primary"]
+    run(["tmux", "new-session", "-d", "-s", "impossible-os-lane-1-codex", "--", "sleep", "600"], lane_env["env"],
+        primary, check=True)
+    try:
+        r = lane(lane_env, "start", "lane-1")
+        assert r.returncode != 0 and "lane-1-codex is running" in r.stdout + r.stderr, r.stdout + r.stderr
+        assert _tagged(lane_env, "lane-1")["writer"] == []
+    finally:
+        run(["tmux", "kill-session", "-t", "impossible-os-lane-1-codex"], lane_env["env"], primary)
+
+
+def test_session_start_refuses_while_a_writer_runs_with_no_record(lane_env, tmp_path):
+    primary = lane_env["primary"]
+    (primary / ".conclave/registry.toml").write_text(_codex_entry(str(tmp_path / "codex.sock")))
+    assert lane(lane_env, "start", "lane-1").returncode == 0
+    try:
+        (lane_env["state"] / "impossible-os/lanes/sessions/lane-1/life.json").unlink()   # the record lost; the writer runs
+        r = lane(lane_env, "session-start", "lane-1", "lane-1-codex", str(tmp_path), "--", "sleep 600")
+        assert r.returncode != 0 and ("armed" in r.stderr or "is running" in r.stderr), r.stdout + r.stderr
+    finally:
+        lane(lane_env, "stop", "lane-1")
+
+
+def test_send_with_an_expected_writer_refuses_a_replacement(lane_env):
+    assert lane(lane_env, "start", "lane-1").returncode == 0
+    try:
+        r = lane(lane_env, "send", "lane-1", "hello", "--expect", "/nowhere:old-session:%999")
+        assert r.returncode != 0 and "no longer /nowhere:old-session:%999" in r.stderr, r.stdout + r.stderr
+        life = json.loads(next(lane_env["state"].rglob("sessions/lane-1/life.json")).read_text())["writer"]
+        same_pane = f"{life['socket']}:a-replaced-session:{life['pane']}"     # same socket and pane, new launch
+        r = lane(lane_env, "send", "lane-1", "hello", "--expect", same_pane)
+        assert r.returncode != 0 and "no longer" in r.stderr, r.stdout + r.stderr
+        r = lane(lane_env, "send", "lane-1", "hello", "--expect", f"{life['socket']}:{life['session']}:{life['pane']}")
+        assert r.returncode == 0, r.stdout + r.stderr
+    finally:
+        lane(lane_env, "stop", "lane-1")
+
+
+def test_send_refuses_while_the_number_s_codex_session_runs_beside_the_lane(lane_env):
+    assert lane(lane_env, "start", "lane-1").returncode == 0
+    try:
+        life = json.loads(next(lane_env["state"].rglob("sessions/lane-1/life.json")).read_text())["writer"]
+        run(["tmux", "new-session", "-d", "-s", "impossible-os-lane-1-codex", "--", "sleep", "600"], lane_env["env"],
+            lane_env["primary"], check=True)
+        r = lane(lane_env, "send", "lane-1", "hello", "--expect", f"{life['socket']}:{life['session']}:{life['pane']}")
+        assert r.returncode != 0 and "runs beside lane-1" in r.stderr, r.stdout + r.stderr
+    finally:
+        run(["tmux", "kill-session", "-t", "impossible-os-lane-1-codex"], lane_env["env"], lane_env["primary"])
+        lane(lane_env, "stop", "lane-1")
+
+
+def test_steer_to_a_mapped_lane_sends_to_its_writer_and_never_reports_delivered(lane_env, tmp_path):
+    """The watcher's steer.sh on a lane: text, Enter and Alt+M on the lane's own pane, reported unverified (exit 3);
+    a failed Alt+M is not delivered and logs nothing."""
+    keys = tmp_path / "keys.log"
+    assert lane(lane_env, "start", "lane-1").returncode == 0
+    try:
+        life = json.loads(next(lane_env["state"].rglob("sessions/lane-1/life.json")).read_text())["writer"]
+        env = {**lane_env["env"], "WATCHER_ROOT": str(lane_env["primary"]), "FAKE_TMUX_KEYS_LOG": str(keys)}
+        steer = ["bash", str(REPO / "scripts/watcher/steer.sh")]
+        for _ in range(50):                          # the pane execs its writer once its start is recorded
+            if run([sys.executable, str(REPO / "scripts/watcher/panes.py"), "lane-1"], env, lane_env["primary"]).returncode == 0:
+                break
+            time.sleep(0.1)
+        r = run([*steer, "lane-1", "hello"], env, lane_env["primary"])
+        assert r.returncode == 3 and "unverified" in r.stderr, r.stdout + r.stderr
+        sent = keys.read_text().splitlines()
+        assert any("[Watcher] hello" in k for k in sent) and any(k.endswith("M-m") for k in sent), sent
+        assert all(k.startswith(life["pane"]) for k in sent), sent
+        log = lane_env["primary"] / ".claude/overnight/watcher/steering.log"
+        before = log.read_text()
+        r = run([*steer, "lane-1", "again"], {**env, "FAKE_TMUX_FAIL_KEY": "M-m"}, lane_env["primary"])
+        assert r.returncode == 1 and "failed" in r.stderr, r.stdout + r.stderr
+        assert log.read_text() == before
+    finally:
+        lane(lane_env, "stop", "lane-1")
+
+
+def test_a_session_whose_pane_record_fails_is_reported_not_called_removed(lane_env, tmp_path):
+    """The pane is recorded by the command that makes the session and read back: a record that did not land is
+    reported as a writer to stop and start again; a clean start records it."""
+    primary = lane_env["primary"]
+    (primary / ".conclave/registry.toml").write_text(_codex_entry(str(tmp_path / "codex.sock")))
+    try:
+        r = lane(lane_env, "session-start", "lane-1", "lane-1-codex", str(tmp_path), "--", "sleep 600",
+                 FAKE_TMUX_FAIL_VERB="set-environment")
+        assert r.returncode != 0 and "not recorded; stop it" in r.stderr, r.stdout + r.stderr
+        run(["tmux", "kill-session", "-t", "lane-1-codex"], lane_env["env"], primary)
+        r = lane(lane_env, "session-start", "lane-1", "lane-1-codex", str(tmp_path), "--", "sleep 600")
+        assert r.returncode == 0 and r.stdout.strip().startswith("%"), r.stdout + r.stderr
+        env = run(["tmux", "show-environment", "-t", "=lane-1-codex", "IMPOSSIBLE_OS_WRITER_PANE"], lane_env["env"],
+                  primary).stdout.strip()
+        assert env == f"IMPOSSIBLE_OS_WRITER_PANE={r.stdout.strip()}"
+    finally:
+        run(["tmux", "kill-session", "-t", "lane-1-codex"], lane_env["env"], primary)
+
+
+def test_a_lost_creation_reply_is_never_read_as_not_made(lane_env, tmp_path):
+    """tmux made the session but its reply was lost: the start says the writer may run, and a later start refuses a
+    running session with no recorded writer pane instead of calling it running."""
+    primary = lane_env["primary"]
+    (primary / ".conclave/registry.toml").write_text(_codex_entry(str(tmp_path / "codex.sock")))
+    try:
+        r = lane(lane_env, "session-start", "lane-1", "lane-1-codex", str(tmp_path), "--", "sleep 600",
+                 FAKE_TMUX_LOSE_REPLY="new-session", FAKE_TMUX_FAIL_VERB="set-environment")
+        assert r.returncode != 0 and "may be running" in r.stderr, r.stdout + r.stderr
+        r = lane(lane_env, "session-start", "lane-1", "lane-1-codex", str(tmp_path), "--", "sleep 600")
+        assert r.returncode != 0 and "without a recorded writer pane" in r.stderr, r.stdout + r.stderr
+    finally:
+        run(["tmux", "kill-session", "-t", "lane-1-codex"], lane_env["env"], primary)
+
+
+def test_send_keeps_a_trailing_semicolon(lane_env, tmp_path):
+    keys = tmp_path / "keys.log"
+    assert lane(lane_env, "start", "lane-1").returncode == 0
+    try:
+        r = lane(lane_env, "send", "lane-1", "return 0;", FAKE_TMUX_KEYS_LOG=str(keys))
+        assert r.returncode == 0, r.stdout + r.stderr
+        sent = [k.split("\t")[1] for k in keys.read_text().splitlines()]
+        assert sent == ["return 0", "-H 3b", "Enter"], sent
+    finally:
+        lane(lane_env, "stop", "lane-1")

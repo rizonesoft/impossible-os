@@ -17,7 +17,7 @@ svg="$ROOT/resources/brand/logo.svg"; tmp=$(mktemp -d); ci="$HERE/../campaign-ic
 if command -v rsvg-convert >/dev/null && mkdir -p "$icodir" && rsvg-convert -w 512 -h 512 "$svg" -o "$tmp/logo.png" \
    && python3 "$ci" frames "$tmp/logo.png" "$tmp/logo.png" "$tmp/base.ico" \
    && python3 "$ci" badge "$tmp/base.ico" claude "$tmp/claude.ico" \
-   && python3 "$ci" number "$tmp/claude.ico" claude 10 "$tmp/lane10.ico"; then
+   && python3 "$ci" number "$tmp/claude.ico" claude "$(python3 "$ROOT/scripts/lane_registry.py" number mechanics)" "$tmp/lane10.ico"; then
   # Windows caches a shortcut's icon by its path, so the icon is named for its content: a changed one shows.
   ico="impossible-os-lane-10-mechanics-$(sha256sum "$tmp/lane10.ico" | cut -c1-8).ico"
   rm -f "$icodir"/impossible-os-lane-10-mechanics*.ico && mv "$tmp/lane10.ico" "$icodir/$ico"

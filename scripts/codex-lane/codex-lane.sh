@@ -40,12 +40,19 @@ worktree() {
 
 case "$CMD" in
   start)
+    # Always through session-start: it makes the session, or checks that a running one still has its writer pane
+    # recorded (a session without one is reported, never attached to as if the watcher could reach it).
     if ! T has-session -t "$SESSION" 2>/dev/null; then
       worktree || exit 1
       [ -f "$WT/$BRIEF" ] || { echo "no brief for lane $N in its worktree: $BRIEF" >&2; exit 2; }
-      T new-session -d -s "$SESSION" -x 200 -y 50 -c "$WT" -e RUN_ENGINE=codex \
-        "codex 'Read $BRIEF and work as it says.'"
     fi
+    {
+      # One writer per lane number: lane.sh session-start makes the session under lane N's lifecycle lock, only when
+      # the mapped lane N can be told to have no writer, and records the writer pane in it (scripts/watcher/panes.py
+      # reads it); lane.sh start refuses in turn while this session runs. Either refusal stops here.
+      (cd "$ROOT" && bash scripts/lane.sh session-start "lane-$N" "lane-$N-codex" "$WT" -- -e RUN_ENGINE=codex \
+        "codex 'Read $BRIEF and work as it says.'") || exit 1
+    }
     T attach -t "$SESSION" ;;
   attach) T attach -t "$SESSION" ;;
   stop) T kill-session -t "$SESSION" 2>/dev/null; echo "lane $N (Codex) stopped (its worktree stays: $WT)" ;;

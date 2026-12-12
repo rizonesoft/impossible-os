@@ -62,7 +62,39 @@ def loop_alerts(name: str, subjects: list[str]) -> list[str]:
 
 ROOT = Path(sh("git", "-C", str(HERE), "rev-parse", "--path-format=absolute", "--git-common-dir").strip()).parent
 D = ROOT / ".claude/overnight/watcher"
-LANES = tuple(f"lane-{n}" for n in (*range(1, 9), *range(11, 15)))   # 4 to 8 helpers, 11 to 14 temporary
+if str(HERE.parent) not in sys.path:
+    sys.path.insert(0, str(HERE.parent))
+
+
+def registry() -> tuple[list[dict], str]:
+    """The lane registry's rows (scripts/lane_registry.py: every number 1 to 16), and why not when it cannot be read."""
+    try:
+        import lane_registry                          # noqa: PLC0415  (scripts/, on the path above)
+        return lane_registry.rows(ROOT), ""
+    except Exception as exc:                          # noqa: BLE001  any failure is reported as an ALERT, never hidden
+        return [], f"{type(exc).__name__}: {exc}"
+
+
+def number_rows(reg: list[dict], root: Path) -> list[dict]:
+    """The digest's rows: one per writer of every number 1 to 16, and one for a number with none (retired or
+    missing), so the snapshot always lists all sixteen. A session's or campaign's row carries its checkout's last
+    commit; a campaign's whether its run marker exists (read only: the watcher never writes another repository)."""
+    out = []
+    for r in reg:
+        for w in r["writers"] or [{"name": "-", "kind": "-", "repository": ""}]:
+            row = {"number": r["number"], "state": r["state"], "name": w["name"], "kind": w["kind"]}
+            if w["kind"] in ("session", "watcher", "campaign"):
+                repo = (root / w["repository"]).resolve()
+                row["head"] = sh("git", "-C", str(repo), "log", "-1", "--format=%h %s").strip()[:120]
+                if w["kind"] == "campaign":
+                    row["run_marker"] = (repo / "build/unattended-run.json").exists()
+            out.append(row)
+    return out
+
+
+REGISTRY, REGISTRY_ERROR = registry()
+# The lane-system lanes the registry knows (every lane in the lane map); sessions and campaigns are read separately.
+LANES = tuple(w["name"] for r in REGISTRY for w in r["writers"] if w["kind"] == "lane")
 
 
 def git(*a: str) -> str:
@@ -95,6 +127,9 @@ def review_passes(since: int) -> dict:
     c: collections.Counter = collections.Counter()
     manifests = [ROOT / ".claude/overnight/reviews/manifest.jsonl"]
     manifests += [ROOT.parent / f"impossible-os-{ln}/.claude/overnight/reviews/manifest.jsonl" for ln in LANES]
+    # Registered sessions in OS worktrees (lane 10, lane 14's session, lane 5's Codex writer) review there too.
+    manifests += [(ROOT / w["repository"]).resolve() / ".claude/overnight/reviews/manifest.jsonl"
+                  for r in REGISTRY for w in r["writers"] if w["kind"] == "session"]
     seen = set()
     for m in manifests:
         try:
@@ -106,8 +141,14 @@ def review_passes(since: int) -> dict:
                 r = json.loads(line)
             except ValueError:
                 continue
-            key = (r.get("todo"), r.get("section"), r.get("kind"), r.get("prompt_sha256") or r.get("jobId"))
-            if r.get("ts", 0) >= since and r.get("todo") and key not in seen:
+            # A row of the wrong shape (another worktree's manifest, damaged) is skipped, never fatal to the snapshot.
+            if not isinstance(r, dict) or not isinstance(r.get("todo"), str):
+                continue
+            ts = r.get("ts", 0)
+            if type(ts) not in (int, float):
+                continue
+            key = tuple(str(r.get(k)) for k in ("todo", "section", "kind")) + (str(r.get("prompt_sha256") or r.get("jobId")),)
+            if ts >= since and r["todo"] and key not in seen:
                 seen.add(key)
                 c[f"{r['todo']}#{r.get('section')}"] += 1
     return dict(c)
@@ -191,6 +232,7 @@ def main() -> int:
                      "last_commit": int(last[0]) if last and last[0].isdigit() else 0,
                      "subj": last[1][:120] if len(last) > 1 else "",
                      "recent": git("log", "-8", "--format=%s", b).splitlines()}
+    numbers = number_rows(REGISTRY, ROOT)
     ci_raw = sh("gh", "run", "list", "--branch", "main", "--limit", "20", "--json",
                 "headSha,conclusion,status,workflowName", cwd=ROOT)
     try:
@@ -207,11 +249,16 @@ def main() -> int:
             "bus": sh("python3", "scripts/lane_bus.py", "status", cwd=ROOT), "live": live, "run": run,
             "origin_main": origin[:9], "main": commit_split(f"@{start}"),
             "lanes": {k: {kk: vv for kk, vv in v.items() if kk != "recent"} for k, v in lanes.items()},
-            "passes_24h": review_passes(now - 86400), "image_end": img,
+            "passes_24h": review_passes(now - 86400), "image_end": img, "numbers": numbers,
             "ci_head": [f"{r['workflowName']}:{r['status']}/{r.get('conclusion')}" for r in ci]}
     with (D / "snapshots.jsonl").open("a") as f:
         f.write(json.dumps(snap) + "\n")
 
+    if REGISTRY_ERROR:
+        print(f"ALERT lane registry unreadable: {REGISTRY_ERROR[:160]}")
+    for row in numbers:
+        if row["state"] == "missing":
+            print(f"ALERT lane {row['number']} has no definition in the lane map or .conclave/registry.toml")
     for sec, n in snap["passes_24h"].items():
         if n >= 20:
             print(f"ALERT spiral? {sec} has {n} review passes in 24 h")

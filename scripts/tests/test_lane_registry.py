@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""The lane registry (scripts/lane_registry.py): every lane by number, 1 to 16."""
+import importlib
+import pathlib
+import sys
+
+import pytest
+
+SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
+reg = importlib.import_module("lane_registry")
+
+ENTRY = 'number = 10\nname = "mechanics"\nkind = "session"\nengine = "claude"\nrepository = "../m"\nsession = "s"\n'
+
+
+def _bad(text):
+    with pytest.raises(reg.RegistryError):
+        reg.parse_registry(text)
+
+
+def test_an_entry_out_of_range_duplicated_or_of_an_unknown_kind_is_refused():
+    reg.parse_registry("[[entry]]\n" + ENTRY)
+    _bad("[[entry]]\n" + ENTRY.replace("number = 10", "number = 17"))
+    _bad("[[entry]]\n" + ENTRY + "[[entry]]\n" + ENTRY)                          # one name twice
+    _bad("[[entry]]\n" + ENTRY.replace('kind = "session"', 'kind = "lane"'))     # lanes live in the lane map
+    _bad("[[entry]]\n" + ENTRY.replace('repository = "../m"', 'repository = "/abs"'))
+    _bad("[[entry]]\n" + ENTRY + 'server = "tcp://x"\n')
+    _bad("[[entry]]\n" + ENTRY + 'extra = 1\n')
+
+
+def test_the_shipped_registry_lists_every_number_and_none_is_missing():
+    rows = reg.rows(SCRIPTS.parent)
+    assert [r["number"] for r in rows] == list(range(1, 17))
+    assert not [r["number"] for r in rows if r["state"] == "missing"]
+    names = {w["name"] for r in rows for w in r["writers"]}
+    assert {"watcher", "mechanics", "sdk", "brand", "lane-5-codex"} <= names
+    assert {w["kind"] for w in rows[4]["writers"]} == {"lane", "session"}       # lane 5: helper and Codex writer
+    assert reg.number_of(SCRIPTS.parent, "mechanics") == 10 and reg.number_of(SCRIPTS.parent, "brand") == 16
+
+
+def test_an_unknown_engine_or_one_session_under_two_names_is_refused():
+    _bad("[[entry]]\n" + ENTRY.replace('engine = "claude"', 'engine = "gpt"'))
+    other = ENTRY.replace('name = "mechanics"', 'name = "other"').replace("number = 10", "number = 9")
+    _bad("[[entry]]\n" + ENTRY + "[[entry]]\n" + other)                          # session "s" on one server twice
+
+
+def test_a_fifo_at_the_registry_path_refuses_at_once(tmp_path):
+    import os
+    import shutil
+    import time
+    (tmp_path / ".conclave").mkdir()
+    shutil.copy(SCRIPTS.parent / ".conclave/lanes.toml", tmp_path / ".conclave/lanes.toml")
+    os.mkfifo(tmp_path / reg.REGISTRY)
+    t = time.monotonic()
+    with pytest.raises(reg.RegistryError):
+        reg.rows(tmp_path)
+    assert time.monotonic() - t < 5
+
+
+def test_a_name_with_no_definition_has_no_number(tmp_path):
+    assert reg.number_of(SCRIPTS.parent, "lane-9") is None                       # lane-shaped, never registered

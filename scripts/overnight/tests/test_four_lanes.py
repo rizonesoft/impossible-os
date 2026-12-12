@@ -170,10 +170,12 @@ def four_repo(tmp_path, monkeypatch):
     (primary / "scripts").mkdir(parents=True)
     (primary / ".conclave").mkdir()
     (primary / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP)
+    (primary / ".conclave" / "registry.toml").write_text("")   # the lane registry: no session beside a lane
     # The handoff reads the section's pass cap from the real reviewer pin.
     shutil.copy(REPO / ".conclave" / "reviewers.toml", primary / ".conclave" / "reviewers.toml")
     for src, rel in (
         (LANES_PY, "scripts/lanes.py"),
+        (REPO / "scripts" / "lane_registry.py", "scripts/lane_registry.py"),
         (BUS_PY, "scripts/lane_bus.py"),
         (REPO / "scripts" / "review_pin.py", "scripts/review_pin.py"),
         (REPO / "scripts" / "staged_dash_check.py", "scripts/staged_dash_check.py"),
@@ -601,6 +603,7 @@ def test_agy_hook_bridge_direct_bus_vs_heliograph(tmp_path, monkeypatch):
     (repo / ".claude" / "hooks").mkdir(parents=True)
     (repo / ".conclave").mkdir()
     (repo / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP)
+    (repo / ".conclave" / "registry.toml").write_text("")   # the lane registry: no session beside a lane
     (repo / "scripts").mkdir()
     shutil.copy(LANES_PY, repo / "scripts" / "lanes.py")
     shutil.copy(BUS_PY, repo / "scripts" / "lane_bus.py")
@@ -711,7 +714,8 @@ def test_lane_sh_guards_and_worktree_setup(tmp_path, monkeypatch):
     (repo / "scripts" / "overnight").mkdir(parents=True)
     (repo / ".conclave").mkdir()
     (repo / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP)
-    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_bus.py", "scripts/overnight/run-common.sh"):
+    (repo / ".conclave" / "registry.toml").write_text("")   # the lane registry: no session beside a lane
+    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_registry.py", "scripts/lane_bus.py", "scripts/overnight/run-common.sh"):
         shutil.copy(REPO / rel, repo / rel)
         (repo / rel).chmod(0o755)
     git(tmp_path, "init", "-q", "-b", "main", str(repo))
@@ -747,7 +751,8 @@ def test_lane_heartbeat_refreshes_and_clears(tmp_path, monkeypatch, fake_tmux):
     (repo / "docs" / "infrastructure" / "lane-prompts" / "orchestrator.md").write_text("# o\n")
     (repo / "docs" / "infrastructure" / "lane-prompts" / "worker.md").write_text("# w\n")
     (repo / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP)
-    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py",
+    (repo / ".conclave" / "registry.toml").write_text("")   # the lane registry: no session beside a lane
+    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_registry.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py",
                 "scripts/overnight/run-common.sh", "scripts/overnight/lane-heartbeat.sh"):
         shutil.copy(REPO / rel, repo / rel)
         (repo / rel).chmod(0o755)
@@ -797,7 +802,8 @@ def test_lane_sh_resolves_unified_orchestrator_model_without_effort(tmp_path, mo
     (repo / "docs" / "infrastructure" / "lane-prompts" / "orchestrator.md").write_text("# o\n")
     (repo / "docs" / "infrastructure" / "lane-prompts" / "worker.md").write_text("# w\n")
     (repo / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP)
-    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py",
+    (repo / ".conclave" / "registry.toml").write_text("")   # the lane registry: no session beside a lane
+    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_registry.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py",
                 "scripts/overnight/run-common.sh", "scripts/overnight/lane-heartbeat.sh"):
         shutil.copy(REPO / rel, repo / rel)
         (repo / rel).chmod(0o755)
@@ -1168,7 +1174,8 @@ def test_lane_sh_unrelated_repo_and_heartbeat_failure_rollback(tmp_path, monkeyp
     (repo / "docs" / "infrastructure" / "lane-prompts" / "orchestrator.md").write_text("# o\n")
     (repo / "docs" / "infrastructure" / "lane-prompts" / "worker.md").write_text("# w\n")
     (repo / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP)
-    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py",
+    (repo / ".conclave" / "registry.toml").write_text("")   # the lane registry: no session beside a lane
+    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_registry.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py",
                 "scripts/overnight/run-common.sh", "scripts/overnight/lane-heartbeat.sh"):
         shutil.copy(REPO / rel, repo / rel)
         (repo / rel).chmod(0o755)
@@ -1378,7 +1385,8 @@ def test_lane_sh_validates_target_worker_agents_dir(tmp_path, monkeypatch):
     (repo / "docs" / "infrastructure" / "lane-prompts" / "orchestrator.md").write_text("# o\n")
     (repo / "docs" / "infrastructure" / "lane-prompts" / "worker.md").write_text("# w\n")
     (repo / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP)
-    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py", "scripts/overnight/run-common.sh"):
+    (repo / ".conclave" / "registry.toml").write_text("")   # the lane registry: no session beside a lane
+    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_registry.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py", "scripts/overnight/run-common.sh"):
         shutil.copy(REPO / rel, repo / rel)
         (repo / rel).chmod(0o755)
     git(tmp_path, "init", "-q", "-b", "main", str(repo))
@@ -1536,7 +1544,8 @@ def test_all_five_lanes_keyboard_mouse_tmux_options_and_send_steering(tmp_path, 
     (repo / "docs" / "infrastructure" / "lane-prompts" / "orchestrator.md").write_text("# o\n")
     (repo / "docs" / "infrastructure" / "lane-prompts" / "worker.md").write_text("# w\n")
     (repo / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP)
-    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py",
+    (repo / ".conclave" / "registry.toml").write_text("")   # the lane registry: no session beside a lane
+    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_registry.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py",
                 "scripts/overnight/run-common.sh", "scripts/overnight/lane-heartbeat.sh"):
         shutil.copy(REPO / rel, repo / rel)
         (repo / rel).chmod(0o755)
@@ -1948,7 +1957,7 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     hb_state = tmp_path / "hb-state"
     hb_repo = tmp_path / "hb-repo"
     shutil.copytree(primary, hb_repo, symlinks=True)
-    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py",
+    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_registry.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py",
                 "scripts/overnight/run-common.sh", "scripts/overnight/lane-heartbeat.sh"):
         (hb_repo / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / rel, hb_repo / rel)
@@ -1999,7 +2008,7 @@ def test_codex_review_hardening_caller_receipts_recovery_spool_midslice_and_real
     # 9. Apostrophe in checkout path launches lane-heartbeat via direct argv cleanly + real tmux pane gets history-limit 50000.
     apo_repo = tmp_path / "derick's-OS"
     shutil.copytree(primary, apo_repo, symlinks=True)
-    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py",
+    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_registry.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py",
                 "scripts/overnight/run-common.sh", "scripts/overnight/lane-heartbeat.sh"):
         (apo_repo / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / rel, apo_repo / rel)
@@ -2225,7 +2234,7 @@ def test_rollback_state_machine_and_revert_bypass_protection(four_repo):
     git(wt2, "branch", "-D", "rogue-branch")
 
     # Process-ancestry check blocks env -u + cd to primary on lane_bus.py, lanes.py clear, and lane.sh send/stop.
-    for rel in ("scripts/lane.sh", "scripts/lane_bus.py", "scripts/lanes.py"):
+    for rel in ("scripts/lane.sh", "scripts/lane_bus.py", "scripts/lanes.py", "scripts/lane_registry.py"):
         shutil.copy(REPO / rel, primary / rel)
         (primary / rel).chmod(0o755)
     r_spoof_bus = subprocess.run(
@@ -4021,7 +4030,7 @@ def test_input_reaches_only_a_running_writers_registered_pane(four_repo, fake_tm
     pane in the writer's session is never a route (no session or sole-pane fallback)."""
     primary = four_repo["primary"]
     (primary / "scripts" / "overnight").mkdir(parents=True, exist_ok=True)
-    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py",
+    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_registry.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py",
                 "scripts/overnight/run-common.sh", "scripts/overnight/lane-heartbeat.sh"):
         shutil.copy2(REPO / rel, primary / rel)
     for d in (primary, four_repo["lane-1"]):
@@ -4114,7 +4123,7 @@ def test_stop_kills_only_recorded_sessions_and_restart_supervises_again(four_rep
     launch sessions (by name) and confirms the PIDs gone; the next start records a new heartbeat."""
     primary = four_repo["primary"]
     (primary / "scripts" / "overnight").mkdir(parents=True, exist_ok=True)
-    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py",
+    for rel in ("scripts/lane.sh", "scripts/lanes.py", "scripts/lane_registry.py", "scripts/lane_bus.py", "scripts/agy-hook-bridge.py",
                 "scripts/overnight/run-common.sh", "scripts/overnight/lane-heartbeat.sh"):
         shutil.copy2(REPO / rel, primary / rel)
     for d in (primary, four_repo["lane-1"]):
@@ -4625,6 +4634,7 @@ def helper_repo(four_repo):
     candidate sections: a kernel follow-up, an apps follow-up and a plain kernel row."""
     primary, tmp = four_repo["primary"], four_repo["tmp"]
     (primary / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP + HELPER_TABLES)
+    (primary / ".conclave" / "registry.toml").write_text("")   # the lane registry: no session beside a lane
     (primary / "src" / "kernel" / "f.c").write_text("int f(void) { return 0; }\n")
     (primary / "src" / "kernel" / "r.c").write_text("int r(void) { return 0; }\n")
     follow = "> **Spawned-by:** section 1 (review)\n"
@@ -4729,6 +4739,7 @@ def test_helper_admission_refuses_on_low_memory(helper_repo):
     primary = helper_repo["primary"]
     text = (primary / ".conclave" / "lanes.toml").read_text().replace("min_free_gib = 0", "min_free_gib = 100000")
     (primary / ".conclave" / "lanes.toml").write_text(text)
+    (primary / ".conclave" / "registry.toml").write_text("")   # the lane registry: no session beside a lane
     git(primary, "commit", "-qam", "tight")
     bus_cmd(primary, "beat", "lane-4", "--pid", str(os.getpid()), "--task", "h4")
     rc, out = _claim(helper_repo, "lane-4", check=False)
@@ -5328,6 +5339,7 @@ def temp_repo(four_repo):
     in phase 3 and section 2 in phase 7, and a successor file the sched file declares."""
     primary, tmp = four_repo["primary"], four_repo["tmp"]
     (primary / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP + TEMP_TABLE)
+    (primary / ".conclave" / "registry.toml").write_text("")   # the lane registry: no session beside a lane
     # The focus plan is read with the plan writer's own track grammar (only pinned admissions load it, so the
     # other four-lane fixtures keep having no planner).
     shutil.copy(REPO / "scripts" / "todo-plan.py", primary / "scripts" / "todo-plan.py")
@@ -5809,6 +5821,7 @@ def test_pins_that_overlap_through_a_continuation_file_refuse_admission(temp_rep
     primary = temp_repo["primary"]
     twin = TEMP_TABLE.replace("lane-11", "lane-12").replace("todo/02-kernel-core/TODO-01", "todo/02-kernel-core/TODO-09")
     (primary / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP + TEMP_TABLE + twin)
+    (primary / ".conclave" / "registry.toml").write_text("")   # the lane registry: no session beside a lane
     lanes.parse_map(FOUR_LANE_MAP + TEMP_TABLE + twin)        # the literal files differ: the map itself parses
     bus_cmd(primary, "beat", "lane-2", "--pid", str(os.getpid()), "--task", "w2")
     bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "t11")
@@ -5844,6 +5857,7 @@ def test_each_of_three_temporary_lanes_claims_refuses_and_waits(temp_repo, name)
     waits with exit 3 when nothing in its pin is claimable."""
     primary, tmp = temp_repo["primary"], temp_repo["tmp"]
     (primary / ".conclave" / "lanes.toml").write_text(FOUR_LANE_MAP + THREE_TEMP)
+    (primary / ".conclave" / "registry.toml").write_text("")   # the lane registry: no session beside a lane
     git(primary, "commit", "-qam", "three temporary lanes")
     for n in ("lane-12", "lane-13"):
         git(primary, "worktree", "add", "-q", "-b", f"lane/{n}", str(tmp / f"impossible-os-{n}"), "main")

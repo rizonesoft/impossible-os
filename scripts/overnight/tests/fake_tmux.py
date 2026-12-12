@@ -3,8 +3,11 @@
 
 Panes are real processes (each in its own session, carrying the -e environment plus TMUX and TMUX_PANE),
 so the lifecycle reads real /proc entries, environments and start times. State is a JSON file under a
-lock. Supported: set-option, new-session, has-session, list-sessions, show-environment, kill-session,
-list-panes, list-clients, send-keys, display-message, attach, with -S/-L and ';' command chains. A
+lock. Supported: set-option, set-environment, new-session, has-session, list-sessions, show-environment, kill-session,
+list-panes, list-clients, send-keys, display-message, attach, with -S/-L and ';' command chains (one
+server whatever the socket; FAKE_TMUX_REFUSE_SOCKET names one it answers with a permission error; FAKE_TMUX_KEYS_LOG records
+send-keys, FAKE_TMUX_FAIL_KEY fails the one naming that key, FAKE_TMUX_FAIL_VERB fails every command of
+those verbs, comma-separated; FAKE_TMUX_LOSE_REPLY does them but loses their reply). A
 session ends when its last pane process ends, unless FAKE_TMUX_REMAIN=1 (remain-on-exit). Every pane PID is
 logged in FAKE_TMUX_DIR/pids, so the test reaps every process group it caused.
 """
@@ -42,6 +45,14 @@ def prune(state: dict) -> None:
         del state["sessions"][name]
 
 
+def _comm(pid: int) -> str:
+    """A pane's current command, as tmux reports it: its process's name (a lane's pane execs its writer in place)."""
+    try:
+        return Path(f"/proc/{pid}/comm").read_text().strip()
+    except OSError:
+        return ""
+
+
 def target(args: list[str]) -> str:
     t = args[args.index("-t") + 1] if "-t" in args else ""
     return t.lstrip("=").rstrip(":")
@@ -55,6 +66,9 @@ def fmt(text: str, values: dict) -> str:
 
 def run(cmd: list[str], state: dict) -> int:
     verb, args = cmd[0], cmd[1:]
+    if verb in (os.environ.get("FAKE_TMUX_FAIL_VERB") or "").split(","):   # fail these commands, as tmux errors would
+        print(f"{verb} failed", file=sys.stderr)
+        return 1
     with open(D / "calls.log", "a") as fh:
         fh.write(" ".join(cmd) + "\n")
     prune(state)
@@ -108,6 +122,17 @@ def run(cmd: list[str], state: dict) -> int:
         for n in sessions:
             print(fmt(f, {"session_name": n}))
         return 0
+    if verb == "set-environment":                   # set-environment -t SESSION NAME VALUE
+        s = sessions.get(target(args))
+        if s is None:
+            print(f"can't find session: {target(args)}", file=sys.stderr)
+            return 1
+        rest = [a for i, a in enumerate(args) if a not in ("-t", "-F") and (i == 0 or args[i - 1] != "-t")]
+        value = rest[1]
+        if "-F" in args:                             # -F expands formats, as tmux does: the session's own pane here
+            value = fmt(value, {"pane_id": s["panes"][0]["id"]})
+        s["env"][rest[0]] = value
+        return 0
     if verb == "show-environment":
         s = sessions.get(target(args))
         if s is None:
@@ -137,7 +162,9 @@ def run(cmd: list[str], state: dict) -> int:
             return 1
         f = args[args.index("-F") + 1] if "-F" in args else "#{pane_id}"
         for p in s["panes"]:
-            print(fmt(f, {"pane_id": p["id"], "pane_pid": p["pid"], "pane_dead": 0 if alive(p["pid"]) else 1}))
+            comm = _comm(p["pid"])
+            print(fmt(f, {"pane_id": p["id"], "pane_pid": p["pid"], "pane_dead": 0 if alive(p["pid"]) else 1,
+                          "pane_current_command": comm}))
         return 0
     if verb == "list-clients":
         if os.environ.get("FAKE_TMUX_CLIENTS_FAIL"):
@@ -150,13 +177,25 @@ def run(cmd: list[str], state: dict) -> int:
             return 1
         print(fmt(args[-1], {"session_path": s.get("path", ""), "session_name": target(args)}))
         return 0
-    if verb in ("send-keys", "attach", "attach-session"):
+    if verb == "send-keys":                          # FAKE_TMUX_KEYS_LOG records them; FAKE_TMUX_FAIL_KEY fails one
+        keys = [a for i, a in enumerate(args) if a not in ("-t", "-l", "--") and (i == 0 or args[i - 1] != "-t")]
+        if os.environ.get("FAKE_TMUX_FAIL_KEY") and os.environ["FAKE_TMUX_FAIL_KEY"] in keys:
+            print("send-keys failed", file=sys.stderr)
+            return 1
+        if os.environ.get("FAKE_TMUX_KEYS_LOG"):
+            with open(os.environ["FAKE_TMUX_KEYS_LOG"], "a") as fh:
+                fh.write(f"{target(args)}\t{' '.join(keys)}\n")
+        return 0
+    if verb in ("attach", "attach-session"):
         return 0
     return 0
 
 
 def main(argv: list[str]) -> int:
     while argv and argv[0] in ("-S", "-L"):
+        if argv[1] == os.environ.get("FAKE_TMUX_REFUSE_SOCKET"):   # a socket tmux cannot reach: not "absent"
+            print(f"error connecting to {argv[1]} (Permission denied)", file=sys.stderr)
+            return 1
         argv = argv[2:]
     D.mkdir(parents=True, exist_ok=True)
     Path(SOCK).touch()
@@ -165,6 +204,11 @@ def main(argv: list[str]) -> int:
         state = load()
         state.setdefault("server_env", {k: v for k, v in os.environ.items() if not k.startswith("LANE_LIFE_")})
         rc, cmd = 0, []
+        # FAKE_TMUX_LOSE_REPLY names verbs whose work is done but whose reply never arrives (a client timed out).
+        lose = bool(argv) and argv[0] in (os.environ.get("FAKE_TMUX_LOSE_REPLY") or "").split(",")
+        real_out = sys.stdout
+        if lose:
+            sys.stdout = open(os.devnull, "w")
         for a in [*argv, ";"]:
             if a == ";":
                 if cmd:
@@ -174,6 +218,11 @@ def main(argv: list[str]) -> int:
                 cmd = []
             else:
                 cmd.append(a)
+        if lose:
+            sys.stdout.close()
+            sys.stdout = real_out
+            print("lost connection to server", file=sys.stderr)
+            rc = 1
         prune(state)
         tmp = D / f"state.json.{os.getpid()}"
         tmp.write_text(json.dumps(state))

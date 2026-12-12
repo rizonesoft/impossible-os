@@ -1869,3 +1869,38 @@ def test_both_import_success_paths_return_the_rows_main_holds(four_repo):
     assert [r["jobId"] for r in first["rows"]] == first["imported"]
     again = json.loads(bus_cmd(primary, "integrate-import", hid, "--tree", str(wt), "--attempt", "a1").stdout)
     assert again["status"] == "unchanged" and again["rows"] == held()
+
+
+def test_a_temporary_lane_s_handoff_lands_through_the_same_import(four_repo):
+    """Every lane-system lane is an integrator source (the lane registry): a lane-11 handoff imports exactly as a
+    lane-1 handoff does, since the integrator follows the lane map, not a list of lane numbers."""
+    primary, tmp = four_repo["primary"], four_repo["tmp"]
+    (primary / ".conclave" / "lanes.toml").write_text(fl.FOUR_LANE_MAP + fl.TEMP_TABLE)
+    (primary / "todo" / "focus-plan.md").write_text(fl.FOCUS_PLAN)      # lane-11's pin holds the sched file's row
+    (primary / "todo" / "02-kernel-core" / "TODO-09-sched-more.md").write_text("## 1. More\n")   # a row it names
+    import shutil
+    shutil.copy(REPO / "scripts" / "todo-plan.py", primary / "scripts" / "todo-plan.py")
+    git(primary, "add", "-A")
+    git(primary, "commit", "-qm", "lane-11")
+    wt11 = tmp / "impossible-os-lane-11"
+    git(primary, "worktree", "add", "-q", "-b", "lane/lane-11", str(wt11), "main")
+    import os
+    bus_cmd(primary, "beat", "lane-11", "--pid", str(os.getpid()), "--task", "w11")
+    bus_cmd(primary, "assign", "lane-11", "--todo", TODO, "--section", "1", "--paths", "src/kernel/k.c")
+    base = git(wt11, "rev-parse", "HEAD").stdout.strip()
+    (wt11 / "src/kernel/k.c").write_text("int k(void) { return 11; }\n")
+    git(wt11, "add", "src/kernel/k.c")
+    git(wt11, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "reviewed work")
+    head = git(wt11, "rev-parse", "HEAD").stdout.strip()
+    rec = fl.write_astra_receipts(wt11, TODO, 1, base, head, prefix="it", absolute_logs=True)
+    r = bus_cmd(primary, "handoff", "lane-11", "--base", base, "--head", head, "--astra-receipts", rec,
+                "--summary", "ready", check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    hid = json.loads(r.stdout)["handoff"]["handoff_id"]
+    wt = _integrator_tree(four_repo)
+    main_tip = git(primary, "rev-parse", "main").stdout.strip()
+    bus_cmd(primary, "integrate-begin", hid, "--tree", str(wt), "--attempt", "a1", "--base", main_tip)
+    picked = _pick(wt, head)
+    bus_cmd(primary, "integrate-record", hid, "--shas", picked, "--tree", str(wt), "--attempt", "a1")
+    out = json.loads(bus_cmd(primary, "integrate-import", hid, "--tree", str(wt), "--attempt", "a1").stdout)
+    assert out["status"] == "imported" and out["moved_to"] == picked

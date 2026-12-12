@@ -5,11 +5,11 @@ description: One watcher check of the run and the worker lanes, self-paced by `/
 
 # Watch Lanes
 
-The watcher keeps the runner on `main` and the three agy worker lanes productive. It steers; it does not only alert. Keep every check cheap.
+The watcher keeps every registered lane productive: the runner on `main`, the lane-system lanes (1 to 8, 11 to 14), the mechanics session (10), standalone writers such as lane 14's and lane 5's Codex sessions, and the SDK (15) and Brand (16) campaigns. `python3 scripts/lane_registry.py list` names them all by number (the lane map plus `.conclave/registry.toml`). It steers; it does not only alert. Keep every check cheap.
 
 ## Each check
 
-1. Run `bash scripts/watcher/check.sh`. It prints new alerts, the bus state and one line per session pane, and restarts the recorder if it died.
+1. Run `bash scripts/watcher/check.sh`. It prints new alerts, the bus state, one row per registered number with no live writer (stopped, unresolved, retired or missing) and the last line of each live writer's pane, and restarts the recorder if it died. A `missing` number or an `ALERT lane registry` line is a configuration error: fix the registry at its owning layer.
 2. Nothing wrong: end the turn with no chat output.
 3. Something wrong: look closer (capture that pane, read the review receipt or `git log` it points at), then act.
 
@@ -26,7 +26,7 @@ The watcher keeps the runner on `main` and the three agy worker lanes productive
 | A review bypass, red CI on `main`, a dead session | Steer the owner; for red CI the runner fixes it with a test. |
 | Broken machinery (a script, hook or gate) | Fix it at its owning layer in a throwaway worktree (`git worktree add --detach ../impossible-os-watch-fix origin/main`), with a test, pushed to `main`; then remove the worktree. Never edit the primary tree. |
 
-Deliver a steer with `bash scripts/watcher/steer.sh <main|lane-1|lane-2|lane-3> '<one-line instruction with evidence>'`. It types into the pane, so it lands mid-turn; a `lane_bus.py message` alone waits until a turn ends. Do not repeat a steer that was taken; repeat once, sharper, one that was ignored.
+Deliver a steer with `bash scripts/watcher/steer.sh <main|registered name|number> '<one-line instruction with evidence>'`. It types into the writer's recorded pane, so it lands mid-turn; a `lane_bus.py message` alone waits until a turn ends. It refuses a target the registry does not know (exit 2). Exit 0 is a delivery seen in Claude Code's input box (empty, then holding exactly the steer, then empty after Enter). Exit 3 has two outcomes its message names: "submitted, unverified" (Codex, Antigravity, or a Claude box not confirmed empty after Enter) and "left unsubmitted" (typed into a Claude box that did not then hold exactly the steer, so no Enter was pressed and the text may still sit there): check that pane at the next check before treating the steer as taken or sending it again. Exit 1 is not delivered (nothing was typed when the box already held a draft or could not be read). Steer a campaign (15, 16) only about its own repository's work and run; it never takes OS rows. Do not repeat a steer that was taken; repeat once, sharper, one that was ignored.
 
 After each steer add a line to `.claude/overnight/watcher/steering-classes.md`: time, target, issue class, whether smart mechanics (`scripts/mechanics.py`) covers that class and fired, and the outcome. That record decides what smart mechanics keeps.
 

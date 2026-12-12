@@ -2665,12 +2665,22 @@ def _run_identity() -> tuple[str, str, str]:
     except OSError as exc:
         raise LifeError(f"cannot read the run identity {path} ({exc}); fix or remove it, then retry") from None
     try:
+        return parse_run_identity(raw)
+    except ValueError:
+        raise LifeError(f"the run identity {path} is not one run.sh writes; fix or remove it, then retry") from None
+
+
+def parse_run_identity(raw: bytes) -> tuple[str, str, str]:
+    """(socket, run session, heartbeat session) from a run-identity record, in the one format run-common.sh
+    run_load_identity checks: exactly three terminated lines, an absolute socket path, two different session names
+    from [A-Za-z0-9_-]. Anything else is ValueError (the watcher reads main's identity through this too)."""
+    try:
         lines = raw.decode("utf-8").split("\n")
     except UnicodeDecodeError:
         lines = []
     if len(lines) != 4 or lines[3] != "" or not lines[0].startswith("/") or not _is_str(lines[0]) \
             or "\r" in lines[0] or not all(_RUN_NAME.fullmatch(x) for x in lines[1:3]) or lines[1] == lines[2]:
-        raise LifeError(f"the run identity {path} is not one run.sh writes; fix or remove it, then retry")
+        raise ValueError("not a run identity run.sh writes")
     return lines[0], lines[1], lines[2]
 
 
@@ -2846,6 +2856,9 @@ def life_start(lane: str, mode: str, began: int | None = None) -> int:
         # map entry retire removed while this start waited is read here, not from before the lock.
         if _retiring(lane):
             raise LifeError(f"{lane} is being retired (lane.sh retire {lane}); it does not start again")
+        other = _registered_writer_running(lane)     # one writer per lane number (the lane registry)
+        if other:
+            raise LifeError(f"{lane}'s other writer {other} is running; stop it before starting {lane}")
         lane_map = working_map(LIFE_ROOT)
         _lane_cfg(lane_map, lane)
         _bus_owner(bind=False)                        # refuse another clone's bus, without binding one yet
@@ -2899,6 +2912,100 @@ def life_start(lane: str, mode: str, began: int | None = None) -> int:
             write_life(lane, life)
             _finish_stop(lane, life)
             raise
+    return 0
+
+
+def _registered_writer_running(lane: str) -> str:
+    """The name of a registered session (.conclave/registry.toml) holding LANE's number whose tmux session runs, or ""
+    when none does (lane 5's Codex writer beside the mapped helper). The caller holds the lane lock, which that
+    session's start (`lane.sh session-start`) takes too. A registry that cannot be read, or a tmux answer that is
+    not tmux's own "not there", refuses the start rather than risk two writers."""
+    m = re.fullmatch(r"lane-(\d{1,2})", lane)
+    if not m or not 1 <= int(m.group(1)) <= 16:
+        return ""
+    import lane_registry                              # noqa: PLC0415  (it imports this module)
+    try:
+        rows = lane_registry.rows(LIFE_ROOT)
+    except (lane_registry.RegistryError, LaneError) as exc:
+        raise LifeError(f"the lane registry cannot be read ({exc}); {lane} is not started") from None
+    # The registry's sessions under this number, and always the Codex lane's own session (codex-lane.sh's name on
+    # the default socket), so a registry emptied or edited while that session runs cannot hide it.
+    probes = [(w["name"], lane_registry.socket_of(w.get("server", "")), w["session"])
+              for w in rows[int(m.group(1)) - 1]["writers"] if w["kind"] == "session"]
+    probes.append((f"{lane}-codex", lane_registry.socket_of(""), codex_session_name(int(m.group(1)))))
+    for name, sock, session in dict.fromkeys(probes):
+        r = _tmux(sock, "has-session", "-t", f"={session}")
+        if r.returncode == 0:
+            return name
+        if not _absent(r):
+            raise LifeError(f"cannot tell whether {name} runs ({(r.stderr or '').strip()[:120]}); {lane} is not started")
+    return ""
+
+
+def codex_session_name(n: int) -> str:
+    """The tmux session scripts/codex-lane/codex-lane.sh gives lane N's Codex writer."""
+    return f"impossible-os-lane-{n}-codex"
+
+
+def life_session_start(lane: str, name: str, cwd: str, env: list[str], cmd: str) -> int:
+    """Start NAME, a session the lane registry lists under LANE's number (lane 5's Codex writer), under LANE's lock:
+    only when the mapped lane can be told to have no writer (a readable record, not armed, not stopping, no writer
+    or heartbeat alive or of unknown state). The session is made with its writer pane recorded in it
+    (IMPOSSIBLE_OS_WRITER_PANE), which the watcher reads. Prints the pane, or `running` when it already ran."""
+    import lane_registry                              # noqa: PLC0415  (it imports this module)
+    with lane_lock(lane):
+        try:
+            rows = lane_registry.rows(LIFE_ROOT)
+        except (lane_registry.RegistryError, LaneError) as exc:
+            raise LifeError(f"the lane registry cannot be read ({exc}); {name} is not started") from None
+        m = re.fullmatch(r"lane-(\d{1,2})", lane)
+        entry = next((w for w in (rows[int(m.group(1)) - 1]["writers"] if m and 1 <= int(m.group(1)) <= 16 else [])
+                      if w["name"] == name and w["kind"] == "session"), None)
+        if entry is None:
+            raise LifeError(f"{name} is not a session the lane registry lists under {lane}'s number", 2)
+        life, malformed = read_life(lane)
+        if malformed:
+            raise LifeError(f"{lane}'s lifecycle record is damaged; run lane.sh status {lane} first")
+        if lane in working_map(LIFE_ROOT)["lanes"]:
+            life = reconcile(lane)                    # a missing record is rebuilt from the tagged processes that run
+        if life.get("armed") or life.get("stopping"):
+            raise LifeError(f"{lane} is {'armed' if life.get('armed') else 'stopping'} in the lane system; "
+                            f"stop it (lane.sh stop {lane}) before starting {name}")
+        for kind in ("writer", "heartbeat"):
+            state = _running(life, kind)
+            if state != DEAD:
+                raise LifeError(f"{lane}'s {kind} is {'running' if state == ALIVE else 'of unknown state'}; "
+                                f"{name} is not started")
+        sock = lane_registry.socket_of(entry.get("server", ""))
+        stop_it = f"stop it (codex-lane.sh {m.group(1)} stop) and start it again"
+        r = _tmux(sock, "has-session", "-t", f"={entry['session']}")
+        if r.returncode == 0:
+            # Already running: only with its writer pane recorded and alive in it, else the watcher cannot reach it.
+            rec = _tmux(sock, "show-environment", "-t", f"={entry['session']}", "IMPOSSIBLE_OS_WRITER_PANE").stdout.strip()
+            live = _tmux(sock, "list-panes", "-s", "-t", f"={entry['session']}", "-F", "#{pane_id}").stdout.split()
+            if not (rec.startswith("IMPOSSIBLE_OS_WRITER_PANE=%") and rec.partition("=")[2] in live):
+                raise LifeError(f"{name} runs without a recorded writer pane; {stop_it}")
+            print("running")
+            return 0
+        if not _absent(r):
+            raise LifeError(f"cannot tell whether {name} runs ({(r.stderr or '').strip()[:120]})")
+        extra = [a for kv in env for a in ("-e", kv)]
+        # The pane is recorded by the same tmux command that makes the session (set-environment -F expands the new
+        # pane's id), so no failure can leave a writer running without its record; the record is read back.
+        r = _tmux(sock, "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", entry["session"], "-x", "200",
+                  "-y", "50", "-c", cwd, *extra, cmd, ";", "set-environment", "-t", f"={entry['session']}", "-F",
+                  "IMPOSSIBLE_OS_WRITER_PANE", "#{pane_id}")
+        pane = r.stdout.strip()
+        if not re.fullmatch(r"%\d+", pane):
+            # No pane id came back. The server may still have made the session (a reply lost to a timeout), so
+            # absence is asked, never assumed.
+            if _absent(_tmux(sock, "has-session", "-t", f"={entry['session']}")):
+                raise LifeError(f"{name}'s session could not be made ({(r.stderr or '').strip()[:120]})")
+            raise LifeError(f"{name} may be running without a recorded writer pane; {stop_it}")
+        got = _tmux(sock, "show-environment", "-t", f"={entry['session']}", "IMPOSSIBLE_OS_WRITER_PANE")
+        if r.returncode != 0 or got.stdout.strip() != f"IMPOSSIBLE_OS_WRITER_PANE={pane}":
+            raise LifeError(f"{name} started (pane {pane}) but its writer pane is not recorded; {stop_it}")
+        print(pane)
     return 0
 
 
@@ -3612,17 +3719,19 @@ def life_attach(lane: str, watch: bool) -> int:
     os.execvp(cmd[0], cmd)
 
 
-def life_send(lane: str, msg: str) -> int:
+def life_send(lane: str, msg: str, now: bool = False, expect: str = "") -> int:
     _caller_refuses("send")
     _bus_owner(bind=False)
     lanes_to = _mapped_lanes(LIFE_LANES) if lane == "all" else (lane,)
     with contextlib.ExitStack() as stack:
         for one in lanes_to:                         # every lock, in fixed order, until delivery is done
             stack.enter_context(lane_lock(one))
-        routes = []
+        routes, sessions = [], []
         for one in lanes_to:
             try:
-                routes.append((one, *_route(one)))
+                life = reconcile(one, supervise=True)
+                routes.append((one, *_route_of(one, life)))
+                sessions.append(str((life.get("writer") or {}).get("session") or ""))
             except LifeError as exc:
                 if lane == "all" and exc.code == 3:
                     print(f"skipped {one}: no running writer")
@@ -3630,9 +3739,27 @@ def life_send(lane: str, msg: str) -> int:
                 raise LifeError(f"nothing sent; {exc}") from None
         if not routes:
             raise LifeError("no running Antigravity lane writers")
+        if expect:
+            # The caller resolved one writer (socket, session, pane; a session name is new at every launch, so a
+            # restarted server that reuses pane numbers still differs). A replacement, or another writer of this
+            # number now running beside it, is never sent to.
+            if [f"{socket}:{sess}:{pane}" for (_, socket, pane), sess in zip(routes, sessions)] != [expect]:
+                raise LifeError(f"nothing sent; {lane}'s writer is no longer {expect}")
+            other = _registered_writer_running(lane)
+            if other:
+                raise LifeError(f"nothing sent; {other} runs beside {lane}, so which writer owns it cannot be told")
+        # The text exactly: tmux reads a trailing ";" of an argument as a command separator, so trailing semicolons
+        # go as hex keys (send-keys -H 3b), which tmux never parses.
+        body = msg.rstrip(";")
+        keys = (["send-keys", "-t", "{pane}", "-l", "--", body, ";"] if body else []) \
+            + ["send-keys", "-t", "{pane}", "-H", "3b", ";"] * (len(msg) - len(body)) + ["send-keys", "-t", "{pane}", "Enter"]
         for one, socket, pane in routes:
-            if _tmux(socket, "send-keys", "-t", pane, "-l", "--", msg, ";", "send-keys", "-t", pane, "Enter").returncode != 0:
+            if _tmux(socket, *[pane if k == "{pane}" else k for k in keys]).returncode != 0:
                 raise LifeError(f"delivery to {one} ({pane}) failed")
+            # `now`: Antigravity queues typed text until its step ends; Alt+M sends it at once, to the same pane
+            # on the same route, under the same lock.
+            if now and _tmux(socket, "send-keys", "-t", pane, "M-m").returncode != 0:
+                raise LifeError(f"typed into {one} ({pane}), but sending it now failed")
             print(f"sent to {one} ({pane})")
     return 0
 
@@ -3889,8 +4016,26 @@ def lane_main(argv: list[str]) -> int:
                 os.chdir(LIFE_ROOT)                   # main is the single-lane runner's: its own attach
                 os.execvp("bash", ["bash", str(LIFE_ROOT / "scripts/run.sh"), cmd])
             return life_attach(lane, cmd == "watch")
-        if cmd == "send" and len(rest) == 2 and rest[1]:
-            return life_send(_canon_lane(rest[0], True), rest[1])
+        if cmd == "send" and len(rest) >= 2 and rest[1]:
+            # lane.sh send LANE MSG [--now] [--expect SOCKET:SESSION:PANE]
+            opts, now, expect = rest[2:], False, ""
+            while opts:
+                if opts[0] == "--now":
+                    now, opts = True, opts[1:]
+                elif opts[0] == "--expect" and len(opts) > 1 and opts[1]:
+                    expect, opts = opts[1], opts[2:]
+                else:
+                    raise LifeError("usage: lane.sh send LANE MESSAGE [--now] [--expect SOCKET:SESSION:PANE]", 2)
+            return life_send(_canon_lane(rest[0], True), rest[1], now=now, expect=expect)
+        if cmd == "session-start" and len(rest) >= 5 and rest[3] == "--":
+            # lane.sh session-start LANE NAME CWD -- [-e K=V ...] CMD: a registered session under LANE's number
+            env, tail = [], rest[4:]
+            while len(tail) > 1 and tail[0] == "-e":
+                env.append(tail[1])
+                tail = tail[2:]
+            if len(tail) != 1:
+                raise LifeError("usage: lane.sh session-start LANE NAME CWD -- [-e K=V ...] CMD", 2)
+            return life_session_start(_canon_lane(rest[0], False), rest[1], rest[2], env, tail[0])
         if cmd == "status":
             return life_status(_canon_lane(rest[0], True) if rest else "all")
         if cmd == "busy":

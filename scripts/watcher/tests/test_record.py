@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """The recorder's loop detector: a numbered chain of the same commit reads as one repeated subject."""
+import json
 import re
 import sys
 import unittest
@@ -105,6 +106,50 @@ class PinAlert(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             pin, config = self._files(d, "gpt-6.3-astra", "model = [\n")
             self.assertEqual(len(record.pin_alerts(pin, config)), 1)
+
+
+
+
+class NumberRows(unittest.TestCase):
+    """the lane registry: the digest lists every number 1 to 16, those with no writer included."""
+
+    def test_every_number_has_a_row_and_campaigns_carry_their_run_marker(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "os"
+            (Path(d) / "sdk/build").mkdir(parents=True)
+            (Path(d) / "sdk/build/unattended-run.json").write_text("{}")
+            root.mkdir()
+            reg = []
+            for n in range(1, 17):
+                writers = [{"name": f"lane-{n}", "kind": "lane", "repository": ""}] if n <= 8 else []
+                if n == 15:
+                    writers = [{"name": "sdk", "kind": "campaign", "repository": "../sdk"}]
+                reg.append({"number": n, "state": "retired" if n in (11, 12) else "defined" if writers else "missing",
+                            "writers": writers})
+            rows = record.number_rows(reg, root)
+        self.assertEqual(sorted({r["number"] for r in rows}), list(range(1, 17)))
+        by = {r["number"]: r for r in rows}
+        self.assertEqual(by[11]["state"], "retired")
+        self.assertEqual(by[9]["state"], "missing")
+        self.assertTrue(by[15]["run_marker"])
+
+
+class ReviewPasses(unittest.TestCase):
+    def test_rows_of_the_wrong_shape_are_skipped_not_fatal(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            m = Path(d) / "manifest.jsonl"
+            m.write_text("null\n[]\n\"x\"\n" + json.dumps({"todo": "t.md", "section": "1", "ts": "late"}) + "\n"
+                         + json.dumps({"todo": "t.md", "section": "1", "kind": "round", "ts": 10}) + "\n")
+            orig_root, orig_lanes, orig_reg = record.ROOT, record.LANES, record.REGISTRY
+            try:
+                record.ROOT, record.LANES, record.REGISTRY = Path(d) / "x", (), []
+                (Path(d) / "x/.claude/overnight/reviews").mkdir(parents=True)
+                (Path(d) / "x/.claude/overnight/reviews/manifest.jsonl").write_text(m.read_text())
+                self.assertEqual(record.review_passes(0), {"t.md#1": 1})
+            finally:
+                record.ROOT, record.LANES, record.REGISTRY = orig_root, orig_lanes, orig_reg
 
 
 if __name__ == "__main__":
