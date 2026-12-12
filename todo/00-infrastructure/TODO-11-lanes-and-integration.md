@@ -2283,7 +2283,9 @@ Lane 14 ran as a standalone Codex session (`scripts/lane14/lane14.sh`, now retir
 - [x] The unreadable-file regression fails only the index's own stat, so claim-next reaches admission on Python 3.11, 3.12 and 3.14 (reconciliation pass)
 
 - [x] A claim's worktree check resolves the lane's worktree against the primary checkout, as the map defines it (`_lane_worktree`; closing reconciliation pass)
-- [x] `_prepare_worker` resolves the worktree once and records exactly the path it verified (closing reconciliation pass)
+- [x] `_prepare_worker` resolves the worktree once and uses that path for the reset check, the verification and the record (closing reconciliation passes 1 and 2)
+
+- [x] The landed-reset check reads the same primary-relative worktree the claim verifies and records (`_pending_worker_reset`; closing reconciliation pass 2)
 ## 41. Review follow-up: Temporary lanes 11 to 13 for focus-plan work, with strict pins
 
 > **Spawned-by:** section 38 (review)

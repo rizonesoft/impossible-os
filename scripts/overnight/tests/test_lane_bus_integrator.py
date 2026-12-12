@@ -2297,3 +2297,22 @@ def test_the_recorded_worktree_is_the_one_verified(tmp_path, monkeypatch):
     lane_map = {"lanes": {"lane-1": {"worktree": "../wt1", "branch": "lane/lane-1", "role": "worker"}}}
     prep = bus._prepare_worker(tmp_path / "elsewhere", lane_map, "lane-1", lane_map["lanes"]["lane-1"])
     assert verified and verified[0] is not None and prep.worktree == str(verified[0]), (verified, prep)
+
+
+def test_a_nested_worker_holding_its_landed_commit_owes_no_reset(tmp_path, monkeypatch):
+    """The landed-reset check reads the worktree the map names relative to the primary checkout: a worker nested at
+    another depth whose HEAD already holds the landed commit owes no reset (the old resolution, from the worker's
+    own checkout, missed the checkout and blocked every later claim)."""
+    primary, wt = tmp_path / "repos" / "os", tmp_path / "repos" / "workers" / "lane-1"
+    primary.mkdir(parents=True)
+    git(tmp_path, "init", "-q", "-b", "main", str(primary))
+    (primary / "f").write_text("x\n")
+    git(primary, "add", "f")
+    git(primary, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "seed")
+    git(primary, "worktree", "add", "-q", "-b", "lane/lane-1", str(wt), "main")
+    main_sha = git(primary, "rev-parse", "HEAD").stdout.strip()
+    monkeypatch.setattr(bus, "_primary_root", lambda _root: primary)
+    lane_map = {"lanes": {"lane-1": {"worktree": "../workers/lane-1", "branch": "lane/lane-1", "role": "worker"}}}
+    handoffs = {"handoffs": {"h1": {"lane": "lane-1", "state": "landed", "main_sha": main_sha, "updated_at": 1}}}
+    assert bus._pending_worker_reset(wt, lane_map, "lane-1", handoffs) is None
+    assert bus._lane_worktree(wt, lane_map, "lane-1") == wt.resolve()

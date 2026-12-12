@@ -1105,8 +1105,11 @@ def cmd_beat(args: argparse.Namespace, repo_root: Path) -> int:
     return 0
 
 
-def _pending_worker_reset(repo_root: Path, lane_map: dict, lane: str, handoffs_data: dict) -> dict | None:
-    """Return latest landed handoff whose main_sha is not yet an ancestor of the worker worktree HEAD."""
+def _pending_worker_reset(repo_root: Path, lane_map: dict, lane: str, handoffs_data: dict,
+                          wt: Path | None = None) -> dict | None:
+    """Return latest landed handoff whose main_sha is not yet an ancestor of the worker worktree HEAD. WT, when
+    given, is the worktree the caller resolved (and will verify); otherwise it resolves against the primary
+    checkout, as the map's paths are written."""
     if lane == lanes.MAIN:
         return None
     landed = [
@@ -1116,7 +1119,8 @@ def _pending_worker_reset(repo_root: Path, lane_map: dict, lane: str, handoffs_d
     if not landed:
         return None
     latest = max(landed, key=lambda h: float(h.get("updated_at") or h.get("created_at") or 0))
-    wt = _worktree_path(repo_root, lane_map, lane)
+    if wt is None:
+        wt = _lane_worktree(repo_root, lane_map, lane)
     if not (wt / ".git").exists():
         return latest
     main_sha = str(latest["main_sha"])
@@ -2277,10 +2281,10 @@ def _prepare_worker(
     the worker still has to reset onto a landed commit, and otherwise its verified base."""
     with lanes.bus_lock():
         handoffs_data = _load_handoffs()
-    pending = _pending_worker_reset(repo_root, lane_map, lane, handoffs_data)
     # The worktree is resolved once, against the primary checkout the map's paths are relative to, and that one
-    # path is both verified and recorded: a link redirected between the two can never record an unverified checkout.
+    # path is reset-checked, verified and recorded: a link redirected between them can never mix two checkouts.
     wt = None if lane == lanes.MAIN else _lane_worktree(repo_root, lane_map, lane)
+    pending = _pending_worker_reset(repo_root, lane_map, lane, handoffs_data, wt=wt)
     base = "" if pending else _verify_and_prepare_worker_base(
         repo_root, lane_map, lane, lcfg, requested_base=requested_base, wt=wt,
     )
