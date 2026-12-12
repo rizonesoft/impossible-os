@@ -148,18 +148,18 @@ Two `const theme_t` constants: `THEME_DARK` and `THEME_LIGHT`, built entirely fr
 
 **Design:** [`index.md#how-does-this-relate-to-the-theme-system`](../../docs/design/index.md#how-does-this-relate-to-the-theme-system)
 
-When a custom accent is set, derive `accent_hover` and `accent_pressed` the way the default tokens are derived, so a custom accent behaves like the design's: in dark mode hover = 90% and pressed = 80% of each channel (`#60CDFF` → `#5AB9E6` → `#4FA3CC`); in light mode hover mixes 10% and pressed 20% white into the accent (`#005FB8` → `#196EBF` → `#317DC6`). With the default accent the token values are used as-is. Done once at load time.
+Keep the authored hover and pressed tokens when the selected accent matches the active preset, including an explicitly saved default (Q146 in [answers.md](../answers.md)). Only a different custom accent uses the integer formulas below.
 
 **Files:** `src/desktop/theme.c` (extend)
 
 > [!NOTE]
-> Lightening/darkening formula operates per channel on the RGB bytes of the ARGB32 value. Keep alpha channel (`0xFF`) from the source accent. Clamp each channel to `[0, 255]`. Call `theme_compute_accent_variants()` at the end of `theme_load()` -- and again inside `theme_reload()` (§8) after re-reading the accent.
+> Lightening/darkening formula operates per channel on the RGB bytes of the ARGB32 value. Keep alpha channel (`0xFF`) from the source accent. Clamp each channel to `[0, 255]`. Call `theme_compute_accent_variants()` only for a custom accent at the end of `theme_load()` -- this also covers reloads through §8.
 
 - [ ] `static void theme_compute_accent_variants(void)` in `src/desktop/theme.c`:
-  - [ ] Extract `r`, `g`, `b` from `g_theme.accent`
+  - [ ] Extract `r`, `g`, `b` from `g_theme.colors.accent`
   - [ ] Dark: `accent_hover = c * 9 / 10`, `accent_pressed = c * 8 / 10` per channel; light: `accent_hover = c + (255 - c) / 10`, `accent_pressed = c + (255 - c) / 5`; alpha `0xFF`
-  - [ ] Unit check: the default accents reproduce `THEME_*_ACCENT_HOVER` / `_PRESSED` within 1 per channel
-- [ ] Call `theme_compute_accent_variants()` at the end of `theme_load()`
+  - [ ] Unit check: default accents preserve the exact hover and pressed tokens. Custom accents match the integer formulas in both modes
+- [ ] Call `theme_compute_accent_variants()` only for a custom accent at the end of `theme_load()`
 - [ ] Commit: `"desktop/theme: computed accent_hover/accent_pressed variants from loaded accent"`
 
 ## 6. Migration Pass
@@ -223,8 +223,8 @@ Update every `gfx_drop_shadow()` call to use the elevation token for its surface
 
 - [ ] `#define WM_THEME_CHANGED  0x0020` in `include/desktop/wm.h` (after existing WM_ constants)
 - [ ] `void wm_post_message_all(uint32_t msg, uint64_t wparam, uint64_t lparam)` in `src/desktop/wm.c`: iterate window array; call `wm_invalidate()` on each visible window
-- [ ] `void theme_reload(void)` in `src/desktop/theme.c`: `theme_load()` → `theme_compute_accent_variants()` → `wm_post_message_all(WM_THEME_CHANGED, 0, 0)`
-- [ ] Shell command: `theme dark` → `g_theme = THEME_DARK; theme_compute_accent_variants(); wm_post_message_all(…)`; `theme light` → same with `THEME_LIGHT`; `theme status` → log current mode + accent hex
+- [ ] `void theme_reload(void)` in `src/desktop/theme.c`: `theme_load()` (includes custom variants) → `wm_post_message_all(WM_THEME_CHANGED, 0, 0)`
+- [ ] Shell command: `theme dark` → `g_theme = THEME_DARK; wm_post_message_all(…)`; `theme light` → same with `THEME_LIGHT`; `theme status` → log current mode + accent hex
 - [ ] Log: `[theme] reloaded -- mode=%s accent=#%06X, broadcasting WM_THEME_CHANGED`
 - [ ] Commit: `"desktop/theme: hot-reload -- theme_reload(), WM_THEME_CHANGED broadcast, theme shell cmd"`
 
@@ -281,7 +281,7 @@ Two things make the desktop read as Windows 11 rather than merely Fluent-shaped:
 | 💎  | Semantic color token struct                                     | ✅ `COLORREF` + `GetSysColor()` + WinUI3                               | ✅ GTK `GtkStyleContext`; CSS custom properties   | ✅ §1 `theme_t` holds 74 colours and five materials. Accessor in §2.         |
 | 💎  | Dark + Light built-in presets                                   | ✅ Dark/Light system theme; auto-switches at                           | ✅ GTK prefers-color-scheme; GNOME night mode     | ⬜ §3 -- `THEME_DARK` + `THEME_LIGHT` `const theme_t`                        |
 | 💎  | Registry-backed persistence                                     | ✅ `HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize` | ✅ `dconf`/`gsettings` key-value store; INI files | ⬜ §4 -- `HKCU\Software\Impossible\Theme\Mode` + `AccentColor` + titlebar    |
-| 💎  | Custom accent color                                             | ✅ Settings → Personalization → Accent                                 | ✅ KDE/GNOME accent color pickers; GTK            | ⬜ §5 -- hover/pressed derived like the design tokens)                       |
+| 💎  | Custom accent color                                             | ✅ Settings → Personalization → Accent                                 | ✅ KDE/GNOME accent color pickers; GTK            | ⬜ §5 -- custom variants computed at load                                    |
 | 💎  | Migration -- zero hardcoded hex colors in UI source             | ✅ WinUI3 resource brush system; no                                    | ✅ GTK CSS variables; theme engine                | ⬜ §6 -- `rg "0x[0-9A-Fa-f]{6}" src/desktop/` → zero                         |
 | 💎  | Theme-aware shadow + acrylic                                    | ✅ Shadow elevation system in WinUI3;                                  | ✅ GNOME uses elevation system; KDE               | ⬜ §7 -- shadows from elevation tokens; theme materials -- `0xB4000000` dark |
 | ⭐  | Hot-reload with zero app restart                                | ✅ Windows redraws all windows live                                    | ⚠️ GTK/Qt apps reload themes live;                | ⬜ §8 -- `⭐` kernel-level broadcast: `wm_post_message_all()` dirty-marks    |
@@ -294,7 +294,7 @@ Two things make the desktop read as Windows 11 rather than merely Fluent-shaped:
 - [ ] `bash scripts/build.sh clean` → `tail -1 build/build.log` → `=== BUILD OK ===`
 - [ ] `theme_get()` called before first window draw in QEMU serial log: `[theme] loaded mode=dark accent=#60CDFF`
 - [ ] `THEME_DARK.colors.window_bg == THEME_DARK_WINDOW_BG` (`#202020`) and `THEME_LIGHT.colors.window_bg == THEME_LIGHT_WINDOW_BG` (`#F3F3F3`); `theme.c` contains no hex literal
-- [ ] Default accents: dark `#60CDFF` / hover `#5AB9E6` / pressed `#4FA3CC`, light `#005FB8` / `#196EBF` / `#317DC6`; a custom accent's computed variants follow the §5 rule
+- [ ] Default accents: dark `#60CDFF` / hover `#5AB9E6` / pressed `#4FA3CC`, light `#005FB8` / `#196EBF` / `#2C77BF`; a custom accent's computed variants follow the §5 rule
 - [ ] After §6 migration: `rg "0x[0-9A-Fa-f]{6}" src/desktop/wm.c src/desktop/controls.c src/desktop/desktop.c` returns zero non-ANSI-palette hits
 - [ ] Window, flyout, Start and tooltip shadows use their `THEME_ELEV_*` values in both themes (QEMU screenshot compared with `impossibleos.co/design/?shot`)
 - [ ] Hot-reload: run `theme light` shell command → entire desktop redraws to light palette without restart; `[theme] reloaded` in serial log; run `theme dark` → reverts
