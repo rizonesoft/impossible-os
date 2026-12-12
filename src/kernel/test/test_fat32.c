@@ -2424,6 +2424,42 @@ static void test_fat32_open_node_survives_other_listing(void)
     fx_close(&fx);
 }
 
+/* Delete-on-close of a directory removes it at the last close when it is
+ * empty, through rmdir (unlink refuses a directory), and keeps a nonempty one. */
+static void test_fat32_directory_delete_on_close(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *e, *f;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "EMPTY"), 0, "empty directory created");
+    TEST_ASSERT_EQ(fat32_create_dir_vol(fx.vol, FX_ROOT_CLUSTER, "FULL"), 0, "second directory created");
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, fx_cluster_of(fx.vol, FX_ROOT_CLUSTER, "FULL"), "a.txt"), 0,
+                   "with a file in it");
+    fx_root_dir(&fx, &root);
+    e = fat32_dir_ops.finddir(&root.node, "EMPTY");
+    TEST_ASSERT(e != NULL && (e->type & VFS_DIRECTORY), "the empty directory is found");
+    if (e) {
+        e->ref_count = 1;
+        e->delete_on_close = 1;
+        TEST_ASSERT_EQ(vfs_close(e), 0, "its last close deletes it");
+        fx.vol->dir_file_count = 0;
+        TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "EMPTY") == NULL, "and it is gone");
+    }
+    f = fat32_dir_ops.finddir(&root.node, "FULL");
+    TEST_ASSERT(f != NULL, "the nonempty directory is found");
+    if (f) {
+        f->ref_count = 1;
+        f->delete_on_close = 1;
+        TEST_ASSERT(vfs_close(f) != 0, "its delete fails at the last close");
+        fx.vol->dir_file_count = 0;
+        TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "FULL") != NULL, "and it stays");
+    }
+    fx_close(&fx);
+}
+
 /* A read-only FAT32 volume refuses, as read-only (-VFS_OPEN_EROFS), every
  * open that would change a file and every create; a read open still opens. */
 static void test_fat32_read_only_refuses_changing_opens(void)
@@ -2600,6 +2636,8 @@ void test_register_fat32(void)
                             test_fat32_create_refuses_existing_name, TEST_CAT_FS);
     test_suite_register_cat("FAT32: failed rename rolls back",
                             test_fat32_failed_rename_rolls_back, TEST_CAT_FS);
+    test_suite_register_cat("fat32: directory delete-on-close removes only an empty one",
+                            test_fat32_directory_delete_on_close, TEST_CAT_FS);
     test_suite_register_cat("fat32: a read-only volume refuses changing opens",
                             test_fat32_read_only_refuses_changing_opens, TEST_CAT_FS);
     test_suite_register_cat("fat32: write reports only recorded bytes",

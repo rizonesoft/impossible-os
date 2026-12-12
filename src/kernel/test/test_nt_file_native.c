@@ -1570,6 +1570,30 @@ static void test_nt_create_failed_delivery_keeps_file(void)
                        (uint64_t)STATUS_INVALID_PARAMETER, "and so is a directory overwrite");
         TEST_ASSERT_EQ(dh, (HANDLE)0, "with no handle");
         {
+            /* NtOpenFile forwards its OpenOptions the same way. */
+            IO_STATUS_BLOCK oiosb;
+            static const struct { uint32_t opt; NTSTATUS st; } oc[] = {
+                { FILE_DIRECTORY_FILE, STATUS_NOT_A_DIRECTORY },
+                { FILE_NON_DIRECTORY_FILE, STATUS_FILE_IS_A_DIRECTORY },
+                { FILE_DIRECTORY_FILE | FILE_NON_DIRECTORY_FILE, STATUS_INVALID_PARAMETER },
+            };
+            OBJECT_ATTRIBUTES *on[3] = { &oa, &doa, &doa };
+
+            for (i = 0; i < 3; i++) {
+                dh = 0;
+                TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtOpenFile, (uint64_t)&dh, GENERIC_READ, (uint64_t)on[i],
+                                                       (uint64_t)&oiosb, 7, oc[i].opt),
+                               (uint64_t)oc[i].st, "NtOpenFile refuses the object type it was not asked for");
+                TEST_ASSERT_EQ(dh, (HANDLE)0, "with no handle");
+            }
+            TEST_ASSERT(s43_file.ref_count == 0 && s43_dir.ref_count == 0, "and holds nothing");
+            TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtOpenFile, (uint64_t)&dh, GENERIC_READ, (uint64_t)&doa,
+                                                   (uint64_t)&oiosb, 7, FILE_DIRECTORY_FILE),
+                           (uint64_t)STATUS_SUCCESS, "while NtOpenFile of the directory as one opens");
+            if (dh)
+                NtClose(&task_current()->handle_table, dh);
+        }
+        {
             static char mpath[] = "?:\\N";
             static UNICODE_STRING mname;
             OBJECT_ATTRIBUTES moa = oa;

@@ -1739,7 +1739,7 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
 - [x] Share reservations can be lost on close or bypassed by simultaneous opens
   - P2, plan pass at `70184f215`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1699`
   - Recommendation: Reserve a share slot atomically against a stable file identity, retain that exact reservation with the open, and release it on final close or rollback. Propagate STATUS_SHARING_VIOLATION through the handle helper. Test reverse close order and simultaneous exclusive opens.
-  - Moved: storage TODO-04 section 19; section 35 passes no share mask until then.
+  - Moved: storage TODO-04 section 19. Section 43 delivered the explicit share mask (`VFS_O_SHARE_EXACT`, zero shares nothing) through both handlers; the one-step reservation stays in section 19.
 - [x] Native desired access is mistranslated before the share check
   - P2, plan pass at `70184f215`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1699`
   - Recommendation: Map generic and specific desired-access rights to the native read, write and delete sharing categories. Keep metadata-only access distinct. Test FILE_WRITE_DATA, FILE_APPEND_DATA, DELETE and an attributes-only open against existing share reservations.
@@ -2242,6 +2242,19 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - P3, completion pass at `80563a569`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:2093-2101`
   - Recommendation: Identify these entries as superseded intermediate fixes or update them to reference the final two-step commit and exact-slot release implementation.
   - Fixed: the three entries name what replaced them
+
+- [x] [plan-delivery] FAT32 directory delete-on-close always leaves the directory behind
+  - P2, completion pass at `3bc70f2e2`, `src/kernel/fs/vfs.c:716-724`
+  - Recommendation: Dispatch directory cleanup through the parent's rmdir operation while retaining the closing reference. Add a FAT32 regression that creates an empty directory with delete-on-close, closes it and verifies its absence, plus a nonempty-directory preservation case.
+  - Fixed: `vfs_release` deletes a directory through its parent's rmdir (empty only), a file through unlink ("fat32: directory delete-on-close removes only an empty one")
+- [x] [plan-delivery] The object-type regression never exercises NtOpenFile
+  - P3, completion pass at `3bc70f2e2`, `src/kernel/test/test_nt_file_native.c:1549-1571`
+  - Recommendation: Dispatch SSDT_NtOpenFile directly against the same file and directory fixtures with each mismatched option and contradictory options. Assert the returned status, unchanged handle and released references.
+  - Fixed: the object-type cases dispatch SSDT_NtOpenFile too, both mismatches and both options at once
+- [x] [record] ShareAccess remains recorded as awaiting implementation
+  - P3, completion pass at `3bc70f2e2`, `todo/02-kernel-core/TODO-12-native-api-ssdt.md:1739-1742`
+  - Recommendation: Mark the explicit share-mask plumbing as delivered by section 43 in both records. Keep atomic reservation, metadata-only access and other unfinished storage work open.
+  - Fixed: section 35's note and storage section 19's first item say section 43 delivered the explicit mask
 
 
 ---

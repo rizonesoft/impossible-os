@@ -512,7 +512,7 @@ From the TODO-10 §26 docs pass (2026-09-30), measured on the image the smoke te
 
 Filed from the plan review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35, whose `NtCreateFile` takes its native `ShareAccess` and `FileAttributes` but does not act on them until this section makes the VFS able to. It extends the share-mode check of section 8 (-> XREF: section 8) and does not re-cover the per-node handle list built there.
 
-- [ ] `vfs_open` takes an explicit share mask (zero shares nothing) and `NtCreateFile` enforces `ShareAccess` through it
+- [x] `vfs_open` takes an explicit share mask (zero shares nothing) and `NtCreateFile` enforces `ShareAccess` through it (delivered by 02-kernel-core/TODO-12 section 43, `VFS_O_SHARE_EXACT`)
 - [ ] Desired access maps to read, write and delete sharing: `FILE_WRITE_DATA`, `FILE_APPEND_DATA` and `DELETE` count, an attributes-only open does not
 - [ ] A share reservation is checked and taken in one step against the node, kept with its open, and released on its close or a failed open
 - [ ] The filesystem create/open takes the disposition and reports what it did, so two `FILE_CREATE` calls give one success and one `STATUS_OBJECT_NAME_COLLISION`

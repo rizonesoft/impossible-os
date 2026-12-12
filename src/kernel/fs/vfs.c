@@ -714,8 +714,13 @@ static int vfs_release(struct vfs_node *node)
     /* A delete the driver refuses leaves the file, as on Windows: the last
      * open is gone, so nothing is pending any more, and the close fails. */
     if ((node->delete_on_close || node->delete_disposition) && node->ref_count <= 1) {
-        if (!node->parent || !node->parent->ops || !node->parent->ops->unlink ||
-            node->parent->ops->unlink(node->parent, node->name) != 0) {
+        /* A directory goes through its parent's rmdir (empty only), a file
+         * through unlink: FAT32's unlink refuses a directory. */
+        const struct vfs_ops *pops = node->parent ? node->parent->ops : (const struct vfs_ops *)0;
+        int (*del)(struct vfs_node *, const char *) =
+            !pops ? 0 : (node->type & VFS_DIRECTORY) ? pops->rmdir : pops->unlink;
+
+        if (!del || del(node->parent, node->name) != 0) {
             urc = -1;
             klog(LOG_WARN, "vfs", "delete on close of '%s' failed; the file stays", node->name);
         }
