@@ -24,6 +24,7 @@
 typedef struct {
     icon_bitmap_t bitmap;   /* Decoded BGRA pixels, width, height */
     uint8_t       valid;    /* 1 = decoded successfully */
+    uint8_t       from_surface; /* DIB target or PNG decoder allocation. */
 } ico_entry_t;
 
 /* Parsed ICO file with all decoded sizes */

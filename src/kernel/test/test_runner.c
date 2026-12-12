@@ -1130,6 +1130,7 @@ extern void test_register_quota_stall(void);
 extern void test_register_unwind(void);
 extern void test_register_harness(void);
 extern void test_register_desktop(void);
+extern void test_register_gfx_assets(void);
 extern void test_register_ex(void);
 extern void test_register_nls(void);
 extern void test_register_knf(void);
@@ -1374,6 +1375,7 @@ static void test_runner_register_all(void)
 
     /* Desktop UI */
     test_register_desktop();
+    test_register_gfx_assets();
 
     /* Executive support runtime */
     test_register_ex();

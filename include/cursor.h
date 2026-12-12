@@ -85,3 +85,7 @@ void cursor_restore(void);
 /* Get the bounding rectangle of the last drawn cursor.
  * Returns 0 if no cursor is visible, 1 otherwise. */
 int cursor_get_rect(int32_t *rx, int32_t *ry, uint32_t *rw, uint32_t *rh);
+
+#ifdef KERNEL_TESTS
+int cursor_test_decode(const uint8_t *data, uint32_t size, uint32_t *last);
+#endif

@@ -12,7 +12,8 @@
  * ============================================================================ */
 
 #include "gfx.h"
-#include "kernel/mm/heap.h"
+#include "libc/string.h"
+#include "desktop/theme_tokens.h"
 #include "kernel/types.h"
 
 /* ---- Fast div255 ---- */
@@ -21,21 +22,20 @@ static inline uint32_t div255(uint32_t n)
     return (n + 1 + (n >> 8)) >> 8;
 }
 
-/* Simple pseudo-random for noise (xorshift32) */
-static uint32_t xorshift_state = 0xDEADBEEF;
-
-static uint32_t xorshift32(void)
-{
-    uint32_t x = xorshift_state;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    xorshift_state = x;
-    return x;
-}
+/* Fixed, zero-mean grain tile. No shared generator state across repaints. */
+static const int8_t grain[8][8] = {
+    { -81,  29,  94, -34,  15,  -9, -75,  61 },
+    {  44, -10, -52,  76, -63,  92,  21, -39 },
+    { -22,  67,  -6,  43, -89,  33,  55, -98 },
+    {  85, -47,  37, -71,  59, -18, -31,   4 },
+    {  39, -21, -92,  63, -76,  52,  10, -44 },
+    { -61,  75,   9, -15,  34, -94, -29,  81 },
+    {  -4,  31,  18, -59,  71, -37,  47, -85 },
+    {  98, -55, -33,  89, -43,   6, -67,  22 }
+};
 
 /* Clamp */
-static inline int32_t clamp_i(int32_t v, int32_t lo, int32_t hi)
+static inline int32_t clamp_i(int64_t v, int32_t lo, int32_t hi)
 {
     if (v < lo) return lo;
     if (v > hi) return hi;
@@ -65,59 +65,101 @@ static uint32_t isqrt(uint32_t n)
 
 /* ---- Acrylic effect ---- */
 
-void gfx_acrylic(gfx_surface_t *s, int32_t x, int32_t y,
-                  uint32_t w, uint32_t h,
-                  gfx_color_t tint, uint8_t opacity,
-                  uint32_t blur_radius)
+static int backdrop_view(gfx_surface_t *view, gfx_surface_t *s, int32_t x, int32_t y,
+                         uint32_t w, uint32_t h)
 {
-    int32_t x0, y0, x1, y1;
-    int32_t row, col;
-    uint32_t tint_r, tint_g, tint_b;
+    if (!s || !s->pixels) return -1;
+    int32_t left = clamp_i(x, 0, s->width), top = clamp_i(y, 0, s->height);
+    int32_t right = clamp_i((int64_t)x + w, 0, s->width);
+    int32_t bottom = clamp_i((int64_t)y + h, 0, s->height);
+    if (left >= right || top >= bottom) return -1;
+    return gfx_surface_view(view, s, left, top, right - left, bottom - top);
+}
 
-    if (w == 0 || h == 0) return;
+static int frost(gfx_surface_t *view, gfx_color_t tint, uint8_t opacity,
+                 uint32_t radius, uint8_t noise)
+{
+    for (int pass = 0; pass < 3; ++pass)
+        if (gfx_blur_rect(view, 0, 0, view->width, view->height, radius)) return -1;
 
-    /* Step 1: Apply box blur to the region */
-    gfx_blur_rect(s, x, y, w, h, blur_radius);
-
-    /* Clip */
-    x0 = clamp_i(x, 0, (int32_t)s->width);
-    y0 = clamp_i(y, 0, (int32_t)s->height);
-    x1 = clamp_i(x + (int32_t)w, 0, (int32_t)s->width);
-    y1 = clamp_i(y + (int32_t)h, 0, (int32_t)s->height);
-    if (x0 >= x1 || y0 >= y1) return;
-
-    tint_r = GFX_RED(tint);
-    tint_g = GFX_GREEN(tint);
-    tint_b = GFX_BLUE(tint);
-
-    /* Step 2 + 3: Add noise texture + overlay tint */
-    for (row = y0; row < y1; row++) {
-        uint32_t *dp = s->pixels + (uint32_t)row * s->stride;
-        for (col = x0; col < x1; col++) {
-            uint32_t p = dp[col];
-            uint32_t r = (p >> 16) & 0xFF;
-            uint32_t g = (p >> 8)  & 0xFF;
-            uint32_t b =  p        & 0xFF;
-
-            /* Noise: ±3% random variation per pixel */
-            {
-                int32_t noise = (int32_t)(xorshift32() % 16) - 8;  /* -8..+7 */
-                r = clamp_u8((int32_t)r + noise);
-                g = clamp_u8((int32_t)g + noise);
-                b = clamp_u8((int32_t)b + noise);
-            }
-
-            /* Tint overlay at opacity: out = blur * (1-opacity) + tint * opacity */
-            {
-                uint32_t inv_op = 255 - (uint32_t)opacity;
-                r = div255(r * inv_op + tint_r * (uint32_t)opacity);
-                g = div255(g * inv_op + tint_g * (uint32_t)opacity);
-                b = div255(b * inv_op + tint_b * (uint32_t)opacity);
-            }
-
-            dp[col] = (0xFFu << 24) | (r << 16) | (g << 8) | b;
+    uint32_t inv = 255u - opacity;
+    for (uint32_t y = 0; y < view->height; ++y) {
+        uint32_t *row = view->pixels + y * view->stride;
+        for (uint32_t x = 0; x < view->width; ++x) {
+            uint32_t p = row[x];
+            int32_t delta = grain[y & 7][x & 7] * noise / 100;
+            int32_t r = div255(GFX_RED(p) * inv + GFX_RED(tint) * opacity);
+            int32_t g = div255(GFX_GREEN(p) * inv + GFX_GREEN(tint) * opacity);
+            int32_t b = div255(GFX_BLUE(p) * inv + GFX_BLUE(tint) * opacity);
+            row[x] = GFX_RGB(clamp_u8(r + delta), clamp_u8(g + delta), clamp_u8(b + delta));
         }
     }
+    return 0;
+}
+
+void gfx_acrylic(gfx_surface_t *s, int32_t x, int32_t y, uint32_t w, uint32_t h,
+                 gfx_color_t tint, uint8_t opacity, uint32_t radius)
+{
+    gfx_surface_t view;
+    if (!backdrop_view(&view, s, x, y, w, h) &&
+        frost(&view, tint, opacity, radius, THEME_MAT_DARK_FRAME_NOISE))
+        gfx_clear(&view, tint | 0xff000000u);
+}
+
+void gfx_cache_destroy(gfx_cached_layer_t *cache)
+{
+    if (!cache) return;
+    gfx_surface_destroy_ex(&cache->backdrop);
+    gfx_surface_destroy_ex(&cache->result.surface);
+    *cache = (gfx_cached_layer_t){0};
+}
+
+static void copy_rows(gfx_surface_t *dst, const gfx_surface_t *src)
+{
+    for (uint32_t y = 0; y < src->height; ++y)
+        memcpy(dst->pixels + y * dst->stride, src->pixels + y * src->stride,
+               src->width * sizeof(uint32_t));
+}
+
+int gfx_cached_acrylic(gfx_cached_layer_t *cache, gfx_surface_t *dst,
+                       int32_t x, int32_t y, uint32_t w, uint32_t h,
+                       gfx_color_t tint, uint8_t opacity, uint8_t radius, uint8_t noise)
+{
+    gfx_surface_t view;
+    if (!cache || noise > 100 || backdrop_view(&view, dst, x, y, w, h)) return -1;
+    gfx_surface_t *bg = &cache->backdrop, *out = &cache->result.surface;
+    if (bg->width != view.width || bg->height != view.height) {
+        gfx_cache_destroy(cache);
+        if (gfx_surface_create_ex(bg, view.width, view.height) ||
+            gfx_surface_create_ex(out, view.width, view.height)) {
+            gfx_cache_destroy(cache);
+            goto fallback;
+        }
+    }
+    int hit = cache->valid && cache->tint == tint && cache->opacity == opacity &&
+              cache->radius == radius && cache->noise == noise;
+    for (uint32_t row = 0; hit && row < view.height; ++row)
+        hit = !memcmp(view.pixels + row * view.stride, bg->pixels + row * bg->stride,
+                      view.width * sizeof(uint32_t));
+    if (!hit) {
+        cache->valid = 0;
+        copy_rows(bg, &view);
+        copy_rows(out, bg);
+        if (frost(out, tint, opacity, radius, noise)) goto fallback;
+        cache->tint = tint;
+        cache->opacity = opacity;
+        cache->radius = radius;
+        cache->noise = noise;
+        cache->valid = 1;
+    }
+    cache->result.x = x < 0 ? 0 : x;
+    cache->result.y = y < 0 ? 0 : y;
+    copy_rows(&view, out);
+    return hit;
+
+fallback:
+    gfx_clear(&view, tint | 0xff000000u);
+    return -1;
 }
 
 /* ---- Mica effect ---- */
@@ -196,6 +238,7 @@ void gfx_drop_shadow(gfx_surface_t *s, int32_t x, int32_t y,
 
     /* Margin on each side: radius*2 gives the double blur pass enough room
      * to fully fade to zero without clipping at the surface boundary. */
+    if (radius > (0xffffffffu - w) / 4 || radius > (0xffffffffu - h) / 4) return;
     pad = radius * 4;
     shadow_w = w + pad;
     shadow_h = h + pad;
@@ -206,7 +249,7 @@ void gfx_drop_shadow(gfx_surface_t *s, int32_t x, int32_t y,
     master_a = GFX_ALPHA(color);   /* master opacity from alpha byte */
 
     /* Create a temporary surface for the shadow */
-    if (gfx_surface_create(&shadow, shadow_w, shadow_h) != 0)
+    if (gfx_surface_create_ex(&shadow, shadow_w, shadow_h) != 0)
         return;
 
     /* Clear to transparent */
@@ -218,13 +261,16 @@ void gfx_drop_shadow(gfx_surface_t *s, int32_t x, int32_t y,
                           w, h, corner_radius, 0xFFFFFFFF);
 
     /* Double blur pass for smoother Gaussian-like falloff */
-    gfx_blur_rect(&shadow, 0, 0, shadow_w, shadow_h, radius);
-    gfx_blur_rect(&shadow, 0, 0, shadow_w, shadow_h, radius);
+    if (gfx_blur_rect(&shadow, 0, 0, shadow_w, shadow_h, radius) ||
+        gfx_blur_rect(&shadow, 0, 0, shadow_w, shadow_h, radius)) {
+        gfx_surface_destroy_ex(&shadow);
+        return;
+    }
 
     /* Blit the blurred shadow onto the target surface with alpha */
     {
-        int32_t sx = x + offset_x - (int32_t)(radius * 2);
-        int32_t sy = y + offset_y - (int32_t)(radius * 2);
+        int64_t sx = (int64_t)x + offset_x - (int32_t)(radius * 2);
+        int64_t sy = (int64_t)y + offset_y - (int32_t)(radius * 2);
 
         int32_t dx0 = clamp_i(sx, 0, (int32_t)s->width);
         int32_t dy0 = clamp_i(sy, 0, (int32_t)s->height);
@@ -265,7 +311,7 @@ void gfx_drop_shadow(gfx_surface_t *s, int32_t x, int32_t y,
         }
     }
 
-    gfx_surface_destroy(&shadow);
+    gfx_surface_destroy_ex(&shadow);
 }
 
 /* ---- Reveal highlight (radial glow following cursor) ---- */

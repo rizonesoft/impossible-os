@@ -64,6 +64,14 @@ void desktop_draw_icons(void);
  * Call AFTER wm_composite() so it overlays windows. */
 void desktop_draw_taskbar(void);
 
+/* One cache per shell overlay, owned by the compositor thread. */
+typedef enum { GLASS_TASKBAR, GLASS_START, GLASS_FLYOUT, GLASS_MENU, GLASS_COUNT } desktop_glass_t;
+int desktop_draw_glass(gfx_surface_t *dst, desktop_glass_t kind,
+                       int32_t x, int32_t y, uint32_t w, uint32_t h);
+/* Consume once per presentation on the compositor thread. */
+int desktop_take_glass_damage(void);
+void desktop_release_glass(desktop_glass_t kind);
+
 /* Check if the start menu is open and draw it if so */
 void desktop_draw_start_menu(void);
 

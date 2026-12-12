@@ -27,7 +27,7 @@
 #include "kernel/image.h"        /* runtime JPEG/PNG decoding + scaling */
 #include "registry.h"           /* Registry for wallpaper settings */
 #include "icon_store.h"          /* Color icon rendering from IRES */
-#include "gfx.h"                 /* Alpha blending for icon compositing */
+#include "desktop/theme_tokens.h"
 #include <kernel/os_logo.h>      /* Pre-built OS logo arrays (all sizes, no scaling needed) */
 #include <kernel/main/shell_loader.h>  /* shell_loader_func -- cmd.exe Terminal launcher */
 
@@ -57,8 +57,6 @@ static uint8_t   wallpaper_loaded;    /* 1 if wallpaper was loaded successfully 
 #define SM_BTN_SZ          36   /* bottom icon button size     */
 #define SM_PAD             14   /* inner padding (more air)    */
 #define SM_RADIUS          8    /* rounded corner radius       */
-#define SM_ACRYLIC_TINT    0xFF202020  /* neutral dark gray (matches taskbar) */
-#define SM_ACRYLIC_OP      200  /* acrylic opacity -- matches taskbar (78% tint) */
 #define SM_BG_RIGHT        0xE6282828  /* right column (slightly lighter gray) */
 #define SM_DIVIDER         0xFF3A3A3A  /* column divider              */
 #define SM_SEPARATOR       0xFF353535  /* thin separator line         */
@@ -154,12 +152,8 @@ static void load_wallpaper(void)
     uint32_t screen_w = fb_get_width();
     uint32_t screen_h = fb_get_height();
 
-    /* Initialize output image to zero */
-    wallpaper_img.pixels = (uint32_t *)0;
-    wallpaper_img.width  = 0;
-    wallpaper_img.height = 0;
-    wallpaper_img.alloc_size = 0;
-    wallpaper_img.from_pmm = 0;
+    image_free(&wallpaper_img);
+    wallpaper_loaded = 0;
 
     /* Read wallpaper path from Registry (fall back to default) */
     {
@@ -443,6 +437,49 @@ void desktop_draw_icons(void)
     }
 }
 
+/* Composed on the back buffer after windows, before overlay contents.
+ * The cached result excludes text, icons, border and interaction states. */
+static gfx_cached_layer_t glass[GLASS_COUNT];
+static int glass_changed;
+static uint8_t glass_visible[GLASS_COUNT];
+
+int desktop_take_glass_damage(void)
+{
+    int changed = glass_changed;
+    glass_changed = 0;
+    return changed;
+}
+
+void desktop_release_glass(desktop_glass_t kind)
+{
+    if ((unsigned)kind >= GLASS_COUNT) return;
+    if (glass_visible[kind]) glass_changed = 1;
+    glass_visible[kind] = 0;
+    gfx_cache_destroy(&glass[kind]);
+}
+
+int desktop_draw_glass(gfx_surface_t *dst, desktop_glass_t kind,
+                       int32_t x, int32_t y, uint32_t w, uint32_t h)
+{
+    static const struct {
+        gfx_color_t tint;
+        uint8_t opacity, blur, noise;
+    } material[GLASS_COUNT] = {
+#define GLASS_ROW(name) [GLASS_##name] = {THEME_MAT_DARK_##name##_TINT, THEME_MAT_DARK_##name##_TINT_OPACITY, \
+                                          THEME_MAT_DARK_##name##_BLUR, THEME_MAT_DARK_##name##_NOISE}
+        GLASS_ROW(TASKBAR), GLASS_ROW(START), GLASS_ROW(FLYOUT), GLASS_ROW(MENU)
+#undef GLASS_ROW
+    };
+    if ((unsigned)kind >= GLASS_COUNT) return -1;
+    if (glass[kind].result.x != (x < 0 ? 0 : x) || glass[kind].result.y != (y < 0 ? 0 : y))
+        glass_changed = 1;
+    int rc = gfx_cached_acrylic(&glass[kind], dst, x, y, w, h, material[kind].tint,
+                                material[kind].opacity, material[kind].blur, material[kind].noise);
+    if (rc != 1) glass_changed = 1;
+    glass_visible[kind] = 1;
+    return rc;
+}
+
 void desktop_draw_taskbar(void)
 {
     uint32_t sw = fb_get_width();
@@ -450,16 +487,10 @@ void desktop_draw_taskbar(void)
     uint32_t ty = sh - TASKBAR_HEIGHT;  /* taskbar top Y */
     uint32_t i;
 
-    /* Taskbar: apply acrylic frosted glass directly over the wallpaper
-     * pixels in the back buffer (no solid fill first -- acrylic needs
-     * the wallpaper to blur, then tints with TASKBAR_COLOR). */
-    {
-        gfx_surface_t scr;
-        gfx_surface_init(&scr, fb_get_backbuffer(),
-                         fb_get_width(), fb_get_height(), fb_get_stride());
-        gfx_acrylic(&scr, 0, (int32_t)ty, sw, TASKBAR_HEIGHT,
-                    TASKBAR_COLOR, 200, 3);  /* dark tint, 78% opacity, 3px blur */
-    }
+    if (sh < TASKBAR_HEIGHT) return;
+    gfx_surface_t scr;
+    gfx_surface_init(&scr, fb_get_backbuffer(), sw, sh, fb_get_stride());
+    desktop_draw_glass(&scr, GLASS_TASKBAR, 0, (int32_t)ty, sw, TASKBAR_HEIGHT);
 
     /* Top border line */
     fb_fill_rect(0, ty, sw, 1, TASKBAR_BORDER);
@@ -671,8 +702,10 @@ void desktop_draw_start_menu(void)
     gfx_surface_t scr;
     uint32_t i;
 
-    if (!start_menu_open)
+    if (!start_menu_open) {
+        desktop_release_glass(GLASS_START);
         return;
+    }
 
     gfx_surface_init(&scr, fb_get_backbuffer(),
                      fb_get_width(), fb_get_height(), fb_get_stride());
@@ -710,8 +743,7 @@ void desktop_draw_start_menu(void)
     }
 
     /* ---- Acrylic: blur + tint (same as taskbar) ---- */
-    gfx_acrylic(&scr, menu_x, menu_y, SM_TOTAL_W, menu_h,
-                SM_ACRYLIC_TINT, SM_ACRYLIC_OP, 3);
+    desktop_draw_glass(&scr, GLASS_START, menu_x, menu_y, SM_TOTAL_W, menu_h);
 
     /* ---- Right column: darker overlay via alpha blend (NOT gfx_acrylic,
      *       which would add double noise on top of the main acrylic) ---- */

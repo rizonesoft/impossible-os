@@ -430,11 +430,35 @@ int fb_is_ready(void)
  * the display reads a row mid-copy.
  * ============================================================================ */
 
+/* Use the same tail handling for full frames and drag damage. Keep the
+ * VRAM path scalar so interrupts never need to preserve vector state. */
+static void copy_pixels(uint32_t *dst, const uint32_t *src, uint32_t width,
+                        uint32_t height, uint32_t dst_pitch, uint32_t src_pitch)
+{
+    if (width == src_pitch && width == dst_pitch) {
+        width *= height; /* Packed framebuffer size was validated during init. */
+        height = 1;
+    }
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint32_t *from = src + y * src_pitch;
+        uint32_t *to = dst + y * dst_pitch;
+        uint64_t pairs = width / 2;
+        __asm__ volatile ("rep movsq"
+                          : "+S"(from), "+D"(to), "+c"(pairs) : : "memory");
+        if (width & 1) *to = *from;
+    }
+}
+
+#ifdef KERNEL_TESTS
+void fb_test_copy_pixels(uint32_t *dst, const uint32_t *src, uint32_t width,
+                         uint32_t height, uint32_t dst_pitch, uint32_t src_pitch)
+{
+    copy_pixels(dst, src, width, height, dst_pitch, src_pitch);
+}
+#endif
+
 void fb_swap(void)
 {
-    uint64_t *src;
-    uint64_t *dst;
-    uint64_t count;
     uint32_t hw_stride;
 
     if (!fb_ready)
@@ -455,27 +479,7 @@ void fb_swap(void)
         uint64_t rflags;
         __asm__ volatile ("pushfq; pop %0; cli" : "=r"(rflags) ::"memory");
 
-        if (fb_stride == hw_stride) {
-            src = (uint64_t *)back_buf;
-            dst = (uint64_t *)hw_addr;
-            count = (uint64_t)(fb_stride * fb_height) / 2;
-            __asm__ volatile (
-                "rep movsq"
-                : "+S"(src), "+D"(dst), "+c"(count) : : "memory"
-            );
-        } else {
-            uint32_t y;
-            for (y = 0; y < fb_height; y++) {
-                src = (uint64_t *)(back_buf + y * fb_stride);
-                dst = (uint64_t *)(hw_addr  + y * hw_stride);
-                count = (uint64_t)fb_width / 2;
-                __asm__ volatile (
-                    "rep movsq"
-                    : "+S"(src), "+D"(dst), "+c"(count) : : "memory"
-                );
-            }
-        }
-
+        copy_pixels(hw_addr, back_buf, fb_width, fb_height, hw_stride, fb_stride);
         __asm__ volatile ("push %0; popfq" ::"r"(rflags) : "memory");
     }
 }
@@ -483,21 +487,15 @@ void fb_swap(void)
 void fb_swap_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
     uint32_t hw_stride;
-    uint32_t row;
-    uint32_t x1, y1;
-
     if (!fb_ready || back_buf == hw_addr)
         return;
 
     hw_stride = fb_pitch / (fb_bpp / 8);
 
-    /* Clamp to screen bounds */
     if (x >= fb_width || y >= fb_height)
         return;
-    x1 = (x + w > fb_width)  ? fb_width  : x + w;
-    y1 = (y + h > fb_height) ? fb_height : y + h;
-    w = x1 - x;
-    h = y1 - y;
+    if (w > fb_width - x) w = fb_width - x;
+    if (h > fb_height - y) h = fb_height - y;
 
     if (w == 0 || h == 0)
         return;
@@ -512,25 +510,8 @@ void fb_swap_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
         uint64_t rflags;
         __asm__ volatile ("pushfq; pop %0; cli" : "=r"(rflags) ::"memory");
 
-        /* Copy each row of the dirty rectangle using 64-bit moves */
-        for (row = y; row < y1; row++) {
-            uint64_t *src = (uint64_t *)(back_buf + row * fb_stride + x);
-            uint64_t *dst = (uint64_t *)(hw_addr + row * hw_stride + x);
-            uint64_t count = (uint64_t)w / 2;  /* DWORD pairs → QWORDs */
-            if (count > 0) {
-                __asm__ volatile (
-                    "rep movsq"
-                    : "+S"(src), "+D"(dst), "+c"(count)
-                    :
-                    : "memory"
-                );
-            }
-            /* Handle odd trailing pixel */
-            if (w & 1) {
-                hw_addr[row * hw_stride + x + w - 1] =
-                    back_buf[row * fb_stride + x + w - 1];
-            }
-        }
+        copy_pixels(hw_addr + y * hw_stride + x, back_buf + y * fb_stride + x,
+                    w, h, hw_stride, fb_stride);
 
         __asm__ volatile ("push %0; popfq" ::"r"(rflags) : "memory");
     }

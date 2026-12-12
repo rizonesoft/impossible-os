@@ -253,11 +253,9 @@ class ContractGeneration(unittest.TestCase):
         # A change that keeps every comparison but alters the winner (stop at the first eligible frame).
         (self.root / driver).write_text(head + tail.replace("found_any = 1;", "found_any = 1;\n            break;", 1))
         refused(self, self.root, "xcur_parse() changed")
-        (self.root / driver).write_text(text.replace("#define PIXELS_PER_CURSOR (XCUR_TARGET_SIZE * XCUR_TARGET_SIZE)",
-                                                     "#define PIXELS_PER_CURSOR (32 * 32)"))
+        (self.root / driver).write_text(text.replace("&decoded[i]) == 0", "&decoded[0]) == 0"))
         refused(self, self.root, "cursor_init() changed")
-        (self.root / driver).write_text(text.replace("#define BYTES_PER_CURSOR  (PIXELS_PER_CURSOR * 4)",
-                                                     "#define BYTES_PER_CURSOR  (PIXELS_PER_CURSOR * 2)"))
+        (self.root / driver).write_text(text.replace("gfx_surface_destroy_ex(&decoded[i]);", ""))
         refused(self, self.root, "cursor_init() changed")
 
     def test_loader_and_packer_behaviour_is_pinned(self):
@@ -810,13 +808,21 @@ class Xcursor(unittest.TestCase):
 
     def test_selection_mirrors_the_current_loader(self):
         self.assertEqual(bc.validate_xcursor(xcursor([(24, 24, 24, 1, 1, IMG)]), self.rules)["width"], 24)
-        self.bad(xcursor([(32, 32, 32, 1, 1, IMG)]), "does not fit")
-        self.bad(xcursor([(24, 32, 32, 1, 1, IMG), (32, 24, 24, 1, 1, IMG)]), "does not fit")
+        self.assertEqual(bc.validate_xcursor(xcursor([(32, 32, 32, 1, 1, IMG)]), self.rules)["width"], 32)
+        picked = bc.validate_xcursor(xcursor([(24, 32, 32, 1, 1, IMG), (32, 24, 24, 1, 1, IMG)]), self.rules)
+        self.assertEqual(picked["width"], 32)
+        self.assertEqual(bc.validate_xcursor(xcursor([(24, 48, 48, 1, 1, IMG)]), self.rules)["width"], 48)
+        self.bad(xcursor([(24, 49, 1, 0, 0, IMG), (32, 24, 24, 1, 1, IMG)]), "per axis")
         first = bc.validate_xcursor(xcursor([(24, 20, 20, 1, 1, IMG), (24, 24, 24, 1, 1, IMG)]), self.rules)
         self.assertEqual(first["width"], 20)
         self.bad(xcursor([(24, 257, 1, 0, 0, IMG)]), "per axis")
-        self.bad(xcursor([(10023, 24, 24, 1, 1, IMG)]), "selects no frame")
-        self.bad(xcursor([(24, 24, 24, 1, 1, IMG), (0x80000010, 24, 24, 1, 1, IMG)]), "signed")
+        self.assertEqual(bc.validate_xcursor(xcursor([(0xffffffff, 24, 24, 1, 1, IMG)]), self.rules)["width"], 24)
+        picked = bc.validate_xcursor(xcursor([(0x80000010, 32, 32, 1, 1, IMG), (25, 24, 24, 1, 1, IMG)]), self.rules)
+        self.assertEqual(picked["width"], 24)
+        # A signed -1 would be only 25 away from 24 and beat 64.
+        picked = bc.validate_xcursor(xcursor([(0xffffffff, 32, 32, 1, 1, IMG), (64, 24, 24, 1, 1, IMG)]), self.rules)
+        self.assertEqual(picked["width"], 24)
+        self.bad(xcursor([(10023, 24, 24, 1, 1, IMG)]), "selects no frame", dict(self.rules, distance_cutoff=9999))
         self.bad(xcursor([(24, 24, 24, 1, 1, 0x12345)]), "not an image")
 
     def test_hotspots_and_all_frame_rules(self):
@@ -830,7 +836,7 @@ class Xcursor(unittest.TestCase):
         self.bad(data, "the bytes the loader reads", dict(self.rules, read_prefix_bytes=len(data) - 24 * 24 * 4 - 20))
 
     def test_both_kernel_buffers_bound_the_frame(self):
-        rules = dict(self.rules, target_size=64, frame_pixels=min(64 * 64, 48 * 48), save_under=48)
+        rules = dict(self.rules, target_size=64, max_axis=64, frame_pixels=min(64 * 64, 48 * 48), save_under=48)
         self.bad(xcursor([(64, 64, 64, 1, 1, IMG)]), "does not fit", rules)
 
 

@@ -11,7 +11,7 @@ title: "TODO-01 -- Advanced 2D Graphics and Visual Asset Foundation"
 > **Goal:** Turn the current `gfx_*`, image, icon, and cursor code into a complete reusable graphics substrate for the desktop, apps, and Win32k. The basic primitives, effects, runtime image decode, icon store, and cursor loader already exist; this TODO adds the missing render-target discipline, clip/transform/path state, scalable asset handling, theme-aware icon/cursor policy, thumbnailing, and the integration boundaries that keep shell and Win32 work from inventing parallel graphics stacks.
 
 > [!IMPORTANT]
-> **Current state:** `include/gfx.h` and `src/kernel/gfx/` already provide `gfx_surface_t`, rect/rounded/circle/line primitives, gradients, blur, Acrylic, Mica, drop shadow, reveal, alpha blits, and dirty-region helpers. `include/kernel/image.h` plus `src/kernel/image.c`, `image_scale.c`, and `image_save.c` already decode JPEG/PNG/BMP/GIF/TGA, scale images with fit modes, and save BMP/PNG. `src/kernel/ico.c` already loads ICO containers with PNG and DIB payloads. `include/icon_store.h` plus `src/kernel/icon_store.c` already provide a hybrid Fluent-font plus IRES icon store, and `include/cursor.h` plus `src/kernel/drivers/cursor.c` already load Xcur cursor themes with embedded fallbacks. What is still missing is the higher-level foundation that modern Windows and Linux stacks rely on: PMM-safe large render targets, explicit clip/transform state, vector/path rasterization for scalable assets, theme and DPI aware icon/cursor selection, thumbnail and preview caching, and one canonical graphics-asset contract for shell and Win32 consumers.
+> **Current state:** `include/gfx.h` and `src/kernel/gfx/` already provide `gfx_surface_t`, rect/rounded/circle/line primitives, gradients, blur, Acrylic, Mica, drop shadow, reveal, alpha blits, and dirty-region helpers. `include/kernel/image.h` plus `src/kernel/image.c`, `image_scale.c`, and `image_save.c` already decode JPEG/PNG/BMP/GIF/TGA, scale images with fit modes, and save BMP/PNG. `src/kernel/ico.c` already loads ICO containers with PNG and DIB payloads. `include/icon_store.h` plus `src/kernel/icon_store.c` already provide a hybrid Fluent-font plus IRES icon store, and `include/cursor.h` plus `src/kernel/drivers/cursor.c` already load Xcur cursor themes with embedded fallbacks. What is still missing is the higher-level foundation that modern Windows and Linux stacks rely on: explicit clip/transform state, vector/path rasterization for scalable assets, theme and DPI aware icon/cursor selection, thumbnail and preview caching, and one canonical graphics-asset contract for shell and Win32 consumers.
 
 ## Inputs
 
@@ -45,7 +45,7 @@ title: "TODO-01 -- Advanced 2D Graphics and Visual Asset Foundation"
 
 | ⭐  | Order | Deliverable                                                                              | Depends On   | Status |
 | --- | :---: | ---------------------------------------------------------------------------------------- | ------------ | :----: |
-| 💎  |   1   | §1 Render-target allocator, views, and cached layers                                     | --           |  [ ]   |
+| 💎  |   1   | §1 Render-target allocator, views, and cached layers                                     | --           |  [x]   |
 | 💎  |   2   | §2 Clip, transform, and state stack                                                      | §1           |  [ ]   |
 | 💎  |   3   | §3 Path, stroke, fill, and SVG-ready vector raster contract                              | §2           |  [ ]   |
 | 💎  |   4   | §4 Theme-aware icon, cursor, and scalable asset pipeline                                 | §1, §3       |  [ ]   |
@@ -70,19 +70,37 @@ title: "TODO-01 -- Advanced 2D Graphics and Visual Asset Foundation"
 
 ## 1. Render-Target Allocator, Views, and Cached Layers
 
-Replace the current "every surface is a `kmalloc` rectangle" assumption with an explicit render-target API that is safe for large frame-sized assets and reusable off-screen composition.
+Use explicit render targets for frame-sized assets and reusable off-screen composition.
 
-- [ ] Add `gfx_surface_create_ex()` and `gfx_surface_destroy_ex()` in `include/gfx.h` and `src/kernel/gfx/gfx_core.c` with allocator policy: `kmalloc` for small surfaces, `pmm_alloc_contiguous()` for large surfaces, and explicit ownership flags
-- [ ] Add `gfx_surface_view()` for sub-rect and atlas views that wrap existing pixel storage without copying
-- [ ] Add `gfx_layer_t` / `gfx_cached_layer_t` descriptors for compositor, menu, tooltip, and thumbnail render targets
-- [ ] Add stride/alignment invariants and `klog(LOG_INFO, "GFX", ...)` diagnostics for large-surface alloc/free paths
-- [ ] Update current in-tree callers that allocate large temporary graphics buffers (`gfx_drop_shadow`, thumbnail paths, icon/cursor scaling helpers) to use the new allocator helpers instead of open-coded size guesses
-- [ ] Define one central "large surface" threshold and document it in the new helper comments so future shell and Win32 code do not re-invent memory rules
-- [ ] Frosted surfaces are cached layers: taskbar, Start, flyouts and menus keep their blurred backdrop and recompute it only when the region behind them changes (`docs/design/shell.md#materials`)
-  - `gfx_acrylic()` gains the grain term (`THEME_MAT_*_NOISE`, 4-6%) from a fixed tileable noise texture, so the frost reads identically at every frame
-- [ ] Commit: `"gfx: render target foundation -- PMM-safe surfaces, views, cached layer descriptors"`
+- [x] Implement `gfx_surface_create_ex()` and `gfx_surface_destroy_ex()` in `src/kernel/gfx/gfx_core.c` with explicit ownership, using the heap for small surfaces and contiguous PMM runs for large ones
+- [x] Add `gfx_surface_view()` in `src/kernel/gfx/gfx_core.c` for sub-rect and atlas views that wrap existing pixel storage without copying
+- [x] Add `gfx_layer_t` / `gfx_cached_layer_t` descriptors for compositor, menu, tooltip, and thumbnail render targets
+- [x] Add stride/alignment invariants and `klog(LOG_INFO, "GFX", ...)` diagnostics for large-surface alloc/free paths
+- [x] Use the allocator for window clients, drop shadows, blur scratch, image scaling, icons and cursor pixels. Thumbnail generation belongs to §5.
+- [x] Define one central "large surface" threshold and document it in the new helper comments so future shell and Win32 code share the allocation policy. Large targets reach `pmm_alloc_contiguous()` in `src/kernel/mm/pmm.c`
+- [x] Cache taskbar and Start glass, with flyout and menu recipes in the same API. Recompute on backdrop or material changes (`docs/design/shell.md#materials`)
+  - The shared `gfx_acrylic()` and cache renderer uses the grain term (`THEME_MAT_*_NOISE`, 4-6%) from a fixed tileable noise texture, so the frost reads identically at every frame
+- [x] Commit: `"gfx: render target foundation -- PMM-safe surfaces, views, cached layer descriptors"`
 
 **Test checkpoint:** Creating and destroying a 3840x2160 off-screen surface succeeds without heap exhaustion; `gfx_surface_view()` addresses the expected sub-rectangle; serial shows `"GFX: surface_ex alloc"` and `"GFX: surface_ex free"` for the large-surface path. Test on: QEMU WHPX + TCG; bare metal.
+
+- [x] Discard failed blur results and retry the same backdrop
+  - P2, plan pass at `faf47edb1`, `src/kernel/gfx/gfx_blur.c:57-61`
+  - `test_frost` fails the scratch allocation and verifies fallback, recovery and reuse.
+- [x] FIT writes directly into the destination, eliminating the failing second allocation
+  - P2, plan pass at `faf47edb1`, `src/kernel/image_scale.c:283-301`
+  - `test_fit` arms failure on the second allocation and checks that the image is rendered.
+
+- [x] Preserve adaptive filtering and both filters’ row stride in the FIT view
+  - P2, plan pass at `faf47edb1`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:90-92`
+  - `test_fit` checks both 3x3 box averages and bilinear output between black margins.
+
+> **Test runner:** `test_register_gfx_assets()` in `src/kernel/test/test_gfx_assets.c`, TEST_CAT_DESKTOP. TCG reported 436 desktop assertions passed. WHPX reported 430 before six more FIT assertions. Both reported zero failures, one pre-existing pending WCAG check and zero leaks, then 17 user tests passed. WHPX continued into the desktop until the host watchdog stopped the VM.
+> **Notes:**
+> - `gfx_surface_create_ex()` owns packed pixels. Views borrow their parent stride and storage. The 3840x2160 test writes the final pixel and checks that all 8100 frames return. PMM diagnostics are batched after presentation.
+> - Cursor storage supersedes the fixed-slot assumptions in §4 and §15. The selected frame owns its actual dimensions within the 48x48 saved area. Selection still ranks nominal sizes before checking the winning frame. The Brand contract and mutation tests follow these rules.
+> - The compositor compares each backdrop row before reusing a glass layer. Changed glass forces a full swap during drag. Start and the taskbar draw their contents after glass. Flyout and menu rendering is exercised through the shared API pending those shell callers.
+> - [Graphics documentation](../../docs/graphics/graphics-assets.md) describes ownership, image scaling and cache invalidation. Physical hardware was unavailable.
 
 ## 2. Clip, Transform, and State Stack
 
@@ -506,37 +524,38 @@ The one check that needs the operator: the pinned CI image (`ghcr.io/rizonesoft/
 
 ## OS Comparison
 
-| ⭐  | Feature                            | 🪟 Win11                    | 🐧 Linux                     | 🚀 Impossible OS |
-| --- | ---------------------------------- | --------------------------- | ---------------------------- | ---------------- |
-| 💎  | PMM-safe render targets            | ✅ DComp/D2D surfaces       | ✅ Cairo/Skia surfaces       | ⬜ Planned - §1  |
-| 💎  | Clip + transform state             | ✅ GDI/D2D state            | ✅ Cairo/Qt painter          | ⬜ Planned - §2  |
-| 💎  | Vector path + SVG-ready raster     | ✅ Direct2D/SVG paths       | ✅ Cairo + SVG loaders       | ⬜ Planned - §3  |
-| 💎  | Theme-aware icon/cursor pipeline   | ✅ ICO/CUR + shell DPI      | ✅ Freedesktop themes        | ⬜ Planned - §4  |
-| 💎  | Shared thumbnail service           | ✅ Shell thumbnails         | ✅ Tracker/GIO previews      | ⬜ Planned - §5  |
-| ⭐  | Recorded deterministic scene lists | ⚠️ Framework-specific       | ⚠️ Toolkit-specific          | ⬜ Planned - §6  |
-| ⭐  | SVG-first system icons and cursors | ⚠️ ICO bitmaps, fixed sizes | ⚠️ SVG themes, bitmap caches | ⬜ Planned - §7  |
-| ⭐  | Icon engine with polish guarantees | ❌ Hand-made per size       | ❌ Hand-made per theme       | ⬜ Planned - §8  |
+| ⭐  | Feature                            | 🪟 Win11                    | 🐧 Linux                     | 🚀 Impossible OS                    |
+| --- | ---------------------------------- | --------------------------- | ---------------------------- | ----------------------------------- |
+| 💎  | PMM-safe render targets            | ✅ DComp/D2D surfaces       | ✅ Cairo/Skia surfaces       | ✅ Views, PMM and glass caches (§1) |
+| 💎  | Clip + transform state             | ✅ GDI/D2D state            | ✅ Cairo/Qt painter          | ⬜ Planned - §2                     |
+| 💎  | Vector path + SVG-ready raster     | ✅ Direct2D/SVG paths       | ✅ Cairo + SVG loaders       | ⬜ Planned - §3                     |
+| 💎  | Theme-aware icon/cursor pipeline   | ✅ ICO/CUR + shell DPI      | ✅ Freedesktop themes        | ⬜ Planned - §4                     |
+| 💎  | Shared thumbnail service           | ✅ Shell thumbnails         | ✅ Tracker/GIO previews      | ⬜ Planned - §5                     |
+| ⭐  | Recorded deterministic scene lists | ⚠️ Framework-specific       | ⚠️ Toolkit-specific          | ⬜ Planned - §6                     |
+| ⭐  | SVG-first system icons and cursors | ⚠️ ICO bitmaps, fixed sizes | ⚠️ SVG themes, bitmap caches | ⬜ Planned - §7                     |
+| ⭐  | Icon engine with polish guarantees | ❌ Hand-made per size       | ❌ Hand-made per theme       | ⬜ Planned - §8                     |
 
 After §1-§5, Impossible OS reaches parity with the reusable graphics and asset layers that modern Windows and Linux desktop stacks already depend on. After §6, it gains a cleaner replay model that keeps shell and Win32k code fast without spreading invalidation policy across every consumer.
 
 ## Unit Tests
 
 > Wire into `test_runner_init()` via `test_register_gfx_assets()` -- register in `src/kernel/test/test_runner.c`.
-> This TODO likely needs a new `TEST_CAT_DESKTOP` or `TEST_CAT_GFX` category plus `cat_names[]`, `cat_labels[]`, and `make test-desktop` wiring because the existing categories do not cleanly cover reusable graphics/asset infrastructure.
+> Use the existing `TEST_CAT_DESKTOP` category and `bash scripts/test.sh SUITE=desktop`.
 
-- [ ] Create `src/kernel/test/test_gfx_assets.c` with:
+- [/] Extend `src/kernel/test/test_gfx_assets.c` with each section:
   - `gfx_surface_create_ex()` allocates and frees both small and large surfaces with the expected ownership flags
   - clip and transform state return the expected rects and pixel coordinates after push/pop
   - a known `gfx_path_t` stroke/fill raster produces the expected bounding box and sample pixels
   - asset resolution picks the expected icon/cursor variant for `(theme, size, scale)`
   - thumbnail cache hits after the first build and invalidates on source metadata change
-- [ ] Register in `test_runner_init()`: `test_register_gfx_assets()`
+- [x] Define `test_register_gfx_assets()` in `src/kernel/test/test_gfx_assets.c`
+- [x] Register the graphics suites in `test_runner_init()` in `src/kernel/test/test_runner.c`
 - [ ] Commit: `"test: add graphics asset foundation test suite"`
 
 ## Verification
 
 - [ ] `bash scripts/build.sh clean` -> `tail -1 build/build.log` -> `=== BUILD OK ===`
-- [ ] Serial shows `"GFX: surface_ex alloc"` and `"GFX: surface_ex free"` for a large render-target test
+- [x] Serial shows `"GFX: surface_ex alloc"` and `"GFX: surface_ex free"` for a large render-target test
 - [ ] Serial shows `"GFX: path raster segments="` for vector-path test cases
 - [ ] Serial shows `"GFX: asset resolve theme="` for icon/cursor selection and `"GFX: thumb cache hit"` for thumbnail reuse
 - [ ] Render-target, clip-state, path, and asset tests pass via the new graphics/desktop test category

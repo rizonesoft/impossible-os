@@ -16,6 +16,7 @@
  * ============================================================================ */
 
 #include "cursor.h"
+#include "gfx.h"
 #include "kernel/fs/vfs.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/heap.h"
@@ -351,7 +352,7 @@ static const cursor_image_t *get_active_image(void)
 /* ---- Xcur file parser ---- */
 
 static int xcur_parse(const uint8_t *data, uint32_t file_size,
-                      cursor_sprite_t *out, uint32_t *pixel_buf)
+                      cursor_sprite_t *out, gfx_surface_t *target)
 {
     if (file_size < 16)
         return -1;
@@ -366,7 +367,7 @@ static int xcur_parse(const uint8_t *data, uint32_t file_size,
     uint32_t toc_count  = read_le32(data + 12);
 
     /* Sanity check */
-    if (header_size + toc_count * 12 > file_size)
+    if (header_size > file_size || toc_count > (file_size - header_size) / 12)
         return -1;
 
     out->num_sizes = 0;
@@ -374,7 +375,7 @@ static int xcur_parse(const uint8_t *data, uint32_t file_size,
     /* First pass: find the best-fit image chunk (closest to target size).
      * We only keep ONE size per cursor to avoid heap exhaustion. */
     uint32_t best_pos   = 0;
-    int32_t  best_diff  = 9999;
+    uint32_t best_diff  = 0xffffffffu;
     uint8_t  found_any  = 0;
 
     for (uint32_t i = 0; i < toc_count; i++) {
@@ -390,8 +391,7 @@ static int xcur_parse(const uint8_t *data, uint32_t file_size,
             continue;
 
         /* Pick the size closest to XCUR_TARGET_SIZE */
-        int32_t diff = (int32_t)subtype - XCUR_TARGET_SIZE;
-        if (diff < 0) diff = -diff;
+        uint32_t diff = subtype > XCUR_TARGET_SIZE ? subtype - XCUR_TARGET_SIZE : XCUR_TARGET_SIZE - subtype;
         if (diff < best_diff) {
             best_diff = diff;
             best_pos  = position;
@@ -403,7 +403,7 @@ static int xcur_parse(const uint8_t *data, uint32_t file_size,
         return -1;
 
     /* Second pass: decode only the best-fit image */
-    if (best_pos + 36 > file_size)
+    if (best_pos > file_size || file_size - best_pos < 36)
         return -1;
 
     const uint8_t *chunk = data + best_pos;
@@ -415,14 +415,17 @@ static int xcur_parse(const uint8_t *data, uint32_t file_size,
 
     if (chunk_type != XCUR_IMAGE_TYPE)
         return -1;
-    if (w == 0 || h == 0 || w > 256 || h > 256)
+    if (w == 0 || h == 0 || w > CURSOR_MAX_SIZE || h > CURSOR_MAX_SIZE ||
+        (uint32_t)hx >= w || (uint32_t)hy >= h)
         return -1;
 
     uint32_t pixel_bytes = w * h * 4;
-    if (best_pos + 36 + pixel_bytes > file_size)
+    if (pixel_bytes > file_size - best_pos - 36)
         return -1;
 
-    /* Copy ARGB pixels into the pre-allocated buffer.
+    if (gfx_surface_create_ex(target, w, h)) return -1;
+    uint32_t *pixel_buf = target->pixels;
+    /* Copy ARGB pixels into the selected image size.
      * Xcur stores as BGRA in little-endian, which matches our
      * framebuffer format directly (B in low byte) */
     const uint8_t *src = chunk + 36;
@@ -448,10 +451,22 @@ static int xcur_parse(const uint8_t *data, uint32_t file_size,
     return 0;
 }
 
+#ifdef KERNEL_TESTS
+int cursor_test_decode(const uint8_t *data, uint32_t size, uint32_t *last)
+{
+    gfx_surface_t target;
+    cursor_sprite_t sprite;
+    if (xcur_parse(data, size, &sprite, &target)) return -1;
+    *last = sprite.images[0].pixels[target.width * target.height - 1];
+    gfx_surface_destroy_ex(&target);
+    return 0;
+}
+#endif
+
 /* ---- Load one cursor from VFS ---- */
 
 static int xcur_load(const char *path, cursor_sprite_t *out,
-                     uint32_t *pixel_buf)
+                     gfx_surface_t *target)
 {
     struct vfs_node *node = vfs_open(path, VFS_O_READ);
     if (!node)
@@ -479,33 +494,21 @@ static int xcur_load(const char *path, cursor_sprite_t *out,
     }
     vfs_close(node);
 
-    if (offset < 16) {
-        /* Free temp buffer */
-        for (uint32_t p = 0; p < pages; p++)
-            pmm_free_frame(mm_hhdm_to_phys(buf) + (uintptr_t)p * 4096u);
-        return -1;
-    }
-
-    int rc = xcur_parse(buf, offset, out, pixel_buf);
-
-    /* Free temp buffer */
-    for (uint32_t p = 0; p < pages; p++)
-        pmm_free_frame(mm_hhdm_to_phys(buf) + (uintptr_t)p * 4096u);
-
+    int rc = xcur_parse(buf, offset, out, target);
+    pmm_free_run(buf, pages);
     return rc;
 }
 
-/* ============================================================================
- * Public API
- * ============================================================================ */
-
 void cursor_init(void)
 {
+    /* Boot thread owns decoded storage for the lifetime of each sprite. */
+    static gfx_surface_t decoded[CURSOR_COUNT];
     /* Build all 11 fallback cursors from the hardcoded pixel maps */
     build_fallback_cursors();
 
     /* Set up fallback for every shape */
     for (int i = 0; i < CURSOR_COUNT; i++) {
+        gfx_surface_destroy_ex(&decoded[i]);
         const fallback_def_t *def = &fallback_defs[i];
         cursor_image_t *img = &cursors[i].images[0];
         img->width     = def->w;
@@ -516,26 +519,12 @@ void cursor_init(void)
         cursors[i].num_sizes = 1;
     }
 
-    /* Pre-allocate ALL cursor pixel buffers as one contiguous PMM block.
-     * This prevents the temp-buffer free inside xcur_load from reclaiming
-     * pixel pages (the PMM was returning the same page for every cursor). */
-    #define PIXELS_PER_CURSOR (XCUR_TARGET_SIZE * XCUR_TARGET_SIZE)
-    #define BYTES_PER_CURSOR  (PIXELS_PER_CURSOR * 4)
-    uint32_t total_pixel_pages = (CURSOR_COUNT * BYTES_PER_CURSOR + 4095) / 4096;
-    uint32_t *pixel_pool = (uint32_t *)pmm_alloc_run(total_pixel_pages);
-
-    /* Attempt to load Adwaita cursors from the sysroot */
     uint32_t loaded = 0;
-    if (pixel_pool) {
-        for (int i = 0; i < CURSOR_COUNT; i++) {
-            cursor_sprite_t tmp;
-            memset(&tmp, 0, sizeof(tmp));
-
-            uint32_t *slot = pixel_pool + (i * PIXELS_PER_CURSOR);
-            if (xcur_load(cursor_filenames[i], &tmp, slot) == 0) {
-                cursors[i] = tmp;
-                loaded++;
-            }
+    for (int i = 0; i < CURSOR_COUNT; i++) {
+        cursor_sprite_t tmp = {0};
+        if (xcur_load(cursor_filenames[i], &tmp, &decoded[i]) == 0) {
+            cursors[i] = tmp;
+            loaded++;
         }
     }
 

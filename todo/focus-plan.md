@@ -113,7 +113,7 @@ The shell modelled on Windows 11 (Q122).
 | Done | Section      | Deliverable                                                       | Needs | Items |
 | :--: | ------------ | ----------------------------------------------------------------- | ----- | ----: |
 | [x]  | `D08 T03 §1` | `theme_t` Struct                                                  | none  |     5 |
-| [ ]  | `D08 T01 §1` | Render-Target Allocator, Views, and Cached Layers                 | none  |     8 |
+| [/]  | `D08 T01 §1` | Render-Target Allocator, Views, and Cached Layers                 | none  |    11 |
 | [ ]  | `D08 T01 §2` | Clip, Transform, and State Stack                                  | none  |     7 |
 | [ ]  | `D08 T03 §2` | `theme_get()` Singleton                                           | none  |     5 |
 | [ ]  | `D08 T04 §1` | Core Tween Engine                                                 | none  |     7 |
@@ -208,4 +208,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                      | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                        | none  |    13 |
 
-<!-- track: end sha256=a82ab86ee3866340074820dbc514be15e00f073f58b4b6de554a354fdeeac4c6 -->
+<!-- track: end sha256=92b149be28356d48f16e4d8ec3bf7dc6150ed124e0fd6ab60afc85981669514b -->

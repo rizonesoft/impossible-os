@@ -7,8 +7,8 @@
  * Scaling uses bilinear interpolation (upscale / small downscale) or
  * box filtering (downscale >2x) for quality.
  *
- * Memory: Large pixel buffers (>64 KB) use PMM (pmm_alloc_contiguous),
- * small allocations use kmalloc. image_free() handles both cases.
+ * Scaled pixels use the graphics allocator. image_free() releases both
+ * decoded and scaled images according to their recorded ownership.
  * ============================================================================ */
 
 #pragma once
@@ -21,6 +21,7 @@ typedef struct {
     uint32_t  height;      /* Image height in pixels */
     uint32_t  alloc_size;  /* Total allocation size in bytes */
     int       from_pmm;    /* 1 = pixels allocated via PMM, 0 = kmalloc */
+    uint8_t   from_surface; /* Scaled output owns a packed graphics target. */
 } image_t;
 
 /* --- Fit modes for image_scale() --- */

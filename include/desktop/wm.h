@@ -9,6 +9,7 @@
 #pragma once
 
 #include "kernel/types.h"
+#include "gfx.h"
 
 /* ---- Constants ---- */
 
@@ -27,7 +28,7 @@
 #define WM_FLAG_MOVABLE    0x04
 #define WM_FLAG_RESIZABLE  0x08
 #define WM_FLAG_FOCUSED    0x10
-#define WM_FLAG_DIALOG     0x20    /* dialog: close-only, cached acrylic bg */
+#define WM_FLAG_DIALOG     0x20    /* dialog: close-only */
 
 #define WM_DEFAULT_FLAGS   (WM_FLAG_VISIBLE | WM_FLAG_DECORATED | \
                             WM_FLAG_MOVABLE | WM_FLAG_RESIZABLE)
@@ -57,8 +58,7 @@ struct wm_window {
     uint32_t width, height;         /* client area size (pixels) */
     uint32_t flags;
     char     title[WM_TITLE_MAX];
-    uint32_t *framebuffer;          /* per-window pixel buffer (client area) */
-    uint32_t fb_pitch;              /* pixels per row in framebuffer */
+    gfx_surface_t client;
     int32_t  z_order;               /* higher = on top */
     uint8_t  active;                /* 1 = in use */
 
@@ -72,11 +72,7 @@ struct wm_window {
     uint8_t  min_hover;
     uint8_t  max_hover;
 
-    /* Dialog acrylic cache (pre-blurred wallpaper snapshot) */
-    uint32_t *acrylic_cache;        /* PMM buffer: blurred wallpaper */
-    uint32_t  acrylic_w, acrylic_h; /* cached texture dimensions */
-    uint8_t   acrylic_dirty;        /* 1 = needs re-blur */
-
+    uint8_t   acrylic_dirty;        /* refresh the Mica sample on movement */
     /* Mica title bar: cached flat tint color from wallpaper */
     uint32_t  mica_color;           /* 0 = not computed yet */
 };
@@ -237,6 +233,7 @@ int wm_process_pending_closes(void);
  * window set in Phase 3, before boot_desktop.c brings the compositor up.
  * Paired with wm_test_install_window / wm_test_set_focused. */
 void wm_test_reset(void);
+int wm_test_create_window(uint32_t width, uint32_t height);
 
 /* Install a synthetic window at the next free slot (or `-1` if full).
  * No framebuffer is allocated; only `x/y/width/height/active/flags` are
@@ -279,6 +276,7 @@ cursor_shape_t wm_get_cursor_context(int32_t mx, int32_t my);
 int wm_is_dragging(void);
 
 /* Get the dirty rect (union of old + new window positions) for the current drag.
- * Returns 1 and fills out params if drag is active, 0 otherwise. */
+ * Call once per presentation. Returns 0 for a full swap on glass damage
+ * or outside a drag, 1 with the partial rectangle otherwise. */
 int wm_get_drag_dirty_rect(int32_t *out_x, int32_t *out_y,
                             uint32_t *out_w, uint32_t *out_h);

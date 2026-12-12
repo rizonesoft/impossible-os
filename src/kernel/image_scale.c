@@ -13,12 +13,11 @@
  *   TILE    -- repeat source to fill target
  *
  * All math is integer-only (fixed-point 16.16).
- * Memory: uses the same tiered allocator as image.c (PMM for > 64 KB).
+ * Memory: uses the render-target allocator for all scaled pixels.
  * ============================================================================ */
 
 #include "kernel/image.h"
-#include "kernel/mm/heap.h"
-#include "kernel/mm/pmm.h"
+#include "gfx.h"
 #include "kernel/klog.h"
 #include "kernel/types.h"
 
@@ -56,29 +55,11 @@ static inline uint32_t img_pixel(const image_t *img, int32_t x, int32_t y)
 
 static int alloc_image(image_t *img, uint32_t w, uint32_t h)
 {
-    uint32_t size = w * h * 4;
-    img->width  = w;
-    img->height = h;
-    img->alloc_size = size;
-
-    if (size > 64 * 1024) {
-        /* Large -- use PMM */
-        uint64_t frames = (size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-        uintptr_t phys = pmm_alloc_contiguous(frames);
-        if (phys == 0) {
-            klog(LOG_ERROR, "IMG", "scale: PMM alloc failed for %u bytes", size);
-            return -1;
-        }
-        img->pixels = (uint32_t *)mm_phys_to_hhdm(phys);
-        img->from_pmm = 1;
-    } else {
-        img->pixels = (uint32_t *)kmalloc(size);
-        if (!img->pixels) {
-            klog(LOG_ERROR, "IMG", "scale: kmalloc failed for %u bytes", size);
-            return -1;
-        }
-        img->from_pmm = 0;
-    }
+    gfx_surface_t target;
+    if (gfx_surface_create_ex(&target, w, h)) return -1;
+    *img = (image_t){.width = w, .height = h, .pixels = target.pixels,
+                    .alloc_size = w * h * 4u, .from_pmm = target.owner == GFX_PMM,
+                    .from_surface = 1};
     return 0;
 }
 
@@ -96,58 +77,65 @@ static void clear_image(image_t *img)
 /* Scale src into dst using bilinear interpolation.
  * src_x, src_y, src_w, src_h define the source region (in source pixels).
  * Output fills the entire dst image. */
-static void scale_bilinear(image_t *dst, const image_t *src,
+static void scale_bilinear(gfx_surface_t *dst, const image_t *src,
                            int32_t src_x, int32_t src_y,
                            uint32_t src_w, uint32_t src_h)
 {
     uint32_t dx, dy;
-    /* Fixed-point step: how much source we advance per destination pixel */
-    uint32_t x_step = (src_w * FP_ONE) / dst->width;
-    uint32_t y_step = (src_h * FP_ONE) / dst->height;
+    /* Carry the division remainder so long spans land exactly on source
+     * boundaries. The packed surface limit bounds each axis below 2^30. */
+    uint64_t x_span = (uint64_t)src_w * FP_ONE;
+    uint64_t x_step = x_span / dst->width;
+    uint32_t x_rem = x_span % dst->width;
 
     for (dy = 0; dy < dst->height; dy++) {
-        uint32_t sy_fp = dy * y_step;
+        uint64_t y_num = (uint64_t)dy * src_h;
+        uint64_t sy_fp = (y_num / dst->height) * FP_ONE +
+                         ((y_num % dst->height) * FP_ONE) / dst->height;
         int32_t sy = (int32_t)(sy_fp >> FP_SHIFT) + src_y;
         uint32_t fy = sy_fp & (FP_ONE - 1);  /* fractional part */
 
+        uint64_t sx_fp = 0;
+        uint32_t rem = 0;
         for (dx = 0; dx < dst->width; dx++) {
-            uint32_t sx_fp = dx * x_step;
             int32_t sx = (int32_t)(sx_fp >> FP_SHIFT) + src_x;
             uint32_t fx = sx_fp & (FP_ONE - 1);
 
-            /* Fast path: exact pixel boundary (no interpolation needed).
-             * Also avoids uint32_t overflow: (65536 * 65536) = 2^32 -> 0. */
+            sx_fp += x_step;
+            rem += x_rem;
+            if (rem >= dst->width) {
+                rem -= dst->width;
+                ++sx_fp;
+            }
+
+            /* Fast path for exact pixel boundaries. */
             if (fx == 0 && fy == 0) {
-                dst->pixels[dy * dst->width + dx] = img_pixel(src, sx, sy);
+                dst->pixels[dy * dst->stride + dx] = img_pixel(src, sx, sy);
                 continue;
             }
 
-            /* Sample 4 pixels */
+            /* Clamp both taps to the crop, including one-pixel strips. */
             {
-                uint32_t p00 = img_pixel(src, sx,     sy);
-                uint32_t p10 = img_pixel(src, sx + 1, sy);
-                uint32_t p01 = img_pixel(src, sx,     sy + 1);
-                uint32_t p11 = img_pixel(src, sx + 1, sy + 1);
+                int32_t nx = sx + ((uint32_t)(sx - src_x) + 1 < src_w);
+                int32_t ny = sy + ((uint32_t)(sy - src_y) + 1 < src_h);
+                uint32_t p00 = img_pixel(src, sx, sy);
+                uint32_t p10 = img_pixel(src, nx, sy);
+                uint32_t p01 = img_pixel(src, sx, ny);
+                uint32_t p11 = img_pixel(src, nx, ny);
 
-                /* Bilinear weights (use uint64_t to prevent overflow) */
-                uint32_t ifx = FP_ONE - fx;
-                uint32_t ify = FP_ONE - fy;
-                uint32_t w00 = (uint32_t)(((uint64_t)ifx * ify) >> FP_SHIFT);
-                uint32_t w10 = (uint32_t)(((uint64_t)fx  * ify) >> FP_SHIFT);
-                uint32_t w01 = (uint32_t)(((uint64_t)ifx * fy)  >> FP_SHIFT);
-                uint32_t w11 = (uint32_t)(((uint64_t)fx  * fy)  >> FP_SHIFT);
-
-                /* Interpolate each channel */
+                /* Keep both fractional factors until the final rounding. */
+                uint64_t ifx = FP_ONE - fx, ify = FP_ONE - fy;
+                uint64_t w00 = ifx * ify, w10 = fx * ify;
+                uint64_t w01 = ifx * fy, w11 = (uint64_t)fx * fy;
                 uint8_t b = (uint8_t)((px_b(p00) * w00 + px_b(p10) * w10 +
-                                       px_b(p01) * w01 + px_b(p11) * w11) >> FP_SHIFT);
+                                       px_b(p01) * w01 + px_b(p11) * w11 + (1ull << 31)) >> 32);
                 uint8_t g = (uint8_t)((px_g(p00) * w00 + px_g(p10) * w10 +
-                                       px_g(p01) * w01 + px_g(p11) * w11) >> FP_SHIFT);
+                                       px_g(p01) * w01 + px_g(p11) * w11 + (1ull << 31)) >> 32);
                 uint8_t r = (uint8_t)((px_r(p00) * w00 + px_r(p10) * w10 +
-                                       px_r(p01) * w01 + px_r(p11) * w11) >> FP_SHIFT);
+                                       px_r(p01) * w01 + px_r(p11) * w11 + (1ull << 31)) >> 32);
                 uint8_t a = (uint8_t)((px_a(p00) * w00 + px_a(p10) * w10 +
-                                       px_a(p01) * w01 + px_a(p11) * w11) >> FP_SHIFT);
-
-                dst->pixels[dy * dst->width + dx] = px_pack(b, g, r, a);
+                                       px_a(p01) * w01 + px_a(p11) * w11 + (1ull << 31)) >> 32);
+                dst->pixels[dy * dst->stride + dx] = px_pack(b, g, r, a);
             }
         }
     }
@@ -157,7 +145,7 @@ static void scale_bilinear(image_t *dst, const image_t *src,
 
 /* Average all source pixels that map to each destination pixel.
  * Produces sharper results than bilinear for >2x downscaling. */
-static void scale_box(image_t *dst, const image_t *src,
+static void scale_box(gfx_surface_t *dst, const image_t *src,
                       int32_t src_x, int32_t src_y,
                       uint32_t src_w, uint32_t src_h)
 {
@@ -165,18 +153,18 @@ static void scale_box(image_t *dst, const image_t *src,
 
     for (dy = 0; dy < dst->height; dy++) {
         /* Source row range for this destination row */
-        uint32_t sy0 = (dy * src_h) / dst->height;
-        uint32_t sy1 = ((dy + 1) * src_h) / dst->height;
+        uint32_t sy0 = ((uint64_t)dy * src_h) / dst->height;
+        uint32_t sy1 = ((uint64_t)(dy + 1) * src_h) / dst->height;
         if (sy1 == sy0) sy1 = sy0 + 1;
 
         for (dx = 0; dx < dst->width; dx++) {
             /* Source column range for this destination column */
-            uint32_t sx0 = (dx * src_w) / dst->width;
-            uint32_t sx1 = ((dx + 1) * src_w) / dst->width;
+            uint32_t sx0 = ((uint64_t)dx * src_w) / dst->width;
+            uint32_t sx1 = ((uint64_t)(dx + 1) * src_w) / dst->width;
             if (sx1 == sx0) sx1 = sx0 + 1;
 
             /* Accumulate all source pixels in this box */
-            uint32_t acc_b = 0, acc_g = 0, acc_r = 0, acc_a = 0;
+            uint64_t acc_b = 0, acc_g = 0, acc_r = 0, acc_a = 0;
             uint32_t count = 0;
             uint32_t sy, sx;
 
@@ -194,14 +182,14 @@ static void scale_box(image_t *dst, const image_t *src,
             }
 
             if (count > 0) {
-                dst->pixels[dy * dst->width + dx] = px_pack(
+                dst->pixels[dy * dst->stride + dx] = px_pack(
                     (uint8_t)(acc_b / count),
                     (uint8_t)(acc_g / count),
                     (uint8_t)(acc_r / count),
                     (uint8_t)(acc_a / count)
                 );
             } else {
-                dst->pixels[dy * dst->width + dx] = 0xFF000000;
+                dst->pixels[dy * dst->stride + dx] = 0xFF000000;
             }
         }
     }
@@ -209,7 +197,7 @@ static void scale_box(image_t *dst, const image_t *src,
 
 /* ---- Adaptive scaler: pick bilinear or box filter --------------------- */
 
-static void scale_region(image_t *dst, const image_t *src,
+static void scale_region(gfx_surface_t *dst, const image_t *src,
                          int32_t src_x, int32_t src_y,
                          uint32_t src_w, uint32_t src_h)
 {
@@ -231,7 +219,9 @@ static int fit_stretch(image_t *dst, const image_t *src,
                        uint32_t tw, uint32_t th)
 {
     if (alloc_image(dst, tw, th) < 0) return -1;
-    scale_region(dst, src, 0, 0, src->width, src->height);
+    gfx_surface_t dest;
+    gfx_surface_init(&dest, dst->pixels, tw, th, tw);
+    scale_region(&dest, src, 0, 0, src->width, src->height);
     return 0;
 }
 
@@ -244,30 +234,20 @@ static int fit_fill(image_t *dst, const image_t *src,
 
     if (alloc_image(dst, tw, th) < 0) return -1;
 
-    /* Scale factor: pick the larger of w-scale and h-scale */
-    /* We want to find what region of source maps to target
-     * such that the source completely covers the target. */
-    /* ratio: target/source per axis (fixed-point 16.16) */
-    uint32_t rx = (tw * FP_ONE) / src->width;   /* x scale */
-    uint32_t ry = (th * FP_ONE) / src->height;  /* y scale */
-
-    if (rx >= ry) {
-        /* Width-limited: use full source width, crop height */
-        crop_w = src->width;
-        crop_h = (th * src->width) / tw;
-        if (crop_h > src->height) crop_h = src->height;
-        crop_x = 0;
-        crop_y = (int32_t)(src->height - crop_h) / 2;
+    crop_w = src->width;
+    crop_h = src->height;
+    if ((uint64_t)tw * src->height >= (uint64_t)th * src->width) {
+        crop_h = (uint64_t)th * src->width / tw;
+        if (!crop_h) crop_h = 1;
     } else {
-        /* Height-limited: use full source height, crop width */
-        crop_h = src->height;
-        crop_w = (tw * src->height) / th;
-        if (crop_w > src->width) crop_w = src->width;
-        crop_y = 0;
-        crop_x = (int32_t)(src->width - crop_w) / 2;
+        crop_w = (uint64_t)tw * src->height / th;
+        if (!crop_w) crop_w = 1;
     }
-
-    scale_region(dst, src, crop_x, crop_y, crop_w, crop_h);
+    crop_x = (src->width - crop_w) / 2;
+    crop_y = (src->height - crop_h) / 2;
+    gfx_surface_t dest;
+    gfx_surface_init(&dest, dst->pixels, tw, th, tw);
+    scale_region(&dest, src, crop_x, crop_y, crop_w, crop_h);
     return 0;
 }
 
@@ -275,44 +255,23 @@ static int fit_fill(image_t *dst, const image_t *src,
 static int fit_fit(image_t *dst, const image_t *src,
                    uint32_t tw, uint32_t th)
 {
-    uint32_t scaled_w, scaled_h;
-    uint32_t off_x, off_y;
-    uint32_t dy, dx;
-    image_t tmp;
-
+    gfx_surface_t target, view;
+    uint32_t w = tw, h = th;
     if (alloc_image(dst, tw, th) < 0) return -1;
-    clear_image(dst);  /* black letterbox */
-
-    /* Scale factor: pick the smaller of w-scale and h-scale */
-    uint32_t rx = (tw * FP_ONE) / src->width;
-    uint32_t ry = (th * FP_ONE) / src->height;
-
-    if (rx <= ry) {
-        scaled_w = tw;
-        scaled_h = (src->height * tw) / src->width;
-        if (scaled_h > th) scaled_h = th;
+    clear_image(dst);
+    if ((uint64_t)tw * src->height <= (uint64_t)th * src->width) {
+        h = (uint64_t)src->height * tw / src->width;
+        if (!h) h = 1;
     } else {
-        scaled_h = th;
-        scaled_w = (src->width * th) / src->height;
-        if (scaled_w > tw) scaled_w = tw;
+        w = (uint64_t)src->width * th / src->height;
+        if (!w) w = 1;
     }
-
-    /* Scale into temp buffer */
-    if (alloc_image(&tmp, scaled_w, scaled_h) < 0) return 0;  /* partial success */
-    scale_region(&tmp, src, 0, 0, src->width, src->height);
-
-    /* Center onto destination */
-    off_x = (tw - scaled_w) / 2;
-    off_y = (th - scaled_h) / 2;
-
-    for (dy = 0; dy < scaled_h; dy++) {
-        for (dx = 0; dx < scaled_w; dx++) {
-            dst->pixels[(off_y + dy) * tw + (off_x + dx)] =
-                tmp.pixels[dy * scaled_w + dx];
-        }
+    gfx_surface_init(&target, dst->pixels, tw, th, tw);
+    if (gfx_surface_view(&view, &target, (tw - w) / 2, (th - h) / 2, w, h)) {
+        image_free(dst);
+        return -1;
     }
-
-    image_free(&tmp);
+    scale_region(&view, src, 0, 0, src->width, src->height);
     return 0;
 }
 
@@ -381,15 +340,11 @@ int image_scale(image_t *dst, const image_t *src,
 {
     int result;
 
-    if (!dst || !src || !src->pixels || target_w == 0 || target_h == 0)
+    if (!dst || !src || dst == src || !src->pixels || !src->width || !src->height ||
+        (uint64_t)src->width * src->height > 0xffffffffu / 4u || target_w == 0 || target_h == 0)
         return -1;
 
-    /* Zero-init output */
-    dst->pixels = (uint32_t *)0;
-    dst->width = 0;
-    dst->height = 0;
-    dst->alloc_size = 0;
-    dst->from_pmm = 0;
+    *dst = (image_t){0};
 
     switch (mode) {
     case IMAGE_FIT_STRETCH: result = fit_stretch(dst, src, target_w, target_h); break;

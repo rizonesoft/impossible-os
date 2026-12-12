@@ -403,6 +403,7 @@ void compositor_run(void)
             wm_frame_stats_on_present(vsync_ns, mono_ns());
 
             scheduler_enable();
+            if (first_frame || clock_tick) gfx_surface_report();
 
             /* One-shot steady-state stack sample (TODO-10 sec32). PID 0 never
              * leaves this loop and, per task.c:596, keeps the loader-owned run

@@ -13,6 +13,12 @@
 
 #define PMM_FRAME_SIZE  4096     /* 4 KiB page frame */
 
+/* Round up without overflowing even at the top of the byte range. */
+static inline uint64_t pmm_frames_for_bytes(uint64_t bytes)
+{
+    return bytes / PMM_FRAME_SIZE + (bytes % PMM_FRAME_SIZE != 0);
+}
+
 /* Highest physical address pmm_init tracks. Frames are handed to devices that
  * reach 32 bits of address, so the bitmap deliberately stops at 4 GiB. */
 #define PMM_PHYS_ADDR_CAP  0x0000000100000000ULL

@@ -130,7 +130,7 @@ typedef enum {
  * must NEVER be freed by the bitmap's releaser. */
 typedef enum icon_px_ownership {
     ICON_PX_HEAP     = 0,  /* kmalloc'd; released with kfree */
-    ICON_PX_PMM      = 1,  /* pmm_alloc_contiguous'd; released frame-by-frame */
+    ICON_PX_PMM      = 1,  /* contiguous PMM allocation */
     ICON_PX_BORROWED = 2,  /* borrowed view into another owner's buffer */
 } icon_px_ownership_t;
 

@@ -11,6 +11,7 @@
 #include "ico.h"
 #include "kernel/fs/vfs.h"
 #include "kernel/image.h"
+#include "gfx.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/mm/heap.h"
 #include "kernel/printk.h"
@@ -103,13 +104,9 @@ static int decode_bmp_dib(icon_bitmap_t *out, const uint8_t *data,
         return -1;
 
     pixel_bytes = w * h * 4;
-    if (pixel_bytes <= 4096) {
-        pixels = (uint32_t *)kmalloc(pixel_bytes);
-    } else {
-        uint64_t frames = (pixel_bytes + 4095) / 4096;
-        pixels = (uint32_t *)pmm_alloc_run(frames);
-    }
-    if (!pixels) return -1;
+    gfx_surface_t target;
+    if (gfx_surface_create_ex(&target, w, h)) return -1;
+    pixels = target.pixels;
 
     /* Pixel data starts after the DIB header */
     src = data + dib->header_size;
@@ -166,7 +163,7 @@ static int decode_bmp_dib(icon_bitmap_t *out, const uint8_t *data,
     out->width      = (uint16_t)w;
     out->height     = (uint16_t)h;
     out->alloc_size = pixel_bytes;
-    out->ownership  = (pixel_bytes > 4096) ? ICON_PX_PMM : ICON_PX_HEAP;
+    out->ownership  = target.owner == GFX_PMM ? ICON_PX_PMM : ICON_PX_HEAP;
 
     return 0;
 }
@@ -263,6 +260,7 @@ int ico_load(ico_file_t *ico, const char *path)
             /* BMP DIB data */
             if (decode_bmp_dib(&ico->entries[decoded].bitmap,
                                img_data, dsize) == 0) {
+                ico->entries[decoded].from_surface = 1;
                 ico->entries[decoded].valid = 1;
                 decoded++;
             }
@@ -319,13 +317,11 @@ void ico_free(ico_file_t *ico)
         if (!ico->entries[i].valid) continue;
 
         icon_bitmap_t *bmp = &ico->entries[i].bitmap;
-        if (bmp->pixels && bmp->alloc_size > 0) {
-            if (bmp->ownership == ICON_PX_PMM) {
-                uint64_t frames = (bmp->alloc_size + 4095) / 4096;
-                pmm_free_range(mm_hhdm_to_phys(bmp->pixels), frames);
-            } else {
-                kfree(bmp->pixels);
-            }
+        if (bmp->pixels && bmp->ownership != ICON_PX_BORROWED) {
+            image_t image = {.pixels = bmp->pixels, .width = bmp->width, .height = bmp->height,
+                             .alloc_size = bmp->alloc_size, .from_pmm = bmp->ownership == ICON_PX_PMM,
+                             .from_surface = ico->entries[i].from_surface};
+            image_free(&image);
         }
         bmp->pixels = (uint32_t *)0;
         ico->entries[i].valid = 0;

@@ -40,19 +40,58 @@ typedef uint32_t gfx_color_t;
 
 /* ---- Surface ---- */
 
-/* A rectangular pixel buffer for 2D rendering. */
+/* Owned targets are tightly packed and uint32_t aligned. The heap ceiling is
+ * inclusive. Larger targets use contiguous PMM pages through the HHDM. */
+#define GFX_HEAP_LIMIT 4096u
+
+/* Drain PMM diagnostics outside the timed composition path. */
+void gfx_surface_report(void);
+#ifdef KERNEL_TESTS
+int64_t gfx_test_pending_runs(void);
+#endif
+typedef enum { GFX_BORROWED, GFX_HEAP, GFX_PMM } gfx_owner_t;
 typedef struct gfx_surface {
     uint32_t   *pixels;   /* ARGB pixel data */
     uint32_t    width;    /* surface width in pixels */
     uint32_t    height;   /* surface height in pixels */
     uint32_t    stride;   /* pixels per row (may be > width for alignment) */
+    gfx_owner_t owner;
 } gfx_surface_t;
+
+/* Pass an unused output descriptor. Never copy an owner to share pixels.
+ * Views are borrowed and their parent storage must outlive them.
+ * Creation and view return zero on success, -1 for invalid input or OOM. */
+int gfx_surface_create_ex(gfx_surface_t *out, uint32_t w, uint32_t h);
+void gfx_surface_destroy_ex(gfx_surface_t *s);
+int gfx_surface_view(gfx_surface_t *out, const gfx_surface_t *parent,
+                     uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+
+typedef struct {
+    gfx_surface_t surface;
+    int32_t x, y;
+} gfx_layer_t;
+
+/* Zero-initialize one per compositor layer. Only its rendering thread may
+ * update or destroy it. Both backing stores are owned by the cache. */
+typedef struct {
+    gfx_layer_t result;
+    gfx_surface_t backdrop;
+    gfx_color_t tint;
+    uint8_t opacity, radius, noise, valid;
+} gfx_cached_layer_t;
+
+void gfx_cache_destroy(gfx_cached_layer_t *cache);
+/* Call after composing the backdrop, before drawing foreground content.
+ * Returns 1 on reuse, 0 on refresh, -1 on failure (solid tint fallback). */
+int gfx_cached_acrylic(gfx_cached_layer_t *cache, gfx_surface_t *dst,
+                       int32_t x, int32_t y, uint32_t w, uint32_t h,
+                       gfx_color_t tint, uint8_t opacity, uint8_t radius, uint8_t noise);
 
 /* Initialize a surface from an existing pixel buffer */
 void gfx_surface_init(gfx_surface_t *s, uint32_t *pixels,
                        uint32_t w, uint32_t h, uint32_t stride);
 
-/* Allocate a new surface (pixels from kmalloc). Returns 0 on success.</a> */
+/* Compatibility entry points use the same ownership rules. */
 int gfx_surface_create(gfx_surface_t *s, uint32_t w, uint32_t h);
 
 /* Free a surface allocated with gfx_surface_create */
@@ -148,8 +187,8 @@ void gfx_fill_radial_gradient(gfx_surface_t *s, int32_t cx, int32_t cy,
 
 /* ---- Blur & Material Effects ---- */
 
-/* 2-pass box blur on a rectangular region (O(n) per pixel) */
-void gfx_blur_rect(gfx_surface_t *s, int32_t x, int32_t y,
+/* Separable box blur. Returns -1 on allocation failure without writing. */
+int gfx_blur_rect(gfx_surface_t *s, int32_t x, int32_t y,
                     uint32_t w, uint32_t h, uint32_t radius);
 
 /* Acrylic effect: blur + noise + tint overlay.

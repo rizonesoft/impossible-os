@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1056 of 2950 sections complete (35%).** 124 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1056 of 2950 sections complete (35%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -482,7 +482,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D03 T07 §4`  | Work-Stealing Load Balancer                                                                       | none       |     6 |
 | [ ]  | `D04 T02 §7`  | Interrupts Spread Across Processors                                                               | none       |     5 |
 | [ ]  | `D08 T08 §12` | The Window in Use Comes First                                                                     | none       |     6 |
-| [ ]  | `D08 T01 §1`  | Render-Target Allocator, Views, and Cached Layers                                                 | none       |     8 |
+| [/]  | `D08 T01 §1`  | Render-Target Allocator, Views, and Cached Layers                                                 | none       |    11 |
 | [ ]  | `D08 T01 §2`  | Clip, Transform, and State Stack                                                                  | none       |     7 |
 | [ ]  | `D08 T03 §2`  | `theme_get()` Singleton                                                                           | none       |     5 |
 | [ ]  | `D08 T04 §1`  | Core Tween Engine                                                                                 | none       |     7 |

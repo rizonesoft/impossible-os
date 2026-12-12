@@ -7,14 +7,15 @@
  * Output is BGRA (0xAARRGGBB, same as gfx_color_t / framebuffer format).
  *
  * Memory strategy -- tiered allocator:
- *   Allocations <= 64 KB  → kmalloc  (stb_image work buffers)
- *   Allocations >  64 KB  → pmm_alloc_contiguous (decoded pixel data)
+ *   Allocations <= 4 KB  → kmalloc  (stb_image work buffers)
+ *   Allocations >  4 KB  → pmm_alloc_contiguous (decoded pixel data)
  *
  * The kernel heap is only 2 MiB. A 1280×720×4 RGBA image is 3.6 MiB,
  * so the final pixel buffer MUST come from PMM.
  * ============================================================================ */
 
 #include "kernel/image.h"
+#include "gfx.h"
 #include "kernel/mm/heap.h"
 #include "kernel/mm/pmm.h"
 #include "kernel/klog.h"
@@ -32,7 +33,6 @@
  *
  * The heap is 2 MiB. stb_image's small work buffers total ~10-20 KB.
  * The JPEG file read buffer and decoded output use PMM via this threshold. */
-#define LARGE_ALLOC_THRESHOLD  (4 * 1024)  /* 4 KB */
 
 /*
  * Track PMM allocations so we know the size for free/realloc.
@@ -75,16 +75,6 @@ static uint32_t pmm_track_remove(void *ptr)
     return 0;  /* Not found -- must be a kmalloc allocation */
 }
 
-static int pmm_track_is_pmm(void *ptr)
-{
-    int i;
-    for (i = 0; i < PMM_TRACK_MAX; i++) {
-        if (pmm_track[i].ptr == ptr)
-            return 1;
-    }
-    return 0;
-}
-
 /* Look up a tracked PMM allocation size without removing it */
 static uint32_t pmm_track_size(void *ptr)
 {
@@ -98,9 +88,9 @@ static uint32_t pmm_track_size(void *ptr)
 
 static void *stbi_malloc_wrapper(uint32_t size)
 {
-    if (size > LARGE_ALLOC_THRESHOLD) {
+    if (size > GFX_HEAP_LIMIT) {
         /* Use PMM for large allocations */
-        uint64_t frames = (size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
+        uint64_t frames = pmm_frames_for_bytes(size);
         uintptr_t phys = pmm_alloc_contiguous(frames);
         if (phys == 0) {
             klog(LOG_ERROR, "IMG", "PMM alloc failed for %u bytes (%llu frames)",
@@ -122,7 +112,7 @@ static void stbi_free_wrapper(void *ptr)
     size = pmm_track_remove(ptr);
     if (size > 0) {
         /* Free PMM frames */
-        uint64_t frames = (size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
+        uint64_t frames = pmm_frames_for_bytes(size);
         uint64_t i;
         uintptr_t addr = mm_hhdm_to_phys(ptr);
         for (i = 0; i < frames; i++) {
@@ -232,8 +222,11 @@ int image_load_mem(image_t *img, const void *data, uint32_t size)
     img->pixels    = (uint32_t *)decoded;
     img->width     = (uint32_t)w;
     img->height    = (uint32_t)h;
-    img->alloc_size = (uint32_t)(w * h * 4);
-    img->from_pmm  = pmm_track_is_pmm(decoded);
+    /* Transfer the actual allocation size out of the decoder tracker. */
+    uint32_t tracked = pmm_track_remove(decoded);
+    img->alloc_size = tracked ? tracked : (uint32_t)w * (uint32_t)h * 4u;
+    img->from_pmm  = tracked != 0;
+    img->from_surface = 0;
 
     return 0;
 }
@@ -264,10 +257,10 @@ int image_load(image_t *img, const char *path)
         return -1;
     }
 
-    /* Allocate file read buffer -- use PMM for large files (>64KB)
+    /* Allocate file read buffer -- use PMM for large files (>4KB)
      * to avoid exhausting the 2 MiB kernel heap. */
-    if (file_size > LARGE_ALLOC_THRESHOLD) {
-        uint64_t frames = (file_size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
+    if (file_size > GFX_HEAP_LIMIT) {
+        uint64_t frames = pmm_frames_for_bytes(file_size);
         uintptr_t phys = pmm_alloc_contiguous(frames);
         if (phys == 0) {
             klog(LOG_ERROR, "IMG", "PMM alloc failed for file buf %u bytes", file_size);
@@ -292,7 +285,7 @@ int image_load(image_t *img, const char *path)
         klog(LOG_ERROR, "IMG", "read error on '%s' (got %d)", path,
              (int64_t)bytes_read);
         if (buf_is_pmm) {
-            uint64_t frames = (file_size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
+            uint64_t frames = pmm_frames_for_bytes(file_size);
             uint64_t fi;
             for (fi = 0; fi < frames; fi++)
                 pmm_free_frame(mm_hhdm_to_phys(file_buf) + fi * PMM_FRAME_SIZE);
@@ -307,7 +300,7 @@ int image_load(image_t *img, const char *path)
 
     /* Free the compressed file data */
     if (buf_is_pmm) {
-        uint64_t frames = (file_size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
+        uint64_t frames = pmm_frames_for_bytes(file_size);
         uint64_t fi;
         for (fi = 0; fi < frames; fi++)
             pmm_free_frame(mm_hhdm_to_phys(file_buf) + fi * PMM_FRAME_SIZE);
@@ -329,25 +322,15 @@ void image_free(image_t *img)
     if (!img || !img->pixels)
         return;
 
-    if (img->from_pmm) {
-        /* Free PMM frames */
-        uint64_t frames = (img->alloc_size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-        uint64_t i;
-        uintptr_t addr = mm_hhdm_to_phys(img->pixels);
-
-        /* Remove from tracking table if still there */
-        pmm_track_remove(img->pixels);
-
-        for (i = 0; i < frames; i++) {
-            pmm_free_frame(addr + i * PMM_FRAME_SIZE);
-        }
+    if (img->from_surface) {
+        gfx_surface_t surface = {img->pixels, img->width, img->height, img->width,
+                                 img->from_pmm ? GFX_PMM : GFX_HEAP};
+        gfx_surface_destroy_ex(&surface);
+    } else if (img->from_pmm) {
+        pmm_free_run(img->pixels, pmm_frames_for_bytes(img->alloc_size));
     } else {
         kfree(img->pixels);
     }
 
-    img->pixels = (void *)0;
-    img->width = 0;
-    img->height = 0;
-    img->alloc_size = 0;
-    img->from_pmm = 0;
+    *img = (image_t){0};
 }

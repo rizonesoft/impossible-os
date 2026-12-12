@@ -1,0 +1,367 @@
+#ifdef KERNEL_TESTS
+#include "kernel/test/test.h"
+#include "kernel/mm/heap.h"
+#include "kernel/image.h"
+#include "kernel/drivers/framebuffer.h"
+#include "kernel/mm/pmm.h"
+#include "desktop/wm.h"
+#include "gfx.h"
+#include "cursor.h"
+#include "ico.h"
+#include "desktop/desktop.h"
+#include "libc/string.h"
+
+static void test_fit(void)
+{
+    uint32_t pixels[36];
+    image_t src = {.width = 6, .height = 6, .pixels = pixels};
+    image_t dst = {0};
+    for (unsigned i = 0; i < 36; ++i)
+        pixels[i] = 0xff000000u | i;
+    kmalloc_fail_countdown_set(2);
+    int rc = image_scale(&dst, &src, 4, 2, IMAGE_FIT_FIT);
+    kmalloc_fail_countdown_clear();
+    TEST_ASSERT_EQ(rc, 0, "FIT needs only one allocation");
+    if (!rc) {
+        TEST_ASSERT_EQ(dst.pixels[0], 0xff000000u, "left margin");
+        TEST_ASSERT_EQ(dst.pixels[1], 0xff000007u, "first 3x3 box average");
+        TEST_ASSERT_EQ(dst.pixels[2], 0xff00000au, "second 3x3 box average");
+        TEST_ASSERT_EQ(dst.pixels[3], 0xff000000u, "right margin");
+        TEST_ASSERT_EQ(dst.pixels[5], 0xff000019u, "second row respects stride");
+        TEST_ASSERT_EQ(dst.pixels[6], 0xff00001cu, "last box average");
+        image_free(&dst);
+    }
+    /* The canvas would select bilinear. Only the fitted view crosses
+     * the box threshold, once for each axis. */
+    for (unsigned vertical = 0; vertical < 2; ++vertical) {
+        src.width = vertical ? 4 : 5;
+        src.height = vertical ? 5 : 4;
+        rc = image_scale(&dst, &src, vertical ? 2 : 3, vertical ? 3 : 2, IMAGE_FIT_FIT);
+        TEST_ASSERT_EQ(rc, 0, "fit 2x2 inside a six-pixel canvas");
+        if (!rc) {
+            TEST_ASSERT_EQ(dst.pixels[0], vertical ? 0xff000002u : 0xff000003u,
+                           "view dimensions select box filtering");
+            TEST_ASSERT_EQ(dst.pixels[5], 0xff000000u, "trailing margin");
+            image_free(&dst);
+        }
+    }
+    src.width = src.height = 2;
+    pixels[0] = 0xff000000;
+    pixels[1] = 0xff000040;
+    pixels[2] = 0xff000080;
+    pixels[3] = 0xff0000c0;
+    rc = image_scale(&dst, &src, 6, 4, IMAGE_FIT_FIT);
+    TEST_ASSERT_EQ(rc, 0, "bilinear FIT");
+    if (!rc) {
+        TEST_ASSERT_EQ(dst.pixels[5], 0xff000000u, "bilinear right margin");
+        TEST_ASSERT_EQ(dst.pixels[2], 0xff000020u, "horizontal blend");
+        TEST_ASSERT_EQ(dst.pixels[8], 0xff000060u, "four samples in second row");
+        TEST_ASSERT_EQ(dst.pixels[15], pixels[3], "bilinear row stride");
+        image_free(&dst);
+    }
+    rc = image_scale(&dst, &src, 3, 1, IMAGE_FIT_FIT);
+    TEST_ASSERT_EQ(rc, 0, "exact twofold reduction");
+    if (!rc) {
+        TEST_ASSERT_EQ(dst.pixels[1], pixels[0], "2x still uses bilinear");
+        image_free(&dst);
+    }
+    for (unsigned i = 0; i < 4; ++i) pixels[i] = 0xffffffffu;
+    rc = image_scale(&dst, &src, 3, 3, IMAGE_FIT_FIT);
+    TEST_ASSERT_EQ(rc, 0, "fractional enlargement");
+    if (!rc) {
+        TEST_ASSERT_EQ(dst.pixels[4], 0xffffffffu, "constant opaque white");
+        image_free(&dst);
+    }
+    pixels[1] = 0xff000000u;
+    for (unsigned vertical = 0; vertical < 2; ++vertical) {
+        src.width = vertical ? 1 : 3;
+        src.height = vertical ? 3 : 1;
+        rc = image_scale(&dst, &src, vertical ? 4 : 2, vertical ? 2 : 4, IMAGE_FIT_FILL);
+        TEST_ASSERT_EQ(rc, 0, "one-pixel crop");
+        if (!rc) {
+            TEST_ASSERT_EQ(dst.pixels[7], pixels[1], "discarded pixels excluded from blend");
+            image_free(&dst);
+        }
+    }
+}
+
+static void test_cursor_storage(void)
+{
+    /* Xcursor header and one image whose actual dimensions exceed the
+     * nominal size. Exercise both sides of the saved-under limit. */
+    gfx_surface_t fixture;
+    int rc = gfx_surface_create_ex(&fixture, 16 + 49 * 49, 1);
+    TEST_ASSERT_EQ(rc, 0, "cursor fixture storage");
+    if (rc) return;
+    gfx_clear(&fixture, 0);
+    uint32_t *words = fixture.pixels;
+    words[0] = 0x72756358;
+    words[1] = 16;
+    words[3] = 1;
+    words[4] = words[8] = 0xfffd0002;
+    words[5] = words[9] = 32;
+    words[6] = 28;
+    words[7] = 36;
+    words[11] = words[12] = 32;
+    words[16 + 32 * 32 - 1] = 0xff102030;
+    uint32_t last = 0;
+    TEST_ASSERT_EQ(cursor_test_decode((uint8_t *)words, fixture.width * 4, &last), 0, "32px cursor");
+    TEST_ASSERT_EQ(last, 0xff102030, "final pixel copied");
+    words[11] = words[12] = 49;
+    TEST_ASSERT_EQ(cursor_test_decode((uint8_t *)words, fixture.width * 4, &last), -1, "exceeds saved area");
+    gfx_surface_destroy_ex(&fixture);
+}
+
+static void test_targets(void)
+{
+    gfx_surface_t target, view;
+    TEST_ASSERT_EQ(pmm_frames_for_bytes(0xfffffffcu), 1048576, "largest packed image rounds up");
+    TEST_ASSERT(gfx_surface_create_ex(&target, 0, 1) < 0, "empty target rejected");
+    TEST_ASSERT(gfx_surface_create_ex(&target, 0x80000001u, 2) < 0, "wrapped product rejected");
+    TEST_ASSERT_NULL(target.pixels, "failed create leaves no owner");
+    int rc = gfx_surface_create_ex(&target, 32, 32);
+    TEST_ASSERT_EQ(rc, 0, "one-page target");
+    if (rc) return;
+    TEST_ASSERT_EQ(target.owner, GFX_HEAP, "4096 bytes use heap");
+    TEST_ASSERT(gfx_surface_view(&view, &target, 31, 2, 2, 1) < 0, "right overflow");
+    TEST_ASSERT(gfx_surface_view(&view, &target, 1, 1, 1, 0xffffffffu) < 0, "height overflow");
+    TEST_ASSERT(gfx_surface_view(&target, &target, 0, 0, 1, 1) < 0, "owner preserved");
+    gfx_clear(&target, 7);
+    rc = gfx_surface_view(&view, &target, 2, 3, 2, 2);
+    TEST_ASSERT_EQ(rc, 0, "borrow atlas rectangle");
+    if (!rc) {
+        TEST_ASSERT_EQ(view.owner, GFX_BORROWED, "view cannot release its parent");
+        TEST_ASSERT_EQ(view.stride, 32, "view preserves pitch");
+        gfx_clear(&view, 3);
+        gfx_surface_destroy(&view);
+        TEST_ASSERT_EQ(target.pixels[98], 3, "view origin");
+        TEST_ASSERT_EQ(target.pixels[131], 3, "view last pixel");
+        TEST_ASSERT_EQ(target.pixels[100], 7, "row padding untouched");
+    }
+    gfx_surface_destroy_ex(&target);
+    gfx_surface_destroy_ex(&target);
+    TEST_ASSERT_NULL(target.pixels, "idempotent teardown");
+    uint64_t before = pmm_get_used_frames();
+    rc = gfx_surface_create(&target, 3840, 2160);
+    TEST_ASSERT_EQ(rc, 0, "4K offscreen allocation");
+    if (!rc) {
+        TEST_ASSERT_EQ(target.owner, GFX_PMM, "4K uses PMM");
+        TEST_ASSERT_EQ((uintptr_t)target.pixels & 4095u, 0, "page alignment");
+        TEST_ASSERT_EQ(gfx_surface_view(&view, &target, 0, 0, 1, 1), 0, "PMM view");
+        gfx_surface_destroy_ex(&view);
+        TEST_ASSERT_EQ(pmm_get_used_frames(), before + 8100, "parent frames retained");
+        gfx_put_pixel(&target, 3839, 2159, 42);
+        TEST_ASSERT_EQ(target.pixels[3840 * 2160 - 1], 42, "4K last pixel");
+        gfx_surface_destroy_ex(&target);
+        TEST_ASSERT_EQ(pmm_get_used_frames(), before, "all 4K frames released");
+    }
+}
+
+static void test_frost(void)
+{
+    gfx_cached_layer_t cache = {0};
+    uint32_t pixels[8 * 10], first[8 * 10];
+    gfx_surface_t screen = {.pixels = pixels, .width = 10, .height = 8, .stride = 10};
+    int rc;
+    for (unsigned warm = 0; warm <= 1; ++warm) {
+        for (unsigned fail = 1; fail <= (warm ? 3u : 5u); ++fail) {
+            if (warm) {
+                gfx_clear(&screen, 0xff101010u);
+                TEST_ASSERT_EQ(gfx_cached_acrylic(&cache, &screen, 1, 0, 8, 8, 0xff202020u, 128, 2, 6),
+                               0, "publish initial cache");
+            }
+            gfx_clear(&screen, 0xff808080u);
+            kmalloc_fail_countdown_set(fail);
+            rc = gfx_cached_acrylic(&cache, &screen, 1, 0, 8, 8, 0xff202020u, 128, 2, 6);
+            kmalloc_fail_countdown_clear();
+            TEST_ASSERT_EQ(rc, -1, "backing or scratch OOM");
+            TEST_ASSERT_EQ(cache.valid, 0, "failed render is never published");
+            TEST_ASSERT_EQ(pixels[1], 0xff202020u, "solid fallback");
+            if (!warm && fail <= 2) {
+                TEST_ASSERT_NULL(cache.backdrop.pixels, "no partial backdrop");
+                TEST_ASSERT_NULL(cache.result.surface.pixels, "no partial output");
+            }
+            for (int hit = 0; hit <= 1; ++hit) {
+                gfx_clear(&screen, 0xff808080u);
+                rc = gfx_cached_acrylic(&cache, &screen, 1, 0, 8, 8, 0xff202020u, 128, 2, 6);
+                TEST_ASSERT_EQ(rc, hit, "retry then reuse");
+            }
+            gfx_cache_destroy(&cache);
+        }
+    }
+    gfx_clear(&screen, 0xff808080u);
+    TEST_ASSERT_EQ(gfx_cached_acrylic(&cache, &screen, 1, 0, 8, 8, 0xff202020u, 128, 2, 6),
+                   0, "fresh cache");
+    TEST_ASSERT_NEQ(pixels[1], pixels[2], "fixed grain varies across pixels");
+    memcpy(first, pixels, sizeof(first));
+    gfx_clear(&screen, 0xff808080u);
+    pixels[0] = 123;
+    rc = gfx_cached_acrylic(&cache, &screen, 1, 0, 8, 8, 0xff202020u, 128, 2, 6);
+    TEST_ASSERT_EQ(rc, 1, "outside damage reuses frost");
+    TEST_ASSERT_EQ(pixels[0], 123, "padding preserved");
+    TEST_ASSERT_EQ(pixels[1], first[1], "cached pixels restored");
+    gfx_clear(&screen, 0xff808080u);
+    pixels[78] = 0xffffffffu;
+    TEST_ASSERT_EQ(gfx_cached_acrylic(&cache, &screen, 1, 0, 8, 8, 0xff202020u, 128, 2, 6),
+                   0, "last backdrop pixel invalidates");
+    gfx_cache_destroy(&cache);
+    gfx_clear(&screen, 0xff808080u);
+    gfx_cached_acrylic(&cache, &screen, 1, 0, 8, 8, 0xff202020u, 128, 2, 6);
+    TEST_ASSERT_EQ(memcmp(first, pixels, sizeof(first)), 0, "fresh render has identical grain");
+    gfx_clear(&screen, 0xff808080u);
+    TEST_ASSERT_EQ(gfx_cached_acrylic(&cache, &screen, 1, 0, 8, 8, 0xff202020u, 128, 2, 0),
+                   0, "recipe change invalidates");
+    gfx_cache_destroy(&cache);
+    /* Three box passes across a black/white edge yield 79 and 88 at x=48.
+     * Tint and the first grain entry (-4) produce 41 and 44 respectively. */
+    uint32_t edge[128];
+    gfx_surface_t strip = {.pixels = edge, .width = 128, .height = 1, .stride = 128};
+    for (unsigned i = 0; i < 2; ++i) {
+        desktop_glass_t kind = i ? GLASS_START : GLASS_TASKBAR;
+        for (unsigned x = 0; x < 128; ++x) edge[x] = x < 64 ? 0xff000000u : 0xffffffffu;
+        TEST_ASSERT_EQ(desktop_draw_glass(&strip, kind, 0, 0, 128, 1), 0, "frost edge");
+        TEST_ASSERT_EQ(edge[48], i ? 0xff2c2c2cu : 0xff292929u, "blur, tint and grain");
+        desktop_release_glass(kind);
+    }
+    for (unsigned i = 0; i < GLASS_COUNT; ++i) {
+        gfx_clear(&screen, 0xff808080u);
+        TEST_ASSERT_EQ(desktop_draw_glass(&screen, i, -2, 0, 8, 8), 0, "clipped shell layer");
+        gfx_clear(&screen, 0xff808080u);
+        TEST_ASSERT_EQ(desktop_draw_glass(&screen, i, -2, 0, 8, 8), 1, "shell layer reused");
+        desktop_release_glass(i);
+    }
+}
+
+static void test_pmm_frost(void)
+{
+    uint64_t before = pmm_get_used_frames();
+    gfx_surface_t screen;
+    int rc = gfx_surface_create_ex(&screen, 1025, 1);
+    TEST_ASSERT_EQ(rc, 0, "PMM strip");
+    if (rc) return;
+    for (unsigned fail = 1; fail <= 5; ++fail) {
+        gfx_cached_layer_t cache = {0};
+        gfx_clear(&screen, 0xff808080u);
+        pmm_alloc_fail_countdown_set(fail);
+        rc = gfx_cached_acrylic(&cache, &screen, 0, 0, 1025, 1, 0xff202020u, 128, 2, 6);
+        pmm_alloc_fail_countdown_clear();
+        TEST_ASSERT_EQ(rc, -1, "PMM backing or scratch OOM");
+        TEST_ASSERT_EQ(cache.valid, 0, "no stale result");
+        TEST_ASSERT_EQ(screen.pixels[1024], 0xff202020u, "solid PMM fallback");
+        TEST_ASSERT_EQ(pmm_get_used_frames(), before + (fail <= 2 ? 2 : 6), "PMM rollback");
+        for (int hit = 0; hit <= 1; ++hit) {
+            gfx_clear(&screen, 0xff808080u);
+            rc = gfx_cached_acrylic(&cache, &screen, 0, 0, 1025, 1, 0xff202020u, 128, 2, 6);
+            TEST_ASSERT_EQ(rc, hit, "PMM retry then hit");
+        }
+        gfx_cache_destroy(&cache);
+        TEST_ASSERT_EQ(pmm_get_used_frames(), before + 2, "cache frames released");
+    }
+    gfx_surface_destroy_ex(&screen);
+    TEST_ASSERT_EQ(pmm_get_used_frames(), before, "strip frames released");
+}
+
+static void test_pixel_boundaries(void)
+{
+    uint32_t src[9] = {1,2,3,4,5,6,7,8,9}, dst[12] = {0};
+    fb_test_copy_pixels(dst, src, 3, 3, 4, 3);
+    TEST_ASSERT_EQ(dst[2], 3, "odd width first row");
+    TEST_ASSERT_EQ(dst[3], 0, "padding untouched");
+    TEST_ASSERT_EQ(dst[10], 9, "odd width last row");
+    memset(dst, 0, sizeof(dst));
+    fb_test_copy_pixels(dst, src, 3, 3, 3, 3);
+    TEST_ASSERT_EQ(memcmp(src, dst, sizeof(src)), 0, "odd packed frame");
+
+    int64_t balance = gfx_test_pending_runs();
+    gfx_surface_t strip;
+    int rc = gfx_surface_create_ex(&strip, 1280, 1);
+    TEST_ASSERT_EQ(rc, 0, "source strip");
+    if (rc) return;
+    gfx_clear(&strip, 0xff000000u);
+    strip.pixels[1200] = 0xffffffffu;
+    for (unsigned vertical = 0; vertical < 2; ++vertical) {
+        image_t image = {.pixels = strip.pixels, .width = vertical ? 1 : 1280,
+                         .height = vertical ? 1280 : 1};
+        image_t scaled = {0};
+        rc = image_scale(&scaled, &image, vertical ? 1 : 1920, vertical ? 1920 : 1, IMAGE_FIT_STRETCH);
+        TEST_ASSERT_EQ(rc, 0, "3:2 enlargement");
+        if (!rc) {
+            TEST_ASSERT_EQ(scaled.pixels[1800], 0xffffffffu, "exact late source boundary");
+            image_free(&scaled);
+        }
+    }
+    TEST_ASSERT_EQ(gfx_test_pending_runs(), balance + 1, "scaled PMM releases counted");
+    ico_file_t ico = {.count = 1};
+    ico.entries[0] = (ico_entry_t){
+        .valid = 1, .from_surface = 1,
+        .bitmap = {.pixels = strip.pixels, .width = 1280, .height = 1,
+                   .alloc_size = 1280 * 4, .ownership = ICON_PX_PMM}
+    };
+    ico_free(&ico);
+    TEST_ASSERT_EQ(gfx_test_pending_runs(), balance, "DIB release counted");
+}
+
+static void test_window_surface(void)
+{
+    wm_test_reset();
+    uint64_t before = pmm_get_used_frames();
+    int handle = wm_test_create_window(32, 32);
+    TEST_ASSERT(handle >= 0, "create heap client");
+    if (handle < 0) return;
+    uint32_t *client = wm_get_framebuffer(handle);
+    TEST_ASSERT(client != NULL, "heap client pixels");
+    if (!client) goto done;
+    client[1023] = 0xff123456u;
+    uint64_t heap_frames = pmm_get_used_frames();
+    wm_resize_window(handle, 256, 32);
+    client = wm_get_framebuffer(handle);
+    TEST_ASSERT(client && wm_get_client_width(handle) == 256, "resize to PMM client");
+    if (!client || wm_get_client_width(handle) != 256) goto done;
+    TEST_ASSERT_EQ(pmm_get_used_frames(), heap_frames + 8, "eight client frames");
+    TEST_ASSERT_EQ(client[31 * 256 + 31], 0xff123456u, "intersection copied with new stride");
+    kmalloc_fail_next();
+    wm_resize_window(handle, 4, 4);
+    kmalloc_fail_countdown_clear();
+    TEST_ASSERT(wm_get_framebuffer(handle) == client, "replacement failure retains owner");
+    TEST_ASSERT_EQ(wm_get_client_width(handle), 256, "original width");
+    TEST_ASSERT_EQ(wm_get_client_height(handle), 32, "original height");
+
+    int32_t x, y;
+    uint32_t w, h, pixels[64];
+    gfx_surface_t screen = {.pixels = pixels, .width = 8, .height = 8, .stride = 8};
+    wm_handle_mouse(10, 10, 1);
+    wm_handle_mouse(15, 15, 1);
+    gfx_clear(&screen, 0xff808080u);
+    desktop_draw_glass(&screen, GLASS_TASKBAR, 0, 0, 8, 8);
+    TEST_ASSERT_EQ(wm_get_drag_dirty_rect(&x, &y, &w, &h), 0, "new glass needs full swap");
+    gfx_clear(&screen, 0xff808080u);
+    desktop_draw_glass(&screen, GLASS_TASKBAR, 0, 0, 8, 8);
+    TEST_ASSERT_EQ(wm_get_drag_dirty_rect(&x, &y, &w, &h), 1, "cache hit allows partial swap");
+    gfx_clear(&screen, 0xff808080u);
+    pixels[63] = 0xff000000u;
+    desktop_draw_glass(&screen, GLASS_TASKBAR, 0, 0, 8, 8);
+    TEST_ASSERT_EQ(wm_get_drag_dirty_rect(&x, &y, &w, &h), 0, "changed glass needs full swap");
+    desktop_release_glass(GLASS_TASKBAR);
+    TEST_ASSERT_EQ(wm_get_drag_dirty_rect(&x, &y, &w, &h), 0, "removed glass needs full swap");
+    wm_close_focused_window();
+    TEST_ASSERT_EQ(wm_process_pending_closes(), 1, "close while moving");
+    TEST_ASSERT_EQ(wm_is_dragging(), 0, "close ends drag");
+    TEST_ASSERT_EQ(wm_get_drag_dirty_rect(&x, &y, &w, &h), 0, "full swap after close");
+    wm_handle_mouse(15, 15, 0);
+done:
+    wm_destroy_window(handle);
+    TEST_ASSERT_NULL(wm_get_framebuffer(handle), "client released");
+    TEST_ASSERT_EQ(pmm_get_used_frames(), before, "all client frames released");
+}
+
+void test_register_gfx_assets(void)
+{
+    test_suite_register_cat("Graphics: PMM frost", test_pmm_frost, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Graphics: pixel boundaries", test_pixel_boundaries, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Graphics: window surfaces", test_window_surface, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Graphics: cursor storage", test_cursor_storage, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Graphics: target ownership and views", test_targets, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Graphics: cached glass", test_frost, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Graphics: FIT destination view", test_fit, TEST_CAT_DESKTOP);
+}
+#endif

@@ -159,6 +159,8 @@ const char *fb_refusal_name(uint16_t why);
  * unchanged digest proves no raw renderer painted through the refused
  * layout in between. Returns 0 when there is no GOP framebuffer. */
 uint64_t fb_test_vram_digest(void);
+void fb_test_copy_pixels(uint32_t *dst, const uint32_t *src, uint32_t width,
+                         uint32_t height, uint32_t dst_pitch, uint32_t src_pitch);
 #endif
 
 int fb_snapshot(void *dest_buf, uint32_t *width, uint32_t *height);

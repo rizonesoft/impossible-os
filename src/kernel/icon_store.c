@@ -39,7 +39,6 @@ static int kstrcmp(const char *a, const char *b)
 /* ---- Configuration ---- */
 
 #define ICON_CACHE_MAX      128   /* Max cached icon bitmaps (LRU) */
-#define LARGE_ALLOC_THRESH  4096  /* Bytes threshold for PMM vs kmalloc */
 
 /* ---- IRES color icon support ---- */
 
@@ -361,22 +360,6 @@ static int load_icon_font(int variant, const char *filename)
     return 0;
 }
 
-/* ---- Internal: allocate pixel buffer ---- */
-
-static uint32_t *alloc_pixels(uint32_t byte_count, uint8_t *ownership)
-{
-    if (byte_count > LARGE_ALLOC_THRESH) {
-        uint64_t frames = (byte_count + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-        uintptr_t phys = pmm_alloc_contiguous(frames);
-        if (phys != 0) {
-            *ownership = ICON_PX_PMM;
-            return (uint32_t *)mm_phys_to_hhdm(phys);
-        }
-    }
-    *ownership = ICON_PX_HEAP;
-    return (uint32_t *)kmalloc(byte_count);
-}
-
 /* Release a bitmap's pixels per their OWNERSHIP. BORROWED pixels (IRES
  * entries point into the PMM-loaded icons.ires file buffer) are only
  * detached: freeing them with either allocator corrupts the real owner,
@@ -385,21 +368,10 @@ static uint32_t *alloc_pixels(uint32_t byte_count, uint8_t *ownership)
 static void free_pixels(icon_bitmap_t *bmp)
 {
     if (!bmp->pixels) return;
-    switch (bmp->ownership) {
-    case ICON_PX_PMM: {
-        uint64_t frames = (bmp->alloc_size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-        uint64_t fi;
-        for (fi = 0; fi < frames; fi++)
-            pmm_free_frame(mm_hhdm_to_phys(bmp->pixels) + fi * PMM_FRAME_SIZE);
-        break;
-    }
-    case ICON_PX_HEAP:
-        kfree(bmp->pixels);
-        break;
-    case ICON_PX_BORROWED:
-    default:
-        break;  /* not ours to free */
-    }
+    gfx_owner_t owner = bmp->ownership == ICON_PX_PMM ? GFX_PMM :
+                        bmp->ownership == ICON_PX_HEAP ? GFX_HEAP : GFX_BORROWED;
+    gfx_surface_t target = {bmp->pixels, bmp->width, bmp->height, bmp->width, owner};
+    gfx_surface_destroy_ex(&target);
     bmp->pixels = (uint32_t *)0;
 }
 
@@ -554,12 +526,14 @@ static icon_bitmap_t *rasterize_glyph(system_icon_t id, uint32_t size,
     }
 
     /* Allocate BGRA pixel buffer */
-    byte_count = (uint32_t)(width * height) * 4;
-    pixels = alloc_pixels(byte_count, &ownership);
-    if (!pixels) {
+    gfx_surface_t target;
+    if (width > 65535 || height > 65535 || gfx_surface_create_ex(&target, width, height)) {
         kfree(alpha_bmp);
         return (icon_bitmap_t *)0;
     }
+    pixels = target.pixels;
+    ownership = target.owner == GFX_PMM ? ICON_PX_PMM : ICON_PX_HEAP;
+    byte_count = target.width * target.height * 4u;
 
     /* Convert alpha bitmap → BGRA with foreground color tint */
     cr = GFX_RED(color);
@@ -582,15 +556,7 @@ static icon_bitmap_t *rasterize_glyph(system_icon_t id, uint32_t size,
     /* Store in cache */
     entry = cache_alloc();
     if (!entry) {
-        /* Cache full -- shouldn't happen with LRU but handle gracefully */
-        if (ownership == ICON_PX_PMM) {
-            uint64_t frames = (byte_count + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-            uint64_t fi;
-            for (fi = 0; fi < frames; fi++)
-                pmm_free_frame(mm_hhdm_to_phys(pixels) + fi * PMM_FRAME_SIZE);
-        } else {
-            kfree(pixels);
-        }
+        gfx_surface_destroy_ex(&target);
         return (icon_bitmap_t *)0;
     }
 
@@ -708,12 +674,13 @@ uint32_t icon_cache_flood_owned_for_test(uint32_t n)
     uint32_t inserted = 0, i;
     for (i = 0; i < n; i++) {
         uint8_t ownership;
-        uint32_t *px = alloc_pixels(16 * 16 * 4, &ownership);
-        cache_entry_t *entry;
-        if (!px) break;
-        entry = cache_alloc();
+        gfx_surface_t target;
+        if (gfx_surface_create_ex(&target, 16, 16)) break;
+        uint32_t *px = target.pixels;
+        ownership = target.owner == GFX_PMM ? ICON_PX_PMM : ICON_PX_HEAP;
+        cache_entry_t *entry = cache_alloc();
         if (!entry) {
-            if (ownership == ICON_PX_HEAP) kfree(px);
+            gfx_surface_destroy_ex(&target);
             break;
         }
         entry->icon_id           = ICON_CUT;

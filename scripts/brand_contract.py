@@ -30,18 +30,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = "docs/design/brand-contract.json"
 SCHEMA = 1
-INT32_MAX = 2**31 - 1
+UINT32_MAX = 2**32 - 1
+XCUR_ART_MAX_AXIS = 256  # Existing source-art bound, including unselected frames.
 # Behaviour the published rules describe is pinned, data is parsed. Each function here is read
 # as a whole (comments stripped, whitespace collapsed) and compared with the digest it had when
 # the rules below were derived from it; any edit refuses generation until the rules are
 # re-derived and the digest updated with them. Data (name tables, enums, size and file lists,
 # #define values) is read with strict grammars instead, so adding an icon never touches a pin.
 BEHAVIOUR_PINS = {
-    ("src/kernel/drivers/cursor.c", "xcur_parse"): "cfe00b0d31f9e4ca2b99f6a17b49bac7c0682140f3ab9a5ff5910198f151fce9",   # frame selection, the per-frame checks (Q65)
-    ("src/kernel/drivers/cursor.c", "cursor_init"): "14a0563a2849b3f21d15915e015a53058b0031c2e24f22c961361ee0417115ad",  # slot size, pool allocation, the slot passed to the parser
+    ("src/kernel/drivers/cursor.c", "xcur_parse"): "de1657ac5c7a88f1b305a33da941606f48d007c93330ce8ea67603fb0e1df305",   # frame selection, the per-frame checks (Q65)
+    ("src/kernel/drivers/cursor.c", "cursor_init"): "9ca6360ec3071456fb426591291e6b4a01ecc844112dcf9f2673fa17109650c6",  # per-shape target lifetime and fallback
     ("src/kernel/icon_store.c", "ires_load"): "48e04c975b714e9ba13a47fccd584a690026b57f478626cad0b438c0c73b5e17",        # the archive byte bound and the size-count clamp
     ("tools/irespack.c", "main"): "d18117748c455d25914f1af253755a573af8d7ddc056914c8b02dcb026d22138",                    # which sizes the packer reads and writes, names, layout
-    ("src/kernel/drivers/cursor.c", "xcur_load"): "fc14d5fdd7c5c0ad00ae17295375e0a4436e5ed02014c9b34185a3b75dc65d72",    # how many bytes reach the parser (read_prefix_bytes)
+    ("src/kernel/drivers/cursor.c", "xcur_load"): "fb4de2a8763151d8e653014dd3c1201a26c37f1ee45669702e6a2c96796d595f",    # how many bytes reach the parser (read_prefix_bytes)
     ("tools/irespack.c", "is_known_icon"): "f417d46570fc43a5429f88eed1d1fbe55e06e13f3d2082f3db5d7cfaa94ca6ec",           # packer membership is accepted_icons[] up to its NULL
     ("src/kernel/icon_store.c", "icon_get_by_name"): "91cb599d74b12df328681e5539f2936fe8c96dd77308ec8ec8a83ecdc000d76a",  # lookup precedence (the published `lookup`)
     ("tools/irespack.c", "find_size_index"): "1c1ba358c50aa326436f80b809ca1e47cde89e1fcde5bc68326beb7d5a2ef7eb",         # which directory sizes the packer accepts
@@ -737,10 +738,11 @@ def _cursor_inputs(tree: Tree, guest_name_bytes: int, bodies: dict) -> dict:
     # The values below are read from the pinned bodies (BEHAVIOUR_PINS), so they cannot drift
     # from what xcur_parse() and cursor_init() do.
     parser = bodies[(rel, "xcur_parse")]
-    m = re.search(r"\bw\s*>\s*(\d+)\s*\|\|\s*h\s*>\s*(\d+)", parser)
-    cutoff = re.search(r"\bbest_diff\s*=\s*(\d+)\s*;", parser)
-    if not m or not cutoff:
-        raise ContractError(f"{rel}: cannot read the frame selection rule (axis bound and best_diff cutoff)")
+    if not re.search(r"w\s*>\s*CURSOR_MAX_SIZE\s*\|\|\s*h\s*>\s*CURSOR_MAX_SIZE", parser):
+        raise ContractError(f"{rel}: selected frame must fit the save-under buffer")
+    cutoff = re.search(r"\buint32_t\s+best_diff\s*=\s*(0x[0-9a-fA-F]+)u;", parser)
+    if not cutoff:
+        raise ContractError(f"{rel}: cannot read unsigned frame distance cutoff")
     target = define(driver, "XCUR_TARGET_SIZE", rel)
     save = define(header, "CURSOR_MAX_SIZE", INPUTS["cursor_header"])
     rules = {
@@ -748,13 +750,13 @@ def _cursor_inputs(tree: Tree, guest_name_bytes: int, bodies: dict) -> dict:
         "image_type": define(driver, "XCUR_IMAGE_TYPE", rel),
         "target_size": target,
         "selection": "closest_nominal_first",
-        "max_nominal": INT32_MAX,
-        "distance_cutoff": int(cutoff.group(1)),
-        "max_axis": min(int(m.group(1)), int(m.group(2))),
-        "frame_pixels": min(target * target, save * save),
+        "max_nominal": UINT32_MAX,
+        "distance_cutoff": int(cutoff.group(1), 16),
+        "max_axis": save,
+        "frame_pixels": save * save,
         "save_under": save,
         "read_prefix_bytes": define(driver, "XCUR_MAX_FILE", rel),
-        "all_frames_max_axis": min(int(m.group(1)), int(m.group(2))),
+        "all_frames_max_axis": XCUR_ART_MAX_AXIS,
         "all_frames_hotspot_inside": True,
     }
     files = [{"name": Path(src).name, "source": src} for src in sorted(sources, key=lambda s: Path(s).name)]
@@ -1305,7 +1307,7 @@ def validate_xcursor(data: bytes, rules: dict) -> dict:
 
     for nominal, pos in frames:
         if nominal > rules["max_nominal"]:
-            raise ContractError(f"nominal size {nominal} exceeds {rules['max_nominal']} (the loader ranks it as signed)")
+            raise ContractError(f"nominal size {nominal} exceeds {rules['max_nominal']}")
         if pos > len(whole) or len(whole) - pos < 36:
             raise ContractError(f"image chunk at {pos} runs past the end of the file")
         w, h, hx, hy = struct.unpack_from("<IIII", whole, pos + 16)
@@ -1326,7 +1328,7 @@ def validate_xcursor(data: bytes, rules: dict) -> dict:
     if not (0 < w <= rules["max_axis"] and 0 < h <= rules["max_axis"]):
         raise ContractError(f"selected frame {w}x{h} is outside 1..{rules['max_axis']} per axis")
     if w > rules["save_under"] or h > rules["save_under"] or w * h > rules["frame_pixels"]:
-        raise ContractError(f"selected frame {w}x{h} does not fit the kernel's {rules['frame_pixels']}-pixel slot")
+        raise ContractError(f"selected frame {w}x{h} does not fit the kernel's {rules['frame_pixels']}-pixel buffer")
     if len(data) - picked[1] - 36 < w * h * 4:
         raise ContractError("selected frame's pixels run past the bytes the loader reads")
     if not (hx < w and hy < h):

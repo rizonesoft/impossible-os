@@ -27,7 +27,6 @@
 #include "font_mgr.h"
 #include "gfx.h"
 #include "kernel/drivers/mouse.h"
-#include "kernel/mm/pmm.h"
 #include "kernel/etw.h"
 #include "kernel/ob/ob_info_file.h"
 #include "kernel/sched/seqlock.h"
@@ -57,20 +56,21 @@ static uint32_t drag_dirty_h = 0;
 
 /* ---- Helpers ---- */
 
+static void end_drag(struct wm_window *w)
+{
+    if (!w->dragging) return;
+    w->dragging = 0;
+    drag_active = 0;
+    drag_dirty_x = drag_dirty_y = 0;
+    drag_dirty_w = drag_dirty_h = 0;
+}
+
 static void str_copy(char *dst, const char *src, uint32_t max)
 {
     uint32_t i;
     for (i = 0; i < max - 1 && src[i]; i++)
         dst[i] = src[i];
     dst[i] = '\0';
-}
-
-/* Free N contiguous pages starting at the given physical address */
-static void pmm_free_pages(uintptr_t base, uint32_t count)
-{
-    uint32_t i;
-    for (i = 0; i < count; i++)
-        pmm_free_frame(base + i * 4096);
 }
 
 /* Public entry point: every external or internal WM-state mutation
@@ -211,8 +211,9 @@ void wm_init(void)
     uint32_t i;
 
     for (i = 0; i < WM_MAX_WINDOWS; i++) {
+        end_drag(&windows[i]);
         windows[i].active = 0;
-        windows[i].framebuffer = (uint32_t *)0;
+        gfx_surface_destroy_ex(&windows[i].client);
         windows[i].dragging = 0;
     }
 
@@ -256,30 +257,13 @@ int wm_create_window(const char *title, int32_t x, int32_t y,
 
     w = &windows[i];
 
-    /* Allocate the client-area framebuffer from PMM (not kernel heap).
-     * Window framebuffers are large (hundreds of KB to MB) and would
-     * exhaust the small kernel heap.  PMM has 2041 MiB available. */
-    {
-        uint32_t fb_bytes = width * height * sizeof(uint32_t);
-        uint32_t fb_pages = (fb_bytes + 4095) / 4096;
-        uintptr_t fb_base = pmm_alloc_contiguous(fb_pages);
-        if (!fb_base)
-            return -1;
-        w->framebuffer = (uint32_t *)mm_phys_to_hhdm(fb_base);
-    }
-
-    /* Clear client area to background color */
-    {
-        uint32_t px;
-        for (px = 0; px < width * height; px++)
-            w->framebuffer[px] = WM_COLOR_CLIENT_BG;
-    }
+    if (gfx_surface_create_ex(&w->client, width, height)) return -1;
+    gfx_clear(&w->client, WM_COLOR_CLIENT_BG);
 
     w->x = x;
     w->y = y;
     w->width = width;
     w->height = height;
-    w->fb_pitch = width;
     w->flags = flags;
     w->dragging = 0;
     w->active = 1;
@@ -296,24 +280,7 @@ int wm_create_window(const char *title, int32_t x, int32_t y,
     }
     w->z_order = max_z + 1;
 
-    /* Allocate acrylic cache for dialog windows */
-    w->acrylic_cache = (uint32_t *)0;
-    w->acrylic_w = 0;
-    w->acrylic_h = 0;
-    w->acrylic_dirty = 0;
-    if (flags & WM_FLAG_DIALOG) {
-        uint32_t body_w = width + 2 * WM_BORDER_WIDTH;
-        uint32_t body_h = height + WM_TITLEBAR_HEIGHT + WM_BORDER_WIDTH;
-        uint32_t ac_bytes = body_w * body_h * sizeof(uint32_t);
-        uint32_t ac_pages = (ac_bytes + 4095) / 4096;
-        uintptr_t ac_base = pmm_alloc_contiguous(ac_pages);
-        if (ac_base) {
-            w->acrylic_cache = (uint32_t *)mm_phys_to_hhdm(ac_base);
-            w->acrylic_w = body_w;
-            w->acrylic_h = body_h;
-            w->acrylic_dirty = 1;
-        }
-    }
+    w->acrylic_dirty = 1;
 
     /* Auto-focus */
     wm_focus_window((int)i);
@@ -333,21 +300,8 @@ void wm_destroy_window(int handle)
     if (!w->active)
         return;
 
-    if (w->framebuffer) {
-        uint32_t fb_bytes = w->width * w->height * sizeof(uint32_t);
-        uint32_t fb_pages = (fb_bytes + 4095) / 4096;
-        pmm_free_pages(mm_hhdm_to_phys(w->framebuffer), fb_pages);
-        w->framebuffer = (uint32_t *)0;
-    }
-
-    /* Free acrylic cache for dialog windows */
-    if (w->acrylic_cache) {
-        uint32_t ac_bytes = w->acrylic_w * w->acrylic_h * sizeof(uint32_t);
-        uint32_t ac_pages = (ac_bytes + 4095) / 4096;
-        pmm_free_pages(mm_hhdm_to_phys(w->acrylic_cache), ac_pages);
-        w->acrylic_cache = (uint32_t *)0;
-    }
-
+    end_drag(w);
+    gfx_surface_destroy_ex(&w->client);
     w->active = 0;
 
     if (focused_window == handle)
@@ -375,7 +329,7 @@ void wm_move_window(int handle, int32_t x, int32_t y)
 void wm_resize_window(int handle, uint32_t width, uint32_t height)
 {
     struct wm_window *w;
-    uint32_t *new_fb;
+    gfx_surface_t replacement;
 
     if (handle < 0 || handle >= WM_MAX_WINDOWS)
         return;
@@ -384,21 +338,8 @@ void wm_resize_window(int handle, uint32_t width, uint32_t height)
     if (!w->active)
         return;
 
-    {
-        uint32_t new_bytes = width * height * sizeof(uint32_t);
-        uint32_t new_pages = (new_bytes + 4095) / 4096;
-        uintptr_t new_base = pmm_alloc_contiguous(new_pages);
-        if (!new_base)
-            return;
-        new_fb = (uint32_t *)mm_phys_to_hhdm(new_base);
-    }
-
-    /* Clear new buffer */
-    {
-        uint32_t px;
-        for (px = 0; px < width * height; px++)
-            new_fb[px] = WM_COLOR_CLIENT_BG;
-    }
+    if (!w->client.pixels || gfx_surface_create_ex(&replacement, width, height)) return;
+    gfx_clear(&replacement, WM_COLOR_CLIENT_BG);
 
     /* Copy old content (limited to intersection) */
     {
@@ -407,20 +348,16 @@ void wm_resize_window(int handle, uint32_t width, uint32_t height)
         uint32_t row, col;
         for (row = 0; row < copy_h; row++) {
             for (col = 0; col < copy_w; col++) {
-                new_fb[row * width + col] = w->framebuffer[row * w->fb_pitch + col];
+                replacement.pixels[row * width + col] = w->client.pixels[row * w->client.stride + col];
             }
         }
     }
 
-    {
-        uint32_t old_bytes = w->width * w->height * sizeof(uint32_t);
-        uint32_t old_pages = (old_bytes + 4095) / 4096;
-        pmm_free_pages(mm_hhdm_to_phys(w->framebuffer), old_pages);
-    }
-    w->framebuffer = new_fb;
+    gfx_surface_destroy_ex(&w->client);
+    w->client = replacement;
+    w->acrylic_dirty = 1;
     w->width = width;
     w->height = height;
-    w->fb_pitch = width;
 
     mark_dirty();
 }
@@ -470,7 +407,7 @@ uint32_t *wm_get_framebuffer(int handle)
         return (uint32_t *)0;
     if (!windows[handle].active)
         return (uint32_t *)0;
-    return windows[handle].framebuffer;
+    return windows[handle].client.pixels;
 }
 
 uint32_t wm_get_client_width(int handle)
@@ -681,13 +618,24 @@ int wm_process_pending_closes(void)
 }
 
 #ifdef KERNEL_TESTS
+/* Use actual client storage in the pre-desktop test phase. */
+int wm_test_create_window(uint32_t width, uint32_t height)
+{
+    uint8_t saved = wm_ready;
+    wm_ready = 1;
+    int handle = wm_create_window("test", 0, 0, width, height,
+                                  WM_FLAG_VISIBLE | WM_FLAG_DECORATED | WM_FLAG_MOVABLE);
+    wm_ready = saved;
+    return handle;
+}
+
 void wm_test_reset(void)
 {
     uint32_t i;
     for (i = 0; i < WM_MAX_WINDOWS; i++) {
+        end_drag(&windows[i]);
         windows[i].active = 0;
-        windows[i].framebuffer = (uint32_t *)0;
-        windows[i].acrylic_cache = (uint32_t *)0;
+        gfx_surface_destroy_ex(&windows[i].client);
         windows[i].flags = 0;
         windows[i].x = 0;
         windows[i].y = 0;
@@ -713,8 +661,7 @@ int wm_test_install_window(int32_t x, int32_t y, uint32_t w, uint32_t h)
             windows[i].y = y;
             windows[i].width = w;
             windows[i].height = h;
-            windows[i].framebuffer = (uint32_t *)0;
-            windows[i].acrylic_cache = (uint32_t *)0;
+            gfx_surface_destroy_ex(&windows[i].client);
             windows[i].flags = WM_FLAG_VISIBLE | WM_FLAG_DECORATED;
             windows[i].z_order = (int32_t)i;
             windows[i].dragging = 0;
@@ -746,7 +693,7 @@ void wm_put_pixel(int handle, uint32_t x, uint32_t y, uint32_t color)
     if (!w->active || x >= w->width || y >= w->height)
         return;
 
-    w->framebuffer[y * w->fb_pitch + x] = color;
+    w->client.pixels[y * w->client.stride + x] = color;
 }
 
 void wm_fill_rect(int handle, uint32_t x, uint32_t y,
@@ -767,7 +714,7 @@ void wm_fill_rect(int handle, uint32_t x, uint32_t y,
 
     for (row = y; row < y1; row++) {
         for (col = x; col < x1; col++) {
-            win->framebuffer[row * win->fb_pitch + col] = color;
+            win->client.pixels[row * win->client.stride + col] = color;
         }
     }
 }
@@ -1052,7 +999,7 @@ static void blit_client(const struct wm_window *w)
 
     /* Use fb_blit for fast row-level copy */
     fb_blit((uint32_t)cx, (uint32_t)cy,
-            w->framebuffer, w->width, blit_h, w->fb_pitch);
+            w->client.pixels, w->width, blit_h, w->client.stride);
 }
 
 /* Sort order for compositing -- sort active windows by z_order, ascending */
@@ -1273,8 +1220,7 @@ void wm_handle_mouse(int32_t mx, int32_t my, uint8_t buttons)
                 mark_dirty();
             }
             if (left_released) {
-                windows[i].dragging = 0;
-                drag_active = 0;
+                end_drag(&windows[i]);
                 /* Dialog: re-snapshot acrylic at new position */
                 if (windows[i].flags & WM_FLAG_DIALOG)
                     windows[i].acrylic_dirty = 1;
@@ -1423,6 +1369,8 @@ int wm_is_dragging(void)
 int wm_get_drag_dirty_rect(int32_t *out_x, int32_t *out_y,
                             uint32_t *out_w, uint32_t *out_h)
 {
+    /* Recomputed frost can extend beyond the moving window and shadow. */
+    if (desktop_take_glass_damage()) return 0;
     if (!drag_active || drag_dirty_w == 0 || drag_dirty_h == 0)
         return 0;
     *out_x = drag_dirty_x;

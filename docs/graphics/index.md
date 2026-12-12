@@ -8,7 +8,7 @@ One page per graphics roadmap file, each following the [page contract](../contri
 
 | Document | Topics |
 | --- | --- |
-| [2D Graphics and Visual Assets](graphics-assets.md) | Surfaces, effects, images, icon and cursor stores today; planned render targets, vector paths, SVG icons and the icon engine |
+| [2D Graphics and Visual Assets](graphics-assets.md) | Surfaces, effects, images, icon and cursor stores today; cached render targets and planned vector paths, SVG icons and the icon engine |
 | [Text and Fonts](text-fonts.md) | The TrueType slot manager and glyph caches today; planned catalog, fallback, shaping with HarfBuzz and FreeType |
 | [Theme System](theme-system.md) | Generated design tokens and seeded Registry settings today; planned `theme_t`, presets, accents and live reload |
 | [Animation Engine](animation-engine.md) | Motion tokens today; planned fixed-point tweens, easing, a 64-slot manager, window transitions and springs |

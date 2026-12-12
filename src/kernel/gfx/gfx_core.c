@@ -14,6 +14,8 @@
 
 #include "gfx.h"
 #include "kernel/mm/heap.h"
+#include "kernel/mm/pmm.h"
+#include "kernel/klog.h"
 #include "kernel/types.h"
 
 /* ---- Helpers ---- */
@@ -58,35 +60,92 @@ static void mem_set32(uint32_t *dst, uint32_t val, uint32_t count)
 
 /* ---- Surface management ---- */
 
-void gfx_surface_init(gfx_surface_t *s, uint32_t *pixels,
-                       uint32_t w, uint32_t h, uint32_t stride)
+/* Byte counts also travel through image_t and icon_bitmap_t (uint32_t).
+ * Bound dimensions before any multiply, including the last strided row. */
+static int layout_ok(uint32_t w, uint32_t h, uint32_t stride)
 {
-    s->pixels = pixels;
-    s->width  = w;
-    s->height = h;
-    s->stride = stride;
+    return w && h && stride >= w &&
+           (uint64_t)stride * h <= 0xffffffffu / sizeof(uint32_t);
+}
+
+void gfx_surface_init(gfx_surface_t *s, uint32_t *pixels,
+                      uint32_t w, uint32_t h, uint32_t stride)
+{
+    if (!s) return;
+    *s = (gfx_surface_t){0};
+    if (!pixels || ((uintptr_t)pixels & 3u) || !layout_ok(w, h, stride)) return;
+    *s = (gfx_surface_t){pixels, w, h, stride, GFX_BORROWED};
+}
+
+int gfx_surface_view(gfx_surface_t *out, const gfx_surface_t *parent,
+                     uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    if (!out || out == parent) return -1;
+    *out = (gfx_surface_t){0};
+    if (!parent || !parent->pixels || ((uintptr_t)parent->pixels & 3u) ||
+        !layout_ok(parent->width, parent->height, parent->stride) ||
+        !w || !h || x >= parent->width || y >= parent->height ||
+        w > parent->width - x || h > parent->height - y) return -1;
+    gfx_surface_init(out, parent->pixels + y * parent->stride + x, w, h, parent->stride);
+    return 0;
+}
+
+/* PMM scratch is hot during composition. Batch serial diagnostics until
+ * after presentation, with independent atomic drains for other callers. */
+static uint64_t allocated_runs, released_runs;
+
+#ifdef KERNEL_TESTS
+int64_t gfx_test_pending_runs(void)
+{
+    return (int64_t)__atomic_load_n(&allocated_runs, __ATOMIC_RELAXED) -
+           (int64_t)__atomic_load_n(&released_runs, __ATOMIC_RELAXED);
+}
+#endif
+
+void gfx_surface_report(void)
+{
+    uint64_t allocs = __atomic_exchange_n(&allocated_runs, 0, __ATOMIC_RELAXED);
+    uint64_t frees = __atomic_exchange_n(&released_runs, 0, __ATOMIC_RELAXED);
+    if (allocs) klog(LOG_INFO, "GFX", "surface_ex alloc %u PMM runs", allocs);
+    if (frees) klog(LOG_INFO, "GFX", "surface_ex free %u PMM runs", frees);
+}
+
+int gfx_surface_create_ex(gfx_surface_t *out, uint32_t w, uint32_t h)
+{
+    if (!out) return -1;
+    *out = (gfx_surface_t){0};
+    if (!layout_ok(w, h, w)) return -1;
+    uint64_t bytes = (uint64_t)w * h * sizeof(uint32_t);
+    gfx_owner_t owner = bytes <= GFX_HEAP_LIMIT ? GFX_HEAP : GFX_PMM;
+    uint32_t *pixels = owner == GFX_HEAP ? kmalloc(bytes) : pmm_alloc_run(pmm_frames_for_bytes(bytes));
+    if (!pixels) return -1;
+    *out = (gfx_surface_t){pixels, w, h, w, owner};
+    if (owner == GFX_PMM)
+        __atomic_fetch_add(&allocated_runs, 1, __ATOMIC_RELAXED);
+    return 0;
+}
+
+void gfx_surface_destroy_ex(gfx_surface_t *s)
+{
+    if (!s) return;
+    if (s->pixels && s->owner == GFX_PMM) {
+        uint64_t bytes = (uint64_t)s->stride * s->height * sizeof(uint32_t);
+        pmm_free_run(s->pixels, pmm_frames_for_bytes(bytes));
+        __atomic_fetch_add(&released_runs, 1, __ATOMIC_RELAXED);
+    } else if (s->pixels && s->owner == GFX_HEAP) {
+        kfree(s->pixels);
+    }
+    *s = (gfx_surface_t){0};
 }
 
 int gfx_surface_create(gfx_surface_t *s, uint32_t w, uint32_t h)
 {
-    uint32_t *buf = (uint32_t *)kmalloc(w * h * sizeof(uint32_t));
-    if (!buf)
-        return -1;
-
-    s->pixels = buf;
-    s->width  = w;
-    s->height = h;
-    s->stride = w;
-    return 0;
+    return gfx_surface_create_ex(s, w, h);
 }
 
 void gfx_surface_destroy(gfx_surface_t *s)
 {
-    if (s->pixels) {
-        kfree(s->pixels);
-        s->pixels = (void *)0;
-    }
-    s->width = s->height = s->stride = 0;
+    gfx_surface_destroy_ex(s);
 }
 
 void gfx_clear(gfx_surface_t *s, gfx_color_t color)
