@@ -1385,6 +1385,38 @@ static void test_fat32_fsck_file_directory_conflict(void)
 
 /* A cold destination sector that cannot be read must stop the replace before the
  * source goes, or the file loses its only name. */
+/* A data cluster that cannot be read is a device error, never the end of
+ * the file: the read used to return 0, which callers take for EOF. */
+static void test_fat32_read_failure_is_not_eof(void)
+{
+    struct fx_volume fx;
+    static struct fat32_file f;
+    static uint8_t buf[1024];
+    const uint32_t c1 = FX_FAR_CLUSTER, c2 = FX_FAR_CLUSTER + 1u;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT(fat32_set_fat_entry(fx.vol, c1, c2) == 0 && fat32_set_fat_entry(fx.vol, c2, 0x0FFFFFFFu) == 0,
+                "a two-cluster chain");
+    memset(&f, 0, sizeof(f));
+    f.volume = fx.vol;
+    f.first_cluster = c1;
+    f.file_size = 1024u;
+    f.node.fs_data = &f;
+    f.node.ops = &fat32_file_ops;
+    f.node.type = VFS_FILE;
+    f.node.size = 1024u;
+    scache_flush(fx.vol);
+    scache_invalidate(fx.vol);
+
+    fx.fail_read_lba = cluster_to_sector(fx.vol, c2);
+    TEST_ASSERT_EQ(vfs_read(&f.node, 512u, 512u, buf), -1, "a read that starts at the unreadable cluster fails");
+    TEST_ASSERT_EQ(vfs_read(&f.node, 0u, 1024u, buf), 512, "a read across it returns the cluster before it");
+    fx.fail_read_lba = FX_NO_FAULT;
+    TEST_ASSERT_EQ(vfs_read(&f.node, 512u, 512u, buf), 512, "and the cluster reads once the device does");
+    fx_close(&fx);
+}
+
 static void test_fat32_replace_cold_destination_read_failure(void)
 {
     struct fx_volume fx;
@@ -2479,6 +2511,8 @@ void test_register_fat32(void)
                             test_fat32_fsck_file_directory_conflict, TEST_CAT_FS);
     test_suite_register_cat("FAT32: replace stops on a cold destination read failure",
                             test_fat32_replace_cold_destination_read_failure, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: a read failure is not the end of the file", test_fat32_read_failure_is_not_eof,
+                            TEST_CAT_FS);
     test_suite_register_cat("FAT32: replace survives a slot cleanup failure",
                             test_fat32_replace_survives_slot_cleanup_failure, TEST_CAT_FS);
     test_suite_register_cat("FAT32: replace keeps the source if its removal fails",

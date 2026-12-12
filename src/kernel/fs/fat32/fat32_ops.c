@@ -201,8 +201,16 @@ static int fat32_file_read(struct vfs_node *node, uint32_t offset,
         uint32_t ci;
 
         if (fat32_read_sectors_multi(vol, sector, vol->bpb.sectors_per_cluster,
-                                     cluster_buf) != 0)
+                                     cluster_buf) != 0) {
+            /* A cluster inside the file that cannot be read is an error,
+             * never the end of the file: the bytes before it are returned,
+             * and a read that starts at it fails. */
+            if (bytes_read == 0) {
+                kfree(cluster_buf);
+                return -1;
+            }
             break;
+        }
 
         to_read = bytes_per_cluster - cluster_offset;
         if (to_read > size - bytes_read)

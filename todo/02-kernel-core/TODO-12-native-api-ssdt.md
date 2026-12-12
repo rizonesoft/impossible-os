@@ -1823,6 +1823,11 @@ Section 34 counts and delivers the arguments each handler takes. Some handlers t
   - Recommendation: Separate memory validation from deferred format rejection for malformed nonempty names. Prove the declared character range before returning successful capture while preserving the established expression for readable malformed replacements. Add ring-3 first-query and continuation regressions with an unreadable odd-length Buffer, asserting refusal, unchanged Event and status block, and unchanged enumeration position.
   - Fixed: nt_dir_name_capture proves the declared characters of a malformed or too-long name before the Event; ring-3 first-query and restart with an unreadable odd-length FileName refused untouched (red-first 3 FAIL).
 
+- [x] IXFS read failures still reach NtReadFile as normal EOF
+  - P2, plan pass at `e83cedd1d`, `src/kernel/fs/ixfs/ixfs_ops.c:73-96`
+  - Recommendation: Preserve the block-read failure in ixfs_file_read and return a negative error when no bytes were transferred. Preserve valid partial progress when appropriate. Add a fault-injection regression using the existing IXFS failing-read fixture and verify NtReadFile returns STATUS_IO_DEVICE_ERROR, reports zero bytes and leaves the handle position unchanged.
+  - Fixed: IXFS and FAT32 reads return -1 when the first block or cluster cannot be read (bytes before it still arrive); NtReadFile then gives IO_DEVICE_ERROR, 0 bytes, position kept (red-first 3 + 1 FAIL). NTFS already did.
+
 ---
 
 ## 36. Review follow-up: NT service options accepted and ignored

@@ -70,8 +70,16 @@ static int ixfs_file_read(struct vfs_node *node, uint32_t offset,
             continue;
         }
 
-        if (ixfs_read_block(vol, disk_block, data_buf) != 0)
+        if (ixfs_read_block(vol, disk_block, data_buf) != 0) {
+            /* A block inside the file that cannot be read is an error, never
+             * the end of the file: the bytes before it are returned, and a
+             * read that starts at it fails. */
+            if (bytes_read == 0) {
+                kfree(data_buf);
+                return -1;
+            }
             break;
+        }
 
         to_read = IXFS_BLOCK_SIZE - blk_offset;
         if (to_read > size - bytes_read)

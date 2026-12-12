@@ -22,6 +22,12 @@
 #include "kernel/test/scratch.h"
 #include "kernel/test/klog_suppress.h"
 #include "kernel/nt/nt_file.h"
+#include "kernel/nt/ssdt.h"
+#include "kernel/nt/nt_types.h"
+#include "kernel/nt/service_numbers.h"
+#include "kernel/ob/ob.h"
+#include "kernel/sched/task.h"
+#include "kernel/fs/vfs.h"
 #include "kernel/nt/nt_syscall.h"
 #include "kernel/nt/ntstatus.h"
 #include "kernel/ob/ob_file.h"
@@ -817,6 +823,84 @@ static void test_ixfs_readdir_unreadable_inode(void)
     TEST_ASSERT_EQ(vfs_readdir_entry(&v->node, 1, &ent), VFS_DIR_END, "then the end");
 }
 
+/* A device that reads zeroes below the LBA in driver_data and fails from it. */
+static int ixfs_t_read_fail_from(uint64_t lba, uint32_t count, void *buf, void *data)
+{
+    if (lba + count > *(const uint64_t *)data)
+        return -1;
+    return ixfs_t_read(lba, count, buf, data);
+}
+
+/* A data block that cannot be read is a device error, never the end of the
+ * file: IXFS returned 0 for it, and NtReadFile reported STATUS_END_OF_FILE
+ * for a file that had more. The bytes before the bad block still arrive. */
+static void test_ixfs_read_failure_is_not_eof(void)
+{
+    TEST_SCRATCH_KBUF(vol_mem, sizeof(struct ixfs_volume));
+    TEST_SCRATCH_KBUF(vn_mem, sizeof(struct ixfs_vnode));
+    struct ixfs_volume *vol = (struct ixfs_volume *)vol_mem;
+    struct ixfs_vnode *v = (struct ixfs_vnode *)vn_mem;
+    static uint8_t buf[2u * IXFS_BLOCK_SIZE];
+    uint64_t fail_lba = 101ull * IXFS_SECTORS_PER_BLK;
+    uint8_t bm[32];
+    struct blkdev d = ixfs_t_dev(1u << 20, ixfs_t_write_ok, &fail_lba);
+    const char *path = "C:\\Impossible\\test_ixfs_readerr.txt";
+    HANDLE fh;
+    FILE_OBJECT *fo;
+    struct vfs_node *real;
+    HANDLE_TABLE_ENTRY *e;
+
+    ixfs_t_writable(vol, &d, bm, v);
+    d.read = ixfs_t_read_fail_from;
+    TEST_ASSERT(ixfs_extent_map(&v->inode, 0u, 100u) == 0 && ixfs_extent_map(&v->inode, 1u, 101u) == 0,
+                "a two-block file on blocks 100 and 101");
+    v->inode.i_size = 2u * IXFS_BLOCK_SIZE;
+    v->node.size = 2u * IXFS_BLOCK_SIZE;
+    v->node.type = VFS_FILE;
+    v->node.ops = &ixfs_file_ops;
+
+    TEST_ASSERT_EQ(vfs_read(&v->node, IXFS_BLOCK_SIZE, IXFS_BLOCK_SIZE, buf), -1,
+                   "a read that starts at the unreadable block fails");
+    TEST_ASSERT_EQ(vfs_read(&v->node, 0, sizeof(buf), buf), (int)IXFS_BLOCK_SIZE,
+                   "a read across it returns the block before it");
+
+    /* Through NtReadFile, on a handle whose file is this one. */
+    if (vfs_create(path, VFS_FILE) != 0) {
+        TEST_SKIP("vfs_create failed (C: not mounted?)");
+        return;
+    }
+    fh = ob_create_file_handle(path, VFS_O_READ);
+    e = fh != INVALID_HANDLE_VALUE ? ObpLookupHandle(&task_current()->handle_table, fh) : (HANDLE_TABLE_ENTRY *)0;
+    fo = e ? (FILE_OBJECT *)e->object : (FILE_OBJECT *)0;
+    if (!fo) {
+        TEST_SKIP("no handle for the native read");
+        if (fh != INVALID_HANDLE_VALUE)
+            NtClose(&task_current()->handle_table, fh);
+        vfs_unlink(path);
+        return;
+    }
+    real = fo->vfs_node;
+    fo->vfs_node = &v->node;
+    fo->offset = 0;
+    {
+        IO_STATUS_BLOCK iosb;
+        const uint64_t r[SSDT_ARGC_MAX] = { (uint64_t)fh, 0, 0, 0, (uint64_t)&iosb, (uint64_t)buf, sizeof(buf) };
+
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtReadFile, r), (uint64_t)STATUS_SUCCESS,
+                       "NtReadFile across the bad block returns what came before it");
+        TEST_ASSERT(iosb.Information == IXFS_BLOCK_SIZE && fo->offset == IXFS_BLOCK_SIZE,
+                    "one block, and the handle moves past it");
+        iosb.Information = 77;
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtReadFile, r), (uint64_t)STATUS_IO_DEVICE_ERROR,
+                       "the next read reports the device error, not the end of the file");
+        TEST_ASSERT(iosb.Status == STATUS_IO_DEVICE_ERROR && iosb.Information == 0 && fo->offset == IXFS_BLOCK_SIZE,
+                    "with no bytes, and the handle stays where it was");
+    }
+    fo->vfs_node = real;
+    NtClose(&task_current()->handle_table, fh);
+    vfs_unlink(path);
+}
+
 /* A listing takes no vnode for each child: the entry carries its inode's
  * metadata, so a directory lists with its real sizes when the vnode table is
  * full. The NT listing used to look every child up and, with no slot free,
@@ -1079,6 +1163,8 @@ void test_register_ixfs(void)
     test_suite_register_cat("IXFS: an unreadable entry inode fails the listing",
                             test_ixfs_readdir_unreadable_inode, TEST_CAT_FS);
     test_suite_register_cat("IXFS: a listing takes no vnode for each child", test_ixfs_listing_takes_no_vnodes,
+                            TEST_CAT_FS);
+    test_suite_register_cat("IXFS: a read failure is not the end of the file", test_ixfs_read_failure_is_not_eof,
                             TEST_CAT_FS);
     test_suite_register_cat("IXFS: deleted files give their vnode slots back", test_ixfs_vnode_slots_reused,
                             TEST_CAT_FS);
