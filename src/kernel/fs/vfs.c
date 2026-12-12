@@ -469,6 +469,7 @@ static int vfs_add_handle(struct vfs_node *node, uint32_t access, uint32_t share
         if (!node->open_handles[i].active) {
             node->open_handles[i].access_mode = access & (VFS_O_READ | VFS_O_WRITE);
             node->open_handles[i].share_mode  = share;
+            node->open_handles[i].owned       = 1;
             node->open_handles[i].active      = 1;
             return (int)i;
         }
@@ -494,7 +495,7 @@ static void vfs_remove_handle(struct vfs_node *node, uint32_t access)
     uint32_t i;
     /* Remove first matching handle (LIFO-ish) */
     for (i = 0; i < VFS_MAX_HANDLES; i++) {
-        if (node->open_handles[i].active &&
+        if (node->open_handles[i].active && !node->open_handles[i].owned &&
             node->open_handles[i].access_mode == (access & (VFS_O_READ | VFS_O_WRITE))) {
             node->open_handles[i].active = 0;
             return;
@@ -523,9 +524,16 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot)
 
     /* Walk the path to find the node */
     node = walk_path(mounts[idx].root, rest);
+    if (node && (flags & VFS_O_CREATE) && (flags & VFS_O_EXCL))
+        return (struct vfs_node *)0;   /* exclusive create: the name exists */
     if (!node) {
-        /* VFS_O_CREATE: create the file if it doesn't exist, then re-walk */
+        /* VFS_O_CREATE: create the file if it doesn't exist, then re-walk.
+         * An open that would fail anyway creates nothing: a new file is a
+         * file, so a truncate needs write access. With VFS_O_EXCL a name
+         * another creator made first fails here (vfs_create refuses it). */
         if (flags & VFS_O_CREATE) {
+            if ((flags & VFS_O_TRUNC) && !(flags & VFS_O_WRITE))
+                return (struct vfs_node *)0;
             if (vfs_create(path, VFS_FILE) != 0)
                 return (struct vfs_node *)0;
             node = walk_path(mounts[idx].root, rest);
@@ -553,8 +561,8 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot)
     if (node->type & VFS_FILE)
         vfs_break_oplock(node, flags);
 
-    /* Delete-on-close check: reject new openers on marked nodes */
-    if (node->delete_on_close && !(flags & VFS_O_DELETE_ON_CLOSE))
+    /* Delete-pending check: reject new openers on marked nodes */
+    if ((node->delete_on_close || node->delete_disposition) && !(flags & VFS_O_DELETE_ON_CLOSE))
         return (struct vfs_node *)0;  /* STATUS_DELETE_PENDING */
 
     /* Share-mode check: only for files, not directories */
@@ -614,6 +622,9 @@ struct vfs_node *vfs_open(const char *path, uint32_t flags)
         (void)vfs_close_slot(node, slot);
         return (struct vfs_node *)0;
     }
+    /* A raw opener keeps no slot: vfs_close finds its entry by access. */
+    if (slot >= 0)
+        node->open_handles[slot].owned = 0;
     node->flags = flags;
     return node;
 }
@@ -634,17 +645,25 @@ int vfs_flush(struct vfs_node *node)
  * once no held node is it or names it) through the unlink and the close. */
 static int vfs_release(struct vfs_node *node)
 {
-    int rc = 0;
+    int rc = 0, urc = 0;
 
-    if (node->delete_on_close && node->ref_count <= 1) {
-        if (node->parent && node->parent->ops && node->parent->ops->unlink)
-            node->parent->ops->unlink(node->parent, node->name);
+    /* A delete the driver refuses leaves the file, as on Windows: the last
+     * open is gone, so nothing is pending any more, and the close fails. */
+    if ((node->delete_on_close || node->delete_disposition) && node->ref_count <= 1) {
+        if (!node->parent || !node->parent->ops || !node->parent->ops->unlink ||
+            node->parent->ops->unlink(node->parent, node->name) != 0)
+            urc = -1;
         node->delete_on_close = 0;
+        node->delete_disposition = 0;
     }
     if (node->ops && node->ops->close)
         rc = node->ops->close(node);
     if (node->ref_count > 0)
         node->ref_count--;
+    if (urc != 0) {
+        klog(LOG_WARN, "vfs: delete on close of '%s' failed; the file stays", node->name);
+        return urc;
+    }
     return rc;
 }
 

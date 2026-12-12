@@ -826,6 +826,7 @@ int fat32_read_dir(struct fat32_volume *vol, uint32_t cluster)
                     uint8_t *hb = (uint8_t *)f->node.open_handles;
                     f->node.ref_count = 0;
                     f->node.delete_on_close = 0;
+                    f->node.delete_disposition = 0;
                     f->node.flags = 0;
                     f->node.oplock_level = 0;
                     f->node.oplock_owner = 0;

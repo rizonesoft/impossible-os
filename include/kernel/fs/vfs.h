@@ -31,6 +31,7 @@ _Static_assert(VFS_MAX_DRIVES == 26, "VFS drive letters must be A-Z (26)");
 #define VFS_O_APPEND     0x08
 #define VFS_O_TRUNC      0x10
 #define VFS_O_DELETE_ON_CLOSE  0x20
+#define VFS_O_EXCL       0x40   /* with VFS_O_CREATE: fail if the name exists */
 
 /* Flags for vfs_rename_ex / vfs_node_ops::rename. */
 #define VFS_RENAME_REPLACE_EXISTING  0x01
@@ -62,6 +63,8 @@ typedef struct {
     uint32_t access_mode;   /* VFS_O_READ | VFS_O_WRITE */
     uint32_t share_mode;    /* VFS_SHARE_READ | VFS_SHARE_WRITE | VFS_SHARE_DELETE */
     uint8_t  active;        /* 1 = slot in use */
+    uint8_t  owned;         /* 1 = its opener closes this exact slot
+                             * (vfs_close_slot); a by-access close skips it */
 } vfs_open_handle_t;
 
 /* Forward declarations */
@@ -135,7 +138,10 @@ struct vfs_node {
     struct vfs_node *parent;     /* parent directory */
     /* Share-mode enforcement */
     vfs_open_handle_t open_handles[VFS_MAX_HANDLES];
-    uint8_t delete_on_close; /* 1 = delete when last handle closes */
+    uint8_t delete_on_close; /* 1 = an open with delete-on-close committed:
+                              * delete when the last handle closes */
+    uint8_t delete_disposition; /* 1 = FileDispositionInformation asked for
+                                 * deletion; DeleteFile FALSE clears only this */
     /* Byte-range locks */
     vfs_lock_t       locks[VFS_MAX_LOCKS];
     /* Opportunistic locks */

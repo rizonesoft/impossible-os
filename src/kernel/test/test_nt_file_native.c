@@ -803,12 +803,25 @@ static struct vfs_node *s43_finddir(struct vfs_node *dir, const char *name)
     return (name[0] == 'F' && name[1] == '\0') ? &s43_file : (struct vfs_node *)0;
 }
 
+static uint32_t s43_creates;
+
+static int s43_create_op(struct vfs_node *dir, const char *name, uint8_t type)
+{
+    (void)dir;
+    (void)name;
+    (void)type;
+    s43_creates++;
+    return -1;
+}
+
+static int s43_unlink_fails;
+
 static int s43_unlink(struct vfs_node *dir, const char *name)
 {
     (void)dir;
     (void)name;
     s43_unlinks++;
-    return 0;
+    return s43_unlink_fails ? -1 : 0;
 }
 
 static void test_nt_create_failed_delivery_keeps_file(void)
@@ -827,6 +840,7 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     memset(&file_ops, 0, sizeof(file_ops));
     ops.finddir = s43_finddir;
     ops.unlink = s43_unlink;
+    ops.create = s43_create_op;
     file_ops.truncate = s43_truncate;
     drv.name = "test-s43";
     drv.ops = &ops;
@@ -897,6 +911,104 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     for (i = 0; i < VFS_MAX_HANDLES; i++)
         active += s43_file.open_handles[i].active;
     TEST_ASSERT_EQ(active, 0u, "and the raw reader's close leaves no slot behind");
+
+    /* FILE_CREATE on a name that exists, while a writer's sharing refuses
+     * readers: a collision, never an open of the existing file. */
+    holder = ob_create_file_handle(path, VFS_O_WRITE | ((uint32_t)VFS_SHARE_WRITE << 8));
+    TEST_ASSERT(holder != INVALID_HANDLE_VALUE, "a writer that shares only writing opens");
+    kh = 0;
+    TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_WRITE, FILE_CREATE, FILE_DELETE_ON_CLOSE, 0, &kh),
+                   (uint64_t)STATUS_OBJECT_NAME_COLLISION, "FILE_CREATE on the existing name collides");
+    TEST_ASSERT_NULL(vfs_open(path, VFS_O_WRITE | VFS_O_CREATE | VFS_O_EXCL),
+                     "and an exclusive create of it fails in the VFS too");
+    TEST_ASSERT_EQ(s43_file.delete_on_close, 0u, "the existing file is not delete-pending");
+    if (holder != INVALID_HANDLE_VALUE)
+        NtClose(&task_current()->handle_table, holder);
+    TEST_ASSERT_EQ(s43_unlinks, 1u, "and its last close deletes nothing");
+
+    /* A raw close of an equal-access reader leaves a native reader's
+     * restrictive slot alone: a writer is still refused. */
+    holder = ob_create_file_handle(path, VFS_O_READ | ((uint32_t)VFS_SHARE_READ << 8));
+    raw = vfs_open(path, VFS_O_READ);
+    TEST_ASSERT(holder != INVALID_HANDLE_VALUE && raw, "a native and a raw reader open");
+    if (raw)
+        vfs_close(raw);
+    raw = vfs_open(path, VFS_O_WRITE);
+    TEST_ASSERT_NULL(raw, "a writer is refused while the native reader shares only reading");
+    if (raw)
+        vfs_close(raw);
+    if (holder != INVALID_HANDLE_VALUE)
+        NtClose(&task_current()->handle_table, holder);
+
+    /* Another handle's DeleteFile FALSE does not cancel a committed
+     * delete-on-close open. */
+    holder = ob_create_file_handle(path, VFS_O_READ | VFS_O_WRITE);
+    kh = 0;
+    TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ | 0x00010000u, FILE_OPEN, FILE_DELETE_ON_CLOSE, 0, &kh),
+                   (uint64_t)STATUS_SUCCESS, "a delete-on-close open succeeds beside a writer");
+    {
+        FILE_DISPOSITION_INFORMATION di;
+        IO_STATUS_BLOCK iosb;
+
+        memset(&di, 0, sizeof(di));
+        di.DeleteFile = 0;
+        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch(SSDT_NtSetInformationFile, (uint64_t)holder, (uint64_t)&iosb,
+                                               (uint64_t)&di, sizeof(di), FileDispositionInformation, 0),
+                       (uint64_t)STATUS_SUCCESS, "the writer sets DeleteFile FALSE");
+    }
+    TEST_ASSERT_EQ(s43_file.delete_on_close, 1u, "and the file is still delete-pending");
+    if (kh)
+        NtClose(&task_current()->handle_table, kh);
+    if (holder != INVALID_HANDLE_VALUE)
+        NtClose(&task_current()->handle_table, holder);
+    TEST_ASSERT_EQ(s43_unlinks, 2u, "so the last close deletes the file");
+
+    /* A full handle table: the open is refused after the VFS open, and
+     * nothing is truncated and no slot is left. */
+    {
+        HANDLE_TABLE *ht = &task_current()->handle_table;
+        uint32_t limit = ht->handle_limit;
+
+        NTSTATUS st;
+
+        /* A held handle keeps the count above zero (a zero limit means none). */
+        holder = ob_create_file_handle(path, VFS_O_READ | ((uint32_t)(VFS_SHARE_READ | VFS_SHARE_WRITE) << 8));
+        s43_truncates = 0;
+        ht->handle_limit = ht->count;
+        kh = 0;
+        st = s43_create(&oa, GENERIC_WRITE, FILE_OVERWRITE, 0, 0, &kh);
+        ht->handle_limit = limit;
+        TEST_ASSERT(st != STATUS_SUCCESS, "an overwrite with no handle to give fails");
+        if (st == STATUS_SUCCESS && kh)
+            NtClose(ht, kh);
+        if (holder != INVALID_HANDLE_VALUE)
+            NtClose(ht, holder);
+        TEST_ASSERT_EQ(s43_truncates, 0u, "and truncates nothing");
+        active = 0;
+        for (i = 0; i < VFS_MAX_HANDLES; i++)
+            active += s43_file.open_handles[i].active;
+        TEST_ASSERT_EQ(active, 0u, "and leaves no slot behind");
+    }
+    /* An open that would fail creates nothing: truncating a new file needs
+     * write access. */
+    {
+        char npath[] = "?:\\N";
+
+        npath[0] = letter;
+        s43_creates = 0;
+        TEST_ASSERT_NULL(vfs_open(npath, VFS_O_READ | VFS_O_CREATE | VFS_O_TRUNC),
+                         "a read-only create-and-truncate open fails");
+        TEST_ASSERT_EQ(s43_creates, 0u, "and creates nothing");
+    }
+
+    /* A delete the driver refuses at the last close is reported. */
+    raw = vfs_open(path, VFS_O_READ | VFS_O_DELETE_ON_CLOSE);
+    TEST_ASSERT_NOT_NULL(raw, "a delete-on-close open succeeds");
+    s43_unlink_fails = 1;
+    if (raw)
+        TEST_ASSERT_EQ(vfs_close(raw), -1, "and a refused delete fails its close");
+    s43_unlink_fails = 0;
+    TEST_ASSERT_EQ(s43_file.delete_on_close, 0u, "the file stays, no longer delete-pending");
     (void)vfs_unmount(letter);
 }
 

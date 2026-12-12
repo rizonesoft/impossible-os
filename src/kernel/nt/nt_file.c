@@ -456,7 +456,7 @@ static NTSTATUS NtQueryInformationFile_handler(uint64_t a1, uint64_t a2, uint64_
         si.AllocationSize = (st.size + 4095) & ~(uint64_t)4095;
         si.EndOfFile = st.size;
         si.NumberOfLinks = 1;
-        si.DeletePending = fo->vfs_node->delete_on_close;
+        si.DeletePending = fo->vfs_node->delete_on_close || fo->vfs_node->delete_disposition;
         si.Directory = (st.type == VFS_DIRECTORY) ? 1 : 0;
         return nt_file_reply(iosb, info, &si, sizeof(si), sizeof(si), STATUS_SUCCESS);
     }
@@ -638,7 +638,9 @@ static NTSTATUS nt_file_set_info(HANDLE fh, const void *info, uint32_t length, u
         st = nt_get(&di, info, sizeof(di));
         if (!NT_SUCCESS(st))
             return st;
-        node->delete_on_close = di.DeleteFile ? 1 : 0;
+        /* The disposition only: a committed delete-on-close open is not
+         * this handle's to cancel. */
+        node->delete_disposition = di.DeleteFile ? 1 : 0;
         return STATUS_SUCCESS;
     }
     case FilePositionInformation: {

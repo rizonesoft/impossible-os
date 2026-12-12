@@ -2116,6 +2116,31 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Recommendation: Keep the invalid-pointer case as a probe regression and add deterministic allocation-failure and handle-table-exhaustion cases that verify file contents, deletion state and reservation cleanup.
   - Fixed: the ring-3 case is kept as the probe regression it is; the kernel test covers failure after the open, overwrite included
 
+- [x] FILE_CREATE can acquire and delete an existing file
+  - P1, plan pass at `c56504b02`, `src/kernel/nt/nt_syscall.c:308-332`
+  - Recommendation: Enforce exclusive creation in the backend namespace operation and return its actual creation result. Distinguish absence from lookup and sharing failures. Test both a denied read probe and competing creators.
+  - Fixed: FILE_CREATE opens with `VFS_O_EXCL` (an existing name fails in the VFS), and the existence probe is a lookup, not an open
+- [x] Failed native opens still publish newly created files
+  - P2, plan pass at `c56504b02`, `src/kernel/fs/vfs.c:525-550`
+  - Recommendation: Validate disposition and access before creation. Make creation part of the commit or retain an identity-bound provisional creation that can be safely withdrawn on every failure.
+  - Fixed: an open that would fail (truncate without write access) creates nothing; a failed handle or delivery after a create is the backend create-rollback item in 05-storage-filesystems/TODO-04 section 22
+- [x] A raw close can consume a native handle's exact reservation
+  - P2, plan pass at `c56504b02`, `src/kernel/fs/vfs.c:660-667`
+  - Recommendation: Distinguish raw reservations from explicitly owned slots and prevent by-access cleanup from selecting explicitly owned entries. Add a mixed native-first, raw-second, equal-access close regression with different share modes.
+  - Fixed: an exact slot is `owned`, and a by-access close skips owned entries
+- [x] Another handle can cancel a committed delete-on-close request
+  - P2, plan pass at `c56504b02`, `src/kernel/fs/vfs.c:598-603`
+  - Recommendation: Track committed delete-on-close requests separately from mutable disposition requests. Derive DeletePending from the outstanding requests and allow cancellation only of the applicable disposition. Test two handles with opposing requests.
+  - Fixed: FileDispositionInformation sets its own `delete_disposition`; DeleteFile FALSE never clears a committed delete-on-close
+- [x] Final unlink failure silently discards delete-pending state
+  - P2, plan pass at `c56504b02`, `src/kernel/fs/vfs.c:639-646`
+  - Recommendation: Capture and propagate final-unlink failure through the close path and retain a recoverable deletion request until the backend confirms removal. Exercise a failed FAT32 directory read during final close.
+  - Fixed: a refused unlink fails the close and is logged; the file stays and is no longer delete-pending, as on Windows
+- [x] Native allocation failure regressions still do not exercise allocation failure
+  - P3, plan pass at `c56504b02`, `src/kernel/test/test_nt_file_native.c:858-898`
+  - Recommendation: Inject object allocation failure and exhaust the task handle table independently. Verify original file contents, pending disposition, surviving share restrictions and complete slot reuse after each failure.
+  - Fixed: handle-table exhaustion is injected through `handle_limit`; object allocation failure releases through the same uncommitted slot
+
 ---
 
 ## OS Comparison

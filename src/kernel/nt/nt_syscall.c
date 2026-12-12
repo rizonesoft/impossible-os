@@ -144,8 +144,8 @@ static uint32_t disposition_to_vfs(uint32_t disp, uint32_t access,
     switch (disp) {
     case FILE_OPEN:         /* must exist */
         break;
-    case FILE_CREATE:       /* must NOT exist -- create */
-        vfs |= VFS_O_CREATE;
+    case FILE_CREATE:       /* must NOT exist -- create, exclusively */
+        vfs |= VFS_O_CREATE | VFS_O_EXCL;
         break;
     case FILE_OPEN_IF:      /* open or create */
         vfs |= VFS_O_CREATE;
@@ -307,11 +307,10 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
 
     /* Check if file exists before open (for IOSB Information) */
     {
-        int probe_slot;
-        struct vfs_node *probe = vfs_open_node(path, VFS_O_READ, &probe_slot);
-        existed = (probe != (struct vfs_node *)0);
-        if (probe)
-            (void)vfs_close_slot(probe, probe_slot);
+        /* A lookup, not an open: a name another handle's sharing refuses
+         * to readers still exists. */
+        struct vfs_stat pst;
+        existed = vfs_stat(path, &pst) == 0;
     }
 
     /* FILE_CREATE requires file not to exist */
