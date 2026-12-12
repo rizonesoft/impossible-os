@@ -76,6 +76,7 @@ typedef struct {
 typedef struct {
     gfx_layer_t result;
     gfx_surface_t backdrop;
+    uint32_t dirty_x, dirty_y, dirty_w, dirty_h; /* Relative to result, only on refresh. */
     gfx_color_t tint;
     uint8_t opacity, radius, noise, valid;
 } gfx_cached_layer_t;
@@ -203,6 +204,16 @@ void gfx_acrylic(gfx_surface_t *s, int32_t x, int32_t y,
 void gfx_mica(gfx_surface_t *s, int32_t x, int32_t y,
                uint32_t w, uint32_t h,
                const gfx_surface_t *wallpaper, gfx_color_t tint);
+
+typedef struct {
+    gfx_surface_t mask;
+    uint32_t radius, corner;
+} gfx_shadow_t;
+
+/* Zero-initialize once. Release mask with gfx_surface_destroy_ex at teardown. */
+void gfx_cached_shadow(gfx_shadow_t *cache, gfx_surface_t *s, int32_t x, int32_t y,
+                       uint32_t w, uint32_t h, uint32_t radius, uint32_t corner_radius,
+                       int32_t offset_x, int32_t offset_y, gfx_color_t color);
 
 /* Multi-layer drop shadow (blurred rounded rect composited behind element) */
 void gfx_drop_shadow(gfx_surface_t *s, int32_t x, int32_t y,

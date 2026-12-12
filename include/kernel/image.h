@@ -14,6 +14,9 @@
 #pragma once
 
 #include "kernel/types.h"
+#ifdef KERNEL_TESTS
+#include "gfx.h"
+#endif
 
 typedef struct {
     uint32_t *pixels;      /* BGRA pixel data (gfx_color_t compatible) */
@@ -50,6 +53,10 @@ void image_free(image_t *img);
  * Returns 0 on success, -1 on failure. */
 int image_scale(image_t *dst, const image_t *src,
                 uint32_t target_w, uint32_t target_h, image_fit_t mode);
+
+#ifdef KERNEL_TESTS
+uint64_t image_test_box_samples(gfx_surface_t *dst, const image_t *src);
+#endif
 
 /* Save an image to a VFS path as BMP (uncompressed, simple).
  * Handles BGRA → RGBA conversion internally.

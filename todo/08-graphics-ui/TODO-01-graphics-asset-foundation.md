@@ -95,11 +95,11 @@ Use explicit render targets for frame-sized assets and reusable off-screen compo
   - P2, plan pass at `faf47edb1`, `todo/08-graphics-ui/TODO-01-graphics-asset-foundation.md:90-92`
   - `test_fit` checks both 3x3 box averages and bilinear output between black margins.
 
-> **Test runner:** `test_register_gfx_assets()` in `src/kernel/test/test_gfx_assets.c`, TEST_CAT_DESKTOP. TCG and WHPX each reported 445 desktop assertions passed, zero failures, one pre-existing pending WCAG check and zero leaks, then 17 user tests passed. WHPX continued into the desktop until the host watchdog stopped the VM.
+> **Test runner:** `test_register_gfx_assets()` in `src/kernel/test/test_gfx_assets.c`, TEST_CAT_DESKTOP. TCG and WHPX each reported 519 desktop assertions passed, zero failures, one pre-existing pending WCAG check and zero leaks, then 17 user tests passed. WHPX continued into the desktop until the host watchdog stopped the VM.
 > **Notes:**
 > - `gfx_surface_create_ex()` owns packed pixels. Views borrow their parent stride and storage. The 3840x2160 test writes the final pixel and checks that all 8100 frames return. PMM diagnostics are batched after presentation.
 > - Cursor storage supersedes the fixed-slot assumptions in §4 and §15. The selected frame owns its actual dimensions within the 48x48 saved area. Selection still ranks nominal sizes before checking the winning frame. The Brand contract and mutation tests follow these rules.
-> - The compositor compares each backdrop row before reusing a glass layer. The compositor presents glass bounds separately during drag. Frost refreshes use a bounded region and one scratch scanline across all three passes. Start and the taskbar draw their contents after glass. Flyout and menu rendering is exercised through the shared API pending those shell callers.
+> - The compositor compares each backdrop row before reusing a glass layer. The compositor presents changed glass bounds separately during drag and reuses a compact shadow mask when moving windows. Frost refreshes use a bounded region and one scratch scanline across all three passes. Start and the taskbar draw their contents after glass. Flyout and menu rendering is exercised through the shared API pending those shell callers.
 > - [Graphics documentation](../../docs/graphics/graphics-assets.md) describes ownership, image scaling and cache invalidation. Physical hardware was unavailable.
 
 ## 2. Clip, Transform, and State Stack

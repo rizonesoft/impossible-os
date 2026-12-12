@@ -180,6 +180,10 @@ int gfx_cached_acrylic(gfx_cached_layer_t *cache, gfx_surface_t *dst,
          * Render in the destination and restore the halo from the cache. */
         cache->valid = 0;
         frost_rect_t dirty = expand_frost(changed, &view, 3u * radius);
+        cache->dirty_x = dirty.left;
+        cache->dirty_y = dirty.top;
+        cache->dirty_w = dirty.right - dirty.left;
+        cache->dirty_h = dirty.bottom - dirty.top;
         frost_rect_t work = expand_frost(dirty, &view, 3u * radius);
         restore = dirty.left || dirty.top || dirty.right != view.width || dirty.bottom != view.height;
         gfx_surface_t patch;
@@ -267,13 +271,22 @@ void gfx_mica(gfx_surface_t *s, int32_t x, int32_t y,
 
 /* ---- Drop shadow ---- */
 
-void gfx_drop_shadow(gfx_surface_t *s, int32_t x, int32_t y,
-                      uint32_t w, uint32_t h, uint32_t radius,
-                      uint32_t corner_radius,
-                      int32_t offset_x, int32_t offset_y,
-                      gfx_color_t color)
+/* Two blur passes reach 2r into the straight part of the rectangle.
+ * All remaining center pixels are identical along that axis. Keep one
+ * center sample and both edge bands, even for a screen-sized window. */
+static uint32_t mask_index(uint32_t pos, uint32_t extent, uint32_t stored)
 {
-    gfx_surface_t shadow;
+    if (extent == stored || pos < stored / 2) return pos;
+    uint32_t end = extent - pos;
+    return end <= stored / 2 ? stored - end : stored / 2;
+}
+
+void gfx_cached_shadow(gfx_shadow_t *cache, gfx_surface_t *s, int32_t x, int32_t y,
+                       uint32_t w, uint32_t h, uint32_t radius, uint32_t corner_radius,
+                       int32_t offset_x, int32_t offset_y, gfx_color_t color)
+{
+    gfx_surface_t temporary = {0};
+    gfx_surface_t *shadow = cache ? &cache->mask : &temporary;
     uint32_t shadow_w, shadow_h;
     uint32_t pad;
     int32_t row, col;
@@ -293,22 +306,24 @@ void gfx_drop_shadow(gfx_surface_t *s, int32_t x, int32_t y,
     sb = GFX_BLUE(color);
     master_a = GFX_ALPHA(color);   /* master opacity from alpha byte */
 
-    /* Create a temporary surface for the shadow */
-    if (gfx_surface_create_ex(&shadow, shadow_w, shadow_h) != 0)
-        return;
-
-    /* Clear to transparent */
-    gfx_clear(&shadow, GFX_COLOR_TRANSPARENT);
-
-    /* Draw the shadow shape as a WHITE rounded rect, centered in the
-     * padded surface.  After blur, the red channel becomes intensity. */
-    gfx_fill_rounded_rect(&shadow, (int32_t)(radius * 2), (int32_t)(radius * 2),
-                          w, h, corner_radius, 0xFFFFFFFF);
-
-    /* Double blur pass for smoother Gaussian-like falloff */
-    if (gfx_blur_passes(&shadow, radius, 2)) {
-        gfx_surface_destroy_ex(&shadow);
-        return;
+    if (shadow_w > 0x7fffffffu || shadow_h > 0x7fffffffu) return;
+    uint64_t cap = 2ull * corner_radius + pad + 1;
+    uint32_t mw = cache && w > cap ? (uint32_t)cap : w;
+    uint32_t mh = cache && h > cap ? (uint32_t)cap : h;
+    if (!cache || !shadow->pixels || shadow->width != mw + pad || shadow->height != mh + pad ||
+        cache->radius != radius || cache->corner != corner_radius) {
+        gfx_surface_destroy_ex(shadow);
+        if (gfx_surface_create_ex(shadow, mw + pad, mh + pad)) return;
+        gfx_clear(shadow, GFX_COLOR_TRANSPARENT);
+        gfx_fill_rounded_rect(shadow, radius * 2, radius * 2, mw, mh, corner_radius, 0xffffffffu);
+        if (gfx_blur_passes(shadow, radius, 2)) {
+            gfx_surface_destroy_ex(shadow);
+            return;
+        }
+        if (cache) {
+            cache->radius = radius;
+            cache->corner = corner_radius;
+        }
     }
 
     /* Blit the blurred shadow onto the target surface with alpha */
@@ -325,6 +340,8 @@ void gfx_drop_shadow(gfx_surface_t *s, int32_t x, int32_t y,
             uint32_t *dp = s->pixels + (uint32_t)row * s->stride;
             int32_t srow = row - sy;
             if (srow < 0 || (uint32_t)srow >= shadow_h) continue;
+            const uint32_t *mask = shadow->pixels +
+                mask_index(srow, shadow_h, shadow->height) * shadow->stride;
 
             for (col = dx0; col < dx1; col++) {
                 int32_t scol = col - sx;
@@ -333,7 +350,7 @@ void gfx_drop_shadow(gfx_surface_t *s, int32_t x, int32_t y,
 
                 if (scol < 0 || (uint32_t)scol >= shadow_w) continue;
 
-                sp = shadow.pixels[(uint32_t)srow * shadow.stride + (uint32_t)scol];
+                sp = mask[mask_index(scol, shadow_w, shadow->width)];
                 intensity = (sp >> 16) & 0xFF;  /* red channel = blur intensity */
                 sa = div255(intensity * master_a);  /* scale by master opacity */
 
@@ -355,7 +372,14 @@ void gfx_drop_shadow(gfx_surface_t *s, int32_t x, int32_t y,
         }
     }
 
-    gfx_surface_destroy_ex(&shadow);
+    if (!cache) gfx_surface_destroy_ex(&temporary);
+}
+
+void gfx_drop_shadow(gfx_surface_t *s, int32_t x, int32_t y,
+                     uint32_t w, uint32_t h, uint32_t radius, uint32_t corner_radius,
+                     int32_t offset_x, int32_t offset_y, gfx_color_t color)
+{
+    gfx_cached_shadow(NULL, s, x, y, w, h, radius, corner_radius, offset_x, offset_y, color);
 }
 
 /* ---- Reveal highlight (radial glow following cursor) ---- */

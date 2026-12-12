@@ -252,6 +252,55 @@ static void test_frost(void)
     }
 }
 
+static void test_mixed_scale(void)
+{
+    uint32_t source[12], output[32];
+    for (unsigned i = 0; i < 12; ++i) source[i] = 0xff000000u | i;
+    for (unsigned vertical = 0; vertical < 2; ++vertical) {
+        image_t src = {.pixels = source, .width = vertical ? 1 : 12, .height = vertical ? 12 : 1};
+        gfx_surface_t dst;
+        gfx_surface_init(&dst, output, vertical ? 8 : 4, vertical ? 4 : 8, vertical ? 8 : 4);
+        TEST_ASSERT_EQ(image_test_box_samples(&dst, &src), 12, "sample each source pixel once");
+        for (unsigned i = 0; i < 32; ++i) {
+            unsigned box = vertical ? i / 8 : i % 4;
+            TEST_ASSERT_EQ(output[i], source[3 * box + 1], "repeat the box average");
+        }
+    }
+}
+
+static void test_shadow_reuse(void)
+{
+    gfx_surface_t target, reference;
+    gfx_shadow_t cache = {0};
+    uint64_t frames = pmm_get_used_frames();
+    int rc = gfx_surface_create_ex(&target, 150, 120);
+    TEST_ASSERT_EQ(rc, 0, "shadow target");
+    if (rc) return;
+    rc = gfx_surface_create_ex(&reference, 150, 120);
+    TEST_ASSERT_EQ(rc, 0, "shadow reference");
+    if (!rc) {
+        gfx_clear(&target, 0xffffffffu);
+        gfx_cached_shadow(&cache, &target, 12, 12, 100, 80, 5, 8, 0, 2, 0x78000000);
+        gfx_clear(&target, 0xffffffffu);
+        gfx_clear(&reference, 0xffffffffu);
+        gfx_drop_shadow(&reference, 20, 15, 100, 80, 5, 8, 0, 2, 0x78000000);
+        pmm_alloc_fail_next();
+        gfx_cached_shadow(&cache, &target, 20, 15, 100, 80, 5, 8, 0, 2, 0x78000000);
+        pmm_alloc_fail_countdown_clear();
+        TEST_ASSERT_NEQ(target.pixels[50 * 150 + 50], 0xffffffffu, "drag reuses shadow");
+        TEST_ASSERT_EQ(memcmp(target.pixels, reference.pixels, 150 * 120 * 4), 0, "translated shadow");
+        gfx_clear(&target, 0xffffffffu);
+        gfx_clear(&reference, 0xffffffffu);
+        gfx_cached_shadow(&cache, &target, -5, 2, 110, 90, 10, 7, 0, 3, 0x40000000);
+        gfx_drop_shadow(&reference, -5, 2, 110, 90, 10, 7, 0, 3, 0x40000000);
+        TEST_ASSERT_EQ(memcmp(target.pixels, reference.pixels, 150 * 120 * 4), 0, "focus and size change");
+        gfx_surface_destroy_ex(&cache.mask);
+        gfx_surface_destroy_ex(&reference);
+    }
+    gfx_surface_destroy_ex(&target);
+    TEST_ASSERT_EQ(pmm_get_used_frames(), frames, "release shadow mask");
+}
+
 static void test_frost_regions(void)
 {
     gfx_surface_t screen;
@@ -328,6 +377,19 @@ static void test_pmm_frost(void)
     if (local.valid && full.valid)
         TEST_ASSERT_EQ(memcmp(local.result.surface.pixels, screen.pixels, 1025 * 4),
                        0, "local frost equals full recomputation");
+    desktop_rect_t damage = {0};
+    desktop_take_glass_damage(GLASS_TASKBAR, &damage);
+    gfx_clear(&screen, 0xff808080u);
+    desktop_draw_glass(&screen, GLASS_TASKBAR, 0, 0, 1025, 1);
+    desktop_take_glass_damage(GLASS_TASKBAR, &damage);
+    gfx_clear(&screen, 0xff808080u);
+    screen.pixels[512] = 0xffffffffu;
+    desktop_draw_glass(&screen, GLASS_TASKBAR, 0, 0, 1025, 1);
+    TEST_ASSERT(desktop_take_glass_damage(GLASS_TASKBAR, &damage) &&
+                damage.x == 422 && damage.w == 181, "present only three radii around change");
+    desktop_release_glass(GLASS_TASKBAR);
+    TEST_ASSERT(desktop_take_glass_damage(GLASS_TASKBAR, &damage) &&
+                damage.x == 0 && damage.w == 1025, "release covers whole layer");
     gfx_cache_destroy(&local);
     gfx_cache_destroy(&full);
     gfx_surface_destroy_ex(&screen);
@@ -470,6 +532,8 @@ done:
 
 void test_register_gfx_assets(void)
 {
+    test_suite_register_cat("Graphics: mixed-axis scale", test_mixed_scale, TEST_CAT_DESKTOP);
+    test_suite_register_cat("Graphics: shadow reuse", test_shadow_reuse, TEST_CAT_DESKTOP);
     test_suite_register_cat("Graphics: frost regions", test_frost_regions, TEST_CAT_DESKTOP);
     test_suite_register_cat("Graphics: PMM frost", test_pmm_frost, TEST_CAT_DESKTOP);
     test_suite_register_cat("Graphics: pixel boundaries", test_pixel_boundaries, TEST_CAT_DESKTOP);

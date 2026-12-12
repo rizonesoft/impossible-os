@@ -59,6 +59,7 @@ struct wm_window {
     uint32_t flags;
     char     title[WM_TITLE_MAX];
     gfx_surface_t client;
+    gfx_shadow_t shadow;
     int32_t  z_order;               /* higher = on top */
     uint8_t  active;                /* 1 = in use */
 

@@ -18,6 +18,7 @@
 
 #include "kernel/image.h"
 #include "gfx.h"
+#include "libc/string.h"
 #include "kernel/klog.h"
 #include "kernel/types.h"
 
@@ -145,22 +146,38 @@ static void scale_bilinear(gfx_surface_t *dst, const image_t *src,
 
 /* Average all source pixels that map to each destination pixel.
  * Produces sharper results than bilinear for >2x downscaling. */
-static void scale_box(gfx_surface_t *dst, const image_t *src,
+static uint64_t scale_box(gfx_surface_t *dst, const image_t *src,
                       int32_t src_x, int32_t src_y,
                       uint32_t src_w, uint32_t src_h)
 {
     uint32_t dx, dy;
 
+    uint64_t samples = 0;
+    uint32_t previous_y = src_h;
     for (dy = 0; dy < dst->height; dy++) {
         /* Source row range for this destination row */
         uint32_t sy0 = ((uint64_t)dy * src_h) / dst->height;
         uint32_t sy1 = ((uint64_t)(dy + 1) * src_h) / dst->height;
+        /* A repeated start occurs only on an enlarged axis, where
+         * every output in the run covers the same single input. */
+        if (sy0 == previous_y) {
+            memcpy(dst->pixels + dy * dst->stride, dst->pixels + (dy - 1) * dst->stride,
+                   dst->width * sizeof(uint32_t));
+            continue;
+        }
+        previous_y = sy0;
+        uint32_t previous_x = src_w;
         if (sy1 == sy0) sy1 = sy0 + 1;
 
         for (dx = 0; dx < dst->width; dx++) {
             /* Source column range for this destination column */
             uint32_t sx0 = ((uint64_t)dx * src_w) / dst->width;
             uint32_t sx1 = ((uint64_t)(dx + 1) * src_w) / dst->width;
+            if (sx0 == previous_x) {
+                dst->pixels[dy * dst->stride + dx] = dst->pixels[dy * dst->stride + dx - 1];
+                continue;
+            }
+            previous_x = sx0;
             if (sx1 == sx0) sx1 = sx0 + 1;
 
             /* Accumulate all source pixels in this box */
@@ -181,6 +198,7 @@ static void scale_box(gfx_surface_t *dst, const image_t *src,
                 }
             }
 
+            samples += count;
             if (count > 0) {
                 dst->pixels[dy * dst->stride + dx] = px_pack(
                     (uint8_t)(acc_b / count),
@@ -193,7 +211,15 @@ static void scale_box(gfx_surface_t *dst, const image_t *src,
             }
         }
     }
+    return samples;
 }
+
+#ifdef KERNEL_TESTS
+uint64_t image_test_box_samples(gfx_surface_t *dst, const image_t *src)
+{
+    return scale_box(dst, src, 0, 0, src->width, src->height);
+}
+#endif
 
 /* ---- Adaptive scaler: pick bilinear or box filter --------------------- */
 

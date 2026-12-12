@@ -501,10 +501,14 @@ int desktop_draw_glass(gfx_surface_t *dst, desktop_glass_t kind,
     int rc = gfx_cached_acrylic(&glass[kind], dst, x, y, w, h, material[kind].tint,
                                 material[kind].opacity, material[kind].blur, material[kind].noise);
     desktop_rect_t prev = visible[kind];
-    if (rc != 1 || prev.x != rect.x || prev.y != rect.y || prev.w != rect.w || prev.h != rect.h) {
+    if (rc < 0 || prev.x != rect.x || prev.y != rect.y || prev.w != rect.w || prev.h != rect.h) {
         damage_glass(kind, prev);
         damage_glass(kind, rect);
         visible[kind] = rect;
+    } else if (!rc) {
+        const gfx_cached_layer_t *layer = &glass[kind];
+        damage_glass(kind, (desktop_rect_t){rect.x + layer->dirty_x, rect.y + layer->dirty_y,
+                                             layer->dirty_w, layer->dirty_h});
     }
     return rc;
 }

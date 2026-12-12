@@ -214,6 +214,7 @@ void wm_init(void)
         end_drag(&windows[i]);
         windows[i].active = 0;
         gfx_surface_destroy_ex(&windows[i].client);
+        gfx_surface_destroy_ex(&windows[i].shadow.mask);
         windows[i].dragging = 0;
     }
 
@@ -302,6 +303,7 @@ void wm_destroy_window(int handle)
 
     end_drag(w);
     gfx_surface_destroy_ex(&w->client);
+    gfx_surface_destroy_ex(&w->shadow.mask);
     w->active = 0;
 
     if (focused_window == handle)
@@ -354,6 +356,7 @@ void wm_resize_window(int handle, uint32_t width, uint32_t height)
     }
 
     gfx_surface_destroy_ex(&w->client);
+    gfx_surface_destroy_ex(&w->shadow.mask);
     w->client = replacement;
     w->acrylic_dirty = 1;
     w->width = width;
@@ -636,6 +639,7 @@ void wm_test_reset(void)
         end_drag(&windows[i]);
         windows[i].active = 0;
         gfx_surface_destroy_ex(&windows[i].client);
+        gfx_surface_destroy_ex(&windows[i].shadow.mask);
         windows[i].flags = 0;
         windows[i].x = 0;
         windows[i].y = 0;
@@ -662,6 +666,7 @@ int wm_test_install_window(int32_t x, int32_t y, uint32_t w, uint32_t h)
             windows[i].width = w;
             windows[i].height = h;
             gfx_surface_destroy_ex(&windows[i].client);
+            gfx_surface_destroy_ex(&windows[i].shadow.mask);
             windows[i].flags = WM_FLAG_VISIBLE | WM_FLAG_DECORATED;
             windows[i].z_order = (int32_t)i;
             windows[i].dragging = 0;
@@ -739,7 +744,7 @@ void wm_fill_rect(int handle, uint32_t x, uint32_t y,
  * path.  Alpha 0x00 is treated as fully transparent and renders nothing.
  * fb_put_pixel/fb_fill_rect write directly (no alpha check).
  */
-static void draw_decorations(const struct wm_window *w)
+static void draw_decorations(struct wm_window *w)
 {
     gfx_surface_t scr;
     uint32_t ow = outer_width(w);
@@ -754,8 +759,7 @@ static void draw_decorations(const struct wm_window *w)
                      fb_get_width(), fb_get_height(), fb_get_stride());
 
     /* ---- 1. Drop shadow ---- */
-    gfx_drop_shadow(&scr,
-                    (uint32_t)w->x, (uint32_t)w->y,
+    gfx_cached_shadow(&w->shadow, &scr, w->x, w->y,
                     ow, oh,
                     focused ? 10 : 5,
                     WM_CORNER_RADIUS,
