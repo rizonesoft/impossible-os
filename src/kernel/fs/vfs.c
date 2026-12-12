@@ -590,6 +590,11 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int 
     if (node->delete_on_close || node->delete_disposition)
         VFS_OPEN_FAIL(VFS_OPEN_EDELETE);
 
+    /* The node exists now (found, or just created): the driver is asked to
+     * open it, never to create it, so a read-only volume opens an existing
+     * file for FILE_OPEN_IF. */
+    flags &= ~(VFS_O_CREATE | VFS_O_EXCL);
+
     /* Share-mode check: only for files, not directories */
     if ((node->type & VFS_FILE) && node->ref_count > 0) {
         if (vfs_check_sharing(node, flags, share) != 0)
@@ -625,7 +630,7 @@ struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int 
 
 #undef VFS_OPEN_FAIL
 
-int vfs_commit_open(struct vfs_node *node, uint32_t flags)
+int vfs_commit_open(struct vfs_node *node, int slot, uint32_t flags)
 {
     if (!node)
         return -1;
@@ -633,6 +638,10 @@ int vfs_commit_open(struct vfs_node *node, uint32_t flags)
      * it: vfs_open_node masks it); a truncate the driver refuses fails. */
     if ((flags & VFS_O_TRUNC) && (node->type & VFS_FILE) && vfs_truncate_node(node, 0) != 0)
         return -1;
+    /* A supersede reserved delete only to replace the file: once replaced,
+     * its slot keeps the access the handle has (delete only if asked). */
+    if ((flags & VFS_O_SUPERSEDE) && slot >= 0 && slot < VFS_MAX_HANDLES && node->open_handles[slot].active)
+        node->open_handles[slot].access_mode = vfs_share_access(flags & ~VFS_O_SUPERSEDE);
     /* Delete-pending from here on: new opens without delete-on-close are
      * refused, and the last handle's close unlinks the file. */
     if (flags & VFS_O_DELETE_ON_CLOSE)
@@ -647,10 +656,11 @@ struct vfs_node *vfs_open(const char *path, uint32_t flags)
 
     if (!node)
         return (struct vfs_node *)0;
-    if (vfs_commit_open(node, flags) != 0) {
+    if (vfs_commit_open(node, slot, flags) != 0) {
         (void)vfs_close_slot(node, slot);
         return (struct vfs_node *)0;
     }
+    flags &= ~VFS_O_SUPERSEDE;   /* as its slot now records it */
     /* A raw opener keeps no slot: vfs_close finds its entry by access. */
     if (slot >= 0)
         node->open_handles[slot].owned = 0;

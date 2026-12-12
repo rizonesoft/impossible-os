@@ -2428,7 +2428,7 @@ static void test_fat32_open_node_survives_other_listing(void)
  * open that would change a file and every create; a read open still opens. */
 static void test_fat32_read_only_refuses_changing_opens(void)
 {
-    static const uint32_t refused[] = { VFS_O_WRITE, VFS_O_APPEND, VFS_O_CREATE, VFS_O_TRUNC, VFS_O_SUPERSEDE,
+    static const uint32_t refused[] = { VFS_O_WRITE, VFS_O_APPEND, VFS_O_TRUNC, VFS_O_SUPERSEDE,
                                         VFS_O_DELETE, VFS_O_DELETE_ON_CLOSE };
     struct fx_volume fx;
     struct fat32_file root;

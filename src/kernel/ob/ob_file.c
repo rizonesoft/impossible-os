@@ -185,7 +185,7 @@ HANDLE ob_file_open_uncommitted(const char *path, uint32_t access, FILE_OBJECT *
 
 int ob_file_commit(FILE_OBJECT *fo)
 {
-    return vfs_commit_open(fo->vfs_node, fo->access);
+    return vfs_commit_open(fo->vfs_node, fo->vfs_slotted ? fo->vfs_slot : -1, fo->access);
 }
 
 HANDLE ob_create_file_handle(const char *path, uint32_t access)

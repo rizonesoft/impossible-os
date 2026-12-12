@@ -144,7 +144,7 @@ static int ntfs_vfs_open(struct vfs_node *node, uint32_t flags)
     (void)node;
     /* Read-only: refuse every open that would change the file -- writing,
      * appending, creating, truncating and deleting, delete-on-close too. */
-    if (flags & (VFS_O_WRITE | VFS_O_APPEND | VFS_O_CREATE | VFS_O_TRUNC | VFS_O_SUPERSEDE | VFS_O_DELETE |
+    if (flags & (VFS_O_WRITE | VFS_O_APPEND | VFS_O_TRUNC | VFS_O_SUPERSEDE | VFS_O_DELETE |
                  VFS_O_DELETE_ON_CLOSE))
         return -VFS_OPEN_EROFS;
     return 0;

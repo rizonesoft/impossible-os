@@ -790,7 +790,9 @@ static uint32_t s43_active_slots(void)
 static int s43_open(struct vfs_node *node, uint32_t flags)
 {
     (void)node;
-    if (s43_read_only && (flags & (VFS_O_WRITE | VFS_O_APPEND | VFS_O_TRUNC | VFS_O_DELETE | VFS_O_DELETE_ON_CLOSE)))
+    /* VFS_O_CREATE too: the driver must never be asked to create here */
+    if (s43_read_only && (flags & (VFS_O_WRITE | VFS_O_APPEND | VFS_O_CREATE | VFS_O_TRUNC | VFS_O_DELETE |
+                                   VFS_O_DELETE_ON_CLOSE)))
         return -VFS_OPEN_EROFS;
     return 0;
 }
@@ -1356,6 +1358,12 @@ static void test_nt_create_failed_delivery_keeps_file(void)
         x1 = 0;
         TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN, 0, 0, &x1), (uint64_t)STATUS_SUCCESS,
                        "while a read open of it opens");
+        if (x1)
+            NtClose(&task_current()->handle_table, x1);
+        x1 = 0;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN_IF, 0, 0, &x1), (uint64_t)STATUS_SUCCESS,
+                       "and so does FILE_OPEN_IF of the existing file");
+        TEST_ASSERT_EQ(s43_iosb.Information, (uint64_t)FILE_OPENED, "as FILE_OPENED");
         s43_read_only = 0;
         if (x1)
             NtClose(&task_current()->handle_table, x1);
@@ -1421,6 +1429,24 @@ static void test_nt_create_failed_delivery_keeps_file(void)
                        "with no other open, a supersede needs no write access");
         TEST_ASSERT_EQ(s43_truncate_calls, 1u, "and replaces the file");
         TEST_ASSERT_EQ(s43_iosb.Information, (uint64_t)FILE_SUPERSEDED, "as FILE_SUPERSEDED");
+        rd = 0;
+        s43_share = VFS_SHARE_READ;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN, 0, 0, &rd), (uint64_t)STATUS_SUCCESS,
+                       "the superseding reader holds no delete: a reader not sharing delete opens beside it");
+        s43_share = 7;
+        if (rd)
+            NtClose(&task_current()->handle_table, rd);
+        if (sx)
+            NtClose(&task_current()->handle_table, sx);
+        sx = rd = 0;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ | DELETE, FILE_SUPERSEDE, 0, 0, &sx),
+                       (uint64_t)STATUS_SUCCESS, "a supersede that asks for DELETE replaces the file");
+        s43_share = VFS_SHARE_READ;
+        TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ, FILE_OPEN, 0, 0, &rd),
+                       (uint64_t)STATUS_SHARING_VIOLATION, "and keeps it: a reader not sharing delete is refused");
+        s43_share = 7;
+        if (rd)
+            NtClose(&task_current()->handle_table, rd);
         if (sx)
             NtClose(&task_current()->handle_table, sx);
     }

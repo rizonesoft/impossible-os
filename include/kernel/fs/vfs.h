@@ -195,7 +195,9 @@ struct vfs_node *vfs_open(const char *path, uint32_t flags);
  * reserves a share slot (*slot, -1 for a directory) and holds the node; it
  * truncates and marks nothing. vfs_commit_open then does what `flags` asks
  * that cannot be undone: VFS_O_TRUNC truncates, VFS_O_DELETE_ON_CLOSE makes
- * the file delete-pending. */
+ * the file delete-pending, and a supersede's `slot` drops the delete it
+ * reserved only to replace the file. A driver's open never sees
+ * VFS_O_CREATE: the VFS creates, then opens. */
 /* Why vfs_open_node refused an open (*err; 0 when it opened). */
 #define VFS_OPEN_ENOENT        1   /* no such file, or no drive */
 #define VFS_OPEN_EEXIST        2   /* VFS_O_EXCL: the name exists */
@@ -207,7 +209,7 @@ struct vfs_node *vfs_open(const char *path, uint32_t flags);
 #define VFS_OPEN_EROFS         8   /* the volume is read-only: a driver's open
                                     * returns -VFS_OPEN_EROFS to say so */
 struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot, int *err);
-int vfs_commit_open(struct vfs_node *node, uint32_t flags);
+int vfs_commit_open(struct vfs_node *node, int slot, uint32_t flags);
 
 /* Close one open. vfs_close_slot releases the exact share slot its open
  * reserved; vfs_close, which knows no slot, an entry with the node's last

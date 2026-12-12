@@ -606,6 +606,8 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 - [ ] FAT32 links a new cluster only after it is zeroed (`fat32_zero_cluster` result checked in extend, first write and create) and after its allocation reached disk (XREF: 02-kernel-core/TODO-12 section 43)
 - [ ] A failed IXFS overwrite of an inline file keeps its bytes: the truncated inode is built in a copy and published only after it is written (XREF: 02-kernel-core/TODO-12 section 43)
 - [ ] NTFS stat fails, not zeroes, when the MFT record cannot be read, and a data attribute in an extension record gives the true size (XREF: 02-kernel-core/TODO-12 section 43)
+- [ ] The read-only file attribute holds: queries report it, a write, overwrite or supersede open is STATUS_ACCESS_DENIED, delete-on-close and a delete disposition STATUS_CANNOT_DELETE (XREF: 02-kernel-core/TODO-12 section 43)
+- [ ] Directory opens honour native ShareAccess: share accounting with no 4-slot limit per node, so a directory many processes open is not refused (XREF: 02-kernel-core/TODO-12 section 43)
 
 **Test checkpoint:** `FAT32: a half-linked cluster stays allocated`, `FAT32: an open node keeps its directory`, `VFS: a truncate publishes the size under its lock` and `ntfs: a listing needs no node per entry` pass, and each fails with its fix removed.
 

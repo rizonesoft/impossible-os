@@ -143,8 +143,8 @@ static int fat32_file_open(struct vfs_node *node, uint32_t flags)
 
     /* A read-only volume refuses every open that would change the file. */
     if (vol && vol->read_only &&
-        (flags & (VFS_O_WRITE | VFS_O_APPEND | VFS_O_CREATE | VFS_O_TRUNC | VFS_O_SUPERSEDE |
-                  VFS_O_DELETE | VFS_O_DELETE_ON_CLOSE)))
+        (flags & (VFS_O_WRITE | VFS_O_APPEND | VFS_O_TRUNC | VFS_O_SUPERSEDE | VFS_O_DELETE |
+                  VFS_O_DELETE_ON_CLOSE)))
         return -VFS_OPEN_EROFS;
     return 0;
 }

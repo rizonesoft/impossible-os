@@ -374,7 +374,7 @@ static void test_ntfs_listing_metadata_without_nodes(void)
 static void test_ntfs_read_only_open_policy(void)
 {
     const struct vfs_ops *ops = ntfs_test_file_ops();
-    static const uint32_t refused[] = { VFS_O_WRITE, VFS_O_APPEND, VFS_O_CREATE, VFS_O_TRUNC,
+    static const uint32_t refused[] = { VFS_O_WRITE, VFS_O_APPEND, VFS_O_TRUNC, VFS_O_SUPERSEDE,
                                         VFS_O_DELETE, VFS_O_DELETE_ON_CLOSE };
     struct vfs_node node;
 
