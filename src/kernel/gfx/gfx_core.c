@@ -247,6 +247,28 @@ static uint64_t wide_root(wide_t n)
     return root;
 }
 
+/* Emit a rectangular band as one run when the rows are packed.
+ * Damage stays in device coordinates even for a strided subview. */
+static void solid_band(gfx_surface_t *s, gfx_box_t b, uint32_t color)
+{
+    int64_t width = b.x1 - b.x0;
+    if (width == s->stride) {
+        mem_set32(s->pixels + b.y0 * s->stride, color, width * (b.y1 - b.y0));
+        return;
+    }
+    for (int64_t y = b.y0; y < b.y1; ++y)
+        mem_set32(s->pixels + y * s->stride + b.x0, color, width);
+}
+
+/* First logical row where the circle reaches a given horizontal
+ * distance in sixteenths. Invert the same half-pixel equation used
+ * below. A reach of 16*r starts at the straight center band. */
+static int64_t corner_start(uint64_t r, uint64_t reach)
+{
+    wide_t rest = ((wide_t)r * r << 8) - (wide_t)reach * reach;
+    return r - (wide_root(rest >> 6) + 1) / 2;
+}
+
 static void rounded_span(gfx_surface_t *s, const gfx_transform_t *m, gfx_box_t *damage,
                          int64_t y, int64_t left, int64_t right, gfx_color_t color)
 {
@@ -266,18 +288,47 @@ void gfx_fill_rounded_rect(gfx_surface_t *s, int32_t x, int32_t y,
     gfx_transform_t m = gfx_mapping(s);
     gfx_box_t b = gfx_intersection(m.clip, gfx_map_box(&m, x, y, w, h));
     if (gfx_empty(b) || !GFX_ALPHA(color)) return;
-    uint64_t r = gfx_min(radius, gfx_min(w, h) / 2);
+    int64_t r = gfx_min(radius, gfx_min(w, h) / 2);
+    /* Clip vertically using the innermost visible source column. An
+     * edge with nonzero coverage needs ceil(16/alpha) sixteenths. */
+    int64_t first = gfx_sample(b.x0, m.tx, m.sx) - x;
+    int64_t last = gfx_sample(b.x1 - 1, m.tx, m.sx) - x;
+    int64_t near = gfx_min(last, w - 1 - first);
+    if (near < r) {
+        uint32_t alpha = GFX_ALPHA(color);
+        int64_t skip = corner_start(r, (r - near - 1) * 16 + (15 + alpha) / alpha);
+        b.y0 = gfx_max(b.y0, gfx_edge((int64_t)y + skip, m.ty, m.sy));
+        b.y1 = gfx_min(b.y1, gfx_edge((int64_t)y + h - skip, m.ty, m.sy));
+        if (gfx_empty(b)) return;
+    }
+    int64_t far = gfx_min(first, w - 1 - last);
+    int64_t full = far >= r ? 0 : corner_start(r, (r - far) * 16);
+    int64_t full_start = gfx_edge((int64_t)y + full, m.ty, m.sy);
+    int64_t full_end = gfx_edge((int64_t)y + h - full, m.ty, m.sy);
     gfx_box_t damage = {b.x1, b.y1, 0, 0};
     for (int64_t py = b.y0; py < b.y1;) {
+        if (py >= full_start && py < full_end) {
+            int64_t end = gfx_min(b.y1, full_end);
+            if (GFX_ALPHA(color) == 255)
+                solid_band(s, (gfx_box_t){b.x0, py, b.x1, end}, color);
+            else
+                for (int64_t yy = py; yy < end; ++yy)
+                    for (int64_t xx = b.x0; xx < b.x1; ++xx)
+                        gfx_blend_pixel(s, xx, yy, color);
+            gfx_extend(&damage, b.x0, b.x1, py);
+            gfx_extend(&damage, b.x0, b.x1, end - 1);
+            py = end;
+            continue;
+        }
         int64_t row = (m.sy == GFX_ONE ? py - (m.ty >> 16) : gfx_sample(py, m.ty, m.sy)) - y;
-        uint64_t edge = gfx_min(row, h - 1 - row);
+        int64_t edge = gfx_min(row, h - 1 - row);
         int64_t left = x, right = (int64_t)x + w;
         uint32_t a = 0;
         if (edge < r) {
             /* Half-pixel centers, expressed in sixteenths for coverage.
              * 2*r fits uint32. Widen before applying the extra precision. */
             uint64_t dy = 2 * (r - edge) - 1;
-            uint64_t dx = wide_root((wide_t)(4 * r * r - dy * dy) << 6);
+            uint64_t dx = wide_root((wide_t)(4UL * r * r - dy * dy) << 6);
             int64_t inset = r - dx / 16;
             left += inset;
             right -= inset;
@@ -509,6 +560,16 @@ static void draw_stroke(gfx_surface_t *s, gfx_box_t clip, int64_t x, int64_t y,
     int64_t lower = gfx_max(b.x0, gfx_min(b.x1 - 1, dy < 0 ? x : x + dx));
     int64_t first = stroke_bound(&columns, upper, b.y0, b.y1, 0);
     int64_t end = stroke_bound(&columns, lower, b.y0, b.y1, 1);
+    if (first >= end) return;
+    /* A convex stroke containing the four corners covers the band.
+     * This includes a full-height one-pixel column at stride one. */
+    if (!stroke_side(&line, b.x0, first) && !stroke_side(&line, b.x1 - 1, first) &&
+        !stroke_side(&line, b.x0, end - 1) && !stroke_side(&line, b.x1 - 1, end - 1)) {
+        gfx_box_t band = {b.x0, first, b.x1, end};
+        solid_band(s, band, color);
+        gfx_damage(s, band);
+        return;
+    }
     gfx_box_t damage = {b.x1, b.y1, 0, 0};
     for (int64_t v = first; v < end; ++v) {
         int64_t begin = stroke_bound(&line, v, b.x0, b.x1, 0);

@@ -172,6 +172,12 @@ static void test_shared_views(void)
         gfx_draw_line(&dc.target, x, y, rows / 2 - x, rows - 1 - y, 1, 3 + rev);
         assert(dirty.count == 1 && dirty.rects[0].h == 1 && p[0] == 3 + rev);
     }
+    gfx_dirty_reset(&dirty);
+    gfx_fill_rounded_rect(&dc.target, 0, 0, 1u << 31, 1u << 31, 1u << 30, 0xffffffff);
+    assert(!dirty.count);
+    gfx_draw_line(&dc.target, 0, 0, 0, rows - 1, 2, 7);
+    assert(dirty.count == 1 && dirty.rects[0].h == rows);
+    for (unsigned i = 0; i < rows; ++i) assert(p[i] == 7);
     for (unsigned w = 2047; w <= 2048; ++w) {
         gfx_surface_init(&s, p, w, 2048, 2048);
         for (unsigned i = 0; i < 2048; ++i) p[i*2048 + 2047] = 0;
@@ -341,12 +347,48 @@ int main(void)
         assert(dirty.count == 1 && !dirty.rects[0].x && !dirty.rects[0].y &&
                dirty.rects[0].w == 1 && dirty.rects[0].h == 46);
     }
+    for (unsigned rev = 0; rev < 2; ++rev) {
+        gfx_surface_init(&s, column, 16, 16, 16);
+        gfx_dirty_reset(&dirty);
+        assert(!gfx_state_init(&dc, &s, &dirty));
+        assert(!gfx_scale_q16(&dc, 64 * GFX_ONE, 64 * GFX_ONE));
+        int x0 = -2147483647 - 1, x1 = 2147483646;
+        memset(column, 0, sizeof column);
+        int a = rev ? x1 : x0, b = rev ? x0 : x1;
+        gfx_draw_line(&dc.target, a, a / 2, b, b / 2, 0, 1);
+        for (unsigned i = 0; i < 256; ++i)
+            assert(column[i] == (i / 16 == (i % 16 + 1 - rev) / 2));
+        assert(dirty.count == 1 && !dirty.rects[0].x && !dirty.rects[0].y &&
+               dirty.rects[0].w == 16 && dirty.rects[0].h == 9 - rev);
+    }
     int prior = errors;
     gfx_draw_line(&dc.target, 0, 0, 0, 0, 524288, 5);
     assert(column[0] == 5 && column[63] == 5 && errors == prior);
     gfx_dirty_reset(&dirty);
     gfx_draw_line(&dc.target, 0, 0, 0, 0, 524289, 6);
     assert(errors == prior + 1 && !dirty.count && column[0] == 5 && column[63] == 5);
+    gfx_surface_init(&s, column, 1, 14, 1);
+    assert(!gfx_state_init(&dc, &s, &dirty));
+    for (unsigned alpha = 1; alpha <= 255; ++alpha) {
+        gfx_dirty_reset(&dirty);
+        memset(column, 0, sizeof column);
+        gfx_fill_rounded_rect(&dc.target, 0, 0, 14, 14, 7, (alpha << 24) | 0xffffff);
+        unsigned first = 14;
+        for (unsigned i = 0; i < 14; ++i) {
+            int dy = 13 - 2 * (int)i;
+            unsigned reach = 0;
+            for (int v = 97; v <= 112; ++v)
+                if (v*v <= 64 * (196 - dy*dy)) ++reach;
+            unsigned opacity = alpha * reach / 16;
+            if (opacity && first == 14) first = i;
+            assert(column[i] == opacity * 0x01010101u);
+        }
+        assert(dirty.count == (first < 14));
+        if (dirty.count) {
+            assert(!dirty.rects[0].x && dirty.rects[0].w == 1);
+            assert(dirty.rects[0].y == (int)first && dirty.rects[0].h == 14 - 2 * first);
+        }
+    }
     test_thin_clipping();
     test_strokes();
     test_shared_mapping();
