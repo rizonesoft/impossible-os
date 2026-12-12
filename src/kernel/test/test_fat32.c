@@ -291,6 +291,58 @@ static void test_fat32_short_tail_follows_base(void)
     fx_close(&fx);
 }
 
+/* A long name whose first 98 aliases are taken gets ~99 from one walk of the
+ * directory, not one walk per tail tried; a directory that cannot be read
+ * gives no alias at all. */
+static void test_fat32_alias_tails_from_one_walk(void)
+{
+    struct fx_volume fx;
+    uint32_t *fat;
+    uint8_t sfn[11];
+    uint32_t c, e, n = 0;
+    const uint32_t deleted = 10u, live = 7u;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+
+    fat = (uint32_t *)(fx.disk + FX_RESERVED * 512u);
+    for (c = 0; c < deleted + live; c++) {
+        uint32_t cl = FX_ROOT_CLUSTER + c;
+        struct fat32_dir_entry *de = (struct fat32_dir_entry *)
+            (fx.disk + (uint64_t)cluster_to_sector(fx.vol, cl) * 512u);
+
+        for (e = 0; e < 512u / sizeof(*de); e++) {
+            if (c < deleted || n >= 98u) {
+                de[e].name[0] = (c < deleted) ? 0xE5 : 0x00;
+                continue;
+            }
+            n++;
+            if (n < 10u) {
+                memcpy(de[e].name, "LONGNA~0TXT", 11);
+                de[e].name[7] = (uint8_t)('0' + n);
+            } else {
+                memcpy(de[e].name, "LONGN~00TXT", 11);
+                de[e].name[6] = (uint8_t)('0' + n / 10u);
+                de[e].name[7] = (uint8_t)('0' + n % 10u);
+            }
+            de[e].attr = FAT32_ATTR_ARCHIVE;
+        }
+        fat[cl] = (c + 1u < deleted + live) ? cl + 1u : 0x0FFFFFFFu;
+    }
+
+    fx.data_reads = 0;
+    TEST_ASSERT_EQ(fat32_generate_sfn(fx.vol, FX_ROOT_CLUSTER, "longnamefile.txt", sfn), 0,
+                   "the 99th alias is free");
+    TEST_ASSERT(memcmp(sfn, "LONGN~99TXT", 11) == 0, "and it is the one generated");
+    TEST_ASSERT(fx.data_reads <= deleted + live, "from one walk of the directory");
+
+    fx.fail_read_lba = cluster_to_sector(fx.vol, FX_ROOT_CLUSTER + 3u);
+    TEST_ASSERT(fat32_generate_sfn(fx.vol, FX_ROOT_CLUSTER, "longnamefile.txt", sfn) != 0,
+                "an unreadable directory gives no alias");
+    fx.fail_read_lba = FX_NO_FAULT;
+    fx_close(&fx);
+}
+
 /* Entries after the first 0x00 are free whatever they hold. A new run must stay
  * in front of them, where readers look, and must not bring them back to life. */
 static void test_fat32_stale_bytes_after_terminator(void)
@@ -527,6 +579,32 @@ static void test_fat32_empty_listing_is_cached(void)
     fx.data_reads = 0;
     TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "MISSING.TXT") == NULL, "nor the second time");
     TEST_ASSERT_EQ(fx.data_reads, 0u, "which reads no directory cluster");
+    fx_close(&fx);
+}
+
+/* An overwrite inside a file changes no directory entry, so it keeps the
+ * listing; a write that grows the file changes its size and drops it. */
+static void test_fat32_overwrite_keeps_listing(void)
+{
+    struct fx_volume fx;
+    struct fat32_file root;
+    struct vfs_node *a;
+
+    TEST_ASSERT_EQ(fx_open(&fx), 0, "fixture volume allocated");
+    if (!fx.vol || !fx.disk) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_create_file_vol(fx.vol, FX_ROOT_CLUSTER, "a.txt"), 0, "file created");
+    scache_flush(fx.vol);
+    fx_root_dir(&fx, &root);
+    a = fat32_dir_ops.finddir(&root.node, "a.txt");
+    TEST_ASSERT(a != NULL, "a.txt found");
+    if (!a) { fx_close(&fx); return; }
+    TEST_ASSERT_EQ(fat32_file_ops.write(a, 0, 4, (const uint8_t *)"abcd"), 4, "the file is written");
+
+    TEST_ASSERT(fat32_dir_ops.finddir(&root.node, "MISSING.TXT") == NULL, "a missing name is listed once");
+    TEST_ASSERT_EQ(fat32_file_ops.write(a, 1, 2, (const uint8_t *)"XY"), 2, "an overwrite inside it");
+    TEST_ASSERT_EQ(fx.vol->dir_cache_valid, 1, "keeps the listing");
+    TEST_ASSERT_EQ(fat32_file_ops.write(a, 4, 2, (const uint8_t *)"ef"), 2, "a write past its end");
+    TEST_ASSERT_EQ(fx.vol->dir_cache_valid, 0, "drops it");
     fx_close(&fx);
 }
 
@@ -2729,6 +2807,10 @@ void test_register_fat32(void)
                             test_fat32_full_listing_stops_reading, TEST_CAT_FS);
     test_suite_register_cat("FAT32: an empty listing is cached like any other",
                             test_fat32_empty_listing_is_cached, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: an overwrite inside a file keeps the listing",
+                            test_fat32_overwrite_keeps_listing, TEST_CAT_FS);
+    test_suite_register_cat("FAT32: alias tails come from one walk of the directory",
+                            test_fat32_alias_tails_from_one_walk, TEST_CAT_FS);
     test_suite_register_cat("FAT32: out-of-range directory chain is refused intact",
                             test_fat32_chain_out_of_range, TEST_CAT_FS);
     test_suite_register_cat("FAT32: last cluster takes the tightest bound",

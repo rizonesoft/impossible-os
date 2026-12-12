@@ -166,9 +166,68 @@ static void sfn_apply_tail(uint8_t *sfn, int base_len, int tail)
     sfn[pos] = (uint8_t)('0' + (tail % 10));
 }
 
+/* Which numeric tails of `base` the directory already holds, in one walk:
+ * used[t] is set for every live short name equal to `base` with tail t. 0 after
+ * a complete walk, -1 when the directory could not be read to its end. */
+static int sfn_scan_tails(struct fat32_volume *vol, uint32_t dir_cluster, const uint8_t *base,
+                          int base_len, uint8_t used[FAT32_SFN_MAX_TAIL + 1])
+{
+    uint32_t bytes_per_cluster = vol->bpb.sectors_per_cluster * 512;
+    uint32_t cur_cluster = dir_cluster;
+    struct fat32_chain_walk walk = FAT32_CHAIN_WALK_INIT;
+    uint8_t *cluster_buf;
+    int result = -1;
+
+    cluster_buf = (uint8_t *)kmalloc(bytes_per_cluster);
+    if (!cluster_buf)
+        return -1;
+
+    while (cur_cluster >= 2 && cur_cluster < FAT32_EOC) {
+        uint32_t i;
+
+        if (fat32_chain_visit(vol, cur_cluster, &walk) != 0 ||
+            fat32_read_sectors_multi(vol, cluster_to_sector(vol, cur_cluster),
+                                     vol->bpb.sectors_per_cluster, cluster_buf) != 0)
+            goto out;
+
+        for (i = 0; i < bytes_per_cluster; i += 32) {
+            const struct fat32_dir_entry *de = (const struct fat32_dir_entry *)&cluster_buf[i];
+            uint8_t cand[11];
+            int p = 0, t = 0, k;
+
+            if (de->name[0] == 0x00) { result = 0; goto out; }
+            if (de->name[0] == 0xE5 || de->attr == FAT32_ATTR_LFN || (de->attr & FAT32_ATTR_VOLUME_ID))
+                continue;
+            while (p < 8 && de->name[p] != '~')
+                p++;
+            for (k = p + 1; k < 8 && de->name[k] >= '0' && de->name[k] <= '9' && t <= FAT32_SFN_MAX_TAIL; k++)
+                t = t * 10 + (de->name[k] - '0');
+            if (p >= 8 || t < 1 || t > FAT32_SFN_MAX_TAIL)
+                continue;
+            for (k = 0; k < 11; k++)
+                cand[k] = base[k];
+            sfn_apply_tail(cand, base_len, t);
+            for (k = 0; k < 11 && cand[k] == de->name[k]; k++)
+                ;
+            if (k == 11)
+                used[t] = 1;
+        }
+
+        if (fat32_next_cluster_checked(vol, cur_cluster, &cur_cluster) != 0)
+            goto out;
+    }
+    result = 0;
+
+out:
+    kfree(cluster_buf);
+    return result;
+}
+
 int fat32_generate_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
                         const char *name, uint8_t *sfn)
 {
+    uint8_t used[FAT32_SFN_MAX_TAIL + 1];
+    uint8_t base[11];
     int tail;
     int base_len = 0;
 
@@ -183,13 +242,21 @@ int fat32_generate_sfn(struct fat32_volume *vol, uint32_t dir_cluster,
     while (base_len < 8 && sfn[base_len] != ' ')
         base_len++;
 
+    /* One walk finds every tail in use, rather than one walk per tail tried. */
+    for (tail = 0; tail < 11; tail++)
+        base[tail] = sfn[tail];
+    for (tail = 0; tail <= FAT32_SFN_MAX_TAIL; tail++)
+        used[tail] = 0;
+    if (sfn_scan_tails(vol, dir_cluster, base, base_len, used) != 0)
+        return -1;    /* the directory could not be read: no tail is known free */
     for (tail = 1; tail <= FAT32_SFN_MAX_TAIL; tail++) {
-        sfn_apply_tail(sfn, base_len, tail);
-        if (!sfn_exists_in_dir(vol, dir_cluster, sfn))
+        if (!used[tail]) {
+            sfn_apply_tail(sfn, base_len, tail);
             return 0;
+        }
     }
 
-    /* Every tail is taken, or the directory could not be read. */
+    /* Every tail is taken. */
     return -1;
 }
 

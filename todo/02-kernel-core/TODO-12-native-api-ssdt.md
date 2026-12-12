@@ -2290,6 +2290,8 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Fixed: the listing stops once its cache is full; a name past the cache is filed in 05-storage-filesystems/TODO-04 section 22
 - [x] An empty FAT32 listing was re-read on every lookup, and a full one read one cluster too many (performance pass at `2ce1c073f`, P2 + P3)
   - Fixed: `dir_cache_valid` marks a listing whatever its count (`fat32_dir_cache_invalidate`); the walk ends at the slot that fills the cache
+- [x] A FAT32 overwrite dropped the listing, and a long-name create scanned the directory once per alias tail (performance pass at `8f02ec587`, P2 x2)
+  - Fixed: a write drops the listing only when it touches the entry; `sfn_scan_tails` finds every taken tail in one walk
 
 
 

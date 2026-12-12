@@ -256,6 +256,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
     uint32_t cluster_offset;
     uint8_t *cluster_buf;
     int size_lost = 0;
+    int entry_touched = 0;   /* the directory entry may have changed: the listing is stale */
 
     if (!f || !buffer || size == 0 || !f->volume || f->volume->read_only)
         return -1;
@@ -286,6 +287,7 @@ static int fat32_file_write_vfs(struct vfs_node *node, uint32_t offset,
             return -1;
         }
         fat32_zero_cluster(vol, cluster);
+        entry_touched = 1;
 
         /* Point the directory entry at the new chain. A failed write fails
          * this write rather than storing data no entry reaches. The cluster is
@@ -410,6 +412,7 @@ fc_done:
         /* Only bytes that landed move the end: a write past the end that
          * stored nothing leaves the size as it was. */
         if (bytes_written != 0 && end_pos > f->file_size) {
+            entry_touched = 1;
             if (fat32_update_dir_size(vol, f->dir_cluster, f->first_cluster,
                                       end_pos) == 0) {
                 f->file_size = end_pos;
@@ -424,7 +427,9 @@ fc_done:
         }
     }
 
-    fat32_dir_cache_invalidate(vol);
+    /* An overwrite inside the file changes no entry, so the listing stays. */
+    if (entry_touched)
+        fat32_dir_cache_invalidate(vol);
     spin_unlock(&vol->lock);
 
     kfree(cluster_buf);
