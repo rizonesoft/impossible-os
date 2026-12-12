@@ -53,6 +53,43 @@ static void test_shared_mapping(void)
     munmap(b, 4096);
 }
 
+/* Sweep the complete source/global opacity grid against a rational
+ * source-over oracle. Use translucent and opaque destination pixels. */
+static void test_coverage(void)
+{
+    gfx_surface_t src, dst;
+    gfx_state_t dc;
+    gfx_dirty_tracker_t dirty;
+    uint32_t in, out;
+    gfx_surface_init(&src, &in, 1, 1, 1);
+    gfx_surface_init(&dst, &out, 1, 1, 1);
+    assert(!gfx_state_init(&dc, &dst, &dirty));
+    static const uint32_t samples[] = {0, 0x01010000, 0x40000040, 0xffffffff};
+    for (unsigned a = 0; a <= 255; ++a) {
+        in = (a << 24) | (a << 8) | (a / 2);
+        for (unsigned opacity = 0; opacity <= 255; ++opacity) {
+            for (unsigned k = 0; k < sizeof samples / sizeof samples[0]; ++k) {
+                out = samples[k];
+                uint32_t expected = 0;
+                for (unsigned shift = 0; shift <= 24; shift += 8) {
+                    int sc = (in >> shift) & 255, dc0 = (out >> shift) & 255;
+                    int delta = (sc * 255 - dc0 * (int)a) * (int)opacity;
+                    uint32_t channel = dc0 + delta / 65025 - (delta % 65025 < 0);
+                    expected |= channel << shift;
+                }
+                gfx_dirty_reset(&dirty);
+                gfx_blit_alpha(&dc.target, 0, 0, &src, opacity);
+                assert(out == expected);
+                assert(dirty.count == (expected != samples[k]));
+            }
+        }
+    }
+    in = 0xfe000000;
+    out = 0xffffffff;
+    for (unsigned i = 0; i < 255; ++i) gfx_blit_alpha(&dc.target, 0, 0, &src, 1);
+    assert(out == 0xff000000 && !live);
+}
+
 int main(void)
 {
     uint32_t row[] = {0xff000001, 0xff000002, 0xff000003, 0xff000004};
@@ -89,5 +126,6 @@ int main(void)
     gfx_blit_alpha(&dc.target, 0, 0, &s, 255);
     assert(!live && dirty.count == 1 && row[2] == before[1] && row[3] == before[1]);
     test_shared_mapping();
+    test_coverage();
     return 0;
 }

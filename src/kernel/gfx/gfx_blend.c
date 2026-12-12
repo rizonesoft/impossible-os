@@ -89,14 +89,13 @@ static inline uint32_t blend_channel(uint32_t src, uint32_t dst, unsigned shift,
     return (value > 255 ? 255 : value) << shift;
 }
 
-static inline void composite(uint32_t *out, uint32_t src, uint32_t coverage, uint8_t alpha)
+static inline uint32_t source_over(uint32_t d, uint32_t src, uint8_t alpha)
 {
-    if (coverage == 255 * 255) {
-        *out = src;
-        return;
-    }
-    uint32_t d = *out, weight = alpha * 255u, remaining = 255 * 255 - coverage;
-    *out = blend_channel(src, d, 24, weight, remaining) |
+    uint32_t coverage = (src >> 24) * alpha;
+    if (!coverage) return d;
+    if (coverage == 255 * 255) return src;
+    uint32_t weight = alpha * 255u, remaining = 255 * 255 - coverage;
+    return blend_channel(src, d, 24, weight, remaining) |
            blend_channel(src, d, 16, weight, remaining) |
            blend_channel(src, d, 8, weight, remaining) |
            blend_channel(src, d, 0, weight, remaining);
@@ -151,10 +150,9 @@ static void blit(gfx_surface_t *dst, int32_t dx, int32_t dy, const gfx_surface_t
         sampler_t col = first;
         int64_t left = to.x1, right = 0;
         for (int64_t x = to.x0; x < to.x1; ++x) {
-            uint32_t pixel = sp[col.index];
-            uint32_t coverage = (pixel >> 24) * alpha;
-            if (coverage >= 255) {
-                composite(dp + x, pixel, coverage, alpha);
+            uint32_t result = source_over(dp[x], sp[col.index], alpha);
+            if (result != dp[x]) {
+                dp[x] = result;
                 if (x < left) left = x;
                 right = x + 1;
             }
