@@ -263,6 +263,7 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
     uint32_t vfs_flags;
     int existed;
     HANDLE h;
+    FILE_OBJECT *fo;
     NTSTATUS ep;
 
     if (!out_handle || !oa)
@@ -306,10 +307,11 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
 
     /* Check if file exists before open (for IOSB Information) */
     {
-        struct vfs_node *probe = vfs_open(path, VFS_O_READ);
+        int probe_slot;
+        struct vfs_node *probe = vfs_open_node(path, VFS_O_READ, &probe_slot);
         existed = (probe != (struct vfs_node *)0);
         if (probe)
-            vfs_close(probe);
+            (void)vfs_close_slot(probe, probe_slot);
     }
 
     /* FILE_CREATE requires file not to exist */
@@ -325,7 +327,9 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
     }
 
     /* Use ob_create_file_handle for the open+wrap+handle allocation */
-    h = ob_create_file_handle(path, vfs_flags);
+    /* The handle is made and delivered before the open truncates the file
+     * or makes it delete-pending, so a call that fails changes neither. */
+    h = ob_file_open_uncommitted(path, vfs_flags, &fo);
     if (h == INVALID_HANDLE_VALUE) {
         nt_iosb(iosb, STATUS_UNSUCCESSFUL, 0);
         return STATUS_UNSUCCESSFUL;
@@ -341,12 +345,23 @@ static NTSTATUS nt_create_file(HANDLE *out_handle, ACCESS_MASK access,
 #endif
             ep = nt_put(out_handle, &h, sizeof(h));
         if (!NT_SUCCESS(ep)) {
-            /* The caller never learned the handle: it is closed, not left,
-             * and its open's delete-on-close is withdrawn first. */
-            ob_file_withdraw_delete(h);
+            /* The caller never learned the handle: it is closed, not left. */
             (void)ObpFreeHandle(&task_current()->handle_table, h);
+            ObDereferenceObject(fo);
             return ep;
         }
+        if (ob_file_commit(fo) != 0) {
+            /* The truncate failed: the handle the caller was given is
+             * closed and its slot cleared. */
+            HANDLE none = 0;
+
+            (void)ObpFreeHandle(&task_current()->handle_table, h);
+            ObDereferenceObject(fo);
+            (void)nt_put(out_handle, &none, sizeof(none));
+            nt_iosb(iosb, STATUS_UNSUCCESSFUL, 0);
+            return STATUS_UNSUCCESSFUL;
+        }
+        ObDereferenceObject(fo);
         switch (disposition) {
         case FILE_SUPERSEDE:
             info = existed ? FILE_SUPERSEDED : FILE_CREATED;

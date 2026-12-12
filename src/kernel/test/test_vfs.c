@@ -440,7 +440,7 @@ static void test_vfs_failed_delete_on_close_open(void)
     h[0] = vfs_open(fpath, VFS_O_READ | VFS_O_DELETE_ON_CLOSE);
     TEST_ASSERT_NOT_NULL(h[0], "a delete-on-close open with a free slot succeeds");
     if (h[0])
-        vfs_close_as(h[0], VFS_O_READ | VFS_O_DELETE_ON_CLOSE);
+        vfs_close(h[0]);
     TEST_ASSERT_EQ(test_doc_unlinks, 1u, "its last close unlinks the file");
     TEST_ASSERT_EQ(test_doc_ref_at_unlink, 1u, "while the closing handle still holds the node");
     TEST_ASSERT_EQ(test_doc_ref_at_close, 1u, "and the driver's close runs before the node is released");
@@ -457,6 +457,29 @@ static void test_vfs_failed_delete_on_close_open(void)
     for (i = 0; i < VFS_MAX_HANDLES; i++)
         opened += test_doc_file.open_handles[i].active;
     TEST_ASSERT_EQ(opened, 0u, "so the reader's close frees its slot and none is left behind");
+
+    /* Two readers, one sharing only reads: closing the other releases its
+     * own slot, so a writer is still refused. */
+    {
+        int s1, s2, sw;
+        struct vfs_node *r1 = vfs_open_node(fpath, VFS_O_READ | ((uint32_t)VFS_SHARE_READ << 8), &s1);
+        struct vfs_node *r2 = vfs_open_node(fpath, VFS_O_READ, &s2);
+        struct vfs_node *w;
+
+        TEST_ASSERT(r1 && r2, "two readers open");
+        if (r2)
+            vfs_close_slot(r2, s2);
+        w = vfs_open_node(fpath, VFS_O_WRITE, &sw);
+        TEST_ASSERT_NULL(w, "a writer is refused while the read-only-sharing reader is open");
+        if (w)
+            vfs_close_slot(w, sw);
+        if (r1)
+            vfs_close_slot(r1, s1);
+        w = vfs_open_node(fpath, VFS_O_WRITE, &sw);
+        TEST_ASSERT_NOT_NULL(w, "and admitted once it closes");
+        if (w)
+            vfs_close_slot(w, sw);
+    }
     (void)path;
     (void)vfs_unmount(letter);
 }

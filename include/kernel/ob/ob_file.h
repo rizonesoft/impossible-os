@@ -35,7 +35,9 @@ typedef struct file_object {
                                     * longer names the file, so path-mutating
                                     * setinfo fails closed under unveil until the
                                     * node-shared canonical path lands (TODO-12 s13) */
-    uint8_t          _stale_pad[3];
+    uint8_t          vfs_slotted; /* 1: closes the exact share slot vfs_slot */
+    int8_t           vfs_slot;    /* the VFS share slot its open reserved (-1: none) */
+    uint8_t          _stale_pad[1];
     char            *path;       /* canonical open path (kmalloc'd, exact length),
                                   * authoritative for unveil re-checks on an open
                                   * handle (vfs_node parent chains are unreliable on
@@ -64,10 +66,15 @@ void ob_file_type_init(void);
  */
 HANDLE ob_create_file_handle(const char *path, uint32_t access);
 
-/* The open behind handle `h` asked for delete-on-close, and its caller never
- * received the handle: its close deletes nothing. Called before the handle is
- * freed on a failed delivery. */
-void ob_file_withdraw_delete(HANDLE h);
+/* ob_create_file_handle in two steps, for a caller that must deliver the
+ * handle before the open may change the file. ob_file_open_uncommitted makes
+ * the handle with nothing truncated or marked, and keeps a reference on the
+ * object for the caller (*fo). ob_file_commit then truncates or marks
+ * delete-pending as the open asked. Either way the caller drops *fo's
+ * reference with ObDereferenceObject, after freeing the handle if the
+ * delivery or the commit failed. */
+HANDLE ob_file_open_uncommitted(const char *path, uint32_t access, FILE_OBJECT **fo);
+int ob_file_commit(FILE_OBJECT *fo);
 
 /* A handle to a file may do (VFS_O_READ, VFS_O_WRITE) what both it and the open
  * it came from may: a duplicate can have been given less. */

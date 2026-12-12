@@ -377,14 +377,16 @@ int main(void)
                                  rb[3] == 'd' && rb[4] == 'e',
                              "and the file still holds its five bytes");
                 {
-                    /* A delete-on-close open whose handle cannot be delivered
-                     * fails, and deletes nothing: the file outlives its last
-                     * handle below. */
+                    /* A delete-on-close open into a handle slot the caller
+                     * cannot write is refused by the probe, before anything
+                     * opens: the file outlives its last handle below. A
+                     * failure after the open is the kernel test "NT file: an
+                     * undelivered delete-on-close open deletes nothing". */
                     st = (long long)nt_syscall(SSDT_NtCreateFile, 0xFFFF800000001000ULL, 0x80010000ULL,
                                                NT_ARG(&coa), NT_ARG(&cblk[1]), 0ULL, 0ULL, 7ULL, 1ULL,
                                                0x1000ULL, 0ULL, 0ULL);
                     UTEST_ASSERT(((unsigned long long)st & 0xFFFFFFFFULL) == 0xC0000005ULL,
-                                 "a delete-on-close open with an undeliverable handle is refused");
+                                 "a delete-on-close open into a kernel handle slot is refused");
                 }
                 UTEST_ASSERT(sys_closehandle((long)ch[1]) == 0, "the new file's handle closes");
                 {

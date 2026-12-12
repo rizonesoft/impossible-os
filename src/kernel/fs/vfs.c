@@ -502,16 +502,17 @@ static void vfs_remove_handle(struct vfs_node *node, uint32_t access)
     }
 }
 
-struct vfs_node *vfs_open(const char *path, uint32_t flags)
+struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot)
 {
     const char *rest;
     int idx;
     int slot_idx = -1;
-    uint32_t prev_flags;
     struct vfs_node *node;
     /* Extract share mode from upper bits of flags (if provided) */
     uint32_t share = (flags >> 8) & 0x07;  /* bits 10:8 = share mode */
 
+    if (slot)
+        *slot = -1;
     /* Default share mode: share everything (compatible with existing callers) */
     if (share == 0)
         share = VFS_SHARE_READ | VFS_SHARE_WRITE | VFS_SHARE_DELETE;
@@ -571,36 +572,49 @@ struct vfs_node *vfs_open(const char *path, uint32_t flags)
             return (struct vfs_node *)0;  /* handle table full */
     }
 
-    /* Call the FS-specific open if available. A failed open leaves the
-     * node's flags as they were. */
-    prev_flags = node->flags;
-    node->flags = flags;
+    /* Call the FS-specific open if available. Nothing is truncated or
+     * marked here: that is vfs_commit_open's, once the opener can keep what
+     * it opened. */
     if (node->ops && node->ops->open) {
         if (node->ops->open(node, flags) != 0) {
             vfs_remove_handle_at(node, slot_idx);
-            node->flags = prev_flags;
             return (struct vfs_node *)0;
         }
     }
 
-    /* VFS-level VFS_O_TRUNC: after the FS-specific open succeeds and
-     * before ref_count++, truncate to zero. Files only -- directories
-     * already had TRUNC masked above. NULL truncate op or non-zero
-     * return fails the open and clears the exact handle slot. */
-    if ((flags & VFS_O_TRUNC) && (node->type & VFS_FILE)) {
-        if (vfs_truncate_node(node, 0) != 0) {
-            if (node->ops && node->ops->close)
-                node->ops->close(node);
-            vfs_remove_handle_at(node, slot_idx);
-            node->flags = prev_flags;
-            return (struct vfs_node *)0;
-        }
-    }
-
-    /* VFS_O_DELETE_ON_CLOSE is the handle's, applied when that handle closes
-     * (vfs_close_as), so an open whose caller never gets the handle deletes
-     * nothing. */
     node->ref_count++;
+    if (slot)
+        *slot = slot_idx;
+    return node;
+}
+
+int vfs_commit_open(struct vfs_node *node, uint32_t flags)
+{
+    if (!node)
+        return -1;
+    /* VFS_O_TRUNC truncates a file to zero (directories never get here with
+     * it: vfs_open_node masks it); a truncate the driver refuses fails. */
+    if ((flags & VFS_O_TRUNC) && (node->type & VFS_FILE) && vfs_truncate_node(node, 0) != 0)
+        return -1;
+    /* Delete-pending from here on: new opens without delete-on-close are
+     * refused, and the last handle's close unlinks the file. */
+    if (flags & VFS_O_DELETE_ON_CLOSE)
+        node->delete_on_close = 1;
+    return 0;
+}
+
+struct vfs_node *vfs_open(const char *path, uint32_t flags)
+{
+    int slot;
+    struct vfs_node *node = vfs_open_node(path, flags, &slot);
+
+    if (!node)
+        return (struct vfs_node *)0;
+    if (vfs_commit_open(node, flags) != 0) {
+        (void)vfs_close_slot(node, slot);
+        return (struct vfs_node *)0;
+    }
+    node->flags = flags;
     return node;
 }
 
@@ -613,42 +627,44 @@ int vfs_flush(struct vfs_node *node)
     return node->ops->flush(node);
 }
 
-int vfs_close_as(struct vfs_node *node, uint32_t flags)
+/* Release one open: its handle entry (none for a directory or slot < 0),
+ * the unlink a pending delete owes on the last close, the driver's close,
+ * then the reference. The node is held until the driver's close has run,
+ * so the driver keeps the node and its directory (FAT32 frees a slot only
+ * once no held node is it or names it) through the unlink and the close. */
+static int vfs_release(struct vfs_node *node)
 {
     int rc = 0;
 
-    if (!node)
-        return -1;
-
-    /* The handle's own entry: one opened with the same access. */
-    if (node->type & VFS_FILE)
-        vfs_remove_handle(node, flags);
-
-    /* A delete-on-close handle marks the file as it closes; the last handle
-     * unlinks it. The node is held until the driver's close has run, so the
-     * driver keeps the node and its directory (FAT32 frees a slot only once
-     * no held node is it or names it) through the unlink and the close. */
-    if (flags & VFS_O_DELETE_ON_CLOSE)
-        node->delete_on_close = 1;
     if (node->delete_on_close && node->ref_count <= 1) {
         if (node->parent && node->parent->ops && node->parent->ops->unlink)
             node->parent->ops->unlink(node->parent, node->name);
         node->delete_on_close = 0;
     }
-
     if (node->ops && node->ops->close)
         rc = node->ops->close(node);
-
     if (node->ref_count > 0)
         node->ref_count--;
     return rc;
+}
+
+int vfs_close_slot(struct vfs_node *node, int slot)
+{
+    if (!node)
+        return -1;
+    if (node->type & VFS_FILE)
+        vfs_remove_handle_at(node, slot);
+    return vfs_release(node);
 }
 
 int vfs_close(struct vfs_node *node)
 {
     if (!node)
         return -1;
-    return vfs_close_as(node, node->flags & ~(uint32_t)VFS_O_DELETE_ON_CLOSE);
+    /* No slot is known here: an entry with the node's last open access. */
+    if (node->type & VFS_FILE)
+        vfs_remove_handle(node, node->flags);
+    return vfs_release(node);
 }
 
 int vfs_read(struct vfs_node *node, uint32_t offset, uint32_t size, uint8_t *buffer)

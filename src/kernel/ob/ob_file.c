@@ -18,6 +18,15 @@
  * file_on_close -- called when the last handle to the file is closed.
  * Closes the underlying VFS node or pipe end.
  */
+/* The file object's open, closed: its own share slot when it reserved one. */
+static void ob_file_close_node(FILE_OBJECT *fo)
+{
+    if (fo->vfs_slotted)
+        (void)vfs_close_slot(fo->vfs_node, fo->vfs_slot);
+    else
+        (void)vfs_close(fo->vfs_node);
+}
+
 static void file_on_close(void *body, uint32_t handle_count)
 {
     FILE_OBJECT *fo = (FILE_OBJECT *)body;
@@ -28,7 +37,7 @@ static void file_on_close(void *body, uint32_t handle_count)
         pipe_close(fo->pipe_id, fo->pipe_end);
         fo->pipe_id = -1;
     } else if (fo->vfs_node) {
-        vfs_close_as(fo->vfs_node, __atomic_load_n(&fo->access, __ATOMIC_ACQUIRE));
+        ob_file_close_node(fo);
         fo->vfs_node = NULL;
     }
 }
@@ -45,7 +54,7 @@ static void file_on_delete(void *body)
         pipe_close(fo->pipe_id, fo->pipe_end);
         fo->pipe_id = -1;
     } else if (fo->vfs_node) {
-        vfs_close_as(fo->vfs_node, __atomic_load_n(&fo->access, __ATOMIC_ACQUIRE));
+        ob_file_close_node(fo);
         fo->vfs_node = NULL;
     }
     if (fo->path) {
@@ -79,14 +88,16 @@ void ob_file_type_init(void)
 
 /* --- Handle-based file operations ---------------------------------------- */
 
-HANDLE ob_create_file_handle(const char *path, uint32_t access)
+HANDLE ob_file_open_uncommitted(const char *path, uint32_t access, FILE_OBJECT **fo_out)
 {
     struct vfs_node *node;
+    int slot;
     FILE_OBJECT *fo;
     HANDLE h;
     char kpath[VFS_MAX_PATH];
     uint32_t plen = 0;
 
+    *fo_out = (FILE_OBJECT *)0;
     if (!path)
         return INVALID_HANDLE_VALUE;
 
@@ -106,17 +117,21 @@ HANDLE ob_create_file_handle(const char *path, uint32_t access)
     }
     kpath[plen] = '\0';
 
-    node = vfs_open(kpath, access);
+    /* Nothing is truncated or marked until the commit: every failure below
+     * only releases what the open reserved. */
+    node = vfs_open_node(kpath, access, &slot);
     if (!node)
         return INVALID_HANDLE_VALUE;
 
     fo = (FILE_OBJECT *)ob_alloc_object(ObpFileType);
     if (!fo) {
-        vfs_close_as(node, access & ~(uint32_t)VFS_O_DELETE_ON_CLOSE);
+        (void)vfs_close_slot(node, slot);
         return INVALID_HANDLE_VALUE;
     }
 
     fo->vfs_node = node;
+    fo->vfs_slotted = 1;
+    fo->vfs_slot = (int8_t)slot;
     fo->access   = access;
     fo->offset   = 0;
     mutex_init(&fo->pos_lock, "file_pos");
@@ -143,25 +158,33 @@ HANDLE ob_create_file_handle(const char *path, uint32_t access)
 
     h = ObpAllocateHandle(&task_current()->handle_table, fo, access, 0);
     if (h == INVALID_HANDLE_VALUE) {
-        /* No handle: the open's delete-on-close is withdrawn before the
-         * creation ref's drop closes the node (on_delete). */
-        __atomic_and_fetch(&fo->access, ~(uint32_t)VFS_O_DELETE_ON_CLOSE, __ATOMIC_RELEASE);
+        /* The creation ref's drop closes the open (on_delete). */
         ObDereferenceObject(fo);
         return INVALID_HANDLE_VALUE;
     }
-    /* Drop the creation ref -- the handle holds its own */
-    ObDereferenceObject(fo);
+    /* The creation ref is the caller's until it has committed. */
+    *fo_out = fo;
     return h;
 }
 
-void ob_file_withdraw_delete(HANDLE h)
+int ob_file_commit(FILE_OBJECT *fo)
 {
-    HANDLE_TABLE_ENTRY *entry = ObpLookupHandle(&task_current()->handle_table, h);
-    void *obj = entry ? __atomic_load_n(&entry->object, __ATOMIC_ACQUIRE) : (void *)0;
+    return vfs_commit_open(fo->vfs_node, fo->access);
+}
 
-    if (obj && OB_HEADER_FROM_BODY(obj)->type == ObpFileType)
-        __atomic_and_fetch(&((FILE_OBJECT *)obj)->access, ~(uint32_t)VFS_O_DELETE_ON_CLOSE,
-                           __ATOMIC_RELEASE);
+HANDLE ob_create_file_handle(const char *path, uint32_t access)
+{
+    FILE_OBJECT *fo;
+    HANDLE h = ob_file_open_uncommitted(path, access, &fo);
+
+    if (h == INVALID_HANDLE_VALUE)
+        return h;
+    if (ob_file_commit(fo) != 0) {
+        (void)ObpFreeHandle(&task_current()->handle_table, h);
+        h = INVALID_HANDLE_VALUE;
+    }
+    ObDereferenceObject(fo);
+    return h;
 }
 
 int ob_file_handle_may(const HANDLE_TABLE_ENTRY *entry, uint32_t access)

@@ -172,14 +172,23 @@ int vfs_unmount(char drive_letter);
  * Copies in -> out, uppercasing a-z. Preserves \, /, :. */
 void vfs_path_fold(const char *in, char *out, uint32_t max);
 
-/* Open a file/directory by path (e.g. "C:\\Users\\file.txt") */
+/* Open a file/directory by path (e.g. "C:\\Users\\file.txt"): the two
+ * steps below, closed again if the commit fails. */
 struct vfs_node *vfs_open(const char *path, uint32_t flags);
 
-/* Close a file/directory. vfs_close_as closes one handle opened with `flags`:
- * its own handle entry, and VFS_O_DELETE_ON_CLOSE in `flags` marks the file
- * for deletion as this handle closes (the last handle unlinks it). vfs_close
- * closes with the node's last open flags, without delete-on-close. */
-int vfs_close_as(struct vfs_node *node, uint32_t flags);
+/* An open in two steps, so an opener that can still fail (a handle to make
+ * and deliver) changes nothing it must undo. vfs_open_node checks the open,
+ * reserves a share slot (*slot, -1 for a directory) and holds the node; it
+ * truncates and marks nothing. vfs_commit_open then does what `flags` asks
+ * that cannot be undone: VFS_O_TRUNC truncates, VFS_O_DELETE_ON_CLOSE makes
+ * the file delete-pending. */
+struct vfs_node *vfs_open_node(const char *path, uint32_t flags, int *slot);
+int vfs_commit_open(struct vfs_node *node, uint32_t flags);
+
+/* Close one open. vfs_close_slot releases the exact share slot its open
+ * reserved; vfs_close, which knows no slot, an entry with the node's last
+ * open access. The last close of a delete-pending file unlinks it. */
+int vfs_close_slot(struct vfs_node *node, int slot);
 int vfs_close(struct vfs_node *node);
 
 /* The VFS read and write operations take a 32-bit offset. A handle position

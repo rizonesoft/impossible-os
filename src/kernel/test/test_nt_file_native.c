@@ -771,7 +771,31 @@ static void s35_conc_worker(void *arg)
  * the unlinks the VFS asks of it, so a deletion is seen whatever the system
  * drive's driver does. */
 static struct vfs_node s43_root, s43_file;
-static uint32_t s43_unlinks;
+static uint32_t s43_unlinks, s43_truncates;
+
+static int s43_truncate(struct vfs_node *node, uint64_t size)
+{
+    (void)node;
+    (void)size;
+    s43_truncates++;
+    return 0;
+}
+
+/* NtCreateFile on the test drive's file "F"; `deliver_fails` makes the copy
+ * of its handle to the caller fail. */
+static NTSTATUS s43_create(OBJECT_ATTRIBUTES *oa, uint32_t access, uint32_t disposition, uint32_t options,
+                           int deliver_fails, HANDLE *out)
+{
+    IO_STATUS_BLOCK iosb;
+    const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)out, access, (uint64_t)oa, (uint64_t)&iosb, 0, 0, 7,
+                                        disposition, options };
+    NTSTATUS st;
+
+    nt_create_test_fail_delivery(deliver_fails);
+    st = ssdt_dispatch_words(SSDT_NtCreateFile, w);
+    nt_create_test_fail_delivery(0);
+    return st;
+}
 
 static struct vfs_node *s43_finddir(struct vfs_node *dir, const char *name)
 {
@@ -794,14 +818,16 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     static char path[] = "?:\\F";
     static UNICODE_STRING name;
     OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK iosb;
     HANDLE holder, kh = 0;
+    struct vfs_node *raw;
     char letter = 0, c;
+    uint32_t i, active;
 
     memset(&ops, 0, sizeof(ops));
     memset(&file_ops, 0, sizeof(file_ops));
     ops.finddir = s43_finddir;
     ops.unlink = s43_unlink;
+    file_ops.truncate = s43_truncate;
     drv.name = "test-s43";
     drv.ops = &ops;
     drv.priv_data = (void *)0;
@@ -812,6 +838,7 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     s43_file.parent = &s43_root;
     s43_file.name[0] = 'F';
     s43_unlinks = 0;
+    s43_truncates = 0;
     for (c = 'Z'; c > 'C' && !letter; c--)
         if (vfs_mount(c, &drv, &s43_root) == 0)
             letter = c;
@@ -828,18 +855,48 @@ static void test_nt_create_failed_delivery_keeps_file(void)
     memset(&oa, 0, sizeof(oa));
     oa.Length = sizeof(oa);
     oa.ObjectName = &name;
-    nt_create_test_fail_delivery(1);
-    {
-        const uint64_t w[SSDT_ARGC_MAX] = { (uint64_t)&kh, GENERIC_READ | 0x00010000u, (uint64_t)&oa,
-                                            (uint64_t)&iosb, 0, 0, 7, FILE_OPEN, FILE_DELETE_ON_CLOSE };
-        TEST_ASSERT_EQ((uint64_t)ssdt_dispatch_words(SSDT_NtCreateFile, w), (uint64_t)STATUS_ACCESS_VIOLATION,
-                       "a delete-on-close open whose handle cannot be delivered fails");
-    }
-    nt_create_test_fail_delivery(0);
+    TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ | 0x00010000u, FILE_OPEN, FILE_DELETE_ON_CLOSE, 1, &kh),
+                   (uint64_t)STATUS_ACCESS_VIOLATION, "a delete-on-close open whose handle cannot be delivered fails");
+    TEST_ASSERT_EQ(s43_file.delete_on_close, 0u, "and leaves the file not delete-pending");
+    TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_WRITE, FILE_OVERWRITE, 0, 1, &kh),
+                   (uint64_t)STATUS_ACCESS_VIOLATION, "an overwrite whose handle cannot be delivered fails");
+    TEST_ASSERT_EQ(s43_truncates, 0u, "and truncates nothing");
     if (holder != INVALID_HANDLE_VALUE)
         NtClose(&task_current()->handle_table, holder);
     TEST_ASSERT_EQ(s43_unlinks, 0u, "and the file outlives its last handle");
     TEST_ASSERT_EQ(s43_file.ref_count, 0u, "every handle released the file");
+
+    /* A delivered delete-on-close open makes the file delete-pending at once:
+     * an ordinary open is refused, and the last close deletes it. */
+    kh = 0;
+    TEST_ASSERT_EQ((uint64_t)s43_create(&oa, GENERIC_READ | 0x00010000u, FILE_OPEN, FILE_DELETE_ON_CLOSE, 0, &kh),
+                   (uint64_t)STATUS_SUCCESS, "a delete-on-close open succeeds");
+    TEST_ASSERT_EQ(s43_file.delete_on_close, 1u, "and the file is delete-pending at once");
+    TEST_ASSERT_NULL(vfs_open(path, VFS_O_READ), "so an ordinary open is refused");
+    if (kh)
+        NtClose(&task_current()->handle_table, kh);
+    TEST_ASSERT_EQ(s43_unlinks, 1u, "and its close deletes the file");
+
+    /* A native open that is made and then given up leaves a raw holder's
+     * entry as it was: the holder's close frees every slot. */
+    raw = vfs_open(path, VFS_O_READ);
+    TEST_ASSERT_NOT_NULL(raw, "a raw reader opens");
+    {
+        FILE_OBJECT *fo;
+        HANDLE wh = ob_file_open_uncommitted(path, VFS_O_WRITE, &fo);
+
+        TEST_ASSERT(wh != INVALID_HANDLE_VALUE, "a native writer is made");
+        if (wh != INVALID_HANDLE_VALUE) {
+            (void)ObpFreeHandle(&task_current()->handle_table, wh);
+            ObDereferenceObject(fo);
+        }
+    }
+    if (raw)
+        vfs_close(raw);
+    active = 0;
+    for (i = 0; i < VFS_MAX_HANDLES; i++)
+        active += s43_file.open_handles[i].active;
+    TEST_ASSERT_EQ(active, 0u, "and the raw reader's close leaves no slot behind");
     (void)vfs_unmount(letter);
 }
 

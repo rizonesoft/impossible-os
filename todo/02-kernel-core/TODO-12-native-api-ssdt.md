@@ -2095,6 +2095,27 @@ Section 35 (Review follow-up: Native signatures of the file services) stopped it
   - Recommendation: Keep the closing reference until the backend close callback returns, save its result, then release the reference. Exercise slot eviction between unlink and backend close and verify that the original callback runs exactly once.
   - Fixed: `vfs_close_as` drops the reference after the driver's close returns (red-first, same VFS test)
 
+- [x] Failed native handle allocation still truncates existing files
+  - P1, plan pass at `2e2e98fbc`, `src/kernel/ob/ob_file.c:109-115`
+  - Recommendation: Reserve the resources required to return the native handle before destructive truncation and coordinate delivery with the commit. Add failure-injection tests using a nonempty file and verify its original bytes survive.
+  - Fixed: redesign (open in two steps): `vfs_open_node` truncates and marks nothing; `vfs_commit_open` runs once the handle exists, and in NtCreateFile once it is delivered
+- [x] Deferring delete disposition until close admits new writers whose data is subsequently deleted
+  - P1, plan pass at `2e2e98fbc`, `src/kernel/fs/vfs.c:600-603`
+  - Recommendation: Publish the pending disposition when the native open commits successfully. Track the requesting open separately so rollback cannot cancel an earlier disposition. Test a second ordinary open and DeletePending before closing the requesting handle.
+  - Fixed: redesign (open in two steps): the commit makes the file delete-pending at once, so an ordinary open is refused and DeletePending reads true
+- [x] Closing by access can release another handle's share restriction
+  - P2, plan pass at `2e2e98fbc`, `src/kernel/fs/vfs.c:623-625`
+  - Recommendation: Retain the acquired VFS slot identity in the file object and release that exact reservation on close and rollback. Test equal-access readers with different sharing permissions closed out of order.
+  - Fixed: redesign (open in two steps): a native handle closes the exact share slot its open reserved (`vfs_close_slot`)
+- [x] Native allocation rollback leaves a raw VFS holder's share entry stranded
+  - P2, plan pass at `2e2e98fbc`, `src/kernel/ob/ob_file.c:113-116`
+  - Recommendation: Make native rollback preserve the surviving opener's bookkeeping across object allocation, handle allocation and delivery failures. Add a mixed-access regression that forces each failure and verifies every slot is reusable.
+  - Fixed: redesign (open in two steps): a native open never writes `node->flags`, so a raw holder's close still finds its own entry
+- [x] The user-mode delivery regression exits before acquiring a handle
+  - P3, plan pass at `2e2e98fbc`, `user/test/test_fileio.c:383-389`
+  - Recommendation: Keep the invalid-pointer case as a probe regression and add deterministic allocation-failure and handle-table-exhaustion cases that verify file contents, deletion state and reservation cleanup.
+  - Fixed: the ring-3 case is kept as the probe regression it is; the kernel test covers failure after the open, overwrite included
+
 ---
 
 ## OS Comparison
