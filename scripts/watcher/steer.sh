@@ -21,10 +21,6 @@ ROOT=$(cd "$HERE" && git rev-parse --path-format=absolute --git-common-dir); ROO
 ROOT=${WATCHER_ROOT:-$ROOT}                          # a test's private primary checkout (panes.py honours it too)
 D=$ROOT/.claude/overnight/watcher
 MSG=${MSG//$'\n'/ }
-# Every tmux call of a delivery shares one deadline (45 s, inside the 60 s other steers wait for the lock): a server
-# that stops answering ends the delivery as failed, never holds the lock. Exit 124 from timeout reads as failed.
-DEADLINE=$((SECONDS + ${STEER_DEADLINE_SECS:-45}))    # STEER_DEADLINE_SECS: tests shorten it
-tm() { local left=$((DEADLINE - SECONDS)); [ "$left" -gt 0 ] || return 124; timeout "$left" tmux -S "$SOCK" "$@"; }
 # Types MSG into the writer's pane exactly: tmux reads a trailing ";" of an argument as a command separator (and "\;"
 # as an escape that also eats a backslash), so trailing semicolons go as hex keys, which tmux never parses.
 type_text() {
@@ -35,11 +31,20 @@ type_text() {
 }
 log() { mkdir -p "$D"; printf '%s %s: %s%s\n' "$(date -Is)" "$NAME" "$1" "$2" >> "$D/steering.log"; }
 
+# Every step of a delivery (resolving the writer, waiting for its lock, checking it again, every tmux call, a lane's
+# send) shares one deadline: a server or resolver that stops answering ends the delivery as failed, and a steer
+# never holds the lock past it. Exit 124 from timeout reads as failed.
+DEADLINE=$((SECONDS + ${STEER_DEADLINE_SECS:-45}))    # STEER_DEADLINE_SECS: tests shorten it
+left() { echo $((DEADLINE - SECONDS)); }
+bounded() { local l; l=$(left); [ "$l" -gt 0 ] || return 124; timeout "$l" "$@"; }
+tm() { bounded tmux -S "$SOCK" "$@"; }
+
 # The writer's pane comes from its own record, checked alive in its session and running the writer
 # (scripts/watcher/panes.py), never the first pane that looks like a writer: an operator split or a dead
 # writer pane must not take a steer the log then calls delivered (Astra, 2026-12-02).
-LINE=$(python3 "$HERE/panes.py" --resolve "$T"); rc=$?
+LINE=$(bounded python3 "$HERE/panes.py" --resolve "$T"); rc=$?
 [ "$rc" -eq 2 ] && { echo "$T is not a registered target; not delivered" >&2; exit 2; }
+[ "$rc" -eq 124 ] && { echo "resolving $T took past the delivery deadline; not delivered" >&2; exit 1; }
 [ "$rc" -eq 0 ] || { echo "no live writer for $T; not delivered" >&2; exit 1; }
 IFS=$'\t' read -r NAME SOCK SESS PANE KIND ENGINE <<< "$LINE"
 
@@ -47,7 +52,7 @@ if [ "$KIND" = lane ]; then
   # Typed, Enter, then Alt+M (Antigravity queues typed text until its step ends) on the lane's own locked route,
   # to the writer resolved above and no other.
   # --expect: lane.sh sends nothing unless, under the lane lock, the lane's writer is still this one.
-  out=$(cd "$ROOT" && bash scripts/lane.sh send "$NAME" "$MSG" --now --expect "$SOCK:$SESS:$PANE" 2>&1) || { echo "delivery to $NAME failed: $out" >&2; exit 1; }
+  out=$(cd "$ROOT" && bounded bash scripts/lane.sh send "$NAME" "$MSG" --now --expect "$SOCK:$SESS:$PANE" 2>&1) || { echo "delivery to $NAME failed: $out" >&2; exit 1; }
   log "(sent, unverified) " "$2"
   echo "$out; its input box cannot be read: unverified" >&2
   exit 3
@@ -56,9 +61,10 @@ fi
 # Any other writer has no lifecycle lock, so steers to it take the watcher's own lock for it, held through typing
 # and submission (two steers never interleave into one input); its identity is then read again and must be
 # unchanged.
-mkdir -p "$D/locks" && exec 8>"$D/locks/steer-$NAME.lock" && flock -w 60 8 \
+wait=$(left)
+[ "$wait" -gt 0 ] && mkdir -p "$D/locks" && exec 8>"$D/locks/steer-$NAME.lock" && flock -w "$wait" 8 \
   || { echo "another steer to $NAME is still being delivered; not delivered" >&2; exit 1; }
-[ "$(python3 "$HERE/panes.py" --resolve "$NAME" 2>/dev/null)" = "$LINE" ] \
+[ "$(bounded python3 "$HERE/panes.py" --resolve "$NAME" 2>/dev/null)" = "$LINE" ] \
   || { echo "the writer of $NAME changed since it was resolved; not delivered" >&2; exit 1; }
 if [ "$ENGINE" != claude ]; then
   # Only Claude Code's input box can be read (panes.py --box). Any other engine gets the text, one Enter and an

@@ -759,3 +759,19 @@ def test_one_stalled_server_costs_one_timeout_per_snapshot(tmp_path, monkeypatch
     assert len(calls) == 1, calls
     assert rows["a"][3].startswith("unresolved") and rows["b"][3].startswith("unresolved")
     assert panes._STALLED is None                                     # steering probes stay fresh
+
+
+def test_a_hung_resolver_ends_the_steer_at_the_delivery_deadline(tmp_path, servers):
+    import time
+    root = _fake_claude(tmp_path, servers("hungres"), FAKE_BOX)
+    shim = tmp_path / "resshim"
+    shim.mkdir()
+    real = shutil.which("python3")
+    (shim / "python3").write_text(f'#!/bin/sh\ncase " $* " in *" --resolve "*) exec sleep 600 ;; esac\nexec "{real}" "$@"\n')
+    (shim / "python3").chmod(0o755)
+    env = {**_steer_env(tmp_path, root), "PATH": f"{shim}:{tmp_path / 'bin'}:{os.environ['PATH']}",
+           "STEER_DEADLINE_SECS": "3"}
+    t = time.monotonic()
+    r = subprocess.run(["bash", str(SCRIPTS / "watcher/steer.sh"), "mechanics", "hello"], env=env,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 1 and "deadline" in r.stderr and time.monotonic() - t < 15, (r.stderr, time.monotonic() - t)

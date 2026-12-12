@@ -18,6 +18,7 @@ D=$ROOT/.claude/overnight/watcher
 SESSION=impossible-os-watcher
 S=/tmp/tmux-$(id -u)/default
 T() { tmux -S "$S" "$@"; }
+Tb() { timeout 10 tmux -S "$S" "$@"; }   # start-up queries: a stalled server never hangs the start
 
 UNIT=impossible-os-recorder.service
 
@@ -46,13 +47,13 @@ case "${1:-}" in
     systemctl --user is-active -q "$UNIT" || install_recorder
     if ! T has-session -t "$SESSION" 2>/dev/null; then
       # The writer's pane is recorded in the session (scripts/watcher/panes.py reads it), as the run records its own.
-      P=$(T new-session -d -P -F '#{pane_id}' -s "$SESSION" -x 200 -y 50 -c "$ROOT" \
+      P=$(Tb new-session -d -P -F '#{pane_id}' -s "$SESSION" -x 200 -y 50 -c "$ROOT" \
         "claude --dangerously-skip-permissions --model opus --effort medium '/loop /watch-lanes'" \
         \; set-environment -t "=$SESSION" -F IMPOSSIBLE_OS_WRITER_PANE '#{pane_id}')
-      [[ "$P" =~ ^%[0-9]+$ ]] || { echo "$SESSION could not be made (another start beat this one?); not started" >&2; exit 1; }
+      [[ "$P" =~ ^%[0-9]+$ ]] || { echo "$SESSION could not be made, or tmux did not answer (it may already exist: status shows it); not started" >&2; exit 1; }
       # Recorded by the same tmux command that made the session, so there is no window for an unrecorded writer;
       # the record is read back, and a writer started without it is reported, never called removed.
-      [ "$(T show-environment -t "=$SESSION" IMPOSSIBLE_OS_WRITER_PANE 2>/dev/null)" = "IMPOSSIBLE_OS_WRITER_PANE=$P" ] \
+      [ "$(Tb show-environment -t "=$SESSION" IMPOSSIBLE_OS_WRITER_PANE 2>/dev/null)" = "IMPOSSIBLE_OS_WRITER_PANE=$P" ] \
         || { echo "$SESSION started but its writer pane is not recorded: stop it (stop) and start it again" >&2; exit 1; }
     fi
     T attach -t "$SESSION" ;;

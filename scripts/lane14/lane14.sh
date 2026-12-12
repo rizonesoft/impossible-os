@@ -19,6 +19,7 @@ WT=$(cd "$ROOT/.." && pwd -P)/impossible-os-lane-14
 SESSION=impossible-os-lane-14
 S=/tmp/tmux-$(id -u)/default
 T() { tmux -S "$S" "$@"; }
+Tb() { timeout 10 tmux -S "$S" "$@"; }   # start-up queries: a stalled server never hangs the start
 
 # The worktree is kept between sessions. A clean one is moved to origin/main at start; one with work in it is
 # left as it is and reported, never reset.
@@ -38,13 +39,13 @@ case "${1:-}" in
     if ! T has-session -t "$SESSION" 2>/dev/null; then
       worktree || exit 1
       # The writer's pane is recorded in the session (scripts/watcher/panes.py reads it), as the run records its own.
-      P=$(T new-session -d -P -F '#{pane_id}' -s "$SESSION" -x 200 -y 50 -c "$WT" -e RUN_ENGINE=codex \
+      P=$(Tb new-session -d -P -F '#{pane_id}' -s "$SESSION" -x 200 -y 50 -c "$WT" -e RUN_ENGINE=codex \
         "codex 'Read docs/infrastructure/lane-prompts/lane-14.md and work as it says.'" \
         \; set-environment -t "=$SESSION" -F IMPOSSIBLE_OS_WRITER_PANE '#{pane_id}')
-      [[ "$P" =~ ^%[0-9]+$ ]] || { echo "$SESSION could not be made (another start beat this one?); not started" >&2; exit 1; }
+      [[ "$P" =~ ^%[0-9]+$ ]] || { echo "$SESSION could not be made, or tmux did not answer (it may already exist: status shows it); not started" >&2; exit 1; }
       # Recorded by the same tmux command that made the session, so there is no window for an unrecorded writer;
       # the record is read back, and a writer started without it is reported, never called removed.
-      [ "$(T show-environment -t "=$SESSION" IMPOSSIBLE_OS_WRITER_PANE 2>/dev/null)" = "IMPOSSIBLE_OS_WRITER_PANE=$P" ] \
+      [ "$(Tb show-environment -t "=$SESSION" IMPOSSIBLE_OS_WRITER_PANE 2>/dev/null)" = "IMPOSSIBLE_OS_WRITER_PANE=$P" ] \
         || { echo "$SESSION started but its writer pane is not recorded: stop it (stop) and start it again" >&2; exit 1; }
     fi
     T attach -t "$SESSION" ;;
