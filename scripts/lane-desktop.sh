@@ -222,8 +222,16 @@ install_shortcuts() {
 # by install and by removing lane 14's shortcut, and checked gone: a shortcut that survives points at a deleted script.
 remove_legacy_lane14() {
   local desk="$1" icons="$2" f
+  # A folder that cannot be entered hides what is in it: that is a failure to retry, never "nothing to remove".
+  for f in "$desk" "$icons"; do
+    if [ -e "$f" ] && { [ ! -d "$f" ] || [ ! -x "$f" ] || [ ! -r "$f" ]; }; then
+      echo "cannot read $f to remove the old lane 14 shortcuts; try again" >&2
+      return 1
+    fi
+  done
   rm -f "$desk/Impossible OS Lane 14 Codex.lnk" "$desk/Impossible OS Lane 14 Focus desktop base.lnk" \
-        "$icons"/impossible-os-lane-14-codex*.ico
+        "$icons"/impossible-os-lane-14-codex*.ico \
+    || { echo "could not remove the old lane 14 shortcuts or icons" >&2; return 1; }
   for f in "$desk/Impossible OS Lane 14 Codex.lnk" "$desk/Impossible OS Lane 14 Focus desktop base.lnk" \
            "$icons"/impossible-os-lane-14-codex*.ico; do
     [ -e "$f" ] && { echo "could not remove the old lane 14 shortcut or icon: $f" >&2; return 1; }

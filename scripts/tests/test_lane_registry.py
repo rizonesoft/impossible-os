@@ -76,3 +76,18 @@ def test_every_row_the_shipped_lane_14_pin_reaches_is_one_a_worker_can_claim():
     reached = [(f, n) for ph in rows for (f, n) in rows[ph] if bus._pin_match(root, cfg, {"todo_file": f, "section": n}, rows)]
     assert reached
     assert not [f for f, _ in reached if lanes.covers_orchestrator_only(f)], reached
+
+
+def test_retiring_a_lane_retires_the_session_migrating_into_it(tmp_path):
+    import shutil
+    (tmp_path / ".conclave").mkdir()
+    shutil.copy(SCRIPTS.parent / ".conclave/registry.toml", tmp_path / reg.REGISTRY)
+    text = (SCRIPTS.parent / ".conclave/lanes.toml").read_text()
+    shutil.copy(SCRIPTS.parent / ".conclave/lanes.toml", tmp_path / ".conclave/lanes.toml")
+    assert any(w["name"] == "lane-14-standalone" for w in reg.rows(tmp_path)[13]["writers"])
+    i = text.index("[lane.lane-14]")
+    j = text.find("\n[", i + 1)
+    (tmp_path / ".conclave/lanes.toml").write_text(text[:i] + (text[j + 1:] if j != -1 else ""))
+    row = reg.rows(tmp_path)[13]
+    assert row["state"] == "retired" and row["writers"] == [], row
+    _bad("[[entry]]\n" + ENTRY + 'migrating_to = "lane-9"\n')                    # not its own number

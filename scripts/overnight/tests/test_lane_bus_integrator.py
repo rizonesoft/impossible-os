@@ -1959,3 +1959,23 @@ def test_a_codex_lane_claims_its_pinned_row_hands_off_and_lands_through_main(fou
     bus_cmd(primary, "integrate-record", hid, "--shas", picked, "--tree", str(wt), "--attempt", "a1")
     out = json.loads(bus_cmd(primary, "integrate-import", hid, "--tree", str(wt), "--attempt", "a1").stdout)
     assert out["status"] == "imported" and out["moved_to"] == picked
+
+
+def test_a_pin_never_owns_a_row_that_names_an_orchestrator_only_file(four_repo):
+    """A pinned row whose section names todo/imports.json (an import or Brand row) is main's: the pin neither waits
+    on it nor keeps another lane off it (todo/answers.md Q146)."""
+    import shutil
+    primary = four_repo["primary"]
+    (primary / ".conclave" / "lanes.toml").write_text(fl.FOUR_LANE_MAP + CODEX_14)
+    (primary / "todo" / "focus-plan.md").write_text(fl.FOCUS_PLAN)
+    (primary / "todo" / "02-kernel-core" / "TODO-09-sched-more.md").write_text("## 1. More\n")
+    shutil.copy(REPO / "scripts" / "todo-plan.py", primary / "scripts" / "todo-plan.py")
+    todo = primary / TODO
+    todo.write_text(todo.read_text() + "\n## 2. Later sched\n\n- [ ] Record the import in `todo/imports.json`\n")
+    git(primary, "add", "-A")
+    git(primary, "commit", "-qm", "row 2 names an orchestrator-only file")
+    rows = bus._focus_rows(primary)
+    cfg = lanes.parse_map((primary / ".conclave" / "lanes.toml").read_text())["lanes"]["lane-14"]
+    assert not bus._pin_match(primary, cfg, {"todo_file": TODO, "section": 2}, rows)
+    plain = dict(cfg, pin=["phase 3", TODO])
+    assert bus._pin_match(primary, plain, {"todo_file": TODO, "section": 1}, rows)

@@ -29,7 +29,7 @@ lanes = __import__("lanes")
 REGISTRY = ".conclave/registry.toml"
 KINDS = ("watcher", "session", "campaign")
 ENTRY_KEYS = {"number", "name", "kind", "engine", "repository", "session"}
-OPTIONAL_KEYS = {"server"}
+OPTIONAL_KEYS = {"server", "migrating_to"}
 NUMBERS = range(1, 17)
 # Numbers that must always have a definition: the permanent lane-system lanes in the lane map, the watcher, the
 # mechanics session and the two campaigns in the registry. 11 to 14 are temporary and may be retired.
@@ -78,6 +78,11 @@ def parse_registry(text: str) -> list[dict]:
         _need(isinstance(server, str) and (server == "" or server.startswith("/")
                                            or re.fullmatch(r"-L [A-Za-z0-9_.-]{1,64}", server) is not None),
               f"{e['name']}: server must be a socket path or '-L <label>'")
+    for e in entries:
+        to = e.get("migrating_to", "")
+        _need(to == "" or (isinstance(to, str) and re.fullmatch(r"lane-\d{1,2}", to) is not None
+                           and int(to[5:]) == e["number"]),
+              f"{e['name']}: migrating_to must name the lane-system lane of its own number")
     # One tmux session is one writer: two entries naming the same session on the same server would give one live
     # writer two numbers and two delivery policies.
     seen: dict[tuple[str, str], str] = {}
@@ -133,7 +138,9 @@ def rows(root: pathlib.Path) -> list[dict]:
             writers.append({"name": name, "kind": "lane", "engine": str(cfg.get("engine", "")),
                             "repository": cfg.get("worktree", ""), "session": "", "server": ""})
         for e in entries:
-            if e["number"] == n:
+            # A session migrating into a lane-system lane counts only while that lane is in the map: retiring the
+            # lane retires the session's number with it.
+            if e["number"] == n and (not e.get("migrating_to") or e["migrating_to"] in mapped):
                 writers.append({k: e.get(k, "") for k in ("name", "kind", "engine", "repository", "session", "server")})
         has_lane = any(w["kind"] == "lane" for w in writers)
         has_entry = any(w["kind"] != "lane" for w in writers)

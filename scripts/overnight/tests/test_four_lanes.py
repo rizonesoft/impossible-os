@@ -5965,3 +5965,25 @@ def test_lanes_9_and_10_are_reserved_and_never_in_the_map():
         bad = FOUR_LANE_MAP.replace("[lane.lane-3]", f"[lane.{name}]").replace("lane/lane-3", f"lane/{name}")
         with pytest.raises(lanes.LaneError):
             lanes.parse_map(bad)
+
+
+def test_the_old_lane_14_shortcuts_are_removed_or_the_cleanup_fails(tmp_path):
+    """lane-desktop.sh's legacy cleanup: removes the standalone lane 14 shortcuts and icons, and fails (so a retire
+    retries) when a folder cannot be read, instead of calling an unreadable shortcut removed."""
+    desk, icons = tmp_path / "desk", tmp_path / "icons"
+    desk.mkdir()
+    icons.mkdir()
+    (desk / "Impossible OS Lane 14 Codex.lnk").write_text("x")
+    (icons / "impossible-os-lane-14-codex-abcd1234.ico").write_text("x")
+    script = f'source "{REPO}/scripts/lane-desktop.sh"; remove_legacy_lane14 "$1" "$2"'
+    run = lambda: subprocess.run(["bash", "-c", script, "x", str(desk), str(icons)], capture_output=True, text=True,
+                                 timeout=30)
+    r = run()
+    assert r.returncode == 0 and not list(desk.iterdir()) and not list(icons.iterdir()), r.stderr
+    (desk / "Impossible OS Lane 14 Codex.lnk").write_text("x")
+    desk.chmod(0o000)
+    try:
+        r = run()
+        assert r.returncode != 0 and "cannot read" in r.stderr, r.stderr
+    finally:
+        desk.chmod(0o700)

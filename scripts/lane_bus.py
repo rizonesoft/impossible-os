@@ -1697,7 +1697,31 @@ def _pin_match(root: Path, cfg: dict, cand: dict, rows: dict[int, set[tuple[str,
     if not any(key in rows.get(ph, ()) for ph in phases):
         return False
     files = [r for r in pin if lanes.PIN_FILE_RE.fullmatch(r)]
-    return not files or key[0] in _pin_files(root, files)
+    if files and key[0] not in _pin_files(root, files):
+        return False
+    # A pin owns only rows a worker's lease can hold: a row that names an orchestrator-only file (the SDK import, the
+    # Brand contract) is main's until the handoff for it exists, so the pinned lane never waits on it and the pin
+    # never keeps main or another lane off it (todo/answers.md Q146).
+    return _worker_leasable(root, key, cand.get("text"))
+
+
+_LEASABLE: dict[tuple, bool] = {}
+
+
+def _worker_leasable(root: Path, key: tuple[str, int], text: str | None = None) -> bool:
+    """Whether a worker's lease could hold the row KEY (its section names no orchestrator-only file). Cached by the
+    TODO file's identity and modification time, so an edit to the section is read again."""
+    try:
+        st = (root / key[0]).stat()
+        stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        stamp = None
+    ck = (str(root), *key, stamp, text)
+    if ck not in _LEASABLE:
+        _paths, why = _infer_leased_paths(root, key[0], text if text is not None else
+                                          _infer_section_text(root, key[0], key[1]))
+        _LEASABLE[ck] = not why
+    return _LEASABLE[ck]
 
 
 def _pin_owner(root: Path, lane_map: dict, cand: dict, live: set[str],

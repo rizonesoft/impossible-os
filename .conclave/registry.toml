@@ -61,8 +61,8 @@ repository = "../Brand-codex"
 session = "impossible-brand-codex"
 
 # Lane 14's standalone Codex session, until the operator moves it into the lane system (`lane.sh start lane-14`,
-# TODO-11 section 40): the watcher still sees and steers it, and lane-14's start refuses while it runs. Remove this
-# entry once that session has stopped for good.
+# TODO-11 section 40): the watcher still sees and steers it, and lane-14's start refuses while it runs. It counts only
+# while lane-14 is in the lane map (`migrating_to`); remove it once that session has stopped for good.
 [[entry]]
 number = 14
 name = "lane-14-standalone"
@@ -70,3 +70,4 @@ kind = "session"
 engine = "codex"
 repository = "../impossible-os-lane-14"
 session = "impossible-os-lane-14"
+migrating_to = "lane-14"
