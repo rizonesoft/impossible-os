@@ -4,7 +4,7 @@
 #include "registry.h"
 
 extern _Noreturn void exit(int status);
-#define CHECK(expr) do { if (!(expr)) exit(__LINE__); } while (0)
+#define CHECK(expr) do { if (!(expr)) exit(1 + __LINE__ % 255); } while (0)
 _Static_assert(_Generic(theme_get(), const theme_t *: 1, default: 0), "read-only theme");
 
 static const char *paths[] = {
@@ -32,7 +32,7 @@ static unsigned handle_bit(HKEY key)
 {
     for (unsigned i = 0; i < 3; ++i)
         if (key == (HKEY)&paths[i]) return 1u << i;
-    exit(__LINE__);
+    exit(1 + __LINE__ % 255);
 }
 
 long RegOpenKeyEx(HKEY root, const char *path, uint32_t options, uint32_t access, HKEY *out)
@@ -131,6 +131,59 @@ static void check_accents(void)
     }
 }
 
+static void check_sources(unsigned switches)
+{
+    const theme_t *t = theme_get();
+    unsigned app = switches & 1, system = (switches >> 1) & 1;
+    unsigned transparency = (switches >> 2) & 1, old_mode = (switches >> 3) & 1;
+    /* Independently vary key availability, validity of all seven values and
+     * each open failure. A present key can be missing every usable value. */
+    values[3].bytes = 4;
+    values[3].value = 0xfffacd60;
+
+    for (unsigned sources = 0; sources < 8; ++sources) {
+        for (unsigned valid = 0; valid < 128; ++valid) {
+            unsigned personal = (sources & 1) ? valid & 7 : 0;
+            unsigned dwm = (sources & 2) ? valid & 24 : 0;
+            unsigned legacy = (sources & 4) ? valid & 96 : 0;
+            unsigned light = (personal & 1) ? app : (personal & 2) ? system :
+                             (legacy & 32) ? old_mode : 0;
+            uint32_t expected = (dwm & 8) ? 0xff60cdfa : dwm ? 0xff1464fa :
+                                (legacy & 64) ? 0xffab1234 :
+                                light ? THEME_LIGHT_ACCENT : THEME_DARK_ACCENT;
+            for (unsigned failure = 0; failure < 4; ++failure) {
+                /* Seed a light custom theme so stale state cannot pass as fallback. */
+                values[0].value = 1;
+                values[2].value = 0;
+                available = 7;
+                exhausted = 0;
+                for (unsigned i = 0; i < 7; ++i) values[i].type = REG_DWORD;
+                initialize();
+                CHECK(t->mode && !t->transparency && t->colors.accent == 0xff60cdfa);
+                for (unsigned i = 0; i < 7; ++i)
+                    values[i].type = (valid & (1u << i)) ? REG_DWORD : REG_SZ;
+                values[0].value = app;
+                values[1].value = system;
+                values[2].value = transparency;
+                values[5].value = old_mode;
+                available = sources;
+                exhausted = failure ? 1u << (failure - 1) : 0;
+                initialize();
+                CHECK(t == theme_get());
+                if (failure && (failure != 3 || !(personal & 3) || !dwm)) {
+                    CHECK(loaded && unavailable == 1 && !t->mode && t->transparency == 1);
+                    CHECK(t->colors.accent == THEME_DARK_ACCENT);
+                    CHECK(t->colors.accent_hover == THEME_DARK_ACCENT_HOVER);
+                    CHECK(t->colors.accent_pressed == THEME_DARK_ACCENT_PRESSED);
+                } else {
+                    CHECK(!unavailable && t->mode == light && t->transparency == ((personal & 4) ? transparency : 1));
+                    CHECK(t->colors.accent == expected);
+                }
+            }
+        }
+    }
+}
+
 int main(void)
 {
     initialize();
@@ -160,45 +213,10 @@ int main(void)
     CHECK(t->colors.accent_pressed == THEME_DARK_ACCENT_PRESSED);
     missing = ERROR_FILE_NOT_FOUND;
 
-    /* Independently vary key availability, validity of all seven values and
-     * each open failure. A present key can be missing every usable value. */
-    values[3].bytes = 4;
-    values[3].value = 0xfffacd60;
-    values[5].value = 1;
-    for (unsigned sources = 0; sources < 8; ++sources) {
-        for (unsigned valid = 0; valid < 128; ++valid) {
-            unsigned personal = (sources & 1) ? valid & 7 : 0;
-            unsigned dwm = (sources & 2) ? valid & 24 : 0;
-            unsigned legacy = (sources & 4) ? valid & 96 : 0;
-            int light = (personal & 1) || (!(personal & 2) && (legacy & 32));
-            uint32_t expected = (dwm & 8) ? 0xff60cdfa : dwm ? 0xff1464fa :
-                                (legacy & 64) ? 0xffab1234 :
-                                light ? THEME_LIGHT_ACCENT : THEME_DARK_ACCENT;
-            for (unsigned failure = 0; failure < 4; ++failure) {
-                /* Seed a light custom theme so stale state cannot pass as fallback. */
-                available = 7;
-                exhausted = 0;
-                for (unsigned i = 0; i < 7; ++i) values[i].type = REG_DWORD;
-                initialize();
-                CHECK(t->mode && !t->transparency && t->colors.accent == 0xff60cdfa);
-                for (unsigned i = 0; i < 7; ++i)
-                    values[i].type = (valid & (1u << i)) ? REG_DWORD : REG_SZ;
-                available = sources;
-                exhausted = failure ? 1u << (failure - 1) : 0;
-                initialize();
-                CHECK(t == theme_get());
-                if (failure && (failure != 3 || !(personal & 3) || !dwm)) {
-                    CHECK(loaded && unavailable == 1 && !t->mode && t->transparency == 1);
-                    CHECK(t->colors.accent == THEME_DARK_ACCENT);
-                    CHECK(t->colors.accent_hover == THEME_DARK_ACCENT_HOVER);
-                    CHECK(t->colors.accent_pressed == THEME_DARK_ACCENT_PRESSED);
-                } else {
-                    CHECK(!unavailable && t->mode == light && t->transparency == !(personal & 4));
-                    CHECK(t->colors.accent == expected);
-                }
-            }
-        }
-    }
+    for (unsigned switches = 0; switches < 16; ++switches)
+        check_sources(switches);
+    values[1].value = 0;
+    values[2].value = 0;
     exhausted = 0;
     for (unsigned i = 0; i < 7; ++i) values[i].type = REG_DWORD;
     available = 7;
