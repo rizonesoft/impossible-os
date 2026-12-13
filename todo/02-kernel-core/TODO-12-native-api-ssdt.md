@@ -2379,6 +2379,7 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 - [x] Both end-to-end regressions run: native refusal with no handle, kept contents and no share left, and a refusal at commit through NtCreateFile is STATUS_ACCESS_DENIED with the delivered handle cleared (`test_nt_file_native.c`)
 - [x] The walk refuses a damaged directory: a second live entry with the file's short name, or another name on its first cluster (`test_fat32_replace_refuses_ambiguous_entry`, three shapes; round 1)
 - [x] An entry write that errs and cannot be read back stops writes and marks the volume for repair (`needs_repair`, read-only; `test_fat32_replace_unverifiable_write`; round 1)
+  - Limit (round 7 P1): if that write did land, the next mount's repair frees the kept chain; keeping its bytes is 05-storage-filesystems/TODO-04 section 22 (item: "The repair recovers a lost chain into `FOUND.NNN\FILENNNN.CHK`").
 - [x] A kept chain, or a free that did not reach the device, marks the volume for repair, so the unmount writes no clean marker (`fat32_mark_clean`; asserted in `test_fat32_replace_frees_after_sync`; round 1)
 - [x] A hidden system file is refused when only one of the two bits is asked for (`test_fat32_replace_keeps_hidden_and_system`; round 1)
 - [x] An unmount while a replace waits on its sync leaves no clean marker, and a free whose FAT write-back fails marks the volume for repair (`reclaims_pending`; `test_fat32_replace_reclaim_window`; round 2)
