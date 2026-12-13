@@ -40,7 +40,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  18   |   §18   | Review receipts bind to the diff, and workers run the whole chain                                                                          | §16                                       |  [x]   |
 | ⭐  |  19   |   §19   | Integration checks follow the paths a batch touches                                                                                        | --                                        |  [x]   |
 | ⭐  |  20   |   §20   | The scripted integrator's shadow cycle                                                                                                     | §18, §19, TODO-12 §5                      |  [x]   |
-| ⭐  |  21   |   §21   | The runner hands integration to the integrator                                                                                             | §24                                       |  [ ]   |
+| ⭐  |  21   |   §21   | The runner hands integration to the integrator                                                                                             | §24                                       |  [x]   |
 | ⭐  |  22   |   §22   | Receipt binding and worker handoff: transcript, lock and manifest fixes                                                                    | §18                                       |  [ ]   |
 | ⭐  |  23   |   §23   | Integration check scope: path equivalence, stalled checks and guest locks                                                                  | §19                                       |  [ ]   |
 | ⭐  |  24   |   §24   | The scripted integrator lands live batches                                                                                                 | §28                                       |  [x]   |
@@ -73,6 +73,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  51   |   §51   | Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work                                                           | §39                                       |  [x]   |
 | ⭐  |  52   |   §52   | Review follow-up: A worker builds a row that touches an orchestrator-only file; main lands that file -- 9 left at the review cap           | §46                                       |  [ ]   |
 | ⭐  |  53   |   §53   | Review follow-up: Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work -- 1 left when its review chain stopped | §51                                       |  [ ]   |
+| ⭐  |  54   |   §54   | Review follow-up: The runner hands integration to the integrator -- 4 left when its review chain stopped                                   | §21                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -700,7 +701,7 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
 - [x] A main `claim-section` counts the paths of a claim an integrator attempt holds (owner `main`, `attempt_tree` set) as another reservation
 - [x] The runner's ship step takes the bus push lock before its final rebase and holds it through the push: `integrate.py push-lock -- sh -c '<rebase, then push>'`
   - `push-lock` runs before the integrator's environment scrub, so the hook sees the runner, and its command inherits the locked descriptor, so a killed wrapper leaves the push locked.
-  - The command runs lock-bound (coreutils timeout leads its group, holds the lock with it and stops it at the push limit, exit 124), so a stall never keeps the lock, even with the wrapper killed; the integrator's own push runs the same way.
+  - The command runs lock-bound under an embedded Python supervisor (`_LOCK_SUPERVISOR` in `scripts/overnight/integrate.py`) that leads the process group, inherits the locked descriptor, kills the whole group on deadline expiry (mapped to exit 124), signal, or early child exit so no grandchild keeps the lock, even with the wrapper killed; the integrator's own push runs the same way.
 - [x] `ci-wait.py` watches HEAD once it is pushed, an ancestor of `origin/main`, so a later integrator push does not hide the runner's CI verdict
   - One clock, started before the first git call, bounds every git and gh call by `--max`; a spent clock reports 124, never "not pushed".
 - [x] `todo-graph.yml`'s validation and identity jobs take per-commit concurrency groups on pushes, as `build.yml` does, so a later push never cancels or replaces an earlier one's run
@@ -787,7 +788,7 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
   - Fixed: the file's entry point runs pytest; run-all 126 passed.
 - [x] A killed push-lock wrapper removed the only push deadline
   - P1, round at `6dde2d8d0`, `scripts/overnight/integrate.py:3387`
-  - Fixed: the command runs lock-bound (coreutils timeout leads its group); `test_a_killed_push_lock_wrapper_still_frees_the_lock_at_the_deadline`.
+  - Fixed: the command runs lock-bound under the embedded Python supervisor (`_LOCK_SUPERVISOR` inheriting the lock descriptor, killing the process group on deadline/signal/early exit and mapping deadline expiry to exit 124); `test_a_killed_push_lock_wrapper_still_frees_the_lock_at_the_deadline`.
 - [x] Polling an owned journal renewed the lease forever
   - P1, round at `6dde2d8d0`, `scripts/overnight/integrate.py:341`
   - Fixed: a recovery-only call never rewrites the lease; `test_land_advances_an_owned_journal_without_the_shadow_scan`.
@@ -848,8 +849,63 @@ Split on 2026-12-04 (section manifest: 7 work items): this section builds the cy
 - [x] A repeated pid and start tick on a later boot kept the lease live
   - P2, round at `53fce663a`, `scripts/lanes.py:311`
   - Fixed: another boot's lease is refused first; the boot-clock test repeats both.
-- [ ] Finish the review: a round on the fix range from `53fce663a`, then the performance and completion passes, then stamp
-  - Paused 2026-12-09 for the higher-half relocation (operator, `todo/answers.md` Q121); resumes once TODO-33 section 7 is stamped.
+- [x] Finish the review: a round on the fix range from `53fce663a`, then the performance and completion passes, then stamp
+  - Resumed and completed 2026-12-13: Astra round chain (spiral-detector filed follow-up section 54, also implemented in `6d0f9c500`), performance pass (`b170ccedb`), completion pass (`5cf0308ef`), and reconciliation passes (`35edea516`, `79d137659`, `d5f560156`, `b563d38d7` -> `SCOPED-HIGHEST: P3`).
+
+- [x] [plan-delivery] Adjacent generated row updates still prevent rollback
+  - P2, completion pass at `b170ccedb`, `scripts/lane_bus.py:8609-8617`
+  - Fixed: `_normalize_track_for_proof` canonicalizes synchronized cells, formatter-padded table header/separator widths, and the track end mark into valid `todo-plan.py` syntax, and `_apply_inverse_tree` uses it before 3-way `git merge-file`.
+- [x] [record] Section 21 still claims coreutils timeout owns the push deadline
+  - P3, completion pass at `b170ccedb`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:704`
+  - Fixed: updated lines 704 and 791 to describe `_LOCK_SUPERVISOR`, inherited lock descriptor, group termination, and exit 124 timeout mapping.
+
+- [x] [plan-delivery] Generated table widths still prevent rollback
+  - P2, reconciliation pass at `5cf0308ef`, `scripts/lane_bus.py:8452-8467`
+  - Fixed: `_normalize_track_for_proof` canonicalizes `_TRACK_HEAD_RE` padding and `_TRACK_RULE_RE` dash counts while preserving authored header text and alignment colons; verified with `format-md-tables.py` across distinct-width and same-width adjacent-row rollbacks.
+- [x] [record] The corrected supervisor finding remains open
+  - P3, reconciliation pass at `5cf0308ef`, `todo/00-infrastructure/TODO-11-lanes-and-integration.md:858-860`
+  - Fixed: marked the supervisor finding above resolved with its corrected references.
+
+- [x] [repair-adversarial] Rollback rewrites authored content and accepts the corruption
+  - P1, reconciliation pass at `35edea516`, `scripts/lane_bus.py:8466-8474`
+  - Redesign: replaced the hand-rolled track regexes in `_normalize_track_for_proof` with the owning parsers (`scripts/format-md-tables.py` fence-aware `_find_tables`/`_split_row`/`_reescape`/`_alignment` + `scripts/todo-plan.py` `ROW_RE`/`TRACK_END_RE`), so only real non-fenced planner tables are normalized and escaped pipes (`Needs\|Host`) plus fenced literals (`| -------- |`) are preserved byte-for-byte.
+- [x] [plan-delivery] Valid alternate headers still block width-changing rollback
+  - P2, reconciliation pass at `35edea516`, `scripts/lane_bus.py:8437`
+  - Fixed by the same redesign: planner tables are identified by `todo-plan.ROW_RE` rows rather than hardcoded column names, so any planner-accepted header (e.g. `Task`, `Needs\|Host`) merges and proves cleanly across distinct-width and same-width adjacent-row rollbacks.
+
+- [x] [repair-adversarial] Unicode line boundaries can expose fenced content to destructive normalization
+  - P1, reconciliation pass at `79d137659`, `scripts/lane_bus.py:8467-8476`
+  - Fixed: `_normalize_track_for_proof` splits on LF only (`re.findall(r"[^\n]*\n|[^\n]+", text)`) matching `format-md-tables.py` and `todo-plan.py`, preserving CRLF/LF/final-newline bytes and never splitting on U+2028/U+2029.
+- [x] [repair-integration] Planner-synchronized rows outside recognized tables now block rollback
+  - P2, reconciliation pass at `79d137659`, `scripts/lane_bus.py:8481-8498`
+  - Fixed: `_normalize_track_for_proof` normalizes unmasked standalone `todo-plan.ROW_RE` rows outside recognized tables while keeping header/separator normalization restricted to recognized planner tables.
+- [x] [plan-delivery] Git-quoted track names escape rollback handling
+  - P2, reconciliation pass at `79d137659`, `scripts/lane_bus.py:8413-8425`
+  - Fixed: both `lane_bus._track_entries_at` and `integrate._plan_files` read NUL-delimited `git ls-tree -z` output, preserving non-ASCII track filenames verbatim.
+- [x] [record] The revised regression no longer exercises three distinct widths
+  - P3, reconciliation pass at `79d137659`, `scripts/overnight/tests/test_integrate_live.py:2157-2205`
+  - Fixed: regression uses Needs values wider than `Needs\|Host`, explicitly asserts `len(h_base) < len(h_cand) < len(h_par)` and `len(h_sw) == len(h_cand) > len(h_base)`, and covers U+2028 fenced content, standalone rows, and non-ASCII `todo/café-plan.md`.
+
+- [x] [repair-integration] Fenced planner rows still block adjacent rollback
+  - P2, reconciliation pass at `d5f560156`, `scripts/lane_bus.py:8514-8519`
+  - Fixed: `_normalize_track_for_proof` matches `todo-plan.py`'s `ROW_RE` scope for standalone rows (including fenced `ROW_RE` rows that `synced_track` regenerates) while keeping header/separator normalization strictly inside fence-masked `format-md-tables._find_tables`.
+- [x] [repair-adversarial] Text-mode ls-tree still changes valid track filenames
+  - P2, reconciliation pass at `d5f560156`, `scripts/lane_bus.py:8413-8416`
+  - Fixed: `_track_entries_at` captures `git ls-tree -z` as raw bytes, splits on `b"\0"`, and decodes paths with `os.fsdecode`, preserving carriage-return filenames verbatim.
+- [x] [record] The combined regression fixture fails planner grammar
+  - P3, reconciliation pass at `d5f560156`, `scripts/overnight/tests/test_integrate_live.py:2164-2166`
+  - Fixed: added the blank line terminating the fenced table and asserted `todo-plan.malformed_table_lines(t_base) == []`, plus a carriage-return filename test for `_track_entries_at`.
+
+- [x] [plan-delivery] Stamp validation still corrupts carriage-return track names
+  - P2, reconciliation pass at `b563d38d7`, `scripts/overnight/integrate.py:2084-2087`
+  - Fixed: `_stamp_bound` reads `git diff --cached --name-only -z` with `raw=True` and decodes with `os.fsdecode`, matching `_plan_files`.
+- [x] [record] The regression never changes a fenced planner row
+  - P3, reconciliation pass at `b563d38d7`, `scripts/overnight/tests/test_integrate_live.py:2164-2177`
+  - Fixed: added two adjacent fenced `ROW_RE` rows changed by batch and runner respectively while asserting the fenced header and separator survive verbatim.
+
+> **Verified:** 2026-12-13, `bosun run -- pytest -q scripts/overnight/tests/test_ci_wait.py scripts/overnight/tests/test_lanes.py scripts/overnight/tests/test_lane_bus_integrator.py scripts/overnight/tests/test_integrate_land.py scripts/overnight/tests/test_integrate_live.py` (631 passed), `bash scripts/todo-graph/build-and-validate.sh` (10/10 PASS), `python3 scripts/todo-plan.py --sync`.
+> **Quality reviewed:** 2026-12-13, Astra four-pass review chain (round -> spiral-detector follow-up §54, performance, completion, reconciliation -> `SCOPED-HIGHEST: P3`, `repair-adversarial: clean`, `repair-integration: clean`).
+> **Notes:** Embedded Python supervisor (`_LOCK_SUPERVISOR`) owns push-lock deadlines across group teardown; parser-backed track rollback normalization uses `scripts/format-md-tables.py` and `scripts/todo-plan.py` directly with binary `ls-tree -z`.
 
 ## 22. Receipt binding and worker handoff: transcript, lock and manifest fixes
 
@@ -2804,6 +2860,36 @@ Section 46 (A worker builds a row that touches an orchestrator-only file; main l
 Section 51 (Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; reconciled against `5d3137d01` and section 51's completion repair.
 
 - [ ] Add an end-to-end interrupted-publication to `cmd_integrate_begin` regression for new and deduplicated ecosystem requests in `scripts/lane_bus.py` (ordering and replay landed in section 51)
+
+---
+
+## 54. Review follow-up: The runner hands integration to the integrator
+
+> **Spawned-by:** section 21 (review)
+
+> **User impact:** Rollback footer regex breaks focus-plan admission, and the other findings below, stay in the shipped code until this section lands.
+
+Section 21 (The runner hands integration to the integrator) stopped its review chain (the spiral detector) with these findings open. Filed by `scripts/review_spawn.py`; fix them as one change, not case by case.
+
+- [ ] Rollback footer regex breaks focus-plan admission
+  - P1, round pass at `4bdd9b1e2`, `scripts/lane_bus.py:8425`
+  - Recommendation: Reuse the existing strict footer regex or give the proof regex a distinct name. Add a regression that loads the complete module and reads the certified focus plan through _focus_rows.
+- [ ] Concurrent track regeneration conflicts before normalization runs
+  - P2, round pass at `4bdd9b1e2`, `scripts/overnight/integrate.py:3237-3246`
+  - Recommendation: Construct and verify the track inverse using the same authored-content representation before applying the reverse, then regenerate synchronized cells and the footer. Exercise a real certified track changed by both the batch and a later runner commit.
+- [ ] Rollback proof disagrees with the planner's row grammar
+  - P2, round pass at `4bdd9b1e2`, `scripts/lane_bus.py:8422-8437`
+  - Recommendation: Use the existing planner ROW_RE through _load_todo_plan(), normalize only its recognized generated cells, and preserve unrecognized lines exactly. Test alphanumeric references, trailing whitespace and extra cells.
+- [ ] Track comparison discards file modes and authored byte differences
+  - P2, round pass at `4bdd9b1e2`, `scripts/lane_bus.py:8476-8499`
+  - Recommendation: Compare track entry modes and types before normalizing blob contents. Preserve authored line delimiters and final-newline presence, and retain the pinned track mode when constructing the rollback index.
+
+- [ ] [repair-adversarial] A non-UTF-8 staged filename crashes stamp rejection
+  - P1, reconciliation pass at `8548f315a`, `scripts/overnight/integrate.py:2084-2088`
+  - Recommendation: Use lossless filesystem decoding for both path enumerations and escape undecodable bytes in diagnostic text before writing artifacts. Add a regression covering an invalid-byte staged path and verify that rejection settles normally.
+- [ ] [record] The carriage-return regression still bypasses stamp validation
+  - P3, reconciliation pass at `8548f315a`, `scripts/overnight/tests/test_integrate_live.py:2231-2236`
+  - Recommendation: Stage a modification to the tracked carriage-return filename and assert that _stamp_bound accepts it while rejecting an unrelated staged path.
 
 ---
 

@@ -2,7 +2,7 @@
 
 The order to build every roadmap section in, from today to the release. Every numbered section of every TODO file appears in exactly one row.
 
-> **Progress:** **1075 of 2972 sections complete (36%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
+> **Progress:** **1076 of 2973 sections complete (36%).** 125 more are shipped or in progress and still owed work or review. Derived by `python3 scripts/todo-plan.py --sync`, never edited by hand.
 
 **How to use this.** Ask for the next rows instead of reading this file, which is long: `python3 scripts/todo-plan.py --next 5` prints the first rows that can be built now (open, every dependency done, not parked), in plan order. A row is a complete instruction. Copy it and paste it:
 
@@ -567,7 +567,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [x]  | `D08 T01 §1`  | Render-Target Allocator, Views, and Cached Layers                                                    | none       |    12 |
 | [x]  | `D02 T12 §43` | Review follow-up 2: Native signatures of the file services                                           | none       |   107 |
 | [x]  | `D08 T03 §1`  | `theme_t` Struct                                                                                     | none       |     5 |
-| [ ]  | `D00 T11 §21` | The runner hands integration to the integrator                                                       | none       |    51 |
+| [x]  | `D00 T11 §21` | The runner hands integration to the integrator                                                       | none       |    66 |
 | [ ]  | `D00 T11 §25` | The integrator names a red batch's culprit and starts with the lanes                                 | none       |     3 |
 | [ ]  | `D00 T11 §22` | Receipt binding and worker handoff: transcript, lock and manifest fixes                              | none       |    13 |
 | [ ]  | `D00 T11 §23` | Integration check scope: path equivalence, stalled checks and guest locks                            | none       |    22 |
@@ -593,6 +593,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [/]  | `D00 T11 §51` | Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work                     | none       |    24 |
 | [ ]  | `D00 T11 §52` | Review follow-up: A worker builds a row that touches an orchestrator-only file; main lands that file | none       |     9 |
 | [ ]  | `D00 T11 §53` | Review follow-up: Manual lanes 17 (Claude), 18 (Codex), and 19 (Gemini) for hands-on operator work   | none       |     1 |
+| [ ]  | `D00 T11 §54` | Review follow-up: The runner hands integration to the integrator                                     | none       |     6 |
 | [ ]  | `D00 T12 §4`  | Smart mechanics use 4b: the judge pre-reads each worker diff before it is integrated                 | none       |     4 |
 | [ ]  | `D00 T14 §8`  | The integrator trial and its rollout                                                                 | none       |     4 |
 | [x]  | `D02 T12 §35` | Review follow-up: Native signatures of the file services                                             | none       |    51 |
