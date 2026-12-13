@@ -66,6 +66,7 @@ title: "TODO-11 -- Lanes and Integration"
 | ⭐  |  44   |   §44   | Every imported source updates itself                                                                                       | §43, §21                                  |  [ ]   |
 | ⭐  |  45   |   §45   | Lane 5's engine is one line of the map: Codex while it has quota, Gemini otherwise                                         | §40                                       |  [ ]   |
 | ⭐  |  46   |   §46   | A worker builds a row that touches an orchestrator-only file; main lands that file                                         | §40                                       |  [ ]   |
+| ⭐  |  47   |   §47   | Every Codex session is held like the others: a Stop hook and a heartbeat                                                   | §40                                       |  [ ]   |
 
 Old TODO-08 numbers: §1 was §48, §2 was §49, §3 was §50, §4 was §51, §5 was §52, §6 was §53, §7 was §54, §8 was §55, §9 was §56, §10 was §57, §11 was §58, §12 was §59, §13 was §71, §14 was §74, §15 was §75, §16 was §79, §17 was §85, §18 was §91, §19 was §92, §20 was §93, §21 was §94, §22 was §97, §23 was §98.
 
@@ -2440,3 +2441,17 @@ Section 40 made a Codex writer a lane-system lane (lane 14). Lane 5 keeps its ma
 
 **Test checkpoint:** `test_four_lanes.py` and `test_lane_bus_integrator.py` pass through `bosun run --`, with a phase 5 row claimed by a pinned worker and its `todo/imports.json` change landed by main.
 
+## 47. Every Codex Session Is Held Like the Others: a Stop Hook and a Heartbeat
+
+> **Spawned-by:** root
+
+On 2026-12-13 three Codex sessions stopped on their own and sat idle: Impossible Brand's runner ended a turn parked on a dependency, lane 14 ended when its standalone launcher no longer matched the lane system, and lane 5 set section work aside in stashes. The Claude runner has a Stop hook and a heartbeat (`scripts/overnight/heartbeat.sh`), and the agy lanes get both through `.agents/hooks.json` and `lanes.py`'s lane heartbeat, but a Codex session has neither: this repository has no `.codex/hooks.json`, and a Codex session started outside `lane.sh` has no heartbeat. The operator asked why on 2026-12-13.
+
+- [ ] `.codex/hooks.json` gives every Codex session in this repository the Stop hook the other engines have
+  - It blocks the stop while the session's row is unfinished, a ready row it may take exists, or it holds unpushed work or a stash; it allows it only at plan exhaustion or the halt class
+  - The same decision as the Claude Stop guard, through one shared function, so the engines cannot drift
+- [ ] Every Codex writer runs as a lane, so `lanes.py`'s heartbeat restarts a dead writer and nudges an idle one
+  - Lane 5's Codex session moves into the lane map (`engine = "codex"`, as lane 14 did in section 40) and `scripts/codex-lane/codex-lane.sh` is removed
+- [ ] A Codex session's goal survives a restart: the lane prompt opens with it, so a restarted writer resumes the same goal
+- [ ] Tests that fail first: a Codex session with work left is refused the stop; one at plan exhaustion stops; a dead Codex lane writer is restarted and an idle one nudged
+- [ ] Commit: `"lanes: every Codex session has the Stop hook and heartbeat the other engines have"`
