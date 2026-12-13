@@ -109,7 +109,7 @@ The first-use fixes from the testers' complaints of 2026-12-08 (todo/answers.md 
 
 ## 4. The Windows 11 desktop base
 
-The shell modelled on Windows 11 (Q122).
+The shell modelled on Windows 11 (Q122). Its art, wallpapers and cursors come from Impossible Brand: the brand import kind, the switch-over to the pack, then the pack's defaults (the Silk wallpaper pair and the Windows 11 cursor theme, with the Mac set selectable), operator 2026-12-12, Q145.
 
 | Done | Section       | Deliverable                                                       | Needs      | Items |
 | :--: | ------------- | ----------------------------------------------------------------- | ---------- | ----: |
@@ -123,6 +123,13 @@ The shell modelled on Windows 11 (Q122).
 | [ ]  | `D08 T04 §1`  | Core Tween Engine                                                 | none       |     7 |
 | [ ]  | `D08 T07 §1`  | Semantic Node Tree, Roles, States, Values, and Action Descriptors | none       |     8 |
 | [ ]  | `D09 T02 §1`  | Extension-to-App Mapping                                          | none       |     7 |
+| [/]  | `D08 T01 §11` | Icon and Cursor Contract for Impossible Brand                     | none       |     9 |
+| [ ]  | `D08 T01 §16` | Verified Icon Render and Install Pipeline on the Contract         | operator   |    10 |
+| [ ]  | `D08 T01 §17` | Compiler-Evaluated Brand Contract Inputs                          | none       |     4 |
+| [ ]  | `D08 T01 §12` | Brand Import Kind -- Explicit Resource Mappings                   | none       |     5 |
+| [ ]  | `D08 T01 §13` | Switch-over to the Brand Pack                                     | none       |     8 |
+| [ ]  | `D08 T01 §15` | Asset Loader and Packer Integrity                                 | none       |     9 |
+| [ ]  | `D08 T01 §14` | Adopt Redesigned Defaults from the Brand Pack                     | none       |    11 |
 
 ## 5. The SDK comes in
 
@@ -212,4 +219,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                      | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                        | none  |    13 |
 
-<!-- track: end sha256=881cd0daa7cfd411af68f9237622dc2b5d6144373ff7ab2aa0baea765cc10a1f -->
+<!-- track: end sha256=c6dad80d37cb67b09398c456c9d128f8271979055b73a6a074b7110424bd9c14 -->

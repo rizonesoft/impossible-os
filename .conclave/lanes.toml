@@ -226,7 +226,8 @@ pin = [
 ]
 limits = { memory = "6G", cpu = "200%" }
 
-# Phase 3 desktop: input, window manager, terminal and release QA.
+# Phase 3 desktop: input, window manager, terminal and release QA; then Phase 7, the desktop in the picture
+# (operator 2026-12-13).
 [lane.lane-12]
 engine = "agy"
 model = "gemini-4-neon-medium"
@@ -239,10 +240,18 @@ branch = "lane/lane-12"
 temporary = true
 pin = [
     "phase 3",
+    "phase 7",
     "todo/06-desktop-foundation/TODO-03",
     "todo/08-graphics-ui/TODO-08",
     "todo/09-desktop-shell/TODO-08",
     "todo/15-installer-release/TODO-04",
+    "todo/08-graphics-ui/TODO-04",
+    "todo/08-graphics-ui/TODO-09",
+    "todo/08-graphics-ui/TODO-10",
+    "todo/08-graphics-ui/TODO-11",
+    "todo/08-graphics-ui/TODO-12",
+    "todo/06-desktop-foundation/TODO-06",
+    "todo/09-desktop-shell/TODO-09",
 ]
 limits = { memory = "6G", cpu = "200%" }
 
