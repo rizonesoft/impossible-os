@@ -768,6 +768,7 @@ Filed from the review of `02-kernel-core/TODO-12-native-api-ssdt.md` section 35,
 `fat32_open_node` picks an `open_files` slot whose `ref_count` is zero and returns its node; the VFS raises `ref_count` only after path traversal, the share check and the open callback (`vfs_open_node`), so a second lookup in that window can recycle the slot. Found by the plan pass of section 17; it predates the volume lock, which closes no part of it.
 
 - [ ] A lookup reserves the slot it returns under the volume lock, and the reservation passes to the VFS reference or is dropped on a failed open and after an intermediate path component
+  - The native overwrite of 02-kernel-core/TODO-12 section 44 raises the stakes: the reused node is truncated and replaced, so another file loses its contents (plan pass at `310fc4ab8`, P1).
   - P1, plan pass of section 17 at `638251ab0`, `src/kernel/fs/fat32/fat32_ops.c:744-801`, `src/kernel/fs/vfs.c:548-653`
   - Test: one recyclable slot, two different names looked up before either open completes, one of them opened for truncate; each caller writes its own file.
 - [ ] Unlink and a replacing rename refuse a target that an open claimed after the VFS checked `ref_count`, rechecked under the volume lock before any cluster is freed

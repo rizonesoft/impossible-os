@@ -45,7 +45,7 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [x]  | `D02 T12 §43` | Review follow-up 2: Native signatures of the file services                      | none  |   107 |
 | [x]  | `D05 T04 §17` | FAT32 Volume-Lock Hold Time -- No Blocking Disk I/O Under the `cli` `vol->lock` | none  |    50 |
 | [ ]  | `D05 T04 §24` | FAT32 rename recovery when an entry write does not land                         | none  |     3 |
-| [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                      | none  |    20 |
+| [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                      | none  |    23 |
 | [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it            | none  |     6 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                       | none  |     4 |
 | [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                   | none  |    12 |
@@ -54,7 +54,7 @@ The higher-half kernel relocation (operator, 2026-12-06): the kernel image moves
 | [ ]  | `D02 T12 §41` | Review follow-up: Native signatures of thread and process creation              | none  |     3 |
 | [ ]  | `D02 T12 §42` | Review follow-up: Handle widths and the remaining native signatures             | none  |     4 |
 | [ ]  | `D02 T12 §36` | Review follow-up: NT service options accepted and ignored                       | none  |     5 |
-| [ ]  | `D02 T12 §37` | Review follow-up: Thread lifetime                                               | none  |     4 |
+| [ ]  | `D02 T12 §37` | Review follow-up: Thread lifetime                                               | none  |     5 |
 | [ ]  | `D02 T12 §38` | Review follow-up: ALPC waits and timer expiry                                   | none  |     4 |
 | [ ]  | `D02 T12 §39` | Review follow-up: Costs of a native call and ring-3 checks                      | none  |     7 |
 | [ ]  | `D02 T12 §40` | Review follow-up: Costs of a registry query                                     | none  |     5 |
@@ -226,4 +226,4 @@ Memory is used only when touched, a full PC makes room, compresses and then uses
 | [ ]  | `D03 T05 §8`  | Compressed Memory (zRAM-style)                      | none  |    11 |
 | [ ]  | `D03 T05 §1`  | COW `fork()`                                        | none  |    13 |
 
-<!-- track: end sha256=c8c2ed57107e93c125dc70f6a4d86585d208483689a2687a5ad185523ea8cf4f -->
+<!-- track: end sha256=bc01b80397a5fd999b2401c0bef145746de97f06612c97dbccbb5fe4e982d75d -->

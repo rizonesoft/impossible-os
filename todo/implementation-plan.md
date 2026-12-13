@@ -434,7 +434,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | Done | Section       | Deliverable                                                                                          | Needs      | Items |
 | :--: | ------------- | ---------------------------------------------------------------------------------------------------- | ---------- | ----: |
 | [ ]  | `D05 T04 §24` | FAT32 rename recovery when an entry write does not land                                              | none       |     3 |
-| [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                           | none       |    20 |
+| [/]  | `D02 T12 §44` | Review follow-up 3: Native signatures of the file services                                           | none       |    23 |
 | [ ]  | `D05 T04 §23` | A FAT32 node found by lookup stays that file until the VFS claims it                                 | none       |     6 |
 | [ ]  | `D02 T12 §45` | FAT32 chain trust: one repair rule and checked successors                                            | none       |     4 |
 | [ ]  | `D02 T12 §46` | FAT32 write-path performance: growth, gaps and first clusters                                        | none       |    12 |
@@ -443,7 +443,7 @@ Nothing runs until the machine boots, and a boot defect hides every defect behin
 | [ ]  | `D02 T12 §41` | Review follow-up: Native signatures of thread and process creation                                   | none       |     3 |
 | [ ]  | `D02 T12 §42` | Review follow-up: Handle widths and the remaining native signatures                                  | none       |     4 |
 | [ ]  | `D02 T12 §36` | Review follow-up: NT service options accepted and ignored                                            | none       |     5 |
-| [ ]  | `D02 T12 §37` | Review follow-up: Thread lifetime                                                                    | none       |     4 |
+| [ ]  | `D02 T12 §37` | Review follow-up: Thread lifetime                                                                    | none       |     5 |
 | [ ]  | `D02 T12 §38` | Review follow-up: ALPC waits and timer expiry                                                        | none       |     4 |
 | [ ]  | `D02 T12 §39` | Review follow-up: Costs of a native call and ring-3 checks                                           | none       |     7 |
 | [ ]  | `D02 T12 §40` | Review follow-up: Costs of a registry query                                                          | none       |     5 |

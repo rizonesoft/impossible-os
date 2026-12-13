@@ -1943,6 +1943,7 @@ How a thread is made, suspended and ended, beyond its argument counts. Ending on
 - [ ] A thread suspended while it waits stays suspended when its wait ends, and the last resume runs it only once the wait is over
   - `NtSuspendThread` and a wait both use `THREAD_BLOCKED`, and `task_wake_thread` does not look at `suspend_count`
 - [ ] A boot does not run out of task slots: the test boot now and then logs `task_create: max tasks reached` at its end, so find which ended tasks keep their slot
+- [ ] Once ended tasks give back their slots, the user-mode file test makes the restricted DELETE-only open through ring-3 dispatch and the harness sees its task end on the pledge violation (XREF: section 44, `user/test/test_fileio.c` part 1e)
 - [ ] Making a thread with a large stack does not hold up the suspend, resume or end of another thread of the process
   - the stack is found, cleared and mapped under the process thread lock (performance pass at `6bae9cc0c`, P2)
 - [ ] Commit: `"sched: a suspended thread stays suspended"`
@@ -2392,6 +2393,10 @@ Section 43 (Review follow-up 2: Native signatures of the file services) stopped 
 > - FAT32 checks the stored hidden and system bits at the open (no change yet) and again at commit, where one sector write sets the asked attributes plus archive, size 0 and first cluster 0; the chain is freed after a device sync: Windows FastFAT behaviour.
 > - A driver without `replace` keeps the plain truncate, so IXFS and NTFS overwrite as before.
 > - Scope: FAT32 only; the NTFS and IXFS attribute model is 05-storage-filesystems/TODO-04 section 22.
+
+- [x] The plan pass after the rebase (`310fc4ab8`) found both round 6 races closed by the volume lock (05-storage-filesystems/TODO-04 section 17)
+- [x] Its P1, a lookup's node slot reused before the VFS claims it, is filed in its owner: 05-storage-filesystems/TODO-04 section 23 (item: "A lookup reserves the slot it returns under the volume lock")
+- [x] Its P3, the restricted DELETE-only pledge through ring-3 dispatch, is filed in section 37: a user-mode test that ends its task needs ended tasks to give back their slots
 
 ## 45. FAT32 chain trust: one repair rule and checked successors
 
