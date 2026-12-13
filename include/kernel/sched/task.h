@@ -346,10 +346,15 @@ struct thread {
     struct thread *wait_next;       /* intrusive overflow wait queue link (event/sem) */
     struct thread *wait_prev;       /* intrusive overflow wait queue back-link */
     kernel_timer_t wait_timer;      /* per-thread monotonic deadline timer (retirement-safe) */
-    KDPC        wait_dpc;           /* DPC paired with wait_timer */
+    KDPC        wait_dpc;           /* DPC paired with wait_timer (initialized once) */
+    uint8_t     wait_dpc_inited;    /* 1 once wait_dpc is initialized; avoids clobbering queued link */
     volatile uint8_t wait_timed_out;/* set by wait_dpc when deadline fires */
     volatile uint8_t wait_outcome;  /* THREAD_WAIT_* atomic signal-vs-timeout outcome */
     volatile uint8_t wait_notified; /* set by subscribed object signal in multi-wait */
+    volatile uint8_t mutex_handed_off; /* set by mutex_unlock direct handoff for untimed waiters */
+    uint8_t     wait_subs_heap;     /* 1 if wait_subs was kmalloc'd (overflow past 16-slot pool) */
+    uint32_t    wait_gen;           /* monotonic per-thread wait generation */
+    uint32_t    wait_dpc_gen;       /* generation armed on wait_timer/wait_dpc */
     uint64_t    wait_deadline_ns;   /* monotonic deadline in ns (0 = infinite) */
     struct sched_wait_sub *wait_subs; /* active multi-wait subscription array */
     uint32_t    wait_sub_count;     /* number of active subscriptions in wait_subs */

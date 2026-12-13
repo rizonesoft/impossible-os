@@ -225,3 +225,9 @@ void sched_wait_sub_detach_all(struct thread *thr);
  * from THREAD_WAIT_PENDING to THREAD_WAIT_TIMED_OUT and wakes thr if blocked. */
 struct _KDPC;
 void sched_wait_timeout_dpc(struct _KDPC *dpc, void *ctx, void *arg1, void *arg2);
+
+/* Centralized per-thread wait timer arm/disarm: initializes wait_dpc once,
+ * cancels both the timer and any queued DPC before re-arming or returning,
+ * and binds callbacks to thr->wait_gen so stale DPCs never affect a new wait. */
+void sched_wait_timer_arm(struct thread *thr, uint64_t deadline_ns);
+void sched_wait_timer_disarm(struct thread *thr);

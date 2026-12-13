@@ -190,6 +190,8 @@ void mutex_lock(mutex_t *m)
 
     /* Self-deadlock is detected under the guard, in the same step that would
      * take the mutex: warn and return rather than wait on ourselves. */
+    if (cur_thread)
+        __atomic_store_n(&cur_thread->mutex_handed_off, 0u, __ATOMIC_RELEASE);
     while ((r = mutex_take_or_wait(m, cur_task, cur_thread)) != 1) {
         if (r < 0) {
             printk("[DEADLOCK] mutex \"%s\": thread %u (task %u) already holds this lock!\n",
@@ -202,8 +204,12 @@ void mutex_lock(mutex_t *m)
         /* Re-read cur_thread after waking up in case scheduler state changed */
         cur_task = task_current();
         cur_thread = thread_current();
-        if (cur_thread)
+        if (cur_thread) {
             cur_thread->mutex_blocked_on = (mutex_t *)0;
+            if (__atomic_exchange_n(&cur_thread->mutex_handed_off, 0u,
+                                    __ATOMIC_ACQ_REL))
+                break;
+        }
     }
 
     if (cur_thread)
@@ -313,6 +319,20 @@ void mutex_unlock(mutex_t *m)
             } else if (out == THREAD_WAIT_TIMED_OUT) {
                 wthr->mutex_blocked_on = (mutex_t *)0;
                 task_wake_thread(wt, wtid);
+            } else {
+                /* Strict FIFO across timed and untimed waiters: hand off
+                 * ownership directly to the oldest eligible untimed waiter
+                 * so recurring timed contenders can never bypass it. */
+                wthr->mutex_blocked_on = (mutex_t *)0;
+                __atomic_store_n(&wthr->mutex_handed_off, 1u, __ATOMIC_RELEASE);
+                m->owner_task   = wt->pid;
+                m->owner_thread = wtid;
+                new_owner_task  = wt->pid;
+                new_owner_tid   = wtid;
+                handed_off      = 1;
+                handoff_idx     = i;
+                task_wake_thread(wt, wtid);
+                break;
             }
         }
 
@@ -414,9 +434,7 @@ int mutex_lock_timeout(mutex_t *m, uint32_t timeout_ms)
     thr->wait_deadline_ns = deadline;
     __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_PENDING, __ATOMIC_RELEASE);
-    KeInitializeTimer(&thr->wait_timer);
-    KeInitializeDpc(&thr->wait_dpc, sched_wait_timeout_dpc, thr);
-    KeSetTimerNs(&thr->wait_timer, deadline, &thr->wait_dpc);
+    sched_wait_timer_arm(thr, deadline);
 
     for (;;) {
         uint64_t outer_flags = local_irq_save();
@@ -509,7 +527,7 @@ int mutex_lock_timeout(mutex_t *m, uint32_t timeout_ms)
         yield();
     }
 
-    KeCancelTimer(&thr->wait_timer);
+    sched_wait_timer_disarm(thr);
     {
         uint64_t rflags;
         uint32_t i;

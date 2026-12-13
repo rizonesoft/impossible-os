@@ -530,9 +530,7 @@ int event_wait_timeout(event_t *ev, uint32_t timeout_ms)
     thr->wait_deadline_ns = deadline;
     __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_PENDING, __ATOMIC_RELEASE);
-    KeInitializeTimer(&thr->wait_timer);
-    KeInitializeDpc(&thr->wait_dpc, sched_wait_timeout_dpc, thr);
-    KeSetTimerNs(&thr->wait_timer, deadline, &thr->wait_dpc);
+    sched_wait_timer_arm(thr, deadline);
 
     for (;;) {
         res = event_prepare_block_timed(ev, cur, thr, deadline);
@@ -547,7 +545,7 @@ int event_wait_timeout(event_t *ev, uint32_t timeout_ms)
         yield();
     }
 
-    KeCancelTimer(&thr->wait_timer);
+    sched_wait_timer_disarm(thr);
     event_finish_wait(ev);
     thr->wait_deadline_ns = 0ULL;
     __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_NONE, __ATOMIC_RELEASE);

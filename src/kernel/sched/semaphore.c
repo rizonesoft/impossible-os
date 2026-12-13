@@ -296,9 +296,7 @@ int sem_wait_timeout(semaphore_t *s, uint32_t timeout_ms)
     thr->wait_deadline_ns = deadline;
     __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_PENDING, __ATOMIC_RELEASE);
-    KeInitializeTimer(&thr->wait_timer);
-    KeInitializeDpc(&thr->wait_dpc, sched_wait_timeout_dpc, thr);
-    KeSetTimerNs(&thr->wait_timer, deadline, &thr->wait_dpc);
+    sched_wait_timer_arm(thr, deadline);
 
     for (;;) {
         uint64_t flags;
@@ -369,7 +367,7 @@ int sem_wait_timeout(semaphore_t *s, uint32_t timeout_ms)
         yield();
     }
 
-    KeCancelTimer(&thr->wait_timer);
+    sched_wait_timer_disarm(thr);
     sem_detach_thread(s, thr);
     thr->wait_deadline_ns = 0ULL;
     __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_NONE, __ATOMIC_RELEASE);

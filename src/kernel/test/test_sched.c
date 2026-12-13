@@ -3505,6 +3505,33 @@ static void test_sched_process_retirement_and_ap_wakeup(void)
 
 /* ---- Regression: 8-mutex transitive PI chain boundary ---- */
 static volatile uint32_t s_pi8_donor_entered = 0;
+static volatile uint32_t s_pi8_order_seq = 0;
+static volatile uint32_t s_pi8_owner7_order = 0;
+static volatile uint32_t s_pi8_comp_order = 0;
+
+static void pi8_owner7_entry(void *arg)
+{
+    event_t *go_ev = (event_t *)arg;
+    event_wait(go_ev);
+    __atomic_store_n(&s_pi8_owner7_order,
+                     __atomic_add_fetch(&s_pi8_order_seq, 1u, __ATOMIC_ACQ_REL),
+                     __ATOMIC_RELEASE);
+    thread_exit(0);
+}
+
+static void pi8_comp_entry(void *arg)
+{
+    event_t *go_ev = (event_t *)arg;
+    struct task *cur = task_current();
+    struct thread *thr = thread_current();
+    if (cur && thr)
+        (void)sched_set_thread_priority(cur->pid, thr->id, 20u);
+    event_wait(go_ev);
+    __atomic_store_n(&s_pi8_comp_order,
+                     __atomic_add_fetch(&s_pi8_order_seq, 1u, __ATOMIC_ACQ_REL),
+                     __ATOMIC_RELEASE);
+    thread_exit(0);
+}
 
 static void pi8_donor_entry(void *arg)
 {
@@ -3522,38 +3549,51 @@ static void pi8_donor_entry(void *arg)
 static void test_sched_eight_mutex_pi_chain_boundary(void)
 {
     struct task *cur = task_current();
-    event_t park_ev;
+    event_t park_ev, go_ev;
     mutex_t m[8];
     int owners[8];
-    int td;
+    int td, tcomp;
     uint32_t i, spins;
     uint64_t rflags;
     uint8_t final_prio = 39u;
 
     event_init(&park_ev, "pi8_park", EVENT_MANUAL_RESET, 0);
+    event_init(&go_ev, "pi8_go", EVENT_MANUAL_RESET, 0);
     __atomic_store_n(&s_pi8_donor_entered, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_pi8_order_seq, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_pi8_owner7_order, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_pi8_comp_order, 0u, __ATOMIC_RELEASE);
 
     for (i = 0; i < 8u; i++) {
         mutex_init(&m[i], "pi8_m");
-        owners[i] = kthread_create(cyc_pi_wait_entry, (void *)&park_ev, 0);
+        owners[i] = kthread_create(i == 7u ? pi8_owner7_entry : cyc_pi_wait_entry,
+                                   (void *)(i == 7u ? &go_ev : &park_ev), 0);
         TEST_ASSERT(owners[i] > 0, "created 8-mutex PI owner thread");
         if (owners[i] <= 0) {
             uint32_t k;
             event_set(&park_ev);
+            event_set(&go_ev);
             for (k = 0; k < i; k++)
                 (void)thread_join((uint32_t)owners[k]);
             return;
         }
     }
 
+    tcomp = kthread_create(pi8_comp_entry, (void *)&go_ev, 0);
+    TEST_ASSERT(tcomp > 0, "created prio-20 competitor thread");
+
     for (spins = 0; spins < 1000u; spins++) {
         int all_parked = 1;
-        for (i = 0; i < 8u; i++) {
+        for (i = 0; i < 7u; i++) {
             if (cur->threads[owners[i]].event_blocked_on != &park_ev) {
                 all_parked = 0;
                 break;
             }
         }
+        if (cur->threads[owners[7]].event_blocked_on != &go_ev)
+            all_parked = 0;
+        if (tcomp > 0 && cur->threads[tcomp].event_blocked_on != &go_ev)
+            all_parked = 0;
         if (all_parked)
             break;
         yield();
@@ -3592,9 +3632,20 @@ static void test_sched_eight_mutex_pi_chain_boundary(void)
         final_prio = cur->threads[owners[7]].sched_prio;
     }
 
-    /* Verify owners[7] (boosted to 12) outranks a priority-20 competitor. */
+    /* Release BOTH boosted owners[7] (prio 12) and prio-20 competitor onto
+     * the run queue simultaneously and assert actual dispatch order. */
+    event_set(&go_ev);
+    TEST_ASSERT_EQ(thread_join((uint32_t)owners[7]), 0, "8th owner ran and joined");
+    if (tcomp > 0)
+        TEST_ASSERT_EQ(thread_join((uint32_t)tcomp), 0, "prio-20 competitor joined");
+
     TEST_ASSERT_EQ(final_prio, 12u, "8-mutex PI chain reaches 8th owner");
-    TEST_ASSERT(final_prio < 20u, "boosted 8th owner outranks intermediate-prio competitor");
+    TEST_ASSERT_EQ(__atomic_load_n(&s_pi8_owner7_order, __ATOMIC_ACQUIRE), 1u,
+                   "boosted 8th owner dispatched before prio-20 competitor");
+    if (tcomp > 0) {
+        TEST_ASSERT_EQ(__atomic_load_n(&s_pi8_comp_order, __ATOMIC_ACQUIRE), 2u,
+                       "prio-20 competitor ran second");
+    }
 
     /* Cleanly tear down synthetic 8-mutex chain and release m[0] for donor. */
     for (i = 8u; i > 0u; i--) {
@@ -3621,7 +3672,7 @@ static void test_sched_eight_mutex_pi_chain_boundary(void)
     if (td > 0)
         TEST_ASSERT_EQ(thread_join((uint32_t)td), 0, "8-mutex PI donor joined");
     event_set(&park_ev);
-    for (i = 0; i < 8u; i++)
+    for (i = 0; i < 7u; i++)
         TEST_ASSERT_EQ(thread_join((uint32_t)owners[i]), 0, "8-mutex PI owner joined");
 }
 
@@ -3635,6 +3686,8 @@ static void test_sched_timed_event_outcome_serialization(void)
 
     /* Case 1: pre-deadline signal must win even if timeout DPC fires later. */
     thr->wait_deadline_ns = uptime_ns() + 500000000ULL;
+    thr->wait_gen = 42u;
+    thr->wait_dpc_gen = 42u;
     __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_PENDING, __ATOMIC_RELEASE);
     __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
     {
@@ -3648,6 +3701,14 @@ static void test_sched_timed_event_outcome_serialization(void)
     sched_wait_timeout_dpc((KDPC *)0, thr, (void *)0, (void *)0);
     TEST_ASSERT_EQ(__atomic_load_n(&thr->wait_outcome, __ATOMIC_ACQUIRE),
                    THREAD_WAIT_SIGNALED, "delayed DPC preserves pre-deadline SIGNALED");
+
+    /* Case 1b: stale-generation DPC must NOT time out a new pending wait. */
+    thr->wait_gen = 43u;
+    thr->wait_dpc_gen = 42u;
+    __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_PENDING, __ATOMIC_RELEASE);
+    sched_wait_timeout_dpc((KDPC *)0, thr, (void *)0, (void *)0);
+    TEST_ASSERT_EQ(__atomic_load_n(&thr->wait_outcome, __ATOMIC_ACQUIRE),
+                   THREAD_WAIT_PENDING, "stale-generation DPC ignored");
 
     /* Case 2: event_wait_timeout on unsignalled event returns 0 on expiry. */
     thr->wait_deadline_ns = 0ULL;

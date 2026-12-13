@@ -765,7 +765,7 @@ static void nt_multi_wait_cleanup(struct thread *thr, int timer_armed,
 {
     if (thr) {
         if (timer_armed)
-            KeCancelTimer(&thr->wait_timer);
+            sched_wait_timer_disarm(thr);
         sched_wait_sub_detach_all(thr);
         thr->wait_deadline_ns = 0ULL;
         __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_NONE, __ATOMIC_RELEASE);
@@ -1030,12 +1030,13 @@ static NTSTATUS NtWaitForMultipleObjects_handler(uint64_t a1, uint64_t a2, uint6
                              (timeout_ms != 0xFFFFFFFF) ? THREAD_WAIT_PENDING : THREAD_WAIT_NONE,
                              __ATOMIC_RELEASE);
             subs = sched_wait_sub_acquire(thr, count);
-            if (subs)
-                nt_multi_wait_attach(thr, subs, bodies, types, count);
+            if (!subs) {
+                nt_multi_wait_cleanup(thr, 0, bodies, count);
+                return STATUS_INSUFFICIENT_RESOURCES;
+            }
+            nt_multi_wait_attach(thr, subs, bodies, types, count);
             if (timeout_ms != 0xFFFFFFFF) {
-                KeInitializeTimer(&thr->wait_timer);
-                KeInitializeDpc(&thr->wait_dpc, sched_wait_timeout_dpc, thr);
-                KeSetTimerNs(&thr->wait_timer, deadline, &thr->wait_dpc);
+                sched_wait_timer_arm(thr, deadline);
                 timer_armed = 1;
             }
         }

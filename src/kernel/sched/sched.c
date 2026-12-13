@@ -10,6 +10,7 @@
 #include "kernel/sched/ktimer.h"
 #include "kernel/sched/event.h"
 #include "kernel/sched/semaphore.h"
+#include "kernel/mm/heap.h"    /* kmalloc/kfree overflow past 16-slot sub pool */
 #include "kernel/ob/ob.h"
 #include "kernel/acpi.h"       /* MAX_CPUS */
 #include "kernel/klog.h"
@@ -546,6 +547,7 @@ static struct sched_wait_sub_slot s_wait_sub_pool[SCHED_WAIT_SUB_POOL_SLOTS];
 struct sched_wait_sub *sched_wait_sub_acquire(struct thread *thr, uint32_t count)
 {
     uint32_t i, j;
+    struct sched_wait_sub *subs;
 
     if (!thr || count == 0u || count > SCHED_WAIT_SUB_MAX_OBJS)
         return (struct sched_wait_sub *)0;
@@ -556,33 +558,56 @@ struct sched_wait_sub *sched_wait_sub_acquire(struct thread *thr, uint32_t count
                                         0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
             s_wait_sub_pool[i].owner = thr;
             s_wait_sub_pool[i].count = count;
+            subs = s_wait_sub_pool[i].subs;
             for (j = 0; j < count; j++) {
-                s_wait_sub_pool[i].subs[j].next = (struct sched_wait_sub *)0;
-                s_wait_sub_pool[i].subs[j].prev = (struct sched_wait_sub *)0;
-                s_wait_sub_pool[i].subs[j].thr  = thr;
-                s_wait_sub_pool[i].subs[j].obj  = (void *)0;
-                s_wait_sub_pool[i].subs[j].kind = SCHED_WAIT_OBJ_NONE;
-                s_wait_sub_pool[i].subs[j].signaled_before_deadline = 0u;
+                subs[j].next = (struct sched_wait_sub *)0;
+                subs[j].prev = (struct sched_wait_sub *)0;
+                subs[j].thr  = thr;
+                subs[j].obj  = (void *)0;
+                subs[j].kind = SCHED_WAIT_OBJ_NONE;
+                subs[j].signaled_before_deadline = 0u;
             }
-            thr->wait_subs = s_wait_sub_pool[i].subs;
+            thr->wait_subs_heap = 0u;
+            thr->wait_subs = subs;
             __atomic_store_n(&thr->wait_sub_count, count, __ATOMIC_RELEASE);
-            return s_wait_sub_pool[i].subs;
+            return subs;
         }
     }
-    return (struct sched_wait_sub *)0;
+
+    /* Overflow past 16 static slots: allocate up to 64*32 = 2048 B (<= 4 KB)
+     * from the kernel heap so the 17th+ concurrent multi-object waiter still
+     * blocks without ever reverting to yield() polling. */
+    subs = (struct sched_wait_sub *)kmalloc((size_t)count * sizeof(*subs));
+    if (!subs)
+        return (struct sched_wait_sub *)0;
+    for (j = 0; j < count; j++) {
+        subs[j].next = (struct sched_wait_sub *)0;
+        subs[j].prev = (struct sched_wait_sub *)0;
+        subs[j].thr  = thr;
+        subs[j].obj  = (void *)0;
+        subs[j].kind = SCHED_WAIT_OBJ_NONE;
+        subs[j].signaled_before_deadline = 0u;
+    }
+    thr->wait_subs_heap = 1u;
+    thr->wait_subs = subs;
+    __atomic_store_n(&thr->wait_sub_count, count, __ATOMIC_RELEASE);
+    return subs;
 }
 
 void sched_wait_sub_detach_all(struct thread *thr)
 {
     struct sched_wait_sub *subs;
     uint32_t count, i;
+    uint8_t is_heap;
 
     if (!thr)
         return;
 
     count = __atomic_exchange_n(&thr->wait_sub_count, 0u, __ATOMIC_ACQ_REL);
     subs = thr->wait_subs;
+    is_heap = thr->wait_subs_heap;
     thr->wait_subs = (struct sched_wait_sub *)0;
+    thr->wait_subs_heap = 0u;
     if (!subs)
         return;
     if (count > SCHED_WAIT_SUB_MAX_OBJS)
@@ -601,6 +626,11 @@ void sched_wait_sub_detach_all(struct thread *thr)
             sem_sub_detach((semaphore_t *)obj, &subs[i]);
         subs[i].obj = (void *)0;
         subs[i].kind = SCHED_WAIT_OBJ_NONE;
+    }
+
+    if (is_heap) {
+        kfree(subs);
+        return;
     }
 
     for (i = 0; i < SCHED_WAIT_SUB_POOL_SLOTS; i++) {
@@ -625,6 +655,12 @@ void sched_wait_timeout_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
     if (!thr)
         return;
 
+    /* Ignore stale DPCs from a prior wait generation so a queued callback
+     * draining after a previous wait finished can never time out a new wait. */
+    if (__atomic_load_n(&thr->wait_gen, __ATOMIC_ACQUIRE) !=
+        __atomic_load_n(&thr->wait_dpc_gen, __ATOMIC_ACQUIRE))
+        return;
+
     /* Atomically resolve PENDING -> TIMED_OUT. If a signal already won
      * (THREAD_WAIT_SIGNALED) before the deadline, this CAS fails and leaves
      * the pre-deadline signal outcome intact even under delayed dispatch. */
@@ -640,6 +676,43 @@ void sched_wait_timeout_dpc(KDPC *dpc, void *ctx, void *arg1, void *arg2)
         task_wake_thread(t, thr->id);
 }
 
+void sched_wait_timer_arm(struct thread *thr, uint64_t deadline_ns)
+{
+    uint32_t gen;
+
+    if (!thr)
+        return;
+
+    /* Cancel any prior timer and unlink any still-queued DPC BEFORE touching
+     * timer fields, and initialize wait_dpc only once so a queued DPC node's
+     * intrusive next link is never clobbered under a DPC batch backlog. */
+    KeCancelTimer(&thr->wait_timer);
+    if (thr->wait_dpc_inited) {
+        (void)KeRemoveQueueDpc(&thr->wait_dpc);
+    } else {
+        KeInitializeDpc(&thr->wait_dpc, sched_wait_timeout_dpc, thr);
+        thr->wait_dpc_inited = 1u;
+    }
+
+    gen = __atomic_add_fetch(&thr->wait_gen, 1u, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&thr->wait_dpc_gen, gen, __ATOMIC_RELEASE);
+    KeInitializeTimer(&thr->wait_timer);
+    KeSetTimerNs(&thr->wait_timer, deadline_ns, &thr->wait_dpc);
+}
+
+void sched_wait_timer_disarm(struct thread *thr)
+{
+    if (!thr)
+        return;
+
+    /* Advance wait_gen first so an in-flight DPC on another CPU immediately
+     * observes a generation mismatch, then cancel both timer and queued DPC. */
+    (void)__atomic_add_fetch(&thr->wait_gen, 1u, __ATOMIC_ACQ_REL);
+    KeCancelTimer(&thr->wait_timer);
+    if (thr->wait_dpc_inited)
+        (void)KeRemoveQueueDpc(&thr->wait_dpc);
+}
+
 static void sched_thread_cleanup_wait_state(struct thread *thr)
 {
     uint32_t npins, i;
@@ -649,11 +722,12 @@ static void sched_thread_cleanup_wait_state(struct thread *thr)
     if (!thr)
         return;
 
-    KeCancelTimer(&thr->wait_timer);
+    sched_wait_timer_disarm(thr);
     thr->wait_deadline_ns = 0ULL;
     __atomic_store_n(&thr->wait_outcome, THREAD_WAIT_NONE, __ATOMIC_RELEASE);
     __atomic_store_n(&thr->wait_timed_out, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&thr->wait_notified, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&thr->mutex_handed_off, 0u, __ATOMIC_RELEASE);
     ev = thr->event_blocked_on;
     if (ev)
         event_detach_thread(ev, thr);
