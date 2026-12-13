@@ -123,7 +123,10 @@ def pile(root: Path = ROOT) -> list[tuple[bool, str, int, str]]:
             continue
         if path not in blocks_by_file:
             raw = (root / path).read_text(encoding="utf-8")
-            blocks_by_file[path] = {n: "\n".join(lines) for n, _title, lines in tf.section_blocks(raw, unmasked=True)}
+            by_num: dict[int, str] = {}
+            for n, _title, lines in tf.section_blocks(raw, unmasked=True):
+                by_num.setdefault(n, "\n".join(lines))   # first occurrence wins, matching lane_bus._section_index
+            blocks_by_file[path] = by_num
         body = blocks_by_file[path].get(s.n, "")
         if body and FOLLOW_UP.search(body):
             out.append((tp.buildable(s), path, s.n, s.title))

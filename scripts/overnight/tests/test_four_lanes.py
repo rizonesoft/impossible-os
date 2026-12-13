@@ -6465,6 +6465,28 @@ def test_lane_5_edge_cases_hardware_debt_fences_blocked_debt_cjson_and_unreadabl
     assert json.loads(r.stdout)["claim"]["section"] == 1
     bus_cmd(primary, "release", "lane-5")
 
+    # 4b. Duplicate visible headings: pile.py and lane_bus.py both use first-occurrence semantics in both orders.
+    saved_app = app_md.read_text()
+    try:
+        # Order A: ordinary first, follow-up second -> neither pile nor bus classifies section 1 as debt.
+        app_md.write_text(saved_app + "\n## 1. Duplicate follow-up\n\n> **Spawned-by:** section 9\n\n- [ ] work `user/ready.c`\n")
+        assert not any(p == "todo/11-apps/TODO-02-app.md" and n == 1 for _, p, n, _ in pile_mod.pile(primary))
+        r = bus_cmd(primary, "claim-section", "lane-2", "--todo", "todo/11-apps/TODO-02-app.md",
+                    "--section", "1", "--paths", "user/ready.c")
+        assert json.loads(r.stdout)["status"] == "claimed"
+        bus_cmd(primary, "release", "lane-2")
+        # Order B: follow-up first, ordinary second -> both pile and bus classify section 1 as debt.
+        app_md.write_text(saved_app.replace(
+            "## 1. Ready product\n\n> **Spawned-by:** root\n",
+            "## 1. First debt\n\n> **Spawned-by:** section 9\n\n- [ ] work `user/ready.c`\n\n## 1. Second ordinary\n\n> **Spawned-by:** root\n",
+        ))
+        assert any(p == "todo/11-apps/TODO-02-app.md" and n == 1 for _, p, n, _ in pile_mod.pile(primary))
+        r = bus_cmd(primary, "claim-section", "lane-2", "--todo", "todo/11-apps/TODO-02-app.md",
+                    "--section", "1", "--paths", "user/ready.c", check=False)
+        assert r.returncode != 0 and "lane-5" in (r.stdout + r.stderr)
+    finally:
+        app_md.write_text(saved_app)
+
     # 5. Unreadable track plan (FIFO): lane 5 fails closed across all routes instead of treating tracked rows as debt.
     fifo = primary / "todo" / "weekend-plan.md"
     os.mkfifo(fifo)
